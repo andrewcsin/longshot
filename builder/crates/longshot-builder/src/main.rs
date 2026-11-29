@@ -1082,9 +1082,10 @@ fn version_line(pack: &[u8]) -> String {
 }
 
 /// `game [--wait-for-debugger] <game process> [<its arguments>...]`: a built game process started as the builder starts
-/// it (its channel, answering `hello` and the profile's `settings_write` alone; ended with the builder), for tools and
-/// tests that run a game folder's program with arguments of their own (dev.py, the checks): the game refuses any other
-/// start. Its status is this one's. `--wait-for-debugger`: the game waits at its first line for a debugger (LONGSHOT_WAIT_FOR_DEBUGGER), its
+/// it, for tools and tests that run a game folder's program with arguments of their own (dev.py, the checks): the game
+/// refuses any other start. Its channel is a play's, every op served ([`game_channel`]) for the profile
+/// `LONGSHOT_PROFILE` names, which it needs; any builder's game is taken. Ended with the builder; its status is this
+/// one's. `--wait-for-debugger`: the game waits at its first line for a debugger (LONGSHOT_WAIT_FOR_DEBUGGER), its
 /// process id said on stderr.
 fn game_cmd(args: &[String]) -> ExitCode {
     let wait = args.first().is_some_and(|a| a == "--wait-for-debugger");
@@ -1098,22 +1099,21 @@ fn game_cmd(args: &[String]) -> ExitCode {
     if wait {
         cmd.env(build_driver::play::WAIT_FOR_DEBUGGER_VAR, "1");
     }
-    let passed = build_core::channel::Passed::default();
-    let ends = match build_core::channel::hello_only(&mut cmd, &passed) {
-        Ok(e) => e,
-        Err(e) => {
-            eprintln!("longshot-builder: no channel for the game: {e}");
-            return ExitCode::FAILURE;
+    let mut channel = match game_channel(&mut cmd) {
+        Ok(c) => c,
+        Err(why) => {
+            eprintln!("longshot-builder: {why}");
+            return ExitCode::from(2);
         }
     };
-    let mut ends = Some(ends);
     let status = build_core::run_game_with(&mut cmd, &mut |pid| {
-        ends = None;
-        passed.pid.store(pid, std::sync::atomic::Ordering::SeqCst);
+        channel.child = None;
+        channel.passed.pid.store(pid, std::sync::atomic::Ordering::SeqCst);
         if wait {
             eprintln!("longshot-builder: the game is process {pid}, waiting for a debugger to attach");
         }
     });
+    let _ = channel.end();
     match status {
         Ok(s) => ExitCode::from(s.code().map_or(1, |c| c as u8)),
         Err(e) => {
@@ -1121,6 +1121,23 @@ fn game_cmd(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `game`'s channel for the game `cmd` starts: a play's ([`play::open_channel`], every op), for the profile its
+/// `LONGSHOT_PROFILE` names (its environment's, else this process's), this program's folder its version folder, any
+/// builder's game taken. Why not, when there is no profile or no channel.
+fn game_channel(cmd: &mut std::process::Command) -> Result<play::GameChannel, String> {
+    let profile = match cmd.get_envs().find(|(k, _)| *k == "LONGSHOT_PROFILE") {
+        Some((_, v)) => v.map(std::ffi::OsStr::to_os_string),
+        None => std::env::var_os("LONGSHOT_PROFILE"),
+    }
+    .filter(|v| !v.is_empty())
+    .map(PathBuf::from)
+    .ok_or("game: LONGSHOT_PROFILE must name the profile the game plays (its channel serves that profile)")?;
+    let exe = std::env::current_exe().unwrap_or_default();
+    let version = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+    let builder = builder_stamp(&exe, build_driver::sources::embedded());
+    play::open_channel(cmd, &profile, &version, &builder, true).ok_or_else(|| "no channel for the game".to_owned())
 }
 
 fn main() -> ExitCode {
@@ -1266,6 +1283,57 @@ mod drive_error_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The ops a served channel's `hello` (with `stamp`) names, sorted; `Err` its refusal.
+    #[cfg(unix)]
+    fn hello_ops(ch: &mut play::GameChannel, stamp: &str) -> std::result::Result<Vec<String>, String> {
+        use build_core::frame;
+        let (r, mut w) = ch.child.take().unwrap().into_files().unwrap();
+        let hello = serde_json::json!({"id": 1, "op": "hello", "v": build_core::channel::VERSION, "stamp": stamp});
+        frame::write_message(&mut w, frame::BUILDER_JSON, hello.to_string().as_bytes()).unwrap();
+        let mut from = frame::MessageReader::new(r, true);
+        let v: serde_json::Value = serde_json::from_slice(&from.next_message().unwrap().unwrap()).unwrap();
+        if v["ok"] != true {
+            return Err(v.to_string());
+        }
+        let mut ops: Vec<String> =
+            v["result"]["ops"].as_array().unwrap().iter().map(|o| o.as_str().unwrap().to_owned()).collect();
+        ops.sort();
+        Ok(ops)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn game_serves_every_op_a_play_does() {
+        // (dev.py's runs start the game through `game`: it once served hello alone, so a developer's run was not
+        // the game a player gets, the builder's ops never asked)
+        let dir = std::env::temp_dir().join(format!("longshot-builder-game-ops-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut game = std::process::Command::new("true");
+        game.env("LONGSHOT_PROFILE", &dir).env_remove("HOS_CONTROL");
+        let mut g = game_channel(&mut game).unwrap();
+        let game_ops = hello_ops(&mut g, "another builder's game").unwrap();
+        let mut player = std::process::Command::new("true");
+        player.env_remove("HOS_CONTROL");
+        let mut p = play::open_channel(&mut player, &dir, &dir, "this-builder", false).unwrap();
+        let play_ops = hello_ops(&mut p, "this-builder").unwrap();
+        assert_eq!(game_ops, play_ops);
+        for op in ["settings_write", "open", "trust", "set_mods", "mods_watch", "net_channel", "message_box"] {
+            assert!(game_ops.iter().any(|o| o == op), "{op} not in {game_ops:?}");
+        }
+        // (a play still takes only its own builder's game)
+        let mut other = std::process::Command::new("true");
+        let mut q = play::open_channel(&mut other, &dir, &dir, "this-builder", false).unwrap();
+        assert!(hello_ops(&mut q, "another").is_err());
+        // (and `game` needs the profile it serves)
+        let mut none = std::process::Command::new("true");
+        none.env("LONGSHOT_PROFILE", "");
+        assert!(game_channel(&mut none).is_err());
+        for ch in [g, p, q] {
+            let _ = ch.end();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// `s` parsed as main does: a player's command, or `dev <command>`.
     fn args(s: &str) -> std::result::Result<Args, Usage> {

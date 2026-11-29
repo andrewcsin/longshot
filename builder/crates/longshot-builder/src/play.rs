@@ -611,21 +611,21 @@ pub fn confirm(c: &modhook::Confirmation) -> bool {
     false
 }
 
-/// The channel to the game being started, until it ends ([`Player::open_channel`]).
-struct GameChannel {
+/// The channel to the game being started, until it ends ([`open_channel`]).
+pub(crate) struct GameChannel {
     /// The game's ends, until it is started.
-    child: Option<build_core::channel::ChildEnd>,
+    pub(crate) child: Option<build_core::channel::ChildEnd>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Set by the serving thread at `restart_to_apply` (read here, not from its end, which may not come).
     restart: std::sync::Arc<std::sync::atomic::AtomicBool>,
     served: std::sync::mpsc::Receiver<build_driver::channel::Served>,
     /// The game's process id, set once it is started (the broker's `save_download` on Windows).
-    passed: build_core::channel::Passed,
+    pub(crate) passed: build_core::channel::Passed,
 }
 
 impl GameChannel {
     /// The game ended: nothing more is served. Whether it asked to be built again (`restart_to_apply`).
-    fn end(self) -> bool {
+    pub(crate) fn end(self) -> bool {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         drop(self.child);
         // (the thread ends with the game's end of the pipe, which closed with it; one that something else holds open is
@@ -640,58 +640,73 @@ impl GameChannel {
 }
 
 impl Player<'_> {
-    /// A channel for the game `cmd` starts, served on a thread: its ends in `cmd`'s environment ([`build_core::channel`]).
-    /// None when the pipes can't be made (the game plays without it).
+    /// [`open_channel`] for the game this play starts: only this builder's game's `hello` taken.
     fn open_channel(&self, cmd: &mut std::process::Command, profile: &Path) -> Option<GameChannel> {
-        use std::sync::{Arc, atomic::AtomicBool};
-        let (server, child) = match build_core::channel::open() {
-            Ok(p) => p,
-            Err(e) => {
-                crate::output::log(format!("no channel to the game: {e}"));
-                return None;
-            }
-        };
-        child.prepare(cmd);
-        let output = crate::output::chosen();
-        let cfg = build_driver::channel::Config {
-            profile: profile.to_path_buf(),
-            version: self.version.to_path_buf(),
-            cache: build_driver::layout::cache_root(build_driver::env_os),
-            output,
-            confirm: std::sync::Arc::new(confirm),
-            builder: self.builder.to_string(),
-            // (the game folder: the program's, or the one above its bin/)
-            game: Path::new(cmd.get_program()).parent().map(|d| {
-                if d.file_name().is_some_and(|n| n == "bin") { d.parent().unwrap_or(d) } else { d }.to_path_buf()
-            }),
-            restart: Arc::default(),
-            passed: build_core::channel::Passed::default(),
-            // (the control bridge's endpoint, the builder's: HOS_CONTROL as the game would be given it; the game is told
-            // to take its clients from the channel and listen nowhere itself)
-            control: build_core::control::take_over(cmd),
-        };
-        let restart = cfg.restart.clone();
-        let passed = cfg.passed.clone();
-        let stop = Arc::new(AtomicBool::new(false));
-        let (tx, served) = std::sync::mpsc::channel();
-        let s = stop.clone();
-        // (Linux: an fd the game sends beside a request kept for the op that takes it; the builder's end, for one it
-        // sends beside a message)
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-            passed.out_fd.store(server.writer.as_raw_fd(), std::sync::atomic::Ordering::SeqCst);
-        }
-        #[cfg(unix)]
-        let reader = build_core::channel::PassReader::new(server.reader, passed.clone());
-        #[cfg(not(unix))]
-        let reader = server.reader;
-        let spawned = std::thread::Builder::new().name("game-channel".into()).spawn(move || {
-            let _ = tx.send(build_driver::channel::serve(cfg, reader, server.writer, &s));
-        });
-        spawned.ok()?;
-        Some(GameChannel { child: Some(child), stop, restart, served, passed })
+        open_channel(cmd, profile, self.version, self.builder, false)
     }
+}
+
+/// A channel for the game `cmd` starts, served on a thread with every op the builder has (build_driver::channel::serve:
+/// a play's and `longshot-builder game`'s alike, so a developer's run is served as a player's is): its ends in `cmd`'s
+/// environment ([`build_core::channel`]). `profile` the profile the game plays, `version` the version folder, `builder`
+/// this builder's stamp; `any_stamp`, any game's `hello` taken (`game`'s). None when the pipes can't be made (the game
+/// plays without it).
+pub(crate) fn open_channel(
+    cmd: &mut std::process::Command,
+    profile: &Path,
+    version: &Path,
+    builder: &str,
+    any_stamp: bool,
+) -> Option<GameChannel> {
+    use std::sync::{Arc, atomic::AtomicBool};
+    let (server, child) = match build_core::channel::open() {
+        Ok(p) => p,
+        Err(e) => {
+            crate::output::log(format!("no channel to the game: {e}"));
+            return None;
+        }
+    };
+    child.prepare(cmd);
+    let output = crate::output::chosen();
+    let cfg = build_driver::channel::Config {
+        profile: profile.to_path_buf(),
+        version: version.to_path_buf(),
+        cache: build_driver::layout::cache_root(build_driver::env_os),
+        output,
+        confirm: std::sync::Arc::new(confirm),
+        builder: builder.to_string(),
+        // (the game folder: the program's, or the one above its bin/)
+        game: Path::new(cmd.get_program())
+            .parent()
+            .map(|d| if d.file_name().is_some_and(|n| n == "bin") { d.parent().unwrap_or(d) } else { d }.to_path_buf()),
+        restart: Arc::default(),
+        passed: build_core::channel::Passed::default(),
+        // (the control bridge's endpoint, the builder's: HOS_CONTROL as the game would be given it; the game is told
+        // to take its clients from the channel and listen nowhere itself)
+        control: build_core::control::take_over(cmd),
+        any_stamp,
+    };
+    let restart = cfg.restart.clone();
+    let passed = cfg.passed.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, served) = std::sync::mpsc::channel();
+    let s = stop.clone();
+    // (Linux: an fd the game sends beside a request kept for the op that takes it; the builder's end, for one it
+    // sends beside a message)
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        passed.out_fd.store(server.writer.as_raw_fd(), std::sync::atomic::Ordering::SeqCst);
+    }
+    #[cfg(unix)]
+    let reader = build_core::channel::PassReader::new(server.reader, passed.clone());
+    #[cfg(not(unix))]
+    let reader = server.reader;
+    let spawned = std::thread::Builder::new().name("game-channel".into()).spawn(move || {
+        let _ = tx.send(build_driver::channel::serve(cfg, reader, server.writer, &s));
+    });
+    spawned.ok()?;
+    Some(GameChannel { child: Some(child), stop, restart, served, passed })
 }
 
 /// A process's exit status as a number: its code; on Linux 128 and the signal that ended it, as a shell says.

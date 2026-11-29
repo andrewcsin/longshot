@@ -27,6 +27,7 @@ fn profile(name: &str) -> (PathBuf, Config) {
         restart: Arc::default(),
         passed: Default::default(),
         control: None,
+        any_stamp: false,
     };
     (d, cfg)
 }

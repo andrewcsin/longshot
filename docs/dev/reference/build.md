@@ -501,16 +501,18 @@ no run of the game's program comes first.
 
 Every start of the game is the builder's, so every one has a channel:
 - `play`: the full channel, served by `build_driver::channel::serve`.
-- The build's shader preparation (`--prepare-shaders`) and `longshot-builder game`: a channel that answers `hello` and,
-  when the game is given a profile (`LONGSHOT_PROFILE`), `settings_write` for its `settings/settings.toml`, which the
-  confined game cannot write itself; nothing else (`build_core::channel::hello_only`).
+- `longshot-builder game`: a play's channel, every op served (`longshot-builder`'s `play::open_channel`, with
+  `build_driver::channel::serve`) for the profile `LONGSHOT_PROFILE` names, which it needs, so a developer's run is
+  served as a player's is.
+- The build's shader preparation (`--prepare-shaders`): a channel that answers `hello` and nothing else
+  (`build_core::channel::hello_only`).
 
 The game's `hello` carries the stamp of the builder that built it (`host/version.c`'s `LONGSHOT_BUILD_STAMP`, from the
 record's `stamp.builder`: the build compiles it into `version.c` alone). `play`'s channel refuses another builder's game,
 and a game with no stamp, a build for no profile (`build_driver::channel::stamp_matches`: one stamp, never empty; `play`
 builds such a folder again with its own stamp first), and the game then
-exits as with no channel. `hello_only` takes any stamp: a developer's tools start packs and runtimes with whichever
-builder they have.
+exits as with no channel. `game` and `hello_only` take any stamp (`Config::any_stamp`): a developer's tools start
+packs and runtimes with whichever builder they have.
 - `longshot-builder game [--wait-for-debugger] <game process> [<its arguments>...]` is how tools and tests start a game
   folder's program with arguments of their own (`dev.py`, the checks). Its status is the game's.
   `--wait-for-debugger` gives the game `LONGSHOT_WAIT_FOR_DEBUGGER=1`: it waits at its first line until a debugger is

@@ -221,6 +221,9 @@ pub struct Config {
     /// The control bridge's endpoint (`HOS_CONTROL`), served by the builder once the game said hello
     /// ([`crate::control`]); `None` none.
     pub control: Option<PathBuf>,
+    /// Any game's `hello` taken, whatever builder's stamp it says (`longshot-builder game`: a developer's tools start
+    /// packs and runtimes with whichever builder they have); `false`: only [`Self::builder`]'s ([`stamp_matches`]).
+    pub any_stamp: bool,
 }
 
 /// The hook's answer to one request: its result, or why not (`events` says progress as it goes).
@@ -506,7 +509,7 @@ pub fn serve_with(
             // (the game says the stamp of the builder that built it: another builder's game, or one with no stamp,
             // is refused)
             let stamp = req.get("stamp").and_then(Value::as_str).unwrap_or("");
-            let reply = if !stamp_matches(stamp, &shared.cfg.builder) {
+            let reply = if !shared.cfg.any_stamp && !stamp_matches(stamp, &shared.cfg.builder) {
                 Reply::err(
                     "refused",
                     format!("this game was built by builder {stamp:?}, not this one ({:?})", shared.cfg.builder),

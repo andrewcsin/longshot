@@ -81,12 +81,10 @@ pub fn open() -> std::io::Result<(ServerEnd, ChildEnd)> {
         ChildEnd { read: their_read.into(), write: their_write.into() },
     ))
 }
-
-/// A channel for a start of the game that asks the builder nothing (the build's shader preparation, `dev run`): the
-/// game runs only with one (host/hos_main.c's `started_by_builder`). `hello` is answered, and `settings_write` when the
-/// game is given a profile (`LONGSHOT_PROFILE`: its `settings/settings.toml`, which the confined game cannot write
-/// itself, as build_driver::channel's); every other op is `unknown_op`, on a thread of its own until the game's end
-/// closes. Drop the [`ChildEnd`] once the game is started.
+/// A channel for a start of the game that asks the builder nothing (the build's shader preparation alone:
+/// `longshot-builder game` serves a play's channel): the game runs only with one (host/hos_main.c's
+/// `started_by_builder`). `hello` is answered, every other op is
+/// `unknown_op`, on a thread of its own until the game's end closes. Drop the [`ChildEnd`] once the game is started.
 ///
 /// The control bridge's endpoint is the builder's here too ([`crate::control`]): with `HOS_CONTROL` the builder listens
 /// once the game said hello and hands it each client (`passed.pid`: the game's, set by the caller once it is started,
@@ -95,11 +93,8 @@ pub fn hello_only(cmd: &mut std::process::Command, passed: &Passed) -> std::io::
     let (server, child) = open()?;
     child.prepare(cmd);
     let control = crate::control::take_over(cmd);
-    let settings = profile_settings(cmd);
     let passed = passed.clone();
-    std::thread::Builder::new()
-        .name("game-channel".into())
-        .spawn(move || answer_hello(server, control, settings, passed))?;
+    std::thread::Builder::new().name("game-channel".into()).spawn(move || answer_hello(server, control, passed))?;
     Ok(child)
 }
 
@@ -124,47 +119,8 @@ pub fn give_control_client(writer: &std::sync::Mutex<File>, client: &crate::cont
     }
 }
 
-/// The settings file of the profile the game started by `cmd` is given (`LONGSHOT_PROFILE`, its environment's, else
-/// this process's: `<profile>/settings/settings.toml`, launcher_profile's layout), `None` with no profile.
-fn profile_settings(cmd: &std::process::Command) -> Option<std::path::PathBuf> {
-    let profile = match cmd.get_envs().find(|(k, _)| *k == "LONGSHOT_PROFILE") {
-        Some((_, v)) => v.map(std::ffi::OsStr::to_os_string),
-        None => std::env::var_os("LONGSHOT_PROFILE"),
-    }
-    .filter(|v| !v.is_empty())?;
-    Some(std::path::Path::new(&profile).join("settings").join("settings.toml"))
-}
-
-/// The most bytes of the settings file `settings_write` takes (longshot-game builder_link.rs `SETTINGS_MAX`,
-/// build_driver::channel's).
-const SETTINGS_MAX: usize = 512 << 10;
-
-/// [`hello_only`]'s `settings_write` (build_driver::channel's, written at once): `text` alone (UTF-8, no NUL, at most
-/// [`SETTINGS_MAX`] bytes) written whole and durably to `path`; or `keep: unreadable` alone, the file as it is copied
-/// beside itself as `settings.toml.unreadable`.
-fn settings_write(path: &std::path::Path, args: Option<&serde_json::Value>) -> Result<(), (&'static str, String)> {
-    let one = args.and_then(serde_json::Value::as_object).filter(|o| o.len() == 1);
-    let failed = |e: crate::Error| ("failed", e.to_string());
-    if one.and_then(|o| o.get("keep")).and_then(serde_json::Value::as_str) == Some("unreadable") {
-        let bytes = std::fs::read(path).map_err(|e| ("failed", e.to_string()))?;
-        return crate::fsx::write_atomic(&path.with_extension("toml.unreadable"), &bytes).map_err(failed);
-    }
-    let Some(text) = one.and_then(|o| o.get("text")).and_then(serde_json::Value::as_str) else {
-        return Err(("bad_args", "settings_write takes text alone, or keep: unreadable".into()));
-    };
-    if text.len() > SETTINGS_MAX || text.contains('\0') {
-        return Err(("refused", format!("a settings file is text of at most {SETTINGS_MAX} bytes")));
-    }
-    crate::fsx::write_atomic(path, text.as_bytes()).map_err(failed)
-}
-
 /// [`hello_only`]'s answers, until the game's end closes or breaks the framing.
-fn answer_hello(
-    server: ServerEnd,
-    control: Option<std::path::PathBuf>,
-    settings: Option<std::path::PathBuf>,
-    passed: Passed,
-) {
+fn answer_hello(server: ServerEnd, control: Option<std::path::PathBuf>, passed: Passed) {
     let ServerEnd { reader, writer } = server;
     let writer = std::sync::Arc::new(std::sync::Mutex::new(writer));
     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -186,15 +142,8 @@ fn answer_hello(
                 Err(why) => eprintln!("control: {why}: the game has no control bridge"),
             }
         }
-        let op = req.get("op").and_then(|o| o.as_str());
         let reply = if hello {
-            let ops: &[&str] = if settings.is_some() { &["hello", "settings_write"] } else { &["hello"] };
-            serde_json::json!({"id": id, "ok": true, "result": {"v": VERSION, "ops": ops}})
-        } else if let (Some("settings_write"), Some(path)) = (op, settings.as_deref()) {
-            match settings_write(path, req.get("args")) {
-                Ok(()) => serde_json::json!({"id": id, "ok": true, "result": {}}),
-                Err((code, text)) => serde_json::json!({"id": id, "ok": false, "code": code, "text": text}),
-            }
+            serde_json::json!({"id": id, "ok": true, "result": {"v": VERSION, "ops": ["hello"]}})
         } else {
             serde_json::json!({"id": id, "ok": false, "code": "unknown_op", "text": "this run of the game is served nothing"})
         };
@@ -504,7 +453,7 @@ mod tests {
     fn hello_only_answers_hello_in_frames() {
         let (server, child) = open().unwrap();
         let mut game = File::from(child.sock);
-        std::thread::spawn(move || answer_hello(server, None, None, Passed::default()));
+        std::thread::spawn(move || answer_hello(server, None, Passed::default()));
         let hello = br#"{"id":1,"op":"hello","v":1,"stamp":""}"#;
         frame::write_message(&mut game, frame::BUILDER_JSON, hello).unwrap();
         let mut from = frame::MessageReader::new(game.try_clone().unwrap(), true);
@@ -517,42 +466,6 @@ mod tests {
         std::io::Write::write_all(&mut game, &frame::put(frame::BUILDER_JSON | frame::REPLY, 0, b"{}").unwrap())
             .unwrap();
         assert!(from.next_message().unwrap().is_none());
-    }
-
-    #[test]
-    fn hello_only_writes_the_profiles_settings_for_the_confined_game() {
-        // (`longshot-builder game`'s runs, dev.py's: the confined game reads its settings folder alone, so its
-        // settings.toml is the builder's to write, as a play's is; it was not served here, the write refused)
-        let dir = std::env::temp_dir().join(format!("build-core-hello-settings-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let mut cmd = Command::new("true");
-        cmd.env("LONGSHOT_PROFILE", &dir);
-        let path = profile_settings(&cmd).unwrap();
-        assert_eq!(path, dir.join("settings").join("settings.toml"));
-        let (server, child) = open().unwrap();
-        let mut game = File::from(child.sock);
-        std::thread::spawn(move || answer_hello(server, None, Some(path), Passed::default()));
-        let mut from = frame::MessageReader::new(game.try_clone().unwrap(), true);
-        let mut ask = |msg: &str| -> serde_json::Value {
-            frame::write_message(&mut game, frame::BUILDER_JSON, msg.as_bytes()).unwrap();
-            serde_json::from_slice(&from.next_message().unwrap().unwrap()).unwrap()
-        };
-        let v = ask(r#"{"id":1,"op":"hello","v":1,"stamp":""}"#);
-        assert!(v["result"]["ops"].as_array().unwrap().iter().any(|o| o == "settings_write"), "{v}");
-        let v = ask(r#"{"id":2,"op":"settings_write","args":{"text":"[video]\nfps = 60\n"}}"#);
-        assert_eq!(v["ok"], true, "{v}");
-        let file = dir.join("settings").join("settings.toml");
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[video]\nfps = 60\n");
-        let v = ask(r#"{"id":3,"op":"settings_write","args":{"keep":"unreadable"}}"#);
-        assert_eq!(v["ok"], true, "{v}");
-        assert!(file.with_extension("toml.unreadable").is_file());
-        let v = ask(r#"{"id":4,"op":"settings_write","args":{"text":"a\u0000"}}"#);
-        assert_eq!(v["code"], "refused", "{v}");
-        let v = ask(r#"{"id":5,"op":"settings_write","args":{"path":"/etc/x","text":""}}"#);
-        assert_eq!(v["code"], "bad_args", "{v}");
-        // (with no profile: hello alone)
-        assert!(profile_settings(Command::new("true").env("LONGSHOT_PROFILE", "")).is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Two descriptors beside one frame, as a hostile peer would send them.

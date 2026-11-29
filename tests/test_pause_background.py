@@ -1,4 +1,4 @@
-"""Pause in background (the Audio tab's row, host/background_pause.c): the game held while its window is behind another one
+"""Pause in background (the Gameplay tab's row, host/background_pause.c): the game held while its window is behind another one
 or minimised, and only then.
 
 host/background_pause.c's decisions are compiled from the source and run: the row off never holds; a start never holds
@@ -7,17 +7,18 @@ minimised or behind another holds; an overlay over the game (a toast, Steam's) i
 last normal window in front; and a hold starts only once the window has been out of front for 200 ms (Windows' foreground
 is nobody's for a moment while it hands it over).
 
-Pause in background wins over Controller in background: the decision does not ask for the controllers, turning the row on
-turns Controller in background off, and that row is locked off, saying why, while this one is on (a hand-edited options
-file with both on too); both rows' help says so.
+Pause in background wins over Controller in background and Mute in background: the decision does not ask for the
+controllers; turning the row on turns Controller in background off and Mute in background on, and those rows are locked so,
+saying why, while this one is on (a hand-edited options file too), the renderer answering the host's Mute in background on
+meanwhile; the rows' hints say so, and end (the menu walks a hint's variants until none to size its help: one that never
+ended hung the menu at the start, a black window).
 
 The wiring is read from the sources: the game's main thread holds first thing at its frame's acquire (host/nn_vi.c, before
 the frame's phase and its pacing) and waits there on an event, with a timeout, never spinning; no run without a window to
 come back to holds; the renderer is told before the game goes on, and drops the frame across the hold from its frame times
 and performance summary (gpu/vk/vk_menu.cpp, vk_fps.cpp); the audio mixer fades out and then mixes and signals nothing
 while held (host/nn_audio.c); the window's focus changes wake a held game (host/display.c, host/posix/display_sdl.c); and
-the row is the Audio tab's, right after Mute in background, a Toggle, off out of the box, with an option id no other
-option has.
+the row is the Gameplay tab's, right after Game speed, a Toggle, off out of the box, with an option id no other option has.
 
     python -I -B tests/test_pause_background.py [--cc gcc]
 """
@@ -101,6 +102,11 @@ int main(void) {
             CHECK(hn_controller_background(v, -1) != NULL);
             CHECK(!pause || strstr(hn_controller_background(v, -1), "Pause in background"));
             CHECK(pause || !strstr(hn_controller_background(v, -1), "Pause in background"));
+            /* Mute in background's: the same walk; the note while Pause is on, nothing otherwise */
+            n = 1;
+            while (n < 100 && hn_mute_background(v, n)) n++;
+            CHECK(n < 100);
+            CHECK(pause ? strstr(hn_mute_background(v, -1), "Pause in background") != NULL : hn_mute_background(v, -1) == NULL);
         }
     return 0;
 }
@@ -185,17 +191,30 @@ def source_checks():
     code = re.sub(r"/\*.*?\*/", "", pause, flags=re.S)
     if "pause_pads_behind" in code or "rx_option(4," in code.replace(" ", "") or "HOS_INPUT_BACKGROUND" in code:
         raise SystemExit("background_pause.c: Controller in background decides whether the game holds (Pause in background wins)")
-    volume = read("gpu", "vk", "menu", "volume.cpp")
-    row = re.search(r'\.row\(\{\.key = "pause_in_background",(.*?)\}, menu::before\("output_device"\)\)', volume, re.S)
-    if not row:
-        raise SystemExit("gpu/vk/menu/volume.cpp: no Pause in background row on the Audio tab after Mute in background")
+    gameplay = read("gpu", "vk", "menu", "gameplay.cpp")
+    row = re.search(r'\.row\(\{\.key = "pause_in_background",(.*?)\},\s*menu::before\("bug_report"\)\.order\(305\)\)', gameplay, re.S)
+    if not row or 'menu::tab("gameplay")' not in gameplay:
+        raise SystemExit("gpu/vk/menu/gameplay.cpp: no Pause in background row on the Gameplay tab after Game speed (300)")
     row = row.group(1)
     for want in ('.label = "Pause in background"', ".kind = menu::Kind::Toggle", ".value = &opts.pause_background",
-                 "Turns Controller in background off", ".on_change = [](int v) { if (v) opts.pad_background = 0; }"):
+                 "Turns Mute in background on, and Controller in background off",
+                 ".on_change = [](int v) { if (v) opts.mute_background = 1, opts.pad_background = 0; }"):
         if want not in row:
-            raise SystemExit("volume.cpp: the Pause in background row lacks %s" % want)
-    if volume.index('.key = "mute_in_background"') > volume.index('.key = "pause_in_background"'):
-        raise SystemExit("volume.cpp: Pause in background is not after Mute in background")
+            raise SystemExit("gameplay.cpp: the Pause in background row lacks %s" % want)
+    if "Mute in background is on and Controller in background is off while this is on." not in gameplay:
+        raise SystemExit("gameplay.cpp: Pause in background's hint does not say what it does to the two rows")
+    if '"pause_in_background"' in read("gpu", "vk", "menu", "volume.cpp"):
+        raise SystemExit("volume.cpp: Pause in background is still on the Audio tab")
+    volume = read("gpu", "vk", "menu", "volume.cpp")
+    mute = volume[volume.index('.key = "mute_in_background"'):]
+    mute = mute[:mute.index("menu::before(")]
+    for want in ('.locked = [] { return opts.pause_background ? "On while Pause in background',
+                 ".hint = hn_mute_background", ".sync = [] { return opts.pause_background ? 1 : opts.mute_background; }"):
+        if want not in mute:
+            raise SystemExit("volume.cpp: Mute in background is not kept on, saying why, while Pause in background is on (%s)"
+                             % want)
+    if "if (id == HOS_OPT_MUTE_BACKGROUND) return opts.mute_background || opts.pause_background;" not in read("gpu", "vk", "vk_replay.cpp"):
+        raise SystemExit("vk_replay.cpp: the host's Mute in background is not on while Pause in background is")
     if "int pause_background = 0;" not in read("gpu", "vk", "vk_menu.h"):
         raise SystemExit("vk_menu.h: Pause in background is not off out of the box")
     if "if (id == HOS_OPT_PAUSE_BACKGROUND) return opts.pause_background;" not in read("gpu", "vk", "vk_replay.cpp"):
@@ -216,8 +235,6 @@ def source_checks():
     # prebake and every present at the start, a black window, with Pause in background on)
     if "return variant == 1 ? note : nullptr;" not in hint:
         raise SystemExit("controller.cpp: Controller in background's hint has no end to its variants (the menu hangs)")
-    if "Controller in background is off while this is on." not in read("gpu", "vk", "menu", "volume.cpp"):
-        raise SystemExit("volume.cpp: Pause in background's hint does not say it turns Controller in background off")
     value = option_values()
     ids = {}
     for name, v in value.items():
@@ -237,7 +254,9 @@ def main():
         "static int pause_front_decide(", "static int pause_wanted(",
         "static int pause_due("))
     controller = read("gpu", "vk", "menu", "controller.cpp")
+    volume = read("gpu", "vk", "menu", "volume.cpp")
     fn += HINT_STUBS + block(controller, controller.index("const char* hn_controller_background(int v, int variant) {"))
+    fn += "\n" + block(volume, volume.index("const char* hn_mute_background(int v, int variant) {"))
     with tempfile.TemporaryDirectory(prefix="pause-background-") as tmp:
         src, exe = Path(tmp) / "pause_background.c", Path(tmp) / "pause_background.exe"
         src.write_text(FIXTURE % fn, encoding="utf-8")
@@ -248,7 +267,7 @@ def main():
           "window was in front once, Controller in background kept off while it is on (its hint saying so, and ending), "
           "an overlay over the "
           "game not counted; the game holds first at its acquire on an event, its sound fades and stops, the renderer drops "
-          "the frame across the hold, and the row is the Audio tab's, off by default")
+          "the frame across the hold, and the row is the Gameplay tab's, off by default")
 
 
 if __name__ == "__main__":

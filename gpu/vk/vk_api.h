@@ -46,8 +46,8 @@ enum { HOS_OPT_DLSS_JITTER_W = 24, HOS_OPT_DLSS_JITTER_H, HOS_OPT_DLSS_JITTER_PH
    another window has the focus */
 enum { HOS_OPT_VOLUME = 27, HOS_OPT_MUTE_BACKGROUND };
 /* (longshot) the Audio tab's Pause in background, HOS_OPT_PAUSE_BACKGROUND, 170 (host/background_pause.c): 1 the game
-   held while its window is behind another one or minimised; off. While it is on, Controller in background is off
-   (gpu/vk/menu/volume.cpp, menu/controller.cpp). HOS_OPT_BACKGROUND_PAUSED, 171: set by the host, never read: the game
+   held while its window is behind another one or minimised; off. While it is on, Mute in background is on and
+   Controller in background off (gpu/vk/menu/gameplay.cpp, menu/volume.cpp, menu/controller.cpp). HOS_OPT_BACKGROUND_PAUSED, 171: set by the host, never read: the game
    was held and goes on, so the present after it ends no frame (gpu/vk/vk_fps.cpp: the frame times and the performance
    summary). The existing option callback and option_set: no new member. 170 and 171 were free on main and in the open
    pull requests on 2026-11-28.) */

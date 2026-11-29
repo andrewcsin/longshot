@@ -52,13 +52,13 @@ const char* hn_vibration_test(int v, int variant) {
 namespace {
 MODULE_HINTS(hn_background, 0, "Only while the game's window has the focus.",
              "Also behind other windows, for streaming or other apps. The keyboard and mouse still need the game's window.")
-// (the row's hint: while Pause in background is on, why this one is off, menu/volume.cpp; otherwise the value's own. The
+// (the row's hint: while Pause in background is on, why this one is off, menu/gameplay.cpp; otherwise the value's own. The
 // menu sizes the help by asking variant 1, 2, ... until nullptr (menu_module.h hint_in): the note is variant 1, then none.
 // Returning it for every variant hung the menu's prebake, and with it every present, at the start of a game with Pause in
 // background on)
 const char* hn_controller_background(int v, int variant) {
     static const char* const note =
-        "Off while Pause in background (Audio tab) is on: it stops the game behind other windows, and wins over this.";
+        "Off while Pause in background (Gameplay tab) is on: it stops the game behind other windows, and wins over this.";
     if (variant <= 0) return opts.pause_background ? note : hn_background(v, variant);
     return variant == 1 ? note : nullptr;
 }
@@ -77,9 +77,9 @@ MENU_MODULE(controller) {
               .value = &opts.pad_background,
               .lo = 0, .hi = 1,
               .preset_exempt = true,
-              // (Pause in background first, menu/volume.cpp: turning it on turns this off, and this stays off while it is
+              // (Pause in background first, menu/gameplay.cpp: turning it on turns this off, and this stays off while it is
               // on, a hand-edited longshot_options.ini with both on too)
-              .locked = [] { return opts.pause_background ? "Off while Pause in background (Audio tab) is on." : nullptr; },
+              .locked = [] { return opts.pause_background ? "Off while Pause in background (Gameplay tab) is on." : nullptr; },
               .hint = hn_controller_background,
               .sync = [] { return opts.pause_background ? 0 : opts.pad_background; }}, menu::before("@Controls").order(100))
         .row({.key = "stick_dead_zone",

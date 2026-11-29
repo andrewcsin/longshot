@@ -1,6 +1,6 @@
 // The Insert menu's game volume rows (#1633): the Audio tab's first two, how loud the game plays and whether it is
-// silent while another window has the focus; then Pause in background, the game held there (host/background_pause.c),
-// which turns Controller in background off (menu/controller.cpp locks that row while it is on).
+// silent while another window has the focus. Mute in background is on, and locked on, while the Gameplay tab's Pause in
+// background is (menu/gameplay.cpp): a held game makes no sound either way, and the moment before a hold is silent too.
 #include "menu_module.h"
 
 #include <string>
@@ -8,8 +8,14 @@
 namespace mkwvk {
 
 namespace {
-MODULE_HINTS(hn_pause_background, 0, "The game keeps running behind other windows.",
-             "Controller in background is off while this is on.")
+// (the Mute in background row's hint: while Pause in background is on, why it is on; no hint otherwise. Its variants end
+// at 1, as menu_module.h hint_in's: the menu walks variant 1, 2, ... until nullptr to size the help)
+const char* hn_mute_background(int v, int variant) {
+    (void)v;
+    static const char* const note = "On while Pause in background (Gameplay tab) is on.";
+    if (variant <= 0) return opts.pause_background ? note : nullptr;
+    return variant == 1 ? note : nullptr;
+}
 } // namespace
 
 MENU_MODULE(volume) {
@@ -29,18 +35,12 @@ MENU_MODULE(volume) {
               .kind = menu::Kind::Toggle,
               .value = &opts.mute_background,
               .lo = 0, .hi = 1,
-              .preset_exempt = true}, menu::before("output_device"))
-        .row({.key = "pause_in_background",
-              .label = "Pause in background",
-              .help = "Stops the game while another window has the focus or the game's window is minimised: no picture, no "
-                      "sound, and the PC's processor and graphics card left nearly idle. It goes on where it was when you "
-                      "switch back. Turns Controller in background off: a paused game can't be played from behind.",
-              .kind = menu::Kind::Toggle,
-              .value = &opts.pause_background,
-              .lo = 0, .hi = 1,
               .preset_exempt = true,
-              .hint = hn_pause_background,
-              .on_change = [](int v) { if (v) opts.pad_background = 0; }}, menu::before("output_device"));
+              // (Pause in background first, menu/gameplay.cpp: turning it on turns this on, and this stays on while it is
+              // on, a hand-edited longshot_options.ini included; vk_replay.cpp's option answers on for both)
+              .locked = [] { return opts.pause_background ? "On while Pause in background (Gameplay tab) is on." : nullptr; },
+              .hint = hn_mute_background,
+              .sync = [] { return opts.pause_background ? 1 : opts.mute_background; }}, menu::before("output_device"));
 }
 
 } // namespace mkwvk

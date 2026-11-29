@@ -1,5 +1,5 @@
-/* (longshot) Pause in background: the Insert menu's Audio tab (gpu/vk/menu/volume.cpp, HOS_OPT_PAUSE_BACKGROUND, off by
-   default).
+/* (longshot) Pause in background: the Insert menu's Gameplay tab (gpu/vk/menu/gameplay.cpp, HOS_OPT_PAUSE_BACKGROUND, off
+   by default).
    While another window has the focus, or the game's window is minimised, the game holds at the start of its next frame and
    stays held until its window is in front again: no game logic, no frames rendered or presented, no sound, and the CPU and
    the GPU all but idle.
@@ -25,8 +25,9 @@
    host/nn_hid.c game_in_front and host/nn_audio.c's Mute in background decide it. Not in front for PAUSE_SETTLE_NS before
    the game holds: Windows' foreground is nobody's for a moment while it hands it over.
    Pause in background wins over Controller in background (and HOS_INPUT_BACKGROUND): a held game can't be played, so the
-   menu turns that row off while this one is on (gpu/vk/menu/volume.cpp, menu/controller.cpp), and the decision here does
-   not ask for it. Never in a run without a window to come back to: HOS_HEADLESS, HOS_WINDOW_NOACTIVATE (a test run opened behind
+   menu turns that row off while this one is on (gpu/vk/menu/gameplay.cpp, menu/controller.cpp), and the decision here does
+   not ask for it. It turns Mute in background on as well (menu/volume.cpp; the renderer answers HOS_OPT_MUTE_BACKGROUND
+   on while it is on): silence too in the moment before a hold. Never in a run without a window to come back to: HOS_HEADLESS, HOS_WINDOW_NOACTIVATE (a test run opened behind
    the window in front), an input recording played back (HOS_INPUT_PLAY). tests/test_pause_background.py */
 #include "hos.h"
 #include "background_pause.h"

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Included inside sim_turf_detail. Keep native blade decoding centered on the actor.
+// Included inside sim_turf_detail.
 
 inline bool TurfWord(IR::Value value, u32 offset) {
     value = value.Resolve();
@@ -10,70 +10,67 @@ inline bool TurfWord(IR::Value value, u32 offset) {
            inst->Arg(1).IsImmediate() && inst->Arg(1).U32() == offset;
 }
 
-inline bool IsTurfPlaneWord(IR::Value value) {
-    for (u32 offset = 1216; offset <= 1244; offset += 4)
-        if (TurfWord(value, offset)) return true;
-    for (u32 offset = 1280; offset <= 1308; offset += 4)
-        if (TurfWord(value, offset)) return true;
-    return false;
-}
+struct TurfRangeTerm {
+    IR::Value value;
+    u32 axes;
+};
 
-inline bool TurfPlane(IR::Value value, int depth, std::vector<const IR::Inst*>& seen) {
+inline TurfRangeTerm CopyTurfRangeAtActor(IR::Block& block, IR::Block::iterator at, IR::Value value, u32 blades,
+                                         std::vector<std::pair<const IR::Inst*, TurfRangeTerm>>& copies, int depth) {
     value = value.Resolve();
-    if (value.IsImmediate() || depth == 0) return false;
+    if (value.IsImmediate() || depth == 0) return {value, 0};
     const auto* inst = value.InstRecursive();
-    if (inst->GetOpcode() == IR::Opcode::GetCbufF32) return IsTurfPlaneWord(value);
+    const auto found = std::find_if(copies.begin(), copies.end(), [inst](const auto& copy) { return copy.first == inst; });
+    if (found != copies.end()) return found->second;
+    using O = IR::Opcode;
     switch (inst->GetOpcode()) {
-    case IR::Opcode::FPAdd32:
-    case IR::Opcode::FPMul32:
-    case IR::Opcode::FPFma32:
-    case IR::Opcode::BitCastU32F32:
-    case IR::Opcode::BitCastF32U32:
-    case IR::Opcode::Phi: break;
-    default: return false;
+    case O::GetCbufF32:
+        for (u32 axis = 0; axis < 3; ++axis) {
+            if (!TurfWord(value, 64 + 4 * axis)) continue;
+            const auto load = block.PrependNewInst(at, O::LoadStorage32, {IR::Value{blades}, IR::Value{4 * axis}});
+            const auto actor = block.PrependNewInst(at, O::BitCastF32U32, {IR::Value{&*load}});
+            const TurfRangeTerm term{IR::Value{&*actor}, 1u << axis};
+            copies.emplace_back(inst, term);
+            return term;
+        }
+        return {value, 0};
+    case O::FPAdd32:
+    case O::FPMul32:
+    case O::FPFma32:
+    case O::FPRecip32:
+    case O::BitCastF32U32:
+    case O::BitCastU32F32:
+    case O::BitwiseXor32: break;
+    default: return {value, 0};
     }
-    if (std::find(seen.begin(), seen.end(), inst) != seen.end()) return false;
-    seen.push_back(inst);
-    for (size_t i = 0; i < inst->NumArgs(); ++i)
-        if (TurfPlane(inst->Arg(i), depth - 1, seen)) return true;
-    return false;
+
+    IR::Value args[3];
+    u32 axes = 0;
+    for (size_t i = 0; i < inst->NumArgs(); ++i) {
+        const auto arg = CopyTurfRangeAtActor(block, at, inst->Arg(i), blades, copies, depth - 1);
+        args[i] = arg.value;
+        axes |= arg.axes;
+    }
+    if (!axes) return {value, 0};
+    const auto copy = block.PrependNewInst(at, *inst);
+    for (size_t i = 0; i < inst->NumArgs(); ++i) copy->SetArg(i, args[i]);
+    const TurfRangeTerm term{IR::Value{&*copy}, axes};
+    copies.emplace_back(inst, term);
+    return term;
 }
 
-inline void DropTurfFrustum(IR::Program& program) {
-    const auto plane = [](IR::Value value) {
-        std::vector<const IR::Inst*> seen;
-        return TurfPlane(value, 16, seen);
-    };
+// The native pool program normalizes its range term with c3[392] and c3[396].
+// Some variants share the coordinate differences with their frustum tests.
+// Copy the range expression for Link. The original tests keep the camera's
+// coordinates and the current projection's planes, including its aspect and FOV.
+inline void SetTurfRangeOrigin(IR::Program& program, u32 blades) {
     for (IR::Block* block : program.blocks)
         for (IR::Inst& inst : block->Instructions()) {
-            if (inst.GetOpcode() == IR::Opcode::FPOrdGreaterThan32 && plane(inst.Arg(0)))
-                inst.ReplaceUsesWith(IR::Value{false});
-            if (inst.GetOpcode() == IR::Opcode::FPUnordLessThanEqual32) {
-                if (plane(inst.Arg(0))) inst.ReplaceUsesWith(IR::Value{true});
-                else if (plane(inst.Arg(1))) inst.ReplaceUsesWith(IR::Value{false});
-            }
+            if (inst.GetOpcode() != IR::Opcode::FPFma32 || !TurfWord(inst.Arg(1), 392) ||
+                !TurfWord(inst.Arg(2), 396)) continue;
+            const auto at = block->Instructions().iterator_to(inst);
+            std::vector<std::pair<const IR::Inst*, TurfRangeTerm>> copies;
+            const auto range = CopyTurfRangeAtActor(*block, at, inst.Arg(0), blades, copies, 16);
+            if (range.axes == 0b111) inst.SetArg(0, range.value);
         }
-    // The programs can carry unused projection values across control-flow joins.
-    // Remove their remaining view uniforms as well so they cannot influence an output.
-    for (IR::Block* block : program.blocks)
-        for (IR::Inst& inst : block->Instructions()) {
-            if (inst.GetOpcode() != IR::Opcode::GetCbufF32) continue;
-            const IR::Value value{&inst};
-            if (IsTurfPlaneWord(value) || TurfWord(value, 1600) || TurfWord(value, 1604) ||
-                TurfWord(value, 1608) || TurfWord(value, 1612)) inst.ReplaceUsesWith(IR::Value{0.0f});
-        }
-}
-
-inline void DecodeTurfAtActor(IR::Program& program, u32 blades) {
-    for (IR::Block* block : program.blocks)
-        for (IR::Inst& inst : block->Instructions()) {
-            for (u32 axis = 0; axis < 3; ++axis) {
-                if (!TurfWord(IR::Value{&inst}, 64 + 4 * axis)) continue;
-                const auto at = block->Instructions().iterator_to(inst);
-                const auto load = block->PrependNewInst(at, IR::Opcode::LoadStorage32, {IR::Value{blades}, IR::Value{4 * axis}});
-                const auto value = block->PrependNewInst(at, IR::Opcode::BitCastF32U32, {IR::Value{&*load}});
-                inst.ReplaceUsesWith(IR::Value{&*value});
-            }
-        }
-    DropTurfFrustum(program);
 }

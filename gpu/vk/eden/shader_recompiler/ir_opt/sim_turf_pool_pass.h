@@ -424,7 +424,7 @@ inline std::string PatchPoolProducer(IR::Program& program) {
     guards[1]->SetArg(0, RuntimeCapacity(program, guards[1], *out1_at, 0x70, mask, 48));
     in_guards[0]->SetArg(0, RuntimeCapacity(program, in_guards[0], *in_at, input_records.orig,
                                             input_records.mask, 8, true));
-    DecodeTurfAtActor(program, *in_at);
+    SetTurfRangeOrigin(program, *in_at);
     return {};
 }
 

@@ -360,6 +360,23 @@ class Update(unittest.TestCase):
             self.assertIn(want, names)
         self.assertFalse([n for n in names if "local-only" in n or "profile-" in n or "image.bin" in n], names)
 
+    def test_logs_both_layouts(self):
+        # (a folder built flat, then organized by a later build: its old logs and crash records stay in logs/ and
+        # bug-reports/ beside the new ones in diagnostics/, and both are what --logs took before)
+        for rel, text in (("data/image.bin", "image"), ("logs/longshot_log.1.txt", "older"),
+                          ("bug-reports/pending/crash-old.txt", "old crash"), ("bug-reports/local-only/old.dmp", "private"),
+                          ("diagnostics/logs/longshot_log.txt", "line"), ("diagnostics/bug-reports/pending/crash-1.txt", "crash")):
+            os.makedirs(os.path.dirname(os.path.join(self.game, rel)), exist_ok=True)
+            self.write(rel, text)
+        z = update.gather_logs(self.game)
+        import zipfile
+        with zipfile.ZipFile(z) as zf:
+            names = [n.replace("\\", "/") for n in zf.namelist()]
+        for want in ("game/logs/longshot_log.1.txt", "game/bug-reports/pending/crash-old.txt",
+                     "game/diagnostics/logs/longshot_log.txt", "game/diagnostics/bug-reports/pending/crash-1.txt"):
+            self.assertIn(want, names)
+        self.assertFalse([n for n in names if "local-only" in n], names)
+
     def test_with_open_pull_requests(self):
         no_forge = mock.patch.object(update, "open_prs", lambda s: ([{"pr": 51, "title": "feat: fifty-one", "author": "a",
                                                                       "sha": "", "draft": False, "mergeable": True}], ""))

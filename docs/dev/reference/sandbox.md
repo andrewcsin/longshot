@@ -497,7 +497,7 @@ network) is the builder's channel's.
 
 ### What keeps an ACL
 
-Granted by the builder (`SetNamedSecurityInfoW`) because Windows itself opens it as the container, or the game opens it
+Granted by the builder (`SetSecurityInfo` on a handle opened once, the link itself and never its target: a reparse point, or a real path not its own, is refused) because Windows itself opens it as the container, or the game opens it
 too often to ask:
 
 - the **program folder** (`bin\`: the exe and its DLLs, read): Windows' loader maps them as the container, which no

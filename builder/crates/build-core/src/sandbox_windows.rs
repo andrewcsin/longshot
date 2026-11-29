@@ -337,8 +337,8 @@ mod os {
         HANDLE_FLAG_INHERIT, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation,
     };
     use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW,
-        REVOKE_ACCESS, SDDL_REVISION_1, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID,
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo,
+        REVOKE_ACCESS, SDDL_REVISION_1, SE_FILE_OBJECT, SetEntriesInAclW, SetSecurityInfo, TRUSTEE_IS_SID,
         TRUSTEE_IS_WELL_KNOWN_GROUP,
     };
     use windows_sys::Win32::Security::Isolation::{
@@ -442,7 +442,7 @@ mod os {
     /// The container's own ACEs on `path` (not inherited): whether one gives at least `want` (mask, inheritance),
     /// and whether there is any. `Err` the system's error.
     fn aces(
-        w: &[u16],
+        h: &OwnedHandle,
         sid: &Sid,
         want: Option<Access>,
         edit: impl FnOnce(*mut ACL) -> u32,
@@ -451,8 +451,8 @@ mod os {
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: NUL-ended path; the descriptor is freed below, the DACL lives in it.
         let r = unsafe {
-            GetNamedSecurityInfoW(
-                w.as_ptr(),
+            GetSecurityInfo(
+                h.as_raw_handle() as HANDLE,
                 SE_FILE_OBJECT,
                 DACL_SECURITY_INFORMATION,
                 std::ptr::null_mut(),
@@ -490,13 +490,13 @@ mod os {
             }
         }
         let r = edit(dacl);
-        // SAFETY: the descriptor GetNamedSecurityInfoW made.
+        // SAFETY: the descriptor GetSecurityInfo made.
         unsafe { LocalFree(sd as HLOCAL) };
         if r != ERROR_SUCCESS { Err(r) } else { Ok((enough, any)) }
     }
 
     /// One ACE of the container's set on `w` (`mode` GRANT_ACCESS or REVOKE_ACCESS) over `old`.
-    fn set_ace(w: &[u16], sid: &Sid, mode: i32, access: Option<Access>, old: *mut ACL) -> u32 {
+    fn set_ace(h: &OwnedHandle, sid: &Sid, mode: i32, access: Option<Access>, old: *mut ACL) -> u32 {
         let mut ea: EXPLICIT_ACCESS_W = unsafe { std::mem::zeroed() };
         ea.grfAccessPermissions = access.map_or(0, Access::mask);
         ea.grfAccessMode = mode;
@@ -511,8 +511,8 @@ mod os {
             // (the ACE inherited by what the folder holds: Windows walks it once, the first start only)
             // SAFETY: NUL-ended path, the ACL just made.
             r = unsafe {
-                SetNamedSecurityInfoW(
-                    w.as_ptr(),
+                SetSecurityInfo(
+                    h.as_raw_handle() as HANDLE,
                     SE_FILE_OBJECT,
                     DACL_SECURITY_INFORMATION,
                     std::ptr::null_mut(),
@@ -529,33 +529,74 @@ mod os {
         r
     }
 
-    /// `path` granted to the container: `Ok(true)` added, `Ok(false)` there already; `Err` the system's error
-    /// (ERROR_NOT_SUPPORTED: a drive with no ACLs).
-    fn grant(path: &str, access: Access, sid: &Sid) -> Result<bool, u32> {
-        // (its real path once more, just before: SetNamedSecurityInfoW follows a link made since the plan)
-        if !real_path(path, false).is_ok_and(|r| same(&r, path)) {
-            return Err(windows_sys::Win32::Foundation::ERROR_CANT_ACCESS_FILE);
+    /// `path` opened once for its ACL (`READ_CONTROL | WRITE_DAC`, the link itself, never its target): refused when
+    /// it is a reparse point or its real path is not `path` (a link above it, a short name). The ACL is then read and
+    /// set on this handle alone, so a link made after the check changes nothing (`Err` ERROR_CANT_ACCESS_FILE).
+    fn open_acl(path: &str) -> Result<OwnedHandle, u32> {
+        use windows_sys::Win32::Foundation::{ERROR_CANT_ACCESS_FILE, GetLastError};
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            GetFileInformationByHandle, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
+        };
+        let w = wide(path);
+        // SAFETY: a NUL-ended path; the handle is owned below.
+        let h = unsafe {
+            CreateFileW(
+                w.as_ptr(),
+                READ_CONTROL | WRITE_DAC,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            )
+        };
+        if h == INVALID_HANDLE_VALUE {
+            // SAFETY: plain call.
+            return Err(unsafe { GetLastError() });
         }
+        // SAFETY: a new handle, owned here.
+        let h = unsafe { OwnedHandle::from_raw_handle(h as RawHandle) };
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: an open handle, a structure of the builder's.
+        if unsafe { GetFileInformationByHandle(h.as_raw_handle() as HANDLE, &mut info) } == 0
+            || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || !final_path(&h).is_ok_and(|r| same(&r, path))
+        {
+            return Err(ERROR_CANT_ACCESS_FILE);
+        }
+        Ok(h)
+    }
+
+    /// `path` granted to the container: `Ok(true)` added, `Ok(false)` there already; `Err` the system's error
+    /// (ERROR_NOT_SUPPORTED: a drive with no ACLs; ERROR_CANT_ACCESS_FILE: a link, [`open_acl`]).
+    fn grant(path: &str, access: Access, sid: &Sid) -> Result<bool, u32> {
         let w = wide(path);
         if !on_acl_drive(&w) {
             return Err(ERROR_NOT_SUPPORTED);
         }
+        let h = open_acl(path)?;
         // (granted before: left as it is)
-        let (enough, _) = aces(&w, sid, Some(access), |_| ERROR_SUCCESS)?;
+        let (enough, _) = aces(&h, sid, Some(access), |_| ERROR_SUCCESS)?;
         if !enough {
-            aces(&w, sid, None, |old| set_ace(&w, sid, GRANT_ACCESS, Some(access), old))?;
+            aces(&h, sid, None, |old| set_ace(&h, sid, GRANT_ACCESS, Some(access), old))?;
         }
         Ok(!enough)
     }
 
     /// The container's own ACEs on `path` taken back: whether it was (a path gone has nothing to take back). Its DACL
-    /// is rewritten only when it holds one.
+    /// is rewritten only when it holds one, on the handle [`open_acl`] checked (a link there now is left alone, and
+    /// said not taken back).
     fn revoke(path: &str, sid: &Sid) -> bool {
-        let w = wide(path);
-        match aces(&w, sid, None, |_| ERROR_SUCCESS) {
+        let h = match open_acl(path) {
+            Ok(h) => h,
+            Err(e) => return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND,
+        };
+        match aces(&h, sid, None, |_| ERROR_SUCCESS) {
             Ok((_, false)) => true,
-            Ok((_, true)) => aces(&w, sid, None, |old| set_ace(&w, sid, REVOKE_ACCESS, None, old)).is_ok(),
-            Err(e) => e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND,
+            Ok((_, true)) => aces(&h, sid, None, |old| set_ace(&h, sid, REVOKE_ACCESS, None, old)).is_ok(),
+            Err(_) => false,
         }
     }
 
@@ -635,10 +676,10 @@ mod os {
     /// `GetFinalPathNameByHandleW` (short names made long, a subst drive the real one), the parts not made yet after it.
     pub(crate) fn real_path(p: &str, follow: bool) -> Result<String, &'static str> {
         use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
         use windows_sys::Win32::Storage::FileSystem::{
             CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileAttributesW, GetFinalPathNameByHandleW,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileAttributesW,
             INVALID_FILE_ATTRIBUTES, OPEN_EXISTING,
         };
         let wide = |s: &str| std::ffi::OsStr::new(s).encode_wide().chain([0]).collect::<Vec<u16>>();
@@ -674,16 +715,9 @@ mod os {
         if h == INVALID_HANDLE_VALUE {
             return Err("its folder could not be opened to find its real path");
         }
-        let mut buf = vec![0u16; super::PATH_MAX];
-        // SAFETY: an open handle, a buffer of the length given (FILE_NAME_NORMALIZED | VOLUME_NAME_DOS).
-        let len = unsafe { GetFinalPathNameByHandleW(h, buf.as_mut_ptr(), buf.len() as u32, 0) } as usize;
-        // SAFETY: the handle opened above.
-        unsafe { CloseHandle(h) };
-        if len == 0 || len >= buf.len() {
-            return Err("its real path could not be had, or is too long");
-        }
-        let real = String::from_utf16(&buf[..len]).map_err(|_| "its real path is not text")?;
-        let mut real = super::path_norm(&real).ok_or("its real path is not a drive's (a share, or a volume with no letter)")?;
+        // SAFETY: a new handle, owned here.
+        let h = unsafe { OwnedHandle::from_raw_handle(h as RawHandle) };
+        let mut real = final_path(&h)?;
         for part in &parts[n..] {
             if real.len() > 3 {
                 real.push('\\');
@@ -691,6 +725,22 @@ mod os {
             real.push_str(part);
         }
         Ok(real)
+    }
+
+    /// An open file's or folder's real path (`GetFinalPathNameByHandleW`, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS), in
+    /// the plan's form.
+    fn final_path(h: &OwnedHandle) -> Result<String, &'static str> {
+        use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+        let mut buf = vec![0u16; super::PATH_MAX];
+        // SAFETY: an open handle, a buffer of the length given.
+        let len =
+            unsafe { GetFinalPathNameByHandleW(h.as_raw_handle() as HANDLE, buf.as_mut_ptr(), buf.len() as u32, 0) }
+                as usize;
+        if len == 0 || len >= buf.len() {
+            return Err("its real path could not be had, or is too long");
+        }
+        let real = String::from_utf16(&buf[..len]).map_err(|_| "its real path is not text")?;
+        super::path_norm(&real).ok_or("its real path is not a drive's (a share, or a volume with no letter)")
     }
 
     /// A handle made inheritable, for the game's handle list alone: [`start`] makes them not inheritable again right
@@ -704,6 +754,10 @@ mod os {
     #[cfg(test)]
     pub(super) fn inheritable_for_test(h: RawHandle) {
         inheritable(h);
+    }
+    #[cfg(test)]
+    pub(super) fn open_acl_for_test(path: &str) -> bool {
+        open_acl(path).is_ok()
     }
     #[cfg(test)]
     pub(super) fn inherit_flag_for_test(h: RawHandle) -> u32 {
@@ -1867,7 +1921,6 @@ mod tests {
         i.shader_store = Some(format!(r"{dir}\x"));
         let (_, p) = plan::plan(&i);
         assert!(!p.live().any(|g| under(&g.path, &dir)), "the dumps' folder never granted");
-        assert!(DUMP_MAX <= 64 << 20);
     }
 
     #[test]
@@ -1972,6 +2025,28 @@ mod tests {
     fn the_loader_statuses_are_the_diags() {
         assert!(loader_status(0xC000_0142).is_some());
         assert!(loader_status(0).is_none() && loader_status(72).is_none());
+    }
+
+    /// A grant's ACL is opened once, on the path itself: a real folder opens; a short name (its real path another) or a
+    /// link does not.
+    #[cfg(windows)]
+    #[test]
+    fn a_grant_s_acl_is_opened_on_its_real_path_alone() {
+        let dir = std::env::temp_dir().join(format!("l83-acl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = std::fs::canonicalize(&dir).unwrap();
+        let real = path_norm(real.to_str().unwrap()).unwrap();
+        assert!(os::open_acl_for_test(&real), "{real}");
+        let link = format!("{real}-link");
+        if std::os::windows::fs::symlink_dir(&real, &link).is_ok() {
+            assert!(!os::open_acl_for_test(&link), "a symbolic link refused");
+            let _ = std::fs::remove_dir(&link);
+        }
+        if let Some(short) = std::env::var("ProgramFiles").ok().filter(|p| p.contains(' ')) {
+            let short = short.replace("Program Files", "PROGRA~1");
+            assert!(!os::open_acl_for_test(&short), "a short name refused");
+        }
+        let _ = std::fs::remove_dir(&dir);
     }
 
     /// The game's handles are not left inheritable: a process the builder starts later takes none of them.

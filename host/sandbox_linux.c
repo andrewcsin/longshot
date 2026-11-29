@@ -80,6 +80,9 @@ int hos_atomic_copy_file(const char *from, const char *to);
 #define LL_RULE_PATH_BENEATH 1
 #define SECCOMP_SET_MODE_FILTER_ 1u
 #define SECCOMP_FILTER_FLAG_TSYNC_ 1u
+/* (no Spectre v4 mitigation forced on the game's threads by the filter: older kernels' seccomp turned on SSBD for every
+   filtered thread, a cost on every thread with nothing to protect here) */
+#define SECCOMP_FILTER_FLAG_SPEC_ALLOW_ 4u
 #if defined(__x86_64__)
 #define SBX_ARCH_NATIVE SBX_ARCH_X86_64
 #elif defined(__aarch64__)
@@ -788,14 +791,19 @@ static int apply_seccomp(int threads) {
     if (n) {
         struct sbx_fprog f = {(unsigned short)n, prog};
         SBX_PRCTL(PR_SET_NO_NEW_PRIVS, 1);
-        long r = SBX_SYSCALL(SYS_seccomp, SECCOMP_SET_MODE_FILTER_, SECCOMP_FILTER_FLAG_TSYNC_, &f);
+        unsigned spec = SECCOMP_FILTER_FLAG_SPEC_ALLOW_;
+        long r = SBX_SYSCALL(SYS_seccomp, SECCOMP_SET_MODE_FILTER_, SECCOMP_FILTER_FLAG_TSYNC_ | spec, &f);
+        if (r < 0 && errno == EINVAL) { /* (a kernel before 4.17 knows no SPEC_ALLOW) */
+            spec = 0;
+            r = SBX_SYSCALL(SYS_seccomp, SECCOMP_SET_MODE_FILTER_, SECCOMP_FILTER_FLAG_TSYNC_, &f);
+        }
         int every = 1;
         if (r != 0) {
             /* (TSYNC refused: a positive answer is a thread it could not sync, -1 the filter itself. With no other thread the
                calling one is all there is) */
             say("sandbox: seccomp's TSYNC was refused (%s): %s", r > 0 ? "a thread could not take it" : strerror(errno),
                 threads <= 1 ? "this thread alone, the only one" : "the threads already running stay outside");
-            r = SBX_SYSCALL(SYS_seccomp, SECCOMP_SET_MODE_FILTER_, 0u, &f);
+            r = SBX_SYSCALL(SYS_seccomp, SECCOMP_SET_MODE_FILTER_, spec, &f);
             every = 0;
         }
         if (r == 0) {

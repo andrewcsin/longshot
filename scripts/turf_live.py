@@ -107,14 +107,16 @@ def control_window(socket):
     def preset_changed(_event):
         pending.pop("blades", None)
         pending.pop("reach", None)
+        if preset_box.get() == "Default":
+            pending.pop("fade_start", None)
         pending["preset"] = preset_box.current()
 
     preset_box.bind("<<ComboboxSelected>>", preset_changed)
 
     rows = (
-        ("blades", "Density", 0, 150, 29),
+        ("blades", "Density", 0, 150, 55),
         ("reach", "Reach in game units", 1, 100, 41),
-        ("fade_start", "Fade start (% of Reach)", 0, 43, 43),
+        ("fade_start", "Fade start (% of Reach)", 0, 43, 0),
     )
     for index, (name, label, low, high, default) in enumerate(rows, 1):
         fields[name] = tk.StringVar(value=str(default))

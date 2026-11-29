@@ -128,7 +128,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Rescan ReShade presets | Refreshes the user preset list and reloads the selected file (with User selected). | — |
 | | Anisotropic filtering | Game's, 2x, 4x, 8x, 16x | 16x |
 | | Grass distance | Game's, 2x, 3x, 4x: how far the short grass blades reach | Game's |
-| | Simulated turf | Choose Off, Low, Default, High or Max, or adjust Density, Reach and Fade start for the flowing turf around Link. Changes apply live and are saved in `longshot_options.ini`. | Default, Density 29, Reach 41 and Fade start 43% |
+| | Simulated turf | Choose Off, Low, Default, High or Max, or adjust Density, Reach and Fade start for the flowing turf around Link. Changes apply live and are saved in `longshot_options.ini`. | Default, Density 55, Reach 41 and Fade start 0% |
 | | Shadow resolution | Auto (for the card's memory), Game's (1600), High (2200), Highest (3072): the sun's shadow maps, applies at once; Highest also keeps the nearest shadows from shimmering as much | Auto |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
@@ -225,10 +225,10 @@ takes one away; a bottle with something in it stays.
   with DLSS, FSR 3.1 or FSR 4, the preset's resolution becomes their nearest mode. Changing most other rows yourself
   sets it to Custom.
 - **Simulated turf** controls the flowing turf around Link. **Density** sets how many blades a full-size patch can hold.
-  **Turf preset** offers Off, Low (30 Density, 20 Reach), Default (29, 41), High (150, 50), and Max (150, 100). Off disables turf by
+  **Turf preset** offers Off, Low (30 Density, 20 Reach), Default (55, 41), High (150, 50), and Max (150, 100). Off disables turf by
   setting Density to 0 and keeps the selected Reach.
   **Reach** sets how far from Link the turf extends. **Fade start** sets where turf begins to thin, from 0% to 43% of Reach.
-  It defaults to 43% and stays where you set it when you change presets. The taper reaches zero at Reach.
+  The Default preset sets Fade start to 0%. Other presets keep your chosen Fade start. The taper reaches zero at Reach.
   The page shows the busiest turf mesh pool's usage as a percentage of the GPU workgroup limit. When the fade steepens
   automatically, the page shows the usage at activation and the live auto-adjusted usage. **Grass distance** controls the
   short decorative blades separately.

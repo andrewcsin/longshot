@@ -37,7 +37,7 @@ MENU_MODULE(sim_turf) {
 
     auto page = menu::page("sim_turf_settings");
     page.row({.key = "sim_turf_actor_preset", .label = "Turf preset",
-              .help = "Sets Density and Reach. Editing them by hand shows Custom if they differ from the presets.",
+              .help = "Sets Density and Reach. Default also restores Fade start.",
               .kind = menu::Kind::Choice,
               .value = &turf_preset, .lo = 0, .hi = sim_turf_population::preset_count - 1, .preset_exempt = true,
               .text = [](int v) -> std::string {
@@ -46,7 +46,8 @@ MENU_MODULE(sim_turf) {
               .step_fn = sim_turf_population::step_preset,
               .on_change = apply_turf_preset,
               .unsaved = true,
-              .sync = [] { return sim_turf_population::matching_preset({turf_density, turf_reach}); }}, menu::order(0));
+              .sync = [] { return sim_turf_population::matching_preset({turf_density, turf_reach, turf_fade_start}); }},
+             menu::order(0));
     page.row({.key = "sim_turf_actor_blades", .label = "Density",
               .help = "Maximum blades for a full-size patch. Set to 0 to disable simulated turf.",
               .kind = menu::Kind::Slider,

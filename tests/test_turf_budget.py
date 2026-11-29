@@ -76,7 +76,7 @@ int main() {
         }
         return count;
     };
-    constexpr float fade_start = mkwvk::sim_turf_population::default_settings.fade_start / 100.0f;
+    constexpr float fade_start = mkwvk::sim_turf_population::max_fade_start / 100.0f;
     static_assert(fade_start == 0.43f);
     pc.fade_power = mkwvk::sim_turf_population::applied_fade_power(1);
     const uint near_fade = requested(0.06f);
@@ -136,24 +136,24 @@ int main() {
     constexpr Limits roomy{34'000'000, 35'000'000, 36'000'000};
     static_assert(roomy.capacity() == 34'000'000);
     constexpr uint32_t limit = 65'535;
-    static_assert(mkwvk::sim_turf_population::default_density == 29);
-    static_assert(mkwvk::sim_turf_population::default_reach == 41);
     using namespace mkwvk::sim_turf_population;
+    static_assert(default_settings.density == 55 && default_settings.reach == 41 && default_settings.fade_start == 0);
     static_assert(matching_preset({0, 57}) == 0 && preset_settings(0, {70, 57}).reach == 57);
     static_assert(matching_preset({30, 20}) == 1);
-    static_assert(matching_preset(default_settings) == 2);
+    static_assert(matching_preset(default_settings) == default_preset);
     static_assert(matching_preset({150, 50}) == 3);
     static_assert(matching_preset({150, 100}) == preset_count - 1);
     static_assert(matching_preset({70, 35}) == custom_preset);
-    static_assert(matching_preset({29, 41, 12}) == matching_preset(default_settings));
-    static_assert(preset_settings(4, {29, 41, 12}).fade_start == 12);
+    static_assert(matching_preset({55, 41, 12}) == custom_preset);
+    static_assert(preset_settings(default_preset, {70, 57, 12}).fade_start == 0);
+    static_assert(preset_settings(4, {55, 41, 12}).fade_start == 12);
     static_assert(step_preset(custom_preset, 1) == 0 && step_preset(custom_preset, -1) == preset_count - 1);
     static_assert(step_preset(0, -1) == preset_count - 1 && step_preset(preset_count - 1, 1) == 0);
     constexpr auto key = pack_settings(default_settings);
-    constexpr auto earlier_start = pack_settings({29, 41, 12});
-    static_assert(key != earlier_start && pack_settings({0, 1, 0}) != 0);
-    constexpr auto decoded = unpack_settings(earlier_start);
-    static_assert(decoded.density == 29 && decoded.reach == 41 && decoded.fade_start == 12);
+    constexpr auto later_start = pack_settings({55, 41, 12});
+    static_assert(key != later_start && pack_settings({0, 1, 0}) != 0);
+    constexpr auto decoded = unpack_settings(later_start);
+    static_assert(decoded.density == 55 && decoded.reach == 41 && decoded.fade_start == 12);
     static_assert(applied_fade_power(2) > applied_fade_power(1));
     AutoFade fade;
     assert(fade.begin(key, 100) == 1);
@@ -170,9 +170,9 @@ int main() {
     }
     fade.observe(key, 2, 10'001, limit + 50, limit);
     assert(fade.begin(key, 10'002) == 3 && fade.trigger_groups == limit + 1);
-    assert(fade.begin(earlier_start, 10'003) == 1);
+    assert(fade.begin(later_start, 10'003) == 1);
     fade.observe(key, 1, 10'003, limit + 1, limit);  // queued sample from the old settings
-    assert(fade.begin(earlier_start, 10'004) == 1 && fade.trigger_groups == 0);
+    assert(fade.begin(later_start, 10'004) == 1 && fade.trigger_groups == 0);
     std::puts("PASS: percentage fade, footprint scaling, storage capacity, and automatic workgroup ceiling");
 }
 """

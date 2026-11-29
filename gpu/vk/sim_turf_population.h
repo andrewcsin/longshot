@@ -13,15 +13,16 @@ namespace mkwvk::sim_turf_population {
 inline constexpr uint32_t ring_capacity = 8192;
 inline constexpr uint64_t ring_bytes = (ring_capacity * 2 + 2) * sizeof(uint32_t);
 inline constexpr uint32_t max_blades_per_patch = 150;
-inline constexpr int default_density = 29;
+inline constexpr int default_density = 55;
 inline constexpr int default_reach = 41;
+inline constexpr int default_fade_start = 0;
 inline constexpr int max_reach = 100;
 inline constexpr int max_fade_start = 43;
 inline constexpr float base_fade_power = 1.25f;
 
 struct Settings {
     int density, reach;
-    int fade_start = max_fade_start;
+    int fade_start = default_fade_start;
 };
 
 struct Preset {
@@ -39,16 +40,19 @@ inline constexpr std::array presets{
 };
 inline constexpr int preset_count = static_cast<int>(presets.size());
 inline constexpr int custom_preset = -1;
+inline constexpr int default_preset = 2;
 
 constexpr Settings preset_settings(int preset, Settings current) {
     const Settings chosen = presets[preset].settings;
-    return {chosen.density, chosen.reach ? chosen.reach : current.reach, current.fade_start};
+    return {chosen.density, chosen.reach ? chosen.reach : current.reach,
+            preset == default_preset ? chosen.fade_start : current.fade_start};
 }
 
 constexpr int matching_preset(Settings current) {
     for (int i = 0; i < preset_count; ++i) {
         const Settings chosen = preset_settings(i, current);
-        if (current.density == chosen.density && current.reach == chosen.reach) return i;
+        if (current.density == chosen.density && current.reach == chosen.reach &&
+            current.fade_start == chosen.fade_start) return i;
     }
     return custom_preset;
 }

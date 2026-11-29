@@ -922,6 +922,20 @@ def seed_play_state(game, rt):
                 clone(s, t)
 
 
+def runtime_builder(d, packs):
+    """The builder that prepares and starts a runtime of base d with packs: LONGSHOT_BUILD's, else the last pack's own (a
+    pack is built by its checkout's builder, which knows the game it brings: an older base's builder starts the game by
+    its old name, which is the base's own game beside the pack's), else the base's"""
+    named = os.environ.get("LONGSHOT_BUILD")
+    if named:
+        return named
+    for p in reversed(packs):
+        own = os.path.join(d, "packs", p, BUILDER_NAME)
+        if os.path.isfile(own):
+            return own
+    return os.path.join(d, BUILDER_NAME)
+
+
 def cmd_rt(a):
     d, rt = os.path.abspath(a.dir), os.path.abspath(a.runtime)
     b = read_base(d)
@@ -970,10 +984,11 @@ def cmd_rt(a):
         say("%s: the shader translator changed: its caches dropped (%d files), the base's taken" % (rt, dropped))
     seed_play_state(b["game"], rt)
     seed_shared(rt)   # (what the base had none of: the shared shader cache's)
+    program = runtime_builder(d, a.packs)
     if needs_prepare:
-        prepare(rt, os.environ.get("LONGSHOT_BUILD") or os.path.join(d, BUILDER_NAME))
+        prepare(rt, program)
     with open(os.path.join(rt, "dev_packs.json"), "w", encoding="utf-8") as f:
-        json.dump({"base": b["commit"], "builder": os.path.abspath(os.environ.get("LONGSHOT_BUILD") or os.path.join(d, BUILDER_NAME)),
+        json.dump({"base": b["commit"], "builder": os.path.abspath(program),
                    "packs": a.packs, "modules": {m[0]: sha(os.path.join(rt, m[0])) for m in MODULES},
                    "layout": RT_LAYOUT, "files": sorted(want)}, f, indent=1)
     say("%s: the base %s%s (%s)" % (rt, b["commit"][:8], "".join(", %s from %s" % (m, over[m][0]) for m in (GAME, RENDERER) if m in over),

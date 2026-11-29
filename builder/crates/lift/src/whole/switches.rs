@@ -149,6 +149,18 @@ impl<'s> Layout<'s> {
     }
 }
 
+/// `image` with every switch off: the game's own bytes wherever a switch writes. The lift's image has every switch on
+/// (the read stage builds the mods' patches in), but a guest profile recorded without the mods counts the game's own
+/// code: a switched function is also looked up in it by this view's hash (whole::profile_hashes).
+pub fn game_view(image: &image::Image, s: &Switches) -> image::Image {
+    let mut view = image.clone();
+    let base = image.module("main").map_or(image.base(), |m| m.base);
+    for p in &s.places {
+        view.set_byte(base.wrapping_add(p.offset), p.game);
+    }
+    view
+}
+
 /// The places a call may go in the game's own words, or a switch's alone, where the switches write code: entries
 /// before the discovery, so that a version that calls one has a function to call.
 pub fn entries(image: &image::Image, s: &Switches) -> BTreeSet<u64> {

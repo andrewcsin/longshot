@@ -553,6 +553,49 @@ fn a_function_a_switch_changes_is_lifted_for_each_state_and_tests_the_switch() {
 }
 
 #[test]
+fn a_function_a_switch_changes_keeps_the_counts_of_a_profile_of_the_game_s_own_code() {
+    // (as above: f0's `bl X` made a nop by a mod's switch, built in on)
+    let dir = scratch("switch-profile");
+    let mut o = options(&dir);
+    let x = BASE + 0x40;
+    let mut mem = std::fs::read(o.image.join("image.bin")).unwrap();
+    put(&mut mem, x, &0xd65f_03c0u32.to_le_bytes());
+    put(&mut mem, F0 + 4, &0xd503_201fu32.to_le_bytes());
+    std::fs::write(o.image.join("image.bin"), &mem).unwrap();
+    let bl_x = 0x9400_0000u32 | ((x - (F0 + 4)) / 4) as u32;
+    let mut table = String::from("# test\nswitch\t0\ta/mod\n");
+    for (i, (game, nop)) in bl_x.to_le_bytes().into_iter().zip(0xd503_201fu32.to_le_bytes()).enumerate() {
+        let off = F0 + 4 - BASE + i as u64;
+        table.push_str(&format!("write\t{off:x}\t{game:02x}\tgame\nwrite\t{off:x}\t{nop:02x}\t0\n"));
+    }
+    o.switches = switches::Switches::parse(&table).unwrap();
+    // (a profile recorded without the mod: f0 hashed by the game's own words, the bl there)
+    let image = image::Image::load(&o.image).unwrap();
+    let (plan, switched) = discover_switched(&o, &image, &quiet()).unwrap();
+    assert!(switched.contains_key(&F0));
+    let game = switches::game_view(&image, &o.switches);
+    let pcs: Vec<u64> = plan.functions[&F0].pcs().collect();
+    let own = profile::code_hash(pcs.iter().map(|&pc| game.insn(pc).unwrap_or(0)));
+    let built = profile::code_hash(pcs.iter().map(|&pc| image.insn(pc).unwrap_or(0)));
+    assert_ne!(own, built, "the switch changes f0's words");
+    let p = dir.join("guest.profile");
+    std::fs::write(&p, format!("longshot-guest-profile 1 build x\nf {F0:x} {own:x} 4242\nb {F0:x} 4242\n")).unwrap();
+    o.profiling = Profiling::Use { path: p, share: 1.0, max: 10 };
+    run(&o, &quiet()).unwrap();
+    let name = std::fs::read_dir(&o.gen_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .find(|n| n.ends_with(&format!("{F0:08x}.ll")))
+        .expect("f0's unit");
+    assert!(name.starts_with("lifted_hot_"), "f0 is hot by the profile's counts: {name}");
+    let unit = std::fs::read_to_string(o.gen_dir.join(&name)).unwrap();
+    let version = mir::version_symbol(F0, 0);
+    let (body, other) = unit.split_at(unit.find(&format!("define void @{version}(")).unwrap());
+    assert!(body.contains("function_entry_count\", i64 4242"), "the function keeps its counts: {body}");
+    assert!(other.contains("function_entry_count\", i64 4242"), "and its version, which runs switched off: {other}");
+}
+
+#[test]
 fn the_switch_table_is_read_as_the_lift_needs_it() {
     let t = "# x\nswitch\t0\ta\nswitch\t1\tb\nwrite\t10\taa\tgame\nwrite\t10\t01\t0\nwrite\t10\t02\t1\n\
              write\t20\t00\tgame\nwrite\t20\t05\talways\n";

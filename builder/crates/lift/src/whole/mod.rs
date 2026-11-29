@@ -532,7 +532,7 @@ impl Session {
         }
         r.log(format!("lift: {} functions changed by the edits", edits.functions.len()));
         let build = image.module("main").map(|m| m.build_id.clone()).unwrap_or_default();
-        let hashes: BTreeMap<u64, u64> = plan
+        let mut hashes: BTreeMap<u64, u64> = plan
             .functions
             .iter()
             .map(|(&e, f)| (e, profile::code_hash(f.pcs().map(|pc| image.insn(pc).unwrap_or(0)))))
@@ -540,6 +540,13 @@ impl Session {
         let (profile, hot) = match &o.profiling {
             Profiling::Use { path, share, max } => {
                 let p = profile::Profile::load(path).map_err(|e| Error::format("the guest profile", e.to_string()))?;
+                let kept = profile_hashes(&mut hashes, &p, &image, &plan, &switched, &o.switches);
+                if kept > 0 {
+                    r.log(format!(
+                        "lift: {kept} functions the mods' switches change keep their guest-profile counts (by the \
+                         game's own code)"
+                    ));
+                }
                 let hot = hot_functions(&p, &plan, &|e| hashes[&e], *share, *max);
                 (Some(p), hot)
             }
@@ -706,7 +713,7 @@ impl Session {
             }
             let before = m.size();
             let runs = self.runs(entry);
-            for (i, f) in std::iter::once(lifted.body).chain(versions).enumerate() {
+            for f in std::iter::once(lifted.body).chain(versions) {
                 let mut body = passes::split(f, self.o.split);
                 if body.len() > 1 {
                     split += 1;
@@ -719,8 +726,9 @@ impl Session {
                 }
                 // (a split function: its pieces first, then the trampoline of its name)
                 body.rotate_left(1);
-                // (a version: no profile counts, which are the function's)
-                let runs = if i == 0 { runs } else { llvm::Runs { hash: runs.hash, ..llvm::Runs::default() } };
+                // (a version takes the function's counts and placement: they are by block address, and a version is the
+                // same code but for the words its switches write. With the switches off by default, a version is what
+                // runs: without the counts it lost its branch weights, its entry count and its hot or cold placement)
                 for f in &body {
                     m.add(f, runs);
                 }
@@ -861,6 +869,37 @@ fn write_unit(s: &Session, previous: &BTreeMap<String, Listed>, unit: &Unit) -> 
     }
     let Made { counted, marks, simplified, split, pieces, unsupported, .. } = made;
     Ok(Done { listed, written: !same, counted, marks, simplified, split, pieces, unsupported })
+}
+
+/// The hashes the switched functions are looked up by in the profile `p`: each one's own (the lift's image, every
+/// switch on) when the profile has it so, else the game's own code's (every switch off: a profile recorded without the
+/// mods, as the shipped one is) when the profile has that. Without it a function a mod patches lost its counts, its
+/// hot unit and its cold placement. Returns how many were given the game's hash.
+fn profile_hashes(
+    hashes: &mut BTreeMap<u64, u64>,
+    p: &profile::Profile,
+    image: &image::Image,
+    plan: &cfg::plan::Plan,
+    switched: &BTreeMap<u64, switches::Switched>,
+    s: &switches::Switches,
+) -> usize {
+    if switched.is_empty() {
+        return 0;
+    }
+    let game = switches::game_view(image, s);
+    let mut kept = 0;
+    for &entry in switched.keys() {
+        let (Some(f), Some(h)) = (plan.functions.get(&entry), hashes.get_mut(&entry)) else { continue };
+        if p.function(entry, *h).is_some() {
+            continue;
+        }
+        let own = profile::code_hash(f.pcs().map(|pc| game.insn(pc).unwrap_or(0)));
+        if own != *h && p.function(entry, own).is_some() {
+            *h = own;
+            kept += 1;
+        }
+    }
+    kept
 }
 
 /// The hot functions of a profile: those that ran most, hottest first, until they hold `share` of everything counted

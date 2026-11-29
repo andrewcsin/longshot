@@ -203,8 +203,11 @@ def wiring():
     for call in ("fill_here(in)", "device_report_text()", "host->game_settings_changed(changed, sizeof changed);", "bug_report::start("):
         check(call in save, "bug_report_save does not call " + call)
     # (the report's folder and the logs are the game folder's: the settings file is in the user folder, vk_paths.h options_path)
-    check("in.game_dir = game_folder_path();" in save and "ini_path()" not in save,
-          "bug_report_save does not take the game folder (game_folder_path) for the report and the logs")
+    # (the game folder's logs/ and bug-reports/, an organized folder's under diagnostics/ (#2708): where the builder
+    # writes longshot_log.txt too, build_core::game_layout::diagnostics)
+    check('in.game_dir = game_folder_path() + (organized_game() ? "diagnostics/" : "");' in save and "ini_path()" not in save,
+          "bug_report_save does not take the game folder (game_folder_path, diagnostics/ in an organized one) for the "
+          "report and the logs")
     picture = menu[menu.index("bool bug_report_picture(const char* path, uint64_t ticket) {"):]
     picture = picture[:picture.index("\n}\n")]
     check("in.ask_picture = bug_report_picture;" in save and "shot_ask_next(path," in picture and

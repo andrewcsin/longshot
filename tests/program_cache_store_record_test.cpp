@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <future>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -23,6 +24,7 @@
 #else
 #include <fcntl.h>
 #include <sys/file.h>
+#include <dlfcn.h>
 #include "windows.h"   // (host/posix: the Windows names the renderer's Linux build gets, as vk_progcache.cpp does there)
 #endif
 
@@ -64,8 +66,8 @@ int main(int argc, char** argv) {
         if (mkwvk::test_cache_dir.back() != '/' && mkwvk::test_cache_dir.back() != '\\') mkwvk::test_cache_dir += '/';
         mkwvk::disk_init();
         std::printf("disk_on %d\nstore_on %d\nstore_id %08x\nstore_folder %s\nkeys %zu\n", mkwvk::disk_on ? 1 : 0,
-                    mkwvk::store_on ? 1 : 0, mkwvk::store_on ? mkwvk::store.id() : 0u,
-                    mkwvk::store_on ? mkwvk::store.folder().c_str() : "", mkwvk::disk_records.size());
+                    mkwvk::store_on ? 1 : 0, mkwvk::store_on ? mkwvk::store->id() : 0u,
+                    mkwvk::store_on ? mkwvk::store->folder().c_str() : "", mkwvk::disk_records.size());
         std::printf("log-begin\n%slog-end\n", mkwvk::test_log.c_str());
         // (whether another Longshot could take the cache's lock now: a start that goes without the cache gives it back)
         const std::string lock = mkwvk::test_cache_dir + "longshot_programs.bin.lock";
@@ -85,7 +87,7 @@ int main(int argc, char** argv) {
         // (the files closed before the test reads them: Windows holds them otherwise)
         for (FILE** f : {&mkwvk::disk_out, &mkwvk::disk_in, &mkwvk::disk_idx})
             if (*f) std::fclose(*f), *f = nullptr;
-        mkwvk::store.close();
+        mkwvk::store->close();
         return 0;
     }
     std::puts("usage: make-store <folder> | start <cache folder>");

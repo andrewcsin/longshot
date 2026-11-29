@@ -571,7 +571,7 @@ def test_seed(d):
     and nothing else"""
     seed = d / "seed"
     for name, data in (("longshot_vk_pipelines.bin", b"p"), ("longshot_vk_pipelines_play_4.bin", b"play"),
-                       ("longshot_vk_pipelines.stamp", b"stamp"), ("longshot_shader_store.txt", b"12345678 store"),
+                       ("longshot_vk_pipelines.stamp", b"stamp"), ("longshot_shader_store_ref.txt", b"12345678 store"),
                        ("longshot_log.txt", b"not a cache")):
         write(seed / "cache" / name, data)
     for name, data in (("longshot_programs.bin", b"loose beside the game: not a cache of this layout"), ("image.bin", b"game")):
@@ -592,7 +592,7 @@ def test_seed(d):
         packs.longshot_builder, packs.changed_files, packs.head, packs.run_events, packs.builder = saved
     game = d / "b" / "game"
     for name in ("longshot_vk_pipelines.bin", "longshot_vk_pipelines_play_4.bin",
-                 "longshot_vk_pipelines.stamp", "longshot_shader_store.txt"):
+                 "longshot_vk_pipelines.stamp", "longshot_shader_store_ref.txt"):
         check("the seed's cache/%s is copied into cache/" % name, (game / "cache" / name).exists())
     for name in ("longshot_programs.bin", "image.bin", "cache/longshot_log.txt"):
         check("the seed's %s is not" % name, not (game / name).exists())
@@ -605,7 +605,7 @@ def test_warm(d):
     play.write_text("import sys, os\n"
                     "rt = sys.argv[1]\n"
                     "open(os.path.join(rt, 'cache', 'longshot_programs.bin'), 'ab').write(b' and more')\n"
-                    "open(os.path.join(rt, 'cache', 'longshot_shader_store.txt'), 'wb').write(b'12345678 store')\n"
+                    "open(os.path.join(rt, 'cache', 'longshot_shader_store_ref.txt'), 'wb').write(b'12345678 store')\n"
                     "open(os.path.join(rt, 'cache', 'longshot_vk_pipelines_play_1.bin'), 'wb').write(b'played')\n"
                     "os.makedirs(os.path.join(rt, 'logs'), exist_ok=True)\n"
                     "open(os.path.join(rt, 'logs', 'longshot_log.txt'), 'w').write('a log')\n"
@@ -614,7 +614,7 @@ def test_warm(d):
     cmd = '"%s" -I "%s" "{runtime}"' % (sys.executable.replace("\\", "/"), str(play).replace("\\", "/"))
     packs_main(["warm", str(base_dir), "--run", cmd])
     check("a grown cache comes back", (game / "cache" / "longshot_programs.bin").read_bytes() == b"programs and more")
-    store = "longshot_shader_store.txt"
+    store = "longshot_shader_store_ref.txt"
     record = game / "cache" / store
     check("the program cache's shader store record comes back",
           record.is_file() and record.read_bytes() == b"12345678 store")

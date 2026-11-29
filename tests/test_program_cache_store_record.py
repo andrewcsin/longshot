@@ -1,5 +1,5 @@
 """A game started by itself keeps the program cache its build prepared in another shader store, through the record beside
-the cache (gpu/vk/vk_progcache.cpp disk_init, longshot_shader_store.txt).
+the cache (gpu/vk/vk_progcache.cpp disk_init, longshot_shader_store_ref.txt).
 
 Since #2629 / #2632 longshot-builder prepares in a store of its own and names it to the games it starts
 (LONGSHOT_SHADER_STORE). A game started without the variable opened the player's default store, found the cache "in another
@@ -8,7 +8,7 @@ vk_progcache.cpp from its globals to its end, built with tests/program_cache_sto
 folder of its own, with the default store made where the game looks for it (Windows: LOCALAPPDATA; Linux: HOME, no
 XDG_CACHE_HOME, so ~/.cache/longshot/shaders) and the build's store elsewhere:
 
-- no variable, the cache's longshot_shader_store.txt naming the build's store: that store opened, every key kept;
+- no variable, the cache's longshot_shader_store_ref.txt naming the build's store: that store opened, every key kept;
 - no variable and no record (every folder prepared before the record): as main, the file starts over against the store this
   start opened, and the record is written; the next start is warm (the records added since kept);
 - a record of another store than the cache's head names (a write of it that failed), a relative record, one with a control
@@ -73,8 +73,15 @@ RUNTIME_DIR = ""   # (main: the compiler's folder)
 # (a lookup that fails, not one that finds nothing: a folder of mode 000 does it on Linux for a user that is not root; on
 # Windows a path not found is reported as an error code too, and no folder of the test's own denies its lookup)
 NO_ACCESS_CASE = not WINDOWS and os.geteuid() != 0
-# (the Windows case-fold case needs an ASCII temp folder: the fixture has not the game's UTF-8 manifest; its variant with it)
-CASE_FOLD_CASE = WINDOWS and tempfile.gettempdir().isascii()
+def fs_folds_case():
+    with tempfile.TemporaryDirectory(prefix="store-fold-") as root:
+        local = Path(root) / "local"
+        local.mkdir()
+        alias = local.with_name("LOCAL")
+        return alias.is_dir() and alias.samefile(local)
+
+
+CASE_FOLD_CASE = WINDOWS and fs_folds_case()
 
 
 def fsutil_case_sensitive():
@@ -100,9 +107,26 @@ def build(cxx, text, folder):
     exe = folder / ("check.exe" if WINDOWS else "check")
     flags = ["-std=c++20", "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-function", "-Wno-unused-parameter",
              "-D_CRT_SECURE_NO_WARNINGS", "-I" + str(folder), "-I" + str(ROOT / "gpu/vk")]
-    if not WINDOWS:
+    resources = []
+    if WINDOWS:
+        source = (ROOT / "builder/crates/build-compile/src/generated/res.rs").read_text(encoding="utf-8")
+        manifest = source.split('pub const MANIFEST: &str = r#"', 1)[1].split('"#;', 1)[0].encode("utf-8")
+        res = folder / "longshot_manifest.res"
+        def entry(kind, name, content, flags=0, language=0):
+            head = struct.pack("<IIHHHHIHHII", len(content), 32, 0xffff, kind, 0xffff, name, 0, flags, language, 0, 0)
+            return head + content + bytes(-len(content) % 4)
+        res.write_bytes(entry(0, 0, b"") + entry(24, 1, manifest, 0x1030, 0x0409))
+        res_input = res
+        if "clang" not in Path(cxx).name:
+            windres = shutil.which("windres", path=RUNTIME_DIR + os.pathsep + os.environ.get("PATH", ""))
+            if not windres:
+                raise SystemExit("FAIL: windres is needed to link the Windows test manifest")
+            res_input = folder / "longshot_manifest.o"
+            subprocess.run([windres, "-J", "res", "-O", "coff", str(res), str(res_input)], check=True)
+        resources.append(str(res_input))
+    else:
         flags.append("-I" + str(ROOT / "host/posix"))
-    r = subprocess.run([cxx] + flags + [str(ROOT / "tests/program_cache_store_record_test.cpp"), "-o", str(exe)],
+    r = subprocess.run([cxx] + flags + [str(ROOT / "tests/program_cache_store_record_test.cpp"), *resources, "-o", str(exe)],
                        capture_output=True, text=True, cwd=folder)
     if r.returncode:
         raise SystemExit("FAIL: the cut did not build:\n" + (r.stdout + r.stderr)[-4000:])
@@ -142,7 +166,7 @@ class Case:
     def store(self, folder):
         """A store in folder, its id none of the case's earlier stores' (random ids alike, 2^-32: the store made again)"""
         for _ in range(8):
-            r = subprocess.run([str(self.exe), "make-store", str(folder)], capture_output=True, text=True, env=self.env,
+            r = subprocess.run([str(self.exe), "make-store", str(folder)], capture_output=True, text=True, encoding="utf-8", env=self.env,
                                timeout=60)
             m = re.search(r"store ([0-9a-f]{8})", r.stdout)
             if r.returncode or not m:
@@ -157,7 +181,7 @@ class Case:
 
     def start(self, *, timeout=60, **env):
         e = dict(self.env, **env)
-        r = subprocess.run([str(self.exe), "start", str(self.cache)], capture_output=True, text=True, env=e, timeout=timeout)
+        r = subprocess.run([str(self.exe), "start", str(self.cache)], capture_output=True, text=True, encoding="utf-8", env=e, timeout=timeout)
         if r.returncode:
             raise SystemExit("FAIL: start: exit %d %s" % (r.returncode, r.stdout + r.stderr))
         out = dict(re.findall(r"^(disk_on|store_on|store_id|store_folder|keys|lock_free) ?(.*)$", r.stdout, re.M))
@@ -166,15 +190,15 @@ class Case:
 
     def record(self):
         """The record's (id, folder), or None"""
-        p = self.cache / "longshot_shader_store.txt"
+        p = self.cache / "longshot_shader_store_ref.txt"
         if not p.is_file():
             return None
-        line = p.read_bytes().decode("mbcs" if WINDOWS else "utf-8", "surrogateescape").strip()   # (as the game wrote it)
+        line = p.read_bytes().decode("utf-8", "surrogateescape").strip()   # (as the game wrote it)
         return (int(line[:8], 16), line[9:]) if re.fullmatch(r"[0-9a-f]{8} .+", line) else ("bad", line)
 
     def write_record(self, store_id, folder):
         line = "%08x %s" % (store_id, folder) + chr(10)
-        (self.cache / "longshot_shader_store.txt").write_bytes(line.encode("mbcs" if WINDOWS else "utf-8", "surrogateescape"))
+        (self.cache / "longshot_shader_store_ref.txt").write_bytes(line.encode("utf-8", "surrogateescape"))
 
 
 def other(x, k):
@@ -208,7 +232,7 @@ def run_cases(exe, tmp):
     o = c.start()
     check("the record: the cache on, its 3 keys kept", o.get("disk_on") == "1" and o.get("keys") == "3", o)
     check("the record: the build's store opened", o.get("store_id") == "%08x" % a and same(o.get("store_folder"), c.built), o)
-    check("the record: the log says so", "longshot_shader_store.txt names" in o["log"], o["log"])
+    check("the record: the log says so", "longshot_shader_store_ref.txt names" in o["log"], o["log"])
 
     # (b) no record (every folder prepared before the record): as main, the file starts over against the store this start
     # opened, and the record is written; the next start is warm
@@ -253,8 +277,7 @@ def run_cases(exe, tmp):
     check("a store made again: the file starts over", o.get("disk_on") == "1" and o.get("keys") == "0" and
           "prepared again" in o["log"], o)
 
-    # (d) the record names a folder that is there without its store (its files deleted, its lock left): not known, kept, no
-    # store made there
+    # A deleted custom store leaves the primary cache intact and uses a separate warm fallback.
     c = Case(exe, tmp, "gone")
     c.store(c.default)
     cache_file(c.cache / "longshot_programs.bin", 0x12345678)
@@ -287,7 +310,10 @@ def run_cases(exe, tmp):
         c.write_record(a, c.built)
         with (c.built / "spirv.lock").open("r+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            blocked = c.start(timeout=4)
+            try:
+                blocked = c.start(timeout=4)
+            except subprocess.TimeoutExpired:
+                blocked = {}
         check("a blocked store lookup uses the fallback within the launch deadline",
               blocked.get("disk_on") == "1" and "out of reach" in blocked["log"], blocked)
         back = c.start()
@@ -333,7 +359,7 @@ def run_cases(exe, tmp):
     c.store(c.default)
     a = c.store(c.built)
     cache_file(c.cache / "longshot_programs.bin", a)
-    (c.cache / "longshot_shader_store.txt").write_bytes(("%08x %s" % (a, c.built)).encode("mbcs" if WINDOWS else "utf-8")
+    (c.cache / "longshot_shader_store_ref.txt").write_bytes(("%08x %s" % (a, c.built)).encode("utf-8")
                                                      + bytes([0]) + bytes([10]))
     o = c.start()
     check("a record with a NUL: taken as none (the file starts over against the default, the build's store not opened)",
@@ -415,25 +441,29 @@ def run_cases(exe, tmp):
               o.get("keys") == "2" and "another shader store" not in o["log"], o)
     # (d4d) Windows: the record written with LOCALAPPDATA in one case, the default folder deleted whole, the next start with
     # LOCALAPPDATA in another case: the same folder (the file system ignores case): as main, made again, the file starts over
-    # (only with an ASCII LOCALAPPDATA: the fixture has not the game's UTF-8 manifest, so a name of another code page there
-    # is compared byte for byte, as the game compares a name that is not UTF-8)
     if CASE_FOLD_CASE:
-        c = Case(exe, tmp, "default-case")
-        b = c.store(c.default)
-        cache_file(c.cache / "longshot_programs.bin", b)
-        c.start()   # (the record, through LOCALAPPDATA as it is)
-        check("the default with LOCALAPPDATA as it is: the record written (the case below needs it)",
-              recorded(c, b, c.default), c.record())
-        shutil.rmtree(c.default)
-        other_case = "".join(ch.swapcase() if ch.isascii() else ch for ch in c.env["LOCALAPPDATA"])   # (ASCII only)
-        o = c.start(LOCALAPPDATA=other_case)
-        same_id = o.get("store_id") == "%08x" % b   # (the store made again drew the deleted one's id: 2^-32, and main alike)
-        r = c.record()
-        check("the default folder deleted, LOCALAPPDATA in another case: as main, made again, the file starts over",
-              (c.default / "spirv.pack").is_file() and o.get("store_on") == "1" and o.get("disk_on") == "1" and
-              bool(r) and o.get("store_id") == "%08x" % r[0] and
-              struct.unpack("<I", (c.cache / "longshot_programs.bin").read_bytes()[4:8])[0] == r[0] and
-              (same_id or (o.get("keys") == "0" and "prepared again" in o["log"])), (o, r))
+        c = Case(exe, tmp, "default-case-ゲーム")
+        local = Path(c.env["LOCALAPPDATA"])
+        local.mkdir()
+        other_case = local.with_name(local.name.swapcase())
+        # Only change a component this test owns, and only where that directory folds case.
+        if not other_case.is_dir() or not other_case.samefile(local):
+            print("case-fold check skipped: the test-owned parent is case-sensitive")
+        else:
+            b = c.store(c.default)
+            cache_file(c.cache / "longshot_programs.bin", b)
+            c.start()   # (the record, through LOCALAPPDATA as it is)
+            check("the default with LOCALAPPDATA as it is: the record written (the case below needs it)",
+                  recorded(c, b, c.default), c.record())
+            shutil.rmtree(c.default)
+            o = c.start(LOCALAPPDATA=str(other_case))
+            same_id = o.get("store_id") == "%08x" % b   # (the store made again drew the deleted one's id: 2^-32, and main alike)
+            r = c.record()
+            check("the default folder deleted, LOCALAPPDATA in another case: as main, made again, the file starts over",
+                  (c.default / "spirv.pack").is_file() and o.get("store_on") == "1" and o.get("disk_on") == "1" and
+                  bool(r) and o.get("store_id") == "%08x" % r[0] and
+                  struct.unpack("<I", (c.cache / "longshot_programs.bin").read_bytes()[4:8])[0] == r[0] and
+                  (same_id or (o.get("keys") == "0" and "prepared again" in o["log"])), (o, r))
     # (d4e) Windows, a case-sensitive folder (fsutil, per directory): the record names a store there, LOCALAPPDATA names
     # the same folder but for case, which is another folder there with another store: the recorded store opened, kept
     if CASE_SENSITIVE_CASE:
@@ -489,14 +519,14 @@ def run_cases(exe, tmp):
                   o.get("keys") == "0" and "prepared again" in o["log"] and (dflt / "spirv.pack").is_file(), (o, c.record()))
     # (d4b) a record with a blank line after it, and one with a DEL in its folder: taken as none (the build's store, which
     # it names and which is there, not opened; the file starts over against the default)
-    for label, raw in (("a blank line", lambda a, f: ("%08x %s" % (a, f)).encode("mbcs" if WINDOWS else "utf-8") + b"\n\n"),
-                       ("a DEL", lambda a, f: ("%08x %s" % (a, f)).encode("mbcs" if WINDOWS else "utf-8") + bytes([0x7f]) +
+    for label, raw in (("a blank line", lambda a, f: ("%08x %s" % (a, f)).encode("utf-8") + b"\n\n"),
+                       ("a DEL", lambda a, f: ("%08x %s" % (a, f)).encode("utf-8") + bytes([0x7f]) +
                         b"\n")):
         c = Case(exe, tmp, "record-" + label.replace(" ", "-"))
         c.store(c.default)
         a = c.store(c.built)
         cache_file(c.cache / "longshot_programs.bin", a)
-        (c.cache / "longshot_shader_store.txt").write_bytes(raw(a, c.built))
+        (c.cache / "longshot_shader_store_ref.txt").write_bytes(raw(a, c.built))
         o = c.start()
         check("a record with %s: taken as none (the file starts over against the default)" % label,
               o.get("keys") == "0" and "prepared again" in o["log"], o)
@@ -515,7 +545,7 @@ def run_cases(exe, tmp):
     c = Case(exe, tmp, "relative-record")
     c.store(c.default)
     cache_file(c.cache / "longshot_programs.bin", 0x13572468)
-    (c.cache / "longshot_shader_store.txt").write_text("13572468 shader-store" + chr(10))
+    (c.cache / "longshot_shader_store_ref.txt").write_text("13572468 shader-store" + chr(10))
     (c.cache / "shader-store").mkdir()
     r = subprocess.run([str(exe), "start", str(c.cache)], capture_output=True, text=True, timeout=60, cwd=c.cache, env=c.env)
     check("a relative record: taken as none (the file starts over)", "prepared again" in r.stdout, r.stdout)
@@ -654,13 +684,13 @@ def run_cases(exe, tmp):
         c = Case(exe, tmp, "fifo")
         b = c.store(c.default)
         cache_file(c.cache / "longshot_programs.bin", b)
-        os.mkfifo(c.cache / "longshot_shader_store.txt")
+        os.mkfifo(c.cache / "longshot_shader_store_ref.txt")
         try:
             o = c.start()
             check("a pipe where the record goes: not read, the 3 keys kept", o.get("keys") == "3", o)
         except subprocess.TimeoutExpired:
             check("a pipe where the record goes: the start blocked", False)
-        os.remove(c.cache / "longshot_shader_store.txt")
+        os.remove(c.cache / "longshot_shader_store_ref.txt")
 
     # (f3) a folder with no cache, begun from the store's copy of a store made again since (the copy names the old id), with
     # a record of that old store out of reach: the copy starts over, as before, never kept (no cache of this translator: no
@@ -705,11 +735,12 @@ BROKEN = [
      "    return CompareStringOrdinal(wa.data(), na, wb.data(), nb, FALSE) == CSTR_EQUAL;",
      "LOCALAPPDATA in another case", CASE_FOLD_CASE),
     ("the default's name but for case taken before the file system (Windows)",
-     "                      !std::filesystem::exists(std::filesystem::path(rec.folder), ec2) && !ec2));",
+     "              !std::filesystem::exists(std::filesystem::path(rec.folder), ec2) && !ec2));",
      "                      true));",
      "a case-sensitive folder, the default's name", CASE_SENSITIVE_CASE),
-    ("the recorded default store probed (its deletion kept as out of reach)", "if (rec_ok && !recorded_default) {",
-     "if (rec_ok) {", "the default store's files deleted"),
+    ("the recorded default store probed (its deletion kept as out of reach)",
+     "if (!def.empty() && (same_name ||", "if (false && !def.empty() && (same_name ||",
+     "the default store's files deleted"),
     ("a record with a blank line after it taken",
      [("    if (!s.empty() && s.back() == '\\n') s.pop_back();",
        "    while (!s.empty() && (s.back() == '\\n' || s.back() == '\\r')) s.pop_back();"),
@@ -731,26 +762,26 @@ BROKEN = [
     ("a link whose name ends in a backslash recorded by its target",
      "        if (!given.empty() && given.back() == '\\\\') return std::string();\n", "",
      "a link whose name ends in a backslash", not WINDOWS),
-    ("a recorded store out of reach started over (a store opened anyway)",
-     "if (!disk_zstd && !store_on && !record_unknown) store_on", "if (!disk_zstd && !store_on) store_on",
-     'a recorded store out of reach ('),
+    ("a recorded store out of reach started over",
+     'path = cache_path("longshot_programs.fallback.bin");', 'path = cache_path("longshot_programs.bin");',
+     "a recorded store out of reach ("),
     ("a folder with no record kept (round 1's rule)",
-     "if (!disk_zstd && !store_on && !record_unknown) store_on",
-     "if (!disk_zstd && !store_on && !record_unknown && (rec_ok || !wanted || store_named)) store_on",
-     'no record: the file starts over'),
+     "} else if (!disk_zstd) {\n            store_on", "} else if (!disk_zstd && rec_ok) {\n            store_on",
+     "no record: the file starts over"),
     ("a record taken with no cache of this translator (a translator update: the default's copy passed over)",
      "const bool rec_ok = !rec.folder.empty() && wanted && rec.id == wanted;",
      "const bool rec_ok = !rec.folder.empty() && (!wanted || rec.id == wanted);",
      'a translator update'),
     ("the record not read", "store_named || disk_zstd ? StoreRecord{} : store_record();", "StoreRecord{};",
      'the record: the cache on'),
-    ("the record not written", "if (disk_on && store_on) write_store_record(store.id(), store.folder());", "",
-     'no record: the record written'),
+    ("the record not written", "if (disk_on && store_on && !fallback)", "if (false && disk_on && store_on && !fallback)",
+     "no record: the record written"),
     ("a record of another store taken", "const bool rec_ok = !rec.folder.empty() && wanted && rec.id == wanted;",
      "const bool rec_ok = !rec.folder.empty() && wanted;",
      'a stale record'),
     ("a store made in a recorded folder that has none (every guard before Store::open gone)",
-     [("        if (!pack) return RecordedStore::unknown;\n", ""),
+     [("candidate.open_existing(rec.folder, rec.id)", "candidate.open(rec.folder)"),
+      ("        if (!pack) return RecordedStore::unknown;\n", ""),
       ("        if (at(dir / \"spirv.idx\", fs::file_type::regular) <= 0) return RecordedStore::unknown;\n", ""),
       ("        if (pack_id < 0 || idx_id < 0 || pack_id != idx_id) return RecordedStore::unknown;\n", ""),
       ("        if (pack_id != rec.id) return RecordedStore::gone;", "")], None,
@@ -758,11 +789,10 @@ BROKEN = [
     ("a recorded folder without its store taken as deleted", "        if (!pack) return RecordedStore::unknown;\n",
      "        if (!pack) return RecordedStore::gone;\n",
      "a recorded store's files deleted (its lock left): the file kept"),
-    ("the keep needing a default folder (no HOME), and no guard against writing while the store is out of reach",
-     [("(!spirv_pack::default_dir().empty() || record_unknown)", "!spirv_pack::default_dir().empty()"),
-      ("        if (record_unknown) {\n            logf(\"vk: program cache %s: not read again",
-       "        if (false) {\n            logf(\"vk: program cache %s: not read again")], None,
-     'no default folder'),
+    ("the keep needing a default folder (no HOME)",
+     "const bool fallback = rec_ok && probe.status == RecordedStore::unknown;",
+     "const bool fallback = rec_ok && probe.status == RecordedStore::unknown && !default_store.empty();",
+     "no default folder"),
     ("a lookup that failed taken as no store", "if (pack < 0) return RecordedStore::unknown;",
      "if (pack < 0) return RecordedStore::gone;",
      'out of reach (no access)', NO_ACCESS_CASE),
@@ -774,18 +804,21 @@ BROKEN = [
     ("the writer taking a tab", "        if ((unsigned char)ch < 0x20 || (unsigned char)ch == 0x7f) return;\n",
      "        if (ch && false) return;\n",
      'a store folder with a tab', not WINDOWS),
-    ("the lock kept when the record's store is out of reach", "                if (record_unknown) let_lock_go();",
-     "                if (false) let_lock_go();",
-     'its lock given back'),
-    ("a head with id 0 taken as a store", "spirv_pack::kVersion && h[2] ? (int64_t)h[2] : -1;",
+    ("the lock kept when the record's store is out of reach",
+     "            let_lock_go();", "            if (false) let_lock_go();",
+     "the original lock is given back"),
+    ("a head with id 0 mistaken for a different generation",
+     "spirv_pack::kVersion && h[2] ? (int64_t)h[2] : -1;",
      "spirv_pack::kVersion ? (int64_t)h[2] : -1;",
-     'ids zeroed'),
-    ("the lock given back without a record", "                if (record_unknown) let_lock_go();",
-     "                let_lock_go();",
+     "ids zeroed"),
+    ("the lock given back without a record",
+     "            // Keep records whose store could not be opened;",
+     "            if (!fallback && !rec_ok && !store_on && !default_store.empty()) let_lock_go();\n            // Keep records whose store could not be opened;",
      "the cache's lock held, as main"),
     ("a store whose index head is not whole opened (made again over its pack)",
-     "        if (pack_id < 0 || idx_id < 0 || pack_id != idx_id) return RecordedStore::unknown;\n", "",
-     'an empty index'),
+     [("candidate.open_existing(rec.folder, rec.id)", "candidate.open(rec.folder)"),
+      ("        if (pack_id < 0 || idx_id < 0 || pack_id != idx_id) return RecordedStore::unknown;\n", "")], None,
+     "an empty index"),
     ("a Linux folder ending in a backslash recorded",
      [("        if (!given.empty() && given.back() == '\\\\') return std::string();\n", ""),
       ("        if (!where.empty() && where.back() == '\\\\') return std::string();\n", "")], None,
@@ -795,11 +828,15 @@ BROKEN = [
       ("        else p = p.lexically_normal();", "")], None,
      'a store named through a folder removed later', not WINDOWS),
     ("a recorded store without its index opened (made again over its pack)",
-     [("        if (at(dir / \"spirv.idx\", fs::file_type::regular) <= 0) return RecordedStore::unknown;\n", ""),
+     [("candidate.open_existing(rec.folder, rec.id)", "candidate.open(rec.folder)"),
+      ("        if (at(dir / \"spirv.idx\", fs::file_type::regular) <= 0) return RecordedStore::unknown;\n", ""),
       ("        if (pack_id < 0 || idx_id < 0 || pack_id != idx_id) return RecordedStore::unknown;\n", "")], None,
      'a recorded store without its index'),
     ("a relative folder recorded as given", "where = record_form(p.string());", "where = record_form(folder);",
      'a relative variable'),
+    ("a recorded lookup waited for on the startup thread",
+     "probe = probe_recorded_with_deadline(rec, default_store);", "probe = probe_recorded(rec, default_store);",
+     "a blocked store lookup", not WINDOWS),
 ]
 
 
@@ -837,9 +874,7 @@ def main():
                     raise SystemExit("FAIL: broken variant '%s' fails only other cases than its own (%s): %s" %
                                      (what, target, found[0][:200]))
                 print("broken variant fails as it should: %s (%s)" % (what, mine[0][:160]))
-    print("PASS: a game started without LONGSHOT_SHADER_STORE opens the store its cache's record names, keeps the cache when "
-          "that store is out of reach, starts it over as main when there is no record, and writes the record at every start "
-          "with a store; the old cases as before")
+    print("PASS: recorded stores reopen, unavailable stores use a warm fallback, and the primary cache survives")
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@
 #include "vk_antilag.h"
 #include "vk_draw.h"
 #include "vk_dlss.h"
+#include "vk_dlssg.h"
 #include "vk_fps.h"
 #include "vk_framegen.h"
 #include "vk_fsr3.h"
@@ -249,6 +250,10 @@ int dlss_fg_skip(unsigned* most) {
     return FG_SKIP_NOT_BUILT;
 }
 int dlss_fg_unavailable() { return FG_SKIP_NOT_BUILT; }
+// (NVIDIA Streamline's DLSS FG, vk_dlssg.cpp: the Vulkan back end's alone. Never active here, and the Frame generation rows
+// never take a restart for it)
+bool dlssg_active() { return false; }
+int dlssg_restart_needed() { return 0; }
 bool fsr4_built() { return false; }
 void fsr4_probe() {}
 FsrWhy fsr4_why() { return FSR_NOT_BUILT; }
@@ -333,6 +338,9 @@ XessWhy xess_why() {
     if (here < 0) d3d::temporal_probe();
     return here == 1 ? XESS_OK : XESS_NO_LIBRARY;   // (being asked: not offered yet)
 }
+/// The Upscaler row's value as the renderer runs it (vk_temporal.h): the row's own, with no Streamline here to hold a change
+/// back for the restart
+int temporal_row() { return opts.dlss; }
 /// What the Upscaler row runs now, as the Vulkan back end's temporal_mode: XeSS or its Native AA when chosen (the row, or
 /// RX_VK_XESS over it), here and not failed for good this run; else the game's own. The chain follows it from the next
 /// gameplay upscale (d3d_temporal.cpp temporal_follow), so a change of the row is seen in the game at once

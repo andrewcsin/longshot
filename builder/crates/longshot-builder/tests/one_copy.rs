@@ -111,9 +111,13 @@ fn installed_versions_reuse_their_own_builds_with_one_profile() {
         installs.push((builder, modules[0].name()));
     }
 
-    for explicit in [false, true, false] {
+    for (legacy_fsr, explicit) in [(false, false), (false, true), (true, false)] {
         for (builder, name) in &installs {
-            let run = |command: &str| {
+            let record = builder.parent().unwrap().join("version.json");
+            if legacy_fsr && *name == "fsr4" {
+                fs::write(&record, json!({"format":1,"id":"fsr","version":"nightly-1-aabbccdd"}).to_string()).unwrap();
+            }
+            let run = |command: &str, args: &[&str]| {
                 let mut cmd = Command::new(builder);
                 if !command.is_empty() {
                     cmd.arg(command);
@@ -122,10 +126,10 @@ fn installed_versions_reuse_their_own_builds_with_one_profile() {
                     .env("LONGSHOT_LAUNCHER_HOME", &home)
                     .env("LONGSHOT_CACHE", home.join("cache"))
                     .env("HOS_HEADLESS", "1");
-                if explicit {
+                if explicit || command == "build" {
                     cmd.arg("--profile").arg(&profile);
                 }
-                let output = cmd.output().unwrap();
+                let output = cmd.args(args).output().unwrap();
                 assert!(output.status.success(), "{command}: {output:?}");
                 String::from_utf8(output.stdout)
                     .unwrap()
@@ -133,14 +137,27 @@ fn installed_versions_reuse_their_own_builds_with_one_profile() {
                     .filter_map(|line| serde_json::from_str::<Value>(line).ok())
                     .collect::<Vec<_>>()
             };
-            let info = run("info").pop().unwrap();
+            let info = run("info", &[]).pop().unwrap();
             assert_eq!(info["upscalers"], json!([name]));
+            assert_eq!(info["profile"]["upscalers"], json!(["xess"]));
             assert_eq!(info["build"]["up_to_date"], true, "{info}");
-            let events = run(if explicit { "play" } else { "" });
+            let events = run(if explicit { "play" } else { "" }, &[]);
             let plan = events.iter().find(|event| event["type"] == "play_plan").unwrap();
             assert!(plan["rebuild"].is_null(), "{plan}");
-            run("build");
+            run("build", &[]);
+            run("build", &["--upscaler", name]);
             assert_eq!(fs::read_to_string(profile.join("profile.json")).unwrap(), profile_json);
+            if legacy_fsr && *name == "fsr4" {
+                fs::write(
+                    &record,
+                    json!({"format":1,"id":"fsr","version":"nightly-1-aabbccdd","dlss":false,"fsr":false,"xess":false})
+                        .to_string(),
+                )
+                .unwrap();
+                let off = run("info", &[]).pop().unwrap();
+                assert_eq!(off["upscalers"], json!([]), "all modules explicitly disabled");
+                assert_eq!(off["build"]["up_to_date"], false);
+            }
         }
     }
     fs::remove_dir_all(home).unwrap();

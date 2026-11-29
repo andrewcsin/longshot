@@ -2231,7 +2231,11 @@ static intptr_t handed[CTL_CONNS];
 static int handed_n;
 static void conn_adopt(intptr_t h);   /* (the transport's: a handed client made a connection) */
 int hos_control_adopt(intptr_t h) {
-    if (!G.game) return 0;
+    /* (the builder listens from the game's hello, well before the game starts its bridge: a client handed before then is
+       kept for the bridge's thread, not closed, when the builder hands the clients. A bridge that then fails to start
+       closes them, handed_drop) */
+    const char *bb = getenv("LONGSHOT_CONTROL_BY_BUILDER");
+    if (!G.game && !(bb && *bb && strcmp(bb, "0"))) return 0;
     ctl_lock(&G.mu);
     const int taken = handed_n < CTL_CONNS;
     if (taken) handed[handed_n++] = h;
@@ -2248,6 +2252,19 @@ static void adopt_handed(void) {
     ctl_unlock(&G.mu);
     for (int i = 0; i < n; i++) conn_adopt(got[i]);
 }
+static void handle_close(intptr_t h);
+/* the clients handed for a bridge that did not start, closed (their clients see the end at once) */
+static void handed_drop(void) {
+    ctl_lock(&G.mu);
+    for (int i = 0; i < handed_n; i++) handle_close(handed[i]);
+    handed_n = 0;
+    ctl_unlock(&G.mu);
+}
+#ifdef _WIN32
+static void handle_close(intptr_t h) { CloseHandle((HANDLE)h); }
+#else
+static void handle_close(intptr_t h) { close((int)h); }
+#endif
 
 /* ---- the transport: a Unix domain socket (Linux), a named pipe (Windows) ---- */
 #ifndef _WIN32
@@ -2740,11 +2757,11 @@ int hos_control_serve(const char *path, const HosControlGame *game) {
     }
 #ifdef _WIN32
     HANDLE t = CreateThread(NULL, 0, serve_main, NULL, 0, NULL);
-    if (!t) return transport_cleanup(), G.game = NULL, 0;
+    if (!t) return transport_cleanup(), handed_drop(), G.game = NULL, 0;
     CloseHandle(t);
 #else
     pthread_t t;
-    if (pthread_create(&t, NULL, serve_main, NULL)) return transport_cleanup(), G.game = NULL, 0;
+    if (pthread_create(&t, NULL, serve_main, NULL)) return transport_cleanup(), handed_drop(), G.game = NULL, 0;
     pthread_detach(t);
 #endif
     hos_control_on = 1;

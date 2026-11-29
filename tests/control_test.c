@@ -641,6 +641,37 @@ static void mem_case(const char *folder) {
     paused = 1;
 }
 
+#ifndef _WIN32
+/* A started-by-builder game (LONGSHOT_CONTROL_BY_BUILDER): the builder listens and hands each client over the game's
+   channel (build_core::control, builder_link's control_client). The builder listens from the game's hello, long before
+   the game starts its bridge: a client handed then is kept until the bridge runs, and answered, never closed (it was
+   closed, and dev.py ab's wait for ready=present said "the game closed the connection"). One handed after the start too;
+   the game never makes a socket of its own */
+static void handed_case(const char *folder) {
+    setenv("LONGSHOT_CONTROL_BY_BUILDER", "1", 1);
+    int early[2], late[2];
+    CHECK(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, early));
+    CHECK(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, late));
+    CHECK(hos_control_adopt(early[1]));   /* (the bridge not started yet) */
+    snprintf(sock_path, sizeof sock_path, "%s/handed.sock", folder);
+    CHECK(hos_control_serve(sock_path, &game));
+    start_thread(game_thread, NULL);
+    static char line[70000];
+    Client *a = (Client *)calloc(1, sizeof *a);
+    a->fd = early[0];
+    ask(a, "{\"id\":1,\"cmd\":\"status\"}\n", "1", line, sizeof line, 5000);
+    CHECK(strstr(line, "\"ok\":true"));
+    CHECK(hos_control_adopt(late[1]));
+    Client *b = (Client *)calloc(1, sizeof *b);
+    b->fd = late[0];
+    ask(b, "{\"id\":2,\"cmd\":\"status\"}\n", "2", line, sizeof line, 5000);
+    CHECK(strstr(line, "\"ok\":true"));
+    CHECK(!file_exists(sock_path));   /* (the builder's to listen at, not the game's) */
+    puts("PASS: clients the builder hands over, before the bridge starts and after, are answered");
+    paused = 1;
+}
+#endif
+
 #ifdef _WIN32
 /* The pipe's DACL, read back through a client's handle: protected, one ACE, allowing this user alone (this run has no
    HOS_CONTROL_PEER_SID and no AppContainer) */
@@ -728,6 +759,9 @@ int main(int argc, char **argv) {
     if (argc > 2 && !strcmp(argv[2], "relaunch")) return relaunch_case(argv[1]), 0;
     if (argc > 2 && !strcmp(argv[2], "level")) return level_unit(), 0;
     if (argc > 2 && !strcmp(argv[2], "mem")) return mem_case(argv[1]), 0;
+#ifndef _WIN32
+    if (argc > 2 && !strcmp(argv[2], "handed")) return handed_case(argv[1]), 0;
+#endif
     static char line[70000];
 
 #ifndef _WIN32

@@ -247,6 +247,60 @@ inline bool parse_decimal(const char* text, double hi, double& out) {
     return true;
 }
 
+/// A queue's global priority (VkQueueGlobalPriorityKHR), as the rules hold it: 0 none asked, the driver's own. Asked by
+/// RX_VK_QUEUE_PRIORITY for the replay's queue and RX_VK_PRESENT_QUEUE_PRIORITY for the presents' own (vk_main.cpp
+/// create_device)
+constexpr uint32_t kPriorityLow = VK_QUEUE_GLOBAL_PRIORITY_LOW_KHR, kPriorityMedium = VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_KHR,
+                   kPriorityHigh = VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR, kPriorityRealtime = VK_QUEUE_GLOBAL_PRIORITY_REALTIME_KHR;
+/// Its name, for the log and the switch: none for 0
+inline const char* queue_priority_name(uint32_t level) {
+    return level == 0                   ? "none"
+           : level == kPriorityLow      ? "low"
+           : level == kPriorityMedium   ? "medium"
+           : level == kPriorityHigh     ? "high"
+           : level == kPriorityRealtime ? "realtime"
+                                        : "?";
+}
+/// A global priority switch's value: a level's name (any case, spaces around it not counted) asks that level, an off word
+/// (env_value_off) none, 0. false for anything else, which the caller ignores and says so
+inline bool parse_queue_priority(const char* text, uint32_t& out) {
+    if (!text || !*text) return false;
+    if (env_value_off(text)) {
+        out = 0;
+        return true;
+    }
+    const char* a = text;
+    while (*a == ' ' || *a == '\t') a++;
+    const char* b = a + std::strlen(a);
+    while (b > a && (b[-1] == ' ' || b[-1] == '\t' || b[-1] == '\r' || b[-1] == '\n')) b--;
+    for (const uint32_t level : {kPriorityLow, kPriorityMedium, kPriorityHigh, kPriorityRealtime}) {
+        const char* const w = queue_priority_name(level);
+        size_t k = 0;
+        while (a + k < b && w[k] && (char)(a[k] | 0x20) == w[k]) k++;
+        if (a + k == b && !w[k]) {
+            out = level;
+            return true;
+        }
+    }
+    return false;
+}
+/// The family's gate: whether a level may be asked of a queue's family. It may where the family lists it (levels, count:
+/// VkQueueFamilyGlobalPriorityPropertiesKHR's priorities and priorityCount, read no further than the list's room), or where
+/// the driver gives no list (levels null: VK_EXT_global_priority without VK_EXT_global_priority_query). Asked unlisted, a
+/// level the driver refuses makes the device fail, and create_device makes it again without it
+inline bool queue_priority_listed(uint32_t level, const VkQueueGlobalPriorityKHR* levels, uint32_t count) {
+    if (!levels) return true;
+    for (uint32_t i = 0; i < count && i < VK_MAX_GLOBAL_PRIORITY_SIZE_KHR; i++)
+        if ((uint32_t)levels[i] == level) return true;
+    return false;
+}
+/// Whether vkCreateDevice's result, with a level asked, is the level refused, as the spec gives it: VK_ERROR_NOT_PERMITTED_KHR
+/// (no privilege for it) or VK_ERROR_INITIALIZATION_FAILED (no resources for it, or a level the family does not list). Any
+/// other failure may have another cause; create_device makes the device again without the level either way, and says which
+inline bool queue_priority_refused(VkResult made) {
+    return made == VK_ERROR_NOT_PERMITTED_KHR || made == VK_ERROR_INITIALIZATION_FAILED;
+}
+
 }  // namespace policy_rule
 
 /// The fields a switch can set (device_policy_env), for DevicePolicy::set and the log's mark
@@ -363,6 +417,10 @@ struct DevicePolicy {
     // found, so whether Mesa's driver or a GPU without mesh shaders needs it wants a run. RX_VK_SPLIT_BEFORE_DRAW. Read
     // (vk_replay.cpp part_ends_before_draw)
     bool split_before_draw = false;
+    // Quadro M2000M (Maxwell, 0x13b0): a pass boundary before program 0xdc5db6b9f2ab0da3 repeatedly kept
+    // the title-to-tree scene running in local tests with the draw retained. The Xid 31 root cause is unconfirmed;
+    // keep this workaround scoped to the tested device, driver and Linux.
+    bool maxwell_bc4_pass_split = false;
     // Off by default: large GPU ASTC uploads split across bounded submissions (RX_VK_ASTC_CHUNK_MPX), avoiding the one
     // long upload submission that had Windows reset integrated AMD GPUs on Kokiri Forest's terrain arrays.
     // RX_VK_ASTC_CPU forces CPU decoding to RGBA8 and raises the iGPU texture cap above 16 GB RAM. Read
@@ -622,6 +680,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.compute_builds_serial = f.driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
     p.pcache_fetch_lock = f.windows && f.intel();
     p.split_before_draw = f.intel();
+    p.maxwell_bc4_pass_split = !f.windows && f.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY && f.device_id == 0x13b0;
     p.astc_on_cpu = false;
     p.inline_deku_web_loads = f.nvidia();
     p.networks_left_out = !f.nvidia();
@@ -853,6 +912,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("compute_builds_serial", p.compute_builds_serial, p.set(Sw::compute_builds_serial));
         l.flag("pcache_fetch_lock", p.pcache_fetch_lock, p.set(Sw::pcache_fetch_lock), "101.9175");
         l.flag("split_before_draw", p.split_before_draw, p.set(Sw::split_before_draw), "101.9154");
+        l.flag("maxwell_bc4_pass_split", p.maxwell_bc4_pass_split, false, "Quadro M2000M 0x13b0 Linux");
         l.flag("astc_on_cpu", p.astc_on_cpu, p.set(Sw::astc_on_cpu));
         l.flag("inline_deku_web_loads", p.inline_deku_web_loads);
         l.flag("networks_left_out", p.networks_left_out);

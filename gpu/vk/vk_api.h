@@ -45,6 +45,11 @@ enum { HOS_OPT_DLSS_JITTER_W = 24, HOS_OPT_DLSS_JITTER_H, HOS_OPT_DLSS_JITTER_PH
 /* (longshot) the Audio tab's rows (host/nn_audio.c reads them every 100 ms): the volume in percent, and no sound while
    another window has the focus */
 enum { HOS_OPT_VOLUME = 27, HOS_OPT_MUTE_BACKGROUND };
+/* (longshot, HOS_OPT_BACKGROUND_PAUSED, 171: set by the host, never read: the game was held by Pause in background
+   (host/background_pause.c, its row HOS_OPT_PAUSE_BACKGROUND, 170, in game/options.h) and goes on, so the present after
+   it ends no frame (gpu/vk/vk_fps.cpp: the frame times and the performance summary). The existing option_set: no new
+   member.) */
+enum { HOS_OPT_BACKGROUND_PAUSED = 171 };
 /* (longshot) the Controls tab's Walk mode and Walk speed (host/nn_hid.c: the Walk control, HOS_KEY_WALK): 0 Link walks
    while its key is held, 1 one press walks and the next runs again; how far the movement keys then tilt the left stick, in
    percent of the way (15 to 90) */

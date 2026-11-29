@@ -43,6 +43,10 @@ void hos_text_put_utf8(const char *s, int first_line);
 volatile LONG64 hos_present_count;   /* (nvn_native.c: the game's presents) */
 __attribute__((visibility("default"))) volatile uint8_t hos_posix_keys[256];
 __attribute__((visibility("default"))) volatile int hos_posix_window[4];   /* focused, screen width, screen height, fullscreen */
+/* (longshot) Pause in background (host/background_pause.c): SDL's focus events wake a held game; a minimised window is
+   not asked for here (the window loses the keyboard's focus when it is minimised, on X11 and Wayland alike) */
+#include "../background_pause.h"
+int hos_window_minimized(void) { return 0; }
 
 static volatile LONG mouse_dx, mouse_dy, mouse_captured;
 int hos_mouse_take(int32_t *dx, int32_t *dy) {
@@ -471,10 +475,12 @@ void hos_display_loop(void) {
                     break;
                 case HOS_SDL_EV_FOCUS_GAINED:
                     hos_posix_window[0] = 1;
+                    hos_background_focus_changed();   /* (Pause in background: a held game goes on at once) */
                     break;
                 case HOS_SDL_EV_FOCUS_LOST:
                     hos_input_clear_toggles();
                     hos_posix_window[0] = 0;
+                    hos_background_focus_changed();
                     esc_had_capture = 0;
                     mouse_capture(0);
                     ptr_in = 0, ptr_held = 0;

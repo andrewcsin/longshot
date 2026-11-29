@@ -147,6 +147,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "nvidia_reflex": "&opts.reflex",
     "output_device": "&output_pick",
     "output_res": "&opts.output_res",
+    "pause_in_background": "menu_game_value(HOS_OPT_PAUSE_BACKGROUND)",   # (2026-11-28: a game row, game/menu/rows.c)
     "pipelines_built_line": "&opts.fps_dev_show[7]",
     "present_queue": "&opts.present_queue",
     "quality_preset": "&opts.preset",

@@ -40,5 +40,9 @@ enum { HOS_HUD_DEFAULT_PLACEMENT = 16 | (16 << 6) | (100 << 12) };
 /* (HOS_OPT_WIDE_MENUS, 102: Graphics' Ultrawide menus, game/hos_wide_ui.c reads it at each present by its number: 3 is Extended,
    the menus at their 16:9 size with their side panes at the screen's edges. The existing option callback: no new member.) */
 enum { HOS_OPT_WIDE_MENUS = 102, HOS_WIDE_MENUS_EXTENDED = 3 };
+/* (HOS_OPT_PAUSE_BACKGROUND, 170: the Audio tab's Pause in background, host/background_pause.c: 1 the game held while its
+   window is behind another one or minimised. Off. The existing option callback: no new member. 170 and 171 (the host's
+   HOS_OPT_BACKGROUND_PAUSED, gpu/vk/vk_api.h) were free on main and in the open pull requests on 2026-11-28.) */
+enum { HOS_OPT_PAUSE_BACKGROUND = 170 };
 
 #endif

@@ -4,9 +4,11 @@ the replay; no Vulkan, GPU or game data.
 tests/mesh_conv_test.cpp replays made-up streams in order with the replay's own list of the ops a batch's scan steps over
 (cut here from vk_replay.cpp mesh_conv_at_barrier) and checks that every indirect mesh draw reads {its arguments' count words
 as they are at the draw, 1, 1}, converted at the draw (0, 1) or at the barrier before it (2), with the value changing between
-recordings (HOS_AB) and the ring coming round. Then variants that must fail: slots at 16 bytes as before (the ring filled
-once is then wrong), a draw that stores to memory not dropping the batch, the scan stepping over buffer clears, a slot the ring
-came round onto used. The op kinds: the scan's kind_of, from the Ops the replay makes (its initializer cut from
+recordings (HOS_AB) and the ring coming round. The scan steps over a counter's report (written on the CPU as it is replayed:
+no GPU write), and the draws after a draw that dropped the batch are batched again right after it. Then variants that must
+fail: slots at 16 bytes as before (the ring filled once is then wrong), a draw that stores to memory not dropping the batch,
+the scan stepping over buffer clears, a slot the ring came round onto used, the batch after a drop made before the dropping
+draw's write. The op kinds: the scan's kind_of, from the Ops the replay makes (its initializer cut from
 vk_replay.cpp too), answers as a walk of the list does for every opcode up to 4096 and a few huge ones, and keeps answering
 so once the list it was made from is overwritten: a table, not a walk of the list at each op (main, with no table, fails
 sooner: the model does not build without make_ops and kOpTable). Their broken variants: the table shifted by one opcode,
@@ -32,7 +34,7 @@ from srccut import block, between  # noqa: E402
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-MUST_FAIL = ("align16", "no_drop", "clearbuf_passes", "no_hold", "rescan_before", "table_shift", "past_pass")
+MUST_FAIL = ("align16", "no_drop", "clearbuf_passes", "no_hold", "rescan_before", "rescan_at_drop", "table_shift", "past_pass")
 
 
 def fail(msg):
@@ -118,6 +120,12 @@ def source_checks(src):
     rescan = "if (p == mesh_rescan_at) mesh_conv_at_barrier(cmd, p + h.size, end, true);"
     if rescan not in loop or loop.index(rescan) < loop.index("switch (h.op) {") or             loop.index(rescan) < loop.index("early_split(cmd);"):
         fail("vk_replay.cpp: the scan after the op that ended the last one is not made once the op (and a part's end) is recorded")
+    # (a draw that may write memory dropped the batch: the draws after it batched again once it is recorded, not one by one)
+    again = "else if (mesh_batch_take_dropped()) mesh_conv_at_barrier(cmd, p + h.size, end, true);"
+    if again not in loop or loop.index(again) < loop.index(rescan):
+        fail("vk_replay.cpp: the draws after one that dropped the batch are not batched again once it is recorded")
+    if "mesh_batch_dropped = true;" not in block(draw, "void mesh_batch_drop() {"):
+        fail("vk_draw.cpp mesh_batch_drop: the replay is not told the batch was dropped")
     if "da.op = p;" not in between(replay, "        case NOP_DRAW_MESH: {", "        case NOP_DISPATCH: {"):
         fail("vk_replay.cpp: a mesh draw does not carry its op")
     # (the list and the Ops made from it, as the replay makes them: `static const` before the table, `static constexpr` with

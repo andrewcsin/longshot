@@ -7,14 +7,17 @@
 // mesh draw's read of its records. Every draw must read {the count word of each of its arguments as they are at the draw, 1, 1},
 // whichever way it was converted: RX_VK_MESH_CONV 0 (a fill and a copy at the draw), 1 (the copy alone, the ring filled with
 // 1s once) and 2 (the copies at the barrier before it, when the batch's scan saw it and nothing that may write memory came
-// between), the value changing between recordings as HOS_AB changes it, the recording ending in parts (a new command buffer).
+// between; or, after a draw that may write memory dropped the batch, right after that draw), the value changing between
+// recordings as HOS_AB changes it, the recording ending in parts (a new command buffer). A counter's report is written on the
+// CPU as it is replayed (vk_replay.cpp NOP_REPORT_COUNTER), so it writes nothing here: a batch's copies and the draws that take
+// from it are in one command buffer, and read the same memory whatever the CPU wrote while it was recorded.
 // A small ring makes it come round often (the stale path), and a few draws are of 4096 records.
 //
 // Variants that must fail (argv[1]): align16 (slots at 16 bytes, as before: a later draw's x words land on y or z), no_drop
 // (a draw that stores to memory does not drop the batch), clearbuf_passes (the scan steps over buffer clears, which drop
 // nothing), no_hold (a slot the ring came round onto is used), rescan_before (the draws after the op a scan ended at converted
-// before the op is recorded), table_shift (each op answered as the op after it), past_pass (an op past the table
-// answered Pass).
+// before the op is recorded), rescan_at_drop (the draws after a draw that dropped the batch converted before that draw's
+// write), table_shift (each op answered as the op after it), past_pass (an op past the table answered Pass).
 //
 // The op kinds first: kind_of, on the Ops made as the replay makes them, answers as a walk of the list (kind_of before the
 // table) for every opcode up to 4096 and a few huge ones, and still does once the list it was made from is overwritten (a
@@ -154,8 +157,9 @@ struct Model {
         const uint64_t off = take(n, &start);
         for (uint32_t i = 0; i < n * 3; i++) ring[(size_t)(off / 4) + i] = i % 3 ? 1u : rng();
     }
+    bool dropped_now = false;   // (vk_draw.cpp mesh_batch_dropped: replay() scans again once the op is recorded)
     void drop() {
-        if (batch.live()) dropped += (long)(batch.e.size() - batch.next);
+        if (batch.live()) dropped += (long)(batch.e.size() - batch.next), dropped_now = true;
         batch.clear();
     }
     const uint8_t* rescan = nullptr;   // (vk_replay.cpp mesh_rescan_at)
@@ -163,6 +167,7 @@ struct Model {
     void at_barrier(const uint8_t* next, const mesh_conv::Ops& ops) {
         batch.clear();
         rescan = nullptr;
+        dropped_now = false;
         if (mode < 2) return;
         std::vector<mesh_conv::Item> items;
         uint32_t stop = 0;
@@ -246,6 +251,8 @@ int run_one(uint32_t seed, uint64_t ring, const mesh_conv::Ops& ops, Model& m) {
             std::memcpy(&w, a, sizeof w);
             if (!enabled) break;
             if (w.buffer < kBuffers && variant != "no_drop") m.drop();
+            // (rescan_at_drop: the draws after it converted before its write, not after it)
+            if (variant == "rescan_at_drop" && m.dropped_now) m.at_barrier(p + h[1], ops);
             m.write(w);
             break;
         }
@@ -264,6 +271,7 @@ int run_one(uint32_t seed, uint64_t ring, const mesh_conv::Ops& ops, Model& m) {
         default: break;
         }
         if (variant != "rescan_before" && p == m.rescan) m.at_barrier(p + h[1], ops);   // (replay(): after the op)
+        else if (m.dropped_now) m.at_barrier(p + h[1], ops);   // (replay(): after the op that dropped the batch)
         p += h[1];
     }
     (void)ring;
@@ -339,11 +347,17 @@ int main(int argc, char** argv) {
     // (the scan: what it stops at and what it passes, against rx_nvn.h's ops)
     for (uint32_t o : {(uint32_t)NOP_DISPATCH, (uint32_t)NOP_DISPATCH_INDIRECT, (uint32_t)NOP_COPY_B2B, (uint32_t)NOP_CLEAR_BUF,
                        (uint32_t)NOP_SIGNAL_EVENT, (uint32_t)NOP_WAIT_EVENT, (uint32_t)NOP_COPY_B2T, (uint32_t)NOP_COPY_T2B,
-                       (uint32_t)NOP_COPY_T2T, (uint32_t)NOP_CLEAR_TEX, (uint32_t)NOP_REPORT_COUNTER})
+                       (uint32_t)NOP_COPY_T2T, (uint32_t)NOP_CLEAR_TEX})
         if (variant.empty() && mesh_conv::kind_of(ops, o) != mesh_conv::OpKind::Stop) {
             printf("FAIL: the scan steps over op %u, which may write buffer memory\n", o);
             return 1;
         }
+    // (a counter's report: written on the CPU as it is replayed, no GPU write. Stopped at, the occlusion pass's reports cut the
+    // batch at every one, ~200 a frame: each indirect mesh draw after one converted in a batch of its own, its pass ended)
+    if (variant.empty() && mesh_conv::kind_of(ops, NOP_REPORT_COUNTER) != mesh_conv::OpKind::Pass) {
+        printf("FAIL: the scan stops at a counter's report, which records no GPU write\n");
+        return 1;
+    }
     // (slots: every x word at 0 mod 12, slots never overlapping while the ring holds them)
     {
         uint64_t pos = 0, start = 0;

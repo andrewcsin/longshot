@@ -374,6 +374,8 @@ class WalkKeyTests(unittest.TestCase):
                 block(hid, "static uint64_t hud_pad_mask("), block(hid, "static uint64_t bound_pad_buttons("),
                 block(hid, "static void hud_shortcut("), block(hid, "static void oc_notes("),
                 block(hid, "static int pads_in_background(")]
+        # (Controller in background as read_input asks it, off while Pause in background is on: nn_hid.c's macro)
+        code.append(re.search(r"^#define PADS_IN_BACKGROUND_SETTING \\\n.*$", hid, re.M).group(0))
         source = PRELUDE + HOS_SETTING_C + "\n".join(code) + STUBS + block(hid, "static void read_input(") + MAIN
         env = {k: v for k, v in os.environ.items() if not k.startswith(("HOS_INPUT_", "HOS_MOUSE_"))}
         with tempfile.TemporaryDirectory(prefix="longshot-walk-key-") as tmp:

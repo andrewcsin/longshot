@@ -23,7 +23,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the test's folder off the path)
-from srccut import block  # noqa: E402
+from srccut import between, block  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
@@ -163,6 +163,82 @@ int main(int argc, char** argv) {
 """
 
 
+CAP_FIXTURE = r"""
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include "gpu/vk/fps_stats.h"
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); return 1; } } while (0)
+namespace mkwvk {
+bool under_menu_mu = false;   // (the test's: whether the caller holds menu_mu, as menu_tick and menu_init do)
+int raced = 0;                // (opts.fps_cap read without it)
+struct Cap {   // (the row's value: read outside menu_mu is the data race BeanBot's L1 named)
+    int v = 0;
+    operator int() const { if (!under_menu_mu) raced++; return v; }
+};
+struct { Cap fps_cap; } opts;
+/* PUBLISHED */
+namespace {
+/* NOW */
+/* PUBLISH */
+}  // namespace
+/* MENU_FPS_CAP */
+}  // namespace mkwvk
+using namespace mkwvk;
+static void on_menu(int row) { under_menu_mu = true; opts.fps_cap.v = row; publish_fps_cap(); under_menu_mu = false; }
+int main() {
+    on_menu(0);   // (menu_init: the options file's 60)
+    CHECK(menu_fps_cap() == 60 && raced == 0);
+    on_menu(3);   // (menu_tick, after the row or the bridge set 144)
+    CHECK(menu_fps_cap() == 144 && raced == 0);
+    under_menu_mu = true, opts.fps_cap.v = 6, under_menu_mu = false;   // (Uncapped, written: not published before the next tick)
+    CHECK(menu_fps_cap() == 144 && raced == 0);
+    on_menu(6);
+    CHECK(menu_fps_cap() == 0 && raced == 0);
+    on_menu(-1);
+    CHECK(menu_fps_cap() == 30 && raced == 0);
+    std::puts("PASS: menu_fps_cap gives the replay's thread the cap menu_mu's side published, never the row's value itself");
+}
+"""
+
+
+def published_cap(menu, cxx, tmp):
+    """BeanBot's L1 on #2795: framegen_auto_dlss_update reads the cap once a present on the replay's thread
+    (menu_fps_cap), while menu_tick (the display thread's present with frame generation on) and the control bridge write
+    the Game frame rate cap row under menu_mu. menu_fps_cap reads an atomic that the menu's side publishes under menu_mu
+    (publish_fps_cap: at menu_init, so the first present has the file's cap, and at every menu_tick, after its input and
+    the bridge's settings), as fps_level_now is; never opts.fps_cap. The real fps_cap_now, publish_fps_cap and
+    menu_fps_cap are compiled with a row value that counts the reads made without menu_mu"""
+    have ="void publish_fps_cap() {" in menu
+    published = between(menu, "std::atomic<int> fps_cap_published", ";") + ";" if have else ""
+    publish = block(menu, "void publish_fps_cap() {") if have else "void publish_fps_cap() {}"
+    src = Path(tmp) / "fps_cap.cpp"
+    exe = Path(tmp) / ("fps_cap.exe" if os.name == "nt" else "fps_cap")
+    src.write_text(CAP_FIXTURE.replace("/* PUBLISHED */", published).replace("/* NOW */", block(menu, "int fps_cap_now() {"))
+                   .replace("/* PUBLISH */", publish).replace("/* MENU_FPS_CAP */", block(menu, "int menu_fps_cap() {")),
+                   encoding="utf-8")
+    compile_run(cxx, src, exe, tmp)
+    env = {k: v for k, v in os.environ.items() if k != "HOS_FPS_MAX"}
+    if subprocess.run([str(exe)], env=env).returncode != 0:
+        raise SystemExit("FAIL: menu_fps_cap reads the Game frame rate cap row (opts.fps_cap) outside menu_mu: the "
+                         "replay's thread races menu_tick and the control bridge (BeanBot's L1 on #2795)")
+    for at, name in (("void menu_init() {", "menu_init"), ("void menu_tick() {", "menu_tick")):
+        if "publish_fps_cap();" not in block(menu, at):
+            raise SystemExit("FAIL: %s does not publish the frame rate cap (publish_fps_cap): menu_fps_cap's readers "
+                             "outside menu_mu go on with an old cap" % name)
+
+
+def compile_run(cxx, src, exe, tmp):
+    compat = ROOT / "gpu" / "vk" / "compat"
+    if Path(cxx).name.lower() in ("cl", "cl.exe", "clang-cl", "clang-cl.exe"):
+        command = [cxx, "/nologo", "/std:c++20", "/EHsc", "/D_CRT_SECURE_NO_WARNINGS", "/I" + str(ROOT),
+                   "/I" + str(compat), str(src), "/Fo" + str(Path(tmp) / (src.stem + ".obj")), "/Fe" + str(exe)]
+    else:
+        command = [cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-I", str(ROOT),
+                   "-I", str(compat), str(src), "-o", str(exe)]
+    subprocess.run(command, cwd=tmp, check=True)
+
+
 def readers(framegen):
     """Auto at DLSS FG's multiplier is the fixed multiplier's everywhere Auto was told apart from it: framegen_record's
     branch (Auto's own a frame a refresh, or the fixed sets DLSS-G makes), init's log line, and the depth and motion
@@ -210,14 +286,7 @@ def main():
         src = Path(tmp) / "auto_dlss.cpp"
         exe = Path(tmp) / ("auto_dlss.exe" if os.name == "nt" else "auto_dlss")
         src.write_text(FIXTURE.replace("/* OFF */", off).replace("/* UPDATE */", update).replace("/* WHY */", why), encoding="utf-8")
-        compat = ROOT / "gpu" / "vk" / "compat"
-        if Path(args.cxx).name.lower() in ("cl", "cl.exe", "clang-cl", "clang-cl.exe"):
-            command = [args.cxx, "/nologo", "/std:c++20", "/EHsc", "/D_CRT_SECURE_NO_WARNINGS", "/I" + str(ROOT),
-                       "/I" + str(compat), str(src), "/Fo" + str(Path(tmp) / "auto_dlss.obj"), "/Fe" + str(exe)]
-        else:
-            command = [args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-I", str(ROOT),
-                       "-I", str(compat), str(src), "-o", str(exe)]
-        subprocess.run(command, cwd=tmp, check=True)
+        compile_run(args.cxx, src, exe, tmp)
         env = {k: v for k, v in os.environ.items() if k != "RX_VK_FG_AUTO_DLSS"}
         subprocess.run([str(exe)], check=True, env=env)
         subprocess.run([str(exe)], check=True, env=dict(env, RX_VK_FG_AUTO_DLSS="1"))
@@ -225,6 +294,7 @@ def main():
         r = subprocess.run([str(exe), "off"], env=env, capture_output=True, text=True)
         if r.returncode == 0:
             raise SystemExit("FAIL: the switch's case passes without RX_VK_FG_AUTO_DLSS=0: the fixture proves nothing")
+        published_cap((ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8"), args.cxx, tmp)
     print("PASS: test_framegen_auto_dlss")
 
 

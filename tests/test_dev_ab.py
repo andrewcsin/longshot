@@ -481,6 +481,50 @@ class CommandPath(unittest.TestCase):
             session.log.assert_not_called()
             self.assertIn("copy and analysis", result["timing"])
 
+    def test_run_reads_the_trace_where_the_game_writes_it(self):
+        # (gpu/vk/vk_paths.h log_path: diagnostics/logs/ in a game folder longshot-builder organized, data/image.bin; logs/
+        # in one it did not. Every run of an organized runtime failed "no frame trace" while the trace was there)
+        import longshot_bridge
+        from tours import drive
+        for organized in (True, False):
+            with tempfile.TemporaryDirectory() as d:
+                p = plan()
+                p.update(folder=os.path.join(d, "runs"), warmup=0, seconds=10)
+                p["scene"].update(hour=None, age=None, dest=None)
+                rt = os.path.join(d, "rt")
+                p["sides"]["A"]["runtime"] = rt
+                if organized:
+                    os.makedirs(os.path.join(rt, "data"))
+                    with open(os.path.join(rt, "data", "image.bin"), "w") as f:
+                        f.write("image")
+                os.makedirs(p["folder"])
+                pinned = os.path.join(d, "pinned")
+                with open(pinned, "w") as f:
+                    f.write("")
+                session = mock.Mock()
+                session.info.return_value = {"state": "running"}
+                log = os.path.join(d, "log")
+                with open(log, "w") as f:
+                    f.write(LOG)
+                session.stop.return_value = {"exit_code": 0, "log": log}
+                game = mock.Mock()
+                game.status.return_value = {"map": 1, "fresh": True, "event": False, "loading": False}
+                game.must.side_effect = lambda name, **kw: {"options": []} if name == "option_get" else {}
+                rows = [{"at_ns": "0", "ms": "50"}, {"at_ns": "10000000000", "ms": "50"}]
+                read = []
+                def read_trace(path):
+                    read.append(os.path.normpath(path))
+                    return [rows[0]] if len(read) < 3 else rows
+                with mock.patch.object(longshot_bridge, "start_session", return_value=session), \
+                     mock.patch.object(drive, "Game", return_value=game), mock.patch.object(ab.time, "sleep"), \
+                     mock.patch.object(ab, "read_trace", side_effect=read_trace), mock.patch.object(ab, "settled", return_value=True), \
+                     mock.patch.object(ab.shutil, "copyfile"):
+                    ab.run_one(p, "A", 1, pinned)
+                want = os.path.normpath(os.path.join(rt, "diagnostics", "logs", "longshot_frames.csv") if organized else
+                                        os.path.join(rt, "logs", "longshot_frames.csv"))
+                self.assertTrue(read, "the trace was never read")
+                self.assertEqual(set(read), {want}, "organized" if organized else "not organized")
+
 
 class Files(unittest.TestCase):
     def setUp(self):

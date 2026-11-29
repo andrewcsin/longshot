@@ -50,6 +50,21 @@ fn stats(paths: &[PathBuf]) -> Option<Vec<(PathBuf, Stat)>> {
     paths.iter().map(|p| Stat::of(p).map(|s| (p.clone(), s))).collect()
 }
 
+/// What follows an option's name: after its first `=`, or its first `:` that is not a Windows drive's (`/map:C:/x`
+/// gives `C:/x`; `C:/w/x.exe` and `-Wl,--out-implib,C:/w/x.lib` give nothing, a drive's letter being alone before it
+/// and a separator after it).
+fn option_value(arg: &str) -> Option<&str> {
+    let b = arg.as_bytes();
+    let drive = |i: usize| {
+        i >= 1
+            && b[i - 1].is_ascii_alphabetic()
+            && (i == 1 || !b[i - 2].is_ascii_alphanumeric())
+            && matches!(b.get(i + 1), Some(b'/' | b'\\'))
+    };
+    let at = (0..b.len()).find(|&i| b[i] == b'=' || (b[i] == b':' && !drive(i)))?;
+    Some(&arg[at + 1..])
+}
+
 /// The objects of the command's response files, and the other existing files it names (not its outputs).
 fn link_inputs(cmd: &[String], output: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let (mut objs, mut others) = (Vec::new(), Vec::new());
@@ -68,11 +83,8 @@ fn link_inputs(cmd: &[String], output: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
             continue;
         }
         // (a file inside an option: -Xlink=/order:@<file>, --symbol-ordering-file=<file>; a whole argument too)
-        let inner = arg
-            .strip_prefix("-Xlink=")
-            .unwrap_or(arg)
-            .split_once([':', '='])
-            .map(|(_, v)| v.trim_start_matches('@').to_string());
+        let inner =
+            option_value(arg.strip_prefix("-Xlink=").unwrap_or(arg)).map(|v| v.trim_start_matches('@').to_string());
         for p in [Some(arg.clone()), inner].into_iter().flatten() {
             let path = Path::new(&p);
             if path.is_file() && path != output && !p.ends_with(".map") {
@@ -549,6 +561,18 @@ mod tests {
         let (objs, others) = link_inputs(&cmd, &out);
         assert!(objs.is_empty());
         assert_eq!(others, [PathBuf::from(order.display().to_string())], "the ordering file, and not the output");
+    }
+
+    #[test]
+    fn an_options_value_is_after_its_separator_never_a_drives_colon() {
+        assert_eq!(option_value("/map:C:/o/y.map"), Some("C:/o/y.map"));
+        assert_eq!(option_value("/order:@C:\\o\\order.txt"), Some("@C:\\o\\order.txt"));
+        assert_eq!(option_value("--symbol-ordering-file=C:/o/order.txt"), Some("C:/o/order.txt"));
+        assert_eq!(option_value("-Map=/o/x.map"), Some("/o/x.map"));
+        assert_eq!(option_value("C:/w/x.exe"), None, "a whole path");
+        assert_eq!(option_value("c:\\w\\x.exe"), None);
+        assert_eq!(option_value("-Wl,--out-implib,C:/w/x.lib"), None, "a path after a comma");
+        assert_eq!(option_value("/w/x.exe"), None);
     }
 
     #[test]

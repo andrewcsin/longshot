@@ -16,6 +16,7 @@
 """
 import importlib.util
 import json
+import sys
 import os
 import re
 import tempfile
@@ -26,8 +27,13 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("d3d12_bench", ROOT / "scripts" / "d3d12_bench.py")
 bench = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bench)
+sys.path.insert(0, str(ROOT / "scripts"))
+from devtools import ab  # noqa: E402
 
-NEUTRAL_TEXTS = {k: v[1] for k, v in bench.NEUTRAL.items()}
+# (the menu rows' texts as the control bridge reports them, at the neutral values; the rows one back end alone shows are
+# left out of both sides' report by dev.py ab's --allow, as a real comparison has them)
+NEUTRAL_TEXTS = {k: v[1] for k, v in bench.NEUTRAL.items() if k not in bench.ONE_SIDED}
+PINNED = {k: str(v[0]) for k, v in bench.NEUTRAL.items()}
 
 
 def runs_with(**over):
@@ -75,21 +81,34 @@ class Options(unittest.TestCase):
             self.assertEqual(bench.pinned_options(None, out), [])
             self.assertEqual(len(Path(out).read_text(encoding="utf-8").splitlines()), len(bench.NEUTRAL))
 
+    def test_texts(self):
+        """NEUTRAL's texts are the rows' texts at those values (the bridge's: the row's text function)"""
+        self.assertEqual(bench.NEUTRAL["sharpness"][1], "0%")   # (menu_text::percent: gpu/vk/menu/upscaler.cpp)
+        detail = (ROOT / "gpu" / "vk" / "menu" / "detail.cpp").read_text(encoding="utf-8")
+        self.assertIn('{"Game\'s", "2x", "4x", "8x", "16x"}', detail)
+        self.assertIn('{"Game\'s", "2x", "3x", "4x"}', detail)
+
     def test_equivalence(self):
-        ok = bench.equivalence(runs_with())
+        ok = bench.equivalence(runs_with(), PINNED)
         self.assertTrue(ok["ok"], ok["problems"])
         self.assertTrue(all(r["equal"] and r["neutral"] for r in ok["rows"].values()))
-        same_16x = bench.equivalence(runs_with(anisotropic_filtering="16x"))
+        self.assertEqual(ok["rows"]["sharpness"]["values"], {"pinned": ["0"]})   # (hidden on D3D12: from the pinned file)
+        unpinned = bench.equivalence(runs_with(), dict(PINNED, sharpness="40"))
+        self.assertTrue(any(p.startswith("sharpness: the pinned options file has '40'") for p in unpinned["problems"]))
+        failed = runs_with()
+        failed.append({"side": "B", "k": 3, "options": {}, "error": "the game exited 1"})   # (a failed run reports no rows)
+        self.assertTrue(bench.equivalence(failed, PINNED)["ok"])
+        same_16x = bench.equivalence(runs_with(anisotropic_filtering="16x"), PINNED)
         self.assertFalse(same_16x["ok"])
         self.assertIn("does work the Direct3D 12 side does not", same_16x["problems"][0])
-        differ = bench.equivalence(runs_with(grass_distance=("Game's", "2x")))
+        differ = bench.equivalence(runs_with(grass_distance=("Game's", "2x")), PINNED)
         self.assertTrue(any("differs between the runs" in p for p in differ["problems"]))
         self.assertFalse(differ["rows"]["grass_distance"]["equal"])
-        dlss = bench.equivalence(runs_with(dlss="NVIDIA DLSS"))
+        dlss = bench.equivalence(runs_with(dlss="NVIDIA DLSS"), PINNED)
         self.assertTrue(any("Vulkan back end alone" in p for p in dlss["problems"]))
         missing = runs_with()
         del missing[0]["options"]["hdr"]
-        self.assertTrue(any(p.startswith("hdr: not among") for p in bench.equivalence(missing)["problems"]))
+        self.assertTrue(any(p.startswith("hdr: not among") for p in bench.equivalence(missing, PINNED)["problems"]))
 
 
 class Citations(unittest.TestCase):
@@ -146,7 +165,8 @@ class Record(unittest.TestCase):
                          "stats": {"fps": fps, "median_ms": 1000 / fps, "p99_ms": 1200 / fps, "low1_fps": fps / 1.2,
                                    "frames": 10}})
         plan = {"what": "switch", "how": "separate", "scene": {"name": "market", "about": "Market, child (crowded)"},
-                "seconds": 60, "warmup": 10, "runs": 3, "order": ["A", "B", "A", "B", "A", "B"],
+                "seconds": 60, "warmup": 10, "runs": 3, "order": json.loads(json.dumps(ab.order(3, "separate"))),
+                "allow": ["intel_xell", "renderer", "sharpness", "upscaling"],
                 "sides": {"A": {"label": "RX_D3D12 unset", "env": {}, "runtime": "/x/rt-d3d12", "commit": "abc"},
                           "B": {"label": "RX_D3D12=1", "env": {"RX_D3D12": "1"}, "runtime": "/x/rt-d3d12", "commit": "abc"}}}
         res = {"runs": runs, "system": "Windows 11", "gpu": "Intel(R) Arc(TM) B580 Graphics, driver 101.9175",
@@ -158,7 +178,7 @@ class Record(unittest.TestCase):
     def test_record(self):
         with tempfile.TemporaryDirectory() as tmp:
             rec = bench.build_record(self.fake_ab(tmp), "20261129-2300-abc", "market",
-                                     {"commit": "abc123", "written_utc": "2026-11-29T22:00:00Z"})
+                                     {"commit": "abc123", "written_utc": "2026-11-29T22:00:00Z"}, PINNED)
             self.assertEqual(rec["backends"], {"A": "vulkan", "B": "d3d12"})
             self.assertEqual([r["backend"] for r in rec["runs"]], ["vulkan", "d3d12"] * 3)
             self.assertEqual(rec["sides"]["vulkan"]["fps"], {"median": 61.0, "min": 60.0, "max": 62.0, "spread_pct": 3.28})
@@ -173,7 +193,9 @@ class Record(unittest.TestCase):
             self.assertTrue(rec["equivalence"]["ok"], rec["equivalence"]["problems"])
             self.assertEqual(rec["commit"], "abc123")
             self.assertEqual((rec["scene"], rec["seconds"], rec["warmup_s"], rec["runs_per_side"]), ("market", 60, 10, 3))
-            self.assertIn("ABABAB", rec["method"])
+            self.assertIn("A1 B1 A2 B2 A3 B3", rec["method"])   # (plan.json's order: ab.order's pairs, as JSON lists)
+            self.assertEqual(rec["allowed_rows"], ["intel_xell", "renderer", "sharpness", "upscaling"])
+            self.assertEqual(rec["pinned_options"]["anisotropic_filtering"], "0")
 
             out = os.path.join(tmp, "benchmarks")
             paths = bench.write_record(rec, out)
@@ -189,6 +211,14 @@ class Record(unittest.TestCase):
             os.remove(paths[1])
             with self.assertRaises(FileExistsError):                # (either file of the pair refuses it)
                 bench.write_record(rec, out)
+            # (a second file that cannot be written takes the first with it: no lone .json to block the series)
+            other = dict(rec, series="20261129-2301-abc")
+            bad = bench.record_paths(other["series"], other["scene"], out)
+            os.makedirs(bad[1])   # (a folder where the .md would go: its open fails)
+            with self.assertRaises(OSError):
+                bench.write_record(other, out)
+            self.assertFalse(os.path.exists(bad[0]))
+            self.assertEqual(bench.record_paths("a b", "c/d", out)[0], os.path.join(out, "a-b-c-d.json"))
 
 
 if __name__ == "__main__":

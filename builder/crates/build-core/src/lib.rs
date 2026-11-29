@@ -19,6 +19,7 @@ pub mod channel;
 pub mod control;
 pub mod child;
 pub mod curl;
+pub mod env_own;
 pub mod driver_caches;
 pub mod files_rules;
 #[cfg(windows)]

@@ -637,14 +637,13 @@ fn env_file_of(env: &Env, program: &Path) -> Option<(PathBuf, bool)> {
 /// names it makes rules from (a player's longshot_env.txt gives only RX_VK_DLSS_DIR, a folder; HOS_ENV_FILE's file
 /// gives any but the sandbox's own). The environment goes first, as in the game.
 pub fn env_file_overlay(env: &mut Env, text: &str, any: bool) {
-    const OWN: [&str; 3] = ["HOS_SANDBOX", "LONGSHOT_SANDBOX_BY_BUILDER", PADS_VAR];
     for line in text.lines() {
         let line = line.trim_start_matches('\u{feff}').trim();
         let Some((name, value)) = line.split_once('=').filter(|_| !line.starts_with('#')) else { continue };
         let name = name.trim();
         let value = value.find(" #").or_else(|| value.find("\t#")).map_or(value, |i| &value[..i]).trim();
         let taken = if any {
-            !OWN.contains(&name) && !name.starts_with("LONGSHOT_SANDBOX_")
+            !crate::env_own::own(name)
         } else {
             name == "RX_VK_DLSS_DIR" && !(value.starts_with("//") || value.starts_with("\\\\"))
         };

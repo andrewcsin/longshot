@@ -662,10 +662,11 @@ def test_source():
     check(linux_main.index("load_longshot_env();") < start and linux_main.index("hos_options_choose();") < start,
           "the sandbox after longshot_env.txt and the settings file are chosen")
     allowed_fn = block(main, "static int env_line_allowed(const char *name, const char *value) {")
-    own = block(main, "static int env_sandbox_own(const char *name) {")
+    own = (ROOT / "host/env_own.h").read_text(encoding="utf-8")   # (build_core::env_own's list, checked equal by its test)
+    check("hos_env_own" in block(main, "static int env_sandbox_own(const char *name) {"), "env_sandbox_own reads host/env_own.h")
     for name in ("HOS_SANDBOX", "LONGSHOT_BUILDER_PIPES", "LONGSHOT_PADS_FD",
                  "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER", "LONGSHOT_SANDBOX_BY_BUILDER", "LONGSHOT_SANDBOX_PRIVATE", "LONGSHOT_LOG_PATH"):
-        check('!strcmp(name, "%s")' % name in own, "%s is refused from longshot_env.txt and HOS_ENV_FILE's file" % name)
+        check('"%s",' % name in own, "%s is refused from longshot_env.txt and HOS_ENV_FILE's file" % name)
     check("if (env_sandbox_own(name)) return 0;" in allowed_fn and
           "if (other && *other && env_sandbox_own(s)) {" in block(main, "static void load_longshot_env(void) {"),
           "the sandbox's switches come from the real environment only, never longshot_env.txt or HOS_ENV_FILE's file")

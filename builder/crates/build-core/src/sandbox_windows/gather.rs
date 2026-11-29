@@ -87,23 +87,9 @@ impl Env {
     }
 }
 
-/// The sandbox's own switches: from the real environment only (host/hos_main.c `env_sandbox_own`).
+/// The sandbox's own switches: from the real environment only (build_core::env_own, host/env_own.h).
 fn sandbox_own(name: &str) -> bool {
-    matches!(
-        name,
-        "HOS_SANDBOX"
-            | "LONGSHOT_BUILDER_PIPES"
-            | "LONGSHOT_PADS_FD"
-            | "LONGSHOT_CRASH_BY_BUILDER"
-            | "LONGSHOT_CRASH_DUMP"
-            | "LONGSHOT_SANDBOX_NOTE"
-            | "LONGSHOT_SANDBOX_USER"
-            | "LONGSHOT_NUP_HANDLE"
-            | "LONGSHOT_SANDBOX_NEEDS"
-            | "LONGSHOT_SANDBOX_BY_BUILDER"
-            | "LONGSHOT_SANDBOX_PRIVATE"
-            | "LONGSHOT_LOG_PATH"
-    )
+    crate::env_own::own(name)
 }
 
 /// A player's longshot_env.txt line the game takes (host/hos_main.c `env_line_allowed`).

@@ -32,6 +32,7 @@ void hos_tracy_start(void) {
 #include "save_dir.h"       /* (the profile's saves/: the run's save folder, refused at the start when unusable) */
 #include "start_timeline.h"   /* (the start-up timeline's marks) */
 #include "builder_channel.h"   /* (the builder's channel: the game runs only with one) */
+#include "env_own.h"       /* (the names only the real environment sets: env_sandbox_own) */
 #include "prepare_args.h"   /* (the supervised --prepare-shaders run's arguments) */
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
@@ -670,13 +671,10 @@ static void recover_writes(void) {
    host/sandbox_windows.c) must not be able to turn the next run's sandbox off, or hand it another builder's pipes, through a file
    (docs/dev/reference/sandbox.md) */
 static int env_sandbox_own(const char *name) {
-    return !strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BUILDER_PIPES") ||
-           !strcmp(name, "LONGSHOT_PADS_FD") || !strcmp(name, "LONGSHOT_CRASH_BY_BUILDER") ||
-           !strcmp(name, "LONGSHOT_CRASH_DUMP") ||
-           !strcmp(name, "LONGSHOT_SANDBOX_NOTE") || !strcmp(name, "LONGSHOT_SANDBOX_USER") ||
-           !strcmp(name, "LONGSHOT_NUP_HANDLE") ||
-           !strcmp(name, "LONGSHOT_SANDBOX_NEEDS") || !strcmp(name, "LONGSHOT_SANDBOX_BY_BUILDER") ||
-           !strcmp(name, "LONGSHOT_SANDBOX_PRIVATE") || !strcmp(name, "LONGSHOT_LOG_PATH");
+    /* (one list with the builder's: host/env_own.h, written from build_core::env_own) */
+    for (const char *const *n = hos_env_own; *n; n++)
+        if (!strcmp(name, *n)) return 1;
+    return !strncmp(name, HOS_ENV_OWN_PREFIX, strlen(HOS_ENV_OWN_PREFIX));
 }
 static int env_line_allowed(const char *name, const char *value) {
     static const char *const prefixes[] = {"RX_", "HOS_", "LONGSHOT_", "EDEN_", "NVN_", "SDL_"};

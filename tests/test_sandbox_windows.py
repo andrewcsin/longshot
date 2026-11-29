@@ -242,7 +242,7 @@ def test_source():
     check("hos_sandbox_probe" not in main, "no probe at main's first line: the builder only starts the game again")
     rest = main[main.index("hos_sandbox_start(argc, argv);\n        if (sandbox < 0)"):]
     check(rest.index("longshot_log.txt") < rest.index("    game_init();"), "the sandbox before the log and the game side's start")
-    allowed = block(main, "static int env_sandbox_own(const char *name) {")   # (env_line_allowed's and HOS_ENV_FILE's refusals)
+    allowed = (ROOT / "host/env_own.h").read_text(encoding="utf-8")   # (env_sandbox_own's list: env_line_allowed's and HOS_ENV_FILE's refusals)
     table = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
     for name in ("LONGSHOT_NUP_HANDLE", "LONGSHOT_SANDBOX_NEEDS", "LONGSHOT_BUILDER_PIPES",
                  "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER"):

@@ -66,6 +66,7 @@ static int unsetenv(const char *name) { return setenv(name, "", 1); }
 #endif
 #include <errno.h>
 #include "longshot_profile.h"
+#include "env_own.h"
 #define SEP '/'
 #define MAX_PATH 260
 #define HOS_PATH_CAP MAX_PATH

@@ -1,7 +1,7 @@
 //! What the sandbox's broker asks of the game side (`host/broker.c`, `host/broker_windows.c`, `host/broker_grants.c`;
 //! `docs/dev/reference/sandbox.md#the-broker`): the mod's id rule, what a manifest declares of mods' network, a
-//! mod folder's or a package's manifest (`mod.toml` or `mod.json`, as JSON text), and a confined game's change of the
-//! trust file. The broker is the game's own executable started again (`longshot --broker`), so these run in a process
+//! mod folder's or a package's manifest (`mod.toml` or `mod.json`, as JSON text). (A confined game's change of the
+//! trust file is the builder's `trust`, build_driver::broker.) The broker is the game's own executable started again (`longshot --broker`), so these run in a process
 //! where `game_init` never ran: none touches the host's state, the guest or the mod runtime, and each is safe from any
 //! thread.
 
@@ -9,7 +9,6 @@ use core::ffi::{CStr, c_char, c_int, c_void};
 use std::ffi::CString;
 use std::path::Path;
 
-use api::loader::trust;
 use api::manifest::{self, Reader};
 use content::archive::Archive;
 
@@ -61,35 +60,6 @@ pub fn folder_manifest(dir: &Path) -> Option<Option<Vec<u8>>> {
     }
     let file = manifest::file::read(dir, MANIFEST_MAX).ok().flatten();
     Some(file.and_then(|f| f.json().ok().map(std::borrow::Cow::into_owned)))
-}
-
-/// A confined game's request to change the trust file at `path` (`trust::request`'s form), kept when it narrows what
-/// the file holds, written in place (the sandbox's rule names the file as it is): 0 kept, 1 refused, 2 the file could
-/// not be read or written; and what was done, for the broker's error output.
-#[must_use]
-pub fn trust_record(path: &Path, payload: &[u8]) -> (c_int, String) {
-    if path.as_os_str().is_empty() {
-        return (2, "no trust file was named at the start".into());
-    }
-    let text = match std::fs::read(path) {
-        Ok(t) if t.len() >= api::loader::list::LIST_MAX => {
-            return (2, "the trust file is too large for a list".into());
-        }
-        Ok(t) => Some(t),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => return (2, "the trust file cannot be read".into()),
-    };
-    match trust::record(text.as_deref(), payload) {
-        Ok((id, key, out)) => {
-            if api::disk::Disk::write_in_place(&api::disk::OsDisk, path, out.as_bytes()) {
-                (0, format!("{id}: {key} kept"))
-            } else {
-                (2, "the trust file cannot be written".into())
-            }
-        }
-        Err(e @ trust::RecordError::NotAList(_)) => (2, e.to_string()),
-        Err(e) => (1, e.to_string()),
-    }
 }
 
 /// A C string as UTF-8; `None` for null or anything else.
@@ -185,42 +155,6 @@ pub unsafe extern "C" fn game_folder_manifest(dir: *const c_char, found: *mut c_
     got.flatten().and_then(|b| CString::new(b).ok()).map_or(core::ptr::null_mut(), CString::into_raw)
 }
 
-/// The broker's `BROKER_TRUST`: a confined game's request (`payload`, `n` bytes) to change the trust file at `path`,
-/// kept when it narrows what the file holds ([`trust_record`]): 0 kept, 1 refused, 2 the file could not be read or
-/// written; `why` (`cap` bytes, NUL-terminated, cut to fit) says which.
-///
-/// # Safety
-///
-/// `path` is null or a NUL-terminated UTF-8 path; `payload` points at `n` readable bytes (or is null with `n` 0);
-/// `why` is null or points at `cap` writable bytes.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn game_trust_record(
-    path: *const c_char,
-    payload: *const c_void,
-    n: usize,
-    why: *mut c_char,
-    cap: usize,
-) -> c_int {
-    // SAFETY: the caller's contract.
-    let path = unsafe { utf8(path) }.unwrap_or_default();
-    let bytes: &[u8] = if payload.is_null() {
-        &[]
-    } else {
-        // SAFETY: the caller's contract: n readable bytes at payload.
-        unsafe { core::slice::from_raw_parts(payload.cast::<u8>(), n) }
-    };
-    let (result, said) = trust_record(Path::new(path), bytes);
-    if !why.is_null() && cap > 0 {
-        let k = said.len().min(cap - 1);
-        // SAFETY: the caller's contract: cap writable bytes at why; k + 1 <= cap.
-        unsafe {
-            core::ptr::copy_nonoverlapping(said.as_ptr(), why.cast::<u8>(), k);
-            *why.add(k) = 0;
-        }
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,22 +189,6 @@ mod tests {
         std::fs::write(dir.join("mod.json"), "{").unwrap();
         let text = folder_manifest(&dir).expect("a mod's folder").expect("a mod.json's text, as it is");
         assert!(manifest_net(&text, "mooki/chat", false).is_none(), "not JSON: the manifest's reader refuses it");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_trust_file_is_narrowed_in_place_and_never_widened() {
-        let dir = std::env::temp_dir().join(format!("longshot-broker-trust-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("trust.json");
-        let had = trust::edit(None, "mooki/x", "granted", "[\"memory.read\",\"memory.write\"]").unwrap();
-        std::fs::write(&path, &had).unwrap();
-        let (r, why) = trust_record(&path, &trust::request("mooki/x", "granted", "[\"memory.read\"]"));
-        assert_eq!(r, 0, "{why}");
-        let (r, _) = trust_record(&path, &trust::request("mooki/x", "granted", "[\"hooks.unsafe\"]"));
-        assert_eq!(r, 1);
-        let (r, _) = trust_record(Path::new(""), &trust::request("mooki/x", "granted", "[]"));
-        assert_eq!(r, 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

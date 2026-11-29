@@ -30,7 +30,6 @@
 #include "sandbox_plan.h"
 #include "broker.h"
 #include "dbus_proxy.h"   /* (dbp_address_of: the filter's socket as DBUS_SESSION_BUS_ADDRESS) */
-#include "longshot_profile.h"   /* (LONGSHOT_PROFILE: the profile's trust file) */
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -147,13 +146,6 @@ static const char *env(const char *name) {
     const char *v = getenv(name);
     return v && *v ? v : NULL;
 }
-/* p made whole against the working folder */
-static const char *whole(const char *p) {
-    if (!p || !*p) return NULL;
-    if (p[0] == '/') return keep("%s", p);
-    char cwd[PATH_MAX];
-    return getcwd(cwd, sizeof cwd) ? keep("%s/%s", cwd, p) : NULL;
-}
 static int is_dir(const char *p) {
     struct stat st;
     return p && stat(p, &st) == 0 && S_ISDIR(st.st_mode);
@@ -168,13 +160,6 @@ static char *read_small(const char *path, size_t cap, size_t *len) {
     t[n] = 0;
     if (len) *len = n;
     return t;
-}
-/* a part of the profile (LONGSHOT_PROFILE, as the game side's loader reads it: game/crates/api/src/loader): its
-   profile.json, the list of mods the game writes; its trust.json, read alone; its mods/, the manual mods. NULL without a
-   profile: no player's mods, no list and no trust file */
-static const char *profile_part(const char *name) {
-    char p[PATH_MAX];
-    return longshot_profile_path(env(LONGSHOT_PROFILE), '/', name, p, sizeof p) ? whole(p) : NULL;
 }
 static int task_count(void) {
     DIR *d = opendir("/proc/self/task");
@@ -309,10 +294,6 @@ static void private_status(int abi) {
    the broker the builder started adopted, the session bus through its filter, and the seccomp filter, which a restart
    has already (a network socket refused) */
 static int builder_confined(int mode, int abi, const char *game, int fs) {
-    static char trust[PATH_MAX + 16];
-    const char *trust_at = profile_part("trust.json");
-    snprintf(trust, sizeof trust, "%s", trust_at ? trust_at : "");
-    hos_broker_trust_file(trust);
     const int broker = getenv("LONGSHOT_BROKER_FD") ? hos_broker_launch(game) : 0;
     if (fs) say("sandbox: files and folders confined by the builder (Landlock ABI %d)", abi);
     else say("sandbox: files and folders not confined: the builder did not confine the game (its log says why)");

@@ -1610,9 +1610,9 @@ Each entry: what the C did, and why it was wrong. Behaviour players see is other
     once its log is open. The branch confined only a run with a script mod on; the game side's `HOS_SANDBOX=0` took
     only `0`, where the host takes `off`, `false` and `no` too: it takes the same words now.
 49. **A confined game could not keep a grant taken back.** `mods-trust.json` is read-only to it, so the loader's write
-    of an unsafe grant taken back failed and the grant came back at the next start. It asks the broker now
-    (`game_host.h` `hos_trust_set`), which keeps a change only when it narrows the file (`api::loader::trust::record`,
-    `game.h` `game_trust_record`).
+    of an unsafe grant taken back failed and the grant came back at the next start. It asks the builder now
+    (`game_host.h` `hos_trust_set`, the channel's `trust`), which keeps a change only when it narrows the file
+    (`api::loader::trust::record`, `build_driver::broker`).
 50. **A script mod turned off in the Mods tab kept what it made** (the Rust port's, not the C's): `QuickJsHost::stop`
     destroyed the runtime without telling the next reap, so the loader never ran `Services::mod_stopped` for it (its
     journal, claims, timers and subscriptions' services stayed). The reap tells it, as the trait says.

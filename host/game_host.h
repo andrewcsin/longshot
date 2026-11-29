@@ -206,10 +206,10 @@ extern uint64_t hos_main_base, hos_main_size, hos_main_code_end;
    written whole or not at all (hos_atomic_file.h's hos_atomic_write): 1 when path is the new file, 0 when it is as it was */
 const char *hos_switch(const char *name);
 int hos_write_whole(const char *path, const void *data, size_t size);
-/* (host/game_host.c, over the process sandbox's broker: host/broker.h hos_broker_trust_set) a change of the trust file
-   (the profile's trust.json; key "granted" with a JSON array, or "accepted" with a hash) asked of the broker, for a confined game,
-   which cannot write the file: 1 kept, 0 refused or failed (the broker keeps only a narrowing, a grant taken back), -1 no
-   broker (the game writes the file itself). The calling thread waits for the answer, at most 5 s */
+/* (host/game_host.c, over the game's channel: game/game.h game_builder_trust) a change of the trust file (the profile's
+   trust.json; key "granted" with a JSON array, or "accepted" with a hash) asked of the builder, for a confined game, which
+   cannot write the file: 1 kept, 0 refused or failed (the builder keeps only a narrowing, a grant taken back), -1 no
+   channel to a builder (the game writes the file itself). The calling thread waits for the answer, at most 30 s */
 int hos_trust_set(const char *id, const char *key, const char *value);
 /* (host/game_host.c) longshot_options.ini written again by the Insert menu's writer, the game side's lines with it: one of
    them changed without the menu */

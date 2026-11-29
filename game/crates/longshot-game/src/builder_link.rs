@@ -31,7 +31,7 @@ pub const LINE_MAX: usize = frame::MESSAGE_MAX;
 #[path = "../../../../builder/crates/build-core/src/frame.rs"]
 pub(crate) mod frame;
 /// The ops the game may send (mod-ops.md, the "Game" column, and the builder's own `restart_to_apply` and `cancel`).
-pub const GAME_OPS: [&str; 14] = [
+pub const GAME_OPS: [&str; 15] = [
     "set_mods",
     "sources",
     "search",
@@ -46,6 +46,7 @@ pub const GAME_OPS: [&str; 14] = [
     "restart_to_apply",
     "cancel",
     "open",
+    "trust",
 ];
 /// How long a blocking call ([`Link::call`]) waits for its answer.
 const CALL_WAIT: Duration = Duration::from_secs(30);
@@ -431,6 +432,9 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
         "open" if a.len() != 1 || !a.get("what").is_some_and(Value::is_string) => {
             return refused("open takes what alone, a link or a path".into());
         }
+        "trust" if a.len() != 3 || ["id", "key", "value"].iter().any(|k| !a.get(*k).is_some_and(Value::is_string)) => {
+            return refused("trust takes id, key and value alone, three strings".into());
+        }
         "request_trust" if a.keys().any(|k| k != "id" && k != "permissions") => {
             return refused("request_trust takes the mod's id and the permissions to grant".into());
         }
@@ -462,6 +466,33 @@ pub unsafe extern "C" fn game_builder_open(what: *const core::ffi::c_char) -> co
         Err(r) if r.code == "mod_tooling_missing" => -1,
         Err(r) => {
             host_sys::log::info(&format!("open: not opened ({}: {})", r.code, r.text));
+            0
+        }
+    }
+}
+
+/// The builder's `trust` (build_driver::broker: kept only when it narrows the profile's `trust.json`, a grant taken
+/// back): 1 kept, 0 not, -1 when the game has no channel to a builder. `host/game_host.h` `hos_trust_set`, any thread
+/// but a frame's (it waits for the answer).
+///
+/// # Safety
+///
+/// `id`, `key` and `value` are each null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_builder_trust(
+    id: *const core::ffi::c_char,
+    key: *const core::ffi::c_char,
+    value: *const core::ffi::c_char,
+) -> core::ffi::c_int {
+    let Some(l) = link() else { return -1 };
+    // SAFETY: the caller's contract.
+    let text = |p: *const core::ffi::c_char| (!p.is_null()).then(|| unsafe { core::ffi::CStr::from_ptr(p) }.to_str().ok()).flatten();
+    let (Some(id), Some(key), Some(value)) = (text(id), text(key), text(value)) else { return 0 };
+    match l.call("trust", json!({ "id": id, "key": key, "value": value })) {
+        Ok(_) => 1,
+        Err(r) if r.code == "mod_tooling_missing" => -1,
+        Err(r) => {
+            host_sys::log::info(&format!("trust: {id}: {key} not kept ({}: {})", r.code, r.text));
             0
         }
     }

@@ -7,6 +7,10 @@
 //!   `bug-reports/` (an organized folder's `diagnostics/` ones) opened with what the system opens it with. A file is
 //!   copied first into the builder's own folder, so a link the game swaps in after the check is never what the viewer
 //!   opens. One a second (`busy` sooner); a refusal is `refused` and does not count.
+//! - `trust` `{"id": "<mod>", "key": "accepted" | "granted", "value": "<text>"}`: a change of the profile's
+//!   `trust.json` kept only when it narrows what the file holds, a grant taken back (`api::loader::trust::record`,
+//!   the game's own rule), written in place under the profile's edit lock. Code accepted and an unsafe grant added are
+//!   `refused`: the game may have been taken over. At most [`TRUST_MAX`] kept a run (`busy` after).
 
 use crate::channel::OpError;
 use serde_json::{Value, json};
@@ -25,10 +29,16 @@ const COPIES: usize = 4;
 /// The least time between two opens.
 const OPEN_EVERY: Duration = Duration::from_secs(1);
 
+/// The `trust` changes kept a run, at most (`api::loader::trust::RECORDS_MAX`).
+pub const TRUST_MAX: usize = api::loader::trust::RECORDS_MAX;
+/// How long `trust` waits for another edit of the profile to finish.
+const TRUST_WAIT: Duration = if cfg!(test) { Duration::from_millis(150) } else { Duration::from_secs(2) };
+
 /// The ops' state for one run of the game.
 #[derive(Default)]
 pub struct Broker {
     opened_at: Mutex<Option<Instant>>,
+    trusted: Mutex<usize>,
     copies: Mutex<Copies>,
 }
 
@@ -132,6 +142,49 @@ fn issue_prefix(game: &Path) -> Option<String> {
 }
 
 impl Broker {
+    /// `trust`: see the module's text. `profile` is the profile folder the game plays.
+    pub fn trust(&self, profile: &Path, args: &Value) -> Result<Value, OpError> {
+        use api::loader::trust;
+        let field = |k: &str| args.get(k).and_then(Value::as_str);
+        let (Some(id), Some(key), Some(value)) = (field("id"), field("key"), field("value")) else {
+            return Err(OpError::new("bad_args", "trust takes args.id, args.key and args.value, three strings"));
+        };
+        if args.as_object().is_some_and(|a| a.len() != 3) {
+            return Err(OpError::new("bad_args", "trust takes id, key and value alone"));
+        }
+        let mut kept = self.trusted.lock().unwrap_or_else(|p| p.into_inner());
+        if *kept >= TRUST_MAX {
+            return Err(OpError::new("busy", "no more changes of the trust file this run"));
+        }
+        let _lock = match launcher_profile::EditGuard::take(profile, TRUST_WAIT) {
+            Ok(l) => l,
+            Err(launcher_profile::LockError::Busy) => {
+                return Err(OpError::new("busy", "another change to the profile is going on"));
+            }
+            Err(e) => return Err(OpError::new("failed", e.to_string())),
+        };
+        let path = trust::path(profile);
+        let text = match std::fs::read(&path) {
+            Ok(t) if t.len() >= api::loader::list::LIST_MAX => {
+                return Err(OpError::new("failed", "the trust file is too large for a list"));
+            }
+            Ok(t) => Some(t),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(OpError::new("failed", format!("the trust file cannot be read ({e})"))),
+        };
+        match trust::record(text.as_deref(), &trust::request(id, key, value)) {
+            Ok((_, _, out)) => {
+                // (in place: the file stays the one the game's start named)
+                launcher_profile::write_in_place(&path, out.as_bytes())
+                    .map_err(|e| OpError::new("failed", format!("the trust file cannot be written ({e})")))?;
+                *kept += 1;
+                Ok(json!({}))
+            }
+            Err(e @ trust::RecordError::NotAList(_)) => Err(OpError::new("failed", e.to_string())),
+            Err(e) => Err(OpError::new("refused", e.to_string())),
+        }
+    }
+
     /// `open`: see the module's text. `game` is the game folder, `None` when the builder does not know it.
     pub fn open(&self, game: Option<&Path>, args: &Value) -> Result<Value, OpError> {
         let refused = |why: &str| Err(OpError::new("refused", why));
@@ -307,6 +360,26 @@ fn dir_same(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trust_keeps_a_grant_taken_back_and_refuses_a_widening() {
+        let dir = std::env::temp_dir().join(format!("build-driver-trust-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let had = api::loader::trust::edit(None, "mooki/x", "granted", "[\"memory.read\",\"memory.write\"]").unwrap();
+        std::fs::write(dir.join("trust.json"), &had).unwrap();
+        let b = Broker::default();
+        let ask = |v: &str| json!({"id": "mooki/x", "key": "granted", "value": v});
+        b.trust(&dir, &ask("[\"memory.read\"]")).expect("a narrowing is kept");
+        let now = std::fs::read_to_string(dir.join("trust.json")).unwrap();
+        assert!(now.contains("memory.read") && !now.contains("memory.write"), "{now}");
+        assert_eq!(b.trust(&dir, &ask("[\"hooks.unsafe\"]")).unwrap_err().code, "refused");
+        let code = json!({"id": "mooki/x", "key": "accepted", "value": format!("sha256:{}", "a".repeat(64))});
+        assert_eq!(b.trust(&dir, &code).unwrap_err().code, "refused", "code is never accepted");
+        assert_eq!(b.trust(&dir, &json!({"id": "mooki/x"})).unwrap_err().code, "bad_args");
+        assert!(!dir.join(launcher_profile::EDIT_LOCK).exists(), "the lock is let go");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_link_is_opened_only_under_longshots_pages_or_the_issue() {

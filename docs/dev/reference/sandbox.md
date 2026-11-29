@@ -213,7 +213,8 @@ else by the game), outside the sandbox, without the game's `LD_PRELOAD`, and not
 not, and nothing more:
 
 - **The session bus's filter**: a few calls of the screensaver's and gamemode's, nothing else ([below](#the-session-bus)).
-- **Taking a grant back** (`BROKER_TRUST`) in the profile's `trust.json` ([below](#the-trust-file)).
+- **Taking a grant back** in the profile's `trust.json` is the builder's: the `trust` op of the game's channel
+  ([below](#the-trust-file)).
 - **Opening a link or a folder** (the Insert menu's Save my pipeline list: its folder and its issue) is the builder's,
   on both OSes: the `open` op of the game's channel ([build.md](build.md#the-games-channel-to-its-builder),
   `build_driver::broker`). https links under the issue address the version's stamp names (`crash_issue=`) and Longshot's
@@ -271,13 +272,12 @@ same limits ([below](#windows)).
 
 The profile's `trust.json` (beside its `profile.json`; the only trust file, and none without a profile) keeps the unsafe tier's grants and the code a player accepted
 ([unsafe mods](../../modding/unsafe.md)). The confined game can read it and never write it, so a game taken
-over cannot grant itself the unsafe tier for a later start. When the loader's write of it fails, it asks the broker
-(`game_host.h` `hos_trust_set`, `host/broker.h` `hos_broker_trust_set`), and the broker keeps only what narrows the file: a
-grant taken back (`api::loader::trust::record`, through `game/game.h` `game_trust_record`). Code accepted and an unsafe
-grant added are refused: a confined game's yes to those lasts its run, and the Mods tab asks again at the next start; the
-launcher, or a run with the sandbox off, writes the file itself. The game names the file before it confines itself; the
-broker checks the request's form, writes the file in place, shows nothing and says each on its standard error, at most
-256 a run.
+over cannot grant itself the unsafe tier for a later start. When the loader's write of it fails, it asks the builder
+(`game_host.h` `hos_trust_set`, `game/game.h` `game_builder_trust`: the channel's `trust` op), and the builder keeps only
+what narrows the file: a grant taken back (`api::loader::trust::record`, `build_driver::broker`). Code accepted and an
+unsafe grant added are refused: a confined game's yes to those lasts its run, and the Mods tab asks again at the next
+start; the launcher, or a run with the sandbox off, writes the file itself. The file is the profile's the builder plays,
+never one the game names; the builder writes it in place under the profile's edit lock, at most 256 a run.
 
 ## The session bus
 
@@ -602,10 +602,10 @@ and leaves something broken (a pad, a driver's cache) is what `HOS_SANDBOX=0` is
   user folder's list to what `host/nn_fs.c` and `host/input_movie.c` write.
 - `host/hos_main.c`: where the sandbox starts (`main()`), where the user folder is chosen before it (`user_dir_early`),
   and where the game side is told (`game_set_confined`).
-- `host/broker.c`, `host/broker.h`, `host/broker_frame.h`, `host/broker_trust.h`: the broker, its client calls, its
+- `host/broker.c`, `host/broker.h`, `host/broker_frame.h`: the broker, its client calls, its
   messages; `tests/test_broker_frame.py`. `host/broker_grants.c`: a network grant's bound from the mods' own manifests.
   What the broker reads of mods it asks the game side's Rust (`game/game.h`: `game_mod_id_valid`, `game_manifest_net`,
-  `game_package_manifest`, `game_trust_record`; `game/crates/longshot-game/src/broker.rs`), the executable being one.
+  `game_package_manifest`; `game/crates/longshot-game/src/broker.rs`), the executable being one.
 - A new folder the game writes: add it to `sbx_game_subdirs` or `sbx_user_subdirs` (it is made before the rules), and on
   Windows to `sbxw_game_subdirs` or `sbxw_user_subdirs`, and to the tables above. A folder outside them (a cache every
   game folder shares, as the shader store): a field of `SbxInput` and `SbxwInput`, found as the code that writes it finds

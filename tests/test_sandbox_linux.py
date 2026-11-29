@@ -290,7 +290,6 @@ void hos_language_txt_ensure(void) {
     if (access(path, F_OK)) write_text(path, "en-US\n", 6);
 }
 int hos_broker_launch(const char *game) { printf("broker %s\n", game); return 1; }
-void hos_broker_trust_file(const char *path) { printf("trust %s\n", path); }
 int hos_broker_adopted(void) { return getenv("T_ADOPTED") != NULL; }
 int hos_broker_dbus_proxy(char *out, size_t cap) {   /* (T_DBUS: the filter's socket the stand-in broker names; made here) */
     const char *p = getenv("T_DBUS");

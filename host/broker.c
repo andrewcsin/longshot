@@ -9,8 +9,7 @@
      engine serves on a thread of the broker's with every check it makes in-process (grants, the address rule and its
      pinning, the endpoints the build's own mods declare, limits); libcurl is loaded at the first WebSocket or fetch. A
      build without the engine (no host/broker_net.h yet) answers BROKER_E_NONE;
-   - the trust file: a confined game's change of it kept only when it narrows it (a grant taken back), by the game side's
-     reader (game/game.h game_trust_record), in the file the game named before it was confined;
+   - (the trust file's narrowing: the builder's `trust`, build_driver::broker)
    - the session bus: a socket of the broker's (host/broker_dbus.c) that lets the screensaver's inhibit and gamemode's calls
      through to the real bus, and nothing else;
    - a performance summary: to the perf_reports= address of the game folder's longshot_version.txt, read here before the game
@@ -22,6 +21,7 @@
 #define _GNU_SOURCE
 #endif
 #include "broker.h"
+#include "../game/game.h"    /* (game_builder_open: the builder's `open`, over the game's channel) */
 /* (mods' network: bnet_use_broker for the game, broker_net_serve for the broker; the engine's files come with mods' network,
    game/DESIGN.md "The together step's network and IPC": until they are in the tree the broker serves no net channel) */
 #if defined(__has_include)
@@ -37,8 +37,6 @@
 #ifdef __linux__
 #include "broker_dbus.h"   /* (the session bus's filter) */
 #include "broker_grants.h"   /* (where the mods' own mod.json are: each network grant is held to its mod's) */
-#include "broker_trust.h"    /* (the profile's trust.json: a grant the confined game takes back, kept by the broker) */
-#include "../game/game.h"    /* (game_trust_record: the trust file's change checked and written by the game side's reader) */
 #include "broker_frame.h"
 #include <dirent.h>
 #include <errno.h>
@@ -180,11 +178,6 @@ static int take_env_channel(void) {
     return (int)fd;
 }
 
-/* (the game, before the broker starts) the trust file the broker keeps the player's yes in: passed to the broker at its
-   start, so a confined game cannot name another file */
-static char trust_file[PATH_MAX];
-void hos_broker_trust_file(const char *path) { snprintf(trust_file, sizeof trust_file, "%s", path ? path : ""); }
-
 // doc: docs/dev/reference/sandbox.md#the-broker
 int hos_broker_launch(const char *game_dir) {
     /* (a run the sandbox set out to confine: mods' network is the broker's or none, whether the broker starts or not) */
@@ -211,7 +204,7 @@ int hos_broker_launch(const char *game_dir) {
     }
     char dir[PATH_MAX];
     snprintf(dir, sizeof dir, "%s", game_dir && *game_dir ? game_dir : ".");
-    char *argv[] = {(char *)"longshot-broker", (char *)"--broker", (char *)"3", dir, trust_file, NULL};
+    char *argv[] = {(char *)"longshot-broker", (char *)"--broker", (char *)"3", dir, NULL};
     /* (without LD_PRELOAD: an overlay's library has no business in the process that holds the network) */
     size_t ne = 0, ke = 0;
     while (environ && environ[ne]) ne++;
@@ -306,13 +299,6 @@ int hos_broker_save_download(const char *name, const void *data, size_t size, in
     return 1;
 }
 
-int hos_broker_trust_set(const char *id, const char *key, const char *value) {
-    if (!hos_broker_running()) return -1;
-    char payload[BROKER_PAYLOAD_MAX];
-    const size_t n = id && key && value ? broker_trust_request(payload, sizeof payload, id, key, value) : 0;
-    return n && request(BROKER_TRUST, payload, n, -1, NULL, 0, NULL, NULL, 5000) == BROKER_OK;
-}
-
 int hos_broker_dbus_proxy(char *out, size_t cap) {
     if (!hos_broker_running()) return -1;
     char path[256];
@@ -356,19 +342,6 @@ static Send job = {0, 0, -1, -1, 0, NULL, 0};   /* (a performance summary's send
 static int perf_sends, downloads;
 static int64_t saved_at;
 static int game_channel = -1;   /* (the channel the broker was started with: the game's, which a restart hands down) */
-static int trust_records;       /* BROKER_TRUST's records this run (BROKER_TRUST_RECORDS_MAX) */
-/* BROKER_TRUST: a narrowing of the trust file the game named at the broker's start (trust_file), a grant taken back, for the
-   game's own channel alone, BROKER_TRUST_RECORDS_MAX a run; code accepted and an unsafe grant added are refused
-   (game/game.h game_trust_record). Said on stderr; shown to nobody */
-static int trust_record(int c, const void *payload, size_t n) {
-    char why[300];
-    if (c != game_channel) return BROKER_E_POLICY;
-    if (trust_records >= BROKER_TRUST_RECORDS_MAX) return BROKER_E_BUSY;
-    const int r = game_trust_record(trust_file, payload, n, why, sizeof why);
-    fprintf(stderr, "broker: trust: %s\n", why);
-    if (r == 0) trust_records++;
-    return r == 0 ? BROKER_OK : r == 1 ? BROKER_E_POLICY : BROKER_E_FAILED;
-}
 static int net_serving;         /* (atomic) a net channel is being served */
 static char perf_reports[1024];
 
@@ -624,8 +597,7 @@ static void serve(int i, uint8_t *buf) {
         broker_put32(back, BROKER_VERSION);
         broker_put32(back + 4, (1u << BROKER_HELLO) | (1u << BROKER_CHANNEL) |
                                    (BROKER_HAS_NET ? 1u << BROKER_NET_CHANNEL : 0u) |
-                                   (1u << BROKER_DBUS_PROXY) | (1u << BROKER_PERF_SEND) | (1u << BROKER_SAVE_DOWNLOAD) |
-                                   (1u << BROKER_TRUST));
+                                   (1u << BROKER_DBUS_PROXY) | (1u << BROKER_PERF_SEND) | (1u << BROKER_SAVE_DOWNLOAD));
         const int same = f.length == 4 && broker_le32(f.payload) == BROKER_VERSION;
         reply(c, f.type, same ? BROKER_OK : BROKER_E_FRAME, back, sizeof back, -1);
         break;
@@ -667,7 +639,7 @@ static void serve(int i, uint8_t *buf) {
         reply(c, f.type, r, r == BROKER_OK ? path : NULL, r == BROKER_OK ? strlen(path) : 0, -1);
         break;
     }
-    case BROKER_TRUST: reply(c, f.type, trust_record(c, f.payload, f.length), NULL, 0, -1); break;
+    case BROKER_TRUST: reply(c, f.type, BROKER_E_NONE, NULL, 0, -1); break;   /* (the builder's `trust` now) */
     case BROKER_NET_CHANNEL: {
         const int r = f.length ? -BROKER_E_FRAME : net_channel(c);
         reply(c, f.type, r >= 0 ? BROKER_OK : -r, NULL, 0, r >= 0 ? r : -1);
@@ -693,12 +665,11 @@ BROKER_FN void read_policy(const char *game_dir) {
 
 #ifdef HOS_BROKER_TEST
 void hos_broker_test_setup(const char *game_dir) {
-    game_channel = -1, perf_sends = 0, downloads = 0, saved_at = 0, trust_records = 0;
+    game_channel = -1, perf_sends = 0, downloads = 0, saved_at = 0;
     read_policy(game_dir);
 }
 void hos_broker_test_open_again(void) { saved_at = 0; }
 void hos_broker_test_game_channel(int c) { game_channel = c; }
-int hos_broker_test_trust(int c, const void *payload, size_t n) { return trust_record(c, payload, n); }
 #endif
 
 static void close_others(int keep) {
@@ -731,7 +702,6 @@ int hos_broker_main(int argc, char **argv) {
     game_channel = first;
     read_policy(argv[3]);
     bgr_roots_of_game(argv[3]);   /* (the mods' manifests: read at each network grant, never taken from the game) */
-    hos_broker_trust_file(argc > 4 ? argv[4] : "");   /* (named by the game before it was confined) */
     static uint8_t buf[BUF_CAP];
     for (;;) {
         struct pollfd p[CHANNELS_MAX + 1];

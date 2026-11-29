@@ -31,7 +31,7 @@ JSON lines, UTF-8, one object per line:
 The channel starts with `{"op": "hello", "v": 1}`. A line over 1 MiB closes the transport; past the pending requests'
 cap the answer is `busy`. An op nobody knows is `unknown_op`; arguments an op does not take are `bad_args`.
 
-The builder (#2286) answers `hello`, `profile`, `restart_to_apply`, `cancel` and the broker's `open` itself, and holds the profile's edit
+The builder (#2286) answers `hello`, `profile`, `restart_to_apply`, `cancel` and the broker's `open` and `trust` itself, and holds the profile's edit
 lock (`<profile>/.longshot-edit.lock`): every write below is made under it.
 
 ### Events

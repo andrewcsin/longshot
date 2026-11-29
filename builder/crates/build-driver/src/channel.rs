@@ -15,8 +15,8 @@
 //! builder {"event":"profile_changed"}
 //! ```
 //!
-//! The built-in ops: `hello`, `profile`, `set_mods`, `restart_to_apply`, `cancel`, and the broker's `open`
-//! ([`crate::broker`]). Every other op is the hook's
+//! The built-in ops: `hello`, `profile`, `set_mods`, `restart_to_apply`, `cancel`, and the broker's `open` and
+//! `trust` ([`crate::broker`]). Every other op is the hook's
 //! ([`crate::modhook::serve`], which also names them in `hello`'s `ops`). A request that is not one of those, or a name
 //! that is none, is `unknown_op`. Rules: a message is at most [`LINE_MAX`] bytes (a longer one, or a frame that breaks
 //! the framing's rules, closes the channel), at
@@ -50,7 +50,7 @@ pub fn stamp_matches(game: &str, builder: &str) -> bool {
 }
 
 /// The ops the builder answers itself.
-pub const BUILT_IN: [&str; 6] = ["hello", "profile", "set_mods", "restart_to_apply", "cancel", "open"];
+pub const BUILT_IN: [&str; 7] = ["hello", "profile", "set_mods", "restart_to_apply", "cancel", "open", "trust"];
 /// How long `set_mods` waits for another edit of the profile to finish.
 const EDIT_WAIT: Duration = if cfg!(test) { Duration::from_millis(150) } else { Duration::from_secs(2) };
 
@@ -344,6 +344,10 @@ pub fn serve_with(
             }
             "open" => {
                 let r = Reply::of(shared.broker.open(shared.cfg.game.as_deref(), &args));
+                shared.send(&r.line(Some(id)));
+            }
+            "trust" => {
+                let r = Reply::of(shared.broker.trust(&shared.cfg.profile, &args));
                 shared.send(&r.line(Some(id)));
             }
             "restart_to_apply" => {

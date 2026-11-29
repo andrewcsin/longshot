@@ -485,7 +485,9 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
   pending request, which answers `cancelled`; the answer says whether one was pending); `open` (`args.what` alone: a link
   or a log or bug report's file or folder, opened on the desktop by the rule of
   [sandbox.md](sandbox.md#the-broker), `build_driver::broker`: `refused`, `busy` within a second of the last, or
-  `failed`). `set_mods` takes `args.mods`, a
+  `failed`); `trust` (`args.id`, `args.key` and `args.value` alone: a change of the profile's `trust.json` kept only when
+  it narrows the file, a grant taken back, by `api::loader::trust::record` under the edit lock: a widening is `refused`,
+  a 257th change a run `busy`, [sandbox.md](sandbox.md#the-trust-file)). `set_mods` takes `args.mods`, a
   list of `{id, on}`: it changes the order of the profile's mod entries and each one's `on`, nothing else: every other
   key of an entry (`granted`, `version`, `hash`, `path`, ...) stays as it is whatever the request carries, a mod that is
   not in the profile is `not_found` (adding one is an install), and it never touches `trust.json`. It writes under the

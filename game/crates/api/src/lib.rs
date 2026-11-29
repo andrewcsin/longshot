@@ -31,6 +31,13 @@ pub mod journal;
 pub mod json;
 #[cfg(feature = "runtime")]
 pub mod loader;
+/// The loader's list and trust file alone, without the runtime: the builder's `trust` op keeps a confined game's
+/// narrowing of `trust.json` with the game's own rules (build_driver::broker).
+#[cfg(not(feature = "runtime"))]
+pub mod loader {
+    pub mod list;
+    pub mod trust;
+}
 pub mod manifest;
 pub mod mods;
 #[cfg(feature = "runtime")]

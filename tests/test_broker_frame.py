@@ -11,9 +11,8 @@ running:
   own crash window's send and systemd scope until 2026-11-24, reserved: named in no enum, served by neither broker, never
   reused;
 - host/broker.c itself, built with HOS_BROKER_TEST (the programs it would start only recorded): BROKER_OPEN answered
-  BROKER_E_NONE (the builder's `open` now: build_driver::broker's tests); a change of the trust file for the game's own channel alone,
-  in the file named at the start, handed to the game side's reader (game/game.h game_trust_record: its narrowing is
-  game/crates/api's test) and its answer kept as the broker's, at most 256 a run; a net channel for the game's channel
+  BROKER_E_NONE (the builder's `open` now: build_driver::broker's tests); BROKER_TRUST answered BROKER_E_NONE
+  too (the builder's `trust`); a net channel for the game's channel
   only, one at a time, served by mods' network engine on a thread of the broker's (its HELLO answered), and another once
   it closed, when host/broker_net.c is in the tree (else BROKER_E_NONE); a
   performance summary's curl to the stamp's perf_reports= address only, a plain file under 1 MiB, one at a time; a file
@@ -47,7 +46,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 DRIVER = r"""
 #include "broker_frame.h"
-#include "broker_trust.h"
 #ifdef BROKER_TEST_NET   /* (mods' network engine, when host/broker_net.c is in the tree) */
 #include "broker_net_frame.h"
 #endif
@@ -75,21 +73,7 @@ int save_download(const uint8_t *payload, size_t n, int fd, char *dir, size_t ca
 void hos_broker_test_setup(const char *game_dir);
 void hos_broker_test_open_again(void);
 void hos_broker_test_game_channel(int c);
-int hos_broker_test_trust(int c, const void *payload, size_t n);
-void hos_broker_trust_file(const char *path);
-/* (game/game.h's readers, the game side's Rust in the game: stand-ins. The trust file's: the path and the request it was
-   handed kept, its answer the test's) */
-static char trust_path_seen[4200], trust_payload_seen[1024];
-static size_t trust_n_seen;
-static int trust_answer, trust_calls;
-int game_trust_record(const char *path, const void *payload, size_t n, char *why, size_t cap) {
-    snprintf(trust_path_seen, sizeof trust_path_seen, "%s", path ? path : "(null)");
-    trust_n_seen = n < sizeof trust_payload_seen ? n : sizeof trust_payload_seen;
-    memcpy(trust_payload_seen, payload, trust_n_seen);
-    trust_calls++;
-    snprintf(why, cap, "stand-in");
-    return trust_answer;
-}
+/* (game/game.h's readers, the game side's Rust in the game: stand-ins) */
 int game_mod_id_valid(const char *id) { (void)id; return 0; }
 int game_manifest_net(const char *text, size_t len, const char *id, int system, void (*each)(void *, int, const char *), void *ctx) {
     (void)text, (void)len, (void)id, (void)system, (void)each, (void)ctx;
@@ -241,32 +225,6 @@ static void broker_c(const char *game_dir) {
     hos_broker_test_setup(game_dir);
     /* mods' network: a channel for the game's own channel, one at a time, served on a thread of the broker's */
     CHECK("broker no net channel for another channel", net_channel(7) == -BROKER_E_POLICY);
-    /* the profile's trust.json: for the game's own channel alone, in the file named at the start, handed to the game side's reader
-       whole, its answer the broker's (kept, refused, failed), at most BROKER_TRUST_RECORDS_MAX kept a run; shown to nobody */
-    char trust[4200], treq[1024];
-    snprintf(trust, sizeof trust, "%s/trust.json", game_dir);
-    hos_broker_trust_file(trust);
-    size_t rn = broker_trust_request(treq, sizeof treq, "mooki/x", "granted", "[\"memory.read\"]");
-    CHECK("broker trust: the request's three strings", rn == 8 + 8 + 16 && !memcmp(treq, "mooki/x\0granted\0[", 17));
-    CHECK("broker trust: a request that does not fit", !broker_trust_request(treq, 10, "mooki/x", "granted", "[]"));
-    trust_calls = 0, trust_answer = 0;
-    CHECK("broker trust: not for another channel", hos_broker_test_trust(9, treq, rn) == BROKER_E_POLICY && !trust_calls);
-    hos_broker_test_game_channel(9);
-    CHECK("broker trust: kept, as the game side said", hos_broker_test_trust(9, treq, rn) == BROKER_OK && trust_calls == 1);
-    CHECK("broker trust: the file named at the start, the request whole", !strcmp(trust_path_seen, trust) &&
-                                                                           trust_n_seen == rn && !memcmp(trust_payload_seen, treq, rn));
-    trust_answer = 1;
-    CHECK("broker trust: refused (a widening, a value the file does not take)", hos_broker_test_trust(9, treq, rn) == BROKER_E_POLICY);
-    trust_answer = 2;
-    CHECK("broker trust: the file not written", hos_broker_test_trust(9, treq, rn) == BROKER_E_FAILED);
-    trust_answer = 0;
-    int kept_all = 1;
-    for (int i = 1; i < BROKER_TRUST_RECORDS_MAX; i++) kept_all &= hos_broker_test_trust(9, treq, rn) == BROKER_OK;
-    CHECK("broker trust: up to the run's limit kept", kept_all);
-    const int before = trust_calls;
-    CHECK("broker trust: past the run's limit, busy, the reader not asked",
-          hos_broker_test_trust(9, treq, rn) == BROKER_E_BUSY && trust_calls == before);
-    hos_broker_test_game_channel(-1);
     hos_broker_test_game_channel(7);
 #ifndef BROKER_TEST_NET
     CHECK("broker no net channel without the engine", net_channel(7) == -BROKER_E_NONE);
@@ -438,7 +396,7 @@ def main():
         tmp = Path(tmp)
         src, exe = tmp / "driver.c", tmp / "driver"
         src.write_text(DRIVER, encoding="utf-8")
-        # (the broker's network grants are held to the mods' own manifests, and the trust file's change is checked, by the
+        # (the broker's network grants are held to the mods' own manifests, by the
         # game side's readers: game/game.h's, stand-ins in the driver. Mods' network engine, host/broker_net.c, when it is
         # in the tree: host/broker.c serves its channel then)
         net = (ROOT / "host/broker_net.h").exists()

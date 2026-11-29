@@ -9,8 +9,7 @@
    - mods' network and local IPC: a message-mode pipe pair on which host/broker_net.c's engine is served on a thread of its
      own (WinHTTP; a local endpoint's named pipe opened here), one at a time (a build without the engine answers
      BROKER_E_NONE);
-   - the trust file: a change of it kept only when it narrows it (a grant taken back), by the game side's reader
-     (game/game.h game_trust_record);
+   - (the trust file's narrowing: the builder's `trust`, build_driver::broker)
    - a performance summary: to the perf_reports= address of the game folder's longshot_version.txt, read here before the game
      was started (never an address a client names), https only, no redirect, with the system's curl.exe; the file is the one
      the request names, opened as the client (impersonated), a plain file of at most 1 MiB, one at a time,
@@ -43,10 +42,9 @@
 #include <string.h>
 
 #include "broker.h"
+#include "../game/game.h"    /* (game_builder_open: the builder's `open`, over the game's channel) */
 #include "broker_frame.h"
 #include "broker_grants.h"   /* (where the mods' own mod.json are: each network grant is held to its mod's) */
-#include "broker_trust.h"    /* (the profile's trust.json: a grant the confined game takes back, kept by the broker) */
-#include "../game/game.h"    /* (game_trust_record: the change checked and written by the game side's reader) */
 /* (mods' network: the engine's files come with it, game/DESIGN.md "The together step's network and IPC"; without them no net
    channel is served) */
 #if defined(__has_include)
@@ -348,30 +346,6 @@ static char *temp_copy(const void *data, size_t size) {
     char *path = ok ? utf8_of(file) : NULL;
     if (!path) DeleteFileW(file);
     return path;
-}
-/* (the outer process, before the game starts in the container) the trust file the broker keeps the player's yes in */
-static char trust_file[SBXW_PATH_MAX];
-void hos_broker_trust_file(const char *path) { snprintf(trust_file, sizeof trust_file, "%s", path ? path : ""); }
-static volatile LONG trust_records;
-/* BROKER_TRUST, as host/broker.c's: a narrowing kept in trust_file (a grant taken back; code accepted and an unsafe grant
-   added refused, game/game.h game_trust_record), BROKER_TRUST_RECORDS_MAX a run, said on stderr and shown to nobody. Every
-   client is a process of the container's job (client_is_ours), so none is trusted more than the game: none may widen the file */
-static int trust_record(const void *payload, size_t n) {
-    char why[300];
-    if (InterlockedIncrement(&trust_records) > BROKER_TRUST_RECORDS_MAX) return BROKER_E_BUSY;
-    static SRWLOCK one = SRWLOCK_INIT;   /* (clients are served on threads of their own: one record at a time) */
-    AcquireSRWLockExclusive(&one);
-    const int r = game_trust_record(trust_file, payload, n, why, sizeof why);
-    ReleaseSRWLockExclusive(&one);
-    fprintf(stderr, "broker: trust: %s\n", why);
-    if (r) InterlockedDecrement(&trust_records);
-    return r == 0 ? BROKER_OK : r == 1 ? BROKER_E_POLICY : BROKER_E_FAILED;
-}
-int hos_broker_trust_set(const char *id, const char *key, const char *value) {
-    if (!hos_broker_running()) return -1;
-    char payload[BROKER_PAYLOAD_MAX];
-    const size_t n = id && key && value ? broker_trust_request(payload, sizeof payload, id, key, value) : 0;
-    return n && request(BROKER_TRUST, payload, n, NULL, 0, NULL, 5000) == BROKER_OK;
 }
 
 int hos_broker_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where) {
@@ -761,7 +735,7 @@ static DWORD WINAPI client_thread(void *arg) {
             broker_put32(back, BROKER_VERSION);
             broker_put32(back + 4, (1u << BROKER_HELLO) |
                                        (BROKER_HAS_NET ? 1u << BROKER_NET_CHANNEL : 0u) | (1u << BROKER_PERF_SEND) | (1u << BROKER_SAVE_DOWNLOAD) |
-                                       (1u << BROKER_TRUST) | (game_client ? 1u << BROKER_PADS : 0u) |
+                                       (game_client ? 1u << BROKER_PADS : 0u) |
                                        (bfw_root_count() ? 1u << BROKER_FILE : 0u));
             reply(cl->pipe, f.type, BROKER_OK, back, 8);
             break;
@@ -790,7 +764,7 @@ static DWORD WINAPI client_thread(void *arg) {
             reply(cl->pipe, f.type, r == BROKER_OK && !n ? BROKER_E_FAILED : r, out, n);
             break;
         }
-        case BROKER_TRUST: reply(cl->pipe, f.type, trust_record(f.payload, f.length), NULL, 0); break;
+        case BROKER_TRUST: reply(cl->pipe, f.type, BROKER_E_NONE, NULL, 0); break;   /* (the builder's `trust` now) */
         case BROKER_FILE:
             r = bfw_serve(cl->process, &file_rate, f.payload, f.length, out, BROKER_PAYLOAD_MAX, &n);
             reply(cl->pipe, f.type, r, out, n);

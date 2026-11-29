@@ -569,15 +569,14 @@ char *game_package_manifest(const char *path);
    when it has none or it cannot be read (both files, not TOML or JSON). *found (when not NULL): 1 when the folder has
    a manifest file at all, read or not, else 0 */
 char *game_folder_manifest(const char *dir, int *found);
-/* (BROKER_TRUST) a confined game's request ("<id>\0<key>\0<value>\0", n bytes) to change the trust file at path (UTF-8,
-   named before the game was confined), kept, written in place, when it narrows what the file holds (a grant taken back;
-   code accepted and an unsafe grant added are refused: the game may have been taken over): 0 kept, 1 refused, 2 the file
-   could not be read or written; why (cap bytes) says which */
-int game_trust_record(const char *path, const void *payload, size_t n, char *why, size_t cap);
 /* The builder's `open` over the game's channel (game/crates/longshot-game builder_link.rs; the rule is the builder's,
    build_driver::broker): a https link under Longshot's pages or the crash issue's, or a log or bug report's file or
    folder. 1 opened, 0 not, -1 no channel to a builder. Any thread but a frame's (it waits for the answer) */
 int game_builder_open(const char *what);
+/* The builder's `trust` over the game's channel (builder_link.rs; build_driver::broker): id's key set to value in the
+   profile's trust.json, kept only when it narrows the file (a grant taken back). 1 kept, 0 not, -1 no channel to a
+   builder. Any thread but a frame's (it waits for the answer) */
+int game_builder_trust(const char *id, const char *key, const char *value);
 
 #ifdef __cplusplus
 }

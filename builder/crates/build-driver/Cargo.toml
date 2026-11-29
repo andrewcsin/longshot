@@ -8,6 +8,8 @@ rust-version.workspace = true
 
 [dependencies]
 tracing.workspace = true
+# (the broker's `trust`: the game's own rule for a narrowing of trust.json, without the mod runtime)
+api = { workspace = true, default-features = false }
 build-assets.workspace = true
 build-compile.workspace = true
 build-core.workspace = true

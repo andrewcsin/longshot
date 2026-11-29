@@ -370,10 +370,9 @@ int hos_sandbox_broker_plan(int argc, char **argv, char *game_out, size_t cap) {
     prepare_file(options, NULL, has_settings, "");
     const char *mods_list = profile_part("profile.json");
     char items[SBXW_PATH_MAX];   /* (the mods' items journal, the user folder's: sbxw_plan grants it, once it is there) */
-    static char trust[SBXW_PATH_MAX + 16];   /* (trust.json: read by the game alone; the broker keeps it) */
+    static char trust[SBXW_PATH_MAX + 16];   /* (trust.json: read by the game alone; the builder keeps it, its `trust`) */
     const char *trust_at = profile_part("trust.json");
     snprintf(trust, sizeof trust, "%s", trust_at ? trust_at : "");
-    hos_broker_trust_file(trust);
     make_dirs(f.user);   /* (the user folder first, for the journal: the game makes it at its start) */
     prepare_file(mods_list, NULL, NULL, "{\n  \"mods\": []\n}\n");
     if (trust[0]) prepare_file(trust, NULL, NULL, "{\n  \"mods\": []\n}\n");

@@ -32,7 +32,7 @@ through the blocks ABI, NSURL and NSArray made as CoreFoundation types, the orig
 its requester's QoS class, and the staging folder an archive names removed after its save by the saver's thread.
 The source: the header is included and both calls are made on macOS only, begin() after create_device and the Metal cache
 check with the renderer's gate (the compile board's giants, the game's presents), close() in mkwvk_close_asked after the
-pipeline cache's save, and docs/development.md has the switch's row.
+pipeline cache's save, and docs/dev/reference/switches.md has the switch's row.
 
     python -I -B tests/test_metal_archive.py --cxx clang++ [--source <tree>]
 
@@ -118,10 +118,10 @@ def check_source(root):
         failures.append("mkwvk_close_asked does not call on macOS: " + CLOSE)
     elif close.index(CLOSE) < close.index("pipeline_cache_close();"):
         failures.append("mkwvk_close_asked closes the archives before the pipeline cache's save")
-    docs = (root / "docs/development.md").read_text(encoding="utf-8")
+    docs = (root / "docs/dev/reference/switches.md").read_text(encoding="utf-8")
     row = re.search(r"^\| `RX_VK_METAL_ARCHIVE_DIR=<folder>` \| macOS only.*$", docs, re.M)
     if not row:
-        failures.append("docs/development.md has no RX_VK_METAL_ARCHIVE_DIR row")
+        failures.append("docs/dev/reference/switches.md has no RX_VK_METAL_ARCHIVE_DIR row")
     elif not all(w in row.group(0) for w in ("saved once", "gpuarchiver-", "giant", "in play")):
         failures.append("the docs row does not say how run archives are saved, their staging removed and the saver gated")
     return failures

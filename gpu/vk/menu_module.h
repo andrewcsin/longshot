@@ -2,7 +2,7 @@
 // Options, opts). A module is one feature's rows in a file of gpu/vk/menu/ (one day, its feature's own folder): it describes
 // them with MENU_MODULE and says where they go among the core's sections and rows (vk_menu.cpp: "graphics", "audio",
 // "gameplay", "controls", "nfc", "mods", "debug"; the core's sections "resolution", "screen", "developer", and the modules' "framegen",
-// "hdr", "detail", "gpu" (menu/framegen.cpp, hdr.cpp, detail.cpp, gpu.cpp); a row by its ini key). docs/development.md, "A row
+// "hdr", "detail", "gpu" (menu/framegen.cpp, hdr.cpp, detail.cpp, gpu.cpp); a row by its ini key). docs/dev/reference/architecture.md, the Insert menu: a row
 // of the Insert menu", says how.
 #pragma once
 

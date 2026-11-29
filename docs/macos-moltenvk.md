@@ -1,6 +1,6 @@
 # MoltenVK for the macOS build
 
-The macOS build packages one MoltenVK dylib, named by `LONGSHOT_MOLTENVK` (`docs/development.md`, the macOS runtime
+The macOS build packages one MoltenVK dylib, named by `LONGSHOT_MOLTENVK` (`docs/dev/reference/build.md`, the macOS runtime
 inputs). Two inputs are known to work:
 
 - **MoltenVK `main` at 5189f8de with the `argbuf-slots` patch** (MoltenVK 1.4.3): the macOS work's recommended input,

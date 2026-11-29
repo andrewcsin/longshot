@@ -42,7 +42,7 @@ def block(text, marker, start=0):
 def check_source(fails):
     handoff = (VK / "precompile_handoff.h").read_text(encoding="utf-8")
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
-    docs = (ROOT / "docs" / "development.md").read_text(encoding="utf-8")
+    docs = (ROOT / "docs" / "dev" / "reference" / "switches.md").read_text(encoding="utf-8")
     try:
         giants = block(handoff, "class Giants {")
         run = block(draw, "void precompile_run(void (*progress)(size_t done, size_t total)) {")
@@ -99,7 +99,7 @@ def check_source(fails):
     if behind.find("size_t run_at = 0;") > behind.find("const auto compute_alone ="):
         fails.append("behind_worker: run_at declared after compute_alone, which names it")
     if "`RX_VK_SLOW_FIRST_S=<s>`" not in docs:
-        fails.append("docs/development.md: no row for RX_VK_SLOW_FIRST_S")
+        fails.append("docs/dev/reference/switches.md: no row for RX_VK_SLOW_FIRST_S")
 
 
 def main():

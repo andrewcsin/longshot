@@ -162,9 +162,9 @@ def source_checks():
             in (VK / "vk_work.h").read_text(encoding="utf-8"), "vk_recorder.h / vk_work.h: vkCmdExecuteCommands not carried")
     require("draw_mesh_batch_report(when, 120.0);" in (VK / "vk_replay.cpp").read_text(encoding="utf-8"),
             "vk_replay.cpp: the vk: mesh batch line not with the frame statistics")
-    docs = (ROOT / "docs" / "development.md").read_text(encoding="utf-8")
+    docs = (ROOT / "docs" / "dev" / "reference" / "switches.md").read_text(encoding="utf-8")
     require("| `RX_VK_MESH_BATCH=0` or `<n>` |" in docs and "`mesh_batch` as the mesh fallback's batches" in docs,
-            "docs/development.md: RX_VK_MESH_BATCH or the bench's mesh_batch arm not documented")
+            "docs/dev/reference/switches.md: RX_VK_MESH_BATCH or the bench's mesh_batch arm not documented")
     require("TransformFeedback" not in draw and "TransformFeedback" not in (VK / "vk_replay.cpp").read_text(encoding="utf-8"),
             "transform feedback is recorded now: the batch's run rules must take it into account")
 

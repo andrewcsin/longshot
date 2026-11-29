@@ -10,7 +10,7 @@ CoreFoundation calls, on any OS; the header and those functions are also compile
 - the source: main() asks after longshot_env.txt and the driver's choice and before SDL's display or any thread (Metal fixes
   its folder on first use, and with a window that came before the renderer: start #35), on macOS only; the renderer no
   longer asks, and has the host check after create_device through MkwVkHost.metal_cache_check (macOS API 27), which
-  host/rx_backend.c wires; docs/development.md has the switch's row.
+  host/rx_backend.c wires; docs/dev/reference/switches.md has the switch's row.
 
     python -I -B tests/test_metal_cache_dir.py --cxx clang++ [--source <tree>]
 
@@ -125,10 +125,10 @@ def check_source(root):
     table = block(backend, "static const MkwVkHost vk_host =")
     if "hos_darwin_metal_cache_check" not in select(table, True) or "metal_cache" in select(table, False):
         failures.append("host/rx_backend.c does not give the renderer hos_darwin_metal_cache_check on macOS only")
-    docs = (root / "docs/development.md").read_text(encoding="utf-8")
+    docs = (root / "docs/dev/reference/switches.md").read_text(encoding="utf-8")
     row = re.search(r"^\| `RX_VK_METAL_CACHE_DIR=<folder>` \| macOS only.*$", docs, re.M)
     if not row:
-        failures.append("docs/development.md has no RX_VK_METAL_CACHE_DIR row")
+        failures.append("docs/dev/reference/switches.md has no RX_VK_METAL_CACHE_DIR row")
     elif "before SDL is loaded and makes the window" not in row.group(0):
         failures.append("the docs row does not say the folder is asked for before SDL makes the window")
     return failures

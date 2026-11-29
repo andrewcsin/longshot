@@ -46,7 +46,7 @@ def check_source(fails):
     handoff = (VK / "precompile_handoff.h").read_text(encoding="utf-8")
     progcache = (VK / "vk_progcache.cpp").read_text(encoding="utf-8")
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
-    docs = (ROOT / "docs" / "development.md").read_text(encoding="utf-8")
+    docs = (ROOT / "docs" / "dev" / "reference" / "switches.md").read_text(encoding="utf-8")
     try:
         lets = block(handoff, "    bool memory_lets(bool limit) {")
         note = block(progcache, "static void note_local_weight(")
@@ -117,9 +117,9 @@ def check_source(fails):
             behind.find("if (!pre->behind->go_on()) return;"):
         fails.append("behind_worker: a worker past the share stops before its run is left")
     if "`RX_VK_HEAVY_WEIGHT=<n>`, `RX_VK_HEAVY_WORDS=<words>`" not in docs:
-        fails.append("docs/development.md: no row for RX_VK_HEAVY_WEIGHT and RX_VK_HEAVY_WORDS")
+        fails.append("docs/dev/reference/switches.md: no row for RX_VK_HEAVY_WEIGHT and RX_VK_HEAVY_WORDS")
     if "`RX_VK_STALE_COMPILE_S=<s>`" not in docs:
-        fails.append("docs/development.md: no row for RX_VK_STALE_COMPILE_S")
+        fails.append("docs/dev/reference/switches.md: no row for RX_VK_STALE_COMPILE_S")
 
 
 def main():

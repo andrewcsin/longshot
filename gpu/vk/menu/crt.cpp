@@ -1,5 +1,5 @@
 // The Insert menu's CRT rows (#1633), in the Graphics tab's Screen section: the CRT filter the finished picture is shown
-// through, and the lines of its raster (only with a filter on). docs/development.md, "CRT output stage".
+// through, and the lines of its raster (only with a filter on). docs/dev/reference/architecture.md, the Insert menu's CRT output stage.
 #include "menu_module.h"
 
 #include <iterator>

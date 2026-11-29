@@ -164,6 +164,10 @@ impl QuickJsHost {
         if !self.feature_on(services, ev.feature) || ev.handle.is_some() != handle.is_some() {
             return;
         }
+        // (no mod listens: nothing made, nothing lent; the common case of most of a frame's events)
+        if !self.running.iter().any(|m| !m.stopped.get() && bind::listens(m, ei)) {
+            return;
+        }
         let at = bind::listener_where(t, ei);
         let round = self.shared.fire_round.get() + 1;
         self.shared.fire_round.set(round);
@@ -624,6 +628,11 @@ impl ScriptHost for QuickJsHost {
 
     fn filter(&mut self, main: &MainThread, services: &mut Services, filter: u16, draft: Value) -> Option<Value> {
         self.filter_round(main, services, usize::from(filter), draft)
+    }
+
+    fn listened(&self, event: u16) -> bool {
+        let ei = usize::from(event);
+        self.running.iter().any(|m| !m.stopped.get() && bind::listens(m, ei))
     }
 
     fn filter_subscribed(&self, filter: u16) -> usize {

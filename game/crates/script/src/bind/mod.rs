@@ -118,7 +118,13 @@ pub(crate) struct BindState {
     pub deliver: Option<Val>,
     /// The objects `dev.keep` handed out, by key: the same one each call, read back as JSON at a reload.
     pub kept: Vec<(String, Val)>,
+    /// The atoms of the records' field names the API handed the mod (`values::to_js`): made once each, not looked up
+    /// (and copied into a C string) for each field of each payload. At most [`FIELD_ATOMS`] names.
+    pub field_atoms: std::collections::HashMap<String, Atom>,
 }
+
+/// Field names whose atoms a runtime keeps (the API's schema has fewer; past it a name is looked up as before).
+pub(crate) const FIELD_ATOMS: usize = 1024;
 
 impl BindState {
     /// Live subscriptions, callbacks included.
@@ -678,6 +684,11 @@ fn watched_now(m: &ModState, ei: usize) -> Vec<(ModId, Option<Value>)> {
 // ---- firing
 
 /// The listener's name in a fault: "Action.pressed listener", or the namespace's event's.
+/// Whether the mod has a live subscriber of event `ei` (of any handle).
+pub(crate) fn listens(m: &ModState, ei: usize) -> bool {
+    m.bind.borrow().subs.iter().any(|s| s.kind == SubKind::Event(ei) && s.func.is_some())
+}
+
 pub(crate) fn listener_where(t: &Tables, ei: usize) -> String {
     let ev = &t.events[ei];
     match ev.handle {

@@ -35,7 +35,9 @@ impl Services {
         ev: EventId,
         payload: &crate::value::Value,
     ) {
-        scripts.fire(main, self, ev as u16, payload, None);
+        if scripts.listened(ev as u16) {
+            scripts.fire(main, self, ev as u16, payload, None);
+        }
     }
 
     fn acquire(&mut self, main: &MainThread, frame: u64, dt: f64, scripts: &mut dyn ScriptHost) {

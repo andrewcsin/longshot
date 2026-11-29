@@ -64,6 +64,9 @@ pub(crate) struct SettingsHostService {
     recordings: super::recordings::Recordings,
     /// The menu's questions, the game's own: the Output resolution's preview and the restart asked at the close.
     flow: super::menu_flow::MenuFlow,
+    /// The restart settings changed since the start as last worked out (`restart_pending`), with what they were worked
+    /// out from: the settings' revision and the rows' list. Worked out again only when either moved on.
+    changed_memo: Option<((u64, usize), Vec<String>)>,
 }
 
 /// What a mod read and was last told: `changed` or `rowsChanged` fires when the game no longer matches it.
@@ -788,9 +791,21 @@ impl Services {
         let Some(at) = self.hosts().at_start else { return Vec::new() };
         // (every placed setting that takes a restart, a mod's too (Skip title screen), as the renderer's question asked
         // for each of its rows that did)
-        let index = RowIndex::of(&self.menu_rows());
-        let keys: Vec<&str> = index.restart.iter().map(String::as_str).collect();
-        let mut out = at.changed_since_start(&keys);
+        let rows = self.menu_rows();
+        // (the options file's lines are compared only when a setting or the rows changed: not each frame)
+        let key = at.revision().map(|r| (r, Arc::as_ptr(&rows) as usize));
+        let memo = key.and_then(|k| {
+            self.settings_host.borrow().changed_memo.as_ref().filter(|(was, _)| *was == k).map(|(_, v)| v.clone())
+        });
+        let mut out = memo.unwrap_or_else(|| {
+            let index = RowIndex::of(&rows);
+            let keys: Vec<&str> = index.restart.iter().map(String::as_str).collect();
+            let changed = at.changed_since_start(&keys);
+            if let Some(k) = key {
+                self.settings_host.borrow_mut().changed_memo = Some((k, changed.clone()));
+            }
+            changed
+        });
         // (a kept preview's size runs now: not one a restart applies)
         if let Some((started, now)) = at.output_sizes()
             && self.settings_host.borrow().flow.running(started) == now

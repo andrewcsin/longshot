@@ -122,6 +122,13 @@ pub trait ScriptHost {
         Some(draft)
     }
 
+    /// Whether a running mod listens to an event now (a live subscription): a service makes no payload, and the host
+    /// calls nothing, for an event no one listens to. `true` by default (a host that does not say).
+    fn listened(&self, event: u16) -> bool {
+        let _ = event;
+        true
+    }
+
     /// How many live subscriptions a filter has, all mods together.
     fn filter_subscribed(&self, filter: u16) -> usize {
         let _ = filter;

@@ -363,6 +363,25 @@ fn fields_at(m: &ModState, v: &Val, depth: usize) -> JsResult<Arg> {
 
 // ---- values: API to script
 
+/// A record's field defined by its name's kept atom ([`BindState::field_atoms`](crate::bind::BindState)).
+fn define_field(m: &ModState, obj: &Val, name: &str, v: Val) -> JsResult<()> {
+    let cx = &m.cx;
+    let flags = crate::qjs::sys::JS_PROP_C_W_E;
+    // (the adapter's state is borrowed by a caller: the name looked up as before)
+    let Ok(mut b) = m.bind.try_borrow_mut() else { return cx.define(obj, name, v, flags) };
+    if let Some(a) = b.field_atoms.get(name) {
+        return cx.define_atom(obj, a, v, flags);
+    }
+    if b.field_atoms.len() >= crate::bind::FIELD_ATOMS {
+        drop(b);
+        return cx.define(obj, name, v, flags);
+    }
+    let a = cx.atom(name)?;
+    let r = cx.define_atom(obj, &a, v, flags);
+    b.field_atoms.insert(name.to_owned(), a);
+    r
+}
+
 /// A value of the value model as the script's; records and lists of records frozen when `frozen` (a list of records
 /// is snapshots: always frozen, each record with it).
 pub(crate) fn to_js(m: &ModState, v: &Value, frozen: bool) -> JsResult<Val> {
@@ -384,7 +403,7 @@ pub(crate) fn to_js(m: &ModState, v: &Value, frozen: bool) -> JsResult<Val> {
             let obj = cx.new_object()?;
             for (name, f) in fields {
                 let fv = to_js(m, f, frozen)?;
-                cx.define(&obj, name, fv, crate::qjs::sys::JS_PROP_C_W_E)?;
+                define_field(m, &obj, name, fv)?;
             }
             if frozen {
                 cx.freeze(&obj)?;

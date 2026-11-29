@@ -3,7 +3,8 @@
 // alone: the game's state (state.read), a HUD root (ui.hud) of a Box and its Text, and one setting.
 //
 // While its setting (area_name_banner, the Gameplay tab, off by default: "store": "options" keeps it in
-// longshot_options.ini, its "place" puts its row where it was) is on, the mod reads the game's state each frame and,
+// longshot_options.ini, its "place" puts its row where it was) is on, the mod reads the game's state each frame (off, it
+// runs nothing a frame) and,
 // when play begins on a map other than the last one it saw, mounts the map's name at the top centre for 3 seconds; its
 // style's exit fades it out over 1 after (UI plays both: no script runs a frame of it). A load screen, a movie and the
 // pause screen never show one; the title screen forgets the last map, so a save loaded shows its place. Turning the mod
@@ -41,7 +42,8 @@ function hide() {
   shown = null;
 }
 
-update.on(() => {
+/** A frame of play's state looked at: the banner for a map play begins on, other than the last. */
+function look() {
   const { mode, map } = game.state();
   if (mode === "title")
     last = null;
@@ -50,12 +52,25 @@ update.on(() => {
   else if (mode === "play" && map !== null && map !== last) {
     last = map;
     hide();
-    const name = settings.get("area_name_banner") ? areaName(map) : null;
+    const name = areaName(map);
     if (name !== null)
       shown = mount(<Box style={s.banner}><Text style={s.name} maxLines={1}>{name}</Text></Box>, { ...PLACE, for: SHOWN_S });
   }
-});
-changed.on("area_name_banner", () => {
-  if (!settings.get("area_name_banner"))
+}
+
+// (the state read each frame only while the setting is on: off, the mod runs nothing a frame, and remembers no map:
+// turned on in play, it shows the map play is on)
+let watching: { off(): void } | null = null;
+function arm() {
+  const on = settings.get("area_name_banner") === true;
+  if (on && !watching) {
+    last = null;
+    watching = update.on(look);
+  } else if (!on && watching) {
+    watching.off();
+    watching = null;
     hide();
-});
+  }
+}
+arm();
+changed.on("area_name_banner", arm);

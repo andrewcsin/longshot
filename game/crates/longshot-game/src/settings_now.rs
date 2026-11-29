@@ -799,6 +799,11 @@ fn started_output(start: &LsSettings) -> (i32, i32) {
 pub struct AtStart;
 
 impl api::services::host::SettingsAtStart for AtStart {
+    fn revision(&self) -> Option<u64> {
+        // (each change makes the snapshot again, which moves the generation on: DocOptions::changed, republish)
+        opened().map(|d| d.generation.load(Ordering::Relaxed))
+    }
+
     fn auto_count(&self) -> u32 {
         AUTO_COUNT.load(Ordering::Acquire)
     }

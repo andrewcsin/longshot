@@ -833,6 +833,11 @@ pub trait SettingsAtStart: Send + Sync {
     fn changed_since_start(&self, keys: &[&str]) -> Vec<String>;
     /// Whether the mods' order or switches changed since the start.
     fn mods_changed(&self) -> bool;
+    /// A number that moves on with every change of the settings now (the options file's snapshot made again), for
+    /// what is worked out from them to be kept until it does; `None`: not told (worked out each time).
+    fn revision(&self) -> Option<u64> {
+        None
+    }
     /// The Output resolution's size at the start and now (`(0, 0)` the game's own), `None` with no snapshot.
     fn output_sizes(&self) -> Option<((u32, u32), (u32, u32))> {
         None

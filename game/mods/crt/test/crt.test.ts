@@ -91,6 +91,7 @@ export default {
   },
 
   "while the game presents its own HDR the filter row says it is bypassed": async (game, assert) => {
+    game.setSetting("crt_filter", 1);
     await game.frames(1);
     assert.equal(game.menuRow("crt_filter")!.hints[1], "Timothy Lottes' crt-lottes: flat aperture grille, a PVM-style look, not a calibrated Sony model.");
     game.gfx.setRenderer({ nativeHdr: true });
@@ -99,6 +100,16 @@ export default {
     game.gfx.setRenderer({ hdr: false, nativeHdr: false });
     await game.frames(2);
     assert.equal(game.menuRow("crt_filter")!.hints[4], "Greg Hogan's zfast CRT: softer scanlines and a monochrome aperture mask.");
+  },
+
+  "with the filter Off nothing is read a frame, and a bypass said goes with the effect": async (game, assert) => {
+    game.setSetting("crt_filter", 1);
+    game.gfx.setRenderer({ nativeHdr: true });
+    await game.frames(2);
+    assert.deepEqual(game.menuRow("crt_filter")!.hints, BYPASSED_HINTS);
+    game.setSetting("crt_filter", 0);
+    await game.frames(2);
+    assert.notDeepEqual(game.menuRow("crt_filter")!.hints, BYPASSED_HINTS, "Off: no effect, nothing bypassed");
   },
 
   "turned off, its effect goes": async (game, assert) => {

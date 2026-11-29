@@ -1023,6 +1023,13 @@ impl Context {
 
     // ---- atoms
 
+    /// The atom of a name.
+    pub fn atom(&self, name: &str) -> JsResult<Atom> {
+        // SAFETY: a live context; the bytes are read for their length only.
+        let a = unsafe { sys::JS_NewAtomLen(self.inner.cx, name.as_ptr().cast(), name.len()) };
+        if a == sys::JS_ATOM_NULL { Err(Thrown) } else { Ok(Atom { cx: Rc::clone(&self.inner), a }) }
+    }
+
     /// The atom of an index.
     pub fn atom_index(&self, i: u32) -> JsResult<Atom> {
         // SAFETY: a live context.

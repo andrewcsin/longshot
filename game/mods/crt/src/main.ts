@@ -13,7 +13,7 @@
 // longshot_options.ini, so players' files read the same, and their "place" puts their rows where they were. With the
 // filter Off it holds no effect, so the renderer makes no pass nor image (the row's own promise). The effect takes only
 // the SDR picture (no `hdr`): with Expanded HDR it runs before the expansion, and while the game presents its own HDR the
-// renderer bypasses it; the mod reads that from gfx.renderer() each frame and says so in the filter row's hints
+// renderer bypasses it; while it holds an effect the mod reads that from gfx.renderer() each frame and says so in the filter row's hints
 // (settings.setHints). Turning the mod off takes the effect away, as any mod's.
 
 import type { Effect } from "longshot";
@@ -53,12 +53,24 @@ function tryUpdate() {
 tryUpdate();
 changed.on(["crt_filter", "crt_lines"], tryUpdate);
 
-// (the renderer bypasses the filter while the game presents its own HDR: the row says so)
+// (the renderer bypasses the filter while the game presents its own HDR: the row says so. Read each frame only while
+// there is an effect to bypass: with the filter Off the mod runs nothing a frame)
 let bypassed = false;
-frame.on(() => {
-  const now = gfx.renderer().nativeHdr;
+let watching: { off(): void } | null = null;
+function bypassSaid(now: boolean) {
   if (now !== bypassed) {
     bypassed = now;
     settings.setHints("crt_filter", now ? BYPASSED_HINTS : null);
   }
-});
+}
+function watchBypass() {
+  if (effect && !watching)
+    watching = frame.on(() => bypassSaid(gfx.renderer().nativeHdr));
+  else if (!effect && watching) {
+    watching.off();
+    watching = null;
+    bypassSaid(false);
+  }
+}
+watchBypass();
+changed.on(["crt_filter", "crt_lines"], watchBypass);

@@ -80,9 +80,11 @@ unless asked) makes a native library on the player's PC:
    FSR 4 uses (`runtimes.rs`), into the builder's cache.
 2. [fsr4up-vk](https://github.com/auz466/fsr4up-vk)'s sources at one commit, each file by its SHA-256 (`FILES`). It is
    an independent MIT library that answers the FSR API on Linux; it is not AMD's and AMD does not support it.
-3. fsr4up-vk's `tools/setup.py` reads AMD's SPIR-V shaders and network data out of the DLL, as data. It is a Python
-   script and the builder carries no Python: the system's `python3` runs it (`-I`, never one from the game folder or
-   beside the builder). A PC without `python3` gets a warning and a build without the library.
+3. The asset step: AMD's SPIR-V shaders and network data read out of the DLL, as data, into `assets.bin` and
+   `assets_gen.h`. fsr4up-vk does this with Python scripts (`tools/setup.py`, `carve.py`, `reflect.py`) and no player's
+   build runs Python, so the builder does it itself: `fsr4_assets.rs` is those scripts in Rust, under fsr4up-vk's MIT
+   notice. What to take is fsr4up-vk's `data/model.json` (the DLL's SHA-256, where each network's initializer buffer
+   is, each module by the SHA-256 of its SPIR-V); a DLL or a module that is not the one it names stops the step.
 4. One compile and link with the builder's own compiler, sysroot and Vulkan headers, the C++ runtime inside as
    `longshot_vk.so` has it. No CMake, nothing installed.
 5. `amd_fidelityfx_upscaler_vk.so`, `LICENSE-FSR4UP-VK.txt`, `THIRD-PARTY-FSR4UP-VK.md` and `LICENSE-AMD-FSR-SDK.md`
@@ -98,13 +100,16 @@ accepted.
 - A file in the game folder where one of the set goes (the library, fsr4up-vk's notices or license, AMD's license) that
   the builder did not put there is the player's own. One of them, and all are left alone: nothing is downloaded or made,
   and the log names the file to delete to get fsr4up-vk's.
-- The built library is kept in the work folder with a stamp (fsr4up-vk's commit, the DLL's SHA-256, the compiler's
-  version) and made again only when one of the three changed.
+- The built library is kept in the work folder with a stamp (fsr4up-vk's commit, the DLL's SHA-256, the asset step's
+  `VERSION`, the compiler's version) and made again only when one of the four changed.
 - The option is that run's alone, not kept in `longshot_build.json`: an update without it leaves the library it finds,
   and `--upscaler none` takes the builder's one out.
-- A failed download fails the build, as any vendor file's does. A failed step after it (no `python3`, the script, the
-  compile) is a warning (`fsr4_linux_not_built`) and the build goes on without the library.
-- To move to a newer fsr4up-vk, change `REPO`'s commit and `FILES`' SHA-256s together.
+- A failed download fails the build, as any vendor file's does. A failed step after it (the DLL's read, the compile) is
+  a warning (`fsr4_linux_not_built`) and the build goes on without the library.
+- To move to a newer fsr4up-vk, change `REPO`'s commit and `FILES`' SHA-256s together, and compare its `tools/` scripts
+  with the commit before: a change there is made in `fsr4_assets.rs` too, with its `VERSION`. The check is the two
+  files themselves: for the pinned DLL they are the bytes `python3 -I tools/setup.py` writes, but for the header's
+  first line.
 
 ## What an engine gets
 

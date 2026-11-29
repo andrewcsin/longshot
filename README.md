@@ -118,7 +118,8 @@ are Longshot's.
 It includes code from Eden and suyu, which are under the GPL too. Third-party parts under other licenses that
 work with the GPL (Sirit, the Vulkan Memory Allocator, SDL, Opus, Dear ImGui, zstd, the Libertinus fonts and zbic) keep
 their own notices in their folders; TOTKPort's notice for the parts after a64-kit (host/, builder/rt) is
-host/NOTICE.TOTKPort.md.
+host/NOTICE.TOTKPort.md, and fsr4up-vk's MIT notice for the builder's FSR 4 asset step, which is after its scripts, is
+at the top of builder/crates/build-driver/src/fsr4_assets.rs.
 
 Longshot is an unofficial fan project, not affiliated with or endorsed by Nintendo. The Legend of Zelda and Ocarina of
 Time are trademarks of Nintendo.
@@ -144,6 +145,8 @@ people:
   SDK shaders; builds made with FSR 4 (optional; AMD's DLLs are never bundled) use AMD FidelityFX Super Resolution 4
   through AMD's MIT-licensed FSR API headers. Both are AMD's technology. AMD, Radeon and FidelityFX are trademarks of Advanced Micro
   Devices, Inc.
+- **[auz466/fsr4up-vk](https://github.com/auz466/fsr4up-vk)**: the native FSR 4 library a Linux build can make on the
+  player's PC from AMD's Windows DLL (`--build-fsr4-linux`; never bundled), and the scripts the builder's asset step is after.
 - **[kinnay/zbic](https://github.com/kinnay/zbic)**, **Opus** and **SDL**: decompression, audio and controllers.
 - **[sostenesfreitas/ocarina-recomp](https://github.com/sostenesfreitas/ocarina-recomp)**: this README's layout, and its notes
   confirmed the mesh stage's control section.

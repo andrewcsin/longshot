@@ -12,9 +12,9 @@
 //! 1. AMD's DLL and license from AMD's repository, at [`crate::runtimes`]' pin and SHA-256 (the file a Windows build
 //!    puts beside the game);
 //! 2. fsr4up-vk's sources at one pinned commit, each file by its SHA-256 ([`FILES`]);
-//! 3. its `tools/setup.py`, which packs the shaders and data it finds in the DLL (`assets.bin`, `assets_gen.h`). It
-//!    is Python and the builder carries none, so the system's `python3` runs it: a PC without one is told so and
-//!    builds without the library;
+//! 3. its asset step, which packs the shaders and data it finds in the DLL (`assets.bin`, `assets_gen.h`).
+//!    fsr4up-vk's own is Python (`tools/setup.py`) and no player's build runs Python, so the builder does it itself
+//!    ([`crate::fsr4_assets`], those scripts in Rust), from fsr4up-vk's `data/model.json`;
 //! 4. one compile and link with the builder's own compiler, sysroot and Vulkan headers: no CMake, nothing installed;
 //! 5. the library, fsr4up-vk's license and notices and AMD's license into the game folder, with the build's other
 //!    files ([`crate::folder::install`]).
@@ -40,13 +40,12 @@ pub const LICENSE: &str = "LICENSE-FSR4UP-VK.txt";
 /// fsr4up-vk, 2026-11-16: FSR 4.1.2 for Linux, from the DLL of [`crate::runtimes`]' FSR pin.
 const REPO: (&str, &str) = ("auz466/fsr4up-vk", "bef010431d775de1d07e1145d387798ecf84c47b");
 
-/// What the build reads of fsr4up-vk, each file by its SHA-256 (its place in the sources' folder is its path).
+/// What the build reads of fsr4up-vk, each file by its SHA-256 (its place in the sources' folder is its path). Not its
+/// `tools/` scripts: [`crate::fsr4_assets`] is those, as this commit has them, and is checked against them again when
+/// the commit moves.
 const FILES: &[File] = &[
     f("src/fsr4up.cpp", "da0c77910101ce773869e9e176c5e98ea2b9688f73efcf4f11a334e1d017c877", "src/fsr4up.cpp"),
     f("src/assets.S", "96793b9657bd700c19e41932e672ac8a458b1f047fa7759d123d3c96f376aa82", "src/assets.S"),
-    f("tools/setup.py", "c6c60d3200bb5850a63d1d0be0abe4a54c2c3d4742fcb1ae08b0872057729d2e", "tools/setup.py"),
-    f("tools/carve.py", "0dd334c52ce0191e6fef32eed24bc4c082e32fc84abfbbd654156c52134f14b9", "tools/carve.py"),
-    f("tools/reflect.py", "fa2099433afe78ba8ee82d53a36219945b18a4a1adf51fcc02743789f049f101", "tools/reflect.py"),
     f("data/model.json", "0c7b678814148208a9e638bc6ac255618eff475ebaa6d812f2ff8ab01ca4f12f", "data/model.json"),
     f(
         "third_party/amd-fidelityfx-api/ffx/api/include/ffx_api.h",
@@ -85,7 +84,8 @@ const FILES: &[File] = &[
 pub const NOTICE: &str = "AMD FSR 4 on Linux: AMD publishes FSR 4 for Vulkan as a Windows DLL only. This makes a Linux \
 library on this PC with fsr4up-vk (github.com/auz466/fsr4up-vk), an independent project that is not AMD's and that AMD \
 does not support. It downloads AMD's amd_fidelityfx_upscaler_vk.dll (FSR SDK v2.4.0) from AMD's own repository; \
-fsr4up-vk's build reads AMD's shaders and network data out of that DLL and puts them in the library it makes. The \
+the build reads AMD's shaders and network data out of that DLL, as fsr4up-vk's own does, and puts them in the library \
+it makes. The \
 library stays in your game folder. It carries AMD's data: do not pass it on without AMD's license and fsr4up-vk's \
 notices, which are put beside it.";
 
@@ -109,23 +109,14 @@ pub fn players(out: &Path) -> Vec<String> {
     runtimes::players(out, game_folder_files(out).into_iter())
 }
 
-/// What a built library is made from: fsr4up-vk's commit, AMD's DLL and the compiler. Another one of the three, and
-/// it is built again.
+/// What a built library is made from: fsr4up-vk's commit, AMD's DLL, the builder's asset step
+/// ([`crate::fsr4_assets::VERSION`]) and the compiler. Another one of the four, and it is built again.
 pub fn stamp_text(commit: &str, dll_sha256: &str, compiler: &str) -> String {
-    format!("fsr4up-vk {commit}\namd_fidelityfx_upscaler_vk.dll {dll_sha256}\n{}\n", compiler.trim())
-}
-
-/// fsr4up-vk's own asset step: AMD's shaders and network data out of the DLL (read as data) into `gen`. `-I`: the
-/// script's own folder and the environment's Python settings are not on the module path.
-pub fn setup_args(src: &Path, dll: &Path, generated: &Path) -> Vec<std::ffi::OsString> {
-    vec![
-        "-I".into(),
-        src.join("tools").join("setup.py").into(),
-        "--dll".into(),
-        dll.into(),
-        "--out".into(),
-        generated.into(),
-    ]
+    format!(
+        "fsr4up-vk {commit}\namd_fidelityfx_upscaler_vk.dll {dll_sha256}\nassets {}\n{}\n",
+        crate::fsr4_assets::VERSION,
+        compiler.trim()
+    )
 }
 
 /// The library in one compile and link, as fsr4up-vk's CMakeLists.txt builds it (C++20, hidden symbols, no fused
@@ -198,9 +189,9 @@ pub type Made = (Vec<(PathBuf, PathBuf)>, Vec<(PathBuf, &'static str)>);
 
 /// The library made (or the one the last build made from the same files), and what the game folder gets with it:
 /// `(files, pins)` as [`crate::runtimes::Fetched`] has them. `None`, said in the log, when the game folder holds a
-/// file of the player's own where one of the set goes ([`players`]: the library, or a license or notices file), when
-/// the PC has no `python3`, or when a step failed: the build goes on without it. A download that fails is the build's
-/// failure, as any vendor file's is.
+/// file of the player's own where one of the set goes ([`players`]: the library, or a license or notices file), or
+/// when a step failed (the DLL's read, the compile): the build goes on without it. A download that fails is the
+/// build's failure, as any vendor file's is.
 pub fn make(s: &Settings, root: &Path, work: &Path, cache: &Path, out: &Path, r: &Reporter) -> Result<Option<Made>> {
     let lib = out.join(LIBRARY);
     // (before anything is downloaded or made: every place the set goes, not the library's alone)
@@ -258,24 +249,12 @@ pub fn make(s: &Settings, root: &Path, work: &Path, cache: &Path, out: &Path, r:
         return Ok(Some((files, pins)));
     }
 
-    // ---- 3: fsr4up-vk's asset step, with the system's python3 (never one in the game folder or beside the builder)
-    let exe = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
-    let avoid: Vec<&Path> = [Some(out), exe.as_deref()].into_iter().flatten().collect();
-    let Some(python) = runtimes::downloader("python3", std::env::var_os("PATH"), &avoid) else {
-        return skipped(
-            "fsr4up-vk's build reads AMD's DLL with a Python script and this PC has no python3. Install Python 3 and \
-             build again."
-                .into(),
-        );
-    };
+    // ---- 3: the asset step (fsr4up-vk's tools/setup.py, done here: no player's build runs Python)
     let generated = made_dir.join("gen");
-    std::fs::create_dir_all(&generated).at(&generated)?;
     r.log("AMD FSR 4 for Linux: reading AMD's shaders and network data from its DLL");
-    if let Err(why) = run(
-        "reading AMD's DLL (fsr4up-vk's tools/setup.py)",
-        build_core::child::command(&python).args(setup_args(&src, &dll, &generated)),
-    ) {
-        return skipped(why);
+    match crate::fsr4_assets::make(&dll, &src.join("data").join("model.json"), &generated) {
+        Ok(made) => r.log(format!("AMD FSR 4 for Linux: {made} read from the DLL")),
+        Err(why) => return skipped(format!("reading AMD's DLL failed ({why}).")),
     }
 
     // ---- 4: the compile and link
@@ -322,18 +301,15 @@ mod tests {
     #[test]
     fn the_stamp_names_its_three_inputs() {
         let a = stamp_text("c1", "d1", " clang version 21.1.0 \n");
-        assert_eq!(a, "fsr4up-vk c1\namd_fidelityfx_upscaler_vk.dll d1\nclang version 21.1.0\n");
+        let assets = crate::fsr4_assets::VERSION;
+        assert_eq!(
+            a,
+            format!("fsr4up-vk c1\namd_fidelityfx_upscaler_vk.dll d1\nassets {assets}\nclang version 21.1.0\n")
+        );
         for other in [stamp_text("c2", "d1", "clang version 21.1.0"), stamp_text("c1", "d2", "clang version 21.1.0")] {
             assert_ne!(a, other);
         }
         assert_ne!(a, stamp_text("c1", "d1", "clang version 22.0.0"));
-    }
-
-    #[test]
-    fn the_asset_step_reads_the_dll_as_an_isolated_python() {
-        let a = setup_args(Path::new("/s"), Path::new("/c/amd.dll"), Path::new("/w/gen"));
-        let a: Vec<String> = a.iter().map(|x| x.to_string_lossy().replace('\\', "/")).collect();
-        assert_eq!(a, ["-I", "/s/tools/setup.py", "--dll", "/c/amd.dll", "--out", "/w/gen"]);
     }
 
     #[test]
@@ -365,9 +341,11 @@ mod tests {
             assert!(fsx::relative_ok(file.dest), "{}", file.dest);
         }
         assert_eq!(REPO.1.len(), 40);
-        for needed in ["src/fsr4up.cpp", "src/assets.S", "tools/setup.py", "LICENSE", "THIRD_PARTY_NOTICES.md"] {
+        for needed in ["src/fsr4up.cpp", "src/assets.S", "data/model.json", "LICENSE", "THIRD_PARTY_NOTICES.md"] {
             assert!(FILES.iter().any(|f| f.path == needed), "{needed}");
         }
+        // (no script of fsr4up-vk's is downloaded: nothing of it is run in a player's build)
+        assert!(FILES.iter().all(|f| !f.path.ends_with(".py")));
     }
 
     #[test]

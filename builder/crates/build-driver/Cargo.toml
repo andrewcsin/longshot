@@ -11,6 +11,7 @@ tracing.workspace = true
 build-assets.workspace = true
 build-compile.workspace = true
 build-core.workspace = true
+flate2.workspace = true
 game-files.workspace = true
 image.workspace = true
 launcher-profile.workspace = true

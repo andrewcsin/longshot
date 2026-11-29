@@ -477,6 +477,7 @@ dependencies = [
  "build-assets",
  "build-compile",
  "build-core",
+ "flate2",
  "game-files",
  "image 0.1.0",
  "launcher-profile",

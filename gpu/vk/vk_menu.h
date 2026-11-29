@@ -205,7 +205,8 @@ void menu_auto_tune(double gpu_ms, double draws, double fps);   // (the replay's
 int menu_vsync();
 /// (longshot) The game's frame rate cap in effect, frames a second (the Game frame rate cap row, HOS_FPS_MAX over it): 30 to
 /// 240, 0 Uncapped. Frame generation's Auto by DLSS FG reads it (vk_framegen.cpp), and the performance summary. Any thread:
-/// the value the menu's side published under menu_mu at its last menu_tick (vk_menu.cpp publish_fps_cap), not the row's
+/// the value the menu's side last published under menu_mu (vk_menu.cpp publish_fps_cap: at menu_init, every menu_tick
+/// and the control bridge's setting), not the row's
 int menu_fps_cap();
 /// The persisted colour correction mode, shared between menu edits and presentation.
 void menu_colour_vision_changed(int mode);

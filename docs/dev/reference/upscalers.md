@@ -285,8 +285,10 @@ V-Sync Auto's FIFO (`swapchain_dlssg`) are a fixed multiplier's.
 - **DLSS-G's feature** stays made while Auto is the renderer's own because 2x does not fit (`framegen_auto_dlss_keeps`,
   in `do_present` before `dlss_fg_idle`): making it on the way back took 139 to 246 ms on the replay's thread, and
   letting it go 39 to 69 ms (an RTX 4090), a long frame at each change of the cap. Its video memory stays taken
-  meanwhile. Off, a fixed multiplier and the rule's 0 (DLSS FG makes no frames) let it go, as before. The first time Auto
-  reaches DLSS-G in play still makes it.
+  meanwhile (0.5 to 0.6 GB at 5120x1440). It is kept only once Auto has run DLSS-G since it was chosen: a feature a
+  Fixed multiplier made is let go when Auto comes at 1 (on a 60 Hz display, say, where the way back is cap 30 alone).
+  Off, a fixed multiplier and the rule's 0 (DLSS FG makes no frames) let it go, as before. The first time Auto reaches
+  DLSS-G in play still makes it. The display's refresh is read for Auto alone: Off and Fixed ask Windows nothing for it.
 - `RX_VK_FG_AUTO_DLSS=0` keeps Auto the renderer's own. Under NVIDIA Streamline (`dlssg_active`) none of this runs: its
   own rows decide.
 - The Frame generation row reads `Auto (DLSS FG)`; the Frame generation by row says why DLSS FG does not make Auto's

@@ -1816,7 +1816,8 @@ int fps_cap_now() {
 /// replay's, once a present (vk_framegen.cpp framegen_auto_dlss_update), and the performance summary. The row is written
 /// under menu_mu by menu_tick (the display thread's present with frame generation on) and by the control bridge; taking
 /// menu_mu on the replay's thread would wait for a whole menu_tick. Published under it at menu_init, so the first present
-/// has the options file's cap, and at every menu_tick, after its input and the bridge's settings, as fps_level_now is
+/// has the options file's cap, at every menu_tick, after its input and the bridge's settings, as fps_level_now is, and at
+/// the bridge's own setting (menu_setting_set), for a run with no menu_tick (HOS_HEADLESS)
 std::atomic<int> fps_cap_published{60};
 void publish_fps_cap() {
     fps_cap_published.store(fps_cap_now(), std::memory_order_relaxed);
@@ -5029,6 +5030,7 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
         const bool absolute = r.value == &opts.framegen || r.value == &opts.fps_cap;
         set_row(r, want, absolute ? 0 : want > *r.value ? 1 : -1);
     }
+    publish_fps_cap();   // (at once, for a run with no menu_tick: HOS_HEADLESS; menu_fps_cap)
     menu_refresh = true;
     bridge_fill(i, out);
     return 1;

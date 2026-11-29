@@ -294,7 +294,7 @@ fn finished_files(
         &["SDL2.dll", "SDL3.dll", "renhdrum.dll", build_compile::NR_FORWARDER]
     } else if macos {
         &["libSDL2-2.0.0.dylib", "libMoltenVK.dylib", "libSDL3.0.dylib", "libvulkan.1.dylib",
-          "libvulkan_kosmickrisp.dylib", "libc++.1.dylib", "libc++abi.1.dylib"]
+          "libvulkan_kosmickrisp.dylib"]
     } else {
         &["libSDL2-2.0.so.0", "renhdrum.so"]
     };

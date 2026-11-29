@@ -1238,27 +1238,6 @@ fn link_renderer(
         let mb = std::fs::metadata(&vdll).map_or(0, |m| m.len() >> 20);
         r.log(format!("linked {}: {mb} MB ({:.0}s)", vdll.display(), compile::since(t)));
     }
-    if tc.macos {
-        // (the renderer was compiled against LLVM's libc++ headers: give it LLVM's libc++/libc++abi beside it and point the
-        // load commands at @loader_path. dyld picked Apple's older libc++ for the @rpath form, whose ifstream/filebuf layout
-        // does not match, and the renderer trapped in the first std::ifstream it destroyed.)
-        if let Some(dir) = s.llvm.as_ref().map(|l| l.join("lib")).filter(|d| d.join("libc++.1.dylib").is_file()) {
-            for (name, abi) in [("libc++.1.dylib", Some("libc++abi.1.dylib")), ("libc++abi.1.dylib", None)] {
-                let dst = l.out.join(name);
-                beside(&dir.join(name), &dst)?;
-                let _ = std::process::Command::new("/usr/bin/install_name_tool")
-                    .args(["-change", &format!("@rpath/{name}"), &format!("@loader_path/{name}"),
-                           &vdll.display().to_string()])
-                    .status();
-                if let Some(abi) = abi {
-                    let _ = std::process::Command::new("/usr/bin/install_name_tool")
-                        .args(["-change", &format!("@rpath/{abi}"), &format!("@loader_path/{abi}"),
-                               &dst.display().to_string()])
-                        .status();
-                }
-            }
-        }
-    }
     if let Err(f) = link_forwarder(r, tc, l, p, cc_id)? {
         return Ok(Err(f));
     }

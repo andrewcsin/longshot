@@ -78,13 +78,12 @@ pub fn line_allowed(name: &str, value: &str) -> bool {
     if !name.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_') {
         return false;
     }
-    let v = value.as_bytes();
-    if name == "RX_VK_DLSS_DIR" {
-        return !(v.len() >= 2 && matches!(v[0], b'\\' | b'/') && matches!(v[1], b'\\' | b'/'));
-    }
+    // (RX_VK_DLSS_DIR too: a player's file naming C:\Users\p\Documents had it read by the container, and DLLs
+    // loaded from it; the builder's own %LOCALAPPDATA%\Longshot\ngx needs no switch)
     if names_path(name) {
         return false;
     }
+    let v = value.as_bytes();
     let drive = v.len() >= 2 && v[0].is_ascii_alphabetic() && v[1] == b':';
     // (nor a value Windows reads as a folder: one ending in a dot or a space is the name without them, `...` the
     // current folder)
@@ -112,5 +111,8 @@ mod tests {
         }
         assert!(line_allowed("HOS_T_SWITCH", "1") && line_allowed("RX_VK_SKIP_CODE", "2c56,ab"), "plain switches");
         assert!(line_allowed("HOS_T_SWITCH", "0.5"), "a number");
+        for v in [r"C:\Users\p\Documents", r"D:\ngx", "ngx", r"\\server\share"] {
+            assert!(!line_allowed("RX_VK_DLSS_DIR", v), "RX_VK_DLSS_DIR={v:?}: the environment's alone");
+        }
     }
 }

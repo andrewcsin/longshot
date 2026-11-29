@@ -504,7 +504,7 @@ too often to ask:
   `AMD\DxcCache`, `Intel\ShaderCache`, `D3DSCache`), which the drivers open themselves; the renderer's shader store
   (`%LOCALAPPDATA%\Longshot\shaders`, or `LONGSHOT_SHADER_STORE`) and the NFC tags' folder, opened often: your own
   `%LOCALAPPDATA%`, never the game's or your documents;
-- DLSS's runtime (`%LOCALAPPDATA%\Longshot\ngx`, `RX_VK_DLSS_DIR`: DLLs, read); `HOS_ENV_FILE` and
+- DLSS's runtime (`%LOCALAPPDATA%\Longshot\ngx`, `RX_VK_DLSS_DIR` from the real environment, never longshot_env.txt: DLLs, read); `HOS_ENV_FILE` and
   `SDL_GAMECONTROLLERCONFIG_FILE`, read (a refused grant is only said).
 
 Nothing at or above your own folders is ever granted (the profile, `%APPDATA%`, `%LOCALAPPDATA%`, Windows, Program Files,

@@ -13,8 +13,8 @@ namespace mkwvk::sim_turf_population {
 inline constexpr uint32_t ring_capacity = 8192;
 inline constexpr uint64_t ring_bytes = (ring_capacity * 2 + 2) * sizeof(uint32_t);
 inline constexpr uint32_t max_blades_per_patch = 150;
-inline constexpr int default_density = 70;
-inline constexpr int default_reach = 35;
+inline constexpr int default_density = 29;
+inline constexpr int default_reach = 41;
 inline constexpr int max_reach = 100;
 inline constexpr float fade_start_fraction = 0.43f;
 

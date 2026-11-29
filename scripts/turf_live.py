@@ -110,8 +110,8 @@ def control_window(socket):
     preset_box.bind("<<ComboboxSelected>>", preset_changed)
 
     rows = (
-        ("blades", "Density", 0, 150, 70),
-        ("reach", "Reach in game units", 1, 100, 35),
+        ("blades", "Density", 0, 150, 29),
+        ("reach", "Reach in game units", 1, 100, 41),
     )
     for index, (name, label, low, high, default) in enumerate(rows, 1):
         fields[name] = tk.StringVar(value=str(default))

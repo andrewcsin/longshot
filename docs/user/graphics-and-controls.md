@@ -128,7 +128,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Rescan ReShade presets | Refreshes the user preset list and reloads the selected file (with User selected). | — |
 | | Anisotropic filtering | Game's, 2x, 4x, 8x, 16x | 16x |
 | | Grass distance | Game's, 2x, 3x, 4x: how far the short grass blades reach | Game's |
-| | Simulated turf | Choose Off, Low, Default, High or Max, or adjust Density and Reach for the flowing turf around Link. Changes apply live and are saved in `longshot_options.ini`. | Default, Density 70 and Reach 35 |
+| | Simulated turf | Choose Off, Low, Default, High or Max, or adjust Density and Reach for the flowing turf around Link. Changes apply live and are saved in `longshot_options.ini`. | Default, Density 29 and Reach 41 |
 | | Shadow resolution | Auto (for the card's memory), Game's (1600), High (2200), Highest (3072): the sun's shadow maps, applies at once; Highest also keeps the nearest shadows from shimmering as much | Auto |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
@@ -225,7 +225,7 @@ takes one away; a bottle with something in it stays.
   with DLSS, FSR 3.1 or FSR 4, the preset's resolution becomes their nearest mode. Changing most other rows yourself
   sets it to Custom.
 - **Simulated turf** controls the flowing turf around Link. **Density** sets how many blades a full-size patch can hold.
-  **Turf preset** offers Off, Low (30 Density, 20 Reach), Default (70, 35), High (150, 50), and Max (150, 100). Off disables turf by
+  **Turf preset** offers Off, Low (30 Density, 20 Reach), Default (29, 41), High (150, 50), and Max (150, 100). Off disables turf by
   setting Density to 0 and keeps the selected Reach.
   **Reach** sets how far from Link the turf extends. Turf starts to thin at 43% of that distance and fades out at Reach.
   The page shows the busiest turf mesh pool's usage as a percentage of the GPU workgroup limit. When the fade steepens

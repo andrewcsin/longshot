@@ -33,7 +33,7 @@ them (build-core's [`report::console`](../build-core/src/report/console.rs)).
 - [`src/release_deltas.rs`](src/release_deltas.rs): `fetch-bases` (the channel's last 5 releases' full files, from the
   release API by curl, each checked against its manifest), `deltas` (`zstd --patch-from` from each, checked to give the
   full file back, and the manifest), `files` (a release's stamps, bases, deltas and manifest together);
-- [`src/compile.rs`](src/compile.rs): the two game-free compiles of `longshot-builder compile`, through
+- [`src/compile.rs`](src/compile.rs): the two game-free compiles of `longshot-builder dev compile`, through
   `build_driver::build::compile_only`: `--third-party-objects` (the release's prebuilt set) and `--dry-run` (for
   `release dry-run` over a tree whose own builder can't run on the runner: Windows').
 

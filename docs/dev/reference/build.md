@@ -716,7 +716,7 @@ development folder's `store/`):
 
 **CI publishing the store's entries (a design, not built).** The key is a pure function of the tree and the toolchain,
 so a CI job can fill the store ahead of developers: after a push to `main` or `mod-api`, a job of the pinned
-toolchain builds the library for each target (`longshot-builder dev rust-key --target <triple>`, to write, would print
+toolchain builds the library for each target (a `dev rust-key --target <triple>` command, still to write, would print
 the key without building) and uploads `libs/<key>/` to a store server (the Forgejo package registry as a generic
 package named by the key, or the release server's object bucket). A build's miss would then look up `<key>` there
 before running cargo, take the download when its SHA-256 matches the published one, and fall back to cargo on any

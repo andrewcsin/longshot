@@ -17,13 +17,14 @@ BUILDER = "builder/crates/longshot-builder/src"
 # (each command, from the file whose dispatcher matches its name)
 COMMANDS = {
     f"{BUILDER}/main.rs": [
-        "build", "update", "check", "image", "index", "lift", "compile", "prepare", "share", "sources", "perf-report",
-        "stamps", "storage", "verify", "steam-shortcut", "doctor", "from-source", "panic-test", "dev", "diagnostics",
-        "fetch", "self-update", "info", "mod", "help", "extract-romfs", "game",
+        "build", "check", "perf-report", "verify", "steam-shortcut", "doctor", "from-source", "panic-test", "dev",
+        "diagnostics", "fetch", "self-update", "info", "mod", "help", "extract-romfs", "game", "sandbox-revoke",
     ],
     f"{BUILDER}/play.rs": ["play"],
 }
 DEV_COMMANDS = {
+    # (the build's stages: main.rs's DEV_COMMANDS, taken only after `dev`)
+    f"{BUILDER}/main.rs": ["build", "image", "index", "compile", "prepare", "share", "sources", "stamps", "storage"],
     f"{BUILDER}/dev/mod.rs": ["discover", "sites", "site-hooks", "lift", "words", "profile", "decode", "tools"],
 }
 MOD_COMMANDS = {

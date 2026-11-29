@@ -122,7 +122,9 @@ pub fn path_norm(p: &str) -> Option<String> {
     Some(out)
 }
 
-/// Whether (normalised) `a` is `b` or lies under it, by NTFS's ASCII case folding (`sbxw_under`).
+/// Whether (normalised) `a` is `b` or lies under it, ASCII letters alone folded. NTFS folds other letters too, so a
+/// name differing from `b` in a non-ASCII letter's case is not under it: that fails closed, a refusal and never a wider
+/// grant ([`crate::files_rules::under`], docs/dev/reference/sandbox.md, "Windows").
 pub fn under(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     if a.len() < b.len() || !a[..b.len()].eq_ignore_ascii_case(b) {

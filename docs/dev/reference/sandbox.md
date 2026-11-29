@@ -443,6 +443,10 @@ the file as the player, checks it, and duplicates the handle into the game (`bui
 speed: only the open goes through the builder, once per file. So the game folder, the user folder and a profile's may
 be on any drive the player can use: NTFS whose permissions the account may not change, FAT32 and exFAT, a USB stick.
 
+A path is matched against the roots with ASCII letters alone folded (`build_core::files_rules::under`,
+`build_core::sandbox_windows::under`). NTFS also folds other letters (`É` and `é`), so a request that names a root's
+non-ASCII letters in another case is refused, never widened: the checks fail closed.
+
 The layer is Windows' file functions in the import tables of the game's modules (`CreateFileW`/`A`, `CreateFile2`,
 `CreateDirectory*`, `RemoveDirectory*`, `DeleteFile*`, `MoveFile*`, `GetFileAttributes*`, `FindFirstFile*`/`FindNextFile*`/
 `FindClose`; the exe, the renderer's DLL, the CRT's `ucrtbase.dll`, and each module loaded later, through `LoadLibrary*`):

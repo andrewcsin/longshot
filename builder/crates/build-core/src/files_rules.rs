@@ -256,7 +256,9 @@ pub fn final_form(p: &str) -> Option<String> {
     norm(p)
 }
 
-/// Whether `a` (in the service's form) is `b` or under it; a share's root holds what is below it (`bfile_under`).
+/// Whether `a` (in the service's form) is `b` or under it; a share's root holds what is below it. Only ASCII letters are
+/// folded: NTFS folds others too (`É`, `é`), so a name that differs from a root's in a non-ASCII letter's case is not
+/// under it. That fails closed (a refusal, never a wider grant); docs/dev/reference/sandbox.md, "Windows".
 #[must_use]
 pub fn under(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());

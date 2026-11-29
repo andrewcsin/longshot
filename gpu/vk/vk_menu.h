@@ -177,6 +177,7 @@ struct Options {
     int reshade = 0;      // (longshot) the ReShade preset: 0 Off, 1 Warm, 2 Cool, 3 User (its file in reshade/selected.txt), 4.. the others (reshade/fx_builtin.h)
 };
 extern Options opts;
+extern int pause_background_now;   // (published to the game and audio threads; accessed atomically)
 // (the game's rows of the menu keep their values apart, by option id: Field of view, Text speed and size, Skip title screen,
 // Skip opening, Discord status, Ultrawide menus. game/menu/, gpu/vk/menu/game_rows.cpp)
 int* menu_game_value(int id);   // (the value of the game's row with this option id, game/options.h; nullptr: no such row)

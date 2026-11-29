@@ -230,6 +230,7 @@ def source_checks():
     row = row.group(1)
     for want in ('.label = "Pause in background"', ".kind = menu::Kind::Toggle", ".value = &opts.pause_background",
                  "Turns Mute in background on, and Controller in background off",
+                 "__atomic_store_n(&pause_background_now, v, __ATOMIC_RELAXED);",
                  "__atomic_store_n(&opts.mute_background, 1, __ATOMIC_RELAXED);",
                  "__atomic_store_n(&opts.pad_background, 0, __ATOMIC_RELAXED);"):
         if want not in row:
@@ -260,10 +261,12 @@ def source_checks():
     if not (0 <= begin < held_on < waits < end):
         raise SystemExit("background_pause.c: a hold's time is not counted from its start to its end (hos_background_held_ns)")
     replay = read("gpu", "vk", "vk_replay.cpp")
-    if "if (id == HOS_OPT_PAUSE_BACKGROUND) return load(opts.pause_background);" not in replay or             "const auto load = [](const int& v) { return __atomic_load_n(&v, __ATOMIC_RELAXED); };" not in replay:
+    if "if (id == HOS_OPT_PAUSE_BACKGROUND) return load(pause_background_now);" not in replay or             "const auto load = [](const int& v) { return __atomic_load_n(&v, __ATOMIC_RELAXED); };" not in replay:
         raise SystemExit("vk_replay.cpp: Pause in background is not read atomically for the host (the menu sets it meanwhile)")
-    if "if (id == HOS_OPT_MUTE_BACKGROUND) return load(opts.mute_background) || load(opts.pause_background);" not in replay:
+    if "if (id == HOS_OPT_MUTE_BACKGROUND) return load(opts.mute_background) || load(pause_background_now);" not in replay:
         raise SystemExit("vk_replay.cpp: the host's Mute in background is not on while Pause in background is")
+    if "__atomic_store_n(&pause_background_now, opts.pause_background, __ATOMIC_RELAXED);" not in read("gpu", "vk", "vk_menu.cpp"):
+        raise SystemExit("vk_menu.cpp: the loaded Pause in background value is not published to the host")
     if "int pause_background = 0;" not in read("gpu", "vk", "vk_menu.h"):
         raise SystemExit("vk_menu.h: Pause in background is not off out of the box")
     controller = read("gpu", "vk", "menu", "controller.cpp")

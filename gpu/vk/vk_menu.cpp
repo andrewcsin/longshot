@@ -109,6 +109,7 @@ HWND app_window();
 extern std::atomic<bool> present_native_pq;   // (vk_replay.cpp: the presented picture is Native HDR, bypassing the SDR CRT filters)
 
 Options opts;
+int pause_background_now = 0;
 
 namespace {
 enum MenuTab {
@@ -4352,6 +4353,7 @@ void menu_init() {
         // default then, whether chosen or not)
         if (version < 7) opts.sprint_toggle = 1;
     }
+    __atomic_store_n(&pause_background_now, opts.pause_background, __ATOMIC_RELAXED);
     toggle_set(HOS_KEY_SPRINT, opts.sprint_toggle != 0);   // (the host's as loaded: the default with no line)
     first_start = !has_options;
     sim_turf_settings_init();

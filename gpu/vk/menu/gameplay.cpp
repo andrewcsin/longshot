@@ -38,11 +38,12 @@ MENU_MODULE(gameplay) {
               .preset_exempt = true,
               .hint = hn_pause_background,
               // (atomic stores: the game's and the mixer's threads read them through the option callback, vk_replay.cpp)
-              .on_change = [](int v) {
+              .on_change = MENU_HOOK([](int v) {
+                  __atomic_store_n(&pause_background_now, v, __ATOMIC_RELAXED);
                   if (!v) return;
                   __atomic_store_n(&opts.mute_background, 1, __ATOMIC_RELAXED);
                   __atomic_store_n(&opts.pad_background, 0, __ATOMIC_RELAXED);
-              }},
+              })},
              menu::before("bug_report").order(305));
 }
 

@@ -47,6 +47,7 @@ void rx_option_set(int id, int value);
 
 enum { PAUSE_LOOK_MS = 250 };
 static const int64_t PAUSE_SETTLE_NS = 200000000LL;
+static const int64_t PAUSE_RETRY_NS = 5000000000LL;
 
 /* ---- the decisions (plain functions: tests/test_pause_background.py compiles them) ------------------------------- */
 /* Whether the game's window counts as in front: ours, or an overlay over it while the last normal window in front was
@@ -128,22 +129,11 @@ void hos_background_focus_changed(void) {
 void hos_background_pause_point(void) {
     static int never = -1;
     static int64_t since;
+    static int64_t retry_at;
+    static int allocation_reported;
     if (never < 0) {
         const char *play = getenv("HOS_INPUT_PLAY");
         never = env_on("HOS_HEADLESS") || env_on("HOS_WINDOW_NOACTIVATE") || (play && *play);
-        if (!never) {
-            HANDLE resumed = CreateEventA(NULL, TRUE, TRUE, NULL), wake = CreateEventA(NULL, FALSE, FALSE, NULL);
-            if (!resumed || !wake) {   /* (neither kept: one alone would leak and wake nobody) */
-                hos_log("pause: its events could not be made (error %lu): Pause in background does nothing in this run",
-                        (unsigned long)GetLastError());
-                if (resumed) CloseHandle(resumed);
-                if (wake) CloseHandle(wake);
-                never = 2;
-            } else {
-                __atomic_store_n(&pause_resumed, resumed, __ATOMIC_RELEASE);
-                __atomic_store_n(&pause_wake, wake, __ATOMIC_RELEASE);
-            }
-        }
         if (never == 1 && rx_option(HOS_OPT_PAUSE_BACKGROUND, 0))
             hos_log("pause: Pause in background is on, but not in this run (no window to come back to: HOS_HEADLESS, "
                     "HOS_WINDOW_NOACTIVATE or HOS_INPUT_PLAY)");
@@ -153,7 +143,26 @@ void hos_background_pause_point(void) {
         return;
     }
     int minimized = 0;
-    if (!pause_due(pause_now_wanted(&minimized), hos_now_ns(), &since)) return;
+    const int wanted = pause_now_wanted(&minimized);
+    if (!__atomic_load_n(&pause_wake, __ATOMIC_ACQUIRE)) {
+        const int64_t now = hos_now_ns();
+        if (retry_at && now < retry_at) return;
+        HANDLE resumed = CreateEventA(NULL, TRUE, TRUE, NULL);
+        HANDLE wake = resumed ? CreateEventA(NULL, FALSE, FALSE, NULL) : NULL;
+        if (!resumed || !wake) {
+            if (!allocation_reported) {
+                hos_log("pause: its events could not be made (error %lu): retrying", (unsigned long)GetLastError());
+                allocation_reported = 1;
+            }
+            if (resumed) CloseHandle(resumed);
+            if (wake) CloseHandle(wake);
+            retry_at = now + PAUSE_RETRY_NS;
+            return;
+        }
+        __atomic_store_n(&pause_resumed, resumed, __ATOMIC_RELEASE);
+        __atomic_store_n(&pause_wake, wake, __ATOMIC_RELEASE);
+    }
+    if (!pause_due(wanted, hos_now_ns(), &since)) return;
     since = 0;
     const int64_t from = hos_now_ns();
     hos_log("pause: the game is held: its window is %s (Pause in background)",

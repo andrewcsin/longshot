@@ -8779,8 +8779,8 @@ void fill_replay_table(MkwVkRenderer& t) {
         // (Mute in background and Pause in background: read on the game's thread and the mixer's while the menu may set
         // them, atomically; Pause in background turns Mute in background on, gpu/vk/menu/gameplay.cpp)
         const auto load = [](const int& v) { return __atomic_load_n(&v, __ATOMIC_RELAXED); };
-        if (id == HOS_OPT_MUTE_BACKGROUND) return load(opts.mute_background) || load(opts.pause_background);
-        if (id == HOS_OPT_PAUSE_BACKGROUND) return load(opts.pause_background);
+        if (id == HOS_OPT_MUTE_BACKGROUND) return load(opts.mute_background) || load(pause_background_now);
+        if (id == HOS_OPT_PAUSE_BACKGROUND) return load(pause_background_now);
         if (id == HOS_OPT_DISABLE_CAMERA_CENTERING) return opts.disable_camera_centering;
         if (id == HOS_OPT_SPRINT) return opts.sprint;
         if (id == HOS_OPT_SPRINT_TOGGLE)

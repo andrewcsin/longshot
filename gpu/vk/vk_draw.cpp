@@ -2864,7 +2864,7 @@ void compute_compiled_log(const ComputeCompiling& c, int64_t ms) {
          : u.shared_memory ? "held to 32 lanes, for its shared memory in one warp" : "held to 32 lanes",
          c.of.workgroup[0], c.of.workgroup[1], c.of.workgroup[2], u.shared_memory);
     if (asked_ms >= 0) {   // (diagnosis: when it ended, by the boot clock /proc/uptime reads, to match memory samples to it)
-#ifndef _WIN32
+#if defined(__linux__)
         timespec ts{};
         clock_gettime(CLOCK_BOOTTIME, &ts);
         logf("vk: compute pipeline of %016llx: ended at %.2f after %.2f s", (unsigned long long)c.of.key, ts.tv_sec + ts.tv_nsec / 1e9,
@@ -3946,7 +3946,7 @@ VkPipeline gpl_link(const Program& p, const NvnState& s, const Targets& at, VkPr
 #endif
     if (at.n < 0 || at.n > 8) return VK_NULL_HANDLE;   // (longshot: at most 8 colour targets)
     const uint64_t program = mix(p.key, p.variant);
-    uint64_t input = (uint64_t)pipeline_class(topo) + 1;   // (FanKey: its input assembly's topology is the library's)
+    uint64_t input = (uint64_t)topology_class(topo) + 1;   // (FanKey: its input assembly's topology is the library's)
     if (!p.mesh && !p.fallback) {
         const Shader::Info& vs = p.stages[0].info;
         for (int i = 0; i < 16; i++)
@@ -4002,7 +4002,7 @@ const Shader::Info* vertex_info(const Program& p) {
 KeyInputs key_inputs(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo) {
     KeyInputs k;
     k.prog = p.key, k.variant = p.variant;
-    k.topo_class = (uint64_t)pipeline_class(topo), k.samples = (uint64_t)at.samples;   // (FanKey: fans apart on MoltenVK)
+    k.topo_class = (uint64_t)topology_class(topo), k.samples = (uint64_t)at.samples;   // (FanKey: fans apart on MoltenVK)
     k.vertex_input = !p.mesh && !p.fallback;
     if (k.vertex_input) {
         const Shader::Info& vs = *vertex_info(p);
@@ -4148,7 +4148,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     for (int i = 0; i < 8 && i < at.n; i++) formats[i] = (uint32_t)at.color_format[i];
     for (int i = 0; i < 16; i++) vattr[i] = s.vattr[i], divs[i] = s.vstream[i].divisor;
     for (int i = 0; i < 8; i++) std::memcpy(&blend[i], &s.blend[i], 8);
-    const int topo_c = pipeline_class(topo);   // (FanKey: as pipeline_key)
+    const int topo_c = topology_class(topo);   // (FanKey: as pipeline_key)
     const uint32_t blend_en = (uint32_t)s.color.blend_en, chmask = s.chmask.mask, poly = (uint32_t)s.poly.mode;
     const uint32_t clamp = s.depth_clamp ? 1u : 0u, a2c = s.ms.a2c ? 1u : 0u;
     for (const PipeFast& f : pipe_fast)
@@ -4330,7 +4330,7 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
                 zero_used = true;
                 continue;
             }
-            va.push_back({i, a.stream, supported_vertex_format(f), a.offset & 0x3FFF});
+            va.push_back({i, a.stream, supported_vertex_format(f), static_cast<uint32_t>(a.offset & 0x3FFF)});
             stream_used[a.stream] = true;
         }
     for (uint32_t b = 0; b < 15; b++)
@@ -7340,7 +7340,7 @@ bool mesh_batch_on() {
     if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return false;
     if (!mesh_batch_members() && !perf_lines::bench_b("mesh_batch")) return false;
     static const bool tools = probe_on() || getenv("RX_VK_DRAW_STATS") || env_on("RX_VK_BARRIER_EVERY_DRAW");
-    return !tools && !dump_on() && !rec::on() && !par_active.load(std::memory_order_relaxed);
+    return !tools && !dump_on() && !rec::on();
 }
 /// The members a batch may hold (the bench's B arm with RX_VK_MESH_BATCH=0: the default)
 int mesh_batch_most() {
@@ -8565,7 +8565,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
             }
         }
         // (SegBind: the arena buffers grown into, the same way: given back after 120 recordings of the slot that stayed in the first)
-        if (r.arenas.size() > 1 && !keep) {
+        if (r.arenas.size() > 1) {
             if (r.ai > 0) r.arena_idle = 0;
             else if (++r.arena_idle >= 120) {
                 for (size_t i = 1; i < r.arenas.size(); i++) {
@@ -10418,11 +10418,6 @@ void draw_mesh_report(const char* when, double frames) {
          (unsigned long long)total[MESH_CENSUS_RECORDS_NEED]);
 }
 
-/// A vertex stream bound earlier this submission, still the same buffer (a mirror made since, or a new submission, is not)
-bool vertex_bind_reuse(uint64_t addr, uint64_t size, uint64_t stamp, uint64_t cached_addr, uint64_t cached_size,
-                       uint64_t cached_stamp, int cached) {
-    return cached && addr && size && addr == cached_addr && size == cached_size && stamp == cached_stamp;
-}
 struct KeptVertex {
     uint64_t addr = 0, size = 0, stamp = 0;
     BufferRef ref{};
@@ -17516,7 +17511,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     // 2026-11-08). The dispatch waits up to 50 ms for it, which covers NVIDIA's compiles; one still compiling after that is left
     // out until it is ready, as graphics draws are)
     // (compute_pipeline is written by the build worker and the precompile's threads while dispatches read it: always atomically)
-    const auto cpipe = [](const Program& q) {
+    const auto cpipe = [](Program& q) {
         return std::atomic_ref<VkPipeline>(q.compute_pipeline).load(std::memory_order_acquire);
     };
     if (use.on) use.pipeline(cpipe(plain) != VK_NULL_HANDLE, false);

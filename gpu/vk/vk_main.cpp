@@ -372,6 +372,11 @@ bool create_instance() {
 #else
     std::vector<const char*> ext_list(exts, exts + n_exts);
 #endif
+    std::vector<const char*> layers;
+    // (longshot) Longshot's own layer under NVIDIA Streamline, while that makes DLSS FG's frames (vk_dlssg_layer.h): the
+    // instance is made without it, and without what it asks, when the loader refuses it
+    const char* const dlssg_layer = dlssg_instance_layer();
+    size_t without_layer = 0;
     {   // (longshot) what NVIDIA DLSS needs (vk_dlss.cpp; nothing in a build without it)
 #if defined(__APPLE__)
         const auto& all = available;
@@ -390,25 +395,31 @@ bool create_instance() {
         without_layer = ext_list.size();
         if (dlssg_layer) dlssg_layer_instance_extensions(ext_list, all);
     }
-    ci.enabledExtensionCount = (uint32_t)ext_list.size();
     ci.ppEnabledExtensionNames = ext_list.data();
     // RX_VK_VALIDATION=1: the Khronos validation layer (when installed)
-    const char* layer = "VK_LAYER_KHRONOS_validation";
-    if (env_on("RX_VK_VALIDATION")) ci.enabledLayerCount = 1, ci.ppEnabledLayerNames = &layer;
+    if (env_on("RX_VK_VALIDATION")) layers.push_back("VK_LAYER_KHRONOS_validation");
+    VkResult made = VK_ERROR_INITIALIZATION_FAILED;
+    for (int with_layer = dlssg_layer ? 1 : 0; with_layer >= 0 && made != VK_SUCCESS; with_layer--) {
+        if (with_layer) layers.push_back(dlssg_layer);
+        ci.enabledExtensionCount = (uint32_t)(with_layer ? ext_list.size() : without_layer);
+        ci.enabledLayerCount = (uint32_t)layers.size();
+        ci.ppEnabledLayerNames = layers.empty() ? nullptr : layers.data();
+        made = vkCreateInstance(&ci, nullptr, &dev.instance);
+        if (with_layer) layers.pop_back();
+        if (with_layer && made != VK_SUCCESS)
+            logf("vk: the instance was not made with Longshot's layer under Streamline (VkResult %d): made without it", (int)made);
+    }
 #if defined(__APPLE__)
     for (const char* name : ext_list) logf("vk: instance extension: %s", name);
-    const VkResult created = vkCreateInstance(&ci, nullptr, &dev.instance);
-    logf("vk: vkCreateInstance: %s (%d)", darwin_result_name(created), (int)created);
-    if (created != VK_SUCCESS) {
-        if (created == VK_ERROR_LAYER_NOT_PRESENT) logf("vk: required instance layer missing: %s", layer);
-        return false;
-    }
-#else
-    if (vkCreateInstance(&ci, nullptr, &dev.instance) != VK_SUCCESS) {
-        logf("vk: vkCreateInstance failed");
-        return false;
-    }
+    logf("vk: vkCreateInstance: %s (%d)", darwin_result_name(made), (int)made);
 #endif
+    if (made != VK_SUCCESS) {
+        if (made == VK_ERROR_LAYER_NOT_PRESENT && !layers.empty()) logf("vk: required instance layer missing: %s", layers[0]);
+#if !defined(__APPLE__)
+        logf("vk: vkCreateInstance failed");
+#endif
+        return false;
+    }
     load_instance(dev.instance);
     return true;
 }

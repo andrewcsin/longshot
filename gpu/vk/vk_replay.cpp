@@ -5275,7 +5275,7 @@ void log_frame_stats() {
         }
         l_gpu = st_gpu_ns, st_gpu_max_ns = 0;
         gprof_report(120);
-        perf_report(presents);   // (PerfInstr: RX_VK_PERF_LINES, RX_VK_GPU_TIMELINE)
+        perf_report_line(presents);   // (PerfInstr: RX_VK_PERF_LINES, RX_VK_GPU_TIMELINE)
         l_d = d, l_sk = sk, l_di = di, l_pass = passes, l_sub = st_submits, l_up = up, l_upb = upb, l_bar = st_barriers;
         l_ubu = st_ub_updates, l_ubo = st_ub_overlays, l_wait = st_wait_ns;
         fps_t = now, fps_n = 0;

@@ -30,7 +30,7 @@ void perf_part_submit(int slot);                       // (submit_recording, at 
 void perf_part_done(int slot, uint64_t b, uint64_t e); // (gpu_time_collect: its two timestamps, 0 0 when not read)
 void perf_present_called();                            // (present(): the game's present call, on the CPU clock)
 void perf_frame_end(int64_t game_barriers);            // (do_present, at presents++: the game's barriers so far)
-void perf_report(int64_t presents);                    // (log_frame_stats, every 120 presents)
+void perf_report_line(int64_t presents);                    // (log_frame_stats, every 120 presents)
 /// (vk_draw.cpp: a render pass begins, and a dispatch) the span's shape: the frame type and, at RX_VK_GPU_TIMELINE=2, its timing
 void perf_span_begin(VkCommandBuffer cmd, const perf_lines::Shape& s);
 void perf_span_end(VkCommandBuffer cmd);

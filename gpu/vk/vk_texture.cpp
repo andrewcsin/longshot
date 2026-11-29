@@ -2200,7 +2200,7 @@ bool upload(Texture& tex, const Ranges* dirty) {
     UpStat& u = up_frame[up_route];
     u.n++, u.bytes += (int64_t)tex.guest_size, u.ns += ns;
     if (ns > 2000000) {
-        up_slowest.push_back({ns, tex.width, tex.height, tex.layers, tex.nvn_format, up_route, tex.guest_size});
+        up_slowest.push_back({ns, tex.width, tex.height, tex.layers, (uint32_t)tex.nvn_format, up_route, tex.guest_size});
         if (up_slowest.size() > 64) {
             std::sort(up_slowest.begin(), up_slowest.end(), [](const UpSlow& a, const UpSlow& b) { return a.ns > b.ns; });
             up_slowest.resize(8);

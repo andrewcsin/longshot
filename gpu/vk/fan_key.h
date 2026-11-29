@@ -38,7 +38,7 @@ constexpr Drawn moltenvk_draws(bool static_fan, bool drawn_fan) {
     return static_fan == drawn_fan ? kAsAsked : drawn_fan ? kFanAsList : kOtherAsFan;
 }
 
-/// The topology class a graphics pipeline is keyed by (vk_draw.cpp pipeline_class: pipeline_key, graphics_pipeline's last-two
+/// The topology class a graphics pipeline is keyed by (draw_key.h topology_class: pipeline_key, graphics_pipeline's last-two
 /// cache, gpl_link's vertex input library): LS's own (topology_class: 0 points, 1 lines, 2 triangles, 3 patches), and on MoltenVK a
 /// class of their own for fans
 constexpr int kFanClass = 4;

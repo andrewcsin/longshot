@@ -375,7 +375,7 @@ void perf_frame_end(int64_t game_barriers) {
     tl->frame_end(c);
 }
 
-void perf_report(int64_t presents) {
+void perf_report_line(int64_t presents) {
     if (perf_lines::g_lines) report_lines(presents);
     if (!tl) return;
     for (const std::string& line : tl->report(perf_lines::g_timeline, 120)) logf("%s", line.c_str());

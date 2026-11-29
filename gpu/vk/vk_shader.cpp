@@ -2857,11 +2857,12 @@ const Program* program_segmented(const NvnState& s, const Program& plain, const 
     for (auto& p : variants)   // (made here under the lock, so ready; one that did not translate stays failed)
         if (p->seg.hash == seg.hash && p->variant == variant && p->seg.entries == seg.entries) return p->failed ? nullptr : p.get();
     // (the stages' codes as program_pick and mesh_program_locked find them for this state, which must be plain's)
-    const std::vector<Code>& cs = codes_of(s);
+    const std::vector<SharedCode>& cs = codes_of(s);
     const bool mesh = plain.mesh || plain.fallback;
     const Code* stage_code[8]{};
     const Code *prim = nullptr, *task = nullptr, *mesh_code = nullptr, *fsc = nullptr;
-    for (const Code& c : cs) {
+    for (const SharedCode& sp : cs) {
+        const Code& c = *sp;
         if (!mesh) {
             if (!c.header_only) stage_code[c.stage] = &c;
         } else if (c.header_only) prim = &c;

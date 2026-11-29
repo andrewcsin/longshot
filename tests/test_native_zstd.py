@@ -717,7 +717,7 @@ def site_checks():
         # (the core installs the host's function itself as the site's C callback: game/crates/game-core's engine.rs, through
         # host-sys's sites, which binds game_host.h's hos_zstd_*)
         engine = (ROOT / "game" / "crates" / "game-core" / "src" / "engine.rs").read_text(encoding="utf-8")
-        host_sys = (ROOT / "game" / "crates" / "host-sys" / "src" / "lib.rs").read_text(encoding="utf-8")
+        host_sys = (ROOT / "game" / "crates" / "host-sys" / "src" / "sites.rs").read_text(encoding="utf-8")
         short = name.split(".")[1]
         check('EngineCallback { site: "%s", handler: Handler::C(host_sys::sites::zstd_%s()) }' % (name, short) in engine and
               "zstd_%s => %s;" % (short, call[:-3]) in host_sys, "%s's callback is not %s's answer" % (name, call))

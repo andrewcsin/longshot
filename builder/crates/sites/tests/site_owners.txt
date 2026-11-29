@@ -5,7 +5,7 @@
 # sites and hud.screenUpdate came after it (the builder's hand patches, 2026-11-26), the output size's ahead of
 # wide.outSize at its instruction; the cloth kernels' cloth.* sites (HOS_NATIVE_CLOTH, #2036) after cloth.solve, 2026-11-28;
 # the occlusion rasterizer's occ.* sites (HOS_NATIVE_OCC_RASTER, #2903) after cloth.bonesEnd, 2026-11-30;
-# the pool flags' pool.* sites (HOS_POOL_FLAGS_SITES, #2902) after foliage.impostorFlags, 2026-11-30.
+# the pool flags' pool.* sites (HOS_POOL_FLAGS_SITES, #2902) after foliage.impostorFlags, 2026-11-30; navi.turnHeading after steer.rateUpper, 2026-11-28.
 
 text.letterStep	system/text
 opening.request	core
@@ -118,6 +118,7 @@ anim.loopStepOther	core
 anim.loopPose	core
 steer.rateLower	core
 steer.rateUpper	core
+navi.turnHeading	core
 barrier.sleepClaim	core
 barrier.sleepGather	core
 barrier.sleepDone	core

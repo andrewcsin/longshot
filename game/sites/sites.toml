@@ -1529,6 +1529,25 @@ signature_offset = 0x230
 signature = "1e2abc00 6d432beb 1e210801 1e280800 6d4423e9"
 builds.e0f3ccfa = { fn = "f_8263e8e0", offset = 0x23c }
 
+# Navi's turn above 60 fps (game_core::fixes::high_fps).
+[[site]]
+name = "navi.turnHeading"
+engine = "hos_site_navi_turn_heading"
+doc = "Navi's level heading has been turned by this frame's part (s0, s1, s2), before it is projected onto her up vector's plane (s8, s9, s10)"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["s0:f32:headingX", "s1:f32:headingY", "s2:f32:headingZ", "s8:f32:upX", "s9:f32:upY", "s10:f32:upZ"]
+# e0f3ccfa: Navi's turn above 60 fps (game_core::fixes::high_fps). f_808b5ff0, the work of NaviUtilCalcRotationModule, turns her
+# level heading and her up vector (banked while she turns) toward their targets with f_808b7510, by the frame's step,
+# and makes her rotation from them: right = up x heading, forward = right x up. The second cross projects the heading
+# onto up's plane, which swings it to the side once a frame, unscaled. The callback gives the heading in up's plane with
+# the step's part of that swing, so the crosses keep it. Not on the path that takes the target's heading at once
+# (IsImmediately, which jumps past this).
+signature_offset = 0x9f8
+signature = "385943a8 0a140114 1e2a0823"   # (ldurb w8, [x29, #-0x6c]; and w20, w8, w20; fmul s3, s1, s10)
+builds.e0f3ccfa = { fn = "f_808b5ff0", offset = 0x9f8 }
+
 # The game's job barriers waiting for their work (game_core::fixes::barrier has the protocol and why; HOS_GAME_BARRIER_WAIT, on
 # by default).
 [[site]]

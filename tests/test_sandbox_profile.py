@@ -5,16 +5,19 @@ profile.json written in place, its trust.json read alone (the broker
 writes it), and nothing else of <p>.
 
 The game's loader reads the profile's profile.json, trust.json and mods/ from LONGSHOT_PROFILE alone
-(game/crates/api/src/loader), and so does the sandbox (builder/crates/build-core/src/sandbox_linux.rs, host/sandbox_windows.c: profile_part, by
-host/longshot_profile.h), with each development mod's folder (LONGSHOT_DEV_MODS) read; the host chooses the settings file
-and the save folder from LONGSHOT_PROFILE before it (host/options_path.c, host/nn_fs.c). This checks both halves:
+(game/crates/api/src/loader), and so does the sandbox (builder/crates/build-core/src/sandbox_linux.rs, and
+sandbox_windows/gather.rs: profile_part, as host/longshot_profile.h), with each development mod's folder
+(LONGSHOT_DEV_MODS) read; the host chooses the settings file and the save folder from LONGSHOT_PROFILE (host/options_path.c,
+host/nn_fs.c), and the builder makes the same choice before it starts the game (build_core::settings_folder). This checks
+both halves:
 
 - the sources: the profile's names (launcher-profile's, profile-mods', the loader's trust file) are the ones the sandbox
   grants; both sandboxes take the list, the trust file and mods/ from the profile and read the development mods; the
   settings file's and the save folder's choices take the profile's settings.ini and saves/ from longshot_profile.h, and
   both come before the sandbox, which grants what they chose (hos_options_file, hos_save_dir_chosen);
-- the plans: Linux's sbx_rules_build (host/sandbox_plan.h) and Windows' sbxw_plan (host/sandbox_win_plan.h), compiled here
-  with the host's gcc over a made-up profile, grant exactly the above under <p>.
+- the plans: Linux's sbx_rules_build (host/sandbox_plan.h), compiled here with the host's gcc over a made-up profile,
+  grants exactly the above under <p>; Windows' plan is the builder's (build_core::sandbox_windows::plan), and its unit
+  test a_profile_is_granted_what_it_needs_and_no_more checks the same table (cargo test -p build-core), which this reads.
 
     python -I -B tests/test_sandbox_profile.py [--cc gcc]
 """
@@ -62,35 +65,6 @@ int main(void) {
 }
 '''
 
-WINDOWS = r'''
-#include "sandbox_win_plan.h"
-#include <stdio.h>
-#include <string.h>
-#define P "''' + PW.replace("\\", "\\\\") + r'''"
-int main(void) {
-    SbxwInput in;
-    memset(&in, 0, sizeof in);
-    in.game_dir = "C:\\Games\\Longshot";
-    in.user_dir = "C:\\Users\\p\\AppData\\Roaming\\Longshot";
-    in.settings_dir = P "\\settings";
-    in.mods_list = P "\\profile.json";
-    in.mods_trust = P "\\trust.json";
-    in.mods_dir = P "\\mods";
-    in.save_dir = P "\\saves";
-    in.romfs = "C:\\Games\\Longshot\\romfs";
-    in.local_appdata = "C:\\Users\\p\\AppData\\Local";
-    in.never[0] = "C:\\Users\\p", in.never[1] = "C:\\Users\\p\\AppData\\Roaming", in.never[2] = "C:\\Users\\p\\AppData\\Local";
-    in.never[3] = "C:\\Windows";
-    in.record_dir = "C:\\Users\\p\\AppData\\Local\\Longshot\\sandbox";
-    static SbxwPlan p;
-    if (!sbxw_plan(&in, &p) || p.full) return printf("no plan\n"), 1;
-    for (int i = 0; i < p.n; i++) printf("grant %s %s\n", sbxw_access_name(p.g[i].access), p.g[i].path);
-    for (int i = 0; i < p.ndropped; i++) printf("dropped %s\n", p.dropped[i].path);
-    return 0;
-}
-'''
-
-
 def check(cond, why):
     if not cond:
         raise SystemExit("FAIL: " + why)
@@ -123,20 +97,16 @@ def test_sources():
         check('part("%s")' % part in rust, "the builder's Linux confinement no longer takes the profile's %s" % part)
     check('"LONGSHOT_DEV_MODS"' in rust and '"HOS_SYSTEM_MODS_DIR"' in rust,
           "the builder's Linux confinement no longer reads the development mods' or the system mods' folders")
-    for f in ("host/sandbox_windows.c",):
-        text = (ROOT / f).read_text(encoding="utf-8")
-        for part in ("profile.json", "trust.json", "mods"):
-            check('profile_part("%s")' % part in text, "%s no longer takes the profile's %s" % (f, part))
-        check("env(LONGSHOT_DEV_MODS)" in text, f + " no longer reads the development mods' folders")
-        check("longshot_settings_folder_of(options" in text,
-              f + " no longer grants the settings' own folder (its file written whole, beside itself)")
-        if f.endswith("linux.c"):
-            # (the built-in script mods read from their sources, HOS_SYSTEM_MODS_DIR (game/crates/api/src/system.rs
-            # DIR_SWITCH): unread, every system mod's mod.toml was "Permission denied" in a confined run, l8 run 5's reload)
-            check('env("HOS_SYSTEM_MODS_DIR")' in text, f + " does not read HOS_SYSTEM_MODS_DIR's folder")
-        check("HOS_MODS" not in text and "-trust.json" not in text, f + " reads a list or trust file of before profiles")
-        check("hos_options_file()" in text and "hos_save_dir_chosen()" in text,
-              f + " no longer grants the settings file and the save folder the host chose")
+    # (Windows: the builder's plan, build_core::sandbox_windows gather.rs, as the game would find each)
+    win = (ROOT / "builder/crates/build-core/src/sandbox_windows/gather.rs").read_text(encoding="utf-8")
+    for part in ("profile.json", "trust.json", "mods"):
+        check('profile_part(&env, "%s", &cwd)' % part in win, "the builder's Windows plan no longer takes the profile's %s" % part)
+    check('env.get("LONGSHOT_DEV_MODS")' in win, "the builder's Windows plan no longer reads the development mods' folders")
+    check("settings_folder_of(&options)" in win and "crate::settings_folder::choose(" in win,
+          "the builder's Windows plan no longer grants the settings' own folder the game chooses")
+    check("let save_dir = saves_of(&env);" in win and "save_dir," in win,
+          "the builder's Windows plan no longer grants the profile's saves folder")
+    check("HOS_MODS" not in win and "-trust.json" not in win, "the Windows plan reads a list or trust file of before profiles")
     check("longshot_profile_settings(getenv(LONGSHOT_PROFILE)" in (ROOT / "host/options_path.c").read_text(encoding="utf-8"),
           "host/options_path.c no longer takes the profile's settings.ini")
     check("longshot_profile_saves(getenv(LONGSHOT_PROFILE)" in (ROOT / "host/nn_fs.c").read_text(encoding="utf-8"),
@@ -172,20 +142,18 @@ def test_linux(cc, tmp):
     return len(mine)
 
 
-def test_windows(cc, tmp):
-    lines = run_c(cc, WINDOWS, tmp, "windows")
-    check(not any(l.startswith("dropped") for l in lines), "Windows: a grant dropped: %s" % lines)
-    grants = {}
-    for l in lines:
-        if l.startswith("grant "):
-            _, access, path = l.split(" ", 2)
-            grants[path] = access
-    mine = {p[len(PW):]: a for p, a in grants.items() if p == PW or p.startswith(PW + "\\")}
+def test_windows():
+    """The Windows plan's table of a profile's grants: the builder's unit test, read (its rules are run by cargo test)"""
+    src = (ROOT / "builder/crates/build-core/src/sandbox_windows/plan.rs").read_text(encoding="utf-8")
+    test = src[src.index("fn a_profile_is_granted_what_it_needs_and_no_more()"):]
+    test = test[:test.index("\n    }\n")]
     want = {"\\saves": "file-read", "\\saves\\save": "write", "\\saves\\save-work": "write", "\\saves\\modstore": "write",
-            "\\settings": "write", "\\profile.json": "file-write", "\\trust.json": "file-read",
-            "\\mods": "read"}
-    check(mine == want, "Windows: the profile's grants are %s, not %s" % (mine, want))
-    return len(mine)
+            "\\settings": "write", "\\profile.json": "file-write", "\\trust.json": "file-read", "\\mods": "read"}
+    found = dict(re.findall(r'\(r"([^"]+)"(?:\.to_owned\(\)|\.into\(\)), "([a-z-]+)"\)', test))
+    check(found == want, "Windows: the builder's test of a profile's grants holds %s, not %s" % (found, want))
+    check("assert_eq!(mine, want" in test and "p.dropped.is_empty()" in test,
+          "Windows: the builder's test no longer compares the profile's whole grants")
+    return len(found)
 
 
 def main():
@@ -194,7 +162,7 @@ def main():
     args = parser.parse_args()
     test_sources()
     with tempfile.TemporaryDirectory() as tmp:
-        n = test_linux(args.cc, Path(tmp)) + test_windows(args.cc, Path(tmp))
+        n = test_linux(args.cc, Path(tmp)) + test_windows()
     print("PASS: a launcher profile's folder: %d grants on Linux and Windows, exactly the profile's; the parts the "
           "loader reads are the ones the sandbox grants" % n)
 

@@ -172,7 +172,7 @@ static inline int bfile_under(const char *a, const char *b) {
 
 /* ---- the roots ----
    What the confined game may reach through the broker, each a folder (a tree) or one file, from the sandbox's plan
-   (host/sandbox_win_plan.h sbxw_plan, its grants marked brokered): SBXW_READ a tree read and listed; SBXW_WRITE a tree
+   (build_core::sandbox_windows::plan, its grants marked brokered): SBXW_READ a tree read and listed; SBXW_WRITE a tree
    read, written, made, removed and renamed in; SBXW_FILE_RW one file read and written in place (made when missing, never
    deleted or renamed); SBXW_FILE_READ one file, or a folder itself, read or listed (not what it holds). Each root's path is
    also kept as the broker found it (`real`: GetFinalPathNameByHandleW's, links followed) for the check after an open. */

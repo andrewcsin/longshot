@@ -675,7 +675,7 @@ static void recover_writes(void) {
    (docs/dev/reference/sandbox.md) */
 static int env_sandbox_own(const char *name) {
     return !strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BROKER_FD") || !strcmp(name, "LONGSHOT_BROKER_HANDLES") ||
-           !strcmp(name, "LONGSHOT_SANDBOX_PLAN") || !strcmp(name, "LONGSHOT_PADS_FD") || !strcmp(name, "LONGSHOT_CRASH_BY_BUILDER") ||
+           !strcmp(name, "LONGSHOT_PADS_FD") || !strcmp(name, "LONGSHOT_CRASH_BY_BUILDER") ||
            !strcmp(name, "LONGSHOT_CRASH_DUMP") ||
            !strcmp(name, "LONGSHOT_SANDBOX_NOTE") || !strcmp(name, "LONGSHOT_SANDBOX_USER") ||
            !strcmp(name, "LONGSHOT_NUP_HANDLE") ||
@@ -982,7 +982,6 @@ static int started_by_builder(void) {
     if (bc_claim() == 1) return 1;
 #ifdef _WIN32
     if (hos_sandbox_in_container()) return 1;
-    if (getenv("LONGSHOT_SANDBOX_PLAN")) return 1;   /* (the builder's plan-only run before the confined game's: sandbox_windows.c) */
     MessageBoxW(NULL,
                 L"This is a part of Longshot that can't be started by itself.\n\n"
                 L"Start Longshot with Longshot.exe, or from the Longshot Launcher.",
@@ -1079,17 +1078,16 @@ static int game_main(int argc, char **argv) {
     hos_options_choose();
 #ifdef _WIN32
     // doc: docs/dev/reference/sandbox.md#windows
-    /* (longshot) the process sandbox (host/sandbox_windows.c): the builder's plan-only run (LONGSHOT_SANDBOX_PLAN) says
-       the plan here and ends (1); before the log is moved, anything starts a thread or SDL, Vulkan or the image are loaded,
-       and after the settings file is chosen (it is granted). Inside the container it connects to the builder's pipes (0).
-       HOS_SANDBOX=strict that cannot confine ends the start here (-1). Not for the builder's preparation, which runs no
-       game; HOS_SANDBOX=0 turns it off */
+    /* (longshot) the process sandbox (host/sandbox_windows.c): before the log is moved, anything starts a thread or SDL,
+       Vulkan or the image are loaded, and after the settings file is chosen. Inside the container it connects to the
+       builder's pipes (0); outside one, a game the builder did not confine ends the start here (-1). Not for the
+       builder's preparation, which runs no game; HOS_SANDBOX=0 turns it off (the builder works the plan out itself:
+       build_core::sandbox_windows::plan) */
     {
-        user_dir_early(argc, argv);    /* (the saves' folder chosen and moved into before it is granted: %APPDATA%\Longshot) */
+        user_dir_early(argc, argv);    /* (the saves' folder: the builder's choice inside the container, LONGSHOT_SANDBOX_USER) */
         (void)hos_save_dir_choose();   /* (the save folder made before its rule: game_main refuses an unusable one) */
         const int sandbox = hos_sandbox_start(argc, argv);
         if (sandbox < 0) return 1;
-        if (sandbox > 0) return hos_sandbox_exit_code();
     }
     {   // (the whole process, not only the window's thread: the renderer asks the window's size from its own, and on a 4K screen at 150%
         // Windows answered such a thread 2560 x 1440: the picture was that size, in the corner of the window. Longshot issues 15, 18, 20)

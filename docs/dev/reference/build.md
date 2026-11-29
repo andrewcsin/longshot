@@ -466,7 +466,7 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
   `args.show`, and on Windows `args.handle`: a file of the game's, a memory file beside the frame on Linux, saved in the
   Downloads folder, answering `{"where", "dir"}`, [sandbox.md](sandbox.md#what-the-builder-does-for-the-game)); `mods_watch` (no args: the
   profile's `mods/` and `profile.json` walked every second from then on, each change told as a `mods_changed` event
-  `{"paths": [...], "list", "overflow"}`, [hot reload](../../modding/dev.md#what-a-reload-does)); `net_channel` (no args: a channel of mods' network engine, its end beside the reply on Linux, a pipe handle duplicated into the game on Windows, one at a time, [broker-net](broker-net.md)); `reconnect` (`args.slot` alone, `pads` or, on Windows, `files`: the confined game's connection made again, its new end beside the reply or duplicated in, 64 a slot a run); `settings_write` (`args.text` alone: the profile's `settings/settings.toml` written whole and durably, at most 512 KiB, no NUL; the builder's path, never the game's). `set_mods` takes `args.mods`, a
+  `{"paths": [...], "list", "overflow"}`, [hot reload](../../modding/dev.md#what-a-reload-does)); `net_channel` (no args: a channel of mods' network engine, its end beside the reply on Linux, a pipe handle duplicated into the game on Windows, one at a time, [broker-net](broker-net.md)); `reconnect` (`args.slot` alone, `pads` or, on Windows, `files`: the confined game's connection made again, its new end beside the reply or duplicated in, 64 a slot a run); `settings_write` (`args.text` alone: the profile's `settings/settings.toml` written whole and durably, at most 512 KiB, no NUL; the builder's path, never the game's; or `args.keep` `"unreadable"` alone: the file copied as it is to `settings.toml.unreadable`). `set_mods` takes `args.mods`, a
   list of `{id, on}`: it changes the order of the profile's mod entries and each one's `on`, nothing else: every other
   key of an entry (`granted`, `version`, `hash`, `path`, ...) stays as it is whatever the request carries, a mod that is
   not in the profile is `not_found` (adding one is an install), and it never touches `trust.json`. It writes under the
@@ -493,8 +493,8 @@ game (`build_core::game_layout::program_name`). The game process runs only as th
 builder's channel (`LONGSHOT_BUILDER_CHANNEL`, below), it says "Start Longshot with Longshot.exe" (a message box on
 Windows; SDL's on Linux, stderr only with `HOS_HEADLESS`) and ends with 1, before anything of the game runs
 (`host/hos_main.c`'s `started_by_builder`, `tests/test_game_start.py`). `--version`, `--help` and `longshot mod` still
-answer. On Windows the builder also runs the game's program once for the sandbox's plan alone (`LONGSHOT_SANDBOX_PLAN`,
-[sandbox](sandbox.md#windows)), which says the plan and ends before any of the game runs.
+answer. On Windows the builder works the sandbox's plan out itself before it starts the game ([sandbox](sandbox.md#windows)):
+no run of the game's program comes first.
 
 Every start of the game is the builder's, so every one has a channel:
 - `play`: the full channel, served by `build_driver::channel::serve`.

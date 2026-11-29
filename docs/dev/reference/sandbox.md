@@ -59,7 +59,7 @@ The log says, near its top, what was done: one `sandbox: allowed ...` line per r
 then `sandbox: confined` or what was not.
 
 A mod's author runs it under the rules players run it under: the sandbox is the default. Nor can `longshot_env.txt` set
-the variables the builder sets for the confined game (`LONGSHOT_BROKER_HANDLES`, `LONGSHOT_SANDBOX_PLAN`,
+the variables the builder sets for the confined game (`LONGSHOT_BROKER_HANDLES`,
 `LONGSHOT_PADS_FD`, `LONGSHOT_SANDBOX_NOTE`, `LONGSHOT_SANDBOX_USER`, `LONGSHOT_NUP_HANDLE`, `LONGSHOT_SANDBOX_NEEDS`,
 `LONGSHOT_SANDBOX_BY_BUILDER`, `LONGSHOT_SANDBOX_PRIVATE`, `LONGSHOT_LOG_PATH`, `LONGSHOT_CRASH_BY_BUILDER`,
 `LONGSHOT_CRASH_DUMP`; `HOS_ENV_FILE`'s file cannot either) or the control bridge's (`HOS_CONTROL*`).
@@ -76,7 +76,7 @@ a folder, a file or a device the rules do not give. Report it with both logs.
 | the game folder (never written: not `longshot_env.txt`, not `bin/`, not `image.bin` or the game files' index `longshot_romfs.idx`, not `longshot_version.txt`, not `system_mods/` or `mods/`) | the game folder's `cache/` (the pipeline caches, the button prompts), `logs/`, `bug-reports/`, `modcache/`, `perf_pending/`, `perf_sent/`, `user/`; in an organized game folder (#2708: its image in `data/`) the logs, crash records and summaries are `diagnostics/logs/`, `diagnostics/bug-reports/`, `diagnostics/perf_pending/` and `diagnostics/perf_sent/` instead (`host/sandbox_plan.h` `sbx_game_subdir`), the rest where they are |
 | your `.nup`, wherever it is, read alone: the game reads its files in place from it ([the game files' index](../../../host/romfs_index.h); its path is taken from the index's header before the game opens it) | the renderer's shader store, which every game folder shares (`~/.cache/longshot/shaders`, or `LONGSHOT_SHADER_STORE` when it names a narrow folder) |
 | the system: `/usr`, `/lib*`, `/bin`, `/opt`, `/etc` (read only), `/nix/store`, Flatpak's `/app`, Steam's runtime (`/run/host`, `/run/pressure-vessel`) | in the user folder (`--user`, else `~/.local/share/longshot`, the place an older build's `user/` is moved to before the sandbox starts): `save/`, `save-work/` (the saves' work copies, their locks and journals), `temp/`, `cache/`, `nfc/`, `recordings/` (input recordings), `modstore/` (the script mods' data and settings). The user folder itself is only listed: the launcher keeps its own `launcher/` there (settings, builds, toolchains), which the game neither reads nor writes. With a launcher profile (`LONGSHOT_PROFILE`), its `saves/` folder's `save/`, `save-work/` and `modstore/` (the mods' per-save data) the same, the folder itself listed |
-| `/sys`, `/run/udev`; `/proc` (written only where the kernel lets your user, such as a thread's name; other processes' memory and environment are refused) | the settings' own folder, `settings/` (a launcher profile's, or the game folder's without one), where the settings file is written beside itself and moved over, never in place (a profile's is written by the builder for the game, its `settings_write`, [below](#what-the-builder-does-for-the-game); the grant stays for the rest of the folder); single files, written in place: the list of mods (a launcher profile's `profile.json`; none without a profile), the mods' items journal `longshot_mod_items.txt` in the user folder, `mouse_sens.txt` there, the game folder's `language.txt` (`config/language.txt` in an organized folder). Each is made at the start when missing (`profile.json` an empty list), so the Game language row, the Mods tab's switches and the mods' grants are kept: the folder takes no new file, so the game writes them in place where it cannot write a new one beside them (`host/hos_atomic_file.h`) |
+| `/sys`, `/run/udev`; `/proc` (written only where the kernel lets your user, such as a thread's name; other processes' memory and environment are refused) | without a launcher profile, the game folder's own settings folder, `settings/`, where the game writes its settings file beside itself and moves it over, never in place (a profile's `settings/` is only read: the builder writes its file and keeps an unreadable one, `settings_write`, and makes the folder's one-time moves before the start, [below](#what-the-builder-does-for-the-game)); single files, written in place: the list of mods (a launcher profile's `profile.json`; none without a profile), the mods' items journal `longshot_mod_items.txt` in the user folder, `mouse_sens.txt` there, the game folder's `language.txt` (`config/language.txt` in an organized folder). Each is made at the start when missing (`profile.json` an empty list), so the Game language row, the Mods tab's switches and the mods' grants are kept: the folder takes no new file, so the game writes them in place where it cannot write a new one beside them (`host/hos_atomic_file.h`) |
 | the Vulkan drivers and layers the system, `~/.local/share/vulkan`, `~/.config/vulkan` and the `VK_*` variables name, and the folders their libraries are in (the Steam overlay's, MangoHud's); MangoHud's and vkBasalt's settings | the shader caches: Mesa's and NVIDIA's of the game's own (`~/.cache/longshot/mesa`, `~/.cache/longshot/nvidia`, which the game names in `MESA_SHADER_CACHE_DIR` and `__GL_SHADER_DISK_CACHE_PATH` when neither you nor Steam named one; else the one named), AMDVLK's (`~/.cache/AMD/VkCache`); Steam's `STEAM_FOSSILIZE_DUMP_PATH` |
 | `LD_LIBRARY_PATH`, `LD_PRELOAD` and its folders; Steam's `linux64`, `ubuntu12_*` and runtime, when Steam started the game | a private `/tmp/longshot-<uid>`, which the game gets as `TMPDIR`; `/dev/shm` when Steam started the game (its overlay) |
 | X11's cookie, PulseAudio's cookie, PipeWire's and ALSA's settings, `~/.drirc` | `LONGSHOT_NFC_DIR`, `HOS_CONTROL`'s folder; `~/.local/share/longshot/nfc` |
@@ -84,8 +84,8 @@ a folder, a file or a device the rules do not give. Report it with both logs.
 
 A launcher profile (`LONGSHOT_PROFILE=<p>`, [profiles](profiles.md)) needs no rule of its own: the game sets the
 profile's switches before the sandbox looks, so `<p>/mods/` is read, `<p>/saves/` is the saves' folder (host/save_dir.h: its
-`save/`, `save-work/` and `modstore/` written, itself listed), `<p>/settings/` holds the settings file (the folder written, its file replaced
-whole), `<p>/profile.json` is the list (written in place), and `<p>/trust.json` is the trust file (read; the builder
+`save/`, `save-work/` and `modstore/` written, itself listed), `<p>/settings/` holds the settings file (the folder read alone: the builder writes the
+file, `settings_write`), `<p>/profile.json` is the list (written in place), and `<p>/trust.json` is the trust file (read; the builder
 narrows it). Nothing else of `<p>` is granted, on Linux and on Windows (`tests/test_sandbox_profile.py`). Without a
 profile the settings' folder is the game folder's `settings/`, and there is no list, no trust file and no mods folder to grant. The source mods' store (the builder cache's
 `mods/`) has no switch naming it yet, so it has no read grant: a confined game could not read a source mod there.
@@ -198,7 +198,8 @@ library's folder alone, and until it is run confined it needs `HOS_SANDBOX=0`. S
 game: a socket made later is not reached. With the sandbox on, quit and start the game after turning the row on: a restart
 from the Insert menu keeps the rules of the run before.
 
-The row is in the settings file, which the confined game writes: a run taken over can turn it on for the next run. What
+The row is in the settings file, whose text the confined game hands the builder to write: a run taken over can turn it
+on for the next run. What
 is given is still only the active runtime the player installed, and its socket only while its service runs.
 
 Each grant writes its `sandbox: allowed ...` line, ending `(Headset)` (below ABI 9 the socket shows as its
@@ -257,7 +258,16 @@ the builder then trusts: each op holds what it is given to its own rule.
   builder's own path for the profile it plays, never one the game names; the text alone, UTF-8 with no NUL, at most
   512 KiB; written beside itself, flushed and renamed over). The game's settings code uses it whenever its file is that
   one and the builder serves the op (`game/crates/longshot-game` `builder_link::settings_write`), and writes any other
-  file itself.
+  file itself. `{"keep": "unreadable"}` alone copies the file as it is to `settings.toml.unreadable` (a file the game
+  could not read, kept before the next write replaces it). So the game needs no write access to the profile's
+  `settings/` folder, and has none on either system: it is read alone. The folder's other writes are the builder's
+  before the start (`build_core::settings_folder`): the folder made, an older `settings.ini` at the profile's top moved
+  into it once, and a game folder's `longshot_options.ini` from before copied once to `settings/settings.ini` when the
+  profile has no settings yet (what `host/options_path.c` does for a game started without the builder). Without a
+  profile the game folder's `settings/` stays written: its file is the game's own to write. The single files the
+  game writes while it runs keep their narrow grant, written in place, nothing made or removed beside them: the
+  profile's `profile.json` (the Mods tab's list, the mods loader), the mods' items journal (`longshot_mod_items.txt`,
+  the items service) and `language.txt` (the Game language row).
 - **The crash record**: the builder starts every game with `LONGSHOT_CRASH_BY_BUILDER=1`. A crashing game then only
   writes its record into `bug-reports/running/` and marks it complete (`host/hos_crash_record.c`); the builder publishes
   it into `pending/` once the run has ended (`crash::store::recover`, which also makes the record of a run that left
@@ -405,13 +415,13 @@ so it has no network at all. There is no broker process: the builder serves the 
 
 **The start** (`build_core::sandbox_windows`):
 
-1. **The plan**: a short run of the game's own program, unconfined, in the builder's job, with the game's arguments and
-   environment, `LONGSHOT_SANDBOX_PLAN=1` and none of the builder's pipes or its channel. `host/hos_main.c`'s start runs
-   as the game's would up to `hos_sandbox_start`, before SDL, Vulkan or the image are loaded; `host/sandbox_windows.c`
-   works out the plan (`host/sandbox_win_plan.h`: the player's folders and files the builder serves, the ACLs that stay,
-   the files the game writes at the top of folders made first), says it on its stdout as `@@plan` lines and ends. One
-   that does not end within 2 minutes is ended. Its time is in the log (`sandbox: the plan's run took N ms`).
-2. **The roots**: the plan's folders and files (`@@plan root`), opened by the builder to find their real paths; one it
+1. **The plan**: worked out by the builder, no program of the game's run first (`build_core::sandbox_windows::plan`,
+   the rules; `gather`, what they are made from, found as the game's start finds it: the game folder, the user folder
+   `user_dir_early` would choose, the file of switches' lines, the settings file and the profile's saves, the `.nup`
+   the RomFS index names). The files the game writes at the top of folders are made first. An older build's `user\`
+   in the game folder that the game would move into `%APPDATA%\Longshot` stays where it is and is used there (the
+   game's own fallback): the move runs only unconfined. Its time is in the log (`sandbox: the plan took N ms`).
+2. **The roots**: the plan's player's folders and files, opened by the builder to find their real paths; one it
    cannot open is said (`sandbox: not served: ...`) and left out, and a start with none of them does not start.
 3. **The grants** that stay ACLs ([below](#what-keeps-an-acl)), and an older start's grant taken back.
 4. **The game**, suspended, in the builder's job; its three pipes served; then let go.
@@ -431,13 +441,13 @@ the host's C, the renderer's C++ (`fopen`, libc++'s streams), the game side's Ru
 through it with no list of call sites to keep. It is installed inside the container once the builder's pipes are
 reached, before the log or anything else opens a file.
 
-What the builder serves (the plan's roots, `host/sandbox_win_plan.h`):
+What the builder serves (the plan's roots, `build_core::sandbox_windows::plan`):
 
 | Read (and listed) | Written (made, removed, renamed in) |
 |---|---|
-| the game folder and what is in it (`system_mods\`, `mods\`, `image.bin`, `longshot_romfs.idx`, `romfs\`); never written | the game folder's `cache\`, `logs\`, `bug-reports\`, `modcache\`, `perf_pending\`, `perf_sent\`, `user\`; in an organized folder (`data\image.bin`) its diagnostics in `diagnostics\logs\`, `diagnostics\bug-reports\`, `diagnostics\perf_pending\`, `diagnostics\perf_sent\` (`sbxw_game_subdir`) |
+| the game folder and what is in it (`system_mods\`, `mods\`, `image.bin`, `longshot_romfs.idx`, `romfs\`); never written | the game folder's `cache\`, `logs\`, `bug-reports\`, `modcache\`, `perf_pending\`, `perf_sent\`, `user\`; in an organized folder (`data\image.bin`) its diagnostics in `diagnostics\logs\`, `diagnostics\bug-reports\`, `diagnostics\perf_pending\`, `diagnostics\perf_sent\` (`plan::game_subdir`) |
 | your `.nup`, read alone (also inherited as a handle, below); a `--romfs`, an image elsewhere; the profile's `mods\` and up to 4 `LONGSHOT_DEV_MODS` folders; the mod store's `blobs\` and `versions\`; the profile's `trust.json`, read alone | the user folder's (`--user`, else `%APPDATA%\Longshot`) `save\`, `save-work\`, `temp\`, `cache\`, `nfc\`, `recordings\`, `logs\`, `modcache\`, `modstore\`; the user folder itself only listed (the launcher keeps its `launcher\` there); a launcher profile's `saves\` `save\`, `save-work\`, `modstore\` |
-| | the settings' own folder (`settings\`); written in place, never removed or renamed: the profile's `profile.json`, the mods' items journal, the game folder's `language.txt` (`config\language.txt` organized) |
+| a launcher profile's `settings\` (the builder writes its file) | without a profile, the game folder's `settings\`; written in place, never removed or renamed: the profile's `profile.json`, the mods' items journal, the game folder's `language.txt` (`config\language.txt` organized) |
 
 How a request is checked, against a confined game that may have been taken over:
 
@@ -539,7 +549,7 @@ Windows has no session bus: the game's own SDL keeps the display on there (`SetT
 **When it cannot confine**, the game does not start, and its error output says why (it never starts unconfined but by
 `HOS_SANDBOX=0`, the player's own choice): a Windows without AppContainers (before 8), a program folder (`bin\`) whose
 permissions your account may not change, a game folder on a network share (the container cannot load a program from
-one), a profile's saves on a share, a game folder the builder cannot open, a plan's run that failed or hung, a drive
+one), a profile's saves on a share, a game folder the builder cannot open, a drive
 with no permissions whose files the confined game then cannot read (above).
 
 **When Windows cannot load the confined game** (it ends with `0xc0000142`, `0xc0000135`, `0xc0000139`, `0xc0000022`,
@@ -560,7 +570,7 @@ other processes' named objects. To be checked by a run, each with the log's `san
 | What | Why it may fail | What to look at |
 |---|---|---|
 | **A confined game Windows cannot load** (`0xc0000142`, reported on Windows 11 with an RTX 3060; a player's report on Windows 11 saw it only when started from a subshell with its output redirected) | thought to be the caller's standard handles or console, which the game no longer inherits (the builder gives it its own pipes); not yet confirmed on Windows | the game starts from a redirecting subshell; else `logs\longshot_sandbox.txt`: whether it loaded with extension points off |
-| **The plan's run** | it runs the game's program unconfined up to its sandbox start; a DLL or a policy that slows that start slows every start | the log's `sandbox: the plan's run took N ms` |
+| **The plan** | the builder finds what the game's start would (the user folder, the file of switches, the settings file, the saves); a rule of the game's start it does not follow would grant the wrong folder | the log's `sandbox: allowed ...` lines against a `HOS_SANDBOX=0` run's folders; `sandbox: the plan took N ms` |
 | **The builder's file service** | every file of the player's folders is opened through it; a caller that opens a file another way (a DLL loaded before the layer, an `NtCreateFile` of its own, Rust's `remove_dir_all`) is refused | the log's `sandbox: allowed ... served by the builder` lines; saves, settings, the pipeline cache, screenshots, bug reports and mods work; a second start compiles nothing; `HOS_SANDBOX=0` to compare |
 | **A game folder on NTFS your account may not change, but may read** | `bin\`'s grant is refused: the game does not start, with the reason | the log's `could not be granted ... program folder` |
 | **A junction in a written folder that points out of it** | refused by the walk (Wine has no junctions: `tests/test_broker_files_wine.py` cannot make one) | `mklink /J game\cache\esc C:\Windows`; the game's open of `cache\esc\...` is refused |
@@ -593,10 +603,11 @@ and leaves something broken (a pad, a driver's cache) is what `HOS_SANDBOX=0` is
   own files: where the builder did not, they stay open and a player's script is held. `tests/test_sandbox_linux.py`
   builds it over a stand-in kernel; `tests/test_sandbox_save_folders.py` holds the user folder's list to what
   `host/nn_fs.c` and `host/input_movie.c` write.
-- `host/sandbox_win_plan.h`: Windows' decisions, plain C (the grants and the roots, their record, the confined game's
-  environment); `host/sandbox_windows.c` makes the plan in the plan-only run and the confined game's start;
-  `builder/crates/build-core/src/sandbox_windows.rs` starts both, grants, and serves the pipes (`serve`, `dump`);
-  `tests/test_sandbox_windows.py` builds the plan on any host and reads the sources.
+- `host/sandbox_win_plan.h`: the game's side of Windows' decisions, plain C (the start decision, the path form, the
+  note, the `.nup`'s handle, the needs list); `host/sandbox_windows.c` the confined game's start;
+  `builder/crates/build-core/src/sandbox_windows.rs` and its `plan.rs` (the grants and the roots, unit tests on every
+  system) and `gather.rs` (their input), the record, the grants, the start and the pipes (`serve`, `dump`);
+  `tests/test_sandbox_windows.py` builds the C on any host and reads the sources.
 - The file service: `build_core::files_rules` (the requests, roots and rules: unit tests on every system; the C
   `host/broker_files.h` the game's side frames its requests with, `tests/test_broker_files.py`),
   `build_core::files_windows` (the opens, the walk, the handles; its tests run under Wine as the test runner) and the

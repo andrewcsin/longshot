@@ -21,12 +21,11 @@ The inputs recorded:
 
 `gpu/vk/menu_i18n.h` gains the four new texts' translations and drops the replaced one; it was already among the inputs
 `main` changed without a review of this image (see [source-review-2183-22d0d200.md](source-review-2183-22d0d200.md)),
-and none of its pictured texts changes. The review revision in `manifest.json` (`sha256:4afea54e...`) is, as in #2183's
-reviews, the SHA-256 of the sorted `<path> <sha256>` lines (UTF-8, final newline), for all 146 entries in
-`reviewed_source.files`.
+and none of its pictured texts changes. At this review, on #2183's head 9c8dbc08, the review revision in `manifest.json`
+was `sha256:4afea54e...`: as in #2183's reviews, the SHA-256 of the sorted `<path> <sha256>` lines (UTF-8, final
+newline), for the 146 entries `reviewed_source.files` had then, and `scripts/check_guide_screenshots.py --review-sources`
+reported the same twelve `REVIEW REQUIRED` inputs for this image as on that head, none changed here.
 
-`scripts/check_guide_screenshots.py --review-sources` reports the same twelve `REVIEW REQUIRED` inputs for this image as
-on #2183's head 9c8dbc08, none changed here.
-
-Rebased since onto #2738, whose review records `gpu/vk/menu_i18n.h`: that file, the review revision and the check's
-report at the rebase are in [source-review-auto-dlss-864593a6.md](source-review-auto-dlss-864593a6.md).
+The change was rebased since onto #2738, whose review records `gpu/vk/menu_i18n.h`: that file, the review revision now
+in `manifest.json` and the check's report at the rebase are in
+[source-review-auto-dlss-864593a6.md](source-review-auto-dlss-864593a6.md).

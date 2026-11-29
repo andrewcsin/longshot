@@ -57,9 +57,9 @@ previous resolution. Other mode changes apply after a restart.
   still count frames and can misbehave. For smoother motion, use frame generation instead.
 - **Frame generation** adds frames between the game's own. Motion is smoother, but the game itself doesn't run any
   faster and input delay goes up a little. **Auto** matches your display's refresh rate. On an RTX 40 or 50 with
-  the Frame generation by row at DLSS FG, Auto runs NVIDIA DLSS Frame Generation at the most frames the display shows at the
-  game's frame rate cap (2x at 60 fps from 120 Hz, and on an RTX 50 3x from 180 Hz, 4x from 240 Hz). **NVIDIA Reflex**
-  and **AMD Anti-Lag 2** cut the added delay.
+  the Frame generation by row at DLSS FG and a temporal Upscaler, Auto runs NVIDIA DLSS Frame Generation at the most
+  frames the display shows at the game's frame rate cap (2x at 60 fps from 120 Hz, and on an RTX 50 3x from 180 Hz, 4x
+  from 240 Hz). **NVIDIA Reflex** and **AMD Anti-Lag 2** cut the added delay.
 - **DLSS and DLAA look softer** than the game's own upscaler: set **Sharpness** to around 80% with them.
 - **Ultrawide and 4:3:** leave **Aspect ratio** on your monitor's shape (the default). The 3D fills the screen while the
   HUD keeps its 16:9 size with its corners at the screen's edges (or in the middle, with **HUD layout**). Movies keep

@@ -157,7 +157,8 @@ int main() {
     while i<len(words):
         count,opcode=words[i]>>16,words[i]&65535
         assert count>0 and i+count<=len(words)
-        if opcode==25: formats.append(words[i+8])
+        if opcode==25:
+            formats.append(words[i+8])
         i+=count
     assert 2 in formats and 8 not in formats, formats  # Rgba16f, never packed R11fG11fB10f.
     with tempfile.TemporaryDirectory(prefix='rgba16f-scene-dlss-') as folder:

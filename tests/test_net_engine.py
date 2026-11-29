@@ -12,7 +12,6 @@ The frames of the builder's connections are Rust's now: build_core::frame's test
     python -I -B tests/test_net_engine.py [--cc gcc]
 """
 import argparse
-import os
 import subprocess
 import sys
 import tempfile

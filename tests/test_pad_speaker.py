@@ -12,7 +12,6 @@ python -I -B tests/test_pad_speaker.py [--cc gcc]
 import sys
 import argparse
 import os
-import re
 from pathlib import Path
 import subprocess
 import tempfile

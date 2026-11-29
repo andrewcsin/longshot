@@ -159,7 +159,7 @@ def source_checks():
     for name in ("HOS_OPT_VOLUME", "HOS_OPT_MUTE_BACKGROUND"):
         if name not in value:
             raise SystemExit("vk_api.h: %s, the input movies' and the old files' number, is gone" % name)
-    header, menu = read("gpu", "vk", "vk_menu.h"), read("gpu", "vk", "vk_menu.cpp")
+    header = read("gpu", "vk", "vk_menu.h")
     for default in ("int volume = 100;", "int mute_background = 0;"):
         if default not in header:
             raise SystemExit("vk_menu.h: out of the box the Audio tab is not 100% and not muted in background")

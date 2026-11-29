@@ -9,7 +9,6 @@ from the game's snapshot (#2434).
 python -I -B tests/test_stick_range.py [--cc gcc]
 """
 import argparse
-import re
 import subprocess
 import sys
 import tempfile

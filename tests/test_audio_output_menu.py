@@ -15,7 +15,6 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from area_settings import setting  # noqa: E402
-import re
 import subprocess
 import tempfile
 

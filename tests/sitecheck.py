@@ -35,8 +35,8 @@ from compiler_command import parse_compiler  # noqa: E402
 BUILD = sitehooks.BUILD   # (the supported dump's build: the one table)
 DEFS = ROOT / "game" / "sites" / "sites.toml"   # (each site's row: its definition and its builds.<id> entries)
 
-__all__ = ["BUILD", "ROOT", "check", "site", "callback", "slot", "engine_fn", "hooked", "load", "host_sites",
-           "engine_sites", "engine_callback", "host_values", "ident", "Site", "run", "looks", "Looked", "REG", "hands", "CTX", "reg"]
+__all__ = ["BUILD", "ROOT", "check", "site", "slot", "engine_fn", "load", "host_sites", "engine_sites", "engine_callback",
+           "host_values", "ident", "Site", "run"]
 
 
 WORD = re.compile(r"^(?:(?P<nibbles>[0-9a-f?]{8})|(?P<value>[0-9a-f]{8})/(?P<mask>[0-9a-f]{8}))$")

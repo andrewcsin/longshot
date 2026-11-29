@@ -373,6 +373,19 @@ pub fn takeoff_rest_speed(vy: f32, vy0: f32, step0: f32, step: f32) -> f32 {
     vy + vy0 * (1.0 - step0) / step
 }
 
+/// The heading Navi turns by (f_808b5ff0), before the game projects it onto the plane of her up vector: `heading` her
+/// level heading, already turned by this frame's part, `up` her up vector, banked while she turns. The projection of a
+/// level heading onto a banked plane swings it to the side (2.4 degrees in the orientation she was seen stuck in), and
+/// the game makes it once a frame whatever the step: at 60 fps the turn outweighs it, above about 140 fps the turn,
+/// scaled by the step, no longer does, and she hangs banked short of her target until the event's 360-frame limit. On a
+/// frame under a 60 fps one the heading returned is in up's plane already (the game's projection keeps it) and has swung
+/// by the step's part only; `None` when the game's own is to be used.
+#[must_use]
+pub fn navi_heading_rule(heading: [f32; 3], up: [f32; 3], step: f32, timed: bool) -> Option<[f32; 3]> {
+    let _ = (heading, up, step, timed);
+    None
+}
+
 /// A driven body's last target given, the game's then, its body and Link's update count then.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct DriveCarry {
@@ -1364,6 +1377,58 @@ mod tests {
         assert!(!steer_divides(bits(1.0)));
         assert!(!steer_divides(0));
         assert!(!steer_divides(bits(-0.5)), "a negative step's bits are above 1.0's");
+    }
+
+    /// One of f_808b5ff0's updates over a level heading at `yaw` with a held bank `up`: the turn toward `target` by the
+    /// game's rate (0.14 of the angle a 60 fps frame), then the projection onto up's plane.
+    fn navi_turn(yaw: f32, target: f32, up: [f32; 3], step: f32, timed: bool) -> f32 {
+        let turned = yaw + 0.14 * step * (target - yaw);
+        let level = [turned.sin(), 0.0, turned.cos()];
+        let h = navi_heading_rule(level, up, step, timed).unwrap_or(level);
+        let dot = h[0] * up[0] + h[1] * up[1] + h[2] * up[2];
+        (h[0] - up[0] * dot).atan2(h[2] - up[2] * dot)
+    }
+
+    /// Navi's up vector banked as she was seen stuck: the heading at `yaw` swings 2.4 degrees a frame.
+    fn navi_bank(yaw: f32) -> [f32; 3] {
+        let (pitch, roll) = ((-9.76f32).to_radians(), (-14.54f32).to_radians());
+        let (x, y, z) = (-roll.sin(), pitch.cos() * roll.cos(), pitch.sin() * roll.cos());
+        [x * yaw.cos() + z * yaw.sin(), y, z * yaw.cos() - x * yaw.sin()]
+    }
+
+    #[test]
+    fn navi_turns_as_far_in_a_second_at_144_fps_as_at_60() {
+        // (her bank held as she was seen stuck, the target 34 degrees off)
+        let start = 111.94f32.to_radians();
+        let second = |fps: u16, timed: bool| {
+            let step = 60.0 / f32::from(fps);
+            (0..fps).fold(start, |yaw, _| navi_turn(yaw, start - 0.6, navi_bank(start), step, timed)).to_degrees()
+        };
+        let at_60 = second(60, false);
+        for fps in [90, 120, 144, 165, 240] {
+            let d = (second(fps, true) - at_60).abs();
+            assert!(d < 1.0, "{fps} fps: {d} degrees from 60 fps's heading, {at_60}");
+        }
+        let game = second(144, false);
+        assert!((game - at_60).abs() > 5.0, "the game's own at 144 fps ({game}) is off 60's ({at_60})");
+    }
+
+    #[test]
+    fn navis_heading_is_the_games_at_a_whole_step_and_at_a_cap_of_60() {
+        let (h, up) = ([0.6f32, 0.0, 0.8], [0.2f32, 0.96, 0.196]);
+        assert_eq!(navi_heading_rule(h, up, 0.5, false), None, "a cap of 60");
+        assert_eq!(navi_heading_rule(h, up, 1.0, true), None, "a 60 fps frame");
+        assert_eq!(navi_heading_rule(h, up, 1.4, true), None, "a longer one");
+        assert_eq!(navi_heading_rule(h, up, 0.0, true), None, "no step");
+        assert_eq!(navi_heading_rule(h, up, f32::NAN, true), None);
+        assert_eq!(navi_heading_rule([f32::NAN, 0.0, 1.0], up, 0.5, true), None);
+        assert_eq!(navi_heading_rule([0.0; 3], up, 0.5, true), None, "no heading");
+        assert_eq!(navi_heading_rule(h, [1.0, 0.0, 0.0], 0.5, true), None, "an up vector on its side");
+        let got = navi_heading_rule(h, up, 0.5, true).expect("a short frame's");
+        let dot = got[0] * up[0] + got[1] * up[1] + got[2] * up[2];
+        assert!(dot.abs() < 1e-5, "in up's plane: {got:?}");
+        let same = navi_heading_rule(h, [0.0, 1.0, 0.0], 0.5, true).expect("a short frame's");
+        assert!(same.iter().zip(&h).all(|(a, b)| (a - b).abs() < 1e-5), "no bank: {same:?}");
     }
 
     #[test]

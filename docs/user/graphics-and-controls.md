@@ -128,7 +128,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Rescan ReShade presets | Refreshes the user preset list and reloads the selected file (with User selected). | — |
 | | Anisotropic filtering | Game's, 2x, 4x, 8x, 16x | 16x |
 | | Grass distance | Game's, 2x, 3x, 4x: how far the short grass blades reach | Game's |
-| | Simulated turf | Opens the area's six-row simulated-turf page: Use global multipliers; Fade start; Turf density; Minimum blades; Far power; Reset current area. With global multipliers on, the four value rows become multipliers of each area's installed profile. Fade start and Minimum blades can both be 0 for no simulated turf. Changes apply at once and save per area in `sim_turf_settings.ini`. | Each area's installed profile |
+| | Simulated turf | Choose Off, Low, Default, High or Max, or adjust Density and Reach for the flowing turf around Link. Changes apply live and are saved in `longshot_options.ini`. | Default, Density 70 and Reach 35 |
 | | Shadow resolution | Auto (for the card's memory), Game's (1600), High (2200), Highest (3072): the sun's shadow maps, applies at once; Highest also keeps the nearest shadows from shimmering as much | Auto |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
@@ -224,13 +224,15 @@ takes one away; a bottle with something in it stays.
   Shadow resolution for a card with that much memory. It leaves the Upscaler and Frame generation as you chose them:
   with DLSS, FSR 3.1 or FSR 4, the preset's resolution becomes their nearest mode. Changing most other rows yourself
   sets it to Custom.
-- **Simulated turf** controls the large-scale, flowing turf made by an area's fluid/turf simulation and keeps
-  a separate profile for each visited area. Leave **Use global multipliers** off to edit that area's Fade start, Turf
-  density, Minimum blades and Far power directly; turn it on to scale every area's installed values instead. **Reset
-  current area** removes only the current area's edits. Setting Fade start and Minimum blades to 0 disables its simulated
-  turf for lower-end systems; flowers, shrubs and the short decorative blades controlled by **Grass distance** can remain.
-  The renderer measures the resulting turf-list demand and grows its record capacity with headroom when an area needs
-  more than the game's own lists hold; sustained lower demand releases that extra capacity, down to the game's own size.
+- **Simulated turf** controls the flowing turf around Link. **Density** sets how many blades a full-size patch can hold.
+  **Turf preset** offers Off, Low (30 Density, 20 Reach), Default (70, 35), High (150, 50), and Max (150, 100). Off disables turf by
+  setting Density to 0 and keeps the selected Reach.
+  **Reach** sets how far from Link the turf extends. Turf starts to thin at 43% of that distance and fades out at Reach.
+  The page shows the busiest turf mesh pool's usage as a percentage of the GPU workgroup limit. When the fade steepens
+  automatically, the page shows the usage at activation and the live auto-adjusted usage. **Grass distance** controls the
+  short decorative blades separately.
+  When upgrading from per-area turf controls, the new global settings start at Default unless Density or Reach
+  was already saved by an actor-turf build. The earlier `sim_turf_settings.ini` stays in place for older builds.
 - **Auto (this PC)** chooses for the PC it runs on: the memory tier from the card's video memory (Minimum on an
   integrated GPU, a Steam Deck or a card without mesh shaders), DLSS on an NVIDIA RTX card or FSR 4 on an AMD RDNA 4 card (RX 9000)
   where the build has them. In the first minute of play it lowers the Render resolution a step while frames are missed

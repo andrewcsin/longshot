@@ -1424,14 +1424,6 @@ void mesh_nocull(Shader::IR::Program& program, uint64_t code_key) {
 }
 
 // Simulated turf's renderer-owned lists and runtime caps (ir_opt/sim_turf_pool_pass.h; vk_draw.cpp sim_turf_private_binding).
-// RX_VK_SIM_TURF_POOLS=0: the game's own lists and caps, as before (high simulated-turf demand can flicker)
-bool sim_turf_pools_on() {
-    static const bool on = [] {
-        const char* e = getenv("RX_VK_SIM_TURF_POOLS");
-        return !(e && e[0] == '0');
-    }();
-    return on;
-}
 void sim_turf_pools(Shader::IR::Program& program, uint64_t code_key) {
     if (!sim_turf_pools_on()) return;
     const std::string what = Shader::Optimization::SimTurfPools(program, code_key);
@@ -1446,6 +1438,11 @@ void sim_turf_pools(Shader::IR::Program& program, uint64_t code_key) {
 // the stamp, with a version of their own (kProgramCacheFormat): a change to how the cache is read or scheduled no longer throws
 // every player's translated programs away
 } // namespace
+bool sim_turf_pools_on() {
+    static const bool enabled = env_on_or("RX_VK_SIM_TURF_POOLS", 1);
+    return enabled && dev.push_descriptor && vkCmdPushDescriptorSetKHR && dev.max_push_descriptors >= 4;
+}
+
 uint64_t translator_stamp() {
     uint64_t h = 0xCBF29CE484222325ull;
     const auto add = [&h](const void* d, size_t n) {
@@ -1493,7 +1490,7 @@ uint64_t translator_stamp() {
 #endif
     };
     add(abi, sizeof abi);
-    // (longshot: and simulated turf's lists left as the game has them, RX_VK_SIM_TURF_POOLS=0: only then, so the default keeps one cache)
+    // Keep the stock turf shaders separate when actor turf is unavailable or disabled.
     if (!sim_turf_pools_on()) {
         const uint32_t no_sim_turf = 0x6e677270u;   // ("ngrp")
         add(&no_sim_turf, sizeof no_sim_turf);

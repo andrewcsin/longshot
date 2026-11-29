@@ -50,12 +50,11 @@ int main() {
         const uint32_t stock = pool ? 138240u : 143360u;
         SimTurfPrivate g(pool, 1u << 20);
         CHECK(g.policy.capacity() == stock);
-        // Market: no simulated turf for 700 frames. A resize the policy asks for is installed, as vk_draw.cpp does
-        for (uint64_t frame = 1; frame <= 700; frame++)
-            if (g.policy.observe(0, frame)) g.policy.installed();
-        CHECK(g.policy.capacity() == stock);   // (main: 0 records, the list empty when the turf comes back)
-        // Hyrule Field: its demand fits the list as it is, so nothing is made again and nothing is written for the first time
-        CHECK(!g.policy.observe(pool ? 10069u : 17013u, 701));
+        // Demand in an empty area and in a lightly populated area stays within the installed capacity.
+        g.policy.reserve(0);
+        CHECK(g.policy.target() == stock);
+        g.policy.reserve(pool ? 10069u : 17013u);
+        CHECK(g.policy.target() == stock);
         CHECK(g.policy.capacity() == stock);
     }
     std::puts("PASS: simulated-turf lists keep the game's size through an area without turf");

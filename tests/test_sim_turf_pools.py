@@ -1,13 +1,4 @@
-"""Simulated turf's lists made larger for high-demand area settings (gpu/vk/eden/shader_recompiler/ir_opt/sim_turf_pool_pass.h), on
-synthetic IR shaped as the game's programs (tests/sim_turf_pools_ir.cpp): the blade list's producer, the pools' producer and a mesh
-reader are made larger (caps come from the descriptor's runtime length, records move to private descriptors before the tables, both pools' records at the same
-place), the programs that differ a little are left as they are. And the switch both ways, through vk_shader.cpp's own
-sim_turf_pools and sim_turf_pools_on (cut out of the source): unset, the programs are made larger; RX_VK_SIM_TURF_POOLS=0, none is.
-Then the wiring: both kinds of program go through it, the translator's stamp keeps the two caches apart, the back end binds
-the private descriptors.
-
-What it does not model: the GPU, the game's own programs (their IR is the game's, not committed), the buffers the back end
-makes (vk_draw.cpp sim_turf_private_binding); the run in the game is in the pull request.
+"""Verify the Vulkan actor turf shader pass, its bindings and the stock shader fallback with synthetic IR.
 
 python -I -B tests/test_sim_turf_pools.py [--cxx clang++]
 """
@@ -54,7 +45,7 @@ def build_and_run(cxx):
                                                      check=True), zip(sources, objs)))
         exe = folder / "fixture.exe"
         subprocess.run([cxx, *map(str, objs), "-o", str(exe)], check=True)
-        for mode, value in (("on", None), ("off", "0")):
+        for mode, value in (("on", None), ("off", "0"), ("no-push", None), ("too-few-push", None)):
             env = {k: v for k, v in os.environ.items() if k != "RX_VK_SIM_TURF_POOLS"}
             env["PATH"] = str(Path(cxx).resolve().parent) + os.pathsep + env.get("PATH", "")
             if value is not None:
@@ -85,21 +76,17 @@ def wiring():
         fails.append("the back end does not bind the private descriptors")
     if "SW(RX_VK_SIM_TURF_POOLS, kill, bool," not in switches:
         fails.append("RX_VK_SIM_TURF_POOLS not in switches.def as a kill switch")
-    if "bool sim_turf_adaptive()" not in draw or 'env_on_or("RX_VK_SIM_TURF_ADAPTIVE", 1)' not in draw:
-        fails.append("RX_VK_SIM_TURF_ADAPTIVE does not default demand sampling on")
     if "sim_turf_capacity::mirror_span" not in draw or "VK_BUFFER_USAGE_TRANSFER_SRC_BIT" not in draw:
         fails.append("private producers do not mirror a stock-compatible record window for unpatched readers")
-    if "sim_turf_adaptive() && !sim_turf_monitor_ready" not in draw:
-        fails.append("a failed demand monitor does not fail private bindings closed to the game's stock buffers")
     # (the floor is the game's own size since #2174: a list shrunk below it in an area without turf came back empty and
     # stalled the replay as it grew; tests/test_sim_turf_floor.py plays that)
     ctor = " ".join(draw[draw.find("SimTurfPrivate(bool pool, uint32_t maximum)"):].split("{}", 1)[0].split())
     stock = "pool ? Shader::Optimization::kSimTurfPoolCap : Shader::Optimization::kSimTurfBladeCap"
-    if f"maximum, {stock})" not in ctor or "RX_VK_SIM_TURF_SUBSTOCK" in draw or "RX_VK_SIM_TURF_SUBSTOCK" in switches:
+    if f"policy({stock}, maximum)" not in ctor or "RX_VK_SIM_TURF_SUBSTOCK" in draw or "RX_VK_SIM_TURF_SUBSTOCK" in switches:
         fails.append("adaptive buffers do not keep the game's own size as their floor")
-    begin = block(draw, "void draw_begin_recording(")
-    if "if (sim_turf_adaptive())" not in begin:
-        fails.append("RX_VK_SIM_TURF_ADAPTIVE=0 does not skip demand readback and observation")
+    begin = block(draw, "void sim_turf_begin_recording(")
+    if "if (!sim_turf_pools_on()) return;" not in begin or "sim_turf_auto_fade.observe(" not in begin:
+        fails.append("the actor turf readback must drive the automatic fade only on the actor path")
     opcodes = (VK / "eden" / "shader_recompiler" / "frontend" / "ir" / "opcodes.inc").read_text(encoding="utf-8")
     emitter = (VK / "eden" / "shader_recompiler" / "backend" / "spirv" / "emit_spirv_memory.cpp").read_text(encoding="utf-8")
     if "OPCODE(StorageBufferLength," not in opcodes or "EmitStorageBufferLength" not in emitter:

@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Verify the actor turf pool producer, mesh readers and stock fallback with synthetic instructions.
 #include <atomic>
+#include <array>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <numbers>
 #include <string>
 #include <vector>
 #include "shader_recompiler/frontend/ir/program.h"
@@ -234,6 +237,63 @@ struct ReaderProg : Prog {
     }
 };
 
+// Evaluate the scalar IR that the native pool producer uses for its view and distance tests.
+float EvalTurf(IR::Value value, const std::map<u32, float>& view, const std::array<float, 3>& actor) {
+    value = value.Resolve();
+    if (value.IsImmediate()) return value.Type() == IR::Type::U1 ? value.U1() : value.F32();
+    const IR::Inst* inst = value.InstRecursive();
+    const auto arg = [&](size_t index) { return EvalTurf(inst->Arg(index), view, actor); };
+    switch (inst->GetOpcode()) {
+    case IR::Opcode::GetCbufF32: return view.at(inst->Arg(1).U32());
+    case IR::Opcode::LoadStorage32:
+        CHECK(inst->Arg(0).U32() == 3);
+        return actor.at(inst->Arg(1).U32() / 4);
+    case IR::Opcode::BitCastF32U32: return arg(0);
+    case IR::Opcode::FPAdd32: return arg(0) + arg(1);
+    case IR::Opcode::FPMul32: return arg(0) * arg(1);
+    case IR::Opcode::FPFma32: return std::fma(arg(0), arg(1), arg(2));
+    case IR::Opcode::FPRecip32: return 1.0f / arg(0);
+    case IR::Opcode::FPOrdGreaterThan32: return arg(0) > arg(1);
+    default: std::abort();
+    }
+}
+
+void TurfViewAndDistance() {
+    using O = IR::Opcode;
+    PoolProg p{Pool::Game};
+    const auto c3 = [&](u32 offset) { return p.V(p.E(O::GetCbufF32, {p.V(3u), p.V(offset)})); };
+    // Both calculations share camera-relative coordinates in the stock program.
+    const auto x = p.V(p.E(O::FPAdd32, {IR::Value{8.0f}, c3(64)}));
+    const auto y = p.V(p.E(O::FPAdd32, {IR::Value{0.0f}, c3(68)}));
+    const auto z = p.V(p.E(O::FPAdd32, {IR::Value{8.0f}, c3(72)}));
+    const auto side = p.V(p.E(O::FPMul32, {x, c3(1216)}));
+    const auto plane = p.V(p.E(O::FPFma32, {z, c3(1224), side}));
+    const auto outside = p.V(p.E(O::FPOrdGreaterThan32, {plane, IR::Value{0.0f}}));
+    const auto y2 = p.V(p.E(O::FPMul32, {y, y}));
+    const auto xy2 = p.V(p.E(O::FPFma32, {x, x, y2}));
+    const auto xyz2 = p.V(p.E(O::FPFma32, {z, z, xy2}));
+    const auto inverse = p.V(p.E(O::FPRecip32, {xyz2}));
+    const auto distance = p.V(p.E(O::FPFma32, {inverse, c3(392), c3(396)}));
+
+    CHECK(GP::SimTurfPools(p.program, GP::kSimTurfPoolKey) == "both pools made larger");
+    const std::array actor{-1.0f, 0.0f, -3.0f};
+    std::map<u32, float> view{{64, -2.0f}, {68, 0.0f}, {72, 0.0f}, {392, 1.0f}, {396, 0.0f}, {1216, 1.0f}};
+    for (float ratio : {4.0f / 3, 16.0f / 10, 16.0f / 9, 21.0f / 9, 32.0f / 9}) {
+        for (float lens : {0.5f, 1.0f, 1.5f}) {
+            const float horizontal_slope = ratio * std::tan(lens * 55.0f * std::numbers::pi_v<float> / 360.0f);
+            view[1224] = -horizontal_slope;
+            CHECK(static_cast<bool>(EvalTurf(outside, view, actor)) == (6.0f > 8.0f * horizontal_slope));
+            CHECK(std::abs(EvalTurf(distance, view, actor) - 1.0f / 74.0f) < 1e-6f);
+        }
+    }
+    // The camera can move without changing the actor's distance term or shifting the frustum to Link.
+    view[1224] = -0.8f;
+    CHECK(!EvalTurf(outside, view, actor));
+    view[64] = 0.0f;
+    CHECK(EvalTurf(outside, view, actor));
+    CHECK(std::abs(EvalTurf(distance, view, actor) - 1.0f / 74.0f) < 1e-6f);
+}
+
 void ThePass() {
     for (const u64 key : GP::kSimTurfPoolKeys) {
         PoolProg p{Pool::Game};
@@ -286,6 +346,7 @@ int main(int argc, char** argv) {
     if (mode == "no-push") dev.push_descriptor = false;
     if (mode == "too-few-push") dev.max_push_descriptors = 3;
     ThePass();
+    TurfViewAndDistance();
     TheSwitch(mode == "on");
     std::printf("PASS\n");
     return 0;

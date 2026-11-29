@@ -388,7 +388,7 @@ def main():
 
     def started_after_flag():
         submit = between(replay, "static std::once_flag watch;", "std::vector<uint64_t> h(handles", where)
-        if not ("order_watch_on.store(" in submit and submit.index("order_watch_on.store(") < submit.index("std::thread(sync_watch)")):
+        if not ("order_watch_on.store(" in submit and submit.index("order_watch_on.store(") < submit.index('spawn_needed("order", sync_watch)')):
             raise SystemExit("the submit must store order_watch_on before it starts the watch's thread (sync_watch reads it once)")
         print("PASS: the submit stores whether the watch is event-driven before it starts the watch")
 

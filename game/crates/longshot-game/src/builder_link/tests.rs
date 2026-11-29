@@ -177,10 +177,8 @@ fn the_settings_file_written_before_game_init_goes_through_the_builder() {
     drop(game_wr);
     let fd = i64::from(game_rd.into_raw_fd());
     *super::testing::ENDS.lock().unwrap() = Some((fd, fd));
-    let mut b = super::testing::FakeBuilder {
-        from_game: frame::MessageReader::new(builder_rd, false),
-        to_game: builder_wr,
-    };
+    let mut b =
+        super::testing::FakeBuilder { from_game: frame::MessageReader::new(builder_rd, false), to_game: builder_wr };
     let builder = std::thread::spawn(move || {
         assert_eq!(b.next()["op"], "hello");
         b.say(&json!({"id": 1, "ok": true, "result": {"v": 1, "builder": "test", "ops": all_ops()}}));

@@ -1509,7 +1509,10 @@ mod tests {
             let exe = Path::new("/v/Longshot.exe");
             assert_eq!(play::wanted(exe, &[c.to_string()]), None, "{c}: run, not played");
         }
-        for c in play::COMMANDS.iter().filter(|c| !c.starts_with('-') && **c != "help" && **c != "play") {
+        // (panic-test is a debug build's alone; COMMANDS keeps it in every build so a play name never plays it)
+        for c in play::COMMANDS.iter().filter(|c| {
+            !c.starts_with('-') && **c != "help" && **c != "play" && (cfg!(debug_assertions) || **c != "panic-test")
+        }) {
             assert!(taken.contains(c), "{c} in COMMANDS is no command parse takes");
         }
     }

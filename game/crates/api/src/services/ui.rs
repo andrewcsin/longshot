@@ -682,7 +682,12 @@ impl Services {
         let ids: Vec<ModId> = self.ui.borrow().mods.keys().cloned().collect();
         for id in &ids {
             // (a mod whose images are all decoded and sent: nothing to do, its folder not even looked up)
-            let idle = self.ui.borrow().mods.get(id).is_none_or(|u| !u.images.busy() && u.srcs.values().all(|(_, sent)| *sent));
+            let idle = self
+                .ui
+                .borrow()
+                .mods
+                .get(id)
+                .is_none_or(|u| !u.images.busy() && u.srcs.values().all(|(_, sent)| *sent));
             if idle {
                 continue;
             }

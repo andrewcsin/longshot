@@ -422,7 +422,8 @@ mod tests {
             assert!(embedded(&root).is_some(), "system/{name} is not read from the program");
             let toml = files.iter().find(|(r, _)| *r == "mod.toml").map(|(_, b)| String::from_utf8_lossy(b));
             let entry = toml.as_deref().and_then(|t| {
-                t.lines().find_map(|l| l.strip_prefix("entry = \"").and_then(|r| r.strip_suffix('"')).map(str::to_owned))
+                t.lines()
+                    .find_map(|l| l.strip_prefix("entry = \"").and_then(|r| r.strip_suffix('"')).map(str::to_owned))
             });
             if let Some(entry) = entry {
                 entries += 1;
@@ -431,7 +432,9 @@ mod tests {
                 let src = String::from_utf8(src).unwrap();
                 assert!(api::system::precompiled(&entry, &src).is_some(), "system/{name}: {entry} is not precompiled");
             }
-            for (rel, _) in files.iter().filter(|(r, _)| (r.ends_with(".ts") && !r.ends_with(".d.ts")) || r.ends_with(".tsx")) {
+            for (rel, _) in
+                files.iter().filter(|(r, _)| (r.ends_with(".ts") && !r.ends_with(".d.ts")) || r.ends_with(".tsx"))
+            {
                 let src = read_file(&root, rel, 1 << 22).unwrap_or_else(|e| panic!("system/{name}: {e}"));
                 let src = String::from_utf8(src).unwrap();
                 assert!(api::system::precompiled(rel, &src).is_some(), "system/{name}: {rel} is not precompiled");

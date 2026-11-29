@@ -713,7 +713,8 @@ impl ModState {
             if !self.uncounted.get() {
                 self.frame_ns.set(self.frame_ns.get() + took);
             }
-            let real = if OWN_OS_CLOCK { (host_sys::time::os_thread_cpu_ns() - real0).max(0) } else { (k1 - k0).max(0) };
+            let real =
+                if OWN_OS_CLOCK { (host_sys::time::os_thread_cpu_ns() - real0).max(0) } else { (k1 - k0).max(0) };
             self.frame_os_cpu_ns.set(self.frame_os_cpu_ns.get().saturating_add(real));
             let mut c = self.cost.borrow_mut();
             c.cpu_ns += took;

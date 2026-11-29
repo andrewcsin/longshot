@@ -408,6 +408,8 @@ impl Row {
 struct Native {
     def: &'static NativeMod,
     instance: Option<Box<dyn Mod>>,
+    /// Its id, made once (each frame's context takes a copy: a count, not a new string).
+    id: Option<ModId>,
 }
 
 /// Who writes the profile's switches and order instead of the loader ([`Loader::set_list_sink`]): given each entry the
@@ -609,7 +611,7 @@ impl Loader {
     /// A loader with nothing found yet.
     #[must_use]
     pub fn new(cfg: LoaderConfig) -> Self {
-        let natives = cfg.native.iter().map(|def| Native { def, instance: None }).collect();
+        let natives = cfg.native.iter().map(|def| Native { def, instance: None, id: None }).collect();
         let watch = Watch::new(Mode::from_switch((cfg.switch)("HOS_MODS_WATCH").as_deref()));
         let list = ModsList::default();
         Loader {
@@ -2196,7 +2198,7 @@ impl Loader {
             if self.rows[i].state != State::Running {
                 continue;
             }
-            let id = ModId::new(self.rows[i].id.as_str());
+            let id = self.natives[k].id.get_or_insert_with(|| ModId::new(self.rows[i].id.as_str())).clone();
             let changed = services.settings.get_mut().take_native_changes(&id);
             let grants = services.perms.borrow().running_grants(id.as_str());
             if let Some(inst) = self.natives[k].instance.as_mut() {

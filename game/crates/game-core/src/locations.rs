@@ -127,6 +127,11 @@ locations! {
     flags_manager = "flags.manager",
     /// The game's own Bool setter (GameDataMgr, value, hash).
     flags_setBool = "flags.setBool",
+    /// The game's own Enum setter (GameDataMgr, the hash of the value's name, hash): the Bool one's queue, in the Enum
+    /// container.
+    flags_setEnum = "flags.setEnum",
+    /// The game's own Int adder (GameDataMgr, delta, hash): what the game calls with 1 for each bottle given.
+    flags_addInt = "flags.addInt",
 
     // ---- the rewards and the rules (crate::rewards, crate::rules) ----
     /// Where a placement's drop is read.

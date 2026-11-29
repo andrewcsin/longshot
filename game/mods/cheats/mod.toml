@@ -406,6 +406,25 @@ presetExempt = true
 shownIf = "debug_tools"
 
 [[settings]]
+id = "inventory_more_upgrades"
+type = "choice"
+label = "More Upgrades"
+help = "An item of the inventory's More Upgrades: the Deku Stick and Deku Nut bags. Amount below shows and sets the item chosen last, here or in another section. Load a save first."
+options = [
+  "Deku Stick Bag",
+  "Big Deku Stick Bag",
+  "Biggest Deku Stick Bag",
+  "Deku Nut Bag",
+  "Big Deku Nut Bag",
+  "Biggest Deku Nut Bag",
+]
+default = 0
+place = { tab = "debug", after = "debug_tools", order = 105 }
+store = "run"
+presetExempt = true
+shownIf = "debug_tools"
+
+[[settings]]
 id = "inventory_amount"
 type = "slider"
 label = "Amount"

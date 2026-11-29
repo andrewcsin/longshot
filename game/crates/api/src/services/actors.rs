@@ -20,7 +20,7 @@ use game_sites::MainThread;
 use crate::bindings::{
     ActorDamage, ActorEvent, ActorInfo, ActorLiftEvent, ActorQuery, ActorSpawn, ActorsApi, AnswerFilter, AttachMode,
     AttachOptions, BehaviourQuery, DamageSourceKind, DespawnOptions, DropKind, EventId, GameMode, HandleType,
-    LiftState, Rotation, Vec3,
+    LiftState, Permission, Rotation, Vec3,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -345,8 +345,7 @@ impl Services {
 
     /// The actors' frame, after the items' events: the list watched and polled, its events fired; spawns followed.
     pub(crate) fn actors_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
-        let ids = self.running_ids();
-        let mut read = ids.iter().any(|id| self.holds(id, "actors.read"));
+        let mut read = self.held_by_any_p(Permission::ActorsRead);
         {
             let s = self.actors.get_mut();
             read |= s.spawned.iter().any(|x| x.owner.is_some() && x.key.is_none() && !x.removing);
@@ -357,8 +356,12 @@ impl Services {
         if watch != game_core::actors::watching() {
             game_core::actors::watch(main, watch);
         }
-        let damage_listened =
-            scripts.subscriptions(EventId::ActorsDamaged as u16).iter().any(|(id, _)| self.holds(id, "actors.read"));
+        // (the subscriptions looked at only while a running mod may read: a frame with none makes no list)
+        let damage_listened = self.perms.borrow().running_bits() & Permission::ActorsRead.bit() != 0
+            && scripts
+                .subscriptions(EventId::ActorsDamaged as u16)
+                .iter()
+                .any(|(id, _)| self.holds_p(id, Permission::ActorsRead));
         let damage = watch && game_core::rules::features().damage && damage_listened;
         if damage != game_core::rules::damage_watching() {
             let _ = game_core::rules::damage_watch(main, damage);
@@ -439,7 +442,7 @@ impl Services {
     pub(crate) fn actor_writes_step(&mut self, main: &MainThread) {
         let lights = std::mem::take(&mut self.actors.get_mut().lights);
         for (id, h) in lights {
-            if self.runs(&id) && self.holds(&id, "actors.write") {
+            if self.runs(&id) && self.holds_p(&id, Permission::ActorsWrite) {
                 game_core::actors::light(main, game_handle(h));
             }
         }
@@ -565,7 +568,9 @@ impl Services {
         let keep: Vec<Hook> = hooks
             .into_iter()
             .filter(|h| {
-                self.runs(&h.owner) && self.holds(&h.owner, "actors.write") && scripts.callback_live(&h.owner, h.cb)
+                self.runs(&h.owner)
+                    && self.holds_p(&h.owner, Permission::ActorsWrite)
+                    && scripts.callback_live(&h.owner, h.cb)
             })
             .collect();
         self.actors.get_mut().hooks = keep;

@@ -250,7 +250,9 @@ struct Run {
 /// The test mode's step, at the acquire phase after the loader's frame: the timeout, the runner's report, then the
 /// next tested mods until one runner runs or one still starts; at the last, the end.
 pub fn frame(main: &MainThread, rt: &mut Runtime) {
-    if !on() {
+    // (read once: the switches are set before the runtime is made, and a frame then asks the environment nothing)
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(on) {
         return;
     }
     let mut g = RUN.lock().unwrap_or_else(PoisonError::into_inner);

@@ -43,7 +43,7 @@ use game_sites::stats::{self, Counted};
 use game_sites::{MainThread, SiteCx, SiteError, SiteId};
 use game_sites::{program, snapshot};
 
-use crate::bindings::{HooksApi, SiteInfo, SiteShape, SiteThread};
+use crate::bindings::{HooksApi, Permission, SiteInfo, SiteShape, SiteThread};
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::script::{ScriptHost, SiteCode, SiteRuntime};
@@ -1231,7 +1231,7 @@ impl Services {
                 None => (snapshot::Layout::default(), None),
             }
         };
-        let fields = self.holds(id, "hooks.unsafe");
+        let fields = self.holds_p(id, Permission::HooksUnsafe);
         let rt = scripts.site_runtime(SiteCode { id: id.clone(), source, layout, snap, fields })?;
         let sites = rt.sites();
         for s in &sites {

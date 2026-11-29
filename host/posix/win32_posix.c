@@ -1364,7 +1364,8 @@ int GetSystemMetrics(int index) {
     if (index == SM_CYSCREEN) return window_state()[2];
     return 0;
 }
-HWND GetForegroundWindow(void) { return window_state()[0] ? (HWND)(uintptr_t)1 : NULL; }
+/* (the focus, set on the window's thread, display_sdl.c, read on the game's: an atomic load) */
+HWND GetForegroundWindow(void) { return __atomic_load_n(&window_state()[0], __ATOMIC_ACQUIRE) ? (HWND)(uintptr_t)1 : NULL; }
 /* (longshot) whether a key the control bridge pushed is held now (display_sdl.c's hos_posix_bridge_held): game_host.c's
    hos_input_taken counts the game's window as in front then, so a scripted run's keys reach what reads held keys */
 int hos_bridge_key_held(void) {

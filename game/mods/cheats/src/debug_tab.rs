@@ -34,13 +34,19 @@ pub const TELEPORT: &str = "teleport";
 pub const SWITCH_AGE: &str = "switch_age";
 /// The inventory's sections' rows, in `debug.json`'s order: each chooses an item of its section (a choice holds at
 /// most 64), and Amount is the item chosen last.
-pub const INVENTORY_SECTIONS: [&str; 5] =
-    ["inventory_equipment", "inventory_items", "inventory_masks", "inventory_upgrades", "inventory_quest"];
+pub const INVENTORY_SECTIONS: [&str; 6] = [
+    "inventory_equipment",
+    "inventory_items",
+    "inventory_masks",
+    "inventory_upgrades",
+    "inventory_quest",
+    "inventory_more_upgrades",
+];
 /// Amount's key: the inventory item's count.
 pub const INVENTORY_AMOUNT: &str = "inventory_amount";
 
 /// Every key of this module's rows.
-pub const KEYS: [&str; 16] = [
+pub const KEYS: [&str; 17] = [
     MARK_POSITION,
     RETURN_TO_MARK,
     CLOCK_HOUR,
@@ -56,6 +62,7 @@ pub const KEYS: [&str; 16] = [
     INVENTORY_SECTIONS[2],
     INVENTORY_SECTIONS[3],
     INVENTORY_SECTIONS[4],
+    INVENTORY_SECTIONS[5],
     INVENTORY_AMOUNT,
 ];
 

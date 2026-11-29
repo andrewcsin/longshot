@@ -65,7 +65,6 @@ const char *hos_version(void);   /* (host/version.c: the one file builder/crates
 #include <sys/stat.h>
 #endif
 #include "hos_atomic_file.h"   /* (the files the saves' move copies, saves-moved.txt and the stand-ins' clean-up: whole or not at all) */
-#include "log_gate.h"   /* (the game always writes its own longshot_log.txt, and copies its lines to the stderr it was given) */
 /* (linux) the separator of the paths the executable's folder is joined with */
 #ifdef _WIN32
 #define SEP 92
@@ -154,7 +153,6 @@ static void *reserve_large(SIZE_T size) {
 
 #if !defined(_WIN32) && !defined(A64_MEM_ZERO)
 extern int hos_guest_memfd;   /* (below) */
-static int startup_stderr = -1;   /* (keep startup warnings visible if stderr becomes longshot_log.txt) */
 #endif
 /* The guest window lives at the constant A64_HOST_BASE (rt/a64.h), so lifted code never loads its base. */
 static int reserve_guest(void) {
@@ -199,11 +197,9 @@ static int reserve_guest(void) {
                     const char *warning = "WARNING: /dev/udmabuf permission denied; GPU imports may be slower, especially on AMD/RADV. "
                         "Ask your administrator for access via its device group or a device-specific udev rule "
                         "(see https://longshot.magicbean.dev/settings/advanced/, udmabuf). Do not run the game as root.";
-                    if (startup_stderr >= 0) dprintf(startup_stderr, "%s (%s)\n", warning, strerror(err));
                     hos_log("%s (%s)", warning, strerror(err));
                 }
             }
-            if (startup_stderr >= 0) close(startup_stderr), startup_stderr = -1;
             if (u >= 0) {
                 close(u);
                 /* usable whatever size_limit_mb says: the renderer reads the limit itself and takes udmabuf's
@@ -1099,89 +1095,12 @@ static int game_main(int argc, char **argv) {
     }
 #endif
     void hos_crash_record_prepare(const char *log_path);
-    void hos_crash_record_recover_previous(void);
-    int hos_log_redact_file(const char *path, const char *run_id);   /* (host/log_redact.h) */
-    {   // (started from its icon the game has nowhere to log to: longshot_log.txt in the game folder's logs/ (longshot-game's layout.rs), for players to send in)
-#ifdef _WIN32
-        {   /* (started again by the Insert menu's Restart now (host/hos_relaunch.c): the run before still has its log open until
-               it exits, so wait for it (up to 10 s) before the log moves to .1, or the move fails and its log is overwritten) */
-            const char *of = getenv("HOS_RESTART_OF");
-            if (of && *of) {
-                HANDLE before = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)strtoul(of, NULL, 10));
-                if (before) WaitForSingleObject(before, 10000), CloseHandle(before);
-                SetEnvironmentVariableA("HOS_RESTART_OF", NULL);   /* (not passed on: a later restart sets its own) */
-                _putenv("HOS_RESTART_OF=");
-            }
-        }
-#endif
-        HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
-        const DWORD err_kind = (!err || err == INVALID_HANDLE_VALUE) ? FILE_TYPE_UNKNOWN : GetFileType(err);
-        /* Steam markers say the process came from Steam, not that its stderr is Steam's log pipe: the launcher's build
-           steps (longshot-builder's run: stdout=PIPE, stderr merged into it, its lines read for @@progress and its
-           silence accounted) keep Steam's markers through game_env's filter, and their stderr is a pipe the builder
-           reads. A --prepare-shaders run is that builder subprocess, never a played game: its pipe stays the
-           builder's, the log gate does not fire for it. (An icon start under UNKNOWN still writes its log as always;
-           only the new PIPE arm steps aside for the build step.) */
-        int prepare_only = 0;
-        for (int i = 1; i < argc; i++)
-            if (!strcmp(argv[i], "--prepare-shaders")) prepare_only = 1;
-        /* (Steam's Gaming mode hands a non-Steam game its own log pipe on stderr, drained into Steam's console-linux.txt, a sink
-           the player cannot see: a Gaming-mode crash report came with no game log (#1259). The game's own log is the answer
-           for that pipe as for every other stderr, below) */
-        /* (the game always writes its own log, over whatever stderr it was given: longshot-builder's JSON relay, the launcher's
-           shortcut file, Steam's pipe, a terminal, a file or pipe a player chose. That stderr is not lost: hos_relaunch_keep_env
-           made a copy of it before this, and every log line goes to it as well (hos_log_tee_set below), so a terminal, the
-           launcher's start-up screen and its launch log read what they always read. Only a --prepare-shaders run, whose pipe the
-           builder reads, writes no log: the rule is host/log_gate.h's) */
-        /* (started by the builder with nowhere to log to, the builder made the log and gave it as stderr (LONGSHOT_LOG_PATH,
-           build_core::game_log: the runs before turned over by it): the game names it for its crash record and opens none) */
+    {   /* (the game's log is the builder's: it turned the runs before over, made longshot_log.txt and copies everything this
+           process writes to its stderr into it and to the stderr the builder was given (build_core::game_log), so the game
+           opens, moves and names no file of its logs folder. Its path, LONGSHOT_LOG_PATH, names it for the crash record;
+           none in a --prepare-shaders run, whose stderr the builder reads) */
         const char *given = getenv("LONGSHOT_LOG_PATH");
-        if (given && *given) hos_crash_record_prepare(given);
-        else if (hos_log_gate(err_kind, prepare_only)) {
-            char path[HOS_PATH_CAP + 32];
-            DWORD n = hos_game_path_a(path, HOS_PATH_CAP);
-            while (n && path[n - 1] != 92 && path[n - 1] != 47) n--;
-            const char *log_dir = hos_organized_build() ? "diagnostics/logs" : "logs";
-            const size_t log_len = strlen(log_dir);
-            if (n && n + log_len + 1 < HOS_PATH_CAP) {   /* (its logs/, which hos_game_layout made; else beside the game, as before) */
-                memcpy(path + n, log_dir, log_len + 1);
-                if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) path[n + log_len] = path[n - 1], n += (DWORD)log_len + 1;
-            }
-            memcpy(path + n, "longshot_log.txt", 17);
-            hos_crash_record_recover_previous();   /* recovery must read the previous log before rotation */
-            /* (the four runs before stay as longshot_log.1.txt (the last) to .4.txt: a player who started the game again after a
-               crash sent in the new run's log, and the crash was gone) */
-            char from[HOS_PATH_CAP + 32], to[HOS_PATH_CAP + 32];
-            for (int k = 4; k >= 1; k--) {
-                if (k == 1) memcpy(from + n, "longshot_log.txt", 17), memcpy(from, path, n);
-                else memcpy(from, path, n), snprintf(from + n, 32, "longshot_log.%d.txt", k - 1);
-                memcpy(to, path, n), snprintf(to + n, 32, "longshot_log.%d.txt", k);
-                MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING);
-            }
-            /* (longshot) the run before's log without the player's user name: its own lines were written so, and what wrote to
-               stderr itself (the Vulkan loader, SDL) is redacted here (host/log_redact.h) */
-            hos_log_redact_file(to, NULL);
-#if !defined(_WIN32) && !defined(A64_MEM_ZERO)
-            startup_stderr = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 0);
-#endif
-            /* (opened first: freopen closes stderr when it cannot open the file, and the next file opened would take its
-               descriptor. A log that cannot be written leaves the stderr the game was started with) */
-            FILE *log = fopen(path, "w");
-            int redirected = 0;
-            if (log) {
-                fclose(log);
-                if (freopen(path, "w", stderr)) {
-                    setvbuf(stderr, NULL, _IONBF, 0);
-                    redirected = 1;
-                    if (hos_log_tee_wanted(err_kind)) {
-                        void hos_log_tee_set(intptr_t h);
-                        intptr_t hos_relaunch_start_stderr(void);   /* (host/hos_relaunch.c: the copy made before the log took stderr's place) */
-                        hos_log_tee_set(hos_relaunch_start_stderr());
-                    }
-                }
-            }
-            hos_crash_record_prepare(redirected ? path : NULL);
-        } else hos_crash_record_prepare(NULL);   /* an externally supplied stderr, not the game's log */
+        hos_crash_record_prepare(given && *given ? given : NULL);
     }
     hos_log("longshot %s", LONGSHOT_VERSION);   /* (the log's first line: which build a report comes from) */
     const char *hos_report_run_id(void);

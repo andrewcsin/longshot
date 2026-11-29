@@ -19,6 +19,7 @@
    (see au_speakers). */
 #include "hos.h"
 #include "../gpu/vk/vk_api.h"   /* (the Audio tab's options: HOS_OPT_VOLUME, HOS_OPT_MUTE_BACKGROUND) */
+#include "background_pause.h"   /* (Pause in background: the mixer holds with the game) */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1577,7 +1578,9 @@ static float audio_player_gain(void) {
     int volume = HOS_SETTING(volume, HOS_OPT_VOLUME, 100);
     if (volume < 0) volume = 0;
     if (volume > 100) volume = 100;
-    if (volume && HOS_SETTING(mute_in_background, HOS_OPT_MUTE_BACKGROUND, 0) && !audio_window_in_front()) volume = 0;
+    /* (Pause in background, system/gameplay: the sound off behind other windows while it is on, whatever Mute in background says) */
+    if (volume && (HOS_SETTING(mute_in_background, HOS_OPT_MUTE_BACKGROUND, 0) || HOS_SETTING(pause_in_background, HOS_OPT_PAUSE_BACKGROUND, 0)) &&
+        !audio_window_in_front()) volume = 0;
     return audio_volume_curve(volume);
 }
 
@@ -1608,6 +1611,17 @@ static DWORD WINAPI renderer_main(void *p) {
         hos_sleep_ns(next - hos_now_ns());
         next = audio_mix_deadline(hos_now_ns(), next, period);
         if (!renderer_running) continue;
+        /* (longshot) Pause in background (host/background_pause.c): the frame mixed as the game was held is faded out
+           (gain_want 0 below), then nothing is mixed, played or signalled until it goes on: the game's sound thread waits
+           for its event, elapsed_frames stands, and the voices go on from where they were. The next frame is mixed at
+           once, faded in from silence: no burst, no catch-up */
+        const int held = hos_background_paused();
+        if (held && gain == 0.0f) {
+            while (!hos_background_pause_wait(1000)) {}
+            next = hos_now_ns();
+            gain_frames = 0;
+            continue;
+        }
         output_route_update();
         au_lock();
         if (ncmds && hos_now_ns() - last_update_ns > 50000000) commit();   /* (no update came: see "parameter updates") */
@@ -1616,6 +1630,7 @@ static DWORD WINAPI renderer_main(void *p) {
         void game_audio_mix(int16_t *pcm, size_t frames, int channels);   /* (longshot) game/game.h: the mods' sounds */
         game_audio_mix(pcm, FRAME, out_channels);
         if (gain_frames-- <= 0) gain_want = audio_player_gain(), gain_frames = 20;   /* (the menu read every 100 ms) */
+        if (held) gain_want = 0.0f, gain_frames = 0;
         const float gain_from = gain;
         gain = audio_apply_gain(pcm, FRAME, out_channels, gain_from, gain_want);
         if (speaker_on) {   /* (every frame, silence too: the pad's stream runs on) */

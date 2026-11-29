@@ -983,7 +983,7 @@ pub fn edit_pouch(g: &mut GuestCtx<'_>, code: i32) {
     if delta == 0 || !(-10..=10).contains(&delta) {
         return;
     }
-    if let Some(status) = travel::pouch_change(g, name, delta) {
+    if let Some(status) = travel::pouch_add(g, name, delta) {
         log::info(&format!("cheats: pouch {name} {delta:+} (event status {status})"));
     }
 }
@@ -1035,6 +1035,11 @@ pub fn inventory_edit(g: &mut GuestCtx<'_>, item: usize, op: u32) {
         }
         delta = 1;
     }
+    if name == travel::BOTTLE_ITEM && delta < 0 {
+        // (the slots: the game's pouch can't take a bottle away)
+        let _ = travel::bottles_remove(g, -delta);
+        return;
+    }
     let mut result = None;
     match &alias {
         Some(alias) if delta < 0 => {
@@ -1046,8 +1051,8 @@ pub fn inventory_edit(g: &mut GuestCtx<'_>, item: usize, op: u32) {
             }
         }
         // (masks are added as Item_Mask_X, as the shop does)
-        Some(alias) => result = travel::pouch_change(g, alias, delta),
-        None => result = travel::pouch_change(g, name, delta),
+        Some(alias) => result = travel::pouch_add(g, alias, delta),
+        None => result = travel::pouch_add(g, name, delta),
     }
     log::info(&format!(
         "cheats: inventory {name} {delta:+} (had {have}, now {}, event status {})",

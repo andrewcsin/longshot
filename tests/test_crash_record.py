@@ -60,14 +60,11 @@ def source_contract():
         wrapper = block(threads, marker)
         assert "hos_vlog(" in wrapper and "hos_crash_record_fatal(" not in wrapper
     main = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
-    prepare = main.index("hos_crash_record_recover_previous();")
-    rotate = main.index("MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING);")
-    assert main.index('memcpy(path + n, "longshot_log.txt", 17);') < prepare < rotate < main.index('freopen(path, "w", stderr)')
-    assert main.index('freopen(path, "w", stderr)') < main.index('hos_crash_record_prepare(redirected ? path : NULL);')
-    assert "else hos_crash_record_prepare(NULL);" in main
-    # (every start prepares the record: the log the builder made for the game, else the game's own, else none)
-    given = main[main.index('const char *given = getenv("LONGSHOT_LOG_PATH");'):]
-    assert given.index("if (given && *given) hos_crash_record_prepare(given);") < given.index("else if (hos_log_gate(") < 200
+    # (every start prepares the record with the log the builder made for the game (build_core::game_log), else none: the
+    # game opens no log of its own)
+    prepare = main.index('const char *given = getenv("LONGSHOT_LOG_PATH");')
+    assert main.index("hos_crash_record_prepare(given && *given ? given : NULL);", prepare) - prepare < 120
+    assert 'freopen(path, "w", stderr)' not in main and "longshot_log.txt\", 17" not in main
     assert "hos_crash_record_start(path, hos_version(), log_path);" in block(glue, "static void crash_record_prepare(")
     banner = main[main.index('    hos_log("longshot %s", LONGSHOT_VERSION);'):main.index("    removed_switch_notes();")]
     assert re.findall(r'hos_log\("([^"]+)"', banner)[:2] == ["longshot %s", "run_id: %s"]
@@ -152,11 +149,7 @@ def build(cc, temp, glue, threads, main):
         "RECORD_EXCEPTION": block(glue, "static void record_exception("),
         "FATAL_ADAPTER": block(glue, "void hos_crash_record_fatal("),
         "REPORT_FATAL": block(glue, "static LONG CALLBACK report_fatal("),
-        # (the log's tee as the game has it: hos_vlog and hos_fatal copy each line to it)
-        "HOS_LOG": "\n".join((levels, threads[threads.index("#ifdef _WIN32\nstatic HANDLE log_tee_h;"):
-                                               threads.index("static void log_tee_write(")],
-                               block(threads, "static void log_tee_write("),
-                               block(threads, "static const char *log_level_tag("),
+        "HOS_LOG": "\n".join((levels, block(threads, "static const char *log_level_tag("),
                                block(threads, "static void hos_vlog("), block(threads, "void hos_log("),
                                block(threads, "void hos_log_at("))),
         "HOS_FATAL": block(threads, "void hos_fatal("),

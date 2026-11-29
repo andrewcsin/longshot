@@ -215,6 +215,11 @@ on either system. The game asks over its channel to the builder ([build.md](buil
 connection of its own the builder made for the run (the pads; on Windows the files too). The game never names a path
 the builder then trusts: each op holds what it is given to its own rule.
 
+- **The game's log**: at every start but a `--prepare-shaders` run the builder turns the runs before over
+  (`longshot_log.txt` to `.1.txt` ... `.4.txt`, the last one's lines without your user name), makes a fresh
+  `longshot_log.txt`, and copies everything the game writes to its standard error into it and to the standard error the
+  builder was given (a terminal, the launcher's file, a pipe you chose; not `/dev/null` or Steam's own log pipe)
+  (`build_core::game_log`). The game opens no log of its own: `LONGSHOT_LOG_PATH` names the file for its crash record.
 - **Opening a link or a folder** (the Insert menu's Save my pipeline list: its folder and its issue): the `open` op
   (`build_driver::broker`). https links under the issue address the version's stamp names (`crash_issue=`) and Longshot's
   own pages (no `.` or `..` segment after the prefix, plain or percent-encoded, and no encoded separator); folders and

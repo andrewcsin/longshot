@@ -75,6 +75,7 @@ api::native_mod!(
         debug_tab::INVENTORY_SECTIONS[2],
         debug_tab::INVENTORY_SECTIONS[3],
         debug_tab::INVENTORY_SECTIONS[4],
+        debug_tab::INVENTORY_SECTIONS[5],
         debug_tab::INVENTORY_AMOUNT,
     ],
 );

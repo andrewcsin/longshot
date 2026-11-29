@@ -45,6 +45,7 @@ int64_t clock_ns = 1000000000LL, slept_ns;
 int64_t hos_now_ns() { return clock_ns; }
 void hos_log(const char*, ...) {}
 void game_phase_run(GamePhase, uint64_t) {}   // (game/phases.h, through vk_api.h's game/game.h: nothing added here)
+void hos_background_pause_point() {}   // (host/background_pause.c: Pause in background, never held here)
 void hos_sleep_ns(int64_t ns) { slept_ns = ns; }
 int hos_ini_option(const char*, int fallback) { return fallback; }
 bool per_frame = false;

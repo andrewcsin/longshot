@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0xe3e32b59f85d841dull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0xdb1a9b490134755bull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 128
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -74,6 +74,7 @@ typedef struct LsSettings {
     int32_t threaded_rendering;              /* threaded_rendering (developer: renderer, at the next start) */
     int32_t present_queue;                   /* present_queue (developer: renderer, at the next start) */
     int32_t game_speed;                      /* game_speed (gameplay: renderer, host) */
+    int32_t pause_in_background;             /* pause_in_background (gameplay: renderer, host) */
     int32_t nfc_tag;                         /* nfc_tag (gameplay: renderer, host) */
     int32_t anisotropic_filtering;           /* anisotropic_filtering (graphics: renderer) */
     int32_t fullscreen;                      /* fullscreen (graphics: renderer) */
@@ -175,6 +176,7 @@ typedef struct LsSettings {
     X(threaded_rendering, "threaded_rendering") \
     X(present_queue, "present_queue") \
     X(game_speed, "game_speed") \
+    X(pause_in_background, "pause_in_background") \
     X(nfc_tag, "nfc_tag") \
     X(anisotropic_filtering, "anisotropic_filtering") \
     X(fullscreen, "fullscreen") \

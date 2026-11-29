@@ -5,7 +5,7 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0xe3e32b59f85d841d;
+pub const LAYOUT: u64 = 0xdb1a9b490134755b;
 /// The bytes of a device's id field, its NUL included.
 pub const ID_BYTES: usize = 128;
 
@@ -78,6 +78,7 @@ pub struct LsSettings {
     pub threaded_rendering: i32,
     pub present_queue: i32,
     pub game_speed: i32,
+    pub pause_in_background: i32,
     pub nfc_tag: i32,
     pub anisotropic_filtering: i32,
     pub fullscreen: i32,
@@ -137,7 +138,7 @@ pub struct LsSettings {
 }
 
 /// Each setting the snapshot holds: (its key, its codec, its readers, restart).
-pub const SETTINGS: [(&str, &str, &[&str], bool); 111] = [
+pub const SETTINGS: [(&str, &str, &[&str], bool); 112] = [
     ("output_device", "device", &["host"], false),
     ("audio_output", "int", &["host"], true),
     ("microphone", "mic", &["host"], false),
@@ -196,6 +197,7 @@ pub const SETTINGS: [(&str, &str, &[&str], bool); 111] = [
     ("threaded_rendering", "int", &["renderer"], true),
     ("present_queue", "int", &["renderer"], true),
     ("game_speed", "int", &["renderer", "host"], false),
+    ("pause_in_background", "int", &["renderer", "host"], false),
     ("nfc_tag", "int", &["renderer", "host"], false),
     ("anisotropic_filtering", "int", &["renderer"], false),
     ("fullscreen", "int", &["renderer"], false),
@@ -320,6 +322,7 @@ impl LsSettings {
             threaded_rendering: 0,
             present_queue: 0,
             game_speed: 0,
+            pause_in_background: 0,
             nfc_tag: 0,
             anisotropic_filtering: 0,
             fullscreen: 0,
@@ -441,6 +444,7 @@ impl LsSettings {
             "threaded_rendering" => self.threaded_rendering = v,
             "present_queue" => self.present_queue = v,
             "game_speed" => self.game_speed = v,
+            "pause_in_background" => self.pause_in_background = v,
             "nfc_tag" => self.nfc_tag = v,
             "anisotropic_filtering" => self.anisotropic_filtering = v,
             "fullscreen" => self.fullscreen = v,
@@ -560,6 +564,7 @@ impl LsSettings {
             "threaded_rendering" => self.threaded_rendering,
             "present_queue" => self.present_queue,
             "game_speed" => self.game_speed,
+            "pause_in_background" => self.pause_in_background,
             "nfc_tag" => self.nfc_tag,
             "anisotropic_filtering" => self.anisotropic_filtering,
             "fullscreen" => self.fullscreen,

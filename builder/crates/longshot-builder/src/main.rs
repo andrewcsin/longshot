@@ -464,15 +464,24 @@ fn settings(a: &Args) -> play::Settings {
 /// resolved (a managed one's cache and upscalers set from its installation), the settings given written into it.
 fn profile_of(a: &Args, exe: &Path) -> std::result::Result<(PathBuf, PathBuf, build_driver::play::Profile), String> {
     let r = play::resolve_profile(exe, a.profile.as_deref())?;
-    let p = play::profile_for(&r.dir, &settings(a), &|| None).map_err(|(_, text)| text)?;
-    let mut p = p;
-    if let Some((cache, ups)) = r.managed {
+    let version = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let mut settings = settings(a);
+    let installed = build_driver::play::installed_upscalers(&version);
+    let effective = if let Some(modules) = installed {
+        Some(settings.upscalers.take().unwrap_or(modules))
+    } else if settings.upscalers.is_none() {
+        r.managed.as_ref().map(|(_, modules)| modules.clone())
+    } else {
+        None
+    };
+    let mut p = play::profile_for(&r.dir, &settings, &|| None).map_err(|(_, text)| text)?;
+    if let Some((cache, _)) = r.managed {
         build_driver::set_flag("LONGSHOT_CACHE", &cache.to_string_lossy());
-        if a.upscalers.is_none() {
-            p.upscalers = ups;
-        }
     }
-    Ok((exe.parent().unwrap_or(Path::new(".")).to_path_buf(), r.dir, p))
+    if let Some(modules) = effective {
+        p.upscalers = modules;
+    }
+    Ok((version, r.dir, p))
 }
 
 /// `build --profile` (`ensure_built`, play's routine) or `dev build`, by the builder of stamp `builder` (play's fast
@@ -1037,9 +1046,9 @@ fn builder_stamp(exe: &Path, pack: &[u8]) -> String {
     }
 }
 
-/// Use a marked launcher's cache for its versions. Standalone releases keep older populated
-/// sibling caches; fresh Windows and Linux releases use the installed launcher's cache.
-fn portable_cache(
+/// Share the launcher's cache for its versions. Standalone releases keep older populated
+/// sibling caches; fresh Windows and Linux releases use the per-user cache.
+fn installation_cache(
     exe: &Path,
     args: &[String],
     carries: bool,
@@ -1047,12 +1056,15 @@ fn portable_cache(
 ) -> Option<PathBuf> {
     let named = get("LONGSHOT_CACHE").is_some_and(|v| !v.is_empty());
     let own = matches!(args.first().map(String::as_str), Some("dev" | "--version" | "--help" | "-h" | "help"));
-    if !carries || named || own {
+    if named || own {
         return None;
     }
     let version = exe.parent()?;
-    if let Some((_, cache)) = build_driver::layout::portable_launcher_folders(version) {
+    if let Some(cache) = build_driver::play::launcher_cache(version, get) {
         return Some(cache);
+    }
+    if !carries {
+        return None;
     }
     let dir = version.join("cache");
     if cfg!(any(target_os = "linux", windows)) {
@@ -1142,7 +1154,7 @@ fn main() -> ExitCode {
     }
     let carried = build_driver::sources::embedded();
     let exe = std::env::current_exe().unwrap_or_default();
-    if let Some(cache) = portable_cache(&exe, &args, !carried.is_empty(), |k| std::env::var_os(k)) {
+    if let Some(cache) = installation_cache(&exe, &args, !carried.is_empty(), |k| std::env::var_os(k)) {
         // (a folder whose name is not Unicode: said, not changed into another folder's name)
         match cache.to_str() {
             Some(c) => build_driver::set_flag("LONGSHOT_CACHE", c),
@@ -1524,36 +1536,77 @@ mod tests {
         let none = |_: &str| None;
         let w = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
         if cfg!(any(target_os = "linux", windows)) {
-            assert!(portable_cache(&exe, &[], true, none).is_none(), "a first release uses the shared launcher cache");
+            assert!(
+                installation_cache(&exe, &[], true, none).is_none(),
+                "a first release uses the shared launcher cache"
+            );
             std::fs::create_dir(d.join("cache")).unwrap();
-            assert!(portable_cache(&exe, &[], true, none).is_none(), "an empty folder carries no cache");
+            assert!(installation_cache(&exe, &[], true, none).is_none(), "an empty folder carries no cache");
             std::fs::write(d.join("cache/existing"), b"keep").unwrap();
         }
-        assert_eq!(portable_cache(&exe, &[], true, none), Some(d.join("cache")), "existing portable cache");
+        assert_eq!(installation_cache(&exe, &[], true, none), Some(d.join("cache")), "existing portable cache");
         assert!(d.join("cache").is_dir());
-        assert_eq!(portable_cache(&exe, &w("build --profile p"), true, none), Some(d.join("cache")));
-        assert_eq!(portable_cache(&exe, &w("-- --cache x"), true, none), Some(d.join("cache")), "the game's argument");
-        assert_eq!(portable_cache(&exe, &[], false, none), None, "a developer's build: the per-user cache");
+        assert_eq!(installation_cache(&exe, &w("build --profile p"), true, none), Some(d.join("cache")));
         assert_eq!(
-            portable_cache(&exe, &w("build --profile p --cache /c"), true, none),
+            installation_cache(&exe, &w("-- --cache x"), true, none),
+            Some(d.join("cache")),
+            "the game's argument"
+        );
+        assert_eq!(installation_cache(&exe, &[], false, none), None, "a developer's build: the per-user cache");
+        assert_eq!(
+            installation_cache(&exe, &w("build --profile p --cache /c"), true, none),
             Some(d.join("cache")),
             "no flag"
         );
         let set = |k: &str| (k == "LONGSHOT_CACHE").then(|| "/dev-cache".into());
-        assert_eq!(portable_cache(&exe, &[], true, set), None, "dev.py's LONGSHOT_CACHE");
+        assert_eq!(installation_cache(&exe, &[], true, set), None, "dev.py's LONGSHOT_CACHE");
         let portable = d.join("Longshot");
         let version = portable.join("data/versions/nightly");
         std::fs::create_dir_all(&version).unwrap();
         std::fs::write(portable.join(".portable"), "").unwrap();
         let carried = version.join("Longshot");
-        assert_eq!(portable_cache(&carried, &[], true, none), Some(portable.join("cache/longshot-builder")));
+        assert_eq!(installation_cache(&carried, &[], true, none), Some(portable.join("cache/longshot-builder")));
         let named = |k: &str| (k == "LONGSHOT_CACHE").then(|| "/explicit".into());
-        assert_eq!(portable_cache(&carried, &[], true, named), None, "the environment's");
+        assert_eq!(installation_cache(&carried, &[], true, named), None, "the environment's");
         for own in ["dev tools check", "--version", "help"] {
-            assert_eq!(portable_cache(&exe, &w(own), true, none), None, "{own}");
+            assert_eq!(installation_cache(&exe, &w(own), true, none), None, "{own}");
         }
-        assert_eq!(portable_cache(&d.join("missing/Longshot"), &[], true, none), None, "can't be made there");
+        assert_eq!(installation_cache(&d.join("missing/Longshot"), &[], true, none), None, "can't be made there");
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn installed_versions_use_the_launcher_work_folder_on_direct_start() {
+        let home = std::env::temp_dir().join(format!("longshot-launcher-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let control = home.join("control");
+        let data = home.join("data");
+        let version = data.join("versions/nightly/Longshot");
+        let work = home.join("chosen cache");
+        std::fs::create_dir_all(version.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&control).unwrap();
+        let prefs = serde_json::json!({ "dataFolder": &data, "work": &work });
+        std::fs::write(control.join("launcher-settings.json"), prefs.to_string()).unwrap();
+
+        let get = |key: &str| (key == "LONGSHOT_LAUNCHER_HOME").then(|| control.clone().into_os_string());
+        let expected = Some(work.join("longshot-builder"));
+        assert_eq!(installation_cache(&version, &[], true, get), expected);
+        assert_eq!(installation_cache(&version, &[], false, get), expected);
+        assert_eq!(installation_cache(&home.join("standalone/Longshot"), &[], false, get), None);
+
+        let explicit = |key: &str| {
+            if key == "LONGSHOT_CACHE" { Some(home.join("explicit").into_os_string()) } else { get(key) }
+        };
+        assert_eq!(installation_cache(&version, &[], true, explicit), None);
+
+        let portable = home.join("Longshot");
+        let data = portable.join("data");
+        let version = data.join("versions/nightly/Longshot");
+        std::fs::create_dir_all(version.parent().unwrap()).unwrap();
+        std::fs::write(portable.join(".portable"), "").unwrap();
+        std::fs::write(data.join("launcher-settings.json"), prefs.to_string()).unwrap();
+        assert_eq!(installation_cache(&version, &[], true, |_| None), expected);
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

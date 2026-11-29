@@ -393,6 +393,33 @@ impl GameData {
         Ok(())
     }
 
+    /// Sets an Enum flag through the game's own Enum setter `(GameDataMgr, value, hash)`, `value` the hash of the
+    /// value's name: queued for the live value and the save's copy, as [`set_bool_queued`](Self::set_bool_queued).
+    pub fn set_enum_queued(self, caller: &mut impl Caller, hash: u32, value: u32) -> Result<(), FlagError> {
+        if self.0 == 0 {
+            return Err(FlagError::NoManager);
+        }
+        if hash == 0 {
+            return Err(FlagError::NoFlag(hash));
+        }
+        call::at(caller, Location::flags_setEnum, &[self.0, u64::from(value), u64::from(hash)])?;
+        Ok(())
+    }
+
+    /// Adds `delta` to an Int flag through the game's own Int adder `(GameDataMgr, delta, hash)`: queued for the live
+    /// value and the save's copy, as [`set_bool_queued`](Self::set_bool_queued).
+    pub fn add_int_queued(self, caller: &mut impl Caller, hash: u32, delta: i32) -> Result<(), FlagError> {
+        if self.0 == 0 {
+            return Err(FlagError::NoManager);
+        }
+        if hash == 0 {
+            return Err(FlagError::NoFlag(hash));
+        }
+        #[allow(clippy::cast_sign_loss, reason = "the adder takes the delta's 32 bits, as the C passed (uint32_t)delta")]
+        call::at(caller, Location::flags_addInt, &[self.0, u64::from(delta as u32), u64::from(hash)])?;
+        Ok(())
+    }
+
     /// A Bool64bitKey flag, named by an actor's 64-bit placement id: `Some(set)`, or `None` when not known.
     /// `cursor` keeps where `id` was found, so a read after the first is one entry, not a search.
     pub fn bool64(self, id: u64, cursor: &mut Bool64Cursor) -> Option<bool> {

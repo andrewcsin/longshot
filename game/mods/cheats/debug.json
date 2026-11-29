@@ -96,6 +96,14 @@
       ["Stone of Agony", "Item_AgonyStone", "have"],
       ["Gerudo's Card", "Item_Token_Gerudo", "have"],
       ["Gold Skulltula Tokens", "Item_Token_Gold", "amount"]
+    ]},
+    {"section": "More Upgrades", "items": [
+      ["Deku Stick Bag", "Item_StickBag_Small", "have"],
+      ["Big Deku Stick Bag", "Item_StickBag_Medium", "have"],
+      ["Biggest Deku Stick Bag", "Item_StickBag_Large", "have"],
+      ["Deku Nut Bag", "Item_NutBag_Small", "have"],
+      ["Big Deku Nut Bag", "Item_NutBag_Medium", "have"],
+      ["Biggest Deku Nut Bag", "Item_NutBag_Large", "have"]
     ]}
   ]
 }

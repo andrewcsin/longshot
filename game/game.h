@@ -91,6 +91,9 @@ float game_camera_scale(void);              /* (host/nn_vi.c) the camera's turn 
 /* (host/hos_thread.c, each GetSystemTick) the clock was read by the guest code returning to lr, with x19 as it left it:
    the game side finds its graphics module there (its frame-end clock read), for the real-time step. Any game thread */
 void game_clock_read(uint64_t lr, uint64_t x19);
+/* (host/hos_thread.c, once) the one lr game_clock_read looks for: the host compares inline and calls it only there, so a
+   GetSystemTick elsewhere makes no call into the game side */
+uint64_t game_clock_read_lr(void);
 /* (host/nn_vi.c fps_refresh) when a movie player last updated, on the host's clock (ns; 0 none yet): a movie plays for a
    quarter second after it, and the host paces it. Any thread */
 int64_t game_movie_seen_ns(void);

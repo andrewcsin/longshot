@@ -459,7 +459,7 @@ impl Services {
         ipc_in_mod(cx, "connect()")?;
         let id = cx.mod_id.clone();
         let patterns = self.manifest(id.as_str()).map(|m| m.ipc.clone()).unwrap_or_default();
-        if !self.holds(&id, "ipc") || patterns.is_empty() {
+        if !self.holds_p(&id, Permission::Ipc) || patterns.is_empty() {
             return Err(ApiError::new(
                 ErrorClass::Permission,
                 "longshot/ipc connect() needs the permission \"ipc\" and the endpoints in mod.toml's \"ipc\" (Longshot's \

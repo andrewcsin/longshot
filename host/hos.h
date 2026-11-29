@@ -23,13 +23,13 @@ typedef struct HleCount { const char *name; volatile long calls, listed; long be
 extern int hos_hle_stats;
 void hos_hle_counted(HleCount *h, void (*fn)(Ctx *c), Ctx *c);
 #define HLE(sym) \
-    static void hle_##sym(Ctx *c); \
+    static void hle_##sym(Ctx *c __attribute__((unused))); \
     void imp_##sym(Ctx *c) { \
-        static HleCount h = {#sym}; \
+        static HleCount h = {.name = #sym}; \
         if (hos_hle_stats) hos_hle_counted(&h, hle_##sym, c); \
         else hle_##sym(c); \
     } \
-    static void hle_##sym(Ctx *c)
+    static void hle_##sym(Ctx *c __attribute__((unused)))
 /* HOS_GAME_VERSION: the game update the address hooks below are for, from the build (build.py reads the main
    module's build id). An update moves the game's functions, so a hook compiles the address of the version it is
    for and the other version's hooks are left out (ENTRY_HOOKs: the address is not in the lift; SPLICE_AFTERs:

@@ -138,6 +138,8 @@ struct Options {
     int audio_output = 0; // (longshot) the speakers the game mixes for: 0 Auto (the default output's), 1 Stereo, 2 5.1, 3 Mono; layout read at the start (host/nn_audio.c; HOS_AUDIO_CHANNELS)
     int volume = 100;     // (longshot) the game's sound in percent, 0 to 100 (host/nn_audio.c: HOS_OPT_VOLUME, 27)
     int mute_background = 0;   // (longshot) no sound while another window has the focus (host/nn_audio.c: HOS_OPT_MUTE_BACKGROUND, 28)
+    int pause_background = 0;  // (longshot) the game held while another window has the focus or it is minimised (system/gameplay's
+                               // pause_in_background; host/background_pause.c, HOS_OPT_PAUSE_BACKGROUND 170)
     int game_lang = 0;    // the game's language (vk_menu_i18n.h game_lang_code): language.txt's, not kept in the options file
     int menu_lang = 0;    // this menu's language: 0 Auto (the game's own, language.txt), else the menu's languages[menu_lang - 1]
                           // (vk_menu_i18n.cpp). Saved as menu_language

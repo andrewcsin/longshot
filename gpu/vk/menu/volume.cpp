@@ -1,5 +1,6 @@
 // The Insert menu's game volume rows (#1633): the Audio tab's first two, how loud the game plays and whether it is
-// silent while another window has the focus.
+// silent while another window has the focus. Mute in background is on, and locked on, while the Gameplay tab's Pause in
+// background is (menu/gameplay.cpp): a held game makes no sound either way, and the moment before a hold is silent too.
 #include "menu_module.h"
 
 #include <string>

@@ -93,6 +93,12 @@ enum { HOS_OPT_DLSS_JITTER_W = 24, HOS_OPT_DLSS_JITTER_H, HOS_OPT_DLSS_JITTER_PH
 /* (longshot) the Audio tab's rows (host/nn_audio.c reads them every 100 ms): the volume in percent, and no sound while
    another window has the focus */
 enum { HOS_OPT_VOLUME = 27, HOS_OPT_MUTE_BACKGROUND };
+/* (longshot) Pause in background, HOS_OPT_PAUSE_BACKGROUND, 170 (host/background_pause.c: system/gameplay's
+   pause_in_background, read from the game's settings; the number only names it): 1 the game held while its window is
+   behind another one or minimised. While it is on, the host keeps the sound off and the controller from playing behind
+   other windows (host/nn_audio.c, host/nn_hid.c). HOS_OPT_BACKGROUND_PAUSED, 171: set by the host (rx_option_set), never
+   read: the game was held and goes on, so the present after it ends no frame (gpu/vk/vk_fps.cpp). */
+enum { HOS_OPT_PAUSE_BACKGROUND = 170, HOS_OPT_BACKGROUND_PAUSED = 171 };
 /* (49 and 50 were Walk mode and Walk speed, 97 the Sprint row: the sprint-walk system mod's settings now (game/mods/sprint-walk),
    which keep the numbers only as their legacy ids, for input recordings made before. Not reused) */
 /* (longshot) the HDR setting set to Native (host/nn_vi.c QueryDisplayHdrStatus and QueryDisplayHdrPaperWhite; the renderer

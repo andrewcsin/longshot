@@ -139,7 +139,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | | Headset | Off, On: the game on a screen in an OpenXR headset (after a restart; [what it needs](advanced.md#headset)) | Off |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
-| | Mute in background | Off, On | Off |
+| | Mute in background | Off, On; on, and locked, while Pause in background (Gameplay) is on | Off |
 | | Output device | Default or a named Windows playback device; applies live | Default |
 | | Speaker layout | Auto, Stereo, 5.1, Mono (layout changes after a restart; Mono/Stereo live on stereo output) | Auto |
 | | Controller speaker | Opens the Controller speaker page, for a DualSense on a USB cable: Speaker volume (0% to 200%, in steps of 10; 100%), Controller sync (-100 ms to 150 ms, in steps of 10: below 0 the TV waits, above 0 the controller waits; 0 ms), Headphones on the controller (Off, Controller sounds, All sound; All sound), Headphone volume (0% to 100%, in steps of 10; 80%), then where each kind of sound plays (Off, Controller only, Controller + TV): Navi's voice (Controller only), Navi's flight sounds (Controller + TV), Z-targeting (Controller only), Ocarina (Controller + TV), Pick-ups (Controller only), Items (Controller + TV), Fairies (Controller + TV), Menu sounds (Controller only), Stone of Agony (Controller only), Low health alarm (Controller only), Fishing (Controller only), Bottles (Controller only) | |
@@ -154,6 +154,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Menu size | Small, Medium, Large | Medium |
 | | Menu theme | Modern dark, Classic (the game's own tan and gold); the menu, the FPS counter and the start-up screen | Modern dark |
 | | Game speed | Per frame, Real time | Real time |
+| | Pause in background | Off, On: the game stops while another window has the focus or its window is minimised (no picture, no sound, the processor and graphics card nearly idle) and goes on where it was when you come back. Turns Mute in background on and Controller in background off, and keeps them so while on | Off |
 | | Field of view | 50% to 150%, in steps of 5; applies immediately during gameplay | 100% (original) |
 | | Text speed | Normal, 2x, 4x, Instant | Normal |
 | | Text size | Original, 110%, 125%, 150%, 175% (dialogue, Navi and signs) | Original |
@@ -164,7 +165,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Skip opening | Off, On (skips the new-game opening: the story movie and Navi waking Link; later cutscenes and the title screen stay) | Off |
 | | Discord status | Opens the Discord status page ([Discord status](#discord-status)): Status text, Picture, Picture's text, Discord application id, Let mods set my Discord status (Off, On) | |
 | | Bug report | Saves a report into a new folder in `bug-reports` | |
-| Controls | Controller in background | Off, On | Off |
+| Controls | Controller in background | Off, On; off, and locked, while Pause in background (Gameplay) is on | Off |
 | | Mouse camera | As the stick, Native, Off | As the stick |
 | | Disable camera centering | Off, On | Off |
 | | Mouse sensitivity | 0.10 to 5.00, in steps of 0.10 | 1.00 |
@@ -218,7 +219,10 @@ For a live preview while adjusting Custom HUD placement, use the compact menu. R
 
 The **Debug** tab is for testing. Its **Debug tools** (or `LONGSHOT_SET=system/cheats:debug_tools=1` in `longshot_env.txt`) add flight, a free
 camera, teleport, the inventory and the other tools below the row. Its **Developer** rows are workarounds to try when a
-helper asks you to.
+helper asks you to. Ammunition fits in its bag, as in the game: adding Deku Sticks, Deku Nuts, Bombs, Bombchus, Deku
+Seeds or Arrows when Link has no bag for them gives the smallest bag first (a Bomb Bag, Bullet Bag or Quiver comes
+filled). The Inventory's Upgrades hold the bigger bags. Empty Bottle counts the empty bottles Link carries, and Left
+takes one away; a bottle with something in it stays.
 
 ## About some settings
 

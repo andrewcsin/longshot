@@ -462,7 +462,9 @@ fn shaders_held(d: &Path) -> bool {
 }
 
 fn program_cache_held(d: &Path) -> bool {
-    ["longshot_programs.bin.lock", "longshot_programs.zst.bin.lock"].iter().any(|l| locked(&d.join(l)))
+    ["longshot_programs.bin.lock", "longshot_programs.zst.bin.lock", "longshot_programs.fallback.bin.lock"]
+        .iter()
+        .any(|l| locked(&d.join(l)))
 }
 
 /// Whether a last use `t` is within [`MIN_AGE`] of now (a play's start marks what it uses).
@@ -794,6 +796,11 @@ mod tests {
         assert!(!Shaders.remove(&places, &e).unwrap());
         assert!(path.is_dir());
         drop(lease);
+        let fallback = std::fs::File::create(path.join("longshot_programs.fallback.bin.lock")).unwrap();
+        fallback.lock().unwrap();
+        assert!(Shaders.entries(&places)[0].held);
+        assert!(!Shaders.remove(&places, &e).unwrap());
+        drop(fallback);
         // (a child another test spawns at that moment holds a copy of the lock's open file between its fork and its
         // exec, and a flock lives while any copy does: the folder is kept until that copy closes, so try a while)
         let deadline = std::time::Instant::now() + Duration::from_secs(10);

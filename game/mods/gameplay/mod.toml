@@ -33,6 +33,16 @@ abi = ["renderer", "host"]
 place = { tab = "gameplay", before = "bug_report", order = 300 }
 
 [[settings]]
+id = "pause_in_background"
+type = "toggle"
+label = "Pause in background"
+help = "Stops the game while another window has the focus or the game's window is minimised: no picture, no sound, and the PC's processor and graphics card left nearly idle. It goes on where it was when you switch back. While it is on, the game is silent behind other windows and the controller does not play it from behind (Mute in background and Controller in background give way to it)."
+store = "options"
+presetExempt = true
+abi = ["renderer", "host"]
+place = { tab = "gameplay", before = "bug_report", order = 305 }
+
+[[settings]]
 id = "nfc_tag"
 type = "choice"
 options = ["None"]

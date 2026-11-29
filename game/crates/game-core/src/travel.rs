@@ -1257,6 +1257,13 @@ pub const INVENTORY_ITEMS: &[&str] = &[
     "Item_AgonyStone",
     "Item_Token_Gerudo",
     "Item_Token_Gold",
+    // More Upgrades (after the rest: an item's place is in its edits' codes, so new items go last)
+    "Item_StickBag_Small",
+    "Item_StickBag_Medium",
+    "Item_StickBag_Large",
+    "Item_NutBag_Small",
+    "Item_NutBag_Medium",
+    "Item_NutBag_Large",
 ];
 
 /// Other spellings the game might use for the same items: logged once with the counts, for checking
@@ -1343,11 +1350,221 @@ pub(crate) fn pouch_change(g: &mut GuestCtx<'_>, name: &str, delta: i32) -> Opti
     crate::items::pouch_change(g, name, delta)
 }
 
-/// An Inventory page item's count (`game_item_count`): a song's learned flag (0 or 1), a mask under either spelling
-/// (the larger), any other its pouch count; `None` when not known.
+/// Ammunition and the bags that hold it, smallest first. The game keeps as many as the largest bag held holds and
+/// clamps an add past it, so with no bag an add does nothing (the Debug tab's amounts stayed 0: #871, #2335). Seen in
+/// the game: a Bomb Bag given comes with 20 bombs (the bigger ones 30, 40; Bombchus need one too), a Bullet Bag with 30
+/// seeds, a Quiver with 30 arrows (40, 50); the smallest Deku Stick or Nut Bag comes empty (it holds 10 sticks, 20
+/// nuts), the bigger ones filled (20 sticks, 30 nuts).
+pub const AMMO_BAGS: &[(&str, [&str; 3])] = &[
+    ("Item_DekuStick", ["Item_StickBag_Small", "Item_StickBag_Medium", "Item_StickBag_Large"]),
+    ("Item_DekuNut", ["Item_NutBag_Small", "Item_NutBag_Medium", "Item_NutBag_Large"]),
+    ("Item_Bomb", ["Item_BombBag_Small", "Item_BombBag_Medium", "Item_BombBag_Large"]),
+    ("Item_Bombchu", ["Item_BombBag_Small", "Item_BombBag_Medium", "Item_BombBag_Large"]),
+    ("Item_DekuSeed", ["Item_BulletBag_Small", "Item_BulletBag_Medium", "Item_BulletBag_Large"]),
+    ("Item_Arrow_Normal", ["Item_Quiver_Small", "Item_Quiver_Medium", "Item_Quiver_Large"]),
+];
+
+/// A removal of `-delta` cut to what Link holds (`held`, `None` not known): the game refuses one of more, whole
+/// (status 3: Bombchus -3 with 2 held stayed 2). An add is as it is.
+#[must_use]
+pub fn removal_cut(delta: i32, held: Option<i32>) -> i32 {
+    match held {
+        Some(h) if delta < 0 && h >= 0 && -delta > h => -h,
+        _ => delta,
+    }
+}
+
+/// The bag an add of ammunition `name` needs first: the smallest of its bags, when none of them is held (`counts`, each
+/// bag's count in [`AMMO_BAGS`]' order, `None` not known; with none known, none is given). `None` for anything else.
+#[must_use]
+pub fn bag_needed(name: &str, counts: [Option<i32>; 3]) -> Option<&'static str> {
+    let (_, bags) = AMMO_BAGS.iter().find(|(ammo, _)| *ammo == name)?;
+    let known = counts.iter().any(Option::is_some);
+    let held = counts.iter().any(|c| c.is_some_and(|n| n > 0));
+    (known && !held).then_some(bags[0])
+}
+
+/// Adds or removes ammunition or any other pouch content (the C's `oot_pouch_add`): the event's status, `None` when
+/// nothing was sent. An add of ammunition with none of its bags held gives the smallest bag first (the add alone would
+/// be clamped to nothing), then the add, which the game applies after it. A removal is cut to what Link holds
+/// ([`removal_cut`]).
+pub(crate) fn pouch_add(g: &mut GuestCtx<'_>, name: &str, delta: i32) -> Option<i32> {
+    let delta = if delta < 0 { removal_cut(delta, pouch_count(g, name)) } else { delta };
+    if delta == 0 {
+        return None;
+    }
+    if delta > 0
+        && let Some((_, bags)) = AMMO_BAGS.iter().find(|(ammo, _)| *ammo == name)
+    {
+        let counts = bags.map(|b| pouch_count(g, b));
+        if let Some(bag) = bag_needed(name, counts) {
+            let status = pouch_change(g, bag, 1).unwrap_or(-1);
+            log::info(&format!("cheats: {name} needs a bag: gave {bag} first (event status {status})"));
+        }
+    }
+    pouch_change(g, name, delta)
+}
+
+// ---- bottles ----
+
+/// Bottles. The game keeps them in five slots, not as a pouch content: its count by name reads 0 for `Item_Bottle`,
+/// `Weapon_Bottle` and every `Item_Bottle_*` with bottles held, and it refuses the removal of one (status 3), so the
+/// Empty Bottle row showed 0 and Left did nothing (#803, #2335). Slot X (A to E) is the struct
+/// `PlayerStatus.AssignableItem.BottleInfo.BottleX`: the Bool `.IsValid` (a bottle is there) and the Enum `.BottleItem`
+/// (what is in it, by the hash of its name: Empty, RedPotion, GreenPotion, BluePotion, BlueFire, Fish, Letter, BigPoe,
+/// Poe, Bug, Fairy, MaxMilk, HalfMilk; Empty while no bottle is there too). Seen in the game: `Item_Bottle` +1 (the add,
+/// which stays the game's own) set BottleA's IsValid, then BottleB's, each with Empty, and added 1 to
+/// [`BOTTLES_HELD`], which the HUD reads to show the bottle button (at 1 or more).
+/// `PlayerStatus.AssignableItem.Child` and `.Adult` (Enum) name the item on the item button for each age, a bottle by
+/// its slot ("BottleB").
+pub const BOTTLE_ITEM: &str = "Item_Bottle";
+/// The bottles' slots.
+pub const BOTTLE_SLOTS: [&str; 5] = ["BottleA", "BottleB", "BottleC", "BottleD", "BottleE"];
+/// An Int whose name is not known: the bottles held.
+pub const BOTTLES_HELD: u32 = 0x8a5e_eacf;
+/// The item buttons' Enums, each naming a bottle by its slot when one is on it.
+const BOTTLE_BUTTONS: [&str; 2] = ["PlayerStatus.AssignableItem.Child", "PlayerStatus.AssignableItem.Adult"];
+
+/// The five slots: a bottle there, what is in it (the hash of its name), and the slot it was in when read (`None`:
+/// none, taken).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bottles {
+    /// A bottle in each slot.
+    pub valid: [bool; 5],
+    /// What each holds.
+    pub item: [u32; 5],
+    /// The slot each came from.
+    pub from: [Option<usize>; 5],
+}
+
+fn name_hash(name: &str) -> u32 {
+    crate::flags::hash(name.as_bytes())
+}
+
+fn bottle_flag(slot: usize, member: &str) -> u32 {
+    name_hash(&format!("PlayerStatus.AssignableItem.BottleInfo.{}.{member}", BOTTLE_SLOTS[slot]))
+}
+
+impl Bottles {
+    /// The five slots as the game has them: `None` when no save is loaded (no such flags).
+    #[must_use]
+    pub fn read(mgr: GameData) -> Option<Self> {
+        let mut b = Bottles { valid: [false; 5], item: [0; 5], from: [None; 5] };
+        for i in 0..BOTTLE_SLOTS.len() {
+            b.valid[i] = mgr.bool(bottle_flag(i, "IsValid"))?;
+            b.item[i] = u32::try_from(mgr.number(FlagKind::Enum, bottle_flag(i, "BottleItem"))?).ok()?;
+            b.from[i] = Some(i);
+        }
+        Some(b)
+    }
+
+    /// The empty bottles held.
+    #[must_use]
+    pub fn empty(&self) -> i32 {
+        let empty = name_hash("Empty");
+        (0..5).filter(|&i| self.valid[i] && self.item[i] == empty).count() as i32
+    }
+
+    /// Takes up to `n` empty bottles, one at a time: the last empty one goes, and the last bottle held moves into its
+    /// slot, so the bottles held stay the first slots (the game gives the next bottle the first slot not held). How
+    /// many were taken.
+    pub fn take(&mut self, n: i32) -> i32 {
+        let empty = name_hash("Empty");
+        let mut taken = 0;
+        while taken < n {
+            let (mut last, mut hole) = (None, None);
+            for i in 0..5 {
+                if self.valid[i] {
+                    last = Some(i);
+                    if self.item[i] == empty {
+                        hole = Some(i);
+                    }
+                }
+            }
+            let (Some(hole), Some(last)) = (hole, last) else { break };
+            self.item[hole] = self.item[last];
+            self.from[hole] = self.from[last];
+            self.valid[last] = false;
+            self.item[last] = empty;
+            self.from[last] = None;
+            taken += 1;
+        }
+        taken
+    }
+}
+
+/// Left on the Empty Bottle row: `n` empty bottles taken ([`Bottles::take`]) and written with the game's setters, which
+/// the next save keeps: each slot changed, an item button that named a bottle moved or taken (to its new slot, or Empty:
+/// no item), and the bottles held, lowered by as many (not below 0). How many were taken, `None` when nothing was
+/// written for want of a save or a setter.
+pub(crate) fn bottles_remove(g: &mut GuestCtx<'_>, n: i32) -> Option<i32> {
+    let missing = [
+        (Location::flags_setBool, "the game's Bool setter"),
+        (Location::flags_setEnum, "the game's Enum setter"),
+        (Location::flags_addInt, "the game's Int adder"),
+    ]
+    .into_iter()
+    .find(|(l, _)| l.func().is_none())
+    .map(|(_, what)| what);
+    let mgr = GameData::current();
+    let (Some(mgr), None) = (mgr, missing) else {
+        log::info(&format!("cheats: bottles: {} not found", missing.unwrap_or("the game data manager")));
+        return None;
+    };
+    let was = Bottles::read(mgr)?;
+    let mut now = was;
+    let taken = now.take(n);
+    let mut failed: Option<String> = None;
+    let mut fail = |r: Result<(), crate::flags::FlagError>| {
+        if let Err(e) = r {
+            failed.get_or_insert(e.to_string());
+        }
+    };
+    if taken > 0 {
+        for i in 0..5 {
+            if now.item[i] != was.item[i] {
+                fail(mgr.set_enum_queued(g, bottle_flag(i, "BottleItem"), now.item[i]));
+            }
+            if now.valid[i] != was.valid[i] {
+                fail(mgr.set_bool_queued(g, bottle_flag(i, "IsValid"), now.valid[i]));
+            }
+        }
+        for button in BOTTLE_BUTTONS {
+            let Some(on) = mgr.number(FlagKind::Enum, name_hash(button)) else { continue };
+            let Some(i) = (0..5).find(|&i| on == i64::from(name_hash(BOTTLE_SLOTS[i]))) else { continue };
+            // (where slot i's bottle is now)
+            let to = (0..5).find(|&j| now.valid[j] && now.from[j] == Some(i));
+            if to != Some(i) {
+                fail(mgr.set_enum_queued(g, name_hash(button), name_hash(to.map_or("Empty", |j| BOTTLE_SLOTS[j]))));
+            }
+        }
+    }
+    let held = mgr.number(FlagKind::Int, BOTTLES_HELD).unwrap_or(0);
+    if taken > 0 && held > 0 {
+        fail(mgr.add_int_queued(g, BOTTLES_HELD, -(held.min(i64::from(taken)) as i32)));
+    }
+    let line: String = (0..5)
+        .map(|i| if now.valid[i] { char::from(b'A' + now.from[i].unwrap_or(0) as u8) } else { '.' })
+        .collect();
+    log::info(&format!(
+        "cheats: bottles: took {taken} empty of {n} asked (slots now {line}, by the slot each came from; bottles held \
+         before {held}){}",
+        failed.as_ref().map(|f| format!(", stopped: {f}")).unwrap_or_default()
+    ));
+    failed.is_none().then_some(taken)
+}
+
+/// An Inventory page item's count (`game_item_count`): a song's learned flag (0 or 1), the empty bottles held (the
+/// bottles' slots: [`Bottles`]), a mask under either spelling (the larger), any other its pouch count; `None` when not
+/// known.
 pub fn item_count(g: &mut GuestCtx<'_>, name: &str) -> Option<i32> {
     if let Some(song) = song_flag(name) {
         return GameData::current().and_then(|m| m.bool(song)).map(i32::from);
+    }
+    if name == BOTTLE_ITEM
+        && let Some(b) = GameData::current().and_then(Bottles::read)
+    {
+        return Some(b.empty());
     }
     let n = pouch_count(g, name);
     match mask_alias(name) {
@@ -1564,6 +1781,42 @@ mod tests {
         assert_eq!(q.state(third), TicketState::Gone);
         assert_eq!(q.take(), None, "a cancelled ask is not taken");
         assert_eq!(q.state(Ticket(0)), TicketState::Gone);
+    }
+
+    #[test]
+    fn ammunition_gets_its_smallest_bag_first_and_a_removal_is_cut_to_what_is_held() {
+        assert_eq!(bag_needed("Item_Bomb", [Some(0), Some(0), Some(0)]), Some("Item_BombBag_Small"));
+        assert_eq!(bag_needed("Item_Bombchu", [Some(0), Some(1), Some(0)]), None, "a bag is held");
+        assert_eq!(bag_needed("Item_DekuStick", [Some(0), None, None]), Some("Item_StickBag_Small"));
+        assert_eq!(bag_needed("Item_Arrow_Normal", [None, None, None]), None, "nothing known: no bag given");
+        assert_eq!(bag_needed("Item_Hookshot", [Some(0), Some(0), Some(0)]), None, "no ammunition");
+        assert_eq!(removal_cut(-3, Some(2)), -2);
+        assert_eq!(removal_cut(-3, Some(5)), -3);
+        assert_eq!(removal_cut(-3, None), -3);
+        assert_eq!(removal_cut(4, Some(0)), 4);
+        for (_, bags) in AMMO_BAGS {
+            for bag in bags {
+                assert!(INVENTORY_ITEMS.contains(bag), "{bag} is on the inventory page");
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_bottle_taken_moves_the_last_bottle_into_its_slot() {
+        let empty = name_hash("Empty");
+        let fish = name_hash("Fish");
+        let mut b = Bottles {
+            valid: [true, true, true, false, false],
+            item: [empty, fish, empty, empty, empty],
+            from: [Some(0), Some(1), Some(2), Some(3), Some(4)],
+        };
+        assert_eq!(b.empty(), 2);
+        assert_eq!(b.take(1), 1);
+        assert_eq!(b.valid, [true, true, false, false, false], "the last empty one went");
+        assert_eq!(b.take(5), 1);
+        assert_eq!(b.valid, [true, false, false, false, false]);
+        assert_eq!((b.item[0], b.from[0]), (fish, Some(1)), "the fish moved into the first slot");
+        assert_eq!(b.take(1), 0, "a bottle with something in it stays");
     }
 
     #[test]

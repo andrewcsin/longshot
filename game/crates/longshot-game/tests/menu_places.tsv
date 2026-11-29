@@ -71,6 +71,7 @@ inventory_items	system/cheats	debug		101	debug_tools
 inventory_masks	system/cheats	debug		102	debug_tools	
 inventory_upgrades	system/cheats	debug		103	debug_tools	
 inventory_quest	system/cheats	debug		104	debug_tools	
+inventory_more_upgrades	system/cheats	debug		105	debug_tools	
 inventory_amount	system/cheats	debug		106	debug_tools	
 grass_distance	system/grass	graphics	detail	0	anisotropic_filtering	
 sim_turf_global_multipliers	system/grass	sim_turf_settings		10		

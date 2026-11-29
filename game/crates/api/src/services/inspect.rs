@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Value as J, json};
 
+use crate::bindings::Permission;
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult};
 use crate::value::{Json, Value};
@@ -283,7 +284,7 @@ impl Services {
     /// Whether a running mod holds `mods.inspect` or `mods.control`: the view is worth making.
     #[must_use]
     pub fn inspect_wanted(&self) -> bool {
-        self.running_ids().iter().any(|id| self.holds(id, "mods.inspect") || self.holds(id, "mods.control"))
+        self.held_by_any_p(Permission::ModsInspect) || self.held_by_any_p(Permission::ModsControl)
     }
 
     /// The view, set after the loader's frame.

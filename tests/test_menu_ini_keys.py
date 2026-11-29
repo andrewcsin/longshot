@@ -153,6 +153,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "nvidia_reflex": "&opts.reflex",
     "output_device": "&output_pick",
     "output_res": "&opts.output_res",
+    "pause_in_background": "&opts.pause_background",   # (2026-11-28)
     "pipelines_built_line": "&opts.fps_dev_show[7]",
     "present_queue": "&opts.present_queue",
     "quality_preset": "&opts.preset",
@@ -277,7 +278,8 @@ GAME_NOT_SAVED = {"heart_protection", "no-clip_flight", "free_camera", "movement
                   # (the Debug tools' actions and inventory, the cheats mod's rows for the run: game/mods/cheats debug_tab.rs)
                   "mark_position", "return_to_mark", "clock_hour", "set_time", "pouch_item", "pouch_change",
                   "change_quantity", "teleport_to", "teleport", "switch_age", "inventory_equipment", "inventory_items",
-                  "inventory_masks", "inventory_upgrades", "inventory_quest", "inventory_amount",
+                  "inventory_masks", "inventory_upgrades", "inventory_quest", "inventory_more_upgrades",
+                  "inventory_amount",
                   # (the grass system mod's Reset current area button)
                   "sim_turf_reset_area"}
 

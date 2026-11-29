@@ -50,6 +50,10 @@ _Static_assert(sizeof(HosMotionState) == sizeof(((MovieMotion *)0)->v), "a motio
 #include "../game/game.h"   /* (the game's hooks this file calls) */
 #include "pad_mods.h"   /* (the mods' controller: hos_pad_hook, hos_pointer_held) */
 #include "game_settings.h"   /* the game's settings snapshot */
+/* Controller in background (system/controls), off while Pause in background (system/gameplay) is on: a held game is not
+   played from behind (host/background_pause.c) */
+#define PADS_IN_BACKGROUND_SETTING \
+    (HOS_SETTING(controller_in_background, 4, 0) && !HOS_SETTING(pause_in_background, HOS_OPT_PAUSE_BACKGROUND, 0))
 
 enum { B_A = 0, B_B, B_X, B_Y, B_LS, B_RS, B_L, B_R, B_ZL, B_ZR, B_PLUS, B_MINUS, B_LEFT, B_UP, B_RIGHT, B_DOWN };
 /* (a script's or the control bridge's SPRINT, host/control.c: Sprint's key held, for test runs; npad_states takes it out
@@ -1499,7 +1503,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
         static const char *env;
         static int looked;
         if (!looked) looked = 1, env = getenv("HOS_INPUT_BACKGROUND");
-        if (pads_in_background(env, HOS_SETTING(controller_in_background, 4, 0))) pads_read(buttons, stick, NULL), sprint_now = pad_sprint_down();
+        if (pads_in_background(env, PADS_IN_BACKGROUND_SETTING)) pads_read(buttons, stick, NULL), sprint_now = pad_sprint_down();
         hud_shortcut(0, 0);
         game_walk_read(0, 0);   /* (behind: a toggled walk is kept) */
         goto done;
@@ -1652,7 +1656,7 @@ static void npad_states(Ctx *c) {
         static const char *env;
         static int looked;
         if (!looked) looked = 1, env = getenv("HOS_INPUT_BACKGROUND");
-        if (game_in_front() || pads_in_background(env, HOS_SETTING(controller_in_background, 4, 0))) {
+        if (game_in_front() || pads_in_background(env, PADS_IN_BACKGROUND_SETTING)) {
             uint64_t menu_buttons = 0;
             int32_t menu_stick[4] = {0, 0, 0, 0};
             pads_read(&menu_buttons, menu_stick, NULL);
@@ -1668,7 +1672,7 @@ static void npad_states(Ctx *c) {
         const int menu_open = hos_input_held();
         const uint64_t enabled = hos_hold_toggles(game_settings()) &
                                  ~((1ULL << B_PLUS) | (1ULL << B_MINUS));
-        const int pads_behind = pads_in_background(getenv("HOS_INPUT_BACKGROUND"), HOS_SETTING(controller_in_background, 4, 0));
+        const int pads_behind = pads_in_background(getenv("HOS_INPUT_BACKGROUND"), PADS_IN_BACKGROUND_SETTING);
         const int reset = InterlockedExchange(&toggle_reset, 0) || menu_open || (enabled && !(sprint_excluded ? game_in_front() : input_in_front) &&
                           !pads_behind);
         /* Pause/map must release shield/aim before the game's menu reads input. */
@@ -1808,7 +1812,7 @@ HLE(_ZN2nn3hid22GetSixAxisSensorStatesEPNS0_18SixAxisSensorStateEiRKNS0_19SixAxi
     int hos_input_movie_active(void);
     int hos_input_movie_playing(void);
     int hos_input_movie_gyro(MovieMotion *h, int max, int live);
-    const int counts = motion_counts(game_in_front(), background_env, HOS_SETTING(controller_in_background, 4, 0)) && !hos_input_movie_playing();
+    const int counts = motion_counts(game_in_front(), background_env, PADS_IN_BACKGROUND_SETTING) && !hos_input_movie_playing();
     int live = count && counts ? hos_sdl_motion_history(h, count) : 0;
     if (hos_input_movie_active()) {   /* (HOS_INPUT_RECORD / HOS_INPUT_PLAY: the readings handed out, recorded, or the recording's) */
         MovieMotion mm[HOS_MOTION_HISTORY];
@@ -1859,7 +1863,7 @@ HLE(_ZN2nn3hid22GetSixAxisSensorStatesEPNS0_18SixAxisSensorStateEiRKNS0_19SixAxi
 int hos_pad_motion(float accel[3], float gyro[3]) {
     int hos_sdl_motion_history(HosMotionSample *out, int max);   /* pad_sdl.c */
     HosMotionSample h;
-    if (!motion_counts(game_in_front(), getenv("HOS_INPUT_BACKGROUND"), HOS_SETTING(controller_in_background, 4, 0)) || hos_sdl_motion_history(&h, 1) != 1)
+    if (!motion_counts(game_in_front(), getenv("HOS_INPUT_BACKGROUND"), PADS_IN_BACKGROUND_SETTING) || hos_sdl_motion_history(&h, 1) != 1)
         return 0;
     memcpy(accel, h.st.accel, sizeof h.st.accel);
     memcpy(gyro, h.st.gyro, sizeof h.st.gyro);

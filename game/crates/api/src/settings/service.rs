@@ -1275,6 +1275,9 @@ impl Settings {
 
     /// The native mod's settings that changed since its last frame (its `setting_changed` calls).
     pub fn take_native_changes(&mut self, id: &crate::call::ModId) -> Vec<String> {
+        if self.native_changes.is_empty() {
+            return Vec::new(); // (the frame's usual case: no lookup)
+        }
         self.native_changes.remove(id.as_str()).unwrap_or_default()
     }
 
@@ -1295,9 +1298,20 @@ impl Settings {
     /// manifests.
     pub fn fire(
         &mut self,
-        _main: &MainThread,
+        main: &MainThread,
         storage: &mut Storage,
         running: &[(String, Arc<ModManifest>)],
+    ) -> Vec<(String, &'static str, Value)> {
+        self.fire_with(main, storage, || running.to_vec())
+    }
+
+    /// [`Settings::fire`], `running` asked for only when there is something to tell (a save's change, a change
+    /// queued): a frame with nothing to tell makes no list.
+    pub fn fire_with(
+        &mut self,
+        _main: &MainThread,
+        storage: &mut Storage,
+        running: impl FnOnce() -> Vec<(String, Arc<ModManifest>)>,
     ) -> Vec<(String, &'static str, Value)> {
         let edits =
             std::mem::take(&mut *self.menu.shared.edits.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
@@ -1321,6 +1335,9 @@ impl Settings {
             }
         }
         let serial = storage.save_serial();
+        // (the running mods' list made only when there is something to tell: a frame with no change makes nothing)
+        let running = if serial != self.save_seen || !self.changes.is_empty() { running() } else { Vec::new() };
+        let running = running.as_slice();
         if serial != self.save_seen {
             self.save_seen = serial;
             for (id, m) in running {
@@ -1558,6 +1575,31 @@ mod tests {
         assert_eq!(p.field("mod"), Some(&Value::String("mooki/a".into())));
         assert_eq!(p.field("id"), Some(&Value::String("speed".into())));
         assert_eq!(p.field("value"), Some(&Value::Json(Json::parse("7").unwrap())));
+    }
+
+    #[test]
+    fn a_frame_with_nothing_to_tell_asks_for_no_list_of_the_running_mods() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let mut st = storage();
+        let mut s = Settings::new(Arc::new(MemOptions::with(&[])), Box::new(|_, _| None));
+        let m = man();
+        s.attach(&main, &mut st, "system/x", &m);
+        let _ = s.fire(&main, &mut st, &[("system/x".into(), Arc::clone(&m))]);
+        let asked = std::cell::Cell::new(false);
+        let told = s.fire_with(&main, &mut st, || {
+            asked.set(true);
+            Vec::new()
+        });
+        assert!(told.is_empty());
+        assert!(!asked.get(), "nothing changed: the list is not made");
+        s.set(&main, &mut st, "system/x", &m, "speed", &J::from(7)).unwrap();
+        let told = s.fire_with(&main, &mut st, || {
+            asked.set(true);
+            vec![("system/x".into(), Arc::clone(&m))]
+        });
+        assert!(asked.get(), "a change: the list is made");
+        assert_eq!(told.len(), 1);
     }
 
     #[test]

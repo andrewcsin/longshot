@@ -110,7 +110,11 @@ struct Table {
     /// The handle being called now, and the thread calling it.
     running: Option<(u64, usize)>,
     /// The list a run calls, made at the first run after an add or a remove: a run copies a count, not the list.
-    snap: Option<Arc<[(u64, PhaseFn)]>>,
+    /// Each with its order, for the check that it was not removed since.
+    snap: Option<Arc<[(i32, u64, PhaseFn)]>>,
+    /// Removals so far: a run whose callbacks removed none checks nothing more (O(1) a callback), and one after a
+    /// removal finds each in `added` by its (order, seq) (a binary search: `added` is sorted by it, and seq is the handle).
+    removed: u64,
 }
 
 struct Phases {
@@ -121,7 +125,7 @@ struct Phases {
 }
 
 static PHASES_STATE: Phases = Phases {
-    tables: Mutex::new(([const { Table { added: Vec::new(), running: None, snap: None } }; PHASES], 0)),
+    tables: Mutex::new(([const { Table { added: Vec::new(), running: None, snap: None, removed: 0 } }; PHASES], 0)),
     done: Condvar::new(),
     live: [const { AtomicUsize::new(0) }; PHASES],
     thread: [const { AtomicUsize::new(0) }; PHASES],
@@ -187,6 +191,7 @@ pub fn remove(handle: PhaseHandle) {
         if let Some(at) = t.added.iter().position(|a| a.handle == handle.0) {
             t.added.remove(at);
             t.snap = None;
+            t.removed += 1;
             PHASES_STATE.live[p].store(t.added.len(), Ordering::Release);
         }
     }
@@ -212,10 +217,12 @@ pub fn run(phase: Phase, frame: u64) {
     let list = {
         let t = &mut g.0[p];
         let added = &t.added;
-        Arc::clone(t.snap.get_or_insert_with(|| added.iter().map(|a| (a.handle, Arc::clone(&a.f))).collect()))
+        Arc::clone(t.snap.get_or_insert_with(|| added.iter().map(|a| (a.order, a.handle, Arc::clone(&a.f))).collect()))
     };
-    for (handle, f) in list.iter() {
-        if !g.0[p].added.iter().any(|a| a.handle == *handle) {
+    let removed = g.0[p].removed;
+    for (order, handle, f) in list.iter() {
+        let t = &g.0[p];
+        if t.removed != removed && t.added.binary_search_by_key(&(*order, *handle), |a| (a.order, a.seq)).is_err() {
             continue; // (removed since the copy)
         }
         g.0[p].running = Some((*handle, mine));
@@ -271,6 +278,37 @@ mod tests {
         remove(c);
         let got: Vec<_> = seen.lock().unwrap().iter().filter(|(_, f)| *f == 7 || *f == 8).copied().collect();
         assert_eq!(got, [("a", 7), ("b", 7), ("c", 7), ("a", 8), ("c", 8)]);
+    }
+
+    #[test]
+    fn a_callback_removed_by_another_during_the_run_is_not_called() {
+        static LATER: std::sync::OnceLock<PhaseHandle> = std::sync::OnceLock::new();
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let s = Arc::clone(&seen);
+        let first = add(
+            Phase::Acquire,
+            -900,
+            Arc::new(move |_: &MainThread, frame: u64| {
+                if frame == 31
+                    && let Some(h) = LATER.get()
+                {
+                    remove(*h);
+                }
+                s.lock().unwrap().push(("first", frame));
+            }),
+        );
+        let s = Arc::clone(&seen);
+        let later = add(
+            Phase::Acquire,
+            -800,
+            Arc::new(move |_: &MainThread, frame: u64| s.lock().unwrap().push(("later", frame))),
+        );
+        LATER.set(later).unwrap();
+        run(Phase::Acquire, 30);
+        run(Phase::Acquire, 31);
+        remove(first);
+        let got: Vec<_> = seen.lock().unwrap().iter().filter(|(_, f)| *f == 30 || *f == 31).copied().collect();
+        assert_eq!(got, [("first", 30), ("later", 30), ("first", 31)]);
     }
 
     #[test]

@@ -10,6 +10,10 @@ OPT-015
 - D3D12: `gpu/d3d12/d3d_texture.cpp:27` (includes the header), `gpu/d3d12/d3d_texture.cpp:2437` (the rule's comment),
   `gpu/d3d12/d3d_texture.cpp:2475` (`RX_D3D12_TEXTURE_BUDGET_MB`)
 - Commits: `511e9b03a` (Vulkan, #735, budgets by card), `a2d345f43` (Vulkan, #1559), `ac5059a5a` (D3D12, 2026-11-18)
+- Added 2026-11-29: `gpu/vk/texture_budget.h:28` (under 12 GB of RAM on a card past 6.75 GB: 45 % or 70 % of the allowance,
+  at most 6 GB), `gpu/vk/texture_budget.h:42` (`integrated_bytes`: an integrated GPU's share, 8 GB cap when ASTC is decoded on
+  the CPU); `gpu/vk/vram_compact.h:119` (`floor_within`: the texture floors give way past the allowance), commit
+  `8941d01b4` (Vulkan, #2082, 2026-11-21)
 
 ## Original problem
 
@@ -41,11 +45,26 @@ By card size. The D3D12 measurement is on the 12 GB Arc B580 (`docs/d3d12.md:144
   allowance) (`docs/d3d12.md:1448`); the comment says 4 s (1 s past 95 %) (`gpu/d3d12/d3d_texture.cpp:2437`). Which is
   current: to verify.
 - A texture let go is made and uploaded again when a draw takes it (24 were made again on the measured route).
+- (added 2026-11-29) D3D12 calls only `dedicated_bytes` (`gpu/d3d12/d3d_texture.cpp:2476`), so the integrated-GPU rule
+  (`gpu/vk/texture_budget.h:42`) applies on Vulkan only.
+- (added 2026-11-29) On Vulkan, cards allowed under 8 GB keep a texture floor (1800 MB, up to half the allowance with the
+  dynamic floor) that no rule cut below; past the allowance that left the driver paging (a GTX 1060 6 GB at 6128 of 5231 MB
+  allowed, Hyrule Field 31 to 14 fps until a restart). Since `8941d01b4` the floors hold only within the allowance
+  (`gpu/vk/vram_compact.h:119`). D3D12 has no such floor (no `texture_min_floor` or `floor_within` in `gpu/d3d12/`).
 
 ## Evidence
 
 `docs/d3d12.md:1443` and `ac5059a5a`: unbounded, Zora's River took 17 GB and ran at 12-15 fps; with the budget about
 9.3 GB and 21-31 fps (3 GB of textures let go, 24 of them made again).
+
+Added 2026-11-29, Vulkan only:
+- `511e9b03a` (#735) introduced the rule with "Tested on: none (not run)"; it gave each card the size its Auto preset tier
+  had given it (for example 8 GB: 4.8 GB before, 4.67 GB after; 12 GB: 7.5 GB before, 7 GB after; 24 GB: 6 GB before, 11 GB
+  after), and gave 8 GB cards 2 GB of mirrors instead of 1 GB.
+- `a2d345f43` (#1559, Radeon 860M, 32 GB RAM, ASTC decoded on the CPU; evidence: AMD iGPU, not Intel): with the 4,096 MB
+  integrated budget about 3,060 textures were evicted across 20 events and the Kokiri revisit ran at 18.39 fps; with the
+  8,192 MB cap 0 evictions, +43.9 % Kokiri first-visit fps and +91.4 % on the revisit (35.20 fps).
+- `8941d01b4` (#2082): the GTX 1060 6 GB case above, from issue #939's logs (evidence: NVIDIA, not Intel).
 
 ## D3D12 equivalent
 
@@ -62,6 +81,7 @@ Adopted
 ## Links
 
 - `docs/d3d12.md` §8.1 (Texture budget)
-- Vulkan PRs #735, #1559
-- Test: `tests/test_texture_budget.py`
-- Related: OPT-020 (memory priority, another way to keep VRAM for what matters)
+- Vulkan PRs #735, #1559, #2082; issues #939, #1040 (named in those commits)
+- Test: `tests/test_texture_budget.py`; `tests/test_vram_compact.py` (the floors)
+- Related: OPT-020 (memory priority, another way to keep VRAM for what matters), OPT-023 (what is really allocated, the
+  90 % line's measure), OPT-029 (GPU ASTC decode, whose CPU fallback overflowed the integrated budget)

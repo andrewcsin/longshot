@@ -570,8 +570,6 @@ def test_source():
     client = block(broker, "int hos_broker_perf_send(const char *path) {")
     check("game_builder_perf_send(" in client and "side_request" not in broker,
           "a summary's send is the builder's (its channel's perf_send, on a thread of the builder's): no side channel")
-    dbus = block(broker, "int hos_broker_dbus_proxy(char *out, size_t cap) {")
-    check("HOS_BROKER_NOT_ON_WINDOWS" in dbus and "-1" not in dbus, "the session bus's filter: not on Windows, never 'no broker'")
 
     main = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
     win_main = between(main, "int main(int argc, char **argv) {\n#else\nstatic int game_main(int argc, char **argv) {",

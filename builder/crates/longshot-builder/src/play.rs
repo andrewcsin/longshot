@@ -446,6 +446,9 @@ impl Host for Player<'_> {
         // (the channel to the builder: its game ends given to this one child, the builder's served on a thread)
         let mut channel = self.open_channel(&mut c, profile);
         let mut run = None;
+        // (Linux: the screen saver held off and GameMode told, for the game, which has no session bus of its own)
+        #[cfg(target_os = "linux")]
+        let mut playing = None;
         let reporter = build_core::report::Reporter::stdout(format);
         let json_output = (format == Format::Json).then(|| json_output::Output::attach(&mut c)).transpose()?;
         if managed {
@@ -461,7 +464,13 @@ impl Host for Player<'_> {
             }
             reporter.send(build_core::report::Event::GameStarted);
             run = Some((pid, crate::after::watch(pid)));
+            #[cfg(target_os = "linux")]
+            {
+                playing = build_core::session_bus::Playing::start(pid);
+            }
         });
+        #[cfg(target_os = "linux")]
+        drop(playing);
         drop(c);
         if let Some(output) = json_output {
             output.finish();

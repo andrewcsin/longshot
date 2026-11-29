@@ -12,8 +12,9 @@
 //!   place) come first in the same child. The game no longer confines itself: when anything here fails, its files
 //!   stay open and the game adds only its seccomp filter (a player's script then waits).
 //! - **The broker**: a confined game cannot start an unconfined one, so the builder starts it (`<game> --broker 3
-//!   <game folder> <trust file>`, without `LD_PRELOAD`), hands the game its end (`LONGSHOT_BROKER_FD`, the restart's
-//!   adoption), and makes its filter's folder (`LONGSHOT_BUS_DIR`) for the rule that names it.
+//!   <game folder>`, without `LD_PRELOAD`), and hands the game its end (`LONGSHOT_BROKER_FD`, the restart's adoption).
+//!   The session bus is not the game's at all: the builder holds the screen saver off and tells GameMode itself
+//!   ([`crate::session_bus`]).
 //!
 //! The game is told `LONGSHOT_SANDBOX_BY_BUILDER=<ABI>`; it checks with the kernel that it is confined and only adds
 //! its seccomp filter (host/sandbox_linux.c builder_confined).
@@ -269,8 +270,6 @@ pub struct Input {
     pub pipewire_remote: Option<OsString>,
     pub pulse_server: Option<OsString>,
     pub runtime_entries: Vec<OsString>,
-    /// The broker's filter's folder (the builder's [`confine`] makes it; host/broker_dbus.c binds `bus` in it).
-    pub dbus_proxy: Option<PathBuf>,
     pub steam: bool,
     pub openxr_manifests: Vec<PathBuf>,
     pub openxr_lib_dirs: Vec<PathBuf>,
@@ -462,11 +461,6 @@ pub fn rules(input: &Input, handled: u64) -> (Vec<Rule>, usize) {
     r.add(Some(b"/tmp/.X11-unix"), RESOLVE, "X11's socket");
     r.add(Some(b"/dev/log"), RESOLVE, "the system log");
     r.add(Some(b"/run/nvidia-persistenced/socket"), RESOLVE, "nvidia-persistenced");
-    r.add_p(
-        i.dbus_proxy.as_deref(),
-        RESOLVE,
-        "the broker's filter of the session bus (the screensaver's and gamemode's calls)",
-    );
     let wayland = i.wayland_display.as_deref().map(OsStr::as_bytes).unwrap_or_default();
     let pipewire = i.pipewire_remote.as_deref().map(OsStr::as_bytes).unwrap_or_default();
     if wayland.first() == Some(&b'/') {
@@ -918,16 +912,10 @@ fn nup_named(index: &Path) -> Option<PathBuf> {
 }
 
 /// The input for a game started as `program` with `args` in `cwd` with `env`, the folders and files the game writes
-/// made first (host/sandbox_linux.c hos_sandbox_start and what host/hos_main.c makes before it). `bus_dir`: the
-/// broker's filter's folder. Notes for the log beside.
+/// made first (host/sandbox_linux.c hos_sandbox_start and what host/hos_main.c makes before it). Notes for the log
+/// beside.
 #[must_use]
-pub fn gather(
-    env: &Env,
-    program: &Path,
-    args: &[OsString],
-    cwd: &Path,
-    bus_dir: Option<&Path>,
-) -> (Input, Vec<String>) {
+pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Input, Vec<String>) {
     let mut notes = Vec::new();
     let mut i = Input::default();
     let exe = program.canonicalize().unwrap_or_else(|_| program.to_path_buf());
@@ -989,7 +977,6 @@ pub fn gather(
     };
     i.nup = nup_named(&index).map(|n| if n.is_absolute() { n } else { index_dir.as_ref().unwrap_or(&game).join(n) });
 
-    i.dbus_proxy = bus_dir.map(Path::to_path_buf);
     if let Some(data) = i.xdg_data_home.as_ref().filter(|d| d.join("longshot").is_dir()) {
         let _ = std::fs::create_dir_all(data.join("longshot/nfc"));
     }
@@ -1142,13 +1129,12 @@ fn private_tmp() -> Option<PathBuf> {
 }
 
 /// The confinement of one game start: the ruleset, the broker the builder started, and the variables the game is
-/// given. Dropped once the game has ended: the broker ended, its filter's folder removed.
+/// given. Dropped once the game has ended: the broker ended.
 pub struct Confinement {
     /// (held open until the child has restricted itself to it: its number is in the child's pre_exec)
     _ruleset: std::os::fd::OwnedFd,
     game_end: Option<std::os::fd::OwnedFd>,
     broker: Option<std::process::Child>,
-    bus_dir: Option<PathBuf>,
     on: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The ABI applied.
     pub abi: i32,
@@ -1208,14 +1194,7 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
     let program = PathBuf::from(cmd.get_program());
     let cwd = cmd.get_current_dir().map_or_else(|| std::env::current_dir().unwrap_or_default(), Path::to_path_buf);
     let mut notes = Vec::new();
-    // (the broker's filter's folder: made now, before its rule; host/broker_dbus.c binds its socket in it)
-    let bus_dir =
-        var(env, "XDG_RUNTIME_DIR").map(PathBuf::from).filter(|r| r.is_absolute() && r.is_dir()).and_then(|r| {
-            use std::os::unix::fs::DirBuilderExt;
-            let d = r.join(format!("longshot-bus-b{}-{}", std::process::id(), next_id()));
-            std::fs::DirBuilder::new().mode(0o700).create(&d).ok().map(|()| d)
-        });
-    let (mut input, more) = gather(env, &program, args, &cwd, bus_dir.as_deref());
+    let (mut input, more) = gather(env, &program, args, &cwd);
     notes.extend(more);
     let tmp = private_tmp();
     input.writable.extend(tmp.clone());
@@ -1289,7 +1268,7 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
     ));
 
     // (the broker, outside the confinement: its end at 3, the game's handed by number)
-    let (broker, game_end) = match start_broker(&program, &input, env, bus_dir.as_deref()) {
+    let (broker, game_end) = match start_broker(&program, &input, env) {
         Ok((b, g)) => (Some(b), Some(g)),
         Err(e) => {
             notes.push(format!("sandbox: the broker could not be started ({e}): no mods' network or local IPC"));
@@ -1347,7 +1326,7 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
             Ok(())
         });
     }
-    Ok(Confinement { _ruleset: ruleset, game_end, broker, bus_dir, on, abi, notes, vars, changed })
+    Ok(Confinement { _ruleset: ruleset, game_end, broker, on, abi, notes, vars, changed })
 }
 
 /// Below ABI 9, the private folders planned and tried in a throwaway child. `Err`: host/sandbox_plan.h's
@@ -1420,19 +1399,13 @@ fn private_folders(
     Ok(plan)
 }
 
-fn next_id() -> u32 {
-    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-/// The broker started unconfined: `<program> --broker 3 <game folder> <trust file>` with its end of a SEQPACKET pair at
+/// The broker started unconfined: `<program> --broker 3 <game folder>` with its end of a SEQPACKET pair at
 /// fd 3, without LD_PRELOAD (host/broker.c hos_broker_launch's own start). The game's end, close-on-exec, at 10 or above.
 #[allow(unsafe_code)]
 fn start_broker(
     program: &Path,
     input: &Input,
     env: &Env,
-    bus_dir: Option<&Path>,
 ) -> std::io::Result<(std::process::Child, std::os::fd::OwnedFd)> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
@@ -1451,23 +1424,17 @@ fn start_broker(
     drop(game);
     // SAFETY: as above.
     let game = unsafe { OwnedFd::from_raw_fd(high) };
-    let trust =
-        input.read_only.iter().find(|p| p.file_name().is_some_and(|n| n == "trust.json")).cloned().unwrap_or_default();
     let game_dir = input.game_dir.clone().unwrap_or_else(|| PathBuf::from("."));
     let mut c = crate::child::command(program);
     c.arg0("longshot-broker")
         .arg("--broker")
         .arg("3")
         .arg(&game_dir)
-        .arg(&trust)
         .env_clear()
         .envs(env.iter().filter(|(k, _)| *k != "LD_PRELOAD" && *k != "LONGSHOT_BUILDER_CHANNEL"))
         .current_dir(&game_dir)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null()); // (the builder's stdout may be its JSON report)
-    if let Some(d) = bus_dir {
-        c.env("LONGSHOT_BUS_DIR", d);
-    }
     let end = broker.as_raw_fd();
     // SAFETY: dup2 and fcntl are async-signal-safe; the closure touches only a copied integer.
     unsafe {
@@ -1510,10 +1477,6 @@ impl Confinement {
             }
             let _ = b.kill();
             let _ = b.wait();
-        }
-        if let Some(d) = self.bus_dir.take() {
-            let _ = std::fs::remove_file(d.join("bus"));
-            let _ = std::fs::remove_dir(d);
         }
     }
 }
@@ -1671,7 +1634,6 @@ mod tests {
             ]
             .map(OsString::from)
             .to_vec(),
-            dbus_proxy: Some(p("/run/user/1000/longshot-bus-42/bus")),
             steam,
             openxr_manifests: if headset { vec![p("/home/p/.config/openxr/1/active_runtime.json")] } else { vec![] },
             openxr_lib_dirs: if headset { vec![p("/home/p/xr/lib/wivrn")] } else { vec![] },
@@ -1740,7 +1702,6 @@ mod tests {
         for s in ["/tmp/.X11-unix/X0", "/run/pressure-vessel/pulse/native", "/dev/log"] {
             assert!(a(s, FS_RESOLVE_UNIX), "{s}");
         }
-        assert!(a(&format!("{rt}longshot-bus-42/bus"), FS_RESOLVE_UNIX) && !a(&format!("{rt}longshot-bus-42/bus"), W));
         assert!(!a("/tmp/x", FS_READ_FILE));
         let abi1 = AbiPlan::new(1, false).fs;
         assert!(rules(&input(false, false, false, false), abi1).0.iter().all(|r| r.access & !abi1 == 0));
@@ -1781,7 +1742,7 @@ mod tests {
         let mut env = Env::new();
         env.insert("HOME".into(), home.clone().into());
         env.insert("LONGSHOT_PROFILE".into(), profile.clone().into());
-        let (i, _) = gather(&env, &game.join("longshot-game-process"), &[], &game, None);
+        let (i, _) = gather(&env, &game.join("longshot-game-process"), &[], &game);
         let game = game.canonicalize().unwrap();
         assert_eq!(i.game_dir.as_deref(), Some(game.as_path()));
         assert_eq!(i.user_dirs, vec![home.join(".local/share/longshot")]);

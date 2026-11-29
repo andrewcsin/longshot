@@ -3,7 +3,7 @@
    performance summary, opening a link or a folder on the desktop. The game asks it over a channel of its own
    (host/broker_frame.h has the messages). Linux: host/broker.c, a process of its own over socket pairs. Windows:
    host/broker_windows.c, the game's program started unconfined by the builder beside the confined game, over pipe
-   pairs the builder made: it serves the same calls but hos_broker_dbus_proxy (no session bus: HOS_BROKER_NOT_ON_WINDOWS).
+   pairs the builder made: it serves the same calls.
 
    Mods' network and local IPC (spec 9.4, host/broker_net.h) are served by the broker too, on a channel of its own (BROKER_NET_CHANNEL). */
 #pragma once
@@ -29,11 +29,6 @@ int hos_broker_open(const char *what);
    a thread of its own: Linux its fd (the link takes it), Windows its handle's value (it fits an int: Windows' handles are
    32 bits); -1 none (no broker, one already served, or it failed) */
 int hos_broker_net_channel(void);
-/* (host/sandbox_linux.c, before the sandbox) the broker's filtered session bus (host/broker_dbus.c): 1 with its socket's path
-   in out, 0 none (no session bus, or it failed), -1 no broker. Windows: HOS_BROKER_NOT_ON_WINDOWS always (out ""), whether a
-   broker runs or not: a session bus is Linux's (D-Bus), and the Windows broker has none to filter */
-#define HOS_BROKER_NOT_ON_WINDOWS (-2)
-int hos_broker_dbus_proxy(char *out, size_t cap);
 /* (the renderer, MkwVkHost.broker_perf_send) a performance summary's file of the game folder's perf_pending/ posted by the
    builder (its channel's `perf_send`, build_driver::broker; game/game.h game_builder_perf_send), which checks the path and
    reads the stamp's perf_reports= itself: the HTTP status, 0 no answer (or refused), -1 no builder or no address (the

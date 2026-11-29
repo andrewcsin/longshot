@@ -90,7 +90,6 @@ static void rules(int abi, int nvidia, int steam, int headset, int organized) {
     in.lib_dirs[0] = "/home/p/.local/share/Steam/ubuntu12_64";
     in.wayland_display = "wayland-1";
     in.pulse_server = "unix:/run/pressure-vessel/pulse/native";
-    in.dbus_proxy = "/run/user/1000/longshot-bus-42/bus";
     static const char *names[] = {"bus", "wayland-0", "wayland-0.lock", "wayland-1", "pipewire-0", "pipewire-0-manager", "pulse",
                                   "discord-ipc-0", "gamescope-0", NULL};
     for (int i = 0; names[i]; i++) in.runtime_entries[i] = names[i];
@@ -110,7 +109,7 @@ static void rules(int abi, int nvidia, int steam, int headset, int organized) {
 static const char *envor(const char *name) { return getenv(name) && *getenv(name) ? getenv(name) : NULL; }
 
 /* the private folders' binds for an environment: T_RT (XDG_RUNTIME_DIR), WAYLAND_DISPLAY, PULSE_SERVER, PIPEWIRE_REMOTE,
-   XAUTHORITY, T_ENTRIES (the runtime folder's names, ','), T_PROXY (the broker's filter), T_CONTROL, T_CWD */
+   XAUTHORITY, T_ENTRIES (the runtime folder's names, ','), T_CONTROL, T_CWD */
 static void binds(void) {
     SbxInput in;
     memset(&in, 0, sizeof in);
@@ -125,7 +124,6 @@ static void binds(void) {
     in.pulse_server = envor("PULSE_SERVER");
     in.pipewire_remote = envor("PIPEWIRE_REMOTE");
     in.xauthority = envor("XAUTHORITY");
-    in.dbus_proxy = envor("T_PROXY");
     in.control_dir = envor("T_CONTROL");
     static char names[1024];
     snprintf(names, sizeof names, "%s", envor("T_ENTRIES") ? envor("T_ENTRIES") : "");
@@ -291,14 +289,6 @@ void hos_language_txt_ensure(void) {
 }
 int hos_broker_launch(const char *game) { printf("broker %s\n", game); return 1; }
 int hos_broker_adopted(void) { return getenv("T_ADOPTED") != NULL; }
-int hos_broker_dbus_proxy(char *out, size_t cap) {   /* (T_DBUS: the filter's socket the stand-in broker names; made here) */
-    const char *p = getenv("T_DBUS");
-    if (!p) return 0;
-    FILE *f = fopen(p, "w");
-    if (f) fclose(f);
-    snprintf(out, cap, "%s", p);
-    return 1;
-}
 int sbx_test_prctl(int op, unsigned long arg) { (void)op, (void)arg; return 0; }
 /* (a restart's look at the kernel: T_KERNEL_CONFINED, the run before confined this process whole, so a network socket and
    a write of the trust file are refused as seccomp and Landlock refuse them; else the real calls) */
@@ -530,10 +520,10 @@ def test_private_plan(exe, tmp):
     rt = "/run/user/1000"
     desktop = dict(T_RT=rt, WAYLAND_DISPLAY="wayland-1", T_ENTRIES="bus,wayland-0,wayland-0.lock,wayland-1,wayland-1.lock,"
                    "pipewire-0,pipewire-0-manager,pulse,discord-ipc-0,systemd,gnupg,gamescope-0,gamescope-0.lock",
-                   T_PROXY=rt + "/longshot-bus-42/bus", XAUTHORITY=rt + "/xauth_abc", T_CONTROL=rt + "/ctl", T_CWD="/home/p/Games/Longshot")
+                   XAUTHORITY=rt + "/xauth_abc", T_CONTROL=rt + "/ctl", T_CWD="/home/p/Games/Longshot")
     hidden, binds = plan(**desktop)
     check(hidden == ["/run", "/tmp"], "/run and /tmp hidden, the runtime folder with /run (%r)" % hidden)
-    for kept in ("wayland-0", "wayland-1", "pipewire-0", "pulse", "gamescope-0", "longshot-bus-42/bus", "xauth_abc", "ctl"):
+    for kept in ("wayland-0", "wayland-1", "pipewire-0", "pulse", "gamescope-0", "xauth_abc", "ctl"):
         check(rt + "/" + kept in binds, "%s bound back (%r)" % (kept, binds))
     for gone in ("bus", "wayland-0.lock", "pipewire-0-manager", "discord-ipc-0", "systemd", "gnupg", "longshot-bus-42"):
         check(rt + "/" + gone not in binds, "%s not bound back" % gone)
@@ -683,8 +673,7 @@ def test_rules(exe):
     for sock in ("/tmp/.X11-unix/X0", "/run/pressure-vessel/pulse/native", "/dev/log", "/run/nvidia-persistenced/socket"):
         check(allowed(r9, sock) & FS_RESOLVE_UNIX, "%s reachable" % sock)
     check(not allowed(r9, "/run/dbus/system_bus_socket") & FS_RESOLVE_UNIX, "the system bus not reachable")
-    check(allowed(r9, rt + "longshot-bus-42/bus") & FS_RESOLVE_UNIX and not allowed(r9, rt + "longshot-bus-42/other") & FS_RESOLVE_UNIX
-          and not allowed(r9, rt + "longshot-bus-42/bus") & (W | FS_READ_FILE), "the broker's filter of the bus reachable, alone")
+    check(not allowed(r9, rt + "bus") & FS_RESOLVE_UNIX, "the session bus not reachable: the builder asks it for the game")
     check(not allowed(r9, "/tmp/x") & (FS_READ_FILE | W), "/tmp itself neither read nor written")
     abi1 = (1 << 13) - 1
     check(all(acc & ~abi1 == 0 for acc, _ in rules_for(1)), "ABI 1: no right it does not know")

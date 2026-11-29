@@ -385,7 +385,6 @@ typedef struct {
     const char *xauthority;
     const char *wayland_display, *pipewire_remote, *pulse_server;
     const char *runtime_entries[64];          /* the names in XDG_RUNTIME_DIR, for the sockets the game may reach */
-    const char *dbus_proxy;                   /* the broker's filtered session bus socket (host/broker_dbus.c), NULL none */
     int steam;                                /* Steam started the game: /dev/shm written (its overlay's shared memory) */
     /* the Headset row on (host/sandbox_linux.c openxr_runtime), else all NULL: the active OpenXR runtime's manifests (the
        one named, or the first folder's two names: a link's target), and for each its library's folder and its socket
@@ -579,7 +578,6 @@ static inline int sbx_rules_build(const SbxInput *in, uint64_t handled, SbxRule 
     sbx_add(&r, "/tmp/.X11-unix", SBX_RESOLVE, "X11's socket");
     sbx_add(&r, "/dev/log", SBX_RESOLVE, "the system log");
     sbx_add(&r, "/run/nvidia-persistenced/socket", SBX_RESOLVE, "nvidia-persistenced");
-    sbx_add(&r, in->dbus_proxy, SBX_RESOLVE, "the broker's filter of the session bus (the screensaver's and gamemode's calls)");
     if (in->wayland_display && in->wayland_display[0] == '/') sbx_add(&r, in->wayland_display, SBX_RESOLVE, "the Wayland socket");
     if (in->pipewire_remote && in->pipewire_remote[0] == '/') sbx_add(&r, in->pipewire_remote, SBX_RESOLVE, "PipeWire's socket");
     if (in->pulse_server && sbx_starts(in->pulse_server, "unix:/")) {   /* (pressure-vessel's unix:/run/pressure-vessel/pulse/native) */
@@ -692,7 +690,7 @@ static inline int sbx_private_binds(const char *const *paths, int n, const char 
     return m;
 }
 
-/* Where the session bus's address (DBUS_SESSION_BUS_ADDRESS, as the session set it before the broker's filter replaced it)
+/* Where the session bus's address (DBUS_SESSION_BUS_ADDRESS, as the session set it)
    leaves the bus once the folders are hidden: SBX_BUS_HIDDEN (no address, whose default is $XDG_RUNTIME_DIR/bus; a path in
    a hidden folder; TCP, which seccomp refuses), SBX_BUS_ABSTRACT (an abstract socket: closed only by Landlock's scope, ABI
    6), SBX_BUS_ELSEWHERE (a path outside them, or a way this does not know: still reachable) */

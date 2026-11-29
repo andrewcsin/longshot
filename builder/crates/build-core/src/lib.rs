@@ -33,6 +33,8 @@ pub mod private_folders;
 #[cfg(target_os = "linux")]
 pub mod sandbox_linux;
 pub mod sandbox_windows;
+#[cfg(target_os = "linux")]
+pub mod session_bus;
 pub mod vulkan;
 
 mod error;

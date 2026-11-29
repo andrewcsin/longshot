@@ -14,8 +14,6 @@
    - (a download: the builder's `save_download`, which duplicates the game's file handle out of its process)
    - controllers: one session of up to eight SDL gamepads, bounded snapshots and sensor/motor commands
      (pad_broker.h); no paths, device handles, raw reports, keyboard or mouse access.
-   The session bus's filter is Linux's (BROKER_DBUS_PROXY is not served: hos_broker_dbus_proxy says
-   HOS_BROKER_NOT_ON_WINDOWS).
    Only the game is served: the builder gave it the pipes' other ends, in its handle list alone, and told this process its
    id.
 
@@ -290,11 +288,6 @@ int hos_broker_launch(const char *game_dir) {
     return 1;
 }
 char **hos_broker_exec_env(char **envp) { return envp; }
-/* (no session bus on Windows: its filter is Linux's, host/broker_dbus.c; docs/dev/reference/sandbox.md#windows) */
-int hos_broker_dbus_proxy(char *out, size_t cap) {
-    if (out && cap) out[0] = 0;
-    return HOS_BROKER_NOT_ON_WINDOWS;
-}
 /* (the builder posts it: the `perf_send` op of the game's channel, game/game.h game_builder_perf_send; the path made
    whole here, as the builder checks it against the game folder's perf_pending\) */
 int hos_broker_perf_send(const char *path) {
@@ -479,7 +472,7 @@ static DWORD WINAPI client_thread(void *arg) {
             reply(cl->pipe, f.type, r, out, n);
             if (r == BROKER_E_FRAME) goto gone;   /* (a request no Windows call makes: the channel is done) */
             break;
-        default:   /* (BROKER_CHANNEL: a side channel connects by name; BROKER_DBUS_PROXY: Linux's bus) */
+        default:   /* (BROKER_CHANNEL: a side channel connects by name; BROKER_DBUS_PROXY: retired) */
             reply(cl->pipe, f.type, f.length ? BROKER_E_FRAME : BROKER_E_POLICY, NULL, 0);
             break;
         }

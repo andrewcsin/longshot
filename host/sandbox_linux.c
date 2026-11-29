@@ -29,7 +29,6 @@
 #include "hos_paths.h"   /* (hos_game_path_a: the game folder as everything else finds it; windows.h from host/posix) */
 #include "sandbox_plan.h"
 #include "broker.h"
-#include "dbus_proxy.h"   /* (dbp_address_of: the filter's socket as DBUS_SESSION_BUS_ADDRESS) */
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -303,14 +302,10 @@ static int builder_confined(int mode, int abi, const char *game, int fs) {
     const int hidden = priv.status == SBX_PRIVATE_OK;
     if (hidden) say("sandbox: the private folders hold (made by the builder): the session bus and the user's other local "
                     "services are out of reach");
-    static char bus[256], bus_address[1024];
-    if (broker && hos_broker_dbus_proxy(bus, sizeof bus) == 1 && dbp_address_of(bus, bus_address, sizeof bus_address)) {
-        setenv("DBUS_SESSION_BUS_ADDRESS", bus_address, 1);
-        say("sandbox: the session bus through the broker's filter (%s): the screensaver's inhibit and gamemode's calls only", bus);
-    }
-    if (hidden && !bus_address[0] && env("DBUS_SESSION_BUS_ADDRESS")) {   /* (it names a socket hidden now) */
+    if (hidden && env("DBUS_SESSION_BUS_ADDRESS")) {   /* (it names a socket hidden now) */
         unsetenv("DBUS_SESSION_BUS_ADDRESS");
-        say("sandbox: no session bus (DBUS_SESSION_BUS_ADDRESS unset): the broker has no filter of it, and the real one is hidden");
+        say("sandbox: no session bus (DBUS_SESSION_BUS_ADDRESS unset): the builder holds the screen saver off and tells GameMode "
+            "for the game");
     }
     const int s = SBX_SOCKET(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (s >= 0) close(s);

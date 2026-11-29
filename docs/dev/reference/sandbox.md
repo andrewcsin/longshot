@@ -34,7 +34,7 @@ it), and the channel's end closing.
 makes the same rules as the game would (`builder/crates/build-core/src/sandbox_linux.rs`, a port of
 `host/sandbox_plan.h`'s rules), adds them to a ruleset before it forks, and between the fork and the exec only sets
 `no_new_privs` and restricts the child to the ruleset. It starts [the broker](#the-broker) itself, outside that, and
-hands the game its end (`LONGSHOT_BROKER_FD`) and the folder of the session bus's filter (`LONGSHOT_BUS_DIR`). The game
+hands the game its end (`LONGSHOT_BROKER_FD`). The game
 is told `LONGSHOT_SANDBOX_BY_BUILDER=<ABI>`, checks with the kernel that it is confined (the root folder is refused to
 it), and only adds its seccomp filter. Below ABI 9 the game still confines itself as below: [the private
 folders](#the-private-folders) need a namespace made before Landlock, which refuses a mount once in place. So does a
@@ -97,8 +97,7 @@ never `/dev/uinput` (a keyboard of the game's own). A hidraw controller plugged 
 
 **Sockets** (Landlock ABI 9; below it, the same list through [the private folders](#the-private-folders)): the Wayland,
 X11, PipeWire and PulseAudio sockets (also where `PULSE_SERVER` or `PIPEWIRE_REMOTE` names one, as in Steam's runtime),
-the system log, nvidia-persistenced, and the broker's filter of the session bus ([below](#the-session-bus)). Not the
-session bus itself or the system bus, not another program's (a mod's local IPC is the broker's), not ssh-agent's or
+the system log and nvidia-persistenced. Not the session bus ([below](#the-session-bus)) or the system bus, not another program's (a mod's local IPC is the broker's), not ssh-agent's or
 gpg-agent's, not anything else in `$XDG_RUNTIME_DIR`. With the Headset row on, also the OpenXR runtime's one socket
 ([below](#a-headset)).
 
@@ -212,7 +211,6 @@ A small process started just before the game is confined (`longshot --broker`: b
 else by the game), outside the sandbox, without the game's `LD_PRELOAD`, and not dumpable (no other process of yours can read its memory). It holds what the confined game may
 not, and nothing more:
 
-- **The session bus's filter**: a few calls of the screensaver's and gamemode's, nothing else ([below](#the-session-bus)).
 - **Taking a grant back** in the profile's `trust.json` is the builder's: the `trust` op of the game's channel
   ([below](#the-trust-file)).
 - **Opening a link or a folder** (the Insert menu's Save my pipeline list: its folder and its issue) is the builder's,
@@ -284,40 +282,20 @@ never one the game names; the builder writes it in place under the profile's edi
 
 ## The session bus
 
-The confined game does not reach the session bus. It reaches a filter of it instead: a socket the broker owns
-(`$XDG_RUNTIME_DIR/longshot-bus-<the broker's pid>/bus`, in a folder only your user can enter), which the game is pointed
-at before it confines itself (`DBUS_SESSION_BUS_ADDRESS`). Each connection the game makes there gets one of the broker's
-own to the real bus, and the broker passes on only these calls, and only their replies back:
+The confined game has no session bus at all. What its play needs of it the builder asks itself, as you, for the run
+(`builder/crates/build-core/src/session_bus.rs`, started by `longshot-builder`'s play once the game runs):
 
-| Call | For | Checked |
-|---|---|---|
-| `org.freedesktop.DBus.Hello` | every connection's first call | once, first |
-| `org.freedesktop.ScreenSaver` `Inhibit` (`ss`), `UnInhibit` (`u`) on `/org/freedesktop/ScreenSaver` | SDL keeping the screen on while you play with a controller | destination, path, interface, signature |
-| `org.freedesktop.portal.Inhibit` `Inhibit` (`sua{sv}`) on `/org/freedesktop/portal/desktop`, and `org.freedesktop.portal.Request` `Close` under `/org/freedesktop/portal/desktop/request/` | the same in a Flatpak or a Snap | the same |
-| `com.feralinteractive.GameMode` `RegisterGame`, `UnregisterGame` (`i`) on `/com/feralinteractive/GameMode` | gamemode (`gamemoderun`) | the same, and the process id is the game's own (the kernel says who connected) |
+- `org.freedesktop.ScreenSaver.Inhibit("Longshot", "Playing")` on the builder's own connection, which holds the screen
+  saver off until that connection closes, at the game's end;
+- `com.feralinteractive.GameMode.RegisterGameByPID(<the builder>, <the game>)`, and `UnregisterGameByPID` at the end, so
+  GameMode's settings apply to the game when it is installed.
 
-Anything else is answered `org.freedesktop.DBus.Error.AccessDenied` by the filter, so the caller does not wait: no
-`AddMatch` (no signal is subscribed, so none comes back), no other destination, no name owned, no other method of the
-bus's. Of what the bus sends, only the reply to a call let through comes back, once; signals and calls from others are
-dropped. No file descriptor passes either way (`NEGOTIATE_UNIX_FD` is refused). The filter authenticates the game as your
-user only (`EXTERNAL`, the id the kernel gives), and itself to the bus the same way.
-
-The game's side is untrusted: the filter reads each message whole, every length and offset checked against what came
-(at most 64 KiB a message), every name checked against the D-Bus rules, and a message that breaks the format, or a
-first call that is not `Hello`, ends that connection. At most 16 calls wait for their replies and 20 go a second per
-connection, and four connections at once.
-
-What this keeps: SDL's screensaver inhibit through D-Bus and gamemode work again from inside the sandbox (Wayland's
-idle-inhibit and X11's own worked without it). What stays lost: an input method through IBus or Fcitx, the portals'
-other calls (the file chooser, settings such as the dark theme), the system tray, and anything else on the bus. Below
-Landlock ABI 9 the real bus is out of reach only behind [the private folders](#the-private-folders), which bind the
-filter's socket back and not the bus's; where they could not be made, a game that connects to the real bus on purpose
-still reaches it (and a player's script mods are held for it). The libraries the game uses find the filter first either
-way.
-
-With no session bus (no `DBUS_SESSION_BUS_ADDRESS` naming a UNIX socket, or no `XDG_RUNTIME_DIR`) there is no filter, and
-the log says so. With the private folders and no filter, `DBUS_SESSION_BUS_ADDRESS` is unset: the address it named is
-hidden.
+Neither answer is waited for: no screen saver service or no GameMode is nothing to say. What stays lost to the game: an
+input method through IBus or Fcitx, the portals (the file chooser, settings such as the dark theme), the system tray, and
+anything else on the bus. Below Landlock ABI 9 the bus is out of reach only behind [the private
+folders](#the-private-folders); where they could not be made, a game that connects to it on purpose still reaches it
+(and a player's script mods are held for it). With the private folders, `DBUS_SESSION_BUS_ADDRESS` is unset: the address
+it named is hidden.
 
 ## The private folders
 
@@ -336,7 +314,7 @@ hides them in the game's own child, between the fork and the exec, before Landlo
    links on the way made again: the Wayland socket (`$WAYLAND_DISPLAY`, `wayland-*`, gamescope's), PipeWire's
    (`pipewire-0`, or `$PIPEWIRE_REMOTE`'s), PulseAudio's folder (`pulse/`, or `$PULSE_SERVER`'s socket), X11's folder
    (`/tmp/.X11-unix`) and its cookie when it is there (`$XAUTHORITY`, as KDE's and GNOME's put it in the runtime
-   folder), the broker's filter of the session bus, the game's own `TMPDIR` (`/tmp/longshot-<uid>`), udev's database
+   folder), the game's own `TMPDIR` (`/tmp/longshot-<uid>`), udev's database
    (`/run/udev`), the system log (`/dev/log`'s socket in `/run/systemd/journal`), nvidia-persistenced, Steam's runtime
    (`/run/host`, `/run/pressure-vessel`), NixOS's and Guix's `/run` links, the control bridge's folder, any folder a
    switch names there, and the working folder;
@@ -524,8 +502,7 @@ objects (pipes, shared memory, events; not read in their sources here), which an
 open unless the runtime lets `ALL APPLICATION PACKAGES` in. Not run; until it is, a headset on Windows needs
 `HOS_SANDBOX=0`.
 
-What Linux has and Windows does not need: the session bus's filter. `hos_broker_dbus_proxy` answers
-`HOS_BROKER_NOT_ON_WINDOWS` there (a session bus is D-Bus, Linux's), never "no broker".
+Windows has no session bus: the game's own SDL keeps the display on there (`SetThreadExecutionState`, in-process).
 
 **When it cannot confine**, the game does not start, and its error output says why (it never starts unconfined but by
 `HOS_SANDBOX=0`, the player's own choice): a Windows without
@@ -589,7 +566,7 @@ and leaves something broken (a pad, a driver's cache) is what `HOS_SANDBOX=0` is
   `builder/crates/build-core/src/private_folders.rs`: the private folders below ABI 9 (planned in the builder, tried in
   a throwaway child, made in the game's child before Landlock).
 - `host/sandbox_linux.c`: the game's part alone: the builder's word checked with the kernel, the broker adopted, the
-  session bus through its filter, the seccomp filter, the held reason and the log lines. It never confines its own
+  session bus's address unset behind the private folders, the seccomp filter, the held reason and the log lines. It never confines its own
   files: where the builder did not, they stay open and a player's script is held. `tests/test_sandbox_linux.py` builds it
   over a stand-in kernel; `tests/test_sandbox_save_folders.py` holds the
   user folder's list to what `host/nn_fs.c` and `host/input_movie.c` write.
@@ -606,7 +583,5 @@ and leaves something broken (a pad, a driver's cache) is what `HOS_SANDBOX=0` is
   first if missing. A device: its class in `sbx_dev_dirs`, never a whole `/dev`. A socket: only a server the game needs,
   never a bus.
 - Something new that needs the network or the desktop: a new broker message type, with its own limits, never a hole in
-  the sandbox. A call on the session bus: a row of `DBP_ALLOWED` in `host/dbus_proxy.h` (its destination, path,
-  interface, member and signature, all exact), the table above, and its case in `tests/test_dbus_proxy.py`.
-- `host/dbus_proxy.h`: the bus filter's reading of the D-Bus format, its list, its authentication, as plain C;
-  `host/broker_dbus.c`, its socket and loop; `tests/test_dbus_proxy.py`.
+  the sandbox. A call on the session bus: the builder's
+  (`build_core::session_bus`), never the game's.

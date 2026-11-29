@@ -16,8 +16,7 @@
    a performance summary is named by its path, the request's payload, and the broker opens them as
    the client (impersonating it, so it reads only what the confined game could); a download is a file the client wrote in
    its own temp folder, named the same way after the request's show and name (broker_win_download_put); a child process
-   connects to the pipe itself, by the name in LONGSHOT_BROKER_PIPE, so BROKER_CHANNEL is not served there. The session
-   bus's filter (BROKER_DBUS_PROXY) is Linux's: Windows has no session bus. */
+   connects to the pipe itself, by the name in LONGSHOT_BROKER_PIPE, so BROKER_CHANNEL is not served there. */
 #pragma once
 
 #if defined(__linux__) && !defined(_GNU_SOURCE)
@@ -45,8 +44,7 @@ enum {
     BROKER_NET_CHANNEL = 7,    /* (the game's channel only, one at a time) -> a channel (fd; Windows: a handle) of mods' network
                                   engine, served by host/broker_net.c's broker_net_serve (broker_net_serve_handle) on a thread
                                   of the broker's (host/broker_net_frame.h, docs/dev/reference/broker-net.md) */
-    BROKER_DBUS_PROXY = 8,     /* (the game's channel only) -> the path of the broker's filtered session bus socket
-                                  (host/broker_dbus.c), the same at every ask; BROKER_E_NONE when there is no bus */
+    BROKER_DBUS_PROXY = 8,     /* retired: the game has no session bus (build_core::session_bus); a broker answers BROKER_E_NONE */
     BROKER_PERF_SEND = 9,      /* retired: the builder's `perf_send` (build_driver::broker); a broker answers BROKER_E_NONE */
     BROKER_SAVE_DOWNLOAD = 10, /* retired: the builder's `save_download` (build_driver::broker); a broker answers BROKER_E_NONE */
     BROKER_TRUST = 11,         /* retired: the builder's `trust` (build_driver::broker); a broker answers BROKER_E_NONE */

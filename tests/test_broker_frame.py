@@ -254,7 +254,7 @@ def main():
         # game side's readers: game/game.h's, stand-ins in the driver. Mods' network engine, host/broker_net.c, when it is
         # in the tree: host/broker.c serves its channel then)
         net = (ROOT / "host/broker_net.h").exists()
-        sources = [str(src), str(ROOT / "host/broker.c"), str(ROOT / "host/broker_dbus.c"), str(ROOT / "host/broker_grants.c")]
+        sources = [str(src), str(ROOT / "host/broker.c"), str(ROOT / "host/broker_grants.c")]
         sources += [str(ROOT / "host/broker_net.c")] if net else []
         subprocess.run([args.cc, "-std=gnu11", "-D_GNU_SOURCE", "-DHOS_BROKER_TEST", *(["-DBROKER_TEST_NET"] if net else []), "-O1",
                         "-Wall", "-Wextra", "-I", str(ROOT / "host"), *sources, "-o", str(exe), "-pthread", "-ldl"],

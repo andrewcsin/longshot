@@ -77,6 +77,7 @@ PICKER = ["-c", "user.name=dev.py update", "-c", "user.email=dev-update@localhos
 LOG_PARTS = (("logs", 12, 64), ("bug-reports", 40, 8), ("longshot_env.txt", 1, 1), ("longshot_options.ini", 1, 1),
              ("language.txt", 1, 1), ("exefs_patches.txt", 1, 1), ("cache/longshot_driver_env.txt", 1, 1), (MARK, 1, 1),
              (PICKS, 1, 1), (OPEN, 1, 1))
+DIAGNOSTICS = ("logs", "bug-reports")   # (LOG_PARTS' folders a folder longshot-builder organized keeps in diagnostics/)
 NEVER_SHARED = ("local-only",)   # (bug-reports/local-only: HOS_CRASH_MINIDUMP's minidumps hold game and private data)
 
 
@@ -386,7 +387,8 @@ def gather_logs(game, out_dir=None):
     taken = []
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
         for rel, newest, max_mb in LOG_PARTS:
-            p = os.path.join(game, *rel.split("/"))
+            # (the logs and crash records: in diagnostics/ in a folder longshot-builder organized)
+            p = common.game_diagnostics(game, rel) if rel in DIAGNOSTICS else os.path.join(game, *rel.split("/"))
             files = []
             if os.path.isfile(p):
                 files = [p]

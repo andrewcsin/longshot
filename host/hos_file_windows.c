@@ -83,15 +83,24 @@ static volatile LONG served_n, denied_n;
 long hos_file_served(void) { return InterlockedCompareExchange(&served_n, 0, 0); }
 long hos_file_denied(void) { return InterlockedCompareExchange(&denied_n, 0, 0); }
 
-/* w made whole (GetFullPathNameW) in UTF-8: 1 when it is a drive's ("C:\\...") or a share's ("\\\\server\\...") path
-   (anything else is never the builder's: a pipe, a device, CONOUT$; what the builder's rules refuse besides, a stream or a
-   device's name, it answers GAME_BUILDER_E_POLICY: ERROR_ACCESS_DENIED, as Windows had) */
+/* w made whole (GetFullPathNameW) in UTF-8: 1 when it is a drive's ("C:\\...") or a share's ("\\\\server\\...") path,
+   given in that plain form when it came with Windows' extended-length prefix (\\?\C:\..., \\?\UNC\server\...: Rust's std
+   opens, lists and reads a path past MAX_PATH so, and GetFullPathNameW leaves it as it is) (anything else is never the
+   builder's: a pipe, a device, CONOUT$; what the builder's rules refuse besides, a stream or a device's name, it answers
+   GAME_BUILDER_E_POLICY: ERROR_ACCESS_DENIED, as Windows had) */
 static int whole_utf8(LPCWSTR w, char *out, size_t cap) {
     if (!w || !*w) return 0;
     wchar_t full[SBXW_PATH_MAX + 8];
     const DWORD k = GetFullPathNameW(w, SBXW_PATH_MAX + 8, full, NULL);
     if (!k || k >= SBXW_PATH_MAX + 8) return 0;
-    if (!WideCharToMultiByte(CP_UTF8, 0, full, -1, out, (int)cap, NULL, NULL)) return 0;
+    const wchar_t *plain = full;
+    if (!wcsncmp(full, L"\\\\?\\UNC\\", 8)) {
+        full[6] = L'\\';   /* (\\?\UNC\server\share -> \\server\share) */
+        plain = full + 6;
+    } else if (!wcsncmp(full, L"\\\\?\\", 4) && full[4] && full[5] == L':') {
+        plain = full + 4;   /* (\\?\C:\... -> C:\...) */
+    }
+    if (!WideCharToMultiByte(CP_UTF8, 0, plain, -1, out, (int)cap, NULL, NULL)) return 0;
     const int drive = ((out[0] | 0x20) >= 'a' && (out[0] | 0x20) <= 'z') && out[1] == ':' && out[2] == '\\';
     const int share = out[0] == '\\' && out[1] == '\\' && out[2] && out[2] != '?' && out[2] != '.' && out[2] != '\\';
     return drive || share;

@@ -6933,6 +6933,14 @@ void texture_frame(uint64_t completed) {
         if (gone.erase(it->second.get())) it = textures.erase(it);
         else ++it;
     }
+    if (!sweep && !evict.empty()) {
+        // (longshot) SIEVE second-chance decay: clear visited on surviving cold textures after a budget eviction pass
+        // so textures from previous areas do not stay permanently pinned once no longer sampled.
+        for (auto& kv : textures) {
+            Texture* tex = kv.second.get();
+            if (frame_no - tex->last_frame >= min_unused) sieve_evict::decay_survivor(tex->sieve_visited, false);
+        }
+    }
     if (n_dead && frame_no >= dead_logged_at + 600) {   // (the dead transient targets let go so far, every 600 presents)
         dead_logged_at = frame_no;
         logf("vk: render targets drawn over from another start, let go: %llu so far (%llu MB), %llu of them (%llu MB) between the "

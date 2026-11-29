@@ -151,9 +151,12 @@ def publish(cache_dir, dst, is_cache):
                         break
                     out.write(b)
             os.chmod(tmp, 0o444)
+            if os.name == "nt" and os.path.isfile(t):
+                os.chmod(t, 0o644)   # (Windows moves nothing over a read-only file: the old one's mark taken off first)
             os.replace(tmp, t)
         except OSError:
             if os.path.exists(tmp):
+                os.chmod(tmp, 0o644)   # (nor removes a read-only one)
                 os.unlink(tmp)
             raise
         done.append(n)

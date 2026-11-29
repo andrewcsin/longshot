@@ -389,7 +389,15 @@ impl Exchange for Builder {
         // device is not torn down before its first snapshot)
         let ok = self.connect() && {
             req.put(self.conn.payload_mut());
-            self.conn.ask(PADS, REQUEST_BYTES, 5000).is_some_and(|(r, d)| r == result::OK && out.read(d))
+            // (Windows: one TransactNamedPipe, woken by the reply itself. The pipe's ends are not overlapped, so a wait
+            // with a timeout could only poll, and polling in 2 ms sleeps added up to 2 ms of input latency to each
+            // poll (15.6 ms without timeBeginPeriod). As for the game's files, a builder that stopped answering leaves
+            // this thread, the input thread, waiting: the builder is the game's only way to its files and devices.)
+            #[cfg(windows)]
+            let reply = self.conn.transact(PADS, REQUEST_BYTES);
+            #[cfg(not(windows))]
+            let reply = self.conn.ask(PADS, REQUEST_BYTES, 5000);
+            reply.is_some_and(|(r, d)| r == result::OK && out.read(d))
         };
         if !ok {
             self.conn.close();

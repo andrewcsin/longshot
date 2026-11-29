@@ -148,8 +148,9 @@ impl Conn {
         self.ask(ty, payload.len(), timeout_ms)
     }
 
-    /// (Windows) [`Conn::ask`] as one `TransactNamedPipe`, which waits for the answer with no polling: the builder
-    /// answers a file request at once, and a game's start makes many.
+    /// (Windows) [`Conn::ask`] as one `TransactNamedPipe`, which waits for the answer with no polling and no timeout:
+    /// the builder answers a file request at once, and a game's start makes many; the pads' poll, once per input tick,
+    /// uses it too (pads.rs). [`Conn::ask`]'s timed wait is for the greeting alone there.
     #[cfg(windows)]
     pub fn transact(&mut self, ty: u16, n: usize) -> Option<(i32, &[u8])> {
         if !self.is_open() {

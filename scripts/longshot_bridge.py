@@ -298,12 +298,37 @@ def test_run_env(env):
     return out
 
 
+# (the game's program by an older build's name, before it was longshot-game: main's runtimes until the mod API merges)
+OLD_GAME_EXE = "longshot.exe" if WINDOWS else "longshot"
+GAME_NAMES = (GAME_EXE, OLD_GAME_EXE)
+
+
+def program_name(game):
+    """The name of game folder game's own program, GAME_EXE or an older build's OLD_GAME_EXE: the one its dev_packs.json
+    names among its modules (dev.py rt's runtime), else the one its longshot_build.json lists among its files (the
+    builder's record), else the one there (GAME_EXE first); GAME_EXE when none says"""
+    for record, key in (("dev_packs.json", "modules"), ("longshot_build.json", "files")):
+        try:
+            with open(os.path.join(game, record), encoding="utf-8") as f:
+                listed = json.load(f).get(key)
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(listed, dict):
+            for name in GAME_NAMES:
+                if name in listed:
+                    return name
+    for name in GAME_NAMES:
+        if os.path.isfile(os.path.join(game, name)):
+            return name
+    return GAME_EXE
+
+
 def game_exe(game, exe=None):
-    """The game folder's own GAME_EXE, `longshot-game` (`.exe` on Windows), where the builder puts it
-    (build-driver's game_program)"""
+    """The game folder's own program, where the builder puts it (build-driver's game_program): `longshot-game` (`.exe`
+    on Windows), or an older build's `longshot` (program_name)"""
     if exe:
         return os.path.abspath(exe)
-    return os.path.join(game, GAME_EXE)
+    return os.path.join(game, program_name(game))
 
 
 def hos_steps(script):
@@ -1194,7 +1219,7 @@ def builder_for(game, environ=None):
 def game_command(game, program, args=(), environ=None):
     """The command that starts program with args: a game folder's GAME_EXE through builder_for(game)'s `game` (it refuses
     any other start); any other program (a test's stand-in, a wrapper that plays through a builder itself) as it is"""
-    if os.path.basename(program) != GAME_EXE:
+    if os.path.basename(program) not in GAME_NAMES:
         return [program] + list(args)
     return [builder_for(game, environ), "game", program] + list(args)
 
@@ -1215,7 +1240,7 @@ def real_game(command):
     program = game_program(command or [])
     if not program:
         return False
-    if os.path.basename(program) != GAME_EXE or not os.path.isfile(program):
+    if os.path.basename(program) not in GAME_NAMES or not os.path.isfile(program):
         return False
     try:
         with open(program, "rb") as f:

@@ -978,6 +978,35 @@ def test_runtime_builder(d):
             os.environ["LONGSHOT_BUILD"] = saved
 
 
+def test_older_runtime_program(d):
+    """dev.py ab and rt start an older runtime (main's, before the game was longshot-game) by its own program's name:
+    the one its dev_packs.json or longshot_build.json names, else the one there"""
+    import longshot_bridge as b
+    new, old = b.GAME_EXE, b.OLD_GAME_EXE
+    for name, record in (("packs", {"dev_packs.json": {"modules": {old: "x", "longshot_vk.so": "y"}}}),
+                         ("build", {"longshot_build.json": {"files": {old: {}, "longshot_vk.so": {}}}})):
+        g = d / name
+        g.mkdir()
+        for f, v in record.items():
+            (g / f).write_text(json.dumps(v))
+        (g / new).write_text("")   # (a newer pack's program left beside it: not the runtime's)
+        (g / old).write_text("")
+        check("%s: the older name" % name, b.game_exe(str(g)) == os.path.join(str(g), old))
+        check("%s: started through its builder" % name,
+              b.game_command(str(g), b.game_exe(str(g)), environ={"LONGSHOT_BUILD": __file__})[1:3]
+              == ["game", os.path.join(str(g), old)])
+    g = d / "bare"
+    g.mkdir()
+    (g / old).write_text("")
+    check("no record: the one there", b.game_exe(str(g)) == os.path.join(str(g), old))
+    (g / new).write_text("")
+    check("no record, both: the new name", b.game_exe(str(g)) == os.path.join(str(g), new))
+    g = d / "now"
+    g.mkdir()
+    (g / "dev_packs.json").write_text(json.dumps({"modules": {new: "x"}}))
+    check("this tree's runtime", b.game_exe(str(g)) == os.path.join(str(g), new))
+
+
 def main():
     test_env_upscalers()
     test_setting_flags()
@@ -992,7 +1021,8 @@ def main():
                         ("guard", test_guards), ("inside", test_resolves_inside), ("outputs", test_outputs_before_prepare), ("prepare", test_prepare_outcomes), ("seed", test_seed), ("warm", test_warm), ("busy", test_busy), ("hidden", test_busy_folders_above_hidden),
                         ("stamp", test_stamp_matches_build), ("format", test_cache_format), ("clone", test_clone),
                         ("refresh", test_rt_refresh), ("json", test_json), ("cargo-lock", test_builder_lock_not_held_across_the_queue), ("cargo-target", test_builder_target_per_checkout), ("head-copy", test_head_copy_leaves_rust_target),
-                        ("run-env", test_run_other_commands_get_the_dev_folders), ("rt-builder", test_runtime_builder)):
+                        ("run-env", test_run_other_commands_get_the_dev_folders), ("rt-builder", test_runtime_builder),
+                        ("old-program", test_older_runtime_program)):
             (d / name).mkdir()
             t(d / name)
     print("test_dev_packs: ok")

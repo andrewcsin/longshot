@@ -9,14 +9,14 @@
 // fenced from a layout-only build (MENU_LAYOUT_ONLY, MENU_HOOK).
 #include "menu_module.h"
 
-#include <string>
-
-namespace mkwvk {
-
 #ifndef MENU_LAYOUT_ONLY
 #include "vk_rt.h"          // (rt_on: the device has ray queries and the row is on)
 #include "vk_temporal.h"    // (temporal_wanted: a temporal upscaler runs, and it is the pass the traced rows happen in)
 #endif
+
+#include <string>
+
+namespace mkwvk {
 
 namespace {
 /// (the rows that trace happen in the upscaler's pass: a temporal upscaler (DLSS or DLAA) must run)

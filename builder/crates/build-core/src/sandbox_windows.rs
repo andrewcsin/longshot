@@ -693,11 +693,36 @@ mod os {
         Ok(real)
     }
 
-    /// A handle made inheritable (for the handle list alone: nothing else is started while the game is).
+    /// A handle made inheritable, for the game's handle list alone: [`start`] makes them not inheritable again right
+    /// after the game's start (the builder's own threads may start a process meanwhile, which would take them).
     fn inheritable(h: RawHandle) -> RawHandle {
         // SAFETY: a handle of the builder's, open.
         unsafe { SetHandleInformation(h as HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
         h
+    }
+
+    #[cfg(test)]
+    pub(super) fn inheritable_for_test(h: RawHandle) {
+        inheritable(h);
+    }
+    #[cfg(test)]
+    pub(super) fn inherit_flag_for_test(h: RawHandle) -> u32 {
+        let mut f = 0u32;
+        // SAFETY: an open handle.
+        unsafe { windows_sys::Win32::Foundation::GetHandleInformation(h as HANDLE, &mut f) };
+        f & HANDLE_FLAG_INHERIT
+    }
+    #[cfg(test)]
+    pub(super) fn uninherit_for_test(hs: &[RawHandle]) {
+        uninherit(hs);
+    }
+
+    /// Each handle made not inheritable (after the game's start: it has its copies).
+    fn uninherit(hs: &[RawHandle]) {
+        for &h in hs {
+            // SAFETY: a handle of the builder's, open.
+            unsafe { SetHandleInformation(h as HANDLE, HANDLE_FLAG_INHERIT, 0) };
+        }
     }
 
     /// A handle's value in sbxw_handle_text's form.
@@ -847,6 +872,9 @@ mod os {
                 pass.push(h);
             }
         }
+        for &h in &pass {
+            inheritable(h); // (the channel's too, again at a second start)
+        }
         let mut caps: SECURITY_CAPABILITIES = unsafe { std::mem::zeroed() };
         let mitigations = EXTENSION_POINT_DISABLE;
         // SAFETY: each value lives until DeleteProcThreadAttributeList below, after CreateProcessW.
@@ -919,6 +947,7 @@ mod os {
                 )
             } != 0;
         let err = std::io::Error::last_os_error();
+        uninherit(&pass);
         // SAFETY: the list initialised above, no longer used.
         unsafe { DeleteProcThreadAttributeList(list) };
         if !started {
@@ -1943,6 +1972,22 @@ mod tests {
     fn the_loader_statuses_are_the_diags() {
         assert!(loader_status(0xC000_0142).is_some());
         assert!(loader_status(0).is_none() && loader_status(72).is_none());
+    }
+
+    /// The game's handles are not left inheritable: a process the builder starts later takes none of them.
+    #[cfg(windows)]
+    #[test]
+    fn the_game_s_handles_are_not_left_inheritable() {
+        use std::os::windows::io::AsRawHandle;
+        let (r, w) = std::io::pipe().unwrap();
+        let hs = [r.as_raw_handle(), w.as_raw_handle()];
+        let flags = os::inherit_flag_for_test;
+        for h in hs {
+            os::inheritable_for_test(h);
+            assert_ne!(flags(h), 0);
+        }
+        os::uninherit_for_test(&hs);
+        assert!(hs.iter().all(|&h| flags(h) == 0), "not inheritable after the start");
     }
 
     #[cfg(windows)]

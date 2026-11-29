@@ -295,7 +295,8 @@ pub fn wanted(cmd: &std::process::Command) -> bool {
         let v = v.to_string_lossy().to_ascii_lowercase();
         matches!(v.as_str(), "0" | "off" | "false" | "no")
     });
-    !off && !cmd.get_args().any(|a| a == "--prepare-shaders")
+    // (the preparation only as the first argument, as build_driver::shaders starts it and host/hos_main.c takes it)
+    !off && cmd.get_args().next().is_none_or(|a| a != "--prepare-shaders")
 }
 
 #[cfg(windows)]

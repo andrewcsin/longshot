@@ -163,6 +163,23 @@ pub enum Mode {
     Auto,
 }
 
+/// Whether `args` are the builder's shader preparation (`--prepare-shaders` as the first argument, as
+/// build_driver::shaders starts it, and as host/hos_main.c takes it): the one start that runs no game and is not
+/// confined. Anywhere else in the arguments it is no such start.
+#[must_use]
+pub fn prepare_run<S: AsRef<OsStr>>(args: &[S]) -> bool {
+    args.first().is_some_and(|a| a.as_ref() == "--prepare-shaders")
+}
+
+/// Whether a start that `cmd` makes may go on unconfined when its confinement could not be made or its confined
+/// spawn failed: never under `HOS_SANDBOX=strict` (the real environment's, the command's first), but for the
+/// shader preparation, which runs no game.
+#[must_use]
+pub fn may_start_unconfined(cmd: &std::process::Command) -> bool {
+    let args: Vec<&OsStr> = cmd.get_args().collect();
+    mode_of(var(&env_of(cmd), "HOS_SANDBOX")) != Mode::Strict || prepare_run(&args)
+}
+
 /// `HOS_SANDBOX`'s mode: a word of at most 15 characters, any case; anything else the default.
 #[must_use]
 pub fn mode_of(v: Option<&OsStr>) -> Mode {
@@ -1244,7 +1261,7 @@ pub fn confine(cmd: &mut std::process::Command) -> Option<Confinement> {
         return None;
     }
     let args: Vec<OsString> = cmd.get_args().map(OsStr::to_owned).collect();
-    if args.iter().any(|a| a == "--prepare-shaders") {
+    if prepare_run(&args) {
         return None; // (the preparation runs no game: host/hos_main.c leaves it unconfined)
     }
     let abi = landlock_abi().min(ABI_KNOWN); // (a newer kernel is asked for no more than this file knows)
@@ -1879,6 +1896,24 @@ mod tests {
         let mut off = std::process::Command::new("/bin/sh");
         off.args(["-c", "[ -z \"$LONGSHOT_SANDBOX_BY_BUILDER\" ] && ls / >/dev/null"]).env("HOS_SANDBOX", "0");
         assert!(crate::run_game(&mut off).unwrap().success(), "HOS_SANDBOX=0 leaves it unconfined");
+    }
+
+    #[test]
+    fn strict_never_starts_unconfined_and_the_preparation_is_only_the_first_argument() {
+        assert!(prepare_run(&["--prepare-shaders", "--compile-shaders", "most"]));
+        assert!(!prepare_run(&["image.bin", "--prepare-shaders"]), "anywhere else it is no preparation");
+        assert!(!prepare_run::<&str>(&[]));
+        let mut c = std::process::Command::new("/bin/true");
+        c.env("HOS_SANDBOX", "strict").args(["x", "--prepare-shaders"]);
+        assert!(!may_start_unconfined(&c));
+        let mut c = std::process::Command::new("/bin/true");
+        c.env("HOS_SANDBOX", "STRICT").arg("--prepare-shaders");
+        assert!(may_start_unconfined(&c), "the preparation runs no game");
+        for v in ["1", "", "auto", "0"] {
+            let mut c = std::process::Command::new("/bin/true");
+            c.env("HOS_SANDBOX", v);
+            assert!(may_start_unconfined(&c), "{v}");
+        }
     }
 
     #[test]

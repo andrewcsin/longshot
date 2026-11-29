@@ -485,7 +485,7 @@ static const char *saves_dir(const char *beside);
 static void user_dir_early(int argc, char **argv) {
     static char beside[HOS_PATH_CAP];
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--user") || !strcmp(argv[i], "--prepare-shaders")) return;
+        if (!strcmp(argv[i], "--user") || (i == 1 && !strcmp(argv[i], "--prepare-shaders"))) return;
         if ((!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--compile-shaders") || hos_prepare_arg_switch(argv[i]) ||
              hos_settings_arg(argv[i]) == 2) && i + 1 < argc) i++;
         else if (strcmp(argv[i], "--trace") && !hos_settings_arg(argv[i])) return;   /* (an image named: game_main's choice) */
@@ -955,7 +955,7 @@ static int narrow_paths_ok(int argc, char **argv) {
     fprintf(stderr, "longshot: this folder's path cannot be opened (code page %u, %s): move the game to a folder with a plain name\n",
             GetACP(), n >= HOS_PATH_CAP ? "too long" : "has characters the code page lacks");
     int quiet = env_on("HOS_HEADLESS");
-    for (int i = 1; i < argc; i++) quiet |= !strcmp(argv[i], "--prepare-shaders");
+    quiet |= argc > 1 && !strcmp(argv[1], "--prepare-shaders");
     if (!quiet) {
         wchar_t text[HOS_PATH_CAP + 640];
         _snwprintf(text, sizeof text / sizeof text[0],
@@ -1032,7 +1032,7 @@ static int game_module_first(int argc, char **argv) {
     char why[1024];
     if (hos_game_module_load(why, sizeof why)) return 1;
     for (int i = 1; i < argc; i++)
-        if (!strcmp(argv[i], "--prepare-shaders")) return 1;
+        if (i == 1 && !strcmp(argv[i], "--prepare-shaders")) return 1;
     fprintf(stderr, "longshot: %s\n", why);
     return 0;
 }
@@ -1152,7 +1152,9 @@ static int game_main(int argc, char **argv) {
         else if (hos_prepare_arg_switch(argv[i]) && i + 1 < argc) i++;         /* (taken above) */
         else if (!strcmp(argv[i], "--user") && i + 1 < argc) hos_user_dir = argv[++i];
         else if (!strcmp(argv[i], "--trace")) hos_trace = 1;
-        else if (!strcmp(argv[i], "--prepare-shaders")) {   /* (longshot) a build's last step: no game */
+        /* (longshot) a build's last step: no game. Only as the first argument, as the builder starts it
+           (build_core::sandbox_linux prepare_run): anywhere else it starts no unconfined run */
+        else if (i == 1 && !strcmp(argv[i], "--prepare-shaders")) {
 #ifdef _WIN32
             _putenv("LONGSHOT_PREPARE_ONLY=1");
 #else
@@ -1521,7 +1523,7 @@ int main(int argc, char **argv) {
     game_argc = argc, game_argv = argv;
     int prepare_shaders = 0;
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--prepare-shaders")) prepare_shaders = 1;
+        if (i == 1 && !strcmp(argv[i], "--prepare-shaders")) prepare_shaders = 1;
         else if (!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--user") || !strcmp(argv[i], "--compile-shaders") ||
                  hos_settings_arg(argv[i]) == 2) i++;
     }

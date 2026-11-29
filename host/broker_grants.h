@@ -1,7 +1,7 @@
 /* (longshot) What a mod may be granted of mods' network, as its own files say: read by the broker itself (host/broker_net.c's
    engine, when it runs in the broker), never taken from the confined game (docs/dev/reference/broker-net.md#grants).
 
-   The game names a mod's grant by the mod's id (BNET_M_GRANT). The broker reads that id's manifest (mod.toml or mod.json) from the profile's
+   The game names a mod's grant by the mod's id (BNET_M_GRANT). The broker reads that id's manifest (mod.toml) from the profile's
    mods/, the development mods' folders (LONGSHOT_DEV_MODS) and the game folder's system_mods/, which the confined game can
    read but never
    write (Landlock; the AppContainer's permissions), each time the game sends a grant: a mod added or changed while the game

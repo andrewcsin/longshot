@@ -1,6 +1,6 @@
 //! Hot reload's watch (`host/modapi/watch.c`): the profile's `mods/` (its manual mods), its `profile.json` and the
 //! development mods' folders (`LONGSHOT_DEV_MODS`) watched while the game runs, every player's, and what changed
-//! handed to the main thread once it has been quiet (game/DESIGN.md, Still to port 4; `docs/modding/dev.md`).
+//! handed to the main thread once it has been quiet (`docs/modding/dev.md`).
 //! The source mods, the mod store's in the builder's cache, are never changed in place: an install or an update is
 //! written into `profile.json`, which is watched.
 //!
@@ -17,7 +17,7 @@
 //!   one reload;
 //! - in the `romfs/` or `patches/` of a folder whose files the start serves ([`Watch::content`]), or anywhere in one
 //!   with a content module (but what a start makes): its file layers to be rebuilt;
-//! - anything else (a folder made, moved or deleted, a package, a mod's `mod.json`, `exefs/`, `native/`,
+//! - anything else (a folder made, moved or deleted, a package, a mod's `mod.toml`, `exefs/`, `native/`,
 //!   `sites.toml`, `cheats/`): the mods to be looked at again (their code against the build's: a change there offers
 //!   Restart to apply);
 //! - `profile.json`: the list to be read again.
@@ -166,7 +166,7 @@ pub trait Walk: Send + Sync {
     fn hash(&self, dir: &Path, entry_top: Option<&str>, limit: usize) -> u64;
     /// A file's size and time as one number, 0 when it is not there.
     fn file_sig(&self, path: &Path) -> u64;
-    /// The mods folder's shape: each mod's start parts (`mod.json`, `exefs/`, `native/`, `sites.toml`, `cheats/`) and
+    /// The mods folder's shape: each mod's start parts (`mod.toml`, `exefs/`, `native/`, `sites.toml`, `cheats/`) and
     /// every other file's name, size and time, down to the depth the loader finds mods at.
     fn shape(&self, root: &Path) -> u64;
     /// One development mod's folder's shape: as [`Walk::shape`]'s for a mod in the mods folder.
@@ -189,12 +189,12 @@ const FNV: u64 = 0xcbf2_9ce4_8422_2325;
 
 impl HostWalk {
     fn shape_walk(&self, dir: &Path, name: &str, depth: usize, h: &mut u64) {
-        const MARKS: [&str; 5] = ["mod.toml", "mod.json", "romfs", "exefs", "cheats"];
+        const MARKS: [&str; 4] = ["mod.toml", "romfs", "exefs", "cheats"];
         if depth > 0 && MARKS.iter().any(|m| dir.join(m).exists()) {
             // (a mod: its start parts, which a rescan reads; its served files are the layers' and its scripts the
             // reloads')
             let mut e = mix(FNV, name.as_bytes());
-            for part in ["mod.toml", "mod.json", "sites.toml"] {
+            for part in ["mod.toml", "sites.toml"] {
                 e = mix(e, &self.file_sig(&dir.join(part)).to_le_bytes());
             }
             for part in ["exefs", "native", "cheats"] {
@@ -287,7 +287,7 @@ fn first_is(sub: &str, name: &str) -> bool {
 
 /// What a start makes of a mod folder: a change there is the rescan's.
 fn start_part(sub: &str) -> bool {
-    ["mod.toml", "mod.json", "exefs", "native", "sites.toml", "cheats"].iter().any(|n| first_is(sub, n))
+    ["mod.toml", "exefs", "native", "sites.toml", "cheats"].iter().any(|n| first_is(sub, n))
 }
 
 fn earliest(a: Option<i64>, b: i64) -> Option<i64> {
@@ -1099,7 +1099,7 @@ mod tests {
         w.settle_for_tests(0);
         // (a manifest: what a start makes, the mods folder looked at again, no reload)
         walk.set("/p/mods/a/hud", 2);
-        w.notice_for_tests(MS, "a/hud/mod.json");
+        w.notice_for_tests(MS, "a/hud/mod.toml");
         w.settle_for_tests(400 * MS);
         let d = due(&w);
         assert!(d.rescan && d.reloads.is_empty() && d.content.is_empty(), "{d:?}");
@@ -1258,7 +1258,10 @@ mod tests {
         assert_eq!(under("a/hud", "a/hud"), Some(""));
         assert_eq!(under("a/hudx/main.js", "a/hud"), None);
         assert!(
-            start_part("mod.json") && start_part("mod.toml") && start_part("exefs/main.npdm") && !start_part("romfs/x")
+            !start_part("mod.json")
+                && start_part("mod.toml")
+                && start_part("exefs/main.npdm")
+                && !start_part("romfs/x")
         );
         assert!(first_is("romfs/a", "romfs") && !first_is("romfsx", "romfs"));
         assert_eq!(Mode::from_switch(Some("0")), Mode::Off);

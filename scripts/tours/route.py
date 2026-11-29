@@ -13,14 +13,12 @@ def read(path):
 
 
 def manifest_of(root_read, folder):
-    """The manifest of the mod `folder` (from the root), mod.toml or mod.json, through `root_read`"""
-    for name in mod_manifest.NAMES:
-        try:
-            text = root_read("%s/%s" % (folder, name))
-        except OSError:
-            continue
-        return mod_manifest.loads(name, text)
-    raise SystemExit("pipeline_tour: %s has no mod.toml or mod.json" % folder)
+    """The manifest of the mod `folder` (from the root), its mod.toml, through `root_read`"""
+    try:
+        text = root_read("%s/%s" % (folder, mod_manifest.NAME))
+    except OSError:
+        raise SystemExit("pipeline_tour: %s has no mod.toml" % folder) from None
+    return mod_manifest.loads(text)
 
 
 def define(text, name):

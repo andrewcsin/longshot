@@ -208,7 +208,7 @@ int menu_settings_apply(const LsSettings* now, const LsSettings* at_start);
 int menu_capabilities(LsCapabilities* out);
 /// (version 71) What the renderer does now: 1 filled. Any thread
 int menu_renderer_status(LsRendererStatus* out);
-/// (version 74, #2434 f) The game's action, typed: 1 done, 0 none, -2 refused. Any thread
+/// (version 74, #2434) The game's action, typed: 1 done, 0 none, -2 refused. Any thread
 int menu_renderer_action(const LsRendererAction* action);
 /// (version 74) A mod's screen effects: their count, out filled up to cap. Any thread
 int menu_renderer_effects(const char* mod_id, LsEffectStatus* out, int cap);

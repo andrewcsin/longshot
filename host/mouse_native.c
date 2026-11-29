@@ -39,7 +39,7 @@
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
-#include "game_settings.h"   /* (#2434 step d) the game's settings snapshot */
+#include "game_settings.h"   /* the game's settings snapshot */
 
 int hos_mouse_take(int32_t *dx, int32_t *dy);                                   /* display.c */
 int hos_script_mouse_take(int32_t *dx, int32_t *dy);                            /* nn_hid.c: the script's MX=, MY= */

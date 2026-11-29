@@ -349,7 +349,7 @@ fn flow_read(b: &[u8]) -> Result<Flow<'_>, String> {
     }
     // (inside the file: each fits a usize)
     (f.actors, f.events, f.entries) = (actors as usize, events as usize, entries as usize);
-    if f.relt % 8 != 0 || !f.holds(f.relt as u64, 16) || &b[f.relt..f.relt + 4] != b"RELT" {
+    if !f.relt.is_multiple_of(8) || !f.holds(f.relt as u64, 16) || &b[f.relt..f.relt + 4] != b"RELT" {
         return Err("an event flow whose relocation table is not one".to_owned());
     }
     // (the writer keeps the bytes before the relocation table and writes into the flowchart and the events: what it
@@ -800,7 +800,7 @@ fn write(w: &Work<'_>, old: &[u32]) -> Result<Vec<u8>, TooLarge> {
             if ptrs[j] >= base + 32 * 8 {
                 break;
             }
-            if !taken[j] && (ptrs[j] - base) % 8 == 0 {
+            if !taken[j] && (ptrs[j] - base).is_multiple_of(8) {
                 bits |= 1 << ((ptrs[j] - base) / 8);
                 taken[j] = true;
             }
@@ -909,7 +909,7 @@ pub(crate) mod tests {
     }
     impl Writer {
         fn alloc(&mut self, n: usize, align: usize) -> usize {
-            while self.b.len() % align != 0 {
+            while !self.b.len().is_multiple_of(align) {
                 self.b.push(0);
             }
             let at = self.b.len();

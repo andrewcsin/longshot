@@ -83,7 +83,7 @@ export const NAMES: readonly (readonly [string, string])[] = [
   ["Demo_ShootingLocation_Tapestry_ED", "The Ending"],
 ];
 
-/** The most bytes of a map's name looked at (the C's 96-byte key, its NUL included). */
+/** The most bytes of a map's name looked at (a 96-byte key, its NUL included). */
 const KEY_MAX = 95;
 
 const BY_MAP = new Map(NAMES);

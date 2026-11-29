@@ -1,4 +1,4 @@
-// The Insert menu's layout, the menu mod's own (#2434 step e): its tabs, the pages their links open, and on each its
+// The Insert menu's layout, the menu mod's own: its tabs, the pages their links open, and on each its
 // headings, links and rows in order, each row by its setting's key (longshot_options.ini's line: the area mods'
 // declarations, game/mods/<area>/mod.toml, and any mod's). What a row is (its kind, its values, its texts) is its
 // declaration's; where it goes is here. A setting this layout does not name goes where its declaration's place says
@@ -60,6 +60,7 @@ export const TABS: readonly Panel[] = [
     "hdr_peak_brightness",
     "hdr_contrast",
     "hdr_tone_mapper",
+    { heading: "accessibility", label: "Accessibility" },
     { heading: "post_processing", label: "Post-processing" },
     "reshade_preset",
     "reshade_compare",
@@ -96,6 +97,8 @@ export const TABS: readonly Panel[] = [
     "game_speed",
     "game_language",
     "menu_language",
+    { link: "discord_settings", opens: "discord_settings", label: "Discord status",
+      help: "Opens the Discord status page: the status's text, its picture and the picture's text, the Discord application it shows as, and whether other mods may set it. The Discord status mod's switch is its line on the Mods tab." },
     "bug_report",
     "restart",
     "quit",
@@ -245,6 +248,8 @@ export const PAGES: readonly Panel[] = [
     "sim_turf_far_power_multiplier",
     "sim_turf_far_power",
     "sim_turf_reset_area",
+  ] },
+  { key: "discord_settings", label: "Discord status", entries: [
   ] },
   { key: "controls_page", label: "Controls", entries: [
     "layout_preset",

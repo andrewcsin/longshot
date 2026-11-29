@@ -3,6 +3,7 @@
 // its lines kept in longshot_options.ini under the renderer's old keys, and the script's cost.
 
 import type { FakeGame, FakeStats, Tests, UiDraw } from "longshot/testing";
+import log from "longshot/log";
 import { baseText, graphTop, lowText, msText, rateGrade, typicalMs } from "../src/counter.ts";
 
 const huds = (game: FakeGame) => game.ui.tree().filter((r) => r.surface === "hud" && !r.closed);
@@ -176,25 +177,31 @@ export default {
 
   "well under the script budget at Dev": async (game, assert) => {
     game.frameStats(STATS);
-    // (scriptTime is this PC's: the frames it starts drawing in under a callback's 5 ms, the rest under 4. Turned on
-    //  3 times after a warm-up, the least kept, and a steady frame the median: a busy PC's slow frame is not the
-    //  mod's, a real slowdown is in every sample)
+    // (scriptTime is the runtime's own count of the mod's script time each frame, on the OS's thread CPU clock, not
+    //  the wall's. The frames it starts drawing in must stay under a callback's 5 ms, the rest under 4. Turned on
+    //  SAMPLES times after a warm-up, each sample the most of its first 5 frames and the least sample kept; a steady
+    //  frame the median of the last run's 115 after them: a busy PC's slow frame is not the mod's, a real slowdown is
+    //  in every sample. Each ceiling is multiplied by game.cpuScale (testing_game/cpu_ref.rs: how much slower this PC
+    //  runs a fixed piece of work now than the dev PC did quiet, at least 1), printed in the log line)
+    const SAMPLES = 6;
     let first = Infinity, steady = 0;
-    for (let k = 0; k <= 3; k++) {
+    for (let k = 0; k <= SAMPLES; k++) {
       game.setSetting("fps_counter", 0);
       await game.frames(2);
       game.setSetting("fps_counter", 5);
       const from = game.scriptTime.frames.length;
-      await game.frames(k === 3 ? 120 : 10);
+      await game.frames(k === SAMPLES ? 120 : 10);
       const frames = (game.scriptTime.frames as number[]).slice(from);
       if (k > 0)
         first = Math.min(first, Math.max(0, ...frames.slice(0, 5)));
-      if (k === 3) {
+      if (k === SAMPLES) {
         const rest = [...frames.slice(5)].sort((a, b) => a - b);
         steady = rest.length ? rest[rest.length >> 1] : 0;
       }
     }
     const cpuScale = game.cpuScale;   // (measured now, beside the samples: one value for every ceiling)
+    log.info(`fps-counter cost: first ${first.toFixed(2)} ms at most, the least of ${SAMPLES} (ceiling 5); steady `
+      + `${steady.toFixed(2)} ms (median) (ceiling 4); each ceiling x${cpuScale.toFixed(2)} (cpuScale)`);
     assert.ok(first < 5 * cpuScale, `its first frames at Dev: ${first} ms at most (x${cpuScale.toFixed(2)})`);
     assert.ok(steady < 4 * cpuScale, `a frame at Dev after them: ${steady} ms at most (x${cpuScale.toFixed(2)})`);
   },

@@ -167,7 +167,7 @@ mod tests {
         assert_eq!(defaults(), [65, 164, 126, 2, 2, 162, 122, 114, 74, 1, 17]);
         assert_eq!(preset_of(&defaults()), 0);
         let manifest = include_str!("../../../../mods/graphics/mod.toml");
-        let table = mod_manifest::to_value(mod_manifest::Format::Toml, manifest.as_bytes()).expect("graphics mod.toml");
+        let table = mod_manifest::to_value(manifest.as_bytes()).expect("graphics mod.toml");
         let settings = table["settings"].as_array().expect("settings");
         for r in ROWS {
             let s = settings.iter().find(|s| s["id"].as_str() == Some(r.key)).unwrap_or_else(|| panic!("{}", r.key));

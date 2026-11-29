@@ -1,6 +1,6 @@
-//! `mod schema`: the JSON Schema of `mod.json` (draft 2020-12), printed: `api`'s, made beside the game's reader of
+//! `mod schema`: the JSON Schema of `mod.toml` (draft 2020-12), printed: `api`'s, made beside the game's reader of
 //! manifests ([`api::manifest::schema`]), so it says what this Longshot's reader takes. `mod init` and `mod types`
-//! write the same to a mod's `types/mod.schema.json`, and name the served copy in its `mod.json` (`"$schema"`,
+//! write the same to a mod's `types/mod.schema.json`, and name the served copy in its `mod.toml` (its `#:schema` line,
 //! [`api::manifest::schema::URL`]).
 //!
 //! The result (`--output json`): `{"url", "schema"}`.

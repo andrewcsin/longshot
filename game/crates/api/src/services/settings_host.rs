@@ -4,7 +4,7 @@
 //! microphone test's levels). Data only: the mod draws everything. Its permission, `settings.host`, is a system mod's
 //! alone (`docs/dev/reference/settings-declarations.md`).
 //!
-//! #2434 step f: every declaration, row state, text and change is the settings service's (every setting with a place:
+//! #2434: every declaration, row state, text and change is the settings service's (every setting with a place:
 //! Longshot's own area mods' and any mod's). What only this PC knows comes from the renderer's capabilities
 //! (`host_sys::settings_link`): the lists a choice goes on with (`choicesFrom`), a row a capability hides (`needs`), the
 //! settings locked here and why, an upscaler's reason. The renderer's buttons are pressed through its typed action; the
@@ -104,6 +104,46 @@ impl Watch {
 /// the Mods tab's).
 fn placed(r: &MenuRow) -> bool {
     r.section.tab != "mods"
+}
+
+/// The settings service's rows looked up by key: each key's first placed row, the keys of a text row, and the placed
+/// rows that take a restart, in order. Made once for each list of rows (the list is swapped whole when a row changes),
+/// so a read of a page's rows looks each one up instead of scanning every mod's rows for each key.
+struct RowIndex {
+    rows: Arc<Vec<MenuRow>>,
+    placed: std::collections::HashMap<String, usize>,
+    text: std::collections::HashSet<String>,
+    restart: Vec<String>,
+}
+
+impl RowIndex {
+    fn of(rows: &Arc<Vec<MenuRow>>) -> std::rc::Rc<Self> {
+        thread_local! {
+            static KEPT: std::cell::RefCell<Option<std::rc::Rc<RowIndex>>> = const { std::cell::RefCell::new(None) };
+        }
+        KEPT.with(|kept| {
+            if let Some(i) = kept.borrow().as_ref().filter(|i| Arc::ptr_eq(&i.rows, rows)) {
+                return std::rc::Rc::clone(i);
+            }
+            let mut placed_at = std::collections::HashMap::new();
+            for (i, r) in rows.iter().enumerate().filter(|(_, r)| placed(r)) {
+                placed_at.entry(r.key.clone()).or_insert(i);
+            }
+            let i = std::rc::Rc::new(Self {
+                rows: Arc::clone(rows),
+                placed: placed_at,
+                text: rows.iter().filter(|r| kind_name_of(&r.kind) == "text").map(|r| r.key.clone()).collect(),
+                restart: rows.iter().filter(|r| r.restart && placed(r)).map(|r| r.key.clone()).collect(),
+            });
+            *kept.borrow_mut() = Some(std::rc::Rc::clone(&i));
+            i
+        })
+    }
+
+    /// `key`'s placed row.
+    fn placed(&self, key: &str) -> Option<&MenuRow> {
+        self.placed.get(key).and_then(|&i| self.rows.get(i))
+    }
 }
 
 /// The declarations' generation: the settings service's declarations' (a mod that started or stopped), moved on by the
@@ -746,14 +786,10 @@ impl Services {
     /// and hold another value than at the start, in the menu's order, then `"mods"` when the mods changed.
     fn restart_pending(&self) -> Vec<String> {
         let Some(at) = self.hosts().at_start else { return Vec::new() };
-        let rows = self.menu_rows();
-        let keys: Vec<&str> = rows
-            .iter()
-            // (every placed setting that takes a restart, a mod's too (Skip title screen), as the renderer's question
-            // asked for each of its rows that did)
-            .filter(|r| r.restart && placed(r))
-            .map(|r| r.key.as_str())
-            .collect();
+        // (every placed setting that takes a restart, a mod's too (Skip title screen), as the renderer's question asked
+        // for each of its rows that did)
+        let index = RowIndex::of(&self.menu_rows());
+        let keys: Vec<&str> = index.restart.iter().map(String::as_str).collect();
         let mut out = at.changed_since_start(&keys);
         // (a kept preview's size runs now: not one a restart applies)
         if let Some((started, now)) = at.output_sizes()
@@ -867,20 +903,8 @@ impl Services {
             self.dlss5_state(key, value, j);
         }
         match key {
-            DYNAMIC_RESOLUTION => {
-                if let Some(on) = self.hosts().at_start.and_then(|a| a.dynamic_resolution()) {
-                    j["value"] = json!(i64::from(on));
-                    j["text"] = text_json(if on { "On" } else { "Off" });
-                    if let Some(h) = lines::toggle_hint(key, on) {
-                        j["hint"] = h;
-                    }
-                }
-            }
-            "test_vibration" => {
-                let s = status.map_or(0, |s| usize::from(s.vibration % 16));
-                j["text"] = text_json(VIBRATION_CELLS.get(s).copied().unwrap_or(VIBRATION_CELLS[2]));
-                j["hint"] = text_json(VIBRATION_WHY.get(s).copied().unwrap_or(""));
-            }
+            DYNAMIC_RESOLUTION => self.dynamic_resolution_state(key, j),
+            "test_vibration" => vibration_state(j, status),
             "hdr" => {
                 if let Some(h) = status.and_then(|s| lines::hdr_hint(value, s)) {
                     j["hint"] = h;
@@ -932,55 +956,15 @@ impl Services {
             "frame_generation_multiplier" => {
                 j["hint"] = lines::multiplier_hint(value, status.is_some_and(|s| s.fg_maker == 3));
             }
-            "output_device" => {
-                j["hint"] = text_json(lines::OUTPUT_DEVICE_LINE);
-                if status.is_some_and(|s| s.row_bits & link::ROW_OUTPUT_FORCED != 0) {
-                    j["text"] = text_json("Overridden by HOS_AUDIO_DEVICE");
-                } else {
-                    self.missing_now(key, j);
-                }
-            }
+            "output_device" => self.output_device_state(key, j, status),
             "fullscreen_monitor" => {
                 self.missing_now(key, j);
             }
-            "microphone" => {
-                if self.missing_now(key, j) {
-                    j["hint"] = text_json(lines::MIC_MISSING_LINE);
-                } else if value >= 2 {
-                    j["hint"] = text_json(lines::MICROPHONE_LINE);
-                }
-            }
-            "test_microphone" => {
-                let testing = status.is_some_and(|s| s.mic_state & 1 != 0);
-                j["text"] = if link::capabilities().is_some_and(|c| !c.has("microphone")) {
-                    text_json("Unavailable")
-                } else {
-                    lines::mic_test_text(self.row_value("microphone").unwrap_or(0), testing)
-                };
-            }
+            "microphone" => self.microphone_state(key, value, j),
+            "test_microphone" => self.test_microphone_state(j, status),
             // (a shape or a size of the list: how it compares, as the old rows said)
-            "ultrawide" if value >= 2 => {
-                let caps = link::capabilities();
-                let shape = caps
-                    .as_ref()
-                    .and_then(|c| usize::try_from(value - 2).ok().and_then(|i| c.aspects().get(i).cloned()));
-                if let Some(h) = shape.and_then(|(shape, own)| lines::aspect_hint(&shape, own)) {
-                    j["hint"] = h;
-                }
-            }
-            "output_res" if value >= 1 => {
-                if let Some(c) = link::capabilities() {
-                    let sizes = c.sizes();
-                    let native = sizes.iter().find(|z| z.native != 0);
-                    if let Some(h) = usize::try_from(value - 1)
-                        .ok()
-                        .and_then(|i| sizes.get(i))
-                        .and_then(|z| lines::output_size_hint(z, native))
-                    {
-                        j["hint"] = h;
-                    }
-                }
-            }
+            "ultrawide" if value >= 2 => aspect_state(value, j),
+            "output_res" if value >= 1 => output_size_state(value, j),
             "motion_controls" => {
                 if let Some(t) = lines::gyro_text(value != 0, host_sys::input::gyro_status()) {
                     j["text"] = t;
@@ -989,32 +973,56 @@ impl Services {
             "upscaling" if status.is_some_and(|s| s.row_bits & link::ROW_FILTER_UNNEEDED != 0) => {
                 j["text"] = text_json("Not needed (window = output)");
             }
-            "dlss_model" => {
-                let (preset, small) =
-                    status.map_or((0, false), |s| (s.dlss_env_preset, s.row_bits & link::ROW_DLSS_SMALL_VRAM != 0));
-                if let Some(t) = lines::dlss_model_text(value, preset, small) {
-                    j["text"] = t;
-                }
-                if preset == 0 && small && value == 0 {
-                    j["hint"] = text_json(lines::DLSS_CNN_LINE);
-                }
-            }
+            "dlss_model" => dlss_model_state(value, j, status),
             "pad_speaker_sync" => j["text"] = lines::sync_text(value),
             "threaded_rendering" => {
                 if let Some(h) = lines::threaded_env_hint(|k| std::env::var_os(k).is_some()) {
                     j["hint"] = h;
                 }
             }
-            "save_pipeline_list" => {
-                let said = match status.map_or(0, |s| s.pipeline_list) {
-                    2 => "Saved",
-                    3 => "Not saved",
-                    _ => "Save",
-                };
-                j["text"] = text_json(said);
-            }
+            "save_pipeline_list" => pipeline_list_state(j, status),
             _ => {}
         }
+    }
+
+    /// Dynamic resolution's value, cell and line: a view of the Render resolution at start.
+    fn dynamic_resolution_state(&self, key: &str, j: &mut J) {
+        if let Some(on) = self.hosts().at_start.and_then(|a| a.dynamic_resolution()) {
+            j["value"] = json!(i64::from(on));
+            j["text"] = text_json(if on { "On" } else { "Off" });
+            if let Some(h) = lines::toggle_hint(key, on) {
+                j["hint"] = h;
+            }
+        }
+    }
+
+    /// Output device's line, and its cell when HOS_AUDIO_DEVICE overrides it or the device is missing.
+    fn output_device_state(&self, key: &str, j: &mut J, status: Option<&link::LsRendererStatus>) {
+        j["hint"] = text_json(lines::OUTPUT_DEVICE_LINE);
+        if status.is_some_and(|s| s.row_bits & link::ROW_OUTPUT_FORCED != 0) {
+            j["text"] = text_json("Overridden by HOS_AUDIO_DEVICE");
+        } else {
+            self.missing_now(key, j);
+        }
+    }
+
+    /// Microphone's line: missing, or what a chosen device means.
+    fn microphone_state(&self, key: &str, value: i64, j: &mut J) {
+        if self.missing_now(key, j) {
+            j["hint"] = text_json(lines::MIC_MISSING_LINE);
+        } else if value >= 2 {
+            j["hint"] = text_json(lines::MICROPHONE_LINE);
+        }
+    }
+
+    /// Test microphone's cell: unavailable, or whether a test runs.
+    fn test_microphone_state(&self, j: &mut J, status: Option<&link::LsRendererStatus>) {
+        let testing = status.is_some_and(|s| s.mic_state & 1 != 0);
+        j["text"] = if link::capabilities().is_some_and(|c| !c.has("microphone")) {
+            text_json("Unavailable")
+        } else {
+            lines::mic_test_text(self.row_value("microphone").unwrap_or(0), testing)
+        };
     }
 
     /// DLSS 5's rows beyond their settings' (main's gpu/vk/menu/dlss5.cpp): none shows behind an Upscaler it does not run
@@ -1099,7 +1107,7 @@ impl Services {
 
     /// The settings service's placed row of `key`.
     fn service_row(&self, key: &str) -> Option<MenuRow> {
-        self.menu_rows().iter().find(|r| r.key == key && placed(r)).cloned()
+        RowIndex::of(&self.menu_rows()).placed(key).cloned()
     }
 
     /// `settingsHost.changed` to each mod holding `settings.host` that was told another generation, menu state or
@@ -1181,7 +1189,7 @@ impl Services {
 
     /// The rows of `keys` now, before their words are looked up (null for a key with none).
     fn rows_raw<K: AsRef<str>>(&self, keys: &[K]) -> Vec<J> {
-        let rows = self.menu_rows();
+        let index = RowIndex::of(&self.menu_rows());
         let caps = link::capabilities();
         let status = link::status();
         let pending = self.restart_pending();
@@ -1191,7 +1199,7 @@ impl Services {
                 if super::recordings::owns(k) {
                     return self.settings_host.borrow_mut().recordings.state(k).unwrap_or(J::Null);
                 }
-                let Some(r) = rows.iter().find(|r| r.key == k && placed(r)) else { return J::Null };
+                let Some(r) = index.placed(k) else { return J::Null };
                 let mut j = service_state_json(r, caps.as_ref(), pending.iter().any(|p| p == k));
                 self.game_state(k, &mut j, status.as_ref());
                 j
@@ -1236,6 +1244,57 @@ impl Services {
         j["text"] = J::String(text);
         self.said(id, j, &["hint", "locked"])
     }
+}
+
+/// Test vibration's cell and line, from the renderer's vibration status.
+fn vibration_state(j: &mut J, status: Option<&link::LsRendererStatus>) {
+    let s = status.map_or(0, |s| usize::from(s.vibration % 16));
+    j["text"] = text_json(VIBRATION_CELLS.get(s).copied().unwrap_or(VIBRATION_CELLS[2]));
+    j["hint"] = text_json(VIBRATION_WHY.get(s).copied().unwrap_or(""));
+}
+
+/// Ultrawide's line for a listed shape (`value` 2 and up): how it compares.
+fn aspect_state(value: i64, j: &mut J) {
+    let caps = link::capabilities();
+    let shape = caps.as_ref().and_then(|c| usize::try_from(value - 2).ok().and_then(|i| c.aspects().get(i).cloned()));
+    if let Some(h) = shape.and_then(|(shape, own)| lines::aspect_hint(&shape, own)) {
+        j["hint"] = h;
+    }
+}
+
+/// Output resolution's line for a listed size (`value` 1 and up): how it compares with the native one.
+fn output_size_state(value: i64, j: &mut J) {
+    if let Some(c) = link::capabilities() {
+        let sizes = c.sizes();
+        let native = sizes.iter().find(|z| z.native != 0);
+        if let Some(h) =
+            usize::try_from(value - 1).ok().and_then(|i| sizes.get(i)).and_then(|z| lines::output_size_hint(z, native))
+        {
+            j["hint"] = h;
+        }
+    }
+}
+
+/// DLSS model's cell, and the CNN line when a small card's default picks it.
+fn dlss_model_state(value: i64, j: &mut J, status: Option<&link::LsRendererStatus>) {
+    let (preset, small) =
+        status.map_or((0, false), |s| (s.dlss_env_preset, s.row_bits & link::ROW_DLSS_SMALL_VRAM != 0));
+    if let Some(t) = lines::dlss_model_text(value, preset, small) {
+        j["text"] = t;
+    }
+    if preset == 0 && small && value == 0 {
+        j["hint"] = text_json(lines::DLSS_CNN_LINE);
+    }
+}
+
+/// Save my pipeline list's cell, from the renderer's pipeline-list status.
+fn pipeline_list_state(j: &mut J, status: Option<&link::LsRendererStatus>) {
+    let said = match status.map_or(0, |s| s.pipeline_list) {
+        2 => "Saved",
+        3 => "Not saved",
+        _ => "Save",
+    };
+    j["text"] = text_json(said);
 }
 
 impl SettingsHostApi for Services {
@@ -1299,7 +1358,8 @@ impl SettingsHostApi for Services {
                 w.rows.insert((*k).to_owned(), j.clone());
             }
         }
-        let typed = |k: &str| rows.iter().any(|r| r.key == k && kind_name_of(&r.kind) == "text");
+        let index = RowIndex::of(&rows);
+        let typed = |k: &str| index.text.contains(k);
         let out = keys.iter().zip(now).map(|(k, j)| self.said_row(cx.mod_id, typed(k), j)).collect();
         Json::from_value(&J::Array(out))
     }

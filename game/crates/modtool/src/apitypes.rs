@@ -5,13 +5,13 @@
 //!   and so built into the binary: they are the API of the Longshot that wrote them;
 //! - `types/longshot-testing.d.ts`: the test API's (`longshot/testing`: `Tests`, `FakeGame`, `Assert`), what a mod's
 //!   tests import their types from (`game/modapi/testing/longshot-testing.d.ts`, written by hand beside the runner);
-//! - `types/longshot-env.d.ts`: what is the mod's own of them, from its `mod.json`: the features it `requires` (the
+//! - `types/longshot-env.d.ts`: what is the mod's own of them, from its `mod.toml`: the features it `requires` (the
 //!   API's types give a field a build can lack as `T | null`; a required feature's is `T`, as the game keeps the mod
 //!   off a build that lacks it) and its declared settings (`ModSettings`: each id with its value's type, so
 //!   `longshot/settings`' `get` and `set` take only its ids).
 //!
-//! - `types/mod.schema.json`: `mod.json`'s JSON Schema ([`api::manifest::schema`]), for an editor with no network; the
-//!   manifest names the served copy (`"$schema"`, [`reference`]).
+//! - `types/mod.schema.json`: the manifest's JSON Schema ([`api::manifest::schema`]), for an editor with no network; the
+//!   manifest names the served copy (its `#:schema` line, [`reference`]).
 //!
 //! None ships: `types/` is the author's ([`crate::files`]).
 
@@ -111,21 +111,16 @@ pub(crate) fn write(dir: &Path, m: Option<&ModManifest>) -> Result<Vec<(&'static
     Ok(out)
 }
 
-/// Names the schema in the mod's manifest when it names none: a `mod.toml`'s first line (`#:schema <url>`), a
-/// `mod.json`'s `"$schema"` (its first field); the rest of its text is kept. The file's name, and whether it was
-/// written (`false`: it names one already, or a `mod.json` is not a JSON object, which `mod check` says).
+/// Names the schema in the mod's `mod.toml` when it names none, on its first line (`#:schema <url>`); the rest of its
+/// text is kept. The file's name, and whether it was written (`false`: it names one already).
 pub(crate) fn reference(dir: &Path) -> Result<(&'static str, bool)> {
-    let Some(format) = crate::moddir::find(dir)? else {
-        return Err(Error::Failed(format!("{}: no mod.toml or mod.json", dir.display())));
-    };
-    let name = format.name();
+    let name = api::manifest::file::NAME;
+    if !api::manifest::file::has(dir) {
+        return Err(Error::Failed(format!("{}: no {name}", dir.display())));
+    }
     let path = dir.join(name);
     let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
-    let new = match format {
-        api::manifest::file::Format::Toml => schema::toml_with_ref(&text),
-        api::manifest::file::Format::Json => schema::with_ref(&text),
-    };
-    match new {
+    match schema::toml_with_ref(&text) {
         Some(new) => Ok((name, write_if_changed(dir, name, &new)?)),
         None => Ok((name, false)),
     }

@@ -317,8 +317,8 @@ returns `false`. `HostError` is a bug in Longshot, not in your mod: report it.
 ## A usable item in Quick Select Items
 
 To try the selector on a build with `items.registerUsable`, create a folder mod with
-`Longshot.exe mod init signal-stone`. In its `mod.json`, keep the generated script entry, add
-`"content": "src/content.ts"`, set `"multiplayer": "all"` and include `content.add`, `state.read`,
+`Longshot.exe mod init signal-stone`. In its `mod.toml`, keep the generated script entry, add
+`content = "src/content.ts"`, set `multiplayer = "all"` and include `content.add`, `state.read`,
 `items.grant`, `items.read` and `input.write` in `permissions`. See [Getting started](getting-started.md).
 
 In `src/content.ts`, give the item its own actor. Clearing the donor's assignable action lets the real

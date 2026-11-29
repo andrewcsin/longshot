@@ -1,6 +1,6 @@
-/* (longshot) What a mod may be granted of mods' network, from its own manifest (mod.toml or mod.json), read by the
+/* (longshot) What a mod may be granted of mods' network, from its own manifest (mod.toml), read by the
    broker: host/broker_grants.h. The manifests and the packages are read by the game side's readers (game/game.h
-   game_manifest_net, game_folder_manifest, game_package_manifest: the loader's own), the folders walked here. */
+   game_manifest_net, game_folder_manifest, game_package_manifest, game_system_manifest: the loader's own), the folders walked here. */
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -195,7 +195,7 @@ static void list_close(Lister *l) {
 /* the mods under dir (rel: its path under the mods folder, "" the root), as the loader finds them */
 static void walk(const char *dir, const char *rel, int depth, const char *id, BgrBound *b) {
     int is_mod = 0;
-    char *text = game_folder_manifest(dir, &is_mod);   /* (mod.toml or mod.json, as JSON: the loader's reader) */
+    char *text = game_folder_manifest(dir, &is_mod);   /* (mod.toml, as JSON: the loader's reader) */
     if (is_mod) {   /* (a mod: nothing below it is one) */
         if (text && *rel && folder_matches(rel, id)) take(text, strlen(text), id, 0, b);
         game_free(text);
@@ -221,10 +221,8 @@ static void walk(const char *dir, const char *rel, int depth, const char *id, Bg
 int bgr_bound_of(const char *id, BgrBound *b) {
     memset(b, 0, sizeof *b);
     if (!id || !game_mod_id_valid(id)) return 0;
-    if (!strncmp(id, "system/", 7)) {   /* (a system mod: the game folder's system_mods/<name>/ only, as the loader reads it) */
-        char path[PATH_CAP];
-        char *text = system_root[0] && snprintf(path, sizeof path, "%s/%s", system_root, id + 7) < (int)sizeof path
-                         ? game_folder_manifest(path, NULL) : NULL;
+    if (!strncmp(id, "system/", 7)) {   /* (a system mod: the program's embedded copy only, as the loader reads it) */
+        char *text = game_system_manifest(id + 7);
         if (text) take(text, strlen(text), id, 1, b);
         game_free(text);
     } else if (strncmp(id, "local/", 6)) {

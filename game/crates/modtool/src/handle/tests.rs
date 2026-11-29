@@ -14,11 +14,16 @@ use crate::testing::{FakeBuilder, Scratch};
 fn profile(name: &str) -> Scratch {
     let s = Scratch::new(name);
     s.write(
-        "mods/code/mod.json",
-        r#"{"id": "me/code", "name": "Code", "version": "1.0.0", "permissions": ["memory.read"]}"#,
+        "mods/code/mod.toml",
+        crate::testing::toml_of(
+            r#"{"id": "me/code", "name": "Code", "version": "1.0.0", "permissions": ["memory.read"]}"#,
+        ),
     );
     s.write("mods/code/sites.toml", "[site]\n");
-    s.write("mods/plain/mod.json", r#"{"id": "me/plain", "name": "Plain", "version": "2.0.0"}"#);
+    s.write(
+        "mods/plain/mod.toml",
+        crate::testing::toml_of(r#"{"id": "me/plain", "name": "Plain", "version": "2.0.0"}"#),
+    );
     s.write(
         "profile.json",
         r#"{"v": 1, "name": "Ana",
@@ -203,8 +208,8 @@ fn a_cancelled_request_does_not_run() {
 fn resolve_orders_and_says_what_is_missing() {
     let s = profile("ops-resolve");
     s.write(
-        "mods/needs/mod.json",
-        r#"{"id": "me/needs", "name": "Needs", "version": "1.0.0", "dependencies": ["me/plain >= 1.0.0", "me/gone >= 2.0.0"]}"#,
+        "mods/needs/mod.toml",
+        crate::testing::toml_of(r#"{"id": "me/needs", "name": "Needs", "version": "1.0.0", "dependencies": ["me/plain >= 1.0.0", "me/gone >= 2.0.0"]}"#),
     );
     let b = builder("ops-resolve", &s);
     profile::edit(s.path(), |p| p.add("me/needs", &profile::Pin::Manual { path: "mods/needs".into() }, true)).unwrap();
@@ -225,8 +230,8 @@ fn resolve_orders_and_says_what_is_missing() {
 fn with_optional(name: &str) -> Scratch {
     let s = profile(name);
     s.write(
-        "mods/opt/mod.json",
-        r#"{"id": "me/opt", "name": "Opt", "version": "1.0.0", "optionalPermissions": ["storage", "memory.write"]}"#,
+        "mods/opt/mod.toml",
+        crate::testing::toml_of(r#"{"id": "me/opt", "name": "Opt", "version": "1.0.0", "optionalPermissions": ["storage", "memory.write"]}"#),
     );
     profile::edit(s.path(), |p| p.add("me/opt", &profile::Pin::Manual { path: "mods/opt".into() }, true)).unwrap();
     s
@@ -254,8 +259,8 @@ fn request_trust_grants_a_mods_permissions_with_no_code() {
 fn request_trust_grants_with_code_and_a_decline_writes_nothing() {
     let s = with_optional("ops-grant-code");
     s.write(
-        "mods/code/mod.json",
-        r#"{"id": "me/code", "name": "Code", "version": "1.0.0", "permissions": ["memory.read"], "optionalPermissions": ["memory.write"]}"#,
+        "mods/code/mod.toml",
+        crate::testing::toml_of(r#"{"id": "me/code", "name": "Code", "version": "1.0.0", "permissions": ["memory.read"], "optionalPermissions": ["memory.write"]}"#),
     );
     let mut b = builder("ops-grant-code", &s);
     let before = std::fs::read_to_string(s.path().join("profile.json")).unwrap();
@@ -279,7 +284,7 @@ fn request_trust_checks_the_games_permissions_before_asking() {
     let (r, _) = game(&b, "request_trust", json!({"id": "me/opt", "permissions": ["no.such.permission"]}));
     assert_eq!(code(&r), "bad_args", "an unknown permission");
     let (r, _) = game(&b, "request_trust", json!({"id": "me/plain", "permissions": ["storage"]}));
-    assert_eq!(code(&r), "refused", "one its mod.json does not declare is never granted");
+    assert_eq!(code(&r), "refused", "one its mod.toml does not declare is never granted");
     let many = vec!["storage"; crate::ops::TRUST_PERMISSIONS_MAX + 1];
     let (r, _) = game(&b, "request_trust", json!({"id": "me/opt", "permissions": many}));
     assert_eq!(code(&r), "bad_args", "past the cap");

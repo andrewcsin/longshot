@@ -1,6 +1,6 @@
 //! A mod's shipped files: what its package holds, what the store keeps, and what its content hash is over.
 //!
-//! What goes in: `mod.json` at the root, the mod's sources in `src/` (TypeScript as written: the game compiles it as it
+//! What goes in: `mod.toml` at the root, the mod's sources in `src/` (TypeScript as written: the game compiles it as it
 //! loads it), a library's declarations (`mod.d.ts`), the npm packages it vendored (`vendor/`), and the mod's other
 //! files (its data, assets, README, LICENSE). What stays out: tests (`test/`, `tests/`, and `*.test.ts` files under
 //! `src/`), declaration files under `src/`, `node_modules`, dot files and dot folders (`.git` among them), the npm and
@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn what_ships() {
-        for yes in ["mod.json", "src/main.ts", "mod.d.ts", "vendor/a@1.0.0/index.js", "assets/x.png", "README.md"] {
+        for yes in ["mod.toml", "src/main.ts", "mod.d.ts", "vendor/a@1.0.0/index.js", "assets/x.png", "README.md"] {
             assert!(ships(yes), "{yes}");
         }
         for no in [

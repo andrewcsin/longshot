@@ -114,7 +114,7 @@ params = [
 returns = { type = "Voice", doc = "This playing of it." }
 throws = ["LimitError"]
 
-# The controller speaker's routes (#2434 step 5): which of the game's own sounds play from the pad's speaker. The host's
+# The controller speaker's routes: which of the game's own sounds play from the pad's speaker. The host's
 # half is host/audio_source.c (the player's sound archives read, each sound found by its wave) and host/pad_speaker.c
 # (the speaker); the game side's api::services::pad_routes holds the routes and their patterns, and longshot-game's
 # pad_routes answers the host (game.h game_pad_route_*). The host knows no sound's name: the routes the mods make do.

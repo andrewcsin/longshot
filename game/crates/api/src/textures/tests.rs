@@ -79,7 +79,7 @@ fn png_file() -> Vec<u8> {
 
 fn pack(disk: &MemDisk, id: &str, files: &[&str]) -> Pack {
     let root = PathBuf::from(format!("/m/{}", id.replace('/', "_")));
-    disk.put(root.join("mod.json"), "{}");
+    disk.put(root.join("mod.toml"), "");
     for f in files {
         disk.put(root.join("textures").join(f), png_file());
     }
@@ -152,7 +152,7 @@ fn no_pack_reads_nothing_and_a_mod_without_textures_is_said() {
     let s = start(&disk, &g, Path::new(CACHE), &[]);
     assert!(s.replacements.is_empty() && s.log.is_empty(), "nothing done or said");
     assert!(g.heads.borrow().is_empty() && disk.get(format!("{CACHE}/texture_index.txt")).is_none(), "no index made");
-    disk.put("/m/plain/mod.json", "{}");
+    disk.put("/m/plain/mod.toml", "");
     let s = start(&disk, &g, Path::new(CACHE), &[Pack { id: "a/plain".into(), root: "/m/plain".into() }]);
     assert!(lines(&s).contains("a/plain asks for gfx.textures but has no textures folder"));
     assert!(g.heads.borrow().is_empty());

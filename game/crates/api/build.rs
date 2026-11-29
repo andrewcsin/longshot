@@ -53,11 +53,66 @@ fn main() {
         );
     }
     std::fs::write(out.join("system_mods.rs"), table).expect("system_mods.rs is written");
+    // (each script system mod's TypeScript compiled ahead, as the game would at its start: system::precompiled)
+    let js = match precompile_system_mods(&schema, !game && !compiled, &out) {
+        Ok(t) => t,
+        Err(e) => panic!("the system mods' JavaScript: {e}"),
+    };
+    std::fs::write(out.join("system_js.rs"), js).expect("system_js.rs is written");
     let dts = match schema::emit::dts(&schema) {
         Ok(t) => t,
         Err(e) => panic!("the API's declarations: {e}"),
     };
     std::fs::write(out.join("longshot.d.ts"), dts).expect("longshot.d.ts is written");
+}
+
+/// Each TypeScript module of the table's script system mods (`.ts`, `.tsx`, `.mts`; not a `.d.ts`) compiled by the
+/// game's own compile (`ts_transform`, the same options and the same path in its folder, so the same JavaScript and
+/// map), written under `$OUT_DIR/system_js/<mod>/` and listed as Rust: `SYSTEM_JS`, each `(k, j, code, map)` the
+/// JavaScript of `SYSTEM_FILES[k][j]`. A module that does not compile is left out with a warning: the game compiles it
+/// at its start, which says why.
+fn precompile_system_mods(schema: &schema::Schema, leave_uncompiled: bool, out: &Path) -> Result<String, String> {
+    use std::fmt::Write as _;
+    let (mods, _) = schema::system_mods::read_leaving(schema, leave_uncompiled).map_err(|e| e.to_string())?;
+    let folders = schema::system_mods::folders(&schema.root).map_err(|e| e.to_string())?;
+    let mut o = String::from(
+        "/// The script system mods' TypeScript compiled by the build: `(k, j, code, map)`, the JavaScript and source \
+         map of `SYSTEM_FILES[k][j]`.\npub static SYSTEM_JS: &[(usize, usize, &str, &str)] = &[\n",
+    );
+    for (k, m) in mods.mods.iter().enumerate() {
+        let f = folders.iter().find(|f| f.name == m.name).ok_or_else(|| format!("{}: no such folder", m.name))?;
+        let files = schema::system_mods::shipped(f).map_err(|e| e.to_string())?;
+        for (j, (rel, from)) in files.iter().enumerate() {
+            let ts = rel.ends_with(".ts") || rel.ends_with(".tsx") || rel.ends_with(".mts");
+            if !ts || rel.ends_with(".d.ts") || rel.ends_with(".d.mts") {
+                continue;
+            }
+            let src = std::fs::read_to_string(from).map_err(|e| format!("{}: {e}", from.display()))?;
+            let (code, map) = match ts_transform::transform_caught(&src, rel, rel.ends_with(".tsx")) {
+                Ok(c) => c,
+                Err(why) => {
+                    println!("cargo::warning=system/{}: {why}: compiled by the game at its start instead", m.name);
+                    continue;
+                }
+            };
+            let dir = out.join("system_js").join(&m.name);
+            let js = dir.join(format!("{rel}.js"));
+            let map_file = dir.join(format!("{rel}.map"));
+            if let Some(parent) = js.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            }
+            std::fs::write(&js, code).map_err(|e| format!("{}: {e}", js.display()))?;
+            std::fs::write(&map_file, map).map_err(|e| format!("{}: {e}", map_file.display()))?;
+            let _ = writeln!(
+                o,
+                "    ({k}, {j}, include_str!({:?}), include_str!({:?})),",
+                js.display().to_string(),
+                map_file.display().to_string()
+            );
+        }
+    }
+    o.push_str("];\n");
+    Ok(o)
 }
 
 /// Longshot's compiled shaders made current (`scripts/shaders.py all --pinned`): `true` when they were (or already

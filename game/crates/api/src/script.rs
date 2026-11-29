@@ -33,7 +33,7 @@ pub struct ContentModule<'a> {
     pub id: &'a ModId,
     /// Its folder: modules are read from it only.
     pub root: &'a std::path::Path,
-    /// The module (mod.json's `"content"`), a path inside the folder.
+    /// The module (mod.toml's `"content"`), a path inside the folder.
     pub module: &'a str,
     /// Whether it is a system mod the build's table trusts.
     pub system: bool,
@@ -214,7 +214,7 @@ pub trait ScriptHost {
 
     // ---- the together step: calls, answers and deliveries across two runtimes on one thread ----
     //
-    // The together service holds no borrow of its own across these (game/DESIGN.md "Still to port", 1).
+    // The together service holds no borrow of its own across these.
 
     /// What is left of a mod's budget for what it asks of other mods: min(`CALLBACK_NS`, `MOD_FRAME_FAULT_NS` - its
     /// frame's time), 0 when spent (or when it is not running).
@@ -262,7 +262,7 @@ pub trait ScriptHost {
         let _ = (main, services);
     }
 
-    // ---- hot reload (game/DESIGN.md, Still to port 4) ----
+    // ---- hot reload ----
 
     /// The values a running mod gave `dev.keep`, by key, taken as JSON as the instance holds them now (a getter runs
     /// under the callback budget): `Err` with why for one that cannot be JSON (it keeps its last copy). The loader's,

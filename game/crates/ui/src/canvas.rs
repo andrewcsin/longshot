@@ -50,19 +50,7 @@ pub enum Fit {
     None,
 }
 
-impl Fit {
-    /// By its name (`"contain"`, `"cover"`, `"fill"`, `"none"`).
-    #[must_use]
-    pub fn by_name(s: &str) -> Option<Self> {
-        Some(match s {
-            "contain" => Fit::Contain,
-            "cover" => Fit::Cover,
-            "fill" => Fit::Fill,
-            "none" => Fit::None,
-            _ => return None,
-        })
-    }
-}
+named_enum::named_enum!(Fit { Contain => "contain", Cover => "cover", Fill => "fill", None => "none" });
 
 /// One command, virtual px from the canvas's top-left.
 #[derive(Debug, Clone, PartialEq)]

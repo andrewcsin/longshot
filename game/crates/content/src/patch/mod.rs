@@ -56,9 +56,9 @@
 //! op's own path inside the row or placement. So two mods setting one row's field to different values conflict as two
 //! keys do.
 //!
-//! **JSON.** The file is read by [`crate::json`] (its rules and limits; see there where its wording differs from the
-//! C's own reader, which this module had), then once more to keep how each number was written (the `value` module).
-//! The C's reader refused a number written with 512 characters or more; a whole number past 64 bits, or `-0`, reads as
+//! **JSON.** The file is checked by [`strict_json`] (the C's rules, limits and wording, by
+//! [`strict_json::Rules::CONTENT`]), then read once more to keep how each number was written (the `value` module).
+//! The C's reader refused a number written with 512 characters or more (taken here); a whole number past 64 bits, or `-0`, reads as
 //! a float here where the C took it for a whole number (and then refused it as not fitting).
 
 mod apply;
@@ -273,7 +273,7 @@ pub enum PatchError {
         /// The limit.
         max: usize,
     },
-    /// The text is not JSON by [`crate::json`]'s rules.
+    /// The text is not JSON by [`strict_json::Rules::CONTENT`].
     #[error("line {line}: {message}")]
     Json {
         /// Where.

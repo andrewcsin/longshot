@@ -350,7 +350,7 @@ pub struct RemoveArgs {
 pub struct TrustArgs {
     /// The mod's id (installed in the profile).
     pub id: String,
-    /// Permissions to grant on Accept (the Mods tab's permission page): each one the mod's `mod.json` declares
+    /// Permissions to grant on Accept (the Mods tab's permission page): each one the mod's `mod.toml` declares
     /// (`permissions` or `optionalPermissions`), at most [`TRUST_PERMISSIONS_MAX`]. Empty: its code and the unsafe
     /// tier it requires, as before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

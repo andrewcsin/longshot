@@ -1,32 +1,10 @@
-//! JSON as mods write it: the strict reader every file a mod brings is read with (patches, the content stage's plan and
-//! declarations, behaviour-tree changes), and a small writer for the files this crate makes.
-//!
-//! The rules are the C reader's (`host/mod_json.c`), kept exactly:
-//!
-//! - RFC 8259: one value, objects, arrays, strings, numbers, `true`, `false`, `null`, nothing after it but white space;
-//! - UTF-8 throughout, a byte order mark before the value allowed; escapes decoded, surrogate pairs joined, a lone
-//!   surrogate and `\u0000` refused (the texts end up in places a NUL would cut);
-//! - a key twice in one object refused (parsers disagree on which one counts);
-//! - at most [`DEPTH`] arrays and objects inside each other, [`MEMBERS`] values in one (or the caller's cap:
-//!   [`parse_with_members`]), and [`MAX`] bytes in all.
-//!
-//! **Where this differs from the C.** The grammar is serde_json's, which is RFC 8259's as the C's was, so the same texts
-//! are taken and refused; a few refusals word their reason differently (serde_json's message, then "at line L, column C",
-//! the place counted in bytes as the C counted it). The C also refused a number written with 64 characters or more
-//! ("a number too long"); serde_json reads any length, so such a number is taken here with its nearest double. And
-//! `-0` reads as 0, where the C's `strtod` kept its sign.
+//! JSON as mods write it: the tree of a file a mod brings (patches, the content stage's plan and declarations,
+//! behaviour-tree changes), read by [`strict_json`]'s rules for them ([`strict_json::Rules::CONTENT`]), and a small
+//! writer for the files this crate makes.
 
-use std::cell::Cell;
 use std::fmt::{self, Write as _};
 
-use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
-
-/// Arrays and objects inside each other, at most: the outermost is the first.
-pub const DEPTH: usize = 64;
-/// Values in one array or object, at most, unless the caller gives another cap.
-pub const MEMBERS: usize = 4096;
-/// Bytes of one JSON text, at most.
-pub const MAX: usize = 1 << 20;
+use strict_json::{JsonError, Kind, Node, Rules};
 
 /// A JSON value. An object keeps its members in the text's order, each key once.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,241 +23,27 @@ pub enum Json {
     Object(Vec<(String, Json)>),
 }
 
-/// Why a text is not JSON a mod may give.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum JsonError {
-    /// The text is longer than [`MAX`] bytes.
-    #[error("a file larger than {max} bytes")]
-    TooLarge {
-        /// The most it may be.
-        max: usize,
-    },
-    /// Arrays and objects nest deeper than [`DEPTH`].
-    #[error("nested deeper than {depth} at line {line}, column {column}")]
-    TooDeep {
-        /// The most they may.
-        depth: usize,
-        /// Where (1-based).
-        line: usize,
-        /// Where, in bytes (1-based).
-        column: usize,
-    },
-    /// An array or object holds more values than its cap.
-    #[error("more than {members} values in one {} at line {line}, column {column}", object_or_array(.object))]
-    TooManyMembers {
-        /// The cap.
-        members: usize,
-        /// An object (else an array).
-        object: bool,
-        /// Where (1-based).
-        line: usize,
-        /// Where, in bytes (1-based).
-        column: usize,
-    },
-    /// An object has a key twice.
-    #[error("the key \"{key}\" twice in one object at line {line}, column {column}")]
-    DuplicateKey {
-        /// The key (its first 60 bytes, as the C showed it).
-        key: String,
-        /// Where (1-based).
-        line: usize,
-        /// Where, in bytes (1-based).
-        column: usize,
-    },
-    /// A string or key holds `\u0000`.
-    #[error("\\u0000 in a string at line {line}, column {column}")]
-    Nul {
-        /// Where (1-based).
-        line: usize,
-        /// Where, in bytes (1-based).
-        column: usize,
-    },
-    /// Anything else that is not JSON: serde_json's reason.
-    #[error("{message} at line {line}, column {column}")]
-    Syntax {
-        /// What is wrong, in serde_json's words.
-        message: String,
-        /// Where (1-based).
-        line: usize,
-        /// Where, in bytes (1-based).
-        column: usize,
-    },
-}
-
-impl JsonError {
-    /// A stable code for the kind of error, which never changes meaning.
-    #[must_use]
-    pub fn code(&self) -> &'static str {
-        match self {
-            JsonError::TooLarge { .. } => "json.too_large",
-            JsonError::TooDeep { .. } => "json.too_deep",
-            JsonError::TooManyMembers { .. } => "json.too_many_members",
-            JsonError::DuplicateKey { .. } => "json.duplicate_key",
-            JsonError::Nul { .. } => "json.nul",
-            JsonError::Syntax { .. } => "json.syntax",
-        }
-    }
-}
-
-/// The text's value, by the rules above.
+/// The text's value, by [`Rules::CONTENT`].
 pub fn parse(text: &[u8]) -> Result<Json, JsonError> {
-    parse_with_members(text, MEMBERS)
+    parse_with_members(text, strict_json::MEMBERS)
 }
 
-/// [`parse`] with another cap of values in one array or object than [`MEMBERS`] (0: [`MEMBERS`]).
+/// [`parse`] with another cap of values in one array or object than [`strict_json::MEMBERS`].
 pub fn parse_with_members(text: &[u8], members: usize) -> Result<Json, JsonError> {
-    if text.len() > MAX {
-        return Err(JsonError::TooLarge { max: MAX });
-    }
-    let (body, bom) = match text.strip_prefix(b"\xEF\xBB\xBF") {
-        Some(rest) => (rest, true),
-        None => (text, false),
-    };
-    let refusal = Cell::new(None);
-    let seed = Seed { depth: 0, members: if members == 0 { MEMBERS } else { members }, refusal: &refusal };
-    let mut de = serde_json::Deserializer::from_slice(body);
-    let value = seed.deserialize(&mut de).and_then(|v| de.end().map(|()| v));
-    value.map_err(|e| {
-        // (the C counted the column from the text's first byte, the byte order mark included)
-        let (line, column) = (e.line(), if bom && e.line() == 1 { e.column() + 3 } else { e.column() });
-        match refusal.take() {
-            Some(Refusal::Deep) => JsonError::TooDeep { depth: DEPTH, line, column },
-            Some(Refusal::Members { object }) => {
-                JsonError::TooManyMembers { members: seed.members, object, line, column }
-            }
-            Some(Refusal::Twice(key)) => JsonError::DuplicateKey { key, line, column },
-            Some(Refusal::Nul) => JsonError::Nul { line, column },
-            None => {
-                let text = e.to_string();
-                let message = text.rsplit_once(" at line ").map_or(text.as_str(), |(m, _)| m).to_owned();
-                JsonError::Syntax { message, line, column }
-            }
+    strict_json::parse_bytes(text, Rules { members: Some(members), ..Rules::CONTENT }).map(Json::from)
+}
+
+impl From<Node> for Json {
+    fn from(n: Node) -> Json {
+        match n.kind {
+            Kind::Null => Json::Null,
+            Kind::Bool(b) => Json::Bool(b),
+            Kind::Number(v) => Json::Number(v),
+            Kind::String(t) => Json::String(t),
+            Kind::Array(v) => Json::Array(v.into_iter().map(Json::from).collect()),
+            Kind::Object(m) => Json::Object(m.into_iter().map(|(k, v)| (k, Json::from(v))).collect()),
         }
-    })
-}
-
-/// "object" or "array", for [`JsonError::TooManyMembers`]'s message.
-fn object_or_array(object: &bool) -> &'static str {
-    if *object { "object" } else { "array" }
-}
-
-/// What the visitor refused, kept beside the error serde_json makes so the caller gets a typed one.
-enum Refusal {
-    Deep,
-    Members { object: bool },
-    Twice(String),
-    Nul,
-}
-
-#[derive(Clone, Copy)]
-struct Seed<'r> {
-    depth: usize,
-    members: usize,
-    refusal: &'r Cell<Option<Refusal>>,
-}
-
-impl Seed<'_> {
-    fn refuse<E: de::Error>(self, why: Refusal) -> E {
-        self.refusal.set(Some(why));
-        E::custom("refused")
     }
-    fn child(self) -> Self {
-        Seed { depth: self.depth + 1, ..self }
-    }
-    fn string<E: de::Error>(self, s: String) -> Result<String, E> {
-        if s.contains('\0') { Err(self.refuse(Refusal::Nul)) } else { Ok(s) }
-    }
-}
-
-impl<'de> DeserializeSeed<'de> for Seed<'_> {
-    type Value = Json;
-    fn deserialize<D: de::Deserializer<'de>>(self, d: D) -> Result<Json, D::Error> {
-        d.deserialize_any(self)
-    }
-}
-
-/// An object's key, checked for NUL as a string is.
-struct KeySeed<'r>(Seed<'r>);
-
-impl<'de> DeserializeSeed<'de> for KeySeed<'_> {
-    type Value = String;
-    fn deserialize<D: de::Deserializer<'de>>(self, d: D) -> Result<String, D::Error> {
-        let s = <String as serde::Deserialize>::deserialize(d)?;
-        self.0.string(s)
-    }
-}
-
-impl<'de> Visitor<'de> for Seed<'_> {
-    type Value = Json;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a JSON value")
-    }
-    fn visit_bool<E: de::Error>(self, v: bool) -> Result<Json, E> {
-        Ok(Json::Bool(v))
-    }
-    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Json, E> {
-        Ok(Json::Number(v as f64))
-    }
-    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Json, E> {
-        Ok(Json::Number(v as f64))
-    }
-    fn visit_f64<E: de::Error>(self, v: f64) -> Result<Json, E> {
-        Ok(Json::Number(v))
-    }
-    fn visit_str<E: de::Error>(self, v: &str) -> Result<Json, E> {
-        self.string(v.to_owned()).map(Json::String)
-    }
-    fn visit_string<E: de::Error>(self, v: String) -> Result<Json, E> {
-        self.string(v).map(Json::String)
-    }
-    fn visit_unit<E: de::Error>(self) -> Result<Json, E> {
-        Ok(Json::Null)
-    }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
-        if self.depth >= DEPTH {
-            return Err(self.refuse(Refusal::Deep));
-        }
-        let mut items = Vec::new();
-        while let Some(v) = seq.next_element_seed(self.child())? {
-            if items.len() == self.members {
-                return Err(self.refuse(Refusal::Members { object: false }));
-            }
-            items.push(v);
-        }
-        Ok(Json::Array(items))
-    }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
-        if self.depth >= DEPTH {
-            return Err(self.refuse(Refusal::Deep));
-        }
-        let mut members: Vec<(String, Json)> = Vec::new();
-        while let Some(key) = map.next_key_seed(KeySeed(self))? {
-            let value = map.next_value_seed(self.child())?;
-            if members.len() == self.members {
-                return Err(self.refuse(Refusal::Members { object: true }));
-            }
-            members.push((key, value));
-        }
-        // (a key twice, found by sorting the keys: comparing each with every earlier one took seconds for a file of a
-        // hundred thousand keys)
-        let mut keys: Vec<&str> = members.iter().map(|(k, _)| k.as_str()).collect();
-        keys.sort_unstable();
-        if let Some(w) = keys.windows(2).find(|w| w[0] == w[1]) {
-            let key = cut(w[0], 60).to_owned();
-            return Err(self.refuse(Refusal::Twice(key)));
-        }
-        Ok(Json::Object(members))
-    }
-}
-
-/// The first `max` bytes of `s`, cut back to a character's start.
-fn cut(s: &str, max: usize) -> &str {
-    let mut end = s.len().min(max);
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
 }
 
 impl Json {
@@ -423,58 +187,54 @@ mod tests {
         assert_eq!(parse(b"\xEF\xBB\xBF 1 ").unwrap(), Json::Number(1.0));
     }
 
+    /// What `text` is refused for.
+    fn why(text: &[u8]) -> String {
+        parse(text).unwrap_err().what
+    }
+
     #[test]
     fn refuses_a_key_twice() {
-        let e = parse(br#"{"a": 1, "b": 2, "a": 3}"#).unwrap_err();
-        assert!(matches!(&e, JsonError::DuplicateKey { key, .. } if key == "a"), "{e}");
-        assert_eq!(e.code(), "json.duplicate_key");
+        assert_eq!(why(br#"{"a": 1, "b": 2, "a": 3}"#), "the key \"a\" twice in one object");
     }
 
     #[test]
     fn refuses_nul_and_lone_surrogates() {
-        assert!(matches!(parse(br#""a\u0000b""#), Err(JsonError::Nul { .. })));
-        assert!(matches!(parse(br#"{"a\u0000": 1}"#), Err(JsonError::Nul { .. })));
-        assert!(matches!(parse(br#""\ud800""#), Err(JsonError::Syntax { .. })));
-        assert!(matches!(parse(br#""\udc00""#), Err(JsonError::Syntax { .. })));
-        assert!(matches!(parse(b"\"\xff\""), Err(JsonError::Syntax { .. })), "not UTF-8");
-        assert!(matches!(parse(b"\"a\nb\""), Err(JsonError::Syntax { .. })), "a control character");
+        assert_eq!(why(br#""a\u0000b""#), "\\u0000 in a string");
+        assert_eq!(why(br#"{"a\u0000": 1}"#), "\\u0000 in a string");
+        assert_eq!(why(br#""\ud800""#), "a lone surrogate");
+        assert_eq!(why(br#""\udc00""#), "a lone surrogate");
+        assert_eq!(why(b"\"\xff\""), "text that is not UTF-8");
+        assert_eq!(why(b"\"a\nb\""), "a control character in a string");
     }
 
     #[test]
     fn keeps_the_depth_limit() {
-        assert!(parse(nested(DEPTH).as_bytes()).is_ok());
-        assert!(matches!(parse(nested(DEPTH + 1).as_bytes()), Err(JsonError::TooDeep { .. })));
+        assert!(parse(nested(strict_json::DEPTH).as_bytes()).is_ok());
+        assert_eq!(why(nested(strict_json::DEPTH + 1).as_bytes()), "nested deeper than 64");
     }
 
     #[test]
     fn keeps_the_members_limit() {
         let three = b"[1,2,3]";
         assert!(parse_with_members(three, 3).is_ok());
-        let e = parse_with_members(three, 2).unwrap_err();
-        assert!(matches!(e, JsonError::TooManyMembers { members: 2, object: false, .. }), "{e}");
-        assert!(matches!(
-            parse_with_members(br#"{"a":1,"b":2}"#, 1),
-            Err(JsonError::TooManyMembers { object: true, .. })
-        ));
+        assert_eq!(parse_with_members(three, 2).unwrap_err().what, "more than 2 values in one array");
+        assert_eq!(parse_with_members(br#"{"a":1,"b":2}"#, 1).unwrap_err().what, "more than 1 values in one object");
     }
 
     #[test]
-    fn keeps_the_size_limit() {
-        let mut big = vec![b' '; MAX];
-        big[0] = b'1';
-        assert!(parse(&big).is_ok());
-        big.push(b' ');
-        assert_eq!(parse(&big), Err(JsonError::TooLarge { max: MAX }));
+    fn takes_a_number_of_any_length() {
+        let long = format!("1{}", "0".repeat(70));
+        assert_eq!(parse(long.as_bytes()).unwrap(), Json::Number(1e70));
     }
 
     #[test]
     fn refuses_text_after_the_value_and_says_where() {
         let e = parse(b"{}\n  x").unwrap_err();
-        assert!(matches!(e, JsonError::Syntax { line: 2, .. }), "{e}");
+        assert_eq!((e.what.as_str(), e.line, e.column), ("text after the value", 2, 3), "{e}");
         assert!(parse(b"").is_err());
         assert!(parse(b"01").is_err());
         assert!(parse(b"1.").is_err());
-        assert!(parse(b"1e999").is_err(), "a number too large");
+        assert_eq!(why(b"1e999"), "a number too large");
     }
 
     #[test]

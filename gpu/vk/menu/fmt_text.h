@@ -1,4 +1,4 @@
-// (#2434 f) A text made from a printf format, for the lines the renderer still says itself (a status, a lock's reason, the
+// A text made from a printf format, for the lines the renderer still says itself (a status, a lock's reason, the
 // bug report's and the pipeline share's words): English, as the log has them. The settings' texts are the game's.
 #pragma once
 

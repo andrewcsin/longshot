@@ -6,7 +6,7 @@
 #include <string>
 
 #ifndef MENU_LAYOUT_ONLY
-#include "menu/settings_apply.h"   // (#2434 f: MENU_SETTINGS)
+#include "menu/settings_apply.h"   // (#2434: MENU_SETTINGS)
 #endif
 
 namespace mkwvk {
@@ -16,7 +16,7 @@ namespace {
 
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)
+// (#2434: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)
 MENU_SETTINGS(gameplay_rows, "game_speed") {
     take_setting(opts.realtime, now.game_speed, 0, 1);
 }

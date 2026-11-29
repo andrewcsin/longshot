@@ -31,8 +31,10 @@ pub mod add;
 pub mod model;
 pub mod title;
 
+use strict_json::JsonError;
+
 use crate::bin::{cstr_at, lossy, u16_at, u32_at};
-use crate::json::{self, Json, JsonError};
+use crate::json::{self, Json};
 
 /// The one version read.
 pub const VERSION: u32 = 0x408;

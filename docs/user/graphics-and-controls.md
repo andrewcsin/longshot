@@ -132,6 +132,10 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Simulated turf | Opens the area's six-row simulated-turf page: Use global multipliers; Fade start; Turf density; Minimum blades; Far power; Reset current area. With global multipliers on, the four value rows become multipliers of each area's installed profile. Fade start and Minimum blades can both be 0 for no simulated turf. Changes apply at once and save per area in `sim_turf_settings.ini`. | Each area's installed profile |
 | | Shadow resolution | Auto (for the card's memory), Game's (1600), High (2200), Highest (3072 at 16:9, the game's own highest; on a picture wider than 16:9 larger, 4512 at 21:9 and 5120 at 32:9): the sun's shadow maps, applies at once; Highest also keeps the nearest shadows from shimmering as much | Auto |
 | | Steady sun shadows | Off, With Highest, Always: keeps the nearest sun shadows from shimmering as you turn, by fitting them on whole texels independent of the camera; below Highest the steady square is coarser standing still, so the default keeps it to Highest | With Highest |
+| | Tree shadow smoothing | 0 to 95%, in steps of 5: evens the tree and grass shadows out over frames, so thin streaks near leaves settle (for this run only; with it on the GPU hung once near Hyrule Castle) | 0% (off) |
+| | Tree shadow smoothing bound | 0 to 4: keeps the smoothed tree shadows within a (2r+1) x (2r+1) square of this frame's; 0 not bounded (for this run only) | 0 |
+| | Character shadow bias | A depth bias `<units>,<slope>` on the characters' own shadow maps, so Link and the ferns do not shadow themselves black in the shade; units 0 or less: the game's own (for this run only) | `250000,0` |
+| | Sun shadow bias | A depth bias `<units>,<slope>` on the sun's shadow cascades; empty: 3,4 past 4096 texels, none below; `0,0`: the game's own (for this run only) | Empty |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | | Headset | Off, On: the game on a screen in an OpenXR headset (after a restart; [what it needs](advanced.md#headset)) | Off |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
@@ -158,6 +162,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Menu language | Auto (the game's language), or English, Português (Brasil), Español (Latinoamérica), Español (España), Français, Deutsch, Italiano, Nederlands, Polski, Русский, 日本語, 한국어, 简体中文, 繁體中文 | Auto |
 | | Area name banner | Off, On (the place's name at the top of the screen for a few seconds as you enter a new area) | Off |
 | | Skip opening | Off, On (skips the new-game opening: the story movie and Navi waking Link; later cutscenes and the title screen stay) | Off |
+| | Discord status | Opens the Discord status page ([Discord status](#discord-status)): Status text, Picture, Picture's text, Discord application id, Let mods set my Discord status (Off, On) | |
 | | Bug report | Saves a report into a new folder in `bug-reports` | |
 | Controls | Controller in background | Off, On | Off |
 | | Mouse camera | As the stick, Native, Off | As the stick |
@@ -176,6 +181,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | DualSense HD Haptics | On, Off | On |
 | | Layout preset | Nintendo (Def), Xbox / PC, Swap Face, Switch 2 Pro; Custom once you bind a button yourself (on the Controls page) | Nintendo (Def) |
 | | Button prompts | Auto, Switch, Xbox, PlayStation 4, PlayStation 5, Steam Deck, Keyboard (on the Controls page; changes at once where the game allows it, else after a restart) | Auto |
+| | Reset to defaults | an action, on the Controls page: puts every binding on the page back to its default, after asking first | — |
 | | Motion | Opens the Motion page: Motion controls (Off, On; On), Motion sensitivity X (10% to 600%) and Y (10% to 300%, in steps of 10; 100%), Invert motion X and Y (Off, On; Off), Motion deadzone (Low, Standard, High; Standard) | |
 | | Walk mode | Hold, Toggle | Hold |
 | | Walk speed | 15% to 90%, in steps of 5 | 45% |
@@ -203,6 +209,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Developer: Intel shader compiles | Auto, Side by side, One at a time (after a restart; Intel graphics on Windows only) | Auto |
 | | Developer: Intel quick compute builds | Off, On (changes at once; Intel graphics on Windows only) | On |
 | | Developer: Set up for a weak laptop | Sets the rows for integrated graphics with 4 CPU threads or fewer (shown on integrated graphics only) | |
+| | Developer: Mod inspector corner line | Off, On: a line in the screen's corner, always shown: the mods' script time and their faults (the mod inspector, <kbd>F8</kbd>, is the Mods tab's) | Off |
 | | Input recording: Record input | Records your input from Link's next update until you press it again: the controller, motion, the mouse camera, and the Debug tools' teleports and switches. The file goes in your folder, `recordings/`. For tests and bug reports | |
 | | Input recording: Play recording | Opens a page: Stop playback while one plays, Last recording, then your recordings, newest first. Link is taken to a recording's age and map and put where it started; your controller does nothing for the game until it ends or you stop it, and the menu turns compact so you can watch | |
 | | Input recording: Drift correction | Off, Every update, Every second, Every 5 s: how often a replay puts Link and the camera back on the recording while they are within 1 m of it | Every update |
@@ -376,7 +383,7 @@ helper asks you to.
 
 **Discord status** shows "Playing Longshot" with where Link is, his age, hearts, Gold Skulltula tokens and pieces of
 heart, and the time played, while the Discord app runs on this PC. It is a built-in mod: its switch is its row on
-the Mods tab (on unless you turn it off), and its page there has these settings. The lines `longshot_options.ini`
+the Mods tab (on unless you turn it off), and its settings are on the Gameplay tab's Discord status page (and its page on the Mods tab). The lines `longshot_options.ini`
 held before are read once as their first values:
 
 | Line | What it sets | Default |

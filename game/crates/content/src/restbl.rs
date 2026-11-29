@@ -105,14 +105,7 @@ fn rd32(b: &[u8], at: usize) -> u32 {
 /// The CRC-32 (IEEE, reflected) of a key: its hashed entry's hash.
 #[must_use]
 pub fn crc32(key: &str) -> u32 {
-    let mut c = !0u32;
-    for &b in key.as_bytes() {
-        c ^= u32::from(b);
-        for _ in 0..8 {
-            c = (c >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(c & 1));
-        }
-    }
-    !c
+    crate::crc::crc32(key.as_bytes())
 }
 
 /// The table's key of a RomFS path: the path without a trailing `.zs` or `.mc`.

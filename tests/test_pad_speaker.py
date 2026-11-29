@@ -19,7 +19,7 @@ import tempfile
 
 RUN_ALL_ARGS = []
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, os.path.join(ROOT, "scripts"))   # (devtools.mod_manifest: a mod's mod.toml or mod.json)
+sys.path.insert(0, os.path.join(ROOT, "scripts"))   # (devtools.mod_manifest: a mod's mod.toml)
 from devtools import mod_manifest  # noqa: E402
 SWITCHES = [name for name in os.environ if name.startswith("HOS_PAD_SPEAKER")]
 

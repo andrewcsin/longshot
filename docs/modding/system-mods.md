@@ -16,7 +16,7 @@ never polls or counts frames. So are the CRT filter (`system/crt`) and Colour vi
 (`store = "options"` and a `"place"`, as any mod's may: [settings](settings.md#the-options-file)). A built-in mod is
 TypeScript unless it truly needs native code ([Built-in Rust mods](#built-in-rust-mods) says which do, and why).
 
-**Contents:** [What is different](#what-is-different) · [Trust](#trust-the-builds-hash-not-the-manifest) ·
+**Contents:** [What is different](#what-is-different) · [Trust](#trust-in-the-program-not-the-manifest) ·
 [System-only permissions](#system-only-permissions) · [System mods only for now](#system-mods-only-for-now) · [On, off and required](#on-off-and-required) ·
 [The longshot/mods API for system mods](#the-longshotmods-api-for-system-mods) · [System mods as libraries](#system-mods-as-libraries) ·
 [The mod inspector](#the-mod-inspector) · [The Discord status](#the-discord-status) ·
@@ -29,7 +29,7 @@ TypeScript unless it truly needs native code ([Built-in Rust mods](#built-in-rus
 | | A mod the player installs | A system mod |
 |---|---|---|
 | Where it comes from | the portal, a file, a folder in `mods/` | Longshot's own build |
-| Where it is | the profile's `mods/` (a folder or a package), or the builder's mod store | `<game folder>/system_mods/<name>/`, never `mods/` |
+| Where it is | the profile's `mods/` (a folder or a package), or the builder's mod store | in the program itself, read at `<game folder>/system_mods/<name>/`, a folder in no disk; never `mods/` |
 | Id | `owner/name`, `local/...` | `system/<name>`. A mod the player installs that names a `system/` id is refused |
 | The profile's `profile.json` | its entry: order, switch, version, grants | its switch only, and only once the player changes it. Its files are never named there |
 | Permissions | asked for at the prompt | granted without a prompt: everything its manifest lists |
@@ -37,44 +37,47 @@ TypeScript unless it truly needs native code ([Built-in Rust mods](#built-in-rus
 | Order | the player's | first, before every mod of the player's. It cannot be moved |
 | Uninstalling | the player's | not possible. It can be switched off unless it is `required` |
 | Budgets, faults, sandbox | [the same](scripting.md#the-limits) | the same. A fault is logged as an error that names it as a bug in Longshot |
-| Hot reload | reloaded when its files change | never reloaded or watched. Its files are checked again before each start |
+| Hot reload | reloaded when its files change | never reloaded or watched: its files are the program's |
 
-## Trust: the build's hash, not the manifest
+## Trust: in the program, not the manifest
 
-The game never takes a mod's word that it is a system mod. A folder of `system_mods/` is one only when both of these hold:
+The game never takes a mod's word that it is a system mod. A script system mod's files are compiled into the program:
 
-1. **Its name is in the build's table.** The `api` crate's build script makes the table
-   (`api::system::built`, by the `schema` crate's `system_mods_rust`) from the checkout's script system mods in
-   `game/mods/`. The table holds each system mod's name, the hash of its shipped files, and its `system` defaults. That table is compiled into
-   the game. The shipped files are the folder's and, for each screen effect's `.glsl`, the `.glsl.spv` the build
-   compiled from it (`scripts/shaders.py mods`, into `gen/shaders/mods/<name>/`: nothing compiled is checked in), which
-   the builder installs beside it (`system_mods::shipped`).
-2. **Its files hash to the table's entry.** The hash is sha256 over `<path>\n<sha256 of the file>\n` for each file,
-   with the paths sorted bytewise (the schema crate's `system_mods::shipped_hash` makes the table's;
-   `api::system::tree_hash` computes the same in the game over the installed folder). Any of these fails the check: a file that
-   was added, changed or removed, a link, or a hidden file.
+1. **The build embeds them.** The `api` crate's build script makes the table (`api::system::built`, by the `schema`
+   crate's `system_mods_rust`) from the checkout's script system mods in `game/mods/`: each one's name, the hash of its
+   shipped files, its `system` defaults, and the shipped files themselves (`SYSTEM_FILES`, `include_bytes!` of each).
+   The shipped files are the folder's and, for each screen effect's `.glsl`, the `.glsl.spv` the build compiled from
+   it (`scripts/shaders.py mods`, into `gen/shaders/mods/<name>/`: nothing compiled is checked in;
+   `system_mods::shipped`). The same build script compiles each one's TypeScript to JavaScript with the game's own
+   compile (the `ts-transform` crate, as `script::ts` runs it for a player's mod: the same JavaScript and source map)
+   and embeds that too (`api::system::precompiled`): the game loads a system mod's JavaScript, with no compile at the
+   start. A player's mod's TypeScript is still compiled as it loads (and cached); with `HOS_SYSTEM_MODS_DIR`, a source
+   changed since the build is compiled as it loads too.
+2. **The game reads only those.** The loader reads a system mod at `<game folder>/system_mods/<name>/` through
+   `api::system_disk::SystemDisk`, which serves that folder from the embedded files and never from the disk: whatever
+   the game folder holds there is not looked at, so no file can stand in for Longshot's own mods, and nothing is
+   hashed when the game starts. The builder installs no `system_mods/` folder (an older build's is taken out), and the
+   broker reads a system mod's `"ipc"` bound from the same embedded manifest (`game_system_manifest`).
 
-The same table is in the game folder's `longshot_version.txt`, as a line
+The table is also in the game folder's `longshot_version.txt`, as a line
 `system_mods=<name>:<sha256>:<flags>,...` (`<flags>`: 1 on, 2 always, 4 required; 8 is reserved, never reused: it was
-the Discord status's "with-presence" until 2026-11-20), so the launcher can check a system mod's
-folder the way the game does without starting it ([the line](../dev/reference/mods.md#what-the-build-stamps-for-the-launcher)).
+the Discord status's "with-presence" until 2026-11-20): the hash is the system mod's version
+([the line](../dev/reference/mods.md#what-the-build-stamps-for-the-launcher)).
 
-Only then is its `mod.toml` read, by the one reader that accepts a `system/` id (`MOD_MANIFEST_SYSTEM`), and its id must
-be `system/<name>`. The hash is checked again each time the mod starts (a restart, Start again), so a file changed while
-the game runs never runs with the mod's trust.
+Its `mod.toml` is read by the one reader that accepts a `system/` id (`MOD_MANIFEST_SYSTEM`), and its id must be
+`system/<name>`.
 
 What is refused, and how it shows:
 
 | What | What happens |
 |---|---|
-| A folder in `system_mods/` that is not in the table (copied in by hand) | never read. The log says, as an error, that it is not one of this Longshot's built-in mods |
-| A system mod whose files were changed | a row in the Mods tab's Built in group that never loads, saying why. An error in the log |
+| A folder put in the game folder's `system_mods/` (by hand) | never read: that folder is the program's |
 | A mod in `mods/` whose id is `system/...` | refused by the manifest reader: it is `local/<its path>`, and never loads |
 | A mod in `mods/` that lists `mods.inspect` or `mods.control` | never starts, granted or not. Its row says "it asks for mods.inspect, which only Longshot's built-in mods may hold" |
 | A mod in `mods/` that names `ipc`, or `"ipc"` endpoints | refused by the manifest reader: it never loads |
 
-Whoever can write the game folder can also change the game itself, so this check cannot stop that. What it stops is a
-mod the player installs, or copies in, passing for one of Longshot's own.
+Whoever can write the game folder can also change the game itself, so this cannot stop that. What it stops is a mod
+the player installs, or copies in, passing for one of Longshot's own.
 
 ## System-only permissions
 
@@ -173,9 +176,8 @@ line says "Started without mods (safe start)"; otherwise the line says how to as
 ### Working on a system mod: HOS_SYSTEM_MODS_DIR
 
 `HOS_SYSTEM_MODS_DIR=<dir>` (development only) reads the script system mods from `<dir>/<name>/`, a checkout's
-`game/mods`, instead of the installed `system_mods/` copies. Their sources are run as they are, not hashed against the
-build's table (the table still says which names are system mods, so a folder there that is no system mod is not
-loaded), and the log says so at the start. They then reload as a folder mod does ([hot reload](dev.md)): a saved
+`game/mods`, instead of the copies embedded in the program. Their sources are run as they are (the table still says
+which names are system mods, so a folder there that is no system mod is not loaded), and the log says so at the start. They then reload as a folder mod does ([hot reload](dev.md)): a saved
 change reloads the mod, and so do the inspector's **Reload** and <kbd>Shift</kbd>+<kbd>F8</kbd>; what needs a restart
 (its `mod.toml`, sites, permissions) still waits for one. A game with no profile watches the folder too (its notices cover it). The built-in Rust mods are compiled into the game and are not
 changed by it. It is read from the environment only (`longshot_env.txt` sets no `_DIR` switch):
@@ -270,7 +272,7 @@ the window opens. Three tabs:
 
 It remembers its tab, sort, the mod chosen and the filters, in its own `storage.global` (the key `view`).
 
-Its setting **Corner line** shows `mods: 1.2 ms, 0 faults` in the screen's top right corner, always.
+Its setting **Mod inspector corner line** (the Debug tab's Developer rows, and its page on the Mods tab) shows `mods: 1.2 ms, 0 faults` in the screen's top right corner, always.
 
 **What it costs.** With the window closed it costs next to nothing: it is unmounted, nothing of it is fetched or sent,
 and only its key's action runs. While it is open it reads `inspect()` four times a second (the corner line twice a
@@ -414,7 +416,7 @@ Some of Longshot's built-in mods are Rust: cheats, Camera centering, Scene, Sett
 Sprint and walk, Voice language and Widescreen UI. Each is Rust because it
 needs what the public API does not give a script yet, or native code on the same hit (each one's reason:
 [game/DESIGN.md](../../game/DESIGN.md#the-mod-trait)); the rest are TypeScript. The game is built with them (each folder of `game/mods/` with a `Cargo.toml` is one, a crate the
-game's registry of native mods lists), so nothing of theirs is in `system_mods/`. Each is one folder of `game/mods/<name>/`, laid out as a mod is, and reads as an example of one:
+game's registry of native mods lists), so nothing of theirs is in `SYSTEM_FILES`. Each is one folder of `game/mods/<name>/`, laid out as a mod is, and reads as an example of one:
 
 | File | What it is |
 |---|---|
@@ -441,7 +443,7 @@ built-in mod's alone may have is a `"button"`, and, until input movies name sett
 option number).
 
 **The registry.** `longshot-game`'s `build.rs` walks `game/mods/*/` and makes the registry of the native mods
-(`longshot-game/src/registry.rs`): for each folder with a `Cargo.toml`, its `mod.toml` checked by the game's reader
+(`longshot-game/src/registry.rs`): for each folder with a `Cargo.toml` or a manifest with no `runtime`, its `mod.toml` checked by the game's reader
 (`api::manifest::native`) as the game is built, embedded, and parsed once into the manifest the loader, the Insert
 menu's start-up rows and the input movies read, and its constructor, which runs only when the loader starts the mod.
 Its test checks every built-in mod's manifest; `api::native_mod!` checks each crate's setting keys at compile time.
@@ -455,6 +457,11 @@ Its test checks every built-in mod's manifest; `api::native_mod!` checks each cr
    `game/crates/longshot-game/Cargo.toml`'s `[dependencies]` (`sysmod-<name>.workspace = true`).
    `longshot-game/tests/registry.rs` fails while one of them is missing.
 
+**A mod of settings alone** (Audio, Controls, Developer, Gameplay, Graphics and Interface: the declarations of the
+engine's own settings, whose effects are the renderer's and the host's) is its folder's `mod.toml` and README alone: no
+crate and no `runtime`. The registry lists it as a native mod that does nothing itself (`api::mods::Declarations`), and
+its test holds each of its settings to `store = "options"` or `"run"`.
+
 Nothing else names it: the registry finds it by its folder. The game's own code names a mod's crate only for a bridge
 to the host (the controllers' reads, the widescreen picture), each listed in that test.
 
@@ -466,29 +473,30 @@ The built-in mods are checked as the build takes them instead (`modtool`'s `chec
 ## Making a system mod
 
 1. Put it in `game/mods/<name>/`, laid out as `Longshot.exe mod init` lays out a mod: `mod.toml` with
-   `id = "system/<name>"` and its `system` object, its TypeScript in `src/`, `tsconfig.json` and `.gitignore` as
-   `mod init` writes them, the API's types in `types/` (written by `Longshot.exe mod types`, not committed), and
-   `test/`. There is no `package.json`: nothing needs npm. `src/` is what ships and what the game runs (it compiles it
-   as it loads it): `mod.toml`'s `entry` is `src/main.ts`. Everything is shipped but the top-level `test/`, `types/`,
+   `id = "system/<name>"` and its `system` object, its TypeScript in `src/`, a `tsconfig.json` that extends
+   `game/mods/tsconfig.base.json` (the other mods' four lines; `game/mods/.gitignore` is every mod's), the API's types
+   in `types/` (written by `Longshot.exe mod types`, not committed), and `test/`. There is no `package.json`: nothing
+   needs npm. `src/` is what ships and what the game runs (it compiles it as it loads it): `mod.toml`'s `entry` is
+   `src/main.ts`. Everything is shipped but the top-level `test/`, `types/`,
    `node_modules/`, `package.json`, `package-lock.json`, `tsconfig.json`, `longshot-env.d.ts` and names starting with
-   `.`; so the trust table's hash covers the sources the game runs.
+   `.`; so the embedded files are the sources the game runs.
 2. Test it with `Longshot.exe mod test` in its folder. The fake game trusts a mod as a system mod by its folder
    (`game/mods/<name>` of a checkout). It gives `inspect()` the numbers a test sets (`game.modStats(id, {...})`,
    a stand-in's log lines for `logs()`: `{ logs: [{ frame, level, text }] }`, and its `lastSlow`, what is left out
    worked out as the host does).
    It records what `mods.control` asked (`game.controls`) without switching anything.
 3. After a change, run `cargo run -p schema-gen` (and `Longshot.exe mod check --types` for the types). Every change to a system
-   mod's files changes its hash in the build's table, which `api`'s build script makes again at the next build of the
-   game side (`liblongshot_rs.a`), so testing a change in the game takes that build.
+   mod's files changes the files embedded in the game side (`liblongshot_rs.a`), which `api`'s build script makes again
+   at its next build, so testing a change in the game takes that build, or `HOS_SYSTEM_MODS_DIR` without one.
 4. A menu row of its own is not needed: its declared settings are its page in the Mods tab.
 
 ## For contributors
 
-- **Install.** `nx2/make_game.py` `ship_system_mods` copies them into `system_mods/` at every build, through
-  `nx2/system_mods.py` `install`. It removes what is no longer shipped. The launcher's builds run `make_game.py`, and
-  the builder and the AppImage carry `game/mods/`. A dev runtime gets them from its base, and a pack carries the
-  changed files (`generated_changes`).
-- **Loader.** `api::system` scans and checks the folder (`verify`, again before each start). `api::loader`
+- **Embedding.** `api`'s build script writes `SYSTEM_FILES` (`schema::emit::system_mods_rust`): `include_bytes!` of
+  each shipped file, so they are in the game side's library and nothing is installed. The builder takes out an older
+  build's `system_mods/` folder.
+- **Loader.** `api::system` scans the folder (`embedded_dir`) through `api::system_disk::SystemDisk`, which the game's
+  disk lays over it (`longshot-game` `runtime::disk`). `api::loader`
   (`scan_systems`) makes the row: its grants, its required flag, the system-only refusal for every other row, no dev
   watch; native system mods come from the compile-time list in `longshot-game`. The loader puts system mods first,
   keeps them from being moved, and writes their switch only once changed (`put_systems`); it reads `profile.json` for their switches with no mod of the player's and in Safe start too (Safe start
@@ -501,6 +509,6 @@ The built-in mods are checked as the build takes them instead (`modtool`'s `chec
   known while they are off) and `time.gameStarted()` (`api::services::time`). Its API to
   other mods is `src/mods.ts` (the slots) and `src/main.ts`'s exports; its tests' callers are `test/callers/`, and
   `test/fake-discord.js` the fake Discord client a dependent's tests use too.
-- **Tests.** `api::system`'s: the tree hash's vectors, a system mod trusted only when its tree is the build's (a file
-  added or changed refused). `game/crates/api/src/loader/tests.rs`: the switch from `profile.json`. `tests/mod_vectors/resolve.json`'s "system mods:" cases. `tests/test_mods_menu.py`: the Built in group. `tests/mod_vectors`: a
+- **Tests.** `api::system`'s: the embedded files are the shipped ones and hash to the table; `api::system_disk`'s: the
+  embedded files are read and the game folder's never. `game/crates/api/src/loader/tests.rs`: the switch from `profile.json`. `game/crates/api/vectors/resolve.json`'s "system mods:" cases. `tests/test_mods_menu.py`: the Built in group. `tests/mod_vectors`: a
   `system/` id refused by the manifest reader. The inspector's own tests: `game/mods/mod-inspector/test/`.

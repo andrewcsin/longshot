@@ -1,5 +1,5 @@
 //! The content stage (Modding API spec 6.2; the C's `host/modapi/content.c` and its caller in `host/mods.c`): each
-//! loading mod's content module (mod.json's `"content"`) run once while the game starts, before the game opens its
+//! loading mod's content module (mod.toml's `"content"`) run once while the game starts, before the game opens its
 //! first file, in the list's order. `game_init` runs it ([`Loader::content_stage`]) between the loader's scan and the
 //! layers' publish, on services of its own: the stage's runtimes are in the content context (no game, no frames, no
 //! events), and the declarations it kept are given to the runtime's services at the first acquire phase
@@ -10,7 +10,7 @@
 //! ([`ContentRunner`]), [`Services::content_end`]; then the outputs made ([`content::plan::Content::outputs`]) and
 //! written. A module that fails adds nothing. Cached by content in the game folder's `modcache/content/`:
 //!
-//! - `plans/<key>.json`: the declarations (`plan.json`), by the content of the mod's script files and mod.json, the
+//! - `plans/<key>.json`: the declarations (`plan.json`), by the content of the mod's script files and mod.toml, the
 //!   other files' paths, sizes and times of writing (its data, which a JSON module or `longshot/files` reads), and the
 //!   values of its settings marked `restart`: a start with the same ones runs no script, and its plan goes through
 //!   [`Services::content_added`] as the module's own declarations would. A plan with saved flags is not taken while the
@@ -34,9 +34,10 @@ use content::merge::Rom;
 use content::plan::{Content, Game, GameFiles, GameModel, GameSchedule, OutputFile};
 
 use super::{Loader, RowKind, log, warn};
+use crate::bindings::Permission;
 use crate::call::ModId;
 use crate::disk::EntryKind;
-use crate::manifest::{ModManifest, permission};
+use crate::manifest::ModManifest;
 use crate::perms::Grants;
 use crate::script::{ContentModule, ContentRunner};
 use crate::services::Services;
@@ -70,7 +71,7 @@ fn mix_str(h: u64, s: &str) -> u64 {
 }
 
 /// A script module's name (what the plan's key reads by content): JavaScript, or the TypeScript the game compiles; and
-/// the manifest (`mod.toml` or `mod.json`).
+/// the manifest (`mod.toml`).
 fn script_name(name: &str) -> bool {
     name.ends_with(".js")
         || name.ends_with(".mjs")
@@ -285,25 +286,19 @@ impl Loader {
     fn stage_grants(&self, services: &Services, i: usize, m: &ModManifest) -> Result<Grants, String> {
         let r = &self.rows[i];
         if r.system {
-            return Ok(Grants::from_names(m.all_permissions().map(|(p, _)| p)));
+            return Ok(m.all_permissions().map(|(p, _)| p.clone()).collect());
         }
-        if let Some((name, _)) = m.all_permissions().find(|(p, _)| permission::info(p).is_some_and(|i| i.system)) {
+        if let Some((name, _)) = m.all_permissions().find(|(p, _)| p.schema().system()) {
             return Err(format!("it asks for {name}, which only Longshot's built-in mods may hold"));
         }
         let have = services.perms.borrow().granted(&r.id);
         let mut grants = Grants::default();
         let mut missing = Vec::new();
         for (p, optional) in m.all_permissions() {
-            if permission::info(p).is_none() {
-                if !optional {
-                    return Err(format!("it needs a permission this Longshot does not have: {p}"));
-                }
-                continue;
-            }
             if have.has(p) {
-                grants.insert(p);
+                grants.insert(p.clone());
             } else if !optional {
-                missing.push(p.to_owned());
+                missing.push(p.to_string());
             }
         }
         if !missing.is_empty() {
@@ -326,7 +321,7 @@ impl Loader {
         Ok(root)
     }
 
-    /// The plan's key: the mod's script files and mod.json by content, its other files by path, size and last write,
+    /// The plan's key: the mod's script files and mod.toml by content, its other files by path, size and last write,
     /// and its settings marked `restart` by value.
     fn plan_key(&self, services: &Services, id: &ModId, root: &Path, m: &ModManifest) -> u64 {
         let mut h = mix_str(SEED, "longshot content plan 1");
@@ -411,7 +406,7 @@ impl Loader {
         services.set_mod_root(&id, Some(root.clone()));
         // (granted, and the run plays in the mod's own profile that is not vanilla-compatible: the player's saves never
         // get a mod's flags)
-        let allow_saved = grants.has("save.flags") && services.plays_in_flags_profile(id.as_str());
+        let allow_saved = grants.holds(Permission::SaveFlags) && services.plays_in_flags_profile(id.as_str());
         let lang = m.default_language.as_deref().unwrap_or("").to_owned();
         let base = self.cfg.cache_dir.join(CONTENT_DIR);
         let plan_path = base.join("plans").join(format!("{:016x}.json", self.plan_key(services, &id, &root, m)));

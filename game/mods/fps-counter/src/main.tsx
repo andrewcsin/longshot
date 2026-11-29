@@ -50,6 +50,9 @@ let shown: Mounted | null = null;
 let timer: ReturnType<typeof every> | null = null;
 let placed = -1;   // (the corner the root was mounted in)
 let clock = 0;     // (seconds, the readings' own: the graph's scale settles by it)
+/** The settings as start() last read them: read again only when one changes (`changed` starts it again), not at each
+ *  reading (seventeen settings.get calls each time otherwise). */
+let kept: Look = look();
 
 /** The counter for these statistics. */
 function counter(st: FrameStats, sys: SystemInfo | null, cols: readonly GraphColumn[], l: Look) {
@@ -66,7 +69,7 @@ function hide(): void {
 /** One reading: the statistics at the level's detail, the counter drawn from them (none yet, or none at all: hidden). */
 function tick(seconds: number): void {
   clock += seconds;
-  const l = look();
+  const l = kept;
   const detail = DETAIL[l.level];
   if (detail === null)
     return;
@@ -91,7 +94,7 @@ function tick(seconds: number): void {
 function start(): void {
   timer?.off();
   timer = null;
-  const l = look();
+  const l = kept = look();
   if (l.level === OFF) {
     hide();
     return;

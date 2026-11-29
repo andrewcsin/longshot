@@ -393,7 +393,7 @@ build (`--build` overrides it):
 | Change | Build |
 |---|---|
 | Nothing a build reads (docs, checks, developer tools) | none: the last build |
-| Only TypeScript system mods: `game/mods/<m>/src/**` and `mod.json` of a mod with no `Cargo.toml`, with no `abi`, `api`, `hooks`, `sites`, `permissions`, `id`, `runtime` or `system` change in its `mod.json` (compared parsed) | none: the last build, with `HOS_SYSTEM_MODS_DIR` set to a copy of the checkout's `game/mods` |
+| Only TypeScript system mods: `game/mods/<m>/src/**` and `mod.toml` of a mod with no `Cargo.toml`, with no `abi`, `api`, `hooks`, `sites`, `permissions`, `id`, `runtime` or `system` change in its `mod.json` (compared parsed) | none: the last build, with `HOS_SYSTEM_MODS_DIR` set to a copy of the checkout's `game/mods` |
 | The lifter's or the builder's crates, the hook sites (`game/sites/`, `site-table`, `game-sites`, any `sites.toml`), `gen/`, a `Cargo.lock` | a whole build into the check's own game folder, its shaders prepared from the PC's shared cache |
 | Anything else | `dev.py pack --own-work` and `dev.py rt`: a pack on the PC's shared base, in its own warm work folder |
 

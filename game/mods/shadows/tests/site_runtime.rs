@@ -1,5 +1,5 @@
 //! Shadows' fit in the site runtime, the first measured case (docs/dev/reference/hooks.md#the-site-runtime): the
-//! TypeScript port (`src/sites.ts`) run through the site runtime on the same written hits as the native fit
+//! TypeScript port (`tests/sites.ts`) run through the site runtime on the same written hits as the native fit
 //! (`hooks::SteadyFit`), for parity, and timed against it (`cargo test -p sysmod-shadows --release --test site_runtime
 //! -- --ignored --nocapture`, through the queue). Game-free: the guest memory is the fake game's.
 
@@ -65,12 +65,12 @@ fn ts() -> Ts {
     snapshot::publish(snap, vec![u64::from(SIZE)].into_boxed_slice());
     let code = SiteCode {
         id: api::call::ModId::new("system/shadows"),
-        source: include_str!("../src/sites.ts").into(),
+        source: include_str!("sites.ts").into(),
         layout,
         snap: Some(snap),
         fields: true,
     };
-    let rt = Arc::new(Sites::new(&code).expect("src/sites.ts reads"));
+    let rt = Arc::new(Sites::new(&code).expect("tests/sites.ts reads"));
     let basis = SiteId::by_name("shadow.fitBasis").unwrap();
     let fit_box = SiteId::by_name("shadow.fitBox").unwrap();
     let mut on = Vec::new();

@@ -13,10 +13,13 @@ host-sys.workspace = true
 mod-manifest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# (the strict JSON reader of every file a mod brings)
+strict-json.workspace = true
 thiserror.workspace = true
 # (inflate for the mods' zip packages and their PNG images: miniz's own Rust port, the library the C used through
 # third_party/miniz; pure Rust)
 miniz_oxide.workspace = true
+sha2.workspace = true
 
 [features]
 # (the model files laid out by hand that its tests read, for other crates' tests: modtool's mod skeleton)

@@ -39,7 +39,7 @@
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
-#include "game_settings.h"   /* (#2434 step d) the game's settings snapshot */
+#include "game_settings.h"   /* the game's settings snapshot */
 
 void hos_host_thread_register_self(const char *name);   /* hos_prof.c */
 

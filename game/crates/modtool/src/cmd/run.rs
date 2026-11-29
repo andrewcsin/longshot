@@ -6,7 +6,7 @@
 //!
 //! Reloading on a change is the game's own: the loader watches every running folder script mod where its folder is
 //! (a folder outside the mods folder is walked every 2 s), so an edit reloads the mod with nothing more from here; a
-//! change of `mod.json`, its sites or its `exefs/` waits for the next start, as for any mod. `HOS_MODS_WATCH=0` turns
+//! change of `mod.toml`, its sites or its `exefs/` waits for the next start, as for any mod. `HOS_MODS_WATCH=0` turns
 //! the watch off.
 //!
 //! The control bridge is on (`HOS_CONTROL`) at the profile's own address ([`crate::bridge::dev_address`]), so `mod
@@ -87,9 +87,11 @@ mod tests {
 
     fn a_mod(s: &Scratch, main: &str) {
         s.write(
-            "mod.json",
-            r#"{"id": "mooki/run-test", "name": "Run Test", "version": "1.0.0", "license": "MIT", "api": "0.1",
+            "mod.toml",
+            crate::testing::toml_of(
+                r#"{"id": "mooki/run-test", "name": "Run Test", "version": "1.0.0", "license": "MIT", "api": "0.1",
                 "runtime": "js", "entry": "src/main.ts", "game": {"builds": ["*"]}, "permissions": []}"#,
+            ),
         );
         s.write("src/main.ts", main);
     }

@@ -11,7 +11,6 @@
 #ifndef MENU_LAYOUT_ONLY
 #include "../../../host/audio_output_devices.h"
 #include "vk_internal.h"    // (host: the host's devices and microphones)
-#include "vk_menu_i18n.h"   // (i18n::tr: the unplugged device's line)
 #include "menu/settings_apply.h"
 #endif
 
@@ -151,7 +150,7 @@ void mic_test_press() {
 
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: the devices from the game's snapshot by their ids, as menu_init chose them from the lines, the rows' places
+// (#2434: the devices from the game's snapshot by their ids, as menu_init chose them from the lines, the rows' places
 // following them (refresh_outputs, refresh_mics). The Speaker layout takes a restart: the start's value)
 MENU_SETTINGS(audio, "output_device", "audio_output", "microphone", "microphone_gain") {
     take_setting(opts.audio_output, at_start.audio_output, 0, 3);
@@ -180,12 +179,12 @@ MENU_SETTINGS(audio, "output_device", "audio_output", "microphone", "microphone_
 #endif
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: its buttons by their keys, apart from the rows: the game's typed press)
+// (#2434: its buttons by their keys, apart from the rows: the game's typed press)
 MENU_PRESS(test_microphone, "test_microphone", false) { mic_test_press(); }
 #endif
 
 #ifndef MENU_LAYOUT_ONLY
-/// (#2434 f, 4b-2) The output devices' and the microphones' names, in their rows' orders, for the capabilities
+/// The output devices' and the microphones' names, in their rows' orders, for the capabilities
 void menu_caps_audio(LsCapabilities* out) {
     out->n_outputs = 0;
     for (const OutputChoice& o : output_devices) {

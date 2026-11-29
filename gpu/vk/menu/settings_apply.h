@@ -1,4 +1,4 @@
-// (#2434 f) A module's settings applied from the game's snapshot (game/settings_abi.h), not from its rows: the game owns
+// A module's settings applied from the game's snapshot (game/settings_abi.h), not from its rows: the game owns
 // every setting, and a module reads the fields it acts on and runs its own effects when one is not what the renderer
 // holds. A module registers its applier with MENU_SETTINGS(name, "key", ...): the keys are the fields it takes, which
 // menu_settings_apply then leaves to it. Renderer code: a module's applier goes under #ifndef MENU_LAYOUT_ONLY.
@@ -25,11 +25,11 @@ int add_settings_applier(const char* name, std::initializer_list<const char*> ke
 const std::vector<SettingsApplier>& settings_appliers();
 /// The snapshot handed over before menu_init, the values this run started from; nullptr when there was none
 const LsSettings* first_snapshot();
-/// The start pass (#2434 f: menu_init's, over the first snapshot): the appliers take their values and run no effect, as
+/// The start pass (#2434: menu_init's, over the first snapshot): the appliers take their values and run no effect, as
 /// a line read did; menu_init's own steps follow
 bool starting();
 
-/// A button of the renderer's, pressed by its key (#2434 f: LS_ACTION_PRESS, the game's typed press), apart from the
+/// A button of the renderer's, pressed by its key (#2434: LS_ACTION_PRESS, the game's typed press), apart from the
 /// rows: what it does, and whether it asks first (Restart, Quit: the options and the pipeline cache saved before it)
 struct Press {
     const char* key;
@@ -41,7 +41,7 @@ int add_press(const char* key, void (*press)(), bool confirm);
 /// The button of that key, nullptr none
 const Press* find_press(const char* key);
 
-/// A setting the renderer may lock (#2434 f): its key, and why it cannot change now (a text key), nullptr when it can
+/// A setting the renderer may lock: its key, and why it cannot change now (a text key), nullptr when it can
 struct Lock {
     const char* key;
     const char* (*why)();

@@ -1,6 +1,6 @@
 """The saved settings' keys (#1633, step 1; #2434 f): each a key of settings.toml, under its mod's table (the lines of
 longshot_options.ini and settings.ini before, which the game reads once into it by the same keys). Every saved setting's
-key is its declaration's id (game/mods/<mod>/mod.toml or mod.json), and the keys players' files hold stay as they are.
+key is its declaration's id (game/mods/<mod>/mod.toml), and the keys players' files hold stay as they are.
 
 A key was made from the row's label, so renaming a row moved its setting to a new line and the player's value was lost (and a
 control bridge script asking for the old name got nothing). Now each setting's key is its id, whatever its label. This check
@@ -288,12 +288,12 @@ def fail(message):
 
 
 def declarations():
-    """{key: (mod folder, declaration)} of every mod's settings (game/mods/*/mod.toml or mod.json)"""
+    """{key: (mod folder, declaration)} of every mod's settings (game/mods/*/mod.toml)"""
     sys.path.insert(0, str(ROOT / "scripts"))
     from devtools import mod_manifest
     out = {}
     for folder in sorted((ROOT / "game" / "mods").iterdir()):
-        if (folder / "mod.toml").exists() or (folder / "mod.json").exists():
+        if mod_manifest.has(folder):
             for s in mod_manifest.read(folder).get("settings", []):
                 if s["id"] in out:
                     fail("two mods declare %s: %s and %s" % (s["id"], out[s["id"]][0], folder.name))

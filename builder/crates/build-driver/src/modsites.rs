@@ -1,7 +1,7 @@
 //! The mods' own hook sites at the build (the unsafe tier: `sites::modsites`, docs/modding/unsafe.md): which
 //! manifest mods' `sites.toml` the lift is given, and the game folder's `mod_sites.txt`.
 //!
-//! A mod's sites are its code, as an ExeFS patch is: the build takes them only when its `mod.json` asks for the
+//! A mod's sites are its code, as an ExeFS patch is: the build takes them only when its `mod.toml` asks for the
 //! hooks tier its rows need (`hooks.unsafe` for a site of its own, `hooks.observe` at least when every row hooks one of
 //! the game's sites by name) and the player accepted its code as it is now (its hash in the trust file, the one the game's Mods
 //! tab keeps: `game_files::code_mods`), unless it is observe-only (`code_mods::observe_only`: its sites.toml alone, under
@@ -129,13 +129,13 @@ mod tests {
             std::fs::write(p, bytes).unwrap();
         };
         let table = b"format = 1\n";
-        put("mods/a/mod.json", br#"{"id":"x/a","permissions":["hooks.unsafe"]}"#);
+        put("mods/a/mod.toml", b"id = \"x/a\"\npermissions = [\"hooks.unsafe\"]\n");
         put("mods/a/sites.toml", table);
-        put("mods/b/mod.json", br#"{"id":"x/b","permissions":[]}"#);
+        put("mods/b/mod.toml", b"id = \"x/b\"\npermissions = []\n");
         put("mods/b/sites.toml", table);
-        put("mods/c/mod.json", br#"{"id":"x/c","permissions":["hooks.unsafe"]}"#);
+        put("mods/c/mod.toml", b"id = \"x/c\"\npermissions = [\"hooks.unsafe\"]\n");
         put("mods/c/sites.toml", table);
-        put("mods/plain/mod.json", br#"{"id":"x/plain"}"#);
+        put("mods/plain/mod.toml", b"id = \"x/plain\"\n");
         let hash = format!("sha256:{}", build_core::key::to_hex(&sha2::Sha256::digest(table)));
         put(
             "trust.json",
@@ -169,9 +169,9 @@ mod tests {
             std::fs::write(p, bytes).unwrap();
         };
         let table = b"format = 1\n[[site]]\nsite = \"items.pouchAdd\"\n";
-        put("mods/a/mod.json", br#"{"id":"x/a","permissions":["hooks.observe"]}"#);
+        put("mods/a/mod.toml", b"id = \"x/a\"\npermissions = [\"hooks.observe\"]\n");
         put("mods/a/sites.toml", table);
-        put("mods/b/mod.json", br#"{"id":"x/b","permissions":["state.read"]}"#);
+        put("mods/b/mod.toml", b"id = \"x/b\"\npermissions = [\"state.read\"]\n");
         put("mods/b/sites.toml", table);
         let hash = format!("sha256:{}", build_core::key::to_hex(&sha2::Sha256::digest(table)));
         put("trust.json", format!(r#"{{"mods":[{{"id":"x/a","accepted":"{hash}"}}]}}"#).as_bytes());
@@ -190,11 +190,11 @@ mod tests {
             std::fs::write(p, bytes).unwrap();
         };
         let table = b"format = 1\n[[site]]\nsite = \"items.pouchAdd\"\n";
-        put("mods/a/mod.json", br#"{"id":"x/a","permissions":["hooks.observe"]}"#);
+        put("mods/a/mod.toml", b"id = \"x/a\"\npermissions = [\"hooks.observe\"]\n");
         put("mods/a/sites.toml", table);
-        put("mods/b/mod.json", br#"{"id":"x/b","permissions":["hooks.change"]}"#);
+        put("mods/b/mod.toml", b"id = \"x/b\"\npermissions = [\"hooks.change\"]\n");
         put("mods/b/sites.toml", table);
-        put("mods/c/mod.json", br#"{"id":"x/c","permissions":["hooks.observe","exefs"]}"#);
+        put("mods/c/mod.toml", b"id = \"x/c\"\npermissions = [\"hooks.observe\", \"exefs\"]\n");
         put("mods/c/sites.toml", table);
         // (no trust file at all: nothing accepted)
         let found = collect(Some(&d), &mut |_| {});

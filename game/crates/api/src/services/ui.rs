@@ -279,14 +279,15 @@ impl Services {
         if text.len() > game_ui::caps::BATCH_BYTES {
             return Err(format!("a batch is at most {} bytes of JSON", game_ui::caps::BATCH_BYTES));
         }
-        let rules = crate::json::Rules {
+        let rules = strict_json::Rules {
             depth: 64,
             members: Some(2 * game_ui::caps::OPS),
             max_bytes: Some(game_ui::caps::BATCH_BYTES),
             refuse_duplicate_keys: true,
-            strict_numbers: true,
+            refuse_long_numbers: true,
+            refuse_huge_numbers: true,
         };
-        crate::json::check(text.as_bytes(), rules).map_err(|e| e.to_string())?;
+        strict_json::check(text.as_bytes(), rules).map_err(|e| e.to_string())?;
         let mut batch =
             serde_json::from_str::<serde_json::Value>(text).map_err(|_| "the batch is not JSON".to_owned())?;
         // (a Window's closeOn names one of the mod's own keybind settings: its declared actions)

@@ -77,19 +77,19 @@ void nfc_scan_start() {
 
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: the NFC tag from the game's snapshot, held to the tags listed now: its place in the host's list)
+// (#2434: the NFC tag from the game's snapshot, held to the tags listed now: its place in the host's list)
 MENU_SETTINGS(nfc, "nfc_tag") { take_setting(nfc_choice, now.nfc_tag, 0, std::max(0, nfc_listed - 1)); }
 #endif
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: its buttons by their keys, apart from the rows: the game's typed press)
+// (#2434: its buttons by their keys, apart from the rows: the game's typed press)
 MENU_PRESS(tap_tag, "tap_tag", false) { nfc_press(true); }
 MENU_PRESS(remove_tag, "remove_tag", false) { nfc_press(false); }
 MENU_PRESS(scan_tag, "scan_tag", false) { nfc_scan_start(); }
 #endif
 
 #ifndef MENU_LAYOUT_ONLY
-/// (#2434 f) The NFC folder's tags for the capabilities, in the NFC tag's order
+/// The NFC folder's tags for the capabilities, in the NFC tag's order
 void menu_caps_nfc(LsCapabilities* out) {
     out->n_nfc_tags = 0;
     for (int i = 0; can_nfc() && i < nfc_listed && out->n_nfc_tags < LS_CAPS_LIST; i++)

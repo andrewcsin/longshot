@@ -1,4 +1,4 @@
-//! The game as the owner of `longshot_options.ini` and of the settings the native sides read (#2434 step d).
+//! The game as the owner of `longshot_options.ini` and of the settings the native sides read .
 //!
 //! The settings service's options lines are [`DocOptions`]: the whole file as one [`OptionsDoc`], read at `game_init`
 //! (its old versions moved, [`options_store::migrate`]) and written again a moment after a change, by the game alone.
@@ -16,7 +16,7 @@
 //! - **The game's** (a mod, the control bridge, the menu through the settings service: [`OptionsFile::set_line`]): what
 //!   the engine's settings do to each other is made here ([`crate::engine_rules`]: the Quality preset's rows, Custom
 //!   once a row a preset sets is changed), then the snapshot goes to the renderer and the host.
-//! - **The renderer's** (its rows, until the menu mod owns the layout, #2434 step e: `game_options_load`,
+//! - **The renderer's** (its own lines, `game_options_load`,
 //!   [`DocOptions::from_renderer`]): its own lines as its writer made them, the rows' effects already made. They go to
 //!   the host's snapshot only: the renderer has them.
 //!
@@ -67,7 +67,7 @@ pub struct DocOptions {
     generation: AtomicU64,
     /// The keys as the renderer last listed them (`game_options_key` hands out pointers into it).
     listed: Mutex<Vec<CString>>,
-    /// Dynamic resolution's last fixed Render resolution, for its Off (the renderer's row kept it: #2434 f).
+    /// Dynamic resolution's last fixed Render resolution, for its Off (the renderer's row kept it: #2434).
     last_fixed: std::sync::atomic::AtomicI64,
     /// The renderer's last ask for Auto (this PC)'s settings taken (`LsRendererStatus.auto_asked`).
     auto_seen: std::sync::atomic::AtomicU32,
@@ -356,7 +356,7 @@ impl DocOptions {
             for (k, v) in renderer_lines(&st) {
                 changed |= self.put(k, &v);
             }
-            // (#2434 f: Auto (this PC) asked for, a first start or the hardware changed: its preset and rows the game's)
+            // (#2434: Auto (this PC) asked for, a first start or the hardware changed: its preset and rows the game's)
             if self.auto_seen.swap(st.auto_asked, Ordering::AcqRel) != st.auto_asked {
                 // (its restart rows count as the player's Later: the first close of the menu asks nothing)
                 AUTO_COUNT.fetch_add(1, Ordering::AcqRel);
@@ -367,7 +367,7 @@ impl DocOptions {
                 self.owed.store(true, Ordering::Release);
             }
         }
-        // (#2434 f: the controls' lines and the Layout preset the game's, from the host's bindings, at the renderer's
+        // (#2434: the controls' lines and the Layout preset the game's, from the host's bindings, at the renderer's
         // save: a preset chosen, or a binding changed, reads back as what the inputs make, Custom when not one whole)
         if key == "options_version" {
             changed |= self.put_controls();
@@ -409,7 +409,7 @@ impl DocOptions {
         engine_rules::dynamic_resolution_on(int("dlss"), int("resolution"))
     }
 
-    /// Dynamic resolution turned on or off, as the renderer's row did it (#2434 f, the game's now): the Render
+    /// Dynamic resolution turned on or off, as the renderer's row did it (#2434, the game's now): the Render
     /// resolution's and the Upscaler's lines set ([`engine_rules::toggle_dynamic_resolution`]), the last fixed stop kept.
     pub fn set_dynamic_resolution(&self, on: bool) {
         let int = |k: &str| self.line(k).map_or(0, |t| options_store::atoi(&t));

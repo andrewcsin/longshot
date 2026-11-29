@@ -44,13 +44,6 @@ pub(crate) struct FnDesc {
     pub path: &'static str,
     pub ns: Option<usize>,
     pub name: &'static str,
-    #[allow(
-        dead_code,
-        reason = "the schema's record of the function; its generated thunk checks the permission itself"
-    )]
-    pub permission: Option<Permission>,
-    #[allow(dead_code, reason = "the schema's record of the function; its generated thunk checks the feature itself")]
-    pub feature: Option<Feature>,
     pub cache_frame: bool,
     pub is_async: bool,
     pub callback_arg: Option<usize>,
@@ -109,8 +102,6 @@ pub(crate) struct EvDesc {
 /// One filter (a draft of a record handed to each subscriber in turn).
 #[derive(Clone)]
 pub(crate) struct FiDesc {
-    #[allow(dead_code, reason = "the schema's record of the filter; its messages name it by its namespace and name")]
-    pub path: &'static str,
     pub ns: usize,
     pub name: &'static str,
     pub permission: Option<Permission>,
@@ -204,8 +195,6 @@ fn from_bindings() -> Tables {
             path: f.path,
             ns: f.namespace.map(ns_index),
             name: f.name,
-            permission: f.permission,
-            feature: f.feature,
             cache_frame: f.cache_frame,
             is_async: f.is_async,
             callback_arg: f.callback_arg,
@@ -240,7 +229,6 @@ fn from_bindings() -> Tables {
     let filters = b::FILTERS
         .iter()
         .map(|f| FiDesc {
-            path: f.path,
             ns: ns_index(f.namespace),
             name: f.name,
             permission: Some(f.permission),

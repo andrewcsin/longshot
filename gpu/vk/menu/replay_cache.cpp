@@ -21,7 +21,7 @@ void debug_rows_changed(int) { menu_debug_rows(opts.descriptor_reuse, opts.sampl
 
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: both from the game's snapshot, told to the renderer once when either moved)
+// (#2434: both from the game's snapshot, told to the renderer once when either moved)
 MENU_SETTINGS(replay_cache, "descriptor_reuse", "sampler_cache") {
     const bool reuse = take_setting(opts.descriptor_reuse, now.descriptor_reuse, 0, 1);
     const bool cache = take_setting(opts.sampler_cache, now.sampler_cache, 0, 1);

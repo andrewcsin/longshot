@@ -1,6 +1,5 @@
 //! `longshot/mods`' calls, events and registries between mods (Modding API spec 9.8; `docs/modding/mods-together.md`),
-//! the host's half of `game/modapi/together/runtime.js` (`host/modapi/together.c` in the C): game/DESIGN.md "Still to
-//! port", 1.
+//! the host's half of `game/modapi/together/runtime.js`.
 //!
 //! Everything between two mods goes through here, which copies the values (JSON text: [`Json`]) and knows who is
 //! calling. A call to another mod's export is queued and made at the together step of the acquire phase
@@ -18,6 +17,7 @@ use std::sync::Arc;
 
 use game_sites::MainThread;
 
+use crate::bindings::Permission;
 use crate::call::{CallCx, Context, HeapCharge, ModId};
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::journal::LiveKey;
@@ -350,12 +350,8 @@ impl Services {
     /// `stats.system`; in either list).
     #[must_use]
     pub fn raw_data(&self, id: &ModId) -> bool {
-        self.manifest(id.as_str()).is_some_and(|m| {
-            m.permissions
-                .iter()
-                .chain(&m.optional_permissions)
-                .any(|p| crate::manifest::permission::info(p).is_some_and(|i| i.permission.raw()))
-        })
+        self.manifest(id.as_str())
+            .is_some_and(|m| m.permissions.iter().chain(&m.optional_permissions).any(|p| p.schema().raw()))
     }
 
     /// Whether a mod holds a way off the PC (spec 12.5): granted any origin, `net:*`, or a permission whose `off_pc`
@@ -363,11 +359,7 @@ impl Services {
     #[must_use]
     pub fn has_net(&self, id: &ModId) -> bool {
         let g = self.perms.borrow().running_grants(id.as_str());
-        g.iter().any(|n| {
-            n == "net:*"
-                || crate::manifest::permission::is_origin_permission(n)
-                || crate::manifest::permission::info(n).is_some_and(|i| i.off_pc)
-        })
+        g.iter().any(|p| p.is_origin() || *p == Permission::NetAny || p.schema().off_pc())
     }
 
     // ---- the natives (crate `script`'s `NATIVES`, group Together)

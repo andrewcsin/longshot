@@ -48,11 +48,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use game_sites::MainThread;
+use strict_json::{Kind, Node};
 
 use crate::disk::Disk;
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::journal::Journal;
-use crate::json::{self, Kind, Node};
+use crate::json;
 pub use crate::manifest::SettingScope as Scope;
 use crate::manifest::{ModManifest, SaveFlag, SaveFlagKind, Version};
 
@@ -747,8 +748,8 @@ impl Inner {
             }
         };
         let text = String::from_utf8_lossy(&text).into_owned();
-        let rules = json::Rules { depth: VALUE_DEPTH + 2, ..json::Rules::VALUE };
-        let root = json::parse(&text, rules);
+        let rules = strict_json::Rules { depth: VALUE_DEPTH + 2, ..strict_json::Rules::VALUE };
+        let root = strict_json::parse(&text, rules);
         let newer = |f: i64| {
             format!(
                 "its data was written by a newer Longshot (storage format {f}): it is kept as it is and not read (update Longshot)"
@@ -1263,7 +1264,7 @@ impl Storage {
 
     fn flags_of(c: &ScopeData) -> BTreeMap<String, f64> {
         let Some(raw) = c.d.map.get(FLAGS_KEY) else { return BTreeMap::new() };
-        match json::parse(raw, json::Rules::VALUE) {
+        match strict_json::parse(raw, strict_json::Rules::VALUE) {
             Ok(Node { kind: Kind::Object(m), .. }) => {
                 m.into_iter().filter_map(|(k, v)| v.as_f64().map(|n| (k, n))).collect()
             }
@@ -1401,7 +1402,7 @@ impl Storage {
 
 fn flag_unknown(name: &str) -> ApiError {
     let n: String = name.chars().take(80).collect();
-    ApiError::new(ErrorClass::UnknownName, format!("no flag named \"{n}\" in mod.json's \"saveFlags\""))
+    ApiError::new(ErrorClass::UnknownName, format!("no flag named \"{n}\" in mod.toml's \"saveFlags\""))
 }
 
 #[cfg(test)]

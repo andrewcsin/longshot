@@ -10,7 +10,6 @@
 #ifndef MENU_LAYOUT_ONLY
 #include "menu/audio.h"     // (output_name_key: a monitor's name on one line, as a device's)
 #include "vk_internal.h"    // (host: the host's monitors)
-#include "vk_menu_i18n.h"   // (i18n::tr: the unplugged monitor's line)
 #include "menu/settings_apply.h"
 #endif
 
@@ -57,7 +56,7 @@ namespace {
 
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: the Fullscreen monitor from the game's snapshot, by its id, as menu_init chose it from the lines: the row's
+// (#2434: the Fullscreen monitor from the game's snapshot, by its id, as menu_init chose it from the lines: the row's
 // place follows the id (refresh_monitors), never the other way round. Fullscreen and the window's rows as they are)
 MENU_SETTINGS(display, "fullscreen", "fullscreen_monitor", "vsync", "upscaling") {
     take_setting(opts.fullscreen, now.fullscreen, 0, 1);

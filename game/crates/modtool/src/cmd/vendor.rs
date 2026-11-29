@@ -55,10 +55,7 @@ pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Resu
     }
     let mod_dir = real_dir(Path::new(dir))?;
     if !api::manifest::file::has(&mod_dir) {
-        return Err(Error::Failed(format!(
-            "{}: no mod.toml or mod.json (run mod vendor in the mod's folder)",
-            mod_dir.display()
-        )));
+        return Err(Error::Failed(format!("{}: no mod.toml (run mod vendor in the mod's folder)", mod_dir.display())));
     }
     let old = record::read(&mod_dir)?;
     let planned = plan::plan(&mod_dir, &old, &conditions);

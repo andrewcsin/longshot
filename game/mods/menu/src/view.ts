@@ -18,6 +18,9 @@ export const LAID_OUT: ReadonlySet<string> = new Set([...TABS, ...PAGES].flatMap
 const SHOWN_WITH: ReadonlyMap<string, string> = new Map([...TABS, ...PAGES].flatMap((p) =>
   p.entries.flatMap((e) => (typeof e !== "string" && "link" in e && e.shownWith ? [[e.link, e.shownWith] as const] : []))));
 
+/** The rows a link shows with (SHOWN_WITH's): a page's layout changes with their value, not only with what is shown. */
+export const SHOWN_WITH_ROWS: ReadonlySet<string> = new Set(SHOWN_WITH.values());
+
 /** A declaration of the menu's own: a tab, a page, a heading, a link or a line, its label in the menu's language. */
 function own(kind: "tab" | "page" | "heading" | "link" | "line", key: string, page: string, section: string,
   label: string, opens = "", help = ""): SettingsHostDecl {

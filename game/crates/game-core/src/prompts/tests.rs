@@ -367,3 +367,52 @@ fn the_engine_callbacks_find_the_font_and_rewrite_the_texts() {
     assert!(font_point(&mut want, SLOT_BASE, KEY_BASE + 0x45));
     assert_eq!(fake::read(font_at, f.len()), want);
 }
+
+/// The codes here are the font's as the builder makes it (build-assets' prompts): the faces (the Switch, build-assets'
+/// FACES, then the keyboard), the code points, the bases, the sticks' icons and ways, the default controls and movement
+/// keys.
+#[test]
+fn the_codes_are_the_fonts_as_built() {
+    use build_assets::prompts::{faces, glyphs, keys};
+
+    assert_eq!(
+        usize::try_from(FACES).unwrap(),
+        faces::FACES.len() + 2,
+        "the Switch, build-assets' FACES, then the keyboard"
+    );
+    assert_eq!(KEYBOARD, FACES - 1);
+    assert_eq!(usize::try_from(PAD_ART_N).unwrap(), faces::PADS.len());
+    assert_eq!(SW_N, faces::SW.len());
+    assert_eq!(
+        (PAD_BASE, FACE_CODES, STATIC_AT, BIND_BASE),
+        (glyphs::PAD_BASE, glyphs::FACE_CODES, glyphs::STATIC_AT, glyphs::BIND_BASE)
+    );
+    assert_eq!(
+        (KEY_BASE, SLOT_BASE, SLOTS, STICK_KEYS, STICK_GAME),
+        (keys::KEY_BASE, keys::SLOT_BASE, keys::SLOTS as usize, keys::STICK_KEYS, keys::STICK_GAME)
+    );
+    assert_eq!(SWITCH_CODE, faces::SWITCH);
+    assert_eq!(STATIC_CODE, faces::STATIC.map(|(c, _)| c));
+    assert_eq!(STICK_CODE, keys::STICKS.map(|(c, _, _)| c));
+    let pad_names = SWITCH_PAD.map(|p| faces::PADS[usize::try_from(p).unwrap()]);
+    assert_eq!(pad_names, faces::DEFAULT, "an unbound Switch button's pad input is build-assets' DEFAULT");
+
+    // (L's icons first, then R's; a bit a way: up, down, left, right)
+    let ways: Vec<u32> = keys::STICKS
+        .iter()
+        .take_while(|(_, s, _)| *s == keys::Stick::Move)
+        .map(|(_, _, w)| w.chars().map(|c| 1u32 << "udlr".find(c).unwrap()).sum())
+        .collect();
+    assert_eq!(ways, STICK_WAYS);
+    assert!(keys::STICKS[ways.len()..].iter().all(|(_, s, _)| *s == keys::Stick::Cam));
+    assert_eq!(MOVE_DEFAULT, ['u', 'd', 'l', 'r'].map(|w| i32::try_from(keys::move_key(w)).unwrap()));
+
+    // (the code points don't overlap)
+    assert!(faces::PADS.len() <= STATIC_AT as usize && STATIC_AT as usize + STATIC_CODE.len() <= FACE_CODES as usize);
+    const {
+        assert!(KEY_BASE + 256 <= STICK_KEYS && STICK_KEYS + 16 <= STICK_GAME);
+    }
+    const {
+        assert!(SLOT_BASE as usize + SLOTS <= BIND_BASE as usize);
+    }
+}

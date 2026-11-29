@@ -32,7 +32,7 @@ fn hash_of(files: &[(&str, &str)]) -> String {
 fn put_then_read_through_the_record() {
     let s = Scratch::new("roundtrip");
     let store = Store::in_cache(s.path());
-    let files = [("mod.json", "{\"id\":\"a.b\"}"), ("src/main.ts", "export {}\n")];
+    let files = [("mod.toml", "{\"id\":\"a.b\"}"), ("src/main.ts", "export {}\n")];
     let r = store.put(&meta("a.b", "1.0.0"), bytes(&files), t0()).unwrap();
     assert_eq!(r.hash, hash_of(&files), "the content hash is the trust hash");
     assert_eq!(r.installed_at, unix_secs(t0()));
@@ -41,13 +41,13 @@ fn put_then_read_through_the_record() {
 
     let m = store.open("a.b", "1.0.0").unwrap();
     assert_eq!(m.hash(), r.hash);
-    assert_eq!(m.files().iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["mod.json", "src/main.ts"]);
+    assert_eq!(m.files().iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["mod.toml", "src/main.ts"]);
     assert_eq!(m.read("src/main.ts", 100).unwrap(), b"export {}\n");
     assert!(m.read("src/main.ts", 3).is_err(), "the size cap");
-    let blob = m.disk_path("mod.json").unwrap();
+    let blob = m.disk_path("mod.toml").unwrap();
     assert!(blob.starts_with(s.path().join("mods/blobs")));
     assert_eq!(std::fs::read(blob).unwrap(), files[0].1.as_bytes());
-    assert_eq!(m.read_verified("mod.json", 100).unwrap(), files[0].1.as_bytes());
+    assert_eq!(m.read_verified("mod.toml", 100).unwrap(), files[0].1.as_bytes());
     assert!(m.verify().is_empty());
     for bad in ["../x", "/etc/passwd", "src\\main.ts", "src/./main.ts", "C:/x", "nope.ts"] {
         assert!(m.read(bad, 100).is_err(), "{bad}");
@@ -60,9 +60,9 @@ fn put_then_read_through_the_record() {
 fn files_are_stored_once_across_versions_and_mods() {
     let s = Scratch::new("dedup");
     let store = Store::in_cache(s.path());
-    store.put(&meta("a.b", "1.0.0"), bytes(&[("mod.json", "same"), ("a.txt", "one")]), t0()).unwrap();
-    store.put(&meta("a.b", "1.1.0"), bytes(&[("mod.json", "same"), ("a.txt", "two")]), t0()).unwrap();
-    store.put(&meta("c.d", "1.0.0"), bytes(&[("mod.json", "same")]), t0()).unwrap();
+    store.put(&meta("a.b", "1.0.0"), bytes(&[("mod.toml", "same"), ("a.txt", "one")]), t0()).unwrap();
+    store.put(&meta("a.b", "1.1.0"), bytes(&[("mod.toml", "same"), ("a.txt", "two")]), t0()).unwrap();
+    store.put(&meta("c.d", "1.0.0"), bytes(&[("mod.toml", "same")]), t0()).unwrap();
     assert_eq!(store.blobs().list().unwrap().len(), 3, "same, one, two");
     assert_eq!(store.versions("a.b").unwrap().len(), 2);
     assert_eq!(store.records().unwrap().len(), 3);
@@ -71,10 +71,10 @@ fn files_are_stored_once_across_versions_and_mods() {
 #[test]
 fn a_file_on_the_disk_is_put_as_read() {
     let s = Scratch::new("from-file");
-    let src = s.write("checkout/mod.json", "{}");
+    let src = s.write("checkout/mod.toml", "api = \"0.1\"\n");
     let store = Store::in_cache(&s.path().join("cache"));
-    let r = store.put(&meta("a.b", "1"), vec![Input { path: "mod.json".into(), data: Data::File(src) }], t0()).unwrap();
-    assert_eq!(r.hash, hash_of(&[("mod.json", "{}")]));
+    let r = store.put(&meta("a.b", "1"), vec![Input { path: "mod.toml".into(), data: Data::File(src) }], t0()).unwrap();
+    assert_eq!(r.hash, hash_of(&[("mod.toml", "api = \"0.1\"\n")]));
 }
 
 #[test]
@@ -82,13 +82,13 @@ fn another_content_hash_records_nothing() {
     let s = Scratch::new("mismatch");
     let store = Store::in_cache(s.path());
     let mut m = meta("a.b", "1.0.0");
-    m.expected = Some(hash_of(&[("mod.json", "other")]));
-    let e = store.put(&m, bytes(&[("mod.json", "{}")]), t0()).unwrap_err();
+    m.expected = Some(hash_of(&[("mod.toml", "other")]));
+    let e = store.put(&m, bytes(&[("mod.toml", "api = \"0.1\"\n")]), t0()).unwrap_err();
     assert!(matches!(e, Error::HashMismatch { .. }));
     assert_eq!(e.code(), "hash_mismatch");
     assert!(store.record("a.b", "1.0.0").unwrap().is_none());
-    m.expected = Some(hash_of(&[("mod.json", "{}")]));
-    assert!(store.put(&m, bytes(&[("mod.json", "{}")]), t0()).is_ok());
+    m.expected = Some(hash_of(&[("mod.toml", "api = \"0.1\"\n")]));
+    assert!(store.put(&m, bytes(&[("mod.toml", "api = \"0.1\"\n")]), t0()).is_ok());
 }
 
 #[test]
@@ -149,16 +149,16 @@ fn touch_keep_and_remove() {
 #[test]
 fn a_folder_is_read_in_place() {
     let s = Scratch::new("folder");
-    s.write("m/mod.json", "{}");
+    s.write("m/mod.toml", "api = \"0.1\"\n");
     s.write("m/src/main.ts", "x");
     s.write("m/node_modules/p/index.js", "y");
     let m = FolderFiles::open(&s.path().join("m")).unwrap();
     assert_eq!(m.files().len(), 3);
     let m = FolderFiles::open_with(&s.path().join("m"), |p| !p.starts_with("node_modules")).unwrap();
-    assert_eq!(m.hash(), hash_of(&[("mod.json", "{}"), ("src/main.ts", "x")]));
+    assert_eq!(m.hash(), hash_of(&[("mod.toml", "api = \"0.1\"\n"), ("src/main.ts", "x")]));
     assert_eq!(m.read("src/main.ts", 10).unwrap(), b"x");
-    assert_eq!(m.disk_path("mod.json").unwrap(), s.path().join("m/mod.json"));
-    for bad in ["../m/mod.json", "/mod.json", "src/../mod.json", "node_modules/p/index.js", "src\\main.ts"] {
+    assert_eq!(m.disk_path("mod.toml").unwrap(), s.path().join("m/mod.toml"));
+    for bad in ["../m/mod.toml", "/mod.toml", "src/../mod.toml", "node_modules/p/index.js", "src\\main.ts"] {
         assert!(m.read(bad, 10).is_err(), "{bad}");
     }
     #[cfg(unix)]
@@ -174,9 +174,9 @@ fn gc_keeps_pins_the_previous_version_for_a_while_and_kept_versions() {
     let s = Scratch::new("gc");
     let store = Store::in_cache(s.path());
     // (a.b: 1 then 2, the profile moved to 2; c.d nobody uses for long; e.f kept by the player)
-    let v1 = store.put(&meta("a.b", "1"), bytes(&[("mod.json", "1"), ("shared", "s")]), t0()).unwrap();
-    store.put(&meta("a.b", "2"), bytes(&[("mod.json", "2"), ("shared", "s")]), t0() + DAY).unwrap();
-    let old = store.put(&meta("a.b", "0"), bytes(&[("mod.json", "0")]), t0() - DAY).unwrap();
+    let v1 = store.put(&meta("a.b", "1"), bytes(&[("mod.toml", "1"), ("shared", "s")]), t0()).unwrap();
+    store.put(&meta("a.b", "2"), bytes(&[("mod.toml", "2"), ("shared", "s")]), t0() + DAY).unwrap();
+    let old = store.put(&meta("a.b", "0"), bytes(&[("mod.toml", "0")]), t0() - DAY).unwrap();
     store.put(&meta("c.d", "1"), bytes(&[("only-c", "c")]), t0() - 30 * DAY).unwrap();
     store.put(&meta("e.f", "1"), bytes(&[("only-e", "e")]), t0() - 30 * DAY).unwrap();
     store.set_keep("e.f", "1", true).unwrap();
@@ -188,7 +188,7 @@ fn gc_keeps_pins_the_previous_version_for_a_while_and_kept_versions() {
     let names = |v: &[Removed]| v.iter().map(|r| format!("{} {}", r.id, r.version)).collect::<Vec<_>>();
     assert_eq!(names(&dry.removed), ["a.b 0", "c.d 1"]);
     assert_eq!(names(&dry.in_grace), ["a.b 1"]);
-    assert_eq!(dry.blobs.len(), 2, "mod.json 0 and only-c");
+    assert_eq!(dry.blobs.len(), 2, "mod.toml 0 and only-c");
     assert_eq!(dry.freed, 2);
     assert!(store.record("a.b", "0").unwrap().is_some(), "a dry run changes nothing");
     assert_eq!(store.blobs().list().unwrap().len(), 6);
@@ -206,7 +206,7 @@ fn gc_keeps_pins_the_previous_version_for_a_while_and_kept_versions() {
     let r = store.gc(&pins, later, false).unwrap();
     assert_eq!(names(&r.removed), ["a.b 1"]);
     assert!(store.blobs().has(&v1.files.iter().find(|f| f.path == "shared").unwrap().blob));
-    assert!(!store.blobs().has(&v1.files.iter().find(|f| f.path == "mod.json").unwrap().blob));
+    assert!(!store.blobs().has(&v1.files.iter().find(|f| f.path == "mod.toml").unwrap().blob));
 
     // a pin by content hash keeps a version too
     let by_hash =
@@ -229,15 +229,15 @@ fn gc_leaves_fresh_blobs_and_removes_damaged_records() {
 #[test]
 fn a_package_is_read_from_the_package_and_put_whole() {
     let s = Scratch::new("package");
-    let files: [(&str, &[u8]); 2] = [("mod.json", b"{}"), ("src/main.ts", b"export {}\n")];
+    let files: [(&str, &[u8]); 2] = [("mod.toml", b"api = \"0.1\"\n"), ("src/main.ts", b"export {}\n")];
     let lsmod = s.write("profile/mods/a.b_1.0.0.lsmod", crate::testing::zip_stored(&files));
     let m = PackageFiles::open(&lsmod, Some(s.path().join("unpack"))).unwrap();
     assert_eq!(m.hash(), mods_stamp::tree_hash(files));
     assert_eq!(m.read("src/main.ts", 100).unwrap(), b"export {}\n");
-    assert!(m.read("../mod.json", 100).is_err());
+    assert!(m.read("../mod.toml", 100).is_err());
     let on_disk = m.disk_path("src/main.ts").unwrap();
     assert_eq!(std::fs::read(on_disk).unwrap(), b"export {}\n");
-    assert!(PackageFiles::open(&lsmod, None).unwrap().disk_path("mod.json").is_err(), "no folder to unpack into");
+    assert!(PackageFiles::open(&lsmod, None).unwrap().disk_path("mod.toml").is_err(), "no folder to unpack into");
 
     let store = Store::in_cache(&s.path().join("cache"));
     let archive = content::archive::Archive::open(&lsmod, None).unwrap();

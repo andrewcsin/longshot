@@ -1,18 +1,17 @@
-"""Game-free: host/prompts.c current_binds, the controls the button prompts follow (BINDS), cut out and run on a stand-in
-hos_binding: each Switch button's pad input, then its first key (the second slot's when the first is clear or not a key),
-then the first key of each way the keys move. A movement key changed without the buttons' part changing is noticed, and
-each set of movement keys gives its own controls.
+"""Game-free: the controls the button prompts follow (BINDS): host/prompts_binds.c's hos_prompts_current_binds, compiled as
+it is over a stand-in hos_binding: each Switch button's pad input, then its first key (the second slot's when the first is
+clear or not a key), then the first key of each way the keys move. A movement key changed without the buttons' part
+changing is noticed, and each set of movement keys gives its own controls.
 
 python -I -B tests/test_prompt_current_binds.py [--cc gcc]
 """
 import argparse
 import os
-import re
 import subprocess
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 SW_N = 16
@@ -28,16 +27,6 @@ def check(cond, what):
         raise SystemExit("FAIL: " + what)
 
 
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
-
-
 def first(k):
     """first_key's answer for a button's two slots"""
     a, b = k
@@ -50,12 +39,10 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
     a = p.parse_args()
-    src = (ROOT / "host" / "prompts.c").read_text(encoding="utf-8")
-    defines = [re.search(r"#define %s .*" % n, src).group(0) for n in ("BUTTON_BINDS", "BINDS")]
     harness = "\n".join([
-        "#include <stdio.h>", "#include <stdlib.h>", '#include "gpu/vk/vk_api.h"', *defines,
+        "#include <stdio.h>", "#include <stdlib.h>", '#include "host/prompts_parts.h"',
         "static int move_key[4][2];",
-        "static int hos_binding(int set, int button, int slot) {",
+        "int hos_binding(int set, int button, int slot) {",
         "    if (set == HOS_BIND_KEY) {",
         "        if (button >= HOS_KEY_MOVE_UP && button <= HOS_KEY_MOVE_RIGHT) return move_key[button - HOS_KEY_MOVE_UP][slot];",
         *("        if (button == %d) return slot ? %d : %d;" % (b, k[1], k[0]) for b, k in KEYS.items()),
@@ -64,21 +51,20 @@ def main():
         *("    if (button == %d) return %d;" % kv for kv in BIND.items()),
         "    return -1;",
         "}",
-        block(src, "static int first_key("),
-        block(src, "static void current_binds("),
         "int main(void) {",
         "    const char *m = getenv(\"MOVE_KEYS\");",
         "    if (!m || sscanf(m, \"%d %d %d %d %d %d %d %d\", &move_key[0][0], &move_key[0][1], &move_key[1][0], &move_key[1][1],",
         "                     &move_key[2][0], &move_key[2][1], &move_key[3][0], &move_key[3][1]) != 8) return 2;",
         "    int bind[BINDS] = {0};",
-        "    current_binds(bind);",
+        "    hos_prompts_current_binds(bind);",
         "    for (int i = 0; i < BINDS; i++) printf(\"%d\\n\", bind[i]);",
         "    return 0;",
         "}", ""])
     with tempfile.TemporaryDirectory() as tmp:
-        c, exe = Path(tmp) / "binds.c", Path(tmp) / "binds"
+        c, exe = Path(tmp) / "binds.c", Path(tmp) / ("binds.exe" if os.name == "nt" else "binds")
         c.write_text(harness, encoding="utf-8")
-        subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT), str(c), "-o", str(exe)], check=True)
+        subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT), str(c),
+                        str(ROOT / "host" / "prompts_binds.c"), "-o", str(exe)], check=True)
         binds = {}
         for name, move in MOVES.items():
             env = dict(os.environ, MOVE_KEYS=" ".join("%d %d" % k for k in move))

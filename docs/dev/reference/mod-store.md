@@ -60,7 +60,7 @@ elsewhere; `BuilderCx::cache_dir`), beside the lift's and the compile's stores:
     "git": {"url": "https://example.org/owner/name.git", "commit": "4b8f…(40 hex)", "path": "mod"}
   },
   "files": [
-    {"path": "mod.json", "size": 412, "blob": "e3b0…(64 hex)"},
+    {"path": "mod.toml", "size": 412, "blob": "e3b0…(64 hex)"},
     {"path": "src/main.ts", "size": 2310, "blob": "7d86…(64 hex)"}
   ],
   "installed_at": 1795521600,

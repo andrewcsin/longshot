@@ -8,13 +8,13 @@
 #include <string>
 
 #ifndef MENU_LAYOUT_ONLY
-#include "menu/settings_apply.h"   // (#2434 f: MENU_SETTINGS)
+#include "menu/settings_apply.h"   // (#2434: MENU_SETTINGS)
 #endif
 
 namespace mkwvk {
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: these rows' values from the game's snapshot, a restart row's from the start's; they have no effect of their own, the renderer reads them where it uses them)
+// (#2434: these rows' values from the game's snapshot, a restart row's from the start's; they have no effect of their own, the renderer reads them where it uses them)
 MENU_SETTINGS(threads_rows, "threaded_rendering", "present_queue") {
     take_setting(opts.threaded_rendering, at_start.threaded_rendering, 0, 2);
     take_setting(opts.present_queue, at_start.present_queue, 0, 1);

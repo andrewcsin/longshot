@@ -218,7 +218,7 @@ typedef struct {
     BNetStr origins[BNET_ORIGINS_MAX];
     int nipc;
     BNetStr ipc[BNET_IPC_PATTERNS_MAX];             /* (GRANT) the local endpoints' patterns */
-    BNetStr id;                                      /* (GRANT) the mod's id, whose mod.json the broker bounds it by */
+    BNetStr id;                                      /* (GRANT) the mod's id, whose mod.toml the broker bounds it by */
     int kind;
     uint32_t timeout_ms;
     BNetStr url, method, protocols, headers, body;   /* (OPEN) */

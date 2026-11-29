@@ -4,7 +4,7 @@
 //! Nothing needs Node or npm: the game compiles `src/` itself as it loads it.
 //!
 //! The id is `--id`'s (`owner/name`; `owner.name`, a repository's form, is taken too), else `local/<the folder's
-//! name>`: the owner `local` is for a mod never published. A folder that has a `mod.toml` or `mod.json` already is refused; a file
+//! name>`: the owner `local` is for a mod never published. A folder that has a `mod.toml` already is refused; a file
 //! of the others that is there already is kept as it is.
 //!
 //! The result (`--output json`): `{"id", "dir", "written": [...], "kept": [...]}`.
@@ -12,13 +12,14 @@
 use std::ffi::OsString;
 use std::path::Path;
 
+use api::manifest::file::NAME;
 use serde_json::json;
 
 use crate::apitypes;
 use crate::args::Args;
 use crate::cx::BuilderCx;
 use crate::error::{Error, Result};
-use crate::moddir::{self, NEW_MANIFEST};
+use crate::moddir;
 use crate::out::Out;
 
 /// The new mod's manifest (the template's): a `mod.toml`, its first line naming the schema for the editor.
@@ -110,8 +111,8 @@ fn fill(text: &str, id: &str, title: &str) -> String {
 pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
     let a = Args::parse("init", args, &[], &["--id"])?;
     let dir = moddir::folder(a.at_most("init", 1)?);
-    if let Some(name) = api::manifest::file::NAMES.iter().find(|n| dir.join(n).exists()) {
-        return Err(Error::Failed(format!("{}: a mod is there already ({name}): nothing was written", dir.display())));
+    if dir.join(NAME).exists() {
+        return Err(Error::Failed(format!("{}: a mod is there already ({NAME}): nothing was written", dir.display())));
     }
     let id = match a.value("--id") {
         Some(given) => id_of(given)?,
@@ -120,12 +121,11 @@ pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Resu
     let title = title_of(id.split_once('/').map_or(id.as_str(), |(_, n)| n));
     let manifest = fill(MOD_TOML, &id, &title);
     // (the template is the game's to read: a change of either that breaks it fails here, not in a player's game)
-    let format = api::manifest::file::Format::Toml;
-    if let Err(e) = api::manifest::parse_as(format, manifest.as_bytes(), api::manifest::Reader::Player) {
-        return Err(Error::Failed(format!("the new mod's {NEW_MANIFEST} is refused by the game: {e}")));
+    if let Err(e) = api::manifest::parse_toml(manifest.as_bytes(), api::manifest::Reader::Player) {
+        return Err(Error::Failed(format!("the new mod's {NAME} is refused by the game: {e}")));
     }
     let files = [
-        (NEW_MANIFEST, manifest.clone()),
+        (NAME, manifest.clone()),
         ("src/main.ts", fill(MAIN_TS, &id, &title)),
         ("tsconfig.json", TSCONFIG.to_owned()),
         (".gitignore", GITIGNORE.to_owned()),
@@ -175,14 +175,12 @@ mod tests {
         for f in ["mod.toml", "src/main.ts", "tsconfig.json", ".gitignore", "README.md", "types/longshot.d.ts"] {
             assert!(dir.join(f).is_file(), "{f}");
         }
-        assert!(!dir.join("mod.json").exists(), "a new mod's manifest is its mod.toml alone");
         // (its mod.toml names the schema on its first line, and the schema's local copy is beside the types)
         let man = std::fs::read_to_string(dir.join("mod.toml")).expect("written");
         assert_eq!(man.lines().next(), Some(api::manifest::file::SCHEMA_LINE));
         assert!(api::manifest::file::SCHEMA_LINE.ends_with(api::manifest::schema::URL));
         assert!(dir.join(api::manifest::schema::LOCAL_FILE).is_file());
         let m = ModDir::open(&dir).expect("a mod");
-        assert_eq!(m.format, api::manifest::file::Format::Toml);
         let man = m.manifest.as_ref().expect("the game reads it");
         assert_eq!(man.id, "local/heart-log");
         assert_eq!(man.name, "Heart Log");

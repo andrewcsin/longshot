@@ -1,7 +1,6 @@
 //! `longshot/net` and `longshot/ipc` (Modding API spec 9.4, 9.4.1; `docs/modding/net.md`, `ipc.md`): the game's
 //! side of mods' WebSockets, HTTPS requests and the system mods' local IPC, over the host's network engine
-//! (`host_sys::net`: `host/net_link.c` over `host/broker_net.c`). game/DESIGN.md "Still to port", 2; `host/modapi/net.c`
-//! in the C.
+//! (`host_sys::net`: `host/net_link.c` over `host/broker_net.c`).
 //!
 //! What is here is what a mod may do and what it is owed: its granted origins (sent to the engine, which enforces them
 //! again whoever asks), the limits that are an exception in the script (connections, message sizes, the send rates),
@@ -13,9 +12,10 @@ use std::collections::{BTreeMap, VecDeque};
 use game_sites::MainThread;
 use host_sys::net::{self as engine, EventKind, Grant, Kind, NetEvent, NetResult, Open, Poll};
 
+use crate::bindings::Permission;
 use crate::call::{CallCx, Context, ModId};
 use crate::error::{ApiError, ApiResult, ErrorClass};
-use crate::manifest::permission;
+use crate::manifest::{ManifestPermission, permission};
 use crate::script::ScriptHost;
 use crate::value::Value;
 
@@ -202,15 +202,17 @@ impl Services {
         let g = self.perms.borrow().running_grants(id.as_str());
         let origins = g
             .iter()
-            .filter(|n| permission::is_origin_permission(n))
-            .filter_map(|n| n.strip_prefix("net:").map(str::to_owned))
+            .filter_map(|p| match p {
+                ManifestPermission::Net(origin) => Some(origin.clone()),
+                ManifestPermission::Plain(_) => None,
+            })
             .collect();
-        let ipc = if g.has("ipc") {
+        let ipc = if g.holds(Permission::Ipc) {
             self.manifest(id.as_str()).map(|m| m.ipc.clone()).unwrap_or_default()
         } else {
             Vec::new()
         };
-        Grant { id: id.to_string(), any: g.has("net:*"), lan: g.has("net.lan"), origins, ipc }
+        Grant { id: id.to_string(), any: g.holds(Permission::NetAny), lan: g.holds(Permission::NetLan), origins, ipc }
     }
 
     /// The engine linked and `id`'s grant sent: `false` when there is no engine (or it went less than 10 s ago).
@@ -460,7 +462,7 @@ impl Services {
         if !self.holds(&id, "ipc") || patterns.is_empty() {
             return Err(ApiError::new(
                 ErrorClass::Permission,
-                "longshot/ipc connect() needs the permission \"ipc\" and the endpoints in mod.json's \"ipc\" (Longshot's \
+                "longshot/ipc connect() needs the permission \"ipc\" and the endpoints in mod.toml's \"ipc\" (Longshot's \
                  own built-in mods only, for now)",
             )
             .with_field(0, "ipc"));
@@ -476,7 +478,7 @@ impl Services {
             return Err(ApiError::new(
                 ErrorClass::Permission,
                 format!(
-                    "longshot/ipc connect(): {id} does not declare \"{shown}\" (its mod.json's \"ipc\" names the endpoints \
+                    "longshot/ipc connect(): {id} does not declare \"{shown}\" (its mod.toml's \"ipc\" names the endpoints \
                      it may reach)"
                 ),
             )

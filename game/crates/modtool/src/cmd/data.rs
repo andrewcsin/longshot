@@ -722,7 +722,7 @@ mod tests {
         assert!(r.is_ok(), "{text}");
         assert!(text.contains("actors: 2"), "{text}");
         assert!(crate::gamedata::is_game_data(&out));
-        v.write("mymod/mod.json", "{}");
+        v.write("mymod/mod.toml", "");
         let inside = v.path().join("mymod/notes/names.json");
         let (r, _) = b.run(&["data", "--out", &inside.to_string_lossy()]);
         assert!(r.is_err());

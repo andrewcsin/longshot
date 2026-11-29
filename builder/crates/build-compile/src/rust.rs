@@ -4,13 +4,17 @@
 //! the tree it carries, in that tree (`longshot-rs/prebuilt/<platform>/`, build-driver's `sources::carried_rust_path`),
 //! and a build of that tree for that platform links it ([`Carried`], which build-driver gives only for the carried
 //! tree). Any other build (a checkout's: a developer's tree, whatever its Rust; another platform's; a program that
-//! carries none) builds it with cargo: `cargo build -p longshot-rs --profile game --target <the game's>`, into the work
-//! folder, so a player's build time does not grow and a developer's change is what the game links.
+//! carries none) takes it from the object store by a key of its Rust inputs, or builds it there with cargo
+//! (`cargo build -p longshot-rs --profile game --target <the game's>`) in one shared folder for the PC
+//! ([`crate::rust_store`]): a second checkout of the same Rust runs no cargo, and a change builds only its crates.
+//! A player's build time does not grow, and a developer's change is what the game links.
 
 use build_core::report::Reporter;
 use build_core::{Error, IoContext, Result};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+
+use crate::rust_store::{self, RustStore};
 
 /// The library's file name (llvm-mingw's and Linux's: `lib<name>.a`).
 pub const LIBRARY: &str = "liblongshot_rs.a";
@@ -101,13 +105,15 @@ pub fn carried_for(carried: Option<&Carried>, target: Target) -> Option<&Path> {
 }
 
 /// The library to link for `target`: the carried one when it is `target`'s ([`Carried`]: the tree is the one the
-/// program carries), else cargo's build of the tree's Rust into `work` (`cargo`: `LONGSHOT_CARGO`'s, else the PATH's).
-/// `None` when the tree has no Rust.
+/// program carries), else the store's library of the tree's Rust, built there by cargo when it has none (`cargo`:
+/// `LONGSHOT_CARGO`'s, else the PATH's), linked into `work`. `None` when the tree has no Rust.
+#[allow(clippy::too_many_arguments)]
 pub fn library(
     root: &Path,
     work: &Path,
     target: Target,
     carried: Option<&Carried>,
+    store: &RustStore,
     cargo: Option<&Path>,
     cc: &[(String, OsString)],
     r: &Reporter,
@@ -142,7 +148,63 @@ pub fn library(
             format!("The game's Rust (longshot-rs) for {} cannot be had: {carried}, and {why}.", target.platform()),
         ));
     };
-    let target_dir = work.join("rust-target");
+    let built = from_store(root, work, store, target, &cargo, cc, r)?;
+    Ok(Some(built))
+}
+
+/// The library for `target` from the store ([`crate::rust_store`]): the one of the tree's Rust inputs' key when the
+/// store has it (no cargo runs), else cargo's build in the store's shared folder, put in under that key. Either way
+/// linked into `work` (`work/rust/<library>`), what the link reads.
+fn from_store(
+    root: &Path,
+    work: &Path,
+    store: &RustStore,
+    target: Target,
+    cargo: &Path,
+    cc: &[(String, OsString)],
+    r: &Reporter,
+) -> Result<PathBuf> {
+    let t = std::time::Instant::now();
+    let inputs = rust_store::gather(root)?;
+    let toolchain = rust_store::toolchain(cargo, root)?;
+    let env = rust_store::affecting_env(std::env::vars());
+    let key_text = inputs.key_text(&toolchain, target.triple(), cc, &env);
+    let key = inputs.key(&toolchain, target.triple(), cc, &env);
+    let file = target.library();
+    let at = work.join("rust").join(file);
+    let place = |lib: &Path| -> Result<PathBuf> {
+        crate::store::place(lib, &at)?;
+        Ok(at.clone())
+    };
+    // (a work folder's old rust-target/, from before the store, is left: a work folder may be shared (a base's
+    // pack-work), and what it holds is not this build's to remove)
+    let lib = store.lib_dir(&key).join(file);
+    if lib.is_file() {
+        rust_store::mark(&store.lib_dir(&key));
+        r.log(format!(
+            "the game's Rust: from the store, {} ({} files hashed, {:.2} s, no cargo)",
+            &key[..12],
+            inputs.files.len(),
+            t.elapsed().as_secs_f64()
+        ));
+        return place(&lib);
+    }
+    let shared = store.work(&rust_store::work_name(&toolchain, &inputs));
+    let waited = std::time::Instant::now();
+    let _lock = rust_store::WorkLock::take(&shared)?;
+    if waited.elapsed().as_secs() >= 1 {
+        r.log(format!("the game's Rust: waited {:.1} s for another build's cargo", waited.elapsed().as_secs_f64()));
+    }
+    // (that build may have made this one)
+    if lib.is_file() {
+        rust_store::mark(&store.lib_dir(&key));
+        r.log(format!("the game's Rust: from the store, {} (made by the build waited for)", &key[..12]));
+        return place(&lib);
+    }
+    let src = shared.join("src");
+    let copied = rust_store::sync(&inputs, &src)?;
+    let target_dir = shared.join("target");
+    rust_store::mark(&shared);
     let dropped = drop_stale_sys(&target_dir, target, cc);
     if dropped > 0 {
         r.log(format!(
@@ -150,15 +212,19 @@ pub fn library(
              CMake caches name the old compiler)"
         ));
     }
-    let t = std::time::Instant::now();
-    let out = std::process::Command::new(&cargo)
-        .args(["build", "--locked", "--profile", "game", "-p", "longshot-rs", "--target", target.triple()])
+    let tc = std::time::Instant::now();
+    // (no --locked: the manifest cargo is given has only longshot-rs's crates as members, so cargo trims the copied
+    // Cargo.lock of the others' packages; the versions it keeps are the lock's)
+    let out = std::process::Command::new(cargo)
+        .args(["build", "--profile", "game", "-p", "longshot-rs", "--target", target.triple()])
         .arg("--manifest-path")
-        .arg(root.join("Cargo.toml"))
+        .arg(src.join("Cargo.toml"))
+        .current_dir(root)
         .env("CARGO_TARGET_DIR", &target_dir)
         .envs(cc.iter().map(|(k, v)| (k, v)))
+        .envs(remap_flags(target, &src, cc))
         .output()
-        .at(&cargo)?;
+        .at(cargo)?;
     if !out.status.success() {
         let said = String::from_utf8_lossy(&out.stderr);
         let mut tail = said.lines().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
@@ -172,12 +238,51 @@ pub fn library(
         }
         return Err(Error::tool("cargo build -p longshot-rs", tail));
     }
-    let lib = target_dir.join(target.triple()).join("game").join(target.library());
-    if !lib.is_file() {
-        return Err(Error::tool("cargo build -p longshot-rs", format!("no {} after the build", lib.display())));
+    let built = target_dir.join(target.triple()).join("game").join(file);
+    if !built.is_file() {
+        return Err(Error::tool("cargo build -p longshot-rs", format!("no {} after the build", built.display())));
     }
-    r.log(format!("the game's Rust: built with cargo for {} ({:.1} s)", target.triple(), t.elapsed().as_secs_f64()));
-    Ok(Some(lib))
+    let lib = store.put(&key, file, &built, &key_text)?;
+    r.log(format!(
+        "the game's Rust: built with cargo for {} in the store's shared folder ({copied} files copied in, {:.1} s), \
+         stored as {}",
+        target.triple(),
+        tc.elapsed().as_secs_f64(),
+        &key[..12]
+    ));
+    let gone = store.evict(&shared, &store.lib_dir(&key));
+    if !gone.is_empty() {
+        r.log(format!(
+            "the game's Rust: the store over its {} MB: {} least recently used let go ({} MB)",
+            store.cap >> 20,
+            gone.len(),
+            gone.iter().map(|g| g.1).sum::<u64>() >> 20
+        ));
+    }
+    place(&lib)
+}
+
+/// `--remap-path-prefix` of the shared sources (`src`) to `/longshot`, so what cargo builds names no folder of the PC:
+/// added to the flags cargo reads for the target (RUSTFLAGS when the environment sets it, as cargo then reads only
+/// it; else the target's, after any [`cc_env`] gives).
+fn remap_flags(target: Target, src: &Path, cc: &[(String, OsString)]) -> Vec<(String, OsString)> {
+    let remap = format!("--remap-path-prefix={}=/longshot", src.display());
+    if let Some(mut v) = std::env::var_os("RUSTFLAGS") {
+        v.push(format!(" {remap}"));
+        return vec![("RUSTFLAGS".into(), v)];
+    }
+    let name = format!("CARGO_TARGET_{}_RUSTFLAGS", target.triple().replace('-', "_").to_ascii_uppercase());
+    let mut v = cc
+        .iter()
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v.clone())
+        .or_else(|| std::env::var_os(&name))
+        .unwrap_or_default();
+    if !v.is_empty() {
+        v.push(" ");
+    }
+    v.push(remap);
+    vec![(name, v)]
 }
 
 /// The C compilers the build scripts' `cc` takes for `target` (cargo's variables for its run): for llvm-mingw's
@@ -258,7 +363,7 @@ fn cc_text(cc: &[(String, OsString)]) -> String {
 /// changed variables that require your cache to be deleted"). A target folder without the record (from before it)
 /// counts as changed when it holds any build. The record is then written. Returns how many folders went.
 fn drop_stale_sys(target_dir: &Path, target: Target, cc: &[(String, OsString)]) -> usize {
-    let stamp = target_dir.join(CC_STAMP);
+    let stamp = target_dir.join(format!("{CC_STAMP}.{}", target.triple()));
     let want = cc_text(cc);
     if std::fs::read_to_string(&stamp).is_ok_and(|had| had == want) {
         return 0;
@@ -380,19 +485,33 @@ mod tests {
         Reporter::to(Format::Text, Box::new(std::io::sink()))
     }
 
-    /// A cargo that makes the library where `cargo build --target <triple> --profile game` puts it, and says so.
+    /// A cargo that makes the library where `cargo build --target <triple> --profile game` puts it and counts its
+    /// builds in `<d>/builds`, says a version for `-V`, with a `rustc` beside it for `-vV`.
     #[cfg(unix)]
     fn fake_cargo(d: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let cargo = d.join("cargo");
+        let bin = d.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let (cargo, rustc) = (bin.join("cargo"), bin.join("rustc"));
         std::fs::write(
             &cargo,
-            "#!/bin/sh\nwhile [ \"$1\" != --target ]; do shift; done\nmkdir -p \"$CARGO_TARGET_DIR/$2/game\"\n\
-             echo cargo > \"$CARGO_TARGET_DIR/$2/game/liblongshot_rs.a\"\n",
+            format!(
+                "#!/bin/sh\n[ \"$1\" = -V ] && {{ echo cargo 1; exit 0; }}\necho x >> '{}'\n\
+                 while [ \"$1\" != --target ]; do shift; done\nmkdir -p \"$CARGO_TARGET_DIR/$2/game\"\n\
+                 echo cargo > \"$CARGO_TARGET_DIR/$2/game/liblongshot_rs.a\"\n",
+                d.join("builds").display()
+            ),
         )
         .unwrap();
-        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&rustc, "#!/bin/sh\necho rustc 1\n").unwrap();
+        for f in [&cargo, &rustc] {
+            std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         cargo
+    }
+
+    fn builds(d: &Path) -> usize {
+        std::fs::read_to_string(d.join("builds")).map_or(0, |t| t.lines().count())
     }
 
     #[test]
@@ -406,33 +525,49 @@ mod tests {
         assert_eq!(Target::from_triple("aarch64-apple-darwin"), None, "a target the game is never built for");
         assert!(!has_rust(&d.join("builder")));
         let r = quiet();
-        assert_eq!(library(&d.join("builder"), &d, Target::Linux, Some(&carried), None, &[], &r).unwrap(), None);
+        let store = RustStore::new(&d.join("store"), None);
+        assert_eq!(
+            library(&d.join("builder"), &d, Target::Linux, Some(&carried), &store, None, &[], &r).unwrap(),
+            None
+        );
     }
 
     #[cfg(unix)]
     #[test]
-    fn the_carried_tree_links_the_carried_library_and_any_other_builds_with_cargo() {
+    fn the_carried_tree_links_the_carried_library_and_any_other_builds_once_into_the_store() {
         let d = tree("rust-library");
         let work = d.join("work");
         let cargo = fake_cargo(&d);
+        let store = RustStore::new(&d.join("store"), None);
         let lib = d.join("carried").join(LIBRARY);
         std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
         std::fs::write(&lib, "carried").unwrap();
+        std::fs::write(d.join("longshot-rs/src/lib.rs"), "").unwrap();
         let carried = Carried { target: Target::Linux, library: lib.clone() };
         let r = quiet();
         // (the tree the program carries: its library, cargo never run)
-        let got = library(&d, &work, Target::Linux, Some(&carried), Some(&cargo), &[], &r).unwrap().unwrap();
+        let got = library(&d, &work, Target::Linux, Some(&carried), &store, Some(&cargo), &[], &r).unwrap().unwrap();
         assert_eq!(got, lib);
-        assert!(!work.join("rust-target").exists(), "cargo did not run");
-        // (another tree, or the carried one built for another platform: cargo's build of its sources)
-        let built = work.join("rust-target").join(Target::Linux.triple()).join("game").join(LIBRARY);
-        assert_eq!(library(&d, &work, Target::Linux, None, Some(&cargo), &[], &r).unwrap(), Some(built.clone()));
-        assert_eq!(std::fs::read_to_string(&built).unwrap(), "cargo\n");
-        let gnu = work.join("rust-target").join(Target::WindowsGnu.triple()).join("game").join(LIBRARY);
-        assert_eq!(library(&d, &work, Target::WindowsGnu, Some(&carried), Some(&cargo), &[], &r).unwrap(), Some(gnu));
+        assert_eq!(builds(&d), 0, "cargo did not run");
+        // (another tree, or the carried one built for another platform: cargo's build, in the store, linked into work)
+        let at = work.join("rust").join(LIBRARY);
+        assert_eq!(library(&d, &work, Target::Linux, None, &store, Some(&cargo), &[], &r).unwrap(), Some(at.clone()));
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), "cargo\n");
+        assert_eq!(builds(&d), 1);
+        // (the same Rust again, from another work folder: the store's library, no cargo)
+        let other = d.join("other-work");
+        let again = library(&d, &other, Target::Linux, None, &store, Some(&cargo), &[], &r).unwrap();
+        assert_eq!(again, Some(other.join("rust").join(LIBRARY)));
+        assert_eq!(builds(&d), 1, "a hit runs no cargo");
+        // (a source changed: cargo again)
+        std::fs::write(d.join("longshot-rs/src/lib.rs"), "// changed").unwrap();
+        library(&d, &work, Target::Linux, None, &store, Some(&cargo), &[], &r).unwrap();
+        assert_eq!(builds(&d), 2);
+        library(&d, &work, Target::WindowsGnu, Some(&carried), &store, Some(&cargo), &[], &r).unwrap();
+        assert_eq!(builds(&d), 3, "another target, another key");
         // (nothing to build with: a player's tree carries no builder/, so cargo can't build it)
         std::fs::remove_dir_all(d.join("builder")).unwrap();
-        let e = library(&d, &work, Target::Linux, None, Some(&cargo), &[], &r).unwrap_err();
+        let e = library(&d, &work, Target::Linux, None, &store, Some(&cargo), &[], &r).unwrap_err();
         assert!(e.to_string().contains("carries none") && e.to_string().contains("has no builder/"), "{e}");
         std::fs::remove_dir_all(&d).unwrap();
     }

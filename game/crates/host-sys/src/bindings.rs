@@ -1,6 +1,6 @@
 //! The controls' inputs, as the host holds them (`host/nn_hid.c`: `hos_binding`, `hos_rebind_control`,
 //! `hos_binding_is_default`; `host/prompts.c` `hos_prompts_face`): what the Insert menu's Controls grid reads. A control
-//! is its `bind_<name>` setting (`game/mods/controls/mod.json`), its button the host's number for it (`HOS_SW_*`, then
+//! is its `bind_<name>` setting (`game/mods/controls/mod.toml`), its button the host's number for it (`HOS_SW_*`, then
 //! `HOS_KEY_*`: [`NAMES`]' order). The names of the inputs are the old Controls page's (`gpu/vk/vk_menu.cpp` `pad_name`,
 //! `key_name`), in English: keys of the menu's translations.
 
@@ -119,7 +119,7 @@ mod pad {
 /// The Switch's buttons on a Switch pad's own, in `HOS_SW_*`'s order (`gpu/vk/menu/bindings.cpp` `kPadOwn`).
 const PAD_OWN: [i32; 16] = [1, 0, 3, 2, 7, 8, 9, 10, 15, 16, 6, 4, 13, 11, 14, 12];
 
-/// The Layout preset the face buttons' inputs make (#2434 f: the game's, read back after the host's bindings change):
+/// The Layout preset the face buttons' inputs make (#2434: the game's, read back after the host's bindings change):
 /// 0 Nintendo, 1 Xbox / PC, 2 Swap Face, 3 Switch 2 Pro (every button the pad's own, the Switch's prompts, a preset
 /// other than Nintendo chosen: `now`), 4 Custom. `prompts` the Button prompts setting (1 Switch).
 #[must_use]

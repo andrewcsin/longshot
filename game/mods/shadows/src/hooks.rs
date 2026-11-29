@@ -32,7 +32,7 @@
 //! every other light keep the game's fit. Only on Shadow resolution Highest by default (a map of 3072 texels or more):
 //! the square is larger than the game's box standing still, and at 1600 texels thin shadows are visibly softer.
 
-#![allow(clippy::float_cmp, reason = "the C compares the game's floats exactly: its own rows, its own warp")]
+#![allow(clippy::float_cmp, reason = "the fit compares the game's floats exactly: its own rows, its own warp")]
 
 use guest::GuestCtx;
 
@@ -251,7 +251,7 @@ pub struct SteadyFit {
     size_was: u32,
 }
 
-/// What a fit asks its user to log (the C's lines, in their words).
+/// What a fit asks its user to log (its lines).
 #[derive(Debug, Clone, PartialEq)]
 pub enum FitNote {
     /// A new map size: whether the fit is kept steady at it (Highest mode only).

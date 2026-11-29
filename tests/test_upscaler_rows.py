@@ -40,7 +40,6 @@ def main():
     parser.add_argument("--cxx", default="g++")
     args = parser.parse_args()
     menu = menu_sources(ROOT)
-    up = (ROOT / "gpu" / "vk" / "menu" / "upscaler.cpp").read_text(encoding="utf-8")
     # the picture's way, top to bottom: the output, what fills it, the 3D's size and its sharpening (Resolution and
     # upscaling); then the frame rows, Reflex with them (Frame generation and latency); then the window (Screen). (#2434 f:
     # the rows are system/graphics' declarations, in the menu mod's layout, game/mods/menu/src/layout.ts)
@@ -63,16 +62,9 @@ def main():
     for key, label in (("resolution", "Render resolution"), ("upscaling", "Window scaling filter"), ("dlss", "Upscaler")):
         if labels[key]["label"] != label or labels[key].get("store") != "options":
             raise SystemExit("%s is not saved as %s= (an options file from before would lose it)" % (label, key))
-    # the menu's rules are upscaler_rows.h's, checked by behaviour in test_upscaler_rows.cpp: here only that the renderer's
-    # locks use them (MENU_LOCK by key, its line the row's hint), and that a row for what does not run is hidden by its
-    # declaration's needs (the capabilities' bits)
-    for call in ("ur::upscaler_fixed(upscalers_available())", "ur::render_fixed(upscaler())",
-                 "ur::model_fixed(upscaler(), dlss_preset_env() != nullptr)"):
-        if call not in up:
-            raise SystemExit("gpu/vk/menu/upscaler.cpp: a lock does not use %s (upscaler_rows.h)" % call)
-    for lock in ('MENU_LOCK(lock_dlss, "dlss")', 'MENU_LOCK(lock_dlss_model, "dlss_model")', 'MENU_LOCK(lock_resolution, "resolution")'):
-        if lock not in up:
-            raise SystemExit("gpu/vk/menu/upscaler.cpp: no " + lock)
+    # the menu's rules are upscaler_rows.h's, checked by behaviour in test_upscaler_rows.cpp, and the renderer's locks and
+    # help that use them in test_menu_hooks.py: here only that a row for what does not run is hidden by its declaration's
+    # needs (the capabilities' bits)
     if labels["dlss"].get("choiceNeeds") is None or labels["dlss_model"].get("needs") != "dlss":
         raise SystemExit("the Upscaler does not offer only what runs here (choiceNeeds), or the DLSS model shows without DLSS")
     for key, need in (("nvidia_reflex", "reflex"), ("amd_anti-lag_2", "antiLag")):
@@ -88,21 +80,12 @@ def main():
     if "return ur::family(upscaler());" not in function(menu, "int menu_upscaler_family() {") or \
             "const int family = menu_upscaler_family();" not in menu:
         raise SystemExit("the renderer's status does not give ur::family(upscaler())")
-    # the help: the Upscaler's line says why DLSS is not offered, and DLSS's values ask for more Sharpness; the reasons
-    # reach the menu through the capabilities too (menu_caps_upscaler)
-    upscaler = function(up, "const char* hn_upscaler(int v, int variant) {")
-    if "menu_dlss_why_text(d)" not in upscaler or "menu_dlss_why_text(d)" not in function(up, "void menu_caps_upscaler("):
-        raise SystemExit("hn_upscaler: the help no longer says why DLSS is not offered (dlss_why_text)")
-    reasons = function(menu, "const char* dlss_why_text(int why) {") + up
-    for why in ("not in this build", "RX_VK_DLSS=0", "NVIDIA RTX GPU", "newer NVIDIA driver", "runtime was not found",
-                "RX_VK_FSR4=0", "AMD's files were not found", "no FSR 4 for this GPU"):
+    # the help: why DLSS is not offered, the renderer's texts (the Upscaler's line and the capabilities give them, and
+    # FSR 4's and XeSS's: test_menu_hooks.py)
+    reasons = function(menu, "const char* dlss_why_text(int why) {")
+    for why in ("not in this build", "RX_VK_DLSS=0", "NVIDIA RTX GPU", "newer NVIDIA driver", "runtime was not found"):
         if why not in reasons:
-            raise SystemExit("the help no longer says why DLSS or FSR is not offered (%s)" % why)
-    if upscaler.count("Sharpness to") < 2:
-        raise SystemExit("hn_upscaler: NVIDIA DLSS and DLAA do not say to set Sharpness to around 80%")
-    resolution = function(up, "const char* hn_resolution(int v, int variant) {")
-    if resolution.count("Sharpness to around 80%") < 5 or "upscaler()" not in resolution:
-        raise SystemExit("hn_resolution: DLSS's modes do not say to set Sharpness to around 80%, or not for the Upscaler shown")
+            raise SystemExit("the help no longer says why DLSS is not offered (%s)" % why)
     # the DLSS model row: not the Quality preset's, no restart
     if not labels["dlss_model"].get("presetExempt") or labels["dlss_model"].get("restart"):
         raise SystemExit("the DLSS model row takes a restart or turns the Quality preset to Custom")
@@ -120,11 +103,9 @@ def main():
     if "upscaler_rows::dlss_preset(opts.dlss_model" not in function(dlss, "unsigned wanted_preset() {"):
         raise SystemExit("vk_dlss.cpp: the DLSS model row (and RX_VK_DLSS_PRESET over it) is not the preset asked for")
     # (the K row's CNN preset E on a card under 7 GB: DLSS, the row's text, its help and the bug report by the one rule,
-    # upscaler_rows.h cnn_for_vram, checked by behaviour in test_upscaler_rows.cpp)
+    # upscaler_rows.h cnn_for_vram, checked by behaviour in test_upscaler_rows.cpp; the help's in test_menu_hooks.py)
     if "upscaler_rows::dlss_preset(opts.dlss_model, env, device_vram_bytes())" not in block(dlss, "unsigned wanted_preset() {"):
         raise SystemExit("vk_dlss.cpp wanted_preset: the card's memory is not given to dlss_preset (no CNN preset E under 7 GB)")
-    if "ur::cnn_for_vram(" not in function(up, "const char* hn_dlss_model(int v, int variant) {"):
-        raise SystemExit("hn_dlss_model: a card under 7 GB is not shown the CNN preset E that DLSS draws with")
     temporal = (ROOT / "gpu" / "vk" / "vk_temporal.cpp").read_text(encoding="utf-8")
     mode = function(temporal, "int temporal_mode() {")
     if "dlss_why() != DLSS_OK" not in mode or "fsr4_why() != FSR_OK" not in mode:

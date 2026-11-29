@@ -89,7 +89,7 @@ void pad_layout_chosen(int v) {
 
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: the Layout preset from the game's snapshot: bound, then read back, Custom when it could not be had whole)
+// (#2434: the Layout preset from the game's snapshot: bound, then read back, Custom when it could not be had whole)
 MENU_SETTINGS(bindings, "layout_preset") {
     if (take_setting(opts.pad_layout, now.layout_preset, 0, 4)) pad_layout_chosen(opts.pad_layout);
 }

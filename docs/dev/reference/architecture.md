@@ -958,9 +958,10 @@ MENU_MODULE(hdr) {
 - **Kinds**: Choice, Toggle, Slider, headings, Action (a button: `on_activate`, `verb`, `confirm`) and Page (`opens`).
 - **Hooks** instead of checks by label elsewhere: `shown`, `locked`, `text`, `hint`, `step_fn`, `on_change`,
   `on_activate`, `restart_value`, `stops_at_ends`, `restart`, `preset_exempt`.
-- **What needs the renderer is fenced**: the checks compile every module with `MENU_LAYOUT_ONLY`, without Vulkan. Such
-  code goes under `#ifndef MENU_LAYOUT_ONLY` and its hooks are `MENU_HOOK(...)`. What a module asks of the renderer is
-  declared in `menu_module.h`'s "what modules ask the renderer" section.
+- **What needs the renderer is fenced**: such code goes under `#ifndef MENU_LAYOUT_ONLY` and its hooks are
+  `MENU_HOOK(...)`. What a module asks of the renderer is declared in `menu_module.h`'s "what modules ask the renderer"
+  section. `tests/test_menu_hooks.py` builds the upscaler and Quality preset modules without `MENU_LAYOUT_ONLY`, over
+  stand-ins for those calls (`tests/menu_hooks/`), and checks their help, locks, appliers and preset engine by behaviour.
 - **Room for 256** module rows and headings (`kModuleRowsMax`, `tests/test_menu_module_slots.py`).
 
 ### The game's rows
@@ -1000,7 +1001,7 @@ body, the Mods tab mod's in its Mods tab, and UI gives it the keys (`menu_host_d
 [settings declarations](settings-declarations.md#hosting-the-menus-frame)). Checks:
 `tests/test_menu_modules.py` builds every module (no game) and fails on a missing anchor, a cycle or a doubled key; a
 check that reads rows uses `tests/menu_model_fixture.py` (`menu_text()`, `built_menu()`; the game's settings are not
-built there, no game side), `tests/test_menu_ini_keys.py` counts the system mods' keys from `menu_places.tsv`, and `tests/test_settings_table.py` compares the menu as built with the settings table in
+built there, no game side), `tests/test_menu_ini_keys.py` counts the system mods' keys from `menu_places.tsv`, and the menu mod's test (`game/mods/menu/test/menu.test.ts`) compares its layout with the settings table in
 [graphics and controls](../../user/graphics-and-controls.md).
 
 ## Tools

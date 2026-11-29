@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use game_sites::MainThread;
 
+use crate::bindings::Permission;
 use crate::call::ModId;
 use crate::claims::Claims;
 use crate::disk::Disk;
@@ -341,7 +342,7 @@ impl Services {
         let storage = self.storage.get_mut();
         // (any mod may write the game's state, so the journal follows the saves whatever it holds)
         storage.watch(main);
-        if grants.has("storage") {
+        if grants.holds(Permission::Storage) {
             storage.attach(main, id.as_str(), m.version);
         }
         let settings = self.settings.get_mut();
@@ -416,7 +417,7 @@ impl Services {
             .map(|(id, path, payload)| Outgoing { path, to: Some(ModId::new(id)), payload })
             .collect();
         let changed = self.perms.get_mut().fire(main);
-        // (a mod whose grants changed has its network grant sent again: game/DESIGN.md "Still to port", 2)
+        // (a mod whose grants changed has its network grant sent again)
         let mut regrant: Vec<ModId> = changed.iter().map(|(id, _)| ModId::new(id.as_str())).collect();
         regrant.dedup();
         for id in &regrant {
@@ -488,14 +489,14 @@ impl ModApi<'_> {
     }
 
     /// `PermissionError` unless it holds `permission`.
-    pub fn require(&self, permission: &str) -> ApiResult<()> {
-        if self.grants.has(permission) { Ok(()) } else { Err(ApiError::permission(permission)) }
+    pub fn require(&self, permission: Permission) -> ApiResult<()> {
+        if self.grants.holds(permission) { Ok(()) } else { Err(ApiError::permission(permission.name())) }
     }
 
     /// Whether it holds `permission` now.
     #[must_use]
-    pub fn has_permission(&self, permission: &str) -> bool {
-        self.grants.has(permission)
+    pub fn has_permission(&self, permission: Permission) -> bool {
+        self.grants.holds(permission)
     }
 
     /// Its settings (no permission: they are its own).
@@ -505,7 +506,7 @@ impl ModApi<'_> {
 
     /// Its own data in a scope (`storage`).
     pub fn storage(&mut self, scope: Scope) -> ApiResult<ModStorage<'_>> {
-        self.require("storage")?;
+        self.require(Permission::Storage)?;
         Ok(ModStorage { storage: self.services.storage.get_mut(), main: self.main, id: self.id, scope })
     }
 
@@ -517,12 +518,6 @@ impl ModApi<'_> {
     /// Its entries in the undo journal: what a service records of its effects, so turning it off undoes them.
     pub fn journal(&mut self) -> ModJournal<'_> {
         ModJournal { journal: self.services.journal.get_mut(), main: self.main, id: self.id }
-    }
-
-    /// The services whole, for a service module of this crate that adds its own accessor.
-    #[allow(dead_code)]
-    pub(crate) fn services(&mut self) -> &mut Services {
-        self.services
     }
 }
 

@@ -533,11 +533,8 @@ fn details(a: &DetailsArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
         .chain(o.m.releases.iter().map(|r| r.version.clone()))
         .find(|v| store.record(&a.id, v).ok().flatten().is_some());
     let file = |rel: &str| have.as_deref().and_then(|v| stored_file(&store, &a.id, v, rel, 1 << 20));
-    let manifest: Value = api::manifest::file::NAMES
-        .iter()
-        .find_map(|&n| Some((api::manifest::file::Format::of(n)?, file(n)?)))
-        .and_then(|(f, b)| api::manifest::file::to_value(f, &b).ok())
-        .unwrap_or(Value::Null);
+    let manifest: Value =
+        file(api::manifest::file::NAME).and_then(|b| api::manifest::file::to_value(&b).ok()).unwrap_or(Value::Null);
     let readme = file("README.md").map(|b| String::from_utf8_lossy(&b).into_owned());
     let vendored = vendored(file("vendor/longshot-vendor.json"));
     let mut licences: Vec<Value> = manifest.get("license").cloned().into_iter().collect();
@@ -699,8 +696,12 @@ pub(crate) fn switch_allowed(
             Ok(i) => {
                 let code = i.code_hash().is_some_and(|h| trust.accepted(id).as_ref() != Some(&h));
                 let had = trust.granted(id);
-                let grants =
-                    i.manifest.permissions.iter().any(|p| api::loader::trust::is_unsafe(p) && !had.contains(p));
+                let grants = i
+                    .manifest
+                    .permissions
+                    .iter()
+                    .map(ToString::to_string)
+                    .any(|p| api::loader::trust::is_unsafe(&p) && !had.contains(&p));
                 code || grants
             }
             // (files that cannot be read: what they hold cannot have been accepted)
@@ -869,11 +870,8 @@ fn store_error(e: &mod_store::Error) -> OpError {
 fn into_store(env: &Env<'_, '_>, id: &str, source: &Source, r: &Release) -> Result<bool, OpError> {
     let store = env.store();
     if let Ok(mod_store::PinState::Ready(_)) = store.check_pin(id, &r.version, &r.sha256) {
-        let manifest = api::manifest::file::NAMES.iter().find_map(|&n| {
-            let format = api::manifest::file::Format::of(n)?;
-            let b = stored_file(&store, id, &r.version, n, 1 << 20)?;
-            api::manifest::parse_as(format, &b, api::manifest::Reader::Player).ok()
-        });
+        let manifest = stored_file(&store, id, &r.version, api::manifest::file::NAME, 1 << 20)
+            .and_then(|b| api::manifest::parse_toml(&b, api::manifest::Reader::Player).ok());
         let exefs = store.open(id, &r.version).is_ok_and(|f| {
             f.files().iter().any(|x| x.path.split('/').next().is_some_and(|t| t.eq_ignore_ascii_case("exefs")))
         });
@@ -885,7 +883,7 @@ fn into_store(env: &Env<'_, '_>, id: &str, source: &Source, r: &Release) -> Resu
         return Err(OpError::new("failed", format!("{id}: its files are the mod {}", m.id)));
     }
     if !r.prerelease && m.version != r.version {
-        return Err(OpError::new("failed", format!("{id} {}: its mod.json says {}", r.version, m.version)));
+        return Err(OpError::new("failed", format!("{id} {}: its mod.toml says {}", r.version, m.version)));
     }
     env.check()?;
     env.progress(&format!("storing {id} {}", r.version), 0, 0);

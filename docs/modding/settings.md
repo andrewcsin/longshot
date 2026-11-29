@@ -9,7 +9,7 @@ for testing mounts a `DebugPage` ([A debug page](ui.md#a-debug-page)), which the
 
 The example is [rupee-alarm](examples/rupee-alarm). The rules here are the game's manifest reader's,
 which the launcher keeps too (the fake game uses the game's own):
-`tests/mod_vectors/manifest.json` holds all three to the same cases.
+`game/crates/api/vectors/manifest.json` holds all three to the same cases.
 
 ## Declaring them
 

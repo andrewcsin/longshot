@@ -147,7 +147,7 @@ impl StorageSavesApi for Services {
         let m = self.manifest_of(cx)?;
         if !crate::profiles::ProfileMod::of(&m).own_profile() {
             return Err(ApiError::context(
-                "the mod plays in the player's own saves: declare \"saves\": \"separate\" in mod.json for profiles of \
+                "the mod plays in the player's own saves: declare saves = \"separate\" in mod.toml for profiles of \
                  its own",
             ));
         }
@@ -208,7 +208,7 @@ impl Services {
             return Err(ApiError::new(
                 crate::error::ErrorClass::UnknownName,
                 format!(
-                    "settings.get(\"{read}\"): another mod's setting is read only when mod.json's \"reads\" lists it"
+                    "settings.get(\"{read}\"): another mod's setting is read only when mod.toml's \"reads\" lists it"
                 ),
             ));
         }

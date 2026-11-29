@@ -1,6 +1,6 @@
 //! Each cheat's switch key: `"cheat_"` and the FNV-1a 32 of `"<mod folder>/<cheat name>"` in eight small hex digits,
 //! with `"#2"`, `"#3"` ... after the name for the second, third ... cheat of one name in one file. Two mods' cheats of
-//! one name so keep their own switches, and the keys are the ones the C kept in `mods.json` (`"cheats"`).
+//! one name so keep their own switches, and the keys are those kept in `mods.json` (`"cheats"`).
 
 use std::borrow::Borrow;
 use std::fmt;

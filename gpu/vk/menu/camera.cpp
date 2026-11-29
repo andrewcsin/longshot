@@ -5,7 +5,7 @@
 #include <string>
 
 #ifndef MENU_LAYOUT_ONLY
-#include "menu/settings_apply.h"   // (#2434 f: MENU_SETTINGS)
+#include "menu/settings_apply.h"   // (#2434: MENU_SETTINGS)
 #endif
 
 namespace mkwvk {
@@ -15,7 +15,7 @@ namespace {
 
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)
+// (#2434: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)
 MENU_SETTINGS(camera_rows, "mouse_camera", "mouse_sensitivity", "invert_mouse_vertical", "invert_mouse_horizontal", "invert_camera_x", "invert_camera_y", "camera_speed") {
     take_setting(opts.mouse_native, now.mouse_camera, 0, 2);
     take_setting(opts.mouse_sens, now.mouse_sensitivity, 10, 500);

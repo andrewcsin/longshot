@@ -38,22 +38,12 @@ impl Drop for Scratch {
 
 /// A zip of `files` (name, bytes), stored (no compression): a made-up package for the tests.
 pub(crate) fn zip_stored(files: &[(&str, &[u8])]) -> Vec<u8> {
-    fn crc32(data: &[u8]) -> u32 {
-        let mut c = !0u32;
-        for &b in data {
-            c ^= u32::from(b);
-            for _ in 0..8 {
-                c = if c & 1 == 1 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
-            }
-        }
-        !c
-    }
     let n = |v: usize| u32::try_from(v).expect("small");
     let mut out = Vec::new();
     let mut central = Vec::new();
     for (name, data) in files {
         let offset = n(out.len());
-        let crc = crc32(data);
+        let crc = content::crc::crc32(data);
         let head = |sig: u32, out: &mut Vec<u8>, central: bool| {
             out.extend_from_slice(&sig.to_le_bytes());
             if central {

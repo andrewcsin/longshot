@@ -106,7 +106,7 @@ const s = styles({
   with `styles()` at the top of a module, and give widgets their changing numbers as props (`value`) rather than a new
   style each frame, which costs a definition sent and resolved each time.
 - **Tokens.** A colour is `"#rrggbb"`, `"#rrggbbaa"` or a theme token: `$ink`, `$inkBright`, `$muted`, `$accent`,
-  `$accentInk`, `$danger`, `$surface`, `$surfaceRaised`, `$surfaceSunken`, `$border`, `$focus`, `$shade`, `$selected`,
+  `$accentInk`, `$danger`, `$warn`, `$good`, `$surface`, `$surfaceRaised`, `$surfaceSunken`, `$border`, `$focus`, `$shade`, `$selected`,
   `$hover`, `$backdrop`, `$backdropGlow`, `$wordmark` (the last three the start-up screen's). A length is virtual px of
   the 1920 x 1080 screen, `"n%"`, `"auto"` or a size token: `$text.small`, `$text.body`, `$text.large`, `$text.title`,
   `$space.0` to `$space.8`, `$radius`, `$radius.pill` (round ends in Modern dark, square in Classic), `$row`. Tokens are
@@ -197,6 +197,15 @@ the render). Each frame renders at least one component, so it always gets there.
 page first, put it first: components render in the order they appear. Under `mod test`'s fake game a frame renders 24
 components at most instead, the same on every PC: a test waits for a page drawn whole until `game.ui.pending` is false
 (testing.md), not a count of frames.
+
+A component is drawn again only when its own state or a hook of its changed, or its props did. Props are compared by
+their parts: each the same value, two arrays whose items are, or two elements of one type and key whose props are (a
+few levels down). So a parent drawn again that gives a child `<Line style={[s.small, s.muted]}>{text}</Line>` with the
+same text leaves that child alone, its whole subtree too; a function made in the render (`onPress={() => ...}`) or a new
+object is new each time, and draws its component again (make it once, at the module's top or with `useMemo`, where that
+matters). A frame where nothing changed renders nothing and sends nothing: an idle UI costs nothing. A value read again
+on a timer and kept in state keeps its unchanged parts with `share(before, now)` (useHost does that itself), so the
+components given them are not drawn again.
 
 ## Lists: only the rows that show
 

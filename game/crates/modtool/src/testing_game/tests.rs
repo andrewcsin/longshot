@@ -15,7 +15,7 @@ const MANIFEST: &str = r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "a
 /// A mod made of `main` (src/main.js) and one test file (test/t.test.js).
 fn a_mod(name: &str, main: &str, tests: &str) -> Scratch {
     let s = Scratch::new(name);
-    s.write("mod.json", MANIFEST);
+    s.write("mod.toml", crate::testing::toml_of(MANIFEST));
     s.write("src/main.js", main);
     s.write("test/t.test.js", tests);
     s
@@ -162,10 +162,15 @@ update.on(() => log.info(String(isSelected(":First"))));
             .replace("BYTES", &serde_json::to_string(&bytes).unwrap()),
     );
     s.write(
-        "mod.json",
-        MANIFEST
-            .replace("\"state.read\", \"ui.hud\"", "\"state.read\", \"items.read\", \"input.write\", \"content.add\"")
-            .replace("\"settings\":", "\"content\": \"src/content.js\", \"multiplayer\": \"all\", \"settings\":"),
+        "mod.toml",
+        crate::testing::toml_of(
+            &MANIFEST
+                .replace(
+                    "\"state.read\", \"ui.hud\"",
+                    "\"state.read\", \"items.read\", \"input.write\", \"content.add\"",
+                )
+                .replace("\"settings\":", "\"content\": \"src/content.js\", \"multiplayer\": \"all\", \"settings\":"),
+        ),
     );
     s.write(
         "src/content.js",
@@ -228,11 +233,13 @@ update.on(() => { throw new RangeError("out of range"); });"#,
 fn changed_on_ids_hears_only_those_settings() {
     let s = Scratch::new("changed-ids");
     s.write(
-        "mod.json",
-        r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
   "entry": "src/main.js", "permissions": [],
   "settings": [{ "id": "a", "type": "toggle", "label": "A" }, { "id": "b", "type": "toggle", "label": "B" },
     { "id": "c", "type": "toggle", "label": "C" }] }"#,
+        ),
     );
     s.write(
         "src/main.js",
@@ -297,7 +304,7 @@ update.on(() => {
     let manifest = MANIFEST
         .replace(r#"["state.read","#, r#"["state.read", "state.write","#)
         .replace(r#""runtime": "js","#, r#""runtime": "js", "multiplayer": "all","#);
-    s.write("mod.json", &manifest);
+    s.write("mod.toml", crate::testing::toml_of(&manifest));
     let r = run_dir(&s, None);
     assert_eq!(status_of(&r, "the mod's own flag by \":Seen\"").status, Status::Passed, "{r:#?}");
 }
@@ -343,10 +350,12 @@ export default {
 };"#,
     );
     s.write(
-        "mod.json",
-        r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
   "entry": "src/main.js", "content": "src/content.js", "permissions": ["state.read", "content.add"],
   "multiplayer": "all" }"#,
+        ),
     );
     s.write(
         "src/content.js",
@@ -463,7 +472,7 @@ mount(jsx(Window, { title: "Dbg", children: jsx(Text, { children: "inside" }) })
 };"#,
     );
     // (a Window needs ui.settings: the debug page's mod asks for it)
-    s.write("mod.json", MANIFEST.replace(r#""ui.hud"]"#, r#""ui.hud", "ui.settings"]"#));
+    s.write("mod.toml", crate::testing::toml_of(&MANIFEST.replace(r#""ui.hud"]"#, r#""ui.hud", "ui.settings"]"#)));
     let r = run_dir(&s, None);
     assert_eq!(status_of(&r, "its key toggles the page").status, Status::Passed, "{r:#?}");
 }
@@ -516,9 +525,11 @@ fn tests_are_found_in_test_tests_and_beside_the_sources() {
 fn a_write_to_an_actor_is_made_at_its_next_update() {
     let s = Scratch::new("writes");
     s.write(
-        "mod.json",
-        r#"{ "id": "local/w", "name": "W", "version": "0.1.0", "api": "0.1", "runtime": "js",
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/w", "name": "W", "version": "0.1.0", "api": "0.1", "runtime": "js",
   "entry": "src/main.js", "permissions": ["state.read", "actors.read", "actors.write"] }"#,
+        ),
     );
     s.write("src/main.js", r#"import actors from "longshot/actors";
 import log from "longshot/log";
@@ -598,8 +609,15 @@ fn the_typescript_system_mods_pass_their_tests() {
     let mods = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods");
     // (every mod's failures together: one mod's do not hide the next one's)
     let mut failed = Vec::new();
+    // (LONGSHOT_COST_REPORT=1: each cost test's measured ms, its log line, printed passed or not)
+    let report = std::env::var_os("LONGSHOT_COST_REPORT").is_some_and(|v| v == "1");
+    let mut cost = |l: &str| {
+        if l.contains("[test info]") && l.contains(" cost: ") {
+            println!("{}", l.trim_start());
+        }
+    };
     for name in ["menu", "mods-tab", "crt", "colour-vision", "area-names", "mod-inspector", "fps-counter"] {
-        let r = run(&mods.join(name), None, false, &mut |_| {}).expect("a run");
+        let r = run(&mods.join(name), None, report, &mut cost).expect("a run");
         failed.extend(
             r.tests
                 .iter()
@@ -625,7 +643,7 @@ fn skip_title_passes_its_tests() {
     assert!(r.counts().0 >= 4, "its tests ran: {:?}", r.counts());
 }
 
-/// The test of a made-up mod (`dir`'s mod.json and src/main.js beside its other files) run alone: it must pass.
+/// The test of a made-up mod (`dir`'s mod.toml and src/main.js beside its other files) run alone: it must pass.
 fn passes(s: &Scratch, dir: &str) {
     let r = run(&s.path().join(dir), None, false, &mut |_| {}).expect("a run");
     let failed: Vec<String> =
@@ -638,9 +656,9 @@ fn passes(s: &Scratch, dir: &str) {
 fn a_stand_in_answers_throws_hears_emits_and_stops() {
     let s = Scratch::new("stand-in");
     s.write(
-        "t/mod.json",
-        r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "src/main.js",
-  "permissions": ["state.read"], "dependencies": ["local/fake"] }"#,
+        "t/mod.toml",
+        crate::testing::toml_of(r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "src/main.js",
+  "permissions": ["state.read"], "dependencies": ["local/fake"] }"#),
     );
     s.write(
         "t/src/main.js",
@@ -700,9 +718,9 @@ update.on(() => {
 fn an_added_mod_runs_before_the_mod_that_needs_it_and_off_keeps_that_one_off() {
     let s = Scratch::new("added");
     s.write(
-        "t/mod.json",
-        r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "src/main.js",
-  "dependencies": ["local/lib"] }"#,
+        "t/mod.toml",
+        crate::testing::toml_of(r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "src/main.js",
+  "dependencies": ["local/lib"] }"#),
     );
     s.write(
         "t/src/main.js",
@@ -711,9 +729,9 @@ import { hello } from "mod:local/lib";
 hello("t").then((v) => log.info(v));"#,
     );
     s.write(
-        "lib/mod.json",
-        r#"{ "id": "local/lib", "name": "Lib", "version": "1.0.0", "api": "0.1", "runtime": "js", "entry": "src/main.js",
-  "exports": ["hello"] }"#,
+        "lib/mod.toml",
+        crate::testing::toml_of(r#"{ "id": "local/lib", "name": "Lib", "version": "1.0.0", "api": "0.1", "runtime": "js", "entry": "src/main.js",
+  "exports": ["hello"] }"#),
     );
     s.write(
         "lib/src/main.js",
@@ -754,10 +772,12 @@ log.info("lib up");"#,
 fn a_system_mod_inspects_the_mods_beside_it_and_its_controls_are_listed() {
     let s = Scratch::new("inspect");
     s.write(
-        "insp/mod.json",
-        r#"{ "id": "system/insp", "name": "Insp", "version": "0.1.0", "api": "0.1", "runtime": "js",
+        "insp/mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "system/insp", "name": "Insp", "version": "0.1.0", "api": "0.1", "runtime": "js",
   "entry": "src/main.js", "permissions": ["state.read", "mods.inspect", "mods.control"],
   "system": { "enabled": "with-mods", "required": false } }"#,
+        ),
     );
     s.write(
         "insp/src/main.js",
@@ -834,11 +854,13 @@ fn the_library_and_its_dependent_pass_their_tests() {
 fn a_fake_ipc_program_is_reached_and_the_rest_close_as_the_engine_closes_them() {
     let s = Scratch::new("ipc");
     s.write(
-        "mod.json",
-        r#"{ "id": "system/ipct", "name": "Ipc", "version": "0.1.0", "api": "0.1", "runtime": "js",
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "system/ipct", "name": "Ipc", "version": "0.1.0", "api": "0.1", "runtime": "js",
   "entry": "src/main.js", "permissions": ["ipc", "state.read"],
   "ipc": ["unix:$XDG_RUNTIME_DIR/discord-ipc-{0-9}", "unix:/tmp/discord-ipc-{0-9}", "pipe:discord-ipc-{0-9}"],
   "system": { "enabled": "always", "required": false } }"#,
+        ),
     );
     s.write(
         "src/main.js",
@@ -904,10 +926,12 @@ update.on(() => {
 fn a_system_mods_switch_its_dependents_and_the_ipc_pid() {
     let s = Scratch::new("switch");
     s.write(
-        "mod.json",
-        r#"{ "id": "system/sw", "name": "Sw", "version": "0.1.0", "api": "0.1", "runtime": "js",
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "system/sw", "name": "Sw", "version": "0.1.0", "api": "0.1", "runtime": "js",
   "entry": "src/main.js", "permissions": ["ipc"], "ipc": ["unix:/tmp/sw-{0-9}"], "exports": ["hi"],
   "system": { "enabled": "always", "required": false } }"#,
+        ),
     );
     s.write(
         "src/main.js",
@@ -917,15 +941,19 @@ log.info("pid " + ipc.pid);
 export function hi() { return 1; }"#,
     );
     s.write(
-        "needs/mod.json",
-        r#"{ "id": "test/needs", "name": "N", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "main.js",
+        "needs/mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "test/needs", "name": "N", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "main.js",
   "dependencies": ["system/sw"] }"#,
+        ),
     );
     s.write("needs/main.js", r#"import log from "longshot/log"; log.info("needs ran");"#);
     s.write(
-        "opt/mod.json",
-        r#"{ "id": "test/opt", "name": "O", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "main.js",
+        "opt/mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "test/opt", "name": "O", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "main.js",
   "dependencies": ["? system/sw"] }"#,
+        ),
     );
     s.write("opt/main.js", r#"import log from "longshot/log"; log.info("opt ran");"#);
     s.write(
@@ -982,8 +1010,8 @@ export default {
 fn turn_off_fires_stopping_to_the_mod_and_its_dependents() {
     let s = Scratch::new("stopping");
     s.write(
-        "mod.json",
-        r#"{ "id": "test/lib", "name": "Lib", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "main.js" }"#,
+        "mod.toml",
+        crate::testing::toml_of(r#"{ "id": "test/lib", "name": "Lib", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "main.js" }"#),
     );
     s.write(
         "main.js",
@@ -992,9 +1020,11 @@ import log from "longshot/log";
 stopping.on((e) => log.info("lib " + e.reason + " " + e.mod));"#,
     );
     s.write(
-        "needs/mod.json",
-        r#"{ "id": "test/needs", "name": "N", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "main.js",
+        "needs/mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "test/needs", "name": "N", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "main.js",
   "dependencies": ["test/lib"] }"#,
+        ),
     );
     s.write(
         "needs/main.js",

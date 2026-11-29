@@ -1,6 +1,6 @@
 """The Controls page's Vibration, Vibration strength and Test vibration rows, and how the host hears them.
 
-The rows are system/controls' declarations (game/mods/controls/mod.json, #2434): Vibration's three choices (Auto, Basic,
+The rows are system/controls' declarations (game/mods/controls/mod.toml, #2434): Vibration's three choices (Auto, Basic,
 Off), saved as vibration=; Test vibration a button labelled Test, whose cell and help say, for each of host/vibration.h's
 VIB_SAY_* the host can report, what plays the controller used last: the game makes them (api settings_host.rs
 VIBRATION_CELLS and VIBRATION_WHY, a table one short would show the wrong line for the last ones) from the renderer's
@@ -68,8 +68,9 @@ def texts():
         found = re.search(r"const %s: \[&str; (\d+)\]" % table, host)
         check(found is not None and int(found.group(1)) == len(says),
               "settings_host.rs: %s has not one line for each of host/vibration.h's %d VIB_SAY_*" % (table, len(says)))
-    state = host[host.index('"test_vibration" => {'):]
-    state = state[:state.index("}")]
+    check('"test_vibration" => vibration_state(' in host, "settings_host.rs: Test vibration's state is not vibration_state's")
+    state = host[host.index("fn vibration_state("):]
+    state = state[:state.index("\n}")]
     check("s.vibration % 16" in state and "VIBRATION_CELLS" in state and "VIBRATION_WHY" in state,
           "Test vibration's cell and line are not made from the renderer's vibration status")
 

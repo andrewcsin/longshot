@@ -59,7 +59,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
-pub use sha256::{Sha256, sha256_hex};
+pub use sha256::{Digest, Sha256, sha256_hex};
 
 use zip::{Entry, Source};
 
@@ -605,15 +605,10 @@ impl Archive {
         self.entries.iter().position(|e| e.name == name)
     }
 
-    /// Whether a manifest (`mod.toml` or `mod.json`) is at the archive's root: a package.
+    /// Whether a manifest (`mod.toml`) is at the archive's root: a package.
     #[must_use]
-    pub fn has_manifest(&self) -> bool {
+    pub fn manifest(&self) -> bool {
         self.manifest.is_some()
-    }
-
-    /// Which manifest is at the archive's root, an error when both are.
-    pub fn manifest(&self) -> Result<Option<mod_manifest::Format>, mod_manifest::FindError> {
-        mod_manifest::choose(Path::new(""), |n| self.entries.iter().any(|e| !e.folder && e.name == n))
     }
 
     /// Whether it has no manifest and a folder named romfs or exefs (any case) among the first four parts of a path:
@@ -633,7 +628,7 @@ impl Archive {
         })
     }
 
-    /// Entry `i`'s bytes, when it is a file that unpacks to at most `max` bytes (mod.json).
+    /// Entry `i`'s bytes, when it is a file that unpacks to at most `max` bytes (mod.toml).
     pub fn read(&self, i: usize, max: usize) -> Result<Vec<u8>, ArchiveError> {
         let e = self.entries.get(i).filter(|e| !e.folder).ok_or(ArchiveError::NoSuchFile)?;
         if e.size > max as u64 {
@@ -658,7 +653,7 @@ impl Archive {
             s.update(&buf[..n]);
             at += n as u64;
         }
-        Ok(s.hex())
+        Ok(format!("{:x}", s.finalize()))
     }
 
     /// Every entry unpacked into `<cache>/<sha256>` (`cache`: an existing folder): that folder's path, holding the
@@ -920,7 +915,7 @@ mod tests {
         for it in items {
             let packed = if it.deflate { miniz_oxide::deflate::compress_to_vec(&it.data, 6) } else { it.data.clone() };
             let method: u16 = if it.deflate { 8 } else { 0 };
-            let crc = zip::Crc32::of(&it.data);
+            let crc = crate::crc::crc32(&it.data);
             let local = out.len() as u32;
             out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
             out.extend_from_slice(&20u16.to_le_bytes());
@@ -973,9 +968,9 @@ mod tests {
     fn reads_a_package() {
         let mut big = file("romfs/Data/big.bin", &[7u8; 5000]);
         big.deflate = true;
-        let a = open(zip(&[file("mod.json", b"{}"), file("romfs/", b""), big], b"a comment")).unwrap();
+        let a = open(zip(&[file("mod.toml", b"api = \"0.1\""), file("romfs/", b""), big], b"a comment")).unwrap();
         assert_eq!(a.count(), 3);
-        assert!(a.has_manifest());
+        assert!(a.manifest());
         assert!(!a.is_emulator_mod());
         assert_eq!(a.name(1), Some("romfs"));
         assert!(a.is_folder(1));
@@ -984,7 +979,7 @@ mod tests {
         assert_eq!(a.read(i, 5000).unwrap(), vec![7u8; 5000]);
         assert_eq!(a.read(i, 4999).unwrap_err().code(), "archive.larger_than");
         assert_eq!(a.read(1, 10).unwrap_err().code(), "archive.no_such_file");
-        assert_eq!(a.read(0, 10).unwrap(), b"{}");
+        assert_eq!(a.read(0, 20).unwrap(), b"api = \"0.1\"");
         assert_eq!(a.sha256().unwrap().len(), 64);
     }
 
@@ -1077,7 +1072,7 @@ mod tests {
     fn takes_an_info_zip_unicode_path() {
         // (an ASCII stand-in name, and the UTF-8 one in a 0x7075 field with the stand-in's CRC)
         let mut z = zip(&[file("cafe", b"x")], b"");
-        let crc = zip::Crc32::of(b"cafe");
+        let crc = crate::crc::crc32(b"cafe");
         let real = "café".as_bytes();
         let mut field = vec![];
         field.extend_from_slice(&0x7075u16.to_le_bytes());
@@ -1102,7 +1097,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!("longshot-archive-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
-        let a = open(zip(&[file("mod.json", b"{}"), file("romfs/a/b.txt", b"bee")], b"")).unwrap();
+        let a = open(zip(&[file("mod.toml", b""), file("romfs/a/b.txt", b"bee")], b"")).unwrap();
         let done = a.unpack(&base).unwrap();
         assert_eq!(done, base.join(a.sha256().unwrap()));
         assert_eq!(fs::read(done.join("romfs/a/b.txt")).unwrap(), b"bee");

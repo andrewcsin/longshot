@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value as J, json};
 
 use super::*;
-use crate::json;
 use crate::manifest::{Reader, parse};
 
 /// The repository's root.
@@ -56,11 +55,11 @@ fn it_is_a_draft_2020_12_schema() {
     assert_eq!(serde_json::from_str::<J>(&text()).expect("JSON"), s);
 }
 
-/// Every manifest of `tests/mod_vectors/manifest.json` the parser takes passes the schema, and every one it refuses
+/// Every manifest of `game/crates/api/vectors/manifest.json` the parser takes passes the schema, and every one it refuses
 /// fails it, but for [`NOT_FOR_A_SCHEMA`] (which pass it) and the strict JSON rules' (the text, before any schema).
 #[test]
 fn the_schema_says_what_the_parser_says() {
-    let text = std::fs::read_to_string(root().join("tests/mod_vectors/manifest.json")).expect("the vectors");
+    let text = std::fs::read_to_string(root().join("game/crates/api/vectors/manifest.json")).expect("the vectors");
     let v: J = serde_json::from_str(&text).expect("JSON");
     let check = validator();
     let mut failures = Vec::new();
@@ -71,7 +70,7 @@ fn the_schema_says_what_the_parser_says() {
             Some(t) => t.as_str().expect("text").to_owned(),
             None => serde_json::to_string(&case["manifest"]).expect("JSON"),
         };
-        if json::check(body.as_bytes(), json::Rules::MANIFEST).is_err() {
+        if strict_json::check(body.as_bytes(), strict_json::Rules::MANIFEST).is_err() {
             continue;
         }
         let doc: J = serde_json::from_str(body.trim_start_matches('\u{feff}')).expect("checked JSON");
@@ -159,8 +158,8 @@ fn more_refusals_the_schema_says() {
     assert!(check.is_valid(&line), "fails the schema: {line}");
 }
 
-/// The manifests (mod.toml or mod.json) of Longshot's built-in mods and its examples: each passes the schema and names
-/// it (a mod.toml on its first line, a mod.json in its `"$schema"`).
+/// The manifests (mod.toml) of Longshot's built-in mods and its examples: each passes the schema and names it on its
+/// first line.
 #[test]
 fn every_built_in_and_example_manifest_passes() {
     let check = validator();
@@ -168,21 +167,17 @@ fn every_built_in_and_example_manifest_passes() {
     for dir in ["game/mods", "docs/modding/examples"] {
         for e in std::fs::read_dir(root().join(dir)).expect("a folder") {
             let folder = e.expect("an entry").path();
-            if let Some(format) = crate::manifest::file::find(&folder).expect("one manifest at most") {
-                files.push((folder.join(format.name()), format));
+            if crate::manifest::file::has(&folder) {
+                files.push(folder.join(crate::manifest::file::NAME));
             }
         }
     }
     assert!(files.len() > 40, "{} files", files.len());
     let mut failures = Vec::new();
-    for (path, format) in &files {
+    for path in &files {
         let text = std::fs::read(path).expect("text");
-        let doc = crate::manifest::file::to_value(*format, &text).expect("its syntax");
-        let names_schema = match format {
-            crate::manifest::file::Format::Toml => text.starts_with(crate::manifest::file::SCHEMA_LINE.as_bytes()),
-            crate::manifest::file::Format::Json => doc["$schema"] == URL,
-        };
-        if !names_schema {
+        let doc = crate::manifest::file::to_value(&text).expect("its syntax");
+        if !text.starts_with(crate::manifest::file::SCHEMA_LINE.as_bytes()) {
             failures.push(format!("{}: does not name the schema {URL}", path.display()));
         }
         let errors = why(&check, &doc);
@@ -205,21 +200,12 @@ fn the_parser_ignores_schema() {
 
 #[test]
 fn a_reference_is_added_first_and_once() {
-    let line = format!("\"$schema\": \"{URL}\"");
-    let pretty = "{\n  \"id\": \"a/b\",\n  \"name\": \"B\"\n}\n";
-    let got = with_ref(pretty).expect("added");
-    assert_eq!(got, format!("{{\n  {line},\n  \"id\": \"a/b\",\n  \"name\": \"B\"\n}}\n"));
-    assert_eq!(with_ref(&got), None, "once");
-    let compact = "{\"id\": \"a/b\"}";
-    assert_eq!(with_ref(compact).expect("added"), format!("{{{line}, \"id\": \"a/b\"}}"));
-    assert_eq!(with_ref("{}").expect("added"), format!("{{\n  {line}\n}}"));
-    assert_eq!(with_ref("[1]"), None);
-    assert_eq!(with_ref("{"), None);
-    for t in [pretty, compact, "{}", "\u{feff}{\"id\": 1}"] {
-        let out = with_ref(t).expect("added");
-        let doc: J = serde_json::from_str(out.trim_start_matches('\u{feff}')).expect("still JSON");
-        assert_eq!(doc["$schema"], URL);
-    }
+    let line = crate::manifest::file::SCHEMA_LINE;
+    let got = toml_with_ref("id = \"a/b\"\n").expect("added");
+    assert_eq!(got, format!("{line}\nid = \"a/b\"\n"));
+    assert_eq!(toml_with_ref(&got), None, "once");
+    assert_eq!(toml_with_ref("#:schema elsewhere\n"), None, "one named already is kept");
+    assert_eq!(toml_with_ref("\u{feff}x = 1\n").expect("added"), format!("{line}\nx = 1\n"));
 }
 
 #[test]

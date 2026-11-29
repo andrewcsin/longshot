@@ -7,7 +7,7 @@
 #include <string>
 
 #ifndef MENU_LAYOUT_ONLY
-#include "menu/settings_apply.h"   // (#2434 f: MENU_SETTINGS)
+#include "menu/settings_apply.h"   // (#2434: MENU_SETTINGS)
 #endif
 
 namespace mkwvk {
@@ -25,7 +25,7 @@ namespace {
 
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)
+// (#2434: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)
 MENU_SETTINGS(controller_rows, "controller_in_background", "stick_dead_zone", "vibration", "rumble_strength", "dualsense_hd_haptics") {
     take_setting(opts.pad_background, now.controller_in_background, 0, 1);
     take_setting(opts.stick_dead_zone, now.stick_dead_zone, 0, 5);
@@ -36,7 +36,7 @@ MENU_SETTINGS(controller_rows, "controller_in_background", "stick_dead_zone", "v
 #endif
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: its buttons by their keys, apart from the rows: the game's typed press)
+// (#2434: its buttons by their keys, apart from the rows: the game's typed press)
 MENU_PRESS(test_vibration, "test_vibration", false) { menu_rumble_test(); }
 #endif
 

@@ -24,7 +24,7 @@ use game_sites::SiteCx;
 
 use crate::check::{self, Copies, PENDING, Pending, SPAN};
 use crate::ffi;
-use crate::mem::{host, ld16, ld32, ld64, mark, overlaps};
+use crate::mem::{host, mark, overlaps, span};
 use crate::regs::Regs;
 use crate::stats::{self, Pass, S};
 use crate::{FPSR_IN, Mode, gate_open};
@@ -104,9 +104,7 @@ impl Run {
         let fields = r.x[21].wrapping_add(0x100);
         let bone0 = r.x[25];
         loop {
-            let fp = host(self.at, 1).ok_or("memory: the block's format byte")?;
-            // SAFETY: resolved for 1 byte.
-            let f = u32::from(unsafe { *fp });
+            let f = span(self.at, 1).ok_or("memory: the block's format byte")?.ld8(0);
             if how == Walk::Bounds {
                 // (every block's format byte: an empty block's too)
                 self.read(6, self.at, 1);
@@ -119,7 +117,7 @@ impl Run {
                 let n = 4 - f;
                 let sg = self.stream[n as usize];
                 let readable = ffi::skin_readable(n);
-                let (rec, pos, dp, fl) = (host(sg, readable), host(self.pos, 0x80), host(desc, 0x10), host(fields, 4));
+                let (rec, pos, dp, fl) = (span(sg, readable), host(self.pos, 0x80), span(desc, 0x10), span(fields, 4));
                 let (Some(rec), Some(pos), Some(dp), Some(fl)) = (rec, pos, dp, fl) else {
                     return Err(if rec.is_none() {
                         "memory: the block's record"
@@ -129,20 +127,16 @@ impl Run {
                         "memory: the operator's fields"
                     });
                 };
-                // SAFETY: resolved for 4 and 0x10 bytes.
-                let (first, stride, obase) = unsafe { (ld32(fl), u32::from(*dp.add(0xc)), ld64(dp)) };
+                let (first, stride, obase) = (fl.ld32(0), dp.ld8(0xc), dp.ld64(0));
                 let (mut blo, mut bhi, mut olo, mut ohi) = (0xffff, 0, u32::MAX, 0);
-                // SAFETY: the record resolved for its readable bytes: its output numbers (16 u16) and bone indices
-                // (16 n u16 from +0x20).
-                unsafe {
-                    for i in 0..16 * n as usize {
-                        let k = ld16(rec.add(0x20 + 2 * i));
-                        (blo, bhi) = (blo.min(k), bhi.max(k));
-                    }
-                    for i in 0..16 {
-                        let o = first.wrapping_add(ld16(rec.add(2 * i))).wrapping_mul(stride);
-                        (olo, ohi) = (olo.min(o), ohi.max(o));
-                    }
+                // (the record resolved for its readable bytes: its output numbers (16 u16) and bone indices (16 n u16
+                // from +0x20))
+                for k in rec.u16s(0x20, 16 * n as usize, 2) {
+                    (blo, bhi) = (blo.min(k), bhi.max(k));
+                }
+                for v in rec.u16s(0, 16, 2) {
+                    let o = first.wrapping_add(v).wrapping_mul(stride);
+                    (olo, ohi) = (olo.min(o), ohi.max(o));
                 }
                 let (bg, bn) = (bone0.wrapping_add(64 * u64::from(blo)), 64 * u64::from(bhi - blo + 1));
                 let (og, on) = (obase.wrapping_add(u64::from(olo)), u64::from(ohi - olo) + 16);
@@ -172,7 +166,7 @@ impl Run {
                     let b = ffi::SkinBlock {
                         influences: n as i32,
                         positions: pos,
-                        record: rec,
+                        record: rec.ptr(),
                         bones,
                         bone_base: blo,
                         out: dst,

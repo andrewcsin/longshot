@@ -1,6 +1,6 @@
 [package]
 name = "mod-manifest"
-description = "A mod folder's manifest file found and read: mod.toml or mod.json, exactly one, as the same JSON value"
+description = "A mod folder's manifest file found and read: mod.toml, read as its JSON value"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -8,8 +8,8 @@ in a folder or a file you name with --checks; this runs them. docs/dev/developin
 
 What it does, each time:
   1. What changed since the last build that passed (`jj diff --name-only` from it, the working copy included): nothing a
-     build reads (none); only TypeScript system mods' sources (ts: game/mods/<m>/src/** and mod.json of a mod with no
-     Cargo.toml, and no mod.json key in RESTART_KEYS changed, compared as parsed JSON); the lift's inputs, the hook sites
+     build reads (none); only TypeScript system mods' sources (ts: game/mods/<m>/src/** and mod.toml of a mod with no
+     Cargo.toml, and no mod.toml key in RESTART_KEYS changed, compared parsed); the lift's inputs, the hook sites
      or the builder (full: FULL_PATHS); anything else (pack). The first run, with no build yet, compares with the base.
   2. none and ts build nothing: the groups run on the last build, ts with HOS_SYSTEM_MODS_DIR set to a copy of the
      checkout's game/mods. pack is `dev.py pack --own-work` and `dev.py rt` on the PC's shared base (never moved); full is
@@ -106,24 +106,17 @@ def die(text):
 # ---- what changed, and what to build ----
 
 def manifest_text(text_of, folder):
-    """(name, text) of the mod `folder`'s manifest through text_of (mod.toml first, then mod.json), None when it has
-    neither"""
-    for name in mod_manifest.NAMES:
-        text = text_of("%s/%s" % (folder, name))
-        if text is not None:
-            return name, text
-    return None
+    """The text of the mod `folder`'s mod.toml through text_of, None when it has none"""
+    return text_of("%s/%s" % (folder, mod_manifest.NAME))
 
 
-def mod_json_change(old, new):
-    """Why a manifest's change needs a build (its (name, text) at the two revisions, None where it is not there; a bare
-    text is a mod.json's), or None: only keys outside RESTART_KEYS changed. Compared parsed, so the format (mod.toml
-    or mod.json), spacing and key order never count"""
-    old, new = (("mod.json", t) if isinstance(t, str) else t for t in (old, new))
+def manifest_change(old, new):
+    """Why a manifest's change needs a build (its text at the two revisions, None where it is not there), or None: only
+    keys outside RESTART_KEYS changed. Compared parsed, so spacing and key order never count"""
     if old is None or new is None:
         return "a manifest %s" % ("added" if old is None else "removed")
     try:
-        a, b = mod_manifest.loads(*old), mod_manifest.loads(*new)
+        a, b = mod_manifest.loads(old), mod_manifest.loads(new)
     except ValueError as e:
         return "a manifest that does not parse (%s)" % e
     if not isinstance(a, dict) or not isinstance(b, dict):
@@ -150,9 +143,9 @@ def classify(changed, old_text, new_text):
         cargo = "game/mods/%s/Cargo.toml" % m.group(1)
         if new_text(cargo) is not None or old_text(cargo) is not None:
             why = why or "%s is a Rust system mod's (compiled into the game)" % p
-        elif m.group(2) in mod_manifest.NAMES:
+        elif m.group(2) == mod_manifest.NAME:
             folder = "game/mods/%s" % m.group(1)
-            r = mod_json_change(manifest_text(old_text, folder), manifest_text(new_text, folder))
+            r = manifest_change(manifest_text(old_text, folder), manifest_text(new_text, folder))
             if r:
                 why = why or "%s: %s" % (p, r)
     if why:

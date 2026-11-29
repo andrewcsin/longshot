@@ -1,5 +1,5 @@
-//! The together source's members whose service side is `api::services::{together, net}` (game/DESIGN.md "Still to
-//! port", 1 and 2): `load`, `call`, `listen`, `emit`, the registries', and `net*`/`ipc*`. Each reads its arguments as
+//! The together source's members whose service side is `api::services::{together, net}`:
+//! `load`, `call`, `listen`, `emit`, the registries', and `net*`/`ipc*`. Each reads its arguments as
 //! the source passes them and calls the service; an object or a list arrives as a structured value
 //! (`Value::Json`), one the adapter refused as `Value::Text` with why (super's argument conversion).
 

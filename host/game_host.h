@@ -53,7 +53,7 @@ void rx_option_set(int id, int value);  /* the game's change of one, which the m
 int rx_settings_apply(const LsSettings *now, const LsSettings *at_start);
 int rx_capabilities(LsCapabilities *out);
 int rx_renderer_status(LsRendererStatus *out);
-/* (version 74, #2434 f) the game's actions, typed (LsRendererAction: 1 done, 0 none, -2 refused), and a mod's screen effects
+/* (version 74, #2434) the game's actions, typed (LsRendererAction: 1 done, 0 none, -2 refused), and a mod's screen effects
    (LsEffectStatus, their count: out filled up to cap) */
 int rx_renderer_action(const LsRendererAction *action);
 int rx_renderer_effects(const char *mod_id, LsEffectStatus *out, int cap);
@@ -308,7 +308,7 @@ typedef struct HosNetEvent {
 int hos_net_available(int kind);
 /* What mod (the game's number, never 0) may reach: its id ("owner/name"), any origin, net.lan, its granted origins
    ("wss://host[:port]", lower case) and its IPC endpoints' patterns; n 0 and any 0 withdraws it. The broker holds it to
-   the mod's own mod.json (a raw-data manifest is granted nothing). 1 sent, 0 no engine */
+   the mod's own mod.toml (a raw-data manifest is granted nothing). 1 sent, 0 no engine */
 int hos_net_grant(uint32_t mod, const char *id, int any, int lan, const char *const *origins, int norigins,
                   const char *const *ipc, int nipc);
 /* A connection: kind, url (an endpoint for IPC), a fetch's method, headers and body, a WebSocket's protocols ("a, b"),

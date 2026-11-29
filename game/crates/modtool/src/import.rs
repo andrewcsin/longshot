@@ -9,7 +9,7 @@
 //!   accepts it as for any mod's patches); its `romfs/` needs no permission (a manifest mod's `romfs/` is served as
 //!   an emulator mod's was);
 //! - its `romfs/` and `exefs/` as they were (the folder names in lower case, as a manifest mod has them);
-//! - not its `cheats/`: a manifest mod's cheats are not run (manifest.md: "A folder with `mod.json` brings no code by
+//! - not its `cheats/`: a manifest mod's cheats are not run (manifest.md: "A folder with `mod.toml` brings no code by
 //!   the emulator path"), so they are left out and the result says so, as for any other file beside the three.
 //!
 //! The slug is the folder's name in lower case, each character a mod's id does not take written `-`.
@@ -48,10 +48,10 @@ fn part(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Whether `dir` is an emulator mod: no manifest (`mod.toml` or `mod.json`), and a `romfs`, `exefs` or `cheats` folder (any case).
+/// Whether `dir` is an emulator mod: no manifest (`mod.toml`), and a `romfs`, `exefs` or `cheats` folder (any case).
 #[must_use]
 pub fn is_emulator_mod(dir: &Path) -> bool {
-    !api::manifest::file::NAMES.iter().any(|n| dir.join(n).exists())
+    !dir.join(api::manifest::file::NAME).exists()
         && std::fs::read_dir(dir).is_ok_and(|r| {
             r.flatten()
                 .any(|e| e.file_type().is_ok_and(|t| t.is_dir()) && part(&e.file_name().to_string_lossy()).is_some())
@@ -70,7 +70,7 @@ pub fn find(root: &Path) -> Result<Vec<PathBuf>, OpError> {
         return Err(OpError::new(
             "not_found",
             format!(
-                "{}: no mod in the emulators' layout (romfs, exefs or cheats, and no mod.toml or mod.json) within {DEPTH} folders",
+                "{}: no mod in the emulators' layout (romfs, exefs or cheats, and no mod.toml) within {DEPTH} folders",
                 root.display()
             ),
         ));
@@ -93,7 +93,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         let p = e.path();
         if is_emulator_mod(&p) {
             out.push(p);
-        } else if depth < DEPTH && !api::manifest::file::NAMES.iter().any(|n| p.join(n).exists()) {
+        } else if depth < DEPTH && !p.join(api::manifest::file::NAME).exists() {
             walk(&p, depth + 1, out);
         }
     }
@@ -167,10 +167,9 @@ pub fn convert(dir: &Path, name: Option<&str>) -> Result<Converted, OpError> {
         text.push_str("permissions = [\"exefs\"]\n");
     }
     let text = text.into_bytes();
-    let format = api::manifest::file::Format::Toml;
-    api::manifest::parse_as(format, &text, api::manifest::Reader::Player)
+    api::manifest::parse_toml(&text, api::manifest::Reader::Player)
         .map_err(|e| fail(dir, format!("its mod.toml: {e}")))?;
-    files.push((format.name().into(), text));
+    files.push((api::manifest::file::NAME.into(), text));
     files.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
     Ok(Converted { id, folder: format!("local~{slug}"), files, exefs, left_out })
 }
@@ -184,8 +183,7 @@ mod tests {
         let c = convert(&s.path().join(name), None).unwrap();
         let m = c.files.iter().find(|(p, _)| p == "mod.toml").unwrap();
         assert!(m.1.starts_with(api::manifest::file::SCHEMA_LINE.as_bytes()), "the schema's line first");
-        let manifest =
-            api::manifest::parse_as(api::manifest::file::Format::Toml, &m.1, api::manifest::Reader::Player).unwrap();
+        let manifest = api::manifest::parse_toml(&m.1, api::manifest::Reader::Player).unwrap();
         (c, manifest)
     }
 
@@ -209,7 +207,7 @@ mod tests {
         s.write("60fps/exefs/0123456789abcdef.ips", "PATCHEOF");
         let (c, m) = converted(&s, "60fps");
         assert!(c.exefs);
-        assert_eq!(m.permissions, ["exefs"]);
+        assert_eq!(m.permissions, [api::manifest::ManifestPermission::Plain(api::bindings::Permission::Exefs)]);
         assert!(api::manifest::permission::info("exefs").is_some_and(|i| i.is_unsafe()), "the unsafe tier's");
     }
 
@@ -223,7 +221,7 @@ mod tests {
         let found = find(s.path()).unwrap();
         assert_eq!(found, [s.path().join("all")]);
         let (c, m) = converted(&s, "all");
-        assert_eq!(m.permissions, ["exefs"]);
+        assert_eq!(m.permissions, [api::manifest::ManifestPermission::Plain(api::bindings::Permission::Exefs)]);
         assert_eq!(c.left_out, ["cheats", "readme.txt"]);
         assert_eq!(c.files.len(), 3);
         // (the converted folder hashes as its files do: what the profile's entry and trust name)
@@ -247,7 +245,7 @@ mod tests {
     #[test]
     fn a_manifest_mod_and_an_empty_folder_are_not_imported() {
         let s = Scratch::new("import-none");
-        s.write("m/mod.json", "{}");
+        s.write("m/mod.toml", "");
         s.write("m/romfs/a", "a");
         assert!(find(s.path()).is_err());
         assert_eq!(slug("..Ünïcode Mod!"), "n-code-mod");

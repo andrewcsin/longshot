@@ -36,8 +36,8 @@ fake game with `Longshot.exe mod test`.
 > side (`longshot/ui`'s `commit`, `onEvents`, `requestFlush`) is `api::services::ui`, and the mod inspector's members
 > are `api::services::inspect`.
 >
-> Around the API: the game compiles a mod's TypeScript as it loads it (`script::ts`, oxc 0.157.0), trusts its system
-> mods by their files' hash (`api::system`), reloads mods as their files change (`api::watch`, `Loader::reload`) and
+> Around the API: the game compiles a mod's TypeScript as it loads it (`script::ts`, oxc 0.157.0), reads its system
+> mods from the files embedded in it (`api::system`, `api::system_disk`), reloads mods as their files change (`api::watch`, `Loader::reload`) and
 > runs a mod's tests in its test mode (`script::testing`, `longshot-game::mod_tests`). The first three are in
 > [docs/dev/reference/mods.md](../dev/reference/mods.md) and [system mods](system-mods.md), the test mode in
 > [testing](testing.md).
@@ -69,8 +69,8 @@ game/crates/api/                         the mod API (game/DESIGN.md, "The crate
   src/settings/, perms.rs, claims.rs     settings (the game's own too), permissions and the prompt, claims (spec 9.8)
   src/journal.rs                         the undo journal: what turning a mod off undoes (scripting.md)
   src/loader/                            profile.json's list, trust.json, the resolver, the Mods tab's rows, starts and stops
-  src/manifest/                          mod.json read and checked, permissions' names and patterns
-  src/system.rs                          the system mods: their trust by the hash of their files (the table generated)
+  src/manifest/                          mod.toml read and checked, permissions' names and patterns
+  src/system.rs                          the system mods: their table and files, embedded (generated)
   src/watch.rs                           hot reload: the profile's mods/ and profile.json watched, its changes handed to the main thread
   src/mods.rs, script.rs                 the Mod trait of native system mods; ScriptHost, the loader's view of the engine
 game/crates/script/                      script mods
@@ -98,12 +98,12 @@ game/crates/longshot-game/               the crates wired together behind game/g
                                          (hosts.rs), the renderer's lists (post.rs, world.rs), content.read's reader
                                          (reader.rs), the Mods tab's host part (mods_host.rs), the network link (net.rs)
 game/mods/<name>/                        the system mods: a Rust crate each, or a TypeScript folder (discord,
-                                         mod-inspector), each with its mod.json (and its own sites.toml)
+                                         mod-inspector), each with its mod.toml (and its own sites.toml)
                                          (system-mods.md)
 docs/modding/                            the guide, and the reference and permission table (generated)
   examples/                              example mods with their tests (examples.md); heart-log is the guide's.
                                          all TypeScript (src/, .tsx for a UI; test/*.test.ts; no dist/)
-    template/                            what `Longshot.exe mod init` writes (its mod.json, src/main.ts, tsconfig.json)
+    template/                            what `Longshot.exe mod init` writes (its mod.toml, src/main.ts, tsconfig.json)
 ```
 
 Each crate's own tests are beside its code (`cargo test -p api`, `-p script`, `-p schema`: the schema's in
@@ -135,7 +135,7 @@ bindings are not committed: `api`'s `build.rs` makes them again at each build.
 | File | What it is |
 |---|---|
 | `$OUT_DIR/bindings.rs` of `api` (`api::bindings`) | The API's Rust side, made at each build by `api`'s `build.rs` through `schema::emit::rust`, with no interpreter in it. See [The Rust bindings](#the-rust-bindings) |
-| `$OUT_DIR/system_mods.rs` of `api` (included by `api::system`) | The system mods the build ships (`game/mods/<name>/`): each script one's name, the hash of its files and its manifest's `system` defaults, the local endpoints they declare (`SYSTEM_IPC`) and their switches. Made from `game/mods/` by `schema::emit::system_mods_rust`, not from the schema; a library system mod's `mod.d.ts` goes into `longshot.d.ts` |
+| `$OUT_DIR/system_mods.rs` of `api` (included by `api::system`) | The system mods the build ships (`game/mods/<name>/`): each script one's name, the hash of its files, the files themselves (`SYSTEM_FILES`) and its manifest's `system` defaults, the local endpoints they declare (`SYSTEM_IPC`) and their switches. Made from `game/mods/` by `schema::emit::system_mods_rust`, not from the schema; a library system mod's `mod.d.ts` goes into `longshot.d.ts` |
 | `$OUT_DIR/longshot.d.ts` of `api` (`api::bindings::DTS`) | The API's TypeScript declarations, made at each build by `api`'s `build.rs` through `schema::emit::dts`, never checked in: `Longshot.exe mod types` writes them into a mod's `types/longshot.d.ts`. One `declare module` per module (`"longshot"`, `"longshot/game"`...), each with its named exports and its default (the namespace object); every member with its permission, context, feature, errors and `@since` in its doc comment. The shared types, the interfaces (`Store`), the closed `Feature` union, `Opt<F, T>` and the error classes are the module `"longshot"`'s |
 | `docs/modding/reference.md` | The reference |
 | `docs/modding/permissions.md` | The permission table, with what needs each permission |

@@ -1,4 +1,4 @@
-//! A mod's rules (`rules.toml` beside its `mod.json`, or the same text set from its script): a fixed, minimal list
+//! A mod's rules (`rules.toml` beside its `mod.toml`, or the same text set from its script): a fixed, minimal list
 //! of templates over a site's arguments and fields, run natively at each hit (`game_sites::program`), each reading the
 //! mod's published snapshot. No arithmetic between arguments, no variables, no jumps: a rule's cost is bounded when
 //! it is read. docs/dev/reference/hooks.md#rules has the format; this reads its text, and `game_sites::program`
@@ -33,7 +33,7 @@ use toml::{Table, Value};
 
 /// The rules' one format.
 pub const FORMAT: i64 = 1;
-/// A mod's rules file's name, beside its `mod.json`.
+/// A mod's rules file's name, beside its `mod.toml`.
 pub const FILE: &str = "rules.toml";
 /// Rules one mod declares at most.
 pub const RULES_A_MOD: usize = 64;
@@ -411,7 +411,7 @@ pub fn place(s: &str) -> Result<Place, String> {
     let Some((path, ty)) = s.rsplit_once(':') else {
         return if word(s) { Ok(Place::Arg(s.to_owned())) } else { Err(bad()) };
     };
-    let ty = crate::table::ArgType::ALL.into_iter().find(|t| t.name() == ty).ok_or_else(bad)?;
+    let ty = crate::table::ArgType::by_name(ty).ok_or_else(bad)?;
     // (an inner bracket first: "[root+o1]+o2"; else "root+o1")
     let offsets = if let Some(rest) = path.strip_prefix('[') {
         let (inner, outer) = rest.split_once(']').ok_or_else(bad)?;

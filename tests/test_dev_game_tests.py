@@ -31,8 +31,8 @@ DEV = [sys.executable, "-I", "-B", os.path.join(ROOT, "scripts", "dev.py")]
 
 def make_mod(folder, mod_id):
     os.makedirs(folder, exist_ok=True)
-    with open(os.path.join(folder, "mod.json"), "w", encoding="utf-8") as f:
-        json.dump({"id": mod_id, "name": mod_id, "version": "1.0.0", "api": "0.1", "runtime": "js", "entry": "main.js"}, f)
+    with open(os.path.join(folder, "mod.toml"), "w", encoding="utf-8") as f:
+        f.write('id = "%s"\nname = "%s"\nversion = "1.0.0"\napi = "0.1"\nruntime = "js"\nentry = "main.js"\n' % (mod_id, mod_id))
     return folder
 
 

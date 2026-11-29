@@ -8,7 +8,7 @@
    and a URL, and the engine refuses an origin the mod was not granted, an address on the player's own network without
    net.lan, a redirect to an origin not granted, and anything past the limits. What it checks it checks again, whoever
    asks: a game whose script runtime was taken over can ask, and is refused the same way. The grants themselves are the
-   game's to send; in the broker, each is held to what the mod's own mod.json declares, which the broker reads itself
+   game's to send; in the broker, each is held to what the mod's own mod.toml declares, which the broker reads itself
    (host/broker_grants.h): a grant wider than that, or for an id no manifest has, grants nothing.
 
    Where the engine runs:
@@ -99,7 +99,7 @@ int bnet_shutdown(void);
    writes them), whether it holds net:* (any origin) and net.lan. n == 0 with any == 0: the mod has none (its connections
    are closed), and its local endpoints (longshot/ipc: the patterns of its manifest's "ipc", host/ipc_endpoint.h; nipc 0:
    none). Replaces what the mod had. id: the mod's id ("owner/name", "system/<name>"), at most BNET_ID_MAX bytes: the
-   broker's engine reads that id's mod.json itself and refuses a grant wider than it declares (the mod then holds nothing,
+   broker's engine reads that id's mod.toml itself and refuses a grant wider than it declares (the mod then holds nothing,
    its connections are closed, and its opens are refused saying why); the in-process engine takes the grant as it is. 1 sent */
 int bnet_grant(BNetLink *l, uint32_t mod, const char *id, int any, int lan, const char *const *origins, int n,
                const char *const *ipc, int nipc);
@@ -188,7 +188,7 @@ int bnet_send_allowed(uint64_t used, size_t n);
    socket's path), with why */
 int bnet_ipc_resolve(const char *endpoint, char *path, size_t cap, char *why, size_t wcap);
 /* (longshot/ipc) Whether the engine opens this endpoint at all: one of the patterns this build's system mods declare
-   (game/game.h's game_system_ipc, the system mods' mod.json "ipc"), whatever a grant says */
+   (game/game.h's game_system_ipc, the system mods' mod.toml "ipc"), whatever a grant says */
 int bnet_ipc_allowed(const char *endpoint);
 #ifdef BNET_IPC_TEST
 /* (tests/broker_net_test.c only) a pattern the engine opens beside the build's */

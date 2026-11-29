@@ -37,7 +37,7 @@
 
 #ifdef __linux__
 #include "broker_dbus.h"   /* (the session bus's filter) */
-#include "broker_grants.h"   /* (where the mods' own mod.json are: each network grant is held to its mod's) */
+#include "broker_grants.h"   /* (where the mods' own mod.toml are: each network grant is held to its mod's) */
 #include "broker_trust.h"    /* (the profile's trust.json: a grant the confined game takes back, kept by the broker) */
 #include "../game/game.h"    /* (game_trust_record: the trust file's change checked and written by the game side's reader) */
 #include "broker_frame.h"

@@ -1,6 +1,6 @@
 //! The system mods' table in Rust (generate.py's `host/modapi/system_mods.h`): each script system mod the build ships,
 //! the hash of its shipped files, its manifest's `"system"` defaults and the local endpoints they declare.
-//! The game trusts an installed system mod only when its files hash to what this table says.
+//! Their shipped files are embedded beside it (`SYSTEM_FILES`): the game runs those, never files of the game folder.
 
 use std::fmt::Write as _;
 
@@ -24,11 +24,37 @@ pub fn system_mods_rust(s: &Schema) -> Result<String, SchemaError> {
 pub fn system_mods_rust_leaving(s: &Schema, leave_uncompiled: bool) -> Result<(String, Vec<String>), SchemaError> {
     let (mods, left) = system_mods::read_leaving(s, leave_uncompiled)?;
     let mut o = render(&mods);
+    o.push_str(&render_files(&mods, &system_mods::folders(&s.root)?)?);
     o.push_str(&render_native(&system_mods::native_folders(&s.root)?)?);
     Ok((o, left))
 }
 
-/// The built-in Rust mods' manifests (`mod.toml` or `mod.json`), embedded (`include_str!` of each folder's), each parsed once at its first use:
+/// Each script system mod's shipped files ([`system_mods::shipped`]), embedded in the program (`include_bytes!` of
+/// each): `SYSTEM_FILES[k]` is `SYSTEM_MODS[k]`'s, `(rel, bytes)` sorted by `rel`. The game reads its system mods from
+/// these alone (`api::system_disk`), so nothing in the game folder stands in for them and nothing is hashed at a start.
+fn render_files(sm: &SystemMods, folders: &[system_mods::Folder]) -> Result<String, SchemaError> {
+    let mut o = String::new();
+    let _ = writeln!(
+        o,
+        "/// Each of [`SYSTEM_MODS`]'s shipped files, embedded: `(path in its folder, bytes)`, sorted by path.\n\
+         pub static SYSTEM_FILES: [&[(&str, &[u8])]; {}] = [",
+        sm.mods.len()
+    );
+    for m in &sm.mods {
+        let Some(f) = folders.iter().find(|f| f.name == m.name) else {
+            return Err(SchemaError::invalid(m.rel.clone(), "its folder is not one of game/mods' system mods"));
+        };
+        let _ = writeln!(o, "    &[");
+        for (rel, from) in system_mods::shipped(f)? {
+            let _ = writeln!(o, "        ({}, include_bytes!({:?})),", lit(&rel), from.display().to_string());
+        }
+        let _ = writeln!(o, "    ],");
+    }
+    let _ = writeln!(o, "];\n");
+    Ok(o)
+}
+
+/// The built-in Rust mods' manifests (`mod.toml`), embedded (`include_str!` of each folder's), each parsed once at its first use:
 /// what the tools read of them ([`system_mods::native_folders`]).
 fn render_native(folders: &[system_mods::Folder]) -> Result<String, SchemaError> {
     let mut o = String::new();
@@ -39,7 +65,7 @@ fn render_native(folders: &[system_mods::Folder]) -> Result<String, SchemaError>
         folders.len()
     );
     for f in folders {
-        let _ = writeln!(o, "    ({}, include_str!({:?})),", lit(&f.name), f.manifest_file()?.2.display().to_string());
+        let _ = writeln!(o, "    ({}, include_str!({:?})),", lit(&f.name), f.manifest_file()?.1.display().to_string());
     }
     let _ = writeln!(o, "];\n");
     let _ = writeln!(
@@ -90,7 +116,7 @@ fn render(sm: &SystemMods) -> String {
     for m in &sm.mods {
         let _ = writeln!(
             o,
-            "    // {}: \"enabled\": \"{}\"{}\n    SystemMod {{ name: {}, sha256: {}, flags: {} }},",
+            "    // {}: enabled = \"{}\"{}\n    SystemMod {{ name: {}, sha256: {}, flags: {} }},",
             m.rel,
             m.enabled,
             if m.required { ", required" } else { "" },
@@ -130,7 +156,7 @@ mod tests {
             ipc: vec!["discord-ipc-*".into()],
         };
         let t = render(&sm);
-        assert!(t.contains("    // game/mods/discord: \"enabled\": \"always\", required\n    SystemMod { name: \"discord\", sha256: \"ab\", flags: 3 },"));
+        assert!(t.contains("    // game/mods/discord: enabled = \"always\", required\n    SystemMod { name: \"discord\", sha256: \"ab\", flags: 3 },"));
         assert!(t.contains("pub static SYSTEM_IPC: [&str; 1] = [\"discord-ipc-*\"];"));
     }
 }

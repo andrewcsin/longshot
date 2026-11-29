@@ -833,7 +833,7 @@ mod tests {
         let prof = default_profile_with(&d, |_| None);
         let m = prof.join("mods/code");
         std::fs::create_dir_all(m.join("exefs")).unwrap();
-        std::fs::write(m.join("mod.json"), br#"{"id":"x/code","permissions":["exefs"]}"#).unwrap();
+        std::fs::write(m.join("mod.toml"), b"id = \"x/code\"\npermissions = [\"exefs\"]\n").unwrap();
         assert_eq!(mods_stamp(&prof), None, "a mods folder with no code");
         std::fs::write(m.join("exefs/E0.ips"), b"PATCHEOF").unwrap();
         assert_eq!(mods_stamp(&prof), None, "its code not accepted: not taken");

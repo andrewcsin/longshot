@@ -1,13 +1,14 @@
 //! Reading a patch file: its object's keys, its kind, and each op by its kind's rules (`host/mod_patch.c`'s
 //! `mod_patch_parse` and the `read_*_op` functions). Every message is the C's.
 
+use strict_json::{JsonError, Rules};
+
 use super::value::{self, Value};
 use super::{
     FLAG_TEXT, FLAG_VALUES, FlagKind, KEY_MAX, MAX, OPS, OpKind, PARTS, Patch, PatchError, PatchKind, PatchOp,
 };
 use super::{flag_hash, name_ok};
 use crate::byml::kind;
-use crate::json::{self, JsonError};
 
 /// What an op's reader refuses with: the message, which the caller puts after "op N: ".
 type Why = String;
@@ -713,20 +714,9 @@ fn target_ok(t: &str) -> bool {
         })
 }
 
-/// Where the C's reader stood for a JSON error: the line and the message without serde_json's place.
+/// A JSON error as the C's patch reader gave it: its line, and its message without the place.
 fn json_error(e: &JsonError) -> PatchError {
-    let (line, message) = match e {
-        JsonError::TooLarge { .. } => (1, e.to_string()),
-        JsonError::TooDeep { line, .. }
-        | JsonError::TooManyMembers { line, .. }
-        | JsonError::DuplicateKey { line, .. }
-        | JsonError::Nul { line, .. }
-        | JsonError::Syntax { line, .. } => {
-            let text = e.to_string();
-            (*line, text.rsplit_once(" at line ").map_or(text.as_str(), |(m, _)| m).to_owned())
-        }
-    };
-    PatchError::Json { line, message }
+    PatchError::Json { line: e.line, message: e.what.clone() }
 }
 
 pub(super) fn parse(text: &[u8]) -> Result<Patch, PatchError> {
@@ -734,7 +724,7 @@ pub(super) fn parse(text: &[u8]) -> Result<Patch, PatchError> {
         return Err(PatchError::TooLarge { max: MAX });
     }
     // (no cap of members: the C's reader had none; the ops' own is OPS, below)
-    json::parse_with_members(text, MAX).map_err(|e| json_error(&e))?;
+    strict_json::check(text, Rules { members: Some(MAX), ..Rules::CONTENT }).map_err(|e| json_error(&e))?;
     let body = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(text);
     let root = value::read(body).ok_or_else(|| PatchError::Json { line: 1, message: "not JSON".to_owned() })?;
     // (the C's reader stood at the end of the text for the file's own checks)

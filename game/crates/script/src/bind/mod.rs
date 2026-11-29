@@ -504,7 +504,7 @@ fn id_filter(m: &ModState, what: &str, v: &Val) -> JsResult<Value> {
         ids.iter().find(|id| manifest.setting(id).is_none()).cloned()
     });
     if let Some(id) = unknown {
-        let msg = format!("{what}: \"{id}\" is not one of the mod's settings (its mod.json's \"settings\")");
+        let msg = format!("{what}: \"{id}\" is not one of the mod's settings (its mod.toml's \"settings\")");
         return Err(throw_error(m, ErrorClass::UnknownName, &msg, &[]));
     }
     Ok(Value::List(ids.into_iter().map(Value::String).collect()))
@@ -1278,13 +1278,11 @@ pub(crate) fn api_call(m: &ModState, fi: usize, this_handle: Option<Handle>, arg
     let f = &t.fns[fi];
     let frame = m.shared.frame.get();
     // a result kept for this frame: what the call would give again (its checks hold for the whole frame)
-    if f.cache_frame && argv.is_empty() {
-        let b = m.bind.borrow();
-        if let Some(Some((fr, v))) = b.cache.get(fi)
-            && *fr == frame
-        {
-            return Ok(v.clone());
-        }
+    if f.cache_frame
+        && argv.is_empty()
+        && let Some(v) = frame_cached(m, fi, frame)
+    {
+        return Ok(v);
     }
     let what = match f.handle {
         Some(h) => format!("{}.{}()", t.handles.get(h).map_or("?", |d| d.name), f.name),
@@ -1298,54 +1296,7 @@ pub(crate) fn api_call(m: &ModState, fi: usize, this_handle: Option<Handle>, arg
     if argc > 0 && argc <= 32 && (f.record_args >> (argc - 1)) & 1 == 1 && cx.is_undefined(&argv[argc - 1]) {
         argc -= 1;
     }
-    let mut vals = Vec::with_capacity(argc + 1);
-    if let Some(h) = this_handle {
-        vals.push(Value::Handle(h));
-    }
-    let off = vals.len();
-    // an argument the adapter refused: its index and why (the thunk is given text it refuses, and says this)
-    let mut refused: Option<String> = None;
-    let mut cb: Option<u32> = None;
-    for (i, a) in argv.iter().take(argc).enumerate() {
-        if Some(i) == f.callback_arg {
-            if !cx.is_function(a) {
-                refused.get_or_insert_with(|| format!("argument {} is not a function", i + 1));
-                vals.push(Value::Text(String::new()));
-                continue;
-            }
-            match sub_take(m, plain_sub(SubKind::Callback, a), &what) {
-                Ok((id, _)) => {
-                    cb = Some(id);
-                    vals.push(Value::Callback(CallbackId(id)));
-                }
-                Err(Thrown) => return Err(Thrown),
-            }
-            continue;
-        }
-        let structured = i < 32 && (f.json_args >> i) & 1 == 1;
-        let record = i < 32 && (f.record_args >> i) & 1 == 1;
-        let arg = if structured {
-            values::to_json(m, a)
-        } else if record {
-            values::to_fields(m, a)
-        } else {
-            values::to_value(m, a)
-        };
-        match arg {
-            Ok(Arg::Ok(v)) => vals.push(v),
-            Ok(Arg::Refused(why)) => {
-                let why = if structured { why } else { format!("argument {} {why}", i + 1) };
-                refused.get_or_insert(why);
-                vals.push(Value::Text(String::new()));
-            }
-            Err(Thrown) => {
-                if let Some(c) = cb {
-                    slot_free(m, c);
-                }
-                return Err(Thrown);
-            }
-        }
-    }
+    let CallArgs { mut vals, off, refused, cb } = call_args(m, f, this_handle, &argv[..argc], &what)?;
     // (a callback the service calls at once can call the API again: what this call holds is put back after it)
     let outer = std::mem::replace(&mut m.bind.borrow_mut().call, CallFrame { callback: cb, ..CallFrame::default() });
     let t0 = now_ns();
@@ -1355,25 +1306,17 @@ pub(crate) fn api_call(m: &ModState, fi: usize, this_handle: Option<Handle>, arg
         && refused_bytes_or_handle(e)
     {
         // (bytes and handles offered to a `value` parameter as their text, which is what it takes)
-        let mut again = false;
-        for (i, a) in argv.iter().take(argc).enumerate() {
-            if matches!(vals[off + i], Value::Bytes(_) | Value::Handle(_)) {
-                match values::as_text(m, a) {
-                    Ok(v) => vals[off + i] = v,
-                    Err(Thrown) => {
-                        let frame = std::mem::replace(&mut m.bind.borrow_mut().call, outer);
-                        drop(frame);
-                        if let Some(c) = cb {
-                            slot_free(m, c);
-                        }
-                        return Err(Thrown);
-                    }
+        match bytes_and_handles_as_text(m, &argv[..argc], &mut vals[off..]) {
+            Ok(true) => (res, key) = run_thunk(m, f.call, &vals),
+            Ok(false) => {}
+            Err(Thrown) => {
+                let frame = std::mem::replace(&mut m.bind.borrow_mut().call, outer);
+                drop(frame);
+                if let Some(c) = cb {
+                    slot_free(m, c);
                 }
-                again = true;
+                return Err(Thrown);
             }
-        }
-        if again {
-            (res, key) = run_thunk(m, f.call, &vals);
         }
     }
     let frame_state = std::mem::replace(&mut m.bind.borrow_mut().call, outer);
@@ -1387,21 +1330,7 @@ pub(crate) fn api_call(m: &ModState, fi: usize, this_handle: Option<Handle>, arg
         && f.dispose
         && let (Some(h), Some(ht)) = (this_handle, f.handle)
     {
-        let ids: Vec<u32> = m
-            .bind
-            .borrow()
-            .subs
-            .iter()
-            .filter(|s| {
-                s.func.is_some()
-                    && matches!(s.kind, SubKind::Event(e) if t.events[e].handle == Some(ht))
-                    && s.handle.is_some_and(|sh| sh.id == h.id && sh.generation == h.generation)
-            })
-            .map(|s| s.id)
-            .collect();
-        for id in ids {
-            slot_free(m, id);
-        }
+        free_handle_subs(m, h, ht);
     }
     let promise = frame_state.promise;
     let kept_as = frame_state.kept_as;
@@ -1409,41 +1338,7 @@ pub(crate) fn api_call(m: &ModState, fi: usize, this_handle: Option<Handle>, arg
         // (a callback the service called threw: its exception stands)
         Err(cx.throw(exc))
     } else {
-        match res {
-            Err(e) => Err(throw_api(m, &what, &e)),
-            Ok(_) if f.is_async => match (&promise, &frame_state.promise_refused) {
-                // (its `call` number: the Promise's own, read-only, as a log or a later answer names the call)
-                #[allow(clippy::cast_precision_loss)]
-                (Some((p, id)), _) => {
-                    cx.define(p, "call", cx.float64(*id as f64), JS_PROP_ENUMERABLE).map(|()| p.clone())
-                }
-                (None, Some(why)) => Err(throw_error(m, ErrorClass::Limit, &format!("{what}: {why}"), &[])),
-                (None, None) => Err(throw_error(
-                    m,
-                    ErrorClass::Host,
-                    &format!("{what}: no Promise was made for it (a bug in Longshot)"),
-                    &[],
-                )),
-            },
-            Ok(_) if f.subscribes => match cb {
-                Some(id) => {
-                    let slot = m.bind.borrow().subs.iter().position(|s| s.id == id && s.func.is_some());
-                    match slot {
-                        Some(slot) => subscription(m, id, slot),
-                        None => Err(throw_error(
-                            m,
-                            ErrorClass::Host,
-                            &format!("{what}: no callback (a bug in Longshot)"),
-                            &[],
-                        )),
-                    }
-                }
-                None => Err(throw_error(m, ErrorClass::Host, &format!("{what}: no callback (a bug in Longshot)"), &[])),
-            },
-            Ok(Value::Handle(h)) if f.result_handle.is_some() => handle_object(m, f.result_handle, h),
-            Ok(v @ Value::List(_)) if key != 0 => keyed_result(m, key, frame, &v),
-            Ok(v) => values::to_js(m, &v, f.cache_frame),
-        }
+        call_result(m, f, &what, res, key, frame, cb, promise.as_ref(), frame_state.promise_refused.as_deref())
     };
     // (dev.keep: this instance's own object for the key, the same each call)
     let out = match (out, kept_as) {
@@ -1470,6 +1365,159 @@ pub(crate) fn api_call(m: &ModState, fi: usize, this_handle: Option<Handle>, arg
         b.cache[fi] = Some((frame, v.clone()));
     }
     out
+}
+
+/// The result of function `fi` kept this frame, if there is one.
+fn frame_cached(m: &ModState, fi: usize, frame: u64) -> Option<Val> {
+    let b = m.bind.borrow();
+    match b.cache.get(fi) {
+        Some(Some((fr, v))) if *fr == frame => Some(v.clone()),
+        _ => None,
+    }
+}
+
+/// A call's arguments as values for its thunk.
+struct CallArgs {
+    /// The handle it is called on (if any), then each argument.
+    vals: Vec<Value>,
+    /// Where the arguments start in `vals`.
+    off: usize,
+    /// The first argument the adapter refused, and why (the thunk is given text it refuses, and says this).
+    refused: Option<String>,
+    /// Its callback argument's slot.
+    cb: Option<u32>,
+}
+
+/// Converts `args` (the call's, its left-out trailing record gone) for the thunk. A callback argument takes a slot;
+/// when a conversion throws, that slot is let go.
+fn call_args(
+    m: &ModState,
+    f: &tables::FnDesc,
+    this_handle: Option<Handle>,
+    args: &[Val],
+    what: &str,
+) -> JsResult<CallArgs> {
+    let cx = &m.cx;
+    let mut vals = Vec::with_capacity(args.len() + 1);
+    if let Some(h) = this_handle {
+        vals.push(Value::Handle(h));
+    }
+    let off = vals.len();
+    let mut refused: Option<String> = None;
+    let mut cb: Option<u32> = None;
+    for (i, a) in args.iter().enumerate() {
+        if Some(i) == f.callback_arg {
+            if !cx.is_function(a) {
+                refused.get_or_insert_with(|| format!("argument {} is not a function", i + 1));
+                vals.push(Value::Text(String::new()));
+                continue;
+            }
+            let (id, _) = sub_take(m, plain_sub(SubKind::Callback, a), what)?;
+            cb = Some(id);
+            vals.push(Value::Callback(CallbackId(id)));
+            continue;
+        }
+        let structured = i < 32 && (f.json_args >> i) & 1 == 1;
+        let record = i < 32 && (f.record_args >> i) & 1 == 1;
+        let arg = if structured {
+            values::to_json(m, a)
+        } else if record {
+            values::to_fields(m, a)
+        } else {
+            values::to_value(m, a)
+        };
+        match arg {
+            Ok(Arg::Ok(v)) => vals.push(v),
+            Ok(Arg::Refused(why)) => {
+                let why = if structured { why } else { format!("argument {} {why}", i + 1) };
+                refused.get_or_insert(why);
+                vals.push(Value::Text(String::new()));
+            }
+            Err(Thrown) => {
+                if let Some(c) = cb {
+                    slot_free(m, c);
+                }
+                return Err(Thrown);
+            }
+        }
+    }
+    Ok(CallArgs { vals, off, refused, cb })
+}
+
+/// Puts each bytes or handle argument in `vals` (one per `args`) as its text; true when any was.
+fn bytes_and_handles_as_text(m: &ModState, args: &[Val], vals: &mut [Value]) -> JsResult<bool> {
+    let mut again = false;
+    for (a, v) in args.iter().zip(vals.iter_mut()) {
+        if matches!(v, Value::Bytes(_) | Value::Handle(_)) {
+            *v = values::as_text(m, a)?;
+            again = true;
+        }
+    }
+    Ok(again)
+}
+
+/// Lets go of every subscription to events of handle `h` (of handle type `ht`), as it is released.
+fn free_handle_subs(m: &ModState, h: Handle, ht: usize) {
+    let t = m.shared.tables;
+    let ids: Vec<u32> = m
+        .bind
+        .borrow()
+        .subs
+        .iter()
+        .filter(|s| {
+            s.func.is_some()
+                && matches!(s.kind, SubKind::Event(e) if t.events[e].handle == Some(ht))
+                && s.handle.is_some_and(|sh| sh.id == h.id && sh.generation == h.generation)
+        })
+        .map(|s| s.id)
+        .collect();
+    for id in ids {
+        slot_free(m, id);
+    }
+}
+
+/// What a call that ran (no callback of it threw) gives the script: its Promise, its subscription, its handle object,
+/// its keyed value or its value; or the error it throws.
+#[allow(clippy::too_many_arguments)]
+fn call_result(
+    m: &ModState,
+    f: &tables::FnDesc,
+    what: &str,
+    res: ApiResult<Value>,
+    key: u64,
+    frame: u64,
+    cb: Option<u32>,
+    promise: Option<&(Val, u64)>,
+    promise_refused: Option<&str>,
+) -> JsResult<Val> {
+    let cx = &m.cx;
+    match res {
+        Err(e) => Err(throw_api(m, what, &e)),
+        Ok(_) if f.is_async => match (promise, promise_refused) {
+            // (its `call` number: the Promise's own, read-only, as a log or a later answer names the call)
+            #[allow(clippy::cast_precision_loss)]
+            (Some((p, id)), _) => cx.define(p, "call", cx.float64(*id as f64), JS_PROP_ENUMERABLE).map(|()| p.clone()),
+            (None, Some(why)) => Err(throw_error(m, ErrorClass::Limit, &format!("{what}: {why}"), &[])),
+            (None, None) => Err(throw_error(
+                m,
+                ErrorClass::Host,
+                &format!("{what}: no Promise was made for it (a bug in Longshot)"),
+                &[],
+            )),
+        },
+        Ok(_) if f.subscribes => {
+            let slot = cb.and_then(|id| {
+                m.bind.borrow().subs.iter().position(|s| s.id == id && s.func.is_some()).map(|slot| (id, slot))
+            });
+            match slot {
+                Some((id, slot)) => subscription(m, id, slot),
+                None => Err(throw_error(m, ErrorClass::Host, &format!("{what}: no callback (a bug in Longshot)"), &[])),
+            }
+        }
+        Ok(Value::Handle(h)) if f.result_handle.is_some() => handle_object(m, f.result_handle, h),
+        Ok(v @ Value::List(_)) if key != 0 => keyed_result(m, key, frame, &v),
+        Ok(v) => values::to_js(m, &v, f.cache_frame),
+    }
 }
 
 /// A result its service numbered: the frozen value made of it this frame, or made now and kept.

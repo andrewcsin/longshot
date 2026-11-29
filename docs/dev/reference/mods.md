@@ -5,7 +5,7 @@ which file wins, and what the loader does not do.
 
 ## One mod format
 
-A Longshot mod is a **manifest mod**: a folder with `mod.json` in a profile's `mods/` (the Mod API's; the
+A Longshot mod is a **manifest mod**: a folder with `mod.toml` in a profile's `mods/` (the Mod API's; the
 [profile](profiles.md) the game plays). A mod made for emulators, in their layout (bare `romfs/`, `exefs/` and
 `cheats/` folders, `local/<name>/`, `contents/<title id>/<name>/`, IPS files in `exefs/`), is converted **once, at
 import**, into a manifest mod in `<profile>/mods/`: `Longshot.exe mod import <folder>` (the Mod API's modtool `import`).
@@ -13,7 +13,7 @@ Nothing else reads that layout from a profile:
 
 - **The builder** builds in the ExeFS patches of the profile's manifest mods alone (the Mod API's layer gives them to
   the read stage: `build_driver::read::manifest_mods`, `game_files::patches::collect`). A folder in an emulator's layout
-  in `<profile>/mods/`, up to four deep, with no `mod.json` (`game_files::mod_layout::needing_import`) is never read:
+  in `<profile>/mods/`, up to four deep, with no `mod.toml` (`game_files::mod_layout::needing_import`) is never read:
   a build or an update of the profile says it with the warning `mod_needs_import`, and so does play at each start
   (an event with `--output json`, a line on stderr, a message that does not wait with `--output user`), naming the
   folders and `Longshot.exe mod import` ([events](build-events.md#codes)).
@@ -163,9 +163,8 @@ pointed at one mod loaded nothing. On Windows and macOS the file-system part is 
 ## What the build stamps for the launcher
 
 A build writes the table of its system mods into the game folder's `longshot_version.txt`, as one line
-`system_mods=<name>:<sha256>:<flags>,...` (`<flags>`: 1 on, 2 always, 4 required; 8 is reserved, never reused), so the
-launcher can check a system mod's folder the way the game does without starting it
-([system mods](../../modding/system-mods.md)).
+`system_mods=<name>:<sha256>:<flags>,...` (`<flags>`: 1 on, 2 always, 4 required; 8 is reserved, never reused): which
+system mods the program embeds, at which version ([system mods](../../modding/system-mods.md)).
 
 ## Not part of the contract
 

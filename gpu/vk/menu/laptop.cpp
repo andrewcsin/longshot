@@ -5,7 +5,7 @@
 #include "menu_module.h"
 
 #ifndef MENU_LAYOUT_ONLY
-#include "menu/settings_apply.h"   // (#2434 f: MENU_PRESS)
+#include "menu/settings_apply.h"   // (#2434: MENU_PRESS)
 #include "vk_internal.h"   // (dev: the GPU's type)
 #endif
 
@@ -21,7 +21,7 @@ namespace {
 
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: its buttons by their keys, apart from the rows: the game's typed press)
+// (#2434: its buttons by their keys, apart from the rows: the game's typed press)
 MENU_PRESS(weak_laptop, "weak_laptop", false) { weak_laptop_apply(); }
 #endif
 

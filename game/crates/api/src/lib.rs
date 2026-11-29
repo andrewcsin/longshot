@@ -2,7 +2,7 @@
 //! bounds (game/DESIGN.md).
 //!
 //! - [`value`] and [`error`]: the value model and the error classes every call uses;
-//! - [`json`] and [`manifest`]: the mods' JSON files read strictly, and `mod.json` checked;
+//! - [`json`] and [`manifest`]: JSON written back as the C wrote it, and `mod.toml` read (checked by [`strict_json`]);
 //! - [`call`]: a call's context ([`call::CallCx`]), promises, mod ids;
 //! - [`bindings`]: generated from the schema: the types, the per-namespace traits, the function and event tables;
 //! - [`services`]: each namespace's service, and the set of them;
@@ -52,6 +52,8 @@ pub mod storage;
 pub mod store_disk;
 #[cfg(feature = "runtime")]
 pub mod system;
+#[cfg(feature = "runtime")]
+pub mod system_disk;
 #[cfg(feature = "runtime")]
 pub mod textures;
 #[cfg(feature = "runtime")]

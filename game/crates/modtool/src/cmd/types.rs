@@ -1,14 +1,14 @@
 //! `mod types [folder] [--game] [--lib]`: the API's types in the mod's folder written again (`types/longshot.d.ts`,
-//! the test API's `types/longshot-testing.d.ts`, the mod's own of them, `types/longshot-env.d.ts`, and `mod.json`'s
-//! schema, `types/mod.schema.json`: [`crate::apitypes`]), after a Longshot update or a change of `mod.json`'s
-//! `requires` or `settings`. A `mod.json` that names no `"$schema"` is given one, the served schema's URL, as its
-//! first field. A file that already says the same is left as it is.
+//! the test API's `types/longshot-testing.d.ts`, the mod's own of them, `types/longshot-env.d.ts`, and `mod.toml`'s
+//! schema, `types/mod.schema.json`: [`crate::apitypes`]), after a Longshot update or a change of `mod.toml`'s
+//! `requires` or `settings`. A `mod.toml` that names no schema is given one, the served schema's URL, on its
+//! first line (`#:schema`). A file that already says the same is left as it is.
 //!
 //! `--game`: also the types made from the player's own game ([`crate::components`]: its actor components and its
-//! behaviour trees' node classes), beside `mod.json`, read where the builder has the game's files (`mod data`'s
+//! behaviour trees' node classes), beside `mod.toml`, read where the builder has the game's files (`mod data`'s
 //! way). They are the player's alone: never committed or packed.
 //!
-//! `--lib`: also a library's published declarations, `mod.d.ts` beside `mod.json` ([`crate::declarations`]), made of
+//! `--lib`: also a library's published declarations, `mod.d.ts` beside `mod.toml` ([`crate::declarations`]), made of
 //! its exports' types with oxc's isolated declarations; each export whose types cannot be said from its text is a
 //! problem, and then nothing is written and the command fails.
 //!
@@ -75,7 +75,7 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
         Ok(_) => Ok(()),
         Err(e) => Err(Error::Failed(format!(
             "{}: {} not written (mod check says more)",
-            moddir::refusal(m.format, e),
+            moddir::refusal(e),
             apitypes::ENV_FILE
         ))),
     }
@@ -155,9 +155,11 @@ mod tests {
     fn a_librarys_declarations_are_written() {
         let s = Scratch::new("types-lib");
         s.write(
-            "mod.json",
-            r#"{"id": "me/lib", "name": "L", "version": "1.0.0", "api": "0.1", "runtime": "js",
+            "mod.toml",
+            crate::testing::toml_of(
+                r#"{"id": "me/lib", "name": "L", "version": "1.0.0", "api": "0.1", "runtime": "js",
                 "entry": "src/main.ts", "game": {"builds": ["*"]}, "exports": ["add"]}"#,
+            ),
         );
         s.write("src/main.ts", "export function add(a: number, b: number): number { return a + b; }\n");
         let dir = s.path().to_string_lossy().into_owned();
@@ -180,9 +182,9 @@ mod tests {
         let v = Scratch::new("types-game");
         fake_game(&v);
         v.write(
-            "mod/mod.json",
-            r#"{"id": "me/t", "name": "T", "version": "1.0.0", "api": "0.1", "runtime": "js", "entry": "src/main.ts",
-                "game": {"builds": ["*"]}}"#,
+            "mod/mod.toml",
+            crate::testing::toml_of(r#"{"id": "me/t", "name": "T", "version": "1.0.0", "api": "0.1", "runtime": "js", "entry": "src/main.ts",
+                "game": {"builds": ["*"]}}"#),
         );
         let dir = v.path().join("mod").to_string_lossy().into_owned();
         let mut b = FakeBuilder::new("types-game");
@@ -212,9 +214,16 @@ mod tests {
     fn the_types_are_written_and_a_second_run_changes_nothing() {
         let s = Scratch::new("types");
         s.write(
-            "mod.json",
-            r#"{"id": "me/t", "name": "T", "version": "1.0.0", "api": "0.1", "runtime": "js", "entry": "src/main.ts",
-                "game": {"builds": ["*"]}, "settings": [{"id": "on", "type": "toggle", "label": "On"}]}"#,
+            "mod.toml",
+            r#"id = "me/t"
+name = "T"
+version = "1.0.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.ts"
+game = { builds = ["*"] }
+settings = [{ id = "on", type = "toggle", label = "On" }]
+"#,
         );
         let dir = s.path().to_string_lossy().into_owned();
         let b = FakeBuilder::new("types");
@@ -224,21 +233,20 @@ mod tests {
         let env = std::fs::read_to_string(s.path().join("types/longshot-env.d.ts")).expect("written");
         assert!(env.contains("\"on\": boolean;"), "{env}");
         // (the manifest names the schema, first; the schema's local copy beside the types)
-        let man = std::fs::read_to_string(s.path().join("mod.json")).expect("kept");
-        let url = api::manifest::schema::URL;
-        assert!(man.starts_with(&format!("{{\"$schema\": \"{url}\", \"id\": \"me/t\"")), "{man}");
+        let man = std::fs::read_to_string(s.path().join("mod.toml")).expect("kept");
+        assert!(man.starts_with(&format!("{}\nid = \"me/t\"", api::manifest::file::SCHEMA_LINE)), "{man}");
         let local = std::fs::read_to_string(s.path().join("types/mod.schema.json")).expect("written");
         assert_eq!(local, api::manifest::schema::text());
         let (r, text) = b.run(&["types", &dir]);
         assert!(r.is_ok());
         assert!(text.contains("types/longshot.d.ts: up to date"), "{text}");
-        assert!(text.contains("mod.json: up to date") && text.contains("types/mod.schema.json: up to date"), "{text}");
+        assert!(text.contains("mod.toml: up to date") && text.contains("types/mod.schema.json: up to date"), "{text}");
     }
 
     #[test]
     fn a_refused_manifest_still_gets_the_api_types() {
         let s = Scratch::new("types-bad");
-        s.write("mod.json", r#"{"id": "Not An Id"}"#);
+        s.write("mod.toml", crate::testing::toml_of(r#"{"id": "Not An Id"}"#));
         let dir = s.path().to_string_lossy().into_owned();
         let (r, _) = FakeBuilder::new("types-bad").run(&["types", &dir]);
         assert!(matches!(r, Err(crate::Error::Failed(_))));

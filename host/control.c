@@ -1190,7 +1190,7 @@ static int name_match(const char *want, const HosControlSetting *s) {
     return !strcmp(a, key) || !strcmp(a, k);
 }
 /* the setting a name means, listed now (the key is what the setter takes: settings come and go, an index is no name): the
-   game's (its settings service's: every mod's, the area mods' too, #2434 f); 0 none */
+   game's (its settings service's: every mod's, the area mods' too, #2434); 0 none */
 static int setting_find(const char *name, HosControlSetting *out) {
     for (int i = 0; i < 512 && G.game->game_setting && G.game->game_setting(i, out); i++)
         if (name_match(name, out)) return 1;

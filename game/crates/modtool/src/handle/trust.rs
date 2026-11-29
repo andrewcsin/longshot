@@ -6,13 +6,13 @@
 //!
 //! - its code accepted: `trust.json`'s `"accepted"` set to `api::loader::code_hash` of its code files (its
 //!   `sites.toml`, and with `exefs` its ExeFS patches and code modules: `api::loader::folder_code_files`);
-//! - the unsafe tier's permissions its `mod.json` requires (`memory.read`, `memory.write`, `hooks.unsafe`, `native`,
+//! - the unsafe tier's permissions its `mod.toml` requires (`memory.read`, `memory.write`, `hooks.unsafe`, `native`,
 //!   `exefs`) granted: `trust.json`'s `"granted"`, the ones it had kept. Optional ones stay the game's prompt's.
 //!
 //! The safe tier's grants (the entry's `"granted"` in `profile.json`) are written only when `permissions` names them
 //! (the Mods tab's permission page, with a channel). The game is untrusted, so the list is checked before anything is
 //! shown: at most [`TRUST_PERMISSIONS_MAX`] names, each a permission the schema knows (else `bad_args`) and one the
-//! mod's `mod.json` declares, required or optional (else `refused`): nothing it did not declare is ever granted. Each
+//! mod's `mod.toml` declares, required or optional (else `refused`): nothing it did not declare is ever granted. Each
 //! grant asked is a fact of the window; only Accept writes it (an unsafe one into `trust.json`, a safe one into the
 //! entry's `"granted"`). A mod already trusted as it is now is answered `{accepted: true}` without asking. The window shows the
 //! mod's name and id, its version, where it came from, its content hash, its code hash and files, and its permissions:
@@ -23,6 +23,7 @@
 //! no window, the same checks and the same writes, and only when the files are still the `sha256` it showed
 //! (`content_changed` otherwise).
 
+use api::manifest::ManifestPermission;
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -64,7 +65,7 @@ pub(crate) fn run(task: &Task<'_>, cx: &BuilderCx<'_>, args: &TrustArgs) -> Resu
     let code_hash = asked.info.code_hash();
     let wanted = checked(&asked, &args.permissions)?;
     let mut unsafe_asked: Vec<String> =
-        asked.info.manifest.permissions.iter().filter(|p| is_unsafe(p)).cloned().collect();
+        asked.info.manifest.permissions.iter().map(ToString::to_string).filter(|p| is_unsafe(p)).collect();
     let more: Vec<String> = wanted.iter().filter(|p| is_unsafe(p) && !unsafe_asked.contains(p)).cloned().collect();
     unsafe_asked.extend(more);
     let unsafe_had = trust.granted(id);
@@ -131,8 +132,10 @@ fn checked(asked: &Asked, names: &[String]) -> Result<Vec<String>, OpError> {
     let m = &asked.info.manifest;
     let mut out: Vec<String> = Vec::new();
     for n in names {
-        if !m.permissions.contains(n) && !m.optional_permissions.contains(n) {
-            return Err(OpError::refused(format!("{}: its mod.json does not declare {n}", m.id)));
+        if !ManifestPermission::parse(n)
+            .is_some_and(|p| m.permissions.contains(&p) || m.optional_permissions.contains(&p))
+        {
+            return Err(OpError::refused(format!("{}: its mod.toml does not declare {n}", m.id)));
         }
         if !out.contains(n) {
             out.push(n.clone());
@@ -151,7 +154,7 @@ fn read(cx: &BuilderCx<'_>, dir: &Path, id: &str) -> Result<Asked, OpError> {
     let info = profile::inspect(&files)?;
     let source = files.source_url().map(str::to_owned);
     if info.manifest.id != id {
-        return Err(OpError::refused(format!("{id}: its mod.json names another mod, {}", info.manifest.id)));
+        return Err(OpError::refused(format!("{id}: its mod.toml names another mod, {}", info.manifest.id)));
     }
     if let Some(Pin::Source { hash, .. }) = entry.pin()
         && hash != info.content_hash
@@ -172,7 +175,8 @@ fn confirmation(asked: &Asked, code_hash: Option<&str>, unsafe_had: &[String], t
         None => "unknown".into(),
     };
     let code_files: Vec<String> = asked.info.code.iter().map(|(n, _)| n.clone()).collect();
-    let optional: Vec<String> = m.optional_permissions.clone();
+    let required: Vec<String> = m.permissions.iter().map(ToString::to_string).collect();
+    let optional: Vec<String> = m.optional_permissions.iter().map(ToString::to_string).collect();
     let mut body = format!("{} asks for your trust.", m.name);
     if code_hash.is_some() {
         body.push_str(
@@ -194,7 +198,7 @@ fn confirmation(asked: &Asked, code_hash: Option<&str>, unsafe_had: &[String], t
             ("Content hash".into(), asked.info.content_hash.clone()),
             ("Code hash".into(), code_hash.unwrap_or("no code of its own").to_owned()),
             ("Code files".into(), names_text(&code_files)),
-            ("Permissions it requires".into(), names_text(&m.permissions)),
+            ("Permissions it requires".into(), names_text(&required)),
             ("Optional permissions".into(), names_text(&optional)),
             ("Granted already".into(), names_text(&[asked.entry.granted(), unsafe_had.to_vec()].concat())),
             ("Granted on Accept".into(), names_text(to_grant)),

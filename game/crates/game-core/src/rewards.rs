@@ -166,10 +166,10 @@ const _: () = {
 /// The rewards' table ("rewards.drop"): sorted by id, one an id (the site's binary search).
 #[repr(C)]
 #[derive(Debug)]
-#[allow(dead_code, reason = "the C's header (count, padding), kept for its layout: the slice has its own count")]
 pub struct RewardTable {
-    n: u32,
-    pad: u32,
+    /// The C's header (count, padding), kept for its layout: the slice has its own count.
+    _n: u32,
+    _pad: u32,
     rewards: Box<[Reward]>,
 }
 
@@ -190,7 +190,7 @@ impl RewardTable {
                 _ => kept.push(r),
             }
         }
-        (!kept.is_empty()).then(|| Self { n: kept.len() as u32, pad: 0, rewards: kept.into_boxed_slice() })
+        (!kept.is_empty()).then(|| Self { _n: kept.len() as u32, _pad: 0, rewards: kept.into_boxed_slice() })
     }
 
     /// Its rewards, by id.
@@ -285,10 +285,10 @@ const _: () = {
 /// The gifts' table ("rewards.gift"), in the order given: the site looks for the best match.
 #[repr(C)]
 #[derive(Debug)]
-#[allow(dead_code, reason = "the C's header (count, padding), kept for its layout: the slice has its own count")]
 pub struct GiftTable {
-    n: u32,
-    pad: u32,
+    /// The C's header (count, padding), kept for its layout: the slice has its own count.
+    _n: u32,
+    _pad: u32,
     gifts: Box<[Gift]>,
 }
 
@@ -299,7 +299,7 @@ impl GiftTable {
     #[must_use]
     pub fn new(gifts: &[Gift]) -> Option<Self> {
         let gifts: Box<[Gift]> = gifts.iter().take(layout::GIFTS_MAX).copied().collect();
-        (!gifts.is_empty()).then_some(Self { n: gifts.len() as u32, pad: 0, gifts })
+        (!gifts.is_empty()).then_some(Self { _n: gifts.len() as u32, _pad: 0, gifts })
     }
 
     /// Its gifts.
@@ -428,10 +428,10 @@ const _: () = {
 /// The prices' table ("rules.prices"), in the order given: the site looks for the best match.
 #[repr(C)]
 #[derive(Debug)]
-#[allow(dead_code, reason = "the C's header (count, padding), kept for its layout: the slice has its own count")]
 pub struct PriceTable {
-    n: u32,
-    pad: u32,
+    /// The C's header (count, padding), kept for its layout: the slice has its own count.
+    _n: u32,
+    _pad: u32,
     prices: Box<[Price]>,
 }
 
@@ -447,7 +447,7 @@ impl PriceTable {
             .take(layout::PRICES_MAX)
             .map(|p| Price { price: p.price.min(layout::PRICE_MAX), ..*p })
             .collect();
-        (!prices.is_empty()).then_some(Self { n: prices.len() as u32, pad: 0, prices })
+        (!prices.is_empty()).then_some(Self { _n: prices.len() as u32, _pad: 0, prices })
     }
 
     /// Its prices.
@@ -567,10 +567,10 @@ pub struct Fill {
 /// The bottles' table ("rules.bottles"): one fill a content, the later rule's.
 #[repr(C)]
 #[derive(Debug)]
-#[allow(dead_code, reason = "the C's header (count, padding), kept for its layout: the slice has its own count")]
 pub struct BottleTable {
-    n: u32,
-    pad: u32,
+    /// The C's header (count, padding), kept for its layout: the slice has its own count.
+    _n: u32,
+    _pad: u32,
     fills: Box<[Fill]>,
 }
 
@@ -587,7 +587,7 @@ impl BottleTable {
                 None => kept.push(*f),
             }
         }
-        (!kept.is_empty()).then(|| Self { n: kept.len() as u32, pad: 0, fills: kept.into_boxed_slice() })
+        (!kept.is_empty()).then(|| Self { _n: kept.len() as u32, _pad: 0, fills: kept.into_boxed_slice() })
     }
 
     /// Its fills.

@@ -1,6 +1,6 @@
 //! The dependency resolver: which enabled mods load, and in which order. Its algorithm, step by step, is
 //! `docs/modding/manifest.md#how-the-resolver-decides`; the launcher's resolver follows the same steps, and both
-//! pass `tests/mod_vectors/resolve.json`. Each step decides for every mod at once against the set as it was when the
+//! pass `game/crates/api/vectors/resolve.json`. Each step decides for every mod at once against the set as it was when the
 //! step began, so the answer never depends on the order mods are looked at in.
 
 use crate::manifest::{DepKind, ModManifest, Version};
@@ -545,10 +545,10 @@ mod tests {
     use crate::manifest::{Reader, parse};
     use serde_json::Value as J;
 
-    /// Every case of `tests/mod_vectors/resolve.json`, the launcher's too.
+    /// Every case of `game/crates/api/vectors/resolve.json`, the launcher's too.
     #[test]
     fn the_shared_vectors() {
-        let text = include_str!("../../../../../tests/mod_vectors/resolve.json");
+        let text = include_str!("../../vectors/resolve.json");
         let v: J = serde_json::from_str(text).unwrap();
         let mut failures = Vec::new();
         for case in v["cases"].as_array().unwrap() {

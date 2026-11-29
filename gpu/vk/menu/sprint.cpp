@@ -72,7 +72,7 @@ void apply_sprint_layout(bool on) {
     host->bind(HOS_BIND_SPRINT_ON, 0, 0, 0);
 }
 
-// (#2434 f: Sprint from the game's snapshot, wherever it was changed (the menu, LONGSHOT_SET, the control bridge): its
+// (#2434: Sprint from the game's snapshot, wherever it was changed (the menu, LONGSHOT_SET, the control bridge): its
 // controls follow it. The value the run started from (the first snapshot) moves nothing: the file's bindings already
 // follow it)
 MENU_SETTINGS(sprint, "sprint") {

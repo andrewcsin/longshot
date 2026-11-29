@@ -1,6 +1,6 @@
 //! `mod types --game`: the types of the game's actor components and its behaviour trees' node classes, read from the
 //! player's own game on their PC (the port of the old tools' `lib/components.js` and `writeTreeSchema` of
-//! `lib/ainb.js`). Three files beside `mod.json`, each made of the game's files, so the player's alone: never
+//! `lib/ainb.js`). Three files beside `mod.toml`, each made of the game's files, so the player's alone: never
 //! committed (the mod's `.gitignore` lists them) and never packed ([`crate::files`] leaves them out):
 //!
 //! - `longshot-components.d.ts`: a type for each component type with its paths and their types, and
@@ -25,11 +25,11 @@ use serde_json::json;
 
 use crate::error::{Error, Result};
 
-/// The components' declarations, beside `mod.json`.
+/// The components' declarations, beside `mod.toml`.
 pub(crate) const DTS_FILE: &str = "longshot-components.d.ts";
-/// The components as data, beside `mod.json`.
+/// The components as data, beside `mod.toml`.
 pub(crate) const JSON_FILE: &str = "longshot-components.json";
-/// The tree schema, beside `mod.json`.
+/// The tree schema, beside `mod.toml`.
 pub(crate) const SCHEMA_FILE: &str = "longshot-ainb-schema.txt";
 
 /// The files a component file leads through (`Work/...gyml`), at most this deep.

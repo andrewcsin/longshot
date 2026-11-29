@@ -111,7 +111,7 @@ const r = await setActivity({ details: "Fishing: 12 caught", state: "Lake Hylia"
 if (!r.shown) log.info(`not in the status: ${r.reason}`);
 ```
 
-- **Always installed.** A system mod ships with every Longshot build (`system_mods/` of the game folder, the build's table):
+- **Always installed.** A system mod ships with every Longshot build (embedded in the program, the build's table):
   there is nothing to download, and a `system/` dependency never makes the launcher fetch anything. One this build does not
   ship is `dependency-missing`, as any mod that is not there.
 - **Its version is its own.** `"system/discord >= 0.3.0"` is against the system mod's `version` in its `mod.toml`, which

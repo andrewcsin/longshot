@@ -52,6 +52,10 @@ pub enum ColorToken {
     AccentInk,
     /// A danger's red.
     Danger,
+    /// A warning's amber.
+    Warn,
+    /// A good value's green.
+    Good,
     /// A box over the game.
     Surface,
     /// A box over a surface.
@@ -77,13 +81,15 @@ pub enum ColorToken {
 }
 
 impl ColorToken {
-    const ALL: [(&'static str, ColorToken); 17] = [
+    const ALL: [(&'static str, ColorToken); 19] = [
         ("ink", ColorToken::Ink),
         ("inkBright", ColorToken::InkBright),
         ("muted", ColorToken::Muted),
         ("accent", ColorToken::Accent),
         ("accentInk", ColorToken::AccentInk),
         ("danger", ColorToken::Danger),
+        ("warn", ColorToken::Warn),
+        ("good", ColorToken::Good),
         ("surface", ColorToken::Surface),
         ("surfaceRaised", ColorToken::SurfaceRaised),
         ("surfaceSunken", ColorToken::SurfaceSunken),
@@ -815,7 +821,7 @@ pub fn parse_def(v: &Value) -> R<StyleDef> {
 pub struct Theme {
     /// One more each time it changes.
     pub generation: u64,
-    colors: [[f32; 4]; 17],
+    colors: [[f32; 4]; 19],
     radius: f32,
 }
 
@@ -835,6 +841,8 @@ impl Theme {
                 rgba8(138, 174, 255, 255),
                 rgba8(8, 14, 32, 255),
                 rgba8(236, 110, 90, 255),
+                rgba8(224, 160, 64, 255),
+                rgba8(95, 208, 138, 255),
                 rgba8(21, 23, 30, 250),
                 rgba8(29, 32, 41, 238),
                 rgba8(10, 12, 17, 245),
@@ -863,6 +871,8 @@ impl Theme {
                 rgba8(214, 170, 96, 255),
                 rgba8(36, 24, 8, 255),
                 rgba8(236, 110, 90, 255),
+                rgba8(224, 160, 64, 255),
+                rgba8(95, 208, 138, 255),
                 rgba8(36, 28, 19, 248),
                 rgba8(60, 47, 32, 240),
                 rgba8(20, 15, 9, 248),

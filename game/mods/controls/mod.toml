@@ -604,3 +604,12 @@ pad = true
 store = "options"
 presetExempt = true
 place = { tab = "controls_page", section = "bindings", order = 320 }
+
+[[settings]]
+id = "bindings_reset"
+type = "button"
+label = "Reset to defaults"
+help = "Puts every binding on this page back to its default."
+confirm = "Put every binding back to its default?"
+verb = "Reset"
+place = { tab = "controls_page", section = "bindings", order = 330 }

@@ -1,4 +1,4 @@
-//! How a setting is declared: by a mod's `mod.json` (`settings`), a script mod's and a built-in Rust mod's alike, read
+//! How a setting is declared: by a mod's `mod.toml` (`settings`), a script mod's and a built-in Rust mod's alike, read
 //! into a [`SettingSpec`] and made into a [`SettingDecl`] by [`decl_of`], what the settings service and the menu's rows
 //! take.
 
@@ -99,7 +99,7 @@ pub enum Store {
 }
 
 /// Which native side reads a setting: each one named puts its field in the generated `LsSettings` snapshot
-/// (`game/settings_abi.h`, made by `schema-gen` from the area mods' `mod.json`).
+/// (`game/settings_abi.h`, made by `schema-gen` from the area mods' `mod.toml`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Reader {
     /// The renderer (`gpu/vk`), through `MkwVkRenderer.settings_apply`.
@@ -108,22 +108,7 @@ pub enum Reader {
     Host,
 }
 
-impl Reader {
-    /// Its name in `mod.json`'s `"abi"`.
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            Reader::Renderer => "renderer",
-            Reader::Host => "host",
-        }
-    }
-
-    /// The reader of that name.
-    #[must_use]
-    pub fn by_name(s: &str) -> Option<Self> {
-        [Reader::Renderer, Reader::Host].into_iter().find(|r| r.name() == s)
-    }
-}
+named_enum::named_enum!(Reader { Renderer => "renderer", Host => "host" });
 
 /// How a setting's value is written in `longshot_options.ini` and in the snapshot, when not as its whole number.
 /// Every form is the one the renderer's file had, so a player's file reads the same (`tests/test_menu_ini_keys.py`).
@@ -157,45 +142,21 @@ pub enum Codec {
     Binding,
 }
 
+named_enum::named_enum!(Codec {
+    Int => "int",
+    Size => "size",
+    Device => "device",
+    Monitor => "monitor",
+    Mic => "mic",
+    Gpu => "gpu",
+    Aspect => "aspect",
+    View => "view",
+    Language => "language",
+    OutputText => "outputText",
+    Binding => "binding",
+});
+
 impl Codec {
-    /// Its name in `mod.json`'s `"codec"`.
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            Codec::Int => "int",
-            Codec::Size => "size",
-            Codec::Device => "device",
-            Codec::Monitor => "monitor",
-            Codec::Mic => "mic",
-            Codec::Gpu => "gpu",
-            Codec::Aspect => "aspect",
-            Codec::View => "view",
-            Codec::Language => "language",
-            Codec::OutputText => "outputText",
-            Codec::Binding => "binding",
-        }
-    }
-
-    /// The codec of that name.
-    #[must_use]
-    pub fn by_name(s: &str) -> Option<Self> {
-        [
-            Codec::Int,
-            Codec::Size,
-            Codec::Device,
-            Codec::Monitor,
-            Codec::Mic,
-            Codec::Gpu,
-            Codec::Aspect,
-            Codec::View,
-            Codec::Language,
-            Codec::OutputText,
-            Codec::Binding,
-        ]
-        .into_iter()
-        .find(|c| c.name() == s)
-    }
-
     /// Whether the setting has a `key=` line of its own (Device and Monitor write their id and name lines alone;
     /// View and Language none).
     #[must_use]
@@ -394,7 +355,7 @@ pub struct Section {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingDecl {
     /// Its key: the line in `longshot_options.ini` for [`Store::Options`] (never changed: players' files and
-    /// `tests/test_menu_ini_keys.py`'s FROZEN hold it), else its id in `mod.json`.
+    /// `tests/test_menu_ini_keys.py`'s FROZEN hold it), else its id in `mod.toml`.
     pub key: Cow<'static, str>,
     /// What it holds.
     pub kind: SettingKind,
@@ -445,7 +406,7 @@ pub fn own_page() -> Section {
     Section { tab: Cow::Borrowed("mods"), heading: Cow::Borrowed(""), order: 0, after: None, before: None }
 }
 
-/// A setting as `mod.json` declares it (read and checked: [`crate::manifest::setting::read`]), as the settings service
+/// A setting as `mod.toml` declares it (read and checked: [`crate::manifest::setting::read`]), as the settings service
 /// and the menu's rows take it. A slider of whole numbers is the menu's slider; one with a step that is not whole, a
 /// number.
 #[must_use]

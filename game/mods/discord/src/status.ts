@@ -1,9 +1,7 @@
 // What the Discord status says (system/discord, docs/modding/system-mods.md#the-discord-status): the player's template
 // filled in with the place Link is, his age, his hearts and the version. Plain functions of their inputs, no API: main.ts
-// gathers the inputs from the game, and discord.ts makes Discord's frame of the result. This was the engine's own C
-// (host/discord_activity.c and the area names' C) until the status became a system mod; it is the same rules, byte for
-// byte, but for the place (the C kept a table of the game's place names: the place is now the player's game's own
-// name, which main.ts reads), and test/golden.json holds what that C said for a table of states.
+// gathers the inputs from the game, and discord.ts makes Discord's frame of the result. The place is the
+// player's game's own name, which main.ts reads; test/golden.json holds the expected lines for a table of states.
 //
 // The texts are the player's, the mod's settings (mod.toml):
 //   text       the two lines, a template (DEFAULT_TEXT): in a map "Some Place - Adult" over
@@ -21,7 +19,7 @@
 // An empty part takes with it the brackets around it, its extra space and a dash or a middle dot it leaves at a line's
 // end. Discord takes 2 to 128 bytes a line: a shorter line is left out (discord.ts), a longer one cut at a whole letter.
 //
-// Everything works on UTF-8 bytes, as the C did: the limits (128 bytes a line, the C's buffers) are bytes.
+// Everything works on UTF-8 bytes, and the limits (128 bytes a line) are bytes.
 
 import type { Age } from "longshot";
 
@@ -192,7 +190,7 @@ function closing(t: Bytes, i: number, n: number, depth: number): number {
   return n;
 }
 
-const FILL_CAP = 1200;   // (the C's buffer: 1,199 bytes at most)
+const FILL_CAP = 1200;   // (1,199 bytes at most)
 
 function add(buf: Bytes, s: readonly number[]): void {
   for (let k = 0; k < s.length && buf.length + 1 < FILL_CAP; k++) buf.push(s[k]);
@@ -296,8 +294,8 @@ export function heartsText(quarters: number | null | undefined): string {
   return String(Math.trunc(quarters / 4)) + ["", ".25", ".5", ".75"][quarters % 4];
 }
 
-const CAP = 63;   // (each of the version's parts: the C's 64-byte buffers)
-const capped = (b: Bytes): string => text(b.slice(0, CAP));   // (snprintf's cut: whole bytes, as the C made it)
+const CAP = 63;   // (each of the version's parts: 63 bytes at most)
+const capped = (b: Bytes): string => text(b.slice(0, CAP));   // (cut at a whole byte)
 
 /** (a pre-release's name made readable: "rc.7" "RC7", "beta.2" "Beta 2", "nightly-70" "N70") */
 function prettyBuild(s: Bytes): Bytes {
@@ -335,7 +333,7 @@ export function versionParts(raw: string | null | undefined): VersionParts {
   let cut = all.findIndex((c) => c === 32 || c === 43);   // ("v3.0.0-rc.7 (source ...)": the release alone)
   if (cut < 0) cut = all.length;
   let s = all.slice(0, cut);
-  if (s.length > CAP) s = s.slice(0, CAP);   // (snprintf into 64 bytes: the C's cut, whole bytes)
+  if (s.length > CAP) s = s.slice(0, CAP);   // (cut to 63 whole bytes)
   out.release = text(s);
   let n = s.length;
   let dirty = false;

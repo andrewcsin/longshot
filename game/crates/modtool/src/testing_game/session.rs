@@ -180,7 +180,7 @@ fn systems_of(manifest: &ModManifest) -> Vec<SystemMod> {
         let Some(name) = id.strip_prefix("system/") else { continue };
         let Some(root) = system_dir(name) else { continue };
         let Ok(Some(file)) = api::manifest::file::read(&root, 1 << 20) else { continue };
-        let Ok(m) = api::manifest::parse_as(file.format, &file.text, api::manifest::Reader::System) else { continue };
+        let Ok(m) = api::manifest::parse_toml(&file.text, api::manifest::Reader::System) else { continue };
         let root = std::fs::canonicalize(&root).unwrap_or(root);
         out.push(SystemMod {
             name: name.to_owned(),
@@ -544,15 +544,15 @@ impl Session {
         if let Some(module) = manifest.content.clone()
             && self.game.borrow().content.is_none()
         {
-            let missing: Vec<&str> = manifest
+            let missing: Vec<String> = manifest
                 .all_permissions()
-                .filter(|(p, optional)| !optional && !names.contains(p))
-                .map(|(p, _)| p)
+                .filter(|(p, optional)| !optional && !grants.iter().any(|g| g == *p))
+                .map(|(p, _)| p.to_string())
                 .collect();
             let report = if missing.is_empty() {
                 self.services.perms.get_mut().started(id.as_str(), grants.clone());
                 let lang = manifest.default_language.clone().unwrap_or_default();
-                let saved = grants.has("save.flags");
+                let saved = grants.holds(api::bindings::Permission::SaveFlags);
                 let actors = self.game.borrow().romfs_actors.clone();
                 let r = super::content::stage(&self.services, &id, &root, &module, &lang, saved, actors.as_deref());
                 self.services.perms.get_mut().gone(id.as_str());
@@ -635,9 +635,9 @@ impl Session {
                 .collect()
         };
         for (id, root, m, settings) in starts {
-            let names: Vec<&str> = m.all_permissions().map(|(p, _)| p).collect();
+            let names: Vec<String> = m.all_permissions().map(|(p, _)| p.to_string()).collect();
             let list = serde_json::to_string(&names).unwrap_or_else(|_| "[]".into());
-            let grants = Grants::from_names(names.iter().copied());
+            let grants: Grants = m.all_permissions().map(|(p, _)| p.clone()).collect();
             self.services.perms.get_mut().listed(id.as_str(), Some(list.as_str()), true);
             self.services.set_mod_root(&id, Some(root.clone()));
             self.services.mod_starting(&self.main, &id, &m, &grants, true);
@@ -974,11 +974,11 @@ impl Drop for Session {
 /// What a mod is granted when a test takes nothing back: its manifest's required permissions, and the network's for
 /// each origin of its `net` that is not optional (what the player grants at its first start).
 pub fn default_grants(m: &ModManifest) -> BTreeSet<String> {
-    let mut out: BTreeSet<String> = m.permissions.iter().cloned().collect();
+    let mut out: BTreeSet<String> = m.permissions.iter().map(ToString::to_string).collect();
     for o in &m.net {
-        let p = format!("net:{o}");
+        let Some(p) = api::manifest::ManifestPermission::parse(&format!("net:{o}")) else { continue };
         if !m.optional_permissions.contains(&p) {
-            out.insert(p);
+            out.insert(p.to_string());
         }
     }
     out

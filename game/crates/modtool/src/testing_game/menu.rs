@@ -34,7 +34,7 @@ fn int(v: &J, k: &str, otherwise: i32) -> i32 {
 }
 
 /// A test's declaration (`{ page, section?, kind, key, label, help?, lo?, hi?, step?, default?, choices?, verb?,
-/// confirm? }`) as a setting of `mod.json`'s: a toggle, a choice of its choices (else one a value from 0 to `hi`, 3
+/// confirm? }`) as a setting of `mod.toml`'s: a toggle, a choice of its choices (else one a value from 0 to `hi`, 3
 /// unless given), a slider, a button, a text, a binding.
 fn setting_of(d: &J) -> Result<J, String> {
     let key = text(d, "key");
@@ -123,6 +123,69 @@ pub fn declare(services: &Services, a: &J) -> Result<J, String> {
     settings.declare_native(TEST_MOD, api::manifest::Version::new(1, 0, 0), &decls);
     settings.publish_menu(&services.storage.borrow());
     Ok(J::Null)
+}
+
+/// `game.menu.systemSettings()`: every Insert menu row the system mods beside the tested one declare (the folders of
+/// `game/mods`, read as the game reads its system mods), in the declarations' shape `declare` takes, each with its
+/// mod's id and its conditions (`needs`, `shownIf`, `choiceNeeds`): the rows the menu lays out in the game.
+pub fn system_settings(root: &std::path::Path) -> Result<J, String> {
+    let mods = root.parent().ok_or("menu.systemSettings: the tested mod has no folder around it")?;
+    let mut dirs: Vec<_> = std::fs::read_dir(mods)
+        .map_err(|e| format!("{}: {e}", mods.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    let mut out = Vec::new();
+    for dir in dirs {
+        let Some(file) = api::manifest::file::read(&dir, usize::MAX).map_err(|e| e.to_string())? else { continue };
+        let m: J = serde_json::from_slice(&file.json().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let id = text(&m, "id");
+        if !id.starts_with("system/") {
+            continue;
+        }
+        for s in m.get("settings").and_then(J::as_array).into_iter().flatten() {
+            let Some(place) = s.get("place") else { continue }; // (a row of its mod's own page alone)
+            let mut d = json!({ "mod": id, "key": text(s, "id"), "kind": text(s, "type"), "label": text(s, "label"),
+                "page": text(place, "tab"), "section": text(place, "section") });
+            for (from, to) in [
+                ("help", "help"),
+                ("options", "choices"),
+                ("needs", "needs"),
+                ("shownIf", "shownIf"),
+                ("choiceNeeds", "choiceNeeds"),
+                ("choicesFrom", "choicesFrom"),
+                ("verb", "verb"),
+                ("confirm", "confirm"),
+            ] {
+                if let Some(v) = s.get(from) {
+                    d[to] = v.clone();
+                }
+            }
+            out.push(d);
+        }
+    }
+    Ok(J::Array(out))
+}
+
+/// `game.menu.settingsTable()`: the lines of the settings page's table (`docs/user/graphics-and-controls.md`'s
+/// "| Tab | Option | Choices | Default |", which the website publishes), each its cells, for the menu mod's test that
+/// holds the table to the layout. The checkout's page, beside the tested mod's `game/mods`.
+pub fn settings_table(root: &std::path::Path) -> Result<J, String> {
+    const HEAD: &str = "| Tab | Option | Choices | Default |";
+    let page = root
+        .ancestors()
+        .nth(3)
+        .ok_or("menu.settingsTable: the tested mod is not in a checkout's game/mods")?
+        .join("docs/user/graphics-and-controls.md");
+    let text = std::fs::read_to_string(&page).map_err(|e| format!("{}: {e}", page.display()))?;
+    let start = text.find(HEAD).ok_or_else(|| format!("{}: no settings table", page.display()))?;
+    let lines = text[start..].lines().skip(2).take_while(|l| !l.trim().is_empty());
+    let cells = |l: &str| -> J {
+        let l = l.trim().trim_start_matches('|').trim_end_matches('|');
+        J::Array(l.split('|').map(|c| J::String(c.trim().to_owned())).collect())
+    };
+    Ok(J::Array(lines.map(cells).collect()))
 }
 
 /// `game.menu.setRow(key, { value?, locked? })`: a declared setting's value (a toggle's 0 or 1, a choice's index) and

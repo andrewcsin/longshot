@@ -1031,134 +1031,158 @@ impl Content {
     /// Each new or changed actor's pack spec (`packs/<name>.txt`) and its component patches.
     fn pack_specs(&self, o: &mut Out<'_>, routines: &[Routine<'_>], schedules: &[(usize, GameSchedule)]) {
         for e in self.decls.iter().filter(|e| e.kind.packed()) {
-            // (a changed game actor: its name and from the same, the pack builder's sign to change it in place)
-            let from = if e.kind == Kind::ChangeActor {
-                e.name.as_str()
-            } else {
-                str_field(&e.json, "from").unwrap_or_default()
-            };
-            let mut spec = format!("longshot content pack 1\nname {}\nfrom {from}\n", e.name);
-            let model = self.model_of_decl(o, &e.json);
-            let skin = e.json.get("skin").and_then(Json::as_object);
-            // (the ModelInfo component's changes, written with the model's names)
-            let mut mi: Option<&Json> = None;
-            let mut trees: Vec<&Decl> = Vec::new();
-            for (l, list) in ["params", "components"].into_iter().enumerate() {
-                for (key, m) in e.json.get(list).and_then(Json::as_object).unwrap_or_default() {
-                    // (params name the reference with "Ref" added when it is left out; components as written, the
-                    // pack builder trying it then with "Ref")
-                    let r = if l == 0 && !key.ends_with("Ref") { format!("{key}Ref") } else { key.clone() };
-                    if (model.is_some() || skin.is_some()) && ref_stem(key) == "ModelInfo" {
-                        mi = Some(m);
-                        continue;
-                    }
-                    spec.push_str(&format!("component {r} packs/{}/{r}.json\n", e.name));
-                    let mut p = Buf::default();
-                    p.s("{\"target\": \"component\", \"ops\": [");
-                    let mut n = 0;
-                    for (k, v) in m.as_object().unwrap_or_default() {
-                        p.sep(&mut n, ",");
-                        p.s("\n  {\"op\": \"set\", \"path\": ");
-                        p.js(k);
-                        p.s(", \"value\": ");
-                        self.put_value(&mut p, e, v);
-                        p.s("}");
-                        if let Some(t) = self.tree_named(v)
-                            && !trees.iter().any(|x| std::ptr::eq(*x, t))
-                            && trees.len() < 64
-                        {
-                            trees.push(t);
-                        }
-                    }
-                    p.s("\n]}\n");
-                    if n > 0 {
-                        o.emit(format!("packs/{}/{r}.json", e.name), p);
-                    }
-                }
-            }
-            // (a routine of this actor's: its schedule a component of its own, a copy of the file the actor it
-            // copies names, changed; the pack builder takes that file from the RomFS where the pack has none)
-            let routine = schedules.iter().map(|(i, s)| (&routines[*i], s)).find(|(r, _)| r.actor == e.name);
-            if let Some((routine, schedule)) = routine.filter(|_| e.kind.is_actor()) {
-                spec.push_str(&format!("component AIScheduleRef packs/{}/AIScheduleRef.json\n", e.name));
-                let mut p = Buf::default();
-                p.s("{\"target\": \"component\", \"ops\": [");
-                for (n, op) in Self::schedule_ops(routine, schedule).iter().enumerate() {
-                    p.s(if n > 0 { ",\n  " } else { "\n  " });
-                    p.s(op);
-                }
-                p.s("\n]}\n");
-                o.emit(format!("packs/{}/AIScheduleRef.json", e.name), p);
-            }
-            for a in e.json.get("add").and_then(Json::as_array).unwrap_or_default() {
-                let r = str_field(a, "ref").unwrap_or_default();
-                match str_field(a, "file") {
-                    Some(file) => spec.push_str(&format!("add-file {r} {file}\n")),
-                    None => spec.push_str(&format!("add-from {r} {}\n", str_field(a, "from").unwrap_or_default())),
-                }
-            }
-            for r in e.json.get("remove").and_then(Json::as_array).unwrap_or_default() {
-                spec.push_str(&format!("remove {}\n", r.as_str().unwrap_or_default()));
-            }
-            // (each tree a component names, made into the pack: its changes, its member)
-            for t in &trees {
-                spec.push_str(&format!("tree {} trees/{}.json AI/{}.ainb\n", t.id, t.name, t.name));
-            }
-            if let Some((mp, mf, game)) = &model {
-                // (the ModelInfo component: its model names, and the params' changes of it)
-                let how = if *game { "game-model" } else { "model" };
-                spec.push_str(&format!("component ModelInfoRef packs/{}/ModelInfoRef.json\n{how} {mp} {mf}\n", e.name));
-                let mut p = Buf::default();
-                p.s("{\"target\": \"component\", \"ops\": [\n  {\"op\": \"set\", \"path\": \"ModelProjectName\", \"value\": ");
-                p.js(mp);
-                p.s("},\n  {\"op\": \"set\", \"path\": \"FmdbName\", \"value\": ");
-                p.js(mf);
-                p.s("}");
-                self.model_info_ops(&mut p, e, mi);
-                o.emit(format!("packs/{}/ModelInfoRef.json", e.name), p);
-            }
-            if let Some(anims) = e.json.get("animations").and_then(Json::as_array) {
-                // (the Animation component's AnimationResources: each file's project, the first ones in their order)
-                spec.push_str(&format!("component AnimationRef packs/{}/AnimationRef.json\n", e.name));
-                let mut p = Buf::default();
-                p.s("{\"target\": \"component\", \"ops\": [");
-                let mut first = 0;
-                for (k, m) in anims.iter().enumerate() {
-                    let path = if anim_last(m) {
-                        "AnimationResources/-".to_owned()
-                    } else {
-                        first += 1;
-                        format!("AnimationResources/{}", first - 1)
-                    };
-                    p.s(if k > 0 { "," } else { "" });
-                    p.s(&format!(
-                        "\n  {{\"op\": \"add\", \"path\": \"{path}\", \"value\": {{\"ModelProjectName\": \"{}_{}_A{k}\"}}}}",
-                        self.word, e.id
-                    ));
-                    spec.push_str(&format!("anim Model/{}_{}_A{k}.anim.bfres.zs\n", self.word, e.id));
-                }
-                p.s("\n]}\n");
-                o.emit(format!("packs/{}/AnimationRef.json", e.name), p);
-            }
-            if let Some(skin) = skin {
-                // (the ModelInfo component's project, the params' changes of it, and each texture's image)
-                let project = format!("{}_{}", self.word, e.id);
-                spec.push_str(&format!(
-                    "component ModelInfoRef packs/{}/ModelInfoRef.json\nskin-model {project}\n",
-                    e.name
-                ));
-                for (k, (texture, m)) in skin.iter().enumerate() {
-                    spec.push_str(&format!("skin {texture} {} skins/{}/{k}.png\n", skin_format(m), e.name));
-                }
-                let mut p = Buf::default();
-                p.s("{\"target\": \"component\", \"ops\": [\n  {\"op\": \"set\", \"path\": \"ModelProjectName\", \"value\": ");
-                p.js(&project);
-                p.s("}");
-                self.model_info_ops(&mut p, e, mi);
-                o.emit(format!("packs/{}/ModelInfoRef.json", e.name), p);
-            }
-            o.emit(format!("packs/{}.txt", e.name), Buf(spec.into_bytes()));
+            self.pack_spec(o, e, routines, schedules);
         }
+    }
+
+    /// One new or changed actor's pack spec and its component patches, emitted in the spec's order.
+    fn pack_spec(&self, o: &mut Out<'_>, e: &Decl, routines: &[Routine<'_>], schedules: &[(usize, GameSchedule)]) {
+        // (a changed game actor: its name and from the same, the pack builder's sign to change it in place)
+        let from =
+            if e.kind == Kind::ChangeActor { e.name.as_str() } else { str_field(&e.json, "from").unwrap_or_default() };
+        let mut spec = format!("longshot content pack 1\nname {}\nfrom {from}\n", e.name);
+        let model = self.model_of_decl(o, &e.json);
+        let skin = e.json.get("skin").and_then(Json::as_object);
+        let (mi, trees) = self.component_patches(o, e, &mut spec, model.is_some() || skin.is_some());
+        // (a routine of this actor's: its schedule a component of its own, a copy of the file the actor it
+        // copies names, changed; the pack builder takes that file from the RomFS where the pack has none)
+        let routine = schedules.iter().map(|(i, s)| (&routines[*i], s)).find(|(r, _)| r.actor == e.name);
+        if let Some((routine, schedule)) = routine.filter(|_| e.kind.is_actor()) {
+            schedule_patch(o, e, &mut spec, routine, schedule);
+        }
+        for a in e.json.get("add").and_then(Json::as_array).unwrap_or_default() {
+            let r = str_field(a, "ref").unwrap_or_default();
+            match str_field(a, "file") {
+                Some(file) => spec.push_str(&format!("add-file {r} {file}\n")),
+                None => spec.push_str(&format!("add-from {r} {}\n", str_field(a, "from").unwrap_or_default())),
+            }
+        }
+        for r in e.json.get("remove").and_then(Json::as_array).unwrap_or_default() {
+            spec.push_str(&format!("remove {}\n", r.as_str().unwrap_or_default()));
+        }
+        // (each tree a component names, made into the pack: its changes, its member)
+        for t in &trees {
+            spec.push_str(&format!("tree {} trees/{}.json AI/{}.ainb\n", t.id, t.name, t.name));
+        }
+        if let Some((mp, mf, game)) = &model {
+            self.model_patch(o, e, &mut spec, (mp.as_str(), mf.as_str(), *game), mi);
+        }
+        if let Some(anims) = e.json.get("animations").and_then(Json::as_array) {
+            self.animation_patch(o, e, &mut spec, anims);
+        }
+        if let Some(skin) = skin {
+            self.skin_patch(o, e, &mut spec, skin, mi);
+        }
+        o.emit(format!("packs/{}.txt", e.name), Buf(spec.into_bytes()));
+    }
+
+    /// The patches of an actor's "params" and "components" (each one's spec line, then its patch), but for the
+    /// ModelInfo component when the actor has a model or a skin (`model_info_later`): that one's changes, and the
+    /// trees the values name (at most 64).
+    fn component_patches<'d>(
+        &'d self,
+        o: &mut Out<'_>,
+        e: &'d Decl,
+        spec: &mut String,
+        model_info_later: bool,
+    ) -> (Option<&'d Json>, Vec<&'d Decl>) {
+        // (the ModelInfo component's changes, written with the model's names)
+        let mut mi: Option<&Json> = None;
+        let mut trees: Vec<&Decl> = Vec::new();
+        for (l, list) in ["params", "components"].into_iter().enumerate() {
+            for (key, m) in e.json.get(list).and_then(Json::as_object).unwrap_or_default() {
+                // (params name the reference with "Ref" added when it is left out; components as written, the
+                // pack builder trying it then with "Ref")
+                let r = if l == 0 && !key.ends_with("Ref") { format!("{key}Ref") } else { key.clone() };
+                if model_info_later && ref_stem(key) == "ModelInfo" {
+                    mi = Some(m);
+                    continue;
+                }
+                spec.push_str(&format!("component {r} packs/{}/{r}.json\n", e.name));
+                let mut p = Buf::default();
+                p.s("{\"target\": \"component\", \"ops\": [");
+                let mut n = 0;
+                for (k, v) in m.as_object().unwrap_or_default() {
+                    p.sep(&mut n, ",");
+                    p.s("\n  {\"op\": \"set\", \"path\": ");
+                    p.js(k);
+                    p.s(", \"value\": ");
+                    self.put_value(&mut p, e, v);
+                    p.s("}");
+                    if let Some(t) = self.tree_named(v)
+                        && !trees.iter().any(|x| std::ptr::eq(*x, t))
+                        && trees.len() < 64
+                    {
+                        trees.push(t);
+                    }
+                }
+                p.s("\n]}\n");
+                if n > 0 {
+                    o.emit(format!("packs/{}/{r}.json", e.name), p);
+                }
+            }
+        }
+        (mi, trees)
+    }
+
+    /// The ModelInfo component of an actor's model: its model names, and the params' changes of it.
+    fn model_patch(
+        &self,
+        o: &mut Out<'_>,
+        e: &Decl,
+        spec: &mut String,
+        (mp, mf, game): (&str, &str, bool),
+        mi: Option<&Json>,
+    ) {
+        let how = if game { "game-model" } else { "model" };
+        spec.push_str(&format!("component ModelInfoRef packs/{}/ModelInfoRef.json\n{how} {mp} {mf}\n", e.name));
+        let mut p = Buf::default();
+        p.s("{\"target\": \"component\", \"ops\": [\n  {\"op\": \"set\", \"path\": \"ModelProjectName\", \"value\": ");
+        p.js(mp);
+        p.s("},\n  {\"op\": \"set\", \"path\": \"FmdbName\", \"value\": ");
+        p.js(mf);
+        p.s("}");
+        self.model_info_ops(&mut p, e, mi);
+        o.emit(format!("packs/{}/ModelInfoRef.json", e.name), p);
+    }
+
+    /// The Animation component's AnimationResources: each file's project, the first ones in their order.
+    fn animation_patch(&self, o: &mut Out<'_>, e: &Decl, spec: &mut String, anims: &[Json]) {
+        spec.push_str(&format!("component AnimationRef packs/{}/AnimationRef.json\n", e.name));
+        let mut p = Buf::default();
+        p.s("{\"target\": \"component\", \"ops\": [");
+        let mut first = 0;
+        for (k, m) in anims.iter().enumerate() {
+            let path = if anim_last(m) {
+                "AnimationResources/-".to_owned()
+            } else {
+                first += 1;
+                format!("AnimationResources/{}", first - 1)
+            };
+            p.s(if k > 0 { "," } else { "" });
+            p.s(&format!(
+                "\n  {{\"op\": \"add\", \"path\": \"{path}\", \"value\": {{\"ModelProjectName\": \"{}_{}_A{k}\"}}}}",
+                self.word, e.id
+            ));
+            spec.push_str(&format!("anim Model/{}_{}_A{k}.anim.bfres.zs\n", self.word, e.id));
+        }
+        p.s("\n]}\n");
+        o.emit(format!("packs/{}/AnimationRef.json", e.name), p);
+    }
+
+    /// A skin's ModelInfo component: its project, the params' changes of it, and each texture's image.
+    fn skin_patch(&self, o: &mut Out<'_>, e: &Decl, spec: &mut String, skin: &[(String, Json)], mi: Option<&Json>) {
+        let project = format!("{}_{}", self.word, e.id);
+        spec.push_str(&format!("component ModelInfoRef packs/{}/ModelInfoRef.json\nskin-model {project}\n", e.name));
+        for (k, (texture, m)) in skin.iter().enumerate() {
+            spec.push_str(&format!("skin {texture} {} skins/{}/{k}.png\n", skin_format(m), e.name));
+        }
+        let mut p = Buf::default();
+        p.s("{\"target\": \"component\", \"ops\": [\n  {\"op\": \"set\", \"path\": \"ModelProjectName\", \"value\": ");
+        p.js(&project);
+        p.s("}");
+        self.model_info_ops(&mut p, e, mi);
+        o.emit(format!("packs/{}/ModelInfoRef.json", e.name), p);
     }
 
     /// The params' changes of the ModelInfo component, after its model's names, and the patch's end.
@@ -1343,6 +1367,19 @@ impl Content {
         out.s("\n]}\n");
         Ok(Some(out))
     }
+}
+
+/// A routine's schedule as an actor's own AIScheduleRef component: its spec line and its patch.
+fn schedule_patch(o: &mut Out<'_>, e: &Decl, spec: &mut String, routine: &Routine<'_>, schedule: &GameSchedule) {
+    spec.push_str(&format!("component AIScheduleRef packs/{}/AIScheduleRef.json\n", e.name));
+    let mut p = Buf::default();
+    p.s("{\"target\": \"component\", \"ops\": [");
+    for (n, op) in Content::schedule_ops(routine, schedule).iter().enumerate() {
+        p.s(if n > 0 { ",\n  " } else { "\n  " });
+        p.s(op);
+    }
+    p.s("\n]}\n");
+    o.emit(format!("packs/{}/AIScheduleRef.json", e.name), p);
 }
 
 /// A patrol or a schedule: who walks, in which map file, and what it does through the day.

@@ -1,4 +1,4 @@
-//! The renderer's rows' lines the game words from the renderer's state (#2434 f): HDR's "why SDR", Frame generation's
+//! The renderer's rows' lines the game words from the renderer's state: HDR's "why SDR", Frame generation's
 //! Auto with its maker, Frame generation by's "DLSS FG cannot run" and "paused", the NFC Scan row's, the weak laptop's
 //! Applied, and the game's own upscaler's line with why DLSS, FSR 4 and XeSS are not offered. The renderer gives each
 //! as a number (`LsRendererStatus`); its English is the old renderer rows', kept to the letter, so the menu mod's

@@ -7,12 +7,14 @@ use crate::cx::OutputMode;
 use crate::error::Error;
 use crate::testing::{FakeBuilder, Scratch};
 
-/// A mod with `files`, plus its mod.json.
+/// A mod with `files`, plus its mod.toml.
 fn a_mod(name: &str, files: &[(&str, &str)]) -> Scratch {
     let s = Scratch::new(name);
     s.write(
-        "mod.json",
-        r#"{"id": "test.vendor", "name": "Vendor", "version": "1.0.0", "api": 1, "entry": "src/main.ts"}"#,
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{"id": "test.vendor", "name": "Vendor", "version": "1.0.0", "api": 1, "entry": "src/main.ts"}"#,
+        ),
     );
     for (rel, text) in files {
         s.write(rel, text);

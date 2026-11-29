@@ -50,7 +50,7 @@ use site_table::{Row, check_row, for_build, found_alone, parse_rows};
 use std::collections::{BTreeMap, BTreeSet};
 use toml::{Table, Value};
 
-/// A mod's table's name, beside its `mod.json`.
+/// A mod's table's name, beside its `mod.toml`.
 pub const TABLE: &str = "sites.toml";
 /// Its format: every owner's sites' one.
 pub const FORMAT: i64 = crate::table::FORMAT;

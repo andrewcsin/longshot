@@ -11,7 +11,7 @@
 //!                        from the defaults (game/crates/longshot-game/src/settings_file.rs); an older Longshot's
 //!                        settings.ini there is read into it once by the game
 //!   saves/               the saves alone: save/<uid>/slot_NN/, save-work/
-//!   mods/                its mods, manifest mods alone (a folder with mod.json each; one in an emulator's layout is
+//!   mods/                its mods, manifest mods alone (a folder with mod.toml each; one in an emulator's layout is
 //!                        imported first: `Longshot.exe mod import`)
 //! ```
 //!

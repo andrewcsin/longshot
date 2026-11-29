@@ -617,9 +617,10 @@ handle("shadow.fitBox", (a, snap, scratch) => {
 - **Reload**: a mod's stop takes its handlers off their chains (each let go once no hit runs it) and retires its
   site runtime; each thread frees its interpreter of a retired one at its next hit of any mod's handler.
 
-Shadows' steady fit is the first measured case: `game/mods/shadows/src/sites.ts` is its port, and
-`game/mods/shadows/tests/site_runtime.rs` runs it through the site runtime on the same written hits as the native
-`SteadyFit` (parity: the same boxes and basis rows), and times both (an ignored test, through the queue).
+Shadows' steady fit is the first measured case: `game/mods/shadows/tests/sites.ts` is its port (a test's: the mod
+itself runs the native fit), and `game/mods/shadows/tests/site_runtime.rs` runs it through the site runtime on the
+same written hits as the native `SteadyFit` (parity: the same boxes and basis rows), and times both (an ignored test,
+through the queue).
 
 ## Hits, time and budgets
 

@@ -1,6 +1,6 @@
 """For the checks that read the Insert menu's renderer side by its text (#1633, #2434 f): gpu/vk/vk_menu.cpp and its modules
 (gpu/vk/menu/*.cpp, menu_module.h). The menu's rows are not there any more: every setting is declared by its area mod
-(game/mods/<area>/mod.json, read with tests/area_settings.py) and drawn by the menu system mod; the renderer's modules
+(game/mods/<area>/mod.toml, read with tests/area_settings.py) and drawn by the menu system mod; the renderer's modules
 are its appliers, presses and locks. Standard library only.
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)

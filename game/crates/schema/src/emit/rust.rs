@@ -314,7 +314,7 @@ fn simple_enum(o: &mut String, name: &str, variants: &[(String, String, String)]
 
 /// The permissions' part of the bindings alone (`Risk`, `Permission` and their lists), which the manifest's reader
 /// needs: what `api` without its `runtime` feature includes (`longshot-game`'s build checks the built-in mods'
-/// `mod.json` with it).
+/// `mod.toml` with it).
 #[must_use]
 pub fn rust_permissions(s: &Schema) -> String {
     let mut o = String::new();

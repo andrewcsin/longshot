@@ -45,8 +45,8 @@ export default {
     assert.equal(areaName("SomeNewPlace_Child"), "Some New Place");
     assert.equal(areaName("Test_Map"), "Test Map");
     assert.equal(areaName("Odd__Name_"), "Odd Name");
-    assert.equal(areaName("_MQ"), " MQ", "a suffix alone is no suffix (its space kept, as the C)");
-    assert.equal(areaName("A".repeat(100) + "_MQ"), "A".repeat(95), "the C's 95 bytes looked at");
+    assert.equal(areaName("_MQ"), " MQ", "a suffix alone is no suffix (its space kept)");
+    assert.equal(areaName("A".repeat(100) + "_MQ"), "A".repeat(95), "95 bytes looked at");
   },
 
   "off by default: nothing on the HUD": async (game, assert) => {

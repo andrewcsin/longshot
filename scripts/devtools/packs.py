@@ -600,8 +600,8 @@ def pack_folders(d, own=None):
     """Where a base's packs are built: by default one work folder and one game folder, the same for every pack (one pack
     builds at a time). longshot-builder keeps the lift there by its key, and takes the objects from the stores.
     own (a pack's name, `--own-work`): that pack's own two folders under <base>/pack-work.d/<name>/, kept warm between its
-    builds: no other checkout's build replaces its lift or its cargo target (rust-target/, whose freshness cargo judges by
-    paths, so another tree's game Rust could pass for this one's)"""
+    builds: no other checkout's build replaces its lift (the game's Rust is the store's, by its inputs' key: an older
+    builder kept it in the work folder's rust-target/, whose freshness cargo judges by paths)"""
     if own:
         top = os.path.join(d, OWN_WORK, own)
         return {"game_work": os.path.join(top, "work"), "game_out": os.path.join(top, "out")}
@@ -1067,8 +1067,10 @@ def cmd_warm(a):
     say("the base's caches warmed by %d runs: %s" % (len(a.run), ", ".join(copied) or "nothing grew"))
 
 
-# (a build's work folder holds the game's Rust in its cargo target folder: never carried into another folder, where its
-# freshness would be judged against another tree's files)
+# (an older builder's work folder holds the game's Rust in its own cargo target folder: never carried into another
+# folder, where its freshness would be judged against another tree's files. The builder now keeps the game's Rust in
+# the shared store by a key of its inputs, docs/dev/reference/build.md "The game's Rust in the store", and links it into
+# work/rust/, which is safe to copy)
 HEAD_SKIP = ("rust-target",)
 HEAD_DONE = "head.json"
 

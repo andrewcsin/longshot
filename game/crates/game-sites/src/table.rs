@@ -61,9 +61,6 @@ pub(crate) struct SiteDef {
     pub dispatch: CSiteFn,
     pub plain: CSiteFn,
     pub outcome: bool,
-    /// The C name of the engine's callback its row names (`engine`) (`""` for none): for the reader and the log only.
-    #[allow(dead_code)]
-    pub engine: &'static str,
     /// Who defines it: `"core"`, a built-in mod's id (`"system/text"`), or `""` for a site no table of this checkout
     /// has.
     pub owner: &'static str,

@@ -1,4 +1,4 @@
-"""The game's settings as the checks read them (#2434): the area mods' declarations (game/mods/<area>/mod.toml or mod.json, the
+"""The game's settings as the checks read them (#2434): the area mods' declarations (game/mods/<area>/mod.toml, the
 settings' owner since the cutover) and a stand-in for host/game_settings.h's HOS_SETTING in the checks that compile host
 code alone.
 

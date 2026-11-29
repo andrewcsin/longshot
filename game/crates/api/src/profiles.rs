@@ -35,8 +35,11 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use strict_json::{Kind, Node, Rules};
+
+use crate::bindings::Permission;
 use crate::disk::Disk;
-use crate::json::{self, Kind};
+use crate::json;
 use crate::manifest::{ModManifest, Saves, Version};
 
 /// The profiles' folder, inside the saves' `save/`.
@@ -53,8 +56,6 @@ pub const NAME_MAX: usize = 64;
 pub const FOLDER_MAX: usize = 120;
 /// `names.json`, at most (bytes): far more than every mod's name.
 pub const NAMES_BYTES: usize = 256 * 1024;
-/// The permission that adds flags to the game's own save.
-pub const SAVE_FLAGS: &str = "save.flags";
 
 /// One mod that loads, as a profile sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,12 +74,12 @@ impl ProfileMod {
     /// A mod from its manifest.
     #[must_use]
     pub fn of(m: &ModManifest) -> Self {
-        let asks = |p: &str| m.permissions.iter().chain(&m.optional_permissions).any(|x| x == p);
+        let asks = |p: Permission| m.asks(p);
         Self {
             id: m.id.clone(),
             version: m.version,
             separate: m.saves == Saves::Separate,
-            save_flags: asks(SAVE_FLAGS),
+            save_flags: asks(Permission::SaveFlags),
         }
     }
 
@@ -200,8 +201,8 @@ pub fn choose(mods: &[ProfileMod], names: &BTreeMap<String, String>) -> Profile 
 #[must_use]
 pub fn names_from(text: &str) -> (BTreeMap<String, String>, bool) {
     let mut out = BTreeMap::new();
-    let Ok(root) = json::parse(text, json::Rules::LIST) else { return (out, false) };
-    let format = root.get("format").and_then(json::Node::as_f64);
+    let Ok(root) = strict_json::parse(text, Rules::LIST) else { return (out, false) };
+    let format = root.get("format").and_then(Node::as_f64);
     if format.is_some_and(|f| f > FORMAT as f64) {
         return (out, true);
     }
@@ -215,33 +216,15 @@ pub fn names_from(text: &str) -> (BTreeMap<String, String>, bool) {
     (out, false)
 }
 
-/// A JSON string.
-fn quoted(out: &mut String, s: &str) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' | '\\' => {
-                out.push('\\');
-                out.push(c);
-            }
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
 /// `names.json`'s text.
 #[must_use]
 pub fn names_text(names: &BTreeMap<String, String>) -> String {
     let mut t = format!("{{\"format\":{FORMAT},\"names\":{{");
     for (i, (id, n)) in names.iter().enumerate() {
         t.push_str(if i > 0 { ",\n" } else { "\n" });
-        quoted(&mut t, id);
+        json::push_string(&mut t, id);
         t.push(':');
-        quoted(&mut t, n);
+        json::push_string(&mut t, n);
     }
     t.push_str(if names.is_empty() { "}}\n" } else { "\n}}\n" });
     t
@@ -252,16 +235,16 @@ pub fn names_text(names: &BTreeMap<String, String>) -> String {
 #[must_use]
 pub fn record_text(p: &Profile, mods: &[ProfileMod]) -> String {
     let mut t = format!("{{\"format\":{FORMAT},\"profile\":");
-    quoted(&mut t, p.id());
+    json::push_string(&mut t, p.id());
     let _ = write!(t, ",\"vanillaCompatible\":{},\"owners\":{{", p.vanilla_compatible);
     for (i, (id, name)) in p.owners.iter().enumerate() {
         if i > 0 {
             t.push(',');
         }
-        quoted(&mut t, id);
+        json::push_string(&mut t, id);
         t.push(':');
         match name {
-            Some(n) => quoted(&mut t, n),
+            Some(n) => json::push_string(&mut t, n),
             None => t.push_str("null"),
         }
     }
@@ -271,9 +254,9 @@ pub fn record_text(p: &Profile, mods: &[ProfileMod]) -> String {
     for (i, m) in sorted.iter().enumerate() {
         t.push_str(if i > 0 { ",\n" } else { "\n" });
         t.push_str("{\"id\":");
-        quoted(&mut t, &m.id);
+        json::push_string(&mut t, &m.id);
         t.push_str(",\"version\":");
-        quoted(&mut t, &m.version.to_string());
+        json::push_string(&mut t, &m.version.to_string());
         t.push('}');
     }
     t.push_str(if sorted.is_empty() { "]}\n" } else { "\n]}\n" });
@@ -284,12 +267,10 @@ pub fn record_text(p: &Profile, mods: &[ProfileMod]) -> String {
 #[must_use]
 pub fn record_mods(text: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    let Ok(root) = json::parse(text, json::Rules::LIST) else { return out };
+    let Ok(root) = strict_json::parse(text, Rules::LIST) else { return out };
     if let Some(Kind::Array(a)) = root.get("mods").map(|n| &n.kind) {
         for m in a {
-            if let (Some(id), Some(v)) =
-                (m.get("id").and_then(json::Node::as_str), m.get("version").and_then(json::Node::as_str))
-            {
+            if let (Some(id), Some(v)) = (m.get("id").and_then(Node::as_str), m.get("version").and_then(Node::as_str)) {
                 out.insert(id.to_owned(), v.to_owned());
             }
         }

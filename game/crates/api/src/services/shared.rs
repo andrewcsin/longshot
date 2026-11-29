@@ -25,6 +25,7 @@ use std::sync::Arc;
 use game_sites::MainThread;
 use serde_json::Value as J;
 
+use crate::bindings::Permission;
 use crate::call::ModId;
 use crate::manifest::setting::{SettingType, key_ok};
 use crate::script::ScriptHost;
@@ -538,7 +539,7 @@ impl Services {
                     .filter(|s| s.kind == SettingType::Keybind)
                     .map(|s| (s.id.clone(), s.label.clone()))
                     .collect();
-                if m.asks("ui.settings") {
+                if m.asks(Permission::UiSettings) {
                     keys.push((DEBUG_KEY.to_owned(), "Open debug page".to_owned()));
                 }
                 for (key, label) in keys {

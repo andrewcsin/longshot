@@ -1,21 +1,20 @@
-//! A mod's manifest, `mod.toml` or `mod.json`, read and checked (the Modding API spec's sections 5.1 to 5.3, 9.8, 12.4 and 14.1).
+//! A mod's manifest, `mod.toml`, read and checked (the Modding API spec's sections 5.1 to 5.3, 9.8, 12.4 and 14.1).
 //! Every field, default and rule is written for mod authors in `docs/modding/manifest.md`; the launcher keeps the
-//! same rules and passes the same vectors (`tests/mod_vectors/manifest.json`: which manifests are taken, and which
+//! same rules and passes the same vectors (`game/crates/api/vectors/manifest.json`: which manifests are taken, and which
 //! top-level field refuses the others). A change of a rule here is a change of those vectors and of that page.
 //!
-//! The text is judged by [`crate::json`]'s strict rules first (RFC 8259, UTF-8, no key twice, [`json::MAX`] bytes),
+//! The text is judged by [`strict_json`]'s rules for it first (RFC 8259, UTF-8, no key twice, [`strict_json::MAX`] bytes),
 //! then read with serde into a tree, then checked field by field into a [`ModManifest`]. A refusal names the
 //! top-level field at fault ([`ManifestError::field`], `""` for the file itself), so the Mods tab and the launcher can
 //! point at it.
 //!
-//! A folder has exactly one of the two files ([`file`], the crate `mod-manifest`: every reader of a mod's folder finds
-//! it there); a `mod.toml` is read into the JSON of the same value and that JSON is judged here as a `mod.json`'s is
-//! ([`parse_as`]), so the two have one set of rules.
+//! A folder's `mod.toml` ([`file`], the crate `mod-manifest`: every reader of a mod's folder finds it there) is read
+//! into the JSON of the same value, and that JSON is judged here ([`parse_toml`]).
 //!
 //! Fields it does not know are ignored, `"$schema"` among them: the manifest's JSON Schema, which [`schema`] makes of
 //! the same limits and tables, for an author's editor.
 //!
-//! Native mods are gone (game/DESIGN.md, "What was removed"): a manifest that asks for the permission `native`, or
+//! Native mods are gone: a manifest that asks for the permission `native`, or
 //! has a `native` block, is refused with [`permission::NATIVE_GONE`].
 
 pub mod native;
@@ -30,7 +29,8 @@ pub use mod_manifest as file;
 
 use serde_json::Value as J;
 
-use crate::json;
+use crate::bindings::Permission;
+pub use permission::ManifestPermission;
 pub use setting::{SettingScope, SettingSpec, SettingType};
 pub use version::{Dep, DepKind, DepOp, Version, id_valid};
 
@@ -85,7 +85,7 @@ impl ManifestError {
     }
 }
 
-fn bad<T>(field: &'static str, message: impl Into<String>) -> Result<T, ManifestError> {
+pub(super) fn bad<T>(field: &'static str, message: impl Into<String>) -> Result<T, ManifestError> {
     Err(ManifestError { field, message: message.into() })
 }
 
@@ -178,9 +178,9 @@ pub struct ModManifest {
     /// The game builds it is for (`["*"]` when not given).
     pub builds: Vec<String>,
     /// Its required permissions (with `net:<origin>` for each of `net`'s origins not listed).
-    pub permissions: Vec<String>,
+    pub permissions: Vec<ManifestPermission>,
     /// Its optional permissions.
-    pub optional_permissions: Vec<String>,
+    pub optional_permissions: Vec<ManifestPermission>,
     /// Its dependencies, in order.
     pub dependencies: Vec<Dep>,
     /// The API features it requires.
@@ -201,9 +201,9 @@ pub struct ModManifest {
     pub multiplayer: Multiplayer,
     /// Whether its saves are the game's.
     pub saves: Saves,
-    /// Its declared settings, in `mod.json`'s order.
+    /// Its declared settings, in `mod.toml`'s order.
     pub settings: Vec<SettingSpec>,
-    /// Its declared save flags, in `mod.json`'s order.
+    /// Its declared save flags, in `mod.toml`'s order.
     pub save_flags: Vec<SaveFlag>,
     /// The language its texts are in when it has no other (`"USen"`).
     pub default_language: Option<String>,
@@ -217,22 +217,19 @@ pub struct ModManifest {
 impl ModManifest {
     /// Whether it lists `perm` among its required permissions.
     #[must_use]
-    pub fn lists(&self, perm: &str) -> bool {
-        self.permissions.iter().any(|p| p == perm)
+    pub fn lists(&self, perm: Permission) -> bool {
+        self.permissions.iter().any(|p| *p == perm)
     }
 
     /// Whether it asks for `perm`, required or optional.
     #[must_use]
-    pub fn asks(&self, perm: &str) -> bool {
-        self.lists(perm) || self.optional_permissions.iter().any(|p| p == perm)
+    pub fn asks(&self, perm: Permission) -> bool {
+        self.lists(perm) || self.optional_permissions.iter().any(|p| *p == perm)
     }
 
     /// Every permission it names: the required, then the optional (`true` for an optional one).
-    pub fn all_permissions(&self) -> impl Iterator<Item = (&str, bool)> {
-        self.permissions
-            .iter()
-            .map(|p| (p.as_str(), false))
-            .chain(self.optional_permissions.iter().map(|p| (p.as_str(), true)))
+    pub fn all_permissions(&self) -> impl Iterator<Item = (&ManifestPermission, bool)> {
+        self.permissions.iter().map(|p| (p, false)).chain(self.optional_permissions.iter().map(|p| (p, true)))
     }
 
     /// Whether it runs a script (a runtime and an entry module).
@@ -334,6 +331,17 @@ fn permission_ok(s: &str) -> bool {
     permission::known(s)
 }
 
+/// A manifest's list of permissions, each [`permission_ok`], parsed.
+fn permissions_of(field: &'static str, v: &J) -> Result<Vec<ManifestPermission>, ManifestError> {
+    let names = strings(field, v, permission_ok, "a permission")?;
+    let list: Vec<ManifestPermission> = names.iter().filter_map(|n| ManifestPermission::parse(n)).collect();
+    let shown: Vec<String> = list.iter().map(ToString::to_string).collect();
+    if let Some(t) = twice(shown.iter().map(String::as_str)) {
+        return bad(field, format!("\"{}\" twice", short(t, 80)));
+    }
+    Ok(list)
+}
+
 /// An optional string field: `None` when absent, refused when not a string.
 fn opt_str<'a>(root: &'a serde_json::Map<String, J>, field: &'static str) -> Result<Option<&'a str>, ManifestError> {
     match root.get(field) {
@@ -347,18 +355,18 @@ fn req_str<'a>(root: &'a serde_json::Map<String, J>, field: &'static str) -> Res
     opt_str(root, field)?.map_or_else(|| bad(field, "missing"), Ok)
 }
 
-/// The manifest of a manifest file's text in `format` (a `mod.toml` read as the JSON of the same value, then judged as
-/// [`parse`] judges a `mod.json`), or why it is refused: a TOML syntax error names `mod.toml` and its line.
-pub fn parse_as(format: file::Format, text: &[u8], reader: Reader) -> Result<ModManifest, ManifestError> {
-    match file::to_json(format, text) {
+/// The manifest of a `mod.toml`'s text (read as the JSON of the same value, then judged as [`parse`] judges that), or
+/// why it is refused: a TOML syntax error names `mod.toml` and its line.
+pub fn parse_toml(text: &[u8], reader: Reader) -> Result<ModManifest, ManifestError> {
+    match file::to_json(text) {
         Ok(json) => parse(&json, reader),
         Err(e) => bad("", e.to_string()),
     }
 }
 
-/// The manifest of a `mod.json`'s text, or why it is refused.
+/// The manifest of a manifest's JSON text (what [`file::to_json`] makes of a `mod.toml`), or why it is refused.
 pub fn parse(text: &[u8], reader: Reader) -> Result<ModManifest, ManifestError> {
-    if let Err(e) = json::check(text, json::Rules::MANIFEST) {
+    if let Err(e) = strict_json::check(text, strict_json::Rules::MANIFEST) {
         return bad("", e.to_string());
     }
     let body = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(text);
@@ -366,7 +374,7 @@ pub fn parse(text: &[u8], reader: Reader) -> Result<ModManifest, ManifestError> 
         Ok(v) => v,
         Err(e) => return bad("", e.to_string()),
     };
-    let Some(root) = root.as_object() else { return bad("", "the file is not a JSON object") };
+    let Some(root) = root.as_object() else { return bad("", "the manifest is not a table") };
     read(root, reader)
 }
 
@@ -429,7 +437,7 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
     let content = match opt_str(root, "content")? {
         None => None,
         Some(_) if runtime.is_none() => {
-            return bad("content", "a content module without a runtime (it is JavaScript: \"runtime\": \"js\")");
+            return bad("content", "a content module without a runtime (it is JavaScript: runtime = \"js\")");
         }
         Some(s) => {
             let module = [".js", ".ts", ".mjs", ".tsx", ".mts"].iter().any(|x| s.len() > x.len() && s.ends_with(x));
@@ -490,14 +498,15 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         }
     }
     let mut permissions = match root.get("permissions") {
-        Some(v) => strings("permissions", v, permission_ok, "a permission")?,
+        Some(v) => permissions_of("permissions", v)?,
         None => Vec::new(),
     };
     let optional_permissions = match root.get("optionalPermissions") {
-        Some(v) => strings("optionalPermissions", v, permission_ok, "a permission")?,
+        Some(v) => permissions_of("optionalPermissions", v)?,
         None => Vec::new(),
     };
-    if let Some(t) = twice(permissions.iter().chain(&optional_permissions).map(String::as_str)) {
+    let shown: Vec<String> = permissions.iter().chain(&optional_permissions).map(ToString::to_string).collect();
+    if let Some(t) = twice(shown.iter().map(String::as_str)) {
         return bad("optionalPermissions", format!("\"{}\" is in permissions too", short(t, 80)));
     }
     let mut dependencies = Vec::new();
@@ -546,7 +555,7 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
             return bad("net", "net without a runtime (only a script talks to a server)");
         }
         for o in &net {
-            let perm = format!("net:{o}");
+            let Some(perm) = ManifestPermission::parse(&format!("net:{o}")) else { continue };
             if !permissions.contains(&perm) && !optional_permissions.contains(&perm) {
                 permissions.push(perm);
             }
@@ -566,7 +575,7 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         if runtime.is_none() {
             return bad("ipc", "ipc without a runtime (only a script talks to another program)");
         }
-        if !permissions.iter().any(|p| p == "ipc") {
+        if !permissions.iter().any(|p| *p == Permission::Ipc) {
             return bad("ipc", "\"ipc\" needs the permission \"ipc\"");
         }
     }
@@ -581,25 +590,27 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
             return bad("reads", "reads without a runtime (only a script reads settings)");
         }
     }
-    let asks = |p: &str| permissions.iter().chain(&optional_permissions).any(|x| x == p);
-    if !reads.is_empty() && !asks("settings.read") {
+    let asks = |p: Permission| permissions.iter().chain(&optional_permissions).any(|x| *x == p);
+    if !reads.is_empty() && !asks(Permission::SettingsRead) {
         return bad("reads", "\"reads\" needs the permission \"settings.read\"");
     }
-    if asks("settings.read") && reads.is_empty() {
+    if asks(Permission::SettingsRead) && reads.is_empty() {
         return bad("permissions", "the permission \"settings.read\" needs the settings it reads in \"reads\"");
     }
-    if asks("ipc") && ipc.is_empty() {
+    if asks(Permission::Ipc) && ipc.is_empty() {
         return bad("permissions", "the permission \"ipc\" needs the endpoints in \"ipc\"");
     }
     // (what it adds is asked for when it is enabled: content.add, or content.patch for a module that only gives typed
     // patches)
-    if content.is_some() && !permissions.iter().any(|p| p == "content.add" || p == "content.patch") {
+    if content.is_some() && !permissions.iter().any(|p| *p == Permission::ContentAdd || *p == Permission::ContentPatch)
+    {
         return bad(
             "content",
             "a content module needs \"content.add\" (or \"content.patch\", for typed patches alone) in \"permissions\"",
         );
     }
-    let origins = permissions.iter().chain(&optional_permissions).filter(|p| p.starts_with("net:")).count();
+    let origins =
+        permissions.iter().chain(&optional_permissions).filter(|p| p.is_origin() || **p == Permission::NetAny).count();
     if origins > NET_MAX {
         return bad("net", format!("more than {NET_MAX} origins with the net: permissions"));
     }
@@ -607,10 +618,10 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
     let mut held_raw = None;
     let mut held_out = None;
     for p in permissions.iter().chain(&optional_permissions) {
-        if permission::info(p).is_some_and(|i| i.permission.raw()) {
+        if p.schema().raw() {
             held_raw = Some(p);
         }
-        if p.starts_with("net:") || permission::info(p).is_some_and(|i| i.off_pc) {
+        if p.is_origin() || *p == Permission::NetAny || p.schema().off_pc() {
             held_out = Some(p);
         }
     }
@@ -629,8 +640,15 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
     if multiplayer == Multiplayer::Local {
         // (content.add: its world is not another's; actors.spawn and actors.remove: what it makes or takes away is in
         // everyone's world)
-        for shared in ["state.write", "items.grant", "content.add", "actors.spawn", "actors.remove"] {
+        for shared in [
+            Permission::StateWrite,
+            Permission::ItemsGrant,
+            Permission::ContentAdd,
+            Permission::ActorsSpawn,
+            Permission::ActorsRemove,
+        ] {
             if asks(shared) {
+                let shared = shared.name();
                 return bad(
                     "multiplayer",
                     format!("a mod with {shared} cannot be \"local\" (say \"all\" or \"host\")"),
@@ -664,7 +682,7 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         }
     }
     let save_flags = match root.get("saveFlags") {
-        Some(v) => read_save_flags(v, asks("storage"))?,
+        Some(v) => read_save_flags(v, asks(Permission::Storage))?,
         None => Vec::new(),
     };
     let snapshot = match root.get("snapshot") {
@@ -709,7 +727,7 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
     if replaces.iter().any(|r| r == id) {
         return bad("replaces", "the mod names itself");
     }
-    // ("system": read for Longshot's own system mods only; a player's mod.json's is never read)
+    // ("system": read for Longshot's own system mods only; a player's mod.toml's is never read)
     let system_block = if system { read_system(root.get("system"))? } else { None };
     if let Some(t) = system_block.as_ref().and_then(|b| b.title_skip.as_deref())
         && !settings.iter().any(|s| s.id == t && matches!(s.kind, setting::SettingType::Toggle))
@@ -844,10 +862,10 @@ fn read_save_flags(v: &J, storage: bool) -> Result<Vec<SaveFlag>, ManifestError>
 mod tests {
     use super::*;
 
-    /// Every case of `tests/mod_vectors/manifest.json`, the launcher's too: taken, or refused naming its field.
+    /// Every case of `game/crates/api/vectors/manifest.json`, the launcher's too: taken, or refused naming its field.
     #[test]
     fn the_shared_vectors() {
-        let text = include_str!("../../../../../tests/mod_vectors/manifest.json");
+        let text = include_str!("../../vectors/manifest.json");
         let v: J = serde_json::from_str(text).unwrap();
         let mut failures = Vec::new();
         for case in v["cases"].as_array().unwrap() {
@@ -903,8 +921,8 @@ mod tests {
     #[test]
     fn net_entries_become_permissions() {
         let man = m(",\"api\":\"0.3\",\"runtime\":\"js\",\"entry\":\"main.js\",\"net\":[\"wss://a.org\",\"*\"],\"optionalPermissions\":[\"net:*\"]").unwrap();
-        assert_eq!(man.permissions, ["net:wss://a.org"]);
-        assert_eq!(man.optional_permissions, ["net:*"]);
+        assert_eq!(man.permissions, [ManifestPermission::Net("wss://a.org".into())]);
+        assert_eq!(man.optional_permissions, [ManifestPermission::Plain(Permission::NetAny)]);
     }
 
     #[test]
@@ -918,7 +936,7 @@ mod tests {
     #[test]
     fn the_file_itself_and_its_limit() {
         assert_eq!(parse(b"[]", Reader::Player).unwrap_err().field, "");
-        let big = vec![b' '; json::MAX + 1];
+        let big = vec![b' '; strict_json::MAX + 1];
         assert_eq!(parse(&big, Reader::Player).unwrap_err().field, "");
     }
 

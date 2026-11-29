@@ -89,7 +89,7 @@ fn read(mem: &impl Memory, address: Option<u64>, width: Width) -> Option<u64> {
 }
 
 /// `value`, cut to `width`, written at `address`: left out outside the game's memory, when it changes nothing, and in
-/// the main module's code (any of its bytes: the C looked at the first only).
+/// the main module's code (any of its bytes).
 fn write(mem: &mut impl Memory, address: Option<u64>, width: Width, value: u64) {
     let Some(now) = read(mem, address, width) else { return };
     let Some(address) = address else { return };
@@ -442,7 +442,7 @@ pub(crate) mod tests {
         words.extend(store_r1(0x40));
         run(&words, &mut mem);
         assert_eq!(mem.get(HEAP + 0x40, 8), 5);
-        // (a loop of 0 turns runs its body once, as the C: dmnt would turn 2^64 times)
+        // (a loop of 0 turns runs its body once: dmnt would turn 2^64 times)
         let mut words = vec![0x3000_0000, 0, 0x7801_0000, 1, 0x3100_0000];
         words.extend(store_r1(0x48));
         run(&words, &mut mem);
@@ -668,7 +668,7 @@ pub(crate) mod tests {
 
     #[test]
     fn no_write_reaches_the_code() {
-        // (8 bytes at r1: in the code; across the code's start, which the C let through; just before it; past it)
+        // (8 bytes at r1: in the code; across the code's start; just before it; past it)
         for (address, lands) in [(MAIN + 0xFC, false), (MAIN - 4, false), (MAIN - 8, true), (MAIN + 0x100, true)] {
             let mut mem = Fake::default();
             let words = [0x4001_0000, (address >> 32) as u32, address as u32, 0x6801_0000, 0, 1];
@@ -680,7 +680,7 @@ pub(crate) mod tests {
     #[test]
     fn a_region_with_no_counterpart_is_never_written() {
         let mut mem = Fake::default();
-        // (region 2 + 0x1010 and region 3 + 0x1010: the C added them to base 0, a mapped address here)
+        // (region 2 + 0x1010 and region 3 + 0x1010: added to base 0, a mapped address here)
         run(&[0x0420_0000, 0x1010, 1, 0x0430_0000, 0x1010, 1], &mut mem);
         assert_eq!(mem.writes, 0);
         assert_eq!(mem.get(LOW + 0x10, 4), 0);

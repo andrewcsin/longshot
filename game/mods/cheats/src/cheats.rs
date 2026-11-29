@@ -66,7 +66,7 @@ pub trait CheatSource {
     fn read(&self, mod_folder: &str, file: &str) -> Result<Vec<u8>, CheatError>;
 }
 
-/// Where the cheats' switches are kept, with the mods' own (the C's `mods.json`, `"cheats"`).
+/// Where the cheats' switches are kept, with the mods' own (`mods.json`'s `"cheats"`).
 pub trait SwitchStore {
     /// The switch kept under `key`, `None` when none is.
     fn get(&self, key: &str) -> Option<bool>;
@@ -351,7 +351,7 @@ impl Cheats {
     }
 }
 
-/// The report as the C logged it: a line for each mod with no file, each file not read, each cheat not supported,
+/// The report logged: a line for each mod with no file, each file not read, each cheat not supported,
 /// and the summary.
 pub struct LogLines<'a> {
     report: &'a LoadReport,

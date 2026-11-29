@@ -356,7 +356,7 @@ pub fn compile(owner: &str, rule: &RuleDef, layout: &Layout, snap: Option<Snapsh
             Act::Capture { .. } => false,
         };
     if needs_snap && snap.is_none() {
-        return Err("it reads the snapshot, and the mod has none published (\"snapshot\" in mod.json)".into());
+        return Err("it reads the snapshot, and the mod has none published (\"snapshot\" in mod.toml)".into());
     }
     Ok(Compiled { site, snap, when, act, tier })
 }

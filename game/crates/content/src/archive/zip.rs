@@ -10,6 +10,8 @@ use std::fs::File;
 use std::io;
 
 use miniz_oxide::inflate::TINFLStatus;
+
+use crate::crc::{Crc32, crc32};
 use miniz_oxide::inflate::core::{DecompressorOxide, decompress, inflate_flags};
 
 use super::names::{Checked, check_path};
@@ -141,46 +143,6 @@ pub(super) fn end_record(src: &Source, length: u64) -> Result<End, ArchiveError>
     Ok(end)
 }
 
-/// CRC-32 (IEEE 802.3, reflected), as zip's and Info-ZIP's fields hold it.
-#[derive(Clone, Copy)]
-pub(super) struct Crc32(u32);
-
-const fn crc_table() -> [u32; 256] {
-    let mut t = [0u32; 256];
-    let mut i = 0;
-    while i < 256 {
-        let mut c = i as u32;
-        let mut k = 0;
-        while k < 8 {
-            c = if c & 1 == 1 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
-            k += 1;
-        }
-        t[i] = c;
-        i += 1;
-    }
-    t
-}
-static CRC_TABLE: [u32; 256] = crc_table();
-
-impl Crc32 {
-    pub(super) fn new() -> Crc32 {
-        Crc32(!0)
-    }
-    pub(super) fn update(&mut self, data: &[u8]) {
-        for &b in data {
-            self.0 = CRC_TABLE[((self.0 ^ u32::from(b)) & 0xFF) as usize] ^ (self.0 >> 8);
-        }
-    }
-    pub(super) fn value(self) -> u32 {
-        !self.0
-    }
-    pub(super) fn of(data: &[u8]) -> u32 {
-        let mut c = Crc32::new();
-        c.update(data);
-        c.value()
-    }
-}
-
 /// The name a central header gives, checked as UTF-8 (bit 11 of its flags, or Info-ZIP's Unicode Path extra field
 /// 0x7075 with the CRC of the name it stands for) or else as ASCII.
 fn entry_name(raw: &[u8], flags: u16, extra: &[u8]) -> Result<String, ArchiveError> {
@@ -193,7 +155,7 @@ fn entry_name(raw: &[u8], flags: u16, extra: &[u8]) -> Result<String, ArchiveErr
             if at + 4 + size > extra.len() {
                 return Err(ArchiveError::ExtraPastEnd);
             }
-            if id == 0x7075 && size >= 5 && extra[at + 4] == 1 && le32(extra, at + 5) == Crc32::of(raw) {
+            if id == 0x7075 && size >= 5 && extra[at + 4] == 1 && le32(extra, at + 5) == crc32(raw) {
                 name = &extra[at + 9..at + 4 + size];
                 utf8 = true;
                 break;
@@ -459,7 +421,7 @@ pub(super) fn extract(
         Stop::Overrun => fail("more bytes than the entry's size"),
         Stop::Io(err) => fail(&err.to_string()),
     };
-    let mut out = Out { want: e.size, got: 0, head: Vec::with_capacity(262), crc: Crc32::new(), write };
+    let mut out = Out { want: e.size, got: 0, head: Vec::with_capacity(262), crc: Crc32::default(), write };
     let mut left = e.packed;
     let mut at = e.data;
     let mut input: Vec<u8> = Vec::new();
@@ -511,12 +473,6 @@ pub(super) fn extract(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn crc_known_answer() {
-        assert_eq!(Crc32::of(b"123456789"), 0xCBF4_3926);
-        assert_eq!(Crc32::of(b""), 0);
-    }
 
     #[test]
     fn magic_of_archives() {

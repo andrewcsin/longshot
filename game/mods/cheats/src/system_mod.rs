@@ -9,7 +9,7 @@
 //!
 //! - [`crate::Memory`]: `memory_read_now` and `memory_write_now`, made at once and in the VM's order, so a read sees
 //!   the run's own writes; `memory_bases` for main's and the heap's bases and the end of main's code.
-//! - [`crate::Buttons`]: `pad_hid`, the controller as `HidNpadButton` bits; 0 while the Insert menu is open, as the C.
+//! - [`crate::Buttons`]: `pad_hid`, the controller as `HidNpadButton` bits; 0 while the Insert menu is open.
 //! - [`crate::CheatSource`]: `cheat_files`, the other mods' `cheats/*.txt`, when mods were on at the start
 //!   (`mods_on_at_start`: Safe start runs none). Each file is read here, at most 4 MiB.
 //! - [`crate::SwitchStore`]: the mod's global storage, a key a cheat (`"cheat_2b566ca1"`: `true` or `false`). An older
@@ -21,7 +21,7 @@
 //! - `start`: the cheat rows put back to their defaults (they hold for the run: [`crate::settings::PER_RUN`]), the
 //!   rows applied to the game's Debug knobs (`game_core::debug`), the cheats found and loaded, their log lines, the Mods
 //!   tab's list published ([`crate::tab`]).
-//! - `frame` (the acquire phase, once a game frame, as the C ran at each frame the game presented): the switches the
+//! - `frame` (the acquire phase, once each frame the game presents): the switches the
 //!   Mods tab asked for, then the cheats that are on, from the 60th frame.
 //! - `setting_changed`: the rows applied again.
 //! - `stop`: through the journal, the Debug knobs back to the game as shipped, the cheat action closed and the Mods
@@ -75,8 +75,7 @@ pub struct Rows {
     pub speed: i64,
 }
 
-/// The Debug knobs the rows give (the C's `menu_heart_protection`, `menu_player_flight`, `menu_free_camera`,
-/// `menu_link_speed`, `hos_game_hearts_enabled`).
+/// The Debug knobs the rows give: heart protection, flight, the free camera, Link's speed and the hearts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Knobs {
     /// Link takes no damage.

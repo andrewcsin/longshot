@@ -1,4 +1,4 @@
-// (#2434 f) A name copied into a fixed field of the capabilities (game/settings_caps.h: LS_CAPS_NAME_BYTES), cut on a
+// A name copied into a fixed field of the capabilities (game/settings_caps.h: LS_CAPS_NAME_BYTES), cut on a
 // character's boundary: a device's or a tag's name is UTF-8, and snprintf's cut could end mid-character, which the game
 // then refuses or shows as a broken character.
 #pragma once

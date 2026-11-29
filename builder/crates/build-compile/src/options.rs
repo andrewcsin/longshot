@@ -132,6 +132,9 @@ pub struct Settings {
     /// `LONGSHOT_CARGO`: the cargo that builds the game's Rust when the program carries none for the tree (else the
     /// PATH's; [`crate::rust`]).
     pub cargo: Option<PathBuf>,
+    /// `LONGSHOT_RUST_STORE_MB`: the size the store's game Rust (its libraries and its shared cargo target folders,
+    /// [`crate::rust_store`]) is kept to, in MB; else [`crate::rust_store::DEFAULT_MB`].
+    pub rust_store_mb: Option<u64>,
     /// `LONGSHOT_SDL2`: `libSDL2-2.0.so.0` to put beside a Linux game (the file, or the folder that holds it).
     pub sdl2: Option<PathBuf>,
     /// `LONGSHOT_SDL_DIR`: the folder of `SDL2.dll` and `SDL3.dll` for a Windows game (else the tree's third_party/sdl2).
@@ -220,6 +223,7 @@ impl Settings {
             ],
             ffmpeg: path(get("LONGSHOT_FFMPEG")),
             cargo: path(get("LONGSHOT_CARGO")),
+            rust_store_mb: get("LONGSHOT_RUST_STORE_MB").and_then(|v| v.trim().parse().ok()),
             sdl2: path(get("LONGSHOT_SDL2")).map(|p| if p.is_dir() { p.join("libSDL2-2.0.so.0") } else { p }),
             sdl_dir: path(get("LONGSHOT_SDL_DIR")),
             ngx_sdk: path(get("LONGSHOT_NGX_SDK")),

@@ -1,0 +1,47 @@
+/// Whether the game holds a channel to the builder that started it: a restart can then build the game.
+#[must_use]
+pub fn has_channel() -> bool {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: a value call; reads the host's flag.
+        unsafe { crate::ffi::bc_has_channel() == 1 }
+    }
+    #[cfg(feature = "fake")]
+    {
+        crate::fake::builder_channel_on()
+    }
+}
+
+/// The channel's ends, handed over once to their one owner (`longshot-game`'s `builder_link`, which says hello and
+/// holds the channel for the run): the read end and the write end, a descriptor (Linux) or a handle value
+/// (Windows), the caller's to close. `None` when the game has no channel, or they were taken. After it,
+/// [`has_channel`] is `false` and [`restart_to_apply`] has no channel: the owner asks.
+#[must_use]
+pub fn take_ends() -> Option<(i64, i64)> {
+    #[cfg(not(feature = "fake"))]
+    {
+        let (mut rd, mut wr) = (-1i64, -1i64);
+        // SAFETY: two valid out-pointers; the host writes both only when it returns 1.
+        (unsafe { crate::ffi::bc_take(&raw mut rd, &raw mut wr) } == 1).then_some((rd, wr))
+    }
+    #[cfg(feature = "fake")]
+    {
+        None
+    }
+}
+
+/// Asks the builder to build the game again and start it (`restart_to_apply`), the game to exit normally after:
+/// `true` when the builder said yes. `false` with no channel (the game was not started by a builder, or another
+/// call took it) or when the builder did not answer yes. Blocks until the answer; once a run.
+#[must_use]
+pub fn restart_to_apply() -> bool {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: a value call; the host opens, uses and closes the channel it claimed at the start.
+        unsafe { crate::ffi::bc_restart_to_apply() == 1 }
+    }
+    #[cfg(feature = "fake")]
+    {
+        crate::fake::builder_request("restart_to_apply")
+    }
+}

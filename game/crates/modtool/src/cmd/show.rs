@@ -116,7 +116,7 @@ mod tests {
             expected: None,
         };
         let files = vec![
-            Input { path: "mod.json".into(), data: Data::Bytes(b"{}".to_vec()) },
+            Input { path: "mod.toml".into(), data: Data::Bytes(b"api = \"0.1\"\n".to_vec()) },
             Input { path: "src/main.ts".into(), data: Data::Bytes(body.as_bytes().to_vec()) },
         ];
         store.put(&meta, files, SystemTime::now()).expect("put")

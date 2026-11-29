@@ -20,8 +20,8 @@
 //! before).
 //!
 //! The option is an Enum flag of GameDataMgr, read as the update's own branch reads it (0x80a9cd30): an entry index
-//! past the container's count reads as entry 0, as the game's getter does (#2272's self-review: the C refused it, so
-//! the option was lost after a restart).
+//! past the container's count reads as entry 0, as the game's getter does: refusing it lost the option after a restart
+//! (#2272).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 

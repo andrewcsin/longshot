@@ -9,6 +9,7 @@ publish = false
 build = "build.rs"
 
 [dependencies]
+named-enum.workspace = true
 guest = { workspace = true, optional = true }
 host-sys = { workspace = true, optional = true }
 game-core = { workspace = true, optional = true }
@@ -22,9 +23,11 @@ serde = { workspace = true, optional = true }
 lewton = { workspace = true, optional = true }
 # (UI's checks, styles and text measure on the main thread: game/DESIGN.md, "The mods' UI in Rust")
 game-ui = { workspace = true, optional = true }
-# (a mod folder's manifest file, mod.toml or mod.json: manifest::file)
+# (a mod folder's manifest file, mod.toml: manifest::file)
 mod-manifest.workspace = true
 serde_json.workspace = true
+# (the strict reader of the manifest (as JSON), profile.json, trust.json, the stores and a UI batch)
+strict-json.workspace = true
 # (a mod's snapshot's layout and its rules: the manifest's reader needs it without the runtime)
 site-table.workspace = true
 thiserror.workspace = true
@@ -32,7 +35,7 @@ thiserror.workspace = true
 [features]
 default = ["runtime"]
 # (the whole API; without it, the manifest's reader alone (`json`, `manifest`, `settings::decl`, `mods::Manifest`):
-# longshot-game's build checks the built-in mods' mod.json with it, compiled for the build in seconds)
+# longshot-game's build checks the built-in mods' mod.toml with it, compiled for the build in seconds)
 runtime = [
     "dep:guest",
     "dep:host-sys",
@@ -49,16 +52,20 @@ runtime = [
 
 [build-dependencies]
 schema.workspace = true
+# (the script system mods' TypeScript compiled ahead, as the game compiles a mod's: build.rs, system::precompiled)
+ts-transform.workspace = true
 
 [dev-dependencies]
 host-sys = { workspace = true, features = ["fake"] }
+# (the build's JavaScript of the system mods checked against the game's compile: system.rs's tests)
+ts-transform.workspace = true
 # (the builder's own pick of a system mod's shipped files, for the test that the game's hash of them is the table's)
 schema.workspace = true
 # (the builder's writer of exefs_patches.txt and its read of mods.json, for the tests that the game reads both alike)
 game-files.workspace = true
 guest = { workspace = true, features = ["fake"] }
 game-sites = { workspace = true, features = ["fake"] }
-# (mod.json's schema checked by a JSON Schema validator: manifest/schema/tests.rs)
+# (mod.toml's schema checked by a JSON Schema validator: manifest/schema/tests.rs)
 jsonschema.workspace = true
 
 [lints]

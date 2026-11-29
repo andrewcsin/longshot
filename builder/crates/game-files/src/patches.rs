@@ -7,7 +7,7 @@
 //! is then translated from the patched instructions, and the image holds the patched data. The game lists what was
 //! applied in the Insert menu's Mods tab (game/mods.c reads `exefs_patches.txt`: [`write_list`]).
 //!
-//! The mods are manifest mods, the one mod format (a folder with `mod.json` in a profile's `mods/`): the Mod API's
+//! The mods are manifest mods, the one mod format (a folder with `mod.toml` in a profile's `mods/`): the Mod API's
 //! layer finds them, with their order and switches, and hands [`collect`] their folders; a mod's patch files are its
 //! `exefs/*.ips` and `*.pchtxt`. A mod in the emulators' layout (bare `romfs/`, `exefs/` and `cheats/` folders) is
 //! never read here: `Longshot.exe mod import` turns it into a manifest mod once ([`crate::mod_layout`]). Where two files

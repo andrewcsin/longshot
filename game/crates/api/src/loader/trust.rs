@@ -16,8 +16,9 @@
 //! `docs/dev/reference/sandbox.md`), which keeps only a change that narrows the file, a grant taken back ([`record`],
 //! which the broker calls through `game/game.h`'s `game_trust_record`).
 
+use strict_json::{Kind, Rules};
+
 use super::list::{ListError, ListMod, ModsList};
-use crate::json::{self, Kind, Rules};
 
 /// The trust file's name, in the profile's folder (`profile_mods::TRUST`).
 pub const FILE: &str = "trust.json";
@@ -81,7 +82,7 @@ pub fn value_ok(key: &str, value: &str) -> bool {
                 && value[7..].bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
         }
         "granted" => {
-            let Ok(v) = json::parse(value, Rules::MANIFEST) else { return false };
+            let Ok(v) = strict_json::parse(value, Rules::MANIFEST) else { return false };
             let Kind::Array(items) = &v.kind else { return false };
             let mut seen = Vec::new();
             items.iter().all(|e| match e.as_str() {
@@ -132,7 +133,7 @@ pub fn granted(listed: Option<&str>, trusted: Option<&str>) -> Option<String> {
     }
     let mut names: Vec<String> = Vec::new();
     for (json, want) in [(listed, false), (trusted, true)] {
-        let Some(Ok(v)) = json.map(|j| json::parse(j, Rules::LIST)) else { continue };
+        let Some(Ok(v)) = json.map(|j| strict_json::parse(j, Rules::LIST)) else { continue };
         let Kind::Array(items) = v.kind else { continue };
         for e in &items {
             let Some(s) = e.as_str() else { continue };
@@ -150,7 +151,7 @@ pub fn granted(listed: Option<&str>, trusted: Option<&str>) -> Option<String> {
 /// The names of a `"granted"` JSON array (non-strings and anything not an array: none).
 #[must_use]
 pub fn names(json: &str) -> Vec<String> {
-    match json::parse(json, Rules::LIST) {
+    match strict_json::parse(json, Rules::LIST) {
         Ok(v) => match v.kind {
             Kind::Array(items) => items.iter().filter_map(|e| e.as_str().map(str::to_owned)).collect(),
             _ => Vec::new(),
@@ -243,7 +244,7 @@ pub fn narrows(text: Option<&[u8]>, id: &str, key: &str, value: &str) -> bool {
         "accepted" => entry.and_then(|e| e.string("accepted")).flatten().is_some_and(|had| had == value),
         "granted" => {
             let had = entry.and_then(|e| e.raw("granted")).map(names).unwrap_or_default();
-            matches!(json::parse(value, Rules::LIST).map(|v| v.kind), Ok(Kind::Array(_)))
+            matches!(strict_json::parse(value, Rules::LIST).map(|v| v.kind), Ok(Kind::Array(_)))
                 && names(value).iter().all(|w| had.contains(w))
         }
         _ => false,

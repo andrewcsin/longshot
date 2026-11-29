@@ -1,17 +1,17 @@
 //! Which mods in a profile's `mods/` are in the emulators' layout, and not the one mod format the builder and the game
-//! read: a manifest mod, a folder with `mod.toml` or `mod.json` (docs/dev/reference/mods.md).
+//! read: a manifest mod, a folder with `mod.toml` (docs/dev/reference/mods.md).
 //!
 //! The emulators' layout is a folder holding `romfs/`, `exefs/` or `cheats/` (bare in `mods/` itself, a folder of it, or
-//! deeper, as emulators keep them: `local/<name>/`, `contents/<title id>/<name>/`), with no `mod.json`. Such a mod is
+//! deeper, as emulators keep them: `local/<name>/`, `contents/<title id>/<name>/`), with no `mod.toml`. Such a mod is
 //! converted once, at import, into a manifest mod (`Longshot.exe mod import <folder>`, the Mod API's modtool); until
 //! then nothing of it is built in or loaded, and the builder says so ([`needing_import`]: the `mod_needs_import`
 //! warning).
 
 use std::path::Path;
 
-/// A manifest mod's file, beside its own `romfs/`, `exefs/` and the rest: `mod.toml`, or `mod.json` (either one,
-/// [`mod_manifest`]).
-pub const MANIFEST: &str = "mod.toml or mod.json";
+/// A manifest mod's file, beside its own `romfs/`, `exefs/` and the rest: `mod.toml`
+/// ([`mod_manifest`]).
+pub const MANIFEST: &str = mod_manifest::NAME;
 /// The folders that make a folder a mod in the emulators' layout.
 pub const LAYOUT: [&str; 3] = ["romfs", "exefs", "cheats"];
 /// How deep below the mods folder a mod in the emulators' layout is looked for (the old loader's limit).
@@ -94,7 +94,7 @@ mod tests {
         ] {
             std::fs::create_dir_all(mods.join(m)).unwrap();
         }
-        std::fs::write(mods.join("manifest").join(mod_manifest::JSON), b"{}").unwrap();
+        std::fs::write(mods.join("manifest").join(mod_manifest::NAME), b"").unwrap();
         std::fs::write(mods.join("alpha/exefs"), b"a file, not a folder").unwrap();
         let found = needing_import(&mods);
         assert_eq!(found, ["Zed", "_off", "alpha", "contents/0100/name", "local/pack"]);

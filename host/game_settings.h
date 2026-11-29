@@ -1,9 +1,9 @@
-/* The game's settings as the host reads them (#2434 step d): the game owns every setting and keeps the latest snapshot
+/* The game's settings as the host reads them: the game owns every setting and keeps the latest snapshot
    (game/settings_abi.h LsSettings, game.h game_settings). A field is read per use, never kept: the snapshot behind the
    pointer is replaced at each change.
 
    Before the game's first snapshot (a test's host with no game) game_settings() is NULL and HOS_SETTING gives its
-   `otherwise`, the setting's default. The renderer answers no setting by number (#2434 f: no rx_option). */
+   `otherwise`, the setting's default. The renderer answers no setting by number (#2434: no rx_option). */
 #pragma once
 #include "../game/game.h"   /* (LsSettings, game/settings_abi.h, through the game's one header) */
 

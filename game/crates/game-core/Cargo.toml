@@ -21,6 +21,8 @@ thiserror.workspace = true
 fake = ["guest/fake", "host-sys/fake", "game-sites/fake", "cloth/fake"]
 
 [dev-dependencies]
+# (the prompts' codes checked against the font as the builder makes it: src/prompts/tests.rs)
+build-assets.workspace = true
 host-sys = { workspace = true, features = ["fake"] }
 guest = { workspace = true, features = ["fake"] }
 game-sites = { workspace = true, features = ["fake"] }

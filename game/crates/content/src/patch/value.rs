@@ -1,6 +1,6 @@
 //! A patch file's JSON values as the patches need them: [`crate::json::Json`] tells `1` from `1.0` only by value, but
 //! a patch makes a new value an int when it is written as a whole number and a float otherwise, and a 64-bit int
-//! needs its exact digits. So a patch file is read twice: first by [`crate::json::parse_with_members`], which checks
+//! needs its exact digits. So a patch file is read twice: first by [`strict_json::check`], which checks
 //! it by every rule and limit, then by [`Value`]'s reader here, which keeps how each number was written.
 
 use std::fmt;
@@ -65,7 +65,7 @@ impl Value {
     }
 }
 
-/// The text read again as [`Value`]s: only after [`crate::json`] has checked it, so this reader keeps no limit.
+/// The text read again as [`Value`]s: only after [`strict_json::check`] has checked it, so this reader keeps no limit.
 pub(crate) fn read(body: &[u8]) -> Option<Value> {
     serde_json::from_slice(body).ok()
 }

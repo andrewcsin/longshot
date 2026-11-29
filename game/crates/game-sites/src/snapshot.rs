@@ -1,4 +1,4 @@
-//! A mod's published snapshot: the values and small tables its `mod.json` declares (`"snapshot"`), which the hits of
+//! A mod's published snapshot: the values and small tables its `mod.toml` declares (`"snapshot"`), which the hits of
 //! its rules and handlers read on any thread.
 //!
 //! The mod's script builds a whole new snapshot each frame it changes something and publishes it with one pointer

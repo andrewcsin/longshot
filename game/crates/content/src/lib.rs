@@ -9,7 +9,7 @@
 //!
 //! The formats every part shares:
 //!
-//! - [`json`]: the strict JSON reader mods' files are read with, and a writer;
+//! - [`json`]: the tree of a JSON file a mod brings (read by [`strict_json`]), and a writer;
 //! - [`byml`]: BYML documents as a tree;
 //! - [`sarc`]: SARC archives, their members read, put and merged.
 //!
@@ -37,6 +37,7 @@ pub mod assets;
 pub mod bars;
 mod bin;
 pub mod byml;
+pub mod crc;
 pub mod evfl;
 pub mod json;
 pub mod layers;

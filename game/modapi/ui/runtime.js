@@ -9,13 +9,14 @@
 // It is one function expression (no `;` after it), called once a mod with:
 //
 //   native  the host's part (game/crates/script/src/natives.rs, the "ui" group): commit(ops) -> bool, onEvents(fn),
-//           frameCpuMs() (the mod's script CPU this frame so far, the render slice's; null or absent: the wall clock),
-//           and when the host has them requestFlush(fn) (fn called once at the end of this frame's update round) and settings
-//           ({get(id), set(id, value), onChange(fn), spec(id)}: longshot/settings' get and set, fn subscribed to its
-//           changed event, called with its payload { id, by } or, from an older host, the id, and a declared setting's
-//           description as JSON text for <SettingRow>, "null" for an id its manifest does not declare); without requestFlush a batch is
-//           committed from a promise job; project(x, y, z) -> { x, y, visible, depth } or null (ui.project's: the host's
-//           projection of this frame's view) and actorRef(v) -> [id, generation] or null (an Actor handle's, for a World's at)
+//           frameCpuMs() (the mod's script CPU this frame so far, the render slice's; null: the wall clock),
+//           sliceFibers() (the fake game's slice in components, 0 in the game), requestFlush(fn) (fn called once at the
+//           end of this frame's update round), settings ({get(id), set(id, value), onChange(fn), spec(id)}:
+//           longshot/settings' get and set, fn subscribed to its changed event, called with its payload { id, by }, and
+//           a declared setting's description as JSON text for <SettingRow>, "null" for an id its manifest does not
+//           declare), measure(text, style, def), hideGameHud(), project(x, y, z) -> { x, y, visible, depth } or null
+//           (ui.project's: the host's projection of this frame's view) and actorRef(v) -> [id, generation] or null (an
+//           Actor handle's, for a World's at)
 //   api     { game, longshot, permissions }: the mod's own (frozen) objects of the modules "longshot/game", "longshot"
 //           and "longshot/permissions" (its has(): a surface's permission is asked before a root is mounted)
 //
@@ -32,7 +33,7 @@
   "use strict";
   // (the built-ins it uses, taken once: the mod's own code runs later and may put its own names on its global)
   const ObjectC = Object, ArrayC = Array, ErrorC = Error, TypeErrorC = TypeError, JSONC = JSON, MapC = Map, SetC = Set,
-    WeakSetC = WeakSet, WeakMapC = WeakMap, DateNow = Date.now, PromiseC = Promise, StringC = String, SymbolC = Symbol,
+    WeakSetC = WeakSet, WeakMapC = WeakMap, DateNow = Date.now, StringC = String, SymbolC = Symbol,
     RangeErrorC = RangeError, MathC = Math;
   const freezeOne = ObjectC.freeze, isArray = ArrayC.isArray, is = ObjectC.is, keysOf = ObjectC.keys,
     hasOwn = ObjectC.prototype.hasOwnProperty, define = ObjectC.defineProperty, protoOf = ObjectC.getPrototypeOf,
@@ -54,14 +55,12 @@
   // renders: past it, a component still to render (made, or given new props) renders at the next flush, its host nodes
   // as they were till then, so a page built whole, or a big tree drawn again, takes a few frames and the frame, its
   // commit and the collector after the slice, stays under the warning. Each flush renders at least one fiber, so it
-  // always gets there. (With no frameCpuMs, the wall clock's whole ms: SLICE_MS of it.)
+  // always gets there. (Where frameCpuMs is null, the wall clock's whole ms: SLICE_MS of it.)
   const SLICE_CPU_MS = 1, SLICE_LOOK = 4, SLICE_MS = 1;
-  const BY_CPU = hasOwn.call(native, "frameCpuMs") && typeof native.frameCpuMs === "function"
-    && typeof native.frameCpuMs() === "number";
+  const BY_CPU = typeof native.frameCpuMs() === "number";
   // (under mod test's fake game, a count of components instead (native sliceFibers, 0 in the game): the wall clock's
   //  2 ms is stretched by a busy PC, so a test's page took more frames there; a count is the same on every PC)
-  const SLICE_FIBERS = hasOwn.call(native, "sliceFibers") && typeof native.sliceFibers === "function"
-    ? native.sliceFibers() : 0;
+  const SLICE_FIBERS = native.sliceFibers();
 
   // ---- elements ----
 
@@ -745,6 +744,44 @@
     return true;
   }
 
+  /** A component's props, its default test (memo's isEqual aside): the same keys, each value the same by Object.is,
+   *  or two arrays whose items are, or two elements of one type and key whose props are, a few levels down. So
+   *  <Line style={[s.small, s.muted]}>{text}</Line> made anew by a parent drawn again is the same, and its subtree is
+   *  not drawn again; a new function (an arrow made in the render) or a new object is not the same. Nothing is made. */
+  function sameParts(a, b, depth) {
+    const d = depth || 0;
+    let n = 0;
+    for (const k in a) {
+      if (!hasOwn.call(a, k))
+        continue;
+      n++;
+      if (!hasOwn.call(b, k) || !samePart(a[k], b[k], d))
+        return false;
+    }
+    for (const k in b)
+      if (hasOwn.call(b, k))
+        n--;
+    return n === 0;
+  }
+
+  function samePart(a, b, depth) {
+    if (is(a, b))
+      return true;
+    if (a === null || b === null || typeof a !== "object" || typeof b !== "object" || depth >= 8)
+      return false;
+    if (isArray(a)) {
+      if (!isArray(b) || a.length !== b.length)
+        return false;
+      for (let i = 0; i < a.length; i++)
+        if (!samePart(a[i], b[i], depth + 1))
+          return false;
+      return true;
+    }
+    // (an element: its type, key and props; a Canvas's draw list, a symbol's prop, by itself)
+    return a[ELEMENT] === true && b[ELEMENT] === true && a.type === b.type && a.key === b.key
+      && a.props[DRAW] === b.props[DRAW] && sameParts(a.props, b.props, depth + 1);
+  }
+
   /** A Text's text: its children, which are strings and numbers only */
   function textOf(children) {
     if (typeof children === "string")   // (the common case: one string, no walk)
@@ -852,9 +889,10 @@
       hostBody(f, el.props, false);
       return;
     }
-    // a component: again only when it is dirty or its props changed (shallowly; a List's item by its own fields too)
+    // a component: again only when it is dirty or its props changed (sameParts: arrays and elements by their parts; a
+    // List's item by its own fields too)
     // (memo's: its own test of the props, by default each prop's value by its parts)
-    const same = f.type === ListItem ? sameItem : f.type[MEMO] || shallowEqual;
+    const same = f.type === ListItem ? sameItem : f.type[MEMO] || sameParts;
     if (!f.dirty && same(f.props, el.props))
       return;
     f.props = el.props;
@@ -1300,24 +1338,62 @@
   }
 
   /** `now` with each part equal by value to `was`'s taken from `was` (`was` itself when nothing changed): what did not
-   *  change keeps its objects, so a memo'd component given it is not drawn again. JSON-like values. */
+   *  change keeps its objects, so a memo'd component given it is not drawn again. JSON-like values (plain objects and
+   *  arrays; anything else, such as a Map, is `now`'s own). Nothing is made while the parts are the same (an idle read
+   *  costs its comparison, no garbage): a copy is begun at the first part that differs, the ones before it `was`'s */
   function shareValue(was, now) {
     if (was === now || typeof was !== "object" || typeof now !== "object" || was === null || now === null)
       return now;
-    if (ArrayC.isArray(now) !== ArrayC.isArray(was))
+    const arr = isArray(now);
+    if (arr !== isArray(was))
       return now;
-    if (ArrayC.isArray(now)) {
-      const out = now.map((v, i) => shareValue(was[i], v));
-      return out.length === was.length && out.every((v, i) => v === was[i]) ? was : out;
+    if (arr) {
+      const n = now.length;
+      let out = null;
+      for (let i = 0; i < n; i++) {
+        const v = shareValue(i < was.length ? was[i] : undefined, now[i]);
+        if (out === null && (i >= was.length || v !== was[i]))
+          out = was.slice(0, i);
+        if (out !== null)
+          out.push(v);
+      }
+      return out !== null ? out : n === was.length ? was : was.slice(0, n);
     }
-    const out = {};
-    const keys = ObjectC.keys(now);
-    let same = keys.length === ObjectC.keys(was).length;
-    for (const k of keys) {
-      out[k] = shareValue(was[k], now[k]);
-      same = same && hasOwn.call(was, k) && out[k] === was[k];
+    if (!plain(now) || !plain(was))
+      return now;
+    let out = null, n = 0;
+    for (const k in now) {
+      if (!hasOwn.call(now, k))
+        continue;
+      const v = shareValue(hasOwn.call(was, k) ? was[k] : undefined, now[k]);
+      if (out === null && (!hasOwn.call(was, k) || v !== was[k])) {
+        out = {};
+        let j = 0;
+        for (const p in now) {   // (the n keys before this one: each was's, the same)
+          if (j === n)
+            break;
+          if (hasOwn.call(now, p)) {
+            out[p] = was[p];
+            j++;
+          }
+        }
+      }
+      if (out !== null)
+        out[k] = v;
+      n++;
     }
-    return same ? was : out;
+    if (out !== null)
+      return out;
+    for (const k in was)
+      if (hasOwn.call(was, k))
+        n--;
+    if (n === 0)
+      return was;
+    out = {};   // (was had more keys: now's, each was's value)
+    for (const k in now)
+      if (hasOwn.call(now, k))
+        out[k] = was[k];
+    return out;
   }
 
   /** The useHost hooks an event or a deps change marked since the last flush, read again there (a throw is the component's fault) */
@@ -1384,17 +1460,13 @@
   /** [value, set] of one of the mod's declared settings (its manifest's "settings", spec 11.5) */
   function useSetting(id) {
     const [hk, first] = hook("useSetting", "useSetting");
-    const s = hasOwn.call(native, "settings") ? native.settings : undefined;   // (its own, never one inherited)
-    if (!s)
-      throw new L.NotAvailableError("useSetting: this build has no settings for mods yet (spec 11.5)", {});
+    const s = native.settings;
     if (first) {
       hk.watch = settingWatchers;
       settingWatchers.add(hk);
       if (!settingsWired) {
         settingsWired = true;
-        s.onChange((changed) => {
-          const id = typeof changed === "string" ? changed : changed !== null && typeof changed === "object"
-            ? changed.id : undefined;
+        s.onChange(({ id }) => {
           for (const w of settingWatchers)
             if (w.id === id && w.f.alive)
               markDirty(w.f);
@@ -1722,10 +1794,7 @@
     if (flushRequested)
       return;
     flushRequested = true;
-    if (hasOwn.call(native, "requestFlush") && typeof native.requestFlush === "function")
-      native.requestFlush(flush);
-    else
-      PromiseC.resolve().then(flush);
+    native.requestFlush(flush);
   }
 
   /**
@@ -2027,18 +2096,13 @@
   /** settingSpec(id): one of the mod's declared settings as its row takes it ({ id, type, label, help, options, min, max,
    *  step, unit, maxLength, secret, restart }), null for an id its manifest does not declare: the kit's SettingRow reads it */
   function settingSpec(id) {
-    const s = hasOwn.call(native, "settings") ? native.settings : undefined;
-    if (!s || typeof s.spec !== "function")
-      throw new L.NotAvailableError("settingSpec: this build has no declared settings' rows for mods (spec 11.5)", {});
-    return JSONC.parse(s.spec(StringC(id)));
+    return JSONC.parse(native.settings.spec(StringC(id)));
   }
 
   /** measure(text, style?): text's size as the game lays it out ({ width, height }, virtual px): its fonts, its
    *  shaping and its line height, in a style (an id of styles(), an object, or an array of them: their properties
    *  merged, later ones winning), on one line per line of the text */
   function measure(text, style) {
-    if (typeof native.measure !== "function")
-      throw new L.NotAvailableError("measure: this game build cannot measure text", { feature: "ui.measure" });
     const t = wellFormed(typeof text === "string" ? text : StringC(text));
     let sid = null;
     if (style !== undefined && style !== null) {
@@ -2271,13 +2335,9 @@
 
   /** Hides the game's own HUD (hearts, buttons, map) while the handle lives: a photo mode's (camera.write). The host gives
    *  `native.hideGameHud()` (a function that shows it again, api::services::ui: the game's 2D layer, counted with
-   *  every mod's hides) where the game's HUD can be hidden; without it, this build cannot, and the call says so */
+   *  every mod's hides) */
   function hideGameHud() {
-    const hide = hasOwn.call(native, "hideGameHud") ? native.hideGameHud : undefined;   // (its own, never one inherited)
-    if (typeof hide !== "function")
-      throw new L.NotAvailableError("hideGameHud: this game build cannot hide its HUD for a mod yet",
-        { feature: "ui.hideGameHud" });
-    let show = hide();   // (throws PermissionError without camera.write: the host's check)
+    let show = native.hideGameHud();   // (throws PermissionError without camera.write: the host's check)
     const handle = {
       release() {
         if (show) {
@@ -2315,11 +2375,11 @@
         + JSONC.stringify(v));
     }
     if (v !== null && typeof v === "object" && !isArray(v)) {
-      const ref = typeof native.actorRef === "function" ? native.actorRef(v) : null;
+      const ref = native.actorRef(v);
       if (isArray(ref))
         return { actor: { id: ref[0], generation: ref[1] } };
       if (hasOwn.call(v, "actor") && v.actor !== null && typeof v.actor === "object") {
-        const r = typeof native.actorRef === "function" ? native.actorRef(v.actor) : null;
+        const r = native.actorRef(v.actor);
         if (isArray(r))
           return { actor: { id: r[0], generation: r[1] } };
       }
@@ -2356,8 +2416,6 @@
       throw new L.PermissionError("longshot/ui project(): needs the permission \"state.read\": its manifest's (mod.toml) "
         + "\"permissions\" must ask for it, and the player must grant it", { permission: "state.read" });
     const v = vec3(position, "project()'s position");
-    if (typeof native.project !== "function")
-      throw new L.NotAvailableError("project: this game build cannot place a point on the screen", { feature: "ui.project" });
     const r = native.project(v.x, v.y, v.z);
     if (r === null || r === undefined)
       return null;
@@ -2380,7 +2438,7 @@
 
   // (UI's: docs/modding/ui.md; its kit is longshot/ui/kit, TypeScript over these)
   const ui = {
-    h, Fragment, mount, memo, styles, measure, settingSpec,
+    h, Fragment, mount, memo, share: shareValue, styles, measure, settingSpec,
     useState, useReducer, useRef, useMemo, useEffect, useGame, useSetting, useEvent, useHost, useFrame,
     Box: E.Box, Text: E.Text, Image: E.Image, Icon: E.Icon, Pressable: E.Pressable, List: VirtualList,
     Slider: E.Slider, Choice: E.Choice, Keybind: E.Keybind, TextInput: E.TextInput, Scroll: E.Scroll, Canvas,

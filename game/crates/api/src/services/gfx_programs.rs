@@ -1,4 +1,4 @@
-//! `gfx.programs` (#2434 step 0): a mod's hooks on the game's own graphics programs, each by the program's key (16
+//! `gfx.programs`: a mod's hooks on the game's own graphics programs, each by the program's key (16
 //! hex digits, the renderer's log's), each its own permission: a watch (`watch`, `seen`: `gfx.seen`), an effect after
 //! a program's draws (`afterDraw`: `gfx.afterdraw` and `gfx.shader`; an [`Effect`](super::gfx) of the gfx service's,
 //! at [`EffectPoint::AfterDraw`]), a depth bias (`overridePipeline`: `gfx.pipeline`), a curve in place of a tone map

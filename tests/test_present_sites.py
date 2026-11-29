@@ -67,7 +67,7 @@ def table():
         short = callback.removeprefix("hos_site_")
         check('site: "%s", handler: Handler::C(host_sys::sites::%s())' % (name, short) in engine,
               "game_core::engine does not install %s on %s" % (callback, name))
-        check("%s => %s;" % (short, callback) in read("game/crates/host-sys/src/lib.rs"),
+        check("%s => %s;" % (short, callback) in read("game/crates/host-sys/src/sites.rs"),
               "host-sys has no host_sys::sites::%s" % short)
         check("int %s(Ctx *c);" % callback in read("host/game_host.h"), "game_host.h does not declare " + callback)
     rows = tomllib.loads(read("game/sites/sites.toml"))["location"]

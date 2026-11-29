@@ -88,7 +88,7 @@ struct Lists {
 
 static HANDLE: OnceLock<MenuHandle> = OnceLock::new();
 static LISTS: Mutex<Option<Lists>> = Mutex::new(None);
-/// The control bridge's list: every setting, the area mods' too (#2434 f: the bridge sets them through the settings
+/// The control bridge's list: every setting, the area mods' too (#2434: the bridge sets them through the settings
 /// service, not the renderer's rows).
 static CONTROL_LISTS: Mutex<Option<Lists>> = Mutex::new(None);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -112,10 +112,7 @@ fn startup_rows() -> Arc<Vec<MenuRow>> {
     Arc::clone(ROWS.get_or_init(|| {
         // (the run's values over the file's: the renderer reads its start's rows here before the first publish,
         // game_setting_get)
-        let options: std::sync::Arc<dyn api::settings::OptionsFile> = match crate::options::early_doc() {
-            Some(doc) => doc,
-            None => crate::options::options(),
-        };
+        let options: std::sync::Arc<dyn api::settings::OptionsFile> = crate::options::early_doc();
         let mut rows: Vec<MenuRow> = Vec::new();
         for man in crate::registry::NATIVE_MODS.iter().map(api::mods::NativeMod::manifest) {
             for d in man.settings.iter() {
@@ -197,7 +194,8 @@ fn build(generation: u64, from: Arc<Vec<MenuRow>>, every: bool) -> Arc<Built> {
         p
     };
     let mut rows = Vec::with_capacity(from.len());
-    // (the area mods' settings are the renderer's own rows until the menu mod lays them out, #2434 step e: not twice)
+    // (without `every`, the area mods' settings are left out: the renderer asks this list only for other mods'
+    // settings by key, menu_game_setting)
     for r in from.iter().filter(|r| every || !api::settings::AREA_MODS.contains(&r.mod_id.as_str())) {
         let (k, lo, mut hi, step) = kind_of(&r.kind);
         let (choice_ptrs, n) = match &r.kind {
@@ -425,7 +423,7 @@ pub unsafe extern "C" fn game_setting_text(key: *const c_char, value: c_int, out
     unsafe { put_text(&text, out, cap) };
 }
 
-/// The settings not at their defaults, as a bug report says them (#2434 f: the game's, every mod's): a line each,
+/// The settings not at their defaults, as a bug report says them (#2434: the game's, every mod's): a line each,
 /// `<label>: <value> (default: <value>)`.
 #[must_use]
 pub fn changed_text(rows: &[MenuRow]) -> String {
@@ -490,7 +488,7 @@ mod tests {
 
     /// Every system mod's row keeps the place it had on screen (the Game settings mod's table, gone now that each
     /// declaration says its own): tests/menu_places.tsv, by key, owner, tab, section, order and anchor. A script system
-    /// mod's row is its `mod.json`'s setting with that `place`.
+    /// mod's row is its `mod.toml`'s setting with that `place`.
     #[test]
     fn every_system_mods_row_keeps_its_place() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

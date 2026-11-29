@@ -288,45 +288,22 @@ pub enum ArgType {
     F64,
 }
 
+named_enum::named_enum!(ArgType {
+    Ptr => "ptr",
+    U64 => "u64",
+    I64 => "i64",
+    U32 => "u32",
+    I32 => "i32",
+    U16 => "u16",
+    I16 => "i16",
+    U8 => "u8",
+    I8 => "i8",
+    Bool => "bool",
+    F32 => "f32",
+    F64 => "f64",
+});
+
 impl ArgType {
-    pub(crate) const ALL: [ArgType; 12] = [
-        ArgType::Ptr,
-        ArgType::U64,
-        ArgType::I64,
-        ArgType::U32,
-        ArgType::I32,
-        ArgType::U16,
-        ArgType::I16,
-        ArgType::U8,
-        ArgType::I8,
-        ArgType::Bool,
-        ArgType::F32,
-        ArgType::F64,
-    ];
-
-    /// Its name in a table.
-    pub fn name(self) -> &'static str {
-        match self {
-            ArgType::Ptr => "ptr",
-            ArgType::U64 => "u64",
-            ArgType::I64 => "i64",
-            ArgType::U32 => "u32",
-            ArgType::I32 => "i32",
-            ArgType::U16 => "u16",
-            ArgType::I16 => "i16",
-            ArgType::U8 => "u8",
-            ArgType::I8 => "i8",
-            ArgType::Bool => "bool",
-            ArgType::F32 => "f32",
-            ArgType::F64 => "f64",
-        }
-    }
-
-    /// The type of that name (`"f32"`).
-    pub fn by_name(s: &str) -> Option<ArgType> {
-        ArgType::ALL.into_iter().find(|t| t.name() == s)
-    }
-
     fn parse(s: &str) -> Option<ArgType> {
         Self::by_name(s)
     }
@@ -858,12 +835,12 @@ fn flag(raw: &Table, key: &str, default: bool) -> Result<bool, String> {
 /// the sites the engine's own features own (the rows with `engine`), for the rule on who may change
 /// the outcome on a worker thread; `None` leaves that rule out.
 pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site, String> {
-    let kind = match raw.get("kind") {
-        None => "code",
-        Some(Value::String(s)) if s == "code" || s == "vslot" => s.as_str(),
+    let vslot = match raw.get("kind") {
+        None => false,
+        Some(Value::String(s)) if s == "code" || s == "vslot" => s == "vslot",
         other => return Err(format!("kind {}: one of code, vslot", repr(other))),
     };
-    let known = if kind == "code" { code_keys() } else { vslot_keys() };
+    let known = if vslot { vslot_keys() } else { code_keys() };
     let unknown = unknown_keys(raw, &known);
     if !unknown.is_empty() {
         let mut unknown = unknown;
@@ -949,7 +926,7 @@ pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site
         located: true,
         kind,
     };
-    if kind == "vslot" {
+    if vslot {
         if shape == Shape::Filter {
             return Err("a vslot site is an event or a data rule (it runs on the caller's thread)".into());
         }
@@ -1513,7 +1490,7 @@ pub fn parse_rows(text: &str, place: &str, references: bool) -> Result<Vec<Row>,
                 if !references {
                     return Err(err(
                         "site: a row naming another owner's site is a player mod's; a built-in mod lists the core's \
-                         sites it uses in its mod.json's sites"
+                         sites it uses in its mod.toml's sites"
                             .into(),
                     ));
                 }

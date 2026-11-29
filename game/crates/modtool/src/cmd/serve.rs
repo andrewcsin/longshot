@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn requests_are_answered_with_their_events() {
         let s = Scratch::new("serve-run");
-        s.write("mods/a/mod.json", r#"{"id": "me/a", "name": "A", "version": "1.0.0"}"#);
+        s.write("mods/a/mod.toml", crate::testing::toml_of(r#"{"id": "me/a", "name": "A", "version": "1.0.0"}"#));
         s.write("profile.json", r#"{"mods": [{"id": "me/a", "path": "mods/a", "on": true}]}"#);
         let mut b = FakeBuilder::new("serve-run");
         b.profile_dir = Some(s.path().to_path_buf());

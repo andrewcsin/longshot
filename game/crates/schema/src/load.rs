@@ -207,6 +207,7 @@ pub(crate) fn schema_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, SchemaE
 /// generate.py's `schema_hash`: SHA-256 over each file, by name: its name, a NUL, its bytes with CR LF made LF, a NUL.
 #[must_use]
 pub fn schema_hash(files: &[(String, Vec<u8>)]) -> String {
+    use crate::sha256::Digest as _;
     let mut h = crate::sha256::Sha256::new();
     for (name, bytes) in files {
         h.update(name.as_bytes());
@@ -220,7 +221,7 @@ pub fn schema_hash(files: &[(String, Vec<u8>)]) -> String {
         h.update(&text);
         h.update(b"\0");
     }
-    h.hex()
+    format!("{:x}", h.finalize())
 }
 
 fn default_module(ns: &str) -> String {

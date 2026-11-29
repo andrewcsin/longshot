@@ -93,17 +93,27 @@ impl Parsed {
     }
 }
 
+/// A line of the build's `exefs_switch.txt` that is not one of the build's.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("line {line}: not one of the build's ({text:?})")]
+pub struct SwitchError {
+    /// Its number, from 1.
+    pub line: usize,
+    /// The line.
+    pub text: String,
+}
+
 /// The build's `exefs_switch.txt` (`switch <n> <mod>`, then `write <hex offset> <hex byte> <game or n>`, tab-separated),
 /// or why it cannot be used: a line out of shape, a switch not numbered in order, a byte of a switch it does not name,
 /// more than [`SWITCH_MAX`] switches, an offset past 32 bits. The whole table or none: a byte left out would leave a
 /// mod half switched.
-pub fn parse(text: &str) -> Result<Parsed, String> {
+pub fn parse(text: &str) -> Result<Parsed, SwitchError> {
     let mut p = Parsed::default();
     for (k, line) in text.lines().enumerate() {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let bad = || format!("line {}: not one of the build's ({line:?})", k + 1);
+        let bad = || SwitchError { line: k + 1, text: line.to_owned() };
         let f: Vec<&str> = line.split('\t').collect();
         match f[..] {
             ["switch", n, m] if !m.is_empty() => {

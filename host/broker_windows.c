@@ -45,7 +45,7 @@
 
 #include "broker.h"
 #include "broker_frame.h"
-#include "broker_grants.h"   /* (where the mods' own mod.json are: each network grant is held to its mod's) */
+#include "broker_grants.h"   /* (where the mods' own mod.toml are: each network grant is held to its mod's) */
 #include "broker_trust.h"    /* (the profile's trust.json: a grant the confined game takes back, kept by the broker) */
 #include "../game/game.h"    /* (game_trust_record: the change checked and written by the game side's reader) */
 /* (mods' network: the engine's files come with it, game/DESIGN.md "The together step's network and IPC"; without them no net

@@ -339,17 +339,7 @@ impl SchemaBuilder {
     fn node(&mut self, m: &Model, cat: &str, i: usize) -> bool {
         let rec = &m.nodes[i].rec;
         let ty = u16::from_le_bytes([rec[0], rec[1]]);
-        let name = match ty {
-            0 => match m.str_bytes(u32_at(rec, 8).unwrap_or(0)) {
-                Some(n) => String::from_utf8_lossy(n).into_owned(),
-                None => return true,
-            },
-            1 | 2 | 3 | 6 | 7 => format!("#{ty}"),
-            _ => return true,
-        };
-        if name.is_empty() {
-            return true;
-        }
+        let Some(name) = class_name(m, rec, ty) else { return true };
         let key = (cat.to_owned(), name);
         if !self.cls.contains_key(&key) && self.cls.len() >= CLASSES_MAX {
             return false;
@@ -383,36 +373,7 @@ impl SchemaBuilder {
                 None => return true,
             }
         }
-        let mut sig = String::new();
-        let mut shape: [Vec<Param>; 3] = Default::default();
-        for (w, entries) in tables.iter().enumerate() {
-            let (t, out) = (type_of_table(w), table_of(m, w).3);
-            let kind = if w < 6 {
-                0
-            } else if out {
-                2
-            } else {
-                1
-            };
-            for e in entries {
-                let mask = if out { 0x7FFF_FFFF } else { 0xFFFF_FFFF };
-                let pn = m.str_bytes(u32_at(e, 0).unwrap_or(0) & mask).map(|s| String::from_utf8_lossy(s).into_owned());
-                let pc = if t == T_PTR && (w < 6 || out) {
-                    m.str_bytes(u32_at(e, 4).unwrap_or(0)).map(|s| String::from_utf8_lossy(s).into_owned())
-                } else {
-                    None
-                };
-                let letter = if w < 6 {
-                    'p'
-                } else if out {
-                    'o'
-                } else {
-                    'i'
-                };
-                let _ = writeln!(sig, "{letter}{t} {} {}", pn.as_deref().unwrap_or("?"), pc.as_deref().unwrap_or("-"));
-                shape[kind].push(Param { t, name: pn.unwrap_or_else(|| "?".to_owned()), cls: pc });
-            }
-        }
+        let (sig, shape) = shape_of(m, &tables);
         match &c.sig {
             None => {
                 c.sig = Some(sig);
@@ -427,47 +388,9 @@ impl SchemaBuilder {
             }
             Some(_) => {}
         }
-        // Its values: an immediate not bound (to the blackboard or an expression); an input neither connected nor
-        // bound.
-        let (mut ki, mut kin) = (0, 0);
-        for (w, entries) in tables.iter().enumerate() {
-            let (t, out) = (type_of_table(w), table_of(m, w).3);
-            if out {
-                continue;
-            }
-            for e in entries {
-                if w < 6 {
-                    if t != T_PTR && u32_at(e, 4).unwrap_or(0) & 0x8000_0000 == 0 {
-                        c.hp[ki].add(&token(m, t, &e[8..]));
-                    }
-                    ki += 1;
-                } else {
-                    let src = if t == T_PTR { 8 } else { 4 };
-                    let fl = u32_at(e, src + 4).unwrap_or(0);
-                    if t != T_PTR && u16_at(e, src) == Some(0xFFFF) && fl & 0x8000_0000 == 0 {
-                        let tok = token(m, t, &e[12..]);
-                        if fl & 0x0100_0000 != 0 {
-                            c.hin[kin].add(&tok);
-                        }
-                        c.hall[kin].add(&tok);
-                    }
-                    kin += 1;
-                }
-            }
-        }
-        // Its children: by slot name (a class of the game's code).
+        count_values(c, m, &tables);
         if ty == 0 {
-            for k in 0..m.link_count(i, 2) {
-                let Some(e) = m.link(i, 2, k) else { break };
-                if e.len() != 8 {
-                    c.odd_child = true;
-                }
-                let Some(sn) = m.str_bytes(u32_at(e, 4).unwrap_or(u32::MAX)) else { continue };
-                let sn = String::from_utf8_lossy(sn);
-                if !c.slots.iter().any(|s| *s == sn) {
-                    c.slots.push(sn.into_owned());
-                }
-            }
+            add_slots(c, m, i);
         }
         true
     }
@@ -534,6 +457,91 @@ impl SchemaBuilder {
     fn def_of(&self, c: &Cls) -> Option<&Node> {
         let (_, d) = self.defs.iter().find(|(cat, _)| *cat == c.cat)?;
         d.get(&c.name)
+    }
+}
+
+/// A node's class name: its class's (type 0) or `#<type>` for a built-in kind; `None` for a node of no class.
+fn class_name(m: &Model, rec: &[u8], ty: u16) -> Option<String> {
+    let name = match ty {
+        0 => String::from_utf8_lossy(m.str_bytes(u32_at(rec, 8).unwrap_or(0))?).into_owned(),
+        1 | 2 | 3 | 6 | 7 => format!("#{ty}"),
+        _ => return None,
+    };
+    (!name.is_empty()).then_some(name)
+}
+
+/// A node's shape: each parameter, input and output by type and name (a pointer's class), as a signature's lines and
+/// by kind.
+fn shape_of(m: &Model, tables: &[Vec<&[u8]>]) -> (String, [Vec<Param>; 3]) {
+    let mut sig = String::new();
+    let mut shape: [Vec<Param>; 3] = Default::default();
+    for (w, entries) in tables.iter().enumerate() {
+        let (t, out) = (type_of_table(w), table_of(m, w).3);
+        let (kind, letter) = if w < 6 {
+            (0, 'p')
+        } else if out {
+            (2, 'o')
+        } else {
+            (1, 'i')
+        };
+        for e in entries {
+            let mask = if out { 0x7FFF_FFFF } else { 0xFFFF_FFFF };
+            let pn = m.str_bytes(u32_at(e, 0).unwrap_or(0) & mask).map(|s| String::from_utf8_lossy(s).into_owned());
+            let pc = if t == T_PTR && (w < 6 || out) {
+                m.str_bytes(u32_at(e, 4).unwrap_or(0)).map(|s| String::from_utf8_lossy(s).into_owned())
+            } else {
+                None
+            };
+            let _ = writeln!(sig, "{letter}{t} {} {}", pn.as_deref().unwrap_or("?"), pc.as_deref().unwrap_or("-"));
+            shape[kind].push(Param { t, name: pn.unwrap_or_else(|| "?".to_owned()), cls: pc });
+        }
+    }
+    (sig, shape)
+}
+
+/// Counts a node's values in its class's histograms: an immediate not bound (to the blackboard or an expression); an
+/// input neither connected nor bound.
+fn count_values(c: &mut Cls, m: &Model, tables: &[Vec<&[u8]>]) {
+    let (mut ki, mut kin) = (0, 0);
+    for (w, entries) in tables.iter().enumerate() {
+        let (t, out) = (type_of_table(w), table_of(m, w).3);
+        if out {
+            continue;
+        }
+        for e in entries {
+            if w < 6 {
+                if t != T_PTR && u32_at(e, 4).unwrap_or(0) & 0x8000_0000 == 0 {
+                    c.hp[ki].add(&token(m, t, &e[8..]));
+                }
+                ki += 1;
+            } else {
+                let src = if t == T_PTR { 8 } else { 4 };
+                let fl = u32_at(e, src + 4).unwrap_or(0);
+                if t != T_PTR && u16_at(e, src) == Some(0xFFFF) && fl & 0x8000_0000 == 0 {
+                    let tok = token(m, t, &e[12..]);
+                    if fl & 0x0100_0000 != 0 {
+                        c.hin[kin].add(&tok);
+                    }
+                    c.hall[kin].add(&tok);
+                }
+                kin += 1;
+            }
+        }
+    }
+}
+
+/// Adds node `i`'s children's slot names to its class (a class of the game's code).
+fn add_slots(c: &mut Cls, m: &Model, i: usize) {
+    for k in 0..m.link_count(i, 2) {
+        let Some(e) = m.link(i, 2, k) else { break };
+        if e.len() != 8 {
+            c.odd_child = true;
+        }
+        let Some(sn) = m.str_bytes(u32_at(e, 4).unwrap_or(u32::MAX)) else { continue };
+        let sn = String::from_utf8_lossy(sn);
+        if !c.slots.iter().any(|s| *s == sn) {
+            c.slots.push(sn.into_owned());
+        }
     }
 }
 
@@ -1038,28 +1046,8 @@ impl Adding<'_> {
     /// One new node, add[k] (its index nold + k).
     fn add_one(&mut self, k: usize, d: &Json, schema: &[u8], cat: &str) -> Result<(), AddError> {
         let what = format!("add[{k}] ({})", self.ids[k]);
-        let jstr = |key: &str| d.get(key).and_then(Json::as_str);
-        let (kind, cls) = (jstr("kind"), jstr("class"));
-        let (ty, name): (u16, String) = match (kind, cls) {
-            (Some(_), Some(_)) => {
-                return Err(AddError::Class(format!("{what}: a new node has a \"kind\" or a \"class\", not both")));
-            }
-            (Some(kind), None) => match KINDS.iter().find(|(n, _)| *n == kind) {
-                Some(&(_, t)) => (t, format!("#{t}")),
-                None => {
-                    return Err(AddError::Class(format!(
-                        "{what}: \"kind\" is sequence, simultaneous, selector.bool, selector.int or selector.random"
-                    )));
-                }
-            },
-            // (the C kept a class's name in 160 bytes)
-            (None, Some(cls)) => (0, cut(cls, 159).to_owned()),
-            (None, None) => {
-                return Err(AddError::Class(format!(
-                    "{what}: a new node has a \"kind\" (a built-in) or a \"class\" (one of the game's)"
-                )));
-            }
-        };
+        let kind = d.get("kind").and_then(Json::as_str);
+        let (ty, name) = node_type(&what, kind, d.get("class").and_then(Json::as_str))?;
         let shown = kind.unwrap_or(&name).to_owned();
         let c = schema_class(schema, cat, &name);
         if !c.found {
@@ -1072,39 +1060,29 @@ impl Adding<'_> {
         if c.denied {
             return Err(AddError::Class(format!("{what}: {shown} may not be a new node: {}", c.why)));
         }
-        // Its parameters and inputs: each named one its class's, of its type.
         let params = d.get("params");
         let inputs = d.get("inputs");
-        for pk in 0..2 {
-            let Some(given) = (if pk == 1 { inputs } else { params }) else { continue };
-            let Some(members) = given.as_object() else {
-                let which = if pk == 1 { "inputs" } else { "params" };
-                return Err(AddError::Param(format!("{what}: \"{which}\" is an object of names and values")));
-            };
-            for (key, _) in members {
-                if c.p[pk].iter().any(|p| p.name == *key) {
-                    continue;
-                }
-                let other = c.p[1 - pk].iter().any(|p| p.name == *key);
-                let hint = match (other, pk) {
-                    (false, _) => "",
-                    (true, 1) => ": it is a parameter, in \"params\"",
-                    (true, _) => ": it is an input, in \"inputs\"",
-                };
-                let list = if c.p[pk].is_empty() {
-                    "none".to_owned()
-                } else {
-                    c.p[pk].iter().map(|p| format!("{} {}", TNAME[p.t], p.name)).collect::<Vec<_>>().join(", ")
-                };
-                let (one, many) = if pk == 1 { ("input", "inputs") } else { ("parameter", "parameters") };
-                return Err(AddError::Param(format!(
-                    "{what}: {shown} has no {one} \"{}\"{hint} (its {many}: {list})",
-                    cut(key, 80)
-                )));
-            }
-        }
-        // The node's body: its parameters (each of its class's, in its order), inputs, outputs; then its children.
+        check_members(&c, params, inputs, &what, &shown)?;
         let mut body = vec![0u8; BODY];
+        self.put_members(&mut body, &c, params, inputs, &what, &shown)?;
+        let (ents, esz) = self.child_entries(ty, d, &c, &what, &name, kind.unwrap_or(""))?;
+        if ty != 0 && ty != 1 && ty != 6 && d.get("cases").is_some() {
+            return Err(AddError::Children(format!("{what}: \"cases\" is a selector.int's")));
+        }
+        self.append_node(k, ty, &name, body, &ents, esz)
+    }
+
+    /// The node's body: its parameters (each of its class's, in its order), inputs and outputs, each type's put in the
+    /// model's arrays and counted in `body`.
+    fn put_members(
+        &mut self,
+        body: &mut [u8],
+        c: &SClass<'_>,
+        params: Option<&Json>,
+        inputs: Option<&Json>,
+        what: &str,
+        shown: &str,
+    ) -> Result<(), AddError> {
         for pk in 0..3 {
             let given = match pk {
                 0 => params,
@@ -1121,163 +1099,242 @@ impl Adding<'_> {
                 let first = (arr_len / sz) as u32;
                 let mut count = 0u32;
                 for p in c.p[pk].iter().filter(|p| p.t == t) {
-                    let mut e = [0u8; 24];
-                    let role = ["parameter", "input", "output"][pk];
-                    let w = format!("{what}: {shown}'s {role} {}", p.name);
-                    let s = self.m.string(&p.name);
-                    put_u32(&mut e, 0, s);
-                    if pk == 2 {
-                        if t == T_PTR {
-                            let pc = self.m.string(&p.cls);
-                            put_u32(&mut e, 4, pc);
-                        }
-                    } else {
-                        if t == T_PTR {
-                            return Err(AddError::Param(format!("{w} is a pointer: a new node cannot have one yet")));
-                        }
-                        let v = given.and_then(|g| g.get(&p.name));
-                        let val = if pk == 0 { 8 } else { 12 };
-                        if pk == 1 {
-                            put_u16(&mut e, 4, 0xFFFF);
-                            put_u16(&mut e, 6, 0);
-                            put_u32(&mut e, 8, if v.is_some() { F_GIVEN } else { F_DEFAULT });
-                        }
-                        if let Some(v) = v {
-                            self.val_bytes(t, v, &mut e[val..], &w)?;
-                        } else if let Some(tok) = p.val {
-                            if !self.tok_bytes(t, tok, &mut e[val..]) {
-                                return Err(AddError::Value(format!("{w}: the schema's default is not one")));
-                            }
-                        } else {
-                            return Err(AddError::Value(format!("{w} has no default: give it a value")));
-                        }
-                    }
+                    let e = self.member_entry(pk, t, p, given, what, shown)?;
                     let arr = if pk == 0 { &mut self.m.imm[arr_index] } else { &mut self.m.io[arr_index] };
                     arr.extend_from_slice(&e[..sz]);
                     count += 1;
                 }
                 let at = if pk == 0 { 8 * t } else { 0x30 + 8 * arr_index };
-                put_u32(&mut body, at, first);
-                put_u32(&mut body, at + 4, count);
+                put_u32(body, at, first);
+                put_u32(body, at + 4, count);
             }
         }
-        // Its children, by its kind's rules: each entry (node, name, extra words).
+        Ok(())
+    }
+
+    /// One parameter (`pk` 0), input (1) or output (2) `p` of type `t`: its entry, of the value given or its default.
+    fn member_entry(
+        &mut self,
+        pk: usize,
+        t: usize,
+        p: &SParam<'_>,
+        given: Option<&Json>,
+        what: &str,
+        shown: &str,
+    ) -> Result<[u8; 24], AddError> {
+        let mut e = [0u8; 24];
+        let role = ["parameter", "input", "output"][pk];
+        let w = format!("{what}: {shown}'s {role} {}", p.name);
+        let s = self.m.string(&p.name);
+        put_u32(&mut e, 0, s);
+        if pk == 2 {
+            if t == T_PTR {
+                let pc = self.m.string(&p.cls);
+                put_u32(&mut e, 4, pc);
+            }
+            return Ok(e);
+        }
+        if t == T_PTR {
+            return Err(AddError::Param(format!("{w} is a pointer: a new node cannot have one yet")));
+        }
+        let v = given.and_then(|g| g.get(&p.name));
+        let val = if pk == 0 { 8 } else { 12 };
+        if pk == 1 {
+            put_u16(&mut e, 4, 0xFFFF);
+            put_u16(&mut e, 6, 0);
+            put_u32(&mut e, 8, if v.is_some() { F_GIVEN } else { F_DEFAULT });
+        }
+        if let Some(v) = v {
+            self.val_bytes(t, v, &mut e[val..], &w)?;
+        } else if let Some(tok) = p.val {
+            if !self.tok_bytes(t, tok, &mut e[val..]) {
+                return Err(AddError::Value(format!("{w}: the schema's default is not one")));
+            }
+        } else {
+            return Err(AddError::Value(format!("{w} has no default: give it a value")));
+        }
+        Ok(e)
+    }
+
+    /// Its children, by its kind's rules: each entry (node, name, extra words), and the bytes of each kept.
+    fn child_entries(
+        &mut self,
+        ty: u16,
+        d: &Json,
+        c: &SClass<'_>,
+        what: &str,
+        name: &str,
+        kind_name: &str,
+    ) -> Result<(Vec<[u8; 16]>, usize), AddError> {
         let mut ents: Vec<[u8; 16]> = Vec::new();
-        let mut esz = 8;
         let children = d.get("children");
-        let entry = |to: u32, name: u32, extra: u32| {
-            let mut e = [0u8; 16];
-            put_u32(&mut e, 0, to);
-            put_u32(&mut e, 4, name);
-            put_u32(&mut e, 12, extra);
-            e
-        };
-        let kind_name = kind.unwrap_or("");
-        match ty {
+        let esz = match ty {
             2 | 3 => {
-                let Some(list) = children.and_then(Json::as_array).filter(|a| (1..=255).contains(&a.len())) else {
-                    return Err(AddError::Children(format!(
-                        "{what}: a {kind_name}'s \"children\" is a list of 1 to 255 nodes"
-                    )));
-                };
-                for (q, ch) in list.iter().enumerate() {
-                    let to = self.ref_of(Some(ch), &format!("{what}: children[{q}]"))?;
-                    let empty = self.m.string("");
-                    ents.push(entry(to, empty, 0));
-                }
+                self.list_children(children, what, kind_name, &mut ents)?;
+                8
             }
             7 => {
-                let side = |key: &str| children.and_then(|ch| ch.get(key));
-                let ok = children.and_then(Json::as_object).is_some_and(|o| o.len() == 2)
-                    && side("true").is_some()
-                    && side("false").is_some();
-                if !ok {
-                    return Err(AddError::Children(format!(
-                        "{what}: a selector.bool's \"children\" is {{ true: <node>, false: <node> }}"
-                    )));
-                }
-                for (side, label) in [("true", "True"), ("false", "False")] {
-                    let to = self.ref_of(children.and_then(|ch| ch.get(side)), &format!("{what}: children.{side}"))?;
-                    let lab = self.m.string(label);
-                    ents.push(entry(to, lab, 0));
-                }
+                self.bool_children(children, what, &mut ents)?;
+                8
             }
             1 => {
-                esz = 16;
-                let cases = d.get("cases").and_then(Json::as_array).filter(|a| (1..=254).contains(&a.len()));
-                let def = d.get("default");
-                let (Some(cases), Some(def)) = (cases, def) else {
-                    return Err(AddError::Children(format!(
-                        "{what}: a selector.int has \"cases\" (1 to 254 of {{ is: <int>, child: <node> }}) and \"default\": <node>"
-                    )));
-                };
-                for (q, cs) in cases.iter().enumerate() {
-                    let w = format!("{what}: cases[{q}]");
-                    let is = cs.as_object().and_then(|_| cs.get("is")).and_then(Json::as_f64).and_then(whole_i32);
-                    // (a case is an object of exactly "is" and "child")
-                    let count = cs.as_object().map_or(0, <[(String, Json)]>::len);
-                    let Some(is) = is.filter(|_| count == 2) else {
-                        return Err(AddError::Children(format!("{w} is {{ is: <a whole number>, child: <node> }}")));
-                    };
-                    if ents.iter().any(|e| u32_at(e, 12).unwrap_or(0) as i32 == is) {
-                        return Err(AddError::Children(format!("{w}: case {is} is there twice")));
-                    }
-                    let to = self.ref_of(cs.get("child"), &w)?;
-                    let empty = self.m.string("");
-                    ents.push(entry(to, empty, is as u32));
-                }
-                let to = self.ref_of(Some(def), &format!("{what}: default"))?;
-                let empty = self.m.string("");
-                ents.push(entry(to, empty, 0));
+                self.int_children(d, what, &mut ents)?;
+                16
             }
             6 => {
-                esz = 16;
-                let weights = d.get("weights");
-                let list = children.and_then(Json::as_array).filter(|a| (1..=255).contains(&a.len()));
-                let wl = weights.map(|w| w.as_array().filter(|a| Some(a.len()) == list.map(<[Json]>::len)));
-                let (Some(list), None | Some(Some(_))) = (list, wl) else {
-                    return Err(AddError::Children(format!(
-                        "{what}: a selector.random's \"children\" is a list of 1 to 255 nodes, \"weights\" (each 1 when left out) one number a child"
-                    )));
-                };
-                let wl = wl.flatten();
-                for (q, ch) in list.iter().enumerate() {
-                    let weight = match wl.map(|a| &a[q]) {
-                        None => 1.0,
-                        Some(Json::Number(n)) if *n > 0.0 && *n <= 3.4e38 => *n,
-                        Some(_) => {
-                            return Err(AddError::Children(format!("{what}: weights[{q}] is a number above 0")));
-                        }
-                    };
-                    let to = self.ref_of(Some(ch), &format!("{what}: children[{q}]"))?;
-                    let empty = self.m.string("");
-                    ents.push(entry(to, empty, (weight as f32).to_bits()));
-                }
+                self.random_children(d, children, what, &mut ents)?;
+                16
             }
             _ => {
-                if let Some(ch) = children {
-                    let fits = ch.as_object().is_some_and(|o| o.len() <= c.slots.len());
-                    if !fits {
-                        let list = if c.slots.is_empty() { "it has none".to_owned() } else { c.slots.join(", ") };
-                        return Err(AddError::Children(format!(
-                            "{what}: {name}'s \"children\" is an object by its slots ({list})"
-                        )));
-                    }
-                    for (key, v) in ch.as_object().unwrap_or(&[]) {
-                        let w = format!("{what}: children.{key}");
-                        if !c.slots.iter().any(|s| s == key) {
-                            return Err(AddError::Children(format!("{w}: {name} has no child slot {}", cut(key, 60))));
-                        }
-                        let to = self.ref_of(Some(v), &w)?;
-                        let lab = self.m.string(key);
-                        ents.push(entry(to, lab, 0));
-                    }
-                }
+                self.slot_children(children, c, what, name, &mut ents)?;
+                8
             }
+        };
+        Ok((ents, esz))
+    }
+
+    /// A sequence's or simultaneous's children: a list of 1 to 255 nodes.
+    fn list_children(
+        &mut self,
+        children: Option<&Json>,
+        what: &str,
+        kind_name: &str,
+        ents: &mut Vec<[u8; 16]>,
+    ) -> Result<(), AddError> {
+        let Some(list) = children.and_then(Json::as_array).filter(|a| (1..=255).contains(&a.len())) else {
+            return Err(AddError::Children(format!(
+                "{what}: a {kind_name}'s \"children\" is a list of 1 to 255 nodes"
+            )));
+        };
+        for (q, ch) in list.iter().enumerate() {
+            let to = self.ref_of(Some(ch), &format!("{what}: children[{q}]"))?;
+            let empty = self.m.string("");
+            ents.push(entry(to, empty, 0));
         }
-        if ty != 0 && ty != 1 && ty != 6 && d.get("cases").is_some() {
-            return Err(AddError::Children(format!("{what}: \"cases\" is a selector.int's")));
+        Ok(())
+    }
+
+    /// A selector.bool's children: { true: <node>, false: <node> }.
+    fn bool_children(&mut self, children: Option<&Json>, what: &str, ents: &mut Vec<[u8; 16]>) -> Result<(), AddError> {
+        let side = |key: &str| children.and_then(|ch| ch.get(key));
+        let ok = children.and_then(Json::as_object).is_some_and(|o| o.len() == 2)
+            && side("true").is_some()
+            && side("false").is_some();
+        if !ok {
+            return Err(AddError::Children(format!(
+                "{what}: a selector.bool's \"children\" is {{ true: <node>, false: <node> }}"
+            )));
         }
+        for (side, label) in [("true", "True"), ("false", "False")] {
+            let to = self.ref_of(children.and_then(|ch| ch.get(side)), &format!("{what}: children.{side}"))?;
+            let lab = self.m.string(label);
+            ents.push(entry(to, lab, 0));
+        }
+        Ok(())
+    }
+
+    /// A selector.int's children: its "cases" (each a whole number and a node), then its "default".
+    fn int_children(&mut self, d: &Json, what: &str, ents: &mut Vec<[u8; 16]>) -> Result<(), AddError> {
+        let cases = d.get("cases").and_then(Json::as_array).filter(|a| (1..=254).contains(&a.len()));
+        let def = d.get("default");
+        let (Some(cases), Some(def)) = (cases, def) else {
+            return Err(AddError::Children(format!(
+                "{what}: a selector.int has \"cases\" (1 to 254 of {{ is: <int>, child: <node> }}) and \"default\": <node>"
+            )));
+        };
+        for (q, cs) in cases.iter().enumerate() {
+            let w = format!("{what}: cases[{q}]");
+            let is = cs.as_object().and_then(|_| cs.get("is")).and_then(Json::as_f64).and_then(whole_i32);
+            // (a case is an object of exactly "is" and "child")
+            let count = cs.as_object().map_or(0, <[(String, Json)]>::len);
+            let Some(is) = is.filter(|_| count == 2) else {
+                return Err(AddError::Children(format!("{w} is {{ is: <a whole number>, child: <node> }}")));
+            };
+            if ents.iter().any(|e| u32_at(e, 12).unwrap_or(0) as i32 == is) {
+                return Err(AddError::Children(format!("{w}: case {is} is there twice")));
+            }
+            let to = self.ref_of(cs.get("child"), &w)?;
+            let empty = self.m.string("");
+            ents.push(entry(to, empty, is as u32));
+        }
+        let to = self.ref_of(Some(def), &format!("{what}: default"))?;
+        let empty = self.m.string("");
+        ents.push(entry(to, empty, 0));
+        Ok(())
+    }
+
+    /// A selector.random's children: a list of 1 to 255 nodes, with "weights" (each 1 when left out).
+    fn random_children(
+        &mut self,
+        d: &Json,
+        children: Option<&Json>,
+        what: &str,
+        ents: &mut Vec<[u8; 16]>,
+    ) -> Result<(), AddError> {
+        let weights = d.get("weights");
+        let list = children.and_then(Json::as_array).filter(|a| (1..=255).contains(&a.len()));
+        let wl = weights.map(|w| w.as_array().filter(|a| Some(a.len()) == list.map(<[Json]>::len)));
+        let (Some(list), None | Some(Some(_))) = (list, wl) else {
+            return Err(AddError::Children(format!(
+                "{what}: a selector.random's \"children\" is a list of 1 to 255 nodes, \"weights\" (each 1 when left out) one number a child"
+            )));
+        };
+        let wl = wl.flatten();
+        for (q, ch) in list.iter().enumerate() {
+            let weight = match wl.map(|a| &a[q]) {
+                None => 1.0,
+                Some(Json::Number(n)) if *n > 0.0 && *n <= 3.4e38 => *n,
+                Some(_) => {
+                    return Err(AddError::Children(format!("{what}: weights[{q}] is a number above 0")));
+                }
+            };
+            let to = self.ref_of(Some(ch), &format!("{what}: children[{q}]"))?;
+            let empty = self.m.string("");
+            ents.push(entry(to, empty, (weight as f32).to_bits()));
+        }
+        Ok(())
+    }
+
+    /// A class's children (when given): an object by its child slots.
+    fn slot_children(
+        &mut self,
+        children: Option<&Json>,
+        c: &SClass<'_>,
+        what: &str,
+        name: &str,
+        ents: &mut Vec<[u8; 16]>,
+    ) -> Result<(), AddError> {
+        let Some(ch) = children else { return Ok(()) };
+        let fits = ch.as_object().is_some_and(|o| o.len() <= c.slots.len());
+        if !fits {
+            let list = if c.slots.is_empty() { "it has none".to_owned() } else { c.slots.join(", ") };
+            return Err(AddError::Children(format!(
+                "{what}: {name}'s \"children\" is an object by its slots ({list})"
+            )));
+        }
+        for (key, v) in ch.as_object().unwrap_or(&[]) {
+            let w = format!("{what}: children.{key}");
+            if !c.slots.iter().any(|s| s == key) {
+                return Err(AddError::Children(format!("{w}: {name} has no child slot {}", cut(key, 60))));
+            }
+            let to = self.ref_of(Some(v), &w)?;
+            let lab = self.m.string(key);
+            ents.push(entry(to, lab, 0));
+        }
+        Ok(())
+    }
+
+    /// The record and body of add[k], its children's entries `ents` (`esz` bytes of each) after the offset table, and
+    /// a GUID of its own; appended to the model.
+    fn append_node(
+        &mut self,
+        k: usize,
+        ty: u16,
+        name: &str,
+        mut body: Vec<u8>,
+        ents: &[[u8; 16]],
+        esz: usize,
+    ) -> Result<(), AddError> {
         // The record and body: the links of type 2 its children, their entries after the offset table.
         let nk = ents.len();
         body[0x94] = nk as u8;
@@ -1292,7 +1349,7 @@ impl Adding<'_> {
             bn += esz;
         }
         let mut rec = [0u8; NODE];
-        let nm = self.m.string(if ty != 0 { "" } else { &name });
+        let nm = self.m.string(if ty != 0 { "" } else { name });
         put_u16(&mut rec, 0, ty);
         put_u32(&mut rec, 8, nm);
         put_u32(&mut rec, 0xC, if ty != 0 { 0 } else { murmur3(name.as_bytes()) });
@@ -1316,6 +1373,74 @@ impl Adding<'_> {
         }
         Ok(())
     }
+}
+
+/// A new node's type and name: of its "kind" (a built-in's number, named #<n>) or its "class" (type 0).
+fn node_type(what: &str, kind: Option<&str>, cls: Option<&str>) -> Result<(u16, String), AddError> {
+    match (kind, cls) {
+        (Some(_), Some(_)) => {
+            Err(AddError::Class(format!("{what}: a new node has a \"kind\" or a \"class\", not both")))
+        }
+        (Some(kind), None) => match KINDS.iter().find(|(n, _)| *n == kind) {
+            Some(&(_, t)) => Ok((t, format!("#{t}"))),
+            None => Err(AddError::Class(format!(
+                "{what}: \"kind\" is sequence, simultaneous, selector.bool, selector.int or selector.random"
+            ))),
+        },
+        // (the C kept a class's name in 160 bytes)
+        (None, Some(cls)) => Ok((0, cut(cls, 159).to_owned())),
+        (None, None) => Err(AddError::Class(format!(
+            "{what}: a new node has a \"kind\" (a built-in) or a \"class\" (one of the game's)"
+        ))),
+    }
+}
+
+/// Each parameter and input named in `params` and `inputs` is its class's, of the right one of the two.
+fn check_members(
+    c: &SClass<'_>,
+    params: Option<&Json>,
+    inputs: Option<&Json>,
+    what: &str,
+    shown: &str,
+) -> Result<(), AddError> {
+    for pk in 0..2 {
+        let Some(given) = (if pk == 1 { inputs } else { params }) else { continue };
+        let Some(members) = given.as_object() else {
+            let which = if pk == 1 { "inputs" } else { "params" };
+            return Err(AddError::Param(format!("{what}: \"{which}\" is an object of names and values")));
+        };
+        for (key, _) in members {
+            if c.p[pk].iter().any(|p| p.name == *key) {
+                continue;
+            }
+            let other = c.p[1 - pk].iter().any(|p| p.name == *key);
+            let hint = match (other, pk) {
+                (false, _) => "",
+                (true, 1) => ": it is a parameter, in \"params\"",
+                (true, _) => ": it is an input, in \"inputs\"",
+            };
+            let list = if c.p[pk].is_empty() {
+                "none".to_owned()
+            } else {
+                c.p[pk].iter().map(|p| format!("{} {}", TNAME[p.t], p.name)).collect::<Vec<_>>().join(", ")
+            };
+            let (one, many) = if pk == 1 { ("input", "inputs") } else { ("parameter", "parameters") };
+            return Err(AddError::Param(format!(
+                "{what}: {shown} has no {one} \"{}\"{hint} (its {many}: {list})",
+                cut(key, 80)
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A child entry: its node, its name and its extra word.
+fn entry(to: u32, name: u32, extra: u32) -> [u8; 16] {
+    let mut e = [0u8; 16];
+    put_u32(&mut e, 0, to);
+    put_u32(&mut e, 4, name);
+    put_u32(&mut e, 12, extra);
+    e
 }
 
 /// `strtoul` in base 16 cut to 32 bits, as the schema's float and vec3 tokens are read: the value and the bytes read.
@@ -1374,15 +1499,32 @@ pub fn add(src: &[u8], add: &Json, schema: &[u8]) -> Result<Vec<u8>, AddError> {
 /// name (`touched[i]` false) the same as in `src`, byte for byte, with every section that holds no node the same (the
 /// blackboard's defaults aside when `bb_changed`).
 pub fn check(src: &[u8], made: &[u8], nadd: usize, touched: &[bool], bb_changed: bool) -> Result<(), AddError> {
-    let fail = |s: String| Err(AddError::Check(s));
     let a = Model::read(src).map_err(AddError::NotStrict)?;
     let b = Model::read(made).map_err(AddError::NotStrict)?;
     let (na, nb) = (a.nodes.len(), b.nodes.len());
     if nb != na + nadd {
         return fail(format!("the tree made has {nb} nodes, not {}", na + nadd));
     }
-    for i in 0..na {
-        if !touched.get(i).copied().unwrap_or(false) && !Model::same_node(&a, i, &b, i) {
+    check_kept(&a, &b, touched, bb_changed)?;
+    check_links(&b)?;
+    let roots: Vec<usize> =
+        b.cmds.as_chunks::<COMMAND>().0.iter().map(|c| usize::from(u16::from_le_bytes([c[0x14], c[0x15]]))).collect();
+    if let Some(c) = roots.iter().position(|&r| r >= nb) {
+        return fail(format!("command {c} starts at no node"));
+    }
+    check_no_cycle(&b)?;
+    check_reached(&b, &roots, na)
+}
+
+/// [`check`]'s failure.
+fn fail(s: String) -> Result<(), AddError> {
+    Err(AddError::Check(s))
+}
+
+/// The nodes nothing named and the sections that hold no node: the same in `b` as in `a`.
+fn check_kept(a: &Model, b: &Model, touched: &[bool], bb_changed: bool) -> Result<(), AddError> {
+    for i in 0..a.nodes.len() {
+        if !touched.get(i).copied().unwrap_or(false) && !Model::same_node(a, i, b, i) {
             return fail(format!("node {i} changed, which nothing named"));
         }
     }
@@ -1392,7 +1534,7 @@ pub fn check(src: &[u8], made: &[u8], nadd: usize, touched: &[bool], bb_changed:
         && a.multi == b.multi
         && a.resident == b.resident
         && a.query == b.query
-        && exb(&a) == exb(&b)
+        && exb(a) == exb(b)
         && a.module == b.module
         && a.action == b.action
         && a.hash == b.hash
@@ -1424,7 +1566,12 @@ pub fn check(src: &[u8], made: &[u8], nadd: usize, touched: &[bool], bb_changed:
     if keep.iter().any(|&k| a.h[k] != b.h[k]) {
         return fail("the tree's header changed".to_owned());
     }
-    // Every link a node of it.
+    Ok(())
+}
+
+/// Every link of `b` a node of it, and every input from one.
+fn check_links(b: &Model) -> Result<(), AddError> {
+    let nb = b.nodes.len();
     for i in 0..nb {
         for lt in (0..10).filter(|&lt| lt != 3) {
             // (a link of type 3, a resident update's, holds an index of its section)
@@ -1454,12 +1601,13 @@ pub fn check(src: &[u8], made: &[u8], nadd: usize, touched: &[bool], bb_changed:
             }
         }
     }
-    let roots: Vec<usize> =
-        b.cmds.as_chunks::<COMMAND>().0.iter().map(|c| usize::from(u16::from_le_bytes([c[0x14], c[0x15]]))).collect();
-    if let Some(c) = roots.iter().position(|&r| r >= nb) {
-        return fail(format!("command {c} starts at no node"));
-    }
-    // A walk of the child links from each node: 1 on the path, 2 done; a node met again on the path is a cycle.
+    Ok(())
+}
+
+/// No node of `b` leads back to itself through its children. A walk of the child links from each node: 1 on the path,
+/// 2 done; a node met again on the path is a cycle.
+fn check_no_cycle(b: &Model) -> Result<(), AddError> {
+    let nb = b.nodes.len();
     let mut state = vec![0u8; nb];
     for r in 0..nb {
         if state[r] != 0 {
@@ -1490,10 +1638,15 @@ pub fn check(src: &[u8], made: &[u8], nadd: usize, touched: &[bool], bb_changed:
             }
         }
     }
-    // Every new node reached from a command.
+    Ok(())
+}
+
+/// Every new node of `b` (from `na` on) reached from a command's root.
+fn check_reached(b: &Model, roots: &[usize], na: usize) -> Result<(), AddError> {
+    let nb = b.nodes.len();
     let mut seen = vec![false; nb];
     let mut stack: Vec<usize> = Vec::new();
-    for &r in &roots {
+    for &r in roots {
         if !seen[r] {
             seen[r] = true;
             stack.push(r);

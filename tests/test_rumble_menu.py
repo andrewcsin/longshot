@@ -1,6 +1,6 @@
 """The Insert menu's Vibration strength row (Controls): 25% to 200% in steps of 25, stopping at its ends.
 
-The row is system/controls' declaration (game/mods/controls/mod.json, #2434): 25 to 200 by 25, 100 by default,
+The row is system/controls' declaration (game/mods/controls/mod.toml, #2434): 25 to 200 by 25, 100 by default,
 stopsAtEnds, outside the quality preset, read by the host (abi host). Its line in the options file keeps the key it had
 as Rumble strength (rumble_strength=), and that row's Off (0) from an options file before the Vibration row is read as
 Vibration Off, a value between the steps put on them (longshot-game options_store.rs migrate, whose test
@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))   # (devtools.mod_manifest: a mod's mod.toml or mod.json)
+sys.path.insert(0, str(ROOT / "scripts"))   # (devtools.mod_manifest: a mod's mod.toml)
 from devtools import mod_manifest  # noqa: E402
 
 

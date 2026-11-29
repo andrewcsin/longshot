@@ -850,7 +850,7 @@ mod tests {
                 source: mod_store::Source::default(),
                 expected: None,
             };
-            let file = mod_store::Input { path: "mod.json".into(), data: mod_store::Data::Bytes(body.to_vec()) };
+            let file = mod_store::Input { path: "mod.toml".into(), data: mod_store::Data::Bytes(body.to_vec()) };
             store.put(&meta, vec![file], SystemTime::UNIX_EPOCH).unwrap()
         };
         let pinned = put("1.0.0", b"{}");

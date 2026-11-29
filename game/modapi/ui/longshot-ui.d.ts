@@ -80,7 +80,7 @@ declare module "longshot/ui" {
 
   /** A theme token: the player's Menu theme decides its value ("$accent", "$space.2", "$text.body"). */
   export type Token = `$${string}`;
-  /** "#rrggbb", "#rrggbbaa" or a colour token: $ink, $inkBright, $muted, $accent, $accentInk, $danger, $surface,
+  /** "#rrggbb", "#rrggbbaa" or a colour token: $ink, $inkBright, $muted, $accent, $accentInk, $danger, $warn, $good, $surface,
    *  $surfaceRaised, $surfaceSunken, $border, $focus, $shade, $selected, $hover, $backdrop, $backdropGlow,
    *  $wordmark. */
   export type Color = `#${string}` | Token;
@@ -394,6 +394,10 @@ declare module "longshot/ui" {
   export function useRef<T>(initial: T): { current: T };
   export function memo<P extends object>(component: Component<P>,
     isEqual?: (before: Readonly<P>, now: Readonly<P>) => boolean): Component<P>;
+  /** `now` with each part equal by value to `before`'s taken from `before` (`before` itself when nothing changed): a
+   *  value read again (a timer's snapshot kept in state) keeps the objects that did not change, so the components
+   *  given them are not drawn again. Plain objects and arrays; anything else is `now`'s. useHost does it itself. */
+  export function share<T>(before: T, now: T): T;
   export function useMemo<T>(fn: () => T, deps: readonly unknown[]): T;
   export function useEffect(fn: () => void | (() => void), deps?: readonly unknown[]): void;
   export function useGame<T>(selector: () => T, isEqual?: (previous: T, next: T) => boolean): T;

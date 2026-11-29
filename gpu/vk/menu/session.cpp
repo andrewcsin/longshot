@@ -5,14 +5,14 @@
 #include "menu_module.h"
 
 #ifndef MENU_LAYOUT_ONLY
-#include "menu/settings_apply.h"   // (#2434 f: MENU_PRESS)
+#include "menu/settings_apply.h"   // (#2434: MENU_PRESS)
 #endif
 
 namespace mkwvk {
 
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: its buttons by their keys, apart from the rows: the game's typed press)
+// (#2434: its buttons by their keys, apart from the rows: the game's typed press)
 MENU_PRESS(restart, "restart", true) { menu_restart_game(); }
 MENU_PRESS(quit, "quit", true) { menu_quit_game(); }
 #endif

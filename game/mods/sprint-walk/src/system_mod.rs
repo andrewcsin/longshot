@@ -87,7 +87,7 @@ fn publish_rows(cx: &mut ModCx<'_>) {
 
 impl Mod for SprintWalk {
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
-        cx.api.require("hooks.unsafe")?;
+        cx.api.require(api::bindings::Permission::HooksUnsafe)?;
         SPRINT.reset();
         // (a fresh Walk key: one held as the mod starts counts only after its release)
         WALK.read(true, false, false);

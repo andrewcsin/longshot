@@ -1,4 +1,4 @@
-//! The content stage's runtime: a mod's content module (mod.json's `"content"`) run once while the game starts,
+//! The content stage's runtime: a mod's content module (mod.toml's `"content"`) run once while the game starts,
 //! before the game opens its first file (Modding API spec 6.2; the C's `modrt_create_content`). The runtime is made in
 //! the content context (`api::Context::Content`): it imports `longshot`, `longshot/log`, `longshot/content`,
 //! `longshot/settings`, `longshot/files` and its mod's own files, and nothing else (`crate::modules`). No main thread

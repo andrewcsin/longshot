@@ -251,7 +251,7 @@ typedef struct GameSettingRow {
 uint64_t game_settings_generation(void);
 int game_setting_count(void);
 const GameSettingRow *game_setting_row(int i);   /* NULL past the last */
-/* (#2434 f) the control bridge's settings: every one, the area mods' too, as game_setting_row's (the menu's list leaves
+/* the control bridge's settings: every one, the area mods' too, as game_setting_row's (the menu's list leaves
    those to the renderer's rows) */
 int game_control_setting_count(void);
 const GameSettingRow *game_control_setting_row(int i);
@@ -261,7 +261,7 @@ void game_setting_set(const char *key, int value);
 /* (into out, cap bytes; "" none) */
 void game_setting_text(const char *key, int value, char *out, size_t cap);
 void game_setting_hint(const char *key, int value, char *out, size_t cap);
-/* (#2434 step d) The game's settings as the native sides read them (game/settings_abi.h): the latest snapshot, NULL before
+/* The game's settings as the native sides read them (game/settings_abi.h): the latest snapshot, NULL before
    game_init. Each snapshot handed out stays valid for the run (never freed); read the pointer again for the values now
    (host/game_settings.h). Any thread */
 struct LsSettings;
@@ -276,7 +276,7 @@ const struct LsSettings *game_settings_at_start(void);
 void game_options_load(const char *key, const char *value);
 const char *game_options_key(int i);
 void game_options_value(const char *key, char *out, size_t cap);
-/* (#2434 f) the settings not at their defaults, a line each "<label>: <value> (default: <value>)", NUL-ended: the bug report's */
+/* the settings not at their defaults, a line each "<label>: <value> (default: <value>)", NUL-ended: the bug report's */
 void game_settings_changed(char *out, size_t cap);
 int game_options_has(const char *key);
 
@@ -505,7 +505,7 @@ int game_pad_route_rumble(int route);
 
 /* ---- the mods' network engine (host/broker_net.c; the broker too: it is the same binary, and reads the table, not the
    game's memory) */
-/* The build's system mods' IPC endpoints' patterns (their mod.json's "ipc"), the only endpoints the network engine
+/* The build's system mods' IPC endpoints' patterns (their mod.toml's "ipc"), the only endpoints the network engine
    opens: pattern i (static), 0 past the last. Any thread, any process */
 int game_system_ipc(int i, const char **pattern);
 
@@ -554,7 +554,7 @@ void game_free(void *p);
    executable started again, where game_init never runs. Any thread, any process */
 /* Whether id is a mod's id ("owner/name", as the loader takes one): 1 or 0 */
 int game_mod_id_valid(const char *id);
-/* What a mod.json's text (len bytes) declares of mods' network, when it is id's manifest (system: a system mod's, read as
+/* What a manifest's JSON text (len bytes) declares of mods' network, when it is id's manifest (system: a system mod's, read as
    the loader reads system_mods/): each required permission that is a network one ("net:*", "net.lan", "net:<origin>",
    "ipc"; never an optional one) to each(ctx, GAME_NET_PERMISSION, it), then, for a system mod that requires ipc, each of
    its "ipc" patterns to each(ctx, GAME_NET_IPC, it); the strings valid for the call. 1, or 0 (nothing called) when it
@@ -562,13 +562,16 @@ int game_mod_id_valid(const char *id);
 enum { GAME_NET_PERMISSION = 0, GAME_NET_IPC = 1 };
 int game_manifest_net(const char *text, size_t len, const char *id, int system,
                       void (*each)(void *ctx, int kind, const char *text), void *ctx);
-/* A package's (a .lsmod, or a .zip with mod.toml or mod.json at its root; path UTF-8) manifest of at most 1 MiB, as JSON
+/* A package's (a .lsmod, or a .zip with mod.toml at its root; path UTF-8) manifest of at most 1 MiB, as JSON
    text: freed with game_free; NULL when it has none or it cannot be read */
 char *game_package_manifest(const char *path);
-/* A mod folder's (dir UTF-8) manifest, mod.toml or mod.json of at most 1 MiB, as JSON text: freed with game_free; NULL
+/* A mod folder's (dir UTF-8) manifest, mod.toml of at most 1 MiB, as JSON text: freed with game_free; NULL
    when it has none or it cannot be read (both files, not TOML or JSON). *found (when not NULL): 1 when the folder has
    a manifest file at all, read or not, else 0 */
 char *game_folder_manifest(const char *dir, int *found);
+/* A script system mod's (name UTF-8, its folder's name in game/mods) manifest, from the files embedded in the program,
+   as JSON text: freed with game_free; NULL when it is none of the program's or it cannot be read */
+char *game_system_manifest(const char *name);
 /* (BROKER_TRUST) a confined game's request ("<id>\0<key>\0<value>\0", n bytes) to change the trust file at path (UTF-8,
    named before the game was confined), kept, written in place, when it narrows what the file holds (a grant taken back;
    code accepted and an unsafe grant added are refused: the game may have been taken over): 0 kept, 1 refused, 2 the file

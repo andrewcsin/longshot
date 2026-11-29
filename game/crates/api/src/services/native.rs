@@ -19,7 +19,7 @@ use crate::error::{ApiError, ApiResult};
 
 use super::gfx::ShaderFiles;
 use super::{LogLevel, ModApi, Services};
-use crate::bindings::{EffectInfo, RendererState};
+use crate::bindings::{EffectInfo, Permission, RendererState};
 use crate::journal::Live;
 use crate::value::Handle;
 
@@ -99,7 +99,7 @@ impl Services {
         }
         for (name, dir) in folders {
             // (a mod with a manifest never brings cheats: the C's rule)
-            if name == except || crate::manifest::file::NAMES.iter().any(|n| self.disk.kind(&dir.join(n)).is_some()) {
+            if name == except || self.disk.kind(&dir.join(crate::manifest::file::NAME)).is_some() {
                 continue;
             }
             let cheats = dir.join("cheats");
@@ -117,7 +117,7 @@ impl Services {
 }
 
 impl ModApi<'_> {
-    /// Its manifest, its `mod.json` as the native mods' registry parsed it: set by the loader at its start.
+    /// Its manifest, its `mod.toml` as the native mods' registry parsed it: set by the loader at its start.
     #[must_use]
     pub fn manifest(&self) -> Option<&'static crate::mods::Manifest> {
         self.services.natives.borrow().get(self.id).copied()
@@ -147,7 +147,7 @@ impl ModApi<'_> {
                 "the site {site} is {owner}'s: a mod uses the game's sites and its own"
             )));
         }
-        self.require(if own { "hooks.unsafe" } else { "hooks.change" })?;
+        self.require(if own { Permission::HooksUnsafe } else { Permission::HooksChange })?;
         let handle = game_sites::chain::add(id, priority, game_sites::Handler::Shared(handler)).map_err(|e| {
             ApiError::new(crate::error::ErrorClass::Host, format!("the site {site} refused the handler: {e}"))
         })?;
@@ -173,7 +173,7 @@ impl ModApi<'_> {
 
     /// `game.state()`: the game's mode, map, age and time of day now (`state.read`).
     pub fn game_state(&self) -> ApiResult<crate::bindings::GameState> {
-        self.require("state.read")?;
+        self.require(Permission::StateRead)?;
         Ok(self.services.game_state_now())
     }
 
@@ -265,20 +265,20 @@ impl<'a> ModApi<'a> {
 impl ModGfx<'_, '_> {
     /// `gfx.outputEffect(options)` over the shaders in `files` (path, bytes).
     pub fn output_effect(&mut self, options: &serde_json::Value, files: &[(&str, &[u8])]) -> ApiResult<Handle> {
-        self.api.require("gfx.shader")?;
+        self.api.require(Permission::GfxShader)?;
         let a = &mut *self.api;
         a.services.output_effect_make(a.main, a.id, options, ShaderFiles::Given(files))
     }
 
     /// `Effect.set(params)`.
     pub fn set(&mut self, effect: Handle, params: &serde_json::Value) -> ApiResult<()> {
-        self.api.require("gfx.shader")?;
+        self.api.require(Permission::GfxShader)?;
         self.api.services.effect_params_set(self.api.id, effect, params)
     }
 
     /// `Effect.setSplit(split)`: the before/after line, a share of the width.
     pub fn set_split(&mut self, effect: Handle, split: Option<f64>) -> ApiResult<()> {
-        self.api.require("gfx.shader")?;
+        self.api.require(Permission::GfxShader)?;
         self.api.services.effect_split_set(self.api.id, effect, split)
     }
 
@@ -304,14 +304,14 @@ impl ModGfx<'_, '_> {
     }
     /// `gfx.programs.watch(program)` (`gfx.seen`).
     pub fn watch(&mut self, program: &str) -> ApiResult<Handle> {
-        self.api.require("gfx.seen")?;
+        self.api.require(Permission::GfxSeen)?;
         let a = &mut *self.api;
         a.services.program_watch(a.main, a.id, program)
     }
 
     /// `gfx.programs.seen(program, presents)` (`gfx.seen`).
     pub fn seen(&self, program: &str, presents: i64) -> ApiResult<bool> {
-        self.api.require("gfx.seen")?;
+        self.api.require(Permission::GfxSeen)?;
         self.api.services.program_seen(self.api.id, program, presents)
     }
 
@@ -322,43 +322,43 @@ impl ModGfx<'_, '_> {
         options: &serde_json::Value,
         files: &[(&str, &[u8])],
     ) -> ApiResult<Handle> {
-        self.api.require("gfx.afterdraw")?;
-        self.api.require("gfx.shader")?;
+        self.api.require(Permission::GfxAfterdraw)?;
+        self.api.require(Permission::GfxShader)?;
         let a = &mut *self.api;
         a.services.program_after_draw(a.main, a.id, program, options, ShaderFiles::Given(files))
     }
 
     /// `gfx.programs.blendHistory(program, options)` (`gfx.afterdraw`).
     pub fn blend_history(&mut self, program: &str, options: &serde_json::Value) -> ApiResult<Handle> {
-        self.api.require("gfx.afterdraw")?;
+        self.api.require(Permission::GfxAfterdraw)?;
         let a = &mut *self.api;
         a.services.program_history(a.main, a.id, program, options)
     }
 
     /// `gfx.programs.overridePipeline(options)` (`gfx.pipeline`).
     pub fn override_pipeline(&mut self, options: &serde_json::Value) -> ApiResult<Handle> {
-        self.api.require("gfx.pipeline")?;
+        self.api.require(Permission::GfxPipeline)?;
         let a = &mut *self.api;
         a.services.program_pipeline(a.main, a.id, options)
     }
 
     /// `gfx.programs.patchCurve(options)` (`gfx.curve`), the curve as operations ([`super::curve::CurveBuilder`]).
     pub fn patch_curve(&mut self, patch: &super::gfx_programs::CurvePatch) -> ApiResult<Handle> {
-        self.api.require("gfx.curve")?;
+        self.api.require(Permission::GfxCurve)?;
         let a = &mut *self.api;
         a.services.program_curve(a.main, a.id, patch)
     }
 
     /// `gfx.programs.scaleConstant(program, options)` (`gfx.constants`).
     pub fn scale_constant(&mut self, program: &str, options: &serde_json::Value) -> ApiResult<Handle> {
-        self.api.require("gfx.constants")?;
+        self.api.require(Permission::GfxConstants)?;
         let a = &mut *self.api;
         a.services.program_constant(a.main, a.id, program, options)
     }
 
     /// `ProgramHook.setFactor(factor)` (`gfx.constants`).
     pub fn set_factor(&mut self, hook: Handle, factor: f64) -> ApiResult<()> {
-        self.api.require("gfx.constants")?;
+        self.api.require(Permission::GfxConstants)?;
         self.api.services.program_factor_set(self.api.id, hook, factor)
     }
 

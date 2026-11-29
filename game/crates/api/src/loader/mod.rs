@@ -8,7 +8,7 @@
 //!   now, as the builder's stamp has them.
 //! - [`Loader`]: at the start, every mod found ([`Loader::scan`], on the host's main thread from `game_init`, before
 //!   the guest's first instruction): folders of the emulators' layout (`romfs`, `exefs`, `cheats`, an `exefs_patches`
-//!   set), folders with `mod.json`, packages (`.lsmod`, a `.zip` with `mod.json` at its root), Longshot's system mods
+//!   set), folders with `mod.toml`, packages (`.lsmod`, a `.zip` with `mod.toml` at its root), Longshot's system mods
 //!   (native ones from the compile-time list, script ones from `system_mods/`), one row each, in the list's order
 //!   (system mods first); the manifests resolved, the ExeFS patches' state against the build's list, and the Mods
 //!   tab's first rows. At the first acquire phase ([`Loader::start`]) the services are told the mods and their grants,
@@ -28,13 +28,18 @@
 //! Script mods start through [`ScriptHost`]; native system mods through [`Mod`]. After the scan everything here runs
 //! on the main thread; the Mods tab's thread reads a published snapshot ([`TabHandle`]) and queues its edits there.
 
+mod exefs;
 mod hot;
 pub mod list;
+mod package;
 pub mod resolve;
+mod scan;
 pub mod source;
 pub mod stage;
 mod stamp;
+mod state;
 pub mod switch;
+mod switching;
 pub mod tab;
 pub mod trust;
 
@@ -43,22 +48,30 @@ use std::sync::Arc;
 
 use game_sites::MainThread;
 
+use crate::bindings::Permission;
 use crate::call::ModId;
 use crate::disk::{Disk, EntryKind};
-use crate::manifest::{self, ModManifest, Reader, Version, permission};
+use crate::manifest::{self, ManifestPermission, ModManifest, Reader, Version};
 use crate::mods::{Enabled, Mod, NativeMod};
 use crate::perms::Grants;
 use crate::script::{ScriptHost, ScriptMod};
 use crate::services::Services;
 use crate::system::{self, SystemTable};
 use crate::watch::{Due, Mode, Reason, Watch};
+pub use exefs::{
+    Exefs, MODULES_LIST, ModuleBuilt, ModuleState, code_hash, exefs_note, fnv32, folder_code_files, is_code_file,
+    modules_note,
+};
+use exefs::{SITES_MAX, patch_name};
 pub use hot::LayersHost;
-use list::{ListMod, ModsList};
+use list::ModsList;
+use package::package_name;
+pub use package::{ArchivePackages, NoPackages, Package, PackageError, Packages};
 use resolve::{ListEntry, OffReason, Resolution};
 pub use tab::{ControlRow, Edit, Page, PageStatus, TabHandle, TabRow, TabSnapshot};
 
-/// The most bytes of a `mod.json` (`MODRT_MANIFEST_MAX`).
-pub const MANIFEST_MAX: usize = crate::json::MAX;
+/// The most bytes of a `mod.toml` (`MODRT_MANIFEST_MAX`).
+pub const MANIFEST_MAX: usize = strict_json::MAX;
 /// How deep a mod may sit in the mods folder (`<mods>/contents/<title id>/<name>/romfs`).
 pub const FIND_DEPTH: usize = 4;
 /// The ExeFS list's most bytes read, and the modules list's.
@@ -67,244 +80,11 @@ const NOTE_MAX: usize = 16 << 20;
 pub const EXEFS_LIST: &str = "exefs_patches.txt";
 /// The build's list of the mods' own hook sites, in the game folder (a line a site: mod, hash, ...; `api::services::hooks`).
 pub const MOD_SITES_LIST: &str = "mod_sites.txt";
-/// A mod's `sites.toml`'s most bytes read to hash it.
-const SITES_MAX: usize = 1 << 20;
 /// How deep a mod's `romfs` folder is walked (the game's own deepest path has 6 parts).
 const ROMFS_DEPTH: usize = 24;
-/// An ExeFS patch file's most bytes read to hash it (larger: not counted, as the build would not take it either).
-const EXEFS_FILE_MAX: usize = 64 << 20;
-
-/// A mod's ExeFS patch files (`exefs/*.ips`, `*.pchtxt`) against the build's list: how many of each state.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Exefs {
-    /// Patch files found.
-    pub files: usize,
-    /// Built into the game as they are now (code, data, or a file that changes nothing in this version).
-    pub built: usize,
-    /// Not in the build's list with these contents: they wait for the next build.
-    pub waiting: usize,
-    /// For another game version.
-    pub other: usize,
-    /// The build could not apply them.
-    pub bad: usize,
-    /// Why the first of those could not be applied, as the build's list says (`""` none).
-    pub note: String,
-}
-
-/// The build's list of the mods' code modules, in the game folder (the builder's `game_files::modules`).
-pub const MODULES_LIST: &str = "exefs_modules.txt";
-/// A mod's code module file names.
-const MODULE_NAMES: [&str; 10] =
-    ["subsdk0", "subsdk1", "subsdk2", "subsdk3", "subsdk4", "subsdk5", "subsdk6", "subsdk7", "subsdk8", "subsdk9"];
-
-/// One code module of a mod (`exefs/subsdk*`, the spec's 8.5) against the build's list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModuleState {
-    /// The file's name.
-    pub file: String,
-    /// What the build did with it.
-    pub state: ModuleBuilt,
-    /// Why it was left out (`""` otherwise).
-    pub note: String,
-}
-
-/// What a build did with a code module.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModuleBuilt {
-    /// Built into the game as it is now: placed after the game's modules, translated, started with them.
-    Built,
-    /// Not in the build's list with these bytes: it goes in at the next build.
-    Waits,
-    /// The build left it out (the note says why).
-    Left,
-}
-
-/// The Mods tab's words for a mod's code modules (its page's Code modules line, and the log): each "built in", "waits
-/// for a build" or "left out" with why.
-#[must_use]
-pub fn modules_note(m: &[ModuleState], enabled: bool) -> String {
-    let mut n = String::new();
-    for s in m {
-        let said = match s.state {
-            ModuleBuilt::Built if enabled => "built in".to_owned(),
-            ModuleBuilt::Built => "built in; it stays in the game until it is built again".to_owned(),
-            ModuleBuilt::Waits if enabled => "waits for a build (Longshot Builder)".to_owned(),
-            ModuleBuilt::Waits => "not built in while its mod is off".to_owned(),
-            ModuleBuilt::Left => format!("left out: {}", s.note),
-        };
-        n.push_str(&format!("Code module {}: {said}. ", s.file));
-    }
-    n
-}
-
-/// FNV-1a over a file's bytes, the build's hash of a patch file (`exefs_patches.txt`'s third column, `%08x`).
-#[must_use]
-pub fn fnv32(data: &[u8]) -> u32 {
-    data.iter().fold(0x811C_9DC5_u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
-}
-
-/// The hash of a manifest mod's code files (`files`: name from its folder and bytes, in the order of the names'
-/// bytes), the one its acceptance keeps: with its `sites.toml` alone, `sha256:` and the hex of that file's SHA-256;
-/// with ExeFS patch files, of the SHA-256 over each file as its name's bytes, a 0 byte, its size (8 bytes,
-/// little-endian) and its bytes (the builder's `game_files::code_mods::code_hash`).
-#[must_use]
-pub fn code_hash(files: &[(String, Vec<u8>)]) -> String {
-    let digest = match files {
-        [(name, bytes)] if name == "sites.toml" => system::sha256(bytes),
-        _ => {
-            let mut all = Vec::new();
-            for (name, bytes) in files {
-                all.extend_from_slice(name.as_bytes());
-                all.push(0);
-                all.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-                all.extend_from_slice(bytes);
-            }
-            system::sha256(&all)
-        }
-    };
-    format!("sha256:{}", system::hex(&digest))
-}
-
-/// The patch files (`.ips`, `.pchtxt`) of an `exefs` folder, by name.
-fn exefs_names(disk: &dyn Disk, dir: &Path) -> Vec<String> {
-    let mut files: Vec<String> = disk
-        .list(dir)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|e| e.kind == EntryKind::File)
-        .filter_map(|e| e.name)
-        .filter(|n| patch_name(n))
-        .collect();
-    files.sort();
-    files
-}
-
-/// A folder mod's code files, by name from its folder in the order of their bytes: its `sites.toml`, and when its
-/// `mod.json` asks for `exefs` (`exefs` true) its `exefs/*.ips` and `*.pchtxt` and its code modules (`subsdk0` to
-/// `subsdk9`) (the builder's `game_files::code_mods::code_files`). [`code_hash`] of them is what the player's
-/// acceptance (the trust file's `"accepted"`) is of: the loader and `Longshot.exe mod` both read them here. A file
-/// that cannot be read is left out, so the hash differs from any the player accepted.
-#[must_use]
-pub fn folder_code_files(disk: &dyn Disk, dir: &Path, exefs: bool) -> Vec<(String, Vec<u8>)> {
-    let mut out = Vec::new();
-    if disk.kind(&dir.join("sites.toml")) == Some(EntryKind::File)
-        && let Ok(bytes) = disk.read_inside(dir, "sites.toml", SITES_MAX)
-    {
-        out.push(("sites.toml".to_owned(), bytes));
-    }
-    if exefs {
-        let exefs_dir = dir.join("exefs");
-        let mut names = exefs_names(disk, &exefs_dir);
-        names.extend(
-            MODULE_NAMES
-                .iter()
-                .filter(|n| disk.kind(&exefs_dir.join(n)) == Some(EntryKind::File))
-                .map(|n| (*n).to_owned()),
-        );
-        for name in names {
-            if let Ok(bytes) = disk.read(&exefs_dir.join(&name), EXEFS_FILE_MAX) {
-                out.push((format!("exefs/{name}"), bytes));
-            }
-        }
-    }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
-}
-
-/// Whether the file at `rel` (a path in a mod, `/` between parts) is one of its code files, by
-/// [`folder_code_files`]' rule: `sites.toml`, and when its `mod.json` asks for `exefs` (`exefs` true) a patch file
-/// (`.ips`, `.pchtxt`) or a code module (`subsdk0` to `subsdk9`) directly in `exefs/`. For a reader that has a mod's
-/// file list rather than a folder (the mod store's records).
-#[must_use]
-pub fn is_code_file(rel: &str, exefs: bool) -> bool {
-    rel == "sites.toml"
-        || (exefs
-            && rel
-                .strip_prefix("exefs/")
-                .is_some_and(|n| !n.contains('/') && (patch_name(n) || MODULE_NAMES.contains(&n))))
-}
-
-/// A patch file's name: `.ips` or `.pchtxt`, in any case.
-fn patch_name(name: &str) -> bool {
-    let l = name.to_ascii_lowercase();
-    (l.len() > 4 && l.ends_with(".ips")) || (l.len() > 7 && l.ends_with(".pchtxt"))
-}
-
-/// The manifest file of the folder `dir` on `disk`, `mod.toml` or `mod.json` ([`manifest::file`]): `None` none, an
-/// error naming both when both are there.
-fn manifest_file(disk: &dyn Disk, dir: &Path) -> Result<Option<manifest::file::Format>, manifest::file::FindError> {
-    manifest::file::choose(dir, |n| disk.kind(&dir.join(n)) == Some(EntryKind::File))
-}
-
-/// Whether the folder `dir` on `disk` has a manifest file (either; both too, which its reading refuses).
+/// Whether the folder `dir` on `disk` has a manifest file, `mod.toml` ([`manifest::file`]).
 fn has_manifest_file(disk: &dyn Disk, dir: &Path) -> bool {
-    manifest::file::NAMES.iter().any(|n| disk.kind(&dir.join(n)) == Some(EntryKind::File))
-}
-
-/// A package: a mod in one file, read by the content layer's archive reader (`content::archive`).
-pub trait Package {
-    /// Which manifest is at its root (`mod.toml` or `mod.json`), `None` none, an error when both are.
-    fn manifest(&self) -> Result<Option<manifest::file::Format>, String>;
-    /// One file of it, at most `limit` bytes.
-    fn read(&self, name: &str, limit: usize) -> Result<Vec<u8>, String>;
-    /// Its files' names (`/` between parts; folders left out).
-    fn names(&self) -> Vec<String>;
-    /// Its files unpacked under `cache` (into a folder named by its content), the folder given back.
-    fn unpack(&self, cache: &Path) -> Result<PathBuf, String>;
-}
-
-/// The archive reader the loader opens packages with (`content` implements it).
-pub trait Packages: Send + Sync {
-    /// The package at `path`, or why it cannot be read.
-    fn open(&self, path: &Path) -> Result<Box<dyn Package>, String>;
-}
-
-/// The archive reader the game opens packages with: the content layer's (`content::archive`), a package checked whole
-/// when it is opened. The game's loader and the tools' reading of what it will do take the same one.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct ArchivePackages;
-
-/// One package, open.
-struct ArchivePackage(content::archive::Archive);
-
-impl Package for ArchivePackage {
-    fn manifest(&self) -> Result<Option<manifest::file::Format>, String> {
-        self.0.manifest().map_err(|e| e.to_string())
-    }
-
-    fn read(&self, name: &str, limit: usize) -> Result<Vec<u8>, String> {
-        let i = self.0.find(name).ok_or_else(|| format!("{name} is not in the package"))?;
-        self.0.read(i, limit).map_err(|e| e.to_string())
-    }
-
-    fn names(&self) -> Vec<String> {
-        (0..self.0.count())
-            .filter(|&i| !self.0.is_folder(i))
-            .filter_map(|i| self.0.name(i).map(str::to_owned))
-            .collect()
-    }
-
-    fn unpack(&self, cache: &Path) -> Result<PathBuf, String> {
-        self.0.unpack(cache).map_err(|e| e.to_string())
-    }
-}
-
-impl Packages for ArchivePackages {
-    fn open(&self, path: &Path) -> Result<Box<dyn Package>, String> {
-        content::archive::Archive::open(path, None)
-            .map(|a| Box::new(ArchivePackage(a)) as Box<dyn Package>)
-            .map_err(|e| e.to_string())
-    }
-}
-
-/// No packages at all: every `.lsmod` cannot be read (a run without the content layer).
-#[derive(Debug, Default, Clone, Copy)]
-pub struct NoPackages;
-
-impl Packages for NoPackages {
-    fn open(&self, _path: &Path) -> Result<Box<dyn Package>, String> {
-        Err("packages cannot be read in this build".into())
-    }
+    disk.kind(&dir.join(manifest::file::NAME)) == Some(EntryKind::File)
 }
 
 /// What the loader is given at the start.
@@ -333,7 +113,7 @@ pub struct LoaderConfig {
     pub features: Vec<String>,
     /// The build's script system mods.
     pub system_table: SystemTable,
-    /// The native system mods, compiled in: the registry's (`longshot-game`), each its parsed `mod.json` and its
+    /// The native system mods, compiled in: the registry's (`longshot-game`), each its parsed `mod.toml` and its
     /// constructor, which runs only when the mod starts.
     pub native: &'static [NativeMod],
     /// Safe start (`HOS_NO_MODS`): only the `always` system mods, and the list read, never written.
@@ -416,7 +196,7 @@ pub enum TestRow {
 pub enum State {
     /// Switched off.
     Off,
-    /// Its `mod.json` cannot be read, or two copies claim its id.
+    /// Its `mod.toml` cannot be read, or two copies claim its id.
     Broken,
     /// On, and the resolver does not load it.
     NotLoaded,
@@ -473,7 +253,7 @@ struct Found {
     misplaced: bool,
     system: bool,
     native: Option<usize>,
-    /// Why its `mod.json` was refused, as the reader said it (`None`: taken, or refused for another reason).
+    /// Why its `mod.toml` was refused, as the reader said it (`None`: taken, or refused for another reason).
     problem: Option<manifest::ManifestError>,
 }
 
@@ -691,7 +471,7 @@ pub struct Loader {
 /// One copy of a mod the start found (a folder, a package, a built-in mod), as [`Loader::copies`] shows it.
 #[derive(Debug, Clone, Copy)]
 pub struct FoundCopy<'a> {
-    /// Its id (a manifest's; `local/` and its path when its `mod.json` cannot be read).
+    /// Its id (a manifest's; `local/` and its path when its `mod.toml` cannot be read).
     pub id: &'a str,
     /// Its folder or package (empty for a built-in Rust mod).
     pub path: &'a Path,
@@ -707,7 +487,7 @@ pub struct FoundCopy<'a> {
     pub manifest: Option<&'a ModManifest>,
     /// Why it cannot load (`""`: it can).
     pub why: &'a str,
-    /// Why its `mod.json` was refused, as the reader said it.
+    /// Why its `mod.toml` was refused, as the reader said it.
     pub problem: Option<&'a manifest::ManifestError>,
     /// Another copy of its id stands for it.
     pub left_out: bool,
@@ -806,11 +586,6 @@ pub fn folder_matches(rel: &str, id: &str) -> bool {
     rel.len() >= id.len()
         && rel.ends_with(id)
         && (rel.len() == id.len() || rel.as_bytes()[rel.len() - id.len() - 1] == b'/')
-}
-
-fn package_name(name: &str) -> bool {
-    let l = name.to_ascii_lowercase();
-    (l.len() > 6 && l.ends_with(".lsmod")) || (l.len() > 4 && l.ends_with(".zip"))
 }
 
 impl Loader {
@@ -1055,138 +830,8 @@ impl Loader {
         self.publish_rows(None);
     }
 
-    /// Each ExeFS patch file of each mod of the emulators' layout against the build's list (`exefs_patches.txt` in the
-    /// game folder: mod, file, FNV-1a of its bytes, kind, note; `game/mods.c`'s `exefs_status`). ExeFS patches are
-    /// applied when the game is built, so a file the list does not have with the same contents waits for the next build,
-    /// and the row says so. The files the build applied whose mod is off or gone are counted in the log: their code stays
-    /// in the game until it is built again.
-    fn exefs_status(&mut self) {
-        let disk = Arc::clone(&self.cfg.disk);
-        let text = disk
-            .read(&self.cfg.game_dir.join(EXEFS_LIST), NOTE_MAX)
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .unwrap_or_default();
-        let lines: Vec<Vec<&str>> =
-            text.lines().filter(|l| !l.starts_with('#') && l.contains('\t')).map(|l| l.split('\t').collect()).collect();
-        let modules_text = disk
-            .read(&self.cfg.game_dir.join(MODULES_LIST), NOTE_MAX)
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .unwrap_or_default();
-        let modules: Vec<Vec<&str>> =
-            modules_text.lines().filter(|l| !l.starts_with('#')).map(|l| l.split('\t').collect()).collect();
-        let applies = |kind: &str| kind == "code" || kind == "data";
-        let mut stale = 0;
-        // (a manifest mod's exefs/ is its code under the permission exefs: listed by the build under its id)
-        let manifest_exefs: Vec<String> = self
-            .rows
-            .iter()
-            .filter(|r| r.kind == (RowKind::Manifest { package: false }) && !r.system)
-            .filter(|r| self.manifest(&r.id).is_some_and(|m| m.permissions.iter().any(|p| p == "exefs")))
-            .map(|r| r.id.clone())
-            .collect();
-        for r in &mut self.rows {
-            let manifest = manifest_exefs.contains(&r.id);
-            if !matches!(r.kind, RowKind::Files { exefs: true, .. }) && !manifest {
-                continue;
-            }
-            let dir = r.path.join("exefs");
-            if disk.kind(&dir) != Some(EntryKind::Dir) {
-                continue; // (an exefs_patches set: the build does not take those)
-            }
-            // (the build's lists name a mod by its id, as the builder read it)
-            let name = r.id.clone();
-            let mut files: Vec<String> = disk
-                .list(&dir)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|e| e.kind == EntryKind::File)
-                .filter_map(|e| e.name)
-                .filter(|n| patch_name(n))
-                .collect();
-            files.sort();
-            let mut e = Exefs::default();
-            for file in files {
-                let Ok(bytes) = disk.read(&dir.join(&file), EXEFS_FILE_MAX) else { continue };
-                let hash = format!("{:08x}", fnv32(&bytes));
-                e.files += 1;
-                let line = lines.iter().find(|f| f.len() >= 4 && f[0] == name && f[1] == file && f[2] == hash);
-                let kind = line.map(|f| f[3]);
-                // (built in behind a switch: its bytes set at each start as its mod is then, no build needed)
-                let switched = line.and_then(|f| f.get(4)).is_some_and(|n| n.starts_with("switch "));
-                let said = match kind {
-                    Some(k) if switched && applies(k) => {
-                        if r.enabled {
-                            "built into the game behind a switch: on"
-                        } else {
-                            "built into the game behind a switch: off"
-                        }
-                    }
-                    None if r.enabled => "not in the game yet: it is applied when the game is built again",
-                    None => "not applied: its mod is off",
-                    Some(k) if applies(k) => "built into the game",
-                    Some("other") => "for another game version: not used",
-                    Some("empty") => "changes nothing in this version",
-                    Some(_) => "cannot be applied",
-                };
-                match kind {
-                    None => e.waiting += 1,
-                    Some(k) if applies(k) => {
-                        e.built += 1;
-                        if !r.enabled && !switched {
-                            stale += 1;
-                        }
-                    }
-                    Some("other") => e.other += 1,
-                    Some("empty") => e.built += 1,
-                    Some(_) => {
-                        e.bad += 1;
-                        if e.note.is_empty() {
-                            e.note = line.and_then(|f| f.get(4)).map(|n| n.trim().to_owned()).unwrap_or_default();
-                        }
-                    }
-                }
-                log(&format!("mods: {name}: ExeFS {file}: {said}"));
-            }
-            r.exefs = Some(e);
-            // (its code modules, against the build's list of them)
-            r.modules = MODULE_NAMES
-                .iter()
-                .filter(|n| disk.kind(&dir.join(n)) == Some(EntryKind::File))
-                .map(|&file| {
-                    let fnv = disk.read(&dir.join(file), EXEFS_FILE_MAX).map(|b| format!("{:08x}", fnv32(&b)));
-                    let line = modules.iter().find(|f| {
-                        f.len() >= 4 && f[0] == name && f[1] == file && fnv.as_deref().is_ok_and(|h| h == f[2])
-                    });
-                    let (state, note) = match line {
-                        Some(f) if f[3] == "built" => (ModuleBuilt::Built, String::new()),
-                        Some(f) => (ModuleBuilt::Left, f.get(4).map_or("", |n| n.trim()).to_owned()),
-                        None => (ModuleBuilt::Waits, String::new()),
-                    };
-                    log(&format!(
-                        "mods: {name}: code module {file}: {}",
-                        modules_note(&[ModuleState { file: file.to_owned(), state, note: note.clone() }], r.enabled)
-                    ));
-                    ModuleState { file: file.to_owned(), state, note }
-                })
-                .collect();
-        }
-        // (applied files whose mod is gone: their code stays in the game until it is built again)
-        for f in &lines {
-            let named = self.rows.iter().any(|r| r.id == f[0]);
-            let switched = f.get(4).is_some_and(|n| n.starts_with("switch "));
-            if !named && !switched && f.len() >= 4 && applies(f[3]) {
-                stale += 1;
-            }
-        }
-        if stale > 0 {
-            log(&format!(
-                "mods: {stale} ExeFS patch files built into the game belong to mods that are off or gone: they stay in it until it is built again"
-            ));
-        }
-    }
-
     /// Each manifest mod's own code, as an ExeFS patch is (docs: `unsafe.md`): its hook sites (its `sites.toml`) and,
-    /// when its `mod.json` asks for `exefs`, its `exefs/` patch files ([`Loader::code_files`]). Hashed
+    /// when its `mod.toml` asks for `exefs`, its `exefs/` patch files ([`Loader::code_files`]). Hashed
     /// ([`code_hash`]), held back until the player accepts its warning (the hash kept as its `"accepted"` in the trust
     /// file; an observe-only mod's, [`Loader::observe_only`], asks nothing and has no warning), then held back whole
     /// until the game's build has its code as it is now: its sites in the build's
@@ -1261,9 +906,11 @@ impl Loader {
     }
 
     /// Whether row `i`, a manifest mod with code files `files` (names), is observe-only (`mods_stamp::observe_only` of
-    /// them and its `mod.json`'s permissions: the builder's rule too).
+    /// them and its `mod.toml`'s permissions: the builder's rule too).
     fn observe_only(&self, i: usize, files: &[String]) -> bool {
-        self.manifest(&self.rows[i].id).is_some_and(|m| mods_stamp::observe_only(files, &m.permissions))
+        self.manifest(&self.rows[i].id).is_some_and(|m| {
+            mods_stamp::observe_only(files, &m.permissions.iter().map(ToString::to_string).collect::<Vec<_>>())
+        })
     }
 
     /// A manifest mod's code files: a folder mod's [`folder_code_files`]; a package's its `sites.toml` alone (its
@@ -1271,7 +918,7 @@ impl Loader {
     fn code_files(&self, i: usize) -> Vec<(String, Vec<u8>)> {
         let r = &self.rows[i];
         if r.kind == (RowKind::Manifest { package: false }) {
-            let exefs = self.manifest(&r.id).is_some_and(|m| m.permissions.iter().any(|p| p == "exefs"));
+            let exefs = self.manifest(&r.id).is_some_and(|m| m.lists(Permission::Exefs));
             return folder_code_files(&*self.cfg.disk, &r.path, exefs);
         }
         self.sites_toml(i).map(|b| vec![("sites.toml".to_owned(), b)]).unwrap_or_default()
@@ -1473,7 +1120,7 @@ impl Loader {
             let id = self.rows[i].id.clone();
             if !self.loads(&id)
                 || !matches!(self.rows[i].kind, RowKind::Manifest { .. })
-                || !self.manifest(&id).is_some_and(|m| m.lists(content::textures::PERMISSION))
+                || !self.manifest(&id).is_some_and(|m| m.lists(Permission::GfxTextures))
             {
                 continue;
             }
@@ -1555,13 +1202,10 @@ impl Loader {
                 // (a native mod's settings: the game's own, its rows the menu's)
                 let m = self.natives[k].def.manifest();
                 let ver = Version::parse(&m.version, false).unwrap_or_default();
-                // (an area mod's settings wait for the renderer's own rows to go: crate::settings::AREA_SETTINGS_LIVE)
-                if crate::settings::declared_now(&id) {
-                    let settings = services.settings.get_mut();
-                    settings.declare_native(&id, ver, &m.settings);
-                    // (a native mod switched off: its rows hidden until it starts)
-                    settings.set_shown(&id, self.rows[i].enabled);
-                }
+                let settings = services.settings.get_mut();
+                settings.declare_native(&id, ver, &m.settings);
+                // (a native mod switched off: its rows hidden until it starts)
+                settings.set_shown(&id, self.rows[i].enabled);
             }
             let system = self.rows[i].system;
             services.perms.get_mut().listed(&id, self.rows[i].listed_granted.as_deref(), system);
@@ -1597,7 +1241,7 @@ impl Loader {
             self.find_pins();
             if self.rows.is_empty() {
                 log(&format!(
-                    "mods: none in {} (a mod: <name>/romfs, <name>/exefs, <name>/cheats, or a folder or package with mod.json)",
+                    "mods: none in {} (a mod: <name>/romfs, <name>/exefs, <name>/cheats, or a folder or package with mod.toml)",
                     dir.display()
                 ));
             } else {
@@ -1654,11 +1298,11 @@ impl Loader {
     fn find_mods(&mut self, dir: &Path, rel: &str, depth: usize) {
         let disk = Arc::clone(&self.cfg.disk);
         let is_dir = |p: PathBuf| disk.kind(&p) == Some(EntryKind::Dir);
-        let mod_json = depth > 0 && has_manifest_file(&*disk, dir);
+        let has_manifest = depth > 0 && has_manifest_file(&*disk, dir);
         let (romfs, exefs, cheats) = (is_dir(dir.join("romfs")), is_dir(dir.join("exefs")), is_dir(dir.join("cheats")));
-        let patch_set = depth > 0 && !romfs && !exefs && !cheats && !mod_json && self.patch_set(dir);
-        if depth > 0 && (mod_json || romfs || exefs || cheats || patch_set) {
-            let mut id = if mod_json { Some(self.read_found(dir, rel, false)) } else { None };
+        let patch_set = depth > 0 && !romfs && !exefs && !cheats && !has_manifest && self.patch_set(dir);
+        if depth > 0 && (has_manifest || romfs || exefs || cheats || patch_set) {
+            let mut id = if has_manifest { Some(self.read_found(dir, rel, false)) } else { None };
             if let Some(found_id) = &id {
                 // (a folder with a manifest brings no code by the emulator path: a manifest mod's code is the unsafe
                 // tier's, behind its own grant)
@@ -1672,13 +1316,13 @@ impl Loader {
                     self.found.iter().rev().find(|f| &f.id == found_id).is_some_and(|f| !f.ok() && !f.misplaced);
                 if broken && romfs {
                     log(&format!(
-                        "mods: {rel}: its mod.json cannot be read: its romfs folder is served as an emulator mod's"
+                        "mods: {rel}: its mod.toml cannot be read: its romfs folder is served as an emulator mod's"
                     ));
                     id = None;
                 }
             }
             if disk.kind(&dir.join("native")) == Some(EntryKind::Dir) && id.is_some() {
-                warn(&format!("mods: {rel}: its native/ folder is not built: {}", permission::NATIVE_GONE));
+                warn(&format!("mods: {rel}: its native/ folder is not built: {}", manifest::permission::NATIVE_GONE));
             }
             let row = match id {
                 Some(id) => Row::new(id, dir.to_path_buf(), RowKind::Manifest { package: false }, false),
@@ -1718,7 +1362,7 @@ impl Loader {
                 self.find_mods(&sub, &sub_rel, depth + 1);
                 continue;
             }
-            // (a package: a manifest mod when it holds mod.json at its root; a plain .zip without one is no row)
+            // (a package: a manifest mod when it holds mod.toml at its root; a plain .zip without one is no row)
             let id = self.read_found(&sub, &sub_rel, true);
             if id.is_empty() {
                 continue;
@@ -1786,7 +1430,7 @@ impl Loader {
             .any(|e| e.kind == EntryKind::File && e.name.as_deref().is_some_and(patch_name))
     }
 
-    /// A manifest's copy read (a folder's `mod.toml` or `mod.json`, or a package's): its row's id (`local/<rel>` when it cannot be
+    /// A manifest's copy read (a folder's `mod.toml`, or a package's): its row's id (`local/<rel>` when it cannot be
     /// read), `""` for a `.zip` that is no package of a mod.
     fn read_found(&mut self, path: &Path, rel: &str, package: bool) -> String {
         let mut f = Found {
@@ -1803,41 +1447,35 @@ impl Loader {
             problem: None,
         };
         let zip = rel.to_ascii_lowercase().ends_with(".zip");
-        let mut format = manifest::file::Format::Json;
+        const NAME: &str = manifest::file::NAME;
         if package {
             match self.cfg.packages.open(path) {
                 Err(_) if zip => return String::new(), // (an emulator mod's plain .zip: not the loader's to judge)
                 Err(why) => f.why = format!("the package cannot be read: {why}"),
                 Ok(p) => match p.manifest() {
-                    Ok(None) if zip => return String::new(),
-                    Ok(None) => f.why = "the package has no mod.toml or mod.json at its root".into(),
-                    Err(why) => f.why = why,
-                    Ok(Some(found)) => {
-                        format = found;
-                        match p.read(found.name(), MANIFEST_MAX) {
-                            Ok(t) => f.text = t,
-                            Err(why) => f.why = format!("its {found} cannot be read: {why}"),
-                        }
-                    }
+                    Ok(false) if zip => return String::new(),
+                    Ok(false) => f.why = "the package has no mod.toml at its root".into(),
+                    Err(why) => f.why = why.to_string(),
+                    Ok(true) => match p.read(NAME, MANIFEST_MAX) {
+                        Ok(t) => f.text = t,
+                        Err(why) => f.why = format!("its {NAME} cannot be read: {why}"),
+                    },
                 },
             }
         } else {
-            match manifest_file(&*self.cfg.disk, path) {
-                Err(e) => f.why = e.to_string(),
-                Ok(None) => f.why = "no mod.toml or mod.json".into(),
-                Ok(Some(found)) => {
-                    format = found;
-                    match self.cfg.disk.read_inside(path, found.name(), MANIFEST_MAX) {
-                        Ok(t) => f.text = t,
-                        Err(e) => f.why = format!("{found}: {e}"),
-                    }
+            if has_manifest_file(&*self.cfg.disk, path) {
+                match self.cfg.disk.read_inside(path, NAME, MANIFEST_MAX) {
+                    Ok(t) => f.text = t,
+                    Err(e) => f.why = format!("{NAME}: {e}"),
                 }
+            } else {
+                f.why = "no mod.toml".into();
             }
         }
         if f.why.is_empty() {
-            match manifest::parse_as(format, &f.text, Reader::Player) {
+            match manifest::parse_toml(&f.text, Reader::Player) {
                 Err(e) => {
-                    f.why = manifest_why(format, &e);
+                    f.why = manifest_why(&e);
                     f.problem = Some(e);
                 }
                 Ok(m) if !package && !folder_matches(rel, &m.id) => {
@@ -1882,138 +1520,6 @@ impl Loader {
             }
         }
         self.rows = out;
-    }
-
-    /// The system mods of this start: the native ones (always looked at: they are the binary's), and the script ones
-    /// the build's table trusts.
-    fn scan_systems(&mut self, player_mods: bool) {
-        let mut systems = Vec::new();
-        for (k, n) in self.natives.iter().enumerate() {
-            let man = n.def.manifest();
-            let always = man.enabled == Enabled::Always;
-            if !(player_mods || always) {
-                continue;
-            }
-            let id = man.id.to_string();
-            match native_manifest(man) {
-                Ok(parsed) => {
-                    self.found.push(Found {
-                        id: id.clone(),
-                        path: PathBuf::new(),
-                        rel: format!("(built in) {id}"),
-                        package: false,
-                        manifest: Some(Arc::new(parsed)),
-                        text: Vec::new(),
-                        why: String::new(),
-                        misplaced: false,
-                        system: true,
-                        native: Some(k),
-                        problem: None,
-                    });
-                }
-                Err(why) => {
-                    host_sys::log::error(&format!("mods: the built-in mod {id} is not loaded: {why}"));
-                    self.found.push(Found {
-                        id: id.clone(),
-                        path: PathBuf::new(),
-                        rel: id.clone(),
-                        package: false,
-                        manifest: None,
-                        text: Vec::new(),
-                        why,
-                        misplaced: false,
-                        system: true,
-                        native: Some(k),
-                        problem: None,
-                    });
-                }
-            }
-            let mut row = Row::new(id, PathBuf::new(), RowKind::NativeSystem(k), true);
-            row.system = true;
-            row.required = man.required;
-            row.held = native_not_here(man);
-            systems.push(row);
-        }
-        let switch = self.cfg.switch;
-        let scan = system::scan(
-            self.cfg.disk.as_ref(),
-            &self.cfg.system_table,
-            &self.cfg.game_dir,
-            player_mods,
-            self.cfg.safe_start,
-            &switch,
-        );
-        self.system_dev = scan.dev;
-        if scan.dev {
-            host_sys::log::warn(&format!(
-                "mods: the built-in script mods are read from {} ({}): their sources as they are, unchecked, and reloaded \
-                 when they change (development only)",
-                system::source_dir(&switch).unwrap_or_default().display(),
-                system::DIR_SWITCH
-            ));
-        }
-        for s in &scan.strangers {
-            host_sys::log::error(&format!(
-                "mods: system_mods/{s} is not one of this Longshot's built-in mods: it is never loaded. A built-in mod comes \
-                 only with Longshot's own build; a mod of your own goes in the mods folder"
-            ));
-        }
-        for m in &scan.missing {
-            host_sys::log::error(&format!(
-                "mods: the built-in mod system/{m} is not installed: the game folder was not made by this Longshot's build"
-            ));
-        }
-        for s in scan.found {
-            let mut f = Found {
-                id: s.id.clone(),
-                path: s.folder.clone(),
-                rel: if scan.dev { s.id.clone() } else { format!("system_mods/{}", s.entry.name) },
-                package: false,
-                manifest: None,
-                text: Vec::new(),
-                why: String::new(),
-                misplaced: false,
-                system: false,
-                native: None,
-                problem: None,
-            };
-            if let Some(why) = s.refused {
-                f.why = why;
-            } else {
-                let read = manifest_file(&*self.cfg.disk, &s.folder)
-                    .map_err(|e| e.to_string())
-                    .and_then(|found| found.ok_or_else(|| "no mod.toml or mod.json".to_owned()))
-                    .and_then(|found| {
-                        let text = self.cfg.disk.read_inside(&s.folder, found.name(), MANIFEST_MAX);
-                        text.map(|t| (found, t)).map_err(|e| format!("{found}: {e}"))
-                    });
-                match read {
-                    Err(why) => f.why = why,
-                    Ok((format, text)) => {
-                        // (Reader::System: the one reading that takes a system/ id; the trust is the table's, checked before)
-                        match manifest::parse_as(format, &text, Reader::System) {
-                            Err(e) => {
-                                f.why = manifest_why(format, &e);
-                                f.problem = Some(e);
-                            }
-                            Ok(m) if m.id != s.id => f.why = format!("its {format}'s id {} is not {}", m.id, s.id),
-                            Ok(m) => f.manifest = Some(Arc::new(m)),
-                        }
-                        f.text = text;
-                    }
-                }
-            }
-            f.system = f.ok();
-            if !f.ok() {
-                host_sys::log::error(&format!("mods: the built-in mod {} is not loaded: {}", s.id, f.why));
-            }
-            self.found.push(f);
-            let mut row = Row::new(s.id, s.folder, RowKind::ScriptSystem, s.entry.on);
-            row.system = true;
-            row.required = s.entry.required;
-            systems.push(row);
-        }
-        self.pending_systems = systems;
     }
 
     /// The profile's `trust.json`, read again (at the start, and after a yes is kept): nothing of a file that is not a
@@ -2099,172 +1605,6 @@ impl Loader {
 
     fn sync_tab(&mut self) {
         self.synced = self.rows.iter().map(|r| (r.id.clone(), r.enabled)).collect();
-    }
-
-    fn tab_moved(&self) -> bool {
-        self.synced.len() != self.rows.len() || self.synced.iter().zip(&self.rows).any(|(s, r)| s.0 != r.id)
-    }
-
-    fn tab_switched(&self, r: &Row) -> bool {
-        self.synced.iter().find(|s| s.0 == r.id).is_none_or(|s| s.1 != r.enabled)
-    }
-
-    /// `profile.json` written again: the file as it is now (the launcher may have written it since the start) with what
-    /// the Mods tab changed in this run, and nothing else of the tab's: a switch the tab changed is the tab's, the
-    /// others stay the file's; the order is the tab's when the tab moved a mod, else the file's. An entry of a mod
-    /// that is not there stays in its place, with what else it holds; a mod the file did not name gets an entry, after
-    /// the others. A file that is not a list is left as it is, the change not saved. `true` when written; else the
-    /// change is kept for the next write.
-    fn write_state(&mut self) -> bool {
-        if self.cfg.safe_start {
-            return false;
-        }
-        let Some(path) = self.cfg.list_path() else { return false };
-        let disk = Arc::clone(&self.cfg.disk);
-        if disk.kind(&path).is_some() {
-            match disk.read(&path, list::LIST_MAX - 1).map(|t| ModsList::parse(&t)) {
-                Ok(Ok(now)) => self.list = now,
-                Err(crate::disk::DiskError::Io(why)) => {
-                    log(&format!(
-                        "mods: {} cannot be opened now ({why}): the change is kept and written at the next one",
-                        path.display()
-                    ));
-                    self.unsaved = true;
-                    return false;
-                }
-                Ok(Err(why)) => {
-                    // (a profile's file is more than the list: never put aside for one of the tab's own)
-                    log(&format!(
-                        "mods: {} is not a profile's list of mods ({why}): left as it is, the change is not saved",
-                        path.display()
-                    ));
-                    self.unsaved = true;
-                    return false;
-                }
-                Err(e) => {
-                    log(&format!(
-                        "mods: {} cannot be read ({e}): left as it is, the change is not saved",
-                        path.display()
-                    ));
-                    self.unsaved = true;
-                    return false;
-                }
-            }
-        }
-        let old = std::mem::take(&mut self.list.mods);
-        let moved = self.tab_moved();
-        let n = self.rows.len();
-        // (each row's entry in the file, None none; each entry's row, None for a mod not there)
-        let mut entry: Vec<Option<usize>> = vec![None; n];
-        let mut owner: Vec<Option<usize>> = vec![None; old.len()];
-        let mut named: Vec<bool> = vec![true; n];
-        for i in 0..n {
-            if let Some(e) = (0..old.len()).find(|&e| owner[e].is_none() && old[e].id == self.rows[i].id) {
-                entry[i] = Some(e);
-                owner[e] = Some(i);
-            }
-            // (a system mod gets an entry only once the player switched it: until then its manifest's default holds; a
-            // development mod never gets one, it is not the profile's)
-            if (self.rows[i].system && entry[i].is_none() && !self.tab_switched(&self.rows[i])) || self.rows[i].dev {
-                named[i] = false;
-            }
-        }
-        let mods_dir = self.cfg.mods_dir();
-        let written = |l: &Self, i: usize, e: Option<usize>| -> ListMod {
-            let mut m = e.map_or_else(
-                || {
-                    let mut m = ListMod::new(l.rows[i].id.clone(), true);
-                    // (a manual mod new to the list: where it is, "mods/<its folder>")
-                    let name = mods_dir.as_deref().and_then(|d| l.rows[i].path.strip_prefix(d).ok());
-                    if let Some(name) =
-                        name.and_then(Path::to_str).filter(|n| !n.is_empty() && !n.contains(['/', '\\']))
-                    {
-                        m.set_string("path", &format!("{}/{name}", profile_mods::MODS));
-                    }
-                    m
-                },
-                |e| old[e].clone(),
-            );
-            if e.is_none() || l.tab_switched(&l.rows[i]) {
-                m.enabled = l.rows[i].enabled;
-            }
-            m
-        };
-        let mut out = Vec::with_capacity(old.len() + n);
-        let mut k = 0;
-        for e in 0..=old.len() {
-            if e < old.len() && owner[e].is_none() {
-                out.push(old[e].clone());
-            } else if e < old.len() && !moved {
-                let i = owner[e].expect("an owned entry");
-                out.push(written(self, i, Some(e)));
-            } else {
-                // (the tab's order: a mod's place is filled with the next mod of the tab's list; after the last place,
-                // the rest)
-                while k < n {
-                    let i = k;
-                    k += 1;
-                    if !named[i] || (!moved && entry[i].is_some()) {
-                        continue;
-                    }
-                    out.push(written(self, i, entry[i]));
-                    if e < old.len() {
-                        break;
-                    }
-                }
-            }
-        }
-        // (a folder mod run linked in is this run's alone: the profile keeps its own entry for that id as it was, and
-        // gets none when it had none)
-        let dev: Vec<&str> = self.rows.iter().filter(|r| r.dev).map(|r| r.id.as_str()).collect();
-        out.retain(|m| !dev.contains(&m.id.as_str()) || old.iter().any(|o| o.id == m.id));
-        for m in &mut out {
-            if dev.contains(&m.id.as_str())
-                && let Some(o) = old.iter().find(|o| o.id == m.id)
-            {
-                *m = o.clone();
-            }
-        }
-        for m in &mut out {
-            if let Some((_, g)) = self.granted_now.iter().find(|(id, _)| *id == m.id) {
-                m.set_raw("granted", g.clone());
-            }
-        }
-        if let Some(sink) = &self.list_sink {
-            // (the builder writes the profile under its edit lock: the entries it has, the tab's switches and order.
-            // A mod the profile does not name, and a grant, are not the builder's to take from the game)
-            let mods: Vec<(String, bool)> =
-                out.iter().filter(|m| old.iter().any(|o| o.id == m.id)).map(|m| (m.id.clone(), m.enabled)).collect();
-            if sink(&mods) {
-                self.list.mods = out;
-                self.sync_tab();
-                self.list_bad = false;
-                self.unsaved = false;
-                return true;
-            }
-        }
-        self.list.mods = out;
-        let text = self.list.write();
-        if text.len() >= list::LIST_MAX {
-            log(&format!(
-                "mods: {} would be {} bytes, too large to be read again: left as it is, the change is not saved",
-                path.display(),
-                text.len()
-            ));
-            self.unsaved = true;
-            return false;
-        }
-        // (in place: the sandbox's rule names this file, and a file moved over it would lose the rule, so the game could
-        // neither read nor write the list again this run)
-        if !disk.write_in_place(&path, text.as_bytes()) {
-            log(&format!("mods: cannot write {}: the change is kept and written at the next one", path.display()));
-            self.unsaved = true;
-            return false;
-        }
-        self.sync_tab();
-        self.list_bad = false;
-        self.unsaved = false;
-        true
     }
 
     /// A yes kept in the trust file (an unconfined game writes it in place; a confined one cannot, and asks the
@@ -2435,7 +1775,10 @@ impl Loader {
                 granted = self.manifest(&id).map(|m| {
                     let names: Vec<String> = m
                         .all_permissions()
-                        .filter(|(p, _)| !trust::is_unsafe(p) || trusted.iter().any(|t| t == p))
+                        .filter(|(p, _)| {
+                            let name = p.to_string();
+                            !trust::is_unsafe(&name) || trusted.contains(&name)
+                        })
                         .map(|(p, _)| format!("\"{p}\""))
                         .collect();
                     format!("[{}]", names.join(","))
@@ -2528,16 +1871,16 @@ impl Loader {
         let r = &self.rows[i];
         let m = self.manifest_of(i);
         if r.system {
-            self.rows[i].start_grants = Grants::from_names(m.all_permissions().map(|(p, _)| p));
+            self.rows[i].start_grants = m.all_permissions().map(|(p, _)| p.clone()).collect();
             return true;
         }
         if m.entry.as_deref().is_none_or(str::is_empty) && m.content.is_none() {
-            self.rows[i].set(State::Cannot, "mod.json names no \"entry\" module");
+            self.rows[i].set(State::Cannot, "mod.toml names no \"entry\" module");
             return false;
         }
         // (a system-only permission in a mod that is not one of the build's system mods: refused before anything
         // starts, whatever else its manifest says; never asked for)
-        if let Some((name, _)) = m.all_permissions().find(|(p, _)| permission::info(p).is_some_and(|i| i.system)) {
+        if let Some((name, _)) = m.all_permissions().find(|(p, _)| p.schema().system()) {
             warn(&format!(
                 "mods: {} asks for {name}, a permission only Longshot's built-in mods (system_mods/, installed by its build) may hold: it does not start",
                 r.id
@@ -2547,37 +1890,18 @@ impl Loader {
             return false;
         }
         let have = services.perms.borrow().granted(&r.id);
-        let mut unknown = Vec::new();
         let mut missing = Vec::new();
         let mut listed = Vec::new();
         let mut grants = Grants::default();
         for (p, optional) in m.all_permissions() {
-            let known = permission::info(p).is_some();
-            let granted = known && have.has(p);
-            if !known {
-                if !optional {
-                    unknown.push(p.to_owned());
-                }
-                continue;
-            }
-            if granted {
-                grants.insert(p);
+            if have.has(p) {
+                grants.insert(p.clone());
             } else if !optional {
-                missing.push(p.to_owned());
+                missing.push(p.to_string());
             }
             if !optional {
                 listed.push(format!("\"{p}\""));
             }
-        }
-        if !unknown.is_empty() {
-            let why = format!(
-                "it needs permissions this Longshot does not have (API {}.{}): {}",
-                self.cfg.api.0,
-                self.cfg.api.1,
-                unknown.join(", ")
-            );
-            self.rows[i].set(State::Cannot, why);
-            return false;
         }
         if !missing.is_empty() {
             let asks = if services.perms.borrow().prompts_drawn() {
@@ -2594,7 +1918,7 @@ impl Loader {
             return false;
         }
         // (never a player's mod's system-only grant, whatever is granted)
-        grants.retain(|p| !permission::info(p).is_some_and(|i| i.system));
+        grants.retain(|p| !p.schema().system());
         self.rows[i].start_grants = grants;
         true
     }
@@ -2613,7 +1937,7 @@ impl Loader {
             let r = &self.rows[i];
             warn(&format!("mods: {} {}: not started: {}", r.id, m.version, r.why));
             if r.state == State::Waits {
-                let missing: Vec<String> =
+                let missing: Vec<ManifestPermission> =
                     m.permissions.iter().filter(|p| !services.perms.borrow().granted(&r.id).has(p)).cloned().collect();
                 services.perms.get_mut().prompt_start(&m, missing, r.had_granted);
             }
@@ -2668,8 +1992,11 @@ impl Loader {
         let p = self.cfg.packages.open(&f.path).map_err(|why| format!("the package cannot be read: {why}"))?;
         let changed =
             || "the package changed while the game started (its manifest is not the one read before)".to_owned();
-        let format = p.manifest()?.ok_or_else(changed)?;
-        let text = p.read(format.name(), MANIFEST_MAX).map_err(|why| format!("its {format} cannot be read: {why}"))?;
+        if !p.manifest().map_err(|why| why.to_string())? {
+            return Err(changed());
+        }
+        let name = manifest::file::NAME;
+        let text = p.read(name, MANIFEST_MAX).map_err(|why| format!("its {name} cannot be read: {why}"))?;
         if text != f.text {
             return Err(changed());
         }
@@ -2781,7 +2108,7 @@ impl Loader {
         // (its grants as they are now: a start after the player took one back or granted one in the Mods tab)
         if !self.can_start(services, i) {
             if self.rows[i].state == State::Waits {
-                let missing: Vec<String> = m
+                let missing: Vec<ManifestPermission> = m
                     .permissions
                     .iter()
                     .filter(|p| !services.perms.borrow().granted(id.as_str()).has(p))
@@ -2798,17 +2125,6 @@ impl Loader {
             let why = self.held_text();
             warn(&format!("mods: {id}: its script is not started: {why}"));
             self.rows[i].set(State::Cannot, &why);
-            services.claims.get_mut().undeclare(id.as_str());
-            return true;
-        }
-        if matches!(self.rows[i].kind, RowKind::ScriptSystem)
-            && !self.system_dev
-            && let Err(e) =
-                system::verify(self.cfg.disk.as_ref(), &self.cfg.system_table, &self.found[c].path, &id.as_str()[7..])
-        {
-            // (its files checked again at each start: one changed since the game started is not run as Longshot's own)
-            host_sys::log::error(&format!("script runtime: the built-in mod {id} did not start: {e}"));
-            self.rows[i].set(State::Failed, e.to_string());
             services.claims.get_mut().undeclare(id.as_str());
             return true;
         }
@@ -2960,201 +2276,6 @@ impl Loader {
     }
 
     // ---- switched while the game runs ----
-
-    fn resolve_rows(&self, on: &[bool]) -> (Vec<usize>, Resolution) {
-        let entries: Vec<ListEntry<'_>> = (0..self.rows.len())
-            .filter(|&i| on[i] && self.rows[i].is_manifest())
-            .map(|i| ListEntry { id: &self.rows[i].id, enabled: true, version: self.rows[i].version.as_deref() })
-            .collect();
-        self.resolve_with(&entries, false)
-    }
-
-    fn order_has(&self, idx: &[usize], out: &Resolution, id: &str) -> bool {
-        out.order.iter().any(|&o| self.found[idx[o]].id == id)
-    }
-
-    /// Why a row turned on does not load beside the mods that run.
-    fn not_loaded_why(&mut self, i: usize, out: &Resolution, was: &[bool]) -> String {
-        if let Some(off) = out.off_of(&self.rows[i].id) {
-            self.rows[i].reason = Some(off.reason);
-            return off_why(off.reason, off.other.as_deref());
-        }
-        for (j, w) in was.iter().enumerate() {
-            if *w && let Some(lost) = out.off_of(&self.rows[j].id) {
-                self.rows[i].reason = Some(lost.reason);
-                return format!("it cannot load beside {}, which runs ({})", self.rows[j].id, lost.reason.code());
-            }
-        }
-        "the resolver does not load it now".into()
-    }
-
-    /// What the Mods tab asked since the last frame: restarts, then the switches. A running mod that is off now (or
-    /// needs one that is) gets `stopping` and is stopped, the mods that need others first; a mod turned on
-    /// that the resolver loads beside every mod that runs starts at a next frame.
-    fn switch_frame(&mut self, main: &MainThread, services: &mut Services, scripts: &mut dyn ScriptHost) {
-        for i in 0..self.rows.len() {
-            if !std::mem::take(&mut self.rows[i].restart_asked) || (self.rows[i].live && !self.rows[i].switch_on) {
-                continue;
-            }
-            if self.rows_restart(i) {
-                log(&format!("script runtime: {}: starting again (its page in the Mods tab)", self.rows[i].id));
-            }
-        }
-        let n = self.rows.len();
-        // 1. what stays: every row that is not live as the start made it, the live ones that are on and loaded
-        let mut keep: Vec<bool> = (0..n)
-            .map(|i| {
-                let r = &self.rows[i];
-                r.state != State::Broken && if r.live { r.switch_on && r.active() } else { r.start_enabled }
-            })
-            .collect();
-        let (idx, out) = self.resolve_rows(&keep);
-        let mut stops: Vec<(usize, String)> = Vec::new();
-        for i in 0..n {
-            let r = &self.rows[i];
-            if !r.live || !r.active() || r.turning_off {
-                continue;
-            }
-            let on = r.switch_on;
-            if on && self.order_has(&idx, &out, &r.id) {
-                continue;
-            }
-            // (off, or on and a mod it needs is off now: the one the player turned off is named, the root of a chain)
-            let off = if on { out.off_of(&r.id) } else { None };
-            let mut by =
-                if on { off.and_then(|o| o.other.clone()).unwrap_or_else(|| "?".into()) } else { r.id.clone() };
-            let mut hops = 0;
-            while let Some(j) = self.row(&by) {
-                if !(self.rows[j].live && self.rows[j].switch_on) || hops >= n {
-                    break;
-                }
-                let Some(up) = out.off_of(&self.rows[j].id).and_then(|o| o.other.clone()) else { break };
-                by = up;
-                hops += 1;
-            }
-            let why = if on { self.not_loaded_why(i, &out, &keep) } else { String::new() };
-            self.rows[i].off_why = why;
-            keep[i] = false;
-            stops.push((i, by));
-        }
-        let was: Vec<bool> = (0..n).map(|i| keep[i] && self.order_has(&idx, &out, &self.rows[i].id)).collect();
-        // (the mods that need others first: the reverse of the load order)
-        stops.sort_by(|a, b| self.rows[b.0].load_order.cmp(&self.rows[a.0].load_order));
-        for (i, by) in stops {
-            let id = ModId::new(self.rows[i].id.as_str());
-            if self.rows[i].running {
-                let own = by == self.rows[i].id;
-                let why = if self.rows[i].gone {
-                    "its files were removed from the mods folder".to_owned()
-                } else if own {
-                    "turned off in the Mods tab".to_owned()
-                } else {
-                    format!("turned off: {by}, which it needs, was turned off")
-                };
-                if let Some(n) = crate::services::event_number("stopping") {
-                    let payload = crate::value::Value::Record(vec![
-                        (
-                            "reason".into(),
-                            crate::value::Value::String(if own { "disabled" } else { "dependency" }.into()),
-                        ),
-                        ("mod".into(), crate::value::Value::String(by.clone())),
-                    ]);
-                    scripts.fire(main, services, n, &payload, Some(&id));
-                }
-                self.rows[i].turning_off = true;
-                log(&format!("script runtime: {id} {why}"));
-                if matches!(self.rows[i].kind, RowKind::NativeSystem(_)) {
-                    self.stop_native(main, services, i);
-                    self.gone(main, services, &id, &crate::script::Stop::plain(why.clone()));
-                } else {
-                    scripts.stop(main, &id, &why);
-                }
-            } else {
-                let on = self.rows[i].switch_on;
-                if self.rows[i].state == State::Waits {
-                    services.perms.get_mut().withdraw(id.as_str());
-                }
-                services.claims.get_mut().undeclare(id.as_str());
-                if on {
-                    let w = self.rows[i].off_why.clone();
-                    self.rows[i].set(State::NotLoaded, w);
-                } else {
-                    self.rows[i].set(State::Off, "");
-                }
-                log(&format!("mods: {id}: {}", if on { "not loaded now" } else { "turned off in the Mods tab" }));
-            }
-        }
-        // 2. what starts: each live row turned on that is not loaded, when the resolver loads it beside every mod that
-        // stays (again until none is added: a mod and the one it needs, turned on in either order)
-        let mut was = was;
-        let mut why: Vec<String> = vec![String::new(); n];
-        loop {
-            let mut added = false;
-            for i in 0..n {
-                let r = &self.rows[i];
-                if !r.live || keep[i] || r.turning_off || !r.switch_on || r.active() {
-                    continue;
-                }
-                let runs = self.manifest(&r.id).is_some_and(|m| m.has_script() || m.content.is_some());
-                if runs && !r.system && !(self.cfg.confined)() {
-                    if !r.confine_wait {
-                        let why = self.held_text();
-                        warn(&format!("mods: {}: turned on while the game runs, not started: {why}", r.id));
-                        self.rows[i].confine_wait = true;
-                        self.rows[i].set(State::Cannot, &why);
-                    }
-                    continue;
-                }
-                keep[i] = true;
-                let (idx, out) = self.resolve_rows(&keep);
-                let fits = self.order_has(&idx, &out, &self.rows[i].id)
-                    && (0..n).all(|j| !was[j] || self.order_has(&idx, &out, &self.rows[j].id));
-                if !fits {
-                    why[i] = self.not_loaded_why(i, &out, &was);
-                    keep[i] = false;
-                    continue;
-                }
-                for (k, &o) in out.order.iter().enumerate() {
-                    let fid = idx[o];
-                    if let Some(j) = self.row(&self.found[fid].id) {
-                        self.rows[j].load_order = k;
-                        if j == i && self.rows[i].chosen.is_none() {
-                            self.rows[i].chosen = Some(fid);
-                        }
-                    }
-                }
-                was[i] = true;
-                added = true;
-                why[i].clear();
-                let Some(c) = self.rows[i].chosen else { continue };
-                let man = self.found[c].manifest.clone().expect("chosen");
-                if man.runtime.is_none() && self.found[c].native.is_none() {
-                    log(&format!("mods: {}: turned on in the Mods tab: loads (no script)", self.rows[i].id));
-                    self.rows[i].set(State::Content, "");
-                } else {
-                    log(&format!("mods: {}: turned on in the Mods tab", self.rows[i].id));
-                    self.prepare(main, services, i);
-                }
-            }
-            if !added {
-                break;
-            }
-        }
-        for (r, reason) in self.rows.iter_mut().zip(&why) {
-            if !r.live || r.turning_off || r.active() {
-                continue;
-            }
-            if !r.switch_on {
-                r.confine_wait = false;
-                if r.state != State::Off {
-                    r.set(State::Off, "");
-                }
-            } else if !reason.is_empty() && (r.state != State::NotLoaded || r.why != *reason) {
-                warn(&format!("mods: {}: turned on, not loaded: {reason}", r.id));
-                r.set(State::NotLoaded, reason.clone());
-            }
-        }
-    }
 
     fn rows_restart(&mut self, i: usize) -> bool {
         let r = &mut self.rows[i];
@@ -3734,12 +2855,12 @@ impl Loader {
             match &f.manifest {
                 None if f.misplaced => detail.push_str("A folder: not where its id goes."),
                 None => detail.push_str(if f.package {
-                    "A package: mod.json cannot be read."
+                    "A package: mod.toml cannot be read."
                 } else {
-                    "A folder: mod.json cannot be read."
+                    "A folder: mod.toml cannot be read."
                 }),
                 Some(m) => {
-                    if m.all_permissions().any(|(p, _)| permission::info(p).is_some_and(|i| i.is_unsafe())) {
+                    if m.all_permissions().any(|(p, _)| p.info().is_unsafe()) {
                         detail.push_str("Unsafe: full access to the running game, only for mods you trust. ");
                     }
                     let has = if f.native.is_some() {
@@ -3753,7 +2874,10 @@ impl Loader {
                         if f.package { " (a package)" } else { "" }
                     ));
                     if !m.permissions.is_empty() {
-                        detail.push_str(&format!("Permissions: {}.", m.permissions.join(", ")));
+                        detail.push_str(&format!(
+                            "Permissions: {}.",
+                            m.permissions.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+                        ));
                     }
                 }
             }
@@ -3994,49 +3118,16 @@ fn add_patches(
     }
 }
 
-/// What of a mod's ExeFS patches is not used, and why (the Mods tab's note, `game/mods.c`'s `mod_text`), each sentence
-/// ending in a space; `""` when all is well.
-#[must_use]
-pub fn exefs_note(e: &Exefs, enabled: bool) -> String {
-    let mut n = String::new();
-    if e.waiting > 0 && !enabled {
-        // (the build leaves out the patches of a mod that is off)
-        n.push_str("Its ExeFS patches are not applied while it is off. ");
-    } else if e.waiting > 0 {
-        let one = e.waiting == 1;
-        n.push_str(&format!(
-            "{} ExeFS patch file{} {} not in the game yet: build the game again (Longshot Builder) to apply {}. ",
-            e.waiting,
-            if one { "" } else { "s" },
-            if one { "is" } else { "are" },
-            if one { "it" } else { "them" }
-        ));
-    }
-    if e.built > 0 && !enabled {
-        n.push_str("Its ExeFS patches stay in the game until it is built again. ");
-    }
-    if e.other > 0 {
-        n.push_str(&format!(
-            "{} ExeFS patch file{} for another game version. ",
-            e.other,
-            if e.other == 1 { " is" } else { "s are" }
-        ));
-    }
-    if e.bad > 0 {
-        n.push_str(&format!("ExeFS: {}. ", if e.note.is_empty() { "a patch file cannot be applied" } else { &e.note }));
-    }
-    n
-}
-
-/// Why a manifest is refused, as its row says: `mod.json, <field>: <why>` (`mod.json: <why>` for the file; a TOML
+/// Why a manifest is refused, as its row says: `mod.toml, <field>: <why>` (`mod.toml: <why>` for the file; a TOML
 /// syntax error's own `mod.toml:<line>: <why>`).
-fn manifest_why(format: manifest::file::Format, e: &manifest::ManifestError) -> String {
+fn manifest_why(e: &manifest::ManifestError) -> String {
+    let name = manifest::file::NAME;
     if !e.field.is_empty() {
-        format!("{format}, {e}")
-    } else if e.message.starts_with(format.name()) {
+        format!("{name}, {e}")
+    } else if e.message.starts_with(name) {
         e.message.clone()
     } else {
-        format!("{format}: {}", e.message)
+        format!("{name}: {}", e.message)
     }
 }
 
@@ -4051,11 +3142,11 @@ fn off_why(reason: OffReason, other: Option<&str>) -> String {
 /// Whether a row's switch takes effect while the game runs: a script mod with no files the start serves. Never a
 /// texture pack (the renderer's replacements are chosen at the start), nor one with code or cheats.
 fn row_live(r: &Row, m: &ModManifest) -> bool {
-    !m.lists("gfx.textures") && m.has_script() && !r.files && !r.fixed
+    !m.lists(Permission::GfxTextures) && m.has_script() && !r.files && !r.fixed
 }
 
 /// A native system mod's manifest as the loader and the resolver see it: its id, name, version and permissions,
-/// checked as a `mod.json`'s would be.
+/// checked as a `mod.toml`'s would be.
 fn native_manifest(m: &crate::mods::Manifest) -> Result<ModManifest, String> {
     let mut perms: Vec<String> = m.permissions.iter().map(|p| (*p).to_owned()).collect();
     perms.dedup();

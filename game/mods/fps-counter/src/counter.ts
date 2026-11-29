@@ -238,6 +238,32 @@ export function plan(st: FrameStats, sys: SystemInfo | null, look: Look, measure
   return { s, w, h: Math.ceil(h), left, level, gw, footer, devRows, rtLane };
 }
 
+/** Bold texts' widths as the game measured them, by size and text: a drawing measures the same few texts again (its
+ *  "FPS", its frame times), and each measure is a call to the game with its style. Let go past 256, and whenever the
+ *  probe's width moved (no event says the game's fonts or the menu's language changed: freshWidths checks each drawing). */
+const widths = new Map<string, number>();
+let probeWidth = -1;
+const PROBE = "FPS 0123456789 ms Wy";
+/** The kept widths let go when a fixed text measures otherwise than when they were kept: one measure a drawing. */
+function freshWidths(d: Draw): void {
+  const w = d.measure(PROBE, { size: 16, weight: "bold" }).width;
+  if (w !== probeWidth) {
+    widths.clear();
+    probeWidth = w;
+  }
+}
+function boldWidth(d: Draw, text: string, size: number): number {
+  const k = size + "|" + text;
+  let w = widths.get(k);
+  if (w === undefined) {
+    if (widths.size >= 256)
+      widths.clear();
+    w = d.measure(text, { size, weight: "bold" }).width;
+    widths.set(k, w);
+  }
+  return w;
+}
+
 /** The counter drawn into a Canvas `p.w` by `p.h` (its edge on the corner's side). */
 export function draw(d: Draw, st: FrameStats, cols: readonly GraphColumn[], look: Look, p: Plan, graph: Graph,
   now: number): void {
@@ -255,16 +281,16 @@ export function draw(d: Draw, st: FrameStats, cols: readonly GraphColumn[], look
   const target = st.targetMs;
   // (the number: the classic green at FPS whatever the rate; from Frame time on graded against the cap's rate)
   const numColor = level >= FRAME_TIME && st.gameFps > 0 ? GRADE[rateGrade(st.gameFps, target)] : GREEN;
-  const n = String(Math.round(st.fps)), fw = d.measure("FPS", { size: small, weight: "bold" }).width;
+  freshWidths(d);
+  const n = String(Math.round(st.fps)), fw = boldWidth(d, "FPS", small);
   const nx = left ? 0 : p.w - fw - 4 * s;
+  const fx = left ? boldWidth(d, n, big) + 4 * s : p.w - fw;   // ("FPS" beside the number)
   for (const [dx, dy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
     d.text(n, { x: nx + dx * o, y: dy * o, color: "#000000e6", size: big, weight: "bold", align });
-    d.text("FPS", { x: (left ? d.measure(n, { size: big, weight: "bold" }).width + 4 * s : p.w - fw) + dx * o,
-      y: 14 * s + dy * o, color: "#000000e6", size: small, weight: "bold" });
+    d.text("FPS", { x: fx + dx * o, y: 14 * s + dy * o, color: "#000000e6", size: small, weight: "bold" });
   }
   d.text(n, { x: nx, y: 0, color: numColor, size: big, weight: "bold", align });
-  d.text("FPS", { x: left ? d.measure(n, { size: big, weight: "bold" }).width + 4 * s : p.w - fw, y: 14 * s,
-    color: numColor, size: small, weight: "bold" });
+  d.text("FPS", { x: fx, y: 14 * s, color: numColor, size: small, weight: "bold" });
   let y = 32 * s;
   const base = baseText(st);
   if (base) {
@@ -274,8 +300,8 @@ export function draw(d: Draw, st: FrameStats, cols: readonly GraphColumn[], look
   if (level >= FRAME_TIME && st.frameMs !== null) {
     const mc = GRADE[rateGrade(1000 / st.frameMs, target)];
     const ms = msText(st.frameMs), low = lowText(st.lowFps);
-    const mw = d.measure(ms, { size: small, weight: "bold" }).width, gap = 10 * s;
-    const lw = d.measure(low, { size: small, weight: "bold" }).width;
+    const mw = boldWidth(d, ms, small), gap = 10 * s;
+    const lw = boldWidth(d, low, small);
     const x = left ? 0 : p.w - mw - gap - lw;
     soft(ms, y, mc, small, x, "start");
     soft(low, y, SOFT, small, x + mw + gap, "start");

@@ -113,10 +113,7 @@ pub fn choose_saves(loader: &Loader) -> profiles::Run {
 /// mod's `system.titleSkip` toggle is on for this start (the run's own value, else its options line, else its
 /// default), or the launcher chose a slot.
 pub fn arm_title_skip(loader: &Loader) {
-    let options: Arc<dyn api::settings::OptionsFile> = match crate::settings_now::opened() {
-        Some(doc) => doc,
-        None => crate::options::options(),
-    };
+    let options: Arc<dyn api::settings::OptionsFile> = crate::options::early_doc();
     let on = loader.rows().iter().filter(|r| r.system && loader.loads(&r.id)).any(|r| {
         let Some(m) = loader.manifest(&r.id) else { return false };
         let Some(key) = m.system.as_ref().and_then(|s| s.title_skip.clone()) else { return false };
@@ -288,13 +285,16 @@ fn chosen() -> Option<profiles::Run> {
 
 /// The files the mods are read from: the system's, with the builder's mod store laid over them when the builder that
 /// started the game names it (`LONGSHOT_MOD_STORE`: a profile's mods from sources, read through their records,
-/// `api::store_disk`).
+/// `api::store_disk`), and the script system mods embedded in the program over `<game>/system_mods`
+/// (`api::system_disk`).
 fn disk() -> Arc<dyn api::disk::Disk> {
     let os: Arc<dyn api::disk::Disk> = Arc::new(api::disk::OsDisk);
-    match paths::switch(api::store_disk::SWITCH).filter(|s| !s.is_empty()) {
+    let under: Arc<dyn api::disk::Disk> = match paths::switch(api::store_disk::SWITCH).filter(|s| !s.is_empty()) {
         Some(store) => Arc::new(api::store_disk::StoreDisk::new(os, Path::new(&store))),
         None => os,
-    }
+    };
+    let game = paths::dir(Dir::Game).unwrap_or_else(|| PathBuf::from("."));
+    Arc::new(api::system_disk::SystemDisk::new(under, &api::system::embedded_dir(&game), api::system_disk::built()))
 }
 
 /// The one per-save store's root when the run keeps its saves in a launcher profile's `saves/` (`LONGSHOT_PROFILE`, the
@@ -322,10 +322,7 @@ fn services_config() -> ServicesConfig {
         save_profile: chosen().and_then(|r| r.profile.folder),
         mods_list: profile_dir().map(|p| p.join(profile_mods::FILE).to_string_lossy().into_owned()),
         save_user: Box::new(crate::host::save_user),
-        options: match crate::settings_now::opened() {
-            Some(doc) => doc as Arc<dyn api::settings::OptionsFile>,
-            None => crate::options::options() as Arc<dyn api::settings::OptionsFile>,
-        },
+        options: crate::options::early_doc(),
         setting_switch: Box::new(|id, setting| {
             crate::mod_tests::setting_switch(id, setting).or_else(|| crate::run_set::get(id, setting))
         }),
@@ -487,9 +484,26 @@ pub fn frame(main: &MainThread, frame: u64) {
         let Runtime { services, loader, scripts, control, .. } = rt;
         control.frame(main, frame, services, loader, scripts);
     });
+    start_marks();
     // (the game's test mode ended: the game quits with its exit code, the runtime let go)
     if let Some(code) = crate::mod_tests::take_exit() {
         host_sys::run::quit(code);
+    }
+}
+
+/// The start-up timeline's last marks: the runtime made and its mods started (its first frame), and the first frame in
+/// play, which writes the timeline's line (`host/start_timeline.h`).
+fn start_marks() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    static PLAY: AtomicBool = AtomicBool::new(false);
+    if !STARTED.swap(true, Ordering::Relaxed) {
+        host_sys::start::mark(c"mods_started");
+    }
+    if !PLAY.load(Ordering::Relaxed) && game_core::state::read().is_some_and(|s| s.mode == game_core::state::Mode::Play)
+    {
+        PLAY.store(true, Ordering::Relaxed);
+        host_sys::start::mark(c"play");
     }
 }
 

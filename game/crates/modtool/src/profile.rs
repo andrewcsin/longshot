@@ -61,7 +61,7 @@ pub const LOCK_FILE: &str = launcher_profile::EDIT_LOCK;
 pub const VERSION: u64 = 1;
 /// The most bytes of a `profile.json` (a thousand mods are about 60 KB).
 pub const FILE_MAX: usize = 1 << 20;
-/// The most bytes of a `mod.json` read.
+/// The most bytes of a `mod.toml` read.
 const MANIFEST_MAX: u64 = api::loader::MANIFEST_MAX as u64;
 /// The most bytes of a `sites.toml` read (the loader's).
 const SITES_MAX: u64 = 1 << 20;
@@ -634,12 +634,14 @@ impl Files {
         }
     }
 
-    /// Which manifest it has, `mod.toml` or `mod.json` (exactly one).
-    fn manifest_format(&self) -> Result<manifest::file::Format> {
-        let unreadable = |why: String| ProfileError::Unreadable { path: PathBuf::from("mod.toml"), why };
-        manifest::file::choose(Path::new(""), |n| self.files().has(n))
-            .map_err(|e| unreadable(e.to_string()))?
-            .ok_or_else(|| unreadable("no mod.toml or mod.json".to_owned()))
+    /// Its manifest's name, `mod.toml`, an error when it has none.
+    fn manifest_name(&self) -> Result<&'static str> {
+        let name = manifest::file::NAME;
+        if self.files().has(name) {
+            Ok(name)
+        } else {
+            Err(ProfileError::Unreadable { path: PathBuf::from(name), why: format!("no {name}") })
+        }
     }
 
     /// A file's bytes (a store's checked against its blob's hash).
@@ -698,7 +700,7 @@ pub fn files_of(cx: &BuilderCx<'_>, profile: &Path, entry: &Entry) -> Result<Fil
     }
 }
 
-/// Every manifest the store holds (each release, its `mod.json` read through its record), for `resolve`. A record
+/// Every manifest the store holds (each release, its `mod.toml` read through its record), for `resolve`. A record
 /// that cannot be read, or a manifest that is not one, is left out (the loader would not load it either).
 #[must_use]
 pub fn store_manifests(cx: &BuilderCx<'_>) -> Vec<ModManifest> {
@@ -732,17 +734,17 @@ impl ModInfo {
 
 /// A mod's manifest, read as the game's loader reads a player's mod.
 pub fn manifest_of(files: &Files) -> Result<ModManifest> {
-    let format = files.manifest_format()?;
-    let text = files.read(format.name(), MANIFEST_MAX)?;
-    manifest::parse_as(format, &text, Reader::Player)
-        .map_err(|e| ProfileError::Unreadable { path: PathBuf::from(format.name()), why: e.to_string() })
+    let name = files.manifest_name()?;
+    let text = files.read(name, MANIFEST_MAX)?;
+    manifest::parse_toml(&text, Reader::Player)
+        .map_err(|e| ProfileError::Unreadable { path: PathBuf::from(name), why: e.to_string() })
 }
 
 /// A mod's code files, by the loader's rule (`api::loader::is_code_file`), in the order of their paths' bytes: its
 /// `sites.toml`, and when its manifest lists `exefs` its ExeFS patches and code modules (a package's never: the loader
 /// does not read them from one).
 pub fn code_of(files: &Files, manifest: &ModManifest) -> Result<Vec<(String, Vec<u8>)>> {
-    let exefs = !matches!(files, Files::Package(_)) && manifest.lists("exefs");
+    let exefs = !matches!(files, Files::Package(_)) && manifest.lists(api::bindings::Permission::Exefs);
     let mut out = Vec::new();
     for f in files.files().files() {
         if api::loader::is_code_file(&f.path, exefs) {
@@ -916,7 +918,7 @@ pub fn missing_source_mods(cache: &Path, profile: &Path) -> Vec<(String, String,
 
 /// The profile's source mods that bring ExeFS code, for the build (`build_driver::read::manifest_mods`, beside the
 /// manual mods `game_files::code_mods` finds in the profile's `mods/`): each `(id, its folder, taken)`. A store
-/// release is read through its record, so its code files (`mod.json`, `sites.toml`, `exefs/`) are put in a folder of
+/// release is read through its record, so its code files (`mod.toml`, `sites.toml`, `exefs/`) are put in a folder of
 /// their own under `<cache>/mods/code/<content hash>/` for the patch reader, once. Taken when it is on and its code is
 /// accepted in the profile's trust file as it is now; a mod without the permission `exefs`, or not in the store whole
 /// (a cleared cache: `mod install` fetches it again), is left out, said to `log`.
@@ -941,16 +943,19 @@ pub fn store_code_mods(cache: &Path, profile: &Path, log: &mut dyn FnMut(String)
                 continue;
             }
         };
-        let Ok(info) = inspect(&files) else {
-            log(format!("exefs: {id} {version}: its mod.json or code files cannot be read"));
-            continue;
+        let info = match inspect(&files) {
+            Ok(info) => info,
+            Err(err) => {
+                log(format!("exefs: {id} {version}: its exefs patches are not applied: {err}"));
+                continue;
+            }
         };
         if !info.code.iter().any(|(p, _)| p.starts_with("exefs/")) {
             continue;
         }
-        if !info.manifest.lists("exefs") {
+        if !info.manifest.lists(api::bindings::Permission::Exefs) {
             log(format!(
-                "exefs: {id}: its exefs patches are not applied: its mod.json does not ask for the permission exefs"
+                "exefs: {id}: its exefs patches are not applied: its mod.toml does not ask for the permission exefs"
             ));
             continue;
         }
@@ -963,7 +968,7 @@ pub fn store_code_mods(cache: &Path, profile: &Path, log: &mut dyn FnMut(String)
         }
         let dir = cache.join("mods").join("code").join(&info.content_hash);
         if !manifest::file::has(&dir) {
-            let manifest = files.manifest_format().and_then(|f| Ok((f.name(), files.read(f.name(), MANIFEST_MAX)?)));
+            let manifest = files.manifest_name().and_then(|n| Ok((n, files.read(n, MANIFEST_MAX)?)));
             let written = manifest.and_then(|(name, m)| {
                 let tmp = build_core::fsx::temporary(&dir);
                 let put = |rel: &str, bytes: &[u8]| -> Result<()> {
@@ -1115,7 +1120,7 @@ mod tests {
     #[test]
     fn a_manual_mods_files_and_hashes() {
         let s = Scratch::new("profile-files");
-        s.write("mods/tweak/mod.json", r#"{"id": "me/tweak", "name": "Tweak", "version": "1.0.0"}"#);
+        s.write("mods/tweak/mod.toml", "id = \"me/tweak\"\nname = \"Tweak\"\nversion = \"1.0.0\"\n");
         s.write("mods/tweak/sites.toml", "x = 1\n");
         let b = crate::testing::FakeBuilder::new("profile-files");
         let e = Entry::new("me/tweak", &Pin::Manual { path: "mods/tweak".into() }, true);

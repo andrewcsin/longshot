@@ -32,6 +32,7 @@ void hos_tracy_start(void) {
 #include "save_dir.h"       /* (the profile's saves/: the run's save folder, refused at the start when unusable) */
 #include "longshot_exit.h"
 #include "builder_channel.h"   /* (the hand-over to a version folder's builder) */
+#include "start_timeline.h"   /* (the start-up timeline's marks) */
 #include "prepare_args.h"   /* (the supervised --prepare-shaders run's arguments) */
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
@@ -56,6 +57,7 @@ const char *hos_version(void);   /* (host/version.c: the one file builder/crates
 #include <sys/mman.h>
 #ifdef __linux__
 #include <sys/prctl.h>
+#include <sys/sendfile.h>
 #include <sys/sysinfo.h>
 #endif
 #include <fcntl.h>
@@ -1033,6 +1035,7 @@ int main(int argc, char **argv) {
 static int game_main(int argc, char **argv) {
 #endif
 #ifdef _WIN32   /* (the Windows start; Linux's main below does its own) */
+    hos_start_mark("main");   /* (the executable and its libraries loaded: host/start_timeline.h) */
     hos_sandbox_probe();   /* (a probe of the confined game ends here, its DLLs loaded: host/sandbox_win_diag.h) */
     {   /* (longshot) --version, --help and `longshot mod` (which points at the builder's mod tools): game/game.h
            game_mod_tool, in Rust: first, so it starts nothing of the game. -1: not the tools' command line, the game starts */
@@ -1046,6 +1049,7 @@ static int game_main(int argc, char **argv) {
     if (!narrow_paths_ok(argc, argv)) return 1;
     hand_over(argc, argv);   /* (started by itself in a version folder: the builder's to start, host/longshot_exit.h) */
     bc_claim();   /* (the builder's channel ends kept from what the game starts, after the hand-over read them) */
+    hos_start_mark("channel");
     hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there: longshot-game's layout.rs) */
     {
         void hos_relaunch_keep_env(void);   /* (host/hos_relaunch.c: the environment before the file's lines, for a restart) */
@@ -1290,10 +1294,12 @@ static int game_main(int argc, char **argv) {
     recover_writes();   /* (what a write of a setting that a kill cut left: before anything reads the settings) */
     CreateDirectoryA(hos_user_dir, NULL);
     hos_options_carry();   /* (a game folder's settings from before into the profile, once: host/options_path.c) */
+    hos_start_mark("settings");
     if (!reserve_guest()) {
         fprintf(stderr, "cannot reserve the guest window\n");
         return 1;
     }
+    hos_start_mark("reserve");
     void hos_crash_test_arm(void);
     hos_crash_test_arm();   /* (HOS_CRASH_TEST: a crash on purpose, once the crash handlers are set up: host/hos_crash_test.c) */
 #ifdef A64_MEM_ZERO
@@ -1317,8 +1323,26 @@ static int game_main(int argc, char **argv) {
     const long long file_size = _ftelli64(f);
     fseek(f, 0, SEEK_SET);
     if (file_size > 0) hos_commit(IMAGE_BASE, (uint64_t)file_size);
-    size_t n = file_size > 0 && (uint64_t)file_size <= GUEST_SPACE - IMAGE_BASE
-                   ? fread(A64_MEM + IMAGE_BASE, 1, (size_t)file_size, f) : 0;
+    size_t n = 0;
+#ifdef __linux__
+    /* (linux, the window a memfd's) the kernel copies the image straight into the window's own pages (sendfile into
+       the memfd at the image's offset), not a read through the mapping: no page fault for each of its pages, no copy
+       through this process. It is not mapped from the file instead: the renderer hands the GPU the memfd's pages as
+       dma-bufs, so the image must be in them. A copy cut short is read again as below */
+    if (hos_guest_memfd >= 0 && file_size > 0 && (uint64_t)file_size <= GUEST_SPACE - IMAGE_BASE &&
+        lseek(hos_guest_memfd, (off_t)IMAGE_BASE, SEEK_SET) == (off_t)IMAGE_BASE) {
+        off_t in = 0;
+        while (n < (size_t)file_size) {
+            const ssize_t k = sendfile(hos_guest_memfd, fileno(f), &in, (size_t)file_size - n);
+            if (k <= 0) break;
+            n += (size_t)k;
+        }
+        if (n != (size_t)file_size) n = 0;
+    }
+#endif
+    if (!n)
+        n = file_size > 0 && (uint64_t)file_size <= GUEST_SPACE - IMAGE_BASE
+                ? fread(A64_MEM + IMAGE_BASE, 1, (size_t)file_size, f) : 0;
     fclose(f);
 #endif
     if (IMAGE_BASE + n != hos_image_end) {
@@ -1326,6 +1350,7 @@ static int game_main(int argc, char **argv) {
                 (unsigned long long)(hos_image_end - IMAGE_BASE));
         return 1;
     }
+    hos_start_mark("image");
     hos_mem_init(hos_image_end);
     {   /* (longshot) Widescreen and ultrawide (the widescreen system mod): HOS_ASPECT=<ratio> (2.3889 for 3440x1440), else the Insert menu's
            Aspect ratio (on unless it says 0) takes the main monitor's shape. The game's picture takes that shape at its own height (the
@@ -1378,7 +1403,9 @@ static int game_main(int argc, char **argv) {
        profile's mods and profile.json, the system mods: the loader's scan) and their RomFS files published, and the mod runtime's
        step added to the acquire phase (it starts the mods at its first run). After the RomFS index, before the guest's
        first instruction */
+    hos_start_mark("host");
     game_init();
+    hos_start_mark("game_init");
 
     const A64Image *im = hos_game_image();   /* (the image's boot constants: gen/image.c, through the module's table) */
     Ctx *c = hos_boot_main_thread(im->main_stack_size);
@@ -1395,24 +1422,31 @@ static int game_main(int argc, char **argv) {
 #endif
     void hos_display_start(void);
     hos_display_start();  /* the game's window; HOS_HEADLESS=1 for none */
+    hos_start_mark("display");
     /* nn::init::Start's order (sdk+0xfa060), with rtld's three callbacks done here: f1 only marks rtld initialized,
        f2 is every module's DT_INIT, f3 the DT_FINIs (not needed: we never return from nnMain to unload). */
     call_guest(c, im->entry_init_libc0, sp, "_init_libc0");
+    hos_start_mark("libc0");
     c->x[0] = hos_thread_handle(hos_self());   /* the main thread's handle */
     c->x[1] = 0;                               /* program arguments: none (an unmapped address) */
     call_guest_args(c, im->entry_nnosInitialize, sp, "nnosInitialize");
+    hos_start_mark("nnos");
     void hos_thread_adopt_guest(HosThread *t);
     hos_thread_adopt_guest(hos_self());
     call_guest(c, im->entry_init_libc1, sp, "_init_libc1");
+    hos_start_mark("libc1");
     /* nninitInitializeSdkModule (sdk+0xfa000) only opens the SDK's service clients (sm:, diag, oe, aoc, err, fs,
        pctl) over IPC; the HLE stands in for every one of them, so it is not run. */
     call_guest(c, im->entry_nninitStartup, sp, "nninitStartup");
+    hos_start_mark("nninit");
     call_guest(c, im->entry_init_libc2, sp, "_init_libc2");
+    hos_start_mark("libc2");
     for (int i = 0; i < im->module_count; i++) {
         char what[64];
         snprintf(what, sizeof what, "%s DT_INIT", im->module_name[i]);
         call_guest(c, im->module_init[i], sp, what);
     }
+    hos_start_mark("module_init");   /* (nnMain entered next) */
     call_guest(c, im->entry_nnMain, sp, "nnMain");
     /* (longshot) the game is over: RenHDrum's backends stop and let go of the pads (host/rumble_renhdrum.c) */
     void hos_sdl_vibration_shutdown(void);
@@ -1513,6 +1547,7 @@ static void driver_env_choose(void) {
     fprintf(stderr, "%s\n", driver_env_said);
 }
 int main(int argc, char **argv) {
+    hos_start_mark("main");   /* (the executable and its libraries loaded: host/start_timeline.h) */
 #ifndef __EMSCRIPTEN__
     {   /* (longshot) the process sandbox's broker (host/broker.c, `longshot --broker`): first, so it starts nothing of the game */
         int hos_broker_main(int argc, char **argv);
@@ -1528,6 +1563,7 @@ int main(int argc, char **argv) {
     if (!game_module_first(argc, argv)) return 1;
     hand_over(argc, argv);   /* (started by itself in a version folder: the builder's to start, host/longshot_exit.h) */
     bc_claim();   /* (the builder's channel ends kept from what the game starts, after the hand-over read them) */
+    hos_start_mark("channel");
 #ifdef TRACY_ENABLE
     hos_tracy_start();   /* (LONGSHOT_TRACY: the profiler's client, in the game alone: host/hos_tracy.h) */
 #endif

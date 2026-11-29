@@ -115,7 +115,7 @@ static int zs_mode(void) {
         if (!zs_wanted("HOS_NATIVE_ZSTD")) m = 0;
         else if (e && *e) m = env_int("HOS_NATIVE_ZSTD", 2) == 1 ? 1 : 2;
         else {
-            const LsRendererStatus *st = rx_status();   /* (#2434 e: the renderer's status; not known with none) */
+            const LsRendererStatus *st = rx_status();   /* (#2434: the renderer's status; not known with none) */
             const int r = st ? st->native_zstd : 0;
             if (r != 1 && r != 2) return 2;   /* (not known yet: kept for this call) */
             m = r, chosen = 1;

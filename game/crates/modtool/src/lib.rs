@@ -61,8 +61,8 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     types [folder] [--game] [--lib]     the API types (types/longshot.d.ts) refreshed; --game: the types of your
                                         own game's actor components and tree nodes (never commit or ship them);
                                         --lib: a library's mod.d.ts, from its exports
-    schema                              mod.json's JSON Schema, printed (init and types write it to
-                                        types/mod.schema.json and name it in mod.json's \"$schema\")
+    schema                              mod.toml's JSON Schema, printed (init and types write it to
+                                        types/mod.schema.json and name it in mod.toml's #:schema line)
     permissions                         the API's permissions: name, risk, what the player is told, system-only
     check [folder] [--types]            manifest, TypeScript, lint, sites, assets, permissions (--types: tsgo too)
     format [folder] [--check]           the sources formatted with oxc's formatter
@@ -104,7 +104,7 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     press <BUTTONS> [--frames N] [--exclusive] | stick <L|R> <X> <Y> | sequence <FILE> [--units frames|hos]
     teleport [DESTINATION] | wait <STATE|EVENT> [ARG] [--timeout S] | raw <JSON> | stop
     allow [id] [--grant PERMISSION]...  a mod of the profile trusted: the builder's window asks the player
-    (id: a mod's id, owner/name; default the mod.json of --mod DIR, else of the folder here)
+    (id: a mod's id, owner/name; default the mod.toml of --mod DIR, else of the folder here)
 
   Mod sources and the store:
     show <id>[@version]                 a version in the store: its files, source, hash and dates
@@ -141,7 +141,7 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     emulators                           the emulators here and their mods for this game (mod import one)
     gc [--dry-run]                      the store's versions no profile uses, removed
 
-  folder: the mod's folder, with mod.json (default: here).";
+  folder: the mod's folder, with mod.toml (default: here).";
 
 /// Runs `mod <args>`: the command named first, with the rest. What it says goes to stdout (one JSON document with
 /// `--output json`), a failure also to stderr; the exit status is 0, 1 (a failure), 2 (a usage error) or 77 (a tool

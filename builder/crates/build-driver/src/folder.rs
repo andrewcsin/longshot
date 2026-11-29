@@ -1220,9 +1220,18 @@ mod tests {
         let txt = build_core::game_layout::config(&out).join("language.txt");
         std::fs::write(&txt, language_text("zh-Hans")).unwrap();
         let settings = profile.join(launcher_profile::SETTINGS);
-        // (an older game's folder: a record with no game_language feature, or none at all; its menu's language)
-        assert_eq!(menu_language(&out), Some("zh-Hans"));
+        // (an older game's folder, its record without the game_language feature, written by the build after its language.txt:
+        // the build's own language, the player chose none: nothing to keep)
         Record::new("v0", &GameSource::Nup("/g/x.nup".into()), &[]).write(&out).unwrap();
+        written_after(&out.join(RECORD_FILE), &txt);
+        assert_eq!(menu_language(&out), None, "the build's own language.txt");
+        // (no record: nothing says when the build wrote it)
+        let bare = d.join("bare");
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::write(bare.join("language.txt"), language_text("fr")).unwrap();
+        assert_eq!(menu_language(&bare), None, "no record");
+        // (language.txt written since the build: the game's menu wrote it)
+        written_after(&txt, &out.join(RECORD_FILE));
         let old = menu_language(&out);
         assert_eq!(old, Some("zh-Hans"));
         // (no settings in the profile yet: a file with the line alone, which the game still copies a game folder's into once)
@@ -1250,8 +1259,16 @@ mod tests {
         let flat = d.join("flat");
         std::fs::create_dir_all(&flat).unwrap();
         std::fs::write(flat.join("language.txt"), language_text("fr")).unwrap();
+        Record::new("v0", &GameSource::Nup("/g/x.nup".into()), &[]).write(&flat).unwrap();
+        written_after(&flat.join("language.txt"), &flat.join(RECORD_FILE));
         assert_eq!(menu_language(&flat), Some("fr"));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// `path`'s modified time set two seconds after `other`'s (a file system's clock is coarse: FAT's is two seconds)
+    fn written_after(path: &Path, other: &Path) {
+        let t = std::fs::metadata(other).unwrap().modified().unwrap() + std::time::Duration::from_secs(2);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(t).unwrap();
     }
 
     #[test]

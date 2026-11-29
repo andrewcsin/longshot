@@ -216,13 +216,21 @@ void WakeByAddressAll(void *addr) { futex((volatile uint32_t *)((uintptr_t)addr 
 
 /* A guest atomic word needs the kernel's 32-bit comparison, with no plain read by the caller. */
 int hos_posix_wait_atomic32(volatile uint32_t *word, uint32_t expected, DWORD ms) {
+#if defined(__APPLE__)
+    const long r = darwin_wait_word(word, expected, ms);
+#else
     struct timespec ts = rel_ms(ms);
     const long r = futex(word, FUTEX_WAIT_PRIVATE, expected, ms == INFINITE ? NULL : &ts);
+#endif
     return r == 0 || errno == EAGAIN || errno == EINTR;
 }
 
 void hos_posix_wake_atomic32(volatile uint32_t *word, int all) {
+#if defined(__APPLE__)
+    darwin_wake_word(word, all);
+#else
     futex(word, FUTEX_WAKE_PRIVATE, all ? INT_MAX : 1, NULL);
+#endif
 }
 
 /* ---- time ---- */

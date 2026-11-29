@@ -1407,7 +1407,9 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             v = b;
         }
         let o = self.temp();
-        self.line(format!("{o} = call {carrier} asm \"\", \"=x,0\"({carrier} {v}) #6"));
+        // (x86-64: an SSE register; arm64: its FP/SIMD register class `w`. Either way an empty asm, so LLVM cannot see the bits.)
+        let reg = if cfg!(target_arch = "x86_64") { "=x,0" } else { "=w,0" };
+        self.line(format!("{o} = call {carrier} asm \"\", \"{reg}\"({carrier} {v}) #6"));
         if carrier == t {
             return format!("{t} {o}");
         }

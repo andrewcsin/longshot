@@ -159,6 +159,11 @@ pub struct Plan {
     pub notes: Vec<String>,
 }
 
+/// `-mcx16` (a 128-bit compare-exchange) is x86-64's: arm64 has the instructions itself, and clang refuses the flag there.
+fn cx16() -> &'static [&'static str] {
+    if cfg!(target_arch = "x86_64") { &["-mcx16"] } else { &[] }
+}
+
 fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| x.to_string()).collect()
 }
@@ -234,7 +239,8 @@ pub fn plan(i: &Inputs) -> Result<Plan> {
     // (the lift's C: against gen/rt alone, the lift's choices in its a64_config.h, none on the command line)
     let mut lift_fl = base.clone();
     lift_fl.push(inc(&l.rt));
-    lift_fl.extend(s(&["-Wno-everything", "-fno-strict-aliasing", "-mcx16", "-O1", "-g0", "-ffunction-sections"]));
+    lift_fl.extend(s(&["-Wno-everything", "-fno-strict-aliasing", "-O1", "-g0", "-ffunction-sections"]));
+    lift_fl.extend(s(cx16()));
     let rt_fl = if st.a64_rt_o2 { relevel(&lift_fl, Level::O1, Level::O2) } else { lift_fl.clone() };
     p.notes.push(format!("the lift's runtime at {} (RX_A64_RT_O2=0: -O1)", if st.a64_rt_o2 { "-O2" } else { "-O1" }));
 
@@ -520,7 +526,8 @@ fn plan_host(
     }
     // (the lift's headers: a64.h with the lift's choices in a64_config.h, so the host is built as the IR was written)
     hf.extend([inc(host), inc(&l.rt)]);
-    hf.extend(s(&["-Wno-everything", "-O2", "-g0", "-mcx16"]));
+    hf.extend(s(&["-Wno-everything", "-O2", "-g0"]));
+    hf.extend(s(cx16()));
     if st.tracy {
         hf.extend(tracy_flags.iter().cloned());
         hf.push("-DTRACY_EXPORTS".into());
@@ -921,7 +928,8 @@ pub(crate) fn sl_flags(sdk: Option<&Path>) -> Vec<String> {
 ///   function took 23 minutes in the register allocator, the whole build waiting on it; 14 s capped.
 pub(crate) fn ir_unit_flags(base: &[String], level: Level) -> Vec<String> {
     let mut f = base.to_vec();
-    f.extend(s(&["-Wno-everything", "-mcx16", level.flag(), "-g0", "-ffunction-sections"]));
+    f.extend(s(&["-Wno-everything", level.flag(), "-g0", "-ffunction-sections"]));
+    f.extend(s(cx16()));
     f.extend(s(&["-mllvm", "-rotation-max-header-size=0", "-mllvm", "-capture-tracking-max-uses-to-explore=5000"]));
     f.extend(s(&["-mllvm", "-cgpp-huge-func=1000", "-mllvm", "-grow-region-complexity-budget=1000"]));
     f

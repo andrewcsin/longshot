@@ -290,6 +290,12 @@ type CpuFlags = (Vec<String>, Vec<String>, Option<String>);
 
 fn cpu_flags(cc: &Path, target: &[String], s: &Settings, log: &dyn Fn(&str)) -> Result<CpuFlags> {
     let nofma = "-ffp-contract=off".to_string();
+    // (Apple silicon: -mcpu=native, not the x86-64 levels below, whose AVX2 test an arm64 CPU can never pass)
+    if cfg!(target_arch = "aarch64") {
+        let _ = (cc, target, s, log);
+        let cpu = vec!["-mcpu=native".to_string(), nofma];
+        return Ok((cpu.clone(), cpu, None));
+    }
     let with = |m: &str| vec![format!("-march={m}"), nofma.clone()];
     let native = |extra: &[String]| -> Option<(String, Vec<String>)> {
         let mut f = target.to_vec();

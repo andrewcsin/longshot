@@ -246,7 +246,7 @@ void check() {
 def cut_replay_snapshot():
     replay = (RENDERER / "vk_replay.cpp").read_text(encoding="utf-8")
     draw = (RENDERER / "vk_draw.cpp").read_text(encoding="utf-8")
-    turf = (RENDERER / "sim_turf_dispatch.h").read_text(encoding="utf-8")
+    turf = block(draw, "bool turf_populate(")
     if "host->turf_actor_position" in turf:
         raise SystemExit("FAIL: actor turf reads Link's live position during replay")
     submit = block(replay, "void submit_q(")

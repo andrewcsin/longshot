@@ -15,14 +15,6 @@ starting point below, then look up any single setting in the list.
 list; without <kbd>Esc</kbd>, it only lets the mouse go. A and B are the buttons your **Layout preset** puts the Switch's
 A and B on. Beside the rows, the help says what the row does and what the chosen value does.
 
-<a href="images/guide/settings-graphics.png">
-
-![Graphics tab with Quality preset selected, setting rows on the left, help on the right, and keyboard navigation along the bottom.](images/guide/settings-graphics.png)
-
-</a>
-
-*UI-only example in the Modern dark theme, from e78aa33d (after nightly 798) on Linux. The Custom values shown are illustrative, not recommended defaults.*
-
 Your choices are saved as you go, in `longshot_options.ini`: in `%APPDATA%\Longshot` when the launcher starts the game
 on Windows, so every version shares them, otherwise in the game folder ([where the files go](updates-and-saves.md#where-the-files-go)).
 A setting marked **After a restart** applies the next time the game starts: when you close the menu it asks whether to

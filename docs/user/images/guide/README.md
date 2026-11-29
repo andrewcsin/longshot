@@ -10,18 +10,12 @@ links to those public files.
 `manifest.json` records each image's dimensions, SHA-256, capture conditions, application release and reviewed UI
 source hashes. All six launcher images are UI-only captures built from Launcher nightly-52-b1d9f7a9 source
 `b1d9f7a9b19fa99b91ec3e8cd24455d4703d6d25`; they replace the earlier official-AppImage and rc.3 fixture captures.
-The current Graphics image was captured from `b31dccaec81d00c0de7b8f734c6b0255b7d4ffaf` (main 22d0d200, nightly 895,
-with the new striped Longshot logo), because the banner draws `assets/longshot.png`. Its rows, values, help, tab strip
-and footer match the image before it (captured from `e78aa33d`); the logo, the version text and the text's
-antialiasing (another clang and SDL) differ.
+The Graphics tab's image was removed with the menu's rewrite as a script system mod (#2434): its game-free capture
+helper drew the old menu. A new capture waits for a game-free way to draw the new one. Earlier images and their source
+reviews remain in repository history.
 
-The [fullscreen-monitor source review](source-review-fullscreen-monitor.md) records the nightly 680 comparison and
-historical rc.8 comparisons. Earlier images remain in repository history.
-
-The Graphics entry's `captured_source` records that original capture. Its `reviewed_source.revision` gives the
-Git commit last compared with the image. Verify the reviewed source and fixture files with
-`scripts/check_guide_screenshots.py --review-sources`.
-Older reviews may use a `sha256:` revision computed from the sorted file/hash pairs in `reviewed_source.files`.
+An entry's `captured_source` records the capture inputs and its `reviewed_source.revision` the Git commit last compared
+with the image. Verify them with `scripts/check_guide_screenshots.py --review-sources`.
 These are real maintained views rendered with synthetic state, not screenshots of a running game or a claim of
 reproducible official binaries. `captured_source` records the capture inputs; `reviewed_source` records the inputs reviewed for retention.
 
@@ -128,8 +122,8 @@ and the rendered pages inspected. A passing integrity check alone is not a visua
 The game-free menu fixture (`scripts/screenshots/menu.cpp`, `capture_menu.py`, `check_menu_capture.py`) compiled the
 C++ menu's drawing, which is gone: the Insert menu's rows are the menu system mod's (`game/mods/menu`, TypeScript, drawn
 by the mods' UI). Until a capture path for it exists, a settings screenshot is taken from a game run with the menu open
-(`RX_VK_SHOTS` with `RX_VK_SHOT_MENU=1`, docs/dev/developing.md), and the menu-fixture entries in `manifest.json` keep
-the fingerprints of the fixture they were made with (a source review flags them for a new capture).
+(`RX_VK_SHOTS` with `RX_VK_SHOT_MENU=1`, docs/dev/developing.md) has the game's picture behind it, which a shared image
+cannot hold; the Graphics image waits for a game-free capture.
 
 ## Launcher decision screens
 
@@ -184,7 +178,6 @@ small screens. These placements implement the independent UI and documentation r
 |---|---|---|---|
 | Install | Welcome | Press **Build**, before later build/Play instructions | Where do I start? |
 | Install | Game files | **Browse…**, drag/drop or **romfs and exefs folders** | What should I select next? |
-| Settings | Graphics layout | Navigation table and shortcut note, before persistence/restart details | Where are the tabs, values and help? |
 | Transfer a save | Home with Manage saves | Opening navigation instruction | How do I reach the Saves page? |
 | Transfer a save | Empty Saves page | After preparation, before the import/export procedures | Which action brings saves in or sends them out? |
 | Transfer a save | Import chooser | Inside emulator-import step 3, before confirmation | What if my emulator is not listed? |

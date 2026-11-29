@@ -28,6 +28,7 @@ static int dispatched;
 static LONG InterlockedIncrement(volatile LONG *p) { return ++*p; }
 static void hos_slow_frame_present(void) {}
 static void hos_ab_present(void) {}
+static void hos_start_mark(const char *key) { (void)key; }   /* (host/start_timeline.c: the start's stages) */
 static void wgr_nvn_present(const nvn_tex *t, const int crop[4]);
 static struct {
     void (*nvn_present)(const nvn_tex *, const int[4]);

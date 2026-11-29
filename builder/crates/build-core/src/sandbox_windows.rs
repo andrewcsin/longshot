@@ -1199,6 +1199,13 @@ mod os {
             pairs.push(pipe_pair().map_err(|e| format!("the builder's pipes could not be made ({e})"))?);
         }
 
+        // the builder's minidump of the game as it crashes (HOS_CRASH_MINIDUMP: host/hos_crash_record.c)
+        // (the command's or the builder's, else the game's file of switches', which the game reads too)
+        let switch = var(cmd, "HOS_CRASH_MINIDUMP").map(|v| v.to_string_lossy().into_owned()).or_else(|| {
+            crate::control::env_file_lines(cmd)?.0.into_iter().find(|(k, _)| k == "HOS_CRASH_MINIDUMP").map(|(_, v)| v)
+        });
+        let minidump = switch.is_some_and(|v| !matches!(v.as_str(), "" | "0")).then(dump::Dump::new).flatten();
+
         // the game
         let (gout_read, gout_write) = std::io::pipe().map_err(|e| e.to_string())?;
         let (gerr_read, gerr_write) = std::io::pipe().map_err(|e| e.to_string())?;
@@ -1210,6 +1217,7 @@ mod os {
         ];
         let mut pass: Vec<RawHandle> = pairs.iter().map(|(_, c)| inheritable(c.as_raw_handle())).collect();
         pass.extend(nup.as_ref().map(|n| inheritable(n.as_raw_handle())));
+        pass.extend(minidump.iter().flat_map(|d| d.handles()).map(inheritable));
         // (the builder's channel: its ends inheritable already, crate::channel::ChildEnd::prepare)
         if let Some(v) = var(cmd, crate::channel::ENV) {
             pass.extend(v.to_string_lossy().split(',').filter_map(|h| h.parse::<usize>().ok()).map(|h| h as RawHandle));
@@ -1226,6 +1234,7 @@ mod os {
             ("TMP", plan.temp.clone().filter(|t| std::path::Path::new(t).is_dir())),
             ("TEMP", plan.temp.clone().filter(|t| std::path::Path::new(t).is_dir())),
             (PLAN_ENV, None),
+            ("LONGSHOT_CRASH_DUMP", minidump.as_ref().map(|d| d.handles().map(handle_text).join(","))),
         ];
         let env = env_block(cmd, &set);
         let relays = [relay(gout_read, false), relay(gerr_read, true)];
@@ -1252,6 +1261,18 @@ mod os {
         for (slot, (server, client)) in pairs.into_iter().enumerate() {
             serving.serve(slot, server);
             drop(client);
+        }
+        if let Some(d) = minidump {
+            let game_dir = {
+                let dir = std::path::Path::new(&program).parent().unwrap_or(std::path::Path::new("."));
+                if dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin")) {
+                    dir.parent().unwrap_or(dir)
+                } else {
+                    dir
+                }
+            };
+            let dir = crate::game_layout::diagnostics(game_dir).join("bug-reports").join("local-only");
+            d.watch(game.try_clone().map_err(|e| e.to_string())?, pid, dir);
         }
         started(pid);
         // SAFETY: the game's thread, made suspended.
@@ -1500,6 +1521,156 @@ mod os {
             }
             s.serve(idx, server);
             Ok(there as usize as u64)
+        }
+    }
+
+    /// The builder's minidump of the confined game as it crashes (`HOS_CRASH_MINIDUMP`; host/hos_crash_record.c with
+    /// `LONGSHOT_CRASH_BY_BUILDER`): a 16-byte mapping and two events the game is passed (`LONGSHOT_CRASH_DUMP`). The
+    /// crashing game writes its thread's id and its `EXCEPTION_POINTERS`' address in the mapping and sets the request;
+    /// the builder, from outside, writes `bug-reports/local-only/<pid>.dmp` and its `.outcome.txt` (the game's filter:
+    /// no extra memory, no module's data, code, CodeView or misc records; paths filtered) and sets done. After the run
+    /// crash::store::recover names them after the record. Local only, never sent.
+    pub(crate) mod dump {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+        use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Diagnostics::Debug::{
+            EXCEPTION_POINTERS, MINIDUMP_CALLBACK_INFORMATION, MINIDUMP_CALLBACK_INPUT, MINIDUMP_CALLBACK_OUTPUT,
+            MINIDUMP_EXCEPTION_INFORMATION, MemoryCallback, MiniDumpFilterMemory, MiniDumpFilterModulePaths,
+            MiniDumpNormal, MiniDumpWithoutAuxiliaryState, MiniDumpWithoutOptionalData, MiniDumpWriteDump,
+            ModuleCallback, ModuleWriteCodeSegs, ModuleWriteCvRecord, ModuleWriteDataSeg, ModuleWriteMiscRecord,
+        };
+        use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READWRITE};
+        use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
+
+        /// A run's dump: its mapping and events (the game is passed them), and what it writes to.
+        pub struct Dump {
+            map: OwnedHandle,
+            go: OwnedHandle,
+            done: OwnedHandle,
+        }
+
+        fn owned(h: HANDLE) -> Option<OwnedHandle> {
+            // SAFETY: a new handle, owned here.
+            (!h.is_null() && h != INVALID_HANDLE_VALUE).then(|| unsafe { OwnedHandle::from_raw_handle(h as RawHandle) })
+        }
+
+        impl Dump {
+            /// The mapping and the events made.
+            pub fn new() -> Option<Self> {
+                // SAFETY: plain calls; the handles are owned below.
+                unsafe {
+                    let map = owned(CreateFileMappingW(
+                        INVALID_HANDLE_VALUE,
+                        std::ptr::null(),
+                        PAGE_READWRITE,
+                        0,
+                        16,
+                        std::ptr::null(),
+                    ))?;
+                    let go = owned(CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()))?;
+                    let done = owned(CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()))?;
+                    Some(Self { map, go, done })
+                }
+            }
+
+            /// The handles the game is passed, in its handle list.
+            pub fn handles(&self) -> [RawHandle; 3] {
+                [self.map.as_raw_handle(), self.go.as_raw_handle(), self.done.as_raw_handle()]
+            }
+
+            /// Waited for on a thread of its own until the game ends: a request dumps `game` (process `pid`) into
+            /// `dir`.
+            pub fn watch(self, game: OwnedHandle, pid: u32, dir: std::path::PathBuf) {
+                let _ = std::thread::Builder::new().name("game-dump".into()).spawn(move || {
+                    let waits = [self.go.as_raw_handle() as HANDLE, game.as_raw_handle() as HANDLE];
+                    // SAFETY: two open handles.
+                    if unsafe { WaitForMultipleObjects(2, waits.as_ptr(), 0, u32::MAX) } != WAIT_OBJECT_0 {
+                        return; // (the game ended, or the wait failed: no dump)
+                    }
+                    let outcome = self.write(&game, pid, &dir);
+                    let _ = std::fs::write(dir.join(format!("{pid}.outcome.txt")), outcome);
+                    // SAFETY: an open event.
+                    unsafe { SetEvent(self.done.as_raw_handle() as HANDLE) };
+                });
+            }
+
+            fn write(&self, game: &OwnedHandle, pid: u32, dir: &std::path::Path) -> String {
+                // SAFETY: a view of the 16 bytes mapped, read once; unmapped with the process (one per run).
+                let view = unsafe { MapViewOfFile(self.map.as_raw_handle() as HANDLE, FILE_MAP_READ, 0, 0, 16) };
+                if view.Value.is_null() {
+                    return "failed; the game's request could not be read; not for sharing\n".into();
+                }
+                // SAFETY: the mapping's 16 bytes, written by the game before it set the request.
+                let (tid, at) = unsafe {
+                    let p = view.Value.cast::<u64>();
+                    (std::ptr::read_volatile(p) as u32, std::ptr::read_volatile(p.add(1)))
+                };
+                if std::fs::create_dir_all(dir).is_err() {
+                    return "failed; no local-only folder; not for sharing\n".into();
+                }
+                let path = dir.join(format!("{pid}.dmp"));
+                let Ok(file) = std::fs::File::create(&path) else {
+                    return "failed; the dump's file could not be made; not for sharing\n".into();
+                };
+                let exception = MINIDUMP_EXCEPTION_INFORMATION {
+                    ThreadId: tid,
+                    ExceptionPointers: at as usize as *mut EXCEPTION_POINTERS,
+                    ClientPointers: 1, // (the address is the game's)
+                };
+                let callback = MINIDUMP_CALLBACK_INFORMATION {
+                    CallbackRoutine: Some(filter),
+                    CallbackParam: std::ptr::null_mut(),
+                };
+                let ty = MiniDumpNormal
+                    | MiniDumpFilterMemory
+                    | MiniDumpFilterModulePaths
+                    | MiniDumpWithoutOptionalData
+                    | MiniDumpWithoutAuxiliaryState;
+                // SAFETY: the game's process handle (all access, the builder made it), its id, an open file; the
+                // structures live across the call.
+                let ok = unsafe {
+                    MiniDumpWriteDump(
+                        game.as_raw_handle() as HANDLE,
+                        pid,
+                        file.as_raw_handle() as HANDLE,
+                        ty,
+                        if tid != 0 && at != 0 { &exception } else { std::ptr::null() },
+                        std::ptr::null(),
+                        &callback,
+                    )
+                } != 0;
+                let error = if ok { 0 } else { std::io::Error::last_os_error().raw_os_error().unwrap_or(0) };
+                let bytes = file.metadata().map_or(0, |m| m.len());
+                drop(file);
+                if !ok {
+                    let _ = std::fs::remove_file(&path);
+                }
+                format!(
+                    "{} by the builder; bytes={bytes}; error={error}; not for sharing\n",
+                    if ok { "written locally" } else { "failed" }
+                )
+            }
+        }
+
+        /// The game's own filter (host/hos_crash_record.c dump_filter): no extra memory; a module's data and code
+        /// segments, CodeView and misc records left out.
+        unsafe extern "system" fn filter(
+            _: *mut core::ffi::c_void,
+            input: *const MINIDUMP_CALLBACK_INPUT,
+            output: *mut MINIDUMP_CALLBACK_OUTPUT,
+        ) -> i32 {
+            // SAFETY: dbghelp's structures for this call.
+            unsafe {
+                let ty = std::ptr::addr_of!((*input).CallbackType).read_unaligned() as i32;
+                if ty == ModuleCallback {
+                    let flags = std::ptr::addr_of_mut!((*output).Anonymous.ModuleWriteFlags);
+                    let keep =
+                        !((ModuleWriteDataSeg | ModuleWriteCodeSegs | ModuleWriteCvRecord | ModuleWriteMiscRecord)
+                            as u32);
+                    flags.write_unaligned(flags.read_unaligned() & keep);
+                }
+                if ty == MemoryCallback { 0 } else { 1 }
+            }
         }
     }
 

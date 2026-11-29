@@ -139,6 +139,7 @@ fn hello_answers_the_version_the_builder_and_the_ops() {
             "mods_watch",
             "net_channel",
             "reconnect",
+            "settings_write",
             "install"
         ])
     );
@@ -417,4 +418,20 @@ fn nothing_is_said_after_the_game_ends() {
     hang_up(to);
     assert!(from.next_message().unwrap().is_none(), "the builder's end is closed");
     std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn settings_write_writes_the_profile_s_file_alone_whole() {
+    let d = scratch("settings-write");
+    let prof = d.join("profile");
+    std::fs::create_dir_all(&prof).unwrap();
+    assert!(settings_write(&prof, &json!({ "text": "vsync=1\n" })).is_ok());
+    assert_eq!(std::fs::read_to_string(prof.join("settings").join("settings.toml")).unwrap(), "vsync=1\n");
+    // (the game never names the path; anything but text alone, a NUL or too much text refused)
+    let bad = |a: Value| settings_write(&prof, &a).unwrap_err().code;
+    assert_eq!(bad(json!({ "text": "a=1\n", "path": "/etc/passwd" })), "bad_args");
+    assert_eq!(bad(json!({ "text": 3 })), "bad_args");
+    assert_eq!(bad(json!({ "text": "a\u{0}b" })), "refused");
+    assert_eq!(bad(json!({ "text": "x".repeat(SETTINGS_MAX + 1) })), "refused");
+    assert_eq!(std::fs::read_to_string(prof.join("settings").join("settings.toml")).unwrap(), "vsync=1\n");
 }

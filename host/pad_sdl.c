@@ -326,7 +326,7 @@ static void motion_poll(int64_t now, int count) {
     int fresh = 0;
     /* (motion_pad: the pad's index, or MOTION_SRC_DECK while the Deck's own sensors are read: no pad, no serial) */
     const int src = deck_read ? MOTION_SRC_DECK : pick;
-    const int src_serial = src >= 0 ? pads[src].serial : 0;
+    const uint32_t src_serial = src >= 0 ? pads[src].serial : 0;
     const char *src_name = src >= 0 ? hos_sdl_pad_name(pads[src].gc) : "the Steam Deck's built-in controls";
     if (src != motion_pad || src_serial != motion_serial) {   /* (another pad, or one reconnected: a fresh filter) */
         hos_motion_reset(&motion);

@@ -207,21 +207,27 @@ def main():
         (files / "game" / "image.bin").write_bytes(b"image bytes")
         (files / "game" / "language.txt").write_bytes(b"en")
         (files / "outside" / "secret.txt").write_bytes(b"secret")
-        env = dict(os.environ, WINEDEBUG="-all", WINEPREFIX=str(tmp / "prefix"), WINEDLLOVERRIDES="mscoree,mshtml=")
+        # (no display: nothing of Wine's draws, so nothing of Mesa's or the window system's speaks; its own lines off)
+        env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+        env.update(WINEDEBUG="-all", WINEPREFIX=str(tmp / "prefix"), WINEDLLOVERRIDES="mscoree,mshtml=")
         win_root = "Z:" + str(files).replace("/", "\\")
         try:
             r = subprocess.run([wine, str(server), win_root, "Z:" + str(tmp / "child.exe").replace("/", "\\")],
                                cwd=tmp, env=env, capture_output=True, text=True, errors="replace", timeout=300)
         finally:
-            subprocess.run(["wineserver", "-k"], env=env, capture_output=True, timeout=60)
+            # (Wine's own processes ended and waited for, their output to nowhere: the verdict below is the last line)
+            for how in ("-k", "-w"):
+                subprocess.run(["wineserver", how], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=60)
         out = r.stdout.replace("\r", "")
         bad = [line for line in out.splitlines() if line.startswith("FAIL")]
         if bad or r.returncode or "dropped 1" not in out:
             raise SystemExit("FAIL: %s\n%s\n%s" % ("; ".join(bad) or "ended with %d" % r.returncode, out[-3000:], r.stderr[-1500:]))
         if (files / "outside" / "e.bin").exists() or (files / "game" / "new.txt").exists():
             raise SystemExit("FAIL: a file was made outside the roots")
+    sys.stderr.flush()
     print("PASS: the builder's file service under Wine: %d checks%s" % (
-        out.count("\nok "), "" if "ok a junction out of the cache" in out else " (no link: this Wine made none)"))
+        out.count("\nok "), "" if "ok a junction out of the cache" in out else " (no link: this Wine made none)"), flush=True)
     return 0
 
 

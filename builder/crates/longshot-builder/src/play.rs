@@ -455,6 +455,9 @@ impl Host for Player<'_> {
             c.env(build_core::game_log::PATH_VAR, &path);
             build_core::game_log::StderrTo::new(file)
         });
+        // (the game's crash record published, and on Windows its minidump taken, by the builder once the run has ended:
+        // crash::store::recover; host/hos_crash_record.c only writes it)
+        c.env("LONGSHOT_CRASH_BY_BUILDER", "1");
         // (the channel to the builder: its game ends given to this one child, the builder's served on a thread)
         let mut channel = self.open_channel(&mut c, profile);
         let mut run = None;

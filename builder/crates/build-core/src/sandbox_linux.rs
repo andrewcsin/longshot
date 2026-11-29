@@ -242,8 +242,9 @@ pub const USER_SUBDIRS: [&str; 7] = ["save", "save-work", "temp", "cache", "nfc"
 /// What the game writes in its own folder (sbx_game_subdirs).
 pub const GAME_SUBDIRS: [&str; 7] = ["cache", "logs", "bug-reports", "modcache", "perf_pending", "perf_sent", "user"];
 const DEV_FILES: [&str; 5] = ["/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom"];
-/// (no `/dev/input`: the builder reads the pads, crate::pads)
-const DEV_DIRS: [&str; 5] = ["/dev/dri", "/dev/snd", "/dev/bus/usb", "/dev/dma_heap", "/dev/nvidia-caps"];
+/// (no `/dev/input` or `/dev/bus/usb`: the builder reads the pads, crate::pads, and the game has no USB driver of its own
+/// on Linux)
+const DEV_DIRS: [&str; 4] = ["/dev/dri", "/dev/snd", "/dev/dma_heap", "/dev/nvidia-caps"];
 
 /// Where one of [`GAME_SUBDIRS`] is: an organized folder's (#2708) diagnostics in `diagnostics/`.
 #[must_use]

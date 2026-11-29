@@ -31,7 +31,7 @@ pub const LINE_MAX: usize = frame::MESSAGE_MAX;
 #[path = "../../../../builder/crates/build-core/src/frame.rs"]
 pub(crate) mod frame;
 /// The ops the game may send (mod-ops.md, the "Game" column, and the builder's own `restart_to_apply` and `cancel`).
-pub const GAME_OPS: [&str; 20] = [
+pub const GAME_OPS: [&str; 21] = [
     "set_mods",
     "sources",
     "search",
@@ -52,6 +52,7 @@ pub const GAME_OPS: [&str; 20] = [
     "mods_watch",
     "net_channel",
     "reconnect",
+    "settings_write",
 ];
 /// How long a blocking call ([`Link::call`]) waits for its answer.
 const CALL_WAIT: Duration = Duration::from_secs(30);
@@ -616,6 +617,11 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
         {
             return refused("save_download takes name, show (and on Windows handle) alone".into());
         }
+        "settings_write"
+            if a.len() != 1 || !a.get("text").and_then(Value::as_str).is_some_and(|t| t.len() <= SETTINGS_MAX) =>
+        {
+            return refused(format!("settings_write takes text alone, at most {SETTINGS_MAX} bytes"));
+        }
         "perf_send" if a.len() != 1 || !a.get("path").is_some_and(Value::is_string) => {
             return refused("perf_send takes path alone, a summary's file".into());
         }
@@ -971,6 +977,26 @@ pub fn start() -> Option<&'static Link> {
         }
     })
     .as_ref()
+}
+
+/// The most bytes of the settings file the builder writes (`settings_write`, build_driver::channel).
+pub const SETTINGS_MAX: usize = 512 << 10;
+
+/// The settings file's `text` written by the builder (its `settings_write`: the profile's `settings/settings.toml`,
+/// whole and durably), when the game's file is that one and the builder serves it: `None` when the game writes it
+/// itself (no builder, or another file: `--options`, a game folder's own), else whether it was written.
+#[must_use]
+pub fn settings_write(path: &std::path::Path, text: &str) -> Option<std::io::Result<()>> {
+    let l = link().filter(|l| !l.closed() && l.serves("settings_write"))?;
+    let profile = std::env::var_os("LONGSHOT_PROFILE")?;
+    let theirs = std::path::Path::new(&profile).join("settings").join("settings.toml");
+    let same = |a: &std::path::Path, b: &std::path::Path| {
+        a == b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(a, b)| a == b)
+    };
+    if !same(path, &theirs) {
+        return None;
+    }
+    Some(l.call("settings_write", json!({ "text": text })).map(|_| ()).map_err(|r| std::io::Error::other(r.text)))
 }
 
 /// The run's channel, `None` when it has none or [`start`] did not run.

@@ -18,7 +18,8 @@
 //! The built-in ops: `hello`, `profile`, `set_mods`, `restart_to_apply`, `cancel`, and the broker's `open`,
 //! `trust`, `perf_send` and `save_download` ([`crate::broker`]), and `mods_watch` (the profile's `mods/` and
 //! `profile.json` watched for the game: `mods_changed` events, [`crate::mods_watch`]), `net_channel` ([`crate::net`])
-//! and `reconnect` (the confined game's pads connection made again, or on Windows its files').
+//! `reconnect` (the confined game's pads connection made again, or on Windows its files') and `settings_write` (the
+//! profile's settings file written for the game).
 //! Every other op is the hook's
 //! ([`crate::modhook::serve`], which also names them in `hello`'s `ops`). A request that is not one of those, or a name
 //! that is none, is `unknown_op`. Rules: a message is at most [`LINE_MAX`] bytes (a longer one, or a frame that breaks
@@ -53,7 +54,7 @@ pub fn stamp_matches(game: &str, builder: &str) -> bool {
 }
 
 /// The ops the builder answers itself.
-pub const BUILT_IN: [&str; 12] = [
+pub const BUILT_IN: [&str; 13] = [
     "hello",
     "profile",
     "set_mods",
@@ -66,6 +67,7 @@ pub const BUILT_IN: [&str; 12] = [
     "mods_watch",
     "net_channel",
     "reconnect",
+    "settings_write",
 ];
 /// How long `set_mods` waits for another edit of the profile to finish.
 const EDIT_WAIT: Duration = if cfg!(test) { Duration::from_millis(150) } else { Duration::from_secs(2) };
@@ -453,6 +455,10 @@ pub fn serve_with(
                 }
             }
             "reconnect" => reconnect(&shared, id, &args),
+            "settings_write" => {
+                let r = Reply::of(settings_write(&shared.cfg.profile, &args));
+                shared.send(&r.line(Some(id)));
+            }
             "save_download" => {
                 let r = Reply::of(shared.broker.save_download(&shared.cfg.passed, &args));
                 shared.send(&r.line(Some(id)));
@@ -522,6 +528,28 @@ pub fn serve_with(
     }
     shared.closed.store(true, Ordering::SeqCst);
     Served { restart_requested: shared.restart.load(Ordering::SeqCst), requests }
+}
+
+/// The most bytes of the settings file `settings_write` takes (longshot-game builder_link.rs `SETTINGS_MAX`).
+const SETTINGS_MAX: usize = 512 << 10;
+
+/// `settings_write`: the profile's settings file (`settings/settings.toml`, the builder's own path, never one the game
+/// names) written whole and durably with `args.text` (UTF-8, no NUL, at most [`SETTINGS_MAX`] bytes), its folder made
+/// first. The confined game's settings writes are the builder's.
+fn settings_write(profile: &std::path::Path, args: &Value) -> Result<Value, OpError> {
+    let text = match args.get("text").and_then(Value::as_str) {
+        Some(t) if args.as_object().is_some_and(|o| o.len() == 1) => t,
+        _ => return Err(OpError::new("bad_args", "settings_write takes text alone")),
+    };
+    if text.len() > SETTINGS_MAX || text.contains('\0') {
+        return Err(OpError::new("refused", format!("a settings file is text of at most {SETTINGS_MAX} bytes")));
+    }
+    let path = launcher_profile::Layout::new(profile).settings();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| OpError::new("failed", e.to_string()))?;
+    }
+    build_core::fsx::write_atomic(&path, text.as_bytes()).map_err(|e| OpError::new("failed", e.to_string()))?;
+    Ok(json!({}))
 }
 
 /// `reconnect`: a new connection for the confined game's pads (or, on Windows, files: `args.slot`), whose last one

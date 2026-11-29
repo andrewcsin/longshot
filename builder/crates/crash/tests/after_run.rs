@@ -266,3 +266,34 @@ fn report_manually_saves_and_says_so() {
     flow::show(&s, &mut ui, &mut desk(Rc::new(RefCell::new(Vec::new())), 0));
     assert!(store::names(&paths.reports).iter().any(|n| n.starts_with("diagnostics-") && n.ends_with(".zip")));
 }
+
+#[test]
+fn the_builder_publishes_the_record_its_game_left_complete_and_names_its_dump() {
+    // (LONGSHOT_CRASH_BY_BUILDER: the game wrote its record and marked it complete, and left both for the builder)
+    let game = folder("by-builder");
+    let started = store::now() - 60;
+    log(&game, &[]);
+    marker(&game, 97, started, false);
+    let m = game.join("bug-reports/running/97.running");
+    let mut b = std::fs::read(&m).unwrap();
+    b[48..52].copy_from_slice(&1u32.to_le_bytes()); // (Session.record_complete)
+    std::fs::write(&m, b).unwrap();
+    let text = format!(
+        "Longshot crash record 1\nversion: v3.1.0\nrun_id: {RUN}\nwhen: {}\npid: 97\nstarted: {}\nreason: unhandled \
+         exception\nrecord_complete: yes\n",
+        names::utc(started + 5),
+        names::utc(started)
+    );
+    std::fs::write(game.join("bug-reports/running/97.record"), text).unwrap();
+    let local = game.join("bug-reports/local-only");
+    std::fs::create_dir_all(&local).unwrap();
+    std::fs::write(local.join("97.dmp"), "MDMP").unwrap();
+    std::fs::write(local.join("97.outcome.txt"), "written locally\n").unwrap();
+    let paths = Paths::of_game(&game);
+    let name = store::recover(&paths, 97, false, &crash::redact::Who::here()).expect("published");
+    assert!(name.starts_with("crash-") && game.join("bug-reports/pending").join(&name).exists());
+    assert!(!m.exists() && !game.join("bug-reports/running/97.record").exists());
+    let stem = name.strip_suffix(".txt").unwrap();
+    assert!(local.join(format!("{stem}.dmp")).exists() && local.join(format!("{stem}.outcome.txt")).exists());
+    assert!(!local.join("97.dmp").exists());
+}

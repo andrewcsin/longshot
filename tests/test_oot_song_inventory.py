@@ -134,6 +134,13 @@ int main() {
         CHECK(flag_writes == 2 && pouch_writes == 0);
     }
     CHECK(songs == 12);
+    // A base-version recording's Adult's Wallet toggle must still target the wallet on playback.
+    pouch.clear();
+    pouch_writes = 0;
+    oot_inventory_edit(&c, OOT_CHEAT_ITEM_ACTION + 57 * 256 + 200);
+    CHECK(pouch["Item_Wallet_Medium"] == 1 && pouch_writes == 1);
+    CHECK(pouch["Item_StickBag_Small"] == 0);
+    pouch_writes = 0;
     unsigned sword = 0;
     while (sword < OOT_ITEM_COUNT && std::strcmp(oot_item_names[sword], "Weapon_Sword_Kokiri")) ++sword;
     CHECK(sword < OOT_ITEM_COUNT);

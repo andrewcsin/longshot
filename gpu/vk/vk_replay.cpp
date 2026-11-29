@@ -5736,8 +5736,9 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
                                            sw, sh, crop, present_native_pq.load(std::memory_order_relaxed), game_at, game_wait);
             submit_recording(g, false);
         }
-        // (frame generation at Off or Auto, where DLSS-G is not asked: its feature, if made, let go, vk_dlss.cpp)
-        if (swapchain_framegen() < 2) dlss_fg_idle();
+        // (frame generation at Off or Auto, where DLSS-G is not asked: its feature, if made, let go, vk_dlss.cpp; but kept at
+        // Auto the renderer's own while DLSS FG's 2x does not fit, for the way back: framegen_auto_dlss_keeps)
+        if (swapchain_framegen() < 2 && !framegen_auto_dlss_keeps()) dlss_fg_idle();
         if (interpolated) {   // (NVIDIA Reflex: the game frame's rendering is submitted; the display thread presents it later)
             reflex_game_submitted();
             framegen_queue(value);

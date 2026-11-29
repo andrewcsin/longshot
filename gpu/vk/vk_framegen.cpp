@@ -1249,6 +1249,9 @@ int framegen_auto_dlss_why() {
     const int now = auto_dlss_settled.load(std::memory_order_relaxed);
     return now == 1 ? 1 : now == 0 && auto_dlss_off() ? 2 : 0;
 }
+bool framegen_auto_dlss_keeps() {
+    return auto_dlss_settled.load(std::memory_order_relaxed) == 1;
+}
 int framegen_now() {
     if (dlssg_active()) return 0;   // (NVIDIA Streamline makes the frames and shows them, vk_dlssg.cpp: none are this file's)
     // (Auto, where DLSS FG's 2x fits the display at the game's frame rate cap: DLSS-G's multiplier, as the rule settled it,

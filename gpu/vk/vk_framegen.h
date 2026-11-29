@@ -30,6 +30,12 @@ void framegen_auto_dlss_update();
 /// 1 DLSS FG's 2x does not fit the display at the game's frame rate cap (the rule's 1), 2 RX_VK_FG_AUTO_DLSS=0, else 0
 /// (not Auto, Auto at DLSS FG's multiplier, or DLSS-G makes none: vk_dlss.h dlss_fg_skip says why)
 int framegen_auto_dlss_why();
+/// (longshot) Whether DLSS-G's feature stays made while Auto is the renderer's own because DLSS FG's 2x does not fit the
+/// display at the cap (the rule's 1): the way back to DLSS-G, at the next change of the cap or the display, then makes no
+/// feature on the replay's thread (139 to 246 ms on an RTX 4090, and 39 to 69 ms to let it go: a long frame each time).
+/// Its video memory stays taken meanwhile. Off, a fixed multiplier and DLSS FG making no frames (the rule's 0) let it go
+/// (vk_replay.cpp do_present, vk_dlss.h dlss_fg_idle)
+bool framegen_auto_dlss_keeps();
 /// (longshot) Frame generation's value as a restart compares it, where its row takes one: 1 at a fixed multiplier (2x and
 /// up), 0 at Off and Auto (menu/framegen.cpp)
 int framegen_restart_value(int v);

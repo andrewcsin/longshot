@@ -8,48 +8,24 @@ The folders are read from host/nn_fs.c's and host/input_movie.c's sources, so a 
 here until the sandbox has it: each "%s\\<folder>..." or "%s/<folder>..." path made from hos_user_dir, and each folder
 user_mount mounts by name. Then:
 
-- Linux (host/sandbox_plan.h): sbx_rules_build over a made-up user folder, compiled here, gives each of them a rule with
-  every right of SBX_RW (and the builder, build_core::sandbox_linux, makes each before the rules, from the same sbx_user_subdirs);
+- Linux (the builder's rules, builder/crates/build-core/src/sandbox_linux.rs): USER_SUBDIRS, which rules() grants RW and
+  gather() makes first, names each of them;
 - Windows (the builder's plan, builder/crates/build-core/src/sandbox_windows/plan.rs): USER_SUBDIRS, which plan() grants
   Access::Write and makes first, names each of them;
 - docs/dev/reference/sandbox.md's tables name each of them, for both systems.
 
-    python -I -B tests/test_sandbox_save_folders.py [--cc gcc]
+    python -I -B tests/test_sandbox_save_folders.py
 """
 import argparse
 import re
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
 USER = "/home/p/.local/share/longshot"
+LINUX_RULES = "builder/crates/build-core/src/sandbox_linux.rs"   # (the builder's Linux rules; its Rust tests run them)
 WIN_PLAN = "builder/crates/build-core/src/sandbox_windows/plan.rs"   # (the builder's Windows plan)
-
-DRIVER = r'''
-#include "sandbox_plan.h"
-#include <stdio.h>
-#include <string.h>
-int main(void) {
-    SbxInput in;
-    memset(&in, 0, sizeof in);
-    in.home = "/home/p";
-    in.game_dir = "/home/p/Games/Longshot";
-    in.exe_dir = "/home/p/Games/Longshot/bin";
-    in.user_dirs[0] = "''' + USER + r'''";
-    static SbxRule out[256];
-    int dropped = -1;
-    const SbxAbiPlan p = sbx_abi_plan(6);
-    const int n = sbx_rules_build(&in, p.fs, out, 256, &dropped);
-    printf("rw %llu\n", (unsigned long long)(SBX_RW & p.fs));
-    for (int i = 0; i < n; i++) printf("rule %llu %s\n", (unsigned long long)out[i].access, out[i].path);
-    return 0;
-}
-'''
-
 
 def check(cond, why):
     if not cond:
@@ -68,9 +44,9 @@ def save_dir_rules():
     runtime = (ROOT / "game/crates/longshot-game/src/runtime.rs").read_text(encoding="utf-8")
     check('saves.join("modstore")' in runtime, "longshot-game's runtime no longer keeps the mods' per-save data in the profile's saves/modstore/")
     want = SAVES | {"modstore"}
-    linux = (ROOT / "host/sandbox_plan.h").read_text(encoding="utf-8")
-    granted = set(re.findall(r'sbx_add_in\(&r, in->save_dir, "([^"]+)", SBX_RW,', linux))
-    check(granted == want, "Linux: the profile saves' rules (host/sandbox_plan.h) grant %s, the game writes %s" % (sorted(granted), sorted(want)))
+    linux = (ROOT / LINUX_RULES).read_text(encoding="utf-8")
+    granted = set(re.findall(r'r\.add_in\(Some\(s\), b"([^"]+)", RW,', linux))
+    check(granted == want, "Linux: the profile saves' rules (%s) grant %s, the game writes %s" % (LINUX_RULES, sorted(granted), sorted(want)))
     win = (ROOT / WIN_PLAN).read_text(encoding="utf-8")
     granted = set(re.findall(r'p\.add_in\(i, saves\.as_deref\(\), "([^"]+)", Access::Write, true,', win))
     check(granted == want, "Windows: the profile saves' grants (%s) are %s, the game writes %s" % (WIN_PLAN, sorted(granted), sorted(want)))
@@ -95,21 +71,16 @@ def nn_fs_folders():
     return sorted(found | recorded)
 
 
-def linux(cc, folders):
-    with tempfile.TemporaryDirectory() as tmp:
-        src, exe = Path(tmp) / "plan.c", Path(tmp) / "plan"
-        src.write_text(DRIVER, encoding="utf-8")
-        subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "host"), str(src), "-o", str(exe)],
-                       check=True, timeout=120)
-        lines = subprocess.run([str(exe)], capture_output=True, text=True, check=True, timeout=60).stdout.splitlines()
-    rw = int(lines[0].split()[1])
-    rules = {}
-    for line in lines[1:]:
-        _, acc, path = line.split(" ", 2)
-        rules[path] = rules.get(path, 0) | int(acc)
-    missing = [f for f in folders if rules.get(USER + "/" + f, 0) & rw != rw]
-    check(not missing, "Linux: the sandbox's rules do not let the game write %s in the user folder (host/sandbox_plan.h "
-          "sbx_user_subdirs): host/nn_fs.c writes there" % ", ".join(f + "/" for f in missing))
+def linux(folders):
+    src = (ROOT / LINUX_RULES).read_text(encoding="utf-8")
+    m = re.search(r'pub const USER_SUBDIRS: \[&str; \d+\] = \[([^\]]*)\]', src)
+    check(m, "%s has no USER_SUBDIRS" % LINUX_RULES)
+    listed = set(re.findall(r'"([^"]+)"', m.group(1)))
+    check(re.search(r'for sub in USER_SUBDIRS \{\s*r\.add_in\(Some\(u\), sub\.as_bytes\(\), RW,', src),
+          "%s: rules() no longer grants each of USER_SUBDIRS RW" % LINUX_RULES)
+    missing = [f for f in folders if f not in listed]
+    check(not missing, "Linux: USER_SUBDIRS (%s) lacks %s, which host/nn_fs.c writes in the user folder" %
+          (LINUX_RULES, ", ".join(f + "/" for f in missing)))
 
 
 def windows(folders):
@@ -133,11 +104,10 @@ def docs(folders):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="gcc")
-    args = parser.parse_args()
+    parser.parse_args()
     folders = nn_fs_folders()
     save_dir_rules()
-    linux(args.cc, folders)
+    linux(folders)
     windows(folders)
     docs(folders)
     print("PASS: the sandbox grants the user folder's %s, every folder host/nn_fs.c and host/input_movie.c write there, on "

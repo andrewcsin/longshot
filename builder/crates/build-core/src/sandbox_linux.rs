@@ -1,8 +1,9 @@
-//! The game's Landlock confinement, applied by the builder (Linux): the rules host/sandbox_plan.h computes, ported, and
+//! The game's Landlock confinement, applied by the builder (Linux): the rules, made here (the game makes none), and
 //! applied between the fork and the game's exec (docs/dev/reference/sandbox.md, "Who confines the game").
 //!
 //! - **The plan** ([`mode_of`], [`AbiPlan`], [`rules`]): `HOS_SANDBOX`'s words, what each Landlock ABI handles, and the
-//!   rules for the folders and files the game uses, as host/sandbox_plan.h has them (its tests are mirrored below).
+//!   rules for the folders and files the game uses (host/sandbox_plan.h keeps only what the game reads itself: the
+//!   mode, the ABI plan, the gate and the held reason, the seccomp filter).
 //! - **The input** ([`gather`]): the folders found as host/sandbox_linux.c finds them, from the game's environment and
 //!   arguments, the folders and files it writes made first (a rule names what is there).
 //! - **The confinement** ([`confine`]): from ABI 1. The ruleset is made and every rule added in the builder before
@@ -236,7 +237,7 @@ impl AbiPlan {
     }
 }
 
-/// What the game writes in a user folder (host/sandbox_plan.h sbx_user_subdirs).
+/// What the game writes in a user folder.
 pub const USER_SUBDIRS: [&str; 7] = ["save", "save-work", "temp", "cache", "nfc", "recordings", "modstore"];
 /// What the game writes in its own folder (sbx_game_subdirs).
 pub const GAME_SUBDIRS: [&str; 7] = ["cache", "logs", "bug-reports", "modcache", "perf_pending", "perf_sent", "user"];
@@ -255,7 +256,7 @@ pub fn game_subdir(leaf: &str, organized: bool) -> String {
     }
 }
 
-/// The socket an OpenXR runtime's library reaches its service through (sbx_openxr_socket).
+/// The socket an OpenXR runtime's library reaches its service through .
 #[must_use]
 pub fn openxr_socket(library: &[u8]) -> Option<&'static str> {
     let name = library.rsplit(|&c| c == b'/').next().unwrap_or(library);
@@ -266,7 +267,7 @@ pub fn openxr_socket(library: &[u8]) -> Option<&'static str> {
 }
 
 /// Whether a folder may be given whole to a switch's value: never the root, the home, a folder above it, nor a
-/// system folder (sbx_folder_narrow).
+/// system folder.
 #[must_use]
 pub fn folder_narrow(dir: &[u8], home: Option<&[u8]>) -> bool {
     let has = |needle: &[u8]| dir.windows(needle.len()).any(|w| w == needle);
@@ -298,7 +299,7 @@ fn trim(p: &[u8]) -> &[u8] {
     &p[..n]
 }
 
-/// The folders and files the game uses (host/sandbox_plan.h SbxInput). `None` or empty: not there.
+/// The folders and files the game uses. `None` or empty: not there.
 #[derive(Clone, Debug, Default)]
 #[allow(missing_docs)]
 pub struct Input {
@@ -397,7 +398,7 @@ impl Rules {
 }
 
 /// The rules for `input`, masked to `handled` (an ABI's file rights), and how many were dropped (a path too long:
-/// the applier refuses the whole set then). host/sandbox_plan.h sbx_rules_build, in the same order.
+/// the applier refuses the whole set then).
 #[must_use]
 pub fn rules(input: &Input, handled: u64) -> (Vec<Rule>, usize) {
     let i = input;
@@ -1574,7 +1575,7 @@ mod tests {
         assert_eq!(openxr_socket(b"lib"), None);
     }
 
-    /// The made-up layout of host/sandbox_plan.h's test (tests/test_sandbox_linux.py's PLAN_DRIVER).
+    /// The environment and a player's file of switches, as the game reads them.
     #[test]
     fn env_file_as_the_game_reads_it() {
         let mut env = Env::new();

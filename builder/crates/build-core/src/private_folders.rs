@@ -89,7 +89,7 @@ pub fn binds(paths: &[PathBuf], hidden: &[PathBuf]) -> Option<Vec<PathBuf>> {
     Some(kept.into_iter().map(|p| PathBuf::from(OsStr::from_bytes(p))).collect())
 }
 
-/// Where the session bus's address leaves the bus once the folders are hidden (host/sandbox_plan.h `sbx_bus_reach`).
+/// Where the session bus's address leaves the bus once the folders are hidden.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Bus {
     /// No address (its default is `$XDG_RUNTIME_DIR/bus`), a path in a hidden folder, or TCP (seccomp refuses it).

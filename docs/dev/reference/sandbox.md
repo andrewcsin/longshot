@@ -205,8 +205,8 @@ is given is still only the active runtime the player installed, and its socket o
 Each grant writes its `sandbox: allowed ...` line, ending `(Headset)` (below ABI 9 the socket shows as its
 `sandbox: bound back` line instead); what is not given writes a `sandbox: Headset: ...` line (no runtime found, a
 manifest, a library or a socket not there, a manifest that is not a file with a `library_path`, a library in a folder too
-wide to give). `host/sandbox_linux.c` `openxr_runtime` finds them, `host/sandbox_plan.h` `sbx_openxr_socket` holds the
-table above, and `tests/test_sandbox_linux.py` checks both. On Windows nothing is given yet ([below](#windows)).
+wide to give). `build_core::sandbox_linux` `openxr_runtime` finds them, `openxr_socket` holds the table above, and its Rust tests
+check both. On Windows nothing is given yet ([below](#windows)).
 
 ## What the builder does for the game
 
@@ -629,10 +629,10 @@ and leaves something broken (a pad, a driver's cache) is what `HOS_SANDBOX=0` is
 - `game/crates/longshot-game/src/builder_link.rs` and `builder_link/`: the game's one client of the builder (its channel's
   ops, `game/game.h` `game_builder_*`, and its connections, `slots.rs`); the C calls them directly. The ops are `build_driver::channel`'s and
   `build_driver::game_ops`'s; mods' network is `builder/crates/net-broker` (`build_driver::net`).
-- A new folder the game writes: add it to `sbx_game_subdirs` or `sbx_user_subdirs` (it is made before the rules), and on
+- A new folder the game writes: add it to `GAME_SUBDIRS` or `USER_SUBDIRS` (`build_core::sandbox_linux`: made before the rules), and on
   Windows to `sbxw_game_subdirs` or `sbxw_user_subdirs`, and to the tables above. A folder outside them (a cache every
-  game folder shares, as the shader store): a field of `SbxInput` and `SbxwInput`, found as the code that writes it finds
+  game folder shares, as the shader store): a field of `build_core::sandbox_linux::Input` and of the Windows plan's input, found as the code that writes it finds
   it. A file at the top of a folder the game does not write: a `writable_file`, made first if missing. A device: its
-  class in `sbx_dev_dirs` (and `DEV_DIRS`), never a whole `/dev`. A socket: only a server the game needs, never a bus.
+  class in `DEV_DIRS` (`build_core::sandbox_linux`), never a whole `/dev`. A socket: only a server the game needs, never a bus.
 - Something new that needs the network, the desktop or a device: a new op of the builder's, with its own limits, never
   a hole in the sandbox. A call on the session bus: the builder's (`build_core::session_bus`), never the game's.

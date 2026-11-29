@@ -35,3 +35,12 @@ unchanged. So the image's only visible change is the scroll thumb. The new PNG i
 | `gpu/vk/vk_api.h`, `gpu/vk/vk_draw.h`, `gpu/vk/vk_internal.h`, `game/game.h`, `gpu/vk/fps_stats.h` | API version, the keyboard callback, turf statistics and Link's position; the 45 FPS rate | None |
 
 No game run, live GPU check or official-binary capture is claimed.
+
+## Retained at 6f5f99fc
+
+Rebased onto main `6f5f99fc` (#2794, #2796, #2797, #2799). #2794 changed six recorded inputs (`gpu/vk/menu/language.cpp`,
+`gpu/vk/menu_i18n.h`, `gpu/vk/vk_menu.cpp`, `gpu/vk/vk_menu.h`, `gpu/vk/vk_menu_i18n.cpp`, `gpu/vk/vk_menu_i18n.h`): the
+Gameplay tab's Game language row, now kept with the settings, and the Menu language row's Auto hint and its
+translations. Graphics, Audio and Controls rendered with the same helper from `e4801d6a` and from `6f5f99fc` differ only in
+the version text's box (x 1095-1260, y 20-30), and the dependency set is the same 147 files. The image recaptured at
+`e4801d6a` is retained; `reviewed_source` names `6f5f99fc`.

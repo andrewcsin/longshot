@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -14,13 +15,15 @@
 #define HOS_GAME_TITLE "authored window"
 static const char* hos_game_title(const char* fallback) { return fallback; } // (host/hos_paths.h: no game folder here)
 using HANDLE = void*;
+using DWORD = unsigned;
+#define WINAPI
 constexpr int TRUE = 1, FALSE = 0;
 constexpr unsigned INFINITE = ~0u;
 constexpr unsigned HOS_SDL_VIDEO = 1, HOS_SDL_EVENTS = 2;
 struct HosSdlEvent {};
 struct ProcessExit { int code; };
 static int sdl_ready, start_asked, visible_window_started;
-static int game_argc, game_token, event_token;
+static int game_argc, game_token, event_token, start_token, current_token;
 static char** game_argv;
 static int hos_posix_window[4];
 [[maybe_unused]] static HANDLE renderer_up;
@@ -28,6 +31,9 @@ static void* window;
 float hos_aspect_ratio = 16.0f / 9;
 static std::string mode;
 static unsigned loads, inits, windows, threads, offscreen, signals, sleeps, flushes, waited, prepares;
+// (the headless start's own thread, host/posix/display_sdl.c headless_renderer_start: made, named by itself, waited for, closed)
+static unsigned start_threads, start_named, start_waited, start_closed;
+static bool in_start;
 static std::vector<std::string> logs;
 void hos_discord_start() {} // Inert optional IPC startup; the fixture exercises display startup only.
 
@@ -82,6 +88,7 @@ static HANDLE CreateEventA(void*, int, int, void*) { return &event_token; }
 [[maybe_unused, noreturn]] static void ExitProcess(unsigned code) { throw ProcessExit{static_cast<int>(code)}; }
 static int rx_start(void* hwnd) {
     require(!hwnd, "unexpected renderer start in authored fixture");
+    require(in_start, "the headless renderer started on the game's thread, not on a thread of its own");
     ++offscreen;
     return 1;
 }
@@ -100,15 +107,36 @@ static unsigned game_thread(void*) {
 }
 static HANDLE CreateThread(void*, unsigned, unsigned (*entry)(void*), void* arg, unsigned, void*) {
     if (mode == "thread_failure") return nullptr;
+    if (entry != game_thread) {   // (the headless renderer start's thread)
+        ++start_threads;
+        in_start = true;
+        entry(arg);
+        in_start = false;
+        return &start_token;
+    }
     ++threads;
     entry(arg); // Deterministic startup handshake only; not a concurrency test.
     return &game_token;
 }
-static void SetThreadDescription(HANDLE h, const wchar_t*) { require(h == &game_token, "wrong game thread"); }
+[[maybe_unused]] static HANDLE GetCurrentThread() { return &current_token; }   // (a source from before the headless start's own thread calls none)
+static void SetThreadDescription(HANDLE h, const wchar_t* name) {
+    if (h == &current_token) {   // (the start's thread names itself)
+        require(in_start && !std::wcscmp(name, L"mkw_vk_start"), "the start's thread not named by itself");
+        ++start_named;
+        return;
+    }
+    require(h == &game_token, "wrong game thread");
+}
 static void WaitForSingleObject(HANDLE h, unsigned timeout) {
+    if (h == &start_token) {
+        require(timeout == INFINITE, "changed the start's wait");
+        ++start_waited;
+        return;
+    }
     require(h == &game_token && timeout == INFINITE, "changed game-thread wait");
     ++waited;
 }
+[[maybe_unused]] static void CloseHandle(HANDLE h) { require(h == &start_token, "closed another handle"); ++start_closed; }
 static void hand_over(int, char**) {}   // (host/hos_main.c: started by itself in a version folder, the builder's to start)
 static int bc_claim() { return 0; }   // (host/builder_channel.c: the builder's channel ends kept; none here)
 static void load_longshot_env() {}
@@ -170,6 +198,8 @@ int main(int argc, char** argv) {
         } else if (mode == "headless") {
             require(status == 0 && threads == 1 && offscreen == 1 && waited == 1,
                     "changed explicit headless/offscreen behavior");
+            require(start_threads == 1 && start_named == 1 && start_waited == 1 && start_closed == 1,
+                    "the headless renderer did not start on a thread of its own, named, waited for and closed");
             require(!loads && !inits && !windows && !visible_window_started && !flushes,
                     "explicit headless used the display");
         } else if (mode == "visible_success" || mode == "launcher_startup" || mode == "headless_zero" || path_value) {

@@ -90,11 +90,56 @@ void destroy_import_buffer(VkBuffer buffer) {
     vkDestroyBuffer(dev.device, buffer, nullptr);
 }
 
+#if defined(__APPLE__)
+// The full imported host payload owns one host pin. Buffer views and retirement queues retain this owner until
+// their final Vulkan destruction. Sharing an owner is not, by itself, an alias-visibility proof.
+struct DarwinImportBacking {
+    uint64_t lo = 0, hi = 0;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    uint32_t type = UINT32_MAX;
+    bool pinned = false;
+    ~DarwinImportBacking() {
+        if (memory) vkFreeMemory(dev.device, memory, nullptr);
+        if (pinned) host->guest_import_unpin(lo, hi);
+    }
+};
+
+// Move-only and inline in Pool/DeadImport: no extra allocation per view. An unpublished pool unwinding after a
+// failed container insertion still destroys the buffer before the memory owner can unpin its backing.
+struct DarwinImportView {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    std::shared_ptr<DarwinImportBacking> backing;
+    DarwinImportView() = default;
+    DarwinImportView(const DarwinImportView&) = delete;
+    DarwinImportView& operator=(const DarwinImportView&) = delete;
+    DarwinImportView(DarwinImportView&& other) noexcept : buffer(other.buffer), backing(std::move(other.backing)) {
+        other.buffer = VK_NULL_HANDLE;
+    }
+    DarwinImportView& operator=(DarwinImportView&& other) noexcept {
+        if (this != &other) {
+            reset();
+            buffer = other.buffer, other.buffer = VK_NULL_HANDLE;
+            backing = std::move(other.backing);
+        }
+        return *this;
+    }
+    void reset() {
+        if (buffer) destroy_import_buffer(buffer);
+        buffer = VK_NULL_HANDLE;
+        backing.reset();
+    }
+    ~DarwinImportView() { reset(); }
+};
+#endif
+
 struct Pool {
     uint64_t lo = 0, hi = 0;   // guest range imported (aligned outwards)
     uint64_t range_lo = 0, range_hi = 0;   // (the game's pool range it was found for: pool_of's last hit)
     VkDeviceMemory memory = VK_NULL_HANDLE;
     std::vector<VkDeviceMemory> pieces;   // (a pool imported as several dma-bufs: the ones after `memory`)
+#if defined(__APPLE__)
+    DarwinImportView import_view;
+#endif
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceAddress address = 0;
     // its VRAM mirror (see "the VRAM mirror" below)

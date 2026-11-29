@@ -887,6 +887,15 @@ fn a_servers_pings_count_in_the_mods_rate() {
 }
 
 #[test]
+fn a_hello_of_another_version_ends_the_link() {
+    let mut h = H::local();
+    assert!(!h.engine.handle(0, GameMsg::Hello { version: wire::VERSION + 1 }));
+    assert_eq!(h.next(0, Duration::from_secs(1)), EngineMsg::HelloR { version: wire::VERSION, available: false });
+    assert!(h.engine.handle(0, GameMsg::Hello { version: wire::VERSION }));
+    assert_eq!(h.next(0, Duration::from_secs(1)), EngineMsg::HelloR { version: wire::VERSION, available: true });
+}
+
+#[test]
 fn the_raw_frames_go_through_a_frame_link() {
     let out: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
     let o = out.clone();

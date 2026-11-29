@@ -216,9 +216,14 @@ impl Engine {
             return false;
         }
         match msg {
-            GameMsg::Hello { .. } => {
-                i.send(0, EngineMsg::HelloR { version: wire::VERSION, available: true });
-                true
+            GameMsg::Hello { version } => {
+                // (a game of another version: told this one's, with nothing available, and the link ends)
+                let same = version == wire::VERSION;
+                i.send(0, EngineMsg::HelloR { version: wire::VERSION, available: same });
+                if !same {
+                    tracing::warn!("broker: the game's net messages are version {version}, not {}", wire::VERSION);
+                }
+                same
             }
             GameMsg::Grant(g) => {
                 i.grant(g);

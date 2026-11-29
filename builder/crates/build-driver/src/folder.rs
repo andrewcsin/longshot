@@ -655,6 +655,8 @@ pub fn menu_language(out: &Path) -> Option<&'static str> {
     let written = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     let record = RECORD_FILES.iter().find_map(|n| written(&out.join(n)))?;
     let txt = written(&build_core::game_layout::config(out).join("language.txt"))?;
+    // (the same time is the build's: it writes language.txt and its record milliseconds apart, the same tick on a coarse
+    // clock (FAT's is two seconds), while the menu's choice comes after the game has started and the row was left)
     if txt <= record {
         return None;
     }
@@ -1234,6 +1236,10 @@ mod tests {
         Record::new("v0", &GameSource::Nup("/g/x.nup".into()), &[]).write(&out).unwrap();
         written_after(&out.join(RECORD_FILE), &txt);
         assert_eq!(menu_language(&out), None, "the build's own language.txt");
+        // (the same time, as a coarse clock gives the build's two writes: the build's)
+        let t = std::fs::metadata(out.join(RECORD_FILE)).unwrap().modified().unwrap();
+        std::fs::File::options().write(true).open(&txt).unwrap().set_modified(t).unwrap();
+        assert_eq!(menu_language(&out), None, "language.txt and the record at the same time: the build's");
         // (no record: nothing says when the build wrote it)
         let bare = d.join("bare");
         std::fs::create_dir_all(&bare).unwrap();

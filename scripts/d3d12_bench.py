@@ -13,10 +13,11 @@ run, for each scene, in order:
     counters, three one-second samples): it names the process and leaves it alone;
   - one warm-up comparison (--runs 1 --seconds 10, not recorded) unless --no-warm-run, so neither side's first measured
     run makes the pipelines the other side's runs then find made;
-  - `dev.py ab --env RX_D3D12=1 --allow renderer --set RX_D3D12_GPU_TIMES=1 --runtime <rt> --scene <scene> --options
+  - `dev.py ab --env RX_D3D12=1 --allow renderer --allow <each ONE_SIDED row> --runtime <rt> --scene <scene> --options
     <pinned>`: side A unset (Vulkan), side B RX_D3D12=1 (Direct3D 12), on the same runtime, interleaved A, B, A, B, each run
     a job of the PC's queue in timing mode, warmed up until no frame waits for a pipeline, measured from the frame trace
-    (RX_VK_FRAME_TRACE, both back ends write it), refused when the sides differ in anything but the renderer;
+    (RX_VK_FRAME_TRACE, both back ends write it), refused when the sides differ in anything but the renderer and the rows
+    one back end alone shows (ONE_SIDED); --gpu-times N adds RX_D3D12_GPU_TIMES=N, which costs the D3D12 side alone;
   - the record of that comparison (record below).
 The pinned options file is --options (or no file: every row at its default) with the rows the Direct3D 12 back end does
 not apply (NEUTRAL) set to the value it draws as: the Vulkan back end would otherwise do work the other side never does
@@ -51,10 +52,17 @@ NEUTRAL = {
                                            "anisotropy, never the row's (the Vulkan back end's default is 16x, gpu/vk/vk_menu.h:79)"),
     "grass_distance": (0, "Game's", "no reader in gpu/d3d12 (the Vulkan back end's: gpu/vk/vk_draw.cpp:4371)"),
     "crt_filter": (0, "Off", "the Vulkan back end's pass over the finished picture (gpu/vk/vk_framegen.cpp:699); none in gpu/d3d12"),
-    "sharpness": (0, "0", "gpu/d3d12/d3d_menu.cpp:277: the scaling pass has no sharpening"),
+    "sharpness": (0, "0%", "gpu/d3d12/d3d_menu.cpp:277: the scaling pass has no sharpening"),
     "hdr": (0, "Off", "gpu/d3d12/d3d_options.cpp:79: the picture is SDR"),
     "reshade_preset": (0, "Off", "gpu/d3d12/d3d_menu.cpp:322: ReShade presets are drawn on Vulkan only"),
 }
+# The rows one back end shows and the other does not (the control bridge reports shown rows only: gpu/vk/vk_menu.cpp
+# bridge_row), so dev.py ab would refuse every comparison over them: given to it as --allow, which leaves them out of what
+# both sides report. Sharpness and the Window scaling filter: the D3D12 scaling pass has neither (window_filters_shown,
+# gpu/d3d12/d3d_menu.cpp:277); Intel XeLL: D3D12's alone (gpu/vk/vk_framegen.cpp:1209). Seen so in the game on 2026-11-29,
+# where these three were the only rows the two back ends did not both show. Sharpness is NEUTRAL too: its value is checked
+# from the pinned options file instead (it ran at 40 % by default on Vulkan)
+ONE_SIDED = {"sharpness": "vulkan", "upscaling": "vulkan", "intel_xell": "d3d12"}
 # (the Upscaler row (key dlss) may name only an engine both back ends run: DLSS and FSR are the Vulkan back end's alone)
 UPSCALER_KEY, VULKAN_ONLY_UPSCALERS = "dlss", ("DLSS", "DLAA", "FSR")
 # (the frame trace's columns both back ends write (gpu/vk/vk_replay.cpp, gpu/d3d12/d3d_present.cpp): the game's and the
@@ -153,20 +161,42 @@ def pinned_options(src, path):
     return changed
 
 
-def equivalence(runs):
-    """The check of the rows the Direct3D 12 back end does not apply, from each run's menu rows as they ran ({"side",
-    "options"}): {"ok", "rows": {key: {"values": {side: text}, "equal", "neutral", "why"}}, "problems": [text]}"""
+def read_pinned(path):
+    """{key: value text} of an options file's lines"""
+    out = {}
+    if path and os.path.isfile(path):
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                key, eq, value = line.strip().partition("=")
+                if eq:
+                    out[key.strip()] = value.strip()
+    return out
+
+
+def equivalence(runs, pinned=None):
+    """The check of the rows the Direct3D 12 back end does not apply, from the menu rows the runs that did not fail ran
+    with ({"side", "options", "error"}); a row ONE_SIDED leaves out of every run, from the pinned options file ({key:
+    value}) instead: {"ok", "rows": {key: {"values": {side: text}, "equal", "neutral", "why", "from"}}, "problems": [text]}"""
     rows, problems = {}, []
-    for key, (_, text, why) in sorted(NEUTRAL.items()):
+    runs = [r for r in runs if not r.get("error")]
+    pinned = pinned or {}
+    for key, (value, text, why) in sorted(NEUTRAL.items()):
         values = {}
         for r in runs:
             v = (r.get("options") or {}).get(key)
             values.setdefault(r["side"], set()).add(v)
         seen = {v for vs in values.values() for v in vs}
+        if key in ONE_SIDED and seen <= {None}:
+            p = pinned.get(key)
+            rows[key] = {"values": {"pinned": [str(p)]}, "equal": True, "neutral": p == str(value), "why": why,
+                         "from": "the pinned options file (one back end shows the row: left out of dev.py ab's comparison)"}
+            if p != str(value):
+                problems.append("%s: the pinned options file has %r, not %d" % (key, p, value))
+            continue
         equal = len(seen) == 1
         neutral = seen == {text}
         rows[key] = {"values": {s: sorted(str(v) for v in vs) for s, vs in sorted(values.items())}, "equal": equal,
-                     "neutral": neutral, "why": why}
+                     "neutral": neutral, "why": why, "from": "the runs' menu rows"}
         if None in seen:
             problems.append("%s: not among the menu rows a run reported" % key)
         elif not equal:
@@ -254,7 +284,14 @@ def file_digest(path):
     return {"bytes": os.path.getsize(path), "sha256": h.hexdigest()[:16]}
 
 
-def build_record(folder, series, scene=None, meta=None):
+def order_text(order):
+    """dev.py ab's order ([["A", 1], ["B", 1], ...] in plan.json: ab.order's tuples) as "A1 B1 ..." """
+    if isinstance(order, str) or not order:
+        return str(order or "")
+    return " ".join("%s%s" % (o[0], o[1]) if isinstance(o, (list, tuple)) and len(o) >= 2 else str(o) for o in order)
+
+
+def build_record(folder, series, scene=None, meta=None, pinned=None):
     """The record of the dev.py ab comparison in folder (its plan.json and results.json): a dict, JSON as written"""
     with open(os.path.join(folder, "plan.json"), encoding="utf-8") as f:
         plan = json.load(f)
@@ -302,9 +339,10 @@ def build_record(folder, series, scene=None, meta=None):
         "seconds": plan.get("seconds"), "warmup_s": plan.get("warmup"), "runs_per_side": plan.get("runs"),
         "method": "dev.py ab, %s: %s; timing mode, interleaved %s; measured from the frame trace (RX_VK_FRAME_TRACE)" % (
             plan.get("how"), " against ".join((plan.get("sides") or {}).get(s, {}).get("label", "?") for s in ("A", "B")),
-            "".join(plan.get("order") or []) if isinstance(plan.get("order"), list) else plan.get("order")),
+            order_text(plan.get("order"))),
         "runs": runs, "sides": sides, "verdict": res.get("verdict"), "problems": res.get("problems") or [],
-        "equivalence": equivalence(runs), "ab_folder": os.path.basename(folder.rstrip("\\/")),
+        "equivalence": equivalence(runs, pinned), "pinned_options": pinned or {}, "allowed_rows": plan.get("allow") or [],
+        "ab_folder": os.path.basename(folder.rstrip("\\/")),
     }
     record.update(meta)
     return record
@@ -332,20 +370,31 @@ def markdown(rec):
     return "\n".join(lines) + "\n"
 
 
+def record_paths(series, scene, out_dir=BENCH_DIR):
+    """[the .json, the .md] of a series' record of a scene"""
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", "%s-%s" % (series, scene or "scene"))
+    return [os.path.join(out_dir, stem + ext) for ext in (".json", ".md")]
+
+
 def write_record(rec, out_dir=BENCH_DIR):
     """<series>-<scene>.json and .md in out_dir; refuses (FileExistsError) when either is there: records are never
-    overwritten"""
+    overwritten. Both are written or neither (a failed second file takes the first with it)"""
     os.makedirs(out_dir, exist_ok=True)
-    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", "%s-%s" % (rec["series"], rec.get("scene") or "scene"))
-    paths = [os.path.join(out_dir, stem + ext) for ext in (".json", ".md")]
+    paths = record_paths(rec["series"], rec.get("scene"), out_dir)
     for p in paths:
         if os.path.exists(p):
             raise FileExistsError(p)
-    with open(paths[0], "x", encoding="utf-8", newline="\n") as f:
-        json.dump(rec, f, indent=1, sort_keys=True)
-        f.write("\n")
-    with open(paths[1], "x", encoding="utf-8", newline="\n") as f:
-        f.write(markdown(rec))
+    texts = [json.dumps(rec, indent=1, sort_keys=True) + "\n", markdown(rec)]
+    made = []
+    try:
+        for p, t in zip(paths, texts):
+            with open(p, "x", encoding="utf-8", newline="\n") as f:
+                made.append(p)
+                f.write(t)
+    except BaseException:
+        for p in made:
+            os.remove(p)
+        raise
     return paths
 
 
@@ -370,9 +419,9 @@ def cmd_run(a):
         die("uncommitted changes: commit first, so the record's commit names what ran")
     series = a.series or "%s-%s" % (datetime.datetime.now().strftime("%Y%m%d-%H%M"), head[:9])
     for scene in a.scenes:
-        stem = os.path.join(BENCH_DIR, "%s-%s" % (series, scene))
-        if os.path.exists(stem + ".json") or os.path.exists(stem + ".md"):
-            die("%s.json is there already: a record is never overwritten (another --series)" % stem)
+        for p in record_paths(series, scene):
+            if os.path.exists(p):
+                die("%s is there already: a record is never overwritten (another --series)" % p)
     work = os.path.join(ROOT, "build-windows" if os.name == "nt" else "build-linux", "d3d12-bench", series)
     os.makedirs(work, exist_ok=True)
     pinned = os.path.join(work, "options.ini")
@@ -387,7 +436,11 @@ def cmd_run(a):
     build = {"runtime": os.path.basename(rt), "d3d12_dll": file_digest(dll),
              "vk_dll": file_digest(os.path.join(rt, "longshot_vk.dll"))}
     base = [sys.executable, "-I", os.path.join(ROOT, "scripts", "dev.py"), "ab", "--env", "RX_D3D12=1", "--allow", "renderer",
-            "--set", "RX_D3D12_GPU_TIMES=1", "--runtime", rt, "--options", pinned]
+            "--runtime", rt, "--options", pinned]
+    for key in sorted(ONE_SIDED):
+        base += ["--allow", key]
+    if a.gpu_times:   # (D3D12's timers cost the D3D12 side alone, about 2 %: docs/d3d12-tools.md)
+        base += ["--set", "RX_D3D12_GPU_TIMES=%d" % a.gpu_times]
     for scene in a.scenes:
         if not a.dry_run and not a.no_warm_run:
             say("%s: the warm-up comparison (not recorded)" % scene)
@@ -405,14 +458,15 @@ def cmd_run(a):
         if not new:
             die("%s: dev.py ab made no folder (exit %d)" % (scene, code))
         rec = build_record(os.path.join(where, new[-1]), series, scene,
-                           {"commit": head, "build": build, "ab_exit": code})
+                           {"commit": head, "build": build, "ab_exit": code, "gpu_times": a.gpu_times or None},
+                           read_pinned(pinned))
         for p in write_record(rec):
             say("record: " + os.path.relpath(p, ROOT))
     return 0
 
 
 def cmd_record(a):
-    rec = build_record(a.folder, a.series or os.path.basename(a.folder.rstrip("\\/")))
+    rec = build_record(a.folder, a.series or os.path.basename(a.folder.rstrip("\\/")), pinned=read_pinned(a.options))
     for p in write_record(rec):
         say("record: " + os.path.relpath(p, ROOT))
     return 0
@@ -439,10 +493,13 @@ def main(argv=None):
     r.add_argument("--gpu-busy-max", type=float, default=10.0)
     r.add_argument("--series", help="the record's name (default <date>-<time>-<commit>)")
     r.add_argument("--no-warm-run", action="store_true")
+    r.add_argument("--gpu-times", type=int, default=0, metavar="N",
+                   help="RX_D3D12_GPU_TIMES=N on both sides: costs the D3D12 side alone (default off)")
     r.add_argument("--dry-run", action="store_true")
     c = sub.add_parser("record", help="the record of a dev.py ab folder")
     c.add_argument("folder")
     c.add_argument("--series")
+    c.add_argument("--options", help="the options file the comparison pinned (for the rows one back end shows)")
     g = sub.add_parser("gpu-busy", help="who uses the GPU's 3D engine now")
     g.add_argument("--max", type=float, default=10.0)
     a = p.parse_args(argv)

@@ -87,10 +87,13 @@ SLOW_MS = 50.0   # (a frame this long or longer is a hitch a player sees)
 SWITCHES_LINE = re.compile(r"vk: switches set(?: \(\d+\))?: (.*)$")
 # (the settings a Setup line names, by their options-file keys)
 SETUP_KEYS = ("quality_preset", "upscaler", "resolution", "output_res", "frame_generation", "vsync")
-# (set by the queue, the build and the control bridge's supervisor for each run: never compared. HOS_CONTROL is the bridge's
-#  socket, a name of its own each run; HOS_CONTROL_MEM and HOS_CONTROL_PEER_SID change what a run can do and stay compared)
-RUN_ONLY = re.compile(r"LONGSHOT_BUILD_NAME$|LONGSHOT_JOB|HOS_CONTROL$")
-TRACE_AFTER_S = 10   # (longest wait for the trace's first row after the menu's read: it is written every 60 frames)
+# (set by the queue and the build for each run: never compared)
+RUN_ONLY = re.compile(r"LONGSHOT_BUILD_NAME$|LONGSHOT_JOB")
+# (compared as on or off, not by value: HOS_CONTROL is the control bridge's socket, a name of its own each run.
+#  HOS_CONTROL_MEM and HOS_CONTROL_PEER_SID change what a run can do and are compared as they are)
+ON_OR_OFF = ("HOS_CONTROL",)
+TRACE_AFTER_S = 10   # (longest wait for the trace's first frame from after the menu's read: it is written every 60 frames)
+CLOCK_APART_S = 3600   # (the trace's last frame this far from perf_counter_ns at the menu's read: not the same clock)
 UNREADY_ROW_TEXT = "Load an area"   # (gpu/vk/menu/sim_turf_settings.h decimal: shown while a per-area row is locked)
 # (a switch's menu row, as its switches.def row names its options-file key: "the options file's fullscreen=",
 # "(frame_rate_cap in the options file)")
@@ -321,7 +324,8 @@ def what_ran(status, options, facts, skip=()):
             "options": {r["key"]: r.get("text", r.get("value")) for r in options if r.get("key") not in skip},
             "unready": sorted(r["key"] for r in options
                               if r.get("fixed") and r.get("text") == UNREADY_ROW_TEXT and r.get("key") not in skip),
-            "switches": {k: v for k, v in facts["switches"].items() if k not in skip and not RUN_ONLY.match(k)}}
+            "switches": {k: "on" if k in ON_OR_OFF and v else v for k, v in facts["switches"].items()
+                         if k not in skip and not RUN_ONLY.match(k)}}
 
 
 def differences(ran, version_counts=False):
@@ -722,20 +726,26 @@ def run_one(plan, side, k, pinned):
                 break
         status = g.must("status")
         options = g.must("option_get", timeout=30).get("options") or []
+        # (the measured stretch starts at the menu's read, on the trace's own clock: at_ns is hos_now_ns, the host's
+        # QueryPerformanceCounter on Windows and CLOCK_MONOTONIC elsewhere, which perf_counter_ns reads too. Where a row is
+        # in the file says nothing of when it was: the trace is written every 60 frames, each frame stamped before it is
+        # written, so frames from before the read can still come in after it)
+        boundary = time.perf_counter_ns()
         lap(clock, "warm-up")
         phase = "measured"
         rows = read_trace(trace)
         if not rows:
             raise drive.Failed("no frame trace at %s (RX_VK_FRAME_TRACE)" % trace)
-        # (the trace is written every 60 frames: its last row may be older than the menu's read just made. The window
-        # starts at the first row written after it, so the read's own frames are not measured)
-        before, end = num(rows[-1], "at_ns"), time.monotonic() + TRACE_AFTER_S
-        while num(rows[-1], "at_ns") <= before:
+        if abs(num(rows[-1], "at_ns") - boundary) > CLOCK_APART_S * 1e9:
+            raise drive.Failed("the frame trace is not on this PC's clock: its last frame at %.0f s, the menu read at %.0f s"
+                               % (num(rows[-1], "at_ns") / 1e9, boundary / 1e9))
+        end = time.monotonic() + TRACE_AFTER_S
+        while num(rows[-1], "at_ns") < boundary:
             if time.monotonic() > end:
-                raise drive.Failed("the frame trace wrote nothing in the %d s after the menu was read" % TRACE_AFTER_S)
+                raise drive.Failed("the frame trace had no frame from after the menu's read %d s after it" % TRACE_AFTER_S)
             time.sleep(0.25)
             rows = read_trace(trace) or rows
-        start = num(rows[-1], "at_ns")
+        start = boundary
         measured_from = time.time()
         if scene.get("route"):   # (the route played from where the save loaded Link: measured while it plays)
             g.must("play", timeout=30, path=scene["route"]["path"], sync=scene["route"]["sync"])

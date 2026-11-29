@@ -373,6 +373,13 @@ from its view, and `DBUS_SESSION_BUS_ADDRESS` is unset. With ABI 6 or later the 
 sockets are scoped too ([above](#what-stays-open)). A socket bound back is the server's at the start: a sound server
 restarted while the game runs is reached again at the game's next start.
 
+The sockets of the runtime folder are picked from all its entries, however many it has (a folder of thousands, other
+programs' leftovers, once listed `pulse/` and `pipewire-0` past the first 63 looked at: neither was granted nor bound
+back, SDL fell back to ALSA and the game had no sound, `waveOutOpen failed` in its log). PulseAudio's client then says
+`Failed to create secure directory (/run/user/<uid>/pulse): Permission denied`: it makes its folder when it is not
+there, and the game may make nothing in the runtime folder. With `pulse/` bound back the folder is there and the line
+is not written; on its own, it means the game found no PulseAudio folder, not that sound is refused.
+
 **Whole or not at all.** The builder first does every step in a throwaway child that ends before its exec; one that
 fails there leaves nothing behind, the builder's log says why (`unshare` refused, with the system's word on user
 namespaces, or the step's error), and the game starts without them (`LONGSHOT_SANDBOX_PRIVATE` hands the reason to the

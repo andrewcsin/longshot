@@ -580,6 +580,21 @@ pub fn rules(input: &Input, handled: u64) -> (Vec<Rule>, usize) {
     (r.list, r.dropped)
 }
 
+/// The entries of the user's runtime folder `dir` the game's sockets are among (Wayland's, gamescope's, PipeWire's and
+/// PulseAudio's folder), at most 63: picked from every entry, not from the first ones the folder lists (one with
+/// thousands, other programs' sockets and folders, would else leave PipeWire and PulseAudio out, and the game silent).
+fn runtime_entries(dir: &Path) -> Vec<OsString> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    rd.flatten()
+        .map(|e| e.file_name())
+        .filter(|n| {
+            let b = n.as_bytes();
+            b.starts_with(b"wayland-") || b.starts_with(b"gamescope-") || b.starts_with(b"pipewire-") || b == b"pulse"
+        })
+        .take(63)
+        .collect()
+}
+
 /// Whether `rules` let `path` be accessed with `access` (a rule covers its path and below; sbx_rules_allow).
 #[must_use]
 pub fn allows(rules: &[Rule], path: &str, access: u64) -> bool {
@@ -1159,18 +1174,8 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
         openxr_runtime(&mut i, env, cwd, &mut notes);
     }
     steam_dirs(&mut i, env, &mut notes);
-    if let Some(rd) = i.xdg_runtime_dir.as_ref().and_then(|r| std::fs::read_dir(r).ok()) {
-        for e in rd.flatten().take(63) {
-            let n = e.file_name();
-            let b = n.as_bytes();
-            if b.starts_with(b"wayland-")
-                || b.starts_with(b"gamescope-")
-                || b.starts_with(b"pipewire-")
-                || b == b"pulse"
-            {
-                i.runtime_entries.push(n);
-            }
-        }
+    if let Some(r) = i.xdg_runtime_dir.clone() {
+        i.runtime_entries = runtime_entries(&r);
     }
     if let Ok(rd) = std::fs::read_dir("/dev") {
         for e in rd.flatten() {
@@ -1526,6 +1531,22 @@ impl Confinement {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_audio_sockets_are_found_in_a_runtime_folder_of_thousands() {
+        let root = std::env::temp_dir().join(format!("l-sbx-rt-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // (made before the others: a folder that lists its newest entries first lists them last)
+        std::fs::create_dir(root.join("pulse")).unwrap();
+        std::fs::write(root.join("pipewire-0"), b"").unwrap();
+        for k in 0..2000 {
+            std::fs::write(root.join(format!("hctl-{k:04}")), b"").unwrap();
+        }
+        let got = super::runtime_entries(&root);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(got.iter().any(|n| n == "pulse") && got.iter().any(|n| n == "pipewire-0"), "{got:?}");
+        assert_eq!(got.len(), 2, "nothing else: {got:?}");
+    }
+
     use super::*;
 
     #[test]

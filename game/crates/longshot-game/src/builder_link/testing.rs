@@ -8,9 +8,12 @@ use serde_json::{Value, json};
 
 use super::{GAME_OPS, Link, frame};
 
+/// The ends `start` takes in a test, in place of the host's (none: no channel).
+pub(crate) static ENDS: std::sync::Mutex<Option<(i64, i64)>> = std::sync::Mutex::new(None);
+
 /// A fake builder on the other end: it reads the game's messages and writes what the test says.
 pub(crate) struct FakeBuilder {
-    from_game: frame::MessageReader<File>,
+    pub(crate) from_game: frame::MessageReader<File>,
     pub(crate) to_game: File,
 }
 

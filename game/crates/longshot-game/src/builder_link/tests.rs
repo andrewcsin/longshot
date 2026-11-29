@@ -153,3 +153,50 @@ fn without_a_channel_the_mods_are_read_only() {
     assert!(link().is_none(), "the tests' host has no channel");
     assert_eq!(Refusal::read_only().code, "read_only");
 }
+
+#[cfg(unix)]
+#[test]
+fn the_settings_file_written_before_game_init_goes_through_the_builder() {
+    use std::os::fd::IntoRawFd as _;
+    // (in a process of its own: the run's channel it opens is the process's, which other tests look at)
+    const ALONE: &str = "LONGSHOT_TEST_SETTINGS_WRITE_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let name = "builder_link::tests::the_settings_file_written_before_game_init_goes_through_the_builder";
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--test-threads=1"])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}{}", String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    // (the run's channel not opened yet: the host's C opens the settings, and writes a settings.ini read once, before
+    // game_init starts it; the confined game cannot write the profile's settings folder itself)
+    let ((game_rd, game_wr), (builder_rd, builder_wr)) = pair();
+    drop(game_wr);
+    let fd = i64::from(game_rd.into_raw_fd());
+    *super::testing::ENDS.lock().unwrap() = Some((fd, fd));
+    let mut b = super::testing::FakeBuilder {
+        from_game: frame::MessageReader::new(builder_rd, false),
+        to_game: builder_wr,
+    };
+    let builder = std::thread::spawn(move || {
+        assert_eq!(b.next()["op"], "hello");
+        b.say(&json!({"id": 1, "ok": true, "result": {"v": 1, "builder": "test", "ops": all_ops()}}));
+        let w = b.next();
+        b.say(&json!({"id": w["id"], "ok": true, "result": {}}));
+        w
+    });
+    let profile = std::path::Path::new("/l87-no-such-profile");
+    // SAFETY: this process runs this test alone.
+    #[allow(unsafe_code)]
+    unsafe {
+        std::env::set_var("LONGSHOT_PROFILE", profile);
+    }
+    let file = profile.join("settings").join("settings.toml");
+    let got = settings_write(&file, "vsync = 1\n");
+    assert!(matches!(got, Some(Ok(()))), "written by the game itself, not the builder: {got:?}");
+    let w = builder.join().unwrap();
+    assert_eq!((w["op"].as_str(), w["args"]["text"].as_str()), (Some("settings_write"), Some("vsync = 1\n")));
+}

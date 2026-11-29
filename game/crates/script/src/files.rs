@@ -53,8 +53,22 @@ fn joined(root: &Path, rel: &str) -> PathBuf {
     p
 }
 
-/// The file `rel` ('/'-separated, inside `root`, no part of it a link) read whole, at most `max` bytes; why not.
-pub fn read_file(root: &Path, rel: &str, max: usize) -> Result<Vec<u8>, String> {
+/// The files the program embeds for the script system mod whose folder is `root`, when `root` is one's: a folder
+/// `system_mods/<name>` ([`api::system::embedded_dir`]) of one of the build's ([`api::system_disk::built`]). The loader
+/// reads them there through its disk ([`api::system_disk::SystemDisk`]) and so does the runtime, here: that folder is
+/// in no disk and the build installs nothing there, so they are read from the program alone.
+#[must_use]
+pub fn embedded(root: &Path) -> Option<&'static [(&'static str, &'static [u8])]> {
+    let leaf = api::system::embedded_dir(Path::new(""));
+    let name = root.file_name()?.to_str()?;
+    if root.parent()?.file_name()? != leaf.as_os_str() {
+        return None;
+    }
+    api::system_disk::built().into_iter().find(|(n, _)| *n == name).map(|(_, f)| f)
+}
+
+/// `rel`'s parts, each a name a mod's file may have; why not.
+fn parts_of(rel: &str) -> Result<Vec<&str>, String> {
     if rel.is_empty() {
         return Err("no file named".into());
     }
@@ -66,6 +80,27 @@ pub fn read_file(root: &Path, rel: &str, max: usize) -> Result<Vec<u8>, String> 
         if !part_ok(part) {
             return Err(format!("\"{rel}\" is not a name a mod's file may have"));
         }
+    }
+    Ok(parts)
+}
+
+/// The file `rel` ('/'-separated, inside `root`, no part of it a link) read whole, at most `max` bytes; why not. A
+/// script system mod's ([`embedded`]) is read from the program, never from a folder.
+pub fn read_file(root: &Path, rel: &str, max: usize) -> Result<Vec<u8>, String> {
+    let parts = parts_of(rel)?;
+    if let Some(files) = embedded(root) {
+        let Some((_, b)) = files.iter().find(|(r, _)| *r == rel) else {
+            let dir = format!("{rel}/");
+            return Err(if files.iter().any(|(r, _)| r.starts_with(&dir)) {
+                format!("{rel}: not a file (a folder or a link)")
+            } else {
+                format!("{rel}: no such file in the mod's folder")
+            });
+        };
+        if b.len() > max {
+            return Err(format!("{rel} is larger than the {max} bytes a mod's file may be here"));
+        }
+        return Ok(b.to_vec());
     }
     // every folder on the way below root, then the file itself: none may be a link
     let mut at = root.to_path_buf();
@@ -96,6 +131,9 @@ pub fn read_file(root: &Path, rel: &str, max: usize) -> Result<Vec<u8>, String> 
 /// Whether `rel` is a file in `root`: a cheap look, for an import's resolution (the read says the rest).
 #[must_use]
 pub fn file_is(root: &Path, rel: &str) -> bool {
+    if let Some(files) = embedded(root) {
+        return rel.split('/').all(part_ok) && files.iter().any(|(r, _)| *r == rel);
+    }
     // (each part a name a mod's file may have, as read_file checks: on Windows a ".." or "C:" part would look outside
     // the mod's folder, and say whether a file is there)
     !rel.is_empty()
@@ -373,6 +411,37 @@ impl Scan<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_script_system_mod_starts_from_the_program_alone() {
+        // (the folder the loader names them at, in no disk: nothing is there, as in a game folder the build made)
+        let at = api::system::embedded_dir(Path::new("/l87-no-such-game"));
+        let mut entries = 0;
+        for (name, files) in api::system_disk::built() {
+            let root = at.join(name);
+            assert!(embedded(&root).is_some(), "system/{name} is not read from the program");
+            let toml = files.iter().find(|(r, _)| *r == "mod.toml").map(|(_, b)| String::from_utf8_lossy(b));
+            let entry = toml.as_deref().and_then(|t| {
+                t.lines().find_map(|l| l.strip_prefix("entry = \"").and_then(|r| r.strip_suffix('"')).map(str::to_owned))
+            });
+            if let Some(entry) = entry {
+                entries += 1;
+                assert!(file_is(&root, &entry), "system/{name}: its entry {entry} is not found");
+                let src = read_file(&root, &entry, 1 << 22).unwrap_or_else(|e| panic!("system/{name}: {e}"));
+                let src = String::from_utf8(src).unwrap();
+                assert!(api::system::precompiled(&entry, &src).is_some(), "system/{name}: {entry} is not precompiled");
+            }
+            for (rel, _) in files.iter().filter(|(r, _)| (r.ends_with(".ts") && !r.ends_with(".d.ts")) || r.ends_with(".tsx")) {
+                let src = read_file(&root, rel, 1 << 22).unwrap_or_else(|e| panic!("system/{name}: {e}"));
+                let src = String::from_utf8(src).unwrap();
+                assert!(api::system::precompiled(rel, &src).is_some(), "system/{name}: {rel} is not precompiled");
+            }
+            assert!(read_file(&root, "no-such.ts", 1 << 22).is_err());
+        }
+        assert!(entries >= 12, "only {entries} script system mods have an entry");
+        // (a player's mod of the same name elsewhere is read from its folder)
+        assert!(embedded(Path::new("/l87-no-such-game/mods/skip-title")).is_none());
+    }
 
     #[test]
     fn a_look_at_a_file_takes_only_a_mods_names() {

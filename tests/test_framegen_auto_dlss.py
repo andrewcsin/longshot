@@ -17,7 +17,10 @@ Where Auto stays the renderer's own because 2x does not fit (the rule's 1), DLSS
 it again took 139 to 246 ms on the replay's thread, and letting it go 39 to 69 ms (an RTX 4090, Tracy), a long frame at
 each change of the cap (BeanBot's L2 on #2795). do_present's own line that lets it go (vk_replay.cpp, dlss_fg_idle) is
 compiled here with vk_framegen.cpp's framegen_auto_dlss_keeps: kept at Auto's 1, let go at Off, at a fixed multiplier
-not DLSS-G's, and where DLSS FG makes no frames (the rule's 0).
+not DLSS-G's, and where DLSS FG makes no frames (the rule's 0). Kept only for Auto's own way back: once Auto has run DLSS-G
+(2x and up) since it was chosen, not for a feature a Fixed multiplier made before Auto came at 1 (a 60 Hz display, where
+the way back is cap 30 alone). Frame generation Off (the default) and Fixed ask Windows nothing for Auto: the display's
+refresh is read only at Auto (display_refresh_mhz asks Windows once a second).
 
     python -I -B tests/test_framegen_auto_dlss.py [--cxx g++]
 """
@@ -51,7 +54,8 @@ int64_t clock_ns = 1000000000;   // (the test's clock)
 int64_t now_ns() { return clock_ns; }
 int refresh_mhz = 240000, cap = 60, most = 1, running = 1;
 bool streamline = false;
-int display_refresh_mhz() { return refresh_mhz; }
+int refresh_reads = 0;   // (display_refresh_mhz asks Windows once a second: only Auto needs it)
+int display_refresh_mhz() { refresh_reads++; return refresh_mhz; }
 int menu_fps_cap() { return cap; }
 int dlss_fg_most() { return most; }
 int framegen_running() { return running; }
@@ -67,9 +71,11 @@ void logf(const char* fmt, ...) {
     logged = b, lines++;
 }
 std::atomic<int> auto_dlss_settled{-1};
+/* BACK */
 /* OFF */
 /* UPDATE */
 /* WHY */
+/* KEEPS */
 }  // namespace mkwvk
 using namespace mkwvk;
 namespace fgr = mkwvk::framegen_rows;
@@ -119,6 +125,7 @@ int main(int argc, char** argv) {
     // (framegen_auto_dlss_update, the real one: once a present, on the replay's thread)
     running = 0;
     CHECK(at(16) == -1 && lines == 0);   // (not Auto: none)
+    CHECK(at(1000) == -1 && at(1000) == -1 && refresh_reads == 0);   // (Off asks Windows nothing for Auto)
     running = 1;
     if (off) {   // (RX_VK_FG_AUTO_DLSS=0: Auto is the renderer's own, whatever fits)
         CHECK(at(16) == 0 && at(3000) == 0 && framegen_auto_dlss_why() == 2 && lines == 0);   // (the row says why)
@@ -130,11 +137,11 @@ int main(int argc, char** argv) {
         return 0;
     }
     CHECK(at(16) == 2 && said("vk: frame generation: Auto by DLSS FG at 2x (240.00 Hz, cap 60)"));   // (at once)
-    CHECK(framegen_auto_dlss_why() == 0);
+    CHECK(framegen_auto_dlss_why() == 0 && !framegen_auto_dlss_keeps());
     cap = 144;   // (the cap raised: 2x does not fit 240 Hz at 144)
     CHECK(at(16) == 2 && at(1900) == 2 && lines == 1);
     CHECK(at(100) == 1 && said("Auto by the renderer's own (DLSS FG's 2x does not fit 240.00 Hz at cap 144)"));
-    CHECK(framegen_auto_dlss_why() == 1);
+    CHECK(framegen_auto_dlss_why() == 1 && framegen_auto_dlss_keeps());   // (DLSS-G's feature kept for the way back)
     cap = 120;
     CHECK(at(1000) == 1);
     refresh_mhz = 144000;   // (the window on another display before it held: its own hold, from now)
@@ -155,15 +162,27 @@ int main(int argc, char** argv) {
     CHECK(at(16) == 0 && framegen_auto_dlss_why() == 0);
     streamline = false;
     CHECK(at(16) == 2);
-    running = 2;   // (a fixed multiplier: none, nothing logged)
+    running = 2;   // (a fixed multiplier: none, nothing logged, the display not asked)
     lines = 0;
-    CHECK(at(16) == -1 && lines == 0 && framegen_auto_dlss_why() == 0);
+    const int reads = refresh_reads;
+    CHECK(at(16) == -1 && lines == 0 && framegen_auto_dlss_why() == 0 && !framegen_auto_dlss_keeps());
+    CHECK(refresh_reads == reads);
     running = 1, refresh_mhz = 60000;   // (Auto again, on 60 Hz: the renderer's own at once, and the log says why)
     CHECK(at(16) == 1 && framegen_auto_dlss_why() == 1 && said("does not fit 60.00 Hz at cap 60"));
+    CHECK(!framegen_auto_dlss_keeps());   // (Auto has run no DLSS-G since it came: the Fixed one's feature let go)
     cap = 30;   // (30 fps: 2x fits 60 Hz, once it held)
     CHECK(at(16) == 1 && at(2000) == 2 && said("at 2x (60.00 Hz, cap 30)"));
     refresh_mhz = 0, cap = 60;   // (the display's rate unknown: counted as 60 Hz, and the log says so, not "0.00 Hz")
     CHECK(at(16) == 2 && at(2000) == 1 && said("does not fit 60 Hz, the display's rate unknown at cap 60"));
+    CHECK(framegen_auto_dlss_keeps());   // (Auto's own 2x before: kept)
+    most = 0;   // (DLSS FG makes no frames: let go, and not kept once it answers again at 1)
+    CHECK(at(16) == 0 && !framegen_auto_dlss_keeps());
+    most = 1;
+    CHECK(at(16) == 1 && !framegen_auto_dlss_keeps());
+    running = 0;   // (Off, then Auto at 1: nothing of Auto's to keep)
+    CHECK(at(16) == -1 && !framegen_auto_dlss_keeps());
+    running = 1;
+    CHECK(at(16) == 1 && !framegen_auto_dlss_keeps());
     std::puts("PASS: Frame generation's Auto by DLSS FG: the rule, its hold, the log, Streamline");
 }
 """
@@ -175,6 +194,7 @@ KEEP_FIXTURE = r"""
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); return 1; } } while (0)
 namespace mkwvk {
 std::atomic<int> auto_dlss_settled{-1};   // (framegen_auto_dlss_update's: -1 not Auto, 0 not DLSS FG's, 1, else DLSS-G's M)
+/* BACK */
 bool made = false;   // (DLSS-G's feature, as vk_dlss.cpp holds it)
 int let_go = 0;
 void dlss_fg_idle() { if (made) made = false, let_go++; }
@@ -186,7 +206,11 @@ void present_idle() {
 }
 }  // namespace mkwvk
 using namespace mkwvk;
-static void at(int settled) { auto_dlss_settled.store(settled); present_idle(); }
+static void at(int settled) {   // (as framegen_auto_dlss_update leaves it: Auto ran DLSS-G at 2x before this 1)
+    auto_dlss_settled.store(settled);
+    /* BACK_SET */
+    present_idle();
+}
 int main() {
     made = true;   // (Auto by DLSS FG at 2x: dlss_fg_frames made it)
     at(2);
@@ -251,8 +275,9 @@ def published_cap(menu, cxx, tmp):
     """BeanBot's L1 on #2795: framegen_auto_dlss_update reads the cap once a present on the replay's thread
     (menu_fps_cap), while menu_tick (the display thread's present with frame generation on) and the control bridge write
     the Game frame rate cap row under menu_mu. menu_fps_cap reads an atomic that the menu's side publishes under menu_mu
-    (publish_fps_cap: at menu_init, so the first present has the file's cap, and at every menu_tick, after its input and
-    the bridge's settings), as fps_level_now is; never opts.fps_cap. The real fps_cap_now, publish_fps_cap and
+    (publish_fps_cap: at menu_init, so the first present has the file's cap, at every menu_tick, after its input and
+    the bridge's settings, and at the bridge's own setting, for a run with no menu_tick: HOS_HEADLESS), as fps_level_now
+    is; never opts.fps_cap. The real fps_cap_now, publish_fps_cap and
     menu_fps_cap are compiled with a row value that counts the reads made without menu_mu"""
     have ="void publish_fps_cap() {" in menu
     published = between(menu, "std::atomic<int> fps_cap_published", ";") + ";" if have else ""
@@ -267,8 +292,10 @@ def published_cap(menu, cxx, tmp):
     if subprocess.run([str(exe)], env=env).returncode != 0:
         raise SystemExit("FAIL: menu_fps_cap reads the Game frame rate cap row (opts.fps_cap) outside menu_mu: the "
                          "replay's thread races menu_tick and the control bridge (BeanBot's L1 on #2795)")
-    for at, name in (("void menu_init() {", "menu_init"), ("void menu_tick() {", "menu_tick")):
-        if "publish_fps_cap();" not in block(menu, at):
+    for at, name in (("void menu_init() {", "menu_init"), ("void menu_tick() {", "menu_tick"),
+                     ("int menu_setting_set(const char* key, int value, MkwVkSetting* out) {", "menu_setting_set")):
+        code = "\n".join(line.split("//")[0] for line in block(menu, at).splitlines())   # (a call commented out is none)
+        if "publish_fps_cap();" not in code:
             raise SystemExit("FAIL: %s does not publish the frame rate cap (publish_fps_cap): menu_fps_cap's readers "
                              "outside menu_mu go on with an old cap" % name)
 
@@ -284,13 +311,24 @@ def kept_feature(framegen, replay, cxx, tmp):
     keeps = block(framegen, "bool framegen_auto_dlss_keeps() {") if have else "bool framegen_auto_dlss_keeps() { return false; }"
     src = Path(tmp) / "auto_dlss_keep.cpp"
     exe = Path(tmp) / ("auto_dlss_keep.exe" if os.name == "nt" else "auto_dlss_keep")
-    src.write_text(KEEP_FIXTURE.replace("/* KEEPS */", keeps).replace("/* IDLE */", idle[0]), encoding="utf-8")
+    back, back_set = back_flag(framegen)
+    src.write_text(KEEP_FIXTURE.replace("/* KEEPS */", keeps).replace("/* IDLE */", idle[0]).replace("/* BACK */", back)
+                   .replace("/* BACK_SET */", back_set), encoding="utf-8")
     compile_run(cxx, src, exe, tmp)
     r = subprocess.run([str(exe)], capture_output=True, text=True)
     sys.stdout.write(r.stdout)
     if r.returncode:
         raise SystemExit(r.stderr.strip() + "\nFAIL: Auto the renderer's own lets DLSS-G's feature go (do_present, "
                          "dlss_fg_idle): each change of the cap makes it again on the replay's thread, a long frame")
+
+
+def back_flag(framegen):
+    """vk_framegen.cpp's flag that Auto has run DLSS-G since it was chosen (auto_dlss_back), when it has one: its
+    declaration, and the line that sets it as Auto's 2x does"""
+    if "std::atomic<bool> auto_dlss_back" not in framegen:
+        return "", ""
+    return (between(framegen, "std::atomic<bool> auto_dlss_back", ";") + ";",
+            "if (settled >= 2) auto_dlss_back.store(true); else if (settled <= 0) auto_dlss_back.store(false);")
 
 
 def compile_run(cxx, src, exe, tmp):
@@ -350,7 +388,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="framegen-auto-dlss-") as tmp:
         src = Path(tmp) / "auto_dlss.cpp"
         exe = Path(tmp) / ("auto_dlss.exe" if os.name == "nt" else "auto_dlss")
-        src.write_text(FIXTURE.replace("/* OFF */", off).replace("/* UPDATE */", update).replace("/* WHY */", why), encoding="utf-8")
+        keeps = block(framegen, "bool framegen_auto_dlss_keeps() {")
+        back = back_flag(framegen)[0]
+        src.write_text(FIXTURE.replace("/* OFF */", off).replace("/* UPDATE */", update).replace("/* WHY */", why)
+                       .replace("/* KEEPS */", keeps).replace("/* BACK */", back), encoding="utf-8")
         compile_run(args.cxx, src, exe, tmp)
         env = {k: v for k, v in os.environ.items() if k != "RX_VK_FG_AUTO_DLSS"}
         subprocess.run([str(exe)], check=True, env=env)

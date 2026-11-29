@@ -175,7 +175,9 @@ int main(void){
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument("--cc",default="clang");args=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--cc",default="clang")
+    args=p.parse_args()
     common=(ROOT/"host/fullscreen_monitor.c").read_text(encoding="utf-8").replace('#include "hos.h"',"").replace('#include <windows.h>',"")
     windows=(ROOT/"host/display.c").read_text(encoding="utf-8")
     sdl=(ROOT/"host/hos_sdl.c").read_text(encoding="utf-8")
@@ -187,10 +189,12 @@ def main():
            "sdl":BASE+'#include "fullscreen_monitor.h"\n'+SDL+block(sdl,"int hos_sdl_fullscreen_target(")+SDL_MAIN}
     with tempfile.TemporaryDirectory(prefix="fullscreen-monitor-") as temp:
         for name,source in cases.items():
-            path=Path(temp)/(name+".c");exe=Path(temp)/(name+(".exe" if sys.platform=="win32" else ""))
+            path=Path(temp)/(name+".c")
+            exe=Path(temp)/(name+(".exe" if sys.platform=="win32" else ""))
             path.write_text(source,encoding="utf-8")
             subprocess.run([args.cc,"-std=c11","-Wall","-Wextra","-I",str(ROOT/"host"),str(path),"-o",str(exe)],check=True)
             subprocess.run([str(exe)],check=True)
 
 
-if __name__=="__main__":main()
+if __name__=="__main__":
+    main()

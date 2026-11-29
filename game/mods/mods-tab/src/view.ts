@@ -185,4 +185,3 @@ export function nameOf(tab: ModsHostTab, id: string): string {
 export function rowIdOf(tab: ModsHostTab, id: string): string {
   return tab.mods.find((m) => m.page?.id === id)?.id ?? id;
 }
-

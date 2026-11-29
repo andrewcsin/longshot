@@ -46,4 +46,3 @@ def unbroken(text):
     """text without vk_menu.cpp's breaks out of its anonymous namespace (#1633: what modules ask the renderer, outside it):
     for a span a check compiles that crosses one"""
     return text.replace('} // namespace   // (#1633: asked by the modules too, menu_module.h\'s "what modules ask the renderer")\n', "").replace('namespace {   // (#1633: the anonymous namespace again, after what the modules ask)\n', "")
-

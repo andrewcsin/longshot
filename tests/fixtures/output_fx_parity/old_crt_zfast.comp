@@ -55,8 +55,8 @@ void main()
 	p.x = mix( p.x , vTexCoord.x, BLURSCALEX);
 	float Y = f.y*f.y;
 	float YY = Y*Y;
-	
-#if defined(FINEMASK) 
+
+#if defined(FINEMASK)
 	float whichmask = fract(floor(vTexCoord.x*pc.OutputSize.x)*-0.4999);
 	float mask = 1.0 + float(whichmask < 0.5) * -MASK_DARK;
 #else
@@ -64,10 +64,10 @@ void main()
 	float mask = 1.0 + float(whichmask <= 0.33333) * -MASK_DARK;
 #endif
 	vec3 colour = textureLod(Source, p, 0.0).rgb;
-	
+
 	float scanLineWeight = (BRIGHTBOOST - LOWLUMSCAN*(Y - 2.05*YY));
-	float scanLineWeightB = 1.0 - HILUMSCAN*(YY-2.8*YY*Y);	
-	
+	float scanLineWeightB = 1.0 - HILUMSCAN*(YY-2.8*YY*Y);
+
 	vec3 outColor = colour.rgb*mix(scanLineWeight*mask, scanLineWeightB, dot(colour.rgb,vec3(maskFade)));
 	imageStore(dst, pixel, vec4(outColor, 1.0));
 }

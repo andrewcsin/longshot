@@ -10,7 +10,6 @@ and cleared as a new one is, that the dead list pools before it destroys, and th
 python -I -B tests/test_target_image_pool.py
 """
 from pathlib import Path
-import re
 import unittest
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)

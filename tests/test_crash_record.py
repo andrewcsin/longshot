@@ -475,7 +475,8 @@ def main():
         # (the launcher's shortcut: longshot-builder play hands the game a file of the launcher's as stderr, and the game
         # writes its own log over it, as it always does: the record names the log the game chose, not the file it was given,
         # which the game now only gets a copy of the lines in)
-        folder = temp / "own-log-over-file"; folder.mkdir()
+        folder = temp / "own-log-over-file"
+        folder.mkdir()
         selected = folder / "logs/longshot_log.txt"
         selected.parent.mkdir()
         given = folder / "launcher-output.tmp"
@@ -484,10 +485,12 @@ def main():
                                      stdout=subprocess.PIPE, stderr=output, text=True)
             try:
                 assert child.stdout.readline().strip() == "ready"
-                child.kill(); child.wait(timeout=10)
+                child.kill()
+                child.wait(timeout=10)
             finally:
                 if child.poll() is None:
-                    child.kill(); child.wait(timeout=10)
+                    child.kill()
+                    child.wait(timeout=10)
         old_id = re.search(r"run_id: ([0-9a-f]{32})", given.read_text(encoding="utf-8")).group(1)
         selected.write_text("[hos host] run_id: " + old_id + "\n[hos host] FATAL: private-user token\n", encoding="utf-8")
         fresh = run(folder, "clean")
@@ -501,18 +504,22 @@ def main():
 
         # An unopenable selected log leaves stderr on the inherited file. The
         # startup gate passes NULL in this case (also exercised by test_log_open_failure).
-        folder = temp / "own-log-open-failed"; folder.mkdir()
+        folder = temp / "own-log-open-failed"
+        folder.mkdir()
         given = folder / "launcher-output.tmp"
         with given.open("w+", encoding="utf-8") as output:
             child = subprocess.Popen([str(exe), str(folder), "hold"], env=env, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=output, text=True)
             try:
                 assert child.stdout.readline().strip() == "ready"
-                output.write("[hos host] FATAL: retained stderr\n"); output.flush()
-                child.kill(); child.wait(timeout=10)
+                output.write("[hos host] FATAL: retained stderr\n")
+                output.flush()
+                child.kill()
+                child.wait(timeout=10)
             finally:
                 if child.poll() is None:
-                    child.kill(); child.wait(timeout=10)
+                    child.kill()
+                    child.wait(timeout=10)
         fresh = run(folder, "clean")
         _, values = checked_record(records(folder, "unclean")[0], "unclean")
         assert values["log"] == given.name and values["log_tail_fatal"] == "yes"

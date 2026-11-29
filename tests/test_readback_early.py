@@ -33,7 +33,6 @@ python -I -B tests/test_readback_early.py [--cxx g++]
 import argparse
 import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import sys

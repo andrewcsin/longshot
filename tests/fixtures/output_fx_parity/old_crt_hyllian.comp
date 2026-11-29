@@ -4,7 +4,7 @@
    Hyllian's CRT Shader
    with cgwg's magenta/green dotmask
    ported to GLSL/SLANG by DariusG & hunterk
-  
+
    Copyright (C) 2011-2015 Hyllian - sergiogdb@gmail.com
 
    Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -56,16 +56,16 @@ void main()
     vec2 vTexCoord = (vec2(pixel) + vec2(0.5)) * pc.OutputSize.zw;
     vTexCoord.xy += ps * vec2(-0.49999, 0.0);
    vec2 dx = vec2(ps.x, 0.0);
-   
+
    vec2 tc = (floor(vTexCoord.xy * SourceSize.xy) + vec2(0.49999, 0.49999)) / SourceSize.xy;
-   
+
    vec2 fp = fract(vTexCoord.xy * SourceSize.xy);
-   
+
    vec3 c10 = COMPAT_TEXTURE(Source, tc -       dx).xyz;
    vec3 c11 = COMPAT_TEXTURE(Source, tc           ).xyz;
    vec3 c12 = COMPAT_TEXTURE(Source, tc +       dx).xyz;
    vec3 c13 = COMPAT_TEXTURE(Source, tc + 2.0 * dx).xyz;
-	
+
    vec4 lobes = vec4(fp.x*fp.x*fp.x, fp.x*fp.x, fp.x, 1.0);
 
    vec4 InvX = vec4(0.0);
@@ -80,7 +80,7 @@ void main()
 }
 
     else if (SHARPER == 1.0) {
-// Swith to "Hermite" - Sharper, smoothed bilinear     
+// Swith to "Hermite" - Sharper, smoothed bilinear
     InvX.x = dot(vec4(  0.0, 0.0,  0.0, 0.0), lobes);
     InvX.y = dot(vec4(  2.0,-3.0,  0.0, 1.0), lobes);
     InvX.z = dot(vec4( -2.0, 3.0,  0.0, 0.0), lobes);
@@ -88,23 +88,23 @@ void main()
 }
 
 
-	
+
     vec3 color = InvX.x*c10.xyz;
 		 color+= InvX.y*c11.xyz;
 		 color+= InvX.z*c12.xyz;
 		 color+= InvX.w*c13.xyz;
-	
-	
+
+
     // Catmull-Rom's negative lobes must not enter fractional pow (undefined for negative RGB).
     color = max(color, vec3(0.0));
 	color = GAMMA_IN(color);
-	
+
     float pos1 = 1.5-SCANLINES - abs(fp.y - 0.5);
     float d1 = max(0.0, min(1.0, pos1));
     float d = d1*d1*(3.0+BRIGHTBOOST - (2.0*d1));
-	
+
     color = color*d;
-    
+
 // dotmask
     float mod_factor = vTexCoord.x * pc.OutputSize.x;
     vec4 dotMaskWeights = mix(
@@ -116,4 +116,4 @@ void main()
 
     color  = GAMMA_OUT(color);
     imageStore(dst, pixel, vec4(color.r, color.g, color.b, 1.0));
-} 
+}

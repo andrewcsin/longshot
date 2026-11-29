@@ -259,4 +259,3 @@ typedef struct LsSettings {
     X(bind_right, "bind_right") \
     X(bind_sprint, "bind_sprint") \
     /* (end) */
-

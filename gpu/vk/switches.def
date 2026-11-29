@@ -42,6 +42,7 @@ SW(HOS_DECK_IMU, kill, bool, "on: the Steam Deck's own gyroscope and acceleromet
 SW(HOS_DISPLAY_MODES, diag, string, "the screen's own display modes", "Gives a list of WxH display modes in place of the screen's, to check the menu's size rows for a screen you lack.")
 SW(HOS_DPI_UNAWARE, kill, bool, "the process and window thread are made per-monitor DPI aware (Windows)", "=1 leaves the process DPI-unaware, as before the DPI fix.")
 SW(HOS_ENV_FILE, diag, string, "longshot_env.txt in the game's folder", "Reads switches from the named file instead of longshot_env.txt, for a scripted or A/B test run.")
+SW(HOS_EVENT_STATS, diag, bool, "off: no count", "=1 counts the script events that reached a listener, with the mods that listened, and logs them once after 3600 frames.")
 SW(HOS_FIXED_TIME, diag, int, "the PC's real clock", "The game's clock starts at the given POSIX seconds at boot, so runs can be compared.")
 SW(HOS_FPS_CLOTH_60, attempt, bool, "off: above a 60 cap the cloth is solved every frame, each solve a 60th", "=1 solves the Havok cloth at most 60 times a second above a 60 cap (the game clock's whole 60ths), keeping its last pose between.")
 SW(HOS_FPS_LOG, diag, bool, "off", "Logs the game's frame limiter, VRR flags, nominal rate and game clock speed every 300 presents.")

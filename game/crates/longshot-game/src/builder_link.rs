@@ -986,11 +986,29 @@ pub extern "C" fn game_builder_net_running() -> core::ffi::c_int {
 
 static LINK: OnceLock<Option<Link>> = OnceLock::new();
 
+/// The channel's ends the host claimed (the tests': theirs, [`testing::ENDS`]).
+#[cfg(not(test))]
+fn take_ends() -> Option<(i64, i64)> {
+    host_sys::builder::take_ends()
+}
+
+#[cfg(test)]
+fn take_ends() -> Option<(i64, i64)> {
+    testing::ENDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+}
+
+/// The channel when it serves `op`, opened now when it is not yet ([`start`]): the settings file is written before
+/// `game_init` (the host's C and the renderer open the settings first, and a settings.ini read once is written at
+/// once), and the confined game cannot write the profile's settings folder itself.
+fn serving(op: &str) -> Option<&'static Link> {
+    start().filter(|l| !l.closed() && l.serves(op))
+}
+
 /// The run's channel to its builder, opened once (`game_init`): the ends the host claimed at the start, `hello` said.
 /// `None` when the game has none, or it could not be used (said in the log).
 pub fn start() -> Option<&'static Link> {
     LINK.get_or_init(|| {
-        let (rd, wr) = host_sys::builder::take_ends()?;
+        let (rd, wr) = take_ends()?;
         // (the builder is the game: its end closing means it ended, and the game ends with it, its saves already
         // written as nn_fs writes them)
         #[cfg(unix)]
@@ -1034,7 +1052,7 @@ pub const SETTINGS_MAX: usize = 512 << 10;
 /// itself (no builder, or another file: `--options`, a game folder's own), else whether it was written.
 #[must_use]
 pub fn settings_write(path: &std::path::Path, text: &str) -> Option<std::io::Result<()>> {
-    let l = link().filter(|l| !l.closed() && l.serves("settings_write"))?;
+    let l = serving("settings_write")?;
     let profile = std::env::var_os("LONGSHOT_PROFILE")?;
     let theirs = std::path::Path::new(&profile).join("settings").join("settings.toml");
     let same = |a: &std::path::Path, b: &std::path::Path| {
@@ -1051,7 +1069,7 @@ pub fn settings_write(path: &std::path::Path, text: &str) -> Option<std::io::Res
 /// game's file is the profile's and the builder serves it: `None` when the game keeps it itself, else whether it was kept.
 #[must_use]
 pub fn settings_keep_unreadable(path: &std::path::Path) -> Option<bool> {
-    let l = link().filter(|l| !l.closed() && l.serves("settings_write"))?;
+    let l = serving("settings_write")?;
     let profile = std::env::var_os("LONGSHOT_PROFILE")?;
     let theirs = std::path::Path::new(&profile).join("settings").join("settings.toml");
     let same = |a: &std::path::Path, b: &std::path::Path| {

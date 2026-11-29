@@ -1594,6 +1594,40 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// An installed version's version.json selects the upscalers (#2791), the profile keeps the Streamline choice and
+    /// its receipt: Streamline's runtime is wanted when the version has DLSS, whatever upscalers the shared profile
+    /// last held, and never for a version without DLSS.
+    #[test]
+    fn an_installed_version_s_dlss_and_the_profile_s_streamline_choice_decide_streamline_together() {
+        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../target/test-scratch")
+            .join(format!("main-installed-sl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (version, prof) = (d.join("version"), d.join("profile"));
+        let exe = version.join("Longshot.exe");
+        std::fs::create_dir_all(&prof).unwrap();
+        std::fs::create_dir_all(&version).unwrap();
+        std::fs::write(d.join("g.nup"), b"nup").unwrap();
+        let folder = prof.display().to_string();
+        let line = |s: &str| args(s).ok().unwrap();
+        for (dlss, held) in [(true, serde_json::json!([])), (false, serde_json::json!(["dlss"]))] {
+            let record = serde_json::json!({"format": 1, "id": "v", "version": "nightly-1-aabbccdd", "dlss": dlss,
+                                            "fsr": false, "xess": false});
+            std::fs::write(version.join("version.json"), record.to_string()).unwrap();
+            let file = serde_json::json!({"v": 1, "game": d.join("g.nup"), "upscalers": held, "streamline": true,
+                                          "licenses": {"streamline": build_driver::runtimes::SL_PIN}});
+            std::fs::write(prof.join("profile.json"), file.to_string()).unwrap();
+            for command in [format!("build --profile {folder}"), format!("verify --repair --profile {folder}")] {
+                let p = profile_of(&line(&command), &exe).unwrap().2;
+                let want = if dlss { vec![build_driver::Upscaler::Dlss] } else { vec![] };
+                assert_eq!(p.upscalers, want, "{command}: the version's upscalers");
+                assert!(p.streamline, "{command}: the profile's choice");
+                assert_eq!(p.streamline_wanted(), dlss && cfg!(windows), "{command}, the version's dlss {dlss}");
+            }
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     /// recomplauncher.json's prepare (RecompLauncher's build step) is a command line this program takes, with every
     /// tick of its options at once, and says RecompLauncher's progress lines.
     #[test]

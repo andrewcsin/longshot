@@ -455,8 +455,8 @@ fn renhdrum(
     Ok((Some(kept), downloaded))
 }
 
-/// The third-party objects (`compile --third-party-objects`) compiled by this builder from the source's tree and with
-/// its tools, into a store kept for the next run: a set a player's build takes its objects from by their keys (the
+/// The third-party objects (`dev compile --third-party-objects`) compiled by this builder from the source's tree and
+/// with its tools, into a store kept for the next run: a set a player's build takes its objects from by their keys (the
 /// compiler, the flags, the sources), so any the source's own compile would key otherwise it compiles itself.
 fn third_party_objects(src: &Path, fs: &Path, cache: &Path, jobs: usize, r: &Reporter) -> Result<PathBuf> {
     let set = fs.join("third-party-objects");
@@ -532,7 +532,8 @@ fn third_party_objects(src: &Path, fs: &Path, cache: &Path, jobs: usize, r: &Rep
 }
 
 /// The command line of [`third_party_objects`]'s builder, this program again: the set compiled from `src` into `set`,
-/// with `fs`'s work folder and store and `cache`, its events as JSON.
+/// with `fs`'s work folder and store and `cache`, its events as JSON. `dev compile`: a developer's command, so under a
+/// play name (a launcher's `Longshot.exe`) it is run and never taken as the game's arguments (play::wanted).
 pub(crate) fn third_party_args(
     src: &Path,
     fs: &Path,
@@ -540,7 +541,8 @@ pub(crate) fn third_party_args(
     jobs: usize,
     set: &Path,
 ) -> Vec<std::ffi::OsString> {
-    let mut a: Vec<std::ffi::OsString> = vec!["compile".into(), "--work".into(), fs.join("third-party-work").into()];
+    let mut a: Vec<std::ffi::OsString> =
+        vec!["dev".into(), "compile".into(), "--work".into(), fs.join("third-party-work").into()];
     a.extend(["--root".into(), src.into(), "--store".into(), fs.join("store").into()]);
     a.extend(["--jobs", &jobs.to_string(), "--output", "json", "--cache"].map(Into::into));
     a.extend([cache.into(), "--third-party-objects".into(), set.into()]);
@@ -550,8 +552,15 @@ pub(crate) fn third_party_args(
 /// [`third_party_objects`]' error when its builder failed (`status`): its `error` event's text (`why`), and the end of
 /// what it said (`said`).
 fn not_compiled(status: &str, why: &str, said: &str) -> String {
-    let _ = said;
-    format!("The third-party objects could not be compiled from the source ({status}): {why}")
+    let mut text = format!("The third-party objects could not be compiled from the source ({status})");
+    if !why.is_empty() {
+        text += &format!(": {why}");
+    }
+    let end = cargo::tail(said, 20);
+    if !end.is_empty() {
+        text += &format!(". The end of what the builder said:\n{end}");
+    }
+    text
 }
 
 fn game_rust_target() -> build_compile::rust::Target {

@@ -12,7 +12,7 @@ namespace {
 int turf_density = sim_turf_population::default_density;
 int turf_reach = sim_turf_population::default_reach;
 int turf_fade_start = sim_turf_population::default_settings.fade_start;
-int turf_preset = sim_turf_population::matching_preset(sim_turf_population::default_settings);
+int turf_preset = sim_turf_population::default_preset;
 
 void apply_turf_preset(int preset) {
     const auto chosen = sim_turf_population::preset_settings(preset, {turf_density, turf_reach, turf_fade_start});
@@ -37,7 +37,7 @@ MENU_MODULE(sim_turf) {
 
     auto page = menu::page("sim_turf_settings");
     page.row({.key = "sim_turf_actor_preset", .label = "Turf preset",
-              .help = "Sets Density and Reach. Default also restores Fade start.",
+              .help = "Sets Density, Reach and Fade start. Off only sets Density to zero.",
               .kind = menu::Kind::Choice,
               .value = &turf_preset, .lo = 0, .hi = sim_turf_population::preset_count - 1, .preset_exempt = true,
               .text = [](int v) -> std::string {

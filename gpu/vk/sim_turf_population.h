@@ -32,11 +32,11 @@ struct Preset {
 
 inline constexpr Settings default_settings{default_density, default_reach};
 inline constexpr std::array presets{
-    Preset{"Off", {0, 0}},       // A zero preset reach keeps the current reach.
-    Preset{"Low", {30, 20}},
+    Preset{"Off", {0, 0}},       // Off only sets density.
+    Preset{"Low", {30, 20, 0}},
     Preset{"Default", default_settings},
-    Preset{"High", {150, 50}},
-    Preset{"Max", {max_blades_per_patch, max_reach}},
+    Preset{"High", {150, 50, 20}},
+    Preset{"Max", {max_blades_per_patch, max_reach, max_fade_start}},
 };
 inline constexpr int preset_count = static_cast<int>(presets.size());
 inline constexpr int custom_preset = -1;
@@ -44,8 +44,7 @@ inline constexpr int default_preset = 2;
 
 constexpr Settings preset_settings(int preset, Settings current) {
     const Settings chosen = presets[preset].settings;
-    return {chosen.density, chosen.reach ? chosen.reach : current.reach,
-            preset == default_preset ? chosen.fade_start : current.fade_start};
+    return chosen.reach == 0 ? Settings{chosen.density, current.reach, current.fade_start} : chosen;
 }
 
 constexpr int matching_preset(Settings current) {

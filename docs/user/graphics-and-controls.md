@@ -225,10 +225,10 @@ takes one away; a bottle with something in it stays.
   with DLSS, FSR 3.1 or FSR 4, the preset's resolution becomes their nearest mode. Changing most other rows yourself
   sets it to Custom.
 - **Simulated turf** controls the flowing turf around Link. **Density** sets how many blades a full-size patch can hold.
-  **Turf preset** offers Off, Low (30 Density, 20 Reach), Default (55, 41), High (150, 50), and Max (150, 100). Off disables turf by
-  setting Density to 0 and keeps the selected Reach.
+  **Turf preset** sets Density, Reach, and Fade start. Low uses 30, 20, and 0%. Default uses 55, 41, and 0%.
+  High uses 150, 50, and 20%. Max uses 150, 100, and 43%. Off sets Density to 0 and keeps Reach and Fade start.
   **Reach** sets how far from Link the turf extends. **Fade start** sets where turf begins to thin, from 0% to 43% of Reach.
-  The Default preset sets Fade start to 0%. Other presets keep your chosen Fade start. The taper reaches zero at Reach.
+  The taper reaches zero at Reach.
   The page shows the busiest turf mesh pool's usage as a percentage of the GPU workgroup limit. When the fade steepens
   automatically, the page shows the usage at activation and the live auto-adjusted usage. **Grass distance** controls the
   short decorative blades separately.

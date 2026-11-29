@@ -106,8 +106,8 @@ def control_window(socket):
 
     def preset_changed(_event):
         pending.pop("blades", None)
-        pending.pop("reach", None)
-        if preset_box.get() == "Default":
+        if preset_box.get() != "Off":
+            pending.pop("reach", None)
             pending.pop("fade_start", None)
         pending["preset"] = preset_box.current()
 

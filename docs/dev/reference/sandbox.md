@@ -286,12 +286,13 @@ The confined game has no session bus at all. What its play needs of it the build
 (`builder/crates/build-core/src/session_bus.rs`, started by `longshot-builder`'s play once the game runs):
 
 - `org.freedesktop.ScreenSaver.Inhibit("Longshot", "Playing")` on the builder's own connection, which holds the screen
-  saver off until that connection closes, at the game's end;
+  saver off until that connection closes, at the game's end (in a Flatpak or a Snap, the desktop portal's
+  `org.freedesktop.portal.Inhibit.Inhibit("", 8, {})`, idle, the same way);
 - `com.feralinteractive.GameMode.RegisterGameByPID(<the builder>, <the game>)`, and `UnregisterGameByPID` at the end, so
   GameMode's settings apply to the game when it is installed.
 
 Neither answer is waited for: no screen saver service or no GameMode is nothing to say. What stays lost to the game: an
-input method through IBus or Fcitx, the portals (the file chooser, settings such as the dark theme), the system tray, and
+input method through IBus or Fcitx, the portals' other calls (the file chooser, settings such as the dark theme), the system tray, and
 anything else on the bus. Below Landlock ABI 9 the bus is out of reach only behind [the private
 folders](#the-private-folders); where they could not be made, a game that connects to it on purpose still reaches it
 (and a player's script mods are held for it). With the private folders, `DBUS_SESSION_BUS_ADDRESS` is unset: the address

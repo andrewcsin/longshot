@@ -1,7 +1,8 @@
 //! Linux: what the game's play needs of the session bus, asked by the builder for it (docs/dev/reference/sandbox.md,
 //! "The session bus"): the screen saver held off (`org.freedesktop.ScreenSaver.Inhibit`, which lasts while this
 //! connection is open) and the game registered with GameMode (`com.feralinteractive.GameMode.RegisterGameByPID`,
-//! taken back at the end), so the confined game itself has no session bus at all.
+//! taken back at the end), so the confined game itself has no session bus at all. In a Flatpak or a Snap the screen
+//! saver is asked through the desktop portal instead (`org.freedesktop.portal.Inhibit`, idle).
 //!
 //! A small client of D-Bus's wire protocol, only what those two calls need: the session bus's `unix:path=` or
 //! `unix:abstract=` address (`DBUS_SESSION_BUS_ADDRESS`, else `$XDG_RUNTIME_DIR/bus`), the EXTERNAL sign-in as this
@@ -61,6 +62,10 @@ pub enum Arg<'a> {
     Str(&'a str),
     /// `i`.
     I32(i32),
+    /// `u`.
+    U32(u32),
+    /// `a{sv}`, empty.
+    NoOptions,
 }
 
 fn pad(out: &mut Vec<u8>, to: usize) {
@@ -91,6 +96,18 @@ pub fn method_call(serial: u32, dest: &str, path: &str, iface: &str, member: &st
                 sig.push('i');
                 pad(&mut body, 4);
                 body.extend_from_slice(&v.to_le_bytes());
+            }
+            Arg::U32(v) => {
+                sig.push('u');
+                pad(&mut body, 4);
+                body.extend_from_slice(&v.to_le_bytes());
+            }
+            Arg::NoOptions => {
+                // (an array's length, then its first element's alignment, 8 for a dict entry, even when empty)
+                sig.push_str("a{sv}");
+                pad(&mut body, 4);
+                body.extend_from_slice(&0u32.to_le_bytes());
+                pad(&mut body, 8);
             }
         }
     }
@@ -186,13 +203,25 @@ impl Playing {
         let mut bus = Bus::session()?;
         let game = i32::try_from(pid).ok()?;
         let me = i32::try_from(std::process::id()).ok()?;
-        bus.call(
-            "org.freedesktop.ScreenSaver",
-            "/org/freedesktop/ScreenSaver",
-            "org.freedesktop.ScreenSaver",
-            "Inhibit",
-            &[Arg::Str("Longshot"), Arg::Str("Playing")],
-        );
+        if sandboxed_app() {
+            // (a Flatpak or a Snap: the screen saver is asked through the desktop portal, idle only (8); it lasts while
+            // this connection is open)
+            bus.call(
+                "org.freedesktop.portal.Desktop",
+                "/org/freedesktop/portal/desktop",
+                "org.freedesktop.portal.Inhibit",
+                "Inhibit",
+                &[Arg::Str(""), Arg::U32(8), Arg::NoOptions],
+            );
+        } else {
+            bus.call(
+                "org.freedesktop.ScreenSaver",
+                "/org/freedesktop/ScreenSaver",
+                "org.freedesktop.ScreenSaver",
+                "Inhibit",
+                &[Arg::Str("Longshot"), Arg::Str("Playing")],
+            );
+        }
         bus.call(
             "com.feralinteractive.GameMode",
             "/com/feralinteractive/GameMode",
@@ -202,6 +231,11 @@ impl Playing {
         );
         Some(Playing { bus, game })
     }
+}
+
+/// Whether the builder runs in a Flatpak (`/.flatpak-info`) or a Snap (`$SNAP`), where the screen saver is the portal's.
+fn sandboxed_app() -> bool {
+    std::path::Path::new("/.flatpak-info").exists() || std::env::var_os("SNAP").is_some()
 }
 
 impl Drop for Playing {
@@ -243,5 +277,9 @@ mod tests {
         // (body: "x" as u32 1, 'x', 0, padded to 4, then -1)
         assert_eq!(&m[start..], &[1, 0, 0, 0, b'x', 0, 0, 0, 0xff, 0xff, 0xff, 0xff]);
         assert!(m[16..16 + fields].windows(4).any(|w| w == [8, 1, b'g', 0]), "a signature field");
+        // (the portal's: "" then u 8 then an empty a{sv}, its length padded to 8)
+        let m = method_call(1, "a.b", "/a", "a.b", "M", &[Arg::Str(""), Arg::U32(8), Arg::NoOptions]);
+        let body = u32::from_le_bytes(m[4..8].try_into().unwrap()) as usize;
+        assert_eq!(&m[m.len() - body..], &[0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0]);
     }
 }

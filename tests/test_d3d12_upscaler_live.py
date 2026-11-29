@@ -127,6 +127,9 @@ namespace mkwvk {
 @framegen_maker@
 @upscalers_available@
 @upscaler@
+@temporal_row@
+@upscaler_waits@
+@upscaler_row@
 }  // namespace mkwvk
 
 namespace d3d {
@@ -266,10 +269,11 @@ void expect(bool ok, const char* what) {
     if (!ok) printf("FAIL: %s\n", what), bad++;
 }
 
-// The Upscaler row's arrow, as vk_menu.cpp set_row steps it (the check reads it there): from what the row shows, which is
-// what runs, over what can run here; then a failed XeSS tried again
+// The Upscaler row's arrow, as vk_menu.cpp set_row steps it (the check reads it there): from what the row shows
+// (upscaler_row: what runs, with no Streamline here to hold a change back), over what can run here; then a failed XeSS tried
+// again
 void arrow(int dir) {
-    mkwvk::opts.dlss = ur::step_engine(mkwvk::upscaler(), dir, mkwvk::upscalers_available());
+    mkwvk::opts.dlss = ur::step_engine(mkwvk::upscaler_row(), dir, mkwvk::upscalers_available());
     mkwvk::temporal_reset_failure();
 }
 // A frame: what the gameplay upscale's pass does first (d3d_draw.cpp upscale_stub)
@@ -562,6 +566,9 @@ def harness():
         "framegen_maker": block(menu_d3d, "FgMaker framegen_maker() {"),
         "upscalers_available": block(menu, "unsigned upscalers_available() {"),
         "upscaler": block(menu, "int upscaler() { return fsr3_wanted()"),
+        "temporal_row": block(menu_d3d, "int temporal_row() {"),
+        "upscaler_waits": block(menu, "bool upscaler_waits() {"),
+        "upscaler_row": block(menu, "int upscaler_row() {"),
         "options": "\n".join(block(options, f) for f in option_fns),
         "temporal_on": between(temporal, "std::atomic<bool> temporal_on", "\n"),
         "native": between(temporal, "std::atomic<bool> native", "\n"),
@@ -600,13 +607,14 @@ def harness():
 
 
 def set_row_steps():
-    """set_row's Upscaler arrow, as arrow() does it: from upscaler() over upscalers_available(), then temporal_reset_failure;
+    """set_row's Upscaler arrow, as arrow() does it: from upscaler_row() over upscalers_available(), then temporal_reset_failure;
     and the menu's open asks the upscalers' libraries, XeSS's among them. Problems, [] when none"""
     menu = MENU.read_text(encoding="utf-8")
     body = block(menu, "void set_row(Row& r, int v, int dir, bool keep = true) {")
     problems = []
-    if not re.search(r"if \(r\.value == &opts\.dlss\) v = ur::step_engine\(upscaler\(\), dir, upscalers_available\(\)\);", body):
-        problems.append("set_row does not step the Upscaler with ur::step_engine(upscaler(), dir, upscalers_available())")
+    if not re.search(r"if \(r\.value == &opts\.dlss\) v = ur::step_engine\(upscaler_row\(\), dir, upscalers_available\(\)\);",
+                     body):
+        problems.append("set_row does not step the Upscaler with ur::step_engine(upscaler_row(), dir, upscalers_available())")
     if not re.search(r"if \(r\.value == &opts\.dlss \|\|[^;{}]*\)\s*temporal_reset_failure\(\);", body):
         problems.append("set_row does not call temporal_reset_failure() when the Upscaler changes")
     if not re.search(r"open_now\.load\(\)\)[^;]*\bxess_probe\(\);", menu):

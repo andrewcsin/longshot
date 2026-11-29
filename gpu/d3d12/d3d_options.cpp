@@ -23,6 +23,7 @@ namespace {
 
 using mkwvk::host;   // (the menu's: d3d_menu.cpp menu_start sets it)
 using mkwvk::opts;
+using mkwvk::pause_background_now;
 std::atomic<int> native_zstd{0};   // (HOS_OPT_NATIVE_ZSTD: this GPU's default once options_gpu is told, 0 before)
 
 }  // namespace
@@ -40,6 +41,9 @@ int options_answer(int id) {
         return opts.pad_speaker[id - HOS_OPT_PAD_SPEAKER_CLASS];
     if (id >= HOS_OPT_PAD_SPEAKER_CLASS2 && id < HOS_OPT_PAD_SPEAKER_CLASS2 + (HOS_PAD_SPEAKER_CLASS_OPTIONS - 9))
         return opts.pad_speaker[9 + id - HOS_OPT_PAD_SPEAKER_CLASS2];
+    // (Mute in background and Pause in background: read on the game's thread and the mixer's while the menu may set them,
+    // atomically, as the Vulkan back end reads them; Pause in background turns Mute in background on, gpu/vk/menu/gameplay.cpp)
+    const auto load = [](const int& v) { return __atomic_load_n(&v, __ATOMIC_RELAXED); };
     switch (id) {
     case 0: return opts.realtime;   // (game time follows the clock)
     case 1: return mkwvk::menu_is_open();
@@ -64,7 +68,8 @@ int options_answer(int id) {
     case HOS_OPT_DLSS_JITTER_H:
     case HOS_OPT_DLSS_JITTER_PHASES: return 0;   // (XeSS's jitter: d3d_api.cpp answers it first)
     case HOS_OPT_VOLUME: return opts.volume;
-    case HOS_OPT_MUTE_BACKGROUND: return opts.mute_background;
+    case HOS_OPT_MUTE_BACKGROUND: return load(opts.mute_background) || load(pause_background_now);
+    case HOS_OPT_PAUSE_BACKGROUND: return load(pause_background_now);
     // (the debug tools, as the Debug tab sets them: heart protection, flight, the free camera, an action, Movement speed)
     case HOS_OPT_CHEAT_HEARTS: return mkwvk::menu_heart_protection();
     case HOS_OPT_CHEAT_FLIGHT: return mkwvk::menu_player_flight();

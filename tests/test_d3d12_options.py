@@ -79,6 +79,7 @@ HARNESS = r'''#include "d3d_options.h"
 namespace mkwvk {
 Options opts;
 const MkwVkHost* host;
+int pause_background_now = 0;   // (Pause in background as the menu publishes it: vk_menu.cpp)
 int set_id = -1, set_value = -1, setting_index = -1, setting_value = -1, scale = 7500;
 bool scale_auto = false;
 std::string setting_key;

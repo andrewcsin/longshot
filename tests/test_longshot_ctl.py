@@ -1515,7 +1515,7 @@ class LongshotCtl(unittest.TestCase):
                     "--timeout", "20", check=0)
             info = json.loads(r.stdout)
             got = os.path.join(run, "profile", "saves", "save", m.SAVE_USER)
-            self.assertEqual(info["environment"]["LONGSHOT_PROFILE"], os.path.join(run, "profile"))
+            self.assertEqual(info["environment"]["LONGSHOT_PROFILE"], os.path.join(os.path.realpath(run), "profile"))   # (macOS's /tmp is a link)
             self.assertEqual(sorted(os.listdir(got)), ["account.sav", "option.sav", "slot_03"])
             with open(self.log) as f:
                 starts = [json.loads(line) for line in f if '"_start"' in line]

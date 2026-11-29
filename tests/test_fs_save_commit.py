@@ -239,7 +239,109 @@ def limited(size, fn):
         resource.setrlimit(resource.RLIMIT_FSIZE, old)
 
 
+def orphan_cases(lib, tmp):
+    """A crash before the journal must not prevent the next real save."""
+    for journal in (None, b"", b"R option.sav\n"):
+        f = Fs(lib, tmp / ("orphan-" + str(journal is None) + str(len(journal or b""))))
+        (f.c / "option.sav").write_bytes(b"committed")
+        (f.c / "account.sav").write_bytes(b"account")
+        (f.c / "0.longshot-new").write_bytes(b"unpublished options")
+        (f.c / "1.longshot-new").write_bytes(b"unpublished account")
+        (f.c / "orphan-0-0.longshot-new").write_bytes(b"older orphan")
+        (f.c / "stray.longshot-new").write_bytes(b"unrelated")
+        if journal is not None:
+            f.w.parent.mkdir(exist_ok=True)
+            f.j.write_bytes(journal)
+        f.mount()
+        assert not (f.w / "0.longshot-new").exists()
+        f.replace("option.sav", b"new options")
+        f.replace("account.sav", b"new account")
+        assert f.commit() == 0, "orphan staging files must not block every subsequent Commit"
+        assert (f.c / "option.sav").read_bytes() == b"new options"
+        assert (f.c / "account.sav").read_bytes() == b"new account"
+        assert (f.c / "orphan-0-0.longshot-new").read_bytes() == b"older orphan"
+        saved = [p.read_bytes() for p in f.c.glob("orphan-*.longshot-new")]
+        assert b"unpublished options" in saved and b"unpublished account" in saved
+        assert (f.c / "stray.longshot-new").read_bytes() == b"unrelated"
+        assert not f.j.exists() and not (f.c / "0.longshot-new").exists()
+        # A collision created while mounted is handled too, without overwriting previous backups.
+        (f.c / "0.longshot-new").write_bytes(b"another orphan")
+        f.replace("option.sav", b"next options")
+        assert f.commit() == 0
+        assert (f.c / "option.sav").read_bytes() == b"next options"
+        saved = [p.read_bytes() for p in f.c.glob("orphan-*.longshot-new")]
+        assert b"another orphan" in saved and b"unpublished options" in saved
+        f.unmount()
+    print("PASS: absent/incomplete journals and repeated orphan collisions preserve bytes and allow commits", flush=True)
+
+    if sys.platform == "linux":
+        f = Fs(lib, tmp / "orphan-no-space")
+        (f.c / "option.sav").write_bytes(b"committed")
+        (f.c / "0.longshot-new").write_bytes(b"orphan bytes" * 100)
+        f.mount()
+        f.replace("option.sav", b"replacement")
+        for _ in range(3):
+            assert limited(8, f.commit) == ERROR
+        assert (f.c / "option.sav").read_bytes() == b"committed"
+        assert [p.read_bytes() for p in f.c.glob("orphan-*.longshot-new")] == [b"orphan bytes" * 100]
+        assert not f.j.exists()
+        assert f.commit() == 0
+        assert (f.c / "option.sav").read_bytes() == b"replacement"
+        f.unmount()
+        f = Fs(lib, tmp / "orphan-move-refused")
+        (f.c / "option.sav").write_bytes(b"committed")
+        (f.c / "0.longshot-new").write_bytes(b"preserve me")
+        f.mount()
+        f.replace("option.sav", b"replacement")
+        ctypes.c_int.in_dll(lib, "test_fail_renames").value = 100
+        for _ in range(3):
+            assert f.commit() == ERROR
+        assert (f.c / "option.sav").read_bytes() == b"committed"
+        assert (f.c / "0.longshot-new").read_bytes() == b"preserve me"
+        assert not list(f.c.glob("orphan-*.longshot-new"))
+        ctypes.c_int.in_dll(lib, "test_fail_renames").value = 0
+        assert f.commit() == 0
+        assert [p.read_bytes() for p in f.c.glob("orphan-*.longshot-new")] == [b"preserve me"]
+        f.unmount()
+        f = Fs(lib, tmp / "orphan-backup-links")
+        (f.c / "option.sav").write_bytes(b"committed")
+        f.mount()
+        outside = f.root / "missing"
+        (f.c / "orphan-0-0.longshot-new").symlink_to(outside)
+        (f.c / "orphan-0-1.longshot-new").mkdir()
+        (f.c / "0.longshot-new").write_bytes(b"preserve me")
+        f.replace("option.sav", b"replacement")
+        assert f.commit() == 0
+        assert not outside.exists()
+        assert (f.c / "orphan-0-0.longshot-new").is_symlink()
+        assert (f.c / "orphan-0-1.longshot-new").is_dir()
+        assert (f.c / "orphan-0-2.longshot-new").read_bytes() == b"preserve me"
+        f.unmount()
+        for link in (False, True):
+            f = Fs(lib, tmp / ("orphan-nonfile-" + str(link)))
+            (f.c / "option.sav").write_bytes(b"committed")
+            f.mount()
+            stage = f.c / "0.longshot-new"
+            outside = f.root / "outside"
+            outside.write_bytes(b"untouched")
+            if link:
+                stage.symlink_to(outside)
+            else:
+                stage.mkdir()
+            f.replace("option.sav", b"replacement")
+            assert f.commit() == ERROR
+            assert (f.c / "option.sav").read_bytes() == b"committed"
+            assert outside.read_bytes() == b"untouched"
+            assert stage.is_symlink() if link else stage.is_dir()
+            f.unmount()
+        print("PASS: orphan backup failures, links and directories preserve the original files", flush=True)
+
+
 def run_cases(lib, tmp, only):
+    if only != "a":
+        orphan_cases(lib, tmp)
+    if only == "orphan":
+        return
     def new(case):
         return Fs(lib, tmp / case)
 
@@ -978,7 +1080,7 @@ def main():
     parser.add_argument("--windows-worker", nargs=2, metavar=("LIB", "ROOT"))
     parser.add_argument("--cc", default=os.environ.get("CC", "gcc"))
     parser.add_argument("--source", type=Path, default=ROOT / "host/nn_fs.c")
-    parser.add_argument("--case", choices=["a", "all"], default="all")
+    parser.add_argument("--case", choices=["a", "orphan", "all"], default="all")
     args = parser.parse_args()
     if args.worker:
         process_worker(*args.worker)
@@ -1006,6 +1108,7 @@ def main():
         assert not (f.c / "extra.sav").exists()
         f.clean()
         f.unmount()
+        orphan_cases(f.lib, Path(root) / "orphans")
         print("PASS: Windows save publish, discard, and delete")
         return
     if sys.platform not in ("linux", "win32"):

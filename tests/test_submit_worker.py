@@ -170,6 +170,7 @@ VkResult vkQueueSubmit2(VkQueue q, uint32_t n, const VkSubmitInfo2* si, VkFence)
     submits++;
     return VK_SUCCESS;
 }
+VkResult submit_or_retry(const VkSubmitInfo2& si, VkFence f) { return vkQueueSubmit2(dev.queue, 1, &si, f); }
 std::vector<uint64_t> sent() { std::lock_guard lk(queue_mu); return queue_order; }
 void queue_flush_locked();
 /* PEND */

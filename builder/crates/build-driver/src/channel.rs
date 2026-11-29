@@ -54,7 +54,7 @@ pub fn stamp_matches(game: &str, builder: &str) -> bool {
 }
 
 /// The ops the builder answers itself.
-pub const BUILT_IN: [&str; 13] = [
+pub const BUILT_IN: [&str; 14] = [
     "hello",
     "profile",
     "set_mods",
@@ -68,7 +68,28 @@ pub const BUILT_IN: [&str; 13] = [
     "net_channel",
     "reconnect",
     "settings_write",
+    "message_box",
 ];
+/// `message_box`: the game's warning shown by the builder (its own SDL), the sandboxed game running no program for it;
+/// answered once it is closed, on a thread of its own. At most [`build_core::pads::MESSAGE_BOXES_MAX`] a run.
+fn message_box(shared: &Arc<Shared>, id: u64, args: &Value) {
+    let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("");
+    let Some((title, text)) = build_core::pads::message_box_text(s("title"), s("text")) else {
+        shared.send(&Reply::err("bad_args", "a message box takes a short title and a text of at most 4 KiB").line(Some(id)));
+        return;
+    };
+    if shared.message_boxes.fetch_add(1, Ordering::SeqCst) >= build_core::pads::MESSAGE_BOXES_MAX {
+        shared.send(&Reply::err("refused", "this run has shown its message boxes already").line(Some(id)));
+        return;
+    }
+    eprintln!("{title}: {text}");
+    let s = shared.clone();
+    std::thread::spawn(move || {
+        let shown = build_core::pads::message_box(&title, &text);
+        s.send(&Reply::Ok(json!({ "shown": shown })).line(Some(id)));
+    });
+}
+
 /// How long `set_mods` waits for another edit of the profile to finish.
 const EDIT_WAIT: Duration = if cfg!(test) { Duration::from_millis(150) } else { Duration::from_secs(2) };
 
@@ -224,6 +245,8 @@ struct Shared {
     mods_watching: AtomicBool,
     /// A net channel is served (one at a time).
     net_serving: Arc<AtomicBool>,
+    /// The message boxes shown this run (`message_box`, [`build_core::pads::MESSAGE_BOXES_MAX`] at most).
+    message_boxes: std::sync::atomic::AtomicU32,
     cfg: Config,
 }
 
@@ -331,6 +354,7 @@ pub fn serve_with(
         seen: Mutex::new(None),
         ops: crate::game_ops::GameOps::default(),
         mods_watching: AtomicBool::new(false),
+        message_boxes: std::sync::atomic::AtomicU32::new(0),
         net_serving: Arc::new(AtomicBool::new(false)),
         cfg,
     });
@@ -474,6 +498,7 @@ pub fn serve_with(
                 }
                 Err(e) => shared.send(&Reply::of(Err(e)).line(Some(id))),
             },
+            "message_box" => message_box(&shared, id, &args),
             "restart_to_apply" => {
                 shared.restart.store(true, Ordering::SeqCst);
                 shared.send(&Reply::Ok(json!({})).line(Some(id)));

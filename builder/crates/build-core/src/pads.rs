@@ -478,6 +478,45 @@ pub fn steam_pads_without_valve(list: &str) -> Option<(String, usize)> {
 
 pub use sdl::Sdl;
 
+/// The most message boxes a run of the game has the builder show (`message_box`): a game that asks for more is said
+/// no, so a hostile one cannot bury the desktop in them.
+pub const MESSAGE_BOXES_MAX: u32 = 3;
+
+/// A game's message box as the builder shows it: its title always the game's (`Longshot: ...`), its text at most
+/// 4 KiB, neither with a NUL or another control character but a line's end. `None` refused.
+#[must_use]
+pub fn message_box_text(title: &str, text: &str) -> Option<(String, String)> {
+    let bad = |s: &str, keep_lines: bool| s.chars().any(|c| c.is_control() && !(keep_lines && matches!(c, '\n' | '\t')));
+    if title.len() > 128 || text.is_empty() || text.len() > 4096 || bad(title, false) || bad(text, true) {
+        return None;
+    }
+    let title = title.strip_prefix("Longshot").map_or(title, |t| t.trim_start_matches([':', ' ']));
+    let title = if title.is_empty() { "Longshot".to_owned() } else { format!("Longshot: {title}") };
+    Some((title, text.to_owned()))
+}
+
+/// A message box the builder shows for the game (SDL3's `SDL_ShowSimpleMessageBox`, a warning's, until it is closed):
+/// whether it was shown. The game itself, sandboxed, runs no program (SDL's boxes on Wayland run zenity).
+#[must_use]
+pub fn message_box(title: &str, text: &str) -> bool {
+    sdl::message_box(title, text)
+}
+
+#[cfg(test)]
+mod message_box_tests {
+    use super::message_box_text;
+
+    #[test]
+    fn a_game_s_message_box_is_always_the_game_s() {
+        assert_eq!(message_box_text("graphics card", "a\nb").unwrap().0, "Longshot: graphics card");
+        assert_eq!(message_box_text("Longshot", "t").unwrap().0, "Longshot");
+        assert_eq!(message_box_text("Longshot: out of memory", "t").unwrap().0, "Longshot: out of memory");
+        assert!(message_box_text("t", "").is_none() && message_box_text("t", &"x".repeat(4097)).is_none());
+        assert!(message_box_text("a\nb", "t").is_none() && message_box_text("t", "a\u{1b}[2J").is_none());
+        assert!(message_box_text(&"t".repeat(129), "t").is_none());
+    }
+}
+
 #[allow(unsafe_code)]
 mod sdl {
     use super::{AXES, BUTTONS, Devices, Info};
@@ -518,6 +557,27 @@ mod sdl {
         // SAFETY: as above.
         let p = Some(unsafe { libc::dlsym(m, name.as_ptr()) }.cast_const()).filter(|p| !p.is_null());
         p
+    }
+
+    /// `title` and `text` in SDL3's simple message box (SDL_MESSAGEBOX_WARNING), loaded as [`Sdl::load`] finds it.
+    pub fn message_box(title: &str, text: &str) -> bool {
+        let (Ok(t), Ok(x)) = (CString::new(title), CString::new(text)) else { return false };
+        let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(FILE)));
+        let mut at: Vec<std::path::PathBuf> = beside.into_iter().collect();
+        if cfg!(unix) {
+            at.push(FILE.into());
+        }
+        let Some(show) = at.iter().find_map(|p| open(p).and_then(|m| symbol(m, c"SDL_ShowSimpleMessageBox"))) else {
+            return false;
+        };
+        // SAFETY: SDL3's export of this signature; NUL-ended strings living across the call; no parent window.
+        unsafe {
+            let show = std::mem::transmute::<
+                *const c_void,
+                unsafe extern "C" fn(u32, *const c_char, *const c_char, *mut c_void) -> bool,
+            >(show);
+            show(0x20, t.as_ptr(), x.as_ptr(), std::ptr::null_mut())
+        }
     }
 
     /// SDL3's `SDL_INIT_GAMEPAD` (with the joysticks and the events it brings).

@@ -140,6 +140,7 @@ fn hello_answers_the_version_the_builder_and_the_ops() {
             "net_channel",
             "reconnect",
             "settings_write",
+            "message_box",
             "install"
         ])
     );
@@ -293,6 +294,24 @@ fn set_mods_changes_the_order_and_on_and_never_a_mods_permissions() {
     assert_eq!(r["event"], "profile_changed", "said before the reply: {r}");
     assert_eq!(g.hear()["result"]["name"], "Ann B");
     g.end();
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// A game's message box is the builder's to show (the sandboxed game runs no program): a text too long, none, or with a
+/// control character is refused before anything is shown.
+#[test]
+fn a_message_box_s_text_is_checked() {
+    let (d, cfg) = profile("message-box");
+    let mut g = Game::plain(cfg);
+    g.hello();
+    for args in [r#"{}"#, r#"{"title":"x","text":""}"#, r#"{"title":"a\u0007","text":"t"}"#] {
+        let r = g.ask(&format!(r#"{{"id":7,"op":"message_box","args":{args}}}"#));
+        assert_eq!(r["code"], "bad_args", "{args}");
+    }
+    let long = "x".repeat(5000);
+    let r = g.ask(&format!(r#"{{"id":8,"op":"message_box","args":{{"title":"t","text":"{long}"}}}}"#));
+    assert_eq!(r["code"], "bad_args");
+    drop(g);
     std::fs::remove_dir_all(d).unwrap();
 }
 

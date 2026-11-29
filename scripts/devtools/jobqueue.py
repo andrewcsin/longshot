@@ -47,6 +47,7 @@ job_queue.json into the development folder and leaves a link at their old places
 """
 import argparse
 import json
+import multiprocessing
 import os
 import re
 import shutil
@@ -665,9 +666,9 @@ def cpu_times(cpus):
 class Noise:
     """For a timed run: how busy the rest of the PC was while it measured, a sample every 2 s (PSI cpu "some", memory and
     io "full" avg10, the load, the swap counter, the other CPUs' use, builds outside the queue moved off its CPUs, jobs of
-    the queue beside it). The history keeps their summary (noise_summary) so a noisy measurement shows; path: the samples
-    as JSON lines too, for a caller that judges only its own measured stretch (dev.py ab). cgroup: the job's own, whose
-    stalls are sampled instead of the PC's (follow: its systemd scope's)"""
+    the queue beside it) and how hot the GPU was (gpu_heat). The history keeps their summary (noise_summary) so a noisy
+    measurement shows; path: the samples as JSON lines too, for a caller that judges only its own measured stretch
+    (dev.py ab). cgroup: the job's own, whose stalls are sampled instead of the PC's (follow: its systemd scope's)"""
 
     def __init__(self, other_cpus=None, path=None, cgroup=None):
         self.other_cpus, self.path, self.cgroup = other_cpus, path, cgroup
@@ -675,6 +676,8 @@ class Noise:
         self.samples = []
         self.strays = set()
         self.last = cpu_times(other_cpus) if other_cpus else None
+        self.heat = []   # (at each sample, each card's (temperature, reasons): _watch_heat)
+        self.heat_record = None
 
     def follow(self, pid, scope):
         """The job's cgroup: its command pid's once that is the job's systemd scope (scope: the unit's name), read
@@ -713,6 +716,7 @@ class Noise:
     def record(self):
         rec = noise_summary(self.samples)
         rec["builds_outside"] = len(self.strays)
+        rec.update(self.heat_record or gpu_heat(list(self.heat)) or {})
         return rec
 
 
@@ -743,6 +747,201 @@ def noise_reasons(rec):
         if (rec.get(k) or 0) > NOISY[k]:
             out.append(what % rec[k])
     return out
+
+
+# (host NVIDIA cards may report thermal slowdown during a timed run; they need not be the rendering adapter)
+GPU_HEAT_EVERY = 5.0
+NVML_SLOWED_FOR_HEAT = 0x20 | 0x40   # (nvmlClocksThrottleReasonSwThermalSlowdown, ...HwThermalSlowdown)
+
+
+def nvml_reader():
+    """NVIDIA's management library (nvml.dll, libnvidia-ml.so.1), loaded into this process: a function that reads each
+    card's temperature (C) and its clocks' reasons for running slower, as (temperature, reasons) pairs. Returns the
+    reader and its shutdown function, or None without the library or a card. Missing readings are None."""
+    name = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvml.dll") if common.WINDOWS \
+        else "libnvidia-ml.so.1"
+    try:
+        import ctypes
+        lib = ctypes.CDLL(name)
+        lib.nvmlDeviceGetHandleByIndex_v2.argtypes = [ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p)]
+        lib.nvmlDeviceGetTemperature.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_uint)]
+        lib.nvmlDeviceGetCurrentClocksThrottleReasons.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulonglong)]
+        shutdown = lib.nvmlShutdown
+        if lib.nvmlInit_v2():
+            return None
+    except (OSError, AttributeError, ImportError):
+        return None
+    try:
+        n = ctypes.c_uint()
+        if lib.nvmlDeviceGetCount_v2(ctypes.byref(n)) or not n.value:
+            shutdown()
+            return None
+        cards = []
+        for i in range(n.value):
+            h = ctypes.c_void_p()
+            cards.append(None if lib.nvmlDeviceGetHandleByIndex_v2(i, ctypes.byref(h)) else h)
+    except (OSError, AttributeError):
+        shutdown()
+        return None
+    except BaseException:
+        shutdown()
+        raise
+    if not any(h is not None for h in cards):
+        shutdown()
+        return None
+
+    def read():
+        out = []
+        for h in cards:
+            t, why = ctypes.c_uint(), ctypes.c_ulonglong()
+            temp = t.value if h is not None and not lib.nvmlDeviceGetTemperature(h, 0, ctypes.byref(t)) else None
+            reason = why.value if h is not None and not lib.nvmlDeviceGetCurrentClocksThrottleReasons(h, ctypes.byref(why)) else None
+            out.append((temp, reason))
+        return out
+    return read, shutdown
+
+
+def gpu_heat(samples):
+    """The cards' readings over a timed run (at each sample, each card's (temperature, reasons): nvml_reader): the
+    hottest a card was, how many samples were taken, how many had a card slowed for heat, and how many had incomplete
+    readings. None with no samples (no card, no library)."""
+    samples = [cards for cards in samples if cards]
+    if not samples:
+        return None
+    slowed = sum(1 for cards in samples if any(why is not None and why & NVML_SLOWED_FOR_HEAT for _, why in cards))
+    incomplete = sum(1 for cards in samples if any(t is None or why is None for t, why in cards))
+    temps = [t for cards in samples for t, _ in cards if t is not None]
+    rec = {"gpu_samples": len(samples), "gpu_slowed_for_heat": slowed}
+    if temps:
+        rec["gpu_temp_max"] = max(temps)
+    if incomplete:
+        rec["gpu_incomplete_samples"] = incomplete
+    return rec
+
+
+def _watch_heat(noise, stop):
+    """Every GPU_HEAT_EVERY seconds while a timed run uses the GPU: the cards' heat into its noise (in the heat worker's
+    process: _HeatWatcher). The first reading is GPU_HEAT_EVERY seconds after the worker has started and NVML has
+    initialised, and each wait begins after the reading before it, so the interval from the run's start is approximate:
+    a run shorter than that has none, and its history line no GPU fields"""
+    reader = nvml_reader()
+    if reader:
+        read, shutdown = reader
+        try:
+            while not stop.wait(GPU_HEAT_EVERY):
+                noise.heat.append(read())
+        finally:
+            shutdown()
+
+
+class _HeatSamples:
+    """Publish complete aggregates in alternating slots; a killed reader cannot publish half a sample."""
+
+    def __init__(self, shared):
+        self.shared = shared
+        self.rec = {"gpu_samples": 0, "gpu_slowed_for_heat": 0}
+
+    def append(self, cards):
+        sample = gpu_heat([cards])
+        if not sample:
+            return
+        self.rec["gpu_samples"] += 1
+        self.rec["gpu_slowed_for_heat"] += sample["gpu_slowed_for_heat"]
+        self.rec["gpu_incomplete_samples"] = self.rec.get("gpu_incomplete_samples", 0) + sample.get("gpu_incomplete_samples", 0)
+        if "gpu_temp_max" in sample:
+            self.rec["gpu_temp_max"] = max(self.rec.get("gpu_temp_max", sample["gpu_temp_max"]), sample["gpu_temp_max"])
+        slot = 1 - self.shared[0]
+        start = 1 + 4 * slot
+        self.shared[start:start + 4] = [self.rec["gpu_samples"], self.rec["gpu_slowed_for_heat"],
+                                       self.rec.get("gpu_temp_max", -1), self.rec["gpu_incomplete_samples"]]
+        self.shared[0] = slot
+
+
+def _heat_worker(shared, control):
+    noise = Noise()
+    noise.heat = _HeatSamples(shared)
+    try:
+        _watch_heat(noise, _HeatStop(control))
+    finally:
+        control.close()
+
+
+class _HeatStop:
+    def __init__(self, control):
+        self.control = control
+
+    def wait(self, seconds):
+        return self.control.poll(seconds)
+
+
+class _HeatWatcher:
+    """The heat worker: a process of its own (spawned after the timed command starts) that loads NVIDIA's library and
+    runs _watch_heat, so a driver call that hangs or crashes is not in the queue's runner. Starting it can fail (run()
+    goes on without readings); stop() ends it and takes its last complete aggregate"""
+
+    def __init__(self):
+        ctx = multiprocessing.get_context("spawn")
+        self.shared = ctx.Array("q", 9, lock=False)
+        receiver, self.control = ctx.Pipe(duplex=False)
+        self.process = ctx.Process(target=_heat_worker, args=(self.shared, receiver), daemon=True)
+        try:
+            self.process.start()
+        except BaseException:
+            self.control.close()
+            raise
+        finally:
+            receiver.close()
+
+    def stop(self, noise):
+        """Asks the worker to stop, then terminates and kills it if it does not, once (a later call does nothing), and
+        never raises. Its last complete aggregate goes into noise; a worker that did not end by itself with status 0 is
+        named in gpu_monitor ("failed (exit code N)", "terminated", "killed", "not stopped": alive after the kill, in a
+        driver call it cannot leave, or "stop failed (...)": waiting for it, terminating or killing it raised, so its
+        state is unknown), so readings it left cannot pass for a whole run's, and the command's status and history
+        stand. A worker not stopped is not waited for here: the run's history is written and its ticket removed; the
+        runner's own exit (Python joins its child processes) waits until that call returns and the kill ends it"""
+        if self.process is None:
+            return
+        process, self.process = self.process, None
+        try:
+            self.control.send_bytes(b"stop")
+        except (BrokenPipeError, OSError):
+            pass
+        how, ended = None, False
+        try:
+            process.join(1)
+            if process.is_alive():
+                how = "terminated"
+                process.terminate()
+                process.join(1)
+            if process.is_alive():
+                how = "killed"
+                process.kill()
+                process.join(1)
+            if process.is_alive():
+                how = "not stopped"
+            else:
+                ended = True
+                if how is None and process.exitcode:
+                    how = "failed (exit code %s)" % process.exitcode
+        except Exception as e:   # (an OS error from join, terminate or kill)
+            how = "stop failed (%s: %s)" % (type(e).__name__, e)
+        start = 1 + 4 * self.shared[0]
+        count, slowed, temp, incomplete = self.shared[start:start + 4]
+        rec = {}
+        if count:
+            rec = {"gpu_samples": count, "gpu_slowed_for_heat": slowed}
+            if temp >= 0:
+                rec["gpu_temp_max"] = temp
+            if incomplete:
+                rec["gpu_incomplete_samples"] = incomplete
+        if how:
+            rec["gpu_monitor"] = how
+        if rec:
+            noise.heat_record = rec
+        self.control.close()
+        if ended:
+            process.close()
 
 
 def say(text):
@@ -860,6 +1059,7 @@ def run(name, mode, cmd, environ=None, s=None, cwd=None, desc=None, noise_file=N
           "cmd": " ".join(cmd), "cwd": cwd}
     lock = os.path.join(qdir, ".lock")
     said, last_idle, child, job, scoped = None, 0.0, None, None, False
+    stop, watchers, heat = threading.Event(), [], None
     noise = Noise(cpu_sets(s)[1], noise_file)
     if cpu == "heavy":
         free = common.disk_free_gb(cwd)
@@ -921,7 +1121,6 @@ def run(name, mode, cmd, environ=None, s=None, cwd=None, desc=None, noise_file=N
             run_cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect",
                        "--unit=" + scope_unit(me)] + props + ["--"] + run_cmd
             scoped = True
-        stop = threading.Event()
         if common.WINDOWS:
             child = subprocess.Popen(run_cmd, cwd=cwd, env=env, creationflags=procs.CREATE_SUSPENDED)
             job = procs.win_job_start(child)
@@ -932,14 +1131,25 @@ def run(name, mode, cmd, environ=None, s=None, cwd=None, desc=None, noise_file=N
             noise.follow(child.pid, scope_unit(me) + ".scope")
         with common.Lock(lock):
             write_ticket(qdir, me)
+        if gpu and cpu == "quiet":
+            try:
+                heat = _HeatWatcher()
+            except Exception as e:   # (at a process limit, say: the command runs on, without GPU readings)
+                noise.heat_record = {"gpu_monitor": "not started"}
+                say("%s: the GPU heat worker did not start (%s): this run has no GPU readings" % (name, e))
         if (timing_cpus or cpu == "quiet") and not common.WINDOWS:
-            threading.Thread(target=_keep_apart, args=(s, qdir, me, child.pid, cpu, timing_cpus, other_cpus, noise, stop),
-                             daemon=True).start()
+            watchers.append(threading.Thread(target=_keep_apart, args=(s, qdir, me, child.pid, cpu, timing_cpus, other_cpus, noise, stop),
+                                             daemon=True))
+            watchers[-1].start()
         try:
             rc = child.wait()
+            end = time.time()
         finally:
             stop.set()
-        end = time.time()
+            if heat is not None:
+                heat.stop(noise)
+            for watcher in watchers:
+                watcher.join()
         rec = {"name": name, "mode": mode, "cmd": me["cmd"][:300], "cwd": me["cwd"], "queued": me["t"], "started": me["since"],
                "ended": end, "waited": round(me["waited"], 1), "ran": round(end - me["since"], 1), "status": rc}
         if cpu == "quiet":
@@ -947,26 +1157,40 @@ def run(name, mode, cmd, environ=None, s=None, cwd=None, desc=None, noise_file=N
             rec["noisy"] = noise_reasons(rec["noise"])
             if rec["noisy"]:
                 say("%s: the PC was busy while it measured (%s): run it again" % (name, "; ".join(rec["noisy"])))
+            if rec["noise"].get("gpu_slowed_for_heat"):
+                say("%s: an NVIDIA adapter on the host reported thermal slowdown while it measured (%s): "
+                    "check the numbers" % (name, json.dumps(rec["noise"])))
+            if rec["noise"].get("gpu_monitor", "not started") != "not started":
+                say("%s: the GPU heat worker did not end normally (%s): its readings, if any, may cover only part of "
+                    "the run" % (name, rec["noise"]["gpu_monitor"]))
         history_append(s, rec)
         return rc
     finally:
-        ended = child is None or child.poll() is not None
-        if not ended:
-            if common.WINDOWS:   # (the rest of its tree: the job object, at win_job_release)
-                child.terminate()
-            else:   # (everything the job started: a game whose supervisor a SIGTERM ends would run on)
-                end_job(me, scope=scoped)
+        try:   # (the worker's and the watchers' end first; the command and the ticket whatever they do)
+            stop.set()
+            if heat is not None:
+                heat.stop(noise)
+            for watcher in watchers:
+                if watcher.ident is not None:
+                    watcher.join()
+        finally:
+            ended = child is None or child.poll() is not None
+            if not ended:
+                if common.WINDOWS:   # (the rest of its tree: the job object, at win_job_release)
+                    child.terminate()
+                else:   # (everything the job started: a game whose supervisor a SIGTERM ends would run on)
+                    end_job(me, scope=scoped)
+                try:
+                    child.wait(10)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+            if job is not None:
+                procs.win_job_release(job, keep_running=ended)
             try:
-                child.wait(10)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait()
-        if job is not None:
-            procs.win_job_release(job, keep_running=ended)
-        try:
-            os.remove(os.path.join(qdir, "%d.json" % me["pid"]))
-        except OSError:
-            pass
+                os.remove(os.path.join(qdir, "%d.json" % me["pid"]))
+            except OSError:
+                pass
 
 
 def _keep_apart(s, qdir, me, child, cpu, timing_cpus, other_cpus, noise, stop):

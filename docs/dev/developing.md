@@ -245,6 +245,16 @@ your sandboxed game uses.
   limit (`NOISY` in `scripts/devtools/jobqueue.py`) is marked NOISY in `dev.py queue history`, and `dev.py ab` adds a
   **Noisy:** line naming it, judged on its measured stretch only (`--noise FILE` gives a caller the samples). Run a noisy
   run again; its numbers are not the change's.
+  A timed run's line in `dev.py queue history` says how busy the rest of the PC was and, for NVIDIA adapters on the host,
+  the maximum reported temperature and how many readings reported thermal slowdown (`gpu_temp_max`, `gpu_slowed_for_heat`
+  of `gpu_samples`; the run says so when it ends). `gpu_incomplete_samples` counts readings where any adapter's temperature
+  or slowdown reasons were unavailable, so a zero slowdown count need not mean all adapters were checked. The adapters are
+  read by a worker process the queue starts once the run's command has started: the first reading is about 5 s after that
+  worker has started and loaded NVIDIA's library, then one about every 5 s (each wait follows the reading before it), so a
+  run shorter than that has no reading. `gpu_monitor` says when that worker did not start (the run goes on without
+  readings) or did not end normally (`failed (exit code N)`, `terminated`, `killed`, `not stopped`, or `stop failed
+  (...)` when waiting for it or ending it raised): its readings then may cover only part of the run; the command's
+  status and history line stand. They may not include the rendering adapter.
 - **Nothing on a RAM file system.** Builds, game folders, work folders and test output go on a disk, never in `/tmp` or
   another tmpfs. The queue moves a job's `TMPDIR` off tmpfs, and `dev.py`'s builds refuse such a folder.
 - **One base per commit of main**, shared in your development folder's `bases/` ([where dev data

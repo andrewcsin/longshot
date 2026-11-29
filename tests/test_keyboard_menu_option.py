@@ -44,7 +44,6 @@ def main():
     assert 'hos_keyboard_counts,' in backend, 'the host table must wire the policy'
     assert backend.index('hos_binding_is_default,') < backend.index('hos_keyboard_counts,')
     assert '(keyboard_enabled[i] && held[i] && held_ok[i])' in tick, 'suppressed arrows must not repeat'
-    assert 'if (down && !held[i]) held_ok[i] = press[i];' in tick, 'a hold\'s acceptance is taken at its press'
     # the window records a press only when the row allowed it at that moment (the race fix this test runs)
     win = disp[disp.index('case WM_KEYDOWN: {'):disp.index('case WM_SYSKEYDOWN:')]
     assert 'if (first && (counts || way_out)) hos_vk_note_key_press((unsigned)wp);' in win, \
@@ -180,6 +179,14 @@ int main() {
     if (!drained(VK_UP)) fail("queued accepted hold was refused",VK_UP);
     fake_t += 400000000LL;
     if (!drained(VK_UP)) fail("queued accepted hold did not repeat",VK_UP);
+    drained();
+    // Windows may observe the down state one frame before WM_KEYDOWN records its accepted press.
+    fake_t=1000000000LL; mode=1; pad_count_now=1;
+    if (drained(VK_UP)) fail("down state without a queued press was accepted",VK_UP);
+    win_keydown(VK_UP);
+    if (!drained(VK_UP)) fail("late queued press was refused",VK_UP);
+    fake_t += 400000000LL;
+    if (!drained(VK_UP)) fail("late queued press did not permit repeat",VK_UP);
     drained();
     want_key=VK_F1; focused=false; win_keydown(VK_F1);
     if (drained()) fail("unfocused window accepted shortcut (queued)",VK_F1);

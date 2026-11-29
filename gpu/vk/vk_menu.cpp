@@ -5154,7 +5154,8 @@ void menu_tick() {
                        : keyboard_enabled[i] && down && !held[i];
         // (issue #1563) whether this hold was accepted when it went down: a press refused then must not start repeating
         // because a controller disconnected while the key stayed down (Auto's policy flipped under the hold)
-        if (down && !held[i]) held_ok[i] = press[i];
+        // The polled down state can precede the window's queued press by a frame on Windows.
+        if (down && (!held[i] || press[i])) held_ok[i] = press[i];
         held[i] = down;
         if (press[i]) pad_last = false;   // (the keys: their names in the prompts)
     }

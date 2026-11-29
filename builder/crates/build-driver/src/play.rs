@@ -35,10 +35,6 @@ use std::path::{Path, PathBuf};
 /// recomplauncher`; recomplauncher.json's `start.program`), and has in a version folder.
 pub const NAMES: [&str; 2] = ["Longshot.exe", "Longshot"];
 
-/// The Linux program's name before it was `Longshot`: a version folder or install from then (or a launcher that still
-/// installs by it) is found and plays by it too, the one fallback.
-pub const OLD_LINUX_NAME: &str = "Longshot.x86_64";
-
 /// The profile's file in a profile folder.
 pub const PROFILE_FILE: &str = launcher_profile::FILE;
 // (the code mods' stamp and the game folder it names: game_files::code_mods, the one rule the tools take too)

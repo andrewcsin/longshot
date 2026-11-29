@@ -531,6 +531,33 @@ fn bodies_past_the_limit_and_chunked_bodies() {
 }
 
 #[test]
+fn transfer_codings_are_chunked_last_or_refused() {
+    let (port, _) = http(|r, t| {
+        let te = match r.path.as_str() {
+            "/upper" => "Chunked",
+            "/gzip-last" => "chunked, gzip",
+            "/gzip-first" => "gzip, chunked",
+            _ => "chunked, chunked",
+        };
+        let head = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: {te}\r\nConnection: close\r\n\r\n");
+        let _ = t.write_all(head.as_bytes());
+        let _ = t.write_all(b"2\r\nhi\r\n0\r\n\r\n");
+        let _ = t.flush();
+    });
+    let mut h = H::local();
+    let origin = format!("https://a.test:{port}");
+    h.grant(1, true, std::slice::from_ref(&origin));
+    h.get(1, 1, &format!("{origin}/upper"));
+    assert_eq!(h.all(1)[1], EngineMsg::Data { binary: true, data: b"hi".to_vec() });
+    for (conn, path, says) in [(2, "gzip-last", "end in chunked"), (3, "gzip-first", "gzip"), (4, "twice", "twice")] {
+        h.get(conn, 1, &format!("{origin}/{path}"));
+        let (r, _, why) = h.closed(conn);
+        assert_eq!(r, NetResult::Failed, "{path}: {why}");
+        assert!(why.contains(says), "{path}: {why}");
+    }
+}
+
+#[test]
 fn informational_responses_and_heads_are_bounded() {
     let (port, _) = http(|r, t| {
         let one = b"HTTP/1.1 100 Continue\r\n\r\n";

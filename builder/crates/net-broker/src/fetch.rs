@@ -265,7 +265,12 @@ fn request(
         let mut location = String::new();
         let mut chunked = false;
         let mut length: Option<u64> = None;
+        let mut codings: Vec<String> = Vec::new();
         for hd in r.headers.iter() {
+            if hd.name.eq_ignore_ascii_case("transfer-encoding") {
+                let v = String::from_utf8_lossy(hd.value).to_ascii_lowercase();
+                codings.extend(v.split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()));
+            }
             let mut line = hd.name.as_bytes().to_vec();
             line.push(b':');
             line.extend_from_slice(hd.value);
@@ -273,9 +278,6 @@ fn request(
             let v = &k[k.find(": ").map_or(k.len(), |i| i + 2)..k.len() - 1];
             if k.starts_with("location: ") && v.len() <= crate::URL_MAX {
                 location = v.to_string();
-            }
-            if k.starts_with("transfer-encoding: ") {
-                chunked = v.rsplit(',').next().is_some_and(|c| c.trim().eq_ignore_ascii_case("chunked"));
             }
             if k.starts_with("content-length: ") {
                 let n: u64 = v
@@ -290,6 +292,19 @@ fn request(
             if headers.len() + k.len() <= HEADERS_MAX {
                 headers.push_str(&k); // (past the limit: left out)
             }
+        }
+        // (the transfer codings: chunked last, as the RFC has it, and none the fetch does not decode)
+        if let Some(last) = codings.last() {
+            if last != "chunked" {
+                return Err((NetResult::Failed, format!("a Transfer-Encoding that does not end in chunked ({last})")));
+            }
+            if let Some(c) = codings[..codings.len() - 1].iter().find(|c| *c != "chunked") {
+                return Err((NetResult::Failed, format!("the transfer coding {c}, which a fetch does not decode")));
+            }
+            if codings.len() > 1 {
+                return Err((NetResult::Failed, "chunked twice in the Transfer-Encoding".into()));
+            }
+            chunked = true;
         }
         rd.pos = end;
         rd.s.sock.deadline = Some(deadline);

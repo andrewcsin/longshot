@@ -389,12 +389,56 @@ class Windows(OnSystem):
             self.assertIn('"%s"' % lib, f.read())
         self.assertEqual(db.shell_line("A", r"C:\x y\it's"), r"$env:A = 'C:\x y\it''s'")
 
+    @staticmethod
+    def pe_dll(names):
+        """A PE32+ DLL's bytes as the linker lays them out where they matter here: the DOS header's e_lfanew, the COFF
+        header, the optional header's export directory, one section (.edata, its file offset apart from its RVA) and in it
+        the export directory, its name pointers and the names"""
+        import struct
+        va, raw = 0x3000, 0x400   # (the section's RVA and file offset differ, as in a real DLL)
+        strings, rvas = b"", []
+        names_at = va + 40   # (the name pointer table right after the export directory)
+        strings_at = names_at + 4 * len(names)
+        for n in names:
+            rvas.append(strings_at + len(strings))
+            strings += n.encode() + b"\0"
+        edata = struct.pack("<IIHHIIIIIII", 0, 0, 0, 0, 0, 1, len(names), len(names), 0, names_at, 0)
+        edata += b"".join(struct.pack("<I", r) for r in rvas) + strings
+        pe, opt_size = 0x80, 240
+        d = bytearray(raw + len(edata))
+        d[0:2] = b"MZ"
+        struct.pack_into("<I", d, 0x3C, pe)
+        d[pe:pe + 4] = b"PE\0\0"
+        struct.pack_into("<HHIIIHH", d, pe + 4, 0x8664, 1, 0, 0, 0, opt_size, 0x2022)
+        opt = pe + 24
+        struct.pack_into("<H", d, opt, 0x20B)
+        struct.pack_into("<I", d, opt + 108, 16)                      # (NumberOfRvaAndSizes)
+        struct.pack_into("<II", d, opt + 112, va, len(edata))         # (the export directory)
+        sec = opt + opt_size
+        d[sec:sec + 8] = b".edata\0\0"
+        struct.pack_into("<IIII", d, sec + 8, len(edata), va, len(edata), raw)
+        d[raw:] = edata
+        return bytes(d)
+
     def test_dll_exports(self):
-        text = ("\nThe Data Directory\n\nExport Table:\n DLL name: longshot_vk.dll\n Ordinal base: 1\n"
-                " Ordinal      RVA  Name\n       1 0x27cf70  mkwvk_close_asked\n       2 0x27cff0  mkwvk_init\n\n"
-                "The Import Tables:\n  lookup 0x1 time 0x0 fwd 0x0 name 0x2 addr 0x3\n")
-        self.assertEqual(db.dll_exports(text), {"mkwvk_close_asked", "mkwvk_init"})
-        self.assertEqual(db.dll_exports(text.replace("mkwvk_init", "other")), {"mkwvk_close_asked", "other"})
+        """The export table is read from the DLL itself, Python's standard library alone: tools.lock's llvm-mingw has no
+        llvm-objdump, so `dev.py d3d12` and `dev.py vk` stopped there on Windows after building the DLL"""
+        with tempfile.TemporaryDirectory() as tmp:
+            dll = os.path.join(tmp, "longshot_vk.dll")
+            with open(dll, "wb") as f:
+                f.write(self.pe_dll(["mkwvk_close_asked", "mkwvk_init"]))
+            self.assertEqual(db.dll_exports(dll), {"mkwvk_close_asked", "mkwvk_init"})
+            with mock.patch.object(shutil, "which", return_value=None):   # (no llvm-objdump anywhere)
+                db.check_dll_exports(dll)
+                with open(dll, "wb") as f:
+                    f.write(self.pe_dll(["mkwvk_close_asked", "other"]))
+                self.assertEqual(db.dll_exports(dll), {"mkwvk_close_asked", "other"})
+                with self.assertRaises(SystemExit):
+                    db.check_dll_exports(dll)
+                with open(dll, "wb") as f:
+                    f.write(b"MZ not a PE file")
+                with self.assertRaises(SystemExit):
+                    db.check_dll_exports(dll)
         with open(os.path.join(ROOT, "host", "rx_backend.c"), encoding="utf-8") as f:
             host = f.read()
         for name in db.RENDERER_EXPORTS:

@@ -564,11 +564,7 @@ def test_source():
           "the game takes each of its pipe ends once, from the builder's handles, kept from what it starts")
     named = block(broker, "static HANDLE client_file(Client *cl, const uint8_t *payload, size_t n, int *regular, long long *size) {")
     check("open_as_client(cl->pipe" in named and "FILE_ATTRIBUTE_REPARSE_POINT" in named and "FILE_TYPE_DISK" in named,
-          "a file a client names (a summary, a download) is opened as the client, a plain file on a disk")
-    perf = block(broker, "static int perf_send(Client *cl, const uint8_t *payload, size_t n, uint8_t *out) {")
-    check("client_file(" in perf and "perf_reports)" in perf and "--proto =https" in perf and "--disable" in perf and
-          "--location" not in perf and "broker_perf_allowed(" in perf,
-          "a performance summary goes to the stamp's perf_reports= address, https only, no redirect, within its limits")
+          "a file a client names (a download) is opened as the client, a plain file on a disk")
     save = block(broker, "static int save_download(Client *cl, const uint8_t *payload, size_t n, char *dir, size_t cap, int *where) {")
     save += block(broker, "static int save_counted(HANDLE f, long long size, const char *name, char *dir, size_t cap, wchar_t *wdir, int show, int *where) {")
     check("broker_win_download_take(" in save and "client_file(" in save and "CREATE_NEW" in save and

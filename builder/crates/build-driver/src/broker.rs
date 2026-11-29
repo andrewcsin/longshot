@@ -11,6 +11,11 @@
 //!   `trust.json` kept only when it narrows what the file holds, a grant taken back (`api::loader::trust::record`,
 //!   the game's own rule), written in place under the profile's edit lock. Code accepted and an unsafe grant added are
 //!   `refused`: the game may have been taken over. At most [`TRUST_MAX`] kept a run (`busy` after).
+//! - `perf_send` `{"path": "<a summary>"}`: a performance summary posted to the stamp's `perf_reports=` address (never
+//!   one the game names), with the system's curl (`crash::post`). The path is the builder's to check: a `.json` file of
+//!   at most 1 MiB directly in the game folder's `perf_pending/` (an organized folder's `diagnostics/perf_pending/`),
+//!   read without following a link and posted from the builder's own copy. One at a time and [`PERF_SENDS_MAX`] a run
+//!   (`busy`); `none` when the stamp names no address. Answers `{"status": <HTTP status, 0 none>}`.
 
 use crate::channel::OpError;
 use serde_json::{Value, json};
@@ -34,11 +39,19 @@ pub const TRUST_MAX: usize = api::loader::trust::RECORDS_MAX;
 /// How long `trust` waits for another edit of the profile to finish.
 const TRUST_WAIT: Duration = if cfg!(test) { Duration::from_millis(150) } else { Duration::from_secs(2) };
 
+/// The summaries `perf_send` posts a run, at most (host/broker_frame.h's `BROKER_PERF_SENDS_MAX`; the renderer keeps
+/// 48 waiting at most).
+pub const PERF_SENDS_MAX: usize = 64;
+/// The largest summary `perf_send` posts.
+const PERF_MAX: u64 = 1 << 20;
+
 /// The ops' state for one run of the game.
 #[derive(Default)]
 pub struct Broker {
     opened_at: Mutex<Option<Instant>>,
     trusted: Mutex<usize>,
+    /// (`perf_send`: one at a time, and how many went)
+    perf: Mutex<(bool, usize)>,
     copies: Mutex<Copies>,
 }
 
@@ -130,6 +143,14 @@ pub fn open_roots(game: &Path) -> Vec<PathBuf> {
             std::fs::canonicalize(&p).ok().filter(|r| r.is_dir())
         })
         .collect()
+}
+
+/// The stamp's `perf_reports=` address (https only).
+fn perf_address(game: &Path) -> Option<String> {
+    let mut stamp = String::new();
+    use std::io::Read;
+    std::fs::File::open(game.join("longshot_version.txt")).ok()?.take(16 << 10).read_to_string(&mut stamp).ok()?;
+    crash::names::stamp_address(&stamp, "perf_reports").filter(|a| a.starts_with("https://") && clean(a))
 }
 
 /// The stamp's `crash_issue=` address, its query and fragment cut: the issue page a crash's report links to.
@@ -241,6 +262,90 @@ impl Broker {
         }
     }
 
+    /// `perf_send`'s check (see the module's text): the summary's bytes and the address, or why not. Takes a send's
+    /// place (one at a time): [`Broker::perf_done`] lets it go.
+    pub fn perf_take(&self, game: Option<&Path>, args: &Value) -> Result<(Vec<u8>, String), OpError> {
+        let refused = |why: &str| Err(OpError::new("refused", why));
+        let Some(path) = args.get("path").and_then(Value::as_str) else {
+            return Err(OpError::new("bad_args", "perf_send takes args.path, a summary's file"));
+        };
+        if args.as_object().is_some_and(|a| a.len() != 1) || path.len() > URL_MAX || path.contains('\0') {
+            return Err(OpError::new("bad_args", "perf_send takes path alone"));
+        }
+        let Some(game) = game else { return refused("the builder does not know the game folder") };
+        let Some(address) = perf_address(game) else {
+            return Err(OpError::new("none", "the game's stamp names no perf_reports= address"));
+        };
+        let base = if game.join("data").join("image.bin").exists() { game.join("diagnostics") } else { game.to_path_buf() };
+        let Ok(pending) = std::fs::canonicalize(base.join("perf_pending")) else { return refused("no perf_pending folder") };
+        let Ok(real) = std::fs::canonicalize(path) else { return refused("no such file") };
+        let is_json = real.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("json"));
+        if real.parent() != Some(pending.as_path()) || !is_json {
+            return refused("only a summary of the game's perf_pending folder is sent");
+        }
+        let Ok(meta) = std::fs::metadata(&real) else { return refused("no such file") };
+        let Some(mut f) = open_nofollow(&real) else { return refused("the summary cannot be opened") };
+        match f.metadata() {
+            Ok(now) if now.is_file() && same_file(&meta, &now) && now.len() > 0 && now.len() <= PERF_MAX => {}
+            _ => return refused("not a plain file of at most 1 MiB"),
+        }
+        {
+            let mut p = self.perf.lock().unwrap_or_else(|p| p.into_inner());
+            if p.0 || p.1 >= PERF_SENDS_MAX {
+                return Err(OpError::new("busy", "a summary is being sent, or this run sent its share"));
+            }
+            *p = (true, p.1 + 1);
+        }
+        let mut bytes = Vec::new();
+        use std::io::Read;
+        if (&mut f).take(PERF_MAX + 1).read_to_end(&mut bytes).is_err() || bytes.is_empty() || bytes.len() as u64 > PERF_MAX
+        {
+            self.perf_done();
+            return refused("the summary cannot be read");
+        }
+        Ok((bytes, address))
+    }
+
+    /// `perf_send`'s post of what [`Broker::perf_take`] took, from the builder's own copy: the HTTP status, 0 none.
+    /// Lets the send's place go.
+    pub fn perf_post(&self, bytes: &[u8], address: &str) -> u16 {
+        let status = match self.own_file("json") {
+            Some(copy) => {
+                let status = if std::fs::write(&copy, bytes).is_ok() {
+                    crash::post::post(&copy, address, "longshot-perf").0
+                } else {
+                    0
+                };
+                let _ = std::fs::remove_file(&copy);
+                status
+            }
+            None => 0,
+        };
+        self.perf_done();
+        status
+    }
+
+    fn perf_done(&self) {
+        self.perf.lock().unwrap_or_else(|p| p.into_inner()).0 = false;
+    }
+
+    /// A new file's name in the builder's own folder (made at the first, private): `ext` its extension.
+    fn own_file(&self, ext: &str) -> Option<PathBuf> {
+        let mut c = self.copies.lock().unwrap_or_else(|p| p.into_inner());
+        if c.dir.is_none() {
+            let base = std::env::var_os("XDG_RUNTIME_DIR")
+                .map(PathBuf::from)
+                .filter(|b| b.is_absolute())
+                .unwrap_or_else(std::env::temp_dir);
+            let dir = base.join(format!("longshot-open-{}-{:x}", std::process::id(), rand_word()));
+            make_private_dir(&dir).ok()?;
+            c.dir = Some(dir);
+        }
+        let name = format!("own-{}.{ext}", c.seq);
+        c.seq += 1;
+        Some(c.dir.as_ref()?.join(name))
+    }
+
     fn mark(&self) {
         *self.opened_at.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
     }
@@ -253,24 +358,14 @@ impl Broker {
         if !now.is_file() || !same_file(meta, &now) || now.len() > COPY_MAX {
             return None;
         }
+        let ext = real.extension()?.to_str()?.to_ascii_lowercase();
+        let target = self.own_file(&ext)?;
         let mut c = self.copies.lock().unwrap_or_else(|p| p.into_inner());
-        if c.dir.is_none() {
-            let base = std::env::var_os("XDG_RUNTIME_DIR")
-                .map(PathBuf::from)
-                .filter(|b| b.is_absolute())
-                .unwrap_or_else(std::env::temp_dir);
-            let dir = base.join(format!("longshot-open-{}-{:x}", std::process::id(), rand_word()));
-            make_private_dir(&dir).ok()?;
-            c.dir = Some(dir);
-        }
         while c.made.len() >= COPIES {
             if let Some(old) = c.made.pop_front() {
                 let _ = std::fs::remove_file(old);
             }
         }
-        let ext = real.extension()?.to_str()?.to_ascii_lowercase();
-        let target = c.dir.as_ref()?.join(format!("open-{}.{ext}", c.seq));
-        c.seq += 1;
         let mut to = std::fs::OpenOptions::new().write(true).create_new(true).open(&target).ok()?;
         use std::io::Read;
         let copied = std::io::copy(&mut (&mut from).take(COPY_MAX), &mut to);
@@ -360,6 +455,29 @@ fn dir_same(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn perf_send_takes_a_summary_of_perf_pending_alone() {
+        let game = std::env::temp_dir().join(format!("build-driver-perf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&game);
+        std::fs::create_dir_all(game.join("perf_pending")).unwrap();
+        std::fs::write(game.join("perf_pending").join("1.json"), b"{\"s\":1}").unwrap();
+        std::fs::write(game.join("logs.json"), b"{}").unwrap();
+        let b = Broker::default();
+        let ask = |p: &Path| json!({"path": p.to_str().unwrap()});
+        let sum = game.join("perf_pending").join("1.json");
+        assert_eq!(b.perf_take(Some(&game), &ask(&sum)).unwrap_err().code, "none", "no address in the stamp");
+        std::fs::write(game.join("longshot_version.txt"), "perf_reports=https://api.example.org/perf\n").unwrap();
+        let (bytes, address) = b.perf_take(Some(&game), &ask(&sum)).expect("a summary");
+        assert_eq!((bytes.as_slice(), address.as_str()), (&b"{\"s\":1}"[..], "https://api.example.org/perf"));
+        assert_eq!(b.perf_take(Some(&game), &ask(&sum)).unwrap_err().code, "busy", "one at a time");
+        b.perf_done();
+        assert_eq!(b.perf_take(Some(&game), &ask(&game.join("logs.json"))).unwrap_err().code, "refused");
+        let up = game.join("perf_pending").join("..").join("logs.json");
+        assert_eq!(b.perf_take(Some(&game), &ask(&up)).unwrap_err().code, "refused");
+        assert_eq!(b.perf_take(None, &ask(&sum)).unwrap_err().code, "refused");
+        let _ = std::fs::remove_dir_all(&game);
+    }
 
     #[test]
     fn trust_keeps_a_grant_taken_back_and_refuses_a_widening() {

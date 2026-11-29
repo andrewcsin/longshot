@@ -77,7 +77,7 @@ const char *hos_nfc_name(int index);
 int hos_nfc_tap(int index);
 int hos_nfc_state(void);
 const char *hos_nfc_dir(void);
-int hos_broker_perf_send(const char *path);   /* (host/broker.h: the process sandbox's broker) */
+int hos_broker_perf_send(const char *path);   /* (host/broker.h: the builder's perf_send) */
 int hos_broker_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
 int hos_broker_open(const char *what);
 int hos_nfc_scan(int start);

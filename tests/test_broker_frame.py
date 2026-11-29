@@ -11,11 +11,10 @@ running:
   own crash window's send and systemd scope until 2026-11-24, reserved: named in no enum, served by neither broker, never
   reused;
 - host/broker.c itself, built with HOS_BROKER_TEST (the programs it would start only recorded): BROKER_OPEN answered
-  BROKER_E_NONE (the builder's `open` now: build_driver::broker's tests); BROKER_TRUST answered BROKER_E_NONE
-  too (the builder's `trust`); a net channel for the game's channel
+  BROKER_E_NONE (the builder's `open` now: build_driver::broker's tests); BROKER_TRUST and BROKER_PERF_SEND
+  answered BROKER_E_NONE too (the builder's `trust` and `perf_send`); a net channel for the game's channel
   only, one at a time, served by mods' network engine on a thread of the broker's (its HELLO answered), and another once
-  it closed, when host/broker_net.c is in the tree (else BROKER_E_NONE); a
-  performance summary's curl to the stamp's perf_reports= address only, a plain file under 1 MiB, one at a time; a file
+  it closed, when host/broker_net.c is in the tree (else BROKER_E_NONE); a file
   saved in the player's Downloads folder (user-dirs.dirs' or ~/Downloads) under a name of Longshot's only, never over a
   link, the folder opened after, one every 2 s; the names and the user-dirs.dirs reading themselves;
 - the Windows broker's messages, which name a file instead of handing it beside the message (host/broker_windows.c,
@@ -24,7 +23,6 @@ running:
   path and a NUL refused as frames; the download's answer (where, the folder) put and taken, and broken answers refused;
 - MkwVkHost's version 51: the broker's three functions, then versions 54's, 55's and 56's, in the struct and in
   host/rx_backend.c's table (tests/vk_host_members.py: together, in version order);
-- curl's status after the body (--write-out), and a body that holds the marker's text itself.
 
     python -I -B tests/test_broker_frame.py [--cc gcc]
 """
@@ -68,7 +66,6 @@ static int failed;
 
 /* host/broker.c's, built with HOS_BROKER_TEST */
 int net_channel(int c);
-int perf_send(int c, int fd);
 int save_download(const uint8_t *payload, size_t n, int fd, char *dir, size_t cap, int *where);
 void hos_broker_test_setup(const char *game_dir);
 void hos_broker_test_open_again(void);
@@ -207,18 +204,6 @@ static void socketpair_frames(void) {
 }
 
 
-static void curl_status(void) {
-    size_t body = 0;
-    const char a[] = "{\"ok\":true}\n@@status 201";
-    CHECK("status", broker_curl_status(a, strlen(a), &body) == 201 && body == 11);
-    const char b[] = "x\n@@status 999 \n@@status 500";
-    CHECK("the last marker", broker_curl_status(b, strlen(b), &body) == 500 && body == strlen(b) - 13);
-    const char c[] = "no marker";
-    CHECK("no status", broker_curl_status(c, strlen(c), &body) == 0 && body == 0);
-    const char d[] = "\n@@status 000";
-    CHECK("no answer", broker_curl_status(d, strlen(d), &body) == 0);
-}
-
 /* host/broker.c's own handlers, over a game folder made in game_dir */
 static void broker_c(const char *game_dir) {
     char path[4096];
@@ -259,18 +244,6 @@ static void broker_c(const char *game_dir) {
     CHECK("broker a net channel again once the last closed", again >= 0);
     if (again >= 0) close(again);
 #endif
-    /* performance summaries */
-    snprintf(path, sizeof path, "%s/perf_pending/1.json", game_dir);
-    FILE *pf = fopen(path, "w");
-    fputs("{\"s\":1}", pf);
-    fclose(pf);
-    int sum = open(path, O_RDONLY);
-    runs = 0;
-    CHECK("broker a summary goes", perf_send(-1, sum) == -1 && runs == 1);
-    CHECK("broker its curl to the stamp's perf address", strstr(last_run, "--proto =https") && strstr(last_run, "--disable") &&
-                                                         strlen(last_run) > 28 && !strcmp(last_run + strlen(last_run) - 28, "https://api.example.org/perf"));
-    CHECK("broker one summary at a time", perf_send(-1, sum) == BROKER_E_BUSY);
-    close(sum);
     /* a file saved in Downloads */
     char where_dir[4096];
     int where = -1;
@@ -320,9 +293,6 @@ static void downloads_text(void) {
     CHECK("xdg no line", !broker_xdg_download_dir("XDG_MUSIC_DIR=\"$HOME/Music\"\n", "/home/p", out, sizeof out));
     CHECK("names", broker_download_name_ok("longshot-pipelines-2026-11-20.zip", 33) && !broker_download_name_ok("longshot-a.zi", 13) &&
                    !broker_download_name_ok("longshot-a.zip\0x", 16));
-    CHECK("perf allowed", broker_perf_allowed(1, 10, 1, 0, 0) == BROKER_OK && broker_perf_allowed(1, (1 << 20) + 1, 1, 0, 0) == BROKER_E_POLICY &&
-                          broker_perf_allowed(1, 10, 0, 0, 0) == BROKER_E_NONE && broker_perf_allowed(1, 10, 1, 0, 64) == BROKER_E_BUSY &&
-                          broker_perf_allowed(0, 10, 1, 0, 0) == BROKER_E_POLICY);
 }
 
 static void windows_messages(void) {
@@ -380,7 +350,6 @@ int main(int argc, char **argv) {
     windows_messages();
     framing();
     socketpair_frames();
-    curl_status();
     downloads_text();
     if (argc > 1) broker_c(argv[1]);
     return failed;
@@ -455,7 +424,7 @@ def main():
     bad = [l for l in lines if l.startswith("FAIL")]
     if bad or out.returncode:
         raise SystemExit("FAIL: " + "; ".join(bad or ["the driver ended with %d" % out.returncode]))
-    if len(lines) < 80:
+    if len(lines) < 70:
         raise SystemExit("FAIL: only %d checks ran" % len(lines))
     print("PASS: %d checks of the broker's framing, its JSON and its rules for what it opens, "
           "sends and saves" % len(lines))

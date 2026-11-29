@@ -31,7 +31,7 @@ pub const LINE_MAX: usize = frame::MESSAGE_MAX;
 #[path = "../../../../builder/crates/build-core/src/frame.rs"]
 pub(crate) mod frame;
 /// The ops the game may send (mod-ops.md, the "Game" column, and the builder's own `restart_to_apply` and `cancel`).
-pub const GAME_OPS: [&str; 15] = [
+pub const GAME_OPS: [&str; 16] = [
     "set_mods",
     "sources",
     "search",
@@ -47,6 +47,7 @@ pub const GAME_OPS: [&str; 15] = [
     "cancel",
     "open",
     "trust",
+    "perf_send",
 ];
 /// How long a blocking call ([`Link::call`]) waits for its answer.
 const CALL_WAIT: Duration = Duration::from_secs(30);
@@ -264,10 +265,15 @@ impl Link {
 
     /// Sends `op` and waits for its answer (at most half a minute): for the builder's own `restart_to_apply`.
     pub fn call(&self, op: &str, args: Value) -> Result<Value, Refusal> {
+        self.call_for(op, args, CALL_WAIT)
+    }
+
+    /// [`Link::call`], waiting up to `wait` for the answer.
+    pub fn call_for(&self, op: &str, args: Value, wait: Duration) -> Result<Value, Refusal> {
         let id = self.request(op, args)?;
         let mut st = self.shared.lock();
         st.calls.insert(id);
-        let deadline = std::time::Instant::now() + CALL_WAIT;
+        let deadline = std::time::Instant::now() + wait;
         loop {
             if let Some(at) = st.answers.iter().position(|a| a.id == id) {
                 st.calls.remove(&id);
@@ -435,6 +441,9 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
         "trust" if a.len() != 3 || ["id", "key", "value"].iter().any(|k| !a.get(*k).is_some_and(Value::is_string)) => {
             return refused("trust takes id, key and value alone, three strings".into());
         }
+        "perf_send" if a.len() != 1 || !a.get("path").is_some_and(Value::is_string) => {
+            return refused("perf_send takes path alone, a summary's file".into());
+        }
         "request_trust" if a.keys().any(|k| k != "id" && k != "permissions") => {
             return refused("request_trust takes the mod's id and the permissions to grant".into());
         }
@@ -493,6 +502,32 @@ pub unsafe extern "C" fn game_builder_trust(
         Err(r) if r.code == "mod_tooling_missing" => -1,
         Err(r) => {
             host_sys::log::info(&format!("trust: {id}: {key} not kept ({}: {})", r.code, r.text));
+            0
+        }
+    }
+}
+
+/// The builder's `perf_send` (build_driver::broker: a summary of the game folder's `perf_pending/` posted to the
+/// stamp's address): the HTTP status, 0 none (refused, busy or no answer), -1 when the game has no channel to a builder
+/// or the stamp names no address. `host/broker.h` `hos_broker_perf_send`, the renderer's sender thread (it waits up to
+/// 45 s: curl's 30 and the channel's).
+///
+/// # Safety
+///
+/// `path` is null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_builder_perf_send(path: *const core::ffi::c_char) -> core::ffi::c_int {
+    let Some(l) = link() else { return -1 };
+    if path.is_null() {
+        return 0;
+    }
+    // SAFETY: the caller's contract.
+    let Ok(path) = unsafe { core::ffi::CStr::from_ptr(path) }.to_str() else { return 0 };
+    match l.call_for("perf_send", json!({ "path": path }), Duration::from_secs(45)) {
+        Ok(v) => v.get("status").and_then(Value::as_u64).and_then(|s| core::ffi::c_int::try_from(s).ok()).unwrap_or(0),
+        Err(r) if r.code == "mod_tooling_missing" || r.code == "none" => -1,
+        Err(r) => {
+            host_sys::log::info(&format!("perf_send: not sent ({}: {})", r.code, r.text));
             0
         }
     }

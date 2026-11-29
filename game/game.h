@@ -577,6 +577,10 @@ int game_builder_open(const char *what);
    profile's trust.json, kept only when it narrows the file (a grant taken back). 1 kept, 0 not, -1 no channel to a
    builder. Any thread but a frame's (it waits for the answer) */
 int game_builder_trust(const char *id, const char *key, const char *value);
+/* The builder's `perf_send` (builder_link.rs; build_driver::broker): a summary file of the game folder's perf_pending/
+   (UTF-8 path) posted to the stamp's perf_reports= address: the HTTP status, 0 none, -1 no channel to a builder or no
+   address. Waits up to 45 s */
+int game_builder_perf_send(const char *path);
 
 #ifdef __cplusplus
 }

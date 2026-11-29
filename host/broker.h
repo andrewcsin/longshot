@@ -34,9 +34,10 @@ int hos_broker_net_channel(void);
    broker runs or not: a session bus is Linux's (D-Bus), and the Windows broker has none to filter */
 #define HOS_BROKER_NOT_ON_WINDOWS (-2)
 int hos_broker_dbus_proxy(char *out, size_t cap);
-/* (the renderer, MkwVkHost.broker_perf_send) a performance summary's file posted by the broker, on a channel of its own so
-   the game's is not held while it waits: the HTTP status, 0 no answer (or refused), -1 no broker (the renderer posts it
-   itself). path: UTF-8 (Windows: the broker opens it as the confined game, by its whole path) */
+/* (the renderer, MkwVkHost.broker_perf_send) a performance summary's file of the game folder's perf_pending/ posted by the
+   builder (its channel's `perf_send`, build_driver::broker; game/game.h game_builder_perf_send), which checks the path and
+   reads the stamp's perf_reports= itself: the HTTP status, 0 no answer (or refused), -1 no builder or no address (the
+   renderer posts it itself). path: UTF-8, made whole here */
 int hos_broker_perf_send(const char *path);
 /* (the renderer, MkwVkHost.broker_save_download) size bytes at data saved by the broker as name (a name of Longshot's:
    longshot-<...>.zip) in the player's Downloads folder, the folder opened when show: 1 saved (dir: the folder, *where 0

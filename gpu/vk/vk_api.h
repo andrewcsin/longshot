@@ -461,14 +461,15 @@ typedef struct MkwVkHost {
     void (*game_options_value)(const char *key, char *out, size_t cap);
     int (*game_options_has)(const char *key);
     const GamePassList *(*game_post_passes)(void);
-    /* (version 51, longshot) what the renderer asks the process sandbox's broker for, every run being confined (host/broker.c,
-       host/broker_windows.c; docs/dev/reference/sandbox.md#the-broker), each -1 when no broker serves the game (HOS_SANDBOX=0,
-       or a run the system could not confine: the renderer then does it itself, as before). broker_perf_send: a performance
+    /* (version 51, longshot) what the renderer asks of the game's broker for, every run being confined: the builder's ops
+       over the game's channel (broker_perf_send, broker_open: build_driver::broker) or the C broker's (host/broker.c,
+       host/broker_windows.c; docs/dev/reference/sandbox.md#the-broker), each -1 when none serves the game (the renderer then
+       does it itself, as before). broker_perf_send: a performance
        summary's file (path, UTF-8) posted to longshot_version.txt's perf_reports= address: the HTTP status, 0 no answer.
        broker_save_download: size bytes at data saved as name (longshot-<...>.zip) in the player's Downloads folder, else the
        home folder (*where 1), the folder opened when show: 1 saved, the folder in dir (cap bytes), 0 refused or failed.
        broker_open: a https link under Longshot's pages opened in the browser: 1 opened, 0 not. Any thread but a frame's: each
-       waits for the broker's answer (a summary's send up to 15 s) */
+       waits for the answer (a summary's send up to 45 s) */
     int (*broker_perf_send)(const char *path);
     int (*broker_save_download)(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
     int (*broker_open)(const char *what);

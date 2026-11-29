@@ -254,9 +254,10 @@ The mods' channel (`BROKER_NET_CHANNEL`) is the same on Linux and on Windows. Co
 live here too. The updater is the launcher's, which is not confined.
 
 - **Performance summaries** (the launcher's *Send performance statistics*): `gpu/vk/perf_report.cpp` hands the summary's
-  file to the broker (`MkwVkHost.broker_perf_send`), which posts it with the system's curl to the stamp's `perf_reports=`
-  address, as the renderer does unconfined: https only, no redirect, a plain file of at most 1 MiB, one at a time, 64 a
-  run. The answer's status decides what the renderer keeps, as before.
+  file to the builder (`MkwVkHost.broker_perf_send`: the `perf_send` op of the game's channel, both OSes), which checks
+  that it is a `.json` file directly in the game folder's `perf_pending/`, reads it without following a link and posts
+  its own copy with the system's curl to the stamp's `perf_reports=` address (`crash::post`): https only, no redirect, at
+  most 1 MiB, one at a time, 64 a run. The answer's status decides what the renderer keeps, as before.
 - **Saving a file in Downloads** (the Insert menu's *Save my pipeline list*): the renderer hands the zip to the broker
   (`MkwVkHost.broker_save_download`), as a memory file beside the request. The broker saves it in the Downloads folder
   your desktop names (`user-dirs.dirs`, else `~/Downloads`, else your home folder), under a name of Longshot's only
@@ -499,13 +500,9 @@ unconfined (move the game to an NTFS drive, or `HOS_SANDBOX=0`).
 (its script mods held), or files on a drive with no permissions left unprotected. Nothing when the game is confined whole.
 
 **The broker** (`host/broker_windows.c`) speaks the same messages as Linux's, over a named pipe whose permissions name
-the container alone and that only a process in the game's job and container may use: the player's files (`BROKER_FILE`, above), opening links and the log folders, taking a grant back in the profile's `trust.json`, mods' network and local IPC (the engine of `host/broker_net.c`, on a channel of
-its own: a local endpoint's pipe, which a container cannot open, is opened there), performance summaries and the Downloads folder (each file opened as the game would open it, so the broker reads nothing the game could not):
+the container alone and that only a process in the game's job and container may use: the player's files (`BROKER_FILE`, above), mods' network and local IPC (the engine of `host/broker_net.c`, on a channel of
+its own: a local endpoint's pipe, which a container cannot open, is opened there) and the Downloads folder (each file opened as the game would open it, so the broker reads nothing the game could not):
 
-- **A performance summary** is named by its path, which the broker opens as the game (impersonating it), then posts as
-  Linux's broker does: the system's `curl.exe`, the stamp's `perf_reports=` address, https only, no redirect, a plain file
-  of at most 1 MiB, one at a time, 64 a run. The game asks on a second connection of its own to the pipe, so a send's
-  wait never holds its main channel.
 - **A download** (*Save my pipeline list*): the game writes the zip to a file of its own temp folder (the user folder's
   `temp\`), and names it, the file's name and whether to show it in the request (`broker_win_download_put`). The broker
   opens that file as the game, then saves it in the shell's Downloads folder (else your profile folder) under a name of

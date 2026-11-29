@@ -15,8 +15,8 @@
 //! builder {"event":"profile_changed"}
 //! ```
 //!
-//! The built-in ops: `hello`, `profile`, `set_mods`, `restart_to_apply`, `cancel`, and the broker's `open` and
-//! `trust` ([`crate::broker`]). Every other op is the hook's
+//! The built-in ops: `hello`, `profile`, `set_mods`, `restart_to_apply`, `cancel`, and the broker's `open`,
+//! `trust` and `perf_send` ([`crate::broker`]). Every other op is the hook's
 //! ([`crate::modhook::serve`], which also names them in `hello`'s `ops`). A request that is not one of those, or a name
 //! that is none, is `unknown_op`. Rules: a message is at most [`LINE_MAX`] bytes (a longer one, or a frame that breaks
 //! the framing's rules, closes the channel), at
@@ -50,7 +50,7 @@ pub fn stamp_matches(game: &str, builder: &str) -> bool {
 }
 
 /// The ops the builder answers itself.
-pub const BUILT_IN: [&str; 7] = ["hello", "profile", "set_mods", "restart_to_apply", "cancel", "open", "trust"];
+pub const BUILT_IN: [&str; 8] = ["hello", "profile", "set_mods", "restart_to_apply", "cancel", "open", "trust", "perf_send"];
 /// How long `set_mods` waits for another edit of the profile to finish.
 const EDIT_WAIT: Duration = if cfg!(test) { Duration::from_millis(150) } else { Duration::from_secs(2) };
 
@@ -350,6 +350,17 @@ pub fn serve_with(
                 let r = Reply::of(shared.broker.trust(&shared.cfg.profile, &args));
                 shared.send(&r.line(Some(id)));
             }
+            "perf_send" => match shared.broker.perf_take(shared.cfg.game.as_deref(), &args) {
+                // (curl takes up to 30 s: posted on a thread of its own, the channel served meanwhile)
+                Ok((bytes, address)) => {
+                    let s = shared.clone();
+                    std::thread::spawn(move || {
+                        let status = s.broker.perf_post(&bytes, &address);
+                        s.send(&Reply::Ok(json!({ "status": status })).line(Some(id)));
+                    });
+                }
+                Err(e) => shared.send(&Reply::of(Err(e)).line(Some(id))),
+            },
             "restart_to_apply" => {
                 shared.restart.store(true, Ordering::SeqCst);
                 shared.send(&Reply::Ok(json!({})).line(Some(id)));

@@ -100,8 +100,11 @@ NGX_RECORD_CALL = re.compile(r"\b(?:NGX_(?:VULKAN_\w+_EXT|VK_\w+_DLSSG)|NVSDK_NG
                              r"|\bd\s*\.\s*(?:create|evaluate)\s*\(\s*d\s*\.\s*model_(?:create|evaluate)\b")
 FFX_RECORD_CALL = re.compile(r"\bl\s*\.\s*dispatch\s*\(")   # (AMD FidelityFX's ffxDispatch, through its loaded pointer: its own commands into cmd)
 XESS_RECORD_CALL = re.compile(r"\bl\s*\.\s*execute\s*\(")   # (Intel XeSS's xessVKExecute, through its loaded pointer: its own commands into cmd)
+# (and the ray tracing's acceleration structure builds, vk_rt.cpp: r.build, through its own loaded pointer: the builds
+# record into cmd as the driver's own do)
+RT_RECORD_CALL = re.compile(r"\br\s*\.\s*build\s*\(")
 OPAQUE_RECORD_CALL = re.compile(UI_RECORD_CALL.pattern + "|" + NGX_RECORD_CALL.pattern + "|" + FFX_RECORD_CALL.pattern + "|" +
-                                XESS_RECORD_CALL.pattern + r"|\bnr_(?:create|evaluate)_feature\s*\(")
+                                XESS_RECORD_CALL.pattern + "|" + RT_RECORD_CALL.pattern + r"|\bnr_(?:create|evaluate)_feature\s*\(")
 B_DIRECT_BEFORE = re.compile(r"::\s*mkwvk\s*::\s*rec\s*::\s*boundary\s*\(\s*::\s*mkwvk\s*::\s*rec\s*::\s*B_DIRECT\s*\)\s*;\Z")
 
 

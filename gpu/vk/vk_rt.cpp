@@ -576,7 +576,7 @@ int build_mesh(Rt& r, VkCommandBuffer cmd, const RtDraw& d, Mesh& out) {
     const VkAccelerationStructureBuildRangeInfoKHR* ranges = &range;
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (miojo: the build goes through its own pointer, not vk_work.h: what the recorder holds reaches cmd first)
     r.build(cmd, 1, &bi, &ranges);
-    note_work();
+    note_other_work();   // (the build's commands, which vk_work.h does not see: the next full_barrier is not left out)
     full_barrier(cmd, "barrier (rt mesh)");
     if (own) later(r, in);
     lap(3);
@@ -766,7 +766,7 @@ uint32_t build_skinned(Rt& r, VkCommandBuffer cmd, uint64_t now, int slot) {
     const VkAccelerationStructureBuildRangeInfoKHR* ranges = &range;
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (miojo: the build goes through its own pointer, not vk_work.h: what the recorder holds reaches cmd first)
     r.build(cmd, 1, &bi, &ranges);
-    note_work();
+    note_other_work();   // (the build's commands, which vk_work.h does not see: the next full_barrier is not left out)
     full_barrier(cmd, "barrier (rt actors)");
     r.skin_triangles = triangles, r.skin_draws = r.poses.size();
     r.skin_indices = in.address + vbytes, r.skin_normals = in.address + vbytes + ni * 4;
@@ -1607,7 +1607,7 @@ void rt_frame(VkCommandBuffer cmd, const float view_proj[16], VkImageView color,
     const VkAccelerationStructureBuildRangeInfoKHR* ranges = &range;
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (miojo: the build goes through its own pointer, not vk_work.h: what the recorder holds reaches cmd first)
     r.build(cmd, 1, &bi, &ranges);
-    note_work();
+    note_other_work();   // (the build's commands, which vk_work.h does not see: the next full_barrier is not left out)
     full_barrier(cmd, "barrier (rt scene)");
 
     {   // (for the game's occlusion pass at the start of the next frame: this frame's camera and depth)

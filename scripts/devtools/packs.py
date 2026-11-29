@@ -108,7 +108,7 @@ STAMPED_SOURCES = ("host/version.c", "gpu/vk/vk_version.cpp")
 BUILT = ("builder/", "Cargo.toml", "Cargo.lock", "longshot-rs/", "host/", "game/", "gpu/", "third_party/", "assets/profiles/", "assets/pipeline_states/", "assets/prompt_faces/",
          "assets/longshot.png", "assets/longshot.ico", "assets/addresses.ini", "VERSION")
 HEADERS = (".h", ".hpp", ".hh", ".inc", ".inl")
-SOURCES = (".c", ".cc", ".cpp") + HEADERS
+SOURCES = (".c", ".cc", ".cpp", ".S") + HEADERS   # (.S: hand-written x86-64 kernels, build-compile plan.rs asm_units)
 # (what the game writes beside itself while it runs, never a build's output: settings, logs and reports, and the markers of a
 # skipped preparation and of a slow load (vk_main.cpp, vk_draw.cpp); not seeded either)
 WRITTEN_IN_PLAY = ("longshot_options.ini", "longshot_log.txt", "longshot_log.1.txt", "longshot_driver_faults.txt",

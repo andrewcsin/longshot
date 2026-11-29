@@ -21,6 +21,9 @@
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
+#if defined(__x86_64__)
+#include "asm/ranges.h"   /* (lsasm_sort_ranges: hos_gpu_guest_ranges' sort on x86-64) */
+#endif
 
 void hos_system_event_init(uint64_t key, int autoclear);
 void hos_system_event_signal(uint64_t key);
@@ -174,12 +177,16 @@ void hos_gpu_track(uint64_t guest, uint64_t size, int on) {
 /* The guest memory the GPU can reach (every mapping's guest range, merged, page aligned), for the renderer's change
    tracking: GetWriteWatch over the whole guest arena cost ~2.5 ms a call, and the GPU only reads these. Returns
    the number of ranges (at most max) written to out as {start, end} pairs. */
-static int cmp_range(const void *a, const void *b) {
+static int cmp_range(const void *a, const void *b) {   /* (the sort by start with qsort: other CPUs, or no scratch list) */
     const uint64_t x = ((const uint64_t *)a)[0], y = ((const uint64_t *)b)[0];
     return x < y ? -1 : x > y;
 }
 int hos_gpu_guest_ranges(uint64_t (*out)[2], int max) {
     static uint64_t (*merged)[2];
+#if defined(__x86_64__)
+    static uint64_t (*sorting)[2];   /* (lsasm_sort_ranges' second list, grown with merged) */
+    static int capsorting;
+#endif
     static int nmerged, capmerged;
     LOCK();
     if (maps_changed) {
@@ -187,14 +194,30 @@ int hos_gpu_guest_ranges(uint64_t (*out)[2], int max) {
         const int nall = nmaps + ntracked;   /* (the GPU mappings and the native NVN pools) */
         if (capmerged < nall) {
             capmerged = nall + 64;
-            merged = (uint64_t (*)[2])realloc(merged, (size_t)capmerged * sizeof *merged);
+            merged = (uint64_t (*)[2])hos_xrealloc(merged, (size_t)capmerged * sizeof *merged, "GPU ranges");
         }
         for (int i = 0; i < nmaps; i++) {
             merged[i][0] = maps[i].guest & ~0xFFFULL;
             merged[i][1] = (maps[i].guest + maps[i].size + 0xFFF) & ~0xFFFULL;
         }
         for (int i = 0; i < ntracked; i++) merged[nmaps + i][0] = tracked[i].lo, merged[nmaps + i][1] = tracked[i].hi;
+        /* (longshot) by start. On x86-64: lsasm_sort_ranges (host/asm/ranges.S), a merge sort with no comparison call
+           (qsort calls a comparison function at each compare). It is stable, qsort is not: the ranges that start
+           together come in any order from qsort, and the merge below makes the same ones of them in any order (one
+           starts the range, the others reach to their ends: an end is never below its start). Other CPUs: qsort */
+#if defined(__x86_64__)
+        /* (its scratch list through plain realloc, not hos_xrealloc: refused at the commit limit, that tries again for
+           up to 5 s with this lock held, and every mapping change and lookup waits. Refused, qsort sorts in place this
+           time, and the next change asks again) */
+        if (capsorting < nall) {
+            uint64_t (*grown)[2] = (uint64_t (*)[2])realloc(sorting, (size_t)capmerged * sizeof *sorting);
+            if (grown) sorting = grown, capsorting = capmerged;
+        }
+        if (capsorting >= nall) lsasm_sort_ranges(merged, sorting, (size_t)nall);
+        else qsort(merged, (size_t)nall, sizeof *merged, cmp_range);
+#else
         qsort(merged, (size_t)nall, sizeof *merged, cmp_range);
+#endif
         nmerged = 0;
         /* ranges less than 16 MB apart are one: a GetWriteWatch call costs about what 16 MB of range does, and
            TOTK maps ~4000 pieces */

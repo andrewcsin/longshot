@@ -13,8 +13,8 @@ use std::process::Command;
 /// The folders the fingerprint covers, under the root.
 const SOURCES: [&str; 3] = ["host", "gpu", "builder/crates"];
 /// The files it covers in them: what an `#include` can name, the shaders, the builder's Rust.
-const EXTS: [&str; 16] =
-    ["c", "cc", "cpp", "h", "hpp", "inc", "inl", "def", "py", "glsl", "comp", "vert", "frag", "spv", "rs", "toml"];
+const EXTS: [&str; 17] =
+    ["c", "cc", "cpp", "S", "h", "hpp", "inc", "inl", "def", "py", "glsl", "comp", "vert", "frag", "spv", "rs", "toml"];
 
 /// The release's name.
 pub fn release(root: &Path, env: Option<&str>) -> String {

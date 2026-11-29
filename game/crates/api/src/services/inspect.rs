@@ -116,6 +116,13 @@ impl LogRings {
         *total += 1;
     }
 
+    /// How many lines all the mods ever pushed: moves on with each line kept.
+    #[must_use]
+    pub fn count_all(&self) -> u64 {
+        let g = self.rings.lock().unwrap_or_else(PoisonError::into_inner);
+        g.rings.iter().map(|r| r.2).sum()
+    }
+
     /// How many lines mod `id` ever pushed (what [`LogRings::lines_since`] counts from).
     #[must_use]
     pub fn count(&self, id: &ModId) -> u64 {

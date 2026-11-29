@@ -43,7 +43,7 @@ struct Pending {
 }
 
 /// The menu's questions as the game keeps them.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct MenuFlow {
     preview: Option<Pending>,
     /// The size a kept preview runs with now (the start's until one is kept).

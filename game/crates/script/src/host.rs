@@ -40,6 +40,20 @@ pub struct QuickJsHost {
     /// The mods stopped by the loader since the last reap: the reap tells it of them, as of the mods that stopped
     /// themselves.
     stopped_now: Vec<(ModId, api::script::Stop)>,
+    /// Each event's listener name, as a fault names it (`bind::listener_where`): made once, not each fire.
+    listener_names: Vec<Option<Rc<str>>>,
+    /// `HOS_EVENT_STATS=1`: the events that reached a listener, counted, and logged once after
+    /// [`EVENT_STATS_AFTER`] frames: which still fire in steady play.
+    event_stats: Option<EventStats>,
+}
+
+/// Frames after which the event counts are logged (`HOS_EVENT_STATS`).
+const EVENT_STATS_AFTER: u64 = 3600;
+
+/// The events fired to a listener since the counts began: (event, fires, listeners' calls).
+struct EventStats {
+    from: u64,
+    fires: std::collections::BTreeMap<usize, (u64, u64)>,
 }
 
 /// A run of one mod's tests: a live one (the control bridge's `mod_test`), or one of the game's test mode
@@ -95,6 +109,10 @@ impl QuickJsHost {
             limits: Limits::default(),
             live: None,
             stopped_now: Vec::new(),
+            listener_names: Vec::new(),
+            event_stats: std::env::var_os("HOS_EVENT_STATS")
+                .is_some_and(|v| v == "1")
+                .then(|| EventStats { from: 0, fires: std::collections::BTreeMap::new() }),
         }
     }
 
@@ -165,10 +183,19 @@ impl QuickJsHost {
             return;
         }
         // (no mod listens: nothing made, nothing lent; the common case of most of a frame's events)
-        if !self.running.iter().any(|m| !m.stopped.get() && bind::listens(m, ei)) {
+        let listeners = self.running.iter().filter(|m| !m.stopped.get() && bind::listens(m, ei)).count();
+        if listeners == 0 {
             return;
         }
-        let at = bind::listener_where(t, ei);
+        if self.listener_names.len() <= ei {
+            self.listener_names.resize(ei + 1, None);
+        }
+        let at = Rc::clone(self.listener_names[ei].get_or_insert_with(|| bind::listener_where(t, ei).into()));
+        if let Some(st) = self.event_stats.as_mut() {
+            let e = st.fires.entry(ei).or_default();
+            e.0 += 1;
+            e.1 += listeners as u64;
+        }
         let round = self.shared.fire_round.get() + 1;
         self.shared.fire_round.set(round);
         let mods: Vec<Rc<ModState>> =
@@ -579,6 +606,26 @@ impl ScriptHost for QuickJsHost {
     fn frame_end(&mut self, _main: &MainThread) {
         let now = now_ns();
         let frame = self.shared.frame.get();
+        if let Some(st) = self.event_stats.as_mut() {
+            if st.from == 0 {
+                st.from = frame.max(1);
+            } else if frame >= st.from + EVENT_STATS_AFTER {
+                let t = self.shared.tables;
+                let n = frame - st.from;
+                let mut parts: Vec<String> = st
+                    .fires
+                    .iter()
+                    .map(|(&ei, &(fires, calls))| {
+                        format!("{} {fires} fires ({calls} listeners' calls)", bind::listener_where(t, ei))
+                    })
+                    .collect();
+                if parts.is_empty() {
+                    parts.push("none".into());
+                }
+                host_sys::log::info(&format!("script events in {n} frames: {}", parts.join(", ")));
+                self.event_stats = None; // (once a run)
+            }
+        }
         let mut all = 0;
         for m in &self.running {
             all += m.frame_end(now, frame);

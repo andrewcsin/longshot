@@ -67,6 +67,26 @@ pub(crate) struct SettingsHostService {
     /// The restart settings changed since the start as last worked out (`restart_pending`), with what they were worked
     /// out from: the settings' revision and the rows' list. Worked out again only when either moved on.
     changed_memo: Option<((u64, usize), Vec<String>)>,
+    /// What the last step was worked out from ([`StepInputs`]): a step from the same, with no rows' compare due,
+    /// changes nothing and is skipped.
+    last_inputs: Option<StepInputs>,
+}
+
+/// Everything a settings-host step reads that can change: the settings' revision (each setting changed), the rows'
+/// list (each row or declaration changed), the menu's state, the renderer's status, the menu's questions, Auto's sets
+/// and the mods told. Equal, the step would tell no mod anything, so it is not run. Only with a revision: a host that
+/// gives none is stepped each frame.
+#[derive(Debug, Clone, PartialEq)]
+struct StepInputs {
+    revision: u64,
+    rows: usize,
+    menu_open: bool,
+    status: Option<host_sys::settings_link::LsRendererStatus>,
+    flow: super::menu_flow::MenuFlow,
+    auto_count: u32,
+    mods_changed: bool,
+    output_sizes: Option<((u32, u32), (u32, u32))>,
+    holders: Vec<ModId>,
 }
 
 /// What a mod read and was last told: `changed` or `rowsChanged` fires when the game no longer matches it.
@@ -1133,6 +1153,36 @@ impl Services {
         if !self.held_by_any_p(Permission::SettingsHost) {
             return;
         }
+        let holders: Vec<ModId> = {
+            let perms = self.perms.borrow();
+            self.running
+                .borrow()
+                .keys()
+                .filter(|id| perms.holds_p(id.as_str(), Permission::SettingsHost))
+                .cloned()
+                .collect()
+        };
+        // (nothing it reads moved since the last step, and no rows' compare due: nothing to tell, the step skipped)
+        let inputs = self.hosts().at_start.and_then(|a| a.revision()).map(|revision| StepInputs {
+            revision,
+            rows: Arc::as_ptr(&self.menu_rows()) as usize,
+            menu_open: host_sys::settings_link::menu_open(),
+            status: host_sys::settings_link::status(),
+            flow: self.settings_host.borrow().flow.clone(),
+            auto_count: self.hosts().at_start.map_or(0, |a| a.auto_count()),
+            mods_changed: self.hosts().at_start.is_some_and(|a| a.mods_changed()),
+            output_sizes: self.hosts().at_start.and_then(|a| a.output_sizes()),
+            holders: holders.clone(),
+        });
+        let inputs_now = inputs.clone();
+        {
+            let mut sv = self.settings_host.borrow_mut();
+            let due = sv.settled || sv.since + if dt.is_finite() && dt > 0.0 { dt } else { 0.0 } >= REREAD_S;
+            if !due && !sv.flow.previewing() && inputs.is_some() && sv.last_inputs == inputs {
+                sv.since += if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
+                return;
+            }
+        }
         self.menu_flow_step();
         self.dynamic_resolution_follow();
         let generation = generation_of(&self.settings.borrow().menu().rows());
@@ -1147,10 +1197,6 @@ impl Services {
                 sv.since = 0.0;
             }
             due
-        };
-        let holders: Vec<ModId> = {
-            let perms = self.perms.borrow();
-            self.running.borrow().keys().filter(|id| perms.has(id.as_str(), "settings.host")).cloned().collect()
         };
         let mut fire = Vec::new();
         for id in holders {
@@ -1186,6 +1232,9 @@ impl Services {
                 );
             }
         }
+        // (what this step was worked out from, as it began: a change made during it (a listener's, a follow's) moves
+        // them on, so the next step runs too)
+        self.settings_host.borrow_mut().last_inputs = inputs_now;
     }
 
     /// The renderer's status as `status` gives it, before its words are looked up: `restart` the keys.

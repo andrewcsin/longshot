@@ -109,6 +109,7 @@ fn setting_of(d: &J) -> Result<J, String> {
 
 /// `game.menu.declare(decls)`: the test's settings from now on, each at its default (a native mod's, [`TEST_MOD`]).
 pub fn declare(services: &Services, a: &J) -> Result<J, String> {
+    bump();
     let list = a.as_array().ok_or("declare(decls): a list of declarations")?;
     let mut decls = Vec::with_capacity(list.len());
     for d in list {
@@ -191,6 +192,7 @@ pub fn settings_table(root: &std::path::Path) -> Result<J, String> {
 /// `game.menu.setRow(key, { value?, locked? })`: a declared setting's value (a toggle's 0 or 1, a choice's index) and
 /// why its mod locks it (`""` not).
 pub fn set_row(services: &Services, main: &MainThread, a: &J) -> Result<J, String> {
+    bump();
     let key = text(a, "key");
     let s = a.get("state").ok_or("setRow(key, state)")?;
     let mut settings = services.settings.borrow_mut();
@@ -216,6 +218,7 @@ pub fn set_row(services: &Services, main: &MainThread, a: &J) -> Result<J, Strin
 /// `game.menu.setRecordings({ files?, mode?, started?, held?, diverged?, frame?, end?, syncs?, largest?, path?, why?,
 /// playAnswer? })`: the host's input recordings (`host_sys::movies`).
 pub fn set_recordings(a: &J) -> Result<J, String> {
+    bump();
     use host_sys::movies::{Status, fake};
     let n = |k: &str| a.get(k).and_then(J::as_u64).and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
     let b = |k: &str| a.get(k).and_then(J::as_bool).unwrap_or(false);
@@ -245,6 +248,7 @@ pub fn set_recordings(a: &J) -> Result<J, String> {
 /// `game.menu.setBinding(key, { pad?: [code, code], keys?: [vk, vk], isDefault? })`: a control's inputs as the host
 /// holds them (`host_sys::bindings`).
 pub fn set_binding(a: &J) -> Result<J, String> {
+    bump();
     use host_sys::bindings::{self as hb, Set, fake};
     let key = text(a, "key");
     let button = hb::button_of(&key).ok_or_else(|| format!("setBinding({key:?}): no control of that key"))?;
@@ -262,6 +266,13 @@ pub fn set_binding(a: &J) -> Result<J, String> {
 /// The settings a restart applies, as a test gave them (`game.menu.status({ restart })`).
 static RESTART: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// The fake settings' revision (`SettingsAtStart::revision`): moved on by every change a test makes here, so the
+/// settings host's steps skip only what a real game's would.
+static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+fn bump() {
+    REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The Output resolution's live preview a test lets run (`game.menu.preview`): the game then starts at 1280x720, docked.
 static PREVIEW: Mutex<bool> = Mutex::new(false);
 
@@ -269,6 +280,7 @@ static PREVIEW: Mutex<bool> = Mutex::new(false);
 /// taken, the seconds left: -1 waiting, positive shown, -2 ended, 0 refused; a keep taken), the game started at the
 /// size it previews from.
 pub fn preview(a: &J) -> Result<J, String> {
+    bump();
     let b = |k: &str| a.get(k).and_then(J::as_bool).unwrap_or(true);
     host_sys::settings_link::fake_set_preview(b("take"), int(a, "seconds", -1), b("keep"));
     *PREVIEW.lock().unwrap_or_else(PoisonError::into_inner) = true;
@@ -277,6 +289,7 @@ pub fn preview(a: &J) -> Result<J, String> {
 
 /// `game.menu.caps({ sizes?: [[w, h], ...] })`: what this PC can run, as the renderer's capabilities say it.
 pub fn caps(a: &J) -> Result<J, String> {
+    bump();
     let mut c = host_sys::settings_link::LsCapabilities::default();
     for (i, z) in a.get("sizes").and_then(J::as_array).into_iter().flatten().enumerate().take(c.sizes.len()) {
         let n = |k: usize| z.get(k).and_then(J::as_u64).and_then(|v| u16::try_from(v).ok()).unwrap_or(0);
@@ -291,6 +304,10 @@ pub fn caps(a: &J) -> Result<J, String> {
 pub struct FakeAtStart;
 
 impl api::services::host::SettingsAtStart for FakeAtStart {
+    fn revision(&self) -> Option<u64> {
+        Some(REVISION.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
     fn int_at_start(&self, _key: &str) -> Option<i64> {
         None
     }
@@ -317,6 +334,7 @@ impl api::services::host::SettingsAtStart for FakeAtStart {
 /// renderer does now (`settingsHost.status`), and the settings a restart applies, from now on; null: none (a renderer
 /// that gives no status).
 pub fn status(a: &J) -> Result<J, String> {
+    bump();
     *RESTART.lock().unwrap_or_else(PoisonError::into_inner) = a
         .get("restart")
         .and_then(J::as_array)
@@ -363,6 +381,7 @@ fn with_lang(
 
 /// `game.menu.setLang(code)`: the menu's language, as the renderer's status gives it (`longshot/i18n` reads it there).
 pub fn set_lang(a: &J) -> Result<J, String> {
+    bump();
     let code = a.as_str().ok_or("setLang(code): a language code")?.to_owned();
     with_status(|st| *st = with_lang(st.clone(), &code));
     *LANG.lock().unwrap_or_else(PoisonError::into_inner) = code;
@@ -371,6 +390,7 @@ pub fn set_lang(a: &J) -> Result<J, String> {
 
 /// The renderer's status a test gives, changed by `f` (its other fields kept: the upscaler, the menu's language).
 pub fn with_status(f: impl FnOnce(&mut host_sys::settings_link::LsRendererStatus)) {
+    bump();
     let mut st = host_sys::settings_link::status().unwrap_or_default();
     f(&mut st);
     host_sys::settings_link::fake_set(host_sys::settings_link::capabilities(), Some(st));
@@ -458,6 +478,7 @@ fn with<R>(f: impl FnOnce(&mut Tab) -> R) -> R {
 
 /// A new game's tab: empty, and no answers given yet.
 pub fn reset() {
+    bump();
     host_sys::settings_link::fake_set(None, None);
     let _ = host_sys::settings_link::fake_take_actions();
     RESTART.lock().unwrap_or_else(PoisonError::into_inner).clear();
@@ -553,6 +574,7 @@ fn status_of(name: &str) -> PageStatus {
 /// changes? } }` (a mod with a page by default); and `changed`, `rebuild`, `listBad`, `builder`, `safeStart`, `reload: { paths,
 /// busy, why }`, `cheats: [{ name, folder, note?, kind, on }]`.
 pub fn put(a: &J) -> Result<J, String> {
+    bump();
     let b = |v: &J, k: &str| v.get(k).and_then(J::as_bool);
     let list = |v: &J, k: &str| -> Vec<String> {
         v.get(k)
@@ -674,6 +696,7 @@ pub fn edits() -> J {
 /// records' order; a column `{ ms, id?, parts?, renderThread?, marked? }`; `dev` the eleven counters' texts in
 /// `DevStats`' order with `vramOver` beside them, `nr` DLSS 5's two while it runs); what is left out is 0, "" or none.
 pub fn stats(a: &J) -> Result<J, String> {
+    bump();
     use host_sys::settings_link::{self as link, LsFrameStats, put_text};
     if a.is_null() {
         link::fake_stats(None);

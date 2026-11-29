@@ -404,6 +404,16 @@ impl ImageSet {
         changed
     }
 
+    /// Whether [`ImageSet::frame`] has anything to do: an image to queue, one with the thread, or a failure not told.
+    #[must_use]
+    pub fn busy(&self) -> bool {
+        self.entries.iter().any(|e| match e.state {
+            State::New | State::Queued(_) => true,
+            State::Failed => !e.told,
+            State::Ready { .. } => false,
+        })
+    }
+
     /// (tests) Waits until no image of the set is with the thread any more (at most 5 s); the next
     /// [`ImageSet::frame`] takes the answers.
     pub fn settle(&self) {

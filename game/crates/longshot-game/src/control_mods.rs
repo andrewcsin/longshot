@@ -567,7 +567,37 @@ fn eval_reply(j: &Job, services: &Services, id: &ModId, value: Option<String>, e
 }
 
 /// The mods' list and their last lines, published for the bridge's thread.
+/// What the published list is made from, hashed: the loader's rows, the mods' faults, their log lines' count, the
+/// prompt and dev mode. The list is made again when it moves on (each change), not each time.
+fn list_key(services: &Services, loader: &Loader, scripts: &QuickJsHost) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for row in loader.rows() {
+        (&row.id, state_name(row.state), &row.why, &row.version, row.system).hash(&mut h);
+        if let Some(c) = loader.control_row(&row.id) {
+            (c.folder, c.system).hash(&mut h);
+        }
+        if let Some(s) = scripts.stats(&ModId::new(row.id.as_str())) {
+            (s.faults, &s.last_error).hash(&mut h);
+        }
+    }
+    services.log_count().hash(&mut h);
+    loader.tab().snapshot(false).prompt.as_ref().map(|p| (p.mod_id.clone(), format!("{:?}", p.kind))).hash(&mut h);
+    crate::runtime::dev_mode().hash(&mut h);
+    h.finish()
+}
+
 fn publish(services: &Services, loader: &Loader, scripts: &QuickJsHost) {
+    // (the list as it was made last, when nothing it is made from moved: a client reads the same list either way)
+    static MADE_FROM: Mutex<Option<u64>> = Mutex::new(None);
+    let key = list_key(services, loader, scripts);
+    {
+        let mut made = MADE_FROM.lock().unwrap_or_else(PoisonError::into_inner);
+        if *made == Some(key) && lock().list.is_some() {
+            return;
+        }
+        *made = Some(key);
+    }
     let mut mods = Vec::new();
     let mut logs = BTreeMap::new();
     for row in loader.rows() {

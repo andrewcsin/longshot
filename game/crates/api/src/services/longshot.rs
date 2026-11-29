@@ -168,6 +168,12 @@ impl Services {
         }
     }
 
+    /// How many log lines all the mods ever wrote: moves on with each (what a copy of [`Self::log_lines`] is kept by).
+    #[must_use]
+    pub fn log_count(&self) -> u64 {
+        self.log_rings.count_all()
+    }
+
     /// A mod's last log lines, oldest first (the inspector's `logs()`).
     #[must_use]
     pub fn log_lines(&self, id: &ModId) -> Vec<(LogLevel, String)> {

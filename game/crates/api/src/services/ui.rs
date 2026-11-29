@@ -674,6 +674,11 @@ impl Services {
         let icons = self.hosts().icons;
         let ids: Vec<ModId> = self.ui.borrow().mods.keys().cloned().collect();
         for id in &ids {
+            // (a mod whose images are all decoded and sent: nothing to do, its folder not even looked up)
+            let idle = self.ui.borrow().mods.get(id).is_none_or(|u| !u.images.busy() && u.srcs.values().all(|(_, sent)| *sent));
+            if idle {
+                continue;
+            }
             let root = self.mod_root(id);
             let from = images::Sources { root: root.as_ref(), disk: &disk, icons: icons.as_ref() };
             let mut ready = Vec::new();

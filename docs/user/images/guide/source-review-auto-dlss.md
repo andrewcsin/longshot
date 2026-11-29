@@ -27,3 +27,6 @@ reviews, the SHA-256 of the sorted `<path> <sha256>` lines (UTF-8, final newline
 
 `scripts/check_guide_screenshots.py --review-sources` reports the same twelve `REVIEW REQUIRED` inputs for this image as
 on #2183's head 9c8dbc08, none changed here.
+
+Rebased since onto #2738, whose review records `gpu/vk/menu_i18n.h`: that file, the review revision and the check's
+report at the rebase are in [source-review-auto-dlss-864593a6.md](source-review-auto-dlss-864593a6.md).

@@ -1,6 +1,9 @@
 /* mkw-recomp's pieces of the standalone runtime that TOTKPort's hos/ keeps elsewhere: the 64-bit guest window's
    commit (TOTK commits its whole 4 GB window up front; MKW's 512 GB window is only reserved), and stand-ins for the
    hooks of files not taken into host/ (the renderer and display, the profiler, mods, TOTK's own patches). */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE   /* (dladdr and Dl_info: glibc's, behind it) */
+#endif
 #include "hos.h"
 #include "hos_crash_record.h"
 #include "hos_paths.h"
@@ -481,7 +484,7 @@ static LONG WINAPI report_crash(EXCEPTION_POINTERS *info) {
         for (int k = 0; k < 3; k++) {
             const int r = dumped[k];
             const uint64_t base = c->x[r];
-            if (base < 0x100000 || !peek_guest(base) && !peek_guest(base + 8) && !peek_guest(base + 0x100)) continue;
+            if (base < 0x100000 || (!peek_guest(base) && !peek_guest(base + 8) && !peek_guest(base + 0x100))) continue;
             for (int row = 0; row < 0x120; row += 32)
                 hos_log("CRASH: [x%d+%#05x] %016llx %016llx %016llx %016llx", r, row,
                         (unsigned long long)peek_guest(base + row), (unsigned long long)peek_guest(base + row + 8),

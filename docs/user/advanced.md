@@ -30,9 +30,12 @@ whether each started, and why not.
 
 - **NVIDIA DLSS** (RTX cards): turn on **DLSS** in the launcher's build settings. It shows NVIDIA's license first; the
   build then downloads NVIDIA's SDK and puts DLSS's and DLSS Frame Generation's runtimes in the game folder's `ngx`
-  folder. An update keeps them. On Linux, NVIDIA's library loads them only from a folder whose whole path is plain
-  ASCII: for a game folder such as `~/Games/Longshot-Café`, the menu says so; copy `libnvidia-ngx-dlss*.so.*` from its
-  `ngx` folder into `~/.local/share/longshot/ngx`.
+  folder. An update keeps them. A Windows game built from source with NVIDIA Streamline's SDK
+  (`LONGSHOT_SL_SDK`, [setup](../dev/setup.md#upscaler-sdks-optional)), with Streamline's files put beside
+  `longshot.exe` by `scripts/fetch.py streamline --game`, shows DLSS Frame Generation's frames through it; `RX_VK_DLSSG=0` in `longshot_env.txt` leaves
+  Streamline out. The launcher's builds do not have it yet. On Linux, NVIDIA's library loads the `ngx` folder's
+  runtimes only from a folder whose whole path is plain ASCII: for a game folder such as `~/Games/Longshot-Café`, the
+  menu says so; copy `libnvidia-ngx-dlss*.so.*` from its `ngx` folder into `~/.local/share/longshot/ngx`.
 - **AMD FSR 4** (Windows): turn on **FSR 4** in the launcher's build settings. It shows AMD's license first, then
   fetches AMD's two DLLs into the game folder. AMD publishes no FSR 4 library for Linux. There, the builder can make
   one on your PC: `--upscaler fsr4 --accept-licenses amd --build-fsr4-linux` on
@@ -50,7 +53,8 @@ whether each started, and why not.
   with nothing to choose; `RX_VK_FSR4_STANDIN=0` leaves FSR 4 off there. On Linux the row is shown when the FSR 4
   library beside the game is [fsr4up-vk](https://github.com/auz466/fsr4up-vk)'s, which carries the same four networks:
   **Auto** is that library's own pick for the GPU and **Lite (INT8)** asks it for the Lite network, on any GPU it runs
-  on. With another library (fsr4-vk has no Lite network) the row stays hidden and Auto is used.
+  on. There a change applies after a restart (the menu asks when you close it). With another library (fsr4-vk has no
+  Lite network) the row stays hidden and Auto is used.
 - **Intel XeSS** (Windows): turn on **XeSS** in the launcher's build settings. It shows Intel's license first, then
   fetches Intel's `libxess.dll` into the game folder; a newer one from a recent
   [Intel XeSS SDK](https://github.com/intel/xess/releases) release, put beside `longshot.exe` by hand, is kept. It
@@ -59,10 +63,12 @@ whether each started, and why not.
 
 ## Switches: longshot_env.txt
 
-Some workarounds are switches: lines of `NAME=VALUE` in a text file named `longshot_env.txt` in the game folder, read
-when the game starts. It takes only the game's own switches (names starting `RX_`, `HOS_`, `LONGSHOT_`, `EDEN_`,
+To apply a workaround to every build you play with a profile, create `longshot_env.txt` next to its `profile.json`.
+Put one `NAME=VALUE` switch on each line and restart the game. If the profile has no such file, Longshot reads
+`config/longshot_env.txt` in the build folder. Older builds keep the file at the root of that folder. An empty
+profile file skips all build-specific switches. The file takes only the game's own switches (names starting `RX_`, `HOS_`, `LONGSHOT_`, `EDEN_`,
 `NVN_` or `SDL_`) and no paths; the log names any line it left out. A switch that stands in for a menu row wins over
-it while the line is there, and `longshot_options.ini` keeps your menu choice. Delete the line to undo it. On Windows, check
+it while the line is there, and the profile's `settings.ini` keeps your menu choice. Delete the line to undo it. On Windows, check
 that the file isn't really called `longshot_env.txt.txt` (File Explorer: **View → Show → File name extensions**).
 
 The switches worth knowing as a player are on the pages that need them ([common problems](common-issues.md),

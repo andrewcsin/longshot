@@ -22,6 +22,7 @@ void hos_input_clear_toggles(void);
 #include "../hos_paths.h"   /* (the game folder: its title and icon) */
 #include "../../gpu/vk/vk_api.h"
 #include "../display_pointer.h"
+#include "../launcher_startup.h"
 #include "../fullscreen_monitor.h"
 #include <math.h>
 #include <limits.h>
@@ -65,6 +66,13 @@ static int ptr_in;
 static uint32_t ptr_held;
 static int menu_open;   /* window-thread only */
 static void *window;
+/* SDL window operations run on the main thread. One game frame requests the reveal. */
+static int launcher_window;
+void hos_display_first_frame(void) {
+    int hidden = 1;
+    if (__atomic_load_n(&launcher_window, __ATOMIC_RELAXED) == hidden)
+        __atomic_compare_exchange_n(&launcher_window, &hidden, 2, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+}
 int hos_mouse_pointer(MkwVkPointer *out) { return hos_pointer_take(&pointer, out); }
 
 /* SDL's window/mouse queries belong on the main thread, never on the renderer's pointer callback. */
@@ -88,6 +96,41 @@ static void pointer_update(uint32_t pressed, int wheel) {
     pointer_publish_at(x, y, pressed, wheel);
 }
 static uint32_t sdl_button_bit(int b) { return b == 1 ? HOS_MOUSE_LEFT : b == 3 ? HOS_MOUSE_RIGHT : b == 2 ? HOS_MOUSE_MIDDLE : 0; }
+
+/* ---- (longshot) the cursor over the window, as host/display.c's on Windows (gm_cursor_shown): shown until the pads or the keys
+   are used (nn_hid.c: hos_player_input_ns), and again once the mouse is (moved, or a button pressed). Before, it was hidden
+   only while the mouse was captured, so a player on a controller had it in the middle of the picture. While it is hidden a
+   move of up to 4 units (SDL's window units) does not bring it back, nor does the first move after
+   the window changed size (SDL can report the cursor at rest at its new point in the window: F11). The Insert menu shows it, for
+   its clicks; a move under it counts as the mouse used. Without the focus it is shown. The capture's relative mode hides it on
+   its own. Window thread only ---- */
+int64_t hos_player_input_ns(void);
+static int gm_shown = 1, gm_rebase = 1, cursor_hidden;
+static float gm_mx, gm_my;
+static int64_t gm_mouse_ns;
+static void gm_mouse_init(void) { hos_sdl_mouse_position(&gm_mx, &gm_my); gm_rebase = 0; }
+static void gm_mouse_used(void) { gm_mouse_ns = hos_now_ns(), gm_shown = 1; }
+static int gm_cursor_shown(void) {
+    if (gm_shown && hos_player_input_ns() > gm_mouse_ns) gm_shown = 0;
+    return gm_shown;
+}
+/* a move to (x, y): from the last point a move counted at, any other point while shown, more than 4 units away while hidden */
+static void gm_mouse_moved(float x, float y) {
+    if (gm_rebase) {
+        gm_rebase = 0, gm_mx = x, gm_my = y;
+        return;
+    }
+    const float slack = gm_cursor_shown() ? 0.0f : 4.0f;
+    if (fabsf(x - gm_mx) <= slack && fabsf(y - gm_my) <= slack) return;
+    gm_mx = x, gm_my = y;
+    gm_mouse_used();
+}
+static void cursor_apply(void) {
+    const int hide = !menu_open && hos_posix_window[0] && !gm_cursor_shown();
+    if (hide == cursor_hidden) return;
+    cursor_hidden = hide;
+    hos_sdl_cursor(!hide);
+}
 
 /* ---- keys: SDL's scancodes (USB HID usages) as Windows' virtual keys ---- */
 static void keys_update(void) {
@@ -341,7 +384,8 @@ void hos_display_loop(void) {
         int w = 0, h = 0;
         if (sscanf(getenv("HOS_WINDOW_SIZE"), "%dx%d", &w, &h) == 2 && w >= 64 && h >= 64) win_w = w, win_h = h;
     }
-    window = hos_sdl_window(window_title(hos_game_title(HOS_GAME_TITLE)), win_w, win_h);   /* (the game's own name: host/hos_paths.h) */
+    const int managed = launcher_startup();
+    window = hos_sdl_window(window_title(hos_game_title(HOS_GAME_TITLE)), win_w, win_h, managed);   /* (the game's own name: host/hos_paths.h) */
     if (!window) {
         hos_log("display: SDL_CreateWindow: %s: no window", hos_sdl_error());
         fprintf(stderr, "display: SDL_CreateWindow: %s: no window\n", hos_sdl_error());
@@ -358,23 +402,35 @@ void hos_display_loop(void) {
         char png[MAX_PATH];
         DWORD n = hos_game_path_a(png, MAX_PATH);
         while (n && png[n - 1] != '/') n--;
-        snprintf(png + n, sizeof png - n, "longshot.png");
+        snprintf(png + n, sizeof png - n, "%s", hos_organized_build() ? "data/longshot.png" : "longshot.png");
         hos_sdl_icon(window, png);
     }
     refresh_monitors();
-    if (hos_monitor_start_fullscreen()) set_fullscreen(1);
+    if (!managed && hos_monitor_start_fullscreen()) set_fullscreen(1);
     __atomic_store_n(&refresh_now, hos_sdl_refresh_mhz(window), __ATOMIC_RELAXED);
     {   /* (the desktop's size, before the renderer starts: the Quality preset Auto (this PC) reads it once, desktop_size) */
         int dw, dh;
         if (hos_monitor_screen_size(&dw, &dh))
             __atomic_store_n(&desktop_w, dw, __ATOMIC_RELAXED), __atomic_store_n(&desktop_h, dh, __ATOMIC_RELAXED);
     }
+    gm_mouse_init();   /* establish the point before the first motion, even if the pads are used first */
     pointer_update(0, 0);
+    __atomic_store_n(&launcher_window, managed, __ATOMIC_RELAXED);
     CloseHandle(CreateThread(NULL, 0, renderer_main, NULL, 0, NULL));
     DWORD refresh_asked = GetTickCount();
     int text_on = 0;
     hos_sdl_text_input(window, 0);   /* (SDL2 starts with it on: off until a text field of the menu has the keyboard) */
     for (;;) {
+        if (__atomic_load_n(&launcher_window, __ATOMIC_ACQUIRE) == 2) {
+            __atomic_store_n(&launcher_window, 0, __ATOMIC_RELAXED);
+            if (!hos_sdl_show_window(window)) {
+                hos_log("display: SDL_ShowWindow: %s", hos_sdl_error());
+                hos_log_flush();
+                ExitProcess(1);
+            }
+            if (hos_monitor_start_fullscreen()) set_fullscreen(1);
+            launcher_game_ready();
+        }
         hos_sdl_pads_pump();
         if (GetTickCount() - refresh_asked >= 1000) {   /* (the window may have moved to another display) */
             refresh_asked = GetTickCount();
@@ -405,6 +461,7 @@ void hos_display_loop(void) {
                     rx_close_asked();
                     hos_window_closed_exit();
                 case HOS_SDL_EV_RESIZED:
+                    gm_rebase = 1;
                     pointer_update(0, 0);   /* publish pixels before waking the renderer's size consumer */
                     if (renderer) {
                         int w = 0, h = 0;
@@ -445,6 +502,7 @@ void hos_display_loop(void) {
                 case HOS_SDL_EV_MOUSE_DOWN:
                     ptr_in = 1;
                     ptr_held |= sdl_button_bit(e.button);
+                    gm_mouse_used();
                     if (menu_open) pointer_publish_at(e.x, e.y, sdl_button_bit(e.button), 0);   /* (the menu's click) */
                     else if (renderer && !mouse_captured) mouse_capture(1);
                     break;
@@ -455,7 +513,7 @@ void hos_display_loop(void) {
                     if (menu_open) pointer_update(0, (int)(e.wheel * 120));
                     break;
                 case HOS_SDL_EV_MOUSE_MOTION:
-                    if (!mouse_captured) ptr_in = 1;
+                    if (!mouse_captured) ptr_in = 1, gm_mouse_moved(e.x, e.y);
                     if (mouse_captured) {   /* (SDL3's motion comes in fractions of a pixel: the remainders kept for the next) */
                         static float rx, ry;
                         rx += e.dx, ry += e.dy;
@@ -489,5 +547,6 @@ void hos_display_loop(void) {
         }
         pointer_update(0, 0);
         keys_update();
+        cursor_apply();
     }
 }

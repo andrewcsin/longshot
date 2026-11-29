@@ -198,6 +198,11 @@ unsigned upscalers_available() {
 }
 /// (FSR 3.1 has inputs of its own; DLSS, FSR 4 and XeSS run on the frame chain they share, temporal_mode; Off is neither)
 int upscaler() { return fsr3_wanted() ? (int)ur::FSR3 : temporal_off() ? (int)ur::OFF : temporal_mode(); }
+/// (longshot) Under NVIDIA Streamline a change of the Upscaler to another than DLSS or DLAA waits for the restart (vk_temporal.h
+/// temporal_row): the row says After restart, and shows and steps from the value chosen, while what runs (upscaler) and the
+/// rows that follow it stay as they are until then
+bool upscaler_waits() { return temporal_row() != opts.dlss; }
+int upscaler_row() { return upscaler_waits() ? opts.dlss : upscaler(); }
 bool dlss5_offered() { return dlss_nr_offered(); }   // (vk_dlss.cpp: its DLL looked for once a run)
 bool dlss5_model_offered() { return dlss_nr_model_offered(); }   // (vk_dlss.cpp: an RTX 50 with both of DLSS 5's files)
 namespace {   // (#1633: the anonymous namespace again, after what the modules ask)
@@ -1078,6 +1083,7 @@ void save() {
             // (and the VRAM budget row's, removed: one rule by the card, texture_budget.h and mirror_budget.h)
             mine |= key == "vram_budget";
             mine |= key == "gpu_device_id";   // (the GPU device row's card: written below)
+            mine |= key == "dlss5_custom";    // (the DLSS 5 Custom set: written below)
             for (const Row& r : rows)
                 if (!mine && r.value && !(r.setting && r.setting->unsaved) && key == ini_key(r)) mine = true;
             if (!mine) others += line, others += others.back() == '\n' ? "" : "\n";
@@ -1116,6 +1122,8 @@ void save() {
         const std::string card = opts.gpu_device > 0 ? gpu_choice::card_id(gpu_device_cards, opts.gpu_device - 1)
                                  : opts.gpu_device == 0 && gpu_card_missing ? gpu_saved_card : std::string();
         if (!card.empty()) fprintf(f, "gpu_device_id=%s\n", card.c_str());
+        // (not a row: the DLSS 5 rows as last set by hand, which the DLSS 5 preset row's Custom gives back, menu/dlss5.cpp)
+        if (const std::string custom = dlss5_custom_text(); !custom.empty()) fprintf(f, "dlss5_custom=%s\n", custom.c_str());
         if (auto_for) fprintf(f, "auto_for=%016llx\n", (unsigned long long)auto_for);   // (the hardware Auto (this PC) chose for)
         if (auto_tuned) fprintf(f, "auto_tuned=%016llx\n", (unsigned long long)auto_tuned);   // (and measured in play for)
         // (the tuning's steps so far and whether one went down: the no-seesaw rule and the two steps hold across restarts)
@@ -1284,7 +1292,7 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     if (r.setting && r.setting->step_fn && dir && v == *r.value + dir * r.step) v = r.setting->step_fn(*r.value, dir);
     // (the scaling rows: only what can run here; the Render resolution row through the Upscaler's own ascending fixed stops)
     // (the Upscaler by engine; the Render resolution's Native is the engine's full-size form: upscaler_rows.h)
-    if (r.value == &opts.dlss) v = ur::step_engine(upscaler(), dir, upscalers_available());
+    if (r.value == &opts.dlss) v = ur::step_engine(upscaler_row(), dir, upscalers_available());
     if (r.value == &opts.resolution) {
         int up = upscaler(), res = *r.value;
         if (dir) {
@@ -1533,7 +1541,7 @@ const char* output_field_apply() {
         if (!size_text(output_field.text, &w, &h)) return "Type the width, an x, then the height: 3440x1440.";
         w &= ~7u, h &= ~7u;
         if (!hos_output_size_valid(w, h))
-            return "Not a size the game can draw: at least 640x360, at most 5120x2880's pixels, from 5:4 to 48:9 in shape.";
+            return "Not a size the game can draw: at least 640x360, at most 7680x2160's pixels, from 5:4 to 48:9 in shape.";
     }
     if (request_native_preview({w, h}, true)) {
         output_field_show();
@@ -2420,7 +2428,7 @@ void bug_report_save() {
     in.version = LONGSHOT_VERSION;
     in.gpu = device_report_text();
     in.options = changed_rows_text(in.pc_options);
-    in.game_dir = game_folder_path();   // (its logs/ and bug-reports/: vk_paths.h)
+    in.game_dir = game_folder_path() + (organized_game() ? "diagnostics/" : "");   // (its logs/ and bug-reports/: vk_paths.h)
     in.log = [](const char* line) { logf("%s", line); };
     in.ask_picture = bug_report_picture;
     logf("menu: bug report asked for");
@@ -4300,6 +4308,7 @@ void menu_init() {
             if (!strcmp(line, "audio_output_device_name")) output_saved_name = output_name_key(eq + 1);
             if (!strcmp(line, "fullscreen_monitor_id")) monitor_want = monitor_choice::id_key(eq + 1);
             if (!strcmp(line, "fullscreen_monitor_name")) monitor_saved_name = output_name_key(eq + 1);
+            if (!strcmp(line, "dlss5_custom")) dlss5_custom_read(eq + 1);   // (the DLSS 5 Custom set, menu/dlss5.cpp)
         }
         fclose(f);
         // (the saved microphone by its name, not its place; the host told the row's choice. Off or the default: no list, no SDL
@@ -4347,6 +4356,7 @@ void menu_init() {
     first_start = !has_options;
     sim_turf_settings_init();
     menu_colour_vision_changed(opts.colour_vision);
+    menu_antilag_changed(opts.antilag);
     menu_sync_hud_placement();
     sync_transition_autosave();
     grass_distance_now.store(opts.grass_distance, std::memory_order_relaxed);
@@ -5800,6 +5810,7 @@ void menu_tick() {
         }
     }
     fps_level_now.store(fps_stats::level_of(opts.show_fps), std::memory_order_relaxed);   // (what vk_fps.cpp measures)
+    menu_antilag_changed(opts.antilag);   // (what vk_antilag.cpp reads across presentation threads)
     if (opts.show_fps) {
         static int64_t next = 0, last_game = 0, last_shown = 0;
         const int64_t now = prof_now();

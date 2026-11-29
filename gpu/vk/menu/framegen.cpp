@@ -234,9 +234,13 @@ const char* hn_antilag(int v, int variant) {
     static const char* const t[] = {"The game as without it.", "The driver delays each frame's start for less latency."};
     return variant <= 0 ? t[v ? 1 : 0] : nullptr;
 }
-const char* tx_xell(int v) { return v ? "On" : "Off"; }
-/// Intel XeLL: on the value, or that XeSS-FG keeps it on (xell_locked's line is the row's then)
+/// (XeSS-FG keeps XeLL on, xell_locked: On whatever the stored value, as it runs)
+const char* tx_xell(int v) { return v || xell_locked() ? "On" : "Off"; }
+/// Intel XeLL: on the value, or that XeSS-FG keeps it on (xell_locked's line is the row's then, as a locked row's reason:
+/// menu/intel.cpp hn_intel_compiles)
 const char* hn_xell(int v, int variant) {
+    if (variant <= 0)
+        if (const char* why = xell_locked()) return why;
     static const char* const t[] = {"The game as without it.",
                                     "Each frame starts as late as the GPU allows, for less input delay. Applies at the next start."};
     return variant <= 0 ? t[v ? 1 : 0] : nullptr;

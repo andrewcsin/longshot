@@ -109,8 +109,15 @@ def sources():
         raise SystemExit("nn_fs.c: the profile's saves/ is not the save folder, or --user still changes it")
     if "hos_user_named" in main or "longshot_profile_saves" in main:
         raise SystemExit("hos_main.c: --user still says it was named, or the profile is still the user folder")
-    if main.count("    load_longshot_env();\n    profile_start_slot();") != 2:
-        raise SystemExit("hos_main.c: the profile's start slot is not handed on right after longshot_env.txt in both starts")
+    # (Linux's start right after longshot_env.txt; Windows' after it and after hos_sandbox_start too, which puts in the
+    # file layer a confined game reaches profile.json through: tests/test_sandbox_profile_slot.py runs it)
+    if main[linux:].count("    load_longshot_env();\n    profile_start_slot();") != 1:
+        raise SystemExit("hos_main.c: Linux's start does not hand the profile's start slot on right after longshot_env.txt")
+    windows = main[win:linux]
+    env_at, sandbox_at = windows.find("    load_longshot_env();\n"), windows.find("= hos_sandbox_start(argc, argv);")
+    if windows.count("profile_start_slot();") != 1 or not 0 <= env_at < sandbox_at < windows.find("profile_start_slot();"):
+        raise SystemExit("hos_main.c: Windows' start does not hand the profile's start slot on once, after longshot_env.txt "
+                         "and the sandbox's start")
     slot = main[main.index("static void profile_start_slot(void) {"):]
     slot = slot[:slot.index("\n}\n")]
     if not slot.index('unsetenv("HOS_START_SLOT")') < slot.index("longshot_profile_file(profile"):

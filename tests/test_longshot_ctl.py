@@ -430,12 +430,12 @@ class GamescopeAndFaults(unittest.TestCase):
             self.assertEqual(b.log_fault(log + ".none"), (None, 0))
 
 
-@unittest.skipIf(WINDOWS, "a named pipe has no folder: the game writes the asked path itself, nothing is staged")
 class ShotStaging(unittest.TestCase):
     """A confined game writes only its own folders (never the control socket's): a shot is staged in the game's user
     folder's temp/ under the client's name and moved by the client, through no link the game could leave, and a path
     the game names elsewhere is neither read nor removed"""
 
+    @unittest.skipIf(WINDOWS, "a named pipe has no folder: the game writes the asked path itself, nothing is staged, so nothing is moved")
     def test_a_staged_shot_is_moved_and_a_link_is_not_followed(self):
         m = client_module()
         with tempfile.TemporaryDirectory(prefix="shot-stage-") as tmp:
@@ -465,6 +465,7 @@ class ShotStaging(unittest.TestCase):
             self.assertFalse(os.path.lexists(stage))
             self.assertFalse(m.take_shot(os.path.join(control, "none.png"), other), "nothing written: nothing taken")
 
+    @unittest.skipIf(WINDOWS, "a named pipe has no folder: the game writes the asked path itself, nothing is staged, so nothing is moved")
     def test_a_confined_game_writes_the_shot_a_session_asks_for(self):
         # (the fake game writes a shot only in its user folder's temp/, as the sandbox lets it: without the staging the
         # session's run/shots/ shot fails, as it would in a confined run)
@@ -515,10 +516,16 @@ class ShotStaging(unittest.TestCase):
                 b = m.Bridge(sock, 10)
                 want = os.path.join(tmp, "s.png")
                 r = b.request("shot", path=want)
-                self.assertFalse(r["ok"], r)
-                self.assertEqual(r["error"], "shot_refused")
+                if WINDOWS:
+                    # (a named pipe has no folder: nothing is staged, the game is asked to write the path itself, and
+                    # the client reads, moves and removes nothing the game names)
+                    self.assertTrue(r["ok"], r)
+                    self.assertNotIn("game_path", r)
+                else:
+                    self.assertFalse(r["ok"], r)
+                    self.assertEqual(r["error"], "shot_refused")
+                    self.assertFalse(os.path.exists(want))
                 self.assertEqual(Path(victim).read_bytes(), b"the user's own", "neither read into the shot nor removed")
-                self.assertFalse(os.path.exists(want))
                 b.close()
             finally:
                 proc.kill()

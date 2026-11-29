@@ -481,7 +481,7 @@ impl Host for Player<'_> {
             .flatten();
         let nowhere = build_core::game_log::nowhere();
         let _stderr_tee = log.and_then(|(path, file)| {
-            let tee = build_core::game_log::StderrTee::new(file, nowhere)?;
+            let tee = build_core::game_log::StderrTee::new(file, &log_dir, nowhere)?;
             c.env(build_core::game_log::PATH_VAR, &path);
             Some(tee)
         });

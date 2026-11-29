@@ -221,7 +221,8 @@ the builder then trusts: each op holds what it is given to its own rule.
   `longshot_log.txt`, and copies everything the game writes to its standard error into it and to the standard error the
   builder was given (a terminal, the launcher's file, a pipe you chose; not `/dev/null` or Steam's own log pipe)
   (`build_core::game_log`). A run's log is capped at 64 MiB: its first 48 MiB, a line saying how much was cut, and its
-  last 16 MiB (written when the game ends). The game opens no log of its own: `LONGSHOT_LOG_PATH` names the file for its crash record.
+  last 8-16 MiB, kept on disk as it comes (`longshot_log.tail.txt` and `longshot_log.tail.old.txt`, joined on when the game ends, or at
+  the next start after a run that did not end cleanly). The game opens no log of its own: `LONGSHOT_LOG_PATH` names the file for its crash record.
 - **Opening a link or a folder** (the Insert menu's Save my pipeline list: its folder and its issue): the `open` op
   (`build_driver::game_ops`). https links under the issue address the version's stamp names (`crash_issue=`) and Longshot's
   own pages (no `.` or `..` segment after the prefix, plain or percent-encoded, and no encoded separator); folders and

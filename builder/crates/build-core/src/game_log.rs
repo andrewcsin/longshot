@@ -16,78 +16,108 @@ use std::path::{Path, PathBuf};
 pub const PATH_VAR: &str = "LONGSHOT_LOG_PATH";
 /// The log's name.
 pub const NAME: &str = "longshot_log.txt";
-/// The most of a run's log kept: its first [`HEAD`] bytes as they come, and its last [`TAIL`] (held in memory once the
-/// head is full, written when the game ends), with a line between them saying how much was cut. A game that loops on a
-/// line (a mod logging every frame) cannot fill the disk.
+/// The most of a run's log kept: its first [`HEAD`] bytes in `longshot_log.txt` as they come, then its most recent
+/// bytes in two halves of [`HALF`] on disk (`longshot_log.tail.txt`, which when full replaces `longshot_log.tail.old.txt`
+/// and starts again), so the newest lines are
+/// on disk even when the builder is killed or the PC loses power. When the game ends the halves are joined onto the log
+/// after a line saying how much was cut; a run that did not end cleanly has them joined at the next start ([`open`]). A
+/// game that loops on a line (a mod logging every frame) cannot fill the disk: 64 MiB at most.
 pub const HEAD: u64 = 48 << 20;
 /// See [`HEAD`].
-pub const TAIL: usize = 16 << 20;
+pub const HALF: u64 = 8 << 20;
 
-/// A log file capped at a head and a tail ([`HEAD`], [`TAIL`]): the head is written as it comes; past it the most recent
-/// `tail` bytes are kept in a ring, and [`Capped::finish`] writes the cut line and them.
-pub struct Capped<W: std::io::Write> {
-    out: W,
+fn tail_paths(dir: &Path) -> [PathBuf; 2] {
+    // (older, newer)
+    [dir.join("longshot_log.tail.old.txt"), dir.join("longshot_log.tail.txt")]
+}
+
+/// The tail halves in `dir` appended to `out` (older first) after the cut line, and removed. `past`: the bytes past the
+/// head (unknown after a run that did not end cleanly).
+fn join_tail(out: &mut File, dir: &Path, past: Option<u64>) {
+    use std::io::Write;
+    let paths = tail_paths(dir);
+    let len = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
+    if paths.iter().all(|p| !p.exists()) {
+        return;
+    }
+    let kept = len(&paths[0]) + len(&paths[1]);
+    let line = match past {
+        Some(past) if past > kept => format!(
+            "\n[longshot-builder: the log is capped: {} bytes cut here, the last {kept} bytes of the run follow]\n",
+            past - kept
+        ),
+        Some(_) => String::new(),
+        None => format!(
+            "\n[longshot-builder: the log is capped: bytes cut here (the run did not end cleanly), the last {kept} bytes \
+             of the run follow]\n"
+        ),
+    };
+    let _ = out.write_all(line.as_bytes());
+    for p in &paths {
+        if let Ok(mut f) = File::open(p) {
+            let _ = std::io::copy(&mut f, out);
+        }
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// A log file capped at a head and a tail on disk ([`HEAD`], [`HALF`]).
+pub struct Capped {
+    out: File,
+    dir: PathBuf,
     head_left: u64,
-    tail_max: usize,
-    /// The ring (allocated once the head is full), `at` where the next byte goes, `full` once it has wrapped.
-    ring: Vec<u8>,
-    at: usize,
-    full: bool,
-    /// Bytes past the head, kept or not.
+    half: u64,
+    /// The half being written and its length.
+    cur: Option<File>,
+    len: u64,
+    /// Bytes past the head.
     past: u64,
 }
 
-impl<W: std::io::Write> Capped<W> {
-    /// `out` capped at `head` bytes then the last `tail`.
-    pub fn new(out: W, head: u64, tail: usize) -> Self {
-        Capped { out, head_left: head, tail_max: tail, ring: Vec::new(), at: 0, full: false, past: 0 }
+impl Capped {
+    /// `out` (the log in `dir`) capped at `head` bytes, then the most recent bytes in two halves of `half`.
+    #[must_use]
+    pub fn new(out: File, dir: &Path, head: u64, half: u64) -> Self {
+        Capped { out, dir: dir.to_path_buf(), head_left: head, half: half.max(1), cur: None, len: 0, past: 0 }
     }
 
-    /// `b` logged: to the file while the head lasts, then into the ring.
+    /// `b` logged: to the log while the head lasts, then to the tail halves.
     pub fn write(&mut self, mut b: &[u8]) {
+        use std::io::Write;
         if self.head_left > 0 {
             let n = usize::try_from(self.head_left).unwrap_or(usize::MAX).min(b.len());
             let _ = self.out.write_all(&b[..n]);
             self.head_left -= n as u64;
             b = &b[n..];
         }
-        if b.is_empty() || self.tail_max == 0 {
-            self.past += b.len() as u64;
-            return;
+        while !b.is_empty() {
+            let [old, new] = tail_paths(&self.dir);
+            if self.len == self.half {
+                self.cur = None;
+                self.len = 0;
+                let _ = std::fs::rename(&new, &old);
+            }
+            if self.cur.is_none() {
+                self.cur = File::create(&new).ok();
+            }
+            let n = usize::try_from(self.half - self.len).unwrap_or(usize::MAX).min(b.len());
+            if let Some(f) = self.cur.as_mut() {
+                let _ = f.write_all(&b[..n]);
+            }
+            self.len += n as u64;
+            self.past += n as u64;
+            b = &b[n..];
         }
-        self.past += b.len() as u64;
-        if self.ring.is_empty() {
-            self.ring = vec![0; self.tail_max];
-        }
-        if b.len() >= self.tail_max {
-            b = &b[b.len() - self.tail_max..];
-        }
-        let first = (self.tail_max - self.at).min(b.len());
-        self.ring[self.at..self.at + first].copy_from_slice(&b[..first]);
-        self.ring[..b.len() - first].copy_from_slice(&b[first..]);
-        let end = self.at + b.len();
-        self.full |= end >= self.tail_max;
-        self.at = end % self.tail_max;
     }
 
-    /// The cut line and the tail written, and the file flushed.
-    pub fn finish(mut self) -> W {
+    /// The cut line and the tail joined onto the log, and the log flushed.
+    pub fn finish(mut self) {
+        use std::io::Write;
+        drop(self.cur.take());
         if self.past > 0 {
-            let kept = if self.full { self.tail_max } else { self.at };
-            let cut = self.past - kept as u64;
-            if cut > 0 {
-                let line = format!(
-                    "\n[longshot-builder: the log is capped: {cut} bytes cut here, the last {kept} bytes of the run follow]\n"
-                );
-                let _ = self.out.write_all(line.as_bytes());
-            }
-            if self.full {
-                let _ = self.out.write_all(&self.ring[self.at..]);
-            }
-            let _ = self.out.write_all(&self.ring[..self.at]);
+            join_tail(&mut self.out, &self.dir, Some(self.past));
         }
         let _ = self.out.flush();
-        self.out
     }
 }
 
@@ -137,6 +167,10 @@ pub fn nowhere() -> bool {
 pub fn open(dir: &Path, redact: &dyn Fn(&str) -> String) -> Option<(PathBuf, File)> {
     std::fs::create_dir_all(dir).ok()?;
     let at = |k: u32| if k == 0 { dir.join(NAME) } else { dir.join(format!("longshot_log.{k}.txt")) };
+    // (a run that did not end cleanly left its tail beside its log: joined first)
+    if let Ok(mut last) = std::fs::OpenOptions::new().append(true).open(at(0)) {
+        join_tail(&mut last, dir, None);
+    }
     for k in (1..=4).rev() {
         let _ = std::fs::rename(at(k - 1), at(k));
     }
@@ -167,7 +201,7 @@ impl StderrTee {
     /// Standard error copied to `file` (and to itself, unless `nowhere`) from now. `None` when the pipe or the switch
     /// could not be made: the builder's standard error is left as it was.
     #[allow(unsafe_code)]
-    pub fn new(file: File, nowhere: bool) -> Option<StderrTee> {
+    pub fn new(file: File, dir: &Path, nowhere: bool) -> Option<StderrTee> {
         let (reader, writer) = std::io::pipe().ok()?;
         #[cfg(unix)]
         let (saved, copy_to) = {
@@ -205,11 +239,12 @@ impl StderrTee {
             (Some(before as _), out)
         };
         let copy_to = copy_to.filter(|_| !nowhere);
+        let file = Capped::new(file, dir, HEAD, HALF);
         let (tx, done) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("game-log".into())
             .spawn(move || {
-                pump(reader, Capped::new(file, HEAD, TAIL), copy_to);
+                pump(reader, file, copy_to);
                 let _ = tx.send(());
             })
             .ok()?;
@@ -224,7 +259,7 @@ const COPY_QUEUE: usize = 128;
 /// its own through a bounded queue: a copy reader that is slow or never reads (a launcher that stopped reading its pipe)
 /// never stalls the game. What does not fit in the queue is dropped and counted, and a line says how much when the copy
 /// catches up. A copy reader that went away gets no more. Returns once `game` has ended (every write end closed).
-fn pump(mut game: impl std::io::Read, mut log: Capped<File>, copy_to: Option<impl std::io::Write + Send + 'static>) {
+fn pump(mut game: impl std::io::Read, mut log: Capped, copy_to: Option<impl std::io::Write + Send + 'static>) {
     let copy = copy_to.and_then(|mut out| {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(COPY_QUEUE);
         std::thread::Builder::new()
@@ -327,8 +362,9 @@ mod tests {
         let (_never_read, copy_to) = std::io::pipe().unwrap();
         let (game, mut game_w) = std::io::pipe().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
+        let d2 = d.clone();
         std::thread::spawn(move || {
-            pump(game, Capped::new(log, HEAD, TAIL), Some(copy_to));
+            pump(game, Capped::new(log, &d2, HEAD, HALF), Some(copy_to));
             let _ = tx.send(());
         });
         let line = [b'x'; 4096];
@@ -343,27 +379,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    fn capped(chunks: &[&[u8]], head: u64, tail: usize) -> String {
-        let mut c = Capped::new(Vec::new(), head, tail);
+    fn capped(tag: &str, chunks: &[&[u8]], head: u64, half: u64, clean: bool) -> (String, PathBuf) {
+        let d = std::env::temp_dir().join(format!("build-core-game-log-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut c = Capped::new(File::create(d.join(NAME)).unwrap(), &d, head, half);
         for b in chunks {
             c.write(b);
         }
-        String::from_utf8(c.finish()).unwrap()
+        if clean {
+            c.finish();
+        } else {
+            // (the builder killed: the next start joins the tail onto that run's log, now .1)
+            drop(c);
+            open(&d, &|s| s.to_owned()).unwrap();
+            return (std::fs::read_to_string(d.join("longshot_log.1.txt")).unwrap(), d);
+        }
+        assert!(tail_paths(&d).iter().all(|p| !p.exists()));
+        (std::fs::read_to_string(d.join(NAME)).unwrap(), d)
     }
 
     #[test]
     fn a_log_under_the_cap_is_whole() {
-        assert_eq!(capped(&[b"abc", b"def"], 10, 4), "abcdef");
-        assert_eq!(capped(&[b"abcdef", b"gh"], 6, 4), "abcdefgh");
+        let (out, d) = capped("whole", &[b"abc", b"def"], 10, 4, true);
+        assert_eq!(out, "abcdef");
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
     fn a_log_past_the_cap_keeps_its_head_and_most_recent_tail() {
-        let out = capped(&[b"head-", b"0123456789", b"ab", b"cdefg"], 5, 6);
-        assert!(out.starts_with("head-\n[longshot-builder: the log is capped: 11 bytes cut here"), "{out}");
-        assert!(out.ends_with("the last 6 bytes of the run follow]\nbcdefg"), "{out}");
-        // (one write longer than the ring)
-        let out = capped(&[b"hh", b"0123456789abcdef"], 2, 4);
-        assert!(out.starts_with("hh\n") && out.ends_with("]\ncdef"), "{out}");
+        let (out, d) = capped("cut", &[b"head-", b"0123456789", b"ab", b"cdefg"], 5, 3, true);
+        assert!(out.starts_with("head-\n[longshot-builder: the log is capped: 12 bytes cut here"), "{out}");
+        assert!(out.ends_with("the last 5 bytes of the run follow]\ncdefg"), "{out}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn the_tail_of_a_run_that_did_not_end_cleanly_is_on_disk_and_joined_at_the_next_start() {
+        let (out, d) = capped("killed", &[b"hh", b"0123456789abcdef"], 2, 2, false);
+        assert!(out.starts_with("hh\n[longshot-builder: the log is capped: bytes cut here (the run did not end"), "{out}");
+        assert!(out.ends_with("]\ncdef"), "{out}");
+        assert!(tail_paths(&d).iter().all(|p| !p.exists()));
+        let _ = std::fs::remove_dir_all(d);
     }
 }

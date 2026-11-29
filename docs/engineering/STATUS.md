@@ -31,7 +31,7 @@ profiles and measures it, then performance work against the Vulkan back end, whi
 not the blueprint.
 
 Done so far (2026-11-29): the PR's branch rebased onto main, the DLL built from it, the quick game-free checks green, the
-tester's open code points on the PR applied. Next: longshot-builder on the PC (see Blockers), then a base and pack, then
+tester's open code points on the PR applied, longshot-builder and `dev.py d3d12` working on the PC. Next: a base and pack, then
 a first game run and baselines at night.
 
 ## Decisions
@@ -56,7 +56,9 @@ a first game run and baselines at night.
   - `test(d3d12)` and `fix(d3d12)`: XeLL's row reads On with `xell_locked`'s reason while XeSS-FG keeps it on (the tester's
     change, credited);
   - `style(d3d12)`: two unused imports out of the checks;
-  - `docs`: this page.
+  - `docs`: this page;
+  - `test(dev)` and `fix(dev)`: `dev.py`'s export check reads the DLL's PE export table itself (tools.lock's llvm-mingw has
+    no llvm-objdump): a tools change, maybe a pull request of its own from main.
 
 ## Environment
 
@@ -67,20 +69,22 @@ The development PC: Intel Arc B580 (driver 32.0.101.9175), Core i5-13600K, 64 GB
 | mise | 2026.11.14 |
 | Python, Rust, node (mise) | 3.12.15, 1.99.1 (MSVC host, gnullvm target), 22.23.5; ruff, pre-commit and actionlint not installed (uv missing; the attestation check could not reach Sigstore) |
 | Python packages | `requirements.txt`'s, in mise's Python |
-| Build tools | `tools.lock`'s llvm-mingw (clang 23.1.5) and cpm, in the checkout's `tools/`; sdl not yet |
-| DirectX-Headers | v1.620.2 at the pinned commit, outside the repository (`LONGSHOT_DIRECTX_HEADERS`) |
+| Visual Studio 2022 Build Tools | 17.14, C++ build tools alone: MSVC 14.44, Windows 11 SDK 10.0.26100 (longshot-builder's linker) |
+| zstd | 1.5.7 from `builder/tools/pins.sh`'s source (SHA-256 checked), built with llvm-mingw, outside the repository; the user's `ZSTD` names it (`longshot-builder dev tools` unpacks with it) |
+| Build tools | `mise run tools`: `tools.lock`'s llvm-mingw (clang 23.1.5), sdl and cpm in the checkout's `tools/` |
+| DirectX-Headers | v1.620.2 at the pinned commit, outside the repository |
+| Development folder | `dev.py`'s, with `config/dev_build.json`: `env` (`LONGSHOT_DIRECTX_HEADERS`, `ZSTD`) and `game` (the owner's .nup, where it is; `longshot-builder check`: build `e0f3ccfa`, the supported one) |
 | Tooling | cloned beside the checkout by `mise run setup` |
-| The D3D12 DLL | builds with `gpu/d3d12/build.py --mingw ... --cpm ...`, through the queue |
+| The D3D12 DLL | `dev.py d3d12` builds it and checks its export, through the queue |
 | PIX, RenderDoc, PresentMon | not installed |
 
 ## Blockers
 
-- **longshot-builder does not build:** no MSVC linker on the PC (no Visual Studio Build Tools), so `mise run tools`,
-  `dev.py env`, `dev.py d3d12`, base, pack, rt and every game build stop. Needs the Build Tools (C++ workload and a Windows
-  SDK), with the owner's OK.
-- **No development folder yet** (`dev.py`'s, with `dev_build.json`): `LONGSHOT_DIRECTX_HEADERS` is set per run.
-- **No base or pack:** no current game folder of this head, and the game's dump has not been located on the PC.
-- **For a game run:** Mesa's `spirv_to_dxil.dll` beside the DLL; a game of renderer version 48.
+- **No base yet:** `dev.py base` (main where the branch left it) is a long run: at night. Then, in the branch's worktree,
+  `dev.py pack`, `dev.py rt`, `dev.py d3d12 --copy-to <the rt folder>`, and Mesa's `spirv_to_dxil.dll`
+  (`third_party/mesa-spirv-to-dxil/bin`) beside the DLL. A base lives in the development folder's `bases/`.
+- **XeSS, XeSS-FG and XeLL in the game folder:** `scripts/fetch.py xess` and `xefg` ask for Intel's license to be accepted:
+  the owner's to accept.
 - **For measurements and profiles:** PresentMon and PIX not installed.
 - **Checks:** `tests/test_dev_build.py` fails on Windows on main too (a path separator in `test_folders`, `LONGSHOT_JOB`
   inside a queue job). `spirv-val` is missing here, so `test_d3d12_storage_search_loop.py` is skipped.

@@ -30,6 +30,10 @@ pub const LINE_MAX: usize = frame::MESSAGE_MAX;
 #[allow(dead_code)]
 #[path = "../../../../builder/crates/build-core/src/frame.rs"]
 pub(crate) mod frame;
+/// The builder's connections beside the channel: the pads' and, on Windows, the files' and the main one.
+pub mod slots;
+/// (Windows) The confined game's files through the builder.
+pub mod files;
 /// The ops the game may send (mod-ops.md, the "Game" column, and the builder's own `restart_to_apply` and `cancel`).
 pub const GAME_OPS: [&str; 21] = [
     "set_mods",

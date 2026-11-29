@@ -15,7 +15,7 @@
    3. takes the record's grants back at `longshot-builder sandbox-revoke`.
 
    Inside the container (the token says TokenIsAppContainer), hos_sandbox_start only connects to the builder's pipes (the
-   ends LONGSHOT_BROKER_HANDLES names), tells mods' network to use the builder's, checks it can read what it needs
+   ends LONGSHOT_BUILDER_PIPES names), tells mods' network to use the builder's, checks it can read what it needs
    (LONGSHOT_SANDBOX_NEEDS) and logs what the builder said (LONGSHOT_SANDBOX_NOTE). A process already in an AppContainer
    that is not ours (the Test Farm's) is confined and has no builder's pipes. Outside one, unless HOS_SANDBOX=0 or
    --prepare-shaders, the start ends: the builder did not confine it.

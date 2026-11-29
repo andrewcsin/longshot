@@ -39,12 +39,9 @@ int hos_broker_save_download(const char *name, const void *data, size_t size, in
 
 #ifdef _WIN32
 /* (Windows) The builder's connections: message-mode pipe pairs it makes for each run (build_core::sandbox_windows) and
-   serves itself, their game ends given to the confined game in LONGSHOT_BROKER_HANDLES, in this order, each in
+   serves itself, their game ends given to the confined game in LONGSHOT_BUILDER_PIPES, in this order, each in
    sbxw_handle_text's form. No named pipe: no other process can connect. A pads or files connection that dropped is made
    again by the builder's `reconnect` (game/game.h game_builder_reconnect) */
-#define BROKER_WIN_HANDLES_ENV "LONGSHOT_BROKER_HANDLES"
+#define BROKER_WIN_HANDLES_ENV "LONGSHOT_BUILDER_PIPES"
 enum { BROKER_WIN_MAIN, BROKER_WIN_PADS, BROKER_WIN_FILES, BROKER_WIN_SLOTS };
-/* (the confined game, host/hos_file_windows.c) one BROKER_FILE request (host/broker_files.h) on the file channel: the
-   reply's result, its data in out (*out_n bytes); -1 no broker or no answer */
-int hos_broker_file(const void *payload, size_t n, void *out, size_t out_cap, size_t *out_n);
 #endif

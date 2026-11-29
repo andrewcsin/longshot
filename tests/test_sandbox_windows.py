@@ -590,7 +590,7 @@ def test_source():
     check(rest.index("longshot_log.txt") < rest.index("    game_init();"), "the sandbox before the log and the game side's start")
     allowed = block(main, "static int env_sandbox_own(const char *name) {")   # (env_line_allowed's and HOS_ENV_FILE's refusals)
     table = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
-    for name in ("LONGSHOT_NUP_HANDLE", "LONGSHOT_SANDBOX_NEEDS", "LONGSHOT_BROKER_HANDLES", "LONGSHOT_SANDBOX_PLAN",
+    for name in ("LONGSHOT_NUP_HANDLE", "LONGSHOT_SANDBOX_NEEDS", "LONGSHOT_BUILDER_PIPES", "LONGSHOT_SANDBOX_PLAN",
                  "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER"):
         check('"%s"' % name in allowed and "SW(%s," % name in table,
               "%s is refused from longshot_env.txt and has its row" % name)

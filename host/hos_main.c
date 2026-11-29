@@ -674,7 +674,7 @@ static void recover_writes(void) {
    host/sandbox_windows.c) must not be able to turn the next run's sandbox off, or hand it a broker, through a file
    (docs/dev/reference/sandbox.md) */
 static int env_sandbox_own(const char *name) {
-    return !strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BROKER_FD") || !strcmp(name, "LONGSHOT_BROKER_HANDLES") ||
+    return !strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BROKER_FD") || !strcmp(name, "LONGSHOT_BUILDER_PIPES") ||
            !strcmp(name, "LONGSHOT_SANDBOX_PLAN") || !strcmp(name, "LONGSHOT_PADS_FD") || !strcmp(name, "LONGSHOT_CRASH_BY_BUILDER") ||
            !strcmp(name, "LONGSHOT_CRASH_DUMP") ||
            !strcmp(name, "LONGSHOT_SANDBOX_NOTE") || !strcmp(name, "LONGSHOT_SANDBOX_USER") ||

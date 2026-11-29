@@ -59,7 +59,7 @@ The log says, near its top, what was done: one `sandbox: allowed ...` line per r
 then `sandbox: confined` or what was not.
 
 A mod's author runs it under the rules players run it under: the sandbox is the default. Nor can `longshot_env.txt` set
-the variables the builder sets for the confined game (`LONGSHOT_BROKER_HANDLES`, `LONGSHOT_SANDBOX_PLAN`,
+the variables the builder sets for the confined game (`LONGSHOT_BUILDER_PIPES`, `LONGSHOT_SANDBOX_PLAN`,
 `LONGSHOT_PADS_FD`, `LONGSHOT_SANDBOX_NOTE`, `LONGSHOT_SANDBOX_USER`, `LONGSHOT_NUP_HANDLE`, `LONGSHOT_SANDBOX_NEEDS`,
 `LONGSHOT_SANDBOX_BY_BUILDER`, `LONGSHOT_SANDBOX_PRIVATE`, `LONGSHOT_LOG_PATH`, `LONGSHOT_CRASH_BY_BUILDER`,
 `LONGSHOT_CRASH_DUMP`; `HOS_ENV_FILE`'s file cannot either) or the control bridge's (`HOS_CONTROL*`).
@@ -462,7 +462,7 @@ How a request is checked, against a confined game that may have been taken over:
 
 **The builder's pipes**: three message-mode pipe pairs it makes for each run (`pipe_pair`: a name no one knows, one
 instance, its owner's DACL alone, remote clients refused, connected by the builder itself and checked to be), their game
-ends in the game's handle list alone (`LONGSHOT_BROKER_HANDLES`, `host/broker.h` `BROKER_WIN_*`):
+ends in the game's handle list alone (`LONGSHOT_BUILDER_PIPES`, `host/broker.h` `BROKER_WIN_*`):
 
 - **main**: the greeting alone, which says what the builder serves (the pads when it found SDL3, the files when it has
   a root);

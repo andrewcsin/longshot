@@ -23,3 +23,9 @@ windows-sys = { workspace = true, features = ["Win32_Security", "Win32_Security_
 
 [lints]
 workspace = true
+
+# (tests/test_builder_files_wine.py: the game's file client, game/crates/longshot-game/src/builder_link's slots.rs and
+# files.rs built alone, linked into the C file layer's test program)
+[[example]]
+name = "files_client_wine"
+crate-type = ["staticlib"]

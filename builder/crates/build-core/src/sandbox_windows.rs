@@ -18,7 +18,7 @@
 //!   container's SID, no capability: no network) and a handle list of exactly its standard handles (`NUL` and two
 //!   pipes the builder relays to its own stdout and stderr, never a console's: a caller's console handles are what
 //!   made Windows end a confined game with 0xc0000142), the builder's channel, the game ends of three message-mode
-//!   pipe pairs (host/broker.h `BROKER_WIN_*`: the main connection, the pads', the files'; `LONGSHOT_BROKER_HANDLES`)
+//!   pipe pairs (host/broker.h `BROKER_WIN_*`: the main connection, the pads', the files'; `LONGSHOT_BUILDER_PIPES`)
 //!   and the `.nup` the builder opened. Suspended, put in the builder's kill-on-close job, the pipes served (`serve`:
 //!   the files by [`crate::files_windows`], the pads by [`crate::pads`], SDL3 in the builder), then let go. A pads or
 //!   files connection that dropped is made again by the channel's `reconnect` ([`reconnect`]). One that Windows could
@@ -1226,7 +1226,7 @@ mod os {
         let note = note.chars().take(6144).collect::<String>();
         let handles = pairs.iter().map(|(_, c)| handle_text(c.as_raw_handle())).collect::<Vec<_>>().join(",");
         let set = [
-            ("LONGSHOT_BROKER_HANDLES", Some(handles)),
+            ("LONGSHOT_BUILDER_PIPES", Some(handles)),
             ("LONGSHOT_SANDBOX_NOTE", Some(note)),
             ("LONGSHOT_NUP_HANDLE", nup.as_ref().map(|n| handle_text(n.as_raw_handle()))),
             ("LONGSHOT_SANDBOX_NEEDS", (!needs.is_empty()).then_some(needs)),

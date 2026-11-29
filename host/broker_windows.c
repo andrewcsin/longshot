@@ -1,7 +1,7 @@
 /* (longshot, Windows) The confined game's side of what the builder serves it (broker.h, docs/dev/reference/sandbox.md#windows).
    There is no broker process: the builder (build_core::sandbox_windows) made three message-mode pipe pairs before it
    started the game, kept their server ends and passed the game theirs in its handle list alone (no name another process
-   could open), listed in LONGSHOT_BROKER_HANDLES ("<main>,<pads>,<files>"). The messages are host/broker_frame.h's, one to a
+   could open), listed in LONGSHOT_BUILDER_PIPES ("<main>,<pads>,<files>"). The messages are host/broker_frame.h's, one to a
    message:
    - the main connection: the greeting alone (BROKER_HELLO), which says what the builder serves (BROKER_PADS, BROKER_FILE);
    - the pads connection: one session of up to eight SDL gamepads, a bounded snapshot each poll and the sensor and motor
@@ -132,7 +132,7 @@ static int request_in(HANDLE *cp, SRWLOCK *lk, uint16_t type, const void *payloa
 }
 
 /* The game end of slot's connection (BROKER_WIN_MAIN...: host/broker.h): the first time, the one the builder listed in
-   LONGSHOT_BROKER_HANDLES (sbxw_handle_text's form) at the start; after, a new one from the builder's `reconnect` (the
+   LONGSHOT_BUILDER_PIPES (sbxw_handle_text's form) at the start; after, a new one from the builder's `reconnect` (the
    connection dropped: the builder made a new pair and duplicated its end into this process). NULL when there is none */
 static HANDLE slot_handle(int slot) {
     static volatile LONG taken[BROKER_WIN_SLOTS];
@@ -214,43 +214,6 @@ static char *whole_path(const char *path) {
     char *full = k && k < MAX_PATH * 4 ? utf8_of(whole) : NULL;
     if (full && strlen(full) > BROKER_URL_MAX) free(full), full = NULL;
     return full;
-}
-
-/* The files connection (host/hos_file_windows.c), made at its first use. A request and its reply are one TransactNamedPipe
-   (no polling: the builder answers an open at once, and a game's start opens many files); a builder gone breaks the pipe,
-   and the call fails. One that dropped is made again at most once a second */
-static HANDLE files = INVALID_HANDLE_VALUE;
-static SRWLOCK files_lock = SRWLOCK_INIT;
-int hos_broker_file(const void *payload, size_t n, void *out, size_t out_cap, size_t *out_n) {
-    *out_n = 0;
-    if (!getenv(BROKER_WIN_HANDLES_ENV)) return -1;
-    AcquireSRWLockExclusive(&files_lock);
-    static ULONGLONG retry;
-    if (files == INVALID_HANDLE_VALUE && GetTickCount64() >= retry) {
-        static SRWLOCK greet = SRWLOCK_INIT;
-        if (!connect_pipe_slot(BROKER_WIN_FILES, &files, &greet, NULL, 0)) retry = GetTickCount64() + 1000;
-    }
-    int r = -1;
-    uint8_t *frame = files != INVALID_HANDLE_VALUE ? (uint8_t *)malloc(BUF_CAP) : NULL, *back = frame ? (uint8_t *)malloc(BUF_CAP) : NULL;
-    const size_t fn = back ? broker_frame_put(frame, BUF_CAP, BROKER_FILE, payload, n) : 0;
-    DWORD got = 0;
-    if (fn && TransactNamedPipe(files, frame, (DWORD)fn, back, BUF_CAP, &got, NULL)) {
-        BrokerFrame f;
-        if (broker_frame_parse(back, got, 0, 1, &f) == BROKER_PARSE_OK && f.type == (BROKER_FILE | BROKER_REPLY) && f.length >= 4 &&
-            f.length - 4 <= out_cap) {
-            r = (int)broker_le32(f.payload);
-            memcpy(out, f.payload + 4, f.length - 4);
-            *out_n = f.length - 4;
-        }
-    }
-    /* (no answer, or one that broke the form: the builder drops a connection that sent one, so this one is done) */
-    if ((r < 0 || r == BROKER_E_FRAME) && files != INVALID_HANDLE_VALUE) {
-        CloseHandle(files), files = INVALID_HANDLE_VALUE;
-        retry = GetTickCount64() + 1000;
-    }
-    ReleaseSRWLockExclusive(&files_lock);
-    free(frame), free(back);
-    return r;
 }
 
 // doc: docs/dev/reference/sandbox.md#windows

@@ -931,7 +931,7 @@ def test_source():
           "the sandbox after longshot_env.txt and the settings file are chosen")
     allowed_fn = block(main, "static int env_line_allowed(const char *name, const char *value) {")
     own = block(main, "static int env_sandbox_own(const char *name) {")
-    for name in ("HOS_SANDBOX", "LONGSHOT_BROKER_FD", "LONGSHOT_BROKER_HANDLES", "LONGSHOT_SANDBOX_PLAN", "LONGSHOT_PADS_FD",
+    for name in ("HOS_SANDBOX", "LONGSHOT_BROKER_FD", "LONGSHOT_BUILDER_PIPES", "LONGSHOT_SANDBOX_PLAN", "LONGSHOT_PADS_FD",
                  "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER", "LONGSHOT_SANDBOX_BY_BUILDER", "LONGSHOT_SANDBOX_PRIVATE", "LONGSHOT_LOG_PATH"):
         check('!strcmp(name, "%s")' % name in own, "%s is refused from longshot_env.txt and HOS_ENV_FILE's file" % name)
     check("if (env_sandbox_own(name)) return 0;" in allowed_fn and

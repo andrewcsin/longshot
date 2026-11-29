@@ -569,11 +569,44 @@ int game_builder_save_download(const char *name, const void *data, size_t size, 
 /* The builder's `net_channel` (builder_link.rs; build_driver::net): a channel of mods' network engine in the builder,
    Linux its fd, Windows its pipe handle's value; -1 none. And whether the builder serves it (1) */
 int game_builder_net_channel(void);
-/* (Windows) The builder's `reconnect` (builder_link.rs; build_core::sandbox_windows): a new connection for slot (host/broker.h
-   BROKER_WIN_PADS or BROKER_WIN_FILES) whose last one dropped, its pipe end duplicated into this process: the handle's
-   value; -1 none (no builder, the slot not one, or too many asked) */
+/* The builder's `reconnect` (builder_link.rs; build_core::sandbox_windows, sandbox_linux): a new connection for slot
+   (GAME_BUILDER_PADS_SLOT, or on Windows GAME_BUILDER_FILES_SLOT) whose last one dropped: Windows its pipe end duplicated
+   into this process, the handle's value; Linux its socket's fd. -1 none (no builder, the slot not one, or too many asked) */
 long long game_builder_reconnect(int slot);
 int game_builder_net_running(void);
+
+/* ---- the builder's connections beside the channel (builder_link/slots.rs; docs/dev/reference/sandbox.md#what-the-builder-does-for-the-game) */
+enum { GAME_BUILDER_MAIN_SLOT = 0, GAME_BUILDER_PADS_SLOT = 1, GAME_BUILDER_FILES_SLOT = 2 };
+/* A reply's result (build_core::files_rules::result) */
+enum {
+    GAME_BUILDER_OK = 0,
+    GAME_BUILDER_E_FRAME = 1,    /* the request broke the form: the builder drops the connection */
+    GAME_BUILDER_E_POLICY = 2,   /* not allowed */
+    GAME_BUILDER_E_NONE = 3,     /* nothing there */
+    GAME_BUILDER_E_BUSY = 4,     /* a limit reached (the files' rate): ask again a little later */
+    GAME_BUILDER_E_FAILED = 5,   /* tried, and it failed */
+};
+/* The file service's ops (builder_link/files.rs; build_core::files_rules::Op) */
+enum {
+    GAME_FILE_OPEN = 1,     /* CreateFileW: a handle */
+    GAME_FILE_STAT = 2,     /* GetFileAttributesExW: what it is */
+    GAME_FILE_MKDIR = 3,    /* CreateDirectoryW */
+    GAME_FILE_DELETE = 4,   /* DeleteFileW: a file, never a folder */
+    GAME_FILE_RMDIR = 5,    /* RemoveDirectoryW: an empty folder */
+    GAME_FILE_RENAME = 6,   /* MoveFileExW within the roots (access 1: MOVEFILE_REPLACE_EXISTING) */
+    GAME_FILE_LIST = 7,     /* a folder's handle, opened to list it only */
+};
+#ifdef _WIN32
+/* (Windows, the confined game's file layer: host/hos_file_windows.c) One request of the builder's file service: op on
+   path (UTF-8, whole; path2 RENAME's target, else NULL) with CreateFileW's access, share, disposition and flags (RENAME:
+   access 1 to replace). The reply's data after the result in out (*out_n bytes, at most cap): u32 the Win32 error the
+   game's call sets, then OPEN and LIST a u64 handle's value in this process, STAT u32 the attributes, three u64
+   FILETIMEs and the u64 size. The result (GAME_BUILDER_*), -1 no builder or no answer. Any thread */
+int game_builder_file(int op, uint32_t access, uint32_t share, uint32_t disp, uint32_t flags, const char *path,
+                      const char *path2, uint8_t *out, size_t cap, size_t *out_n);
+#endif
+/* Whether name matches a FindFirstFileExW pattern ('*' any run, '?' one character, ASCII case folded): 1 or 0 */
+int game_builder_file_match(const char *pattern, const char *name);
 
 #ifdef __cplusplus
 }

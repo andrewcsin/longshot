@@ -1,8 +1,8 @@
 //! The builder's file service (build_core::files_windows) serving one game-side process, for
-//! tests/test_broker_files_wine.py: `files_serve_wine <root> <child.exe>`. It adds the roots (`<root>\game` read,
+//! tests/test_builder_files_wine.py: `files_serve_wine <root> <child.exe>`. It adds the roots (`<root>\game` read,
 //! `<root>\game\cache` written, `<root>\game\language.txt` written in place), makes the files pipe as the builder does
 //! (build_core::sandbox_windows::pipe_pair), starts the child with the pipe's end inheritable and in
-//! `LONGSHOT_BROKER_HANDLES`' files slot, and serves `BROKER_FILE` on it as the builder serves the confined game, until
+//! `LONGSHOT_BUILDER_PIPES`' files slot, and serves the game's file requests on it as the builder serves the confined game, until
 //! the child ends. It prints `served <n>, dropped <k>, child <exit code>` and ends with the child's code.
 
 #[cfg(not(windows))]
@@ -50,7 +50,7 @@ fn main() {
     // SAFETY: our handle, made inheritable for the child (nothing else is started while it runs).
     unsafe { SetHandleInformation(client.as_raw_handle() as HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
     let handles = format!(",,{:#x}", client.as_raw_handle() as usize); // (BROKER_WIN_FILES: the third)
-    let mut child = match std::process::Command::new(&args[2]).arg(root).env("LONGSHOT_BROKER_HANDLES", handles).spawn()
+    let mut child = match std::process::Command::new(&args[2]).arg(root).env("LONGSHOT_BUILDER_PIPES", handles).spawn()
     {
         Ok(c) => c,
         Err(e) => {
@@ -68,6 +68,15 @@ fn main() {
             break;
         }
         let Ok(f) = frame::parse(&buf[..n], n >= buf.len(), false) else { break };
+        if f.ty == 1 {
+            // (the greeting, as the builder answers it on the files' slot: the version, then what it serves)
+            let mut back = 0i32.to_le_bytes().to_vec();
+            back.extend_from_slice(&1u32.to_le_bytes());
+            back.extend_from_slice(&(1u32 << 1 | 1 << 13).to_le_bytes());
+            let Some(bytes) = frame::put(1 | frame::REPLY, 0, &back) else { break };
+            let _ = pipe.write(&bytes);
+            continue;
+        }
         if f.ty != 13 {
             break;
         }

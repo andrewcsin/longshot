@@ -211,7 +211,15 @@ Started with no arguments in a version folder (a `builds/` or `profile/` beside 
 `longshot-builder play`, with `--profile <id | dir>` first, or as `Longshot.exe` or `Longshot.x86_64` with no builder
 command first, the builder plays:
 
-1. The builder reads `profile.json` from `--profile` when supplied (an id resolved through `launcher-instance.json`, or a folder). On fresh Linux installations the default is `$XDG_DATA_HOME/longshot/profiles/default` (usually `~/.local/share/longshot/profiles/default`). Fresh Windows versions use `%LOCALAPPDATA%\Longshot\data\profiles\default`. A portable launcher's versions share the profile under its data directory. Previously populated per-version profiles stay in place when starting the standalone builder.
+1. The builder reads `profile.json` from `--profile` when supplied (an id resolved through
+   `launcher-instance.json`, or a folder). For a version in the launcher's library, it tries the launcher's
+   start-up profile, last selected profile, and Default in that order. These versions also use the launcher's
+   build cache, including its shader store, when started directly. `LONGSHOT_CACHE` and `LONGSHOT_SHADER_STORE`
+   can override their respective locations. Standalone copies use `profile/`
+   beside `builds/`. Set `LONGSHOT_PROFILE_DIR` or `LONGSHOT_BUILDS_DIR` to change those standalone paths.
+   A relative override starts at the version folder. With `build` and `play`, `--builds-dir <dir>` takes
+   precedence over `LONGSHOT_BUILDS_DIR`. If the builds directory is elsewhere, start the game through the
+   builder so it can locate the executable and pass it the player profile.
 2. **The fast check** (`build_driver::play::check`): the game folder's record keeps a stamp that each build or update
    for a profile writes (`stamp`: the builder's release and sources' hash, or a developer's build's version, size and
    time; the key of the profile's copy (by its canonical path), upscalers and language; the copy's size and time; the
@@ -234,10 +242,9 @@ command first, the builder plays:
    cache folder>` ([where things are](#where-things-are)) in its environment; nothing else. The builder waits for it (on Linux SIGTERM
    and SIGINT another program sends the builder are passed on) and exits with its status.
 
-**The launcher.** The builder knows nothing of launchers: no `--launcher`, no variable naming one in the game's
-environment, no launcher in the record. A launcher and the game both use the builder, and nothing points back; what the
-builder does for a launcher comes from the generic flags it passes (`--output json`, `--send-build-statistics`) and
-the environment (`LONGSHOT_CACHE`). With `--output json`, play sets `LONGSHOT_LAUNCHER_STARTUP=1` for the game when the
+**The launcher.** When the launcher starts the builder, it passes generic flags (`--output json`,
+`--send-build-statistics`) and environment variables such as `LONGSHOT_CACHE`. The game environment and build record
+carry no launcher location. With `--output json`, play sets `LONGSHOT_LAUNCHER_STARTUP=1` for the game when the
 game folder's record has the `launcher_startup` feature and `HOS_HEADLESS` is not set; the builder reads no such
 variable of its own.
 
@@ -502,7 +509,7 @@ It goes as the release's builds do (MagicBeanAdmin/Release's `longshot.yml`,
    --locked`.
 5. **What the builder carries** (`pack`): RenHDrum's library compiled from `third_party/renhdrum` and libopus as
    `scripts/renhdrum.py` builds it (kept by the hash of what it is made from); the third-party objects
-   (`compile --third-party-objects`, by the running builder, from the source's tree and its tools, into an object
+   (`dev compile --third-party-objects`, by the running builder, from the source's tree and its tools, into an object
    store kept in the cache: a player's build takes each object by its key, so one the source's own compile would key
    otherwise is compiled at that build). Sources with Rust game code also get a `liblongshot_rs.a` built with the
    pinned toolchain and its source key. Build these commits with a version of `from-source` that can package the archive.

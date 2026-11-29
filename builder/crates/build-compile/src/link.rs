@@ -509,6 +509,27 @@ mod tests {
         assert_eq!(l.undefined().len(), 2);
     }
 
+    /// The link's own output is never one of its inputs, though its whole path holds a `:` (Windows' drive: `C:/w/x.exe`,
+    /// whose `/w/x.exe` after it is the same file): in the key it would change it at each link, and nothing would be
+    /// found unchanged. A file named inside an option is still an input.
+    #[test]
+    fn the_output_is_not_an_input_whatever_its_path_holds() {
+        let d = crate::testdir("inputs");
+        let (out, order) =
+            (std::path::absolute(d.join("x.exe")).unwrap(), std::path::absolute(d.join("order.txt")).unwrap());
+        std::fs::write(&out, b"the last link's").unwrap();
+        std::fs::write(&order, b"f\n").unwrap();
+        let cmd = vec![
+            "clang".to_string(),
+            "-o".into(),
+            out.display().to_string(),
+            format!("-Wl,--symbol-ordering-file={}", order.display()),
+        ];
+        let (objs, others) = link_inputs(&cmd, &out);
+        assert!(objs.is_empty());
+        assert_eq!(others, [PathBuf::from(order.display().to_string())], "the ordering file, and not the output");
+    }
+
     #[test]
     fn maps_and_named_files() {
         let cmd: Vec<String> =

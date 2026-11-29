@@ -501,8 +501,9 @@ no run of the game's program comes first.
 
 Every start of the game is the builder's, so every one has a channel:
 - `play`: the full channel, served by `build_driver::channel::serve`.
-- The build's shader preparation (`--prepare-shaders`) and `longshot-builder game`: a channel that answers `hello` and
-  nothing else (`build_core::channel::hello_only`).
+- The build's shader preparation (`--prepare-shaders`) and `longshot-builder game`: a channel that answers `hello` and,
+  when the game is given a profile (`LONGSHOT_PROFILE`), `settings_write` for its `settings/settings.toml`, which the
+  confined game cannot write itself; nothing else (`build_core::channel::hello_only`).
 
 The game's `hello` carries the stamp of the builder that built it (`host/version.c`'s `LONGSHOT_BUILD_STAMP`, from the
 record's `stamp.builder`: the build compiles it into `version.c` alone). `play`'s channel refuses another builder's game,

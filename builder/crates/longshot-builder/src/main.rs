@@ -1082,9 +1082,9 @@ fn version_line(pack: &[u8]) -> String {
 }
 
 /// `game [--wait-for-debugger] <game process> [<its arguments>...]`: a built game process started as the builder starts
-/// it (its channel, answering `hello` only; ended with the builder), for tools and tests that run a game folder's
-/// program with arguments of their own (dev.py, the checks): the game refuses any other start. Its status is this
-/// one's. `--wait-for-debugger`: the game waits at its first line for a debugger (LONGSHOT_WAIT_FOR_DEBUGGER), its
+/// it (its channel, answering `hello` and the profile's `settings_write` alone; ended with the builder), for tools and
+/// tests that run a game folder's program with arguments of their own (dev.py, the checks): the game refuses any other
+/// start. Its status is this one's. `--wait-for-debugger`: the game waits at its first line for a debugger (LONGSHOT_WAIT_FOR_DEBUGGER), its
 /// process id said on stderr.
 fn game_cmd(args: &[String]) -> ExitCode {
     let wait = args.first().is_some_and(|a| a == "--wait-for-debugger");

@@ -163,11 +163,15 @@ could claim a yes no player saw. So in a confined game a mod's optional network 
 granted or not; it works in a game that is not confined. A grant wider than that, or for an id no manifest has, grants
 nothing: the builder says so in its log, the mod's connections
 close, and each open is refused with `refused` and the reason ("the builder refused the mod's grant: net:* is not among
-its mod.toml's required permissions"). A mod installed while the game runs is read when its grant comes, so hot reload
-needs nothing more; a grant that takes everything back reads nothing. What it does not hold: which of the required
-permissions the player said yes to, and whether the mod is on. Those are the profile's `profile.json`'s, which the confined game writes,
-so a game taken over can still use what an installed mod requires (and the shipped `system/discord`'s Discord sockets,
-over which it can speak Discord's RPC with its own text), never more.
+its mod.toml's required permissions"). The mods are read once a run and kept until a `mods_changed` event (sent only
+when the game asked for `mods_watch`) or the builder's own `set_mods`: a mod installed while the game runs is read at
+its first grant after that; a grant that takes everything back reads nothing. Whether the mod is on is the builder's
+own copy of `profile.json` (taken at the start, changed only by its `set_mods`), and which of the required network
+permissions the player said yes to is `trust.json`'s `"net"`, written by the builder alone after its own window (a
+grant for a loaded mod not confirmed yet has the builder ask; a `LONGSHOT_DEV_MODS` mod is confirmed by the
+developer's environment). So a game taken over can still use what an installed, switched-on and confirmed mod
+requires (and the shipped `system/discord`'s Discord sockets, over which it can speak Discord's RPC with its own text),
+never more.
 
 ## Local endpoints (`longshot/ipc`)
 

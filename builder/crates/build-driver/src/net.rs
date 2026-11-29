@@ -9,7 +9,10 @@
 //! game started and changed only by the builder's `set_mods`; not held, its code accepted in `trust.json`; the
 //! development mods `LONGSHOT_DEV_MODS` names too), by the manifest of the one copy the loader chose, and only as far
 //! as the player confirmed its network in the builder's own window (the trust file's `"net"`,
-//! `api::loader::trust::net_confirmed`, which the game cannot write). An id two copies claim is refused, never added
+//! `api::loader::trust::net_confirmed`, which the game cannot write). A grant for a mod whose network is not confirmed
+//! yet has the builder ask ([`Bounds::on_unconfirmed`]), however it was switched on (the game's Mods tab, the
+//! launcher, `longshot-builder mods enable`, an older profile). A development mod (`LONGSHOT_DEV_MODS`, the real
+//! environment's: the developer chose it) has its network taken as confirmed, said once in the log. An id two copies claim is refused, never added
 //! together; a disabled or untrusted mod's manifest bounds nothing. The mods are read once a run and again after the
 //! profile's mods change (the `mods_watch` events, [`Bounds::stale`]), never at each grant. A system mod's (`system/<name>`, its `"ipc"` too) is the one the build
 //! embeds in the program ([`api::system_manifests`]), as the loader reads it: the game folder holds none.
@@ -24,12 +27,19 @@ pub type Loading = Vec<(String, Option<std::sync::Arc<api::manifest::ModManifest
 /// What says the network permissions the player confirmed for a mod.
 type Confirmed = dyn Fn(&str) -> Vec<String> + Send + Sync;
 
+/// The mods the start loads, and which of them are development mods.
+pub type Read = (Loading, Vec<String>);
+
 /// The grants' bounds: the mods the start loads, read once and again when they change.
 pub struct Bounds {
-    /// What reads the mods the start loads ([`modtool::loading_mods`] for a profile).
-    read: Box<dyn Fn() -> Loading + Send + Sync>,
+    /// What reads the mods the start loads ([`modtool::loading_mods`] for a profile) and the development mods' ids.
+    read: Box<dyn Fn() -> Read + Send + Sync>,
     /// The last reading (`None`: not read yet, or stale).
-    cached: std::sync::Mutex<Option<Loading>>,
+    cached: std::sync::Mutex<Option<Read>>,
+    /// Told the id of a loaded mod whose required network the player has not confirmed (the builder asks).
+    unconfirmed: Box<dyn Fn(&str) + Send + Sync>,
+    /// The development mods said in the log.
+    dev_said: std::sync::Mutex<Vec<String>>,
     /// System mods' manifests from the build ([`api::system_manifests`]); `false`: none (tests).
     pub system: bool,
     /// The network permissions the player confirmed for a mod (the trust file's `"net"`).
@@ -90,13 +100,44 @@ impl GrantBounds for Bounds {
             return (self.system && take(&t, id, true, &mut b)).then_some(b);
         }
         let mut cached = self.cached.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let loading = cached.get_or_insert_with(|| (self.read)());
+        let (loading, dev) = cached.get_or_insert_with(|| (self.read)());
         let (_, m) = loading.iter().find(|(i, _)| i == id)?;
         // (two copies of one id: refused, whichever the game would say it loads)
         let m = m.as_ref()?;
-        let confirmed = (self.confirmed)(id);
+        let wanted = net_permissions(m);
+        let confirmed = if dev.iter().any(|d| d == id) {
+            let mut said = self.dev_said.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !wanted.is_empty() && !said.iter().any(|d| d == id) {
+                said.push(id.to_owned());
+                eprintln!(
+                    "net: {id} is a development mod (LONGSHOT_DEV_MODS): its network ({}) is taken as confirmed, as \
+                     the developer chose it",
+                    wanted.join(", ")
+                );
+            }
+            wanted
+        } else {
+            let confirmed = (self.confirmed)(id);
+            if wanted.iter().any(|w| !confirmed.contains(w)) {
+                (self.unconfirmed)(id);
+            }
+            confirmed
+        };
         take_manifest(m, id, false, Some(&confirmed), &mut b).then_some(b)
     }
+}
+
+/// The network permissions (`net:*`, `net.lan`, `net:<origin>`) `m` requires.
+#[must_use]
+pub fn net_permissions(m: &api::manifest::ModManifest) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in &m.permissions {
+        let t = p.to_string();
+        if api::loader::trust::is_net(&t) && !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    out
 }
 
 impl Bounds {
@@ -107,6 +148,18 @@ impl Bounds {
         let dev: Vec<PathBuf> = std::env::var_os("LONGSHOT_DEV_MODS")
             .map(|v| std::env::split_paths(&v).filter(|p| p.is_absolute()).collect())
             .unwrap_or_default();
+        Bounds::of_with_dev(profile, version, cache, list, dev)
+    }
+
+    /// [`Bounds::of`] with the development mods `dev` (the folders `LONGSHOT_DEV_MODS` names).
+    #[must_use]
+    pub fn of_with_dev(
+        profile: &Path,
+        version: &Path,
+        cache: &Path,
+        list: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+        dev: Vec<PathBuf>,
+    ) -> Bounds {
         let trust = api::loader::trust::path(profile);
         let (profile, version, cache) = (profile.to_path_buf(), version.to_path_buf(), cache.to_path_buf());
         let confirmed = move |id: &str| {
@@ -127,20 +180,44 @@ impl Bounds {
                     confirm: &confirm,
                 };
                 let list = list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-                modtool::loading_mods(&cx, dev.clone(), list)
+                let with = modtool::loading_mods(&cx, dev.clone(), list.clone());
+                // (the development mods: the ids the profile alone does not load)
+                let devs = if dev.is_empty() {
+                    Vec::new()
+                } else {
+                    let own: Vec<String> =
+                        modtool::loading_mods(&cx, Vec::new(), list).into_iter().map(|(i, _)| i).collect();
+                    with.iter().map(|(i, _)| i.clone()).filter(|i| !own.contains(i)).collect()
+                };
+                (with, devs)
             },
             confirmed,
             true,
         )
     }
 
-    /// Bounds over what `read` says the start loads.
+    /// Bounds over what `read` says the start loads (and which are development mods).
     pub fn with(
-        read: impl Fn() -> Loading + Send + Sync + 'static,
+        read: impl Fn() -> Read + Send + Sync + 'static,
         confirmed: impl Fn(&str) -> Vec<String> + Send + Sync + 'static,
         system: bool,
     ) -> Bounds {
-        Bounds { read: Box::new(read), cached: std::sync::Mutex::new(None), system, confirmed: Box::new(confirmed) }
+        Bounds {
+            read: Box::new(read),
+            cached: std::sync::Mutex::new(None),
+            unconfirmed: Box::new(|_| {}),
+            dev_said: std::sync::Mutex::new(Vec::new()),
+            system,
+            confirmed: Box::new(confirmed),
+        }
+    }
+
+    /// `f` told the id of each loaded mod a grant finds with network the player has not confirmed (it must not wait:
+    /// the builder queues a question, `crate::net_ask`).
+    #[must_use]
+    pub fn on_unconfirmed(mut self, f: impl Fn(&str) + Send + Sync + 'static) -> Bounds {
+        self.unconfirmed = Box::new(f);
+        self
     }
 
     /// The profile's mods changed (a `mods_changed` event): the next grant reads them again.
@@ -270,6 +347,43 @@ mod tests {
             assert!(b.bound_of(&format!("system/{name}")).is_some(), "system/{name}: the build's manifest");
         }
         assert!(b.bound_of("system/none-such").is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A mod switched on outside the game (the launcher, `mods enable`, an older profile: no `set_mods` this run) has
+    /// the builder ask at its first grant; a development mod's network is taken as confirmed.
+    #[test]
+    fn a_grant_for_an_unconfirmed_mod_asks_and_a_dev_mod_is_confirmed() {
+        let d = std::env::temp_dir().join(format!("build-driver-net-ask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let api = api::bindings::API_VERSION;
+        let put = |dir: &Path, id: &str| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("main.js"), "1").unwrap();
+            std::fs::write(
+                dir.join("mod.toml"),
+                format!("id = \"{id}\"\nname = \"X\"\nversion = \"1.0.0\"\napi = \"{api}\"\nruntime = \"js\"\nentry = \"main.js\"\npermissions = [\"net:*\"]\n"),
+            )
+            .unwrap();
+        };
+        put(&d.join("profile/mods/on"), "mooki/on");
+        put(&d.join("dev/hud"), "mooki/hud");
+        std::fs::write(d.join("profile/profile.json"), r#"{"v":1,"mods":[{"id":"mooki/on","on":true}]}"#).unwrap();
+        let list = Arc::new(std::sync::Mutex::new(std::fs::read(d.join("profile/profile.json")).ok()));
+        let told = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let t2 = told.clone();
+        let b = Bounds::of_with_dev(
+            &d.join("profile"),
+            &d.join("version"),
+            &d.join("cache"),
+            list,
+            vec![d.join("dev/hud")],
+        )
+        .on_unconfirmed(move |id| t2.lock().unwrap().push(id.to_owned()));
+        assert!(b.bound_of("mooki/on").is_some_and(|x| !x.any), "not confirmed: no network yet");
+        assert_eq!(*told.lock().unwrap(), ["mooki/on"], "the builder asked at the grant");
+        assert!(b.bound_of("mooki/hud").is_some_and(|x| x.any), "a development mod: confirmed by the developer");
+        assert_eq!(*told.lock().unwrap(), ["mooki/on"], "a development mod is never asked about");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

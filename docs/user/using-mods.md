@@ -53,7 +53,8 @@ back. Delete the folder to remove the mod for good.
 
 When you switch on a mod that talks to the internet or to your home network, Longshot asks you first in a window of
 its own (not the game's menu): "A mod asks for the network", naming the mod and what it wants to reach. Say yes only
-for a mod you trust. Until you say yes it has no network, even after a restart; to be asked again, switch it off and on.
+for a mod you trust. A mod switched on in the launcher is asked about the first time it reaches for the network. Until
+you say yes it has no network, even after a restart. If you say no, you are not asked again until the next start.
 Your answer is kept in your profile's `trust.json`.
 
 The tab's switches and order are kept in your profile's `profile.json`, in the profile's folder with its `mods/` and

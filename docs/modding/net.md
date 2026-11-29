@@ -37,11 +37,15 @@ optionalPermissions = ["net:https://api.example.org"]
   taken back is refused from then on, and the engine closes the mod's connections there; at every start and
   reload the mod has exactly the origins granted then. A mod keeps at most 64.
 - **In a confined game the builder confirms the network itself.** When the player switches on a mod whose manifest
-  requires `net:*`, `net.lan` or a `net:<origin>`, the builder (not the game) shows its own window: "A mod asks for the
+  requires `net:*`, `net.lan` or a `net:<origin>` in the game, or when such a mod first asks for its network however
+  it was switched on (the launcher, `longshot-builder mods enable`, an older profile), the builder (not the game) shows its own window: "A mod asks for the
   network", with the mod and the permissions. A yes is kept in the profile's `trust.json` as the mod's `"net"`
   (`"net": ["net:*", "net.lan"]`), a file the confined game can read and never write; until then the mod gets no
-  network at all, this start or the next, whatever the game's own prompt said. A mod that was on before this check
-  existed is asked about when it is switched off and on again. A new version that requires more asks for the new
+  network at all, this start or the next, whatever the game's own prompt said. The questions come one at a time; each
+  mod is asked about at most once a run, and a "no" holds until the game starts again. A window left unanswered (behind
+  a fullscreen game) lets the next question come after 2 minutes, and an answer given in it later still counts. A
+  development mod (`LONGSHOT_DEV_MODS`) is never asked: the developer chose it, so its required network is taken as
+  confirmed, and the builder's log says so. A new version that requires more asks for the new
   ones only. The builder reads which mods are on from its own copy of the list, taken when the game started and
   changed only by its own `set_mods`: the confined game cannot write `profile.json`.
 

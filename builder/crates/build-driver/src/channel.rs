@@ -777,9 +777,17 @@ fn net_channel(shared: &Arc<Shared>, id: u64) -> Result<(), OpError> {
         OpError::new("failed", why)
     };
     let c = &shared.cfg;
-    let bounds = shared
-        .net_bounds
-        .get_or_init(|| Arc::new(crate::net::Bounds::of(&c.profile, &c.version, &c.cache, shared.mods_list.clone())));
+    let bounds = shared.net_bounds.get_or_init(|| {
+        // (a loaded mod whose network the player has not confirmed, however it was switched on: asked about)
+        let weak = Arc::downgrade(shared);
+        Arc::new(crate::net::Bounds::of(&c.profile, &c.version, &c.cache, shared.mods_list.clone()).on_unconfirmed(
+            move |id| {
+                if let Some(s) = weak.upgrade() {
+                    net_ask_for(&s, id);
+                }
+            },
+        ))
+    });
     let cfg = net_broker::Config {
         system_ipc: bounds.system_ipc(),
         bounds: Some(bounds.clone()),
@@ -982,7 +990,11 @@ fn net_ask_one(s: &Arc<Shared>, id: &str) -> crate::net_ask::Answer {
         body: "A mod asks to reach the network. Allow it? Until you do, it gets no network, now or at the next start. \
                If you decline, it is not asked about again until the game starts again."
             .into(),
-        facts: vec![("Mod".into(), id.to_owned()), ("Name".into(), m.name.clone()), ("Network".into(), need.join(", "))],
+        facts: vec![
+            ("Mod".into(), id.to_owned()),
+            ("Name".into(), m.name.clone()),
+            ("Network".into(), need.join(", ")),
+        ],
     };
     if !(c.confirm)(&ask) {
         return Answer::No;

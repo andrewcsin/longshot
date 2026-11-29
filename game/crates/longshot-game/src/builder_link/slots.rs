@@ -323,6 +323,15 @@ mod os {
     }
 }
 
+/// (Windows) A pipe read's outcome, `ok` the call's success and `got` bytes in a buffer of `cap`: the bytes and
+/// whether the message was cut (as long as the buffer, one byte past any frame). `None`: the call failed
+/// (ERROR_MORE_DATA, a message longer than the buffer; ERROR_BROKEN_PIPE or ERROR_NO_DATA, the peer gone) or the
+/// message was empty, the end.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn read_result(ok: bool, got: usize, cap: usize) -> Option<(usize, bool)> {
+    (ok && got > 0).then_some((got, got >= cap))
+}
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod os {
@@ -419,9 +428,7 @@ mod os {
         let mut got = 0u32;
         // SAFETY: back is writable for its length; got is written.
         let ok = unsafe { ReadFile(raw, back.as_mut_ptr(), back.len() as u32, &raw mut got, core::ptr::null_mut()) };
-        // (not ok: ERROR_MORE_DATA, a message longer than any frame, or the peer gone; 0 bytes: the end)
-        let n = got as usize;
-        (ok != 0 && n > 0).then_some((n, n >= back.len()))
+        super::read_result(ok != 0, got as usize, back.len())
     }
 
     /// `frame` and its reply as one `TransactNamedPipe`: the reply's bytes. `None`: the peer gone, or a reply longer
@@ -440,7 +447,7 @@ mod os {
                 core::ptr::null_mut(),
             )
         };
-        (ok != 0 && got > 0).then_some(got as usize)
+        super::read_result(ok != 0, got as usize, back.len()).map(|(n, _)| n)
     }
 }
 
@@ -479,7 +486,6 @@ pub(crate) mod tests {
     }
 
     /// The builder's reply of type `ty`: result `r`, then `data`.
-    #[cfg(unix)]
     pub(crate) fn reply(ty: u16, r: i32, data: &[u8]) -> Vec<u8> {
         let mut p = r.to_le_bytes().to_vec();
         p.extend_from_slice(data);
@@ -572,6 +578,34 @@ pub(crate) mod tests {
         });
         assert!(c.ask_with(HELLO, &[1, 0, 0, 0], 3000).is_none());
         server.join().unwrap();
+    }
+
+    /// The Windows read's outcomes, each through [`Conn`]'s reply check (the C checks "win read: ..." before the
+    /// pipes' framing came to Rust).
+    #[test]
+    fn a_windows_reads_outcomes() {
+        let cap = frame::RECV_CAP;
+        let mut c = Conn::new();
+        fn put(c: &mut Conn, bytes: &[u8]) {
+            c.back[..bytes.len()].copy_from_slice(bytes);
+        }
+        fn check(c: &Conn, ok: bool, got: usize) -> Option<(i32, &[u8])> {
+            read_result(ok, got, frame::RECV_CAP).and_then(|(n, cut)| c.reply(HELLO, n, cut))
+        }
+
+        let r = reply(HELLO, 7, &[0x34, 0x12, 0, 0]);
+        put(&mut c, &r);
+        assert_eq!(check(&c, true, r.len()), Some((7, &[0x34, 0x12, 0, 0][..])), "a whole reply");
+        assert_eq!(check(&c, true, 5), None, "short");
+        assert_eq!(check(&c, false, 0), None, "the peer gone");
+        assert_eq!(check(&c, true, 0), None, "a zero-length message is the end");
+        assert_eq!(read_result(false, cap, cap), None, "longer than the buffer (ERROR_MORE_DATA)");
+        assert_eq!(read_result(true, cap, cap), Some((cap, true)), "as long as the buffer: cut");
+        assert_eq!(check(&c, true, cap), None, "a cut reply is refused");
+
+        let req = frame::put(HELLO, 0, &[1, 0, 0, 0]).unwrap();
+        put(&mut c, &req);
+        assert_eq!(check(&c, true, req.len()), None, "a request where a reply is wanted");
     }
 
     #[test]

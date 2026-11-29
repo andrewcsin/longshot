@@ -581,3 +581,28 @@ fn finish(
     plan.record = clean(record);
     plan
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// dev.py game-tests names the test mode's results folder outside the game folder (`HOS_MOD_TESTS_OUT`): the confined
+    /// game writes `results.json` and `junit.xml` there, so the plan gives it written (a grant or a root the builder serves).
+    #[test]
+    fn the_test_mode_s_results_folder_is_given_written() {
+        let tmp = std::env::temp_dir().join(format!("longshot-plan-tests-out-{}", std::process::id()));
+        let game = tmp.join("game");
+        let out = tmp.join("run").join("mod-tests");
+        std::fs::create_dir_all(game.join("bin")).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let mut cmd = std::process::Command::new(game.join("bin").join("longshot.exe"));
+        cmd.env("HOS_MOD_TESTS_OUT", &out).current_dir(&game); // (the folders the plan makes, in the temporary one)
+        let made = plan_for(&cmd);
+        let _ = std::fs::remove_dir_all(&tmp);
+        let made = made.expect("a plan");
+        let out = out.to_string_lossy().to_lowercase();
+        let written = made.grants.iter().any(|(a, _, p)| *a == crate::sandbox_windows::Access::Write && p.to_lowercase() == out)
+            || made.roots.iter().any(|(a, p, _)| *a == crate::sandbox_windows::Access::Write && p.to_lowercase() == out);
+        assert!(written, "HOS_MOD_TESTS_OUT ({out}) written: grants {:?}, roots {:?}", made.grants, made.roots);
+    }
+}

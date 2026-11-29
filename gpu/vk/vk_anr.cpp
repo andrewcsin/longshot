@@ -286,7 +286,8 @@ void anr_fg_inputs(VkCommandBuffer cmd, const TemporalFrame& f, const float proj
 }
 
 int anr_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView view, uint32_t width, uint32_t height, int count,
-                  const VkImage* outputs, const VkImageView* views, bool blend, uint64_t sequence) {
+                  const VkImage* outputs, const VkImageView* views, bool blend, uint64_t sequence,
+                  VkImage hudless_image, VkImageView hudless_view) {
     if (!requested()) return 0;
     if (present_native_pq.load(std::memory_order_relaxed)) return explain(NativeHdr), 0;
 #if defined(_WIN32) && defined(_WIN64)
@@ -325,7 +326,8 @@ int anr_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView view, uint32_t
         s.render_width = s.depth.width, s.render_height = s.depth.height;
     }
     const VkImageSubresourceRange one{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    Resource back{view, color, one, VK_FORMAT_R8G8B8A8_UNORM, width, height};
+    Resource back{hudless_view ? hudless_view : view, hudless_image ? hudless_image : color,
+                  one, VK_FORMAT_R8G8B8A8_UNORM, width, height};
     Resource depth{s.depth.view, s.depth.image, one, VK_FORMAT_R32_SFLOAT, s.depth.width, s.depth.height};
     Resource motion{s.motion.view, s.motion.image, one, VK_FORMAT_R16G16_SFLOAT, s.motion.width, s.motion.height};
     const char* const matrices[]{"DLSSG.CameraViewToClip", "DLSSG.ClipToCameraView", "DLSSG.ClipToLensClip",
@@ -343,7 +345,8 @@ int anr_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView view, uint32_t
     p.set("DLSSG.CameraNear", s.near_z), p.set("DLSSG.CameraFar", s.far_z);
     p.set("DLSSG.CameraFOV", s.fov), p.set("DLSSG.CameraAspectRatio", s.aspect);
     p.set("DLSSG.ColorBuffersHDR", 0u), p.set("DLSSG.DepthInverted", (unsigned)s.reversed);
-    p.set("DLSSG.CameraMotionIncluded", 1u), p.set("DLSSG.MvecDilated", 0u), p.set("DLSSG.MvecJittered", 0u);
+    const bool mvec_jittered = s.jitter[0] != 0.f || s.jitter[1] != 0.f;
+    p.set("DLSSG.CameraMotionIncluded", 1u), p.set("DLSSG.MvecDilated", 0u), p.set("DLSSG.MvecJittered", (unsigned)mvec_jittered);
     p.set("DLSSG.MvecInvalidValue", std::numeric_limits<float>::max());
     const bool prime = s.reset || !s.sequence || sequence != s.sequence + 1;
     p.set("DLSSG.Reset", (unsigned)prime);
@@ -405,6 +408,13 @@ void anr_fg_idle() {
 
 void anr_fg_close() {
 #if defined(_WIN32) && defined(_WIN64)
+    using ShutdownInProgress = BOOLEAN(WINAPI*)(void);
+    static const ShutdownInProgress in_progress = (ShutdownInProgress)(void*)GetProcAddress(GetModuleHandleA("ntdll.dll"), "RtlDllShutdownInProgress");
+    if (in_progress && in_progress()) {
+        logf("vk: ANR FG: process exiting; skipping shutdown");
+        state().held = false;
+        return;
+    }
     State& s = state();
     std::lock_guard lock(s.mutex);
     s.closed = true;

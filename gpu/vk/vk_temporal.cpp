@@ -1497,6 +1497,17 @@ void fg_inputs(VkCommandBuffer cmd, bool known, Texture* in, VkImageView in_view
         logf("vk: frame generation: the chain's motion (the skinned draws' own in it: %d this frame) for AMD FSR 3.1, "
              "%ux%u, with no engine drawing", actors, rw, rh);
     }
+    if (anr_fg_selected()) {
+        TemporalFrame f;
+        f.color = s.color.shown(), f.depth = s.depth.shown(), f.motion = s.motion.shown();
+        f.render_w = rw, f.render_h = rh;
+        dlss_math::jitter_to_pixels(cam.jitter, rw, rh, f.jitter);
+        f.reset = !history;
+        if (cam.near_z > 0.0f) f.near_z = cam.near_z, f.far_z = cam.far_z, f.fov_y = cam.fov_y;
+        std::memcpy(f.projection, cam.projection, sizeof f.projection);
+        dlss_math::unjitter(f.projection, cam.jitter);
+        anr_fg_inputs(cmd, f, cam.projection, cam.current, cam.jitter, motion);
+    }
 }
 /// (longshot) DLAA before the bloom did not run this frame, so it runs at the network, after the bloom and the tone map: why,
 /// when it changes and every 600th time
@@ -1817,7 +1828,7 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
 }
 }  // namespace
 
-bool temporal_fg_inputs() { return temporal_mode() == ur::GAME && fsr3fi::frames_wanted() != 0; }
+bool temporal_fg_inputs() { return temporal_mode() == ur::GAME && (fsr3fi::frames_wanted() != 0 || anr_fg_selected()); }
 
 bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, VkImageView in_view, Texture* out,
                       VkImageView out_view, uint32_t out_level) {

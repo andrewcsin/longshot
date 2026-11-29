@@ -192,6 +192,9 @@ the network does not. The engine checks again, whoever asks:
   `$TMPDIR` and `$HOME` put in (unset, empty or not absolute: `unavailable`), a path past a socket's 108 bytes `failed`;
   `unix:` on Windows and `pipe:` elsewhere `unavailable`; `pipe:<name>` is `\\.\pipe\<name>`, opened with
   `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` (a program that made a pipe of that name cannot act as the game).
+- **Whose it is** (Unix): once connected, the socket's peer user (`SO_PEERCRED` on Linux, `getpeereid` elsewhere) must
+  be the engine's own or root (a system service), else `refused`: a socket another user put where the mod looks is
+  never talked to.
 
 Each connection has one thread. On Linux: a non-blocking `AF_UNIX` stream socket, its connect tried again every 50 ms
 while the listener's queue is full, within the open's timeout (2 s when none); then the queued sends are written (sends

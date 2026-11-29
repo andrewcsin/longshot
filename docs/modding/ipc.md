@@ -50,7 +50,9 @@ c.close();                                                  // released: nothing
   - `"unavailable"`: not on this system: the variable is not set (or not an absolute path), `unix:` on Windows, `pipe:`
     elsewhere, or no engine;
   - `"refused"`: the engine refused the endpoint (it checks the manifest's patterns again, and that the endpoint is one
-    a mod this Longshot ships declares);
+    a mod this Longshot ships declares), or a `unix:` socket's program runs as another user: the engine talks only to
+    a socket whose other end is the player's own user or root (a system service), so a socket another user put where
+    the mod looks is never reached;
   - `"limit"`: past a limit the engine holds.
 - `send()` works before the connection is made: the bytes wait, in order. It takes a `Uint8Array`, at most
   `ipc.limits.messageBytes`. The game has no `TextEncoder`: a mod that sends text turns it into UTF-8 bytes itself

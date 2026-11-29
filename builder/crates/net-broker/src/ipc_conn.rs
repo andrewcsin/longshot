@@ -39,6 +39,49 @@ fn refused(ctx: &Ctx, url: &str, r: NetResult, why: String) -> (NetResult, Strin
     (r, why)
 }
 
+/// Whether a Unix socket's peer, running as `peer`, may be talked to by this process, running as `me`: the same user, or
+/// root (a system service's socket). Anyone else's could be a socket another user put where the mod looks.
+#[cfg(unix)]
+pub(crate) fn peer_user_ok(peer: u32, me: u32) -> bool {
+    peer == me || peer == 0
+}
+
+/// The user a connected Unix socket's peer runs as.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn peer_uid(fd: std::os::fd::RawFd) -> std::io::Result<u32> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: fd is a connected socket of ours for the call; cred and len are locals of the sizes passed.
+        let r = unsafe {
+            libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut cred).cast(), &raw mut len)
+        };
+        if r != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(cred.uid)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let (mut uid, mut gid) = (0, 0);
+        // SAFETY: fd is a connected socket of ours for the call; uid and gid are locals.
+        if unsafe { libc::getpeereid(fd, &raw mut uid, &raw mut gid) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(uid)
+    }
+}
+
+/// This process's user.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn my_uid() -> u32 {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    unsafe { libc::getuid() }
+}
+
 #[cfg(unix)]
 fn serve(ctx: &Ctx, url: &str, place: Place, until: Instant) -> (NetResult, String) {
     use std::io::{ErrorKind, Read, Write};
@@ -77,6 +120,22 @@ fn serve(ctx: &Ctx, url: &str, place: Place, until: Instant) -> (NetResult, Stri
                 };
                 return refused(ctx, url, NetResult::Failed, format!("{url}: {what}"));
             }
+        }
+    }
+    // (the peer: this user's own program, or a system service's, never another user's)
+    {
+        use std::os::fd::AsRawFd;
+        match peer_uid(s.as_raw_fd()) {
+            Ok(uid) if peer_user_ok(uid, my_uid()) => {}
+            Ok(uid) => {
+                return refused(
+                    ctx,
+                    url,
+                    NetResult::Refused,
+                    format!("{url}: the program there runs as another user (uid {uid}), not this one or root"),
+                );
+            }
+            Err(e) => return refused(ctx, url, NetResult::Failed, format!("{url}: its peer is not known ({e})")),
         }
     }
     let slice = Some(Duration::from_millis(100));
@@ -237,5 +296,28 @@ fn serve(ctx: &Ctx, url: &str, place: Place, until: Instant) -> (NetResult, Stri
             }
             Err(_) => return (NetResult::Failed, format!("{url}: the pipe broke")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_unix_peer_is_this_user_or_root() {
+        assert!(peer_user_ok(1000, 1000));
+        assert!(peer_user_ok(0, 1000));
+        assert!(!peer_user_ok(1001, 1000));
+        assert!(peer_user_ok(0, 0));
+        assert!(!peer_user_ok(65534, 0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_unix_peers_user_is_read() {
+        use std::os::fd::AsRawFd;
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert_eq!(peer_uid(a.as_raw_fd()).unwrap(), my_uid());
     }
 }

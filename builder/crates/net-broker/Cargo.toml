@@ -18,6 +18,10 @@ httparse = "=1.10.1"
 # (a connect that can be given up: a non-blocking connect, looked at while the connection may be stopped; Unix sockets)
 socket2 = { version = "=0.6.1", features = ["all"] }
 
+[target.'cfg(unix)'.dependencies]
+# (a local endpoint's peer: its user, SO_PEERCRED or getpeereid)
+libc.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Pipes"] }
 

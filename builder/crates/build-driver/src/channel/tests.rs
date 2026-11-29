@@ -552,7 +552,7 @@ fn switching_on_a_network_mod_asks_the_player_in_the_builder_s_window() {
         assert!(std::time::Instant::now() < until, "no confirmation kept: {:?}", asked.lock().unwrap());
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(*asked.lock().unwrap(), vec!["Mod=mooki/b;Network=net:*, net.lan".to_owned()]);
+    assert_eq!(*asked.lock().unwrap(), vec!["Mod=mooki/b;Name=X;Network=net:*, net.lan".to_owned()]);
     assert_eq!(
         api::loader::trust::net_confirmed(std::fs::read(&trust).ok().as_deref(), "mooki/b"),
         ["net:*", "net.lan"]
@@ -569,4 +569,64 @@ fn switching_on_a_network_mod_asks_the_player_in_the_builder_s_window() {
 #[test]
 fn set_mods_s_unsafe_tier_is_the_trust_file_s() {
     assert_eq!(launcher_profile::UNSAFE_TIER, api::loader::trust::UNSAFE);
+}
+
+/// A second mod switched on while the first one's question is on screen is asked about too (queued, never dropped);
+/// a "no" holds for the run, so a game switching a mod off and on in a loop never asks again.
+#[test]
+fn network_questions_are_queued_and_a_no_holds_for_the_run() {
+    let (d, mut cfg) = profile("net-queue");
+    let api = api::bindings::API_VERSION;
+    for (dir, id) in [("a", "mooki/a"), ("b", "mooki/b")] {
+        let m = cfg.profile.join("mods").join(dir);
+        std::fs::create_dir_all(&m).unwrap();
+        std::fs::write(m.join("main.js"), "1").unwrap();
+        std::fs::write(
+            m.join("mod.toml"),
+            format!("id = \"{id}\"\nname = \"X\"\nversion = \"1.0.0\"\napi = \"{api}\"\nruntime = \"js\"\nentry = \"main.js\"\npermissions = [\"net:*\"]\n"),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        cfg.profile.join("profile.json"),
+        r#"{"v":1,"mods":[{"id":"mooki/a","on":false},{"id":"mooki/b","on":false}]}"#,
+    )
+    .unwrap();
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let gate = Arc::new(Mutex::new(()));
+    let held = gate.lock().unwrap();
+    let (a2, g2) = (asked.clone(), gate.clone());
+    cfg.confirm = Arc::new(move |c: &Confirmation| {
+        a2.lock().unwrap().push(c.facts[0].1.clone());
+        drop(g2.lock().unwrap());
+        false
+    });
+    let mut g = Game::plain(cfg);
+    g.hello();
+    let set = |g: &mut Game, id: u32, a: bool, b: bool| {
+        let r = g.ask(&format!(
+            r#"{{"id":{id},"op":"set_mods","args":{{"mods":[{{"id":"mooki/a","on":{a}}},{{"id":"mooki/b","on":{b}}}]}}}}"#
+        ));
+        assert_eq!(r["ok"], true, "{r}");
+    };
+    set(&mut g, 2, true, false);
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while asked.lock().unwrap().is_empty() {
+        assert!(std::time::Instant::now() < until, "a not asked");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    set(&mut g, 3, true, true); // (b, while a's question is on screen)
+    drop(held);
+    while asked.lock().unwrap().len() < 2 {
+        assert!(std::time::Instant::now() < until, "b dropped: {:?}", asked.lock().unwrap());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for k in 0..6 {
+        set(&mut g, 4 + k * 2, false, false);
+        set(&mut g, 5 + k * 2, true, true);
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(*asked.lock().unwrap(), ["mooki/a", "mooki/b"], "each once, a no for the run");
+    g.end();
+    std::fs::remove_dir_all(d).unwrap();
 }

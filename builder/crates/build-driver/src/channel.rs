@@ -255,8 +255,8 @@ struct Shared {
     /// The builder's own copy of the profile's `profile.json`: taken when the game started, changed only by the
     /// builder's `set_mods` (the confined game reads the file alone). What the net bounds read as the mods switched on.
     mods_list: Arc<Mutex<Option<Vec<u8>>>>,
-    /// A network confirmation is on screen (one at a time).
-    net_asking: Arc<AtomicBool>,
+    /// The network questions, one at a time, each id once a run ([`crate::net_ask`]).
+    net_ask: std::sync::OnceLock<Arc<crate::net_ask::Asker>>,
     /// The builder's copy of the list before its last `set_mods` (what that one switched on).
     mods_list_before: Mutex<Option<Vec<u8>>>,
     /// `settings_write`'s file, coalesced ([`SETTINGS_EVERY`]).
@@ -476,7 +476,7 @@ pub fn serve_with(
         net_serving: Arc::new(AtomicBool::new(false)),
         net_bounds: std::sync::OnceLock::new(),
         mods_list: Arc::new(Mutex::new(std::fs::read(cfg.profile.join(launcher_profile::FILE)).ok())),
-        net_asking: Arc::new(AtomicBool::new(false)),
+        net_ask: std::sync::OnceLock::new(),
         mods_list_before: Mutex::new(None),
         settings: {
             let profile = cfg.profile.clone();
@@ -919,10 +919,8 @@ pub(crate) fn net_confirm_text(trust_text: Option<&[u8]>, id: &str, more: &[Stri
     api::loader::trust::edit(trust_text, id, "net", &value).ok()
 }
 
-/// After the game's `set_mods`: each mod it switched on (off or not named in the builder's copy before) whose manifest
-/// requires network permissions the player has not confirmed is asked about in the builder's own window, never one the
-/// game draws, on a thread of its own (the op answered already). A yes is kept in the trust file's `"net"` (which the
-/// game cannot write); until then the mod gets no network, this start or the next.
+/// After the game's `set_mods`: each mod it switched on (off or not named in the builder's copy before) is queued for
+/// a question about its network ([`net_ask_for`]; the op answered already).
 fn net_confirm(shared: &Arc<Shared>, args: &Value) {
     let before = shared.mods_list_before.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     let was_on = |id: &str| {
@@ -932,68 +930,72 @@ fn net_confirm(shared: &Arc<Shared>, args: &Value) {
             .and_then(|v| v["mods"].as_array().cloned())
             .is_some_and(|m| m.iter().any(|e| e["id"] == id && e["on"] == true))
     };
-    let turned: Vec<String> = args["mods"]
-        .as_array()
-        .map(|m| {
-            m.iter()
-                .filter(|e| e["on"] == true)
-                .filter_map(|e| e["id"].as_str().map(str::to_owned))
-                .filter(|id| !was_on(id))
-                .collect()
-        })
-        .unwrap_or_default();
-    if turned.is_empty() || shared.net_asking.swap(true, Ordering::SeqCst) {
-        return;
+    let turned = args["mods"].as_array().into_iter().flatten().filter(|e| e["on"] == true);
+    for id in turned.filter_map(|e| e["id"].as_str()).filter(|id| !was_on(id)) {
+        net_ask_for(shared, id);
     }
-    let s = shared.clone();
-    let spawned = std::thread::Builder::new().name("net-confirm".into()).spawn(move || {
-        let c = &s.cfg;
-        let trust = api::loader::trust::path(&c.profile);
-        let play = |_: modtool::PlayRequest| ExitCode::FAILURE;
-        let no = |_: &modtool::Confirmation| false;
-        let cx = modtool::BuilderCx {
-            profile_dir: Some(c.profile.clone()),
-            game_input: None,
-            version_dir: Some(c.version.clone()).filter(|v| v.is_dir()),
-            cache_dir: c.cache.clone(),
-            output: modtool::OutputMode::Text,
-            play: &play,
-            confirm: &no,
-        };
-        let list = s.mods_list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        for (id, m) in modtool::loading_mods(&cx, Vec::new(), list) {
-            let Some(m) = m.filter(|_| turned.contains(&id)) else { continue };
-            let text = std::fs::read(&trust).ok();
-            let need = net_unconfirmed(&m, text.as_deref());
-            if need.is_empty() {
-                continue;
-            }
-            let ask = Confirmation {
-                title: "A mod asks for the network".into(),
-                body: format!(
-                    "{} ({id}) was switched on and asks to reach the network. Allow it? Until you do, it gets no \
-                     network, now or at the next start.",
-                    m.name
-                ),
-                facts: vec![("Mod".into(), id.clone()), ("Network".into(), need.join(", "))],
-            };
-            if !(c.confirm)(&ask) {
-                continue;
-            }
-            let _lock = launcher_profile::EditGuard::take(&c.profile, EDIT_WAIT);
-            let text = std::fs::read(&trust).ok();
-            if let Some(out) = net_confirm_text(text.as_deref(), &id, &need)
-                && launcher_profile::write_in_place(&trust, out.as_bytes()).is_ok()
-                && let Some(b) = s.net_bounds.get()
-            {
-                b.stale();
-            }
-        }
-        s.net_asking.store(false, Ordering::SeqCst);
+}
+
+/// `id` queued for a question about its network in the builder's own window, never one the game draws
+/// ([`crate::net_ask::Asker`]: one at a time, each id once a run, a "no" for the run).
+fn net_ask_for(shared: &Arc<Shared>, id: &str) {
+    let weak = Arc::downgrade(shared);
+    let asker = shared.net_ask.get_or_init(|| {
+        crate::net_ask::Asker::new(
+            move |id| weak.upgrade().map_or(crate::net_ask::Answer::Nothing, |s| net_ask_one(&s, id)),
+            crate::net_ask::ASK_WAIT,
+        )
     });
-    if spawned.is_err() {
-        shared.net_asking.store(false, Ordering::SeqCst);
+    asker.want(id);
+}
+
+/// The question about `id`: when the start loads it and its manifest requires network permissions the player has not
+/// confirmed, they are asked about; a yes is kept in the trust file's `"net"` (which the game cannot write). Until
+/// then the mod gets no network, this start or the next.
+fn net_ask_one(s: &Arc<Shared>, id: &str) -> crate::net_ask::Answer {
+    use crate::net_ask::Answer;
+    let c = &s.cfg;
+    let trust = api::loader::trust::path(&c.profile);
+    let play = |_: modtool::PlayRequest| ExitCode::FAILURE;
+    let no = |_: &modtool::Confirmation| false;
+    let cx = modtool::BuilderCx {
+        profile_dir: Some(c.profile.clone()),
+        game_input: None,
+        version_dir: Some(c.version.clone()).filter(|v| v.is_dir()),
+        cache_dir: c.cache.clone(),
+        output: modtool::OutputMode::Text,
+        play: &play,
+        confirm: &no,
+    };
+    let list = s.mods_list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    let Some(m) = modtool::loading_mods(&cx, Vec::new(), list).into_iter().find(|(i, _)| i == id).and_then(|(_, m)| m)
+    else {
+        return Answer::Nothing;
+    };
+    let need = net_unconfirmed(&m, std::fs::read(&trust).ok().as_deref());
+    if need.is_empty() {
+        return Answer::Nothing;
     }
+    // (the mod's name is its author's: a fact row, never words of the question)
+    let ask = Confirmation {
+        title: "A mod asks for the network".into(),
+        body: "A mod asks to reach the network. Allow it? Until you do, it gets no network, now or at the next start. \
+               If you decline, it is not asked about again until the game starts again."
+            .into(),
+        facts: vec![("Mod".into(), id.to_owned()), ("Name".into(), m.name.clone()), ("Network".into(), need.join(", "))],
+    };
+    if !(c.confirm)(&ask) {
+        return Answer::No;
+    }
+    let _lock = launcher_profile::EditGuard::take(&c.profile, EDIT_WAIT);
+    let text = std::fs::read(&trust).ok();
+    if let Some(out) = net_confirm_text(text.as_deref(), id, &need)
+        && launcher_profile::write_in_place(&trust, out.as_bytes()).is_ok()
+        && let Some(b) = s.net_bounds.get()
+    {
+        b.stale();
+    }
+    Answer::Yes
 }
 
 #[cfg(test)]

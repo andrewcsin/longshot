@@ -30,6 +30,7 @@ pub mod modhook;
 pub mod mods_watch;
 pub mod modsites;
 pub mod net;
+pub mod net_ask;
 pub mod options;
 pub mod perf;
 pub mod play;

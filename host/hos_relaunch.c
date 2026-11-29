@@ -21,6 +21,7 @@
 #include "hos_relaunch.h"
 #include "romfs_index.h"   /* (hos_romfs_nup_passed: the .nup's handle a confined game reads through, passed on) */
 #include "sandbox_win_plan.h"   /* (sbxw_handle_text, SBXW_NUP_HANDLE_ENV) */
+#include "sandbox.h"   /* (hos_sandbox_in_container: a confined game never starts itself again) */
 
 static volatile LONG relaunch_asked;
 
@@ -263,6 +264,14 @@ void hos_window_closed_exit(void) {
        again. Asked before the close, so its log line is in the close's flush */
     int game_restart_via_builder(void);
     if (again && game_restart_via_builder()) again = 0;
+#ifdef _WIN32
+    /* (a confined game starts no process: Windows refuses it one, PROCESS_CREATION_CHILD_PROCESS_RESTRICTED, and a game it
+       started would have none of the builder's pipes. Only the builder starts it again) */
+    if (again && hos_sandbox_in_container()) {
+        hos_log("restart: the builder did not take the restart, and a confined game cannot start itself: it only exits");
+        again = 0;
+    }
+#endif
     hos_close_finish();
     if (again) relaunch();
     ExitProcess(0);

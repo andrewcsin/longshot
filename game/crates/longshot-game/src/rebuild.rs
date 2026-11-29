@@ -8,12 +8,12 @@
 
 use core::ffi::c_int;
 
-/// Whether a restart asked now goes through the builder: mods `rebuild` wait for a build (or, on Windows, always: the
-/// builder alone starts the game in its AppContainer with its pipes, which a game started by the game would
-/// not have) and `ask` (the builder's `restart_to_apply` over the channel) was answered yes. `ask` is not called when
+/// Whether a restart asked now goes through the builder: mods `rebuild` wait for a build (or, on Windows or in a run
+/// the sandbox holds (`sandboxed`), always: the builder alone starts the game in its AppContainer with its pipes, and
+/// a sandboxed game starts no process, Linux's seccomp refusing it `execve`) and `ask` (the builder's `restart_to_apply` over the channel) was answered yes. `ask` is not called when
 /// it need not be.
-pub fn restart_via_builder(rebuild: &[String], ask: impl FnOnce() -> bool) -> bool {
-    (cfg!(windows) || !rebuild.is_empty()) && ask()
+pub fn restart_via_builder(rebuild: &[String], sandboxed: bool, ask: impl FnOnce() -> bool) -> bool {
+    (cfg!(windows) || sandboxed || !rebuild.is_empty()) && ask()
 }
 
 /// `restart_to_apply` over the run's channel ([`crate::builder_link`]), else over the host's (a channel no client
@@ -46,9 +46,9 @@ pub extern "C" fn game_restart_via_builder() -> c_int {
     if crate::mods_store::wants_build() {
         rebuild.push("the Get mods page's changes".into());
     }
-    let via = restart_via_builder(&rebuild, ask_builder);
+    let via = restart_via_builder(&rebuild, host_sys::builder::sandboxed(), ask_builder);
     if via && rebuild.is_empty() {
-        host_sys::log::info("restart: the builder starts the game again (in its AppContainer)");
+        host_sys::log::info("restart: the builder starts the game again (in its sandbox)");
     } else if via {
         host_sys::log::info(&format!(
             "mods: the restart needs a build ({}): the builder builds the game and starts it again",
@@ -72,20 +72,32 @@ mod tests {
         let code = vec!["a/code".to_owned()];
         host_sys::fake::reset();
         host_sys::fake::set_builder_channel(Some(true));
-        assert!(restart_via_builder(&code, host_sys::builder::restart_to_apply));
+        assert!(restart_via_builder(&code, false, host_sys::builder::restart_to_apply));
         assert_eq!(host_sys::fake::builder_ops(), ["restart_to_apply"]);
         if cfg!(windows) {
-            assert!(restart_via_builder(&[], host_sys::builder::restart_to_apply), "Windows: always the builder's");
+            assert!(
+                restart_via_builder(&[], false, host_sys::builder::restart_to_apply),
+                "Windows: always the builder's"
+            );
             assert_eq!(host_sys::fake::builder_ops().len(), 2);
         } else {
-            assert!(!restart_via_builder(&[], host_sys::builder::restart_to_apply), "switches, sites, files: no build");
+            assert!(
+                !restart_via_builder(&[], false, host_sys::builder::restart_to_apply),
+                "switches, sites, files: no build"
+            );
             assert_eq!(host_sys::fake::builder_ops().len(), 1, "nothing asked when no build is needed");
         }
+        let asked = host_sys::fake::builder_ops().len();
+        assert!(restart_via_builder(&[], true, host_sys::builder::restart_to_apply), "sandboxed: always the builder's");
+        assert_eq!(host_sys::fake::builder_ops().len(), asked + 1, "asked when sandboxed with no build needed");
         host_sys::fake::set_builder_channel(Some(false));
-        assert!(!restart_via_builder(&code, host_sys::builder::restart_to_apply), "the builder said no: as before");
+        assert!(
+            !restart_via_builder(&code, false, host_sys::builder::restart_to_apply),
+            "the builder said no: as before"
+        );
         host_sys::fake::set_builder_channel(None);
         assert!(
-            !restart_via_builder(&code, host_sys::builder::restart_to_apply),
+            !restart_via_builder(&code, false, host_sys::builder::restart_to_apply),
             "no channel: started again as before"
         );
         host_sys::fake::reset();

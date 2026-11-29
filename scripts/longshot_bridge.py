@@ -90,11 +90,28 @@ SHOT_MAX = 256 << 20   # (a staged shot's bytes, at most: a 8K PNG is far under 
 
 
 def shot_stage(sock):
-    """Where the game writes a shot the client asked for: the control socket's own folder, the one folder a confined game
-    may write besides its own (host/sandbox_plan.h control_dir; docs/dev/reference/sandbox.md), under a name of the
-    client's. None on Windows (a named pipe, no folder) or for a socket with no folder"""
+    """The name the game stages a shot under (shot-<32 hex>.png, the client's own): the game writes it in its user
+    folder's temp/ (a confined game writes nothing where the socket is, docs/dev/reference/sandbox.md) and answers with
+    its whole path, which the client then moves. None on Windows (a named pipe, no folder) or for a socket with no
+    folder: the game then writes the path asked itself"""
     folder = os.path.dirname(os.path.abspath(sock)) if sock and not WINDOWS else ""
-    return os.path.join(folder, "shot-" + uuid.uuid4().hex + ".png") if folder else None
+    return "shot-" + uuid.uuid4().hex + ".png" if folder else None
+
+
+def shots_folder(sock):
+    """Where a shot with no path asked goes: shots/ beside the socket, as the game's own default"""
+    return os.path.join(os.path.dirname(os.path.abspath(sock)), "shots")
+
+
+def staged_at(path, name):
+    """Whether the game's answer `path` is the shot staged under `name` in a user folder's temp/: a whole path, no '.' or
+    '..' in it, its file `name` and its folder temp/. The client takes (and removes) nothing else the game names"""
+    if not isinstance(path, str) or not os.path.isabs(path) or "\0" in path:
+        return False
+    parts = path.replace("\\", "/").split("/")
+    if any(p in (".", "..") for p in parts):
+        return False
+    return parts[-1] == name and len(parts) >= 3 and parts[-2] == "temp"
 
 
 def take_shot(stage, want):
@@ -139,6 +156,7 @@ class Bridge:
 
     def __init__(self, path, timeout=10.0, session=None):
         self.path, self.next_id, self.pending = path, 0, b""
+        self.shots = 0   # (shots with no path asked, moved to shots/ beside the socket)
         self.session = session
         try:
             if WINDOWS:
@@ -235,14 +253,15 @@ class Bridge:
         if cmd == "sequence" and args.get("units") == "hos" and "script" in args:
             args["steps"] = hos_steps(args.pop("script"))
             args.pop("units")
-        # (a shot to a path: written by the game into the control socket's folder, which a confined game may write, and
-        # moved to the path here, by the client, which may write it)
+        # (a shot: staged by the game in its user folder's temp/, which a confined game writes, under the client's name,
+        # and moved here to the path asked, or shots/ beside the socket, by the client, which may write it)
         stage = want = None
-        if cmd == "shot" and args.get("path"):
+        if cmd == "shot":
             stage = shot_stage(self.path)
             if stage:
-                want = os.path.abspath(args["path"])
-                args = dict(args, path=stage)
+                want = os.path.abspath(args["path"]) if args.get("path") else None
+                args = {k: v for k, v in args.items() if k != "path"}
+                args["stage"] = stage
         self.next_id += 1
         rid = self.next_id
         req = {"id": rid, "cmd": cmd}
@@ -264,14 +283,20 @@ class Bridge:
                 raise Failed("the game closed the connection", 2)
             if msg.get("id") == rid and "ok" in msg:
                 if stage:
-                    if msg.get("ok") and not take_shot(stage, want):
-                        msg = {"id": rid, "ok": False, "frame": msg.get("frame"), "error": "shot_missing",
-                               "message": "the game said the shot was written, but %s held no picture" % stage}
+                    staged = msg.get("path")
+                    if msg.get("ok") and not staged_at(staged, stage):
+                        msg = {"id": rid, "ok": False, "frame": msg.get("frame"), "error": "shot_refused",
+                               "message": "the game named %r, not its temp/ folder's %s: not taken" % (staged, stage)}
                     elif msg.get("ok"):
-                        msg = dict(msg, path=want, game_path=stage)
-                    else:
-                        with contextlib.suppress(OSError):
-                            os.unlink(stage)
+                        if want is None:
+                            self.shots += 1
+                            want = os.path.join(shots_folder(self.path), "shot_%04d_f%06d.png" %
+                                                (self.shots, int(msg.get("present") or 0)))
+                        if not take_shot(staged, want):
+                            msg = {"id": rid, "ok": False, "frame": msg.get("frame"), "error": "shot_missing",
+                                   "message": "the game said the shot was written, but %s held no picture" % staged}
+                        else:
+                            msg = dict(msg, path=want, game_path=staged)
                 if session and msg.get("ok"):
                     session.record(cmd, msg)
                 return msg

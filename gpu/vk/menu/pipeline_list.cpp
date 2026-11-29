@@ -187,64 +187,27 @@ std::string share_downloads(std::string* words) {
     return game_folder();
 }
 #ifndef _WIN32
-/// A program of the desktop's (xdg-open, wl-copy, ...), not waited for: false when it cannot start. input: its standard input
-bool share_spawn(std::vector<std::string> argv, const std::string* input = nullptr) {
-    int fds[2] = {-1, -1};
+/// xdg-open of `argv`, not waited for: false when it cannot start (a run no builder serves alone: the sandbox's game
+/// starts no program, its opens are the builder's)
+bool share_spawn(std::vector<std::string> argv) {
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
-    if (input) {
-        if (pipe2(fds, O_CLOEXEC)) return posix_spawn_file_actions_destroy(&fa), false;   // (no other child holds it open)
-        posix_spawn_file_actions_adddup2(&fa, fds[0], 0);
-        posix_spawn_file_actions_addclose(&fa, fds[1]);
-    } else {
-        posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
-    }
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
     posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
     posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
-    posix_spawn_file_actions_addclosefrom_np(&fa, 3);   // (a browser or file manager keeps none of the game's files, nor a clipboard pipe)
+    posix_spawn_file_actions_addclosefrom_np(&fa, 3);   // (a browser or file manager keeps none of the game's files)
     std::vector<char*> args;
     for (std::string& a : argv) args.push_back(a.data());
     args.push_back(nullptr);
     pid_t pid = 0;
     const int err = posix_spawnp(&pid, args[0], &fa, nullptr, args.data(), environ);
     posix_spawn_file_actions_destroy(&fa);
-    if (input) close(fds[0]);
-    if (err) {
-        if (input) close(fds[1]);
-        return false;
-    }
-    if (!input) {   // (xdg-open: reaped whenever it ends)
-        std::thread([pid] {
-            int status = 0;
-            waitpid(pid, &status, 0);
-        }).detach();
-        return true;
-    }
-    // (the clipboard's programs: given the text, and their exit waited for (they fork to keep the clipboard, the parent ends at once),
-    // so one that fails (wl-copy with a stale WAYLAND_DISPLAY) counts as failed and the next is tried. On the share worker. SIGPIPE
-    // is blocked on this thread while it writes: a program that exits before reading would otherwise end the game; the write
-    // then fails with EPIPE, and the signal it left pending is taken before the mask is put back)
-    sigset_t pipe_set, old;
-    sigemptyset(&pipe_set);
-    sigaddset(&pipe_set, SIGPIPE);
-    pthread_sigmask(SIG_BLOCK, &pipe_set, &old);
-    bool wrote = true;
-    for (size_t at = 0; at < input->size();) {
-        const ssize_t n = write(fds[1], input->data() + at, input->size() - at);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) {
-            wrote = false;
-            break;
-        }
-        at += (size_t)n;
-    }
-    close(fds[1]);
-    const timespec now{0, 0};
-    while (sigtimedwait(&pipe_set, nullptr, &now) == SIGPIPE) {}
-    pthread_sigmask(SIG_SETMASK, &old, nullptr);
-    int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    return wrote && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (err) return false;
+    std::thread([pid] {   // (reaped whenever it ends)
+        int status = 0;
+        waitpid(pid, &status, 0);
+    }).detach();
+    return true;
 }
 #endif
 bool share_clipboard(const std::string& text) {
@@ -266,10 +229,11 @@ bool share_clipboard(const std::string& text) {
     CloseClipboard();
     return ok;
 #else
-    const char* wl = getenv("WAYLAND_DISPLAY");
-    const char* x = getenv("DISPLAY");
-    if (wl && *wl && share_spawn({"wl-copy"}, &text)) return true;
-    return x && *x && (share_spawn({"xclip", "-selection", "clipboard"}, &text) || share_spawn({"xsel", "-ib"}, &text));
+    // (the game's own window writes it, SDL's clipboard: the game starts no program for it, which the sandbox refuses a
+    // confined one)
+    if (!host || host->version < 66 || !host->clipboard_put) return false;
+    host->clipboard_put(text.data(), text.size());
+    return true;
 #endif
 }
 bool share_open(const std::string& what, bool select = false) {
@@ -290,7 +254,7 @@ bool share_open(const std::string& what, bool select = false) {
     return (INT_PTR)shell_execute(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL) > 32;
 #else
     (void)select;
-    return share_spawn({"xdg-open", what});
+    return share_spawn({"xdg-open", what});   // (a run no builder serves alone: a served one's opens are builder_open)
 #endif
 }
 /// The zip at path, through <path>.new made fresh (never one that was there, nor a link's target) and moved over what was there

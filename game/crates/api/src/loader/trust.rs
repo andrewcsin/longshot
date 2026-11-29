@@ -6,8 +6,9 @@
 //! { "mods": [ { "id": "<the mod's id>", "accepted": "sha256:<64 hex>", "granted": ["memory.write"] }, ... ] }
 //! ```
 //!
-//! `"accepted"` is the hash of the mod's code the player accepted, and `"granted"` the permissions of the unsafe tier
-//! the player granted it ([`UNSAFE`]). `profile.json`, which the confined game writes, keeps the order, the switches
+//! `"accepted"` is the hash of the mod's code the player accepted, `"granted"` the permissions of the unsafe tier
+//! the player granted it ([`UNSAFE`]), and `"net"` the network permissions (`net:*`, `net.lan`, `net:<origin>`) the
+//! player confirmed in the builder's own window ([`is_net`]): a mod's network is held to them, whatever the game says. `profile.json`, which the confined game writes, keeps the order, the switches
 //! and the other grants; an `"accepted"` or an unsafe `"granted"` there counts for nothing. Its shape is the list's
 //! ([`ModsList`]) without the switches. Written in place (never a new file moved over it), so the sandbox's read rule,
 //! made on the file at the start, holds for the whole run.
@@ -64,6 +65,21 @@ pub fn is_unsafe(permission: &str) -> bool {
     UNSAFE.contains(&permission)
 }
 
+/// Whether a permission is a network one the player confirms in the builder's window (`"net"`): `net:*`, `net.lan`
+/// or `net:<origin>`.
+#[must_use]
+pub fn is_net(permission: &str) -> bool {
+    permission == "net.lan" || permission.strip_prefix("net:").is_some_and(|o| !o.is_empty())
+}
+
+/// The network permissions the trust file's text says the player confirmed for `id` (its `"net"`; none when the file
+/// is not a list or does not name it).
+#[must_use]
+pub fn net_confirmed(text: Option<&[u8]>, id: &str) -> Vec<String> {
+    let Some(list) = text.filter(|t| !t.is_empty()).and_then(|t| ModsList::parse(t).ok()) else { return Vec::new() };
+    list.entry(id).and_then(|e| e.raw("net")).map(names).unwrap_or_default().into_iter().filter(|n| is_net(n)).collect()
+}
+
 /// A mod's id the file may name: UTF-8 text of 1 to 600 bytes, no control character.
 #[must_use]
 pub fn id_ok(id: &str) -> bool {
@@ -80,12 +96,13 @@ pub fn value_ok(key: &str, value: &str) -> bool {
                 && value.starts_with("sha256:")
                 && value[7..].bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
         }
-        "granted" => {
+        "granted" | "net" => {
             let Ok(v) = strict_json::parse(value, Rules::MANIFEST) else { return false };
             let Kind::Array(items) = &v.kind else { return false };
             let mut seen = Vec::new();
+            let fits = |s: &str| if key == "net" { is_net(s) && !s.contains(['"', '\\']) } else { is_unsafe(s) };
             items.iter().all(|e| match e.as_str() {
-                Some(s) if is_unsafe(s) && !seen.contains(&s) => {
+                Some(s) if fits(s) && !seen.contains(&s) => {
                     seen.push(s);
                     true
                 }
@@ -241,8 +258,8 @@ pub fn narrows(text: Option<&[u8]>, id: &str, key: &str, value: &str) -> bool {
     let entry = list.entry(id);
     match key {
         "accepted" => entry.and_then(|e| e.string("accepted")).flatten().is_some_and(|had| had == value),
-        "granted" => {
-            let had = entry.and_then(|e| e.raw("granted")).map(names).unwrap_or_default();
+        "granted" | "net" => {
+            let had = entry.and_then(|e| e.raw(key)).map(names).unwrap_or_default();
             matches!(strict_json::parse(value, Rules::LIST).map(|v| v.kind), Ok(Kind::Array(_)))
                 && names(value).iter().all(|w| had.contains(w))
         }
@@ -276,6 +293,22 @@ pub fn record(text: Option<&[u8]>, payload: &[u8]) -> Result<(String, String, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `"net"`: the network permissions the player confirmed; the game may only take one back.
+    #[test]
+    fn the_net_confirmations_are_kept_and_only_narrowed_by_the_game() {
+        assert!(value_ok("net", r#"["net:*","net.lan","net:https://a.example.org"]"#));
+        for bad in [r#"["memory.write"]"#, r#"["net:"]"#, r#"["net.lan","net.lan"]"#, "3"] {
+            assert!(!value_ok("net", bad), "{bad}");
+        }
+        let file = edit(None, "mooki/x", "net", r#"["net:*","net.lan"]"#).unwrap();
+        assert_eq!(net_confirmed(Some(file.as_bytes()), "mooki/x"), vec!["net:*".to_owned(), "net.lan".to_owned()]);
+        assert!(net_confirmed(Some(file.as_bytes()), "mooki/y").is_empty());
+        let (_, _, out) = record(Some(file.as_bytes()), &request("mooki/x", "net", r#"["net.lan"]"#)).unwrap();
+        assert_eq!(net_confirmed(Some(out.as_bytes()), "mooki/x"), vec!["net.lan".to_owned()]);
+        assert!(record(Some(file.as_bytes()), &request("mooki/x", "net", r#"["net:https://b.example.org"]"#)).is_err());
+        assert!(record(None, &request("mooki/z", "net", r#"["net:*"]"#)).is_err(), "never a confirmation of its own");
+    }
 
     #[test]
     fn the_builder_keeps_a_narrowing_and_nothing_else() {

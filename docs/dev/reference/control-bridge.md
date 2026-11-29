@@ -37,7 +37,8 @@ beside a `control_client` event, Windows the pipe instance's handle duplicated i
 `LONGSHOT_CONTROL_BY_BUILDER=1` at every start through the builder and never listens itself, so a confined game needs
 no socket or pipe of its own. The builder takes `HOS_CONTROL` as the game would (its environment, else its file of
 switches: `HOS_ENV_FILE`'s or `longshot_env.txt`, `build_core::control::path_for`), and its stderr says `control: the
-builder listens at <path> for the game`. `longshot-builder game` (the tools' start) does the same. A game started
+builder listens at <path> for the game`. The builder then sets `HOS_CONTROL` in the game's environment; the game takes it from no
+`longshot_env.txt` itself, and the sandbox gives the game no right at the socket's folder. `longshot-builder game` (the tools' start) does the same. A game started
 without a builder listens itself, as below.
 
 The log says `control: listening on <path> (...)` once it serves, or `control: off (...)` and why it could not. The
@@ -159,7 +160,7 @@ listed.
 | `stick` | `stick` (`L` default or `R`), `x` and `y` (-1 to 1; at least one required), optional `buttons`, then as `press` | `start`, `end` |
 | `sequence` | `steps` (list of press/stick objects, each with its own `at`, also `lx ly rx ry`) or `script`; `units` (`frames` or `hos`); `exclusive`, `wait`, `timeout` | `start` (first step), `end` (last step) |
 | `release` | `all` (default `false`) | `released`, `all` |
-| `shot` | `path`, `after` (frame), `timeout` (30) | `present`, `path`, `width`, `height` |
+| `shot` | `path` or `stage`, `after` (frame), `timeout` (30) | `present`, `path`, `width`, `height` |
 | `wait` | `event` (alias `for`), its argument, `timeout` (60) | `state`, `waited`; `map` for `event: map` |
 | `option_get` | `name` (optional) | `option`, or `options` (all rows) |
 | `option_set` | `name`, `value` (number or boolean) | `was`, `option` |
@@ -265,6 +266,10 @@ written under another name and renamed, so the reply's path is complete.
 
 - No `path`: `shots/shot_<n>_f<frame>.png` in the socket's folder (made 0700).
 - A relative `path` is taken from the socket's folder; on Windows from `%TEMP%\longshot-control-<pipe name>\`.
+- `stage` (`shot-<32 lowercase hex>.png`, instead of `path`): the game writes the shot under that name in its user
+  folder's `temp/` and answers with its whole path. `longshot_bridge.py` stages every shot this way on Linux (a confined
+  game writes nothing beside the socket), refuses an answer that is not that name in a `temp/` folder, and moves the
+  file to the path asked, or `shots/` beside the socket.
 
 ### option_get and option_set
 

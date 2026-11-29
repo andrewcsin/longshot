@@ -295,9 +295,21 @@ pub fn pump() {
 /// The loader's writer of the profile's list when the game has a channel: the switches and the order sent as
 /// `set_mods` (the builder writes `profile.json` under its edit lock). `false` without a channel (the loader writes
 /// the file itself).
-pub fn set_mods(mods: &[(String, bool)]) -> bool {
+pub fn set_mods(mods: &[(String, bool, Option<String>)]) -> bool {
     let Some(l) = builder_link::link() else { return false };
-    let list: Vec<Value> = mods.iter().map(|(id, on)| json!({"id": id, "on": on})).collect();
+    let list: Vec<Value> = mods
+        .iter()
+        .map(|(id, on, granted)| {
+            let mut e = json!({"id": id, "on": on});
+            // (the player's yes to its permissions, kept by the builder: the confined game cannot write the profile;
+            // the unsafe tier's are the trust file's and never sent)
+            if let Some(g) = granted.as_deref().and_then(|g| serde_json::from_str::<Vec<String>>(g).ok()) {
+                let g: Vec<String> = g.into_iter().filter(|n| !api::loader::trust::is_unsafe(n)).collect();
+                e["granted"] = json!(g);
+            }
+            e
+        })
+        .collect();
     with(|p| p.send(Some(l), "set_mods", json!({"mods": list}), Purpose::SetMods));
     true
 }

@@ -155,9 +155,21 @@ mod imp {
         for note in sandbox.iter().flat_map(|s| s.notes.iter()) {
             tracing::info!("{note}");
         }
+        // (HOS_SANDBOX=strict: never started unconfined, by the builder no more than by the game)
+        let strict = !crate::sandbox_linux::may_start_unconfined(cmd);
+        if strict && sandbox.is_none() {
+            return Err(std::io::Error::other(
+                "sandbox: HOS_SANDBOX=strict and the builder could not confine the game: it does not start",
+            ));
+        }
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => match sandbox.take() {
+                Some(_) if strict => {
+                    return Err(std::io::Error::other(format!(
+                        "sandbox: HOS_SANDBOX=strict and the game did not start confined ({e}): it does not start"
+                    )));
+                }
                 Some(s) => {
                     tracing::warn!(
                         "sandbox: the game did not start confined by the builder ({e}): its files stay open (seccomp alone)"

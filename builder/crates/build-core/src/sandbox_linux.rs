@@ -1,8 +1,9 @@
-//! The game's Landlock confinement, applied by the builder (Linux): the rules host/sandbox_plan.h computes, ported, and
+//! The game's Landlock confinement, applied by the builder (Linux): the rules, made here (the game makes none), and
 //! applied between the fork and the game's exec (docs/dev/reference/sandbox.md, "Who confines the game").
 //!
 //! - **The plan** ([`mode_of`], [`AbiPlan`], [`rules`]): `HOS_SANDBOX`'s words, what each Landlock ABI handles, and the
-//!   rules for the folders and files the game uses, as host/sandbox_plan.h has them (its tests are mirrored below).
+//!   rules for the folders and files the game uses (host/sandbox_plan.h keeps only what the game reads itself: the
+//!   mode, the ABI plan, the gate and the held reason, the seccomp filter).
 //! - **The input** ([`gather`]): the folders found as host/sandbox_linux.c finds them, from the game's environment and
 //!   arguments, the folders and files it writes made first (a rule names what is there).
 //! - **The confinement** ([`confine`]): from ABI 1. The ruleset is made and every rule added in the builder before
@@ -80,7 +81,6 @@ const RW: u64 =
 const FILE_RW: u64 = FS_READ_FILE | FS_WRITE_FILE | FS_TRUNCATE;
 const DEV: u64 = RO | FS_WRITE_FILE | FS_IOCTL_DEV;
 const PROC: u64 = RO | FS_WRITE_FILE;
-const SOCKDIR: u64 = RW | FS_MAKE_SOCK;
 const RESOLVE: u64 = FS_RESOLVE_UNIX;
 const PATH_MAX: usize = 4096;
 
@@ -163,6 +163,23 @@ pub enum Mode {
     Auto,
 }
 
+/// Whether `args` are the builder's shader preparation (`--prepare-shaders` as the first argument, as
+/// build_driver::shaders starts it, and as host/hos_main.c takes it): the one start that runs no game and is not
+/// confined. Anywhere else in the arguments it is no such start.
+#[must_use]
+pub fn prepare_run<S: AsRef<OsStr>>(args: &[S]) -> bool {
+    args.first().is_some_and(|a| a.as_ref() == "--prepare-shaders")
+}
+
+/// Whether a start that `cmd` makes may go on unconfined when its confinement could not be made or its confined
+/// spawn failed: never under `HOS_SANDBOX=strict` (the real environment's, the command's first), but for the
+/// shader preparation, which runs no game.
+#[must_use]
+pub fn may_start_unconfined(cmd: &std::process::Command) -> bool {
+    let args: Vec<&OsStr> = cmd.get_args().collect();
+    mode_of(var(&env_of(cmd), "HOS_SANDBOX")) != Mode::Strict || prepare_run(&args)
+}
+
 /// `HOS_SANDBOX`'s mode: a word of at most 15 characters, any case; anything else the default.
 #[must_use]
 pub fn mode_of(v: Option<&OsStr>) -> Mode {
@@ -237,7 +254,7 @@ impl AbiPlan {
     }
 }
 
-/// What the game writes in a user folder (host/sandbox_plan.h sbx_user_subdirs).
+/// What the game writes in a user folder.
 pub const USER_SUBDIRS: [&str; 7] = ["save", "save-work", "temp", "cache", "nfc", "recordings", "modstore"];
 /// What the game writes in its own folder (sbx_game_subdirs).
 pub const GAME_SUBDIRS: [&str; 7] = ["cache", "logs", "bug-reports", "modcache", "perf_pending", "perf_sent", "user"];
@@ -256,7 +273,7 @@ pub fn game_subdir(leaf: &str, organized: bool) -> String {
     }
 }
 
-/// The socket an OpenXR runtime's library reaches its service through (sbx_openxr_socket).
+/// The socket an OpenXR runtime's library reaches its service through .
 #[must_use]
 pub fn openxr_socket(library: &[u8]) -> Option<&'static str> {
     let name = library.rsplit(|&c| c == b'/').next().unwrap_or(library);
@@ -267,7 +284,7 @@ pub fn openxr_socket(library: &[u8]) -> Option<&'static str> {
 }
 
 /// Whether a folder may be given whole to a switch's value: never the root, the home, a folder above it, nor a
-/// system folder (sbx_folder_narrow).
+/// system folder.
 #[must_use]
 pub fn folder_narrow(dir: &[u8], home: Option<&[u8]>) -> bool {
     let has = |needle: &[u8]| dir.windows(needle.len()).any(|w| w == needle);
@@ -299,7 +316,7 @@ fn trim(p: &[u8]) -> &[u8] {
     &p[..n]
 }
 
-/// The folders and files the game uses (host/sandbox_plan.h SbxInput). `None` or empty: not there.
+/// The folders and files the game uses. `None` or empty: not there.
 #[derive(Clone, Debug, Default)]
 #[allow(missing_docs)]
 pub struct Input {
@@ -317,7 +334,6 @@ pub struct Input {
     pub read_only: Vec<PathBuf>,
     pub nup: Option<PathBuf>,
     pub writable: Vec<PathBuf>,
-    pub control_dir: Option<PathBuf>,
     pub mesa_cache_dir: Option<PathBuf>,
     pub nv_cache_dir: Option<PathBuf>,
     pub shader_store: Option<PathBuf>,
@@ -399,7 +415,7 @@ impl Rules {
 }
 
 /// The rules for `input`, masked to `handled` (an ABI's file rights), and how many were dropped (a path too long:
-/// the applier refuses the whole set then). host/sandbox_plan.h sbx_rules_build, in the same order.
+/// the applier refuses the whole set then).
 #[must_use]
 pub fn rules(input: &Input, handled: u64) -> (Vec<Rule>, usize) {
     let i = input;
@@ -480,7 +496,6 @@ pub fn rules(input: &Input, handled: u64) -> (Vec<Rule>, usize) {
     for f in &i.writable {
         r.add_p(Some(f), RW, "a folder the game keeps its own data in");
     }
-    r.add_p(i.control_dir.as_deref(), SOCKDIR | RESOLVE, "the control bridge's folder (HOS_CONTROL)");
     r.add_in(i.xdg_data_home.as_deref(), b"longshot/nfc", RW, "NFC tags");
     r.add_in(i.xdg_data_home.as_deref(), b"longshot/ngx", RX, "DLSS's runtime");
     let base = i
@@ -619,20 +634,18 @@ fn env_file_of(env: &Env, program: &Path) -> Option<(PathBuf, bool)> {
 }
 
 /// What the builder's confinement takes from the game's file of switches into `env`, as the game will set them: the
-/// names it makes rules from (a player's longshot_env.txt gives only RX_VK_DLSS_DIR, a folder, and HOS_CONTROL, a
-/// switch; HOS_ENV_FILE's file gives any but the sandbox's own). The environment goes first, as in the game.
+/// names it makes rules from (a player's longshot_env.txt gives only RX_VK_DLSS_DIR, a folder; HOS_ENV_FILE's file
+/// gives any but the sandbox's own). The environment goes first, as in the game.
 pub fn env_file_overlay(env: &mut Env, text: &str, any: bool) {
-    const OWN: [&str; 3] = ["HOS_SANDBOX", "LONGSHOT_SANDBOX_BY_BUILDER", PADS_VAR];
     for line in text.lines() {
         let line = line.trim_start_matches('\u{feff}').trim();
         let Some((name, value)) = line.split_once('=').filter(|_| !line.starts_with('#')) else { continue };
         let name = name.trim();
         let value = value.find(" #").or_else(|| value.find("\t#")).map_or(value, |i| &value[..i]).trim();
         let taken = if any {
-            !OWN.contains(&name) && !name.starts_with("LONGSHOT_SANDBOX_")
+            !crate::env_own::own(name)
         } else {
-            (name == "HOS_CONTROL" && !value.contains(['/', '\\']))
-                || (name == "RX_VK_DLSS_DIR" && !(value.starts_with("//") || value.starts_with("\\\\")))
+            name == "RX_VK_DLSS_DIR" && !(value.starts_with("//") || value.starts_with("\\\\"))
         };
         if taken && !env.contains_key(OsStr::new(name)) {
             env.insert(name.into(), value.into());
@@ -675,6 +688,20 @@ fn narrow(p: &Path, home: Option<&Path>) -> bool {
     folder_narrow(p.as_os_str().as_bytes(), home.map(|h| h.as_os_str().as_bytes()))
 }
 
+/// `list`'s entries (split at `seps`) that pass [`narrow`], joined by the first separator.
+fn narrow_list(list: &OsStr, seps: &[u8], home: Option<&Path>) -> OsString {
+    let mut out = Vec::new();
+    for one in list.as_bytes().split(|c| seps.contains(c)).filter(|o| !o.is_empty()) {
+        if narrow(Path::new(OsStr::from_bytes(one)), home) {
+            if !out.is_empty() {
+                out.push(seps[0]);
+            }
+            out.extend_from_slice(one);
+        }
+    }
+    OsString::from_vec(out)
+}
+
 /// A file the game writes in place made, with `text`, when it is not there (host/sandbox_linux.c prepare_file).
 fn prepare_file(path: &Path, text: &str) {
     if !path.exists() {
@@ -714,7 +741,7 @@ fn json_lib_dir(input: &mut Input, json: &Path) {
     } else {
         None
     };
-    if let Some(dir) = named.as_deref().and_then(Path::parent).filter(|d| d != &Path::new("") && d != &Path::new("/")) {
+    if let Some(dir) = named.as_deref().and_then(Path::parent).filter(|d| narrow(d, input.home.as_deref())) {
         input.lib_dirs.push(dir.to_path_buf());
     }
 }
@@ -751,7 +778,7 @@ fn vulkan_libs(input: &mut Input, env: &Env, cwd: &Path) {
             let Some(one) = whole(Some(OsStr::from_bytes(one)), cwd) else { continue };
             if is_dir(&one) {
                 json_dir_libs(input, &one);
-            } else {
+            } else if narrow(&one, input.home.as_deref()) {
                 json_lib_dir(input, &one);
                 input.read_only.push(one);
             }
@@ -759,9 +786,7 @@ fn vulkan_libs(input: &mut Input, env: &Env, cwd: &Path) {
     }
     let preload = input.ld_preload.clone().unwrap_or_default();
     for one in preload.as_bytes().split(|&c| c == b':' || c == b' ') {
-        if let Some(dir) =
-            Path::new(OsStr::from_bytes(one)).parent().filter(|d| d.is_absolute() && d != &Path::new("/"))
-        {
+        if let Some(dir) = Path::new(OsStr::from_bytes(one)).parent().filter(|d| narrow(d, input.home.as_deref())) {
             input.lib_dirs.push(dir.to_path_buf());
         }
     }
@@ -779,7 +804,7 @@ fn steam_dirs(input: &mut Input, env: &Env, notes: &mut Vec<String>) {
     let root = var(env, "STEAM_COMPAT_CLIENT_INSTALL_PATH")
         .map(PathBuf::from)
         .or_else(|| input.home.as_ref().and_then(|h| h.join(".steam/steam").canonicalize().ok()));
-    if let Some(root) = root {
+    if let Some(root) = root.filter(|r| narrow(r, input.home.as_deref())) {
         for sub in ["linux64", "linux32", "ubuntu12_64", "ubuntu12_32", "steamrt64", "ubuntu12_32/steam-runtime"] {
             input.read_only.push(root.join(sub));
         }
@@ -815,7 +840,7 @@ fn openxr_runtime(input: &mut Input, env: &Env, cwd: &Path, notes: &mut Vec<Stri
     };
     let mut found: Vec<PathBuf> = Vec::new();
     if let Some(x) = var(env, "XR_RUNTIME_JSON") {
-        found.extend(whole(Some(x), cwd));
+        found.extend(whole(Some(x), cwd).filter(|x| narrow(x, input.home.as_deref())));
     } else {
         let mut dirs: Vec<PathBuf> = input.xdg_config_home.iter().cloned().collect();
         let list = var(env, "XDG_CONFIG_DIRS").map_or_else(|| OsString::from("/etc/xdg"), OsStr::to_owned);
@@ -1023,9 +1048,13 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
     if is_dir(&settings_dir) {
         if profile.is_some() { i.read_only.push(settings_dir) } else { i.writable.push(settings_dir) }
     }
+    // (the profile's list, read alone: its switches, order and grants are the builder's to write (the channel's
+    // set_mods), so a game taken over cannot switch a mod on for the next start behind the player)
     if let Some(list) = part("profile.json") {
         prepare_file(&list, "{\n  \"mods\": []\n}\n");
-        writable_file(&mut i, list);
+        if list.exists() {
+            i.read_only.push(list);
+        }
     }
     if let Some(u) = i.user_dirs.first().cloned() {
         let items = u.join("longshot_mod_items.txt");
@@ -1049,11 +1078,14 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
     for u in i.user_dirs.clone() {
         writable_file(&mut i, u.join("mouse_sens.txt"));
     }
-    i.read_only.extend(whole(var(env, "HOS_ENV_FILE"), cwd));
+    // (every folder or file the environment names passes narrow(): never the root, the home or a system folder)
+    let narrowed = |p: Option<PathBuf>| p.filter(|p| narrow(p, home.as_deref()));
+    i.read_only.extend(narrowed(whole(var(env, "HOS_ENV_FILE"), cwd)));
     i.read_only.extend(part("mods"));
-    i.read_only.extend(whole(var(env, "SDL_GAMECONTROLLERCONFIG_FILE"), cwd));
-    i.writable.extend(whole(var(env, "LONGSHOT_NFC_DIR"), cwd));
-    i.control_dir = whole(var(env, "HOS_CONTROL"), cwd).and_then(|c| c.parent().map(Path::to_path_buf));
+    i.read_only.extend(narrowed(whole(var(env, "SDL_GAMECONTROLLERCONFIG_FILE"), cwd)));
+    i.writable.extend(narrowed(whole(var(env, "LONGSHOT_NFC_DIR"), cwd)));
+    // (no rule for HOS_CONTROL: the builder listens on the control bridge and hands the game its clients, so the game
+    // needs no right at the socket's folder; a rule there once made the game folder writable from a player's file)
     if let Some(dlss) = whole(var(env, "RX_VK_DLSS_DIR"), cwd) {
         let found = narrow(&dlss, i.home.as_deref())
             && std::fs::read_dir(&dlss)
@@ -1087,8 +1119,9 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
         i.read_only.push(sys);
     }
     diagnostic_dirs(&mut i, env, cwd, &mut notes);
-    i.mesa_cache_dir = var(env, "MESA_SHADER_CACHE_DIR").or_else(|| var(env, "MESA_GLSL_CACHE_DIR")).map(PathBuf::from);
-    i.nv_cache_dir = var(env, "__GL_SHADER_DISK_CACHE_PATH").map(PathBuf::from);
+    i.mesa_cache_dir =
+        narrowed(var(env, "MESA_SHADER_CACHE_DIR").or_else(|| var(env, "MESA_GLSL_CACHE_DIR")).map(PathBuf::from));
+    i.nv_cache_dir = narrowed(var(env, "__GL_SHADER_DISK_CACHE_PATH").map(PathBuf::from));
     i.nvidia = Path::new("/dev/nvidiactl").exists();
     let store = match var(env, "LONGSHOT_SHADER_STORE") {
         Some(s) if s == "0" => None,
@@ -1114,9 +1147,9 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
             vk.push(x);
         }
     }
-    i.vk_paths = Some(vk);
-    i.ld_library_path = var(env, "LD_LIBRARY_PATH").map(OsStr::to_owned);
-    i.ld_preload = var(env, "LD_PRELOAD").map(OsStr::to_owned);
+    i.vk_paths = Some(narrow_list(&vk, b":", home.as_deref()));
+    i.ld_library_path = var(env, "LD_LIBRARY_PATH").map(|l| narrow_list(l, b":", home.as_deref()));
+    i.ld_preload = var(env, "LD_PRELOAD").map(|l| narrow_list(l, b": ", home.as_deref()));
     i.xauthority = var(env, "XAUTHORITY").map(PathBuf::from);
     i.wayland_display = var(env, "WAYLAND_DISPLAY").map(OsStr::to_owned);
     i.pipewire_remote = var(env, "PIPEWIRE_REMOTE").map(OsStr::to_owned);
@@ -1230,7 +1263,7 @@ pub fn confine(cmd: &mut std::process::Command) -> Option<Confinement> {
         return None;
     }
     let args: Vec<OsString> = cmd.get_args().map(OsStr::to_owned).collect();
-    if args.iter().any(|a| a == "--prepare-shaders") {
+    if prepare_run(&args) {
         return None; // (the preparation runs no game: host/hos_main.c leaves it unconfined)
     }
     let abi = landlock_abi().min(ABI_KNOWN); // (a newer kernel is asked for no more than this file knows)
@@ -1561,7 +1594,7 @@ mod tests {
         assert_eq!(openxr_socket(b"lib"), None);
     }
 
-    /// The made-up layout of host/sandbox_plan.h's test (tests/test_sandbox_linux.py's PLAN_DRIVER).
+    /// The environment and a player's file of switches, as the game reads them.
     #[test]
     fn env_file_as_the_game_reads_it() {
         let mut env = Env::new();
@@ -1754,13 +1787,98 @@ mod tests {
         assert_eq!(i.save_dir.as_deref(), Some(profile.join("saves").as_path()));
         assert!(profile.join("saves/save-work").is_dir() && profile.join("settings").is_dir());
         assert!(i.read_only.contains(&profile.join("settings")) && !i.writable.contains(&profile.join("settings")));
-        assert!(i.writable_files.contains(&profile.join("profile.json")));
+        assert!(
+            i.read_only.contains(&profile.join("profile.json"))
+                && !i.writable_files.contains(&profile.join("profile.json"))
+        );
         assert!(i.read_only.contains(&profile.join("trust.json")) && i.read_only.contains(&game.join("romfs")));
         let (r, _) = rules(&i, u64::MAX);
         assert!(!allows(&r, &format!("{}/settings/settings.toml", profile.display()), W), "the builder writes it");
         assert!(!allows(&r, &format!("{}/settings/x", profile.display()), FS_MAKE_REG));
         assert!(allows(&r, &format!("{}/settings/settings.toml", profile.display()), FS_READ_FILE));
         assert!(!allows(&r, &format!("{}/trust.json", profile.display()), W));
+        assert!(!allows(&r, &format!("{}/profile.json", profile.display()), W), "the builder writes it (set_mods)");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Every folder the environment names passes `narrow()`: one that is the home, above it, the root or a system
+    /// folder gives no rule.
+    #[test]
+    fn no_folder_from_the_environment_is_too_wide() {
+        let root = std::env::temp_dir().join(format!("l-sbx-wide-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, game) = (root.join("home"), root.join("game"));
+        for d in [&home, &game, &home.join("lib")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(game.join("image.bin"), "x").unwrap();
+        std::fs::write(game.join("longshot-game-process"), "x").unwrap();
+        let h = home.display().to_string();
+        let mut env = Env::new();
+        env.insert("HOME".into(), home.clone().into());
+        for (k, v) in [
+            ("LONGSHOT_NFC_DIR", h.clone()),
+            ("MESA_SHADER_CACHE_DIR", "/".into()),
+            ("__GL_SHADER_DISK_CACHE_PATH", h.clone()),
+            ("HOS_ENV_FILE", "/".into()),
+            ("SDL_GAMECONTROLLERCONFIG_FILE", root.display().to_string()),
+            ("LD_LIBRARY_PATH", format!("/:{h}:{h}/lib")),
+            ("LD_PRELOAD", "/x.so".into()),
+            ("VK_ADD_LAYER_PATH", format!("{h}:/home")),
+            ("STEAM_COMPAT_CLIENT_INSTALL_PATH", "/".into()),
+            ("XR_RUNTIME_JSON", "/".into()),
+        ] {
+            env.insert(k.into(), v.into());
+        }
+        let (i, _) = gather(&env, &game.join("longshot-game-process"), &[], &game);
+        let (r, _) = rules(&i, u64::MAX);
+        for at in [format!("{h}/secret"), format!("{}/x", root.display()), "/x".into(), "/home/x".into()] {
+            assert!(!allows(&r, &at, FS_READ_FILE) && !allows(&r, &at, W), "{at}");
+        }
+        assert!(allows(&r, &format!("{h}/lib/x.so"), FS_EXECUTE), "a narrow folder still given");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A player's longshot_env.txt with `HOS_CONTROL` (a bare name, made whole in the game folder), or the environment
+    /// with one under `$XDG_RUNTIME_DIR`: the rules are the same as without it, no write or socket right anywhere new.
+    #[test]
+    fn hos_control_widens_no_rule() {
+        let root = std::env::temp_dir().join(format!("l-sbx-ctl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, game, profile, run) = (root.join("home"), root.join("game"), root.join("profile"), root.join("run"));
+        for d in [&home, &game, &profile, &run] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(game.join("image.bin"), "x").unwrap();
+        std::fs::write(game.join("longshot-game-process"), "x").unwrap();
+        let program = game.join("longshot-game-process");
+        let mut base = Env::new();
+        base.insert("HOME".into(), home.clone().into());
+        base.insert("LONGSHOT_PROFILE".into(), profile.clone().into());
+        base.insert("XDG_RUNTIME_DIR".into(), run.clone().into());
+        let rules_for = |env: &Env| {
+            let mut env = env.clone();
+            let (file, any) = env_file_of(&env, &program).expect("the profile's file");
+            env_file_overlay(&mut env, &std::fs::read_to_string(file).unwrap_or_default(), any);
+            let (i, _) = gather(&env, &program, &[], &game);
+            rules(&i, u64::MAX).0
+        };
+        std::fs::write(profile.join("longshot_env.txt"), "RX_VK_NOOPT=1\n").unwrap();
+        let without = rules_for(&base);
+        std::fs::write(profile.join("longshot_env.txt"), "HOS_CONTROL=ctl\n").unwrap();
+        let from_file = rules_for(&base);
+        let mut env = base.clone();
+        env.insert("HOS_CONTROL".into(), run.join("control.sock").into());
+        let from_env = rules_for(&env);
+        let game = game.canonicalize().unwrap();
+        for r in [&from_file, &from_env] {
+            for at in [game.join("x"), game.join("ctl"), run.join("x"), run.join("bus")] {
+                let at = at.display().to_string();
+                assert!(!allows(r, &at, W) && !allows(r, &at, FS_MAKE_SOCK) && !allows(r, &at, FS_MAKE_REG), "{at}");
+            }
+            let paths = |r: &[Rule]| r.iter().map(|r| (r.path.clone(), r.access)).collect::<Vec<_>>();
+            assert_eq!(paths(r), paths(&without), "HOS_CONTROL gives the game no rule");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1784,6 +1902,24 @@ mod tests {
         let mut off = std::process::Command::new("/bin/sh");
         off.args(["-c", "[ -z \"$LONGSHOT_SANDBOX_BY_BUILDER\" ] && ls / >/dev/null"]).env("HOS_SANDBOX", "0");
         assert!(crate::run_game(&mut off).unwrap().success(), "HOS_SANDBOX=0 leaves it unconfined");
+    }
+
+    #[test]
+    fn strict_never_starts_unconfined_and_the_preparation_is_only_the_first_argument() {
+        assert!(prepare_run(&["--prepare-shaders", "--compile-shaders", "most"]));
+        assert!(!prepare_run(&["image.bin", "--prepare-shaders"]), "anywhere else it is no preparation");
+        assert!(!prepare_run::<&str>(&[]));
+        let mut c = std::process::Command::new("/bin/true");
+        c.env("HOS_SANDBOX", "strict").args(["x", "--prepare-shaders"]);
+        assert!(!may_start_unconfined(&c));
+        let mut c = std::process::Command::new("/bin/true");
+        c.env("HOS_SANDBOX", "STRICT").arg("--prepare-shaders");
+        assert!(may_start_unconfined(&c), "the preparation runs no game");
+        for v in ["1", "", "auto", "0"] {
+            let mut c = std::process::Command::new("/bin/true");
+            c.env("HOS_SANDBOX", v);
+            assert!(may_start_unconfined(&c), "{v}");
+        }
     }
 
     #[test]

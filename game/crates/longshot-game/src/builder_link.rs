@@ -67,7 +67,7 @@ pub extern "C" fn game_builder_connect() -> core::ffi::c_int {
     core::ffi::c_int::from(ok)
 }
 /// The ops the game may send (mod-ops.md, the "Game" column, and the builder's own `restart_to_apply` and `cancel`).
-pub const GAME_OPS: [&str; 21] = [
+pub const GAME_OPS: [&str; 22] = [
     "set_mods",
     "sources",
     "search",
@@ -89,6 +89,7 @@ pub const GAME_OPS: [&str; 21] = [
     "net_channel",
     "reconnect",
     "settings_write",
+    "message_box",
 ];
 /// How long a blocking call ([`Link::call`]) waits for its answer.
 const CALL_WAIT: Duration = Duration::from_secs(30);
@@ -662,6 +663,11 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
                 "settings_write takes text alone, at most {SETTINGS_MAX} bytes, or keep: unreadable"
             ));
         }
+        "message_box"
+            if a.keys().any(|k| k != "title" && k != "text") || !a.get("text").is_some_and(Value::is_string) =>
+        {
+            return refused("message_box takes a title and a text alone".into());
+        }
         "perf_send" if a.len() != 1 || !a.get("path").is_some_and(Value::is_string) => {
             return refused("perf_send takes path alone, a summary's file".into());
         }
@@ -696,6 +702,36 @@ pub unsafe extern "C" fn game_builder_open(what: *const core::ffi::c_char) -> co
         Err(r) if r.code == "mod_tooling_missing" => -1,
         Err(r) => {
             host_sys::log::info(&format!("open: not opened ({}: {})", r.code, r.text));
+            0
+        }
+    }
+}
+
+/// The builder's `message_box` (build_driver::channel: the game's warning shown by the builder, the sandboxed game
+/// running no program for it): 1 shown, 0 not (refused, or none could be shown), -1 when the game has no channel to a
+/// builder (the host shows it itself, host/posix/win32_posix.c MessageBoxA). Any thread but a frame's: it waits until
+/// the box is closed (up to the call's wait).
+///
+/// # Safety
+///
+/// `title` and `text` are each null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_builder_message_box(
+    title: *const core::ffi::c_char,
+    text: *const core::ffi::c_char,
+) -> core::ffi::c_int {
+    let Some(l) = link() else { return -1 };
+    if !l.serves("message_box") {
+        return -1;
+    }
+    let s = |p: *const core::ffi::c_char| {
+        // SAFETY: the caller's contract.
+        (!p.is_null()).then(|| unsafe { core::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned())
+    };
+    match l.call("message_box", json!({ "title": s(title).unwrap_or_default(), "text": s(text).unwrap_or_default() })) {
+        Ok(r) => core::ffi::c_int::from(r.get("shown").and_then(Value::as_bool).unwrap_or(false)),
+        Err(r) => {
+            host_sys::log::info(&format!("message box: not shown by the builder ({}: {})", r.code, r.text));
             0
         }
     }
@@ -1110,6 +1146,22 @@ mod mods_notices_tests {
         assert_eq!(ev(json!({"paths": ["../x"], "list": false})), vec![Notice::Overflow]);
         assert_eq!(ev(json!({"paths": [], "overflow": true})), vec![Notice::Overflow]);
         assert_eq!(ev(json!({"list": false})), vec![Notice::Overflow]);
+    }
+}
+
+#[cfg(test)]
+mod message_box_tests {
+    use super::*;
+
+    /// The game asks the builder for its message boxes (the sandboxed game runs no program): a title and a text alone.
+    #[test]
+    fn the_game_sends_a_message_box_with_its_title_and_text_alone() {
+        let none = HashSet::new();
+        assert!(GAME_OPS.contains(&"message_box"));
+        assert!(check("message_box", &json!({"title": "Longshot", "text": "out of memory"}), &none).is_ok());
+        assert!(check("message_box", &json!({"text": "t"}), &none).is_ok());
+        assert!(check("message_box", &json!({"title": "t"}), &none).is_err(), "no text");
+        assert!(check("message_box", &json!({"text": "t", "url": "x"}), &none).is_err(), "nothing else");
     }
 }
 

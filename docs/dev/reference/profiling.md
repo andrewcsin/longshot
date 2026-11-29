@@ -267,7 +267,7 @@ user name, saves, logs, game files or IDs are sent.
 
 | Part | Where |
 |---|---|
-| Counting, summaries, the game's own sending (system curl, off the render thread) | [`gpu/vk/perf_report.cpp`](../../../gpu/vk/perf_report.cpp), [`perf_curl.cpp`](../../../gpu/vk/perf_curl.cpp) |
+| Counting, summaries, their sending through the builder (`builder_perf_send`, off the render thread) | [`gpu/vk/perf_report.cpp`](../../../gpu/vk/perf_report.cpp) |
 | The tick | `send=1` in the game folder's `longshot_perf.ini` (`keep_sent=0` keeps no copies), written by the launcher |
 | Waiting and sent summaries | `perf_pending/` (48 at most): the game writes each there and sends it as it plays; what it could not send waits there for the launcher's sender. `perf_sent/`: a copy of each the relay took, exactly as sent, unless `keep_sent=0` (the game keeps all of its own, the launcher's sender trims the folder to the last 48) |
 | Relay address | The game sends to `perf_reports=` in `longshot_version.txt`, which the build's finish stamps from [`assets/addresses.ini`](../../../assets/addresses.ini) (packaged tools only: a `VERSION` or `version.txt` at the tools' root). The launcher's sender sends to its own tree's `assets/addresses.ini` (a release's tree only), never to what the game folder names |
@@ -276,7 +276,7 @@ user name, saves, logs, game files or IDs are sent.
 
 A summary goes every `RX_VK_PERF_INTERVAL` seconds of play (default 300, 60 to 840) and at exit, holds at most 16 maps,
 and stays under 60 KiB (`perf_report::kMaxBody`; samples are thinned to fit). The log says `vk: performance statistics
-on (...)` at the first frame. `RX_VK_PERF_TEST_CURL=<path>` (test builds only) replaces curl in the checks.
+on (...)` at the first frame.
 The launcher's sender reads its own switches: `LONGSHOT_PERF_URL`, `LONGSHOT_PERF_TIMEOUT`, `LONGSHOT_PERF_MAX_SENDS`
 (at most 5 a start by default: the ingest route takes 6 a minute with a burst of 6 per address — the two numbers live together, if you
 raise one, raise the other; one sender at a time, holding `perf_pending/.sending`, a lease it renews while it sends),

@@ -5,10 +5,6 @@ kernel call:
   itself (every mode but off);
 - what each Landlock ABI number lets the game restrict (the rights handled, TCP, signals from 6, abstract sockets from 9,
   TSYNC from 8) and what it says stays open: the session bus below 9, and on every ABI X11, PulseAudio, PipeWire;
-- the rules for made-up folders: devices by class (never /dev/uinput or a tty), the user folder listed with only the game's
-  folders in it written (never the launcher's launcher/), single files written in place, the player's .nup read alone,
-  the renderer's shader store written, /dev/shm only under Steam, Mesa's shader cache the game's own unless one is named,
-  every right masked to the ABI; a switch's folder never the root, the home or above it;
 - the seccomp filter, run here by a BPF interpreter of this test's own on x86-64's and aarch64's call numbers: sockets but
   UNIX and netlink refused, io_uring and clone3 ENOSYS, clone and unshare with a namespace flag, setns, userfaultfd, the
   keyrings' calls, perf_event_open, bpf and ptrace EPERM, a thread's and a process's clone allowed;
@@ -18,17 +14,10 @@ kernel call:
   closes the network with seccomp (not twice after a restart), holds a player's script below ABI 9 unless
   /proc/self/mountinfo shows the private folders (with the builder's reason, LONGSHOT_SANDBOX_PRIVATE), and refuses to
   start under HOS_SANDBOX=strict when its files were not confined;
-- the Headset row (headset= in the settings file): the active OpenXR runtime found as the OpenXR loader finds it
-  (XR_RUNTIME_JSON alone, else the first openxr/1 of the config folders, both names there; a link's target), its manifest
-  read alone, its library's folder read and run (a relative library_path against the manifest's folder; never the home
-  itself), its one socket by the library's name (Monado's, WiVRn's) when it is there, bound back below ABI 9; nothing
-  for a manifest, library or socket not there, nothing for the shader preparation, and with the row off today's rules
-  and lines exactly;
-- the private folders below ABI 9 (host/sandbox_plan.h sbx_private_*): which folders are hidden, which paths are bound back
-  into them from a given environment (XDG_RUNTIME_DIR, WAYLAND_DISPLAY, PULSE_SERVER, PIPEWIRE_REMOTE, the runtime folder's
-  names, missing ones), where the session bus's address leaves the bus, /proc/self/mountinfo read for a restart, the
-  gate (sbx_lets_scripts) for every combination and the held reason's text (AppArmor, the sysctls, threads, a Flatpak);
-  the namespace itself is made by the builder (build_core::private_folders);
+- what the game reads of the private folders below ABI 9 (host/sandbox_plan.h sbx_private_*): /proc/self/mountinfo
+  read for a restart, the gate (sbx_lets_scripts) for every combination and the held reason's text (AppArmor, the
+  sysctls, threads, a Flatpak); the rules, the binds and the namespace are the builder's (build_core::sandbox_linux,
+  build_core::private_folders, with their Rust tests);
 - host/hos_main.c tells the game side whether a player's script may start (game_set_confined: files and the network both
   confined, never one of the two, and on Linux the local services out of reach: Landlock ABI 9 or later, or the private
   folders below it; else held with the log saying why, a restart's too), and the game side's own reading of HOS_SANDBOX=0
@@ -61,88 +50,6 @@ PLAN_DRIVER = r"""
 #include <stdlib.h>
 #include <string.h>
 
-static void rules(int abi, int nvidia, int steam, int headset, int organized) {
-    SbxInput in;
-    memset(&in, 0, sizeof in);
-    in.home = "/home/p";
-    in.xdg_cache_home = "/home/p/.cache";
-    in.xdg_data_home = "/home/p/.local/share";
-    in.xdg_config_home = "/home/p/.config";
-    in.xdg_runtime_dir = "/run/user/1000";
-    in.game_dir = "/home/p/Games/Longshot";
-    in.organized = organized;
-    in.exe_dir = "/home/p/Games/Longshot/bin";
-    in.user_dirs[0] = "/home/p/.local/share/longshot";
-    in.writable_files[0] = "/home/p/.local/share/longshot/longshot_options.ini";
-    in.writable_files[1] = organized ? "/home/p/Games/Longshot/config/language.txt" : "/home/p/Games/Longshot/language.txt";
-    in.read_only[0] = "/home/p/Games/Longshot/romfs";
-    in.read_only[1] = "relative/ignored";
-    in.nup = "/home/p/Downloads/game.nup";
-    in.shader_store = "/home/p/.cache/longshot/shaders";
-    in.nvidia = nvidia;
-    in.steam = steam;
-    in.dev_nodes[0] = "/dev/nvidia0";
-    in.dev_nodes[1] = "/dev/hidraw3";
-    in.dev_nodes[2] = "/dev/uinput";
-    in.dev_nodes[3] = "/dev/tty1";
-    in.vk_paths = "/home/p/icd/a.json:/opt/vk";
-    in.ld_preload = "/home/p/.local/share/Steam/ubuntu12_64/gameoverlayrenderer.so";
-    in.lib_dirs[0] = "/home/p/.local/share/Steam/ubuntu12_64";
-    in.wayland_display = "wayland-1";
-    in.pulse_server = "unix:/run/pressure-vessel/pulse/native";
-    static const char *names[] = {"bus", "wayland-0", "wayland-0.lock", "wayland-1", "pipewire-0", "pipewire-0-manager", "pulse",
-                                  "discord-ipc-0", "gamescope-0", NULL};
-    for (int i = 0; names[i]; i++) in.runtime_entries[i] = names[i];
-    if (headset) {   /* (the Headset row on: what host/sandbox_linux.c openxr_runtime found) */
-        in.openxr_manifests[0] = "/home/p/.config/openxr/1/active_runtime.json";
-        in.openxr_lib_dirs[0] = "/home/p/xr/lib/wivrn";
-        in.openxr_sockets[0] = "/run/user/1000/wivrn/comp_ipc";
-    }
-    static SbxRule out[256];
-    int dropped = -1;
-    const SbxAbiPlan p = sbx_abi_plan(abi);
-    const int n = sbx_rules_build(&in, p.fs, out, 256, &dropped);
-    printf("dropped %d\n", dropped);
-    for (int i = 0; i < n; i++) printf("rule %llu %s\n", (unsigned long long)out[i].access, out[i].path);
-}
-
-static const char *envor(const char *name) { return getenv(name) && *getenv(name) ? getenv(name) : NULL; }
-
-/* the private folders' binds for an environment: T_RT (XDG_RUNTIME_DIR), WAYLAND_DISPLAY, PULSE_SERVER, PIPEWIRE_REMOTE,
-   XAUTHORITY, T_ENTRIES (the runtime folder's names, ','), T_CONTROL, T_CWD */
-static void binds(void) {
-    SbxInput in;
-    memset(&in, 0, sizeof in);
-    in.home = "/home/p";
-    in.xdg_config_home = "/home/p/.config";
-    in.xdg_runtime_dir = envor("T_RT");
-    in.game_dir = "/home/p/Games/Longshot";
-    in.writable[0] = "/tmp/longshot-1000";
-    in.read_only[0] = "/run/host";
-    in.read_only[1] = "/run/pressure-vessel";
-    in.wayland_display = envor("WAYLAND_DISPLAY");
-    in.pulse_server = envor("PULSE_SERVER");
-    in.pipewire_remote = envor("PIPEWIRE_REMOTE");
-    in.xauthority = envor("XAUTHORITY");
-    in.control_dir = envor("T_CONTROL");
-    static char names[1024];
-    snprintf(names, sizeof names, "%s", envor("T_ENTRIES") ? envor("T_ENTRIES") : "");
-    int k = 0;
-    for (char *t = strtok(names, ","); t && k < 63; t = strtok(NULL, ",")) in.runtime_entries[k++] = t;
-    static SbxRule all[256];
-    int dropped = 0, cut = 0;
-    const int n = sbx_rules_build(&in, ~0ull, all, 256, &dropped);
-    static const char *paths[257], *out[192];
-    for (int i = 0; i < n; i++) paths[i] = all[i].path;
-    paths[n] = envor("T_CWD");
-    const char *hidden[SBX_HIDDEN_MAX];
-    const int nh = sbx_hidden_dirs(in.xdg_runtime_dir, hidden);
-    for (int h = 0; h < nh; h++) printf("hidden %s\n", hidden[h]);
-    const int m = sbx_private_binds(paths, n + 1, hidden, nh, out, 192, &cut);
-    printf("dropped %d cut %d\n", dropped, cut);
-    for (int i = 0; i < m; i++) printf("bind %s\n", out[i]);
-}
-
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
     if (!strcmp(argv[1], "abi")) {
@@ -155,12 +62,6 @@ int main(int argc, char **argv) {
             printf("private %d %llu %llu %d\n", abi, (unsigned long long)q.fs, (unsigned long long)q.scoped, q.private_folders);
             for (int i = 0; sbx_abi_open(&q, i); i++) printf("popen %d %s\n", abi, sbx_abi_open(&q, i));
         }
-    } else if (!strcmp(argv[1], "binds")) {
-        binds();
-    } else if (!strcmp(argv[1], "bus")) {
-        const char *hidden[SBX_HIDDEN_MAX];
-        const int nh = sbx_hidden_dirs(envor("T_RT"), hidden);
-        for (int i = 2; i < argc; i++) printf("bus %d %s\n", sbx_bus_reach(*argv[i] == '-' ? NULL : argv[i], hidden, nh), argv[i]);
     } else if (!strcmp(argv[1], "gate")) {
         for (int fs = 0; fs < 2; fs++)
             for (int net = 0; net < 2; net++)
@@ -182,15 +83,6 @@ int main(int argc, char **argv) {
         if (f) fclose(f);
         text[n] = 0;
         for (int i = 3; i < argc; i++) printf("mounted %d %s\n", sbx_mountinfo_private(text, argv[i]), argv[i]);
-    } else if (!strcmp(argv[1], "rules")) {
-        rules(atoi(argv[2]), atoi(argv[3]), argc > 4 ? atoi(argv[4]) : 0, argc > 5 ? atoi(argv[5]) : 0, argc > 6 ? atoi(argv[6]) : 0);
-    } else if (!strcmp(argv[1], "x11")) {
-        for (int i = 2; i < argc; i++) {
-            char out[64];
-            printf("x11 %s %s\n", argv[i], sbx_x11_path_display(argv[i], out, sizeof out) ? out : "-");
-        }
-    } else if (!strcmp(argv[1], "openxr")) {
-        for (int i = 2; i < argc; i++) printf("openxr %s %s\n", argv[i], sbx_openxr_socket(argv[i]) ? sbx_openxr_socket(argv[i]) : "-");
     } else if (!strcmp(argv[1], "bpf")) {
         SbxBpf prog[64];
         const unsigned arch = (unsigned)strtoul(argv[2], NULL, 0);
@@ -204,8 +96,6 @@ int main(int argc, char **argv) {
         printf("mode null %d\n", sbx_mode_of(NULL));
         for (int i = 0; vals[i]; i++) printf("mode [%s] %d\n", vals[i], sbx_mode_of(vals[i]));
         for (int m = 0; m < 4; m++) printf("confine %d %d\n", m, sbx_should_confine(m));
-        static const char *dirs[] = {"/", "/home", "/home/p", "/home/p/", "/home/p/shots", "/usr", "/tmp", "/tmp/x", "/home/p/../x", "rel", NULL};
-        for (int i = 0; dirs[i]; i++) printf("narrow %s %d\n", dirs[i], sbx_folder_narrow(dirs[i], "/home/p"));
     }
     return 0;
 }
@@ -381,9 +271,11 @@ X86_64, AARCH64, I386 = 0xC000003E, 0xC00000B7, 0x40000003
 SOCKET = {X86_64: 41, AARCH64: 198}
 # (the kernel's numbers: arch/x86/entry/syscalls/syscall_64.tbl, include/uapi/asm-generic/unistd.h)
 CALLS = {X86_64: {"clone": 56, "clone3": 435, "unshare": 272, "setns": 308, "userfaultfd": 323, "keyctl": 250, "add_key": 248,
-                  "request_key": 249, "perf_event_open": 298, "bpf": 321, "ptrace": 101},
+                  "request_key": 249, "perf_event_open": 298, "bpf": 321, "ptrace": 101, "execve": 59,
+                  "execveat": 322},
          AARCH64: {"clone": 220, "clone3": 435, "unshare": 97, "setns": 268, "userfaultfd": 282, "keyctl": 219, "add_key": 217,
-                   "request_key": 218, "perf_event_open": 241, "bpf": 280, "ptrace": 117}}
+                   "request_key": 218, "perf_event_open": 241, "bpf": 280, "ptrace": 117, "execve": 221,
+                   "execveat": 281}}
 ALLOW, ERRNO = 0x7FFF0000, 0x00050000
 EPERM, EACCES, ENOSYS = 1, 13, 38
 SIGCHLD, CLONE_VM, CLONE_FS, CLONE_FILES, CLONE_VFORK = 17, 0x100, 0x200, 0x400, 0x4000
@@ -448,9 +340,6 @@ def test_mode(exe):
     check(all(out[k] == v for k, v in want.items()), "HOS_SANDBOX's values: %s" % out)
     for m, c in ((OFF, 0), (ON, 1), (STRICT, 1), (AUTO, 1)):
         check(out["confine %d" % m] == c, "when to confine: mode %d (every mode but off)" % m)
-    for d, ok in (("/", 0), ("/home", 0), ("/home/p", 0), ("/home/p/", 0), ("/home/p/shots", 1), ("/usr", 0), ("/tmp", 0),
-                  ("/tmp/x", 1), ("/home/p/../x", 0), ("rel", 0)):
-        check(out["narrow %s" % d] == ok, "a switch's folder %s" % d)
 
 
 def test_abi(exe):
@@ -508,60 +397,8 @@ def test_abi(exe):
 
 
 def test_private_plan(exe, tmp):
-    """The private folders' plan (host/sandbox_plan.h sbx_private_*): the folders hidden, the paths bound back into them for a
-    given environment, the session bus's address, the gate, the held reason, a restart's reading of mountinfo"""
-    def plan(**env):
-        base = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "PULSE_SERVER", "PIPEWIRE_REMOTE",
-                                                                  "XAUTHORITY") and not k.startswith("T_")}
-        base.update({k: v for k, v in env.items() if v is not None})
-        out = run(exe, "binds", env=base)
-        hidden = [line.split(" ", 1)[1] for line in out if line.startswith("hidden ")]
-        binds = [line.split(" ", 1)[1] for line in out if line.startswith("bind ")]
-        check("dropped 0 cut 0" in out, "no path dropped or cut: %r" % out)
-        return hidden, binds
-    rt = "/run/user/1000"
-    desktop = dict(T_RT=rt, WAYLAND_DISPLAY="wayland-1", T_ENTRIES="bus,wayland-0,wayland-0.lock,wayland-1,wayland-1.lock,"
-                   "pipewire-0,pipewire-0-manager,pulse,discord-ipc-0,systemd,gnupg,gamescope-0,gamescope-0.lock",
-                   XAUTHORITY=rt + "/xauth_abc", T_CONTROL=rt + "/ctl", T_CWD="/home/p/Games/Longshot")
-    hidden, binds = plan(**desktop)
-    check(hidden == ["/run", "/tmp"], "/run and /tmp hidden, the runtime folder with /run (%r)" % hidden)
-    for kept in ("wayland-0", "wayland-1", "pipewire-0", "pulse", "gamescope-0", "xauth_abc", "ctl"):
-        check(rt + "/" + kept in binds, "%s bound back (%r)" % (kept, binds))
-    for gone in ("bus", "wayland-0.lock", "pipewire-0-manager", "discord-ipc-0", "systemd", "gnupg", "longshot-bus-42"):
-        check(rt + "/" + gone not in binds, "%s not bound back" % gone)
-    for kept in ("/tmp/.X11-unix", "/tmp/longshot-1000", "/run/udev", "/run/host", "/run/pressure-vessel",
-                 "/run/nvidia-persistenced/socket"):
-        check(kept in binds, "%s bound back" % kept)
-    check(not any(b.startswith(("/home", "/usr", "/dev")) for b in binds), "nothing outside the hidden folders bound (%r)" % binds)
-    check(not any(b in ("/run", "/tmp", rt) for b in binds), "a hidden folder itself never bound")
-    check(binds == sorted(binds) and not any(b != a and b.startswith(a + "/") for a in binds for b in binds),
-          "sorted, none under another one bound")
-    # (PipeWire and PulseAudio named by the environment, as Steam's runtime names them; a socket elsewhere is not hidden)
-    _, binds = plan(T_RT=rt, PIPEWIRE_REMOTE="pipewire-1", PULSE_SERVER="unix:/run/pressure-vessel/pulse/native",
-                    T_ENTRIES="pipewire-0,pipewire-1,pulse")
-    check(rt + "/pipewire-1" in binds and rt + "/pipewire-0" not in binds, "PIPEWIRE_REMOTE's name bound, not pipewire-0")
-    check("/run/pressure-vessel" in binds and rt + "/pulse" in binds, "PULSE_SERVER's socket (under /run/pressure-vessel) bound")
-    _, binds = plan(T_RT=rt, PIPEWIRE_REMOTE=rt + "/pw-abs", WAYLAND_DISPLAY=rt + "/wl-abs", T_ENTRIES="")
-    check(rt + "/pw-abs" in binds and rt + "/wl-abs" in binds, "whole paths in PIPEWIRE_REMOTE and WAYLAND_DISPLAY bound")
-    # (missing ones: no WAYLAND_DISPLAY, no runtime folder: X11's folder and what /run holds of the system, nothing else)
-    hidden, binds = plan(T_ENTRIES="wayland-0")
-    check(hidden == ["/run", "/tmp"] and not any(b.startswith("/run/user") for b in binds) and "/tmp/.X11-unix" in binds,
-          "no XDG_RUNTIME_DIR: nothing of a runtime folder (%r)" % binds)
-    hidden, binds = plan(T_RT="/var/run-elsewhere/1000", T_ENTRIES="wayland-0,bus")
-    check(hidden == ["/run", "/tmp", "/var/run-elsewhere/1000"] and "/var/run-elsewhere/1000/wayland-0" in binds and
-          "/var/run-elsewhere/1000/bus" not in binds, "a runtime folder outside /run and /tmp hidden too (%r)" % hidden)
-    _, binds = plan(T_RT=rt, T_ENTRIES="wayland-0", T_CWD=rt + "/work")
-    check(rt + "/work" in binds, "a working folder in a hidden folder bound back")
-
-    # where the session bus's address leaves it (0 hidden, 1 abstract, 2 elsewhere)
-    addrs = {"-": 0, "unix:path=/run/user/1000/bus": 0, "unix:path=%2frun%2fuser%2f1000%2fbus": 0,
-             "unix:path=/run/user/1000/bus,guid=0123": 0, "unix:abstract=/tmp/dbus-AbC,guid=1": 1,
-             "unix:path=/home/p/.dbus-bus": 2, "unix:path=/run/user/1000/bus;unix:path=/home/p/b": 2,
-             "tcp:host=localhost,port=1": 0, "autolaunch:": 2, "unix:path=/run/../home/p/bus": 2, "unix:path=/run": 2,
-             "unix:path=/tmp/dbus-x": 0, "unix:path=/runx/bus": 2}
-    got = {line.split(" ", 2)[2]: int(line.split(" ", 2)[1]) for line in run(exe, "bus", *addrs, env={**os.environ, "T_RT": rt})}
-    check(got == addrs, "the session bus's addresses: %r" % {k: v for k, v in got.items() if addrs[k] != v})
-
+    """What the game reads of the private folders (host/sandbox_plan.h sbx_private_*): the gate, the held reason, a
+    restart's reading of mountinfo (the builder makes them and plans their binds: build_core::private_folders)"""
     # the gate: files and the network both, and ABI 9 or the private folders (with some Landlock); never either alone
     for line in run(exe, "gate"):
         fs, net, abi, pf, lets = map(int, line.split()[1:])
@@ -607,111 +444,6 @@ def test_private_plan(exe, tmp):
           "mountinfo: the private tmpfs on top only (another mount over it, another type, none): %r" % got)
 
 
-def test_rules(exe):
-    def rules_for(abi, nvidia=0, steam=0, headset=0, organized=0):
-        out = run(exe, "rules", abi, nvidia, steam, headset, organized)
-        check(out[0] == "dropped 0", "no rule dropped")
-        return [(int(line.split(" ", 2)[1]), line.split(" ", 2)[2]) for line in out[1:]]
-    r9 = rules_for(9)
-    paths = [p for _, p in r9]
-    check(len(paths) == len(set(paths)), "one rule a path (merged)")
-    check(all(p.startswith("/") for p in paths) and "relative/ignored" not in paths, "whole paths only")
-    game, user = "/home/p/Games/Longshot", "/home/p/.local/share/longshot"
-    check(allowed(r9, game + "/image.bin") & FS_READ_FILE and allowed(r9, game + "/bin/longshot") & FS_EXECUTE, "the game folder read and run")
-    for path in ("image.bin", "longshot_env.txt", "longshot_version.txt", "bin/longshot", "romfs/x", "mods/m/mod.json", "new"):
-        check(not allowed(r9, game + "/" + path) & (W | FS_MAKE_REG), "the game folder's %s not written" % path)
-    for sub in ("cache", "logs", "bug-reports", "modcache", "perf_pending", "perf_sent", "user"):
-        check(allowed(r9, game + "/" + sub + "/f") & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "the game folder's %s/ written" % sub)
-    check(allowed(r9, game + "/language.txt") & W and not allowed(r9, game + "/language.txt") & FS_MAKE_REG, "language.txt written in place")
-    # an organized game folder (#2708: data/image.bin): its diagnostics in diagnostics/, its language.txt in config/; the
-    # rest as flat
-    ro = rules_for(9, organized=1)
-    for sub in ("logs", "bug-reports", "perf_pending", "perf_sent"):
-        check(allowed(ro, game + "/diagnostics/" + sub + "/f") & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "organized: diagnostics/%s/ written" % sub)
-        check(not allowed(ro, game + "/" + sub + "/f") & W, "organized: no %s/ at the top" % sub)
-    for sub in ("cache", "modcache"):
-        check(allowed(ro, game + "/" + sub + "/f") & W, "organized: %s/ at the top written, as flat" % sub)
-    check(allowed(ro, game + "/config/language.txt") & W and not allowed(ro, game + "/config/new.txt") & (W | FS_MAKE_REG),
-          "organized: config/language.txt written in place, nothing else of config/")
-    check(not allowed(ro, game + "/data/image.bin") & W and allowed(ro, game + "/data/image.bin") & FS_READ_FILE,
-          "organized: data/ read, never written")
-    check(not allowed(r9, game + "/diagnostics/logs/f") & W, "flat: no diagnostics/ granted")
-    for sub in ("save/0/x", "temp/x", "cache/0/x", "nfc/x"):
-        check(allowed(r9, user + "/" + sub) & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "the user folder's %s written" % sub)
-    check(allowed(r9, user + "/longshot_options.ini") & W, "the settings written in place")
-    check(allowed(r9, user) & FS_READ_DIR and not allowed(r9, user + "/new.txt") & (W | FS_MAKE_REG), "the user folder listed, not written")
-    for path in ("launcher/settings.json", "launcher/builds.json", "launcher/toolchains/x", "launcher/work/x"):
-        check(not allowed(r9, user + "/" + path) & (W | FS_READ_FILE | FS_MAKE_REG), "the launcher's %s neither read nor written" % path)
-    for secret in ("/home/p/.ssh/id_ed25519", "/home/p/Documents/a.txt", "/home/p/.bashrc", "/home/p/.config/discord/x",
-                   "/home/p/.local/share/Steam/config/loginusers.vdf", "/home/p/.mozilla/x"):
-        check(not allowed(r9, secret) & (FS_READ_FILE | W), "nothing of the home folder but what is named: %s" % secret)
-    check("/home/p" not in paths and "/home" not in paths and "/" not in paths and user + "/launcher" not in paths, "no wide rule")
-    check(allowed(r9, "/home/p/.cache/mesa_shader_cache_db/x") & W and allowed(r9, "/home/p/.cache/AMD/VkCache/x") & W, "the drivers' caches")
-    check(not allowed(r9, "/home/p/.cache/nvidia/x") & W and allowed(rules_for(9, 1), "/home/p/.cache/nvidia/GLCache/x") & W, "NVIDIA's cache on NVIDIA only")
-    # devices by class
-    check(allowed(r9, "/dev/dri/renderD128") & FS_IOCTL_DEV, "the GPU with ioctls")
-    check(not allowed(r9, "/dev/input/event3") & (W | FS_IOCTL_DEV | FS_READ_FILE), "no evdev: the builder reads the pads")
-    check(allowed(r9, "/dev/nvidia0") & FS_IOCTL_DEV and allowed(r9, "/dev/hidraw3") & FS_IOCTL_DEV, "NVIDIA's node and hidraw with ioctls")
-    for dev in ("/dev/uinput", "/dev/tty1", "/dev/tty", "/dev/sda", "/dev/kvm", "/dev/hidraw9"):
-        check(not allowed(r9, dev) & (W | FS_IOCTL_DEV | FS_READ_FILE), "%s not opened" % dev)
-    check(allowed(r9, "/dev/null") & W and not allowed(r9, "/dev/null") & FS_IOCTL_DEV, "/dev/null written, no ioctl")
-    # (/dev/shm only when Steam started the game, for its overlay: the Steam client's and JACK's shared memory is there too)
-    check(not allowed(r9, "/dev/shm/u1000-Shm_x") & (W | FS_READ_FILE), "/dev/shm neither read nor written without Steam")
-    check(allowed(rules_for(9, 0, 1), "/dev/shm/x") & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "/dev/shm written under Steam")
-    check(allowed(r9, "/dev") & FS_READ_DIR and not allowed(r9, "/dev/x") & FS_READ_FILE, "/dev listed only")
-    check(allowed(r9, "/usr/lib/libvulkan.so.1") & FS_EXECUTE and not allowed(r9, "/usr/lib/x") & W, "the system read and run")
-    check(allowed(r9, "/home/p/.local/share/Steam/ubuntu12_64/steamoverlayvulkanlayer.so") & FS_READ_FILE, "a layer's library read")
-    check(allowed(r9, "/home/p/.local/share/longshot/ngx/x.so") & FS_READ_FILE and not allowed(r9, user + "/ngx/x") & W, "DLSS's runtime read")
-    nup = "/home/p/Downloads/game.nup"
-    check(allowed(r9, nup) == FS_READ_FILE, "the .nup read alone, nothing else (%d)" % allowed(r9, nup))
-    check(not allowed(r9, "/home/p/Downloads/other.txt") & FS_READ_FILE, "nothing beside the .nup read")
-    check(allowed(r9, "/home/p/.cache/longshot/shaders/spirv.pack") & (W | FS_MAKE_REG) == W | FS_MAKE_REG and
-          not allowed(r9, "/home/p/.cache/longshot/other") & W, "the shader store written, nothing else of ~/.cache/longshot")
-    check(allowed(r9, user + "/recordings/a.lsrec") & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "the input recordings written")
-    rt = "/run/user/1000/"
-    for sock in ("wayland-0", "wayland-1", "pipewire-0", "pulse/native", "gamescope-0"):
-        check(allowed(r9, rt + sock) & FS_RESOLVE_UNIX, "the socket %s reachable on ABI 9" % sock)
-    for sock in ("bus", "discord-ipc-0", "pipewire-0-manager", "wayland-0.lock", "systemd/private", "gnupg/S.gpg-agent"):
-        check(not allowed(r9, rt + sock) & FS_RESOLVE_UNIX, "the socket %s not reachable" % sock)
-    for sock in ("/tmp/.X11-unix/X0", "/run/pressure-vessel/pulse/native", "/dev/log", "/run/nvidia-persistenced/socket"):
-        check(allowed(r9, sock) & FS_RESOLVE_UNIX, "%s reachable" % sock)
-    check(not allowed(r9, "/run/dbus/system_bus_socket") & FS_RESOLVE_UNIX, "the system bus not reachable")
-    check(not allowed(r9, rt + "bus") & FS_RESOLVE_UNIX, "the session bus not reachable: the builder asks it for the game")
-    check(not allowed(r9, "/tmp/x") & (FS_READ_FILE | W), "/tmp itself neither read nor written")
-    abi1 = (1 << 13) - 1
-    check(all(acc & ~abi1 == 0 for acc, _ in rules_for(1)), "ABI 1: no right it does not know")
-    check(not any(acc & FS_RESOLVE_UNIX for acc, _ in rules_for(8)), "no RESOLVE_UNIX before ABI 9")
-    check(not any(acc & FS_IOCTL_DEV for acc, _ in rules_for(4)), "no IOCTL_DEV before ABI 5")
-    check(rt + "bus" not in [p for _, p in rules_for(7)] and rt + "wayland-0" not in [p for _, p in rules_for(7)], "no empty rule")
-    # the Headset row on: the OpenXR runtime's manifest read alone, its library's folder read and run, its one socket;
-    # nothing else of the runtime folder or the home, and with the row off not a rule more
-    h9 = rules_for(9, headset=1)
-    manifest, lib, sock = "/home/p/.config/openxr/1/active_runtime.json", "/home/p/xr/lib/wivrn", rt + "wivrn/comp_ipc"
-    check(allowed(h9, manifest) == FS_READ_FILE, "Headset: the manifest read alone (%d)" % allowed(h9, manifest))
-    check(allowed(h9, lib + "/libopenxr_wivrn.so") & (FS_READ_FILE | FS_EXECUTE) == FS_READ_FILE | FS_EXECUTE and
-          not allowed(h9, lib + "/x") & (W | FS_MAKE_REG), "Headset: the library's folder read and run, not written")
-    check(allowed(h9, sock) == FS_RESOLVE_UNIX, "Headset: the runtime's socket reachable, nothing more (%d)" % allowed(h9, sock))
-    for other in (rt + "wivrn/other", rt + "monado_comp_ipc", rt + "bus", "/home/p/.config/openxr/1/other.json", "/home/p/xr/x"):
-        check(not allowed(h9, other) & (FS_RESOLVE_UNIX | FS_READ_FILE), "Headset: %s neither read nor reached" % other)
-    check(sorted(h9) == sorted(r9 + [(FS_READ_FILE, manifest), (FS_READ_FILE | FS_READ_DIR | FS_EXECUTE, lib), (FS_RESOLVE_UNIX, sock)]),
-          "Headset: three rules more, the rest the same")
-    check(not allowed(rules_for(8, headset=1), sock) & FS_RESOLVE_UNIX, "Headset: no RESOLVE_UNIX before ABI 9 (the private folders bind it)")
-    table = dict(line.split(" ")[1:] for line in run(exe, "openxr", "libopenxr_wivrn.so", "/usr/lib/libopenxr_monado.so.25",
-                                                     "libopenxr_monado.so", "vrclient.so", "libopenxr_wivrn_extra.txt", "lib"))
-    check(table == {"libopenxr_wivrn.so": "wivrn/comp_ipc", "/usr/lib/libopenxr_monado.so.25": "monado_comp_ipc",
-                    "libopenxr_monado.so": "monado_comp_ipc", "vrclient.so": "-", "libopenxr_wivrn_extra.txt": "-", "lib": "-"},
-          "the runtimes' sockets by library: %r" % table)
-
-
-def test_x11_path_display(exe):
-    """With abstract sockets scoped xcb stops at the scope's EPERM (it falls back to the path only on ENOENT or
-    ECONNREFUSED): the game gets DISPLAY as X11's socket path, or NVIDIA's Vulkan driver runs its slower EGL core"""
-    table = dict(line.split(" ")[1:] for line in run(exe, "x11", ":0", ":12.0", "unix:1", ":0.1", "host:0", ":", ":0x",
-                                                     "/tmp/.X11-unix/X0"))
-    check(table == {":0": "/tmp/.X11-unix/X0", ":12.0": "/tmp/.X11-unix/X12", "unix:1": "/tmp/.X11-unix/X1", ":0.1": "-",
-                    "host:0": "-", ":": "-", ":0x": "-", "/tmp/.X11-unix/X0": "-"}, "X11's displays as paths: %r" % table)
-
-
 def test_bpf(exe):
     for arch in (X86_64, AARCH64):
         out = run(exe, "bpf", arch)
@@ -738,7 +470,8 @@ def test_bpf(exe):
         check(bpf_run(prog, arch, nr["unshare"], CLONE_NEWTIME) == ERRNO | EPERM, "unshare(CLONE_NEWTIME) refused")
         check(bpf_run(prog, arch, nr["unshare"], CLONE_FS | CLONE_FILES) == ALLOW, "unshare of the files or the cwd allowed")
         check(bpf_run(prog, arch, nr["clone"], (1 << 32) | SIGCHLD) == ALLOW, "clone's flags: the low 32 bits")
-        for name in ("setns", "userfaultfd", "keyctl", "add_key", "request_key", "perf_event_open", "bpf", "ptrace"):
+        for name in ("setns", "userfaultfd", "keyctl", "add_key", "request_key", "perf_event_open", "bpf", "ptrace",
+                     "execve", "execveat"):
             check(bpf_run(prog, arch, nr[name], 0) == ERRNO | EPERM, "%s refused on %#x" % (name, arch))
         check(bpf_run(prog, I386, 102, 2) == ERRNO | ENOSYS and bpf_run(prog, I386, 359, 2) == ERRNO | ENOSYS,
               "another architecture's socketcall and socket refused")
@@ -932,10 +665,11 @@ def test_source():
     check(linux_main.index("load_longshot_env();") < start and linux_main.index("hos_options_choose();") < start,
           "the sandbox after longshot_env.txt and the settings file are chosen")
     allowed_fn = block(main, "static int env_line_allowed(const char *name, const char *value) {")
-    own = block(main, "static int env_sandbox_own(const char *name) {")
+    own = (ROOT / "host/env_own.h").read_text(encoding="utf-8")   # (build_core::env_own's list, checked equal by its test)
+    check("hos_env_own" in block(main, "static int env_sandbox_own(const char *name) {"), "env_sandbox_own reads host/env_own.h")
     for name in ("HOS_SANDBOX", "LONGSHOT_BUILDER_PIPES", "LONGSHOT_PADS_FD",
                  "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER", "LONGSHOT_SANDBOX_BY_BUILDER", "LONGSHOT_SANDBOX_PRIVATE", "LONGSHOT_LOG_PATH"):
-        check('!strcmp(name, "%s")' % name in own, "%s is refused from longshot_env.txt and HOS_ENV_FILE's file" % name)
+        check('"%s",' % name in own, "%s is refused from longshot_env.txt and HOS_ENV_FILE's file" % name)
     check("if (env_sandbox_own(name)) return 0;" in allowed_fn and
           "if (other && *other && env_sandbox_own(s)) {" in block(main, "static void load_longshot_env(void) {"),
           "the sandbox's switches come from the real environment only, never longshot_env.txt or HOS_ENV_FILE's file")
@@ -961,15 +695,13 @@ def main():
                        check=True, timeout=120)
         test_mode(exe)
         test_abi(exe)
-        test_rules(exe)
-        test_x11_path_display(exe)
         test_bpf(exe)
         test_private_plan(exe, tmp)
         test_apply(args.cc, tmp)
         test_game_told()
     test_source()
-    print("PASS: HOS_SANDBOX and when it confines (every run but with it off), the Landlock plan per ABI, the rules, the seccomp "
-          "filter, the private folders' plan and gate, sandbox_linux.c over a stand-in kernel, the game side told, the order "
+    print("PASS: HOS_SANDBOX and when it confines (every run but with it off), the Landlock plan per ABI, the seccomp "
+          "filter, the private folders' gate, sandbox_linux.c over a stand-in kernel, the game side told, the order "
           "in main()")
 
 

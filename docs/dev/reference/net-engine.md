@@ -150,13 +150,12 @@ and is refused the same way.
 
 The game sends the grants, and a confined game taken over could send any. So the builder's engine (never the in-process
 one, whose game is not confined) holds each `GRANT` to what the mod's own manifest (`mod.toml`) declares,
-which the builder reads itself (`build_driver::net` `Bounds`, `net_broker`'s bound) each time a grant comes: from the
-profile's `mods/` (`LONGSHOT_PROFILE`), each `LONGSHOT_DEV_MODS` folder and the mod
-store, which the confined game can read and never write, and for a `system/<name>` id the manifest the build embeds
-in the program (`api::system_manifests`, as the loader reads system mods). The copies of the id it
-reads are the ones the loader could load (a folder directly in `mods/`, or at `<owner>/<name>/` of its id in an owner's
-folder; a `.lsmod` or `.zip` package anywhere; at most 4 deep, nothing whose name starts with `.`, `-` or `_`), and what
-any of them requires is the most the grant may hold: `net:*`, `net.lan`, its `net:<origin>`s, and, for a system mod
+which the builder reads itself (`build_driver::net` `Bounds`, `net_broker`'s bound): the mods the game's next start
+loads, as the game's own loader decides it (`modtool::loading_mods`: installed in the profile's `mods/` or the mod store,
+or a `LONGSHOT_DEV_MODS` folder; switched on in `profile.json`; not held, its code accepted in `trust.json`), read once a
+run and again after each `mods_changed`, and for a `system/<name>` id the manifest the build embeds in the program
+(`api::system_manifests`, as the loader reads system mods). A disabled or held mod bounds nothing, and an id two copies
+claim is refused (never the two added together). What the copy the loader chose requires is the most the grant may hold: `net:*`, `net.lan`, its `net:<origin>`s, and, for a system mod
 (`system/<name>`) that requires the permission `ipc`, its `"ipc"` patterns. Required means in `permissions`, or a `"net"`
 origin that `optionalPermissions` does not list: the player is asked those when the mod is switched on. An optional one
 is not in the bound: the player is asked it only when the mod asks, the yes is the profile's `profile.json`'s, and a game taken over
@@ -229,8 +228,8 @@ connects, and the status callback checks the one it connected to.
 
 The same engine, rewritten in Rust for the builder, the trusted parent that serves the confined game:
 [`builder/crates/net-broker`](../../../builder/crates/net-broker), wired in by `build_driver::net` (its grants' bounds
-from the profile's `mods/` with its packages (`.lsmod`, `.zip`: their manifest read out of them by `mod-archive`,
-the loader's reader), `LONGSHOT_DEV_MODS` and the system mods' manifests the build embeds, `api::system_manifests`). `host/net_engine.c` remains the in-process engine of a game the sandbox does not confine. It keeps the
+from the mods the game's loader would load, `modtool::loading_mods`, and the system mods' manifests the build embeds,
+`api::system_manifests`). `host/net_engine.c` remains the in-process engine of a game the sandbox does not confine. It keeps the
 messages byte for byte (`wire.rs`, a port of `host/net_frame.h`, with the same limits and strict reading), the op
 names, the results and their reasons, and every rule above: origins (`policy.rs`), the address rule with its ranges,
 pinning and no proxy, redirects by hand, requests' headers and methods, the limits per mod and the engine's caps (256

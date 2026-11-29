@@ -279,7 +279,7 @@ def run_cases(lib, tmp, only):
     f.unmount()
     print("PASS (b): three files become committed together; no staging or journal remains; no-op commit", flush=True)
 
-    # (a confined game, host/sandbox_plan.h: the user folder only listed and the folder it is in not opened at all.
+    # (a confined game, build_core::sandbox_linux's rules: the user folder only listed and the folder it is in not opened at all.
     # The folder above refused here as Landlock refuses it, EACCES on its open; every Commit failed on it, and the game
     # asked again without end, its load never done)
     if os.geteuid() != 0:

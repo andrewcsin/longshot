@@ -478,6 +478,11 @@ pub fn steam_pads_without_valve(list: &str) -> Option<(String, usize)> {
 
 pub use sdl::Sdl;
 
+/// SDL3's simple message box, loaded as [`Sdl::load`] finds it ([`crate::message_box::show`]'s).
+pub(crate) fn sdl_message_box(title: &str, text: &str) -> bool {
+    sdl::message_box(title, text)
+}
+
 #[allow(unsafe_code)]
 mod sdl {
     use super::{AXES, BUTTONS, Devices, Info};
@@ -518,6 +523,27 @@ mod sdl {
         // SAFETY: as above.
         let p = Some(unsafe { libc::dlsym(m, name.as_ptr()) }.cast_const()).filter(|p| !p.is_null());
         p
+    }
+
+    /// `title` and `text` in SDL3's simple message box (SDL_MESSAGEBOX_WARNING), loaded as [`Sdl::load`] finds it.
+    pub fn message_box(title: &str, text: &str) -> bool {
+        let (Ok(t), Ok(x)) = (CString::new(title), CString::new(text)) else { return false };
+        let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(FILE)));
+        let mut at: Vec<std::path::PathBuf> = beside.into_iter().collect();
+        if cfg!(unix) {
+            at.push(FILE.into());
+        }
+        let Some(show) = at.iter().find_map(|p| open(p).and_then(|m| symbol(m, c"SDL_ShowSimpleMessageBox"))) else {
+            return false;
+        };
+        // SAFETY: SDL3's export of this signature; NUL-ended strings living across the call; no parent window.
+        unsafe {
+            let show = std::mem::transmute::<
+                *const c_void,
+                unsafe extern "C" fn(u32, *const c_char, *const c_char, *mut c_void) -> bool,
+            >(show);
+            show(0x20, t.as_ptr(), x.as_ptr(), std::ptr::null_mut())
+        }
     }
 
     /// SDL3's `SDL_INIT_GAMEPAD` (with the joysticks and the events it brings).

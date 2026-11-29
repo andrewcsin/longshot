@@ -24,7 +24,7 @@ mod file;
 mod mods;
 
 pub use edit::{EDIT_LOCK, EditGuard, LockError, WAIT as EDIT_WAIT, edit_lock};
-pub use mods::{ModsError, set_mods};
+pub use mods::{ModsError, UNSAFE_TIER, set_mods};
 
 pub use file::{Error, FILE_MAX, Profile, Upscaler, VERSION, write_in_place};
 /// A value as the file has it ([`Profile::raw`], [`Profile::put`]).

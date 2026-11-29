@@ -76,7 +76,7 @@ a folder, a file or a device the rules do not give. Report it with both logs.
 | the game folder (never written: not `longshot_env.txt`, not `bin/`, not `image.bin` or the game files' index `longshot_romfs.idx`, not `longshot_version.txt`, not `system_mods/` or `mods/`) | the game folder's `cache/` (the pipeline caches, the button prompts), `logs/`, `bug-reports/`, `modcache/`, `perf_pending/`, `perf_sent/`, `user/`; in an organized game folder (#2708: its image in `data/`) the logs, crash records and summaries are `diagnostics/logs/`, `diagnostics/bug-reports/`, `diagnostics/perf_pending/` and `diagnostics/perf_sent/` instead (`host/sandbox_plan.h` `sbx_game_subdir`), the rest where they are |
 | your `.nup`, wherever it is, read alone: the game reads its files in place from it ([the game files' index](../../../host/romfs_index.h); its path is taken from the index's header before the game opens it) | the renderer's shader store, which every game folder shares (`~/.cache/longshot/shaders`, or `LONGSHOT_SHADER_STORE` when it names a narrow folder) |
 | the system: `/usr`, `/lib*`, `/bin`, `/opt`, `/etc` (read only), `/nix/store`, Flatpak's `/app`, Steam's runtime (`/run/host`, `/run/pressure-vessel`) | in the user folder (`--user`, else `~/.local/share/longshot`, the place an older build's `user/` is moved to before the sandbox starts): `save/`, `save-work/` (the saves' work copies, their locks and journals), `temp/`, `cache/`, `nfc/`, `recordings/` (input recordings), `modstore/` (the script mods' data and settings). The user folder itself is only listed: the launcher keeps its own `launcher/` there (settings, builds, toolchains), which the game neither reads nor writes. With a launcher profile (`LONGSHOT_PROFILE`), its `saves/` folder's `save/`, `save-work/` and `modstore/` (the mods' per-save data) the same, the folder itself listed |
-| `/sys`, `/run/udev`; `/proc` (written only where the kernel lets your user, such as a thread's name; other processes' memory and environment are refused) | without a launcher profile, the game folder's own settings folder, `settings/`, where the game writes its settings file beside itself and moves it over, never in place (a profile's `settings/` is only read: the builder writes its file and keeps an unreadable one, `settings_write`, and makes the folder's one-time moves before the start, [below](#what-the-builder-does-for-the-game)); single files, written in place: the list of mods (a launcher profile's `profile.json`; none without a profile), the mods' items journal `longshot_mod_items.txt` in the user folder, `mouse_sens.txt` there, the game folder's `language.txt` (`config/language.txt` in an organized folder). Each is made at the start when missing (`profile.json` an empty list), so the Game language row, the Mods tab's switches and the mods' grants are kept: the folder takes no new file, so the game writes them in place where it cannot write a new one beside them (`host/hos_atomic_file.h`) |
+| `/sys`, `/run/udev`; `/proc` (written only where the kernel lets your user, such as a thread's name; other processes' memory and environment are refused) | without a launcher profile, the game folder's own settings folder, `settings/`, where the game writes its settings file beside itself and moves it over, never in place (a profile's `settings/` is only read: the builder writes its file and keeps an unreadable one, `settings_write`, and makes the folder's one-time moves before the start, [below](#what-the-builder-does-for-the-game)); single files, written in place: the mods' items journal `longshot_mod_items.txt` in the user folder, `mouse_sens.txt` there, the game folder's `language.txt` (`config/language.txt` in an organized folder). Each is made at the start when missing (`profile.json` an empty list), so the Game language row, the Mods tab's switches and the mods' grants are kept: the folder takes no new file, so the game writes them in place where it cannot write a new one beside them (`host/hos_atomic_file.h`) |
 | the Vulkan drivers and layers the system, `~/.local/share/vulkan`, `~/.config/vulkan` and the `VK_*` variables name, and the folders their libraries are in (the Steam overlay's, MangoHud's); MangoHud's and vkBasalt's settings | the shader caches: Mesa's and NVIDIA's of the game's own (`~/.cache/longshot/mesa`, `~/.cache/longshot/nvidia`, which the game names in `MESA_SHADER_CACHE_DIR` and `__GL_SHADER_DISK_CACHE_PATH` when neither you nor Steam named one; else the one named), AMDVLK's (`~/.cache/AMD/VkCache`); Steam's `STEAM_FOSSILIZE_DUMP_PATH` |
 | `LD_LIBRARY_PATH`, `LD_PRELOAD` and its folders; Steam's `linux64`, `ubuntu12_*` and runtime, when Steam started the game | a private `/tmp/longshot-<uid>`, which the game gets as `TMPDIR`; `/dev/shm` when Steam started the game (its overlay) |
 | X11's cookie, PulseAudio's cookie, PipeWire's and ALSA's settings, `~/.drirc` | `LONGSHOT_NFC_DIR`, `HOS_CONTROL`'s folder; `~/.local/share/longshot/nfc` |
@@ -85,7 +85,7 @@ a folder, a file or a device the rules do not give. Report it with both logs.
 A launcher profile (`LONGSHOT_PROFILE=<p>`, [profiles](profiles.md)) needs no rule of its own: the game sets the
 profile's switches before the sandbox looks, so `<p>/mods/` is read, `<p>/saves/` is the saves' folder (host/save_dir.h: its
 `save/`, `save-work/` and `modstore/` written, itself listed), `<p>/settings/` holds the settings file (the folder read alone: the builder writes the
-file, `settings_write`), `<p>/profile.json` is the list (written in place), and `<p>/trust.json` is the trust file (read; the builder
+file, `settings_write`), `<p>/profile.json` is the list (read alone: its switches, order and grants are the builder's to write, the channel's `set_mods`), and `<p>/trust.json` is the trust file (read; the builder
 narrows it). Nothing else of `<p>` is granted, on Linux and on Windows (`tests/test_sandbox_profile.py`). Without a
 profile the settings' folder is the game folder's `settings/`, and there is no list, no trust file and no mods folder to grant. The source mods' store (the builder cache's
 `mods/`) has no switch naming it yet, so it has no read grant: a confined game could not read a source mod there.
@@ -117,7 +117,9 @@ v4 mitigation (SSBD) for every filtered thread, a cost on every game thread with
 namespace would make the game root of a network of its own, and so reach netlink's nf_tables and the rest of the kernel's
 root-only code. Nor `userfaultfd`, the keyrings (`keyctl`, `add_key`, `request_key`), `perf_event_open`, `bpf` or `ptrace`,
 which the game does not use (`HOS_WATCH`'s data breakpoints are `perf_event_open`'s: they need `HOS_SANDBOX=0`). `ptrace`
-is Landlock's to scope too; the filter refuses it where Landlock is missing as well. `process_vm_readv` stays (the crash
+is Landlock's to scope too; the filter refuses it where Landlock is missing as well. Nor `execve` or `execveat`: once started, the game runs no program (its restart, its browser's opens and its
+performance summaries are the builder's, over the channel; its clipboard is its window's, SDL's; a driver it loads is
+`dlopen`'s `mmap`, not `execve`). `process_vm_readv` stays (the crash
 recorder reads the game's own memory with it), as do `personality` and `socketpair`, which reach nothing new.
 
 ## What stays open
@@ -205,8 +207,8 @@ is given is still only the active runtime the player installed, and its socket o
 Each grant writes its `sandbox: allowed ...` line, ending `(Headset)` (below ABI 9 the socket shows as its
 `sandbox: bound back` line instead); what is not given writes a `sandbox: Headset: ...` line (no runtime found, a
 manifest, a library or a socket not there, a manifest that is not a file with a `library_path`, a library in a folder too
-wide to give). `host/sandbox_linux.c` `openxr_runtime` finds them, `host/sandbox_plan.h` `sbx_openxr_socket` holds the
-table above, and `tests/test_sandbox_linux.py` checks both. On Windows nothing is given yet ([below](#windows)).
+wide to give). `build_core::sandbox_linux` `openxr_runtime` finds them, `openxr_socket` holds the table above, and its Rust tests
+check both. On Windows nothing is given yet ([below](#windows)).
 
 ## What the builder does for the game
 
@@ -239,10 +241,11 @@ the builder then trusts: each op holds what it is given to its own rule.
   (`builder/crates/net-broker`, `build_driver::net`), on a thread of its own: every grant, origin, address rule, pin and
   limit is checked there, and each grant the game sends is held to what its mod's own manifest (`mod.toml`, in
   a folder or a package) requires (an optional permission is never in the bound: its yes is
-  `profile.json`'s, which the game writes). The builder reads those manifests itself from the profile's `mods/`, the
-  `LONGSHOT_DEV_MODS` folders and the mod store, and a system mod's from the program (`api::system_manifests`): a grant the game made up grants
-  nothing. The bound is what *some* installed mod declares: a compromised game can claim the id of the installed mod
-  with the broadest network permission, and no more. Whatever mod numbers the game sends, the engine keeps at most 256
+  `profile.json`'s). The bound is the manifest of the copy the game's loader would load, for a mod switched on in
+  the builder's own copy of `profile.json` (taken at the start, changed only by its `set_mods`; `modtool::loading_mods`),
+  and only the network permissions the player confirmed in the builder's own window, kept in `trust.json`'s `"net"`
+  ([net.md](../../modding/net.md)): a disabled, held or unconfirmed mod, or an id two copies claim, gets nothing, and a
+  system mod's comes from the program (`api::system_manifests`). Whatever mod numbers the game sends, the engine keeps at most 256
   grants and 64 connections together. A local endpoint (the Discord status's socket, for system/discord) is opened only
   when it is one a mod this build ships declares ([ipc.md](../../modding/ipc.md)). A confined game never runs the engine
   itself: with no builder, a mod's connection is refused as `unavailable`. (A run with no builder's channel runs the
@@ -281,8 +284,12 @@ the builder then trusts: each op holds what it is given to its own rule.
   only its marker: killed, out of memory, a power cut), and shows or sends it. On Windows, with `HOS_CRASH_MINIDUMP`, the
   builder also takes the minidump of a confined game as it crashes: it passes the game a 16-byte mapping and two events
   (`LONGSHOT_CRASH_DUMP`); the crashing game writes its thread's id and its exception's address there and signals, and
-  the builder writes `bug-reports/local-only/<pid>.dmp` from outside (`MiniDumpWriteDump` with the game's own filter: no
-  extra memory, no module's data, code, CodeView or misc records), which `crash::store::name_dump` names after the record
+  the builder writes `<pid>.dmp` from outside, once a run at most, into a folder of its own the game is never granted
+  (`%LOCALAPPDATA%\Longshot\sandbox\dumps`), and only for a crash's exception code, read out of the game into the
+  builder's own copies (`MiniDumpWriteDump` with the game's own filter: no extra memory, no module's data, code,
+  CodeView or misc records, the crashing thread's stack alone; one past 64 MiB deleted). After the run, when the game
+  ended with a code that is not 0, it is copied to `bug-reports/local-only/` with its `.outcome.txt` (each file made new,
+  never through a link), which `crash::store::name_dump` names after the record
   once it is published. Local only, never sent. An unconfined run takes its own dump.
 - **The controllers**: the builder reads them, with SDL3 loaded at run time (`build_core::pads`: `SDL3.dll` beside the
   builder, else beside the game's program; Linux `libSDL3.so.0` the same, else the system's; only SDL's gamepads,
@@ -354,7 +361,7 @@ hides them in the game's own child, between the fork and the exec, before Landlo
    (`/tmp/.X11-unix`) and its cookie when it is there (`$XAUTHORITY`, as KDE's and GNOME's put it in the runtime
    folder), the game's own `TMPDIR` (`/tmp/longshot-<uid>`), udev's database
    (`/run/udev`), the system log (`/dev/log`'s socket in `/run/systemd/journal`), nvidia-persistenced, Steam's runtime
-   (`/run/host`, `/run/pressure-vessel`), NixOS's and Guix's `/run` links, the control bridge's folder, any folder a
+   (`/run/host`, `/run/pressure-vessel`), NixOS's and Guix's `/run` links, any folder a
    switch names there, and the working folder;
 4. Landlock follows in the same child, then the exec: the game is not user 0 in the namespace and has `no_new_privs`, so
    the exec leaves it no capability (a game taken over cannot unmount a tmpfs to see under it); the game's seccomp filter
@@ -372,8 +379,8 @@ namespaces, or the step's error), and the game starts without them (`LONGSHOT_SA
 game's held text). Only when the trial made the whole namespace is the game's own child given the plan. The game takes
 the private folders as in place only when `/proc/self/mountinfo` shows their tmpfs on every hidden folder.
 
-**A restart** from the Insert menu keeps the namespace (it comes through `execve`, its capabilities do not): the new run
-reads `/proc/self/mountinfo` for the private tmpfs on each folder and does not make it again.
+**A restart** from the Insert menu is the builder's (`restart_to_apply`): the sandboxed game runs no program, not even
+itself again, so the builder starts a new run, which makes its private folders afresh.
 
 **What stays open with them**: a socket outside `/run`, `/tmp` and the runtime folder (in your home folder: an ssh
 ControlMaster's, gpg-agent's when there is no runtime folder), and below ABI 6 the abstract sockets (X11's, an old
@@ -499,7 +506,7 @@ network) is the builder's channel's.
 
 ### What keeps an ACL
 
-Granted by the builder (`SetNamedSecurityInfoW`) because Windows itself opens it as the container, or the game opens it
+Granted by the builder (`SetNamedSecurityInfoW`, which pushes the ACE down to what the folder holds already, while the builder holds the folder open with no delete sharing, so it is neither renamed nor replaced; a reparse point, or a real path not its own before or after, is refused) because Windows itself opens it as the container, or the game opens it
 too often to ask:
 
 - the **program folder** (`bin\`: the exe and its DLLs, read): Windows' loader maps them as the container, which no
@@ -510,11 +517,11 @@ too often to ask:
   `AMD\DxcCache`, `Intel\ShaderCache`, `D3DSCache`), which the drivers open themselves; the renderer's shader store
   (`%LOCALAPPDATA%\Longshot\shaders`, or `LONGSHOT_SHADER_STORE`) and the NFC tags' folder, opened often: your own
   `%LOCALAPPDATA%`, never the game's or your documents;
-- DLSS's runtime (`%LOCALAPPDATA%\Longshot\ngx`, `RX_VK_DLSS_DIR`: DLLs, read); `HOS_ENV_FILE` and
+- DLSS's runtime (`%LOCALAPPDATA%\Longshot\ngx`, `RX_VK_DLSS_DIR` from the real environment, never longshot_env.txt: DLLs, read); `HOS_ENV_FILE` and
   `SDL_GAMECONTROLLERCONFIG_FILE`, read (a refused grant is only said).
 
 Nothing at or above your own folders is ever granted (the profile, `%APPDATA%`, `%LOCALAPPDATA%`, Windows, Program Files,
-ProgramData, a drive's root), and nothing on a network share. A grant added is written to
+ProgramData, a drive's root), and nothing on a network share. These checks are made by what a path is on the disk, not only its text: a short (8.3) name is refused, an ACL whose path holds a junction or a symbolic link (or whose real path, `GetFinalPathNameByHandleW`, is another) is dropped, and any grant whose real path is at or above one of those folders' real paths is dropped. A grant added is written to
 `%LOCALAPPDATA%\Longshot\sandbox\sandbox_grants.txt`, one record for the PC; no grant reaches that folder or one above it,
 so the container can neither change the record nor remove it. A grant an older start made on the player's folders (the
 game folder, the user folder, a profile's: before the builder served them) is taken back at the next start and dropped
@@ -595,7 +602,7 @@ other processes' named objects. To be checked by a run, each with the log's `san
 | **WASAPI output** | should work | sound plays, the output device can be changed |
 | **The Steam overlay, Steam Input**, other injected overlays (Discord's, RTSS, the NVIDIA overlay) | they are injected into the process Steam started (the builder), may not follow into the game, and talk to their host through named objects a container cannot see | the overlay opens; Steam Input's layout applies to the builder's pads |
 | **A crash's minidump** (`HOS_CRASH_MINIDUMP`) | the builder writes it from outside; the game's exception address is the game's | `bug-reports\local-only\<record>.dmp` and its `.outcome.txt` after `HOS_CRASH_TEST` |
-| **A restart from the Insert menu** | the new run waits for the old one by its process id | the restart comes back, still confined (`sandbox: in the AppContainer`) |
+| **A restart from the Insert menu** | the builder starts the game again (`restart_to_apply`): the confined game starts no process (`PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`), and a builder that does not take it leaves the game only exiting | the restart comes back, still confined (`sandbox: in the AppContainer`) |
 | **The control bridge** (`HOS_CONTROL`, development only) | the builder serves it ([control-bridge](control-bridge.md)) | `dev.py` tools that use it |
 
 The Test Farm's sandbox check (#544's AppContainer) is where these are settled: one run on each GPU vendor with a script
@@ -635,10 +642,10 @@ and leaves something broken (a pad, a driver's cache) is what `HOS_SANDBOX=0` is
 - `game/crates/longshot-game/src/builder_link.rs` and `builder_link/`: the game's one client of the builder (its channel's
   ops, `game/game.h` `game_builder_*`, and its connections, `slots.rs`); the C calls them directly. The ops are `build_driver::channel`'s and
   `build_driver::game_ops`'s; mods' network is `builder/crates/net-broker` (`build_driver::net`).
-- A new folder the game writes: add it to `sbx_game_subdirs` or `sbx_user_subdirs` (it is made before the rules), and on
+- A new folder the game writes: add it to `GAME_SUBDIRS` or `USER_SUBDIRS` (`build_core::sandbox_linux`: made before the rules), and on
   Windows to `sbxw_game_subdirs` or `sbxw_user_subdirs`, and to the tables above. A folder outside them (a cache every
-  game folder shares, as the shader store): a field of `SbxInput` and `SbxwInput`, found as the code that writes it finds
+  game folder shares, as the shader store): a field of `build_core::sandbox_linux::Input` and of the Windows plan's input, found as the code that writes it finds
   it. A file at the top of a folder the game does not write: a `writable_file`, made first if missing. A device: its
-  class in `sbx_dev_dirs` (and `DEV_DIRS`), never a whole `/dev`. A socket: only a server the game needs, never a bus.
+  class in `DEV_DIRS` (`build_core::sandbox_linux`), never a whole `/dev`. A socket: only a server the game needs, never a bus.
 - Something new that needs the network, the desktop or a device: a new op of the builder's, with its own limits, never
   a hole in the sandbox. A call on the session bus: the builder's (`build_core::session_bus`), never the game's.

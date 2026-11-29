@@ -32,6 +32,7 @@ void hos_tracy_start(void) {
 #include "save_dir.h"       /* (the profile's saves/: the run's save folder, refused at the start when unusable) */
 #include "start_timeline.h"   /* (the start-up timeline's marks) */
 #include "builder_channel.h"   /* (the builder's channel: the game runs only with one) */
+#include "env_own.h"       /* (the names only the real environment sets: env_sandbox_own) */
 #include "prepare_args.h"   /* (the supervised --prepare-shaders run's arguments) */
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
@@ -485,7 +486,7 @@ static const char *saves_dir(const char *beside);
 static void user_dir_early(int argc, char **argv) {
     static char beside[HOS_PATH_CAP];
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--user") || !strcmp(argv[i], "--prepare-shaders")) return;
+        if (!strcmp(argv[i], "--user") || (i == 1 && !strcmp(argv[i], "--prepare-shaders"))) return;
         if ((!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--compile-shaders") || hos_prepare_arg_switch(argv[i]) ||
              hos_settings_arg(argv[i]) == 2) && i + 1 < argc) i++;
         else if (strcmp(argv[i], "--trace") && !hos_settings_arg(argv[i])) return;   /* (an image named: game_main's choice) */
@@ -661,8 +662,8 @@ static void recover_writes(void) {
    HOS_ENV_FILE=<path> reads that file instead: a scripted or A/B test run brings its own switches and leaves the
    player's longshot_env.txt as it is.
    (longshot) longshot_env.txt is a file players pass around, so it sets only the game's own switches (RX_, HOS_,
-   LONGSHOT_, EDEN_, NVN_ and SDL_ names), never HOS_ENV_FILE, HOS_CONTROL_PEER_SID or SDL's library override, and no
-   value that is a path but RX_VK_DLSS_DIR's: the system's variables (the Vulkan loader's layers, PATH and the like) can
+   LONGSHOT_, EDEN_, NVN_ and SDL_ names), never HOS_ENV_FILE, HOS_CONTROL, HOS_CONTROL_PEER_SID or SDL's library override, and no
+   value that is a path: the system's variables (the Vulkan loader's layers, PATH and the like) can
    load code, and the dump switches write files where they name. The file HOS_ENV_FILE names sets anything but the
    sandbox's own switches (env_sandbox_own). */
 /* (longshot) HOS_SANDBOX, the builder's pipes and notes: from the real environment only, never from a file, not even the one
@@ -670,13 +671,10 @@ static void recover_writes(void) {
    host/sandbox_windows.c) must not be able to turn the next run's sandbox off, or hand it another builder's pipes, through a file
    (docs/dev/reference/sandbox.md) */
 static int env_sandbox_own(const char *name) {
-    return !strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BUILDER_PIPES") ||
-           !strcmp(name, "LONGSHOT_PADS_FD") || !strcmp(name, "LONGSHOT_CRASH_BY_BUILDER") ||
-           !strcmp(name, "LONGSHOT_CRASH_DUMP") ||
-           !strcmp(name, "LONGSHOT_SANDBOX_NOTE") || !strcmp(name, "LONGSHOT_SANDBOX_USER") ||
-           !strcmp(name, "LONGSHOT_NUP_HANDLE") ||
-           !strcmp(name, "LONGSHOT_SANDBOX_NEEDS") || !strcmp(name, "LONGSHOT_SANDBOX_BY_BUILDER") ||
-           !strcmp(name, "LONGSHOT_SANDBOX_PRIVATE") || !strcmp(name, "LONGSHOT_LOG_PATH");
+    /* (one list with the builder's: host/env_own.h, written from build_core::env_own) */
+    for (const char *const *n = hos_env_own; *n; n++)
+        if (!strcmp(name, *n)) return 1;
+    return !strncmp(name, HOS_ENV_OWN_PREFIX, strlen(HOS_ENV_OWN_PREFIX));
 }
 static int env_line_allowed(const char *name, const char *value) {
     static const char *const prefixes[] = {"RX_", "HOS_", "LONGSHOT_", "EDEN_", "NVN_", "SDL_"};
@@ -686,6 +684,9 @@ static int env_line_allowed(const char *name, const char *value) {
     /* (longshot) nor HOS_CONTROL_PEER_SID: it lets one more account into the control bridge's pipe (host/control.c), so a
        shared file would let another user of this PC steer the game and read its memory. The environment still sets it */
     if (!strcmp(name, "HOS_CONTROL_PEER_SID")) return 0;
+    /* (longshot) nor HOS_CONTROL: the builder listens on the control bridge and sets it in the real environment when it
+       does (build_core::control::take_over); from a shared file it once widened the sandbox's rules to its folder */
+    if (!strcmp(name, "HOS_CONTROL")) return 0;
     if (env_sandbox_own(name)) return 0;   /* (nor the sandbox's own switches) */
     /* (longshot) nor the libraries SDL loads by name (SDL_VULKAN_LIBRARY, SDL_OPENGL_LIBRARY, SDL_VIDEO_GL_DRIVER,
        SDL_VIDEO_EGL_DRIVER...): a bare file name is looked for beside the game and in the current folder on Windows */
@@ -693,27 +694,24 @@ static int env_line_allowed(const char *name, const char *value) {
     for (const char *p = name; *p; p++)
         if (!((*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_')) return 0;
     /* (longshot) the switches that name a file to write or a folder take no value here, not even a bare name: one
-       resolves in the game's folder (HOS_SAMPLE_FILE=longshot_vk.dll emptied the renderer) */
+       resolves in the game's folder (HOS_SAMPLE_FILE=longshot_vk.dll emptied the renderer). A path's is the real
+       environment's or the builder's alone: the Windows sandbox grants what it names (LONGSHOT_SHADER_STORE=... was the
+       game folder, written: GetFullPathNameW drops a name's trailing dots). build_core sandbox_windows/env_line.rs */
+    /* (one list with the builder's, the test switches whose value is a file or folder under another name too:
+       host/env_own.h, written from build_core::env_own) */
     const size_t nl = strlen(name);
-    int names_file = (nl > 5 && (!strcmp(name + nl - 5, "_FILE") || !strcmp(name + nl - 4, "_DIR"))) ||
-                     !strcmp(name, "RX_VK_FRAME_LOG") || !strcmp(name, "HOS_PRESENT_TRACE");
-    /* (longshot) and the test switches whose value is a file or folder under another name (HOS_AUDIO_DUMP=image.bin
-       overwrote the game's image), or that press buttons and menu keys on a timer (a shared file erased a save from
-       the file select) */
-    static const char *const by_name[] = {
-        "HOS_AUDIO_DUMP", "HOS_AUDIO_WB_DUMP", "HOS_SHADER_DUMP", "HOS_FS_OVERLAY", "HOS_INPUT_LIVE",
-        "HOS_INPUT_SCRIPT", "HOS_SAMPLE_ALL", "HOS_SLOW_FRAMES", "HOS_CHAIN", "HOS_WATCH", "HOS_CRASH_TEST", "LONGSHOT_BUILDER_HOME",
-        "LONGSHOT_BUILDER_CHANNEL", "LONGSHOT_DEV_MODS", "LONGSHOT_PROFILE", "LONGSHOT_SHADER_CACHE",
-        "RX_VK_SHOTS", "RX_VK_SHOT_GO",
-        "RX_VK_FRAMELOG", "RX_VK_HANG_DUMP", "RX_VK_DUMP", "RX_VK_DUMP_SPV", "RX_VK_DUMP_MESH_SPV", "RX_VK_DUMP_STAGES",
-        "RX_VK_DUMP_FAILED", "RX_VK_IR", "RX_VK_MENU_SCRIPT"};
-    for (size_t i = 0; i < sizeof by_name / sizeof *by_name; i++) names_file |= !strcmp(name, by_name[i]);
-    /* RX_VK_DLSS_DIR: a folder on this PC, not a share (\\server\x or //server/x) or a device path */
-    if (!strcmp(name, "RX_VK_DLSS_DIR"))
-        return !((value[0] == '\\' || value[0] == '/') && (value[1] == '\\' || value[1] == '/'));
+    int names_file = 0;
+    for (const char *const *t = hos_env_path_tails; *t; t++)
+        names_file |= nl > strlen(*t) && !strcmp(name + nl - strlen(*t), *t);
+    for (const char *const *n = hos_env_path_by_name; *n; n++) names_file |= !strcmp(name, *n);
+    /* (RX_VK_DLSS_DIR too, as every _DIR: the Windows sandbox grants it read, and the game loads DLLs from it) */
     if (names_file) return 0;
     const int drive = ((value[0] | 0x20) >= 'a' && (value[0] | 0x20) <= 'z' && value[1] == ':');
-    return !strpbrk(value, "/\\") && !drive && value[0] != '~' && strcmp(value, ".") && strcmp(value, "..");
+    /* (nor a value Windows reads as a folder: one ending in a dot or a space is the name without them, ... the
+       current folder) */
+    const size_t vl = strlen(value);
+    const int dotted = vl && (value[vl - 1] == '.' || value[vl - 1] == ' ');
+    return !strpbrk(value, "/\\") && !drive && value[0] != '~' && !dotted;
 }
 static void load_longshot_env(void) {
     char path[HOS_PATH_CAP + 32];
@@ -952,7 +950,7 @@ static int narrow_paths_ok(int argc, char **argv) {
     fprintf(stderr, "longshot: this folder's path cannot be opened (code page %u, %s): move the game to a folder with a plain name\n",
             GetACP(), n >= HOS_PATH_CAP ? "too long" : "has characters the code page lacks");
     int quiet = env_on("HOS_HEADLESS");
-    for (int i = 1; i < argc; i++) quiet |= !strcmp(argv[i], "--prepare-shaders");
+    quiet |= argc > 1 && !strcmp(argv[1], "--prepare-shaders");
     if (!quiet) {
         wchar_t text[HOS_PATH_CAP + 640];
         _snwprintf(text, sizeof text / sizeof text[0],
@@ -1029,7 +1027,7 @@ static int game_module_first(int argc, char **argv) {
     char why[1024];
     if (hos_game_module_load(why, sizeof why)) return 1;
     for (int i = 1; i < argc; i++)
-        if (!strcmp(argv[i], "--prepare-shaders")) return 1;
+        if (i == 1 && !strcmp(argv[i], "--prepare-shaders")) return 1;
     fprintf(stderr, "longshot: %s\n", why);
     return 0;
 }
@@ -1149,7 +1147,9 @@ static int game_main(int argc, char **argv) {
         else if (hos_prepare_arg_switch(argv[i]) && i + 1 < argc) i++;         /* (taken above) */
         else if (!strcmp(argv[i], "--user") && i + 1 < argc) hos_user_dir = argv[++i];
         else if (!strcmp(argv[i], "--trace")) hos_trace = 1;
-        else if (!strcmp(argv[i], "--prepare-shaders")) {   /* (longshot) a build's last step: no game */
+        /* (longshot) a build's last step: no game. Only as the first argument, as the builder starts it
+           (build_core::sandbox_linux prepare_run): anywhere else it starts no unconfined run */
+        else if (i == 1 && !strcmp(argv[i], "--prepare-shaders")) {
 #ifdef _WIN32
             _putenv("LONGSHOT_PREPARE_ONLY=1");
 #else
@@ -1518,7 +1518,7 @@ int main(int argc, char **argv) {
     game_argc = argc, game_argv = argv;
     int prepare_shaders = 0;
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--prepare-shaders")) prepare_shaders = 1;
+        if (i == 1 && !strcmp(argv[i], "--prepare-shaders")) prepare_shaders = 1;
         else if (!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--user") || !strcmp(argv[i], "--compile-shaders") ||
                  hos_settings_arg(argv[i]) == 2) i++;
     }

@@ -19,6 +19,8 @@ pub const GRANTS_MAX: usize = 48;
 pub const DROPPED_MAX: usize = 16;
 /// The mods' items journal's name, in the user folder (game/crates/api/src/services/items.rs).
 pub const ITEMS_NAME: &str = "longshot_mod_items.txt";
+/// The most folders [`Input::never`] holds: a plan with more is refused, never cut short.
+pub const NEVER_MAX: usize = 8;
 /// The needs list's longest (`SBXW_NEEDS_MAX`, host/sandbox_win_plan.h: the confined game's buffer).
 pub const NEEDS_MAX: usize = 8192;
 
@@ -43,7 +45,7 @@ pub struct Input {
     /// The game writes the settings' folder itself (no profile: the game folder's `settings\`, whose file is not the
     /// builder's to write): written; else (a profile's, whose file the builder's `settings_write` writes) read alone.
     pub settings_written: bool,
-    /// The profile's profile.json (the game side's loader writes its list of mods in place).
+    /// The profile's profile.json, read alone (its switches, order and grants are the builder's to write: set_mods).
     pub mods_list: Option<String>,
     /// The profile's trust.json: read, never written (the builder's `trust` keeps it).
     pub mods_trust: Option<String>,
@@ -104,6 +106,9 @@ pub struct Grants {
     pub full: bool,
     /// The grants added now are the builder's roots.
     serving: bool,
+    /// The game folder and the program folder, once the program's own ACL is added: no other ACL at, above or under
+    /// them (the container writing the exe, its DLLs or the image would run its code unconfined at the next start).
+    guard: Vec<String>,
 }
 
 impl Grants {
@@ -139,14 +144,26 @@ impl Grants {
             self.drop_path(&norm, "a drive's root");
             return;
         }
-        if input.never.iter().take(8).filter_map(|n| path_norm(n)).any(|n| under(&n, &norm)) {
+        if norm[3..].split('\\').any(short_name) {
+            self.drop_path(&norm, "a short (8.3) name, which the never list's checks would not know");
+            return;
+        }
+        if input.never.iter().filter_map(|n| path_norm(n)).any(|n| under(&n, &norm)) {
             self.drop_path(&norm, "the player's own folder, or one above it");
             return;
         }
-        if input.record_dir.as_deref().and_then(path_norm).is_some_and(|r| under(&r, &norm)) {
+        if input.record_dir.as_deref().and_then(path_norm).is_some_and(|r| under(&r, &norm) || under(&norm, &r)) {
             self.drop_path(
                 &norm,
-                "the grants' record's folder, or one above it (the container must never write the record)",
+                "the grants' record's folder, or one above or under it (the container must never write the record, \
+                 nor the builder's crash dumps there)",
+            );
+            return;
+        }
+        if !self.serving && self.guard.iter().any(|x| under(&norm, x) || under(x, &norm)) {
+            self.drop_path(
+                &norm,
+                "the game's or the program's folder, or one above or under it (never an ACL of its own)",
             );
             return;
         }
@@ -178,6 +195,35 @@ impl Grants {
         self.g.push(Grant { path: norm, access, make: make && !file, served: self.serving, why, gone: false });
     }
 
+    /// Each standing grant checked again by what it is on the disk (`resolve(path, follow)`: its real path, as the
+    /// builder's `real_path` finds it; links refused unless `follow`). An ACL whose real path is not its own (a
+    /// junction, a symbolic link, a short name, a subst drive) or that cannot be resolved is dropped (Windows'
+    /// `SetNamedSecurityInfoW` would write the ACE on the link's target). A root of the builder's may be a link (a game
+    /// folder moved to another drive: the file service takes its real path), but it too is dropped when its real path
+    /// is at or above a never folder's real path or the record's, as is any grant.
+    pub fn recheck(&mut self, input: &Input, resolve: impl Fn(&str, bool) -> Result<String, &'static str>) {
+        let real = |p: &str| path_norm(p).map(|n| resolve(&n, true).unwrap_or(n));
+        let mut never: Vec<String> = input.never.iter().filter_map(|n| real(n)).collect();
+        never.extend(input.record_dir.as_deref().and_then(real));
+        let mut out = Vec::new();
+        for g in self.g.iter_mut().filter(|g| !g.gone) {
+            let why = match resolve(&g.path, g.served) {
+                Err(why) => why,
+                Ok(r) if !g.served && !same(&r, &g.path) => {
+                    "its real path is another (a link, a short name or a subst drive)"
+                }
+                Ok(r) if never.iter().any(|n| under(n, &r)) => "its real path is at or above the player's own folder",
+                Ok(_) => continue,
+            };
+            g.gone = true;
+            out.push((g.path.clone(), why));
+        }
+        self.g.retain(|g| !g.gone);
+        for (p, why) in out {
+            self.drop_path(&p, why);
+        }
+    }
+
     /// `dir\leaf` added ([`Self::add`]); nothing when `dir` is none or the path does not fit.
     pub fn add_in(
         &mut self,
@@ -194,6 +240,11 @@ impl Grants {
             self.add(input, Some(&path), access, make, why);
         }
     }
+}
+
+/// Whether a path's part looks like a short (8.3) name, `PROGRA~1` (a `~` and a digit after it).
+pub fn short_name(part: &str) -> bool {
+    part.as_bytes().windows(2).any(|w| w[0] == b'~' && w[1].is_ascii_digit())
 }
 
 /// The folders the game writes in the game folder (the Linux sandbox's game folders, with `modcache\`, the user
@@ -257,6 +308,10 @@ pub fn needs_add(list: &mut String, path: &str) -> bool {
 /// of the game folder (without it there is nothing to confine the game to).
 pub fn plan(input: &Input) -> (bool, Grants) {
     let mut p = Grants::default();
+    if input.never.len() > NEVER_MAX {
+        p.drop_path("(the never list)", "more folders than the plan holds: refused, never cut short");
+        return (false, p);
+    }
     let Some(game) = input.game_dir.as_deref().and_then(path_norm) else {
         p.drop_path(input.game_dir.as_deref().unwrap_or("(none)"), "the game folder is not a drive's whole path");
         return (false, p);
@@ -319,7 +374,13 @@ pub fn plan(input: &Input) -> (bool, Grants) {
             "the settings' folder, read (the builder writes its file: settings_write)",
         );
     }
-    p.add(i, i.mods_list.as_deref(), Access::FileWrite, false, "the profile's profile.json, written in place");
+    p.add(
+        i,
+        i.mods_list.as_deref(),
+        Access::FileRead,
+        false,
+        "the profile's profile.json, read (the builder writes it)",
+    );
     p.add(
         i,
         i.mods_trust.as_deref(),
@@ -349,6 +410,7 @@ pub fn plan(input: &Input) -> (bool, Grants) {
         false,
         "the program (the exe and its DLLs, which Windows loads as the container)",
     );
+    p.guard = [Some(g), i.program_dir.as_deref()].into_iter().flatten().filter_map(path_norm).collect();
     if i.local_appdata.is_some() {
         for c in DRIVER_CACHES {
             p.add_in(i, i.local_appdata.as_deref(), c, Access::Write, true, "a driver's shader cache");
@@ -437,7 +499,11 @@ mod tests {
                 && p.find(r"C:\Games\Longshot\settings\settings.toml").is_none(),
             "the settings' folder written, never the file in place"
         );
-        assert!(has(&p, r"C:\Users\p\AppData\Roaming\Longshot\profile.json", Access::FileWrite));
+        assert!(
+            has(&p, r"C:\Users\p\AppData\Roaming\Longshot\profile.json", Access::FileRead),
+            "the builder writes it"
+        );
+        assert!(!has(&p, r"C:\Users\p\AppData\Roaming\Longshot\profile.json", Access::FileWrite));
         assert!(has(&p, r"C:\Users\p\AppData\Roaming\Longshot\trust.json", Access::FileRead), "trust.json read alone");
         assert!(has(&p, r"C:\Users\p\AppData\Roaming\Longshot\longshot_mod_items.txt", Access::FileWrite));
         assert!(has(&p, r"C:\Games\Longshot\language.txt", Access::FileWrite), "language.txt written in place");
@@ -488,7 +554,7 @@ mod tests {
     }
 
     /// A launcher profile's folder (tests/test_sandbox_profile.py): its mods\ read, its saves\ save tree written (the
-    /// folder itself listed), its settings\ folder read (the builder writes its file), its profile.json written in place, its trust.json read
+    /// folder itself listed), its settings\ folder read (the builder writes its file), its profile.json and its trust.json read
     /// alone, and nothing else of it.
     #[test]
     fn a_profile_is_granted_what_it_needs_and_no_more() {
@@ -522,7 +588,7 @@ mod tests {
             (r"\saves\save-work".into(), "write"),
             (r"\saves\modstore".into(), "write"),
             (r"\settings".into(), "read"),
-            (r"\profile.json".into(), "file-write"),
+            (r"\profile.json".into(), "file-read"),
             (r"\trust.json".into(), "file-read"),
             (r"\mods".into(), "read"),
         ];
@@ -553,6 +619,107 @@ mod tests {
         i.nfc_dir = Some(r"C:\Users\p\AppData\Local\Longshot\sandbox".into());
         let (_, p) = plan(&i);
         assert!(p.find(r"C:\Users\p\AppData\Local\Longshot\sandbox").is_none() && !p.dropped.is_empty());
+        // (nor under it: the builder's own crash dumps are written there, sandbox_windows.rs dump)
+        let mut i = layout();
+        i.nfc_dir = Some(r"C:\Users\p\AppData\Local\Longshot\sandbox\dumps".into());
+        i.dev_mods = vec![r"C:\Users\p\AppData\Local\Longshot\sandbox\x".into()];
+        let (_, p) = plan(&i);
+        assert!(!p.live().any(|g| under(&g.path, r"C:\Users\p\AppData\Local\Longshot\sandbox")), "under the record");
+    }
+
+    /// No ACL at, above or under the game folder or the program's but the program's own: a shader store, NFC or DLSS
+    /// folder there (`LONGSHOT_SHADER_STORE=...` made whole by Windows is the game folder) is dropped.
+    #[test]
+    fn no_acl_at_above_or_under_the_game_folder() {
+        for at in [
+            r"C:\Games\Longshot",
+            r"C:\Games",
+            r"C:\Games\Longshot\x",
+            r"C:\Games\Longshot\bin",
+            r"C:\Games\Longshot\bin\x",
+            r"C:\Games\Longshot\cache",
+        ] {
+            let mut i = layout();
+            i.shader_store = Some(at.into());
+            i.nfc_dir = Some(format!(r"{at}\nfc"));
+            i.dlss_dirs = vec![at.into()];
+            let (ok, p) = plan(&i);
+            assert!(ok, "{at}");
+            for g in p.live().filter(|g| !g.served) {
+                assert!(
+                    same(&g.path, r"C:\Games\Longshot\bin") && g.access == Access::Read
+                        || !(under(&g.path, r"C:\Games\Longshot") || under(r"C:\Games\Longshot", &g.path)),
+                    "{at}: an ACL {} on {}",
+                    g.access.name(),
+                    g.path
+                );
+            }
+            assert!(!p.dropped.is_empty(), "{at}: said");
+        }
+        // (a development build: the program folder is the game folder)
+        let mut i = layout();
+        i.program_dir = Some(r"C:\Games\Longshot".into());
+        i.shader_store = Some(r"C:\Games\Longshot".into());
+        let (_, p) = plan(&i);
+        let acl: Vec<_> = p.live().filter(|g| !g.served && same(&g.path, r"C:\Games\Longshot")).collect();
+        assert!(acl.len() == 1 && acl[0].access == Access::Read, "the program's read alone: {acl:?}");
+        // (the plan's own grants there stay: a portable user folder's, the settings', the organized diagnostics\, all
+        // the builder's roots, not ACLs)
+        let mut i = layout();
+        i.organized = true;
+        i.user_dir = Some(r"C:\Games\Longshot\user".into());
+        i.shader_store = Some(r"C:\Games\Longshot".into());
+        let (ok, p) = plan(&i);
+        assert!(ok);
+        for (d, a) in [
+            (r"C:\Games\Longshot\user", Access::Write),
+            (r"C:\Games\Longshot\cache", Access::Write),
+            (r"C:\Games\Longshot\diagnostics\logs", Access::Write),
+            (r"C:\Games\Longshot\diagnostics\bug-reports", Access::Write),
+            (r"C:\Games\Longshot\settings", Access::Write),
+            (r"C:\Games\Longshot\config\language.txt", Access::FileWrite),
+        ] {
+            let g = p.find(d).unwrap_or_else(|| panic!("{d} kept"));
+            assert!(g.access == a && g.served, "{d}");
+        }
+    }
+
+    /// Short names are refused; a never list too long refuses the plan; a grant whose real path is another (a
+    /// junction to the home folder) or above a never folder's real one is dropped.
+    #[test]
+    fn grants_by_what_they_are_on_the_disk() {
+        let mut i = layout();
+        i.dev_mods = vec![r"C:\Users\PLAYER~1".into(), r"D:\mods\hud~2x".into()];
+        let p = made(&i);
+        assert!(p.find(r"C:\Users\PLAYER~1").is_none() && p.find(r"D:\mods\hud~2x").is_none(), "short names");
+        let mut i = layout();
+        i.never = (0..NEVER_MAX + 1).map(|n| format!(r"C:\N{n}")).collect();
+        assert!(!plan(&i).0, "a ninth never folder: no plan");
+        let mut i = layout();
+        i.dev_mods = vec![r"D:\mods\link".into(), r"D:\mods\plain".into(), r"D:\mods\gone".into()];
+        i.never.push(r"E:\Home\p".into());
+        i.dev_mods.push(r"F:\Home".into());
+        assert!(made(&i).find(r"D:\mods\link").is_some(), "textually fine");
+        i.mods_dir = Some(r"E:\Mods".into());
+        i.romfs = Some(r"D:\Dumps\romfs".into());
+        let mut p = made(&i);
+        p.recheck(&i, |path, follow| match path {
+            r"E:\Mods" if follow => Ok(r"C:\Users\p".into()),
+            r"D:\Dumps\romfs" if follow => Ok(r"G:\romfs".into()),
+            r"C:\Users\p\AppData\Local\NVIDIA\DXCache" if !follow => Ok(r"H:\cache".into()),
+            r"D:\mods\link" => Ok(r"C:\Users\p".into()),
+            r"D:\mods\gone" => Err("a link in its path"),
+            r"E:\Home\p" => Ok(r"F:\Home\p".into()),
+            other => Ok(other.into()),
+        });
+        assert!(p.find(r"D:\mods\link").is_none(), "a junction to the home folder");
+        assert!(p.find(r"D:\mods\gone").is_none(), "a reparse point in its path");
+        assert!(has(&p, r"D:\mods\plain", Access::Read), "a real folder kept");
+        assert!(has(&p, r"C:\Games\Longshot", Access::Read), "the game folder kept");
+        assert!(p.find(r"E:\Mods").is_none(), "a root whose real path is the home folder");
+        assert!(has(&p, r"D:\Dumps\romfs", Access::Read), "a root moved to another drive kept");
+        assert!(p.find(r"C:\Users\p\AppData\Local\NVIDIA\DXCache").is_none(), "an ACL that is a link");
+        assert!(p.find(r"F:\Home").is_none(), "above a never folder's real path (E:\\Home\\p a junction to F:)");
     }
 
     #[test]

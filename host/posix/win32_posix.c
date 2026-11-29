@@ -1394,9 +1394,15 @@ DWORD GetWindowThreadProcessId(HWND w, DWORD *pid) {
     if (pid) *pid = w ? (DWORD)getpid() : 0;
     return w ? GetCurrentThreadId() : 0;
 }
+/* (longshot) game/crates/longshot-game/src/builder_link.rs: the builder shows it (1 shown, 0 not, -1 no builder); weak, as
+   the Vulkan back end has this file without the game side */
+int game_builder_message_box(const char *title, const char *text) __attribute__((weak));
 int MessageBoxA(HWND w, LPCSTR text, LPCSTR caption, UINT type) {
     (void)w, (void)type;
     fprintf(stderr, "%s: %s\n", caption ? caption : "Longshot", text ? text : "");
+    /* (the builder's, when one serves the game: the sandboxed game runs no program, and SDL's box on Wayland is zenity's) */
+    if (game_builder_message_box && game_builder_message_box(caption ? caption : "Longshot", text ? text : "") >= 0)
+        return 1;
     typedef int (*ShowFn)(uint32_t, const char *, const char *, void *);   /* (SDL3's and SDL2's alike; its result unread) */
     void *sdl = dlopen("libSDL3.so.0", RTLD_NOW | RTLD_NOLOAD);
     if (!sdl) sdl = dlopen("libSDL2-2.0.so.0", RTLD_NOW | RTLD_NOLOAD);

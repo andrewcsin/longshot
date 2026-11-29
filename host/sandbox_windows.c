@@ -179,7 +179,7 @@ int hos_sandbox_start(int argc, char **argv) {
     const char *value = getenv("HOS_SANDBOX");
     const int mode = sbx_mode_of(value);
     int prepare = 0;
-    for (int i = 1; i < argc; i++) prepare |= !strcmp(argv[i], "--prepare-shaders");
+    prepare |= argc > 1 && !strcmp(argv[1], "--prepare-shaders");   /* (the first argument only, as the builder starts it) */
     switch (sbxw_decide(mode, in_app_container(), prepare)) {
     case SBXW_INSIDE: inside(); return 0;
     case SBXW_RUN:

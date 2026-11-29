@@ -26,6 +26,7 @@
 //! unconfined. The plan's rules, the record's and the path form are host/sandbox_win_plan.h's, ported one for one
 //! (the C keeps the path form alone, for the game's file layer).
 
+pub mod env_line;
 #[cfg(windows)]
 mod gather;
 pub mod plan;
@@ -219,6 +220,28 @@ pub fn record_path_in(local_appdata: Option<&str>) -> Option<(String, String)> {
     Some((format!("{dir}\\sandbox_grants.txt"), dir))
 }
 
+/// The child-process policy the confined game is started with (`PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY`):
+/// `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`, it starts no process (a restart, a browser's open, a performance
+/// summary's send are the builder's, over the channel); none for an unconfined start.
+pub fn child_policy(confined: bool) -> Option<u32> {
+    confined.then_some(0x1)
+}
+
+/// The most bytes a crash dump of the builder's keeps: one past them is deleted (the game chooses what is dumped).
+pub const DUMP_MAX: u64 = 64 << 20;
+
+/// Whether an exception code is a crash's (its severity bits an error's, `0xC...`): the builder dumps the game only
+/// for one, never for a breakpoint, a debug print or a code the game made up below them.
+pub fn dump_is_crash(code: u32) -> bool {
+    code >> 30 == 3
+}
+
+/// The builder's own folder for a run's crash dump (the record's `dumps\`: never granted, nor anything at, above or
+/// under it, [`plan::Grants::add`]), whence it is copied into `bug-reports\local-only\` after the run.
+pub fn dump_dir_in(local_appdata: Option<&str>) -> Option<String> {
+    record_path_in(local_appdata).map(|(_, d)| format!("{d}\\dumps"))
+}
+
 /// What a grant that failed does to the start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GrantFailed {
@@ -297,7 +320,8 @@ pub fn wanted(cmd: &std::process::Command) -> bool {
         let v = v.to_string_lossy().to_ascii_lowercase();
         matches!(v.as_str(), "0" | "off" | "false" | "no")
     });
-    !off && !cmd.get_args().any(|a| a == "--prepare-shaders")
+    // (the preparation only as the first argument, as build_driver::shaders starts it and host/hos_main.c takes it)
+    !off && cmd.get_args().next().is_none_or(|a| a != "--prepare-shaders")
 }
 
 #[cfg(windows)]
@@ -325,7 +349,7 @@ mod os {
         HANDLE_FLAG_INHERIT, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation,
     };
     use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW,
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo,
         REVOKE_ACCESS, SDDL_REVISION_1, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID,
         TRUSTEE_IS_WELL_KNOWN_GROUP,
     };
@@ -430,17 +454,18 @@ mod os {
     /// The container's own ACEs on `path` (not inherited): whether one gives at least `want` (mask, inheritance),
     /// and whether there is any. `Err` the system's error.
     fn aces(
-        w: &[u16],
+        h: &OwnedHandle,
         sid: &Sid,
         want: Option<Access>,
+        inherited_too: bool,
         edit: impl FnOnce(*mut ACL) -> u32,
     ) -> Result<(bool, bool), u32> {
         let mut dacl: *mut ACL = std::ptr::null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: NUL-ended path; the descriptor is freed below, the DACL lives in it.
         let r = unsafe {
-            GetNamedSecurityInfoW(
-                w.as_ptr(),
+            GetSecurityInfo(
+                h.as_raw_handle() as HANDLE,
                 SE_FILE_OBJECT,
                 DACL_SECURITY_INFORMATION,
                 std::ptr::null_mut(),
@@ -465,7 +490,7 @@ mod os {
                 }
                 let a = &*(ace as *const ACCESS_ALLOWED_ACE);
                 if u32::from(a.Header.AceType) != ACCESS_ALLOWED_ACE_TYPE
-                    || u32::from(a.Header.AceFlags) & INHERITED_ACE != 0
+                    || (!inherited_too && u32::from(a.Header.AceFlags) & INHERITED_ACE != 0)
                     || EqualSid(std::ptr::addr_of!(a.SidStart) as PSID, sid.0) == 0
                 {
                     continue;
@@ -478,13 +503,13 @@ mod os {
             }
         }
         let r = edit(dacl);
-        // SAFETY: the descriptor GetNamedSecurityInfoW made.
+        // SAFETY: the descriptor GetSecurityInfo made.
         unsafe { LocalFree(sd as HLOCAL) };
         if r != ERROR_SUCCESS { Err(r) } else { Ok((enough, any)) }
     }
 
     /// One ACE of the container's set on `w` (`mode` GRANT_ACCESS or REVOKE_ACCESS) over `old`.
-    fn set_ace(w: &[u16], sid: &Sid, mode: i32, access: Option<Access>, old: *mut ACL) -> u32 {
+    fn set_ace(h: &OwnedHandle, path: &str, sid: &Sid, mode: i32, access: Option<Access>, old: *mut ACL) -> u32 {
         let mut ea: EXPLICIT_ACCESS_W = unsafe { std::mem::zeroed() };
         ea.grfAccessPermissions = access.map_or(0, Access::mask);
         ea.grfAccessMode = mode;
@@ -496,7 +521,10 @@ mod os {
         // SAFETY: one entry living across the call; the new ACL is freed below.
         let mut r = unsafe { SetEntriesInAclW(1, &ea, old, &mut next) };
         if r == ERROR_SUCCESS {
-            // (the ACE inherited by what the folder holds: Windows walks it once, the first start only)
+            // (by name, so Windows pushes the inherited ACE down to what the folder holds already, which SetSecurityInfo
+            // on a handle does not; the folder is held open meanwhile, with no FILE_SHARE_DELETE, so it is neither
+            // renamed, deleted nor replaced by a link, and its real path is checked again after)
+            let w = wide(path);
             // SAFETY: NUL-ended path, the ACL just made.
             r = unsafe {
                 SetNamedSecurityInfoW(
@@ -514,32 +542,81 @@ mod os {
             // SAFETY: the ACL SetEntriesInAclW made.
             unsafe { LocalFree(next as HLOCAL) };
         }
+        if r == ERROR_SUCCESS && !final_path(h).is_ok_and(|f| same(&f, path)) {
+            return windows_sys::Win32::Foundation::ERROR_CANT_ACCESS_FILE;
+        }
         r
     }
 
+    /// `path` opened for its ACL (`READ_CONTROL | WRITE_DAC`, the link itself, never its target, and no
+    /// FILE_SHARE_DELETE: held, it is neither renamed, deleted nor replaced): refused when it is a reparse point or its
+    /// real path is not `path` (a link above it, a short name) (`Err` ERROR_CANT_ACCESS_FILE). The ACL is read on this
+    /// handle and set by name while it is held ([`set_ace`]).
+    fn open_acl(path: &str) -> Result<OwnedHandle, u32> {
+        use windows_sys::Win32::Foundation::{ERROR_CANT_ACCESS_FILE, GetLastError};
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle, OPEN_EXISTING,
+            READ_CONTROL, WRITE_DAC,
+        };
+        let w = wide(path);
+        // SAFETY: a NUL-ended path; the handle is owned below.
+        let h = unsafe {
+            CreateFileW(
+                w.as_ptr(),
+                READ_CONTROL | WRITE_DAC,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            )
+        };
+        if h == INVALID_HANDLE_VALUE {
+            // SAFETY: plain call.
+            return Err(unsafe { GetLastError() });
+        }
+        // SAFETY: a new handle, owned here.
+        let h = unsafe { OwnedHandle::from_raw_handle(h as RawHandle) };
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: an open handle, a structure of the builder's.
+        if unsafe { GetFileInformationByHandle(h.as_raw_handle() as HANDLE, &mut info) } == 0
+            || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || !final_path(&h).is_ok_and(|r| same(&r, path))
+        {
+            return Err(ERROR_CANT_ACCESS_FILE);
+        }
+        Ok(h)
+    }
+
     /// `path` granted to the container: `Ok(true)` added, `Ok(false)` there already; `Err` the system's error
-    /// (ERROR_NOT_SUPPORTED: a drive with no ACLs).
+    /// (ERROR_NOT_SUPPORTED: a drive with no ACLs; ERROR_CANT_ACCESS_FILE: a link, [`open_acl`]).
     fn grant(path: &str, access: Access, sid: &Sid) -> Result<bool, u32> {
         let w = wide(path);
         if !on_acl_drive(&w) {
             return Err(ERROR_NOT_SUPPORTED);
         }
+        let h = open_acl(path)?;
         // (granted before: left as it is)
-        let (enough, _) = aces(&w, sid, Some(access), |_| ERROR_SUCCESS)?;
+        let (enough, _) = aces(&h, sid, Some(access), false, |_| ERROR_SUCCESS)?;
         if !enough {
-            aces(&w, sid, None, |old| set_ace(&w, sid, GRANT_ACCESS, Some(access), old))?;
+            aces(&h, sid, None, false, |old| set_ace(&h, path, sid, GRANT_ACCESS, Some(access), old))?;
         }
         Ok(!enough)
     }
 
     /// The container's own ACEs on `path` taken back: whether it was (a path gone has nothing to take back). Its DACL
-    /// is rewritten only when it holds one.
+    /// is rewritten only when it holds one, on the handle [`open_acl`] checked (a link there now is left alone, and
+    /// said not taken back).
     fn revoke(path: &str, sid: &Sid) -> bool {
-        let w = wide(path);
-        match aces(&w, sid, None, |_| ERROR_SUCCESS) {
+        let h = match open_acl(path) {
+            Ok(h) => h,
+            Err(e) => return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND,
+        };
+        match aces(&h, sid, None, false, |_| ERROR_SUCCESS) {
             Ok((_, false)) => true,
-            Ok((_, true)) => aces(&w, sid, None, |old| set_ace(&w, sid, REVOKE_ACCESS, None, old)).is_ok(),
-            Err(e) => e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND,
+            Ok((_, true)) => aces(&h, sid, None, false, |old| set_ace(&h, path, sid, REVOKE_ACCESS, None, old)).is_ok(),
+            Err(_) => false,
         }
     }
 
@@ -614,11 +691,122 @@ mod os {
         i32::from(failed > 0)
     }
 
-    /// A handle made inheritable (for the handle list alone: nothing else is started while the game is).
+    /// `p`'s real path (in the plan's form), for [`super::plan::Grants::recheck`]: each part that is there opened in turn, a reparse
+    /// point among them (a junction, a symbolic link, a mount point) refused; the deepest one there resolved by
+    /// `GetFinalPathNameByHandleW` (short names made long, a subst drive the real one), the parts not made yet after it.
+    pub(crate) fn real_path(p: &str, follow: bool) -> Result<String, &'static str> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
+            OPEN_EXISTING,
+        };
+        let wide = |s: &str| std::ffi::OsStr::new(s).encode_wide().chain([0]).collect::<Vec<u16>>();
+        let norm = super::path_norm(p).ok_or("not a drive's whole path")?;
+        let parts: Vec<&str> = norm[3..].split('\\').filter(|s| !s.is_empty()).collect();
+        let mut there = norm[..3].to_owned();
+        let mut n = 0;
+        for part in &parts {
+            let next = if there.len() == 3 { format!("{there}{part}") } else { format!("{there}\\{part}") };
+            // SAFETY: a NUL-ended path.
+            let attrs = unsafe { GetFileAttributesW(wide(&next).as_ptr()) };
+            if attrs == INVALID_FILE_ATTRIBUTES {
+                break; // (not made yet: the rest after it)
+            }
+            if !follow && attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err("a link (a junction, a symbolic link or a mount point) in its path");
+            }
+            there = next;
+            n += 1;
+        }
+        // SAFETY: a NUL-ended path; no access asked, the link itself opened (none is there: refused above).
+        let h = unsafe {
+            CreateFileW(
+                wide(&there).as_ptr(),
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | if follow { 0 } else { FILE_FLAG_OPEN_REPARSE_POINT },
+                std::ptr::null_mut(),
+            )
+        };
+        if h == INVALID_HANDLE_VALUE {
+            return Err("its folder could not be opened to find its real path");
+        }
+        // SAFETY: a new handle, owned here.
+        let h = unsafe { OwnedHandle::from_raw_handle(h as RawHandle) };
+        let mut real = final_path(&h)?;
+        for part in &parts[n..] {
+            if real.len() > 3 {
+                real.push('\\');
+            }
+            real.push_str(part);
+        }
+        Ok(real)
+    }
+
+    /// An open file's or folder's real path (`GetFinalPathNameByHandleW`, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS), in
+    /// the plan's form.
+    fn final_path(h: &OwnedHandle) -> Result<String, &'static str> {
+        use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+        let mut buf = vec![0u16; super::PATH_MAX];
+        // SAFETY: an open handle, a buffer of the length given.
+        let len =
+            unsafe { GetFinalPathNameByHandleW(h.as_raw_handle() as HANDLE, buf.as_mut_ptr(), buf.len() as u32, 0) }
+                as usize;
+        if len == 0 || len >= buf.len() {
+            return Err("its real path could not be had, or is too long");
+        }
+        let real = String::from_utf16(&buf[..len]).map_err(|_| "its real path is not text")?;
+        super::path_norm(&real).ok_or("its real path is not a drive's (a share, or a volume with no letter)")
+    }
+
+    /// A handle made inheritable, for the game's handle list alone: [`start`] makes them not inheritable again right
+    /// after the game's start (the builder's own threads may start a process meanwhile, which would take them).
     fn inheritable(h: RawHandle) -> RawHandle {
         // SAFETY: a handle of the builder's, open.
         unsafe { SetHandleInformation(h as HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
         h
+    }
+
+    #[cfg(test)]
+    pub(super) fn inheritable_for_test(h: RawHandle) {
+        inheritable(h);
+    }
+    /// `dir` granted Write to the container, then whether a file already in it holds the container's ACE (inherited).
+    #[cfg(test)]
+    pub(super) fn child_inherits_for_test(dir: &str, child: &str) -> bool {
+        let Ok(sid) = container_sid(true) else { return true }; // (no AppContainer profile here: nothing to show)
+        let ok = grant(dir, Access::Write, &sid).is_ok();
+        let h = open_acl(child);
+        let inherited = h.is_ok_and(|h| aces(&h, &sid, None, true, |_| ERROR_SUCCESS).is_ok_and(|(_, any)| any));
+        revoke(dir, &sid);
+        ok && inherited
+    }
+    #[cfg(test)]
+    pub(super) fn open_acl_for_test(path: &str) -> bool {
+        open_acl(path).is_ok()
+    }
+    #[cfg(test)]
+    pub(super) fn inherit_flag_for_test(h: RawHandle) -> u32 {
+        let mut f = 0u32;
+        // SAFETY: an open handle.
+        unsafe { windows_sys::Win32::Foundation::GetHandleInformation(h as HANDLE, &mut f) };
+        f & HANDLE_FLAG_INHERIT
+    }
+    #[cfg(test)]
+    pub(super) fn uninherit_for_test(hs: &[RawHandle]) {
+        uninherit(hs);
+    }
+
+    /// Each handle made not inheritable (after the game's start: it has its copies).
+    fn uninherit(hs: &[RawHandle]) {
+        for &h in hs {
+            // SAFETY: a handle of the builder's, open.
+            unsafe { SetHandleInformation(h as HANDLE, HANDLE_FLAG_INHERIT, 0) };
+        }
     }
 
     /// A handle's value in host/sandbox_win_plan.h `sbxw_handle_text`'s form.
@@ -752,7 +940,8 @@ mod os {
     }
 
     fn start(s: Start<'_>) -> std::io::Result<(OwnedHandle, OwnedHandle, u32)> {
-        let attrs = 1 + usize::from(s.sid.is_some()) + usize::from(s.no_extensions);
+        let child = super::child_policy(s.sid.is_some());
+        let attrs = 1 + usize::from(s.sid.is_some()) + usize::from(s.no_extensions) + usize::from(child.is_some());
         let mut bytes = 0usize;
         // SAFETY: the size query (fails by design, sets bytes).
         unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), attrs as u32, 0, &mut bytes) };
@@ -767,6 +956,9 @@ mod os {
             if !pass.contains(&h) {
                 pass.push(h);
             }
+        }
+        for &h in &pass {
+            inheritable(h); // (the channel's too, again at a second start)
         }
         let mut caps: SECURITY_CAPABILITIES = unsafe { std::mem::zeroed() };
         let mitigations = EXTENSION_POINT_DISABLE;
@@ -792,6 +984,20 @@ mod os {
                     PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
                     std::ptr::addr_of!(caps).cast(),
                     size_of::<SECURITY_CAPABILITIES>(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            } != 0;
+        }
+        if let Some(policy) = &child {
+            // SAFETY: as above (the u32 lives across CreateProcessW).
+            ok &= unsafe {
+                UpdateProcThreadAttribute(
+                    list,
+                    0,
+                    windows_sys::Win32::System::Threading::PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY as usize,
+                    std::ptr::from_ref(policy).cast(),
+                    size_of::<u32>(),
                     std::ptr::null_mut(),
                     std::ptr::null(),
                 )
@@ -840,6 +1046,7 @@ mod os {
                 )
             } != 0;
         let err = std::io::Error::last_os_error();
+        uninherit(&pass);
         // SAFETY: the list initialised above, no longer used.
         unsafe { DeleteProcThreadAttributeList(list) };
         if !started {
@@ -1192,6 +1399,7 @@ mod os {
             serving.serve(slot, server);
             drop(client);
         }
+        let mut dumping = None;
         if let Some(d) = minidump {
             let game_dir = {
                 let dir = std::path::Path::new(&program).parent().unwrap_or(std::path::Path::new("."));
@@ -1202,7 +1410,13 @@ mod os {
                 }
             };
             let dir = crate::game_layout::diagnostics(game_dir).join("bug-reports").join("local-only");
-            d.watch(game.try_clone().map_err(|e| e.to_string())?, pid, dir);
+            match super::dump_dir_in(std::env::var("LOCALAPPDATA").ok().as_deref()) {
+                Some(work) => {
+                    let w = d.watch(game.try_clone().map_err(|e| e.to_string())?, pid, work.into());
+                    dumping = Some((w, dir));
+                }
+                None => eprintln!("sandbox: no %LOCALAPPDATA% for the builder's crash dump: none is taken"),
+            }
         }
         started(pid);
         // SAFETY: the game's thread, made suspended.
@@ -1214,6 +1428,9 @@ mod os {
         // SAFETY: as above.
         unsafe { GetExitCodeProcess(game.as_raw_handle() as HANDLE, &mut code) };
         serve::Serving::end();
+        if let Some((w, dir)) = dumping {
+            dump::Dump::publish(w.join().ok().flatten(), code, pid, &dir);
+        }
         // (only right after the start: a loader status later is a mod's or a driver's)
         let not_loaded = loader_status(code).filter(|_| began.elapsed() < std::time::Duration::from_secs(10));
         drop((nul, gout_write, gerr_write));
@@ -1453,12 +1670,14 @@ mod os {
     /// crash::store::recover names them after the record. Local only, never sent.
     pub(crate) mod dump {
         use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+        use std::path::{Path, PathBuf};
         use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
         use windows_sys::Win32::System::Diagnostics::Debug::{
-            EXCEPTION_POINTERS, MINIDUMP_CALLBACK_INFORMATION, MINIDUMP_CALLBACK_INPUT, MINIDUMP_CALLBACK_OUTPUT,
-            MINIDUMP_EXCEPTION_INFORMATION, MemoryCallback, MiniDumpFilterMemory, MiniDumpFilterModulePaths,
-            MiniDumpNormal, MiniDumpWithoutAuxiliaryState, MiniDumpWithoutOptionalData, MiniDumpWriteDump,
-            ModuleCallback, ModuleWriteCodeSegs, ModuleWriteCvRecord, ModuleWriteDataSeg, ModuleWriteMiscRecord,
+            CONTEXT, EXCEPTION_POINTERS, EXCEPTION_RECORD, IncludeThreadCallback, MINIDUMP_CALLBACK_INFORMATION,
+            MINIDUMP_CALLBACK_INPUT, MINIDUMP_CALLBACK_OUTPUT, MINIDUMP_EXCEPTION_INFORMATION, MemoryCallback,
+            MiniDumpFilterMemory, MiniDumpFilterModulePaths, MiniDumpNormal, MiniDumpWithoutAuxiliaryState,
+            MiniDumpWithoutOptionalData, MiniDumpWriteDump, ModuleCallback, ModuleWriteCodeSegs, ModuleWriteCvRecord,
+            ModuleWriteDataSeg, ModuleWriteMiscRecord, ReadProcessMemory,
         };
         use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READWRITE};
         use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
@@ -1499,48 +1718,112 @@ mod os {
                 [self.map.as_raw_handle(), self.go.as_raw_handle(), self.done.as_raw_handle()]
             }
 
-            /// Waited for on a thread of its own until the game ends: a request dumps `game` (process `pid`) into
-            /// `dir`.
-            pub fn watch(self, game: OwnedHandle, pid: u32, dir: std::path::PathBuf) {
-                let _ = std::thread::Builder::new().name("game-dump".into()).spawn(move || {
-                    let waits = [self.go.as_raw_handle() as HANDLE, game.as_raw_handle() as HANDLE];
-                    // SAFETY: two open handles.
-                    if unsafe { WaitForMultipleObjects(2, waits.as_ptr(), 0, u32::MAX) } != WAIT_OBJECT_0 {
-                        return; // (the game ended, or the wait failed: no dump)
-                    }
-                    let outcome = self.write(&game, pid, &dir);
-                    let _ = std::fs::write(dir.join(format!("{pid}.outcome.txt")), outcome);
-                    // SAFETY: an open event.
-                    unsafe { SetEvent(self.done.as_raw_handle() as HANDLE) };
-                });
+            /// Waited for on a thread of its own until the game ends: one request (at most one a run) dumps `game`
+            /// (process `pid`) into `work`, the builder's own folder; the thread's answer is the dump's file and its
+            /// outcome, for [`Self::publish`] after the run.
+            pub fn watch(
+                self,
+                game: OwnedHandle,
+                pid: u32,
+                work: PathBuf,
+            ) -> std::thread::JoinHandle<Option<(Option<PathBuf>, String)>> {
+                std::thread::Builder::new()
+                    .name("game-dump".into())
+                    .spawn(move || {
+                        let waits = [self.go.as_raw_handle() as HANDLE, game.as_raw_handle() as HANDLE];
+                        // SAFETY: two open handles.
+                        if unsafe { WaitForMultipleObjects(2, waits.as_ptr(), 0, u32::MAX) } != WAIT_OBJECT_0 {
+                            return None; // (the game ended, or the wait failed: no dump)
+                        }
+                        let out = self.write(&game, pid, &work);
+                        // SAFETY: an open event.
+                        unsafe { SetEvent(self.done.as_raw_handle() as HANDLE) };
+                        Some(out)
+                    })
+                    .unwrap_or_else(|_| std::thread::spawn(|| None))
             }
 
-            fn write(&self, game: &OwnedHandle, pid: u32, dir: &std::path::Path) -> String {
+            /// After the run: the dump `watch` wrote (`answer`) copied into `dir` (`bug-reports\local-only`) with its
+            /// `.outcome.txt`, when the game ended as by a crash (`code` not 0); the builder's copy deleted. Each file
+            /// made new there (never one already there, nor through a link), the folder no link.
+            pub fn publish(answer: Option<(Option<PathBuf>, String)>, code: u32, pid: u32, dir: &Path) {
+                let Some((dump, outcome)) = answer else { return };
+                let crashed = code != 0;
+                if crashed && std::fs::create_dir_all(dir).is_ok() {
+                    let real = dir.to_str().and_then(|d| super::real_path(d, false).ok());
+                    if real.is_some_and(|r| dir.to_str().is_some_and(|d| crate::sandbox_windows::same(&r, d))) {
+                        if let Some(d) = &dump {
+                            let _ = std::fs::read(d).map(|b| new_file(&dir.join(format!("{pid}.dmp")), &b));
+                        }
+                        let _ = new_file(&dir.join(format!("{pid}.outcome.txt")), outcome.as_bytes());
+                    }
+                }
+                if let Some(d) = dump {
+                    let _ = std::fs::remove_file(d);
+                }
+            }
+
+            fn write(&self, game: &OwnedHandle, pid: u32, work: &Path) -> (Option<PathBuf>, String) {
+                let fail = |why: &str| (None, format!("failed; {why}; not for sharing\n"));
                 // SAFETY: a view of the 16 bytes mapped, read once; unmapped with the process (one per run).
                 let view = unsafe { MapViewOfFile(self.map.as_raw_handle() as HANDLE, FILE_MAP_READ, 0, 0, 16) };
                 if view.Value.is_null() {
-                    return "failed; the game's request could not be read; not for sharing\n".into();
+                    return fail("the game's request could not be read");
                 }
                 // SAFETY: the mapping's 16 bytes, written by the game before it set the request.
                 let (tid, at) = unsafe {
                     let p = view.Value.cast::<u64>();
                     (std::ptr::read_volatile(p) as u32, std::ptr::read_volatile(p.add(1)))
                 };
-                if std::fs::create_dir_all(dir).is_err() {
-                    return "failed; no local-only folder; not for sharing\n".into();
+                // (the exception read out of the game here, into the builder's own copies: dbghelp follows no pointer
+                // of the game's, and a request that is no crash's is refused)
+                let mut pointers = [0usize; 2];
+                let mut record: EXCEPTION_RECORD = unsafe { std::mem::zeroed() };
+                // SAFETY: CONTEXT must be 16-aligned: a boxed one is (its type is align(16)).
+                let mut context: Box<CONTEXT> = Box::new(unsafe { std::mem::zeroed() });
+                let read = |from: usize, to: *mut core::ffi::c_void, n: usize| {
+                    let mut got = 0usize;
+                    // SAFETY: the game's process (all access), a buffer of `n` bytes of the builder's.
+                    unsafe {
+                        ReadProcessMemory(game.as_raw_handle() as HANDLE, from as *const _, to, n, &mut got) != 0
+                            && got == n
+                    }
+                };
+                if tid == 0
+                    || at == 0
+                    || !read(at as usize, pointers.as_mut_ptr().cast(), size_of_val(&pointers))
+                    || !read(pointers[0], std::ptr::addr_of_mut!(record).cast(), size_of::<EXCEPTION_RECORD>())
+                    || !read(pointers[1], std::ptr::addr_of_mut!(*context).cast(), size_of::<CONTEXT>())
+                {
+                    return fail("the game's exception could not be read");
                 }
-                let path = dir.join(format!("{pid}.dmp"));
-                let Ok(file) = std::fs::File::create(&path) else {
-                    return "failed; the dump's file could not be made; not for sharing\n".into();
+                if !crate::sandbox_windows::dump_is_crash(record.ExceptionCode as u32) {
+                    return fail("the game's request names no crash");
+                }
+                record.ExceptionRecord = std::ptr::null_mut();
+                record.NumberParameters = record.NumberParameters.min(15); // (EXCEPTION_MAXIMUM_PARAMETERS)
+                let mut local = EXCEPTION_POINTERS { ExceptionRecord: &mut record, ContextRecord: &mut *context };
+                if std::fs::create_dir_all(work).is_err()
+                    || !work
+                        .to_str()
+                        .is_some_and(|w| super::real_path(w, false).is_ok_and(|r| crate::sandbox_windows::same(&r, w)))
+                {
+                    return fail("no folder of the builder's for it");
+                }
+                let path = work.join(format!("{pid}.dmp"));
+                let _ = std::fs::remove_file(&path); // (an older run's, the builder's own)
+                let Some(file) = create_new(&path) else {
+                    return fail("the dump's file could not be made");
                 };
                 let exception = MINIDUMP_EXCEPTION_INFORMATION {
                     ThreadId: tid,
-                    ExceptionPointers: at as usize as *mut EXCEPTION_POINTERS,
-                    ClientPointers: 1, // (the address is the game's)
+                    ExceptionPointers: &mut local,
+                    ClientPointers: 0, // (the builder's own copies)
                 };
+                let mut only = tid;
                 let callback = MINIDUMP_CALLBACK_INFORMATION {
                     CallbackRoutine: Some(filter),
-                    CallbackParam: std::ptr::null_mut(),
+                    CallbackParam: std::ptr::addr_of_mut!(only).cast(),
                 };
                 let ty = MiniDumpNormal
                     | MiniDumpFilterMemory
@@ -1555,7 +1838,7 @@ mod os {
                         pid,
                         file.as_raw_handle() as HANDLE,
                         ty,
-                        if tid != 0 && at != 0 { &exception } else { std::ptr::null() },
+                        &exception,
                         std::ptr::null(),
                         &callback,
                     )
@@ -1563,26 +1846,58 @@ mod os {
                 let error = if ok { 0 } else { std::io::Error::last_os_error().raw_os_error().unwrap_or(0) };
                 let bytes = file.metadata().map_or(0, |m| m.len());
                 drop(file);
-                if !ok {
+                let big = bytes > crate::sandbox_windows::DUMP_MAX;
+                if !ok || big {
                     let _ = std::fs::remove_file(&path);
                 }
-                format!(
-                    "{} by the builder; bytes={bytes}; error={error}; not for sharing\n",
-                    if ok { "written locally" } else { "failed" }
+                let what = if big {
+                    "failed (past the builder's cap)"
+                } else if ok {
+                    "written locally"
+                } else {
+                    "failed"
+                };
+                (
+                    (ok && !big).then_some(path),
+                    format!("{what} by the builder; bytes={bytes}; error={error}; not for sharing\n"),
                 )
             }
+        }
+
+        /// `path` made new (`CREATE_NEW`: never one already there, a link's or a hard link's) and not through a link
+        /// at its end (`FILE_FLAG_OPEN_REPARSE_POINT`).
+        fn create_new(path: &Path) -> Option<std::fs::File> {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)
+                .ok()
+        }
+
+        fn new_file(path: &Path, bytes: &[u8]) -> bool {
+            use std::io::Write;
+            create_new(path).is_some_and(|mut f| f.write_all(bytes).is_ok())
         }
 
         /// The game's own filter (host/hos_crash_record.c dump_filter): no extra memory; a module's data and code
         /// segments, CodeView and misc records left out.
         unsafe extern "system" fn filter(
-            _: *mut core::ffi::c_void,
+            param: *mut core::ffi::c_void,
             input: *const MINIDUMP_CALLBACK_INPUT,
             output: *mut MINIDUMP_CALLBACK_OUTPUT,
         ) -> i32 {
-            // SAFETY: dbghelp's structures for this call.
+            // SAFETY: dbghelp's structures for this call; `param` the crashing thread's id, living across the dump.
             unsafe {
                 let ty = std::ptr::addr_of!((*input).CallbackType).read_unaligned() as i32;
+                if ty == IncludeThreadCallback {
+                    // (the crashing thread's stack alone: the game's thousand others would make the dump gigabytes)
+                    let id = std::ptr::addr_of!((*input).Anonymous.IncludeThread.ThreadId).read_unaligned();
+                    return i32::from(id == param.cast::<u32>().read());
+                }
                 if ty == ModuleCallback {
                     let flags = std::ptr::addr_of_mut!((*output).Anonymous.ModuleWriteFlags);
                     let keep =
@@ -1633,6 +1948,35 @@ mod os {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The confined game starts no process: its start asks Windows to refuse any (the restart, the browser's open and
+    /// the performance summaries are the builder's); an unconfined one is as before.
+    #[test]
+    fn the_confined_game_starts_no_process() {
+        assert_eq!(child_policy(true), Some(0x1), "PROCESS_CREATION_CHILD_PROCESS_RESTRICTED");
+        assert_eq!(child_policy(false), None);
+        let host =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../host/hos_relaunch.c")).unwrap();
+        assert!(host.contains("hos_sandbox_in_container()"), "a confined game never starts itself again");
+    }
+
+    /// The builder dumps the game for a crash's code alone, in a folder of its own under the record's, never granted.
+    #[test]
+    fn the_builder_s_crash_dump() {
+        assert!(dump_is_crash(0xC000_0005) && dump_is_crash(0xC000_0409) && dump_is_crash(0xE06D_7363));
+        assert!(!dump_is_crash(0x8000_0003) && !dump_is_crash(0x4001_0006) && !dump_is_crash(0) && !dump_is_crash(1));
+        let dir = dump_dir_in(Some(r"C:\Users\p\AppData\Local")).unwrap();
+        assert_eq!(dir, r"C:\Users\p\AppData\Local\Longshot\sandbox\dumps");
+        let mut i = plan::Input {
+            game_dir: Some(r"C:\Games\Longshot".into()),
+            record_dir: record_path_in(Some(r"C:\Users\p\AppData\Local")).map(|(_, d)| d),
+            ..plan::Input::default()
+        };
+        i.nfc_dir = Some(dir.clone());
+        i.shader_store = Some(format!(r"{dir}\x"));
+        let (_, p) = plan::plan(&i);
+        assert!(!p.live().any(|g| under(&g.path, &dir)), "the dumps' folder never granted");
+    }
 
     #[test]
     fn paths_take_the_plans_form() {
@@ -1737,6 +2081,56 @@ mod tests {
     fn the_loader_statuses_are_the_diags() {
         assert!(loader_status(0xC000_0142).is_some());
         assert!(loader_status(0).is_none() && loader_status(72).is_none());
+    }
+
+    /// A grant's ACL is opened once, on the path itself: a real folder opens; a short name (its real path another) or a
+    /// link does not.
+    #[cfg(windows)]
+    #[test]
+    fn a_grant_s_acl_is_opened_on_its_real_path_alone() {
+        let dir = std::env::temp_dir().join(format!("l83-acl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = std::fs::canonicalize(&dir).unwrap();
+        let real = path_norm(real.to_str().unwrap()).unwrap();
+        assert!(os::open_acl_for_test(&real), "{real}");
+        let link = format!("{real}-link");
+        if std::os::windows::fs::symlink_dir(&real, &link).is_ok() {
+            assert!(!os::open_acl_for_test(&link), "a symbolic link refused");
+            let _ = std::fs::remove_dir(&link);
+        }
+        if let Some(short) = std::env::var("ProgramFiles").ok().filter(|p| p.contains(' ')) {
+            let short = short.replace("Program Files", "PROGRA~1");
+            assert!(!os::open_acl_for_test(&short), "a short name refused");
+        }
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// A folder granted with files in it already: each holds the container's ACE, inherited (Windows pushes it down).
+    #[cfg(windows)]
+    #[test]
+    fn a_grant_reaches_what_its_folder_holds_already() {
+        let dir = std::env::temp_dir().join(format!("l83-inherit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("old.txt"), "x").unwrap();
+        let real = path_norm(std::fs::canonicalize(&dir).unwrap().to_str().unwrap()).unwrap();
+        assert!(os::child_inherits_for_test(&real, &format!(r"{real}\old.txt")), "the file already there inherits it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The game's handles are not left inheritable: a process the builder starts later takes none of them.
+    #[cfg(windows)]
+    #[test]
+    fn the_game_s_handles_are_not_left_inheritable() {
+        use std::os::windows::io::AsRawHandle;
+        let (r, w) = std::io::pipe().unwrap();
+        let hs = [r.as_raw_handle(), w.as_raw_handle()];
+        let flags = os::inherit_flag_for_test;
+        for h in hs {
+            os::inheritable_for_test(h);
+            assert_ne!(flags(h), 0);
+        }
+        os::uninherit_for_test(&hs);
+        assert!(hs.iter().all(|&h| flags(h) == 0), "not inheritable after the start");
     }
 
     #[cfg(windows)]

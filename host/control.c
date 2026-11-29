@@ -1098,9 +1098,19 @@ static int shots_dir_ready(char *err, size_t cap) {
 static void cmd_shot(int ci, const JDoc *d, int req, const char *id) {
     Conn *c = &G.conns[ci];
     const char *path = str_arg(d, req, "path");
+    const char *stage = str_arg(d, req, "stage");
     char full[1100], err[300] = "";
     int bad = 0;
-    if (path && *path) {
+    if (stage) {
+        /* (a staged shot: the client names it shot-<32 hex>.png and moves it; the game writes it in a folder of its own,
+           the user folder's temp/, since a confined game is given no right where the client's socket is) */
+        int good = strlen(stage) == 41 && !strncmp(stage, "shot-", 5) && !strcmp(stage + 37, ".png");
+        for (int i = 5; good && i < 37; i++) good = isxdigit((unsigned char)stage[i]) && !isupper((unsigned char)stage[i]);
+        if (!good) return reply_error(c, id, "bad_request", "stage: shot-<32 hex>.png");
+        const char *dir = G.game->stage_dir ? G.game->stage_dir() : NULL;
+        if (dir && *dir) snprintf(full, sizeof full, "%.1000s%c%s", dir, CTL_SEP, stage);
+        else snprintf(full, sizeof full, "%.1000s%s", G.base_dir, stage);
+    } else if (path && *path) {
         /* (a relative path is the run folder's (the socket's), not the game's: the game runs in its own folder) */
         if (path_absolute(path)) snprintf(full, sizeof full, "%s", path);
         else {
@@ -2748,6 +2758,7 @@ void hos_log_flush(void);
 #ifndef _WIN32
 void ExitProcess(unsigned int code);   /* (host/posix/win32_posix.c; Windows: windows.h) */
 #endif
+extern const char *hos_user_dir;   /* (host/hos_main.c: the user folder) */
 extern volatile int64_t hos_present_count;   /* (display.c, posix/display_sdl.c: the game's presents; LONG64) */
 const char *rx_describe(void);
 int rx_control_frame_info(int64_t *presents, int64_t *draws, int *width, int *height);
@@ -2814,6 +2825,13 @@ static void game_recorder(HosControlRecorder *out) {
     out->syncs = s.syncs, out->anchors = s.anchors, out->anchors_wanted = s.anchors_wanted, out->largest = s.largest;
     snprintf(out->path, sizeof out->path, "%s", s.path);
 }
+/* (staged shots: the user folder's temp/, which the sandbox lets the game write; chosen after the bridge starts) */
+static const char *game_stage_dir(void) {
+    static char dir[1024];
+    if (!hos_user_dir || !*hos_user_dir || strlen(hos_user_dir) + 6 >= sizeof dir) return NULL;
+    snprintf(dir, sizeof dir, "%s%ctemp", hos_user_dir, CTL_SEP);
+    return dir;
+}
 static HosControlGame game = {
     .frame = game_frame, .frame_info = rx_control_frame_info, .shot = rx_control_shot,
     .game_setting = rx_control_game_setting,
@@ -2830,13 +2848,14 @@ static HosControlGame game = {
 #ifndef _WIN32
     .key = hos_display_push_key, .pointer = hos_display_pointer,
 #endif
-    .menu_key = hos_vk_note_bridge_key_press,
+    .menu_key = hos_vk_note_bridge_key_press, .stage_dir = game_stage_dir,
 };
 
 void hos_control_start(const char *version) {
     const char *path = getenv("HOS_CONTROL");
     if (!path || !*path) return;
     game.version = version;
+
     if (hos_control_serve(path, &game))
         hos_log("control: listening on %s (HOS_CONTROL: this user only, no TCP; guest memory %s; docs/dev/reference/control-bridge.md)", path,
                 G.mem_level == 2 ? "read and write" : G.mem_level == 1 ? "read only" : "off");

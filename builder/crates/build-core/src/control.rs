@@ -16,6 +16,20 @@
 /// does), the game only takes the clients it hands over and never listens itself.
 pub const BY_BUILDER_VAR: &str = "LONGSHOT_CONTROL_BY_BUILDER";
 
+/// The builder takes the control bridge over for the game `cmd` starts: where it listens ([`path_for`]), and the
+/// game's environment told so (`LONGSHOT_CONTROL_BY_BUILDER=1`, and `HOS_CONTROL` set from the real environment, so
+/// the game turns its side on even when the name came from a player's longshot_env.txt, which the game itself no
+/// longer takes `HOS_CONTROL` from: no file decides what the confined game gets at that path).
+pub fn take_over(cmd: &mut std::process::Command) -> Option<std::path::PathBuf> {
+    let path = path_for(cmd);
+    cmd.env(BY_BUILDER_VAR, "1");
+    match &path {
+        Some(p) => cmd.env("HOS_CONTROL", p),
+        None => cmd.env_remove("HOS_CONTROL"),
+    };
+    path
+}
+
 /// `HOS_CONTROL` as the game started by `cmd` would take it (host/hos_main.c load_longshot_env): its environment
 /// first, else its file of switches (`HOS_ENV_FILE`'s, else the profile's `longshot_env.txt`, else the game folder's
 /// `config/` one or its own; a player's file gives only a name with no `/` or `\`). A relative path is the game's
@@ -416,6 +430,31 @@ mod tests {
         let _client = std::os::unix::net::UnixStream::connect(&sock).unwrap();
         assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(), "the client handed over");
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A player's file's `HOS_CONTROL` reaches the game only through the environment the builder sets.
+    #[test]
+    fn the_builder_sets_hos_control_in_the_game_s_environment() {
+        let d = std::env::temp_dir().join(format!("build-core-take-over-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("profile")).unwrap();
+        std::fs::write(d.join("profile/longshot_env.txt"), "HOS_CONTROL=ctl\n").unwrap();
+        let env = |c: &std::process::Command, n: &str| {
+            c.get_envs().find(|(k, _)| *k == n).and_then(|(_, v)| v.map(std::ffi::OsStr::to_os_string))
+        };
+        let mut c = std::process::Command::new(d.join("game"));
+        c.current_dir(&d)
+            .env("LONGSHOT_PROFILE", d.join("profile"))
+            .env_remove("HOS_CONTROL")
+            .env_remove("HOS_ENV_FILE");
+        assert_eq!(take_over(&mut c), Some(d.join("ctl")));
+        assert_eq!(env(&c, "HOS_CONTROL"), Some(d.join("ctl").into()));
+        assert_eq!(env(&c, BY_BUILDER_VAR).as_deref(), Some(std::ffi::OsStr::new("1")));
+        let mut c = std::process::Command::new(d.join("game"));
+        c.current_dir(&d).env("LONGSHOT_PROFILE", d.join("profile")).env("HOS_CONTROL", "0");
+        assert_eq!(take_over(&mut c), None);
+        assert!(c.get_envs().any(|(k, v)| k == "HOS_CONTROL" && v.is_none()), "off: the game is not told one");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

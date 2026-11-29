@@ -668,9 +668,8 @@ impl Player<'_> {
             passed: build_core::channel::Passed::default(),
             // (the control bridge's endpoint, the builder's: HOS_CONTROL as the game would be given it; the game is told
             // to take its clients from the channel and listen nowhere itself)
-            control: build_core::control::path_for(cmd),
+            control: build_core::control::take_over(cmd),
         };
-        cmd.env(build_core::control::BY_BUILDER_VAR, "1");
         let restart = cfg.restart.clone();
         let passed = cfg.passed.clone();
         let stop = Arc::new(AtomicBool::new(false));

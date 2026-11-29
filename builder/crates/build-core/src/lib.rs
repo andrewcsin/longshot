@@ -20,6 +20,7 @@ pub mod child;
 pub mod control;
 pub mod curl;
 pub mod driver_caches;
+pub mod env_own;
 pub mod files_rules;
 #[cfg(windows)]
 pub mod files_windows;
@@ -31,6 +32,7 @@ pub mod jobs;
 pub mod key;
 pub mod lock;
 pub mod memory;
+pub mod message_box;
 pub mod pads;
 #[cfg(target_os = "linux")]
 pub mod private_folders;

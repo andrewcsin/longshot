@@ -413,8 +413,9 @@ struct Native {
 }
 
 /// Who writes the profile's switches and order instead of the loader ([`Loader::set_list_sink`]): given each entry the
-/// profile had, `(id, on)` in the new order; `true` when it took them.
-pub type ListSink = Box<dyn Fn(&[(String, bool)]) -> bool + Send + Sync>;
+/// profile had, `(id, on, granted)` in the new order (`granted`: the entry's `"granted"` JSON array, the player's yes to
+/// its permissions in the Mods tab, `None` none); `true` when it took them. The confined game cannot write the profile.
+pub type ListSink = Box<dyn Fn(&[(String, bool, Option<String>)]) -> bool + Send + Sync>;
 
 /// The loader.
 pub struct Loader {

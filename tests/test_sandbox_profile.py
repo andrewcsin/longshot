@@ -1,7 +1,7 @@
 """Game-free: a launcher profile's folder (LONGSHOT_PROFILE=<p>, docs/dev/reference/profiles.md) is granted to the confined
 game as the profile needs it and no more: its mods/ read, its saves/ save tree written (save/, save-work/, modstore/, the
 folder itself listed), its settings/ folder read alone (the builder writes its file, the channel's settings_write), its
-profile.json written in place, its trust.json read alone (the builder
+profile.json read alone (the builder writes it: set_mods), its trust.json read alone (the builder
 writes it), and nothing else of <p>.
 
 The game's loader reads the profile's profile.json, trust.json and mods/ from LONGSHOT_PROFILE alone
@@ -15,69 +15,22 @@ both halves:
   grants; both sandboxes take the list, the trust file and mods/ from the profile and read the development mods; the
   settings file's and the save folder's choices take the profile's settings.ini and saves/ from longshot_profile.h, and
   both come before the sandbox, which grants what they chose (hos_options_file, hos_save_dir_chosen);
-- the plans: Linux's sbx_rules_build (host/sandbox_plan.h), compiled here with the host's gcc over a made-up profile,
-  grants exactly the above under <p>; Windows' plan is the builder's (build_core::sandbox_windows::plan), and its unit
+- the plans: Linux's rules are the builder's (build_core::sandbox_linux), whose unit test the_input_for_a_played_game
+  checks the above, which this reads; Windows' plan is the builder's (build_core::sandbox_windows::plan), and its unit
   test a_profile_is_granted_what_it_needs_and_no_more checks the same table (cargo test -p build-core), which this reads.
 
-    python -I -B tests/test_sandbox_profile.py [--cc gcc]
+    python -I -B tests/test_sandbox_profile.py
 """
 import argparse
 import re
-import subprocess
-import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
-RUN_ALL_SKIP = {"windows": "builds the plans' plain C with the host's gcc"}
 
 ROOT = Path(__file__).resolve().parents[1]
-P = "/home/p/.local/share/longshot-launcher/profiles/ana"
-PW = "C:\\Users\\p\\AppData\\Roaming\\LongshotLauncher\\profiles\\ana"
-
-LINUX = r'''
-#include "sandbox_plan.h"
-#include <stdio.h>
-#include <string.h>
-#define P "''' + P + r'''"
-int main(void) {
-    SbxInput in;
-    memset(&in, 0, sizeof in);
-    in.home = "/home/p";
-    in.game_dir = "/home/p/Games/Longshot";
-    in.exe_dir = "/home/p/Games/Longshot/bin";
-    in.user_dirs[0] = "/home/p/.local/share/longshot";
-    in.save_dir = P "/saves";
-    in.read_only[2] = P "/settings";   /* (read alone: the builder writes its file, settings_write) */
-    in.writable_files[0] = P "/profile.json";
-    in.read_only[0] = P "/mods";
-    in.read_only[1] = P "/trust.json";
-    static SbxRule out[256];
-    int dropped = -1;
-    const SbxAbiPlan p = sbx_abi_plan(6);
-    const int n = sbx_rules_build(&in, p.fs, out, 256, &dropped);
-    printf("const rw %llu\n", (unsigned long long)(SBX_RW & p.fs));
-    printf("const file_rw %llu\n", (unsigned long long)(SBX_FILE_RW & p.fs));
-    printf("const read_file %llu\n", (unsigned long long)(SBX_FS_READ_FILE & p.fs));
-    printf("const read_dir %llu\n", (unsigned long long)(SBX_FS_READ_DIR & p.fs));
-    printf("const ro %llu\n", (unsigned long long)((SBX_RO | SBX_FS_EXECUTE) & p.fs));
-    for (int i = 0; i < n; i++) printf("rule %llu %s\n", (unsigned long long)out[i].access, out[i].path);
-    return 0;
-}
-'''
 
 def check(cond, why):
     if not cond:
         raise SystemExit("FAIL: " + why)
-
-
-def run_c(cc, source, tmp, name):
-    src, exe = tmp / (name + ".c"), tmp / name
-    src.write_text(source, encoding="utf-8")
-    subprocess.run([cc, "-std=gnu11", "-D_GNU_SOURCE", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "host"),
-                    str(src), "-o", str(exe)], check=True, timeout=120)
-    out = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
-    check(out.returncode == 0, "%s: the driver ended with %d: %s" % (name, out.returncode, out.stdout))
-    return out.stdout.splitlines()
 
 
 def test_sources():
@@ -121,27 +74,20 @@ def test_sources():
               "the settings file and the save folder are no longer chosen before the sandbox grants them")
 
 
-def test_linux(cc, tmp):
-    lines = run_c(cc, LINUX, tmp, "linux")
-    const = {l.split()[1]: int(l.split()[2]) for l in lines if l.startswith("const ")}
-    rules = {}
-    for l in lines:
-        if l.startswith("rule "):
-            _, access, path = l.split(" ", 2)
-            rules[path] = rules.get(path, 0) | int(access)
-    mine = {p[len(P):]: a for p, a in rules.items() if p == P or p.startswith(P + "/")}
-    want = {"/saves": const["read_dir"], "/saves/save": const["rw"], "/saves/save-work": const["rw"],
-            "/saves/modstore": const["rw"], "/profile.json": const["file_rw"]}
-    for path, access in want.items():
-        check(mine.get(path) == access, "Linux: %s: %r, not %r" % (path, mine.get(path), access))
-    check(mine.get("/mods") and not mine["/mods"] & ~const["ro"], "Linux: mods/ read (and run) alone: %r" % mine.get("/mods"))
-    check(mine.get("/trust.json") and not mine["/trust.json"] & ~const["ro"],
-          "Linux: the trust file read alone: %r" % mine.get("/trust.json"))
-    check(mine.get("/settings") and not mine["/settings"] & ~const["ro"],
-          "Linux: the settings folder read alone (the builder writes its file): %r" % mine.get("/settings"))
-    extra = set(mine) - set(want) - {"/mods", "/trust.json", "/settings"}
-    check(not extra, "Linux: more of the profile granted: %s" % sorted(extra))
-    return len(mine)
+def test_linux():
+    """Linux's rules for a profile are the builder's (build_core::sandbox_linux rules): its saves' folders written, and its
+    unit test the_input_for_a_played_game checks the rest (cargo test -p build-core), which this reads"""
+    src = (ROOT / "builder/crates/build-core/src/sandbox_linux.rs").read_text(encoding="utf-8")
+    saves = set(re.findall(r'r\.add_in\(Some\(s\), b"([^"]+)", RW,', src))
+    check(saves == {"save", "save-work", "modstore"}, "Linux: the profile's saves/ grants are %s" % sorted(saves))
+    check('r.add_p(Some(s), FS_READ_DIR, "the save folder' in src, "Linux: the profile's saves/ itself no longer listed alone")
+    test = src[src.index("fn the_input_for_a_played_game()"):]
+    test = test[:test.index("\n    }\n")]
+    for want in ('i.read_only.contains(&profile.join("profile.json"))', 'i.read_only.contains(&profile.join("trust.json"))',
+                 '!i.writable.contains(&profile.join("settings"))', '!allows(&r, &format!("{}/trust.json", profile.display()), W)',
+                 '!allows(&r, &format!("{}/settings/settings.toml", profile.display()), W)'):
+        check(want in test, "Linux: the builder's test no longer checks %s" % want)
+    return len(saves) + 4
 
 
 def test_windows():
@@ -150,7 +96,7 @@ def test_windows():
     test = src[src.index("fn a_profile_is_granted_what_it_needs_and_no_more()"):]
     test = test[:test.index("\n    }\n")]
     want = {"\\saves": "file-read", "\\saves\\save": "write", "\\saves\\save-work": "write", "\\saves\\modstore": "write",
-            "\\settings": "read", "\\profile.json": "file-write", "\\trust.json": "file-read", "\\mods": "read"}
+            "\\settings": "read", "\\profile.json": "file-read", "\\trust.json": "file-read", "\\mods": "read"}
     found = dict(re.findall(r'\(r"([^"]+)"(?:\.to_owned\(\)|\.into\(\)), "([a-z-]+)"\)', test))
     check(found == want, "Windows: the builder's test of a profile's grants holds %s, not %s" % (found, want))
     check("assert_eq!(mine, want" in test and "p.dropped.is_empty()" in test,
@@ -160,11 +106,9 @@ def test_windows():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="gcc")
-    args = parser.parse_args()
+    parser.parse_args()
     test_sources()
-    with tempfile.TemporaryDirectory() as tmp:
-        n = test_linux(args.cc, Path(tmp)) + test_windows()
+    n = test_linux() + test_windows()
     print("PASS: a launcher profile's folder: %d grants on Linux and Windows, exactly the profile's; the parts the "
           "loader reads are the ones the sandbox grants" % n)
 

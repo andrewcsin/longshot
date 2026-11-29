@@ -140,6 +140,7 @@ fn hello_answers_the_version_the_builder_and_the_ops() {
             "net_channel",
             "reconnect",
             "settings_write",
+            "message_box",
             "install"
         ])
     );
@@ -262,21 +263,24 @@ fn profile_says_the_folder_and_the_known_keys() {
 }
 
 #[test]
-fn set_mods_changes_the_order_and_on_and_never_a_mods_permissions() {
+fn set_mods_changes_the_order_on_and_grants_and_never_the_unsafe_tier() {
     let (d, cfg) = profile("set-mods");
     let file = cfg.profile.join("profile.json");
     let mut g = Game::plain(cfg);
     g.hello();
-    // (forged: a granted of its own, and a mod that is not there)
-    let r = g.ask(r#"{"id":2,"op":"set_mods","args":{"mods":[{"id":"b","on":true,"granted":["everything"]},{"id":"a","on":false}]}}"#);
+    // (the player's yes in the Mods tab: the confined game cannot write the profile, so its grants come here)
+    let r = g.ask(r#"{"id":2,"op":"set_mods","args":{"mods":[{"id":"b","on":true,"granted":["save.read"]},{"id":"a","on":false}]}}"#);
     assert_eq!(r["ok"], true, "{r}");
     let after: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(
         after["mods"],
-        json!([{"id":"b","on":true},{"id":"a","on":false,"granted":["network"]}]),
-        "order and on; a's granted kept, b's none added"
+        json!([{"id":"b","on":true,"granted":["save.read"]},{"id":"a","on":false,"granted":["network"]}]),
+        "order, on and b's grant; a's granted kept"
     );
     let before = std::fs::read_to_string(&file).unwrap();
+    // (never the unsafe tier, the trust file's)
+    let r = g.ask(r#"{"id":7,"op":"set_mods","args":{"mods":[{"id":"a","on":true,"granted":["memory.write"]}]}}"#);
+    assert_eq!(r["code"], "refused", "{r}");
     let r = g.ask(r#"{"id":3,"op":"set_mods","args":{"mods":[{"id":"nope","on":true}]}}"#);
     assert_eq!(r["code"], "not_found");
     assert_eq!(g.ask(r#"{"id":4,"op":"set_mods","args":{}}"#)["code"], "bad_args");
@@ -293,6 +297,24 @@ fn set_mods_changes_the_order_and_on_and_never_a_mods_permissions() {
     assert_eq!(r["event"], "profile_changed", "said before the reply: {r}");
     assert_eq!(g.hear()["result"]["name"], "Ann B");
     g.end();
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// A game's message box is the builder's to show (the sandboxed game runs no program): a text too long, none, or with a
+/// control character is refused before anything is shown.
+#[test]
+fn a_message_box_s_text_is_checked() {
+    let (d, cfg) = profile("message-box");
+    let mut g = Game::plain(cfg);
+    g.hello();
+    for args in [r#"{}"#, r#"{"title":"x","text":""}"#, r#"{"title":"a\u0007","text":"t"}"#] {
+        let r = g.ask(&format!(r#"{{"id":7,"op":"message_box","args":{args}}}"#));
+        assert_eq!(r["code"], "bad_args", "{args}");
+    }
+    let long = "x".repeat(5000);
+    let r = g.ask(&format!(r#"{{"id":8,"op":"message_box","args":{{"title":"t","text":"{long}"}}}}"#));
+    assert_eq!(r["code"], "bad_args");
+    drop(g);
     std::fs::remove_dir_all(d).unwrap();
 }
 
@@ -425,6 +447,9 @@ fn settings_write_writes_the_profile_s_file_alone_whole() {
     let d = scratch("settings-write");
     let prof = d.join("profile");
     std::fs::create_dir_all(&prof).unwrap();
+    let p2 = prof.clone();
+    let file = Coalesced::new(SETTINGS_EVERY, move |t| settings_put(&p2, t).unwrap());
+    let settings_write = |p: &std::path::Path, a: &Value| settings_write(p, a, &file);
     assert!(settings_write(&prof, &json!({ "text": "vsync=1\n" })).is_ok());
     assert_eq!(std::fs::read_to_string(prof.join("settings").join("settings.toml")).unwrap(), "vsync=1\n");
     // (the game never names the path; anything but text alone, a NUL or too much text refused)
@@ -439,4 +464,85 @@ fn settings_write_writes_the_profile_s_file_alone_whole() {
     assert_eq!(std::fs::read_to_string(prof.join("settings").join("settings.toml.unreadable")).unwrap(), "vsync=1\n");
     assert_eq!(bad(json!({ "keep": "unreadable", "text": "a=1\n" })), "bad_args");
     assert_eq!(bad(json!({ "keep": "/etc/passwd" })), "bad_args");
+}
+
+/// `settings_write` never waits: a game writing in a loop has its newest text written, at most once a period, and
+/// the last one at the end.
+#[test]
+fn settings_writes_are_coalesced_and_never_wait() {
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let s2 = seen.clone();
+    let c = Coalesced::new(Duration::from_millis(60), move |t| s2.lock().unwrap().push(t.to_owned()));
+    let start = std::time::Instant::now();
+    for k in 0..50 {
+        c.put(format!("v{k}"));
+    }
+    assert!(start.elapsed() < Duration::from_millis(50), "the op returns at once: {:?}", start.elapsed());
+    std::thread::sleep(Duration::from_millis(200));
+    let got = seen.lock().unwrap().clone();
+    assert_eq!(got, vec!["v0".to_owned(), "v49".to_owned()], "the first now, then only the newest");
+    c.put("w".into());
+    c.flush();
+    assert_eq!(seen.lock().unwrap().last().map(String::as_str), Some("w"), "nothing waiting lost at the end");
+}
+
+/// A mod the game switches on that asks for the network is asked about in the builder's own window ([`Config::confirm`],
+/// never the game's): a yes is kept in the trust file's `"net"`, a no keeps it without network; a mod already on, or
+/// switched off, is not asked about.
+#[test]
+fn switching_on_a_network_mod_asks_the_player_in_the_builder_s_window() {
+    let (d, mut cfg) = profile("net-confirm");
+    let api = api::bindings::API_VERSION;
+    let put = |dir: &str, id: &str| {
+        let m = cfg.profile.join("mods").join(dir);
+        std::fs::create_dir_all(&m).unwrap();
+        std::fs::write(m.join("main.js"), "1").unwrap();
+        std::fs::write(
+            m.join("mod.toml"),
+            format!("id = \"{id}\"\nname = \"X\"\nversion = \"1.0.0\"\napi = \"{api}\"\nruntime = \"js\"\nentry = \"main.js\"\npermissions = [\"net:*\", \"net.lan\"]\n"),
+        )
+        .unwrap();
+    };
+    put("a", "mooki/a");
+    put("b", "mooki/b");
+    std::fs::write(
+        cfg.profile.join("profile.json"),
+        r#"{"v":1,"mods":[{"id":"mooki/a","on":true},{"id":"mooki/b","on":false}]}"#,
+    )
+    .unwrap();
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let a2 = asked.clone();
+    cfg.confirm = Arc::new(move |c: &Confirmation| {
+        a2.lock().unwrap().push(c.facts.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(";"));
+        true
+    });
+    let trust = cfg.profile.join("trust.json");
+    let mut g = Game::plain(cfg);
+    g.hello();
+    // (b switched on: asked; a already on: not)
+    let r =
+        g.ask(r#"{"id":2,"op":"set_mods","args":{"mods":[{"id":"mooki/a","on":true},{"id":"mooki/b","on":true}]}}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while api::loader::trust::net_confirmed(std::fs::read(&trust).ok().as_deref(), "mooki/b").is_empty() {
+        assert!(std::time::Instant::now() < until, "no confirmation kept: {:?}", asked.lock().unwrap());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(*asked.lock().unwrap(), vec!["Mod=mooki/b;Network=net:*, net.lan".to_owned()]);
+    assert_eq!(
+        api::loader::trust::net_confirmed(std::fs::read(&trust).ok().as_deref(), "mooki/b"),
+        ["net:*", "net.lan"]
+    );
+    assert!(
+        api::loader::trust::net_confirmed(std::fs::read(&trust).ok().as_deref(), "mooki/a").is_empty(),
+        "a was on already"
+    );
+    g.end();
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// set_mods refuses the unsafe tier's grants by the same list as the trust file's.
+#[test]
+fn set_mods_s_unsafe_tier_is_the_trust_file_s() {
+    assert_eq!(launcher_profile::UNSAFE_TIER, api::loader::trust::UNSAFE);
 }

@@ -319,14 +319,15 @@ def what_ran(status, options, facts, skip=()):
             "switches": {k: v for k, v in facts["switches"].items() if k not in skip and not RUN_ONLY.match(k)}}
 
 
-def differences(ran, version_counts=False):
+def differences(ran, version_counts=False, allow=()):
     """[text] of what differs between the runs ({(side, k): what_ran(...) plus version}), each against the first; [] when
-    they agree"""
+    they agree. "renderer" in allow: the renderer is the compared thing (RX_D3D12=1 against unset: scripts/d3d12_bench.py)"""
     keys = sorted(ran)
     out = []
+    parts = tuple(p for p in ("renderer", "window") if p not in allow) + (("version",) if version_counts else ())
     for key in keys[1:]:
         r, ref = ran[key], ran[keys[0]]
-        pairs = [(part, r.get(part), ref.get(part)) for part in ("renderer", "window") + (("version",) if version_counts else ())]
+        pairs = [(part, r.get(part), ref.get(part)) for part in parts]
         pairs += [("%s %s" % (part, k), r[part].get(k), ref[part].get(k))
                   for part in ("options", "switches") for k in sorted(set(r[part]) | set(ref[part]))]
         out += ["%s: %s%d has %r, %s%d %r" % (what, key[0], key[1], mine, keys[0][0], keys[0][1], theirs)
@@ -750,6 +751,7 @@ def run_one(plan, side, k, pinned):
         r["noise"] = measured_noise(noise_file, measured_from, measured_to)
         r["noisy"] = jobqueue.noise_reasons(r["noise"]) if r["noise"] else []
         r.update(ran=dict(what_ran(status, options, facts, skip), version=facts["version"]), gpu=facts["gpu"],
+                 log=info["log"], window_ns=[start, start + plan["seconds"] * 1e9],   # (the record's: d3d12_bench.py)
                  cold=sum(1 for x in rows if cold(x)), log_lines=[l for l in [facts["switches_line"]] + facts["ab_lines"] if l])
         if side == "AB":
             r["ab"], r["periods"], r["dropped"], r["left_out"] = in_run_stats(rows, "%s%d" % (side, k))
@@ -783,7 +785,8 @@ def summarise(plan, runs):
     res["problems"] += [r["line"] for r in runs if r.get("error")]
     if ok:
         res["gpu"], res["ran"] = ok[0].get("gpu"), ok[0]["ran"]
-        res["problems"] += differences({(r["side"], r["k"]): r["ran"] for r in ok}, version_counts=plan["what"] == "switch")
+        res["problems"] += differences({(r["side"], r["k"]): r["ran"] for r in ok}, version_counts=plan["what"] == "switch",
+                                         allow=plan.get("allow", ()))
     if res["problems"]:
         res["verdict"] = None
         return res
@@ -944,7 +947,8 @@ def add_commands(sub):
     p.add_argument("--runtime", metavar="DIR", help="a switch's runtime (default rt-<checkout>, else rt-base)")
     p.add_argument("--separate", action="store_true", help="separate runs even when HOS_AB could flip the switch")
     p.add_argument("--allow", action="append", metavar="KEY", help="a menu row (its options-file key) or switch the runs "
-                                                                    "may differ in (a row the change adds)")
+                                                                    "may differ in (a row the change adds), or renderer "
+                                                                    "(RX_D3D12=1 against unset)")
     p.add_argument("--dirty", action="store_true", help="measure a change with uncommitted files")
     p.add_argument("--threads", action="store_true", help="thread CPU comparison (currently unavailable)")
     p.add_argument("--dry-run", action="store_true", help="print the plan, run nothing")

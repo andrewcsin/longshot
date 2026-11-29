@@ -243,6 +243,17 @@ class Facts(unittest.TestCase):
         allowed = ab.what_ran(status, [{"key": "upscaler", "text": "DLSS"}] + opts[1:], facts, skip={"upscaler"})
         self.assertNotIn("upscaler", allowed["options"])
 
+    def test_renderer_allowed(self):
+        """D3D12 against Vulkan (scripts/d3d12_bench.py: RX_D3D12=1 against unset, --allow renderer): the renderer is the
+        compared thing and not a difference; the window and the rows still are"""
+        facts = ab.log_facts(LOG)
+        vk = dict(ab.what_ran({"renderer": "Arc B580 (Vulkan, native)", "window": [1920, 1080]}, [], facts), version="v")
+        dx = dict(vk, renderer="Arc B580 (Direct3D 12)")
+        self.assertEqual(len(ab.differences({("A", 1): vk, ("B", 1): dx})), 1)
+        self.assertEqual(ab.differences({("A", 1): vk, ("B", 1): dx}, allow=["renderer"]), [])
+        other = dict(dx, window=[1280, 720], options={"anisotropic_filtering": "Game's"})
+        self.assertEqual(len(ab.differences({("A", 1): vk, ("B", 1): other}, allow=["renderer"])), 2)
+
     def test_run_only_switches_not_compared(self):
         """The build's name and the queue's job switches differ from run to run and say nothing of what ran"""
         status = {"renderer": "r", "window": None}

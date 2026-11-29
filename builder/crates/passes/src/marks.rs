@@ -11,8 +11,8 @@
 //! before any call, SVC, branch or the register's next value) is seen when every one of the stores' marks would have
 //! been. Stores through SP mark nothing to begin with; atomic and exclusive stores keep their own marks.
 
-use mir::{BinOp, BlockId, Function, Loc, Op, Space, Type, Value};
-use std::collections::{BTreeMap, HashMap};
+use mir::{BinOp, BlockId, BlockOrigin, Dest, Edge, Function, Loc, Op, Space, Term, Type, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The widest span one shared mark covers: wider and a page between its first and last could go unmarked.
 const SPAN: i64 = 4096;
@@ -36,13 +36,127 @@ impl std::ops::AddAssign for MarkStats {
     }
 }
 
-/// `f` with the page marks of each group of stores shared; what it did.
+/// `f` with the page marks of each group of stores shared, provably stack-derived marks dropped, and
+/// loop-invariant marks hoisted out of single-block self-loops; what it did.
 pub fn share_marks(f: &mut Function) -> MarkStats {
     let mut stats = MarkStats::default();
-    for b in 0..f.block_count() {
+    let nb = f.block_count();
+    for b in 0..nb {
         stats += share_in(f, BlockId(b as u32));
     }
+    hoist_self_loop_marks(f, nb);
     stats
+}
+
+/// Hoist loop-invariant `Op::Mark`s out of single-block self-loops (no calls, SVCs, fences or atomics inside the loop).
+/// If a block `b` branches back to itself on one edge and exits to a single non-self block on the other, any `Op::Mark`
+/// whose address is `X(reg) + const` where `X(reg)` is never written in `b` marks the exact same page(s) every
+/// iteration. We remove it from `b` and emit it once on the loop's exit edge.
+fn hoist_self_loop_marks(f: &mut Function, nb: usize) {
+    let constant = |f: &Function, v: Value| match f.inst(v).op {
+        Op::Const { ty: Type::I64, value } => Some(value as u64 as i64),
+        _ => None,
+    };
+
+    for bi in 0..nb {
+        let b = BlockId(bi as u32);
+        let Some(Term::Branch { cond, then, otherwise }) = f.block(b).term.clone() else {
+            continue;
+        };
+        let (self_is_then, self_edge, exit_edge) = match (then, otherwise) {
+            (t, o) if matches!(t.to, Dest::Block(x) if x == b) && !matches!(o.to, Dest::Block(x) if x == b) => {
+                (true, t, o)
+            }
+            (t, o) if matches!(o.to, Dest::Block(x) if x == b) && !matches!(t.to, Dest::Block(x) if x == b) => {
+                (false, o, t)
+            }
+            _ => continue,
+        };
+
+        let insts = f.block(b).insts.clone();
+        let mut written_x = [false; 31];
+        let mut has_barrier = false;
+        for &v in &insts {
+            match f.inst(v).op {
+                Op::Set(Loc::X(r), _) => written_x[usize::from(r)] = true,
+                ref op if op.is_pure() => {}
+                Op::Get(_)
+                | Op::Set(..)
+                | Op::Load { order: None, .. }
+                | Op::Store { order: None, .. }
+                | Op::Mark { .. } => {}
+                _ => {
+                    has_barrier = true;
+                    break;
+                }
+            }
+        }
+        if has_barrier {
+            continue;
+        }
+
+        // Track values equal to invariant X(reg) + const
+        let mut inv: HashMap<Value, (u8, i64)> = HashMap::new();
+        let mut hoisted: Vec<(u8, i64, u32)> = Vec::new();
+        let mut seen: HashSet<(u8, i64, u32)> = HashSet::new();
+        let mut drop_idx: Vec<bool> = vec![false; insts.len()];
+
+        for (i, &v) in insts.iter().enumerate() {
+            match f.inst(v).op {
+                Op::Get(Loc::X(r)) if !written_x[usize::from(r)] => {
+                    inv.insert(v, (r, 0));
+                }
+                Op::Bin(BinOp::Add, a, k) => {
+                    if let (Some(&(r, off)), Some(k)) = (inv.get(&a), constant(f, k)) {
+                        inv.insert(v, (r, off.wrapping_add(k)));
+                    }
+                }
+                Op::Bin(BinOp::Sub, a, k) => {
+                    if let (Some(&(r, off)), Some(k)) = (inv.get(&a), constant(f, k)) {
+                        inv.insert(v, (r, off.wrapping_sub(k)));
+                    }
+                }
+                Op::Mark { addr, bytes } => {
+                    if let Some(&(r, off)) = inv.get(&addr) {
+                        drop_idx[i] = true;
+                        if seen.insert((r, off, bytes)) {
+                            hoisted.push((r, off, bytes));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if hoisted.is_empty() {
+            continue;
+        }
+
+        // Rebuild loop block without hoisted marks
+        let kept: Vec<Value> = insts.iter().enumerate().filter_map(|(i, &v)| (!drop_idx[i]).then_some(v)).collect();
+        f.set_insts(b, kept);
+
+        // Emit a fresh exit trampoline block holding the hoisted marks once, then jumping to `exit_edge`
+        let exit_blk = f.add_block_of(f.block(b).pc, BlockOrigin::Edit);
+        for (r, off, bytes) in hoisted {
+            let base = f.push(exit_blk, Op::Get(Loc::X(r)));
+            let addr = if off == 0 {
+                base
+            } else {
+                let k = f.push(exit_blk, Op::Const { ty: Type::I64, value: u128::from(off as u64) });
+                f.push(exit_blk, Op::Bin(BinOp::Add, base, k))
+            };
+            f.push(exit_blk, Op::Mark { addr, bytes });
+        }
+        f.terminate(exit_blk, Term::Jump(exit_edge));
+
+        let new_term = if self_is_then {
+            Term::Branch { cond, then: self_edge, otherwise: Edge::new(Dest::Block(exit_blk), false) }
+        } else {
+            Term::Branch { cond, then: Edge::new(Dest::Block(exit_blk), false), otherwise: self_edge }
+        };
+        f.terminate(b, new_term);
+    }
 }
 
 /// Where a value points: `base` (a read of X`reg` as it was at `epoch`) plus `offset`.
@@ -115,6 +229,9 @@ fn share_in(f: &mut Function, b: BlockId) -> MarkStats {
     };
     let mut epoch = [0u32; 31];
     let mut origin: HashMap<Value, Origin> = HashMap::new();
+    let mut sp_derived: HashSet<Value> = HashSet::new();
+    let mut sp_reg = [false; 31];
+    let mut dropped_sp = 0usize;
     let constant = |f: &Function, v: Value| match f.inst(v).op {
         Op::Const { ty: Type::I64, value } => Some(value as u64 as i64),
         _ => None,
@@ -122,20 +239,43 @@ fn share_in(f: &mut Function, b: BlockId) -> MarkStats {
 
     for (i, &v) in insts.iter().enumerate() {
         match f.inst(v).op {
+            Op::Get(Loc::Sp) => {
+                sp_derived.insert(v);
+            }
             Op::Get(Loc::X(reg)) => {
+                if sp_reg[usize::from(reg)] {
+                    sp_derived.insert(v);
+                }
                 origin.insert(v, Origin { reg, epoch: epoch[usize::from(reg)], base: v, offset: 0 });
             }
             Op::Bin(BinOp::Add, a, k) => {
+                if sp_derived.contains(&a) && constant(f, k).is_some() {
+                    sp_derived.insert(v);
+                }
                 if let (Some(o), Some(k)) = (origin.get(&a).copied(), constant(f, k)) {
                     origin.insert(v, Origin { offset: o.offset.wrapping_add(k), ..o });
                 }
             }
-            Op::Set(Loc::X(reg), _) => {
+            Op::Bin(BinOp::Sub, a, k) => {
+                if sp_derived.contains(&a) && constant(f, k).is_some() {
+                    sp_derived.insert(v);
+                }
+                if let (Some(o), Some(k)) = (origin.get(&a).copied(), constant(f, k)) {
+                    origin.insert(v, Origin { offset: o.offset.wrapping_sub(k), ..o });
+                }
+            }
+            Op::Set(Loc::X(reg), val) => {
                 // (the register's next value: its reads from here are another group's; the old value's group goes on,
                 // its base still the value it was)
                 epoch[usize::from(reg)] += 1;
+                sp_reg[usize::from(reg)] = sp_derived.contains(&val);
             }
             Op::Mark { addr, bytes } => {
+                if sp_derived.contains(&addr) {
+                    run.dropped[i] = true;
+                    dropped_sp += 1;
+                    continue;
+                }
                 let plain_store = i > 0
                     && matches!(f.inst(insts[i - 1]).op,
                         Op::Store { addr: a, space: Space::Guest, order: None, .. } if a == addr);
@@ -152,11 +292,14 @@ fn share_in(f: &mut Function, b: BlockId) -> MarkStats {
             ref op if op.is_pure() => {}
             Op::Get(_) | Op::Set(..) | Op::Load { order: None, .. } | Op::Store { order: None, .. } => {}
             // (calls, SVCs, fences, atomics and exclusives end the run: its marks go before them)
-            _ => run.flush_all(i),
+            _ => {
+                run.flush_all(i);
+                sp_reg = [false; 31];
+            }
         }
     }
     run.flush_all(insts.len());
-    if run.stats.groups == 0 {
+    if run.stats.groups == 0 && dropped_sp == 0 {
         return run.stats;
     }
 

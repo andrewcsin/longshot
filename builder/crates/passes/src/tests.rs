@@ -283,3 +283,50 @@ fn a_cut_goes_where_fewest_edges_cross_and_not_through_a_loop() {
     assert!(pcs.contains(&0x8000_0000) && pcs.contains(&0x8000_0008), "{first}");
     assert!(cost(&chain(12)) > 12);
 }
+
+#[test]
+fn stack_derived_register_stores_drop_their_marks() {
+    let mut f = Function::new(PC);
+    let b = f.start;
+    let sp = f.push(b, Op::Get(Loc::Sp));
+    let off = f.push(b, Op::Const { ty: Type::I64, value: 16 });
+    let ptr = f.push(b, Op::Bin(BinOp::Add, sp, off));
+    f.push(b, Op::Set(Loc::X(0), ptr));
+    let x0 = f.push(b, Op::Get(Loc::X(0)));
+    let val = f.push(b, Op::Get(Loc::X(1)));
+    f.push(b, Op::Store { addr: x0, value: val, space: mir::Space::Guest, order: None });
+    f.push(b, Op::Mark { addr: x0, bytes: 8 });
+    f.terminate(b, Term::Return);
+    f.verify().unwrap();
+    share_marks(&mut f);
+    f.verify().unwrap();
+    assert!(marks(&f).is_empty(), "stack-derived store mark should be eliminated: {f}");
+}
+
+#[test]
+fn self_loop_invariant_mark_is_hoisted_to_exit_block() {
+    let mut f = Function::new(PC);
+    let loop_b = f.start;
+    let done_b = f.add_block(PC + 16);
+    let x0 = f.push(loop_b, Op::Get(Loc::X(0)));
+    let val = f.push(loop_b, Op::Get(Loc::X(1)));
+    f.push(loop_b, Op::Store { addr: x0, value: val, space: mir::Space::Guest, order: None });
+    f.push(loop_b, Op::Mark { addr: x0, bytes: 8 });
+    let cond = f.push(loop_b, Op::Const { ty: Type::I1, value: 1 });
+    f.terminate(
+        loop_b,
+        Term::Branch {
+            cond,
+            then: mir::Edge::new(mir::Dest::Block(loop_b), true),
+            otherwise: mir::Edge::new(mir::Dest::Block(done_b), false),
+        },
+    );
+    f.terminate(done_b, Term::Return);
+    f.verify().unwrap();
+    share_marks(&mut f);
+    f.verify().unwrap();
+    assert!(marks(&f).is_empty(), "loop body should have no invariant marks left: {f}");
+    let total_marks: usize =
+        f.blocks().flat_map(|(_, blk)| blk.insts.iter()).filter(|&&v| matches!(f.inst(v).op, Op::Mark { .. })).count();
+    assert_eq!(total_marks, 1, "hoisted mark should appear once in exit trampoline: {f}");
+}

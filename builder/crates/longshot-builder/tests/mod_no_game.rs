@@ -16,11 +16,12 @@ fn not_set_up(name: &str) -> (PathBuf, PathBuf) {
     (profile, cache)
 }
 
-/// `mod <cmd>` with `--profile`, `--cache` and `--output json` (`before`: ahead of `mod`): its status and document.
+/// `mod <cmd>` with `--profile` and `--output json` (`before`: ahead of `mod`), the cache LONGSHOT_CACHE's: its status
+/// and document.
 fn run(profile: &Path, cache: &Path, before: bool, cmd: &[&str]) -> (Option<i32>, serde_json::Value, String) {
     let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_longshot-builder"));
     let flags = |c: &mut std::process::Command| {
-        c.arg("--profile").arg(profile).arg("--cache").arg(cache).args(["--output", "json"]);
+        c.arg("--profile").arg(profile).args(["--output", "json"]);
     };
     if before {
         flags(&mut c);
@@ -29,7 +30,7 @@ fn run(profile: &Path, cache: &Path, before: bool, cmd: &[&str]) -> (Option<i32>
         c.arg("mod");
         flags(&mut c);
     }
-    let out = c.args(cmd).env("HOS_HEADLESS", "1").output().unwrap();
+    let out = c.args(cmd).env("LONGSHOT_CACHE", cache).env("HOS_HEADLESS", "1").output().unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let doc = stdout.trim().lines().last().and_then(|l| serde_json::from_str(l).ok()).unwrap_or_default();
     (out.status.code(), doc, String::from_utf8_lossy(&out.stderr).into_owned())

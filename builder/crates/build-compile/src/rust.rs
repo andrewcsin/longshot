@@ -267,11 +267,16 @@ fn from_store(
 /// it; else the target's, after any [`cc_env`] gives).
 fn remap_flags(target: Target, src: &Path, cc: &[(String, OsString)]) -> Vec<(String, OsString)> {
     let remap = format!("--remap-path-prefix={}=/longshot", src.display());
+    let name = format!("CARGO_TARGET_{}_RUSTFLAGS", target.triple().replace('-', "_").to_ascii_uppercase());
     if let Some(mut v) = std::env::var_os("RUSTFLAGS") {
+        // (cargo then reads RUSTFLAGS alone: the target's flags [`cc_env`] gives, the CPU level among them, go in it)
+        if let Some((_, own)) = cc.iter().find(|(k, _)| *k == name) {
+            v.push(" ");
+            v.push(own);
+        }
         v.push(format!(" {remap}"));
         return vec![("RUSTFLAGS".into(), v)];
     }
-    let name = format!("CARGO_TARGET_{}_RUSTFLAGS", target.triple().replace('-', "_").to_ascii_uppercase());
     let mut v = cc
         .iter()
         .find(|(k, _)| *k == name)
@@ -292,7 +297,36 @@ fn remap_flags(target: Target, src: &Path, cc: &[(String, OsString)]) -> Vec<(St
 /// sysroot: the toolchain's clang with `--sysroot`, so the game's Rust's C (QuickJS) is compiled against the glibc
 /// the game links with, not the PC's newer headers (whose `__isoc23_strtol` the sysroot's glibc lacks: the link
 /// fails); without a sysroot, none, the PATH's as before.
+///
+/// And for every target, the game's CPU level (`-Ctarget-cpu`, the C's `-march`: [`target_cpu`]) in the target's
+/// RUSTFLAGS, so the game's Rust is built for the CPU its C and lifted code are. Being in these variables, it is in
+/// the Rust store's key.
 pub fn cc_env(
+    target: Target,
+    tc: &crate::toolchain::Toolchain,
+    s: &crate::options::Settings,
+) -> Vec<(String, OsString)> {
+    let mut env = compilers_env(target, tc, s);
+    if let Some(cpu) = target_cpu(&tc.cpu) {
+        let name = format!("CARGO_TARGET_{}_RUSTFLAGS", target.triple().replace('-', "_").to_ascii_uppercase());
+        let flag = format!("-Ctarget-cpu={cpu}");
+        match env.iter_mut().find(|(k, _)| *k == name) {
+            Some((_, v)) => {
+                v.push(" ");
+                v.push(&flag);
+            }
+            None => env.push((name, OsString::from(flag))),
+        }
+    }
+    env
+}
+
+/// The `-Ctarget-cpu` of the C's CPU flags (their last `-march=`): `x86-64-v3`, `native` or `RX_MARCH`'s level.
+pub fn target_cpu(cpu: &[String]) -> Option<&str> {
+    cpu.iter().rev().find_map(|f| f.strip_prefix("-march=")).filter(|m| !m.is_empty())
+}
+
+fn compilers_env(
     target: Target,
     tc: &crate::toolchain::Toolchain,
     s: &crate::options::Settings,
@@ -427,6 +461,38 @@ mod tests {
             third_party_cpu: Vec::new(),
             native_cpu: None,
             nm: None,
+        }
+    }
+
+    /// The game's Rust is built for the C's CPU level, on Linux and on llvm-mingw's Windows, and the flag reaches
+    /// cargo's variables beside the remap (with the Windows link flag kept).
+    #[test]
+    fn the_rust_takes_the_c_s_cpu_level_to_cargo() {
+        let s = crate::options::Settings::from_lookup(|_| None);
+        let cpu = vec!["-march=x86-64-v3".to_string(), "-ffp-contract=off".to_string()];
+        assert_eq!(target_cpu(&cpu), Some("x86-64-v3"));
+        assert_eq!(target_cpu(&["-march=native".into(), "-DLONGSHOT_NATIVE_CPU=x".into()]), Some("native"));
+        assert_eq!(target_cpu(&[]), None);
+        let mut linux = linux_toolchain(Vec::new());
+        linux.cpu = cpu.clone();
+        let mut windows = linux_toolchain(Vec::new());
+        windows.windows = true;
+        windows.mingw = Some(PathBuf::from("/no/llvm-mingw"));
+        windows.cpu = cpu;
+        for (target, tc) in [(Target::Linux, &linux), (Target::WindowsGnu, &windows)] {
+            assert_eq!(Target::of(tc), target);
+            let name = format!("CARGO_TARGET_{}_RUSTFLAGS", target.triple().replace('-', "_").to_ascii_uppercase());
+            let cc = cc_env(target, tc, &s);
+            let own = cc.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string_lossy().into_owned());
+            let own = own.unwrap_or_else(|| panic!("{target:?}: {cc:?}"));
+            assert!(own.contains("-Ctarget-cpu=x86-64-v3"), "{target:?}: {own}");
+            if target == Target::WindowsGnu {
+                assert!(own.contains("-Clink-arg=--target=x86_64-w64-mingw32"), "the link flag kept: {own}");
+            }
+            let to_cargo = remap_flags(target, Path::new("/src"), &cc);
+            let (_, v) = &to_cargo[0];
+            let v = v.to_string_lossy();
+            assert!(v.contains("-Ctarget-cpu=x86-64-v3") && v.contains("--remap-path-prefix=/src=/longshot"), "{v}");
         }
     }
 

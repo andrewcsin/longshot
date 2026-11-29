@@ -53,7 +53,7 @@ const EVENT_STATS_AFTER: u64 = 3600;
 /// The events fired to a listener since the counts began: (event, fires, listeners' calls).
 struct EventStats {
     from: u64,
-    fires: std::collections::BTreeMap<usize, (u64, u64)>,
+    fires: std::collections::BTreeMap<usize, (u64, u64, std::collections::BTreeSet<String>)>,
 }
 
 /// A run of one mod's tests: a live one (the control bridge's `mod_test`), or one of the game's test mode
@@ -195,6 +195,11 @@ impl QuickJsHost {
             let e = st.fires.entry(ei).or_default();
             e.0 += 1;
             e.1 += listeners as u64;
+            for m in self.running.iter().filter(|m| !m.stopped.get() && bind::listens(m, ei)) {
+                if !e.2.contains(m.id.as_str()) {
+                    e.2.insert(m.id.to_string());
+                }
+            }
         }
         let round = self.shared.fire_round.get() + 1;
         self.shared.fire_round.set(round);
@@ -615,8 +620,13 @@ impl ScriptHost for QuickJsHost {
                 let mut parts: Vec<String> = st
                     .fires
                     .iter()
-                    .map(|(&ei, &(fires, calls))| {
-                        format!("{} {fires} fires ({calls} listeners' calls)", bind::listener_where(t, ei))
+                    .map(|(&ei, (fires, calls, by))| {
+                        let by: Vec<&str> = by.iter().map(String::as_str).collect();
+                        format!(
+                            "{} {fires} fires ({calls} listeners' calls; by {})",
+                            bind::listener_where(t, ei),
+                            by.join(" ")
+                        )
                     })
                     .collect();
                 if parts.is_empty() {

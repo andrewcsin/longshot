@@ -744,13 +744,25 @@ impl Loader {
     /// off, broken, not loaded or held.
     #[must_use]
     pub fn loads(&self, id: &str) -> bool {
-        self.row(id).is_some_and(|i| {
-            let r = &self.rows[i];
-            if !r.is_manifest() {
-                return r.start_enabled;
-            }
-            r.chosen.is_some() && !matches!(r.state, State::Off | State::Broken | State::NotLoaded | State::Held)
-        })
+        self.row(id).is_some_and(|i| self.row_loads(&self.rows[i]))
+    }
+
+    /// [`Self::loads`] of a row in hand (no look-up by id).
+    #[must_use]
+    pub fn row_loads(&self, r: &Row) -> bool {
+        if !r.is_manifest() {
+            return r.start_enabled;
+        }
+        r.chosen.is_some() && !matches!(r.state, State::Off | State::Broken | State::NotLoaded | State::Held)
+    }
+
+    /// [`Self::manifest`] of a row in hand (no look-up by id).
+    #[must_use]
+    pub fn row_manifest(&self, r: &Row) -> Option<Arc<ModManifest>> {
+        if let Some(c) = r.chosen {
+            return self.found[c].manifest.clone();
+        }
+        self.found.iter().find(|f| f.ok() && f.id == r.id).and_then(|f| f.manifest.clone())
     }
 
     /// Whether the game runs its test mode (`--mod-tests`, `HOS_MOD_TESTS` set and not 0): the mods tested are the

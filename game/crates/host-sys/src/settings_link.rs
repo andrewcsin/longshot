@@ -501,10 +501,22 @@ pub fn now() -> Option<LsSettings> {
 pub fn status() -> Option<LsRendererStatus> {
     #[cfg(not(feature = "fake"))]
     {
+        // (made by the renderer once a present on each thread, not at each read: a frame's readers (the settings host's
+        // step, gfx.renderer(), the HDR mod) share one. What it says moves on at a present anyway: the HDR it presents,
+        // the menu's state as the next frame shows it)
+        thread_local! {
+            static KEPT: std::cell::RefCell<Option<(i64, Option<LsRendererStatus>)>> = const { std::cell::RefCell::new(None) };
+        }
+        let present = crate::time::present_count();
+        if let Some(s) = KEPT.with(|k| k.borrow().as_ref().filter(|(at, _)| *at == present).map(|(_, s)| s.clone())) {
+            return s;
+        }
         let mut out = LsRendererStatus::default();
         // SAFETY: out is a whole LsRendererStatus the renderer fills.
         let ok = unsafe { crate::ffi::rx_renderer_status(&raw mut out) } == 1;
-        (ok && out.layout == CAPS_LAYOUT).then_some(out)
+        let s = (ok && out.layout == CAPS_LAYOUT).then_some(out);
+        KEPT.with(|k| *k.borrow_mut() = Some((present, s.clone())));
+        s
     }
     #[cfg(feature = "fake")]
     {

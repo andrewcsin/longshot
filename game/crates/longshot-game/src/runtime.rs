@@ -447,8 +447,9 @@ fn resolved(loader: &Loader, services: &Services) {
         loader
             .rows()
             .iter()
-            .filter(|r| r.system || loader.loads(&r.id))
-            .filter_map(|r| loader.manifest(&r.id).map(|m| (r.id.as_str(), m)))
+            // (each row in hand: no look-up of its id among the rows, which made this a scan of scans each frame)
+            .filter(|r| r.system || loader.row_loads(r))
+            .filter_map(|r| loader.row_manifest(r).map(|m| (r.id.as_str(), m)))
     };
     if services.resolved_is(mods()) {
         return;

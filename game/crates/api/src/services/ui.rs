@@ -496,6 +496,13 @@ impl Services {
     fn ui_world_and_places(&self, main: &MainThread, sink: &Arc<dyn UiSink>) {
         let ids: Vec<ModId> = self.ui.borrow().mods.keys().cloned().collect();
         for id in &ids {
+            // (a mod with no HUD or world root has nothing placed: its layout not even read)
+            let placed = self.ui.borrow().mods.get(id).is_some_and(|u| {
+                u.shadow.mounts().any(|(_, s)| matches!(s, Surface::Hud { .. }) || s == Surface::World)
+            });
+            if !placed {
+                continue;
+            }
             let follows = self.holds_p(id, Permission::ActorsRead);
             let places = self.hud_layout(id);
             let keys: BTreeMap<u32, String> = {

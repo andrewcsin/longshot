@@ -1392,6 +1392,73 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// A play's one check weighs Streamline's runtime left out of the last build and the shaders the played profile's
+    /// own settings need, together: the shaders' key is read with that profile's settings (its HDR and tone mapper
+    /// decide the scene's pipelines), and a runtime to try again comes first, its update a whole one (not the shaders
+    /// alone, which would leave the runtime out again) that prepares the shaders too.
+    #[test]
+    fn a_play_weighs_streamline_left_out_and_the_profile_s_shaders_together() {
+        let d = scratch("play-streamline-shaders");
+        let (prof, mut p) = built(&d, "b1");
+        let folder = game_folder(&d, None);
+        let program = game_program(&folder);
+        let windows = program.extension().is_some_and(|e| e == "exe");
+        let dir = program.parent().unwrap().to_path_buf();
+        // (the files a preparation is keyed by and the caches it leaves, as a preparation leaves them)
+        for f in crate::shaders::key_files(windows) {
+            std::fs::write(dir.join(f), f.as_bytes()).unwrap();
+        }
+        let cache = dir.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("longshot_prepared.bin"), [1; 48]).unwrap();
+        let mut programs = [0; 17];
+        programs[..4].copy_from_slice(b"HSP1");
+        std::fs::write(cache.join("longshot_programs.bin"), programs).unwrap();
+        std::fs::write(cache.join("longshot_vk_pipelines.bin"), b"pipelines").unwrap();
+        let none = |_: &str| None;
+        let level = crate::CompileShaders::Most;
+        crate::shaders::remember(&dir, Some(&prof), windows, level, none);
+        let now = stamp(&d, &prof, &p, "b1");
+        assert_eq!(
+            rebuild_reason(&now, &folder, &prof, true, false, none),
+            None,
+            "prepared for the profile's settings"
+        );
+        // (the played profile's settings now prepare the RGBX16F pipelines too: the key the profile's, not the folder's)
+        std::fs::write(settings(&prof), "hdr=2\nhdr_tone_mapper=1\n").unwrap();
+        assert_eq!(rebuild_reason(&now, &folder, &prof, true, false, none), Some(RebuildReason::Shaders));
+        let mut rec = Record::read(&folder).unwrap();
+        rec.streamline = Some(crate::runtimes::SL_SKIPPED.to_string());
+        rec.write(&folder).unwrap();
+        assert_eq!(
+            rebuild_reason(&now, &folder, &prof, true, true, none),
+            Some(RebuildReason::Streamline),
+            "the runtime to try again first"
+        );
+        assert_eq!(rebuild_reason(&now, &folder, &prof, true, false, none), Some(RebuildReason::Shaders), "not due");
+        // (the routine a play runs: a whole update, with the runtime and the profile the preparation reads; Windows
+        // alone wants Streamline)
+        if cfg!(windows) {
+            p.streamline = true;
+            p.upscalers = vec![Upscaler::Dlss];
+            p.file.set_license("streamline", crate::runtimes::SL_PIN);
+            rec.stamp = Some(stamp(&d, &prof, &p, "b1"));
+            rec.write(&folder).unwrap();
+            let runtimes = d.join("builder-cache");
+            let env = |k: &str| (k == "LONGSHOT_CACHE").then(|| runtimes.to_string_lossy().into_owned());
+            let mut built_for = Vec::new();
+            let mut build = |o: &BuildOptions, why: RebuildReason| {
+                built_for.push((why, o.shaders_only, o.streamline, o.profile.clone()));
+                Ok(())
+            };
+            let r = ensure_built(&d, &prof, &p, "b1", None, &env, &mut |_, _| {}, &mut build);
+            assert_eq!(r, Ok(Some(RebuildReason::Streamline)));
+            let absolute = std::path::absolute(&prof).unwrap();
+            assert_eq!(built_for, [(RebuildReason::Streamline, false, true, Some(absolute))]);
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn the_update_s_options_are_the_profile_s_and_its_stamp() {
         let d = scratch("play-options");

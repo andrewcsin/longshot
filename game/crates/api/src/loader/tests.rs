@@ -1503,6 +1503,18 @@ fn a_size_table_that_cannot_be_checked_holds_every_changed_file() {
     assert_eq!(l.hot_layers(&mut services, &[PathBuf::from("/p/mods/a")]), Some(0), "held, not served anew");
 }
 
+/// Windows: a mod's folder is one path whichever separators and letter case name it. The watch hands the changed
+/// folders over with `/` between their names (`watch.rs`'s `slashes`); a row's path is the profile's, joined with `\`.
+#[cfg(windows)]
+#[test]
+fn a_folder_is_the_same_path_with_either_separator_on_windows() {
+    let row = Path::new(r"C:\Users\p\Longshot\profile\mods\mooki\boots");
+    assert!(same_path(row, Path::new("C:/Users/p/Longshot/profile/mods/mooki/boots")), "the watch's form");
+    assert!(same_path(row, Path::new(r"c:\users\p\longshot\Profile\MODS\mooki\boots")), "another case");
+    assert!(same_path(Path::new("/p/mods\\mooki\\boots"), Path::new("/p/mods/mooki/boots")), "the tests' form");
+    assert!(!same_path(row, Path::new("C:/Users/p/Longshot/profile/mods/mooki/boot")), "another folder");
+}
+
 #[test]
 fn a_content_mods_changed_module_runs_again_and_its_outputs_are_served() {
     static LAYERS: content::layers::Layers = content::layers::Layers::new();

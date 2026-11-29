@@ -168,8 +168,7 @@ impl StderrTee {
     /// could not be made: the builder's standard error is left as it was.
     #[allow(unsafe_code)]
     pub fn new(file: File, nowhere: bool) -> Option<StderrTee> {
-        use std::io::{Read, Write};
-        let (mut reader, writer) = std::io::pipe().ok()?;
+        let (reader, writer) = std::io::pipe().ok()?;
         #[cfg(unix)]
         let (saved, copy_to) = {
             use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -205,33 +204,75 @@ impl StderrTee {
             }
             (Some(before as _), out)
         };
-        let mut copy_to = copy_to.filter(|_| !nowhere);
-        let mut file = Capped::new(file, HEAD, TAIL);
+        let copy_to = copy_to.filter(|_| !nowhere);
         let (tx, done) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("game-log".into())
             .spawn(move || {
-                let mut buf = [0u8; 8192];
-                loop {
-                    match reader.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            file.write(&buf[..n]);
-                            // (a reader that went away costs the game nothing: no more copies)
-                            if copy_to.as_mut().is_some_and(|o| o.write_all(&buf[..n]).is_err()) {
-                                copy_to = None;
-                            }
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                        Err(_) => break,
-                    }
-                }
-                file.finish();
+                pump(reader, Capped::new(file, HEAD, TAIL), copy_to);
                 let _ = tx.send(());
             })
             .ok()?;
         Some(StderrTee { saved, writer: Some(writer), done: Some(done) })
     }
+}
+
+/// Chunks of the game's output waiting for the copy (8 KiB each at most: 1 MiB in all).
+const COPY_QUEUE: usize = 128;
+
+/// Everything read from `game` written to `log`, at the pace the game writes it, and copied to `copy_to` by a thread of
+/// its own through a bounded queue: a copy reader that is slow or never reads (a launcher that stopped reading its pipe)
+/// never stalls the game. What does not fit in the queue is dropped and counted, and a line says how much when the copy
+/// catches up. A copy reader that went away gets no more. Returns once `game` has ended (every write end closed).
+fn pump(mut game: impl std::io::Read, mut log: Capped<File>, copy_to: Option<impl std::io::Write + Send + 'static>) {
+    let copy = copy_to.and_then(|mut out| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(COPY_QUEUE);
+        std::thread::Builder::new()
+            .name("game-log-copy".into())
+            .spawn(move || {
+                for b in rx {
+                    if out.write_all(&b).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok()
+            .map(|_| tx)
+    });
+    let mut copy = copy;
+    let mut dropped = 0u64;
+    let mut buf = [0u8; 8192];
+    loop {
+        match game.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                log.write(&buf[..n]);
+                let Some(tx) = copy.as_ref() else { continue };
+                if dropped > 0 {
+                    let line = format!("[longshot-builder: {dropped} bytes of the game's output not copied here: this reader was too slow; the log has them]\n");
+                    match tx.try_send(line.into_bytes()) {
+                        Ok(()) => dropped = 0,
+                        Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                            dropped += n as u64;
+                            continue;
+                        }
+                        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                            copy = None;
+                            continue;
+                        }
+                    }
+                }
+                match tx.try_send(buf[..n].to_vec()) {
+                    Ok(()) => {}
+                    Err(std::sync::mpsc::TrySendError::Full(_)) => dropped += n as u64,
+                    Err(std::sync::mpsc::TrySendError::Disconnected(_)) => copy = None,
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    log.finish();
 }
 
 impl Drop for StderrTee {
@@ -273,6 +314,32 @@ mod tests {
         assert_eq!(std::fs::read_to_string(d.join("longshot_log.1.txt")).unwrap(), "home /home/<user>\n");
         assert_eq!(std::fs::read_to_string(d.join("longshot_log.2.txt")).unwrap(), "older");
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_copy_reader_that_never_reads_does_not_stall_the_game() {
+        let d = std::env::temp_dir().join(format!("build-core-game-log-stall-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let log = File::create(d.join(NAME)).unwrap();
+        // (the copy's pipe: its read end is held and never read, so it fills after 64 KiB and every write to it blocks)
+        let (_never_read, copy_to) = std::io::pipe().unwrap();
+        let (game, mut game_w) = std::io::pipe().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            pump(game, Capped::new(log, HEAD, TAIL), Some(copy_to));
+            let _ = tx.send(());
+        });
+        let line = [b'x'; 4096];
+        let t = std::time::Instant::now();
+        for _ in 0..1024 {
+            std::io::Write::write_all(&mut game_w, &line).unwrap();
+        }
+        drop(game_w);
+        rx.recv_timeout(std::time::Duration::from_secs(20)).expect("the game's writes stalled");
+        assert!(t.elapsed() < std::time::Duration::from_secs(20));
+        assert_eq!(std::fs::metadata(d.join(NAME)).unwrap().len(), 4 << 20);
         let _ = std::fs::remove_dir_all(&d);
     }
 

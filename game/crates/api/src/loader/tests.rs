@@ -546,6 +546,39 @@ fn a_mod_switched_off_while_the_game_runs_stops_alone() {
     assert_eq!(l.rows()[one].state, State::Running, "a/one runs on: {}", l.rows()[one].why);
 }
 
+/// A switch's pass while the game runs starts nothing the start held back: a mod the list turns on whose permission
+/// is not granted still waits, unstarted, when another mod is switched off (its live switch is on now, and the pass
+/// starts a switched-on mod only through `can_start`'s grants and the confinement's check).
+#[test]
+fn a_switch_while_the_game_runs_never_starts_a_mod_that_waits_for_its_permissions() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/a/one/mod.toml", script_mod("a/one", "\"state.read\""));
+    disk.put("/p/mods/a/one/main.js", "");
+    disk.put("/p/mods/a/two/mod.toml", script_mod("a/two", ""));
+    disk.put("/p/mods/a/two/main.js", "");
+    disk.put("/p/profile.json", r#"{"v":1,"mods":[{"id":"a/one","on":true},{"id":"a/two","on":true}]}"#);
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    let (one, two) = (l.row("a/one").expect("its row"), l.row("a/two").expect("its row"));
+    assert_eq!(l.rows()[one].state, State::Waits, "a/one waits for state.read: {}", l.rows()[one].why);
+    assert_eq!(l.rows()[two].state, State::Running, "{}", l.rows()[two].why);
+    l.tab().edit(Edit::Switch { id: "a/two".into(), on: false });
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    assert_ne!(l.rows()[two].state, State::Running, "a/two: switched off");
+    assert_eq!(l.rows()[one].state, State::Waits, "a/one still waits, unstarted: {}", l.rows()[one].why);
+    assert!(
+        !s.calls.iter().any(|c| c.contains("a/one") && c.starts_with("start")),
+        "a/one never started: {:?}",
+        s.calls
+    );
+}
+
 #[test]
 fn a_native_built_in_mod_switched_off_hides_its_rows_and_keeps_their_values() {
     let disk = Arc::new(MemDisk::new());

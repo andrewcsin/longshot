@@ -345,7 +345,7 @@ mod os {
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo,
-        REVOKE_ACCESS, SDDL_REVISION_1, SE_FILE_OBJECT, SetEntriesInAclW, SetSecurityInfo, TRUSTEE_IS_SID,
+        REVOKE_ACCESS, SDDL_REVISION_1, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID,
         TRUSTEE_IS_WELL_KNOWN_GROUP,
     };
     use windows_sys::Win32::Security::Isolation::{
@@ -452,6 +452,7 @@ mod os {
         h: &OwnedHandle,
         sid: &Sid,
         want: Option<Access>,
+        inherited_too: bool,
         edit: impl FnOnce(*mut ACL) -> u32,
     ) -> Result<(bool, bool), u32> {
         let mut dacl: *mut ACL = std::ptr::null_mut();
@@ -484,7 +485,7 @@ mod os {
                 }
                 let a = &*(ace as *const ACCESS_ALLOWED_ACE);
                 if u32::from(a.Header.AceType) != ACCESS_ALLOWED_ACE_TYPE
-                    || u32::from(a.Header.AceFlags) & INHERITED_ACE != 0
+                    || (!inherited_too && u32::from(a.Header.AceFlags) & INHERITED_ACE != 0)
                     || EqualSid(std::ptr::addr_of!(a.SidStart) as PSID, sid.0) == 0
                 {
                     continue;
@@ -503,7 +504,7 @@ mod os {
     }
 
     /// One ACE of the container's set on `w` (`mode` GRANT_ACCESS or REVOKE_ACCESS) over `old`.
-    fn set_ace(h: &OwnedHandle, sid: &Sid, mode: i32, access: Option<Access>, old: *mut ACL) -> u32 {
+    fn set_ace(h: &OwnedHandle, path: &str, sid: &Sid, mode: i32, access: Option<Access>, old: *mut ACL) -> u32 {
         let mut ea: EXPLICIT_ACCESS_W = unsafe { std::mem::zeroed() };
         ea.grfAccessPermissions = access.map_or(0, Access::mask);
         ea.grfAccessMode = mode;
@@ -515,11 +516,14 @@ mod os {
         // SAFETY: one entry living across the call; the new ACL is freed below.
         let mut r = unsafe { SetEntriesInAclW(1, &ea, old, &mut next) };
         if r == ERROR_SUCCESS {
-            // (the ACE inherited by what the folder holds: Windows walks it once, the first start only)
+            // (by name, so Windows pushes the inherited ACE down to what the folder holds already, which SetSecurityInfo
+            // on a handle does not; the folder is held open meanwhile, with no FILE_SHARE_DELETE, so it is neither
+            // renamed, deleted nor replaced by a link, and its real path is checked again after)
+            let w = wide(path);
             // SAFETY: NUL-ended path, the ACL just made.
             r = unsafe {
-                SetSecurityInfo(
-                    h.as_raw_handle() as HANDLE,
+                SetNamedSecurityInfoW(
+                    w.as_ptr(),
                     SE_FILE_OBJECT,
                     DACL_SECURITY_INFORMATION,
                     std::ptr::null_mut(),
@@ -533,18 +537,21 @@ mod os {
             // SAFETY: the ACL SetEntriesInAclW made.
             unsafe { LocalFree(next as HLOCAL) };
         }
+        if r == ERROR_SUCCESS && !final_path(h).is_ok_and(|f| same(&f, path)) {
+            return windows_sys::Win32::Foundation::ERROR_CANT_ACCESS_FILE;
+        }
         r
     }
 
-    /// `path` opened once for its ACL (`READ_CONTROL | WRITE_DAC`, the link itself, never its target): refused when
-    /// it is a reparse point or its real path is not `path` (a link above it, a short name). The ACL is then read and
-    /// set on this handle alone, so a link made after the check changes nothing (`Err` ERROR_CANT_ACCESS_FILE).
+    /// `path` opened for its ACL (`READ_CONTROL | WRITE_DAC`, the link itself, never its target, and no
+    /// FILE_SHARE_DELETE: held, it is neither renamed, deleted nor replaced): refused when it is a reparse point or its
+    /// real path is not `path` (a link above it, a short name) (`Err` ERROR_CANT_ACCESS_FILE). The ACL is read on this
+    /// handle and set by name while it is held ([`set_ace`]).
     fn open_acl(path: &str) -> Result<OwnedHandle, u32> {
         use windows_sys::Win32::Foundation::{ERROR_CANT_ACCESS_FILE, GetLastError};
         use windows_sys::Win32::Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-            GetFileInformationByHandle, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
         };
         let w = wide(path);
         // SAFETY: a NUL-ended path; the handle is owned below.
@@ -552,7 +559,7 @@ mod os {
             CreateFileW(
                 w.as_ptr(),
                 READ_CONTROL | WRITE_DAC,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
                 std::ptr::null(),
                 OPEN_EXISTING,
                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
@@ -585,9 +592,9 @@ mod os {
         }
         let h = open_acl(path)?;
         // (granted before: left as it is)
-        let (enough, _) = aces(&h, sid, Some(access), |_| ERROR_SUCCESS)?;
+        let (enough, _) = aces(&h, sid, Some(access), false, |_| ERROR_SUCCESS)?;
         if !enough {
-            aces(&h, sid, None, |old| set_ace(&h, sid, GRANT_ACCESS, Some(access), old))?;
+            aces(&h, sid, None, false, |old| set_ace(&h, path, sid, GRANT_ACCESS, Some(access), old))?;
         }
         Ok(!enough)
     }
@@ -600,9 +607,9 @@ mod os {
             Ok(h) => h,
             Err(e) => return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND,
         };
-        match aces(&h, sid, None, |_| ERROR_SUCCESS) {
+        match aces(&h, sid, None, false, |_| ERROR_SUCCESS) {
             Ok((_, false)) => true,
-            Ok((_, true)) => aces(&h, sid, None, |old| set_ace(&h, sid, REVOKE_ACCESS, None, old)).is_ok(),
+            Ok((_, true)) => aces(&h, sid, None, false, |old| set_ace(&h, path, sid, REVOKE_ACCESS, None, old)).is_ok(),
             Err(_) => false,
         }
     }
@@ -761,6 +768,18 @@ mod os {
     #[cfg(test)]
     pub(super) fn inheritable_for_test(h: RawHandle) {
         inheritable(h);
+    }
+    /// `dir` granted Write to the container, then whether a file already in it holds the container's ACE (inherited).
+    #[cfg(test)]
+    pub(super) fn child_inherits_for_test(dir: &str, child: &str) -> bool {
+        let Ok(sid) = container_sid(true) else { return true }; // (no AppContainer profile here: nothing to show)
+        let ok = grant(dir, Access::Write, &sid).is_ok();
+        let h = open_acl(child);
+        let inherited = h.is_ok_and(|h| {
+            aces(&h, &sid, None, true, |_| ERROR_SUCCESS).is_ok_and(|(_, any)| any)
+        });
+        revoke(dir, &sid);
+        ok && inherited
     }
     #[cfg(test)]
     pub(super) fn open_acl_for_test(path: &str) -> bool {
@@ -2079,6 +2098,18 @@ mod tests {
             assert!(!os::open_acl_for_test(&short), "a short name refused");
         }
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// A folder granted with files in it already: each holds the container's ACE, inherited (Windows pushes it down).
+    #[cfg(windows)]
+    #[test]
+    fn a_grant_reaches_what_its_folder_holds_already() {
+        let dir = std::env::temp_dir().join(format!("l83-inherit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("old.txt"), "x").unwrap();
+        let real = path_norm(std::fs::canonicalize(&dir).unwrap().to_str().unwrap()).unwrap();
+        assert!(os::child_inherits_for_test(&real, &format!(r"{real}\old.txt")), "the file already there inherits it");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The game's handles are not left inheritable: a process the builder starts later takes none of them.

@@ -499,7 +499,7 @@ network) is the builder's channel's.
 
 ### What keeps an ACL
 
-Granted by the builder (`SetSecurityInfo` on a handle opened once, the link itself and never its target: a reparse point, or a real path not its own, is refused) because Windows itself opens it as the container, or the game opens it
+Granted by the builder (`SetNamedSecurityInfoW`, which pushes the ACE down to what the folder holds already, while the builder holds the folder open with no delete sharing, so it is neither renamed nor replaced; a reparse point, or a real path not its own before or after, is refused) because Windows itself opens it as the container, or the game opens it
 too often to ask:
 
 - the **program folder** (`bin\`: the exe and its DLLs, read): Windows' loader maps them as the container, which no

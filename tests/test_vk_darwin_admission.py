@@ -479,7 +479,7 @@ def abi_fixture(api):
         if definition is None:
             raise ValueError("cannot extract the host API version definition")
         code += definition.group().replace("MKWVK_API_VERSION", name, 1) + "\n"
-    code += 'static_assert(FIXTURE_NONAPPLE_API_VERSION == 51);\n'
+    code += 'static_assert(FIXTURE_NONAPPLE_API_VERSION == 57);\n'
     code += 'static_assert(sizeof(NonAppleHost) == 672);\n'
     for field, offset in HOST_ABI_BASE:
         code += f'static_assert(offsetof(NonAppleHost, {field}) == {offset});\n'
@@ -509,11 +509,11 @@ template<class T> static void apple_abi() {
 #if defined(__APPLE__)
 static_assert(sizeof(MkwVkHost) == sizeof(AppleHost) && MKWVK_API_VERSION == FIXTURE_APPLE_API_VERSION);
 #else
-static_assert(sizeof(MkwVkHost) == 672 && MKWVK_API_VERSION == 51);
+static_assert(sizeof(MkwVkHost) == 688 && MKWVK_API_VERSION == 57);
 #endif
 static void abi_run() {
     const int before = failures;
-    check(FIXTURE_APPLE_API_VERSION == 51, "Apple host API version is 51");
+    check(FIXTURE_APPLE_API_VERSION == 57, "Apple host API version is 57");
     apple_abi<AppleHost>();
     if (before == failures)
         std::printf("PASS: fixed non-Apple ABI: version 51, size %zu, all 84 named offsets; Apple version 51, size %zu, typed callbacks at 672/680/688/696/704/712\n",

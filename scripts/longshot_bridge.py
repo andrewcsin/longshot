@@ -1222,6 +1222,16 @@ def builder_for(game, environ=None):
         if not os.path.isfile(named):
             raise Failed("LONGSHOT_BUILD names %s, which is not there" % named, 2)
         return os.path.abspath(named)
+    found = own_builder(game) or shutil.which("longshot-builder")
+    if found:
+        return found
+    raise Failed("no longshot-builder to start the game in %s with (only the builder starts it): set LONGSHOT_BUILD to "
+                 "one" % game, 2)
+
+
+def own_builder(game):
+    """The longshot-builder game folder game carries itself: the one its dev_packs.json names (dev.py rt's base), else
+    one beside it or up to two folders above it. None when it has none"""
     try:
         with open(os.path.join(game, "dev_packs.json"), encoding="utf-8") as f:
             made = json.load(f).get("builder")
@@ -1235,18 +1245,24 @@ def builder_for(game, environ=None):
             if os.path.isfile(os.path.join(folder, name)):
                 return os.path.join(folder, name)
         folder = os.path.dirname(folder)
-    found = shutil.which("longshot-builder")
-    if found:
-        return found
-    raise Failed("no longshot-builder to start the game in %s with (only the builder starts it): set LONGSHOT_BUILD to "
-                 "one" % game, 2)
+    return None
 
 
 def game_command(game, program, args=(), environ=None):
     """The command that starts program with args: a game folder's GAME_EXE through builder_for(game)'s `game` (it refuses
-    any other start); any other program (a test's stand-in, a wrapper that plays through a builder itself) as it is"""
-    if os.path.basename(program) not in GAME_NAMES:
+    any other start); an older build's OLD_GAME_EXE (main's, before the mod API: it started itself, with no builder)
+    through the builder its own folder carries, else as it is, never through LONGSHOT_BUILD's (another tree's builder,
+    for this tree's runtimes); any other program (a test's stand-in, a wrapper that plays through a builder itself) as
+    it is"""
+    name = os.path.basename(program)
+    if name not in GAME_NAMES:
         return [program] + list(args)
+    if name == OLD_GAME_EXE and name != GAME_EXE:
+        builder = own_builder(game)
+        # (Windows' Longshot.exe is a builder's name, and the old program's on a file system that ignores case)
+        if builder and os.path.normcase(os.path.abspath(builder)) == os.path.normcase(os.path.abspath(program)):
+            builder = None
+        return ([builder, "game"] if builder else []) + [program] + list(args)
     return [builder_for(game, environ), "game", program] + list(args)
 
 

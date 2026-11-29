@@ -992,9 +992,17 @@ def test_older_runtime_program(d):
         (g / new).write_text("")   # (a newer pack's program left beside it: not the runtime's)
         (g / old).write_text("")
         check("%s: the older name" % name, b.game_exe(str(g)) == os.path.join(str(g), old))
-        check("%s: started through its builder" % name,
-              b.game_command(str(g), b.game_exe(str(g)), environ={"LONGSHOT_BUILD": __file__})[1:3]
-              == ["game", os.path.join(str(g), old)])
+        # (main's runtime has no longshot-builder and starts its own program: never through LONGSHOT_BUILD's, this
+        # tree's builder; it said "no longshot-builder to start the game" with none)
+        check("%s: started as it is, with no builder of its own" % name,
+              b.game_command(str(g), b.game_exe(str(g)), ["-x"], environ={"LONGSHOT_BUILD": __file__})
+              == [os.path.join(str(g), old), "-x"])
+        check("%s: and with none named" % name,
+              b.game_command(str(g), b.game_exe(str(g)), environ={}) == [os.path.join(str(g), old)])
+        (g / "longshot-builder").write_text("")
+        check("%s: through the builder beside it, when it has one" % name,
+              b.game_command(str(g), b.game_exe(str(g)), environ={"LONGSHOT_BUILD": __file__})[:3]
+              == [os.path.join(str(g), "longshot-builder"), "game", os.path.join(str(g), old)])
     g = d / "bare"
     g.mkdir()
     (g / old).write_text("")

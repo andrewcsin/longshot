@@ -612,6 +612,25 @@ mod tests {
         assert!(matches!(plain, Down::NotStarted { .. }), "{plain:?}");
     }
 
+    /// At a start the menu opens before its system mods run when a mod asks for its permissions (the prompt opens it):
+    /// a menu mod that only waits for its frame to start (`Pending`) is starting, never "could not start".
+    #[test]
+    fn a_menu_that_is_still_starting_says_so_not_that_it_could_not_start() {
+        for id in MENU_MODS {
+            let b = build_in(
+                "en",
+                &Facts { down: Down::of(id, Some((State::Pending, "", None))), ..Facts::default() },
+                false,
+                false,
+            );
+            assert!(!b.ops.contains("could not start"), "{id}: {}", b.ops);
+            assert!(!b.ops.contains("did not start"), "{id}: {}", b.ops);
+            assert!(b.ops.contains("Longshot's menu is starting"), "{id}: {}", b.ops);
+            assert!(b.ops.contains(&format!("The menu's system mod ({id}) is starting")), "{id}: {}", b.ops);
+            assert!(b.ops.contains("@close"), "Resume is there while it starts: {}", b.ops);
+        }
+    }
+
     #[test]
     fn a_menu_stopped_by_its_faults_says_how_many_and_the_last_and_offers_a_restart() {
         let f = FaultStop {

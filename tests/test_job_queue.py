@@ -325,12 +325,32 @@ class Environment(unittest.TestCase):
                 added = {k for k in env if k not in base and k.startswith(q.BUILD_SWITCH_PREFIXES)}
                 self.assertEqual(added, set(), mode)
                 self.assertEqual(env["LONGSHOT_JOB_NAME"], "a-job")
-            self.assertIn("__GL_SHADER_DISK_CACHE_PATH", q.job_env(base, "g", "shared", s, 42))
-            # (a build too: its shader preparation runs on the GPU, and must not fill the player's game's cache)
-            self.assertEqual(q.job_env(base, "b", "build", s, 42)["__GL_SHADER_DISK_CACHE_PATH"],
-                             q.job_env(base, "g", "shared", s, 42)["__GL_SHADER_DISK_CACHE_PATH"])
+            # (Linux's rule; Windows' for a game the sandbox confines is the next test's)
+            with mock.patch.object(common, "WINDOWS", False):
+                self.assertIn("__GL_SHADER_DISK_CACHE_PATH", q.job_env(base, "g", "shared", s, 42))
+                # (a build too: its shader preparation runs on the GPU, and must not fill the player's game's cache)
+                self.assertEqual(q.job_env(base, "b", "build", s, 42)["__GL_SHADER_DISK_CACHE_PATH"],
+                                 q.job_env(base, "g", "shared", s, 42)["__GL_SHADER_DISK_CACHE_PATH"])
             own = dict(base, __GL_SHADER_DISK_CACHE_PATH="/mine")
             self.assertEqual(q.job_env(own, "b", "build", s, 42)["__GL_SHADER_DISK_CACHE_PATH"], "/mine")
+
+    def test_no_queue_nvidia_cache_for_a_game_the_windows_sandbox_confines(self):
+        # (NVIDIA's Windows driver keeps its cache in the folder __GL_SHADER_DISK_CACHE_PATH names, and none at all in one it
+        # cannot open: a game confined in its AppContainer cannot open the queue's, and keeps its cache in the container's own)
+        with tempfile.TemporaryDirectory() as d:
+            s = dict(q.DEFAULTS, LONGSHOT_QUEUE_STATE=d)
+            base = {"TMPDIR": d}
+            with mock.patch.object(common, "WINDOWS", True):
+                for mode in ("shared", "gpu", "timing", "profile"):
+                    self.assertNotIn("__GL_SHADER_DISK_CACHE_PATH", q.job_env(base, "g", mode, s, 42), mode)
+                    self.assertNotIn("__GL_SHADER_DISK_CACHE_PATH", q.job_env(dict(base, HOS_SANDBOX="strict"), "g", mode, s, 42))
+                    self.assertIn("__GL_SHADER_DISK_CACHE_PATH", q.job_env(dict(base, HOS_SANDBOX="0"), "g", mode, s, 42), mode)
+                # (a build's shader preparation runs the game unconfined: the queue's folder, as before)
+                self.assertIn("__GL_SHADER_DISK_CACHE_PATH", q.job_env(base, "b", "build", s, 42))
+                own = dict(base, __GL_SHADER_DISK_CACHE_PATH="C:\\mine")
+                self.assertEqual(q.job_env(own, "g", "shared", s, 42)["__GL_SHADER_DISK_CACHE_PATH"], "C:\\mine")
+            with mock.patch.object(common, "WINDOWS", False):
+                self.assertIn("__GL_SHADER_DISK_CACHE_PATH", q.job_env(base, "g", "shared", s, 42))
 
     def test_queue_shader_cache_policy(self):
         with tempfile.TemporaryDirectory() as d:

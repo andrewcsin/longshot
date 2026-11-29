@@ -842,7 +842,7 @@ static int memory_notice_text(unsigned long long ram_mb, unsigned long long swap
 static void memory_notice(void) {
     unsigned long long ram = 0, swap = 0;   /* (MB) */
 #ifdef _WIN32
-    MEMORYSTATUSEX m = {sizeof m};
+    MEMORYSTATUSEX m = {.dwLength = sizeof m};
     if (!GlobalMemoryStatusEx(&m)) return;
     ram = m.ullTotalPhys >> 20;
     swap = m.ullTotalPageFile > m.ullTotalPhys ? (m.ullTotalPageFile - m.ullTotalPhys) >> 20 : 0;   /* (the commit limit: RAM and page file) */
@@ -1115,9 +1115,11 @@ static int game_main(int argc, char **argv) {
            reads. A --prepare-shaders run is that builder subprocess, never a played game: its pipe stays the
            builder's, the log gate does not fire for it. (An icon start under UNKNOWN still writes its log as always;
            only the new PIPE arm steps aside for the build step.) */
-        int prepare_only = 0;
+#ifndef _WIN32
+        int prepare_only = 0;   /* (only Linux's Steam-pipe arm asks: Windows has no such pipe) */
         for (int i = 1; i < argc; i++)
             if (!strcmp(argv[i], "--prepare-shaders")) prepare_only = 1;
+#endif
         /* (Steam's Gaming mode hands the game its own log pipe on stderr — measured on Deck hardware 2026-11-17: fd/2 is an
            anonymous FIFO shared with Steam, drained into Steam's console-linux.txt. The player cannot see that sink, and a
            Gaming-mode crash report came with no game log (#1259): the game saw "external stderr" and wrote no file, while

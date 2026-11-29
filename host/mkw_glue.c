@@ -565,7 +565,7 @@ static DWORD WINAPI prof_thread(void *p) {
         struct { DWORD id; uint64_t cpu, delta; char name[64]; } cur[MAXT];
         int n = 0;
         HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-        THREADENTRY32 te = {sizeof te};
+        THREADENTRY32 te = {.dwSize = sizeof te};
         for (BOOL ok = Thread32First(snap, &te); ok && n < MAXT; ok = Thread32Next(snap, &te)) {
             if (te.th32OwnerProcessID != GetCurrentProcessId()) continue;
             HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
@@ -617,7 +617,7 @@ static DWORD WINAPI sample_thread(void *p) {
     while (!th) {   /* (the renderer's threads start late) */
         Sleep(1000);
         HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-        THREADENTRY32 te = {sizeof te};
+        THREADENTRY32 te = {.dwSize = sizeof te};
         for (BOOL ok = Thread32First(snap, &te); ok && !th; ok = Thread32Next(snap, &te)) {
             if (te.th32OwnerProcessID != GetCurrentProcessId()) continue;
             HANDLE h = OpenThread(THREAD_ALL_ACCESS, FALSE, te.th32ThreadID);
@@ -726,7 +726,7 @@ static DWORD WINAPI thread_times_thread(void *p) {
     for (;;) {
         Sleep(ms);
         HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-        THREADENTRY32 te = {sizeof te};
+        THREADENTRY32 te = {.dwSize = sizeof te};
         char line[4096];
         int n = snprintf(line, sizeof line, "threads in %u s:", (unsigned)(ms / 1000));
         static struct { DWORD tid; uint64_t cpu; } now[MAX];
@@ -899,7 +899,7 @@ static DWORD WINAPI sample_all_thread(void *p) {
             static const char *gn[1024];
             const int ng = hos_thread_handles(gh, gn, 1024);
             HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-            THREADENTRY32 te = {sizeof te};
+            THREADENTRY32 te = {.dwSize = sizeof te};
             for (BOOL ok = Thread32First(snap, &te); ok && nt < MAXT; ok = Thread32Next(snap, &te)) {
                 if (te.th32OwnerProcessID != GetCurrentProcessId() || te.th32ThreadID == GetCurrentThreadId()) continue;
                 char name[64] = "";

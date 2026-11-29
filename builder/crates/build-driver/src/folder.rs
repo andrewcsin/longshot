@@ -644,9 +644,18 @@ pub const GAME_LANGUAGE_FEATURE: &str = "game_language";
 /// The language the menu of a game from before game_language= may have chosen: game folder `out`'s language.txt, as the
 /// folder is before a build changes it (read before the install, which can move a flat folder's language.txt out of
 /// reach: config/ is looked in once data/image.bin is there). None when the folder's record says its game keeps the
-/// choice in the settings ([`GAME_LANGUAGE_FEATURE`]): its language.txt is the build's, never a choice.
+/// choice in the settings ([`GAME_LANGUAGE_FEATURE`]): its language.txt is the build's, never a choice. None too unless
+/// language.txt was written after the folder's record: a build writes the record after language.txt (its install's note
+/// and its finish), and nothing but a build writes the record, so one no newer is the build's own language, which the
+/// player never chose, and one newer the game's menu wrote. A folder with no record has nothing to tell them apart by.
 pub fn menu_language(out: &Path) -> Option<&'static str> {
     if Record::read(out).is_ok_and(|r| r.features.iter().any(|f| f == GAME_LANGUAGE_FEATURE)) {
+        return None;
+    }
+    let written = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let record = RECORD_FILES.iter().find_map(|n| written(&out.join(n)))?;
+    let txt = written(&build_core::game_layout::config(out).join("language.txt"))?;
+    if txt <= record {
         return None;
     }
     folder_language(out)

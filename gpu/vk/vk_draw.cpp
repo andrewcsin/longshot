@@ -2683,7 +2683,7 @@ std::vector<StateRec> state_list_read(const std::string& path, int* version = nu
                 // recorded with it R11G11B10F, so without this each such pipeline is made when it is first drawn)
                 StateRec2 w = v;
                 bool any = false;
-                for (uint32_t k = 0; scene && k < std::min(w.n, 8u); k++)
+                for (uint32_t k = 0; scene && w.samples == 1 && k < std::min(w.n, 8u); k++)
                     if (w.color_nvn[k] == NVN_FORMAT_R11G11B10F && w.view_nvn[k] == NVN_FORMAT_R11G11B10F)
                         w.color_nvn[k] = NVN_FORMAT_RGBX16F, any = true;
                 if (any && state_v2_resolve(w, r)) out.push_back(r);

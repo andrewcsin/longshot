@@ -234,6 +234,22 @@ int main(int argc, char** argv) {
             };
             CHECK(key(got[1]) == key(wide) && key(got[0]) != key(wide));
         }
+        // Multisampled targets cannot be promoted by hos_scene_format.
+        StateRec2 ms = ra; ms.samples = 4;
+        f = std::fopen((dir + "/ms.bin").c_str(), "wb");
+        std::fwrite(kStateMagic2, 8, 1, f), std::fwrite(&size, 4, 1, f), std::fwrite(&ms, sizeof ms, 1, f);
+        std::fclose(f);
+        const auto multisampled = state_list_read(dir + "/ms.bin");
+        CHECK(multisampled.size() == 1 && multisampled[0].samples == 4);
+        // A target in another format stays unchanged, as does the other attachment in the mixed record above.
+        StateRec2 other = ra; other.n = 1; other.color_nvn[0] = other.view_nvn[0] = NVN_FORMAT_RGBA8;
+        f = std::fopen((dir + "/other.bin").c_str(), "wb");
+        std::fwrite(kStateMagic2, 8, 1, f), std::fwrite(&size, 4, 1, f), std::fwrite(&other, sizeof other, 1, f);
+        std::fclose(f);
+        StateRec unchanged{};
+        CHECK(state_v2_resolve(other, unchanged));
+        const auto unpromoted = state_list_read(dir + "/other.bin");
+        CHECK(unpromoted.size() == 1 && std::memcmp(&unpromoted[0], &unchanged, sizeof unchanged) == 0);
     }
     {
         FILE* f = std::fopen((dir + "/v1.bin").c_str(), "wb");

@@ -364,7 +364,7 @@ pub fn report_plan(o: &BuildOptions, work: &Work, jobs: usize, launching: bool, 
     let out = layout::game_folder(&o.out);
     let program = crate::play::game_program(&out);
     let level = o.compile_shaders.or_else(|| folder::folder_compile_shaders(&out)).unwrap_or(CompileShaders::Most);
-    let shaders_cached = shaders && !shaders::would_prepare(program.parent().unwrap_or(&out), windows, level, env);
+    let shaders_cached = shaders && !shaders::would_prepare(program.parent().unwrap_or(&out), o.profile.as_deref(), windows, level, env);
     let cpu = (24.0 / jobs.max(1) as f64).powf(0.85);
     let prior = times::last(&work.times(), if o.update { "update" } else { "build" });
     let time = |stage, default| {
@@ -802,7 +802,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     };
     if !prepared && shaders::skipped(o.prepare_shaders, windows, env).is_none() {
         // (tried and failed for these inputs: noted, so the next start does not build again to fail again)
-        shaders::note_failed(exe.parent().unwrap_or(&p.out), windows, level, env);
+        shaders::note_failed(exe.parent().unwrap_or(&p.out), o.profile.as_deref(), windows, level, env);
     }
     if prepared && shader_start.elapsed().as_secs_f64() >= 1.0 {
         clock.stages.insert("shaders".into(), shader_start.elapsed().as_secs_f64());
@@ -863,7 +863,7 @@ fn shaders_again(o: &BuildOptions, p: &Places, r: &Reporter) -> Result<Built> {
         None => {
             let dir = exe.parent().unwrap_or(&p.out);
             if !shaders::prepare_unless_kept(&exe, dir, o.profile.as_deref(), windows, level, p.jobs, env, r) {
-                shaders::note_failed(dir, windows, level, env);
+                shaders::note_failed(dir, o.profile.as_deref(), windows, level, env);
             }
         }
     }

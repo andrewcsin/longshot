@@ -621,6 +621,7 @@ class Session:
                 info.update(state="finished", ended_at=utc_now(), stop_method="observed-exit", save_drain="unknown",
                             process_exited=True)
                 write_json(self.manifest, info)
+        remove_socket_dir(info)
         return info
 
     @session_call
@@ -993,9 +994,9 @@ def supervise(folder):
         if process is not None:
             method = "startup-" + terminate_child(process)
     finally:
-        session.update(state="failed" if error else "finished", error=error, error_code=code, ended_at=utc_now(),
-                       exit_code=process.wait() if process is not None else None, stop_method=method,
-                       process_exited=True, save_drain="unsupported")
+        remove_socket_dir(session.update(state="failed" if error else "finished", error=error, error_code=code,
+                                         ended_at=utc_now(), exit_code=process.wait() if process is not None else None,
+                                         stop_method=method, process_exited=True, save_drain="unsupported"))
     return code
 
 
@@ -1288,6 +1289,62 @@ def gamescope_present_timeout(environ, ready_timeout):
     return min(t, float(ready_timeout))
 
 
+SOCKET_PREFIX = "hctl-"
+SOCKET_NAME = "control.sock"
+SOCKET_DIR_STALE = 24 * 3600
+
+
+def remove_socket_dir(info):
+    """The control socket's folder a session made (its manifest's socket_dir, hctl-*) taken away with its socket, once
+    the run is over: left, each run's stayed in the runtime folder (thousands, and the game's sandbox looks at a bounded
+    number of its entries)"""
+    folder = (info or {}).get("socket_dir")
+    if not folder or not os.path.basename(folder).startswith(SOCKET_PREFIX):
+        return
+    with contextlib.suppress(OSError):
+        os.unlink(os.path.join(folder, SOCKET_NAME))
+    with contextlib.suppress(OSError):
+        os.rmdir(folder)
+
+
+def sweep_socket_dirs(runtime, now=None):
+    """Stale hctl-* folders an older run left in runtime: older than a day and empty, or holding only a control socket
+    nobody listens on, removed; anything else left alone. The number removed"""
+    now = time.time() if now is None else now
+    removed = 0
+    try:
+        entries = list(os.scandir(runtime))
+    except OSError:
+        return 0
+    for e in entries:
+        if not e.name.startswith(SOCKET_PREFIX):
+            continue
+        try:
+            if not e.is_dir(follow_symlinks=False) or now - e.stat(follow_symlinks=False).st_mtime < SOCKET_DIR_STALE:
+                continue
+            inside = os.listdir(e.path)
+        except OSError:
+            continue
+        if inside and (inside != [SOCKET_NAME] or socket_listens(os.path.join(e.path, SOCKET_NAME))):
+            continue
+        remove_socket_dir({"socket_dir": e.path})
+        removed += not os.path.lexists(e.path)
+    return removed
+
+
+def socket_listens(path):
+    """True when a process accepts connections on the Unix socket at path"""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.settimeout(0.2)
+        s.connect(path)
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
 @session_call
 def start_session(game_dir, *, run=None, root=None, exe=None, image=None, romfs=None, user=None, cwd=None, data=None,
                   save=None, slot=None, profile="default", headless=False, sock=None, env=None, ready="bridge",
@@ -1364,7 +1421,8 @@ def start_session(game_dir, *, run=None, root=None, exe=None, image=None, romfs=
             runtime = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
             if len(os.fsencode(runtime)) > 48:
                 runtime = "/tmp"
-            socket_dir = tempfile.mkdtemp(prefix="hctl-", dir=runtime)
+            sweep_socket_dirs(runtime)
+            socket_dir = tempfile.mkdtemp(prefix=SOCKET_PREFIX, dir=runtime)
             sock = os.path.join(socket_dir, "control.sock")
     if not WINDOWS:
         sock = os.path.abspath(sock)
@@ -1405,7 +1463,8 @@ def start_session(game_dir, *, run=None, root=None, exe=None, image=None, romfs=
             owner = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                      close_fds=True, **flags)
     except OSError as e:
-        session.update(state="failed", error=str(e), error_code=2, ended_at=utc_now(), process_exited=True)
+        remove_socket_dir(session.update(state="failed", error=str(e), error_code=2, ended_at=utc_now(),
+                                         process_exited=True))
         raise
     session.update(launcher={"pid": owner.pid, "birth": process_start(owner.pid)})
     import threading

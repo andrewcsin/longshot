@@ -550,6 +550,39 @@ class Sessions(unittest.TestCase):
     def requests(self, command):
         return [r for r in map(json.loads, (self.root / "requests.jsonl").read_text().splitlines()) if r["cmd"] == command]
 
+    @unittest.skipIf(WINDOWS, "a named pipe has no folder")
+    def test_the_control_folder_goes_with_the_run_and_stale_ones_are_swept(self):
+        rt = self.root / "rt"
+        rt.mkdir()
+        old = time.time() - 2 * 24 * 3600
+        stale_empty, stale_dead, fresh, busy = (rt / ("hctl-" + n) for n in ("old1", "old2", "new", "kept"))
+        for f in (stale_empty, stale_dead, fresh, busy):
+            f.mkdir()
+        (stale_dead / "control.sock").write_text("")   # (a socket nobody listens on: as good as none)
+        (busy / "notes.txt").write_text("someone's")
+        for f in (stale_empty, stale_dead, busy):
+            os.utime(f, (old, old))
+        saved = os.environ.get("XDG_RUNTIME_DIR")
+        os.environ["XDG_RUNTIME_DIR"] = str(rt)
+        try:
+            session = self.start(ready="bridge")
+        finally:
+            if saved is None:
+                os.environ.pop("XDG_RUNTIME_DIR")
+            else:
+                os.environ["XDG_RUNTIME_DIR"] = saved
+        mine = session.info()["socket_dir"]
+        self.assertTrue(mine.startswith(str(rt)) and os.path.isdir(mine))
+        self.assertFalse(stale_empty.exists() or stale_dead.exists(), "the stale ones swept at the start")
+        self.assertTrue(fresh.exists() and busy.exists(), "a recent one and one holding more left alone")
+        session.stop()
+        deadline = time.monotonic() + 5
+        while os.path.exists(mine) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(os.path.exists(mine), "the run's own control folder taken away when it ended")
+        self.m.remove_socket_dir({"socket_dir": str(busy)})
+        self.assertTrue(busy.exists(), "a folder holding more than its socket is never removed")
+
     def test_a_fake_game_in_a_shared_job_runs_bare(self):
         session = self.start(env={"LONGSHOT_JOB_MODE": "shared", "LONGSHOT_GAMESCOPE": "1"}, ready="bridge")
         info = session.info()

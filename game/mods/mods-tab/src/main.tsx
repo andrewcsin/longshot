@@ -213,6 +213,12 @@ function ModLineOf({ r, offAsked, listBad, grabbed, aboveSystem, last, writable,
 /** A mod's line, drawn again only when its props changed (useHost keeps an unchanged row's object). */
 const ModLine = memo(ModLineOf);
 
+/** Draws nothing: `step` each frame while it is mounted (the list's growth). */
+function Grow({ step }: { step: () => void }) {
+  useFrame(step);
+  return null;
+}
+
 /** The list; the mods drawn MODS_A_PART a frame as they come, then the loose cheats, the lines across mods and the
  *  safe start a frame each. */
 function List({ cx }: { cx: Cx }) {
@@ -220,7 +226,8 @@ function List({ cx }: { cx: Cx }) {
   // (drawn: the mods drawn so far, then the parts below them, one more a frame: the tab's data is made at the menu's
   // first open, so the list grows from none then; mods it gains later come a part a frame too)
   const [drawn, setDrawn] = useState({ mods: 0, below: 0 });
-  useFrame(() => {
+  // (a frame's step only while the list grows: drawn whole, the Grow below is gone and the tab costs nothing a frame)
+  const grow = () => {
     const n = tab.mods.length;
     if (drawn.mods > n)
       setDrawn({ mods: n, below: drawn.below });
@@ -228,7 +235,8 @@ function List({ cx }: { cx: Cx }) {
       setDrawn({ mods: Math.min(n, drawn.mods + MODS_A_PART), below: drawn.below });
     else if (drawn.below < 3)
       setDrawn({ mods: n, below: drawn.below + 1 });
-  });
+  };
+  const growing = drawn.mods !== tab.mods.length || drawn.below < 3;
   const below = (part: number) => part < drawn.below;
   const reload = reloadLine(tab);
   const restart = tab.changed !== 0 ? restartLine(tab) : null;
@@ -240,6 +248,7 @@ function List({ cx }: { cx: Cx }) {
   const clashes = tab.keybinds.filter((k) => k.clashes.length > 0).length;
   return (
     <Column>
+      {growing ? <Grow step={grow} /> : null}
       {/* (the sandbox off or partial, in the host's words: turned off, not confined and why, files left unprotected) */}
       {tab.sandbox ? <Text style={look.danger}>{tab.sandbox}</Text> : null}
       {reload ? <ActionLine cx={cx} focus="@reload" name={t("Reload the map to see the change")} value={reload.value}

@@ -381,6 +381,8 @@ pub struct SettingDecl {
     /// The row is shown only while this other setting is not 0 / off: one of the mod's own by its key, or another
     /// system mod's as `system/<name>:<key>`.
     pub shown_if: Option<Cow<'static, str>>,
+    /// The row locked while another setting is on (`"lockedBy"`: [`crate::manifest::setting::LockedBy`]).
+    pub locked_by: Option<crate::manifest::setting::LockedBy>,
     /// How a slider's or a number's value reads on its row (no effect on other kinds).
     pub format: Format,
     /// What Longshot's own area mods say of it (empty for any other mod's).
@@ -471,6 +473,7 @@ pub fn decl_of(s: &SettingSpec) -> SettingDecl {
         legacy_id: s.legacy_id,
         renamed_from: s.renamed_from.clone(),
         shown_if: s.shown_if.clone().map(Cow::Owned),
+        locked_by: s.locked_by.clone(),
         format: Format {
             unit: Cow::Owned(unit.unwrap_or("").to_owned()),
             default_text: s.default_text.clone().map(Cow::Owned),

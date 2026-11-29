@@ -680,6 +680,11 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         {
             return bad("settings", format!("\"{}\": \"shownIf\" names no setting of the mod", short(&s.id, 80)));
         }
+        if let Some(s) = settings.iter().find(|s| {
+            s.locked_by.as_ref().is_some_and(|l| !l.setting.contains(':') && !settings.iter().any(|t| t.id == l.setting))
+        }) {
+            return bad("settings", format!("\"{}\": \"lockedBy\" names no setting of the mod", short(&s.id, 80)));
+        }
     }
     let save_flags = match root.get("saveFlags") {
         Some(v) => read_save_flags(v, asks(Permission::Storage))?,

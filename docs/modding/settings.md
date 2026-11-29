@@ -87,6 +87,7 @@ At most 64 settings. Every setting has:
 | `place` | no | Its row in the Insert menu, beside Longshot's own ([Rows in the Insert menu](#rows-in-the-insert-menu)): `{"tab": "gameplay", "section": "screen", "before": "bug_report", "order": 500}` (`tab` required; `section` a heading's id, the tab's top when not given; one of `after` and `before`, a row's key; `order` a whole number, lower first among the rows at the same anchor, 0 when not given). Without one it is on the mod's page of the Mods tab alone |
 | `presetExempt` | no | `true`: the Quality presets leave its row alone |
 | `shownIf` | no | Its row shows only while this setting is on (not `0` or `false`): one of the mod's own by its id, or another mod's as `"<mod id>:<setting id>"` (`"system/crt:crt_filter"`) |
+| `lockedBy` | no | Its row locked while another setting is on (not `0` or `false`): `{ setting = <a setting, as shownIf names one>, why = <text>, value = <a value of this setting> }`. While locked the Insert menu shows the row greyed out with `why` under its help and with `value` (its own without one), and takes no change of the player's; the value kept is left as it is, and the mod itself still sets it. Without `why`, or with a `value` this setting does not take, the manifest is refused ([Locked by another setting](#locked-by-another-setting)) |
 | `hints` | no | (choice) a line of help an option, shown under its row in the Insert menu: as many as `options` (an empty one for none). [`setHints`](#setting-the-hints) changes them while the mod runs |
 | `defaultText` | no | (slider, number) its row's text at its default, over the number: `"100% (original)"` |
 | `displayScale` | no | (slider, number) its row shows the value times this, with as many decimals as it has (at most 4): `0.1` with `unit = "x"` shows a multiplier kept in tenths, `10`, as `1.0x`. The value kept, read and set stays the unscaled one |
@@ -122,8 +123,8 @@ why. `scope` is not given with it: the file is one for the PC.
 ### Rows in the Insert menu
 
 A setting with a `place` is also a row of the Insert menu, in that tab and section, beside Longshot's own, with its
-`label`, `help`, `hints` and `defaultText`; `shownIf` hides it while another setting is off, and `presetExempt` keeps
-the Quality presets off it. The player's change there is the same change as in the Mods tab: kept where the setting is
+`label`, `help`, `hints` and `defaultText`; `shownIf` hides it while another setting is off, `lockedBy` locks it while
+another is on, and `presetExempt` keeps the Quality presets off it. The player's change there is the same change as in the Mods tab: kept where the setting is
 kept, and told to the mod by `changed` (by `"player"`). The row goes when the mod stops. Longshot's own built-in mods
 declare their rows the same way (their keys are in `tests/test_menu_ini_keys.py`).
 
@@ -167,6 +168,24 @@ with what the game does: the CRT filter's says the filter is bypassed while the 
 ```ts
 settings.setHints("crt_filter", gfx.renderer().nativeHdr ? BYPASSED : null);
 ```
+
+### Locked by another setting
+
+A setting's `lockedBy` locks its row while another setting is on, as Longshot's Pause in background does to Mute in
+background (on) and Controller in background (off):
+
+```toml
+[[settings]]
+id = "mute_in_background"
+type = "toggle"
+label = "Mute in background"
+lockedBy = { setting = "system/gameplay:pause_in_background", value = true, why = "On while Pause in background (Gameplay tab) is on." }
+```
+
+While `system/gameplay`'s `pause_in_background` is on, the row is greyed out, shows On and says why under its help, and
+the player cannot change it; once it is off the row shows its own value again. Nothing is written: the value kept stays
+the player's, and what reads the setting holds it to the other one itself. A lock the mod sets while it runs
+(`setLocked`, below) wins over this one's reason.
 
 ### Locking a row
 

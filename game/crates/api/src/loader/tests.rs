@@ -424,6 +424,7 @@ fn lamp_manifest(id: &'static str, required: bool) -> Manifest {
         legacy_id: None,
         renamed_from: Vec::new(),
         shown_if: None,
+        locked_by: None,
         format: Format::PLAIN,
         native: NativeUse::default(),
     };

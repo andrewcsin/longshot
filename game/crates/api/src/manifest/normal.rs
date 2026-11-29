@@ -81,6 +81,7 @@ pub fn setting(s: &SettingSpec) -> J {
         "place": place,
         "presetExempt": s.preset_exempt,
         "shownIf": s.shown_if,
+        "lockedBy": s.locked_by.as_ref().map(|l| json!({"setting": l.setting, "why": l.why, "value": l.value})),
         "hints": s.hints,
         "defaultText": s.default_text,
         "secret": s.secret(),

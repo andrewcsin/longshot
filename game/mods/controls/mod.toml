@@ -138,7 +138,8 @@ place = { tab = "controls", before = "controls_page", order = 180 }
 id = "controller_in_background"
 type = "toggle"
 label = "Controller in background"
-help = "Whether the controller plays the game while another window has the focus. Off while Pause in background (Gameplay tab) is on: it stops the game behind other windows, and wins over this."
+help = "Whether the controller plays the game while another window has the focus."
+lockedBy = { setting = "system/gameplay:pause_in_background", value = false, why = "Off while Pause in background (Gameplay tab) is on: it stops the game behind other windows, and wins over this." }
 store = "options"
 presetExempt = true
 abi = ["host"]

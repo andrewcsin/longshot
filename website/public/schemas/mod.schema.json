@@ -1815,6 +1815,33 @@
             "minimum": 0,
             "type": "integer"
           },
+          "lockedBy": {
+            "additionalProperties": false,
+            "description": "Its row locked while this other setting is on (not 0): greyed out, why under its help, the player's changes refused, showing value meanwhile (its own value without one). The setting's value is kept",
+            "properties": {
+              "setting": {
+                "description": "One of the mod's own by its id, or another mod's as <mod id>:<setting id>",
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              "value": {
+                "description": "The value its row shows while locked: one the setting takes"
+              },
+              "why": {
+                "description": "Why it is locked, shown under its help",
+                "maxLength": 1024,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "setting",
+              "why"
+            ],
+            "type": "object"
+          },
           "max": {
             "description": "(slider, number) Its highest; a slider's is required",
             "type": "number"

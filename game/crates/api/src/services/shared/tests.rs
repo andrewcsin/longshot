@@ -197,6 +197,7 @@ fn a_native_system_mods_keybinds_are_on_the_keybinds_page() {
         legacy_id: None,
         renamed_from: Vec::new(),
         shown_if: None,
+        locked_by: None,
         format: Format::PLAIN,
         native: crate::settings::NativeUse::default(),
     };

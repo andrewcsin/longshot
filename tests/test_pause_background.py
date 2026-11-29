@@ -203,17 +203,24 @@ def source_checks():
     row = row.group(1)
     for want in ('type = "toggle"', 'label = "Pause in background"', 'store = "options"', "presetExempt = true",
                  'abi = ["renderer", "host"]', 'place = { tab = "gameplay", before = "bug_report", order = 305 }',
-                 "Mute in background and Controller in background give way to it"):
+                 "Turns Mute in background on, and Controller in background off"):
         if want not in row:
             raise SystemExit("system/gameplay: the Pause in background setting lacks %s" % want)
     if re.search(r"^default = 1", row, re.M):
         raise SystemExit("system/gameplay: Pause in background is not off out of the box")
     if "take_setting(opts.pause_background, now.pause_in_background, 0, 1);" not in read("gpu", "vk", "menu", "gameplay.cpp"):
         raise SystemExit("gameplay.cpp: the renderer does not take Pause in background from the game's settings")
-    if "Always so while Pause in background (Gameplay tab) is on." not in read("game", "mods", "audio", "mod.toml"):
-        raise SystemExit("system/audio: Mute in background's help does not say Pause in background keeps it on")
-    if "Off while Pause in background (Gameplay tab) is on" not in read("game", "mods", "controls", "mod.toml"):
-        raise SystemExit("system/controls: Controller in background's help does not say Pause in background turns it off")
+    # (the two rows locked, greyed out and showing the value it gives them, saying why, while it is on: "lockedBy")
+    for mod, key, value, why in (("audio", "mute_in_background", "true", "On while Pause in background (Gameplay tab) is on."),
+                                 ("controls", "controller_in_background", "false",
+                                  "Off while Pause in background (Gameplay tab) is on")):
+        decl = read("game", "mods", mod, "mod.toml")
+        decl = decl[decl.index('id = "%s"' % key):]
+        decl = decl[:decl.find("[[settings]]") if "[[settings]]" in decl else len(decl)]
+        if not re.search(r'lockedBy = \{ setting = "system/gameplay:pause_in_background", value = %s, why = "%s'
+                         % (value, re.escape(why)), decl):
+            raise SystemExit("system/%s: %s is not locked to %s, saying why, while Pause in background is on"
+                             % (mod, key, value))
     audio = read("host", "nn_audio.c")
     gain = block(audio, audio.index("static float audio_player_gain(void) {"))
     if "HOS_SETTING(pause_in_background, HOS_OPT_PAUSE_BACKGROUND, 0)" not in gain:

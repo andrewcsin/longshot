@@ -254,6 +254,19 @@ fn setting() -> J {
                  as <mod id>:<setting id>"}),
         ),
         (
+            "lockedBy",
+            json!({"type": "object", "additionalProperties": false, "required": ["setting", "why"], "description":
+                "Its row locked while this other setting is on (not 0): greyed out, why under its help, the player's \
+                 changes refused, showing value meanwhile (its own value without one). The setting's value is kept",
+                   "properties": {
+                       "setting": {"type": "string", "minLength": 1, "maxLength": 160, "description":
+                           "One of the mod's own by its id, or another mod's as <mod id>:<setting id>"},
+                       "why": {"type": "string", "minLength": 1, "maxLength": HELP_MAX, "pattern": NO_CONTROL,
+                               "description": "Why it is locked, shown under its help"},
+                       "value": {"description": "The value its row shows while locked: one the setting takes"}
+                   }}),
+        ),
+        (
             "hints",
             json!({"type": "array", "maxItems": OPTIONS_MAX,
                    "items": {"type": "string", "maxLength": HELP_MAX, "pattern": NO_CONTROL},

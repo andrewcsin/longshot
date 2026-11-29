@@ -186,6 +186,7 @@ mod tests {
                 place: None,
                 preset_exempt: false,
                 shown_if: None,
+                locked_by: None,
                 hints: Vec::new(),
                 default_text: None,
                 display_scale: None,

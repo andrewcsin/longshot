@@ -171,6 +171,9 @@ pub struct SettingSpec {
     /// Its row is shown only while this setting is not 0 or off (`"shownIf"`): one of the mod's own by its id, or
     /// another mod's as `<mod id>:<id>`.
     pub shown_if: Option<String>,
+    /// Its row is locked while another setting is on (`"lockedBy"`): shown greyed out with a reason, the player's
+    /// changes refused, and showing [`LockedBy::value`] meanwhile. `None`: never.
+    pub locked_by: Option<LockedBy>,
     /// A choice's line of help per option, shown under its row (`"hints"`; empty for none).
     pub hints: Vec<String>,
     /// A slider's or a number's own text at its default (`"defaultText"`: `"100% (original)"`).
@@ -186,6 +189,20 @@ pub struct SettingSpec {
     pub renamed_from: Vec<String>,
     /// (Longshot's own area mods only) who reads it natively and how it is written: [`NativeUse`].
     pub native: NativeUse,
+}
+
+/// A setting's `"lockedBy"`: `{ setting = <id, or "owner/name:id">, why = <text>, value? = <a value of the setting> }`.
+/// While `setting` is on (not 0 or off), the row is locked: greyed out, `why` under its help, the player's changes
+/// refused, and it shows `value` (its own value otherwise). The setting's value is left as it is: what reads it holds it
+/// to the other one itself (Pause in background and Mute in background: host/nn_audio.c).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LockedBy {
+    /// The setting that locks it, as a `"shownIf"` names one.
+    pub setting: String,
+    /// Why, shown under the row's help while it is locked.
+    pub why: String,
+    /// The value the row shows while it is locked, in its canonical JSON form; `None` its own.
+    pub value: Option<J>,
 }
 
 impl SettingSpec {
@@ -771,6 +788,7 @@ fn read_fields(f: &Fields, system: bool, store: Option<Store>, id: String) -> Re
         place,
         preset_exempt,
         shown_if,
+        locked_by: None,
         hints,
         default_text,
         display_scale,
@@ -780,7 +798,40 @@ fn read_fields(f: &Fields, system: bool, store: Option<Store>, id: String) -> Re
     };
     (spec.kind, spec.default) = kind_of(f, ty, &mut spec, unit, secret)?;
     spec.native = native_of(f, system, &spec)?;
+    spec.locked_by = locked_by_of(f, &spec)?;
     Ok(spec)
+}
+
+/// A setting's `"lockedBy"` ([`LockedBy`]), checked: its setting named as a `"shownIf"` names one, its reason text of 1
+/// to [`HELP_MAX`] bytes, and its value one the setting takes. Not for a button (nothing to lock).
+fn locked_by_of(f: &Fields, spec: &SettingSpec) -> Result<Option<LockedBy>, String> {
+    let Some(v) = f.get("lockedBy") else { return Ok(None) };
+    let shape = || "\"lockedBy\" is { setting = <id, or \"owner/name:id\">, why = <text>, value? = <a value> }".to_owned();
+    let o = v.as_object().ok_or_else(shape)?;
+    if o.keys().any(|k| !matches!(k.as_str(), "setting" | "why" | "value")) {
+        return Err(shape());
+    }
+    if matches!(spec.kind, SettingType::Button) {
+        return Err("\"lockedBy\" is for a setting with a value, not a button".into());
+    }
+    let setting = o.get("setting").and_then(J::as_str).filter(|s| shown_if_ok(s)).ok_or_else(shape)?.to_owned();
+    if setting == spec.id {
+        return Err("\"lockedBy\" names another setting, not this one".into());
+    }
+    let why = o
+        .get("why")
+        .and_then(J::as_str)
+        .filter(|w| !w.is_empty() && setting_text_ok(w, HELP_MAX))
+        .ok_or_else(|| format!("\"lockedBy\"'s \"why\" is text of 1 to {HELP_MAX} bytes, with no control character"))?
+        .to_owned();
+    let value = match o.get("value") {
+        None => None,
+        Some(v) => {
+            value_ok(spec, v).map_err(|m| format!("\"lockedBy\"'s \"value\": {m}"))?;
+            Some(serde_json::from_str(&json_of(spec, v)).unwrap_or_else(|_| v.clone()))
+        }
+    };
+    Ok(Some(LockedBy { setting, why, value }))
 }
 
 /// A setting's type and its default, from its type's own fields; `spec` holds the fields common to every type (its

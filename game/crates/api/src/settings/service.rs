@@ -40,7 +40,7 @@ use super::options::OptionsFile;
 use crate::bindings::Permission;
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::json;
-use crate::manifest::setting::{self, SettingScope, SettingSpec, SettingType};
+use crate::manifest::setting::{self, LockedBy, SettingScope, SettingSpec, SettingType};
 use crate::manifest::{ModManifest, Version};
 use crate::storage::{Refused, Storage};
 use crate::value::{Json, Value};
@@ -155,6 +155,7 @@ fn host_row() -> SettingSpec {
         place: None,
         preset_exempt: false,
         shown_if: None,
+        locked_by: None,
         hints: Vec::new(),
         default_text: None,
         display_scale: None,
@@ -221,6 +222,7 @@ pub fn spec_of(d: &SettingDecl) -> SettingSpec {
         place: (d.section.tab != "mods").then(|| d.section.clone()),
         preset_exempt: d.preset_exempt,
         shown_if: d.shown_if.as_ref().map(ToString::to_string),
+        locked_by: d.locked_by.clone(),
         hints,
         default_text: d.format.default_text.as_ref().map(ToString::to_string),
         display_scale: d.format.scale,
@@ -1267,6 +1269,14 @@ impl Settings {
         Ok(p)
     }
 
+    /// The `"lockedBy"` of mod `id`'s setting `d` when it locks the row now: its other setting is on (a setting not
+    /// known locks nothing).
+    fn declared_lock<'d>(&self, storage: &Storage, id: &str, d: &'d SettingDecl) -> Option<&'d LockedBy> {
+        let l = d.locked_by.as_ref()?;
+        let (owner, key) = l.setting.split_once(':').unwrap_or((id, l.setting.as_str()));
+        self.native_get_any(storage, owner, key).is_ok_and(|v| bool::of_value(&v)).then_some(l)
+    }
+
     fn native_get_any(&self, storage: &Storage, id: &str, key: &str) -> ApiResult<SettingValue> {
         let (i, n) = self.native_spec(id, key).ok_or_else(|| unknown(key))?;
         let s = &n.specs[i];
@@ -1317,8 +1327,11 @@ impl Settings {
             std::mem::take(&mut *self.menu.shared.edits.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         for (id, key, v) in edits {
             let Some((i, n)) = self.native_spec(&id, &key) else { continue };
-            // (a locked row shows but takes no change: an edit made before it locked comes to nothing)
-            if self.locked_now.contains_key(&(id.clone(), key.clone())) {
+            // (a locked row shows but takes no change: an edit made before it locked comes to nothing; its mod's lock
+            // or its "lockedBy")
+            if self.locked_now.contains_key(&(id.clone(), key.clone()))
+                || self.declared_lock(storage, &id, &n.decls[i]).is_some()
+            {
                 continue;
             }
             let (s, ver, kept) = (n.specs[i].clone(), n.ver, Kept::of(n.decls[i].store));
@@ -1430,7 +1443,12 @@ impl Settings {
         for (id, n) in self.native.iter().filter(|(id, _)| !self.hidden.contains(*id)) {
             // (a script mod's settings with a place: a native mod's every one)
             for (d, s) in n.decls.iter().zip(&n.specs).filter(|(_, s)| !n.script || s.place.is_some()) {
-                let v = self.run_value(storage, id, n.ver, s, Kept::of(d.store));
+                let mut v = self.run_value(storage, id, n.ver, s, Kept::of(d.store));
+                // (locked by another setting: the reason, and the value it shows meanwhile; its own is kept)
+                let declared = self.declared_lock(storage, id, d);
+                if let Some(shown) = declared.and_then(|l| l.value.clone()) {
+                    v = shown;
+                }
                 // (`key`: the mod's own setting; `system/<mod>:key`: another system mod's; shown while it is on, or
                 // while its value is one of `shownIn`'s)
                 let shown = d.shown_if.as_deref().is_none_or(|other| {
@@ -1463,7 +1481,12 @@ impl Settings {
                     format: d.format.clone(),
                     default: d.default.clone(),
                     shown,
-                    locked: self.locked_now.get(&(id.clone(), d.key.to_string())).cloned().unwrap_or_default(),
+                    locked: self
+                        .locked_now
+                        .get(&(id.clone(), d.key.to_string()))
+                        .cloned()
+                        .or_else(|| declared.map(|l| l.why.clone()))
+                        .unwrap_or_default(),
                     native: d.native.clone(),
                 });
             }
@@ -1709,6 +1732,55 @@ mod tests {
     }
 
     #[test]
+    fn a_row_locked_by_another_setting_shows_its_value_and_why_while_that_one_is_on() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let mut st = storage();
+        let opts = Arc::new(MemOptions::with(&[]));
+        let mut s = Settings::new(Arc::clone(&opts) as Arc<dyn OptionsFile>, Box::new(|_, _| None));
+        let m = Arc::new(
+            parse(
+                br#"{"id":"mooki/pause","name":"P","version":"1.0.0","settings":[
+                  {"id":"pause","type":"toggle","label":"Pause","store":"options","place":{"tab":"gameplay","order":1}},
+                  {"id":"mute","type":"toggle","label":"Mute","store":"options","place":{"tab":"audio","order":1},
+                   "lockedBy":{"setting":"pause","why":"On while Pause is on.","value":true}}]}"#,
+                Reader::Player,
+            )
+            .unwrap(),
+        );
+        s.attach(&main, &mut st, "mooki/pause", &m);
+        let running = [("mooki/pause".to_owned(), Arc::clone(&m))];
+        s.fire(&main, &mut st, &running);
+        let mute = |s: &Settings| s.menu().rows().iter().find(|r| r.key == "mute").cloned().unwrap();
+        assert_eq!((mute(&s).locked.as_str(), &mute(&s).value), ("", &SettingValue::Bool(false)), "unlocked");
+        s.menu().set("mooki/pause", "pause", SettingValue::Bool(true));
+        s.fire(&main, &mut st, &running);
+        assert_eq!(mute(&s).locked, "On while Pause is on.");
+        assert_eq!(mute(&s).value, SettingValue::Bool(true), "it shows the locked value");
+        assert_eq!(opts.line("mute"), None, "its own value is kept as it was");
+        s.menu().set("mooki/pause", "mute", SettingValue::Bool(true));
+        s.fire(&main, &mut st, &running);
+        assert_eq!(opts.line("mute"), None, "the player's change of a locked row comes to nothing");
+        s.menu().set("mooki/pause", "pause", SettingValue::Bool(false));
+        s.fire(&main, &mut st, &running);
+        assert_eq!((mute(&s).locked.as_str(), &mute(&s).value), ("", &SettingValue::Bool(false)), "unlocked again");
+        // (checked when read: a reason, a value the setting takes, a setting of the mod's own)
+        for bad in [
+            r#"{"setting":"pause"}"#,
+            r#"{"setting":"pause","why":"x","value":3}"#,
+            r#"{"setting":"nope","why":"x"}"#,
+            r#"{"setting":"pause","why":"x","more":1}"#,
+        ] {
+            let text = format!(
+                r#"{{"id":"mooki/p","name":"P","version":"1.0.0","settings":[
+                  {{"id":"pause","type":"toggle","label":"Pause"}},
+                  {{"id":"mute","type":"toggle","label":"Mute","lockedBy":{bad}}}]}}"#
+            );
+            assert!(parse(text.as_bytes(), Reader::Player).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn a_locked_row_shows_why_and_takes_no_change_of_the_players() {
         host_sys::fake::reset();
         let main = MainThread::for_tests();
@@ -1771,6 +1843,7 @@ mod tests {
                 legacy_id: Some(41),
                 renamed_from: Vec::new(),
                 shown_if: None,
+                locked_by: None,
                 format: Format::PLAIN,
                 native: crate::settings::NativeUse::default(),
             },
@@ -1787,6 +1860,7 @@ mod tests {
                 legacy_id: None,
                 renamed_from: Vec::new(),
                 shown_if: Some("sprint".into()),
+                locked_by: None,
                 format: Format::PLAIN,
                 native: crate::settings::NativeUse::default(),
             },
@@ -1857,6 +1931,7 @@ mod tests {
             legacy_id: None,
             renamed_from: Vec::new(),
             shown_if: None,
+            locked_by: None,
             format: Format::PLAIN,
             native: crate::settings::NativeUse::default(),
         };

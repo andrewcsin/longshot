@@ -425,6 +425,9 @@ fn settings_write_writes_the_profile_s_file_alone_whole() {
     let d = scratch("settings-write");
     let prof = d.join("profile");
     std::fs::create_dir_all(&prof).unwrap();
+    let p2 = prof.clone();
+    let file = Coalesced::new(SETTINGS_EVERY, move |t| settings_put(&p2, t).unwrap());
+    let settings_write = |p: &std::path::Path, a: &Value| settings_write(p, a, &file);
     assert!(settings_write(&prof, &json!({ "text": "vsync=1\n" })).is_ok());
     assert_eq!(std::fs::read_to_string(prof.join("settings").join("settings.toml")).unwrap(), "vsync=1\n");
     // (the game never names the path; anything but text alone, a NUL or too much text refused)
@@ -441,17 +444,22 @@ fn settings_write_writes_the_profile_s_file_alone_whole() {
     assert_eq!(bad(json!({ "keep": "/etc/passwd" })), "bad_args");
 }
 
-/// `settings_write` is paced: a game writing in a loop gets one write every [`SETTINGS_EVERY`], each kept.
+/// `settings_write` never waits: a game writing in a loop has its newest text written, at most once a period, and
+/// the last one at the end.
 #[test]
-fn settings_writes_are_paced() {
-    let p = Pace::new(Duration::from_millis(40));
+fn settings_writes_are_coalesced_and_never_wait() {
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let s2 = seen.clone();
+    let c = Coalesced::new(Duration::from_millis(60), move |t| s2.lock().unwrap().push(t.to_owned()));
     let start = std::time::Instant::now();
-    for _ in 0..5 {
-        p.wait();
+    for k in 0..50 {
+        c.put(format!("v{k}"));
     }
-    assert!(start.elapsed() >= Duration::from_millis(160), "{:?}", start.elapsed());
-    assert!(SETTINGS_EVERY >= Duration::from_millis(100));
-    let src = include_str!("../channel.rs");
-    let arm = &src[src.find("\"settings_write\" => {").unwrap()..];
-    assert!(arm[..200].contains("shared.settings_pace.wait();"), "the op waits for its pace");
+    assert!(start.elapsed() < Duration::from_millis(50), "the op returns at once: {:?}", start.elapsed());
+    std::thread::sleep(Duration::from_millis(200));
+    let got = seen.lock().unwrap().clone();
+    assert_eq!(got, vec!["v0".to_owned(), "v49".to_owned()], "the first now, then only the newest");
+    c.put("w".into());
+    c.flush();
+    assert_eq!(seen.lock().unwrap().last().map(String::as_str), Some("w"), "nothing waiting lost at the end");
 }

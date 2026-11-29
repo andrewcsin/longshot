@@ -226,36 +226,84 @@ struct Shared {
     net_serving: Arc<AtomicBool>,
     /// The net grants' bounds, made at the first net channel and read again after `mods_changed`.
     net_bounds: std::sync::OnceLock<Arc<crate::net::Bounds>>,
-    /// `settings_write`'s pace (one every [`SETTINGS_EVERY`]).
-    settings_pace: Pace,
+    /// `settings_write`'s file, coalesced ([`SETTINGS_EVERY`]).
+    settings: Arc<Coalesced>,
     cfg: Config,
 }
 
-/// `settings_write` at most this often: a game writing in a loop (512 KiB, fsync'd each) is slowed to it, each write
-/// kept (the game writes the whole file, so none is refused and lost).
+/// `settings_write`'s file written at most this often: a game writing in a loop (512 KiB, fsync'd each) has only its
+/// newest text written, once a period, and none is lost (the game writes the whole file each time).
 const SETTINGS_EVERY: Duration = Duration::from_millis(200);
 
-/// One op at most every `every`: a call sooner waits out the rest.
-pub(crate) struct Pace {
+/// The profile's settings file written for the game, coalesced: the op returns at once; the newest text waiting is
+/// written at most once every `every` (and at the channel's end, [`Coalesced::flush`]).
+pub(crate) struct Coalesced {
     every: Duration,
-    last: Mutex<Option<std::time::Instant>>,
+    state: Mutex<CoalescedState>,
+    write: Box<dyn Fn(&str) + Send + Sync>,
 }
 
-impl Pace {
-    pub(crate) fn new(every: Duration) -> Pace {
-        Pace { every, last: Mutex::new(None) }
+#[derive(Default)]
+struct CoalescedState {
+    last: Option<std::time::Instant>,
+    pending: Option<String>,
+    flusher: bool,
+}
+
+impl Coalesced {
+    pub(crate) fn new(every: Duration, write: impl Fn(&str) + Send + Sync + 'static) -> Arc<Coalesced> {
+        Arc::new(Coalesced { every, state: Mutex::new(CoalescedState::default()), write: Box::new(write) })
     }
 
-    /// Waits until the op may go, then counts it.
-    pub(crate) fn wait(&self) {
-        let mut last = self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(at) = *last {
-            let left = self.every.saturating_sub(at.elapsed());
-            if !left.is_zero() {
-                std::thread::sleep(left);
+    fn lock(&self) -> std::sync::MutexGuard<'_, CoalescedState> {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `text` to be written: now when the last write is a period old, else kept (over any text waiting) for a
+    /// thread that writes it when the period is out. Never waits.
+    pub(crate) fn put(self: &Arc<Self>, text: String) {
+        let mut st = self.lock();
+        let due = st.last.is_none_or(|t| t.elapsed() >= self.every);
+        if due && !st.flusher {
+            st.last = Some(std::time::Instant::now());
+            drop(st);
+            (self.write)(&text);
+            return;
+        }
+        st.pending = Some(text);
+        if !st.flusher {
+            st.flusher = true;
+            let me = Arc::clone(self);
+            let spawned = std::thread::Builder::new().name("settings-write".into()).spawn(move || me.drain());
+            if spawned.is_err() {
+                self.lock().flusher = false;
+                self.flush();
             }
         }
-        *last = Some(std::time::Instant::now());
+    }
+
+    fn drain(&self) {
+        loop {
+            let left = self.lock().last.map_or(Duration::ZERO, |t| self.every.saturating_sub(t.elapsed()));
+            std::thread::sleep(left);
+            let mut st = self.lock();
+            let Some(text) = st.pending.take() else {
+                st.flusher = false;
+                return;
+            };
+            st.last = Some(std::time::Instant::now());
+            drop(st);
+            (self.write)(&text);
+        }
+    }
+
+    /// The text waiting, written now (the channel's end; before a `keep`).
+    pub(crate) fn flush(&self) {
+        let text = self.lock().pending.take();
+        if let Some(t) = text {
+            self.lock().last = Some(std::time::Instant::now());
+            (self.write)(&t);
+        }
     }
 }
 
@@ -365,7 +413,14 @@ pub fn serve_with(
         mods_watching: AtomicBool::new(false),
         net_serving: Arc::new(AtomicBool::new(false)),
         net_bounds: std::sync::OnceLock::new(),
-        settings_pace: Pace::new(SETTINGS_EVERY),
+        settings: {
+            let profile = cfg.profile.clone();
+            Coalesced::new(SETTINGS_EVERY, move |text| {
+                if let Err(e) = settings_put(&profile, text) {
+                    tracing::warn!("settings_write: {} not written ({})", launcher_profile::Layout::new(&profile).settings().display(), e.text);
+                }
+            })
+        },
         cfg,
     });
     shared.rebase();
@@ -494,8 +549,7 @@ pub fn serve_with(
             }
             "reconnect" => reconnect(&shared, id, &args),
             "settings_write" => {
-                shared.settings_pace.wait();
-                let r = Reply::of(settings_write(&shared.cfg.profile, &args));
+                let r = Reply::of(settings_write(&shared.cfg.profile, &args, &shared.settings));
                 shared.send(&r.line(Some(id)));
             }
             "save_download" => {
@@ -566,6 +620,7 @@ pub fn serve_with(
         }
     }
     shared.closed.store(true, Ordering::SeqCst);
+    shared.settings.flush();
     Served { restart_requested: shared.restart.load(Ordering::SeqCst), requests }
 }
 
@@ -577,8 +632,9 @@ const SETTINGS_MAX: usize = 512 << 10;
 /// first; or, `args.keep` "unreadable" alone, the file as it is copied beside itself as `settings.toml.unreadable`
 /// (a file the game could not read, kept before its next write replaces it). The confined game's writes in the
 /// profile's settings folder are the builder's: it reads that folder alone (docs/dev/reference/sandbox.md).
-fn settings_write(profile: &std::path::Path, args: &Value) -> Result<Value, OpError> {
+fn settings_write(profile: &std::path::Path, args: &Value, file: &Arc<Coalesced>) -> Result<Value, OpError> {
     if args.get("keep").and_then(Value::as_str) == Some("unreadable") && args.as_object().is_some_and(|o| o.len() == 1) {
+        file.flush();
         let path = launcher_profile::Layout::new(profile).settings();
         let bytes = std::fs::read(&path).map_err(|e| OpError::new("failed", e.to_string()))?;
         build_core::fsx::write_atomic(&path.with_extension("toml.unreadable"), &bytes)
@@ -592,12 +648,17 @@ fn settings_write(profile: &std::path::Path, args: &Value) -> Result<Value, OpEr
     if text.len() > SETTINGS_MAX || text.contains('\0') {
         return Err(OpError::new("refused", format!("a settings file is text of at most {SETTINGS_MAX} bytes")));
     }
+    file.put(text.to_owned());
+    Ok(json!({}))
+}
+
+/// The profile's settings file written whole and durably with `text`, its folder made first.
+fn settings_put(profile: &std::path::Path, text: &str) -> Result<(), OpError> {
     let path = launcher_profile::Layout::new(profile).settings();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| OpError::new("failed", e.to_string()))?;
     }
-    build_core::fsx::write_atomic(&path, text.as_bytes()).map_err(|e| OpError::new("failed", e.to_string()))?;
-    Ok(json!({}))
+    build_core::fsx::write_atomic(&path, text.as_bytes()).map_err(|e| OpError::new("failed", e.to_string()))
 }
 
 /// `reconnect`: a new connection for the confined game's pads (or, on Windows, files: `args.slot`), whose last one

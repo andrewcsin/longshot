@@ -315,11 +315,12 @@ hidden.
 
 Below Landlock ABI 9 (kernels before 7.1) Landlock has no right for a pathname socket, so the game would reach every
 socket of yours: the session bus (and through it `systemd --user`, which runs any program it is asked to), the system bus,
-tmux's and screen's, ssh-agent's, an emacs server's, a container engine's. As Flatpak and bubblewrap do, the game then
-hides them before it confines itself (`host/sandbox_private.h`, `host/sandbox_plan.h` `sbx_private_*`):
+tmux's and screen's, ssh-agent's, an emacs server's, a container engine's. As Flatpak and bubblewrap do, the builder then
+hides them in the game's own child, between the fork and the exec, before Landlock
+(`builder/crates/build-core/src/private_folders.rs`; its decisions mirror `host/sandbox_plan.h` `sbx_private_*`):
 
-1. after the broker has started (it stays outside, with the real folders), while the game has one thread, a helper process
-   (`fork`) makes a user and mount namespace (`unshare(CLONE_NEWUSER | CLONE_NEWNS)`), maps your user and group to
+1. the broker is started outside (with the real folders); the child (one thread, as any child of a fork) makes a user and
+   mount namespace (`unshare(CLONE_NEWUSER | CLONE_NEWNS)`), maps your user and group to
    themselves alone (`setgroups` is `deny`), and makes `/` recursively private;
 2. it mounts a private tmpfs (`longshot-private` in `/proc/self/mountinfo`) over **`/run`**, **`/tmp`** and
    **`$XDG_RUNTIME_DIR`** when that is under neither, each with its folder's mode;
@@ -331,9 +332,9 @@ hides them before it confines itself (`host/sandbox_private.h`, `host/sandbox_pl
    (`/run/udev`), the system log (`/dev/log`'s socket in `/run/systemd/journal`), nvidia-persistenced, Steam's runtime
    (`/run/host`, `/run/pressure-vessel`), NixOS's and Guix's `/run` links, the control bridge's folder, any folder a
    switch names there, and the working folder;
-4. the game joins that namespace (`setns`, the user one then the mount one), drops every capability it gave (so a game
-   taken over cannot unmount a tmpfs to see under it), and goes back to its working folder;
-5. Landlock and seccomp follow as on any kernel; seccomp then refuses every namespace call for good.
+4. Landlock follows in the same child, then the exec: the game is not user 0 in the namespace and has `no_new_privs`, so
+   the exec leaves it no capability (a game taken over cannot unmount a tmpfs to see under it); the game's seccomp filter
+   then refuses every namespace call for good.
 
 What the rules name is all Landlock lets the game read in those folders anyway (from ABI 1), so the game sees no less of
 them than before: only no socket it was not given. The session bus, the system bus and every other socket there are gone
@@ -341,9 +342,11 @@ from its view, and `DBUS_SESSION_BUS_ADDRESS` names the broker's filter (or is u
 sockets are scoped too ([above](#what-stays-open)). A socket bound back is the server's at the start: a sound server
 restarted while the game runs is reached again at the game's next start.
 
-**Whole or not at all.** The helper does every step; one that fails leaves the game as it was (the helper's namespace ends
-with it), and the log names the step. Only joining can fail half way, which a working kernel does not do: the game is
-then in a user namespace of your own ids alone, which reaches nothing more, and the log says so.
+**Whole or not at all.** The builder first does every step in a throwaway child that ends before its exec; one that
+fails there leaves nothing behind, the builder's log says why (`unshare` refused, with the system's word on user
+namespaces, or the step's error), and the game starts without them (`LONGSHOT_SANDBOX_PRIVATE` hands the reason to the
+game's held text). Only when the trial made the whole namespace is the game's own child given the plan. The game takes
+the private folders as in place only when `/proc/self/mountinfo` shows their tmpfs on every hidden folder.
 
 **A restart** from the Insert menu keeps the namespace (it comes through `execve`, its capabilities do not): the new run
 reads `/proc/self/mountinfo` for the private tmpfs on each folder and does not make it again.
@@ -595,14 +598,15 @@ and leaves something broken (a pad, a driver's cache) is what `HOS_SANDBOX=0` is
   second process made to see every native open refused).
   A confined game Windows could not load: `host/sandbox_win_diag.h` (the decisions and the report, plain C) and
   `host/sandbox_diag_windows.c` (the debug loop, run under Wine by `tests/test_sandbox_diag_wine.py`).
-- `builder/crates/build-core/src/sandbox_linux.rs`: the builder's side from ABI 9 (the rules ported from
-  `host/sandbox_plan.h`, the folders found, Landlock applied in the child before its exec, the broker started); its
-  unit tests mirror the plan's. A rule changed in one changes in the other.
-- `host/sandbox_linux.c`: finds the folders and files, makes the ones the rules name, applies the plan (below ABI 9, or
-  where the builder could not), keeps the log lines; `builder_confined` is what is left when the builder confined it. `host/sandbox_private.h`: the private folders below ABI 9 (the namespace, made by a helper process and joined);
-  their decisions (the folders hidden, the paths bound back, the session bus's address, the gate, the held reason) are
-  `host/sandbox_plan.h`'s `sbx_private_*`, and `tests/test_sandbox_linux.py` runs the real namespace in a child process
-  over folders of its own where the system allows one. `tests/test_sandbox_linux.py` builds it over a stand-in kernel; `tests/test_sandbox_save_folders.py` holds the
+- `builder/crates/build-core/src/sandbox_linux.rs`: the confinement, from ABI 1 (the rules ported from
+  `host/sandbox_plan.h`, the folders found and made, Landlock applied in the child before its exec, the broker
+  started); its unit tests mirror the plan's. A rule changed in one changes in the other.
+  `builder/crates/build-core/src/private_folders.rs`: the private folders below ABI 9 (planned in the builder, tried in
+  a throwaway child, made in the game's child before Landlock).
+- `host/sandbox_linux.c`: the game's part alone: the builder's word checked with the kernel, the broker adopted, the
+  session bus through its filter, the seccomp filter, the held reason and the log lines. It never confines its own
+  files: where the builder did not, they stay open and a player's script is held. `tests/test_sandbox_linux.py` builds it
+  over a stand-in kernel; `tests/test_sandbox_save_folders.py` holds the
   user folder's list to what `host/nn_fs.c` and `host/input_movie.c` write.
 - `host/hos_main.c`: where the sandbox starts (`main()`), where the user folder is chosen before it (`user_dir_early`),
   and where the game side is told (`game_set_confined`).

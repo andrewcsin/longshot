@@ -149,8 +149,8 @@ mod imp {
         }
         // (the game dies with the builder: PR_SET_PDEATHSIG, child.rs's tie; the builder is the game)
         tie(cmd);
-        // (the game confined by the builder from Landlock ABI 9: crate::sandbox_linux; a start that fails with it
-        // is tried once more without, the game then confining itself)
+        // (the game confined by the builder: crate::sandbox_linux, the private folders below Landlock ABI 9; a start
+        // that fails with it is tried once more without, its files then open and the game's seccomp alone)
         let mut sandbox = crate::sandbox_linux::confine(cmd);
         for note in sandbox.iter().flat_map(|s| s.notes.iter()) {
             tracing::info!("{note}");
@@ -159,7 +159,7 @@ mod imp {
             Ok(c) => c,
             Err(e) => match sandbox.take() {
                 Some(s) => {
-                    tracing::warn!("sandbox: the game did not start confined by the builder ({e}): it confines itself");
+                    tracing::warn!("sandbox: the game did not start confined by the builder ({e}): its files stay open (seccomp alone)");
                     s.withdraw(cmd);
                     cmd.spawn()?
                 }

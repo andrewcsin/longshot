@@ -5,11 +5,12 @@
 //!   rules for the folders and files the game uses, as host/sandbox_plan.h has them (its tests are mirrored below).
 //! - **The input** ([`gather`]): the folders found as host/sandbox_linux.c finds them, from the game's environment and
 //!   arguments, the folders and files it writes made first (a rule names what is there).
-//! - **The confinement** ([`confine`]): from ABI 9 only. The ruleset is made and every rule added in the builder before
+//! - **The confinement** ([`confine`]): from ABI 1. The ruleset is made and every rule added in the builder before
 //!   the fork (adding rules restricts nobody); between the fork and the exec the child only sets `no_new_privs` and
-//!   calls `landlock_restrict_self`, both async-signal-safe system calls. Below ABI 9 the private folders (a user and
-//!   mount namespace made before Landlock, which forbids a mount once in place) are still the game's own, so the game
-//!   confines itself there as before; so too when anything here fails (the game's own path is the fallback).
+//!   calls `landlock_restrict_self`, both async-signal-safe system calls. Below ABI 9 the private folders
+//!   ([`crate::private_folders`]: a user and mount namespace, made before Landlock, which forbids a mount once in
+//!   place) come first in the same child. The game no longer confines itself: when anything here fails, its files
+//!   stay open and the game adds only its seccomp filter (a player's script then waits).
 //! - **The broker**: a confined game cannot start an unconfined one, so the builder starts it (`<game> --broker 3
 //!   <game folder> <trust file>`, without `LD_PRELOAD`), hands the game its end (`LONGSHOT_BROKER_FD`, the restart's
 //!   adoption), and makes its filter's folder (`LONGSHOT_BUS_DIR`) for the rule that names it.
@@ -66,7 +67,7 @@ pub const SCOPE_SIGNAL: u64 = 1 << 1;
 pub const RESTRICT_TSYNC: u32 = 1 << 3;
 /// The newest ABI known: a newer kernel is asked for no more.
 pub const ABI_KNOWN: i32 = 9;
-/// The ABI from which the builder confines the game itself (RESOLVE_UNIX: no private folders needed).
+/// The ABI from which no private folders are needed (RESOLVE_UNIX).
 pub const ABI_BUILDER: i32 = 9;
 
 /// The rights a rule on a file (not a folder) may carry.
@@ -84,6 +85,9 @@ const PATH_MAX: usize = 4096;
 
 /// What the game was told to tell the builder's confinement by (host/sandbox_linux.c builder_confined).
 pub const BY_BUILDER_VAR: &str = "LONGSHOT_SANDBOX_BY_BUILDER";
+/// What became of the private folders, `<status> <errno>` (host/sandbox_plan.h `SBX_PRIVATE_*`): the game's held
+/// reason. Its own check of the kernel (`/proc/self/mountinfo`) decides whether they hold.
+pub const PRIVATE_VAR: &str = "LONGSHOT_SANDBOX_PRIVATE";
 
 /// `HOS_SANDBOX`'s value, as host/sandbox_plan.h sbx_mode_of reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -546,10 +550,10 @@ fn env_file_of(env: &Env, program: &Path) -> Option<(PathBuf, bool)> {
     }
     let in_profile =
         var(env, "LONGSHOT_PROFILE").filter(|p| !p.is_empty()).map(|p| Path::new(p).join("longshot_env.txt"));
-    if let Some(p) = in_profile {
-        if p.exists() {
-            return Some((p, false));
-        }
+    if let Some(p) = in_profile
+        && p.exists()
+    {
+        return Some((p, false));
     }
     let dir = program.parent()?;
     [dir.join("config/longshot_env.txt"), dir.join("longshot_env.txt")]
@@ -1165,9 +1169,9 @@ pub fn landlock_abi() -> i32 {
 }
 
 /// The game started by `cmd` confined by the builder, when it should be: `HOS_SANDBOX` not off, the kernel's
-/// Landlock ABI 9 or later, not the shader preparation. Its rules are made and added now; between the fork and the
-/// exec `cmd`'s child only sets no_new_privs and restricts itself. `None`: the game confines itself as before
-/// (below ABI 9, the private folders) or not at all (off), the reason in the log.
+/// Landlock ABI 1 or later, not the shader preparation. Its rules are made and added now; between the fork and the
+/// exec `cmd`'s child makes the private folders (below ABI 9), sets no_new_privs and restricts itself. `None`: not
+/// confined (off, no Landlock, or a failure), the reason in the log; the game then adds only its seccomp filter.
 #[must_use]
 pub fn confine(cmd: &mut std::process::Command) -> Option<Confinement> {
     let mut env = env_of(cmd);
@@ -1183,16 +1187,14 @@ pub fn confine(cmd: &mut std::process::Command) -> Option<Confinement> {
         return None; // (the preparation runs no game: host/hos_main.c leaves it unconfined)
     }
     let abi = landlock_abi().min(ABI_KNOWN); // (a newer kernel is asked for no more than this file knows)
-    if abi < ABI_BUILDER {
-        tracing::info!(
-            "sandbox: Landlock ABI {abi}: the game confines itself (the private folders come before Landlock)"
-        );
+    if abi < 1 {
+        tracing::warn!("sandbox: no Landlock in this kernel: files and folders are not confined (the game adds seccomp)");
         return None;
     }
     match prepare(cmd, &env, &args, abi) {
         Ok(c) => Some(c),
         Err(e) => {
-            tracing::warn!("sandbox: the builder could not confine the game ({e}): the game confines itself");
+            tracing::warn!("sandbox: the builder could not confine the game ({e}): its files stay open (the game adds seccomp)");
             None
         }
     }
@@ -1217,7 +1219,9 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
     notes.extend(more);
     let tmp = private_tmp();
     input.writable.extend(tmp.clone());
-    let plan = AbiPlan::new(abi, false);
+    let private_status = if abi < ABI_BUILDER { private_folders(&input, env, &cwd, &program, &mut notes) } else { Err((1, 0)) };
+    let private = private_status.as_ref().ok().cloned();
+    let plan = AbiPlan::new(abi, private.is_some());
     let (list, dropped) = rules(&input, plan.fs);
     if dropped > 0 {
         return Err(format!("{dropped} rules had too long a path"));
@@ -1295,6 +1299,9 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
     let mut vars = vec![BY_BUILDER_VAR];
     let mut changed = Vec::new();
     cmd.env(BY_BUILDER_VAR, abi.to_string());
+    let (status, err) = private_status.as_ref().map_or_else(|e| *e, |_| (0, 0));
+    cmd.env(PRIVATE_VAR, format!("{status} {err}"));
+    vars.push(PRIVATE_VAR);
     if plan.scoped & SCOPE_ABSTRACT_UNIX != 0
         && let Some(d) = var(env, "DISPLAY").and_then(|d| x11_path_display(d.as_bytes()))
     {
@@ -1323,6 +1330,10 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
             if !child_on.load(std::sync::atomic::Ordering::Relaxed) {
                 return Ok(());
             }
+            // (the private folders first: Landlock forbids a mount once in place)
+            if let Some(p) = &private {
+                p.enter()?;
+            }
             if hand >= 0 && libc::fcntl(hand, libc::F_SETFD, 0) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -1337,6 +1348,76 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
         });
     }
     Ok(Confinement { _ruleset: ruleset, game_end, broker, bus_dir, on, abi, notes, vars, changed })
+}
+
+/// Below ABI 9, the private folders planned and tried in a throwaway child. `Err`: host/sandbox_plan.h's
+/// `SBX_PRIVATE_*` status and errno (the reason in `notes`), handed to the game for its held reason
+/// (`LONGSHOT_SANDBOX_PRIVATE`): a player's script then waits.
+fn private_folders(
+    input: &Input,
+    env: &Env,
+    cwd: &Path,
+    program: &Path,
+    notes: &mut Vec<String>,
+) -> Result<std::sync::Arc<crate::private_folders::Plan>, (i32, i32)> {
+    use crate::private_folders as pf;
+    let hidden = pf::hidden_dirs(input.xdg_runtime_dir.as_deref());
+    let mut not = |status: i32, err: i32, why: String| {
+        notes.push(format!(
+            "sandbox: no private folders ({why}): the session bus and the user's local services stay in reach"
+        ));
+        Err((status, err))
+    };
+    match pf::bus_reach(var(env, "DBUS_SESSION_BUS_ADDRESS").map(OsStr::as_bytes), &hidden) {
+        pf::Bus::Elsewhere => return not(2, 0, "the session bus is outside the folders hidden".into()),
+        pf::Bus::Abstract if landlock_abi() < 6 => {
+            return not(3, 0, "the session bus is an abstract socket, which Landlock scopes from ABI 6".into());
+        }
+        _ => {}
+    }
+    // SAFETY: geteuid has no precondition and cannot fail.
+    #[allow(unsafe_code)]
+    let euid = unsafe { libc::geteuid() };
+    if euid == 0 {
+        return not(4, 0, "the game runs as root".into());
+    }
+    // (every path the rules name, with every right, where each leads when it is a link, and the working folder)
+    let (all, dropped) = rules(input, !0);
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for r in &all {
+        paths.push(r.path.clone());
+        if let Ok(real) = std::fs::canonicalize(&r.path)
+            && real != r.path
+        {
+            paths.push(real);
+        }
+    }
+    paths.push(cwd.to_path_buf());
+    let Some(binds) = pf::binds(&paths, &hidden).filter(|_| dropped == 0) else {
+        return not(9, 0, "too many paths to bind back".into());
+    };
+    let plan = match pf::Plan::new(&hidden, &binds) {
+        Ok(p) => std::sync::Arc::new(p),
+        Err(e) => return not(9, 0, e),
+    };
+    match plan.probe(program) {
+        Ok(()) => {}
+        Err(pf::Failed::Unshare(e)) => {
+            return not(6, e, format!("{}; {}", std::io::Error::from_raw_os_error(e), pf::why_refused()));
+        }
+        Err(pf::Failed::Step(e)) => {
+            return not(7, e, format!("a step failed: {}", std::io::Error::from_raw_os_error(e)));
+        }
+        Err(pf::Failed::Trial(t)) => return not(7, 0, t),
+    }
+    let list: Vec<String> = hidden.iter().map(|h| h.display().to_string()).collect();
+    notes.push(format!(
+        "sandbox: the private folders: {} hidden (a user and mount namespace of the game's own), {} paths bound back",
+        list.join(", "),
+        plan.bound.len()
+    ));
+    notes.extend(plan.bound.iter().map(|b| format!("sandbox: bound back {}", b.display())));
+    Ok(plan)
 }
 
 fn next_id() -> u32 {
@@ -1407,7 +1488,7 @@ impl Confinement {
     }
 
     /// The confinement taken back before a start that failed with it: `cmd`'s child neither confined nor told so, the
-    /// broker ended. The game then confines itself.
+    /// broker ended. The game's files then stay open (its seccomp alone).
     pub fn withdraw(mut self, cmd: &mut std::process::Command) {
         self.on.store(false, std::sync::atomic::Ordering::Relaxed);
         for v in &self.vars {
@@ -1719,7 +1800,7 @@ mod tests {
     #[test]
     fn a_game_started_from_abi_9_is_confined_before_its_exec() {
         if landlock_abi() < ABI_BUILDER {
-            return; // (an older kernel: the game confines itself)
+            return; // (an older kernel: the private folders too, which this test does not make)
         }
         let root = std::env::temp_dir().join(format!("l-sbx-run-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

@@ -675,7 +675,7 @@ static int env_sandbox_own(const char *name) {
            !strcmp(name, "LONGSHOT_SANDBOX_NOTE") || !strcmp(name, "LONGSHOT_SANDBOX_USER") ||
            !strcmp(name, "LONGSHOT_SANDBOX_PROBE") || !strcmp(name, "LONGSHOT_NUP_HANDLE") ||
            !strcmp(name, "LONGSHOT_SANDBOX_NEEDS") || !strcmp(name, "LONGSHOT_SANDBOX_BY_BUILDER") ||
-           !strcmp(name, "LONGSHOT_BUS_DIR");
+           !strcmp(name, "LONGSHOT_SANDBOX_PRIVATE") || !strcmp(name, "LONGSHOT_BUS_DIR");
 }
 static int env_line_allowed(const char *name, const char *value) {
     static const char *const prefixes[] = {"RX_", "HOS_", "LONGSHOT_", "EDEN_", "NVN_", "SDL_"};

@@ -7395,9 +7395,10 @@ bool turf_populate(VkCommandBuffer cmd, const NvnState& s, const Stage& stage, u
     const Limits limits{std::min(list.policy.capacity(), sim_turf_max_records(false, align)),
                         pool_capacities[0], pool_capacities[1]};
     budget = limits.capacity();
-    const auto [quota_value, reach_value] = settings.load(std::memory_order_relaxed);
+    population.auto_fade_key = settings_key.load(std::memory_order_relaxed);
+    const auto [quota_value, reach_value, fade_start] = unpack_settings(population.auto_fade_key);
     const float radius = static_cast<float>(reach_value);
-    population.auto_fade_key = static_cast<uint32_t>(quota_value * max_reach + reach_value);
+    const float fade_start_fraction = static_cast<float>(fade_start) / 100.0f;
     {
         std::lock_guard lock(sim_turf_workload_mu);
         population.fade_power = sim_turf_auto_fade.begin(population.auto_fade_key, texture_frame_no() + 1);
@@ -7416,7 +7417,7 @@ bool turf_populate(VkCommandBuffer cmd, const NvnState& s, const Stage& stage, u
                                     actor_valid ? static_cast<uint32_t>(quota_value) : 0u,
                                     budget, static_cast<uint32_t>(prefix / 4 + 4),
                                     static_cast<uint32_t>(prefix / 4), 0};
-    controls.fade_power = static_cast<float>(population.fade_power);
+    controls.fade_power = applied_fade_power(population.fade_power);
     const VkDescriptorBufferInfo terrain = actor_valid && valid_pitch ? turf_terrain(s, stage, controls)
                                                                      : VkDescriptorBufferInfo{};
     if (actor_valid && !terrain.buffer) {

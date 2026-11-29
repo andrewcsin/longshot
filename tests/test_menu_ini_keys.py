@@ -80,6 +80,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "game_speed": "&opts.realtime",
     "grass_distance": "&opts.grass_distance",
     "sim_turf_actor_blades": "&turf_density",
+    "sim_turf_actor_fade_start": "&turf_fade_start",
     "sim_turf_actor_preset": "&turf_preset",
     "sim_turf_actor_reach": "&turf_reach",
     "gpu_device": "&opts.gpu_device",

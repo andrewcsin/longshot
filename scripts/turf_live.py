@@ -15,6 +15,7 @@ from longshot_bridge import Bridge, Failed, check
 SETTINGS = {
     "blades": "sim_turf_actor_blades",
     "reach": "sim_turf_actor_reach",
+    "fade_start": "sim_turf_actor_fade_start",
 }
 PRESET_KEY = "sim_turf_actor_preset"
 PRESET_NAMES = ("Off", "Low", "Default", "High", "Max")
@@ -104,7 +105,8 @@ def control_window(socket):
     preset_box.grid(row=0, column=1, columnspan=2, sticky="ew")
 
     def preset_changed(_event):
-        pending.clear()
+        pending.pop("blades", None)
+        pending.pop("reach", None)
         pending["preset"] = preset_box.current()
 
     preset_box.bind("<<ComboboxSelected>>", preset_changed)
@@ -112,6 +114,7 @@ def control_window(socket):
     rows = (
         ("blades", "Density", 0, 150, 29),
         ("reach", "Reach in game units", 1, 100, 41),
+        ("fade_start", "Fade start (% of Reach)", 0, 43, 43),
     )
     for index, (name, label, low, high, default) in enumerate(rows, 1):
         fields[name] = tk.StringVar(value=str(default))
@@ -161,8 +164,8 @@ def control_window(socket):
         if counters["mesh"] > mesh_limit:
             submitted = counters["mesh_submitted"]
             lines.append(f"Largest mesh pool submitted   {100 * submitted / mesh_limit:.2f}%   ({submitted:,} / {mesh_limit:,})")
-        fade_power = counters.get("fade_power", 1)
-        lines.append(f"Auto GPU ceiling active   Fade exponent {fade_power}" if fade_power > 1 else "Auto GPU ceiling standing by")
+        adjustment = counters.get("fade_power", 1) - 1
+        lines.append(f"Auto GPU ceiling active   Adjustment level {adjustment}" if adjustment else "Auto GPU ceiling standing by")
         usage.set("\n".join(lines))
 
     def poll():
@@ -212,7 +215,7 @@ def main():
     parser.add_argument("--gui", action="store_true", help="open the live settings window")
     parser.add_argument("--preset", type=str.title, choices=PRESET_NAMES)
     for name in SETTINGS:
-        parser.add_argument("--" + name, type=int)
+        parser.add_argument("--" + name.replace("_", "-"), type=int)
     args = parser.parse_args()
     if args.gui:
         control_window(args.socket)

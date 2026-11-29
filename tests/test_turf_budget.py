@@ -76,11 +76,14 @@ int main() {
         }
         return count;
     };
-    constexpr float fade_start = mkwvk::sim_turf_population::fade_start_fraction;
+    constexpr float fade_start = mkwvk::sim_turf_population::default_settings.fade_start / 100.0f;
     static_assert(fade_start == 0.43f);
+    pc.fade_power = mkwvk::sim_turf_population::applied_fade_power(1);
     const uint near_fade = requested(0.06f);
     const uint far_fade = requested(fade_start);
     assert(near_fade < far_fade * 4 / 5);
+    pc.fade_start_fraction = 0.0f;
+    assert(density_at(0.0f) == 80.0f && density_at(0.01f) < 80.0f && density_at(1.0f) == 0.0f);
 
     // A narrow footprint uses a quarter of the blades for half the radius.
     pc.patch_radius_min = 0.0f;
@@ -102,7 +105,8 @@ int main() {
     pc.fade_start_fraction = fade_start;
     assert(blade_count(footprint_density(density_at(fade_start), full_radius), 0) == 150);
     assert(density_at(0.5f) < 150.0f);
-    assert(blade_count(footprint_density(density_at((fade_start + 1.0f) * 0.5f), full_radius), 0) == 75);
+    assert(blade_count(footprint_density(density_at((fade_start + 1.0f) * 0.5f), full_radius), 0) == 63);
+    assert(density_at(1.0f) == 0.0f);
     assert(blade_count(footprint_density(density_at(fade_start), smallest), 0) == 18);
     pc.quota = 16;
     assert(blade_count(footprint_density(16.0f, smallest), 0) == 5);
@@ -141,26 +145,34 @@ int main() {
     static_assert(matching_preset({150, 50}) == 3);
     static_assert(matching_preset({150, 100}) == preset_count - 1);
     static_assert(matching_preset({70, 35}) == custom_preset);
+    static_assert(matching_preset({29, 41, 12}) == matching_preset(default_settings));
+    static_assert(preset_settings(4, {29, 41, 12}).fade_start == 12);
     static_assert(step_preset(custom_preset, 1) == 0 && step_preset(custom_preset, -1) == preset_count - 1);
     static_assert(step_preset(0, -1) == preset_count - 1 && step_preset(preset_count - 1, 1) == 0);
+    constexpr auto key = pack_settings(default_settings);
+    constexpr auto earlier_start = pack_settings({29, 41, 12});
+    static_assert(key != earlier_start && pack_settings({0, 1, 0}) != 0);
+    constexpr auto decoded = unpack_settings(earlier_start);
+    static_assert(decoded.density == 29 && decoded.reach == 41 && decoded.fade_start == 12);
+    static_assert(applied_fade_power(2) > applied_fade_power(1));
     AutoFade fade;
-    assert(fade.begin(1, 100) == 1);
-    fade.observe(1, 1, 100, limit - 1, limit);
-    fade.observe(1, 1, 101, limit, limit);
-    assert(fade.begin(1, 102) == 1 && fade.trigger_groups == 0);
-    fade.observe(1, 1, 102, limit + 1, limit);
-    assert(fade.begin(1, 103) == 2 && fade.trigger_groups == limit + 1);
-    fade.observe(1, 1, 102, 70'000, limit);  // queued sample from the old curve
-    assert(fade.begin(1, 103) == 2);
+    assert(fade.begin(key, 100) == 1);
+    fade.observe(key, 1, 100, limit - 1, limit);
+    fade.observe(key, 1, 101, limit, limit);
+    assert(fade.begin(key, 102) == 1 && fade.trigger_groups == 0);
+    fade.observe(key, 1, 102, limit + 1, limit);
+    assert(fade.begin(key, 103) == 2 && fade.trigger_groups == limit + 1);
+    fade.observe(key, 1, 102, 70'000, limit);  // queued sample from the old curve
+    assert(fade.begin(key, 103) == 2);
     for (uint frame : {281u, 461u, 10'000u}) {
-        fade.observe(1, 2, frame, 30'000, limit);
-        assert(fade.begin(1, frame + 1) == 2);
+        fade.observe(key, 2, frame, 30'000, limit);
+        assert(fade.begin(key, frame + 1) == 2);
     }
-    fade.observe(1, 2, 10'001, limit + 50, limit);
-    assert(fade.begin(1, 10'002) == 3 && fade.trigger_groups == limit + 1);
-    assert(fade.begin(2, 10'003) == 1);
-    fade.observe(1, 1, 10'003, limit + 1, limit);  // queued sample from the old settings
-    assert(fade.begin(2, 10'004) == 1 && fade.trigger_groups == 0);
+    fade.observe(key, 2, 10'001, limit + 50, limit);
+    assert(fade.begin(key, 10'002) == 3 && fade.trigger_groups == limit + 1);
+    assert(fade.begin(earlier_start, 10'003) == 1);
+    fade.observe(key, 1, 10'003, limit + 1, limit);  // queued sample from the old settings
+    assert(fade.begin(earlier_start, 10'004) == 1 && fade.trigger_groups == 0);
     std::puts("PASS: percentage fade, footprint scaling, storage capacity, and automatic workgroup ceiling");
 }
 """

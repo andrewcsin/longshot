@@ -16,10 +16,12 @@ inline constexpr uint32_t max_blades_per_patch = 150;
 inline constexpr int default_density = 29;
 inline constexpr int default_reach = 41;
 inline constexpr int max_reach = 100;
-inline constexpr float fade_start_fraction = 0.43f;
+inline constexpr int max_fade_start = 43;
+inline constexpr float base_fade_power = 1.25f;
 
 struct Settings {
     int density, reach;
+    int fade_start = max_fade_start;
 };
 
 struct Preset {
@@ -40,7 +42,7 @@ inline constexpr int custom_preset = -1;
 
 constexpr Settings preset_settings(int preset, Settings current) {
     const Settings chosen = presets[preset].settings;
-    return {chosen.density, chosen.reach ? chosen.reach : current.reach};
+    return {chosen.density, chosen.reach ? chosen.reach : current.reach, current.fade_start};
 }
 
 constexpr int matching_preset(Settings current) {
@@ -56,7 +58,22 @@ constexpr int step_preset(int current, int direction) {
     return (current + direction + preset_count) % preset_count;
 }
 
-inline std::atomic<Settings> settings{default_settings};
+// Publish the sliders together and use the same value to identify workgroup samples for this curve.
+constexpr uint32_t pack_settings(Settings value) {
+    static_assert(max_blades_per_patch <= 255 && max_reach <= 255 && max_fade_start <= 255);
+    return (static_cast<uint32_t>(value.density) << 16) |
+           (static_cast<uint32_t>(value.reach) << 8) | static_cast<uint32_t>(value.fade_start);
+}
+
+constexpr Settings unpack_settings(uint32_t key) {
+    return {static_cast<int>(key >> 16), static_cast<int>((key >> 8) & 0xff), static_cast<int>(key & 0xff)};
+}
+
+inline std::atomic<uint32_t> settings_key{pack_settings(default_settings)};
+
+constexpr float applied_fade_power(uint32_t automatic_power) {
+    return base_fade_power + static_cast<float>(automatic_power - 1);
+}
 
 struct Limits {
     uint32_t blade_list;

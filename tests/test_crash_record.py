@@ -157,7 +157,11 @@ def build(cc, temp, glue, threads, main):
         "RECORD_EXCEPTION": block(glue, "static void record_exception("),
         "FATAL_ADAPTER": block(glue, "void hos_crash_record_fatal("),
         "REPORT_FATAL": block(glue, "static LONG CALLBACK report_fatal("),
-        "HOS_LOG": "\n".join((levels, block(threads, "static const char *log_level_tag("),
+        # (the log's tee as the game has it: hos_vlog and hos_fatal copy each line to it)
+        "HOS_LOG": "\n".join((levels, threads[threads.index("#ifdef _WIN32\nstatic HANDLE log_tee_h;"):
+                                               threads.index("static void log_tee_write(")],
+                               block(threads, "static void log_tee_write("),
+                               block(threads, "static const char *log_level_tag("),
                                block(threads, "static void hos_vlog("), block(threads, "void hos_log("),
                                block(threads, "void hos_log_at("))),
         "HOS_FATAL": block(threads, "void hos_fatal("),

@@ -256,6 +256,10 @@ bool set_game_language(int index) {
     return true;
 }
 const char* game_language_choice() { return game_language_chosen().empty() ? nullptr : game_language_chosen().c_str(); }
+bool game_language_saved() {
+    return !game_language_chosen().empty() && same_code(settings_language(), game_language_chosen().c_str());
+}
+void game_language_restore(const std::string& code) { game_language_chosen() = code; }
 
 int lang_now() {
     if (opts.menu_lang > 0) return std::clamp(opts.menu_lang - 1, 0, menu_i18n::kLangCount - 1);

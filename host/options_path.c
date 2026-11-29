@@ -110,7 +110,8 @@ static void language_line(const char *path, char *out, size_t cap) {
     fclose(f);
 }
 
-/* from's settings into to with the line added after them, whole or not at all: whether they are there */
+/* from's settings into to with the line added after them, whole or not at all: whether they are there. A read that fails
+   part way writes nothing (to is left as it was, and the next start copies again), never a cut copy */
 static int copy_adding(const char *from, const char *to, const char *line) {
     FILE *f = fopen(from, "rb");
     if (!f) return 0;
@@ -124,7 +125,12 @@ static int copy_adding(const char *from, const char *to, const char *line) {
             else text = more, cap *= 2;
         }
     }
+    const int failed = ferror(f);
     fclose(f);
+    if (failed) {
+        free(text);
+        return 0;
+    }
     const size_t k = strlen(line);
     char *whole = text ? (char *)realloc(text, n + k + 2) : NULL;
     if (!whole) {

@@ -38,6 +38,11 @@ bool set_game_language(int index);
 /// The settings' game_language= to write: the player's choice (the settings' at the start, or set_game_language's since), or
 /// nullptr while there is none (the build's language.txt decides, and no line is written)
 const char* game_language_choice();
+/// Whether the settings file holds the player's choice as its game_language= (read back from the file after a save: a save
+/// that could not write it, a read-only file or a full disk, leaves the line it had)
+bool game_language_saved();
+/// The player's choice put back to `code` ("": none, the build's language.txt decides), after a save that did not keep a new one
+void game_language_restore(const std::string& code);
 /// The languages' names the Game language and Menu language rows showed (game_lang_name, lang_name) since the last call, as
 /// {code, name}: those with letters past Latin (Русский, 日本語, 한국어, 简体中文 ...), each once. vk_imgui.cpp merges in a font
 /// of their letters when the menu's fonts lack them, whatever language the menu is in

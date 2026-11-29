@@ -637,18 +637,39 @@ pub fn folder_language(out: &Path) -> Option<&'static str> {
 /// The settings' key the player's choice of language is kept in (host/nn_applet.c reads it over language.txt).
 pub const GAME_LANGUAGE_KEY: &str = "game_language";
 
-/// Before a build writes `language` into the game folder `out`, whose language.txt names another one: the player chose that one
-/// in the game's menu while the game kept the choice in language.txt alone (a game from before game_language=). It is put in
-/// the profile's settings.ini as its game_language=, which the game reads over language.txt, so the update keeps it. Not when
-/// the file has a game_language= already (the player's choice since), nor when the profile has no settings yet (the game
-/// copies a game folder's into it once, host/options_path.c). Whether it was put there.
-pub fn keep_chosen_language(out: &Path, profile: &Path, language: &str) -> Result<bool> {
-    let Some(chosen) = folder_language(out).filter(|chosen| *chosen != language) else {
+/// The feature (game/features.txt, the build record's `features`) of a game that keeps the player's language in the settings
+/// (game_language=): its menu never writes language.txt, which is then the build's alone.
+pub const GAME_LANGUAGE_FEATURE: &str = "game_language";
+
+/// The language the menu of a game from before game_language= may have chosen: game folder `out`'s language.txt, as the
+/// folder is before a build changes it (read before the install, which can move a flat folder's language.txt out of
+/// reach: config/ is looked in once data/image.bin is there). None when the folder's record says its game keeps the
+/// choice in the settings ([`GAME_LANGUAGE_FEATURE`]): its language.txt is the build's, never a choice.
+pub fn menu_language(out: &Path) -> Option<&'static str> {
+    if Record::read(out).is_ok_and(|r| r.features.iter().any(|f| f == GAME_LANGUAGE_FEATURE)) {
+        return None;
+    }
+    folder_language(out)
+}
+
+/// Before a build writes `language` into a game folder whose game, from before game_language=, kept the player's choice of
+/// language in language.txt alone (`old`: [`menu_language`], read before the build changed the folder) and that names
+/// another one: it is put in the profile's settings.ini as its game_language=, which the game reads over language.txt, so
+/// the update keeps it. Only the first build by a game that has game_language= does this (a later one's folder has the
+/// feature in its record), so the build's own language is taken for a choice once at most, and a launcher that knows the
+/// line (LongshotLauncher#364) writes the build's language over it after the build when it was asked for another. Not when
+/// the file has a game_language= already (the player's choice since) or cannot be read. A profile with no settings.ini
+/// gets one with that line alone: the game still copies a game folder's settings into it once (host/options_path.c). Whether
+/// it was put there.
+pub fn keep_chosen_language(old: Option<&str>, profile: &Path, language: &str) -> Result<bool> {
+    let Some(chosen) = old.filter(|chosen| *chosen != language) else {
         return Ok(false);
     };
     let settings = profile.join(launcher_profile::SETTINGS);
-    let Ok(text) = std::fs::read_to_string(&settings) else {
-        return Ok(false);
+    let text = match std::fs::read_to_string(&settings) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return Ok(false),
     };
     if text.lines().any(|l| l.split('=').next().map(str::trim) == Some(GAME_LANGUAGE_KEY)) {
         return Ok(false);

@@ -430,6 +430,8 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     let _game_lock = build_core::lock::GameLock::take(&p.out)?;
     fsx::write_if_changed(&p.work.dir.join(layout::GAME_NOTE), p.out.display().to_string().as_bytes())?;
     let language = language(o, &p.out)?;
+    // (the language an older game's menu may have chosen, read now: the install below can move a flat folder's layout)
+    let menu_language = folder::menu_language(&p.out);
     disk_warnings(st, p, r);
     st.game.check_writable(&p.out)?;
     r.log(format!(
@@ -735,7 +737,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     // (the language the player chose in the game, which a game from before kept in language.txt alone: into the profile's
     // settings first, which the game reads over language.txt, so this build's language.txt does not undo it)
     if let Some(profile) = &o.profile
-        && folder::keep_chosen_language(&p.out, profile, language)?
+        && folder::keep_chosen_language(menu_language, profile, language)?
     {
         r.log(format!(
             "the game's language chosen in its menu kept in the profile's settings ({}), over this build's {language}",

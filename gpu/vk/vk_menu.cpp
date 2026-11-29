@@ -5039,12 +5039,24 @@ void game_lang_tick() {
     const bool on_row = open_now.load() && page == 0 && cur_tab == rows[row].tab &&
                         tab_row_to_global(cur_tab, tab_selected[cur_tab]) == row;
     if (on_row) return;
+    const char* was = i18n::game_language_choice();
+    const std::string before = was ? was : "";
     if (!i18n::set_game_language(opts.game_lang)) {
         opts.game_lang = i18n::game_lang_index();
         menu_refresh = true;
         return;
     }
     save();
+    // (read back: a save that could not write the settings (a read-only file, a full disk, no settings file this run: save
+    // logs why) puts the choice and the row back, so the row never shows a language the next start would not have)
+    if (!i18n::game_language_saved()) {
+        i18n::game_language_restore(before);
+        opts.game_lang = i18n::game_lang_index();
+        menu_refresh = true;
+        logf("menu: the settings could not be saved: the game language at the next start stays %s",
+             i18n::game_lang_code(opts.game_lang));
+        return;
+    }
     logf("menu: the game language at the next start is %s (game_language in the settings)", i18n::game_lang_code(opts.game_lang));
 }
 

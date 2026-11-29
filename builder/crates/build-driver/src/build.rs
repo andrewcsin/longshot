@@ -737,10 +737,11 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     // (the language the player chose in the game, which a game from before kept in language.txt alone: into the profile's
     // settings first, which the game reads over language.txt, so this build's language.txt does not undo it)
     if let Some(profile) = &o.profile
-        && folder::keep_chosen_language(menu_language, profile, language)?
+        && folder::keep_chosen_language(menu_language, profile)?
     {
         r.log(format!(
-            "the game's language chosen in its menu kept in the profile's settings ({}), over this build's {language}",
+            "the game's language chosen in its menu ({}) kept in the profile's settings ({}), this build's being {language}",
+            menu_language.unwrap_or_default(),
             folder::GAME_LANGUAGE_KEY
         ));
     }

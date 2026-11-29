@@ -224,11 +224,18 @@ std::string& game_language_chosen() {
     static std::string lang = settings_language();
     return lang;
 }
-/// The game's language at its next start, the Game language row's: the choice, else language.txt's, else the one it runs in
-std::string game_language_next() {
-    if (!game_language_chosen().empty()) return game_language_chosen();
-    const std::string txt = read_language_txt();
-    return txt.empty() ? game_language_started() : txt;
+/// The game's language at its next start while the player has chosen none: language.txt's (the build's), else the one it runs
+/// in. Read once: game_lang_tick asks for the row's language at each frame, and the build writes language.txt only between runs
+const std::string& game_language_built() {
+    static const std::string lang = [] {
+        const std::string txt = read_language_txt();
+        return txt.empty() ? game_language_started() : txt;
+    }();
+    return lang;
+}
+/// The game's language at its next start, the Game language row's: the choice, else the build's (game_language_built)
+const std::string& game_language_next() {
+    return game_language_chosen().empty() ? game_language_built() : game_language_chosen();
 }
 }  // namespace
 
@@ -245,7 +252,7 @@ std::vector<std::pair<std::string, std::string>> names_shown_since() {
     return std::exchange(shown_new, {});
 }
 int game_lang_index() {
-    const std::string next = game_language_next();
+    const std::string& next = game_language_next();   // (no file read: each frame asks)
     for (int i = 0; i < kGameLangCount; i++)
         if (same_code(next, kGameLangs[i].code)) return i;
     return 0;

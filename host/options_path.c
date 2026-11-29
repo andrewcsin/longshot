@@ -85,29 +85,33 @@ const char *hos_options_file(void) { return file; }
 
 /* Whether the file at path has a setting of the player's: a key=value line other than compile_shaders= (longshot-builder writes
    that one into a new folder before the game has started) and game_language= (the launcher's Game language writes that one into
-   the profile, maybe before the game has ever started with it) */
+   the profile, maybe before the game has ever started with it): 1 it has, 0 it has none, -1 it could not be read (not opened,
+   or a read failed before one was found), which is never taken for a file with none */
 static int has_settings(const char *path) {
     FILE *f = fopen(path, "r");
-    if (!f) return 0;
+    if (!f) return -1;
     char line[256];
     int found = 0;
     while (!found && fgets(line, sizeof line, f)) {
         const char *eq = strchr(line, '=');
         found = eq && eq != line && strncmp(line, "compile_shaders=", 16) && strncmp(line, "game_language=", 14);
     }
+    const int failed = !found && ferror(f);
     fclose(f);
-    return found;
+    return failed ? -1 : found;
 }
 
-/* The file at path's last game_language= line, its line end cut, into out ("" when it has none) */
-static void language_line(const char *path, char *out, size_t cap) {
+/* The file at path's last game_language= line, its line end cut, into out ("" when it has none): whether it was read whole */
+static int language_line(const char *path, char *out, size_t cap) {
     out[0] = 0;
     FILE *f = fopen(path, "r");
-    if (!f) return;
+    if (!f) return 0;
     char line[256];
     while (fgets(line, sizeof line, f))
         if (!strncmp(line, "game_language=", 14)) snprintf(out, cap, "%.*s", (int)strcspn(line, "\r\n"), line);
+    const int ok = !ferror(f);
     fclose(f);
+    return ok;
 }
 
 /* from's settings into to with the line added after them, whole or not at all: whether they are there. A read that fails
@@ -154,7 +158,11 @@ void hos_options_carry(void) {
     /* (a profile's file with only the launcher's game_language= is not the player's settings yet: the copy comes, and the line
        is kept in it) */
     const int there = GetFileAttributesA(file) != INVALID_FILE_ATTRIBUTES;
-    if (there && has_settings(file)) return;
+    if (there) {
+        const int has = has_settings(file);
+        if (has < 0) hos_log("options: %s could not be read: left as it is, the game folder's settings not put over it", file);
+        if (has) return;
+    }
     char from[HOS_PATH_CAP];
     const size_t g = game_folder(from, sizeof from);
     if (!g || snprintf(from + g, sizeof from - g, "%s", hos_organized_build() ? "config/settings.ini" : options_name) >= (int)(sizeof from - g)) return;
@@ -163,9 +171,12 @@ void hos_options_carry(void) {
 #else
     if (!strcmp(from, file)) return;
 #endif
-    if (!has_settings(from)) return;
+    if (has_settings(from) <= 0) return;
     char chosen[256] = "";
-    if (there) language_line(file, chosen, sizeof chosen);
+    if (there && !language_line(file, chosen, sizeof chosen)) {
+        hos_log("options: %s could not be read: left as it is, the game folder's settings not put over it", file);
+        return;
+    }
     char folder[HOS_PATH_CAP];
     snprintf(folder, sizeof folder, "%s", file);
     char *slash = folder + strlen(folder);

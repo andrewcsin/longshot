@@ -663,17 +663,15 @@ pub fn menu_language(out: &Path) -> Option<&'static str> {
     folder_language(out)
 }
 
-/// Before a build writes `language` into a game folder whose game, from before game_language=, kept the player's choice of
-/// language in language.txt alone (`old`: [`menu_language`], read before the build changed the folder) and that names
-/// another one: it is put in the profile's settings.ini as its game_language=, which the game reads over language.txt, so
-/// the update keeps it. Only the first build by a game that has game_language= does this (a later one's folder has the
-/// feature in its record), so the build's own language is taken for a choice once at most, and a launcher that knows the
-/// line (LongshotLauncher#364) writes the build's language over it after the build when it was asked for another. Not when
-/// the file has a game_language= already (the player's choice since) or cannot be read. A profile with no settings.ini
-/// gets one with that line alone: the game still copies a game folder's settings into it once (host/options_path.c). Whether
-/// it was put there.
-pub fn keep_chosen_language(old: Option<&str>, profile: &Path, language: &str) -> Result<bool> {
-    let Some(chosen) = old.filter(|chosen| *chosen != language) else {
+/// Before a build writes its language into a game folder whose game, from before game_language=, kept the player's choice
+/// of language in language.txt alone (`old`: [`menu_language`], read before the build changed the folder): the choice is
+/// put in the profile's settings.ini as its game_language=, which the game reads over language.txt, so the update keeps it.
+/// Whatever language the build asks for, the same one too: only the first build by a game that has game_language= can do
+/// this (a later one's folder has the feature in its record), and the next may ask for another one. Not when the file has a
+/// game_language= already (the player's choice since) or cannot be read. A profile with no settings.ini gets one with that
+/// line alone: the game still copies a game folder's settings into it once (host/options_path.c). Whether it was put there.
+pub fn keep_chosen_language(old: Option<&str>, profile: &Path) -> Result<bool> {
+    let Some(chosen) = old else {
         return Ok(false);
     };
     let settings = profile.join(launcher_profile::SETTINGS);

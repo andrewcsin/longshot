@@ -3,7 +3,7 @@
 Find what you see below and follow its steps: each one names the exact message, file or setting to look for. Nothing
 fits, or the fix didn't work? [Still stuck?](#still-stuck) says where the log is and how to ask.
 
-Not sure where to start? Run Longshot's own check in a terminal, in its folder: `./Longshot.x86_64 doctor` on Linux,
+Not sure where to start? Run Longshot's own check in a terminal, in its folder: `./Longshot doctor` on Linux,
 `Longshot.exe doctor` on Windows (add `--profile <folder>` for a profile of your own). It looks at your graphics driver,
 free space, game files, folders, Windows' long paths and Defender, and whether Longshot is already running, and says a
 fix for anything in the way. It changes nothing.
@@ -46,9 +46,10 @@ The game reads its files from the `.nup` you built it from, where it was then. M
 A false alarm on unsigned programs: Longshot isn't code-signed yet.
 
 1. **Get the files back.** Restore them from Windows Security's **Protection history**, and add the launcher's folders
-   to its exclusions: `%LOCALAPPDATA%\LongshotLauncher` (its data: each version's builder, in
-   `toolchains`, and the build files, where the builder unpacks its build tools) and `%LOCALAPPDATA%\Programs\LongshotLauncher` (the launcher itself). The portable
-   launcher keeps its data in `LongshotLauncher-data` beside `LongshotLauncher.exe` instead.
+   to its exclusions: `%LOCALAPPDATA%\Longshot` (its data, with each version's builder in `data\versions`, and its
+   cache, where the builder unpacks its build tools), `%LOCALAPPDATA%\LongshotLauncher` (its settings) and
+   `%LOCALAPPDATA%\Programs\LongshotLauncher` (the launcher itself). The portable launcher keeps its data and cache in
+   the `Longshot` folder beside `LongshotLauncher.exe` instead (an older portable copy: `LongshotLauncher-data`).
 2. **Build again.** If a file is still missing, delete that version's folder in
    `%LOCALAPPDATA%\LongshotLauncher\toolchains` (it is named after the version, such as `v3.0.0`): the next build
    downloads it again and checks it. If the build then says a build tool is missing, remove the build files (the launcher's
@@ -77,8 +78,9 @@ download is genuine.
 
 1. **Let the launcher run as a program.** In your file manager, open its **Properties** and turn on "Allow executing
    file as program", or run `chmod +x LongshotLauncher-*-x86_64.AppImage`.
-2. **Check your system.** Linux needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or newer). A CPU without AVX2
-   builds and plays too: the game and its renderer are built for your processor.
+2. **Check your system.** Linux needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or newer). The processor must
+   be x86-64-v3 (AVX2: about 2013 or newer); on an older one the build stops at once with "this CPU is older than
+   Longshot needs".
 
 [Search Linux reports](https://longshot.magicbean.dev/progress/#problem-search?q=linux)
 
@@ -192,7 +194,8 @@ Without mesh shaders, Longshot draws through its compute fallback, which leaves 
 2. **Watch the memory.** It can use much more graphics memory, and stalls when the card runs out. To undo it, turn the
    row off and restart.
 
-If the row can't be changed, `longshot_env.txt` sets it: remove its `RX_VK_ASTC_RGBA8=1` line.
+If the row can't be changed, the start sets it for the run (a `LONGSHOT_SET` line in `longshot_env.txt` naming
+`system/developer:astc_as_rgba8`): remove that line.
 
 [Search AMD reports](https://longshot.magicbean.dev/progress/#problem-search?q=amd)
 

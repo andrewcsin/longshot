@@ -712,6 +712,26 @@ pub fn features(tree_list: &str) -> Vec<String> {
         .collect()
 }
 
+/// The mods API's version of the tree (`game/modapi/schema/api.toml`'s `[api]` `version`), as
+/// `longshot_version.txt`'s line: `mods_api=<major.minor>\n`, or nothing when the schema is not there. The mod tools
+/// read it to warn of a mod whose `"api"` the game would keep off.
+pub fn mods_api_line(api_toml: &str) -> String {
+    let mut in_api = false;
+    for line in api_toml.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_api = line == "[api]";
+            continue;
+        }
+        let Some(rest) = line.strip_prefix("version").filter(|_| in_api) else { continue };
+        let Some(v) = rest.trim_start().strip_prefix('=') else { continue };
+        let v = v.split('#').next().unwrap_or("").trim().trim_matches('"');
+        if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+            return format!("mods_api={v}\n");
+        }
+    }
+    String::new()
+}
+
 /// The `[addresses]` of an ini file (the tree's addresses.ini): `key = value` lines.
 pub fn read_addresses(path: &Path) -> BTreeMap<String, String> {
     let text = std::fs::read_to_string(path).unwrap_or_default();
@@ -727,7 +747,8 @@ pub fn read_addresses(path: &Path) -> BTreeMap<String, String> {
 // ---- the build record
 
 /// The record a build leaves in the game folder (`longshot_build.json`): what `longshot-builder update` builds it again
-/// from.
+/// from, and the mods its code was built with (`"mods"`), which the builder compares the mods with before it starts the
+/// game.
 pub const RECORD_FILE: &str = "longshot_build.json";
 /// The record's names in a game folder an earlier development builder made (`longshot_builder.json`, then for a while
 /// `longshot.json`, a name the game folder's record no longer has): read in this order
@@ -757,6 +778,10 @@ pub struct Record {
     /// earlier builder (whose `longshot_version.txt` had a `features=` line, which `info` reads then).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
+    /// The mods whose code the build took ([`game_files::code_mods::stamp`]): what the game compares the mods with
+    /// when it starts. `None` in a record of an earlier builder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mods: Option<mods_stamp::Stamp>,
 }
 
 /// The stamp of a game folder's last build for a profile (the record's `stamp`): each part a string compared whole.
@@ -771,9 +796,6 @@ pub struct Stamp {
     /// The mods that need a build, when the Mod API gives their stamp (crate::play::mods_stamp).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mods: Option<String>,
-    /// The ExeFS patches the profile's enabled manifest mods have (crate::play::patches_stamp): empty for none.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub patches: String,
 }
 
 impl Record {
@@ -786,6 +808,7 @@ impl Record {
             upscalers: upscalers.to_vec(),
             stamp: None,
             features: Vec::new(),
+            mods: None,
         }
     }
 
@@ -1086,31 +1109,31 @@ mod tests {
         let (src, out) = (d.join("src"), d.join("out"));
         std::fs::create_dir_all(&src).unwrap();
         std::fs::create_dir_all(&out).unwrap();
-        std::fs::write(src.join("longshot"), b"game").unwrap();
-        install(&out, &[(src.join("longshot"), out.join("longshot"))], &[], &[]).unwrap();
+        std::fs::write(src.join("longshot-game"), b"game").unwrap();
+        install(&out, &[(src.join("longshot-game"), out.join("longshot-game"))], &[], &[]).unwrap();
         let rec = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[]);
         rec.write(&out).unwrap();
         let text = std::fs::read_to_string(out.join(RECORD_FILE)).unwrap();
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert!(v[FILES_KEY]["longshot"]["sha256"].is_string(), "one file, the record and its note: {text}");
+        assert!(v[FILES_KEY]["longshot-game"]["sha256"].is_string(), "one file, the record and its note: {text}");
         assert_eq!(Record::read(&out).unwrap(), rec);
         assert!(!out.join(INSTALLED_NOTE).exists());
-        assert!(ours(&out, &out.join("longshot")));
+        assert!(ours(&out, &out.join("longshot-game")));
         // (the record written again keeps its note; a note written again keeps the record)
         rec.write(&out).unwrap();
-        assert_eq!(installed(&out), ["longshot"]);
-        note_written(&out, &["longshot"]).unwrap();
+        assert_eq!(installed(&out), ["longshot-game"]);
+        note_written(&out, &["longshot-game"]).unwrap();
         assert_eq!(Record::read(&out).unwrap(), rec);
         // (a folder an earlier builder made: its note apart, read; merged at the next write, the file gone)
         let mut m: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&text).unwrap();
         let files = m.remove(FILES_KEY).unwrap();
         std::fs::write(out.join(RECORD_FILE), serde_json::to_vec(&m).unwrap()).unwrap();
         std::fs::write(out.join(INSTALLED_NOTE), serde_json::to_vec(&files).unwrap()).unwrap();
-        assert_eq!(installed(&out), ["longshot"]);
-        assert!(ours(&out, &out.join("longshot")));
+        assert_eq!(installed(&out), ["longshot-game"]);
+        assert!(ours(&out, &out.join("longshot-game")));
         rec.write(&out).unwrap();
         assert!(!out.join(INSTALLED_NOTE).exists(), "merged into the record");
-        assert_eq!(installed(&out), ["longshot"]);
+        assert_eq!(installed(&out), ["longshot-game"]);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1215,5 +1238,15 @@ mod tests {
         let tree = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../game/features.txt")).unwrap();
         let names = features(&tree);
         assert!(!names.iter().any(|n| n == "save_dir") && names.iter().any(|n| n == "profile"), "{names:?}");
+    }
+
+    #[test]
+    fn the_mods_api_line_is_the_schemas_version() {
+        assert_eq!(mods_api_line("[other]\nversion = \"9\"\n[api]\n# x\nversion = \"0.1\"  # why\n"), "mods_api=0.1\n");
+        assert_eq!(mods_api_line(""), "");
+        let tree =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../game/modapi/schema/api.toml"))
+                .unwrap();
+        assert!(mods_api_line(&tree).starts_with("mods_api=0."), "the tree's schema");
     }
 }

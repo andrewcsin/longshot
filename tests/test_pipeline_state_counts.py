@@ -13,9 +13,13 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT=Path(__file__).resolve().parents[1]
 
 def block(text, marker):
-    start=text.index(marker);brace=text.index('{',start);end=brace+1;depth=1
+    start=text.index(marker)
+    brace=text.index('{',start)
+    end=brace+1
+    depth=1
     while depth:
-        depth+=(text[end]=='{')-(text[end]=='}');end+=1
+        depth+=(text[end]=='{')-(text[end]=='}')
+        end+=1
     return text[start:end]
 
 def main():
@@ -109,9 +113,12 @@ int main(int argc,char** argv) {
 }
 '''
     with tempfile.TemporaryDirectory(prefix='state-reader-counts-') as tmp:
-        folder=Path(tmp);source=folder/'fixture.cpp';exe=folder/'fixture.exe'
+        folder=Path(tmp)
+        source=folder/'fixture.cpp'
+        exe=folder/'fixture.exe'
         source.write_text(fixture,encoding='utf-8')
         subprocess.run([args.cxx,'-std=c++20','-Wall','-Wextra','-Werror',str(source),'-o',str(exe)],check=True)
         subprocess.run([str(exe),str(folder)],check=True)
 
-if __name__=='__main__':main()
+if __name__=='__main__':
+    main()

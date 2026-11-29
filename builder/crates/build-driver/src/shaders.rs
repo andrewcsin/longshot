@@ -264,7 +264,12 @@ fn run_once(
         cmd.env(SHADER_CACHE_VAR, dir);
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // (the game runs only with the builder's channel; this run asks it nothing)
+    let passed = build_core::channel::Passed::default();
+    let ends = build_core::channel::hello_only(&mut cmd, &passed)?;
     let mut child = build_core::child::spawn(&mut cmd)?;
+    drop(ends);
+    passed.pid.store(child.id(), std::sync::atomic::Ordering::SeqCst);
     started(child.id());
     let (tx, rx) = mpsc::channel();
     for (stream, pipe) in [
@@ -472,7 +477,7 @@ impl Early {
             }
         }
         link(module, &self.staging.join(module.file_name().unwrap_or_default()))?;
-        link(driver, &self.staging.join("longshot"))?;
+        link(driver, &self.staging.join(build_core::game_layout::program_name(false)))?;
         Ok(())
     }
 
@@ -512,7 +517,7 @@ impl Early {
             let _ = build_assets::seed_pipelines_in(&me.root, &cache, None, &quiet);
             let Some(room) = me.gate.enter_beside(PREPARE_MB, &|| me.stopping()) else { return stopped() };
             let t = std::time::Instant::now();
-            let exe = me.staging.join("longshot");
+            let exe = me.staging.join(build_core::game_layout::program_name(false));
             // (each line kept in the channel for the shader step: none lost if the build never gets there)
             let set_progress = |fraction| *me.progress.lock().unwrap_or_else(|e| e.into_inner()) = fraction;
             set_progress(Some(0.0));
@@ -1162,13 +1167,8 @@ mod tests {
         let rec_key = Record { files: vec![], key: "k".into() };
         rec_key.write(&d);
         assert!(d.join(PREPARED_KEY).is_file());
-        rec.stamp = Some(crate::folder::Stamp {
-            builder: "b".into(),
-            profile: "p".into(),
-            game: "g".into(),
-            mods: None,
-            patches: String::new(),
-        });
+        rec.stamp =
+            Some(crate::folder::Stamp { builder: "b".into(), profile: "p".into(), game: "g".into(), mods: None });
         rec.write(&d).unwrap();
         if let Some(driver) = driver_id(|_| None) {
             let want = cache_dir(&crate::layout::cache_root(crate::env_os), "abc123", &driver);
@@ -1266,7 +1266,7 @@ mod tests {
         std::fs::write(
             &driver,
             format!(
-                "#!/bin/sh\n[ \"$(basename \"$0\")\" = longshot ] && [ -f longshot_vk.so ] && [ -f longshot_shaders.bin ] || exit 9\n\
+                "#!/bin/sh\n[ \"$(basename \"$0\")\" = longshot-game ] && [ -f longshot_vk.so ] && [ -f longshot_shaders.bin ] || exit 9\n\
                  echo '@@progress 0.5'\necho made > cache/longshot_programs.bin\necho ' more' >> cache/longshot_pipelines.bin\n\
                  echo '@@done shaders'\nexit {exit}\n"
             ),
@@ -1670,7 +1670,7 @@ mod tests {
     fn a_shader_that_kills_the_preparation_costs_that_shader_and_the_build_prepares_the_rest() {
         use std::os::unix::fs::PermissionsExt;
         let folder = crate::scratch("shaders-supervised");
-        let exe = folder.join("longshot");
+        let exe = folder.join(build_core::game_layout::program_name(false));
         std::fs::write(
             &exe,
             r#"#!/bin/sh

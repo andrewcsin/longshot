@@ -88,7 +88,7 @@ fn answer(
         p.upscalers.clone_from(modules);
     }
     let effective = p.as_ref().map(|p| p.upscalers.as_slice()).or(upscalers.as_deref()).unwrap_or_default();
-    let mods = play::mods_stamp(profile, &version);
+    let mods = play::mods_stamp(profile);
     let folder = play::game_folder(&version, mods.as_deref());
     let rec = Record::read(&folder).ok();
     let stale =
@@ -175,7 +175,7 @@ mod tests {
     #[test]
     fn its_answer_s_shape() {
         let d = scratch("shape");
-        let exe = d.join("Longshot.x86_64");
+        let exe = d.join("Longshot");
         let profile = d.join("profile");
         std::fs::create_dir_all(&profile).unwrap();
         std::fs::write(d.join("Game.nup"), b"nup").unwrap();

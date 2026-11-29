@@ -392,7 +392,7 @@ fn the_synthetic_game_builds_runs_and_builds_again_one_unit() {
     let work = d.join("work");
     let (changed, big) = (unit_of(&work, "ask_host"), unit_of(&work, "big"));
     assert_ne!(changed, big);
-    for f in ["longshot", "image.bin", "longshot_romfs.idx", "longshot_build.json", "longshot_version.txt"] {
+    for f in ["longshot-game", "image.bin", "longshot_romfs.idx", "longshot_build.json", "longshot_version.txt"] {
         assert!(d.join("game").join(f).is_file(), "the game folder has no {f}");
     }
     let (said, result) = play(&built.exe);
@@ -426,7 +426,7 @@ fn the_synthetic_game_builds_runs_and_builds_again_one_unit() {
     std::fs::create_dir_all(&old).unwrap();
     std::fs::write(old.join(format!("{}.ips", build_id_hex())), b"PATCH\x00\x01\x40\x00\x01\x00EOF").unwrap();
     std::fs::create_dir_all(profile.join("mods/owner.new/romfs")).unwrap();
-    std::fs::write(profile.join("mods/owner.new/mod.json"), b"{}").unwrap();
+    std::fs::write(profile.join("mods/owner.new/mod.toml"), b"").unwrap();
     // (no shader preparation: the synthetic game has no renderer)
     let env = |k: &str| (k == "LONGSHOT_NO_PREPARE").then(|| "1".to_string());
     let mut host = Synthetic { d: &d, events: Events::default(), updates: vec![], results: vec![], asks: 1 };

@@ -14,13 +14,8 @@ use std::{
 fn instance(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
     let mut record = folder::Record::new("builder", &GameSource::Nup(dir.join("example.nup")), &[]);
-    record.stamp = Some(folder::Stamp {
-        builder: "builder".into(),
-        profile: "profile".into(),
-        game: "game".into(),
-        mods: None,
-        patches: String::new(),
-    });
+    record.stamp =
+        Some(folder::Stamp { builder: "builder".into(), profile: "profile".into(), game: "game".into(), mods: None });
     record.write(dir).unwrap();
     fs::write(dir.join("longshot_version.txt"), "translator_stamp=abcd1234\n").unwrap();
     for name in shaders::key_files(cfg!(windows)) {

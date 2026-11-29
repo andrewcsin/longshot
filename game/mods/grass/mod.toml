@@ -1,0 +1,157 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+id = "system/grass"
+name = "Grass"
+version = "1.0.0"
+description = "How far the short grass blades reach, and each area's simulated turf: its fade, density, fewest blades and falloff."
+author = "Longshot"
+license = "GPL-3.0-or-later"
+api = "0.1"
+permissions = ["gfx.constants"]
+system = { enabled = "always" }
+
+[[settings]]
+id = "grass_distance"
+type = "choice"
+options = ["Game's", "2x", "3x", "4x"]
+label = "Grass distance"
+help = "How far away short grass blades reach, such as Kokiri Forest's tufts and the moss on its stones. The game stops them at about 20 m. Higher extends their reach for some GPU time and applies at once."
+store = "options"
+presetExempt = true
+place = { tab = "graphics", section = "detail", after = "anisotropic_filtering" }
+
+[[settings]]
+id = "sim_turf_global_multipliers"
+type = "toggle"
+label = "Use global multipliers"
+help = "Apply multipliers to each area's installed simulated-turf profile. 1.0x uses the profile value."
+store = "options"
+presetExempt = true
+place = { tab = "sim_turf_settings", order = 10 }
+
+[[settings]]
+id = "sim_turf_fade_start_multiplier"
+type = "slider"
+min = 0
+max = 100
+default = 10
+displayScale = 0.1
+unit = "x"
+label = "Fade start multiplier"
+help = "Scales each area's fade start within the game's fade range. 1.0x uses the profile value."
+store = "options"
+presetExempt = true
+shownIf = "sim_turf_global_multipliers"
+place = { tab = "sim_turf_settings", order = 20 }
+
+[[settings]]
+id = "sim_turf_density_multiplier"
+type = "slider"
+min = 0
+max = 100
+default = 10
+displayScale = 0.1
+unit = "x"
+label = "Turf density multiplier"
+help = "Scales simulated-turf density relative to each area. 1.0x uses the profile value; 0.0x reduces density to near zero."
+store = "options"
+presetExempt = true
+shownIf = "sim_turf_global_multipliers"
+place = { tab = "sim_turf_settings", order = 30 }
+
+[[settings]]
+id = "sim_turf_minimum_blades_multiplier"
+type = "slider"
+min = 0
+max = 100
+default = 10
+displayScale = 0.1
+unit = "x"
+label = "Minimum blades multiplier"
+help = "Scales each area's minimum simulated-turf blade count. 1.0x uses the profile value. The result is rounded to a whole blade."
+store = "options"
+presetExempt = true
+shownIf = "sim_turf_global_multipliers"
+place = { tab = "sim_turf_settings", order = 40 }
+
+[[settings]]
+id = "sim_turf_far_power_multiplier"
+type = "slider"
+min = 0
+max = 100
+default = 10
+displayScale = 0.1
+unit = "x"
+label = "Far power multiplier"
+help = "Scales each area's simulated-turf density falloff exponent. 1.0x uses the profile value."
+store = "options"
+presetExempt = true
+shownIf = "sim_turf_global_multipliers"
+place = { tab = "sim_turf_settings", order = 50 }
+
+[[settings]]
+id = "sim_turf_fade_start"
+type = "slider"
+min = 0
+max = 649
+default = 0
+displayScale = 0.1
+unit = "m"
+label = "Fade start"
+help = "Distance at which simulated turf begins fading. Each area has its own preset: visit an area to tune its simulated turf. Changes save automatically."
+store = "options"
+presetExempt = true
+shownIf = "sim_turf_global_multipliers"
+shownIn = [0]
+place = { tab = "sim_turf_settings", order = 20 }
+
+[[settings]]
+id = "sim_turf_density"
+type = "slider"
+min = 1
+max = 500
+default = 1
+label = "Turf density"
+help = "Controls how densely simulated turf is placed. Each area has its own preset: visit an area to tune its simulated turf. Changes save automatically."
+store = "options"
+presetExempt = true
+shownIf = "sim_turf_global_multipliers"
+shownIn = [0]
+place = { tab = "sim_turf_settings", order = 30 }
+
+[[settings]]
+id = "sim_turf_minimum_blades"
+type = "slider"
+min = 0
+max = 128
+default = 0
+label = "Minimum blades"
+help = "Lower blade count as simulated turf thins with distance. Each area has its own preset: visit an area to tune its simulated turf. Changes save automatically."
+store = "options"
+presetExempt = true
+shownIf = "sim_turf_global_multipliers"
+shownIn = [0]
+place = { tab = "sim_turf_settings", order = 40 }
+
+[[settings]]
+id = "sim_turf_far_power"
+type = "slider"
+min = 0
+max = 400
+step = 5
+default = 0
+displayScale = 0.01
+label = "Far power"
+help = "Shapes the simulated-turf density falloff with distance. Each area has its own preset: visit an area to tune its simulated turf. Changes save automatically."
+store = "options"
+presetExempt = true
+shownIf = "sim_turf_global_multipliers"
+shownIn = [0]
+place = { tab = "sim_turf_settings", order = 50 }
+
+[[settings]]
+id = "sim_turf_reset_area"
+type = "button"
+label = "Reset current area"
+help = "Clear this area's saved edits and restore its installed simulated-turf preset."
+verb = "Reset"
+place = { tab = "sim_turf_settings", order = 70 }

@@ -121,9 +121,50 @@ pub fn need(path: PathBuf, s: &Settings) -> Result<PathBuf> {
     ))
 }
 
-/// The CPU levels the game may be built for, by the features they need.
+/// The features of x86-64-v3 that mark it (clang's names): the lowest level Longshot runs at.
 const V3: &[&str] = &["avx2", "fma", "bmi2", "movbe"];
-const V2: &[&str] = &["sse4.2", "popcnt", "ssse3"];
+
+/// What a player whose CPU is below x86-64-v3 is told, before anything is built: Longshot's runtime is built at
+/// x86-64-v3 alone (the runtime design, 2026-11-25), so such a CPU would stop at its first AVX2 instruction.
+pub const CPU_TOO_OLD: &str = "this CPU is older than Longshot needs: x86-64-v3, about 2013 or newer";
+
+/// Whether this PC's CPU runs x86-64-v3 code (every feature of the level, the processor's own answer).
+pub fn cpu_has_v3() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        macro_rules! all {
+            ($($f:tt),*) => { true $(&& std::arch::is_x86_feature_detected!($f))* };
+        }
+        all!(
+            "avx",
+            "avx2",
+            "bmi1",
+            "bmi2",
+            "f16c",
+            "fma",
+            "lzcnt",
+            "movbe",
+            "xsave",
+            "popcnt",
+            "sse4.2",
+            "ssse3",
+            "cmpxchg16b"
+        )
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        true
+    }
+}
+
+/// The refusal of a CPU below x86-64-v3 ([`CPU_TOO_OLD`]), unless `RX_MARCH` chooses the level (a developer's build
+/// for another PC). `has_v3` is [`cpu_has_v3`]'s answer.
+pub fn check_cpu(s: &Settings, has_v3: bool) -> Result<()> {
+    if s.march.is_some() || has_v3 {
+        return Ok(());
+    }
+    Err(Error::player("cpu_too_old", format!("Longshot cannot be built here: {CPU_TOO_OLD}.")))
+}
 
 /// What clang makes of `flags` (a `-march`): its target CPU, tune CPU and features, from `-###`.
 fn probe(cc: &Path, flags: &[String]) -> Option<(String, String, Vec<String>)> {
@@ -152,21 +193,6 @@ fn native_name(cpu: &str, tune: &str, feats: &[String]) -> String {
     f.sort();
     let h = build_core::key::sha1_hex(f.join(" ").as_bytes());
     format!("{cpu}_{}_{}", if tune.is_empty() { cpu } else { tune }, &h[..10])
-}
-
-/// The level this PC's CPU runs, from `/proc/cpuinfo` where clang could not tell (`host_cpu.host_march`).
-fn level_of_cpuinfo() -> &'static str {
-    let Ok(text) = std::fs::read_to_string("/proc/cpuinfo") else { return "x86-64-v3" };
-    let Some(line) = text.lines().find(|l| l.starts_with("flags")) else { return "x86-64-v3" };
-    let flags: Vec<&str> = line.split_whitespace().collect();
-    let has = |want: &[&str]| want.iter().all(|w| flags.contains(&w.replace('.', "_").as_str()));
-    if has(V3) {
-        "x86-64-v3"
-    } else if has(V2) {
-        "x86-64-v2"
-    } else {
-        "x86-64"
-    }
 }
 
 impl Toolchain {
@@ -284,7 +310,7 @@ fn place_lld_link(lld: &Path, dir: &Path) -> Result<()> {
 
 /// The CPU flags, the game's and the third-party code's. x86-64-v3 or better builds for this PC's own CPU
 /// (`-march=native`, its name in `LONGSHOT_NATIVE_CPU`, which the crash window shows and the key holds); a CPU without
-/// v3's features gets x86-64-v2 or x86-64 (a CPU without AVX2 would stop at the first AVX2 instruction). `RX_MARCH`
+/// v3's features is refused ([`CPU_TOO_OLD`]; the driver says so before the build, [`check_cpu`]). `RX_MARCH`
 /// chooses instead. No contraction: a C expression is rounded as written (the exact bodies and FPX1's proofs assume it).
 type CpuFlags = (Vec<String>, Vec<String>, Option<String>);
 
@@ -316,20 +342,15 @@ fn cpu_flags(cc: &Path, target: &[String], s: &Settings, log: &dyn Fn(&str)) -> 
         None => match native(&[]) {
             Some((n, feats)) => {
                 let has = |want: &[&str]| want.iter().all(|w| feats.iter().any(|f| f == &format!("+{w}")));
-                if has(V3) {
-                    ("native".to_string(), Some(n))
-                } else {
-                    let m = if has(V2) { "x86-64-v2" } else { "x86-64" };
-                    log(&format!("this CPU has no AVX2: the game is built for {m} (a little slower)"));
-                    (m.to_string(), None)
+                if !has(V3) {
+                    return Err(Error::player("cpu_too_old", format!("Longshot cannot be built here: {CPU_TOO_OLD}.")));
                 }
+                ("native".to_string(), Some(n))
             }
             None => {
-                let m = level_of_cpuinfo();
-                if m != "x86-64-v3" {
-                    log(&format!("this CPU has no AVX2: the game is built for {m} (a little slower)"));
-                }
-                (m.to_string(), None)
+                // (clang cannot say what this CPU is: the processor's own answer, v3 or refused)
+                check_cpu(s, cpu_has_v3())?;
+                ("x86-64-v3".to_string(), None)
             }
         },
     };
@@ -357,6 +378,18 @@ mod tests {
         for v in UNKEYED_ENV {
             assert!(envs.contains(&(v.to_string(), None)), "{v} left in: {envs:?}");
         }
+    }
+
+    #[test]
+    fn a_cpu_below_x86_64_v3_is_refused_unless_rx_march_chooses() {
+        let unset = Settings::from_lookup(|_| None);
+        assert!(check_cpu(&unset, true).is_ok());
+        let e = check_cpu(&unset, false).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(e.contains("x86-64-v3, about 2013 or newer"), "{e}");
+        let chosen = Settings::from_lookup(|n| (n == "RX_MARCH").then(|| "x86-64-v2".to_string()));
+        assert!(check_cpu(&chosen, false).is_ok(), "RX_MARCH: a developer's build for another PC");
+        // (this PC builds the game, so it runs v3)
+        assert!(cpu_has_v3());
     }
 
     #[test]

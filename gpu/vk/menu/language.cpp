@@ -1,45 +1,42 @@
-// The Insert menu's language rows (#1633), on the Gameplay tab: the game's language (language.txt, written when the row is
-// left: vk_menu.cpp game_lang_tick) and this menu's.
+// The languages (#1633, #2434): the game's (language.txt, the host's at the next start) and the Insert menu's, both the
+// game's settings (game/mods/interface: game_language, menu_language), taken from its snapshot here.
 #include "menu_module.h"
 
 #include "vk_menu_i18n.h"
 #include <string>
 
+#ifndef MENU_LAYOUT_ONLY
+#include "menu/settings_apply.h"   // (#2434: MENU_SETTINGS)
+#include "vk_internal.h"   // (logf)
+#endif
+
 namespace mkwvk {
 
-namespace {
-/// The Game language row (opts.game_lang): language.txt's language, written once the row is left (game_lang_tick); the game
-/// reads it at its start
-const char* tx_game_lang(int v) { return i18n::game_lang_name(v); }
-/// The Menu language row (opts.menu_lang): Auto, then each language by its own name (vk_menu_i18n.h)
-const char* tx_menu_lang(int v) {
-    if (v <= 0) return "Auto (game's language)";
-    return i18n::lang_name(v - 1);
+#ifndef MENU_LAYOUT_ONLY
+// (#2434: the menu's language from the game's snapshot: the renderer reads it where it draws)
+MENU_SETTINGS(language_rows, "menu_language") {
+    take_setting(opts.menu_lang, now.menu_language, 0, i18n::lang_count());
 }
-const char* hn_menu_lang(int v, int variant) {
-    if (variant > 0) return nullptr;
-    return v <= 0 ? "Follows the game's language (language.txt in the game folder)." : "The language of this menu.";
+// The game's language: its setting's 0 is Auto (language.txt left as it is: the host's HOS_LANGUAGE, else
+// language.txt's, else en-US), k the k-th of the game's languages (i18n's k - 1). The start pass takes language.txt's as the
+// setting's when the two differ (the file was edited, or another build wrote it); a change is written to language.txt, the
+// host's at the next start, and one that cannot be written goes back to language.txt's
+MENU_SETTINGS(game_language, "game_language") {
+    const int saved = i18n::game_lang_index() + 1;   // (language.txt's, as the setting counts)
+    const int v = std::clamp(now.game_language, 0, i18n::game_lang_count());
+    if (menu::starting()) {
+        opts.game_lang = saved - 1;
+        if (v != 0 && v != saved) hand_line("game_language", saved);
+        return;
+    }
+    if (v == 0 || v == saved) return;
+    if (i18n::set_game_language(v - 1)) {
+        opts.game_lang = v - 1;
+        return;
+    }
+    logf("menu: language.txt could not be written: the game language stays %s", i18n::game_lang_code(saved - 1));
+    hand_line("game_language", saved);
 }
-} // namespace
-
-MENU_MODULE(language) {
-    menu::tab("gameplay")
-        .row({.key = "game_language",
-              .label = "Game language",
-              .help = "The game's own language, its text. Applies after a restart.",
-              .value = &opts.game_lang,
-              .lo = 0, .hi = i18n::game_lang_count() - 1,
-              .restart = true,
-              .preset_exempt = true,
-              .text = [](int v) { return std::string(tx_game_lang(v)); }}, menu::before("bug_report").order(400))
-        .row({.key = "menu_language",
-              .label = "Menu language",
-              .help = "The language of this menu.",
-              .value = &opts.menu_lang,
-              .lo = 0, .hi = i18n::lang_count(),
-              .preset_exempt = true,
-              .text = [](int v) { return std::string(tx_menu_lang(v)); },
-              .hint = hn_menu_lang}, menu::before("bug_report").order(410));
-}
+#endif
 
 } // namespace mkwvk

@@ -43,7 +43,7 @@ static int imu_set = -1;          /* what we set SETTING_IMU_MODE to, -1 while w
 static int imu_saved = -1;        /* the setting as it was found, -1 when the device would not say */
 static int imu_said;              /* (the one line about which sensors are being read) */
 static int64_t imu_last_ns;       /* the last report read */
-static int64_t imu_change_ns;     /* most recent change to a nonzero sample */
+static int64_t imu_live_ns = -1;  /* the last report that carried a nonzero sample, -1 while none has */
 static int64_t imu_set_ns;        /* the last time the sensors were turned on */
 static int64_t imu_scan_ns;       /* the last look at /sys/class/hidraw */
 static int64_t imu_probe_ns;      /* the next candidate may be tried at this point (one every 100 ms) */
@@ -52,12 +52,9 @@ static int imu_probe_writable;
 static int64_t imu_probe_until_ns;
 static char imu_cand[8][32];      /* (the Valve nodes the last look found: bounded, the mouse and keyboard interfaces included) */
 static int imu_candidates, imu_probe_next;
-static float imu_prev_a[3], imu_prev_g[3];
-static int imu_have_prev;
 static float imu_held_a[3], imu_held_g[3];   /* (the newest reading, handed out again between reports: SDL's sensor
                                                 reads return the current values every time, and the filter's clock
                                                 depends on being asked every poll) */
-static int imu_held;
 
 /* _IOWR('H', nr, size): hidraw's feature report ioctls (linux/hidraw.h's HIDIOCSFEATURE/HIDIOCGFEATURE, which SteamOS
    keeps out of /usr/include with the rest of them: the two numbers here are all that file gives) */
@@ -148,14 +145,12 @@ static void deck_imu_probe(int64_t now_ns) {
     imu_writable = imu_probe_writable;
     imu_saved = -1;   /* read just before a write, not while probing the interface */
     imu_set_ns = 0;
-    imu_change_ns = 0;
+    imu_live_ns = -1;
     imu_said = 0;
     imu_set = -1;
-    imu_have_prev = 0;
     imu_last_ns = now_ns;
     memcpy(imu_held_a, a, sizeof imu_held_a);
     memcpy(imu_held_g, g, sizeof imu_held_g);
-    imu_held = 0;   /* identification is not evidence of working motion */
 }
 
 /* One feature report: {report number 0, type, length, the settings}. 1 when the device took it. */
@@ -203,15 +198,17 @@ static void deck_imu_close(void) {
     imu_fd = -1;
     imu_set = -1;
     imu_saved = -1;
-    imu_have_prev = 0;
-    imu_held = 0;
+    imu_live_ns = -1;
 }
 
 int deck_imu_present(int64_t now_ns) {
     if (!deck_imu_on()) return 0;
     /* A reading, not a vendor id: a Valve node is often the mouse or the keyboard interface of the same device, so
-       presence follows the state report itself, and lapses when the reports stop. Nothing scans the device here. */
-    return imu_fd >= 0 && imu_held && now_ns - imu_change_ns < 3000000000LL;
+       presence follows the state report itself, and lapses when the reports stop. A report counts while it carries a
+       nonzero sample, whether or not it differs from the one before it: a pad lying still sends the same gravity and a
+       zero rate for as long as it is held, and the sensors being off is what six zero fields mean. Nothing scans the
+       device here. */
+    return imu_fd >= 0 && imu_live_ns >= 0 && now_ns - imu_live_ns < 3000000000LL;
 }
 
 int deck_imu_poll(float accel[3], float gyro[3], int64_t now_ns) {
@@ -256,13 +253,7 @@ int deck_imu_poll(float accel[3], float gyro[3], int64_t now_ns) {
         memcpy(imu_held_a, accel, sizeof imu_held_a);
         memcpy(imu_held_g, gyro, sizeof imu_held_g);
         imu_last_ns = clock_now;
-        const int nonzero = accel[0] || accel[1] || accel[2] || gyro[0] || gyro[1] || gyro[2];
-        if (nonzero && (!imu_have_prev || memcmp(accel, imu_prev_a, sizeof imu_prev_a) ||
-                        memcmp(gyro, imu_prev_g, sizeof imu_prev_g))) imu_change_ns = clock_now;
-        memcpy(imu_prev_a, accel, sizeof imu_prev_a);
-        memcpy(imu_prev_g, gyro, sizeof imu_prev_g);
-        imu_have_prev = nonzero;
-        imu_held = nonzero;
+        if (accel[0] || accel[1] || accel[2] || gyro[0] || gyro[1] || gyro[2]) imu_live_ns = clock_now;
     }
     /* no report for a while: the node or Steam's hold on the device changed, so it is opened again */
     if (clock_now - imu_last_ns > 3000000000LL) {

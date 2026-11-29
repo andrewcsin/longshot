@@ -43,7 +43,17 @@ int main(void) {
     CHECK(!deck_imu_poll(a,g,5500000000LL)); CHECK(writes==1 && mode==0x118);
     packet[29]=64; pending=1; CHECK(deck_imu_poll(a,g,5504000000LL)); CHECK(deck_imu_present(5504000000LL));
     CHECK(deck_imu_poll(a,g,5505000000LL));
-    reply[4]=0x20; deck_imu_stop(); CHECK(writes==1); /* Steam changed the mode: no restore. */
-    puts("PASS zero stream, bounded retry, unrelated mode bits preserved, live gravity, ownership");
+    /* a pad lying still sends the same nonzero sample again and again: presence holds, no filter reset */
+    for (int i=0;i<900;i++) { pending=1; CHECK(deck_imu_poll(a,g,5510000000LL+i*4000000LL)); }
+    CHECK(deck_imu_present(5510000000LL+899*4000000LL));
+    /* its sensors off: reports still arrive, six zero fields, so the stream stops being a reading once the window
+       since the last nonzero sample has passed, and the setting is asked about again rather than once */
+    packet[29]=0;
+    for (int i=0;i<900;i++) { pending=1; deck_imu_poll(a,g,9200000000LL+i*4000000LL); }
+    CHECK(!deck_imu_present(9200000000LL+899*4000000LL));
+    CHECK(writes>=2);
+    const int settled = writes;
+    reply[4]=0x20; deck_imu_stop(); CHECK(writes==settled); /* Steam changed the mode: no restore. */
+    puts("PASS zero stream, bounded retry, unrelated mode bits preserved, live gravity, still pad, ownership");
     return 0;
 }

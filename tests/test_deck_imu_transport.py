@@ -10,10 +10,12 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN_ALL_ARGS = ["--cc", "{cc}"]
+RUN_ALL_SKIP = {"windows": "tests/deck_imu_transport.c compiles host/deck_imu.c, which is Linux only: hidraw ioctls"}
 SOURCE = ROOT / "tests" / "deck_imu_transport.c"
 
 
@@ -21,6 +23,10 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default=os.environ.get("CC", "gcc"))
     a = p.parse_args()
+    # (run_all skips this on Windows; run directly there, say why instead of failing to compile the Linux reader)
+    if not sys.platform.startswith("linux"):
+        print("SKIP: the transport fixture compiles the Linux reader (hidraw feature ioctls)")
+        return
     if not SOURCE.exists():   # (a reader without the transport checks: the file came with them)
         print("FAIL: tests/deck_imu_transport.c is missing")
         raise SystemExit(1)

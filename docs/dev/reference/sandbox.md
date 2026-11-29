@@ -105,6 +105,10 @@ gpg-agent's, not anything else in `$XDG_RUNTIME_DIR`. With the Headset row on, a
 (`AF_NETLINK`), nothing else: no IPv4, no IPv6, no raw packets, and no `io_uring` (whose sockets would get past the
 filter). From ABI 4 Landlock also refuses TCP through a socket the game was handed already open.
 
+The filter is installed with `SECCOMP_FILTER_FLAG_SPEC_ALLOW`: a kernel before 5.16 would otherwise turn on the Spectre
+v4 mitigation (SSBD) for every filtered thread, a cost on every game thread with nothing to protect here. A kernel before
+4.17, which knows no such flag, gets the filter without it.
+
 **The kernel's riskier corners** (the same filter, applied after the private folders' namespace is made): no namespaces
 (`clone` and `unshare` with a namespace flag, `setns`;
 `clone3`, whose flags the filter cannot read, answers "not there", and the C library falls back to `clone`). A user
@@ -134,7 +138,11 @@ that apply):
 Abstract sockets are scoped from ABI 9, or from ABI 6 when the private folders are in place: with every pathname socket
 open (below 9, no private folders) the scope would break obs-vkcapture (which captures through an abstract socket) for
 little. Where it is scoped, obs-vkcapture does not reach OBS from a confined game, and X11 is reached through
-`/tmp/.X11-unix`'s socket rather than its abstract address (Xlib and xcb fall back on their own).
+`/tmp/.X11-unix`'s socket rather than its abstract address. xcb does not fall back on its own here: it tries the
+abstract address first and takes the path only on "not there" or "refused", not the scope's "not permitted". So the
+game is given `DISPLAY` in its path form (`:0`, `:0.0` or `unix:0` becomes `/tmp/.X11-unix/X0`, when that socket is
+there; the log says so). Without it the game has no X server, even on Wayland, and NVIDIA's Vulkan driver then runs its
+EGL core (`libnvidia-eglcore`) instead of its GLX one, at about 1.8 times the renderer's recording CPU.
 
 SteamOS 3.8 runs 6.16 (ABI 7): files, devices, signals and TCP are confined there, and the private folders hide the session
 bus and the other local services (SteamOS lets a user make a user namespace, and Steam's pressure-vessel lets the game

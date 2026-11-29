@@ -113,8 +113,10 @@ The development PC: Intel Arc B580 (driver 32.0.101.9175), Core i5-13600K, 64 GB
 
 ## Benchmark baselines
 
-None yet on this PC from this head. Planned in `docs/engineering/benchmarks/` (not made yet): per place, the head, driver, settings and the
-queue's `--mode timing` numbers, D3D12 beside Vulkan.
+None yet on this PC from this head. The records go in [benchmarks/](benchmarks/README.md), written by
+`scripts/d3d12_bench.py` ([the d3d12-bench skill](../../.claude/skills/d3d12-bench/SKILL.md)): `dev.py ab` with
+`RX_D3D12=1` against unset on one runtime, the rows D3D12 does not apply pinned on both sides (Anisotropic filtering is
+16x by default on Vulkan, the game's own on D3D12), refused while another process uses the GPU.
 
 ## Active experiments
 

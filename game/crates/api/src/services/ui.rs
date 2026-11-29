@@ -15,6 +15,7 @@ use game_ui::ops::{Surface, WorldAt};
 use game_ui::shadow::{Grants, Shadow};
 use game_ui::style::{Computed, Inherited, Resolver, Theme};
 
+use crate::bindings::Permission;
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult};
 use crate::journal::LiveKey;
@@ -203,10 +204,10 @@ impl Services {
 
     fn ui_grants(&self, id: &ModId) -> Grants {
         Grants {
-            hud: self.holds(id, "ui.hud"),
-            window: self.holds(id, "ui.window"),
-            settings: self.holds(id, "ui.settings"),
-            world: self.holds(id, "gfx.world"),
+            hud: self.holds_p(id, Permission::UiHud),
+            window: self.holds_p(id, Permission::UiWindow),
+            settings: self.holds_p(id, Permission::UiSettings),
+            world: self.holds_p(id, Permission::GfxWorld),
         }
     }
 
@@ -495,7 +496,7 @@ impl Services {
     fn ui_world_and_places(&self, main: &MainThread, sink: &Arc<dyn UiSink>) {
         let ids: Vec<ModId> = self.ui.borrow().mods.keys().cloned().collect();
         for id in &ids {
-            let follows = self.holds(id, "actors.read");
+            let follows = self.holds_p(id, Permission::ActorsRead);
             let places = self.hud_layout(id);
             let keys: BTreeMap<u32, String> = {
                 let mut n = 0;

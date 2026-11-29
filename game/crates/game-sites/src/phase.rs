@@ -109,6 +109,8 @@ struct Table {
     added: Vec<Added>,
     /// The handle being called now, and the thread calling it.
     running: Option<(u64, usize)>,
+    /// The list a run calls, made at the first run after an add or a remove: a run copies a count, not the list.
+    snap: Option<Arc<[(u64, PhaseFn)]>>,
 }
 
 struct Phases {
@@ -119,7 +121,7 @@ struct Phases {
 }
 
 static PHASES_STATE: Phases = Phases {
-    tables: Mutex::new(([const { Table { added: Vec::new(), running: None } }; PHASES], 0)),
+    tables: Mutex::new(([const { Table { added: Vec::new(), running: None, snap: None } }; PHASES], 0)),
     done: Condvar::new(),
     live: [const { AtomicUsize::new(0) }; PHASES],
     thread: [const { AtomicUsize::new(0) }; PHASES],
@@ -168,6 +170,7 @@ pub fn add(phase: Phase, order: i32, f: PhaseFn) -> PhaseHandle {
     t.added.push(Added { handle, order, seq: handle, f });
     // (stable by order, then by when added)
     t.added.sort_by_key(|a| (a.order, a.seq));
+    t.snap = None;
     PHASES_STATE.live[p].store(t.added.len(), Ordering::Release);
     PhaseHandle(handle)
 }
@@ -183,6 +186,7 @@ pub fn remove(handle: PhaseHandle) {
     for (p, t) in g.0.iter_mut().enumerate() {
         if let Some(at) = t.added.iter().position(|a| a.handle == handle.0) {
             t.added.remove(at);
+            t.snap = None;
             PHASES_STATE.live[p].store(t.added.len(), Ordering::Release);
         }
     }
@@ -202,20 +206,23 @@ pub fn run(phase: Phase, frame: u64) {
     PHASES_STATE.thread[p].store(mine, Ordering::Relaxed);
     let _lending = Lending::enter();
     let token = MainThread::new();
-    // (a copy of the list: a callback may add or remove others while it runs, from the next run on)
-    let list: Vec<(u64, PhaseFn)> = lock().0[p].added.iter().map(|a| (a.handle, Arc::clone(&a.f))).collect();
-    for (handle, f) in list {
-        {
-            let mut g = lock();
-            if !g.0[p].added.iter().any(|a| a.handle == handle) {
-                continue; // (removed since the copy)
-            }
-            g.0[p].running = Some((handle, mine));
+    // (a copy of the list: a callback may add or remove others while it runs, from the next run on. Kept between runs
+    // while nothing is added or removed: a run makes nothing, and takes the lock once a callback and once more)
+    let mut g = lock();
+    let list = {
+        let t = &mut g.0[p];
+        let added = &t.added;
+        Arc::clone(t.snap.get_or_insert_with(|| added.iter().map(|a| (a.handle, Arc::clone(&a.f))).collect()))
+    };
+    for (handle, f) in list.iter() {
+        if !g.0[p].added.iter().any(|a| a.handle == *handle) {
+            continue; // (removed since the copy)
         }
-        f(&token, frame);
-        let mut g = lock();
-        g.0[p].running = None;
+        g.0[p].running = Some((*handle, mine));
         drop(g);
+        f(&token, frame);
+        g = lock();
+        g.0[p].running = None;
         PHASES_STATE.done.notify_all();
     }
 }
@@ -264,6 +271,22 @@ mod tests {
         remove(c);
         let got: Vec<_> = seen.lock().unwrap().iter().filter(|(_, f)| *f == 7 || *f == 8).copied().collect();
         assert_eq!(got, [("a", 7), ("b", 7), ("c", 7), ("a", 8), ("c", 8)]);
+    }
+
+    #[test]
+    fn a_run_with_nothing_added_or_removed_makes_no_new_list() {
+        let h = add(Phase::Acquire, 95, Arc::new(|_: &MainThread, _| {}));
+        let snap = || lock().0[Phase::Acquire as usize].snap.clone();
+        // (another test may add or remove between the two runs: try again then)
+        let same = (0..100).any(|_| {
+            run(Phase::Acquire, 1);
+            let a = snap();
+            run(Phase::Acquire, 2);
+            let b = snap();
+            matches!((a, b), (Some(a), Some(b)) if Arc::ptr_eq(&a, &b))
+        });
+        remove(h);
+        assert!(same, "the second run reuses the first's list");
     }
 
     #[test]

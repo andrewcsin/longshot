@@ -16,7 +16,7 @@ use std::sync::Arc;
 use game_sites::MainThread;
 use serde_json::{Value as J, json};
 
-use crate::bindings::{ModsHostApi, ModsHostProfileChanged, ModsHostStateChanged};
+use crate::bindings::{ModsHostApi, ModsHostProfileChanged, ModsHostStateChanged, Permission};
 use crate::call::{CallCx, Promise};
 use crate::error::{ApiError, ApiResult};
 use crate::loader::{ACCEPT_ELSEWHERE, Edit, PageStatus, TabRow, TabSnapshot};
@@ -439,7 +439,7 @@ impl Services {
     /// `modsHost.profileChanged` and `stateChanged` (the acquire phase, after the game's moments), when a mod holds
     /// `mods.host`: the snapshot moved on, its channel, the start's order or switches, the code waiting for a build.
     pub(crate) fn mods_host_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
-        if !self.held_by_any("mods.host") {
+        if !self.held_by_any_p(Permission::ModsHost) {
             return;
         }
         let Some(host) = self.mods_tab_host() else { return };

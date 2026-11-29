@@ -17,7 +17,8 @@ use std::path::PathBuf;
 use game_sites::MainThread;
 
 use crate::bindings::{
-    EventId, GrantOptions, GrantResult, ItemCheckedEvent, ItemGrantedEvent, ItemReason, ItemsApi, RemoveOptions,
+    EventId, GrantOptions, GrantResult, ItemCheckedEvent, ItemGrantedEvent, ItemReason, ItemsApi, Permission,
+    RemoveOptions,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -344,9 +345,13 @@ impl Services {
     /// The items' frame, after `update`: the service's events, then one grant given; the file written when it
     /// changed.
     pub(crate) fn items_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
-        let ids = self.running_ids();
-        let read = ids.iter().any(|id| self.holds(id, "items.read"));
-        let grant_ids: Vec<ModId> = ids.iter().filter(|id| self.holds(id, "items.grant")).cloned().collect();
+        // (no list made while no running mod may grant: the frame's usual case)
+        let read = self.held_by_any_p(Permission::ItemsRead);
+        let grant_ids: Vec<ModId> = if self.held_by_any_p(Permission::ItemsGrant) {
+            self.running_ids().into_iter().filter(|id| self.holds_p(id, Permission::ItemsGrant)).collect()
+        } else {
+            Vec::new()
+        };
         let grant = !grant_ids.is_empty();
         let f = game_core::items::features();
         let has = f.checked || f.granted || f.give || f.held;

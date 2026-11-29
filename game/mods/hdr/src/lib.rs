@@ -56,6 +56,9 @@ impl Plan {
 pub struct Hdr {
     hook: Option<Handle>,
     applied: Option<Plan>,
+    /// HDR and the tone mapper as last read: at the start and when either changes, not each frame.
+    hdr: i64,
+    tone: i64,
 }
 
 fn setting_i64(cx: &mut ModCx<'_>, key: &str) -> i64 {
@@ -68,10 +71,16 @@ fn want_scene(on: bool) {
 }
 
 impl Hdr {
+    /// The two settings read again (at the start and when one changed).
+    fn read(&mut self, cx: &mut ModCx<'_>) {
+        self.hdr = setting_i64(cx, HDR);
+        self.tone = setting_i64(cx, TONE_MAPPER);
+    }
+
     /// The plan of the settings and the renderer now, applied when it changed.
     fn follow(&mut self, cx: &mut ModCx<'_>) {
         let display_hdr = cx.api.gfx().renderer().hdr;
-        let plan = Plan::of(setting_i64(cx, HDR), setting_i64(cx, TONE_MAPPER), display_hdr);
+        let plan = Plan::of(self.hdr, self.tone, display_hdr);
         if self.applied == Some(plan) {
             return;
         }
@@ -94,17 +103,20 @@ impl Mod for Hdr {
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         cx.journal()
             .live(Live { what: "the RGBA16F scene asked for".to_owned(), undo: Box::new(|_, _| want_scene(false)) });
+        self.read(cx);
         self.follow(cx);
         Ok(())
     }
 
     fn frame(&mut self, cx: &mut ModCx<'_>) {
-        // (the renderer's HDR10 swapchain comes and goes with the display: its state is read each frame)
+        // (the renderer's HDR10 swapchain comes and goes with the display: its state is read each frame; the settings
+        // only when they change)
         self.follow(cx);
     }
 
     fn setting_changed(&mut self, cx: &mut ModCx<'_>, key: &str) {
         if key == HDR || key == TONE_MAPPER {
+            self.read(cx);
             self.follow(cx);
         }
     }

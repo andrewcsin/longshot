@@ -12,7 +12,7 @@
 
 use game_sites::MainThread;
 
-use crate::bindings::{EffectPoint, GfxProgramsApi, HandleType, ProgramHookApi};
+use crate::bindings::{EffectPoint, GfxProgramsApi, HandleType, Permission, ProgramHookApi};
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult};
 use crate::journal::LiveKey;
@@ -477,7 +477,7 @@ impl GfxProgramsApi for Services {
     }
 
     fn after_draw(&self, cx: &mut CallCx<'_>, program: &str, options: &Json) -> ApiResult<Handle> {
-        if !self.holds(cx.mod_id, "gfx.shader") {
+        if !self.holds_p(cx.mod_id, Permission::GfxShader) {
             return Err(ApiError::permission("gfx.shader"));
         }
         let main = cx.main()?;

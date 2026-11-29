@@ -8,7 +8,7 @@
 
 use game_sites::MainThread;
 
-use crate::bindings::{GameMode, RayKind, RayOptions, Vec3, WorldApi, resolve};
+use crate::bindings::{GameMode, Permission, RayKind, RayOptions, Vec3, WorldApi, resolve};
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::journal::{FlagKind, Write};
@@ -344,7 +344,7 @@ impl Services {
                 game_core::rays::RAYS
             ))
         })?;
-        let keys = self.holds(cx.mod_id, "actors.read");
+        let keys = self.holds_p(cx.mod_id, Permission::ActorsRead);
         w.rays.push(Ray { owner: cx.mod_id.clone(), promise, slot, frame, cast, keys });
         Ok(())
     }

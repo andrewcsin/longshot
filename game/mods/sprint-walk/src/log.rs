@@ -6,6 +6,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The most lines kept.
 pub const LOG_KEPT: usize = 64;
@@ -16,6 +17,8 @@ struct Lines {
 }
 
 static LINES: Mutex<Lines> = Mutex::new(Lines { lines: VecDeque::new(), dropped: 0 });
+/// Whether a line waits: the frame's [`take`] with none takes no lock and makes nothing.
+static WAITING: AtomicBool = AtomicBool::new(false);
 
 fn lines() -> std::sync::MutexGuard<'static, Lines> {
     LINES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -29,11 +32,15 @@ pub fn say(line: String) {
         l.dropped += 1;
     }
     l.lines.push_back(line);
+    WAITING.store(true, Ordering::Release);
 }
 
 /// The lines kept, oldest first (a line saying how many were dropped before them, when some were), and none kept
 /// after.
 pub fn take() -> Vec<String> {
+    if !WAITING.swap(false, Ordering::Acquire) {
+        return Vec::new();
+    }
     let mut l = lines();
     let mut out = Vec::with_capacity(l.lines.len() + 1);
     if l.dropped > 0 {
@@ -59,5 +66,6 @@ mod tests {
         assert_eq!(got[1], "2");
         assert_eq!(got.len(), LOG_KEPT + 1);
         assert!(take().is_empty());
+        assert_eq!(take().capacity(), 0, "a frame with no line makes nothing");
     }
 }

@@ -45,7 +45,11 @@ pub const SWITCHES: usize = 64;
 /// A set of granted permissions: the schema's, and `net:<origin>`s (normalized, [`ManifestPermission::parse`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Grants {
-    held: BTreeSet<ManifestPermission>,
+    /// (shared: a copy, as each native mod's frame takes, is a count, not a new set)
+    held: Arc<BTreeSet<ManifestPermission>>,
+    /// The schema's permissions it holds (tiers above included), as [`Permission::bit`]s: made again at each change,
+    /// so [`Grants::holds`] is one test, with no parse, lookup or allocation.
+    bits: u64,
 }
 
 impl Grants {
@@ -67,7 +71,17 @@ impl Grants {
     /// Whether it holds the schema's `p`.
     #[must_use]
     pub fn holds(&self, p: Permission) -> bool {
-        self.has(&p.into())
+        self.bits & p.bit() != 0
+    }
+
+    /// The schema's permissions it holds, as bits ([`Permission::bit`]).
+    #[must_use]
+    pub fn bits(&self) -> u64 {
+        self.bits
+    }
+
+    fn rebits(&mut self) {
+        self.bits = Permission::ALL.into_iter().filter(|p| self.has(&(*p).into())).fold(0, |b, p| b | p.bit());
     }
 
     /// Whether it may reach `origin`: that origin, or `net:*`.
@@ -78,17 +92,20 @@ impl Grants {
 
     /// `p` granted.
     pub fn insert(&mut self, p: ManifestPermission) {
-        self.held.insert(p);
+        Arc::make_mut(&mut self.held).insert(p);
+        self.rebits();
     }
 
     /// `p` taken back.
     pub fn remove(&mut self, p: &ManifestPermission) {
-        self.held.remove(p);
+        Arc::make_mut(&mut self.held).remove(p);
+        self.rebits();
     }
 
     /// Only the grants `keep` takes.
     pub fn retain(&mut self, keep: impl FnMut(&ManifestPermission) -> bool) {
-        self.held.retain(keep);
+        Arc::make_mut(&mut self.held).retain(keep);
+        self.rebits();
     }
 
     /// Every grant, in order.
@@ -111,7 +128,9 @@ impl Grants {
 
 impl FromIterator<ManifestPermission> for Grants {
     fn from_iter<I: IntoIterator<Item = ManifestPermission>>(it: I) -> Self {
-        Grants { held: it.into_iter().collect() }
+        let mut g = Grants { held: Arc::new(it.into_iter().collect()), bits: 0 };
+        g.rebits();
+        g
     }
 }
 
@@ -287,6 +306,8 @@ pub struct Perms {
     shared: Arc<Mutex<Inner>>,
     /// Each running mod's grants (main thread).
     running: BTreeMap<String, Grants>,
+    /// What the running mods hold together, as bits ([`Perms::running_bits`]).
+    any_bits: u64,
     /// `permissions.changed` to fire: (mod, permission, granted).
     changed: Vec<(String, ManifestPermission, bool)>,
     /// The Mods tab draws the prompt (`Hosts::drawn`): without it nothing is asked, and a mod is told where to grant.
@@ -419,6 +440,11 @@ impl Perms {
     /// A mod started with these grants.
     pub fn started(&mut self, id: &str, grants: Grants) {
         self.running.insert(id.to_owned(), grants);
+        self.rebits();
+    }
+
+    fn rebits(&mut self) {
+        self.any_bits = self.running.values().fold(0, |b, g| b | g.bits());
     }
 
     /// A running mod's grants now (none when it does not run).
@@ -430,6 +456,7 @@ impl Perms {
     /// A mod stopped: its grants and its requests waiting go.
     pub fn gone(&mut self, id: &str) {
         self.running.remove(id);
+        self.rebits();
         self.lock().prompts.retain(|p| !(p.kind == PromptKind::Request && p.id == id));
     }
 
@@ -437,6 +464,19 @@ impl Perms {
     #[must_use]
     pub fn has(&self, id: &str, permission: &str) -> bool {
         ManifestPermission::parse(permission).is_some_and(|p| self.holds(id, &p))
+    }
+
+    /// Whether the running mod holds the schema's `p` now: one map lookup and a bit test, no parse.
+    #[must_use]
+    pub fn holds_p(&self, id: &str, p: Permission) -> bool {
+        self.running.get(id).is_some_and(|g| g.holds(p))
+    }
+
+    /// The schema's permissions any running mod holds, as bits: made again at each change of a running mod's
+    /// grants, so a step that runs only while some mod holds a permission asks with one test a frame.
+    #[must_use]
+    pub fn running_bits(&self) -> u64 {
+        self.any_bits
     }
 
     /// Whether the running mod holds `p` now (an origin by `net:*` too).
@@ -673,6 +713,7 @@ impl Perms {
             }
             self.changed.push((id, name, on));
         }
+        self.rebits();
         out
     }
 
@@ -740,6 +781,40 @@ mod tests {
     }
     use crate::call::{Settled, Settlements};
     use crate::manifest::{Reader, parse};
+
+    #[test]
+    fn the_grants_bits_answer_as_the_sets_lookup_and_a_copy_shares_the_set() {
+        let mut g = Grants::from_names(["hooks.change", "ui.hud", "net:https://a.example"]);
+        let check = |g: &Grants| {
+            for p in Permission::ALL {
+                assert_eq!(g.holds(p), g.has(&p.into()), "{}", p.name());
+            }
+        };
+        check(&g);
+        assert!(g.holds(Permission::UiHud));
+        let copy = g.clone();
+        assert!(Arc::ptr_eq(&copy.held, &g.held), "a copy is a count, not a new set");
+        g.remove(&perm("ui.hud"));
+        check(&g);
+        assert!(!g.holds(Permission::UiHud));
+        assert!(copy.holds(Permission::UiHud), "the copy keeps what it had");
+        g.insert(perm("state.read"));
+        g.retain(|p| !p.is_origin());
+        check(&g);
+    }
+
+    #[test]
+    fn the_running_mods_bits_follow_their_starts_and_stops() {
+        let mut p = Perms::new();
+        assert_eq!(p.running_bits(), 0);
+        p.started("a/x", Grants::from_names(["ui.hud"]));
+        p.started("a/y", Grants::from_names(["state.read"]));
+        assert!(p.running_bits() & Permission::UiHud.bit() != 0);
+        assert!(p.holds_p("a/x", Permission::UiHud) && !p.holds_p("a/y", Permission::UiHud));
+        p.gone("a/x");
+        assert_eq!(p.running_bits() & Permission::UiHud.bit(), 0);
+        assert!(p.running_bits() & Permission::StateRead.bit() != 0);
+    }
 
     #[test]
     fn a_hooks_tier_holds_the_ones_below_it() {

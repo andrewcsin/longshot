@@ -58,6 +58,13 @@ impl ModId {
     }
 }
 
+// (its order, equality and hash are its text's: a map by id is looked up by a `&str`, with no new id made)
+impl std::borrow::Borrow<str> for ModId {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
 impl std::fmt::Display for ModId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)

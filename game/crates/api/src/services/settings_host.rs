@@ -29,7 +29,7 @@ use serde_json::{Value as J, json};
 use crate::settings::{AREA_MODS, MenuRow, SettingKind, SettingValue};
 use host_sys::settings_link::LsCapabilities;
 
-use crate::bindings::{SettingsHostApi, SettingsHostChanged, SettingsHostRowsChanged};
+use crate::bindings::{Permission, SettingsHostApi, SettingsHostChanged, SettingsHostRowsChanged};
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult};
 use crate::script::ScriptHost;
@@ -1115,7 +1115,7 @@ impl Services {
     /// the menu made, else every [`REREAD_S`] of game time). The acquire phase, after the game's moments; nothing is read while no mod
     /// holds `settings.host`.
     pub(crate) fn settings_host_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost, dt: f64) {
-        if !self.held_by_any("settings.host") {
+        if !self.held_by_any_p(Permission::SettingsHost) {
             return;
         }
         self.menu_flow_step();

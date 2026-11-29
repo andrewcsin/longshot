@@ -294,9 +294,24 @@ impl Services {
         }
     }
 
+    /// Whether the manifests linked against are these already (each the same manifest): the frame's check, with no
+    /// list made; [`Services::set_resolved`] only when not.
+    #[must_use]
+    pub fn resolved_is<'a>(&self, mods: impl Iterator<Item = (&'a str, Arc<ModManifest>)>) -> bool {
+        let t = self.together.borrow();
+        let mut n = 0;
+        for (id, m) in mods {
+            if !t.resolved.get(id).is_some_and(|o| Arc::ptr_eq(o, &m)) {
+                return false;
+            }
+            n += 1;
+        }
+        n == t.resolved.len()
+    }
+
     /// The manifest an import or a call of `id` links against.
     fn linked(&self, id: &str) -> Option<Arc<ModManifest>> {
-        self.together.borrow().resolved.get(&ModId::new(id)).cloned()
+        self.together.borrow().resolved.get(id).cloned()
     }
 
     fn dep_kind(&self, importer: &ModId, id: &str) -> Option<DepKind> {

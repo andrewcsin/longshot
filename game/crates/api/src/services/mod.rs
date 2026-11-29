@@ -190,10 +190,11 @@ pub struct Services {
 }
 
 impl Services {
-    /// Whether a running mod holds `permission` (a system module's step reads nothing while none does).
-    pub(crate) fn held_by_any(&self, permission: &str) -> bool {
+    /// Whether a running mod holds `p` (a system module's step reads nothing while none does): one bit test while none
+    /// does (the frame's usual case), with no parse or lookup.
+    pub(crate) fn held_by_any_p(&self, p: Permission) -> bool {
         let perms = self.perms.borrow();
-        self.running.borrow().keys().any(|id| perms.has(id.as_str(), permission))
+        perms.running_bits() & p.bit() != 0 && self.running.borrow().keys().any(|id| perms.holds_p(id.as_str(), p))
     }
 }
 
@@ -334,6 +335,12 @@ impl Services {
         self.perms.borrow().has(id.as_str(), permission)
     }
 
+    /// [`Services::holds`] of a schema permission: a lookup and a bit test, no parse.
+    #[must_use]
+    pub fn holds_p(&self, id: &ModId, p: Permission) -> bool {
+        self.perms.borrow().holds_p(id.as_str(), p)
+    }
+
     /// A mod starts with these grants: its storage opened (granted `storage`), its settings' store, a system mod's
     /// settings that were the engine's taken once.
     pub fn mod_starting(&mut self, main: &MainThread, id: &ModId, m: &Arc<ModManifest>, grants: &Grants, system: bool) {
@@ -408,11 +415,19 @@ impl Services {
     /// `settings.changed` and `settings.readChanged` (orders 12 and 13, each change's together) then
     /// `permissions.changed` (order 14), after `update`.
     pub fn changed_events(&mut self, main: &MainThread) -> Vec<Outgoing> {
-        let running = self.running();
+        let (manifests, running) = (&self.manifests, &self.running);
+        let running = || {
+            let manifests = manifests.borrow();
+            running
+                .borrow()
+                .keys()
+                .filter_map(|id| manifests.get(id).map(|m| (id.to_string(), Arc::clone(m))))
+                .collect()
+        };
         let mut out: Vec<Outgoing> = self
             .settings
             .get_mut()
-            .fire(main, self.storage.get_mut(), &running)
+            .fire_with(main, self.storage.get_mut(), running)
             .into_iter()
             .map(|(id, path, payload)| Outgoing { path, to: Some(ModId::new(id)), payload })
             .collect();
@@ -421,7 +436,7 @@ impl Services {
         let mut regrant: Vec<ModId> = changed.iter().map(|(id, _)| ModId::new(id.as_str())).collect();
         regrant.dedup();
         for id in &regrant {
-            if !self.holds(id, "input.write") {
+            if !self.holds_p(id, Permission::InputWrite) {
                 game_core::equipment::drop_owner(id.as_str());
             }
             self.net_regrant(id);

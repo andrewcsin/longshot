@@ -440,14 +440,20 @@ fn make(main: &MainThread, start: Start) -> Option<Runtime> {
 
 /// The manifests a `mod:` import or a call links against, handed to the services: every mod the resolver chose that
 /// loads, and every system mod of the build's that has a manifest (its exports are known while it is off).
+///
+/// Each frame: a frame where they are the same makes no list (the usual case).
 fn resolved(loader: &Loader, services: &Services) {
-    let mods = loader
-        .rows()
-        .iter()
-        .filter(|r| r.system || loader.loads(&r.id))
-        .filter_map(|r| loader.manifest(&r.id).map(|m| (api::ModId::new(r.id.as_str()), m)))
-        .collect();
-    services.set_resolved(mods);
+    let mods = || {
+        loader
+            .rows()
+            .iter()
+            .filter(|r| r.system || loader.loads(&r.id))
+            .filter_map(|r| loader.manifest(&r.id).map(|m| (r.id.as_str(), m)))
+    };
+    if services.resolved_is(mods()) {
+        return;
+    }
+    services.set_resolved(mods().map(|(id, m)| (api::ModId::new(id), m)).collect());
 }
 
 /// The acquire phase's step of the game side: the loader's frame (the Mods tab, starts, switches, the native mods'

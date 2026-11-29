@@ -12,8 +12,8 @@ use game_sites::MainThread;
 
 use crate::bindings::{
     ActionApi, ActionEvent, ActionOptions, EventId, FilterId, HandleType, InputApi, InputPadApi, InputPointerApi,
-    PadButton, PadButtons, PadDevice, PadGyro, PadState, PointerCaptureApi, PointerMoved, PressOptions, RumbleOptions,
-    Stick, Vec3,
+    PadButton, PadButtons, PadDevice, PadGyro, PadState, Permission, PointerCaptureApi, PointerMoved, PressOptions,
+    RumbleOptions, Stick, Vec3,
 };
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -277,13 +277,14 @@ impl Services {
     }
 
     fn input_settle(&mut self, filters: usize) {
-        let ids = self.running_ids();
         // (a camera rig looking by the right stick reads the controller too)
-        let want_pad = ids.iter().any(|id| self.holds(id, "input.read") || self.holds(id, "input.write"))
+        let want_pad = self.held_by_any_p(Permission::InputRead)
+            || self.held_by_any_p(Permission::InputWrite)
             || self.camera.get_mut().wants_stick();
         // (the UI's world roots and placed sounds use the view too)
-        let want_camera =
-            ids.iter().any(|id| ["state.read", "camera.write", "ui.hud", "audio"].iter().any(|p| self.holds(id, p)));
+        let want_camera = [Permission::StateRead, Permission::CameraWrite, Permission::UiHud, Permission::Audio]
+            .into_iter()
+            .any(|p| self.held_by_any_p(p));
         let i = self.input.get_mut();
         if want_pad != i.pad_watching {
             game_core::pad::watch(want_pad);
@@ -525,7 +526,7 @@ impl InputApi for Services {
             })?
         };
         let consume = options.consume == Some(true);
-        if consume && !self.holds(&id, "input.write") {
+        if consume && !self.holds_p(&id, Permission::InputWrite) {
             return Err(ApiError::permission("input.write").with_field(0, "input.write"));
         }
         let h = {

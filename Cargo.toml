@@ -45,6 +45,7 @@ members = [
     "game/crates/mod-manifest",
     "game/crates/mods-stamp",
     "game/crates/profile-mods",
+    "game/crates/mod-archive",
     "game/crates/mod-store",
     "game/crates/modtool",
     "game/crates/effect-compiler",
@@ -114,6 +115,7 @@ script = { path = "game/crates/script" }
 longshot-game = { path = "game/crates/longshot-game" }
 mod-format = { path = "game/crates/mod-format" }
 mod-manifest = { path = "game/crates/mod-manifest" }
+mod-archive = { path = "game/crates/mod-archive" }
 mods-stamp = { path = "game/crates/mods-stamp" }
 profile-mods = { path = "game/crates/profile-mods" }
 mod-store = { path = "game/crates/mod-store" }

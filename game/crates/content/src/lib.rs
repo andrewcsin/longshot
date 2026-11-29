@@ -32,7 +32,8 @@
 //! - [`plan`]: the content stage: a mod's declarations checked and named, and the patches, pack specs and files made of them.
 
 pub mod ainb;
-pub mod archive;
+/// A mod's package read and unpacked (the `mod-archive` crate, which the builder reads packages with too).
+pub use mod_archive as archive;
 pub mod assets;
 pub mod bars;
 mod bin;

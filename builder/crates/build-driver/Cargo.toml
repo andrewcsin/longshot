@@ -26,6 +26,8 @@ modtool.workspace = true
 mods-stamp.workspace = true
 # (net.rs: mods' network for the game, the builder's engine)
 net-broker.workspace = true
+# (net.rs: a packaged mod's manifest read out of its package)
+mod-archive.workspace = true
 # (play::mods_stamp: a launcher profile's code mods, the Mod API's layer over launcher-profile)
 profile-mods.workspace = true
 serde.workspace = true
@@ -48,6 +50,8 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 [dev-dependencies]
 # (the synthetic .nup builder, for tests/driver.rs's index of a moved .nup)
 game-files = { workspace = true, features = ["testkit"] }
+# (net.rs's test: a packaged mod)
+mod-archive = { workspace = true, features = ["testkit"] }
 
 [lints]
 workspace = true

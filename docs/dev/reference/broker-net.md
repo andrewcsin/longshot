@@ -223,8 +223,8 @@ connects, and the status callback checks the one it connected to.
 
 The same engine, rewritten in Rust for the builder, the trusted parent that is to broker for the confined game:
 [`builder/crates/net-broker`](../../../builder/crates/net-broker), wired in by `build_driver::net` (its grants' bounds
-from the profile's `mods/`, the game folder's `system_mods/` and `LONGSHOT_DEV_MODS`; a packaged mod is not read there,
-so its grant is refused). `host/broker_net.c` remains the in-process engine of a game the sandbox does not confine. It keeps the
+from the profile's `mods/` with its packages (`.lsmod`, `.zip`: their manifest read out of them by `mod-archive`,
+the loader's reader), the game folder's `system_mods/` and `LONGSHOT_DEV_MODS`). `host/broker_net.c` remains the in-process engine of a game the sandbox does not confine. It keeps the
 messages byte for byte (`wire.rs`, a port of `host/broker_net_frame.h`, with the same limits and strict reading), the op
 names, the results and their reasons, and every rule above: origins (`policy.rs`), the address rule with its ranges,
 pinning and no proxy, redirects by hand, requests' headers and methods, the limits per mod and the engine's caps (256

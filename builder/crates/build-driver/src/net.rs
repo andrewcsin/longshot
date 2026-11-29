@@ -6,8 +6,9 @@
 //!
 //! The manifests are read where the loader finds mods: the profile's `mods/` (one to four folders down: a folder
 //! directly in it holds any id, one in an owner's folder `<owner>/<name>`), the game folder's `system_mods/` (system
-//! mods, their `"ipc"` too), and the development mods `LONGSHOT_DEV_MODS` names. A mod packaged as a `.lsmod` or a
-//! `.zip` is not read here (its grant is refused: nothing bounds it).
+//! mods, their `"ipc"` too), and the development mods `LONGSHOT_DEV_MODS` names. A packaged mod (a `.lsmod`, or a
+//! `.zip` with `mod.toml` or `mod.json` at its root) has its manifest read out of the package (`mod_archive`, the
+//! loader's reader).
 
 use net_broker::{Bound, GrantBounds};
 use std::path::{Path, PathBuf};
@@ -61,6 +62,20 @@ fn manifest_json(dir: &Path) -> Option<Vec<u8>> {
     f.json().ok().map(std::borrow::Cow::into_owned)
 }
 
+/// A package's manifest as JSON, when it has one that reads.
+fn package_json(path: &Path) -> Option<Vec<u8>> {
+    let a = mod_archive::Archive::open(path, None).ok()?;
+    let format = a.manifest().ok()??;
+    let text = a.read(a.find(format.name())?, MANIFEST_MAX).ok()?;
+    Some(api::manifest::file::to_json(format, &text).ok()?.into_owned())
+}
+
+/// Whether a file's name is a package's (`.lsmod`, `.zip`, any case).
+fn package_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.ends_with(".lsmod") || n.ends_with(".zip")
+}
+
 /// A folder at `rel` under the mods folder may hold `id`: directly in it, any; deeper, at `<owner>/<name>` of it.
 fn folder_matches(rel: &str, id: &str) -> bool {
     !rel.contains('/') || rel == id || rel.ends_with(&format!("/{id}"))
@@ -83,8 +98,19 @@ fn walk(dir: &Path, rel: &str, depth: usize, id: &str, system: bool, b: &mut Bou
     for e in rd.flatten() {
         let Some(name) = e.file_name().to_str().map(str::to_owned) else { continue };
         // (no link followed; not a hidden or set-aside folder)
-        let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
-        if !is_dir || name.starts_with(['.', '-', '_']) {
+        let kind = e.file_type();
+        let is_dir = kind.as_ref().is_ok_and(std::fs::FileType::is_dir);
+        if name.starts_with(['.', '-', '_']) {
+            continue;
+        }
+        if !is_dir {
+            if !system
+                && kind.is_ok_and(|t| t.is_file())
+                && package_name(&name)
+                && let Some(t) = package_json(&e.path())
+            {
+                *found |= take(&t, id, false, b);
+            }
             continue;
         }
         let sub = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
@@ -193,6 +219,17 @@ mod tests {
         assert!(b.bound_of("mooki/deep").is_some_and(|x| x.any), "at <owner>/<name>");
         assert!(b.bound_of("mooki/wrong").is_none(), "a deep folder whose path is not its id");
         assert!(b.bound_of("mooki/none").is_none());
+        // (a packaged mod: its manifest read out of its package, as the loader reads it)
+        let packed = manifest("mooki/packed", r#""net:https://api.example.org""#);
+        std::fs::write(
+            d.join("profile/mods/mooki.packed_1.0.0.lsmod"),
+            mod_archive::stored_zip(&[("mod.json", packed.as_bytes()), ("main.js", b"1")]),
+        )
+        .unwrap();
+        let p = b.bound_of("mooki/packed").expect("a packaged mod's manifest");
+        assert_eq!(p.origins, vec!["https://api.example.org".to_owned()]);
+        std::fs::write(d.join("profile/mods/broken.zip"), b"not a zip").unwrap();
+        assert!(b.bound_of("mooki/packed").is_some(), "a broken package beside it is skipped");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

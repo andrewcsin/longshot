@@ -565,6 +565,7 @@ dependencies = [
  "libc",
  "lift",
  "memmap2",
+ "mod-archive",
  "mod-store",
  "mods-stamp",
  "modtool",
@@ -902,6 +903,7 @@ version = "0.1.0"
 dependencies = [
  "host-sys",
  "miniz_oxide 0.8.9",
+ "mod-archive",
  "mod-manifest",
  "serde",
  "serde_json",
@@ -3352,6 +3354,15 @@ dependencies = [
 name = "mir"
 version = "0.1.0"
 dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mod-archive"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.8.9",
+ "mod-manifest",
  "thiserror 2.0.21",
 ]
 

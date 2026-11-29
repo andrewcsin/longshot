@@ -789,15 +789,21 @@ mod tests {
         fn check(cx: &mut SiteCx<'_, '_>) -> i32 {
             i32::from(host_sys::call::site_callee() == cx.callee() && cx.callee() == 0x8000_1234)
         }
+        // (every replace site of the tables is an outcome site, which takes no handler at run time: the chain is run
+        // as the dispatcher runs it, with the callee a replace site's hit takes)
         let s = site("heap.gpuAlloc");
         assert_eq!(SITES[s.0].form.map(|f| f.form), Some(crate::table::Form::Replace));
         host_sys::fake::reset();
         host_sys::call::set_site_callee(0x8000_1234);
-        set_owner(s, Some(Handler::Fn(check))).unwrap();
-        let h = add(s, 0, Handler::Fn(clobber)).unwrap();
-        assert_eq!(run(s), 1);
-        remove(h);
-        set_owner(s, None).unwrap();
+        let callee = hit_callee(s.0);
+        assert_eq!(callee, Some(0x8000_1234), "a replace site's hit takes the callee");
+        let chain = Chain {
+            wraps: vec![Handler::Fn(clobber)],
+            core: vec![CoreEntry { handler: Handler::Fn(check), answers: true }],
+        };
+        let mut raw = Ctx::zeroed();
+        let mut cx = SiteCx { guest: GuestCtx::new(&mut raw), site: s.0, chain: &chain, at: 0, answers: true, callee };
+        assert_eq!(cx.run_link(), 1);
     }
 
     #[test]

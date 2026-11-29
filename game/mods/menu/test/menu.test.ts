@@ -281,7 +281,7 @@ export default {
     assert.deepEqual(keys("graphics"), ["resolution", "dlss5_settings", "framegen", "screen", "vsync", "crt_filter", "hdr", "hdr",
       "post_processing", "detail", "sim_turf_settings", "gpu"], "at its section's end (the headings are the layout's)");
     assert.equal(out.find((d) => d.key === "crt_filter")?.section, "screen", "in that section");
-    assert.deepEqual(keys("gameplay").slice(-2), ["fps_details", "area_name_banner"], "at its tab's end");
+    assert.deepEqual(keys("gameplay").slice(-2), ["discord_settings", "area_name_banner"], "at its tab's end");
     assert.ok(!out.some((d) => d.key === "lost"), "a page the menu has not: not shown");
     assert.deepEqual(out.filter((d) => d.kind === "tab").map((d) => d.key), TABS.map((t) => t.key), "the tabs first");
   },

@@ -7,7 +7,7 @@ tab, so its row was nowhere, and a script system mod's was only on its own page 
 tuning rows and the mod inspector's Corner line were missing that way. Checked here, for each system mod's setting:
 
 - layout.ts names it, or its `place` names a tab or page of layout.ts (never "mods");
-- a place's `section` is a heading of that tab or page, and its `after`/`before` a row on it (named there, or placed
+- a place's `section` is a heading of that tab or page, and its `after`/`before` a row or link on it (named there, or placed
   there by any system mod);
 - unless it is on NOT_ROWS with why (the game's own state, or a kind the menu draws elsewhere).
 
@@ -45,6 +45,8 @@ def panels():
         body = text[at:starts[i + 1][0] if i + 1 < len(starts) else len(text)]
         rows = set(re.findall(r'^\s*"([^"]+)",\s*$', body, re.M))
         headings = set(re.findall(r'\{ heading: "([a-z0-9_]+)"', body))
+        # (a link is a line of its page too: an anchor, as sprint-walk's before the Controls page's)
+        rows |= set(re.findall(r'\{ link: "([a-z0-9_]+)"', body))
         out[key] = (rows, headings)
     return out
 

@@ -115,9 +115,10 @@ pub fn counts() -> (u64, u64) {
 }
 
 mod client {
+    #[cfg(unix)]
+    use super::super::slots::GAME_BUILDER_E_FAILED;
     use super::super::slots::{
-        self, Conn, FILE, GAME_BUILDER_E_FAILED, GAME_BUILDER_E_FRAME, GAME_BUILDER_E_POLICY, GAME_BUILDER_FILES_SLOT,
-        GAME_BUILDER_OK,
+        self, Conn, FILE, GAME_BUILDER_E_FRAME, GAME_BUILDER_E_POLICY, GAME_BUILDER_FILES_SLOT, GAME_BUILDER_OK,
     };
     use std::sync::{Mutex, PoisonError};
     use std::time::{Duration, Instant};

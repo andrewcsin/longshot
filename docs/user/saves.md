@@ -129,6 +129,10 @@ it is there, a save was interrupted while it was being put in place, and the nex
 the game cannot mount the save until recovery succeeds. `<user id>.lock` marks the
 running game that uses the folder; it holds nothing and may stay. Save tools copy only `save/`.
 
+A staging file left before its recovery journal was written can no longer block future saves. When its name is
+needed again, Longshot keeps it as `orphan-<index>-<number>.longshot-new` beside the save files. These files are not
+loaded as saves; their bytes are kept for recovery, and existing orphan files are never deliberately replaced.
+
 To keep your own copy, copy the save folder while the game is closed. Keep save files private.
 
 ## Where the emulators keep them

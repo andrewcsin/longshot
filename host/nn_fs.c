@@ -601,6 +601,26 @@ static int save_stage_path(char *out, Save *s, unsigned index) {
     snprintf(name, sizeof name, "%u.longshot-new", index);
     return save_join(out, s->committed, name);
 }
+/* Called only while planning a new Commit, after replay has finished. Without a journal a staging file
+   cannot be applied, but its bytes may still be useful: move it aside durably, under a guest-invisible name. */
+static int save_preserve_orphan(Save *s, const char *stage, unsigned index) {
+    DWORD at;
+    if (!save_attr(stage, &at)) return 0;
+    if (at == INVALID_FILE_ATTRIBUTES) return 1;
+    if (at & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return 0;
+    if (!save_attr(s->journal, &at) || at != INVALID_FILE_ATTRIBUTES) return 0;
+    for (unsigned i = 0; ; i++) {
+        char name[80], backup[HOS_FS_PATH];
+        snprintf(name, sizeof name, "orphan-%u-%u.longshot-new", index, i);
+        if (!save_join(backup, s->committed, name) || !save_attr(backup, &at)) return 0;
+        if (at == INVALID_FILE_ATTRIBUTES) {
+            if (!MoveFileExA(stage, backup, MOVEFILE_WRITE_THROUGH) || !save_sync_directory(s->committed)) return 0;
+            hos_log("fs: save: preserved orphan staging file: %s", backup);
+            return 1;
+        }
+        if (i == (unsigned)-1) return 0;
+    }
+}
 static int save_same(const char *a, const char *b) {
     HANDLE x = CreateFileA(a, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (x == INVALID_HANDLE_VALUE) return -1;
@@ -684,7 +704,8 @@ static int save_plan_path(SavePlan *p, const char *rel, int tree) {
     for (SaveOp *o = p->first; o; o = o->next) if (o->kind == 'R' && !strcmp(o->path, rel)) return 1;
     SaveOp *o = save_op(p, 'R', rel);
     char stage[HOS_FS_PATH];
-    if (!o || !save_stage_path(stage, s, o->index) || !save_copy(w, stage, 0, 1)) return 0;
+    if (!o || !save_stage_path(stage, s, o->index) || !save_preserve_orphan(s, stage, o->index) ||
+        !save_copy(w, stage, 0, 1)) return 0;
     o->staged = 1;
     p->files++;
     return 1;
@@ -864,8 +885,8 @@ static int save_publish(Save *s) {
     /* (once J exists, only replay may consume staging; before that C still has its old entries) */
     DWORD ja;
     if (!ok && save_attr(s->journal, &ja) && ja == INVALID_FILE_ATTRIBUTES) {
-        /* Only files created by this attempt are known to be ours.  An orphan
-           after a crash is left alone; CREATE_NEW will refuse a collision. */
+        /* Only files created by this attempt are known to be ours. An orphan from an earlier
+           attempt has been preserved separately before its staging name was reused. */
         for (SaveOp *o = p.first; o; o = o->next) if (o->staged) {
             char stage[HOS_FS_PATH];
             if (!save_stage_path(stage, s, o->index) || !save_remove(stage))

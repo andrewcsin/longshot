@@ -19,7 +19,6 @@ python -I -B tests/test_d3d12_dred_parts.py [--cxx g++]
 import argparse
 import os
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 

@@ -1,5 +1,5 @@
 /* (longshot) Linux: what the confined game once asked a broker process of is the builder's now, over the game's channel
-   (build_driver::broker, build_driver::net; docs/dev/reference/sandbox.md#the-broker). No broker process is started: these
+   (build_driver::broker, build_driver::net; docs/dev/reference/sandbox.md#what-the-builder-does-for-the-game). No broker process is started: these
    are the calls host/ and the renderer make, each the builder's op through game/game.h's game_builder_* exports:
    - links, logs and bug reports opened: `open`;
    - a performance summary posted: `perf_send`;
@@ -34,7 +34,7 @@ static void fcntl_cloexec(int fd) { fcntl(fd, F_SETFD, FD_CLOEXEC); }
 
 void hos_log(const char *fmt, ...);
 
-// doc: docs/dev/reference/sandbox.md#the-broker
+// doc: docs/dev/reference/sandbox.md#what-the-builder-does-for-the-game
 int hos_broker_launch(const char *game_dir) {
     (void)game_dir;
     /* (a run the sandbox set out to confine: mods' network is the builder's or none, never an engine of the game's) */

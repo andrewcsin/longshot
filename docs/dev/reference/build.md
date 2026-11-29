@@ -484,16 +484,16 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
   `set_mods`; `restart_to_apply` (the builder notes it; the game then exits normally and the builder builds again, [as above](#building-again-for-the-game)); `cancel` (`args.id`: stops that
   pending request, which answers `cancelled`; the answer says whether one was pending); `open` (`args.what` alone: a link
   or a log or bug report's file or folder, opened on the desktop by the rule of
-  [sandbox.md](sandbox.md#the-broker), `build_driver::broker`: `refused`, `busy` within a second of the last, or
+  [sandbox.md](sandbox.md#what-the-builder-does-for-the-game), `build_driver::broker`: `refused`, `busy` within a second of the last, or
   `failed`); `trust` (`args.id`, `args.key` and `args.value` alone: a change of the profile's `trust.json` kept only when
   it narrows the file, a grant taken back, by `api::loader::trust::record` under the edit lock: a widening is `refused`,
   a 257th change a run `busy`, [sandbox.md](sandbox.md#the-trust-file)); `perf_send` (`args.path` alone: a summary of the
   game folder's `perf_pending/` posted to the stamp's `perf_reports=`, answering `{"status"}`; `none` without an address,
   `busy` while one is in flight or past 64 a run; posted on a thread of its own); `save_download` (`args.name`,
   `args.show`, and on Windows `args.handle`: a file of the game's, a memory file beside the frame on Linux, saved in the
-  Downloads folder, answering `{"where", "dir"}`, [sandbox.md](sandbox.md#the-broker)); `mods_watch` (no args: the
+  Downloads folder, answering `{"where", "dir"}`, [sandbox.md](sandbox.md#what-the-builder-does-for-the-game)); `mods_watch` (no args: the
   profile's `mods/` and `profile.json` walked every second from then on, each change told as a `mods_changed` event
-  `{"paths": [...], "list", "overflow"}`, [hot reload](../../modding/dev.md#what-a-reload-does)). `set_mods` takes `args.mods`, a
+  `{"paths": [...], "list", "overflow"}`, [hot reload](../../modding/dev.md#what-a-reload-does)); `net_channel` (no args: a channel of mods' network engine, its end beside the reply on Linux, a pipe handle duplicated into the game on Windows, one at a time, [broker-net](broker-net.md)); `reconnect` (`args.slot` alone, `pads` or, on Windows, `files`: the confined game's connection made again, its new end beside the reply or duplicated in, 64 a slot a run); `settings_write` (`args.text` alone: the profile's `settings/settings.toml` written whole and durably, at most 512 KiB, no NUL; the builder's path, never the game's). `set_mods` takes `args.mods`, a
   list of `{id, on}`: it changes the order of the profile's mod entries and each one's `on`, nothing else: every other
   key of an entry (`granted`, `version`, `hash`, `path`, ...) stays as it is whatever the request carries, a mod that is
   not in the profile is `not_found` (adding one is an install), and it never touches `trust.json`. It writes under the
@@ -520,8 +520,8 @@ game (`build_core::game_layout::program_name`). The game process runs only as th
 builder's channel (`LONGSHOT_BUILDER_CHANNEL`, below), it says "Start Longshot with Longshot.exe" (a message box on
 Windows; SDL's on Linux, stderr only with `HOS_HEADLESS`) and ends with 1, before anything of the game runs
 (`host/hos_main.c`'s `started_by_builder`, `tests/test_game_start.py`). `--version`, `--help` and `longshot mod` still
-answer. On Windows the sandbox's confined game, which its first process starts in the AppContainer, is the one other
-start, until the builder starts it confined itself ([sandbox](sandbox.md)).
+answer. On Windows the builder also runs the game's program once for the sandbox's plan alone (`LONGSHOT_SANDBOX_PLAN`,
+[sandbox](sandbox.md#windows)), which says the plan and ends before any of the game runs.
 
 Every start of the game is the builder's, so every one has a channel:
 - `play`: the full channel, served by `build_driver::channel::serve`.

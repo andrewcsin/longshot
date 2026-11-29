@@ -1,4 +1,4 @@
-"""The network broker's messages (host/broker_frame.h; the Windows broker serves them, docs/dev/reference/sandbox.md#the-broker), with no broker
+"""The messages of the builder's connections to the confined game (host/broker_frame.h; the builder serves them, docs/dev/reference/sandbox.md#what-the-builder-does-for-the-game), with no broker
 running:
 
 - the framing: a whole frame parsed; a datagram shorter than a header, a length over the 16 KiB limit, a length that is not

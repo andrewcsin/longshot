@@ -75,7 +75,7 @@ c.close();                                                  // released: nothing
 ## Where it runs
 
 The engine of mods' network opens the endpoint and moves its bytes: when the sandbox confines the game (Linux and
-Windows), in the broker, outside the sandbox, which is why a confined game can reach the player's Discord at all; else on
+Windows), in Longshot's builder, outside the sandbox, which is why a confined game can reach the player's Discord at all; else on
 a thread of the game's. Nothing starts until a mod connects. The engine does not need the system's TLS library for
 `ipc`. See [broker-net.md](../dev/reference/broker-net.md#local-endpoints-longshotipc).
 

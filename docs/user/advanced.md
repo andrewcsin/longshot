@@ -74,6 +74,25 @@ The game's sandbox (on by default) decides what the runtime can reach:
 
 The log's `vk: headset:` lines say whether it started, and why not.
 
+## The sandbox
+
+Longshot runs the game in a sandbox, every start: the game can read its own folder and write its own folders and files
+(saves, settings, caches, logs), and nothing else of yours, and it has no network of its own. Script mods run only in
+it. Longshot itself (the program you start) does for the game what the sandbox keeps it from, with its own checks:
+
+- **Controllers.** Longshot reads your pads and passes the game their buttons, sticks, motion and rumble. It needs SDL3:
+  `SDL3.dll` in the game's `bin\` folder or beside Longshot on Windows, `libSDL3.so.0` on Linux (beside Longshot, or the
+  system's). The Vibration row's HD rumble and trigger motors are not available in the sandbox: pads use their ordinary
+  motors. A Steam Deck's own motion sensors still work under Steam Input.
+- **Your files.** On Windows, Longshot opens the files in your folders for the game, so no permission is changed on
+  them; on Linux the kernel (Landlock) lets the game into its own folders alone.
+- **Settings, crash reports, links and downloads** are written, published or opened by Longshot.
+- **Mods' network** (a mod you allowed to reach a server) is Longshot's, held to what each mod's own manifest declares.
+
+When something works only with the sandbox off, start the game once with the environment variable `HOS_SANDBOX=0`
+(`longshot_env.txt` cannot set it) to compare, and report both logs: their `sandbox:` lines say what was allowed. With
+it off, a player's script mods can do anything your account can. Details: [the sandbox](../dev/reference/sandbox.md).
+
 ## Switches: longshot_env.txt
 
 To apply a workaround to every build you play with a profile, create `longshot_env.txt` next to its `profile.json`.

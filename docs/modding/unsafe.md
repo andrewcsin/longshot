@@ -36,13 +36,13 @@ What that means, plainly:
 - **Your game data stays on your PC.** A mod that reads the game's memory or files (`memory.read`, `romfs.read`) cannot
   also hold the network, a co-op room or your Discord status (`net:...`, `net.lan`, `session`, `discord.status`): the
   game refuses such a mod before it loads.
-- **The process sandbox is what bounds it.** The game confines itself at every start (Landlock and seccomp on Linux, an
-  AppContainer on Windows; [the sandbox](../dev/reference/sandbox.md)): its own folders, and no network of its own.
+- **The process sandbox is what bounds it.** Longshot confines the game at every start (Landlock and seccomp on Linux,
+  an AppContainer on Windows; [the sandbox](../dev/reference/sandbox.md)): its own folders, and no network of its own.
   A player's script mod runs only in a confined game, so an unsafe mod can do what the game can and no more. With the
   sandbox turned off (`HOS_SANDBOX=0`, for debugging) it can do what you can.
 - **A yes to the unsafe tier lasts the run.** The grants are kept in the profile's `trust.json`, which the confined game may read
   and never write: the game cannot grant itself the unsafe tier for a later start. A grant you take back is kept (the
-  sandbox's broker writes it); one you give lasts until the game closes, and you are asked again at the next start.
+  builder writes it); one you give lasts until the game closes, and you are asked again at the next start.
 
 A mod with **its own hook sites** (a `sites.toml` in its folder) changes the game's code, like an ExeFS patch:
 

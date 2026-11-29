@@ -1,4 +1,4 @@
-/* (longshot) The network broker's messages (host/broker.c, docs/dev/reference/sandbox.md#the-broker), as plain C: their framing with its
+/* (longshot) The network broker's messages (host/broker.c, docs/dev/reference/sandbox.md#what-the-builder-does-for-the-game), as plain C: their framing with its
    limits, and its rule for what it opens in the browser or the file manager.
    tests/test_broker_frame.py builds this header alone and gives it malformed, oversized and hostile frames.
 

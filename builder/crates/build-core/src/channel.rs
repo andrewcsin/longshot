@@ -282,6 +282,8 @@ pub struct Passed {
     pub out_fd: std::sync::Arc<std::sync::atomic::AtomicI32>,
 }
 
+// (Windows: pid alone, which a derive would make; Linux's out_fd starts at -1, which it would not)
+#[cfg_attr(not(unix), allow(clippy::derivable_impls))]
 impl Default for Passed {
     fn default() -> Passed {
         Passed {

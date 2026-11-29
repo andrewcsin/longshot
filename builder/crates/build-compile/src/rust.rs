@@ -576,6 +576,7 @@ mod tests {
         cargo
     }
 
+    #[cfg(unix)]
     fn builds(d: &Path) -> usize {
         std::fs::read_to_string(d.join("builds")).map_or(0, |t| t.lines().count())
     }

@@ -1,4 +1,5 @@
-/* (longshot) Pause in background: the Insert menu's Audio tab (game/menu/rows.c, HOS_OPT_PAUSE_BACKGROUND, off by default).
+/* (longshot) Pause in background: the Insert menu's Audio tab (gpu/vk/menu/volume.cpp, HOS_OPT_PAUSE_BACKGROUND, off by
+   default).
    While another window has the focus, or the game's window is minimised, the game holds at the start of its next frame and
    stays held until its window is in front again: no game logic, no frames rendered or presented, no sound, and the CPU and
    the GPU all but idle.
@@ -23,12 +24,13 @@
    Steam's, Discord's, a toast) counts as the game's only while the last normal window in front was the game's, as
    host/nn_hid.c game_in_front and host/nn_audio.c's Mute in background decide it. Not in front for PAUSE_SETTLE_NS before
    the game holds: Windows' foreground is nobody's for a moment while it hands it over.
-   With Controller in background on (the player plays from behind another window, streaming), only a minimised window holds
-   the game. Never in a run without a window to come back to: HOS_HEADLESS, HOS_WINDOW_NOACTIVATE (a test run opened behind
+   Pause in background wins over Controller in background (and HOS_INPUT_BACKGROUND): a held game can't be played, so the
+   menu turns that row off while this one is on (gpu/vk/menu/volume.cpp, menu/controller.cpp), and the decision here does
+   not ask for it. Never in a run without a window to come back to: HOS_HEADLESS, HOS_WINDOW_NOACTIVATE (a test run opened behind
    the window in front), an input recording played back (HOS_INPUT_PLAY). tests/test_pause_background.py */
 #include "hos.h"
 #include "background_pause.h"
-#include "../gpu/vk/vk_api.h"   /* (HOS_OPT_PAUSE_BACKGROUND, game/options.h; HOS_OPT_BACKGROUND_PAUSED) */
+#include "../gpu/vk/vk_api.h"   /* (HOS_OPT_PAUSE_BACKGROUND, HOS_OPT_BACKGROUND_PAUSED) */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdint.h>
@@ -52,16 +54,11 @@ static int pause_front_decide(int ours, int overlay, int *last_normal_was_us) {
     *last_normal_was_us = 0;
     return 0;
 }
-/* Whether the controllers play the game from behind another window: HOS_INPUT_BACKGROUND when it is set, otherwise the
-   Controls tab's Controller in background (host/nn_hid.c pads_in_background) */
-static int pause_pads_behind(const char *env, int menu) { return env ? !env_value_off(env) : menu != 0; }
 /* Whether the game is to be held: the row on, its window in front once already (a start never holds: the launcher's
-   window is hidden until the first frame, and Windows may not give a new window the focus), and its window minimised, or
-   not in front with the controllers not playing it from behind */
-static int pause_wanted(int option, int was_front, int front, int minimized, int pads_behind) {
-    if (!option || !was_front) return 0;
-    if (minimized) return 1;
-    return !front && !pads_behind;
+   window is hidden until the first frame, and Windows may not give a new window the focus), and its window minimised or
+   not in front. Controller in background is not asked: this row wins over it */
+static int pause_wanted(int option, int was_front, int front, int minimized) {
+    return option && was_front && (minimized || !front);
 }
 /* Whether to hold now: wanted for PAUSE_SETTLE_NS on end (*since: when it was first wanted, 0 while it is not) */
 static int pause_due(int wanted, int64_t now, int64_t *since) {
@@ -87,13 +84,10 @@ static int game_window_in_front(void) {   /* (the main thread's only: its own st
 }
 
 static int pause_now_wanted(int *minimized) {
-    static int read, was_front;
-    static const char *pads_env;
-    if (!read) read = 1, pads_env = getenv("HOS_INPUT_BACKGROUND");
+    static int was_front;
     *minimized = hos_window_minimized();
     const int front = game_window_in_front() && !*minimized;
-    const int wanted = pause_wanted(rx_option(HOS_OPT_PAUSE_BACKGROUND, 0), was_front, front, *minimized,
-                                    pause_pads_behind(pads_env, rx_option(4, 0)));
+    const int wanted = pause_wanted(rx_option(HOS_OPT_PAUSE_BACKGROUND, 0), was_front, front, *minimized);
     was_front |= front;
     return wanted;
 }

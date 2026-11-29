@@ -69,15 +69,6 @@ static const GameMenuRow rows[] = {
      .tab = "graphics", .kind = GAME_MENU_CHOICE, .option = HOS_OPT_WIDE_MENUS,
      .lo = 0, .hi = 3, .step = 1, .default_value = 1, .choices = wide_menus, .hints = wide_menus_hints,
      .after = "fullscreen_monitor", .order = 50, .preset_exempt = 1},
-    /* ---- the Audio tab, beside Mute in background (gpu/vk/menu/volume.cpp) */
-    {.key = "pause_in_background",
-     .label = "Pause in background",
-     .help = "Stops the game while another window has the focus or the game's window is minimised: no picture, no sound, "
-             "and the PC's processor and graphics card left nearly idle. It goes on where it was when you switch back. "
-             "With Controller in background on, only a minimised window stops it.",
-     .tab = "audio", .kind = GAME_MENU_TOGGLE, .option = HOS_OPT_PAUSE_BACKGROUND,   /* (host/background_pause.c) */
-     .lo = 0, .hi = 1, .step = 1, .default_value = 0,
-     .after = "mute_in_background", .order = 10, .preset_exempt = 1},
 };
 
 const GameMenuRow *game_menu_rows(int *count) {

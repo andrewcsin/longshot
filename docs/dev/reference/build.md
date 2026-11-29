@@ -491,7 +491,9 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
   game folder's `perf_pending/` posted to the stamp's `perf_reports=`, answering `{"status"}`; `none` without an address,
   `busy` while one is in flight or past 64 a run; posted on a thread of its own); `save_download` (`args.name`,
   `args.show`, and on Windows `args.handle`: a file of the game's, a memory file beside the frame on Linux, saved in the
-  Downloads folder, answering `{"where", "dir"}`, [sandbox.md](sandbox.md#the-broker)). `set_mods` takes `args.mods`, a
+  Downloads folder, answering `{"where", "dir"}`, [sandbox.md](sandbox.md#the-broker)); `mods_watch` (no args: the
+  profile's `mods/` and `profile.json` walked every second from then on, each change told as a `mods_changed` event
+  `{"paths": [...], "list", "overflow"}`, [hot reload](../../modding/dev.md#what-a-reload-does)). `set_mods` takes `args.mods`, a
   list of `{id, on}`: it changes the order of the profile's mod entries and each one's `on`, nothing else: every other
   key of an entry (`granted`, `version`, `hash`, `path`, ...) stays as it is whatever the request carries, a mod that is
   not in the profile is `not_found` (adding one is an install), and it never touches `trust.json`. It writes under the

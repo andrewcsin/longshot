@@ -6,7 +6,8 @@
 //!
 //! `HOS_MODS_WATCH` is an A/B switch: `0` watches nothing (the inspector's Reload and Shift+F8 still reload), `poll`
 //! walks every [`POLL_MS`] instead of asking the system, anything else asks the system for its change notices
-//! (`host/mod_watch.c` through `host_sys::watch`: inotify, `ReadDirectoryChangesW`).
+//! (`host/mod_watch.c` through `host_sys::watch`: inotify, `ReadDirectoryChangesW`), or, when the builder that
+//! started the game watches the profile for it, its `mods_changed` events ([`Fed`], build_driver::mods_watch).
 //!
 //! One thread, `lsmod-watch`, made at the loader's start ([`Watch::start`]), waits on the notices and sleeps while
 //! nothing changes. Each notice is placed by its path in a table of at most [`FOLDERS`] folders, under a lock:
@@ -36,7 +37,95 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use game_sites::MainThread;
-use host_sys::watch::{ModWatch, Notice};
+use host_sys::watch::{ModWatch, Notice, Stats};
+
+/// The builder's notices (its `mods_watch`, build_driver::mods_watch): where the game is started by a builder that
+/// watches the profile for it, the notices come from its `mods_changed` events instead of the system's, which a
+/// confined game cannot always have (a Windows container cannot watch the player's folder). The game's link to its
+/// builder makes one ([`Fed::new`], [`FED`]) and hands it each event's notices ([`Fed::push`]).
+pub struct Fed {
+    queue: Mutex<(std::collections::VecDeque<Notice>, bool)>,
+    told: std::sync::Condvar,
+    begin: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
+/// The run's builder-fed notices, set by the game's link to its builder when the builder serves `mods_watch`.
+pub static FED: std::sync::OnceLock<Arc<Fed>> = std::sync::OnceLock::new();
+
+impl Fed {
+    /// A queue whose watching starts with `begin` (the builder asked: whether it said yes).
+    #[must_use]
+    pub fn new(begin: Box<dyn Fn() -> bool + Send + Sync>) -> Arc<Fed> {
+        Arc::new(Fed { queue: Mutex::new((std::collections::VecDeque::new(), false)), told: std::sync::Condvar::new(), begin })
+    }
+
+    /// Notices the builder sent, for the watch's thread (at most 4096 waiting: past that, one overflow).
+    pub fn push(&self, notices: impl IntoIterator<Item = Notice>) {
+        let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        for n in notices {
+            if q.0.len() >= 4096 {
+                q.0.clear();
+                q.0.push_back(Notice::Overflow);
+                break;
+            }
+            q.0.push_back(n);
+        }
+        self.told.notify_all();
+    }
+
+    fn wait(&self, timeout_ms: i32, f: &mut dyn FnMut(Notice)) -> i32 {
+        let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        if q.0.is_empty() && !q.1 {
+            q = if timeout_ms < 0 {
+                self.told.wait(q).unwrap_or_else(PoisonError::into_inner)
+            } else {
+                let ms = u64::try_from(timeout_ms).unwrap_or(0);
+                self.told.wait_timeout(q, std::time::Duration::from_millis(ms)).unwrap_or_else(PoisonError::into_inner).0
+            };
+        }
+        q.1 = false;
+        let taken: Vec<Notice> = q.0.drain(..).collect();
+        drop(q);
+        let n = i32::try_from(taken.len()).unwrap_or(i32::MAX);
+        for t in taken {
+            f(t);
+        }
+        n
+    }
+
+    fn wake(&self) {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner).1 = true;
+        self.told.notify_all();
+    }
+}
+
+/// Where the watch's notices come from: the system's ([`ModWatch`]) or the builder's ([`Fed`]).
+enum Source {
+    System(ModWatch),
+    Fed(Arc<Fed>),
+}
+
+impl Source {
+    fn wait(&self, timeout_ms: i32, f: &mut dyn FnMut(Notice)) -> i32 {
+        match self {
+            Source::System(w) => w.wait(timeout_ms, f),
+            Source::Fed(q) => q.wait(timeout_ms, f),
+        }
+    }
+    fn wake(&self) {
+        match self {
+            Source::System(w) => w.wake(),
+            Source::Fed(q) => q.wake(),
+        }
+    }
+    fn stats(&self) -> Stats {
+        match self {
+            Source::System(w) => w.stats(),
+            // (the builder tells of the folder and the list both)
+            Source::Fed(_) => Stats { root_notify: true, list_notify: true, ..Stats::default() },
+        }
+    }
+}
 
 /// Folders watched at once (script mods' and those whose files the start serves).
 pub const FOLDERS: usize = 256;
@@ -704,7 +793,7 @@ pub struct Watch {
     files_due: AtomicBool,
     scripts_due: AtomicBool,
     held: AtomicI32,
-    host: Mutex<Option<Arc<ModWatch>>>,
+    host: Mutex<Option<Arc<Source>>>,
     walk: Arc<dyn Walk>,
 }
 
@@ -773,12 +862,19 @@ impl Watch {
         if !self.mode.on() || self.started() {
             return false;
         }
-        let Some(host) = ModWatch::open(root, list, host_sys::watch::MAX_DIRS, self.mode == Mode::Poll) else {
+        // (the builder's notices when it watches for the game, unless the walk is asked for; else the system's)
+        let fed = FED.get().filter(|_| self.mode == Mode::Notices).filter(|f| (f.begin)()).cloned();
+        let source = match fed {
+            Some(f) => Some(Source::Fed(f)),
+            None => ModWatch::open(root, list, host_sys::watch::MAX_DIRS, self.mode == Mode::Poll).map(Source::System),
+        };
+        let Some(host) = source else {
             host_sys::log::warn(
                 "mods: the mods folder cannot be watched (out of memory): what changes there waits for the next start",
             );
             return false;
         };
+        let by_builder = matches!(host, Source::Fed(_));
         let host = Arc::new(host);
         let st = host.stats();
         let mut mods_root = slashes(&root.to_string_lossy());
@@ -825,7 +921,9 @@ impl Watch {
             "mods: watching {mods_root}{}{list_path}{} for changes while the game runs ({}{})",
             if list_path.is_empty() { "" } else { " and " },
             if dev.is_empty() { String::new() } else { format!(" and {} development mods' folders", dev.len()) },
-            if st.root_notify {
+            if by_builder {
+                "the builder's notices"
+            } else if st.root_notify {
                 "the system's notices"
             } else {
                 "walked every 2 s: the system gives no notices for it"
@@ -836,7 +934,7 @@ impl Watch {
     }
 
     /// The thread: waits on the notices, places each, and settles what has been quiet long enough.
-    fn run(&self, host: &ModWatch) {
+    fn run(&self, host: &Source) {
         let mut last_walk = host_sys::time::now_ns();
         self.settle(host, true);
         let mut timeout: i32 = -1;
@@ -860,7 +958,7 @@ impl Watch {
         }
     }
 
-    fn needs_walk(&self, host: &ModWatch) -> bool {
+    fn needs_walk(&self, host: &Source) -> bool {
         let st = host.stats();
         let t = self.lock();
         !st.root_notify
@@ -870,7 +968,7 @@ impl Watch {
     }
 
     /// One settle on the thread: planned under the lock, walked outside it, applied under it.
-    fn settle(&self, host: &ModWatch, walk_all: bool) -> i32 {
+    fn settle(&self, host: &Source, walk_all: bool) -> i32 {
         let st = host.stats();
         self.settle_at(host_sys::time::now_ns(), walk_all, st.root_notify, st.list_notify)
     }

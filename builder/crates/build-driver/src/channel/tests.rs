@@ -123,7 +123,7 @@ fn hello_answers_the_version_the_builder_and_the_ops() {
     assert_eq!(r["ok"], true);
     assert_eq!(r["result"]["v"], 1);
     assert_eq!(r["result"]["builder"], "test-builder");
-    assert_eq!(r["result"]["ops"], json!(["hello", "profile", "set_mods", "restart_to_apply", "cancel", "open", "trust", "perf_send", "save_download", "install"]));
+    assert_eq!(r["result"]["ops"], json!(["hello", "profile", "set_mods", "restart_to_apply", "cancel", "open", "trust", "perf_send", "save_download", "mods_watch", "install"]));
     // (the id is optional in hello: the reply says null)
     assert_eq!(g.ask(r#"{"op":"hello","v":1}"#)["id"], Value::Null);
     // (a version it does not speak)

@@ -27,6 +27,7 @@ pub mod hle;
 pub mod layout;
 pub mod log;
 pub mod modhook;
+pub mod mods_watch;
 pub mod modsites;
 pub mod options;
 pub mod perf;

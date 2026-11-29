@@ -31,7 +31,7 @@ pub const LINE_MAX: usize = frame::MESSAGE_MAX;
 #[path = "../../../../builder/crates/build-core/src/frame.rs"]
 pub(crate) mod frame;
 /// The ops the game may send (mod-ops.md, the "Game" column, and the builder's own `restart_to_apply` and `cancel`).
-pub const GAME_OPS: [&str; 17] = [
+pub const GAME_OPS: [&str; 18] = [
     "set_mods",
     "sources",
     "search",
@@ -49,6 +49,7 @@ pub const GAME_OPS: [&str; 17] = [
     "trust",
     "perf_send",
     "save_download",
+    "mods_watch",
 ];
 /// How long a blocking call ([`Link::call`]) waits for its answer.
 const CALL_WAIT: Duration = Duration::from_secs(30);
@@ -373,6 +374,11 @@ impl Shared {
                     });
                     st.progress.insert(id, (text, fraction.unwrap_or(0.0).clamp(0.0, 1.0)));
                 }
+                ("mods_changed", _) => {
+                    if let Some(fed) = api::watch::FED.get() {
+                        fed.push(mods_notices(&v));
+                    }
+                }
                 ("profile_changed", _) => {
                     let code = v.get("code_changed").and_then(Value::as_bool).unwrap_or(false);
                     st.profile_changed = Some(st.profile_changed.unwrap_or(false) || code);
@@ -397,6 +403,28 @@ impl Shared {
         drop(st);
         self.answered.notify_all();
     }
+}
+
+/// A `mods_changed` event's notices (build_driver::mods_watch): each path under `mods/` that is a plain one (names
+/// between `/`, none empty, `.` or `..`, no `\\`), at most 256, then the list's, and an overflow when the builder said
+/// so or the event is not one.
+fn mods_notices(v: &serde_json::Map<String, Value>) -> Vec<host_sys::watch::Notice> {
+    use host_sys::watch::Notice;
+    let plain = |p: &str| {
+        !p.is_empty() && p.len() <= 1024 && !p.contains('\\') && p.split('/').all(|n| !n.is_empty() && n != "." && n != "..")
+    };
+    let paths = v.get("paths").and_then(Value::as_array);
+    let mut out: Vec<Notice> = Vec::new();
+    let broken = paths.is_none_or(|p| p.len() > 256 || p.iter().any(|x| !x.as_str().is_some_and(plain)));
+    if broken || v.get("overflow") == Some(&Value::Bool(true)) {
+        out.push(Notice::Overflow);
+    } else if let Some(p) = paths {
+        out.extend(p.iter().filter_map(Value::as_str).map(|x| Notice::Root(x.to_owned())));
+    }
+    if v.get("list") == Some(&Value::Bool(true)) {
+        out.push(Notice::List);
+    }
+    out
 }
 
 /// The releases a `search` (`mods[].latest`) or `details` (`versions[]`) answer lists: what the game may install.
@@ -455,6 +483,7 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
         "trust" if a.len() != 3 || ["id", "key", "value"].iter().any(|k| !a.get(*k).is_some_and(Value::is_string)) => {
             return refused("trust takes id, key and value alone, three strings".into());
         }
+        "mods_watch" if !a.is_empty() => return refused("mods_watch takes nothing".into()),
         "save_download"
             if !a.get("name").is_some_and(Value::is_string)
                 || a.get("show").is_some_and(|v| !v.is_boolean())
@@ -729,6 +758,12 @@ pub fn start() -> Option<&'static Link> {
         match opened {
             Ok(l) => {
                 host_sys::log::info(&format!("mods: the builder's channel is open ({} ops)", l.ops.len()));
+                // (hot reload's notices from the builder, which watches the profile for the game: api::watch::Fed)
+                if l.serves("mods_watch") {
+                    let _ = api::watch::FED.set(api::watch::Fed::new(Box::new(|| {
+                        link().is_some_and(|l| l.call("mods_watch", json!({})).is_ok())
+                    })));
+                }
                 Some(l)
             }
             Err(why) => {
@@ -771,6 +806,24 @@ fn ends(rd: i64, wr: i64) -> Result<(std::fs::File, std::fs::File), String> {
     let (rd, wr) = (handle(rd)?, handle(wr)?);
     // SAFETY: the host handed both handles over (bc_take) and keeps no copy: each is owned by one File from now.
     Ok(unsafe { (std::fs::File::from_raw_handle(rd), std::fs::File::from_raw_handle(wr)) })
+}
+
+#[cfg(test)]
+mod mods_notices_tests {
+    use super::*;
+    use host_sys::watch::Notice;
+
+    #[test]
+    fn a_mods_changed_event_is_notices_and_a_bad_one_an_overflow() {
+        let ev = |v: Value| mods_notices(v.as_object().unwrap());
+        assert_eq!(
+            ev(json!({"paths": ["a/main.js", "b.zip"], "list": true, "overflow": false})),
+            vec![Notice::Root("a/main.js".into()), Notice::Root("b.zip".into()), Notice::List]
+        );
+        assert_eq!(ev(json!({"paths": ["../x"], "list": false})), vec![Notice::Overflow]);
+        assert_eq!(ev(json!({"paths": [], "overflow": true})), vec![Notice::Overflow]);
+        assert_eq!(ev(json!({"list": false})), vec![Notice::Overflow]);
+    }
 }
 
 #[cfg(test)]

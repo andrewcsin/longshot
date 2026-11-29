@@ -16,7 +16,8 @@
 //! ```
 //!
 //! The built-in ops: `hello`, `profile`, `set_mods`, `restart_to_apply`, `cancel`, and the broker's `open`,
-//! `trust`, `perf_send` and `save_download` ([`crate::broker`]). Every other op is the hook's
+//! `trust`, `perf_send` and `save_download` ([`crate::broker`]), and `mods_watch` (the profile's `mods/` and
+//! `profile.json` watched for the game: `mods_changed` events, [`crate::mods_watch`]). Every other op is the hook's
 //! ([`crate::modhook::serve`], which also names them in `hello`'s `ops`). A request that is not one of those, or a name
 //! that is none, is `unknown_op`. Rules: a message is at most [`LINE_MAX`] bytes (a longer one, or a frame that breaks
 //! the framing's rules, closes the channel), at
@@ -50,7 +51,7 @@ pub fn stamp_matches(game: &str, builder: &str) -> bool {
 }
 
 /// The ops the builder answers itself.
-pub const BUILT_IN: [&str; 9] = ["hello", "profile", "set_mods", "restart_to_apply", "cancel", "open", "trust", "perf_send", "save_download"];
+pub const BUILT_IN: [&str; 10] = ["hello", "profile", "set_mods", "restart_to_apply", "cancel", "open", "trust", "perf_send", "save_download", "mods_watch"];
 /// How long `set_mods` waits for another edit of the profile to finish.
 const EDIT_WAIT: Duration = if cfg!(test) { Duration::from_millis(150) } else { Duration::from_secs(2) };
 
@@ -199,6 +200,8 @@ struct Shared {
     restart: Arc<AtomicBool>,
     seen: Mutex<Option<(SystemTime, u64)>>,
     broker: crate::broker::Broker,
+    /// `mods_watch` started this run.
+    mods_watching: AtomicBool,
     cfg: Config,
 }
 
@@ -269,6 +272,7 @@ pub fn serve_with(
         restart: cfg.restart.clone(),
         seen: Mutex::new(None),
         broker: crate::broker::Broker::default(),
+        mods_watching: AtomicBool::new(false),
         cfg,
     });
     shared.rebase();
@@ -351,6 +355,28 @@ pub fn serve_with(
             "trust" => {
                 let r = Reply::of(shared.broker.trust(&shared.cfg.profile, &args));
                 shared.send(&r.line(Some(id)));
+            }
+            "mods_watch" => {
+                // (once a run: a second ask is answered, nothing more started)
+                if !shared.mods_watching.swap(true, Ordering::SeqCst) {
+                    let s = shared.clone();
+                    let spawned = std::thread::Builder::new().name("mods-watch".into()).spawn(move || {
+                        let root = s.cfg.profile.join(launcher_profile::MODS);
+                        let list = s.cfg.profile.join(launcher_profile::FILE);
+                        let done = || s.closed.load(Ordering::SeqCst);
+                        let say = |mut body: Value| {
+                            body["event"] = json!("mods_changed");
+                            s.send(&body);
+                        };
+                        crate::mods_watch::run(&root, &list, &done, &say);
+                    });
+                    if spawned.is_err() {
+                        shared.mods_watching.store(false, Ordering::SeqCst);
+                        shared.send(&Reply::err("failed", "the watch's thread could not be made").line(Some(id)));
+                        continue;
+                    }
+                }
+                shared.send(&Reply::Ok(json!({})).line(Some(id)));
             }
             "save_download" => {
                 let r = Reply::of(shared.broker.save_download(&shared.cfg.passed, &args));

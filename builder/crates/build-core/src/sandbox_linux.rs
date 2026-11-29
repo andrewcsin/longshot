@@ -671,6 +671,20 @@ fn narrow(p: &Path, home: Option<&Path>) -> bool {
     folder_narrow(p.as_os_str().as_bytes(), home.map(|h| h.as_os_str().as_bytes()))
 }
 
+/// `list`'s entries (split at `seps`) that pass [`narrow`], joined by the first separator.
+fn narrow_list(list: &OsStr, seps: &[u8], home: Option<&Path>) -> OsString {
+    let mut out = Vec::new();
+    for one in list.as_bytes().split(|c| seps.contains(c)).filter(|o| !o.is_empty()) {
+        if narrow(Path::new(OsStr::from_bytes(one)), home) {
+            if !out.is_empty() {
+                out.push(seps[0]);
+            }
+            out.extend_from_slice(one);
+        }
+    }
+    OsString::from_vec(out)
+}
+
 /// A file the game writes in place made, with `text`, when it is not there (host/sandbox_linux.c prepare_file).
 fn prepare_file(path: &Path, text: &str) {
     if !path.exists() {
@@ -710,7 +724,7 @@ fn json_lib_dir(input: &mut Input, json: &Path) {
     } else {
         None
     };
-    if let Some(dir) = named.as_deref().and_then(Path::parent).filter(|d| d != &Path::new("") && d != &Path::new("/")) {
+    if let Some(dir) = named.as_deref().and_then(Path::parent).filter(|d| narrow(d, input.home.as_deref())) {
         input.lib_dirs.push(dir.to_path_buf());
     }
 }
@@ -747,7 +761,7 @@ fn vulkan_libs(input: &mut Input, env: &Env, cwd: &Path) {
             let Some(one) = whole(Some(OsStr::from_bytes(one)), cwd) else { continue };
             if is_dir(&one) {
                 json_dir_libs(input, &one);
-            } else {
+            } else if narrow(&one, input.home.as_deref()) {
                 json_lib_dir(input, &one);
                 input.read_only.push(one);
             }
@@ -755,9 +769,7 @@ fn vulkan_libs(input: &mut Input, env: &Env, cwd: &Path) {
     }
     let preload = input.ld_preload.clone().unwrap_or_default();
     for one in preload.as_bytes().split(|&c| c == b':' || c == b' ') {
-        if let Some(dir) =
-            Path::new(OsStr::from_bytes(one)).parent().filter(|d| d.is_absolute() && d != &Path::new("/"))
-        {
+        if let Some(dir) = Path::new(OsStr::from_bytes(one)).parent().filter(|d| narrow(d, input.home.as_deref())) {
             input.lib_dirs.push(dir.to_path_buf());
         }
     }
@@ -775,7 +787,7 @@ fn steam_dirs(input: &mut Input, env: &Env, notes: &mut Vec<String>) {
     let root = var(env, "STEAM_COMPAT_CLIENT_INSTALL_PATH")
         .map(PathBuf::from)
         .or_else(|| input.home.as_ref().and_then(|h| h.join(".steam/steam").canonicalize().ok()));
-    if let Some(root) = root {
+    if let Some(root) = root.filter(|r| narrow(r, input.home.as_deref())) {
         for sub in ["linux64", "linux32", "ubuntu12_64", "ubuntu12_32", "steamrt64", "ubuntu12_32/steam-runtime"] {
             input.read_only.push(root.join(sub));
         }
@@ -811,7 +823,7 @@ fn openxr_runtime(input: &mut Input, env: &Env, cwd: &Path, notes: &mut Vec<Stri
     };
     let mut found: Vec<PathBuf> = Vec::new();
     if let Some(x) = var(env, "XR_RUNTIME_JSON") {
-        found.extend(whole(Some(x), cwd));
+        found.extend(whole(Some(x), cwd).filter(|x| narrow(x, input.home.as_deref())));
     } else {
         let mut dirs: Vec<PathBuf> = input.xdg_config_home.iter().cloned().collect();
         let list = var(env, "XDG_CONFIG_DIRS").map_or_else(|| OsString::from("/etc/xdg"), OsStr::to_owned);
@@ -1045,10 +1057,12 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
     for u in i.user_dirs.clone() {
         writable_file(&mut i, u.join("mouse_sens.txt"));
     }
-    i.read_only.extend(whole(var(env, "HOS_ENV_FILE"), cwd));
+    // (every folder or file the environment names passes narrow(): never the root, the home or a system folder)
+    let narrowed = |p: Option<PathBuf>| p.filter(|p| narrow(p, home.as_deref()));
+    i.read_only.extend(narrowed(whole(var(env, "HOS_ENV_FILE"), cwd)));
     i.read_only.extend(part("mods"));
-    i.read_only.extend(whole(var(env, "SDL_GAMECONTROLLERCONFIG_FILE"), cwd));
-    i.writable.extend(whole(var(env, "LONGSHOT_NFC_DIR"), cwd));
+    i.read_only.extend(narrowed(whole(var(env, "SDL_GAMECONTROLLERCONFIG_FILE"), cwd)));
+    i.writable.extend(narrowed(whole(var(env, "LONGSHOT_NFC_DIR"), cwd)));
     // (no rule for HOS_CONTROL: the builder listens on the control bridge and hands the game its clients, so the game
     // needs no right at the socket's folder; a rule there once made the game folder writable from a player's file)
     if let Some(dlss) = whole(var(env, "RX_VK_DLSS_DIR"), cwd) {
@@ -1084,8 +1098,10 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
         i.read_only.push(sys);
     }
     diagnostic_dirs(&mut i, env, cwd, &mut notes);
-    i.mesa_cache_dir = var(env, "MESA_SHADER_CACHE_DIR").or_else(|| var(env, "MESA_GLSL_CACHE_DIR")).map(PathBuf::from);
-    i.nv_cache_dir = var(env, "__GL_SHADER_DISK_CACHE_PATH").map(PathBuf::from);
+    i.mesa_cache_dir = narrowed(
+        var(env, "MESA_SHADER_CACHE_DIR").or_else(|| var(env, "MESA_GLSL_CACHE_DIR")).map(PathBuf::from),
+    );
+    i.nv_cache_dir = narrowed(var(env, "__GL_SHADER_DISK_CACHE_PATH").map(PathBuf::from));
     i.nvidia = Path::new("/dev/nvidiactl").exists();
     let store = match var(env, "LONGSHOT_SHADER_STORE") {
         Some(s) if s == "0" => None,
@@ -1111,9 +1127,9 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
             vk.push(x);
         }
     }
-    i.vk_paths = Some(vk);
-    i.ld_library_path = var(env, "LD_LIBRARY_PATH").map(OsStr::to_owned);
-    i.ld_preload = var(env, "LD_PRELOAD").map(OsStr::to_owned);
+    i.vk_paths = Some(narrow_list(&vk, b":", home.as_deref()));
+    i.ld_library_path = var(env, "LD_LIBRARY_PATH").map(|l| narrow_list(l, b":", home.as_deref()));
+    i.ld_preload = var(env, "LD_PRELOAD").map(|l| narrow_list(l, b": ", home.as_deref()));
     i.xauthority = var(env, "XAUTHORITY").map(PathBuf::from);
     i.wayland_display = var(env, "WAYLAND_DISPLAY").map(OsStr::to_owned);
     i.pipewire_remote = var(env, "PIPEWIRE_REMOTE").map(OsStr::to_owned);
@@ -1758,6 +1774,44 @@ mod tests {
         assert!(!allows(&r, &format!("{}/settings/x", profile.display()), FS_MAKE_REG));
         assert!(allows(&r, &format!("{}/settings/settings.toml", profile.display()), FS_READ_FILE));
         assert!(!allows(&r, &format!("{}/trust.json", profile.display()), W));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Every folder the environment names passes `narrow()`: one that is the home, above it, the root or a system
+    /// folder gives no rule.
+    #[test]
+    fn no_folder_from_the_environment_is_too_wide() {
+        let root = std::env::temp_dir().join(format!("l-sbx-wide-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, game) = (root.join("home"), root.join("game"));
+        for d in [&home, &game, &home.join("lib")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(game.join("image.bin"), "x").unwrap();
+        std::fs::write(game.join("longshot-game-process"), "x").unwrap();
+        let h = home.display().to_string();
+        let mut env = Env::new();
+        env.insert("HOME".into(), home.clone().into());
+        for (k, v) in [
+            ("LONGSHOT_NFC_DIR", h.clone()),
+            ("MESA_SHADER_CACHE_DIR", "/".into()),
+            ("__GL_SHADER_DISK_CACHE_PATH", h.clone()),
+            ("HOS_ENV_FILE", "/".into()),
+            ("SDL_GAMECONTROLLERCONFIG_FILE", root.display().to_string()),
+            ("LD_LIBRARY_PATH", format!("/:{h}:{h}/lib")),
+            ("LD_PRELOAD", "/x.so".into()),
+            ("VK_ADD_LAYER_PATH", format!("{h}:/home")),
+            ("STEAM_COMPAT_CLIENT_INSTALL_PATH", "/".into()),
+            ("XR_RUNTIME_JSON", "/".into()),
+        ] {
+            env.insert(k.into(), v.into());
+        }
+        let (i, _) = gather(&env, &game.join("longshot-game-process"), &[], &game);
+        let (r, _) = rules(&i, u64::MAX);
+        for at in [format!("{h}/secret"), format!("{}/x", root.display()), "/x".into(), "/home/x".into()] {
+            assert!(!allows(&r, &at, FS_READ_FILE) && !allows(&r, &at, W), "{at}");
+        }
+        assert!(allows(&r, &format!("{h}/lib/x.so"), FS_EXECUTE), "a narrow folder still given");
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -724,11 +724,20 @@ pub fn put_language(settings: &Path, code: &str) -> Result<Placed> {
 /// The end of a build's language in game folder `out`: `code` put in `settings` ([`put_language`]), then the language.txt a
 /// build from before left removed, unless the settings could not be read. Then nothing says the old choice is kept, and
 /// language.txt stays for the game, which moves it into the settings at its start (host/nn_applet.c), so the player's only
-/// copy of it is never deleted. What was done, and the names removed.
+/// copy of it is never deleted: where that game reads it, `config/` in a folder this build organized (a flat folder's was at
+/// its root). What was done, and the names removed.
 pub fn settle_language(out: &Path, settings: &Path, code: &str) -> Result<(Placed, Vec<&'static str>)> {
     let placed = put_language(settings, code)?;
-    let gone = if placed == Placed::Unreadable { Vec::new() } else { remove_language_txt(out)? };
-    Ok((placed, gone))
+    if placed != Placed::Unreadable {
+        return Ok((placed, remove_language_txt(out)?));
+    }
+    let (root, config) = (out.join("language.txt"), out.join("config/language.txt"));
+    if build_core::game_layout::organized(out) && root.is_file() && !config.exists() {
+        use build_core::IoContext;
+        std::fs::create_dir_all(out.join("config")).at(&out.join("config"))?;
+        std::fs::rename(&root, &config).at(&config)?;
+    }
+    Ok((placed, Vec::new()))
 }
 
 /// The language.txt a build from before left in game folder `out` (at its root, a flat folder's, or in `config/`) removed:
@@ -1293,6 +1302,15 @@ mod tests {
         assert_eq!((placed, gone), (Placed::Put, vec!["language.txt"]));
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), "fps=60\ngame_language=zh-Hans\n");
         assert!(!txt.exists());
+        // (a flat folder from before, organized by this build: the kept file moves where the organized game reads it)
+        let flat = d.join("flat");
+        std::fs::create_dir_all(flat.join("data")).unwrap();
+        std::fs::write(flat.join("data/image.bin"), b"image").unwrap();
+        std::fs::write(flat.join("language.txt"), language_text("ja")).unwrap();
+        let (placed, gone) = settle_language(&flat, &unreadable, "en-US").unwrap();
+        assert_eq!((placed, gone.len()), (Placed::Unreadable, 0));
+        assert!(!flat.join("language.txt").exists());
+        assert_eq!(folder_language(&flat), Some("ja"), "config/language.txt, where the organized game reads it");
         // (a choice in the settings: kept, and the leftover goes all the same)
         std::fs::write(&txt, language_text("fr")).unwrap();
         let (placed, gone) = settle_language(&out, &settings, "fr").unwrap();

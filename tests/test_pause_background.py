@@ -108,8 +108,40 @@ int main(void) {
             CHECK(n < 100);
             CHECK(pause ? strstr(hn_mute_background(v, -1), "Pause in background") != NULL : hn_mute_background(v, -1) == NULL);
         }
+
+    /* A movie across a hold (host/nn_video.c dec_acquire): its clock is movie_now, which leaves the holds out, so the
+       picture due after the hold is the one it stopped at, as its sound's sample is; on the wall's clock the decoder
+       would skip the hold's worth of pictures to catch up */
+    const int64_t s = 1000000000;
+    wall = 1 * s;
+    const int64_t clock_ns = movie_now();           /* (the movie starts: its first picture due now) */
+    wall = 3 * s;
+    CHECK(movie_now() - clock_ns == 2 * s);         /* (2 s of the movie played) */
+    pause_clock(wall, 0);                           /* (held at 3 s) */
+    wall = 8 * s;
+    CHECK(movie_now() - clock_ns == 2 * s);         /* (held: the movie's clock stands, the hold going on counted) */
+    wall = 13 * s;
+    pause_clock(0, wall);                           /* (goes on at 13 s, after 10 s held) */
+    CHECK(movie_now() - clock_ns == 2 * s);
+    wall = 13 * s + s / 2;
+    CHECK(movie_now() - clock_ns == 2 * s + s / 2); /* (then it runs with the wall again) */
+    pause_clock(wall, 0);                           /* (a second hold, 4 s) */
+    wall += 4 * s;
+    pause_clock(0, wall);
+    CHECK(movie_now() - clock_ns == 2 * s + s / 2);
+    CHECK(hos_background_held_ns() == 14 * s);
     return 0;
 }
+"""
+CLOCK_STUBS = r"""
+static int64_t wall;
+static int64_t hos_now_ns(void) { return wall; }
+typedef int SRWLOCK;
+#define SRWLOCK_INIT 0
+static void AcquireSRWLockExclusive(SRWLOCK *l) { (void)l; }
+static void ReleaseSRWLockExclusive(SRWLOCK *l) { (void)l; }
+static SRWLOCK pause_time_lock = SRWLOCK_INIT;
+static int64_t pause_total_ns, pause_from_ns;
 """
 # (controller.cpp's hint, compiled as C: MODULE_HINTS's table as menu_module.h hint_in reads it, and opts)
 HINT_STUBS = r"""
@@ -198,7 +230,8 @@ def source_checks():
     row = row.group(1)
     for want in ('.label = "Pause in background"', ".kind = menu::Kind::Toggle", ".value = &opts.pause_background",
                  "Turns Mute in background on, and Controller in background off",
-                 ".on_change = [](int v) { if (v) opts.mute_background = 1, opts.pad_background = 0; }"):
+                 "__atomic_store_n(&opts.mute_background, 1, __ATOMIC_RELAXED);",
+                 "__atomic_store_n(&opts.pad_background, 0, __ATOMIC_RELAXED);"):
         if want not in row:
             raise SystemExit("gameplay.cpp: the Pause in background row lacks %s" % want)
     if "Mute in background is on and Controller in background is off while this is on." not in gameplay:
@@ -213,12 +246,26 @@ def source_checks():
         if want not in mute:
             raise SystemExit("volume.cpp: Mute in background is not kept on, saying why, while Pause in background is on (%s)"
                              % want)
-    if "if (id == HOS_OPT_MUTE_BACKGROUND) return opts.mute_background || opts.pause_background;" not in read("gpu", "vk", "vk_replay.cpp"):
+    video = read("host", "nn_video.c")
+    acquire = block(video, video.index("static void dec_acquire(Ctx *c) {"))
+    for line in acquire.split("\n"):
+        if "hos_now_ns()" in line and "wait_until" not in line:
+            raise SystemExit("nn_video.c: dec_acquire reads the wall's clock for the movie's (a hold would be skipped through): "
+                             + line.strip())
+    if "movie_now()" not in acquire:
+        raise SystemExit("nn_video.c: dec_acquire's movie clock does not leave the holds out (movie_now)")
+    pause_body = block(pause, pause.index("void hos_background_pause_point(void) {"))
+    begin, end = pause_body.find("pause_clock(from, 0);"), pause_body.find("pause_clock(0, hos_now_ns());")
+    held_on, waits = pause_body.find("__atomic_store_n(&pause_held, 1"), pause_body.find("while (pause_now_wanted(")
+    if not (0 <= begin < held_on < waits < end):
+        raise SystemExit("background_pause.c: a hold's time is not counted from its start to its end (hos_background_held_ns)")
+    replay = read("gpu", "vk", "vk_replay.cpp")
+    if "if (id == HOS_OPT_PAUSE_BACKGROUND) return load(opts.pause_background);" not in replay or             "const auto load = [](const int& v) { return __atomic_load_n(&v, __ATOMIC_RELAXED); };" not in replay:
+        raise SystemExit("vk_replay.cpp: Pause in background is not read atomically for the host (the menu sets it meanwhile)")
+    if "if (id == HOS_OPT_MUTE_BACKGROUND) return load(opts.mute_background) || load(opts.pause_background);" not in replay:
         raise SystemExit("vk_replay.cpp: the host's Mute in background is not on while Pause in background is")
     if "int pause_background = 0;" not in read("gpu", "vk", "vk_menu.h"):
         raise SystemExit("vk_menu.h: Pause in background is not off out of the box")
-    if "if (id == HOS_OPT_PAUSE_BACKGROUND) return opts.pause_background;" not in read("gpu", "vk", "vk_replay.cpp"):
-        raise SystemExit("vk_replay.cpp: the host's HOS_OPT_PAUSE_BACKGROUND is not the row's value")
     controller = read("gpu", "vk", "menu", "controller.cpp")
     pad = controller[controller.index('.key = "controller_in_background"'):]
     pad = pad[:pad.index("menu::before(")]
@@ -257,6 +304,11 @@ def main():
     volume = read("gpu", "vk", "menu", "volume.cpp")
     fn += HINT_STUBS + block(controller, controller.index("const char* hn_controller_background(int v, int variant) {"))
     fn += "\n" + block(volume, volume.index("const char* hn_mute_background(int v, int variant) {"))
+    # (the held time, compiled with a clock of the test's and SRW locks as no-ops: one thread here)
+    fn += CLOCK_STUBS + "\n".join(block(pause, pause.index(head)) for head in (
+        "int64_t hos_background_held_ns(void) {", "static void pause_clock("))
+    video = read("host", "nn_video.c")
+    fn += "\n" + video[video.index("static int64_t movie_now(void) {"):].split("\n", 1)[0] + "\n"
     with tempfile.TemporaryDirectory(prefix="pause-background-") as tmp:
         src, exe = Path(tmp) / "pause_background.c", Path(tmp) / "pause_background.exe"
         src.write_text(FIXTURE % fn, encoding="utf-8")

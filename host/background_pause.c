@@ -17,7 +17,9 @@
    When it goes on: the frame after the hold starts as after a load. The real-time step drops a frame over 0.25 s and the
    pacing paces from now (nn_vi.c realtime_step, hos_vi_native_presented), so the game does not catch up; the renderer
    leaves the frame that spans the hold out of its frame times and the performance summary (rx_option_set
-   HOS_OPT_BACKGROUND_PAUSED: gpu/vk/vk_fps.cpp); the GPU hang watch counts only work sent and not finished, so a hold
+   HOS_OPT_BACKGROUND_PAUSED: gpu/vk/vk_fps.cpp); a movie playing goes on from its picture, its clock leaving the hold
+   out as its sound does (hos_background_held_ns, host/nn_video.c movie_now), so nothing is skipped to catch up; the GPU
+   hang watch counts only work sent and not finished, so a hold
    is no hang to it. Controllers held through it read as they are when it ends.
 
    Which windows count as the game's: the game's own; another normal one does not; an overlay (a tool or no-activate window:
@@ -72,6 +74,21 @@ static int pause_due(int wanted, int64_t now, int64_t *since) {
 static HANDLE pause_wake;      /* (auto-reset: the window's focus changed) */
 static HANDLE pause_resumed;   /* (manual-reset: set while the game runs) */
 static volatile LONG pause_held;
+static SRWLOCK pause_time_lock = SRWLOCK_INIT;
+static int64_t pause_total_ns, pause_from_ns;   /* (the holds so far, and when the one now began, 0 none: the lock's) */
+
+int64_t hos_background_held_ns(void) {
+    AcquireSRWLockExclusive(&pause_time_lock);
+    const int64_t held = pause_total_ns + (pause_from_ns ? hos_now_ns() - pause_from_ns : 0);
+    ReleaseSRWLockExclusive(&pause_time_lock);
+    return held;
+}
+static void pause_clock(int64_t from, int64_t to) {   /* (a hold begins: from; it ends: to, its time added) */
+    AcquireSRWLockExclusive(&pause_time_lock);
+    if (to) pause_total_ns += to - pause_from_ns, pause_from_ns = 0;
+    else pause_from_ns = from;
+    ReleaseSRWLockExclusive(&pause_time_lock);
+}
 
 static int game_window_in_front(void) {   /* (the main thread's only: its own state, not game_in_front's) */
     static int last_normal_was_us = 1;
@@ -116,11 +133,18 @@ void hos_background_pause_point(void) {
         never = env_on("HOS_HEADLESS") || env_on("HOS_WINDOW_NOACTIVATE") || (play && *play);
         if (!never) {
             HANDLE resumed = CreateEventA(NULL, TRUE, TRUE, NULL), wake = CreateEventA(NULL, FALSE, FALSE, NULL);
-            if (!resumed || !wake) never = 1;
-            __atomic_store_n(&pause_resumed, resumed, __ATOMIC_RELEASE);
-            __atomic_store_n(&pause_wake, wake, __ATOMIC_RELEASE);
+            if (!resumed || !wake) {   /* (neither kept: one alone would leak and wake nobody) */
+                hos_log("pause: its events could not be made (error %lu): Pause in background does nothing in this run",
+                        (unsigned long)GetLastError());
+                if (resumed) CloseHandle(resumed);
+                if (wake) CloseHandle(wake);
+                never = 2;
+            } else {
+                __atomic_store_n(&pause_resumed, resumed, __ATOMIC_RELEASE);
+                __atomic_store_n(&pause_wake, wake, __ATOMIC_RELEASE);
+            }
         }
-        if (never && rx_option(HOS_OPT_PAUSE_BACKGROUND, 0))
+        if (never == 1 && rx_option(HOS_OPT_PAUSE_BACKGROUND, 0))
             hos_log("pause: Pause in background is on, but not in this run (no window to come back to: HOS_HEADLESS, "
                     "HOS_WINDOW_NOACTIVATE or HOS_INPUT_PLAY)");
     }
@@ -136,8 +160,10 @@ void hos_background_pause_point(void) {
             minimized ? "minimised" : "behind another window");
     hos_log_flush();
     ResetEvent(pause_resumed);
+    pause_clock(from, 0);
     __atomic_store_n(&pause_held, 1, __ATOMIC_RELEASE);
     while (pause_now_wanted(&minimized)) WaitForSingleObject(pause_wake, PAUSE_LOOK_MS);
+    pause_clock(0, hos_now_ns());   /* (a movie's clock leaves the hold out: host/nn_video.c movie_now) */
     rx_option_set(HOS_OPT_BACKGROUND_PAUSED, 1);   /* (before this frame's present: the frame across the hold is no frame) */
     __atomic_store_n(&pause_held, 0, __ATOMIC_RELEASE);
     SetEvent(pause_resumed);

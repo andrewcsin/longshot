@@ -399,7 +399,7 @@ void hos_display_loop(void) {
         ExitProcess(1);
     }
     vk_window.window = window;
-    hos_posix_window[0] = 1;
+    __atomic_store_n(&hos_posix_window[0], 1, __ATOMIC_RELEASE);
     {   /* the window's icon: longshot.png in the game folder (longshot-builder puts it there: the game's own icon, else Longshot's),
            for X11 and the compositors that take one from the window; the others find it through the menu entry. (The folder, not
            the exe's: the game is bin/longshot in a packaged builder's folder, and the icon was looked for in bin/) */
@@ -474,12 +474,12 @@ void hos_display_loop(void) {
                     }
                     break;
                 case HOS_SDL_EV_FOCUS_GAINED:
-                    hos_posix_window[0] = 1;
+                    __atomic_store_n(&hos_posix_window[0], 1, __ATOMIC_RELEASE);   /* (read on the game's thread) */
                     hos_background_focus_changed();   /* (Pause in background: a held game goes on at once) */
                     break;
                 case HOS_SDL_EV_FOCUS_LOST:
                     hos_input_clear_toggles();
-                    hos_posix_window[0] = 0;
+                    __atomic_store_n(&hos_posix_window[0], 0, __ATOMIC_RELEASE);
                     hos_background_focus_changed();
                     esc_had_capture = 0;
                     mouse_capture(0);

@@ -297,12 +297,14 @@ def main():
     bad = [l for l in lines if l.startswith("FAIL")]
     if bad or out.returncode:
         raise SystemExit("FAIL: " + "; ".join(bad or ["the driver ended with %d" % out.returncode]))
-    if len(lines) < 45:
+    # (39 checks and the driver's last line now: the handle's text and the pipes' framing are the Rust builder link's, game/crates/longshot-game's
+    # builder_link/slots.rs and its unit tests, no longer this driver's C)
+    if len(lines) < 40:
         raise SystemExit("FAIL: only %d checks ran" % len(lines))
     test_source()
     syntax = test_mingw()
-    print("PASS: %d checks of the Windows sandbox's start decision, path form, note and handles, and the Windows "
-          "framing of the builder's pipes; the sources' order and limits (the plan's rules: build-core's tests)%s" %
+    print("PASS: %d checks of the Windows sandbox's start decision, path form, note and handles' text; "
+          "the sources' order and limits (the plan's rules: build-core's tests)%s" %
           (len(lines) - 1, "; %d Windows files syntax-checked" % syntax if syntax else ""))
 
 

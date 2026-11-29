@@ -115,8 +115,9 @@ static void hos_relaunch_ask() {}
 static void rx_close_asked() {}
 static void hos_window_closed_exit() {}
 static int game_module_first(int, char**) { return 1; }   // (host/hos_main.c: the game module's table, loaded)
-static void hand_over(int, char**) {}   // (host/hos_main.c: started by itself in a version folder, the builder's to start)
-static int bc_claim() { return 0; }   // (host/builder_channel.c: the builder's channel ends kept; none here)
+static int started_by_builder() { return 1; }   // (host/hos_main.c: the builder's channel, here as though it started the game)
+static void wait_for_debugger() {}   // (host/hos_main.c: LONGSHOT_WAIT_FOR_DEBUGGER, not set here)
+static void hos_start_mark(const char*) {}   // (host/start_timeline.h: the start's marks, none kept here)
 static void load_longshot_env() {}
 static void profile_start_slot() {}   // (host/hos_main.c: the profile's start_slot handed on)
 static void hos_game_layout() {}   // (longshot-game's layout.rs: the game folder's cache/ and logs/)

@@ -618,9 +618,11 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
             return refused("save_download takes name, show (and on Windows handle) alone".into());
         }
         "settings_write"
-            if a.len() != 1 || !a.get("text").and_then(Value::as_str).is_some_and(|t| t.len() <= SETTINGS_MAX) =>
+            if a.len() != 1
+                || !(a.get("text").and_then(Value::as_str).is_some_and(|t| t.len() <= SETTINGS_MAX)
+                    || a.get("keep").and_then(Value::as_str) == Some("unreadable")) =>
         {
-            return refused(format!("settings_write takes text alone, at most {SETTINGS_MAX} bytes"));
+            return refused(format!("settings_write takes text alone, at most {SETTINGS_MAX} bytes, or keep: unreadable"));
         }
         "perf_send" if a.len() != 1 || !a.get("path").is_some_and(Value::is_string) => {
             return refused("perf_send takes path alone, a summary's file".into());
@@ -997,6 +999,20 @@ pub fn settings_write(path: &std::path::Path, text: &str) -> Option<std::io::Res
         return None;
     }
     Some(l.call("settings_write", json!({ "text": text })).map(|_| ()).map_err(|r| std::io::Error::other(r.text)))
+}
+
+/// The settings file the game cannot read kept beside itself as `settings.toml.unreadable` by the builder (its
+/// `settings_write` with `keep: unreadable`: the confined game reads the profile's settings folder alone), when the
+/// game's file is the profile's and the builder serves it: `None` when the game keeps it itself, else whether it was kept.
+#[must_use]
+pub fn settings_keep_unreadable(path: &std::path::Path) -> Option<bool> {
+    let l = link().filter(|l| !l.closed() && l.serves("settings_write"))?;
+    let profile = std::env::var_os("LONGSHOT_PROFILE")?;
+    let theirs = std::path::Path::new(&profile).join("settings").join("settings.toml");
+    let same = |a: &std::path::Path, b: &std::path::Path| {
+        a == b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(a, b)| a == b)
+    };
+    same(path, &theirs).then(|| l.call("settings_write", json!({ "keep": "unreadable" })).is_ok())
 }
 
 /// The run's channel, `None` when it has none or [`start`] did not run.

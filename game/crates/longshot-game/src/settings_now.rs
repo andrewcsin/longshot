@@ -539,11 +539,24 @@ impl OptionsFile for DocOptions {
 /// log told: every setting starts at its default, and the next write replaces the file.
 fn keep_unreadable(path: Option<&Path>, bytes: &[u8], why: &str) {
     let kept = path.map(|p| p.with_extension("toml.unreadable"));
-    let copied = kept.as_ref().is_some_and(|k| std::fs::write(k, bytes).is_ok());
+    // (the profile's file: kept by the builder, whose settings folder the confined game reads alone)
+    let copied = kept_by_builder(path)
+        .unwrap_or_else(|| kept.as_ref().is_some_and(|k| std::fs::write(k, bytes).is_ok()));
     host_sys::log::warn(&format!(
         "game: the settings file is {why}: every setting at its default{}",
         kept.filter(|_| copied).map(|k| format!(", the file kept as {}", k.display())).unwrap_or_default()
     ));
+}
+
+/// The builder's keeping of an unreadable profile's file ([`crate::builder_link::settings_keep_unreadable`]): `None`
+/// when the game keeps it itself (and in tests).
+#[cfg(not(test))]
+fn kept_by_builder(path: Option<&Path>) -> Option<bool> {
+    path.and_then(crate::builder_link::settings_keep_unreadable)
+}
+#[cfg(test)]
+fn kept_by_builder(_: Option<&Path>) -> Option<bool> {
+    None
 }
 
 /// A switch's text as the file would hold the setting's value (held to its range as a line read is), `None` for one

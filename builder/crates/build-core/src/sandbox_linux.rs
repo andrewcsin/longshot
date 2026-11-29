@@ -1012,13 +1012,16 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
     if let Some(data) = i.xdg_data_home.as_ref().filter(|d| d.join("longshot").is_dir()) {
         let _ = std::fs::create_dir_all(data.join("longshot/nfc"));
     }
-    // (the settings' own folder, written whole: the profile's settings/, else the game folder's (config/ organized):
-    // host/options_path.c makes it before the sandbox, so here)
-    let settings_dir = part("settings").unwrap_or_else(|| game.join(if i.organized { "config" } else { "settings" }));
-    let _ = std::fs::create_dir(&settings_dir);
-    let settings = profile.is_some().then(|| settings_dir.join("settings.toml"));
+    // (the settings' own folder, made and its one-time moves and carry done here, as host/options_path.c would:
+    // crate::settings_folder. A profile's is read alone: its file is the builder's to write (the channel's
+    // settings_write), and nothing else of the game's goes there. Without a profile the game writes the game folder's
+    // file itself, beside itself then moved over: its folder written)
+    let file = crate::settings_folder::choose(profile.as_deref(), &game, i.organized, cwd);
+    crate::settings_folder::carry(&file, profile.is_some(), &game, i.organized);
+    let settings_dir = file.parent().map_or_else(|| game.clone(), Path::to_path_buf);
+    let settings = profile.is_some().then(|| file.clone());
     if is_dir(&settings_dir) {
-        i.writable.push(settings_dir);
+        if profile.is_some() { i.read_only.push(settings_dir) } else { i.writable.push(settings_dir) }
     }
     if let Some(list) = part("profile.json") {
         prepare_file(&list, "{\n  \"mods\": []\n}\n");
@@ -1750,11 +1753,13 @@ mod tests {
         assert!(home.join(".local/share/longshot/save").is_dir() && game.join("logs").is_dir());
         assert_eq!(i.save_dir.as_deref(), Some(profile.join("saves").as_path()));
         assert!(profile.join("saves/save-work").is_dir() && profile.join("settings").is_dir());
-        assert!(i.writable.contains(&profile.join("settings")));
+        assert!(i.read_only.contains(&profile.join("settings")) && !i.writable.contains(&profile.join("settings")));
         assert!(i.writable_files.contains(&profile.join("profile.json")));
         assert!(i.read_only.contains(&profile.join("trust.json")) && i.read_only.contains(&game.join("romfs")));
         let (r, _) = rules(&i, u64::MAX);
-        assert!(allows(&r, &format!("{}/settings/settings.toml", profile.display()), W | FS_MAKE_REG));
+        assert!(!allows(&r, &format!("{}/settings/settings.toml", profile.display()), W), "the builder writes it");
+        assert!(!allows(&r, &format!("{}/settings/x", profile.display()), FS_MAKE_REG));
+        assert!(allows(&r, &format!("{}/settings/settings.toml", profile.display()), FS_READ_FILE));
         assert!(!allows(&r, &format!("{}/trust.json", profile.display()), W));
         let _ = std::fs::remove_dir_all(&root);
     }

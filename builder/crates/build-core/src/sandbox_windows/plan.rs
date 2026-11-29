@@ -461,7 +461,7 @@ mod tests {
     }
 
     /// A launcher profile's folder (tests/test_sandbox_profile.py): its mods\ read, its saves\ save tree written (the
-    /// folder itself listed), its settings\ folder written, its profile.json written in place, its trust.json read
+    /// folder itself listed), its settings\ folder read (the builder writes its file), its profile.json written in place, its trust.json read
     /// alone, and nothing else of it.
     #[test]
     fn a_profile_is_granted_what_it_needs_and_no_more() {
@@ -471,7 +471,7 @@ mod tests {
             game_dir: Some(r"C:\Games\Longshot".into()),
             user_dir: Some(r"C:\Users\p\AppData\Roaming\Longshot".into()),
             settings_dir: s(r"\settings"),
-            settings_written: true,
+            settings_written: false,
             mods_list: s(r"\profile.json"),
             mods_trust: s(r"\trust.json"),
             mods_dir: s(r"\mods"),
@@ -497,7 +497,7 @@ mod tests {
             (r"\saves\save".into(), "write"),
             (r"\saves\save-work".into(), "write"),
             (r"\saves\modstore".into(), "write"),
-            (r"\settings".into(), "write"),
+            (r"\settings".into(), "read"),
             (r"\profile.json".into(), "file-write"),
             (r"\trust.json".into(), "file-read"),
             (r"\mods".into(), "read"),

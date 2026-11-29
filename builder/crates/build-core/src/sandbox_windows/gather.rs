@@ -506,6 +506,7 @@ pub(crate) fn plan_for(cmd: &std::process::Command) -> Result<Plan, String> {
     // profile.json, the items journal, language.txt; and the profile's trust.json, which it reads)
     let profile = env.get("LONGSHOT_PROFILE").map(PathBuf::from);
     let options = crate::settings_folder::choose(profile.as_deref(), Path::new(&game), organized, &cwd);
+    crate::settings_folder::carry(&options, profile.is_some(), Path::new(&game), organized);
     // (settings.toml made empty: the game reads an empty one as none, and an older Longshot's file beside it into it)
     prepare_file(options.to_str(), "");
     let mods_list = profile_part(&env, "profile.json", &cwd);
@@ -528,8 +529,8 @@ pub(crate) fn plan_for(cmd: &std::process::Command) -> Result<Plan, String> {
     let local = env.get("LOCALAPPDATA").map(str::to_owned);
     let settings_dir = settings_folder_of(&options).filter(|d| is_dir(Some(d)));
     let mods_dir = profile_part(&env, "mods", &cwd).filter(|d| is_dir(Some(d)));
-    let dev_mods = env
-        .get("LONGSHOT_DEV_MODS")
+    let dev_list = env.get("LONGSHOT_DEV_MODS"); // (the development mods' folders, read: four at most)
+    let dev_mods = dev_list
         .unwrap_or("")
         .split(';')
         .filter(|p| !p.is_empty())
@@ -561,7 +562,9 @@ pub(crate) fn plan_for(cmd: &std::process::Command) -> Result<Plan, String> {
         program_dir,
         user_dir: user.clone(),
         save_dir,
-        settings_written: true,
+        // (a profile's settings folder read alone: its file is the builder's to write, the channel's settings_write;
+        // without one the game writes the game folder's file itself)
+        settings_written: profile.is_none(),
         settings_dir,
         mods_list: mods_list.filter(|p| exists(p)),
         mods_trust: trust.filter(|p| exists(p)),

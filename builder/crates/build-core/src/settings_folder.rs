@@ -52,6 +52,32 @@ pub fn choose(profile: Option<&Path>, game: &Path, organized: bool, cwd: &Path) 
     dir.join("settings.toml")
 }
 
+/// Whether `text` holds a setting of the player's: a `key=value` line other than `compile_shaders=` (which
+/// longshot-builder writes into a new folder before the game has started).
+fn has_settings(text: &str) -> bool {
+    text.lines().any(|l| l.find('=').is_some_and(|eq| eq > 0) && !l.starts_with("compile_shaders="))
+}
+
+/// The game folder's settings from before copied once into the settings folder's old file, where the game reads them
+/// into `file` (host/options_path.c `hos_options_carry`, which the confined game could no longer do: its settings
+/// folder is read alone): `settings/settings.ini` of a profile, `longshot_options.ini` of the game folder's own
+/// folder; only when `file` holds no settings and the old file is not there, from the game folder's
+/// `longshot_options.ini` (`config/settings.ini` organized) when that has a setting. Whole or not at all.
+pub fn carry(file: &Path, profile: bool, game: &Path, organized: bool) {
+    let Some(dir) = file.parent() else { return };
+    let old = dir.join(if profile { "settings.ini" } else { "longshot_options.ini" });
+    let empty = std::fs::read(file).map_or(true, |t| t.iter().all(|c| matches!(c, b' ' | b'\t' | b'\r' | b'\n')));
+    if !empty || old.exists() {
+        return;
+    }
+    let from = game.join(if organized { "config/settings.ini" } else { "longshot_options.ini" });
+    let Ok(text) = std::fs::read(&from) else { return };
+    if has_settings(&String::from_utf8_lossy(&text)) {
+        let _ = std::fs::create_dir_all(dir);
+        let _ = crate::fsx::write_atomic(&old, &text);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,6 +103,31 @@ mod tests {
         std::fs::write(profile.join("settings.ini"), "vsync=0\n").unwrap();
         choose(Some(&profile), &d.join("game"), false, &d);
         assert_eq!(std::fs::read_to_string(profile.join("settings/settings.ini")).unwrap(), "vsync=1\n");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_game_folder_s_old_settings_are_carried_into_a_profile_once() {
+        let d = scratch("carry");
+        let (game, profile) = (d.join("game"), d.join("p"));
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(game.join("longshot_options.ini"), "compile_shaders=most\nvsync=1\n").unwrap();
+        let file = choose(Some(&profile), &game, false, &d);
+        carry(&file, true, &game, false);
+        let ini = profile.join("settings/settings.ini");
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), "compile_shaders=most\nvsync=1\n");
+        std::fs::write(&ini, "kept\n").unwrap();
+        carry(&file, true, &game, false);
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), "kept\n", "never over an old file there");
+        std::fs::remove_file(&ini).unwrap();
+        std::fs::write(&file, "a = 1\n").unwrap();
+        carry(&file, true, &game, false);
+        assert!(!ini.exists(), "not into settings the profile has");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(game.join("longshot_options.ini"), "compile_shaders=most\n").unwrap();
+        carry(&file, true, &game, false);
+        assert!(!ini.exists(), "compile_shaders= alone is no setting of the player's");
         let _ = std::fs::remove_dir_all(&d);
     }
 

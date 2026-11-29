@@ -1,6 +1,6 @@
 """Game-free: a launcher profile's folder (LONGSHOT_PROFILE=<p>, docs/dev/reference/profiles.md) is granted to the confined
 game as the profile needs it and no more: its mods/ read, its saves/ save tree written (save/, save-work/, modstore/, the
-folder itself listed), its settings/ folder written (settings.ini written beside itself and moved over), its
+folder itself listed), its settings/ folder read alone (the builder writes its file, the channel's settings_write), its
 profile.json written in place, its trust.json read alone (the broker
 writes it), and nothing else of <p>.
 
@@ -47,7 +47,7 @@ int main(void) {
     in.exe_dir = "/home/p/Games/Longshot/bin";
     in.user_dirs[0] = "/home/p/.local/share/longshot";
     in.save_dir = P "/saves";
-    in.writable[0] = P "/settings";
+    in.read_only[2] = P "/settings";   /* (read alone: the builder writes its file, settings_write) */
     in.writable_files[0] = P "/profile.json";
     in.read_only[0] = P "/mods";
     in.read_only[1] = P "/trust.json";
@@ -101,7 +101,7 @@ def test_sources():
     win = (ROOT / "builder/crates/build-core/src/sandbox_windows/gather.rs").read_text(encoding="utf-8")
     for part in ("profile.json", "trust.json", "mods"):
         check('profile_part(&env, "%s", &cwd)' % part in win, "the builder's Windows plan no longer takes the profile's %s" % part)
-    check('env.get("LONGSHOT_DEV_MODS")' in win, "the builder's Windows plan no longer reads the development mods' folders")
+    check('let dev_list = env.get("LONGSHOT_DEV_MODS");' in win and "dev_mods," in win, "the builder's Windows plan no longer reads the development mods' folders")
     check("settings_folder_of(&options)" in win and "crate::settings_folder::choose(" in win,
           "the builder's Windows plan no longer grants the settings' own folder the game chooses")
     check("let save_dir = saves_of(&env);" in win and "save_dir," in win,
@@ -131,13 +131,15 @@ def test_linux(cc, tmp):
             rules[path] = rules.get(path, 0) | int(access)
     mine = {p[len(P):]: a for p, a in rules.items() if p == P or p.startswith(P + "/")}
     want = {"/saves": const["read_dir"], "/saves/save": const["rw"], "/saves/save-work": const["rw"],
-            "/saves/modstore": const["rw"], "/settings": const["rw"], "/profile.json": const["file_rw"]}
+            "/saves/modstore": const["rw"], "/profile.json": const["file_rw"]}
     for path, access in want.items():
         check(mine.get(path) == access, "Linux: %s: %r, not %r" % (path, mine.get(path), access))
     check(mine.get("/mods") and not mine["/mods"] & ~const["ro"], "Linux: mods/ read (and run) alone: %r" % mine.get("/mods"))
     check(mine.get("/trust.json") and not mine["/trust.json"] & ~const["ro"],
           "Linux: the trust file read alone: %r" % mine.get("/trust.json"))
-    extra = set(mine) - set(want) - {"/mods", "/trust.json"}
+    check(mine.get("/settings") and not mine["/settings"] & ~const["ro"],
+          "Linux: the settings folder read alone (the builder writes its file): %r" % mine.get("/settings"))
+    extra = set(mine) - set(want) - {"/mods", "/trust.json", "/settings"}
     check(not extra, "Linux: more of the profile granted: %s" % sorted(extra))
     return len(mine)
 
@@ -148,7 +150,7 @@ def test_windows():
     test = src[src.index("fn a_profile_is_granted_what_it_needs_and_no_more()"):]
     test = test[:test.index("\n    }\n")]
     want = {"\\saves": "file-read", "\\saves\\save": "write", "\\saves\\save-work": "write", "\\saves\\modstore": "write",
-            "\\settings": "write", "\\profile.json": "file-write", "\\trust.json": "file-read", "\\mods": "read"}
+            "\\settings": "read", "\\profile.json": "file-write", "\\trust.json": "file-read", "\\mods": "read"}
     found = dict(re.findall(r'\(r"([^"]+)"(?:\.to_owned\(\)|\.into\(\)), "([a-z-]+)"\)', test))
     check(found == want, "Windows: the builder's test of a profile's grants holds %s, not %s" % (found, want))
     check("assert_eq!(mine, want" in test and "p.dropped.is_empty()" in test,

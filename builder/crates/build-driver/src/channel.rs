@@ -535,11 +535,20 @@ const SETTINGS_MAX: usize = 512 << 10;
 
 /// `settings_write`: the profile's settings file (`settings/settings.toml`, the builder's own path, never one the game
 /// names) written whole and durably with `args.text` (UTF-8, no NUL, at most [`SETTINGS_MAX`] bytes), its folder made
-/// first. The confined game's settings writes are the builder's.
+/// first; or, `args.keep` "unreadable" alone, the file as it is copied beside itself as `settings.toml.unreadable`
+/// (a file the game could not read, kept before its next write replaces it). The confined game's writes in the
+/// profile's settings folder are the builder's: it reads that folder alone (docs/dev/reference/sandbox.md).
 fn settings_write(profile: &std::path::Path, args: &Value) -> Result<Value, OpError> {
+    if args.get("keep").and_then(Value::as_str) == Some("unreadable") && args.as_object().is_some_and(|o| o.len() == 1) {
+        let path = launcher_profile::Layout::new(profile).settings();
+        let bytes = std::fs::read(&path).map_err(|e| OpError::new("failed", e.to_string()))?;
+        build_core::fsx::write_atomic(&path.with_extension("toml.unreadable"), &bytes)
+            .map_err(|e| OpError::new("failed", e.to_string()))?;
+        return Ok(json!({}));
+    }
     let text = match args.get("text").and_then(Value::as_str) {
         Some(t) if args.as_object().is_some_and(|o| o.len() == 1) => t,
-        _ => return Err(OpError::new("bad_args", "settings_write takes text alone")),
+        _ => return Err(OpError::new("bad_args", "settings_write takes text alone, or keep: unreadable")),
     };
     if text.len() > SETTINGS_MAX || text.contains('\0') {
         return Err(OpError::new("refused", format!("a settings file is text of at most {SETTINGS_MAX} bytes")));

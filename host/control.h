@@ -76,6 +76,8 @@ typedef struct HosControlGame {
     void (*quit)(void);   /* does not return */
     const char *(*renderer)(void);   /* the renderer's description, or NULL */
     const char *version;
+    /* (the folder a staged shot goes to: the user folder's temp/, which a confined game writes; NULL: the socket's) */
+    const char *(*stage_dir)(void);
     /* (the game) the map the game is in, the last one known (Sequence_CurrentBanc): 0 before any */
     int (*map)(char *out, size_t cap);
     /* (the game) the debug teleport's destinations: the index-th's maps for the child and the adult (either NULL when it has

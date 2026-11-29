@@ -1017,7 +1017,19 @@ int main(int argc, char **argv) {
 #endif
         ask(c, "{\"id\":20,\"cmd\":\"shot\",\"path\":\"/nonexistent-dir/x.png\"}\n", "20", line, sizeof line, 3000);
         CHECK(strstr(line, "\"error\":\"failed\""));
-        puts("PASS: shots: the default folder, a relative path (the run folder), after a frame, an unwritable path");
+        /* (a staged shot: the client's name, in the game's stage folder, the socket's here with no game) */
+        ask(c, "{\"id\":120,\"cmd\":\"shot\",\"stage\":\"shot-0123456789abcdef0123456789abcdef.png\"}\n", "120", line,
+            sizeof line, 3000);
+        path_of(line, path, sizeof path);
+        CHECK(strstr(line, "\"ok\":true") && file_exists(path) && strstr(path, "shot-0123456789abcdef0123456789abcdef.png"));
+        static const char *const bad[] = {"x.png", "shot-0123456789abcdef0123456789abcdeF.png", "shot-../../0123456789abcdef0123456.png",
+                                          "shot-0123456789abcdef0123456789abcdef.png/x"};
+        for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+            snprintf(req, sizeof req, "{\"id\":121,\"cmd\":\"shot\",\"stage\":\"%s\"}\n", bad[i]);
+            ask(c, req, "121", line, sizeof line, 3000);
+            CHECK(strstr(line, "\"error\":\"bad_request\""));
+        }
+        puts("PASS: shots: the default folder, a relative path (the run folder), after a frame, an unwritable path, a staged name");
     }
 
     /* the game's settings (#2434 f: every mod's, the area mods' too, through its settings service) */

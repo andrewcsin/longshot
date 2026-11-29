@@ -179,10 +179,18 @@ def serve(f):
                      end=frame[0] + max(s.get("at", 0) + s.get("frames", 8) for s in steps))
             print("fake: input %s completed" % cmd, flush=True)
         elif cmd == "shot":
-            dest = req.get("path") or os.path.join(os.path.dirname(os.environ["FAKE_LOG"]), "shots", "shot.png")
-            # (as the confined game: a path the client names is written only in the control socket's folder, the
-            # sandbox's control_dir; elsewhere the PNG cannot be opened. FAKE_SHOT_LINK: a link left there instead)
-            if req.get("path") and os.name != "nt" and os.path.dirname(os.path.abspath(dest)) != os.path.dirname(os.path.abspath(path)):
+            # (as the confined game: a staged shot goes to its user folder's temp/, the one place of these it writes
+            # (host/control.c cmd_shot); a path the client names elsewhere cannot be opened. FAKE_SHOT_LINK: a link
+            # left there instead; FAKE_SHOT_ELSEWHERE: an answer naming another file, as a taken-over game might)
+            temp = os.path.join(os.path.dirname(os.environ["FAKE_LOG"]), "user", "temp")
+            stage = req.get("stage")
+            dest = os.path.join(temp, stage) if stage else req.get("path") or os.path.join(temp, "shot.png")
+            if stage and os.environ.get("FAKE_SHOT_ELSEWHERE"):
+                r.update(present=frame[0] + 1, path=os.environ["FAKE_SHOT_ELSEWHERE"], width=2, height=1)
+                f.write((json.dumps(r) + "\n").encode())
+                continue
+            os.makedirs(temp, exist_ok=True)
+            if os.name != "nt" and os.path.dirname(os.path.abspath(dest)) != temp:
                 r = {"id": rid, "ok": False, "frame": frame[0], "error": "write_failed",
                      "message": "the PNG could not be written to %s" % dest}
                 f.write((json.dumps(r) + "\n").encode())
@@ -402,16 +410,23 @@ class GamescopeAndFaults(unittest.TestCase):
 
 
 class ShotStaging(unittest.TestCase):
-    """A confined game writes only its own folders and the control socket's (host/sandbox_plan.h control_dir): a shot
-    the client asks for elsewhere is staged there and moved by the client, through no link the game could leave"""
+    """A confined game writes only its own folders (never the control socket's): a shot is staged in the game's user
+    folder's temp/ under the client's name and moved by the client, through no link the game could leave, and a path
+    the game names elsewhere is neither read nor removed"""
 
     def test_a_staged_shot_is_moved_and_a_link_is_not_followed(self):
         m = client_module()
         with tempfile.TemporaryDirectory(prefix="shot-stage-") as tmp:
-            control, run = os.path.join(tmp, "control"), os.path.join(tmp, "run")
+            control, run, temp = os.path.join(tmp, "control"), os.path.join(tmp, "run"), os.path.join(tmp, "user", "temp")
             os.mkdir(control)
-            stage = m.shot_stage(os.path.join(control, "control.sock"))
-            self.assertEqual(os.path.dirname(stage), control, "staged in the socket's folder")
+            os.makedirs(temp)
+            name = m.shot_stage(os.path.join(control, "control.sock"))
+            self.assertRegex(name, r"^shot-[0-9a-f]{32}\.png$")
+            stage = os.path.join(temp, name)
+            self.assertTrue(m.staged_at(stage, name))
+            for bad in (os.path.join(control, name), os.path.join(temp, "other.png"), os.path.join(temp, "..", "temp", name),
+                        "temp/" + name, os.path.join(tmp, "secret")):
+                self.assertFalse(m.staged_at(bad, name), bad)
             with open(stage, "wb") as f:
                 f.write(b"\x89PNG picture")
             want = os.path.join(run, "shots", "a.png")
@@ -420,7 +435,7 @@ class ShotStaging(unittest.TestCase):
             self.assertFalse(os.path.exists(stage))
             secret = os.path.join(tmp, "secret")
             Path(secret).write_bytes(b"not the game's")
-            stage = m.shot_stage(os.path.join(control, "control.sock"))
+            stage = os.path.join(temp, m.shot_stage(os.path.join(control, "control.sock")))
             os.symlink(secret, stage)
             other = os.path.join(run, "shots", "b.png")
             self.assertFalse(m.take_shot(stage, other), "a link the game left is not read through")
@@ -429,8 +444,8 @@ class ShotStaging(unittest.TestCase):
             self.assertFalse(m.take_shot(os.path.join(control, "none.png"), other), "nothing written: nothing taken")
 
     def test_a_confined_game_writes_the_shot_a_session_asks_for(self):
-        # (the fake game refuses a shot path outside its socket's folder, as the sandbox does: without the staging the
-        # session's run/shots/ shot fails, as it did in the confined run)
+        # (the fake game writes a shot only in its user folder's temp/, as the sandbox lets it: without the staging the
+        # session's run/shots/ shot fails, as it would in a confined run)
         m = client_module()
         # (/tmp: a socket's path is at most 108 bytes, and a queue's TMPDIR can be longer)
         with tempfile.TemporaryDirectory(prefix="shc-", dir="/tmp" if os.path.isdir("/tmp") else None) as tmp:
@@ -452,12 +467,40 @@ class ShotStaging(unittest.TestCase):
                 self.assertTrue(r["ok"], r)
                 self.assertEqual(r["path"], want)
                 self.assertEqual(Path(want).read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
-                self.assertEqual(os.listdir(control), ["control.sock"], "nothing staged is left")
+                self.assertEqual(os.listdir(control), ["control.sock"], "nothing written beside the socket")
+                self.assertEqual(os.listdir(os.path.join(tmp, "user", "temp")), [], "nothing staged is left")
                 b.close()
             finally:
                 proc.kill()
                 proc.wait()
 
+
+    def test_a_shot_the_game_names_outside_its_temp_is_refused(self):
+        m = client_module()
+        with tempfile.TemporaryDirectory(prefix="shx-", dir="/tmp" if os.path.isdir("/tmp") else None) as tmp:
+            fake = os.path.join(tmp, "fake.py")
+            Path(fake).write_text(FAKE, encoding="utf-8")
+            sock = os.path.join(tmp, "control.sock")
+            victim = os.path.join(tmp, "victim.txt")
+            Path(victim).write_bytes(b"the user's own")
+            env = dict(os.environ, HOS_CONTROL=sock, FAKE_LOG=os.path.join(tmp, "requests.jsonl"), FAKE_SHOT_ELSEWHERE=victim)
+            proc = subprocess.Popen([sys.executable, "-I", fake], env=env)
+            try:
+                for _ in range(200):
+                    if os.path.exists(sock):
+                        break
+                    time.sleep(0.05)
+                b = m.Bridge(sock, 10)
+                want = os.path.join(tmp, "s.png")
+                r = b.request("shot", path=want)
+                self.assertFalse(r["ok"], r)
+                self.assertEqual(r["error"], "shot_refused")
+                self.assertEqual(Path(victim).read_bytes(), b"the user's own", "neither read into the shot nor removed")
+                self.assertFalse(os.path.exists(want))
+                b.close()
+            finally:
+                proc.kill()
+                proc.wait()
 
 class GamePaths(unittest.TestCase):
     def test_builder_and_development_layouts(self):
@@ -1010,9 +1053,9 @@ class Sessions(unittest.TestCase):
         session = self.start()
         cursor = session.log(lines=0)["cursor"]
         reply = session.request("shot")
-        # (the game wrote it in the control socket's folder, the confined game's; the client moved it to the run's shots/)
+        # (the game wrote it in its user folder's temp/, the confined game's; the client moved it to the run's shots/)
         self.assertEqual(Path(reply["path"]).parent, session.folder / "shots")
-        self.assertEqual(Path(reply["game_path"]).parent, Path(session.info()["socket"]).parent)
+        self.assertEqual(Path(reply["game_path"]).parent.name, "temp")
         self.assertFalse(os.path.exists(reply["game_path"]), "the staged shot is taken, not left")
         line = "vk: present %d written to %s (the control bridge)" % (reply["present"], reply["game_path"])
         self.assertTrue(session.expect_log(line, cursor, timeout=1)["matched"])

@@ -226,7 +226,7 @@ the builder then trusts: each op holds what it is given to its own rule.
   the last 4 copies and is removed when the run ends. A folder is walked again with no part a link (Windows: and its
   own name has no `.`), but the file manager opens it by its path later: a link swapped in that window can show the
   game another folder, never run a program. One a second; a refusal does not count.
-- **Mods' network and local IPC** (`longshot/net`, `longshot/ipc`, spec 9.4; [net-channel.md](net-channel.md)): the game
+- **Mods' network and local IPC** (`longshot/net`, `longshot/ipc`, spec 9.4; [net-engine.md](net-engine.md)): the game
   asks for a channel of its own (`net_channel`), one at a time, and the builder runs mods' network engine on it
   (`builder/crates/net-broker`, `build_driver::net`), on a thread of its own: every grant, origin, address rule, pin and
   limit is checked there, and each grant the game sends is held to what its mod's own manifest (`mod.toml`, in
@@ -270,7 +270,8 @@ the builder then trusts: each op holds what it is given to its own rule.
 - **The controllers**: the builder reads them, with SDL3 loaded at run time (`build_core::pads`: `SDL3.dll` beside the
   builder, else beside the game's program; Linux `libSDL3.so.0` the same, else the system's; only SDL's gamepads,
   joysticks and their events, no video), and serves the game one session of up to eight gamepads on the pads connection
-  (`BROKER_PADS`, `host/pad_broker.h`; the game's side `host/pad_remote.c`): their buttons, six axes, motion readings and
+  (type 12; the game's client `game/crates/longshot-game/src/builder_link/pads.rs`, which `host/hos_sdl.c`'s pad calls
+  go to through `game_builder_pad*`): their buttons, six axes, motion readings and
   bounded names and kinds each poll, and the commands to turn the accelerometer and gyroscope on or off and run the
   ordinary motors (16-bit levels, at most one second). No device path, raw HID report, keyboard or mouse request is
   taken; a request that breaks the form is refused whole, before any device is touched. One connection owns the session,
@@ -283,7 +284,8 @@ the builder then trusts: each op holds what it is given to its own rule.
   the game's end of a `SOCK_SEQPACKET` pair in `LONGSHOT_PADS_FD`; Windows: a pipe of the builder's ([below](#windows)).
   A run the builder did not confine reads its pads itself, as before.
 
-The messages on a connection of the builder's are `host/broker_frame.h`'s: framed messages of at most 16 KiB, a peer
+The messages on a connection of the builder's are `build_core::frame`'s (the game's side: `builder_link/slots.rs`, one
+Rust client for every connection, its buffers its own): framed messages of at most 16 KiB, a peer
 that sends a malformed frame, an empty one or two descriptors loses its connection. Co-op does not exist yet; its
 sockets will live in the builder too. The updater is the launcher's, which is not confined.
 
@@ -418,9 +420,9 @@ so it has no network at all. There is no broker process: the builder serves the 
 
 **Files: through the builder, no permission changed on your folders.** The confined game holds no ACL of its own on the
 player's folders. It opens a file as any program does; when Windows refuses the container (`ERROR_ACCESS_DENIED`), the
-game's one file layer (`host/hos_file_windows.c`) asks the builder on its files connection (`BROKER_FILE`), which opens
+game's one file layer (`host/hos_file_windows.c`) asks the builder on its files connection (`game_builder_file`, `builder_link/files.rs`), which opens
 the file as the player, checks it, and duplicates the handle into the game (`build_core::files_windows`, its rules
-`build_core::files_rules`, a port of `host/broker_files.h`). Reads and writes on that handle are the game's own, at full
+`build_core::files_rules`). Reads and writes on that handle are the game's own, at full
 speed: only the open goes through the builder, once per file. So the game folder, the user folder and a profile's may
 be on any drive the player can use: NTFS whose permissions the account may not change, FAT32 and exFAT, a USB stick.
 
@@ -457,18 +459,18 @@ How a request is checked, against a confined game that may have been taken over:
   (`GetFinalPathNameByHandleW`) under its root's real one. A root itself may be a junction (a game folder moved to another
   drive): its real path is taken when the builder adds it.
 - **Limits**: a request of at most 16 KiB, paths of at most 4096 bytes; 4096 requests at once and 2000 a second more for
-  the whole game (past it `BROKER_E_BUSY`, which the game waits out); a request that breaks the form (`BROKER_E_FRAME`)
+  the whole game (past it `GAME_BUILDER_E_BUSY`, which the game waits out); a request that breaks the form (`GAME_BUILDER_E_FRAME`)
   ends its connection, which the game makes again (the channel's `reconnect`) at most once a second.
 
 **The builder's pipes**: three message-mode pipe pairs it makes for each run (`pipe_pair`: a name no one knows, one
 instance, its owner's DACL alone, remote clients refused, connected by the builder itself and checked to be), their game
-ends in the game's handle list alone (`LONGSHOT_BUILDER_PIPES`, `host/broker.h` `BROKER_WIN_*`):
+ends in the game's handle list alone (`LONGSHOT_BUILDER_PIPES`; `builder_link/slots.rs` `MAIN`, `PADS_SLOT`, `FILES_SLOT`):
 
 - **main**: the greeting alone, which says what the builder serves (the pads when it found SDL3, the files when it has
   a root);
 - **pads**: the controllers ([above](#what-the-builder-does-for-the-game)), and only them: only this pipe's first greeting
   takes them;
-- **files**: `BROKER_FILE`, and only it.
+- **files**: the file requests, and only them.
 
 A pads or files connection that dropped is made again by the channel's `reconnect`: a new pair, its game end
 duplicated into the game, at most 64 a slot a run. Everything else the game asks (links, downloads, summaries, mods'
@@ -563,7 +565,7 @@ other processes' named objects. To be checked by a run, each with the log's `san
 | **The plan's run** | it runs the game's program unconfined up to its sandbox start; a DLL or a policy that slows that start slows every start | the log's `sandbox: the plan's run took N ms` |
 | **The builder's file service** | every file of the player's folders is opened through it; a caller that opens a file another way (a DLL loaded before the layer, an `NtCreateFile` of its own, Rust's `remove_dir_all`) is refused | the log's `sandbox: allowed ... served by the builder` lines; saves, settings, the pipeline cache, screenshots, bug reports and mods work; a second start compiles nothing; `HOS_SANDBOX=0` to compare |
 | **A game folder on NTFS your account may not change, but may read** | `bin\`'s grant is refused: the game does not start, with the reason | the log's `could not be granted ... program folder` |
-| **A junction in a written folder that points out of it** | refused by the walk (Wine has no junctions: `tests/test_broker_files_wine.py` cannot make one) | `mklink /J game\cache\esc C:\Windows`; the game's open of `cache\esc\...` is refused |
+| **A junction in a written folder that points out of it** | refused by the walk (Wine has no junctions: `tests/test_builder_files_wine.py` cannot make one) | `mklink /J game\cache\esc C:\Windows`; the game's open of `cache\esc\...` is refused |
 | **A FAT32 or exFAT drive** | whether an AppContainer may read a drive with no ACLs at all | the log's `WARNING: files on ... are not protected` and a confined run; else `cannot read` on the error output and no start |
 | **Vulkan**, per vendor (NVIDIA, AMD, Intel) | the loader finds the ICDs through the registry and the DriverStore; a driver may open a device or a registry key a container is not given. A layer registered under `HKCU` (OBS, RTSS) is not read in a container | the renderer starts; `vk:` lines name the device; the frame rate is the unconfined run's |
 | **The drivers' shader caches** | a driver may put its cache under the container's own `%LOCALAPPDATA%\Packages\longshot.game\AC` instead of the folders granted | a second start compiles nothing (`vk:` cache lines); the cache folders' times |
@@ -597,19 +599,19 @@ and leaves something broken (a pad, a driver's cache) is what `HOS_SANDBOX=0` is
   environment); `host/sandbox_windows.c` makes the plan in the plan-only run and the confined game's start;
   `builder/crates/build-core/src/sandbox_windows.rs` starts both, grants, and serves the pipes (`serve`, `dump`);
   `tests/test_sandbox_windows.py` builds the plan on any host and reads the sources.
-- The file service: `build_core::files_rules` (the requests, roots and rules: unit tests on every system; the C
-  `host/broker_files.h` the game's side frames its requests with, `tests/test_broker_files.py`),
+- The file service: `build_core::files_rules` (the requests, roots and rules: unit tests on every system; the game's side puts its requests with
+  `builder_link/files.rs`, its own unit tests),
   `build_core::files_windows` (the opens, the walk, the handles; its tests run under Wine as the test runner) and the
-  confined game's file layer `host/hos_file_windows.c`, run together under Wine by `tests/test_broker_files_wine.py`
-  (the server is build-core's example `files_serve_wine`; no AppContainer there: the game's side is made to see every
+  confined game's file layer `host/hos_file_windows.c`, run together under Wine by `tests/test_builder_files_wine.py`
+  (the server is build-core's example `files_serve_wine`, the game's client its example `files_client_wine`; no AppContainer there: the game's side is made to see every
   native open refused).
 - The pads: `build_core::pads` (the wire, the session, SDL3 loaded at run time; unit tests with a fake), the game's
-  client `host/pad_remote.c` (`tests/test_pad_broker_state.py`, `tests/test_pad_broker_route.py`), its connection
-  `host/broker_windows.c` (Windows) and `host/broker.c` (Linux).
+  client `builder_link/pads.rs` (its unit tests; `tests/test_builder_pads_route.py` for `host/hos_sdl.c`'s routing), over
+  `builder_link/slots.rs` (both systems).
 - `host/hos_main.c`: where the sandbox starts (`main()`), where the user folder is chosen before it (`user_dir_early`),
   and where the game side is told (`game_set_confined`).
-- `host/broker.h`, `host/broker_frame.h`: the confined game's calls of what the builder does for it, and the messages
-  of the builder's connections; `tests/test_broker_frame.py`. The ops are `build_driver::channel`'s and
+- `game/crates/longshot-game/src/builder_link.rs` and `builder_link/`: the game's one client of the builder (its channel's
+  ops, `game/game.h` `game_builder_*`, and its connections, `slots.rs`); the C calls them directly. The ops are `build_driver::channel`'s and
   `build_driver::game_ops`'s; mods' network is `builder/crates/net-broker` (`build_driver::net`).
 - A new folder the game writes: add it to `sbx_game_subdirs` or `sbx_user_subdirs` (it is made before the rules), and on
   Windows to `sbxw_game_subdirs` or `sbxw_user_subdirs`, and to the tables above. A folder outside them (a cache every

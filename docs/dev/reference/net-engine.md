@@ -5,7 +5,7 @@ How script mods reach the network (the Modding API spec, sections 9.4 and 12.7).
 `host/net_engine.h` (what the game calls) and `host/net_frame.h` (the messages, plain C); the game's side of
 `longshot/net` (the mods' grants, limits and promises) is the game side's `services::net`
 (`game/crates/api/src/services/net.rs`), which reaches the engine through `host/net_link.c` (`game_host.h`'s
-`hos_net_*`). The builder's engine is its Rust port, `builder/crates/net-broker`, served by `build_driver::net`; `tests/test_broker_frame.py` runs the C engine's channel. The same engine and link carry `longshot/ipc`'s local connections (a Unix socket, a Windows named
+`hos_net_*`). The builder's engine is its Rust port, `builder/crates/net-broker`, served by `build_driver::net`; `tests/test_net_engine.py` checks the C engine's address rule. The same engine and link carry `longshot/ipc`'s local connections (a Unix socket, a Windows named
 pipe: [Local endpoints](#local-endpoints-longshotipc) below; authors read [the `longshot/ipc` guide](../../modding/ipc.md)).
 
 ## What runs where
@@ -29,11 +29,11 @@ The Discord status (`system/discord`, a system mod on in every game until the pl
 through `longshot/ipc`, so with it on the engine starts in every game: in-process when the game is not confined. Its
 local connections never initialise libcurl.
 
-**The builder's channel.** `hos_broker_launch` (`host/broker.c`; on Windows `hos_sandbox_start`) calls
-`bnet_use_builder(game_builder_net_running, hos_broker_net_channel)` first thing: from then on every link is the
+**The builder's channel.** The sandbox's start (`host/sandbox_linux.c`; on Windows `hos_sandbox_start`) calls
+`bnet_use_builder(game_builder_net_running, game_builder_net_channel)` first thing: from then on every link is the
 builder's. `bnet_link_open` asks it for a net channel (the game channel's `net_channel` op, through
 `game_builder_net_channel`), and returns a link over it, or NULL when there is no builder, which the game side reports
-as `unavailable`. (A connection of the builder's answers `BROKER_NET_CHANNEL` with `BROKER_E_NONE`.) A run the sandbox set out to confine never falls back to the in-process engine: confined, it could not
+as `unavailable`. A run the sandbox set out to confine never falls back to the in-process engine: confined, it could not
 connect, and the network would be the game's own again. `bnet_available()` is then whether the builder serves the game;
 the builder's engine answers in its `HELLO_R`, and an open is refused with `unavailable` when it has none.
 
@@ -60,7 +60,7 @@ may still hold it); the host calls it once.
 
 ## The messages
 
-A frame is framed like the broker's: an 8-byte header (`u16` type, `u16` flags that must be 0, `u32` payload length,
+A frame is framed like the builder's other connections' (`build_core::frame`): an 8-byte header (`u16` type, `u16` flags that must be 0, `u32` payload length,
 little-endian), then at most 16 KiB of payload. The payload starts with `u32 conn` (the connection the message is about;
 0 for the link's own messages) and `u8 chunk` (`FIRST` = 1 on a message's first frame, `LAST` = 2 on its last), then the
 next piece of the message. A message of up to 1 MiB (a WebSocket message, a body) travels as many frames; one connection
@@ -90,7 +90,7 @@ Results are `BNET_E_*` in `host/net_engine.h`, and `NetError`'s `reason` in the 
 **Strict reading.** A frame that is short, too long, of the other side's type or an unknown one, with flags set, with
 conn 0 where a connection is named (or the other way round), out of order (a piece with no `FIRST`, a second `FIRST`, a
 frame of another type mid-message) or past its message type's size ends the link: the side that reads it answers nothing
-more and closes the channel, as the broker does with its own frames. So does a link message (`HELLO`, `GRANT`,
+more and closes the channel, as the builder does on its other connections. So does a link message (`HELLO`, `GRANT`,
 `HELLO_R`) whose fields break their limits.
 
 **One connection's bad message fails that connection, not the link.** A connection's message whose fields break their
@@ -223,7 +223,7 @@ connects, and the status callback checks the one it connected to.
 
 ## The builder's engine (Rust)
 
-The same engine, rewritten in Rust for the builder, the trusted parent that is to broker for the confined game:
+The same engine, rewritten in Rust for the builder, the trusted parent that serves the confined game:
 [`builder/crates/net-broker`](../../../builder/crates/net-broker), wired in by `build_driver::net` (its grants' bounds
 from the profile's `mods/` with its packages (`.lsmod`, `.zip`: their manifest read out of them by `mod-archive`,
 the loader's reader), `LONGSHOT_DEV_MODS` and the system mods' manifests the build embeds, `api::system_manifests`). `host/net_engine.c` remains the in-process engine of a game the sandbox does not confine. It keeps the

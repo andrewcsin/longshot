@@ -1,7 +1,7 @@
 /* (longshot) Mods' network (Modding API spec 9.4, 12.7): WebSockets and HTTPS made for script mods by the network builder,
    and the link the game talks to it over. host/net_engine.c is the engine (TLS through the system's own library: libcurl,
    loaded at run time, on Linux; WinHTTP on Windows) and its messages; game/crates/api's services::net is the game's side (longshot/net:
-   the mods' grants, limits and promises), over host/net_link.c. docs/dev/reference/net-channel.md describes the messages and the rules for contributors;
+   the mods' grants, limits and promises), over host/net_link.c. docs/dev/reference/net-engine.md describes the messages and the rules for contributors;
    docs/modding/net.md is the authors' guide.
 
    The engine holds each mod's granted origins and enforces them itself: the game's side only names a mod by its number
@@ -16,7 +16,7 @@
        reads itself: a grant wider than that, or for an id no manifest has, grants nothing;
      - otherwise (a run with no builder's channel), on a thread of the game process (bnet_link_open's in-process engine),
        over the same messages.
-   docs/dev/reference/net-channel.md#what-runs-where.
+   docs/dev/reference/net-engine.md#what-runs-where.
 
    Plain C; every function is safe to call from the game's main thread at any time and never blocks on the network. */
 #pragma once

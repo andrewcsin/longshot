@@ -1,4 +1,4 @@
-//! Mods' network for the game, the builder's (docs/dev/reference/net-channel.md, "The builder's engine"): the game's
+//! Mods' network for the game, the builder's (docs/dev/reference/net-engine.md, "The builder's engine"): the game's
 //! `net_channel` op is answered with a channel of its own (Linux a SOCK_SEQPACKET socket beside the reply, Windows a
 //! message-mode pipe's end duplicated into the game), which [`net_broker::FrameLink`] serves on a thread of the
 //! builder's with every rule of the engine, each grant held to its mod's own manifest ([`Bounds`]). One at a time, as

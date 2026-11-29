@@ -185,7 +185,7 @@ The game is untrusted on its channel. Its requests are refused (`refused`) when 
 - add, remove or reorder sources, `import`, `add_file`, `store_gc`, or remove from other profiles;
 - carry keys an op does not take (`set_mods` with `granted`, for one).
 
-Mods' own network is the builder's engine on a channel of its own ([broker-net](net-channel.md)); it is not an op here.
+Mods' own network is the builder's engine on a channel of its own ([the network engine](net-engine.md)); it is not an op here.
 
 ## Errors
 

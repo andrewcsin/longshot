@@ -1,6 +1,6 @@
 //! Mods' network engine, in the builder (the game's trusted broker): `longshot/net`'s HTTPS fetches and WebSockets and
 //! `longshot/ipc`'s local endpoints, made for script mods with the rules `host/net_engine.c` keeps, rewritten in Rust
-//! (docs/dev/reference/net-channel.md).
+//! (docs/dev/reference/net-engine.md).
 //!
 //! The engine holds each mod's grant and checks everything itself, whatever the game asked: origins (exact, `wss:` and
 //! `https:` only), the address rule (an address on this PC or the player's own network only with `net.lan`, every

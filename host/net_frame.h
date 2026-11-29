@@ -1,5 +1,5 @@
 /* (longshot) The messages of mods' network between the game and its engine (host/net_engine.h, host/net_engine.c,
-   docs/dev/reference/net-channel.md), as plain C: their frames, the reassembly of a message from its frames, and each message's fields.
+   docs/dev/reference/net-engine.md), as plain C: their frames, the reassembly of a message from its frames, and each message's fields.
    builder/crates/net-broker's tests (its wire.rs, a port of this header) test the same framing with malformed, oversized and
    out-of-order frames.
 

@@ -1,4 +1,4 @@
-/* (longshot) Mods' network engine and the game's link to it: what host/net_engine.h promises, docs/dev/reference/net-channel.md explains.
+/* (longshot) Mods' network engine and the game's link to it: what host/net_engine.h promises, docs/dev/reference/net-engine.md explains.
 
    One engine serves one channel: the game's link. It reads the game's messages (host/net_frame.h) on one thread,
    keeps each mod's grant, and runs every connection on a thread of its own, which does the connection's I/O with the
@@ -587,7 +587,7 @@ typedef struct {
     Cond cv;
     int fd;          /* -1: in-process */
     int nonblock;    /* (over fd) the game's end: a frame the socket cannot take now waits in q[0], and the game never
-                        blocks on the builder (docs/dev/reference/net-channel.md#what-runs-where) */
+                        blocks on the builder (docs/dev/reference/net-engine.md#what-runs-where) */
 #ifdef _WIN32
     HANDLE h;        /* (Windows) a message-mode pipe the builder made (build_core::sandbox_windows), NULL: in-process */
 #endif
@@ -2642,7 +2642,7 @@ static BNetLink *link_new(Pipe *p) {
     return l;
 }
 
-// doc: docs/dev/reference/net-channel.md#what-runs-where
+// doc: docs/dev/reference/net-engine.md#what-runs-where
 #ifdef _WIN32
 BNetLink *bnet_link_from_handle(void *h) {
     Pipe *p = pipe_new(-1, 1);

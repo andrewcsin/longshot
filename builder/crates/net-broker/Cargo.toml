@@ -1,6 +1,6 @@
 [package]
 name = "net-broker"
-description = "Mods' network engine in the builder, the game's broker: longshot/net's HTTPS and WebSockets and longshot/ipc's local endpoints, with the grants, the address rule and the limits (docs/dev/reference/net-channel.md)"
+description = "Mods' network engine in the builder, the game's broker: longshot/net's HTTPS and WebSockets and longshot/ipc's local endpoints, with the grants, the address rule and the limits (docs/dev/reference/net-engine.md)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

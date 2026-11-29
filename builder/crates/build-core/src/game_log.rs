@@ -16,6 +16,80 @@ use std::path::{Path, PathBuf};
 pub const PATH_VAR: &str = "LONGSHOT_LOG_PATH";
 /// The log's name.
 pub const NAME: &str = "longshot_log.txt";
+/// The most of a run's log kept: its first [`HEAD`] bytes as they come, and its last [`TAIL`] (held in memory once the
+/// head is full, written when the game ends), with a line between them saying how much was cut. A game that loops on a
+/// line (a mod logging every frame) cannot fill the disk.
+pub const HEAD: u64 = 48 << 20;
+/// See [`HEAD`].
+pub const TAIL: usize = 16 << 20;
+
+/// A log file capped at a head and a tail ([`HEAD`], [`TAIL`]): the head is written as it comes; past it the most recent
+/// `tail` bytes are kept in a ring, and [`Capped::finish`] writes the cut line and them.
+pub struct Capped<W: std::io::Write> {
+    out: W,
+    head_left: u64,
+    tail_max: usize,
+    /// The ring (allocated once the head is full), `at` where the next byte goes, `full` once it has wrapped.
+    ring: Vec<u8>,
+    at: usize,
+    full: bool,
+    /// Bytes past the head, kept or not.
+    past: u64,
+}
+
+impl<W: std::io::Write> Capped<W> {
+    /// `out` capped at `head` bytes then the last `tail`.
+    pub fn new(out: W, head: u64, tail: usize) -> Self {
+        Capped { out, head_left: head, tail_max: tail, ring: Vec::new(), at: 0, full: false, past: 0 }
+    }
+
+    /// `b` logged: to the file while the head lasts, then into the ring.
+    pub fn write(&mut self, mut b: &[u8]) {
+        if self.head_left > 0 {
+            let n = usize::try_from(self.head_left).unwrap_or(usize::MAX).min(b.len());
+            let _ = self.out.write_all(&b[..n]);
+            self.head_left -= n as u64;
+            b = &b[n..];
+        }
+        if b.is_empty() || self.tail_max == 0 {
+            self.past += b.len() as u64;
+            return;
+        }
+        self.past += b.len() as u64;
+        if self.ring.is_empty() {
+            self.ring = vec![0; self.tail_max];
+        }
+        if b.len() >= self.tail_max {
+            b = &b[b.len() - self.tail_max..];
+        }
+        let first = (self.tail_max - self.at).min(b.len());
+        self.ring[self.at..self.at + first].copy_from_slice(&b[..first]);
+        self.ring[..b.len() - first].copy_from_slice(&b[first..]);
+        let end = self.at + b.len();
+        self.full |= end >= self.tail_max;
+        self.at = end % self.tail_max;
+    }
+
+    /// The cut line and the tail written, and the file flushed.
+    pub fn finish(mut self) -> W {
+        if self.past > 0 {
+            let kept = if self.full { self.tail_max } else { self.at };
+            let cut = self.past - kept as u64;
+            if cut > 0 {
+                let line = format!(
+                    "\n[longshot-builder: the log is capped: {cut} bytes cut here, the last {kept} bytes of the run follow]\n"
+                );
+                let _ = self.out.write_all(line.as_bytes());
+            }
+            if self.full {
+                let _ = self.out.write_all(&self.ring[self.at..]);
+            }
+            let _ = self.out.write_all(&self.ring[..self.at]);
+        }
+        let _ = self.out.flush();
+        self.out
+    }
+}
 
 /// Whether the builder's standard error is nowhere to copy the game's lines to: none or `/dev/null` (Windows: no
 /// handle, or not a file, a pipe or a console), or Steam's pipe (Steam's markers, and a standard input that is not a
@@ -93,7 +167,7 @@ impl StderrTee {
     /// Standard error copied to `file` (and to itself, unless `nowhere`) from now. `None` when the pipe or the switch
     /// could not be made: the builder's standard error is left as it was.
     #[allow(unsafe_code)]
-    pub fn new(mut file: File, nowhere: bool) -> Option<StderrTee> {
+    pub fn new(file: File, nowhere: bool) -> Option<StderrTee> {
         use std::io::{Read, Write};
         let (mut reader, writer) = std::io::pipe().ok()?;
         #[cfg(unix)]
@@ -132,6 +206,7 @@ impl StderrTee {
             (Some(before as _), out)
         };
         let mut copy_to = copy_to.filter(|_| !nowhere);
+        let mut file = Capped::new(file, HEAD, TAIL);
         let (tx, done) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("game-log".into())
@@ -141,7 +216,7 @@ impl StderrTee {
                     match reader.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => {
-                            let _ = file.write_all(&buf[..n]);
+                            file.write(&buf[..n]);
                             // (a reader that went away costs the game nothing: no more copies)
                             if copy_to.as_mut().is_some_and(|o| o.write_all(&buf[..n]).is_err()) {
                                 copy_to = None;
@@ -151,7 +226,7 @@ impl StderrTee {
                         Err(_) => break,
                     }
                 }
-                let _ = file.flush();
+                file.finish();
                 let _ = tx.send(());
             })
             .ok()?;
@@ -199,5 +274,29 @@ mod tests {
         assert_eq!(std::fs::read_to_string(d.join("longshot_log.2.txt")).unwrap(), "older");
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn capped(chunks: &[&[u8]], head: u64, tail: usize) -> String {
+        let mut c = Capped::new(Vec::new(), head, tail);
+        for b in chunks {
+            c.write(b);
+        }
+        String::from_utf8(c.finish()).unwrap()
+    }
+
+    #[test]
+    fn a_log_under_the_cap_is_whole() {
+        assert_eq!(capped(&[b"abc", b"def"], 10, 4), "abcdef");
+        assert_eq!(capped(&[b"abcdef", b"gh"], 6, 4), "abcdefgh");
+    }
+
+    #[test]
+    fn a_log_past_the_cap_keeps_its_head_and_most_recent_tail() {
+        let out = capped(&[b"head-", b"0123456789", b"ab", b"cdefg"], 5, 6);
+        assert!(out.starts_with("head-\n[longshot-builder: the log is capped: 11 bytes cut here"), "{out}");
+        assert!(out.ends_with("the last 6 bytes of the run follow]\nbcdefg"), "{out}");
+        // (one write longer than the ring)
+        let out = capped(&[b"hh", b"0123456789abcdef"], 2, 4);
+        assert!(out.starts_with("hh\n") && out.ends_with("]\ncdef"), "{out}");
     }
 }

@@ -708,7 +708,7 @@ fn remove_any(p: &Path) -> std::io::Result<()> {
     }
 }
 
-/// The options the child will read, including the one-time carry from the game folder into a new profile.
+/// The scene mode of the settings the preparation child actually reads.
 fn scene_preparation_mode(
     folder: &Path,
     profile: Option<&Path>,
@@ -775,11 +775,9 @@ fn scene_preparation_mode(
             "" | "0" | "false" | "off" | "no"
         )
     });
+    // The preparation child opens the profile's path even when it is missing. Gameplay carries the old settings later.
     let bytes = match profile {
-        Some(p) => match read(&p.join("settings.ini"))? {
-            Some(bytes) => Some(bytes),
-            None => read(&game)?,
-        },
+        Some(p) => read(&p.join("settings.ini"))?,
         None => read(&game)?,
     };
     let mut hdr = 0i64;
@@ -1038,7 +1036,8 @@ impl Record {
     ) -> Option<Record> {
         let mut rec = Record::default();
         let mut k = build_core::key::Key::new();
-        k.text("level", level.name()).text("driver", driver).text("scene rgba16f", if scene { "on" } else { "off" });
+        // Invalidate enabled receipts made when the key could describe legacy settings the child did not read.
+        k.text("level", level.name()).text("driver", driver).text("scene rgba16f", if scene { "on-v2" } else { "off" });
         for name in key_files(windows) {
             let path = if name.starts_with("longshot_vk.") {
                 folder.join(name)
@@ -1280,7 +1279,8 @@ mod tests {
         std::fs::create_dir_all(&profile).unwrap();
         std::fs::write(d.join("longshot_options.ini"), "hdr=2\nhdr_tone_mapper=1\n").unwrap();
         let mode = |get: &dyn Fn(&str) -> Option<String>| scene_preparation_mode(&d, Some(&profile), &get);
-        assert_eq!(mode(&|_| None), Some(true), "settings carried from the game");
+        assert_eq!(mode(&|_| None), Some(false), "preparation uses defaults when the selected profile has no settings");
+        assert_eq!(scene_preparation_mode(&d, None, &|_| None), Some(true), "unprofiled preparation uses the game INI");
         std::fs::write(profile.join("settings.ini"), "hdr=2\nhdr_tone_mapper=0\n").unwrap();
         assert_eq!(mode(&|_| None), Some(false));
         std::fs::write(profile.join("settings.ini"), "hdr=2\nhdr_tone_mapper=1\n").unwrap();

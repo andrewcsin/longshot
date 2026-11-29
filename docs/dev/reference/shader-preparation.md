@@ -35,7 +35,9 @@ scene pipeline keys from version 2 lists. The list cannot identify every propert
 some candidates may be unused. Multisampled targets are excluded. Builder preparation refreshes the lists even with a
 warm shader seed; an opt-in background-update start refreshes them too. An ordinary already-prepared start or a tone
 mapper change during play does not itself guarantee a list refresh. The next Builder preparation uses the scene mode in
-its reuse key. This does not address the separate white-texture transition when switching tone mappers.
+its reuse key. If a selected profile has no settings file yet, preparation uses defaults. After play carries legacy game-folder
+settings into that profile, the next Builder check sees the new scene mode and can prepare again. This does not address the
+separate white-texture transition when switching tone mappers.
 
 Three calls of this run enter the driver's compiler: `vkCreateShaderModule`, `vkCreateGraphicsPipelines` and
 `vkCreateComputePipelines`. Each goes through a guard in `gpu/vk/vk_draw.cpp` (`guarded_shader_module`,

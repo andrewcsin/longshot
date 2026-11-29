@@ -36,11 +36,10 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 sys.path.insert(0, str(ROOT / "scripts"))
-sys.path.insert(0, str(ROOT / "nx2"))
 from srccut import between  # noqa: E402
 from profiling import chain  # noqa: E402
-import win_manifest  # noqa: E402
 
+RUN_ALL_ARGS = {"windows": ["--cargo", "{cargo}", "--windres", "{windres}"]}
 INCLUDE = '#include "hos.h"\n'
 WORKERS, NOTES = 4, 1000
 HELD_KEY, STUCK_KEY, GONE_KEY, LR_BASE = 0x5717ED, 0x57C4, 0x60E0000, 0x7100001000
@@ -288,7 +287,7 @@ def c_string(s):
     return '"%s"' % "".join(chr(b) if 0x20 <= b < 0x7f and b not in b'"\\' else "\\%03o" % b for b in s.encode("utf-8"))
 
 
-def build(cc, d):
+def build(cc, d, cargo="cargo", windres="windres"):
     """the fixture, from the real host/hos_chain.c and the stub hos.h, in d"""
     hos = (ROOT / "host" / "hos.h").read_text(encoding="utf-8")
     src = (ROOT / "host" / "hos_chain.c").read_text(encoding="utf-8")
@@ -307,7 +306,12 @@ def build(cc, d):
     exe = d / "fixture.exe"
     cmd = cc + ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-I", str(d), str(d / "hos_chain.c"), str(d / "driver.c")]
     if os.name == "nt":
-        cmd.append(win_manifest.write(str(d / "longshot_manifest.res")))   # (UTF-8 argv, getenv and fopen, as the game)
+        res = d / "longshot_manifest.res"
+        obj = d / "longshot_manifest.o"
+        subprocess.run([cargo, "run", "-q", "-p", "build-compile", "--example", "manifest_res", "--", str(res)],
+                       cwd=ROOT / "builder", check=True, timeout=1800)
+        subprocess.run([windres, "-J", "res", "-O", "coff", "-i", str(res), "-o", str(obj)], check=True)
+        cmd.append(str(obj))   # (UTF-8 argv, getenv and fopen, as the game)
     else:
         shim = d / "posix.o"   # (CreateThread, Sleep and the file calls, as the Linux build has them)
         subprocess.run(cc + ["-std=gnu11", "-I", str(ROOT / "host" / "posix"), "-c",
@@ -416,13 +420,15 @@ def check(mode, rc, text, out, failed):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--cc", help="C compiler (default: $CC, else LONGSHOT_MINGW's clang on Windows, else clang, gcc or cc)")
+    p.add_argument("--cargo", default="cargo", help="for the game's manifest on Windows")
+    p.add_argument("--windres", default="windres", help="to convert the manifest .res to COFF .o on Windows")
     a = p.parse_args()
     sys.stdout.reconfigure(errors="backslashreplace")   # (the logs carry the folder's non-ASCII name; a cp1252 console)
     cc = compiler(a.cc)
     results = []
     with tempfile.TemporaryDirectory(prefix="chain-recorder-\u30b2\u30fc\u30e0 Z\u00e9lda \U0001f3ae-") as tmp:
         d = Path(tmp)
-        exe = build(cc, d)
+        exe = build(cc, d, a.cargo, a.windres)
         for mode in ("whole", "stuck", "empty", "fail"):
             out = d / ("chain-%s.bin" % mode)
             if mode == "fail":

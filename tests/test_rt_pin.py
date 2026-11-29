@@ -1645,8 +1645,8 @@ def check_source():
     # fence; each before its wait, in the function that waits)
     acq = ("    if (!was_held) { FpsRtWait rt_acquire(-1); res = vkAcquireNextImageKHR(dev.device, dev.swapchain, acquire_timeout, "
            "acquire_semaphore, acquire_fence, &index); }")
-    present = block(replay, "void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view, "
-                            "bool source_srgb, bool allow_scale, OutputTrialSource trial) {")
+    present = block(replay, "void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view,\n"
+                            "                              bool source_srgb, bool allow_scale, OutputTrialSource trial, VkFormat framegen_format) {")
     need(present.count(acq) == 1 and replay.count("FpsRtWait rt_acquire(") == 1 and present.count("vkAcquireNextImageKHR(") == 1,
          "the present's blocking vkAcquireNextImageKHR is not inside its own FpsRtWait(-1) scope, in the one statement "
          "(acquire_ahead's acquire, with no timeout, does not wait)")

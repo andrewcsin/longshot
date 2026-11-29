@@ -14,7 +14,8 @@ BUILD = os.path.join(ROOT, "build-windows" if os.name == "nt" else "build-linux"
 GAME_MODS = ("longshot-game.exe", "longshot-game", "longshot.exe", "longshot")
 VK_MODS = ("longshot_vk.dll", "longshot_vk.so")
 RUN_MODS = GAME_MODS + VK_MODS
-OURS = tuple(m + ":" for m in RUN_MODS)   # (a frame of ours, named)
+# (a frame of ours, named: by a module, or by the renderer's name without its extension, as Linux samples name it)
+OURS = tuple(m + ":" for m in RUN_MODS + ("longshot_vk",))
 # A sample whose leaf is outside Longshot is a wait only when a wait is on its stack: libc's memcpy and the driver's own
 # vkCmd* work are CPU time of the thread. These names (as the samples are named: Longshot's frames, leaf first) wait.
 WAIT_FRAMES = ("SleepConditionVariableSRW", "WaitForSingleObject", "hos_cv_sleep", "condition_variable::wait",

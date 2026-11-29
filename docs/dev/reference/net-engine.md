@@ -192,11 +192,15 @@ the network does not. The engine checks again, whoever asks:
   `$TMPDIR` and `$HOME` put in (unset, empty or not absolute: `unavailable`), a path past a socket's 108 bytes `failed`;
   `unix:` on Windows and `pipe:` elsewhere `unavailable`; `pipe:<name>` is `\\.\pipe\<name>`, opened with
   `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` (a program that made a pipe of that name cannot act as the game).
+- **Whose it is** (Unix): once connected, the socket's peer user (`SO_PEERCRED` on Linux, `getpeereid` elsewhere) must
+  be the engine's own or root (a system service), else `refused`: a socket another user put where the mod looks is
+  never talked to.
 
 Each connection has one thread. On Linux: a non-blocking `AF_UNIX` stream socket, its connect tried again every 50 ms
 while the listener's queue is full, within the open's timeout (2 s when none); then the queued sends are written (sends
 before it connected are kept, in order), and the socket polled every 100 ms. On Windows: `CreateFileW` (waiting on a busy
-pipe within the timeout), then `PeekNamedPipe` and `ReadFile`, waiting on the engine's condition (a send wakes it) up to
+pipe within the timeout), overlapped, then `PeekNamedPipe` and `ReadFile`, each read and write waited for in 100 ms
+slices (a close, a revoke or a stop cancels one that waits on a peer that stopped reading), waiting on the engine's condition (a send wakes it) up to
 50 ms when there is nothing to read. `OPENED` with `ok` once connected (`failed` when nothing listens there); `CLOSED` with
 `ok` when the other end ended it or the game closed it, `failed` when it broke, `refused` when a new grant no longer
 covers it, `limit` past a limit.

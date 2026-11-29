@@ -455,6 +455,33 @@ fn a_redirect_to_another_granted_origin_is_checked_and_followed() {
 }
 
 #[test]
+fn a_redirect_to_another_origin_drops_the_mods_credentials() {
+    let seen = |r: &Req| {
+        let mut v: Vec<&str> = ["authorization", "cookie", "x-mine"]
+            .into_iter()
+            .filter(|k| r.headers.contains_key(*k))
+            .collect();
+        v.sort_unstable();
+        v.join(",")
+    };
+    let (pb, _) = http(move |r, t| respond(t, "200 OK", &[], seen(r).as_bytes()));
+    let (pa, _) = http(move |r, t| match r.path.as_str() {
+        "/same" => respond(t, "308 Permanent", &[("Location", "/end")], b""),
+        "/end" => respond(t, "200 OK", &[], seen(r).as_bytes()),
+        _ => respond(t, "307 Temporary", &[("Location", &format!("https://b.test:{pb}/z"))], b""),
+    });
+    let mut h = H::local();
+    let (a, b) = (format!("https://a.test:{pa}"), format!("https://b.test:{pb}"));
+    h.grant(1, true, &[a.clone(), b]);
+    let hd = "Authorization: Bearer x\nCookie: c=1\nX-Mine: v\n";
+    h.open(1, 1, Kind::Fetch, &format!("{a}/same"), "GET", hd, b"", 10_000);
+    let all = b"authorization,cookie,x-mine".to_vec();
+    assert_eq!(h.all(1)[1], EngineMsg::Data { binary: true, data: all });
+    h.open(2, 1, Kind::Fetch, &format!("{a}/cross"), "GET", hd, b"", 10_000);
+    assert_eq!(h.all(2)[1], EngineMsg::Data { binary: true, data: b"x-mine".to_vec() });
+}
+
+#[test]
 fn a_303_becomes_a_get_and_a_307_keeps_the_body() {
     let (port, _) = http(|r, t| match r.path.as_str() {
         "/303" => respond(t, "303 See Other", &[("Location", "/echo")], b""),
@@ -501,6 +528,77 @@ fn bodies_past_the_limit_and_chunked_bodies() {
     assert_eq!(h.all(2)[1], EngineMsg::Data { binary: true, data: b"hello world".to_vec() });
     h.get(3, 1, &format!("{origin}/chunkedbig"));
     assert_eq!(h.closed(3).0, NetResult::Limit);
+}
+
+#[test]
+fn transfer_codings_are_chunked_last_or_refused() {
+    let (port, _) = http(|r, t| {
+        let te = match r.path.as_str() {
+            "/upper" => "Chunked",
+            "/gzip-last" => "chunked, gzip",
+            "/gzip-first" => "gzip, chunked",
+            _ => "chunked, chunked",
+        };
+        let head = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: {te}\r\nConnection: close\r\n\r\n");
+        let _ = t.write_all(head.as_bytes());
+        let _ = t.write_all(b"2\r\nhi\r\n0\r\n\r\n");
+        let _ = t.flush();
+    });
+    let mut h = H::local();
+    let origin = format!("https://a.test:{port}");
+    h.grant(1, true, std::slice::from_ref(&origin));
+    h.get(1, 1, &format!("{origin}/upper"));
+    assert_eq!(h.all(1)[1], EngineMsg::Data { binary: true, data: b"hi".to_vec() });
+    for (conn, path, says) in [(2, "gzip-last", "end in chunked"), (3, "gzip-first", "gzip"), (4, "twice", "twice")] {
+        h.get(conn, 1, &format!("{origin}/{path}"));
+        let (r, _, why) = h.closed(conn);
+        assert_eq!(r, NetResult::Failed, "{path}: {why}");
+        assert!(why.contains(says), "{path}: {why}");
+    }
+}
+
+#[test]
+fn informational_responses_and_heads_are_bounded() {
+    let (port, _) = http(|r, t| {
+        let one = b"HTTP/1.1 100 Continue\r\n\r\n";
+        match r.path.as_str() {
+            "/two" => {
+                let _ = t.write_all(one);
+                let _ = t.write_all(b"HTTP/1.1 103 Early Hints\r\nLink: </x>\r\n\r\n");
+                respond(t, "200 OK", &[], b"ok");
+            }
+            "/flood" => {
+                // (1xx after 1xx, each split across reads, until the fetch gives up)
+                for _ in 0..100_000 {
+                    if t.write_all(&one[..10]).and_then(|()| t.flush()).is_err() {
+                        return;
+                    }
+                    if t.write_all(&one[10..]).and_then(|()| t.flush()).is_err() {
+                        return;
+                    }
+                }
+            }
+            _ => {
+                let long = "v".repeat(20 << 10);
+                respond(t, "200 OK", &[("X-Long", &long)], b"");
+            }
+        }
+    });
+    let mut h = H::local();
+    let origin = format!("https://a.test:{port}");
+    h.grant(1, true, std::slice::from_ref(&origin));
+    h.get(1, 1, &format!("{origin}/two"));
+    assert_eq!(h.all(1)[1], EngineMsg::Data { binary: true, data: b"ok".to_vec() });
+    let t0 = Instant::now();
+    h.get(2, 1, &format!("{origin}/flood"));
+    let (r, _, why) = h.closed(2);
+    assert_eq!(r, NetResult::Failed, "{why}");
+    assert!(why.contains("informational"), "{why}");
+    assert!(t0.elapsed() < Duration::from_secs(5));
+    h.get(3, 1, &format!("{origin}/long"));
+    let (r, _, why) = h.closed(3);
+    assert_eq!(r, NetResult::Failed, "{why}");
+    assert!(why.contains("too long"), "{why}");
 }
 
 #[test]
@@ -764,6 +862,40 @@ fn a_websocket_that_sends_past_twice_the_rate_is_closed() {
 }
 
 #[test]
+fn a_servers_pings_count_in_the_mods_rate() {
+    let port = ws_server(|mut ws| {
+        let _ = ws.get_mut().sock.set_read_timeout(Some(Duration::from_millis(1)));
+        // (about 3.8 MB of pings: past three seconds of the rate)
+        for _ in 0..30_000 {
+            if ws.send(tungstenite::Message::Ping(vec![0u8; 125].into())).is_err() {
+                return;
+            }
+            let _ = ws.read(); // (the pongs taken, so the client's writes never wait)
+        }
+        let _ = ws.send(tungstenite::Message::Text("after".into()));
+        let _ = ws.get_mut().sock.set_read_timeout(Some(Duration::from_secs(10)));
+        while ws.read().is_ok() {}
+    });
+    let mut h = H::local();
+    let origin = format!("wss://a.test:{port}");
+    h.grant(1, true, std::slice::from_ref(&origin));
+    ws_open(&h, 1, 1, &format!("{origin}/"), "");
+    assert_eq!(opened(&h.next(1, Duration::from_secs(10))).0, NetResult::Ok);
+    let t0 = Instant::now();
+    assert_eq!(h.next(1, Duration::from_secs(30)), EngineMsg::Data { binary: false, data: b"after".to_vec() });
+    assert!(t0.elapsed() >= Duration::from_secs(2), "{:?}", t0.elapsed());
+}
+
+#[test]
+fn a_hello_of_another_version_ends_the_link() {
+    let mut h = H::local();
+    assert!(!h.engine.handle(0, GameMsg::Hello { version: wire::VERSION + 1 }));
+    assert_eq!(h.next(0, Duration::from_secs(1)), EngineMsg::HelloR { version: wire::VERSION, available: false });
+    assert!(h.engine.handle(0, GameMsg::Hello { version: wire::VERSION }));
+    assert_eq!(h.next(0, Duration::from_secs(1)), EngineMsg::HelloR { version: wire::VERSION, available: true });
+}
+
+#[test]
 fn the_raw_frames_go_through_a_frame_link() {
     let out: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
     let o = out.clone();
@@ -840,10 +972,14 @@ mod local {
     }
 
     fn grant(h: &H, mod_num: u32, ipc: &[&str]) {
+        grant_id(h, mod_num, &format!("system/x{mod_num}"), ipc);
+    }
+
+    fn grant_id(h: &H, mod_num: u32, id: &str, ipc: &[&str]) {
         let g = Grant {
             mod_num,
             ipc: ipc.iter().map(|s| s.to_string()).collect(),
-            id: "system/x".into(),
+            id: id.into(),
             ..Grant::default()
         };
         assert!(h.engine.handle(0, GameMsg::Grant(g)));
@@ -915,19 +1051,81 @@ mod local {
         for c in 10..14 {
             assert_eq!(h.closed(c).0, NetResult::Refused);
         }
-        // (40 attempts in 10 s, refused ones counted; a grant taken back whole took its count with it, as in the C)
+        // (40 attempts in 10 s, refused ones counted: 9 made above, and a grant taken back and given again keeps its
+        // count, as does a new mod number for the same id)
         grant(&h, 1, &["unix:$TMPDIR/s-{0-9}"]);
-        for c in 30..70 {
+        for c in 30..50 {
             open(&h, c, 1, "unix:$TMPDIR/s-3");
             h.closed(c);
         }
+        grant_id(&h, 7, "system/x1", &["unix:$TMPDIR/s-{0-9}"]);
+        for c in 50..61 {
+            open(&h, c, 7, "unix:$TMPDIR/s-3");
+            h.closed(c);
+        }
+        open(&h, 98, 7, "unix:$TMPDIR/s-3");
+        assert!(h.closed(98).2.contains("connect attempts"));
+        grant(&h, 1, &[]);
+        grant(&h, 1, &["unix:$TMPDIR/s-{0-9}"]);
         open(&h, 99, 1, "unix:$TMPDIR/s-3");
         assert!(h.closed(99).2.contains("connect attempts"));
         // (a send past 64 KiB closes it with limit)
         grant(&h, 2, &["unix:$TMPDIR/s-2"]);
-        open(&h, 50, 2, "unix:$TMPDIR/s-2");
-        assert_eq!(opened(&h.next(50, Duration::from_secs(5))).0, NetResult::Ok);
-        assert!(h.engine.handle(50, GameMsg::Send { binary: true, data: vec![0; 65537] }));
-        assert_eq!(h.closed(50).0, NetResult::Limit);
+        open(&h, 70, 2, "unix:$TMPDIR/s-2");
+        assert_eq!(opened(&h.next(70, Duration::from_secs(5))).0, NetResult::Ok);
+        assert!(h.engine.handle(70, GameMsg::Send { binary: true, data: vec![0; 65537] }));
+        assert_eq!(h.closed(70).0, NetResult::Limit);
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod pipe {
+    use super::*;
+
+    use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+    use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT};
+
+    /// A pipe server that takes one connection and never reads it (small buffers: a send soon waits on it).
+    fn stalled(name: &str) {
+        let wide: Vec<u16> = format!("\\\\.\\pipe\\{name}").encode_utf16().chain([0]).collect();
+        // SAFETY: wide is a NUL-ended name; the handle is kept, never closed, for the test's life.
+        let h = unsafe {
+            CreateNamedPipeW(wide.as_ptr(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, std::ptr::null())
+        };
+        assert!(!h.is_null() && h as isize != -1);
+        let h = h as usize;
+        std::thread::spawn(move || {
+            // SAFETY: h is the pipe made above, open.
+            unsafe { ConnectNamedPipe(h as _, std::ptr::null_mut()) };
+            std::thread::sleep(Duration::from_secs(600));
+        });
+    }
+
+    #[test]
+    fn a_close_ends_a_pipe_whose_other_end_stopped_reading() {
+        let name = format!("l84-stall-{}", std::process::id() % 10);
+        stalled(&name);
+        let mut h = H::new(Config { system_ipc: vec!["pipe:l84-stall-{0-9}".into()], ..Config::default() });
+        let g = Grant { mod_num: 1, ipc: vec!["pipe:l84-stall-{0-9}".into()], id: "system/x".into(), ..Grant::default() };
+        assert!(h.engine.handle(0, GameMsg::Grant(g)));
+        let o = Open {
+            mod_num: 1,
+            kind: Kind::Ipc,
+            timeout_ms: 0,
+            url: format!("pipe:{name}"),
+            method: String::new(),
+            protocols: String::new(),
+            headers: String::new(),
+            body: vec![],
+        };
+        assert!(h.engine.handle(1, GameMsg::Open(o)));
+        assert_eq!(opened(&h.next(1, Duration::from_secs(5))).0, NetResult::Ok);
+        assert!(h.engine.handle(1, GameMsg::Send { binary: true, data: vec![7; 60_000] }));
+        std::thread::sleep(Duration::from_millis(300)); // (the write waits on the pipe now)
+        let t0 = Instant::now();
+        assert!(h.engine.handle(1, GameMsg::Close { code: 1000, reason: String::new() }));
+        assert_eq!(h.closed(1).0, NetResult::Ok);
+        assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
     }
 }

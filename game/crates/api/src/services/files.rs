@@ -41,12 +41,43 @@ enum Kind {
 }
 
 struct Job {
-    owner: ModId,
     root: PathBuf,
     rel: String,
     kind: Kind,
-    size: usize,
     promise: Promise,
+    /// Its bytes in the mod's reads waiting, given back when the job is done or dropped, on any path.
+    _waiting: Waiting,
+}
+
+/// A read's bytes counted in its mod's reads waiting: taken back off the count when it is dropped.
+struct Waiting {
+    pending: Arc<Mutex<BTreeMap<ModId, usize>>>,
+    owner: ModId,
+    size: usize,
+}
+
+impl Waiting {
+    /// `size` more bytes waiting for `owner`, within [`FILES_PENDING`].
+    fn take(pending: &Arc<Mutex<BTreeMap<ModId, usize>>>, owner: &ModId, size: usize) -> ApiResult<Self> {
+        let mut p = pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let n = p.entry(owner.clone()).or_default();
+        if *n + size > FILES_PENDING {
+            return Err(ApiError::limit(format!(
+                "the mod's reads waiting come to more than {FILES_PENDING} bytes: wait for some"
+            )));
+        }
+        *n += size;
+        Ok(Self { pending: Arc::clone(pending), owner: owner.clone(), size })
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut p = self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(n) = p.get_mut(&self.owner) {
+            *n = n.saturating_sub(self.size);
+        }
+    }
 }
 
 /// The files service's state: the reader thread's queue, made at the first read.
@@ -54,6 +85,33 @@ struct Job {
 pub(crate) struct FilesService {
     reader: Option<Sender<Job>>,
     pending: Arc<Mutex<BTreeMap<ModId, usize>>>,
+}
+
+impl FilesService {
+    /// The job to the reader thread (made at the first): if it can't take it, the job is dropped, and with it its
+    /// bytes waiting.
+    fn submit(&mut self, disk: &Arc<dyn Disk>, job: Job) -> ApiResult<()> {
+        if self.reader.is_none() {
+            let (tx, rx) = channel::<Job>();
+            let disk = Arc::clone(disk);
+            let made = std::thread::Builder::new().name("lsmod-files".into()).spawn(move || {
+                for j in rx {
+                    run(disk.as_ref(), j);
+                }
+            });
+            if made.is_err() {
+                return Err(ApiError::host("the files' reader thread could not be made"));
+            }
+            self.reader = Some(tx);
+        }
+        if let Some(tx) = &self.reader
+            && let Err(e) = tx.send(job)
+        {
+            self.reader = None; // (gone: the next read makes another)
+            e.0.promise.reject(ApiError::host("the files' reader thread is gone"));
+        }
+        Ok(())
+    }
 }
 
 fn hidden(part: &str) -> bool {
@@ -150,42 +208,9 @@ impl Services {
             return Ok(());
         }
         let mut f = self.files.borrow_mut();
-        {
-            let mut p = f.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let n = p.entry(cx.mod_id.clone()).or_default();
-            if *n + size > FILES_PENDING {
-                return Err(ApiError::limit(format!(
-                    "the mod's reads waiting come to more than {FILES_PENDING} bytes: wait for some"
-                )));
-            }
-            *n += size;
-        }
-        if f.reader.is_none() {
-            let (tx, rx) = channel::<Job>();
-            let disk = Arc::clone(&self.disk);
-            let pending = Arc::clone(&f.pending);
-            let made = std::thread::Builder::new().name("lsmod-files".into()).spawn(move || {
-                for j in rx {
-                    let (owner, size) = (j.owner.clone(), j.size);
-                    run(disk.as_ref(), j);
-                    let mut p = pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Some(n) = p.get_mut(&owner) {
-                        *n = n.saturating_sub(size);
-                    }
-                }
-            });
-            if made.is_err() {
-                return Err(ApiError::host("the files' reader thread could not be made"));
-            }
-            f.reader = Some(tx);
-        }
-        let job = Job { owner: cx.mod_id.clone(), root, rel, kind, size, promise };
-        if let Some(tx) = &f.reader
-            && let Err(e) = tx.send(job)
-        {
-            e.0.promise.reject(ApiError::host("the files' reader thread is gone"));
-        }
-        Ok(())
+        let waiting = Waiting::take(&f.pending, cx.mod_id, size)?;
+        let job = Job { root, rel, kind, promise, _waiting: waiting };
+        f.submit(&self.disk, job)
     }
 
     fn files_now(&self, cx: &CallCx<'_>, path: &str) -> ApiResult<Vec<u8>> {
@@ -279,6 +304,33 @@ impl FilesApi for Services {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn waiting(f: &FilesService, owner: &ModId) -> usize {
+        f.pending.lock().unwrap().get(owner).copied().unwrap_or(0)
+    }
+
+    #[test]
+    fn reads_waiting_are_given_back_when_the_reader_cannot_take_them() {
+        let mut f = FilesService::default();
+        let owner = ModId::new("o/n");
+        let disk: Arc<dyn Disk> = Arc::new(crate::disk::OsDisk);
+        // (a reader that is gone: its queue's other end dropped)
+        let (tx, rx) = channel::<Job>();
+        drop(rx);
+        f.reader = Some(tx);
+        let w = Waiting::take(&f.pending, &owner, 1000).unwrap();
+        assert_eq!(waiting(&f, &owner), 1000);
+        let promise = Arc::new(crate::call::Settlements::default()).promise(1);
+        let job = Job { root: PathBuf::new(), rel: "x".into(), kind: Kind::Bytes, promise, _waiting: w };
+        assert!(f.submit(&disk, job).is_ok());
+        assert_eq!(waiting(&f, &owner), 0);
+        assert!(f.reader.is_none());
+        // (and the limit holds, giving nothing when it refuses)
+        let held = Waiting::take(&f.pending, &owner, FILES_PENDING).unwrap();
+        assert!(Waiting::take(&f.pending, &owner, 1).is_err());
+        drop(held);
+        assert_eq!(waiting(&f, &owner), 0);
+    }
 
     #[test]
     fn paths_stay_inside_the_mods_folder() {

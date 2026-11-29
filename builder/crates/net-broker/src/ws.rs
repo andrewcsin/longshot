@@ -140,7 +140,16 @@ pub(crate) fn run(ctx: &Ctx) {
             let (binary, data) = match ws.read() {
                 Ok(Message::Text(t)) => (false, t.as_str().as_bytes().to_vec()),
                 Ok(Message::Binary(b)) => (true, b.to_vec()),
-                Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => continue,
+                Ok(Message::Ping(p) | Message::Pong(p)) => {
+                    // (counted in the rate with their framing, so a ping flood is paced like data, and the loop
+                    // gives the game's messages and its close their turn)
+                    ctx.rate_add(false, p.len() + 2);
+                    if ctx.rate_wait(false) > 0 {
+                        break;
+                    }
+                    continue;
+                }
+                Ok(Message::Frame(_)) => continue,
                 Ok(Message::Close(f)) => {
                     // (the server's close, or its answer to ours: tungstenite answers a server's itself)
                     let _ = ws.flush();

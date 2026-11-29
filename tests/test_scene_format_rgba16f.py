@@ -1,6 +1,6 @@
 """The scene's light in RGBA16F with the PsychoV35 tone mapper (host/scene_format.h, host/nvn_native.c, gpu/vk/vk_texture.h).
 
-OoT draws its scene, and the copies and bloom made of it, into R11G11B10F render targets: 6 bits of mantissa for red and green,
+The game draws its scene, and the copies and bloom made of it, into R11G11B10F render targets: 6 bits of mantissa for red and green,
 5 for blue. The sky's gradients came out in bands in every output (a frame dump of Hyrule Field: 28 levels of blue over the top
 half of a 1440p sky before the tone map). With PsychoV35 (hos_scene_rgba16f) the game reads and writes those targets only as
 colour, so the host makes them RGBX16F: the storage size and alignment the game's per-frame heap asks, and the texture made in it,

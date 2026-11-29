@@ -94,7 +94,7 @@ this repository. Each kit was proven first: the earlier kernel passes it, and de
 
 1. **Each kernel against the game's routine**: 0 mismatches on at least four seeds of 20,000 cases, two of which the
    implementing run never saw, in three builds (x86-64-v3, x86-64-v2, plain x86-64).
-2. **Each piece's real glue against the game's routine**, the callback of the C glue `game/oot_cloth.c` itself (before
+2. **Each piece's real glue against the game's routine**, the callback of the game's C cloth glue itself (before
    its port to Rust, `game/crates/cloth/src`, in #2434) in place of the kit's stand-in: 0 mismatches on seeds 11 and 31, 20,000 cases, three builds; and check mode's own compare reports a
    deliberately broken kernel.
 3. **Three faults the kits' cases never reached, found after the wiring and fixed.** All are flush-to-zero cases on a
@@ -132,7 +132,7 @@ fixes above.
    built four or five ways to one digest). Where a site is placed is checked by `cargo test -p sites` and
    `longshot-builder dev sites`.
 2. A build, then the game with `HOS_NATIVE_CLOTH=check` in a place with cloth: every `MISMATCHES` count in the
-   `oot: cloth` log lines must be 0, and "not compared" says how many calls were done in part.
+   `cloth` log lines must be 0, and "not compared" says how many calls were done in part.
 3. Speed: main against the change, and the change with `HOS_NATIVE_CLOTH=0` against main, interleaved runs. The cloth
    limits the frame in the Lost Woods (child); in the Market and Kakariko it is about a millisecond a frame. Measured on
    main be663a08a (Ryzen 9 5900X, RTX 3090, uncapped): Lost Woods 118.2 -> 125.4 frames a second and the process's CPU

@@ -377,9 +377,9 @@ fn the_log_line_holds_whole_passes_under_the_loggers_limit() {
     stats::flush_now();
     stats::log_line();
     let lines: Vec<String> =
-        fake::log_lines().into_iter().map(|(_, l)| l).filter(|l| l.starts_with("oot: cloth (")).collect();
+        fake::log_lines().into_iter().map(|(_, l)| l).filter(|l| l.starts_with("cloth (")).collect();
     assert!(lines.len() >= 2, "{lines:?}");
-    assert!(lines.iter().all(|l| l.len() < 1023 && l.starts_with("oot: cloth (HOS_NATIVE_CLOTH=check) ")));
+    assert!(lines.iter().all(|l| l.len() < 1023 && l.starts_with("cloth (HOS_NATIVE_CLOTH=check) ")));
     let all = lines.join("\n");
     assert!(all.contains("bend f_81c7f880: calls 3 (native 0"), "{all}");
     assert!(all.contains("bones f_81ce6500: calls 0") && all.ends_with("MISMATCHES in all 0"), "{all}");

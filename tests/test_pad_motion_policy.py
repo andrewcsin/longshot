@@ -15,7 +15,8 @@ def main():
     args = parser.parse_args()
     src = (ROOT / "host/pad_sdl.c").read_text(encoding="utf-8")
     start = src.index("    for (int i = 0; i < MAX_PADS; i++) {", src.index("static void motion_poll"))
-    end = src.index("    InterlockedExchange(&gyro_status", start)
+    # (the loop over the pads alone: what follows it, the Deck's own reader and the row's status, is not the policy)
+    end = src.index("\n    }\n", start) + len("\n    }\n")
     policy = src[start:end]
     fixture = r'''#include <stdint.h>
 #include <stdio.h>

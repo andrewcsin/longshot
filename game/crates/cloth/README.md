@@ -16,7 +16,7 @@ lifted code runs whatever a kernel declines. What each piece is, how its kernel 
 - `src/whole.rs` (the three whole functions), `src/links.rs` (the link, bend link and tether loops), `src/loops.rs` (the
   boxes, the cull, the Verlet step, bone deform), `src/collide.rs` (the capsule and the sphere), `src/skin.rs`: each
   piece's hook: what it resolves and declines, the kernel, what it hands back.
-- `src/check.rs` (`HOS_NATIVE_CLOTH=check`'s copies and compares), `src/stats.rs` (the counts and the `oot: cloth`
+- `src/check.rs` (`HOS_NATIVE_CLOTH=check`'s copies and compares), `src/stats.rs` (the counts and the `cloth`
   lines), `src/declines.rs` (`HOS_CLOTH_DECLINES`, `HOS_CLOTH_CAPTURE`).
 - `src/layout.rs`: the supported build's addresses the hooks read.
 

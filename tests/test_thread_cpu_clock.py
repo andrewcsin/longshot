@@ -57,6 +57,14 @@ static BOOL GetThreadTimes(HANDLE h, FILETIME *c, FILETIME *e, FILETIME *k, FILE
     return 1;
 }
 static void hos_log(const char *fmt, ...) { (void)fmt; }
+/* (the calibration thread the clock starts at load: none here, so the first read measures, as the test's first read asks) */
+typedef unsigned long DWORD;
+#define WINAPI
+static HANDLE CreateThread(void *a, size_t s, DWORD (*f)(void *), void *p, DWORD fl, DWORD *id) {
+    (void)a, (void)s, (void)f, (void)p, (void)fl, (void)id;
+    return 0;
+}
+static BOOL CloseHandle(HANDLE h) { (void)h; return 1; }
 
 /* ---- host/hos_thread.c's own ---- */
 @CLOCK@

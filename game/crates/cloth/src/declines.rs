@@ -4,8 +4,8 @@
 //! - `HOS_CLOTH_DECLINES=1`: every call a kernel does not finish is put down to one reason, counted per pass with the
 //!   records it leaves to the lifted code: the kernel's own reason for stopping (its result's `why`, named as the log
 //!   lists them), or the whole call's (the float-mode gate, memory, an overlap, the count, an entry value). A line per
-//!   pass every 10 s (after the `oot: cloth` line) and at the close:
-//!   `oot: cloth declines link f_81c86720: calls C (declined D), records R, lifted L (P %); <what> <how>: calls c,
+//!   pass every 10 s (after the `cloth` line) and at the close:
+//!   `cloth declines link f_81c86720: calls C (declined D), records R, lifted L (P %); <what> <how>: calls c,
 //!   records r (p % of the pass's records); ...` (by records, as many as two lines hold).
 //! - `HOS_CLOTH_CAPTURE=<folder>` (counts the declines too): up to `HOS_CLOTH_CAPTURE_N` (2000) declined calls a pass,
 //!   at most a quarter of them for one reason, into `<folder>/cloth_<addr>.bin` as they stood when the lifted code took
@@ -112,7 +112,7 @@ fn state() -> Option<&'static State> {
                 let _ = std::fs::create_dir(d);
             }
             host_sys::log::info(&format!(
-                "oot: cloth declines: each call a cloth kernel does not finish is put down to a reason (HOS_CLOTH_DECLINES){}",
+                "cloth declines: each call a cloth kernel does not finish is put down to a reason (HOS_CLOTH_DECLINES){}",
                 if dir.is_some() {
                     format!("; up to {max} declined calls a pass captured (HOS_CLOTH_CAPTURE)")
                 } else {
@@ -214,7 +214,7 @@ pub(crate) struct Region {
 
 /// The capture: `<folder>/cloth_<addr>.bin`, little-endian.
 ///
-/// - file: `char magic[8] "OOTCLCAP"; u32 version 1; u32 pass (0 bend, 1 link, 2 bend link, 4 tether);
+/// - file: `char magic[8] "CLOTHCAP"; u32 version 1; u32 pass (0 bend, 1 link, 2 bend link, 4 tether);
 ///   char name[24]` (as the log names the pass)
 /// - a call: `char magic[4] "CASE"; u32 regions; u32 n` (the call's records)`; u32 done` (records the host did before
 ///   the lifted code took over)`; u64 meta[4]; char why[96]` (the reason, as the log writes it)`; u64 x[32];
@@ -254,7 +254,7 @@ pub(crate) fn capture(k: Pass, key: usize, r: &Regs, n: u64, done: u64, meta: [u
         match File::create(&path) {
             Ok(mut f) => {
                 let mut head = [0u8; 40];
-                head[..8].copy_from_slice(b"OOTCLCAP");
+                head[..8].copy_from_slice(b"CLOTHCAP");
                 head[8..12].copy_from_slice(&1u32.to_le_bytes());
                 head[12..16].copy_from_slice(&(k as u32).to_le_bytes());
                 let name = k.name().as_bytes();
@@ -266,7 +266,7 @@ pub(crate) fn capture(k: Pass, key: usize, r: &Regs, n: u64, done: u64, meta: [u
             Err(_) => {
                 t.cap_failed = true;
                 host_sys::log::info(&format!(
-                    "oot: cloth capture: {} could not be written: no capture for {}",
+                    "cloth capture: {} could not be written: no capture for {}",
                     path.display(),
                     k.name()
                 ));
@@ -314,7 +314,7 @@ fn log_pass(k: Pass, t: &Table) {
     order.sort_by(|a, b| b.records.cmp(&a.records).then(b.calls.cmp(&a.calls)));
     let all = if t.records > 0 { t.records as f64 } else { 1.0 };
     let mut line = format!(
-        "oot: cloth declines {}: calls {} (declined {}), records {}, lifted {} ({:.1} %)",
+        "cloth declines {}: calls {} (declined {}), records {}, lifted {} ({:.1} %)",
         k.name(),
         t.calls,
         t.declined,
@@ -337,7 +337,7 @@ fn log_pass(k: Pass, t: &Table) {
             }
             host_sys::log::info(&line);
             lines += 1;
-            line = format!("oot: cloth declines {} (more)", k.name());
+            line = format!("cloth declines {} (more)", k.name());
         }
         line += &item;
         shown += 1;
@@ -358,11 +358,11 @@ fn log(st: &State) {
             .iter()
             .map(|&k| format!("{} {} (skipped {})", k.name(), tabs[k as usize].captured, tabs[k as usize].cap_skipped))
             .collect();
-        host_sys::log::info(&format!("oot: cloth capture: {}: {} calls written", dir.display(), parts.join(", ")));
+        host_sys::log::info(&format!("cloth capture: {}: {} calls written", dir.display(), parts.join(", ")));
     }
 }
 
-/// The declines' lines, when they are counted (after the `oot: cloth` line, every 10 s).
+/// The declines' lines, when they are counted (after the `cloth` line, every 10 s).
 pub(crate) fn log_if_on() {
     if let Some(Some(st)) = STATE.get() {
         log(st);
@@ -372,7 +372,7 @@ pub(crate) fn log_if_on() {
 /// At the close: the run's last counts and declines, when `HOS_CLOTH_DECLINES` or a capture is on.
 pub(crate) fn end() {
     let Some(Some(st)) = STATE.get() else { return };
-    host_sys::log::info("oot: cloth: the run's last counts (HOS_CLOTH_DECLINES):");
+    host_sys::log::info("cloth: the run's last counts (HOS_CLOTH_DECLINES):");
     crate::stats::log_line();
     log(st);
     let mut tabs = st.tabs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

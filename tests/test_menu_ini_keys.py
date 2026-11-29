@@ -83,6 +83,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "sim_turf_actor_fade_start": "&turf_fade_start",
     "sim_turf_actor_preset": "&turf_preset",
     "sim_turf_actor_reach": "&turf_reach",
+    "sim_turf_actor_renderer": "&turf_renderer",
     "gpu_device": "&opts.gpu_device",
     "gpu_slot_waits_line": "&opts.fps_dev_show[8]",
     "handheld_profile": "&opts.handheld",

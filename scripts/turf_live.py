@@ -18,29 +18,44 @@ SETTINGS = {
     "fade_start": "sim_turf_actor_fade_start",
 }
 PRESET_KEY = "sim_turf_actor_preset"
-PRESET_NAMES = ("Off", "Low", "Game's", "High", "Max")
-CUSTOM_PRESET = -1
-GAMES_PRESET = PRESET_NAMES.index("Game's")
+PRESET_NAMES = ("Off", "Low", "Default", "High", "Max")
+RENDERER_KEY = "sim_turf_actor_renderer"
+RENDERER_NAMES = ("Game's", "Longshot")
 
 
 def tune(socket, changes, timeout=5, *, read_all=True, read_usage=False):
     bridge = Bridge(socket, timeout)
     try:
         result = {}
+        renderer = changes.get("renderer")
         preset = changes.get("preset")
-        if preset is not None:
-            check(bridge.request("option_set", name=PRESET_KEY, value=preset))
-        for name, key in SETTINGS.items():
-            if not (read_all or name in changes or preset is not None):
-                continue
-            value = changes.get(name)
-            if value is None:
-                reply = check(bridge.request("option_get", name=key))
-            else:
-                reply = check(bridge.request("option_set", name=key, value=value))
-            result[name] = reply["option"]["value"]
-        if result:
-            result["preset"] = check(bridge.request("option_get", name=PRESET_KEY))["option"]["value"]
+        changes_controls = preset is not None or any(changes.get(name) is not None for name in SETTINGS)
+        if renderer == 0 and changes_controls:
+            raise Failed("Select Longshot to change its turf preset or sliders")
+        if renderer is not None:
+            reply = check(bridge.request("option_set", name=RENDERER_KEY, value=renderer))
+            result["renderer"] = reply["option"]["value"]
+        elif read_all or changes:
+            reply = bridge.request("option_get", name=RENDERER_KEY)
+            if reply.get("error") != "not_found":  # Older prototype builds expose only the Longshot controls.
+                result["renderer"] = check(reply)["option"]["value"]
+        if result.get("renderer") == 0:
+            if changes_controls:
+                raise Failed("Select Longshot to change its turf preset or sliders")
+        else:
+            if preset is not None:
+                check(bridge.request("option_set", name=PRESET_KEY, value=preset))
+            for name, key in SETTINGS.items():
+                if not (read_all or name in changes or preset is not None or renderer is not None):
+                    continue
+                value = changes.get(name)
+                if value is None:
+                    reply = check(bridge.request("option_get", name=key))
+                else:
+                    reply = check(bridge.request("option_set", name=key, value=value))
+                result[name] = reply["option"]["value"]
+            if result:
+                result["preset"] = check(bridge.request("option_get", name=PRESET_KEY))["option"]["value"]
         usage = bridge.request("turf_stats", reply_timeout=timeout).get("turf") if read_usage else None
         return result, usage
     finally:
@@ -59,7 +74,6 @@ def control_window(socket):
     page.columnconfigure(1, weight=1)
     fields = {}
     sliders = {}
-    controls = []
     pending = {}
     updating = False
     status = tk.StringVar(value="Connecting")
@@ -68,7 +82,9 @@ def control_window(socket):
     def show_value(name, value):
         nonlocal updating
         updating = True
-        if name == "preset":
+        if name == "renderer":
+            display = RENDERER_NAMES[value]
+        elif name == "preset":
             display = PRESET_NAMES[value] if 0 <= value < len(PRESET_NAMES) else "Custom"
         else:
             display = str(value)
@@ -102,19 +118,34 @@ def control_window(socket):
         pending[name] = value
         show_value(name, value)
 
-    fields["preset"] = tk.StringVar(value="Game's")
-    ttk.Label(page, text="Turf preset").grid(row=0, column=0, padx=(0, 14), pady=4, sticky="w")
-    preset_box = ttk.Combobox(page, values=(*PRESET_NAMES, "Custom"), textvariable=fields["preset"], state="readonly")
+    fields["renderer"] = tk.StringVar(value="Game's")
+    ttk.Label(page, text="Turf renderer").grid(row=0, column=0, padx=(0, 14), pady=4, sticky="w")
+    renderer_box = ttk.Combobox(page, values=RENDERER_NAMES, textvariable=fields["renderer"], state="readonly")
+    renderer_box.grid(row=0, column=1, sticky="ew")
+    ttk.Label(page, text="Renderer changes take effect after restart").grid(row=1, column=0, columnspan=2, sticky="w")
+
+    def renderer_changed(_event):
+        if renderer_box.current() == 0:
+            pending.clear()
+        pending["renderer"] = renderer_box.current()
+
+    renderer_box.bind("<<ComboboxSelected>>", renderer_changed)
+
+    tuning = ttk.Frame(page)
+    tuning.columnconfigure(1, weight=1)
+    tuning.grid(row=2, column=0, columnspan=2, sticky="ew")
+    tuning.grid_remove()
+    fields["preset"] = tk.StringVar(value="Default")
+    ttk.Label(tuning, text="Turf preset").grid(row=0, column=0, padx=(0, 14), pady=4, sticky="w")
+    preset_box = ttk.Combobox(tuning, values=PRESET_NAMES, textvariable=fields["preset"], state="readonly")
     preset_box.grid(row=0, column=1, columnspan=2, sticky="ew")
 
     def preset_changed(_event):
-        preset = preset_box.current()
-        if preset_box.get() == "Off":
-            pending.pop("blades", None)
-        elif preset < len(PRESET_NAMES):
-            for name in SETTINGS:
-                pending.pop(name, None)
-        pending["preset"] = CUSTOM_PRESET if preset == len(PRESET_NAMES) else preset
+        pending.pop("blades", None)
+        if preset_box.get() != "Off":
+            pending.pop("reach", None)
+            pending.pop("fade_start", None)
+        pending["preset"] = preset_box.current()
 
     preset_box.bind("<<ComboboxSelected>>", preset_changed)
 
@@ -126,11 +157,10 @@ def control_window(socket):
     for index, (name, label, low, high, default) in enumerate(rows, 1):
         fields[name] = tk.StringVar(value=str(default))
         sliders[name] = tk.IntVar(value=default)
-        ttk.Label(page, text=label).grid(row=index, column=0, padx=(0, 14), pady=4, sticky="w")
-        scale = tk.Scale(page, from_=low, to=high, resolution=1, orient="horizontal", showvalue=False,
+        ttk.Label(tuning, text=label).grid(row=index, column=0, padx=(0, 14), pady=4, sticky="w")
+        scale = tk.Scale(tuning, from_=low, to=high, resolution=1, orient="horizontal", showvalue=False,
                          variable=sliders[name], length=230, highlightthickness=0)
-        spinbox = ttk.Spinbox(page, from_=low, to=high, textvariable=fields[name], width=6)
-        controls.extend((scale, spinbox))
+        spinbox = ttk.Spinbox(tuning, from_=low, to=high, textvariable=fields[name], width=6)
         scale.grid(row=index, column=1, sticky="ew")
         spinbox.grid(row=index, column=2, padx=(8, 0))
         fields[name].trace_add("write", lambda *_args, key=name, lo=low, hi=high: entry_changed(key, lo, hi))
@@ -193,12 +223,14 @@ def control_window(socket):
                 for name, value in values.items():
                     if name not in pending and fields[name].get() == before_request[name]:
                         show_value(name, value)
+                if values.get("renderer") == 0:
+                    tuning.grid_remove()
+                elif "preset" in values:
+                    tuning.grid()
+                    if "renderer" not in values:
+                        show_value("renderer", 1)
                 show_usage(counters)
-                if "preset" in values:
-                    state = "disabled" if values["preset"] == GAMES_PRESET else "normal"
-                    for control in controls:
-                        control.configure(state=state)
-                status.set("Switching to or from Game's takes a restart")
+                status.set("Connected")
             future = None
 
         now = monotonic()
@@ -211,7 +243,7 @@ def control_window(socket):
             usage_due = now + 0.25
         window.after(40, poll)
 
-    actions_row = len(rows) + 1
+    actions_row = 3
     ttk.Button(page, text="Read current values", command=request_read).grid(row=actions_row, column=0, pady=8, sticky="w")
     ttk.Label(page, textvariable=status).grid(row=actions_row, column=1, columnspan=2, padx=8, sticky="w")
     ttk.Separator(page).grid(row=actions_row + 1, column=0, columnspan=3, sticky="ew", pady=(4, 8))
@@ -225,7 +257,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--socket", default=os.environ.get("HOS_CONTROL", "longshot-actor-turf"))
     parser.add_argument("--gui", action="store_true", help="open the live settings window")
-    parser.add_argument("--preset", type=str.capitalize, choices=(*PRESET_NAMES, "Custom"))
+    parser.add_argument("--renderer", type=str.capitalize, choices=RENDERER_NAMES)
+    parser.add_argument("--preset", type=str.capitalize, choices=PRESET_NAMES)
     for name in SETTINGS:
         parser.add_argument("--" + name.replace("_", "-"), type=int)
     args = parser.parse_args()
@@ -234,11 +267,16 @@ def main():
         return
     try:
         changes = {name: getattr(args, name) for name in SETTINGS}
+        if args.renderer is not None:
+            changes["renderer"] = RENDERER_NAMES.index(args.renderer)
         if args.preset is not None:
-            changes["preset"] = CUSTOM_PRESET if args.preset == "Custom" else PRESET_NAMES.index(args.preset)
+            changes["preset"] = PRESET_NAMES.index(args.preset)
         values, _ = tune(args.socket, changes)
+        if "renderer" in values:
+            print(f"renderer {RENDERER_NAMES[values['renderer']]}")
         for name in SETTINGS:
-            print(f"{name} {values[name]}")
+            if name in values:
+                print(f"{name} {values[name]}")
     except (Failed, OSError, TimeoutError) as exc:
         parser.exit(1, f"Turf control: {exc}\n")
 

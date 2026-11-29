@@ -16,7 +16,8 @@ must see the process's whole mask, and the thread that loaded it must have it to
 game's thread, as before) must fail: the module then sees the pinned mask. Run on the base, the test fails the same way.
 
 No GPU or game. Linux only (Windows' process mask is the process's whatever its threads'). Needs at least 2 logical
-processors in the process's mask. python -I -B tests/test_headless_renderer_cpus.py [--cc cc] [--root <checkout>]
+processors in the process's mask. A cpuset with a processor id above 63 makes it skip (exit 0): win32_posix.c's masks are 64
+bits. python -I -B tests/test_headless_renderer_cpus.py [--cc cc] [--root <checkout>]
 """
 import argparse
 import os
@@ -113,7 +114,15 @@ int main(int argc, char **argv) {
            all & ~reserved, seen_loader, seen_module, starts, start_asked, (void *)renderer_up);
     if (starts != 1 || start_asked || renderer_up) { printf("FAIL: not one headless start\n"); return 1; }
     if (mask_of_this_thread() != (all & ~reserved)) { printf("FAIL: the game's thread lost its pin\n"); return 1; }
-    if (seen_loader != all) { printf("FAIL: the module was loaded on a thread kept off the reserved processor\n"); return 1; }
+    if (seen_loader != all) {
+        /* (the expected failure of the base and the broken copy only when the module counts the pinned thread's mask too) */
+        if (seen_loader == (all & ~reserved) && seen_module == (all & ~reserved)) {
+            printf("FAIL: the module was loaded on a thread kept off the reserved processor\n");
+            return 1;
+        }
+        printf("FAIL: the loader's or the module's mask is neither the process's nor the pinned thread's\n");
+        return 1;
+    }
     if (seen_module != all) { printf("FAIL: the module counts the process without the reserved processor\n"); return 1; }
     printf("ok: the module sees the process's mask\n");
     return 0;

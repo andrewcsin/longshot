@@ -464,8 +464,10 @@ def recorded_build(game):
         source = rec.get("game") if isinstance(rec, dict) else None
         if isinstance(source, dict) and source.get("nup"):
             return source["nup"], list(rec.get("upscalers") or [])
-        if isinstance(source, dict) and source.get("exefs"):
-            return os.path.dirname(os.path.normpath(source["exefs"])), list(rec.get("upscalers") or [])
+        # (a dump: {"folder": {"romfs", "exefs"}}, build_driver::options::GameSource; an earlier record had them bare)
+        dump = source.get("folder") if isinstance(source, dict) and isinstance(source.get("folder"), dict) else source
+        if isinstance(dump, dict) and dump.get("exefs"):
+            return os.path.dirname(os.path.normpath(dump["exefs"])), list(rec.get("upscalers") or [])
     return None
 
 

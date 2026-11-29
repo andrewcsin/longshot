@@ -72,6 +72,7 @@
 #include "linux_pressure.h"
 #include "evict_reason.h"
 #include "evict_retire.h"
+#include "sieve_evict.h"
 #include "gpu_write_history.h"
 #include "wrote_regions.h"
 #include "keep_rendered.h"
@@ -3883,7 +3884,7 @@ void rewrites_frame() {   // (once a texture frame)
 }  // namespace
 
 Texture* texture_touch(Texture* tex, bool for_sampling) {
-    tex->last_frame = frame_no;
+    sieve_evict::touch(tex->sieve_visited, tex->last_frame, frame_no);
     tex->last_value = rec_value;
     if (tex->freed_listed || tex->reuse_retire) reuse_drop(*tex);
     if (!for_sampling) return tex;
@@ -5052,7 +5053,7 @@ void texture_written(Texture* tex, const char* why) {
 
 bool texture_touch_quick(Texture* tex, bool for_sampling) {
     if (tex->freed_listed || tex->reuse_retire) return false;   // (texture_touch takes it out of the reuse list)
-    tex->last_frame = frame_no;   // (the same values whichever thread stores them)
+    sieve_evict::touch(tex->sieve_visited, tex->last_frame, frame_no);   // (the same values whichever thread stores them)
     tex->last_value = rec_value;
     if (!for_sampling) return true;
     if (tex->gpu_written && !tex->released && !tex->only_cleared) return true;
@@ -6655,7 +6656,10 @@ void texture_frame(uint64_t completed) {
     std::vector<std::pair<uint64_t, Texture*>> order;
     order.reserve(textures.size());
     for (auto& kv : textures) order.push_back({kv.second->last_frame, kv.second.get()});
-    std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    // (longshot) SIEVE (NSDI 2024): unvisited one-hit textures are evicted ahead of revisited working-set textures
+    std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) {
+        return sieve_evict::evict_before(a.second->sieve_visited, a.first, b.second->sieve_visited, b.first);
+    });
     // (the rendered textures by where their storage starts, for drawn_over_shifted)
     std::vector<const Texture*> by_start;
     for (auto& [last, tex] : order)
@@ -6762,7 +6766,7 @@ void texture_frame(uint64_t completed) {
     uint64_t hold_dead = 0, hold_live = 0;   // (what the dead targets hold; the live textures chosen so far)
     if (by_hold)
         for (auto& [last, tex] : order) {
-            if (frame_no - last < need_dead) break;
+            if (frame_no - last < need_dead) continue;
             if (tex->last_value > completed) continue;
             const bool shifted = drawn_over_shifted(tex);
             if (frame_no - last < need_unused && !shifted) continue;
@@ -6771,9 +6775,8 @@ void texture_frame(uint64_t completed) {
     for (auto& [last, tex] : order) {
         // (total_bytes can have drifted below the textures' sum (destroy_later clamps it): the chosen ones' bytes past it mean the
         // budget is met, not a wrapped difference that never is)
-        if ((!sweep && !by_hold && (pending_bytes >= total_bytes || total_bytes - pending_bytes <= budget / 8 * 7)) ||
-            frame_no - last < need_dead)
-            break;
+        if (!sweep && !by_hold && (pending_bytes >= total_bytes || total_bytes - pending_bytes <= budget / 8 * 7)) break;
+        if (frame_no - last < need_dead) continue;
         const bool shifted = drawn_over_shifted(tex);
         if (frame_no - last < need_unused && !shifted) continue;   // (younger: only a dead transient target goes)
         if (tex->last_value > completed || tex->retiring) continue;

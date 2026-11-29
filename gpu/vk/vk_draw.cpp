@@ -4989,6 +4989,7 @@ struct DescKept {
     std::vector<VkDescriptorBufferInfo> bufs;
     std::vector<VkDescriptorImageInfo> imgs;
     std::vector<VkBufferView> views;
+    std::vector<DescWriter::DepthSample> depth_samples;
 };
 TLS_OBJECT(desc_prev, DescKept)
 
@@ -5055,8 +5056,10 @@ void build_descriptors(const NvnState& s, const Program& p, bool keep_tex = fals
     const bool refresh = (keep_tex || keep_ssbo) && desc_refresh_on() && out.can_refresh_uniforms(keep_tex, keep_ssbo);
     DescKept* const prev = keep_tex || keep_ssbo ? &desc_prev() : nullptr;   // (the kept infos' place, asked for only then)
     if (!refresh) {
-        if (prev) prev->bufs.swap(out.bufs), prev->imgs.swap(out.imgs), prev->views.swap(out.views);
+        if (prev) prev->bufs.swap(out.bufs), prev->imgs.swap(out.imgs), prev->views.swap(out.views),
+                  prev->depth_samples.swap(out.depth_samples);
         out.reset();
+        if (keep_tex) out.depth_samples.swap(prev->depth_samples);
     }
     out.prog = &p;
     if (sections) desc_build_no++;
@@ -9775,7 +9778,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 !p.fallback && !dump_on()) {
                 const uint32_t sect = desc_sections_of(p);
                 // (a section with no descriptor in it has nothing to keep: not counted, and its vectors not swapped for it)
-                keep_tex = (sect & kSectTex) && (sect & 0xFF) && desc_tex_kept(s, sect & 0xFF, reg_gen, dgen, slotgen);
+                keep_tex = !prev_depth_fb && (sect & kSectTex) && (sect & 0xFF) &&
+                           desc_tex_kept(s, sect & 0xFF, reg_gen, dgen, slotgen);
                 keep_ssbo = (sect & kSectSsbo) && (sect >> 8 & 0xFF) && desc_ssbo_kept(s, sect >> 8 & 0xFF);
                 desc_count(st_desc_tex_kept, keep_tex), desc_count(st_desc_ssbo_kept, keep_ssbo);
             }

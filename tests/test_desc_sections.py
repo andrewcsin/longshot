@@ -643,7 +643,8 @@ def main():
         ("!dump_on()", "a frame dump"),
     ):
         need(term in cond, "a section is kept through " + why + " (not found: " + term + ")")
-    need("keep_tex = (sect & kSectTex) && (sect & 0xFF) && desc_tex_kept(s, sect & 0xFF, reg_gen, dgen, slotgen);" in cond,
+    need("keep_tex = !prev_depth_fb && (sect & kSectTex) && (sect & 0xFF) &&" in cond and
+         "desc_tex_kept(s, sect & 0xFF, reg_gen, dgen, slotgen);" in cond,
          "the texture section's check")
     need("keep_ssbo = (sect & kSectSsbo) && (sect >> 8 & 0xFF) && desc_ssbo_kept(s, sect >> 8 & 0xFF);" in cond,
          "the storage section's check")
@@ -675,8 +676,10 @@ def main():
          "the refresh is taken without a kept section, its switch or its rule")
     need(head.index("const bool refresh =") > head.index(guard), "the refresh is decided before the guard")
     unrefreshed = block(head, "if (!refresh) {")
-    need("if (prev) prev->bufs.swap(out.bufs), prev->imgs.swap(out.imgs), prev->views.swap(out.views);" in unrefreshed and
+    need("if (prev) prev->bufs.swap(out.bufs), prev->imgs.swap(out.imgs), prev->views.swap(out.views)," in unrefreshed and
+         "prev->depth_samples.swap(out.depth_samples);" in unrefreshed and
          "out.reset();" in unrefreshed and
+         "if (keep_tex) out.depth_samples.swap(prev->depth_samples);" in unrefreshed and
          "DescKept* const prev = keep_tex || keep_ssbo ? &desc_prev() : nullptr;" in head,
          "a refresh moves the writer's infos, or a build that is no refresh keeps the writer as it was")
     made_tex = block(head, "if (!keep_tex) {")

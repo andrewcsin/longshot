@@ -632,8 +632,10 @@ mod tests {
         let d = crate::testdir("toolchain-llvm");
         let bin = d.join("llvm/bin");
         std::fs::create_dir_all(&bin).unwrap();
+        // (Windows' programs are named with .exe, as find looks for them)
+        let exe = std::env::consts::EXE_SUFFIX;
         for f in ["clang", "ld.lld"] {
-            std::fs::write(bin.join(f), "").unwrap();
+            std::fs::write(bin.join(format!("{f}{exe}")), "").unwrap();
         }
         let llvm = d.join("llvm").display().to_string();
         let s = Settings::from_lookup(|n| match n {
@@ -641,7 +643,7 @@ mod tests {
             "EMSDK" => Some("/nowhere".into()),
             _ => None,
         });
-        assert_eq!(find("clang", &s), bin.join("clang"));
-        assert_eq!(find("lld", &s), bin.join("ld.lld"));
+        assert_eq!(find("clang", &s), bin.join(format!("clang{exe}")));
+        assert_eq!(find("lld", &s), bin.join(format!("ld.lld{exe}")));
     }
 }

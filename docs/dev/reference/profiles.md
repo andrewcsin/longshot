@@ -66,9 +66,10 @@ One JSON object, UTF-8 (a byte order mark before it is read and not written):
 | `copy_of` | The profile it was copied from |
 | `game` | The game copy its builds are made from: a `.nup`, or a dump folder (its `romfs` and `exefs`). A relative path is the profile folder's |
 | `upscalers` | The upscalers its build includes: `"dlss"`, `"fsr4"`, `"xess"` (the builder's `--upscaler` names, [the build](build.md)) |
-| `language` | The game's language its build is made in (the builder's `--language` codes); none, the system's |
+| `language` | The game's language its builds are made in (the builder's `--language` codes); none, the system's. A build puts it in the profile's `settings.ini` as `game_language=` when that has none ([below](#playing-a-profile-longshot_profile)): the game reads only that. Not part of the build's key |
 | `prepare_shaders` | `false`: its build leaves the shader preparation to the game's first start. Default `true`; the builder writes it only when `false` |
-| `licenses` | The vendors' licences the player accepted, by the builder's `--accept-licenses` names, each for the pin of the files it covers: `{"nvidia": "9981c63..."}`. The builder writes it (`--accept-licenses` with `--profile`) and downloads a vendor's files only when it holds that vendor at the builder's pin ([the build](build.md#the-upscalers-runtimes)) |
+| `streamline` | `true`: the player chose NVIDIA Streamline, whose runtime its Windows builds with DLSS take with `licenses.streamline` ([the build](build.md#the-upscalers-runtimes)). Default `false`; the builder writes it (`build --streamline on\|off`) only when `true` |
+| `licenses` | The vendors' licences the player accepted, by the builder's `--accept-licenses` names, each for the pin of the files it covers: `{"nvidia": "9981c63..."}`. The builder writes it (`--accept-licenses` with `--profile`) and downloads a vendor's files only when it holds that vendor at the builder's pin ([the build](build.md#the-upscalers-runtimes)). `streamline` is written by the launcher, never the builder: NVIDIA's licenses for Streamline's runtime, at the Streamline release's commit, which a profile that takes Streamline needs |
 
 Every key is optional. **What a reader does not know it keeps**: every key it does not know (the Mod API's `mods`
 among them), with its value as written, in its place; a key it changes stays where it was, and a key it adds goes after
@@ -84,7 +85,8 @@ the profile. The game takes from it, and from nowhere else:
 | What | From the profile |
 |---|---|
 | The saves | `<folder>/saves/`, made with its `save/` and `save-work/` (`host/save_dir.h`, `host/nn_fs.c`) |
-| The settings | `<folder>/settings.ini` (`host/options_path.c`); a game folder's `longshot_options.ini` from before is copied there once when it has none |
+| The settings | `<folder>/settings.ini` (`host/options_path.c`); a game folder's `longshot_options.ini` from before is copied there once when it has none (a file with only `game_language=` is none: that line is kept in the copy) |
+| The game's language | `settings.ini`'s `game_language=<code>` (the builder's `--language` codes, any case): the player's choice, which the Insert menu's Game language row and the launcher's both write; a build puts the profile's `language` there only when it has none, so an update or a rebuild never writes over a choice. `host/nn_applet.c` reads it; `HOS_LANGUAGE` over it. No `language.txt`: one a build from before left in the game folder is moved into the settings at the start (`host/options_path.c` `hos_language_move`), then removed. The log says which: `oe: language zh-Hans (game_language in the settings)` |
 | The start slot | `profile.json`'s `start_slot`, handed to the game's side as `HOS_START_SLOT=<0-99>` at the start, right after `longshot_env.txt` is read, before anything reads the switches. A `HOS_START_SLOT` the environment or `longshot_env.txt` brought is taken away first. A value that is no slot, or a file it can't read, is a log line and no slot |
 
 No switch and no command line names another place for these three: a run is started with a profile, the way it
@@ -116,4 +118,5 @@ Steam starts the builder in the chosen installation with `play --profile <id>`: 
 the absolute `profiles` and `cache` directories and the installation’s `upscalers` array. `--profile <id>` (on `play`,
 `build`, `verify`, `doctor`, `info` and `mod`) reads these on every start and resolves the id to `<profiles>/<id>`,
 which must hold a `profile.json`. The profile directory supplies the game source, saves and player settings.
-`--profile` also takes a profile directory.
+`--profile` also takes a profile directory, which reads no `launcher-instance.json`: its `cache` and `upscalers` are a
+launcher id's alone. Either way, an installed version's `version.json` selects its upscalers ([play](build.md#play)).

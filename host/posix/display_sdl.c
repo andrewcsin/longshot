@@ -22,6 +22,7 @@ void hos_input_clear_toggles(void);
 #include "../hos_paths.h"   /* (the game folder: its title and icon) */
 #include "../../gpu/vk/vk_api.h"
 #include "../display_pointer.h"
+#include "../hos_video_order.h"   /* (the driver order a run asks for) */
 #include "../launcher_startup.h"
 #include "../fullscreen_monitor.h"
 #include <math.h>
@@ -78,6 +79,12 @@ void hos_display_first_frame(void) {
         __atomic_compare_exchange_n(&launcher_window, &hidden, 2, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
 }
 int hos_mouse_pointer(MkwVkPointer *out) { return hos_pointer_take(&pointer, out); }
+
+/* (a variable with a value: a wrapper that exports a name and sets it to nothing is a placeholder, not evidence) */
+static int hos_env_set(const char *name) {
+    const char *v = getenv(name);
+    return v && *v;
+}
 
 /* SDL's window/mouse queries belong on the main thread, never on the renderer's pointer callback. */
 static void pointer_publish_at(float x, float y, uint32_t pressed, int wheel) {
@@ -179,10 +186,11 @@ static void paste_clipboard(void) {   /* (the clipboard's first line, as typed) 
     hos_sdl_free(t);
 }
 static void text_key(const HosSdlEvent *e) {
+    int hos_keyboard_counts(int key);
     static const struct { int scancode, vk; } keys[] = {{80, VK_LEFT}, {79, VK_RIGHT}, {74, VK_HOME}, {77, VK_END}, {42, VK_BACK},
                                                        {76, VK_DELETE}, {40, VK_RETURN}, {88, VK_RETURN}, {41, VK_ESCAPE}};
     if ((e->key == 'v' && (e->mod & 0xC0)) || (e->scancode == 73 && (e->mod & 3))) {   /* (Ctrl+V, Shift+Insert) */
-        if (!e->repeat) paste_clipboard();
+        if (!e->repeat && hos_keyboard_counts(0)) paste_clipboard();
         return;
     }
     for (size_t i = 0; i < sizeof keys / sizeof keys[0] && !(e->mod & 0x300); i++)   /* (not with Alt: Alt+Enter is fullscreen) */
@@ -342,8 +350,18 @@ int hos_display_init(void) {
        Under gamescope (XDG_CURRENT_DESKTOP names it: Steam Deck game mode) SDL keeps its own order.) */
     const char* desktop = getenv("XDG_CURRENT_DESKTOP");
     const int gamescope = desktop && strstr(desktop, "gamescope");
-    if (!getenv("SDL_VIDEODRIVER") && !getenv("SDL_VIDEO_DRIVER") && !gamescope)
-        hos_sdl_hint(hos_sdl_load() == 3 ? "SDL_VIDEO_DRIVER" : "SDL_VIDEODRIVER", "wayland,x11");
+    /* (started by Steam on a Steam Deck's desktop session, ask for an X11 window first. Steam is an X11 client and
+       does not follow the focus of a native Wayland window, so it keeps the desktop layout bound to the controller and
+       the player's presses arrive as the desktop's keys (a controller button opening the in-game menu, L2 sending
+       Escape). Given an X11 window it follows the focus and hands the controller to the game, as it does in Game
+       Mode. Only the Deck: elsewhere the cost of leaving Wayland's mailbox present is unmeasured, so those desktops
+       keep Wayland, and a session without XWayland falls back to it, keeping Steam's desktop layout, its own bug) */
+    /* (a variable Steam sets is evidence; one set to nothing is a wrapper's placeholder, not a launch: see hos_env_set) */
+    const int steam_launch = hos_env_set("SteamGameId") || hos_env_set("SteamAppId") ||
+                             hos_env_set("STEAM_COMPAT_CLIENT_INSTALL_PATH");
+    const char* order = hos_sdl_video_order(steam_launch, gamescope, hos_sdl_is_deck());
+    if (!hos_env_set("SDL_VIDEODRIVER") && !hos_env_set("SDL_VIDEO_DRIVER") && order)
+        hos_sdl_hint(hos_sdl_load() == 3 ? "SDL_VIDEO_DRIVER" : "SDL_VIDEODRIVER", order);
     /* (SDL2 on Wayland: libdecor from the start. SDL2 2.32 asks for the compositor's decorations before the window's first
        configure, and a compositor that answers "the client draws them" (COSMIC) has it unmap and map the window again
        with libdecor inside that wait, which then waits forever on a field the switch cleared: no window, no renderer.
@@ -400,7 +418,7 @@ void hos_display_loop(void) {
     }
     vk_window.window = window;
     __atomic_store_n(&hos_posix_window[0], 1, __ATOMIC_RELEASE);
-    {   /* the window's icon: longshot.png in the game folder (longshot-builder puts it there: the game's own icon, else Longshot's),
+    {   /* the window's icon: longshot.png in the game folder (longshot-builder puts the compact mark there),
            for X11 and the compositors that take one from the window; the others find it through the menu entry. (The folder, not
            the exe's: the game is bin/longshot in a packaged builder's folder, and the icon was looked for in bin/) */
         char png[MAX_PATH];
@@ -497,9 +515,17 @@ void hos_display_loop(void) {
                     break;
                 case HOS_SDL_EV_KEY_DOWN: {
                     const int scancode = e.scancode, mod = e.mod;
-                    if (e.scancode == 41) {   /* Esc (it may open the Insert menu too: the capture comes back) */
-                        if (!menu_open && mouse_captured) esc_had_capture = 1;
-                        mouse_capture(0);
+                    {
+                        /* (the shared keyboard policy: a press it drops is noted once, and Esc's capture release
+                           waits for it: suppressed, nothing would open the menu to give the capture back) */
+                        int hos_keyboard_counts(int key);
+                        void hos_keyboard_note_dropped(void);
+                        const int counts = hos_keyboard_counts(0);
+                        if (!e.repeat && !counts) hos_keyboard_note_dropped();
+                        if (scancode == 41 && counts) {   /* Esc (it may open the Insert menu too: the capture comes back) */
+                            if (!menu_open && mouse_captured) esc_had_capture = 1;
+                            mouse_capture(0);
+                        }
                     }
                     if (!e.repeat && ((scancode == 68 && !(mod & 0x0FC3)) || (scancode == 40 && (mod & 0x300)))) set_fullscreen(!fullscreen);   /* F11, Alt+Enter */
                     if (hos_text_focus()) text_key(&e);   /* (a text field of the Insert menu has the keyboard) */

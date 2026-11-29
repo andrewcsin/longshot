@@ -252,8 +252,18 @@ bool compact_over(uint64_t* freed_bytes, uint32_t* freed_blocks) {
 }
 bool image_compact_begin(uint64_t max_bytes_a_pass, uint32_t max_moves_a_pass) {
     if (compact_ctx || !texture_pool) return false;
+    VmaPool target_pool = texture_pool;
+    if (texture_small_pool) {
+        VmaStatistics lg{}, sm{};
+        vmaGetPoolStatistics(vma, texture_pool, &lg);
+        vmaGetPoolStatistics(vma, texture_small_pool, &sm);
+        const uint64_t lg_free = lg.blockBytes - std::min(lg.blockBytes, lg.allocationBytes);
+        const uint64_t lg_ret = vram_compact::returnable(lg.blockBytes, lg_free, texture_pool_kept);
+        const uint64_t sm_free = sm.blockBytes - std::min(sm.blockBytes, sm.allocationBytes);
+        if (sm_free > lg_ret) target_pool = texture_small_pool;
+    }
     VmaDefragmentationInfo di{};
-    di.pool = texture_pool;
+    di.pool = target_pool;
     di.maxBytesPerPass = max_bytes_a_pass;
     di.maxAllocationsPerPass = max_moves_a_pass;
     return vmaBeginDefragmentation(vma, &di, &compact_ctx) == VK_SUCCESS;

@@ -6655,10 +6655,11 @@ void texture_frame(uint64_t completed) {
     if (no_evict || (sweep && frame_no % dead_every)) return;
     std::vector<std::pair<uint64_t, Texture*>> order;
     order.reserve(textures.size());
-    for (auto& kv : textures) order.push_back({kv.second->last_frame, kv.second.get()});
+    for (auto& kv : textures) order.push_back({__atomic_load_n(&kv.second->last_frame, __ATOMIC_RELAXED), kv.second.get()});
     // (longshot) SIEVE (NSDI 2024): unvisited one-hit textures are evicted ahead of revisited working-set textures
     std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) {
-        return sieve_evict::evict_before(a.second->sieve_visited, a.first, b.second->sieve_visited, b.first);
+        return sieve_evict::evict_before(a.second->sieve_visited.load(std::memory_order_relaxed), a.first,
+                                         b.second->sieve_visited.load(std::memory_order_relaxed), b.first);
     });
     // (the rendered textures by where their storage starts, for drawn_over_shifted)
     std::vector<const Texture*> by_start;
@@ -6766,7 +6767,7 @@ void texture_frame(uint64_t completed) {
     uint64_t hold_dead = 0, hold_live = 0;   // (what the dead targets hold; the live textures chosen so far)
     if (by_hold)
         for (auto& [last, tex] : order) {
-            if (frame_no - last < need_dead) continue;
+            if (frame_no - last < need_dead) continue;   // (SIEVE orders unvisited ahead of older visited: never early-break on age)
             if (tex->last_value > completed) continue;
             const bool shifted = drawn_over_shifted(tex);
             if (frame_no - last < need_unused && !shifted) continue;
@@ -6775,8 +6776,9 @@ void texture_frame(uint64_t completed) {
     for (auto& [last, tex] : order) {
         // (total_bytes can have drifted below the textures' sum (destroy_later clamps it): the chosen ones' bytes past it mean the
         // budget is met, not a wrapped difference that never is)
-        if (!sweep && !by_hold && (pending_bytes >= total_bytes || total_bytes - pending_bytes <= budget / 8 * 7)) break;
-        if (frame_no - last < need_dead) continue;
+        if (!sweep && !by_hold && (pending_bytes >= total_bytes || total_bytes - pending_bytes <= budget / 8 * 7))
+            break;
+        if (frame_no - last < need_dead) continue;   // (SIEVE orders young unvisited textures before older visited victims)
         const bool shifted = drawn_over_shifted(tex);
         if (frame_no - last < need_unused && !shifted) continue;   // (younger: only a dead transient target goes)
         if (tex->last_value > completed || tex->retiring) continue;

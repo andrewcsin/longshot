@@ -43,6 +43,36 @@ int main() {
         CHECK(items[1].id == 2);
         CHECK(items[2].id == 1);
         CHECK(items[3].id == 4);
+
+        // L1 regression: a young unvisited texture (frame 99, age 1 < min_unused=60) ordered before an old visited
+        // victim (frame 10, age 90 >= 60) must be skipped (continue, not break) so the old visited victim is selected.
+        const uint64_t frame_no = 100, need_dead = 60;
+        std::vector<Item> mixed = {
+            {10, 0, 99}, // young unvisited
+            {11, 1, 10}, // old visited victim
+        };
+        std::sort(mixed.begin(), mixed.end(), [](const Item& a, const Item& b) {
+            return sieve_evict::evict_before(a.v, a.last, b.v, b.last);
+        });
+        CHECK(mixed[0].id == 10 && mixed[1].id == 11);
+        int evicted_id = -1;
+        for (const auto& it : mixed) {
+            if (frame_no - it.last < need_dead) continue;
+            evicted_id = it.id;
+            break;
+        }
+        CHECK(evicted_id == 11);
+    }
+    {
+        // L2 & L4 regression: atomic touch + multi-pass survivor decay
+        std::atomic<uint8_t> av{0};
+        uint64_t last = 0;
+        sieve_evict::touch(av, last, 5);
+        CHECK(av.load() == 0 && last == 5);
+        sieve_evict::touch(av, last, 8);
+        CHECK(av.load() == 1 && last == 8);
+        sieve_evict::decay_survivor(av, false);
+        CHECK(av.load() == 0);
     }
 
     // ---- STWeaver size-class VRAM pool tests ----

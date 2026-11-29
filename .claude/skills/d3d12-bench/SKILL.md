@@ -42,7 +42,8 @@ python -I scripts/d3d12_bench.py run --options <a copy of a player's longshot_op
   Vulkan and the game's own on D3D12: unpinned, the Vulkan side does work the other never does. The record's
   `equivalence` says whether they ran so; a record with `"ok": false` is not a like-for-like comparison.
 - The Upscaler may name only an engine both back ends run (Intel XeSS, or none): DLSS and FSR are refused by the check.
-- `RX_D3D12_GPU_TIMES=1` is set on both sides; its lines are in the D3D12 runs' logs ([d3d12-tools.md](../../../docs/d3d12-tools.md)).
+- `RX_D3D12_GPU_TIMES` is off: its timers cost the D3D12 side alone (about 2 %, [d3d12-tools.md](../../../docs/d3d12-tools.md)). `--gpu-times N` turns it on for a series that needs the GPU's passes, and the record says so.
+- The rows one back end alone shows (Sharpness and the Window scaling filter on Vulkan, Intel XeLL on D3D12) go to `dev.py ab` as `--allow`; Sharpness is then checked from the pinned options file.
 - A run that failed or sides that differed: `dev.py ab` exits 1 or 3 and the record says so in `problems`. Fix the setup and
   run the series again under a new name; never edit a record.
 

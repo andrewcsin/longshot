@@ -17,8 +17,10 @@ one after it says why. No game files, logs, captures or screenshots go here: num
 end, the same game folder and caches, each run a job of the PC's queue in timing mode, interleaved A, B, A, B, warmed up
 until no frame waits for a pipeline, measured from the frame trace (`RX_VK_FRAME_TRACE`), which both back ends write.
 Before each measured comparison, one unrecorded warm-up comparison. The rows the Direct3D 12 back end does not apply are
-pinned for both sides to the value it draws as (`NEUTRAL` in the script). The script refuses to start while another
-process uses the GPU's 3D engine.
+pinned for both sides to the value it draws as (`NEUTRAL` in the script). The rows one back end alone shows (Sharpness
+and the Window scaling filter on Vulkan, Intel XeLL on D3D12: `ONE_SIDED`) go to `dev.py ab` as `--allow`, and Sharpness
+is checked from the pinned options file. D3D12's GPU timers are off unless `--gpu-times` (they cost that side alone).
+The script refuses to start while another process uses the GPU's 3D engine.
 
 ## The JSON record (schema 1)
 

@@ -13,7 +13,7 @@ OPT-016
 
 ## Original problem
 
-No problem was measured: the pin was turned on "to match the Vulkan back end", whose replay runs on the core the host
+No problem was measured: the pin was turned on "to match the Vulkan back end" (`609471947`), whose replay runs on the core the host
 keeps from the game's threads (`HOS_RESERVE_CORE`); its first A/B showed no difference (`609471947`,
 `docs/d3d12.md:1233`).
 

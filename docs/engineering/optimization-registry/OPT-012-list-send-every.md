@@ -15,7 +15,7 @@ OPT-012
 
 At the save, each submit's command list went to the GPU only at the submit's end, and the game submits most of a frame at
 once: the replay recorded, then the GPU worked, in turn. 41 ms of recording, then 45 ms of GPU work
-(`docs/d3d12.md:1161`, `64c4587eb`).
+(`docs/d3d12.md:1163`).
 
 ## Explanation
 

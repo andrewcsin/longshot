@@ -23,6 +23,9 @@ use api::{Context as Place, ModId};
 use game_sites::MainThread;
 use host_sys::time::{now_ns, thread_user_ns};
 
+/// Whether the OS's thread clock (`os_thread_cpu_ns`) is another clock than the host's `thread_cpu_ns`.
+const OWN_OS_CLOCK: bool = !host_sys::time::OS_CLOCK_IS_THREAD_CLOCK;
+
 use crate::budget::{
     Cost, Deadline, Deadlines, FaultWindow, History, Past, Slow, cost_line, cut, frame_average, gc_plan,
 };
@@ -633,7 +636,10 @@ impl ModState {
         let saved_budget = self.budget_ns.get();
         let api0 = self.api_cpu_ns.get();
         let script0 = self.script_cpu_ns.get();
-        let real0 = host_sys::time::os_thread_cpu_ns();
+        // (the OS's own thread clock, for the frame's total: on Windows another clock than thread_cpu_ns's cycles; on
+        // Linux and macOS the same CLOCK_THREAD_CPUTIME_ID, so k0 and the end's read serve both, two system calls fewer
+        // a call on the game thread)
+        let real0 = if OWN_OS_CLOCK && outer { host_sys::time::os_thread_cpu_ns() } else { 0 };
         let t0 = thread_user_ns();
         if outer {
             self.outer_t0.set(t0);
@@ -682,7 +688,8 @@ impl ModState {
         // What a service does off this thread is on no budget, nor is the kernel's time for this one (page faults,
         // zram): that is shown, never counted. The script's own, apart, for the API calls' accounting)
         let took = thread_user_ns() - t0;
-        let kernel = (host_sys::time::thread_cpu_ns() - k0 - took).max(0);
+        let k1 = host_sys::time::thread_cpu_ns();
+        let kernel = (k1 - k0 - took).max(0);
         let own = (took - (self.api_cpu_ns.get() - api0) - (self.script_cpu_ns.get() - script0)).max(0);
         self.script_cpu_ns.set(self.script_cpu_ns.get().saturating_add(own));
         let wall = now_ns() - w0;
@@ -694,7 +701,7 @@ impl ModState {
             if !self.uncounted.get() {
                 self.frame_ns.set(self.frame_ns.get() + took);
             }
-            let real = (host_sys::time::os_thread_cpu_ns() - real0).max(0);
+            let real = if OWN_OS_CLOCK { (host_sys::time::os_thread_cpu_ns() - real0).max(0) } else { (k1 - k0).max(0) };
             self.frame_os_cpu_ns.set(self.frame_os_cpu_ns.get().saturating_add(real));
             let mut c = self.cost.borrow_mut();
             c.cpu_ns += took;

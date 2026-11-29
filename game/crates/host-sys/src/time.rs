@@ -7,6 +7,11 @@ pub fn os_thread_cpu_ns() -> i64 {
     crate::os_clock::thread_cpu_ns()
 }
 
+/// Whether [`os_thread_cpu_ns`] and [`thread_cpu_ns`] read the same clock, so one read serves both: on Linux and macOS
+/// both are CLOCK_THREAD_CPUTIME_ID (host/hos_thread.c `hos_thread_cpu_ns`); not on Windows (the thread's cycles
+/// against the OS's) nor with the fake host (its ticks).
+pub const OS_CLOCK_IS_THREAD_CLOCK: bool = !cfg!(windows) && !cfg!(feature = "fake");
+
 /// The host's monotonic clock, in nanoseconds.
 #[must_use]
 pub fn now_ns() -> i64 {

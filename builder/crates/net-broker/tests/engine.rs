@@ -972,10 +972,14 @@ mod local {
     }
 
     fn grant(h: &H, mod_num: u32, ipc: &[&str]) {
+        grant_id(h, mod_num, &format!("system/x{mod_num}"), ipc);
+    }
+
+    fn grant_id(h: &H, mod_num: u32, id: &str, ipc: &[&str]) {
         let g = Grant {
             mod_num,
             ipc: ipc.iter().map(|s| s.to_string()).collect(),
-            id: "system/x".into(),
+            id: id.into(),
             ..Grant::default()
         };
         assert!(h.engine.handle(0, GameMsg::Grant(g)));
@@ -1047,19 +1051,29 @@ mod local {
         for c in 10..14 {
             assert_eq!(h.closed(c).0, NetResult::Refused);
         }
-        // (40 attempts in 10 s, refused ones counted; a grant taken back whole took its count with it, as in the C)
+        // (40 attempts in 10 s, refused ones counted: 9 made above, and a grant taken back and given again keeps its
+        // count, as does a new mod number for the same id)
         grant(&h, 1, &["unix:$TMPDIR/s-{0-9}"]);
-        for c in 30..70 {
+        for c in 30..50 {
             open(&h, c, 1, "unix:$TMPDIR/s-3");
             h.closed(c);
         }
+        grant_id(&h, 7, "system/x1", &["unix:$TMPDIR/s-{0-9}"]);
+        for c in 50..61 {
+            open(&h, c, 7, "unix:$TMPDIR/s-3");
+            h.closed(c);
+        }
+        open(&h, 98, 7, "unix:$TMPDIR/s-3");
+        assert!(h.closed(98).2.contains("connect attempts"));
+        grant(&h, 1, &[]);
+        grant(&h, 1, &["unix:$TMPDIR/s-{0-9}"]);
         open(&h, 99, 1, "unix:$TMPDIR/s-3");
         assert!(h.closed(99).2.contains("connect attempts"));
         // (a send past 64 KiB closes it with limit)
         grant(&h, 2, &["unix:$TMPDIR/s-2"]);
-        open(&h, 50, 2, "unix:$TMPDIR/s-2");
-        assert_eq!(opened(&h.next(50, Duration::from_secs(5))).0, NetResult::Ok);
-        assert!(h.engine.handle(50, GameMsg::Send { binary: true, data: vec![0; 65537] }));
-        assert_eq!(h.closed(50).0, NetResult::Limit);
+        open(&h, 70, 2, "unix:$TMPDIR/s-2");
+        assert_eq!(opened(&h.next(70, Duration::from_secs(5))).0, NetResult::Ok);
+        assert!(h.engine.handle(70, GameMsg::Send { binary: true, data: vec![0; 65537] }));
+        assert_eq!(h.closed(70).0, NetResult::Limit);
     }
 }

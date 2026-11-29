@@ -122,10 +122,8 @@ struct GrantState {
     lan: bool,
     origins: Vec<String>,
     ipc: Vec<String>,
-    rate: Rate,
-    ipc_rate: Rate,
-    attempts: [u64; IPC_CONNECTS],
-    attempt_at: usize,
+    /// Its rates and attempts: its mod id's, shared by every grant of that id while the engine lives.
+    meter: Arc<Mutex<Meter>>,
     /// (why the broker refused it, "" it was not: it holds nothing then, and opens say why)
     refused: String,
 }
@@ -145,9 +143,30 @@ pub(crate) struct ConnState {
     sock: Option<Socket>,
 }
 
+/// A mod's rates and its local connect attempts, kept by its id for the engine's life, so a grant taken back and given
+/// again, or a new mod number for the same id, starts where the last left off.
+struct Meter {
+    rate: Rate,
+    ipc_rate: Rate,
+    attempts: [u64; IPC_CONNECTS],
+    attempt_at: usize,
+}
+
+impl Default for Meter {
+    fn default() -> Self {
+        Self { rate: Rate::default(), ipc_rate: Rate::default(), attempts: [0; IPC_CONNECTS], attempt_at: 0 }
+    }
+}
+
+fn meter(m: &Mutex<Meter>) -> MutexGuard<'_, Meter> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     grants: HashMap<u32, GrantState>,
+    /// The meters by mod id (a grant with no id: by its number, `#n`), at most [`GRANTS_MAX`] (past it, one shared).
+    meters: HashMap<String, Arc<Mutex<Meter>>>,
     pub(crate) conns: HashMap<u32, ConnState>,
 }
 
@@ -370,10 +389,7 @@ impl Inner {
             // (an origin that is not one is left out: it grants nothing; likewise a pattern)
             origins: m.origins.iter().filter_map(|o| policy::grant_origin(o)).collect(),
             ipc: m.ipc.into_iter().filter(|p| ipc::pattern_ok(p)).collect(),
-            rate: Rate::default(),
-            ipc_rate: Rate::default(),
-            attempts: [0; IPC_CONNECTS],
-            attempt_at: 0,
+            meter: Arc::default(),
             refused: String::new(),
         };
         let asks = g.any || g.lan || !g.origins.is_empty() || !g.ipc.is_empty();
@@ -410,12 +426,18 @@ impl Inner {
             tracing::warn!("broker: refused mod {}'s network grant: more than {GRANTS_MAX} mods' grants", m.mod_num);
             keep = false;
         }
-        if let Some(old) = st.grants.remove(&m.mod_num) {
-            g.rate = old.rate;
-            g.ipc_rate = old.ipc_rate;
-            g.attempts = old.attempts;
-            g.attempt_at = old.attempt_at;
-        }
+        let old = st.grants.remove(&m.mod_num);
+        let key = if m.id.is_empty() { format!("#{}", m.mod_num) } else { m.id.clone() };
+        g.meter = match st.meters.get(&key) {
+            Some(k) => Arc::clone(k),
+            None if st.meters.len() < GRANTS_MAX => {
+                let k = old.map_or_else(Arc::default, |o| o.meter);
+                st.meters.insert(key, Arc::clone(&k));
+                k
+            }
+            // (past the cap: the ids after it share one)
+            None => Arc::clone(st.meters.entry(String::new()).or_default()),
+        };
         // (what the new grant does not cover is closed: every grant change)
         let gone: Vec<u32> = st
             .conns
@@ -456,10 +478,12 @@ impl Inner {
                 if ipc_kind {
                     // (the endpoint one of its patterns; every attempt counted, refused or not)
                     granted = ipc::endpoint_ok(&o.url) && ipc::endpoint_in(&g.ipc, &o.url);
-                    attempts = g.attempts.iter().filter(|&&t| t != 0 && now - t < IPC_CONNECTS_WINDOW_MS).count();
+                    let mut mt = meter(&g.meter);
+                    attempts = mt.attempts.iter().filter(|&&t| t != 0 && now - t < IPC_CONNECTS_WINDOW_MS).count();
                     if attempts < IPC_CONNECTS {
-                        g.attempts[g.attempt_at] = now;
-                        g.attempt_at = (g.attempt_at + 1) % IPC_CONNECTS;
+                        let at = mt.attempt_at;
+                        mt.attempts[at] = now;
+                        mt.attempt_at = (at + 1) % IPC_CONNECTS;
                     }
                 }
                 (granted, String::new())
@@ -574,7 +598,7 @@ impl Inner {
     fn queue(&self, conn: u32, binary: bool, data: Vec<u8>) {
         let now = now_ms(self);
         let mut st = self.lock();
-        let State { grants, conns } = &mut *st;
+        let State { grants, conns, .. } = &mut *st;
         let Some(c) = conns.get_mut(&conn) else { return };
         if !(c.kind == Kind::WebSocket || c.kind == Kind::Ipc) || c.stop.load(Ordering::Acquire) {
             return; // (a connection that has just ended: the game hears CLOSED)
@@ -584,13 +608,15 @@ impl Inner {
         if let Some(g) = grants.get_mut(&c.mod_num) {
             if c.kind == Kind::Ipc {
                 // (a local connection's own limits: one send, and its bytes a second)
-                g.ipc_rate.roll(now);
-                allowed = n <= IPC_MESSAGE_MAX && g.ipc_rate.tx + n as u64 <= IPC_RATE * SEND_SLACK;
-                g.ipc_rate.tx += n as u64;
+                let r = &mut meter(&g.meter).ipc_rate;
+                r.roll(now);
+                allowed = n <= IPC_MESSAGE_MAX && r.tx + n as u64 <= IPC_RATE * SEND_SLACK;
+                r.tx += n as u64;
             } else {
-                g.rate.roll(now);
-                allowed = policy::send_allowed(g.rate.tx, n);
-                g.rate.tx += n as u64;
+                let r = &mut meter(&g.meter).rate;
+                r.roll(now);
+                allowed = policy::send_allowed(r.tx, n);
+                r.tx += n as u64;
             }
         }
         let why = if !allowed {
@@ -707,14 +733,16 @@ impl Ctx {
         let now = now_ms(&self.inner);
         let mut st = self.inner.lock();
         let Some(g) = st.grants.get_mut(&self.mod_num) else { return 0 };
-        if local { g.ipc_rate.rx_wait(now, IPC_RATE) } else { g.rate.rx_wait(now, RATE) }
+        let mut mt = meter(&g.meter);
+        if local { mt.ipc_rate.rx_wait(now, IPC_RATE) } else { mt.rate.rx_wait(now, RATE) }
     }
 
     pub(crate) fn rate_add(&self, local: bool, n: usize) {
         let now = now_ms(&self.inner);
         let mut st = self.inner.lock();
         if let Some(g) = st.grants.get_mut(&self.mod_num) {
-            let r = if local { &mut g.ipc_rate } else { &mut g.rate };
+            let mut mt = meter(&g.meter);
+            let r = if local { &mut mt.ipc_rate } else { &mut mt.rate };
             r.roll(now);
             r.rx += n as u64;
         }

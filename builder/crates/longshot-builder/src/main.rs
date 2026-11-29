@@ -1450,6 +1450,40 @@ mod tests {
     }
 
     #[test]
+    fn installed_versions_use_the_launcher_work_folder_on_direct_start() {
+        let home = std::env::temp_dir().join(format!("longshot-launcher-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let control = home.join("control");
+        let data = home.join("data");
+        let version = data.join("versions/nightly/Longshot");
+        let work = home.join("chosen cache");
+        std::fs::create_dir_all(version.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&control).unwrap();
+        let prefs = serde_json::json!({ "dataFolder": &data, "work": &work });
+        std::fs::write(control.join("launcher-settings.json"), prefs.to_string()).unwrap();
+
+        let get = |key: &str| (key == "LONGSHOT_LAUNCHER_HOME").then(|| control.clone().into_os_string());
+        let expected = Some(work.join("longshot-builder"));
+        assert_eq!(portable_cache(&version, &[], true, get), expected);
+        assert_eq!(portable_cache(&version, &[], false, get), expected);
+        assert_eq!(portable_cache(&home.join("standalone/Longshot"), &[], false, get), None);
+
+        let explicit = |key: &str| {
+            if key == "LONGSHOT_CACHE" { Some(home.join("explicit").into_os_string()) } else { get(key) }
+        };
+        assert_eq!(portable_cache(&version, &[], true, explicit), None);
+
+        let portable = home.join("Longshot");
+        let data = portable.join("data");
+        let version = data.join("versions/nightly/Longshot");
+        std::fs::create_dir_all(version.parent().unwrap()).unwrap();
+        std::fs::write(portable.join(".portable"), "").unwrap();
+        std::fs::write(data.join("launcher-settings.json"), prefs.to_string()).unwrap();
+        assert_eq!(portable_cache(&version, &[], true, |_| None), expected);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn a_build_for_a_profile_writes_profile_json_and_its_settings() {
         use build_driver::play::Profile;
         let d = Path::new(env!("CARGO_MANIFEST_DIR"))

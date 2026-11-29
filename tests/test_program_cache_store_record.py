@@ -155,9 +155,9 @@ class Case:
                 os.remove(Path(folder) / name)
         raise SystemExit("FAIL: make-store %s: no id of its own" % folder)
 
-    def start(self, **env):
+    def start(self, *, timeout=60, **env):
         e = dict(self.env, **env)
-        r = subprocess.run([str(self.exe), "start", str(self.cache)], capture_output=True, text=True, env=e, timeout=60)
+        r = subprocess.run([str(self.exe), "start", str(self.cache)], capture_output=True, text=True, env=e, timeout=timeout)
         if r.returncode:
             raise SystemExit("FAIL: start: exit %d %s" % (r.returncode, r.stdout + r.stderr))
         out = dict(re.findall(r"^(disk_on|store_on|store_id|store_folder|keys|lock_free) ?(.*)$", r.stdout, re.M))
@@ -265,8 +265,35 @@ def run_cases(exe, tmp):
     before = (c.cache / "longshot_programs.bin").read_bytes()
     o = c.start()
     check("a recorded store's files deleted (its lock left): the file kept", (c.cache / "longshot_programs.bin").read_bytes()
-          == before and "out of reach" in o["log"] and o.get("store_on") == "0", o)
+          == before and "out of reach" in o["log"] and o.get("store_on") == "1", o)
     check("a recorded store's files deleted: no store made in its folder", not (gone / "spirv.pack").exists())
+    fallback = c.cache / "longshot_programs.fallback.bin"
+    check("the missing store has a writable fallback cache", fallback.is_file(), o)
+    if fallback.is_file():
+        fallback_id = int(o["store_id"], 16)
+        cache_file(fallback, fallback_id, records=2)
+        warm = c.start()
+        check("the missing store's next start is warm", warm.get("keys") == "2", warm)
+        check("the missing store's original cache and record survive",
+              (c.cache / "longshot_programs.bin").read_bytes() == before and recorded(c, 0x12345678, gone), warm)
+
+    if not WINDOWS:
+        import fcntl
+        c = Case(exe, tmp, "blocked-store")
+        c.store(c.default)
+        a = c.store(c.built)
+        original = c.cache / "longshot_programs.bin"
+        before = cache_file(original, a)
+        c.write_record(a, c.built)
+        with (c.built / "spirv.lock").open("r+b") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            blocked = c.start(timeout=4)
+        check("a blocked store lookup uses the fallback within the launch deadline",
+              blocked.get("disk_on") == "1" and "out of reach" in blocked["log"], blocked)
+        back = c.start()
+        check("the returning store still has the original three program keys",
+              back.get("keys") == "3" and original.read_bytes() == before, back)
+
     # (d2) ...its folder not there at all (a drive or share not mounted: the mount point there, the folder under it not): not
     # known, kept; and the same when the lookup itself fails (no access: a folder of mode 000, on Linux and not as root)
     unreach = [("not mounted", lambda c: c.home / "mnt" / "ssd" / "shader-store",
@@ -286,8 +313,8 @@ def run_cases(exe, tmp):
         check("a recorded store out of reach (%s): the cache file's bytes as they were" % label,
               (c.cache / "longshot_programs.bin").read_bytes() == before, o)
         check("a recorded store out of reach (%s): the log says so" % label, "out of reach" in o["log"], o["log"])
-        check("a recorded store out of reach (%s): this run without the cache or a store, its lock given back" % label,
-              o.get("disk_on") == "0" and o.get("store_on") == "0" and o.get("lock_free") == "1", o)
+        check("a recorded store out of reach (%s): the fallback runs and the original lock is given back" % label,
+              o.get("disk_on") == "1" and o.get("store_on") == "1" and o.get("lock_free") == "1", o)
         check("a recorded store out of reach (%s): no store made there" % label, label == "no access" or not where(c).exists())
 
     # (d6) the record names a folder that is there and empty (a mount point whose volume is not mounted): not known, kept

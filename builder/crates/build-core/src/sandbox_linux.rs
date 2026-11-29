@@ -522,6 +522,21 @@ pub fn allows(rules: &[Rule], path: &str, access: u64) -> bool {
 /// The game's environment: the builder's, with the command's own changes.
 pub type Env = BTreeMap<OsString, OsString>;
 
+/// X11's pathname socket for `display` (`:N`, `:N.0`, `unix:N`, `unix:N.0`), when the abstract sockets are scoped.
+/// xcb tries X11's abstract address first and falls back to `/tmp/.X11-unix/XN` only on ENOENT or ECONNREFUSED: the
+/// scope's EPERM ends the connection there, and NVIDIA's Vulkan driver, with no X server, runs its EGL core (about 1.8x
+/// the recording thread's CPU). A path-form DISPLAY makes xcb connect to the socket the rules give. A screen other than 0
+/// is left as it is (the path form names no screen).
+#[must_use]
+pub fn x11_path_display(display: &[u8]) -> Option<Vec<u8>> {
+    let rest = display.strip_prefix(b"unix:").or_else(|| display.strip_prefix(b":"))?;
+    let num = rest.strip_suffix(b".0").unwrap_or(rest);
+    if num.is_empty() || num.len() > 6 || !num.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    Some([b"/tmp/.X11-unix/X".as_slice(), num].concat())
+}
+
 /// `cmd`'s environment as the child will have it (the builder's own, then the command's changes).
 #[must_use]
 pub fn env_of(cmd: &std::process::Command) -> Env {
@@ -1060,6 +1075,8 @@ pub struct Confinement {
     /// What was done, for the builder's log.
     pub notes: Vec<String>,
     vars: Vec<&'static str>,
+    /// (the game's variables changed, with their values before: put back by `withdraw`)
+    changed: Vec<(&'static str, OsString)>,
 }
 
 /// The kernel's Landlock ABI (0: none, or turned off).
@@ -1196,7 +1213,18 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
         }
     };
     let mut vars = vec![BY_BUILDER_VAR];
+    let mut changed = Vec::new();
     cmd.env(BY_BUILDER_VAR, abi.to_string());
+    if plan.scoped & SCOPE_ABSTRACT_UNIX != 0
+        && let Some(d) = var(env, "DISPLAY").and_then(|d| x11_path_display(d.as_bytes()))
+    {
+        let d = OsString::from_vec(d);
+        if Path::new(&d).exists() {
+            notes.push(format!("sandbox: DISPLAY={} (X11's abstract socket is out of reach)", d.to_string_lossy()));
+            cmd.env("DISPLAY", d);
+            changed.push(("DISPLAY", var(env, "DISPLAY").unwrap_or_default().to_owned()));
+        }
+    }
     if let Some(t) = &tmp {
         cmd.env("TMPDIR", t);
         vars.push("TMPDIR");
@@ -1228,7 +1256,7 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
             Ok(())
         });
     }
-    Ok(Confinement { _ruleset: ruleset, game_end, broker, bus_dir, on, abi, notes, vars })
+    Ok(Confinement { _ruleset: ruleset, game_end, broker, bus_dir, on, abi, notes, vars, changed })
 }
 
 fn next_id() -> u32 {
@@ -1304,6 +1332,9 @@ impl Confinement {
         self.on.store(false, std::sync::atomic::Ordering::Relaxed);
         for v in &self.vars {
             cmd.env_remove(v);
+        }
+        for (k, v) in &self.changed {
+            cmd.env(k, v);
         }
         self.end();
     }
@@ -1403,6 +1434,17 @@ mod tests {
     }
 
     /// The made-up layout of host/sandbox_plan.h's test (tests/test_sandbox_linux.py's PLAN_DRIVER).
+    #[test]
+    fn x11_display_as_its_socket() {
+        let x = |d: &str| x11_path_display(d.as_bytes()).map(|v| String::from_utf8(v).unwrap());
+        assert_eq!(x(":0").as_deref(), Some("/tmp/.X11-unix/X0"));
+        assert_eq!(x(":12.0").as_deref(), Some("/tmp/.X11-unix/X12"));
+        assert_eq!(x("unix:1").as_deref(), Some("/tmp/.X11-unix/X1"));
+        for d in [":0.1", "host:0", "localhost:10.0", "", ":", "/tmp/.X11-unix/X0", ":0x"] {
+            assert_eq!(x(d), None, "{d}");
+        }
+    }
+
     fn input(nvidia: bool, steam: bool, headset: bool, organized: bool) -> Input {
         let p = PathBuf::from;
         let h = "/home/p";

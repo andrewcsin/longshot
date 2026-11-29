@@ -195,6 +195,11 @@ int main(int argc, char **argv) {
         for (int i = 3; i < argc; i++) printf("mounted %d %s\n", sbx_mountinfo_private(text, argv[i]), argv[i]);
     } else if (!strcmp(argv[1], "rules")) {
         rules(atoi(argv[2]), atoi(argv[3]), argc > 4 ? atoi(argv[4]) : 0, argc > 5 ? atoi(argv[5]) : 0, argc > 6 ? atoi(argv[6]) : 0);
+    } else if (!strcmp(argv[1], "x11")) {
+        for (int i = 2; i < argc; i++) {
+            char out[64];
+            printf("x11 %s %s\n", argv[i], sbx_x11_path_display(argv[i], out, sizeof out) ? out : "-");
+        }
     } else if (!strcmp(argv[1], "openxr")) {
         for (int i = 2; i < argc; i++) printf("openxr %s %s\n", argv[i], sbx_openxr_socket(argv[i]) ? sbx_openxr_socket(argv[i]) : "-");
     } else if (!strcmp(argv[1], "bpf")) {
@@ -842,6 +847,15 @@ def test_rules(exe):
     check(table == {"libopenxr_wivrn.so": "wivrn/comp_ipc", "/usr/lib/libopenxr_monado.so.25": "monado_comp_ipc",
                     "libopenxr_monado.so": "monado_comp_ipc", "vrclient.so": "-", "libopenxr_wivrn_extra.txt": "-", "lib": "-"},
           "the runtimes' sockets by library: %r" % table)
+
+
+def test_x11_path_display(exe):
+    """With abstract sockets scoped xcb stops at the scope's EPERM (it falls back to the path only on ENOENT or
+    ECONNREFUSED): the game gets DISPLAY as X11's socket path, or NVIDIA's Vulkan driver runs its slower EGL core"""
+    table = dict(line.split(" ")[1:] for line in run(exe, "x11", ":0", ":12.0", "unix:1", ":0.1", "host:0", ":", ":0x",
+                                                     "/tmp/.X11-unix/X0"))
+    check(table == {":0": "/tmp/.X11-unix/X0", ":12.0": "/tmp/.X11-unix/X12", "unix:1": "/tmp/.X11-unix/X1", ":0.1": "-",
+                    "host:0": "-", ":": "-", ":0x": "-", "/tmp/.X11-unix/X0": "-"}, "X11's displays as paths: %r" % table)
 
 
 def test_bpf(exe):
@@ -1528,6 +1542,7 @@ def main():
         test_mode(exe)
         test_abi(exe)
         test_rules(exe)
+        test_x11_path_display(exe)
         test_bpf(exe)
         test_private_plan(exe, tmp)
         test_apply(args.cc, tmp)

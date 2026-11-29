@@ -100,7 +100,21 @@ typedef struct {
    (below 9, no private folders) the scope would close little and break obs-vkcapture (its abstract socket) for nothing.
    Where the session bus and the user's other pathname sockets are out of reach (ABI 9's RESOLVE_UNIX, or the private
    folders), the abstract ones are closed too: an old session's bus may be an abstract socket. X11's abstract address is
-   one of them: Xlib and xcb fall back to /tmp/.X11-unix's socket, which the rules give */
+   one of them: xcb falls back to /tmp/.X11-unix's socket only on ENOENT or ECONNREFUSED, not the scope's EPERM, so the
+   game is given DISPLAY in its path form (sbx_x11_path_display): without an X server NVIDIA's Vulkan driver runs its EGL
+   core, about 1.8x the recording thread's CPU */
+/* X11's pathname socket for display (":N", ":N.0", "unix:N", "unix:N.0") into out: 1, or 0 (another form, a screen
+   other than 0, too long) */
+static inline int sbx_x11_path_display(const char *display, char *out, size_t cap) {
+    if (!display) return 0;
+    const char *n = !strncmp(display, "unix:", 5) ? display + 5 : display[0] == ':' ? display + 1 : NULL;
+    if (!n) return 0;
+    size_t k = 0;
+    while (n[k] >= '0' && n[k] <= '9') k++;
+    if (!k || k > 6 || (n[k] && strcmp(n + k, ".0"))) return 0;
+    return snprintf(out, cap, "/tmp/.X11-unix/X%.*s", (int)k, n) < (int)cap;
+}
+
 static inline SbxAbiPlan sbx_abi_plan_for(int abi, int private_folders) {
     SbxAbiPlan p;
     memset(&p, 0, sizeof p);

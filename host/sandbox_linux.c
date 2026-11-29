@@ -1080,6 +1080,12 @@ int hos_sandbox_start(int argc, char **argv) {
         say("sandbox: no session bus (DBUS_SESSION_BUS_ADDRESS unset): the broker has no filter of it, and the real one is hidden");
     }
     const SbxAbiPlan confine = sbx_abi_plan_for(plan.abi, hidden);
+    char x11[64];
+    if ((confine.scoped & SBX_SCOPE_ABSTRACT_UNIX) && sbx_x11_path_display(env("DISPLAY"), x11, sizeof x11) &&
+        access(x11, F_OK) == 0) {   /* (before any X connection: the window and the Vulkan driver come after) */
+        setenv("DISPLAY", x11, 1);
+        say("sandbox: DISPLAY=%s (X11's abstract socket is out of reach)", x11);
+    }
     const int fs = confine.abi >= 1 ? apply_landlock(&confine, &in, threads) : 0;
     if (plan.abi < 1) say("sandbox: no Landlock in this kernel (%s): files and folders are not confined", abi_raw < 0 ? strerror(abi_err) : "ABI 0");
     const int net = apply_seccomp(threads);

@@ -1,6 +1,6 @@
 //! What the plan is made from, found on the PC for a game started as a command ([`plan_for`]), and the files and
 //! folders the game would make at its start made first (the plan's grants name them). Ported from host/sandbox_windows.c's
-//! plan-only run (`hos_sandbox_broker_plan` and the game's start before it: host/hos_main.c `user_dir_early`,
+//! plan-only run (the plan-only run that was and the game's start before it: host/hos_main.c `user_dir_early`,
 //! `load_longshot_env`, host/options_path.c `hos_options_choose`, host/nn_fs.c `hos_save_dir_choose`), which the
 //! builder no longer runs: the builder works the plan out itself, as the game would have, from the game's command, its
 //! environment and its file of switches.
@@ -92,8 +92,7 @@ fn sandbox_own(name: &str) -> bool {
     matches!(
         name,
         "HOS_SANDBOX"
-            | "LONGSHOT_BROKER_FD"
-            | "LONGSHOT_BROKER_HANDLES"
+            | "LONGSHOT_BUILDER_PIPES"
             | "LONGSHOT_PADS_FD"
             | "LONGSHOT_CRASH_BY_BUILDER"
             | "LONGSHOT_CRASH_DUMP"
@@ -626,7 +625,7 @@ fn finish(
         plan::needs_add(&mut needs, p);
     }
     // (the builder's roots, each folder made first: no ACL changed on them, the builder opens and serves them)
-    for g in grants.live().filter(|g| g.brokered) {
+    for g in grants.live().filter(|g| g.served) {
         if g.make {
             make_dirs(&g.path);
         }
@@ -637,7 +636,7 @@ fn finish(
     if plan.roots.is_empty() {
         plan.fail = Some("the game folder could not be found to serve".into());
     }
-    plan.grants = grants.live().filter(|g| !g.brokered).map(|g| (g.access, g.make, g.path.clone())).collect();
+    plan.grants = grants.live().filter(|g| !g.served).map(|g| (g.access, g.make, g.path.clone())).collect();
     plan.nup = clean(input.nup.clone());
     plan.needs = clean(Some(needs).filter(|n| !n.is_empty()));
     plan.user = clean(user.clone().filter(|_| user_chosen));

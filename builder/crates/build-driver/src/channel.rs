@@ -219,7 +219,7 @@ struct Shared {
     pending: Mutex<HashMap<u64, Arc<AtomicBool>>>,
     restart: Arc<AtomicBool>,
     seen: Mutex<Option<(SystemTime, u64)>>,
-    broker: crate::game_ops::Broker,
+    ops: crate::game_ops::GameOps,
     /// `mods_watch` started this run.
     mods_watching: AtomicBool,
     /// A net channel is served (one at a time).
@@ -329,7 +329,7 @@ pub fn serve_with(
         pending: Mutex::new(HashMap::new()),
         restart: cfg.restart.clone(),
         seen: Mutex::new(None),
-        broker: crate::game_ops::Broker::default(),
+        ops: crate::game_ops::GameOps::default(),
         mods_watching: AtomicBool::new(false),
         net_serving: Arc::new(AtomicBool::new(false)),
         cfg,
@@ -420,11 +420,11 @@ pub fn serve_with(
                 shared.send(&r.line(Some(id)));
             }
             "open" => {
-                let r = Reply::of(shared.broker.open(shared.cfg.game.as_deref(), &args));
+                let r = Reply::of(shared.ops.open(shared.cfg.game.as_deref(), &args));
                 shared.send(&r.line(Some(id)));
             }
             "trust" => {
-                let r = Reply::of(shared.broker.trust(&shared.cfg.profile, &args));
+                let r = Reply::of(shared.ops.trust(&shared.cfg.profile, &args));
                 shared.send(&r.line(Some(id)));
             }
             "mods_watch" => {
@@ -460,15 +460,15 @@ pub fn serve_with(
                 shared.send(&r.line(Some(id)));
             }
             "save_download" => {
-                let r = Reply::of(shared.broker.save_download(&shared.cfg.passed, &args));
+                let r = Reply::of(shared.ops.save_download(&shared.cfg.passed, &args));
                 shared.send(&r.line(Some(id)));
             }
-            "perf_send" => match shared.broker.perf_take(shared.cfg.game.as_deref(), &args) {
+            "perf_send" => match shared.ops.perf_take(shared.cfg.game.as_deref(), &args) {
                 // (curl takes up to 30 s: posted on a thread of its own, the channel served meanwhile)
                 Ok((bytes, address)) => {
                     let s = shared.clone();
                     std::thread::spawn(move || {
-                        let status = s.broker.perf_post(&bytes, &address);
+                        let status = s.ops.perf_post(&bytes, &address);
                         s.send(&Reply::Ok(json!({ "status": status })).line(Some(id)));
                     });
                 }

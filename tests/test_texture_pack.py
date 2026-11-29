@@ -240,7 +240,7 @@ def check_source():
     #  position; then version 55's two and 56's one, later versions' after them: tests/vk_host_members.py)
     want = ["game_texture_replacement", "game_texture_replacement_image", "game_texture_replacement_free"]
     later = ["game_post_report", "game_world_draws", "game_world_models"]
-    if api_version(api) < 54 or not in_order(host_members(api), ["broker_open"] + want + later):
+    if api_version(api) < 54 or not in_order(host_members(api), ["builder_open"] + want + later):
         raise SystemExit("vk_api.h: MkwVkHost's game_texture_replacement functions are not version 54's, before 55's and 56's")
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     names = host_table(backend)

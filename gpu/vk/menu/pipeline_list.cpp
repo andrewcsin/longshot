@@ -2,8 +2,8 @@
 // (shader hashes and draw state, no game data: longshot_pipeline_states.bin) with the "Submit your pipelines" issue's template
 // filled in from this run (pipeline_share.h; the builders do the same with longshot-builder share), zipped into the Downloads
 // folder; then the report on the clipboard, the folder shown and the issue opened in the browser, on a worker so the present
-// is not held (vk_menu.cpp's menu_tick finishes it: menu/pipeline_list.h). In a run the sandbox confines the broker saves the
-// zip and opens the folder and the issue (MkwVkHost.broker_save_download, broker_open: the game can write neither Downloads
+// is not held (vk_menu.cpp's menu_tick finishes it: menu/pipeline_list.h). In a run the sandbox confines the builder saves the
+// zip and opens the folder and the issue (MkwVkHost.builder_save_download, builder_open: the game can write neither Downloads
 // nor start a browser of the desktop's). Fenced from a layout-only build (MENU_LAYOUT_ONLY).
 #include "menu_module.h"
 
@@ -406,20 +406,20 @@ void share_pipeline_list() {
 #else
     const char* sep = "/";
 #endif
-    // (a run the sandbox confines: the broker saves it in Downloads and opens the folder; -1 when no broker serves the game)
-    // (both systems: Linux's broker takes the bytes as a memory file, Windows' as a file of the game's own temp folder)
-    int brokered = -1;
+    // (a run the sandbox confines: the builder saves it in Downloads and opens the folder; -1 when no builder serves the game)
+    // (both systems: Linux's builder takes the bytes as a memory file, Windows' as a file of the game's own temp folder)
+    int via_builder = -1;
     bool written = false;
-    if (host && host->version >= 51 && host->broker_save_download && host->broker_open) {
+    if (host && host->version >= 51 && host->builder_save_download && host->builder_open) {
         char d[4096] = "";
         int wh = 0;
-        brokered = host->broker_save_download(name.c_str(), zip.data(), zip.size(), env_on("HOS_HEADLESS") ? 0 : 1, d, sizeof d, &wh);
-        if (brokered >= 0) dir = d, written = brokered == 1 && d[0], where = wh ? "your home folder" : "";
+        via_builder = host->builder_save_download(name.c_str(), zip.data(), zip.size(), env_on("HOS_HEADLESS") ? 0 : 1, d, sizeof d, &wh);
+        if (via_builder >= 0) dir = d, written = via_builder == 1 && d[0], where = wh ? "your home folder" : "";
     }
-    if (brokered < 0) dir = share_downloads(&where);
-    if (dir.empty()) dir = game_folder(), where = "the game folder";   // (the broker found no folder: said as not written there)
+    if (via_builder < 0) dir = share_downloads(&where);
+    if (dir.empty()) dir = game_folder(), where = "the game folder";   // (the builder found no folder: said as not written there)
     const std::string path = dir + (dir.back() == '/' || dir.back() == '\\' ? "" : sep) + name;
-    if (brokered < 0) written = share_write(path, zip);
+    if (via_builder < 0) written = share_write(path, zip);
     const std::string folder = share_folder_name(dir, where);
     if (!written) {
         share_said = share_not_written_line(folder), share_value = "Not saved";
@@ -440,7 +440,7 @@ void share_pipeline_list() {
     share_busy.store(true);
     share_said = fmt_text("%s%s", (share_saved).c_str(), "Opening the issue...");
     try {
-        std::thread([lines, path, dir, brokered] {
+        std::thread([lines, path, dir, via_builder] {
 #ifdef _WIN32
             using CoInitFn = HRESULT(WINAPI*)(void*, DWORD);
             using CoUninitFn = void(WINAPI*)();
@@ -452,12 +452,12 @@ void share_pipeline_list() {
             const bool copied = share_clipboard(lines);
 #ifdef _WIN32
             (void)dir;
-            if (brokered < 0) share_open(path, true);   // (the broker opened the folder it saved in)
+            if (via_builder < 0) share_open(path, true);   // (the builder opened the folder it saved in)
 #else
             (void)path;
-            if (brokered < 0) share_open(dir);
+            if (via_builder < 0) share_open(dir);
 #endif
-            const bool opened = brokered < 0 ? share_open(ps::kIssueUrl) : host->broker_open(ps::kIssueUrl) == 1;
+            const bool opened = via_builder < 0 ? share_open(ps::kIssueUrl) : host->builder_open(ps::kIssueUrl) == 1;
 #ifdef _WIN32
             if (com) co_uninit();
 #endif

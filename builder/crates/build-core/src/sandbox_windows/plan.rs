@@ -1,7 +1,7 @@
 //! The Windows sandbox's plan, as rules alone (no system call; ported one for one from host/sandbox_win_plan.h's
 //! `sbxw_plan`, which the game's plan-only run used to work out): which folders and files the confined game is given
 //! and how. Two kinds: the player's folders and files (the game folder and everything of the game's, the user folder,
-//! the profile's) are the builder's roots ([`Grant::brokered`]: no ACL is changed on them, the builder opens them for
+//! the profile's) are the builder's roots ([`Grant::served`]: no ACL is changed on them, the builder opens them for
 //! the game, [`crate::files_windows`]); what stays an ACL of the container's SID is what Windows itself opens as the
 //! container, or what lives in the player's own `%LOCALAPPDATA%` and is opened too often to ask for: the program folder
 //! (the exe and its DLLs, which the loader maps), the drivers' shader caches and the renderer's shader store, the NFC
@@ -86,7 +86,7 @@ pub struct Grant {
     /// A folder made before its grant, as the game would make it later.
     pub make: bool,
     /// A root of the builder's file service (no ACL); else an ACE of the container's on it.
-    pub brokered: bool,
+    pub served: bool,
     /// Why, for the log.
     pub why: &'static str,
     /// Replaced by a grant above it with as much (`access = -1` in the C): left out of [`Grants::live`].
@@ -103,7 +103,7 @@ pub struct Grants {
     /// A grant did not fit: the plan is short of one, which only denies more.
     pub full: bool,
     /// The grants added now are the builder's roots.
-    brokering: bool,
+    serving: bool,
 }
 
 impl Grants {
@@ -149,7 +149,7 @@ impl Grants {
         }
         let file = access.is_file();
         for g in self.g.iter_mut().filter(|g| !g.gone) {
-            if g.brokered != self.brokering {
+            if g.served != self.serving {
                 continue; // (a root of the builder's covers no ACL, nor an ACL a root)
             }
             let covers = !g.access.is_file()
@@ -172,7 +172,7 @@ impl Grants {
             self.full = true;
             return;
         }
-        self.g.push(Grant { path: norm, access, make: make && !file, brokered: self.brokering, why, gone: false });
+        self.g.push(Grant { path: norm, access, make: make && !file, served: self.serving, why, gone: false });
     }
 
     /// `dir\leaf` added ([`Self::add`]); nothing when `dir` is none or the path does not fit.
@@ -253,7 +253,7 @@ pub fn plan(input: &Input) -> (bool, Grants) {
     let i = input;
     let g = game.as_str();
     let game = Some(g);
-    p.brokering = true;
+    p.serving = true;
     p.add(i, game, Access::Read, false, "the game folder (never written)");
     if p.g.first().map(|x| x.path.as_str()) != game {
         return (false, p);
@@ -317,7 +317,7 @@ pub fn plan(input: &Input) -> (bool, Grants) {
     p.add(i, i.romfs.as_deref(), Access::Read, false, "the RomFS");
     p.add(i, i.image.as_deref(), Access::FileRead, false, "the image");
     p.add(i, i.nup.as_deref(), Access::FileRead, false, "the player's .nup, its files read in place");
-    p.brokering = false;
+    p.serving = false;
     p.add(
         i,
         i.program_dir.as_deref().or(game),
@@ -433,10 +433,10 @@ mod tests {
         // (the player's folders are the builder's roots, no ACL; what Windows itself opens as the container keeps one)
         for g in p.live() {
             let acl = under(&g.path, r"C:\Users\p\AppData\Local") || same(&g.path, r"C:\Games\Longshot\bin");
-            assert_eq!(g.brokered, !acl, "{}", g.path);
+            assert_eq!(g.served, !acl, "{}", g.path);
         }
         let bin = p.find(r"C:\Games\Longshot\bin").unwrap();
-        assert!(bin.access == Access::Read && !bin.brokered && first.brokered, "the program folder read by ACL");
+        assert!(bin.access == Access::Read && !bin.served && first.served, "the program folder read by ACL");
         assert!(
             !p.live().any(|g| i.never.iter().any(|n| under(n, &g.path))),
             "nothing at or above the player's folders"
@@ -456,7 +456,7 @@ mod tests {
         i.settings_written = false;
         let p = made(&i);
         let g = p.find(r"D:\Profiles\two\settings").expect("granted");
-        assert!(g.access == Access::Read && g.brokered, "read, served by the builder (its settings_write writes)");
+        assert!(g.access == Access::Read && g.served, "read, served by the builder (its settings_write writes)");
         assert!(p.find(r"D:\Profiles\two\settings\settings.toml").is_none(), "no grant of the file");
     }
 

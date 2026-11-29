@@ -25,7 +25,7 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
 #ifdef __cplusplus
 #endif
 
-#define MKWVK_API_VERSION 79   /* (79, #2434: frame_stats, last: the FPS counter is the system mod fps-counter, on longshot/stats) (78, #2434: startup_view: the game side draws the start-up screen) (77, #2434: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 80   /* (80, #2434: builder_perf_send, builder_save_download, builder_open, once broker_*: the names alone) (79, #2434: frame_stats, last: the FPS counter is the system mod fps-counter, on longshot/stats) (78, #2434: startup_view: the game side draws the start-up screen) (77, #2434: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -467,18 +467,18 @@ typedef struct MkwVkHost {
     void (*game_options_value)(const char *key, char *out, size_t cap);
     int (*game_options_has)(const char *key);
     const GamePassList *(*game_post_passes)(void);
-    /* (version 51, longshot) what the renderer asks of the game's broker for, every run being confined: the builder's ops
-       over the game's channel (broker_perf_send, broker_open: build_driver::game_ops) (game/game.h game_builder_*;
+    /* (version 51, longshot; named builder_* since 80) what the renderer asks the builder for, every run being confined: the builder's ops
+       over the game's channel (builder_perf_send, builder_open: build_driver::game_ops) (game/game.h game_builder_*;
        docs/dev/reference/sandbox.md#what-the-builder-does-for-the-game), each -1 when none serves the game (the renderer then
-       does it itself, as before). broker_perf_send: a performance
+       does it itself, as before). builder_perf_send: a performance
        summary's file (path, UTF-8) posted to longshot_version.txt's perf_reports= address: the HTTP status, 0 no answer.
-       broker_save_download: size bytes at data saved as name (longshot-<...>.zip) in the player's Downloads folder, else the
+       builder_save_download: size bytes at data saved as name (longshot-<...>.zip) in the player's Downloads folder, else the
        home folder (*where 1), the folder opened when show: 1 saved, the folder in dir (cap bytes), 0 refused or failed.
-       broker_open: a https link under Longshot's pages opened in the browser: 1 opened, 0 not. Any thread but a frame's: each
+       builder_open: a https link under Longshot's pages opened in the browser: 1 opened, 0 not. Any thread but a frame's: each
        waits for the answer (a summary's send up to 45 s) */
-    int (*broker_perf_send)(const char *path);
-    int (*broker_save_download)(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
-    int (*broker_open)(const char *what);
+    int (*builder_perf_send)(const char *path);
+    int (*builder_save_download)(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
+    int (*builder_open)(const char *what);
     /* (version 54, longshot) texture packs (game/game.h's game_texture_replacement*; gpu/vk/texture_pack.h has the renderer's
        rules, docs/dev/reference/architecture.md#texture-packs-replace-at-upload the why): replacement i of the packs that are
        on, 1 with it in *out, 0 past the last (0 for i = 0: no pack, and the renderer adds nothing for them). The pack's

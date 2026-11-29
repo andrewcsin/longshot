@@ -190,7 +190,7 @@ mod imp {
             unsafe { libc::sigaction(sig, &old[k], std::ptr::null_mut()) };
         }
         GAME.store(0, Ordering::SeqCst);
-        drop(sandbox); // (the broker ended, its filter's folder removed)
+        drop(sandbox); // (the sandbox ended, its filter's folder removed)
         status
     }
 

@@ -1,7 +1,7 @@
 """Game-free: a launcher profile's folder (LONGSHOT_PROFILE=<p>, docs/dev/reference/profiles.md) is granted to the confined
 game as the profile needs it and no more: its mods/ read, its saves/ save tree written (save/, save-work/, modstore/, the
 folder itself listed), its settings/ folder read alone (the builder writes its file, the channel's settings_write), its
-profile.json written in place, its trust.json read alone (the broker
+profile.json written in place, its trust.json read alone (the builder
 writes it), and nothing else of <p>.
 
 The game's loader reads the profile's profile.json, trust.json and mods/ from LONGSHOT_PROFILE alone

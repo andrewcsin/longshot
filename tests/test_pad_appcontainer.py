@@ -1,6 +1,6 @@
-"""Windows AppContainer pads use the broker instead of local device initialization.
+"""Windows AppContainer pads use the builder instead of local device initialization.
 
-Compile the real pads_start with stand-ins: Windows uses the broker when available,
+Compile the real pads_start with stand-ins: Windows uses the builder when available,
 while other Windows processes and non-Windows initialize SDL as before.
 This checks startup policy, not hardware access, button mapping, motion or rumble.
 Run: python -I tests/test_pad_appcontainer.py [--cc clang]

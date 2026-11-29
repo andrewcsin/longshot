@@ -246,12 +246,12 @@ the builder then trusts: each op holds what it is given to its own rule.
   itself: with no builder, a mod's connection is refused as `unavailable`. (A run with no builder's channel runs the
   same engine in-process, `host/net_engine.c`.)
 - **Performance summaries** (the launcher's *Send performance statistics*): `gpu/vk/perf_report.cpp` hands the summary's
-  file to the builder (`MkwVkHost.broker_perf_send`: the `perf_send` op), which checks that it is a `.json` file
+  file to the builder (`MkwVkHost.builder_perf_send`: the `perf_send` op), which checks that it is a `.json` file
   directly in the game folder's `perf_pending/`, reads it without following a link and posts its own copy with the
   system's curl to the stamp's `perf_reports=` address (`crash::post`): https only, no redirect, at most 1 MiB, one at a
   time, 64 a run. The answer's status decides what the renderer keeps.
 - **Saving a file in Downloads** (the Insert menu's *Save my pipeline list*): the renderer hands the zip to the builder
-  (`MkwVkHost.broker_save_download`: the `save_download` op) as a file of the game's own, never a path: on Linux a memory
+  (`MkwVkHost.builder_save_download`: the `save_download` op) as a file of the game's own, never a path: on Linux a memory
   file beside the request's frame, on Windows a temporary file's handle the builder duplicates out of the game's
   process. The builder saves it in the Downloads folder your desktop names (`user-dirs.dirs`, else `~/Downloads`;
   Windows `%USERPROFILE%\Downloads`; else your home folder), under a name of Longshot's only (`longshot-<letters, digits,

@@ -24,8 +24,8 @@ pub const HEADER: usize = 8;
 pub const PAYLOAD_MAX: usize = 16 << 10;
 /// The reply bit of a type (`BROKER_REPLY`).
 pub const REPLY: u16 = 0x8000;
-/// The broker's last type (`BROKER_TYPE_LAST`): [`parse`] knows 1 to it.
-pub const BROKER_TYPE_LAST: u16 = 13;
+/// The last type (the old C broker's `BROKER_TYPE_LAST`): [`parse`] knows 1 to it.
+pub const TYPE_LAST: u16 = 13;
 /// The builder channel's frame type (host/builder_channel.h's `BC_JSON`): its payload is a JSON message. Outside the
 /// broker's types, which refuse it.
 pub const BUILDER_JSON: u16 = 14;
@@ -101,7 +101,7 @@ fn parse_with(
 /// One datagram as `broker_frame_parse` takes it: `truncated` when it was longer than the buffer, `replies` whether
 /// replies are what this side takes.
 pub fn parse(buf: &[u8], truncated: bool, replies: bool) -> Result<Frame<'_>, ParseError> {
-    parse_with(buf, truncated, |f| f == 0, |t| (1..=BROKER_TYPE_LAST).contains(&t), replies)
+    parse_with(buf, truncated, |f| f == 0, |t| (1..=TYPE_LAST).contains(&t), replies)
 }
 
 /// One frame of the builder's channel: a [`BUILDER_JSON`] (with [`REPLY`] when `replies`), its flags 0 or [`MORE`].
@@ -293,7 +293,7 @@ mod tests {
 
     /// The C side's vectors (the old C test's `framing`), one for one.
     #[test]
-    fn broker_frame_vectors() {
+    fn frame_vectors() {
         let b = raw(OPEN, 0, 5, 5);
         let f = parse(&b, false, false).unwrap();
         assert_eq!((f.ty, f.payload.len()), (OPEN, 5), "whole");
@@ -309,7 +309,7 @@ mod tests {
         assert_eq!(parse(&raw(OPEN, 0, 2, 4), false, false), Err(ParseError::Length), "less than came");
         assert_eq!(parse(&raw(OPEN, 1, 0, 0), false, false), Err(ParseError::Flags), "flags");
         assert_eq!(parse(&raw(0, 0, 0, 0), false, false), Err(ParseError::Type), "type 0");
-        let unknown = raw(BROKER_TYPE_LAST + 1, 0, 0, 0);
+        let unknown = raw(TYPE_LAST + 1, 0, 0, 0);
         assert_eq!(parse(&unknown, false, false), Err(ParseError::Type), "type unknown");
         let reply = raw(OPEN | REPLY, 0, 0, 0);
         assert_eq!(parse(&reply, false, false), Err(ParseError::Type), "a reply where a request is wanted");
@@ -327,7 +327,7 @@ mod tests {
     fn the_builder_channel_takes_its_one_type_with_more_alone() {
         let b = put(BUILDER_JSON, 0, b"{}").unwrap();
         assert_eq!(parse_builder(&b, false, false).unwrap().payload, b"{}");
-        assert_eq!(parse(&b, false, false), Err(ParseError::Type), "the broker refuses it");
+        assert_eq!(parse(&b, false, false), Err(ParseError::Type), "the builder refuses it");
         assert_eq!(parse_builder(&b, false, true), Err(ParseError::Type), "a request where a reply is wanted");
         let r = put(BUILDER_JSON | REPLY, MORE, b"x").unwrap();
         assert_eq!(parse_builder(&r, false, true).unwrap().flags, MORE);

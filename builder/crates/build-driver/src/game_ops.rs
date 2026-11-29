@@ -71,7 +71,7 @@ pub fn download_name_ok(name: &str) -> bool {
 
 /// The ops' state for one run of the game.
 #[derive(Default)]
-pub struct Broker {
+pub struct GameOps {
     opened_at: Mutex<Option<Instant>>,
     trusted: Mutex<usize>,
     /// (`perf_send`: one at a time, and how many went)
@@ -188,7 +188,7 @@ fn issue_prefix(game: &Path) -> Option<String> {
     Some(a[..a.find(['?', '#']).unwrap_or(a.len())].to_owned())
 }
 
-impl Broker {
+impl GameOps {
     /// `trust`: see the module's text. `profile` is the profile folder the game plays.
     pub fn trust(&self, profile: &Path, args: &Value) -> Result<Value, OpError> {
         use api::loader::trust;
@@ -289,7 +289,7 @@ impl Broker {
     }
 
     /// `perf_send`'s check (see the module's text): the summary's bytes and the address, or why not. Takes a send's
-    /// place (one at a time): [`Broker::perf_done`] lets it go.
+    /// place (one at a time): [`GameOps::perf_done`] lets it go.
     pub fn perf_take(&self, game: Option<&Path>, args: &Value) -> Result<(Vec<u8>, String), OpError> {
         let refused = |why: &str| Err(OpError::new("refused", why));
         let Some(path) = args.get("path").and_then(Value::as_str) else {
@@ -337,7 +337,7 @@ impl Broker {
         Ok((bytes, address))
     }
 
-    /// `perf_send`'s post of what [`Broker::perf_take`] took, from the builder's own copy: the HTTP status, 0 none.
+    /// `perf_send`'s post of what [`GameOps::perf_take`] took, from the builder's own copy: the HTTP status, 0 none.
     /// Lets the send's place go.
     pub fn perf_post(&self, bytes: &[u8], address: &str) -> u16 {
         let status = match self.own_file("json") {
@@ -620,7 +620,7 @@ mod tests {
         ] {
             assert!(!download_name_ok(bad), "{bad}");
         }
-        let b = Broker::default();
+        let b = GameOps::default();
         let passed = build_core::channel::Passed::default();
         let ask = |n: &str| json!({"name": n, "show": false});
         assert_eq!(b.save_download(&passed, &ask("evil.exe")).unwrap_err().code, "refused");
@@ -638,7 +638,7 @@ mod tests {
         std::fs::create_dir_all(game.join("perf_pending")).unwrap();
         std::fs::write(game.join("perf_pending").join("1.json"), b"{\"s\":1}").unwrap();
         std::fs::write(game.join("logs.json"), b"{}").unwrap();
-        let b = Broker::default();
+        let b = GameOps::default();
         let ask = |p: &Path| json!({"path": p.to_str().unwrap()});
         let sum = game.join("perf_pending").join("1.json");
         assert_eq!(b.perf_take(Some(&game), &ask(&sum)).unwrap_err().code, "none", "no address in the stamp");
@@ -661,7 +661,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let had = api::loader::trust::edit(None, "mooki/x", "granted", "[\"memory.read\",\"memory.write\"]").unwrap();
         std::fs::write(dir.join("trust.json"), &had).unwrap();
-        let b = Broker::default();
+        let b = GameOps::default();
         let ask = |v: &str| json!({"id": "mooki/x", "key": "granted", "value": v});
         b.trust(&dir, &ask("[\"memory.read\"]")).expect("a narrowing is kept");
         let now = std::fs::read_to_string(dir.join("trust.json")).unwrap();
@@ -721,12 +721,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn open_refuses_what_the_rule_does_not_allow_and_counts_no_refusal() {
-        let d = std::env::temp_dir().join(format!("longshot-broker-open-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("longshot-game-ops-open-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("logs")).unwrap();
         std::fs::write(d.join("secret.txt"), "x").unwrap();
         std::os::unix::fs::symlink(d.join("secret.txt"), d.join("logs/link.txt")).unwrap();
-        let b = Broker::default();
+        let b = GameOps::default();
         let open = |what: &str| b.open(Some(&d), &json!({ "what": what })).map_err(|e| e.code);
         assert_eq!(open("https://example.org/").unwrap_err(), "refused");
         assert_eq!(open(d.join("secret.txt").to_str().unwrap()).unwrap_err(), "refused");

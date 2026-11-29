@@ -73,15 +73,15 @@ def main():
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
     later = ["game_texture_replacement", "game_texture_replacement_image", "game_texture_replacement_free", "game_post_report",
              "game_world_draws", "game_world_models"]
-    if api_version(api) < 51 or not in_order(host_members(api), ["broker_perf_send", "broker_save_download", "broker_open"] + later):
+    if api_version(api) < 51 or not in_order(host_members(api), ["builder_perf_send", "builder_save_download", "builder_open"] + later):
         raise SystemExit("FAIL: vk_api.h: MkwVkHost's builder ops are not version 51's, then version 54's texture packs, "
                          "version 55's two and 56's one")
     names = host_table((ROOT / "host/rx_backend.c").read_text(encoding="utf-8"))
     if not in_order(names, ["game_builder_perf_send", "game_builder_save_download", "game_builder_open"] + later):
         raise SystemExit("FAIL: host/rx_backend.c: vk_host does not have the builder's three ops, then the texture packs', "
                          "then version 55's two and 56's one (%r)" % names[-12:])
-    for f, needs in (("gpu/vk/perf_report.cpp", "host->version >= 51 && host->broker_perf_send"),
-                     ("gpu/vk/menu/pipeline_list.cpp", "host->version >= 51 && host->broker_save_download && host->broker_open")):
+    for f, needs in (("gpu/vk/perf_report.cpp", "host->version >= 51 && host->builder_perf_send"),
+                     ("gpu/vk/menu/pipeline_list.cpp", "host->version >= 51 && host->builder_save_download && host->builder_open")):
         if needs not in (ROOT / f).read_text(encoding="utf-8"):
             raise SystemExit("FAIL: %s does not ask the builder first (%s)" % (f, needs))
     lines = out.stdout.splitlines()

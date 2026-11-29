@@ -5,9 +5,9 @@
 //! builder no longer runs: the builder works the plan out itself, as the game would have, from the game's command, its
 //! environment and its file of switches.
 
-use super::env_line::{line_allowed, sandbox_own};
 use super::plan::{self, Grants, Input};
 use super::{Plan, path_norm};
+use crate::env_line::taken_from_file;
 use std::path::{Path, PathBuf};
 
 /// The game's environment as the game will have it (`load_longshot_env` done): the builder's, the command's changes,
@@ -41,7 +41,7 @@ impl Env {
 
     /// The file of switches' lines (host/hos_main.c `load_longshot_env`): `HOS_ENV_FILE`'s (any name but the sandbox's
     /// own), else the profile's `longshot_env.txt`, else the game folder's (`config\` organized): the game's switches
-    /// alone and no paths ([`line_allowed`]). A name the environment sets is the environment's.
+    /// alone and no paths ([`crate::env_line::line_allowed`]). A name the environment sets is the environment's.
     fn overlay(&mut self, game: &Path, organized: bool) {
         let other = self.get("HOS_ENV_FILE").map(PathBuf::from);
         let any = other.is_some();
@@ -71,7 +71,7 @@ impl Env {
                 Some((i, _)) => value[..i].trim_end_matches([' ', '\t']),
                 None => value,
             };
-            if if any { sandbox_own(name) } else { !line_allowed(name, value) } {
+            if !taken_from_file(name, value, any) {
                 continue;
             }
             let key = name.to_ascii_uppercase();

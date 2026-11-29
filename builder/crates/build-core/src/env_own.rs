@@ -4,7 +4,7 @@
 //! hand it another builder's pipes, through a file (docs/dev/reference/sandbox.md).
 //!
 //! And the switches whose value is a path ([`names_path`]): a player's file sets none of them, since the Windows
-//! plan grants what such a path names (sandbox_windows::env_line, host/hos_main.c `env_line_allowed`).
+//! plan grants what such a path names (crate::env_line, host/hos_main.c `env_line_allowed`).
 //!
 //! One list for the builder's Linux and Windows confinement ([`own`]) and the game's C (`host/env_own.h`, written
 //! from [`OWN`], [`PATH_TAILS`] and [`PATH_BY_NAME`] by [`c_header`]; a test checks the two match).

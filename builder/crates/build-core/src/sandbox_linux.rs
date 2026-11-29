@@ -649,20 +649,16 @@ fn env_file_of(env: &Env, program: &Path) -> Option<(PathBuf, bool)> {
 }
 
 /// What the builder's confinement takes from the game's file of switches into `env`, as the game will set them: the
-/// names it makes rules from (a player's longshot_env.txt gives only RX_VK_DLSS_DIR, a folder; HOS_ENV_FILE's file
-/// gives any but the sandbox's own). The environment goes first, as in the game.
+/// names it makes rules from, by the game's own rule ([`crate::env_line::taken_from_file`]: a player's longshot_env.txt
+/// gives the game's switches and no path, so no rule; HOS_ENV_FILE's file gives any but the sandbox's own). The
+/// environment goes first, as in the game.
 pub fn env_file_overlay(env: &mut Env, text: &str, any: bool) {
     for line in text.lines() {
         let line = line.trim_start_matches('\u{feff}').trim();
         let Some((name, value)) = line.split_once('=').filter(|_| !line.starts_with('#')) else { continue };
         let name = name.trim();
         let value = value.find(" #").or_else(|| value.find("\t#")).map_or(value, |i| &value[..i]).trim();
-        let taken = if any {
-            !crate::env_own::own(name)
-        } else {
-            name == "RX_VK_DLSS_DIR" && !(value.starts_with("//") || value.starts_with("\\\\"))
-        };
-        if taken && !env.contains_key(OsStr::new(name)) {
+        if crate::env_line::taken_from_file(name, value, any) && !env.contains_key(OsStr::new(name)) {
             env.insert(name.into(), value.into());
         }
     }
@@ -1101,6 +1097,7 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
     i.writable.extend(narrowed(whole(var(env, "LONGSHOT_NFC_DIR"), cwd)));
     // (no rule for HOS_CONTROL: the builder listens on the control bridge and hands the game its clients, so the game
     // needs no right at the socket's folder; a rule there once made the game folder writable from a player's file)
+    // (RX_VK_DLSS_DIR from the real environment or HOS_ENV_FILE alone: a player's file gives no path)
     if let Some(dlss) = whole(var(env, "RX_VK_DLSS_DIR"), cwd) {
         let found = narrow(&dlss, i.home.as_deref())
             && std::fs::read_dir(&dlss)
@@ -1620,10 +1617,10 @@ mod tests {
     fn env_file_as_the_game_reads_it() {
         let mut env = Env::new();
         env.insert("HOS_CONTROL".into(), "0".into());
-        let text =
-            "\u{feff}# note\nRX_VK_DLSS_DIR=/opt/dlss  # mine\nHOS_CONTROL=1\nHOS_SANDBOX=0\nHOS_SAMPLE_FILE=x\n";
+        let text = "\u{feff}# note\nRX_VK_DLSS_DIR=/opt/dlss  # mine\nHOS_CONTROL=1\nHOS_SANDBOX=0\nHOS_SAMPLE_FILE=x\nHOS_T_SWITCH=2 # on\n";
         env_file_overlay(&mut env, text, false);
-        assert_eq!(var(&env, "RX_VK_DLSS_DIR"), Some(OsStr::new("/opt/dlss")));
+        assert!(var(&env, "RX_VK_DLSS_DIR").is_none(), "no path from a player's file: the game takes none, so no rule");
+        assert_eq!(var(&env, "HOS_T_SWITCH"), Some(OsStr::new("2")), "a plain switch, as the game takes it");
         assert_eq!(var(&env, "HOS_CONTROL"), Some(OsStr::new("0")), "the environment first");
         assert!(var(&env, "HOS_SANDBOX").is_none() && var(&env, "HOS_SAMPLE_FILE").is_none());
         let mut env = Env::new();

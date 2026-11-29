@@ -80,11 +80,15 @@ The development PC: Intel Arc B580 (driver 32.0.101.9175), Core i5-13600K, 64 GB
 
 ## Blockers
 
-- **No base yet:** `dev.py base` (main where the branch left it) is a long run: at night. Then, in the branch's worktree,
-  `dev.py pack`, `dev.py rt`, `dev.py d3d12 --copy-to <the rt folder>`, and Mesa's `spirv_to_dxil.dll`
-  (`third_party/mesa-spirv-to-dxil/bin`) beside the DLL. A base lives in the development folder's `bases/`.
-- **XeSS, XeSS-FG and XeLL in the game folder:** `scripts/fetch.py xess` and `xefg` ask for Intel's license to be accepted:
-  the owner's to accept.
+- **Base and runtimes (2026-11-29):** the base of main `01d6878b3` (28.6 min, 7.5 GB, shader preparation `most`), the
+  branch's pack (1.5 min), `rt-d3d12` (the pack, with the D3D12 DLL, Mesa's `spirv_to_dxil.dll` and Intel's XeSS 2.0.2.68,
+  XeSS-FG 1.3.1.78 and XeLL 1.3.2.10 beside it) and `rt-base` (main alone) in the worktree's `build-windows/`. On Windows,
+  `dev.py base`'s checkout of main needs git's `core.longpaths` (a third-party header's path passes 260 characters under
+  the development folder): given per process (`GIT_CONFIG_COUNT`), not in git's config.
+- **Smoke runs only, no numbers yet:** from the `castle-gate` save through the control bridge, D3D12 and Vulkan each start,
+  reach play, draw (about 3,000 draws a frame on D3D12) and quit cleanly (exit 0, close work done), no device lost, no
+  crash. Their frame rates (1 to 2 fps on both back ends) are not the renderers': another program held the GPU's 3D
+  engine at 100 % throughout. Measure only with the PC otherwise idle.
 - **For measurements and profiles:** PresentMon and PIX not installed.
 - **Checks:** `tests/test_dev_build.py` fails on Windows on main too (a path separator in `test_folders`, `LONGSHOT_JOB`
   inside a queue job). `spirv-val` is missing here, so `test_d3d12_storage_search_loop.py` is skipped.

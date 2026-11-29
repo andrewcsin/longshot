@@ -390,7 +390,8 @@ fn update_text(why: RebuildReason, new_release: bool) -> Option<&'static str> {
         ),
         // (NVIDIA Streamline's runtime tried again after a build that left it out: its download, said)
         RebuildReason::Streamline => Some(
-            "Longshot is getting NVIDIA's files for DLSS Frame Generation (a few minutes). The game starts by                  itself when it's done.",
+            "Longshot is getting NVIDIA's files for DLSS Frame Generation (a few minutes). The game starts by \
+             itself when it's done.",
         ),
         // (an update that only prepares the shaders again: a driver update, another GPU. Minutes, said)
         RebuildReason::Shaders => Some(

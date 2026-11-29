@@ -352,8 +352,9 @@ Frames a second, where a row had more than one run in that band: the frame wait 
 with `RX_VK_PRESENTS_AHEAD=2` (3 runs, 53.4 to 54.9) and with the two late ranges (2 runs, 53.9 and 54.6) showed no
 clear gain over the default's 53.9 to 55.1 (4 runs). That holds only as far as the clock's variation within the band
 allows: each run's clock was not recorded, so a difference of the size that variation can make would not show here.
-The rows with one run (`RX_VK_READBACK_LATE=newest`, answered 1 to 5 submissions early) did not gain in that run,
-which is all they show. Frame pacing was not measured.
+The rows with one recorded FPS run (`RX_VK_READBACK_LATE=newest`, and answered 4 or 5 submissions early) did not gain
+in that run, which is all they show; the rows answered 1 to 3 submissions early measured wait durations only (FPS was
+not recorded). Frame pacing was not measured.
 The last `RX_VK_READBACK_LATE` row reads the game's GPU results a frame late.
 
 The part size and the parallel replay, the other two ways tried to fill that wait, same PC and scene:

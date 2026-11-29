@@ -336,15 +336,16 @@ wrap handlers do where a replacement would shut every other out:
   site that changes the outcome on a worker thread ([below](#who-may-change-the-outcome)), or a site that already
   holds `HOS_SITE_HANDLERS`, 8). With none left, the site's own callback is in its slot itself again.
   A hook already in the site's chain on another thread may still run the removed handler; `hos_site_remove_then(handle,
-  done, user)` calls `done(user)` once no hook is in the chain (the site's reader count seen at 0 after the removal, as
-  a rule's table is freed), at the acquire phase's reclaim: where what the handler used may go.
+  done, user)` calls `done(user)` once no hook that was in the chain at the removal is left (the site's readers, below), at the acquire phase's reclaim: where what the handler used may go.
 
 While no handler is added, nothing changes: the hook calls the site's own callback, and a dormant site costs its flag's
 load and a predicted branch (a C owner sits in the slot itself, a Rust owner behind the site's plain trampoline). With
 handlers or subscribers, the hook calls the site's dispatcher (`chain::dispatch`), one more call, and each `next`
 another, and the dispatcher counts the hooks in it. A chain is published whole, so a hook that loaded the old one runs
-the old one, and a replaced chain is retired with the site's reader count and dropped once that is seen at 0, as a
-table is (below). A hook reached inside a handler's
+the old one, and a replaced chain is retired with the site's readers and dropped once every hook that could have loaded it has
+left. A site's readers are two counts, each on a cache line of its own, and which one new hooks count into
+(`game_sites::retire::SiteReaders`): the reclaim waits for the one new hooks do not use to drain, flips them over to it,
+then waits for the other, so a site that always has a hook in it still lets its old chains go. A hook reached inside a handler's
 call runs its own site's chain, and the first chain goes on after it. The place in a chain is the guest context's, not
 the OS thread's (a fiber resumed on another thread goes on with it), and the chain keeps the replace site's callee across
 a handler's own calls into the game. Only the host changes: the lifted code is the same with or without handlers.

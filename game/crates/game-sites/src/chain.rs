@@ -16,17 +16,18 @@
 //!   site's plain trampoline), as cheap as the C was;
 //! - otherwise: the site's dispatcher, which counts itself in, loads the chain and runs it.
 //!
-//! A chain is never written once published. The one it replaces is retired with the site's reader count and dropped
-//! once that count is seen at zero, so a handler that was removed is let go only after no hook can still run it.
+//! A chain is never written once published. The one it replaces is retired with the site's readers and dropped once
+//! every hook that could have loaded it has left ([`SiteReaders`]), so a handler that was removed is let go only after
+//! no hook can still run it, and a site that is never idle still lets go.
 
 use core::ffi::{c_int, c_void};
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use guest::GuestCtx;
 use host_sys::Ctx;
 
-use crate::retire::{self, Gone};
+use crate::retire::{self, Gone, SiteReaders};
 use crate::table::{CSiteFn, SITE_COUNT, SITES};
 use crate::{SiteError, SiteId};
 
@@ -223,26 +224,28 @@ static EMPTY_CHAIN: Chain = Chain { wraps: Vec::new(), core: Vec::new() };
 
 /// Each site's published chain (null when nothing runs there).
 static CHAINS: [AtomicPtr<Chain>; SITE_COUNT] = [const { AtomicPtr::new(core::ptr::null_mut()) }; SITE_COUNT];
-/// Each site's readers: the hooks in its dispatcher now.
-static READERS: [AtomicU32; SITE_COUNT] = [const { AtomicU32::new(0) }; SITE_COUNT];
+/// Each site's readers: the hooks in its dispatcher now, in two counts each on a cache line of its own, so that the hot
+/// path of one site does not fight over a line with others', and a busy site still lets its retired chains go
+/// ([`SiteReaders`] has the argument).
+static READERS: [SiteReaders; SITE_COUNT] = [const { SiteReaders::new() }; SITE_COUNT];
 /// Each site's Rust owner for the plain trampoline (a `SiteFn` as a pointer; null when the slot is not plain).
 static PLAIN: [AtomicPtr<()>; SITE_COUNT] = [const { AtomicPtr::new(core::ptr::null_mut()) }; SITE_COUNT];
 
 /// The site's dispatcher: what the slot holds while the site has more than a plain owner.
 pub(crate) fn dispatch(i: usize, c: *mut Ctx) -> c_int {
     let timed = crate::stats::begin(crate::stats::Counted::Site(i));
-    // (in, then the chain: seq_cst both, as the publisher's swap and the reclaim's look at the count are)
-    READERS[i].fetch_add(1, Ordering::SeqCst);
+    // (in, then the chain: seq_cst both, as the publisher's swap and the reclaim's looks at the counts are)
+    let e = READERS[i].enter();
     let p = CHAINS[i].load(Ordering::SeqCst);
     let mut r = 0;
-    // SAFETY: a chain published in CHAINS is freed only once READERS[i] has been seen at zero after it was
-    // replaced, and this hook is counted in from before its load until after its last use. c is the context the
+    // SAFETY: a chain published in CHAINS is freed only once no reader counted in before it was replaced is left
+    // (retire::SiteReaders), and this hook is counted in from before its load until after its last use. c is the context the
     // lifted code handed this hook.
     if let (Some(chain), Some(guest)) = (unsafe { p.as_ref() }, unsafe { GuestCtx::from_raw(c) }) {
         let mut cx = SiteCx { guest, site: i, chain, at: 0, answers: true, callee: hit_callee(i) };
         r = cx.run_link();
     }
-    READERS[i].fetch_sub(1, Ordering::Release);
+    READERS[i].leave(e);
     crate::stats::end(crate::stats::Counted::Site(i), timed);
     r
 }
@@ -491,9 +494,9 @@ fn publish(reg: &mut Registry, i: usize) {
     }
     if !old.is_null() {
         // SAFETY: old came from Box::into_raw in an earlier publish and was just taken out of CHAINS; this is its
-        // only owner. Hooks that loaded it before the swap still read it: it is kept until READERS[i] is seen at 0.
+        // only owner. Hooks that loaded it before the swap still read it: it is kept until they have left.
         let old = unsafe { Box::from_raw(old) };
-        retire::retire(Gone::Owned(old), &READERS[i], None);
+        retire::retire_site(Gone::Owned(old), &READERS[i], None);
     }
 }
 
@@ -597,7 +600,7 @@ fn remove_inner(handle: HandlerHandle, then: Option<Box<dyn FnOnce() + Send>>) -
     drop(g);
     if let Some(then) = then {
         // (a marker with nothing to drop: retired with the site's readers, so `then` runs after the grace)
-        retire::retire(Gone::Owned(Box::new(())), &READERS[i], Some(then));
+        retire::retire_site(Gone::Owned(Box::new(())), &READERS[i], Some(then));
     }
     true
 }
@@ -833,12 +836,13 @@ mod tests {
         let h = add(s, 0, Handler::Fn(answer_one)).unwrap();
         // (a hook counted in before the removal, as one that loaded the old chain: counted in after it, another test's
         // reclaim on its own thread could let the removal go in between, and the guard would pass too early)
-        READERS[s.0].fetch_add(1, Ordering::SeqCst);
+        let e = READERS[s.0].enter();
         let g = remove_retired(h).expect("there was one");
         assert!(remove_retired(h).is_none(), "once");
         retire::reclaim();
         assert!(!g.passed(), "a hook is still in the chain");
-        READERS[s.0].fetch_sub(1, Ordering::SeqCst);
+        READERS[s.0].leave(e);
+        retire::reclaim();
         retire::reclaim();
         assert!(g.passed());
     }
@@ -869,10 +873,11 @@ mod tests {
                 GONE.fetch_add(1, Ordering::SeqCst);
             })
         ));
-        READERS[s.0].fetch_add(1, Ordering::SeqCst);
+        let e = READERS[s.0].enter();
         retire::reclaim();
         assert_eq!(GONE.load(Ordering::SeqCst), 0, "a hook is still in the chain");
-        READERS[s.0].fetch_sub(1, Ordering::SeqCst);
+        READERS[s.0].leave(e);
+        retire::reclaim();
         retire::reclaim();
         assert_eq!(GONE.load(Ordering::SeqCst), 1);
     }

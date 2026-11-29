@@ -31,6 +31,8 @@
  "Paste": "Wklej",
  "Longshot's menu could not start": "Nie udało się uruchomić menu Longshot",
  "The menu's system mod (%s) did not start, so this is the fallback. The log says why.": "Systemowy mod menu (%s) nie uruchomił się, więc to jest menu zapasowe. Dziennik podaje przyczynę.",
+ "Longshot's menu is starting": "Menu Longshot się uruchamia",
+ "The menu's system mod (%s) is starting: it shows in a moment.": "Systemowy mod menu (%s) się uruchamia i zaraz się pojawi.",
  "Resume": "Wznów",
  "Output resolution": "Rozdzielczość wyjścia",
  "Turn mods off": "Wyłącz mody",

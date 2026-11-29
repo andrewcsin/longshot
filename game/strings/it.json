@@ -31,6 +31,8 @@
  "Paste": "Incolla",
  "Longshot's menu could not start": "Il menu di Longshot non è partito",
  "The menu's system mod (%s) did not start, so this is the fallback. The log says why.": "La mod di sistema del menu (%s) non è partita, quindi questo è il menu di riserva. Il registro dice perché.",
+ "Longshot's menu is starting": "Il menu di Longshot si sta avviando",
+ "The menu's system mod (%s) is starting: it shows in a moment.": "La mod di sistema del menu (%s) si sta avviando e comparirà tra un momento.",
  "Resume": "Riprendi",
  "Output resolution": "Risoluzione di uscita",
  "Turn mods off": "Disattiva le mod",

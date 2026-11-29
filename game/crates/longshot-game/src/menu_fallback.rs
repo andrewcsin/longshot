@@ -6,7 +6,7 @@
 //! UI thread hosts its page in `system/menu`'s place whenever it has one (`game_ui::core::Host`'s `fallback`, set by
 //! `crate::ui` for the Insert menu's body).
 //!
-//! Its rows: what happened to the menu (it never started, or it stopped after its faults, the last one's reason), Resume
+//! Its rows: what happened to the menu (it is starting, it never started, or it stopped after its faults, the last one's reason), Resume
 //! (closes the menu: the host's `@close` key), Restart the menu (system/menu started again, when it stopped), Output
 //! resolution (the `output_res` setting, this PC's sizes from the renderer's capabilities), Turn mods off (every mod of the player's switched off, from the next
 //! start) with Restart now after it, and Quit (asked first). Built only while the menu is open.
@@ -61,6 +61,12 @@ pub enum Action {
 /// first lines say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Down {
+    /// It is starting: it waits for its frame to start (`Pending`), as the menu's system mods do for a few seconds at a
+    /// start, when a mod's permission prompt opens the menu before they run.
+    Starting {
+        /// Its id.
+        id: String,
+    },
     /// It never started (no script engine, its start failed, it is not installed), or stopped for another reason.
     NotStarted {
         /// Its id.
@@ -102,6 +108,7 @@ impl Down {
             Some((State::Stopped, _, Some(f))) => {
                 Self::Stopped { id: id.to_owned(), faults: f.count, last: one_line(&format!("{}: {}", f.at, f.what)) }
             }
+            Some((State::Pending, _, _)) => Self::Starting { id: id.to_owned() },
             Some((_, why, _)) => Self::NotStarted { id: id.to_owned(), why: one_line(why) },
             None => Self::NotStarted { id: id.to_owned(), why: String::new() },
         }
@@ -111,7 +118,7 @@ impl Down {
     #[must_use]
     pub fn id(&self) -> &str {
         match self {
-            Self::NotStarted { id, .. } | Self::Stopped { id, .. } => id,
+            Self::Starting { id } | Self::NotStarted { id, .. } | Self::Stopped { id, .. } => id,
         }
     }
 }
@@ -228,6 +235,12 @@ pub fn build_in(lang: &str, facts: &Facts, asking: bool, turned_off: bool) -> Bu
         t.button(line, "@no", &tr("Cancel"), ",\"autoFocus\":true", Some(Action::No));
     } else {
         let sec = match &facts.down {
+            Down::Starting { id } => {
+                let sec = t.section(page, &tr("Longshot's menu is starting"));
+                let line = tr("The menu's system mod (%s) is starting: it shows in a moment.").replacen("%s", id, 1);
+                t.text(sec, &line, MUTED);
+                sec
+            }
             Down::NotStarted { id, why } => {
                 let sec = t.section(page, &tr("Longshot's menu could not start"));
                 let line = tr("The menu's system mod (%s) did not start, so this is the fallback. The log says why.")

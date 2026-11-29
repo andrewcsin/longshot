@@ -31,6 +31,8 @@
  "Paste": "Plakken",
  "Longshot's menu could not start": "Het menu van Longshot kon niet starten",
  "The menu's system mod (%s) did not start, so this is the fallback. The log says why.": "De systeemmod van het menu (%s) is niet gestart, dus dit is het noodmenu. Het logboek zegt waarom.",
+ "Longshot's menu is starting": "Het menu van Longshot start",
+ "The menu's system mod (%s) is starting: it shows in a moment.": "De systeemmod van het menu (%s) start en verschijnt zo.",
  "Resume": "Hervatten",
  "Output resolution": "Uitvoerresolutie",
  "Turn mods off": "Mods uitzetten",

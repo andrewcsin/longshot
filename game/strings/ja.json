@@ -31,6 +31,8 @@
  "Paste": "貼り付け",
  "Longshot's menu could not start": "Longshot のメニューを起動できませんでした",
  "The menu's system mod (%s) did not start, so this is the fallback. The log says why.": "メニューのシステム MOD (%s) が起動しなかったため、予備のメニューを表示しています。理由はログにあります。",
+ "Longshot's menu is starting": "Longshot のメニューを起動しています",
+ "The menu's system mod (%s) is starting: it shows in a moment.": "メニューのシステム MOD (%s) を起動しています。まもなく表示されます。",
  "Resume": "再開",
  "Output resolution": "出力解像度",
  "Turn mods off": "MOD をオフにする",

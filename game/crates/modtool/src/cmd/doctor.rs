@@ -37,7 +37,10 @@ fn report(a: &Args, cx: &BuilderCx<'_>) -> Value {
         "game_input": path(cx.game_input.clone()),
         "game": path(cx.version_dir.clone()),
         "exe": path(cx.version_dir.as_deref().map(exe_of)),
-        "log": path(cx.version_dir.as_ref().map(|v| v.join("logs").join("longshot_log.txt"))),
+        // (the builder's log of the game: its logs/, an organized folder's diagnostics/logs/, build_core::game_log)
+        "log": path(cx.version_dir.as_ref().map(|v| {
+            build_core::game_layout::diagnostics(v).join("logs").join(build_core::game_log::NAME)
+        })),
         "cache": cx.cache_dir.display().to_string(),
         "store": cx.cache_dir.join("mods").display().to_string(),
         "bridge": address.display().to_string(),
@@ -88,7 +91,7 @@ pub(crate) fn run_doctor(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -
             exists("exe"),
             true,
             format!("the built game ({})", w["exe"].as_str().unwrap_or("none")),
-            "Longshot.exe builds it",
+            if cfg!(windows) { "Longshot.exe builds it" } else { "Longshot builds it" },
         ),
         (exists("profile"), true, "a profile".to_owned(), "give --profile DIR, or play once to make the builder's own"),
         (
@@ -143,7 +146,7 @@ mod tests {
         let w = &doc["result"];
         assert_eq!(w["running"]["state"], "menu");
         assert_eq!(w["store"], b.cache.path().join("mods").display().to_string());
-        assert_eq!(w["exe"], s.path().join("game/longshot").display().to_string());
+        assert_eq!(w["exe"], s.path().join(format!("game/{}", build_core::game_layout::program_name_here())).display().to_string());
         assert_eq!(w["bridge"], fake.arg());
     }
 

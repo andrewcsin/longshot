@@ -6,7 +6,9 @@
 //!   address opened in the browser; a folder, or a `.txt`/`.json`/`.log` file, under the game folder's `logs/` and
 //!   `bug-reports/` (an organized folder's `diagnostics/` ones) opened with what the system opens it with. A file is
 //!   copied first into the builder's own folder, so a link the game swaps in after the check is never what the viewer
-//!   opens. One a second (`busy` sooner); a refusal is `refused` and does not count.
+//!   opens. A folder on Linux is opened by fd, each part with no link followed, and the viewer is given the builder's
+//!   `/proc/<pid>/fd/<n>` of it: always that folder, never a file the game renames into its place (Windows: a folder's
+//!   name holds no '.', so a swapped-in file is one no program is bound to). One a second (`busy` sooner); a refusal is `refused` and does not count.
 //! - `trust` `{"id": "<mod>", "key": "accepted" | "granted", "value": "<text>"}`: a change of the profile's
 //!   `trust.json` kept only when it narrows what the file holds, a grant taken back (`api::loader::trust::record`,
 //!   the game's own rule), written in place under the profile's edit lock. Code accepted and an unsafe grant added are
@@ -79,7 +81,15 @@ pub struct GameOps {
     /// (`save_download`: when the last was, and how many went)
     downloads: Mutex<(Option<Instant>, usize)>,
     copies: Mutex<Copies>,
+    /// (`open` of a folder, Linux: the folders opened by fd, held so the `/proc/<pid>/fd/<n>` the viewer is given stays
+    /// that folder, whatever the game renames after the check)
+    #[cfg(unix)]
+    held: Mutex<std::collections::VecDeque<std::os::fd::OwnedFd>>,
 }
+
+/// Folders held open for the viewer at once (the oldest let go first).
+#[cfg(unix)]
+const HELD_MAX: usize = 8;
 
 #[derive(Default)]
 struct Copies {
@@ -267,12 +277,22 @@ impl GameOps {
             if meta.is_dir() {
                 // (Windows: a folder's own name has no '.', so one swapped for a .lnk or .url after the check is a
                 // name no program is bound to)
-                let plain =
-                    !cfg!(windows) || real.file_name().and_then(|n| n.to_str()).is_some_and(|n| !n.contains('.'));
-                if !plain || !still_same(&real, &meta) {
-                    return refused("the folder changed while it was checked");
+                #[cfg(windows)]
+                {
+                    let plain = real.file_name().and_then(|n| n.to_str()).is_some_and(|n| !n.contains('.'));
+                    if !plain || !still_same(&real, &meta) {
+                        return refused("the folder changed while it was checked");
+                    }
+                    shown(&real)
                 }
-                shown(&real)
+                #[cfg(unix)]
+                {
+                    // (by fd: the viewer is handed this folder itself, not its name, which the game may swap after)
+                    let Some(fd) = open_dir_nofollow(&real, &meta) else {
+                        return refused("the folder changed while it was checked");
+                    };
+                    self.hold(fd)
+                }
             } else {
                 match self.copy(&real, &meta) {
                     Some(c) => shown(&c),
@@ -477,6 +497,63 @@ impl GameOps {
 }
 
 /// A path as the system's opener takes it (Windows: no `\\?\` prefix).
+/// `real` opened as a folder by fd (`O_PATH | O_DIRECTORY | O_NOFOLLOW`), each part from the root with no link
+/// followed, and the same folder `meta` saw. `None` otherwise.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn open_dir_nofollow(real: &Path, meta: &std::fs::Metadata) -> Option<std::os::fd::OwnedFd> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: a NUL-ended path; the fd returned is owned here.
+    let root = unsafe { libc::open(c"/".as_ptr(), flags) };
+    if root < 0 {
+        return None;
+    }
+    // SAFETY: root is a new fd of ours.
+    let mut at = unsafe { OwnedFd::from_raw_fd(root) };
+    for part in real.components() {
+        match part {
+            std::path::Component::RootDir => {}
+            std::path::Component::Normal(name) => {
+                let name = CString::new(name.as_bytes()).ok()?;
+                // SAFETY: at is an open folder fd, name NUL-ended; the fd returned is owned here.
+                let next = unsafe { libc::openat(at.as_raw_fd(), name.as_ptr(), flags) };
+                if next < 0 {
+                    return None;
+                }
+                // SAFETY: next is a new fd of ours.
+                at = unsafe { OwnedFd::from_raw_fd(next) };
+            }
+            _ => return None,
+        }
+    }
+    // SAFETY: an fstat of our open fd into a zeroed stat.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(at.as_raw_fd(), &raw mut st) } != 0 {
+        return None;
+    }
+    use std::os::unix::fs::MetadataExt;
+    let same = st.st_mode & libc::S_IFMT == libc::S_IFDIR && st.st_dev == meta.dev() && st.st_ino == meta.ino();
+    same.then_some(at)
+}
+
+impl GameOps {
+    /// `fd` kept for the viewer: the path that names it, `/proc/<the builder's pid>/fd/<n>`.
+    #[cfg(unix)]
+    fn hold(&self, fd: std::os::fd::OwnedFd) -> String {
+        use std::os::fd::AsRawFd;
+        let path = format!("/proc/{}/fd/{}", std::process::id(), fd.as_raw_fd());
+        let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        while held.len() >= HELD_MAX {
+            held.pop_front();
+        }
+        held.push_back(fd);
+        path
+    }
+}
+
 fn shown(p: &Path) -> String {
     let s = p.to_string_lossy();
     s.strip_prefix(r"\\?\").unwrap_or(&s).to_owned()
@@ -580,7 +657,8 @@ fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
 
 /// Whether `real` (a folder, links followed) is walked again a part at a time with no part a link, to the folder
 /// `meta` saw: a link swapped in after the check is refused. (What the file manager opens later, in that window, can
-/// only be a folder, never a program run.)
+/// only be a folder, never a program run: Windows, whose folder names hold no '.'.)
+#[cfg(windows)]
 fn still_same(real: &Path, meta: &std::fs::Metadata) -> bool {
     let mut at = PathBuf::new();
     for part in real.components() {
@@ -594,10 +672,6 @@ fn still_same(real: &Path, meta: &std::fs::Metadata) -> bool {
     std::fs::symlink_metadata(real).is_ok_and(|m| m.is_dir() && dir_same(meta, &m))
 }
 
-#[cfg(unix)]
-fn dir_same(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
-    same_file(a, b)
-}
 #[cfg(windows)]
 fn dir_same(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
     true
@@ -606,6 +680,34 @@ fn dir_same(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder `open` names is held by fd and given as `/proc/<pid>/fd/<n>`: a link on the way is refused, and a file
+    /// the game renames into the folder's place after the check is never what that path opens.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_is_opened_by_fd_and_a_swap_after_the_check_is_not_what_the_viewer_gets() {
+        let root = std::env::temp_dir().join(format!("game-ops-open-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("logs/x")).unwrap();
+        let logs = std::fs::canonicalize(root.join("logs")).unwrap();
+        let x = logs.join("x");
+        let meta = std::fs::metadata(&x).unwrap();
+        std::os::unix::fs::symlink(&logs, root.join("link")).unwrap();
+        assert!(open_dir_nofollow(&root.canonicalize().unwrap().join("link/x"), &meta).is_none(), "no link followed");
+        std::fs::write(logs.join("f"), "#!/bin/sh\n").unwrap();
+        assert!(open_dir_nofollow(&logs.join("f"), &meta).is_none(), "a file is no folder");
+        assert!(open_dir_nofollow(&logs, &meta).is_none(), "another folder than the one checked");
+        let ops = GameOps::default();
+        let shown = ops.hold(open_dir_nofollow(&x, &meta).expect("the folder"));
+        assert!(shown.starts_with(&format!("/proc/{}/fd/", std::process::id())), "{shown}");
+        std::fs::rename(&x, logs.join("gone")).unwrap();
+        std::fs::rename(logs.join("f"), &x).unwrap();
+        let now = std::fs::metadata(&shown).unwrap();
+        assert!(now.is_dir(), "the viewer's path is still the folder, not the file swapped in");
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!((now.dev(), now.ino()), (meta.dev(), meta.ino()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn save_download_takes_a_name_of_longshots_and_a_file_beside_it() {

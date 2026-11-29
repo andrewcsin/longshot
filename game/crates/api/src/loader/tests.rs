@@ -518,6 +518,34 @@ fn rows_follow_the_switch(disk: &Arc<MemDisk>, cfg: LoaderConfig, id: &str, fail
     assert_eq!(glow_of(&services, id), Some(SettingValue::Bool(false)), "{id}: the value kept while it was off");
 }
 
+/// Two player's mods `profile.json` lists on, running; one switched off while the game runs: that one stops, and the
+/// other runs on. (Their rows are made off and the list turns them on: the live switch they start
+/// with is the list's, or the first switch's pass would stop every mod the start turned on.)
+#[test]
+fn a_mod_switched_off_while_the_game_runs_stops_alone() {
+    let disk = Arc::new(MemDisk::new());
+    for id in ["a/one", "a/two"] {
+        disk.put(format!("/p/mods/{id}/mod.toml"), script_mod(id, ""));
+        disk.put(format!("/p/mods/{id}/main.js"), "");
+    }
+    disk.put("/p/profile.json", r#"{"v":1,"mods":[{"id":"a/one","on":true},{"id":"a/two","on":true}]}"#);
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    let (one, two) = (l.row("a/one").expect("its row"), l.row("a/two").expect("its row"));
+    assert_eq!(l.rows()[one].state, State::Running, "{}", l.rows()[one].why);
+    assert_eq!(l.rows()[two].state, State::Running, "{}", l.rows()[two].why);
+    l.tab().edit(Edit::Switch { id: "a/two".into(), on: false });
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    assert_ne!(l.rows()[two].state, State::Running, "a/two: switched off");
+    assert_eq!(l.rows()[one].state, State::Running, "a/one runs on: {}", l.rows()[one].why);
+}
+
 #[test]
 fn a_native_built_in_mod_switched_off_hides_its_rows_and_keeps_their_values() {
     let disk = Arc::new(MemDisk::new());

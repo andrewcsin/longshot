@@ -372,6 +372,63 @@ impl<D: Devices> Drop for Session<'_, D> {
     }
 }
 
+/// SDL3 for the game's pads, loaded once a builder's life (the first confined run's game program folder its fallback,
+/// its `SDL_*` switches set when it starts).
+pub fn shared(fallback: Option<&std::path::Path>, switches: impl FnOnce() -> Vec<(String, String)>) -> &'static Sdl {
+    static SDL: std::sync::OnceLock<Sdl> = std::sync::OnceLock::new();
+    SDL.get_or_init(|| Sdl::load(fallback, switches()))
+}
+
+/// One pads connection served until its peer goes (Linux's, a `SOCK_SEQPACKET` socket: one message a read and a
+/// write): its first message the pads' greeting (`BROKER_HELLO` with `BROKER_PADS`), every one after a `BROKER_PADS`
+/// request; anything else ends it. `began` the clock of the device scans.
+pub fn serve_connection<C: std::io::Read + std::io::Write, D: Devices>(
+    mut conn: C,
+    dev: &D,
+    began: std::time::Instant,
+) {
+    use crate::files_rules::result;
+    use crate::frame;
+    const HELLO: u16 = 1;
+    const T_PADS: u16 = 12;
+    let mut buf = vec![0u8; frame::RECV_CAP];
+    let mut session: Option<Session<'_, D>> = None;
+    let mut greeted = false;
+    loop {
+        let n = match conn.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        let Ok(f) = frame::parse(&buf[..n], n >= buf.len(), false) else { break };
+        let (r, data, last) = match (f.ty, greeted) {
+            (HELLO, false) => {
+                let p = f.payload;
+                let le = |i: usize| u32::from_le_bytes([p[i], p[i + 1], p[i + 2], p[i + 3]]);
+                if p.len() != 8 || le(0) != 1 || le(4) != u32::from(T_PADS) {
+                    (result::FRAME, Vec::new(), true)
+                } else {
+                    greeted = true;
+                    let mut back = 1u32.to_le_bytes().to_vec();
+                    back.extend_from_slice(&(1u32 << HELLO | 1 << T_PADS).to_le_bytes());
+                    (result::OK, back, false)
+                }
+            }
+            (T_PADS, true) => {
+                let ms = began.elapsed().as_millis() as u64;
+                let (r, d) = session.get_or_insert_with(|| Session::new(dev)).serve(f.payload, ms);
+                (r, d, false)
+            }
+            _ => (result::POLICY, Vec::new(), true),
+        };
+        let mut payload = r.to_le_bytes().to_vec();
+        payload.extend_from_slice(&data);
+        let Some(bytes) = frame::put(f.ty | frame::REPLY, 0, &payload) else { break };
+        if !conn.write(&bytes).is_ok_and(|w| w == bytes.len()) || last {
+            break;
+        }
+    }
+}
+
 /// Valve's USB vendor id and the Steam Deck's built-in controls' product (host/steam_pads.h).
 const VALVE: u64 = 0x28de;
 const DECK: u64 = 0x1205;
@@ -419,15 +476,49 @@ pub fn steam_pads_without_valve(list: &str) -> Option<(String, usize)> {
     Some((kept.join(","), dropped))
 }
 
-#[cfg(windows)]
 pub use sdl::Sdl;
 
-#[cfg(windows)]
 #[allow(unsafe_code)]
 mod sdl {
     use super::{AXES, BUTTONS, Devices, Info};
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
+
+    /// The library's file name.
+    #[cfg(windows)]
+    const FILE: &str = "SDL3.dll";
+    #[cfg(unix)]
+    const FILE: &str = "libSDL3.so.0";
+
+    /// A library loaded by its whole path (never by a search of the current folder or PATH; Linux: the system's
+    /// own search when `path` is a bare name): its handle.
+    #[cfg(windows)]
+    fn open(path: &std::path::Path) -> Option<*mut c_void> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
+        let w: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: a NUL-ended whole path; the library stays loaded for the builder's life.
+        let m = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+        (!m.is_null()).then_some(m)
+    }
+    #[cfg(unix)]
+    fn open(path: &std::path::Path) -> Option<*mut c_void> {
+        use std::os::unix::ffi::OsStrExt;
+        let c = CString::new(path.as_os_str().as_bytes()).ok()?;
+        // SAFETY: a NUL-ended path; the library stays loaded for the builder's life.
+        let m = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+        (!m.is_null()).then_some(m)
+    }
+    /// An export's address.
+    fn symbol(m: *mut c_void, name: &CStr) -> Option<*const c_void> {
+        #[cfg(windows)]
+        // SAFETY: a module this loaded and a NUL-ended name.
+        let p = unsafe { windows_sys::Win32::System::LibraryLoader::GetProcAddress(m, name.as_ptr().cast()) }
+            .map(|f| f as *const c_void);
+        #[cfg(unix)]
+        // SAFETY: as above.
+        let p = Some(unsafe { libc::dlsym(m, name.as_ptr()) }.cast_const()).filter(|p| !p.is_null());
+        p
+    }
 
     /// SDL3's `SDL_INIT_GAMEPAD` (with the joysticks and the events it brings).
     const INIT_GAMEPAD: u32 = 0x2000;
@@ -443,8 +534,8 @@ mod sdl {
                 fn load(m: *mut c_void) -> Option<Self> {
                     // SAFETY: NUL-ended names of SDL3's exports, each of the signature SDL3's headers give it.
                     unsafe {
-                        Some(Self { $($field: std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "C" fn($($a),*) $(-> $r)?>(
-                            GetProcAddress(m, concat!($name, "\0").as_ptr())?),)* })
+                        Some(Self { $($field: std::mem::transmute::<*const c_void, unsafe extern "C" fn($($a),*) $(-> $r)?>(
+                            symbol(m, CStr::from_bytes_with_nul(concat!($name, "\0").as_bytes()).ok()?)?),)* })
                     }
                 }
             }
@@ -479,8 +570,8 @@ mod sdl {
         sensor: "SDL_GetGamepadSensorData": fn(*mut c_void, c_int, *mut f32, c_int) -> bool;
     }
 
-    /// SDL3, loaded at run time: `SDL3.dll` beside the builder, else in `fallback` (the game's program folder), never
-    /// from the current folder or PATH.
+    /// SDL3, loaded at run time: `SDL3.dll` (Linux `libSDL3.so.0`) beside the builder, else in `fallback` (the game's
+    /// program folder); Windows never from the current folder or PATH, Linux then the system's.
     pub struct Sdl {
         calls: Option<Calls>,
         started: std::sync::OnceLock<bool>,
@@ -492,16 +583,14 @@ mod sdl {
         /// game's `SDL_*` ones (crate::control::sdl_switches), set as hints when it starts, over the builder's own.
         pub fn load(fallback: Option<&std::path::Path>, switches: Vec<(String, String)>) -> Self {
             let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_owned));
-            let calls = [beside.as_deref(), fallback].into_iter().flatten().find_map(|dir| {
-                let path: Vec<u16> = dir.join("SDL3.dll").as_os_str().encode_wide_nul();
-                // SAFETY: a NUL-ended whole path; the library stays loaded for the builder's life.
-                let m = unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
-                if m.is_null() { None } else { Calls::load(m) }
-            });
+            let mut at: Vec<std::path::PathBuf> =
+                [beside.as_deref(), fallback].into_iter().flatten().map(|d| d.join(FILE)).collect();
+            if cfg!(unix) {
+                at.push(FILE.into());
+            }
+            let calls = at.iter().find_map(|p| open(p).and_then(Calls::load));
             if calls.is_none() {
-                tracing::warn!(
-                    "pads: no SDL3.dll beside the builder or the game: the confined game sees no controllers"
-                );
+                tracing::warn!("pads: no SDL3 beside the builder or the game: the confined game sees no controllers");
             }
             Self { calls, started: std::sync::OnceLock::new(), switches }
         }
@@ -522,16 +611,6 @@ mod sdl {
                     (c.set_hint)(n.as_ptr(), v.as_ptr());
                 }
             }
-        }
-    }
-
-    trait WideNul {
-        fn encode_wide_nul(&self) -> Vec<u16>;
-    }
-    impl WideNul for std::ffi::OsStr {
-        fn encode_wide_nul(&self) -> Vec<u16> {
-            use std::os::windows::ffi::OsStrExt;
-            self.encode_wide().chain([0]).collect()
         }
     }
 
@@ -680,6 +759,12 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
+    /// The tests that hold the one session, one at a time.
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[derive(Default)]
     struct Fake {
         present: RefCell<Vec<u32>>,
@@ -790,6 +875,7 @@ mod tests {
 
     #[test]
     fn a_session_opens_the_pads_and_closes_them_at_its_end_and_only_one_holds_them() {
+        let _one = serial();
         let fake = Fake::default();
         *fake.enable_ok.borrow_mut() = true;
         fake.present.borrow_mut().extend([0, 1]);
@@ -842,5 +928,52 @@ mod tests {
         assert_eq!(steam_pads_without_valve("  @C:\\list.txt"), None);
         assert_eq!(steam_pads_without_valve(""), Some((String::new(), 0)));
         assert_eq!(steam_pads_without_valve("0x28de/0x11ff,,0x28DE"), Some((String::new(), 2)));
+    }
+
+    /// A connection of messages kept in order, for [`serve_connection`].
+    struct Messages {
+        to_read: std::collections::VecDeque<Vec<u8>>,
+        written: Vec<Vec<u8>>,
+    }
+    impl std::io::Read for Messages {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let Some(m) = self.to_read.pop_front() else { return Ok(0) };
+            buf[..m.len()].copy_from_slice(&m);
+            Ok(m.len())
+        }
+    }
+    impl std::io::Write for Messages {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.written.push(buf.to_vec());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_connection_is_the_pads_greeting_then_pads_requests_alone() {
+        let _one = serial();
+        let fake = Fake::default();
+        fake.present.borrow_mut().push(0);
+        let msg = |ty: u16, p: &[u8]| crate::frame::put(ty, 0, p).unwrap();
+        let mut hello = 1u32.to_le_bytes().to_vec();
+        hello.extend_from_slice(&12u32.to_le_bytes());
+        let result = |m: &Vec<u8>| i32::from_le_bytes(m[8..12].try_into().unwrap());
+        let mut c = Messages {
+            to_read: [msg(1, &hello), msg(12, &Request::default().put()), msg(13, &[0; 4]), msg(12, &[])].into(),
+            written: Vec::new(),
+        };
+        serve_connection(&mut c, &fake, std::time::Instant::now());
+        assert_eq!(c.written.len(), 3, "the third message (not the pads') ends it");
+        assert_eq!(result(&c.written[0]), OK);
+        assert_eq!(result(&c.written[1]), OK);
+        assert_eq!(result(&c.written[2]), crate::files_rules::result::POLICY);
+        assert_eq!(*fake.closes.borrow(), 1, "the session's pads closed at its end");
+        // (a request before the greeting)
+        let mut c = Messages { to_read: [msg(12, &Request::default().put())].into(), written: Vec::new() };
+        serve_connection(&mut c, &fake, std::time::Instant::now());
+        assert_eq!(result(&c.written[0]), crate::files_rules::result::POLICY);
     }
 }

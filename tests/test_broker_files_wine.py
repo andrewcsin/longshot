@@ -166,8 +166,19 @@ def main():
     mingw = os.environ.get("LONGSHOT_MINGW")
     clang = Path(mingw, "bin", "x86_64-w64-mingw32-clang") if mingw else None
     wine = shutil.which("wine")
-    if not clang or not clang.exists() or not wine:
-        print("SKIP: needs LONGSHOT_MINGW and wine")
+    if not clang or not clang.exists():
+        print("SKIP: needs LONGSHOT_MINGW (llvm-mingw's folder, with bin/x86_64-w64-mingw32-clang)")
+        return 0
+    if not wine:
+        print("SKIP: needs wine on PATH")
+        return 0
+    if not shutil.which("cargo"):
+        print("SKIP: needs cargo on PATH (it builds the builder's file service for Windows)")
+        return 0
+    targets = subprocess.run(["rustup", "target", "list", "--installed"], capture_output=True, text=True, timeout=60) \
+        if shutil.which("rustup") else None
+    if targets is not None and "x86_64-pc-windows-gnullvm" not in targets.stdout:
+        print("SKIP: the Rust target x86_64-pc-windows-gnullvm is not installed (rustup target add x86_64-pc-windows-gnullvm)")
         return 0
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -180,9 +191,15 @@ def main():
         # (the server: build-core's example, built for Windows with the same llvm-mingw)
         target = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
         cargo_env = dict(os.environ, PATH=str(Path(mingw, "bin")) + os.pathsep + os.environ.get("PATH", ""))
-        subprocess.run(["cargo", "build", "--quiet", "-p", "build-core", "--example", "files_serve_wine",
-                        "--target", "x86_64-pc-windows-gnullvm"], cwd=ROOT, env=cargo_env, check=True, timeout=1800)
-        server = target / "x86_64-pc-windows-gnullvm" / "debug" / "examples" / "files_serve_wine.exe"
+        built = subprocess.run(["cargo", "build", "--quiet", "-p", "build-core", "--example", "files_serve_wine",
+                                "--target", "x86_64-pc-windows-gnullvm"], cwd=ROOT, env=cargo_env, capture_output=True,
+                               text=True, errors="replace", timeout=1800)
+        if built.returncode:
+            raise SystemExit("FAIL: the builder's file service did not build for x86_64-pc-windows-gnullvm:\n" +
+                             built.stderr[-3000:])
+        server = (target if target.is_absolute() else ROOT / target) / "x86_64-pc-windows-gnullvm" / "debug" / "examples" / "files_serve_wine.exe"
+        if not server.exists():
+            raise SystemExit("FAIL: the built file service is not at %s" % server)
         cc("child.c", str(ROOT / "host/hos_file_windows.c"), "-o", "child.exe")
         files = tmp / "files"
         (files / "game" / "cache").mkdir(parents=True)
@@ -209,4 +226,13 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except subprocess.SubprocessError as e:   # (a step that failed or hung: said, never a silent end)
+        print("FAIL: %s" % e)
+        sys.exit(1)
+    except SystemExit as e:   # (a failure's message on stdout too, its last line)
+        if isinstance(e.code, str):
+            print(e.code)
+            sys.exit(1)
+        raise

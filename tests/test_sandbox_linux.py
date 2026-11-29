@@ -647,7 +647,8 @@ def test_rules(exe):
     check(allowed(r9, "/home/p/.cache/mesa_shader_cache_db/x") & W and allowed(r9, "/home/p/.cache/AMD/VkCache/x") & W, "the drivers' caches")
     check(not allowed(r9, "/home/p/.cache/nvidia/x") & W and allowed(rules_for(9, 1), "/home/p/.cache/nvidia/GLCache/x") & W, "NVIDIA's cache on NVIDIA only")
     # devices by class
-    check(allowed(r9, "/dev/dri/renderD128") & FS_IOCTL_DEV and allowed(r9, "/dev/input/event3") & FS_IOCTL_DEV, "the GPU and evdev with ioctls")
+    check(allowed(r9, "/dev/dri/renderD128") & FS_IOCTL_DEV, "the GPU with ioctls")
+    check(not allowed(r9, "/dev/input/event3") & (W | FS_IOCTL_DEV | FS_READ_FILE), "no evdev: the builder reads the pads")
     check(allowed(r9, "/dev/nvidia0") & FS_IOCTL_DEV and allowed(r9, "/dev/hidraw3") & FS_IOCTL_DEV, "NVIDIA's node and hidraw with ioctls")
     for dev in ("/dev/uinput", "/dev/tty1", "/dev/tty", "/dev/sda", "/dev/kvm", "/dev/hidraw9"):
         check(not allowed(r9, dev) & (W | FS_IOCTL_DEV | FS_READ_FILE), "%s not opened" % dev)
@@ -930,7 +931,7 @@ def test_source():
           "the sandbox after longshot_env.txt and the settings file are chosen")
     allowed_fn = block(main, "static int env_line_allowed(const char *name, const char *value) {")
     own = block(main, "static int env_sandbox_own(const char *name) {")
-    for name in ("HOS_SANDBOX", "LONGSHOT_BROKER_FD", "LONGSHOT_BROKER_HANDLES", "LONGSHOT_SANDBOX_PLAN",
+    for name in ("HOS_SANDBOX", "LONGSHOT_BROKER_FD", "LONGSHOT_BROKER_HANDLES", "LONGSHOT_SANDBOX_PLAN", "LONGSHOT_PADS_FD",
                  "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER", "LONGSHOT_SANDBOX_BY_BUILDER", "LONGSHOT_SANDBOX_PRIVATE", "LONGSHOT_LOG_PATH"):
         check('!strcmp(name, "%s")' % name in own, "%s is refused from longshot_env.txt and HOS_ENV_FILE's file" % name)
     check("if (env_sandbox_own(name)) return 0;" in allowed_fn and

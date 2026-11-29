@@ -169,7 +169,7 @@ static inline int broker_recv(int sock, uint8_t *buf, size_t cap, int replies, B
     }
     const int truncated = (m.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) != 0 || (size_t)n >= cap;
     int r = broker_frame_parse(buf, (size_t)n, truncated, replies, f);
-    /* Controller requests are served only by the Windows broker. */
+    /* (a pads request is the game's to send, never to take: the builder serves them, build_core::pads) */
     if (r == BROKER_PARSE_OK && !replies && f->type == BROKER_PADS) r = BROKER_PARSE_TYPE;
     if (r == BROKER_PARSE_OK && bad) r = BROKER_PARSE_FLAGS;
     if (r != BROKER_PARSE_OK && *fd >= 0) close(*fd), *fd = -1;

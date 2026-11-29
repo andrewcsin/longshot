@@ -89,6 +89,66 @@ pub const BY_BUILDER_VAR: &str = "LONGSHOT_SANDBOX_BY_BUILDER";
 /// What became of the private folders, `<status> <errno>` (host/sandbox_plan.h `SBX_PRIVATE_*`): the game's held
 /// reason. Its own check of the kernel (`/proc/self/mountinfo`) decides whether they hold.
 pub const PRIVATE_VAR: &str = "LONGSHOT_SANDBOX_PRIVATE";
+/// The game's end of its pads connection (host/broker.c `hos_broker_pad_exchange`): the builder reads the pads
+/// ([`crate::pads`], SDL3 in the builder), so the confined game opens no input device.
+pub const PADS_VAR: &str = "LONGSHOT_PADS_FD";
+/// How many times a run's game may have its pads connection made again.
+const PADS_RECONNECTS_MAX: u32 = 64;
+
+/// What a pads connection made again needs: the game's program folder (SDL3's fallback) and its `SDL_*` switches.
+struct PadsRun {
+    program_dir: Option<PathBuf>,
+    switches: Vec<(String, String)>,
+    made: u32,
+    began: std::time::Instant,
+}
+static PADS_RUN: std::sync::Mutex<Option<PadsRun>> = std::sync::Mutex::new(None);
+
+/// A `SOCK_SEQPACKET` pair, both ends close-on-exec: the builder's, the game's.
+#[allow(unsafe_code)]
+fn seqpacket_pair() -> std::io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let mut sv = [-1i32; 2];
+    // SAFETY: socketpair writes two new descriptors, owned below.
+    if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, sv.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: both new and owned by nothing else.
+    Ok(unsafe { (OwnedFd::from_raw_fd(sv[0]), OwnedFd::from_raw_fd(sv[1])) })
+}
+
+/// The builder's end of a pads connection served on a thread of its own, until the game's end closes.
+fn serve_pads(
+    ours: std::os::fd::OwnedFd,
+    program_dir: Option<PathBuf>,
+    switches: Vec<(String, String)>,
+    began: std::time::Instant,
+) {
+    let spawned = std::thread::Builder::new().name("game-pads".into()).spawn(move || {
+        let sdl = crate::pads::shared(program_dir.as_deref(), move || switches);
+        crate::pads::serve_connection(std::fs::File::from(ours), sdl, began);
+    });
+    if let Err(e) = spawned {
+        tracing::warn!("sandbox: the game's pads could not be served ({e})");
+    }
+}
+
+/// The game's `reconnect` of its pads connection (the channel's op, build_driver::channel): a new pair, the builder's
+/// end served, the game's returned (sent beside the reply). `Err` why not.
+pub fn pads_reconnect(slot: &str) -> Result<std::os::fd::OwnedFd, String> {
+    if slot != "pads" {
+        return Err("on Linux only the pads' connection is made again".into());
+    }
+    let mut run = PADS_RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let r = run.as_mut().ok_or("no confined game is served")?;
+    if r.made >= PADS_RECONNECTS_MAX {
+        return Err("the game's connection was made again too many times".into());
+    }
+    r.made += 1;
+    let (ours, theirs) = seqpacket_pair().map_err(|e| e.to_string())?;
+    serve_pads(ours, r.program_dir.clone(), r.switches.clone(), r.began);
+    Ok(theirs)
+}
 
 /// `HOS_SANDBOX`'s value, as host/sandbox_plan.h sbx_mode_of reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,7 +242,8 @@ pub const USER_SUBDIRS: [&str; 7] = ["save", "save-work", "temp", "cache", "nfc"
 /// What the game writes in its own folder (sbx_game_subdirs).
 pub const GAME_SUBDIRS: [&str; 7] = ["cache", "logs", "bug-reports", "modcache", "perf_pending", "perf_sent", "user"];
 const DEV_FILES: [&str; 5] = ["/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom"];
-const DEV_DIRS: [&str; 6] = ["/dev/dri", "/dev/input", "/dev/snd", "/dev/bus/usb", "/dev/dma_heap", "/dev/nvidia-caps"];
+/// (no `/dev/input`: the builder reads the pads, crate::pads)
+const DEV_DIRS: [&str; 5] = ["/dev/dri", "/dev/snd", "/dev/bus/usb", "/dev/dma_heap", "/dev/nvidia-caps"];
 
 /// Where one of [`GAME_SUBDIRS`] is: an organized folder's (#2708) diagnostics in `diagnostics/`.
 #[must_use]
@@ -560,7 +621,7 @@ fn env_file_of(env: &Env, program: &Path) -> Option<(PathBuf, bool)> {
 /// names it makes rules from (a player's longshot_env.txt gives only RX_VK_DLSS_DIR, a folder, and HOS_CONTROL, a
 /// switch; HOS_ENV_FILE's file gives any but the sandbox's own). The environment goes first, as in the game.
 pub fn env_file_overlay(env: &mut Env, text: &str, any: bool) {
-    const OWN: [&str; 3] = ["HOS_SANDBOX", "LONGSHOT_BROKER_FD", "LONGSHOT_SANDBOX_BY_BUILDER"];
+    const OWN: [&str; 4] = ["HOS_SANDBOX", "LONGSHOT_BROKER_FD", "LONGSHOT_SANDBOX_BY_BUILDER", PADS_VAR];
     for line in text.lines() {
         let line = line.trim_start_matches('\u{feff}').trim();
         let Some((name, value)) = line.split_once('=').filter(|_| !line.starts_with('#')) else { continue };
@@ -1108,12 +1169,31 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
         for e in rd.flatten() {
             let n = e.file_name();
             let b = n.as_bytes();
-            if (b.starts_with(b"nvidia") && b != b"nvidia-caps") || b.starts_with(b"hidraw") || b == b"udmabuf" {
+            // (hidraw: Valve's alone, the Steam Deck's motion sensors host/deck_imu.c reads; every other pad is the
+            // builder's, crate::pads)
+            if (b.starts_with(b"nvidia") && b != b"nvidia-caps")
+                || (b.starts_with(b"hidraw") && hidraw_valve(&n))
+                || b == b"udmabuf"
+            {
                 i.dev_nodes.push(Path::new("/dev").join(n));
             }
         }
     }
     (i, notes)
+}
+
+/// Whether hidraw node `name` is a Valve device (its `HID_ID`'s vendor 0x28de, /sys/class/hidraw/<name>/device/uevent).
+fn hidraw_valve(name: &OsStr) -> bool {
+    let uevent = Path::new("/sys/class/hidraw").join(name).join("device/uevent");
+    std::fs::read_to_string(uevent).is_ok_and(|t| hid_id_valve(&t))
+}
+
+/// Whether a HID device's uevent text says it is Valve's (`HID_ID=<bus>:000028DE:<product>`).
+fn hid_id_valve(uevent: &str) -> bool {
+    uevent
+        .lines()
+        .filter_map(|l| l.strip_prefix("HID_ID="))
+        .any(|id| id.split(':').nth(1).is_some_and(|v| u32::from_str_radix(v, 16) == Ok(0x28de)))
 }
 
 /// The game's private temporary folder, `/tmp/longshot-<uid>` (its TMPDIR), made 0700 and checked to be the user's own.
@@ -1141,6 +1221,15 @@ pub struct Confinement {
     vars: Vec<&'static str>,
     /// (the game's variables changed, with their values before: put back by `withdraw`)
     changed: Vec<(&'static str, OsString)>,
+    /// (the game's end of its pads connection, closed here once the game has it)
+    pads_game: Option<std::os::fd::OwnedFd>,
+}
+
+impl Drop for Confinement {
+    fn drop(&mut self) {
+        // (the run is over: no pads connection is made again for it)
+        *PADS_RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
 }
 
 /// The kernel's Landlock ABI (0: none, or turned off).
@@ -1172,13 +1261,17 @@ pub fn confine(cmd: &mut std::process::Command) -> Option<Confinement> {
     }
     let abi = landlock_abi().min(ABI_KNOWN); // (a newer kernel is asked for no more than this file knows)
     if abi < 1 {
-        tracing::warn!("sandbox: no Landlock in this kernel: files and folders are not confined (the game adds seccomp)");
+        tracing::warn!(
+            "sandbox: no Landlock in this kernel: files and folders are not confined (the game adds seccomp)"
+        );
         return None;
     }
     match prepare(cmd, &env, &args, abi) {
         Ok(c) => Some(c),
         Err(e) => {
-            tracing::warn!("sandbox: the builder could not confine the game ({e}): its files stay open (the game adds seccomp)");
+            tracing::warn!(
+                "sandbox: the builder could not confine the game ({e}): its files stay open (the game adds seccomp)"
+            );
             None
         }
     }
@@ -1196,7 +1289,8 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
     notes.extend(more);
     let tmp = private_tmp();
     input.writable.extend(tmp.clone());
-    let private_status = if abi < ABI_BUILDER { private_folders(&input, env, &cwd, &program, &mut notes) } else { Err((1, 0)) };
+    let private_status =
+        if abi < ABI_BUILDER { private_folders(&input, env, &cwd, &program, &mut notes) } else { Err((1, 0)) };
     let private = private_status.as_ref().ok().cloned();
     let plan = AbiPlan::new(abi, private.is_some());
     let (list, dropped) = rules(&input, plan.fs);
@@ -1285,6 +1379,25 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
         cmd.env("TMPDIR", t);
         vars.push("TMPDIR");
     }
+    // the pads: read by the builder (crate::pads), the game given its end of a SOCK_SEQPACKET pair
+    let began = std::time::Instant::now();
+    let switches = crate::control::sdl_switches(cmd);
+    let program_dir = program.parent().map(Path::to_path_buf);
+    let (pads_game, pads_fd) = match seqpacket_pair() {
+        Ok((ours, theirs)) => {
+            serve_pads(ours, program_dir.clone(), switches.clone(), began);
+            *PADS_RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(PadsRun { program_dir, switches, made: 0, began });
+            let fd = theirs.as_raw_fd();
+            cmd.env(PADS_VAR, fd.to_string());
+            vars.push(PADS_VAR);
+            (Some(theirs), fd)
+        }
+        Err(e) => {
+            notes.push(format!("sandbox: the pads' connection could not be made ({e}): the game sees no controllers"));
+            (None, -1)
+        }
+    };
     let on = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let child_on = on.clone();
     // SAFETY: the closure runs in the child between fork and exec and makes only async-signal-safe system calls
@@ -1293,6 +1406,10 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
         cmd.pre_exec(move || {
             if !child_on.load(std::sync::atomic::Ordering::Relaxed) {
                 return Ok(());
+            }
+            // (the pads' end kept across the exec, the game's alone)
+            if pads_fd >= 0 && libc::fcntl(pads_fd, libc::F_SETFD, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
             }
             // (the private folders first: Landlock forbids a mount once in place)
             if let Some(p) = &private {
@@ -1308,7 +1425,7 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
             Ok(())
         });
     }
-    Ok(Confinement { _ruleset: ruleset, on, abi, notes, vars, changed })
+    Ok(Confinement { _ruleset: ruleset, on, abi, notes, vars, changed, pads_game })
 }
 
 /// Below ABI 9, the private folders planned and tried in a throwaway child. `Err`: host/sandbox_plan.h's
@@ -1382,8 +1499,10 @@ fn private_folders(
 }
 
 impl Confinement {
-    /// The game started (nothing of the builder's to let go now).
-    pub fn started(&mut self) {}
+    /// The game started: the builder's copy of the game's pads end closed (the game's closing is the connection's end).
+    pub fn started(&mut self) {
+        self.pads_game = None;
+    }
 
     /// The confinement taken back before a start that failed with it: `cmd`'s child neither confined nor told so. The
     /// game's files then stay open (its seccomp alone).
@@ -1699,5 +1818,12 @@ mod tests {
             (a.romfs.as_deref(), a.user.as_deref(), a.image.as_deref()),
             (Some("r".as_ref()), Some("u".as_ref()), Some("img.bin".as_ref()))
         );
+    }
+
+    #[test]
+    fn only_valve_s_hidraw_nodes_are_the_game_s() {
+        assert!(super::hid_id_valve("DRIVER=hid-steam\nHID_ID=0003:000028DE:00001205\nHID_NAME=Valve"));
+        assert!(!super::hid_id_valve("HID_ID=0005:0000057E:00002009\n"));
+        assert!(!super::hid_id_valve("HID_NAME=x\n"));
     }
 }

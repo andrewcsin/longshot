@@ -22,7 +22,7 @@ def main():
     args = parser.parse_args()
     source = block((ROOT / 'host/hos_sdl.c').read_text(encoding='utf-8'), 'int16_t hos_sdl_pad_axis(')
     capability = block((ROOT / 'host/broker_windows.c').read_text(encoding='utf-8'), 'int hos_broker_has_pads(')
-    remote_init = block((ROOT / 'host/broker_windows.c').read_text(encoding='utf-8'), 'static BOOL CALLBACK remote_init(')
+    remote_init = block((ROOT / 'host/pad_remote.c').read_text(encoding='utf-8'), 'static int remote_decide(void) {')
     fixture = r'''
 #include <stdint.h>
 #include <stdio.h>
@@ -31,10 +31,6 @@ def main():
 #endif
 #include "pad_broker.h"
 #include "broker_frame.h"
-typedef int BOOL;
-typedef void *PINIT_ONCE, *PVOID;
-#define CALLBACK
-#define TRUE 1
 static int confined, adopted, remote, native_calls;
 static uint32_t game_capabilities;
 int hos_sandbox_confined(void) { return confined; }
@@ -47,11 +43,11 @@ int16_t hos_pad_broker_axis(void *pad, int axis) { (void)pad; return axis == 0 ?
 SOURCE
 int main(void) {
     if (hos_sdl_pad_axis((void *)1, 0) != 0 || native_calls != 1) return 1;
-    confined = 1; remote_init(NULL, NULL, NULL);
+    confined = 1; remote = remote_decide() == 2;
     if (hos_sdl_pad_axis((void *)1, 0) != 0 || native_calls != 2) return 2;
-    adopted = 1; remote_init(NULL, NULL, NULL);
+    adopted = 1; remote = remote_decide() == 2;
     if (hos_sdl_pad_axis((void *)1, 0) != 0 || native_calls != 3) return 3;
-    game_capabilities = 1u << BROKER_PADS; remote_init(NULL, NULL, NULL);
+    game_capabilities = 1u << BROKER_PADS; remote = remote_decide() == 2;
     if (hos_sdl_pad_axis((void *)1, 0) != 24000 || native_calls != 3) {
         fputs("FAIL: confined pad did not receive broker stick input\n", stderr); return 1;
     }

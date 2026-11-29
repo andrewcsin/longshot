@@ -1294,7 +1294,7 @@ mod os {
         use std::io::{Read, Write};
         use std::os::windows::io::{AsRawHandle, OwnedHandle};
         use std::sync::atomic::{AtomicU32, Ordering};
-        use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+        use std::sync::{Arc, Mutex, PoisonError};
         use windows_sys::Win32::Foundation::{DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -1329,8 +1329,6 @@ mod os {
 
         /// The run served now, for `reconnect`.
         static NOW: Mutex<Option<Arc<Serving>>> = Mutex::new(None);
-        /// SDL3, loaded once (the builder's first confined run with a controller connection).
-        static SDL: OnceLock<crate::pads::Sdl> = OnceLock::new();
 
         impl Serving {
             /// The run's service: its file roots, the game's process (`PROCESS_DUP_HANDLE`) and its program.
@@ -1359,7 +1357,7 @@ mod os {
             }
 
             fn sdl(&self) -> &'static crate::pads::Sdl {
-                SDL.get_or_init(|| crate::pads::Sdl::load(self.program_dir.as_deref(), self.sdl_switches.clone()))
+                crate::pads::shared(self.program_dir.as_deref(), || self.sdl_switches.clone())
             }
 
             /// `slot`'s server end served on a thread of its own.

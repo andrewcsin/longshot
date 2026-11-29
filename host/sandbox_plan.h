@@ -354,9 +354,10 @@ static inline const char *sbx_game_subdir(const char *leaf, int organized) {
 /* The files of /dev the game writes but never ioctls: no tty (TIOCSTI types into the terminal), never /dev/uinput (a
    keyboard of its own) */
 static const char *const sbx_dev_files[] = {"/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom"};
-/* The device classes the game uses, with their ioctls: the GPU, controllers (evdev, joystick), sound, USB (SDL's hidapi on
-   libusb), DMA buffers. hidraw and NVIDIA's nodes are files directly in /dev: SbxInput.dev_nodes, those there at the start */
-static const char *const sbx_dev_dirs[] = {"/dev/dri", "/dev/input", "/dev/snd", "/dev/bus/usb", "/dev/dma_heap", "/dev/nvidia-caps"};
+/* The device classes the game uses, with their ioctls: the GPU, sound, USB, DMA buffers; no /dev/input: the builder reads
+   the pads (build_core::pads). hidraw (Valve's alone: the Steam Deck's motion, host/deck_imu.c) and NVIDIA's nodes are
+   files directly in /dev: SbxInput.dev_nodes, those there at the start */
+static const char *const sbx_dev_dirs[] = {"/dev/dri", "/dev/snd", "/dev/bus/usb", "/dev/dma_heap", "/dev/nvidia-caps"};
 
 /* The folders and files the game uses, as host/sandbox_linux.c finds them (a test makes them up). NULL or "": not there */
 typedef struct {

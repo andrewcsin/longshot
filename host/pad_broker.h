@@ -1,6 +1,6 @@
-/* Windows AppContainer controllers: SDL is the builder's (build_core::pads), which exposes only bounded gamepad state and
-   ordinary motor commands. No paths, handles, raw HID reports, keyboard or mouse input cross this connection. The game's
-   side: host/broker_windows.c. */
+/* The confined game's controllers (Windows' AppContainer and Linux's Landlock alike): SDL is the builder's
+   (build_core::pads), which exposes only bounded gamepad state and ordinary motor commands. No paths, handles, raw HID
+   reports, keyboard or mouse input cross this connection. The game's side: host/pad_remote.c. */
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -53,7 +53,7 @@ static inline int broker_pad_request_valid(const BrokerPadRequest *r) {
     return 1;
 }
 
-#ifdef _WIN32
+/* (both systems: the client, host/pad_remote.c; the connection, host/broker_windows.c and host/broker.c) */
 int hos_broker_has_pads(void);
 int hos_pad_broker_remote(void);
 void hos_pad_broker_update(void);
@@ -74,7 +74,3 @@ void hos_pad_broker_rumble(void *pad, uint16_t low, uint16_t high, uint32_t ms);
 int hos_broker_pad_exchange(const BrokerPadRequest *request, BrokerPadSnapshot *snapshot);
 #define PAD_REMOTE(value) do { if (hos_pad_broker_remote()) return (value); } while (0)
 #define PAD_REMOTE_VOID(action) do { if (hos_pad_broker_remote()) { action; return; } } while (0)
-#else
-#define PAD_REMOTE(value) do {} while (0)
-#define PAD_REMOTE_VOID(action) do {} while (0)
-#endif

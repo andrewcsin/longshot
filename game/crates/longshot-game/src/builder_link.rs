@@ -465,7 +465,8 @@ fn control_client(v: &serde_json::Map<String, Value>) {
     #[cfg(windows)]
     {
         use std::os::windows::io::{FromRawHandle, OwnedHandle};
-        let Some(h) = v.get("handle").and_then(Value::as_u64).filter(|h| *h != 0 && *h <= 0xffff_ffff && h & 3 == 0) else {
+        let Some(h) = v.get("handle").and_then(Value::as_u64).filter(|h| *h != 0 && *h <= 0xffff_ffff && h & 3 == 0)
+        else {
             return;
         };
         // SAFETY: a handle the builder duplicated into this process for this event alone.
@@ -528,7 +529,10 @@ impl Read for PassReader {
 fn mods_notices(v: &serde_json::Map<String, Value>) -> Vec<host_sys::watch::Notice> {
     use host_sys::watch::Notice;
     let plain = |p: &str| {
-        !p.is_empty() && p.len() <= 1024 && !p.contains('\\') && p.split('/').all(|n| !n.is_empty() && n != "." && n != "..")
+        !p.is_empty()
+            && p.len() <= 1024
+            && !p.contains('\\')
+            && p.split('/').all(|n| !n.is_empty() && n != "." && n != "..")
     };
     let paths = v.get("paths").and_then(Value::as_array);
     let mut out: Vec<Notice> = Vec::new();
@@ -666,7 +670,9 @@ pub unsafe extern "C" fn game_builder_trust(
 ) -> core::ffi::c_int {
     let Some(l) = link() else { return -1 };
     // SAFETY: the caller's contract.
-    let text = |p: *const core::ffi::c_char| (!p.is_null()).then(|| unsafe { core::ffi::CStr::from_ptr(p) }.to_str().ok()).flatten();
+    let text = |p: *const core::ffi::c_char| {
+        (!p.is_null()).then(|| unsafe { core::ffi::CStr::from_ptr(p) }.to_str().ok()).flatten()
+    };
     let (Some(id), Some(key), Some(value)) = (text(id), text(key), text(value)) else { return 0 };
     match l.call("trust", json!({ "id": id, "key": key, "value": value })) {
         Ok(_) => 1,
@@ -881,10 +887,11 @@ pub extern "C" fn game_builder_net_channel() -> core::ffi::c_int {
     }
 }
 
-/// The builder's `reconnect` (Windows, build_core::sandbox_windows): a new connection for `slot` (host/broker.h's
-/// `BROKER_WIN_PADS` 1 or `BROKER_WIN_FILES` 2) whose last one dropped, its pipe end duplicated into this process: the
-/// handle's value; -1 none (no builder, not one of those slots, or the builder made enough already). `game/game.h`
-/// `game_builder_reconnect`, any thread but a frame's.
+/// The builder's `reconnect` (build_core::sandbox_windows, build_core::sandbox_linux): a new connection for `slot`
+/// (host/broker.h's `BROKER_WIN_PADS` 1 or, Windows alone, `BROKER_WIN_FILES` 2) whose last one dropped: Windows its pipe
+/// end's handle value, duplicated into this process; Linux its socket's fd, beside the reply. -1 none (no builder, not
+/// one of those slots, or the builder made enough already). `game/game.h` `game_builder_reconnect`, any thread but a
+/// frame's.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_builder_reconnect(slot: core::ffi::c_int) -> core::ffi::c_longlong {
     let name = match slot {
@@ -896,12 +903,25 @@ pub extern "C" fn game_builder_reconnect(slot: core::ffi::c_int) -> core::ffi::c
     if !l.serves("reconnect") {
         return -1;
     }
-    let Ok(v) = l.call("reconnect", json!({ "slot": name })) else { return -1 };
-    v.get("handle")
-        .and_then(Value::as_u64)
-        .and_then(|h| core::ffi::c_longlong::try_from(h).ok())
-        .filter(|&h| h > 0)
-        .unwrap_or(-1)
+    let (id, r) = l.call_id("reconnect", json!({ "slot": name }), None, CALL_WAIT);
+    #[cfg(unix)]
+    let fd = REPLY_FDS.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+    let Ok(v) = r else { return -1 };
+    #[cfg(unix)]
+    {
+        use std::os::fd::IntoRawFd;
+        let _ = v;
+        fd.map_or(-1, |f| core::ffi::c_longlong::from(f.into_raw_fd()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = id;
+        v.get("handle")
+            .and_then(Value::as_u64)
+            .and_then(|h| core::ffi::c_longlong::try_from(h).ok())
+            .filter(|&h| h > 0)
+            .unwrap_or(-1)
+    }
 }
 
 /// Whether the builder serves mods' network for the game (its `net_channel`): host/broker_net.c's link then asks it

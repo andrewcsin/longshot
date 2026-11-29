@@ -1,4 +1,4 @@
-"""Game-free checks of the confined game's side of the builder's controllers (host/broker_windows.c).
+"""Game-free checks of the confined game's side of the builder's controllers (host/pad_remote.c; its Windows connection host/broker_windows.c).
 
 The server is the builder's now (build_core::pads, SDL3 in the builder; its session, ownership, request bounds, motor
 limits, hotplug and sensors are its Rust unit tests). This compiles the game's real client with a scripted exchange in
@@ -200,7 +200,8 @@ def main():
     parser.add_argument('--cc', default=os.environ.get('CC') or shutil.which('clang') or 'cc')
     args = parser.parse_args()
     windows = (ROOT / 'host/broker_windows.c').read_text(encoding='utf-8')
-    body = between(windows, 'static BrokerPadSnapshot latest;', '\n#else')
+    remote = (ROOT / 'host/pad_remote.c').read_text(encoding='utf-8')
+    body = between(remote, 'static BrokerPadSnapshot latest;', "\n/* (the end of the pads' client) */")
     with tempfile.TemporaryDirectory(prefix='pad-broker-state-') as tmp:
         c, exe = Path(tmp) / 'check.c', Path(tmp) / 'check.exe'
         c.write_text(PRELUDE + body + MAIN, encoding='utf-8')
@@ -209,7 +210,7 @@ def main():
         reader = between(windows, 'static int win_recv(', '\nstatic HANDLE chan =')
         request = between(windows, 'static int request_in(', '\n/* The game end of slot')
         exchange = between(windows, 'int hos_broker_pad_exchange(', '\n/* path made whole')
-        client = between(windows, 'static BrokerPadSnapshot latest;', '\nint hos_pad_broker_list(')
+        client = between(remote, 'static BrokerPadSnapshot latest;', '\nint hos_pad_broker_list(')
         c.write_text(READER_PRELUDE + reader + request + exchange + client + READER_MAIN, encoding='utf-8')
         subprocess.run([args.cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'host'), str(c), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)

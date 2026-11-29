@@ -18,7 +18,7 @@
 //! The built-in ops: `hello`, `profile`, `set_mods`, `restart_to_apply`, `cancel`, and the broker's `open`,
 //! `trust`, `perf_send` and `save_download` ([`crate::broker`]), and `mods_watch` (the profile's `mods/` and
 //! `profile.json` watched for the game: `mods_changed` events, [`crate::mods_watch`]), `net_channel` ([`crate::net`])
-//! and `reconnect` (Windows: the confined game's pads or files connection made again, build_core::sandbox_windows).
+//! and `reconnect` (the confined game's pads connection made again, or on Windows its files').
 //! Every other op is the hook's
 //! ([`crate::modhook::serve`], which also names them in `hello`'s `ops`). A request that is not one of those, or a name
 //! that is none, is `unknown_op`. Rules: a message is at most [`LINE_MAX`] bytes (a longer one, or a frame that breaks
@@ -452,10 +452,7 @@ pub fn serve_with(
                     shared.send(&Reply::of(Err(e)).line(Some(id)));
                 }
             }
-            "reconnect" => {
-                let r = Reply::of(reconnect(&args));
-                shared.send(&r.line(Some(id)));
-            }
+            "reconnect" => reconnect(&shared, id, &args),
             "save_download" => {
                 let r = Reply::of(shared.broker.save_download(&shared.cfg.passed, &args));
                 shared.send(&r.line(Some(id)));
@@ -527,21 +524,34 @@ pub fn serve_with(
     Served { restart_requested: shared.restart.load(Ordering::SeqCst), requests }
 }
 
-/// `reconnect` (Windows): a new connection for the confined game's pads or files (`args.slot`), whose last one dropped,
-/// its pipe end duplicated into the game (`"handle"`; build_core::sandbox_windows). Elsewhere refused: Linux's game has
-/// no such connection.
-fn reconnect(args: &Value) -> Result<Value, OpError> {
+/// `reconnect`: a new connection for the confined game's pads (or, on Windows, files: `args.slot`), whose last one
+/// dropped: Windows its pipe end duplicated into the game (`"handle"`; build_core::sandbox_windows), Linux its socket
+/// beside the reply (build_core::sandbox_linux, the pads alone).
+fn reconnect(shared: &Arc<Shared>, id: u64, args: &Value) {
     let slot = args.get("slot").and_then(Value::as_str).unwrap_or("");
     #[cfg(windows)]
     {
-        build_core::sandbox_windows::reconnect(slot)
+        let r = build_core::sandbox_windows::reconnect(slot)
             .map(|h| json!({ "handle": h }))
-            .map_err(|e| OpError::new("refused", e))
+            .map_err(|e| OpError::new("refused", e));
+        shared.send(&Reply::of(r).line(Some(id)));
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsFd;
+        match build_core::sandbox_linux::pads_reconnect(slot) {
+            Ok(fd) => {
+                if !shared.send_passing(&Reply::Ok(json!({})).line(Some(id)), fd.as_fd()) {
+                    shared.send(&Reply::err("failed", "the connection's end could not be sent").line(Some(id)));
+                }
+            }
+            Err(e) => shared.send(&Reply::err("refused", e).line(Some(id))),
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = slot;
-        Err(OpError::new("refused", "reconnect is the Windows sandbox's"))
+        shared.send(&Reply::err("refused", "reconnect is the sandbox's, on Windows and Linux").line(Some(id)));
     }
 }
 
@@ -567,7 +577,8 @@ fn net_channel(shared: &Arc<Shared>, id: u64) -> Result<(), OpError> {
         let mut sv = [-1i32; 2];
         // SAFETY: socketpair writes two new descriptors, owned below.
         #[allow(unsafe_code)]
-        let r = unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, sv.as_mut_ptr()) };
+        let r =
+            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, sv.as_mut_ptr()) };
         if r != 0 {
             return Err(failed(std::io::Error::last_os_error().to_string()));
         }

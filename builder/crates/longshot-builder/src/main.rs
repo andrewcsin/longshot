@@ -1085,7 +1085,8 @@ fn version_line(pack: &[u8]) -> String {
 /// it, for tools and tests that run a game folder's program with arguments of their own (dev.py, the checks): the game
 /// refuses any other start. Its channel is a play's, every op served ([`game_channel`]) for the profile
 /// `LONGSHOT_PROFILE` names, which it needs; any builder's game is taken. Ended with the builder; its status is this
-/// one's. `--wait-for-debugger`: the game waits at its first line for a debugger (LONGSHOT_WAIT_FOR_DEBUGGER), its
+/// one's. It builds nothing, so the game's `restart_to_apply` is refused (start it with `play` to apply a change that
+/// needs a build). `--wait-for-debugger`: the game waits at its first line for a debugger (LONGSHOT_WAIT_FOR_DEBUGGER), its
 /// process id said on stderr.
 fn game_cmd(args: &[String]) -> ExitCode {
     let wait = args.first().is_some_and(|a| a == "--wait-for-debugger");

@@ -329,6 +329,19 @@ fn restart_to_apply_is_noted() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// `longshot-builder game` (any game's hello) builds nothing: restart_to_apply is refused there, never taken and dropped.
+#[test]
+fn restart_to_apply_is_refused_by_the_game_command() {
+    let (d, mut cfg) = profile("restart-game");
+    cfg.any_stamp = true;
+    let mut g = Game::plain(cfg);
+    g.hello();
+    let r = g.ask(r#"{"id":2,"op":"restart_to_apply"}"#);
+    assert_eq!(r["code"], "refused", "{r}");
+    assert!(!g.end().restart_requested);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 #[test]
 fn too_many_pending_requests_are_busy_and_cancel_stops_one_by_its_id() {
     let (d, cfg) = profile("busy");

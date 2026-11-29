@@ -640,6 +640,11 @@ pub fn serve_with(
                 Err(e) => shared.send(&Reply::of(Err(e)).line(Some(id))),
             },
             "message_box" => message_box(&shared, id, &args),
+            "restart_to_apply" if shared.cfg.any_stamp => {
+                // (`longshot-builder game` builds nothing: refused, never taken and then dropped)
+                let why = "longshot-builder game builds nothing: start the game with play to apply the change";
+                shared.send(&Reply::err("refused", why).line(Some(id)));
+            }
             "restart_to_apply" => {
                 shared.restart.store(true, Ordering::SeqCst);
                 shared.send(&Reply::Ok(json!({})).line(Some(id)));

@@ -457,7 +457,7 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
 - The first request is `hello` (`v` the version the game speaks, 1; `id` optional): its answer has the version, the
   builder's stamp and `ops`, the built-in ops and the ones the hook serves.
 - Built in: `hello`; `profile` (the folder, and `name`, `color`, `version`, `game`, `start_slot`, `upscalers`, `mods`);
-  `set_mods`; `restart_to_apply` (the builder notes it; the game then exits normally and the builder builds again, [as above](#building-again-for-the-game)); `cancel` (`args.id`: stops that
+  `set_mods`; `restart_to_apply` (the builder notes it; the game then exits normally and the builder builds again, [as above](#building-again-for-the-game); `longshot-builder game`, which builds nothing, refuses it); `cancel` (`args.id`: stops that
   pending request, which answers `cancelled`; the answer says whether one was pending); `open` (`args.what` alone: a link
   or a log or bug report's file or folder, opened on the desktop by the rule of
   [sandbox.md](sandbox.md#what-the-builder-does-for-the-game), `build_driver::game_ops`: `refused`, `busy` within a second of the last, or

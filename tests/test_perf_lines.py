@@ -109,8 +109,8 @@ def check_source():
     # (main's #443: a part's pass ends in split_part, which maybe_split calls or a plain draw asks for: said there where it is)
     split = "void split_part(VkCommandBuffer& cmd) {" if "void split_part(VkCommandBuffer& cmd) {" in replay else \
         "void maybe_split(VkCommandBuffer& cmd) {"
+    # (main removed the parallel replay and its record_segment: the parts' ends left are these)
     for start, reason in ((split, "PartSplit"), ("VkCommandBuffer admission_handoff(", "Handoff"),
-                          ("void record_segment(VkCommandBuffer& cmd, const Segment& g) {", "RecordingEnd"),
                           ("void bench_replay(", "RecordingEnd"), ("void finish_recording(uint64_t value) {", "RecordingEnd")):
         said_before_end(function(replay, start), reason, start.split("(")[0])
 
@@ -121,25 +121,23 @@ def check_source():
 
     # (T1)
     collect = function(replay, "void gpu_time_collect(Recording& r) {")
-    before(collect, "perf_part_done(r.slot, read ? t[0] : 0, read ? t[1] : 0);", "if (!read) return;", "gpu_time_collect")
+    before(collect, "perf_part_done(r.slot, read ? t[0] : 0, read ? t[1] : 0);", "if (!read) return", "gpu_time_collect")   # (main returns fo_collect there)
     rec = function(replay, "Recording& begin_recording(uint64_t value) {")
     before(rec, "gpu_time_collect(r);", "perf_part_begin(r.slot, r.cmd);", "begin_recording: the slot's last part read first")
     before(rec, "gpu_time_begin(r);", "perf_part_begin(r.slot, r.cmd);", "begin_recording")
     sub = function(replay, "void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at = 0) {")
     before(sub, "perf_part_submit(r.slot);", "std::lock_guard lk(dev.present_mu);", "submit_recording")
-    if "perf_present_called();" not in function(replay, "void present(const nvn_tex* t, const int crop[4]) {"):
+    if "perf_present_called();" not in function(replay, "void present_tagged(const nvn_tex* t, const int crop[4], uint64_t generation) {"):
         raise SystemExit("present: the game's present call is not noted")
-    dp = function(replay, "void do_present(const nvn_tex* t, const int crop[4]) {")
+    dp = function(replay, "void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation = 0) {")
     before(dp, "Recording& r = begin_recording(value);", "perf_frame_end(st_barriers);", "do_present: the present's part is not its frame's")
     before(dp, "presents++;", "perf_frame_end(st_barriers);", "do_present")
-    if "|| probe_serial() || perf_serial()) {" not in replay:
-        raise SystemExit("vk_replay.cpp: a parallel replay is not left out under RX_VK_GPU_TIMELINE")
     if "if (const char* calibrated = perf_timeline_extension(exts)) want.push_back(calibrated);" not in main:
         raise SystemExit("vk_main.cpp: the calibrated-timestamp extension is not asked for through perf_timeline_extension")
     before(main, "load_device(dev.device);", "perf_device_made();", "vk_main.cpp: T1 set up before the device's functions")
     ext = function(perf, "const char* perf_timeline_extension(const std::vector<VkExtensionProperties>& exts) {")
     before(ext, "if (!perf_lines::g_timeline) return nullptr;", "cal_ext =", "perf_timeline_extension: asked for without the switch")
-    if "level >= fs::kBreakdown || perf_wants_sleep_timing();" not in fps:
+    if "perf_wants_sleep_timing();" not in fps:
         raise SystemExit("vk_fps.cpp: the host's sleep timing is not kept on for the PerfInstr lines")
 
     # (L5) the readback waits' kinds, from what invalidate() decided

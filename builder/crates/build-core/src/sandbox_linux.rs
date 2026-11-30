@@ -357,9 +357,6 @@ pub struct Input {
     /// caches and saves too.
     pub program_files: Vec<PathBuf>,
     pub user_dirs: Vec<PathBuf>,
-    /// The user folder the builder chose for a game started with nothing beside its image.bin ([`user_early`]), said
-    /// in `hello` (crate::channel::Start's `user`): the confined game takes it and moves no saves itself.
-    pub user_said: Option<PathBuf>,
     pub save_dir: Option<PathBuf>,
     pub writable_files: Vec<PathBuf>,
     pub read_only: Vec<PathBuf>,
@@ -483,7 +480,7 @@ pub fn rules(input: &Input, handled: u64) -> (Vec<Rule>, usize) {
     }
     r.add(Some(b"/etc"), RO, "the system's settings (the Vulkan loader's /etc/vulkan, fonts, ld.so.cache)");
     r.add(Some(b"/var/cache/fontconfig"), RO, "the system's font cache");
-    r.add(Some(b"/sys"), RO, "the devices' descriptions (GPUs, controllers)");
+    r.add(Some(b"/sys"), RO, "the devices' descriptions (the GPUs' and the sound cards', which the drivers read)");
     r.add(Some(b"/run/udev"), RO, "udev's database of devices");
     r.add(Some(b"/proc"), PROC, "/proc: read; written where the kernel lets the user (its threads' names)");
     r.add(Some(b"/dev"), FS_READ_DIR, "/dev listed (no device opened by this rule)");
@@ -788,93 +785,6 @@ fn narrow_list(list: &OsStr, seps: &[u8], home: Option<&Path>) -> OsString {
 }
 
 /// A file the game writes in place made, with `text`, when it is not there (host/sandbox_linux.c prepare_file).
-/// The user folder of a game started with nothing beside its image.bin, chosen as host/hos_main.c saves_dir would,
-/// `old` its game folder's `user/` (no link) and `data` the place of `<data>/longshot`: `old` when a save's journal is
-/// not finished there, when there is no whole data folder, or when it still holds saves of an older build's; else
-/// `<data>/longshot` (made). An older build's `user/` the game would move there is kept where it is: a cut move the game
-/// left is finished or undone first, as its start would, and nothing else moved. The confined game cannot move it
-/// (the new place's top is only listed, the game folder only read), so the builder chooses, the game takes the choice
-/// (`hello`'s `user`), and the game's own move runs only unconfined (`HOS_SANDBOX=0`). As Windows' gather `user_early`.
-fn user_early(old: &Path, data: Option<&Path>, notes: &mut Vec<String>) -> PathBuf {
-    if journal_pending(old) {
-        return old.to_path_buf();
-    }
-    let Some(data) = data else { return old.to_path_buf() };
-    let dir = data.join("longshot");
-    let _ = std::fs::create_dir_all(&dir);
-    if !dir.is_dir() {
-        return old.to_path_buf();
-    }
-    let listed = |list: &Path| -> Vec<OsString> {
-        std::fs::read(list)
-            .map(|t| {
-                t.split(|c| *c == b'\n')
-                    .filter(|l| !l.is_empty() && *l != b"." && *l != b".." && !l.contains(&b'/'))
-                    .map(|l| OsStr::from_bytes(l).to_owned())
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let gone = |p: &Path| {
-        if p.is_dir() && !p.is_symlink() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) }
-    };
-    let clear_moving = || {
-        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            if e.file_name().as_bytes().starts_with(b".moving-") {
-                let _ = gone(&e.path());
-            }
-        }
-    };
-    // (a move that committed, cut before the old place's entries were all deleted: the new place is the saves' place)
-    let moved = dir.join(".moved-names");
-    if moved.exists() {
-        let mut left = 0;
-        for name in listed(&moved) {
-            let o = old.join(&name);
-            let _ = gone(&o);
-            left += usize::from(o.exists() || o.is_symlink());
-        }
-        if left == 0 {
-            let _ = std::fs::remove_file(&moved);
-            let _ = std::fs::remove_dir(old);
-        }
-        clear_moving();
-        return dir;
-    }
-    // (a move cut before its commit: its copies out of the new place, the old place has every entry)
-    let moving = dir.join(".moving-names");
-    if moving.exists() {
-        for name in listed(&moving) {
-            if old.join(&name).exists() || old.join(&name).is_symlink() {
-                let _ = gone(&dir.join(&name));
-            }
-        }
-        let _ = std::fs::remove_file(&moving);
-    }
-    clear_moving();
-    let entries =
-        std::fs::read_dir(old).into_iter().flatten().flatten().filter(|e| e.file_name() != "save-work").count();
-    if entries == 0 {
-        let _ = std::fs::remove_dir(old.join("save-work"));
-        let _ = std::fs::remove_dir(old);
-        return dir;
-    }
-    notes.push(format!(
-        "sandbox: the saves in {} stay there (the game's move of them to {} runs only unconfined, HOS_SANDBOX=0)",
-        old.display(),
-        dir.display()
-    ));
-    old.to_path_buf()
-}
-
-/// Whether a save's journal is not finished in the user folder `old` (host/hos_main.c `save_work_pending`).
-fn journal_pending(old: &Path) -> bool {
-    match std::fs::read_dir(old.join("save-work")) {
-        Ok(rd) => rd.flatten().any(|e| e.file_name().as_bytes().ends_with(b".journal")),
-        Err(e) => !matches!(e.kind(), std::io::ErrorKind::NotFound),
-    }
-}
-
 /// The program's own files in `game`, its folder: `exe` and the shared objects beside it (`*.so`, `*.so.<n>`), the
 /// files ld.so and `dlopen` map.
 fn program_files(exe: &Path, game: &Path) -> Vec<PathBuf> {
@@ -1188,35 +1098,20 @@ pub fn gather(
     let profile = var(env, "LONGSHOT_PROFILE").map(|p| PathBuf::from(OsStr::from_bytes(trim(p.as_bytes()))));
     let part = |name: &str| profile.as_ref().map(|p| whole(Some(p.join(name).as_os_str()), cwd).unwrap_or_default());
 
-    // (the user folders: --user; else, started with nothing beside image.bin, the folder host/hos_main.c
-    // user_dir_early chooses (the game folder's user/ when it is a link, else $XDG_DATA_HOME/longshot); else user/ in
-    // the working folder)
+    // (the user folder: the builder's choice, crate::user_folder, an older build's user/ moved in already by the
+    // channel's start (crate::channel::Start::of); a game folder's user/ that is a link served by its real folder and
+    // by the link's spelling, which the game names it by: each listed and written in USER_SUBDIRS alone, never the
+    // link itself written)
     let a = args_of(args);
     let beside = a.image.is_none() && (game.join("image.bin").exists() || game.join("data/image.bin").exists());
-    if let Some(u) = &a.user {
-        i.user_dirs.extend(whole(Some(u), if beside { &game } else { cwd }));
-    } else if beside {
-        let old = game.join("user");
-        if old.is_symlink() {
-            // (its real folder, and the link's spelling the game names it by (host/hos_main.c saves_dir): each served
-            // as a user folder, listed and written in USER_SUBDIRS alone, never the link itself written)
-            if let Ok(real) = old.canonicalize() {
-                i.user_dirs.push(real);
-                i.user_dirs.push(old.clone());
-                i.user_said = Some(old);
-            }
-        } else {
-            // (as host/hos_main.c saves_dir: $XDG_DATA_HOME, else ~/.local/share, when a whole path)
-            let data = var(env, "XDG_DATA_HOME")
-                .map(PathBuf::from)
-                .filter(|d| d.is_absolute())
-                .or_else(|| home.as_ref().filter(|h| h.is_absolute()).map(|h| h.join(".local/share")));
-            let chosen = user_early(&old, data.as_deref(), &mut notes);
-            i.user_dirs.push(chosen.clone());
-            i.user_said = Some(chosen);
+    let get = |k: &str| var(env, k).map(OsStr::to_owned);
+    if let Some(u) = crate::user_folder::user_of(program, args, cwd, &get, false, &mut notes) {
+        if u.is_symlink()
+            && let Ok(real) = u.canonicalize()
+        {
+            i.user_dirs.push(real);
         }
-    } else {
-        i.user_dirs.push(cwd.join("user"));
+        i.user_dirs.push(u);
     }
     for u in &i.user_dirs {
         for sub in USER_SUBDIRS {
@@ -1243,13 +1138,12 @@ pub fn gather(
     if let Some(data) = i.xdg_data_home.as_ref().filter(|d| d.join("longshot").is_dir()) {
         let _ = std::fs::create_dir_all(data.join("longshot/nfc"));
     }
-    // (the settings' own folder, made ready by the builder before (crate::settings_folder, once a start). A profile's
-    // is read alone: its file is the builder's to write (the channel's settings_write), and nothing else of the game's
-    // goes there. Without a profile the game writes the game folder's file itself, beside itself then moved over: its
-    // folder written)
+    // (the settings' own folder, made ready by the builder before (crate::settings_folder, once a start), read alone:
+    // its file is the builder's to write (the channel's settings_write), and nothing else of the game's goes there.
+    // Every confined start has a profile (play's and `game`'s); one without would have its settings read, not written)
     let settings_dir = settings.and_then(Path::parent).map(Path::to_path_buf);
     if let Some(dir) = settings_dir.filter(|d| is_dir(d)) {
-        if profile.is_some() { i.read_only.push(dir) } else { i.writable.push(dir) }
+        i.read_only.push(dir);
     }
     let settings = settings.filter(|_| profile.is_some()).map(Path::to_path_buf);
     // (the profile's list, read alone: its switches, order and grants are the builder's to write (the channel's
@@ -1419,8 +1313,6 @@ pub struct Confinement {
     pub private: (i32, i32),
     /// What was done, for the builder's log.
     pub notes: Vec<String>,
-    /// The user folder the builder chose for the game (`Input::user_said`), said in `hello`; `None`: the game's own.
-    pub user: Option<String>,
     vars: Vec<&'static str>,
     /// (the game's variables changed, with their values before: put back by `withdraw`)
     changed: Vec<(&'static str, OsString)>,
@@ -1635,19 +1527,7 @@ fn prepare(
             Ok(())
         });
     }
-    let user = input.user_said.as_ref().and_then(|u| u.to_str().map(str::to_owned));
-    Ok(Confinement {
-        _ruleset: ruleset,
-        on,
-        abi,
-        private: private_said,
-        notes,
-        user,
-        vars,
-        changed,
-        pads_game,
-        files_game,
-    })
+    Ok(Confinement { _ruleset: ruleset, on, abi, private: private_said, notes, vars, changed, pads_game, files_game })
 }
 
 /// The builder's roots for `input` opened ([`served_roots`], [`crate::files_linux::Service`]) and served on a
@@ -1762,7 +1642,6 @@ impl Confinement {
     pub fn said(&self, start: &mut crate::channel::Start) {
         start.landlock = self.abi;
         start.private = Some(self.private);
-        start.user.clone_from(&self.user);
     }
 
     /// The game started: the builder's copies of the game's pads and files ends closed (the game's closing is the
@@ -1778,7 +1657,6 @@ impl Confinement {
         self.on.store(false, std::sync::atomic::Ordering::Relaxed);
         start.landlock = 0;
         start.private = None;
-        start.user = None;
         for v in &self.vars {
             cmd.env_remove(v);
         }
@@ -2181,75 +2059,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// An older build's `user/` in the game folder (no link): the builder chooses where the confined game's saves are,
-    /// finishing or undoing a move the game left cut, and keeps the old place while it holds saves (the confined game
-    /// could not move them: the new place's top is only listed, the game folder only read). Said in `hello`.
+    /// An older build's `user/` in the game folder: moved into the new place by the channel's start (crate::user_folder,
+    /// every start), and the plan serves the place that start chose: the new one once moved, the old one while it holds
+    /// what cannot go.
     #[test]
-    fn an_older_build_s_user_folder_is_kept_where_it_is_and_a_cut_move_settled() {
+    fn the_plan_serves_the_user_folder_the_start_chose() {
         let root = std::env::temp_dir().join(format!("l-sbx-old-user-{}", std::process::id()));
-        let at = |case: &str| {
-            let r = root.join(case);
-            let (home, game) = (r.join("home"), r.join("game"));
-            for d in [&home, &game.join("user/save")] {
-                std::fs::create_dir_all(d).unwrap();
-            }
-            std::fs::write(game.join("image.bin"), "x").unwrap();
-            std::fs::write(game.join("longshot-game-process"), "x").unwrap();
-            std::fs::write(game.join("user/save/slot0"), "old").unwrap();
-            let new = home.join(".local/share/longshot");
-            std::fs::create_dir_all(&new).unwrap();
-            let mut env = Env::new();
-            env.insert("HOME".into(), home.into());
-            (game.canonicalize().unwrap(), new, env)
-        };
         let _ = std::fs::remove_dir_all(&root);
-        let start = |game: &Path, env: &Env| gathered(env, &game.join("longshot-game-process"), &[], game);
+        let (home, game) = (root.join("home"), root.join("game"));
+        for d in [&home, &game.join("user/save")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(game.join("image.bin"), "x").unwrap();
+        std::fs::write(game.join("longshot-game-process"), "x").unwrap();
+        std::fs::write(game.join("user/save/slot0"), "old").unwrap();
+        let game = game.canonicalize().unwrap();
+        let new = home.join(".local/share/longshot");
+        let mut env = Env::new();
+        env.insert("HOME".into(), home.clone().into());
+        let exe = game.join("longshot-game-process");
         let written = |i: &Input, p: &Path| served_roots(i).iter().any(|(a, q, _)| *a == Access::Write && q == p);
-
-        // (saves there: kept, served as the user folder, said, and the note)
-        let (game, new, env) = at("kept");
-        let (i, notes) = start(&game, &env);
-        let old = game.join("user");
-        assert_eq!((i.user_dirs.clone(), i.user_said.clone()), (vec![old.clone()], Some(old.clone())));
-        assert!(written(&i, &old.join("save")) && !written(&i, &new.join("save")), "the old place's saves written");
-        assert!(notes.iter().any(|n| n.contains("stay there")) && old.join("save/slot0").is_file());
-
-        // (a move cut before its commit: its copies out of the new place, the old place kept with every entry)
-        let (game, new, env) = at("cut-before");
+        // (a clash keeps the old place: the plan serves it)
         std::fs::create_dir_all(new.join("save")).unwrap();
-        std::fs::create_dir_all(new.join(".moving-recordings")).unwrap();
-        std::fs::write(new.join(".moving-names"), "save\n").unwrap();
-        let (i, _) = start(&game, &env);
-        assert_eq!(i.user_said.as_deref(), Some(game.join("user").as_path()));
-        assert!(
-            !new.join("save").exists()
-                && !new.join(".moving-names").exists()
-                && !new.join(".moving-recordings").exists()
-        );
-        assert!(game.join("user/save/slot0").is_file(), "the old place untouched");
-
-        // (a move that committed, cut before the old entries went: they go, the new place the saves' place)
-        let (game, new, env) = at("cut-after");
-        std::fs::create_dir_all(new.join("save")).unwrap();
-        std::fs::write(new.join("save/slot0"), "new").unwrap();
-        std::fs::write(new.join(".moved-names"), "save\n").unwrap();
-        let (i, _) = start(&game, &env);
-        assert_eq!(i.user_said.as_deref(), Some(new.as_path()));
-        assert!(!game.join("user").exists() && !new.join(".moved-names").exists());
-        assert_eq!(std::fs::read_to_string(new.join("save/slot0")).unwrap(), "new");
-        assert!(written(&i, &new.join("save")));
-
-        // (an empty old place: gone, the new place chosen; a journal not finished: the old place, nothing touched)
-        let (game, new, env) = at("empty");
-        std::fs::remove_dir_all(game.join("user/save")).unwrap();
-        std::fs::create_dir_all(game.join("user/save-work")).unwrap();
-        assert_eq!(start(&game, &env).0.user_said.as_deref(), Some(new.as_path()));
-        assert!(!game.join("user").exists());
-        let (game, _, env) = at("journal");
-        std::fs::create_dir_all(game.join("user/save-work")).unwrap();
-        std::fs::write(game.join("user/save-work/a.journal"), "j").unwrap();
-        assert_eq!(start(&game, &env).0.user_said.as_deref(), Some(game.join("user").as_path()));
-        assert!(game.join("user/save-work/a.journal").is_file());
+        std::fs::write(new.join("save/launcher-slot"), "theirs").unwrap();
+        let get = |k: &str| var(&env, k).map(OsStr::to_owned);
+        let mut notes = Vec::new();
+        assert_eq!(crate::user_folder::user_of(&exe, &[], &game, &get, true, &mut notes), Some(game.join("user")));
+        let (i, _) = gathered(&env, &exe, &[], &game);
+        assert_eq!(i.user_dirs, vec![game.join("user")]);
+        assert!(written(&i, &game.join("user/save")) && !written(&i, &new.join("save")));
+        // (moved: the plan serves the new place)
+        std::fs::remove_dir_all(new.join("save")).unwrap();
+        assert_eq!(crate::user_folder::user_of(&exe, &[], &game, &get, true, &mut notes), Some(new.clone()));
+        let (i, _) = gathered(&env, &exe, &[], &game);
+        assert_eq!(i.user_dirs, vec![new.clone()]);
+        assert!(written(&i, &new.join("save")) && new.join("save/slot0").is_file() && !game.join("user").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 

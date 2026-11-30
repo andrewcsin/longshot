@@ -90,9 +90,17 @@ pub struct Start {
     /// The settings file (crate::settings_folder, its folder made and its one-time moves and carry done; the sandbox's
     /// plan takes it from here too); `None`: none could be chosen (no working folder).
     pub settings: Option<std::path::PathBuf>,
-    /// The user folder the builder chose and serves the confined game (crate::sandbox_linux `user_early`, Windows'
-    /// gather's); `None`: the game's own choice.
-    pub user: Option<String>,
+    /// The user folder (crate::user_folder: an older build's `user/` moved into it first), every start but the shader
+    /// preparation's; the sandbox's plans serve this one.
+    pub user: Option<std::path::PathBuf>,
+    /// The save folder: the profile's `saves/`, made and tried (crate::user_folder::saves_of); `None`: the user
+    /// folder's.
+    pub saves: Option<std::path::PathBuf>,
+    /// Why the profile's save folder cannot be used: the game says it and does not start (never the user folder's
+    /// saves, which may be another profile's).
+    pub saves_refused: Option<String>,
+    /// What the builder did choosing them (a move of the saves), for the game's log.
+    pub said: Vec<String>,
     /// The builder's sandbox lines, for the game's log (Windows: what it did, and a partial confinement's warning).
     pub note: Vec<String>,
     /// Windows: what the confined game must read before it starts (each a folder, listed, or a file, read).
@@ -107,10 +115,34 @@ pub struct Start {
 
 impl Start {
     /// The start of the game `cmd` starts as the channel knows it before the sandbox: its settings file chosen (its
-    /// folder made and its moves and carry done: crate::settings_folder::for_command).
+    /// folder made and its moves and carry done: crate::settings_folder::for_command), its user folder (an older
+    /// build's moved in) and its save folder (crate::user_folder).
     #[must_use]
     pub fn of(cmd: &std::process::Command) -> Start {
-        Start { settings: crate::settings_folder::for_command(cmd), ..Start::default() }
+        let builder_cwd = std::env::current_dir().unwrap_or_default();
+        let cwd = cmd.get_current_dir().map_or_else(|| builder_cwd.clone(), |d| builder_cwd.join(d));
+        let get = |k: &str| match cmd.get_envs().find(|(n, _)| *n == k) {
+            Some((_, v)) => v.map(std::ffi::OsStr::to_owned),
+            None => std::env::var_os(k),
+        };
+        let args: Vec<std::ffi::OsString> = cmd.get_args().map(std::ffi::OsStr::to_owned).collect();
+        let mut said = Vec::new();
+        let user =
+            crate::user_folder::user_of(std::path::Path::new(cmd.get_program()), &args, &cwd, &get, true, &mut said);
+        let prepare = user.is_none();
+        let (saves, saves_refused) = match crate::user_folder::saves_of(&get) {
+            _ if prepare => (None, None),
+            Ok(s) => (s, None),
+            Err(e) => (None, Some(e)),
+        };
+        Start {
+            settings: crate::settings_folder::for_command(cmd),
+            user,
+            saves,
+            saves_refused,
+            said,
+            ..Start::default()
+        }
     }
 
     /// `hello`'s `result.start`: the fields that say something (an empty list, a 0 ABI, a `None` left out).
@@ -121,10 +153,17 @@ impl Start {
             o.insert("settings".into(), path_json(s));
         }
         if let Some(u) = &self.user {
-            o.insert("user".into(), u.clone().into());
+            o.insert("user".into(), path_json(u));
         }
-        if !self.note.is_empty() {
-            o.insert("note".into(), self.note.clone().into());
+        if let Some(s) = &self.saves {
+            o.insert("saves".into(), path_json(s));
+        }
+        if let Some(r) = &self.saves_refused {
+            o.insert("saves_refused".into(), r.clone().into());
+        }
+        let note: Vec<String> = self.said.iter().chain(&self.note).cloned().collect();
+        if !note.is_empty() {
+            o.insert("note".into(), note.into());
         }
         if !self.needs.is_empty() {
             o.insert("needs".into(), self.needs.clone().into());
@@ -551,6 +590,7 @@ mod tests {
             needs: vec![r"C:\Games\Longshot".into()],
             landlock: 9,
             private: Some((6, 1)),
+            ..Start::default()
         };
         assert_eq!(
             s.json(),

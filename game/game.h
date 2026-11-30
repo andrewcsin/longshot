@@ -627,8 +627,9 @@ int game_builder_file_fd(int op, uint32_t flags, uint32_t mode, const char *path
    not. At the sandbox's start (host/sandbox_windows.c, host/sandbox_linux.c), once */
 int game_builder_connect(void);
 /* What the builder decided for this start, said in its channel's hello (build_core::channel::Start; builder_link.rs): key
-   "settings" (the settings file: host/options_path.c), "user" (Windows: the confined game's user folder: host/hos_main.c
-   user_dir_early), "note" (the builder's sandbox lines, '\n' between), "needs" (Windows: what the confined game must read,
+   "settings" (the settings file: host/options_path.c), "user" (the user folder, an older build's moved
+   in by the builder: host/hos_main.c user_dir_early), "saves" (the profile's save folder, made and tried: host/nn_fs.c
+   hos_save_dir_choose), "saves_refused" (why it cannot be used: the game does not start), "note" (the builder's sandbox lines, '\n' between), "needs" (Windows: what the confined game must read,
    '|' between: host/sandbox_win_plan.h), "landlock" (Linux: the ABI the builder confined the game with), "private" (Linux:
    "<status> <errno>" of the private folders: host/sandbox_linux.c). Into out (cap bytes, NUL-ended): its length, -1 when the
    builder said nothing of it, -2 when it does not fit. The channel is opened at the first ask (said hello); any thread */

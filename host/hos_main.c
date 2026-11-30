@@ -280,365 +280,15 @@ static void call_guest(Ctx *c, uint64_t addr, uint64_t sp, const char *what) {
     call_guest_args(c, addr, sp, what);
 }
 
-/* (longshot) Saves live outside the game folder, so a rebuilt or updated game folder still finds them: on Linux in
-   $XDG_DATA_HOME/longshot (~/.local/share/longshot); on Windows in %APPDATA%\Longshot, the folder the Longshot Launcher gives
-   every build as --user (LongshotLauncher Core/Saves.cs LongshotRoot), so a game started by itself (RecompLauncher, a shortcut)
-   keeps the same saves. The settings file is the one the builder chose and said in its hello (host/options_path.c).
-   A user/ folder beside the executable from before is moved there the first time, entry by entry: each copied whole into the
-   new place, then all renamed to their names, then the move committed, and only then the old entries deleted, so a start cut
-   at any point (the PC lost power, the game killed) leaves every save in the place the next start uses (see SAVES_MOVING).
-   Anything that cannot be moved keeps the old place, and so does any entry of the same name the new place has already (a
-   launcher's saves there: the two are never mixed). --user still wins.
-   (linux) A symbolic link in it, to saves the player keeps elsewhere (a synced folder, another drive), is made again in the
-   new place, to the same folder, and never entered. It was moved as it stood, and one written from where it stood
-   ("../../saves") then named nothing; from another drive it was copied as the folder it names and delete_tree emptied
-   that folder, which is not Longshot's: the next start found the link still here, kept the old place, and showed no
-   saves. A user/ that is a link itself is the player's choice of place, and is used as it is. (Windows) A user\ that is a
-   link or a junction is used as it is too; one in it is not made again, so the old place keeps every entry. */
-static int is_dir(const char *p) {
-    const DWORD a = GetFileAttributesA(p);
-    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
-}
-static int is_link(const char *p) {
-#ifdef _WIN32
-    /* (a symbolic link or a junction: on Windows the move does not make one again, and an entry that has one stays, with the
-       rest: see saves_dir) */
-    const DWORD a = GetFileAttributesA(p);
-    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT);
-#else
-    struct stat st;
-    return lstat(p, &st) == 0 && S_ISLNK(st.st_mode);
-#endif
-}
-#ifdef _WIN32
-static int copy_link(const char *from, const char *to) { (void)from, (void)to; return 0; }   /* (never reached: has_link keeps it) */
-#else
-static const char *move_old, *move_from, *move_new;   /* (the user folder on the move, as realpath names it and as given, and the new place) */
-static int moved_to(char *target, const char *dir) {   /* (a target under dir: named where it will be) */
-    char there[HOS_PATH_CAP];
-    const size_t n = dir && dir[0] == SEP ? strlen(dir) : 0;
-    if (!n || strncmp(target, dir, n) || target[n] != SEP) return 0;
-    snprintf(there, sizeof there, "%s%s", move_new, target + n);
-    snprintf(target, HOS_PATH_CAP, "%s", there);
-    return 1;
-}
-static int copy_link(const char *from, const char *to) {   /* (to what it names, in full; one that names nothing: as written) */
-    char target[HOS_PATH_CAP];
-    if (!realpath(from, target)) {
-        const ssize_t n = readlink(from, target, sizeof target - 1);
-        if (n < 0) return 0;
-        target[n] = 0;
-    }
-    /* (to an entry that moves too: where it will be. One whose entry went first names nothing by now, so its text is
-       checked too: else it named the old place, and only when the folder listed it before the entry) */
-    if (!moved_to(target, move_old)) moved_to(target, move_from);
-    return symlink(target, to) == 0;
-}
-#endif
-#ifdef _WIN32   /* (an entry with a link in it: not moved on Windows, see saves_dir) */
-static int has_link(const char *p) {
-    if (is_link(p)) return 1;
-    if (!is_dir(p)) return 0;
-    char pattern[HOS_PATH_CAP];
-    snprintf(pattern, sizeof pattern, "%s" SEP_S "*", p);
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(pattern, &fd);
-    int found = 0;
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
-            char a[HOS_PATH_CAP];
-            snprintf(a, sizeof a, "%s" SEP_S "%s", p, fd.cFileName);
-            found = has_link(a);
-        } while (!found && FindNextFileA(h, &fd));
-        FindClose(h);
-    }
-    return found;
-}
-#endif
-static int copy_tree(const char *from, const char *to) {
-    if (is_link(from)) return copy_link(from, to);
-    if (!is_dir(from)) {
-        return hos_atomic_copy_file(from, to);   /* (each file whole under its name, or not there) */
-    }
-    if (!CreateDirectoryA(to, NULL) && !is_dir(to)) return 0;
-    char pattern[HOS_PATH_CAP];
-    snprintf(pattern, sizeof pattern, "%s" SEP_S "*", from);
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(pattern, &fd);
-    int ok = 1;
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
-            char a[HOS_PATH_CAP], b[HOS_PATH_CAP];
-            snprintf(a, sizeof a, "%s" SEP_S "%s", from, fd.cFileName);
-            snprintf(b, sizeof b, "%s" SEP_S "%s", to, fd.cFileName);
-            ok = copy_tree(a, b);
-        } while (ok && FindNextFileA(h, &fd));
-        FindClose(h);
-    }
-    return ok;
-}
-static void delete_tree(const char *p) {
-    if (!is_dir(p) || is_link(p)) {   /* (a link goes; what it names stays) */
-        DeleteFileA(p);
-        return;
-    }
-    char pattern[HOS_PATH_CAP];
-    snprintf(pattern, sizeof pattern, "%s" SEP_S "*", p);
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(pattern, &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
-            char a[HOS_PATH_CAP];
-            snprintf(a, sizeof a, "%s" SEP_S "%s", p, fd.cFileName);
-            delete_tree(a);
-        } while (FindNextFileA(h, &fd));
-        FindClose(h);
-    }
-    RemoveDirectoryA(p);
-}
-static int save_work_pending(const char *beside) {
-    char pattern[HOS_PATH_CAP];
-    if (snprintf(pattern, sizeof pattern, "%s" SEP_S "save-work" SEP_S "*.journal", beside) >= (int)sizeof pattern) return 1;
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(pattern, &fd);
-    if (h != INVALID_HANDLE_VALUE) { FindClose(h); return 1; }
-    const DWORD e = GetLastError();
-    return e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND;
-}
-/* (longshot) The move's own names in the new place: an entry copied under ".moving-<name>" until it is whole, then renamed to
-   its name; the names of one move (".moving-names") while it renames them in, renamed ".moved-names" once all are in: the
-   move's commit, after which the old place's entries of those names are deleted. A start that finds ".moved-names" finishes
-   that deletion and uses the new place; one that finds ".moving-names" takes the copies it names out of the new place (the
-   old place still has every entry), and every ".moving-*" left by a cut copy goes. A cut start never leaves the saves in
-   neither place, nor in both with the old place used. */
-#define SAVES_MOVING ".moving-"
-#define SAVES_MOVING_LIST ".moving-names"
-#define SAVES_MOVED_LIST ".moved-names"
-static int saves_list_path(char *out, size_t cap, const char *dir, const char *name) {
-    return snprintf(out, cap, "%s" SEP_S "%s", dir, name) < (int)cap;
-}
-/* (the names of a list, each on its line: fn(arg, name) for each; 0 when it cannot be read) */
-static int saves_each_listed(const char *list, void (*fn)(void *, const char *), void *arg) {
-    FILE *f = fopen(list, "rb");
-    if (!f) return 0;
-    char line[HOS_PATH_CAP];
-    while (fgets(line, sizeof line, f)) {
-        line[strcspn(line, "\r\n")] = 0;
-        if (line[0] && strcmp(line, ".") && strcmp(line, "..") && !strchr(line, '/') && !strchr(line, '\\')) fn(arg, line);
-    }
-    fclose(f);
-    return 1;
-}
-struct saves_pair { const char *old_place, *new_place; int left; };
-static void saves_delete_old(void *arg, const char *name) {   /* (committed: the old place's entry goes) */
-    struct saves_pair *p = (struct saves_pair *)arg;
-    char a[HOS_PATH_CAP];
-    if (snprintf(a, sizeof a, "%s" SEP_S "%s", p->old_place, name) >= (int)sizeof a) return;
-    delete_tree(a);
-    HOS_AF_STEP("saves: an old entry deleted");
-    p->left += GetFileAttributesA(a) != INVALID_FILE_ATTRIBUTES || is_link(a);
-}
-static void saves_undo_copy(void *arg, const char *name) {   /* (not committed: the copy goes, where the old place still has it) */
-    struct saves_pair *p = (struct saves_pair *)arg;
-    char a[HOS_PATH_CAP], b[HOS_PATH_CAP];
-    if (snprintf(a, sizeof a, "%s" SEP_S "%s", p->old_place, name) >= (int)sizeof a ||
-        snprintf(b, sizeof b, "%s" SEP_S "%s", p->new_place, name) >= (int)sizeof b)
-        return;
-    if (GetFileAttributesA(a) != INVALID_FILE_ATTRIBUTES || is_link(a)) delete_tree(b);
-}
-static void saves_clear_moving(const char *dir) {   /* (every .moving-* a cut copy left) */
-    char pattern[HOS_PATH_CAP];
-    if (snprintf(pattern, sizeof pattern, "%s" SEP_S SAVES_MOVING "*", dir) >= (int)sizeof pattern) return;
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(pattern, &fd);
-    if (h == INVALID_HANDLE_VALUE) return;
-    do {
-        char a[HOS_PATH_CAP];
-        if (strncmp(fd.cFileName, SAVES_MOVING, strlen(SAVES_MOVING))) continue;   /* (the posix layer's pattern is loose) */
-        if (snprintf(a, sizeof a, "%s" SEP_S "%s", dir, fd.cFileName) < (int)sizeof a) delete_tree(a);
-    } while (FindNextFileA(h, &fd));
-    FindClose(h);
-}
-/* (an entry, a folder most often, renamed to its name in the new place, on the disk once done: hos_af_move's
-   MOVEFILE_REPLACE_EXISTING is a file's alone on Windows, and none is there to replace) */
-static int saves_rename(const char *from, const char *to) {
-    HOS_AF_STEP("saves: an entry renamed: before");
-    if (!MoveFileExA(from, to, MOVEFILE_WRITE_THROUGH)) return 0;
-#ifndef _WIN32
-    hos_af_sync_folder(to);
-#endif
-    HOS_AF_STEP("saves: an entry renamed: after");
-    return 1;
-}
-static const char *saves_dir(const char *beside);
-/* (longshot) The user folder of a game started with nothing beside its image.bin, chosen at the start, as game_main would
-   choose it. A game the builder confined takes the folder the builder chose and serves (its hello's "user":
-   game_builder_said; build_core::sandbox_linux user_early, sandbox_windows gather's), which keeps an older build's user/
-   where it is while it holds saves: the confined game may write only the folders inside its user folder, never the
-   folder itself, so it cannot move them. Otherwise (HOS_SANDBOX=0) saves_dir's, whose move of an older build's user/ into
-   $XDG_DATA_HOME/longshot or %APPDATA%\Longshot runs here. game_main keeps it; --user, an image named or
-   --prepare-shaders leave the choice to game_main. Its log lines go to the stderr the game was started with: the log is
-   not open yet */
-static void user_dir_early(int argc, char **argv) {
-    static char beside[HOS_PATH_CAP];
-    for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--user") || (i == 1 && !strcmp(argv[i], "--prepare-shaders"))) return;
-        if ((!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--compile-shaders") || hos_prepare_arg_switch(argv[i]) ||
-             hos_settings_arg(argv[i]) == 2) && i + 1 < argc) i++;
-        else if (strcmp(argv[i], "--trace") && !hos_settings_arg(argv[i])) return;   /* (an image named: game_main's choice) */
-    }
-    /* (the builder's choice, said only for a game it confined (hello's "user": build_core::sandbox_linux user_early,
-       sandbox_windows gather's): the confined game moves no saves, which its folders' roots would refuse halfway) */
-#ifdef _WIN32
-    const int chosen = hos_sandbox_in_container() && game_builder_said("user", beside, sizeof beside) > 0;
-#else
-    const int chosen = game_builder_said("user", beside, sizeof beside) > 0;
-#endif
-    if (chosen) {
-        hos_user_dir = beside;
-        return;
-    }
-    char dir[HOS_PATH_CAP], image[HOS_PATH_CAP + 16];
-    const DWORD len = hos_game_path_a(dir, HOS_PATH_CAP);
-    char *slash = len ? strrchr(dir, SEP) : NULL;
-    if (!slash) return;
-    *slash = 0;
-    snprintf(image, sizeof image, "%s" SEP_S "image.bin", dir);
-    if (GetFileAttributesA(image) == INVALID_FILE_ATTRIBUTES) return;
-    snprintf(beside, sizeof beside, "%s" SEP_S "user", dir);
-    hos_user_dir = saves_dir(beside);
-}
-static const char *saves_dir(const char *beside) {
-    static char dir[HOS_PATH_CAP];
-    if (is_link(beside)) return beside;
-    /* (a pending journal belongs with C; let the next save mount finish recovery before moving C) */
-    if (save_work_pending(beside)) return beside;
-#ifdef _WIN32
-    /* (Windows: %APPDATA%\Longshot itself, as the launcher has it; an APPDATA that is no full path: the old place) */
-    const char *appdata = getenv("APPDATA");
-    if (!appdata || !appdata[0] || !(appdata[1] == ':' || (appdata[0] == '\\' && appdata[1] == '\\')) ||
-        snprintf(dir, sizeof dir, "%s\\Longshot", appdata) >= (int)sizeof dir)
-        return beside;
-    CreateDirectoryA(dir, NULL);
-#else
-    const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
-    if (xdg && xdg[0] == '/') snprintf(dir, sizeof dir, "%s", xdg);
-    else if (home && home[0] == '/') {
-        snprintf(dir, sizeof dir, "%s/.local", home);
-        CreateDirectoryA(dir, NULL);
-        snprintf(dir, sizeof dir, "%s/.local/share", home);
-    } else return beside;
-    CreateDirectoryA(dir, NULL);
-    snprintf(dir + strlen(dir), sizeof dir - strlen(dir), "/longshot");
-    CreateDirectoryA(dir, NULL);
-#endif
-    if (GetFileAttributesA(dir) == INVALID_FILE_ATTRIBUTES) return beside;
-    char moving[HOS_PATH_CAP], moved_list[HOS_PATH_CAP];
-    if (!saves_list_path(moving, sizeof moving, dir, SAVES_MOVING_LIST) || !saves_list_path(moved_list, sizeof moved_list, dir, SAVES_MOVED_LIST))
-        return beside;
-    struct saves_pair pair = {beside, dir, 0};
-    /* (a move that committed, cut before the old place's entries were all deleted: the new place is the saves' place) */
-    if (GetFileAttributesA(moved_list) != INVALID_FILE_ATTRIBUTES) {
-        saves_each_listed(moved_list, saves_delete_old, &pair);
-        if (!pair.left) DeleteFileA(moved_list), RemoveDirectoryA(beside);
-        else hos_log("saves: %d of %s's moved entries could not be deleted yet: tried again at the next start", pair.left, beside);
-        saves_clear_moving(dir);
-        return dir;
-    }
-    /* (a move cut before its commit: its copies out of the new place, the old place has every entry) */
-    if (saves_each_listed(moving, saves_undo_copy, &pair)) DeleteFileA(moving);
-    saves_clear_moving(dir);
-    char pattern[HOS_PATH_CAP];
-    snprintf(pattern, sizeof pattern, "%s" SEP_S "*", beside);
-#ifndef _WIN32   /* (copy_link's: Linux only) */
-    char real[HOS_PATH_CAP];
-    move_old = realpath(beside, real), move_from = beside, move_new = dir;
-#endif
-    /* (looked at first, then copied: with an entry the new place has already, the old place is kept, and it keeps them all.
-       Each entry is copied whole under ".moving-<name>"; none is renamed out of the old place, which keeps every entry until
-       the commit. One that cannot go (a copy that fails: a full disk) keeps the old place, and the copies go) */
-    char **names = NULL;
-    size_t n_names = 0, renamed = 0, text_len = 0;
-    int kept = 0;
-    for (int copy = 0; copy < 2 && !kept; copy++) {
-        WIN32_FIND_DATAA fd;
-        HANDLE h = FindFirstFileA(pattern, &fd);
-        if (h == INVALID_HANDLE_VALUE) return dir;
-        do {
-            if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..") || !strcmp(fd.cFileName, "save-work") || kept) continue;
-            char from[HOS_PATH_CAP], to[HOS_PATH_CAP];
-            if (snprintf(from, sizeof from, "%s" SEP_S "%s", beside, fd.cFileName) >= (int)sizeof from ||
-                snprintf(to, sizeof to, "%s" SEP_S SAVES_MOVING "%s", dir, fd.cFileName) >= (int)sizeof to ||
-                strchr(fd.cFileName, '\n') || strchr(fd.cFileName, '\r')) {
-                kept++;
-                continue;
-            }
-            if (!copy) {
-                char there[HOS_PATH_CAP];
-                snprintf(there, sizeof there, "%s" SEP_S "%s", dir, fd.cFileName);
-                kept += GetFileAttributesA(there) != INVALID_FILE_ATTRIBUTES || is_link(there);
-                continue;
-            }
-            void *more = realloc(names, (n_names + 1) * sizeof *names);
-            char *name = more ? _strdup(fd.cFileName) : NULL;
-            if (more) names = (char **)more;
-            if (!name) kept++;
-#ifdef _WIN32
-            else if (has_link(from)) free(name), kept++;   /* (a link is not made again on Windows: the old place keeps all) */
-#endif
-            else if (copy_tree(from, to)) names[n_names++] = name, text_len += strlen(name) + 1;
-            else delete_tree(to), free(name), kept++;
-            HOS_AF_STEP("saves: an entry copied");
-        } while (FindNextFileA(h, &fd));
-        FindClose(h);
-    }
-    /* (the names of this move, then each copy renamed to its name, then the commit) */
-    if (!kept) {
-        char *text = (char *)malloc(text_len + 1);
-        size_t at = 0;
-        for (size_t i = 0; text && i < n_names; i++) at += (size_t)sprintf(text + at, "%s\n", names[i]);
-        if (!text || !hos_atomic_write(moving, text ? text : "", at)) kept++;
-        free(text);
-    }
-    for (size_t i = 0; i < n_names && !kept; i++) {
-        char from[HOS_PATH_CAP], to[HOS_PATH_CAP];
-        snprintf(from, sizeof from, "%s" SEP_S SAVES_MOVING "%s", dir, names[i]);
-        snprintf(to, sizeof to, "%s" SEP_S "%s", dir, names[i]);
-        if (saves_rename(from, to)) renamed++;
-        else kept++;
-    }
-    if (!kept && !hos_af_move(moving, moved_list)) kept++;
-    if (kept) {
-        for (size_t i = 0; i < n_names; i++) {
-            char a[HOS_PATH_CAP];
-            snprintf(a, sizeof a, "%s" SEP_S "%s%s", dir, i < renamed ? "" : SAVES_MOVING, names[i]);
-            delete_tree(a);
-        }
-        DeleteFileA(moving);
-    }
-    for (size_t i = 0; i < n_names; i++) free(names[i]);
-    free(names);
-    if (kept) {
-        hos_log("saves: %d of %s's entries could not go to %s: the saves stay in %s", kept, beside, dir, beside);
-        return beside;
-    }
-    /* (committed: the old place's entries go; one that cannot is deleted at the next start) */
-    saves_each_listed(moved_list, saves_delete_old, &pair);
-    if (!pair.left) DeleteFileA(moved_list);
-    RemoveDirectoryA(beside);
-    if (n_names) {
-        char note[HOS_PATH_CAP];
-        const char *sep = strrchr(beside, SEP);
-        snprintf(note, sizeof note, "%.*s" SEP_S "saves-moved.txt", sep ? (int)(sep - beside) : 0, beside);
-        char text[HOS_PATH_CAP + 160];
-        const int n = snprintf(text, sizeof text, "Longshot's saves are now in\n%s\n\nThey moved there from the user folder that was here.\n", dir);
-        if (n > 0 && (size_t)n < sizeof text) hos_atomic_write(note, text, (size_t)n);
-        hos_log("saves: moved from %s to %s", beside, dir);
-    }
-    return dir;
+/* (longshot) The user folder: the builder's choice, said in its hello (build_core::user_folder, every start, confined or
+   not: --user, else the working folder's user/ for a game started with an image named, else $XDG_DATA_HOME/longshot or
+   %APPDATA%\Longshot, an older build's user/ beside the program moved in by the builder first, its journaled move and
+   its cut states settled there). The game never moves its saves: a confined game could not, and one place decides.
+   Taken before the sandbox (host/sandbox_linux.c, host/sandbox_windows.c): game_main keeps it. Its log lines go to the
+   stderr the game was started with: the log is not open yet */
+static void user_dir_early(void) {
+    static char said[HOS_PATH_CAP];
+    if (game_builder_said("user", said, sizeof said) > 0) hos_user_dir = said;
 }
 
 /* (longshot) What a write of a setting that a kill cut left (host/hos_atomic_file.h), at the start, before the game reads any
@@ -779,9 +429,8 @@ static int narrow_paths_ok(int argc, char **argv) {
    folder's longshot-game, a script), it says so and ends with 1, before it starts anything: a message box on
    Windows, SDL's on Linux (none headless), and stderr. With the channel its hello is said at once, and a builder that
    refuses it or says no start (what it decided: the settings file, the sandbox's word; an older builder) ends the start
-   too: the game never works those out itself (game/game.h game_builder_started). A process in an AppContainer that is not
-   Longshot's (the Test Farm's) is the one other start (docs/dev/reference/sandbox.md). docs/dev/reference/build.md,
-   "Only the builder starts the game" */
+   too: the game never works those out itself (game/game.h game_builder_started). There is no other start, in an
+   AppContainer or not. docs/dev/reference/build.md, "Only the builder starts the game" */
 static int started_by_builder(void) {
     if (bc_claim() == 1) {
         if (game_builder_started()) return 1;
@@ -789,7 +438,6 @@ static int started_by_builder(void) {
         return 0;
     }
 #ifdef _WIN32
-    if (hos_sandbox_in_container()) return 1;
     MessageBoxW(NULL,
                 L"This is a part of Longshot that can't be started by itself.\n\n"
                 L"Start Longshot with Longshot.exe, or from the Longshot Launcher.",
@@ -886,8 +534,8 @@ static int game_main(int argc, char **argv) {
        builder's preparation, which runs no game; HOS_SANDBOX=0 turns it off (the builder works the plan out itself:
        build_core::sandbox_windows::plan) */
     {
-        user_dir_early(argc, argv);    /* (the saves' folder: the builder's choice inside the container, its hello's) */
-        (void)hos_save_dir_choose();   /* (the save folder made before its rule: game_main refuses an unusable one) */
+        user_dir_early();              /* (the user folder: the builder's choice, its hello's) */
+        (void)hos_save_dir_choose();   /* (the save folder: the builder's, its hello's; game_main refuses a refused one) */
         const int sandbox = hos_sandbox_start(argc, argv);
         if (sandbox < 0) return 1;
     }
@@ -948,7 +596,7 @@ static int game_main(int argc, char **argv) {
         if (!strcmp(argv[i], "--romfs") && i + 1 < argc) hos_romfs_dir = argv[++i];
         else if (!strcmp(argv[i], "--compile-shaders") && i + 1 < argc) i++;   /* (taken above) */
         else if (hos_prepare_arg_switch(argv[i]) && i + 1 < argc) i++;         /* (taken above) */
-        else if (!strcmp(argv[i], "--user") && i + 1 < argc) hos_user_dir = argv[++i];
+        else if (!strcmp(argv[i], "--user") && i + 1 < argc) i++;   /* (the builder's choice: user_dir_early) */
         else if (!strcmp(argv[i], "--trace")) hos_trace = 1;
         /* (longshot) a build's last step: no game. Only as the first argument, as the builder starts it
            (build_core::sandbox_linux prepare_run): anywhere else it starts no unconfined run */
@@ -970,7 +618,7 @@ static int game_main(int argc, char **argv) {
         else if (hos_settings_arg(argv[i])) {}
         else if (!image) image = argv[i];
     }
-    static char beside_image[HOS_PATH_CAP], beside_romfs[HOS_PATH_CAP], beside_user[HOS_PATH_CAP];
+    static char beside_image[HOS_PATH_CAP], beside_romfs[HOS_PATH_CAP];
     if (!image) {   /* (longshot) started with nothing, as a game is: everything beside the executable (the builder's folder) */
         char dir[HOS_PATH_CAP];
         const DWORD len = hos_game_path_a(dir, HOS_PATH_CAP);
@@ -980,11 +628,9 @@ static int game_main(int argc, char **argv) {
             SetCurrentDirectoryA(dir);
             snprintf(beside_image, HOS_PATH_CAP, "%s" SEP_S "%s", dir, hos_organized_build() ? "data/image.bin" : "image.bin");
             snprintf(beside_romfs, HOS_PATH_CAP, "%s" SEP_S "romfs", dir);
-            snprintf(beside_user, HOS_PATH_CAP, "%s" SEP_S "user", dir);
             if (GetFileAttributesA(beside_image) != INVALID_FILE_ATTRIBUTES) {
                 image = beside_image;
                 if (!hos_romfs_dir) hos_romfs_dir = beside_romfs;
-                if (!hos_user_dir) hos_user_dir = saves_dir(beside_user);
             }
         }
     }
@@ -1015,10 +661,10 @@ static int game_main(int argc, char **argv) {
         void hos_hle_stats_start(void);
         hos_hle_stats_start();
     }
-    if (!hos_user_dir) hos_user_dir = "user";
-    /* (longshot) The run's save folder (host/save_dir.h): the profile's saves/ (LONGSHOT_PROFILE). An unusable folder is a
-       plain fatal error (the builder makes and tries the profile's folders before it starts the game, and says so itself),
-       and never falls back to the user folder's saves, which may be another profile's */
+    if (!hos_user_dir) hos_user_dir = "user";   /* (no folder said: a start that keeps no saves) */
+    /* (longshot) The run's save folder: the builder's choice, said in its hello (the profile's saves/, made and tried:
+       build_core::user_folder saves_of). One it refused is a plain fatal error, never a fall back to the user folder's
+       saves, which may be another profile's */
     if (!hos_save_dir_choose()) {
         hos_log("fatal: the save folder can't be used: %s", hos_save_dir_refused());
         fprintf(stderr, "longshot: the save folder can't be used: %s\n", hos_save_dir_refused());
@@ -1320,15 +966,14 @@ int main(int argc, char **argv) {
     }
 #ifndef __EMSCRIPTEN__
     // doc: docs/dev/reference/sandbox.md
-    /* (longshot) the game's part of the sandbox (host/sandbox_linux.c), every run: the user folder taken (the builder's
-       choice for a game it confined; else the game's own, its move from an older build's place done: an unconfined run,
-       HOS_SANDBOX=0), the save folder made, then the builder's word checked with the kernel, mods' network routed to the
+    /* (longshot) the game's part of the sandbox (host/sandbox_linux.c), every run: the user and save folders taken (the
+       builder's choice, its hello's), then the builder's word checked with the kernel, mods' network routed to the
        builder and the seccomp filter added, before SDL, the sound or Vulkan start a thread. The builder confined the
        files before the exec. Not for the builder's preparation, which runs no game. HOS_SANDBOX=strict that cannot
        confine ends the start here */
     if (!prepare_shaders) {
-        user_dir_early(argc, argv);
-        (void)hos_save_dir_choose();   /* (the save folder made before its rule: game_main refuses an unusable one) */
+        user_dir_early();
+        (void)hos_save_dir_choose();   /* (the save folder: the builder's, its hello's; game_main refuses a refused one) */
         if (hos_sandbox_start(argc, argv) < 0) return 1;
     }
 #endif

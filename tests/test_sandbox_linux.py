@@ -86,7 +86,7 @@ int main(int argc, char **argv) {
     } else if (!strcmp(argv[1], "bpf")) {
         SbxBpf prog[64];
         const unsigned arch = (unsigned)strtoul(argv[2], NULL, 0);
-        const int n = sbx_seccomp_build_for(arch, prog, 64, argc > 3 && atoi(argv[3]));
+        const int n = sbx_seccomp_build_for(arch, prog, 64, argc > 3 && atoi(argv[3]), argc > 4 && atoi(argv[4]));
         printf("n %d\n", n);
         for (int i = 0; i < n; i++) printf("insn %u %u %u %u\n", prog[i].code, prog[i].jt, prog[i].jf, prog[i].k);
         printf("small %d\n", sbx_seccomp_build(arch, prog, 4));
@@ -494,6 +494,12 @@ def test_bpf(exe):
         check(bpf_run(prog, arch, SOCKET[arch], 1) == ALLOW and bpf_run(prog, arch, nr["execve"]) == ERRNO | EPERM,
               "the rest of the filter as without it on %#x" % arch)
         plain = [tuple(map(int, line.split()[1:])) for line in run(exe, "bpf", arch)[1:-1]]
+        # (netlink: a game that reads its own pads alone; refused to one the builder confined, whose pads it reads)
+        out = run(exe, "bpf", arch, 0, 1)
+        confined = [tuple(map(int, line.split()[1:])) for line in out[1:1 + int(out[0].split()[1])]]
+        check(bpf_run(confined, arch, SOCKET[arch], 16) == ERRNO | EACCES and bpf_run(plain, arch, SOCKET[arch], 16) == ALLOW,
+              "netlink refused to a game the builder confined, allowed to one reading its own pads, on %#x" % arch)
+        check(bpf_run(confined, arch, SOCKET[arch], 1) == ALLOW, "UNIX sockets still allowed on %#x" % arch)
         check(bpf_run(plain, arch, nr["truncate"], 0) == ALLOW, "truncate allowed from ABI 3 on %#x" % arch)
 
 
@@ -674,7 +680,7 @@ def test_source():
     check("hos_broker_main" not in main and "--broker" not in main,
           "no broker process: the game's program is never started as one (the builder serves what it did)")
     start = linux_main.index("hos_sandbox_start(argc, argv) < 0")
-    check(linux_main.index("user_dir_early(argc, argv);") < start, "the user folder chosen (its move done) before the sandbox")
+    check(linux_main.index("user_dir_early();") < start, "the user folder taken (the builder's) before the sandbox")
     check(start < linux_main.index("hos_display_init();") and start < linux_main.index("CreateThread("),
           "the sandbox before SDL and the game's thread")
     check(linux_main.index("hos_options_choose();") < start, "the sandbox after the settings file is chosen")

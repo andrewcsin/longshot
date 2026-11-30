@@ -125,7 +125,8 @@ the libraries it loads do, and no layer of the game's reaches their calls.
   (`~/.cache/longshot/mesa`, `~/.cache/longshot/nvidia`, which the builder names in `MESA_SHADER_CACHE_DIR` and
   `__GL_SHADER_DISK_CACHE_PATH` when neither you nor Steam named one, `build_core::driver_caches`; else the one named),
   AMDVLK's `~/.cache/AMD/VkCache`.
-- **Windows** ([ACLs](#what-keeps-an-acl)): the program folder `bin\`, the drivers' shader caches and DLSS's runtime.
+- **Windows** ([ACLs](#what-keeps-an-acl)): the program's own files (the exe and its DLLs, each alone), the drivers'
+  shader caches and DLSS's runtime.
 
 ### Devices, sockets and the network
 
@@ -142,7 +143,8 @@ gpg-agent's, not anything else in `$XDG_RUNTIME_DIR`. With the Headset row on, a
 ([below](#a-headset)).
 
 **The network** (seccomp, on every kernel): a socket can be made for local connections (`AF_UNIX`: the window's and the
-sound's servers, the builder's pads) and udev's events (`AF_NETLINK`), nothing else: no IPv4, no IPv6, no raw packets, and no `io_uring` (whose sockets would get past the
+sound's servers, the builder's pads), nothing else (udev's events, `AF_NETLINK`, only for a game the builder did not
+confine, which reads its own pads: a confined game opens no controller): no IPv4, no IPv6, no raw packets, and no `io_uring` (whose sockets would get past the
 filter). From ABI 4 Landlock also refuses TCP through a socket the game was handed already open.
 
 The filter is installed with `SECCOMP_FILTER_FLAG_SPEC_ALLOW`: a kernel before 5.16 would otherwise turn on the Spectre
@@ -614,11 +616,12 @@ network) is the builder's channel's.
 
 ### What keeps an ACL
 
-Only what Windows or a driver opens itself as the container, never a folder of the player's: the program folder
-(`bin\`, read: Windows' loader maps the exe and its DLLs), the drivers' shader caches under `%LOCALAPPDATA%` (written:
+Only what Windows or a driver opens itself as the container, never a folder of the player's: the program's own files
+(the exe and the DLLs beside it, each by an ACE of its own, read and run: Windows' loader maps them; not the game folder
+they are in, whose logs, crash records, mods and a portable user folder the builder serves), the drivers' shader caches under `%LOCALAPPDATA%` (written:
 `plan::DRIVER_CACHES`) and DLSS's runtime (`%LOCALAPPDATA%\Longshot\ngx`, `RX_VK_DLSS_DIR` from the real environment; read).
 
-Where the account may not change `bin\`'s permissions, the game does not start, with that reason on its error output;
+Where the account may not change a program file's permissions, the game does not start, with that reason on its error output;
 a drive with no permissions needs no grant. The builder adds each ACE with `SetNamedSecurityInfoW` while it holds the
 folder open with no delete sharing, refuses a reparse point, a short (8.3) name or a real path that is not its own, and
 grants nothing at or above your own folders (the profile, `%APPDATA%`, `%LOCALAPPDATA%`, Windows, Program Files,
@@ -667,7 +670,7 @@ open unless the runtime lets `ALL APPLICATION PACKAGES` in. Not run; until it is
 Windows has no session bus: the game's own SDL keeps the display on there (`SetThreadExecutionState`, in-process).
 
 **When it cannot confine**, the game does not start, and its error output says why (it never starts unconfined but by
-`HOS_SANDBOX=0`, the player's own choice): a Windows without AppContainers (before 8), a program folder (`bin\`) whose
+`HOS_SANDBOX=0`, the player's own choice): a Windows without AppContainers (before 8), a program file (the exe, a DLL) whose
 permissions your account may not change, a game folder on a network share (the container cannot load a program from
 one), a profile's saves on a share, a game folder the builder cannot open, a drive
 with no permissions whose files the confined game then cannot read (above).
@@ -692,7 +695,7 @@ other processes' named objects. To be checked by a run, each with the log's `san
 | **A confined game Windows cannot load** (`0xc0000142`, reported on Windows 11 with an RTX 3060; a player's report on Windows 11 saw it only when started from a subshell with its output redirected) | thought to be the caller's standard handles or console, which the game no longer inherits (the builder gives it its own pipes); not yet confirmed on Windows | the game starts from a redirecting subshell; else `logs\longshot_sandbox.txt`: whether it loaded with extension points off |
 | **The plan** | the builder finds what the game's start would (the user folder, the file of switches, the settings file, the saves); a rule of the game's start it does not follow would grant the wrong folder | the log's `sandbox: allowed ...` lines against a `HOS_SANDBOX=0` run's folders; `sandbox: the plan took N ms` |
 | **The builder's file service** | every file of the player's folders is opened through it; a caller that opens a file another way (a DLL loaded before the layer, an `NtCreateFile` of its own, Rust's `remove_dir_all`) is refused | the log's `sandbox: allowed ... served by the builder` lines; saves, settings, the pipeline cache, screenshots, bug reports and mods work; a second start compiles nothing; `HOS_SANDBOX=0` to compare |
-| **A game folder on NTFS your account may not change, but may read** | `bin\`'s grant is refused: the game does not start, with the reason | the log's `could not be granted ... program folder` |
+| **A game folder on NTFS your account may not change, but may read** | a program file's grant is refused: the game does not start, with the reason | the log's `could not be granted ... program's own file` |
 | **A junction in a written folder that points out of it** | refused by the walk (Wine has no junctions: `tests/test_builder_files_wine.py` cannot make one) | `mklink /J game\cache\esc C:\Windows`; the game's open of `cache\esc\...` is refused |
 | **A FAT32 or exFAT drive** | whether an AppContainer may read a drive with no ACLs at all | the log's `WARNING: files on ... are not protected` and a confined run; else `cannot read` on the error output and no start |
 | **Vulkan**, per vendor (NVIDIA, AMD, Intel) | the loader finds the ICDs through the registry and the DriverStore; a driver may open a device or a registry key a container is not given. A layer registered under `HKCU` (OBS, RTSS) is not read in a container | the renderer starts; `vk:` lines name the device; the frame rate is the unconfined run's |

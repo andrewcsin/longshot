@@ -49,7 +49,8 @@ impl Access {
             Self::Read => 0x1200a9,
             Self::Write => 0x1301bf,
             Self::FileWrite => 0x12019f,
-            Self::FileRead => 0x120089,
+            // (read and run: a file root's ACE is a program file's, the exe or a DLL the loader maps)
+            Self::FileRead => 0x1200a9,
         }
     }
     /// The ACE's inheritance: a folder's to all below it, a file's none.
@@ -58,7 +59,7 @@ impl Access {
     }
 }
 
-/// `p` in the plan's form (host/sandbox_win_plan.h `sbxw_path_norm`): a drive's whole path, `\` separators, one each, no trailing one but a
+/// `p` in the plan's form: a drive's whole path, `\` separators, one each, no trailing one but a
 /// root's, the drive letter upper case, no `.` or `..` part, no part ending in a dot or a space. `None` otherwise.
 pub fn path_norm(p: &str) -> Option<String> {
     let p = p.strip_prefix(r"\\?\").or_else(|| p.strip_prefix("//?/")).unwrap_or(p);
@@ -174,8 +175,6 @@ pub struct Plan {
     pub nup: Option<String>,
     /// What the confined game must read (`needs`, paths joined by `|`; said in `hello`, crate::channel::Start).
     pub needs: Option<String>,
-    /// The user folder the builder chose for the confined game (`user`; said in `hello`, crate::channel::Start).
-    pub user: Option<String>,
     /// TMP and TEMP (`temp`).
     pub temp: Option<String>,
     /// The record's file (`record`).
@@ -223,13 +222,12 @@ pub fn dump_dir_in(local_appdata: Option<&str>) -> Option<String> {
 /// What a grant that failed does to the start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GrantFailed {
-    /// Said and left: a file's (that setting is not kept; the .nup is read through its handle), or a folder's that
-    /// is not there.
+    /// Said and left: a file written in place (that setting is not kept), or a file or folder that is not there.
     Say,
     /// A drive with no ACLs (FAT32, exFAT: ERROR_NOT_SUPPORTED): skipped, the drive noted as not protected from mods,
     /// and the confined game probes that it can read what it needs.
     NoAcls,
-    /// Any other folder's: the confined start ends (the game would not run, or not save).
+    /// Any other's (a folder's, a program file's): the confined start ends (the game would not run, or not save).
     Fail,
 }
 
@@ -237,7 +235,7 @@ pub enum GrantFailed {
 pub fn grant_failed(access: Access, there: bool, err: u32) -> GrantFailed {
     if err == 50 {
         GrantFailed::NoAcls
-    } else if access.is_file() || !there {
+    } else if access == Access::FileWrite || !there {
         GrantFailed::Say
     } else {
         GrantFailed::Fail
@@ -1264,8 +1262,8 @@ mod os {
                     return Err(format!(
                         "{p} could not be granted to the AppContainer (error {e}{})",
                         if e == 5 {
-                            ": this account may not change the program folder's permissions, which Windows needs to load \
-                             the game in the container"
+                            ": this account may not change a program's own file's permissions, which Windows needs to \
+                             load the game in the container"
                         } else {
                             ""
                         }
@@ -1355,7 +1353,6 @@ mod os {
                 s.note.push(line.clone());
             }
             s.needs = needs.split('|').filter(|n| !n.is_empty()).map(str::to_owned).collect();
-            s.user.clone_from(&plan.user);
         }
         let handles = pairs.iter().map(|(_, c)| handle_text(c.as_raw_handle())).collect::<Vec<_>>().join(",");
         let set = [
@@ -1953,7 +1950,23 @@ mod tests {
         assert_eq!(path_norm("c:/Games//Longshot/").as_deref(), Some(r"C:\Games\Longshot"));
         assert_eq!(path_norm(r"\\?\D:\x").as_deref(), Some(r"D:\x"));
         assert_eq!(path_norm(r"C:\").as_deref(), Some(r"C:\"));
-        for bad in [r"\\nas\share", "relative", r"C:\a\..\b", r"C:\a.\b", r"C:\a \b", r"C:\a:b", "C:\\a\"b"] {
+        assert_eq!(path_norm(r"C:\Games\Longshot").as_deref(), Some(r"C:\Games\Longshot"));
+        assert_eq!(path_norm("C:\\Users\\J\u{f6}rg\\x").as_deref(), Some("C:\\Users\\J\u{f6}rg\\x"), "UTF-8 kept");
+        for bad in [
+            r"\\nas\share",
+            "relative",
+            "C:Games",
+            r"C:\a\..\b",
+            r"C:\a\.\b",
+            r"C:\a.\b",
+            r"C:\a \b",
+            r"C:\a:b",
+            "C:\\a\"b",
+            r"C:\Games\*",
+            r"C:\Games\x.",
+            r"C:\Games\x ",
+            "C:\\Games\\a\nb",
+        ] {
             assert_eq!(path_norm(bad), None, "{bad}");
         }
         assert!(under(r"C:\Games\Longshot\bin", r"c:\games"));
@@ -2027,7 +2040,12 @@ mod tests {
         assert_eq!(r(Some(r"C:\Users\p\AppData\Local")).as_deref(), Some(r"C:\Users\p\AppData\Local\Longshot\sandbox"));
         assert_eq!(r(Some("c:/Users/p/AppData/Local/")).as_deref(), Some(r"C:\Users\p\AppData\Local\Longshot\sandbox"));
         assert!(r(None).is_none() && r(Some("")).is_none() && r(Some(r"\\nas\p")).is_none());
-        assert_eq!(grant_failed(Access::FileRead, true, 5), GrantFailed::Say, "the .nup's grant refused: said");
+        assert_eq!(
+            grant_failed(Access::FileRead, true, 5),
+            GrantFailed::Fail,
+            "a program file refused: the start ends"
+        );
+        assert_eq!(grant_failed(Access::FileRead, false, 5), GrantFailed::Say, "a program file not there: said");
         for a in [Access::Read, Access::Write, Access::FileRead] {
             assert_eq!(grant_failed(a, true, 50), GrantFailed::NoAcls, "FAT32/exFAT: skipped, confined anyway");
         }

@@ -134,7 +134,7 @@ impl Req {
     }
 }
 
-/// What a root allows (host/sandbox_win_plan.h `SBXW_READ`...; on Windows a grant's too, [`crate::sandbox_windows`]).
+/// What a root allows (on Windows a grant's too, [`crate::sandbox_windows`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
     /// A folder: read and listed, and what is in it.

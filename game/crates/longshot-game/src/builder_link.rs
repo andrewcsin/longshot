@@ -66,13 +66,14 @@ pub extern "C" fn game_builder_connect() -> core::ffi::c_int {
     });
     core::ffi::c_int::from(ok)
 }
-/// `key` of `hello`'s `start` (build_core::channel::Start) as the host's C takes it, bytes: `settings`, `user` (paths:
-/// a string, or on Linux the array of a path's bytes that are no UTF-8), `note` (its lines joined by `\n`), `needs`
+/// `key` of `hello`'s `start` (build_core::channel::Start) as the host's C takes it, bytes: `settings`, `user`,
+/// `saves` (paths: a string, or on Linux the array of a path's bytes that are no UTF-8), `saves_refused` (a
+/// sentence), `note` (its lines joined by `\n`), `needs`
 /// (its paths joined by `|`, host/sandbox_win_plan.h's form), `landlock` (the ABI's digits), `private` (`<status>
 /// <errno>`). `None` when it is not there or not of its kind.
 fn said_text(start: &Value, key: &str) -> Option<Vec<u8>> {
     let v = start.get(key)?;
-    if matches!(key, "settings" | "user") {
+    if matches!(key, "settings" | "user" | "saves") {
         return match v {
             Value::String(s) => Some(s.clone().into_bytes()),
             Value::Array(a) => a.iter().map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok())).collect(),
@@ -86,6 +87,7 @@ fn said_text(start: &Value, key: &str) -> Option<Vec<u8>> {
     };
     let text = match key {
         "note" => joined("\n"),
+        "saves_refused" => v.as_str().map(str::to_owned),
         "needs" => joined("|"),
         "landlock" => v.as_u64().map(|n| n.to_string()),
         "private" => match v.as_array().map(Vec::as_slice) {

@@ -237,7 +237,6 @@ def sources():
     need("MOVEFILE_WRITE_THROUGH" in header and "fsync(fd)" in header, "the helper moves with MOVEFILE_WRITE_THROUGH and flushes the folder on POSIX")
     sites = {
         "host/nn_hid.c": ("static void mouse_sens_save(void) {", "hos_atomic_write("),
-        "host/hos_main.c": ("static int copy_tree(const char *from, const char *to) {", "hos_atomic_copy_file("),
         # (the game folder's settings from before into a profile: the builder's, checked below; a leftover language.txt is
         # the builder's to move too, build-driver folder.rs settle_language)
     }
@@ -255,8 +254,8 @@ def sources():
         need(call in fn, "%s: %s writes through %s" % (rel, marker, call))
         need(not re.search(r'fopen\([^;]*"w[b+]?"\)', fn), "%s: %s still writes in place with fopen" % (rel, marker))
     main = text("host/hos_main.c")
-    moved = body(main, "static const char *saves_dir(const char *beside) {")
-    need("hos_atomic_write(" in moved and not re.search(r'fopen\([^;]*"w[b+]?"\)', moved), "hos_main.c: saves-moved.txt through the helper")
+    moved = text("builder/crates/build-core/src/user_folder.rs")
+    need('crate::fsx::write_atomic(&game.join("saves-moved.txt")' in moved, "the builder's move: saves-moved.txt written whole")
     recover = body(main, "static void recover_writes(void) {")
     need(recover and "hos_atomic_remove_stale(" in recover, "hos_main.c has recover_writes, which removes the stand-ins of the settings")
     need("hos_atomic_remove_stale(hos_options_file())" in recover, "recover_writes removes the stand-in of the settings file wherever it is (the profile's, the game folder's)")

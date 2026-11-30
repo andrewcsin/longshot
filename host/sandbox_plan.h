@@ -185,7 +185,10 @@ typedef struct { int family; const char *name; int allowed; const char *why; } S
 /* Every family named: the allowed ones are the filter's whole list, every other family is refused with EACCES */
 static const SbxFamily sbx_families[] = {
     {1, "AF_UNIX", 1, "the window (Wayland, X11), the sound (PipeWire, PulseAudio) and the builder's pads"},
-    {16, "AF_NETLINK", 1, "udev's events, for controllers plugged in while the game runs"},
+    /* (a game the builder confined opens no controller (its pads are the builder's: SDL's udev hotplug never starts) and
+       nothing else it loads asks udev for events on its path: Mesa's monitor is for display events the renderer never
+       registers. Allowed only to a game that reads its own pads, one the builder did not confine: deny_netlink) */
+    {16, "AF_NETLINK", 1, "udev's events, for controllers plugged in while a game that reads its own pads runs"},
     {2, "AF_INET", 0, "IPv4: TCP and UDP (Landlock has no UDP right yet)"},
     {10, "AF_INET6", 0, "IPv6: TCP and UDP"},
     {17, "AF_PACKET", 0, "raw packets"},
@@ -260,8 +263,12 @@ static inline uint32_t sbx_truncate_nr(uint32_t arch) { return arch == SBX_ARCH_
    - socket() with a family that is not allowed: EACCES, so a library sees "not permitted" and gives up;
    - the calls sbx_arch_calls names, as it says;
    - with deny_truncate (Landlock below ABI 3), truncate(2): EACCES;
+   - with deny_netlink (the builder confined the game and reads its pads), a netlink socket: EACCES too;
    - anything else: allowed. */
-static inline int sbx_seccomp_build_for(uint32_t arch, SbxBpf *out, int cap, int deny_truncate) {
+static inline int sbx_family_allowed(int i, int deny_netlink) {
+    return sbx_families[i].allowed && !(deny_netlink && sbx_families[i].family == 16);
+}
+static inline int sbx_seccomp_build_for(uint32_t arch, SbxBpf *out, int cap, int deny_truncate, int deny_netlink) {
     SbxCall calls[SBX_CALLS_MAX];
     int ncalls = sbx_arch_calls(arch, calls);
     if (!ncalls) return 0;
@@ -270,7 +277,7 @@ static inline int sbx_seccomp_build_for(uint32_t arch, SbxBpf *out, int cap, int
         calls[ncalls++] = t;
     }
     int allowed = 0;
-    for (int i = 0; i < SBX_FAMILIES; i++) allowed += sbx_families[i].allowed;
+    for (int i = 0; i < SBX_FAMILIES; i++) allowed += sbx_family_allowed(i, deny_netlink);
     const int x32 = arch == SBX_ARCH_X86_64;
     /* the layout: ld arch, jeq arch, ld nr, [jge x32], a jeq a call, ret allow; then the labels:
        L_SOCK ld arg0, jeq family x allowed, ret eacces; L_CLONE and L_UNSHARE ld arg0, and flags, jeq 0;
@@ -300,7 +307,7 @@ static inline int sbx_seccomp_build_for(uint32_t arch, SbxBpf *out, int cap, int
     out[at++] = sbx_insn(SBX_BPF_RET, 0, 0, SBX_RET_ALLOW);
     out[at++] = sbx_insn(SBX_BPF_LD_ABS, 0, 0, SBX_DATA_ARG0);   /* L_SOCK */
     for (int i = 0; i < SBX_FAMILIES; i++)
-        if (sbx_families[i].allowed) out[at] = sbx_insn(SBX_BPF_JEQ, SBX_TO(l_allow), 0, (uint32_t)sbx_families[i].family), at++;
+        if (sbx_family_allowed(i, deny_netlink)) out[at] = sbx_insn(SBX_BPF_JEQ, SBX_TO(l_allow), 0, (uint32_t)sbx_families[i].family), at++;
     out[at++] = sbx_insn(SBX_BPF_RET, 0, 0, SBX_RET_ERRNO | SBX_EACCES);
     out[at++] = sbx_insn(SBX_BPF_LD_ABS, 0, 0, SBX_DATA_ARG0);   /* L_CLONE */
     out[at++] = sbx_insn(SBX_BPF_AND, 0, 0, SBX_CLONE_NS);
@@ -314,7 +321,7 @@ static inline int sbx_seccomp_build_for(uint32_t arch, SbxBpf *out, int cap, int
 #undef SBX_TO
     return at == n ? n : 0;
 }
-static inline int sbx_seccomp_build(uint32_t arch, SbxBpf *out, int cap) { return sbx_seccomp_build_for(arch, out, cap, 0); }
+static inline int sbx_seccomp_build(uint32_t arch, SbxBpf *out, int cap) { return sbx_seccomp_build_for(arch, out, cap, 0, 0); }
 
 /* ---- the private folders: below Landlock ABI 9, the session bus and the user's other local services hidden ----
    Landlock has no right for a pathname socket before ABI 9 (RESOLVE_UNIX), so on an older kernel the game would reach

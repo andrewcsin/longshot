@@ -12,8 +12,11 @@
 
 use super::{Access, PATH_MAX, path_norm, same, under};
 
-/// The most grants a plan holds (`SBXW_GRANTS_MAX`): one past them is dropped, which only denies more.
-pub const GRANTS_MAX: usize = 48;
+/// The most grants a plan holds: one past them is dropped, which only denies more.
+pub const GRANTS_MAX: usize = 96;
+/// The most program files granted (the exe, the renderer, the game's module, SDL, FFmpeg's, Streamline's and DLSS's
+/// DLLs beside them).
+pub const PROGRAM_FILES_MAX: usize = 48;
 /// The most dropped paths a plan says (`SBXW_DROPPED_MAX`).
 pub const DROPPED_MAX: usize = 16;
 /// The mods' items journal's name, in the user folder (game/crates/api/src/services/items.rs).
@@ -31,19 +34,19 @@ pub struct Input {
     /// The game folder is organized (#2708: `data\image.bin`): its diagnostics in `diagnostics\`
     /// ([`game_subdir`]).
     pub organized: bool,
-    /// The folder of the exe and its DLLs (the game folder's `bin\`; the game folder itself for a development build):
-    /// the one folder of the game's that keeps an ACL, read, as Windows' loader reads the exe and its DLLs as the
-    /// container.
+    /// The folder of the exe and its DLLs (the game folder itself; `bin\` in an older layout): never an ACL of its
+    /// own, nor anything at, above or under it but [`Input::program_files`].
     pub program_dir: Option<String>,
+    /// The program's own files: the exe and the DLLs beside it, each read (and run) by an ACE of its own, as Windows'
+    /// loader maps them as the container; not the folder they are in, which holds the game's logs, crash records, mods
+    /// and a portable user folder too.
+    pub program_files: Vec<String>,
     /// The user folder: `--user`, else the one the game chooses (`%APPDATA%\Longshot`), else the game folder's `user\`.
     pub user_dir: Option<String>,
     /// The profile's saves folder (host/save_dir.h): its `save\`, `save-work\` and `modstore\` written.
     pub save_dir: Option<String>,
     /// The settings' own folder, a profile's `settings\` or the game folder's (host/options_path.c).
     pub settings_dir: Option<String>,
-    /// The game writes the settings' folder itself (no profile: the game folder's `settings\`, whose file is not the
-    /// builder's to write): written; else (a profile's, whose file the builder's `settings_write` writes) read alone.
-    pub settings_written: bool,
     /// The profile's profile.json, read alone (its switches, order and grants are the builder's to write: set_mods).
     pub mods_list: Option<String>,
     /// The profile's trust.json: read, never written (the builder's `trust` keeps it).
@@ -297,7 +300,7 @@ pub fn needs_add(list: &mut String, path: &str) -> bool {
 
 /// The plan: the game folder read; its own folders, the user folder's and the drivers' caches written;
 /// the files written in place (the user folder's files_rules::USER_FILES); the settings'
-/// folder ([`Input::settings_written`]); its trust.json read alone; what the game reads from elsewhere (an image, a
+/// folder, read; its trust.json read alone; what the game reads from elsewhere (an image, a
 /// RomFS folder, the player's .nup, the profile's mods, the development mods). The user folder itself is only listed:
 /// the launcher keeps its own `launcher\` there, which the game neither reads nor writes. `false` when it has no grant
 /// of the game folder (without it there is nothing to confine the game to).
@@ -359,17 +362,14 @@ pub fn plan(input: &Input) -> (bool, Grants) {
         Some(s) => p.drop_path(s, "the save folder is not a drive's whole path"),
         None => {}
     }
-    if i.settings_written {
-        p.add(i, i.settings_dir.as_deref(), Access::Write, false, "the settings' folder, its file written whole");
-    } else {
-        p.add(
-            i,
-            i.settings_dir.as_deref(),
-            Access::Read,
-            false,
-            "the settings' folder, read (the builder writes its file: settings_write)",
-        );
-    }
+    // (read alone: the builder writes its file, settings_write. Every confined start has a profile, play's and `game`'s)
+    p.add(
+        i,
+        i.settings_dir.as_deref(),
+        Access::Read,
+        false,
+        "the settings' folder, read (the builder writes its file: settings_write)",
+    );
     p.add(
         i,
         i.mods_list.as_deref(),
@@ -429,13 +429,15 @@ pub fn plan(input: &Input) -> (bool, Grants) {
         }
     }
     p.serving = false;
-    p.add(
-        i,
-        i.program_dir.as_deref().or(game),
-        Access::Read,
-        false,
-        "the program (the exe and its DLLs, which Windows loads as the container)",
-    );
+    for f in i.program_files.iter().take(PROGRAM_FILES_MAX) {
+        p.add(
+            i,
+            Some(f),
+            Access::FileRead,
+            false,
+            "the program's own file (the exe, a DLL: Windows loads it as the container)",
+        );
+    }
     p.guard = [Some(g), i.program_dir.as_deref()].into_iter().flatten().filter_map(path_norm).collect();
     if i.local_appdata.is_some() {
         for c in DRIVER_CACHES {
@@ -458,11 +460,14 @@ mod tests {
         let s = |p: &str| Some(p.to_owned());
         Input {
             game_dir: s(r"C:\Games\Longshot"),
-            program_dir: s(r"C:\Games\Longshot\bin"),
+            program_dir: s(r"C:\Games\Longshot"),
+            program_files: vec![
+                r"C:\Games\Longshot\longshot-game.exe".into(),
+                r"C:\Games\Longshot\longshot_vk.dll".into(),
+                r"C:\Games\Longshot\SDL3.dll".into(),
+            ],
             user_dir: s(r"C:\Users\p\AppData\Roaming\Longshot"),
-            // (no profile: the game folder's settings\, host/options_path.c, which the game writes itself)
             settings_dir: s(r"C:\Games\Longshot\settings"),
-            settings_written: true,
             mods_list: s(r"C:\Users\p\AppData\Roaming\Longshot\profile.json"),
             mods_trust: s(r"C:\Users\p\AppData\Roaming\Longshot\trust.json"),
             mods_dir: s(r"C:\Games\Longshot\mods"),
@@ -513,9 +518,9 @@ mod tests {
         }
         assert!(p.find(r"C:\Users\p\AppData\Roaming\Longshot\launcher").is_none(), "no launcher folder");
         assert!(
-            has(&p, r"C:\Games\Longshot\settings", Access::Write)
+            p.find(r"C:\Games\Longshot\settings").is_none_or(|g| g.access == Access::Read)
                 && p.find(r"C:\Games\Longshot\settings\settings.toml").is_none(),
-            "the settings' folder written, never the file in place"
+            "the settings' folder read alone (the builder writes its file), never the file in place"
         );
         assert!(
             has(&p, r"C:\Users\p\AppData\Roaming\Longshot\profile.json", Access::FileRead),
@@ -548,11 +553,20 @@ mod tests {
                 under(&g.path, r"C:\Users\p\AppData\Local") && !under(&g.path, r"C:\Users\p\AppData\Local\Longshot");
             let acl = local
                 || same(&g.path, r"C:\Users\p\AppData\Local\Longshot\ngx")
-                || same(&g.path, r"C:\Games\Longshot\bin");
+                || i.program_files.iter().any(|f| same(&g.path, f));
             assert_eq!(g.served, !acl, "{}", g.path);
         }
-        let bin = p.find(r"C:\Games\Longshot\bin").unwrap();
-        assert!(bin.access == Access::Read && !bin.served && first.served, "the program folder read by ACL");
+        // (the program's own files, each its own ACE, read and run; never the game folder by ACL)
+        for f in &i.program_files {
+            let g = p.find(f).unwrap_or_else(|| panic!("{f}"));
+            assert!(g.access == Access::FileRead && !g.served && first.served, "{f}: read by an ACE of its own");
+        }
+        assert_eq!(
+            Access::FileRead.mask() & 0x20,
+            0x20,
+            "a file read's ACE runs it too (FILE_EXECUTE: the loader maps it)"
+        );
+        assert!(p.live().all(|g| g.served || !same(&g.path, r"C:\Games\Longshot")), "no ACL on the game folder");
         assert!(
             !p.live().any(|g| i.never.iter().any(|n| under(n, &g.path))),
             "nothing at or above the player's folders"
@@ -569,7 +583,6 @@ mod tests {
     fn a_profile_s_settings_folder_is_read_alone() {
         let mut i = layout();
         i.settings_dir = Some(r"D:\Profiles\two\settings".into());
-        i.settings_written = false;
         let p = made(&i);
         let g = p.find(r"D:\Profiles\two\settings").expect("granted");
         assert!(g.access == Access::Read && g.served, "read, served by the builder (its settings_write writes)");
@@ -587,7 +600,6 @@ mod tests {
             game_dir: Some(r"C:\Games\Longshot".into()),
             user_dir: Some(r"C:\Users\p\AppData\Roaming\Longshot".into()),
             settings_dir: s(r"\settings"),
-            settings_written: false,
             mods_list: s(r"\profile.json"),
             mods_trust: s(r"\trust.json"),
             mods_dir: s(r"\mods"),
@@ -676,8 +688,7 @@ mod tests {
             r"C:\Games\Longshot",
             r"C:\Games",
             r"C:\Games\Longshot\x",
-            r"C:\Games\Longshot\bin",
-            r"C:\Games\Longshot\bin\x",
+            r"C:\Games\Longshot\longshot_vk.dll",
             r"C:\Games\Longshot\cache",
         ] {
             let mut i = layout();
@@ -688,7 +699,7 @@ mod tests {
             assert!(ok, "{at}");
             for g in p.live().filter(|g| !g.served) {
                 assert!(
-                    same(&g.path, r"C:\Games\Longshot\bin") && g.access == Access::Read
+                    i.program_files.iter().any(|f| same(&g.path, f)) && g.access == Access::FileRead
                         || !(under(&g.path, r"C:\Games\Longshot") || under(r"C:\Games\Longshot", &g.path)),
                     "{at}: an ACL {} on {}",
                     g.access.name(),
@@ -704,13 +715,16 @@ mod tests {
             }
             assert!(!p.dropped.is_empty(), "{at}: said");
         }
-        // (a development build: the program folder is the game folder)
+        // (the program folder is the game folder: no ACL on it, the program's files each their own)
         let mut i = layout();
-        i.program_dir = Some(r"C:\Games\Longshot".into());
         i.shader_store = Some(r"C:\Games\Longshot".into());
         let (_, p) = plan(&i);
-        let acl: Vec<_> = p.live().filter(|g| !g.served && same(&g.path, r"C:\Games\Longshot")).collect();
-        assert!(acl.len() == 1 && acl[0].access == Access::Read, "the program's read alone: {acl:?}");
+        assert!(!p.live().any(|g| !g.served && same(&g.path, r"C:\Games\Longshot")), "no ACL on the game folder");
+        let acl: Vec<_> = p.live().filter(|g| !g.served && under(&g.path, r"C:\Games\Longshot")).collect();
+        assert!(
+            acl.len() == i.program_files.len() && acl.iter().all(|g| g.access == Access::FileRead),
+            "the program's files read alone: {acl:?}"
+        );
         // (the plan's own grants there stay: a portable user folder's, the settings', the organized diagnostics\, all
         // the builder's roots, not ACLs)
         let mut i = layout();
@@ -723,7 +737,6 @@ mod tests {
             (r"C:\Games\Longshot\user\save", Access::Write),
             (r"C:\Games\Longshot\cache", Access::Write),
             (r"C:\Games\Longshot\diagnostics\logs", Access::Write),
-            (r"C:\Games\Longshot\settings", Access::Write),
         ] {
             let g = p.find(d).unwrap_or_else(|| panic!("{d} kept"));
             assert!(g.access == a && g.served, "{d}");

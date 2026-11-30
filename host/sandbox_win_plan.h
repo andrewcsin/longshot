@@ -33,49 +33,6 @@ static inline int sbxw_decide(int mode, int in_container, int prepare_only) {
 
 /* ---- paths ---- */
 #define SBXW_PATH_MAX 1024
-/* p made the plan's form into out: '/' made '\', a "\\?\" prefix dropped, no '\' at the end (but a drive's root "C:\"), the
-   drive letter upper-cased. 1, or 0 when it is not a drive's absolute path, has a "." or ".." part, a ':' past the drive's
-   (an alternate stream), a character Windows refuses in a name, or does not fit */
-static inline int sbxw_path_norm(const char *p, char *out, size_t cap) {
-    if (!p || !cap) return 0;
-    if (!strncmp(p, "\\\\?\\", 4) || !strncmp(p, "//?/", 4)) p += 4;
-    const size_t n = strlen(p);
-    if (n < 3 || n >= cap || n >= SBXW_PATH_MAX) return 0;
-    const char d = p[0];
-    if (!((d >= 'A' && d <= 'Z') || (d >= 'a' && d <= 'z')) || p[1] != ':' || (p[2] != '\\' && p[2] != '/')) return 0;
-    size_t k = 0;
-    for (size_t i = 0; i < n; i++) {
-        char c = p[i] == '/' ? '\\' : p[i];
-        const unsigned char u = (unsigned char)c;
-        if (u < 0x20 || c == '"' || c == '<' || c == '>' || c == '|' || c == '*' || c == '?' || (c == ':' && i != 1)) return 0;
-        if (c == '\\' && k && out[k - 1] == '\\') continue;   /* (a doubled separator is one) */
-        out[k++] = c;
-    }
-    out[k] = 0;
-    out[0] = (char)(d >= 'a' && d <= 'z' ? d - 32 : d);
-    while (k > 3 && out[k - 1] == '\\') out[--k] = 0;
-    /* (no "." or ".." part: what the plan grants is what it names) */
-    for (size_t i = 2; i < k; i++) {
-        if (out[i] != '\\') continue;
-        const char *part = out + i + 1;
-        const size_t m = strcspn(part, "\\");
-        if ((m == 1 && part[0] == '.') || (m == 2 && part[0] == '.' && part[1] == '.')) return 0;
-        if (m && (part[m - 1] == '.' || part[m - 1] == ' ')) return 0;   /* (Windows drops these: "a." is "a") */
-    }
-    return 1;
-}
-static inline char sbxw_fold(char c) { return (char)(c >= 'a' && c <= 'z' ? c - 32 : c); }
-/* ---- what a grant allows (the builder's plan's names; build_core::files_rules' roots take them) ---- */
-enum {
-    SBXW_READ = 1,      /* a folder: read, list and run, inherited by what is in it */
-    SBXW_WRITE = 2,     /* a folder: read, write, make and remove (modify), inherited by what is in it */
-    SBXW_FILE_RW = 3,   /* one file: read and write in place, nothing beside it */
-    SBXW_FILE_READ = 4, /* one file: read */
-};
-static inline const char *sbxw_access_name(int a) {
-    return a == SBXW_READ ? "read" : a == SBXW_WRITE ? "write" : a == SBXW_FILE_RW ? "file-write" : a == SBXW_FILE_READ ? "file-read" : NULL;
-}
-static inline int sbxw_access_is_file(int a) { return a == SBXW_FILE_RW || a == SBXW_FILE_READ; }
 /* ---- the confined game's environment, set by the builder ---- */
 #define SBXW_NUP_HANDLE_ENV "LONGSHOT_NUP_HANDLE"       /* (the .nup's handle the builder opened: sbxw_handle_parse) */
 

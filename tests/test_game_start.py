@@ -1,7 +1,7 @@
 """The game's side of play (docs/dev/reference/build.md, "Play: the version folder and the profile", "Only the builder
-starts the game"): the game process refuses a start without the builder's channel (hos_main.c, by source), and the
-profile's paths as the game takes them from LONGSHOT_PROFILE (host/longshot_profile.h: by behaviour; their use in
-hos_main.c and nn_fs.c, by source; the settings file the builder's, options_path.c). No game or GPU required.
+starts the game"): the game process refuses a start without the builder's channel (hos_main.c, by source), the
+profile's paths (host/longshot_profile.h: by behaviour), and the user folder, the save folder and the settings file the
+builder's, its hello's (hos_main.c, nn_fs.c, options_path.c, by source). No game or GPU required.
 
 python -I -B tests/test_game_start.py [--cc gcc]
 """
@@ -56,11 +56,17 @@ def sources():
         raise SystemExit("hos_main.c: Linux's start checks for the builder after it lays the folder out")
     # (the profile: its saves/ the save folder, never the user folder, whatever --user names; its settings.toml the
     # settings file, nothing else naming one)
+    # (the user and save folders are the builder's, its hello's: build_core::user_folder; the game works neither out)
     nn_fs = (ROOT / "host" / "nn_fs.c").read_text(encoding="utf-8")
-    if not re.search(r"if \(longshot_profile_saves\(getenv\(LONGSHOT_PROFILE\)", nn_fs) or "hos_user_named" in nn_fs:
-        raise SystemExit("nn_fs.c: the profile's saves/ is not the save folder, or --user still changes it")
-    if "hos_user_named" in main or "longshot_profile_saves" in main:
-        raise SystemExit("hos_main.c: --user still says it was named, or the profile is still the user folder")
+    choose = nn_fs[nn_fs.index("int hos_save_dir_choose(void) {"):]
+    choose = choose[:choose.index("\n}\n")]
+    if 'game_builder_said("saves"' not in choose or 'game_builder_said("saves_refused"' not in choose or \
+            "LONGSHOT_PROFILE" in choose or "hos_user_named" in nn_fs:
+        raise SystemExit("nn_fs.c: the save folder is not the builder's choice alone (its hello's saves)")
+    if "hos_user_named" in main or "longshot_profile_saves" in main or "saves_dir(" in main or \
+            'game_builder_said("user", said, sizeof said)' not in main:
+        raise SystemExit("hos_main.c: the user folder is not the builder's choice alone (its hello's user), or it "
+                         "still moves saves")
     # (the start slot and the file of switches are the builder's: build_core::game_env's tests)
     for gone in ("load_longshot_env", "profile_start_slot", "longshot_profile_start_slot", '"HOS_START_SLOT"'):
         if gone in main:

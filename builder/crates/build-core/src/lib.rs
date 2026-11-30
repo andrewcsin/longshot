@@ -50,6 +50,7 @@ pub mod sandbox_windows;
 #[cfg(target_os = "linux")]
 pub mod session_bus;
 pub mod settings_folder;
+pub mod user_folder;
 pub mod vulkan;
 
 mod error;

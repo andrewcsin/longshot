@@ -147,6 +147,11 @@ fn the_game_uses_what_hello_says_the_builder_decided() {
     // (a path of bytes that are no UTF-8, as the builder says it on Linux: its bytes)
     assert_eq!(super::said_text(&json!({"settings": [47, 255, 47]}), "settings"), Some(vec![47, 255, 47]));
     assert_eq!(super::said_text(&json!({"settings": [256]}), "settings"), None);
+    // (the user and save folders, paths as the settings are; why the saves cannot be used, a sentence)
+    assert_eq!(super::said_text(&json!({"user": [47, 255]}), "user"), Some(vec![47, 255]));
+    assert_eq!(super::said_text(&json!({"saves": "/p/saves"}), "saves"), Some(b"/p/saves".to_vec()));
+    assert_eq!(super::said_text(&json!({"saves_refused": "no"}), "saves_refused"), Some(b"no".to_vec()));
+    assert_eq!(super::said_text(&json!({"saves_refused": 1}), "saves_refused"), None);
     let (plain, _b) = linked(&["hello"]);
     assert_eq!(plain.said("settings"), None);
     // (a builder whose hello says no start, an older one, is refused: the game never plays on defaults it guessed)

@@ -64,8 +64,9 @@ def test_sources():
     check('game_builder_said("settings"' in (ROOT / "host/options_path.c").read_text(encoding="utf-8") and
           "Start::of(cmd)" in (ROOT / "builder/crates/longshot-builder/src/play.rs").read_text(encoding="utf-8"),
           "host/options_path.c no longer takes the settings file the builder chose (its hello's, build_core::settings_folder)")
-    check("longshot_profile_saves(getenv(LONGSHOT_PROFILE)" in (ROOT / "host/nn_fs.c").read_text(encoding="utf-8"),
-          "host/nn_fs.c no longer takes the profile's saves/")
+    check('game_builder_said("saves"' in (ROOT / "host/nn_fs.c").read_text(encoding="utf-8") and
+          "crate::user_folder::saves_of(" in (ROOT / "builder/crates/build-core/src/channel.rs").read_text(encoding="utf-8"),
+          "host/nn_fs.c no longer takes the profile's saves/ the builder chose (its hello's, build_core::user_folder)")
     main = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
     for body in (main[main.rindex("int main(int argc, char **argv) {"):], main[main.index("static int game_main("):]):
         sandbox = body.index("hos_sandbox_start(argc, argv)")

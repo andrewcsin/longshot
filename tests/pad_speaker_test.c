@@ -137,6 +137,30 @@ int main(int argc, char **argv) {
         puts("pad speaker: each class's mode from the menu's row, its default before, or its switch over both");
         return 0;
     }
+    if (!strncmp(argv[1], "startup", 7)) {   /* (#2677) the renderer arrives after the speaker has opened */
+        const int shared = !strcmp(argv[1], "startup_ride"), explicit_test = !strcmp(argv[1], "startup_test");
+        const int fixed_volume = !strcmp(argv[1], "startup_override");
+        if (shared) vib_owner = &pad_a;
+        hos_pad_speaker_pad(&pad_a, 1);
+        CHECK(hos_pad_speaker_active() && (shared ? riding && !opened : opened == 1));
+        CHECK(volume == (fixed_volume ? 30 : 100));   /* (before the renderer: the switch, or the default) */
+        CHECK(explicit_test ? test_left > 0 : !test_left);   /* (HOS_PAD_SPEAKER_TEST=1 still asks for its tone) */
+        InterlockedExchange(&test_left, 0);
+        second(); hos_pad_speaker_pad(&pad_a, 1);
+        CHECK(!test_left);   /* (still no renderer) */
+        menu_volume = 60;
+        second(); hos_pad_speaker_pad(&pad_a, 1);
+        CHECK(volume == (fixed_volume ? 30 : 60));
+        CHECK(!test_left);   /* (the saved volume is applied silently, not previewed as a menu change) */
+        second(); hos_pad_speaker_pad(&pad_a, 1);
+        CHECK(!test_left);   /* (an unchanged setting stays silent) */
+        menu_volume = 40;
+        second(); hos_pad_speaker_pad(&pad_a, 1);
+        CHECK(volume == (fixed_volume ? 30 : 40));
+        CHECK(fixed_volume ? !test_left : test_left > 0);   /* (later menu changes still preview; the switch still wins) */
+        puts("pad speaker: saved volume loads silently; later changes preview, with explicit tests and overrides kept");
+        return 0;
+    }
     if (!strcmp(argv[1], "menu")) {   /* no switch: the menu's rows alone */
         menu_volume = 60;
         for (int i = 0; i < 12; i++) menu_class[i] = 0;

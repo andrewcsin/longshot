@@ -6,6 +6,8 @@ the pad's sound to its speaker and the one that gives the jack back; the mixer's
 two channels and silence on the voice coils' two; the 40 ms start, the under-run and the trim; the test tone; a pad
 that changes, dies or leaves; the game closing; the menu's Controller speaker page (its rows' values, defaults and
 keys against the host's classes and switches).
+Saved volume is applied silently when the renderer arrives after the endpoint opens; later menu changes still preview,
+on our own stream and RenHDrum's, with the explicit startup test and the volume override kept (#2677).
 
 python -I -B tests/test_pad_speaker.py [--cc gcc]
 """
@@ -35,6 +37,8 @@ def main():
         base = {k: v for k, v in os.environ.items() if k not in SWITCHES}
         for mode, env in (("off", {"HOS_PAD_SPEAKER": "0"}),
                           ("modes", {"HOS_PAD_SPEAKER_UI": "0", "HOS_PAD_SPEAKER_OCARINA": "1", "HOS_PAD_SPEAKER_AGONY": "7"}),
+                          ("startup", {}), ("startup_ride", {}), ("startup_test", {"HOS_PAD_SPEAKER_TEST": "1"}),
+                          ("startup_override", {"HOS_PAD_SPEAKER_VOLUME": "30"}),
                           ("menu", {}), ("ride", {}), ("ride_other", {}), ("wrap", {}), ("reject", {}), ("play", {"HOS_PAD_SPEAKER_VOLUME": "50"}),
                           ("legacy", {"HOS_PAD_SPEAKER_HPF": "0", "HOS_PAD_SPEAKER_LIMITER": "0", "HOS_PAD_SPEAKER_LOW_LATENCY": "0",
                                       "HOS_PAD_SPEAKER_VOLUME": "50"})):

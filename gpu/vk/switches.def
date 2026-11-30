@@ -384,6 +384,7 @@ SW(RX_VK_PLAY_ASK_START_FIRST, kill, bool, "on (library pipelines asked of the s
 SW(RX_VK_PLAY_CACHE, kill, bool, "on (what play makes goes into play cache files; needs pipelineCreationCacheControl)", "0 puts every pipeline play makes into the one pipeline cache, as before the play generations.")
 SW(RX_VK_PLAY_SAVE_START_MB, tune, int, "64 MB (0: any growth, as before)", "Growth of the start's pipeline cache past which it is written again in play.")
 SW(RX_VK_POOL_END_IMPORTED, kill, bool, "off: a pool's start and end are the game pool's", "1 answers a pool's start and end from the import's range rather than the game pool's, as before.")
+SW(RX_VK_POOL_FLAGS, kill, bool, "on: CPU_NO_ACCESS and PHYSICAL pools skip eager captures and GPU-to-CPU write-backs", "=0 treats every pool as CPU-accessible unified memory, as before.")
 SW(RX_VK_POOL_IDLE, tune, int, "8 presents (target_pool::kIdlePresents)", "How many presents a pooled render target may wait unused before it is destroyed.")
 SW(RX_VK_PRECOMPILE, kill, bool, "on in LONGSHOT_RELEASE builds (the builders'), off in development builds", "Turns the shader preparation before the title off (0) or on (1).")
 SW(RX_VK_PRECOMPILE_COMPUTES, tune, enum, "the computes play dispatched plus the shipped list's; every kept one on a first start", "Which compute programs the preparation builds: all, listed, learned or none.")

@@ -45,6 +45,7 @@ static void rb_hazard_locked(uint64_t lo, uint64_t hi) { ++hazards; hazard_lo = 
 static bool wb_leave_out(uint64_t, uint64_t, std::vector<std::pair<uint64_t, uint64_t>>&) { return false; }
 static bool wb_skips_log() { return false; }
 static void wb_skip_note(uint64_t, uint64_t) {}
+static bool pool_flags_skip_writeback(Pool&, uint64_t, uint64_t) { return false; }
 static bool mirror_on() { return mirrors; }
 static void note_in_place_read(bool = false) {}   // (the readback's part wait: tests/test_readback_part.py checks every such read is noted)
 static void early_in_place_write(uint64_t, uint64_t, uint64_t) {}   // (RX_VK_READBACK_EARLY: tests/test_readback_early.py)

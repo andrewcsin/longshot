@@ -7,6 +7,9 @@
 // on the render thread, in the first frame). The table of pools is cheap to keep current (host->gpu_pools: two
 // numbers each) and is refreshed when its generation changes, at a submit.
 #include <cstring>
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -38,6 +41,7 @@
 #include "mirror_budget.h"   // (mirror_budget's rule, by the card)
 #include "mirror_trim.h"
 #include "wb_learn.h"
+#include "pool_flags_policy.h"
 #include "mirror_inherit.h"
 #include "retired_give_back.h"
 #include "sparse_mirror.h"
@@ -110,6 +114,7 @@ struct Pool {
     uint8_t trims = 0;
     uint64_t trim_epoch = 0;   // (the submission its range was last trimmed in)
     bool trimmed = false;
+    bool sieve_visited = false;   // (SIEVE eviction clock hand bit)
     // (longshot) the write-back's diff: what guest memory holds of the pool, in VRAM, and the pages of it known to be so
     VkBuffer shadow = VK_NULL_HANDLE;
     VmaAllocation shadow_alloc = nullptr;
@@ -135,9 +140,29 @@ uint64_t mem_rec_value = 0, mem_completed = 0;   // (the recording being made, a
 
 struct GuestPool {
     uint64_t lo = 0, hi = 0;   // (aligned outwards the same way, so an import covers what the lookup found)
+    uint32_t nvn_flags = 0;
 };
 
+bool pool_flags_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_POOL_FLAGS");
+        const bool v = !e || !*e || !env_value_off(e);
+        logf("vk: NVN2 pool-flag PC hints (RX_VK_POOL_FLAGS) %s", v ? "on" : "off");
+        return v;
+    }();
+    return on;
+}
+int64_t st_wb_pool_flags_skipped = 0;
+uint64_t st_wb_pool_flags_bytes = 0;
+
 std::vector<GuestPool> guest_pools;   // by lo, from the host
+bool pool_flags_skip_writeback(Pool& p, uint64_t wlo, uint64_t whi) {
+    if (!pool_flags_on() || !pool_flags_policy::range_all_gpu_only(wlo, whi, guest_pools)) return false;
+    p.gpu_only = true;
+    st_wb_pool_flags_skipped++;
+    st_wb_pool_flags_bytes += whi - wlo;
+    return true;
+}
 std::atomic<uint64_t> guest_pools_gen{1};   // (bumped when that table is replaced: a span cached without the lock goes stale)
 std::map<uint64_t, Pool> imported;    // by lo, made on first use
 Pool* last_pool = nullptr;            // (the last pool_of hit: draws in a row bind buffers of the same pools)
@@ -658,16 +683,30 @@ void memory_sync() {
     const uint32_t g = host->maps_generation();
     if (g == generation) return;
     generation = g;
-    static thread_local std::vector<std::array<uint64_t, 2>> list(8192);
-    const int n = host->gpu_pools(reinterpret_cast<uint64_t(*)[2]>(list.data()), (int)list.size());
     std::vector<GuestPool> next;
-    next.reserve(n > 0 ? (size_t)n : 0);
-    for (int i = 0; i < n; i++) {
-        if (!list[i][1]) continue;
-        GuestPool p;
-        p.lo = list[i][0] & ~(align - 1);
-        p.hi = (list[i][0] + list[i][1] + align - 1) & ~(align - 1);
-        next.push_back(p);
+    if (host->version >= 30 && host->gpu_pools_flags) {
+        static thread_local std::vector<std::array<uint64_t, 3>> flist(8192);
+        const int n = host->gpu_pools_flags(reinterpret_cast<uint64_t(*)[3]>(flist.data()), (int)flist.size());
+        next.reserve(n > 0 ? (size_t)n : 0);
+        for (int i = 0; i < n; i++) {
+            if (!flist[i][1]) continue;
+            GuestPool p;
+            p.lo = flist[i][0] & ~(align - 1);
+            p.hi = (flist[i][0] + flist[i][1] + align - 1) & ~(align - 1);
+            p.nvn_flags = (uint32_t)flist[i][2];
+            next.push_back(p);
+        }
+    } else {
+        static thread_local std::vector<std::array<uint64_t, 2>> list(8192);
+        const int n = host->gpu_pools(reinterpret_cast<uint64_t(*)[2]>(list.data()), (int)list.size());
+        next.reserve(n > 0 ? (size_t)n : 0);
+        for (int i = 0; i < n; i++) {
+            if (!list[i][1]) continue;
+            GuestPool p;
+            p.lo = list[i][0] & ~(align - 1);
+            p.hi = (list[i][0] + list[i][1] + align - 1) & ~(align - 1);
+            next.push_back(p);
+        }
     }
     std::sort(next.begin(), next.end(), [](const GuestPool& a, const GuestPool& b) { return a.lo < b.lo; });
     {   // (longshot) a line for each pool that came outside the page table's windows, the first 30 of them
@@ -1270,18 +1309,34 @@ void refresh_pool_ranges_locked() {   // (cap_ranges_mu held)
     const uint32_t g = host->maps_generation();
     if (g == pool_cap_gen && captures_made - pool_cap_built < 64) return;   // (and every 64: the old ones out)
     pool_cap_gen = g, pool_cap_built = captures_made;
-    static std::vector<std::array<uint64_t, 2>> list(8192);
-    const int n = host->gpu_pools(reinterpret_cast<uint64_t(*)[2]>(list.data()), (int)list.size());
     std::vector<std::pair<uint64_t, uint64_t>> v;
     std::unordered_map<uint64_t, uint64_t> seen;
-    seen.reserve((size_t)std::max(n, 0));
-    for (int i = 0; i < n; i++) {
-        if (!list[i][1] || list[i][1] > capture_pool_max() || list[i][0] >= (1ull << 40)) continue;
-        auto it = pool_first_seen.find(list[i][0]);
-        const uint64_t first = it != pool_first_seen.end() ? it->second : captures_made;
-        seen[list[i][0]] = first;
-        if (!eager_captures() || captures_made - first < eager_captures())
-            v.push_back({list[i][0] & ~4095ull, (list[i][0] + list[i][1] + 4095) & ~4095ull});
+    const bool use_flags = pool_flags_on();
+    if (host->version >= 30 && host->gpu_pools_flags) {
+        static std::vector<std::array<uint64_t, 3>> flist(8192);
+        const int n = host->gpu_pools_flags(reinterpret_cast<uint64_t(*)[3]>(flist.data()), (int)flist.size());
+        seen.reserve((size_t)std::max(n, 0));
+        for (int i = 0; i < n; i++) {
+            if (!flist[i][1] || flist[i][1] > capture_pool_max() || flist[i][0] >= (1ull << 40)) continue;
+            if (use_flags && pool_flags_policy::is_gpu_only((uint32_t)flist[i][2])) continue;
+            auto it = pool_first_seen.find(flist[i][0]);
+            const uint64_t first = it != pool_first_seen.end() ? it->second : captures_made;
+            seen[flist[i][0]] = first;
+            if (!eager_captures() || captures_made - first < eager_captures())
+                v.push_back({flist[i][0] & ~4095ull, (flist[i][0] + flist[i][1] + 4095) & ~4095ull});
+        }
+    } else {
+        static std::vector<std::array<uint64_t, 2>> list(8192);
+        const int n = host->gpu_pools(reinterpret_cast<uint64_t(*)[2]>(list.data()), (int)list.size());
+        seen.reserve((size_t)std::max(n, 0));
+        for (int i = 0; i < n; i++) {
+            if (!list[i][1] || list[i][1] > capture_pool_max() || list[i][0] >= (1ull << 40)) continue;
+            auto it = pool_first_seen.find(list[i][0]);
+            const uint64_t first = it != pool_first_seen.end() ? it->second : captures_made;
+            seen[list[i][0]] = first;
+            if (!eager_captures() || captures_made - first < eager_captures())
+                v.push_back({list[i][0] & ~4095ull, (list[i][0] + list[i][1] + 4095) & ~4095ull});
+        }
     }
     pool_first_seen.swap(seen);
     cap_ranges_ver++;
@@ -4042,25 +4097,63 @@ void append_capture_copy(std::vector<VkBufferCopy>& runs, const VkBufferCopy& ne
     runs.push_back(next);
 }
 
+/// Enable AVX2 generation scan and zero-allocation staging in mirror_sync (RX_VK_MIRROR_SYNC_FAST=0 to disable).
+bool mirror_sync_fast_on() {
+    static const bool on = !(getenv("RX_VK_MIRROR_SYNC_FAST") && getenv("RX_VK_MIRROR_SYNC_FAST")[0] == '0');
+    return on;
+}
+
+/// Enable SIEVE VRAM mirror eviction (RX_VK_MIRROR_SIEVE=0 to use original LRU sort).
+bool mirror_sieve_on() {
+    static const bool on = !(getenv("RX_VK_MIRROR_SIEVE") && getenv("RX_VK_MIRROR_SIEVE")[0] == '0');
+    return on;
+}
+
 /// The pages of the pool the CPU wrote since its mirror's sync, copied in (the upload command buffer)
 void mirror_sync(Pool& p) {
     late_fix_emit();   // (the late pages' fix, before this copies out of a capture's buffer)
     p.synced_epoch = mirror_epoch;
     p.sync_seg = texture_segment();
+    p.sieve_visited = true;
     mirror_synced.push_back(&p);
-    std::vector<VkBufferCopy> runs;   // (from guest memory)
-    std::map<VkBuffer, std::vector<VkBufferCopy>> cap_runs;   // (from the captures' copies)
+
+    struct CapRunGroup {
+        VkBuffer buf = VK_NULL_HANDLE;
+        std::vector<VkBufferCopy> rs;
+    };
+    static thread_local std::vector<VkBufferCopy> runs;
+    static thread_local std::vector<CapRunGroup> cap_groups;
+    runs.clear();
+    size_t cap_groups_n = 0;
+
     uint64_t run_lo = 0, run_hi = 0;
     const uint64_t end_page = (p.hi + 4095) >> kPageShift;
     const bool note_writes = memory_wb_followed(p.lo, p.hi);   // (wb_learn.h: once a pool, not a page)
-    for (uint64_t page = p.lo >> kPageShift; page < end_page;) {
-        if (region_gen[page / kRegionPages] <= p.synced_gen) {   // (a clean 2 MB region, or its rest when the pool starts in it)
-            page = std::min(end_page, (page / kRegionPages + 1) * kRegionPages);
-            continue;
+    const bool log_live = env_on("RX_VK_LOG_LIVE");
+    const bool protect_bare = protect_bare_on();
+    const bool live_only = sync_live();
+    uint32_t last_cap_gen = 0;
+    CapBuf* last_cap_buf = nullptr;
+    size_t last_group_idx = 0;
+
+    auto find_or_add_cap_group = [&](VkBuffer buf) -> std::vector<VkBufferCopy>& {
+        if (last_group_idx < cap_groups_n && cap_groups[last_group_idx].buf == buf) return cap_groups[last_group_idx].rs;
+        for (size_t i = 0; i < cap_groups_n; i++) {
+            if (cap_groups[i].buf == buf) {
+                last_group_idx = i;
+                return cap_groups[i].rs;
+            }
         }
-        const uint32_t pg = page_gen(page);
-        const bool dirty = pg > p.synced_gen;
-        if (dirty && gpu_page(page)) {   // (diagnostic: see memory_stamp_gpu)
+        if (cap_groups_n == cap_groups.size()) cap_groups.emplace_back();
+        CapRunGroup& g = cap_groups[cap_groups_n];
+        g.buf = buf;
+        g.rs.clear();
+        last_group_idx = cap_groups_n++;
+        return g.rs;
+    };
+
+    auto handle_dirty_page = [&](uint64_t page, uint32_t pg) {
+        if (gpu_page(page)) {   // (diagnostic: see memory_stamp_gpu)
             st_sync_gpu_pages++;
             const CapEntry e0 = cap_entry(page);
             const bool live = !(e0.gen && e0.gen == pg && cap_bufs.count(e0.gen));
@@ -4073,52 +4166,121 @@ void mirror_sync(Pool& p) {
         }
         // (longshot) the CPU wrote this page: in a large binding whose write-back may be left out, the copy below would bring
         // guest memory's stale rest of the page over the GPU's: that binding is written back from now on (wb_learn.h)
+        const bool dirty = true;
         if (dirty && note_writes) memory_note_cpu_access(page << kPageShift, 1ull << kPageShift, true);
-        if (dirty && protect_bare_on() && prot_page_since(page, p.synced_gen)) {   // (the GPU's records kept: see prot_pages)
+        if (protect_bare && prot_page_since(page, p.synced_gen)) {   // (the GPU's records kept: see prot_pages)
             st_prot_kept++;
-            page++;
-            continue;
+            return;
         }
-        if (dirty && !sync_live()) {   // (as a capture took it, if the page was not written since)
+        if (!live_only) {   // (as a capture took it, if the page was not written since)
             const CapEntry e = cap_entry(page);
             if (e.gen && e.gen == pg) {
-                auto b = cap_bufs.find(e.gen);
-                if (b != cap_bufs.end()) {
+                if (e.gen != last_cap_gen) {
+                    last_cap_gen = e.gen;
+                    auto b = cap_bufs.find(e.gen);
+                    last_cap_buf = (b != cap_bufs.end()) ? &b->second : nullptr;
+                }
+                if (last_cap_buf) {
                     const uint64_t ga = std::max(page << kPageShift, p.lo), gb = std::min((page + 1) << kPageShift, p.hi);
-                    append_capture_copy(cap_runs[b->second.buffer],
+                    append_capture_copy(find_or_add_cap_group(last_cap_buf->buffer),
                         {(uint64_t)e.slot * 4096 + (ga - (page << kPageShift)), ga - p.lo, gb - ga});
-                    b->second.last_use = std::max(b->second.last_use, cur_cap_value);
+                    last_cap_buf->last_use = std::max(last_cap_buf->last_use, cur_cap_value);
                     (e.gen == cur_cap_gen ? st_sync_cap_pages : st_sync_old_pages)++;
-                    page++;
-                    continue;
+                    return;
                 }
             }
         }
-        if (dirty) {
-            st_sync_live_pages++;   // (dirty, not in this submit's capture: guest memory as it is now)
-            live_by_pool[p.lo]++;
-            {   // (RX_VK_LOG_LIVE=1: why, 300 lines: the page's generation, its entry's, the newest capture's)
-                static const bool log_live = env_on("RX_VK_LOG_LIVE");
-                static int logged;
-                if (log_live && logged < 300 && (++live_seen % 97) == 0) {
-                    logged++;
-                    const CapEntry e = cap_entry(page);
-                    logf("vk: live page %#llx: gen %u, entry gen %u (buffer %s), current capture %u, pool synced at %u, gen now %u",
-                         (unsigned long long)(page << kPageShift), pg, e.gen,
-                         e.gen ? (cap_bufs.count(e.gen) ? "kept" : "gone") : "-", cur_cap_gen, (unsigned)p.synced_gen, gen_now);
-                }
-            }
-            const uint64_t a = std::max(page << kPageShift, p.lo) - p.lo, b = std::min((page + 1) << kPageShift, p.hi) - p.lo;
-            if (run_hi == a && run_hi) run_hi = b;
-            else {
-                if (run_hi) runs.push_back({run_lo, run_lo, run_hi - run_lo});
-                run_lo = a, run_hi = b;
+        st_sync_live_pages++;   // (dirty, not in this submit's capture: guest memory as it is now)
+        live_by_pool[p.lo]++;
+        {   // (RX_VK_LOG_LIVE=1: why, 300 lines: the page's generation, its entry's, the newest capture's)
+            static int logged;
+            if (log_live && logged < 300 && (++live_seen % 97) == 0) {
+                logged++;
+                const CapEntry e = cap_entry(page);
+                logf("vk: live page %#llx: gen %u, entry gen %u (buffer %s), current capture %u, pool synced at %u, gen now %u",
+                     (unsigned long long)(page << kPageShift), pg, e.gen,
+                     e.gen ? (cap_bufs.count(e.gen) ? "kept" : "gone") : "-", cur_cap_gen, (unsigned)p.synced_gen, gen_now);
             }
         }
-        page++;
+        const uint64_t a = std::max(page << kPageShift, p.lo) - p.lo, b = std::min((page + 1) << kPageShift, p.hi) - p.lo;
+        if (run_hi == a && run_hi) run_hi = b;
+        else {
+            if (run_hi) runs.push_back({run_lo, run_lo, run_hi - run_lo});
+            run_lo = a, run_hi = b;
+        }
+    };
+
+    if (mirror_sync_fast_on()) {
+#if defined(__AVX2__)
+        const __m256i bias = _mm256_set1_epi32((int)0x80000000u);
+        const __m256i thresh = _mm256_xor_si256(_mm256_set1_epi32((int)p.synced_gen), bias);
+#endif
+        for (uint64_t page = p.lo >> kPageShift; page < end_page;) {
+            const uint64_t r = page / kRegionPages;
+            const uint64_t reg_end = std::min(end_page, (r + 1) * kRegionPages);
+            if (region_gen[r] <= p.synced_gen) {
+                page = reg_end;
+                continue;
+            }
+            const uint32_t rf = load_u32(region_full[r]);
+            uint32_t* chunk = gen_chunks[page / kChunkPages].get();
+            if (rf > p.synced_gen) {
+                for (uint64_t q = page; q < reg_end; q++) {
+                    const uint32_t pg = std::max(chunk ? load_u32(chunk[q % kChunkPages]) : 0u, rf);
+                    handle_dirty_page(q, pg);
+                }
+                page = reg_end;
+                continue;
+            }
+            if (!chunk) {
+                page = reg_end;
+                continue;
+            }
+            uint64_t q = page;
+#if defined(__AVX2__)
+            for (; q + 32 <= reg_end; q += 32) {
+                const uint32_t* base = &chunk[q % kChunkPages];
+                const __m256i m0 = _mm256_cmpgt_epi32(_mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(base + 0)), bias), thresh);
+                const __m256i m1 = _mm256_cmpgt_epi32(_mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(base + 8)), bias), thresh);
+                const __m256i m2 = _mm256_cmpgt_epi32(_mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(base + 16)), bias), thresh);
+                const __m256i m3 = _mm256_cmpgt_epi32(_mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(base + 24)), bias), thresh);
+                const __m256i any = _mm256_or_si256(_mm256_or_si256(m0, m1), _mm256_or_si256(m2, m3));
+                if (!_mm256_testz_si256(any, any)) {
+                    const __m256i ms[4] = {m0, m1, m2, m3};
+                    for (int k = 0; k < 4; k++) {
+                        uint32_t bits = (uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(ms[k]));
+                        while (bits) {
+                            const unsigned lane = (unsigned)__builtin_ctz(bits);
+                            bits &= bits - 1u;
+                            const uint64_t pq = q + (uint64_t)k * 8u + lane;
+                            handle_dirty_page(pq, load_u32(chunk[pq % kChunkPages]));
+                        }
+                    }
+                }
+            }
+#endif
+            for (; q < reg_end; q++) {
+                const uint32_t pg = load_u32(chunk[q % kChunkPages]);
+                if (pg > p.synced_gen) handle_dirty_page(q, pg);
+            }
+            page = reg_end;
+        }
+    } else {
+        for (uint64_t page = p.lo >> kPageShift; page < end_page;) {
+            if (region_gen[page / kRegionPages] <= p.synced_gen) {   // (a clean 2 MB region, or its rest when the pool starts in it)
+                page = std::min(end_page, (page / kRegionPages + 1) * kRegionPages);
+                continue;
+            }
+            const uint32_t pg = page_gen(page);
+            if (pg > p.synced_gen) handle_dirty_page(page, pg);
+            page++;
+        }
     }
     if (run_hi) runs.push_back({run_lo, run_lo, run_hi - run_lo});
-    for (const auto& [buf, rs] : cap_runs) {
+    for (size_t i = 0; i < cap_groups_n; i++) {
+        const VkBuffer buf = cap_groups[i].buf;
+        const std::vector<VkBufferCopy>& rs = cap_groups[i].rs;
+        if (rs.empty()) continue;
         GprofSpan gp(upload_command_buffer(), "msync copies (CPU pages from a capture -> mirror)");
         gp.items = (int)rs.size();
         vkCmdCopyBuffer(upload_command_buffer(), buf, p.mirror, (uint32_t)rs.size(), rs.data());
@@ -4379,7 +4541,8 @@ BufferRef gpu_buffer(uint64_t gpu, uint64_t size) {
     std::lock_guard lk(pools_mu);
     Pool* p = pool_of(guest, size);
     if (!p) return {};
-    if (p->last_value < mem_rec_value) p->last_value = mem_rec_value;   // (in use: not given back under it, imports_give_back)
+    if (p->last_value < mem_rec_value) p->last_value = mem_rec_value;
+    p->sieve_visited = true;   // (in use: not given back under it, imports_give_back)
     note_in_place_read();   // (the pool itself, read by the GPU where the caller's work runs)
     return {p->buffer, guest - p->lo, size, p->address + (guest - p->lo)};
 }
@@ -4589,6 +4752,8 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
         Pool* p = tl.p;
         const uint64_t off = guest - p->lo;
         if (p->last_value < mem_rec_value) p->last_value = mem_rec_value;
+        if (!std::atomic_ref<bool>(p->sieve_visited).load(std::memory_order_relaxed))
+            std::atomic_ref<bool>(p->sieve_visited).store(true, std::memory_order_relaxed);
         if (!mirror_on() || !mirror_upload || p->mstate == Pool::MIRROR_REFUSED || p->mstate == Pool::MIRROR_WANTED) {
             note_in_place_read(!mirror_upload);
             return remember({p->buffer, off, size, 0});
@@ -4618,6 +4783,7 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
     if (!p) return {};
     tl = {p, pools_gen.load(std::memory_order_relaxed)};
     if (p->last_value < mem_rec_value) p->last_value = mem_rec_value;
+    p->sieve_visited = true;
     const uint64_t off = guest - p->lo;
     if (!mirror_on() || !mirror_upload || p->mstate == Pool::MIRROR_REFUSED) {
         if (written) note_direct_write(*p, off, size);
@@ -4690,11 +4856,13 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
         // Field on an RTX 3060 Ti, 68 -> 18 MB written back a frame). Learned, not a plain size cap: the CPU does read
         // some large ones (wb_learn.h)
         const uint64_t wlo = p->lo + off, whi = p->lo + std::min(off + size, p->hi - p->lo);
-        static thread_local std::vector<std::pair<uint64_t, uint64_t>> keep;
-        if (!wb_leave_out(wlo, whi, keep)) writebacks.push_back({p, off, whi - p->lo});
-        else {
-            for (const auto& [klo, khi] : keep) writebacks.push_back({p, klo - p->lo, khi - p->lo});
-            if (wb_skips_log()) wb_skip_note(wlo, whi);
+        if (!pool_flags_skip_writeback(*p, wlo, whi)) {
+            static thread_local std::vector<std::pair<uint64_t, uint64_t>> keep;
+            if (!wb_leave_out(wlo, whi, keep)) writebacks.push_back({p, off, whi - p->lo});
+            else {
+                for (const auto& [klo, khi] : keep) writebacks.push_back({p, klo - p->lo, khi - p->lo});
+                if (wb_skips_log()) wb_skip_note(wlo, whi);
+            }
         }
         rb_hazard_locked(p->lo + off, p->lo + std::min(off + size, p->hi - p->lo));   // (memory_rb_refresh)
     }
@@ -4880,15 +5048,46 @@ void mirrors_give_back(uint64_t want_bytes) {   // (pools_mu held)
     // the budget meanwhile is read in system memory, slower, not wrong
     std::vector<Pool*> idle;
     uint64_t kept_bytes = 0;
-    for (auto& [lo, p] : imported)
-        if (p.mstate == Pool::MIRROR_ON && mirror_epoch - p.synced_epoch > kIdleEpochs && p.last_value <= mem_completed) {
-            if (p.gpu_only || p.gpu_written) kept_bytes += p.hi - p.lo;
-            else idle.push_back(&p);
+    if (mirror_sieve_on()) {
+        for (auto& [lo, p] : imported) {
+            if (p.mstate == Pool::MIRROR_ON && mirror_epoch - p.synced_epoch > kIdleEpochs && p.last_value <= mem_completed) {
+                if (p.gpu_only || p.gpu_written) {
+                    kept_bytes += p.hi - p.lo;
+                } else if (mirror_epoch - p.synced_epoch > kLongIdle) {
+                    told(p, "idle");
+                    mirror_free(p);
+                }
+            }
         }
-    std::sort(idle.begin(), idle.end(), [](const Pool* a, const Pool* b) { return a->synced_epoch < b->synced_epoch; });
-    for (Pool* p : idle) {
-        const bool long_idle = mirror_epoch - p->synced_epoch > kLongIdle;
-        if (long_idle || mirror_bytes + want_bytes > mirror_budget()) told(*p, long_idle ? "idle" : "idle, for room"), mirror_free(*p);
+        static uint64_t sieve_hand = 0;
+        if (mirror_bytes + want_bytes > mirror_budget() && !imported.empty()) {
+            const size_t max_probes = imported.size() * 2 + 1;
+            auto it = imported.lower_bound(sieve_hand);
+            if (it == imported.end()) it = imported.begin();
+            for (size_t probes = 0; probes < max_probes && mirror_bytes + want_bytes > mirror_budget(); probes++) {
+                Pool& p = it->second;
+                auto next_it = std::next(it);
+                if (next_it == imported.end()) next_it = imported.begin();
+                sieve_hand = next_it->first;
+                if (p.mstate == Pool::MIRROR_ON && mirror_epoch - p.synced_epoch > kIdleEpochs && p.last_value <= mem_completed &&
+                    !p.gpu_only && !p.gpu_written) {
+                    if (p.sieve_visited) p.sieve_visited = false;
+                    else told(p, "idle, for room (sieve)"), mirror_free(p);
+                }
+                it = next_it;
+            }
+        }
+    } else {
+        for (auto& [lo, p] : imported)
+            if (p.mstate == Pool::MIRROR_ON && mirror_epoch - p.synced_epoch > kIdleEpochs && p.last_value <= mem_completed) {
+                if (p.gpu_only || p.gpu_written) kept_bytes += p.hi - p.lo;
+                else idle.push_back(&p);
+            }
+        std::sort(idle.begin(), idle.end(), [](const Pool* a, const Pool* b) { return a->synced_epoch < b->synced_epoch; });
+        for (Pool* p : idle) {
+            const bool long_idle = mirror_epoch - p->synced_epoch > kLongIdle;
+            if (long_idle || mirror_bytes + want_bytes > mirror_budget()) told(*p, long_idle ? "idle" : "idle, for room"), mirror_free(*p);
+        }
     }
     static int64_t logged_at;
     if (st_mirrors_freed / 16 != logged_at) {
@@ -6132,6 +6331,12 @@ void memory_end_submission(VkCommandBuffer cmd, uint64_t part) {
         if (++n % 600 == 0) {
             wb_learn_report();
             if (wb_skips_log()) wb_skips_report();
+            if (st_wb_pool_flags_skipped) {
+                logf("vk: pool flags skipped %lld write-backs (%.1f MB in GPU-only pools)",
+                     (long long)st_wb_pool_flags_skipped, st_wb_pool_flags_bytes / 1048576.0);
+                st_wb_pool_flags_skipped = 0;
+                st_wb_pool_flags_bytes = 0;
+            }
             static int64_t l_old;
             logf("vk: mirror syncs (600 submits): %lld dirty pages from their submits' captures, %lld from earlier ones', "
                  "%lld from guest memory as it was at the replay; %zu captures kept; %lld pages the GPU wrote copied over "

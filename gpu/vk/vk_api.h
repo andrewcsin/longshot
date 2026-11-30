@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 29
+#define MKWVK_API_VERSION 30
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
 typedef struct MkwVkMonitor {
     char id[512];             /* opaque persistent preference; never a runtime handle or list index */
@@ -282,6 +282,8 @@ typedef struct MkwVkHost {
     int (*monitor_count)(void);
     int (*monitor_info)(int index, struct MkwVkMonitor *out);
     void (*monitor_select)(const char *id);
+    /* Version 30: NVN2 memory pools with their NVNmemoryPoolFlags ({guest start, size, flags} each; returns count). */
+    int (*gpu_pools_flags)(uint64_t (*out)[3], int max);
 } MkwVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */

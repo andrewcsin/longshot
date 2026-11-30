@@ -30,7 +30,6 @@
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
 uint64_t hos_hostcall(const char *name, void (*fn)(Ctx *, void *), void *user);   /* hos_hostcall.c */
-void hos_gpu_track(uint64_t guest, uint64_t size, int on);                          /* nvdrv.c */
 
 /* ---- calling convention: arguments from the guest registers ---- */
 #define NV(name) static void n_##name(Ctx *c, void *u_)
@@ -165,6 +164,7 @@ int nvn_gpu_write(uint64_t gpu, const void *src, uint64_t n) {
         if (!d) return 0;
         memcpy(d, s, k);
         HOS_WRITTEN(d, (size_t)k);
+        hos_gpu_note_host_write((uint64_t)(d - A64_MEM), k);
         s += k, gpu += k, n -= k;
     }
     return 1;
@@ -310,7 +310,7 @@ NV(nvnMemoryPoolInitialize) {
     gw(b->mem, o->size);   /* (longshot: the storage lies in guest memory) */
     o->mem = b->mem;
     o->gpu = b->mem;
-    hos_gpu_track(o->gpu, o->size, 1);   /* (the CPU's writes to it reach the renderer through write watch) */
+    hos_gpu_track_flags(o->gpu, o->size, o->flags, 1);   /* (the CPU's writes to it reach the renderer through write watch) */
     rx_nvn_pool_created(o->gpu, o->size);
     void hos_prompts_pool(uint64_t mem, uint64_t size);   /* (longshot, prompts.c: the button prompts' textures, changed in place) */
     hos_prompts_pool(o->mem, o->size);
@@ -350,7 +350,7 @@ NV(nvnMemoryPoolFinalize) {
         InterlockedIncrement(&vmap_gen);
         ReleaseSRWLockExclusive(&vmap_lock);
     } else if (o->mem) {
-        hos_gpu_track(o->gpu, o->size, 0);
+        hos_gpu_track_flags(o->gpu, o->size, o->flags, 0);
         void hos_prompts_pool_gone(uint64_t mem);   /* (longshot, prompts.c: the prompts' textures no longer written there) */
         hos_prompts_pool_gone(o->mem);
     }

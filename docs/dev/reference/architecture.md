@@ -205,7 +205,7 @@ retranslate evicted ones as needed. Normal launches don't perform the compaction
   for the disk with its virtual core held, and the threads behind it, the main thread among them, wait too: on a 16 GB
   PC with the game on a hard drive, frames of 100-500 ms while playing. So a host thread at nice 19
   ([`host/code_warm.c`](../../../host/code_warm.c), `HOS_CODE_WARM`) reads a byte of each cached page of the process's
-  executable mappings every 2 s, and the kernel reclaims other memory first. Its `code:` line in the log, once a minute,
+  main executable's mappings every 2 s, and the kernel reclaims other memory first. Its `code:` line in the log, once a minute,
   says how much code it keeps and what a pass costs.
 - **Game-specific hooks** are gated on the game's build ID, never matched by guest address alone. For example, MKW's
   hooks check `hos_game_is_mkw`.

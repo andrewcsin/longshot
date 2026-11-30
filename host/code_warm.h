@@ -3,6 +3,7 @@
 #ifndef HOS_CODE_WARM_H
 #define HOS_CODE_WARM_H
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 static inline int hos_code_warm_hex(const char **p, char end, uint64_t *out) {
@@ -20,21 +21,18 @@ static inline int hos_code_warm_hex(const char **p, char end, uint64_t *out) {
     return 1;
 }
 
-/* One line of /proc/self/maps: 1 for an executable mapping of a file ("r-xp" and a path: the game's code, the renderer's,
-   the libraries'), its range in *lo, *hi; 0 for anything else (data, anonymous code, [vdso], a line it cannot read) */
-static inline int hos_maps_exec_line(const char *line, uint64_t *lo, uint64_t *hi) {
+/* Select executable mappings of /proc/self/exe by device and inode, even if its path was renamed or deleted. */
+static inline int hos_maps_exec_line(const char *line, unsigned int dev_major, unsigned int dev_minor, uint64_t inode,
+                                     uint64_t *lo, uint64_t *hi) {
     const char *p = line;
     uint64_t a, b;
     if (!hos_code_warm_hex(&p, '-', &a) || !hos_code_warm_hex(&p, ' ', &b) || b <= a) return 0;
     if (strncmp(p, "r-xp ", 5)) return 0;
     p += 5;
-    /* (then the offset, the device, the inode and the path: an inode of 0 is no file) */
-    for (int field = 0; field < 3; field++) {
-        while (*p && *p != ' ') p++;
-        while (*p == ' ') p++;
-        if (field == 1 && p[0] == '0' && p[1] == ' ') return 0;
-    }
-    if (*p != '/') return 0;
+    unsigned int maj, min;
+    unsigned long long ino;
+    if (!inode || sscanf(p, "%*s %x:%x %llu", &maj, &min, &ino) != 3 ||
+        maj != dev_major || min != dev_minor || ino != inode) return 0;
     *lo = a, *hi = b;
     return 1;
 }

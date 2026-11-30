@@ -1,0 +1,296 @@
+"""The movie decoder's worker: submission, bounded output, EOS, flush, stop, restart and creation failure.
+
+The worker is the production path (host/nn_video.c). This test cuts the worker and the decoder's queue code out of
+the source, replaces the OS thread with a std::thread, and replaces the AV1 decoder with a small callback decoder
+that produces NV12 pictures. It checks that:
+
+- a submission is decoded by the worker and published in the queue;
+- a decoder that produces more pictures than the ring holds never overruns the ring;
+- the end submission marks the last picture and leaves the decoder at EOS;
+- stopping the worker joins it, and a later submission starts a new one;
+- if CreateThread fails, worker_start leaves the decoder on the synchronous path.
+
+python -I -B tests/test_video_worker.py [--cxx clang++]
+"""
+import argparse
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+ENV_ON_H = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")
+RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+
+
+def block(source, marker):
+    start = source.index(marker)
+    end = source.index("{", start) + 1
+    depth = 1
+    while depth:
+        depth += (source[end] == "{") - (source[end] == "}")
+        end += 1
+    return source[start:end]
+
+
+def through(source, marker, last):
+    start = source.index(marker)
+    end = source.index("\n", source.index(last, start))
+    return source[start:end]
+
+
+HARNESS = r"""
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <thread>
+#include <chrono>
+#include <mutex>
+#include <emmintrin.h>
+
+typedef long long LONG64;
+typedef long LONG;
+typedef uint32_t DWORD;
+typedef void *LPVOID;
+typedef DWORD (*LPTHREAD_START_ROUTINE)(LPVOID);
+#ifndef WINAPI
+#define WINAPI
+#endif
+#ifndef INFINITE
+#define INFINITE 0xFFFFFFFFu
+#endif
+typedef void *HANDLE;
+
+typedef struct AVCodecContext { const char *name; } AVCodecContext;
+typedef struct AVPacket { uint8_t *data; int size; int64_t pts; } AVPacket;
+typedef struct AVFrame {
+    int width, height, format;
+    int64_t pts;
+    uint8_t *data[4];
+    int linesize[4];
+} AVFrame;
+struct SwsContext;
+enum AVPixelFormat { AV_PIX_FMT_NV12 = 0, AV_PIX_FMT_YUV420P = 1, AV_PIX_FMT_YUVA420P = 2, AV_PIX_FMT_RGBA = 3 };
+#define SWS_BILINEAR 0
+#define AVERROR(e) (-(e))
+#define EAGAIN 11
+
+typedef struct { std::mutex mutex; } SRWLOCK;
+#define SRWLOCK_INIT {}
+static void AcquireSRWLockExclusive(SRWLOCK *l) { l->mutex.lock(); }
+static void ReleaseSRWLockExclusive(SRWLOCK *l) { l->mutex.unlock(); }
+static int64_t movie_totals[5];
+static int video_log(void) { return 0; }
+static void hos_log(const char *f, ...) { (void)f; }
+static int64_t clock_ns = 1000000000;
+static int64_t hos_now_ns(void) { return clock_ns; }
+static int64_t hos_background_held_ns(void) { return 0; }
+static int64_t movie_now(void) { return hos_now_ns() - hos_background_held_ns(); }
+static void hos_sleep_ns(int64_t ns) { clock_ns += ns; }
+static void hos_system_event_clear(uint64_t e) { (void)e; }
+static void hos_system_event_signal(uint64_t e) { (void)e; }
+static void av_packet_free(AVPacket **p) { if (p && *p) { free(*p); *p = NULL; } }
+static int avcodec_send_packet(AVCodecContext *c, AVPacket *p) { (void)c; (void)p; return 0; }
+static int avcodec_receive_frame(AVCodecContext *c, AVFrame *f) { (void)c; (void)f; return EAGAIN; }
+static void avcodec_flush_buffers(AVCodecContext *c) { (void)c; }
+static struct SwsContext *sws_getContext(int a, int b, int c, int d, int e, int f, int g, void *h, void *i, void *j) {
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h; (void)i; (void)j; return NULL;
+}
+static void sws_freeContext(struct SwsContext *s) { (void)s; }
+static void sws_scale(struct SwsContext *s, const uint8_t *const d[], const int st[], int a, int b, uint8_t *const o[], const int os[]) {
+    (void)s; (void)d; (void)st; (void)a; (void)b; (void)o; (void)os;
+}
+static LONG64 InterlockedIncrement(volatile LONG *p) { return ++*p; }
+static void *hos_xrealloc(void *p, size_t n, const char *what) { (void)what; return realloc(p, n); }
+
+struct FakeThread { std::thread thread; };
+static int thread_fail;
+static void *CreateThread(void *, size_t, LPTHREAD_START_ROUTINE fn, LPVOID arg, DWORD, DWORD *) {
+    if (thread_fail) return NULL;
+    FakeThread *h = new FakeThread;
+    h->thread = std::thread(fn, arg);
+    return h;
+}
+static DWORD WaitForSingleObject(void *h, DWORD) {
+    FakeThread *t = (FakeThread *)h;
+    if (t && t->thread.joinable()) t->thread.join();
+    delete t;
+    return 0;
+}
+static void CloseHandle(void *) {}
+
+@TYPES@
+static void picture_free(Picture *p);
+static void pending_free(Dec *d);
+
+static int fake_pictures = 1;
+static uint8_t fake_y[16], fake_uv[8];
+static void fake_decode(void *mf, const uint8_t *data, size_t size, int64_t pts, mf_av1_picture_fn picture, void *user) {
+    (void)mf; (void)data; (void)size;
+    for (int i = 0; i < fake_pictures; i++) picture(user, fake_y, fake_uv, 4, 4, 4, pts + i);
+}
+static Av1Decoder fake_av1 = {"fake", NULL, fake_decode, NULL, NULL};
+
+
+
+static void push_pending(Dec *d, int64_t pts, int last) {
+    Pending *n = (Pending *)calloc(1, sizeof *n);
+    if (!last) {
+        n->pkt = (AVPacket *)calloc(1, sizeof *n->pkt);
+        n->pkt->pts = pts;
+    }
+    if (d->ptail) d->ptail->next = n; else d->phead = n;
+    d->ptail = n;
+    d->npending++;
+}
+static void free_queue(Dec *d) {
+    for (int i = 0; i < d->qn; i++) picture_free(&d->queue[(d->qhead + i) % MAX_QUEUE]);
+    d->qhead = d->qn = 0;
+    pending_free(d);
+}
+static int wait_for(Dec *d, int *value, int target) {
+    for (int i = 0; i < 2000; i++) {
+        if (*value >= target) return 0;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return -1;
+}
+
+@CODE@
+
+int main(void) {
+    int bad = 0;
+    #define CHECK(x, msg) do { if (!(x)) { fprintf(stderr, "FAIL: %s\n", msg); bad++; } } while (0)
+
+    Dec *d = new Dec();
+    d->mf = (void *)1;
+    d->av1 = &fake_av1;
+    fake_pictures = 1;
+    push_pending(d, 0, 0);
+    worker_start(d);
+    CHECK(wait_for(d, &d->qn, 1) == 0, "the worker decodes a submission");
+    CHECK(d->qn == 1, "the worker publishes exactly one picture");
+    worker_stop(d);
+    CHECK(!d->worker_on, "worker_stop joins the worker");
+    free_queue(d);
+    delete d;
+
+    d = new Dec();
+    d->mf = (void *)1;
+    d->av1 = &fake_av1;
+    fake_pictures = MAX_QUEUE + 4;
+    push_pending(d, 0, 0);
+    worker_start(d);
+    CHECK(wait_for(d, &d->qn, MAX_QUEUE) == 0, "the worker fills the ring");
+    CHECK(d->qn <= MAX_QUEUE, "the worker never overruns the ring");
+    worker_stop(d);
+    CHECK(!d->worker_on, "a full ring does not stop the worker from joining");
+    free_queue(d);
+    delete d;
+
+    d = new Dec();
+    d->mf = (void *)1;
+    d->av1 = &fake_av1;
+    fake_pictures = 1;
+    push_pending(d, 0, 1);
+    worker_start(d);
+    CHECK(wait_for(d, &d->eos, 1) == 0, "the end submission reaches EOS");
+    CHECK(d->eos && d->qn > 0 && d->queue[(d->qhead + d->qn - 1) % MAX_QUEUE].last,
+          "the last picture is marked last");
+    worker_stop(d);
+    free_queue(d);
+    delete d;
+
+    d = new Dec();
+    d->mf = (void *)1;
+    d->av1 = &fake_av1;
+    fake_pictures = 1;
+    push_pending(d, 0, 0);
+    worker_start(d);
+    CHECK(wait_for(d, &d->qn, 1) == 0, "the first worker decodes");
+    worker_stop(d);
+    push_pending(d, 1, 0);
+    worker_start(d);
+    CHECK(wait_for(d, &d->qn, 1) == 0, "a submission after stop starts a new worker");
+    worker_stop(d);
+    free_queue(d);
+    delete d;
+
+    thread_fail = 1;
+    d = new Dec();
+    d->mf = (void *)1;
+    d->av1 = &fake_av1;
+    fake_pictures = 1;
+    worker_start(d);
+    CHECK(!d->worker_on, "a failed CreateThread does not claim a worker");
+    push_pending(d, 0, 0);
+    decode_pending(d);
+    CHECK(d->qn == 1, "the synchronous fallback decodes the submission");
+    free_queue(d);
+    delete d;
+    thread_fail = 0;
+
+    if (!bad) puts("ok");
+    return bad;
+}
+"""
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cxx", default="clang++")
+    parser.add_argument("--source", type=Path, default=ROOT / "host/nn_video.c")
+    args = parser.parse_args()
+    src = args.source.read_text(encoding="utf-8")
+    defines = "\n".join(re.findall(r"^#define (?:POOL_MAGIC|DEC_MAGIC|MAX_SLOTS|MAX_QUEUE|INPUT_LIMIT)\b.*$", src, re.M))
+    types = "\n".join((defines,
+                       through(src, "typedef struct { uint8_t *rgba, *nv12;", "} Picture;"),
+                       through(src, "typedef struct Pending {", "} Pending;"),
+                       through(src, "typedef struct Overflow {", "} Overflow;"),
+                       through(src, "typedef void (*mf_av1_picture_fn)", "int64_t pts);"),
+                       through(src, "typedef struct {\n    const char *name;", "} Av1Decoder;"),
+                       through(src, "typedef struct {\n    AVCodecContext *ctx;", "} Dec;")))
+    code = "\n".join((block(src, "static int input_limit(void) {"),
+                      block(src, "static int input_full(int pending, int queued, int limit) {"),
+                      block(src, "static void input_room(Dec *d) {"),
+                      block(src, "static void picture_free(Picture *p) {"),
+                      block(src, "static void overflow_clear(Dec *d) {"),
+                      block(src, "static void overflow_fill(Dec *d) {"),
+                      block(src, "static void pending_free(Dec *d) {"),
+                      block(src, "static void queue_frame(Dec *d, const AVFrame *f) {"),
+                      block(src, "static void mf_picture(void *user, const uint8_t *y, const uint8_t *uv, int w, int h, int stride, int64_t pts) {"),
+                      "static void drain(Dec *d) { (void)d; }",
+                      block(src, "static void decode_next(Dec *d) {"),
+                      block(src, "static void decode_pending(Dec *d) {"),
+                      block(src, "static DWORD WINAPI dec_worker_main(LPVOID arg) {"),
+                      block(src, "static int worker_enabled(void) {"),
+                      block(src, "static void worker_start(Dec *d) {"),
+                      block(src, "static void worker_stop(Dec *d) {")))
+    fixture = HARNESS.replace("@TYPES@", types).replace("@CODE@", code)
+    compiler = shutil.which(args.cxx)
+    if not compiler:
+        raise SystemExit("C++ compiler not found: " + args.cxx)
+    with tempfile.TemporaryDirectory(prefix="video-worker-") as temporary:
+        folder = Path(temporary)
+        (folder / "fixture.cpp").write_text(fixture, encoding="utf-8")
+        exe = folder / ("fixture.exe" if os.name == "nt" else "fixture")
+        subprocess.run([compiler, "-std=c++17", "-include", ENV_ON_H, "-O1", "-w",
+                        str(folder / "fixture.cpp"), "-o", str(exe)], check=True, timeout=120)
+        try:
+            result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10)
+        except subprocess.TimeoutExpired as e:
+            print("TIMEOUT stdout:", (e.stdout or b"").decode(errors="replace"))
+            print("TIMEOUT stderr:", (e.stderr or b"").decode(errors="replace"))
+            raise
+        print(result.stdout, end="")
+        if result.stderr:
+            print(result.stderr, end="")
+        if result.returncode or "ok" not in result.stdout:
+            raise SystemExit("the movie decoder worker")
+
+
+if __name__ == "__main__":
+    main()

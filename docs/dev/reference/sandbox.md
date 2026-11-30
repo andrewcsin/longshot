@@ -35,8 +35,9 @@ builder: `PR_SET_PDEATHSIG` on Linux, the builder's kill-on-close job on Windows
 - **Linux**, from Landlock ABI 1: the builder finds the folders and files and makes the rules
   (`builder/crates/build-core/src/sandbox_linux.rs`, a port of `host/sandbox_plan.h`'s rules), adds them to a ruleset
   before it forks, and between the fork and the exec makes [the private folders](#the-private-folders) (below ABI 9),
-  sets `no_new_privs` and restricts the child to the ruleset. The game is told `LONGSHOT_SANDBOX_BY_BUILDER=<ABI>`,
-  checks with the kernel that it is confined (the root folder is refused to it), and only adds its seccomp filter. A
+  sets `no_new_privs` and restricts the child to the ruleset. The game is told the ABI in its channel's `hello`
+  ([build](build.md#the-games-channel-to-its-builder), `start.landlock`), checks with the kernel that it is confined (the
+  root folder is refused to it), and only adds its seccomp filter. A
   start the builder could not confine (the log says why) leaves the game's files open, and a player's script held.
 - **Windows**: the builder runs the game's program once for its plan alone, then starts the game in its AppContainer
   and serves it its files and pads ([below](#windows)).
@@ -59,10 +60,12 @@ The log says, near its top, what was done: one `sandbox: allowed ...` line per r
 then `sandbox: confined` or what was not.
 
 A mod's author runs it under the rules players run it under: the sandbox is the default. Nor can `longshot_env.txt` set
-the variables the builder sets for the confined game (`LONGSHOT_BUILDER_PIPES`,
-`LONGSHOT_PADS_FD`, `LONGSHOT_FILES_FD`, `LONGSHOT_SANDBOX_NOTE`, `LONGSHOT_SANDBOX_USER`, `LONGSHOT_NUP_HANDLE`, `LONGSHOT_SANDBOX_NEEDS`,
-`LONGSHOT_SANDBOX_BY_BUILDER`, `LONGSHOT_SANDBOX_PRIVATE`, `LONGSHOT_CRASH_BLOCK`; `HOS_ENV_FILE`'s file cannot
-either) or the control bridge's (`HOS_CONTROL*`).
+the variables the builder sets for the confined game (`LONGSHOT_BUILDER_PIPES`, `LONGSHOT_PADS_FD`, `LONGSHOT_FILES_FD`,
+`LONGSHOT_NUP_HANDLE`, `LONGSHOT_CRASH_BLOCK`, and any `LONGSHOT_SANDBOX_*`; `HOS_ENV_FILE`'s file cannot either) or the
+control bridge's (`HOS_CONTROL*`). Those are only what the game needs before its channel's `hello`: everything else the
+builder decided (the settings file, the confined game's user folder, its sandbox notes, what it must read, the Landlock
+ABI and the private folders' status) is said in `hello`'s answer ([build](build.md#the-games-channel-to-its-builder)),
+never in the environment.
 
 **When something stops working only with the sandbox on**, run once with `HOS_SANDBOX=0`: if that fixes it, the game needs
 a folder, a file or a device the rules do not give. Report it with both logs.
@@ -303,7 +306,8 @@ the builder then trusts: each op holds what it is given to its own rule.
   `settings/` folder, and has none on either system: it is read alone. The folder's other writes are the builder's
   before the start (`build_core::settings_folder`): the folder made, an older `settings.ini` at the profile's top moved
   into it once, and a game folder's `longshot_options.ini` from before copied once to `settings/settings.ini` when the
-  profile has no settings yet (what `host/options_path.c` does for a game started without the builder). Without a
+  profile has no settings yet; the builder then tells the game its file in `hello` (`start.settings`), and the game
+  chooses, moves and copies nothing (`host/options_path.c`). Without a
   profile the game folder's `settings/` stays written: its file is the game's own to write. The single files the
   game writes while it runs keep their narrow grant, written in place, nothing made or removed beside them: the
   profile's `profile.json` (the Mods tab's list, the mods loader), the mods' items journal (`longshot_mod_items.txt`,
@@ -460,7 +464,7 @@ is not written; on its own, it means the game found no PulseAudio folder, not th
 
 **Whole or not at all.** The builder first does every step in a throwaway child that ends before its exec; one that
 fails there leaves nothing behind, the builder's log says why (`unshare` refused, with the system's word on user
-namespaces, or the step's error), and the game starts without them (`LONGSHOT_SANDBOX_PRIVATE` hands the reason to the
+namespaces, or the step's error), and the game starts without them (the builder's `hello` says the reason, `start.private`, for the
 game's held text). Only when the trial made the whole namespace is the game's own child given the plan. The game takes
 the private folders as in place only when `/proc/self/mountinfo` shows their tmpfs on every hidden folder.
 
@@ -630,7 +634,7 @@ whoever reads the builder's, in order per stream).
 there keep the container out, and its opens succeed at once. The game starts confined, but files on that drive are **not
 protected from mods** (nothing there can keep a program out), and the log and the Mods tab's first line say so plainly:
 `sandbox: WARNING: files on E: are not protected from mods ...`; a player's script mods run, with that warning. The
-confined game first checks it can read what it needs (`LONGSHOT_SANDBOX_NEEDS`: the game folder, the user folder, a
+confined game first checks it can read what it needs (its `hello`'s `start.needs`: the game folder, the user folder, a
 RomFS folder or an image from elsewhere, the `.nup` when no handle carries it), through its file layer; when one is
 refused it ends at once (exit 72, the path on its error output), and the start with it: it is never started again
 unconfined (move the game to an NTFS drive, or `HOS_SANDBOX=0`).

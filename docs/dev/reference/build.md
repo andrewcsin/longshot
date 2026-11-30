@@ -460,7 +460,7 @@ flag, a length that is not what came, a datagram cut) or a message over 1 MiB cl
 
 ```text
 game    {"id":1,"op":"hello","v":1}
-builder {"id":1,"ok":true,"result":{"v":1,"builder":"<stamp>","ops":["hello","profile","set_mods","restart","cancel", ...]}}
+builder {"id":1,"ok":true,"result":{"v":1,"builder":"<stamp>","ops":["hello","profile","set_mods","restart","cancel", ...],"start":{...}}}
 game    {"id":2,"op":"set_mods","args":{"mods":[{"id":"a","on":false}]}}
 builder {"id":2,"ok":true,"result":{}}
 builder {"id":3,"ok":false,"code":"refused","text":"..."}
@@ -469,7 +469,17 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
 ```
 
 - The first request is `hello` (`v` the version the game speaks, 1; `id` optional): its answer has the version, the
-  builder's stamp and `ops`, the built-in ops and the ones the hook serves.
+  builder's stamp and `ops`, the built-in ops and the ones the hook serves, and `start`, what the builder decided for
+  this start (`build_core::channel::Start`), so the game works none of it out again: `settings` (the settings file,
+  `build_core::settings_folder`: the profile's `settings/settings.toml`, else the game folder's `settings/`, its folder
+  made and an older Longshot's files moved and copied in once, before the start; `host/options_path.c` takes it),
+  `user` (Windows: the user folder the builder serves the confined game, `host/hos_main.c` `user_dir_early`), `note`
+  (the builder's sandbox lines for the game's log), `needs` (Windows: what the confined game must read before it
+  starts), `landlock` and `private` (Linux: the ABI the builder confined the game with and what became of the private
+  folders, which the game takes only with the kernel's word, [sandbox](sandbox.md)). A key the builder decided nothing
+  of is left out. The game asks for `hello` at its first need of these, before `game_init` (game/game.h
+  `game_builder_said`); what it needs before `hello` (the channel's, the pads' and the files' ends, the crash block)
+  stays in its environment.
 - Built in: `hello`; `profile` (the folder, and `name`, `color`, `version`, `game`, `start_slot`, `upscalers`, `mods`);
   `set_mods`; `restart` (`args.build`, true or false: the builder notes it and answers `build`, whether it builds first;
   the game then exits normally and the builder starts it again, [as above](#building-again-for-the-game)); `cancel` (`args.id`: stops that
@@ -523,8 +533,8 @@ Every start of the game is the builder's, so every one has a channel:
 - `longshot-builder game`: a play's channel, every op served (`longshot-builder`'s `play::open_channel`, with
   `build_driver::channel::serve`) for the profile `LONGSHOT_PROFILE` names, which it needs, so a developer's run is
   served as a player's is.
-- The build's shader preparation (`--prepare-shaders`): a channel that answers `hello` and nothing else
-  (`build_core::channel::hello_only`).
+- The build's shader preparation (`--prepare-shaders`): a channel that answers `hello` (its `start` the settings file
+  alone, whose `compile_shaders=` the preparation reads) and nothing else (`build_core::channel::hello_only`).
 
 The game's `hello` carries the stamp of the builder that built it (`host/version.c`'s `LONGSHOT_BUILD_STAMP`, from the
 record's `stamp.builder`: the build compiles it into `version.c` alone). `play`'s channel refuses another builder's game,

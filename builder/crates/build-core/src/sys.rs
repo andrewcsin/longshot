@@ -98,21 +98,25 @@ pub fn hidden_console() {
 /// not sent twice). Elsewhere, [`std::process::Command::status`].
 pub fn run_game(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
     crate::driver_caches::apply(cmd);
-    imp::run_game(cmd, &mut |_| {}, None)
+    imp::run_game(cmd, &mut |_| {}, None, &crate::channel::SharedStart::default())
 }
 
 /// [`run_game`], `started` told the game's process id once it is started (play's crash watch: its records are found
-/// by it, and on Linux its cgroup's out-of-memory count is read then).
+/// by it, and on Linux its cgroup's out-of-memory count is read then). `start`: the channel's [`crate::channel::Start`],
+/// which the sandbox fills with its part before the game starts (what it confined, its notes; the game reads them in
+/// `hello`).
 pub fn run_game_with(
     cmd: &mut std::process::Command,
     started: &mut dyn FnMut(u32),
     block: Option<&crate::crash_block::Block>,
+    start: Option<&crate::channel::SharedStart>,
 ) -> std::io::Result<std::process::ExitStatus> {
     crate::driver_caches::apply(cmd);
     if let Some(b) = block {
         b.prepare(cmd);
     }
-    imp::run_game(cmd, started, block)
+    let own = crate::channel::SharedStart::default();
+    imp::run_game(cmd, started, block, start.unwrap_or(&own))
 }
 
 /// Windows: `text` in a message box titled `title` (an error's icon when `error`), until the player closes it: true
@@ -138,6 +142,7 @@ mod imp {
         cmd: &mut std::process::Command,
         started: &mut dyn FnMut(u32),
         block: Option<&crate::crash_block::Block>,
+        start: &crate::channel::SharedStart,
     ) -> std::io::Result<std::process::ExitStatus> {
         use std::sync::atomic::{AtomicI32, Ordering};
         /// The game's pid while it runs, 0 otherwise.
@@ -167,6 +172,11 @@ mod imp {
                 "sandbox: HOS_SANDBOX=strict and the builder could not confine the game: it does not start",
             ));
         }
+        // (said in hello, which the game asks as soon as it runs: before the start)
+        let said = || start.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(s) = &sandbox {
+            s.said(&mut said());
+        }
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => match sandbox.take() {
@@ -179,7 +189,7 @@ mod imp {
                     tracing::warn!(
                         "sandbox: the game did not start confined by the builder ({e}): its files stay open (seccomp alone)"
                     );
-                    s.withdraw(cmd);
+                    s.withdraw(cmd, &mut said());
                     cmd.spawn()?
                 }
                 None => return Err(e),
@@ -252,6 +262,7 @@ mod imp {
         cmd: &mut std::process::Command,
         started: &mut dyn FnMut(u32),
         _block: Option<&crate::crash_block::Block>,
+        _start: &crate::channel::SharedStart,
     ) -> std::io::Result<std::process::ExitStatus> {
         let mut child = cmd.spawn()?;
         started(child.id());
@@ -588,11 +599,12 @@ mod imp {
         cmd: &mut std::process::Command,
         started: &mut dyn FnMut(u32),
         block: Option<&crate::crash_block::Block>,
+        start: &crate::channel::SharedStart,
     ) -> std::io::Result<std::process::ExitStatus> {
         // (in the builder's kill-on-close job, nested in any job around the builder's (a launcher's, Steam's): the
         // game ends with the builder, which is the game. Confined: the builder starts it in its AppContainer, its
-        // broker beside it, crate::sandbox_windows)
-        if let Some(status) = crate::sandbox_windows::run(cmd, started, &adopt_handle, block) {
+        // broker beside it, crate::sandbox_windows; what it decided said in hello, `start`)
+        if let Some(status) = crate::sandbox_windows::run(cmd, started, &adopt_handle, block, start) {
             return status;
         }
         let mut child = cmd.spawn()?;

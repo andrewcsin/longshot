@@ -1,4 +1,4 @@
-use super::testing::{all_ops, linked, pair, wait};
+use super::testing::{FakeBuilder, all_ops, linked, pair, wait};
 use super::*;
 
 #[test]
@@ -110,6 +110,41 @@ fn a_call_waits_for_its_own_answer() {
     let _b = builder.join().unwrap();
     let left = link.take_answers();
     assert_eq!(left.iter().map(|a| a.id).collect::<Vec<_>>(), [other], "the page's answer is left for the page");
+}
+
+/// What the builder decided for this start (its hello's `start`) is what the host's C uses: each key in the C's form,
+/// nothing for a key not said, or not of its kind.
+#[test]
+fn the_game_uses_what_hello_says_the_builder_decided() {
+    let ((game_rd, game_wr), (builder_rd, builder_wr)) = pair();
+    let mut b = FakeBuilder { from_game: frame::MessageReader::new(builder_rd, false), to_game: builder_wr };
+    let builder = std::thread::spawn(move || {
+        assert_eq!(b.next()["op"], "hello");
+        let start = json!({
+            "settings": "/p/settings/settings.toml",
+            "user": r"C:\Users\a\AppData\Roaming\Longshot",
+            "note": ["sandbox: one", "sandbox: two"],
+            "needs": [r"C:\Games\Longshot", r"C:\Games\Longshot\data\image.bin"],
+            "landlock": 9,
+            "private": [6, 1],
+        });
+        b.say(&json!({"id": 1, "ok": true, "result": {"v": 1, "builder": "test", "ops": ["hello"], "start": start}}));
+        b
+    });
+    let link = Link::connect(game_rd, game_wr).expect("hello answered");
+    let _b = builder.join().unwrap();
+    assert_eq!(link.said("settings").as_deref(), Some("/p/settings/settings.toml"));
+    assert_eq!(link.said("user").as_deref(), Some(r"C:\Users\a\AppData\Roaming\Longshot"));
+    assert_eq!(link.said("note").as_deref(), Some("sandbox: one\nsandbox: two"));
+    assert_eq!(link.said("needs").as_deref(), Some(r"C:\Games\Longshot|C:\Games\Longshot\data\image.bin"));
+    assert_eq!(link.said("landlock").as_deref(), Some("9"));
+    assert_eq!(link.said("private").as_deref(), Some("6 1"));
+    assert_eq!(link.said("saves"), None, "a key the builder did not say");
+    // (one of another kind is none, and a hello with no start says nothing)
+    assert_eq!(super::said_text(&json!({"landlock": "9", "note": [1]}), "landlock"), None);
+    assert_eq!(super::said_text(&json!({"note": [1]}), "note"), None);
+    let (plain, _b) = linked(&["hello"]);
+    assert_eq!(plain.said("settings"), None);
 }
 
 #[test]

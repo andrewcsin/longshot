@@ -43,7 +43,7 @@ pub use game_files::code_mods::{BUILDS, DEFAULT_BUILD, mods_stamp};
 pub const PROFILE: &str = "profile";
 /// The profile's saves folder, save/ and save-work/ alone (host/longshot_profile.h's `longshot_profile_saves`).
 pub const SAVES: &str = launcher_profile::SAVES;
-/// The profile's settings file (host/longshot_profile.h's `longshot_profile_settings`).
+/// The profile's settings file (build_core::settings_folder's choice for a profile).
 pub const SETTINGS: &str = launcher_profile::SETTINGS;
 /// The profile's mods folder: manifest mods alone (docs/dev/reference/mods.md).
 pub const MODS: &str = launcher_profile::MODS;

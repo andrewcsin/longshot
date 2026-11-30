@@ -535,6 +535,7 @@ impl Host for Player<'_> {
             // A child can report immediately, so establish the startup phase before spawn.
             reporter.send(build_core::report::Event::GameStarting);
         }
+        let start = channel.as_ref().map(|ch| ch.passed.start.clone());
         let status = build_core::run_game_with(
             &mut c,
             &mut |pid| {
@@ -552,6 +553,7 @@ impl Host for Player<'_> {
                 }
             },
             block.as_ref(),
+            start.as_ref(),
         );
         #[cfg(target_os = "linux")]
         drop(playing);
@@ -745,6 +747,9 @@ pub(crate) fn open_channel(
         switches: build_core::game_env::effective(cmd),
         any_stamp,
     };
+    // (what the builder decides before the sandbox, said in hello: the settings file; the sandbox adds its part when
+    // it starts the game, build_core::run_game_with)
+    *cfg.passed.start.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = build_core::channel::Start::of(cmd);
     let restart = cfg.restart.clone();
     let passed = cfg.passed.clone();
     let stop = Arc::new(AtomicBool::new(false));

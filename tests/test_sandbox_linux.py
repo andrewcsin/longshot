@@ -12,7 +12,7 @@ kernel call:
   own (the builder confines it: build_core::sandbox_linux, whose Rust tests check the rules applied, the folders made and
   the private folders); it takes the builder's word only with the kernel's (the root folder refused), routes mods' network to the builder,
   closes the network with seccomp (not twice after a restart), holds a player's script below ABI 9 unless
-  /proc/self/mountinfo shows the private folders (with the builder's reason, LONGSHOT_SANDBOX_PRIVATE), and refuses to
+  /proc/self/mountinfo shows the private folders (with the builder's reason, its hello's "private"), and refuses to
   start under HOS_SANDBOX=strict when its files were not confined;
 - what the game reads of the private folders below ABI 9 (host/sandbox_plan.h sbx_private_*): /proc/self/mountinfo
   read for a restart, the gate (sbx_lets_scripts) for every combination and the held reason's text (AppArmor, the
@@ -180,6 +180,13 @@ void hos_language_txt_ensure(void) {
 void bnet_use_builder(int (*running)(void), int (*channel)(void)) { (void)running, (void)channel; printf("builder net\n"); }
 int game_builder_net_running(void) { return 0; }
 int game_builder_net_channel(void) { return -1; }
+/* (what the builder's hello said: game/game.h's, the game side's Rust; T_SAID_LANDLOCK and T_SAID_PRIVATE here) */
+int game_builder_said(const char *key, char *out, size_t cap) {
+    const char *v = !strcmp(key, "landlock") ? getenv("T_SAID_LANDLOCK") : !strcmp(key, "private") ? getenv("T_SAID_PRIVATE") : NULL;
+    if (!v || !*v || strlen(v) >= cap) return -1;
+    snprintf(out, cap, "%s", v);
+    return (int)strlen(out);
+}
 int sbx_test_prctl(int op, unsigned long arg) { (void)op, (void)arg; return 0; }
 /* (a restart's look at the kernel: T_KERNEL_CONFINED, the run before confined this process whole, so a network socket and
    a write of the trust file are refused as seccomp and Landlock refuse them; else the real calls) */
@@ -593,14 +600,14 @@ def test_apply(cc, tmp_root):
         d.mkdir()
         return d
 
-    by = {"LONGSHOT_SANDBOX_BY_BUILDER": "9", "T_BUILDER_CONFINED": "1"}
+    by = {"T_SAID_LANDLOCK": "9", "T_BUILDER_CONFINED": "1"}   # (the builder's hello's word, and the kernel's)
     # ABI 9, confined by the builder: seccomp alone, mods' network the builder's, scripts let
     rules, said, info, _ = apply(exe, fresh(), trust=True, extra=by)
     check(not rules and not info["ruleset"] and not info["restrict"], "the game adds no Landlock rule of its own: %r" % rules)
     check(info["result"] == "0 confined 1" and info["scripts"] == ["1"] and info["seccomp"], "ABI 9: confined, scripts let")
     check(any("confined by the builder (Landlock ABI 9)" in s for s in said), "said: the builder confined it")
     # the builder's word without the kernel's: files open, seccomp, scripts held
-    rules, said, info, _ = apply(exe, fresh(), trust=True, extra={"LONGSHOT_SANDBOX_BY_BUILDER": "9"})
+    rules, said, info, _ = apply(exe, fresh(), trust=True, extra={"T_SAID_LANDLOCK": "9"})
     check(info["result"] == "0 confined 0" and info["scripts"] == ["0"] and not info["restrict"],
           "the builder's word alone is never taken: files open, the network closed, scripts held")
     # no word from the builder: the same, and strict refuses
@@ -609,8 +616,7 @@ def test_apply(cc, tmp_root):
     rules, said, info, _ = apply(exe, fresh(), trust=True, sandbox="strict")
     check(info["result"].startswith("-1"), "HOS_SANDBOX=strict refuses a game whose files the builder did not confine")
     # below ABI 9: scripts only with the private folders, as the kernel shows them
-    rules, said, info, _ = apply(exe, fresh(), abi=8, trust=True, extra=dict(by, LONGSHOT_SANDBOX_PRIVATE="6 1",
-                                                                             LONGSHOT_SANDBOX_BY_BUILDER="8"))
+    rules, said, info, _ = apply(exe, fresh(), abi=8, trust=True, extra=dict(by, T_SAID_PRIVATE="6 1", T_SAID_LANDLOCK="8"))
     check(info["result"] == "0 confined 1" and info["scripts"] == ["0"] and info["held"] and info["held"][0],
           "ABI 8 without the private folders: confined, a player's script held with the builder's reason (%r)" % info["held"])
     tmp = fresh()
@@ -618,8 +624,7 @@ def test_apply(cc, tmp_root):
     lines = "".join("%d 1 0:%d / %s rw - tmpfs longshot-private rw\n" % (30 + i, 40 + i, d)
                     for i, d in enumerate(("/run", "/tmp", str(run_dir))))
     (tmp / "mountinfo").write_text(lines, encoding="utf-8")
-    rules, said, info, _ = apply(exe, tmp, abi=8, trust=True, extra=dict(by, LONGSHOT_SANDBOX_BY_BUILDER="8",
-                                                                         LONGSHOT_SANDBOX_PRIVATE="0 0",
+    rules, said, info, _ = apply(exe, tmp, abi=8, trust=True, extra=dict(by, T_SAID_LANDLOCK="8", T_SAID_PRIVATE="0 0",
                                                                          T_MOUNTINFO=str(tmp / "mountinfo")))
     check(info["scripts"] == ["1"] and any("private folders hold" in s for s in said),
           "ABI 8 with the private folders the kernel shows: scripts let (%r)" % said)
@@ -674,14 +679,19 @@ def test_source():
           "the sandbox before SDL and the game's thread")
     check(linux_main.index("hos_options_choose();") < start, "the sandbox after the settings file is chosen")
     src = ROOT / "builder/crates/build-core/src"
+    linux_src = (ROOT / "host/sandbox_linux.c").read_text(encoding="utf-8")
     own = (src / "env_own.rs").read_text(encoding="utf-8")   # (the list build_core::game_env never takes from a file)
     game_env = (src / "game_env.rs").read_text(encoding="utf-8")
-    for name in ("HOS_SANDBOX", "LONGSHOT_BUILDER_PIPES", "LONGSHOT_PADS_FD",
-                 "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER", "LONGSHOT_SANDBOX_BY_BUILDER", "LONGSHOT_SANDBOX_PRIVATE", "LONGSHOT_CRASH_BLOCK"):
+    for name in ("HOS_SANDBOX", "LONGSHOT_BUILDER_PIPES", "LONGSHOT_PADS_FD", "LONGSHOT_FILES_FD", "LONGSHOT_CRASH_BLOCK"):
         check('"%s",' % name in own, "%s is refused from longshot_env.txt and HOS_ENV_FILE's file" % name)
+    check('pub const OWN_PREFIX: &str = "LONGSHOT_SANDBOX_";' in own, "and every LONGSHOT_SANDBOX_ name, the sandbox's switches")
+    # (what the builder decided is said in its channel's hello, never handed in the environment: build_core::channel::Start)
+    for gone in ("LONGSHOT_SANDBOX_BY_BUILDER", "LONGSHOT_SANDBOX_PRIVATE"):
+        check(gone not in linux_src and gone not in (src / "sandbox_linux.rs").read_text(encoding="utf-8"),
+              "%s is gone: the ABI and the private folders' status are hello's (game_builder_said)" % gone)
     check("if crate::env_own::own_on(name, case_blind) {" in game_env and "load_longshot_env" not in main,
           "the sandbox's switches come from the real environment only, never longshot_env.txt or HOS_ENV_FILE's file")
-    linux = (ROOT / "host/sandbox_linux.c").read_text(encoding="utf-8")
+    linux = linux_src
     check("landlock_add_rule" not in linux and "landlock_restrict_self" not in linux and "unshare(" not in linux,
           "the game never confines its own files nor makes the private folders: the builder does (build_core::sandbox_linux)")
     check(linux.index("confined_by_builder()") < linux.rindex("return builder_confined(mode, plan.abi, game, fs);"),

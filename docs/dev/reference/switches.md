@@ -111,15 +111,17 @@ the translator doesn't read belongs elsewhere.
 ## The options file
 
 `settings.toml` holds the Insert menu's settings, one table per mod, only what differs from the defaults
-([the settings file](profiles.md#the-settings-file)). It lives in the profile the game plays, with its saves
-(`host/options_path.c`):
+([the settings file](profiles.md#the-settings-file)). It lives in the profile the game plays, with its saves; the
+builder chooses it (`build_core::settings_folder`) and tells the game in its channel's `hello` (`host/options_path.c`
+takes it, [build](build.md#the-games-channel-to-its-builder)):
 
 1. the profile's `settings/settings.toml` (`LONGSHOT_PROFILE`, [profiles](profiles.md));
 2. without a profile (a developer's game folder), the game folder's `settings/settings.toml`: a folder of its own, as a
    profile's, so the file is written beside itself and moved over (a `settings.toml` beside the game from before is moved
-   in once).
+   in once, by the builder).
 
-An older Longshot's file (the profile's `settings.ini`, a game folder's `longshot_options.ini`) is read once into it. No
+An older Longshot's file (the profile's `settings.ini`, a game folder's `longshot_options.ini`, which the builder moves or
+copies into the settings folder first) is read once into it. No
 switch and no command line names another file: a scripted or test run plays a profile of its own, with the settings it
 wants in its `settings/settings.toml` (`scripts/longshot_bridge.py` `start_session(options=...)`), or sets them for the
 run (`LONGSHOT_SET`, the game's `--set` and `--settings <file.toml>`, which are never written).

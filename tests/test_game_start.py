@@ -1,7 +1,7 @@
 """The game's side of play (docs/dev/reference/build.md, "Play: the version folder and the profile", "Only the builder
 starts the game"): the game process refuses a start without the builder's channel (hos_main.c, by source), and the
 profile's paths as the game takes them from LONGSHOT_PROFILE (host/longshot_profile.h: by behaviour; their use in
-hos_main.c, nn_fs.c and options_path.c, by source). No game or GPU required.
+hos_main.c and nn_fs.c, by source; the settings file the builder's, options_path.c). No game or GPU required.
 
 python -I -B tests/test_game_start.py [--cc gcc]
 """
@@ -21,17 +21,14 @@ HANDOVER_TEST = r"""
 #include <stdio.h>
 
 int main(void) {
-    /* (the profile's saves, settings and file: from LONGSHOT_PROFILE, a separator at its end left out) */
+    /* (the profile's saves: from LONGSHOT_PROFILE, a separator at its end left out; its settings file is the builder's
+       choice, build_core::settings_folder) */
     static char saves[64];
     assert(longshot_profile_saves("/p/ann", '/', saves, sizeof saves) && !strcmp(saves, "/p/ann/saves"));
     assert(longshot_profile_saves("C:\\P\\", '\\', saves, sizeof saves) && !strcmp(saves, "C:\\P\\saves"));
     assert(!longshot_profile_saves(NULL, '/', saves, sizeof saves) && !longshot_profile_saves("", '/', saves, sizeof saves));
     assert(!longshot_profile_saves("/a/long/profile", '/', saves, 12));
     assert(longshot_profile_saves("/a", '/', saves, 9) && !longshot_profile_saves("/a", '/', saves, 8));
-    assert(longshot_profile_settings("/p/ann/", '/', saves, sizeof saves) && !strcmp(saves, "/p/ann/settings/settings.toml"));
-    assert(longshot_profile_settings("C:\\P", '\\', saves, sizeof saves) && !strcmp(saves, "C:\\P\\settings\\settings.toml"));
-    assert(longshot_profile_settings_dir("/p/ann", '/', saves, sizeof saves) && !strcmp(saves, "/p/ann/settings"));
-    assert(longshot_profile_settings_old("/p/ann", '/', saves, sizeof saves) && !strcmp(saves, "/p/ann/settings.ini"));
     puts("profile: ok");
     return 0;
 }
@@ -69,12 +66,12 @@ def sources():
         if gone in main:
             raise SystemExit("hos_main.c: %s is back: the builder hands the game its environment finished" % gone)
     options = (ROOT / "host" / "options_path.c").read_text(encoding="utf-8")
-    if not re.search(r"if \(longshot_profile_settings\(getenv\(LONGSHOT_PROFILE\)", options) or \
+    if 'game_builder_said("settings", file, sizeof file)' not in options or "LONGSHOT_PROFILE" in options.split("*/", 1)[1] or \
             "HOS_OPTIONS_FILE" in options or '"--user"' in options:
-        raise SystemExit("options_path.c: the settings are not the profile's settings.toml alone")
+        raise SystemExit("options_path.c: the settings file is not the builder's choice alone (its hello's)")
     profile_h = (ROOT / "host" / "longshot_profile.h").read_text(encoding="utf-8")
     crate = (ROOT / "builder" / "crates" / "launcher-profile" / "src" / "lib.rs").read_text(encoding="utf-8")
-    for c, rust in (("LONGSHOT_PROFILE", "SWITCH"), ("LONGSHOT_PROFILE_SETTINGS", "SETTINGS"), ("LONGSHOT_PROFILE_SAVES", "SAVES")):
+    for c, rust in (("LONGSHOT_PROFILE", "SWITCH"), ("LONGSHOT_PROFILE_SAVES", "SAVES")):
         value = re.search(r'#define %s "([^"]+)"' % c, profile_h).group(1)
         if f'pub const {rust}: &str = "{value}";' not in crate:
             raise SystemExit(f"host/longshot_profile.h's {c} is not launcher_profile::{rust}")

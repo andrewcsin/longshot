@@ -480,8 +480,8 @@ static const char *saves_dir(const char *beside);
    into $XDG_DATA_HOME/longshot or %APPDATA%\Longshot must run before the sandbox (the confined game may write the folders
    inside that folder, never the folder itself), and whose folder the sandbox grants. game_main keeps it; --user, an image
    named or --prepare-shaders leave the choice to game_main. On Windows the confined game, started by the builder,
-   takes the folder the builder chose and granted (LONGSHOT_SANDBOX_USER) rather than choosing again from inside the
-   container. Its log lines go to the stderr the game was started with: the log is not open yet */
+   takes the folder the builder chose and serves (its hello's "user": game_builder_said) rather than choosing again from
+   inside the container. Its log lines go to the stderr the game was started with: the log is not open yet */
 static void user_dir_early(int argc, char **argv) {
     static char beside[HOS_PATH_CAP];
     for (int i = 1; i < argc; i++) {
@@ -491,9 +491,7 @@ static void user_dir_early(int argc, char **argv) {
         else if (strcmp(argv[i], "--trace") && !hos_settings_arg(argv[i])) return;   /* (an image named: game_main's choice) */
     }
 #ifdef _WIN32
-    const char *granted = getenv("LONGSHOT_SANDBOX_USER");
-    if (granted && granted[0] && hos_sandbox_in_container()) {
-        snprintf(beside, sizeof beside, "%s", granted);
+    if (hos_sandbox_in_container() && game_builder_said("user", beside, sizeof beside) > 0) {
         hos_user_dir = beside;
         return;
     }
@@ -640,8 +638,7 @@ static const char *saves_dir(const char *beside) {
 
 /* (longshot) What a write of a setting that a kill cut left (host/hos_atomic_file.h), at the start, before the game reads any
    setting: a "<name>.hosnew" beside the setting. language.txt is the game folder's (a game from before wrote it); mouse_sens.txt is the user folder's; the
-   settings file is where options_path.c chose it (the profile's settings.ini, else the game folder's): the options'
-   one-time copy into the profile leaves its stand-in there. */
+   settings file is where the builder chose it (host/options_path.c: the profile's, else the game folder's). */
 static void recover_writes(void) {
     char path[HOS_PATH_CAP];
     const DWORD len = hos_game_path_a(path, HOS_PATH_CAP);
@@ -877,7 +874,7 @@ static int game_main(int argc, char **argv) {
        builder's preparation, which runs no game; HOS_SANDBOX=0 turns it off (the builder works the plan out itself:
        build_core::sandbox_windows::plan) */
     {
-        user_dir_early(argc, argv);    /* (the saves' folder: the builder's choice inside the container, LONGSHOT_SANDBOX_USER) */
+        user_dir_early(argc, argv);    /* (the saves' folder: the builder's choice inside the container, its hello's) */
         (void)hos_save_dir_choose();   /* (the save folder made before its rule: game_main refuses an unusable one) */
         const int sandbox = hos_sandbox_start(argc, argv);
         if (sandbox < 0) return 1;
@@ -1019,7 +1016,7 @@ static int game_main(int argc, char **argv) {
     if (hos_save_dir_chosen()) hos_log("fs: the saves are kept in %s (%s)", hos_save_dir_chosen(), hos_save_dir_source());
     recover_writes();   /* (what a write of a setting that a kill cut left: before anything reads the settings) */
     CreateDirectoryA(hos_user_dir, NULL);
-    hos_options_carry();   /* (a game folder's settings from before into the profile, once: host/options_path.c) */
+    hos_options_log();   /* (the settings file the builder chose: host/options_path.c) */
     hos_start_mark("settings");
     if (!reserve_guest()) {
         fprintf(stderr, "cannot reserve the guest window\n");

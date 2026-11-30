@@ -7,9 +7,9 @@ writes it), and nothing else of <p>.
 The game's loader reads the profile's profile.json, trust.json and mods/ from LONGSHOT_PROFILE alone
 (game/crates/api/src/loader), and so does the sandbox (builder/crates/build-core/src/sandbox_linux.rs, and
 sandbox_windows/gather.rs: profile_part, as host/longshot_profile.h), with each development mod's folder
-(LONGSHOT_DEV_MODS) read; the host chooses the settings file and the save folder from LONGSHOT_PROFILE (host/options_path.c,
-host/nn_fs.c), and the builder makes the same choice before it starts the game (build_core::settings_folder). This checks
-both halves:
+(LONGSHOT_DEV_MODS) read; the builder chooses the settings file (build_core::settings_folder) and says it in its hello
+(host/options_path.c takes it), the host the save folder from LONGSHOT_PROFILE (host/nn_fs.c), which the builder's plan
+takes too. This checks both halves:
 
 - the sources: the profile's names (launcher-profile's, profile-mods', the loader's trust file) are the ones the sandbox
   grants; both sandboxes take the list, the trust file and mods/ from the profile and read the development mods; the
@@ -60,8 +60,9 @@ def test_sources():
     check("let save_dir = saves_of(&env);" in win and "save_dir," in win,
           "the builder's Windows plan no longer grants the profile's saves folder")
     check("HOS_MODS" not in win and "-trust.json" not in win, "the Windows plan reads a list or trust file of before profiles")
-    check("longshot_profile_settings(getenv(LONGSHOT_PROFILE)" in (ROOT / "host/options_path.c").read_text(encoding="utf-8"),
-          "host/options_path.c no longer takes the profile's settings.ini")
+    check('game_builder_said("settings"' in (ROOT / "host/options_path.c").read_text(encoding="utf-8") and
+          "Start::of(cmd)" in (ROOT / "builder/crates/longshot-builder/src/play.rs").read_text(encoding="utf-8"),
+          "host/options_path.c no longer takes the settings file the builder chose (its hello's, build_core::settings_folder)")
     check("longshot_profile_saves(getenv(LONGSHOT_PROFILE)" in (ROOT / "host/nn_fs.c").read_text(encoding="utf-8"),
           "host/nn_fs.c no longer takes the profile's saves/")
     main = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")

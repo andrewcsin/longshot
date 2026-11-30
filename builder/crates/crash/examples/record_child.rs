@@ -20,7 +20,7 @@ fn main() {
     cmd.arg(mode).env("HOS_SANDBOX", "0");
     let mut pid = 0;
     let started = crash::store::now();
-    let status = build_core::run_game_with(&mut cmd, &mut |p| pid = p, Some(&block)).expect("the child started");
+    let status = build_core::run_game_with(&mut cmd, &mut |p| pid = p, Some(&block), None).expect("the child started");
     let mut end = block.end();
     if rest.iter().any(|a| a == "copy")
         && let Some(s) = end.seen.as_mut()

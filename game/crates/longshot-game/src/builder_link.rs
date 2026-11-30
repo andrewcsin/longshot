@@ -66,6 +66,59 @@ pub extern "C" fn game_builder_connect() -> core::ffi::c_int {
     });
     core::ffi::c_int::from(ok)
 }
+/// `key` of `hello`'s `start` (build_core::channel::Start) as the host's C takes it: `settings`, `user` (paths),
+/// `note` (its lines joined by `\n`), `needs` (its paths joined by `|`, host/sandbox_win_plan.h's form), `landlock`
+/// (the ABI's digits), `private` (`<status> <errno>`). `None` when it is not there or not of its kind.
+fn said_text(start: &Value, key: &str) -> Option<String> {
+    let v = start.get(key)?;
+    let joined = |sep: &str| -> Option<String> {
+        let a = v.as_array()?;
+        let parts: Option<Vec<&str>> = a.iter().map(Value::as_str).collect();
+        Some(parts?.join(sep))
+    };
+    match key {
+        "settings" | "user" => v.as_str().map(str::to_owned),
+        "note" => joined("\n"),
+        "needs" => joined("|"),
+        "landlock" => v.as_u64().map(|n| n.to_string()),
+        "private" => match v.as_array().map(Vec::as_slice) {
+            Some([s, e]) => Some(format!("{} {}", s.as_i64()?, e.as_i64()?)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// game/game.h `game_builder_said`: what the builder decided for this start ([`said_text`]'s `key`), from its
+/// `hello` (the channel opened now when it is not yet: the host's C asks before `game_init`, its settings file
+/// first). Copied into `out` (`cap` bytes, NUL-ended): its length, or -1 when the builder said nothing of it (no
+/// channel, no such key) or it does not fit.
+///
+/// # Safety
+/// `key` is a NUL-ended string; `out` holds `cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_builder_said(
+    key: *const core::ffi::c_char,
+    out: *mut core::ffi::c_char,
+    cap: usize,
+) -> core::ffi::c_int {
+    if key.is_null() || out.is_null() || cap == 0 {
+        return -1;
+    }
+    // SAFETY: the caller's NUL-ended key.
+    let Ok(key) = unsafe { core::ffi::CStr::from_ptr(key) }.to_str() else { return -1 };
+    let Some(text) = start().and_then(|l| l.said(key)) else { return -1 };
+    if text.len() >= cap || text.contains('\0') {
+        return -1;
+    }
+    // SAFETY: `out` holds `cap` bytes, more than the text and its NUL.
+    unsafe {
+        std::ptr::copy_nonoverlapping(text.as_ptr(), out.cast::<u8>(), text.len());
+        *out.add(text.len()) = 0;
+    }
+    core::ffi::c_int::try_from(text.len()).unwrap_or(-1)
+}
+
 /// The ops the game may send (mod-ops.md, the "Game" column, and the builder's own `restart` and `cancel`).
 pub const GAME_OPS: [&str; 23] = [
     "set_mods",
@@ -187,6 +240,8 @@ pub struct Link {
     shared: Arc<Shared>,
     /// The ops the builder serves (its `hello`).
     ops: Arc<Vec<String>>,
+    /// What the builder decided for this start (its `hello`'s `start`: build_core::channel::Start), an object.
+    start: Arc<Value>,
 }
 
 impl std::fmt::Debug for Link {
@@ -225,7 +280,7 @@ impl Link {
         // (with the stamp of the builder that built this game: the one that starts it refuses another's)
         let hello = json!({"id": 1, "op": "hello", "v": VERSION, "stamp": host_sys::info::build_stamp()}).to_string();
         write_message(&mut *writer, &hello).map_err(|e| format!("hello: {e}"))?;
-        let ops = loop {
+        let (ops, start) = loop {
             let line = read_message(&mut reader).ok_or("the builder closed the channel before answering hello")?;
             let v: Value = serde_json::from_str(&line).map_err(|_| "the builder's answer to hello is no JSON")?;
             if v.get("event").is_some() {
@@ -234,10 +289,12 @@ impl Link {
             if v["id"] != 1 || v["ok"] != true || v["result"]["v"] != VERSION {
                 return Err(format!("the builder did not take hello: {line}"));
             }
-            break v["result"]["ops"]
+            let ops = v["result"]["ops"]
                 .as_array()
                 .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>())
                 .unwrap_or_default();
+            let start = Some(v["result"]["start"].clone()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+            break (ops, start);
         };
         let shared = Arc::new(Shared {
             writer: Mutex::new(writer),
@@ -256,7 +313,13 @@ impl Link {
                 closed();
             })
             .map_err(|e| format!("its reader thread: {e}"))?;
-        Ok(Link { shared, ops: Arc::new(ops) })
+        Ok(Link { shared, ops: Arc::new(ops), start: Arc::new(start) })
+    }
+
+    /// What the builder decided for this start of `key` ([`said_text`]): `None` when it said nothing of it.
+    #[must_use]
+    pub fn said(&self, key: &str) -> Option<String> {
+        said_text(&self.start, key)
     }
 
     /// Whether the builder serves `op` (its `hello` named it).
@@ -1135,8 +1198,9 @@ fn serving(op: &str) -> Option<&'static Link> {
     start().filter(|l| !l.closed() && l.serves(op))
 }
 
-/// The run's channel to its builder, opened once (`game_init`): the ends the host claimed at the start, `hello` said.
-/// `None` when the game has none, or it could not be used (said in the log).
+/// The run's channel to its builder, opened once, at its first use: the host's C asks what the builder decided
+/// ([`game_builder_said`], its settings file first) before `game_init`. The ends the host claimed at the start, `hello`
+/// said. `None` when the game has none, or it could not be used (said in the log).
 pub fn start() -> Option<&'static Link> {
     LINK.get_or_init(|| {
         let (rd, wr) = take_ends()?;

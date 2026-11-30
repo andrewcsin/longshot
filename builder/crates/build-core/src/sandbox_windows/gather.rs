@@ -321,8 +321,8 @@ fn nup_of(image: Option<&str>, game: &str, cwd: &Path) -> Option<String> {
     exists(&index).then(|| nup_named(Path::new(&index))).flatten().and_then(|n| whole(Some(&n), cwd))
 }
 
-/// The settings' own folder (host/longshot_profile.h `longshot_settings_folder_of`): the file's parent when that is
-/// named `settings`, else none (no folder of its own: nothing granted).
+/// The settings' own folder: the file's parent when that is named `settings`, else none (no folder of its own:
+/// nothing granted).
 fn settings_folder_of(file: &Path) -> Option<String> {
     let dir = file.parent()?;
     (dir.file_name()? == "settings").then(|| dir.to_str().map(str::to_owned)).flatten()

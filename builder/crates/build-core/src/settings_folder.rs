@@ -52,6 +52,29 @@ pub fn choose(profile: Option<&Path>, game: &Path, organized: bool, cwd: &Path) 
     dir.join("settings.toml")
 }
 
+/// The settings file of the game `cmd` starts, chosen ([`choose`]: its folder made, its one-time moves done) and the
+/// game folder's settings from before carried into it ([`carry`]): what the builder tells the game in `hello`
+/// (crate::channel::Start), so the game chooses, moves and carries nothing itself (host/options_path.c). The game
+/// folder is the program's (the one above an older folder's `bin/`, host/hos_paths.h), `LONGSHOT_PROFILE` the
+/// game's environment's.
+pub fn for_command(cmd: &std::process::Command) -> Option<PathBuf> {
+    let builder_cwd = std::env::current_dir().ok()?;
+    let cwd = cmd.get_current_dir().map_or_else(|| builder_cwd.clone(), |d| builder_cwd.join(d));
+    let exe = cwd.join(cmd.get_program());
+    let mut game = exe.parent()?.to_path_buf();
+    if game.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+        && let Some(up) = game.parent().filter(|up| up.join("image.bin").exists() || up.join("data/image.bin").exists())
+    {
+        game = up.to_path_buf();
+    }
+    let organized = crate::game_layout::organized(&game);
+    let set = cmd.get_envs().find(|(k, _)| *k == "LONGSHOT_PROFILE").map(|(_, v)| v.map(std::ffi::OsStr::to_owned));
+    let profile = set.unwrap_or_else(|| std::env::var_os("LONGSHOT_PROFILE")).filter(|p| !p.is_empty());
+    let file = choose(profile.as_deref().map(Path::new), &game, organized, &cwd);
+    carry(&file, profile.is_some(), &game, organized);
+    Some(file)
+}
+
 /// Whether `text` holds a setting of the player's: a `key=value` line other than `compile_shaders=` (which
 /// longshot-builder writes into a new folder before the game has started) and `game_language=` (which a build or the
 /// launcher puts in the settings before the game has started with them, #2794).
@@ -159,6 +182,27 @@ mod tests {
         std::fs::write(&ini, "game_language=ja\n").unwrap();
         carry(&file, true, &game, false);
         assert_eq!(std::fs::read_to_string(&ini).unwrap(), "vsync=1\ngame_language=ja\n");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_command_s_file_is_its_profile_s_else_its_game_folder_s() {
+        let d = scratch("command");
+        let (game, profile) = (d.join("game"), d.join("p"));
+        std::fs::create_dir_all(game.join("bin")).unwrap();
+        std::fs::write(game.join("image.bin"), "").unwrap();
+        std::fs::write(game.join("longshot_options.ini"), "vsync=1\n").unwrap();
+        let mut cmd = std::process::Command::new(game.join("longshot-game"));
+        cmd.env_remove("LONGSHOT_PROFILE");
+        assert_eq!(for_command(&cmd), Some(game.join("settings/settings.toml")));
+        assert!(game.join("settings").is_dir(), "its folder made");
+        // (an older folder's bin/: the game folder above it)
+        let mut old = std::process::Command::new(game.join("bin/longshot"));
+        old.env_remove("LONGSHOT_PROFILE");
+        assert_eq!(for_command(&old), Some(game.join("settings/settings.toml")));
+        cmd.env("LONGSHOT_PROFILE", &profile);
+        assert_eq!(for_command(&cmd), Some(profile.join("settings/settings.toml")));
+        assert_eq!(std::fs::read_to_string(profile.join("settings/settings.ini")).unwrap(), "vsync=1\n", "carried");
         let _ = std::fs::remove_dir_all(&d);
     }
 

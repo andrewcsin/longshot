@@ -163,6 +163,39 @@ fn hello_answers_the_version_the_builder_and_the_ops() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// `hello` carries what the builder decided for this start (build_core::channel::Start): what the sandbox set once the
+/// game started, before it said hello; nothing undecided.
+#[test]
+fn hello_carries_what_the_builder_decided() {
+    let (d, cfg) = profile("hello-start");
+    let start = cfg.passed.start.clone();
+    let mut g = Game::plain(cfg);
+    {
+        let mut s = start.lock().unwrap();
+        s.settings = Some("/p/settings/settings.toml".into());
+        s.landlock = 9;
+        s.private = Some((0, 0));
+        s.note = vec!["sandbox: the game confined by the builder".into()];
+    }
+    let r = g.hello();
+    assert_eq!(
+        r["result"]["start"],
+        json!({
+            "settings": "/p/settings/settings.toml",
+            "landlock": 9,
+            "private": [0, 0],
+            "note": ["sandbox: the game confined by the builder"],
+        })
+    );
+    g.end();
+    let (d2, plain) = profile("hello-start-none");
+    let mut g = Game::plain(plain);
+    assert_eq!(g.hello()["result"]["start"], json!({}), "nothing decided, nothing said");
+    g.end();
+    std::fs::remove_dir_all(d).unwrap();
+    std::fs::remove_dir_all(d2).unwrap();
+}
+
 #[test]
 fn the_first_request_is_hello_and_every_other_is_typed_and_checked() {
     let (d, cfg) = profile("forged");

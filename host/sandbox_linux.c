@@ -5,9 +5,9 @@
    and no_new_privs between its fork and the game's exec, and below Landlock ABI 9 first makes the private folders there (a
    user and mount namespace of the game's own whose /run, /tmp and $XDG_RUNTIME_DIR hold only what the rules name:
    builder/crates/build-core/src/private_folders.rs). It asks the builder for what they keep from it (LONGSHOT_PADS_FD,
-   LONGSHOT_BUS_DIR) and tells the game LONGSHOT_SANDBOX_BY_BUILDER=<ABI> and LONGSHOT_SANDBOX_PRIVATE=<status> <errno>.
-   The game takes neither word alone: it checks with the kernel that it is under Landlock (the root folder refused) and that
-   the private folders hold (/proc/self/mountinfo), then routes mods' network to the builder, puts the session bus through its filter, and
+   LONGSHOT_BUS_DIR) and tells the game the ABI and what became of the private folders in its channel's hello
+   (game_builder_said: "landlock", "private"). The game takes neither word alone: it checks with the kernel that it is
+   under Landlock (the root folder refused) and that the private folders hold (/proc/self/mountinfo), then routes mods' network to the builder, puts the session bus through its filter, and
    applies the seccomp filter that leaves it no network socket (Landlock has TCP from ABI 4 and nothing for UDP). The game
    never confines its own files any more: when the builder did not, they stay open, the log says so, and a player's script
    mod is held.
@@ -259,7 +259,7 @@ static int apply_seccomp(int threads, int deny_truncate) {
 }
 
 /* Whether this process is under a Landlock domain already, as the kernel says: the root folder, which no rule of the plan
-   lists, is refused (EACCES). The builder's word (LONGSHOT_SANDBOX_BY_BUILDER) is never taken alone */
+   lists, is refused (EACCES). The builder's word (hello's "landlock") is never taken alone */
 static int confined_by_builder(void) {
     const int fd = SBX_OPEN("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd >= 0) return close(fd), 0;
@@ -267,7 +267,7 @@ static int confined_by_builder(void) {
 }
 
 /* What became of the private folders: in place when the kernel shows their tmpfs on every hidden folder, else the
-   builder's reason (LONGSHOT_SANDBOX_PRIVATE, for the held reason alone), into priv */
+   builder's reason (hello's "private", for the held reason alone), into priv */
 static void private_status(int abi) {
     memset(&priv, 0, sizeof priv);
     long v;
@@ -288,8 +288,9 @@ static void private_status(int abi) {
         return;
     }
     int status = SBX_PRIVATE_STEP, err = 0;
-    const char *told = env("LONGSHOT_SANDBOX_PRIVATE");
-    if (!told || sscanf(told, "%d %d", &status, &err) < 1 || status == SBX_PRIVATE_OK || status == SBX_PRIVATE_NOT_NEEDED)
+    char told[64];
+    if (game_builder_said("private", told, sizeof told) <= 0 || sscanf(told, "%d %d", &status, &err) < 1 ||
+        status == SBX_PRIVATE_OK || status == SBX_PRIVATE_NOT_NEEDED)
         status = SBX_PRIVATE_STEP, err = 0;   /* (said in place, or not told, and the kernel shows none) */
     priv.status = status, priv.err = err;
     priv.step = status == SBX_PRIVATE_STEP ? "the builder's (its log says which)" : "";
@@ -365,9 +366,10 @@ int hos_sandbox_start(int argc, char **argv) {
         say("sandbox: no Landlock in this kernel (%s): files and folders are not confined", abi_raw < 0 ? strerror(abi_err) : "ABI 0");
     /* (the builder's word taken only with the kernel's: build_core::sandbox_linux confined the game between its fork and
        the exec) */
-    const char *by = getenv("LONGSHOT_SANDBOX_BY_BUILDER");
-    const int fs = plan.abi >= 1 && by && *by && confined_by_builder();
-    if (by && *by && !fs) say("sandbox: the builder said it confined the game, but the kernel lets it list /");
+    char by[16];
+    const int told = game_builder_said("landlock", by, sizeof by) > 0 && atoi(by) > 0;
+    const int fs = plan.abi >= 1 && told && confined_by_builder();
+    if (told && !fs) say("sandbox: the builder said it confined the game, but the kernel lets it list /");
     return builder_confined(mode, plan.abi, game, fs);
 }
 #else

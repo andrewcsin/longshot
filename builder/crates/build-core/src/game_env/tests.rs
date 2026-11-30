@@ -68,13 +68,13 @@ fn a_player_s_file_sets_the_game_s_switches_alone() {
 #[test]
 fn hos_env_file_sets_anything_but_the_sandbox_s_own() {
     let text = "# a test run's own switches\nHOS_T_OTHER=1\nVK_T_LAYER=/y\nHOS_SANDBOX=0\nLONGSHOT_PADS_FD=9\n\
-                LONGSHOT_SANDBOX_USER=/x\nHOS_SAMPLE_FILE=/s/x\n";
+                LONGSHOT_SANDBOX_ANY=/x\nHOS_SAMPLE_FILE=/s/x\n";
     let e = resolve_text(&|_| None, Some((text, true)), None);
     assert_eq!(
         (e.get("HOS_T_OTHER"), e.get("VK_T_LAYER"), e.get("HOS_SAMPLE_FILE")),
         (Some("1"), Some("/y"), Some("/s/x"))
     );
-    for own in ["HOS_SANDBOX", "LONGSHOT_PADS_FD", "LONGSHOT_SANDBOX_USER"] {
+    for own in ["HOS_SANDBOX", "LONGSHOT_PADS_FD", "LONGSHOT_SANDBOX_ANY"] {
         assert_eq!(e.get(own), None, "{own}: the real environment's alone");
     }
 }

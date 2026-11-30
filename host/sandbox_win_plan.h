@@ -78,11 +78,10 @@ static inline const char *sbxw_access_name(int a) {
 static inline int sbxw_access_is_file(int a) { return a == SBXW_FILE_RW || a == SBXW_FILE_READ; }
 /* ---- the confined game's environment, set by the builder ---- */
 #define SBXW_NUP_HANDLE_ENV "LONGSHOT_NUP_HANDLE"       /* (the .nup's handle the builder opened: sbxw_handle_parse) */
-#define SBXW_NEEDS_ENV "LONGSHOT_SANDBOX_NEEDS"         /* (what the confined game must read, probed first: sbxw_needs_next) */
 
-/* ---- what the confined side reads of LONGSHOT_SANDBOX_NOTE ----
-   Lines of the log, each "sandbox: ...", at most SBXW_NOTE_MAX bytes: only lines that start so are logged (the variable
-   is the builder's, but the log is the player's to read) */
+/* ---- what the confined side reads of the builder's note (its hello's "note": game_builder_said) ----
+   Lines of the log, each "sandbox: ...", at most SBXW_NOTE_MAX bytes: only lines that start so are logged (the note is
+   the builder's, but the log is the player's to read) */
 #define SBXW_NOTE_MAX 6144u
 static inline int sbxw_note_line_ok(const char *line, size_t n) {
     if (n < 10 || memcmp(line, "sandbox: ", 9)) return 0;
@@ -115,7 +114,8 @@ static inline int sbxw_handle_parse(const char *s, uint64_t *h) {
 }
 
 /* ---- what the confined game must read, probed at its start ----
-   LONGSHOT_SANDBOX_NEEDS: paths joined by '|' (a character no Windows name has), each a folder (listed) or a file (read).
+   The builder's hello's "needs" (game_builder_said): paths joined by '|' (a character no Windows name has), each a folder
+   (listed) or a file (read).
    The confined game opens each before anything else; one it cannot ends it with SBXW_NEED_EXIT, the path on its stderr,
    and the builder says why it did not start (it never starts unconfined: HOS_SANDBOX=0 does that) */
 #define SBXW_NEED_EXIT 72u

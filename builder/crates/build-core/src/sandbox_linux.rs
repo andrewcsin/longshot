@@ -17,8 +17,9 @@
 //!   The session bus is not the game's at all: the builder holds the screen saver off and tells GameMode itself
 //!   ([`crate::session_bus`]).
 //!
-//! The game is told `LONGSHOT_SANDBOX_BY_BUILDER=<ABI>`; it checks with the kernel that it is confined and only adds
-//! its seccomp filter (host/sandbox_linux.c builder_confined).
+//! The game is told the ABI in `hello`'s answer (crate::channel::Start's `landlock`, with the private folders' status);
+//! it checks with the kernel that it is confined and only adds its seccomp filter (host/sandbox_linux.c
+//! builder_confined).
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -85,11 +86,6 @@ const PROC: u64 = RO | FS_WRITE_FILE;
 const RESOLVE: u64 = FS_RESOLVE_UNIX;
 const PATH_MAX: usize = 4096;
 
-/// What the game was told to tell the builder's confinement by (host/sandbox_linux.c builder_confined).
-pub const BY_BUILDER_VAR: &str = "LONGSHOT_SANDBOX_BY_BUILDER";
-/// What became of the private folders, `<status> <errno>` (host/sandbox_plan.h `SBX_PRIVATE_*`): the game's held
-/// reason. Its own check of the kernel (`/proc/self/mountinfo`) decides whether they hold.
-pub const PRIVATE_VAR: &str = "LONGSHOT_SANDBOX_PRIVATE";
 /// The game's end of its pads connection (game/crates/longshot-game/src/builder_link/pads.rs): the builder reads the pads
 /// ([`crate::pads`], SDL3 in the builder), so the confined game opens no input device.
 pub const PADS_VAR: &str = "LONGSHOT_PADS_FD";
@@ -1322,6 +1318,10 @@ pub struct Confinement {
     on: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The ABI applied.
     pub abi: i32,
+    /// What became of the private folders, `(status, errno)` (host/sandbox_plan.h `SBX_PRIVATE_*`): the game's held
+    /// reason, said in `hello` with the ABI ([`Confinement::said`]). Its own check of the kernel
+    /// (`/proc/self/mountinfo`) decides whether they hold.
+    pub private: (i32, i32),
     /// What was done, for the builder's log.
     pub notes: Vec<String>,
     vars: Vec<&'static str>,
@@ -1465,12 +1465,9 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
         "sandbox: the game confined by the builder: Landlock ABI {abi}, {added} rules ({missing} paths not there)"
     ));
 
-    let mut vars = vec![BY_BUILDER_VAR];
+    let mut vars = Vec::new();
     let mut changed = Vec::new();
-    cmd.env(BY_BUILDER_VAR, abi.to_string());
-    let (status, err) = private_status.as_ref().map_or_else(|e| *e, |_| (0, 0));
-    cmd.env(PRIVATE_VAR, format!("{status} {err}"));
-    vars.push(PRIVATE_VAR);
+    let private_said = private_status.as_ref().map_or_else(|e| *e, |_| (0, 0));
     if plan.scoped & SCOPE_ABSTRACT_UNIX != 0
         && let Some(d) = var(env, "DISPLAY").and_then(|d| x11_path_display(d.as_bytes()))
     {
@@ -1535,7 +1532,7 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
             Ok(())
         });
     }
-    Ok(Confinement { _ruleset: ruleset, on, abi, notes, vars, changed, pads_game, files_game })
+    Ok(Confinement { _ruleset: ruleset, on, abi, private: private_said, notes, vars, changed, pads_game, files_game })
 }
 
 /// The builder's roots for `input` opened ([`served_roots`], [`crate::files_linux::Service`]) and served on a
@@ -1575,8 +1572,8 @@ fn serve_files_for(
 }
 
 /// Below ABI 9, the private folders planned and tried in a throwaway child. `Err`: host/sandbox_plan.h's
-/// `SBX_PRIVATE_*` status and errno (the reason in `notes`), handed to the game for its held reason
-/// (`LONGSHOT_SANDBOX_PRIVATE`): a player's script then waits.
+/// `SBX_PRIVATE_*` status and errno (the reason in `notes`), said to the game for its held reason
+/// ([`Confinement::private`]): a player's script then waits.
 fn private_folders(
     input: &Input,
     env: &Env,
@@ -1645,6 +1642,13 @@ fn private_folders(
 }
 
 impl Confinement {
+    /// What `hello` says of this confinement ([`crate::channel::Start`]): its ABI and the private folders' status.
+    /// Said before the game is started (it says `hello` at once), taken back by [`Confinement::withdraw`].
+    pub fn said(&self, start: &mut crate::channel::Start) {
+        start.landlock = self.abi;
+        start.private = Some(self.private);
+    }
+
     /// The game started: the builder's copies of the game's pads and files ends closed (the game's closing is the
     /// connection's end).
     pub fn started(&mut self) {
@@ -1652,10 +1656,12 @@ impl Confinement {
         self.files_game = None;
     }
 
-    /// The confinement taken back before a start that failed with it: `cmd`'s child neither confined nor told so. The
-    /// game's files then stay open (its seccomp alone).
-    pub fn withdraw(self, cmd: &mut std::process::Command) {
+    /// The confinement taken back before a start that failed with it: `cmd`'s child neither confined nor told so
+    /// (`start`'s part of it cleared). The game's files then stay open (its seccomp alone).
+    pub fn withdraw(self, cmd: &mut std::process::Command, start: &mut crate::channel::Start) {
         self.on.store(false, std::sync::atomic::Ordering::Relaxed);
+        start.landlock = 0;
+        start.private = None;
         for v in &self.vars {
             cmd.env_remove(v);
         }
@@ -2244,18 +2250,28 @@ mod tests {
         let root = std::env::temp_dir().join(format!("l-sbx-run-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("home")).unwrap();
-        // (the root folder listed by no rule; told so; no new privileges; the home's other files neither read)
-        let script = "ls / >/dev/null 2>&1 && exit 3; [ \"$LONGSHOT_SANDBOX_BY_BUILDER\" = 9 ] || exit 4; \
+        // (the root folder listed by no rule; told so in hello's start, not its environment; no new privileges; the
+        // home's other files neither read)
+        let script = "ls / >/dev/null 2>&1 && exit 3; env | grep -q '^LONGSHOT_SANDBOX_' && exit 4; \
                       grep -q '^NoNewPrivs:.*1' /proc/self/status || exit 5; cat \"$HOME/secret\" 2>/dev/null && exit 6; exit 0";
         std::fs::write(root.join("home/secret"), "k").unwrap();
         let mut c = std::process::Command::new("/bin/sh");
         c.args(["-c", script]).current_dir(&root).env("HOME", root.join("home")).env_remove("LONGSHOT_PROFILE");
-        let status = crate::run_game(&mut c).unwrap();
+        let start = crate::channel::SharedStart::default();
+        let status = crate::run_game_with(&mut c, &mut |_| {}, None, Some(&start)).unwrap();
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(status.code(), Some(0), "the child was not confined as asked");
+        let said = start.lock().unwrap().clone();
+        assert!(
+            said.landlock >= ABI_BUILDER && said.private == Some((1, 0)),
+            "hello says the ABI, no folders needed: {said:?}"
+        );
         let mut off = std::process::Command::new("/bin/sh");
-        off.args(["-c", "[ -z \"$LONGSHOT_SANDBOX_BY_BUILDER\" ] && ls / >/dev/null"]).env("HOS_SANDBOX", "0");
-        assert!(crate::run_game(&mut off).unwrap().success(), "HOS_SANDBOX=0 leaves it unconfined");
+        off.args(["-c", "ls / >/dev/null"]).env("HOS_SANDBOX", "0");
+        let start = crate::channel::SharedStart::default();
+        let status = crate::run_game_with(&mut off, &mut |_| {}, None, Some(&start)).unwrap();
+        assert!(status.success(), "HOS_SANDBOX=0 leaves it unconfined");
+        assert_eq!(start.lock().unwrap().landlock, 0, "and hello says it is not confined");
     }
 
     #[test]

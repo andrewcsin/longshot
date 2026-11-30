@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! game    {"id":1,"op":"hello","v":1,"stamp":"<the stamp of the builder that built it>"}   (another builder's: refused)
-//! builder {"id":1,"ok":true,"result":{"v":1,"builder":"<stamp>","ops":["hello","profile",...]}}
+//! builder {"id":1,"ok":true,"result":{"v":1,"builder":"<stamp>","ops":["hello","profile",...],"start":{...}}}
 //! game    {"id":2,"op":"profile","args":{}}
 //! builder {"id":2,"ok":true,"result":{"dir":"...","name":"Ann",...}}
 //! builder {"id":3,"ok":false,"code":"unknown_op","text":"..."}
@@ -25,7 +25,9 @@
 //! that is none, is `unknown_op`. Rules: a message is at most [`LINE_MAX`] bytes (a longer one, or a frame that breaks
 //! the framing's rules, closes the channel), at
 //! most [`PENDING_MAX`] requests wait for an answer (more is `busy`), `cancel` stops a pending one by its id, the
-//! first request is `hello`. When `profile.json` has changed since the last thing said, a `profile_changed` event comes
+//! first request is `hello`, whose answer's `start` is what the builder decided for this start
+//! (build_core::channel::Start: the settings file, and the sandbox's user folder, notes, needs and confinement). When
+//! `profile.json` has changed since the last thing said, a `profile_changed` event comes
 //! before the next reply.
 
 use crate::modhook::{BuilderCx, Confirmation, Output};
@@ -594,7 +596,9 @@ pub fn serve_with(
                 said_hello = true;
                 let mut ops: Vec<&str> = BUILT_IN.to_vec();
                 ops.extend(hook_ops.iter().map(String::as_str));
-                Reply::Ok(json!({"v": VERSION, "builder": shared.cfg.builder, "ops": ops}))
+                // (what the builder decided for this start: the game uses it and works none of it out again)
+                let start = shared.cfg.passed.start.lock().unwrap_or_else(|p| p.into_inner()).json();
+                Reply::Ok(json!({"v": VERSION, "builder": shared.cfg.builder, "ops": ops, "start": start}))
             } else {
                 Reply::err("refused", format!("this builder speaks version {VERSION}"))
             };

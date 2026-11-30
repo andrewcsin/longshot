@@ -172,9 +172,9 @@ pub struct Plan {
     pub roots: Vec<(Access, String, String)>,
     /// The player's `.nup` (`nup`).
     pub nup: Option<String>,
-    /// What the confined game must read (`needs`, `LONGSHOT_SANDBOX_NEEDS`).
+    /// What the confined game must read (`needs`, paths joined by `|`; said in `hello`, crate::channel::Start).
     pub needs: Option<String>,
-    /// The user folder the game chose itself (`user`, `LONGSHOT_SANDBOX_USER`).
+    /// The user folder the builder chose for the confined game (`user`; said in `hello`, crate::channel::Start).
     pub user: Option<String>,
     /// TMP and TEMP (`temp`).
     pub temp: Option<String>,
@@ -1068,17 +1068,19 @@ mod os {
 
     /// The game started in its AppContainer, served by the builder, waited for: `None` when the command does not
     /// want it ([`super::wanted`]), else the game's status (an error: it could not be confined, and it never
-    /// starts unconfined: HOS_SANDBOX=0 does that).
+    /// starts unconfined: HOS_SANDBOX=0 does that). What the builder decided is said in `start` (the game's `hello`):
+    /// the user folder, the notes, what the game must read.
     pub fn run(
         cmd: &mut std::process::Command,
         started: &mut dyn FnMut(u32),
         adopt: &dyn Fn(RawHandle),
         block: Option<&crate::crash_block::Block>,
+        start: &crate::channel::SharedStart,
     ) -> Option<std::io::Result<std::process::ExitStatus>> {
         if !super::wanted(cmd) {
             return None;
         }
-        let first = confined(cmd, started, adopt, false, block);
+        let first = confined(cmd, started, adopt, false, block, start);
         let outcome = match first {
             // (Windows could not load the confined game: once more with the legacy extension points off, other
             // programs' DLLs kept out)
@@ -1087,7 +1089,7 @@ mod os {
                     "sandbox: Windows ended the confined game with 0x{code:08x} ({what}) before it ran: starting it \
                      again, still confined, with Windows' legacy extension points off"
                 );
-                let second = confined(cmd, started, adopt, true, block);
+                let second = confined(cmd, started, adopt, true, block, start);
                 report(cmd, code, what, &second);
                 match second {
                     Ok(Err((code, what))) => {
@@ -1155,6 +1157,7 @@ mod os {
         adopt: &dyn Fn(RawHandle),
         no_extensions: bool,
         block: Option<&crate::crash_block::Block>,
+        start_said: &crate::channel::SharedStart,
     ) -> Result<Result<u32, (u32, &'static str)>, String> {
         let program = cmd.get_program().to_owned();
         let mut line = String::new();
@@ -1336,15 +1339,26 @@ mod os {
         if let Some(v) = var(cmd, crate::channel::ENV) {
             pass.extend(v.to_string_lossy().split(',').filter_map(|h| h.parse::<usize>().ok()).map(|h| h as RawHandle));
         }
-        let note: String = said.join("\n");
-        let note = note.chars().take(6144).collect::<String>();
+        // (what the builder decided, said in the game's hello: before the start, as the game asks at once)
+        {
+            let mut s = start_said.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // (at most host/sandbox_win_plan.h's SBXW_NOTE_MAX bytes of lines, as the game reads them)
+            s.note.clear();
+            let mut n = 0;
+            for line in &said {
+                n += line.len() + 1;
+                if n > 6144 {
+                    break;
+                }
+                s.note.push(line.clone());
+            }
+            s.needs = needs.split('|').filter(|n| !n.is_empty()).map(str::to_owned).collect();
+            s.user.clone_from(&plan.user);
+        }
         let handles = pairs.iter().map(|(_, c)| handle_text(c.as_raw_handle())).collect::<Vec<_>>().join(",");
         let set = [
             ("LONGSHOT_BUILDER_PIPES", Some(handles)),
-            ("LONGSHOT_SANDBOX_NOTE", Some(note)),
             ("LONGSHOT_NUP_HANDLE", nup.as_ref().map(|n| handle_text(n.as_raw_handle()))),
-            ("LONGSHOT_SANDBOX_NEEDS", (!needs.is_empty()).then_some(needs)),
-            ("LONGSHOT_SANDBOX_USER", plan.user.clone()),
             ("TMP", plan.temp.clone().filter(|t| std::path::Path::new(t).is_dir())),
             ("TEMP", plan.temp.clone().filter(|t| std::path::Path::new(t).is_dir())),
             (crate::crash_block::ENV, block.map(crate::crash_block::Block::env_value)),

@@ -1,5 +1,6 @@
 //! The environment variables only the real environment may set: the sandbox's switches and what the builder hands
-//! the game (its pipes, its notes, its fds). Never from a player's `longshot_env.txt`, nor from the file `HOS_ENV_FILE`
+//! the game (its pipes, its fds: what the game needs before its channel's `hello`, which says the rest,
+//! crate::channel::Start). Never from a player's `longshot_env.txt`, nor from the file `HOS_ENV_FILE`
 //! names (which a confined run may be able to write): a run must not be able to turn the next run's sandbox off, or
 //! hand it another builder's pipes, through a file (docs/dev/reference/sandbox.md).
 //!
@@ -10,21 +11,16 @@
 //! ([`own`]): the game reads no file of switches, so it has no copy.
 
 /// The names, each whole.
-pub const OWN: [&str; 11] = [
+pub const OWN: [&str; 6] = [
     "HOS_SANDBOX",
     "LONGSHOT_BUILDER_PIPES",
     "LONGSHOT_PADS_FD",
     "LONGSHOT_FILES_FD",
     "LONGSHOT_CRASH_BLOCK",
-    "LONGSHOT_SANDBOX_NOTE",
-    "LONGSHOT_SANDBOX_USER",
     "LONGSHOT_NUP_HANDLE",
-    "LONGSHOT_SANDBOX_NEEDS",
-    "LONGSHOT_SANDBOX_BY_BUILDER",
-    "LONGSHOT_SANDBOX_PRIVATE",
 ];
 
-/// And every name that starts with this.
+/// And every name that starts with this (the sandbox's own switches).
 pub const OWN_PREFIX: &str = "LONGSHOT_SANDBOX_";
 
 /// The name endings of a switch whose value is a path.

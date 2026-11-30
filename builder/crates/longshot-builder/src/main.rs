@@ -1118,6 +1118,7 @@ fn game_cmd(args: &[String]) -> ExitCode {
         };
         // (its stderr redacted as every start's: the game logs raw; no log file, a developer's terminal has it)
         let _stderr_tee = crate::play::redacting_tee(None, Path::new(""), build_core::game_log::nowhere());
+        let start = channel.passed.start.clone();
         let status = build_core::run_game_with(
             &mut cmd,
             &mut |pid| {
@@ -1128,6 +1129,7 @@ fn game_cmd(args: &[String]) -> ExitCode {
                 }
             },
             None,
+            Some(&start),
         ); // (no crash block: a developer's run, a debugger its record; the game then records nothing)
         let restart = channel.end();
         if let Some(code) = game_ended(&status, restart, program) {

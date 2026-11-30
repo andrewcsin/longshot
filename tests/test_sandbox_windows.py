@@ -12,8 +12,8 @@ access masks), the record of the grants and a grant that failed are the builder'
 - paths: a drive's whole path made the plan's form ('/' to '\\', \\\\?\\ dropped, the drive upper-cased, no '\\' at the end);
   a share, a relative path, a "." or ".." part, an alternate stream and a name Windows takes otherwise refused (the
   game's file layer asks the builder in this form);
-- the note's lines (LONGSHOT_SANDBOX_NOTE: sandbox lines only, no control characters), the .nup's handle text, the needs
-  list read back;
+- the note's lines (the builder's hello's note: sandbox lines only, no control characters), the .nup's handle text, the
+  needs list read back;
 - in the sources: the builder starts each process suspended with a handle list and the AppContainer with no capability,
   puts the game in its job before it runs, makes each of the game's pipes itself (one instance, its owner's DACL,
   connected by the builder) and serves them, works out the plan itself (no run of the game's program before the game's),
@@ -187,10 +187,20 @@ def test_source():
     check("CreateNamedPipe" not in client and "ConnectNamedPipe" not in client and "LONGSHOT_BROKER_PIPE" not in client + sbx,
           "the game makes, listens on and names no pipe")
     # (the .nup: opened by the builder and passed; a confined game that cannot read what it needs ends)
-    check("LONGSHOT_NUP_HANDLE" in confined and "LONGSHOT_SANDBOX_NEEDS" in confined and "code == 72" in confined,
-          "the .nup's handle and the needs list passed; a confined game that could not read what it needs is said")
+    check("LONGSHOT_NUP_HANDLE" in confined and "code == 72" in confined,
+          "the .nup's handle passed; a confined game that could not read what it needs is said")
+    # (what the builder decided: in the game's hello (build_core::channel::Start), before the start, never its environment)
+    said = between(confined, "// (what the builder decided, said in the game's hello", "let env = env_block(cmd, &set);")
+    check("s.needs = needs.split('|')" in said and "s.user.clone_from(&plan.user);" in said and "s.note.push(line.clone());" in said and
+          confined.index("start_said.lock()") < confined.index("start(Start {"),
+          "the builder says the needs, the user folder and its notes in the game's hello, before the game starts")
+    plan_h = (ROOT / "host/sandbox_win_plan.h").read_text(encoding="utf-8")
+    main_c = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
+    for gone in ("LONGSHOT_SANDBOX_NEEDS", "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER"):
+        check(gone not in rs + sbx + plan_h + main_c, "%s is gone: hello says it (game_builder_said)" % gone)
     inner = block(sbx, "static void inside(void) {")
-    check(inner.index("hos_file_hooks_install()") < inner.index("SBXW_NEEDS_ENV") < inner.index("bnet_use_builder") and
+    check('game_builder_said("note"' in inner and
+          inner.index("hos_file_hooks_install()") < inner.index('game_builder_said("needs"') < inner.index("bnet_use_builder") and
           "TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT)" in inner,
           "the confined game installs its file layer, then probes what it needs (through the builder) before anything else")
     ix = (ROOT / "host/romfs_index.c").read_text(encoding="utf-8")
@@ -198,7 +208,7 @@ def test_source():
           "the .nup's reader takes the passed handle, and says denied apart from gone")
     # (a confined start Windows could not load: once more without extension points, never unconfined; the report)
     run = between(rs, "    pub fn run(", "    /// One confined start:")
-    check("confined(cmd, started, adopt, true, block)" in run and "report(cmd, code, what, &second)" in run and
+    check("confined(cmd, started, adopt, true, block, start)" in run and "report(cmd, code, what, &second)" in run and
           "longshot_sandbox.txt" in run, "a start Windows could not load: tried again confined, the report written")
     sandbox_start = block(sbx, "int hos_sandbox_start(int argc, char **argv) {")
     check("SBXW_REFUSE" in sandbox_start and "return -1;" in sandbox_start and 'getenv("HOS_SANDBOX")' in sandbox_start,
@@ -240,21 +250,21 @@ def test_source():
     # (build_core::env_own's list: never from longshot_env.txt or HOS_ENV_FILE's file, build_core::game_env)
     allowed = (ROOT / "builder/crates/build-core/src/env_own.rs").read_text(encoding="utf-8")
     table = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
-    for name in ("LONGSHOT_NUP_HANDLE", "LONGSHOT_SANDBOX_NEEDS", "LONGSHOT_BUILDER_PIPES",
-                 "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER"):
+    for name in ("LONGSHOT_NUP_HANDLE", "LONGSHOT_BUILDER_PIPES"):
         check('"%s"' % name in allowed and "SW(%s," % name in table,
               "%s is refused from longshot_env.txt and has its row" % name)
+    for name in ("LONGSHOT_SANDBOX_NEEDS", "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER"):
+        check("GONE(%s," % name in table and "SW(%s," % name not in table, "%s's row is a GONE one" % name)
     check("LONGSHOT_BROKER_PIPE" not in allowed + table and "LONGSHOT_SANDBOX_PROBE" not in allowed + table and
           "LONGSHOT_SANDBOX_PLAN" not in allowed + table, "the named pipe's, the probe's and the plan-only run's variables are gone")
     # (the saves' folder: chosen by the builder as the game would, the confined game told the one chosen)
     check(win_main.index("user_dir_early(argc, argv);") < at, "the saves' folder is chosen before the sandbox")
     early = block(main, "static void user_dir_early(int argc, char **argv) {")
-    check('getenv("LONGSHOT_SANDBOX_USER")' in early and "hos_sandbox_in_container()" in early,
-          "the confined game keeps the user folder the plan chose")
+    check('game_builder_said("user", beside, sizeof beside)' in early and "hos_sandbox_in_container()" in early,
+          "the confined game keeps the user folder the plan chose, as its hello says")
     check("let early = user_early(&args, &game, &env, &mut notes);" in gather and
           "let user_chosen = a.user.is_none() && beside;" in gather,
           "the plan takes the user folder the game would choose (user_dir_early's rule)")
-    check('("LONGSHOT_SANDBOX_USER", plan.user.clone())' in confined, "the builder tells the confined game that user folder")
     if (ROOT / "host/net_engine.c").exists():   # (mods' network engine)
         net = (ROOT / "host/net_engine.c").read_text(encoding="utf-8")
         link = block(net, "BNetLink *bnet_link_open(void) {")

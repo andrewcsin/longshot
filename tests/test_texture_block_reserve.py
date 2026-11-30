@@ -236,6 +236,7 @@ std::condition_variable reap_done_cv;
 int reaping = 0;
 bool compact_in_pass = false, pass_waiting = false;
 std::atomic<bool> compact_running{false};
+VmaPool textures_pool() { return texture_pool; }   // (textures_pools_ahead's: the pools are made already here)
 
 /* RESERVE */
 

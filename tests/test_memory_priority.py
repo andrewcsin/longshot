@@ -109,7 +109,7 @@ def check_source():
     # (the pools: a block has its pool's priority)
     need("vk_vma.cpp: target_images_pool()", block(vma, "VmaPool target_images_pool() {"), ["pi.priority = memory_tiers().targets;"])
     need("vk_vma.cpp: images_pool()", block(vma, "VmaPool images_pool() {"), ["pi.priority = memory_tiers().rest;"])
-    need("vk_vma.cpp: textures_pool()", block(vma, "VmaPool textures_pool() {"), ["pi.priority = memory_tiers().textures;"])
+    need("vk_vma.cpp: textures_pools_make()", block(vma, "static void textures_pools_make() {"), ["pi.priority = memory_tiers().textures;"])
     # (the allocations: one with a memory object of its own has its own, an image's by what the image is. The dedicated,
     # pooled and block-of-its-own tries are copies of ai, made after its priority is set)
     image = block(vma, "bool create_image(const VkImageCreateInfo& ci")

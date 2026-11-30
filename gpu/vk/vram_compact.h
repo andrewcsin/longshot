@@ -31,8 +31,10 @@ inline uint64_t default_min_free(uint64_t allowed) {
 inline uint64_t run_from(uint64_t min_free, bool is_pressed) { return is_pressed ? std::min<uint64_t>(min_free, 192ull << 20) : min_free; }
 
 /// The blocks a pool starts with (each block made in play is a vkAllocateMemory on the replay thread, ~170 ms on AMD's
-/// Windows driver): 15% of the card's memory, 2 to 24, in the pool the sampled textures are made in (holds_textures) and in no
-/// other. Compacted, the textures have a pool of their own, and the images' pool is left DLSS's, the frame interpolation's and
+/// Windows driver): 15% of the card's memory, 3 GB at most (8% and 1.5 GB under 8 GB), two blocks at least, in blocks of
+/// `block`, in the pool the sampled textures are made in (holds_textures) and in no other. A size, not a count: the bounds
+/// were 2 to 24 blocks (2 to 12) while a block was 128 MB, and with #637's 32 MB blocks the 24 held 768 MB, a sixth of what
+/// they did (an RX 6800's textures' pool went from its 24 to 149 blocks across six areas, each made in the frame). Compacted, the textures have a pool of their own, and the images' pool is left DLSS's, the frame interpolation's and
 /// the scratch images: blocks there would stay empty, counted by the driver (1152 MB on an 8 GB card) but taken by no texture,
 /// so reclaimable() would rightly leave them in the count and the hold cut the texture budget by as much (fps far down).
 /// In the textures' pool the scene's textures fill them,
@@ -41,10 +43,12 @@ inline uint64_t run_from(uint64_t min_free, bool is_pressed) { return is_pressed
 /// On a UHD Graphics with 16 GB (i3-1115G4) nine blocks (1152 MB) stayed while the textures' budget fell to 720 MB; the pool
 /// down to them (kept_only) kept the 97% rule waiting, and at 6.6 GB of the 6.5 the driver allowed a 1119 x 1119 depth image
 /// was not made and the device was lost (the Deku Tree's last cutscene)
+inline constexpr uint64_t kStartMost = 3072ull << 20, kStartMostSmall = 1536ull << 20;
 inline uint64_t blocks_at_start(uint64_t heap, uint64_t block, bool holds_textures, bool integrated) {
     if (!holds_textures || !block || integrated) return 0;
-    if (heap < GLOBAL_MIN_GRAPHICS_REQ) return std::clamp<uint64_t>(heap / 100 * 8 / block, 2, 12);
-    return std::clamp<uint64_t>(heap / 100 * 15 / block, 2, 24);
+    const bool small = heap < GLOBAL_MIN_GRAPHICS_REQ;
+    const uint64_t most = std::max<uint64_t>(2 * block, small ? kStartMostSmall : kStartMost);
+    return std::clamp<uint64_t>(heap / 100 * (small ? 8 : 15), 2 * block, most) / block;
 }
 
 /// The free space of the textures' pool a run can give back: not what the blocks made at the start hold (kept), which VMA

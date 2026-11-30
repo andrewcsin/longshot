@@ -48,8 +48,18 @@ def check_source(source):
     # (the images' pool only when the textures are made there, RX_VK_COMPACT=0; else the textures' own)
     need("vk_vma.cpp: images_pool()", block(vma, "VmaPool images_pool() {"),
          ['make_pool(pi, blocks_at_start(!vram_compact::enabled(getenv("RX_VK_COMPACT"))), image_pool)', "made at the start"])
+    need("vk_vma.cpp: textures_pools_make()", block(vma, "static void textures_pools_make() {"),
+         ["texture_pool_kept = make_pool(pi, blocks_at_start(true), texture_pool) * kImageBlock;", "at start"])
+    # (made once, on a thread of their own as the renderer starts, and not in the frame of the first texture, unless the
+    # textures are not compacted)
     need("vk_vma.cpp: textures_pool()", block(vma, "VmaPool textures_pool() {"),
-         ["texture_pool_kept = make_pool(pi, blocks_at_start(true), texture_pool) * kImageBlock;", "made at the start"])
+         ["std::call_once(texture_pools_once, [] {", "textures_pools_make();",
+          "texture_pools_made.store(true, std::memory_order_release);"])
+    ahead = block(vma, "static void textures_pools_ahead() {")
+    need("vk_vma.cpp: textures_pools_ahead()", ahead,
+         ['if (!vram_compact::enabled(getenv("RX_VK_COMPACT"))) return;', "std::thread([] {", "textures_pool();"])
+    need("vk_vma.cpp: vma_init()", block(vma, "bool vma_init(PFN_vkGetInstanceProcAddr gipa) {"),
+         ["if (vmaCreateAllocator(&ci, &vma) != VK_SUCCESS) return false;\n    textures_pools_ahead();"])
     # (no room for the blocks: the pool empty, as before them)
     need("vk_vma.cpp: make_pool()", block(vma, "static size_t make_pool("),
          ["pi.minBlockCount = n;", "pi.minBlockCount = 0;"])
@@ -74,7 +84,10 @@ POOL_FIXTURE = r'''
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
+#include <mutex>
 #include "vram_compact.h"
+#include "vram_size_class.h"
 #include "memory_priority.h"
 constexpr int VK_SUCCESS = 0, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO = 1;
 constexpr int VK_IMAGE_TYPE_2D = 1, VK_FORMAT_R8G8B8A8_UNORM = 1, VK_SAMPLE_COUNT_1_BIT = 1;
@@ -100,8 +113,10 @@ int vma, calls, successes;
 bool fail_prealloc, fail_all;
 size_t requested[8]{};
 Pool pools[8]{};
-VmaPool image_pool{}, texture_pool{};
-bool image_pool_tried{}, texture_pool_tried{};
+VmaPool image_pool{}, texture_pool{}, texture_small_pool{};
+bool image_pool_tried{};
+std::once_flag texture_pools_once;
+std::atomic<bool> texture_pools_made{false};
 uint64_t texture_pool_kept{};
 const uint64_t kImageBlock = 128ull << 20;
 const char* compact_env;
@@ -143,8 +158,8 @@ int main(int argc, char** argv) {
     VmaPool utility = images_pool();
     VmaPool sampled = compact ? textures_pool() : utility;
     if (fail_all) {
-        CHECK(!utility && !sampled && !texture_pool_kept);
-        CHECK(calls == 3 && requested[0] == 0 && requested[1] == 9 && requested[2] == 0);
+        CHECK(!utility && !sampled && !texture_pool_kept && !texture_small_pool);
+        CHECK(calls == 4 && requested[0] == 0 && requested[1] == 9 && requested[2] == 0 && requested[3] == 0);
     } else {
         const size_t wanted = prealloc_env ? size_t(std::atoi(prealloc_env)) : integrated ? 0 : 9;
         CHECK(utility && sampled);
@@ -156,7 +171,10 @@ int main(int argc, char** argv) {
         CHECK(utility->info.priority == 0.5f);
         CHECK(sampled->info.priority == (priority && compact ? 0.25f : 0.5f));
         if (compact) CHECK(texture_pool_kept == sampled->info.minBlockCount * kImageBlock);
-        if (fail_prealloc) CHECK(calls == 3 && requested[1] == 9 && requested[2] == 0);
+        if (fail_prealloc) CHECK(calls == 4 && requested[1] == 9 && requested[2] == 0 && requested[3] == 0);
+        // (and the small textures' pool beside it, with none made at the start)
+        if (compact) CHECK(texture_small_pool && texture_small_pool->info.minBlockCount == 0 &&
+                           texture_small_pool->info.blockSize == vram_size_class::kSmallBlockBytes && texture_pools_made);
     }
     const int before = calls;
     CHECK(images_pool() == utility);
@@ -171,7 +189,8 @@ def compile_pools(source, cxx, tmp):
     vma = (source / "gpu/vk/vk_vma.cpp").read_text(encoding="utf-8")
     functions = []
     for marker in ("static uint64_t device_local_heap_bytes()", "static const memory_priority::Tiers& memory_tiers() {",
-                   "static size_t blocks_at_start(", "static size_t make_pool(", "VmaPool images_pool() {", "VmaPool textures_pool() {"):
+                   "static size_t blocks_at_start(", "static size_t make_pool(", "VmaPool images_pool() {",
+                   "static void textures_pools_make() {", "VmaPool textures_pool() {"):
         if marker in vma:
             functions.append(block(vma, marker))
     fixture = tmp / "pools.cpp"

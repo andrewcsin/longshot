@@ -513,7 +513,7 @@ SW(RX_VK_HOLD_GPU_MS, tune, float, "1000 ms (never under RX_VK_HOLD_MS)", "<ms>:
 SW(RX_VK_HOLD_MS, tune, int, "50 ms", "How long a queue stopped at a wait is held before it is made to go on.")
 SW(RX_VK_IGNORE_DISCARD, diag, bool, "off (rasterizer discard as the game asks)", "1 ignores the game's rasterizer-discard state, so discarded draws are rasterized.")
 SW(RX_VK_IMAGE_BLOCK_MB, tune, int, "32 MB", "Sets the size of the image pools' memory blocks, 16 MB and up.")
-SW(RX_VK_IMAGE_PREALLOC, hw, int, "15% of VRAM in blocks (2-24), 8% (2-12) under 8 GB, in the textures' pool; none on an integrated GPU", "Sets how many blocks the textures' pool makes at the start; 0 makes none.")
+SW(RX_VK_IMAGE_PREALLOC, hw, int, "15% of VRAM in blocks (3 GB at most), 8% (1.5 GB at most) under 8 GB, two blocks at least, in the textures' pool, made on a thread of their own as the renderer starts; none on an integrated GPU", "Sets how many blocks the textures' pool makes at the start; 0 makes none.")
 SW(RX_VK_IMMEDIATE, player, bool, "the menu's V-Sync row", "V-Sync Off (immediate) for one run, over the menu's V-Sync row.")
 SW(RX_VK_IMPORT_CAP_MB, tune, int, "unset (-1): 4500 MB cap when the heap budget is 12 GB or more, the heap's own budget below", "Caps the budget the idle-import valve measures against, in MB; 0 turns the cap off at 12 GB and above.")
 SW(RX_VK_IMPORT_CHUNK_MB, hw, int, "4 MB where pools have VRAM mirrors (discrete cards), 16 MB without", "The chunk size game memory is imported by, and so a pool mirror's least size; 0 imports by pool.")

@@ -47,6 +47,7 @@ static const memory_priority::Tiers& memory_tiers() {
     return t;
 }
 
+static void textures_pools_ahead();
 bool vma_init(PFN_vkGetInstanceProcAddr gipa) {
     VmaVulkanFunctions f{};
     f.vkGetInstanceProcAddr = gipa;
@@ -70,7 +71,9 @@ bool vma_init(PFN_vkGetInstanceProcAddr gipa) {
     ci.pVulkanFunctions = &f;
     // (64 MB blocks on > 8 GB cards; 32 MB on <= 8 GB cards to halve fragmentation in default heap 0 blocks)
     ci.preferredLargeHeapBlockSize = device_local_heap_bytes() <= vram_compact::GLOBAL_MIN_GRAPHICS_REQ ? (32ull << 20) : (64ull << 20);
-    return vmaCreateAllocator(&ci, &vma) == VK_SUCCESS;
+    if (vmaCreateAllocator(&ci, &vma) != VK_SUCCESS) return false;
+    textures_pools_ahead();
+    return true;
 }
 
 // Images come from a pool of 128 MB blocks: on their own, VMA gave most of them dedicated memory (the driver prefers it
@@ -122,8 +125,9 @@ VmaPool target_images_pool() {
 
 // (longshot, RX 7800 XT: part of a pool's blocks made at the start, not when the game first needs them. Each is a vkAllocateMemory of
 // 128 MB, ~170 ms on AMD's driver, on the replay thread: ~70 of them in a walk across Hyrule Field, the frame rate dropping to the low
-// 40s whenever new ground came in. In the pool the sampled textures are made in and no other, 15% of the card's memory, 2 to 24 blocks,
-// none on an integrated GPU: vram_compact::blocks_at_start. RX_VK_IMAGE_PREALLOC=<blocks>: that many, 0: none)
+// 40s whenever new ground came in. In the pool the sampled textures are made in and no other, 15% of the card's memory up to 3 GB
+// (8% up to 1.5 GB under 8 GB), none on an integrated GPU: vram_compact::blocks_at_start. RX_VK_IMAGE_PREALLOC=<blocks>: that many,
+// 0: none)
 static size_t blocks_at_start(bool holds_textures) {
     if (!holds_textures) return 0;
     if (const char* e = getenv("RX_VK_IMAGE_PREALLOC")) return (size_t)std::max(0, atoi(e));
@@ -170,15 +174,16 @@ VmaPool images_pool() {
 // frame interpolation's and the scratch ones in the images' pool
 VmaPool texture_pool = VK_NULL_HANDLE;
 VmaPool texture_small_pool = VK_NULL_HANDLE;   // (longshot) STWeaver-style size-class pool for <= 512 KB sampled textures
-bool texture_pool_tried = false;
 uint64_t texture_pool_kept = 0;   // (its blocks made at the start, which VMA keeps: bytes)
+// (made once, by textures_pools_ahead's thread or the first texture's, whichever asks first: the other waits for it. The
+// replay thread's looks at them, which do not make them, go by the flag)
+std::once_flag texture_pools_once;
+std::atomic<bool> texture_pools_made{false};
 // (longshot) the spare blocks the textures' pools hold, large and small (the block reserve, below): bytes. No texture's, and
 // given back on the arbiter's ask: the pools' figures leave them out, so that kept_only and a compaction's start see the
 // textures' blocks alone
 std::atomic<uint64_t> spare_block_bytes[2]{};
-VmaPool textures_pool() {
-    if (texture_pool_tried) return texture_pool;
-    texture_pool_tried = true;
+static void textures_pools_make() {
     VkImageCreateInfo rep{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};   // (the image pool's representative image: the same memory type)
     rep.imageType = VK_IMAGE_TYPE_2D;
     rep.format = VK_FORMAT_R8G8B8A8_UNORM;
@@ -190,7 +195,7 @@ VmaPool textures_pool() {
     ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
     ai.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     uint32_t type = 0;
-    if (vmaFindMemoryTypeIndexForImageInfo(vma, &rep, &ai, &type) != VK_SUCCESS) return VK_NULL_HANDLE;
+    if (vmaFindMemoryTypeIndexForImageInfo(vma, &rep, &ai, &type) != VK_SUCCESS) return;
     VmaPoolCreateInfo pi{};
     pi.memoryTypeIndex = type;
     pi.blockSize = kImageBlock;
@@ -205,6 +210,12 @@ VmaPool textures_pool() {
          (unsigned long long)(kImageBlock >> 20), (unsigned long long)(texture_pool_kept / kImageBlock),
          (unsigned long long)(vram_size_class::kSmallMaxBytes >> 10),
          (unsigned long long)(vram_size_class::kSmallBlockBytes >> 20), texture_pool ? "" : ": not made");
+}
+VmaPool textures_pool() {
+    std::call_once(texture_pools_once, [] {
+        textures_pools_make();
+        texture_pools_made.store(true, std::memory_order_release);
+    });
     return texture_pool;
 }
 VmaPool textures_pool_for(const VkImageCreateInfo& ci) {
@@ -218,7 +229,7 @@ VmaPool textures_pool_for(const VkImageCreateInfo& ci) {
     return large;
 }
 bool textures_pool_usage(uint64_t* block_bytes, uint64_t* free_bytes, uint64_t* kept_bytes) {
-    if (!texture_pool) return false;
+    if (!texture_pools_made.load(std::memory_order_acquire) || !texture_pool) return false;
     VmaStatistics st{};
     vmaGetPoolStatistics(vma, texture_pool, &st);
     uint64_t blk = st.blockBytes - std::min(st.blockBytes, spare_block_bytes[0].load(std::memory_order_relaxed));
@@ -258,7 +269,7 @@ bool compact_over(uint64_t* freed_bytes, uint32_t* freed_blocks) {
 }
 }
 bool image_compact_begin(uint64_t max_bytes_a_pass, uint32_t max_moves_a_pass) {
-    if (compact_ctx || !texture_pool) return false;
+    if (compact_ctx || !texture_pools_made.load(std::memory_order_acquire) || !texture_pool) return false;
     VmaPool target_pool = texture_pool;
     if (texture_small_pool) {
         VmaStatistics lg{}, sm{};
@@ -538,6 +549,21 @@ void block_reserve_release() {
         spare_let_go = true;
     }
     spare_cv.notify_one();
+}
+// (longshot) The textures' pools made on a thread of their own as the renderer starts: their blocks made at the start
+// (vram_compact::blocks_at_start: 76 of 32 MB on a 16 GB card, a vkAllocateMemory each) and the block reserve's first spares,
+// not in the frame of the first texture (~94 ms of a boot frame with 24 blocks). A texture that comes first waits for them in
+// textures_pool. Not with RX_VK_COMPACT=0, where the textures are made in the images' pool
+static void textures_pools_ahead() {
+    if (!vram_compact::enabled(getenv("RX_VK_COMPACT"))) return;
+    try {
+        std::thread([] {
+            SetThreadDescription(GetCurrentThread(), L"mkw_vk texture pools");
+            textures_pool();
+            spares_of(texture_pool);   // (the block reserve's thread started)
+        }).detach();
+    } catch (...) {   // (no thread: made at the first texture, as before)
+    }
 }
 void block_reserve_close() {
     std::unique_lock lk(spare_mu);
@@ -1030,7 +1056,7 @@ void destroy_sparse_buffer(VkBuffer buffer) {   // (its blocks' memory is the ca
 /// (every heap: what VMA has in blocks and allocations there, what the process uses of it, its budget; one line)
 /// The image pools: their blocks, the images in them, and the free ranges between them (every 600 presents, with the heaps)
 void vma_log_image_blocks() {
-    for (VmaPool pool : {image_pool, target_image_pool, texture_pool}) {
+    for (VmaPool pool : {image_pool, target_image_pool, texture_pools_made.load(std::memory_order_acquire) ? texture_pool : VK_NULL_HANDLE}) {
         if (!pool) continue;
         VmaDetailedStatistics d{};
         vmaCalculatePoolStatistics(vma, pool, &d);

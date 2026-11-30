@@ -682,8 +682,9 @@ struct DevicePolicy {
     // The idle staging arenas kept (policy_rule::staging_keep). RX_VK_STAGING_KEEP_MB=<MB>. Read where the switch set it;
     // else the site (texture_frame) asks the rule with the allowance at its first frame
     uint64_t staging_keep = 0;
-    // The textures' pool's blocks made at the start, of 32 MB: none on an integrated GPU, 8% of the heap (2 to 12) under
-    // 8 GB, else 15% (2 to 24), as each made in play is ~170 ms on AMD's Windows driver (vram_compact.h blocks_at_start).
+    // The textures' pool's blocks made at the start, of 32 MB: none on an integrated GPU, 8% of the heap (1.5 GB at most) under
+    // 8 GB, else 15% (3 GB at most), two at least, as each made in play is ~170 ms on AMD's Windows driver (vram_compact.h
+    // blocks_at_start).
     // RX_VK_IMAGE_PREALLOC. Site (vk_vma.cpp), step 3
     uint32_t image_blocks_at_start = 0;
     // VMA's block sizes by the heap (policy_rule::vma_block, target_block). No switch. Site (vk_vma.cpp), step 3

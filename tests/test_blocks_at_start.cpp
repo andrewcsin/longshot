@@ -24,7 +24,8 @@ uint64_t held(uint64_t allowed, uint64_t other, uint64_t textures, uint64_t at_s
 
 int main() {
     using namespace vram_compact;
-    // 8% (2 to 12 blocks) below 8 GB to limit pinned preallocs, 15% (2 to 24 blocks) at >= 8 GB
+    // 8% (1.5 GB at most) below 8 GB to limit pinned preallocs, 15% (3 GB at most) at >= 8 GB, two blocks at least: with
+    // 128 MB blocks the counts they were (2 to 12, 2 to 24)
     const struct { uint64_t gb, blocks; } cards[] = {{2, 2}, {4, 2}, {6, 3}, {8, 9}, {12, 14}, {16, 19}, {24, 24}, {32, 24}};
     for (const auto& c : cards) {
         CHECK(blocks_at_start(c.gb * GB, kBlock, true, false) == c.blocks);
@@ -33,7 +34,18 @@ int main() {
         // nor on an integrated GPU, whose heap is the PC's RAM: VMA would keep them for the whole run
         CHECK(blocks_at_start(c.gb * GB, kBlock, true, true) == 0);
     }
-    CHECK(blocks_at_start(8 * GB, 32 * MB, true, false) == 24);    // (RX_VK_IMAGE_BLOCK_MB=32: #2690's first table)
+    // (a size, not a count: with 32 MB blocks, the default since #637, the same bytes in four times the blocks. The count's 24
+    // held 768 MB of an RX 6800's 16 GB, whose textures' pool then made 125 more across six areas, each in the frame)
+    CHECK(blocks_at_start(8 * GB, 32 * MB, true, false) == 38);
+    CHECK(blocks_at_start(16 * GB, 32 * MB, true, false) == 76 && blocks_at_start(16368 * MB, 32 * MB, true, false) == 76);
+    CHECK(blocks_at_start(24 * GB, 32 * MB, true, false) == 96 && blocks_at_start(32 * GB, 32 * MB, true, false) == 96);
+    CHECK(blocks_at_start(8188 * MB, 32 * MB, true, false) == 20 && blocks_at_start(4 * GB, 32 * MB, true, false) == 10);
+    CHECK(blocks_at_start(1 * GB, 32 * MB, true, false) == 2 && blocks_at_start(16 * GB, 32 * MB, true, true) == 0);
+    for (uint64_t mb = 512; mb <= 49152; mb += 256)
+        for (const uint64_t block : {16 * MB, 32 * MB, 64 * MB, 128 * MB}) {
+            const uint64_t n = blocks_at_start(mb * MB, block, true, false);
+            CHECK(n >= 2 && n * block <= std::max(2 * block, mb * MB < GLOBAL_MIN_GRAPHICS_REQ ? kStartMostSmall : kStartMost));
+        }
     CHECK(blocks_at_start(8 * GB, 0, true, false) == 0);
     // a UHD Graphics with 16 GB of RAM: its driver reports about 8 GB, five blocks (640 MB) on a dedicated card's < 8 GB rule,
     // and zero on an integrated GPU

@@ -1075,10 +1075,23 @@ export default {
     assert.equal(first.decls, 1, "the Audio tab's declarations read when it is first shown");
     assert.ok(drawnKeys(game).includes("mute_in_background"), "the Audio tab drawn");
     await switchTo("graphics");
-    const again = await switchTo("audio");
-    assert.equal(again.decls, 0, "shown again: its declarations as laid out before");
-    assert.ok(again.rows > 0, "its rows read again");
-    assert.ok(drawnKeys(game).includes("mute_in_background"), "the Audio tab drawn again");
+    // (shown again, frame by frame: its rows read in a frame before the one that first draws it)
+    const before = game.menu.reads;
+    game.ui.change(game.ui.find({ kind: "Tabs" }), TABS.findIndex((t) => t.key === "audio"));
+    let rowsAtFirstDraw = -1, rowsBeforeIt = -1;
+    for (let f = 0; f < 10 && rowsAtFirstDraw < 0; f++) {
+      const readBefore = game.menu.reads.rows - before.rows;
+      await game.frames(1);
+      if (drawnKeys(game).includes("mute_in_background")) {
+        rowsBeforeIt = readBefore;
+        rowsAtFirstDraw = game.menu.reads.rows - before.rows - readBefore;
+      }
+    }
+    assert.ok(rowsAtFirstDraw >= 0, "the Audio tab drawn again");
+    assert.ok(rowsBeforeIt > 0, "its rows read in a frame before its drawing frame");
+    assert.equal(rowsAtFirstDraw, 0, "none read in the frame that draws it");
+    await drawn(game);
+    assert.equal(game.menu.reads.decls - before.decls, 0, "shown again: its declarations as laid out before");
     // (the declarations changed: their generation moved on, the page read and laid out again)
     game.menu.declare([...decls, { page: "audio", kind: "toggle", key: "audio_output", label: "Audio output", opens: "" }]);
     await switchTo("graphics");

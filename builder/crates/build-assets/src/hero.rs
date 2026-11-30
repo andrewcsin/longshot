@@ -19,13 +19,12 @@
 //!   drawn: review had the line out of the banner, and it does not creep back.
 //! - The mark's ink is measured as it is laid down and kept above the band Steam paints its Play gradient over.
 //!
-//! Decoding a frame needs an ffmpeg, and the build's own is the one it uses: `tools.lock`'s `ffmpeg-cli`, unpacked with
-//! the builder's other tools at `<root>/tools/ffmpeg-cli`. That is not a courtesy to the player's PC: a Windows PC has
-//! no ffmpeg at all and a Steam Deck's is whatever its system image ships that month, so a banner that depended on one
-//! would simply never appear for most players. `LONGSHOT_FFMPEG_BIN`, then the PATH, are the developer's fallbacks;
-//! without any of the three the step says so and leaves no banner. Nothing is staged to disk between runs: the frame
-//! travels ffmpeg to memory to the game folder in one call, so a half-finished banner cannot be mistaken for a whole
-//! one.
+//! Decoding a frame needs no program the player must have: the demuxer and the AV1 decoder are built in
+//! (`webm.rs` reads the WebM's video track, `rav1d-safe` decodes its temporal units). A Windows PC has no ffmpeg at
+//! all and a Steam Deck's is whatever its system image ships that month, so a banner that depended on one would
+//! simply never appear for most players; a movie this cannot read is reported and leaves no banner. Nothing is staged
+//! to disk between runs: the frame travels decoder to memory to the game folder in one call, so a half-finished
+//! banner cannot be mistaken for a whole one.
 
 use crate::font::outline::Outline;
 use crate::raster::{Filter, Image};
@@ -34,7 +33,8 @@ use build_core::report::Reporter;
 use build_core::{Error, Result, fsx};
 use std::path::Path;
 
-/// The banner's file in the game folder (the launcher's `SteamShortcuts.HeroFile`).
+/// The banner's file in the game folder: the name the launcher reads for its Steam hero
+/// (https://git.magicbean.dev/MagicBeanDev/LongshotLauncher/pulls/377 is that half).
 pub const HERO_FILE: &str = "longshot_hero.png";
 /// The hero slot's size (Steam's detail page; `3840x1240` is its 2x).
 pub const HERO_W: usize = 1920;

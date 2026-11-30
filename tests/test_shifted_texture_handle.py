@@ -31,8 +31,8 @@ struct U32 {
     bool dynamic{};
     bool IsEmpty() const { return !dynamic; }
 };
-struct Block {};
-enum class Opcode { ShiftLeftLogical32, ShiftRightLogical32, GetCbufU32 };
+struct Block { bool then_arm; };
+enum class Opcode { ShiftLeftLogical32, ShiftRightLogical32, GetCbufU32, Phi };
 struct Inst;
 struct Value {
     u32 value;
@@ -46,6 +46,7 @@ struct Value {
 struct Inst {
     Opcode opcode = Opcode::ShiftLeftLogical32;
     const Inst* input{};
+    const Inst* alternate{};
     Value Arg(size_t i) const {
         return i ? Value{1, true} : Value{0, false, input};
     }
@@ -83,7 +84,11 @@ static std::optional<ConstBufferAddr> TrackCached(const IR::Value& value, Enviro
     if (value.IsImmediate() || value.InstRecursive()->GetOpcode() != IR::Opcode::GetCbufU32) std::abort();
     return cbuf_addr(info);
 }
-static IR::Value ResolveTexturePhi(const IR::Value& value, const IR::Block*) { return value; }
+static IR::Value ResolveTexturePhi(const IR::Value& value, const IR::Block* block) {
+    const auto* inst = value.TryInstRecursive();
+    if (!inst || inst->GetOpcode() != IR::Opcode::Phi || !block) return value;
+    return {0, false, block->then_arm ? inst->input : inst->alternate};
+}
 static bool IsMemoryLoad(IR::Opcode) { return false; }
 static bool IsTextureInstruction(const IR::Inst&) { return false; }
 static bool IsFloatValue(const IR::Inst&) { return false; }
@@ -95,12 +100,16 @@ int main() {
     const IR::Inst load{IR::Opcode::GetCbufU32};
     const IR::Inst shift{IR::Opcode::ShiftLeftLogical32, &load};
     const IR::Inst outer{IR::Opcode::ShiftRightLogical32, &shift};
+    const IR::Inst phi{IR::Opcode::Phi, &shift, &load};
+    const IR::Block then_arm{true}, else_arm{false};
     const auto shifted = Track({0, false, &shift}, env, {}, nullptr);
     const auto descendant = Track({0, false, &outer}, env, {}, nullptr);
     const auto dynamic = Track({0, false, &shift}, env, {.dynamic = true}, nullptr);
     const auto guessed = TryGetConstBuffer(&shift, env, {}, nullptr);
+    const auto then_addr = Track({0, false, &phi}, env, {}, &then_arm);
+    const auto else_addr = Track({0, false, &phi}, env, {}, &else_arm);
     if (!shifted || shifted->has_secondary || shifted->shift_left != 1) std::abort();
-    if (!descendant || !dynamic || !guessed) std::abort();
+    if (!descendant || !dynamic || !guessed || !then_addr || !else_addr) std::abort();
     unsigned failures = 0;
     const auto check = [&](const char* path, u32 got, u32 want) {
         if (got == want) return;
@@ -129,6 +138,8 @@ int main() {
     check("descendant shift binding", handle_of({}, {}, texture_descriptor(*descendant), 0), 0x12);
     check("dynamic single-slot fallback binding", handle_of({}, {}, texture_descriptor(*dynamic), 0), 0x12);
     check("legacy guessed shift binding", handle_of({}, {}, texture_descriptor(*guessed), 0), 0x12);
+    check("guard-resolved phi legacy binding", handle_of({}, {}, texture_descriptor(*then_addr), 0), 0x12);
+    check("opposite phi arm binding", handle_of({}, {}, texture_descriptor(*else_addr), 0), 0x12);
     if (failures) return 1;
     std::puts("PASS: C++ lookup, variant checks and binding agree on plain, shifted and pair handles");
 }
@@ -142,12 +153,12 @@ def fixture(source):
     texture_pass = (vk / "eden/shader_recompiler/ir_opt/texture_pass.cpp").read_text(encoding="utf-8")
     shader = (vk / "vk_shader.cpp").read_text(encoding="utf-8")
     draw = (vk / "vk_draw.cpp").read_text(encoding="utf-8")
-    decoder_marker = "std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, "
+    decoder_marker = "std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst,"
+    first = texture_pass.index(decoder_marker)
+    decoder_declaration = texture_pass[first:texture_pass.index(";", first)]
     tracker = block(texture_pass[texture_pass.rfind(decoder_marker):], decoder_marker)
     shift = block(tracker, "case IR::Opcode::ShiftLeftLogical32:")
-    track_shift = """static std::optional<ConstBufferAddr> TryGetConstBuffer(
-        const IR::Inst* inst, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block,
-        [[maybe_unused]] bool exact_shift = false) {
+    track_shift = decoder_declaration + """ {
         switch (inst->GetOpcode()) {""" + shift + """
         case IR::Opcode::GetCbufU32: return cbuf_addr(host_info);
         default: return std::nullopt;

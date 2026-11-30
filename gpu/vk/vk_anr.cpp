@@ -93,7 +93,8 @@ struct State {
     Evaluate evaluate = nullptr;
     Release release = nullptr;
     Shutdown shutdown = nullptr;
-    bool tried = false, initialized = false, refused = false, closed = false;
+    std::atomic<bool> tried{false}, preinitializing{false};
+    bool initialized = false, refused = false, closed = false;
     std::atomic<bool> held{false};
     void* feature = nullptr;
     anr_abi::Parameters parameters;
@@ -103,8 +104,11 @@ struct State {
     float matrices[5][16]{}, vectors[4][3]{};
     float previous[16]{}, jitter[2]{}, near_z = .1f, far_z = 1000, fov = 1, aspect = 16.f / 9;
     bool have_previous = false, reset = true, reversed = false;
+    bool pending_rebuild = false;
     uint64_t inputs = 0, used = 0, sequence = 0, made = 0;
     std::chrono::steady_clock::time_point at{};
+    std::thread preinit_thread;
+    ~State() { if (preinit_thread.joinable()) preinit_thread.detach(); }
 };
 State& state() { static State value; return value; }
 
@@ -120,8 +124,7 @@ std::filesystem::path package_dir() {
     return directory / L"anr";
 }
 
-bool start(State& s) {
-    if (s.tried) return s.initialized && !s.refused;
+bool preinit(State& s) {
     s.tried = true;
     s.held = true;   // Also lets switching away retry a missing or refused optional package.
     const auto directory = package_dir();
@@ -149,7 +152,6 @@ bool start(State& s) {
         return explain(Initialization), false;
     }
     s.initialized = true;
-    s.held = true;
     s.parameters.clear();
     const Result populated = s.populate(s.parameters.raw());
     if (failed(populated) || !s.parameters.healthy()) {
@@ -165,6 +167,10 @@ bool start(State& s) {
     }
     logf("vk: ANR FG: Vulkan provider initialized; up to %u generated frames per real frame", s.most);
     return true;
+}
+bool start(State& s) {
+    if (s.tried) return s.initialized && !s.refused;
+    return preinit(s);
 }
 
 void destroy(Image image) {
@@ -241,7 +247,8 @@ void anr_fg_inputs(VkCommandBuffer cmd, const TemporalFrame& f, const float proj
 
 #if defined(_WIN32) && defined(_WIN64)
     State& s = state();
-    std::lock_guard lock(s.mutex);
+    std::unique_lock lock(s.mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return;
     if (s.closed || s.refused || !f.depth.image || !f.motion.image || !f.render_w || !f.render_h) return;
     float p[16], current[16], inverse_p[16], inverse_vp[16], camera[16], to_previous[16], from_previous[16];
     std::memcpy(p, projection, sizeof p), std::memcpy(current, vp, sizeof current);
@@ -292,7 +299,8 @@ int anr_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView view, uint32_t
 
 #if defined(_WIN32) && defined(_WIN64)
     State& s = state();
-    std::lock_guard lock(s.mutex);
+    std::unique_lock lock(s.mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return 0;
     if (s.closed || s.refused) return 0;
     if (s.tried && !s.initialized) return 0;   // Keep the package/export/start failure as the reason, not "no inputs".
     if (!blend) return explain(History), 0;
@@ -301,11 +309,16 @@ int anr_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView view, uint32_t
     s.used = s.inputs;
     const bool hdr = present_native_pq.load(std::memory_order_relaxed);
     auto& p = s.parameters;
-    if (s.feature && (s.width != width || s.height != height ||
-                      s.render_width != s.depth.width || s.render_height != s.depth.height)) {
-        std::unique_lock queue(dev.present_mu, std::defer_lock);
-        if (!queue_idle(queue)) return explain(Creation), 0;
+    if (s.pending_rebuild || (s.feature && (s.width != width || s.height != height ||
+                                            s.render_width != s.depth.width || s.render_height != s.depth.height))) {
+        std::unique_lock queue(dev.present_mu, std::try_to_lock);
+        if (!queue.owns_lock()) {
+            s.pending_rebuild = true;
+            return explain(Creation), 0;
+        }
+        device_wait_idle_locked();
         release_feature(s);
+        s.pending_rebuild = false;
     }
     if (!s.feature) {
         p.set("CreationNodeMask", 1u), p.set("VisibilityNodeMask", 1u);
@@ -392,17 +405,34 @@ int anr_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView view, uint32_t
 void anr_fg_idle() {
 #if defined(_WIN32) && defined(_WIN64)
     State& s = state();
-    if (requested() || !s.held.load(std::memory_order_relaxed)) return;
+    if (requested()) return;
+
+    // Preinitialize before the user selects ANR: load the DLL and init the Vulkan
+    // context on a background thread so the first selection only pays for CreateFeature1.
+    if (!s.tried.load(std::memory_order_relaxed) && !s.preinitializing.load(std::memory_order_relaxed)) {
+        s.preinitializing.store(true, std::memory_order_relaxed);
+        if (s.preinit_thread.joinable()) s.preinit_thread.join();
+        s.preinit_thread = std::thread([&s] {
+            std::lock_guard lock(s.mutex);
+            preinit(s);
+            s.preinitializing.store(false, std::memory_order_relaxed);
+        });
+    }
+
+    if (!s.held.load(std::memory_order_relaxed)) return;
+
+    // Nothing to release if only preinitialized (no feature, no per-frame resources)
+    if (!s.feature && !s.depth.image && !s.motion.image) return;
+
     std::lock_guard lock(s.mutex);
     std::unique_lock queue(dev.present_mu, std::defer_lock);
     if ((s.initialized || s.feature || s.depth.image || s.motion.image) && !queue_idle(queue)) return;
     release_feature(s);
     destroy(s.depth), destroy(s.motion), s.depth = {}, s.motion = {};
-    if (s.initialized) s.shutdown(dev.device);
-    s.initialized = false, s.tried = false, s.refused = false, s.have_previous = false, s.reset = true;
+    // Keep the NGX context initialized for the next ANR selection
+    s.have_previous = false, s.reset = true;
     s.inputs = s.used = 0;
-    s.held = false;
-    // Keep the module mapped: the provider may own threads, even after its Vulkan context is shut down.
+    s.pending_rebuild = false;
 #endif
 }
 
@@ -416,6 +446,7 @@ void anr_fg_close() {
         return;
     }
     State& s = state();
+    if (s.preinit_thread.joinable()) s.preinit_thread.join();
     std::lock_guard lock(s.mutex);
     s.closed = true;
     if (!s.held.load(std::memory_order_relaxed)) return;

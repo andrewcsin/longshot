@@ -20,6 +20,13 @@ impl Env {
     }
 
     fn of(cmd: &std::process::Command, game: &Path, organized: bool) -> Self {
+        let mut e = Self::real(cmd);
+        e.overlay(game, organized);
+        e
+    }
+
+    /// The builder's environment with the command's changes: the real environment, no file of switches.
+    fn real(cmd: &std::process::Command) -> Self {
         let mut env: std::collections::BTreeMap<String, String> = std::env::vars_os()
             .map(|(k, v)| (k.to_string_lossy().to_ascii_uppercase(), v.to_string_lossy().into_owned()))
             .collect();
@@ -34,9 +41,7 @@ impl Env {
                 }
             }
         }
-        let mut e = Self(env);
-        e.overlay(game, organized);
-        e
+        Self(env)
     }
 
     /// The file of switches' lines (host/hos_main.c `load_longshot_env`): `HOS_ENV_FILE`'s (any name but the sandbox's
@@ -414,6 +419,9 @@ pub(crate) fn plan_for(cmd: &std::process::Command) -> Result<Plan, String> {
     let game = game.unwrap_or_else(|| ".".into());
     let organized = Path::new(&game).join("data\\image.bin").exists();
     let env = Env::of(cmd, Path::new(&game), organized);
+    // (the diagnostic switches' folders: the real environment's alone, as Linux's, never a file of switches')
+    let real = Env::real(cmd);
+    let diagnostic_dirs = plan::DIAGNOSTIC_DIRS.iter().filter_map(|n| whole(real.get(n), &cwd)).collect();
     let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
     let mut notes = Vec::new();
 
@@ -518,6 +526,7 @@ pub(crate) fn plan_for(cmd: &std::process::Command) -> Result<Plan, String> {
             .flatten()
             .filter(|f| exists(f))
             .collect(),
+        diagnostic_dirs,
     };
     let (ok, mut grants) = plan::plan(&input);
     grants.recheck(&input, super::os::real_path);

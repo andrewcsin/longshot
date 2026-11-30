@@ -76,7 +76,16 @@ pub struct Input {
     pub record_dir: Option<String>,
     /// Other files the game reads, given whole (`HOS_ENV_FILE`, `SDL_GAMECONTROLLERCONFIG_FILE`): four at most.
     pub extra_read: Vec<String>,
+    /// The folders of the [`DIAGNOSTIC_DIRS`] switches the real environment sets, whole: written, as Linux's
+    /// (`sandbox_linux.rs` `diagnostic_dirs`), but never at or above a folder or file the plan gives, nor inside one
+    /// it only reads (the game folder, its `bin\`, its `mods\`...).
+    pub diagnostic_dirs: Vec<String>,
 }
+
+/// The diagnostic switches whose value is a folder the game writes: the renderer's shots, the profiler's runs, the
+/// dumps. Taken from the real environment alone, never from a file of switches.
+pub const DIAGNOSTIC_DIRS: [&str; 5] =
+    ["RX_VK_SHOTS", "HOS_PROFILE_DIR", "HOS_SHADER_DUMP", "RX_VK_DUMP", "RX_VK_HANG_DUMP"];
 
 /// One grant of the plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +129,34 @@ impl Grants {
     /// The standing grant at `path` (by NTFS's case folding).
     pub fn find(&self, path: &str) -> Option<&Grant> {
         self.live().find(|g| same(&g.path, path))
+    }
+
+    /// A diagnostic switch's folder, written, after the player's folders and files: refused at or above any of them
+    /// (the game folder written would let the game rewrite its own exe, image or switches) and inside one the game only
+    /// reads; inside a written one it is that one's already. The read ACLs added after the roots count too: the
+    /// program's folder, DLSS's runtime (DLLs the renderer loads), the files read whole.
+    fn add_diagnostic(&mut self, input: &Input, dir: &str) {
+        let Some(norm) = path_norm(dir) else {
+            self.drop_path(dir, "a diagnostic switch's folder that is not a drive's whole path");
+            return;
+        };
+        let read = input.program_dir.iter().chain(input.dlss_dirs.iter().take(2)).filter_map(|d| path_norm(d));
+        let files = input.extra_read.iter().take(4).filter_map(|f| path_norm(f));
+        let theirs: Vec<(String, Access)> = self
+            .live()
+            .map(|g| (g.path.clone(), g.access))
+            .chain(read.map(|d| (d, Access::Read)))
+            .chain(files.map(|f| (f, Access::FileRead)))
+            .collect();
+        if theirs.iter().any(|(g, _)| under(g, &norm)) {
+            self.drop_path(&norm, "a diagnostic switch's folder at or above one of the game's or the player's");
+            return;
+        }
+        if theirs.iter().any(|(g, a)| under(&norm, g) && *a != Access::Write) {
+            self.drop_path(&norm, "a diagnostic switch's folder inside one the game only reads");
+            return;
+        }
+        self.add(input, Some(&norm), Access::Write, true, "a diagnostic switch's folder (the real environment's)");
     }
 
     fn drop_path(&mut self, path: &str, why: &'static str) {
@@ -402,6 +439,9 @@ pub fn plan(input: &Input) -> (bool, Grants) {
     p.add(i, i.romfs.as_deref(), Access::Read, false, "the RomFS");
     p.add(i, i.image.as_deref(), Access::FileRead, false, "the image");
     p.add(i, i.nup.as_deref(), Access::FileRead, false, "the player's .nup, its files read in place");
+    for d in i.diagnostic_dirs.iter().take(DIAGNOSTIC_DIRS.len()) {
+        p.add_diagnostic(i, d);
+    }
     p.serving = false;
     p.add(
         i,
@@ -851,5 +891,42 @@ mod tests {
         assert!(!needs_add(&mut full, r"D:\Longer\path"), "a full list refused");
         assert_eq!(items_file(Some(r"C:\U\")).as_deref(), Some(r"C:\U\longshot_mod_items.txt"));
         assert_eq!(items_file(Some("")), None);
+    }
+
+    /// The diagnostic switches' folders: one of their own written (made first, a root of the builder's); none at or
+    /// above a folder or file the plan gives (the game folder, the user folder, the player's .nup's folder), inside one
+    /// the game only reads (its bin\, mods\, romfs\, DLSS's runtime), at or above the player's own folders, a drive's
+    /// root or the record's folder; inside a written one, that one's (nothing new).
+    #[test]
+    fn a_diagnostic_folder_is_written_alone_and_never_over_or_in_what_the_game_only_reads() {
+        let mut i = layout();
+        i.diagnostic_dirs = vec![r"C:\Dev\shots".into()];
+        let p = made(&i);
+        let g = p.find(r"C:\Dev\shots").expect("written");
+        assert!(g.access == Access::Write && g.served && g.make, "{g:?}");
+        let before: Vec<Grant> = made(&layout()).live().cloned().collect();
+        for refused in [
+            r"C:\Games\Longshot",
+            r"C:\Games",
+            r"C:\Games\Longshot\bin\shots",
+            r"C:\Games\Longshot\mods\shots",
+            r"C:\Games\Longshot\romfs",
+            r"C:\Users\p\AppData\Roaming\Longshot",
+            r"C:\Users\p\Downloads",
+            r"C:\Users\p\AppData\Local\Longshot\ngx\x",
+            r"C:\Users\p\AppData\Local\Longshot",
+            r"C:\Users\p",
+            r"C:\",
+        ] {
+            let mut i = layout();
+            i.diagnostic_dirs = vec![refused.into()];
+            let p = made(&i);
+            assert_eq!(p.live().cloned().collect::<Vec<_>>(), before, "{refused}: the plan as without it");
+            assert!(!p.dropped.is_empty(), "{refused}: said");
+        }
+        // (inside a written folder of the game's: that one's already)
+        let mut i = layout();
+        i.diagnostic_dirs = vec![r"C:\Games\Longshot\logs\shots".into()];
+        assert_eq!(made(&i).live().cloned().collect::<Vec<_>>(), before);
     }
 }

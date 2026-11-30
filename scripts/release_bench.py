@@ -33,7 +33,7 @@ def run(a, out, pinned, side, k):
     from tours import drive, route
     d = os.path.join(out, "%s%d" % (side, k))
     os.makedirs(d)
-    trace = os.path.join(rt, ab.TRACE)
+    trace = ab.trace_path(rt)
     if os.path.exists(trace):
         os.remove(trace)
     opts, no_env, noise = os.path.join(d, "options.ini"), os.path.join(d, "empty-env.txt"), os.path.join(d, "noise.jsonl")

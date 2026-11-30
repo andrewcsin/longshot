@@ -92,7 +92,14 @@ RUN_ONLY = re.compile(r"LONGSHOT_BUILD_NAME$|LONGSHOT_JOB")   # (set by the queu
 # (a switch's menu row, as its switches.def row names its options-file key: "the options file's fullscreen=",
 # "(frame_rate_cap in the options file)")
 MENU_KEY = re.compile(r"options file's (\w+)=|\((\w+) in the options file\)")
-TRACE = os.path.join("logs", "longshot_frames.csv")   # (a runtime's frame trace: gpu/vk/vk_paths.h log_path)
+TRACE_NAME = "longshot_frames.csv"   # (a runtime's frame trace: gpu/vk/vk_paths.h log_path)
+
+
+def trace_path(runtime):
+    """The frame trace where the game writes it, vk_paths.h's log_path: diagnostics/logs/ in an organized game folder (its
+    image in data/, organized_game), logs/ in a flat one"""
+    organized = os.path.exists(os.path.join(runtime, "data", "image.bin"))
+    return os.path.join(runtime, *(("diagnostics", "logs") if organized else ("logs",)), TRACE_NAME)
 
 
 def die(text):
@@ -647,7 +654,7 @@ def run_one(plan, side, k, pinned):
     s, scene = plan["sides"][side], plan["scene"]
     d = os.path.join(plan["folder"], "%s%d" % (side, k))
     os.makedirs(d)
-    trace = os.path.join(s["runtime"], TRACE)
+    trace = trace_path(s["runtime"])
     if os.path.exists(trace):
         os.remove(trace)
     opts, no_env, live = os.path.join(d, "options.ini"), os.path.join(d, "empty-env.txt"), os.path.join(d, "live.txt")

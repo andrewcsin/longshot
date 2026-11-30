@@ -126,3 +126,5 @@ None.
 
 None recorded here yet; the earlier ones are in [d3d12.md](../d3d12.md) (§3.2, §10.1's performance notes). Planned in
 `docs/engineering/optimization-registry/` (not made yet): one entry per optimization tried, kept or dropped, with its numbers.
+
+- **2026-11-29, first baseline series stopped:** every run failed: `scripts/devtools/ab.py` reads the frame trace at `logs/longshot_frames.csv`, but an organized runtime writes it to `diagnostics/logs/` (ab.py `TRACE`). Fixed 2026-11-30: `ab.trace_path` follows `gpu/vk/vk_paths.h`'s `log_path` (`diagnostics/logs/` when the runtime's image is in `data/`, else `logs/`), `release_bench.py` too. The two records written (market, hyrule-field) are records of those failures and stay out of the repository.

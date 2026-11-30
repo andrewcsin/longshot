@@ -217,6 +217,23 @@ ab: HOS_AB: after 0 s of warm-up, HOS_COLLECT_WIDE alternates every 3.0 s betwee
 """
 
 
+class TracePath(unittest.TestCase):
+    """The frame trace where the game writes it (gpu/vk/vk_paths.h log_path): diagnostics/logs/ in an organized game
+    folder (its image in data/), logs/ in a flat one"""
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def test_organized(self):
+        os.makedirs(os.path.join(self.d, "data"))
+        open(os.path.join(self.d, "data", "image.bin"), "w").close()
+        self.assertEqual(ab.trace_path(self.d), os.path.join(self.d, "diagnostics", "logs", "longshot_frames.csv"))
+
+    def test_flat(self):
+        open(os.path.join(self.d, "image.bin"), "w").close()
+        self.assertEqual(ab.trace_path(self.d), os.path.join(self.d, "logs", "longshot_frames.csv"))
+
+
 class Facts(unittest.TestCase):
     def test_log(self):
         f = ab.log_facts(LOG)
@@ -490,7 +507,7 @@ class CommandPath(unittest.TestCase):
                  mock.patch.object(ab.time, "sleep"), \
                  mock.patch.object(ab, "read_trace", side_effect=[[rows[0]], [rows[0]], rows]), mock.patch.object(ab, "settled", return_value=True), \
                  mock.patch.object(ab.shutil, "copyfile") as copy, mock.patch("builtins.open", side_effect=guarded_open):
-                copy.side_effect = lambda src, dst: None if src.endswith(ab.TRACE) else real_copyfile(src, dst)
+                copy.side_effect = lambda src, dst: None if src.endswith(ab.TRACE_NAME) else real_copyfile(src, dst)
                 result = ab.run_one(p, "A", 1, pinned)
             self.assertNotIn("error", result)
             session.log.assert_not_called()

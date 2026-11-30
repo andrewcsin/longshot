@@ -5,8 +5,9 @@
    how Windows shows the frames. A fullscreen window that keeps frame style bits and gives the frame no area (the window
    procedure answers WM_NCCALCSIZE with the whole window as the client area) is the same picture, flipped the same way
    (PresentMon: "Hardware: Independent Flip", tearing allowed), and the clock stays up.
-   HOS_FULLSCREEN_FRAMED: 0 (the default) plain; 1 the caption's bits stay (no sizing frame and no maximize box, so the
-   Windows key's snap shortcuts leave the window alone, as they leave a plain one); 2 every frame bit stays.
+   HOS_FULLSCREEN_FRAMED=1 (0, the default: plain): the caption's bits stay. The sizing frame and the maximize box go, so
+   the Windows key's snap shortcuts leave the window alone as they leave a plain one, and the window menu's Move, Size,
+   Maximize and Restore are refused while it is fullscreen (Alt+Space: they would move or resize the fullscreen window).
    The rule alone, no windows.h: tests/test_fullscreen_monitor_platform.py runs it with set_fullscreen. */
 #ifndef HOS_FULLSCREEN_STYLE_H
 #define HOS_FULLSCREEN_STYLE_H
@@ -16,10 +17,9 @@
 #define HOS_FS_SIZING_BITS  0x00050000L
 #define HOS_FS_MAXIMIZE_BIT 0x01000000L
 
-/** HOS_FULLSCREEN_FRAMED's value as a mode: anything but 1 or 2 is 0, the plain window */
+/** HOS_FULLSCREEN_FRAMED's value: only "1" asks for the framed window */
 static inline int hos_fullscreen_framed_mode(const char *value) {
-    if (!value || !value[0] || value[1]) return 0;
-    return value[0] == '1' ? 1 : value[0] == '2' ? 2 : 0;
+    return value && value[0] == '1' && !value[1];
 }
 
 /** The style of the fullscreen window, from the window's style now (windowed, or fullscreen already: a move to another
@@ -27,9 +27,7 @@ static inline int hos_fullscreen_framed_mode(const char *value) {
     Windows, off the monitor's edges. */
 static inline long hos_fullscreen_style(long style, long frame_bits, int framed) {
     const long plain = style & ~frame_bits;
-    if (framed == 1) return (plain | (frame_bits & HOS_FS_CAPTION_BITS)) & ~HOS_FS_MAXIMIZE_BIT;
-    if (framed == 2) return (plain | frame_bits) & ~HOS_FS_MAXIMIZE_BIT;
-    return plain;
+    return framed ? (plain | (frame_bits & HOS_FS_CAPTION_BITS)) & ~HOS_FS_MAXIMIZE_BIT : plain;
 }
 
 /* The window property the framed fullscreen window carries while it is fullscreen, for whoever tells fullscreen by the
@@ -39,6 +37,16 @@ static inline long hos_fullscreen_style(long style, long frame_bits, int framed)
 /** Fullscreen as the Insert menu's row tells it: a window without a caption, or the framed fullscreen window */
 static inline int hos_fullscreen_shown(long style, long caption_bits, int framed_prop) {
     return !(style & caption_bits) || framed_prop != 0;
+}
+
+/** Whether a system command (WM_SYSCOMMAND's wParam) is refused: the framed fullscreen window's Move, Size, Maximize and
+    Restore, which its caption's style would let the window menu or the keyboard start (SC_SIZE 0xF000, SC_MOVE 0xF010,
+    SC_MAXIMIZE 0xF030, SC_RESTORE 0xF120). A minimized window's Restore goes through: it brings the game back. */
+static inline int hos_fullscreen_refuses_command(int fullscreen, int framed, int minimized, unsigned long command) {
+    if (!fullscreen || !framed) return 0;
+    const unsigned long c = command & 0xFFF0ul;
+    if (c == 0xF120ul) return !minimized;
+    return c == 0xF000ul || c == 0xF010ul || c == 0xF030ul;
 }
 
 /** Whether the window procedure gives the frame no area: only the framed fullscreen window */

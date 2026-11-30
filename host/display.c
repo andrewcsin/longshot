@@ -215,8 +215,7 @@ static int fullscreen_framed(void) {
     static int mode = -1;
     if (mode < 0) {
         mode = hos_fullscreen_framed_mode(getenv("HOS_FULLSCREEN_FRAMED"));
-        if (mode) hos_log("display: HOS_FULLSCREEN_FRAMED=%d: the fullscreen window keeps %s, with no area of its own", mode,
-                          mode == 1 ? "its caption's style" : "its frame's style");
+        if (mode) hos_log("display: HOS_FULLSCREEN_FRAMED=1: the fullscreen window keeps its caption's style, with no frame area");
     }
     return mode;
 }
@@ -558,6 +557,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_SYSCOMMAND:
+        if (hos_fullscreen_refuses_command(fullscreen, fullscreen_framed(), IsIconic(w), (unsigned long)wp)) return 0;
         if ((wp & 0xFFF0) == SC_SCREENSAVE && !(wp & SCF_ISSECURE) &&
             renderer && GetForegroundWindow() == w && !IsIconic(w)) {
             BOOL secure = TRUE;   /* unknown or protected policy keeps Windows' normal handling */

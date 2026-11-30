@@ -138,14 +138,17 @@ int main(void){
     CHECK(!hos_fullscreen_no_frame_area(fullscreen,framed));   /* (a window again: its frame has its area) */
     position_fail=1;style=WS_OVERLAPPEDWINDOW;set_fullscreen((void *)1,1);
     CHECK(!fullscreen && style==WS_OVERLAPPEDWINDOW);position_fail=0;
-    /* =2: every frame bit stays */
-    framed=2;set_fullscreen((void *)1,1);CHECK(fullscreen && style==WS_OVERLAPPEDWINDOW);
-    set_fullscreen((void *)1,0);CHECK(!fullscreen);
-    /* the switch's values: only 1 and 2 ask for anything */
-    CHECK(hos_fullscreen_framed_mode("1")==1 && hos_fullscreen_framed_mode("2")==2);
+    /* the switch's values: only 1 asks for anything */
+    CHECK(hos_fullscreen_framed_mode("1")==1);
     CHECK(!hos_fullscreen_framed_mode(0) && !hos_fullscreen_framed_mode("") && !hos_fullscreen_framed_mode("0") &&
-          !hos_fullscreen_framed_mode("3") && !hos_fullscreen_framed_mode("10") && !hos_fullscreen_framed_mode("on"));
-    CHECK(!hos_fullscreen_no_frame_area(1,0) && !hos_fullscreen_no_frame_area(0,2));
+          !hos_fullscreen_framed_mode("2") && !hos_fullscreen_framed_mode("10") && !hos_fullscreen_framed_mode("on"));
+    CHECK(!hos_fullscreen_no_frame_area(1,0) && !hos_fullscreen_no_frame_area(0,1));
+    /* the window menu's Move, Size and Maximize, and Restore unless minimized: refused only while framed and fullscreen */
+    CHECK(hos_fullscreen_refuses_command(1,1,0,0xF012) && hos_fullscreen_refuses_command(1,1,0,0xF001) &&
+          hos_fullscreen_refuses_command(1,1,0,0xF030) && hos_fullscreen_refuses_command(1,1,0,0xF120));
+    CHECK(!hos_fullscreen_refuses_command(1,1,1,0xF120) && !hos_fullscreen_refuses_command(1,1,0,0xF020) &&
+          !hos_fullscreen_refuses_command(1,1,0,0xF060) && !hos_fullscreen_refuses_command(1,1,0,0xF140));
+    CHECK(!hos_fullscreen_refuses_command(0,1,0,0xF010) && !hos_fullscreen_refuses_command(1,0,0,0xF030));
     puts("fullscreen monitor Windows placement passed");return 0;
 }
 '''
@@ -225,6 +228,13 @@ def main():
             path.write_text(source,encoding="utf-8")
             subprocess.run([args.cc,"-std=c11","-Wall","-Wextra","-I",str(ROOT/"host"),str(path),"-o",str(exe)],check=True)
             subprocess.run([str(exe)],check=True)
+        # (the window procedure's two uses of the rules are not run here: each must be there as written, or the framed
+        # window has a frame's area inside the monitor (a smaller picture), or its window menu moves it)
+        proc=block(windows,"static LRESULT CALLBACK wndproc(")
+        for anchor in ("if (hos_fullscreen_no_frame_area(fullscreen, fullscreen_framed())) return 0;",
+                       "if (hos_fullscreen_refuses_command(fullscreen, fullscreen_framed(), IsIconic(w), (unsigned long)wp)) return 0;"):
+            assert proc.count(anchor)==1, "host/display.c wndproc no longer has: "+anchor
+        assert proc.index("case WM_NCCALCSIZE:")<proc.index("hos_fullscreen_no_frame_area(")<proc.index("case WM_ERASEBKGND:")
         # (the negative control: set_fullscreen with the plain style in place of the rule must fail the framed checks)
         rule="(LONG)hos_fullscreen_style(style,WS_OVERLAPPEDWINDOW,framed)"
         assert cases["windows"].count(rule)==1, "set_fullscreen no longer takes its style from hos_fullscreen_style"

@@ -1726,6 +1726,44 @@ mod tests {
     }
 
     #[test]
+    fn a_game_that_restarts_itself_through_the_builder_is_started_again_without_a_build() {
+        // (Windows' Restart now: the game exits with 75, host/hos_relaunch.h's HOS_RESTART_EXIT, and this builder starts
+        // it again with the same arguments, the profile still held: not built again, as often as the player asks)
+        let d = scratch("play-menu-restart");
+        let prof = d.join(PROFILE);
+        std::fs::create_dir_all(&prof).unwrap();
+        std::fs::write(d.join("g.nup"), b"nup").unwrap();
+        let p = Profile::new(d.join("g.nup"));
+        p.write(&prof).unwrap();
+        let args = vec!["--fullscreen".to_string()];
+        let mut h = fake(&[(0, false)]);
+        play(&d, &prof, &p, "b1", &args, &no_prepare, &mut h, &mut |_, _| {});
+        let mut h = fake(&[(75, false), (75, false), (75, false), (75, false), (5, false)]);
+        let r = play(&d, &prof, &p, "b1", &args, &no_prepare, &mut h, &mut |_, _| {});
+        assert_eq!(
+            (r, h.starts.len(), h.updates.len()),
+            (Played::Exited(5), 5, 0),
+            "started again each time, never built"
+        );
+        assert!(h.starts.iter().all(|(a, pr)| *a == args && *pr == prof) && !h.too_many);
+        // (a game that asked for a build and then chose Restart now: built once, as it asked)
+        let mut h = fake(&[(75, true), (0, false)]);
+        let r = play(&d, &prof, &p, "b1", &args, &no_prepare, &mut h, &mut |_, _| {});
+        assert_eq!(
+            (r, h.starts.len(), h.updates.as_slice()),
+            (Played::Exited(0), 2, &[RebuildReason::GameRequested][..])
+        );
+        // (a build asked, then a plain Restart now: the build is not asked for again)
+        let mut h = fake(&[(0, true), (75, false), (0, false)]);
+        let r = play(&d, &prof, &p, "b1", &args, &no_prepare, &mut h, &mut |_, _| {});
+        assert_eq!(
+            (r, h.starts.len(), h.updates.as_slice()),
+            (Played::Exited(0), 3, &[RebuildReason::GameRequested][..])
+        );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn patches_stamp_follows_the_enabled_mods_patch_files() {
         let d = scratch("patches-stamp");
         assert_eq!(patches_stamp(&d), "", "no mods: empty");

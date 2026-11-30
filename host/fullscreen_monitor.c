@@ -56,12 +56,13 @@ int hos_monitor_info(int index,MkwVkMonitor *out) {
     ReleaseSRWLockShared(&monitor_lock);
     return ok;
 }
-int hos_monitor_screen_size(int *width,int *height) {
+/* (want_saved: the saved fullscreen monitor counts, which reads the game's settings; 0 before they may be read) */
+static int screen_size(int *width,int *height,int want_saved) {
     if (!width || !height) return 0;
-    hos_monitor_load();
+    if (want_saved) hos_monitor_load();
     AcquireSRWLockShared(&monitor_lock);
     int pick=-1;
-    if (!monitor_window && monitor_start) pick=hos_monitor_find(monitor_list,monitor_n,monitor_want);
+    if (want_saved && !monitor_window && monitor_start) pick=hos_monitor_find(monitor_list,monitor_n,monitor_want);
     if (pick<0) for (int i=0;i<monitor_n;i++) if (monitor_list[i].flags&HOS_MONITOR_CURRENT) { pick=i; break; }
     if (pick<0) for (int i=0;i<monitor_n;i++) if (monitor_list[i].flags&HOS_MONITOR_PRIMARY) { pick=i; break; }
     int ok=pick>=0 && monitor_list[pick].width>0 && monitor_list[pick].height>0;
@@ -69,3 +70,5 @@ int hos_monitor_screen_size(int *width,int *height) {
     ReleaseSRWLockShared(&monitor_lock);
     return ok;
 }
+int hos_monitor_screen_size(int *width,int *height) { return screen_size(width,height,1); }
+int hos_monitor_main_size(int *width,int *height) { return screen_size(width,height,0); }

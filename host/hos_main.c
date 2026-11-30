@@ -1298,14 +1298,20 @@ static int game_main(int argc, char **argv) {
         if (!e) {
             void hos_monitor_prepare(void);
             int hos_monitor_screen_size(int *,int *);
-            hos_monitor_prepare();
+            int hos_monitor_main_size(int *,int *);
+            hos_monitor_prepare();   /* (the monitors, without the settings) */
             int sw=0,sh=0;
+            /* (the screen's shape before the game's settings are read: an older file's 16:9 on a screen narrower than 16:9
+               moves to the monitor's shape there, longshot-game options_store.rs migrate's version 6. The current or main
+               monitor's, since the saved fullscreen monitor is itself a setting) */
+            if (!hos_monitor_main_size(&sw,&sh)) {
+                sw=GetSystemMetrics(SM_CXSCREEN); sh=GetSystemMetrics(SM_CYSCREEN);
+            }
+            hos_screen_ratio = sh > 0 ? (float)sw / (float)sh : 0.0f;
+            /* (then the settings: the saved fullscreen monitor's size, when it is the one the run starts on) */
             if (!hos_monitor_screen_size(&sw,&sh)) {
                 sw=GetSystemMetrics(SM_CXSCREEN); sh=GetSystemMetrics(SM_CYSCREEN);
             }
-            /* (the screen's shape before the game's settings are read: an older file's 16:9 on a screen narrower than 16:9
-               moves to the monitor's shape there, longshot-game options_store.rs migrate's version 6) */
-            hos_screen_ratio = sh > 0 ? (float)sw / (float)sh : 0.0f;
             /* (the Aspect ratio as the run started with it: the monitor's shape unless it says the game's 16:9) */
             const int on = HOS_SETTING_START(ultrawide, 1) != 0;
             if (on && sh > 0) want = (float)sw / (float)sh;

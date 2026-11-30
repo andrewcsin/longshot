@@ -346,7 +346,7 @@ static void refresh_monitors(void) {
     hos_monitor_publish(window_monitors,window_monitor_count,window!=NULL);
 }
 /* On Linux the SDL/main thread publishes the snapshot before starting the game's thread. */
-void hos_monitor_prepare(void) { hos_monitor_load(); }
+void hos_monitor_prepare(void) {}
 
 static int create_surface(void *w, void *instance, void *surface) { return hos_sdl_vulkan_surface(w, instance, surface); }
 static void drawable_size(void *w, int *width, int *height) {

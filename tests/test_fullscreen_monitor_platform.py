@@ -216,7 +216,9 @@ int main(void){
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument("--cc",default="clang");args=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--cc",default="clang")
+    args=p.parse_args()
     common=(ROOT/"host/fullscreen_monitor.c").read_text(encoding="utf-8").replace('#include "hos.h"',"").replace('#include <windows.h>',"")
     windows=(ROOT/"host/display.c").read_text(encoding="utf-8")
     sdl=(ROOT/"host/hos_sdl.c").read_text(encoding="utf-8")
@@ -228,7 +230,8 @@ def main():
            "sdl":BASE+'#include "fullscreen_monitor.h"\n'+SDL+block(sdl,"int hos_sdl_fullscreen_target(")+SDL_MAIN}
     with tempfile.TemporaryDirectory(prefix="fullscreen-monitor-") as temp:
         for name,source in cases.items():
-            path=Path(temp)/(name+".c");exe=Path(temp)/(name+(".exe" if sys.platform=="win32" else ""))
+            path=Path(temp)/(name+".c")
+            exe=Path(temp)/(name+(".exe" if sys.platform=="win32" else ""))
             path.write_text(source,encoding="utf-8")
             subprocess.run([args.cc,"-std=c11","-Wall","-Wextra","-I",str(ROOT/"host"),str(path),"-o",str(exe)],check=True)
             subprocess.run([str(exe)],check=True)
@@ -242,6 +245,8 @@ def main():
             assert proc.count(anchor)==1, "host/display.c wndproc no longer has: "+anchor
         assert proc.index("case WM_NCCALCSIZE:")<proc.index("hos_fullscreen_no_frame_area(")<proc.index("case WM_ERASEBKGND:")
         assert proc.index("case WM_SYSCOMMAND:")<proc.index("hos_fullscreen_refuses_command(")<proc.index("case WM_INPUT:")
+        # (framed is the default: unset is on, only a value that is off turns it off)
+        assert code(block(windows,"static int fullscreen_framed(")).count('env_on_or("HOS_FULLSCREEN_FRAMED", 1)')==1,             "host/display.c fullscreen_framed no longer reads HOS_FULLSCREEN_FRAMED as on by default"
         # (the Insert menu's Fullscreen row: it must read the mark, or a framed fullscreen run saves fullscreen=0)
         tick=code(block((ROOT/"gpu/vk/vk_menu.cpp").read_text(encoding="utf-8"),"void fullscreen_tick() {"))
         for anchor in ("GetPropA(main_window, HOS_FS_FRAMED_PROP) != nullptr",
@@ -250,11 +255,13 @@ def main():
         # (the negative control: set_fullscreen with the plain style in place of the rule must fail the framed checks)
         rule="(LONG)hos_fullscreen_style(style,WS_OVERLAPPEDWINDOW,framed)"
         assert cases["windows"].count(rule)==1, "set_fullscreen no longer takes its style from hos_fullscreen_style"
-        path=Path(temp)/"windows_plain.c";exe=Path(temp)/("windows_plain"+(".exe" if sys.platform=="win32" else ""))
+        path=Path(temp)/"windows_plain.c"
+        exe=Path(temp)/("windows_plain"+(".exe" if sys.platform=="win32" else ""))
         path.write_text(cases["windows"].replace(rule,"(style&~WS_OVERLAPPEDWINDOW)"),encoding="utf-8")
         subprocess.run([args.cc,"-std=c11","-w","-I",str(ROOT/"host"),str(path),"-o",str(exe)],check=True)
         broken=subprocess.run([str(exe)],capture_output=True,text=True)
         assert broken.returncode!=0 and "FAIL" in broken.stderr, "the plain style passed the framed fullscreen checks"
 
 
-if __name__=="__main__":main()
+if __name__=="__main__":
+    main()

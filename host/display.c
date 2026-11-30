@@ -217,8 +217,9 @@ static int framed_fullscreen;
 static int fullscreen_framed(void) {
     static int mode = -1;
     if (mode < 0) {
-        mode = env_on("HOS_FULLSCREEN_FRAMED") ? 1 : 0;   /* (the switches' one rule: 1, on, true, yes) */
-        if (mode) hos_log("display: HOS_FULLSCREEN_FRAMED=1: the fullscreen window keeps its caption's style, with no frame area");
+        mode = env_on_or("HOS_FULLSCREEN_FRAMED", 1) ? 1 : 0;   /* (on unless set off: 0, off, false, no) */
+        hos_log(mode ? "display: framed fullscreen: the fullscreen window keeps its caption's style, with no frame area (HOS_FULLSCREEN_FRAMED=0: plain)"
+                     : "display: HOS_FULLSCREEN_FRAMED=0: the fullscreen window is the plain borderless one");
     }
     return mode;
 }

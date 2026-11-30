@@ -5,7 +5,7 @@
    how Windows shows the frames. A fullscreen window that keeps frame style bits and gives the frame no area (the window
    procedure answers WM_NCCALCSIZE with the whole window as the client area) is the same picture, flipped the same way
    (PresentMon: "Hardware: Independent Flip", tearing allowed), and the clock stays up.
-   HOS_FULLSCREEN_FRAMED=1 (0, the default: plain): the caption's bits stay. The sizing frame and the maximize box go, so
+   Framed, the default (HOS_FULLSCREEN_FRAMED=0: plain): the caption's bits stay. The sizing frame and the maximize box go, so
    the Windows key's snap shortcuts leave the window alone as they leave a plain one, and the window menu's Move, Size,
    Maximize and Restore are refused while it is fullscreen (Alt+Space: they would move or resize the fullscreen window).
    The rule alone, no windows.h: tests/test_fullscreen_monitor_platform.py runs it with set_fullscreen. */

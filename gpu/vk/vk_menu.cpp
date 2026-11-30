@@ -4680,8 +4680,12 @@ void fullscreen_tick() {
     }
     if (settle > 0) { settle--; return; }
     // (HOS_FULLSCREEN_FRAMED's fullscreen window keeps its caption's style: the host marks it, host/fullscreen_style.h)
-    const int now = hos_fullscreen_shown(GetWindowLongA(main_window, GWL_STYLE), WS_CAPTION,
-                                         GetPropA(main_window, HOS_FS_FRAMED_PROP) != nullptr);
+#ifdef _WIN32
+    const bool framed = GetPropA(main_window, HOS_FS_FRAMED_PROP) != nullptr;
+#else
+    const bool framed = false;   // (the switch is Windows' window code's: host/display.c)
+#endif
+    const int now = hos_fullscreen_shown(GetWindowLongA(main_window, GWL_STYLE), WS_CAPTION, framed);
     if (now != applied) {
         opts.fullscreen = applied = now;
         menu_refresh = true;

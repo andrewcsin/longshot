@@ -80,7 +80,8 @@ static int fullscreen_framed(void){return framed;}
 static void fullscreen_frame_plain(HWND w,int on){(void)w;plain_calls++;plain_on=on;}
 typedef void *HANDLE;
 static HANDLE prop;   /* (the window's one property: HOS_FS_FRAMED_PROP) */
-static int SetPropA(HWND w,const char *n,HANDLE v){(void)w;CHECK(!strcmp(n,HOS_FS_FRAMED_PROP));prop=v;return 1;}
+static int prop_fail,frame_changes;
+static int SetPropA(HWND w,const char *n,HANDLE v){(void)w;CHECK(!strcmp(n,HOS_FS_FRAMED_PROP));if(prop_fail)return 0;prop=v;return 1;}
 static HANDLE RemovePropA(HWND w,const char *n){(void)w;CHECK(!strcmp(n,HOS_FS_FRAMED_PROP));HANDLE old=prop;prop=0;return old;}
 static LONG style=WS_OVERLAPPEDWINDOW;
 static RECT position={20,30,1300,750};
@@ -101,6 +102,7 @@ static int EqualRect(const RECT *a,const RECT *b){return !memcmp(a,b,sizeof *a);
 static unsigned long GetLastError(void){return 5;}
 static int SetWindowPos(HWND w,HWND z,int x,int y,int width,int height,int flags){
     (void)w;(void)z;if(position_fail)return 0;
+    if(flags&SWP_FRAMECHANGED)frame_changes++;
     if(!(flags&SWP_NOMOVE)){position.left=x;position.top=y;}
     if(!(flags&SWP_NOSIZE)){position.right=x+width;position.bottom=y+height;}return 1;
 }
@@ -132,12 +134,16 @@ int main(void){
     CHECK(!fullscreen && (style&WS_OVERLAPPEDWINDOW)==WS_OVERLAPPEDWINDOW && plain_on==0);
     CHECK(!prop && !hos_fullscreen_shown(style,0x00C00000,prop!=0));   /* (a window again: the mark is gone) */
     framed=1;set_fullscreen((void *)1,1);restore_fail=1;set_fullscreen((void *)1,0);
-    CHECK(fullscreen && prop);restore_fail=0;   /* (leaving failed: still fullscreen, still marked) */
+    CHECK(fullscreen && prop && style==HOS_FS_CAPTION_BITS);restore_fail=0;   /* (leaving failed: still fullscreen, still marked) */
     set_fullscreen((void *)1,0);CHECK(!fullscreen && !prop);
     CHECK(hos_fullscreen_shown(0,0x00C00000,0));   /* (the plain fullscreen window: no caption) */
     CHECK(!hos_fullscreen_no_frame_area(fullscreen,framed));   /* (a window again: its frame has its area) */
     position_fail=1;style=WS_OVERLAPPEDWINDOW;set_fullscreen((void *)1,1);
-    CHECK(!fullscreen && style==WS_OVERLAPPEDWINDOW);position_fail=0;
+    CHECK(!fullscreen && style==WS_OVERLAPPEDWINDOW && !prop);position_fail=0;   /* (a window still: never marked) */
+    /* the mark refused: the plain fullscreen window, which the row reads by its style, and its frame worked out again */
+    prop_fail=1;frame_changes=0;set_fullscreen((void *)1,1);
+    CHECK(fullscreen && !prop && style==0 && frame_changes==2 && hos_fullscreen_shown(style,0x00C00000,0));
+    prop_fail=0;set_fullscreen((void *)1,0);CHECK(!fullscreen && !prop);
     /* the switch's values: only 1 asks for anything */
     CHECK(hos_fullscreen_framed_mode("1")==1);
     CHECK(!hos_fullscreen_framed_mode(0) && !hos_fullscreen_framed_mode("") && !hos_fullscreen_framed_mode("0") &&
@@ -230,11 +236,19 @@ def main():
             subprocess.run([str(exe)],check=True)
         # (the window procedure's two uses of the rules are not run here: each must be there as written, or the framed
         # window has a frame's area inside the monitor (a smaller picture), or its window menu moves it)
-        proc=block(windows,"static LRESULT CALLBACK wndproc(")
+        import re
+        code=lambda text: re.sub(r"/\*.*?\*/|//[^\n]*","",text,flags=re.S)   # (comments out: a commented-out guard is no guard)
+        proc=code(block(windows,"static LRESULT CALLBACK wndproc("))
         for anchor in ("if (hos_fullscreen_no_frame_area(fullscreen, fullscreen_framed())) return 0;",
                        "if (hos_fullscreen_refuses_command(fullscreen, fullscreen_framed(), IsIconic(w), (unsigned long)wp)) return 0;"):
             assert proc.count(anchor)==1, "host/display.c wndproc no longer has: "+anchor
         assert proc.index("case WM_NCCALCSIZE:")<proc.index("hos_fullscreen_no_frame_area(")<proc.index("case WM_ERASEBKGND:")
+        assert proc.index("case WM_SYSCOMMAND:")<proc.index("hos_fullscreen_refuses_command(")<proc.index("case WM_INPUT:")
+        # (the Insert menu's Fullscreen row: it must read the mark, or a framed fullscreen run saves fullscreen=0)
+        tick=code(block((ROOT/"gpu/vk/vk_menu.cpp").read_text(encoding="utf-8"),"void fullscreen_tick() {"))
+        for anchor in ("GetPropA(main_window, HOS_FS_FRAMED_PROP) != nullptr",
+                       "hos_fullscreen_shown(GetWindowLongA(main_window, GWL_STYLE), WS_CAPTION, framed)"):
+            assert tick.count(anchor)==1, "gpu/vk/vk_menu.cpp fullscreen_tick no longer has: "+anchor
         # (the negative control: set_fullscreen with the plain style in place of the rule must fail the framed checks)
         rule="(LONG)hos_fullscreen_style(style,WS_OVERLAPPEDWINDOW,framed)"
         assert cases["windows"].count(rule)==1, "set_fullscreen no longer takes its style from hos_fullscreen_style"

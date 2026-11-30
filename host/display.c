@@ -266,14 +266,17 @@ static void set_fullscreen(HWND w, int on) {
             return;
         }
         fullscreen=1;
-        if (framed) { SetPropA(w,HOS_FS_FRAMED_PROP,(HANDLE)1); fullscreen_frame_plain(w,1); }
+        if (framed && !SetPropA(w,HOS_FS_FRAMED_PROP,(HANDLE)1)) {
+            /* (unmarked, the Insert menu's row would read its caption as a window: the plain fullscreen window instead) */
+            hos_log("display: the framed fullscreen window could not be marked (%lu): the plain one",(unsigned long)GetLastError());
+            SetWindowLongA(w,GWL_STYLE,style&~WS_OVERLAPPEDWINDOW);
+            SetWindowPos(w,NULL,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_FRAMECHANGED);
+        } else if (framed) fullscreen_frame_plain(w,1);
     } else {
-        const HANDLE framed_prop=RemovePropA(w,HOS_FS_FRAMED_PROP);
         SetWindowLongA(w, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
         fullscreen=0;
         if (GetWindowLongA(w,GWL_STYLE)!=(style|WS_OVERLAPPEDWINDOW) || !SetWindowPlacement(w,&windowed_place)) {
             SetWindowLongA(w,GWL_STYLE,style);
-            if (framed_prop) SetPropA(w,HOS_FS_FRAMED_PROP,framed_prop);
             fullscreen=1;
             hos_log("display: restoring window placement failed (%lu)",(unsigned long)GetLastError());
             return;
@@ -282,6 +285,8 @@ static void set_fullscreen(HWND w, int on) {
         if (!SetWindowPos(w, NULL, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED))
             hos_log("display: refreshing restored window frame failed (%lu)",(unsigned long)GetLastError());
+        /* (the mark goes last: until here the Insert menu's row still reads fullscreen, as on a failed restore above) */
+        RemovePropA(w,HOS_FS_FRAMED_PROP);
         if (fullscreen_framed()) fullscreen_frame_plain(w,0);
     }
     if (mouse_captured) { mouse_capture(w,0); mouse_capture(w,1); }

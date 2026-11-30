@@ -1,4 +1,11 @@
-"""Check the actual sparse queue submission with a fake Vulkan queue and semaphore."""
+"""Check the actual sparse queue submission with a fake Vulkan queue and semaphore.
+
+And what the submissions of recordings wait for (sparse_tl_need, gpu/vk/sparse_smooth.h): a bind work after it may reach
+raises it, a freed mirror's unbinding (needed false) does not unless RX_VK_SPARSE_UNBIND_ASYNC=0, and a bind into a spare
+waits for the spare's unbinding on the same timeline first.
+
+python -I -B tests/test_sparse_bind_ranges.py --cxx clang++ --headers <Vulkan headers>
+"""
 import argparse
 from pathlib import Path
 import subprocess
@@ -20,10 +27,16 @@ PREFIX = r"""
 #include <cstdint>
 #include <mutex>
 #include <vector>
+#include "sparse_smooth.h"
 
 struct { VkDevice device{}; VkQueue queue{}; std::mutex present_mu; } dev;
 VkSemaphore sparse_tl{};
 std::atomic<uint64_t> sparse_tl_value{0};
+std::atomic<uint64_t> sparse_tl_need{0};
+bool async_on = true;
+bool sparse_unbind_async() { return async_on; }
+int64_t st_sparse_unwaited = 0;
+uint64_t expect_wait = 0;
 unsigned st_sparse_binds = 0, flushes = 0, calls = 0;
 double st_sparse_bind_ms = 0;
 void queue_flush_locked() { ++flushes; }
@@ -42,6 +55,11 @@ VkResult vkQueueBindSparse(VkQueue, uint32_t batches, const VkBindSparseInfo* ba
     assert(batch->signalSemaphoreCount == 1 && *batch->pSignalSemaphores == sparse_tl);
     auto* timeline = static_cast<const VkTimelineSemaphoreSubmitInfo*>(batch->pNext);
     assert(timeline->signalSemaphoreValueCount == 1 && timeline->pSignalSemaphoreValues[0] == sparse_tl_value+1);
+    if (expect_wait)   // (a spare's unbinding first: the same timeline, a value below the one signaled)
+        assert(batch->waitSemaphoreCount == 1 && batch->pWaitSemaphores[0] == sparse_tl && timeline->waitSemaphoreValueCount == 1 &&
+               timeline->pWaitSemaphoreValues[0] == expect_wait && expect_wait < sparse_tl_value+1);
+    else
+        assert(batch->waitSemaphoreCount == 0 && timeline->waitSemaphoreValueCount == 0);
     for (size_t i = 0; i < expected.size(); ++i) {
         const auto& info = batch->pBufferBinds[i];
         assert(info.buffer == (VkBuffer)(uintptr_t)(i+1));
@@ -89,6 +107,17 @@ int main() {
     assert(sparse_bind_infos(inputs,&signaled) && signaled == 3);
     inputs.clear();
     assert(sparse_bind_infos(inputs) && calls == 4);
+    // (what the work after waits for: every bind so far was needed)
+    assert(sparse_tl_need == 3);
+    inputs = {{(VkBuffer)(uintptr_t)1, 1, p.data()}};
+    assert(sparse_bind_infos(inputs,&signaled,false) && signaled == 4 && sparse_tl_need == 3 && st_sparse_unwaited == 1);   // (a freed mirror's unbinding)
+    expect_wait = 4;
+    assert(sparse_bind_infos(inputs,&signaled,true,4) && signaled == 5 && sparse_tl_need == 5);   // (a spare's next bind waits for it)
+    expect_wait = 0;
+    async_on = false;   // (RX_VK_SPARSE_UNBIND_ASYNC=0: every bind waited for, as before)
+    assert(sparse_bind_infos(inputs,&signaled,false) && signaled == 6 && sparse_tl_need == 6 && st_sparse_unwaited == 1);
+    fail_bind = true;
+    assert(!sparse_bind_infos(inputs,&signaled,true) && sparse_tl_need == 6);   // (refused: nothing to wait for)
 }
 """
 
@@ -103,7 +132,7 @@ def main():
         exe = Path(tmp) / "binds.exe"
         cpp.write_text(PREFIX + block(source, "bool sparse_bind_infos(") + MAIN, encoding="utf-8")
         subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
-                        "-I" + args.headers, str(cpp), "-o", str(exe)], check=True)
+                        "-I" + args.headers, "-I" + str(ROOT / "gpu/vk"), str(cpp), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 
 if __name__ == "__main__":

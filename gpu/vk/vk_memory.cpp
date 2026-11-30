@@ -47,6 +47,7 @@
 #include "retired_give_back.h"
 #include "sparse_mirror.h"
 #include "sparse_spare.h"
+#include "sparse_smooth.h"   // (the sparse binds kept out of the frames: what is waited for, the give-back cap, binds together)
 #include "linux_pressure.h"
 #include "page_marks.h"   // (wb_ever: invalidate_quick)
 #include "page_table_census.h"   // (the page table's windows, and the census of the pools outside them)
@@ -4517,6 +4518,20 @@ double st_sparse_bind_ms = 0;
 // CPU waited for the whole queue, ~3 ms; ~170-390 of them in a run made the load's longest frame 1.0-1.2 s against 0.6-0.9)
 VkSemaphore sparse_tl = VK_NULL_HANDLE;
 std::atomic<uint64_t> sparse_tl_value{0};   // (the latest value a bind signals; written under dev.present_mu)
+// (longshot, sparse_smooth.h) the latest value of a bind that work after it may reach: a new mirror's blocks, a block given
+// memory again, a released block's unbinding. A freed mirror's unbinding (its buffer kept as a spare) is not: nothing the GPU
+// runs after it reaches that buffer (mirror_free sends the table back to guest memory, and sparse_reap unbinds it only once
+// the GPU is past the work recorded until then), and the spare's next bind waits for it on the queue (sparse_fill). What
+// memory_sparse_wait waits for; written under dev.present_mu. RX_VK_SPARSE_UNBIND_ASYNC=0 (or off, false, no): every bind, as before
+std::atomic<uint64_t> sparse_tl_need{0};
+int64_t st_sparse_unwaited = 0, st_sparse_together = 0, st_sparse_together_binds = 0, st_sparse_together_failed = 0;
+bool sparse_unbind_async() {
+    static const bool on = [] {
+        const char* v = getenv("RX_VK_SPARSE_UNBIND_ASYNC");
+        return !v || !env_value_off(v);
+    }();
+    return on;
+}
 std::deque<std::pair<uint64_t, std::vector<VmaAllocation>>> sparse_frees;   // (unbound memory, freed once the count passes)
 uint64_t sparse_tl_done() {
     uint64_t v = 0;
@@ -4525,7 +4540,10 @@ uint64_t sparse_tl_done() {
 }
 /// Several sparse buffers' binds (memory or none) in one call, on the queue (pools_mu held, as an import's). *signaled: the
 /// value the binds' timeline reaches when they are done. Not waited for on the CPU
-bool sparse_bind_infos(std::vector<VkSparseBufferMemoryBindInfo> infos, uint64_t* signaled = nullptr) {
+/// needed: work after it may reach what it binds or unbinds, and waits for it (sparse_tl_need); wait_for: a value of the binds'
+/// timeline the bind waits for on the queue first (a spare's unbinding, sparse_smooth::spare_wait), 0: none
+bool sparse_bind_infos(std::vector<VkSparseBufferMemoryBindInfo> infos, uint64_t* signaled = nullptr, bool needed = true,
+                       uint64_t wait_for = 0) {
     if (infos.empty()) return true;
     const auto t0 = std::chrono::steady_clock::now();
     // The driver accepts a contiguous range in one VkDeviceMemory. Keep the original
@@ -4576,12 +4594,24 @@ bool sparse_bind_infos(std::vector<VkSparseBufferMemoryBindInfo> infos, uint64_t
         tsi.pSignalSemaphoreValues = &next;
         VkBindSparseInfo si{VK_STRUCTURE_TYPE_BIND_SPARSE_INFO};
         si.pNext = &tsi;
+        if (wait_for) {   // (a value an earlier bind signals, below `next`: the same timeline, waited for and then signaled)
+            tsi.waitSemaphoreValueCount = 1;
+            tsi.pWaitSemaphoreValues = &wait_for;
+            si.waitSemaphoreCount = 1;
+            si.pWaitSemaphores = &sparse_tl;
+        }
         si.bufferBindCount = (uint32_t)infos.size();
         si.pBufferBinds = infos.data();
         si.signalSemaphoreCount = 1;
         si.pSignalSemaphores = &sparse_tl;
         res = vkQueueBindSparse(dev.queue, 1, &si, VK_NULL_HANDLE);
-        if (res == VK_SUCCESS) sparse_tl_value.store(next, std::memory_order_relaxed);
+        if (res == VK_SUCCESS) {
+            sparse_tl_value.store(next, std::memory_order_relaxed);
+            sparse_tl_need.store(sparse_smooth::needed_after(sparse_tl_need.load(std::memory_order_relaxed), next, needed,
+                                                             !sparse_unbind_async()),
+                                 std::memory_order_relaxed);
+            st_sparse_unwaited += !needed && sparse_unbind_async();
+        }
     }
     if (signaled) *signaled = res == VK_SUCCESS ? next : 0;
     st_sparse_binds++;
@@ -4594,23 +4624,82 @@ bool sparse_bind_infos(std::vector<VkSparseBufferMemoryBindInfo> infos, uint64_t
 }
 } // namespace
 /// (longshot, RX_VK_MIRROR_SPARSE) The wait a submission of recordings takes for the sparse mirrors' binds before it, on the
-/// GPU; false: none yet (dev.present_mu held, as the binds are made)
+/// GPU: the latest bind that work after it may reach (sparse_tl_need; a timeline, so every bind before that one too); false:
+/// none yet (dev.present_mu held, as the binds are made)
 bool memory_sparse_wait(VkSemaphoreSubmitInfo* w) {
-    const uint64_t v = sparse_tl_value.load(std::memory_order_relaxed);
+    const uint64_t v = sparse_tl_need.load(std::memory_order_relaxed);
     if (!sparse_tl || !v) return false;
     *w = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     w->semaphore = sparse_tl, w->value = v, w->stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     return true;
 }
 namespace {
-bool sparse_bind(VkBuffer buffer, std::vector<VkSparseMemoryBind>& binds) {
+bool sparse_bind(VkBuffer buffer, std::vector<VkSparseMemoryBind>& binds, uint64_t wait_for = 0) {
     if (binds.empty()) return true;
     std::vector<VkSparseBufferMemoryBindInfo> infos{{buffer, (uint32_t)binds.size(), binds.data()}};
-    return sparse_bind_infos(std::move(infos));
+    return sparse_bind_infos(std::move(infos), nullptr, true, wait_for);
+}
+// (longshot, sparse_smooth.h) The new mirrors made at a submission's start (memory_begin_submission's mirror_make) have their
+// blocks bound together: one vkQueueBindSparse for up to RX_VK_SPARSE_BIND_BATCH_MB of them, not one each, each under
+// dev.present_mu (the queue's lock, which the Vulkan queue needs held across the driver's call). Bound before anything of that
+// submission is submitted: its fills and its table's changes are in its own uploads, and nothing submits between the
+// mirrors' making and the flush (sparse_together_flush, at the end of the loop and as the batch fills), and every submission
+// after waits for those binds (sparse_tl_need). A bind refused there: retried alone, and a mirror still refused keeps its
+// buffer with no memory, its blocks back in guest memory and wanted (sparse_grow_all gives them memory and fills them at a
+// later submission). RX_VK_SPARSE_BIND_BATCH_MB=0: each mirror's own bind, as before
+struct SparseTogether {
+    struct One { Pool* p; VkBuffer buffer; std::vector<VkSparseMemoryBind> binds; uint64_t wait_for; };
+    std::vector<One> items;
+    uint64_t bytes = 0;
+};
+SparseTogether* sparse_together = nullptr;   // (set by memory_begin_submission around its mirror_make loop; pools_mu held)
+uint64_t sparse_together_cap() {
+    static const uint64_t cap = (uint64_t)std::max(0, env_int("RX_VK_SPARSE_BIND_BATCH_MB", (int)sparse_smooth::kBindBatchMb)) << 20;
+    return cap;
+}
+void sparse_table(const Pool& p, VkDeviceAddress mirror_address, size_t first, size_t end);   // (below)
+VkDeviceAddress buffer_address(VkBuffer buffer);
+/// A mirror whose blocks' bind was refused after its making: those blocks have no memory, the table sends them to guest
+/// memory, and they are wanted again (never bound: their memory is freed at once)
+void sparse_unfill(Pool& p, VkBuffer buffer, const std::vector<VkSparseMemoryBind>& binds) {
+    if (p.mirror != buffer || !p.sparse || p.mstate != Pool::MIRROR_ON) {   // (given back since: its blocks went with it, sparse_reap)
+        return;
+    }
+    const uint64_t b = sparse_block(p);
+    for (const VkSparseMemoryBind& bd : binds) {
+        const size_t i = (size_t)(bd.resourceOffset / b);
+        if (i >= p.blocks.size() || !p.blocks[i]) continue;
+        block_has_set(p, i, false);
+        free_sparse_block(p.blocks[i]);
+        p.blocks[i] = nullptr;
+        p.wanted[i] = 1;
+        p.resident_bytes -= std::min(p.resident_bytes, b);
+        mirror_bytes -= std::min(mirror_bytes, b);
+    }
+    sparse_table(p, buffer_address(p.mirror), 0, p.has.size());
+    if (!p.any_wanted) p.any_wanted = true, sparse_wanted.push_back(&p);
+    pools_gen.fetch_add(1, std::memory_order_relaxed);
+}
+void sparse_together_flush() {
+    SparseTogether* t = sparse_together;
+    if (!t || t->items.empty()) return;
+    std::vector<VkSparseBufferMemoryBindInfo> infos;
+    uint64_t wait_for = 0;
+    for (SparseTogether::One& o : t->items) {
+        infos.push_back({o.buffer, (uint32_t)o.binds.size(), o.binds.data()});
+        wait_for = std::max(wait_for, o.wait_for);
+    }
+    st_sparse_together += (int64_t)t->items.size(), st_sparse_together_binds++;
+    if (!sparse_bind_infos(std::move(infos), nullptr, true, wait_for)) {
+        for (SparseTogether::One& o : t->items)
+            if (!sparse_bind(o.buffer, o.binds, o.wait_for)) st_sparse_together_failed++, sparse_unfill(*o.p, o.buffer, o.binds);
+    }
+    t->items.clear();
+    t->bytes = 0;
 }
 /// A new sparse mirror's memory, in the blocks live marks; false when VMA has none for one or the binding failed (nothing
-/// kept then: the buffer is the caller's)
-bool sparse_fill(Pool& p, VkBuffer buffer, const VkMemoryRequirements& req, const std::vector<uint8_t>& live) {
+/// kept then: the buffer is the caller's). spare_after: the buffer's unbinding as a spare, which its bind waits for
+bool sparse_fill(Pool& p, VkBuffer buffer, const VkMemoryRequirements& req, const std::vector<uint8_t>& live, uint64_t spare_after) {
     const uint64_t b = req.alignment;
     const size_t nb = (size_t)((req.size + b - 1) / b);
     std::vector<VmaAllocation> blocks(nb, nullptr);
@@ -4627,7 +4716,15 @@ bool sparse_fill(Pool& p, VkBuffer buffer, const VkMemoryRequirements& req, cons
         const uint64_t at = (uint64_t)i * b;
         binds.push_back({at, std::min(b, req.size - at), m, off, 0});
     }
-    if (ok) ok = sparse_bind(buffer, binds);
+    const uint64_t wait_for = spare_after ? sparse_smooth::spare_wait(spare_after, sparse_tl_done()) : 0;
+    if (ok && sparse_together && !binds.empty()) {   // (bound with the other new mirrors', before this submission's work)
+        const uint64_t bytes = (uint64_t)binds.size() * b;
+        if (sparse_smooth::bind_batch_flush(sparse_together->bytes, bytes, sparse_together_cap())) sparse_together_flush();
+        sparse_together->items.push_back({&p, buffer, std::move(binds), wait_for});
+        sparse_together->bytes += bytes;
+    } else if (ok) {
+        ok = sparse_bind(buffer, binds, wait_for);
+    }
     if (!ok) {
         for (VmaAllocation a : blocks) free_sparse_block(a);
         return false;
@@ -5848,6 +5945,12 @@ void mirror_free(Pool& p) {
     }
     const uint64_t size = mirror_size(p);
     if (p.sparse) {   // (its buffer, then its blocks' memory: sparse_reap. A released block's is in dead_blocks already)
+        if (sparse_together)   // (made at this submission's start, its bind not sent yet: sent now, so that `binds` below counts it)
+            for (const SparseTogether::One& o : sparse_together->items)
+                if (o.buffer == p.mirror) {
+                    sparse_together_flush();
+                    break;
+                }
         dead_sparse.push_back({p.mirror, std::max(mem_rec_value, p.last_value), {}, sparse_tl_value.load(std::memory_order_relaxed)});
         if (sparse_spare_cap() && p.sparse_made) {   // (sparse_spare.h: kept once the GPU is past it, what is bound to it now unbound then)
             DeadSparse& d = dead_sparse.back();
@@ -5913,16 +6016,29 @@ void mirrors_give_back(uint64_t want_bytes) {   // (pools_mu held)
             else idle.push_back(&p);
         }
     std::sort(idle.begin(), idle.end(), [](const Pool* a, const Pool* b) { return a->synced_epoch < b->synced_epoch; });
+    // (longshot, sparse_smooth.h) the long-idle ones RX_VK_MIRROR_GIVE_BACK_MB at a sweep (kGiveBackMb; 0: all at once, as
+    // before), the oldest first, the rest at the next sweeps: 171 of them (1475 MB) at once, their sparse unbinding one bind
+    // that the GPU's queue then waited for, made a 40-110 ms frame. Those given back for room are never held
+    static const uint64_t cap = (uint64_t)std::max(0, env_int("RX_VK_MIRROR_GIVE_BACK_MB", (int)sparse_smooth::kGiveBackMb)) << 20;
+    static int64_t st_held = 0;
+    uint64_t given = 0;
     for (Pool* p : idle) {
-        const bool long_idle = mirror_epoch - p->synced_epoch > kLongIdle;
-        if (long_idle || mirror_bytes + want_bytes > mirror_budget()) told(*p, long_idle ? "idle" : "idle, for room"), mirror_free(*p);
+        const bool long_idle = mirror_epoch - p->synced_epoch > kLongIdle, for_room = mirror_bytes + want_bytes > mirror_budget();
+        if (!long_idle && !for_room) continue;
+        if (!sparse_smooth::give_back_now(for_room, long_idle, given, cap)) {
+            st_held++;
+            continue;
+        }
+        if (!for_room) given += mirror_size(*p);
+        told(*p, for_room && !long_idle ? "idle, for room" : "idle"), mirror_free(*p);
     }
     static int64_t logged_at;
     if (st_mirrors_freed / 16 != logged_at) {
         logged_at = st_mirrors_freed / 16;
         logf("vk: %lld mirrors given back (%llu MB in all); %llu MB of mirrors now, %llu MB of them idle and kept for what the GPU "
-             "wrote there alone", (long long)st_mirrors_freed, (unsigned long long)(st_mirror_bytes_freed >> 20),
-             (unsigned long long)(mirror_bytes >> 20), (unsigned long long)(kept_bytes >> 20));
+             "wrote there alone; long-idle ones held for a later sweep %lld times (RX_VK_MIRROR_GIVE_BACK_MB=%llu)",
+             (long long)st_mirrors_freed, (unsigned long long)(st_mirror_bytes_freed >> 20), (unsigned long long)(mirror_bytes >> 20),
+             (unsigned long long)(kept_bytes >> 20), (long long)st_held, (unsigned long long)(cap >> 20));
     }
 }
 
@@ -6335,10 +6451,13 @@ void memory_begin_submission() {
                 if (p.sparse && p.mstate == Pool::MIRROR_ON) n++, whole += p.hi - p.lo, held += p.resident_bytes;
             logf("vk: sparse mirrors: %zu, %llu MB with memory of %llu MB (%llu MB spared); blocks given memory later %lld, given back "
                  "%lld; bindings served from guest memory meanwhile %lld (%lld reaching blocks with memory too), from the mirror past every game pool %lld; "
-                 "%lld binds (%.1f ms); %lld made whole for want of memory",
+                 "%lld binds (%.1f ms; %lld not waited for by the work after them, RX_VK_SPARSE_UNBIND_ASYNC; %lld new mirrors' in %lld "
+                 "binds together, %lld of them refused, RX_VK_SPARSE_BIND_BATCH_MB); %lld made whole for want of memory",
                  n, (unsigned long long)(held >> 20), (unsigned long long)(whole >> 20),
                  (unsigned long long)((whole - std::min(whole, held)) >> 20), (long long)st_sparse_grown, (long long)st_sparse_released,
-                 (long long)st_sparse_in_place, (long long)st_sparse_mixed, (long long)st_sparse_past, (long long)st_sparse_binds, st_sparse_bind_ms, (long long)st_sparse_refused);
+                 (long long)st_sparse_in_place, (long long)st_sparse_mixed, (long long)st_sparse_past, (long long)st_sparse_binds, st_sparse_bind_ms,
+                 (long long)st_sparse_unwaited, (long long)st_sparse_together, (long long)st_sparse_together_binds,
+                 (long long)st_sparse_together_failed, (long long)st_sparse_refused);
             if (sparse_spare_cap())
                 logf("vk: sparse mirrors' buffers: %lld taken from the spares, %lld made new; %lld kept as spares, %lld destroyed; %zu "
                      "spares now, %llu MB of address space (RX_VK_SPARSE_SPARE_MB=%llu)",
@@ -6356,7 +6475,11 @@ void memory_begin_submission() {
         std::stable_sort(mirror_wanted.begin(), mirror_wanted.end(), [](const Pool* a, const Pool* b) {
             return __atomic_load_n(&a->heat, __ATOMIC_RELAXED) > __atomic_load_n(&b->heat, __ATOMIC_RELAXED);
         });
+    SparseTogether together;   // (sparse_smooth.h: the new mirrors' blocks bound together, before this submission's work)
+    if (mirror_sparse_on() && sparse_together_cap()) sparse_together = &together;
     for (Pool* p : mirror_wanted) mirror_make(*p);
+    sparse_together_flush();
+    sparse_together = nullptr;
     trims_settle();   // (the old mirror waits for no more only once every part has its own)
     mirror_wanted.clear();
     publish_cap_ranges();
@@ -6419,7 +6542,7 @@ bool mirror_make(Pool& pool) {
                      (unsigned long long)(mirror_budget() >> 20));
             return false;
         }
-        if (sparse_buf && !sparse_fill(*p, sparse_buf, sparse_req, live)) {
+        if (sparse_buf && !sparse_fill(*p, sparse_buf, sparse_req, live, spare_after)) {
             sparse_buffer_doom(sparse_buf, spare_after);   // (a whole one instead, as before, if the budget has room for it)
             sparse_buf = VK_NULL_HANDLE;
             st_sparse_refused++;
@@ -6834,7 +6957,9 @@ void sparse_reap() {
     for (DeadSparse& d : keep)
         if (!d.unbind.empty()) infos.push_back({d.buffer, (uint32_t)d.unbind.size(), d.unbind.data()});
     uint64_t after = 0;
-    if (!sparse_bind_infos(std::move(infos), &after)) {   // (still bound: nothing to keep them as)
+    // (not waited for by the work after it, sparse_tl_need: nothing reaches these buffers any more. Their memory is freed
+    // once it is done, and a spare's next bind waits for it on the queue, sparse_fill)
+    if (!sparse_bind_infos(std::move(infos), &after, false)) {   // (still bound: nothing to keep them as)
         for (DeadSparse& d : keep) {
             destroy_sparse_buffer(d.buffer);
             st_spare_destroyed++;

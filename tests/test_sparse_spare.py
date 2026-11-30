@@ -72,7 +72,7 @@ def check_source():
         raise SystemExit("vk_memory.cpp: mirror_make() gives a buffer it bound nothing to back in two places (no live block, over the budget)")
     if "destroy_sparse_buffer(" in make or "create_sparse_buffer(" in make:
         raise SystemExit("vk_memory.cpp: mirror_make() makes or destroys a sparse buffer past the spares")
-    ordered(make, ["sparse_fill(*p, sparse_buf, sparse_req, live)", "sparse_buffer_doom(sparse_buf, spare_after);", "if (sparse_buf) p->sparse_made = n;"],
+    ordered(make, ["sparse_fill(*p, sparse_buf, sparse_req, live, spare_after)", "sparse_buffer_doom(sparse_buf, spare_after);", "if (sparse_buf) p->sparse_made = n;"],
             "mirror_make()'s fill")
     # (mirror_free: what is bound, a block's memory or a released block's still bound, noted before the lists are emptied)
     free = block(mem, "void mirror_free(Pool& p) {")
@@ -89,7 +89,7 @@ def check_source():
                    "if (d.spare.made && sparse_spare_cap()) {", "keep.push_back(std::move(d));", "continue;", "destroy_sparse_buffer(d.buffer);",
                    "for (VmaAllocation a : d.blocks) free_sparse_block(a);", "if (keep.empty()) return;",
                    "if (!d.unbind.empty()) infos.push_back({d.buffer, (uint32_t)d.unbind.size(), d.unbind.data()});",
-                   "if (!sparse_bind_infos(std::move(infos), &after)) {", "destroy_sparse_buffer(d.buffer);", "for (VmaAllocation a : d.blocks) free_sparse_block(a);",
+                   "if (!sparse_bind_infos(std::move(infos), &after, false)) {", "destroy_sparse_buffer(d.buffer);", "for (VmaAllocation a : d.blocks) free_sparse_block(a);",
                    "return;", "if (!after) after = sparse_tl_value.load(std::memory_order_relaxed);", "d.spare.after = after;",
                    "sparse_spares.put(d.spare, sparse_spare_cap(), &gone)", "for (const auto& g : gone) sparse_buffer_doom(g.buffer, g.after);",
                    "sparse_frees.push_back({after, std::move(blocks)});"], "sparse_reap()'s freed mirrors")

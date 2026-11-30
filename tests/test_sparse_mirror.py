@@ -40,7 +40,7 @@ def check_source():
                                                  "residencyNonResidentStrict", "sparseResidencyBuffer", "return asked && can;"],
          "mirror_sparse_on()")
     make = block(mem, "bool mirror_make(Pool& pool) {")
-    need(make, ["sparse_mirror::live_blocks(p->lo, p->hi", "sparse_fill(*p, sparse_buf, sparse_req, live)",
+    need(make, ["sparse_mirror::live_blocks(p->lo, p->hi", "sparse_fill(*p, sparse_buf, sparse_req, live, spare_after)",
                 "sparse_table(*p, ma, 0, p->has.size())", "sparse_mirror::clip(", "sparse_mirror::cut_src(out, pending)", "cap_pages_over(*p, p->lo, p->hi, over)",
                 "mirror_bytes += mirror_size(*p);"], "mirror_make()")
     # (the whole copy from guest memory: only the blocks with memory when the mirror is sparse)

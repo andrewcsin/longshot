@@ -165,7 +165,9 @@ static void gm_cursor_off(HWND w) { CHECK("the cursor is turned off over the gam
 #define WM_NCCALCSIZE 0x0083
 #endif
 static int framed_fullscreen;
-static int hos_fullscreen_no_frame_area(int in_fullscreen, int framed) { return in_fullscreen && framed; }
+static int hos_fullscreen_no_frame_area(int in_fullscreen, int framed, int minimized) {
+    (void)in_fullscreen; (void)framed; (void)minimized; unexpected(); return 0;
+}
 static int hos_fullscreen_refuses_command(int in_fullscreen, int framed, int minimized, unsigned long command) {
     (void)in_fullscreen; (void)framed; (void)minimized; (void)command; unexpected(); return 0;
 }

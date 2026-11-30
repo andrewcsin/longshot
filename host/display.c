@@ -708,7 +708,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_NCCALCSIZE:   /* (HOS_FULLSCREEN_FRAMED: the framed fullscreen window's client area is the whole window) */
-        if (hos_fullscreen_no_frame_area(fullscreen, framed_fullscreen)) return 0;
+        if (fullscreen && framed_fullscreen && hos_fullscreen_no_frame_area(1, 1, IsIconic(w))) return 0;
         break;
     case WM_ERASEBKGND:
         return renderer ? 1 : DefWindowProcA(w, msg, wp, lp);

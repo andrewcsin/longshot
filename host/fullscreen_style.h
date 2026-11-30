@@ -44,7 +44,11 @@ static inline int hos_fullscreen_refuses_command(int fullscreen, int framed, int
     return c == 0xF000ul || c == 0xF010ul || c == 0xF030ul;
 }
 
-/** Whether the window procedure gives the frame no area: only the framed fullscreen window */
-static inline int hos_fullscreen_no_frame_area(int fullscreen, int framed) { return fullscreen && framed != 0; }
+/** Whether the window procedure gives the frame no area: only the framed fullscreen window, and not while it is
+    minimized (its icon's rectangle would be a client area: a WM_SIZE of 160x28 where the plain window's says 0x0, and a
+    swapchain made for it) */
+static inline int hos_fullscreen_no_frame_area(int fullscreen, int framed, int minimized) {
+    return fullscreen && framed != 0 && !minimized;
+}
 
 #endif

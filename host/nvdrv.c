@@ -71,10 +71,22 @@ static Handle *handle(uint32_t h) { return h && h < 8192 && handles[h].used ? &h
 uint64_t hos_nvmap_address(uint32_t h) { Handle *x = handle(h); return x ? x->address : 0; }
 
 /* ---- the GPU address space: mappings GPU VA -> guest address, sorted by VA ------------------------------------ */
-typedef struct { uint64_t va, size, guest; } Map;
+/* NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS (0x1); PHYSICAL (0x100) pools with CPU_CACHED (0x4) are still CPU-mapped */
+#define HOS_NVN_POOL_GPU_ONLY 0x1u
+typedef struct { uint64_t va, size, guest; uint32_t flags; } Map;
 static Map *maps;
 static int nmaps, capmaps;
 static uint64_t va_next = 0x400000000ULL, va_end = 1ULL << 40;   /* 40-bit GPU VA, as GM20B reports */
+
+static int hos_pool_flags_on(void) {
+    static int on = -1;
+    int v = __atomic_load_n(&on, __ATOMIC_RELAXED);
+    if (v < 0) {
+        v = env_on_or("HOS_POOL_FLAGS", 1);
+        __atomic_store_n(&on, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
 
 static int map_trace = -1;   /* HOS_MAP_TRACE=1: log every GPU mapping change */
 #define MAP_LOG(...) do { if (map_trace < 0) map_trace = env_on("HOS_MAP_TRACE");                           if (map_trace) hos_log(__VA_ARGS__); } while (0)
@@ -92,15 +104,15 @@ static int map_floor(uint64_t va) {
 /* a new mapping replaces whatever started inside its range (a remap of the same VA, sparse rebinding) */
 static volatile LONG maps_changed = 1;   /* the mappings changed since hos_gpu_guest_ranges last merged them */
 volatile LONG maps_generation = 1;   /* bumped by every change (hos_gpu_ptr's per-thread cache, the renderer's gpu_read) */
-static void map_add(uint64_t va, uint64_t size, uint64_t guest) {
+static void map_add_flags(uint64_t va, uint64_t size, uint64_t guest, uint32_t flags) {
     void hos_gpu_pages_set(uint64_t guest, uint64_t size);   /* (local, mark_bitmap.c: set before the mapping counts) */
     if (va == guest) hos_gpu_pages_set(guest, size);
     maps_changed = 1;
     InterlockedIncrement(&maps_generation);
-    MAP_LOG("nvdrv: map GPU %#llx..%#llx -> %#llx", (unsigned long long)va, (unsigned long long)(va + size),
-            (unsigned long long)guest);
+    MAP_LOG("nvdrv: map GPU %#llx..%#llx -> %#llx (flags %#x)", (unsigned long long)va, (unsigned long long)(va + size),
+            (unsigned long long)guest, flags);
     int i = map_floor(va);
-    if (i >= 0 && maps[i].va == va) { maps[i].size = size; maps[i].guest = guest; return; }
+    if (i >= 0 && maps[i].va == va) { maps[i].size = size; maps[i].guest = guest; maps[i].flags = flags; return; }
     int at = i + 1, end = at;
     while (end < nmaps && maps[end].va < va + size) end++;
     if (end > at) { memmove(&maps[at], &maps[end], (nmaps - end) * sizeof *maps); nmaps -= end - at; }
@@ -109,9 +121,10 @@ static void map_add(uint64_t va, uint64_t size, uint64_t guest) {
         maps = (Map *)realloc(maps, capmaps * sizeof *maps);
     }
     memmove(&maps[at + 1], &maps[at], (nmaps - at) * sizeof *maps);
-    maps[at] = (Map){va, size, guest};
+    maps[at] = (Map){va, size, guest, flags};
     nmaps++;
 }
+static void map_add(uint64_t va, uint64_t size, uint64_t guest) { map_add_flags(va, size, guest, 0); }
 static void map_remove(uint64_t va) {
     maps_changed = 1;
     InterlockedIncrement(&maps_generation);
@@ -136,6 +149,15 @@ int hos_gpu_pools(uint64_t (*out)[2], int max) {
     UNLOCK();
     return n;
 }
+int hos_gpu_pools_with_flags(uint64_t (*out)[3], int max) {
+    LOCK();
+    int n = 0;
+    for (int i = 0; i < nmaps && n < max; i++)
+        if (maps[i].va == maps[i].guest)
+            out[n][0] = maps[i].guest, out[n][1] = maps[i].size, out[n][2] = maps[i].flags, n++;
+    UNLOCK();
+    return n;
+}
 uint32_t hos_gpu_maps_generation(void) { return (uint32_t)__atomic_load_n(&maps_generation, __ATOMIC_ACQUIRE); }
 
 /* The native NVN layer's memory pools (GPU address = guest address): mapped here only for the renderer's change
@@ -144,16 +166,16 @@ uint32_t hos_gpu_maps_generation(void) { return (uint32_t)__atomic_load_n(&maps_
    over another's memory replaced its entry or dropped the ones inside it, and the old pool's finalize then removed the
    new one's. The CPU's writes to such a pool were never collected again: MK World's font cache kept the glyphs it had
    first, the menus lost letters. The mappings stay as they were for the pools' imports, hos_gpu_pools) */
-typedef struct { uint64_t lo, hi; int n; } Tracked;
+typedef struct { uint64_t lo, hi; uint32_t flags; int n; } Tracked;
 static Tracked *tracked;
 static int ntracked, captracked;
-void hos_gpu_track(uint64_t guest, uint64_t size, int on) {
+void hos_gpu_track_flags(uint64_t guest, uint64_t size, uint32_t flags, int on) {
     const uint64_t lo = guest & ~0xFFFULL, hi = (guest + size + 0xFFF) & ~0xFFFULL;
     LOCK();
-    if (on) map_add(guest, size, guest);
+    if (on) map_add_flags(guest, size, guest, flags);
     else map_remove(guest);
     int i = 0;
-    while (i < ntracked && (tracked[i].lo != lo || tracked[i].hi != hi)) i++;
+    while (i < ntracked && (tracked[i].lo != lo || tracked[i].hi != hi || tracked[i].flags != flags)) i++;
     if (on) {
         if (i < ntracked) tracked[i].n++;
         else {
@@ -161,7 +183,7 @@ void hos_gpu_track(uint64_t guest, uint64_t size, int on) {
                 captracked = captracked ? captracked * 2 : 256;
                 tracked = (Tracked *)realloc(tracked, (size_t)captracked * sizeof *tracked);
             }
-            tracked[ntracked++] = (Tracked){lo, hi, 1};
+            tracked[ntracked++] = (Tracked){lo, hi, flags, 1};
         }
     } else if (i < ntracked && --tracked[i].n <= 0) {
         tracked[i] = tracked[--ntracked];
@@ -169,6 +191,42 @@ void hos_gpu_track(uint64_t guest, uint64_t size, int on) {
     maps_changed = 1;
     InterlockedIncrement(&maps_generation);
     UNLOCK();
+}
+void hos_gpu_track(uint64_t guest, uint64_t size, int on) { hos_gpu_track_flags(guest, size, 0, on); }
+
+/* Host-side writes into GPU storage (e.g., nvn_gpu_write for packaged texture data) so GPU-only pools excluded from
+   routine GetWriteWatch scans still deliver explicit host writes to the next collection pass. */
+static uint64_t (*host_writes)[2];
+static int nhost_writes, caphost_writes;
+void hos_gpu_note_host_write(uint64_t guest, uint64_t size) {
+    if (!size) return;
+    const uint64_t lo = guest & ~0xFFFULL, hi = (guest + size + 0xFFF) & ~0xFFFULL;
+    LOCK();
+    if (nhost_writes && host_writes[nhost_writes - 1][0] <= hi && lo <= host_writes[nhost_writes - 1][1]) {
+        if (lo < host_writes[nhost_writes - 1][0]) host_writes[nhost_writes - 1][0] = lo;
+        if (hi > host_writes[nhost_writes - 1][1]) host_writes[nhost_writes - 1][1] = hi;
+    } else {
+        if (nhost_writes == caphost_writes) {
+            caphost_writes = caphost_writes ? caphost_writes * 2 : 64;
+            host_writes = (uint64_t (*)[2])realloc(host_writes, (size_t)caphost_writes * sizeof *host_writes);
+        }
+        host_writes[nhost_writes][0] = lo;
+        host_writes[nhost_writes][1] = hi;
+        __atomic_store_n(&nhost_writes, nhost_writes + 1, __ATOMIC_RELEASE);
+    }
+    UNLOCK();
+}
+int hos_gpu_take_host_writes(uint64_t (*out)[2], int max) {
+    if (max <= 0 || !__atomic_load_n(&nhost_writes, __ATOMIC_ACQUIRE)) return 0;
+    LOCK();
+    const int n = nhost_writes < max ? nhost_writes : max;
+    if (n > 0) {
+        memcpy(out, host_writes, (size_t)n * sizeof *host_writes);
+        if (n < nhost_writes) memmove(host_writes, host_writes + n, (size_t)(nhost_writes - n) * sizeof *host_writes);
+        __atomic_store_n(&nhost_writes, nhost_writes - n, __ATOMIC_RELEASE);
+    }
+    UNLOCK();
+    return n;
 }
 
 /* The guest memory the GPU can reach (every mapping's guest range, merged, page aligned), for the renderer's change
@@ -181,6 +239,7 @@ static int cmp_range(const void *a, const void *b) {
 int hos_gpu_guest_ranges(uint64_t (*out)[2], int max) {
     static uint64_t (*merged)[2];
     static int nmerged, capmerged;
+    const int skip_gpu_only = hos_pool_flags_on();
     LOCK();
     if (maps_changed) {
         maps_changed = 0;
@@ -189,16 +248,23 @@ int hos_gpu_guest_ranges(uint64_t (*out)[2], int max) {
             capmerged = nall + 64;
             merged = (uint64_t (*)[2])realloc(merged, (size_t)capmerged * sizeof *merged);
         }
+        int m = 0;
         for (int i = 0; i < nmaps; i++) {
-            merged[i][0] = maps[i].guest & ~0xFFFULL;
-            merged[i][1] = (maps[i].guest + maps[i].size + 0xFFF) & ~0xFFFULL;
+            if (skip_gpu_only && maps[i].va == maps[i].guest && (maps[i].flags & HOS_NVN_POOL_GPU_ONLY)) continue;
+            merged[m][0] = maps[i].guest & ~0xFFFULL;
+            merged[m][1] = (maps[i].guest + maps[i].size + 0xFFF) & ~0xFFFULL;
+            m++;
         }
-        for (int i = 0; i < ntracked; i++) merged[nmaps + i][0] = tracked[i].lo, merged[nmaps + i][1] = tracked[i].hi;
-        qsort(merged, (size_t)nall, sizeof *merged, cmp_range);
+        for (int i = 0; i < ntracked; i++) {
+            if (skip_gpu_only && (tracked[i].flags & HOS_NVN_POOL_GPU_ONLY)) continue;
+            merged[m][0] = tracked[i].lo, merged[m][1] = tracked[i].hi;
+            m++;
+        }
+        qsort(merged, (size_t)m, sizeof *merged, cmp_range);
         nmerged = 0;
         /* ranges less than 16 MB apart are one: a GetWriteWatch call costs about what 16 MB of range does, and
            TOTK maps ~4000 pieces */
-        for (int i = 0; i < nall; i++) {
+        for (int i = 0; i < m; i++) {
             if (nmerged && merged[i][0] <= merged[nmerged - 1][1] + (16ULL << 20)) {
                 if (merged[i][1] > merged[nmerged - 1][1]) merged[nmerged - 1][1] = merged[i][1];
             } else {

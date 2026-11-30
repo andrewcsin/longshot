@@ -61,6 +61,7 @@ uint64_t nvn_tex_level_offset(const nvn_texdesc *d, unsigned level);
 int nvn_fmt_bpb(int format, int *bw, int *bh);
 int nvn_depth_minus_w(void);
 int hos_gpu_pools(uint64_t (*out)[2], int max);
+int hos_gpu_pools_with_flags(uint64_t (*out)[3], int max);
 uint32_t hos_gpu_maps_generation(void);
 uint32_t nvn_vmap_generation(void);
 uint64_t hos_reserved_cpus(void);   /* hos_thread.c */
@@ -93,6 +94,7 @@ void hos_mark_written(const void *p, size_t n);
 static void host_log(const char *line) { hos_log("%s", line); }
 #if defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
 int hos_gpu_guest_ranges(uint64_t (*out)[2], int max);
+int hos_gpu_take_host_writes(uint64_t (*out)[2], int max);
 /* The soft write watch's marks (rt/a64.h A64_MARK, hos_mark_written) over the GPU-visible ranges, read and cleared:
    the Vulkan back end's own collection (gpu/render's rx_collect_written works only with the WebGPU renderer started).
    One consumer: with Vulkan the WebGPU renderer never runs. */
@@ -305,10 +307,31 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
     *pages = out;
     return (int64_t)n;
 }
+static int cmp_collect_range(const void *a, const void *b) {
+    const uint64_t x = ((const uint64_t *)a)[0], y = ((const uint64_t *)b)[0];
+    return x < y ? -1 : x > y;
+}
 static int64_t host_collect(uint32_t **pages) {
     static uint64_t (*ranges)[2];
     if (!ranges) ranges = malloc(sizeof *ranges * 4096);
-    return collect_in(ranges, hos_gpu_guest_ranges(ranges, 4096), pages);
+    int n = hos_gpu_guest_ranges(ranges, 4096);
+    const int hw = n < 4096 ? hos_gpu_take_host_writes(ranges + n, 4096 - n) : 0;
+    if (hw > 0) {
+        n += hw;
+        qsort(ranges, (size_t)n, sizeof *ranges, cmp_collect_range);
+        int m = 0;
+        for (int i = 0; i < n; i++) {
+            if (m && ranges[i][0] <= ranges[m - 1][1]) {
+                if (ranges[i][1] > ranges[m - 1][1]) ranges[m - 1][1] = ranges[i][1];
+            } else {
+                ranges[m][0] = ranges[i][0];
+                ranges[m][1] = ranges[i][1];
+                m++;
+            }
+        }
+        n = m;
+    }
+    return collect_in(ranges, n, pages);
 }
 /* (only within the given guest ranges: the submit-time capture of the mirrored pools, a small part of the 20 ms the
    whole collection takes) */
@@ -702,6 +725,7 @@ static const MkwVkHost vk_host = {
     .cursor = hos_display_cursor,   /* (version 88, longshot: UI's cursor shape, host/display.c, host/posix/display_sdl.c) */
     .game_settings = game_settings,   /* (version 89: the settings, read before mkwvk_init reads any of them) */
     .game_settings_at_start = game_settings_at_start,
+    .gpu_pools_flags = hos_gpu_pools_with_flags,   /* (version 90: the NVN2 pools with their flags, host/nvdrv.c) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

@@ -295,4 +295,11 @@ uint64_t hos_ticks(void);
 void hos_sleep_ns(int64_t ns);
 void hos_sleep_thread_cleanup(void);   /* (close this thread's high-resolution sleep timer, if it made one) */
 int64_t hos_now_ns(void);
+
+/* ---- GPU memory pool tracking (nvdrv.c) */
+void hos_gpu_track(uint64_t guest, uint64_t size, int on);
+void hos_gpu_track_flags(uint64_t guest, uint64_t size, uint32_t flags, int on);
+void hos_gpu_note_host_write(uint64_t guest, uint64_t size);
+int hos_gpu_take_host_writes(uint64_t (*out)[2], int max);
+int hos_gpu_pools_with_flags(uint64_t (*out)[3], int max);
 #endif

@@ -42,6 +42,7 @@ static void texture_gpu_wrote(uint64_t, uint64_t) { ++texture_writes; }
 static bool wb_leave_out(uint64_t, uint64_t, std::vector<std::pair<uint64_t, uint64_t>>&) { return false; }
 static bool wb_skips_log() { return false; }
 static void wb_skip_note(uint64_t, uint64_t) {}
+static bool pool_flags_skip_writeback(Pool&, uint64_t, uint64_t) { return false; }
 static bool mirror_on() { return mirrors; }
 static bool desc_span_fast_on() { return true; }
 static thread_local void* tl_span_out = nullptr;

@@ -25,6 +25,7 @@ def main():
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include "gpu/vk/pool_flags_policy.h"
 using Range = std::pair<uint64_t, uint64_t>;
 static uint64_t captures_made, pool_cap_built, cap_ranges_ver = 1, expiry;
 static uint32_t pool_cap_gen, generation = 1;
@@ -34,7 +35,9 @@ static std::unordered_map<uint64_t, uint64_t> pool_first_seen;
 static std::vector<Range> pools = {{0x2000, 0x1000}};
 static uint64_t capture_pool_max() { return 1u << 20; }
 static uint64_t eager_captures() { return expiry; }
+static bool pool_flags_on() { return true; }
 struct Host {
+    uint32_t version = 90;
     uint32_t maps_generation() { return generation; }
     int gpu_pools(uint64_t (*out)[2], int max) {
         ++scans;
@@ -42,6 +45,7 @@ struct Host {
         for (size_t i = 0; i < pools.size(); ++i) { out[i][0] = pools[i].first; out[i][1] = pools[i].second; }
         return (int)pools.size();
     }
+    int (*gpu_pools_flags)(uint64_t (*)[3], int) = nullptr;
 } instance, *host = &instance;
 """
     cases = r"""
@@ -74,7 +78,7 @@ int main(int argc, char**) {
         fixture = Path(temp) / "refresh.cpp"
         fixture.write_text(harness + block(source, "void refresh_pool_ranges_locked()") + cases)
         exe = fixture.with_suffix(".exe")
-        subprocess.run([args.cxx, "-std=c++17", "-O2", str(fixture), "-o", str(exe)], check=True)
+        subprocess.run([args.cxx, "-std=c++17", "-O2", f"-I{ROOT}", str(fixture), "-o", str(exe)], check=True)
         for mode in ([], ["expiry"]):
             subprocess.run([str(exe), *mode], check=True)
 

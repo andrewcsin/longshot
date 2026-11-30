@@ -227,6 +227,7 @@ static void texture_gpu_wrote(uint64_t, uint64_t) {}
 static bool wb_leave_out(uint64_t, uint64_t, std::vector<std::pair<uint64_t, uint64_t>>&) { return false; }
 static bool wb_skips_log() { return false; }
 static void wb_skip_note(uint64_t, uint64_t) {}
+static bool pool_flags_skip_writeback(Pool&, uint64_t, uint64_t) { return false; }
 static bool mirror_on() { return g_mirrors; }
 static thread_local void* tl_span_out = nullptr;
 static void maybe_populate_read_span(Pool&, uint64_t, uint64_t, uint64_t, VkBuffer, bool = false) {}

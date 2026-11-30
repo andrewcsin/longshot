@@ -46,6 +46,7 @@ FIXTURE_C = r'''#include "hos.h"
 
 extern int hos_oot_cloth_capsule(Ctx *c);
 extern int hos_oot_cloth_sphere(Ctx *c);
+extern int hos_oot_cloth_skin(Ctx *c);
 
 uint8_t hos_mem[HOS_SPACE_END];
 
@@ -342,6 +343,134 @@ static int run_case(int is_capsule, uint8_t mode, int32_t count, uint32_t seed) 
     return 0;
 }
 
+/* Scalar reference matching f_81cdff40 exact math: Out[i] = B * (M[idx[i]] * S[i]) */
+static void ref_cloth_skin(const float root[16], const float *bones, const uint16_t *indices,
+                           const float *src, float *dst, uint32_t count) {
+    for (uint32_t i = 0; i < count; i++) {
+        const float *m = bones + (size_t)indices[i] * 16u;
+        const float *s = src + (size_t)i * 16u;
+        float *d = dst + (size_t)i * 16u;
+        float t[16];
+        for (int c = 0; c < 4; c++) {
+            const float *sc = s + c * 4;
+            float *tc = t + c * 4;
+            for (int r = 0; r < 4; r++) {
+                float v = m[0 * 4 + r] * sc[0] + m[1 * 4 + r] * sc[1] + m[2 * 4 + r] * sc[2];
+                if (c == 3) v += m[3 * 4 + r];
+                tc[r] = v;
+            }
+        }
+        for (int c = 0; c < 4; c++) {
+            const float *tc = t + c * 4;
+            float *dc = d + c * 4;
+            for (int r = 0; r < 4; r++) {
+                float v = root[0 * 4 + r] * tc[0] + root[1 * 4 + r] * tc[1] + root[2 * 4 + r] * tc[2];
+                if (c == 3) v += root[3 * 4 + r];
+                dc[r] = v;
+            }
+        }
+    }
+}
+
+enum {
+    VA_SKIN_ROOT    = 0x050000,
+    VA_SKIN_INDICES = 0x051000,
+    VA_SKIN_BONES   = 0x060000,
+    VA_SKIN_SRC     = 0x070000,
+    VA_SKIN_DST     = 0x080000,
+    SKIN_MAX_BONES  = 32,
+    SKIN_MAX_ITEMS  = 80
+};
+
+static int run_skin_case(uint32_t count, uint32_t seed, int in_place) {
+    memset(hos_mem, 0, sizeof(hos_mem));
+    g_rng = seed;
+    g_nwrites = 0;
+
+    float root[16];
+    float bones[SKIN_MAX_BONES * 16];
+    float src[SKIN_MAX_ITEMS * 16];
+    float ref_dst[SKIN_MAX_ITEMS * 16];
+    uint16_t indices[SKIN_MAX_ITEMS];
+
+    for (int k = 0; k < 16; k++) {
+        root[k] = frand(-2.0f, 2.0f);
+        wf32(VA_SKIN_ROOT + (size_t)k * 4u, root[k]);
+    }
+    for (int k = 0; k < SKIN_MAX_BONES * 16; k++) {
+        bones[k] = frand(-2.0f, 2.0f);
+        wf32(VA_SKIN_BONES + (size_t)k * 4u, bones[k]);
+    }
+    for (uint32_t i = 0; i < SKIN_MAX_ITEMS; i++) {
+        uint16_t idx = (uint16_t)((i * 7u + seed) % SKIN_MAX_BONES);
+        indices[i] = idx;
+        if (i < count) memcpy(hos_mem + VA_SKIN_INDICES + (size_t)i * 2u, &idx, 2);
+        for (int k = 0; k < 16; k++) {
+            src[i * 16 + k] = frand(-2.0f, 2.0f);
+            wf32(VA_SKIN_SRC + (size_t)(i * 16 + k) * 4u, src[i * 16 + k]);
+        }
+    }
+    uint64_t dst_va = in_place ? VA_SKIN_SRC : VA_SKIN_DST;
+    if (!in_place) {
+        /* Sentinel bytes before and after dst to detect out-of-bounds writes */
+        memset(hos_mem + VA_SKIN_DST - 64, 0xA5, 64);
+        memset(hos_mem + VA_SKIN_DST + (size_t)count * 64u, 0xA5, 64);
+    }
+
+    ref_cloth_skin(root, bones, indices, src, ref_dst, count);
+
+    Ctx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.x[0] = VA_SKIN_ROOT;
+    ctx.x[1] = VA_SKIN_BONES;
+    ctx.x[2] = VA_SKIN_INDICES;
+    ctx.x[3] = VA_SKIN_SRC;
+    ctx.x[4] = count;
+    ctx.x[5] = dst_va;
+
+    int rc = hos_oot_cloth_skin(&ctx);
+    if (rc != 1) {
+        printf("FAIL: skin rc=%d (expected 1) count=%u in_place=%d\n", rc, count, in_place);
+        return 1;
+    }
+
+    for (uint32_t i = 0; i < count * 16u; i++) {
+        float got = rf32(dst_va + (size_t)i * 4u);
+        float exp = ref_dst[i];
+        float diff = fabsf(got - exp);
+        if (isnan(diff) || diff >= 1e-5f) {
+            printf("FAIL: skin parity count=%u in_place=%d i=%u got=%g exp=%g diff=%g\n",
+                   count, in_place, i, got, exp, diff);
+            return 1;
+        }
+    }
+
+    if (!in_place) {
+        for (int b = 0; b < 64; b++) {
+            if (hos_mem[VA_SKIN_DST - 64 + b] != 0xA5 ||
+                hos_mem[VA_SKIN_DST + (size_t)count * 64u + b] != 0xA5) {
+                printf("FAIL: skin OOB write count=%u b=%d\n", count, b);
+                return 1;
+            }
+        }
+    }
+
+    if (count == 0) {
+        if (g_nwrites != 0) {
+            printf("FAIL: skin count=0 HOS_WRITTEN count=%d != 0\n", g_nwrites);
+            return 1;
+        }
+    } else {
+        if (g_nwrites != 1 || g_writes[0].addr != dst_va || g_writes[0].len != (size_t)count * 64u) {
+            printf("FAIL: skin HOS_WRITTEN count=%d addr=0x%llx len=%zu (expected 1, 0x%llx, %zu)\n",
+                   g_nwrites, (unsigned long long)g_writes[0].addr, g_writes[0].len,
+                   (unsigned long long)dst_va, (size_t)count * 64u);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char *mode_arg = argc > 1 ? argv[1] : "";
 
@@ -355,7 +484,19 @@ int main(int argc, char **argv) {
             puts("FAIL: HOS_OOT_CLOTH_AVX2=0 did not fall back");
             return 1;
         }
-        puts("PASS: HOS_OOT_CLOTH_AVX2=0 returns 0 immediately for capsule and sphere");
+        Ctx skin_ctx;
+        memset(&skin_ctx, 0, sizeof(skin_ctx));
+        skin_ctx.x[0] = VA_SKIN_ROOT;
+        skin_ctx.x[1] = VA_SKIN_BONES;
+        skin_ctx.x[2] = VA_SKIN_INDICES;
+        skin_ctx.x[3] = VA_SKIN_SRC;
+        skin_ctx.x[4] = 16;
+        skin_ctx.x[5] = VA_SKIN_DST;
+        if (hos_oot_cloth_skin(&skin_ctx) != 0 || g_nwrites != 0) {
+            puts("FAIL: HOS_OOT_CLOTH_AVX2=0 did not fall back for skin");
+            return 1;
+        }
+        puts("PASS: HOS_OOT_CLOTH_AVX2=0 returns 0 immediately for capsule, sphere, and skin");
         return 0;
     }
 
@@ -367,6 +508,13 @@ int main(int argc, char **argv) {
         }
     }
     puts("PASS: host/oot_cloth.c capsule & sphere match scalar reference (<1e-5) across modes 0,1,2 and counts 0,1,7,16,65 with exact HOS_WRITTEN marks");
+
+    const uint32_t skin_counts[] = { 0, 1, 3, 7, 8, 16, 65 };
+    for (size_t ci = 0; ci < sizeof(skin_counts) / sizeof(skin_counts[0]); ci++) {
+        if (run_skin_case(skin_counts[ci], 3000u + skin_counts[ci], 0)) return 1;
+        if (run_skin_case(skin_counts[ci], 4000u + skin_counts[ci], 1)) return 1;
+    }
+    puts("PASS: host/oot_cloth.c skin matches scalar reference (<1e-5) across counts 0,1,3,7,8,16,65 (out-of-place & in-place) with exact HOS_WRITTEN bounds");
 
     /* Invalid mode & out-of-range pointer checks */
     Ctx bad;
@@ -382,7 +530,36 @@ int main(int argc, char **argv) {
         puts("FAIL: out-of-range guest pointer did not return 0");
         return 1;
     }
-    puts("PASS: host/oot_cloth.c safely falls back on mode > 2 and out-of-range guest pointers");
+
+    /* Skin fallback checks: out-of-range pointers, count overflow, partial src/dst overlap */
+    memset(hos_mem, 0, sizeof(hos_mem));
+    g_nwrites = 0;
+    Ctx sbad;
+    memset(&sbad, 0, sizeof(sbad));
+    sbad.x[0] = VA_SKIN_ROOT; sbad.x[1] = VA_SKIN_BONES; sbad.x[2] = VA_SKIN_INDICES;
+    sbad.x[3] = VA_SKIN_SRC;  sbad.x[4] = 4;             sbad.x[5] = VA_SKIN_DST;
+
+    sbad.x[0] = HOS_SPACE_END - 32;
+    if (hos_oot_cloth_skin(&sbad) != 0) { puts("FAIL: skin bad root did not fall back"); return 1; }
+    sbad.x[0] = VA_SKIN_ROOT;
+    sbad.x[1] = HOS_SPACE_END;
+    if (hos_oot_cloth_skin(&sbad) != 0) { puts("FAIL: skin bad bones did not fall back"); return 1; }
+    sbad.x[1] = VA_SKIN_BONES;
+    sbad.x[2] = HOS_SPACE_END - 4;
+    if (hos_oot_cloth_skin(&sbad) != 0) { puts("FAIL: skin bad indices did not fall back"); return 1; }
+    sbad.x[2] = VA_SKIN_INDICES;
+    sbad.x[3] = HOS_SPACE_END - 64;
+    if (hos_oot_cloth_skin(&sbad) != 0) { puts("FAIL: skin bad src did not fall back"); return 1; }
+    sbad.x[3] = VA_SKIN_SRC;
+    sbad.x[5] = HOS_SPACE_END - 64;
+    if (hos_oot_cloth_skin(&sbad) != 0) { puts("FAIL: skin bad dst did not fall back"); return 1; }
+    sbad.x[5] = VA_SKIN_SRC + 64;
+    if (hos_oot_cloth_skin(&sbad) != 0) { puts("FAIL: skin overlapping src/dst did not fall back"); return 1; }
+    sbad.x[5] = VA_SKIN_DST;
+    sbad.x[4] = 0x100000u;
+    if (hos_oot_cloth_skin(&sbad) != 0) { puts("FAIL: skin count >= 0x100000 did not fall back"); return 1; }
+    if (g_nwrites != 0) { puts("FAIL: skin fallback performed HOS_WRITTEN"); return 1; }
+    puts("PASS: host/oot_cloth.c safely falls back on mode > 2, out-of-range guest pointers, skin overlap, and count overflow");
     return 0;
 }
 '''
@@ -398,34 +575,49 @@ void f_81b8c000(Ctx *__restrict A64_NOESC c) {
 void f_81c1a240(Ctx *__restrict A64_NOESC c) {
     return;
 }
+void f_81cdff40(Ctx *__restrict A64_NOESC c) {
+    return;
+}
 '''
 
 
 def test_patches():
     out, found = oot_patches.patch_cloth_kernels(LIFTED)
-    assert found == [1, 1], found
+    assert found == [1, 1, 1], found
     assert out.count(oot_patches.CLOTH_DECL) == 1
     assert out.count("    if (hos_oot_cloth_capsule(c)) return;\n") == 1
     assert out.count("    if (hos_oot_cloth_sphere(c)) return;\n") == 1
+    assert out.count("    if (hos_oot_cloth_skin(c)) return;\n") == 1
     assert "void f_80001000(Ctx *__restrict A64_NOESC c) {\n    c->x[0] = 0;" in out
-    assert oot_patches.patch_cloth_kernels(out) == (out, [1, 1]), "second run modified output"
-    other = LIFTED.replace("f_81b8c000", "f_81b8c004").replace("f_81c1a240", "f_81c1a244")
-    assert oot_patches.patch_cloth_kernels(other) == (other, [0, 0]), "unrelated functions modified"
+    assert oot_patches.patch_cloth_kernels(out) == (out, [1, 1, 1]), "second run modified output"
+    other = (LIFTED.replace("f_81b8c000", "f_81b8c004")
+                   .replace("f_81c1a240", "f_81c1a244")
+                   .replace("f_81cdff40", "f_81cdff44"))
+    assert oot_patches.patch_cloth_kernels(other) == (other, [0, 0, 0]), "unrelated functions modified"
     assert "patch_cloth_kernels(out) if protect_hearts" in inspect.getsource(oot_patches.patch_file), \
         "patch_cloth_kernels must be gated by protect_hearts"
-    print("PASS: nx2/oot_patches.py patch_cloth_kernels declares once, hooks capsule/sphere cleanly, and is idempotent")
+    print("PASS: nx2/oot_patches.py patch_cloth_kernels declares once, hooks capsule/sphere/skin cleanly, and is idempotent")
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc", default=None)
     a = p.parse_args()
 
     test_patches()
 
-    cc = shutil.which(a.cc) or shutil.which("gcc") or shutil.which("clang")
-    if not cc:
-        raise SystemExit("FAIL: no C compiler found on PATH")
+    if a.cc:
+        compilers = [shutil.which(a.cc)]
+        if not compilers[0]:
+            raise SystemExit("FAIL: compiler %s not found on PATH" % a.cc)
+    else:
+        compilers = []
+        for name in ("gcc", "clang"):
+            found_cc = shutil.which(name)
+            if found_cc and found_cc not in compilers:
+                compilers.append(found_cc)
+        if not compilers:
+            raise SystemExit("FAIL: no C compiler found on PATH")
 
     with tempfile.TemporaryDirectory(prefix="oot-cloth-") as tmp:
         tmp = Path(tmp)
@@ -434,21 +626,22 @@ def main():
         (tmp / "oot_cloth.c").write_text((ROOT / "host" / "oot_cloth.c").read_text(encoding="utf-8"),
                                          encoding="utf-8")
         exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
-        for extra_flags in ([], ["-mavx2", "-mfma"]):
-            subprocess.run(
-                [cc, "-std=gnu11", "-O2", *extra_flags, "-Wall", "-Wextra", "-Werror", "-I", str(tmp),
-                 str(tmp / "fixture.c"), str(tmp / "oot_cloth.c"), "-lm", "-o", str(exe)],
-                check=True,
-            )
-            base_env = {k: v for k, v in os.environ.items() if k != "HOS_OOT_CLOTH_AVX2"}
-            for arg, extra in (("", {}), ("off", {"HOS_OOT_CLOTH_AVX2": "0"})):
-                r = subprocess.run([str(exe), arg] if arg else [str(exe)],
-                                   env=dict(base_env, **extra), capture_output=True, text=True)
-                for line in r.stdout.splitlines():
-                    if line.startswith("PASS"):
-                        print(line)
-                if r.returncode:
-                    raise SystemExit("FAIL (%s, %s):\n%s%s" % (extra_flags, arg or "avx2", r.stdout, r.stderr))
+        for cc in compilers:
+            for extra_flags in ([], ["-mavx2", "-mfma"]):
+                subprocess.run(
+                    [cc, "-std=gnu11", "-O2", *extra_flags, "-Wall", "-Wextra", "-Werror", "-I", str(tmp),
+                     str(tmp / "fixture.c"), str(tmp / "oot_cloth.c"), "-lm", "-o", str(exe)],
+                    check=True,
+                )
+                base_env = {k: v for k, v in os.environ.items() if k != "HOS_OOT_CLOTH_AVX2"}
+                for arg, extra in (("", {}), ("off", {"HOS_OOT_CLOTH_AVX2": "0"})):
+                    r = subprocess.run([str(exe), arg] if arg else [str(exe)],
+                                       env=dict(base_env, **extra), capture_output=True, text=True)
+                    for line in r.stdout.splitlines():
+                        if line.startswith("PASS"):
+                            print("[%s %s] %s" % (Path(cc).name, " ".join(extra_flags) or "default", line))
+                    if r.returncode:
+                        raise SystemExit("FAIL (%s, %s, %s):\n%s%s" % (cc, extra_flags, arg or "avx2", r.stdout, r.stderr))
 
 
 if __name__ == "__main__":

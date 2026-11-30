@@ -5,10 +5,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Havok Cloth collision + tangential friction native AVX2/FMA replacements for
- * f_81b8c000 (Capsule, code_hot_0.c) and f_81c1a240 (Sphere, code_hot_1.c).
+/* Havok Cloth collision + tangential friction and skinning native AVX2/FMA replacements for
+ * f_81b8c000 (Capsule, code_hot_0.c), f_81c1a240 (Sphere, code_hot_1.c),
+ * and f_81cdff40 (Bone-indexed 3x4 affine transform chain, code_hot_4.c).
  *
- * Register/memory ABI on entry (Ctx *c):
+ * Collision ABI (f_81b8c000 / f_81c1a240):
  *   x[0]        = shape (col0..col3 @ +32..+80, vel_linear @ +112,
  *                        vel_angular @ +128, shape_local ptr @ +152)
  *   x[1]        = active (indices ptr @ +0, int32 count @ +8)
@@ -18,6 +19,14 @@
  *                        pos_prev @ +48, normals @ +64)
  *   (uint8_t)x[5] = mode (0 = two-sided, 1 = front-face, 2 = back-face)
  *   vreg[0][0]  = float dt (low 32 bits)
+ *
+ * Skinning ABI (f_81cdff40):
+ *   x[0]        = root 4x4 column-major affine matrix (64B)
+ *   x[1]        = bones array of 64B 4x4 column-major affine matrices
+ *   x[2]        = uint16_t bone index array (count entries)
+ *   x[3]        = src array of 64B 4x4 column-major affine matrices (count entries)
+ *   (uint32_t)x[4] = count
+ *   x[5]        = dst array of 64B 4x4 column-major affine matrices (count entries)
  */
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -488,5 +497,98 @@ int hos_oot_cloth_sphere(Ctx *c) {
     xform_pt(&w, w.local_a, wc);
     float ab[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     avx2_cloth_common(&w, 0, wc, ab, 0.0f, w.shape_radius);
+    return 1;
+}
+
+OOT_CLOTH_TARGET_AVX2
+static inline __m256 dup_m128(__m128 v) {
+    return _mm256_insertf128_ps(_mm256_castps128_ps256(v), v, 1);
+}
+
+OOT_CLOTH_TARGET_AVX2
+static inline void skin_one_matrix(const float *m, const float *s, float *d,
+                                   __m256 b0, __m256 b1, __m256 b2, __m256 b3) {
+    __m256 m0 = dup_m128(_mm_loadu_ps(m + 0));
+    __m256 m1 = dup_m128(_mm_loadu_ps(m + 4));
+    __m256 m2 = dup_m128(_mm_loadu_ps(m + 8));
+    __m256 m3 = _mm256_insertf128_ps(_mm256_setzero_ps(), _mm_loadu_ps(m + 12), 1);
+
+    __m256 s01 = _mm256_loadu_ps(s + 0);
+    __m256 s23 = _mm256_loadu_ps(s + 8);
+
+    __m256 t01 = _mm256_mul_ps(m0, _mm256_permute_ps(s01, 0x00));
+    __m256 t23 = _mm256_fmadd_ps(m0, _mm256_permute_ps(s23, 0x00), m3);
+    t01 = _mm256_fmadd_ps(m1, _mm256_permute_ps(s01, 0x55), t01);
+    t23 = _mm256_fmadd_ps(m1, _mm256_permute_ps(s23, 0x55), t23);
+    t01 = _mm256_fmadd_ps(m2, _mm256_permute_ps(s01, 0xAA), t01);
+    t23 = _mm256_fmadd_ps(m2, _mm256_permute_ps(s23, 0xAA), t23);
+
+    __m256 o01 = _mm256_mul_ps(b0, _mm256_permute_ps(t01, 0x00));
+    __m256 o23 = _mm256_fmadd_ps(b0, _mm256_permute_ps(t23, 0x00), b3);
+    o01 = _mm256_fmadd_ps(b1, _mm256_permute_ps(t01, 0x55), o01);
+    o23 = _mm256_fmadd_ps(b1, _mm256_permute_ps(t23, 0x55), o23);
+    o01 = _mm256_fmadd_ps(b2, _mm256_permute_ps(t01, 0xAA), o01);
+    o23 = _mm256_fmadd_ps(b2, _mm256_permute_ps(t23, 0xAA), o23);
+
+    _mm256_storeu_ps(d + 0, o01);
+    _mm256_storeu_ps(d + 8, o23);
+}
+
+OOT_CLOTH_TARGET_AVX2
+static void avx2_cloth_skin(const float *root, const float *bones,
+                            const uint16_t *indices, const float *src,
+                            float *dst, uint32_t count) {
+    __m256 b0 = dup_m128(_mm_loadu_ps(root + 0));
+    __m256 b1 = dup_m128(_mm_loadu_ps(root + 4));
+    __m256 b2 = dup_m128(_mm_loadu_ps(root + 8));
+    __m256 b3 = _mm256_insertf128_ps(_mm256_setzero_ps(), _mm_loadu_ps(root + 12), 1);
+
+    uint32_t i = 0;
+    for (; i + 1 < count; i += 2) {
+        skin_one_matrix(bones + (size_t)indices[i] * 16u,
+                        src + (size_t)i * 16u, dst + (size_t)i * 16u,
+                        b0, b1, b2, b3);
+        skin_one_matrix(bones + (size_t)indices[i + 1u] * 16u,
+                        src + (size_t)(i + 1u) * 16u, dst + (size_t)(i + 1u) * 16u,
+                        b0, b1, b2, b3);
+    }
+    if (i < count) {
+        skin_one_matrix(bones + (size_t)indices[i] * 16u,
+                        src + (size_t)i * 16u, dst + (size_t)i * 16u,
+                        b0, b1, b2, b3);
+    }
+}
+
+int hos_oot_cloth_skin(Ctx *c) {
+    if (!c || !cloth_avx2_enabled()) return 0;
+
+    uint32_t count = (uint32_t)c->x[4];
+    if (count == 0) return 1;
+    /* f_81cdff40 extracts chunk count via (w4 >> 4) & 0xFFFF, wrapping above 0xFFFFF */
+    if (count >= 0x100000u) return 0;
+
+    const float *root = (const float *)hos_guest_range(c->x[0], 64u);
+    const uint16_t *indices = (const uint16_t *)hos_guest_range(c->x[2], (uint64_t)count * 2u);
+    const float *src = (const float *)hos_guest_range(c->x[3], (uint64_t)count * 64u);
+    float *dst = (float *)hos_guest_range(c->x[5], (uint64_t)count * 64u);
+    if (!root || !indices || !src || !dst) return 0;
+
+    uint16_t max_idx = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        if (indices[i] > max_idx) max_idx = indices[i];
+    }
+    uint64_t bones_bytes = ((uint64_t)max_idx + 1u) * 64u;
+    const float *bones = (const float *)hos_guest_range(c->x[1], bones_bytes);
+    if (!bones) return 0;
+
+    uint64_t dst_va = c->x[5], dst_end = dst_va + (uint64_t)count * 64u;
+    uint64_t src_va = c->x[3], src_end = src_va + (uint64_t)count * 64u;
+    if (dst_va < c->x[0] + 64u && dst_end > c->x[0]) return 0;
+    if (dst_va < c->x[2] + (uint64_t)count * 2u && dst_end > c->x[2]) return 0;
+    if (dst_va < c->x[1] + bones_bytes && dst_end > c->x[1]) return 0;
+    if (dst_va != src_va && dst_va < src_end && dst_end > src_va) return 0;
+
+    avx2_cloth_skin(root, bones, indices, src, dst, count);
+    HOS_WRITTEN(dst, (size_t)count * 64u);
     return 1;
 }

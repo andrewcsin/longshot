@@ -178,22 +178,41 @@ static Obj *find_unlocked(uint64_t key, int kind) {
     const Table *t = __atomic_load_n(&live, __ATOMIC_ACQUIRE);
     if (!t) return NULL;
     const uint64_t *keys = table_keys_of(t);
-    for (uint64_t i = slot_of(key, t->cap), n = 0; n < t->cap; i = (i + 1) & (t->cap - 1), n++) {
+    const uint64_t mask = t->cap - 1;
+    for (uint64_t i = slot_of(key, t->cap), n = 0; n < t->cap; i = (i + 1) & mask, n++) {
         Obj *o = __atomic_load_n(&t->slot[i], __ATOMIC_ACQUIRE);
         if (!o) return NULL;
         /* (the key beside the slot first; a slot changing meanwhile gives a miss, and the locked lookup answers) */
-        if (__atomic_load_n(&keys[i], __ATOMIC_RELAXED) == key && o->key == key &&
+        if (__atomic_load_n(&keys[i], __ATOMIC_RELAXED) == key &&
+            __atomic_load_n(&o->key, __ATOMIC_RELAXED) == key &&
             __atomic_load_n(&o->kind, __ATOMIC_ACQUIRE) == kind)
             return o;
     }
     return NULL;
 }
 
+static int sync_fast_on(void) {
+    static int v = -1;
+    int on = __atomic_load_n(&v, __ATOMIC_RELAXED);
+    if (on < 0) {
+        const char *e = getenv("HOS_SYNC_FAST");
+        on = 1;
+        if (e) {
+            while (*e == ' ' || *e == '\t') e++;
+            const char c = (char)(*e | 0x20);
+            if (*e == '0' || c == 'f' || c == 'n' || (c == 'o' && (e[1] | 0x20) == 'f')) on = 0;
+        }
+        __atomic_store_n(&v, on, __ATOMIC_RELAXED);
+    }
+    return on;
+}
+
 static Obj *obj_lookup(uint64_t key, int kind);
 /* Every nn::os call looks its object up by the guest address (~1.6% of the game threads' time at the castle: a probe
    of the shared table and a cache miss on a scattered object). Game threads use a few objects over and over: a small
-   direct-mapped cache per thread answers those. An entry holds while its object is still that address's and of the
-   kind asked for (objects are reused, never freed: spares). HOS_NO_OBJ_CACHE=1: off. */
+   per-thread cache answers those. An entry holds while its object is still that address's and of the kind asked for
+   (objects are reused, never freed: spares). 2-way set-associative (512 sets x 2 ways, MRU promotion) stops colliding
+   actor/mutex addresses from thrashing. HOS_NO_OBJ_CACHE=1: off; HOS_SYNC_FAST=0: 1-way direct-mapped. */
 static Obj *obj_nockpt(uint64_t key, int kind);
 static Obj *obj(uint64_t key, int kind) {
     hos_vcore_checkpoint();   /* (virtual cores: every nn::os call, where a better waiter takes the core) */
@@ -205,17 +224,40 @@ static Obj *obj(uint64_t key, int kind) {
 static Obj *obj_nockpt(uint64_t key, int kind) {
     /* (longshot: 128 still missed: obj_lookup was the busiest leaf in dense Kokiri, 3.2% of all samples, 4.3% of the instants when one
        thread alone ran; each actor has its own mutexes) */
-    static _Thread_local struct { uint64_t key; Obj *o; } cache[1024];
+    typedef struct { uint64_t key; Obj *o; } ObjCacheWay;
+    typedef struct { ObjCacheWay w[2]; } ObjCacheSet;
+    static _Thread_local union {
+        ObjCacheWay direct[1024];
+        ObjCacheSet set[512];
+    } cache;
     static int off = -1;
     if (off < 0) off = env_on("HOS_NO_OBJ_CACHE");
     if (!off) {
+        if (sync_fast_on()) {
+            ObjCacheSet *s = &cache.set[(unsigned)((key * 0x9E3779B97F4A7C15ULL) >> 55)];
+            Obj *o = s->w[0].o;
+            if (s->w[0].key == key && o && __atomic_load_n(&o->key, __ATOMIC_RELAXED) == key &&
+                __atomic_load_n(&o->kind, __ATOMIC_ACQUIRE) == kind)
+                return o;
+            o = s->w[1].o;
+            if (s->w[1].key == key && o && __atomic_load_n(&o->key, __ATOMIC_RELAXED) == key &&
+                __atomic_load_n(&o->kind, __ATOMIC_ACQUIRE) == kind) {
+                s->w[1] = s->w[0];
+                s->w[0].key = key, s->w[0].o = o;
+                return o;
+            }
+            o = obj_lookup(key, kind);
+            if (s->w[0].key != key) s->w[1] = s->w[0];
+            s->w[0].key = key, s->w[0].o = o;
+            return o;
+        }
         const unsigned i = (unsigned)((key * 0x9E3779B97F4A7C15ULL) >> 54);
-        Obj *o = cache[i].o;
-        if (cache[i].key == key && o && __atomic_load_n(&o->key, __ATOMIC_RELAXED) == key &&
+        Obj *o = cache.direct[i].o;
+        if (cache.direct[i].key == key && o && __atomic_load_n(&o->key, __ATOMIC_RELAXED) == key &&
             __atomic_load_n(&o->kind, __ATOMIC_ACQUIRE) == kind)
             return o;
         o = obj_lookup(key, kind);
-        cache[i].key = key, cache[i].o = o;
+        cache.direct[i].key = key, cache.direct[i].o = o;
         return o;
     }
     return obj_lookup(key, kind);
@@ -297,6 +339,13 @@ typedef struct { uint64_t key; int n; } MwWatched;
 static MwWatched *mw_watched;
 static int mw_nwatched, mw_capwatched;
 static int mw_watch_incomplete;   /* failed registration: keep old global wakes for this process */
+/* Lock-free key-indexed bucket counts for poke_multiwait's fast path (kept under mw_lock, read atomically by key so
+   fresh/tombstone re-init and Link-before-init cannot lose a wake). */
+enum { MW_WATCH_BUCKETS = 1024 };
+static int mw_watch_buckets[MW_WATCH_BUCKETS];
+static unsigned mw_watch_bucket(uint64_t key) {
+    return (unsigned)((key * 0x9E3779B97F4A7C15ULL) >> 54);
+}
 static int mw_watched_at_locked(uint64_t key) {
     for (int i = 0; i < mw_nwatched; i++)
         if (mw_watched[i].key == key) return i;
@@ -307,26 +356,41 @@ static void mw_watch_add_locked(uint64_t key) {
     if (i >= 0) { mw_watched[i].n++; return; }
     if (mw_nwatched == mw_capwatched) {
         MwWatched *w = (MwWatched *)realloc(mw_watched, (mw_capwatched ? mw_capwatched * 2 : 16) * sizeof *w);
-        if (!w) { mw_watch_incomplete = 1; return; }
+        if (!w) { __atomic_store_n(&mw_watch_incomplete, 1, __ATOMIC_RELEASE); return; }
         mw_watched = w;
         mw_capwatched = mw_capwatched ? mw_capwatched * 2 : 16;
     }
     mw_watched[mw_nwatched].key = key, mw_watched[mw_nwatched].n = 1;
     mw_nwatched++;
+    __atomic_add_fetch(&mw_watch_buckets[mw_watch_bucket(key)], 1, __ATOMIC_SEQ_CST);
 }
 static void mw_watch_remove_locked(uint64_t key) {
     const int i = mw_watched_at_locked(key);
-    if (i >= 0 && --mw_watched[i].n <= 0) mw_watched[i] = mw_watched[--mw_nwatched];
+    if (i >= 0 && --mw_watched[i].n <= 0) {
+        mw_watched[i] = mw_watched[--mw_nwatched];
+        __atomic_sub_fetch(&mw_watch_buckets[mw_watch_bucket(key)], 1, __ATOMIC_SEQ_CST);
+    }
 }
 /* o: the object that changed. Only an object some holder links into a multi-wait can make a WaitAny ready, so the
    others no longer wake every WaitAny: each event, semaphore or queue change anywhere woke them all, and OoT's three
    nn.npln threads (offline: their own events never set) woke ~8,500 times a second each to sleep again, 57% of the game's
    context switches. The check is under mw_lock, as Link and WaitAny's scan are: a link before it is seen here, one after
-   it is followed by a scan that sees the stored state. HOS_MW_WAKE=all: every change, as before */
+   it is followed by a scan that sees the stored state. HOS_MW_WAKE=all: every change, as before; HOS_SYNC_FAST=0: always take mw_lock */
 static void poke_multiwait(Obj *o) {
-    static int all = -1;
+    static int all = -1, fast = -1;
     if (all < 0) all = getenv("HOS_MW_WAKE") && !strcmp(getenv("HOS_MW_WAKE"), "all");
-    if (!InterlockedCompareExchange(&mw_waiting, 0, 0)) return;
+    if (fast < 0) {
+        const char *e = getenv("HOS_SYNC_FAST");
+        fast = !e || !*e || !env_value_off(e);
+    }
+    if (fast) {
+        if (!__atomic_load_n(&mw_waiting, __ATOMIC_SEQ_CST)) return;
+        if (!all && o && !__atomic_load_n(&mw_watch_incomplete, __ATOMIC_ACQUIRE) &&
+            !__atomic_load_n(&mw_watch_buckets[mw_watch_bucket(o->key)], __ATOMIC_SEQ_CST))
+            return;
+    } else {
+        if (!InterlockedCompareExchange(&mw_waiting, 0, 0)) return;
+    }
     AcquireSRWLockExclusive(&mw_lock);
     const int wake = all || mw_watch_incomplete || !o || mw_watched_at_locked(o->key) >= 0;
     ReleaseSRWLockExclusive(&mw_lock);

@@ -526,6 +526,13 @@ Ctx *hos_boot_main_thread(uint64_t stack_size) {
     __atomic_store_n(&t->serial, 1, __ATOMIC_RELAXED);
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &t->handle, 0, FALSE,
                     DUPLICATE_SAME_ACCESS);   /* a real handle, for the profiler */
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    {
+        const char *e = getenv("HOS_PROCESS_PRIORITY");
+        if (!env_on("HOS_NO_PRIORITIES") && !(e && env_value_off(e)))
+            SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+    }
+#endif
     SetThreadDescription(GetCurrentThread(), L"MainThread");   /* (HOS_SAMPLE finds threads by it) */
     hos_thread_pin(t->handle, t->name);
     setup_guest(t);

@@ -51,16 +51,21 @@ def bad_lines(log):
         return []
 
 
-def verdict(in_play, play, menu, bad):
+def verdict(in_play, play, menu, bad, *, frames, shot):
     """The run's failures from what it saw: in_play (the wait's reply was ok), play and menu (the status replies after
-    the frames and after Insert, or None), bad (bad_lines). [] is a PASS"""
+    the frames and after Insert, or None), bad (bad_lines), frames and shot (the frame wait's and the screenshot's
+    replies were ok). [] is a PASS"""
     fails = []
     if not in_play:
         fails.append("it did not reach play from the save")
+    elif not frames:
+        fails.append("it did not present the frames in time")
     elif not play or play.get("state") != "play" or play.get("stalled"):
         fails.append("it was not playing after the frames (state %s%s)" % (
             (play or {}).get("state"), ", stalled" if (play or {}).get("stalled") else ""))
     overlays = (menu or {}).get("overlays") or {}
+    if in_play and not shot:
+        fails.append("the screenshot was not taken")
     if in_play and not overlays.get("menu_open"):
         fails.append("Insert did not open the menu")
     elif in_play and overlays.get("hosted") != "system/menu":
@@ -85,7 +90,7 @@ def run(plan):
         except longshot_bridge.Failed as e:
             say("FAIL: the game did not start: %s" % e, err=True)
             return 2
-    in_play, play, menu = False, None, None
+    in_play, frames, shot, play, menu = False, False, False, None, None
     try:
         def ask(cmd, timeout=None, **args):
             try:
@@ -95,12 +100,13 @@ def run(plan):
                 return None
         in_play = ask("wait", timeout=plan["timeout"], event="in_play") is not None
         if in_play:
-            ask("wait", timeout=plan["frames"] / 10, event="present", frames=plan["frames"])
+            frames = ask("wait", timeout=plan["frames"] / 10, event="present", frames=plan["frames"]) is not None
             play = ask("status")
             ask("menu_key", key="insert")
             ask("wait", timeout=30, event="present", frames=60)
             menu = ask("status")
-            ask("shot", path=os.path.join(plan["folder"], "menu.png"))
+            shot_path = os.path.join(plan["folder"], "menu.png")
+            shot = ask("shot", path=shot_path) is not None and os.path.isfile(shot_path)
         for name, reply in (("status.json", play), ("status-menu.json", menu)):
             if reply is not None:
                 with open(os.path.join(plan["folder"], name), "w", encoding="utf-8") as f:
@@ -114,7 +120,7 @@ def run(plan):
     log = info.get("log")
     if log and os.path.isfile(log):
         shutil.copyfile(log, os.path.join(plan["folder"], "longshot_log.txt"))
-    fails = verdict(in_play, play, menu, bad_lines(log) if log else [])
+    fails = verdict(in_play, play, menu, bad_lines(log) if log else [], frames=frames, shot=shot)
     for f in fails:
         say("FAIL: " + f, err=True)
     if not fails:

@@ -112,7 +112,7 @@ class Disk(unittest.TestCase):
 
     def test_bases(self):
         """A base: removed when unused for the days, not the newest, named by no runtime here, not busy; an older
-        dev.py's at once"""
+        dev.py's by the same rules (never because it is older), and only when no process has it open"""
         newest = self.base("new", 30)
         idle = self.base("idl", 40)
         recent = self.base("rec", 3)
@@ -122,13 +122,23 @@ class Disk(unittest.TestCase):
         age(busy, 40)
         older = os.path.join(self.home, "bases", "old")
         write(os.path.join(older, "base.json"), json.dumps({"commit": "o" * 40}))
+        age(older, 40)
+        older_recent = os.path.join(self.home, "bases", "old-recent")
+        write(os.path.join(older_recent, "base.json"), json.dumps({"commit": "r" * 40}))
+        age(older_recent, 3)
+        older_busy = os.path.join(self.home, "bases", "old-busy")
+        write(os.path.join(older_busy, "base.json"), json.dumps({"commit": "b" * 40}))
+        write(os.path.join(older_busy, packs.BUSY), "1 pack")
+        age(older_busy, 40)
         age(newest, 2)   # (the newest of them)
         write(os.path.join(self.other, "build-linux", "rt-b", "dev_packs.json"), json.dumps({"base": "nam" * 4}))
         got = self.removed()
         self.assertIn(idle, got)
         self.assertIn(older, got)
-        for kept in (newest, recent, named, busy):
+        for kept in (newest, recent, named, busy, older_recent, older_busy):
             self.assertNotIn(kept, got)
+        self.assertNotIn(older, self.removed(opened={os.path.realpath(older)}), "a process has it open")
+        self.assertNotIn(older, self.removed(opened=None), "can't tell what is open")
 
     def test_a_gone_checkout_s_folders(self):
         gone = os.path.join(self.home, "cargo", "Longshot-gone-0123456789ab")

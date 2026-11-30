@@ -14,24 +14,30 @@ MENU = {"state": "play", "overlays": {"menu_open": True, "hosted": "system/menu"
 
 class Verdict(unittest.TestCase):
     def test_pass(self):
-        self.assertEqual(smoke.verdict(True, PLAY, MENU, []), [])
+        self.assertEqual(smoke.verdict(True, PLAY, MENU, [], frames=True, shot=True), [])
 
     def test_never_in_play(self):
-        fails = smoke.verdict(False, None, None, [])
+        fails = smoke.verdict(False, None, None, [], frames=True, shot=True)
         self.assertEqual(len(fails), 1)
         self.assertIn("did not reach play", fails[0])
 
     def test_stalled_or_left_play(self):
-        self.assertIn("stalled", smoke.verdict(True, dict(PLAY, stalled=True), MENU, [])[0])
-        self.assertIn("state title", smoke.verdict(True, dict(PLAY, state="title"), MENU, [])[0])
+        self.assertIn("stalled", smoke.verdict(True, dict(PLAY, stalled=True), MENU, [], frames=True, shot=True)[0])
+        self.assertIn("state title", smoke.verdict(True, dict(PLAY, state="title"), MENU, [], frames=True, shot=True)[0])
 
     def test_menu(self):
-        self.assertIn("did not open the menu", smoke.verdict(True, PLAY, {"overlays": {"menu_open": False}}, [])[0])
-        self.assertIn("without its page", smoke.verdict(True, PLAY, {"overlays": {"menu_open": True, "hosted": None}}, [])[0])
-        self.assertIn("did not open the menu", smoke.verdict(True, PLAY, None, [])[0])
+        closed, no_page = {"overlays": {"menu_open": False}}, {"overlays": {"menu_open": True, "hosted": None}}
+        self.assertIn("did not open the menu", smoke.verdict(True, PLAY, closed, [], frames=True, shot=True)[0])
+        self.assertIn("without its page", smoke.verdict(True, PLAY, no_page, [], frames=True, shot=True)[0])
+        self.assertIn("did not open the menu", smoke.verdict(True, PLAY, None, [], frames=True, shot=True)[0])
+
+    def test_the_frames_and_the_shot_are_required(self):
+        self.assertEqual(smoke.verdict(True, PLAY, MENU, [], frames=False, shot=True),
+                         ["it did not present the frames in time"])
+        self.assertEqual(smoke.verdict(True, PLAY, MENU, [], frames=True, shot=False), ["the screenshot was not taken"])
 
     def test_log_lines_fail_a_run_that_looked_fine(self):
-        self.assertEqual(smoke.verdict(True, PLAY, MENU, ["FATAL: x"]), ["its log: FATAL: x"])
+        self.assertEqual(smoke.verdict(True, PLAY, MENU, ["FATAL: x"], frames=True, shot=True), ["its log: FATAL: x"])
 
 
 class BadLines(unittest.TestCase):

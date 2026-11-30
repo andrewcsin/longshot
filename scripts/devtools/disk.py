@@ -17,12 +17,13 @@ by --yes as its last step; never runs/; never anything outside the development f
 build-windows/):
   - what this dev.py reads no more, unused for --older-than days (a checkout of an older dev.py may still read it): the
     build tools and stores of dev.py before tools-store/ and store/ (builder/, stores/); older places outside the
-    development folder are only listed, for you to delete; and at once, a base an older dev.py built (no game_source in
-    its base.json);
+    development folder are only listed, for you to delete;
   - the cargo target folders and work folders of a checkout no longer there (none beside this one, nor a base's source
     checkout, has its name and hash), unused for a day, that no running process has open;
   - a shared base unused for --older-than days (14), that is not the newest base, no runtime of a checkout here names
-    (its dev_packs.json), no job holds (dev_packs.busy, its <base>.lock);
+    (its dev_packs.json), no job holds (dev_packs.busy, its <base>.lock); a base an older dev.py built (no game_source in
+    its base.json: a checkout of it may still build on it) by the same rules, newest or not, and only when no running
+    process has it open;
   - a checkout's runtime (build-linux/rt-*, game/, dev-work/, vk-work/), cargo target folder or work folder, unused for
     --older-than days, that no running process has open, runs in or runs from. Where this process can't see every
     process (a PID namespace of its own: a sandbox or a container), none is.
@@ -269,11 +270,15 @@ def removable(entries, days=DAYS, now=None, opened=None):
                 out.append((e, "nothing this dev.py reads, and unused for %s: %s" % (ago, e["what"])))
         elif e["kind"] == "base":
             b = e["base"]
-            if "game_source" not in b:
-                out.append((e, "a base an older dev.py built: never used now"))
-            elif e["path"] != newest and idle >= old and b.get("commit") not in named \
-                    and not os.path.exists(os.path.join(e["path"], packs.BUSY)):
-                out.append((e, "unused for %s, not the newest base, no runtime here names it" % ago))
+            # (an older dev.py's base, without game_source, may still be built on or used by a checkout of it here:
+            # the same rules as any base's, and no process may have it open)
+            older = "game_source" not in b
+            if (older or e["path"] != newest) and idle >= old and b.get("commit") not in named \
+                    and not os.path.exists(os.path.join(e["path"], packs.BUSY)) \
+                    and (not older or (opened is not None and not in_use(e["path"], opened))):
+                out.append((e, "%s, unused for %s, no runtime here names it%s" % (
+                    "a base an older dev.py built" if older else "not the newest base", ago,
+                    ", and no process has it open" if older else "")))
         elif e["kind"] in ("target", "work") and e.get("gone"):
             if idle >= GONE_DAYS * DAY and opened is not None and not in_use(e["path"], opened):
                 out.append((e, "its checkout is not here any more; unused for %s, and no process has it open" % ago))

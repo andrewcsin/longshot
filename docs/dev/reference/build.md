@@ -211,9 +211,10 @@ longshot-builder dev runtime <dir> --base <game folder> --give-back             
   noted and published, under its game folder lock; when its caches stand, one `log` line says so and it ends at once.
   dev.py builds with `--no-prepare-shaders` and prepares this way in a job of its own (the GPU's). `--base` is taken
   and not needed.
-- **`--give-back`** copies `<dir>`'s cache files that the base's `cache/` lacks, or has with another size or an older
-  write time (a run of the runtime made or grew them), into it, under the base's game folder lock, and publishes them;
-  the log says which. Refused (`runtime_not_of_base`) unless the two have one stamp, its format known.
+- **`--give-back`** copies `<dir>`'s cache files that the base's `cache/` lacks, or has smaller, or as large and older
+  (a run of the runtime made or grew them; never a smaller one), into it, under the base's game folder lock, and
+  publishes them; the log says which. A file goes with its unit (an index, `.idx`, with its data, `.bin`), under the
+  unit's renderer lock (`<data>.lock`) on both sides: a unit a running game holds is skipped, and the log says so. Refused (`runtime_not_of_base`) unless the two have one stamp, its format known.
 
 **The stamp** of a folder's caches is its translator stamp and the renderer's program cache format
 (`kProgramCacheFormat` in gpu/vk/vk_progcache.cpp, which the translator stamp does not cover): a build writes both in
@@ -243,10 +244,11 @@ stamp, and its shader list is the one the folder's install note lists now. Cache
 packs base --seed`'s, an older builder's) stand for nothing until a preparation, which goes over what is there. The game
 checks every cache's stamps at its start, so a cache that is wrong costs time, never a wrong picture.
 
-**Publishing**: `<dir>/cache/`'s cache files that the shared folder lacks, or has older and no larger, are written
-there (a shared file is never made smaller), each beside its place and then renamed (a reader never sees half a file),
-under the shared folder's preparation lock; a builder preparing there holds it, and then nothing is published. A file
-whose renderer lock (`<file>.lock`) a running game holds, on either side, is left as it is. A failure is a warning
+**Publishing**: `<dir>/cache/`'s cache files that the shared folder lacks, or has smaller, or as large and older, are
+written there (a shared file is never made smaller), each beside its place and then renamed (a reader never sees half a
+file), under the shared folder's preparation lock; a builder preparing there holds it, and then nothing is published. An
+index (`.idx`) goes with its data (`.bin`), both or neither. A unit whose renderer lock (`<data>.lock`) a running game
+holds, on either side, is left as it is. A failure is a warning
 (`shader_cache_not_published`), never the run's.
 
 ## Play: the version folder and the profile

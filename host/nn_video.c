@@ -153,6 +153,8 @@ typedef struct {
     int64_t out_ns, gap_worst_ns;    /* when the last picture was handed out; the longest time between two, for the report */
     int64_t gaps[2][4];              /* (HOS_VIDEO_LOG) those times, the movie's first 5 s and after: under 20 ms, 20-50, 50-90, over */
     SRWLOCK lock;
+    HANDLE worker;                   /* (longshot) the decode worker: submissions decoded off the acquire thread */
+    int worker_on, worker_quit;
 } Dec;
 
 /* (longshot) the host objects of the game's pool and decoder objects, by the guest object's address: kept here, not in
@@ -405,9 +407,11 @@ static void pending_free(Dec *d) {
 }
 static void movie_report(Dec *d);
 static void ready_event_give_back(uint64_t event);
+static void worker_stop(Dec *d);
 static void dec_finalize(Ctx *c) {
     Dec *d = (Dec *)host_of(ARG(0), DEC_MAGIC);
     if (!d) return;
+    worker_stop(d);
     movie_report(d);
     pending_free(d);
     ready_event_give_back(d->ready);
@@ -557,6 +561,47 @@ static void decode_next(Dec *d) {
         free(n);
     }
 }
+/* (longshot) The decode worker: fills the picture queue independently of Acquire. At 240 fps pacing a
+   movie frame is ~4.17 ms; this movie's decode is ~3.9 ms, so decoding on the Acquire thread left no
+   margin and any jitter skipped a picture. The worker waits when the queue is full and exits on Stop/
+   Flush/Finalize. Holding d->lock only while taking one submission and publishing its pictures. */
+static DWORD WINAPI dec_worker_main(LPVOID arg) {
+    Dec *d = (Dec *)arg;
+    for (;;) {
+        AcquireSRWLockExclusive(&d->lock);
+        while (!d->worker_quit && (!d->phead || d->qn >= MAX_QUEUE)) {
+            ReleaseSRWLockExclusive(&d->lock);
+            hos_sleep_ns(1000000);
+            AcquireSRWLockExclusive(&d->lock);
+        }
+        if (d->worker_quit) {
+            ReleaseSRWLockExclusive(&d->lock);
+            break;
+        }
+        decode_next(d);
+        input_room(d);
+        ReleaseSRWLockExclusive(&d->lock);
+    }
+    return 0;
+}
+static void worker_start(Dec *d) {
+    if (!d || d->worker_on) return;
+    d->worker_quit = 0;
+    d->worker = CreateThread(NULL, 0, dec_worker_main, d, 0, NULL);
+    d->worker_on = d->worker != NULL;
+}
+static void worker_stop(Dec *d) {
+    if (!d || !d->worker_on) return;
+    AcquireSRWLockExclusive(&d->lock);
+    d->worker_quit = 1;
+    ReleaseSRWLockExclusive(&d->lock);
+    WaitForSingleObject(d->worker, INFINITE);
+    CloseHandle(d->worker);
+    d->worker = NULL;
+    d->worker_on = 0;
+    d->worker_quit = 0;
+}
+
 /* (longshot) every movie's totals this session, for the performance summary (hos_perf_info, gpu/vk/perf_report.cpp): pictures
    shown (taken by the game), skipped to keep up with the sound (and dropped for want of memory), shown late (50 ms or more
    after the one before), decoding time in ns, decoders that did not start. Added as each happens, so a movie still playing
@@ -714,11 +759,13 @@ static void dec_submit(Ctx *c) {
                 (long long)ARG(4), (ARG(5) & 1) ? ", last" : "");
     input_room(d);
     ReleaseSRWLockExclusive(&d->lock);
+    worker_start(d);
     RET(0);
 }
 static void dec_flush(Ctx *c, const char *what) {
     Dec *d = (Dec *)host_of(ARG(0), DEC_MAGIC);
     if (d && (d->ctx || d->mf)) {
+        worker_stop(d);
         AcquireSRWLockExclusive(&d->lock);
         if (video_log())
             hos_log("video: %s after %lld submits and %lld acquires (%d queued, %s, lr %#llx)", what, (long long)d->submits,
@@ -764,7 +811,6 @@ static void dec_acquire(Ctx *c) {
        holding the lock could stall a thread that holds a core and waits for the lock (dec_submit) */
     const int away = hos_vcore_away();
     AcquireSRWLockExclusive(&d->lock);
-    decode_pending(d);
     /* (longshot) The wait is for a picture another thread's submission is about to bring. It was 50 tries of a
        2 ms sleep, and such a sleep takes 4-5 ms: 245-257 ms, on the thread a movie's end joins (title to game: the game's main
        thread in hos_thread_join for a frame of ~250 ms, every start). Now by the clock, ~100 ms, and none after a Stop or a Flush
@@ -777,7 +823,6 @@ static void dec_acquire(Ctx *c) {
         ReleaseSRWLockExclusive(&d->lock);
         hos_sleep_ns(2000000);
         AcquireSRWLockExclusive(&d->lock);
-        decode_pending(d);
     }
     int slot = -1;
     for (int i = 0; i < MAX_SLOTS && slot < 0; i++)
@@ -823,13 +868,7 @@ static void dec_acquire(Ctx *c) {
         for (int guard = 0; !off && guard < 600 && !d->queue[d->qhead].last; guard++) {
             const int64_t due = d->clock_pts + (now - d->clock_ns);
             if (d->queue[d->qhead].pts + late >= due) break;
-            if (d->qn < 2) {
-                if (!d->phead) break;
-                const int64_t spacing = d->decoded > 1 ? (d->end_pts - d->first_pts) / (d->decoded - 1) : 0;
-                if (spacing > 0 && (d->recent_ns > spacing || hos_now_ns() - now >= spacing)) break;
-                decode_next(d);
-                continue;
-            }
+            if (d->qn < 2) break;   /* (the decode worker fills it) */
             picture_free(&d->queue[d->qhead]);
             d->qhead = (d->qhead + 1) % MAX_QUEUE, d->qn--;
             skipped++;

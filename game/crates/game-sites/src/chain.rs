@@ -269,6 +269,13 @@ pub(crate) fn plain(i: usize, c: *mut Ctx) -> c_int {
     // SAFETY: c is the context the lifted code handed this hook.
     let Some(guest) = (unsafe { GuestCtx::from_raw(c) }) else { return 0 };
     let mut cx = SiteCx { guest, site: i, chain: &EMPTY_CHAIN, at: 0, answers: true, callee: hit_callee(i) };
+    // (counted only for a measurement, HOS_FRAME_COST: a plain site is meant to be as cheap as the C was)
+    if crate::cost::on() {
+        let timed = crate::stats::begin(crate::stats::Counted::Site(i));
+        let r = f(&mut cx);
+        crate::stats::end(crate::stats::Counted::Site(i), timed);
+        return r;
+    }
     f(&mut cx)
 }
 

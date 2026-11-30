@@ -194,8 +194,12 @@ fn generation_of(rows: &[MenuRow]) -> u64 {
     let mut kept = KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if (kept.0, kept.1) != at || kept.2 == 0 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        // (each field a declaration gives the menu: a mod declared again with other choices, range, place or help
+        // moves it on, so the menu's kept pages are laid out again)
         for r in rows.iter().filter(|r| placed(r)) {
-            (&r.mod_id, &r.key, &r.label, kind_name_of(&r.kind)).hash(&mut h);
+            (&r.mod_id, &r.key, &r.label, &r.help, format!("{:?}", r.kind), r.restart, r.preset_exempt).hash(&mut h);
+            let s = &r.section;
+            (&s.tab, &s.heading, s.order, &s.after, &s.before, format!("{:?}", r.native)).hash(&mut h);
         }
         *kept = (at.0, at.1, h.finish() | 1);
     }

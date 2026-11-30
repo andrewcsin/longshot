@@ -59,6 +59,8 @@ static int hos_save_dir_check_from(const char *value, const char *label, char *o
     return 1;
 }
 static void user_dir_early(int argc, char **argv) { (void)argc, (void)argv; }
+/* (the test mode's start, which the confined game runs after hos_sandbox_start: not this check's, nothing to do here) */
+int game_start_args(int argc, char **argv) { (void)argc, (void)argv; return -1; }
 __attribute__((unused)) static int hos_sandbox_in_container(void) { return in_container; }
 """
 

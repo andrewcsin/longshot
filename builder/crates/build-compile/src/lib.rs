@@ -350,7 +350,11 @@ fn prepare(o: &Options, r: &Reporter) -> Result<Prepared> {
     }
     let state = state::State::load(&l.out);
     let log = |s: &str| r.log(s);
-    let tc = toolchain::Toolchain::find(&o.settings, &o.work, &log)?;
+    let build = match o.mode {
+        Mode::ThirdPartySet(_) => toolchain::Build::ThirdPartySet,
+        _ => toolchain::Build::of_tree(&o.root),
+    };
+    let tc = toolchain::Toolchain::find(&o.settings, &o.work, build, &log)?;
 
     // ---- the files the build writes
     let describe = generated::version::describe(&o.root, o.settings.version.as_deref());
@@ -397,6 +401,8 @@ fn prepare(o: &Options, r: &Reporter) -> Result<Prepared> {
             Some(Some(seed)) if seed != out => Some(seed.clone()),
             _ => None,
         },
+        // (a build from source on a CPU without x86-64-v3 compiles its third-party code for this CPU: never the set)
+        _ if !tc.takes_prebuilt() => None,
         _ => prebuilt::folder(&o.settings.third_party_objects, &o.root),
     };
     let set = set_dir.as_deref().and_then(prebuilt::Prebuilt::open);
@@ -882,15 +888,26 @@ fn parallel<T: Send>(n: usize, jobs: usize, f: impl Fn(usize) -> T + Sync) -> Ve
     out.into_inner().unwrap_or_else(|p| p.into_inner()).into_iter().flatten().collect()
 }
 
-/// The game's Windows resources: Longshot's icon (`assets/longshot.ico`, icon 1 the window loads), and the
+/// The game's Windows resources: Longshot's desktop and window icons, and the
 /// name Windows shows for the exe when the driver wrote it (`<work>/longshot_game.res`; a resource of an older
 /// builder with a game icon in it is kept without the icon); and the manifest.
 fn exe_resources(o: &Options, l: &Layout) -> Result<Vec<PathBuf>> {
     use generated::res;
     let mut out = Vec::new();
-    if let Ok(ico) = std::fs::read(o.root.join("assets/longshot.ico")) {
+    let shell = match std::fs::read(o.root.join("assets/longshot-desktop.ico")) {
+        Ok(ico) => Ok(ico),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::read(o.root.join("assets/longshot.ico")),
+        Err(e) => return Err(Error::io(&o.root.join("assets/longshot-desktop.ico"), e)),
+    };
+    if let Ok(ico) = shell {
+        let shell = res::ico_images(&ico)?;
+        let window = match std::fs::read(o.root.join("assets/longshot-window.ico")) {
+            Ok(ico) => res::ico_images(&ico)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(Error::io(&o.root.join("assets/longshot-window.ico"), e)),
+        };
         let brand = o.work.join("longshot_brand.res");
-        generated::write(&brand, &res::icon_res(&res::ico_images(&ico)?))?;
+        generated::write(&brand, &res::icon_res(&shell, &window))?;
         out.push(brand);
     }
     let named = o.work.join("longshot_game.res");
@@ -899,7 +916,7 @@ fn exe_resources(o: &Options, l: &Layout) -> Result<Vec<PathBuf>> {
         if !out.is_empty() {
             let title_only = res::without_icons(&cached)?;
             if title_only != cached {
-                if title_only == res::icon_res(&[]) {
+                if title_only == res::icon_res(&[], &[]) {
                     use_named = PathBuf::new();
                 } else {
                     use_named = o.work.join("longshot_game_title_only.res");

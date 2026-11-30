@@ -164,7 +164,9 @@ it was. What the game writes at run time goes in two subfolders, which the host 
   translator on this driver sharing it; `vk_paths.h` `cache_path`), and its `cache/` holds only what the build put
   there. Deleting the driver faults file sends the programs that crashed the driver's compiler to it again, and
   deleting the state list loses the pipelines this PC's play recorded.
-- `logs/`: logs and traces.
+- `logs/`: logs and traces. In a folder the builder organized (its image in `data/image.bin`), it is
+  `diagnostics/logs/`, beside the crash records' `diagnostics/bug-reports/`; the host makes `diagnostics/` again when
+  it is missing.
 
 The programs' SPIR-V is not in `longshot_programs.bin` but in the player's **shader store** (`gpu/vk/spirv_pack.h`):
 `%LOCALAPPDATA%\Longshot\shaders` on Windows, `$XDG_CACHE_HOME/longshot/shaders` (else `~/.cache/longshot/shaders`) on
@@ -176,6 +178,20 @@ the store while no game runs is safe: each game folder prepares again. A store m
 ones' place, never the old ones cut short, so a game still reading them keeps them (Linux), and while one has them open
 they are not replaced (Windows). `longshot-builder` and the launcher keep `LONGSHOT_SHADER_STORE` for the game they start (the
 shaders' preparation at the build, the launcher's Play), so the shaders are prepared in the store the game plays with.
+The primary program cache records its store's id and folder in `longshot_shader_store_ref.txt`. A
+game started directly with no `LONGSHOT_SHADER_STORE` can reopen that store to keep its prepared
+programs. The check runs off the startup thread with a 750 ms deadline. If the store is missing,
+unreadable, or too slow, the original cache and record stay intact. The game releases their lock
+and uses `longshot_programs.fallback.bin` with its own index and lock. It uses the standard store
+for the fallback when available and keeps SPIR-V inline otherwise. Later starts can reuse the
+fallback until the original store returns. An explicit `LONGSHOT_SHADER_STORE` still selects the
+store the builder or player requested. A deleted standard store is recreated, which invalidates
+caches that still name its old generation.
+
+When shader preparation opens a shared pack larger than 8 GiB, it can compact it to at most
+6 GiB if no other current renderer has it open. Compaction keeps the most recently appended
+blobs and verifies their hashes. Existing program caches resolve moved blobs by hash and
+retranslate evicted ones as needed. Normal launches don't perform the compaction.
 
 ### The host
 
@@ -355,6 +371,16 @@ What the pools leave comes off the texture cache's budget. Within the allowance 
 smaller cards a floor that rises with an idle card up to half the allowance), so a full card does not evict the textures
 in use one pass after another. Past the allowance there is no floor (`floor_within`): the driver pages VRAM out to system
 memory there, and only the textures used in the last 60 presents stay.
+
+A texture the GPU drew that an eviction lets go is written back into the game's memory first, since its image holds the
+only copy of its texels. Its copies go into the present's uploads and nothing waits for them: the texture stays in the
+cache, *retiring*, its bytes counted as already gone, until a later present finds the GPU past the copies. Then its
+texels go into its memory (pages the CPU wrote since keep the CPU's bytes) and it is destroyed. One used, drawn into or
+finalized while retiring is live again, and one drawn over by another image since is not written back
+(`gpu/vk/evict_retire.h`). Guest pages unmapped or remapped under a retiring texture (`vmap_changing`) write it back
+into the old mapping at once and make it live again; its pending write-back is dropped, since it would land in the new
+mapping. `RX_VK_EVICT_WRITEBACK_WAIT=1` waits for the write-backs in the eviction pass instead, as
+before; that wait drained the queue and made a 320 ms frame on an RX 580.
 
 ### Each heap's budget
 
@@ -630,7 +656,8 @@ MENU_MODULE(hdr) {
   order is worked out once, whatever order the modules register in.
 - **Kinds**: Choice, Toggle, Slider, headings, Action (a button: `on_activate`, `verb`, `confirm`) and Page (`opens`).
 - **Hooks** instead of checks by label elsewhere: `shown`, `locked`, `text`, `hint`, `step_fn`, `on_change`,
-  `on_activate`, `restart_value`, `stops_at_ends`, `restart`, `preset_exempt`.
+  `on_activate`, `restart_value`, `restart_name` (what the restart line and question call its restart, when not its
+  label), `stops_at_ends`, `restart`, `preset_exempt`.
 - **What needs the renderer is fenced**: the checks compile every module with `MENU_LAYOUT_ONLY`, without Vulkan. Such
   code goes under `#ifndef MENU_LAYOUT_ONLY` and its hooks are `MENU_HOOK(...)`. What a module asks of the renderer is
   declared in `menu_module.h`'s "what modules ask the renderer" section.

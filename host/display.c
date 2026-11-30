@@ -214,7 +214,7 @@ static HMONITOR fullscreen_target(HWND w) {
 static int fullscreen_framed(void) {
     static int mode = -1;
     if (mode < 0) {
-        mode = hos_fullscreen_framed_mode(getenv("HOS_FULLSCREEN_FRAMED"));
+        mode = env_on("HOS_FULLSCREEN_FRAMED") ? 1 : 0;   /* (the switches' one rule: 1, on, true, yes) */
         if (mode) hos_log("display: HOS_FULLSCREEN_FRAMED=1: the fullscreen window keeps its caption's style, with no frame area");
     }
     return mode;

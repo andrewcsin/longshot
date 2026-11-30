@@ -17,11 +17,6 @@
 #define HOS_FS_SIZING_BITS  0x00050000L
 #define HOS_FS_MAXIMIZE_BIT 0x01000000L
 
-/** HOS_FULLSCREEN_FRAMED's value: only "1" asks for the framed window */
-static inline int hos_fullscreen_framed_mode(const char *value) {
-    return value && value[0] == '1' && !value[1];
-}
-
 /** The style of the fullscreen window, from the window's style now (windowed, or fullscreen already: a move to another
     monitor) and the frame's bits (WS_OVERLAPPEDWINDOW). Framed, never maximized: a maximized window's frame is placed by
     Windows, off the monitor's edges. */

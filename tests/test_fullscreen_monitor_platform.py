@@ -144,10 +144,6 @@ int main(void){
     prop_fail=1;frame_changes=0;set_fullscreen((void *)1,1);
     CHECK(fullscreen && !prop && style==0 && frame_changes==2 && hos_fullscreen_shown(style,0x00C00000,0));
     prop_fail=0;set_fullscreen((void *)1,0);CHECK(!fullscreen && !prop);
-    /* the switch's values: only 1 asks for anything */
-    CHECK(hos_fullscreen_framed_mode("1")==1);
-    CHECK(!hos_fullscreen_framed_mode(0) && !hos_fullscreen_framed_mode("") && !hos_fullscreen_framed_mode("0") &&
-          !hos_fullscreen_framed_mode("2") && !hos_fullscreen_framed_mode("10") && !hos_fullscreen_framed_mode("on"));
     CHECK(!hos_fullscreen_no_frame_area(1,0) && !hos_fullscreen_no_frame_area(0,1));
     /* the window menu's Move, Size and Maximize, and Restore unless minimized: refused only while framed and fullscreen */
     CHECK(hos_fullscreen_refuses_command(1,1,0,0xF012) && hos_fullscreen_refuses_command(1,1,0,0xF001) &&

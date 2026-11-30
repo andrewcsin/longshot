@@ -184,7 +184,7 @@ typedef struct { uint16_t code; uint8_t jt, jf; uint32_t k; } SbxBpf;   /* (stru
 typedef struct { int family; const char *name; int allowed; const char *why; } SbxFamily;
 /* Every family named: the allowed ones are the filter's whole list, every other family is refused with EACCES */
 static const SbxFamily sbx_families[] = {
-    {1, "AF_UNIX", 1, "the window (Wayland, X11), the sound (PipeWire, PulseAudio), the builder's pads and the control bridge"},
+    {1, "AF_UNIX", 1, "the window (Wayland, X11), the sound (PipeWire, PulseAudio) and the builder's pads"},
     {16, "AF_NETLINK", 1, "udev's events, for controllers plugged in while the game runs"},
     {2, "AF_INET", 0, "IPv4: TCP and UDP (Landlock has no UDP right yet)"},
     {10, "AF_INET6", 0, "IPv6: TCP and UDP"},

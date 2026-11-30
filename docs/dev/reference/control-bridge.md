@@ -1,6 +1,6 @@
 # The control bridge
 
-The control bridge is a local socket inside the game process. Tools, tests and coding agents use it to drive a running
+The control bridge is a local socket the builder listens on and the game serves. Tools, tests and coding agents use it to drive a running
 game and read its state: presses timed in frames, screenshots, the Insert menu's settings, the game's debug teleport, save
 listings, game snapshots and, with a second opt-in, guest memory. Every reply carries the frame it was made at (except
 the `busy` sent to a client over the limit).
@@ -14,10 +14,10 @@ the `busy` sent to a client over the limit).
 | [`scripts/longshot_bridge.py`](../../../scripts/longshot_bridge.py) | The client library the command line, the tours and the tests import: the connection, run folders and their supervisor. Standard library only |
 | [`scripts/memtour.py`](../../../scripts/memtour.py) | A memory tour built on the client (Linux): loads a save, teleports through areas and samples RAM, swap and the renderer's `vk: budget:` line |
 | [`scripts/pipeline_tour.py`](../../../scripts/pipeline_tour.py) | The pipeline tour, another client (its parts in `scripts/tours/`); see [pipeline states](pipeline-states.md#the-pipeline-tour) |
-| `tests/test_control.py`, `tests/control_test.c` | The bridge built with a fake game, driven over the real socket or pipe |
+| `tests/test_control.py`, `tests/control_test.c` | The bridge built with a fake game, driven over sockets (Linux) or pipe instances (Windows) handed to it as the builder hands them |
+| `builder/crates/build-core/src/control.rs` (its tests) | The builder's endpoint: the socket's mode and folder, the pipe's name and DACL, `HOS_CONTROL_PEER_SID`'s check |
 | `tests/test_longshot_ctl.py` | The command line and the client library against a fake bridge, including run folders, readiness and stopping |
 | `game/crates/game-core/src/state_tap.rs` (its tests) | Snapshots, flag watches and changes against fake guest memory |
-| `tests/test_control_pipe_security.py` | The Windows pipe's DACL in the source, and a Windows compile of the bridge when a compiler is present |
 
 ## Turning it on
 
@@ -25,42 +25,38 @@ the `busy` sent to a client over the limit).
 |---|---|
 | `HOS_CONTROL` | The socket path (Linux) or pipe name (Windows: `\\.\pipe\<name>`; a bare name gets the prefix). Off when unset |
 | `HOS_CONTROL_MEM` | Guest memory access: `ro` (aliases `r`, `read`) or `rw` (alias `readwrite`), any case. Unset or any other value: off |
-| `HOS_CONTROL_PEER_SID` | Windows only: one more user account allowed into the pipe. Environment only, never from `longshot_env.txt` |
+| `HOS_CONTROL_PEER_SID` | Windows only: one more user account allowed into the builder's pipe. Environment only, never from `longshot_env.txt` |
 
 ```sh
-HOS_CONTROL=$XDG_RUNTIME_DIR/longshot/control.sock ./Longshot
+HOS_CONTROL=$XDG_RUNTIME_DIR/longshot/control.sock longshot-builder game <game folder>
 ```
 
-Under `longshot-builder` (every player's start, and `longshot-builder game`), the **builder** listens at `HOS_CONTROL`
-(`build_core::control`) and hands each client's connection to the game over the game's channel (Linux the socket
-beside a `control_client` event, Windows the pipe instance's handle duplicated into the game); the game is told
-`LONGSHOT_CONTROL_BY_BUILDER=1` at every start through the builder and never listens itself, so a confined game needs
-no socket or pipe of its own. The builder takes `HOS_CONTROL` from the game's environment as it finishes it (the real
-environment, else the file of switches: `HOS_ENV_FILE`'s, or a bare name from `longshot_env.txt`,
-`build_core::game_env`; `build_core::control::path_for`), and its stderr says `control: the builder listens at <path>
-for the game`. The builder then sets `HOS_CONTROL` in the game's environment, the whole path; the game reads no file
-of switches, and the sandbox gives the game no right at the socket's folder. `longshot-builder game` (the tools' start) does the same. A game started
-without a builder listens itself, as below.
+The **builder** listens at `HOS_CONTROL` (`build_core::control`; every player's start, and `longshot-builder game`, the
+tools' start) and hands each client's connection to the game over the game's channel (Linux the socket beside a
+`control_client` event, Windows the pipe instance's handle duplicated into the game). The game never listens, so a
+confined game needs no socket or pipe of its own and the sandbox gives it no right at the socket's folder. The builder
+takes `HOS_CONTROL` from the game's environment as it finishes it (the real environment, else the file of switches:
+`HOS_ENV_FILE`'s, or a bare name from `longshot_env.txt`, `build_core::game_env`; `build_core::control::path_for`),
+its stderr says `control: the builder listens at <path> for the game`, and it sets `HOS_CONTROL` in the game's
+environment, the whole path; the game reads no file of switches.
 
-The log says `control: listening on <path> (...)` once it serves, or `control: off (...)` and why it could not. The
-easiest way to get a correctly set-up socket is `longshot_ctl.py launch` ([below](#the-client)).
+The game's log says `control: on at <path> (...)` once it serves the clients handed to it, or `control: off (...)` and
+why it could not; the builder's stderr says why its endpoint could not be made. The easiest way to get a correctly
+set-up socket is `longshot_ctl.py launch` ([below](#the-client)).
 
 See [switches](switches.md) for how switches are set.
 
 ## Security
 
-- **Local and this user only.** A Unix socket on Linux, a named pipe on Windows, never TCP. The socket is mode 0600 and
-  clients of another user are refused (`SO_PEERCRED`). The pipe refuses remote clients (`PIPE_REJECT_REMOTE_CLIENTS`),
-  claims its name first (`FILE_FLAG_FIRST_PIPE_INSTANCE`), and has a protected DACL for the current user, plus:
-  - the game's AppContainer SID, when the game itself listens in one (each new pipe instance is checked with the game's
-    token); the builder's pipe needs none, its owner being you;
-  - `HOS_CONTROL_PEER_SID`'s account, read and write. It must be a real user's SID (`S-1-5-21-…` with a RID of 1000 or
-    more, resolvable on this PC, not a group or well-known SID; the builder's pipe checks the form and the RID, not
-    the account's lookup). A refused value is logged
-    (`control: HOS_CONTROL_PEER_SID refused: ...`) and the pipe stays yours alone. Write access lets that account
-    create pipe instances too, so set it only to an account at least as trusted as the game's.
+- **Local and this user only.** The builder's endpoint: a Unix socket on Linux, a named pipe on Windows, never TCP. The
+  socket is mode 0600 and clients of another user are refused (`SO_PEERCRED`). The pipe refuses remote clients
+  (`PIPE_REJECT_REMOTE_CLIENTS`), claims its name first (`FILE_FLAG_FIRST_PIPE_INSTANCE`), and has a protected DACL for
+  its owner (you), plus `HOS_CONTROL_PEER_SID`'s account, read and write. That must be one user's SID as Windows writes
+  it (`S-1-5-21-` and four numbers, the last, the RID, 1000 or more: never a group or a well-known SID). A refused value
+  is logged (`control: HOS_CONTROL_PEER_SID refused: ...`) and the pipe stays yours alone. Write access lets that
+  account create pipe instances too, so set it only to an account at least as trusted as the game's.
 - **A private folder.** On Linux the socket's folder must be owned by you and not group- or world-writable (so not a
-  shared `/tmp`); otherwise the bridge stays off and logs why. A non-socket file at the path is never replaced, nor is a
+  shared `/tmp`); otherwise the bridge stays off and the builder says why. A non-socket file at the path is never replaced, nor is a
   socket a live game answers on; a stale socket is removed.
 - **What a client can do:** anything the player can do with a controller and the Insert menu's settings, plus the
   teleport and age switch, writing a PNG anywhere you can write, listing the save folder, reading every GameDataMgr

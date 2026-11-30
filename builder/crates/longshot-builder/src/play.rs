@@ -722,8 +722,8 @@ pub(crate) fn open_channel(
             .map(|d| if d.file_name().is_some_and(|n| n == "bin") { d.parent().unwrap_or(d) } else { d }.to_path_buf()),
         restart: build_driver::channel::RestartAsk::default(),
         passed: build_core::channel::Passed::default(),
-        // (the control bridge's endpoint, the builder's: HOS_CONTROL as the game would be given it; the game is told
-        // to take its clients from the channel and listen nowhere itself)
+        // (the control bridge's endpoint, the builder's: HOS_CONTROL as the game would be given it; the game takes
+        // its clients on the channel and listens nowhere itself)
         control: build_core::control::take_over(cmd),
         any_stamp,
     };

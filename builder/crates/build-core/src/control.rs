@@ -1,9 +1,8 @@
 //! The control bridge's endpoint, the builder's (docs/dev/reference/control-bridge.md): with `HOS_CONTROL` set ([`path_for`]), the
 //! builder listens where it names, and hands each client's connection to the game over the game's channel
 //! (`{"event":"control_client"}`: Linux the socket beside the frame, Windows the pipe's handle duplicated into the
-//! game, `"handle"`). The game speaks the bridge's protocol on it as before (host/control.c, `hos_control_adopt`);
-//! it never listens itself (`LONGSHOT_CONTROL_BY_BUILDER=1`), so a confined game needs no socket folder or pipe of its
-//! own, and a Windows container no grant to one.
+//! game, `"handle"`). The game speaks the bridge's protocol on it (host/control.c, `hos_control_adopt`); it never
+//! listens, so a confined game needs no socket folder or pipe of its own, and a Windows container no grant to one.
 //!
 //! - **Linux**: a Unix socket at the path, made 0600 in a folder of this user's that no one else may write; never
 //!   over a file that is not a socket, nor over another game's live one; a client of another user is turned away
@@ -12,16 +11,11 @@
 //!   remote clients refused, the first instance the builder's; each client's instance overlapped, as the game reads
 //!   it.
 
-/// What the game's environment is told, at every start through the builder: the builder listens (when anything
-/// does), the game only takes the clients it hands over and never listens itself.
-pub const BY_BUILDER_VAR: &str = "LONGSHOT_CONTROL_BY_BUILDER";
-
-/// The builder takes the control bridge over for the game `cmd` starts: where it listens ([`path_for`]), and the
-/// game's environment told so (`LONGSHOT_CONTROL_BY_BUILDER=1`, and `HOS_CONTROL` set to the whole path). After
+/// The builder takes the control bridge over for the game `cmd` starts: where it listens ([`path_for`]), and
+/// `HOS_CONTROL` set in the game's environment to the whole path, so the game turns its side on. After
 /// [`crate::game_env::apply`], which takes a player's file's bare name for it.
 pub fn take_over(cmd: &mut std::process::Command) -> Option<std::path::PathBuf> {
     let path = path_for(cmd);
-    cmd.env(BY_BUILDER_VAR, "1");
     match &path {
         Some(p) => cmd.env("HOS_CONTROL", p),
         None => cmd.env_remove("HOS_CONTROL"),
@@ -333,8 +327,152 @@ mod sid_tests {
         ] {
             assert!(!peer_sid_ok(bad), "{bad}");
         }
+        // (the well-known groups and accounts, an SDDL alias, a domain's groups (RID below 1000), odd forms)
+        for bad in [
+            "",
+            "WD",
+            "AU",
+            "BU",
+            "BA",
+            "S-1-5-11",
+            "S-1-5-32-545",
+            "S-1-5-18",
+            "S-1-15-2-1",
+            "S-1-5-21-1-2-3-513",
+            "S-1-5-21-1-2-3-4-1001",
+            " S-1-5-21-1-2-3-1001",
+            "S-1-5-21-1-2-3-1001 ",
+            "s-1-5-21-1-2-3-1001",
+            "S-1-5-21-1-2-3-1001;",
+            "S-1-5-21-1-2-3-4294967296",
+            "S-1-5-21-4294967296-2-3-1001",
+        ] {
+            assert!(!peer_sid_ok(bad), "{bad}");
+        }
         assert_eq!(sddl(Some("S-1-5-21-1-2-3-1001")), "D:P(A;;GA;;;OW)(A;;GRGW;;;S-1-5-21-1-2-3-1001)");
         assert_eq!(sddl(None), "D:P(A;;GA;;;OW)");
+        assert_eq!(sddl(Some("")), "D:P(A;;GA;;;OW)");
+        assert_eq!(sddl(Some("S-1-1-0")), "D:P(A;;GA;;;OW)", "a refused peer: the pipe stays this user's alone");
+        assert_eq!(sddl(Some("S-1-5-21-1-2-3-1001)(A;;GA;;;WD")), "D:P(A;;GA;;;OW)", "no ACE slipped in");
+    }
+}
+
+/// The pipe as a client sees it: the name the builder's (another first instance refused), its DACL protected and
+/// this user's alone, the client handed over.
+#[cfg(all(test, windows))]
+#[allow(unsafe_code)]
+mod pipe_tests {
+    use super::*;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError, INVALID_HANDLE_VALUE, LocalFree,
+    };
+    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+    use windows_sys::Win32::Security::{
+        ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, READ_CONTROL,
+    };
+    use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE, WaitNamedPipeW};
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain([0]).collect()
+    }
+
+    /// Under Wine (its ntdll's `wine_get_version`).
+    fn wine() -> bool {
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+        // SAFETY: plain calls with NUL-ended names.
+        unsafe {
+            let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+            !ntdll.is_null() && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
+        }
+    }
+
+    #[test]
+    fn the_pipe_is_the_builder_s_and_this_user_s_alone() {
+        let name = format!(r"\\.\pipe\longshot-control-test-{}", std::process::id());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let s = stop.clone();
+        start(
+            std::path::Path::new(&name),
+            move || s.load(std::sync::atomic::Ordering::SeqCst),
+            move |c| {
+                let _ = tx.send(c);
+            },
+        )
+        .unwrap();
+        let w = wide(&name);
+        // SAFETY: a live name; waits for the builder's instance.
+        assert!((0..100).any(|_| unsafe { WaitNamedPipeW(w.as_ptr(), 50) } != 0), "the builder's instance");
+        // SAFETY: plain calls with live arguments; a handle made is closed.
+        let squat = unsafe {
+            CreateNamedPipeW(
+                w.as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE,
+                1,
+                4096,
+                4096,
+                0,
+                std::ptr::null(),
+            )
+        };
+        let err = unsafe { GetLastError() };
+        if squat != INVALID_HANDLE_VALUE {
+            unsafe { CloseHandle(squat) };
+        }
+        // (Wine makes the instance all the same, saying ERROR_ALREADY_EXISTS: Windows' refusal is checked on Windows)
+        assert!(
+            (squat == INVALID_HANDLE_VALUE && err == ERROR_ACCESS_DENIED) || (wine() && err == ERROR_ALREADY_EXISTS),
+            "another first instance refused (error {err})"
+        );
+        // SAFETY: as above.
+        let client = unsafe {
+            CreateFileW(
+                w.as_ptr(),
+                0xC000_0000 | READ_CONTROL,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        assert!(client != INVALID_HANDLE_VALUE, "a client of this user's connects");
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: the client's live handle; sd freed below.
+        let got = unsafe {
+            GetSecurityInfo(
+                client,
+                SE_KERNEL_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut dacl,
+                std::ptr::null_mut(),
+                &mut sd,
+            )
+        };
+        assert_eq!(got, 0);
+        let (mut control, mut revision) = (0u16, 0u32);
+        // SAFETY: the descriptor GetSecurityInfo gave.
+        assert!(unsafe { GetSecurityDescriptorControl(sd, &mut control, &mut revision) } != 0);
+        assert!(control & SE_DACL_PROTECTED != 0, "the DACL protected");
+        // (this user's, and HOS_CONTROL_PEER_SID's when the run's environment has a valid one: the pipe reads it)
+        let peer = std::env::var("HOS_CONTROL_PEER_SID").is_ok_and(|p| peer_sid_ok(&p));
+        assert_eq!(
+            // SAFETY: the DACL inside sd, live until it is freed.
+            unsafe { (*dacl).AceCount },
+            1 + u16::from(peer),
+            "this user's ACE, and the peer's only with a valid HOS_CONTROL_PEER_SID"
+        );
+        unsafe { LocalFree(sd) };
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(), "the client handed over");
+        unsafe { CloseHandle(client) };
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -345,7 +483,10 @@ mod tests {
 
     #[test]
     fn the_socket_is_made_private_and_a_client_handed_over() {
-        let d = std::env::temp_dir().join(format!("build-driver-control-{}", std::process::id()));
+        // (a socket's path is at most 107 bytes: a long temporary folder, as the job queue's, gives way to /tmp)
+        let name = format!("build-driver-control-{}", std::process::id());
+        let d = std::env::temp_dir().join(&name);
+        let d = if d.as_os_str().len() > 80 { std::path::Path::new("/tmp").join(name) } else { d };
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -359,7 +500,24 @@ mod tests {
         assert_eq!(std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777, 0o600);
         let _client = std::os::unix::net::UnixStream::connect(&sock).unwrap();
         assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(), "the client handed over");
+        assert_eq!(std::fs::read_to_string(d.join("file")).unwrap(), "x", "the file left alone");
+        assert!(start(&sock, || true, |_| {}).is_err(), "never over another game's live socket");
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A folder others can write to (a shared /tmp, or one its group may write) is refused: another user could put a
+    /// link or a socket of theirs where the builder binds.
+    #[test]
+    fn a_socket_folder_others_can_write_to_is_refused() {
+        let d = std::env::temp_dir().join(format!("build-core-control-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for mode in [0o777, 0o730] {
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert!(start(&d.join("ctl.sock"), || true, |_| {}).is_err(), "mode {mode:o}");
+            assert!(std::fs::symlink_metadata(d.join("ctl.sock")).is_err(), "nothing made there");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -381,7 +539,6 @@ mod tests {
         crate::game_env::apply(&mut c, &mut |_| {});
         assert_eq!(take_over(&mut c), Some(d.join("ctl")));
         assert_eq!(env(&c, "HOS_CONTROL"), Some(d.join("ctl").into()));
-        assert_eq!(env(&c, BY_BUILDER_VAR).as_deref(), Some(std::ffi::OsStr::new("1")));
         let mut c = std::process::Command::new(d.join("game"));
         c.current_dir(&d).env("LONGSHOT_PROFILE", d.join("profile")).env("HOS_CONTROL", "0");
         assert_eq!(take_over(&mut c), None);

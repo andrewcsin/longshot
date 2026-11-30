@@ -74,7 +74,9 @@ UPSCALER_KEY, VULKAN_ONLY_UPSCALERS = "dlss", ("DLSS", "DLAA", "FSR")
 # renderer's CPU time, the main thread's, and the waits for the GPU and for pacing)
 CPU_COLS = ["game_ms", "render_ms", "main_cpu_ms", "main_blocked_ms", "wait_gpu_ms", "gpu_wait_ms", "pace_ms"]
 D3D12_COLS = ["replay_ms", "replay_cpu_ms", "present_ms", "send_ms"]
-VRAM_RE = re.compile(r"(?i)\b(?:VRAM|video memory)\b[^\n]*?(\d+)\s*MB[^\n]*?(\d+)\s*MB")
+# (VRAM used and its budget, as each back end logs them: Vulkan's "vk: budget: VRAM 7396 of 11421 MB (...)", Direct3D 12's
+# "vk: VRAM: 9357 MB used of 11334 MB allowed"; not the driver's or system memory's figures on those lines)
+VRAM_RE = re.compile(r"(?i)\bVRAM:?\s+(\d+)\s*(?:MB\s+)?(?:used\s+)?of\s+(\d+)\s*MB")
 
 
 def say(line):

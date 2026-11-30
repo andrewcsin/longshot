@@ -85,7 +85,7 @@ WIRED = re.compile(r'ab_value\("([A-Z0-9_]+)"')   # (the host's hos_ab_value, a 
 INT = re.compile(r"-?\d+")
 AB_LINE = re.compile(r"\bab: ")   # (host/hos_ab.c's lines)
 SLOW_MS = 50.0   # (a frame this long or longer is a hitch a player sees)
-SWITCHES_LINE = re.compile(r"vk: switches set(?: \(\d+\))?: (.*)$")
+SWITCHES_LINE = re.compile(r"(?:vk|d3d12): switches set(?: \(\d+\))?: (.*)$")
 # (the settings a Setup line names, by their options-file keys)
 SETUP_KEYS = ("quality_preset", "upscaler", "resolution", "output_res", "frame_generation", "vsync")
 RUN_ONLY = re.compile(r"LONGSHOT_BUILD_NAME$|LONGSHOT_JOB")   # (set by the queue and the build for each run: never compared)

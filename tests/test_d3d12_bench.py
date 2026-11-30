@@ -156,8 +156,9 @@ class Record(unittest.TestCase):
             rows.append("99,500,500,500,500,500,%d" % (start + 3 * 10**9))   # (after it)
             Path(d, "frames.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
             log = os.path.join(d, "log.txt")
-            Path(log).write_text("x\nd3d12: video memory 5000 MB of a 11349 MB budget\nd3d12: video memory 5321 MB of "
-                                 "a 11349 MB budget\n" if side == "B" else "vk: nothing about memory\n", encoding="utf-8")
+            Path(log).write_text("x\nvk: VRAM: 5000 MB used of 11349 MB allowed (Direct3D 12: the process's, as DXGI says)\n"
+                                 "vk: VRAM: 5321 MB used of 11349 MB allowed (Direct3D 12: the process's, as DXGI says)\n"
+                                 if side == "B" else "vk: nothing about memory\n", encoding="utf-8")
             runs.append({"side": side, "k": k, "folder": d, "seconds": 1, "warm": True, "cold": 0, "noisy": [],
                          "log": log, "window_ns": [start, start + 10**9],
                          "ran": {"renderer": renderer, "window": [1920, 1080], "options": dict(NEUTRAL_TEXTS, dlss="Off"),
@@ -219,6 +220,27 @@ class Record(unittest.TestCase):
                 bench.write_record(other, out)
             self.assertFalse(os.path.exists(bad[0]))
             self.assertEqual(bench.record_paths("a b", "c/d", out)[0], os.path.join(out, "a-b-c-d.json"))
+
+
+class Vram(unittest.TestCase):
+    """VRAM from the log's lines as each back end writes them: the Vulkan back end's budget line (not its driver's or
+    unaccounted figure, not the status line's GB), the Direct3D 12 back end's VRAM line (not system memory)"""
+    def check(self, text, want):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = os.path.join(tmp, "log.txt")
+            Path(log).write_text(text, encoding="utf-8")
+            self.assertEqual(bench.vram_from_log(log), want)
+
+    def test_vulkan(self):
+        self.check("[hos host] vk: budget: VRAM 7396 of 11421 MB (8289 MB by the driver, 893 MB unaccounted): textures 5320, "
+                   "staging 32; RAM 2176 MB\n[hos host] vk: status: 600 frames, the slowest 12.5 ms; VRAM 8.1 of 11.2 GB\n",
+                   {"used_mb": 7396, "of_mb": 11421})
+
+    def test_d3d12(self):
+        self.check("d3d12: video memory at present 13800: 9357 MB of a budget of 11334 MB in VRAM, 5930 MB of 48068 MB in "
+                   "system memory; textures: 2305 held\nvk: VRAM: 9357 MB used of 11334 MB allowed (Direct3D 12: the "
+                   "process's, as DXGI says)\nd3d12: video memory at present 14000: 9400 MB of a budget of 11334 MB in "
+                   "VRAM, 6000 MB of 48068 MB in system memory\n", {"used_mb": 9357, "of_mb": 11334})
 
 
 class Profiles(unittest.TestCase):

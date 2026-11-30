@@ -243,6 +243,9 @@ class Facts(unittest.TestCase):
         self.assertTrue(f["switches_line"].startswith("[main] vk: switches set (3)"))
         self.assertEqual(len(f["ab_lines"]), 1)
         self.assertEqual(ab.log_facts("longshot v1\nvk: switches set: none\n")["switches"], {})
+        # (the Direct3D 12 back end's line: its own prefix, the same list)
+        self.assertEqual(ab.log_facts("[hos host] d3d12: switches set (2): HOS_FPS_MAX=1000 (player), RX_D3D12=1 (diag)\n")
+                         ["switches"], {"HOS_FPS_MAX": "1000", "RX_D3D12": "1"})
 
     def test_same_or_not(self):
         status = {"renderer": "Vulkan: RX 580", "window": {"width": 1280, "height": 720}}

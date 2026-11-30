@@ -16,8 +16,7 @@ and up counted). Checks:
   objects that stay alive: the table never grows past 2^17 slots, the counted large allocations (the tables and the
   objects' chunks: the tombstones a table holds, 30 s of graves, the spares) grow no more in the second half and stay
   under 64 MB, and every one of the 3,000 is found again as the same object at the end;
-- HOS_SYNC_TABLE_COMPACT=0 (the table doubled at every half-full, as before): the churn fails, so the switch is tested
-  both ways;
+- HOS_SYNC_TABLE_COMPACT=0: the same churn succeeds and explicitly checks that the table grows past 2^17 slots;
 - growth: 200,000 objects alive at once still make the table grow (at least 2^19 slots, at most half of them used), and
   each is found again as the same object.
 
@@ -40,7 +39,7 @@ static void hos_log(const char *fmt, ...) { (void)fmt; logs++; }
 static void require(int ok, const char *m) { if (!ok) { fprintf(stderr, "FAIL: %s\n", m); exit(1); } }
 static Obj *counted_lookup(uint64_t key, int kind) { return obj_lookup_real(key, kind); }
 
-static int churn(void) {
+static int churn(int expect_growth) {
     enum { LIVE = 3000, PER_FRAME = 25 };
     const long frames = 120000;
     static uint64_t live_keys[LIVE];
@@ -69,10 +68,14 @@ static int churn(void) {
     printf("churn: %ld frames, %ld objects made and finalized: the table at most %llu slots, %.1f MB in large allocations "
            "at most (%.1f MB by half time; %u numbered objects)\n", frames, frames * PER_FRAME, (unsigned long long)peak_cap,
            peak_big / 1048576.0, half_big / 1048576.0, obj_count);
-    require(peak_cap <= (1u << 17), "the table stays at 2^17 slots or fewer while few objects are alive");
-    /* (the tombstones a table holds, the graves' 30 s and the spares: a size reached early and kept, not one that grows) */
-    require(peak_big <= half_big + (1ll << 20), "the tables and the objects' chunks grow no more in the run's second half");
-    require(peak_big < (64ll << 20), "the tables and the objects' chunks stay under 64 MB");
+    if (expect_growth) {
+        require(peak_cap > (1u << 17), "the table grows past 2^17 slots with compaction off");
+    } else {
+        require(peak_cap <= (1u << 17), "the table stays at 2^17 slots or fewer while few objects are alive");
+        /* (the tombstones a table holds, the graves' 30 s and the spares: a size reached early and kept, not one that grows) */
+        require(peak_big <= half_big + (1ll << 20), "the tables and the objects' chunks grow no more in the run's second half");
+        require(peak_big < (64ll << 20), "the tables and the objects' chunks stay under 64 MB");
+    }
     return 0;
 }
 
@@ -88,9 +91,10 @@ static int growth(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc > 1 && !strcmp(argv[1], "churn")) return churn();
+    if (argc > 1 && !strcmp(argv[1], "churn")) return churn(0);
+    if (argc > 1 && !strcmp(argv[1], "churn-growth")) return churn(1);
     if (argc > 1 && !strcmp(argv[1], "growth")) return growth();
-    fprintf(stderr, "usage: churn | growth\n");
+    fprintf(stderr, "usage: churn | churn-growth | growth\n");
     return 2;
 }
 '''
@@ -118,19 +122,19 @@ def main():
         if r.returncode:
             sys.stderr.write(r.stdout + r.stderr)
             raise SystemExit("FAIL: the fixture does not build")
-        for mode, compact in (("churn", None), ("growth", None), ("churn", "0")):
+        for mode, compact in (("churn", None), ("growth", None), ("churn-growth", "0")):
             env = dict(os.environ)
             for name in ("HOS_OBJ_CACHE", "HOS_NO_OBJ_CACHE", "HOS_KEEP_DEAD_OBJECTS", "HOS_SYNC_TABLE_LOCK",
                          "HOS_MUTEX_GUEST_ID", "HOS_SYNC_TABLE_COMPACT"):
                 env.pop(name, None)   # (each read by the cut code: a developer's own value would change what runs)
             if compact:
                 env["HOS_SYNC_TABLE_COMPACT"] = compact
-                print("HOS_SYNC_TABLE_COMPACT=%s (as before: it should fail):" % compact)
+                print("HOS_SYNC_TABLE_COMPACT=%s (as before: the table should grow):" % compact)
             r = subprocess.run([exe, mode], capture_output=True, text=True, env=env, timeout=600)
             sys.stdout.write(r.stdout)
-            if bool(r.returncode) != bool(compact):
+            if r.returncode:
                 sys.stdout.write(r.stderr)
-                failed.append(mode + (" with HOS_SYNC_TABLE_COMPACT=" + compact + " passed" if compact else ""))
+                failed.append(mode + (" with HOS_SYNC_TABLE_COMPACT=" + compact if compact else ""))
     if failed:
         raise SystemExit("FAIL: " + ", ".join(failed))
     print("ok: test_obj_table_bounded")

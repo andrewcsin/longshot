@@ -198,6 +198,8 @@ static int compact_on(void) {
 /* (the table at its last resize or compaction, for the sync: object cache log line: written under table_lock, read by
    obj_cache_flush without it) */
 static uint64_t table_log_cap, table_log_live, table_log_grown, table_log_compacted;
+static int64_t table_log_compact_ns, table_log_hold_ns, table_log_compact_at;
+static int64_t table_log_max_compact_ns, table_log_max_hold_ns;
 static void table_log_locked(uint64_t live_n, int compacted) {
     __atomic_store_n(&table_log_cap, cap, __ATOMIC_RELAXED);
     __atomic_store_n(&table_log_live, live_n, __ATOMIC_RELAXED);
@@ -230,8 +232,11 @@ static int compact_locked(void) {   /* 1: the tombstones buried and the live obj
     return 1;
 }
 
-static void insert_locked(Obj *o) {
-    if (table && used * 2 >= cap && compact_on()) compact_locked();
+static void insert_locked(Obj *o, int64_t *compact_ns) {
+    if (table && used * 2 >= cap && compact_on()) {
+        const int64_t start = hos_now_ns();
+        if (compact_locked()) *compact_ns = hos_now_ns() - start;
+    }
     if (!table || used * 2 >= cap) {
         uint64_t ncap = cap ? cap * 2 : 1 << 16;
         Table *t = (Table *)calloc(1, sizeof(Table) + ncap * (sizeof(Obj *) + sizeof(uint64_t)));
@@ -472,12 +477,18 @@ static void obj_cache_flush(void) {
     if (now - last > 10000000000ll && InterlockedCompareExchange64(&obj_cache_logged_ns, now, last) == last) {
         const int64_t l = InterlockedExchange64(&obj_cache_looks, 0), m = InterlockedExchange64(&obj_cache_misses, 0);
         hos_log("sync: object cache (HOS_OBJ_CACHE=%d a thread, %lld made): %lld lookups, %lld missed (%.2f %%); the objects' "
-                "table %llu slots, %llu objects live at its last resize (%llu grown, %llu compacted)",
+                "table %llu slots, %llu objects live at its last resize (%llu grown, %llu compacted); "
+                "last compaction at %.3f s: %.3f ms, exclusive lock held %.3f ms (max %.3f / %.3f ms)",
                 __atomic_load_n(&obj_cache_size_logged, __ATOMIC_RELAXED), (long long)obj_cache_made, (long long)l,
                 (long long)m, l ? 100.0 * m / l : 0.0, (unsigned long long)__atomic_load_n(&table_log_cap, __ATOMIC_RELAXED),
                 (unsigned long long)__atomic_load_n(&table_log_live, __ATOMIC_RELAXED),
                 (unsigned long long)__atomic_load_n(&table_log_grown, __ATOMIC_RELAXED),
-                (unsigned long long)__atomic_load_n(&table_log_compacted, __ATOMIC_RELAXED));
+                (unsigned long long)__atomic_load_n(&table_log_compacted, __ATOMIC_RELAXED),
+                (double)__atomic_load_n(&table_log_compact_at, __ATOMIC_RELAXED) / 1e9,
+                (double)__atomic_load_n(&table_log_compact_ns, __ATOMIC_RELAXED) / 1e6,
+                (double)__atomic_load_n(&table_log_hold_ns, __ATOMIC_RELAXED) / 1e6,
+                (double)__atomic_load_n(&table_log_max_compact_ns, __ATOMIC_RELAXED) / 1e6,
+                (double)__atomic_load_n(&table_log_max_hold_ns, __ATOMIC_RELAXED) / 1e6);
     }
 }
 /* (longshot) HOS_OBJ_CACHE=sets (experiment): the per-thread cache as 2048 sets of 8 ways, a set one 64-byte line (8 tags,
@@ -609,6 +620,8 @@ static Obj *obj_lookup(uint64_t key, int kind) {
         if (o && o->kind == kind) return o;
     }
     AcquireSRWLockExclusive(&table_lock);
+    const int64_t hold_start = hos_now_ns();
+    int64_t compact_ns = -1;
     o = find_locked(key);
     if (o && o->kind != kind) { obj_kind_set(o, 0); o = NULL; }   /* memory reused for another kind of object */
     if (!o && (o = find_dead_locked(key))) {
@@ -640,7 +653,17 @@ static Obj *obj_lookup(uint64_t key, int kind) {
         InitializeConditionVariable(&o->cv);
         __atomic_store_n(&o->key, key, __ATOMIC_RELAXED);
         obj_kind_set(o, kind);
-        insert_locked(o);
+        insert_locked(o, &compact_ns);
+    }
+    if (compact_ns >= 0) {
+        const int64_t end = hos_now_ns();
+        __atomic_store_n(&table_log_compact_ns, compact_ns, __ATOMIC_RELAXED);
+        __atomic_store_n(&table_log_hold_ns, end - hold_start, __ATOMIC_RELAXED);
+        __atomic_store_n(&table_log_compact_at, end, __ATOMIC_RELAXED);
+        if (compact_ns > __atomic_load_n(&table_log_max_compact_ns, __ATOMIC_RELAXED))
+            __atomic_store_n(&table_log_max_compact_ns, compact_ns, __ATOMIC_RELAXED);
+        if (end - hold_start > __atomic_load_n(&table_log_max_hold_ns, __ATOMIC_RELAXED))
+            __atomic_store_n(&table_log_max_hold_ns, end - hold_start, __ATOMIC_RELAXED);
     }
     ReleaseSRWLockExclusive(&table_lock);
     return o;

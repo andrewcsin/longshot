@@ -136,6 +136,28 @@ is linked).
 A path's points are kept at least 0.65 apart: the village tests of the hand-written rails found a walker stalling
 between points closer than its reach of one.
 
+## Collision
+
+A map's collision is a static compound (`Phive/StaticCompoundBody/<map>/<map>.Nin_Ounce_NVN2.bphsc`): a Phive container whose
+section 0 is an info block (0xCAB0 bytes: two tag tables, counts at 0xC000, 64 placements of 0x28 at 0xC020, the map's name at
+0xCA20, at 0xCAA0 the counts of water boxes, cylinders, quadrants and terrain meshes), section 4 the bodies, sections 5 and 6
+the bodies' materials (an entry and a filter, 16 bytes each), section 11 and on a Havok tagfile for each group (a compound
+shape, its instances and their child shapes), then the water and the terrain meshes. `content::collision` makes one of the
+smallest of the game's (`TEMPLATE`): the first instance's mesh shape is made of the mod's model, the others a speck far below,
+the map's name set, the body given the model's materials.
+
+A mesh shape (`hknpMeshShape`) is sections of at most 255 primitives and 256 vertices (u16 steps of 1/512 m), each with a tree
+of 8-bit boxes, under a tree of sections. What the rules of it were checked by, on the player's own game (no file of it is
+here): 5,877 shapes' containers, tagfiles and class tables written back byte for byte, and each game mesh laid out again byte
+for byte. **A node of a section's tree is a leaf when its third data byte is greater than its fourth**: the game's walker
+compares those two and nothing else, and a leaf read as an inner node is a freeze. `mesh::check` walks every tree made as the
+game does. A water box is counted by its placement's record as well as at 0xCAA0: one no placement counts is a write out of
+bounds as the map loads.
+
+**Read, not proven**: the material ids are those the game's compounds give grounds whose shapes' names say what they are; the
+bit that says climbed (0x1000 of the fourth word) is on every ladder's and ivy's entry. The bits of the second and third words
+are copied from those, not understood. Triangles' interior flags are left 0 (a game mesh with its own cleared runs).
+
 ## Reading the merged data
 
 `content.read` answers from the game's data as the RomFS serves it, every mod's layer included. A call checks its names

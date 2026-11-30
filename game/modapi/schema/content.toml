@@ -191,13 +191,36 @@ export type ContentPlace = {
   /** It is there only while a bool flag is set (`not`: clear): the game's by its name, this mod's by its id (`":Id"`). */
   readonly when?: { readonly flag: string; readonly not?: boolean };
 };
+/** What a ground is: its steps' sound and dust, and whether it is climbed. */
+export type ContentGround =
+  "stone" | "dirt" | "grass" | "sand" | "snow" | "metal" | "wood" | "ice" | "ladder" | "vines";
+/** A map's collision, made of a model on the player's PC (docs/modding/content.md#collision). */
+export type ContentCollision = {
+  /** The model: a `.glb` with its data in it, in metres, y up. Its textures are not read. */
+  readonly model: string;
+  /** What the parts not named in `materials` are; `"stone"` when left out. */
+  readonly ground?: ContentGround;
+  /** What the model's parts are, by their materials' names; `"none"`: not solid. */
+  readonly materials?: { readonly [material: string]: ContentGround | "none" };
+  /** Water Link swims in, at most 64 boxes. Its surface is drawn by an actor you place over it. */
+  readonly water?: readonly {
+    /** The middle of its surface. */
+    readonly top: readonly [number, number, number];
+    /** Across (x), deep, across (z). */
+    readonly size: readonly [number, number, number];
+    /** The way it is turned, in degrees about y. */
+    readonly face?: number;
+    readonly kind?: "water" | "lava" | "bog";
+  }[];
+};
 export type ContentMap = {
   /** The mod's own name for it: a letter, then letters and digits, at most 24. */
   readonly id: string;
   /** The game's map whose sky, light and rules it has (`Market_Child`). Its layouts start empty. */
   readonly like: string;
-  /** Its collision: a static compound body of the mod's (`.bphsc`). Left out: the map has no ground. */
-  readonly collision?: string;
+  /** Its collision: a model of the mod's (`.glb`), all of it stone; what its parts are; or a static compound body the
+   *  game reads (`.bphsc`). Left out: the map has no ground. */
+  readonly collision?: string | ContentCollision;
   /** Paths in its parameters and their values, changed after the copy. */
   readonly params?: { readonly [path: string]: Value };
   /** The baked light of the map it is like (when left out). */
@@ -819,7 +842,7 @@ since = "0.1"
 permission = "content.add"
 contexts = ["content"]
 doc = """A map of the mod's own: the sky, the light and the rules of one of the game's, empty layouts `place()` fills, and \
-the mod's collision (docs/modding/content.md#maps). **Preview**: a map made this way by hand has loaded; made by this call, \
+the mod's collision, made of its model (docs/modding/content.md#maps). **Preview**: a map made this way by hand has loaded; made by this call, \
 a game run has yet to confirm it."""
 params = [{ name = "def", type = "value", doc = "The map: `{ id, like, collision?, params?, bake? }`" }]
 ts = "map(def: ContentMap): string"

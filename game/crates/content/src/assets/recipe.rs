@@ -7,6 +7,8 @@
 //! - `bwav:<loop>:<file>`: a sound made the game's stream ([`super::bwav::from_sound`], after the writer decoded the
 //!   mod's Ogg Vorbis or WAV file and read the game's stream's header).
 //! - `zs:<file>`: a plain file of the mod's served as a zstd frame.
+//! - `collision:<spec, in hex>:<file>`: a map's collision, the mod's `.glb` made a static compound ([`crate::collision`])
+//!   by the game's own ([`crate::collision::TEMPLATE`]); the writer stores it as a zstd frame.
 
 use super::{bntx, ktx2, png};
 
@@ -30,6 +32,13 @@ pub enum Recipe<'a> {
         /// `"game"`, `"none"` or the sample its loop starts at.
         how: &'a str,
         /// The mod's sound, its path in the mod's folder.
+        file: &'a str,
+    },
+    /// A map's collision.
+    Collision {
+        /// What the mod says of it (its JSON, in hex: a recipe's parts are parted by colons).
+        spec: &'a str,
+        /// The mod's model, its path in the mod's folder.
         file: &'a str,
     },
     /// A file of the mod's served as a zstd frame.
@@ -62,6 +71,10 @@ impl<'a> Recipe<'a> {
             let (how, file) = rest.split_once(':')?;
             return Some(Recipe::Bwav { how, file });
         }
+        if let Some(rest) = from.strip_prefix("collision:") {
+            let (spec, file) = rest.split_once(':')?;
+            return Some(Recipe::Collision { spec, file });
+        }
         from.strip_prefix("zs:").map(|file| Recipe::Zs { file })
     }
 
@@ -69,7 +82,10 @@ impl<'a> Recipe<'a> {
     #[must_use]
     pub fn file(&self) -> &'a str {
         match *self {
-            Recipe::Bntx { file, .. } | Recipe::Bwav { file, .. } | Recipe::Zs { file } => file,
+            Recipe::Bntx { file, .. }
+            | Recipe::Bwav { file, .. }
+            | Recipe::Collision { file, .. }
+            | Recipe::Zs { file } => file,
         }
     }
 }
@@ -94,9 +110,33 @@ pub fn make_bntx(rel: &str, bc7: bool, srgb: bool, file: &str, image: &[u8]) -> 
     bntx::from_rgba(name, format, [2, 3, 4, 5], &img.rgba, img.width, img.height).map_err(|e| format!("{file}: {e}"))
 }
 
+/// A collision's recipe for what the mod says of it (JSON) and its model.
+#[must_use]
+pub fn collision(spec: &str, file: &str) -> String {
+    let hex: String = spec.bytes().map(|b| format!("{b:02x}")).collect();
+    format!("collision:{hex}:{file}")
+}
+
+/// A map's collision (`collision:` recipe), of the game's compound and the mod's model. Or why not, naming the file.
+pub fn make_collision(spec: &str, file: &str, template: &[u8], model: &[u8]) -> Result<Vec<u8>, String> {
+    let pairs = spec.as_bytes().chunks(2).map(|c| std::str::from_utf8(c).ok());
+    let text: Option<Vec<u8>> = pairs.map(|c| c.and_then(|c| u8::from_str_radix(c, 16).ok())).collect();
+    let spec = text.and_then(|t| crate::json::parse(&t).ok()).ok_or_else(|| format!("{file}: not a collision's"))?;
+    crate::collision::make(template, &spec, model).map_err(|e| format!("{file}: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_collisions_recipe_says_what_the_mod_says_of_it() {
+        let from = collision(r#"{"map": "M:1"}"#, "maps/a:b.glb");
+        let Some(Recipe::Collision { spec, file }) = Recipe::parse(&from) else { panic!("{from}") };
+        assert_eq!(file, "maps/a:b.glb");
+        assert!(make_collision(spec, file, b"", b"nope").unwrap_err().starts_with("maps/a:b.glb: "));
+        assert_eq!(make_collision("zz", "a.glb", b"", b"").unwrap_err(), "a.glb: not a collision's");
+    }
 
     #[test]
     fn recipes_parse_and_a_plain_path_is_none() {

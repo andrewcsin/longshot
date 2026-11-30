@@ -38,7 +38,7 @@ pub struct Limits {
     pub vertices: usize,
     /// Distinct textures.
     pub textures: usize,
-    /// A texture's side, in pixels.
+    /// A texture's side, in pixels; 0: no texture is read (a shape alone).
     pub side: u32,
     /// Nodes walked (each mesh placement one).
     pub nodes: usize,
@@ -103,6 +103,8 @@ pub struct Part {
     pub alpha: AlphaMode,
     /// [`AlphaMode::Mask`]'s cutoff.
     pub cutoff: f32,
+    /// Its material: an index into [`Model::materials`].
+    pub material: Option<u32>,
 }
 
 /// A model read whole: its vertices, its triangles by part, its textures.
@@ -120,6 +122,8 @@ pub struct Model {
     pub min: [f32; 3],
     /// The greatest corner.
     pub max: [f32; 3],
+    /// The file's materials' names ("" for one without), in its order.
+    pub materials: Vec<String>,
     /// Primitives left out (not triangles).
     pub skipped: usize,
 }
@@ -622,6 +626,9 @@ impl<'a> Reader<'a> {
 
     /// The model's texture of a glTF texture index: its image decoded once.
     fn texture(&mut self, t: usize, external: &mut External<'_>, model: &mut Model) -> Result<Option<u32>, GltfError> {
+        if self.limits.side == 0 {
+            return Ok(None);
+        }
         let tex = self.item("textures", t)?;
         let Some(src) = index(tex, "source")? else { return Ok(None) };
         if let Some(&k) = self.images.get(&src) {
@@ -707,6 +714,9 @@ impl<'a> Reader<'a> {
                 stack.push((c, m));
             }
         }
+        let materials = self.doc.get("materials").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        let name = |m: &Value| m.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+        model.materials = materials.iter().take(self.limits.parts).map(name).collect();
         if !model.vertices.is_empty() {
             let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
             for v in &model.vertices {
@@ -736,11 +746,19 @@ impl<'a> Reader<'a> {
             let attrs = prim.get("attributes").ok_or_else(|| at("no attributes"))?;
             let pos = index(attrs, "POSITION")?.ok_or_else(|| at("no POSITION"))?;
             // (the material: its base colour, texture and alpha)
-            let mut part =
-                Part { first: 0, count: 0, color: [1.0; 4], texture: None, alpha: AlphaMode::Opaque, cutoff: 0.5 };
+            let mut part = Part {
+                first: 0,
+                count: 0,
+                color: [1.0; 4],
+                texture: None,
+                alpha: AlphaMode::Opaque,
+                cutoff: 0.5,
+                material: None,
+            };
             let mut uv_set = 0usize;
             if let Some(mi) = index(prim, "material")? {
                 let mat = self.item("materials", mi)?;
+                part.material = u32::try_from(mi).ok();
                 if let Some(pbr) = mat.get("pbrMetallicRoughness") {
                     if let Some(c) = floats::<4>(pbr, "baseColorFactor")? {
                         part.color = c.map(|v| v.clamp(0.0, 1.0));

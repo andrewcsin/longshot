@@ -405,18 +405,45 @@ keep those to four near each other, the game's counted.
 ```ts
 import { map, place } from "longshot/content";
 
-const cave = map({ id: "Cave", like: "BottomOfTheWell", collision: "maps/cave.bphsc" });
+const cave = map({
+  id: "Cave", like: "BottomOfTheWell",
+  collision: { model: "maps/cave.glb", materials: { Planks: "wood", Ivy: "vines", Leaves: "none" } },
+});
 place({ id: "Torch", map: cave, age: "none", actor: "Obj_Torch_A_01", position: [2, 10, 1] });
 ```
 
 A map of your own has the sky, the light and the rules of one of the game's (`like`), with its baked light, and **empty
-layouts**: what is in it is what you place, your models as actors among it. `collision` is its ground: a static compound
-body (`.bphsc`), which a tool of yours makes (Longshot has none yet); without one the map has no ground. `params` changes
+layouts**: what is in it is what you place, your models as actors among it. `collision` is [its ground](#collision);
+without one the map has none. `params` changes
 its parameters after the copy. It needs an [entrance](#entrances-and-exits) to be reached by. It has no grass ([plants](#plants) of yours apart),
 no height fog and no people's paths of the map it is like: those are tied to that map's ground.
 
 Read from the game's 80 maps. **Preview**: a map put together this way by hand has loaded, drawn and been walked; one made by
 `map()` is yet to be seen.
+
+### Collision
+
+A map's ground is made of your model on the player's PC: a `.glb` (metres, y up, its data in the one file), every triangle of
+it solid. `materials` says what its parts are by the names of the model's materials, and `ground` what the others are:
+
+| | |
+|---|---|
+| `stone` (when left out), `dirt`, `grass`, `sand`, `snow`, `metal`, `wood`, `ice` | the ground's steps, dust and sounds |
+| `ladder`, `vines` | climbed |
+| `none` | not solid: what is only drawn |
+
+A material the model does not have is said in the log, and the collision is not made. The model may be the one you draw, or
+a plainer one of fewer triangles (at most 500,000). Triangles are solid from the side they face (counter-clockwise, as glTF
+has them): give a thin wall both. A triangle over 120 m wide is cut, and corners are kept to a millimetre, within 20 km of
+the map's middle.
+
+`water` is what Link swims in: boxes, `top` the middle of the surface, `size` across, deep and across. The surface you see is
+an actor of the game's placed over it (a water plane of 10 m at scale 1: a scale of `[size / 10, 1, size / 10]`).
+
+It is a compound of the game's own with its ground changed, so it needs nothing but your model. A `.bphsc` of your own making
+may be given in its place. **No navigation mesh and no baked light** are made: characters in such a map walk paths
+([Paths](#paths-and-patrols)), and the light is that of the map it is `like`. **Preview**: grounds made this way by hand have
+been walked, climbed and swum in; one made by `map()` is yet to be seen.
 
 ## Changing the game's placements
 
@@ -1093,8 +1120,8 @@ Not in the game at all yet:
   nodes](behaviour.md#new-nodes) too: each a class of the game's code). A tree reaches your script through your flags
   ([calls and queries](behaviour.md#calling-your-script-from-a-tree)), with one answer for every actor: an answer for
   each actor is not yet ([why](../dev/reference/behaviour-trees.md#calling-a-mods-code-from-a-tree)).
-- A map's collision, navigation mesh and baked light made from your models: `map()` takes a collision file, and the light of a
-  map of the game's.
+- A map's navigation mesh and baked light made from your models: `map()` makes its collision, and takes the light of a map of
+  the game's.
 - More than one path a schedule ([Paths and patrols](#not-yet-for-paths)).
 - Control tags the game has no tag for (`{pause}`, `{name}`), and colours other than the key-word highlight: the numbered
   form (`{tag:...}`) writes any tag the game's own texts use.

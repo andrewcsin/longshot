@@ -18,6 +18,7 @@ use super::declare::{game_name_ok, map_files, map_name_ok, number_list};
 use super::outputs::{Game, OutputError, OutputFile, json_str, numbers, srt_hash, triple};
 use super::{Content, Decl, Kind, cut, place_hash, str_field};
 use crate::byml::{Dict, Document, Node};
+use crate::collision;
 use crate::json::Json;
 
 use std::f64::consts::PI;
@@ -54,13 +55,8 @@ pub(super) fn map_ok(c: &Content, d: &Json) -> R<String> {
     if !str_field(d, "like").is_some_and(game_name_ok) {
         bail!("a map's \"like\" is the game's map whose sky, light and rules it has (Market_Child)");
     }
-    let file = d.get("collision");
-    if file.is_some()
-        && !file
-            .and_then(Json::as_str)
-            .is_some_and(|f| super::declare::file_ok(f) && (f.ends_with(".bphsc") || f.ends_with(".bphsc.zs")))
-    {
-        bail!("a map's \"collision\" is a file of the mod's: a static compound body (.bphsc)");
+    if let Some(of) = d.get("collision") {
+        collision_ok(of)?;
     }
     if d.get("bake").is_some_and(|b| b.as_bool().is_none()) {
         bail!("a map's \"bake\" is true (the baked light of the map it is like, when left out) or false");
@@ -69,6 +65,84 @@ pub(super) fn map_ok(c: &Content, d: &Json) -> R<String> {
         bail!("a map's \"params\" is an object of at most 64 paths of its parameters and their values");
     }
     Ok(format!("{}_{}", c.word, str_field(d, "id").unwrap_or_default()))
+}
+
+/// A map's collision: a file the game reads, or a model and what its parts are.
+fn collision_ok(of: &Json) -> R {
+    let file_ok = super::declare::file_ok;
+    let model = |f: &str| file_ok(f) && f.ends_with(".glb");
+    if let Some(f) = of.as_str() {
+        if !model(f) && !(file_ok(f) && (f.ends_with(".bphsc") || f.ends_with(".bphsc.zs"))) {
+            bail!(
+                "a map's \"collision\" is a model of the mod's (.glb), or a static compound body the game reads (.bphsc), \
+                 or {{ model, ground, materials, water }}"
+            );
+        }
+        return Ok(());
+    }
+    for (k, _) in of.as_object().unwrap_or_default() {
+        if !["model", "ground", "materials", "water"].contains(&k.as_str()) {
+            bail!("a map's collision has \"{}\", which is not one of model, ground, materials, water", cut(k, 40));
+        }
+    }
+    if !str_field(of, "model").is_some_and(model) {
+        bail!("a map's collision's \"model\" is a file of the mod's: a .glb model");
+    }
+    let grounds = || collision::GROUNDS.map(|(n, _)| n).join(", ");
+    if of.get("ground").is_some_and(|g| !g.as_str().is_some_and(|g| collision::ground_of(g).is_some())) {
+        bail!("a map's collision's \"ground\" is one of {}", grounds());
+    }
+    let materials = of.get("materials");
+    if materials.is_some_and(|m| m.as_object().is_none_or(|m| m.len() > 256)) {
+        bail!("a map's collision's \"materials\" is an object of the model's materials' names and their grounds");
+    }
+    for (k, g) in materials.and_then(Json::as_object).unwrap_or_default() {
+        if !g.as_str().is_some_and(|g| g == collision::NO_GROUND || collision::ground_of(g).is_some()) {
+            bail!("a map's collision's material \"{}\" is one of {}, or none", cut(k, 60), grounds());
+        }
+    }
+    let water = of.get("water");
+    if water.is_some_and(|w| w.as_array().is_none_or(|w| w.len() > collision::WATER)) {
+        bail!("a map's collision's \"water\" is a list of at most {} boxes of water", collision::WATER);
+    }
+    for w in water.and_then(Json::as_array).unwrap_or_default() {
+        for (k, _) in w.as_object().unwrap_or_default() {
+            if !["top", "size", "face", "kind"].contains(&k.as_str()) {
+                bail!("a box of water has \"{}\", which is not one of top, size, face, kind", cut(k, 40));
+            }
+        }
+        let sides = w.get("size").and_then(Json::as_array).unwrap_or_default();
+        let positive = sides.iter().all(|v| v.as_f64().is_some_and(|v| v > 0.0));
+        if !number_list(w.get("top"), 3) || !number_list(w.get("size"), 3) || !positive {
+            bail!(
+                "a box of water has \"top\", the middle of its surface ([x, y, z]), and \"size\", its sides ([across, deep, \
+                 across], each above 0)"
+            );
+        }
+        if w.get("face").is_some_and(|f| !f.as_f64().is_some_and(|f| f.abs() <= 360.0)) {
+            bail!("a box of water's \"face\" is the way it is turned, in degrees about y (-360 to 360)");
+        }
+        if w.get("kind").is_some_and(|k| !k.as_str().is_some_and(|k| collision::water_of(k).is_some())) {
+            bail!("a box of water's \"kind\" is \"water\" (when left out), \"lava\" or \"bog\"");
+        }
+    }
+    Ok(())
+}
+
+/// The recipe of a map's collision, or the file it is.
+fn collision_from(e: &Decl, of: &Json) -> String {
+    let file = of.as_str().or_else(|| str_field(of, "model")).unwrap_or_default();
+    if !file.ends_with(".glb") {
+        return if file.ends_with(".zs") { file.to_owned() } else { format!("zs:{file}") };
+    }
+    let mut spec = format!("{{\"map\": \"{}\"", e.name);
+    for key in ["ground", "materials", "water"] {
+        if let Some(v) = of.get(key) {
+            spec.push_str(&format!(", \"{key}\": {}", e.raw(v)));
+        }
+    }
+    spec.push('}');
+    crate::assets::recipe::collision(&spec, file)
 }
 
 /// The maps a declaration is in, by the names the game has for them, a child's first: `<map>_Child` and `<map>_Adult`, or
@@ -436,8 +510,8 @@ pub(super) fn files(c: &Content, g: &Game<'_>) -> Result<Vec<(String, OutputFile
             out.push((format!("romfs/Banc/{name}/{name}_{layer}.bcett.byml.zs"), made(root)?));
         }
         // its collision: the mod's
-        if let Some(file) = str_field(&e.json, "collision") {
-            let from = if file.ends_with(".zs") { file.to_owned() } else { format!("zs:{file}") };
+        if let Some(of) = e.json.get("collision") {
+            let from = collision_from(e, of);
             out.push((
                 format!("romfs/Phive/StaticCompoundBody/{name}/{name}.Nin_Ounce_NVN2.bphsc.zs"),
                 OutputFile::Copy { from },
@@ -582,6 +656,13 @@ mod tests {
         let main = root.get("Banc").and_then(|b| b.get("Main")).and_then(Node::text).map(str::to_owned);
         assert_eq!(main, Some(format!("Work/Banc/Scene/{map}/{map}.bcett.json")));
         assert_eq!(made[3].1, OutputFile::Copy { from: "zs:maps/cave.bphsc".to_owned() });
+        // of a model
+        let def = br#"{"id": "Hall", "like": "Market_Child", "collision": {"model": "hall.glb", "materials": {"F": "wood"}}}"#;
+        let hall = c.declare("map", def).unwrap();
+        let made = files(&c, &Game::default()).unwrap();
+        let OutputFile::Copy { from } = &made.last().unwrap().1 else { panic!() };
+        let spec = format!(r#"{{"map": "{hall}", "materials": {{"F": "wood"}}}}"#);
+        assert_eq!(*from, crate::assets::recipe::collision(&spec, "hall.glb"));
     }
 
     #[test]
@@ -590,6 +671,22 @@ mod tests {
         let cases = [
             ("map", r#"{"id": "A", "like": "a map"}"#, "\"like\" is the game's map"),
             ("map", r#"{"id": "A", "like": "M", "collision": "a.bin"}"#, "a static compound body"),
+            ("map", r#"{"id": "A", "like": "M", "collision": {"model": "a.obj"}}"#, "a .glb model"),
+            (
+                "map",
+                r#"{"id": "A", "like": "M", "collision": {"model": "a.glb", "ground": "cheese"}}"#,
+                "one of stone, dirt",
+            ),
+            (
+                "map",
+                r#"{"id": "A", "like": "M", "collision": {"model": "a.glb", "materials": {"F": "cheese"}}}"#,
+                "material \"F\" is one of",
+            ),
+            (
+                "map",
+                r#"{"id": "A", "like": "M", "collision": {"model": "a.glb", "water": [{"top": [0, 0, 0]}]}}"#,
+                "\"top\", the middle of its surface",
+            ),
             ("entrance", r#"{"id": "A", "map": "M"}"#, "\"position\" is [x, y, z]"),
             ("entrance", r#"{"id": "A", "map": "F/M", "position": [0, 0, 0]}"#, "\"map\" is a map's name"),
             ("exit", r#"{"id": "A", "map": "M", "center": [0, 0, 0], "size": [1, 0, 1], "to": ":B"}"#, "each above 0"),

@@ -161,7 +161,9 @@ mod imp {
         tie(cmd);
         // (the game confined by the builder: crate::sandbox_linux, the private folders below Landlock ABI 9; a start
         // that fails with it is tried once more without, its files then open and the game's seccomp alone)
-        let mut sandbox = crate::sandbox_linux::confine(cmd);
+        // (its settings file the channel's choice, made ready once: crate::settings_folder)
+        let settings = start.lock().unwrap_or_else(std::sync::PoisonError::into_inner).settings.clone();
+        let mut sandbox = crate::sandbox_linux::confine(cmd, settings.as_deref());
         for note in sandbox.iter().flat_map(|s| s.notes.iter()) {
             tracing::info!("{note}");
         }

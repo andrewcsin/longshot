@@ -34,28 +34,15 @@ MAIN = r'''
 #include <string.h>
 #include "hos_paths.h"   /* (first of the game's: windows.h, host/posix's on Linux) */
 #include "options_path.h"
-#include "hos_atomic_file.h"
+#include "hos_atomic_file.h"   /* (recover_writes' hos_atomic_remove_stale) */
 #ifdef _WIN32
 #define SEP '\\'
 #define SEP_S "\\"
 #else
-#include <signal.h>
-#include <unistd.h>
 #define SEP '/'
 #define SEP_S "/"
 #endif
 const char *hos_user_dir;
-static long kill_step, steps;
-/* (the helper's kill points, as tests/settings_atomic_test.c: HOS_AF_STEP is defined on the compile line) */
-void hos_test_step(const char *what) {
-    (void)what;
-    if (++steps != kill_step) return;
-#ifdef _WIN32
-    TerminateProcess(GetCurrentProcess(), 137);
-#else
-    kill(getpid(), SIGKILL);
-#endif
-}
 void hos_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); printf("log: "); vprintf(fmt, ap); printf("\n"); va_end(ap); }
 /* (the builder's hello, game/game.h: T_SAID its "settings", asked once) */
 static int asked;
@@ -68,7 +55,6 @@ int game_builder_said(const char *key, char *out, size_t cap) {
 }
 @RECOVER@
 int main(int argc, char **argv) {
-    if (getenv("T_KILL")) kill_step = atol(getenv("T_KILL"));
     hos_user_dir = getenv("T_USER");
     (void)argc, (void)argv;
     hos_options_choose();
@@ -100,19 +86,16 @@ def main():
     a = p.parse_args()
     cc = shutil.which(a.cc) or shutil.which("clang") or a.cc
     if not (ROOT / "host" / "hos_atomic_file.h").exists():   # (a tree from before the change: nothing here to kill)
-        raise SystemExit("test_options_path: host/hos_atomic_file.h is not there: the options' one-time copy and the start's clean-up do not use it")
+        raise SystemExit("test_options_path: host/hos_atomic_file.h is not there: the start's clean-up does not use it")
     with tempfile.TemporaryDirectory(prefix="longshot-options-path-") as tmp:
         tmp = Path(tmp)
         (tmp / "main.c").write_text(MAIN.replace("@RECOVER@", recover_writes_text()))
-        # (the helper's kill points call the program's hos_test_step: options_path.c is compiled with the hook, as the game with none)
-        (tmp / "step.h").write_text('void hos_test_step(const char *what);\n#define HOS_AF_STEP(what) hos_test_step(what)\n')
-        hook = ["-include", str(tmp / "step.h")]
         built = tmp / EXE
         if WINDOWS:
-            subprocess.run([cc, "-std=gnu11", "-I", str(ROOT / "host"), "-I", str(ROOT / "game"), "-Wall", "-Wextra", "-Werror", *hook,
+            subprocess.run([cc, "-std=gnu11", "-I", str(ROOT / "host"), "-I", str(ROOT / "game"), "-Wall", "-Wextra", "-Werror",
                             str(ROOT / "host" / "options_path.c"), str(tmp / "main.c"), "-o", str(built)], check=True)
         else:
-            inc = ["-std=gnu11", "-I", str(ROOT / "host" / "posix"), "-I", str(ROOT / "host"), "-I", str(ROOT / "game"), *hook]
+            inc = ["-std=gnu11", "-I", str(ROOT / "host" / "posix"), "-I", str(ROOT / "host"), "-I", str(ROOT / "game")]
             obj = tmp / "options_path.o"   # (no warning in it; the shim is built as the game builds it)
             subprocess.run([cc, *inc, "-Wall", "-Wextra", "-Werror", "-c", str(ROOT / "host" / "options_path.c"), "-o", str(obj)],
                            check=True)
@@ -132,7 +115,7 @@ def main():
 
         def run(game, *args, recover=False, **env):
             e = {k: v for k, v in os.environ.items()
-                 if k not in ("HOS_OPTIONS_FILE", "LONGSHOT_PROFILE", "T_SAID", "T_RECOVER", "T_KILL", "T_USER")}
+                 if k not in ("HOS_OPTIONS_FILE", "LONGSHOT_PROFILE", "T_SAID", "T_RECOVER", "T_USER")}
             if recover:
                 e["T_RECOVER"] = "1"
             e.update(env)

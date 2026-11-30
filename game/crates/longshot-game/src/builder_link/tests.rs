@@ -128,23 +128,38 @@ fn the_game_uses_what_hello_says_the_builder_decided() {
             "landlock": 9,
             "private": [6, 1],
         });
-        b.say(&json!({"id": 1, "ok": true, "result": {"v": 1, "builder": "test", "ops": ["hello"], "start": start}}));
+        b.say(&json!({"id": 1, "ok": true, "result": {"v": 2, "builder": "test", "ops": ["hello"], "start": start}}));
         b
     });
     let link = Link::connect(game_rd, game_wr).expect("hello answered");
     let _b = builder.join().unwrap();
-    assert_eq!(link.said("settings").as_deref(), Some("/p/settings/settings.toml"));
-    assert_eq!(link.said("user").as_deref(), Some(r"C:\Users\a\AppData\Roaming\Longshot"));
-    assert_eq!(link.said("note").as_deref(), Some("sandbox: one\nsandbox: two"));
-    assert_eq!(link.said("needs").as_deref(), Some(r"C:\Games\Longshot|C:\Games\Longshot\data\image.bin"));
-    assert_eq!(link.said("landlock").as_deref(), Some("9"));
-    assert_eq!(link.said("private").as_deref(), Some("6 1"));
+    let said = |k: &str| link.said(k).map(|b| String::from_utf8(b).unwrap());
+    assert_eq!(said("settings").as_deref(), Some("/p/settings/settings.toml"));
+    assert_eq!(said("user").as_deref(), Some(r"C:\Users\a\AppData\Roaming\Longshot"));
+    assert_eq!(said("note").as_deref(), Some("sandbox: one\nsandbox: two"));
+    assert_eq!(said("needs").as_deref(), Some(r"C:\Games\Longshot|C:\Games\Longshot\data\image.bin"));
+    assert_eq!(said("landlock").as_deref(), Some("9"));
+    assert_eq!(said("private").as_deref(), Some("6 1"));
     assert_eq!(link.said("saves"), None, "a key the builder did not say");
     // (one of another kind is none, and a hello with no start says nothing)
     assert_eq!(super::said_text(&json!({"landlock": "9", "note": [1]}), "landlock"), None);
     assert_eq!(super::said_text(&json!({"note": [1]}), "note"), None);
+    // (a path of bytes that are no UTF-8, as the builder says it on Linux: its bytes)
+    assert_eq!(super::said_text(&json!({"settings": [47, 255, 47]}), "settings"), Some(vec![47, 255, 47]));
+    assert_eq!(super::said_text(&json!({"settings": [256]}), "settings"), None);
     let (plain, _b) = linked(&["hello"]);
     assert_eq!(plain.said("settings"), None);
+    // (a builder whose hello says no start, an older one, is refused: the game never plays on defaults it guessed)
+    let ((game_rd, game_wr), (builder_rd, builder_wr)) = pair();
+    let mut b = FakeBuilder { from_game: frame::MessageReader::new(builder_rd, false), to_game: builder_wr };
+    let builder = std::thread::spawn(move || {
+        b.next();
+        b.say(&json!({"id": 1, "ok": true, "result": {"v": 2, "builder": "test", "ops": ["hello"]}}));
+        b
+    });
+    let refused = Link::connect(game_rd, game_wr).unwrap_err();
+    assert!(refused.contains("said no start"), "{refused}");
+    let _b = builder.join().unwrap();
 }
 
 #[test]
@@ -216,19 +231,19 @@ fn the_settings_file_written_before_game_init_goes_through_the_builder() {
         super::testing::FakeBuilder { from_game: frame::MessageReader::new(builder_rd, false), to_game: builder_wr };
     let builder = std::thread::spawn(move || {
         assert_eq!(b.next()["op"], "hello");
-        b.say(&json!({"id": 1, "ok": true, "result": {"v": 1, "builder": "test", "ops": all_ops()}}));
+        // (the file the builder chose and writes: the one its hello said)
+        let start = json!({"settings": "/l87-no-such-profile/settings/settings.toml"});
+        b.say(&json!({"id": 1, "ok": true, "result": {"v": 2, "builder": "test", "ops": all_ops(), "start": start}}));
         let w = b.next();
         b.say(&json!({"id": w["id"], "ok": true, "result": {}}));
         w
     });
-    let profile = std::path::Path::new("/l87-no-such-profile");
-    // SAFETY: this process runs this test alone.
-    #[allow(unsafe_code)]
-    unsafe {
-        std::env::set_var("LONGSHOT_PROFILE", profile);
-    }
-    let file = profile.join("settings").join("settings.toml");
-    let got = settings_write(&file, "vsync = 1\n");
+    let file = std::path::Path::new("/l87-no-such-profile/settings/settings.toml");
+    assert!(
+        settings_write(std::path::Path::new("/l87-other/settings.toml"), "x").is_none(),
+        "another file: the game's"
+    );
+    let got = settings_write(file, "vsync = 1\n");
     assert!(matches!(got, Some(Ok(()))), "written by the game itself, not the builder: {got:?}");
     let w = builder.join().unwrap();
     assert_eq!((w["op"].as_str(), w["args"]["text"].as_str()), (Some("settings_write"), Some("vsync = 1\n")));
@@ -326,7 +341,7 @@ fn the_mods_tab_s_builder_is_the_run_s_channel() {
         super::testing::FakeBuilder { from_game: frame::MessageReader::new(builder_rd, false), to_game: builder_wr };
     let builder = std::thread::spawn(move || {
         assert_eq!(b.next()["op"], "hello");
-        b.say(&json!({"id": 1, "ok": true, "result": {"v": 1, "builder": "test", "ops": all_ops()}}));
+        b.say(&json!({"id": 1, "ok": true, "result": {"v": 2, "builder": "test", "ops": all_ops(), "start": {}}}));
         b
     });
     assert!(super::start().is_some(), "the channel opened");

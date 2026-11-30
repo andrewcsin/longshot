@@ -1170,7 +1170,9 @@ mod os {
 
         // the plan (the builder's own: no run of the game's program before the game's)
         let began = std::time::Instant::now();
-        let plan = super::gather::plan_for(cmd)?;
+        // (its settings file the channel's choice, made ready once: crate::settings_folder)
+        let settings = start_said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).settings.clone();
+        let plan = super::gather::plan_for(cmd, settings.as_deref())?;
         if let Some(why) = &plan.fail {
             return Err(why.clone());
         }

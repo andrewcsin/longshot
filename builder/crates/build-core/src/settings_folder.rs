@@ -1,17 +1,20 @@
-//! The game's settings file and its folder, made ready by the builder before it starts the game in its sandbox
-//! (docs/dev/reference/sandbox.md): host/options_path.c's choice of the file (`hos_options_choose`) and the moves it
-//! makes once, done here, where the player's folders can still be written. The confined game then finds every file in
-//! place and repeats nothing (its own moves find their files there already).
+//! The game's settings file and its folder, chosen and made ready by the builder before it starts the game
+//! (docs/dev/reference/sandbox.md), where the player's folders can still be written, once a start
+//! ([`for_command`]): the game is told the file in its channel's `hello` (crate::channel::Start) and chooses, moves
+//! and copies nothing itself (host/options_path.c); the sandbox's plan takes the same file from the Start.
 //!
 //! - A profile's (`LONGSHOT_PROFILE`): `<profile>/settings/settings.toml`, the folder made; an older Longshot's
 //!   `settings.ini` at the profile's top moved into `settings/` once, when neither `settings.toml` nor
 //!   `settings/settings.ini` is there (moved, else copied and the old one kept).
 //! - None (a developer's game folder, a test): the game folder's `settings/settings.toml` (`config/` organized), the
 //!   folder made; a `settings.toml` or `settings.ini` beside the game, from before the folder, moved in once.
+//!
+//! A write that fails here (a profile that cannot be written) is let go: the game then finds no file, plays at its
+//! defaults, and the builder's `settings_write` says the error at the first save.
 
 use std::path::{Path, PathBuf};
 
-/// The game folder's settings folder without a profile (host/options_path.c `settings_folder`; `config` organized).
+/// The game folder's settings folder without a profile (`config` organized).
 pub fn game_folder_dir(game: &Path, organized: bool) -> PathBuf {
     game.join(if organized { "config" } else { "settings" })
 }
@@ -28,7 +31,7 @@ fn move_in(from: &Path, to: &Path) {
     }
 }
 
-/// The settings file the game will choose, its folder made and its one-time moves done (`hos_options_choose`).
+/// The settings file, its folder made and its one-time moves done.
 /// `profile` is `LONGSHOT_PROFILE`'s value (made whole against `cwd`, as the game's relative path would be).
 pub fn choose(profile: Option<&Path>, game: &Path, organized: bool, cwd: &Path) -> PathBuf {
     if let Some(profile) = profile.filter(|p| !p.as_os_str().is_empty()) {
@@ -52,21 +55,29 @@ pub fn choose(profile: Option<&Path>, game: &Path, organized: bool, cwd: &Path) 
     dir.join("settings.toml")
 }
 
+/// The game folder of the program `program` (made whole against `cwd`; Linux: links followed, as /proc/self/exe is):
+/// its own folder, or the one above an older folder's `bin/` that has the image beside it (host/hos_paths.h
+/// `hos_game_path_a`). One rule for both systems.
+pub fn game_of(program: &Path, cwd: &Path) -> Option<PathBuf> {
+    let exe = cwd.join(program);
+    // (Windows: no \\?\ form, which the game's paths never have)
+    let exe = if cfg!(windows) { exe } else { exe.canonicalize().unwrap_or(exe) };
+    let dir = exe.parent()?;
+    let up = dir.parent().filter(|up| {
+        dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+            && (up.join("image.bin").exists() || up.join("data/image.bin").exists())
+    });
+    Some(up.unwrap_or(dir).to_path_buf())
+}
+
 /// The settings file of the game `cmd` starts, chosen ([`choose`]: its folder made, its one-time moves done) and the
-/// game folder's settings from before carried into it ([`carry`]): what the builder tells the game in `hello`
-/// (crate::channel::Start), so the game chooses, moves and carries nothing itself (host/options_path.c). The game
-/// folder is the program's (the one above an older folder's `bin/`, host/hos_paths.h), `LONGSHOT_PROFILE` the
-/// game's environment's.
+/// game folder's settings from before carried into it ([`carry`]), once a start: what the builder tells the game in
+/// `hello` and its sandbox's plan takes (crate::channel::Start). The game folder is [`game_of`]'s, `LONGSHOT_PROFILE`
+/// the game's environment's.
 pub fn for_command(cmd: &std::process::Command) -> Option<PathBuf> {
     let builder_cwd = std::env::current_dir().ok()?;
     let cwd = cmd.get_current_dir().map_or_else(|| builder_cwd.clone(), |d| builder_cwd.join(d));
-    let exe = cwd.join(cmd.get_program());
-    let mut game = exe.parent()?.to_path_buf();
-    if game.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin"))
-        && let Some(up) = game.parent().filter(|up| up.join("image.bin").exists() || up.join("data/image.bin").exists())
-    {
-        game = up.to_path_buf();
-    }
+    let game = game_of(Path::new(cmd.get_program()), &cwd)?;
     let organized = crate::game_layout::organized(&game);
     let set = cmd.get_envs().find(|(k, _)| *k == "LONGSHOT_PROFILE").map(|(_, v)| v.map(std::ffi::OsStr::to_owned));
     let profile = set.unwrap_or_else(|| std::env::var_os("LONGSHOT_PROFILE")).filter(|p| !p.is_empty());
@@ -90,8 +101,7 @@ fn language_line(text: &str) -> Option<&str> {
 }
 
 /// The game folder's settings from before copied once into the settings folder's old file, where the game reads them
-/// into `file` (host/options_path.c `hos_options_carry`, which the confined game could no longer do: its settings
-/// folder is read alone): `settings/settings.ini` of a profile, `longshot_options.ini` of the game folder's own
+/// into `file` (game/crates/longshot-game settings_file's old files): `settings/settings.ini` of a profile, `longshot_options.ini` of the game folder's own
 /// folder; only when `file` holds no settings and the old file is not there, from the game folder's
 /// `longshot_options.ini` (`config/settings.ini` organized) when that has a setting. Whole or not at all.
 pub fn carry(file: &Path, profile: bool, game: &Path, organized: bool) {

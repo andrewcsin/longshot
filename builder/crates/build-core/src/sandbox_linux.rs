@@ -1156,11 +1156,18 @@ fn nup_named(index: &Path) -> Option<PathBuf> {
     (!path.contains(&0)).then(|| PathBuf::from(OsString::from_vec(path)))
 }
 
-/// The input for a game started as `program` with `args` in `cwd` with `env`, the folders and files the game writes
-/// made first (host/sandbox_linux.c hos_sandbox_start and what host/hos_main.c makes before it). Notes for the log
+/// The input for a game started as `program` with `args` in `cwd` with `env`, its settings file `settings` (the
+/// builder's choice, crate::channel::Start's, made ready by crate::settings_folder; `None` none), the folders and files
+/// the game writes made first (host/sandbox_linux.c hos_sandbox_start and what host/hos_main.c makes before it). Notes for the log
 /// beside.
 #[must_use]
-pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Input, Vec<String>) {
+pub fn gather(
+    env: &Env,
+    program: &Path,
+    args: &[OsString],
+    cwd: &Path,
+    settings: Option<&Path>,
+) -> (Input, Vec<String>) {
     let mut notes = Vec::new();
     let mut i = Input::default();
     let exe = program.canonicalize().unwrap_or_else(|_| program.to_path_buf());
@@ -1236,17 +1243,15 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
     if let Some(data) = i.xdg_data_home.as_ref().filter(|d| d.join("longshot").is_dir()) {
         let _ = std::fs::create_dir_all(data.join("longshot/nfc"));
     }
-    // (the settings' own folder, made and its one-time moves and carry done here, as host/options_path.c would:
-    // crate::settings_folder. A profile's is read alone: its file is the builder's to write (the channel's
-    // settings_write), and nothing else of the game's goes there. Without a profile the game writes the game folder's
-    // file itself, beside itself then moved over: its folder written)
-    let file = crate::settings_folder::choose(profile.as_deref(), &game, i.organized, cwd);
-    crate::settings_folder::carry(&file, profile.is_some(), &game, i.organized);
-    let settings_dir = file.parent().map_or_else(|| game.clone(), Path::to_path_buf);
-    let settings = profile.is_some().then(|| file.clone());
-    if is_dir(&settings_dir) {
-        if profile.is_some() { i.read_only.push(settings_dir) } else { i.writable.push(settings_dir) }
+    // (the settings' own folder, made ready by the builder before (crate::settings_folder, once a start). A profile's
+    // is read alone: its file is the builder's to write (the channel's settings_write), and nothing else of the game's
+    // goes there. Without a profile the game writes the game folder's file itself, beside itself then moved over: its
+    // folder written)
+    let settings_dir = settings.and_then(Path::parent).map(Path::to_path_buf);
+    if let Some(dir) = settings_dir.filter(|d| is_dir(d)) {
+        if profile.is_some() { i.read_only.push(dir) } else { i.writable.push(dir) }
     }
+    let settings = settings.filter(|_| profile.is_some()).map(Path::to_path_buf);
     // (the profile's list, read alone: its switches, order and grants are the builder's to write (the channel's
     // set_mods), so a game taken over cannot switch a mod on for the next start behind the player)
     if let Some(list) = part("profile.json") {
@@ -1447,7 +1452,7 @@ pub fn landlock_abi() -> i32 {
 /// exec `cmd`'s child makes the private folders (below ABI 9), sets no_new_privs and restricts itself. `None`: not
 /// confined (off, no Landlock, or a failure), the reason in the log; the game then adds only its seccomp filter.
 #[must_use]
-pub fn confine(cmd: &mut std::process::Command) -> Option<Confinement> {
+pub fn confine(cmd: &mut std::process::Command, settings: Option<&Path>) -> Option<Confinement> {
     // (the environment as the game will have it, finished by crate::game_env: the file of switches' lines in it)
     let env = env_of(cmd);
     if mode_of(var(&env, "HOS_SANDBOX")) == Mode::Off {
@@ -1464,7 +1469,7 @@ pub fn confine(cmd: &mut std::process::Command) -> Option<Confinement> {
         );
         return None;
     }
-    match prepare(cmd, &env, &args, abi) {
+    match prepare(cmd, &env, &args, abi, settings) {
         Ok(c) => Some(c),
         Err(e) => {
             tracing::warn!(
@@ -1476,14 +1481,20 @@ pub fn confine(cmd: &mut std::process::Command) -> Option<Confinement> {
 }
 
 #[allow(unsafe_code)]
-fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i32) -> Result<Confinement, String> {
+fn prepare(
+    cmd: &mut std::process::Command,
+    env: &Env,
+    args: &[OsString],
+    abi: i32,
+    settings: Option<&Path>,
+) -> Result<Confinement, String> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::process::CommandExt;
     let program = PathBuf::from(cmd.get_program());
     let cwd = cmd.get_current_dir().map_or_else(|| std::env::current_dir().unwrap_or_default(), Path::to_path_buf);
     let mut notes = Vec::new();
-    let (mut input, more) = gather(env, &program, args, &cwd);
+    let (mut input, more) = gather(env, &program, args, &cwd, settings);
     notes.extend(more);
     let tmp = private_tmp();
     input.tmp.clone_from(&tmp);
@@ -1779,6 +1790,21 @@ impl Confinement {
 
 #[cfg(test)]
 mod tests {
+    /// [`super::gather`] with the settings file the builder would choose for it (crate::settings_folder), as a start's.
+    fn gathered(
+        env: &super::Env,
+        program: &std::path::Path,
+        args: &[std::ffi::OsString],
+        cwd: &std::path::Path,
+    ) -> (super::Input, Vec<String>) {
+        let profile = super::var(env, "LONGSHOT_PROFILE").map(std::path::PathBuf::from);
+        let game = crate::settings_folder::game_of(program, cwd).unwrap();
+        let organized = crate::game_layout::organized(&game);
+        let file = crate::settings_folder::choose(profile.as_deref(), &game, organized, cwd);
+        crate::settings_folder::carry(&file, profile.is_some(), &game, organized);
+        super::gather(env, program, args, cwd, Some(&file))
+    }
+
     #[test]
     fn the_audio_sockets_are_found_in_a_runtime_folder_of_thousands() {
         let root = std::env::temp_dir().join(format!("l-sbx-rt-{}", std::process::id()));
@@ -2113,7 +2139,7 @@ mod tests {
         env.insert("LONGSHOT_PROFILE".into(), profile.clone().into());
         let cache = home.join(".cache/longshot/longshot-builder/shaders/s1/nv");
         env.insert("LONGSHOT_SHADER_CACHE".into(), cache.clone().into());
-        let (i, _) = gather(&env, &game.join("longshot-game-process"), &[], &game);
+        let (i, _) = gathered(&env, &game.join("longshot-game-process"), &[], &game);
         let game = game.canonicalize().unwrap();
         assert_eq!(i.game_dir.as_deref(), Some(game.as_path()));
         assert!(
@@ -2177,7 +2203,7 @@ mod tests {
             (game.canonicalize().unwrap(), new, env)
         };
         let _ = std::fs::remove_dir_all(&root);
-        let start = |game: &Path, env: &Env| gather(env, &game.join("longshot-game-process"), &[], game);
+        let start = |game: &Path, env: &Env| gathered(env, &game.join("longshot-game-process"), &[], game);
         let written = |i: &Input, p: &Path| served_roots(i).iter().any(|(a, q, _)| *a == Access::Write && q == p);
 
         // (saves there: kept, served as the user folder, said, and the note)
@@ -2247,7 +2273,7 @@ mod tests {
         std::os::unix::fs::symlink(&real, game.join("user")).unwrap();
         let mut env = Env::new();
         env.insert("HOME".into(), home.clone().into());
-        let (i, _) = gather(&env, &game.join("longshot-game-process"), &[], &game);
+        let (i, _) = gathered(&env, &game.join("longshot-game-process"), &[], &game);
         let (game, real) = (game.canonicalize().unwrap(), real.canonicalize().unwrap());
         let link = game.join("user");
         assert_eq!(i.user_dirs, vec![real.clone(), link.clone()], "the real folder and the link's spelling");
@@ -2321,7 +2347,7 @@ mod tests {
         env.insert("LONGSHOT_SHADER_STORE".into(), game.clone().into());
         env.insert("RX_VK_DUMP".into(), game.join("dumps").into());
         env.insert("LONGSHOT_SHADER_CACHE".into(), above.clone().into());
-        let (i, notes) = gather(&env, &game.join("longshot-game-process"), &[], &game);
+        let (i, notes) = gathered(&env, &game.join("longshot-game-process"), &[], &game);
         assert!(i.shader_store.is_none(), "the store at the game folder");
         let roots = served_roots(&i);
         for (a, p, _) in &roots {
@@ -2373,7 +2399,7 @@ mod tests {
         ] {
             env.insert(k.into(), v.into());
         }
-        let (i, _) = gather(&env, &game.join("longshot-game-process"), &[], &game);
+        let (i, _) = gathered(&env, &game.join("longshot-game-process"), &[], &game);
         let (r, _) = rules(&i, u64::MAX);
         for at in [format!("{h}/secret"), format!("{}/x", root.display()), "/x".into(), "/home/x".into()] {
             assert!(!allows(&r, &at, FS_READ_FILE) && !allows(&r, &at, W), "{at}");
@@ -2410,7 +2436,7 @@ mod tests {
             for (k, v) in resolved.set {
                 env.insert(k.into(), v.into());
             }
-            let (i, _) = gather(&env, &program, &[], &game);
+            let (i, _) = gathered(&env, &program, &[], &game);
             rules(&i, u64::MAX).0
         };
         std::fs::write(profile.join("longshot_env.txt"), "RX_VK_NOOPT=1\n").unwrap();

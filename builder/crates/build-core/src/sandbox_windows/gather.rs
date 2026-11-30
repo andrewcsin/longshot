@@ -351,9 +351,10 @@ fn never_of(env: &Env) -> Vec<String> {
     .collect()
 }
 
-/// The plan for the game `cmd` starts: what it is given and how, the folders and files the game would make at its
-/// start made first. `Err` why the game cannot be confined.
-pub(crate) fn plan_for(cmd: &std::process::Command) -> Result<Plan, String> {
+/// The plan for the game `cmd` starts, its settings file `settings` (the builder's choice, crate::channel::Start's,
+/// made ready once by crate::settings_folder; `None` none): what it is given and how, the folders and files the game
+/// would make at its start made first. `Err` why the game cannot be confined.
+pub(crate) fn plan_for(cmd: &std::process::Command, settings: Option<&Path>) -> Result<Plan, String> {
     let builder_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let cwd = cmd.get_current_dir().map_or_else(|| builder_cwd.clone(), |d| builder_cwd.join(d));
     let (game, program_dir) = game_of(Path::new(cmd.get_program()));
@@ -384,10 +385,8 @@ pub(crate) fn plan_for(cmd: &std::process::Command) -> Result<Plan, String> {
     // (the files the game writes at the top of folders it may not write, made first: the settings, the profile's
     // profile.json, the items journal; and the profile's trust.json, which it reads)
     let profile = env.get("LONGSHOT_PROFILE").map(PathBuf::from);
-    let options = crate::settings_folder::choose(profile.as_deref(), Path::new(&game), organized, &cwd);
-    crate::settings_folder::carry(&options, profile.is_some(), Path::new(&game), organized);
     // (settings.toml made empty: the game reads an empty one as none, and an older Longshot's file beside it into it)
-    prepare_file(options.to_str(), "");
+    prepare_file(settings.and_then(Path::to_str), "");
     let mods_list = profile_part(&env, "profile.json", &cwd);
     let trust = profile_part(&env, "trust.json", &cwd);
     if let Some(u) = &user {
@@ -406,7 +405,7 @@ pub(crate) fn plan_for(cmd: &std::process::Command) -> Result<Plan, String> {
         );
     }
     let local = env.get("LOCALAPPDATA").map(str::to_owned);
-    let settings_dir = settings_folder_of(&options).filter(|d| is_dir(Some(d)));
+    let settings_dir = settings.and_then(settings_folder_of).filter(|d| is_dir(Some(d)));
     let mods_dir = profile_part(&env, "mods", &cwd).filter(|d| is_dir(Some(d)));
     let dev_list = env.get("LONGSHOT_DEV_MODS"); // (the development mods' folders, read: four at most)
     let dev_mods = dev_list

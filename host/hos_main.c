@@ -283,8 +283,7 @@ static void call_guest(Ctx *c, uint64_t addr, uint64_t sp, const char *what) {
 /* (longshot) Saves live outside the game folder, so a rebuilt or updated game folder still finds them: on Linux in
    $XDG_DATA_HOME/longshot (~/.local/share/longshot); on Windows in %APPDATA%\Longshot, the folder the Longshot Launcher gives
    every build as --user (LongshotLauncher Core/Saves.cs LongshotRoot), so a game started by itself (RecompLauncher, a shortcut)
-   keeps the same saves. The settings stay where options_path.c puts them (the game folder's longshot_options.ini, which
-   RecompLauncher writes, when there is no --user).
+   keeps the same saves. The settings file is the one the builder chose and said in its hello (host/options_path.c).
    A user/ folder beside the executable from before is moved there the first time, entry by entry: each copied whole into the
    new place, then all renamed to their names, then the move committed, and only then the old entries deleted, so a start cut
    at any point (the PC lost power, the game killed) leaves every save in the place the next start uses (see SAVES_MOVING).
@@ -778,10 +777,17 @@ static int narrow_paths_ok(int argc, char **argv) {
 /* (longshot) The game process runs only as the builder's child: the builder (Longshot.exe, Longshot) is the game,
    and gives the process it starts its channel (host/builder_channel.h). Started any other way (a player opening the game
    folder's longshot-game, a script), it says so and ends with 1, before it starts anything: a message box on
-   Windows, SDL's on Linux (none headless), and stderr. Windows' confined game, started by the sandbox's first process,
-   is the one other start (docs/dev/reference/sandbox.md). docs/dev/reference/build.md, "Only the builder starts the game" */
+   Windows, SDL's on Linux (none headless), and stderr. With the channel its hello is said at once, and a builder that
+   refuses it or says no start (what it decided: the settings file, the sandbox's word; an older builder) ends the start
+   too: the game never works those out itself (game/game.h game_builder_started). A process in an AppContainer that is not
+   Longshot's (the Test Farm's) is the one other start (docs/dev/reference/sandbox.md). docs/dev/reference/build.md,
+   "Only the builder starts the game" */
 static int started_by_builder(void) {
-    if (bc_claim() == 1) return 1;
+    if (bc_claim() == 1) {
+        if (game_builder_started()) return 1;
+        fprintf(stderr, "longshot: the builder's channel could not be used (the line above says why): the game does not start\n");
+        return 0;
+    }
 #ifdef _WIN32
     if (hos_sandbox_in_container()) return 1;
     MessageBoxW(NULL,
@@ -869,8 +875,8 @@ static int game_main(int argc, char **argv) {
         if (code >= 0) return code;
     }
 #endif
-    /* (the settings file, the profile's: chosen before the renderer reads it; Linux's main chose it already:
-       host/options_path.c) */
+    /* (the settings file the builder chose, from its hello: taken before the renderer reads it; Linux's main took it
+       already: host/options_path.c) */
     hos_options_choose();
 #ifdef _WIN32
     // doc: docs/dev/reference/sandbox.md#windows

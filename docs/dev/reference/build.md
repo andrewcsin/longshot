@@ -470,8 +470,8 @@ stream as its header then its payload. A frame that breaks the rules (another ty
 flag, a length that is not what came, a datagram cut) or a message over 1 MiB closes the channel. The messages:
 
 ```text
-game    {"id":1,"op":"hello","v":1}
-builder {"id":1,"ok":true,"result":{"v":1,"builder":"<stamp>","ops":["hello","profile","set_mods","restart","cancel", ...],"start":{...}}}
+game    {"id":1,"op":"hello","v":2}
+builder {"id":1,"ok":true,"result":{"v":2,"builder":"<stamp>","ops":["hello","profile","set_mods","restart","cancel", ...],"start":{...}}}
 game    {"id":2,"op":"set_mods","args":{"mods":[{"id":"a","on":false}]}}
 builder {"id":2,"ok":true,"result":{}}
 builder {"id":3,"ok":false,"code":"refused","text":"..."}
@@ -479,7 +479,7 @@ builder {"event":"profile_changed"}
 builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
 ```
 
-- The first request is `hello` (`v` the version the game speaks, 1; `id` optional): its answer has the version, the
+- The first request is `hello` (`v` the version the game speaks, 2; `id` optional): its answer has the version, the
   builder's stamp and `ops`, the built-in ops and the ones the hook serves, and `start`, what the builder decided for
   this start (`build_core::channel::Start`), so the game works none of it out again: `settings` (the settings file,
   `build_core::settings_folder`: the profile's `settings/settings.toml`, else the game folder's `settings/`, its folder
@@ -489,8 +489,9 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
   (the builder's sandbox lines for the game's log), `needs` (Windows: what the confined game must read before it
   starts), `landlock` and `private` (Linux: the ABI the builder confined the game with and what became of the private
   folders, which the game takes only with the kernel's word, [sandbox](sandbox.md)). A key the builder decided nothing
-  of is left out. The game asks for `hello` at its first need of these, before `game_init` (game/game.h
-  `game_builder_said`); what it needs before `hello` (the channel's, the pads' and the files' ends, the crash block)
+  of is left out; a path that is no UTF-8 (Linux) is the array of its bytes. The game says `hello` first thing
+  (`host/hos_main.c` `started_by_builder`, game/game.h `game_builder_started`, `game_builder_said`): a refused one, or
+  an answer with no `start` (an older builder, version 1), ends the start, as no channel does; what it needs before `hello` (the channel's, the pads' and the files' ends, the crash block)
   stays in its environment.
 - Built in (`build_driver::channel::BUILT_IN`; `open`, `trust`, `perf_send`, `save_download` and `bug_report` are
   `build_driver::game_ops`'):

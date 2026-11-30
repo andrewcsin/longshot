@@ -87,9 +87,9 @@ pub fn open() -> std::io::Result<(ServerEnd, ChildEnd)> {
 /// the game (crate::sandbox_linux, crate::sandbox_windows), before the game can say `hello`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Start {
-    /// The settings file (crate::settings_folder, its folder made and its one-time moves and carry done); `None`:
-    /// none (every setting at its default), or a path that is no UTF-8.
-    pub settings: Option<String>,
+    /// The settings file (crate::settings_folder, its folder made and its one-time moves and carry done; the sandbox's
+    /// plan takes it from here too); `None`: none could be chosen (no working folder).
+    pub settings: Option<std::path::PathBuf>,
     /// The user folder the builder chose and serves the confined game (crate::sandbox_linux `user_early`, Windows'
     /// gather's); `None`: the game's own choice.
     pub user: Option<String>,
@@ -110,8 +110,7 @@ impl Start {
     /// folder made and its moves and carry done: crate::settings_folder::for_command).
     #[must_use]
     pub fn of(cmd: &std::process::Command) -> Start {
-        let settings = crate::settings_folder::for_command(cmd).and_then(|f| f.to_str().map(str::to_owned));
-        Start { settings, ..Start::default() }
+        Start { settings: crate::settings_folder::for_command(cmd), ..Start::default() }
     }
 
     /// `hello`'s `result.start`: the fields that say something (an empty list, a 0 ABI, a `None` left out).
@@ -119,7 +118,7 @@ impl Start {
     pub fn json(&self) -> serde_json::Value {
         let mut o = serde_json::Map::new();
         if let Some(s) = &self.settings {
-            o.insert("settings".into(), s.clone().into());
+            o.insert("settings".into(), path_json(s));
         }
         if let Some(u) = &self.user {
             o.insert("user".into(), u.clone().into());
@@ -138,6 +137,19 @@ impl Start {
         }
         serde_json::Value::Object(o)
     }
+}
+
+/// A path as `hello` says it: a string when it is UTF-8, else (Linux, a path of other bytes) the array of its bytes,
+/// never left out.
+fn path_json(p: &std::path::Path) -> serde_json::Value {
+    if let Some(s) = p.to_str() {
+        return s.into();
+    }
+    #[cfg(unix)]
+    let bytes = std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str()).to_vec();
+    #[cfg(not(unix))]
+    let bytes = p.to_string_lossy().into_owned().into_bytes();
+    bytes.into()
 }
 
 /// [`Start`] shared by the caller that starts the game (its sandbox fills its part) and the channel that says it.
@@ -224,7 +236,7 @@ fn answer_hello(server: ServerEnd, control: Option<std::path::PathBuf>, passed: 
 }
 
 /// The protocol's version (build_driver::channel::VERSION's).
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 2;
 
 /// One frame (a whole one, [`frame::put`]'s) sent on `sock` with `fd` beside it (`SCM_RIGHTS`) when there is one.
 #[cfg(unix)]
@@ -524,6 +536,14 @@ mod tests {
     #[test]
     fn a_start_says_only_what_was_decided() {
         assert_eq!(Start::default().json(), serde_json::json!({}));
+        // (a path of bytes that are no UTF-8: its bytes, never dropped)
+        let odd = Start {
+            settings: Some(std::path::PathBuf::from(
+                <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(b"/p/\xff/s.toml".to_vec()),
+            )),
+            ..Start::default()
+        };
+        assert_eq!(odd.json()["settings"], serde_json::json!(b"/p/\xff/s.toml".to_vec()));
         let s = Start {
             settings: Some("/p/settings/settings.toml".into()),
             user: Some(r"C:\Users\a\AppData\Roaming\Longshot".into()),
@@ -552,11 +572,11 @@ mod tests {
         let passed = Passed::default();
         passed.start.lock().unwrap().settings = Some("/p/settings/settings.toml".into());
         std::thread::spawn(move || answer_hello(server, None, passed));
-        let hello = br#"{"id":1,"op":"hello","v":1,"stamp":""}"#;
+        let hello = br#"{"id":1,"op":"hello","v":2,"stamp":""}"#;
         frame::write_message(&mut game, frame::BUILDER_JSON, hello).unwrap();
         let mut from = frame::MessageReader::new(game.try_clone().unwrap(), true);
         let v: serde_json::Value = serde_json::from_slice(&from.next_message().unwrap().unwrap()).unwrap();
-        assert_eq!((v["id"].as_u64(), v["ok"].as_bool(), v["result"]["v"].as_u64()), (Some(1), Some(true), Some(1)));
+        assert_eq!((v["id"].as_u64(), v["ok"].as_bool(), v["result"]["v"].as_u64()), (Some(1), Some(true), Some(2)));
         assert_eq!(
             v["result"]["start"],
             serde_json::json!({"settings": "/p/settings/settings.toml"}),

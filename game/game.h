@@ -631,8 +631,12 @@ int game_builder_connect(void);
    user_dir_early), "note" (the builder's sandbox lines, '\n' between), "needs" (Windows: what the confined game must read,
    '|' between: host/sandbox_win_plan.h), "landlock" (Linux: the ABI the builder confined the game with), "private" (Linux:
    "<status> <errno>" of the private folders: host/sandbox_linux.c). Into out (cap bytes, NUL-ended): its length, -1 when the
-   builder said nothing of it or it does not fit. The channel is opened at the first ask (said hello); any thread */
+   builder said nothing of it, -2 when it does not fit. The channel is opened at the first ask (said hello); any thread */
 int game_builder_said(const char *key, char *out, size_t cap);
+/* The builder's channel opened and its hello answered with what it decided (builder_link.rs start): 1, else 0 (no
+   channel, a refused hello, or a builder that says no start: an older one), said on stderr. host/hos_main.c's
+   started_by_builder, first; then the game never starts */
+int game_builder_started(void);
 
 /* ---- the confined game's controllers through the builder (builder_link/pads.rs; host/hos_sdl.c's pad calls when
    game_builder_pads_remote says so). The poll thread alone (pad_sdl.c's), but game_builder_pads_remote: any thread.

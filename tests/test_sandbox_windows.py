@@ -159,7 +159,7 @@ def test_source():
     check(confined.index("adopt(game.as_raw_handle())") < confined.index("serving.serve(slot, server)") <
           confined.index("ResumeThread(thread.as_raw_handle()"),
           "the game is put in the builder's job, its pipes served, then let go")
-    check(confined.index("gather::plan_for(cmd)") < confined.index("files.root(p, *a)") < confined.index("grant(p, *a, &sid)") <
+    check(confined.index("gather::plan_for(cmd, settings.as_deref())") < confined.index("files.root(p, *a)") < confined.index("grant(p, *a, &sid)") <
           confined.index("sid: Some(&sid)"), "the builder's plan, then the roots and the grants, then the game")
     check(confined.count("start(Start {") == 1 and "plan_only" not in rs and "LONGSHOT_SANDBOX_PLAN" not in rs,
           "no run of the game's program before the game's own: the builder works the plan out itself")

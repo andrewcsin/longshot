@@ -115,7 +115,9 @@ static int token_capabilities(void) {
 /* (inside the container) connected to the builder, mods' network told to use it, the builder's lines kept for the log */
 static void inside(void) {
     static char note[SBXW_NOTE_MAX + 1];
-    if (game_builder_said("note", note, sizeof note) > 0)
+    const int noted = game_builder_said("note", note, sizeof note);
+    if (noted == -2) say("sandbox: the builder's lines did not fit here (over %u bytes): not logged", SBXW_NOTE_MAX);
+    if (noted > 0)
         for (char *line = note; line && *line;) {
             char *end = strchr(line, '\n');
             const size_t len = end ? (size_t)(end - line) : strlen(line);
@@ -134,6 +136,11 @@ static void inside(void) {
     /* (what it must read, through the layer: one it cannot ends it, and the start with it) */
     static char list[SBXW_NEEDS_MAX];
     const int ln = game_builder_said("needs", list, sizeof list);
+    if (ln == -2) {   /* (the builder keeps it within SBXW_NEEDS_MAX: a longer list is not checked, and said) */
+        fprintf(stderr, "sandbox: the builder's list of what the confined game must read is over %u bytes: not checked\n",
+                SBXW_NEEDS_MAX);
+        say("sandbox: the builder's list of what the game must read did not fit (over %u bytes): not checked", SBXW_NEEDS_MAX);
+    }
     size_t at = 0;
     char need[SBXW_PATH_MAX];
     while (ln > 0 && sbxw_needs_next(list, &at, need, sizeof need)) {

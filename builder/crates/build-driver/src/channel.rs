@@ -7,8 +7,8 @@
 //! builder owns.
 //!
 //! ```text
-//! game    {"id":1,"op":"hello","v":1,"stamp":"<the stamp of the builder that built it>"}   (another builder's: refused)
-//! builder {"id":1,"ok":true,"result":{"v":1,"builder":"<stamp>","ops":["hello","profile",...],"start":{...}}}
+//! game    {"id":1,"op":"hello","v":2,"stamp":"<the stamp of the builder that built it>"}   (another builder's: refused)
+//! builder {"id":1,"ok":true,"result":{"v":2,"builder":"<stamp>","ops":["hello","profile",...],"start":{...}}}
 //! game    {"id":2,"op":"profile","args":{}}
 //! builder {"id":2,"ok":true,"result":{"dir":"...","name":"Ann",...}}
 //! builder {"id":3,"ok":false,"code":"unknown_op","text":"..."}

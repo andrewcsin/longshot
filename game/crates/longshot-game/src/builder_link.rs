@@ -22,7 +22,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 /// The protocol's version (`build_driver::channel::VERSION`).
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 2;
 /// The most bytes of a message either way (`build_driver::channel::LINE_MAX`): a longer answer closes the channel.
 pub const LINE_MAX: usize = frame::MESSAGE_MAX;
 
@@ -66,18 +66,25 @@ pub extern "C" fn game_builder_connect() -> core::ffi::c_int {
     });
     core::ffi::c_int::from(ok)
 }
-/// `key` of `hello`'s `start` (build_core::channel::Start) as the host's C takes it: `settings`, `user` (paths),
-/// `note` (its lines joined by `\n`), `needs` (its paths joined by `|`, host/sandbox_win_plan.h's form), `landlock`
-/// (the ABI's digits), `private` (`<status> <errno>`). `None` when it is not there or not of its kind.
-fn said_text(start: &Value, key: &str) -> Option<String> {
+/// `key` of `hello`'s `start` (build_core::channel::Start) as the host's C takes it, bytes: `settings`, `user` (paths:
+/// a string, or on Linux the array of a path's bytes that are no UTF-8), `note` (its lines joined by `\n`), `needs`
+/// (its paths joined by `|`, host/sandbox_win_plan.h's form), `landlock` (the ABI's digits), `private` (`<status>
+/// <errno>`). `None` when it is not there or not of its kind.
+fn said_text(start: &Value, key: &str) -> Option<Vec<u8>> {
     let v = start.get(key)?;
+    if matches!(key, "settings" | "user") {
+        return match v {
+            Value::String(s) => Some(s.clone().into_bytes()),
+            Value::Array(a) => a.iter().map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok())).collect(),
+            _ => None,
+        };
+    }
     let joined = |sep: &str| -> Option<String> {
         let a = v.as_array()?;
         let parts: Option<Vec<&str>> = a.iter().map(Value::as_str).collect();
         Some(parts?.join(sep))
     };
-    match key {
-        "settings" | "user" => v.as_str().map(str::to_owned),
+    let text = match key {
         "note" => joined("\n"),
         "needs" => joined("|"),
         "landlock" => v.as_u64().map(|n| n.to_string()),
@@ -86,13 +93,14 @@ fn said_text(start: &Value, key: &str) -> Option<String> {
             _ => None,
         },
         _ => None,
-    }
+    };
+    text.map(String::into_bytes)
 }
 
 /// game/game.h `game_builder_said`: what the builder decided for this start ([`said_text`]'s `key`), from its
 /// `hello` (the channel opened now when it is not yet: the host's C asks before `game_init`, its settings file
-/// first). Copied into `out` (`cap` bytes, NUL-ended): its length, or -1 when the builder said nothing of it (no
-/// channel, no such key) or it does not fit.
+/// first). Copied into `out` (`cap` bytes, NUL-ended): its length; -1 when the builder said nothing of it (no
+/// channel, no such key), -2 when it does not fit (or holds a NUL).
 ///
 /// # Safety
 /// `key` is a NUL-ended string; `out` holds `cap` bytes.
@@ -108,8 +116,8 @@ pub unsafe extern "C" fn game_builder_said(
     // SAFETY: the caller's NUL-ended key.
     let Ok(key) = unsafe { core::ffi::CStr::from_ptr(key) }.to_str() else { return -1 };
     let Some(text) = start().and_then(|l| l.said(key)) else { return -1 };
-    if text.len() >= cap || text.contains('\0') {
-        return -1;
+    if text.len() >= cap || text.contains(&0) {
+        return -2;
     }
     // SAFETY: `out` holds `cap` bytes, more than the text and its NUL.
     unsafe {
@@ -117,6 +125,13 @@ pub unsafe extern "C" fn game_builder_said(
         *out.add(text.len()) = 0;
     }
     core::ffi::c_int::try_from(text.len()).unwrap_or(-1)
+}
+
+/// game/game.h `game_builder_started`: the channel opened and its `hello` answered with a start ([`start`]): 1, else
+/// 0 (why on stderr, by [`start`]'s log). The host refuses the start on 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_builder_started() -> core::ffi::c_int {
+    core::ffi::c_int::from(start().is_some())
 }
 
 /// The ops the game may send (mod-ops.md, the "Game" column, and the builder's own `restart` and `cancel`).
@@ -293,7 +308,12 @@ impl Link {
                 .as_array()
                 .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>())
                 .unwrap_or_default();
-            let start = Some(v["result"]["start"].clone()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+            // (what the builder decided for this start: the game works none of it out, so a builder that says none
+            // is not one this game can run with)
+            let start = v["result"]["start"].clone();
+            if !start.is_object() {
+                return Err("the builder said no start: an older builder".into());
+            }
             break (ops, start);
         };
         let shared = Arc::new(Shared {
@@ -318,7 +338,7 @@ impl Link {
 
     /// What the builder decided for this start of `key` ([`said_text`]): `None` when it said nothing of it.
     #[must_use]
-    pub fn said(&self, key: &str) -> Option<String> {
+    pub fn said(&self, key: &str) -> Option<Vec<u8>> {
         said_text(&self.start, key)
     }
 
@@ -1231,12 +1251,23 @@ pub fn start() -> Option<&'static Link> {
                 Some(l)
             }
             Err(why) => {
-                host_sys::log::info(&format!("mods: the builder's channel cannot be used ({why}): mods are read only"));
+                host_sys::log::info(&format!("the builder's channel cannot be used ({why}): the game does not start"));
                 None
             }
         }
     })
     .as_ref()
+}
+
+/// The settings file the builder said in `hello` (the one its `settings_write` writes: a served channel's is its
+/// profile's).
+fn said_path(l: &Link) -> Option<std::path::PathBuf> {
+    let bytes = l.said("settings")?;
+    #[cfg(unix)]
+    let path = Some(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes).into());
+    #[cfg(not(unix))]
+    let path = String::from_utf8(bytes).ok().map(Into::into);
+    path
 }
 
 /// The most bytes of the settings file the builder writes (`settings_write`, build_driver::channel).
@@ -1248,8 +1279,7 @@ pub const SETTINGS_MAX: usize = 512 << 10;
 #[must_use]
 pub fn settings_write(path: &std::path::Path, text: &str) -> Option<std::io::Result<()>> {
     let l = serving("settings_write")?;
-    let profile = std::env::var_os("LONGSHOT_PROFILE")?;
-    let theirs = std::path::Path::new(&profile).join("settings").join("settings.toml");
+    let theirs = said_path(l)?;
     let same = |a: &std::path::Path, b: &std::path::Path| {
         a == b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(a, b)| a == b)
     };
@@ -1265,8 +1295,7 @@ pub fn settings_write(path: &std::path::Path, text: &str) -> Option<std::io::Res
 #[must_use]
 pub fn settings_keep_unreadable(path: &std::path::Path) -> Option<bool> {
     let l = serving("settings_write")?;
-    let profile = std::env::var_os("LONGSHOT_PROFILE")?;
-    let theirs = std::path::Path::new(&profile).join("settings").join("settings.toml");
+    let theirs = said_path(l)?;
     let same = |a: &std::path::Path, b: &std::path::Path| {
         a == b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(a, b)| a == b)
     };

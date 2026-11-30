@@ -55,8 +55,9 @@ def test_sources():
     for part in ("profile.json", "trust.json", "mods"):
         check('profile_part(&env, "%s", &cwd)' % part in win, "the builder's Windows plan no longer takes the profile's %s" % part)
     check('let dev_list = env.get("LONGSHOT_DEV_MODS");' in win and "dev_mods," in win, "the builder's Windows plan no longer reads the development mods' folders")
-    check("settings_folder_of(&options)" in win and "crate::settings_folder::choose(" in win,
-          "the builder's Windows plan no longer grants the settings' own folder the game chooses")
+    check("settings.and_then(settings_folder_of)" in win and "crate::settings_folder::choose(" not in win,
+          "the builder's Windows plan no longer grants the settings' own folder of the file the builder chose once "
+          "(crate::channel::Start's, crate::settings_folder::for_command)")
     check("let save_dir = saves_of(&env);" in win and "save_dir," in win,
           "the builder's Windows plan no longer grants the profile's saves folder")
     check("HOS_MODS" not in win and "-trust.json" not in win, "the Windows plan reads a list or trust file of before profiles")

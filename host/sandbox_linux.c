@@ -17,8 +17,8 @@
    switches (build_core::game_env). What it did decides whether a player's script mod may start (game/game.h game_set_confined: files and
    the network both confined, and the local services out of reach: ABI 9, or the private folders).
 
-   hos_sandbox_start runs in main() before SDL, the sound or Vulkan start a thread; seccomp's TSYNC covers every thread
-   anyway. What it did is kept and logged once the log is open (hos_sandbox_log).
+   hos_sandbox_start runs in main() before SDL, the sound or Vulkan start a thread (the builder's channel's reader has
+   started: its hello said the ABI); seccomp's TSYNC covers every thread. What it did is kept and logged once the log is open (hos_sandbox_log).
 
    tests/test_sandbox_linux.py builds this file with HOS_SANDBOX_TEST: the system calls go to the test's stand-ins. */
 #ifndef _GNU_SOURCE

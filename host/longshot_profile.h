@@ -3,8 +3,8 @@
    writer of profile.json is builder/crates/launcher-profile):
      <profile>/profile.json   which profile it is; the game reads none of it (its start slot is handed over by the
                               builder as HOS_START_SLOT, build_core::game_env)
-     <profile>/settings/      the game's settings, a folder of its own the confined game may write (its file written
-                              beside itself and moved over, never left cut short): settings.toml, one table per mod
+     <profile>/settings/      the game's settings, a folder of its own the confined game reads alone (the builder
+                              writes its file whole for it, settings_write): settings.toml, one table per mod
                               (game/crates/longshot-game/src/settings_file.rs). An older Longshot's settings.ini (at the
                               profile's top) is moved into settings/ by the builder, and read once into it by the game
                               (build_core::settings_folder, which chooses the file and says it: host/options_path.c)

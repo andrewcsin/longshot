@@ -954,7 +954,8 @@ PROFILE_SETTINGS = os.path.join("settings", "settings.toml")
 # (an older Longshot's longshot_options.ini lines: the game reads them once into settings.toml)
 PROFILE_SETTINGS_OLD = os.path.join("settings", "settings.ini")
 # (where those lines go: the profile's top settings.ini, from before the settings/ folder, which main's game reads and this
-# one moves into settings/settings.ini once (host/options_path.c), so dev.py ab's main side runs the same settings)
+# one's builder moves into settings/settings.ini once (build_core::settings_folder), so dev.py ab's main side runs the
+# same settings)
 PROFILE_SETTINGS_TOP = "settings.ini"
 
 

@@ -36,6 +36,7 @@
 #include "shaders/fsr3_luma_pyramid_nowave_comp_spv.h"
 #include "shaders/fsr3_prepare_inputs_comp_spv.h"
 #include "shaders/fsr3_prepare_reactivity_comp_spv.h"
+#include "shaders/fsr3_rcas_comp_spv.h"
 #include "shaders/fsr3_shading_change_comp_spv.h"
 #include "shaders/fsr3_shading_change_pyramid_comp_spv.h"
 #include "shaders/fsr3_shading_change_pyramid_nowave_comp_spv.h"
@@ -68,12 +69,13 @@ constexpr Kind SHADING_CHANGE[]{T, I, U};
 constexpr Kind PREPARE_REACTIVITY[]{T, T, T, T, T, T, T, T, T, I, I, I, U};
 constexpr Kind LUMA_INSTABILITY[]{T, T, T, T, T, T, T, I, I, U};
 constexpr Kind ACCUMULATE[]{T, T, T, T, T, T, T, T, T, I, I, I, U};
+constexpr Kind RCAS[]{T, T, I, U, U};
 
 #define PASS(n, spv, b) PassInfo{n, spv, sizeof spv, b, sizeof b / sizeof b[0], #spv}
 
 /// The passes, in the order PassId numbers them. The two _nowave pyramids are alternatives to the two before them, for
-/// devices without the subgroup operations the single-pass downsampler wants. FSR's own sharpening (accumulate_sharpen and
-/// RCAS, compiled with the rest) is not used: the renderer's Sharpness row sharpens the finished picture for every upscaler
+/// devices without the subgroup operations the single-pass downsampler wants. RCAS is FSR 3.1's own sharpening pass,
+/// dispatched when the Sharpness row is above 0 with FSR 3.1
 const PassInfo PASSES[]{
     PASS("prepare_inputs", FSR3_PREPARE_INPUTS_COMP_SPV, PREPARE_INPUTS),
     PASS("luma_pyramid", FSR3_LUMA_PYRAMID_COMP_SPV, LUMA_PYRAMID),
@@ -85,6 +87,7 @@ const PassInfo PASSES[]{
     PASS("prepare_reactivity", FSR3_PREPARE_REACTIVITY_COMP_SPV, PREPARE_REACTIVITY),
     PASS("luma_instability", FSR3_LUMA_INSTABILITY_COMP_SPV, LUMA_INSTABILITY),
     PASS("accumulate", FSR3_ACCUMULATE_COMP_SPV, ACCUMULATE),
+    PASS("rcas", FSR3_RCAS_COMP_SPV, RCAS),
 };
 #undef PASS
 
@@ -98,6 +101,7 @@ enum PassId : size_t {
     P_PREPARE_REACTIVITY,
     P_LUMA_INSTABILITY,
     P_ACCUMULATE,
+    P_RCAS,
     kPassCount
 };
 static_assert(sizeof PASSES / sizeof PASSES[0] == kPassCount, "PassId must name every pass");
@@ -186,10 +190,10 @@ struct State {
     Image accumulation[2], luma[2], luma_history[2], internal_upscaled[2];
     Image farthest_depth, shading_change, new_locks, spd_mips, farthest_depth_mip1;
     Image dilated_motion_vectors, dilated_depth, previous_nearest_depth, dilated_reactive_masks;
-    Image frame_info, spd_atomic, lanczos_lut, default_reactive, output;
+    Image frame_info, spd_atomic, lanczos_lut, default_reactive, output, rcas_output;
+    bool rcas_ran = false;
     uint32_t render_width = 0, render_height = 0, upscale_width = 0, upscale_height = 0;
-    // Constant block layout; storage belongs to each recording, not a fixed frame ring.
-    VkDeviceSize slot_fsr = 0, slot_spd = 0, frame_stride = 0;
+    VkDeviceSize slot_fsr = 0, slot_spd = 0, slot_rcas = 0, frame_stride = 0;
     // History, as fsr3upscalerDispatch carries it.
     int32_t previous_render_size[2]{};
     int32_t previous_upscale_size[2]{};
@@ -352,7 +356,8 @@ void make_uniform_layout() {
     const auto round_up = [align](VkDeviceSize n) { return (n + align - 1) / align * align; };
     g.slot_fsr = round_up(sizeof(Constants));
     g.slot_spd = round_up(sizeof(SpdConstants));
-    g.frame_stride = g.slot_fsr + g.slot_spd + round_up(128 * sizeof(int16_t));
+    g.slot_rcas = round_up(16);
+    g.frame_stride = g.slot_fsr + g.slot_spd + g.slot_rcas + round_up(128 * sizeof(int16_t));
 }
 
 /// Records one pass: its descriptors pushed in the order the pass file numbers them, then the two samplers it declares at
@@ -403,7 +408,7 @@ std::vector<Image*> all_images() {
     std::vector<Image*> all{&g.farthest_depth, &g.shading_change, &g.new_locks, &g.spd_mips, &g.farthest_depth_mip1,
                             &g.dilated_motion_vectors, &g.dilated_depth, &g.previous_nearest_depth,
                             &g.dilated_reactive_masks, &g.frame_info, &g.spd_atomic, &g.lanczos_lut, &g.default_reactive,
-                            &g.output};
+                            &g.output, &g.rcas_output};
     for (size_t i = 0; i < 2; i++) {
         all.push_back(&g.accumulation[i]);
         all.push_back(&g.luma[i]);
@@ -459,6 +464,7 @@ bool prepare(uint32_t render_width, uint32_t render_height, uint32_t upscale_wid
     made = made && make_image(g.lanczos_lut, VK_FORMAT_R16_SNORM, 128, 1);
     made = made && make_image(g.default_reactive, VK_FORMAT_R8_UNORM, 1, 1);
     made = made && make_image(g.output, VK_FORMAT_R16G16B16A16_SFLOAT, uw, uh);
+    made = made && make_image(g.rcas_output, VK_FORMAT_R16G16B16A16_SFLOAT, uw, uh);
     g.first_evaluation = true;   // (new images: their first layout and cleared, the history from nothing)
     g.lut_uploaded = false;
     g.parity = 0;
@@ -585,7 +591,7 @@ bool upscale(VkCommandBuffer cmd, const Inputs& in) {
     uint8_t* const mapped = uniforms.mapped;
     memcpy(mapped, &k, sizeof k);
     memcpy(mapped + g.slot_fsr, &spd, sizeof spd);
-    const VkDeviceSize lut_at = g.slot_fsr + g.slot_spd;
+    const VkDeviceSize lut_at = g.slot_fsr + g.slot_spd + g.slot_rcas;
     if (!g.lut_uploaded) {   // (the accumulate pass's Lanczos weights, 128 taps as the SDK builds them)
         int16_t weights[128];
         for (size_t i = 0; i < 128; i++) {
@@ -596,6 +602,13 @@ bool upscale(VkCommandBuffer cmd, const Inputs& in) {
         }
         memcpy(mapped + lut_at, weights, sizeof weights);
     }
+    uint32_t rcas[4] = {0, 0, 0, 0};
+    if (opts.sharpness > 0) {
+        const float attenuation = 1.0f - opts.sharpness / 100.0f;
+        const float sharp = std::exp2(-attenuation);
+        std::memcpy(rcas, &sharp, sizeof(float));
+    }
+    memcpy(mapped + g.slot_fsr + g.slot_spd, rcas, sizeof rcas);
     flush_mapped_range(uniforms.memory, uniforms.binding.offset, uniforms.binding.size);
 
     const uint32_t p = g.parity, q = p ^ 1u;
@@ -660,6 +673,7 @@ bool upscale(VkCommandBuffer cmd, const Inputs& in) {
     const Resource current_luma = tex(g.luma[p]);
     const Resource cb_fsr{VK_NULL_HANDLE, uniforms.binding.buffer, base, g.slot_fsr};
     const Resource cb_spd{VK_NULL_HANDLE, uniforms.binding.buffer, base + g.slot_fsr, g.slot_spd};
+    const Resource cb_rcas{VK_NULL_HANDLE, uniforms.binding.buffer, base + g.slot_fsr + g.slot_spd, g.slot_rcas};
     const auto groups = [](int32_t size, uint32_t tile) { return ((uint32_t)std::max(1, size) + tile - 1) / tile; };
     const auto run = [&](size_t pass, std::initializer_list<Resource> res, uint32_t gx, uint32_t gy) {
         record_pass(cmd, pass, res.begin(), res.size(), gx, gy);
@@ -700,12 +714,19 @@ bool upscale(VkCommandBuffer cmd, const Inputs& in) {
          tex(g.lanczos_lut), tex(g.farthest_depth_mip1), current_luma, tex(g.farthest_depth), color,
          tex(g.internal_upscaled[q]), in.output ? Resource{in.output} : tex(g.output), tex(g.new_locks), cb_fsr},
         groups(uw, 8), groups(uh, 8));
+    g.rcas_ran = false;
+    if (opts.sharpness > 0) {
+        const Resource rcas_input = in.output ? Resource{in.output} : tex(g.output);
+        run(P_RCAS, {exposure, rcas_input, tex(g.rcas_output), cb_fsr, cb_rcas},
+            groups(uw, 16), groups(uh, 16));
+        g.rcas_ran = true;
+    }
     g.parity = q;
     return true;
 }
 
-VkImage output_image() { return g.output.image; }
-VkImageView output_view() { return g.output.view; }
+VkImage output_image() { return g.rcas_ran ? g.rcas_output.image : g.output.image; }
+VkImageView output_view() { return g.rcas_ran ? g.rcas_output.view : g.output.view; }
 
 } // namespace mkwvk::fsr3
 
@@ -837,7 +858,8 @@ bool chain_evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
         logf("vk: fsr3 on the chain: the scene's projection is not one FSR takes");
         return false;
     }
-    const bool direct_out = f.output.view != VK_NULL_HANDLE && (f.output.usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0;
+    const bool direct_out = f.output.view != VK_NULL_HANDLE && (f.output.usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0 &&
+                            opts.sharpness == 0;
     const bool output_format_ok = f.output.format == VK_FORMAT_R16G16B16A16_SFLOAT ||
                                   (f.output.format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && direct_out);
     if (!f.color.view || !f.depth.view || !f.motion.view || !f.output.image || !output_format_ok)

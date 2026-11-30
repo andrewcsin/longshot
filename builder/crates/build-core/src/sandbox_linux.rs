@@ -80,7 +80,6 @@ const RO: u64 = FS_READ_FILE | FS_READ_DIR;
 const RX: u64 = RO | FS_EXECUTE;
 const RW: u64 =
     RO | FS_WRITE_FILE | FS_TRUNCATE | FS_MAKE_REG | FS_MAKE_DIR | FS_REMOVE_FILE | FS_REMOVE_DIR | FS_REFER;
-const FILE_RW: u64 = FS_READ_FILE | FS_WRITE_FILE | FS_TRUNCATE;
 const DEV: u64 = RO | FS_WRITE_FILE | FS_IOCTL_DEV;
 const PROC: u64 = RO | FS_WRITE_FILE;
 const RESOLVE: u64 = FS_RESOLVE_UNIX;
@@ -95,11 +94,8 @@ pub const PRIVATE_VAR: &str = "LONGSHOT_SANDBOX_PRIVATE";
 /// ([`crate::pads`], SDL3 in the builder), so the confined game opens no input device.
 pub const PADS_VAR: &str = "LONGSHOT_PADS_FD";
 /// The game's end of its files connection (game/crates/longshot-game/src/builder_link/files.rs): the player's
-/// folders the builder serves ([`crate::files_linux`]) when [`FILES_SWITCH`] says so.
+/// folders the builder serves ([`crate::files_linux`], [`served_roots`]).
 pub const FILES_VAR: &str = "LONGSHOT_FILES_FD";
-/// `served`: the player's folders left out of the Landlock rules and served by the builder ([`served_roots`]), from the
-/// real environment alone (a development switch, until served is the only way); anything else: the rules as before.
-pub const FILES_SWITCH: &str = "LONGSHOT_SANDBOX_FILES";
 /// How many times a run's game may have one of its connections made again.
 const RECONNECTS_MAX: u32 = 64;
 
@@ -289,12 +285,8 @@ impl AbiPlan {
     }
 }
 
-/// What the game writes in a user folder.
-pub const USER_SUBDIRS: [&str; 7] = ["save", "save-work", "temp", "cache", "nfc", "recordings", "modstore"];
-/// What the game writes in its own folder (sbx_game_subdirs). Not `bug-reports/`: the crash records and the Bug report
-/// are the builder's (crate::crash_block, build_driver::bug_report); `logs/` for the diagnostic files a switch writes
-/// (the frame log, the texture hashes, HOS_PROFILE), the run's log itself being the builder's (crate::game_log).
-pub const GAME_SUBDIRS: [&str; 6] = ["cache", "logs", "modcache", "perf_pending", "perf_sent", "user"];
+// (what the game writes in a user folder and in its own: one list for both systems, the builder's roots)
+pub use crate::files_rules::{GAME_SUBDIRS, USER_SUBDIRS};
 const DEV_FILES: [&str; 5] = ["/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom"];
 /// (no `/dev/input` or `/dev/bus/usb`: the builder reads the pads, crate::pads, and the game has no USB driver of its own
 /// on Linux)
@@ -303,7 +295,7 @@ const DEV_DIRS: [&str; 4] = ["/dev/dri", "/dev/snd", "/dev/dma_heap", "/dev/nvid
 /// Where one of [`GAME_SUBDIRS`] is: an organized folder's (#2708) diagnostics in `diagnostics/`.
 #[must_use]
 pub fn game_subdir(leaf: &str, organized: bool) -> String {
-    if organized && matches!(leaf, "logs" | "perf_pending" | "perf_sent") {
+    if organized && crate::files_rules::DIAGNOSTICS.contains(&leaf) {
         format!("diagnostics/{leaf}")
     } else {
         leaf.to_string()
@@ -364,7 +356,10 @@ pub struct Input {
     pub xdg_runtime_dir: Option<PathBuf>,
     pub game_dir: Option<PathBuf>,
     pub organized: bool,
-    pub exe_dir: Option<PathBuf>,
+    /// The program's own files: the executable and the shared objects beside it (`longshot_vk.so`, `game.so`, a
+    /// renderer's upscaler), mapped by ld.so and `dlopen`; not the folder they are in, which holds the game's logs,
+    /// caches and saves too.
+    pub program_files: Vec<PathBuf>,
     pub user_dirs: Vec<PathBuf>,
     pub save_dir: Option<PathBuf>,
     pub writable_files: Vec<PathBuf>,
@@ -391,10 +386,11 @@ pub struct Input {
     pub openxr_sockets: Vec<PathBuf>,
     /// The private temporary folder (TMPDIR): written by the libraries the game loads as by the game.
     pub tmp: Option<PathBuf>,
-    /// Files and folders a library the game loads reads itself (DLSS's runtime, SDL's controller list): never served.
+    /// Files and folders a library the game loads reads itself (DLSS's runtime, a Vulkan driver's or layer's file the
+    /// environment names, Steam's runtime): rules, never served.
     pub lib_read: Vec<PathBuf>,
-    /// [`FILES_SWITCH`]: the player's folders served by the builder, no rule of theirs.
-    pub served: bool,
+    /// Folders a library the game loads writes itself (Steam's Fossilize dumps): rules, never served.
+    pub lib_write: Vec<PathBuf>,
 }
 
 /// A rule: a whole path and the rights given beneath it.
@@ -412,8 +408,6 @@ struct Rules {
     list: Vec<Rule>,
     handled: u64,
     dropped: usize,
-    /// The player's folders and files: the builder's roots ([`served_roots`]) in place of their rules.
-    served: Option<Vec<(Access, PathBuf, &'static str)>>,
 }
 
 impl Rules {
@@ -450,22 +444,6 @@ impl Rules {
         }
         self.add(Some(&p), access, why);
     }
-    /// A folder or file of the player's: a root of the builder's when served (what it allows `root`), else a rule
-    /// (`access`).
-    fn player(&mut self, path: Option<&Path>, access: u64, root: Access, why: &'static str) {
-        match (&mut self.served, path.filter(|p| p.is_absolute())) {
-            (Some(roots), Some(p)) => roots.push((root, p.to_path_buf(), why)),
-            (Some(_), None) => {}
-            (None, _) => self.add_p(path, access, why),
-        }
-    }
-    fn player_in(&mut self, dir: Option<&Path>, leaf: &str, access: u64, root: Access, why: &'static str) {
-        if self.served.is_some() {
-            self.player(dir.filter(|d| !d.as_os_str().is_empty()).map(|d| d.join(leaf)).as_deref(), access, root, why);
-        } else {
-            self.add_in(dir, leaf.as_bytes(), access, why);
-        }
-    }
     fn add_list(&mut self, list: Option<&OsStr>, seps: &[u8], access: u64, why: &'static str) {
         for one in list.map(OsStr::as_bytes).unwrap_or_default().split(|c| seps.contains(c)) {
             if !one.is_empty() && one.len() < PATH_MAX {
@@ -479,38 +457,9 @@ impl Rules {
 /// the applier refuses the whole set then).
 #[must_use]
 pub fn rules(input: &Input, handled: u64) -> (Vec<Rule>, usize) {
-    let r = made(input, handled, input.served);
-    (r.list, r.dropped)
-}
-
-/// The builder's roots for `input` when its player's folders are served ([`FILES_SWITCH`]; what [`rules`] then leaves
-/// out): what each allows, its path, why. One a path, the widest kept; none inside a written folder's root (it holds
-/// them already: a root inside it, matched byte for byte, would on a case-folding file system be reached as the
-/// written one by another spelling, so none is kept that narrows it).
-#[must_use]
-pub fn served_roots(input: &Input) -> Vec<(Access, PathBuf, &'static str)> {
-    let rank = |a: Access| match a {
-        Access::Write => 3,
-        Access::FileWrite => 2,
-        Access::Read => 1,
-        Access::FileRead => 0,
-    };
-    let mut out: Vec<(Access, PathBuf, &'static str)> = Vec::new();
-    for (a, p, why) in made(input, 0, true).served.unwrap_or_default() {
-        match out.iter_mut().find(|(_, q, _)| *q == p) {
-            Some(had) if rank(a) > rank(had.0) => *had = (a, p, why),
-            Some(_) => {}
-            None => out.push((a, p, why)),
-        }
-    }
-    let written: Vec<PathBuf> = out.iter().filter(|(a, _, _)| *a == Access::Write).map(|(_, p, _)| p.clone()).collect();
-    out.retain(|(_, p, _)| !written.iter().any(|w| p != w && p.starts_with(w)));
-    out
-}
-
-fn made(input: &Input, handled: u64, served: bool) -> Rules {
     let i = input;
-    let mut r = Rules { list: Vec::new(), handled, dropped: 0, served: served.then(Vec::new) };
+    let mut r = Rules { list: Vec::new(), handled, dropped: 0 };
+
     for p in [
         "/usr",
         "/bin",
@@ -555,45 +504,24 @@ fn made(input: &Input, handled: u64, served: bool) -> Rules {
     if i.steam {
         r.add(Some(b"/dev/shm"), RW, "shared memory (the Steam overlay, Steam started the game)");
     }
-    r.player(i.game_dir.as_deref(), RX, Access::Read, "the game folder, read only");
-    r.player(i.nup.as_deref(), FS_READ_FILE, Access::FileRead, "the player's .nup, its files read in place");
-    r.add_p(i.exe_dir.as_deref(), RX, "the executable's folder");
-    for sub in GAME_SUBDIRS {
-        r.player_in(
-            i.game_dir.as_deref(),
-            &game_subdir(sub, i.organized),
-            RW,
-            Access::Write,
-            "the game folder's caches, diagnostic files and summaries",
+    for f in &i.program_files {
+        r.add_p(
+            Some(f),
+            RX & FILE_RIGHTS,
+            "the program's own file (the executable, a shared object beside it: ld.so maps it)",
         );
     }
-    for u in i.user_dirs.iter().take(4) {
-        let why = "the user folder, listed (the launcher's launcher/ in it is not read)";
-        r.player(Some(u), FS_READ_DIR, Access::FileRead, why);
-        for sub in USER_SUBDIRS {
-            r.player_in(Some(u), sub, RW, Access::Write, "the saves and the game's data");
-        }
-    }
-    if let Some(s) = i.save_dir.as_deref() {
-        r.player(Some(s), FS_READ_DIR, Access::FileRead, "the save folder (the profile's saves/), listed");
-        r.player_in(Some(s), "save", RW, Access::Write, "the saves (the profile's saves/)");
-        r.player_in(Some(s), "save-work", RW, Access::Write, "the saves' work copies (the profile's saves/)");
-        r.player_in(Some(s), "modstore", RW, Access::Write, "the mods' per-save data (the profile's saves/)");
-    }
-    for f in &i.writable_files {
-        r.player(Some(f), FILE_RW, Access::FileWrite, "a file of the game's, written in place");
-    }
-    for f in &i.read_only {
-        r.player(Some(f), RX, Access::Read, "a file or folder the game was pointed at");
-    }
-    for f in &i.writable {
-        r.player(Some(f), RW, Access::Write, "a folder the game keeps its own data in");
-    }
     for f in &i.lib_read {
-        r.add_p(Some(f), RX, "read by a library the game loads (DLSS's runtime, SDL's controller list)");
+        r.add_p(
+            Some(f),
+            RX,
+            "read by a library the game loads (DLSS's runtime, a Vulkan driver's file, Steam's runtime)",
+        );
+    }
+    for f in &i.lib_write {
+        r.add_p(Some(f), RW, "written by a library the game loads (Steam's Fossilize dumps)");
     }
     r.add_p(i.tmp.as_deref(), RW, "the private temporary folder (TMPDIR)");
-    r.player_in(i.xdg_data_home.as_deref(), "longshot/nfc", RW, Access::Write, "NFC tags");
     r.add_in(i.xdg_data_home.as_deref(), b"longshot/ngx", RX, "DLSS's runtime");
     let base = i
         .xdg_cache_home
@@ -609,8 +537,6 @@ fn made(input: &Input, handled: u64, served: bool) -> Rules {
         }
     }
     r.add_in(base, b"AMD/VkCache", RW, "AMDVLK's shader cache");
-    let store = "the renderer's shader store (gpu/vk/spirv_pack.h, LONGSHOT_SHADER_STORE)";
-    r.player(i.shader_store.as_deref(), RW, Access::Write, store);
     if i.nv_cache_dir.is_some() {
         r.add_p(i.nv_cache_dir.as_deref(), RW, "NVIDIA's shader cache (__GL_SHADER_DISK_CACHE_PATH)");
     } else if i.nvidia {
@@ -675,7 +601,95 @@ fn made(input: &Input, handled: u64, served: bool) -> Rules {
         r.add_p(i.openxr_lib_dirs.get(k).map(PathBuf::as_path), RX, "the OpenXR runtime's library (Headset)");
         r.add_p(i.openxr_sockets.get(k).map(PathBuf::as_path), RESOLVE, "the OpenXR runtime's socket (Headset)");
     }
-    r
+    (r.list, r.dropped)
+}
+
+/// The builder's roots for `input`: the player's folders and files, which no Landlock rule names ([`rules`]): what
+/// each allows, its path, why. One a path, the widest kept; none inside a written folder's root (it holds them
+/// already: a root inside it, matched byte for byte, would on a case-folding file system be reached as the written one
+/// by another spelling, so none is kept that narrows it).
+#[must_use]
+pub fn served_roots(input: &Input) -> Vec<(Access, PathBuf, &'static str)> {
+    served_roots_noted(input, &mut Vec::new())
+}
+
+/// Whether a written root at `p` would let the game write the game folder itself or above it, or its own program: a
+/// folder at or above the game folder or holding one of the program's files, or one of those files.
+fn writes_the_program(input: &Input, p: &Path) -> bool {
+    input.game_dir.iter().any(|g| g.starts_with(p)) || input.program_files.iter().any(|f| f.starts_with(p))
+}
+
+/// [`served_roots`], and in `notes` each written root dropped by the guard ([`writes_the_program`]): the game
+/// folder is a written root nowhere, whatever named it.
+pub fn served_roots_noted(input: &Input, notes: &mut Vec<String>) -> Vec<(Access, PathBuf, &'static str)> {
+    let i = input;
+    let mut all: Vec<(Access, PathBuf, &'static str)> = Vec::new();
+    let mut root = |p: Option<&Path>, a: Access, why: &'static str| {
+        if let Some(p) = p.filter(|p| p.is_absolute()) {
+            all.push((a, p.to_path_buf(), why));
+        }
+    };
+    root(i.game_dir.as_deref(), Access::Read, "the game folder, read only");
+    root(i.nup.as_deref(), Access::FileRead, "the player's .nup, its files read in place");
+    for sub in GAME_SUBDIRS {
+        let p = i.game_dir.as_ref().map(|g| g.join(game_subdir(sub, i.organized)));
+        root(p.as_deref(), Access::Write, "the game folder's caches, logs and summaries");
+    }
+    for u in i.user_dirs.iter().take(4) {
+        root(Some(u), Access::FileRead, "the user folder, listed (the launcher's launcher/ in it is not read)");
+        for sub in USER_SUBDIRS {
+            root(Some(&u.join(sub)), Access::Write, "the saves and the game's data");
+        }
+    }
+    if let Some(s) = i.save_dir.as_deref() {
+        root(Some(s), Access::FileRead, "the save folder (the profile's saves/), listed");
+        root(Some(&s.join("save")), Access::Write, "the saves (the profile's saves/)");
+        root(Some(&s.join("save-work")), Access::Write, "the saves' work copies (the profile's saves/)");
+        root(Some(&s.join("modstore")), Access::Write, "the mods' per-save data (the profile's saves/)");
+    }
+    for f in &i.writable_files {
+        root(Some(f), Access::FileWrite, "a file of the game's, written whole");
+    }
+    for f in &i.read_only {
+        root(Some(f), Access::Read, "a file or folder the game was pointed at");
+    }
+    for f in &i.writable {
+        root(Some(f), Access::Write, "a folder the game keeps its own data in");
+    }
+    let nfc = i.xdg_data_home.as_ref().map(|d| d.join("longshot/nfc"));
+    root(nfc.as_deref(), Access::Write, "NFC tags");
+    root(
+        i.shader_store.as_deref(),
+        Access::Write,
+        "the renderer's shader store (gpu/vk/spirv_pack.h, LONGSHOT_SHADER_STORE)",
+    );
+    let rank = |a: Access| match a {
+        Access::Write => 3,
+        Access::FileWrite => 2,
+        Access::Read => 1,
+        Access::FileRead => 0,
+    };
+    let mut out: Vec<(Access, PathBuf, &'static str)> = Vec::new();
+    for (a, p, why) in all {
+        if matches!(a, Access::Write | Access::FileWrite) && writes_the_program(i, &p) {
+            notes.push(format!(
+                "sandbox: not written: {} ({why}): at or above the game folder, or the program's own",
+                p.display()
+            ));
+            continue;
+        }
+        // (a file read: read alone, as the service holds it)
+        let a =
+            if a == Access::Read && std::fs::metadata(&p).is_ok_and(|m| !m.is_dir()) { Access::FileRead } else { a };
+        match out.iter_mut().find(|(_, q, _)| *q == p) {
+            Some(had) if rank(a) > rank(had.0) => *had = (a, p, why),
+            Some(_) => {}
+            None => out.push((a, p, why)),
+        }
+    }
+    let written: Vec<PathBuf> = out.iter().filter(|(a, _, _)| *a == Access::Write).map(|(_, p, _)| p.clone()).collect();
+    out.retain(|(_, p, _)| !written.iter().any(|w| p != w && p.starts_with(w)));
+    out
 }
 
 /// The entries of the user's runtime folder `dir` the game's sockets are among (Wayland's, gamescope's, PipeWire's and
@@ -775,6 +789,24 @@ fn narrow_list(list: &OsStr, seps: &[u8], home: Option<&Path>) -> OsString {
 }
 
 /// A file the game writes in place made, with `text`, when it is not there (host/sandbox_linux.c prepare_file).
+/// The program's own files in `game`, its folder: `exe` and the shared objects beside it (`*.so`, `*.so.<n>`), the
+/// files ld.so and `dlopen` map.
+fn program_files(exe: &Path, game: &Path) -> Vec<PathBuf> {
+    let mut out = vec![exe.to_path_buf()];
+    let Ok(rd) = std::fs::read_dir(game) else { return out };
+    for e in rd.flatten() {
+        let n = e.file_name();
+        let b = n.as_bytes();
+        let so = b.ends_with(b".so") || b.windows(4).any(|w| w == b".so.");
+        if so && e.file_type().is_ok_and(|t| t.is_file()) {
+            out.push(game.join(&n));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 fn prepare_file(path: &Path, text: &str) {
     if !path.exists() {
         let _ = std::fs::write(path, text);
@@ -785,12 +817,9 @@ fn writable_file(input: &mut Input, path: PathBuf) {
     if !path.exists() {
         return;
     }
-    let mut stand_in = path.clone().into_os_string();
-    stand_in.push(".hosnew");
+    // (its stand-in, `<path>.hosnew`, which host/hos_atomic_file.h writes and moves over it, is the root's too:
+    // files_rules::STAND_IN)
     input.writable_files.push(path);
-    if Path::new(&stand_in).exists() {
-        input.writable_files.push(stand_in.into());
-    }
 }
 
 /// A Vulkan JSON file's `library_path` (json_library).
@@ -852,7 +881,7 @@ fn vulkan_libs(input: &mut Input, env: &Env, cwd: &Path) {
                 json_dir_libs(input, &one);
             } else if narrow(&one, input.home.as_deref()) {
                 json_lib_dir(input, &one);
-                input.read_only.push(one);
+                input.lib_read.push(one);
             }
         }
     }
@@ -878,13 +907,13 @@ fn steam_dirs(input: &mut Input, env: &Env, notes: &mut Vec<String>) {
         .or_else(|| input.home.as_ref().and_then(|h| h.join(".steam/steam").canonicalize().ok()));
     if let Some(root) = root.filter(|r| narrow(r, input.home.as_deref())) {
         for sub in ["linux64", "linux32", "ubuntu12_64", "ubuntu12_32", "steamrt64", "ubuntu12_32/steam-runtime"] {
-            input.read_only.push(root.join(sub));
+            input.lib_read.push(root.join(sub));
         }
     }
     if let Some(f) = var(env, "STEAM_FOSSILIZE_DUMP_PATH").map(Path::new).filter(|p| p.is_absolute()) {
         let dir = if is_dir(f) { Some(f) } else { f.parent() };
         if let Some(dir) = dir.filter(|d| narrow(d, input.home.as_deref())) {
-            input.writable.push(dir.to_path_buf());
+            input.lib_write.push(dir.to_path_buf());
         }
     }
 }
@@ -967,9 +996,26 @@ fn openxr_runtime(input: &mut Input, env: &Env, cwd: &Path, notes: &mut Vec<Stri
     }
 }
 
+/// Whether a written folder a switch names is at or above the game folder or the program's (Linux: the game folder is
+/// the program's, so a folder below it is the game's own, as its cache/): such a root would let the game write its
+/// own program, or the whole of its folder, through the builder. Dropped, said in `notes`.
+fn over_program(input: &Input, what: &str, p: &Path, notes: &mut Vec<String>) -> bool {
+    let over = writes_the_program(input, p);
+    if over {
+        notes.push(format!(
+            "sandbox: {what}={} is not written: at or above the game folder or the program's",
+            p.display()
+        ));
+    }
+    over
+}
+
 fn diagnostic_dirs(input: &mut Input, env: &Env, cwd: &Path, notes: &mut Vec<String>) {
     for d in ["RX_VK_SHOTS", "HOS_PROFILE_DIR", "HOS_SHADER_DUMP", "RX_VK_DUMP", "RX_VK_HANG_DUMP"] {
         let Some(v) = whole(var(env, d), cwd) else { continue };
+        if over_program(input, d, &v, notes) {
+            continue;
+        }
         let _ = std::fs::create_dir_all(&v);
         if narrow(&v, input.home.as_deref()) {
             input.writable.push(v);
@@ -988,6 +1034,7 @@ fn diagnostic_dirs(input: &mut Input, env: &Env, cwd: &Path, notes: &mut Vec<Str
     ] {
         let Some(v) = whole(var(env, f), cwd) else { continue };
         match v.parent().filter(|d| narrow(d, input.home.as_deref())) {
+            Some(dir) if over_program(input, f, dir, notes) => {}
             Some(dir) => input.writable.push(dir.to_path_buf()),
             None => notes.push(format!("sandbox: {f}={} is not written: its folder is too wide", v.display())),
         }
@@ -1050,7 +1097,7 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
     let exe = program.canonicalize().unwrap_or_else(|_| program.to_path_buf());
     let game = exe.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     i.organized = game.join("data/image.bin").exists();
-    for sub in GAME_SUBDIRS.iter().filter(|s| **s != "user") {
+    for sub in GAME_SUBDIRS {
         let _ = std::fs::create_dir_all(game.join(game_subdir(sub, i.organized)));
     }
     i.home = var(env, "HOME").map(PathBuf::from);
@@ -1061,7 +1108,7 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
     i.xdg_config_home = var(env, "XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| under_home(".config"));
     i.xdg_runtime_dir = var(env, "XDG_RUNTIME_DIR").map(PathBuf::from);
     i.game_dir = Some(game.clone());
-    i.exe_dir = Some(game.clone());
+    i.program_files = program_files(&exe, &game);
     let profile = var(env, "LONGSHOT_PROFILE").map(|p| PathBuf::from(OsStr::from_bytes(trim(p.as_bytes()))));
     let part = |name: &str| profile.as_ref().map(|p| whole(Some(p.join(name).as_os_str()), cwd).unwrap_or_default());
 
@@ -1075,7 +1122,12 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
     } else if beside {
         let old = game.join("user");
         if old.is_symlink() {
-            i.user_dirs.extend(old.canonicalize().ok());
+            // (its real folder, and the link's spelling the game names it by (host/hos_main.c saves_dir): each served
+            // as a user folder, listed and written in USER_SUBDIRS alone, never the link itself written)
+            if let Ok(real) = old.canonicalize() {
+                i.user_dirs.push(real);
+                i.user_dirs.push(old);
+            }
         } else if let Some(data) = i.xdg_data_home.as_ref().filter(|d| d.is_absolute()) {
             i.user_dirs.push(data.join("longshot"));
         } else {
@@ -1142,14 +1194,20 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
     }
     // (no language.txt: the game's language is the settings' game_language= (#2794), and the game writes no language.txt;
     // a leftover one from before is read with the game folder)
-    for u in i.user_dirs.clone() {
-        writable_file(&mut i, u.join("mouse_sens.txt"));
+    // (mouse_sens.txt a root whether or not it is there: the game writes it (host/nn_hid.c, with HOS_MOUSE_SENS) only
+    // when it was asked to, and an empty one made here would read as a sensitivity of 0 (its folder held, its name
+    // made by the stand-in's move))
+    for u in &i.user_dirs {
+        i.writable_files.push(u.join("mouse_sens.txt"));
     }
     // (every folder or file the environment names passes narrow(): never the root, the home or a system folder)
     let narrowed = |p: Option<PathBuf>| p.filter(|p| narrow(p, home.as_deref()));
     i.read_only.extend(part("mods"));
-    i.lib_read.extend(narrowed(whole(var(env, "SDL_GAMECONTROLLERCONFIG_FILE"), cwd)));
-    i.writable.extend(narrowed(whole(var(env, "LONGSHOT_NFC_DIR"), cwd)));
+    if let Some(nfc) = narrowed(whole(var(env, "LONGSHOT_NFC_DIR"), cwd))
+        && !over_program(&i, "LONGSHOT_NFC_DIR", &nfc, &mut notes)
+    {
+        i.writable.push(nfc);
+    }
     // (no rule for HOS_CONTROL: the builder listens on the control bridge and hands the game its clients, so the game
     // needs no right at the socket's folder; a rule there once made the game folder writable from a player's file)
     // (RX_VK_DLSS_DIR from the real environment or HOS_ENV_FILE alone: a player's file gives no path)
@@ -1201,6 +1259,7 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
     };
     if let Some(store) = store
         && narrow(&store, i.home.as_deref())
+        && !over_program(&i, "LONGSHOT_SHADER_STORE", &store, &mut notes)
     {
         let _ = std::fs::create_dir_all(&store);
         i.shader_store = Some(store);
@@ -1353,7 +1412,6 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
     notes.extend(more);
     let tmp = private_tmp();
     input.tmp.clone_from(&tmp);
-    input.served = var(env, FILES_SWITCH).is_some_and(|v| v == "served");
     let private_status =
         if abi < ABI_BUILDER { private_folders(&input, env, &cwd, &program, &mut notes) } else { Err((1, 0)) };
     let private = private_status.as_ref().ok().cloned();
@@ -1463,9 +1521,8 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
             (None, -1)
         }
     };
-    // the player's folders, when served: the builder's roots, the game given its end of their connection
-    let (files_game, files_fd) =
-        if input.served { serve_files_for(&input, cmd, &mut vars, &mut notes) } else { (None, -1) };
+    // the player's folders: the builder's roots, the game given its end of their connection
+    let (files_game, files_fd) = serve_files_for(&input, cmd, &mut vars, &mut notes)?;
     let on = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let child_on = on.clone();
     // SAFETY: the closure runs in the child between fork and exec and makes only async-signal-safe system calls
@@ -1500,16 +1557,17 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
 
 /// The builder's roots for `input` opened ([`served_roots`], [`crate::files_linux::Service`]) and served on a
 /// connection of their own, the game's end in [`FILES_VAR`] on `cmd`: that end (held until the game has it) and its
-/// number. None when no root could be opened, or no connection made (the player's folders then out of reach).
+/// number. `Err` when no root could be opened or no connection made: the game is then not confined (its files stay
+/// open), never confined without its folders.
 fn serve_files_for(
     input: &Input,
     cmd: &mut std::process::Command,
     vars: &mut Vec<&'static str>,
     notes: &mut Vec<String>,
-) -> (Option<std::os::fd::OwnedFd>, i32) {
+) -> Result<(Option<std::os::fd::OwnedFd>, i32), String> {
     use std::os::fd::AsRawFd;
     let mut files = crate::files_linux::Service::new();
-    for (a, p, why) in served_roots(input) {
+    for (a, p, why) in served_roots_noted(input, notes) {
         if files.root(&p, a) {
             notes.push(format!("sandbox: allowed {} {} ({why}), served by the builder", a.name(), p.display()));
         } else {
@@ -1517,8 +1575,7 @@ fn serve_files_for(
         }
     }
     if files.roots() == 0 {
-        notes.push("sandbox: no folder of the player's could be served: the game reaches none of them".into());
-        return (None, -1);
+        return Err("no folder of the player's could be opened to serve".into());
     }
     let files = std::sync::Arc::new(files);
     match seqpacket_pair() {
@@ -1528,14 +1585,9 @@ fn serve_files_for(
             let fd = theirs.as_raw_fd();
             cmd.env(FILES_VAR, fd.to_string());
             vars.push(FILES_VAR);
-            (Some(theirs), fd)
+            Ok((Some(theirs), fd))
         }
-        Err(e) => {
-            notes.push(format!(
-                "sandbox: the files' connection could not be made ({e}): the player's folders are out of reach"
-            ));
-            (None, -1)
-        }
+        Err(e) => Err(format!("the files' connection could not be made ({e})")),
     }
 }
 
@@ -1738,7 +1790,11 @@ mod tests {
             xdg_runtime_dir: Some(p("/run/user/1000")),
             game_dir: Some(p("/home/p/Games/Longshot")),
             organized,
-            exe_dir: Some(p("/home/p/Games/Longshot/bin")),
+            program_files: vec![
+                p("/home/p/Games/Longshot/longshot-game-process"),
+                p("/home/p/Games/Longshot/longshot_vk.so"),
+                p("/home/p/Games/Longshot/game.so"),
+            ],
             user_dirs: vec![p("/home/p/.local/share/longshot")],
             writable_files: vec![
                 p("/home/p/.local/share/longshot/longshot_options.ini"),
@@ -1790,27 +1846,20 @@ mod tests {
         assert!(paths.iter().all(|p| p.is_absolute()));
         let a = |p: &str, acc: u64| allows(&r9, p, acc);
         let game = "/home/p/Games/Longshot";
-        let user = "/home/p/.local/share/longshot";
-        assert!(a(&format!("{game}/image.bin"), FS_READ_FILE) && a(&format!("{game}/bin/longshot"), FS_EXECUTE));
-        for f in ["image.bin", "longshot_env.txt", "bin/longshot", "mods/m/mod.json", "new"] {
+        for f in ["longshot-game-process", "longshot_vk.so", "game.so"] {
+            assert!(a(&format!("{game}/{f}"), FS_EXECUTE | FS_READ_FILE), "{f}: the program's, which ld.so maps");
+        }
+        // (the program's files alone: not the game folder, its logs, caches, crash records or a user/ in it)
+        for f in ["", "/logs/x.log", "/cache/f", "/bug-reports/r", "/user/save/s", "/image.bin"] {
+            assert!(
+                !a(&format!("{game}{f}"), FS_READ_FILE) && !a(&format!("{game}{f}"), FS_EXECUTE),
+                "{game}{f} ruled"
+            );
+        }
+        for f in ["image.bin", "longshot_env.txt", "bin/longshot", "mods/m/mod.json", "new", "cache/f", "language.txt"]
+        {
             assert!(!a(&format!("{game}/{f}"), W) && !a(&format!("{game}/{f}"), FS_MAKE_REG), "{f} not written");
         }
-        for sub in GAME_SUBDIRS {
-            assert!(a(&format!("{game}/{sub}/f"), W | FS_MAKE_REG), "{sub}/ written");
-        }
-        assert!(
-            !a(&format!("{game}/bug-reports/f"), W) && !a(&format!("{game}/bug-reports/f"), FS_MAKE_REG),
-            "bug-reports/ the builder's"
-        );
-        assert!(a(&format!("{game}/language.txt"), W) && !a(&format!("{game}/language.txt"), FS_MAKE_REG));
-        for sub in ["save/0/x", "temp/x", "cache/0/x", "nfc/x", "recordings/a.lsrec"] {
-            assert!(a(&format!("{user}/{sub}"), W | FS_MAKE_REG), "{sub}");
-        }
-        assert!(
-            a(user, FS_READ_DIR)
-                && !a(&format!("{user}/new.txt"), W)
-                && !a(&format!("{user}/launcher/x"), FS_READ_FILE)
-        );
         for secret in ["/home/p/.ssh/id_ed25519", "/home/p/.bashrc", "/home/p/Documents/a.txt"] {
             assert!(!a(secret, FS_READ_FILE) && !a(secret, W), "{secret}");
         }
@@ -1827,9 +1876,6 @@ mod tests {
         assert!(a("/dev/null", W) && !a("/dev/null", FS_IOCTL_DEV));
         assert!(!a("/dev/shm/x", FS_READ_FILE));
         assert!(allows(&rules(&input(false, true, false, false), u64::MAX).0, "/dev/shm/x", W | FS_MAKE_REG));
-        assert!(a("/home/p/Downloads/game.nup", FS_READ_FILE) && !a("/home/p/Downloads/game.nup", W));
-        assert!(!a("/home/p/Downloads/other.txt", FS_READ_FILE));
-        assert!(a("/home/p/.cache/longshot/shaders/spirv.pack", W | FS_MAKE_REG) && !a("/home/p/.cache/longshot/x", W));
         let rt = "/run/user/1000/";
         for s in ["wayland-0", "wayland-1", "pipewire-0", "pulse/native", "gamescope-0"] {
             assert!(a(&format!("{rt}{s}"), FS_RESOLVE_UNIX), "{s}");
@@ -1849,10 +1895,6 @@ mod tests {
                 .iter()
                 .any(|r| r.access & FS_RESOLVE_UNIX != 0)
         );
-        // (organized: the diagnostics in diagnostics/, language.txt in config/)
-        let ro = rules(&input(false, false, false, true), u64::MAX).0;
-        assert!(allows(&ro, &format!("{game}/diagnostics/logs/f"), W) && !allows(&ro, &format!("{game}/logs/f"), W));
-        assert!(allows(&ro, &format!("{game}/config/language.txt"), W) && !allows(&ro, &format!("{game}/config/x"), W));
         // (the Headset row: three rules more, the rest the same)
         let h9 = rules(&input(false, false, true, false), AbiPlan::new(9, false).fs).0;
         assert_eq!(h9.len(), r9.len() + 3);
@@ -1860,67 +1902,110 @@ mod tests {
         assert!(!allows(&h9, "/home/p/.config/openxr/1/other.json", FS_READ_FILE));
     }
 
-    /// LONGSHOT_SANDBOX_FILES=served: the player's folders and files leave the rules for the builder's roots, every
-    /// other rule as it was.
+    /// No rule under the home but what the system's libraries open themselves (the program folder, the drivers' shader
+    /// caches, the Vulkan, X11, PulseAudio, PipeWire, ALSA, Mesa, MangoHud and vkBasalt settings, DLSS's runtime,
+    /// Steam's libraries and its Fossilize dumps, the Headset's runtime): the player's folders and files are the
+    /// builder's roots.
     #[test]
-    fn the_player_s_folders_served() {
-        let mut i = input(false, false, false, false);
+    fn no_rule_under_the_home_but_the_libraries() {
+        let mut i = input(true, true, true, false);
         i.save_dir = Some(PathBuf::from("/home/p/profile/saves"));
-        i.writable.push(PathBuf::from("/home/p/Games/Longshot"));
         i.lib_read.push(PathBuf::from("/home/p/dlss"));
+        i.lib_write.push(PathBuf::from("/home/p/fossilize"));
         i.tmp = Some(PathBuf::from("/tmp/longshot-1000"));
-        let (all, _) = rules(&i, u64::MAX);
-        i.served = true;
-        let (kept, dropped) = rules(&i, u64::MAX);
+        i.writable.push(PathBuf::from("/home/p/shots"));
+        let (all, dropped) = rules(&i, u64::MAX);
         assert_eq!(dropped, 0);
-        assert!(kept.iter().all(|r| all.contains(r)), "no rule changed");
+        let named = [
+            "/home/p/Games/Longshot/bin",
+            "/home/p/.cache/mesa_shader_cache",
+            "/home/p/.cache/mesa_shader_cache_sf",
+            "/home/p/.cache/mesa_shader_cache_db",
+            "/home/p/.cache/AMD/VkCache",
+            "/home/p/.cache/nvidia",
+            "/home/p/.nv",
+            "/home/p/.local/share/vulkan",
+            "/home/p/.config/vulkan",
+            "/home/p/.config/MangoHud",
+            "/home/p/.config/vkBasalt",
+            "/home/p/.Xauthority",
+            "/home/p/.config/pulse",
+            "/home/p/.config/pipewire",
+            "/home/p/.asoundrc",
+            "/home/p/.drirc",
+            "/home/p/.local/share/longshot/ngx",
+            "/home/p/.local/share/Steam/ubuntu12_64",
+            "/home/p/dlss",
+            "/home/p/fossilize",
+            "/home/p/.config/openxr/1/active_runtime.json",
+            "/home/p/xr/lib/wivrn",
+            "/home/p/Games/Longshot/longshot-game-process",
+            "/home/p/Games/Longshot/longshot_vk.so",
+            "/home/p/Games/Longshot/game.so",
+        ];
+        for r in all.iter().filter(|r| r.path.starts_with("/home/p")) {
+            assert!(named.iter().any(|n| r.path == Path::new(n)), "a rule under the home: {}", r.path.display());
+        }
+        assert!(allows(&all, "/tmp/longshot-1000/x", W | FS_MAKE_REG) && allows(&all, "/home/p/fossilize/x", W));
         let roots = served_roots(&i);
         let root = |p: &str| roots.iter().find(|(_, q, _)| q == Path::new(p)).map(|(a, _, _)| *a);
         let game = "/home/p/Games/Longshot";
-        assert_eq!(root(game), Some(Access::Write), "the game folder, read and (its settings) written: the widest");
-        for inside in ["cache", "language.txt", "logs"] {
-            assert!(root(&format!("{game}/{inside}")).is_none(), "{inside}: inside the written game folder, no root");
+        assert_eq!(root(game), Some(Access::Read));
+        for sub in GAME_SUBDIRS {
+            assert_eq!(root(&format!("{game}/{sub}")), Some(Access::Write), "{sub}");
         }
+        assert_eq!(
+            root(&format!("{game}/language.txt")),
+            Some(Access::FileWrite),
+            "written whole, its stand-in its own"
+        );
+        assert!(root(&format!("{game}/bug-reports")).is_none(), "bug-reports/ the builder's");
         assert_eq!(root("/home/p/.local/share/longshot"), Some(Access::FileRead), "the user folder only listed");
-        assert_eq!(root("/home/p/.local/share/longshot/save"), Some(Access::Write));
+        for sub in USER_SUBDIRS {
+            assert_eq!(root(&format!("/home/p/.local/share/longshot/{sub}")), Some(Access::Write), "{sub}");
+        }
         assert_eq!(root("/home/p/profile/saves"), Some(Access::FileRead));
         assert_eq!(root("/home/p/profile/saves/modstore"), Some(Access::Write));
         assert_eq!(root("/home/p/Downloads/game.nup"), Some(Access::FileRead));
         assert_eq!(root("/home/p/.cache/longshot/shaders"), Some(Access::Write));
         assert_eq!(root("/home/p/.local/share/longshot/nfc"), Some(Access::Write));
-        assert!(
-            root("relative/ignored").is_none()
-                && root("/home/p/dlss").is_none()
-                && root("/tmp/longshot-1000").is_none()
-        );
+        assert_eq!(root("/home/p/shots"), Some(Access::Write), "a diagnostic switch's folder");
+        for lib in ["relative/ignored", "/home/p/dlss", "/home/p/fossilize", "/tmp/longshot-1000", "/home/p/.drirc"] {
+            assert!(root(lib).is_none(), "{lib}: no root");
+        }
         let mut paths: Vec<_> = roots.iter().map(|(_, p, _)| p.clone()).collect();
         paths.sort();
         paths.dedup();
         assert_eq!(paths.len(), roots.len(), "one root a path");
-        // (what left the rules is what the roots hold; the program folder, the libraries' and the temporary folder stay)
-        for r in all.iter().filter(|r| !kept.contains(r)) {
-            let held = roots.iter().any(|(a, p, _)| *p == r.path || (*a == Access::Write && r.path.starts_with(p)));
-            assert!(held, "{} left the rules and no root holds it", r.path.display());
+        // (organized: the diagnostics in diagnostics/, language.txt in config/)
+        let ro = served_roots(&input(false, false, false, true));
+        let has = |p: &str| ro.iter().any(|(_, q, _)| q == Path::new(p));
+        assert!(has(&format!("{game}/diagnostics/logs")) && !has(&format!("{game}/logs")));
+        assert!(has(&format!("{game}/config/language.txt")));
+        // (the guard: no written root at or above the game folder, or holding the program's files, whatever named it)
+        let mut w = input(false, false, false, false);
+        w.writable.extend(["/home/p/Games/Longshot", "/home/p/Games", "/home/p"].map(PathBuf::from));
+        w.writable_files.push(PathBuf::from("/home/p/Games/Longshot/longshot_vk.so"));
+        let mut notes = Vec::new();
+        let wr = served_roots_noted(&w, &mut notes);
+        let root = |p: &str| wr.iter().find(|(_, q, _)| q == Path::new(p)).map(|(a, _, _)| *a);
+        assert_eq!(root(game), Some(Access::Read), "the game folder read alone, never written");
+        assert!(root("/home/p/Games").is_none() && root("/home/p").is_none());
+        assert!(root("/home/p/Games/Longshot/longshot_vk.so").is_none(), "the program's file");
+        assert!(
+            wr.iter()
+                .all(|(a, p, _)| !matches!(a, Access::Write | Access::FileWrite) || !Path::new(game).starts_with(p))
+        );
+        for inside in ["cache", "language.txt", "logs"] {
+            assert!(root(&format!("{game}/{inside}")).is_some(), "{inside}: kept");
         }
-        for p in [format!("{game}/bin"), "/home/p/dlss".into(), "/tmp/longshot-1000".into(), "/home/p/.drirc".into()] {
-            assert!(kept.iter().any(|r| r.path == Path::new(&p)), "{p} kept");
-        }
-        for p in [format!("{game}/image.bin"), format!("{game}/cache/x"), "/home/p/.local/share/longshot/save/0".into()]
-        {
-            assert!(!allows(&kept, &p, FS_READ_FILE), "{p} served, not ruled");
-        }
-        // (a game folder read alone: its cache and its language.txt roots of their own)
-        let plain = served_roots(&input(false, false, false, false));
-        let root = |p: &str| plain.iter().find(|(_, q, _)| q == Path::new(p)).map(|(a, _, _)| *a);
-        assert_eq!(root(game), Some(Access::Read));
-        assert_eq!(root(&format!("{game}/cache")), Some(Access::Write));
-        assert_eq!(root(&format!("{game}/language.txt")), Some(Access::FileWrite));
+        assert_eq!(notes.len(), 4, "each dropped root said: {notes:?}");
     }
 
     #[test]
     fn a_path_too_long_drops_its_rule() {
         let mut i = input(false, false, false, false);
-        i.read_only.push(PathBuf::from(format!("/{}", "a".repeat(PATH_MAX))));
+        i.lib_read.push(PathBuf::from(format!("/{}", "a".repeat(PATH_MAX))));
         assert_eq!(rules(&i, u64::MAX).1, 1);
     }
 
@@ -1950,21 +2035,138 @@ mod tests {
                 && !i.writable_files.contains(&profile.join("profile.json"))
         );
         assert!(i.read_only.contains(&profile.join("trust.json")) && i.read_only.contains(&game.join("romfs")));
+        // (the profile: no rule of the fence, the builder's roots alone, as Windows' plan has them: its saves/ save tree
+        // written (the folder itself listed), its settings/ read (the builder writes its file: settings_write), its
+        // profile.json and trust.json read alone (set_mods, trust), its mods/ read; nothing else of it)
         let (r, _) = rules(&i, u64::MAX);
-        assert!(!allows(&r, &format!("{}/settings/settings.toml", profile.display()), W), "the builder writes it");
-        assert!(!allows(&r, &format!("{}/settings/x", profile.display()), FS_MAKE_REG));
-        assert!(allows(&r, &format!("{}/settings/settings.toml", profile.display()), FS_READ_FILE));
-        assert!(!allows(&r, &format!("{}/trust.json", profile.display()), W));
-        assert!(!allows(&r, &format!("{}/profile.json", profile.display()), W), "the builder writes it (set_mods)");
-        // (the builder's own state, the log's tail halves: nothing of it, nor the profile folder above it)
-        for p in ["builder", "builder/logs", "builder/logs/longshot_log.tail.txt"] {
-            let p = format!("{}/{p}", profile.display());
+        assert!(!r.iter().any(|r| r.path.starts_with(&profile)), "a rule in the profile");
+        let mut mine: Vec<(String, &str)> = served_roots(&i)
+            .into_iter()
+            .filter_map(|(a, p, _)| Some((p.strip_prefix(&profile).ok()?.display().to_string(), a.name())))
+            .collect();
+        mine.sort();
+        let mut want = vec![
+            ("saves".to_owned(), "file-read"),
+            ("saves/save".into(), "write"),
+            ("saves/save-work".into(), "write"),
+            ("saves/modstore".into(), "write"),
+            ("settings".into(), "read"),
+            ("profile.json".into(), "file-read"),
+            ("trust.json".into(), "file-read"),
+            ("mods".into(), "read"),
+        ];
+        want.sort();
+        assert_eq!(mine, want, "the profile's roots");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The user folder as the game folder's `user/`, a link to the real one (host/hos_main.c saves_dir keeps it): the
+    /// game writes its saves through either spelling, and neither the user folder nor `user/` itself (the launcher's
+    /// `launcher/`: its settings, builds and toolchains, code the launcher runs) is written or read past a listing.
+    #[test]
+    fn a_user_folder_linked_from_the_game_folder_is_written_in_its_folders_alone() {
+        use crate::files_rules::{Op, Req, posix::o};
+        use std::os::unix::ffi::OsStringExt;
+        let root = std::env::temp_dir().join(format!("l-sbx-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, game, real) = (root.join("home"), root.join("game"), root.join("elsewhere/longshot"));
+        for d in [&home, &game, &real.join("launcher")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(game.join("image.bin"), "x").unwrap();
+        std::fs::write(game.join("longshot-game-process"), "x").unwrap();
+        std::fs::write(game.join("longshot_vk.so"), "x").unwrap();
+        std::fs::write(real.join("launcher/settings.toml"), "x").unwrap();
+        std::os::unix::fs::symlink(&real, game.join("user")).unwrap();
+        let mut env = Env::new();
+        env.insert("HOME".into(), home.clone().into());
+        let (i, _) = gather(&env, &game.join("longshot-game-process"), &[], &game);
+        let (game, real) = (game.canonicalize().unwrap(), real.canonicalize().unwrap());
+        let link = game.join("user");
+        assert_eq!(i.user_dirs, vec![real.clone(), link.clone()], "the real folder and the link's spelling");
+        assert!(
+            i.program_files == vec![game.join("longshot-game-process"), game.join("longshot_vk.so")],
+            "the program's files: {:?}",
+            i.program_files
+        );
+        let roots = served_roots(&i);
+        let at = |p: &Path| roots.iter().find(|(_, q, _)| q == p).map(|(a, _, _)| *a);
+        for u in [&real, &link] {
+            assert_eq!(at(u), Some(Access::FileRead), "{}: listed alone", u.display());
+            for sub in USER_SUBDIRS {
+                assert_eq!(at(&u.join(sub)), Some(Access::Write), "{}/{sub}", u.display());
+            }
+        }
+        assert!(
+            !roots.iter().any(|(a, p, _)| *a == Access::Write && (real.starts_with(p) || link.starts_with(p))),
+            "no written root at or above the user folder"
+        );
+        // (served: the saves through both spellings; the launcher's folder through neither)
+        let mut s = crate::files_linux::Service::new();
+        for (a, p, _) in &roots {
+            s.root(p, *a);
+        }
+        let open = |p: PathBuf, flags: u32| {
+            let q = Req {
+                op: Op::Open,
+                args: [flags, 0o644, 0, 0],
+                path: p.into_os_string().into_vec(),
+                path2: Vec::new(),
+            };
+            s.serve(&q.put().unwrap()).2.is_some()
+        };
+        let new = o::WRONLY | o::CREAT | o::CLOEXEC;
+        assert!(open(link.join("save/a"), new) && open(real.join("save/b"), new), "the saves through either spelling");
+        assert!(real.join("save/a").is_file());
+        for p in
+            [link.join("launcher/settings.toml"), real.join("launcher/settings.toml"), link.join("x"), real.join("x")]
+        {
+            assert!(!open(p.clone(), o::WRONLY | o::CLOEXEC) && !open(p.clone(), new), "{} written", p.display());
+            assert!(!open(p.clone(), o::CLOEXEC), "{} read", p.display());
+        }
+        assert!(!real.join("x").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A written folder a switch names (a diagnostic one, the NFC tags', the shader store) at or above the game folder or
+    /// the program's is no root: the game would write its own program through the builder. One below it is.
+    #[test]
+    fn no_switch_writes_the_game_folder_or_above() {
+        let root = std::env::temp_dir().join(format!("l-sbx-over-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, game) = (root.join("home"), root.join("games/longshot"));
+        for d in [&home, &game] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(game.join("image.bin"), "x").unwrap();
+        std::fs::write(game.join("longshot-game-process"), "x").unwrap();
+        let game = game.canonicalize().unwrap();
+        let above = game.parent().unwrap().to_path_buf();
+        let mut env = Env::new();
+        env.insert("HOME".into(), home.clone().into());
+        // (a profile: its settings are its own, not the game folder's, step 11's to narrow)
+        std::fs::create_dir_all(root.join("profile")).unwrap();
+        env.insert("LONGSHOT_PROFILE".into(), root.join("profile").into());
+        env.insert("RX_VK_SHOTS".into(), game.clone().into());
+        env.insert("HOS_PROFILE_DIR".into(), above.clone().into());
+        env.insert("HOS_SAMPLE_FILE".into(), game.join("samples.txt").into());
+        env.insert("LONGSHOT_NFC_DIR".into(), above.clone().into());
+        env.insert("LONGSHOT_SHADER_STORE".into(), game.clone().into());
+        env.insert("RX_VK_DUMP".into(), game.join("dumps").into());
+        let (i, notes) = gather(&env, &game.join("longshot-game-process"), &[], &game);
+        assert!(i.shader_store.is_none(), "the store at the game folder");
+        let roots = served_roots(&i);
+        for (a, p, _) in &roots {
             assert!(
-                !allows(&r, &p, FS_READ_FILE) && !allows(&r, &p, FS_READ_DIR) && !allows(&r, &p, FS_MAKE_REG),
-                "{p}"
+                !(*a == Access::Write && game.starts_with(p)),
+                "a written root at or above the game folder: {}",
+                p.display()
             );
         }
-        assert!(!allows(&r, &profile.display().to_string(), FS_MAKE_DIR), "the profile folder itself");
+        assert!(roots.iter().any(|(a, p, _)| *a == Access::Write && *p == game.join("dumps")), "one below it kept");
+        for what in ["RX_VK_SHOTS", "HOS_PROFILE_DIR", "HOS_SAMPLE_FILE", "LONGSHOT_NFC_DIR", "LONGSHOT_SHADER_STORE"] {
+            assert!(notes.iter().any(|n| n.starts_with(&format!("sandbox: {what}="))), "{what} said");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2000,6 +2202,9 @@ mod tests {
         let (r, _) = rules(&i, u64::MAX);
         for at in [format!("{h}/secret"), format!("{}/x", root.display()), "/x".into(), "/home/x".into()] {
             assert!(!allows(&r, &at, FS_READ_FILE) && !allows(&r, &at, W), "{at}");
+        }
+        for (_, p, _) in served_roots(&i) {
+            assert!(p != home && !home.starts_with(&p), "a root at or above the home: {}", p.display());
         }
         assert!(allows(&r, &format!("{h}/lib/x.so"), FS_EXECUTE), "a narrow folder still given");
         let _ = std::fs::remove_dir_all(&root);

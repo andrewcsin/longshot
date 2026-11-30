@@ -286,7 +286,13 @@ pub fn final_ok(access: Access, real: &str, final_norm: &str) -> bool {
     if final_norm.is_empty() {
         return false;
     }
-    under(final_norm, real) && (!access.is_file() || under(real, final_norm))
+    let file = |p: &str| under(p, real) && under(real, p);
+    let stand_in = access == Access::FileWrite
+        && final_norm.len() == real.len() + super::STAND_IN.len()
+        && final_norm.is_char_boundary(real.len())
+        && final_norm.as_bytes()[real.len()..].eq_ignore_ascii_case(super::STAND_IN)
+        && file(&final_norm[..real.len()]);
+    stand_in || under(final_norm, real) && (!access.is_file() || under(real, final_norm))
 }
 
 #[cfg(test)]
@@ -409,6 +415,13 @@ mod tests {
         assert!(final_ok(Access::FileWrite, r"E:\Real\Longshot\language.txt", r"E:\Real\Longshot\language.txt"));
         assert!(!final_ok(Access::FileWrite, r"E:\Real\Longshot\language.txt", r"E:\Real\Longshot\language.txt2"));
         assert!(!final_ok(Access::FileWrite, r"E:\Real\Longshot\language.txt", ""));
+        assert!(final_ok(Access::FileWrite, r"E:\Real\Longshot\language.txt", r"E:\Real\Longshot\language.txt.hosnew"));
+        assert!(!final_ok(Access::FileRead, r"E:\Real\Longshot\list.txt", r"E:\Real\Longshot\list.txt.hosnew"));
+        assert!(!final_ok(
+            Access::FileWrite,
+            r"E:\Real\Longshot\language.txt",
+            r"E:\Real\Longshot\language.txt.hosnex"
+        ));
 
         let (gr, gw) = (0x8000_0000u32, 0x4000_0000u32);
         let d = |op, access, disp, flags, a: &str, b: &str| decide(&rs, &q(op, access, disp, flags, a, b));

@@ -1,11 +1,10 @@
 //! The Windows sandbox's plan, as rules alone (no system call; ported one for one from host/sandbox_win_plan.h's
 //! `sbxw_plan`, which the game's plan-only run used to work out): which folders and files the confined game is given
 //! and how. Two kinds: the player's folders and files (the game folder and everything of the game's, the user folder,
-//! the profile's) are the builder's roots ([`Grant::served`]: no ACL is changed on them, the builder opens them for
-//! the game, [`crate::files_windows`]); what stays an ACL of the container's SID is what Windows itself opens as the
-//! container, or what lives in the player's own `%LOCALAPPDATA%` and is opened too often to ask for: the program folder
-//! (the exe and its DLLs, which the loader maps), the drivers' shader caches and the renderer's shader store, the NFC
-//! tags' folder, DLSS's runtime (DLLs), and the files SDL and the environment's reader open themselves.
+//! the profile's, the renderer's shader store and the NFC tags) are the builder's roots ([`Grant::served`]: no ACL is
+//! changed on them, the builder opens them for the game, `crate::files_windows`); what stays an ACL of the container's
+//! SID is what Windows and the drivers open themselves as the container: the program folder (the exe and its DLLs,
+//! which the loader maps), the drivers' shader caches and DLSS's runtime (DLLs).
 //!
 //! Nothing is granted at or above a folder of the never list (the player's own folders, Windows', Program Files...) nor
 //! at or above the grants' record's folder, no drive's root, no share; a grant under another with as much is none of
@@ -74,8 +73,6 @@ pub struct Input {
     pub never: Vec<String>,
     /// The grants' record's folder: never granted, nor anything above it.
     pub record_dir: Option<String>,
-    /// Other files the game reads, given whole (`HOS_ENV_FILE`, `SDL_GAMECONTROLLERCONFIG_FILE`): four at most.
-    pub extra_read: Vec<String>,
 }
 
 /// One grant of the plan.
@@ -247,13 +244,7 @@ pub fn short_name(part: &str) -> bool {
     part.as_bytes().windows(2).any(|w| w[0] == b'~' && w[1].is_ascii_digit())
 }
 
-/// The folders the game writes in the game folder (the Linux sandbox's game folders, with `modcache\`, the user
-/// folder's `user\` when it is the game folder's).
-pub const GAME_SUBDIRS: [&str; 6] = ["cache", "logs", "modcache", "perf_pending", "perf_sent", "user"];
-/// The folders the game writes in the user folder (the Linux sandbox's, the script mods' stores' `modstore\`, and the
-/// `logs\` and `modcache\` the launcher's `--user` layout has).
-pub const USER_SUBDIRS: [&str; 9] =
-    ["save", "save-work", "temp", "cache", "nfc", "recordings", "logs", "modcache", "modstore"];
+pub use crate::files_rules::{GAME_SUBDIRS, USER_SUBDIRS};
 /// The drivers' shader caches under `%LOCALAPPDATA%`: NVIDIA's (D3D's and Vulkan's DXCache, OpenGL's GLCache), AMD's
 /// (Vulkan's VkCache, D3D's DxCache and DxcCache), Intel's ShaderCache and D3D's own D3DSCache. Made first, so a
 /// driver that would make its folder on its first start finds it there with its grant.
@@ -270,7 +261,7 @@ pub const DRIVER_CACHES: [&str; 7] = [
 /// Where one of [`GAME_SUBDIRS`] is in the game folder: an organized folder's diagnostics (logs, performance
 /// summaries) in `diagnostics\`, every other at the top, as in the flat layout.
 pub fn game_subdir(leaf: &str, organized: bool) -> String {
-    if organized && matches!(leaf, "logs" | "perf_pending" | "perf_sent") {
+    if organized && crate::files_rules::DIAGNOSTICS.contains(&leaf) {
         format!("diagnostics\\{leaf}")
     } else {
         leaf.to_owned()
@@ -324,9 +315,10 @@ pub fn plan(input: &Input) -> (bool, Grants) {
     if p.g.first().map(|x| x.path.as_str()) != game {
         return (false, p);
     }
-    // (made first, but user\: the game makes the game folder's user\ only when it is the user folder, as Linux's)
+    // (made first; no user\: one that is the user folder is served below as the user folder, written in its folders
+    // alone, as Linux's)
     for sub in GAME_SUBDIRS {
-        p.add_in(i, game, &game_subdir(sub, i.organized), Access::Write, sub != "user", "the game folder's own");
+        p.add_in(i, game, &game_subdir(sub, i.organized), Access::Write, true, "the game folder's own");
     }
     match i.user_dir.as_deref() {
         Some(u) if path_norm(u).is_some() => {
@@ -402,6 +394,21 @@ pub fn plan(input: &Input) -> (bool, Grants) {
     p.add(i, i.romfs.as_deref(), Access::Read, false, "the RomFS");
     p.add(i, i.image.as_deref(), Access::FileRead, false, "the image");
     p.add(i, i.nup.as_deref(), Access::FileRead, false, "the player's .nup, its files read in place");
+    // (a folder a switch names written, never at or above the game folder nor at or under the program's: the game would
+    // write its own program, or the whole of its folder)
+    let program = i.program_dir.as_deref().and_then(path_norm);
+    for (d, why) in [(i.nfc_dir.as_deref(), "the NFC tags"), (i.shader_store.as_deref(), "the renderer's shader store")]
+    {
+        let Some(n) = d.and_then(path_norm) else {
+            p.add(i, d, Access::Write, true, why);
+            continue;
+        };
+        if under(g, &n) || program.as_deref().is_some_and(|b| under(&n, b) || under(b, &n)) {
+            p.drop_path(&n, "a written folder at or above the game folder, or at the program's");
+        } else {
+            p.add(i, Some(&n), Access::Write, true, why);
+        }
+    }
     p.serving = false;
     p.add(
         i,
@@ -416,13 +423,8 @@ pub fn plan(input: &Input) -> (bool, Grants) {
             p.add_in(i, i.local_appdata.as_deref(), c, Access::Write, true, "a driver's shader cache");
         }
     }
-    p.add(i, i.nfc_dir.as_deref(), Access::Write, true, "the NFC tags");
-    p.add(i, i.shader_store.as_deref(), Access::Write, true, "the renderer's shader store");
     for d in i.dlss_dirs.iter().take(2) {
         p.add(i, Some(d), Access::Read, false, "DLSS's runtime");
-    }
-    for f in i.extra_read.iter().take(4) {
-        p.add(i, Some(f), Access::FileRead, false, "a file the game reads");
     }
     (true, p)
 }
@@ -484,10 +486,7 @@ mod tests {
         assert!(first.path == r"C:\Games\Longshot" && first.access == Access::Read, "the game folder read, first");
         for sub in GAME_SUBDIRS {
             let g = p.find(&format!(r"C:\Games\Longshot\{sub}")).unwrap_or_else(|| panic!("{sub}"));
-            assert!(
-                g.access == Access::Write && g.make == (sub != "user"),
-                "the game folder's {sub} written, made first"
-            );
+            assert!(g.access == Access::Write && g.make, "the game folder's {sub} written, made first");
         }
         assert!(has(&p, r"C:\Users\p\AppData\Roaming\Longshot", Access::FileRead), "the user folder only listed");
         for sub in USER_SUBDIRS {
@@ -525,7 +524,11 @@ mod tests {
         assert!(p.find(r"C:\Users\p\AppData\Local\Longshot").is_none(), "no grant on Longshot's own %LOCALAPPDATA%");
         // (the player's folders are the builder's roots, no ACL; what Windows itself opens as the container keeps one)
         for g in p.live() {
-            let acl = under(&g.path, r"C:\Users\p\AppData\Local") || same(&g.path, r"C:\Games\Longshot\bin");
+            let local =
+                under(&g.path, r"C:\Users\p\AppData\Local") && !under(&g.path, r"C:\Users\p\AppData\Local\Longshot");
+            let acl = local
+                || same(&g.path, r"C:\Users\p\AppData\Local\Longshot\ngx")
+                || same(&g.path, r"C:\Games\Longshot\bin");
             assert_eq!(g.served, !acl, "{}", g.path);
         }
         let bin = p.find(r"C:\Games\Longshot\bin").unwrap();
@@ -631,8 +634,9 @@ mod tests {
         assert!(!p.live().any(|g| under(&g.path, r"C:\Users\p\AppData\Local\Longshot\sandbox")), "under the record");
     }
 
-    /// No ACL at, above or under the game folder or the program's but the program's own: a shader store, NFC or DLSS
-    /// folder there (`LONGSHOT_SHADER_STORE=...` made whole by Windows is the game folder) is dropped.
+    /// No ACL at, above or under the game folder or the program's but the program's own, and no written root at or
+    /// above the game folder or in the program's: a shader store, NFC or DLSS folder there (`LONGSHOT_SHADER_STORE=...`
+    /// made whole by Windows is the game folder) is dropped.
     #[test]
     fn no_acl_at_above_or_under_the_game_folder() {
         for at in [
@@ -658,6 +662,13 @@ mod tests {
                     g.path
                 );
             }
+            for g in p.live().filter(|g| g.served && g.access == Access::Write) {
+                assert!(
+                    !under(r"C:\Games\Longshot", &g.path) && !under(&g.path, r"C:\Games\Longshot\bin"),
+                    "{at}: a written root {} at or above the game folder, or in the program's",
+                    g.path
+                );
+            }
             assert!(!p.dropped.is_empty(), "{at}: said");
         }
         // (a development build: the program folder is the game folder)
@@ -676,7 +687,7 @@ mod tests {
         let (ok, p) = plan(&i);
         assert!(ok);
         for (d, a) in [
-            (r"C:\Games\Longshot\user", Access::Write),
+            (r"C:\Games\Longshot\user\save", Access::Write),
             (r"C:\Games\Longshot\cache", Access::Write),
             (r"C:\Games\Longshot\diagnostics\logs", Access::Write),
             (r"C:\Games\Longshot\settings", Access::Write),
@@ -758,9 +769,6 @@ mod tests {
         assert!(has(&p, r"D:\Dumps\image.bin", Access::FileRead), "an image elsewhere read as a file");
         assert!(has(&p, r"E:\Mods", Access::Read), "the profile's mods elsewhere read");
         assert!(has(&p, r"F:\Dev\hud", Access::Read), "a development mod's folder read");
-        let mut i = layout();
-        i.extra_read = vec![r"C:\Users\p\env.txt".into()];
-        assert!(has(&made(&i), r"C:\Users\p\env.txt", Access::FileRead), "a file the game reads from the profile");
     }
 
     #[test]
@@ -783,13 +791,17 @@ mod tests {
         i.settings_dir = Some(r"C:\Games\Longshot\user\settings".into());
         i.mods_list = Some(r"C:\Games\Longshot\user\mods.json".into());
         let (_, p) = plan(&i);
-        assert!(p.find(r"C:\Games\Longshot\user").is_none_or(|g| g.access == Access::Write), "not listed apart");
+        // (the user folder in the game folder: never written whole (the launcher's launcher\ in it), read with the game
+        // folder, written in its own folders alone)
+        assert!(p.find(r"C:\Games\Longshot\user").is_none(), "neither written whole nor listed apart");
+        for sub in USER_SUBDIRS {
+            assert!(has(&p, &format!(r"C:\Games\Longshot\user\{sub}"), Access::Write), "{sub}");
+        }
         assert!(
-            p.find(r"C:\Games\Longshot\user\settings").is_none()
-                && p.find(r"C:\Games\Longshot\user\mods.json").is_none(),
-            "files under a written folder: no grant of their own"
+            p.live().all(|g| !matches!(g.access, Access::Write | Access::FileWrite)
+                || !r"C:\Games\Longshot\user\launcher\x".starts_with(g.path.as_str())),
+            "the launcher's folder written by no grant"
         );
-        assert!(p.find(r"C:\Games\Longshot\user\save").is_none(), "a folder under a written one: none of its own");
     }
 
     #[test]

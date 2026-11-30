@@ -199,6 +199,7 @@ enum {
     SBX_CALL_UNSHARE = 3,   /* unshare(): EPERM with a namespace flag (SBX_UNSHARE_NS), else allowed */
     SBX_CALL_NOSYS = 4,     /* ENOSYS, as on a kernel without it: the caller falls back (glibc's clone3 to clone) */
     SBX_CALL_EPERM = 5,     /* EPERM */
+    SBX_CALL_EACCES = 6,    /* EACCES, as Landlock refuses: the game's file layer then asks the builder (host/hos_file_linux.c) */
 };
 typedef struct { uint32_t nr; int what; const char *name; } SbxCall;
 #define SBX_CALLS_MAX 20
@@ -249,16 +250,25 @@ static inline SbxBpf sbx_insn(uint16_t code, uint8_t jt, uint8_t jf, uint32_t k)
     SbxBpf b = {code, jt, jf, k};
     return b;
 }
+/* truncate(2)'s number on arch, 0 none: below Landlock ABI 3 (Linux 5.13 to 6.1) Landlock does not see a truncate by path,
+   so the filter refuses it (SBX_CALL_EACCES) and the builder serves it (an open for writing, then ftruncate) */
+static inline uint32_t sbx_truncate_nr(uint32_t arch) { return arch == SBX_ARCH_X86_64 ? 76 : arch == SBX_ARCH_AARCH64 ? 45 : 0; }
+
 /* The filter for arch, into out (cap instructions): its length, 0 when it does not fit or arch is unknown.
    - another architecture's call (i386's int 0x80 from this x86-64 process, which has socketcall): ENOSYS, every call;
    - x86-64's x32 calls (the X32 bit): ENOSYS;
    - socket() with a family that is not allowed: EACCES, so a library sees "not permitted" and gives up;
    - the calls sbx_arch_calls names, as it says;
+   - with deny_truncate (Landlock below ABI 3), truncate(2): EACCES;
    - anything else: allowed. */
-static inline int sbx_seccomp_build(uint32_t arch, SbxBpf *out, int cap) {
+static inline int sbx_seccomp_build_for(uint32_t arch, SbxBpf *out, int cap, int deny_truncate) {
     SbxCall calls[SBX_CALLS_MAX];
-    const int ncalls = sbx_arch_calls(arch, calls);
+    int ncalls = sbx_arch_calls(arch, calls);
     if (!ncalls) return 0;
+    if (deny_truncate && ncalls < SBX_CALLS_MAX) {
+        SbxCall t = {sbx_truncate_nr(arch), SBX_CALL_EACCES, "truncate"};
+        calls[ncalls++] = t;
+    }
     int allowed = 0;
     for (int i = 0; i < SBX_FAMILIES; i++) allowed += sbx_families[i].allowed;
     const int x32 = arch == SBX_ARCH_X86_64;
@@ -267,7 +277,8 @@ static inline int sbx_seccomp_build(uint32_t arch, SbxBpf *out, int cap) {
        L_ALLOW ret allow; L_EPERM ret eperm; L_NOSYS ret enosys */
     const int table = 3 + x32;
     const int l_sock = table + ncalls + 1;
-    const int l_clone = l_sock + 1 + allowed + 1;
+    const int l_eacces = l_sock + 1 + allowed;
+    const int l_clone = l_eacces + 1;
     const int l_unshare = l_clone + 3;
     const int l_allow = l_unshare + 3;
     const int l_eperm = l_allow + 1;
@@ -283,7 +294,7 @@ static inline int sbx_seccomp_build(uint32_t arch, SbxBpf *out, int cap) {
     for (int i = 0; i < ncalls; i++) {
         const int w = calls[i].what;
         const int to = w == SBX_CALL_SOCKET ? l_sock : w == SBX_CALL_CLONE ? l_clone : w == SBX_CALL_UNSHARE ? l_unshare
-                     : w == SBX_CALL_NOSYS ? l_nosys : l_eperm;
+                     : w == SBX_CALL_NOSYS ? l_nosys : w == SBX_CALL_EACCES ? l_eacces : l_eperm;
         out[at] = sbx_insn(SBX_BPF_JEQ, SBX_TO(to), 0, calls[i].nr), at++;
     }
     out[at++] = sbx_insn(SBX_BPF_RET, 0, 0, SBX_RET_ALLOW);
@@ -303,6 +314,7 @@ static inline int sbx_seccomp_build(uint32_t arch, SbxBpf *out, int cap) {
 #undef SBX_TO
     return at == n ? n : 0;
 }
+static inline int sbx_seccomp_build(uint32_t arch, SbxBpf *out, int cap) { return sbx_seccomp_build_for(arch, out, cap, 0); }
 
 /* ---- the private folders: below Landlock ABI 9, the session bus and the user's other local services hidden ----
    Landlock has no right for a pathname socket before ABI 9 (RESOLVE_UNIX), so on an older kernel the game would reach

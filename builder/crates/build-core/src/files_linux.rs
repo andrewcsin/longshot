@@ -33,6 +33,8 @@ struct Held {
     dir: OwnedFd,
     /// A file root's name in `dir`.
     leaf: Option<CString>,
+    /// A file root's stand-in's name there (its name and [`crate::files_rules::STAND_IN`]).
+    stand_in: Vec<u8>,
 }
 
 /// The service: its roots, set before it serves and never changed while it does, and the whole game's rate.
@@ -150,10 +152,11 @@ impl Service {
             let at = real.as_deref().map_or(p, |r| r.as_os_str().as_bytes());
             let k = posix::parent_len(at);
             let (Some(dir), Ok(leaf)) = (hold(&at[..k.max(1)]), CString::new(&at[k + 1..])) else { return false };
-            Held { dir, leaf: Some(leaf) }
+            let stand_in = [leaf.as_bytes(), crate::files_rules::STAND_IN].concat();
+            Held { dir, leaf: Some(leaf), stand_in }
         } else {
             let Some(dir) = hold(p) else { return false };
-            Held { dir, leaf: None }
+            Held { dir, leaf: None, stand_in: Vec::new() }
         };
         // (its real spelling too, on the same folder: the game's layer resolves a `..`, a descriptor's folder and the
         // working folder to the system's spelling, /home a link to /var/home on Silverblue, a Games folder a link)
@@ -166,7 +169,7 @@ impl Service {
         if !self.roots.add(p.to_vec(), access) {
             return false;
         }
-        let copy = again.map(|(r, dir)| (r, Held { dir, leaf: held.leaf.clone() }));
+        let copy = again.map(|(r, dir)| (r, Held { dir, leaf: held.leaf.clone(), stand_in: held.stand_in.clone() }));
         self.held.push(held);
         if let Some((r, copy)) = copy
             && self.roots.add(r.into_os_string().into_vec(), access)
@@ -188,6 +191,7 @@ impl Service {
     fn at<'a>(&'a self, root: usize, path: &'a [u8]) -> (BorrowedFd<'a>, &'a [u8], bool) {
         let h = &self.held[root];
         match &h.leaf {
+            Some(_) if self.roots.is_stand_in(root, path) => (h.dir.as_fd(), h.stand_in.as_slice(), true),
             Some(leaf) => (h.dir.as_fd(), leaf.as_bytes(), true),
             None => (h.dir.as_fd(), self.roots.rest(root, path), false),
         }
@@ -469,6 +473,12 @@ mod tests {
         assert!(std::fs::read_dir(t.t.join("game/cache")).unwrap().next().is_none());
         assert_eq!(t.ask(Op::Rmdir, 0, 0, "game/cache", None).0, result::POLICY, "the written root itself");
         assert_eq!(t.ask(Op::Delete, 0, 0, "game/language.txt", None).0, result::POLICY, "a file written in place");
+        // (its stand-in made, written, moved over it: the file written whole)
+        let made = o::WRONLY | o::CREAT | o::TRUNC;
+        assert!(t.ask(Op::Open, made, 0o644, "game/language.txt.hosnew", None).2.is_some(), "the stand-in made");
+        assert!(ok(t.ask(Op::Rename, 0, 0, "game/language.txt.hosnew", Some("game/language.txt"))));
+        assert_eq!(std::fs::read(t.t.join("game/language.txt")).unwrap(), b"", "the stand-in moved over the file");
+        assert_eq!(t.ask(Op::Rename, 0, 0, "game/cache/x", Some("game/language.txt")).0, result::POLICY);
         // (a link in the written root removed and renamed itself, its target untouched)
         symlink(t.t.join("outside/secret"), t.t.join("game/cache/l")).unwrap();
         assert!(ok(t.ask(Op::Rename, 0, 0, "game/cache/l", Some("game/cache/m"))));

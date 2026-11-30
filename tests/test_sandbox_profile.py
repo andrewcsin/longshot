@@ -15,9 +15,9 @@ both halves:
   grants; both sandboxes take the list, the trust file and mods/ from the profile and read the development mods; the
   settings file's and the save folder's choices take the profile's settings.ini and saves/ from longshot_profile.h, and
   both come before the sandbox, which grants what they chose (hos_options_file, hos_save_dir_chosen);
-- the plans: Linux's rules are the builder's (build_core::sandbox_linux), whose unit test the_input_for_a_played_game
-  checks the above, which this reads; Windows' plan is the builder's (build_core::sandbox_windows::plan), and its unit
-  test a_profile_is_granted_what_it_needs_and_no_more checks the same table (cargo test -p build-core), which this reads.
+- the plans: one table of the profile's roots for both systems, held by the builder's unit tests (cargo test -p
+  build-core), which this reads: Linux's the_input_for_a_played_game (build_core::sandbox_linux served_roots, and no rule
+  of the fence in the profile), Windows' a_profile_is_granted_what_it_needs_and_no_more (build_core::sandbox_windows::plan).
 
     python -I -B tests/test_sandbox_profile.py
 """
@@ -74,20 +74,24 @@ def test_sources():
               "the settings file and the save folder are no longer chosen before the sandbox grants them")
 
 
+WANT = {"saves": "file-read", "saves/save": "write", "saves/save-work": "write", "saves/modstore": "write",
+        "settings": "read", "profile.json": "file-read", "trust.json": "file-read", "mods": "read"}
+
+
 def test_linux():
-    """Linux's rules for a profile are the builder's (build_core::sandbox_linux rules): its saves' folders written, and its
-    unit test the_input_for_a_played_game checks the rest (cargo test -p build-core), which this reads"""
+    """Linux's roots for a profile are the builder's (build_core::sandbox_linux served_roots; no rule of the fence in the
+    profile): its unit test the_input_for_a_played_game compares the profile's whole roots with the table, which this reads"""
     src = (ROOT / "builder/crates/build-core/src/sandbox_linux.rs").read_text(encoding="utf-8")
-    saves = set(re.findall(r'r\.player_in\(Some\(s\), "([^"]+)", RW, Access::Write,', src))
-    check(saves == {"save", "save-work", "modstore"}, "Linux: the profile's saves/ grants are %s" % sorted(saves))
-    check('r.player(Some(s), FS_READ_DIR, Access::FileRead, "the save folder' in src, "Linux: the profile's saves/ itself no longer listed alone")
     test = src[src.index("fn the_input_for_a_played_game()"):]
     test = test[:test.index("\n    }\n")]
+    found = dict(re.findall(r'\("([^"]+)"(?:\.to_owned\(\)|\.into\(\)), "([a-z-]+)"\)', test))
+    check(found == WANT, "Linux: the builder's test of a profile's roots holds %s, not %s" % (found, WANT))
+    check("assert_eq!(mine, want" in test and "a rule in the profile" in test,
+          "Linux: the builder's test no longer compares the profile's whole roots, or lets a rule in it")
     for want in ('i.read_only.contains(&profile.join("profile.json"))', 'i.read_only.contains(&profile.join("trust.json"))',
-                 '!i.writable.contains(&profile.join("settings"))', '!allows(&r, &format!("{}/trust.json", profile.display()), W)',
-                 '!allows(&r, &format!("{}/settings/settings.toml", profile.display()), W)'):
+                 '!i.writable.contains(&profile.join("settings"))'):
         check(want in test, "Linux: the builder's test no longer checks %s" % want)
-    return len(saves) + 4
+    return len(found)
 
 
 def test_windows():
@@ -95,8 +99,7 @@ def test_windows():
     src = (ROOT / "builder/crates/build-core/src/sandbox_windows/plan.rs").read_text(encoding="utf-8")
     test = src[src.index("fn a_profile_is_granted_what_it_needs_and_no_more()"):]
     test = test[:test.index("\n    }\n")]
-    want = {"\\saves": "file-read", "\\saves\\save": "write", "\\saves\\save-work": "write", "\\saves\\modstore": "write",
-            "\\settings": "read", "\\profile.json": "file-read", "\\trust.json": "file-read", "\\mods": "read"}
+    want = {"\\" + k.replace("/", "\\"): v for k, v in WANT.items()}
     found = dict(re.findall(r'\(r"([^"]+)"(?:\.to_owned\(\)|\.into\(\)), "([a-z-]+)"\)', test))
     check(found == want, "Windows: the builder's test of a profile's grants holds %s, not %s" % (found, want))
     check("assert_eq!(mine, want" in test and "p.dropped.is_empty()" in test,

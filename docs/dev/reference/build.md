@@ -438,8 +438,8 @@ nothing else and nobody else.
 
 Beside the channel the confined game has **slots**, connections of their own the builder made before the start and
 serves on threads of its own (`builder_link/slots.rs`; [the sandbox](sandbox.md#what-the-builder-does-for-the-game)):
-the pads' (type 12; Linux `LONGSHOT_PADS_FD`) and the files' (type 13; Linux `LONGSHOT_FILES_FD`, when
-`LONGSHOT_SANDBOX_FILES=served`, [the files slot](sandbox.md#the-files-slot)); on Windows also a main slot for the
+the pads' (type 12; Linux `LONGSHOT_PADS_FD`) and the files' (type 13; Linux `LONGSHOT_FILES_FD`,
+[the files slot](sandbox.md#the-files-slot)); on Windows also a main slot for the
 greeting, all three pipes in `LONGSHOT_BUILDER_PIPES`. One that dropped is made again by `reconnect`.
 
 **Everything on it may be forged**: the game runs mod code, some native. So only typed ops, nothing generic (no

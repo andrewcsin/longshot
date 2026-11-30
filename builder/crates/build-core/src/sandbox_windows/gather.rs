@@ -459,7 +459,6 @@ pub(crate) fn plan_for(cmd: &std::process::Command) -> Result<Plan, String> {
         dlss_dirs: [ngx, dlss].into_iter().flatten().filter(|d| is_dir(Some(d))).collect(),
         never: never_of(&env),
         record_dir: record.as_ref().map(|(_, d)| d.clone()),
-        extra_read: whole(env.get("SDL_GAMECONTROLLERCONFIG_FILE"), &cwd).into_iter().filter(|f| exists(f)).collect(),
     };
     let (ok, mut grants) = plan::plan(&input);
     grants.recheck(&input, super::os::real_path);

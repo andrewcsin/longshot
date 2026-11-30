@@ -7,8 +7,7 @@
 //!   game writes at the top of folders made first). No run of the game's program comes before the game's own.
 //! - **The roots**: the player's folders and files the plan names (`@@plan root`) opened by the builder
 //!   ([`crate::files_windows::Service`]), no ACL changed on them.
-//! - **The grants**: the ACLs the plan keeps (the program's `bin\`, the shader store, the drivers' caches, DLSS's, the
-//!   env and controller files) granted to the container's SID ([`grant`]); each one added is written to the record,
+//! - **The grants**: the ACLs the plan keeps (the program's `bin\`, the drivers' caches, DLSS's) granted to the container's SID ([`grant`]); each one added is written to the record,
 //!   `%LOCALAPPDATA%\Longshot\sandbox\sandbox_grants.txt` ([`Record`]), and an older start's grant the plan no longer
 //!   keeps as an ACL (the builder serves it now) taken back. `longshot-builder sandbox-revoke` takes every recorded one
 //!   back ([`revoke_all`]).

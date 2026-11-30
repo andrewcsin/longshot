@@ -14,8 +14,9 @@ Windows), and looks at the folder:
 - copy: hos_atomic_copy_file over a settings file, and to a name that is not there (the options' one-time copy into the user
   folder, each file the saves' move copies): the old file or the copy, whole; absent or whole.
 - random kills: writes without end, killed at 60 random moments: every file whole.
-- in place: a settings file that is a link, or sits in a folder nobody can make a file in (the file itself still writable), is
-  written where it is, as before: the link stays a link, the setting is saved.
+- in place: a settings file that is a link is written where it is, as before: the link stays a link, the setting is saved.
+  One in a folder nobody can make a file in is not written at all (no write in place: the confined game's stand-ins are
+  served, build_core::files_rules STAND_IN): the old file stays, whole.
 - control: the old ways (fopen "w", a copy made at the final name) torn at some kill steps, so the checks can see a tear.
 - the sources: the writers of language.txt, mouse_sens.txt and saves-moved.txt, the options' one-time copy and the
   saves' move go through the helper and not through fopen "w" or CopyFileA, and the start removes the stand-ins
@@ -167,9 +168,9 @@ def random_kills(r, report, count=60):
 
 
 def in_place(r, report):
-    """A settings file that is a link, or whose folder refuses a new file though the file itself is writable, is written where it is,
-    as fopen "w" did: a file moved over a link replaces the link (its target goes stale), and a folder that refuses the stand-in must
-    not lose the setting. A full disk is not this case (no fallback: the file stays as it was)."""
+    """A settings file that is a link is written where it is, as fopen "w" did: a file moved over a link replaces the link (its
+    target goes stale). One whose folder refuses a new file is not written in place: the old file stays, whole (the confined game's
+    stand-ins are served by the builder, so no folder of its own refuses one)."""
     if WINDOWS:   # (a link needs a privilege there; the folder's access rights are another matter)
         return
     d = r.folder()
@@ -188,13 +189,13 @@ def in_place(r, report):
         r.run("setup", 0, d)
         d.chmod(0o555)
         try:
-            assert r.run("write", 0, d)[2] == 0, "write in a folder that takes no new file failed: the setting is lost"
-            assert kind((d / SETTINGS).read_bytes()) == 2, "settings.ini is not the new one"
+            r.run("write", 0, d)
+            assert kind((d / SETTINGS).read_bytes()) == 1, "a folder that takes no new file: settings.ini not the old one, whole"
         finally:
             d.chmod(0o755)
         assert not state(d)[1], "stand-ins left"
-        lines.append("in a folder that takes no new file")
-    report.append("in place: " + ", ".join(lines) + ": written where the file is, the link kept")
+        lines.append("a folder that takes no new file keeps the old file")
+    report.append("in place: " + ", ".join(lines) + ": the link written where the file is, the link kept")
 
 
 def control(r, report):

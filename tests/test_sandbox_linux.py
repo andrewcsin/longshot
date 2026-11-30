@@ -86,7 +86,7 @@ int main(int argc, char **argv) {
     } else if (!strcmp(argv[1], "bpf")) {
         SbxBpf prog[64];
         const unsigned arch = (unsigned)strtoul(argv[2], NULL, 0);
-        const int n = sbx_seccomp_build(arch, prog, 64);
+        const int n = sbx_seccomp_build_for(arch, prog, 64, argc > 3 && atoi(argv[3]));
         printf("n %d\n", n);
         for (int i = 0; i < n; i++) printf("insn %u %u %u %u\n", prog[i].code, prog[i].jt, prog[i].jf, prog[i].k);
         printf("small %d\n", sbx_seccomp_build(arch, prog, 4));
@@ -271,10 +271,10 @@ SOCKET = {X86_64: 41, AARCH64: 198}
 # (the kernel's numbers: arch/x86/entry/syscalls/syscall_64.tbl, include/uapi/asm-generic/unistd.h)
 CALLS = {X86_64: {"clone": 56, "clone3": 435, "unshare": 272, "setns": 308, "userfaultfd": 323, "keyctl": 250, "add_key": 248,
                   "request_key": 249, "perf_event_open": 298, "bpf": 321, "ptrace": 101, "execve": 59,
-                  "execveat": 322, "process_vm_readv": 310, "process_vm_writev": 311},
+                  "execveat": 322, "process_vm_readv": 310, "process_vm_writev": 311, "truncate": 76},
          AARCH64: {"clone": 220, "clone3": 435, "unshare": 97, "setns": 268, "userfaultfd": 282, "keyctl": 219, "add_key": 217,
                    "request_key": 218, "perf_event_open": 241, "bpf": 280, "ptrace": 117, "execve": 221,
-                   "execveat": 281, "process_vm_readv": 270, "process_vm_writev": 271}}
+                   "execveat": 281, "process_vm_readv": 270, "process_vm_writev": 271, "truncate": 45}}
 ALLOW, ERRNO = 0x7FFF0000, 0x00050000
 EPERM, EACCES, ENOSYS = 1, 13, 38
 SIGCHLD, CLONE_VM, CLONE_FS, CLONE_FILES, CLONE_VFORK = 17, 0x100, 0x200, 0x400, 0x4000
@@ -477,6 +477,17 @@ def test_bpf(exe):
         if arch == X86_64:
             check(bpf_run(prog, arch, 0x40000000 | 41, 2) == ERRNO | ENOSYS, "x32's socket refused")
     check(run(exe, "bpf", I386)[0] == "n 0", "no filter for an architecture the game is not built for")
+    # (below Landlock ABI 3: truncate by path refused with EACCES, which the game's file layer asks the builder for)
+    for arch in (X86_64, AARCH64):
+        out = run(exe, "bpf", arch, 1)
+        n = int(out[0].split()[1])
+        prog = [tuple(map(int, line.split()[1:])) for line in out[1:1 + n]]
+        nr = CALLS[arch]
+        check(bpf_run(prog, arch, nr["truncate"], 0) == ERRNO | EACCES, "truncate refused below ABI 3 on %#x" % arch)
+        check(bpf_run(prog, arch, SOCKET[arch], 1) == ALLOW and bpf_run(prog, arch, nr["execve"]) == ERRNO | EPERM,
+              "the rest of the filter as without it on %#x" % arch)
+        plain = [tuple(map(int, line.split()[1:])) for line in run(exe, "bpf", arch)[1:-1]]
+        check(bpf_run(plain, arch, nr["truncate"], 0) == ALLOW, "truncate allowed from ABI 3 on %#x" % arch)
 
 
 def profile_of(home):

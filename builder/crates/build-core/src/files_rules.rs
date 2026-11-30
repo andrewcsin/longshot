@@ -230,8 +230,34 @@ pub struct Root<P> {
     pub access: Access,
 }
 
+/// The folders the game writes in its game folder, roots written on both systems (an organized folder's diagnostics,
+/// `logs` and the performance summaries, in `diagnostics/`). Not `user`: a user folder that is the game folder's (or a
+/// link there) is served as a user folder, written in [`USER_SUBDIRS`] alone, never whole (the launcher's `launcher/`
+/// in it). Not
+/// `bug-reports`: the crash records and the Bug report are the builder's (crate::crash_block, build_driver::bug_report);
+/// `logs` for the diagnostic files a switch writes, the run's log itself being the builder's (crate::game_log).
+pub const GAME_SUBDIRS: [&str; 5] = ["cache", "logs", "modcache", "perf_pending", "perf_sent"];
+/// The folders the game writes in the user folder, roots written on both systems (the saves and their work copies, the
+/// script mods' stores, the recordings, and the `logs` and `modcache` a launcher's `--user` layout has).
+pub const USER_SUBDIRS: [&str; 9] =
+    ["save", "save-work", "temp", "cache", "nfc", "recordings", "logs", "modcache", "modstore"];
+/// Of [`GAME_SUBDIRS`], those an organized game folder keeps in `diagnostics/`.
+pub const DIAGNOSTICS: [&str; 3] = ["logs", "perf_pending", "perf_sent"];
+
 /// The roots, at most this many.
 pub const ROOTS_MAX: usize = 48;
+
+/// A file written in place's stand-in, its path and this: the file written whole beside it, then moved over it
+/// (host/hos_atomic_file.h `HOS_AF_NEW`). A [`Access::FileWrite`] root holds its own stand-in too.
+pub const STAND_IN: &[u8] = b".hosnew";
+
+/// Whether `path` is the stand-in of the file `file` ([`STAND_IN`]), as form `F` matches paths.
+fn stand_in_of<F: Form>(path: &[u8], file: &[u8]) -> bool {
+    path.len() == file.len() + STAND_IN.len()
+        && path.ends_with(STAND_IN)
+        && F::under(&path[..file.len()], file)
+        && F::under(file, &path[..file.len()])
+}
 
 /// The roots the confined game may reach, in form `F`. A service keeps what it holds of each (Windows its real path,
 /// Linux its folder's descriptor) beside them, by index.
@@ -254,18 +280,31 @@ impl<F: Form> Roots<F> {
         true
     }
 
-    /// The root a normalised path is in: the longest that holds it (a file root holds itself alone).
+    /// The root a normalised path is in: the longest that holds it (a file root holds itself alone, and a file written
+    /// in place its [`STAND_IN`] too).
     #[must_use]
     pub fn of(&self, path: &[u8]) -> Option<usize> {
         let mut best: Option<(usize, usize)> = None;
         for (i, r) in self.0.iter().enumerate() {
             let rp = r.path.as_ref();
-            let holds = F::under(path, rp) && (!r.access.is_file() || F::under(rp, path));
+            let holds = if r.access.is_file() {
+                (F::under(path, rp) && F::under(rp, path))
+                    || (r.access == Access::FileWrite && stand_in_of::<F>(path, rp))
+            } else {
+                F::under(path, rp)
+            };
             if holds && best.is_none_or(|(_, n)| rp.len() > n) {
                 best = Some((i, rp.len()));
             }
         }
         best.map(|(i, _)| i)
+    }
+
+    /// Whether `path` (in root `root`) is that file root's [`STAND_IN`], not the file itself.
+    #[must_use]
+    pub fn is_stand_in(&self, root: usize, path: &[u8]) -> bool {
+        let r = &self.0[root];
+        r.access == Access::FileWrite && stand_in_of::<F>(path, r.path.as_ref())
     }
 
     /// The part of `path` (in root `root`) below the root's own path, with no leading separator: empty for the root
@@ -312,26 +351,28 @@ pub struct Decision {
 
 /// The decision on an ask: its path's root (the longest that holds it), and what the op may do there.
 /// - OPEN: a read root (a folder or a file) is read alone; a file written in place is never removed; a write root's
-///   own folder is never removed nor made new.
+///   own folder is never removed nor made new; a file written in place's stand-in anything.
 /// - STAT, LIST: any root.
-/// - MKDIR, DELETE, RMDIR: below a write root's folder alone.
-/// - RENAME: from below a write root's folder to below one's (the same or another).
+/// - MKDIR, RMDIR: below a write root's folder alone; DELETE there, or a stand-in.
+/// - RENAME: from below a write root's folder to below one's (the same or another), or a stand-in onto its own file.
 pub fn decide<F: Form>(rs: &Roots<F>, a: &Ask<'_>) -> Result<Decision, Refused> {
     let root = rs.of(a.path).ok_or(Refused::Policy)?;
     let r = &rs.0[root];
     let below_write = |r: &Root<F::Path>, p: &[u8]| r.access == Access::Write && !F::under(r.path.as_ref(), p);
+    let stand_in = rs.is_stand_in(root, a.path);
     let ok = Ok(Decision { root, to: None });
     match a.op {
         Op::Open => {
             let w = a.wants;
             let refused = match r.access {
                 Access::Read | Access::FileRead => w.any(Wants::CHANGES),
-                Access::FileWrite => w.any(Wants::DELETE),
+                Access::FileWrite => !stand_in && w.any(Wants::DELETE),
                 Access::Write => F::under(r.path.as_ref(), a.path) && w.any(Wants::DELETE | Wants::NEW),
             };
             if refused { Err(Refused::Policy) } else { ok }
         }
         Op::Stat | Op::List => ok,
+        Op::Delete if stand_in => ok,
         Op::Mkdir | Op::Delete | Op::Rmdir => {
             if below_write(r, a.path) {
                 ok
@@ -341,6 +382,15 @@ pub fn decide<F: Form>(rs: &Roots<F>, a: &Ask<'_>) -> Result<Decision, Refused> 
         }
         Op::Rename => {
             let to = a.to.ok_or(Refused::Frame)?;
+            if stand_in {
+                // (onto its own file alone: the file written whole)
+                let own = r.path.as_ref();
+                return if F::under(to, own) && F::under(own, to) {
+                    Ok(Decision { root, to: Some(root) })
+                } else {
+                    Err(Refused::Policy)
+                };
+            }
             if !below_write(r, a.path) {
                 return Err(Refused::Policy);
             }
@@ -477,6 +527,20 @@ mod tests {
             assert_eq!(ren(a, b), Err(Refused::Policy), "rename {a} onto {b}");
         }
         assert_eq!(d(Op::Rename, none, "G/cache/a", None), Err(Refused::Frame), "a rename with no target");
+        // (a file written in place's stand-in: made, written, removed, and moved over its own file alone)
+        let si = "U/settings.hosnew";
+        assert_eq!(d(Op::Open, w | c | t, si, None).map(|d| d.root), Ok(3), "the stand-in made");
+        assert!(d(Op::Open, w | c | n, si, None).is_ok() && d(Op::Delete, none, si, None).is_ok());
+        assert_eq!(ren(si, "U/settings"), Ok(Decision { root: 3, to: Some(3) }), "moved over its file");
+        for to in ["U/list", "G/cache/x", "U/settings.other", "elsewhere"] {
+            assert_eq!(ren(si, to), Err(Refused::Policy), "the stand-in onto {to}");
+        }
+        assert_eq!(ren("G/cache/a", "U/settings"), Err(Refused::Policy), "another file over the file in place");
+        for other in ["U/list.hosnew", "U/settings.hosnew2", "U/settings.new", "U/settingshosnew"] {
+            assert_eq!(d(Op::Open, w | c, other, None), Err(Refused::Policy), "{other}");
+        }
+        assert_eq!(d(Op::Mkdir, none, si, None), Err(Refused::Policy), "no folder at a stand-in");
+        assert_eq!(d(Op::Delete, none, "U/settings", None), Err(Refused::Policy), "the file itself never removed");
         let deep = at("G/cache/x/y");
         let i = rs.of(&deep).unwrap();
         assert_eq!(rs.rest(i, &deep), [b'x', F::SEP, b'y'], "what is opened from the root's folder");

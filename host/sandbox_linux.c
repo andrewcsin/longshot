@@ -208,14 +208,15 @@ static int private_already(const char *const *hidden, int nh) {
     return any && all;
 }
 
-static int apply_seccomp(int threads) {
+/* (deny_truncate: Landlock below ABI 3, sbx_truncate_nr) */
+static int apply_seccomp(int threads, int deny_truncate) {
 #if defined(TRACY_ENABLE)
-    (void)threads;
+    (void)threads, (void)deny_truncate;
     say("sandbox: the network stays open: a LONGSHOT_TRACY build talks to the profiler over TCP");
     return 0;
 #else
     SbxBpf prog[64];
-    const int n = SBX_ARCH_NATIVE ? sbx_seccomp_build(SBX_ARCH_NATIVE, prog, 64) : 0;
+    const int n = SBX_ARCH_NATIVE ? sbx_seccomp_build_for(SBX_ARCH_NATIVE, prog, 64, deny_truncate) : 0;
 #ifdef SYS_seccomp
     if (n) {
         struct sbx_fprog f = {(unsigned short)n, prog};
@@ -318,7 +319,7 @@ static int builder_confined(int mode, int abi, const char *game, int fs) {
     }
     const int s = SBX_SOCKET(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (s >= 0) close(s);
-    const int net = s < 0 ? 1 : apply_seccomp(task_count());
+    const int net = s < 0 ? 1 : apply_seccomp(task_count(), fs && abi < 3);
     if (s < 0) say("sandbox: the network closed already (the run before this restart)");
     confined = fs, network_closed = net, lets_scripts = sbx_lets_scripts(fs, net, abi, hidden);
     if (mode == SBX_MODE_STRICT && (!fs || !net)) {

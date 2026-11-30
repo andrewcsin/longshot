@@ -236,7 +236,7 @@ def main():
         code=lambda text: re.sub(r"/\*.*?\*/|//[^\n]*","",text,flags=re.S)   # (comments out: a commented-out guard is no guard)
         proc=code(block(windows,"static LRESULT CALLBACK wndproc("))
         for anchor in ("if (hos_fullscreen_no_frame_area(fullscreen, fullscreen_framed())) return 0;",
-                       "if (hos_fullscreen_refuses_command(fullscreen, fullscreen_framed(), IsIconic(w), (unsigned long)wp)) return 0;"):
+                       "if (fullscreen && fullscreen_framed() && hos_fullscreen_refuses_command(1, 1, IsIconic(w), (unsigned long)wp)) return 0;"):
             assert proc.count(anchor)==1, "host/display.c wndproc no longer has: "+anchor
         assert proc.index("case WM_NCCALCSIZE:")<proc.index("hos_fullscreen_no_frame_area(")<proc.index("case WM_ERASEBKGND:")
         assert proc.index("case WM_SYSCOMMAND:")<proc.index("hos_fullscreen_refuses_command(")<proc.index("case WM_INPUT:")

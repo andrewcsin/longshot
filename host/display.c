@@ -562,7 +562,8 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_SYSCOMMAND:
-        if (hos_fullscreen_refuses_command(fullscreen, fullscreen_framed(), IsIconic(w), (unsigned long)wp)) return 0;
+        /* (asked only of the framed fullscreen window: the plain one makes no call here) */
+        if (fullscreen && fullscreen_framed() && hos_fullscreen_refuses_command(1, 1, IsIconic(w), (unsigned long)wp)) return 0;
         if ((wp & 0xFFF0) == SC_SCREENSAVE && !(wp & SCF_ISSECURE) &&
             renderer && GetForegroundWindow() == w && !IsIconic(w)) {
             BOOL secure = TRUE;   /* unknown or protected policy keeps Windows' normal handling */

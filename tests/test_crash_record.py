@@ -60,11 +60,11 @@ def source_contract():
         wrapper = block(threads, marker)
         assert "hos_vlog(" in wrapper and "hos_crash_record_fatal(" not in wrapper
     main = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
-    prepare = main.index("hos_crash_record_recover_previous();")
-    rotate = main.index("MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING);")
-    assert main.index('memcpy(path + n, "longshot_log.txt", 17);') < prepare < rotate < main.index('freopen(path, "w", stderr)')
-    assert main.index('freopen(path, "w", stderr)') < main.index('hos_crash_record_prepare(redirected ? path : NULL);')
-    assert "else hos_crash_record_prepare(NULL);" in main
+    # (every start prepares the record with the log the builder made for the game (build_core::game_log), else none: the
+    # game opens no log of its own)
+    prepare = main.index('const char *given = getenv("LONGSHOT_LOG_PATH");')
+    assert main.index("hos_crash_record_prepare(given && *given ? given : NULL);", prepare) - prepare < 120
+    assert 'freopen(path, "w", stderr)' not in main and "longshot_log.txt\", 17" not in main
     assert "hos_crash_record_start(path, hos_version(), log_path);" in block(glue, "static void crash_record_prepare(")
     banner = main[main.index('    hos_log("longshot %s", LONGSHOT_VERSION);'):main.index("    removed_switch_notes();")]
     assert re.findall(r'hos_log\("([^"]+)"', banner)[:2] == ["longshot %s", "run_id: %s"]
@@ -89,15 +89,19 @@ def source_contract():
     expected = {
         "control.c": ["ExitProcess(0);"],
         "display.c": ["ExitProcess(1);", "ExitProcess(1);"],  # a window that failed to start; the renderer did not start (#2102)
-        # handed over to the builder, and the game thread's end
-        "hos_main.c": ["ExitProcess(0);", "ExitProcess(result);"],
-        "hos_relaunch.c": ["ExitProcess(again ? relaunch() : 0);"],   # 0, or HOS_RESTART_EXIT for the builder's restart
+        # the game thread's end (the builder starts the confined game itself: no first process hands over)
+        "hos_main.c": ["ExitProcess(result);"],
+        # the game's own quit (hos_quit: the test mode's end), from its thread or from here, and the window closed (a
+        # restart through the builder too: game_restart_via_builder, then a normal exit)
+        "hos_relaunch.c": ["ExitProcess((UINT)quit_code);", "ExitProcess((UINT)code);", "ExitProcess(0);"],
         "hos_svc.c": ["ExitProcess(0);"],
         "hos_thread.c": ["ExitProcess(3);"],  # fatal: record, not a clean end
-        "posix/display_sdl.c": ["ExitProcess(1);", "ExitProcess(1);"],  # the renderer did not start (#2102); no window
+        "posix/display_sdl.c": ["ExitProcess(1);", "ExitProcess(1);", "ExitProcess(1);"],  # the renderer did not start (#2102); no window
         "windows_stop.c": ["TerminateProcess(GetCurrentProcess(), 0);",
                            "TerminateProcess(GetCurrentProcess(), STOP_TIMEOUT_EXIT);"],
         "posix/win32_posix.c": ["_exit((int)code);", "ExitProcess(code);"],  # platform implementations
+        # the confined game that cannot read what it needs ends before the log: SBXW_NEED_EXIT
+        "sandbox_windows.c": ["TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT);"],
     }
     observed = {}
     for path in list((ROOT / "host").rglob("*.c")) + list((ROOT / "game").rglob("*.c")):   # (game/: none expected)
@@ -111,7 +115,10 @@ def source_contract():
                 continue
             calls.append(match.group())
             exempt = rel == "hos_thread.c" or rel == "posix/win32_posix.c" or (
-                rel == "windows_stop.c" and match.group() == "TerminateProcess(GetCurrentProcess(), STOP_TIMEOUT_EXIT);")
+                rel == "windows_stop.c" and match.group() == "TerminateProcess(GetCurrentProcess(), STOP_TIMEOUT_EXIT);") or (
+                match.group() in ("TerminateProcess(GetCurrentProcess(), SBXW_PROBE_EXIT);",
+                                  "TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT);")) or (
+                match.group().startswith("TerminateProcess(") and not match.group().startswith("TerminateProcess(GetCurrentProcess(),"))
             if not exempt:
                 clean = "hos_close_finish();" if rel in ("control.c", "hos_relaunch.c", "windows_stop.c") else "hos_crash_clean_end();"
                 assert clean in text[max(0, match.start() - 180):match.start()], rel
@@ -221,7 +228,12 @@ def main():
             run(folder, mode)
             assert not records(folder) and not records(folder, "unclean")
             assert not list((folder / "bug-reports/running").glob("*.running"))
-        print("PASS: clean return, explicit clean, control quit, restart, game return, denied storage")
+        folder = temp / "restart-build"
+        folder.mkdir()   # (a restart through the builder's channel: exit 0, no record)
+        run(folder, "restart-build")
+        assert not records(folder) and not records(folder, "unclean")
+        assert not list((folder / "bug-reports/running").glob("*.running"))
+        print("PASS: clean return, explicit clean, control quit, restart, a restart for the builder, game return, denied storage")
         if os.name != "nt":
             folder = temp / "signal-metadata"
             folder.mkdir()

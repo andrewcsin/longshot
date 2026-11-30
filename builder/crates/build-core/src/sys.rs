@@ -98,7 +98,7 @@ pub fn hidden_console() {
 /// not sent twice). Elsewhere, [`std::process::Command::status`].
 pub fn run_game(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
     crate::driver_caches::apply(cmd);
-    imp::run_game(cmd, &mut |_| {})
+    imp::run_game(cmd, &mut |_| {}, None)
 }
 
 /// [`run_game`], `started` told the game's process id once it is started (play's crash watch: its records are found
@@ -106,9 +106,13 @@ pub fn run_game(cmd: &mut std::process::Command) -> std::io::Result<std::process
 pub fn run_game_with(
     cmd: &mut std::process::Command,
     started: &mut dyn FnMut(u32),
+    block: Option<&crate::crash_block::Block>,
 ) -> std::io::Result<std::process::ExitStatus> {
     crate::driver_caches::apply(cmd);
-    imp::run_game(cmd, started)
+    if let Some(b) = block {
+        b.prepare(cmd);
+    }
+    imp::run_game(cmd, started, block)
 }
 
 /// Windows: `text` in a message box titled `title` (an error's icon when `error`), until the player closes it: true
@@ -133,6 +137,7 @@ mod imp {
     pub(super) fn run_game(
         cmd: &mut std::process::Command,
         started: &mut dyn FnMut(u32),
+        block: Option<&crate::crash_block::Block>,
     ) -> std::io::Result<std::process::ExitStatus> {
         use std::sync::atomic::{AtomicI32, Ordering};
         /// The game's pid while it runs, 0 otherwise.
@@ -198,7 +203,7 @@ mod imp {
                 libc::sigaction(sig, &sa, &mut old[k]);
             }
         }
-        let status = child.wait();
+        let status = wait_game(&mut child, block);
         for (k, sig) in sigs.into_iter().enumerate() {
             // SAFETY: the handlers there before, put back.
             unsafe { libc::sigaction(sig, &old[k], std::ptr::null_mut()) };
@@ -208,10 +213,45 @@ mod imp {
         status
     }
 
+    /// The game waited for until it ends, its stops seen: a crash's (its crash block filled, host/hos_crash_record.c)
+    /// read by the builder ([`crate::crash_block::Block::stopped`]) and the game let go on; any other stop left to
+    /// whoever made it (a terminal's job control).
+    #[cfg(target_os = "linux")]
+    #[allow(unsafe_code)]
+    fn wait_game(
+        child: &mut std::process::Child,
+        block: Option<&crate::crash_block::Block>,
+    ) -> std::io::Result<std::process::ExitStatus> {
+        use std::os::unix::process::ExitStatusExt;
+        let Some(block) = block else { return child.wait() };
+        let pid = child.id() as libc::pid_t;
+        loop {
+            let mut status = 0;
+            // SAFETY: our own child, not reaped yet (std's Child is never waited after this).
+            let got = unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED) };
+            if got < 0 {
+                let e = std::io::Error::last_os_error();
+                if e.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(e);
+            }
+            if libc::WIFSTOPPED(status) {
+                if block.stopped(pid as u32) {
+                    // SAFETY: our child, stopped.
+                    unsafe { libc::kill(pid, libc::SIGCONT) };
+                }
+                continue;
+            }
+            return Ok(std::process::ExitStatus::from_raw(status));
+        }
+    }
+
     #[cfg(not(target_os = "linux"))]
     pub(super) fn run_game(
         cmd: &mut std::process::Command,
         started: &mut dyn FnMut(u32),
+        _block: Option<&crate::crash_block::Block>,
     ) -> std::io::Result<std::process::ExitStatus> {
         let mut child = cmd.spawn()?;
         started(child.id());
@@ -547,15 +587,29 @@ mod imp {
     pub(super) fn run_game(
         cmd: &mut std::process::Command,
         started: &mut dyn FnMut(u32),
+        block: Option<&crate::crash_block::Block>,
     ) -> std::io::Result<std::process::ExitStatus> {
         // (in the builder's kill-on-close job, nested in any job around the builder's (a launcher's, Steam's): the
         // game ends with the builder, which is the game. Confined: the builder starts it in its AppContainer, its
         // broker beside it, crate::sandbox_windows)
-        if let Some(status) = crate::sandbox_windows::run(cmd, started, &adopt_handle) {
+        if let Some(status) = crate::sandbox_windows::run(cmd, started, &adopt_handle, block) {
             return status;
         }
         let mut child = cmd.spawn()?;
         adopt(&child);
+        // (the crash block watched until the game ends: crate::crash_block; its handles inherited by the game alone)
+        if let Some(b) = block {
+            b.uninherit();
+            use std::os::windows::io::AsHandle;
+            let switch =
+                cmd.get_envs().find(|(k, _)| k.eq_ignore_ascii_case("HOS_CRASH_MINIDUMP")).and_then(|(_, v)| v);
+            let switch =
+                switch.map(|v| v.to_string_lossy().into_owned()).or_else(|| std::env::var("HOS_CRASH_MINIDUMP").ok());
+            let minidump = switch.is_some_and(|v| !matches!(v.as_str(), "" | "0"));
+            if let Ok(game) = child.as_handle().try_clone_to_owned() {
+                b.watch(game, child.id(), minidump, crate::sandbox_windows::dump::game_dir(cmd.get_program()));
+            }
+        }
         started(child.id());
         child.wait()
     }

@@ -516,14 +516,12 @@ impl Host for Player<'_> {
             })
             .flatten();
         let nowhere = build_core::game_log::nowhere();
-        let _stderr_tee = log.and_then(|(path, file)| {
-            let tee = build_core::game_log::StderrTee::new(file, &tails, nowhere)?;
-            c.env(build_core::game_log::PATH_VAR, &path);
-            Some(tee)
-        });
-        // (the game's crash record published, and on Windows its minidump taken, by the builder once the run has ended:
-        // crash::store::recover; host/hos_crash_record.c only writes it)
-        c.env("LONGSHOT_CRASH_BY_BUILDER", "1");
+        let _stderr_tee = log.and_then(|(_, file)| build_core::game_log::StderrTee::new(file, &tails, nowhere));
+        // (the crash block: a crashing game writes its numbers there and waits; the builder reads the game from outside
+        // and writes the record after the run, build_core::crash_block, crash::record)
+        let block = build_core::crash_block::Block::new()
+            .map_err(|e| crate::output::log(format!("the crash block could not be made ({e}): a crash is not recorded")))
+            .ok();
         // (the channel to the builder: its game ends given to this one child, the builder's served on a thread)
         let mut channel = self.open_channel(&mut c, profile);
         let mut run = None;
@@ -549,7 +547,7 @@ impl Host for Player<'_> {
             {
                 playing = build_core::session_bus::Playing::start(pid);
             }
-        });
+        }, block.as_ref());
         #[cfg(target_os = "linux")]
         drop(playing);
         drop(c);
@@ -568,7 +566,8 @@ impl Host for Player<'_> {
         let restart = channel.map_or(build_driver::channel::Restart::No, GameChannel::end);
         if let Some((pid, watch)) = run {
             let paths = crate::after::paths(&crate::after::folder_of(program), profile);
-            crate::after::after_game(&paths, pid, started, status, watch.oom());
+            let end = block.as_ref().map(build_core::crash_block::Block::end).unwrap_or_default();
+            crate::after::after_game(&paths, pid, started, status, watch.oom(), end);
         }
         Ok(play::Started { status: exit_status(status), restart })
     }

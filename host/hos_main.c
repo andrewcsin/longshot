@@ -889,14 +889,12 @@ static int game_main(int argc, char **argv) {
         if (set && !env_on("HOS_DPI_UNAWARE")) set((void *)(intptr_t)-4);
     }
 #endif
-    void hos_crash_record_prepare(const char *log_path);
-    {   /* (the game's log is the builder's: it turned the runs before over, made longshot_log.txt and copies everything this
-           process writes to its stderr into it and to the stderr the builder was given (build_core::game_log), so the game
-           opens, moves and names no file of its logs folder. Its path, LONGSHOT_LOG_PATH, names it for the crash record;
-           none in a --prepare-shaders run, whose stderr the builder reads) */
-        const char *given = getenv("LONGSHOT_LOG_PATH");
-        hos_crash_record_prepare(given && *given ? given : NULL);
-    }
+    /* (the game's log is the builder's: it turned the runs before over, made longshot_log.txt and copies everything this
+       process writes to its stderr into it, redacted, and to the stderr the builder was given (build_core::game_log), so
+       the game opens, moves and names no file of its logs folder. Its crash record is the builder's too: the block it
+       handed the game, host/hos_crash_record.h; none in a --prepare-shaders run) */
+    void hos_crash_record_start(const char *version);
+    hos_crash_record_start(LONGSHOT_VERSION);
     hos_log("longshot %s", LONGSHOT_VERSION);   /* (the log's first line: which build a report comes from) */
     const char *hos_report_run_id(void);
     hos_log("run_id: %s", hos_report_run_id());
@@ -921,8 +919,6 @@ static int game_main(int argc, char **argv) {
         game_set_sandbox_note(hos_sandbox_note());
     }
 #endif
-    void hos_crash_record_log_notes(void);
-    hos_crash_record_log_notes();
     void hos_control_start(const char *version);
     hos_control_start(LONGSHOT_VERSION);   /* (HOS_CONTROL=<socket>: the control bridge, host/control.c) */
     const char *image = NULL;

@@ -198,7 +198,7 @@ def test_source():
           "the .nup's reader takes the passed handle, and says denied apart from gone")
     # (a confined start Windows could not load: once more without extension points, never unconfined; the report)
     run = between(rs, "    pub fn run(", "    /// One confined start:")
-    check("confined(cmd, started, adopt, true)" in run and "report(cmd, code, what, &second)" in run and
+    check("confined(cmd, started, adopt, true, block)" in run and "report(cmd, code, what, &second)" in run and
           "longshot_sandbox.txt" in run, "a start Windows could not load: tried again confined, the report written")
     sandbox_start = block(sbx, "int hos_sandbox_start(int argc, char **argv) {")
     check("SBXW_REFUSE" in sandbox_start and "return -1;" in sandbox_start and 'getenv("HOS_SANDBOX")' in sandbox_start,

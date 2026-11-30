@@ -4,16 +4,13 @@
 //! `longshot_log.txt`, and copies everything the game writes to its standard error into it ([`StderrTee`]) and to the
 //! standard error the builder was given (a terminal, the launcher's file, a pipe a player chose), unless that is nowhere
 //! ([`nowhere`]: none, `/dev/null`, Steam's own log pipe). So the confined game never opens, moves or names a file in its
-//! logs folder, and a terminal still sees what the game says. The game is told where its log is (`LONGSHOT_LOG_PATH`,
-//! for its crash record); the game only runs started by the builder (host/hos_main.c `started_by_builder`), and it opens
-//! no log of its own.
+//! logs folder, and a terminal still sees what the game says. The game is not told where its log is: its crash record
+//! is the builder's too (crate::crash_block), and it opens no log of its own.
 
 use std::fs::File;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
-/// The variable the game is told its log's path in.
-pub const PATH_VAR: &str = "LONGSHOT_LOG_PATH";
 /// The log's name.
 pub const NAME: &str = "longshot_log.txt";
 /// The most of a run's log kept: its first [`HEAD`] bytes in `longshot_log.txt` as they come, then its most recent

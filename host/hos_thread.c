@@ -384,9 +384,9 @@ static void hos_vlog(int level, const char *fmt, va_list ap) {
     char buf[1024], raw[1100], line[2200];
     vsnprintf(buf, sizeof buf, fmt, ap);
     if (!strncmp(buf, HOS_REPORT_DEVICE_LOST_PREFIX, sizeof HOS_REPORT_DEVICE_LOST_PREFIX - 1))
-        hos_crash_record_fatal(NULL, "device lost");
+        hos_crash_record_fatal(NULL, HOS_CRASH_REASON_DEVICE_LOST);
     else if (!strncmp(buf, HOS_REPORT_FATAL_PREFIX, sizeof HOS_REPORT_FATAL_PREFIX - 1))
-        hos_crash_record_fatal(NULL, strstr(buf, "VK_ERROR_DEVICE_LOST") ? "device lost" : "Vulkan fatal");
+        hos_crash_record_fatal(NULL, strstr(buf, "VK_ERROR_DEVICE_LOST") ? HOS_CRASH_REASON_DEVICE_LOST : HOS_CRASH_REASON_VULKAN);
     snprintf(raw, sizeof raw, "[hos %s] %s%s\n", cur ? cur->name : "host", log_level_tag(level), buf);
     /* (longshot) the player's user name out before anything has the line: players send their log in (host/log_redact.h) */
     hos_log_redact(line, sizeof line, raw);
@@ -416,7 +416,7 @@ void hos_log_at(int level, const char *fmt, ...) {
 
 void hos_fatal(Ctx *c, const char *fmt, ...) {
     if (!c) c = hos_ctx();
-    hos_crash_record_fatal(c ? c->x : NULL, "hos_fatal");
+    hos_crash_record_fatal(c ? c->x : NULL, HOS_CRASH_REASON_FATAL);
     char buf[1024];
     va_list ap;
     va_start(ap, fmt);

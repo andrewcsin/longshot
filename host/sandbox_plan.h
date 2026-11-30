@@ -201,7 +201,7 @@ enum {
     SBX_CALL_EPERM = 5,     /* EPERM */
 };
 typedef struct { uint32_t nr; int what; const char *name; } SbxCall;
-#define SBX_CALLS_MAX 16
+#define SBX_CALLS_MAX 20
 /* The calls the filter names on arch, into out (SBX_CALLS_MAX): their count, 0 when the architecture is not one the game is
    built for.
    - socket(): its family (the network: a UNIX or netlink socket only);
@@ -214,8 +214,9 @@ typedef struct { uint32_t nr; int what; const char *name; } SbxCall;
    - userfaultfd (stalls the kernel at a page fault of the caller's choosing, a race's best friend), keyctl, add_key and
      request_key (the user's keyrings: another process's secrets), perf_event_open (HOS_WATCH's breakpoints need
      HOS_SANDBOX=0), bpf and ptrace (Landlock scopes it to the game's own domain, but where Landlock is missing, with Yama's
-     ptrace_scope 0, the game could attach to any process of the user's): EPERM. The game uses none of them. process_vm_readv
-     stays: the crash recorder reads the game's own memory with it (Yama and the kernel's ptrace check still gate it);
+     ptrace_scope 0, the game could attach to any process of the user's), process_vm_readv and process_vm_writev (another process's
+     memory, gated by Yama alone: the crash record's reads are the builder's, from outside, host/hos_crash_record.h): EPERM. The game uses
+     none of them;
    - execve and execveat: EPERM. The game, once started, runs no program: its restart, its browser's opens and its
      performance summaries are the builder's (over the channel), its clipboard its window's. A library loaded later
      (dlopen of a driver) is mmap, not execve. */
@@ -227,6 +228,7 @@ static inline int sbx_arch_calls(uint32_t arch, SbxCall *out) {
                                      {250, SBX_CALL_EPERM, "keyctl"}, {248, SBX_CALL_EPERM, "add_key"},
                                      {249, SBX_CALL_EPERM, "request_key"}, {298, SBX_CALL_EPERM, "perf_event_open"},
                                      {321, SBX_CALL_EPERM, "bpf"}, {101, SBX_CALL_EPERM, "ptrace"},
+                                     {310, SBX_CALL_EPERM, "process_vm_readv"}, {311, SBX_CALL_EPERM, "process_vm_writev"},
                                      {59, SBX_CALL_EPERM, "execve"}, {322, SBX_CALL_EPERM, "execveat"}};
     static const SbxCall aarch64[] = {{198, SBX_CALL_SOCKET, "socket"}, {220, SBX_CALL_CLONE, "clone"}, {97, SBX_CALL_UNSHARE, "unshare"},
                                       {425, SBX_CALL_NOSYS, "io_uring_setup"}, {435, SBX_CALL_NOSYS, "clone3"},
@@ -234,6 +236,7 @@ static inline int sbx_arch_calls(uint32_t arch, SbxCall *out) {
                                       {219, SBX_CALL_EPERM, "keyctl"}, {217, SBX_CALL_EPERM, "add_key"},
                                       {218, SBX_CALL_EPERM, "request_key"}, {241, SBX_CALL_EPERM, "perf_event_open"},
                                       {280, SBX_CALL_EPERM, "bpf"}, {117, SBX_CALL_EPERM, "ptrace"},
+                                      {270, SBX_CALL_EPERM, "process_vm_readv"}, {271, SBX_CALL_EPERM, "process_vm_writev"},
                                       {221, SBX_CALL_EPERM, "execve"}, {281, SBX_CALL_EPERM, "execveat"}};
     const SbxCall *t = arch == SBX_ARCH_X86_64 ? x86_64 : arch == SBX_ARCH_AARCH64 ? aarch64 : NULL;
     if (!t) return 0;

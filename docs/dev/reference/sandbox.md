@@ -61,8 +61,8 @@ then `sandbox: confined` or what was not.
 A mod's author runs it under the rules players run it under: the sandbox is the default. Nor can `longshot_env.txt` set
 the variables the builder sets for the confined game (`LONGSHOT_BUILDER_PIPES`,
 `LONGSHOT_PADS_FD`, `LONGSHOT_SANDBOX_NOTE`, `LONGSHOT_SANDBOX_USER`, `LONGSHOT_NUP_HANDLE`, `LONGSHOT_SANDBOX_NEEDS`,
-`LONGSHOT_SANDBOX_BY_BUILDER`, `LONGSHOT_SANDBOX_PRIVATE`, `LONGSHOT_LOG_PATH`, `LONGSHOT_CRASH_BY_BUILDER`,
-`LONGSHOT_CRASH_DUMP`; `HOS_ENV_FILE`'s file cannot either) or the control bridge's (`HOS_CONTROL*`).
+`LONGSHOT_SANDBOX_BY_BUILDER`, `LONGSHOT_SANDBOX_PRIVATE`, `LONGSHOT_CRASH_BLOCK`; `HOS_ENV_FILE`'s file cannot
+either) or the control bridge's (`HOS_CONTROL*`).
 
 **When something stops working only with the sandbox on**, run once with `HOS_SANDBOX=0`: if that fixes it, the game needs
 a folder, a file or a device the rules do not give. Report it with both logs.
@@ -115,12 +115,12 @@ v4 mitigation (SSBD) for every filtered thread, a cost on every game thread with
 (`clone` and `unshare` with a namespace flag, `setns`;
 `clone3`, whose flags the filter cannot read, answers "not there", and the C library falls back to `clone`). A user
 namespace would make the game root of a network of its own, and so reach netlink's nf_tables and the rest of the kernel's
-root-only code. Nor `userfaultfd`, the keyrings (`keyctl`, `add_key`, `request_key`), `perf_event_open`, `bpf` or `ptrace`,
-which the game does not use (`HOS_WATCH`'s data breakpoints are `perf_event_open`'s: they need `HOS_SANDBOX=0`). `ptrace`
+root-only code. Nor `userfaultfd`, the keyrings (`keyctl`, `add_key`, `request_key`), `perf_event_open`, `bpf`, `ptrace` or
+`process_vm_readv` (another process's memory, which Yama alone would gate), which the game does not use (`HOS_WATCH`'s data breakpoints are `perf_event_open`'s: they need `HOS_SANDBOX=0`). `ptrace`
 is Landlock's to scope too; the filter refuses it where Landlock is missing as well. Nor `execve` or `execveat`: once started, the game runs no program (its restart, its browser's opens and its
 performance summaries are the builder's, over the channel; its clipboard is its window's, SDL's; a driver it loads is
-`dlopen`'s `mmap`, not `execve`). `process_vm_readv` stays (the crash
-recorder reads the game's own memory with it), as do `personality` and `socketpair`, which reach nothing new.
+`dlopen`'s `mmap`, not `execve`). The crash record's reads of the game's memory are the builder's, from outside
+([crash window](crash-window.md#how-it-runs)). `personality` and `socketpair` stay, which reach nothing new.
 
 ## What stays open
 
@@ -228,7 +228,7 @@ the builder then trusts: each op holds what it is given to its own rule.
   builder was given (a terminal, the launcher's file, a pipe you chose; not `/dev/null` or Steam's own log pipe)
   (`build_core::game_log`). A run's log is capped at 64 MiB: its first 48 MiB, a line saying how much was cut, and its
   last 8-16 MiB, kept on disk as it comes (`longshot_log.tail.txt` and `longshot_log.tail.old.txt` in the profile's `builder/logs`, a folder nothing grants the game, joined on when the game ends, or at
-  the next start after a run that did not end cleanly). The game opens no log of its own: `LONGSHOT_LOG_PATH` names the file for its crash record.
+  the next start after a run that did not end cleanly). The game opens no log of its own, and is not told where it is.
 - **Opening a link or a folder** (the Insert menu's Save my pipeline list: its folder and its issue): the `open` op
   (`build_driver::game_ops`). https links under the issue address the version's stamp names (`crash_issue=`) and Longshot's
   own pages (no `.` or `..` segment after the prefix, plain or percent-encoded, and no encoded separator); folders and
@@ -284,19 +284,18 @@ the builder then trusts: each op holds what it is given to its own rule.
   game writes while it runs keep their narrow grant, written in place, nothing made or removed beside them: the
   profile's `profile.json` (the Mods tab's list, the mods loader), the mods' items journal (`longshot_mod_items.txt`,
   the items service) and `language.txt` (the Game language row).
-- **The crash record**: the builder starts every game with `LONGSHOT_CRASH_BY_BUILDER=1`. A crashing game then only
-  writes its record into `bug-reports/running/` and marks it complete (`host/hos_crash_record.c`); the builder publishes
-  it into `pending/` once the run has ended (`crash::store::recover`, which also makes the record of a run that left
-  only its marker: killed, out of memory, a power cut), and shows or sends it. On Windows, with `HOS_CRASH_MINIDUMP`, the
-  builder also takes the minidump of a confined game as it crashes: it passes the game a 16-byte mapping and two events
-  (`LONGSHOT_CRASH_DUMP`); the crashing game writes its thread's id and its exception's address there and signals, and
-  the builder writes `<pid>.dmp` from outside, once a run at most, into a folder of its own the game is never granted
-  (`%LOCALAPPDATA%\Longshot\sandbox\dumps`), and only for a crash's exception code, read out of the game into the
-  builder's own copies (`MiniDumpWriteDump` with the game's own filter: no extra memory, no module's data, code,
-  CodeView or misc records, the crashing thread's stack alone; its writes come through the builder, and the first that would pass 64 MiB stops the dump, which is deleted). Accepted: dbghelp still reads the hostile process's memory to write it. After the run, when the game
-  ended with a code that is not 0, it is copied to `bug-reports/local-only/` with its `.outcome.txt` (each file made new,
-  never through a link), which `crash::store::name_dump` names after the record
-  once it is published. Local only, never sent. An unconfined run takes its own dump.
+- **The crash record** is the builder's ([crash window](crash-window.md#how-it-runs)): it hands every game a crash
+  block (`LONGSHOT_CRASH_BLOCK`: Linux a memory file's descriptor; Windows a mapping and two events, in the confined
+  game's handle list) that a crashing game fills with numbers and waits on, and reads the game's stacks and modules from
+  outside (Linux `process_vm_readv` of the stopped game, its parent's; Windows through the process handle it holds).
+  The game writes no file for it. On Windows, with `HOS_CRASH_MINIDUMP`, the builder also takes the minidump as the
+  game crashes, once a run at most, into a folder of its own the game is never granted
+  (`%LOCALAPPDATA%\Longshot\sandbox\dumps`), and only for a crash's exception code, from the exception and context
+  the game copied into the block (`MiniDumpWriteDump` with its filter: no extra memory, no module's data, code,
+  CodeView or misc records, the crashing thread's stack alone; its writes come through the builder, and the first that
+  would pass 64 MiB stops the dump, which is deleted). Accepted: dbghelp still reads the hostile process's memory to
+  write it, and to walk its stack. It is then copied to `bug-reports/local-only/` with its `.outcome.txt` (each file
+  made new, never through a link), which `crash::store::name_dump` names after the record. Local only, never sent.
 - **The controllers**: the builder reads them, with SDL3 loaded at run time (`build_core::pads`: `SDL3.dll` beside the
   builder, else beside the game's program; Linux `libSDL3.so.0` the same, else the system's; only SDL's gamepads,
   joysticks and their events, no video), and serves the game one session of up to eight gamepads on the pads connection

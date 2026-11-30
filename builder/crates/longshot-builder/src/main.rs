@@ -1122,7 +1122,7 @@ fn game_cmd(args: &[String]) -> ExitCode {
             if wait {
                 eprintln!("longshot-builder: the game is process {pid}, waiting for a debugger to attach");
             }
-        });
+        }, None); // (no crash block: a developer's run, a debugger its record; the game then records nothing)
         let restart = channel.end();
         if let Some(code) = game_ended(&status, restart, program) {
             return code;

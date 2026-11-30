@@ -341,7 +341,8 @@ wrap handlers do where a replacement would shut every other out:
 While no handler is added, nothing changes: the hook calls the site's own callback, and a dormant site costs its flag's
 load and a predicted branch (a C owner sits in the slot itself, a Rust owner behind the site's plain trampoline). One
 Rust function's handler around an empty core (a system mod's on a site of its own, as widescreen's and sprint-walk's)
-takes the plain trampoline too: a function lives for the run, so it needs no readers' count. Otherwise, with
+takes the plain trampoline too, counted in the site's readers as the dispatcher counts (its removal still waits for a
+hook in it), but with no chain to load or walk. Otherwise, with
 handlers or subscribers, the hook calls the site's dispatcher (`chain::dispatch`), one more call, and each `next`
 another, and the dispatcher counts the hooks in it. A chain is published whole, so a hook that loaded the old one runs
 the old one, and a replaced chain is retired with the site's readers and dropped once every hook that could have loaded it has
@@ -639,9 +640,7 @@ acquire phase on the main thread's CPU clock (the loader's, each native mod's fr
 site's hits and time a frame, the main thread's apart from the other threads'. Its clock reads are a system call each
 on Linux, about 0.5 us a step, and are in what it reports. The frame trace's `acquire_cpu_ms` is the whole phase,
 theirs included while it is on: read it with the switch off for the phase's own cost
-([profiling](profiling.md#the-frame-trace)). A lone function handler on the plain trampoline counts no readers, so
-`hos_site_remove_then`'s `done` (and `chain::remove_then`'s) does not wait for a hook still in it: only C handlers and
-closures need that wait, and they go through the dispatcher.
+([profiling](profiling.md#the-frame-trace)).
 
 The hooks service reads the totals once a frame (`stats::Frames`, at the hooks step): each site its mods' rows and
 rules use gets its last frame's hits and time, and a site whose time stays over 0.5 ms a frame for 30 frames in a row

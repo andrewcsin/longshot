@@ -259,13 +259,30 @@ pub fn fake_hit(site: SiteId, c: &mut Ctx) -> c_int {
 }
 
 /// The plain trampoline: a site whose only callback is a Rust function (its owner, or one handler around an empty
-/// core), called with no chain to count.
+/// core), called with no chain to walk. An owner is called uncounted, as cheap as the C was; a handler (its pointer
+/// tagged in PLAIN) is counted in the site's readers as the dispatcher is, so that its removal's grace still holds.
 pub(crate) fn plain(i: usize, c: *mut Ctx) -> c_int {
-    let p = PLAIN[i].load(Ordering::Acquire);
+    let p = PLAIN[i].load(Ordering::SeqCst);
     if p.is_null() {
-        return 0;
+        // (the slot was read before a publish took the site off plain: the dispatcher has what runs now)
+        return dispatch(i, c);
     }
-    // SAFETY: PLAIN holds only SiteFn pointers (publish stores them), which live for the whole run.
+    if p as usize & COUNTED == 0 {
+        return plain_call(i, p, c);
+    }
+    // (in, then the function again, as the dispatcher loads its chain: the one loaded before may be removed by now)
+    let e = READERS[i].enter();
+    let p = PLAIN[i].load(Ordering::SeqCst);
+    let r = if p.is_null() { 0 } else { plain_call(i, (p as usize & !COUNTED) as *mut (), c) };
+    READERS[i].leave(e);
+    r
+}
+
+/// PLAIN's tag on a handler's function: called counted in the site's readers.
+const COUNTED: usize = 1;
+
+fn plain_call(i: usize, p: *mut (), c: *mut Ctx) -> c_int {
+    // SAFETY: PLAIN holds only SiteFn pointers (publish stores them, a handler's tagged), which live for the whole run.
     let f: SiteFn = unsafe { core::mem::transmute::<*mut (), SiteFn>(p) };
     // SAFETY: c is the context the lifted code handed this hook.
     let Some(guest) = (unsafe { GuestCtx::from_raw(c) }) else { return 0 };
@@ -478,11 +495,12 @@ fn publish(reg: &mut Registry, i: usize) {
     let def = &SITES[i];
     let live = !wraps.is_empty() || !core.is_empty();
     // (plain: the owner alone, or one Rust function's handler around an empty core (a system mod's on a site of its
-    // own: widescreen's, sprint-walk's), whose `next` answers 0 either way. Plain has no readers' count, so only what
-    // lives for the run: a C function, a `SiteFn`, never a closure)
+    // own: widescreen's, sprint-walk's), whose `next` answers 0 either way. Only what lives for the run: a C function,
+    // a `SiteFn`, never a closure. The handler's pointer is tagged, so plain counts it in the readers; one that cannot
+    // take the tag goes through the dispatcher)
     let plain_owner = match (wraps.as_slice(), core.as_slice()) {
-        ([], [only]) if only.answers => Some(only.handler.clone()),
-        ([h @ Handler::Fn(_)], []) => Some(h.clone()),
+        ([], [only]) if only.answers => Some((only.handler.clone(), 0)),
+        ([h @ Handler::Fn(f)], []) if *f as usize & COUNTED == 0 => Some((h.clone(), COUNTED)),
         _ => None,
     };
     let chain = live.then(|| Box::new(Chain { wraps, core }));
@@ -492,18 +510,23 @@ fn publish(reg: &mut Registry, i: usize) {
     let old = CHAINS[i].swap(new_ptr, Ordering::SeqCst);
     if live {
         let slot: *mut () = match plain_owner {
-            Some(Handler::C(f)) => f as *mut (),
-            Some(Handler::Fn(f)) => {
-                PLAIN[i].store(f as *mut (), Ordering::Release);
+            Some((Handler::C(f), _)) => f as *mut (),
+            Some((Handler::Fn(f), tag)) => {
+                PLAIN[i].store((f as usize | tag) as *mut (), Ordering::SeqCst);
                 def.plain as *mut ()
             }
             _ => def.dispatch as *mut (),
         };
+        if !matches!(plain_owner, Some((Handler::Fn(_), _))) {
+            // (a hook that read the plain slot before this finds no function: it goes to the dispatcher, counted)
+            PLAIN[i].store(core::ptr::null_mut(), Ordering::SeqCst);
+        }
         def.slot.store(slot, Ordering::Release);
         def.on.store(1, Ordering::Release);
     } else {
         def.on.store(0, Ordering::Release);
         def.slot.store(crate::slot::NONE, Ordering::Release);
+        PLAIN[i].store(core::ptr::null_mut(), Ordering::SeqCst);
     }
     if !old.is_null() {
         // SAFETY: old came from Box::into_raw in an earlier publish and was just taken out of CHAINS; this is its
@@ -574,9 +597,7 @@ pub fn remove(handle: HandlerHandle) -> bool {
 }
 
 /// [`remove`], and `then` once no hook can be in the site's chain any more (its readers seen at zero after the
-/// removal, at the next reclaim): where what the handler uses may go. Not for a lone `Handler::Fn` around an empty core:
-/// that one runs from the plain trampoline, which counts no readers, so a hook may still be in the function when `then`
-/// runs (a function lives for the run: it has nothing to free).
+/// removal, at the next reclaim): where what the handler uses may go.
 pub fn remove_then(handle: HandlerHandle, then: Box<dyn FnOnce() + Send>) -> bool {
     remove_inner(handle, Some(then))
 }
@@ -884,6 +905,30 @@ mod tests {
         retire::reclaim();
         retire::reclaim();
         assert!(g.passed());
+    }
+
+    #[test]
+    fn a_lone_function_handler_removed_while_running_waits_for_it() {
+        static GUARD: Mutex<Option<Retired>> = Mutex::new(None);
+        static HANDLE: Mutex<Option<HandlerHandle>> = Mutex::new(None);
+        fn removes_itself(_: &mut SiteCx<'_, '_>) -> i32 {
+            let h = HANDLE.lock().unwrap().take().expect("added");
+            let g = remove_retired(h).expect("there was one");
+            retire::reclaim();
+            retire::reclaim();
+            assert!(!g.passed(), "this hook is still in the handler");
+            *GUARD.lock().unwrap() = Some(g);
+            5
+        }
+        let s = site("camera.pitchSpeedLevel2");
+        let h = add(s, 0, Handler::Fn(removes_itself)).unwrap();
+        assert_eq!(SITES[s.0].slot.load(Ordering::Acquire), SITES[s.0].plain as *mut (), "plain");
+        *HANDLE.lock().unwrap() = Some(h);
+        assert_eq!(run(s), 5);
+        retire::reclaim();
+        retire::reclaim();
+        assert!(GUARD.lock().unwrap().take().expect("set").passed(), "out of the handler: the grace is over");
+        assert_eq!(run(s), -1, "off");
     }
 
     #[test]

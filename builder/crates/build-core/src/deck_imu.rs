@@ -1,5 +1,5 @@
 //! The Steam Deck's own gyroscope and accelerometer, read by the builder from the controller itself (Linux), for the
-//! confined game's pads ([`crate::pads`]: the trailer of each snapshot; the game asks for it while it has no pad with
+//! game's pads, confined or not ([`crate::pads`]: the trailer of each snapshot; the game asks for it while it has no pad with
 //! sensors of its own and its Motion controls row is on).
 //!
 //! Why: started from Steam, SDL opens only Steam Input's stand-in pad, which has no sensors (host/steam_pads.h; the

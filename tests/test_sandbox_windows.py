@@ -124,7 +124,7 @@ def test_source():
           "a process is started suspended, inheriting its handle list alone, its standard handles the builder's")
     check("EXTENSION_POINT_DISABLE" in start and "if s.no_extensions" in start,
           "the second try turns Windows' legacy extension points off")
-    confined = between(rs, "    fn confined(", "    /// The connections the builder serves the confined game")
+    confined = between(rs, "    fn confined(", "    /// The connections the builder serves the game")
     check(confined.index("adopt(game.as_raw_handle())") < confined.index("serving.serve(slot, server)") <
           confined.index("ResumeThread(thread.as_raw_handle()"),
           "the game is put in the builder's job, its pipes served, then let go")

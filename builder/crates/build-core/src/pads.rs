@@ -1,5 +1,5 @@
-//! The game's controllers, read by the builder (docs/dev/reference/sandbox.md, "Windows"): the confined game cannot
-//! open a pad's device itself, so the builder holds SDL3 and serves the game one session of up to eight gamepads on
+//! The game's controllers, read by the builder for every start it makes, confined or not (docs/dev/reference/sandbox.md,
+//! "Windows"): a confined game cannot open a pad's device itself, and no pad is read twice, so the builder holds SDL3 and serves the game one session of up to eight gamepads on
 //! the pads connection (type 12; the game's client is game/crates/longshot-game/src/builder_link/pads.rs): a bounded snapshot each poll, and the ordinary
 //! motor and motion-sensor commands. No path, device handle, raw report, keyboard or mouse crosses it. The game keeps
 //! host/pad_sdl.c's mapping, dead zones, motion filtering and input merge.
@@ -221,6 +221,11 @@ pub struct Info {
 
 /// The pads' devices: SDL3 ([`Sdl`]) or a test's.
 pub trait Devices {
+    /// Whether their library is there at all (SDL3 found): without it the pads' greeting says the builder serves no
+    /// pads, and the game reads its own.
+    fn available(&self) -> bool {
+        true
+    }
     /// Their library started (once; later calls say whether it was).
     fn start(&self) -> bool;
     /// Their states read again.
@@ -395,7 +400,7 @@ impl<D: Devices> Drop for Session<'_, D> {
     }
 }
 
-/// SDL3 for the game's pads, loaded once a builder's life (the first confined run's game program folder its fallback,
+/// SDL3 for the game's pads, loaded once a builder's life (the first run's game program folder its fallback,
 /// its `SDL_*` switches set when it starts).
 pub fn shared(fallback: Option<&std::path::Path>, switches: impl FnOnce() -> Vec<(String, String)>) -> &'static Sdl {
     static SDL: std::sync::OnceLock<Sdl> = std::sync::OnceLock::new();
@@ -416,7 +421,7 @@ pub fn serve_connection<C: std::io::Read + std::io::Write, D: Devices>(
     const T_PADS: u16 = 12;
     let mut buf = vec![0u8; frame::RECV_CAP];
     let mut session: Option<Session<'_, D>> = None;
-    let mut greeted = false;
+    let (mut greeted, mut served) = (false, false);
     loop {
         let n = match conn.read(&mut buf) {
             Ok(0) | Err(_) => break,
@@ -430,13 +435,17 @@ pub fn serve_connection<C: std::io::Read + std::io::Write, D: Devices>(
                 if p.len() != 8 || le(0) != 1 || le(4) != u32::from(T_PADS) {
                     (result::FRAME, Vec::new(), true)
                 } else {
+                    // (the pads served only with the builder's SDL there: else the game reads its own, as Windows'
+                    // greeting says too)
                     greeted = true;
+                    served = dev.available();
                     let mut back = 1u32.to_le_bytes().to_vec();
-                    back.extend_from_slice(&(1u32 << HELLO | 1 << T_PADS).to_le_bytes());
+                    let pads = if served { 1u32 << T_PADS } else { 0 };
+                    back.extend_from_slice(&(1u32 << HELLO | pads).to_le_bytes());
                     (result::OK, back, false)
                 }
             }
-            (T_PADS, true) => {
+            (T_PADS, true) if served => {
                 let ms = began.elapsed().as_millis() as u64;
                 let (r, d) = session.get_or_insert_with(|| Session::new(dev)).serve(f.payload, ms);
                 (r, d, false)
@@ -642,7 +651,9 @@ mod sdl {
             }
             let calls = at.iter().find_map(|p| open(p).and_then(Calls::load));
             if calls.is_none() {
-                tracing::warn!("pads: no SDL3 beside the builder or the game: the confined game sees no controllers");
+                tracing::warn!(
+                    "pads: no SDL3 beside the builder or the game: the builder serves no pads (the game reads its own)"
+                );
             }
             Self {
                 calls,
@@ -682,6 +693,9 @@ mod sdl {
     }
 
     impl Devices for Sdl {
+        fn available(&self) -> bool {
+            Sdl::available(self)
+        }
         fn start(&self) -> bool {
             *self.started.get_or_init(|| {
                 let Some(c) = &self.calls else { return false };
@@ -703,7 +717,7 @@ mod sdl {
                 // SAFETY: plain call.
                 let ok = unsafe { (c.init)(INIT_GAMEPAD) };
                 if !ok {
-                    tracing::warn!("pads: SDL3's gamepads could not be started: the confined game sees no controllers");
+                    tracing::warn!("pads: SDL3's gamepads could not be started: the game sees no controllers");
                 }
                 ok
             })
@@ -846,8 +860,12 @@ mod tests {
         sensors_on: RefCell<u32>,
         enable_ok: RefCell<bool>,
         deck_asks: RefCell<Vec<bool>>,
+        no_sdl: bool,
     }
     impl Devices for Fake {
+        fn available(&self) -> bool {
+            !self.no_sdl
+        }
         fn deck(&self, want: bool, _: u64) -> Option<[f32; 6]> {
             self.deck_asks.borrow_mut().push(want);
             want.then_some([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
@@ -1075,5 +1093,15 @@ mod tests {
         let mut c = Messages { to_read: [msg(12, &Request::default().put())].into(), written: Vec::new() };
         serve_connection(&mut c, &fake, std::time::Instant::now());
         assert_eq!(result(&c.written[0]), crate::files_rules::result::POLICY);
+        // (no SDL3 in the builder: greeted, no pads said served (the game reads its own), a pads request refused)
+        let none = Fake { no_sdl: true, ..Fake::default() };
+        let mut c =
+            Messages { to_read: [msg(1, &hello), msg(12, &Request::default().put())].into(), written: Vec::new() };
+        serve_connection(&mut c, &none, std::time::Instant::now());
+        assert_eq!(result(&c.written[0]), OK);
+        let caps = u32::from_le_bytes(c.written[0][16..20].try_into().unwrap());
+        assert_eq!(caps, 1 << 1, "the greeting alone, no pads");
+        assert_eq!(result(&c.written[1]), crate::files_rules::result::POLICY);
+        assert!(none.opened.borrow().is_empty(), "no pad opened");
     }
 }

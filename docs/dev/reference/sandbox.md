@@ -61,10 +61,10 @@ The log says, near its top, what was done: one `sandbox: allowed ...` line per r
 then `sandbox: confined` or what was not.
 
 A mod's author runs it under the rules players run it under: the sandbox is the default. Nor can `longshot_env.txt` set
-the variables the builder sets for the confined game (`LONGSHOT_BUILDER_PIPES`, `LONGSHOT_PADS_FD`, `LONGSHOT_FILES_FD`,
+the variables the builder sets for the game (`LONGSHOT_BUILDER_PIPES`, `LONGSHOT_PADS_FD`, `LONGSHOT_FILES_FD`,
 `LONGSHOT_NUP_HANDLE`, `LONGSHOT_CRASH_BLOCK`, and any `LONGSHOT_SANDBOX_*`; `HOS_ENV_FILE`'s file cannot either) or the
 control bridge's (`HOS_CONTROL*`). Those are only what the game needs before its channel's `hello`: everything else the
-builder decided (the settings file, the confined game's user folder, its sandbox notes, what it must read, the Landlock
+builder decided (the settings file, the user and save folders, its sandbox notes, what it must read, the Landlock
 ABI and the private folders' status) is said in `hello`'s answer ([build](build.md#the-games-channel-to-its-builder)),
 never in the environment.
 

@@ -116,8 +116,6 @@ unsafe extern "C" {
     /// The claimed channel's ends handed to their one owner (host/builder_channel.c): 1 with `rd` and `wr` set, 0 none,
     /// -1 not a usable pair.
     pub fn bc_take(rd: *mut i64, wr: *mut i64) -> c_int;
-    /// 1 when the sandbox confines this run (host/sandbox.h).
-    pub fn hos_sandbox_confined() -> c_int;
 
     // ---- calling guest code (host/game_call.c) ----
 

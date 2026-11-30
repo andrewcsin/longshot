@@ -97,12 +97,24 @@ const RECONNECTS_MAX: u32 = 64;
 
 /// What a pads connection made again needs: the game's program folder (SDL3's fallback) and its `SDL_*` switches.
 struct PadsRun {
+    /// Its start's own number: a slot dropped ends its own run alone, never a later start's.
+    id: u64,
     program_dir: Option<PathBuf>,
     switches: Vec<(String, String)>,
     made: u32,
     began: std::time::Instant,
 }
 static PADS_RUN: std::sync::Mutex<Option<PadsRun>> = std::sync::Mutex::new(None);
+static PADS_RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// (tests' starts: no SDL started in the builder for them, [`serve_no_pads`])
+static NO_PADS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For tests that start a game through the builder: its pads are not served (the builder's end closed at once), so
+/// no test run loads SDL3. The game end is still given.
+#[doc(hidden)]
+pub fn serve_no_pads() {
+    NO_PADS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
 /// What a files connection made again needs: the run's service and how many were made.
 static FILES_RUN: std::sync::Mutex<Option<(std::sync::Arc<crate::files_linux::Service>, u32)>> =
     std::sync::Mutex::new(None);
@@ -127,6 +139,9 @@ fn serve_pads(
     switches: Vec<(String, String)>,
     began: std::time::Instant,
 ) {
+    if cfg!(test) || NO_PADS.load(std::sync::atomic::Ordering::Relaxed) {
+        return; // (a test's run: no SDL, the builder's end closed)
+    }
     let spawned = std::thread::Builder::new().name("game-pads".into()).spawn(move || {
         let sdl = crate::pads::shared(program_dir.as_deref(), move || switches);
         crate::pads::serve_connection(std::fs::File::from(ours), sdl, began);
@@ -150,6 +165,7 @@ fn serve_files(ours: std::os::fd::OwnedFd, files: std::sync::Arc<crate::files_li
 /// ends (a `reconnect` made for it meanwhile).
 pub struct PadsSlot {
     game: Option<std::os::fd::OwnedFd>,
+    id: u64,
 }
 
 impl PadsSlot {
@@ -161,8 +177,12 @@ impl PadsSlot {
 
 impl Drop for PadsSlot {
     fn drop(&mut self) {
-        // (the run is over: no pads connection is made again for it)
-        *PADS_RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        // (the run is over: no pads connection is made again for it; a later start's run, if one began meanwhile,
+        // stays)
+        let mut run = PADS_RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if run.as_ref().is_some_and(|r| r.id == self.id) {
+            *run = None;
+        }
     }
 }
 
@@ -190,8 +210,9 @@ pub fn pads_slot(cmd: &mut std::process::Command) -> Option<PadsSlot> {
         }
     };
     serve_pads(ours, program_dir.clone(), switches.clone(), began);
+    let id = PADS_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     *PADS_RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-        Some(PadsRun { program_dir, switches, made: 0, began });
+        Some(PadsRun { id, program_dir, switches, made: 0, began });
     let fd = theirs.as_raw_fd();
     cmd.env(PADS_VAR, fd.to_string());
     // SAFETY: the closure runs in the child between fork and exec and makes one async-signal-safe call (fcntl) on a
@@ -204,7 +225,7 @@ pub fn pads_slot(cmd: &mut std::process::Command) -> Option<PadsSlot> {
             Ok(())
         });
     }
-    Some(PadsSlot { game: Some(theirs) })
+    Some(PadsSlot { game: Some(theirs), id })
 }
 
 /// The game's `reconnect` of its pads or files connection (`slot`, the channel's op, build_driver::channel): a new
@@ -2341,6 +2362,7 @@ mod tests {
 
     #[test]
     fn a_game_started_from_abi_9_is_confined_before_its_exec() {
+        let _one = pads_runs();
         if landlock_abi() < ABI_BUILDER {
             return; // (an older kernel: the private folders too, which this test does not make)
         }
@@ -2379,13 +2401,24 @@ mod tests {
         prep.args(["--prepare-shaders", "--compile-shaders", "most"]);
         assert!(pads_slot(&mut prep).is_none(), "the preparation runs no game");
         assert!(!prep.get_envs().any(|(k, _)| k == PADS_VAR));
+        let _one = pads_runs();
         let mut game = std::process::Command::new("/bin/true");
         game.env("HOS_SANDBOX", "0");
-        let slot = pads_slot(&mut game).expect("an unconfined start's slot");
+        let first = pads_slot(&mut game).expect("an unconfined start's slot");
         assert!(game.get_envs().any(|(k, v)| k == PADS_VAR && v.is_some()), "its end named for the game");
         assert!(reconnect("pads").is_ok(), "made again while the run lasts");
-        drop(slot);
+        // (a restart's slot made before the first is dropped: the first's end leaves the second's run)
+        let second = pads_slot(&mut std::process::Command::new("/bin/true")).unwrap();
+        drop(first);
+        assert!(reconnect("pads").is_ok(), "the later start's run stays");
+        drop(second);
         assert!(reconnect("pads").is_err(), "not after the run");
+    }
+
+    /// The tests that make pads slots (the run's global), one at a time.
+    fn pads_runs() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     #[test]

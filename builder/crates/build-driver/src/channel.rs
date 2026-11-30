@@ -18,7 +18,7 @@
 //! The built-in ops: `hello`, `profile`, `set_mods`, `restart`, `cancel`, and the broker's `open`,
 //! `trust`, `perf_send`, `save_download` and `bug_report` ([`crate::game_ops`]), and `mods_watch` (the profile's `mods/` and
 //! `profile.json` watched for the game: `mods_changed` events, [`crate::mods_watch`]), `net_channel` ([`crate::net`])
-//! `reconnect` (the confined game's pads or files connection made again: Linux's slots,
+//! `reconnect` (the game's pads or files connection made again: Linux's slots,
 //! build_core::sandbox_linux::reconnect) and `settings_write` (the
 //! profile's settings file written for the game).
 //! Every other op is the hook's
@@ -810,7 +810,7 @@ fn settings_put(profile: &std::path::Path, text: &str) -> Result<(), OpError> {
     build_core::fsx::write_atomic(&path, text.as_bytes()).map_err(|e| OpError::new("failed", e.to_string()))
 }
 
-/// `reconnect`: a new connection for the confined game's pads or files (`args.slot`), whose last one dropped: Windows
+/// `reconnect`: a new connection for the game's pads (every start's) or files (a confined one's) (`args.slot`), whose last one dropped: Windows
 /// its pipe end duplicated into the game (`"handle"`; build_core::sandbox_windows), Linux its socket beside the reply
 /// (build_core::sandbox_linux).
 fn reconnect(shared: &Arc<Shared>, id: u64, args: &Value) {

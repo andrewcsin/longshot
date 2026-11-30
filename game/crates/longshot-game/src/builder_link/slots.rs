@@ -232,12 +232,18 @@ pub fn has_pipes() -> bool {
     pipes().is_some()
 }
 
-/// Whether the builder serves this run's files ([`FILES_SLOT`]): Windows its pipes listed, Linux [`FILES_FD_ENV`]
-/// set. Read once (any thread).
+/// Whether the builder serves this run's files ([`FILES_SLOT`]): Windows the files' pipe listed (an unconfined game
+/// is given the pads' alone), Linux [`FILES_FD_ENV`] set. Read once (any thread).
 #[must_use]
 pub fn has_files() -> bool {
     static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *F.get_or_init(|| if cfg!(windows) { has_pipes() } else { std::env::var_os(FILES_FD_ENV).is_some() })
+    *F.get_or_init(|| {
+        if cfg!(windows) {
+            pipes().is_some_and(|l| pipes_slot(l, FILES_SLOT).is_some())
+        } else {
+            std::env::var_os(FILES_FD_ENV).is_some()
+        }
+    })
 }
 
 /// [`PIPES_ENV`] as the start saw it, read once (any thread).

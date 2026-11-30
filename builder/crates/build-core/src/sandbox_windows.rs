@@ -792,27 +792,26 @@ mod os {
         format!("{:#x}", h as usize)
     }
 
-    /// The builder's pipes for a game it does not confine (`HOS_SANDBOX=0`): its pads served as a confined game's, the
-    /// Steam Deck's own sensors with them (the files' slot serves no root: an unconfined game opens its own). Made
-    /// before the start, the game's ends named in `LONGSHOT_BUILDER_PIPES` and inheritable; served once the game runs
-    /// ([`UnconfinedPipes::started`]). `None` for the shader preparation, or when none could be made (said).
+    /// The builder's pipe for a game it does not confine (`HOS_SANDBOX=0`): its pads served as a confined game's, the
+    /// Steam Deck's own sensors with them. The pads' alone: an unconfined game opens its own files, its file layer never
+    /// installed. Made before the start, the game's end named in `LONGSHOT_BUILDER_PIPES` and inheritable (std's spawn
+    /// takes no handle list, so a process another thread of the builder's starts in that moment could inherit it; it is
+    /// made not inheritable again right after the start); served once the game runs ([`UnconfinedPipes::started`]).
+    /// `None` for the shader preparation, or when none could be made (said).
     pub fn pipes_unconfined(cmd: &mut std::process::Command) -> Option<UnconfinedPipes> {
         if cmd.get_args().next().is_some_and(|a| a == "--prepare-shaders") {
             return None;
         }
-        let mut pairs = Vec::new();
-        for _ in 0..SLOTS {
-            match pipe_pair() {
-                Ok(p) => pairs.push(p),
-                Err(e) => {
-                    tracing::warn!("pads: the game's pipes could not be made ({e}): it sees no controllers");
-                    return None;
-                }
+        let pads = match pipe_pair() {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!("pads: the game's pads' pipe could not be made ({e}): it sees no controllers");
+                return None;
             }
-        }
-        let handles: Vec<String> = pairs.iter().map(|(_, c)| handle_text(inheritable(c.as_raw_handle()))).collect();
-        cmd.env("LONGSHOT_BUILDER_PIPES", handles.join(","));
-        Some(UnconfinedPipes { pairs })
+        };
+        // (the pads' slot first, serve::PADS: the list's one entry)
+        cmd.env("LONGSHOT_BUILDER_PIPES", handle_text(inheritable(pads.1.as_raw_handle())));
+        Some(UnconfinedPipes { pairs: vec![pads] })
     }
 
     /// [`pipes_unconfined`]'s pipes, until the game runs.
@@ -1482,7 +1481,7 @@ mod os {
         Ok(Ok(code))
     }
 
-    /// The connections the builder serves the confined game (builder_link's slots.rs): the pads' ([`crate::pads`])
+    /// The connections the builder serves the game (builder_link's slots.rs): the pads' ([`crate::pads`], every start's)
     /// and the files' ([`crate::files_windows`]), each on a thread of its
     /// own until the game's end of its pipe closes; and the game's `reconnect` of a pads or files connection that
     /// dropped.

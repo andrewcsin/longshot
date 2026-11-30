@@ -1,7 +1,8 @@
 # NFC tags
 
 The game reads figures' NFC tags through `nn::nfp`. Longshot implements it over tag dumps of the player's own, kept as
-files, and, on Windows, over the reader of a Switch 2 Pro Controller plugged in by USB. All of it is in
+files, and, on Windows, over the reader of a Switch 2 Pro Controller plugged in by USB (only when the builder serves
+no pads: [below](#switch-2-pro-controller-reader-windows-usb)). All of it is in
 [`host/nn_nfp.c`](../../../host/nn_nfp.c); the Insert menu's NFC tab (`gpu/vk/menu/nfc.cpp`) is its front.
 
 **No tag dump is ever committed, uploaded or attached to an issue.** The checks build pretend tags in code.
@@ -36,7 +37,10 @@ ahead of time), and **Remove tag** takes it away.
 
 ## Switch 2 Pro Controller reader (Windows, USB)
 
-With the controller connected through `host/pad_switch2.c`, while the game waits and no file is held to the reader, a
+Only when the builder serves the game no pads (no pads slot: the builder gives one to every start it makes, confined or
+not, and then reads the controllers itself; `host/pad_sdl.c` `switch2_start_if_available`), the Switch 2 USB driver
+runs and its reader with it; otherwise **Scan tag on controller** says it is unavailable. With the controller connected
+through `host/pad_switch2.c`, while the game waits and no file is held to the reader, a
 real tag on the controller is read and, if it is a figure's, given to the game. **Scan tag on controller** saves one to
 the folder as `Scanned <ID>.bin`. A tag is read with the figure tags' password first, then without it if refused. The
 reader's commands and their answers are documented in a comment in `host/nn_nfp.c`. Nothing is ever written to a tag.

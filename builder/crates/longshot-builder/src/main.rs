@@ -1397,6 +1397,7 @@ mod tests {
             m[16:20] = struct.pack('<I', 2)\n\
             os.kill(os.getpid(), signal.SIGSTOP)\n\
             os._exit(3)\n";
+        build_core::sandbox_linux::serve_no_pads(); // (no SDL3 started for a test's run)
         let run = |program: &str, args: &[&str]| {
             let block = build_core::crash_block::Block::new().unwrap();
             let mut cmd = std::process::Command::new(program);

@@ -167,7 +167,6 @@ int hos_guest_wait32(uint64_t a, uint32_t expected, uint32_t ms);
 void hos_guest_wake32(uint64_t a, int all);
 void hos_free(void *p);   /* frees what the host allocated and handed the game (hos_romfs_read's, hos_zs_read_romfs's) */
 int bc_take(long long *rd, long long *wr);   /* the claimed ends to their one owner (host/builder_channel.h) */
-int hos_sandbox_confined(void);   /* (host/sandbox.h: the confined game's pads are the builder's, game/game.h game_builder_pads_remote) */
 /* ---- what the game's Rust (game/crates/host-sys) needs besides (host/game_call.c) */
 /* The game build's named locations (game/crates/game-core's Location): their names, NULL-terminated, and in *at their guest
    addresses, one each; both live for the whole run. gen/locations.c, which the lift writes for every build, answers it

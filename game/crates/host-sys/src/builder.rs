@@ -42,18 +42,3 @@ pub fn take_ends() -> Option<(i64, i64)> {
         None
     }
 }
-
-/// Whether the sandbox confines this run (`hos_sandbox_confined`, host/sandbox.h).
-/// Any thread.
-#[must_use]
-pub fn confined() -> bool {
-    #[cfg(not(feature = "fake"))]
-    {
-        // SAFETY: a value call.
-        unsafe { crate::ffi::hos_sandbox_confined() != 0 }
-    }
-    #[cfg(feature = "fake")]
-    {
-        false
-    }
-}

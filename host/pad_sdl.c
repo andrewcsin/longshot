@@ -16,8 +16,8 @@
 
    (longshot) The Steam Deck's own sensors: started from Steam, SDL opens only Steam Input's stand-in pad, which has
    none, so with no pad of that kind open the Deck's controller is read instead, by the builder (build_core::deck_imu,
-   on the pads' connection: game_builder_deck_imu; the confined game opens no hidraw node): the same filter, and the pad
-   path is never displaced while a pad has a gyroscope. A run the builder does not confine has no such fallback. */
+   on the pads' connection: game_builder_deck_imu; the game opens no hidraw node): the same filter, and the pad path is
+   never displaced while a pad has a gyroscope. */
 #include "hos.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,7 +32,7 @@
 #include "hos_motion.h"
 #include "steam_pads.h"
 #include "sandbox.h"
-#include "../game/game.h"   /* (game_builder_pads_remote: a confined game's pads are the builder's, builder_link/pads.rs) */
+#include "../game/game.h"   /* (game_builder_pads_remote: the pads are the builder's when it serves them, builder_link/pads.rs) */
 #include "../gpu/vk/vk_api.h"   /* (HOS_PAD_*) */
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"

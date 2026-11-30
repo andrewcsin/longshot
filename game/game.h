@@ -636,7 +636,7 @@ int game_builder_said(const char *key, char *out, size_t cap);
    started_by_builder, first; then the game never starts */
 int game_builder_started(void);
 
-/* ---- the confined game's controllers through the builder (builder_link/pads.rs; host/hos_sdl.c's pad calls when
+/* ---- the game's controllers through the builder, every start it makes, confined or not (builder_link/pads.rs; host/hos_sdl.c's pad calls when
    game_builder_pads_remote says so). The poll thread alone (pad_sdl.c's), but game_builder_pads_remote: any thread.
    A pad's handle is opaque, NULL none; a lost connection gives neutral input and a reconnect at most once a second */
 int game_builder_pads_remote(void);

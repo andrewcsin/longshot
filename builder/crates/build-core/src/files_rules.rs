@@ -238,9 +238,10 @@ pub struct Root<P> {
 /// `logs` for the diagnostic files a switch writes, the run's log itself being the builder's (crate::game_log).
 pub const GAME_SUBDIRS: [&str; 5] = ["cache", "logs", "modcache", "perf_pending", "perf_sent"];
 /// The folders the game writes in the user folder, roots written on both systems (the saves and their work copies, the
-/// script mods' stores, the recordings, and the `logs` and `modcache` a launcher's `--user` layout has).
-pub const USER_SUBDIRS: [&str; 9] =
-    ["save", "save-work", "temp", "cache", "nfc", "recordings", "logs", "modcache", "modstore"];
+/// script mods' stores, the recordings, the mods' screenshots (`gfx.screenshot`), and the `logs` and `modcache` a
+/// launcher's `--user` layout has).
+pub const USER_SUBDIRS: [&str; 10] =
+    ["save", "save-work", "temp", "cache", "nfc", "recordings", "logs", "modcache", "modstore", "screenshots"];
 /// Of [`GAME_SUBDIRS`], those an organized game folder keeps in `diagnostics/`.
 pub const DIAGNOSTICS: [&str; 3] = ["logs", "perf_pending", "perf_sent"];
 /// The diagnostic switches that name a folder the game writes in (made first), roots written on both systems when the

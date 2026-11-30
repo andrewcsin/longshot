@@ -9,8 +9,8 @@
 use game_sites::MainThread;
 
 use crate::bindings::{
-    CameraAngles, CameraApi, CameraAttach, CameraLook, CameraOverrideApi, CameraRig, CameraState, Feature, GameMode,
-    GamePauseApi, HandleType, Vec3,
+    CameraAngles, CameraApi, CameraAttach, CameraLens, CameraLook, CameraOverrideApi, CameraRig, CameraState, Feature,
+    GameMode, GamePauseApi, HandleType, Vec3,
 };
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -69,6 +69,59 @@ struct Rig {
     ray: Option<(usize, i64)>,
     /// The actor the eye follows in Link's place (`camera.follow`): its address and serial, and whether it is gone.
     follow: Option<Followed>,
+    /// Degrees about the way it looks (`roll`).
+    roll: f64,
+    /// The lens (`lens`): magnification, and the game picture's point drawn in the middle in clip units (x right, y
+    /// up, each -1 to 1 across the picture); [`NO_LENS`] for none.
+    lens: [f64; 3],
+}
+
+/// A rig's lens when it has none.
+pub const NO_LENS: [f64; 3] = [1.0, 0.0, 0.0];
+/// A lens's magnification at most (and a tiled picture's tiles across).
+pub const LENS_ZOOM_MAX: f64 = 16.0;
+
+/// A lens's options checked: (magnification, point x, point y) in clip units, or why not.
+fn lens_of(l: &CameraLens) -> ApiResult<[f64; 3]> {
+    if let Some(t) = &l.tile {
+        if l.zoom.is_some() || l.x.is_some() || l.y.is_some() {
+            return Err(ApiError::argument("a lens is a tile, or a zoom with x and y: not both"));
+        }
+        let (Some(n), Some(c), Some(r)) = (t.grid, t.col, t.row) else {
+            return Err(ApiError::argument("a tile gives its grid, col and row"));
+        };
+        if !(1..=LENS_ZOOM_MAX as i64).contains(&n) || !(0..n).contains(&c) || !(0..n).contains(&r) {
+            return Err(ApiError::argument(format!(
+                "a tile's grid is 1 to {LENS_ZOOM_MAX}, its col and row 0 to grid - 1; given grid {n}, col {c}, row {r}"
+            )));
+        }
+        #[allow(clippy::cast_precision_loss, reason = "16 at most: exact")]
+        let (n, c, r) = (n as f64, c as f64, r as f64);
+        // (each tile's middle, in the game picture's clip units: x from the left, y from the top)
+        return Ok([n, (2.0 * c + 1.0) / n - 1.0, 1.0 - (2.0 * r + 1.0) / n]);
+    }
+    let zoom = l.zoom.unwrap_or(1.0);
+    if !(1.0..=LENS_ZOOM_MAX).contains(&zoom) {
+        return Err(ApiError::argument(format!("a lens's zoom is 1 to {LENS_ZOOM_MAX}, given {zoom}")));
+    }
+    let (x, y) = (l.x.unwrap_or(0.0), l.y.unwrap_or(0.0));
+    // (the lens shows only what the game culled with its whole view: its window stays inside the picture)
+    let reach = 0.5 * (1.0 - 1.0 / zoom) + 1e-9;
+    if !(x.abs() <= reach && y.abs() <= reach) {
+        return Err(ApiError::argument(format!(
+            "a lens's x and y keep it inside the game's picture: at zoom {zoom}, each within {:.4} of the middle",
+            reach - 1e-9
+        )));
+    }
+    Ok([zoom, 2.0 * x, 2.0 * y])
+}
+
+fn roll_of(roll: f64) -> ApiResult<f64> {
+    if (-180.0..=180.0).contains(&roll) {
+        Ok(roll)
+    } else {
+        Err(ApiError::argument(format!("roll is -180 to 180 degrees, given {roll}")))
+    }
 }
 
 /// The actor a rig follows (`camera.follow`).
@@ -146,6 +199,8 @@ fn rig_of(r: &CameraRig, start: ([f64; 3], [f64; 3]), now_ns: i64) -> ApiResult<
     if !(0.0..=BLEND_MAX).contains(&blend) {
         return Err(ApiError::argument(format!("blendSeconds is from 0 to {BLEND_MAX}, given {blend}")));
     }
+    let roll = roll_of(r.roll.unwrap_or(0.0))?;
+    let lens = r.lens.as_ref().map(lens_of).transpose()?.unwrap_or(NO_LENS);
     let (yaw, pitch) = angles_of(start.0, start.1);
     // (at most 5 s in ns: exact)
     let blend_ns = (blend * 1e9) as i64;
@@ -164,6 +219,8 @@ fn rig_of(r: &CameraRig, start: ([f64; 3], [f64; 3]), now_ns: i64) -> ApiResult<
         reach: f64::INFINITY,
         ray: None,
         follow: None,
+        roll,
+        lens,
     })
 }
 
@@ -203,6 +260,8 @@ impl Override {
                 Some(f) if f.gone => game_core::camera::FOLLOW_GONE,
                 Some(f) => f.address,
             },
+            roll: r.roll,
+            lens: r.lens,
         }
     }
 
@@ -260,6 +319,8 @@ struct Projection {
     rows: [[f64; 4]; 3],
     tan_half: f64,
     aspect: f64,
+    /// An override's lens ([`NO_LENS`]: none).
+    lens: [f64; 3],
 }
 
 /// A world point through this frame's view.
@@ -330,6 +391,16 @@ fn rows_of(eye: [f64; 3], target: [f64; 3]) -> Option<[[f64; 4]; 3]> {
         rows[r][3] = -(axes[r][0] * eye[0] + axes[r][1] * eye[1] + axes[r][2] * eye[2]);
     }
     Some(rows)
+}
+
+/// A view's rows turned by an override's roll (degrees), as the view site turns the matrix it writes.
+fn rolled_rows(rows: [[f64; 4]; 3], roll: f64, eye: [f64; 3]) -> [[f64; 4]; 3] {
+    let axes = rows.map(|r| [r[0], r[1], r[2]]);
+    let turned = game_core::camera::rolled(axes, roll);
+    core::array::from_fn(|i| {
+        let a = turned[i];
+        [a[0], a[1], a[2], -(a[0] * eye[0] + a[1] * eye[1] + a[2] * eye[2])]
+    })
 }
 
 /// Rows of unit length at right angles: what a view's matrix is.
@@ -473,11 +544,12 @@ impl CameraService {
         let rows = match matrix.filter(orthonormal) {
             Some(r) => r,
             None => match rows_of(c.eye, c.target) {
-                Some(r) => r,
+                Some(r) => rolled_rows(r, self.over.iter().next().map_or(0.0, |(_, _, o)| o.rig.roll), c.eye),
                 None => return self.proj,
             },
         };
-        self.proj = Projection { have: true, rows, tan_half: (c.fov * 0.5).tan(), aspect: self.aspect };
+        let lens = self.over.iter().next().map_or(NO_LENS, |(_, _, o)| o.rig.lens);
+        self.proj = Projection { have: true, rows, tan_half: (c.fov * 0.5).tan(), aspect: self.aspect, lens };
         self.proj
     }
 }
@@ -511,8 +583,11 @@ impl Services {
         let depth = -v[2];
         let in_front = depth > PROJECT_NEAR;
         let d = if in_front { depth } else { PROJECT_NEAR };
-        let (u, w) = (v[0] / (d * pv.tan_half), v[1] / (d * pv.tan_half));
-        let (fx, fy) = (0.5 + u / (2.0 * pv.aspect), 0.5 - w * 0.5);
+        // (clip units across the game's picture, then through an override's lens)
+        let [zoom, lx, ly] = if pv.lens[0] > 0.0 { pv.lens } else { NO_LENS };
+        let (u, w) = (v[0] / (d * pv.tan_half * pv.aspect), v[1] / (d * pv.tan_half));
+        let (u, w) = (zoom * (u - lx), zoom * (w - ly));
+        let (fx, fy) = (0.5 + u * 0.5, 0.5 - w * 0.5);
         let vh = if pv.aspect >= 16.0 / 9.0 { 1080.0 } else { 1920.0 / pv.aspect };
         let vw = vh * pv.aspect;
         Some(Projected {
@@ -522,7 +597,7 @@ impl Services {
             y: fy * vh,
             depth,
             distance: (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt(),
-            px_per_metre: vh / (2.0 * d * pv.tan_half),
+            px_per_metre: zoom * vh / (2.0 * d * pv.tan_half),
             in_front,
             on_screen: in_front && (0.0..=1.0).contains(&fx) && (0.0..=1.0).contains(&fy),
         })
@@ -646,6 +721,8 @@ impl Services {
             (rig.near.is_some(), "camera.override.near"),
             (rig.drive_player_facing.is_some(), "camera.override.drivePlayerFacing"),
             (rig.collide.is_some(), "camera.override.collide"),
+            (rig.roll.is_some(), "camera.override.roll"),
+            (rig.lens.is_some(), "camera.override.lens"),
         ] {
             if given && !Feature::by_name(name).is_some_and(|f| self.feature(f)) {
                 return Err(ApiError::not_available(name));
@@ -849,6 +926,26 @@ impl CameraOverrideApi for Services {
         Ok(())
     }
 
+    fn set_roll(&self, cx: &mut CallCx<'_>, this: Handle, roll: f64) -> ApiResult<()> {
+        self.rig_features(&CameraRig { roll: Some(roll), ..CameraRig::default() })?;
+        let roll = roll_of(roll)?;
+        let mut c = self.camera.borrow_mut();
+        let o = c.over.get_mut(cx.mod_id, this).ok_or_else(|| ApiError::stale("override"))?;
+        o.rig.roll = roll;
+        c.publish();
+        Ok(())
+    }
+
+    fn set_lens(&self, cx: &mut CallCx<'_>, this: Handle, lens: &CameraLens) -> ApiResult<()> {
+        self.rig_features(&CameraRig { lens: Some(lens.clone()), ..CameraRig::default() })?;
+        let lens = lens_of(lens)?;
+        let mut c = self.camera.borrow_mut();
+        let o = c.over.get_mut(cx.mod_id, this).ok_or_else(|| ApiError::stale("override"))?;
+        o.rig.lens = lens;
+        c.publish();
+        Ok(())
+    }
+
     fn set_offset(&self, cx: &mut CallCx<'_>, this: Handle, offset: &Vec3) -> ApiResult<()> {
         let mut c = self.camera.borrow_mut();
         let o = c.over.get_mut(cx.mod_id, this).ok_or_else(|| ApiError::stale("override"))?;
@@ -880,7 +977,7 @@ impl CameraOverrideApi for Services {
         let seen = c.read_view();
         let o = c.over.get(cx.mod_id, this).ok_or_else(|| ApiError::stale("override"))?;
         if o.rig.look != CameraLook::Target {
-            return Ok(CameraAngles { yaw: o.rig.yaw, pitch: o.rig.pitch });
+            return Ok(CameraAngles { yaw: o.rig.yaw, pitch: o.rig.pitch, roll: o.rig.roll });
         }
         // (an eye on Link: where the last view the game built put it)
         let eye = match (o.rig.attach, seen) {
@@ -888,7 +985,7 @@ impl CameraOverrideApi for Services {
             _ => o.eye,
         };
         let (yaw, pitch) = angles_of(eye, o.target);
-        Ok(CameraAngles { yaw: wrap180(yaw), pitch })
+        Ok(CameraAngles { yaw: wrap180(yaw), pitch, roll: o.rig.roll })
     }
 
     fn release(&self, cx: &mut CallCx<'_>, this: Handle) -> ApiResult<()> {
@@ -1040,6 +1137,69 @@ mod tests {
             let e = rig_of(r, START, 0).expect_err("refused");
             assert_eq!(e.class, ErrorClass::Argument, "{r:?}");
         }
+    }
+
+    #[test]
+    fn a_lens_is_a_zoom_and_a_point_or_a_tile() {
+        use crate::bindings::CameraTile;
+        let tile = |grid, col, row| CameraLens {
+            tile: Some(CameraTile { grid: Some(grid), col: Some(col), row: Some(row) }),
+            ..CameraLens::default()
+        };
+        assert_eq!(lens_of(&CameraLens::default()).expect("none"), NO_LENS);
+        let l = lens_of(&CameraLens { zoom: Some(2.0), x: Some(0.25), y: Some(-0.125), tile: None }).expect("a lens");
+        assert_eq!(l, [2.0, 0.5, -0.25], "x and y in pictures, kept in clip units");
+        assert_eq!(lens_of(&tile(2, 0, 0)).expect("top left"), [2.0, -0.5, 0.5]);
+        assert_eq!(lens_of(&tile(2, 1, 1)).expect("bottom right"), [2.0, 0.5, -0.5]);
+        assert_eq!(lens_of(&tile(3, 1, 1)).expect("the middle of three"), [3.0, 0.0, 0.0]);
+        assert_eq!(lens_of(&tile(1, 0, 0)).expect("one tile: the picture"), [1.0, 0.0, 0.0]);
+        for bad in [
+            tile(0, 0, 0),
+            tile(17, 0, 0),
+            tile(2, 2, 0),
+            tile(2, 0, -1),
+            CameraLens { zoom: Some(2.0), ..tile(2, 0, 0) },
+            CameraLens { tile: Some(CameraTile { grid: Some(2), col: None, row: Some(0) }), ..CameraLens::default() },
+            CameraLens { zoom: Some(0.5), ..CameraLens::default() },
+            CameraLens { zoom: Some(17.0), ..CameraLens::default() },
+            CameraLens { x: Some(9.0), ..CameraLens::default() },
+            CameraLens { x: Some(0.1), ..CameraLens::default() },
+            CameraLens { zoom: Some(2.0), x: Some(0.3), ..CameraLens::default() },
+            CameraLens { y: Some(f64::NAN), ..CameraLens::default() },
+        ] {
+            assert_eq!(lens_of(&bad).expect_err("refused").class, ErrorClass::Argument, "{bad:?}");
+        }
+        assert_eq!(roll_of(181.0).expect_err("refused").class, ErrorClass::Argument);
+        assert_eq!(
+            rig_of(&CameraRig { roll: Some(-30.0), ..CameraRig::default() }, START, 0).expect("a rig").roll,
+            -30.0
+        );
+    }
+
+    #[test]
+    fn a_projected_point_goes_through_the_lens() {
+        let base = Projection {
+            have: true,
+            rows: rows_of([0.0, 0.0, 0.0], [0.0, 0.0, -1.0]).expect("rows"),
+            tan_half: 1.0,
+            aspect: 1.0,
+            lens: NO_LENS,
+        };
+        let at = |p: Projection, w: [f64; 3]| {
+            let s = Services::for_tests(Arc::new(MemDisk::new()));
+            s.camera.borrow_mut().proj = p;
+            s.camera.borrow_mut().proj_frame = s.frame_no();
+            s.project(w).expect("projected")
+        };
+        let plain = at(base, [0.5, 0.0, -1.0]);
+        assert!((plain.fx - 0.75).abs() < 1e-9, "{}", plain.fx);
+        let lensed = at(Projection { lens: [2.0, 1.0, 0.0], ..base }, [0.5, 0.0, -1.0]);
+        assert!(
+            lensed.fx.abs() < 1e-9,
+            "magnified twice about the right edge: half way there is the left edge: {}",
+            lensed.fx
+        );
+        assert!((lensed.px_per_metre - 2.0 * plain.px_per_metre).abs() < 1e-9);
     }
 
     #[test]

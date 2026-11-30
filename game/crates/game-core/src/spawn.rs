@@ -50,7 +50,7 @@ use crate::locations::Location;
 use crate::mem;
 
 /// Requests and actors at once, every user's together.
-pub const SLOTS: usize = 64;
+pub const SLOTS: usize = 128;
 /// An actor file's name holds 1 to this many letters, digits and `_` less one (#68's name length).
 pub const NAME_MAX: usize = 64;
 /// The play clock stood this long: held (a menu, a pause).

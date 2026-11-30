@@ -144,6 +144,10 @@ struct MkwUiOutput;
 // An earlier pass's image, `GameOutInput.step`.
 #define GAME_OUT_FROM_STEP 2
 
+// The scene's depth at the render size, at binding 1 of a screen effect (`GAME_PASS_SHADER` at
+// `GAME_PASS_BEFORE_UPSCALE`, its `out` set) that asked for it (`gfx.effect`'s `inputs: ["depth"]`).
+#define GAME_OUT_FROM_DEPTH 3
+
 // What the renderer writes into a pass's block each frame (`GameOutFill.what`): SourceSize (vec4: width, height,
 // 1/width, 1/height).
 #define GAME_FILL_SOURCE_SIZE 1
@@ -165,6 +169,10 @@ struct MkwUiOutput;
 
 // worldDrawn (float).
 #define GAME_FILL_WORLD_DRAWN 7
+
+// depthModel (vec4: a, b of the scene's depth `d = a + b / v` for a distance `v` along the view, and the share of the
+// depth image the scene fills, across and down). A screen effect's with the depth only.
+#define GAME_FILL_DEPTH_MODEL 8
 
 // When an output effect is drawn (`GamePass.when`): every frame.
 #define GAME_OUT_ALWAYS 0

@@ -266,8 +266,35 @@ fn on_font_glyph_render(cx: &mut SiteCx<'_, '_>) -> i32 {
 /// rows 0 (x) and 1 (y); a row not loaded at the site is `None`. The view is x28, its projection at +0x1a8.
 fn jitter_rows(g: &mut GuestCtx<'_>, rows: (Option<usize>, Option<usize>)) {
     let projection = g.x(layout::JITTER_VIEW_REG).wrapping_add(layout::JITTER_PROJECTION);
+    lens_rows(g, rows, projection);
     let Some(j) = host_sys::features::jitter_clip(projection) else { return };
     add_jitter(g, rows, j);
+}
+
+/// A mod camera's lens (`camera.override`'s `lens`) put on the gameplay projection's rows in the registers, before the
+/// jitter: one load while no lens is on. The game's own projection in memory is kept, so culling sees its whole view.
+fn lens_rows(g: &mut GuestCtx<'_>, rows: (Option<usize>, Option<usize>), projection: u64) {
+    if !crate::camera::lens_on() {
+        return;
+    }
+    let mut p = [0f32; 16];
+    for (i, v) in p.iter_mut().enumerate() {
+        let Some(f) = crate::mem::read::<f32>(projection, 4 * i as u64) else { return };
+        *v = f;
+    }
+    let Some(lens) = crate::camera::lens_rows(&p) else { return };
+    for (axis, row) in [(0, rows.0), (1, rows.1)] {
+        let Some(n) = row else { continue };
+        let v = lens_register(g.vreg(n), axis, lens);
+        g.set_vreg(n, v);
+    }
+}
+
+/// A projection row held in a vector register (four f32 lanes, lane 0 the low 32 bits of the low half) through a lens.
+fn lens_register([lo, hi]: [u64; 2], axis: usize, lens: [f32; 3]) -> [u64; 2] {
+    let lanes = [lo as u32, (lo >> 32) as u32, hi as u32, (hi >> 32) as u32].map(f32::from_bits);
+    let l = crate::camera::lensed(lanes, axis, lens).map(f32::to_bits);
+    [u64::from(l[0]) | (u64::from(l[1]) << 32), u64::from(l[2]) | (u64::from(l[3]) << 32)]
 }
 
 fn add_jitter(g: &mut GuestCtx<'_>, rows: (Option<usize>, Option<usize>), j: [f32; 2]) {
@@ -425,6 +452,18 @@ mod tests {
             assert_eq!(entry, entries + row * 8);
             assert_eq!(mem::read::<u64>(entry, 0), Some((1u64 << 32) | row));
         }
+    }
+
+    #[test]
+    fn a_lens_scales_a_registers_row_and_moves_its_third_lane() {
+        let pack = |l: [f32; 4]| {
+            let b = l.map(f32::to_bits);
+            [u64::from(b[0]) | (u64::from(b[1]) << 32), u64::from(b[2]) | (u64::from(b[3]) << 32)]
+        };
+        let row_x = pack([1.5, 0.0, 0.1, 0.0]);
+        assert_eq!(lens_register(row_x, 0, [2.0, 0.5, -0.25]), pack([3.0, 0.0, 0.2 + 1.0, 0.0]), "x: the point's x");
+        let row_y = pack([0.0, 2.0, -0.1, 0.0]);
+        assert_eq!(lens_register(row_y, 1, [2.0, 0.5, -0.25]), pack([0.0, 4.0, -0.2 - 0.5, 0.0]), "y: the point's y");
     }
 
     #[test]

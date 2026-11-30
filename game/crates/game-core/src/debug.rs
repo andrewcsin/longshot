@@ -923,7 +923,8 @@ fn mod_view(view: u64) -> bool {
     }
     let Some((oe, ot)) = crate::camera::view_hook(eye, target) else { return false };
     let (x, y, z) = (oe[0] - ot[0], oe[1] - ot[1], oe[2] - ot[2]);
-    write_matrix(view + layout::VIEW_MATRIX, &view_matrix(oe, view_axes(x.atan2(z), y.atan2(x.hypot(z)))));
+    let axes = crate::camera::rolled(view_axes(x.atan2(z), y.atan2(x.hypot(z))), crate::camera::roll());
+    write_matrix(view + layout::VIEW_MATRIX, &view_matrix(oe, axes));
     true
 }
 

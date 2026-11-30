@@ -58,6 +58,7 @@ inline void guard_renderer(MkwVkRenderer& t) {
     MKWVK_GUARD(startup_view);
     MKWVK_GUARD(frame_stats);
     MKWVK_GUARD(turf_stats);
+    MKWVK_GUARD(shot_full);
 #undef MKWVK_GUARD
 }
 

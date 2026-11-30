@@ -63,3 +63,8 @@ second.
 
 The host does not yet tell the game's sub mixes apart: `longshot-game`'s audio output answers `groups_known` false, so
 `audio.setGroupVolume` and `audio.duck` are absent features in today's build (`has()` is false).
+
+What a game run showed (2026-11-30, `HOS_AUDIO_STATS=1`, the first map with its music playing): the game's voices all
+go through splitters, and the splitters send them straight into the mix the final mix takes; the sub mixes below it
+carry next to nothing. The music has no sub mix of its own here, so the groups cannot be told apart, nor scaled, by
+sub mix: they need the voices themselves told apart (a streamed voice is likelier music), which is still to find.

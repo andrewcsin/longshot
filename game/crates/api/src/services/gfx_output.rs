@@ -219,6 +219,11 @@ pub fn fills_of(at: &str, info: &ShaderInfo, inputs: usize) -> ApiResult<Vec<(Fi
     let mut out = Vec::new();
     for p in &info.params {
         if let Some((f, n)) = Fill::named(&p.name) {
+            if f == Fill::DepthModel {
+                return Err(ApiError::argument(format!(
+                    "{at}: param \"depthModel\" is a screen effect's at beforeUpscale with inputs: [\"depth\"] (an output effect has no depth)"
+                )));
+            }
             if p.components != n {
                 return Err(ApiError::argument(format!(
                     "{at}: param {:?} is the renderer's, a {}",

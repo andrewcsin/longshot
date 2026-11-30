@@ -1093,6 +1093,11 @@ fn version_line(pack: &[u8]) -> String {
 /// arguments once it has exited normally; it builds nothing, so a restart asking for a build starts it again as it is
 /// (start it with `play` to apply a change that needs a build). `--wait-for-debugger`: the game waits at its first line
 /// for a debugger (LONGSHOT_WAIT_FOR_DEBUGGER), its process id said on stderr, at each start.
+///
+/// A crash is recorded as a play's is (the crash block, build_core::crash_block; the record in the game folder's
+/// `bug-reports/pending/`, [`game_record`]), with no window: a line on stderr says where the record is. A crash ends the
+/// restart loop, its record written first. Under `--wait-for-debugger` the game gets no block: the debugger owns its
+/// stops (a crash stops it in the debugger, which a builder's SIGSTOP and SIGCONT would only get in the way of).
 fn game_cmd(args: &[String]) -> ExitCode {
     let wait = args.first().is_some_and(|a| a == "--wait-for-debugger");
     let args = &args[usize::from(wait)..];
@@ -1120,19 +1125,28 @@ fn game_cmd(args: &[String]) -> ExitCode {
             }
         };
         let start = channel.passed.start.clone();
+        // (the crash block, as play's: none under a debugger, which owns the game's stops)
+        let block = if wait { None } else { build_core::crash_block::Block::new().ok() };
+        let started = crash::store::now();
+        let mut game_pid = 0;
         let status = build_core::run_game_with(
             &mut cmd,
             &mut |pid| {
                 channel.child = None;
                 channel.passed.pid.store(pid, std::sync::atomic::Ordering::SeqCst);
+                game_pid = pid;
                 if wait {
                     eprintln!("longshot-builder: the game is process {pid}, waiting for a debugger to attach");
                 }
             },
-            None,
+            block.as_ref(),
             Some(&start),
-        ); // (no crash block: a developer's run, a debugger its record; the game then records nothing)
+        );
         let restart = channel.end();
+        // (the run's record first, then whether it starts again: a crash ends the loop)
+        if let (Some(b), Ok(s), Some(profile)) = (&block, &status, game_profile(&cmd)) {
+            game_record(&game_paths(Path::new(program), &profile), game_pid, started, *s, b.end());
+        }
         if let Some(code) = game_ended(&status, restart, program) {
             return code;
         }
@@ -1156,17 +1170,48 @@ fn game_ended(
     }
 }
 
-/// `game`'s channel for the game `cmd` starts: a play's ([`play::open_channel`], every op), for the profile its
-/// `LONGSHOT_PROFILE` names (its environment's, else this process's), this program's folder its version folder, any
-/// builder's game taken. Why not, when there is no profile or no channel.
-fn game_channel(cmd: &mut std::process::Command) -> Result<play::GameChannel, String> {
-    let profile = match cmd.get_envs().find(|(k, _)| *k == "LONGSHOT_PROFILE") {
+/// The profile the game `cmd` starts plays: its `LONGSHOT_PROFILE` (its environment's, else this process's).
+fn game_profile(cmd: &std::process::Command) -> Option<PathBuf> {
+    match cmd.get_envs().find(|(k, _)| *k == "LONGSHOT_PROFILE") {
         Some((_, v)) => v.map(std::ffi::OsStr::to_os_string),
         None => std::env::var_os("LONGSHOT_PROFILE"),
     }
     .filter(|v| !v.is_empty())
     .map(PathBuf::from)
-    .ok_or("game: LONGSHOT_PROFILE must name the profile the game plays (its channel serves that profile)")?;
+}
+
+/// Where a `game` run's crash files are: play's for that game folder and profile ([`after::paths`]: the game folder's
+/// `bug-reports/`), with no log (a `game` run's stderr is the developer's, never a log file).
+fn game_paths(program: &Path, profile: &Path) -> crash::Paths {
+    let mut p = after::paths(&after::folder_of(program), profile);
+    p.log = None;
+    p
+}
+
+/// A `game` run (process `pid`, started at `started`, seconds since 1970) has ended: its record written as a play's is
+/// (crash::after_run: the crash the builder read from its block, or an unclean end), and said in a line on stderr with
+/// no window, as `play --output text` says it; nothing for a clean exit. Never sent: a developer's run. What was said.
+fn game_record(
+    paths: &crash::Paths,
+    pid: u32,
+    started: i64,
+    status: std::process::ExitStatus,
+    end: build_core::crash_block::End,
+) -> Option<String> {
+    let run = crash::Run { pid, started, exit: crash::Exit { code: status.code().map(|c| c as u32) }, oom: false, end };
+    let shown = crash::after_run(paths, &run)?;
+    let said = format!("longshot-builder: {}", shown.text());
+    eprintln!("{said}");
+    crash::mark_shown(&shown);
+    Some(said)
+}
+
+/// `game`'s channel for the game `cmd` starts: a play's ([`play::open_channel`], every op), for the profile its
+/// `LONGSHOT_PROFILE` names (its environment's, else this process's), this program's folder its version folder, any
+/// builder's game taken. Why not, when there is no profile or no channel.
+fn game_channel(cmd: &mut std::process::Command) -> Result<play::GameChannel, String> {
+    let profile = game_profile(cmd)
+        .ok_or("game: LONGSHOT_PROFILE must name the profile the game plays (its channel serves that profile)")?;
     let exe = std::env::current_exe().unwrap_or_default();
     let version = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let builder = builder_stamp(&exe, build_driver::sources::embedded());
@@ -1331,6 +1376,52 @@ mod tests {
         assert_eq!(code(game_ended(&raw(11), Restart::Start, "g")), code(Some(ExitCode::from(1))), "asked, crashed");
         let failed: std::io::Result<ExitStatus> = Err(std::io::Error::other("no"));
         assert_eq!(code(game_ended(&failed, Restart::Start, "g")), code(Some(ExitCode::FAILURE)));
+    }
+
+    /// A `game` run keeps a crash record as a play's does: a child that fills its crash block as the game does
+    /// (host/hos_crash_record.c: the numbers, then SIGSTOP) is read by the builder's wait and gets a crash record, a
+    /// killed one an unclean record, a clean exit none; each said in a line, none sent.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_game_run_keeps_a_crash_record_and_a_clean_exit_none() {
+        let game = std::env::temp_dir().join(format!("longshot-builder-game-record-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&game);
+        std::fs::create_dir_all(&game).unwrap();
+        let profile = game.join("profile");
+        let paths = super::game_paths(&game.join("longshot"), &profile);
+        assert!(paths.log.is_none() && paths.pending().starts_with(&game), "the game folder's, no log");
+        // (the game's half, as host/hos_crash_record.c writes it: the magic, the version, a fatal error, whole; then stop)
+        const CRASHES: &str = "import mmap, os, signal, struct\n\
+            m = mmap.mmap(int(os.environ['LONGSHOT_CRASH_BLOCK']), 28672)\n\
+            m[0:8] = b'LSCRASH1'; m[392:398] = b'v9.9.9'; m[24:28] = struct.pack('<I', 3)\n\
+            m[16:20] = struct.pack('<I', 2)\n\
+            os.kill(os.getpid(), signal.SIGSTOP)\n\
+            os._exit(3)\n";
+        let run = |program: &str, args: &[&str]| {
+            let block = build_core::crash_block::Block::new().unwrap();
+            let mut cmd = std::process::Command::new(program);
+            cmd.args(args).env("HOS_SANDBOX", "0");
+            let started = crash::store::now();
+            let mut pid = 0;
+            let status = build_core::run_game_with(&mut cmd, &mut |p| pid = p, Some(&block), None).unwrap();
+            (status, super::game_record(&paths, pid, started, status, block.end()), pid)
+        };
+        let (status, said, pid) = run("python3", &["-c", CRASHES]);
+        assert_eq!(status.code(), Some(3), "the game went on after the builder's read");
+        let said = said.expect("a crash said");
+        let (name, text) = crash::store::run_record(&paths, pid, crash::store::now() - 60).expect("its record");
+        assert!(name.starts_with("crash-") && text.contains("reason: hos_fatal") && text.contains("version: v9.9.9"));
+        assert!(said.contains(&name), "the line names the record: {said}");
+        let (_, said, pid) = run("sh", &["-c", "kill -KILL $$"]);
+        assert!(said.is_some(), "killed: said");
+        assert!(
+            crash::store::run_record(&paths, pid, crash::store::now() - 60)
+                .is_some_and(|(n, _)| n.starts_with("unclean-"))
+        );
+        let (status, said, pid) = run("sh", &["-c", "exit 0"]);
+        assert!(status.success() && said.is_none(), "a clean exit says nothing");
+        assert!(crash::store::run_record(&paths, pid, crash::store::now() - 60).is_none(), "and has no record");
+        let _ = std::fs::remove_dir_all(&game);
     }
 
     use super::*;

@@ -20,7 +20,9 @@ no window. Crash records and logs themselves are covered in [developing](../deve
 ## How it runs
 
 1. `longshot-builder play` starts the game with a crash block (`LONGSHOT_CRASH_BLOCK`: Linux a memory file, Windows a
-   mapping and two events) and waits for it to end. The builder loads nothing of the game's and never Vulkan.
+   mapping and two events) and waits for it to end. `longshot-builder game` (dev.py, the checks) does the same and
+   records a crash the same way, with no window and nothing sent: a line on stderr names the record (none under
+   `--wait-for-debugger`, whose debugger owns the stops). The builder loads nothing of the game's and never Vulkan.
 2. A crashing game (a fault, `hos_fatal`, a renderer FATAL) writes numbers into the block only: the signal or
    exception, the registers, the guest's registers, a reason's index, its thread, and on Linux a bounded copy of its
    two stacks (16 KB and 8 KB, a `write()` from the stack into the block's file, so a bad address is an error and

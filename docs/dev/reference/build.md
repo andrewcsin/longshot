@@ -554,9 +554,12 @@ builds such a folder again with its own stamp first), and the game then
 exits as with no channel. `game` and `hello_only` take any stamp (`Config::any_stamp`): a developer's tools start
 packs and runtimes with whichever builder they have.
 - `longshot-builder game [--wait-for-debugger] <game process> [<its arguments>...]` is how tools and tests start a game
-  folder's program with arguments of their own (`dev.py`, the checks). Its status is the game's.
-  `--wait-for-debugger` gives the game `LONGSHOT_WAIT_FOR_DEBUGGER=1`: it waits at its first line until a debugger is
-  attached, and the builder prints its process id.
+  folder's program with arguments of their own (`dev.py`, the checks). Its status is the game's. A crash is recorded as
+  a play's is ([crash window](crash-window.md#how-it-runs): the crash block, the record in the game folder's
+  `bug-reports/pending/`), with no window and nothing sent: a line on stderr says where the record is, and a crash ends
+  its restart loop. `--wait-for-debugger` gives the game `LONGSHOT_WAIT_FOR_DEBUGGER=1`: it waits at its first line
+  until a debugger is attached, and the builder prints its process id; that run gets no crash block (the debugger owns
+  the game's stops) and so no record.
 
 The game ends with the builder: on Linux `PR_SET_PDEATHSIG` (`SIGKILL`) is set between fork and exec, on Windows it is
 in the builder's kill-on-close job (it no longer breaks away). The builder's end of the channel closing ends the game

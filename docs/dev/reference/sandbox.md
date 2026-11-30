@@ -337,7 +337,8 @@ the builder then trusts: each op holds what it is given to its own rule.
   `profile.json` is the builder's to write too (the channel's `set_mods`). The few files the game writes in place while
   it runs are roots of a file each, nothing made or removed beside them but their stand-in ([Files](#files)): the mods'
   items journal (`longshot_mod_items.txt`, the items service) and `mouse_sens.txt`, in the user folder.
-- **The crash record** is the builder's ([crash window](crash-window.md#how-it-runs)): it hands every game a crash
+- **The crash record** is the builder's ([crash window](crash-window.md#how-it-runs)): it hands every game it starts
+  (`play` and `game`; not under `game --wait-for-debugger`) a crash
   block (`LONGSHOT_CRASH_BLOCK`: Linux a memory file's descriptor; Windows a mapping and two events, in the confined
   game's handle list) that a crashing game fills with numbers and waits on, and reads the game's stacks and modules from
   outside (Linux `process_vm_readv` of the stopped game, its parent's; Windows through the process handle it holds).

@@ -34,19 +34,21 @@ install them.
 
 ```text
 Longshot.exe mod source add https://git.example.org/mooki/heart-tracker
+Longshot.exe mod source add https://git.example.org/mooki/heart-tracker --yes
 Longshot.exe mod search heart
 Longshot.exe mod install mooki/heart-tracker
 ```
 
-- `source add` shows what the URL is (a single mod or a repo, its name, its key and its mods) and adds nothing: run
-  it again with `--yes` to add it. A mod in a sub-folder of a repository is added with `--path DIR`.
+- `source add` shows what the URL is (a single mod or a repo, its name, its key and its mods) and adds nothing:
+  check it, then run it again with `--yes` to add it, as above. A mod in a sub-folder of a repository is added with
+  `--path DIR`.
 - Adding a repo accepts its key: from then on, Longshot takes that repo's list only when it is signed with that key.
   If the key changes, the repo is refused until you accept the new one: check with its author first, then run
   `source add <url> --accept-key KEY --yes` again.
 - `install <id>` (the id `search` shows, from the mod's `mod.toml`) brings the newest version, with any other mods
   it needs, checks its files against what the source listed, and switches it on. `--version V` installs another version.
-- `update` brings every installed mod's newest version (`update <id>`: one mod's). `pin <id> <version>` keeps a mod
-  where it is; `unpin <id>` lets it move again.
+- `update` brings every installed mod's newest version (`update <id>`: one mod's). `pin <id> <version>` installs that
+  version if the mod is on another one, then keeps it there; `unpin <id>` lets it move again.
 - `remove <id>` takes a mod out of the profile. `source list`, `source remove <url>` and `source order` manage your
   sources: when two sources offer the same mod, the first one in your order is used.
 

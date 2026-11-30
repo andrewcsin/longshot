@@ -14,8 +14,7 @@
    - the switches' one rule (env_on: gpu/vk/compat/longshot_env.h);
    - the widescreen picture's size (hos_wide_size.h);
    - the input recording's clock and its menu choices (input_movie.h), the control bridge's watches (control.h);
-   - the profile's mods/ and profile.json's change notices, for hot reload (mod_watch.h: mod_watch_open, _wait, _wake,
-     _stats, _close, and the walk's mod_watch_hash and mod_watch_file_sig; the game side's thread waits in it);
+   - the walks hot reload makes of the mods' folders (mod_watch.h: mod_watch_hash and mod_watch_file_sig);
    - and, declared below, the host's functions and values the game's code declared one by one where it used them:
      the options' changes, the frame's clock, input, the recordings, files, the zstd streams and the button prompts;
    - and what the game's Rust needs besides (game/crates/host-sys binds this header by its names): guest memory as

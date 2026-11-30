@@ -16,8 +16,8 @@ them by level.
 which is true in it: a mod's permissions, budgets, limits, reloads and log are the same.
 
 `HOS_MODS_WATCH=0` turns the watching off (for an A/B: a change then waits for the next start, the inspector's
-Reload or Shift+F8); `HOS_MODS_WATCH=poll` walks the folders every 2 s
-instead of asking the system.
+Reload or Shift+F8); `HOS_MODS_WATCH=poll` makes the game walk the folders itself every 2 s
+instead of being told by the builder.
 
 ## Dev runs: `Longshot.exe mod run`
 
@@ -32,8 +32,8 @@ yet ([what they do not do yet](tools.md#what-the-builders-tools-do-not-do-yet)).
 
 The builder watches the profile's `mods` folder and its `profile.json` for the game, which it runs in a sandbox: it
 walks the folder every second and tells the game what changed (the channel's `mods_changed` events), so the game does
-nothing while nothing changes. A game started without such a builder watches them itself with the system's change
-notices (inotify on Linux, ReadDirectoryChangesW on Windows; where the system gives none, a walk every 2 s). The development mods `Longshot.exe mod run` gives it (`LONGSHOT_DEV_MODS`) are outside that folder: they
+nothing while nothing changes. The game asks the system for no change notices of its own: with no builder that watches
+(or with `HOS_MODS_WATCH=poll`) it walks the folder and the list every 2 s instead. The development mods `Longshot.exe mod run` gives it (`LONGSHOT_DEV_MODS`) are outside that folder: they
 are walked every 2 s. Mods the launcher installed from the portal (source mods, kept in the builder's cache) never
 change in place and are not watched: an install or an update reaches the game through `profile.json`. A change to a folder
 mod's files, once the folder has been still for 0.3 s (an editor or a copy still writing changes them each walk), is

@@ -667,61 +667,9 @@ unsafe extern "C" {
     pub fn hos_net_event_free(ev: *mut HosNetEvent);
 }
 
-/// `ModWatch` of `host/mod_watch.h`: the mods folder's and `profile.json`'s change notices, opaque.
-#[repr(C)]
-pub struct ModWatch {
-    _private: [u8; 0],
-}
-
-/// `MOD_WATCH_ROOT`: something under the mods folder changed; `rel` is its path under it, `/` between names.
-pub const MOD_WATCH_ROOT: c_int = 0;
-/// `MOD_WATCH_LIST`: the list file changed (made, written, moved over, deleted).
-pub const MOD_WATCH_LIST: c_int = 1;
-/// `MOD_WATCH_OVERFLOW`: notices were lost; everything is to be looked at again.
-pub const MOD_WATCH_OVERFLOW: c_int = 2;
-
-/// `ModWatchFn`: one notice, handed on the thread that waits.
-pub type ModWatchFn = unsafe extern "C" fn(user: *mut c_void, what: c_int, rel: *const c_char);
-
-/// `ModWatchStats` of `host/mod_watch.h`.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ModWatchStats {
-    /// The root is watched by notices (else the caller walks it).
-    pub root_notify: c_int,
-    /// The list's folder is.
-    pub list_notify: c_int,
-    /// Folders the system watches for us.
-    pub dirs: c_int,
-    /// Times notices were lost.
-    pub overflows: c_int,
-    /// Notices read.
-    pub notices: i64,
-    /// Returns from the system's wait.
-    pub wakeups: i64,
-    /// The memory the watch holds.
-    pub bytes: usize,
-}
-
-// The mods folder's change notices (`host/mod_watch.c`, re-exported by `game_host.h`). Paths are UTF-8, `/` or `\`
-// between names. `mod_watch_wait` is the waiting thread's alone; the others any thread's.
+// The walks hot reload makes of the mods' folders (`host/mod_watch.c`, re-exported by `game_host.h`). Paths are
+// UTF-8, `/` or `\` between names. Any thread's.
 unsafe extern "C" {
-    /// Watches `root` and `list_file` (null: none): null only when out of memory; what cannot be watched is said by
-    /// the stats. `max_dirs`: the most folders watched one by one; `force_poll`: no notices at all.
-    pub fn mod_watch_open(
-        root: *const c_char,
-        list_file: *const c_char,
-        max_dirs: c_int,
-        force_poll: c_int,
-    ) -> *mut ModWatch;
-    /// Waits up to `timeout_ms` (-1: until a notice or a wake) and hands each notice to `f` on this thread: how many.
-    pub fn mod_watch_wait(w: *mut ModWatch, timeout_ms: c_int, f: ModWatchFn, user: *mut c_void) -> c_int;
-    /// The wait that runs (or the next) returns at once.
-    pub fn mod_watch_wake(w: *mut ModWatch);
-    /// What the watch has: its notices, its folders, its memory.
-    pub fn mod_watch_stats(w: *const ModWatch, out: *mut ModWatchStats);
-    /// The watch closed and freed.
-    pub fn mod_watch_close(w: *mut ModWatch);
     /// A folder's files as one number (each file's path, size and time of writing): not `.` names or `node_modules`;
     /// with `entry_top` not null, not `src` or `test` at the top unless it is `entry_top`. At most `limit` files.
     pub fn mod_watch_hash(dir: *const c_char, entry_top: *const c_char, limit: c_int) -> u64;

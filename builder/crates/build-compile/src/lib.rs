@@ -1023,6 +1023,10 @@ fn links(
             "-lgdi32",
             "-ldbghelp",
             "-lsetupapi",
+            // (build_core's Switch 2 Pro driver, in the builder's pads: the game links build_core, whose objects name
+            // WinUSB's and HID's calls)
+            "-lwinusb",
+            "-lhid",
         ]
         .map(String::from)
         .to_vec()

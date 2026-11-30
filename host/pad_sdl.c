@@ -109,19 +109,7 @@ void hos_sdl_rumble_test(void) { __atomic_store_n(&rumble_test_until, hos_now_ns
 static int deck_poll(int want, float accel[3], float gyro[3]) {
     static int on = -1;
     if (on < 0) on = env_on_or("HOS_DECK_IMU", 1);
-    if (!game_builder_pads_remote()) {
-        /* (a run the builder did not confine: no pads' connection, so no Deck sensors; said once) */
-#ifndef _WIN32
-        static int said;
-        if (want && on && !said) {
-            said = 1;
-            hos_log("pads: no pad with sensors, and the Steam Deck's own are read by the builder for a confined game alone: "
-                    "this run is not confined (HOS_SANDBOX=0, or no Landlock), so Motion controls have no gyro without a pad "
-                    "of its own");
-        }
-#endif
-        return 0;
-    }
+    if (!game_builder_pads_remote()) return 0;
     return game_builder_deck_imu(want && on, accel, gyro);
 }
 
@@ -154,11 +142,12 @@ void hos_stick_range(int percent, int32_t v[4]);                         /* nn_h
 
 /* SDL's controller support started; 0 when it could not be */
 static int pads_start(void) {
-    /* Device access belongs to the builder (build_core::pads). WGI can enumerate a Switch Pro in an AppContainer without
-       delivering its input, and Landlock gives the game no /dev/input: no local controller backend is started here.
-       hos_sdl.c routes the poller's calls to the builder. */
+    /* Device access belongs to the builder (build_core::pads) whenever it gives the game its pads slot, every start it
+       makes, confined or not: no local controller backend is started here, so no pad is read twice (and a confined game
+       could not: WGI enumerates a Switch Pro in an AppContainer without delivering its input, Landlock gives no
+       /dev/input). hos_sdl.c routes the poller's calls to the builder. */
     if (game_builder_pads_remote()) {
-        hos_log("hid: controller support through the builder (the game is confined)");
+        hos_log("hid: controller support through the builder");
         return 1;
     }
     /* poll in the background, whatever window is in front (nn_hid.c decides when input counts) */
@@ -917,8 +906,8 @@ static DWORD WINAPI pad_main(void *arg) {
 }
 #ifdef _WIN32
 static void switch2_start_if_available(void) {
-    if (hos_sandbox_confined()) {
-        hos_log("hid: Switch 2 Pro USB driver unavailable in the Windows sandbox");
+    if (game_builder_pads_remote()) {   /* (its virtual pad would be the game's SDL's, which opens no controller then) */
+        hos_log("hid: Switch 2 Pro USB driver unavailable: the builder reads the controllers");
         return;
     }
     void hos_switch2_start(void);

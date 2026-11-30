@@ -87,7 +87,7 @@ const RESOLVE: u64 = FS_RESOLVE_UNIX;
 const PATH_MAX: usize = 4096;
 
 /// The game's end of its pads connection (game/crates/longshot-game/src/builder_link/pads.rs): the builder reads the pads
-/// ([`crate::pads`], SDL3 in the builder), so the confined game opens no input device.
+/// ([`crate::pads`], SDL3 in the builder), so the game opens no input device, confined or not ([`pads_slot`]).
 pub const PADS_VAR: &str = "LONGSHOT_PADS_FD";
 /// The game's end of its files connection (game/crates/longshot-game/src/builder_link/files.rs): the player's
 /// folders the builder serves ([`crate::files_linux`], [`served_roots`]).
@@ -146,6 +146,67 @@ fn serve_files(ours: std::os::fd::OwnedFd, files: std::sync::Arc<crate::files_li
     }
 }
 
+/// The pads' slot of one start of the game: its end held until the game has it, and the run's pads served until it
+/// ends (a `reconnect` made for it meanwhile).
+pub struct PadsSlot {
+    game: Option<std::os::fd::OwnedFd>,
+}
+
+impl PadsSlot {
+    /// The game started: the builder's copy of its end closed (the game's closing is the connection's end).
+    pub fn started(&mut self) {
+        self.game = None;
+    }
+}
+
+impl Drop for PadsSlot {
+    fn drop(&mut self) {
+        // (the run is over: no pads connection is made again for it)
+        *PADS_RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+}
+
+/// The pads served to the game `cmd` starts, every start but the shader preparation's, confined or not
+/// (`HOS_SANDBOX=0`, no Landlock, a confinement that failed): the builder reads them ([`crate::pads`], the Steam Deck's
+/// own sensors with them), the game is given its end of a `SOCK_SEQPACKET` pair in [`PADS_VAR`], kept across the exec.
+/// `None` (said in the log): none could be made, and the game sees no controllers.
+#[must_use]
+#[allow(unsafe_code)]
+pub fn pads_slot(cmd: &mut std::process::Command) -> Option<PadsSlot> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let args: Vec<OsString> = cmd.get_args().map(OsStr::to_owned).collect();
+    if prepare_run(&args) {
+        return None; // (the preparation runs no game)
+    }
+    let began = std::time::Instant::now();
+    let switches = crate::control::sdl_switches(cmd);
+    let program_dir = Path::new(cmd.get_program()).parent().map(Path::to_path_buf);
+    let (ours, theirs) = match seqpacket_pair() {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!("pads: the game's pads' connection could not be made ({e}): it sees no controllers");
+            return None;
+        }
+    };
+    serve_pads(ours, program_dir.clone(), switches.clone(), began);
+    *PADS_RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+        Some(PadsRun { program_dir, switches, made: 0, began });
+    let fd = theirs.as_raw_fd();
+    cmd.env(PADS_VAR, fd.to_string());
+    // SAFETY: the closure runs in the child between fork and exec and makes one async-signal-safe call (fcntl) on a
+    // copied integer.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Some(PadsSlot { game: Some(theirs) })
+}
+
 /// The game's `reconnect` of its pads or files connection (`slot`, the channel's op, build_driver::channel): a new
 /// pair, the builder's end served, the game's returned (sent beside the reply). `Err` why not.
 pub fn reconnect(slot: &str) -> Result<std::os::fd::OwnedFd, String> {
@@ -153,7 +214,7 @@ pub fn reconnect(slot: &str) -> Result<std::os::fd::OwnedFd, String> {
     match slot {
         "pads" => {
             let mut run = PADS_RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let r = run.as_mut().ok_or("no confined game is served")?;
+            let r = run.as_mut().ok_or("no game's pads are served")?;
             if r.made >= RECONNECTS_MAX {
                 return Err(too_many());
             }
@@ -1316,16 +1377,13 @@ pub struct Confinement {
     vars: Vec<&'static str>,
     /// (the game's variables changed, with their values before: put back by `withdraw`)
     changed: Vec<(&'static str, OsString)>,
-    /// (the game's end of its pads connection, closed here once the game has it)
-    pads_game: Option<std::os::fd::OwnedFd>,
-    /// (the game's end of its files connection, likewise)
+    /// (the game's end of its files connection, closed here once the game has it)
     files_game: Option<std::os::fd::OwnedFd>,
 }
 
 impl Drop for Confinement {
     fn drop(&mut self) {
-        // (the run is over: no pads or files connection is made again for it)
-        *PADS_RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        // (the run is over: no files connection is made again for it)
         *FILES_RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 }
@@ -1477,25 +1535,7 @@ fn prepare(
         cmd.env("TMPDIR", t);
         vars.push("TMPDIR");
     }
-    // the pads: read by the builder (crate::pads), the game given its end of a SOCK_SEQPACKET pair
-    let began = std::time::Instant::now();
-    let switches = crate::control::sdl_switches(cmd);
-    let program_dir = program.parent().map(Path::to_path_buf);
-    let (pads_game, pads_fd) = match seqpacket_pair() {
-        Ok((ours, theirs)) => {
-            serve_pads(ours, program_dir.clone(), switches.clone(), began);
-            *PADS_RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(PadsRun { program_dir, switches, made: 0, began });
-            let fd = theirs.as_raw_fd();
-            cmd.env(PADS_VAR, fd.to_string());
-            vars.push(PADS_VAR);
-            (Some(theirs), fd)
-        }
-        Err(e) => {
-            notes.push(format!("sandbox: the pads' connection could not be made ({e}): the game sees no controllers"));
-            (None, -1)
-        }
-    };
+    // (the pads: every start's, confined or not, pads_slot)
     // the player's folders: the builder's roots, the game given its end of their connection
     let (files_game, files_fd) = serve_files_for(&input, cmd, &mut vars, &mut notes)?;
     let on = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -1507,11 +1547,9 @@ fn prepare(
             if !child_on.load(std::sync::atomic::Ordering::Relaxed) {
                 return Ok(());
             }
-            // (the pads' and the files' ends kept across the exec, the game's alone)
-            for fd in [pads_fd, files_fd] {
-                if fd >= 0 && libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
+            // (the files' end kept across the exec, the game's alone)
+            if files_fd >= 0 && libc::fcntl(files_fd, libc::F_SETFD, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
             }
             // (the private folders first: Landlock forbids a mount once in place)
             if let Some(p) = &private {
@@ -1527,7 +1565,7 @@ fn prepare(
             Ok(())
         });
     }
-    Ok(Confinement { _ruleset: ruleset, on, abi, private: private_said, notes, vars, changed, pads_game, files_game })
+    Ok(Confinement { _ruleset: ruleset, on, abi, private: private_said, notes, vars, changed, files_game })
 }
 
 /// The builder's roots for `input` opened ([`served_roots`], [`crate::files_linux::Service`]) and served on a
@@ -1644,10 +1682,9 @@ impl Confinement {
         start.private = Some(self.private);
     }
 
-    /// The game started: the builder's copies of the game's pads and files ends closed (the game's closing is the
-    /// connection's end).
+    /// The game started: the builder's copy of the game's files end closed (the game's closing is the connection's
+    /// end).
     pub fn started(&mut self) {
-        self.pads_game = None;
         self.files_game = None;
     }
 
@@ -2326,12 +2363,29 @@ mod tests {
             said.landlock >= ABI_BUILDER && said.private == Some((1, 0)),
             "hello says the ABI, no folders needed: {said:?}"
         );
+        // (unconfined, the pads the builder's all the same: the slot's end there in the game, across the exec)
         let mut off = std::process::Command::new("/bin/sh");
-        off.args(["-c", "ls / >/dev/null"]).env("HOS_SANDBOX", "0");
+        off.args(["-c", "ls / >/dev/null && [ -n \"$LONGSHOT_PADS_FD\" ] && [ -e /proc/self/fd/$LONGSHOT_PADS_FD ]"])
+            .env("HOS_SANDBOX", "0");
         let start = crate::channel::SharedStart::default();
         let status = crate::run_game_with(&mut off, &mut |_| {}, None, Some(&start)).unwrap();
-        assert!(status.success(), "HOS_SANDBOX=0 leaves it unconfined");
+        assert!(status.success(), "HOS_SANDBOX=0 leaves it unconfined, its pads slot given");
         assert_eq!(start.lock().unwrap().landlock, 0, "and hello says it is not confined");
+    }
+
+    #[test]
+    fn the_pads_slot_is_every_start_s_but_the_preparation_s() {
+        let mut prep = std::process::Command::new("/bin/true");
+        prep.args(["--prepare-shaders", "--compile-shaders", "most"]);
+        assert!(pads_slot(&mut prep).is_none(), "the preparation runs no game");
+        assert!(!prep.get_envs().any(|(k, _)| k == PADS_VAR));
+        let mut game = std::process::Command::new("/bin/true");
+        game.env("HOS_SANDBOX", "0");
+        let slot = pads_slot(&mut game).expect("an unconfined start's slot");
+        assert!(game.get_envs().any(|(k, v)| k == PADS_VAR && v.is_some()), "its end named for the game");
+        assert!(reconnect("pads").is_ok(), "made again while the run lasts");
+        drop(slot);
+        assert!(reconnect("pads").is_err(), "not after the run");
     }
 
     #[test]

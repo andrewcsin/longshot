@@ -463,16 +463,17 @@ fn slot_of(pad: *mut c_void) -> Option<usize> {
     (pad as usize).checked_sub(1).filter(|&s| s < PADS_MAX)
 }
 
-/// game/game.h `game_builder_pads_remote`: whether the pads are the builder's (the game confined, and the builder
-/// serves them: the pads connection's greeting says so). Decided at the first ask and
-/// kept. Any thread.
+/// game/game.h `game_builder_pads_remote`: whether the pads are the builder's: its pads slot is there and the
+/// connection's greeting says the builder serves them, confined or not (the builder gives every start it makes the
+/// slot, build_core::sandbox_linux pads_slot, sandbox_windows pipes_unconfined). Then the game's own SDL opens no
+/// controller, so none is read twice. Decided at the first ask and kept. Any thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_builder_pads_remote() -> c_int {
     static REMOTE: AtomicU8 = AtomicU8::new(0); // (0 not decided, 1 no, 2 yes)
     let mut s = REMOTE.load(Ordering::Acquire);
     if s == 0 {
         let serves = client().x.connect();
-        s = if host_sys::builder::confined() && serves { 2 } else { 1 };
+        s = if serves { 2 } else { 1 };
         REMOTE.store(s, Ordering::Release);
     }
     c_int::from(s == 2)

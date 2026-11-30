@@ -43,7 +43,7 @@ pub fn take_ends() -> Option<(i64, i64)> {
     }
 }
 
-/// Whether the sandbox confines this run (`hos_sandbox_confined`, host/sandbox.h): its pads are then the builder's.
+/// Whether the sandbox confines this run (`hos_sandbox_confined`, host/sandbox.h).
 /// Any thread.
 #[must_use]
 pub fn confined() -> bool {

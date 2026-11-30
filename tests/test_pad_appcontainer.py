@@ -44,7 +44,7 @@ void hos_sdl_hint(const char *key, const char *value) {
 }
 int hos_sdl_init(unsigned flags) {
     CHECK(flags == HOS_SDL_GAMEPAD);
-    CHECK(!remote && !wgi);   /* (both systems: a confined game's pads are the builder's, game_builder_pads_remote) */
+    CHECK(!remote && !wgi);   /* (both systems: the pads are the builder's whenever it serves the slot, game_builder_pads_remote) */
     initialized = 1;
     return init_ok;
 }
@@ -59,8 +59,9 @@ void hos_log(const char *fmt, ...) { (void)fmt; }
 PAD_START
 SWITCH2_START
 int main(void) {
+    /* (the builder's pads hinge on its slot, confined or not: an unconfined game with the slot opens no controller either) */
     for (confined = 0; confined <= 1; confined++) {
-      for (remote = 0; remote <= confined; remote++) {
+      for (remote = 0; remote <= 1; remote++) {
         for (init_ok = 0; init_ok <= 1; init_ok++) {
             initialized = wgi = calls = 0;
             CHECK(pads_start() == (remote ? 1 : init_ok));
@@ -69,7 +70,7 @@ int main(void) {
 #ifdef _WIN32
             switch2_calls = 0;
             switch2_start_if_available();
-            CHECK(switch2_calls == !confined);
+            CHECK(switch2_calls == !remote);
 #endif
         }
       }

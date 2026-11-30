@@ -303,7 +303,7 @@ pub fn wanted(cmd: &std::process::Command) -> bool {
 #[cfg(windows)]
 pub(crate) use os::dump;
 #[cfg(windows)]
-pub use os::{pipe_pair, revoke_all, run};
+pub use os::{UnconfinedPipes, pipe_pair, pipes_unconfined, revoke_all, run};
 
 /// The game's `reconnect` of a pads or files connection that dropped (the channel's op, build_driver::channel): the new
 /// end's handle value in the game.
@@ -790,6 +790,61 @@ mod os {
     /// A handle's value in the form host/sandbox_win_plan.h `sbxw_handle_parse` reads.
     fn handle_text(h: RawHandle) -> String {
         format!("{:#x}", h as usize)
+    }
+
+    /// The builder's pipes for a game it does not confine (`HOS_SANDBOX=0`): its pads served as a confined game's, the
+    /// Steam Deck's own sensors with them (the files' slot serves no root: an unconfined game opens its own). Made
+    /// before the start, the game's ends named in `LONGSHOT_BUILDER_PIPES` and inheritable; served once the game runs
+    /// ([`UnconfinedPipes::started`]). `None` for the shader preparation, or when none could be made (said).
+    pub fn pipes_unconfined(cmd: &mut std::process::Command) -> Option<UnconfinedPipes> {
+        if cmd.get_args().next().is_some_and(|a| a == "--prepare-shaders") {
+            return None;
+        }
+        let mut pairs = Vec::new();
+        for _ in 0..SLOTS {
+            match pipe_pair() {
+                Ok(p) => pairs.push(p),
+                Err(e) => {
+                    tracing::warn!("pads: the game's pipes could not be made ({e}): it sees no controllers");
+                    return None;
+                }
+            }
+        }
+        let handles: Vec<String> = pairs.iter().map(|(_, c)| handle_text(inheritable(c.as_raw_handle()))).collect();
+        cmd.env("LONGSHOT_BUILDER_PIPES", handles.join(","));
+        Some(UnconfinedPipes { pairs })
+    }
+
+    /// [`pipes_unconfined`]'s pipes, until the game runs.
+    pub struct UnconfinedPipes {
+        pairs: Vec<(OwnedHandle, OwnedHandle)>,
+    }
+
+    impl UnconfinedPipes {
+        /// The game `game` (its process) started from `cmd`: each pipe served on a thread of its own, the builder's
+        /// copies of the game's ends closed. The run's service, ended when the guard goes.
+        pub fn started(self, game: OwnedHandle, cmd: &std::process::Command) -> ServedRun {
+            let serving = serve::Serving::new(
+                crate::files_windows::Service::new(),
+                game,
+                cmd.get_program(),
+                crate::control::sdl_switches(cmd),
+            );
+            for (slot, (server, client)) in self.pairs.into_iter().enumerate() {
+                uninherit(&[client.as_raw_handle()]);
+                serving.serve(slot, server);
+                drop(client);
+            }
+            ServedRun
+        }
+    }
+
+    /// A run's pipes served: no `reconnect` once it goes (the game ended).
+    pub struct ServedRun;
+    impl Drop for ServedRun {
+        fn drop(&mut self) {
+            serve::Serving::end();
+        }
     }
 
     /// A message-mode pipe pair, the first end the server's: a name no one knows, one instance, a DACL of its

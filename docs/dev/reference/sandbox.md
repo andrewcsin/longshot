@@ -365,8 +365,10 @@ the builder then trusts: each op holds what it is given to its own rule.
   file no path), and
   opens Valve's real pads beside Steam Input's stand-ins for their motion (`host/steam_pads.h`'s rule, ported). Linux:
   the game's end of a `SOCK_SEQPACKET` pair in `LONGSHOT_PADS_FD`; Windows: a pipe of the builder's ([below](#windows)).
-  A run the builder did not confine reads its pads itself and has no Steam Deck sensors (the builder's
-  reader serves a confined game alone; the log says so once when Motion controls want them).
+  The builder serves the pads to every start it makes, confined or not (`HOS_SANDBOX=0`, a kernel without Landlock,
+  a confinement that failed: `build_core::sandbox_linux::pads_slot`, `sandbox_windows::pipes_unconfined`), the Steam
+  Deck's own sensors with them; the game's SDL then opens no controller (`game_builder_pads_remote`: the slot there and
+  the builder serving), so none is read twice.
 - **The Steam Deck's own sensors** (Linux): started from Steam, SDL opens only Steam Input's stand-in pad, which has
   none, and keeps the Deck's controls on Steam's ignore list. While the game asks (its Motion controls on and no pad
   with sensors of its own; `HOS_DECK_IMU=0` never), the builder reads the Deck's state report on the controller's own
@@ -701,7 +703,7 @@ other processes' named objects. To be checked by a run, each with the log's `san
 | **Vulkan**, per vendor (NVIDIA, AMD, Intel) | the loader finds the ICDs through the registry and the DriverStore; a driver may open a device or a registry key a container is not given. A layer registered under `HKCU` (OBS, RTSS) is not read in a container | the renderer starts; `vk:` lines name the device; the frame rate is the unconfined run's |
 | **The drivers' shader caches** | a driver may put its cache under the container's own `%LOCALAPPDATA%\Packages\longshot.game\AC` instead of the folders granted | a second start compiles nothing (`vk:` cache lines); the cache folders' times |
 | **Pads through the builder's SDL3** (XInput, DualSense, Switch Pro, 8BitDo) | SDL3 must be beside the builder or the game; not yet run on Windows since the builder reads them | each pad opens and its buttons and sticks work; motion, ordinary rumble, hotplug and reconnect; `pads:` lines in the builder's log |
-| **Switch 2 Pro over USB** | Longshot's USB driver creates a virtual pad in the game process, which the builder cannot see. It is disabled in the sandbox, including its NFC reader | use `HOS_SANDBOX=0` for this USB driver |
+| **Switch 2 Pro over USB** | Longshot's USB driver creates a virtual pad in the game process's SDL, which opens no controller when the builder reads them: every start the builder makes, confined or not. It is off then, its NFC reader too | a bridge program (`HOS_SWITCH2=0`) |
 | **WASAPI output** | should work | sound plays, the output device can be changed |
 | **The Steam overlay, Steam Input**, other injected overlays (Discord's, RTSS, the NVIDIA overlay) | they are injected into the process Steam started (the builder), may not follow into the game, and talk to their host through named objects a container cannot see | the overlay opens; Steam Input's layout applies to the builder's pads |
 | **A crash's minidump** (`HOS_CRASH_MINIDUMP`) | the builder writes it from outside; the game's exception address is the game's | `bug-reports\local-only\<record>.dmp` and its `.outcome.txt` after `HOS_CRASH_TEST` |

@@ -163,6 +163,8 @@ mod imp {
         // that fails with it is tried once more without, its files then open and the game's seccomp alone)
         // (its settings file the channel's choice, made ready once: crate::settings_folder)
         let settings = start.lock().unwrap_or_else(std::sync::PoisonError::into_inner).settings.clone();
+        // (the pads the builder's, the Steam Deck's own sensors with them: every start, confined or not)
+        let mut pads = crate::sandbox_linux::pads_slot(cmd);
         let mut sandbox = crate::sandbox_linux::confine(cmd, settings.as_deref());
         for note in sandbox.iter().flat_map(|s| s.notes.iter()) {
             tracing::info!("{note}");
@@ -200,6 +202,9 @@ mod imp {
         if let Some(s) = &mut sandbox {
             s.started();
         }
+        if let Some(p) = &mut pads {
+            p.started();
+        }
         GAME.store(child.id() as i32, Ordering::SeqCst);
         started(child.id());
         let sigs = [libc::SIGTERM, libc::SIGINT];
@@ -222,6 +227,7 @@ mod imp {
         }
         GAME.store(0, Ordering::SeqCst);
         drop(sandbox); // (the sandbox ended, its filter's folder removed)
+        drop(pads); // (no reconnect of the pads after the run)
         status
     }
 
@@ -609,8 +615,14 @@ mod imp {
         if let Some(status) = crate::sandbox_windows::run(cmd, started, &adopt_handle, block, start) {
             return status;
         }
+        // (not confined: the pads the builder's all the same, the Steam Deck's own sensors with them)
+        let pipes = crate::sandbox_windows::pipes_unconfined(cmd);
         let mut child = cmd.spawn()?;
         adopt(&child);
+        let _served = pipes.and_then(|p| {
+            use std::os::windows::io::AsHandle;
+            Some(p.started(child.as_handle().try_clone_to_owned().ok()?, cmd))
+        });
         // (the crash block watched until the game ends: crate::crash_block; its handles inherited by the game alone)
         if let Some(b) = block {
             b.uninherit();

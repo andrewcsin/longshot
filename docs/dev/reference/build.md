@@ -214,7 +214,8 @@ longshot-builder dev runtime <dir> --base <game folder> --give-back             
 - **`--give-back`** copies `<dir>`'s cache files that the base's `cache/` lacks, or has smaller, or as large and older
   (a run of the runtime made or grew them; never a smaller one), into it, under the base's game folder lock, and
   publishes them; the log says which. A file goes with its unit (an index, `.idx`, with its data, `.bin`), under the
-  unit's renderer lock (`<data>.lock`) on both sides: a unit a running game holds is skipped, and the log says so. Refused (`runtime_not_of_base`) unless the two have one stamp, its format known.
+  unit's renderer lock (`<data>.lock`) on both sides: a unit a running game holds is skipped, and the log says so.
+  Refused (`runtime_not_of_base`) unless the two have one stamp, its format known.
 
 **The stamp** of a folder's caches is its translator stamp and the renderer's program cache format
 (`kProgramCacheFormat` in gpu/vk/vk_progcache.cpp, which the translator stamp does not cover): a build writes both in

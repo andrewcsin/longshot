@@ -304,6 +304,8 @@ fn units_to_take(
     for name in from.keys() {
         units.entry(unit_of(name)).or_default().push(name.clone());
     }
+    // (an index whose data this side lacks is no unit to take)
+    units.retain(|unit, _| from.contains_key(unit));
     units.retain(|_, names| {
         let mut gains = false;
         for name in names.iter() {
@@ -384,9 +386,10 @@ fn fill(cache: &Path, from: &Path) -> Vec<String> {
 }
 
 /// `cache`'s cache units that the shared shader cache folder `shared` lacks, or has smaller, or as large and older (a
-/// shared file is never made smaller: [`units_to_take`]), each whole (an index with its data), cloned there ([`clone_file`]: each whole or not at all), under the folder's preparation lock
-/// (a builder preparing there holds it: nothing is published then). A unit whose renderer lock a running game holds, on
-/// either side, is left as it is. A failure is a warning, never the run's. The names published.
+/// shared file is never made smaller: [`units_to_take`]), each whole (an index with its data), cloned there
+/// ([`clone_file`]: each whole or not at all), under the folder's preparation lock (a builder preparing there holds it:
+/// nothing is published then). A unit whose renderer lock a running game holds, on either side, is left as it is. A
+/// failure is a warning, never the run's. The names published.
 pub fn publish(cache: &Path, shared: &Path, r: &Reporter) -> Vec<String> {
     let not = |why: String| {
         r.warn(
@@ -449,12 +452,13 @@ fn check_apart(dir: &Path, base: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `--give-back`: `runtime`'s cache units that `base`'s `cache/` lacks, or has smaller, or as large and older (a run
-/// of the runtime made or grew them; never a smaller one: [`units_to_take`]), each whole (an index with its data) under
-/// the renderer's lock of the unit on both sides (a unit a running game holds is skipped and said), cloned into it ([`clone_file`]: never through a link in either folder), under the
-/// base's game folder lock; then the runtime's caches published into `shared`, the PC's shared shader cache folder for
-/// its stamp ([`CacheStamp::shared`], [`publish`]). Refused unless the two are of one known [`CacheStamp`]: caches of
-/// another translator or format are no good to the base. What was given back is said.
+/// `--give-back`: `runtime`'s cache units that `base`'s `cache/` lacks, or has smaller, or as large and older (a run of
+/// the runtime made or grew them; never a smaller one: [`units_to_take`]), each whole (an index with its data) under
+/// the renderer's lock of the unit on both sides (a unit a running game holds is skipped and said), cloned into it
+/// ([`clone_file`]: never through a link in either folder), under the base's game folder lock; then the runtime's
+/// caches published into `shared`, the PC's shared shader cache folder for its stamp ([`CacheStamp::shared`],
+/// [`publish`]). Refused unless the two are of one known [`CacheStamp`]: caches of another translator or format are no
+/// good to the base. What was given back is said.
 pub fn give_back(runtime: &Path, base: &Path, shared: Option<&Path>, r: &Reporter) -> Result<()> {
     let (runtime, base) = (layout::game_folder(runtime), layout::game_folder(base));
     for dir in [&runtime, &base] {

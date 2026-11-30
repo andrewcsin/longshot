@@ -23,7 +23,8 @@ class Verdict(unittest.TestCase):
 
     def test_stalled_or_left_play(self):
         self.assertIn("stalled", smoke.verdict(True, dict(PLAY, stalled=True), MENU, [], frames=True, shot=True)[0])
-        self.assertIn("state title", smoke.verdict(True, dict(PLAY, state="title"), MENU, [], frames=True, shot=True)[0])
+        title = dict(PLAY, state="title")
+        self.assertIn("state title", smoke.verdict(True, title, MENU, [], frames=True, shot=True)[0])
 
     def test_menu(self):
         closed, no_page = {"overlays": {"menu_open": False}}, {"overlays": {"menu_open": True, "hosted": None}}

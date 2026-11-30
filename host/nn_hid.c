@@ -143,11 +143,18 @@ static void mouse_sens_keys(void) {
     if (!from_env) hos_mouse_sens = HOS_SETTING(mouse_sensitivity, 100) / 100.0;
     const int minus = key(VK_OEM_MINUS) || key(VK_SUBTRACT), plus = key(VK_OEM_PLUS) || key(VK_ADD);
     if ((minus && !prev_minus) || (plus && !prev_plus)) {
-        hos_mouse_sens *= minus && !prev_minus ? 0.8 : 1.25;
+        const int down = minus && !prev_minus;
+        hos_mouse_sens *= down ? 0.8 : 1.25;
         if (hos_mouse_sens < 0.1) hos_mouse_sens = 0.1;
         if (hos_mouse_sens > 5) hos_mouse_sens = 5;
         if (from_env) mouse_sens_save();
-        else mouse_sens_set(hos_mouse_sens);
+        else {
+            /* (on the setting's steps a press moves at least one, unless at its end: 125% of 10 rounds back to 10) */
+            const int was = HOS_SETTING(mouse_sensitivity, 100);
+            long percent = lround(hos_mouse_sens * 10) * 10;
+            if (down ? percent >= was : percent <= was) percent = was + (down ? -10 : 10);
+            mouse_sens_set(percent / 100.0);
+        }
     }
     prev_minus = minus;
     prev_plus = plus;

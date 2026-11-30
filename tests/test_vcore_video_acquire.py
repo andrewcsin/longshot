@@ -72,6 +72,7 @@ static void *hos_guest_range(uint64_t a, uint64_t n) { (void)a, (void)n; return 
 
 typedef void *HANDLE;
 @TYPES@
+static void overflow_fill(Dec *d) { (void)d; }
 
 /* the thread's virtual core, as hos_vcore_away / hos_vcore_back keep it (host/hos_thread.c) */
 static Dec dec;
@@ -208,6 +209,7 @@ def main():
                        through(src, "typedef struct {\n    int w, h, format, count;", "} Pool;"),
                        through(src, "typedef struct { uint8_t *rgba, *nv12;", "} Picture;"),
                        through(src, "typedef struct Pending {", "} Pending;"),
+                       through(src, "typedef struct Overflow {", "} Overflow;"),
                        through(src, "typedef void (*mf_av1_picture_fn)", "int64_t pts);"),
                        through(src, "typedef struct {\n    const char *name;", "} Av1Decoder;"),
                        through(src, "typedef struct {\n    AVCodecContext *ctx;", "} Dec;"),

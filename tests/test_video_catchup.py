@@ -79,6 +79,7 @@ static void hos_sleep_ns(int64_t ns) { sleeps++; clock_ns += ns; (void)ns; }
 
 typedef void *HANDLE;
 @TYPES@
+static void overflow_fill(Dec *d) { (void)d; }
 
 static void picture_free(Picture *p) { free(p->rgba), free(p->nv12); memset(p, 0, sizeof *p); }
 static void pool_rgba(Pool *o) { (void)o; }
@@ -184,6 +185,7 @@ def main():
                        through(src, "typedef struct {\n    int w, h, format, count;", "} Pool;"),
                        through(src, "typedef struct { uint8_t *rgba, *nv12;", "} Picture;"),
                        through(src, "typedef struct Pending {", "} Pending;"),
+                       through(src, "typedef struct Overflow {", "} Overflow;"),
                        through(src, "typedef void (*mf_av1_picture_fn)", "int64_t pts);"),
                        through(src, "typedef struct {\n    const char *name;", "} Av1Decoder;"),
                        through(src, "typedef struct {\n    AVCodecContext *ctx;", "} Dec;"),

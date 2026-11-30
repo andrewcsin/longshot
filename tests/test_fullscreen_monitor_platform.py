@@ -75,7 +75,7 @@ typedef struct {unsigned length; RECT rect;} WINDOWPLACEMENT;
 #define SWP_NOZORDER 16
 #define MONITOR_DEFAULTTONEAREST 0
 static int fullscreen,mouse_captured,clipped,placements,position_fail,restore_fail;
-static int framed,plain_calls,plain_on;   /* (HOS_FULLSCREEN_FRAMED's mode, and the frame's look asked of the desktop) */
+static int framed,framed_fullscreen,plain_calls,plain_on;   /* (HOS_FULLSCREEN_FRAMED's mode, and the frame's look asked of the desktop) */
 static int fullscreen_framed(void){return framed;}
 static void fullscreen_frame_plain(HWND w,int on){(void)w;plain_calls++;plain_on=on;}
 typedef void *HANDLE;
@@ -125,7 +125,7 @@ int main(void){
     framed=1;style=WS_OVERLAPPEDWINDOW|HOS_FS_MAXIMIZE_BIT;
     set_fullscreen((void *)1,1);
     CHECK(fullscreen && style==HOS_FS_CAPTION_BITS && position.left==0 && position.right==1920 && position.bottom==1080);
-    CHECK(plain_calls==1 && plain_on==1 && hos_fullscreen_no_frame_area(fullscreen,framed));
+    CHECK(plain_calls==1 && plain_on==1 && framed_fullscreen==1 && hos_fullscreen_no_frame_area(fullscreen,framed_fullscreen));
     /* the Insert menu's row tells fullscreen by the style: the caption is there, the mark says fullscreen */
     CHECK(prop && hos_fullscreen_shown(style,0x00C00000,prop!=0) && !hos_fullscreen_shown(style,0x00C00000,0));
     hos_monitor_select("two");set_fullscreen((void *)1,1);   /* (a move while fullscreen keeps the style) */
@@ -134,15 +134,16 @@ int main(void){
     CHECK(!fullscreen && (style&WS_OVERLAPPEDWINDOW)==WS_OVERLAPPEDWINDOW && plain_on==0);
     CHECK(!prop && !hos_fullscreen_shown(style,0x00C00000,prop!=0));   /* (a window again: the mark is gone) */
     framed=1;set_fullscreen((void *)1,1);restore_fail=1;set_fullscreen((void *)1,0);
-    CHECK(fullscreen && prop && style==HOS_FS_CAPTION_BITS);restore_fail=0;   /* (leaving failed: still fullscreen, still marked) */
+    CHECK(fullscreen && prop && framed_fullscreen && style==HOS_FS_CAPTION_BITS);restore_fail=0;   /* (leaving failed: still fullscreen, still marked) */
     set_fullscreen((void *)1,0);CHECK(!fullscreen && !prop);
     CHECK(hos_fullscreen_shown(0,0x00C00000,0));   /* (the plain fullscreen window: no caption) */
-    CHECK(!hos_fullscreen_no_frame_area(fullscreen,framed));   /* (a window again: its frame has its area) */
+    CHECK(!framed_fullscreen && !hos_fullscreen_no_frame_area(fullscreen,framed_fullscreen));   /* (a window again: its frame has its area) */
     position_fail=1;style=WS_OVERLAPPEDWINDOW;set_fullscreen((void *)1,1);
-    CHECK(!fullscreen && style==WS_OVERLAPPEDWINDOW && !prop);position_fail=0;   /* (a window still: never marked) */
+    CHECK(!fullscreen && style==WS_OVERLAPPEDWINDOW && !prop && !framed_fullscreen);position_fail=0;   /* (a window still: never marked) */
     /* the mark refused: the plain fullscreen window, which the row reads by its style, and its frame worked out again */
     prop_fail=1;frame_changes=0;set_fullscreen((void *)1,1);
     CHECK(fullscreen && !prop && style==0 && frame_changes==2 && hos_fullscreen_shown(style,0x00C00000,0));
+    CHECK(!framed_fullscreen);   /* (the plain window: the window procedure gives it no framed answers) */
     prop_fail=0;set_fullscreen((void *)1,0);CHECK(!fullscreen && !prop);
     CHECK(!hos_fullscreen_no_frame_area(1,0) && !hos_fullscreen_no_frame_area(0,1));
     /* the window menu's Move, Size and Maximize, and Restore unless minimized: refused only while framed and fullscreen */
@@ -235,8 +236,8 @@ def main():
         import re
         code=lambda text: re.sub(r"/\*.*?\*/|//[^\n]*","",text,flags=re.S)   # (comments out: a commented-out guard is no guard)
         proc=code(block(windows,"static LRESULT CALLBACK wndproc("))
-        for anchor in ("if (hos_fullscreen_no_frame_area(fullscreen, fullscreen_framed())) return 0;",
-                       "if (fullscreen && fullscreen_framed() && hos_fullscreen_refuses_command(1, 1, IsIconic(w), (unsigned long)wp)) return 0;"):
+        for anchor in ("if (hos_fullscreen_no_frame_area(fullscreen, framed_fullscreen)) return 0;",
+                       "if (fullscreen && framed_fullscreen && hos_fullscreen_refuses_command(1, 1, IsIconic(w), (unsigned long)wp)) return 0;"):
             assert proc.count(anchor)==1, "host/display.c wndproc no longer has: "+anchor
         assert proc.index("case WM_NCCALCSIZE:")<proc.index("hos_fullscreen_no_frame_area(")<proc.index("case WM_ERASEBKGND:")
         assert proc.index("case WM_SYSCOMMAND:")<proc.index("hos_fullscreen_refuses_command(")<proc.index("case WM_INPUT:")

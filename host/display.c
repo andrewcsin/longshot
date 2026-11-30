@@ -210,6 +210,9 @@ static HMONITOR fullscreen_target(HWND w) {
     return pick>=0?window_monitor_handles[pick]:MonitorFromWindow(w,MONITOR_DEFAULTTONEAREST);
 }
 
+/* Whether the fullscreen window is the framed one now (HOS_FULLSCREEN_FRAMED, and its mark was taken): what the window
+   procedure goes by, not the switch, which the plain fallback window also runs under. The window thread's alone. */
+static int framed_fullscreen;
 /* HOS_FULLSCREEN_FRAMED (fullscreen_style.h): read once, said once when it asks for anything */
 static int fullscreen_framed(void) {
     static int mode = -1;
@@ -226,7 +229,7 @@ static void fullscreen_frame_plain(HWND w, int on) {
     static int looked;
     if (!looked) {
         looked = 1;
-        const HMODULE dwm = LoadLibraryA("dwmapi.dll");
+        const HMODULE dwm = LoadLibraryExA("dwmapi.dll", NULL, 0x00000800);   /* (LOAD_LIBRARY_SEARCH_SYSTEM32: Windows' own only) */
         if (dwm) set_attribute = (HRESULT (WINAPI *)(HWND, DWORD, LPCVOID, DWORD))(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
     }
     if (!set_attribute) return;
@@ -256,12 +259,14 @@ static void set_fullscreen(HWND w, int on) {
             hos_log("display: fullscreen style request failed");
             return;
         }
-        const int was_fullscreen=fullscreen;
+        const int was_fullscreen=fullscreen, was_framed=framed_fullscreen;
+        framed_fullscreen=framed;   /* (before the move: its WM_NCCALCSIZE is the framed window's already) */
         fullscreen=1; /* re-entrant WM_DPICHANGED must not apply a windowed suggested rectangle */
         if (!SetWindowPos(w,HWND_TOP,mi.rcMonitor.left,mi.rcMonitor.top,mi.rcMonitor.right-mi.rcMonitor.left,
                           mi.rcMonitor.bottom-mi.rcMonitor.top,SWP_NOOWNERZORDER|SWP_FRAMECHANGED)) {
             SetWindowLongA(w,GWL_STYLE,style);
             fullscreen=was_fullscreen;
+            framed_fullscreen=was_framed;
             hos_log("display: fullscreen monitor request failed (%lu)",(unsigned long)GetLastError());
             return;
         }
@@ -269,6 +274,7 @@ static void set_fullscreen(HWND w, int on) {
         if (framed && !SetPropA(w,HOS_FS_FRAMED_PROP,(HANDLE)1)) {
             /* (unmarked, the Insert menu's row would read its caption as a window: the plain fullscreen window instead) */
             hos_log("display: the framed fullscreen window could not be marked (%lu): the plain one",(unsigned long)GetLastError());
+            framed_fullscreen=0;
             SetWindowLongA(w,GWL_STYLE,style&~WS_OVERLAPPEDWINDOW);
             SetWindowPos(w,NULL,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_FRAMECHANGED);
         } else if (framed) fullscreen_frame_plain(w,1);
@@ -287,7 +293,8 @@ static void set_fullscreen(HWND w, int on) {
             hos_log("display: refreshing restored window frame failed (%lu)",(unsigned long)GetLastError());
         /* (the mark goes last: until here the Insert menu's row still reads fullscreen, as on a failed restore above) */
         RemovePropA(w,HOS_FS_FRAMED_PROP);
-        if (fullscreen_framed()) fullscreen_frame_plain(w,0);
+        if (framed_fullscreen) fullscreen_frame_plain(w,0);
+        framed_fullscreen=0;
     }
     if (mouse_captured) { mouse_capture(w,0); mouse_capture(w,1); }
     refresh_monitors();
@@ -563,7 +570,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_SYSCOMMAND:
         /* (asked only of the framed fullscreen window: the plain one makes no call here) */
-        if (fullscreen && fullscreen_framed() && hos_fullscreen_refuses_command(1, 1, IsIconic(w), (unsigned long)wp)) return 0;
+        if (fullscreen && framed_fullscreen && hos_fullscreen_refuses_command(1, 1, IsIconic(w), (unsigned long)wp)) return 0;
         if ((wp & 0xFFF0) == SC_SCREENSAVE && !(wp & SCF_ISSECURE) &&
             renderer && GetForegroundWindow() == w && !IsIconic(w)) {
             BOOL secure = TRUE;   /* unknown or protected policy keeps Windows' normal handling */
@@ -701,7 +708,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_NCCALCSIZE:   /* (HOS_FULLSCREEN_FRAMED: the framed fullscreen window's client area is the whole window) */
-        if (hos_fullscreen_no_frame_area(fullscreen, fullscreen_framed())) return 0;
+        if (hos_fullscreen_no_frame_area(fullscreen, framed_fullscreen)) return 0;
         break;
     case WM_ERASEBKGND:
         return renderer ? 1 : DefWindowProcA(w, msg, wp, lp);

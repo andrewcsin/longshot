@@ -20,6 +20,10 @@ its own. Checked:
   frames shown within 5 s of the window being seen again;
 - a swapchain that cannot be made (a window with no size): not tried again at every present.
 
+- #2727: the old swapchain, its image held, let go (retire_swapchain) before the new one is made, so it is never passed as
+  oldSwapchain: with it, AMD's Windows driver (26.11.2, RX 9060 XT and 9070 XT) did not return from vkCreateSwapchainKHR for
+  20 s, or ever, with the queue's lock held all that time.
+
 Broken variants that must fail are in BROKEN below.
 
 No GPU.
@@ -109,13 +113,25 @@ uint64_t next_fence = 500;
 template<class T> bool has(const std::vector<T>& v, T x) { for (T y : v) if (y == x) return true; return false; }
 template<class T> void drop(std::vector<T>& v, T x) { for (size_t i = 0; i < v.size(); i++) if (v[i] == x) { v.erase(v.begin() + (long)i); return; } }
 void engine_lets_go() { for (VkFence f : in_use) signaled.push_back(f); in_use.clear(); }
+bool swapchain_made_ready() { return drained; }   // (no present in the making: the presenter drained)
+VkSwapchainKHR chains = 1;   // (the swapchains made so far)
+void retire_swapchain() {   // (vk_main.cpp: the device idle, the chain destroyed; its held image with it)
+    if (!dev.present_mu.held) problem("the swapchain let go without the queue's lock");
+    if (!drained) problem("the swapchain let go with the presenter not drained first");
+    if (dev.swapchain) dev.swapchain = VK_NULL_HANDLE, dev.swapchain_generation++;
+}
 bool create_swapchain(uint32_t, uint32_t) {
     ++remake_tries;
     if (!drained) problem("the swapchain made again with the presenter not drained first");
     if (!dev.present_mu.held) problem("the swapchain made again without the queue's lock");
+    // (#2727: AMD's Windows driver, given a swapchain with an image held as oldSwapchain, did not return from
+    // vkCreateSwapchainKHR for 20 s, or ever: the queue's lock held all that time, the recorder and the game stopped)
+    if (dev.swapchain)
+        problem("the swapchain made again for a held image with the old one as oldSwapchain (its image still held: AMD's "
+                "vkCreateSwapchainKHR waited 20 s for it, #2727)");
     if (remake_fails) return false;
     ++remakes;
-    dev.swapchain_generation++, dev.swapchain++, next_image = 0;
+    dev.swapchain_generation++, dev.swapchain = ++chains, next_image = 0;
     in_use.clear();   // (the old swapchain's images: never let go, their fences never signaled)
     return true;
 }

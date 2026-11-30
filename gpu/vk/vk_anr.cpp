@@ -34,7 +34,7 @@ std::atomic<int> reason{Inputs};
 const char* const reasons[] = {
     "ANR is selected; frame generation is Off. Its Vulkan context is inactive.",
     "ANR needs a fixed 2x or higher multiplier. Auto uses the built-in GPU generator.",
-    "ANR currently takes SDR frames. Native HDR uses the built-in GPU generator.",
+    "ANR is running with HDR (PQ10) color buffers. Experimental: artifacts may remain.",
     "ANR's optional provider is supported on Windows x64 here. The built-in GPU generator is used.",
     "ANR's complete package is missing from the game's anr folder. The built-in GPU generator is used.",
     "The ANR DLL could not be loaded. The built-in GPU generator is used; see the Windows error in the log.",
@@ -238,7 +238,7 @@ const char* anr_fg_reason(int variant) {
 void anr_fg_inputs(VkCommandBuffer cmd, const TemporalFrame& f, const float projection[16], const float vp[16],
                    const float clip_jitter[2], bool motion) {
     if (!requested()) return;
-    if (present_native_pq.load(std::memory_order_relaxed)) return explain(NativeHdr);
+
 #if defined(_WIN32) && defined(_WIN64)
     State& s = state();
     std::lock_guard lock(s.mutex);
@@ -289,7 +289,7 @@ int anr_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView view, uint32_t
                   const VkImage* outputs, const VkImageView* views, bool blend, uint64_t sequence,
                   VkImage hudless_image, VkImageView hudless_view) {
     if (!requested()) return 0;
-    if (present_native_pq.load(std::memory_order_relaxed)) return explain(NativeHdr), 0;
+
 #if defined(_WIN32) && defined(_WIN64)
     State& s = state();
     std::lock_guard lock(s.mutex);
@@ -299,6 +299,7 @@ int anr_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView view, uint32_t
     if (s.inputs == s.used || !s.depth.image || !s.motion.image) return explain(Inputs), 0;
     if (!s.initialized || count < 1 || (unsigned)count > s.most) return explain(Count), 0;
     s.used = s.inputs;
+    const bool hdr = present_native_pq.load(std::memory_order_relaxed);
     auto& p = s.parameters;
     if (s.feature && (s.width != width || s.height != height ||
                       s.render_width != s.depth.width || s.render_height != s.depth.height)) {
@@ -311,7 +312,7 @@ int anr_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView view, uint32_t
         p.set("Width", width), p.set("Height", height);
         p.set("DLSSG.Width", width), p.set("DLSSG.Height", height);
         p.set("DLSSG.InternalWidth", s.depth.width), p.set("DLSSG.InternalHeight", s.depth.height);
-        p.set("DLSSG.BackbufferFormat", (unsigned)VK_FORMAT_R8G8B8A8_UNORM), p.set("DLSSG.DynamicResolution", 0u);
+        p.set("DLSSG.BackbufferFormat", (unsigned)(hdr ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_R8G8B8A8_UNORM)), p.set("DLSSG.DynamicResolution", 0u);
         p.set("DLSSG.AsyncCreateEnabled", 0u);   // The host parameter object is serialized by this recording thread.
         if (!p.healthy()) return s.refused = true, explain(Parameters), 0;
         rec::boundary(rec::B_DIRECT);
@@ -327,7 +328,7 @@ int anr_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView view, uint32_t
     }
     const VkImageSubresourceRange one{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     Resource back{hudless_view ? hudless_view : view, hudless_image ? hudless_image : color,
-                  one, VK_FORMAT_R8G8B8A8_UNORM, width, height};
+                  one, hdr ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_R8G8B8A8_UNORM, width, height};
     Resource depth{s.depth.view, s.depth.image, one, VK_FORMAT_R32_SFLOAT, s.depth.width, s.depth.height};
     Resource motion{s.motion.view, s.motion.image, one, VK_FORMAT_R16G16_SFLOAT, s.motion.width, s.motion.height};
     const char* const matrices[]{"DLSSG.CameraViewToClip", "DLSSG.ClipToCameraView", "DLSSG.ClipToLensClip",
@@ -344,7 +345,7 @@ int anr_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView view, uint32_t
     p.set("DLSSG.CameraPinholeOffsetX", 0.f), p.set("DLSSG.CameraPinholeOffsetY", 0.f);
     p.set("DLSSG.CameraNear", s.near_z), p.set("DLSSG.CameraFar", s.far_z);
     p.set("DLSSG.CameraFOV", s.fov), p.set("DLSSG.CameraAspectRatio", s.aspect);
-    p.set("DLSSG.ColorBuffersHDR", 0u), p.set("DLSSG.DepthInverted", (unsigned)s.reversed);
+    p.set("DLSSG.ColorBuffersHDR", (unsigned)hdr), p.set("DLSSG.DepthInverted", (unsigned)s.reversed);
     const bool mvec_jittered = s.jitter[0] != 0.f || s.jitter[1] != 0.f;
     p.set("DLSSG.CameraMotionIncluded", 1u), p.set("DLSSG.MvecDilated", 0u), p.set("DLSSG.MvecJittered", (unsigned)mvec_jittered);
     p.set("DLSSG.MvecInvalidValue", std::numeric_limits<float>::max());
@@ -359,7 +360,7 @@ int anr_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView view, uint32_t
         p.set(name, (void*)nullptr);
     full_barrier(cmd);
     for (int k = 0; k < count; k++) {
-        Resource output{views[k], outputs[k], one, VK_FORMAT_R8G8B8A8_UNORM, width, height, 0, true};
+        Resource output{views[k], outputs[k], one, hdr ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_R8G8B8A8_UNORM, width, height, 0, true};
         p.set("DLSSG.MultiFrameIndex", (unsigned)k + 1), p.set("DLSSG.OutputInterpolated", (void*)&output);
         if (!p.healthy()) return s.refused = true, explain(Parameters), 0;
         rec::boundary(rec::B_DIRECT);
@@ -391,8 +392,7 @@ int anr_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView view, uint32_t
 void anr_fg_idle() {
 #if defined(_WIN32) && defined(_WIN64)
     State& s = state();
-    if ((requested() && !present_native_pq.load(std::memory_order_relaxed)) ||
-        !s.held.load(std::memory_order_relaxed)) return;
+    if (requested() || !s.held.load(std::memory_order_relaxed)) return;
     std::lock_guard lock(s.mutex);
     std::unique_lock queue(dev.present_mu, std::defer_lock);
     if ((s.initialized || s.feature || s.depth.image || s.motion.image) && !queue_idle(queue)) return;

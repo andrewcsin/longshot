@@ -579,3 +579,6 @@ fn finish(
     plan.record = clean(record);
     plan
 }
+
+#[cfg(test)]
+mod tests;

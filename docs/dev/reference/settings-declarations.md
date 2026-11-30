@@ -37,11 +37,12 @@ lists every function.
 - **`longshot/settings-host`** (`api::services::settings_host`): the declarations (`decls(keys, pages)`), the rows'
   states (`rows`), the values' texts (`texts`), the renderer's `status`, the changes (`set`, `press`, `putText`,
   `answer`) and the Controls grid's bindings (`binding`, `bindQuestion`, `bind`). Every text is in the menu's language.
-  The engine keeps what each mod read and, at each acquire phase, fires `changed` (the generation moved on) or
-  `rowsChanged` (a row it read moved on) to that mod alone. The mod reads with `useHost` (`longshot/ui`) and never
-  polls. `state()` also gives the declarations' `generation`, `menuOpen` and `upscaler` (`dlss`, `fsr`, `xess` or null:
-  the About page's trademark line goes by it); `decls` returns `{ generation, decls }`. Codes: `closed` (no renderer),
-  `unknown_row`, `fixed`, `off_step`, `taken`, `locked`.
+  The engine keeps what each mod read and, at each acquire phase, fires `changed` (the generation, the menu's open state
+  or the renderer's status moved on: the Output resolution preview's countdown is one) or `rowsChanged` (a row it read
+  moved on) to that mod alone. The mod reads with `useHost` (`longshot/ui`) and never polls. `state()` also gives the
+  declarations' `generation`, `menuOpen` and `upscaler` (`dlss`, `fsr`, `xess` or null: the About page's trademark line
+  goes by it); `decls` returns `{ generation, decls }`. Codes: `closed` (no renderer), `unknown_row`, `fixed`,
+  `off_step`, `taken`, `locked`.
 - **`longshot/mods-host`** (`api::services::mods_host`, over `longshot-game`'s `mods_host`): `tab()` (every mod and its
   page, keybinds, commands, HUD roots, cheats, the permission prompt), `setMods`, `edit(op, args)` and
   `restartToApply()`; events `profileChanged` and `stateChanged`. A safe start is read-only. Codes: `read_only`,
@@ -94,12 +95,13 @@ checks it.
 `system/menu` (`game/mods/menu`) lays the menu out: its tabs, the pages their links open, and their headings and own
 lines (`src/layout.ts`). Every row goes where its declaration's place says, as a player's mod's row does (`view.ts`
 `laidOut`). A link may show only with a row (`shownWith`). It reads the shown page's declarations when the page or the
-generation changes, and its rows and the status with `useHost`: an open menu where nothing changes costs nothing a
-frame. It draws `Tabs` of the tabs, a `Section` for each heading, and for each row a `Toggle`, `Choice`, `Slider`,
-`Button`, `TextInput` or `Text`; a slider whose values are words (Native, Auto) is a `Choice`, and a choice with a
-`verb` a `Choice` and a `Button` on one line; a binding is a line of `Choice`s, `Keybind`s, a `Toggle` and a
-Reset button. A row with a `confirm` asks first; the dialogs' titles and buttons are the mod's (`view.ts` `DIALOG_WORDS`,
-`SWAP_WORDS`). The Mods tab's body is a `Slot` named `mods`.
+generation changes, and its rows and the status with `useHost`: while nothing changes, the menu is not updated (the
+engine still reads the menu's open state and the status each frame, and compares the rows read every quarter second). It
+draws `Tabs` of the tabs, a `Section` for each heading, and for each row a `Toggle`, `Choice`, `Slider`, `Button`,
+`TextInput` or `Text`; a slider whose values are words (Native, Auto) is a `Choice`, and a choice with a `verb` a
+`Choice` and a `Button` on one line; a binding is a line of `Choice`s, `Keybind`s, a `Toggle` and a Reset button. A row
+with a `confirm` asks first; the dialogs' titles and buttons are the mod's (`view.ts` `DIALOG_WORDS`, `SWAP_WORDS`). The
+Mods tab's body is a `Slot` named `mods`.
 
 Its tests (`Longshot.exe mod test game/mods/menu`, run by `cargo test -p modtool` too) hold each page's layout to
 `PLACED`, check every system mod's setting is a row once (or on `NOT_ROWS` with why), and cover the texts, the

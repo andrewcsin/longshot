@@ -32,7 +32,7 @@ struct HosControlGameWatch;   /* (host/control.h) */
    thread, and starts the mods). Once, on the host's main thread, after the RomFS index is read and before the guest's
    first instruction. 1, or 0 when it was made before (a second call does nothing) */
 int game_init(void);
-void game_shutdown(void);                   /* (host/hos_relaunch.c) the host is quitting: the mods' stores written. Any thread */
+void game_shutdown(void);                   /* (host/hos_close.c) the host is quitting: the mods' stores written. Any thread */
 /* The host's sandbox confines the game (1) or not (0): a player's script mod starts only in a confined game, or with
    HOS_SANDBOX=0. Any thread, before or after game_init; not confined until it is called */
 void game_set_confined(int on);
@@ -173,10 +173,9 @@ void game_mods_state(uint32_t *prompt, uint64_t *changed);
 /* (longshot) The engine's own texts (game/strings/<lang>.json): english in lang, else english itself; valid for the run
    (longshot-game engine_text.rs; MkwVkHost.engine_text) */
 const char *game_engine_text(const char *lang, const char *english);
-/* Whether a restart the menu asked goes through the builder: 1 when a mod on waits for a build and the builder that
-   started the game took restart_to_apply over its channel (it builds the game and starts it again: the host exits with
-   0), else 0 (the host starts the game again as before). game/crates/longshot-game rebuild.rs; host/hos_relaunch.c, at
-   the window's close for a restart */
+/* The restart the menu asked, asked of the builder that started the game (the channel's restart op, built first when a
+   mod's code waits for a build): 1 when it took it (it starts the game again once the host has exited with 0), else 0
+   (the host only exits). game/crates/longshot-game rebuild.rs; host/hos_close.c, at the window's close for a restart */
 int game_restart_via_builder(void);
 
 /* ---- files (host/nn_fs.c, host/prompts.c): what the mods replace, and the stand-ins for damaged files. Any thread */

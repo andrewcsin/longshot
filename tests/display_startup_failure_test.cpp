@@ -111,7 +111,7 @@ static unsigned WaitForSingleObject(HANDLE h, unsigned timeout) {
     return WAIT_OBJECT_0;
 }
 static volatile int restart_asked, close_asked;   // (display_sdl.c's: the menu's Restart now and Quit, not asked here)
-static void hos_relaunch_ask() {}
+static void hos_restart_ask() {}
 static void rx_close_asked() {}
 static void hos_window_closed_exit() {}
 static int game_module_first(int, char**) { return 1; }   // (host/hos_main.c: the game module's table, loaded)
@@ -126,7 +126,6 @@ static void driver_cache_room() {}   // (host/hos_main.c: the drivers' shader ca
 static void driver_cache_folder() {}   // (host/hos_main.c: the folder __GL_SHADER_DISK_CACHE_PATH names, made)
 static void driver_env_choose() {}   // (host/hos_main.c: RADV_FORCE_VRS_CONFIG_FILE dropped)
 static void hos_profiling_env() {}   // (host/profiling.c: HOS_PROFILE=1's switches)
-void hos_relaunch_keep_env() {}   // (host/hos_relaunch.c: whether the game was given a stderr, for a restart)
 static int game_mod_tool(int, char**) { return -1; }   // (game/game.h: not the mod tools' command line, the game starts)
 static int game_start_args(int, char**) { return -1; }   // (game/game.h: no test mode's switches here, the game starts)
 static void user_dir_early(int, char**) {}   // (host/hos_main.c: the user folder chosen, for the sandbox)

@@ -15,7 +15,7 @@
 //! builder {"event":"profile_changed"}
 //! ```
 //!
-//! The built-in ops: `hello`, `profile`, `set_mods`, `restart_to_apply`, `cancel`, and the broker's `open`,
+//! The built-in ops: `hello`, `profile`, `set_mods`, `restart`, `cancel`, and the broker's `open`,
 //! `trust`, `perf_send` and `save_download` ([`crate::broker`]), and `mods_watch` (the profile's `mods/` and
 //! `profile.json` watched for the game: `mods_changed` events, [`crate::mods_watch`]), `net_channel` ([`crate::net`])
 //! `reconnect` (the confined game's pads connection made again, or on Windows its files') and `settings_write` (the
@@ -58,7 +58,7 @@ pub const BUILT_IN: [&str; 14] = [
     "hello",
     "profile",
     "set_mods",
-    "restart_to_apply",
+    "restart",
     "cancel",
     "open",
     "trust",
@@ -213,9 +213,9 @@ pub struct Config {
     pub game: Option<PathBuf>,
     /// Asks the player in the builder's own window ([`BuilderCx::confirm`]).
     pub confirm: Arc<dyn Fn(&Confirmation) -> bool + Send + Sync>,
-    /// Set when the game asks to be built again (`restart_to_apply`): the caller reads it once the game has exited,
+    /// Set when the game asks to be started again (`restart`): the caller reads it once the game has exited,
     /// whether or not the serving thread has seen the stream's end (something the game started may hold its end).
-    pub restart: Arc<AtomicBool>,
+    pub restart: RestartAsk,
     /// What the game hands beside its requests (an fd, its process id): the broker's `save_download`.
     pub passed: build_core::channel::Passed,
     /// The control bridge's endpoint (`HOS_CONTROL`), served by the builder once the game said hello
@@ -223,7 +223,41 @@ pub struct Config {
     pub control: Option<PathBuf>,
     /// Any game's `hello` taken, whatever builder's stamp it says (`longshot-builder game`: a developer's tools start
     /// packs and runtimes with whichever builder they have); `false`: only [`Self::builder`]'s ([`stamp_matches`]).
+    /// `longshot-builder game` builds nothing: a `restart` asking a build is a start again as it is there.
     pub any_stamp: bool,
+}
+
+/// What the game asked of its next start (`restart`), once it has exited normally.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Restart {
+    /// Nothing: the game's end is the play's.
+    #[default]
+    No,
+    /// Started again (after the fast check, as any start: `build: false`).
+    Start,
+    /// Built again first, then started (`build: true`: a mod's code waits for a build).
+    Build,
+}
+
+/// The game's `restart`, shared by the serving thread and the caller that waits for the game.
+#[derive(Clone, Debug, Default)]
+pub struct RestartAsk(Arc<std::sync::atomic::AtomicU8>);
+
+impl RestartAsk {
+    /// The game asked `r`.
+    pub fn set(&self, r: Restart) {
+        self.0.store(r as u8, Ordering::SeqCst);
+    }
+
+    /// What the game asked last.
+    #[must_use]
+    pub fn get(&self) -> Restart {
+        match self.0.load(Ordering::SeqCst) {
+            x if x == Restart::Build as u8 => Restart::Build,
+            x if x == Restart::Start as u8 => Restart::Start,
+            _ => Restart::No,
+        }
+    }
 }
 
 /// The hook's answer to one request: its result, or why not (`events` says progress as it goes).
@@ -232,9 +266,9 @@ pub type Hook = dyn Fn(&Request, &BuilderCx, &dyn Fn(Event)) -> Result<Value, Op
 /// What a served game asked of the builder.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Served {
-    /// The game asked to be built again (`restart_to_apply`). The builder builds and starts it again when it then exits
-    /// with status 0 (no exit code of its own).
-    pub restart_requested: bool,
+    /// What the game asked of its next start (`restart`). The builder starts it again (built first for
+    /// [`Restart::Build`]) when it then exits with status 0.
+    pub restart: Restart,
     /// Requests answered.
     pub requests: u32,
 }
@@ -243,7 +277,7 @@ struct Shared {
     out: Mutex<Box<dyn Write + Send>>,
     closed: AtomicBool,
     pending: Mutex<HashMap<u64, Arc<AtomicBool>>>,
-    restart: Arc<AtomicBool>,
+    restart: RestartAsk,
     seen: Mutex<Option<(SystemTime, u64)>>,
     ops: crate::game_ops::GameOps,
     /// `mods_watch` started this run.
@@ -640,14 +674,22 @@ pub fn serve_with(
                 Err(e) => shared.send(&Reply::of(Err(e)).line(Some(id))),
             },
             "message_box" => message_box(&shared, id, &args),
-            "restart_to_apply" if shared.cfg.any_stamp => {
-                // (`longshot-builder game` builds nothing: refused, never taken and then dropped)
-                let why = "longshot-builder game builds nothing: start the game with play to apply the change";
-                shared.send(&Reply::err("refused", why).line(Some(id)));
-            }
-            "restart_to_apply" => {
-                shared.restart.store(true, Ordering::SeqCst);
-                shared.send(&Reply::Ok(json!({})).line(Some(id)));
+            "restart" => {
+                let Some(asked) = args.get("build").map_or(Some(false), Value::as_bool) else {
+                    shared.send(&Reply::err("bad_args", "restart's build is true or false").line(Some(id)));
+                    continue;
+                };
+                // (`longshot-builder game` builds nothing: a build asked there is a start again as it is, its answer
+                // `build: false` and said, so the game says the change waits for a play)
+                let build = asked && !shared.cfg.any_stamp;
+                if asked && !build {
+                    eprintln!(
+                        "longshot-builder: the game asked for a build: `game` builds nothing, so it starts again as it \
+                         is (start it with play to apply the change)"
+                    );
+                }
+                shared.restart.set(if build { Restart::Build } else { Restart::Start });
+                shared.send(&Reply::Ok(json!({ "build": build })).line(Some(id)));
             }
             "cancel" => {
                 let flag = args
@@ -699,7 +741,7 @@ pub fn serve_with(
     }
     shared.closed.store(true, Ordering::SeqCst);
     shared.settings.flush();
-    Served { restart_requested: shared.restart.load(Ordering::SeqCst), requests }
+    Served { restart: shared.restart.get(), requests }
 }
 
 /// The most bytes of the settings file `settings_write` takes (longshot-game builder_link.rs `SETTINGS_MAX`).

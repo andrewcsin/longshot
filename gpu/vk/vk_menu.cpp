@@ -732,7 +732,7 @@ std::string startup_text(const ProgressText& t) {
 const char* menu_dlss_why_text(int why) { return dlss_why_text(why); }
 void menu_redraw() { menu_refresh = true; }
 const char* menu_version() { return LONGSHOT_VERSION; }
-/// (as the restart question's Restart now: the window closes, then the game starts again, host/hos_relaunch.c)
+/// (as the restart question's Restart now: the window closes, then the builder starts the game again, host/hos_close.c)
 void menu_restart_game() {
     logf("menu: restart");
     open_now = false;

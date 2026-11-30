@@ -10,8 +10,9 @@
 //!   resolved through `launcher-instance.json` beside this program ([`resolve_profile`]).
 //! - build_driver::play::ensure_built, as `build` runs it: current, the game at once; else a build first (its events
 //!   on stdout as `build`'s are), quietly when it is short, with a box while it goes on when it is not.
-//! - The game asks over its channel (`restart_to_apply`, build_driver::channel: it needs a build, a mod's code) and
-//!   exits normally: an update, then the game again with the same arguments, a few times in a row at most.
+//! - The game asks over its channel to be started again (`restart`, build_driver::channel: the menu's Restart now) and
+//!   exits normally: the game again with the same arguments, through the fast check; built first when it asked for a
+//!   build (a mod's code), a few builds in a row at most.
 //! - No copy in the profile: a message (run Easy Setup, or `build --profile <dir> --game <file>` once), exit status
 //!   [`NOT_BUILT`] (a file picker comes with the builder's own windows).
 //!
@@ -452,7 +453,13 @@ impl Host for Player<'_> {
         true
     }
 
-    fn start(&mut self, program: &Path, args: &[String], profile: &Path) -> std::io::Result<play::Started> {
+    fn start(
+        &mut self,
+        program: &Path,
+        args: &[String],
+        profile: &Path,
+        again: bool,
+    ) -> std::io::Result<play::Started> {
         let mut c = std::process::Command::new(program);
         let format = crate::output::chosen().format();
         let indexed = program.parent().and_then(|folder| {
@@ -474,6 +481,12 @@ impl Host for Player<'_> {
             // (the mod store: the profile's mods from sources, read through their records; the sandbox reads it)
             .env(play::MOD_STORE_VAR, build_driver::layout::cache_root(build_driver::env_os).join("mods"))
             .envs(self.env.iter().map(|(k, v)| (k, v)));
+        // (a restart the game asked for: not a Safe start again, nor --set's settings, which were the first start's)
+        if again {
+            for var in play::ONE_OFF_VARS {
+                c.env_remove(var);
+            }
+        }
         if managed {
             c.env("LONGSHOT_LAUNCHER_STARTUP", "1");
         } else {
@@ -552,7 +565,7 @@ impl Host for Player<'_> {
                 return Err(e);
             }
         };
-        let restart = channel.is_some_and(GameChannel::end);
+        let restart = channel.map_or(build_driver::channel::Restart::No, GameChannel::end);
         if let Some((pid, watch)) = run {
             let paths = crate::after::paths(&crate::after::folder_of(program), profile);
             crate::after::after_game(&paths, pid, started, status, watch.oom());
@@ -638,24 +651,26 @@ pub(crate) struct GameChannel {
     /// The game's ends, until it is started.
     pub(crate) child: Option<build_core::channel::ChildEnd>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// Set by the serving thread at `restart_to_apply` (read here, not from its end, which may not come).
-    restart: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Set by the serving thread at `restart` (read here, not from its end, which may not come).
+    restart: build_driver::channel::RestartAsk,
     served: std::sync::mpsc::Receiver<build_driver::channel::Served>,
     /// The game's process id, set once it is started (the broker's `save_download` on Windows).
     pub(crate) passed: build_core::channel::Passed,
 }
 
 impl GameChannel {
-    /// The game ended: nothing more is served. Whether it asked to be built again (`restart_to_apply`).
-    pub(crate) fn end(self) -> bool {
+    /// The game ended: nothing more is served. What it asked of its next start (`restart`).
+    pub(crate) fn end(self) -> build_driver::channel::Restart {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         drop(self.child);
         // (the thread ends with the game's end of the pipe, which closed with it; one that something else holds open is
         // left, not waited for long. The restart is the shared flag's either way)
         let _ = self.served.recv_timeout(std::time::Duration::from_millis(500));
-        let restart = self.restart.load(std::sync::atomic::Ordering::SeqCst);
-        if restart {
-            crate::output::log("the game asked to be built again");
+        let restart = self.restart.get();
+        match restart {
+            build_driver::channel::Restart::Build => crate::output::log("the game asked to be built again"),
+            build_driver::channel::Restart::Start => crate::output::log("the game asked to be started again"),
+            build_driver::channel::Restart::No => {}
         }
         restart
     }
@@ -701,7 +716,7 @@ pub(crate) fn open_channel(
         game: Path::new(cmd.get_program())
             .parent()
             .map(|d| if d.file_name().is_some_and(|n| n == "bin") { d.parent().unwrap_or(d) } else { d }.to_path_buf()),
-        restart: Arc::default(),
+        restart: build_driver::channel::RestartAsk::default(),
         passed: build_core::channel::Passed::default(),
         // (the control bridge's endpoint, the builder's: HOS_CONTROL as the game would be given it; the game is told
         // to take its clients from the channel and listen nowhere itself)

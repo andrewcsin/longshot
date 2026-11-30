@@ -392,8 +392,9 @@ namespaces, or the step's error), and the game starts without them (`LONGSHOT_SA
 game's held text). Only when the trial made the whole namespace is the game's own child given the plan. The game takes
 the private folders as in place only when `/proc/self/mountinfo` shows their tmpfs on every hidden folder.
 
-**A restart** from the Insert menu is the builder's (`restart_to_apply`): the sandboxed game runs no program, not even
-itself again, so the builder starts a new run, which makes its private folders afresh.
+**A restart** from the Insert menu is the builder's (the channel's `restart`, [build](build.md#building-again-for-the-game)):
+the game, sandboxed or not, runs no program, not even itself again, so the builder starts a new run, which makes its
+private folders afresh.
 
 **What stays open with them**: a socket outside `/run`, `/tmp` and the runtime folder (in your home folder: an ssh
 ControlMaster's, gpg-agent's when there is no runtime folder), and below ABI 6 the abstract sockets (X11's, an old
@@ -615,7 +616,7 @@ other processes' named objects. To be checked by a run, each with the log's `san
 | **WASAPI output** | should work | sound plays, the output device can be changed |
 | **The Steam overlay, Steam Input**, other injected overlays (Discord's, RTSS, the NVIDIA overlay) | they are injected into the process Steam started (the builder), may not follow into the game, and talk to their host through named objects a container cannot see | the overlay opens; Steam Input's layout applies to the builder's pads |
 | **A crash's minidump** (`HOS_CRASH_MINIDUMP`) | the builder writes it from outside; the game's exception address is the game's | `bug-reports\local-only\<record>.dmp` and its `.outcome.txt` after `HOS_CRASH_TEST` |
-| **A restart from the Insert menu** | the builder starts the game again (`restart_to_apply`): the confined game starts no process (`PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`), and a builder that does not take it leaves the game only exiting | the restart comes back, still confined (`sandbox: in the AppContainer`) |
+| **A restart from the Insert menu** | the builder starts the game again (the channel's `restart`): the game starts no process (`PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`), and a builder that does not take it leaves the game only exiting | the restart comes back, still confined (`sandbox: in the AppContainer`) |
 | **The control bridge** (`HOS_CONTROL`, development only) | the builder serves it ([control-bridge](control-bridge.md)) | `dev.py` tools that use it |
 
 The Test Farm's sandbox check (#544's AppContainer) is where these are settled: one run on each GPU vendor with a script

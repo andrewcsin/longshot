@@ -380,11 +380,15 @@ it reads none, in one `info` event; a few file reads, no hashing, no network:
 
 ### Building again for the game
 
-A game that needs a build (the Mods tab turned on a mod with code) says `restart_to_apply` over
-[its channel](#the-games-channel-to-its-builder) and exits normally (0). The builder that started it, told so, then
-updates the game folder and starts the game again with the same arguments, at most 3 times in a row; the fourth ask is
-said and the game's exit status is the builder's. A game that asked and then ended with another status (a crash) is not
-started again. There is no exit code for it.
+A restart is the builder's: the game never starts a process of itself. The Insert menu's Restart now (and the control
+bridge's `relaunch`) says `restart` over [its channel](#the-games-channel-to-its-builder) and exits normally (0); the
+builder that started it, told so, starts the game again with the same arguments, through the fast check as any start.
+`args.build` true (the Mods tab turned on a mod with code, or the Get mods page changed one) has it update the game
+folder first, at most 3 builds in a row (a restart without a build starts the count again); the fourth ask is said and
+the game's exit status is the builder's. A game that asked and then ended with another status (a crash) is not started
+again. `longshot-builder game` builds nothing: it starts the game again as it is, and answers a build asked with
+`build: false`, so the game's log says the change waits for a play. A builder that does not take the restart (no
+answer, a refusal) leaves the game to exit. There is no exit code for it.
 
 ### The mod command
 
@@ -425,10 +429,10 @@ inherits (`build_core::channel`):
 
 The game's side is `host/builder_channel.{h,c}` (and the game's Rust client, `game/crates/longshot-game/src/builder_link.rs`,
 which `bc_take` hands the ends to): at its start, right after the hand-over has read the
-variable, `bc_claim` makes the ends non-inheritable (Linux: refusing anything that is not one `SOCK_SEQPACKET` socket) (so nothing the game starts has them, its own restart included)
-and takes the variable out of its environment; `bc_open` later says `hello` on them, skipping an event that comes before
-the answer. No game feature opens it yet. The builder serves it on a thread while the game runs
-(`build_driver::channel`); when the game exits, it reads whether the game asked for `restart_to_apply` at once, and
+variable, `bc_claim` makes the ends non-inheritable (Linux: refusing anything that is not one `SOCK_SEQPACKET` socket) (so nothing the game starts has them)
+and takes the variable out of its environment; `bc_take` later hands them to the Rust client, which says `hello` and
+holds the channel for the run. The builder serves it on a thread while the game runs
+(`build_driver::channel`); when the game exits, it reads whether the game asked for a `restart` at once, and
 waits at most half a second for the thread (a process the game started that kept an end would hold it). It serves
 nothing else and nobody else.
 
@@ -437,20 +441,20 @@ fetching a URL, no adding a source), and trust is never granted over it: an op t
 window of the builder's own (`ui::Ui::confirm`, `BuilderCx::confirm`: Enter, Escape, closing it and any key in its first
 0.4 s decline; only a click on Accept accepts; with no window possible it says so, `confirm_declined`, and declines).
 
-Every message is a frame of `build_core::frame`'s format (the game's side builds the same file: `builder_link.rs`'s `frame`;
-the C client `host/builder_channel.h` has its own copy, held to the same vectors): an 8-byte header (`u16` type, `u16` flags, `u32` the payload's length,
-little-endian), then at most 16 KiB. The channel takes one type, `BUILDER_JSON` (14, `BC_JSON`; outside the types of the builder's
+Every message is a frame of `build_core::frame`'s format (the game's side builds the same file: `builder_link.rs`'s
+`frame`): an 8-byte header (`u16` type, `u16` flags, `u32` the payload's length,
+little-endian), then at most 16 KiB. The channel takes one type, `BUILDER_JSON` (14; outside the types of the builder's
 other connections, 1 to 13, which refuse it): the game's requests plain, the builder's replies and events with the reply bit (`0x8000`). Its
 payload is one JSON message (a line's text, with no newline). A message over 16 KiB goes as a run of frames, each but
-the last with the flag `MORE` (`0x0001`, `BC_MORE`; no other flag is taken), joined up to 1 MiB. On Linux a frame is one
+the last with the flag `MORE` (`0x0001`; no other flag is taken), joined up to 1 MiB. On Linux a frame is one
 datagram, and an fd may travel beside it (`SCM_RIGHTS`, at most one: `build_core::channel::send_with_fd` and
-`recv_with_fd`; nothing sends one yet, and the C client closes what comes); on Windows a frame is read off the byte
+`recv_with_fd`); on Windows a frame is read off the byte
 stream as its header then its payload. A frame that breaks the rules (another type, the reply bit the wrong way, another
 flag, a length that is not what came, a datagram cut) or a message over 1 MiB closes the channel. The messages:
 
 ```text
 game    {"id":1,"op":"hello","v":1}
-builder {"id":1,"ok":true,"result":{"v":1,"builder":"<stamp>","ops":["hello","profile","set_mods","restart_to_apply","cancel", ...]}}
+builder {"id":1,"ok":true,"result":{"v":1,"builder":"<stamp>","ops":["hello","profile","set_mods","restart","cancel", ...]}}
 game    {"id":2,"op":"set_mods","args":{"mods":[{"id":"a","on":false}]}}
 builder {"id":2,"ok":true,"result":{}}
 builder {"id":3,"ok":false,"code":"refused","text":"..."}
@@ -461,7 +465,8 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
 - The first request is `hello` (`v` the version the game speaks, 1; `id` optional): its answer has the version, the
   builder's stamp and `ops`, the built-in ops and the ones the hook serves.
 - Built in: `hello`; `profile` (the folder, and `name`, `color`, `version`, `game`, `start_slot`, `upscalers`, `mods`);
-  `set_mods`; `restart_to_apply` (the builder notes it; the game then exits normally and the builder builds again, [as above](#building-again-for-the-game); `longshot-builder game`, which builds nothing, refuses it); `cancel` (`args.id`: stops that
+  `set_mods`; `restart` (`args.build`, true or false: the builder notes it and answers `build`, whether it builds first;
+  the game then exits normally and the builder starts it again, [as above](#building-again-for-the-game)); `cancel` (`args.id`: stops that
   pending request, which answers `cancelled`; the answer says whether one was pending); `open` (`args.what` alone: a link
   or a log or bug report's file or folder, opened on the desktop by the rule of
   [sandbox.md](sandbox.md#what-the-builder-does-for-the-game), `build_driver::game_ops`: `refused`, `busy` within a second of the last, or

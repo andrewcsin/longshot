@@ -155,9 +155,8 @@ void game_shutdown(void) {}   /* (game/game.h: no mods here) */
 void hos_net_finish(void) {}   /* (host/net_link.c: no network link here) */
 /* CLOSE_FINISH */
 /* CONTROL_QUIT */
-static int relaunch_asked = 1;
-static void relaunch(void) { assert(marker == NO_FILE && !ready); }
-static int via_builder;   /* (game/game.h: 1 when the builder took restart_to_apply over its channel, 0: none) */
+static int restart_asked = 1;
+static int via_builder;   /* (game/game.h: 1 when the builder took the restart over its channel, 0: not) */
 int game_restart_via_builder(void) { return via_builder; }
 /* WINDOW_EXIT */
 static int game_argc;

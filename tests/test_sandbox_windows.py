@@ -104,12 +104,8 @@ static void note(void) {
 /* a player's report (Windows 11): the .nup's read grant failed with error 5, which ended the start with nup_moved: the
    builder opens the .nup and passes its handle */
 static void handles_and_failures(void) {
-    char t[24];
     uint64_t h = 0;
-    CHECK("nup handle: written", sbxw_handle_text(0x1a4, t, sizeof t) && !strcmp(t, "0x1a4"));
-    CHECK("nup handle: read back", sbxw_handle_parse(t, &h) && h == 0x1a4);
-    CHECK("nup handle: 0, a low bit, past 32 bits refused",
-          !sbxw_handle_text(0, t, sizeof t) && !sbxw_handle_text(0x1a5, t, sizeof t) && !sbxw_handle_text(1ull << 32, t, sizeof t));
+    CHECK("nup handle: read", sbxw_handle_parse("0x1a4", &h) && h == 0x1a4);
     CHECK("nup handle: not hex, empty, too long, a low bit refused",
           !sbxw_handle_parse("1a4", &h) && !sbxw_handle_parse("0x", &h) && !sbxw_handle_parse("0x1a4g", &h) &&
           !sbxw_handle_parse("0x100000000", &h) && !sbxw_handle_parse("0x1a6", &h) && !sbxw_handle_parse("0x0", &h) &&
@@ -297,9 +293,10 @@ def main():
     bad = [l for l in lines if l.startswith("FAIL")]
     if bad or out.returncode:
         raise SystemExit("FAIL: " + "; ".join(bad or ["the driver ended with %d" % out.returncode]))
-    # (39 checks and the driver's last line now: the handle's text and the pipes' framing are the Rust builder link's, game/crates/longshot-game's
-    # builder_link/slots.rs and its unit tests, no longer this driver's C)
-    if len(lines) < 40:
+    # (37 checks and the driver's last line now: the pipes' framing is the Rust builder link's, game/crates/longshot-game's
+    # builder_link/slots.rs and its unit tests, and the .nup handle's text the builder's (sandbox_windows.rs handle_text),
+    # no longer this driver's C)
+    if len(lines) < 38:
         raise SystemExit("FAIL: only %d checks ran" % len(lines))
     test_source()
     syntax = test_mingw()

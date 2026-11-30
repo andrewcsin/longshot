@@ -1089,9 +1089,10 @@ fn version_line(pack: &[u8]) -> String {
 /// it, for tools and tests that run a game folder's program with arguments of their own (dev.py, the checks): the game
 /// refuses any other start. Its channel is a play's, every op served ([`game_channel`]) for the profile
 /// `LONGSHOT_PROFILE` names, which it needs; any builder's game is taken. Ended with the builder; its status is this
-/// one's. It builds nothing, so the game's `restart_to_apply` is refused (start it with `play` to apply a change that
-/// needs a build). `--wait-for-debugger`: the game waits at its first line for a debugger (LONGSHOT_WAIT_FOR_DEBUGGER), its
-/// process id said on stderr.
+/// one's. The game's `restart` (the menu's Restart now, the control bridge's relaunch) starts it again with the same
+/// arguments once it has exited normally; it builds nothing, so a restart asking for a build starts it again as it is
+/// (start it with `play` to apply a change that needs a build). `--wait-for-debugger`: the game waits at its first line
+/// for a debugger (LONGSHOT_WAIT_FOR_DEBUGGER), its process id said on stderr, at each start.
 fn game_cmd(args: &[String]) -> ExitCode {
     let wait = args.first().is_some_and(|a| a == "--wait-for-debugger");
     let args = &args[usize::from(wait)..];
@@ -1099,31 +1100,46 @@ fn game_cmd(args: &[String]) -> ExitCode {
         eprintln!("usage: longshot-builder game [--wait-for-debugger] <game process> [<its arguments>...]");
         return ExitCode::from(2);
     };
-    let mut cmd = std::process::Command::new(program);
-    cmd.args(rest);
-    if wait {
-        cmd.env(build_driver::play::WAIT_FOR_DEBUGGER_VAR, "1");
-    }
-    let mut channel = match game_channel(&mut cmd) {
-        Ok(c) => c,
-        Err(why) => {
-            eprintln!("longshot-builder: {why}");
-            return ExitCode::from(2);
-        }
-    };
-    let status = build_core::run_game_with(&mut cmd, &mut |pid| {
-        channel.child = None;
-        channel.passed.pid.store(pid, std::sync::atomic::Ordering::SeqCst);
+    loop {
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(rest);
         if wait {
-            eprintln!("longshot-builder: the game is process {pid}, waiting for a debugger to attach");
+            cmd.env(build_driver::play::WAIT_FOR_DEBUGGER_VAR, "1");
         }
-    });
-    let _ = channel.end();
+        let mut channel = match game_channel(&mut cmd) {
+            Ok(c) => c,
+            Err(why) => {
+                eprintln!("longshot-builder: {why}");
+                return ExitCode::from(2);
+            }
+        };
+        let status = build_core::run_game_with(&mut cmd, &mut |pid| {
+            channel.child = None;
+            channel.passed.pid.store(pid, std::sync::atomic::Ordering::SeqCst);
+            if wait {
+                eprintln!("longshot-builder: the game is process {pid}, waiting for a debugger to attach");
+            }
+        });
+        let restart = channel.end();
+        if let Some(code) = game_ended(&status, restart, program) {
+            return code;
+        }
+    }
+}
+
+/// What `game` does once the game it started ended: start it again (`None`) after it asked for a restart and exited
+/// normally (a game that asked and then crashed is not started again), else end with its status.
+fn game_ended(
+    status: &std::io::Result<std::process::ExitStatus>,
+    restart: build_driver::channel::Restart,
+    program: &str,
+) -> Option<ExitCode> {
     match status {
-        Ok(s) => ExitCode::from(s.code().map_or(1, |c| c as u8)),
+        Ok(s) if s.success() && restart != build_driver::channel::Restart::No => None,
+        Ok(s) => Some(ExitCode::from(s.code().map_or(1, |c| c as u8))),
         Err(e) => {
             eprintln!("longshot-builder: {program} could not be started: {e}");
-            ExitCode::FAILURE
+            Some(ExitCode::FAILURE)
         }
     }
 }
@@ -1287,6 +1303,24 @@ mod drive_error_tests;
 
 #[cfg(test)]
 mod tests {
+    /// `game` starts the game again only after a restart it asked for and a normal exit.
+    #[cfg(unix)]
+    #[test]
+    fn game_starts_the_game_again_only_after_a_restart_and_a_normal_exit() {
+        use build_driver::channel::Restart;
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::{ExitCode, ExitStatus};
+        let raw = |w: i32| -> std::io::Result<ExitStatus> { Ok(ExitStatus::from_raw(w)) };
+        let code = |c: Option<ExitCode>| format!("{c:?}");
+        assert!(game_ended(&raw(0), Restart::Start, "g").is_none(), "asked and exited: again");
+        assert!(game_ended(&raw(0), Restart::Build, "g").is_none(), "a build asked: again, as it is");
+        assert_eq!(code(game_ended(&raw(0), Restart::No, "g")), code(Some(ExitCode::from(0))), "no restart: the end");
+        assert_eq!(code(game_ended(&raw(3 << 8), Restart::Start, "g")), code(Some(ExitCode::from(3))), "asked, then 3");
+        assert_eq!(code(game_ended(&raw(11), Restart::Start, "g")), code(Some(ExitCode::from(1))), "asked, crashed");
+        let failed: std::io::Result<ExitStatus> = Err(std::io::Error::other("no"));
+        assert_eq!(code(game_ended(&failed, Restart::Start, "g")), code(Some(ExitCode::FAILURE)));
+    }
+
     use super::*;
 
     /// The ops a served channel's `hello` (with `stamp`) names, sorted; `Err` its refusal.

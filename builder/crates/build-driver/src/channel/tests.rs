@@ -24,7 +24,7 @@ fn profile(name: &str) -> (PathBuf, Config) {
         confirm: Arc::new(|_| false),
         builder: "test-builder".into(),
         game: None,
-        restart: Arc::default(),
+        restart: Default::default(),
         passed: Default::default(),
         control: None,
         any_stamp: false,
@@ -131,7 +131,7 @@ fn hello_answers_the_version_the_builder_and_the_ops() {
             "hello",
             "profile",
             "set_mods",
-            "restart_to_apply",
+            "restart",
             "cancel",
             "open",
             "trust",
@@ -319,27 +319,44 @@ fn a_message_box_s_text_is_checked() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// `restart` is noted for the game's end: a build first when it asks one, else a start again; a bad `build` refused.
 #[test]
-fn restart_to_apply_is_noted() {
-    let (d, cfg) = profile("restart");
+fn restart_is_noted_with_or_without_a_build() {
+    for (args, want) in
+        [(r#"{"build":true}"#, Restart::Build), (r#"{"build":false}"#, Restart::Start), ("{}", Restart::Start)]
+    {
+        let (d, cfg) = profile("restart");
+        let mut g = Game::plain(cfg);
+        g.hello();
+        let r = g.ask(&format!(r#"{{"id":2,"op":"restart","args":{args}}}"#));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["result"]["build"], want == Restart::Build);
+        assert_eq!(g.end(), Served { restart: want, requests: 2 });
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    let (d, cfg) = profile("restart-bad");
     let mut g = Game::plain(cfg);
     g.hello();
-    assert_eq!(g.ask(r#"{"id":2,"op":"restart_to_apply"}"#)["ok"], true);
-    assert_eq!(g.end(), Served { restart_requested: true, requests: 2 });
+    assert_eq!(g.ask(r#"{"id":2,"op":"restart","args":{"build":"yes"}}"#)["code"], "bad_args");
+    assert_eq!(g.end().restart, Restart::No);
     std::fs::remove_dir_all(d).unwrap();
 }
 
-/// `longshot-builder game` (any game's hello) builds nothing: restart_to_apply is refused there, never taken and dropped.
+/// `longshot-builder game` (any game's hello) builds nothing: a `restart` asking a build is taken as a start again
+/// as it is, its answer saying so (`build: false`).
 #[test]
-fn restart_to_apply_is_refused_by_the_game_command() {
-    let (d, mut cfg) = profile("restart-game");
-    cfg.any_stamp = true;
-    let mut g = Game::plain(cfg);
-    g.hello();
-    let r = g.ask(r#"{"id":2,"op":"restart_to_apply"}"#);
-    assert_eq!(r["code"], "refused", "{r}");
-    assert!(!g.end().restart_requested);
-    std::fs::remove_dir_all(d).unwrap();
+fn the_game_command_serves_restart_without_a_build() {
+    for args in [r#"{"build":true}"#, r#"{"build":false}"#] {
+        let (d, mut cfg) = profile("restart-game");
+        cfg.any_stamp = true;
+        let mut g = Game::plain(cfg);
+        g.hello();
+        let r = g.ask(&format!(r#"{{"id":2,"op":"restart","args":{args}}}"#));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["result"]["build"], false);
+        assert_eq!(g.end().restart, Restart::Start);
+        std::fs::remove_dir_all(d).unwrap();
+    }
 }
 
 #[test]

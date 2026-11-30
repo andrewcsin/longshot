@@ -77,7 +77,7 @@ static inline const char *sbxw_access_name(int a) {
 }
 static inline int sbxw_access_is_file(int a) { return a == SBXW_FILE_RW || a == SBXW_FILE_READ; }
 /* ---- the confined game's environment, set by the builder ---- */
-#define SBXW_NUP_HANDLE_ENV "LONGSHOT_NUP_HANDLE"       /* (the .nup's handle the builder opened: sbxw_handle_text) */
+#define SBXW_NUP_HANDLE_ENV "LONGSHOT_NUP_HANDLE"       /* (the .nup's handle the builder opened: sbxw_handle_parse) */
 #define SBXW_NEEDS_ENV "LONGSHOT_SANDBOX_NEEDS"         /* (what the confined game must read, probed first: sbxw_needs_next) */
 
 /* ---- what the confined side reads of LONGSHOT_SANDBOX_NOTE ----
@@ -99,11 +99,6 @@ static inline int sbxw_note_line_ok(const char *line, size_t n) {
    may read but not re-permission (error 5 at its grant) still plays confined. The index's own checks (the .nup's size and
    its TOC's SHA-256) still say whether it is the one the game was built from. A value that is not a handle's (0, a low bit
    set, more than 8 hex digits) is refused, and the game opens the .nup by its path as before */
-static inline int sbxw_handle_text(uint64_t h, char *out, size_t cap) {
-    if (!h || (h & 3) || h >> 32) return 0;
-    const int n = snprintf(out, cap, "0x%llx", (unsigned long long)h);
-    return n > 0 && (size_t)n < cap;
-}
 static inline int sbxw_handle_parse(const char *s, uint64_t *h) {
     if (!s || s[0] != '0' || (s[1] != 'x' && s[1] != 'X') || !s[2]) return 0;
     uint64_t v = 0;

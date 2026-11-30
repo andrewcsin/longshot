@@ -51,7 +51,6 @@ static char said[SBXW_NOTE_MAX + 1024];
 static size_t said_n;
 
 int hos_sandbox_confined(void) { return confined; }
-int hos_sandbox_network_closed(void) { return network_closed; }
 int hos_sandbox_lets_scripts(void) { return confined && network_closed; }   /* (a container reaches no other process's service) */
 const char *hos_sandbox_held_why(void) {
     return confined && network_closed ? ""

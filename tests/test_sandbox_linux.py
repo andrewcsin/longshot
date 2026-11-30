@@ -126,7 +126,6 @@ const char *hos_user_dir;   /* (host/nn_fs.c's: the user folder main() chose bef
 /* (host/nn_fs.c's: the profile's saves/, chosen and made before the sandbox; T_SAVE_DIR here, made by the case) */
 const char *hos_save_dir_chosen(void) { return getenv("T_SAVE_DIR") && *getenv("T_SAVE_DIR") ? getenv("T_SAVE_DIR") : NULL; }
 int hos_sandbox_confined(void);
-int hos_sandbox_network_closed(void);
 int hos_sandbox_lets_scripts(void);
 
 DWORD GetModuleFileNameA(HMODULE m, LPSTR out, DWORD cap) {
@@ -249,7 +248,7 @@ long sbx_test_syscall(long nr, ...) {
 int main(int argc, char **argv) {
     hos_user_dir = getenv("T_USER_DIR");
     const int r = hos_sandbox_start(argc, argv);
-    printf("result %d confined %d net %d\n", r, hos_sandbox_confined(), hos_sandbox_network_closed());
+    printf("result %d confined %d\n", r, hos_sandbox_confined());
     printf("scripts %d\n", hos_sandbox_lets_scripts());
     printf("held %s\n", hos_sandbox_held_why());
     printf("mesa %s\n", getenv("MESA_SHADER_CACHE_DIR") ? getenv("MESA_SHADER_CACHE_DIR") : "-");
@@ -587,21 +586,21 @@ def test_apply(cc, tmp_root):
     # ABI 9, confined by the builder: seccomp alone, mods' network the builder's, scripts let
     rules, said, info, _ = apply(exe, fresh(), trust=True, extra=by)
     check(not rules and not info["ruleset"] and not info["restrict"], "the game adds no Landlock rule of its own: %r" % rules)
-    check(info["result"] == "0 confined 1 net 1" and info["scripts"] == ["1"] and info["seccomp"], "ABI 9: confined, scripts let")
+    check(info["result"] == "0 confined 1" and info["scripts"] == ["1"] and info["seccomp"], "ABI 9: confined, scripts let")
     check(any("confined by the builder (Landlock ABI 9)" in s for s in said), "said: the builder confined it")
     # the builder's word without the kernel's: files open, seccomp, scripts held
     rules, said, info, _ = apply(exe, fresh(), trust=True, extra={"LONGSHOT_SANDBOX_BY_BUILDER": "9"})
-    check(info["result"] == "0 confined 0 net 1" and info["scripts"] == ["0"] and not info["restrict"],
+    check(info["result"] == "0 confined 0" and info["scripts"] == ["0"] and not info["restrict"],
           "the builder's word alone is never taken: files open, the network closed, scripts held")
     # no word from the builder: the same, and strict refuses
     rules, said, info, _ = apply(exe, fresh(), trust=True)
-    check(info["result"] == "0 confined 0 net 1" and not rules, "not confined by the builder: files open, seccomp")
+    check(info["result"] == "0 confined 0" and not rules, "not confined by the builder: files open, seccomp")
     rules, said, info, _ = apply(exe, fresh(), trust=True, sandbox="strict")
     check(info["result"].startswith("-1"), "HOS_SANDBOX=strict refuses a game whose files the builder did not confine")
     # below ABI 9: scripts only with the private folders, as the kernel shows them
     rules, said, info, _ = apply(exe, fresh(), abi=8, trust=True, extra=dict(by, LONGSHOT_SANDBOX_PRIVATE="6 1",
                                                                              LONGSHOT_SANDBOX_BY_BUILDER="8"))
-    check(info["result"] == "0 confined 1 net 1" and info["scripts"] == ["0"] and info["held"] and info["held"][0],
+    check(info["result"] == "0 confined 1" and info["scripts"] == ["0"] and info["held"] and info["held"][0],
           "ABI 8 without the private folders: confined, a player's script held with the builder's reason (%r)" % info["held"])
     tmp = fresh()
     home, user, game, run_dir = layout(tmp, trust=True)
@@ -615,7 +614,7 @@ def test_apply(cc, tmp_root):
           "ABI 8 with the private folders the kernel shows: scripts let (%r)" % said)
     # a restart: the network closed already, no second filter
     rules, said, info, _ = apply(exe, fresh(), trust=True, extra=dict(by, T_KERNEL_CONFINED="1"))
-    check(info["result"] == "0 confined 1 net 1" and not info["seccomp"], "a restart: the filter of the run before kept")
+    check(info["result"] == "0 confined 1" and not info["seccomp"], "a restart: the filter of the run before kept")
     # no Landlock, strict
     rules, said, info, _ = apply(exe, fresh(), abi=0, sandbox="strict")
     check(info["result"].startswith("-1"), "HOS_SANDBOX=strict without Landlock refuses to start")

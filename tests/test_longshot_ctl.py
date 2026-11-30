@@ -7,7 +7,6 @@ Linux uses a Unix socket; Windows uses the named pipe.
 python -I -B tests/test_longshot_ctl.py [--source-root OTHER_CHECKOUT]
 """
 import argparse
-import calendar
 import importlib.util
 import json
 import os
@@ -16,7 +15,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import types
 import unittest
 from pathlib import Path
 
@@ -103,9 +101,12 @@ if os.name == "nt":   # a named pipe, through ctypes: one synchronous handle a c
         def flush_and_exit(self):
             k.FlushFileBuffers(self.h)   # (the reply read before the process and its pipe go)
             os._exit(0)
-        def flush_and_relaunch(self):
+        def flush_and_relaunch(self):   # (as the builder: the game again behind the same process, its pipe made again)
             k.FlushFileBuffers(self.h)
-            os.execv(sys.executable, [sys.executable, "-I"] + sys.argv)   # (a new process; this one goes, its pipe with it)
+            k.CloseHandle(self.h)
+            global started
+            started = time.monotonic()
+            log.write(json.dumps({"cmd": "_start", "control": path, "argv": sys.argv[1:]}) + "\n")
     def accept():
         h = k.CreateNamedPipeW(name, 3, 0, 255, 65536, 65536, 0, None)   # (duplex, byte mode, waiting)
         if not k.ConnectNamedPipe(h, None) and ctypes.get_last_error() != 535:   # ERROR_PIPE_CONNECTED
@@ -126,7 +127,7 @@ else:
         def flush_and_exit(self):
             os.unlink(path)
             os._exit(0)
-        def flush_and_relaunch(self):   # (as the game: the socket let go of, then this process again, the same pid)
+        def flush_and_relaunch(self):   # (as the builder: the socket let go of, then the game again, the same pid)
             srv.close()
             os.unlink(path)
             os.execv(sys.executable, [sys.executable, "-I"] + sys.argv)
@@ -255,9 +256,10 @@ def serve(f):
         elif cmd == "relaunch":
             f.write((json.dumps(dict(r, relaunching=True)) + "\n").encode())
             time.sleep(0.2)   # (the client has the reply before the stand-in goes, as the game's flush sees to)
-            if os.environ.get("FAKE_RELAUNCH_EXIT"):   # (a restart that fails: the game only exits, as hos_relaunch.c logs)
+            if os.environ.get("FAKE_RELAUNCH_EXIT"):   # (a restart not taken: the game only exits, as hos_close.c logs)
                 f.flush_and_exit()
             f.flush_and_relaunch()
+            return
         elif cmd == "release":
             r.update(released=2)
         elif cmd == "saves":
@@ -391,8 +393,7 @@ class GamescopeAndFaults(unittest.TestCase):
             with mock.patch.dict(b.os.environ, caller, clear=True), \
                     mock.patch.object(b, "gamescope_plan", return_value=(["/usr/bin/gamescope", "--"], None)), \
                     mock.patch.object(b.subprocess, "Popen", side_effect=popen), \
-                    mock.patch.object(b, "wait_ready", ready), mock.patch.object(b, "terminate_child"), \
-                    mock.patch.object(b, "relaunched_game", return_value=None):
+                    mock.patch.object(b, "wait_ready", ready), mock.patch.object(b, "terminate_child"):
                 self.assertEqual(b.supervise(run), 0)
         self.assertEqual([a for a, _ in envs], ["/usr/bin/gamescope", "longshot"])
         self.assertEqual(envs[0][1]["SDL_VIDEO_DRIVER"], "x11")
@@ -721,28 +722,20 @@ class Sessions(unittest.TestCase):
         self.assertIsNone(attached.request("status")["game"])
         self.assertEqual(len(ctl(*args, "status", check=0).stdout.splitlines()), 1)
 
-    def test_the_session_follows_a_relaunch(self):
-        """relaunch in a run: the manifest names the game started again (Windows: a new process, the stand-in's execv;
-        Linux: the same pid, execve), the supervisor watches it, and show and stop go on with it"""
+    def test_the_session_goes_on_through_a_relaunch(self):
+        """relaunch in a run: the builder starts the game again behind the process the run watches (the stand-in: the same
+        pid), so the supervisor, show and stop go on with it as they were"""
         session = self.start(profile="test")
         time.sleep(0.5)   # (the client takes a status for the new game's when its uptime is no longer than the wait: an old one
         #                   asked within 50 ms of its start would pass for it)
         before = session.info()
         args = ("--run", str(session.folder))
         st = json.loads(ctl("--json", *args, "relaunch", "--timeout", "30", check=0).stdout)
-        self.assertEqual(st["session"], "followed" if WINDOWS else "same-process")
+        self.assertTrue(st["ok"])
         after = session.info()
-        self.assertEqual(after["relaunch"]["state"], st["session"])
-        self.assertEqual(after["relaunch"]["from"], {"pid": before["pid"], "process_start": before["process_start"]})
-        self.assertEqual(after["relaunch"]["to"], {"pid": after["pid"], "process_start": after["process_start"]})
-        if WINDOWS:
-            self.assertNotEqual(after["pid"], before["pid"])
-            self.assertEqual(after["relaunches"], 1)
-            self.assertFalse(self.m.same_process(before["pid"], before["process_start"]))
-        else:
-            self.assertEqual((after["pid"], after["process_start"]), (before["pid"], before["process_start"]))
-        self.assertTrue(self.m.same_process(after["pid"], after["process_start"]))
-        time.sleep(0.5)   # (the old process gone on Windows: the supervisor took the new one rather than ending the run)
+        self.assertEqual((after["pid"], after["process_start"]), (before["pid"], before["process_start"]))
+        self.assertNotIn("relaunch", after, "nothing to follow: the run's process is the same")
+        time.sleep(0.5)
         self.assertEqual(session.info()["state"], "running")
         self.assertEqual(json.loads(ctl("--json", *args, "show", check=0).stdout)["pid"], after["pid"])
         self.assertEqual(json.loads(ctl("--json", *args, "status", check=0).stdout)["state"], "play")
@@ -752,54 +745,16 @@ class Sessions(unittest.TestCase):
         self.assertFalse(self.m.same_process(after["pid"], after["process_start"]))
 
     def test_a_relaunch_that_does_not_come_back_ends_the_run(self):
-        """the client's ticket says failed when the game does not answer again, and the supervisor ends the run once it
-        stops waiting for the relaunch, as for any exit"""
+        """the game exits instead (the builder did not take the restart): the client says it did not answer again, and
+        the run ends as for any exit"""
         session = self.start(profile="test", env={"FAKE_RELAUNCH_EXIT": "1"})
         time.sleep(0.5)   # (as above: older than the client's wait)
         with self.assertRaisesRegex(self.m.Failed, "did not answer again"):
             self.m.relaunch(session.connect(), 1)
-        self.assertEqual(session.info()["relaunch"]["state"], "failed")
         deadline = time.monotonic() + 10
         while session.info()["state"] not in ("finished", "failed") and time.monotonic() < deadline:
             time.sleep(0.05)
         self.assertEqual(session.info()["state"], "finished")
-
-    def relaunch_run(self, name, state, ticket_state, asked_at):
-        """A run folder whose manifest has a relaunch ticket, with no game and no supervisor"""
-        run = self.root / name
-        run.mkdir()
-        (run / "manifest.lock").write_bytes(b"\0")
-        session = self.m.Session(run)
-        birth = {"clock": "test", "ticks": 1}
-        ticket = {"id": name, "state": ticket_state, "asked_at": asked_at, "timeout": 1,
-                  "from": {"pid": 2 ** 22 + 1, "process_start": birth}}
-        self.m.write_json(session.manifest, {"schema_version": 1, "state": state, "pid": 2 ** 22 + 1,
-                                             "process_start": birth, "relaunch": ticket})
-        return session, ticket
-
-    def test_a_late_follow_leaves_the_run_alone(self):
-        """the game answering again after the run ended, or after its supervisor stopped waiting for the ticket, is not
-        written into the run: the client fails and the manifest is as it was"""
-        for name, state, ticket_state in (("ended", "finished", "asked"), ("given-up", "running", "failed")):
-            session, ticket = self.relaunch_run(name, state, ticket_state, self.m.utc_now())
-            before = session.info()
-            with self.assertRaisesRegex(self.m.Failed, "ended before the game answered again"):
-                self.m.follow_relaunch(session, dict(ticket, state="asked"), os.getpid())
-            self.assertEqual(session.info(), before)
-
-    def test_a_stale_ticket_is_counted_from_the_ask(self):
-        """a ticket left asked by a client that ended mid-wait: the supervisor's wait is counted from asked_at, not from
-        the game's exit, and giving up marks the ticket failed"""
-        old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))
-        session, ticket = self.relaunch_run("stale", "running", "asked", old)
-        self.assertEqual(self.m.relaunch_deadline(ticket, 0),
-                         calendar.timegm(time.strptime(old, "%Y-%m-%dT%H:%M:%SZ")) + 1 + 10)
-        self.assertEqual(self.m.relaunch_deadline(dict(ticket, asked_at=None), 50), 50 + 1 + 10)
-        process = types.SimpleNamespace(pid=ticket["from"]["pid"])
-        t0 = time.monotonic()
-        self.assertIsNone(self.m.relaunched_game(session, process, ticket["from"]["process_start"]))
-        self.assertLess(time.monotonic() - t0, 5)
-        self.assertEqual(session.info()["relaunch"]["state"], "failed")
 
     def test_default_profile_and_unique_folders(self):
         first, second = self.start(), self.start()
@@ -1534,6 +1489,31 @@ class LongshotCtl(unittest.TestCase):
         self.assertEqual(ctl("release", "--all", env=self.env, check=0).stdout.strip(), "released 2 (every client's)")
         self.assertIs(self.last("release")["all"], True)
 
+    def test_relaunch_is_refused_for_a_game_that_starts_itself(self):
+        # (an older build's OLD_GAME_EXE run with no builder would come back as a process the run does not watch)
+        b = client_module()
+        old = os.path.join("g", b.OLD_GAME_EXE)
+        self.assertTrue(b.starts_itself([old, "--x"]))
+        for command in ([os.path.join("v", b.BUILDER_NAMES[0]), "game", old], [os.path.join("g", b.GAME_EXE)],
+                        [sys.executable, "fake.py"], []):
+            self.assertFalse(b.starts_itself(command), command)
+        asked = []
+
+        class Session:
+            def info(self):
+                return {"command": [old]}
+
+        class Old:
+            session, path = Session(), "game"
+
+            def request(self, cmd, **kw):
+                asked.append(cmd)
+                return {"ok": True}
+
+        with self.assertRaisesRegex(b.Failed, "starts itself"):
+            b.relaunch(Old(), 1)
+        self.assertEqual(asked, [], "nothing asked of the game")
+
     def test_relaunch_through_a_dropped_connection(self):
         # (seen on Windows with the PC busy: the client met the old game's pipe as it closed, its write failed with EINVAL, and
         # relaunch ended in a traceback instead of trying again)
@@ -1841,8 +1821,8 @@ class LongshotCtl(unittest.TestCase):
             r = ctl("launch", self.dir, "--slot", "03", check=2)
 
     def test_relaunch(self):
-        """the stand-in started again as the game is (execv: on Linux the same pid, on Windows a new process): the client
-        is back once a status answers from the new one, and the socket serves on"""
+        """the stand-in started again as the builder starts the game (behind the same process): the client is back once a
+        status answers from the game started again, and the endpoint serves on"""
         with open(self.log) as f:
             starts = sum('"_start"' in line for line in f)
         # (twice, back to back: the second asks a stand-in barely a second old. It answers for 0.2 s after its reply, as

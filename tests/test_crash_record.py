@@ -74,7 +74,7 @@ def source_contract():
     linux_main = main[main.rindex("int main(int argc, char **argv) {"):]
     assert linux_main.index("hos_game_layout();") < linux_main.index("hos_display_init();")
     assert "hos_crash_clean_end();" in block(main, "static DWORD WINAPI game_thread(")
-    relaunch = (ROOT / "host/hos_relaunch.c").read_text(encoding="utf-8")
+    relaunch = (ROOT / "host/hos_close.c").read_text(encoding="utf-8")
     finish = block(relaunch, "void hos_close_finish(")
     assert finish.count("hos_crash_clean_end();") == 1
     assert finish.index("hos_log_flush();") < finish.index("hos_crash_clean_end();")
@@ -93,7 +93,7 @@ def source_contract():
         "hos_main.c": ["ExitProcess(result);"],
         # the game's own quit (hos_quit: the test mode's end), from its thread or from here, and the window closed (a
         # restart through the builder too: game_restart_via_builder, then a normal exit)
-        "hos_relaunch.c": ["ExitProcess((UINT)quit_code);", "ExitProcess((UINT)code);", "ExitProcess(0);"],
+        "hos_close.c": ["ExitProcess((UINT)quit_code);", "ExitProcess((UINT)code);", "ExitProcess(0);"],
         "hos_svc.c": ["ExitProcess(0);"],
         "hos_thread.c": ["ExitProcess(3);"],  # fatal: record, not a clean end
         "posix/display_sdl.c": ["ExitProcess(1);", "ExitProcess(1);", "ExitProcess(1);"],  # the renderer did not start (#2102); no window
@@ -120,7 +120,7 @@ def source_contract():
                                   "TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT);")) or (
                 match.group().startswith("TerminateProcess(") and not match.group().startswith("TerminateProcess(GetCurrentProcess(),"))
             if not exempt:
-                clean = "hos_close_finish();" if rel in ("control.c", "hos_relaunch.c", "windows_stop.c") else "hos_crash_clean_end();"
+                clean = "hos_close_finish();" if rel in ("control.c", "hos_close.c", "windows_stop.c") else "hos_crash_clean_end();"
                 assert clean in text[max(0, match.start() - 180):match.start()], rel
         if calls:
             observed[rel] = calls
@@ -153,9 +153,9 @@ def build(cc, temp, glue, threads, main):
                                block(threads, "static void hos_vlog("), block(threads, "void hos_log("),
                                block(threads, "void hos_log_at("))),
         "HOS_FATAL": block(threads, "void hos_fatal("),
-        "CLOSE_FINISH": block((ROOT / "host/hos_relaunch.c").read_text(encoding="utf-8"), "void hos_close_finish("),
+        "CLOSE_FINISH": block((ROOT / "host/hos_close.c").read_text(encoding="utf-8"), "void hos_close_finish("),
         "CONTROL_QUIT": block((ROOT / "host/control.c").read_text(encoding="utf-8"), "static void game_quit("),
-        "WINDOW_EXIT": block((ROOT / "host/hos_relaunch.c").read_text(encoding="utf-8"), "void hos_window_closed_exit("),
+        "WINDOW_EXIT": block((ROOT / "host/hos_close.c").read_text(encoding="utf-8"), "void hos_window_closed_exit("),
         "GAME_THREAD": block(main, "static DWORD WINAPI game_thread("),
     }
     shim = (ROOT / "host/posix/win32_posix.c").read_text(encoding="utf-8")

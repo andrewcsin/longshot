@@ -1613,11 +1613,15 @@ static void cmd_quit(int ci, const char *id) {
     transport_cleanup();
     G.game->quit();
 }
-/* the game started again (the Insert menu's Restart now): the reply first, then the socket goes with this process, and
-   the new one serves it again under the same name (the client reconnects: scripts/longshot_ctl.py relaunch) */
+/* the game started again (the Insert menu's Restart now): the builder asked first (a refusal is the reply, and the game
+   goes on), then the reply, then the connection goes with this process, and the builder starts the game again and serves
+   the endpoint for it (the client reconnects: scripts/longshot_ctl.py relaunch) */
 static void cmd_relaunch(int ci, const char *id) {
     Conn *c = &G.conns[ci];
-    if (!G.game->relaunch) return reply_error(c, id, "unavailable", "this game cannot start again from the bridge");
+    if (!G.game->relaunch || !G.game->restart_ask)
+        return reply_error(c, id, "unavailable", "this game cannot start again from the bridge");
+    if (!G.game->restart_ask())
+        return reply_error(c, id, "refused", "the builder did not take the restart: the game goes on");
     Buf b = {0};
     reply_start(&b, id, 1);
     buf_puts(&b, ",\"relaunching\":true");
@@ -2832,18 +2836,17 @@ static int game_save_root(char *out, size_t cap) {
 static int64_t game_frame(void) { return __atomic_load_n(&hos_present_count, __ATOMIC_RELAXED); }
 static void game_log(const char *line) { hos_log("%s", line); }
 void rx_close_asked(void);   /* (rx_backend.c) */
-void hos_close_finish(void);   /* (hos_relaunch.c: the shared close tail, without a window message or restart) */
+void hos_close_finish(void);   /* (hos_close.c: the shared close tail, without a window message or restart) */
 static void game_quit(void) {   /* (as the window's close: the pipelines made since the last save kept, then out) */
     rx_close_asked();
     hos_log("control: exiting");
     hos_close_finish();
     ExitProcess(0);
 }
-void hos_relaunch_ask(void);         /* (hos_relaunch.c: the Insert menu's Restart now) */
-void hos_window_closed_exit(void);   /* (hos_relaunch.c: the exit, started again first when asked) */
-static void game_relaunch(void) {   /* (as quit, then started again with the command and environment it began with) */
+int hos_restart_now(void);           /* (hos_close.c: the builder asked to start the game again now) */
+void hos_window_closed_exit(void);   /* (hos_close.c: the exit, for the restart the builder took) */
+static void game_relaunch(void) {   /* (as quit, for the restart the builder took: the Insert menu's Restart now) */
     rx_close_asked();
-    hos_relaunch_ask();
     hos_window_closed_exit();
 }
 static const char *game_renderer(void) { return rx_describe(); }
@@ -2884,7 +2887,7 @@ static HosControlGame game = {
     .teleport_cancel = game_teleport_cancel, .age = game_age_ask, .game_state = game_state,
     .game_sample_ask = game_sample_ask, .game_sample_cancel = game_sample_cancel,
     .game_sample = game_sample, .game_watch = game_watch, .game_poll = game_poll,
-    .relaunch = game_relaunch, .picture = rx_control_picture, .overlays = rx_control_state,
+    .restart_ask = hos_restart_now, .relaunch = game_relaunch, .picture = rx_control_picture, .overlays = rx_control_state,
     .turf_stats = rx_control_turf_stats,
     .record_start = hos_input_record_start, .record_stop = hos_input_record_stop, .play_start = hos_input_play_start,
     .play_stop = hos_input_play_stop, .recorder = game_recorder, .mods = game_control_mods, .mods_free = game_free,

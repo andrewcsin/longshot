@@ -113,18 +113,11 @@ unsafe extern "C" {
     pub fn hos_sys_alloc(size: u64, align: u64) -> u64;
     /// Frees what the host allocated and handed the game side (`hos_romfs_read`'s, `hos_zs_read_romfs`'s buffers).
     pub fn hos_free(p: *mut c_void);
-    /// Asks the builder over the channel the game claimed at its start for a build and a new start
-    /// (`restart_to_apply`, host/builder_channel.c): 1 when it answered yes, 0 with no channel, -1 otherwise.
-    pub fn bc_restart_to_apply() -> c_int;
-    /// 1 when the game holds a channel to the builder that started it (host/builder_channel.c).
-    pub fn bc_has_channel() -> c_int;
     /// The claimed channel's ends handed to their one owner (host/builder_channel.c): 1 with `rd` and `wr` set, 0 none,
     /// -1 not a usable pair.
     pub fn bc_take(rd: *mut i64, wr: *mut i64) -> c_int;
     /// 1 when the sandbox confines this run (host/sandbox.h).
     pub fn hos_sandbox_confined() -> c_int;
-    /// 1 when the sandbox's filter closed this run's network (host/sandbox.h): on Linux it refuses execve too.
-    pub fn hos_sandbox_network_closed() -> c_int;
 
     // ---- calling guest code (host/game_call.c) ----
 
@@ -629,7 +622,7 @@ pub struct HosNetEvent {
 }
 
 // The run's switches, the quit and background threads, and the mods' network and local IPC (`host/game_host.h`:
-// `host/game_host.c`, `host/hos_relaunch.c`, `host/hos_thread.c`, `host/net_link.c`).
+// `host/game_host.c`, `host/hos_close.c`, `host/hos_thread.c`, `host/net_link.c`).
 unsafe extern "C" {
     /// An environment switch set for the rest of the run: the host's main thread at the start. 1 set, 0 refused.
     pub fn hos_switch_set(name: *const c_char, value: *const c_char) -> c_int;

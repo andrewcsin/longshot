@@ -663,7 +663,7 @@ given, else the `mod.toml` of `--mod DIR`, else of the folder you are in. With n
 | `status` | The game (its state, frame rate, version, map) and each mod's state, faults and last fault, and a question of a mod's that waits for the player |
 | `log` | A mod's last lines (50, `--lines`); `--follow` prints the new ones as they come until the game closes |
 | `reload` | A folder mod loaded again, at the game's next frame (the game does it by itself when a file changes); it keeps its `dev.keep` values |
-| `restart` | A folder mod started again from its entry, in a new runtime (its `dev.keep` values gone); `--manifest` starts the game itself again, which reads `mod.toml` |
+| `restart` | A folder mod started again from its entry, in a new runtime (its `dev.keep` values gone); `--manifest` has the builder start the game again (the bridge's `relaunch`), which then reads `mod.toml` |
 | `eval` | Code run in the mod's own runtime, with its grants and budgets, as a module whose imports are the mod's; its default export printed as JSON, then its log lines and its error. Only with `run --eval`, for a folder mod that is no system mod and is granted nothing of the unsafe tier |
 | `shot` | A PNG of the next frame: at `PATH`, else in the bridge's `shots/` folder |
 | `press`, `stick`, `sequence` | Buttons (`"A"`, `"A+B"`, `"ZL+LUP"`) or a stick (x and y from -1 to 1) held for N frames (8), or a file of steps: JSON (`[{"buttons": "A", "at": 0, "frames": 8}]`) or `HOS_INPUT_SCRIPT`'s text (`0:A,30:B/12`) |

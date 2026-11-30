@@ -815,7 +815,7 @@ mod os {
         }
     }
 
-    /// A handle's value in host/sandbox_win_plan.h `sbxw_handle_text`'s form.
+    /// A handle's value in the form host/sandbox_win_plan.h `sbxw_handle_parse` reads.
     fn handle_text(h: RawHandle) -> String {
         format!("{:#x}", h as usize)
     }
@@ -2016,9 +2016,8 @@ mod tests {
     fn the_confined_game_starts_no_process() {
         assert_eq!(child_policy(true), Some(0x1), "PROCESS_CREATION_CHILD_PROCESS_RESTRICTED");
         assert_eq!(child_policy(false), None);
-        let host =
-            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../host/hos_relaunch.c")).unwrap();
-        assert!(host.contains("hos_sandbox_in_container()"), "a confined game never starts itself again");
+        let host = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../host/hos_close.c")).unwrap();
+        assert!(!host.contains("CreateProcessW("), "the game never starts itself again: the builder does");
     }
 
     /// The builder dumps the game for a crash's code alone, in a folder of its own under the record's, never granted.

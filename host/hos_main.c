@@ -1053,10 +1053,6 @@ static int game_main(int argc, char **argv) {
     wait_for_debugger();
     hos_start_mark("channel");
     hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there: longshot-game's layout.rs) */
-    {
-        void hos_relaunch_keep_env(void);   /* (host/hos_relaunch.c: the environment before the file's lines, for a restart) */
-        hos_relaunch_keep_env();
-    }
     load_longshot_env();
     profile_start_slot();   /* (the profile's start_slot as HOS_START_SLOT, after the file, which may set it) */
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
@@ -1458,8 +1454,8 @@ static void driver_cache_folder(void) {
    exists, which is when RADV reads it; no other driver reads it. RX_VK_HALF_RATE_SHADING=1 keeps it: Steam's Half Rate Shading
    works for Longshot then (little: RADV leaves a fragment program that reads its position at full rate, and nearly all of
    ours do), and the starts in Game Mode compile their own pipelines. RADV_FORCE_VRS, a rate someone set by hand, is kept.
-   The variable is named in LONGSHOT_DRIVER_ENV_SET for the renderer's driver cache line. A restart (hos_relaunch.c) starts
-   again from the first environment and drops it again */
+   The variable is named in LONGSHOT_DRIVER_ENV_SET for the renderer's driver cache line. A restart is a new start by the
+   builder, from its environment: dropped again */
 static void driver_env_choose(void) {
     const char *file = getenv("RADV_FORCE_VRS_CONFIG_FILE");
     struct stat st;
@@ -1498,10 +1494,6 @@ int main(int argc, char **argv) {
     int hos_display_init(void);
     void hos_display_loop(void);
     hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there, --prepare-shaders too: longshot-game's layout.rs) */
-    {
-        void hos_relaunch_keep_env(void);   /* (host/hos_relaunch.c: whether the game was given a stderr, for a restart) */
-        hos_relaunch_keep_env();
-    }
     load_longshot_env();
     profile_start_slot();   /* (the profile's start_slot as HOS_START_SLOT, after the file, which may set it) */
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */

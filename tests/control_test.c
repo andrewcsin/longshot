@@ -160,6 +160,8 @@ static void fake_quit(void) {
     _exit(0);
 #endif
 }
+static int fake_restart_yes(void) { return 1; }   /* (the builder took the restart) */
+static int fake_restart_no(void) { return 0; }    /* (the builder refused it) */
 static void fake_relaunch(void) {   /* (relaunch_case's child: its own exit code, after the bridge let go of the socket) */
     fflush(NULL);
 #ifdef _WIN32
@@ -537,7 +539,7 @@ static void relaunch_case(const char *folder) {
 #else
     const pid_t child = fork();
     if (child == 0) {
-        game.relaunch = fake_relaunch;
+        game.relaunch = fake_relaunch, game.restart_ask = fake_restart_yes;
         if (!hos_control_serve(sock_path, &game)) _exit(3);
         start_thread(game_thread, NULL);
         for (;;) pause();
@@ -742,7 +744,7 @@ int main(int argc, char **argv) {
     }
     if (argc > 3 && !strcmp(argv[2], "relaunchserve")) {   /* (relaunch_case's child) */
         snprintf(sock_path, sizeof sock_path, "%s", argv[3]);
-        game.relaunch = fake_relaunch;
+        game.relaunch = fake_relaunch, game.restart_ask = fake_restart_yes;
         if (!hos_control_serve(sock_path, &game)) return 3;
         start_thread(game_thread, NULL);
         for (;;) sleep_ms(1000);
@@ -827,6 +829,11 @@ int main(int argc, char **argv) {
     /* (a game that cannot start again: relaunch refused, and the connection goes on) */
     ask(c, "{\"id\":\"r\",\"cmd\":\"relaunch\"}\n", "\"r\"", line, sizeof line, 2000);
     CHECK(strstr(line, "\"error\":\"unavailable\""));
+    /* (a restart the builder refuses: said, nothing closed, and the connection goes on) */
+    game.relaunch = fake_relaunch, game.restart_ask = fake_restart_no;
+    ask(c, "{\"id\":\"r2\",\"cmd\":\"relaunch\"}\n", "\"r2\"", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"refused\""));
+    game.relaunch = NULL, game.restart_ask = NULL;
     /* (keys: one, or a list in order; a scancode out of range or a list too long refused; no window, unavailable) */
     ask(c, "{\"id\":\"k1\",\"cmd\":\"key\",\"scancode\":73}\n", "\"k1\"", line, sizeof line, 2000);
     CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"keys\":1") && keys_n == 1 && keys_typed[0] == 73);

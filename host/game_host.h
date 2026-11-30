@@ -167,10 +167,6 @@ int hos_mem_copy_out(uint64_t a, void *dst, uint64_t n);
 int hos_guest_wait32(uint64_t a, uint32_t expected, uint32_t ms);
 void hos_guest_wake32(uint64_t a, int all);
 void hos_free(void *p);   /* frees what the host allocated and handed the game (hos_romfs_read's, hos_zs_read_romfs's) */
-/* asks the builder that started the game, over its channel, to build it again and start it (restart_to_apply): 1 it
-   answered yes (the game then exits normally), 0 no channel, -1 not (host/builder_channel.c) */
-int bc_restart_to_apply(void);
-int bc_has_channel(void);   /* 1 when the game holds a channel to its builder (host/builder_channel.c) */
 int bc_take(long long *rd, long long *wr);   /* the claimed ends to their one owner (host/builder_channel.h) */
 int hos_sandbox_confined(void);   /* (host/sandbox.h: the confined game's pads are the builder's, game/game.h game_builder_pads_remote) */
 /* ---- what the game's Rust (game/crates/host-sys) needs besides (host/game_call.c) */
@@ -287,7 +283,7 @@ int hos_pad_device(void);
 /* (host/game_host.c) An environment switch set for the rest of the run (setenv; _putenv_s on Windows, UTF-8): the
    host's main thread at the start, before any other thread. 1 set, 0 refused */
 int hos_switch_set(const char *name, const char *value);
-/* (host/hos_relaunch.c) The game quits with code: rx_close_asked, hos_close_finish (the mods' stores written), then
+/* (host/hos_close.c) The game quits with code: rx_close_asked, hos_close_finish (the mods' stores written), then
    ExitProcess(code), on a thread of its own, since the close waits for work of the main thread's: the caller returns at
    once and the game runs on until the exit. Once (a later call does nothing); the game's test mode's end */
 void hos_quit(int code);

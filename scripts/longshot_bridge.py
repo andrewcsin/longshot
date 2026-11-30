@@ -9,7 +9,6 @@
 scripts/longshot_ctl.py is its command line; the tours (scripts/pipeline_tour.py, scripts/memtour.py) and the tests import
 it. Run as a script, it is a run's supervisor (start_session starts it: python -I -B longshot_bridge.py supervise RUN).
 """
-import calendar
 import codecs
 import contextlib
 import functools
@@ -172,26 +171,6 @@ class Bridge:
 
     def close(self):
         (self.sock or self.pipe).close()
-
-    def server_pid(self):
-        """The pid of the process that serves this connection, as the system says (Windows: the pipe's server,
-        GetNamedPipeServerProcessId; Linux: the socket's peer, SO_PEERCRED); None when it can't tell"""
-        try:
-            if WINDOWS:
-                import ctypes
-                import msvcrt
-                from ctypes import wintypes
-                k = ctypes.WinDLL("kernel32", use_last_error=True)
-                k.GetNamedPipeServerProcessId.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.ULONG)]
-                pid = wintypes.ULONG()
-                if k.GetNamedPipeServerProcessId(msvcrt.get_osfhandle(self.pipe.fileno()), ctypes.byref(pid)):
-                    return pid.value or None
-                return None
-            import struct
-            cred = self.sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
-            return struct.unpack("3i", cred)[0] or None
-        except (OSError, AttributeError, ValueError):
-            return None
 
     def send(self, obj):
         data = (json.dumps(obj, separators=(",", ":")) + "\n").encode()
@@ -379,28 +358,20 @@ def hos_steps(script):
 
 
 def relaunch(b, timeout):
-    """The game started again (the relaunch command), then its status once its bridge answers on the same socket from the
-    process started again: one whose uptime is no longer than the wait (its bridge started after the ask), not the old one
-    answering before it lets go of the socket (status gives the uptime to 0.1 s: 0.05 s to spare). A connection the old
-    one drops mid-request (Windows: a write to its pipe as it closes, EINVAL) is tried again. b is closed; the status reply
-    has after_s, the seconds it took.
-    In a session (--run DIR) the session follows the game: the run folder's manifest records the relaunch, and then the
-    process that serves the socket again, its pid and birth identity as the system gives them (follow_relaunch), so
-    stop, show and the run's supervisor go on with the game started again. On Linux that is the same process (execve);
-    on Windows it is a new one"""
+    """The game started again (the relaunch command), then its status once its bridge answers on the same endpoint from the
+    game started again: one whose uptime is no longer than the wait (its bridge started after the ask), not the old one
+    answering before it lets go of its connection (status gives the uptime to 0.1 s: 0.05 s to spare). A connection
+    dropped mid-request (Windows: a write to the pipe as the old game closes, EINVAL) is tried again. b is closed; the
+    status reply has after_s, the seconds it took.
+    The builder starts the game again (the channel's restart, host/hos_close.c) and listens on the endpoint for it: the
+    process a session (--run DIR) watches is the builder's, the same before and after, so the session goes on as it was.
+    A session whose game starts itself (an older build's OLD_GAME_EXE run as it is: no builder) is refused: it would
+    come back as a process the session does not watch"""
     session = getattr(b, "session", None)
-    ticket = None
-    if session:
-        info = session.info()
-        ticket = {"id": uuid.uuid4().hex, "state": "asked", "asked_at": utc_now(), "timeout": timeout,
-                  "from": {"pid": info["pid"], "process_start": info["process_start"]}}
-        session.update(relaunch=ticket)
-    try:
-        check(b.request("relaunch"))
-    except BaseException:
-        if session:
-            session.update(relaunch=dict(ticket, state="refused"))
-        raise
+    if session and starts_itself(session.info().get("command") or []):
+        raise Failed("relaunch: this run's game starts itself, with no builder (an older build): it would come back as a "
+                     "process the run does not watch; stop it and launch it again", 2)
+    check(b.request("relaunch"))
     path = b.path
     b.close()
     t0 = time.monotonic()
@@ -409,50 +380,16 @@ def relaunch(b, timeout):
             nb = Bridge(path, 2)
             try:
                 st = nb.request("status", timeout=5)
-                server = nb.server_pid() if session else None
             finally:
                 nb.close()
             waited = time.monotonic() - t0
             if st.get("ok") and st.get("uptime", float("inf")) <= waited + 0.05:
-                st = dict(st, after_s=round(waited, 1))
-                if session:
-                    st["session"] = follow_relaunch(session, ticket, server)
-                return st
+                return dict(st, after_s=round(waited, 1))
         except (Failed, OSError):
             pass
         if time.monotonic() - t0 > timeout:
-            if session:
-                session.update(relaunch=dict(ticket, state="failed", ended_at=utc_now()))
             raise Failed("the game did not answer again in %.0f s" % timeout, 3)
         time.sleep(0.2)
-
-
-def follow_relaunch(session, ticket, pid):
-    """The run's manifest moved to the process that answers after a relaunch: pid (the socket's server, from the system)
-    and its birth identity. The same process (Linux: execve keeps both) is kept as it is; one the client can't tell, or one
-    gone already, leaves the run failed to follow (stop and show then refuse, as for any game that is gone).
-    A run that ended meanwhile, or whose supervisor stopped waiting for this ticket (relaunched_game: it is no longer
-    asked), is left as it is: the game started again is not written into a run nobody watches"""
-    birth = process_start(pid)
-    with run_lock(session.folder):
-        info = session._read()
-        current = info.get("relaunch") or {}
-        if info["state"] in ("finished", "failed") or current.get("id") != ticket["id"] or current.get("state") != "asked":
-            raise Failed("relaunched, but the run ended before the game answered again: the run does not follow it: %s"
-                         % session.folder, 3)
-        if birth is None:
-            state = "lost"
-        elif pid == info["pid"] and birth == info["process_start"]:
-            state = "same-process"
-        else:
-            state = "followed"
-            info.update(pid=pid, process_start=birth, relaunches=info.get("relaunches", 0) + 1)
-        info["relaunch"] = dict(ticket, state=state, ended_at=utc_now(), to={"pid": pid, "process_start": birth})
-        write_json(session.manifest, info)
-    if state == "lost":
-        raise Failed("relaunched, but the process serving the socket can't be told: the run no longer follows the game: %s"
-                     % session.folder, 3)
-    return state
 
 
 def utc_now():
@@ -856,103 +793,6 @@ def terminate_child(process):
         return "terminate"
 
 
-class Adopted:
-    """The game a Windows relaunch started (host/hos_relaunch.c: a new process, not this supervisor's child), held by a
-    handle this supervisor opened while the process's birth identity was the manifest's, so a pid reused later is never
-    waited for or ended. It answers as the Popen child does where supervise, stop_child and terminate_child ask it"""
-
-    def __init__(self, pid, birth):
-        import ctypes
-        from ctypes import wintypes
-        self.k = ctypes.WinDLL("kernel32", use_last_error=True)
-        self.k.OpenProcess.restype = wintypes.HANDLE
-        self.k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        self.k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-        self.k.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-        self.k.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
-        self.k.CloseHandle.argtypes = [wintypes.HANDLE]
-        self.pid, self.birth, self.returncode = pid, birth, None
-        # (SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION; the identity checked after the handle is
-        # held, so the process the handle names is the one that was checked)
-        self.h = self.k.OpenProcess(0x100000 | 0x0001 | 0x1000, False, pid)
-        if not self.h or process_start(pid) != birth:
-            self.close()
-            raise Failed("the relaunched game is gone or its pid was reused", 2)
-
-    def close(self):
-        if self.h:
-            self.k.CloseHandle(self.h)
-            self.h = None
-
-    def _wait(self, ms):
-        from ctypes import wintypes
-        import ctypes
-        if self.returncode is not None:
-            return True
-        if self.k.WaitForSingleObject(self.h, ms) != 0:
-            return False
-        code = wintypes.DWORD()
-        self.returncode = code.value if self.k.GetExitCodeProcess(self.h, ctypes.byref(code)) else 1
-        return True
-
-    def poll(self):
-        return self.returncode if self._wait(0) else None
-
-    def wait(self, timeout=None):
-        if not self._wait(0xFFFFFFFF if timeout is None else max(0, int(timeout * 1000))):
-            raise subprocess.TimeoutExpired("relaunched game", timeout)
-        return self.returncode
-
-    def terminate(self):
-        if self.returncode is None:
-            self.k.TerminateProcess(self.h, 1)
-
-    kill = terminate
-
-
-def relaunched_game(session, process, birth):
-    """After the game the supervisor watches ended: the game a relaunch of it started, when the client followed it to a new
-    process (follow_relaunch), held as Adopted; else None, and the run ends. A relaunch still being waited for by its
-    client is waited for, as long as the client said it would wait and a little more, counted from the ask (asked_at), so
-    a ticket left asked by a client that ended mid-wait does not hold up a later exit. Giving up marks the ticket failed
-    under the manifest's lock, so a client that follows the game later finds it so and leaves the run alone"""
-    since = time.time()   # (for a ticket without asked_at: from the exit)
-    while True:
-        info = session.info()
-        ticket = info.get("relaunch") or {}
-        mine = ticket.get("from") == {"pid": process.pid, "process_start": birth}
-        if not mine or info.get("stop_request") or ticket.get("state") not in ("asked", "followed"):
-            return None
-        if ticket["state"] == "followed":
-            if not WINDOWS or ticket["to"]["pid"] == process.pid:
-                return None
-            try:
-                return Adopted(info["pid"], info["process_start"])
-            except Failed:
-                return None
-        if time.time() >= relaunch_deadline(ticket, since):
-            with run_lock(session.folder):
-                info = session._read()
-                current = info.get("relaunch") or {}
-                if current.get("id") == ticket.get("id") and current.get("state") == "asked":
-                    info["relaunch"] = dict(current, state="failed", ended_at=utc_now())
-                    write_json(session.manifest, info)
-                    return None
-            continue   # (the client wrote its ticket meanwhile: read again)
-        time.sleep(0.05)
-
-
-def relaunch_deadline(ticket, since):
-    """When a supervisor stops waiting for a relaunch (the system's clock, seconds): the client's --timeout from its ask,
-    and 10 s more, for the client's last try (a 2 s open, a 5 s status) and asked_at's whole seconds; from since when the
-    ticket has no asked_at"""
-    try:
-        asked = calendar.timegm(time.strptime(ticket["asked_at"], "%Y-%m-%dT%H:%M:%SZ"))
-    except (KeyError, TypeError, ValueError):
-        asked = since
-    return asked + float(ticket.get("timeout") or 120) + 10
-
-
 def supervise(folder):
     session, process = Session(folder), None
     info = session.update(owner={"pid": os.getpid(), "birth": process_start(os.getpid())}, state="starting")
@@ -994,26 +834,21 @@ def supervise(folder):
             info = session.update(pid=process.pid, process_start=birth, started_at=utc_now())
             reply = wait_ready(session, info["ready"], info["ready_timeout"], process, None, at)
         session.update(state="running", ready_reply=reply)
-        while True:
-            while process.poll() is None:
-                info = session.info()
-                request = info.get("stop_request")
-                if request:
-                    if request["pid"] != process.pid or request["process_start"] != birth:
-                        result = {"method": "refused", "process_exited": False, "error": "process identity changed"}
-                    else:
-                        session.update(state="stopping")
-                        result = stop_child(process, info, request["timeout"], request["terminate"])
-                    method = result["method"]
-                    session.update(stop_result=dict(result, id=request["id"]), stop_request=None,
-                                   state="stopping" if result["process_exited"] else "running")
-                if (session.folder / "cancel").exists():
-                    method = "cancel-" + terminate_child(process)
-                time.sleep(0.05)
-            followed = relaunched_game(session, process, birth)
-            if followed is None:
-                break
-            process, birth = followed, followed.birth   # (the game started again: watched and stopped as the first one was)
+        while process.poll() is None:
+            info = session.info()
+            request = info.get("stop_request")
+            if request:
+                if request["pid"] != process.pid or request["process_start"] != birth:
+                    result = {"method": "refused", "process_exited": False, "error": "process identity changed"}
+                else:
+                    session.update(state="stopping")
+                    result = stop_child(process, info, request["timeout"], request["terminate"])
+                method = result["method"]
+                session.update(stop_result=dict(result, id=request["id"]), stop_request=None,
+                               state="stopping" if result["process_exited"] else "running")
+            if (session.folder / "cancel").exists():
+                method = "cancel-" + terminate_child(process)
+            time.sleep(0.05)
     except BaseException as e:
         error, code = str(e), e.code if isinstance(e, Failed) else 2
         if process is not None:
@@ -1264,6 +1099,13 @@ def game_command(game, program, args=(), environ=None):
             builder = None
         return ([builder, "game"] if builder else []) + [program] + list(args)
     return [builder_for(game, environ), "game", program] + list(args)
+
+
+def starts_itself(command):
+    """Whether command starts an older build's OLD_GAME_EXE as it is, with no builder's `game` (game_command): a game that
+    starts itself again on a restart, outside the builder"""
+    program = game_program(command)
+    return bool(command) and program == command[0] and os.path.basename(program or "") == OLD_GAME_EXE != GAME_EXE
 
 
 def game_program(command):

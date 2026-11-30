@@ -1,7 +1,7 @@
 //! The game's side of its channel to the builder that started it (docs/dev/reference/mod-ops.md, host/builder_channel.h):
 //! one client holds the channel for the whole run. It says `hello`, then sends the mod operations the Mods tab asks for
 //! (`set_mods`, `sources`, `search`, `details`, `installed`, `check_updates`, `install`, `update`, `remove`,
-//! `request_trust`, `resolve`) and the builder's own `restart_to_apply`, each `{"id", "op", "args"}`; a reader thread
+//! `request_trust`, `resolve`) and the builder's own `restart`, each `{"id", "op", "args"}`; a reader thread
 //! matches each answer to its request by id and keeps the events (`progress`, `done`, `profile_changed`) for the page
 //! to take.
 //!
@@ -66,7 +66,7 @@ pub extern "C" fn game_builder_connect() -> core::ffi::c_int {
     });
     core::ffi::c_int::from(ok)
 }
-/// The ops the game may send (mod-ops.md, the "Game" column, and the builder's own `restart_to_apply` and `cancel`).
+/// The ops the game may send (mod-ops.md, the "Game" column, and the builder's own `restart` and `cancel`).
 pub const GAME_OPS: [&str; 22] = [
     "set_mods",
     "sources",
@@ -79,7 +79,7 @@ pub const GAME_OPS: [&str; 22] = [
     "remove",
     "request_trust",
     "resolve",
-    "restart_to_apply",
+    "restart",
     "cancel",
     "open",
     "trust",
@@ -313,7 +313,7 @@ impl Link {
         Ok(id)
     }
 
-    /// Sends `op` and waits for its answer (at most half a minute): for the builder's own `restart_to_apply`.
+    /// Sends `op` and waits for its answer (at most half a minute): for the builder's own `restart`.
     pub fn call(&self, op: &str, args: Value) -> Result<Value, Refusal> {
         self.call_for(op, args, CALL_WAIT)
     }

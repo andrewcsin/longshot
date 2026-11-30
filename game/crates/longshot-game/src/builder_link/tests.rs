@@ -101,12 +101,12 @@ fn a_call_waits_for_its_own_answer() {
     let builder = std::thread::spawn(move || {
         b.next();
         let call = b.next();
-        assert_eq!(call["op"], "restart_to_apply");
+        assert_eq!(call["op"], "restart");
         b.say(&json!({"id": other, "ok": true, "result": []}));
         b.say(&json!({"id": call["id"], "ok": true, "result": {}}));
         b
     });
-    assert_eq!(link.call("restart_to_apply", json!({})), Ok(json!({})));
+    assert_eq!(link.call("restart", json!({"build": false})), Ok(json!({})));
     let _b = builder.join().unwrap();
     let left = link.take_answers();
     assert_eq!(left.iter().map(|a| a.id).collect::<Vec<_>>(), [other], "the page's answer is left for the page");
@@ -225,7 +225,7 @@ fn a_control_client_reaches_the_bridge_through_the_real_builder_channel() {
         confirm: Arc::new(|_| false),
         builder: "test-builder".into(),
         game: None,
-        restart: Arc::default(),
+        restart: Default::default(),
         passed: passed.clone(),
         control: Some(sock.clone()),
         any_stamp: true,
@@ -259,4 +259,41 @@ fn a_control_client_reaches_the_bridge_through_the_real_builder_channel() {
     assert_eq!(answer, "{\"id\":1,\"ok\":true}\n");
     drop(link);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The Mods tab's "started by the builder" is the run's channel (`mods_host`'s `builder()`): none before it opens, the
+/// channel once it says hello (the host's own flag said none once the client had taken the ends).
+#[cfg(unix)]
+#[test]
+fn the_mods_tab_s_builder_is_the_run_s_channel() {
+    use api::services::host::ModsTabHost as _;
+    use std::os::fd::IntoRawFd as _;
+    // (in a process of its own: the run's channel it opens is the process's, which other tests look at)
+    const ALONE: &str = "LONGSHOT_TEST_MODS_TAB_BUILDER_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let name = "builder_link::tests::the_mods_tab_s_builder_is_the_run_s_channel";
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--test-threads=1"])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}{}", String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    assert!(!crate::mods_host::Game.builder(), "no channel yet");
+    let ((game_rd, game_wr), (builder_rd, builder_wr)) = pair();
+    drop(game_wr);
+    let fd = i64::from(game_rd.into_raw_fd());
+    *super::testing::ENDS.lock().unwrap() = Some((fd, fd));
+    let mut b =
+        super::testing::FakeBuilder { from_game: frame::MessageReader::new(builder_rd, false), to_game: builder_wr };
+    let builder = std::thread::spawn(move || {
+        assert_eq!(b.next()["op"], "hello");
+        b.say(&json!({"id": 1, "ok": true, "result": {"v": 1, "builder": "test", "ops": all_ops()}}));
+        b
+    });
+    assert!(super::start().is_some(), "the channel opened");
+    let _b = builder.join().unwrap();
+    assert!(crate::mods_host::Game.builder(), "the channel the client holds");
 }

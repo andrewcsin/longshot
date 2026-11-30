@@ -9,7 +9,7 @@ the `busy` sent to a client over the limit).
 
 | Tool | What it is |
 |---|---|
-| [`host/control.c`](../../../host/control.c) | The bridge, in the game. Its hooks live in `host/nn_hid.c` (controller read), `gpu/vk/vk_replay.cpp` (shots), `gpu/vk/vk_menu.cpp` (settings), `host/hos_main.c` (start), `game/crates/longshot-game/src/control.rs` (map, teleport, age), `game/crates/game-core/src/state_tap.rs` (game snapshots and flags), `host/hos_mem.c` (guest memory bounds), `host/nn_fs.c` (save folder), `host/hos_relaunch.c` (relaunch), `host/posix/display_sdl.c` (key, pointer) and `host/rx_backend.c` (renderer) |
+| [`host/control.c`](../../../host/control.c) | The bridge, in the game. Its hooks live in `host/nn_hid.c` (controller read), `gpu/vk/vk_replay.cpp` (shots), `gpu/vk/vk_menu.cpp` (settings), `host/hos_main.c` (start), `game/crates/longshot-game/src/control.rs` (map, teleport, age), `game/crates/game-core/src/state_tap.rs` (game snapshots and flags), `host/hos_mem.c` (guest memory bounds), `host/nn_fs.c` (save folder), `host/hos_close.c` (quit and relaunch), `host/posix/display_sdl.c` (key, pointer) and `host/rx_backend.c` (renderer) |
 | [`scripts/longshot_ctl.py`](../../../scripts/longshot_ctl.py) | The command line: starts a game with the bridge on, sends commands, manages run folders |
 | [`scripts/longshot_bridge.py`](../../../scripts/longshot_bridge.py) | The client library the command line, the tours and the tests import: the connection, run folders and their supervisor. Standard library only |
 | [`scripts/memtour.py`](../../../scripts/memtour.py) | A memory tour built on the client (Linux): loads a save, teleports through areas and samples RAM, swap and the renderer's `vk: budget:` line |
@@ -383,9 +383,12 @@ mounted in place. Other programs reading the save folder can observe intermediat
 - `quit` replies, closes the bridge, runs the renderer's close hooks and the shared close path (which waits up to 3 s
   for a file the game is still writing), and exits with code 0. It never restarts and does not ask the game to save: a
   save the game has not started writing is lost. Watch the process exit separately.
-- `relaunch` replies, releases the socket and restarts the game with its original command and environment, as the
-  Insert menu's Restart now does. Linux: same process (`execve`). Windows: a new process that waits for the old one.
-  The new game serves the same `HOS_CONTROL`. If restarting fails, the game stays exited.
+- `relaunch` restarts the game as the Insert menu's Restart now does. The game asks the builder that started it first
+  (the channel's `restart`, [build](build.md#building-again-for-the-game)): a refusal is the reply (`refused`) and the
+  game goes on. Taken, it replies, releases its connection and exits; the builder starts it again with the same
+  arguments, a new process, and serves the same `HOS_CONTROL` for it. The process that started the builder sees no
+  change. `longshot_ctl.py relaunch` refuses a run whose game starts itself (an older build's `longshot` run with no
+  builder's `game`): it would come back as a process the run does not watch.
 
 ### mods
 
@@ -516,7 +519,7 @@ $CTL quit
 | `watch` | `--events`, `--every`, `--log TEXT`, `--count N`, `--flags`, `--changes` |
 | `mem read ADDR SIZE`, `mem write ADDR HEX` | `--format hex\|base64\|u8\|u16\|u32\|u64\|f32` for reads |
 | `saves`, `slots [--thumbs DIR]` | `slots` prints one line a slot (`*` newest); `--thumbs` writes `slot_NN.jpg` pictures. `saves --repo [DIR]` lists the repository's saves without a game |
-| `relaunch [--timeout 120]` | Waits until a `status` answers from the new process (its `uptime` shorter than the wait), then prints `relaunched: ...`; exit 3 if it does not come back |
+| `relaunch [--timeout 120]` | Waits until a `status` answers from the game started again (its `uptime` shorter than the wait), then prints `relaunched: ...`; exit 3 if it does not come back |
 | `quit`, `raw JSON` | |
 
 ### Launching
@@ -582,13 +585,13 @@ $CTL --run work/my-run stop --timeout 10
 | `finish` | Marks a run finished whose game and owner are both gone (exit code unknown) |
 
 `--run DIR` checks the game's pid and start time before connecting, and never signals a pid read from disk. Shots
-taken through a run without a path go to its `shots/`. After `relaunch`, the run follows the game (on Windows, the new
-process) so `show`, `stop`, `log` and later requests keep working.
+taken through a run without a path go to its `shots/`. After `relaunch`, the run's process is the same (the builder,
+which started the game again), so `show`, `stop`, `log` and later requests keep working.
 
 `manifest.json` (schema version 1) is replaced atomically under `manifest.lock`; readers reject other versions. It
 records the run, game, executable, command, explicit environment changes, profile, user and save source, socket, pid
 and start identity, owner, times, `state` (`queued`, `starting`, `running`, `stopping`, `finished`, `failed`), readiness,
-exit code and stop method, acknowledged shots in `artifacts`, and the last `relaunch` ticket. `save_drain` is never
+exit code and stop method, and acknowledged shots in `artifacts`. `save_drain` is never
 `clean`: `quit` has no save barrier, so a copied save is not a verified checkpoint.
 
 A run folder is not a sandbox: do not load manifests, wrapper commands or executable paths from an untrusted caller.

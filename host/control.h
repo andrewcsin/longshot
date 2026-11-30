@@ -110,8 +110,12 @@ typedef struct HosControlGame {
     void (*game_watch)(int slot, const HosControlGameWatch *watch);
     /* Consume the latest pending sample for that connection, 0 when none. No guest reads or socket I/O. */
     int (*game_poll)(int slot, char *out, size_t cap);
-    /* the game started again as the Insert menu's Restart now does it (host/hos_relaunch.c: the same command and the
-       environment it started with, so the bridge comes back on the same socket); does not return. NULL: no restart here */
+    /* asks the builder that started the game to start it again (host/hos_close.c hos_restart_now): 1 it took it, 0 not
+       (the game goes on). Asked before relaunch, so the reply says the outcome */
+    int (*restart_ask)(void);
+    /* the game closed as the Insert menu's Restart now closes it, once restart_ask said 1 (host/hos_close.c: this process
+       exits; the builder starts it again and serves the bridge's endpoint for it); does not return. NULL (or no
+       restart_ask): no restart here */
     void (*relaunch)(void);
     /* Copies the last observed source dimensions. 0 before a native game present. */
     int (*picture)(HosControlPicture *out);

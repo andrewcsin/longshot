@@ -113,7 +113,6 @@ static void say(const char *fmt, ...) {
 }
 
 int hos_sandbox_confined(void) { return confined; }
-int hos_sandbox_network_closed(void) { return network_closed; }
 int hos_sandbox_lets_scripts(void) { return lets_scripts; }
 const char *hos_sandbox_held_why(void) { return lets_scripts ? "" : held_why; }
 const char *hos_sandbox_note(void) {

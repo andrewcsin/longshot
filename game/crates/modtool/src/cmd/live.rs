@@ -226,7 +226,7 @@ fn restart(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
     if a.has("--manifest") {
         a.at_most("restart", 0)?;
         let r = b.request("relaunch", json!({}), SHORT)?;
-        out.line("the game starts again, to read mod.toml (mod status answers once it is up)");
+        out.line("the builder starts the game again, to read mod.toml (mod status answers once it is up)");
         out.result(r);
         return Ok(());
     }

@@ -29,8 +29,8 @@ scripts/longshot_bridge.py. Standard library only.
     mem read ADDR SIZE [--format hex|u8|u16|u32|u64|f32]   read guest memory (HOS_CONTROL_MEM=ro or rw)
     mem write ADDR HEX                          write guest memory (HOS_CONTROL_MEM=rw); aliases: ro->r/read, rw->readwrite
     quit                                        the game exits
-    relaunch [--timeout 120]                    the game starts again (the Insert menu's Restart now), with the same
-                                                command and environment; back when its bridge answers again
+    relaunch [--timeout 120]                    the game starts again (the Insert menu's Restart now): the builder
+                                                starts it, with the same arguments; back when its bridge answers again
     raw '{"cmd": "status"}'                     any request
 
 The socket defaults to $HOS_CONTROL. Plain lines by default, --json for the replies as they come. Exit status: 0 done,

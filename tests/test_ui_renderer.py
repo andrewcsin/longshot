@@ -99,7 +99,7 @@ def check_wiring(c):
            in_order(host_table(backend), ["game_engine_text", "host_text_compose", "host_text_area", "host_clipboard_put"]))
     game = (ROOT / "game/game.h").read_text(encoding="utf-8")
     for decl in ("const struct MkwUiFrame *game_ui_present(", "void game_ui_theme(int theme);",
-                 "void game_ui_font(const unsigned char *data, size_t len);"):
+                 "void game_ui_font(const uint8_t *data, size_t len);"):
         c.true("game/game.h declares %s" % decl, decl in game)
 
 

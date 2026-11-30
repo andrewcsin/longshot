@@ -330,7 +330,13 @@ generation and the Upscaler change it too). Frame generation Off needs none. A r
 takes (`dlssg_rules::through_restart`: with that row as the run started there would be none) is that row's own
 (`dlssg_through_restart` its restart value, which `dlssg_restart_needed` leaves out), so one row says After restart.
 The row only decides the start: changed while Streamline runs, Streamline goes on making the frames until the
-restart (`asked()` still holds).
+restart (`asked()` still holds). Once Streamline's loader is the
+renderer's (Running or Gave up), the Upscaler row's change to another Upscaler than DLSS or DLAA waits for the restart
+too: DLSS goes on until then
+(`dlssg_upscaler`, which `temporal_row` asks in place of the row for `temporal_mode`, `temporal_off`, `fsr3_chosen`,
+the preview and the report), and the row says After restart (`upscaler_waits` is its restart value). Changed to FSR 4
+at once, Streamline gave up and its DLSS-G plugin still presented every frame. A change between DLSS and DLAA, or any
+change without Streamline, is at once.
 
 **The DLSS FG through row** (`menu/framegen.cpp`, `dlssg_through_row`, `dlssg_rules::through_row`). Shown where DLSS
 FG's frames could be made both ways: `could_start` (Streamline's files beside `longshot.exe` with NVIDIA's signature,
@@ -338,13 +344,7 @@ the same `verifyEmbeddedSignature` as `dlssg_load`'s, its answer kept or checked
 DLSS FG running here as far as NGX knows) and NGX's DLSS-G runtime in a folder NGX looks in
 (`dlss_fg_runtime_found`: under Streamline NGX's DLSS-G is never asked, so the file is what says NGX could make the
 frames), with Frame generation on by DLSS FG and a temporal Upscaler. Locked, its line saying why: `RX_VK_DLSSG=0`
-(NGX for the run, the row reads NGX), Frame generation's Auto, an Upscaler Streamline is not started with. Once Streamline's loader is the
-renderer's (Running or Gave up), the Upscaler row's change to another Upscaler than DLSS or DLAA waits for the restart
-too: DLSS goes on until then
-(`dlssg_upscaler`, which `temporal_row` asks in place of the row for `temporal_mode`, `temporal_off`, `fsr3_chosen`,
-the preview and the report), and the row says After restart (`upscaler_waits` is its restart value). Changed to FSR 4
-at once, Streamline gave up and its DLSS-G plugin still presented every frame. A change between DLSS and DLAA, or any
-change without Streamline, is at once.
+(NGX for the run, the row reads NGX), Frame generation's Auto, an Upscaler Streamline is not started with.
 
 **What the menu says.** Running, DLSS FG's name on the Frame generation by row is DLSS FG (Streamline)
 (`framegen_dlss_name`); the FPS counter says DLSS FG (`framegen_maker_name`: under the banner while the menu is open, a

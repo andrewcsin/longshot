@@ -6,6 +6,7 @@
    +0x1F8, so lifted SDK code that reads it inline finds the same thread the HLE knows. */
 #include "hos.h"
 #include "../game/game.h"   /* (game_clock_read: the game side's look at who reads the clock) */
+#include "game_settings.h"   /* (HOS_SETTING_START: the thread settings as the run started) */
 #include "hos_crash_record.h"
 #include "hos_report_prefixes.h"
 #include "log_redact.h"
@@ -190,15 +191,10 @@ void hos_thread_boost(int level) {
 int hos_cores(void) {
     static int n;
     if (!n) {
-        const char *e = getenv("HOS_CORES");
-        int def_cores = 6;
-#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
-        if (GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) >= 8) def_cores = 8;
-#elif defined(_SC_NPROCESSORS_ONLN)
-        if (sysconf(_SC_NPROCESSORS_ONLN) >= 8) def_cores = 8;
-#endif
-        n = e && atoi(e) >= 1 && atoi(e) <= 8 ? atoi(e) : def_cores;   /* (8 on >=8-core PCs, else Switch 2's 6) */
-        if (!e && hos_game_cores()) n = hos_game_cores();   /* (totk_cores.c: the game set up for more cores) */
+        /* (system/thread-settings:host_cores, HOS_CORES's: 1 to 8, 0 Auto) */
+        const int set = HOS_SETTING_START(host_cores, 0);
+        n = set >= 1 && set <= 8 ? set : 6;   /* (mkw-recomp: a Switch 2 application's six) */
+        if (!set && hos_game_cores()) n = hos_game_cores();   /* (totk_cores.c: the game set up for more cores) */
     }
     return n;
 }

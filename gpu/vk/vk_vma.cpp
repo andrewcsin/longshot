@@ -352,12 +352,17 @@ struct Spares {
     uint32_t heap = UINT32_MAX;               // (under spare_mu: the heap its spares are in, once one is made)
     bool taking = false;                      // (under spare_mu: create_image between a spare's free and its image: none made)
     std::atomic<int64_t> made_at{0};          // (the last image made in the pool, steady_clock ns)
+    std::atomic<bool> making{false};          // (the thread making a spare in it: VMA holds the pool's lock)
 };
 Spares spares[2];   // (the large textures' pool's, the small ones')
 std::mutex spare_mu;
 std::condition_variable spare_cv;
 bool spare_running = false, spare_stop = false, spare_done = false, spare_let_go = false;   // (under spare_mu)
-std::atomic<uint64_t> st_spares_taken{0}, st_spares_made{0}, st_made_in_frame{0}, st_spares_let_go{0}, st_spares_refused{0};
+std::atomic<uint64_t> st_spares_taken{0}, st_spares_made{0}, st_spares_let_go{0}, st_spares_refused{0};
+// (create_image's, where a texture of a pool with spares did not go in its blocks or a spare's: a block made in the frame after
+// all, with no spare left or one there but not to be taken (a pass open, the heap at VMA's budget); a texture that waited for a
+// spare being made; one outside the pools, over a block, made by VMA on memory of its own)
+std::atomic<uint64_t> st_made_in_frame{0}, st_made_none_left{0}, st_take_refused{0}, st_waited_spare{0}, st_past_pools{0};
 int64_t steady_ns() {
     return (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -419,16 +424,22 @@ void spare_thread() {
             }
         }
         const uint64_t since_ms = rested ? UINT64_MAX : (uint64_t)(now - let_go_at) / 1000000;
-        bool short_of = false, made = false;
+        uint64_t wait_ms = 500;   // (till the next look: sooner while a pool is short, when its quiet will have come)
+        bool made = false;
         for (Spares& s : spares) {
-            short_of |= s.held.size() < s.want;
             const int64_t at = s.made_at.load(std::memory_order_relaxed);
             const uint64_t quiet_ms = now > at ? (uint64_t)(now - at) / 1000000 : 0;
+            if (s.held.size() < s.want) {
+                const uint64_t quiet = texture_block_reserve::quiet_needed((uint32_t)s.held.size(), s.want);
+                wait_ms = std::min<uint64_t>(wait_ms, quiet > quiet_ms ? quiet - quiet_ms : texture_block_reserve::kQuietMs);
+            }
             if (s.taking || !texture_block_reserve::refill((uint32_t)s.held.size(), s.want, used, known ? allowed : 0, s.block,
                                                            compact_running.load(std::memory_order_relaxed), quiet_ms, since_ms))
                 continue;
+            s.making.store(true, std::memory_order_relaxed);
             lk.unlock();
             const VmaAllocation a = spare_make(s);
+            s.making.store(false, std::memory_order_relaxed);
             VmaAllocationInfo info{};
             if (a) vmaGetAllocationInfo(vma, a, &info);
             lk.lock();
@@ -444,7 +455,7 @@ void spare_thread() {
             made = true;
             break;   // (one at a time: the count is read again before the next)
         }
-        if (!made) spare_cv.wait_for(lk, std::chrono::milliseconds(short_of ? texture_block_reserve::kQuietMs : 500));
+        if (!made) spare_cv.wait_for(lk, std::chrono::milliseconds(std::max<uint64_t>(1, wait_ms)));
     }
     // (the close, block_reserve_close: the spares go before the process ends; with a pass open they stay with it)
     spares_free_all(lk);
@@ -515,8 +526,10 @@ bool spares_create(Spares& s, const VkImageCreateInfo& ci, VmaAllocationCreateIn
             std::lock_guard lk(spare_mu);
             const bool over = heap_over_budget(s.heap);
             std::lock_guard rk(reap_mu);   // (spare_mu, then reap_mu; never the other way)
-            if (!texture_block_reserve::take(true, (uint32_t)s.held.size(), bytes, s.block, compact_in_pass || pass_waiting, over))
+            if (!texture_block_reserve::take(true, (uint32_t)s.held.size(), bytes, s.block, compact_in_pass || pass_waiting, over)) {
+                if (!s.held.empty() && bytes <= s.block) st_take_refused++;
                 return false;
+            }
             spare = s.held.back();
             s.held.pop_back();
             s.bytes->fetch_sub(s.block, std::memory_order_relaxed);
@@ -613,13 +626,21 @@ bool create_image(const VkImageCreateInfo& ci, VkImage& image, VmaAllocation& al
         // (longshot) a textures' pool with spare blocks: in its blocks or a spare's, no vkAllocateMemory here (spares_create)
         Spares* const spare = textures ? spares_of(pool) : nullptr;
         if (spare) spare->made_at.store(steady_ns(), std::memory_order_relaxed);
-        if (spare && spares_create(*spare, ci, pai, image, allocation, need)) return made();
-        const uint32_t blocks = spare ? pool_blocks(pool) : 0;
-        if ((pool != target_image_pool || target_pool_takes(ci, need)) && vmaCreateImage(vma, &ci, &pai, &image, &allocation,
-                                                                                     nullptr) == VK_SUCCESS) {
-            if (spare && pool_blocks(pool) > blocks) st_made_in_frame++;   // (a block made here after all)
+        const bool busy = spare && spare->making.load(std::memory_order_relaxed);
+        if (spare && spares_create(*spare, ci, pai, image, allocation, need)) {
+            if (busy || spare->making.load(std::memory_order_relaxed)) st_waited_spare++;
             return made();
         }
+        const uint32_t blocks = spare ? pool_blocks(pool) : 0;
+        const bool none_left = spare && !spare->bytes->load(std::memory_order_relaxed);
+        if ((pool != target_image_pool || target_pool_takes(ci, need)) && vmaCreateImage(vma, &ci, &pai, &image, &allocation,
+                                                                                     nullptr) == VK_SUCCESS) {
+            // (a block made here after all, or the thread's spare made meanwhile: told apart by its flag)
+            if (spare && (busy || spare->making.load(std::memory_order_relaxed))) st_waited_spare++;
+            else if (spare && pool_blocks(pool) > blocks) st_made_in_frame++, st_made_none_left += none_left;
+            return made();
+        }
+        if (spare) st_past_pools++;   // (over a block: VMA's own blocks or memory of its own, below)
     }
     if (vmaCreateImage(vma, &ci, &ai, &image, &allocation, nullptr) == VK_SUCCESS) return made();
     if (ai.flags & VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT) {
@@ -1062,14 +1083,17 @@ void vma_log_image_blocks() {
         vmaCalculatePoolStatistics(vma, pool, &d);
         // (and the textures' pools' spare blocks: held of kept, taken by a texture, made ahead, a block made in the frame anyway,
         // let go near the allowance, refused by the driver. Counted in the blocks and images before them, the spares as images)
-        char spare_line[200] = "";
+        char spare_line[320] = "";
         if (pool == texture_pool && (spares[0].want || spares[1].want))   // (spares_start's, on this thread)
             snprintf(spare_line, sizeof spare_line, "; spare blocks %llu + %llu of %u + %u: %llu taken, %llu made ahead, %llu made in "
-                     "the frame anyway, %llu let go, %llu refused",
+                     "the frame anyway (%llu with none left, %llu not to be taken), %llu waited for one being made, %llu over a block "
+                     "outside the pools, %llu let go, %llu refused",
                      (unsigned long long)(spare_block_bytes[0].load() / std::max<uint64_t>(1, spares[0].block)),
                      (unsigned long long)(spare_block_bytes[1].load() / std::max<uint64_t>(1, spares[1].block)), spares[0].want,
                      spares[1].want, (unsigned long long)st_spares_taken.load(), (unsigned long long)st_spares_made.load(),
-                     (unsigned long long)st_made_in_frame.load(), (unsigned long long)st_spares_let_go.load(),
+                     (unsigned long long)st_made_in_frame.load(), (unsigned long long)st_made_none_left.load(),
+                     (unsigned long long)st_take_refused.load(), (unsigned long long)st_waited_spare.load(),
+                     (unsigned long long)st_past_pools.load(), (unsigned long long)st_spares_let_go.load(),
                      (unsigned long long)st_spares_refused.load());
         logf("vk: image blocks%s: %u blocks %llu MB, %u images %llu MB; %u free ranges, the largest %llu MB%s",
              pool == target_image_pool ? " (render targets)" : pool == texture_pool ? " (textures, compacted)" : "", d.statistics.blockCount,

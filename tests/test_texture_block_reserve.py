@@ -42,18 +42,24 @@ using namespace texture_block_reserve;
 constexpr uint64_t MB = 1ull << 20, GB = 1ull << 30;
 static bool is(Sizes s, uint32_t large, uint32_t small) { return s.large == large && s.small == small; }
 int main() {
-    // (by the card: none on an integrated GPU or under 8 GB; an 8 GB card reports 8176-8188 MB, a 12 GB one 12272)
+    // (by the card: none on an integrated GPU or under 8 GB; an 8 GB card reports 8176-8188 MB, a 12 GB one 12272, a 16 GB one
+    // 16368: an RX 6800 took 218 spares across six areas with 24 + 12, the small pool's never below 11)
     CHECK(is(by_card(16 * GB, true), 0, 0) && !by_card(16 * GB, true).any());
     CHECK(is(by_card(4 * GB, false), 0, 0) && is(by_card(6 * GB, false), 0, 0) && is(by_card(7 * GB, false), 0, 0));
     CHECK(is(by_card(8176 * MB, false), 2, 1) && is(by_card(8188 * MB, false), 2, 1) && is(by_card(10 * GB, false), 2, 1));
-    CHECK(is(by_card(12272 * MB, false), 4, 2) && is(by_card(16 * GB, false), 4, 2) && is(by_card(24 * GB, false), 4, 2));
-    // (the switch: unset, empty or not a number is the card's; 0 none; n and half as many small, rounded up; 32 at most)
-    CHECK(is(sizes(nullptr, 16 * GB, false), 4, 2) && is(sizes("", 16 * GB, false), 4, 2));
+    CHECK(is(by_card(12272 * MB, false), 12, 4) && is(by_card(12 * GB, false), 12, 4) && is(by_card(14 * GB, false), 12, 4));
+    CHECK(is(by_card(16368 * MB, false), 24, 8) && is(by_card(16 * GB, false), 24, 8) && is(by_card(24 * GB, false), 24, 8));
+    // (the switch: unset, empty or not a number is the card's; 0 none; n and a third as many small, rounded up; 64 at most)
+    CHECK(is(sizes(nullptr, 16 * GB, false), 24, 8) && is(sizes("", 16 * GB, false), 24, 8));
     CHECK(is(sizes("0", 16 * GB, false), 0, 0) && !sizes("0", 16 * GB, false).any());
-    CHECK(is(sizes("1", 16 * GB, false), 1, 1) && is(sizes("3", 6 * GB, false), 3, 2) && is(sizes("8", 16 * GB, false), 8, 4));
+    CHECK(is(sizes("1", 16 * GB, false), 1, 1) && is(sizes("3", 6 * GB, false), 3, 1) && is(sizes("24", 16 * GB, false), 24, 8));
     CHECK(is(sizes("4", 16 * GB, true), 4, 2));   // (set, it is what it says: an integrated GPU too)
-    CHECK(is(sizes("1000", 16 * GB, false), 32, 16));
-    CHECK(is(sizes("abc", 16 * GB, false), 4, 2) && is(sizes("-1", 16 * GB, false), 4, 2) && is(sizes("4x", 6 * GB, false), 0, 0));
+    CHECK(is(sizes("1000", 16 * GB, false), 64, 22));
+    CHECK(is(sizes("abc", 16 * GB, false), 24, 8) && is(sizes("-1", 16 * GB, false), 24, 8) && is(sizes("4x", 6 * GB, false), 0, 0));
+    // (the quiet a refill waits for: the whole of it from half the spares up, a little under half, none under a quarter)
+    CHECK(quiet_needed(24, 24) == kQuietMs && quiet_needed(12, 24) == kQuietMs && quiet_needed(11, 24) == kQuickMs);
+    CHECK(quiet_needed(6, 24) == kQuickMs && quiet_needed(5, 24) == 0 && quiet_needed(0, 24) == 0);
+    CHECK(quiet_needed(1, 2) == kQuietMs && quiet_needed(0, 2) == 0 && quiet_needed(1, 4) == kQuickMs && kQuickMs < kQuietMs);
     // (the thread makes one: short of want, the pool quiet, rested, no compaction run, the count with the missing ones under 90%)
     const uint64_t allowed = 15 * GB, block = 32 * MB, low = 8 * GB;
     CHECK(refill(0, 4, low, allowed, block, false, kQuietMs, kRestMs));
@@ -63,7 +69,9 @@ int main() {
     CHECK(!refill(0, 4, low, 0, block, false, UINT64_MAX, UINT64_MAX));          // (no allowance known)
     CHECK(!refill(0, 4, low, allowed, 0, false, UINT64_MAX, UINT64_MAX));
     CHECK(!refill(0, 4, low, allowed, block, true, UINT64_MAX, UINT64_MAX));     // (a compaction run under way)
-    CHECK(!refill(0, 4, low, allowed, block, false, kQuietMs - 1, UINT64_MAX));  // (a texture made in the pool just now)
+    CHECK(!refill(3, 4, low, allowed, block, false, kQuietMs - 1, UINT64_MAX));  // (a texture made in the pool just now)
+    CHECK(!refill(1, 4, low, allowed, block, false, kQuickMs - 1, UINT64_MAX) && refill(1, 4, low, allowed, block, false, kQuickMs, UINT64_MAX));
+    CHECK(refill(0, 4, low, allowed, block, false, 0, UINT64_MAX));             // (none left: at once, a texture coming or not)
     CHECK(!refill(0, 4, low, allowed, block, false, UINT64_MAX, kRestMs - 1));   // (they went a moment ago)
     const uint64_t line = allowed / 10 * 9;
     CHECK(refill(0, 4, line - 4 * block, allowed, block, false, UINT64_MAX, UINT64_MAX));
@@ -223,7 +231,7 @@ static void logf(const char* f, ...) {
 }
 #define SetThreadDescription(t, name) ((void)0)
 #define GetCurrentThread() 0
-static const char* reserve_env = nullptr;
+static const char* reserve_env = "4";   // (4 + 2: the card's 24 + 8 take longer to make here)
 static const char* test_getenv(const char* name) { return !std::strcmp(name, "RX_VK_TEXTURE_BLOCK_RESERVE") ? reserve_env : nullptr; }
 #define getenv test_getenv
 
@@ -260,10 +268,18 @@ static bool make(Spares* s, uint64_t bytes, bool* in_frame = nullptr) {
     VkImage image = nullptr;
     VmaAllocation a = nullptr;
     s->made_at.store(steady_ns(), std::memory_order_relaxed);
-    if (spares_create(*s, ci, ai, image, a, nullptr)) return true;
+    const bool busy = s->making.load();
+    if (spares_create(*s, ci, ai, image, a, nullptr)) {
+        if (busy || s->making.load()) st_waited_spare++;
+        return true;
+    }
     const int before = made_on_main.load();
+    const bool none_left = !s->bytes->load();
     const bool ok = vmaCreateImage(vma, &ci, &ai, &image, &a, nullptr) == VK_SUCCESS;
-    if (made_on_main.load() > before) st_made_in_frame++;   // (create_image counts it by the pool's blocks)
+    // (create_image counts them so, a block made in the frame by the pool's blocks)
+    if (busy || s->making.load()) st_waited_spare++;
+    else if (made_on_main.load() > before) st_made_in_frame++, st_made_none_left += none_left;
+    if (!ok) st_past_pools++;
     if (in_frame) *in_frame = made_on_main.load() > before;
     return ok;
 }
@@ -286,15 +302,33 @@ int main(int argc, char** argv) {
     CHECK(until(3000, full), "the thread did not make 4 + 2 spares");
     CHECK(made_on_main == 0 && made_elsewhere == 6 && spares_live == 6, "the spares were not made off the main thread, one block each");
     CHECK(block_reserve_bytes() == 6 * 32 * kMB, "the spares' bytes are not counted");
-    // (a burst: 16 textures of 8 MB, four blocks' worth, quicker than kQuietMs: the spares' blocks, no block made on the main thread)
+    // (a burst: 16 textures of 8 MB, four blocks' worth, the thread kept from making more (a compaction run): the spares' blocks,
+    // no block made on the main thread)
+    compact_running = true;
     for (int i = 0; i < 16; i++) CHECK(make(s, 8 * kMB), "a texture was not made");
     CHECK(made_on_main == 0 && st_spares_taken == 4 && held(0) == 0, "the burst made a block on the main thread, or took no spares");
     CHECK(deleted == 0, "a spare's block was destroyed instead of kept for the texture");
     bool in_frame = false;
-    CHECK(make(s, 8 * kMB, &in_frame) && in_frame && made_on_main == 1 && st_made_in_frame == 1,
+    CHECK(make(s, 8 * kMB, &in_frame) && in_frame && made_on_main == 1 && st_made_in_frame == 1 && st_made_none_left == 1,
           "with no spare left the texture's block was not made as before");
-    // (quiet: the thread makes them again, off the main thread)
-    CHECK(until(3000, full) && made_on_main == 1 && made_elsewhere == 10, "the thread did not make the spares again once quiet");
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(held(0) == 0 && made_elsewhere == 6, "a spare was made while a compaction run was under way");
+    // (the run over: none left, so the thread makes them again at once, off the main thread)
+    compact_running = false;
+    CHECK(until(3000, full) && made_on_main == 1 && made_elsewhere == 10, "the thread did not make the spares again");
+    // (a burst longer than the spares, a texture every 2 ms, never 100 ms quiet: the thread makes them again between the
+    // textures once they run low, and the main thread makes (almost) no block of its own)
+    {
+        const int main_before = made_on_main.load(), ahead_before = made_elsewhere.load();
+        for (int i = 0; i < 4 * 3; i++) CHECK(make(s, 8 * kMB), "a texture was not made");   // (the last block's room, then 2 more)
+        for (int i = 0; i < 32; i++) {
+            CHECK(make(s, 8 * kMB), "a texture was not made");
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(made_elsewhere - ahead_before >= 4, "the thread made no spare in the middle of a burst");
+        CHECK(made_on_main - main_before <= 2, "a burst longer than the spares made its blocks on the main thread");
+        CHECK(until(3000, full), "the thread did not make the spares again after the burst");
+    }
     // (no spare for an image over a block; nor with VMA's heap at its budget, where Free would destroy the block it empties)
     VkImage image = nullptr;
     VmaAllocation a = nullptr;
@@ -303,7 +337,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 3; i++) CHECK(make(s, 8 * kMB), "a texture was not made");   // (the pool's last room)
     const uint64_t budget = budget_bytes.load();
     budget_bytes = 1 * kMB;
-    CHECK(!spares_create(*s, VkImageCreateInfo{8 * kMB}, VmaAllocationCreateInfo{0, 0, texture_pool, nullptr}, image, a, nullptr) &&
+    CHECK(!spares_create(*s, VkImageCreateInfo{32 * kMB}, VmaAllocationCreateInfo{0, 0, texture_pool, nullptr}, image, a, nullptr) &&
           held(0) == 4, "a texture took a spare with the heap at VMA's budget");
     budget_bytes = budget;
     // (a compaction pass open: no spare taken, none freed, even with the count past 90%; they go once it ends)
@@ -311,7 +345,7 @@ int main(int argc, char** argv) {
         std::lock_guard rk(reap_mu);
         compact_in_pass = true;
     }
-    CHECK(!spares_create(*s, VkImageCreateInfo{8 * kMB}, VmaAllocationCreateInfo{0, 0, texture_pool, nullptr}, image, a, nullptr) &&
+    CHECK(!spares_create(*s, VkImageCreateInfo{32 * kMB}, VmaAllocationCreateInfo{0, 0, texture_pool, nullptr}, image, a, nullptr) &&
           held(0) == 4, "a texture took a spare with a compaction pass open");
     test_used = 14 * kGB;   // (past 90% of 15 GB)
     std::this_thread::sleep_for(std::chrono::milliseconds(700));
@@ -360,9 +394,13 @@ def check_source():
     need("vk_vma.cpp: create_image()", image,
          ["Spares* const spare = textures ? spares_of(pool) : nullptr;",
           "if (spare) spare->made_at.store(steady_ns(), std::memory_order_relaxed);",
-          "if (spare && spares_create(*spare, ci, pai, image, allocation, need)) return made();",
+          "if (spare && spares_create(*spare, ci, pai, image, allocation, need)) {",
           "(pool != target_image_pool || target_pool_takes(ci, need)) && vmaCreateImage(vma, &ci, &pai, &image, &allocation,",
-          "if (spare && pool_blocks(pool) > blocks) st_made_in_frame++;"])
+          # (what the log line counts: a block made in the frame after all, with none left; a wait for a spare being made;
+          # one over a block, outside the pools)
+          "if (spare && (busy || spare->making.load(std::memory_order_relaxed))) st_waited_spare++;",
+          "else if (spare && pool_blocks(pool) > blocks) st_made_in_frame++, st_made_none_left += none_left;",
+          "if (spare) st_past_pools++;"])
     before("vk_vma.cpp: create_image()", image, "spares_create(*spare", "target_pool_takes(ci, need)) && vmaCreateImage")
     create = block(vma, "bool spares_create(Spares& s")
     need("vk_vma.cpp: spares_create()", create,
@@ -376,7 +414,8 @@ def check_source():
     need("vk_vma.cpp: spare_make()", block(vma, "VmaAllocation spare_make("),
          ["mr.size = s.block, mr.alignment = 1, mr.memoryTypeBits = UINT32_MAX;", "ai.pool = s.pool;", "vmaAllocateMemory("])
     need("vk_vma.cpp: spare_thread()", block(vma, "void spare_thread()"),
-         ["texture_block_reserve::release(used, allowed)", "texture_block_reserve::refill(",
+         ["texture_block_reserve::release(used, allowed)", "texture_block_reserve::refill(", "texture_block_reserve::quiet_needed(",
+          "s.making.store(true, std::memory_order_relaxed);",
           "compact_running.load(std::memory_order_relaxed)", "spares_free_all(lk);\n    spare_done = true;"])
     need("vk_vma.cpp: spares_start()", block(vma, "bool spares_start()"),
          ['getenv("RX_VK_TEXTURE_BLOCK_RESERVE"), device_local_heap_bytes(), dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU',

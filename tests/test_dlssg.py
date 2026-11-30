@@ -254,7 +254,7 @@ struct {
 bool device_idle_for_probe_locked() { note("idle"); return true; }
 void present_probe_retire() {}
 // (the rows, the Insert menu, the FPS counter and the temporal chain's engine: vk_menu.h, vk_temporal.h)
-struct { int framegen = 0, framegen_by = 0, dlss = 0, reflex = 0; } opts;
+struct { int framegen = 0, framegen_by = 0, dlss = 0, reflex = 0, dlss_fg_through = 0; } opts;
 bool menu_open = false, engine_runs = true;
 bool menu_is_open() { return menu_open; }
 void menu_note_frame(bool, int) {}
@@ -786,9 +786,13 @@ def main():
     run_of = block(sl, "dlssg_rules::Run run_of(const State& s) {")
     need("return s.active.load() ? dlssg_rules::RUNNING : s.loaded.load() ? dlssg_rules::GAVE_UP : "
          "dlssg_rules::NOT_STARTED;" in run_of, "run_of: not Running while active, Gave up once loaded, else Not started")
+    # (its files there with NVIDIA's signature, the same check as dlssg_load's, kept from it or made once: signed_ok)
     could = block(sl, "bool could_start(const State& s) {")
-    need("return s.could && dev.props.vendorID == 0x10DE && dlss_fg_unavailable() == FG_SKIP_NONE;" in could,
-         "could_start: not its files there, an NVIDIA GPU and DLSS FG running here as far as NGX knows")
+    need("return s.could && dev.props.vendorID == 0x10DE && dlss_fg_unavailable() == FG_SKIP_NONE && signed_ok(s);" in could,
+         "could_start: not its files there with NVIDIA's signature, an NVIDIA GPU and DLSS FG running here as far as NGX "
+         "knows")
+    # (the Frame generation rows choose it, and the DLSS FG through row, menu/framegen.cpp, who runs it: no row or option
+    # of Streamline's own in the menu's core; tests/test_dlss_fg_through.py checks that row)
     for name in ("vk_menu.cpp", "vk_menu.h"):
         need("dlssg" not in read(name), "%s: a row or an option of Streamline's own (the Frame generation rows choose it)" % name)
 

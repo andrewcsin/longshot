@@ -84,8 +84,7 @@ vec3 sharpen(vec3 c, vec3 n, vec3 s, vec3 w, vec3 e, float amount) {
     const vec3 room = min(to_black, to_white);
     const float lobe = -clamp(min(min(room.r, room.g), room.b), 0.0, kMaxLobe) * clamp(amount, 0.0, 1.0);
     const vec3 sharp = (c + lobe * (n + s + w + e)) / (1.0 + 4.0 * lobe);
-    // (and no further than the lightest and darkest pixel around it: an edge gets steeper, no halo beside it)
-    return clamp(sharp, lo, hi);
+    return sharp;
 }
 // beside a menu: what the game draws there (a menu's neighbouring pages, the frame of play) out of focus, a little dimmed, so the
 // middle stands out. From the picture at 1/8 (side 3's dispatch, each of its pixels the mean of an 8 x 8 block): a Gaussian of 9 x 9
@@ -129,7 +128,7 @@ void main() {
     }
     vec3 c = filtered(uv);
     if (pc.sharp > 0.0) {
-        // The neighbours one picture pixel away (one window pixel when the window is the smaller). They were one window
+        // The neighbours one picture pixel apart (one window pixel when the window is the smaller). They were one window
         // pixel away, a fraction of a picture pixel when the window is larger (0.53 for 2048 x 1152 on a 3840 x 2160
         // screen): what the slider did then hung on the window's size, not on the picture.
         const vec2 e = max(1.0 / vec2(pc.crop_w, pc.crop_h), 1.0 / vec2(d));

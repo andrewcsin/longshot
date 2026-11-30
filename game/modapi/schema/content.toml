@@ -287,6 +287,51 @@ export type ContentSchedule = {
   /** Where it sleeps. `inBed`: under the covers of a bed. */
   readonly bed?: { readonly at: readonly [number, number, number]; readonly face?: number; readonly inBed?: boolean };
 };
+/** Where a talk's node goes on: another node's id; left out, the talk ends there. */
+type ContentTalkNext = string;
+/** What a talk asks, one thing: a bool flag (`flag`), an item in the pouch (`has`, at least `count`), rupees (at least
+ *  `rupees`), the hours of the game's clock (`hours: [20, 6]`), Link a child (`child: true`), or the toss of a coin
+ *  (`chance: true`). */
+export type ContentTalkIf =
+  | { readonly flag: string } | { readonly has: string; readonly count?: number } | { readonly rupees: number }
+  | { readonly hours: readonly [number, number] } | { readonly child: true } | { readonly chance: true };
+/** One step of a talk: a text, a question, or something done. */
+export type ContentTalkNode =
+  | { /** A text, with control tags as `text`'s. */ readonly say: ContentLocalized;
+      /** What the character does as it says it: its own name for an animation. */
+      readonly animation?: string;
+      /** Two to four answers, each with where it leads (left out: the talk ends). */
+      readonly choices?: readonly { readonly text: ContentLocalized; readonly to?: ContentTalkNext }[];
+      readonly next?: ContentTalkNext }
+  | { readonly if: ContentTalkIf; readonly then?: ContentTalkNext; readonly else?: ContentTalkNext }
+  | { /** A bool flag set (`value: false`: cleared): the game's by its name, this mod's by its id (`":Met"`). */
+      readonly set: string; readonly value?: boolean; readonly next?: ContentTalkNext }
+  | { /** An int flag added to. */ readonly add: string; readonly value: number; readonly next?: ContentTalkNext }
+  | { /** An item Link gets, with the get scene: the game's, or one `item()` gave. */
+      readonly give: string; readonly next?: ContentTalkNext }
+  | { /** An item taken out of the pouch. */ readonly take: string; readonly count?: number; readonly next?: ContentTalkNext }
+  | { /** Rupees given (above 0) or taken (below 0). */ readonly rupees: number; readonly next?: ContentTalkNext }
+  | { /** An animation of the character's (`finish`: the talk waits for its end). */
+      readonly play: string; readonly finish?: boolean; readonly next?: ContentTalkNext }
+  | { /** Seconds waited. */ readonly wait: number; readonly next?: ContentTalkNext }
+  | { /** One of the game's own event flows run from an entry point, with its params. */
+      readonly call: { readonly flow: string; readonly entry: string;
+        readonly params?: { readonly [name: string]: boolean | number | string } };
+      readonly next?: ContentTalkNext };
+export type ContentTalk = {
+  /** The mod's own name for it: a letter, then letters and digits, at most 24. */
+  readonly id: string;
+  /** Who talks: one this mod's `actor()` made, a copy of a character's, declared before it. One talk an actor. */
+  readonly actor: string;
+  /** The node it starts with. */
+  readonly start: string;
+  /** Its nodes, by their ids (1 to 256). */
+  readonly nodes: { readonly [id: string]: ContentTalkNode };
+  /** They turn to each other first (when left out); `false`: the character stays as it is. */
+  readonly greet?: boolean;
+  /** What it says over its head as Link comes near (within `distance`), for `seconds` (6). */
+  readonly near?: { readonly say: ContentLocalized; readonly distance?: number; readonly seconds?: number };
+};
 /** A change of one of the game's own actors, in its own pack and under its own name: `actor()`'s kit, so every one of it the
  *  game places changes. */
 export type ContentActorChange = {
@@ -680,6 +725,22 @@ params = [
 ]
 ts = "schedule(def: ContentSchedule): string"
 returns = { type = "string", doc = "The placement's id, `0x` and 16 hex digits." }
+
+[[function]]
+name = "talk"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """A conversation of a character of the mod's, as data: its texts in every language, answers to choose from, questions \
+of flags, items, rupees and the hour, flags set, items given and taken. It is made into an event flow of the mod's own, \
+the message file its texts are in and the rows that name its events, and the character's schedule says it is what \
+happens when Link talks to it (docs/modding/content.md#talks). A script follows it by the flags it sets. **Preview**: \
+written from the game's own talks; a game run has yet to confirm it."""
+params = [
+  { name = "def", type = "value", doc = "The talk: `{ id, actor, start, nodes, greet?, near? }` (docs/modding/content.md#talks)" },
+]
+ts = "talk(def: ContentTalk): string"
+returns = { type = "string", doc = "The talk's name, its event flow's." }
 
 [[function]]
 name = "patch"

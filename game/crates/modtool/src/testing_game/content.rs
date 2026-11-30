@@ -107,6 +107,8 @@ fn report(c: &Content, id: &ModId, root: &Path, actors: Option<&[String]>) -> J 
         actor_info: Some(ROMFS.actor_info),
         game_actor_info: Some(ROMFS.game_actor_info),
         pouch_actor_info: Some(ROMFS.pouch_actor_info),
+        event_setting: None, // (the fake game has no event tables: a talk says so)
+        event_info: None,
         game_data_list: Some(ROMFS.flags),
         pouch_table: Some(POUCH_TABLE),
         files: Some(&FakeFiles),

@@ -88,6 +88,7 @@ fn script_name(name: &str) -> bool {
 struct Facts {
     mals: Vec<String>,
     tables: [Option<String>; 3],
+    events: [Option<String>; 2],
     flags: Option<String>,
     pouch: Option<String>,
 }
@@ -116,6 +117,8 @@ fn facts(rom: &dyn Rom) -> Facts {
     Facts {
         mals,
         tables: prefix.map(|p| last_of(rom, "RSDB", p, ".rstbl.byml.zs")),
+        events: ["EventSetting.Product.", "GameAnalyzedEventInfo.Product."]
+            .map(|p| last_of(rom, "RSDB", p, ".rstbl.byml.zs")),
         flags: last_of(rom, "GameData", "GameDataList.Product.", ".byml.zs"),
         pouch: [POUCH_TABLE.to_owned(), format!("{POUCH_TABLE}.zs")].into_iter().find(|p| rom.game_size(p).is_some()),
     }
@@ -521,6 +524,8 @@ impl Loader {
             actor_info: f.tables[0].as_deref(),
             game_actor_info: f.tables[1].as_deref(),
             pouch_actor_info: f.tables[2].as_deref(),
+            event_setting: f.events[0].as_deref(),
+            event_info: f.events[1].as_deref(),
             game_data_list: f.flags.as_deref(),
             pouch_table: f.pouch.as_deref(),
             files: Some(&game_rom),
@@ -569,6 +574,9 @@ impl Loader {
             }
             let path = dir.join(&o.path);
             let made = match &o.file {
+                OutputFile::Bytes(b) if o.path.ends_with(".zs") => {
+                    path.parent().is_some_and(|p| disk.make_dirs(p)) && rom.write(&path, b, true)
+                }
                 OutputFile::Bytes(b) => path.parent().is_some_and(|p| disk.make_dirs(p)) && disk.write_atomic(&path, b),
                 OutputFile::Copy { from } => match self.make_copy(root, &o.path, from, &path, rom, decoder) {
                     Ok(()) => true,

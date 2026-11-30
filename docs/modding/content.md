@@ -701,6 +701,64 @@ other mod's has it: `<folder>/<name>.msbt` (a folder of letters, digits and `_`,
 data names it (an event flow, a component of an actor), so it is for your own actors and events: **Preview**, as no game
 run has shown the game reading a new one yet.
 
+## Talks
+
+```ts
+import { actor, flag, talk } from "longshot/content";
+
+const guard = actor({ id: "Guard", from: "Npc_SomeVillager", name: "Guard" });
+flag({ id: "MetGuard", kind: "bool" });
+
+talk({
+  id: "GuardTalk",
+  actor: guard,
+  start: "met",
+  nodes: {
+    met:   { if: { flag: ":MetGuard" }, then: "again", else: "hello" },
+    hello: { say: { en: "Halt! Who goes there?", fr: "Halte ! Qui va là ?" }, next: "note" },
+    note:  { set: ":MetGuard", next: "toll" },
+    again: { say: "You again.", next: "toll" },
+    toll:  { say: "Twenty rupees to pass.", choices: [{ text: "Pay", to: "rich" }, { text: "Leave" }] },
+    rich:  { if: { rupees: 20 }, then: "pay", else: "poor" },
+    pay:   { rupees: -20, next: "open" },
+    open:  { set: "SomeGate_Open", next: "bye" },
+    bye:   { say: "Off you go." },
+    poor:  { say: "Come back with the money." },
+  },
+  near: { say: "Nobody passes!", distance: 8 },
+});
+```
+
+A talk is what a character of yours says. It starts at `start` and goes from node to node (`next`; none: it ends). Each
+node is **one** thing:
+
+| Node | What |
+|---|---|
+| `say` | a text, in your languages ([control tags](#control-tags) too); `animation`: what the character does meanwhile. With `choices`, 2 to 4 answers, each with its `text` and where it leads (`to`) |
+| `if` | a question, and where its two answers lead (`then`, `else`): `{ flag }` (a bool flag: the game's, or yours `":Id"`), `{ has, count? }` (an item in the pouch), `{ rupees }` (at least so many), `{ hours: [20, 6] }` (the game's clock), `{ child: true }`, `{ chance: true }` (a coin) |
+| `set` | a bool flag set, or cleared with `value: false` |
+| `add` | `value` added to an int flag |
+| `give` | an item, with the scene of getting it: the game's, or your `item()`'s |
+| `take` | an item out of the pouch (`count`: 1 when left out) |
+| `rupees` | given (above 0) or taken (below 0) |
+| `play` | an animation of the character's own; `finish: true`: the talk waits for it |
+| `wait` | seconds |
+| `call` | one of the game's own event flows from an entry point: `{ flow, entry, params? }` |
+
+`near` is a text over its head as Link comes near. `greet: false` leaves out the turn to each other a talk starts with.
+
+**What it makes**: an event flow (`Event/EventFlow/<word>_<id>.bfevfl.zs`), a message file (`EventFlowMsg/<word>_<id>.msbt`)
+with every text in every language of the game, the rows of `EventSetting` and `GameAnalyzedEventInfo` that name its
+events, and the `EventEntry` of the character's own schedule, in every state of it. The copied character's own talk is
+replaced in the copy only.
+
+**Your script and a talk** meet at flags: the talk asks and sets them, the script reads, sets and watches them
+([Flags](#flags)). A talk that loops needs a choice (or a question with something said on the way) to get out by: one that
+could never end is refused, as is a node that leads nowhere it says.
+
+For one of **the game's** characters, patch its event flow ([Event flows](files.md#event-flows)) and its texts.
+**Preview**: written from the game's own 240 talks; a game run has yet to show one.
+
 ## Typed patches
 
 ```ts

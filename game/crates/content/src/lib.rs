@@ -27,6 +27,7 @@
 //!   `recipe.json`, an upscale recipe's job.
 //! - [`text`]: the game's message files (MSBT), a text's control tags, and texts patches applied to a text archive.
 //! - [`read`]: what content.read reads of the game's data: table rows, documents, placements and texts.
+//! - [`flow`]: a new event flow's file (BFEVFL) written; [`evfl`] changes the game's own.
 //! - [`ainb`]: behaviour trees (AINB) read, shown as JSON and changed in place, and a content stage's tree with its new nodes.
 //! - [`pack`]: a new actor's pack (or a game actor's, changed in place) made from its content-stage spec.
 //! - [`plan`]: the content stage: a mod's declarations checked and named, and the patches, pack specs and files made of them.
@@ -41,6 +42,7 @@ pub mod byml;
 /// CRC-32 (the `mod-archive` crate's, which its zip reader checks entries with).
 pub use mod_archive::crc;
 pub mod evfl;
+pub mod flow;
 pub mod json;
 pub mod layers;
 pub mod merge;

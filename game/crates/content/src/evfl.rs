@@ -368,6 +368,54 @@ fn flow_read(b: &[u8]) -> Result<Flow<'_>, String> {
     Ok(f)
 }
 
+/// The sub-flows an entry point of a flow reaches: each one's flow (`""`: the same) and entry point, as its events name
+/// them, each event's once. `None` when the flow cannot be read or has no such entry point.
+#[must_use]
+pub fn sub_flows(b: &[u8], entry: &str) -> Option<Vec<(String, String)>> {
+    let f = flow_read(b).ok()?;
+    let text = |at: usize| f.pstr(r64(b, at)).map(|s| String::from_utf8_lossy(s).into_owned());
+    let dic = r64(b, f.fc + 0x38);
+    if !f.holds(dic, (0x18 + 0x10 * f.nentries) as u64) {
+        return None;
+    }
+    let dic = usize::try_from(dic).ok()?;
+    let k = (0..f.nentries).find(|k| text(dic + 0x20 + 0x10 * k).as_deref() == Some(entry))?;
+    let mut seen = vec![false; f.nevents];
+    let mut open = vec![usize::from(r16(b, f.entries + k * ENTRY_SIZE + ENTRY_MAIN))];
+    let mut out = Vec::new();
+    while let Some(i) = open.pop() {
+        if i >= f.nevents || std::mem::replace(&mut seen[i], true) {
+            continue;
+        }
+        let e = f.events + i * f.es;
+        // (the pointers are inside the file or are passed over: what is read of them is bounded)
+        let list = |at: usize, n: usize, size: usize, skip: usize| {
+            let from = r64(b, at);
+            let n = if f.holds(from, (n * size) as u64) { n } else { 0 };
+            (0..n).map(move |k| usize::from(r16(b, from as usize + k * size + skip))).collect::<Vec<_>>()
+        };
+        let n = usize::from(r16(b, e + EV_A));
+        match b[e + EV_TYPE] {
+            EV_ACTION | EV_JOIN => open.push(n),
+            EV_SWITCH => open.extend(list(e + EV_CASES, n, 8, 4)),
+            EV_FORK => {
+                open.extend(list(e + EV_PARAMS, n, 2, 0));
+                open.push(usize::from(r16(b, e + EV_B)));
+            }
+            EV_SUBFLOW => {
+                out.push((text(e + 0x18).unwrap_or_default(), text(e + 0x20).unwrap_or_default()));
+                open.push(n);
+            }
+            EV_SUBFLOW_SWITCH if f.es >= 0x30 => {
+                out.push((text(e + 0x20).unwrap_or_default(), text(e + 0x28).unwrap_or_default()));
+                open.extend(list(e + EV_CASES, n, 8, 4));
+            }
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
 /// Whether `b` is an event flow by its header (`BFEVFL`): the flow patches' file, and none of the others'.
 #[must_use]
 pub fn is_flow(b: &[u8]) -> bool {

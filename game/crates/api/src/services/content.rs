@@ -361,6 +361,9 @@ impl ContentApi for Services {
     fn schedule(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<String> {
         self.declare("schedule", def.as_str())
     }
+    fn talk(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<String> {
+        self.declare("talk", def.as_str())
+    }
     fn patch(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<()> {
         self.declare("patch", def.as_str()).map(|_| ())
     }

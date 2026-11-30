@@ -22,7 +22,7 @@
 //!
 //! **The outputs** ([`Content::outputs`]), in the stage's folder (`modcache/content/<key>/`):
 //!
-//! - `patches/rows-<table>.json`, `patches/texts-<code>-<n>.json`, `patches/place-<n>.json`,
+//! - `patches/rows-<table>.json` (the actor tables' and the event tables'), `patches/texts-<code>-<n>.json`, `patches/place-<n>.json`,
 //!   `patches/change-<n>.json`, `patches/flags.json`, `patches/patch-<n>.json` (each content.patch's text as given),
 //!   `patches/pouch.json` (the pause menu's slots), `patches/rails-<n>.json` (each map file's new rails),
 //!   `patches/anchors-<n>.json` (the places schedules go to), `patches/walk-<n>.json` (the placements that follow
@@ -32,6 +32,7 @@
 //! - `packs/<name>.txt` and `packs/<name>/<ref>.json`: each new or changed actor's pack spec and its component patches
 //!   (the format [`crate::pack`] reads);
 //! - `trees/<name>.json`: each tree's changes;
+//! - `romfs/Event/EventFlow/<name>.bfevfl.zs`: each talk's event flow;
 //! - `skins/...`, `romfs/...`: the mod's own files copied, or made on the player's PC by a recipe
 //!   (`bntx:<format>:<png>`, `bwav:<loop>:<file>`, `zs:<file>`);
 //! - `plan.json` last: the declarations as the content module made them, read back with [`Content::from_plan`].
@@ -40,6 +41,7 @@ mod curve;
 mod declare;
 mod outputs;
 mod raw;
+mod talk;
 #[cfg(test)]
 mod vectors;
 
@@ -118,10 +120,12 @@ pub enum Kind {
     Patrol,
     /// `content.schedule`: a placed character's day, by the hour.
     Schedule,
+    /// `content.talk`: a conversation of a character of the mod's.
+    Talk,
 }
 
 impl Kind {
-    const ALL: [Kind; 16] = [
+    const ALL: [Kind; 17] = [
         Kind::Item,
         Kind::Actor,
         Kind::Model,
@@ -138,6 +142,7 @@ impl Kind {
         Kind::Path,
         Kind::Patrol,
         Kind::Schedule,
+        Kind::Talk,
     ];
 
     /// Its name as the content module and the plan write it ("item", "changeActor" ...).
@@ -160,6 +165,7 @@ impl Kind {
             Kind::Path => "path",
             Kind::Patrol => "patrol",
             Kind::Schedule => "schedule",
+            Kind::Talk => "talk",
         }
     }
 

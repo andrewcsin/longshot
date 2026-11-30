@@ -175,7 +175,7 @@ fn read_op(o: &Value) -> Result<PatchOp, Why> {
     for (k, _) in members(o)? {
         if !allowed(k, &["op", "path", "value", "from", "type"]) {
             return Err(format!(
-                "an op has the key \"{}\", which is not one of op, path, value, from, type",
+                "an op has the key \"{}\", which is not one of op, path, value, type, from",
                 cut(k, 60)
             ));
         }

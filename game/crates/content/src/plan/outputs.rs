@@ -11,6 +11,7 @@ use super::declare::{
     texture_name_of,
 };
 use super::raw::Src;
+use super::talk;
 use super::{Content, Decl, Kind, WAIT_FRAMES, anchor_hash, count, path_hash, path_point_hash, place_hash, str_field};
 use crate::byml::{Document, Node};
 use crate::json::Json;
@@ -27,6 +28,10 @@ pub struct Game<'a> {
     pub game_actor_info: Option<&'a str>,
     /// See `actor_info`.
     pub pouch_actor_info: Option<&'a str>,
+    /// The event tables' paths (EventSetting, GameAnalyzedEventInfo; `None`: no talk is made).
+    pub event_setting: Option<&'a str>,
+    /// See `event_setting`.
+    pub event_info: Option<&'a str>,
     /// The flag list ("GameData/GameDataList.Product.110.byml.zs"); `None`: no flags patch is made.
     pub game_data_list: Option<&'a str>,
     /// The pause menu's table ("UI/Pouch/PouchTable/PouchTable.game__ui__PouchTable.bgyml"); `None` none.
@@ -126,7 +131,7 @@ pub struct GameModel {
 /// One output file's content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutputFile {
-    /// Its bytes.
+    /// Its bytes; one whose path ends in `.zs` is written as a zstd frame of them.
     Bytes(Vec<u8>),
     /// A file to copy or make: a path in the mod's folder, or a recipe the writer makes it by (`bntx:<format>:<png>`,
     /// `bwav:<loop>:<file>`, `zs:<file>`: host/modapi/content.c's).
@@ -188,6 +193,14 @@ pub enum OutputError {
         /// Why (the game has no such actor).
         why: String,
     },
+    /// A talk names a flow, or is of a character, the game does not have so.
+    #[error("content.talk {talk}: {why}")]
+    Talk {
+        /// The talk's name.
+        talk: String,
+        /// Why (no such event flow, an actor with no schedule, a game without the event tables).
+        why: String,
+    },
     /// A patrol or a schedule names a placement or an actor the game does not have so.
     #[error("content.{kind} of the placement {placement}: {why}")]
     Patrol {
@@ -210,6 +223,7 @@ impl OutputError {
             OutputError::ModelOf { .. } => "plan.model_of",
             OutputError::Animations { .. } => "plan.animations",
             OutputError::Holds { .. } => "plan.holds",
+            OutputError::Talk { .. } => "plan.talk",
             OutputError::Patrol { .. } => "plan.patrol",
         }
     }
@@ -362,6 +376,7 @@ impl Content {
         let pouch = self.pouch_patch(g)?;
         let routines = self.routines();
         let schedules = self.routine_schedules(g, &routines)?;
+        let talks = self.talk_schedules(g)?;
         let mut models = Vec::new();
         for e in self.decls.iter().filter(|e| e.kind == Kind::ModelOf) {
             let m = match g.files {
@@ -406,7 +421,8 @@ impl Content {
         self.walk_patches(&mut o, &routines);
         self.schedule_patches(&mut o, &routines, &schedules);
         self.flags_patch(&mut o, g);
-        self.pack_specs(&mut o, &routines, &schedules);
+        self.talk_files(&mut o, g)?;
+        self.pack_specs(&mut o, &routines, &schedules, &talks);
         self.tree_specs(&mut o);
         self.assets(&mut o);
         if let Some(p) = pouch {
@@ -415,6 +431,46 @@ impl Content {
         let mut files = o.files;
         files.push(Output { path: "plan.json".to_owned(), file: OutputFile::Bytes(self.plan().into_bytes()) });
         Ok(files)
+    }
+
+    /// The schedule of each actor of the mod's with a talk, as the player's game has it (the game actor's it copies).
+    fn talk_schedules(&self, g: &Game<'_>) -> Result<Vec<(&Decl, GameSchedule)>, OutputError> {
+        let mut out = Vec::new();
+        for e in self.decls.iter().filter(|e| e.kind == Kind::Talk) {
+            let fail = |why: String| OutputError::Talk { talk: e.name.clone(), why };
+            let Some(files) = g.files else { return Err(fail("this build reads no game files".to_owned())) };
+            if files.reads_files() && (g.event_setting.is_none() || g.event_info.is_none()) {
+                return Err(fail("the game has no event tables (EventSetting, GameAnalyzedEventInfo)".to_owned()));
+            }
+            let of = self.base_of(str_field(&e.json, "actor").unwrap_or_default());
+            out.push((e, files.schedule_of(of).map_err(fail)?));
+        }
+        Ok(out)
+    }
+
+    /// The talks' event flows, and the rows that name their events.
+    fn talk_files(&self, o: &mut Out<'_>, g: &Game<'_>) -> Result<(), OutputError> {
+        let (mut setting, mut info) = (Vec::new(), Vec::new());
+        for e in self.decls.iter().filter(|e| e.kind == Kind::Talk) {
+            let bytes = crate::flow::write(&talk::flow(self, e));
+            let (a, b) = talk::rows(g, e, &bytes)?;
+            setting.extend(a);
+            info.extend(b);
+            o.emit(format!("romfs/Event/EventFlow/{}.bfevfl.zs", e.name), Buf(bytes));
+        }
+        for (table, target, ops) in
+            [("EventSetting", g.event_setting, setting), ("GameAnalyzedEventInfo", g.event_info, info)]
+        {
+            let Some(target) = target.filter(|_| !ops.is_empty()) else { continue };
+            let mut b = Buf::default();
+            b.s("{\"description\": \"the content stage: talks\", \"target\": ");
+            b.js(target);
+            b.s(", \"rows\": [\n  ");
+            b.s(&ops.join(",\n  "));
+            b.s("\n]}\n");
+            o.emit(format!("patches/rows-{table}.json"), b);
+        }
+        Ok(())
     }
 
     /// The game actor an actor of the mod's is a copy of, in the end (the actor itself when it is the game's).
@@ -677,13 +733,14 @@ impl Content {
         const PEOPLE: &str = "ActorMsg/Npc.msbt";
         let named = |e: &Decl| e.kind == Kind::Actor && e.json.get("name").is_some_and(|n| *n != Json::Bool(false));
         // (the message files the texts name, the items' first, each once)
-        let mut files: Vec<&str> = Vec::new();
+        let mut files: Vec<String> = Vec::new();
         for e in &self.decls {
             let f = match e.kind {
-                Kind::Item => Some(POUCH),
-                Kind::Actor if named(e) => Some(PEOPLE),
-                Kind::Text => str_field(&e.json, "file"),
-                Kind::Messages => Some(e.name.as_str()),
+                Kind::Item => Some(POUCH.to_owned()),
+                Kind::Actor if named(e) => Some(PEOPLE.to_owned()),
+                Kind::Text => str_field(&e.json, "file").map(str::to_owned),
+                Kind::Messages => Some(e.name.clone()),
+                Kind::Talk => Some(talk::message_file(e)),
                 _ => None,
             };
             if let Some(f) = f
@@ -701,7 +758,12 @@ impl Content {
                 b.s(", \"file\": ");
                 b.js(file);
                 // (one of the mod's own message files: made in the archive)
-                if self.decls.iter().any(|e| e.kind == Kind::Messages && e.name == *file) {
+                let own = |e: &Decl| match e.kind {
+                    Kind::Messages => e.name == *file,
+                    Kind::Talk => talk::message_file(e) == *file,
+                    _ => false,
+                };
+                if self.decls.iter().any(own) {
                     b.s(", \"create\": true");
                 }
                 b.s(", \"texts\": [");
@@ -716,20 +778,24 @@ impl Content {
                     }
                 };
                 for e in &self.decls {
-                    if e.kind == Kind::Item && *file == POUCH {
+                    if e.kind == Kind::Item && file == POUCH {
                         let (name, desc) = (e.json.get("name"), e.json.get("description"));
                         let get = e.json.get("getMessage").or(name);
                         op(&mut b, &format!("{}_Name", e.name), name);
                         op(&mut b, &format!("{}_Caption", e.name), desc);
                         op(&mut b, &format!("{}_GetCaption", e.name), desc);
                         op(&mut b, &format!("{}_GetMessage", e.name), get);
-                    } else if named(e) && *file == PEOPLE {
+                    } else if named(e) && file == PEOPLE {
                         op(&mut b, &format!("{}_Name", e.name), e.json.get("name"));
-                    } else if e.kind == Kind::Text && str_field(&e.json, "file") == Some(*file) {
+                    } else if e.kind == Kind::Text && str_field(&e.json, "file") == Some(file.as_str()) {
                         op(&mut b, str_field(&e.json, "label").unwrap_or_default(), e.json.get("text"));
                     } else if e.kind == Kind::Messages && e.name == *file {
                         for (k, m) in e.json.get("labels").and_then(Json::as_object).unwrap_or_default() {
                             op(&mut b, k, Some(m));
+                        }
+                    } else if e.kind == Kind::Talk && talk::message_file(e) == *file {
+                        for (k, m) in talk::texts(e) {
+                            op(&mut b, &k, Some(m));
                         }
                     }
                 }
@@ -1242,14 +1308,27 @@ impl Content {
     }
 
     /// Each new or changed actor's pack spec (`packs/<name>.txt`) and its component patches.
-    fn pack_specs(&self, o: &mut Out<'_>, routines: &[Routine<'_>], schedules: &[(usize, GameSchedule)]) {
+    fn pack_specs(
+        &self,
+        o: &mut Out<'_>,
+        routines: &[Routine<'_>],
+        schedules: &[(usize, GameSchedule)],
+        talks: &[(&Decl, GameSchedule)],
+    ) {
         for e in self.decls.iter().filter(|e| e.kind.packed()) {
-            self.pack_spec(o, e, routines, schedules);
+            self.pack_spec(o, e, routines, schedules, talks);
         }
     }
 
     /// One new or changed actor's pack spec and its component patches, emitted in the spec's order.
-    fn pack_spec(&self, o: &mut Out<'_>, e: &Decl, routines: &[Routine<'_>], schedules: &[(usize, GameSchedule)]) {
+    fn pack_spec(
+        &self,
+        o: &mut Out<'_>,
+        e: &Decl,
+        routines: &[Routine<'_>],
+        schedules: &[(usize, GameSchedule)],
+        talks: &[(&Decl, GameSchedule)],
+    ) {
         // (a changed game actor: its name and from the same, the pack builder's sign to change it in place)
         let from =
             if e.kind == Kind::ChangeActor { e.name.as_str() } else { str_field(&e.json, "from").unwrap_or_default() };
@@ -1260,8 +1339,9 @@ impl Content {
         // (a routine of this actor's: its schedule a component of its own, a copy of the file the actor it
         // copies names, changed; the pack builder takes that file from the RomFS where the pack has none)
         let routine = schedules.iter().map(|(i, s)| (&routines[*i], s)).find(|(r, _)| r.actor == e.name);
-        if let Some((routine, schedule)) = routine.filter(|_| e.kind.is_actor()) {
-            schedule_patch(self, o, e, &mut spec, routine, schedule);
+        let talk = talks.iter().find(|(t, _)| str_field(&t.json, "actor") == Some(e.name.as_str()));
+        if e.kind.is_actor() && (routine.is_some() || talk.is_some()) {
+            schedule_patch(self, o, e, &mut spec, routine, talk);
         }
         for a in e.json.get("add").and_then(Json::as_array).unwrap_or_default() {
             let r = str_field(a, "ref").unwrap_or_default();
@@ -1710,13 +1790,26 @@ fn schedule_patch(
     o: &mut Out<'_>,
     e: &Decl,
     spec: &mut String,
-    routine: &Routine<'_>,
-    schedule: &GameSchedule,
+    routine: Option<(&Routine<'_>, &GameSchedule)>,
+    talk: Option<&(&Decl, GameSchedule)>,
 ) {
     spec.push_str(&format!("component AIScheduleRef packs/{}/AIScheduleRef.json\n", e.name));
     let mut p = Buf::default();
     p.s("{\"target\": \"component\", \"ops\": [");
-    for (n, op) in c.schedule_ops(routine, schedule).iter().enumerate() {
+    let mut ops = routine.map(|(r, s)| c.schedule_ops(r, s)).unwrap_or_default();
+    if let Some((t, s)) = talk {
+        // (what it says, in its every schedule: the default, the story's and the mod's states)
+        let entry = talk::event_entry(t);
+        if !s.default && routine.is_none_or(|(r, _)| r.actions.is_empty()) {
+            ops.push("{\"op\": \"set\", \"path\": \"DefaultSchedule\", \"value\": {}}".to_owned());
+        }
+        let states = s.conditional.len() + routine.map_or(0, |(r, _)| r.states.len());
+        let each = std::iter::once("DefaultSchedule".to_owned());
+        for at in each.chain((0..states).map(|n| format!("ConditionalSchedule/{n}"))) {
+            ops.push(format!("{{\"op\": \"set\", \"path\": \"{at}/EventEntry\", \"value\": {entry}}}"));
+        }
+    }
+    for (n, op) in ops.iter().enumerate() {
         p.s(if n > 0 { ",\n  " } else { "\n  " });
         p.s(op);
     }

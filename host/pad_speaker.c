@@ -89,7 +89,8 @@ static const signed char class_default[AUDIO_SOURCE_CLASSES] = {0, HOS_PAD_SPEAK
     HOS_PAD_SPEAKER_ONLY, HOS_PAD_SPEAKER_ONLY, HOS_PAD_SPEAKER_ONLY};
 
 /* The player's choices: the menu's Controller speaker page (rx_option; the rows' defaults until the renderer is up), a
-   switch over each for the run. Read at the pads' poll, once a second. */
+   switch over each for the run. Read at the pads' poll, once a second. settings returns whether the renderer has its
+   choices yet: applying the saved volume for the first time is not a menu change to preview (#2677). */
 _Static_assert(AUDIO_SOURCE_CLASSES - 1 == HOS_PAD_SPEAKER_CLASS_OPTIONS, "a menu row for each class");
 static volatile LONG modes;             /* two bits per class, published together */
 static volatile LONG route_state;       /* 0 off, 1 classed sounds, 2 all sound */
@@ -112,7 +113,7 @@ static int low_latency(void) {
 }
 int hos_pad_speaker_frames(void) { return low_latency() ? 256 : 0; }
 
-static void settings(void) {
+static int settings(void) {
     int rx_option(int id, int otherwise);   /* host/rx_backend.c */
     int any = 0;
     LONG packed = 0;
@@ -122,7 +123,7 @@ static void settings(void) {
         packed |= (LONG)value << (2 * (i - 1));
         any |= value != HOS_PAD_SPEAKER_OFF;
     }
-    const int v = rx_option(HOS_OPT_PAD_SPEAKER_VOLUME, 100);
+    const int saved = rx_option(HOS_OPT_PAD_SPEAKER_VOLUME, -1), v = saved == -1 ? 100 : saved;
     InterlockedExchange(&volume, env_int("HOS_PAD_SPEAKER_VOLUME", v < 0 ? 0 : v > 200 ? 200 : v, 0, 200));
     int sync = rx_option(HOS_OPT_PAD_SPEAKER_SYNC, 0);
     sync = sync < -100 ? -100 : sync > 150 ? 150 : sync;   /* (below 0: the TV waits, above: the pad) */
@@ -135,6 +136,7 @@ static void settings(void) {
     InterlockedExchange(&hp_volume, hv < 0 ? 0 : hv > 100 ? 100 : hv);
     InterlockedExchange(&any_class, any);
     InterlockedExchange(&modes, packed);
+    return saved != -1;
 }
 
 int hos_pad_speaker_mode(int cls) {
@@ -456,9 +458,11 @@ static void start(void *pad, int to, void *own, const char *how) {
 }
 
 static void speaker_pad(void *pad, int wired) {
+    static int menu_ready;
     candidate_pad = wired != 0 ? pad : NULL;
     const LONG volume_was = atomic_read(&volume), hp_volume_was = atomic_read(&hp_volume);
-    settings();
+    const int menu_was_ready = menu_ready;
+    menu_ready = settings();
     headphones(wired == 0 ? NULL : pad);
     const int to = hp_route() ? TO_HEADPHONES : TO_SPEAKER;
     const int playing = stream || atomic_read(&riding);
@@ -491,7 +495,7 @@ static void speaker_pad(void *pad, int wired) {
         stream_to = to;
         InterlockedExchange(&stream_on, 1);
         InterlockedExchange(&route_state, all_route() ? 2 : 1);
-    } else if (playing && atomic_read(&volume) != volume_was && to == TO_SPEAKER) {
+    } else if (playing && menu_was_ready && menu_ready && atomic_read(&volume) != volume_was && to == TO_SPEAKER) {
         hos_pad_speaker_test();   /* the menu's volume moved: a tone at the new one */
     }
     if (!wanted() || !pad || wired == 0) {

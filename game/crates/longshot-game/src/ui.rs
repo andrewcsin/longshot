@@ -269,3 +269,71 @@ mod handover_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod menu_line_tests {
+    use super::*;
+    use crate::screens::menu_frame::FrameIn;
+    use game_ui::core::Core;
+    use game_ui::input::flag;
+    use game_ui::shadow::{Grants, Shadow};
+
+    /// The menu's frame's line while it hosts no page.
+    const LINE: &str = "The menu is starting.";
+
+    /// The renderer's input as the UI reads it: the Insert menu open, hosting `system/menu`'s page.
+    fn menu_open() -> Input {
+        const MENU: &str = "system/menu";
+        // SAFETY: every field of `InputC` is a number or a pointer, and all-zero (null) is one of each.
+        let mut c: InputC = unsafe { std::mem::zeroed() };
+        c.flags = flag::MENU_OPEN | flag::HOSTED;
+        c.host_surface = 1;
+        c.host_mod = MENU.as_ptr();
+        c.nhost_mod = u32::try_from(MENU.len()).unwrap();
+        c.host_rect = [300.0, 80.0, 1100.0, 1000.0];
+        c.menu_unit = 1.35;
+        c.menu_safe = 27.0;
+        // SAFETY: `host_mod` points to its bytes; the other pointers are null, their counts 0.
+        unsafe { input_of(&c) }
+    }
+
+    /// The UI with the menu's frame as the first present after Insert sends it (the present before had no hosted
+    /// page), and `system/menu`'s page when `page`.
+    fn ui(page: bool) -> Core {
+        let mut core = Core::new();
+        if page {
+            let b = serde_json::json!([["create", 1, "Box", null], ["mount", 1, "settings", null]]);
+            let settings = Grants { settings: true, ..Grants::default() };
+            let changes = Shadow::default().commit(&b, settings, &|_| Ok(())).unwrap();
+            core.apply(Msg::Batch { mod_serial: 7, id: Arc::from("system/menu"), name: Arc::from("Menu"), changes });
+        }
+        let f = FrameIn {
+            w: 1920.0,
+            h: 1080.0,
+            unit: 1.35,
+            safe: 27.0,
+            hosted: false,
+            lang: "en".into(),
+            ..FrameIn::default()
+        };
+        MenuFrame::default().tick(Some(f), &mut |m| core.apply(m));
+        let _ = core.tick(&menu_open(), 1920, 1080);
+        core
+    }
+
+    #[test]
+    fn the_menus_starting_line_never_shows_in_a_tick_that_hosts_a_page() {
+        let core = ui(true);
+        assert!(core.hosted().is_some(), "system/menu's page is hosted");
+        let line = core.find(LINE).expect("the frame has its line");
+        assert_eq!(core.layout_of(line.0, line.1), None, "\"{LINE}\" is drawn over the page hosted in the same tick");
+    }
+
+    #[test]
+    fn the_menus_starting_line_shows_while_no_page_is_hosted() {
+        let core = ui(false);
+        assert!(core.hosted().is_none(), "no page");
+        let line = core.find(LINE).expect("the frame has its line");
+        assert!(core.layout_of(line.0, line.1).is_some(), "\"{LINE}\" is drawn while the menu hosts no page");
+    }
+}

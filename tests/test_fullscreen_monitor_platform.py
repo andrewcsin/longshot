@@ -65,7 +65,7 @@ typedef int HMONITOR;
 typedef struct {int left,top,right,bottom;} RECT;
 typedef struct {unsigned cbSize; RECT rcMonitor;} MONITORINFO;
 typedef struct {unsigned length; RECT rect;} WINDOWPLACEMENT;
-#define WS_OVERLAPPEDWINDOW 0xff
+#define WS_OVERLAPPEDWINDOW 0x00CF0000   /* (the real bits: fullscreen_style.h names the caption's among them) */
 #define GWL_STYLE 0
 #define HWND_TOP ((void *)1)
 #define SWP_NOOWNERZORDER 1
@@ -75,6 +75,9 @@ typedef struct {unsigned length; RECT rect;} WINDOWPLACEMENT;
 #define SWP_NOZORDER 16
 #define MONITOR_DEFAULTTONEAREST 0
 static int fullscreen,mouse_captured,clipped,placements,position_fail,restore_fail;
+static int framed,plain_calls,plain_on;   /* (HOS_FULLSCREEN_FRAMED's mode, and the frame's look asked of the desktop) */
+static int fullscreen_framed(void){return framed;}
+static void fullscreen_frame_plain(HWND w,int on){(void)w;plain_calls++;plain_on=on;}
 static LONG style=WS_OVERLAPPEDWINDOW;
 static RECT position={20,30,1300,750};
 static const RECT rects[2]={{0,0,1920,1080},{-2560,0,0,1440}};
@@ -110,6 +113,28 @@ int main(void){
     restore_fail=1;set_fullscreen((void *)1,0);CHECK(fullscreen && style==0);
     restore_fail=0;set_fullscreen((void *)1,0);CHECK(!fullscreen && EqualRect(&position,&initial));
     position_fail=1;set_fullscreen((void *)1,1);CHECK(!fullscreen && style==WS_OVERLAPPEDWINDOW);
+    position_fail=0;CHECK(plain_calls==0);   /* (the plain window never asks the desktop for anything) */
+    /* HOS_FULLSCREEN_FRAMED=1: the caption's bits stay, the sizing frame and the maximize box go, never maximized; the
+       window is the monitor's rectangle all the same, and leaving gives the whole frame and the placement back */
+    framed=1;style=WS_OVERLAPPEDWINDOW|HOS_FS_MAXIMIZE_BIT;
+    set_fullscreen((void *)1,1);
+    CHECK(fullscreen && style==HOS_FS_CAPTION_BITS && position.left==0 && position.right==1920 && position.bottom==1080);
+    CHECK(plain_calls==1 && plain_on==1 && hos_fullscreen_no_frame_area(fullscreen,framed));
+    hos_monitor_select("two");set_fullscreen((void *)1,1);   /* (a move while fullscreen keeps the style) */
+    CHECK(fullscreen && style==HOS_FS_CAPTION_BITS && position.left==-2560);
+    set_fullscreen((void *)1,0);
+    CHECK(!fullscreen && (style&WS_OVERLAPPEDWINDOW)==WS_OVERLAPPEDWINDOW && plain_on==0);
+    CHECK(!hos_fullscreen_no_frame_area(fullscreen,framed));   /* (a window again: its frame has its area) */
+    position_fail=1;style=WS_OVERLAPPEDWINDOW;set_fullscreen((void *)1,1);
+    CHECK(!fullscreen && style==WS_OVERLAPPEDWINDOW);position_fail=0;
+    /* =2: every frame bit stays */
+    framed=2;set_fullscreen((void *)1,1);CHECK(fullscreen && style==WS_OVERLAPPEDWINDOW);
+    set_fullscreen((void *)1,0);CHECK(!fullscreen);
+    /* the switch's values: only 1 and 2 ask for anything */
+    CHECK(hos_fullscreen_framed_mode("1")==1 && hos_fullscreen_framed_mode("2")==2);
+    CHECK(!hos_fullscreen_framed_mode(0) && !hos_fullscreen_framed_mode("") && !hos_fullscreen_framed_mode("0") &&
+          !hos_fullscreen_framed_mode("3") && !hos_fullscreen_framed_mode("10") && !hos_fullscreen_framed_mode("on"));
+    CHECK(!hos_fullscreen_no_frame_area(1,0) && !hos_fullscreen_no_frame_area(0,2));
     puts("fullscreen monitor Windows placement passed");return 0;
 }
 '''
@@ -181,7 +206,7 @@ def main():
         assert symbol in sdl, symbol
     assert "same==1 && token<=0xffff" in block(sdl,"int hos_sdl_monitor_list(")
     cases={"policy":BASE+common+POLICY,
-           "windows":BASE+common+WINDOWS+block(windows,"static HMONITOR fullscreen_target(")+block(windows,"static void set_fullscreen(")+WINDOWS_MAIN,
+           "windows":BASE+common+'#include "fullscreen_style.h"\n'+WINDOWS+block(windows,"static HMONITOR fullscreen_target(")+block(windows,"static void set_fullscreen(")+WINDOWS_MAIN,
            "sdl":BASE+'#include "fullscreen_monitor.h"\n'+SDL+block(sdl,"int hos_sdl_fullscreen_target(")+SDL_MAIN}
     with tempfile.TemporaryDirectory(prefix="fullscreen-monitor-") as temp:
         for name,source in cases.items():
@@ -189,6 +214,14 @@ def main():
             path.write_text(source,encoding="utf-8")
             subprocess.run([args.cc,"-std=c11","-Wall","-Wextra","-I",str(ROOT/"host"),str(path),"-o",str(exe)],check=True)
             subprocess.run([str(exe)],check=True)
+        # (the negative control: set_fullscreen with the plain style in place of the rule must fail the framed checks)
+        rule="(LONG)hos_fullscreen_style(style,WS_OVERLAPPEDWINDOW,framed)"
+        assert cases["windows"].count(rule)==1, "set_fullscreen no longer takes its style from hos_fullscreen_style"
+        path=Path(temp)/"windows_plain.c";exe=Path(temp)/("windows_plain"+(".exe" if sys.platform=="win32" else ""))
+        path.write_text(cases["windows"].replace(rule,"(style&~WS_OVERLAPPEDWINDOW)"),encoding="utf-8")
+        subprocess.run([args.cc,"-std=c11","-w","-I",str(ROOT/"host"),str(path),"-o",str(exe)],check=True)
+        broken=subprocess.run([str(exe)],capture_output=True,text=True)
+        assert broken.returncode!=0 and "FAIL" in broken.stderr, "the plain style passed the framed fullscreen checks"
 
 
 if __name__=="__main__":main()

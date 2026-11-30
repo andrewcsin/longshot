@@ -24,6 +24,7 @@ void rx_close_asked(void);   /* host/rx_backend.c */
 #include "display_pointer.h"
 #include "launcher_startup.h"
 #include "fullscreen_monitor.h"
+#include "fullscreen_style.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -209,6 +210,33 @@ static HMONITOR fullscreen_target(HWND w) {
     return pick>=0?window_monitor_handles[pick]:MonitorFromWindow(w,MONITOR_DEFAULTTONEAREST);
 }
 
+/* HOS_FULLSCREEN_FRAMED (fullscreen_style.h): read once, said once when it asks for anything */
+static int fullscreen_framed(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        mode = hos_fullscreen_framed_mode(getenv("HOS_FULLSCREEN_FRAMED"));
+        if (mode) hos_log("display: HOS_FULLSCREEN_FRAMED=%d: the fullscreen window keeps %s, with no area of its own", mode,
+                          mode == 1 ? "its caption's style" : "its frame's style");
+    }
+    return mode;
+}
+/* The framed fullscreen window drawn by the desktop (another window over it, Alt+Tab): square corners and no border line,
+   as the plain one; back to Windows' own when it is a window again. Where dwmapi has no such attribute nothing happens. */
+static void fullscreen_frame_plain(HWND w, int on) {
+    static HRESULT (WINAPI *set_attribute)(HWND, DWORD, LPCVOID, DWORD);
+    static int looked;
+    if (!looked) {
+        looked = 1;
+        const HMODULE dwm = LoadLibraryA("dwmapi.dll");
+        if (dwm) set_attribute = (HRESULT (WINAPI *)(HWND, DWORD, LPCVOID, DWORD))(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
+    }
+    if (!set_attribute) return;
+    const DWORD corner = on ? 1 : 0;                       /* DWMWCP_DONOTROUND : DWMWCP_DEFAULT */
+    const DWORD border = on ? 0xFFFFFFFEu : 0xFFFFFFFFu;   /* DWMWA_COLOR_NONE : DWMWA_COLOR_DEFAULT */
+    set_attribute(w, 33, &corner, sizeof corner);          /* DWMWA_WINDOW_CORNER_PREFERENCE */
+    set_attribute(w, 34, &border, sizeof border);          /* DWMWA_BORDER_COLOR */
+}
+
 static void set_fullscreen(HWND w, int on) {
     if (!on && !fullscreen) return;
     const LONG style = GetWindowLongA(w, GWL_STYLE);
@@ -222,8 +250,10 @@ static void set_fullscreen(HWND w, int on) {
             windowed_place.length = sizeof windowed_place;
             if (!GetWindowPlacement(w,&windowed_place)) return;
         }
-        SetWindowLongA(w,GWL_STYLE,style&~WS_OVERLAPPEDWINDOW);
-        if (GetWindowLongA(w,GWL_STYLE)!=(style&~WS_OVERLAPPEDWINDOW)) {
+        const int framed=fullscreen_framed();
+        const LONG fullscreen_style=(LONG)hos_fullscreen_style(style,WS_OVERLAPPEDWINDOW,framed);
+        SetWindowLongA(w,GWL_STYLE,fullscreen_style);
+        if (GetWindowLongA(w,GWL_STYLE)!=fullscreen_style) {
             hos_log("display: fullscreen style request failed");
             return;
         }
@@ -237,6 +267,7 @@ static void set_fullscreen(HWND w, int on) {
             return;
         }
         fullscreen=1;
+        if (framed) fullscreen_frame_plain(w,1);
     } else {
         SetWindowLongA(w, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
         fullscreen=0;
@@ -250,6 +281,7 @@ static void set_fullscreen(HWND w, int on) {
         if (!SetWindowPos(w, NULL, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED))
             hos_log("display: refreshing restored window frame failed (%lu)",(unsigned long)GetLastError());
+        if (fullscreen_framed()) fullscreen_frame_plain(w,0);
     }
     if (mouse_captured) { mouse_capture(w,0); mouse_capture(w,1); }
     refresh_monitors();
@@ -659,6 +691,9 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             ValidateRect(w, NULL);
             return 0;
         }
+        break;
+    case WM_NCCALCSIZE:   /* (HOS_FULLSCREEN_FRAMED: the framed fullscreen window's client area is the whole window) */
+        if (hos_fullscreen_no_frame_area(fullscreen, fullscreen_framed())) return 0;
         break;
     case WM_ERASEBKGND:
         return renderer ? 1 : DefWindowProcA(w, msg, wp, lp);

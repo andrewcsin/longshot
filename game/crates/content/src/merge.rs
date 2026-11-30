@@ -1503,9 +1503,12 @@ impl Step<'_, '_, '_> {
         for t in &sk.textures {
             let image = if rel_ok(&t.file) { self.rom.host(&np.dir.join(&t.file), false) } else { None };
             key = image.map_or(mix(key, &[0]), |d| mix(mix(key, &[1]), &d));
-            key = mix(key, &self.identity(&format!("Tex/{}.bntx.zs", t.texture)).to_le_bytes());
+            let of = t.game.as_deref().unwrap_or(&t.texture);
+            key = mix(key, &self.identity(&format!("Tex/{of}.bntx.zs")).to_le_bytes());
         }
-        let mut rels: Vec<String> = (0..sk.textures.len()).map(|i| format!("Tex/{}_{i}.bntx.zs", sk.project)).collect();
+        // (one that is only another of the game's textures makes no file)
+        let made = sk.textures.iter().enumerate().filter(|(_, t)| !t.renames());
+        let mut rels: Vec<String> = made.map(|(i, _)| format!("Tex/{}_{i}.bntx.zs", sk.project)).collect();
         rels.push(format!("Model/{}.{fmdb}.bfres.zs", sk.project));
         if rels.iter().all(|r| self.rom.exists(&self.made_path(r, key))) {
             for r in &rels {

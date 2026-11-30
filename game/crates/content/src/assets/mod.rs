@@ -16,13 +16,15 @@
 //! byte of the model is the game's.
 //!
 //! The formats: [`bfres`] (models), [`bntx`] (textures) and its [`bc7`] blocks, [`png`] and [`ktx2`] (a mod's
-//! images), [`bwav`] (a mod's sound made one of the game's streams), [`gltf`] (a mod's own model, drawn by the world
+//! images), [`astc`] and [`decode`] (the game's textures read, for a skin that changes one), [`bwav`] (a mod's sound made one of the game's streams), [`gltf`] (a mod's own model, drawn by the world
 //! layer, not made a game file).
 
+pub mod astc;
 pub mod bc7;
 pub mod bfres;
 pub mod bntx;
 pub mod bwav;
+pub mod decode;
 pub mod gltf;
 pub mod ktx2;
 pub mod png;
@@ -70,15 +72,28 @@ impl SkinFormat {
     }
 }
 
-/// One texture of a skin: a pack spec's `skin <texture> <format> <file>` line.
+/// One texture of a skin: a pack spec's `skin <texture> <format> <file>` line (an image in its place), or its
+/// `skin-of <texture> <format> <game texture or -> <tint or -> <file or ->` line (one of the game's, as it is or changed).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkinTexture {
     /// The game texture it replaces (under 128 bytes).
     pub texture: String,
     /// How it is encoded.
     pub format: SkinFormat,
-    /// The image, by its path in the content stage's folder (under 300 bytes).
+    /// The image, by its path in the content stage's folder (under 300 bytes); "" for none (with `game`).
     pub file: String,
+    /// The texture of the game's it is made of, `file` laid over it; `None`: `file` is in its place.
+    pub game: Option<String>,
+    /// What the game's texture is multiplied by.
+    pub tint: Option<[u8; 3]>,
+}
+
+impl SkinTexture {
+    /// Whether it is only another of the game's textures: nothing is made of it, the model names that one.
+    #[must_use]
+    pub fn renames(&self) -> bool {
+        self.game.is_some() && self.tint.is_none() && self.file.is_empty()
+    }
 }
 
 /// An animation file of an actor's: its project (as its AnimationResources name it) and its bytes, decompressed. What
@@ -137,6 +152,16 @@ pub enum AssetsError {
         texture: String,
         /// Why.
         why: png::PngError,
+    },
+    /// A game texture a skin changes that cannot be read.
+    #[error("the skin's texture for {texture}: the game's {game}: {why}")]
+    GameTexture {
+        /// The texture it replaces.
+        texture: String,
+        /// The game's texture.
+        game: String,
+        /// Why.
+        why: String,
     },
     /// A skin's texture that cannot be made.
     #[error("the skin's texture for {texture}: {why}")]
@@ -241,6 +266,7 @@ impl AssetsError {
             AssetsError::CopiedModelRename { .. } => "assets.copied_model_rename",
             AssetsError::ImageUnreadable { .. } => "assets.image_unreadable",
             AssetsError::Image { .. } => "assets.image",
+            AssetsError::GameTexture { .. } => "assets.game_texture",
             AssetsError::Texture { .. } => "assets.texture",
             AssetsError::Model(_) => "assets.model",
             AssetsError::ModelName { .. } => "assets.model_name",
@@ -280,6 +306,57 @@ fn skin_format(how: SkinFormat, orig: Option<&bntx::Info>) -> u32 {
     }
 }
 
+/// A game texture a skin changes: its pixels, multiplied by the tint (the values as stored, as a paint program's multiply
+/// layer has them), `paint` laid over them by its alpha, stretched to their size.
+fn changed(
+    t: &SkinTexture,
+    game: &str,
+    orig: Option<&[u8]>,
+    paint: Option<&png::Image>,
+) -> Result<png::Image, AssetsError> {
+    let fail = |why: String| AssetsError::GameTexture { texture: t.texture.clone(), game: game.to_owned(), why };
+    let orig = orig.ok_or_else(|| fail("the game has no file of it".to_owned()))?;
+    let (i, mut rgba) = decode::texture(orig, SIDE).map_err(|e| fail(e.to_string()))?;
+    if let Some(tint) = t.tint {
+        for px in rgba.as_chunks_mut::<4>().0 {
+            for (c, by) in px.iter_mut().zip(tint) {
+                *c = ((u32::from(*c) * u32::from(by) + 127) / 255) as u8;
+            }
+        }
+    }
+    if let Some(p) = paint {
+        for y in 0..i.height {
+            for x in 0..i.width {
+                let over = sample(p, x, y, i.width, i.height);
+                let at = (y as usize * i.width as usize + x as usize) * 4;
+                let a = u32::from(over[3]);
+                for (c, o) in rgba[at..at + 3].iter_mut().zip(over) {
+                    *c = ((u32::from(*c) * (255 - a) + u32::from(o) * a + 127) / 255) as u8;
+                }
+            }
+        }
+    }
+    Ok(png::Image { width: i.width, height: i.height, rgba })
+}
+
+/// An image's pixel at a place of a picture of another size: the four nearest, by how near.
+fn sample(p: &png::Image, x: u32, y: u32, width: u32, height: u32) -> [u8; 4] {
+    let place = |x: u32, side: u32, of: u32| {
+        let f = ((x as f32 + 0.5) * of as f32 / side as f32 - 0.5).clamp(0.0, (of - 1) as f32);
+        let k = f as u32;
+        (k, (k + 1).min(of - 1), f - k as f32)
+    };
+    let (x0, x1, fx) = place(x, width, p.width);
+    let (y0, y1, fy) = place(y, height, p.height);
+    let at = |x: u32, y: u32| (y as usize * p.width as usize + x as usize) * 4;
+    core::array::from_fn(|c| {
+        let g = |x: u32, y: u32| f32::from(p.rgba[at(x, y) + c]);
+        let top = g(x0, y0) * (1.0 - fx) + g(x1, y0) * fx;
+        let low = g(x0, y1) * (1.0 - fx) + g(x1, y1) * fx;
+        (top * (1.0 - fy) + low * fy + 0.5) as u8
+    })
+}
+
 /// A skin's files, from the copied actor's model (decompressed) and its FmdbName: each texture's
 /// `Tex/<project>_<n>.bntx`, then the model's copy `Model/<project>.<fmdb>.bfres`. `read` gives a file by its path:
 /// `"Tex/<name>.bntx"` (the game's texture, decompressed, as the layers serve it; `None`: the game has none) or a
@@ -308,17 +385,35 @@ pub fn skin(
     }
     // the model's copy first: it says whether each texture is one the model names
     let file_name = cut(&format!("{project}.{fmdb}"), 299).to_owned();
-    let renames: Vec<(&str, &str)> =
-        textures.iter().zip(&names).map(|(t, n)| (t.texture.as_str(), n.as_str())).collect();
+    let named = |(t, n): (&SkinTexture, &String)| t.game.clone().filter(|_| t.renames()).unwrap_or_else(|| n.clone());
+    let to: Vec<String> = textures.iter().zip(&names).map(named).collect();
+    let renames: Vec<(&str, &str)> = textures.iter().zip(&to).map(|(t, n)| (t.texture.as_str(), n.as_str())).collect();
     let copy = bfres::rename_textures(model, &renames, Some(&file_name))
         .map_err(|why| AssetsError::CopiedModelRename { file: info.file.clone(), why })?;
     let mut made = Vec::with_capacity(textures.len() + 1);
     for (t, name) in textures.iter().zip(&names) {
-        let orig = read(&format!("Tex/{}.bntx", cut(&t.texture, 127)));
-        let png = read(&t.file);
+        let of = t.game.as_deref().unwrap_or(&t.texture);
+        let orig = read(&format!("Tex/{}.bntx", cut(of, 127)));
+        if t.renames() {
+            // (the name alone: the texture is the game's)
+            if orig.is_none() {
+                let why = "the game has no file of it".to_owned();
+                return Err(AssetsError::GameTexture { texture: t.texture.clone(), game: of.to_owned(), why });
+            }
+            continue;
+        }
         let oi = orig.as_deref().and_then(bntx::info);
-        let png = png.ok_or_else(|| AssetsError::ImageUnreadable { texture: t.texture.clone() })?;
-        let img = png::decode_rgba(&png, SIDE).map_err(|why| AssetsError::Image { texture: t.texture.clone(), why })?;
+        let image = if t.file.is_empty() {
+            None
+        } else {
+            let png = read(&t.file).ok_or_else(|| AssetsError::ImageUnreadable { texture: t.texture.clone() })?;
+            let img = png::decode_rgba(&png, SIDE);
+            Some(img.map_err(|why| AssetsError::Image { texture: t.texture.clone(), why })?)
+        };
+        let img = match (&t.game, image) {
+            (None, Some(img)) => img,
+            (_, paint) => changed(t, of, orig.as_deref(), paint.as_ref())?,
+        };
         let comp = oi.as_ref().map_or([2, 3, 4, 5], |o| o.comp);
         let data = bntx::from_rgba(name, skin_format(t.format, oi.as_ref()), comp, &img.rgba, img.width, img.height)
             .map_err(|why| AssetsError::Texture { texture: t.texture.clone(), why })?;
@@ -782,7 +877,14 @@ mod tests {
     fn skin_makes_the_textures_and_the_model() {
         let model = bfres("Body", "Game.Body", &["Tex_A", "Tex_B"], &["Root"], 64);
         let img = png::make::rgba(1, 1, &[255, 0, 0, 255]);
-        let skins = [SkinTexture { texture: "Tex_A".into(), format: SkinFormat::Rgba8, file: "skins/w/0.png".into() }];
+        let plain = |file: &str| SkinTexture {
+            texture: "Tex_A".into(),
+            format: SkinFormat::Rgba8,
+            file: file.into(),
+            game: None,
+            tint: None,
+        };
+        let skins = [plain("skins/w/0.png")];
         let made =
             skin(&model, "M1234abcd_W", "Body", &skins, |rel| (rel == "skins/w/0.png").then(|| img.clone())).unwrap();
         let paths: Vec<&str> = made.iter().map(|m| m.path.as_str()).collect();
@@ -793,5 +895,24 @@ mod tests {
         let e = skin(&model, "M1234abcd_W", "Body", &skins, |_| None).unwrap_err();
         assert_eq!(e, AssetsError::ImageUnreadable { texture: "Tex_A".into() });
         assert_eq!(skin(&model, "P", "Body", &[], |_| None), Err(AssetsError::SkinCount { max: SKINS }));
+        // one of the game's: its name alone
+        let other = [SkinTexture { game: Some("Tex_Other".into()), ..plain("") }];
+        let game = bntx::from_rgba("Tex_Other", bntx::format::RGBA8_SRGB, [2, 3, 4, 5], &[200; 16], 2, 2).unwrap();
+        let read = |rel: &str| match rel {
+            "Tex/Tex_Other.bntx" => Some(game.clone()),
+            "p.png" => Some(png::make::rgba(1, 1, &[255, 0, 0, 128])),
+            _ => None,
+        };
+        let made = skin(&model, "P", "Body", &other, read).unwrap();
+        assert_eq!(made.len(), 1);
+        assert_eq!(bfres::textures(&made[0].data).unwrap(), ["Tex_Other", "Tex_B"]);
+        assert_eq!(skin(&model, "P", "Body", &other, |_| None).unwrap_err().code(), "assets.game_texture");
+        // one of the game's, tinted and painted over
+        let tinted = [SkinTexture { tint: Some([255, 51, 0]), ..other[0].clone() }];
+        let made = skin(&model, "P", "Body", &tinted, read).unwrap();
+        assert_eq!(decode::texture(&made[0].data, 64).unwrap().1[..4], [200, 40, 0, 200]);
+        let painted = [SkinTexture { file: "p.png".into(), ..tinted[0].clone() }];
+        let made = skin(&model, "P", "Body", &painted, read).unwrap();
+        assert_eq!(decode::texture(&made[0].data, 64).unwrap().1[..4], [228, 20, 0, 200]);
     }
 }

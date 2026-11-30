@@ -485,6 +485,14 @@ pub struct Skin {
     pub textures: Vec<SkinTexture>,
 }
 
+/// The colour of a `#rrggbb` text.
+#[must_use]
+pub fn colour(s: &str) -> Option<[u8; 3]> {
+    let hex = s.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let at = |k: usize| u8::from_str_radix(&hex[k..k + 2], 16).ok();
+    Some([at(0)?, at(2)?, at(4)?])
+}
+
 /// A spec's skin lines read (any text: they need no `longshot content pack 1` line). [`PackError::BadSkin`] when a
 /// line is not one: a `skin` line without its three parts, more than [`assets::SKINS`] of them, a texture of 128
 /// bytes or more, a file of 300 or more, a project of 64 or more, an unknown format, or textures with no project.
@@ -513,7 +521,28 @@ pub fn skin(spec: &[u8]) -> Result<Skin, PackError> {
                 return Err(PackError::BadSkin);
             }
             let format = SkinFormat::parse(format).ok_or(PackError::BadSkin)?;
-            out.textures.push(SkinTexture { texture: texture.to_owned(), format, file: file.to_owned() });
+            let (texture, file) = (texture.to_owned(), file.to_owned());
+            out.textures.push(SkinTexture { texture, format, file, game: None, tint: None });
+        } else if let Some(p) = raw.strip_prefix(b"skin-of ") {
+            let p = std::str::from_utf8(p).map_err(|_| PackError::BadSkin)?;
+            let parts: Vec<&str> = p.splitn(5, ' ').collect();
+            let &[texture, format, game, tint, file] = parts.as_slice() else { return Err(PackError::BadSkin) };
+            let long = texture.len() >= 128 || game.len() >= 128 || file.len() >= 300;
+            if out.textures.len() >= assets::SKINS || long {
+                return Err(PackError::BadSkin);
+            }
+            let given = |s: &str| (s != "-").then(|| s.to_owned());
+            let tint = match tint {
+                "-" => None,
+                hex => Some(colour(hex).ok_or(PackError::BadSkin)?),
+            };
+            out.textures.push(SkinTexture {
+                texture: texture.to_owned(),
+                format: SkinFormat::parse(format).ok_or(PackError::BadSkin)?,
+                file: given(file).unwrap_or_default(),
+                game: Some(given(game).unwrap_or_else(|| texture.to_owned())),
+                tint,
+            });
         }
     }
     if !out.textures.is_empty() && out.project.is_empty() {
@@ -1394,6 +1423,11 @@ mod tests {
         assert_eq!(skin(b"nothing").unwrap(), Skin::default());
         assert_eq!(skin(b"skin Tex_A bc7 a.png"), Err(PackError::BadSkin), "no project");
         assert_eq!(skin(b"skin-model p\nskin Tex_A"), Err(PackError::BadSkin));
+        let s = skin(b"skin-model p\nskin-of A auto - #ff8000 -\nskin-of B bc7 C - skins/X/1.png").unwrap();
+        assert_eq!((s.textures[0].game.as_deref(), s.textures[0].tint), (Some("A"), Some([255, 128, 0])));
+        assert_eq!((s.textures[1].game.as_deref(), s.textures[1].file.as_str()), (Some("C"), "skins/X/1.png"));
+        assert!(!s.textures[0].renames() && !s.textures[1].renames());
+        assert_eq!(skin(b"skin-model p\nskin-of A auto - red -"), Err(PackError::BadSkin));
     }
 
     #[test]

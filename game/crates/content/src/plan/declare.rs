@@ -295,6 +295,36 @@ pub(super) fn skin_format(v: &Json) -> &str {
     if v.as_object().is_some() { str_field(v, "format").unwrap_or("auto") } else { "auto" }
 }
 
+/// Whether a skin's value is the game's texture changed (`game`, `tint`, `paint`), not an image in its place.
+pub(super) fn skin_changes(v: &Json) -> bool {
+    ["game", "tint", "paint"].iter().any(|k| v.get(k).is_some())
+}
+
+/// The image a skin's value has: in the texture's place, or laid over it.
+pub(super) fn skin_image(v: &Json) -> Option<&str> {
+    if skin_changes(v) { str_field(v, "paint") } else { skin_file(v) }
+}
+
+/// A skin's value that changes the game's texture.
+fn skin_change_ok(m: &Json, what: &str, texture: &str) -> R {
+    let k = cut(texture, 60);
+    if m.get("file").is_some() {
+        bail!(
+            "{what}'s skin of {k} has a \"file\" (an image in its place) or a \"game\", \"tint\" or \"paint\", not both"
+        );
+    }
+    if m.get("game").is_some_and(|g| !g.as_str().is_some_and(texture_name_ok)) {
+        bail!("{what}'s skin of {k}: \"game\" is one of the game's textures, by its name");
+    }
+    if m.get("tint").is_some_and(|t| t.as_str().and_then(crate::pack::colour).is_none()) {
+        bail!("{what}'s skin of {k}: \"tint\" is a colour, \"#rrggbb\"");
+    }
+    if m.get("paint").is_some_and(|p| !p.as_str().is_some_and(|f| file_ok(f) && f.ends_with(".png"))) {
+        bail!("{what}'s skin of {k}: \"paint\" is a .png file in the mod's folder, laid over the texture by its alpha");
+    }
+    Ok(())
+}
+
 /// An actor's "skin": an object of texture name: image, at most 32 (`docs/modding/assets.md`); its model's
 /// project is `<word>_<id>`, which no model of the mod's may be named.
 fn skin_ok(c: &Content, d: &Json, what: &str, id: &str) -> R {
@@ -311,11 +341,15 @@ fn skin_ok(c: &Content, d: &Json, what: &str, id: &str) -> R {
             bail!("{what}'s skin: \"{}\" is no texture's name (letters, digits, _ . and -)", cut(k, 60));
         }
         if m.as_object().is_some() {
-            only(m, &["file", "format"], "a skin's texture")?;
+            only(m, &["file", "format", "game", "tint", "paint"], "a skin's texture")?;
         }
-        let file = if m.as_str().is_some() || m.as_object().is_some() { skin_file(m) } else { None };
-        if !file.is_some_and(|f| file_ok(f) && f.ends_with(".png")) {
-            bail!("{what}'s skin of {} is a .png file in the mod's folder, or {{ file, format }}", cut(k, 60));
+        if skin_changes(m) {
+            skin_change_ok(m, what, k)?;
+        } else {
+            let file = if m.as_str().is_some() || m.as_object().is_some() { skin_file(m) } else { None };
+            if !file.is_some_and(|f| file_ok(f) && f.ends_with(".png")) {
+                bail!("{what}'s skin of {} is a .png file in the mod's folder, or {{ file, format }}", cut(k, 60));
+            }
         }
         let f = skin_format(m);
         let bad_type = m.as_object().is_some() && m.get("format").is_some() && str_field(m, "format").is_none();

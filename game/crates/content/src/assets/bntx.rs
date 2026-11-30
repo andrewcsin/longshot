@@ -261,6 +261,27 @@ pub fn swizzle(linear: &[u8], cols: u32, rows: u32, bytes: u32, bh_log2: u32, ou
     }
 }
 
+/// One level's blocks from their block-linear form: [`swizzle`]'s other way. What `tiled` ends before reads 0.
+#[must_use]
+pub fn unswizzle(tiled: &[u8], cols: u32, rows: u32, bytes: u32, bh_log2: u32) -> Vec<u8> {
+    let row_bytes = u64::from(cols) * u64::from(bytes);
+    let pitch = row_bytes.div_ceil(64);
+    let bytes = u64::from(bytes);
+    let mut out = vec![0u8; (row_bytes * u64::from(rows)) as usize];
+    for y in 0..u64::from(rows) {
+        let mut x = 0;
+        while x < row_bytes {
+            let at = gob_offset(x, y, 1u64 << bh_log2, pitch);
+            if at + bytes <= tiled.len() as u64 {
+                let to = (y * row_bytes + x) as usize;
+                out[to..to + bytes as usize].copy_from_slice(&tiled[at as usize..(at + bytes) as usize]);
+            }
+            x += bytes;
+        }
+    }
+    out
+}
+
 /// The bit of a dictionary key the game's radix tree tests (nn::util::ResDic): bit i is bit i % 8 of the key's byte
 /// len - 1 - i / 8. A one-key tree's node tests the key's first set bit.
 fn first_bit(key: &[u8]) -> Option<u32> {

@@ -8,7 +8,7 @@ use super::curve;
 use super::declare::{
     Action, RANGE_KEYS, State, TABLES, anim_file, anim_from, anim_game, anim_last, holds_hands, icon_file, map_files,
     model_texture_file, own_actor, own_place, path_closed, path_files, path_knots, path_stops, range_of, ref_stem,
-    routine_actions, routine_door, routine_spot, routine_states, schedule_file, skin_file, skin_format,
+    routine_actions, routine_door, routine_spot, routine_states, schedule_file, skin_changes, skin_format, skin_image,
     texture_name_of,
 };
 use super::maps;
@@ -1530,7 +1530,15 @@ impl Content {
         let project = format!("{}_{}", self.word, e.id);
         spec.push_str(&format!("component ModelInfoRef packs/{}/ModelInfoRef.json\nskin-model {project}\n", e.name));
         for (k, (texture, m)) in skin.iter().enumerate() {
-            spec.push_str(&format!("skin {texture} {} skins/{}/{k}.png\n", skin_format(m), e.name));
+            let file = format!("skins/{}/{k}.png", e.name);
+            if skin_changes(m) {
+                let given = |key: &str| str_field(m, key).unwrap_or("-");
+                let file = if m.get("paint").is_some() { file.as_str() } else { "-" };
+                let (game, tint) = (given("game"), given("tint"));
+                spec.push_str(&format!("skin-of {texture} {} {game} {tint} {file}\n", skin_format(m)));
+            } else {
+                spec.push_str(&format!("skin {texture} {} {file}\n", skin_format(m)));
+            }
         }
         let mut p = Buf::default();
         p.s("{\"target\": \"component\", \"ops\": [\n  {\"op\": \"set\", \"path\": \"ModelProjectName\", \"value\": ");
@@ -1577,7 +1585,10 @@ impl Content {
             if e.kind.packed() {
                 // (a skin's images, for the pack's step)
                 for (k, (_, m)) in e.json.get("skin").and_then(Json::as_object).unwrap_or_default().iter().enumerate() {
-                    o.copy(format!("skins/{}/{k}.png", e.name), skin_file(m).unwrap_or_default());
+                    // (one of the game's, tinted or as it is, has none)
+                    if let Some(file) = skin_image(m) {
+                        o.copy(format!("skins/{}/{k}.png", e.name), file);
+                    }
                 }
                 // (a plain .anim.bfres made a frame: "zs:<file>")
                 let anims = o.anims.iter().find(|(of, _)| *of == e.name).map(|(_, a)| a.clone()).unwrap_or_default();
@@ -2991,5 +3002,36 @@ mod tests {
         assert_eq!(str_field(alt, "ActorShort"), Some(actor.as_str()));
         assert_eq!(str_field(alt, "PouchActorShort"), Some("Pouch_Tool"));
         assert_eq!(str_field(&ops[1], "path"), Some("ItemArray/0/Actor/-"));
+    }
+
+    #[test]
+    fn a_skin_of_the_games_textures_changed() {
+        let mut c = Content::new("a/b", "");
+        let def = br##"{"id": "Red", "from": "Animal_X", "skin": {"A_Alb": {"tint": "#ff8040"},
+            "B_Alb": {"game": "C_Alb", "paint": "p.png", "format": "rgba8"}, "D_Alb": "d.png"}}"##;
+        let name = c.declare("actor", def).unwrap();
+        let out = c.outputs(&Game::default()).unwrap();
+        let of = |path: &str| out.iter().find(|o| o.path == path).map(|o| &o.file);
+        assert_eq!(of(&format!("skins/{name}/0.png")), None, "a tint has no image");
+        assert_eq!(of(&format!("skins/{name}/1.png")), Some(&OutputFile::Copy { from: "p.png".to_owned() }));
+        assert_eq!(of(&format!("skins/{name}/2.png")), Some(&OutputFile::Copy { from: "d.png".to_owned() }));
+        let spec = out.iter().find_map(|o| match &o.file {
+            OutputFile::Bytes(b) if b.starts_with(b"longshot content pack 1") => Some(b),
+            _ => None,
+        });
+        let skin = crate::pack::skin(spec.unwrap()).unwrap();
+        assert_eq!(skin.textures[0].tint, Some([255, 128, 64]));
+        assert_eq!(skin.textures[1].game.as_deref(), Some("C_Alb"));
+        assert_eq!(skin.textures[2].game, None);
+        for (skin, why) in [
+            (r#"{"A": {"tint": "red"}}"#, "\"tint\" is a colour"),
+            (r#"{"A": {"game": "a b"}}"#, "\"game\" is one of the game's textures"),
+            (r#"{"A": {"paint": "p.jpg"}}"#, "\"paint\" is a .png file"),
+            (r##"{"A": {"file": "p.png", "tint": "#ffffff"}}"##, "not both"),
+        ] {
+            let def = format!(r#"{{"id": "N", "from": "Animal_X", "skin": {skin}}}"#);
+            let said = c.declare("actor", def.as_bytes()).unwrap_err().to_string();
+            assert!(said.contains(why), "{skin}: {said}");
+        }
     }
 }

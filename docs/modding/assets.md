@@ -25,6 +25,7 @@ actor({
   skin: {
     Mt_Body_Animal_Cucco_Alb: "skins/red_body.png",                          // BC7, in the game texture's colour space
     Mt_Hair_Animal_Cucco_Alb: { file: "skins/red_hair.png", format: "rgba8" },  // not compressed: exact, 4 bytes a pixel
+    // or the game's own texture, tinted and painted over: { tint: "#ff8040", paint: "skins/spots.png" }
   },
 });
 ```
@@ -47,6 +48,13 @@ other actor using that model keep their textures: only this copy's references ch
   the game texture's colour space (sRGB for colour, linear for data) and its channel order (a normal map's red and green
   stay where the shader reads them); `"rgba8"`: not compressed, exact. Encoding is done once (a 1024x1024 BC7 texture
   takes about a second at the first start), then kept.
+- **The game's own texture, changed**: in place of an image, `{ tint: "#ff8040" }` multiplies the game's texture by a
+  colour, `{ paint: "skins/moss.png" }` lays an image over it by the image's alpha (stretched to the texture's size), and
+  `{ game: "Rock_..._Alb" }` takes another of the game's textures. They go together: the other texture first, then its
+  tint, then the paint. Nothing of the game is in your mod: each is made on the player's PC from their game, once. A tint
+  is for colour textures (`_Alb`), and only darkens, as a paint program's multiply layer does. With `game` alone nothing is
+  made: the model names the other texture. Read: ASTC, BC1, BC3, BC7 and RGBA8, which the game's colour textures are.
+  **Preview**: a game run has yet to show one.
 - **Not with `model`**, and an actor's id that is also a `content.model`'s id is refused (they would share a name).
 - A skin applies to an actor of the mod's own (`actor` or `item`): the game's own actors are changed by a
   [texture pack](textures.md) instead.

@@ -89,8 +89,18 @@ export type ContentActor = {
 export type ContentAnimation = string | ({ readonly order?: "first" | "last" } & (
   | { readonly file: string } | { readonly game: string } | { readonly from: string }));
 /** A skin's image: a PNG file in the mod's folder, or the file and how it is kept: `"auto"` (when left out: BC7, in the
- *  game texture's colour space), `"bc7"`, or `"rgba8"` (not compressed: 4 bytes a pixel, exact). At most 4096 a side. */
-export type ContentSkinImage = string | { readonly file: string; readonly format?: "auto" | "bc7" | "rgba8" };
+ *  game texture's colour space), `"bc7"`, or `"rgba8"` (not compressed: 4 bytes a pixel, exact). At most 4096 a side.
+ *  Or the game's own texture changed on the player's PC: another of the game's by its name (`game`), multiplied by a
+ *  colour (`tint`), an image laid over it (`paint`); one of them at least. */
+export type ContentSkinImage = string
+  | { readonly file: string; readonly format?: "auto" | "bc7" | "rgba8" }
+  | { /** The game's texture it is made of, by its name; the one it replaces when left out. */
+      readonly game?: string;
+      /** A colour it is multiplied by: `"#ff8040"`. */
+      readonly tint?: string;
+      /** A PNG file laid over it by its alpha, stretched to its size. */
+      readonly paint?: string;
+      readonly format?: "auto" | "bc7" | "rgba8" };
 /** A node of a behaviour tree: its index, its name (one node of that name), a new node's `id` (the tree's `add`), or
  *  `{ command }`: the node one of the tree's commands (its index or name) starts at in the tree copied. */
 export type ContentTreeNode = number | string | { readonly command: number | string };

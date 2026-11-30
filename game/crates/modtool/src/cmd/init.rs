@@ -44,8 +44,13 @@ change: change it into your own.
   is a copy of it).
 - `types/`: the API's types for your editor and TypeScript 7's `tsgo`, written by `Longshot.exe mod types`.
 
-`Longshot.exe mod check` checks it as the game would take it (`--types`: with tsgo too), `mod run` plays it, and
-`mod pack` makes its `.lsmod`.
+`Longshot.exe mod check` checks it as the game would take it (`--types`: with tsgo too), and `mod run` plays it.
+
+To share it, first put your own name as its id's owner if it is still `local` (`id = \"yourname/...\"`). Then push
+this folder to a git repository and tag each release with its version (`git tag v0.1.0`, then push the tag): players
+add the repository's URL as a source and install the mod from it, and each new tag is an update. `mod publish` adds a
+release to a repo of many mods, and `mod pack` makes an `.lsmod`, the mod in one file (docs/modding/getting-started.md,
+step 9).
 ";
 
 /// The id `--id` gives, as `owner/name`.
@@ -184,6 +189,12 @@ mod tests {
         let man = m.manifest.as_ref().expect("the game reads it");
         assert_eq!(man.id, "local/heart-log");
         assert_eq!(man.name, "Heart Log");
+        // (its README says how to share it: a git repository and its tags, a repo, or one file)
+        let readme = std::fs::read_to_string(dir.join("README.md")).expect("written");
+        assert!(readme.starts_with("# Heart Log\n"), "{readme}");
+        for say in ["git tag v0.1.0", "as a source", "`mod publish`", "`mod pack`"] {
+            assert!(readme.contains(say), "{say}: {readme}");
+        }
         let mut report = Report::default();
         crate::cmd::check::check(&m, &mut report).expect("checked");
         assert_eq!(report.count(Severity::Error), 0, "{:?}", report.findings);

@@ -26,8 +26,8 @@ A file of `host/` or `gpu/` names no `game_` or `hos_game_` symbol: the game's h
 - **The game side, in Rust** (`crates/`, `mods/`): the game's services, the core fixes, the system mods, the mod API and
   the game's settings; the table below says where each is.
 - **No C of the game's own:** the Insert menu's Mods tab is the mods-tab system mod's, over the loader's rows (`crates/api`'s
-  `loader`: the profile's `mods/` and `profile.json`, the ExeFS patches' state) through `longshot/mods-host`. The game's rows of the Insert menu are the system mods' settings, which the renderer draws
-  from `game_setting_*` (`gpu/vk/menu/game_rows.cpp`). What the mods serve is the Rust's (`content::layers`, published
+  `loader`: the profile's `mods/` and `profile.json`, the ExeFS patches' state) through `longshot/mods-host`. Every row of the Insert menu is a system mod's setting, which the menu system mod draws
+  through `longshot/settings-host`. What the mods serve is the Rust's (`content::layers`, published
   by the loader at `game_init`).
 - **The headers:** `game.h` (what the game gives the host and the renderer), `options.h` (the game's option ids the
   renderer still keeps), `phases.h` (the frame phases' C names).

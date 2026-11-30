@@ -1,5 +1,5 @@
 // Sprint's controls (thegrandao's #196): the Sprint row is the sprint-walk system mod's setting now (game/mods/sprint-walk,
-// drawn by gpu/vk/menu/game_rows.cpp), and turning it on gives Sprint Shift and the left stick's press, where they are still
+// drawn by the menu system mod), and turning it on gives Sprint Shift and the left stick's press, where they are still
 // the defaults'; off puts them back (its applier, MENU_SETTINGS(sprint), calls apply_sprint_layout when the game's snapshot moves it). Sprint's
 // own controls are the Controls page's Sprint line (vk_menu.cpp's grid, pad_sprint and key_sprint in the options file). The
 // parts that ask the host are fenced from a layout-only build (MENU_LAYOUT_ONLY).

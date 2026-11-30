@@ -16,19 +16,19 @@ file you share with players. The finished mod is in Longshot's repository as
 **By hand.** Follow the steps below. Each one says what to change, what to run and what you should see.
 
 **With a coding agent.** A coding agent (Claude Code, Codex, or any agent that can run commands on your PC) can do the
-steps for you. You describe the mod; it writes the code and the tests, checks them, runs the mod in the game and packs
-it. See [Make it with a coding agent](#make-it-with-a-coding-agent) below.
+steps for you. You describe the mod; it writes the code and the tests, checks them, runs the mod in the game and gets
+it ready to share. See [Make it with a coding agent](#make-it-with-a-coding-agent) below.
 
 **Steps:** [1. What you need](#1-what-you-need) · [2. Make the mod](#2-make-the-mod) ·
 [3. The manifest](#3-the-manifest-modtoml) · [4. A first script](#4-a-first-script) ·
 [5. In the game](#5-run-it-in-the-game) · [6. Tests](#6-test-it) · [7. A HUD](#7-add-a-hud) ·
-[8. A setting](#8-add-a-setting) · [9. Check and pack](#9-check-and-pack-it) · [Next](#where-to-go-next)
+[8. A setting](#8-add-a-setting) · [9. Check and share](#9-check-and-share-it) · [Next](#where-to-go-next)
 
 ## 1. What you need
 
 - **Longshot, with your game built by it.** The program you start Longshot with is also every mod tool:
-  `Longshot.exe` on Windows, `Longshot` on Linux. `Longshot.exe mod <command>` makes, checks, tests, plays and packs
-  a mod. If the Longshot Launcher installed Longshot for you, [finding `Longshot.exe`](#finding-longshotexe) says
+  `Longshot.exe` on Windows, `Longshot` on Linux. `Longshot.exe mod <command>` makes, checks, tests, plays and
+  publishes a mod. If the Longshot Launcher installed Longshot for you, [finding `Longshot.exe`](#finding-longshotexe) says
   where it is.
 - **A text editor.** Any will do. One that knows TypeScript (VS Code, Zed, a JetBrains IDE) shows the whole API as you
   type.
@@ -149,8 +149,11 @@ Longshot.exe mod check
 You should see:
 
 ```text
+hint: mod.toml: the owner "local" is for mods never published: a release goes out under your own name
 check: local/first-mod: no problems
 ```
+
+(The hint is only a reminder for step 9; hints and warnings don't fail the check.)
 
 `check` reads the mod exactly as the game would, without running it: the manifest, the permissions your code uses
 against those `mod.toml` declares, the imports, and a compile of every file. An import of a missing file fails here,
@@ -174,7 +177,8 @@ folder**: nothing is copied, and the mod is on without being in your mods list. 
    this are always yours to answer, in the game: no command can answer them for you.
 2. Load a save.
 3. Open the menu (<kbd>F1</kbd>) and go to the **Mods** tab: **First Mod** is there, with its log lines, showing
-   `hearts: 3 / 3`. The same lines are in the game's log, `logs/longshot_log.txt` in the game folder.
+   `hearts: 3 / 3`. The same lines are in the game's log, `longshot_log.txt` (`Longshot.exe mod where`
+   prints its path).
 
 **Change it while it runs.** Edit the script (say, `hearts left: ...`) and save. Within two seconds the game reloads
 it, and the log says `script runtime: local/first-mod: reloading (its files changed)`. If the new code doesn't load,
@@ -252,10 +256,11 @@ The same tests can run in the real game: it starts with your mod, loads your new
 plays, writes the results and quits.
 
 ```sh
-./Longshot -- --mod-tests ~/mods/first-mod
+Longshot.exe mod test --game
 ```
 
-- It plays your **newest save** for real, so use one you don't mind losing. `HOS_HEADLESS=1` runs it without a window.
+- It plays your **newest save** for real, so use one you don't mind losing. It runs without a window unless you add
+  `--window`.
 - Tests marked `{ fake: true }` need things only the fake game can do (a made-up map, Link's life set directly), so the
   real game skips them.
 
@@ -376,7 +381,7 @@ Restart the game (`mod.toml` changed) and open **First Mod** in the Mods tab: **
 
 Every kind of setting (toggles, choices, text, colours, keys) is in [Settings](settings.md).
 
-## 9. Check and pack it
+## 9. Check and share it
 
 Check the mod once more:
 
@@ -387,14 +392,28 @@ Longshot.exe mod check
 A permission your code uses but `mod.toml` doesn't declare is an error (the call would fail in the game). One declared
 but never used is a warning, since the player is still asked for it. Errors fail the check; warnings don't.
 
-Then **pack** it into the one file players install:
+**Share it from git.** First change the `local` owner in the id to your own name (`id = "yourname/first-mod"`).
+Then push the mod's folder to a git repository (any forge, or your own server) and tag each release with its version
+(`git tag v0.1.0`, then push the tag). That repository is the mod's **source**: a player adds its URL in the launcher,
+or with `Longshot.exe mod source add <url>`, and installs the mod from it (`Longshot.exe mod install
+yourname/first-mod`); each new version tag is an update they are offered. Nothing needs packing: Longshot fetches the
+tagged commit and checks its files. A mod in a sub-folder of a repository is added with `--path DIR`
+([sources](publishing.md#the-kinds-of-source)).
+
+To offer several mods together, signed, publish them into a **repo**: `Longshot.exe mod publish` makes a release and its
+entry in the repo's index, pinning a pushed commit with `--git` ([the tools](tools.md#publish),
+[publishing](publishing.md)).
+
+**Or hand out one file.** `pack` makes an `.lsmod`, the mod in one file: for a player to copy into their profile's
+`mods` folder (or add with `Longshot.exe mod add <file>`), or to host at an HTTPS URL, as a source of its own or as the
+release file `mod publish` names by default:
 
 ```sh
 Longshot.exe mod pack
 ```
 
 ```text
-local/first-mod 0.1.0: packed 3 files into .../first-mod/local.first-mod_0.1.0.lsmod (... bytes)
+yourname/first-mod 0.1.0: packed 3 files into .../first-mod/yourname.first-mod_0.1.0.lsmod (... bytes)
   mod.toml
   README.md
   src/main.tsx
@@ -402,11 +421,7 @@ content hash: ...
 ```
 
 The `.lsmod` holds `mod.toml`, `src/` and your other files (pictures, sounds, a README, a LICENSE); tests, `types/`,
-`tsconfig.json`, `node_modules/` and dot files stay out. Players copy it into their profile's `mods` folder
-([installing mods](../user/using-mods.md#install-a-mod)).
-
-**Publishing.** First change the `local` owner in the id to your own name. Then `Longshot.exe mod publish` makes a
-release and its entry in a mod repo ([the tools](tools.md#publish), [publishing](publishing.md)).
+`tsconfig.json`, `node_modules/` and dot files stay out: the same files Longshot takes from a git source.
 
 ## Make it with a coding agent
 
@@ -480,8 +495,8 @@ In a version's folder, `Longshot.exe` is the program for every `mod` command. Th
 
 - [Using the Longshot API](api-guide.md): the modules, and the ideas they share (events, handles, permissions, the
   frame's order, budgets).
-- [The example mods](examples.md): forty-one small mods with their tests, from a speedrun timer to a photo mode, a
-  chest randomizer and a WebSocket client.
+- [The example mods](examples.md): forty-eight small mods, nearly all with their tests, from a speedrun
+  timer to a photo mode, a chest randomizer and a WebSocket client.
 - The guides: [Mods' UI](ui.md), [Settings](settings.md), [Storage](storage.md), [Input](input.md),
   [Camera](camera.md), [Actors](actors.md), [Rules](rules.md), [Content](content.md), [Audio](audio.md),
   [World drawing](world.md), [the network](net.md) and [the tools](tools.md).

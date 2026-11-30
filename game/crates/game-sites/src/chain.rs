@@ -13,7 +13,7 @@
 //!
 //! - nothing: the flag off and the slot `hos_site_none`;
 //! - no handler and the owner alone: the owner in the slot itself (a C owner directly; a Rust function through the
-//!   site's plain trampoline), as cheap as the C was;
+//!   site's plain trampoline), as cheap as the C was; the same for one Rust function's handler around an empty core;
 //! - otherwise: the site's dispatcher, which counts itself in, loads the chain and runs it.
 //!
 //! A chain is never written once published. The one it replaces is retired with the site's readers and dropped once
@@ -258,7 +258,8 @@ pub fn fake_hit(site: SiteId, c: &mut Ctx) -> c_int {
     if CHAINS[site.0].load(Ordering::SeqCst).is_null() { plain(site.0, c) } else { dispatch(site.0, c) }
 }
 
-/// The plain trampoline: a site whose only callback is a Rust owner, called with no chain to count.
+/// The plain trampoline: a site whose only callback is a Rust function (its owner, or one handler around an empty
+/// core), called with no chain to count.
 pub(crate) fn plain(i: usize, c: *mut Ctx) -> c_int {
     let p = PLAIN[i].load(Ordering::Acquire);
     if p.is_null() {
@@ -476,8 +477,14 @@ fn publish(reg: &mut Registry, i: usize) {
 
     let def = &SITES[i];
     let live = !wraps.is_empty() || !core.is_empty();
-    let plain_owner =
-        if wraps.is_empty() && core.len() == 1 && core[0].answers { Some(core[0].handler.clone()) } else { None };
+    // (plain: the owner alone, or one Rust function's handler around an empty core (a system mod's on a site of its
+    // own: widescreen's, sprint-walk's), whose `next` answers 0 either way. Plain has no readers' count, so only what
+    // lives for the run: a C function, a `SiteFn`, never a closure)
+    let plain_owner = match (wraps.as_slice(), core.as_slice()) {
+        ([], [only]) if only.answers => Some(only.handler.clone()),
+        ([h @ Handler::Fn(_)], []) => Some(h.clone()),
+        _ => None,
+    };
     let chain = live.then(|| Box::new(Chain { wraps, core }));
     let new_ptr = chain.map_or(core::ptr::null_mut(), Box::into_raw);
     // (the chain first, then the slot, then the flag: a hook that sees the flag calls a callback that has what it
@@ -567,7 +574,9 @@ pub fn remove(handle: HandlerHandle) -> bool {
 }
 
 /// [`remove`], and `then` once no hook can be in the site's chain any more (its readers seen at zero after the
-/// removal, at the next reclaim): where what the handler uses may go.
+/// removal, at the next reclaim): where what the handler uses may go. Not for a lone `Handler::Fn` around an empty core:
+/// that one runs from the plain trampoline, which counts no readers, so a hook may still be in the function when `then`
+/// runs (a function lives for the run: it has nothing to free).
 pub fn remove_then(handle: HandlerHandle, then: Box<dyn FnOnce() + Send>) -> bool {
     remove_inner(handle, Some(then))
 }
@@ -713,6 +722,30 @@ mod tests {
         assert_eq!(SITES[s.0].slot.load(Ordering::Acquire), SITES[s.0].plain as *mut ());
         assert_eq!(run(s), 1, "called, and told its site (no chain names it)");
         set_owner(s, None).unwrap();
+        assert_eq!(run(s), -1, "off");
+    }
+
+    #[test]
+    fn a_lone_function_handler_around_no_core_is_plain_too() {
+        fn wrap(cx: &mut SiteCx<'_, '_>) -> i32 {
+            cx.next() + 7
+        }
+        let s = site("camera.yawSpeedLevel2");
+        let h = add(s, 0, Handler::Fn(wrap)).unwrap();
+        assert_eq!(SITES[s.0].slot.load(Ordering::Acquire), SITES[s.0].plain as *mut (), "no dispatcher");
+        assert_eq!(run(s), 7, "its next is the chain's end, 0");
+        let shared = add(s, 1, Handler::Fn(answer_one)).unwrap();
+        assert_eq!(SITES[s.0].slot.load(Ordering::Acquire), SITES[s.0].dispatch as *mut (), "two: the dispatcher");
+        assert!(remove(shared));
+        let closure = add(s, 1, Handler::Shared(Arc::new(|_: &mut SiteCx<'_, '_>| 3))).unwrap();
+        assert!(remove(h));
+        assert_eq!(
+            SITES[s.0].slot.load(Ordering::Acquire),
+            SITES[s.0].dispatch as *mut (),
+            "a closure: counted readers"
+        );
+        assert_eq!(run(s), 3);
+        assert!(remove(closure));
         assert_eq!(run(s), -1, "off");
     }
 

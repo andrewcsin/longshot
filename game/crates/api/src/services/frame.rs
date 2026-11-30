@@ -28,15 +28,11 @@ impl Services {
         }
     }
 
-    fn fire_all(
-        &mut self,
-        main: &MainThread,
-        scripts: &mut dyn ScriptHost,
-        ev: EventId,
-        payload: &crate::value::Value,
-    ) {
+    /// The frame's `frame` or `update` event, its payload (the frame's number and seconds) made only for a listener.
+    fn fire_frame(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost, ev: EventId, dt: f64) {
         if scripts.listened(ev as u16) {
-            scripts.fire(main, self, ev as u16, payload, None);
+            let payload = Frame { frame: self.frame_no(), dt }.to_value();
+            scripts.fire(main, self, ev as u16, &payload, None);
         }
     }
 
@@ -51,10 +47,9 @@ impl Services {
         game_sites::cost_step!("services.save_frame", self.save_frame(main, host_sys::time::now_ns(), on_title));
         // (the answers settled since the last frame handed to their scripts)
         game_sites::cost_step!("services.settle", scripts.settle(main, self));
-        let f = game_sites::cost_step!("services.frame_value", Frame { frame: self.frame_no(), dt }.to_value());
         // (each mod's UI events of the last frame to its onEvents, before the frame event)
         game_sites::cost_step!("services.ui_frame_begin", self.ui_frame_begin(main, scripts));
-        game_sites::cost_step!("services.event_frame", self.fire_all(main, scripts, EventId::GameFrame, &f));
+        game_sites::cost_step!("services.event_frame", self.fire_frame(main, scripts, EventId::GameFrame, dt));
         game_sites::cost_step!("services.text_shown", self.text_shown_step(main, scripts));
         let t = game_sites::cost::begin();
         for ev in self.loaded_events(main) {
@@ -64,7 +59,7 @@ impl Services {
         }
         game_sites::cost::end("services.loaded_events", t);
         game_sites::cost_step!("services.timers", self.timers_step(main, dt, scripts));
-        game_sites::cost_step!("services.event_update", self.fire_all(main, scripts, EventId::GameUpdate, &f));
+        game_sites::cost_step!("services.event_update", self.fire_frame(main, scripts, EventId::GameUpdate, dt));
         game_sites::cost_step!("services.items", self.items_step(main, scripts));
         game_sites::cost_step!("services.actors", self.actors_step(main, scripts));
         game_sites::cost_step!("services.hooks", self.hooks_step(main, scripts));

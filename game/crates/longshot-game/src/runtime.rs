@@ -490,8 +490,9 @@ pub fn frame(main: &MainThread, frame: u64) {
         game_sites::cost_step!("services", rt.services.frame(main, Phase::Acquire, frame, dt, &mut rt.scripts));
         // (the Insert menu's fallback, engine code: shown only while the menu's system mods do not run)
         let t = game_sites::cost::begin();
-        let down = crate::menu_fallback::down(&rt.loader, &|m| rt.services.runs(&api::ModId::new(m)));
-        crate::menu_fallback::frame(main, &rt.services, down);
+        crate::menu_fallback::frame(main, &rt.services, || {
+            crate::menu_fallback::down(&rt.loader, &|m| rt.services.runs_id(m))
+        });
         game_sites::cost::end("menu_fallback", t);
         // (what a system mod asked of the loader: restart, setEnabled, reload)
         for ask in rt.services.inspect_take_asks() {

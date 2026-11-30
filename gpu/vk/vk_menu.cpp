@@ -1979,12 +1979,14 @@ int menu_capabilities(LsCapabilities* out) {
         z.custom = 1;
     }
     // (each list's ids beside its names: the game keeps the chosen device's id, and its name for while it is unplugged)
+    // (an id too long for its field is not listed, never cut into another id the host could not find again)
     for (size_t i = 0; i < fullscreen_monitors.size() && out->n_monitors < LS_CAPS_NAMES; i++) {
-        put_name(out->monitor_ids[out->n_monitors], LS_CAPS_NAME_BYTES, fullscreen_monitors[i].id);
+        if (std::strlen(fullscreen_monitors[i].id) >= LS_CAPS_ID_BYTES) continue;
+        put_name(out->monitor_ids[out->n_monitors], LS_CAPS_ID_BYTES, fullscreen_monitors[i].id);
         put_name(out->monitors[out->n_monitors++], LS_CAPS_NAME_BYTES, fullscreen_monitors[i].name);
     }
     for (size_t i = 0; i < gpu_device_names.size() && out->n_gpus < LS_CAPS_NAMES; i++) {
-        put_name(out->gpu_ids[out->n_gpus], LS_CAPS_NAME_BYTES, gpu_choice::card_id(gpu_device_cards, (int)i));
+        put_name(out->gpu_ids[out->n_gpus], LS_CAPS_ID_BYTES, gpu_choice::card_id(gpu_device_cards, (int)i));
         put_name(out->gpus[out->n_gpus++], LS_CAPS_NAME_BYTES, gpu_device_names[i]);
     }
     // (the facts the game's rules go by: Auto (this PC)'s hardware, the switches that keep a first start off it, and a new

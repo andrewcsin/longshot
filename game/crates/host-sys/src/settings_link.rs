@@ -9,13 +9,15 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 19;
+pub const CAPS_LAYOUT: u32 = 20;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
 pub const CAPS_SIZES: usize = 64;
 /// `LS_CAPS_NAMES`: the monitors and the GPUs, at most.
 pub const CAPS_NAMES: usize = 8;
 /// `LS_CAPS_NAME_BYTES`: a name's bytes, its NUL included.
 pub const CAPS_NAME_BYTES: usize = 128;
+/// `LS_CAPS_ID_BYTES`: a device's id's bytes, its NUL included (`settings_abi::ID_BYTES`): a longer one is not listed.
+pub const CAPS_ID_BYTES: usize = 512;
 /// `LS_CAPS_LIST`: a longer list's entries, at most.
 pub const CAPS_LIST: usize = 16;
 /// `LS_CAPS_LANGS`: the languages, at most.
@@ -159,9 +161,9 @@ pub struct LsCapabilities {
     pub auto_fingerprint: u64,
     pub boot_output_w: u32,
     pub boot_output_h: u32,
-    pub output_ids: [[u8; CAPS_NAME_BYTES]; CAPS_NAMES],
-    pub monitor_ids: [[u8; CAPS_NAME_BYTES]; CAPS_NAMES],
-    pub gpu_ids: [[u8; CAPS_NAME_BYTES]; CAPS_NAMES],
+    pub output_ids: [[u8; CAPS_ID_BYTES]; CAPS_NAMES],
+    pub monitor_ids: [[u8; CAPS_ID_BYTES]; CAPS_NAMES],
+    pub gpu_ids: [[u8; CAPS_ID_BYTES]; CAPS_NAMES],
 }
 
 impl Default for LsCapabilities {
@@ -211,9 +213,9 @@ impl Default for LsCapabilities {
             auto_fingerprint: 0,
             boot_output_w: 0,
             boot_output_h: 0,
-            output_ids: [[0; CAPS_NAME_BYTES]; CAPS_NAMES],
-            monitor_ids: [[0; CAPS_NAME_BYTES]; CAPS_NAMES],
-            gpu_ids: [[0; CAPS_NAME_BYTES]; CAPS_NAMES],
+            output_ids: [[0; CAPS_ID_BYTES]; CAPS_NAMES],
+            monitor_ids: [[0; CAPS_ID_BYTES]; CAPS_NAMES],
+            gpu_ids: [[0; CAPS_ID_BYTES]; CAPS_NAMES],
         }
     }
 }
@@ -331,7 +333,7 @@ fn list<const N: usize>(texts: &[[u8; CAPS_NAME_BYTES]; N], n: u16) -> Vec<Strin
     texts.iter().take(usize::from(n).min(N)).map(|b| c_text(b)).collect()
 }
 
-fn names(list: &[[u8; CAPS_NAME_BYTES]; CAPS_NAMES], n: u16) -> Vec<String> {
+fn names<const B: usize>(list: &[[u8; B]; CAPS_NAMES], n: u16) -> Vec<String> {
     list.iter()
         .take(usize::from(n).min(CAPS_NAMES))
         .map(|b| {
@@ -1176,7 +1178,7 @@ mod tests {
                 + 16
                 + (2 * CAPS_LIST + 2 * CAPS_LANGS) * CAPS_NAME_BYTES
                 + 16
-                + 3 * CAPS_NAMES * CAPS_NAME_BYTES,
+                + 3 * CAPS_NAMES * CAPS_ID_BYTES,
             "no padding: a multiple of 8"
         );
         assert_eq!(std::mem::size_of::<LsRendererStatus>(), 96 + STATUS_TEXT_BYTES);

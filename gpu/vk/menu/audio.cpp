@@ -188,7 +188,8 @@ void menu_caps_audio(LsCapabilities* out) {
     out->n_outputs = 0;
     for (const OutputChoice& o : output_devices) {
         if (out->n_outputs >= LS_CAPS_NAMES) break;
-        caps_name(out->output_ids[out->n_outputs], LS_CAPS_NAME_BYTES, o.id.c_str());   // (the game keeps the chosen one's id)
+        if (o.id.size() >= LS_CAPS_ID_BYTES) continue;   // (not listed: its id would be cut into another the host cannot find)
+        caps_name(out->output_ids[out->n_outputs], LS_CAPS_ID_BYTES, o.id.c_str());   // (the game keeps the chosen one's id)
         caps_name(out->outputs[out->n_outputs++], LS_CAPS_NAME_BYTES, o.name.c_str());
     }
     out->n_mics = 0;

@@ -504,6 +504,23 @@ pub fn optional_owners() -> BTreeMap<String, String> {
 mod tests {
     use super::*;
 
+    /// A device's id reaches the host whole (a monitor's key can take 511 bytes), or not at all: never cut into an id
+    /// the host cannot find again, which would lose the player's choice at the next start.
+    #[test]
+    fn device_ids_whole_or_left_empty() {
+        let id_of = |field: &[u8]| std::ffi::CStr::from_bytes_until_nul(field).unwrap().to_str().unwrap().to_owned();
+        let long = format!("\\\\?\\DISPLAY#{}", "é".repeat(150));
+        assert!(long.len() > 127 && long.len() < host_sys::settings_abi::ID_BYTES);
+        let too_long = "x".repeat(host_sys::settings_abi::ID_BYTES);
+        let values = BTreeMap::from([
+            ("fullscreen_monitor".to_owned(), Saved::Device(2, long.clone())),
+            ("output_device".to_owned(), Saved::Device(1, too_long)),
+        ]);
+        let s = snapshot(&values, 1);
+        assert_eq!(id_of(&s.fullscreen_monitor_id), long);
+        assert_eq!(id_of(&s.output_device_id), "");
+    }
+
     /// A player's file of every FROZEN key the area mods keep (odd ones included), and lines the game does not know.
     const FILE: &str = "fps_counter=2\r\nautosave:=0\namd_anti-lag_2=1\nwrite-backs_line=0\noutput_res=3840x2160\n\
         # a comment\npad_a=1,2\nkey_a=65,0\ntoggle_a=0\nmemory_budget=3\noptions_version=8\nfrom_a_mod=hello\n\

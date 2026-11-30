@@ -5,9 +5,9 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0x8c26e456319fd0a2;
+pub const LAYOUT: u64 = 0xbe8f69fa96427b69;
 /// The bytes of a device's id field, its NUL included.
-pub const ID_BYTES: usize = 128;
+pub const ID_BYTES: usize = 512;
 
 /// The game's settings a native side reads (`game/settings_abi.h`).
 #[repr(C)]
@@ -19,10 +19,10 @@ pub struct LsSettings {
     pub layout: u64,
     pub generation: u64,
     pub output_device: i32,
-    pub output_device_id: [u8; 128],
+    pub output_device_id: [u8; 512],
     pub audio_output: i32,
     pub microphone: i32,
-    pub microphone_id: [u8; 128],
+    pub microphone_id: [u8; 512],
     pub microphone_gain: i32,
     pub pad_speaker_volume: i32,
     pub pad_speaker_sync: i32,
@@ -129,7 +129,7 @@ pub struct LsSettings {
     pub anisotropic_filtering: i32,
     pub fullscreen: i32,
     pub fullscreen_monitor: i32,
-    pub fullscreen_monitor_id: [u8; 128],
+    pub fullscreen_monitor_id: [u8; 512],
     pub vsync: i32,
     pub upscaling: i32,
     pub frame_generation: i32,
@@ -140,7 +140,7 @@ pub struct LsSettings {
     pub nvidia_reflex: i32,
     pub amd_anti_lag_2: i32,
     pub gpu_device: i32,
-    pub gpu_device_id: [u8; 128],
+    pub gpu_device_id: [u8; 512],
     pub headset: i32,
     pub ultrawide: i32,
     pub output_res_w: i32,
@@ -379,10 +379,10 @@ impl LsSettings {
             layout: LAYOUT,
             generation,
             output_device: 0,
-            output_device_id: [0; 128],
+            output_device_id: [0; 512],
             audio_output: 0,
             microphone: 0,
-            microphone_id: [0; 128],
+            microphone_id: [0; 512],
             microphone_gain: 0,
             pad_speaker_volume: 0,
             pad_speaker_sync: 0,
@@ -489,7 +489,7 @@ impl LsSettings {
             anisotropic_filtering: 0,
             fullscreen: 0,
             fullscreen_monitor: 0,
-            fullscreen_monitor_id: [0; 128],
+            fullscreen_monitor_id: [0; 512],
             vsync: 0,
             upscaling: 0,
             frame_generation: 0,
@@ -500,7 +500,7 @@ impl LsSettings {
             nvidia_reflex: 0,
             amd_anti_lag_2: 0,
             gpu_device: 0,
-            gpu_device_id: [0; 128],
+            gpu_device_id: [0; 512],
             headset: 0,
             ultrawide: 0,
             output_res_w: 0,
@@ -920,7 +920,8 @@ impl LsSettings {
         true
     }
 
-    /// A device's id set, cut to [`ID_BYTES`] - 1 bytes at a character's end; false: no id of that key.
+    /// A device's id set; one of [`ID_BYTES`] bytes or more is left empty (the default device), never cut into
+    /// another id. False: no id of that key.
     pub fn set_id(&mut self, key: &str, id: &str) -> bool {
         let field = match key {
             "output_device" => &mut self.output_device_id,
@@ -929,12 +930,10 @@ impl LsSettings {
             "gpu_device" => &mut self.gpu_device_id,
             _ => return false,
         };
-        let mut n = id.len().min(ID_BYTES - 1);
-        while !id.is_char_boundary(n) {
-            n -= 1;
-        }
         *field = [0; ID_BYTES];
-        field[..n].copy_from_slice(&id.as_bytes()[..n]);
+        if id.len() < ID_BYTES {
+            field[..id.len()].copy_from_slice(id.as_bytes());
+        }
         true
     }
 }

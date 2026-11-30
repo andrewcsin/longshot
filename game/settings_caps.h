@@ -8,7 +8,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_CAPS_LAYOUT 19u   /* moves on with any change below: a mirror of another is refused */
+#define LS_CAPS_LAYOUT 20u   /* moves on with any change below: a mirror of another is refused */
 
 /* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
 enum {
@@ -45,6 +45,7 @@ enum {
 #define LS_CAPS_SIZES 64     /* output sizes, at most */
 #define LS_CAPS_NAMES 8      /* monitors, GPUs, at most */
 #define LS_CAPS_NAME_BYTES 128
+#define LS_CAPS_ID_BYTES 512   /* a device\'s id, its NUL included (LS_SETTINGS_ID_BYTES): a longer one is not listed */
 #define LS_STATUS_TEXT_BYTES 256   /* a status line's text (a device's id or name), its NUL included */
 
 typedef struct LsSize {
@@ -119,9 +120,9 @@ typedef struct LsCapabilities {
     uint32_t boot_output_w;   /* the Output resolution the run started at with none chosen (hos_output_default: the game's */
     uint32_t boot_output_h;   /* 2560x1440, or the main screen's where it has fewer pixels): a new install's, 0 none */
     /* the devices' ids, each beside its name above: the game keeps the chosen one's id (and name) */
-    char output_ids[LS_CAPS_NAMES][LS_CAPS_NAME_BYTES];
-    char monitor_ids[LS_CAPS_NAMES][LS_CAPS_NAME_BYTES];
-    char gpu_ids[LS_CAPS_NAMES][LS_CAPS_NAME_BYTES];   /* gpu_choice.h card_id: "vendor:device:index" */
+    char output_ids[LS_CAPS_NAMES][LS_CAPS_ID_BYTES];
+    char monitor_ids[LS_CAPS_NAMES][LS_CAPS_ID_BYTES];
+    char gpu_ids[LS_CAPS_NAMES][LS_CAPS_ID_BYTES];   /* gpu_choice.h card_id: "vendor:device:index" */
 } LsCapabilities;
 
 /* (LsRendererStatus.auto_load: gpu/vk/auto_settings.h measure, the middle of 8 play windows of 120 presents; the cap the
@@ -326,7 +327,7 @@ typedef struct LsFrameStats {
 #endif
 LS_CAPS_ASSERT(sizeof(LsSize) == 12, "LsSize");
 LS_CAPS_ASSERT(sizeof(LsLocked) == 160, "LsLocked");
-LS_CAPS_ASSERT(sizeof(LsCapabilities) == 24664, "LsCapabilities");
+LS_CAPS_ASSERT(sizeof(LsCapabilities) == 33880, "LsCapabilities");
 LS_CAPS_ASSERT(offsetof(LsCapabilities, sizes) == 44, "LsCapabilities.sizes");
 LS_CAPS_ASSERT(offsetof(LsCapabilities, nfc_tags) == 19528, "LsCapabilities.nfc_tags");
 LS_CAPS_ASSERT(offsetof(LsCapabilities, auto_fingerprint) == 21576, "LsCapabilities.auto_fingerprint");

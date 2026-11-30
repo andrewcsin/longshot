@@ -3,8 +3,8 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0x8c26e456319fd0a2ull   /* the fields' hash: a snapshot of another is refused */
-#define LS_SETTINGS_ID_BYTES 128
+#define LS_SETTINGS_LAYOUT 0xbe8f69fa96427b69ull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_ID_BYTES 512
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
    each change (MkwVkRenderer.settings_apply), the host reads the latest (game.h game_settings). Each field is the

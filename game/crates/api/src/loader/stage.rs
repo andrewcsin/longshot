@@ -187,6 +187,7 @@ impl GameFiles for GameRom<'_> {
                 .unwrap_or_default(),
             default: default.is_some(),
             actions: default.is_some_and(|d| d.get("ActionSchedule").is_some()),
+            events: default.is_some_and(|d| d.get("EventEntry").is_some()),
             file,
         })
     }

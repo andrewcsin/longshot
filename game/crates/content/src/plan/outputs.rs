@@ -5,9 +5,10 @@ use std::f64::consts::PI;
 
 use super::curve;
 use super::declare::{
-    Action, RANGE_KEYS, TABLES, anim_file, anim_from, anim_game, anim_last, holds_hands, icon_file, model_texture_file,
-    own_actor, own_place, path_closed, path_files, path_knots, path_stops, place_file, range_of, ref_stem,
-    routine_actions, schedule_file, skin_file, skin_format, texture_name_of,
+    Action, RANGE_KEYS, State, TABLES, anim_file, anim_from, anim_game, anim_last, holds_hands, icon_file,
+    model_texture_file, own_actor, own_place, path_closed, path_files, path_knots, path_stops, place_file, range_of,
+    ref_stem, routine_actions, routine_door, routine_spot, routine_states, schedule_file, skin_file, skin_format,
+    texture_name_of,
 };
 use super::raw::Src;
 use super::{Content, Decl, Kind, WAIT_FRAMES, anchor_hash, count, path_hash, path_point_hash, place_hash, str_field};
@@ -94,6 +95,8 @@ pub struct GameSchedule {
     pub default: bool,
     /// Its `DefaultSchedule` has an `ActionSchedule`.
     pub actions: bool,
+    /// Its `DefaultSchedule` has an `EventEntry`: what the character says.
+    pub events: bool,
 }
 
 impl GameSchedule {
@@ -106,6 +109,7 @@ impl GameSchedule {
             conditional: Vec::new(),
             default: true,
             actions: true,
+            events: false,
         }
     }
 }
@@ -508,7 +512,7 @@ impl Content {
             if brings {
                 continue;
             }
-            let walks = routines.iter().any(|r| r.actor == actor && r.actions.iter().any(|a| !a.run));
+            let walks = routines.iter().any(|r| r.actor == actor && r.all_actions().any(|a| !a.run && !a.warp));
             if walks && !files.plays(&projects, &WALK_CLIPS) {
                 out.push(format!(
                     "{actor} has no walk (its animations have no {} clip): it stays where it is; {HOW}",
@@ -845,7 +849,8 @@ impl Content {
         let mut out = Vec::new();
         for e in self.decls.iter().filter(|e| e.kind.is_routine()) {
             let mut actions = routine_actions(e.kind, &e.json);
-            let rail = actions.iter().find_map(|a| a.walk);
+            let mut states = routine_states(&e.json);
+            let rail = actions.iter().chain(states.iter().flat_map(|s| &s.actions)).find_map(|a| a.walk);
             let file = if e.kind == Kind::Schedule {
                 schedule_file(&e.json)
             } else {
@@ -857,11 +862,11 @@ impl Content {
             let actor = str_field(&e.json, "actor").unwrap_or_default();
             // (what an actor of the mod's was given to hold is in its hands, where its action does not say)
             if own_actor(self, actor).is_some_and(|a| a.json.get("holds").is_some()) {
-                for a in &mut actions {
+                for a in actions.iter_mut().chain(states.iter_mut().flat_map(|s| &mut s.actions)) {
                     a.holds.get_or_insert(true);
                 }
             }
-            out.push(Routine { decl: e, actor, placement, file, rail, actions });
+            out.push(Routine { decl: e, actor, placement, file, rail, actions, states });
         }
         out
     }
@@ -935,7 +940,7 @@ impl Content {
             let game_actor = own.and_then(|a| str_field(&a.json, "from")).unwrap_or(r.actor);
             // (a run: the actor's own clip of it, or one of a game file's its "animations" give it. A mod's actor with
             // animation files of the mod's may bring one)
-            if r.actions.iter().any(|a| a.run) {
+            if r.all_actions().any(|a| a.run) {
                 let given = own.map(|a| self.animations(g, a)).transpose().map_err(fail)?.unwrap_or_default();
                 let mut animations = files.animations_of(game_actor).map_err(fail)?;
                 animations.extend(given.iter().map(|a| a.project.clone()));
@@ -1045,19 +1050,18 @@ impl Content {
             b.js(file);
             b.s(", \"placements\": [");
             for r in routines.iter().filter(|r| r.file == *file) {
-                for (n, a) in r.places() {
-                    let Some(at) = a.go else { continue };
-                    let turn = [0.0, a.face.unwrap_or(0.0) * PI / 180.0, 0.0];
+                for (name, n, at, face) in r.anchors() {
+                    let turn = [0.0, face.unwrap_or(0.0) * PI / 180.0, 0.0];
                     let srt = [1.0, 1.0, 1.0, turn[0], turn[1], turn[2], at[0], at[1], at[2]];
                     b.sep(&mut any, ",");
                     b.s(&format!(
-                        "\n  {{\"op\": \"add\", \"hash\": \"0x{:016x}\", \"value\": {{\"Gyaml\": \"AnchorAction{n}\", \
+                        "\n  {{\"op\": \"add\", \"hash\": \"0x{:016x}\", \"value\": {{\"Gyaml\": \"{name}\", \
                          \"SRTHash\": {}, \"Translate\": {}",
                         anchor_hash(&self.mod_id, file, r.placement, n),
                         srt_hash(&srt),
                         triple(&at)
                     ));
-                    if a.face.is_some() {
+                    if face.is_some() {
                         b.s(&format!(", \"Rotate\": {}", triple(&turn)));
                     }
                     b.s("}}");
@@ -1084,13 +1088,12 @@ impl Content {
                     b.sep(&mut any, ",");
                     b.s(&format!("\n  {{\"op\": \"set\", \"hash\": \"{}\", \"rail\": \"{rail}\"}}", r.decl.name));
                 }
-                for (n, _) in r.places() {
+                // (to its places, and to the door it goes home by)
+                let anchors =
+                    r.anchors().into_iter().map(|(_, n, _, _)| anchor_hash(&self.mod_id, file, r.placement, n));
+                for to in anchors.chain(routine_door(&r.decl.json)) {
                     b.sep(&mut any, ",");
-                    b.s(&format!(
-                        "\n  {{\"op\": \"set\", \"hash\": \"{}\", \"link\": \"0x{:016x}\"}}",
-                        r.decl.name,
-                        anchor_hash(&self.mod_id, file, r.placement, n)
-                    ));
+                    b.s(&format!("\n  {{\"op\": \"set\", \"hash\": \"{}\", \"link\": \"0x{to:016x}\"}}", r.decl.name));
                 }
             }
             b.s("\n]}\n");
@@ -1111,65 +1114,49 @@ impl Content {
     /// of the story, and the default's is often not one the player's save can play (a talk of a group that gathers
     /// only by the game's own actions), so a routine that left only the default made a character nobody can talk
     /// to.
-    fn schedule_ops(r: &Routine<'_>, s: &GameSchedule) -> Vec<String> {
-        let many = r.actions.len() > 1;
+    ///
+    /// A **state** of the mod's is a schedule of its own under its flag, after the story's: of the schedules whose flag
+    /// holds, the game takes the last (its own lists go on with the story, and name the more special case later). Its
+    /// `EventEntry` is the default schedule's, copied, so the character talks as it does.
+    fn schedule_ops(&self, r: &Routine<'_>, s: &GameSchedule) -> Vec<String> {
         let mut place = 0;
-        let mut slots = Vec::new();
-        let mut typed: Vec<(usize, &str, u32)> = Vec::new();
-        for (i, a) in r.actions.iter().enumerate() {
-            let run = if a.run { "\"MovingAS\": \"Run\", " } else { "" };
-            let kind = if a.go.is_some() {
-                place += 1;
-                let mut b = Buf::default();
-                b.s("{\"Setting\": {");
-                if let Some(animation) = a.animation {
-                    b.s("\"ArrivalAS\": ");
-                    b.js(animation);
-                    b.s(", ");
-                }
-                if a.face.is_some() {
-                    b.s("\"IsAlignmentWaitPosition\": true, ");
-                }
-                b.s(&format!("{run}\"IsTurnToTargetFromVeryClose\": false}}}}"));
-                slots.push(String::from_utf8_lossy(&b.0).into_owned());
-                format!("Action{place}")
-            } else {
-                slots.push(format!(
-                    "{{\"Setting\": {{\"IsTurnToTargetFromVeryClose\": false, {run}\"WaitMovePostTalkTime\": 0}}}}"
-                ));
-                SCHEDULE_WANDER.to_owned()
-            };
-            let division = if many { SCHEDULE_FREE } else { SCHEDULE_ALWAYS };
-            typed.push((i, "ActionTimeDivision", crate::patch::flag_hash(division.as_bytes())));
-            typed.push((i, "ActionType", crate::patch::flag_hash(kind.as_bytes())));
-            if let Some(holds) = a.holds {
-                let state = crate::patch::flag_hash(if holds { HELD } else { PUT_AWAY });
-                typed.push((i, "Setting/EquipmentStateWhenWait", state));
-                typed.push((i, "Setting/EquipmentStateWhenWalk", state));
-            }
-            if let Some((hour, minute)) = a.at.filter(|_| many) {
-                typed.push((i, "StartTime", hour));
-                typed.push((i, "StartTime_Minutes", minute));
-            }
-        }
-        let slots = slots.join(", ");
         let mut ops: Vec<String> = Vec::new();
         // (each schedule of the file: the default, then the story's in their order; `Some(has actions)`, or `None`
         // for a default the file lacks)
-        let mut each: Vec<(String, Option<bool>)> =
-            vec![("DefaultSchedule".to_owned(), s.default.then_some(s.actions))];
-        each.extend(s.conditional.iter().enumerate().map(|(n, has)| (format!("ConditionalSchedule/{n}"), Some(*has))));
-        for (at, has) in each {
-            let (op, path, value) = match has {
-                None => ("add", at.clone(), format!("{{\"ActionSchedule\": [{slots}]}}")),
-                Some(false) => ("add", format!("{at}/ActionSchedule"), format!("[{slots}]")),
-                Some(true) => ("set", format!("{at}/ActionSchedule"), format!("[{slots}]")),
-            };
-            ops.push(format!("{{\"op\": \"{op}\", \"path\": \"{path}\", \"value\": {value}}}"));
-            for (i, key, value) in &typed {
+        if !r.actions.is_empty() {
+            let (slots, typed) = action_list(r, &r.actions, &mut place);
+            let mut each: Vec<(String, Option<bool>)> =
+                vec![("DefaultSchedule".to_owned(), s.default.then_some(s.actions))];
+            each.extend(
+                s.conditional.iter().enumerate().map(|(n, has)| (format!("ConditionalSchedule/{n}"), Some(*has))),
+            );
+            for (at, has) in each {
+                let (op, path, value) = match has {
+                    None => ("add", at.clone(), format!("{{\"ActionSchedule\": [{slots}]}}")),
+                    Some(false) => ("add", format!("{at}/ActionSchedule"), format!("[{slots}]")),
+                    Some(true) => ("set", format!("{at}/ActionSchedule"), format!("[{slots}]")),
+                };
+                ops.push(format!("{{\"op\": \"{op}\", \"path\": \"{path}\", \"value\": {value}}}"));
+                typed_ops(&mut ops, &at, &typed);
+            }
+        }
+        for (k, state) in r.states.iter().enumerate() {
+            let (slots, typed) = action_list(r, &state.actions, &mut place);
+            let flag = crate::evfl::flag_name(&self.mod_id, state.flag).unwrap_or_default();
+            let not = if state.not { ", \"IsReverseCondition\": true" } else { "" };
+            let value =
+                format!("{{\"ActionSchedule\": [{slots}], \"ConditionFlag\": {}{not}}}", json_str(flag.as_bytes()));
+            let n = s.conditional.len() + k;
+            ops.push(if n == 0 {
+                format!("{{\"op\": \"add\", \"path\": \"ConditionalSchedule\", \"value\": [{value}]}}")
+            } else {
+                format!("{{\"op\": \"add\", \"path\": \"ConditionalSchedule/-\", \"value\": {value}}}")
+            });
+            let at = format!("ConditionalSchedule/{n}");
+            typed_ops(&mut ops, &at, &typed);
+            if s.events {
                 ops.push(format!(
-                    "{{\"op\": \"add\", \"path\": \"{at}/ActionSchedule/{i}/{key}\", \"value\": {value}, \
-                     \"type\": \"uint\"}}"
+                    "{{\"op\": \"add\", \"path\": \"{at}/EventEntry\", \"from\": \"DefaultSchedule/EventEntry\"}}"
                 ));
             }
         }
@@ -1193,7 +1180,7 @@ impl Content {
             ));
             b.js(&s.file);
             b.s(", \"ops\": [");
-            for (n, op) in Self::schedule_ops(r, s).iter().enumerate() {
+            for (n, op) in self.schedule_ops(r, s).iter().enumerate() {
                 b.s(if n > 0 { ",\n  " } else { "\n  " });
                 b.s(op);
             }
@@ -1274,7 +1261,7 @@ impl Content {
         // copies names, changed; the pack builder takes that file from the RomFS where the pack has none)
         let routine = schedules.iter().map(|(i, s)| (&routines[*i], s)).find(|(r, _)| r.actor == e.name);
         if let Some((routine, schedule)) = routine.filter(|_| e.kind.is_actor()) {
-            schedule_patch(o, e, &mut spec, routine, schedule);
+            schedule_patch(self, o, e, &mut spec, routine, schedule);
         }
         for a in e.json.get("add").and_then(Json::as_array).unwrap_or_default() {
             let r = str_field(a, "ref").unwrap_or_default();
@@ -1605,6 +1592,81 @@ impl Content {
     }
 }
 
+/// A list of a routine's actions as the items of an `ActionSchedule`, and the typed keys of each item (its number, the
+/// key, the value): a uint cannot be told from an int in an item's own JSON. `place` counts the places gone to, over
+/// every list of the routine.
+fn action_list(
+    r: &Routine<'_>,
+    actions: &[Action<'_>],
+    place: &mut usize,
+) -> (String, Vec<(usize, &'static str, u32)>) {
+    let many = actions.len() > 1;
+    let mut slots = Vec::new();
+    let mut typed: Vec<(usize, &'static str, u32)> = Vec::new();
+    for (i, a) in actions.iter().enumerate() {
+        let run = if a.run { "\"MovingAS\": \"Run\", " } else { "" };
+        let warp = if a.warp { ", \"IsWarpToActionPos\": true" } else { "" };
+        let mut b = Buf::default();
+        b.s("{\"Setting\": {");
+        let kind = if a.go.is_some() {
+            *place += 1;
+            if let Some(animation) = a.animation {
+                b.s("\"ArrivalAS\": ");
+                b.js(animation);
+                b.s(", ");
+            }
+            if a.face.is_some() {
+                b.s("\"IsAlignmentWaitPosition\": true, ");
+            }
+            b.s(&format!("{run}\"IsTurnToTargetFromVeryClose\": false}}{warp}}}"));
+            format!("Action{place}")
+        } else if a.home {
+            b.s(&format!("\"IsAlignmentWaitPosition\": true, {run}\"IsTurnToTargetFromVeryClose\": false}}{warp}}}"));
+            SCHEDULE_HOME.to_owned()
+        } else if a.sleep {
+            // (as the game's sleepers: nobody wakes them, and a talk leaves them asleep)
+            if let Some(animation) = a.animation {
+                b.s("\"ArrivalAS\": ");
+                b.js(animation);
+                b.s(", ");
+            }
+            let in_bed = r.decl.json.get("bed").and_then(|b| b.get("inBed")).and_then(Json::as_bool) == Some(true);
+            b.s(&format!(
+                "\"CanAwake\": false, \"EventContinueArrivalAS\": true, \"IsAlignmentWaitPosition\": true, \
+                 \"IsSleepInBed\": {in_bed}, {run}\"IsTurnToTargetFromVeryClose\": false, \"IsTurnToTerror\": \
+                 false}}, \"UnableReachWhenNearPlayer\": false{warp}}}"
+            ));
+            SCHEDULE_SLEEP.to_owned()
+        } else {
+            b.s(&format!("\"IsTurnToTargetFromVeryClose\": false, {run}\"WaitMovePostTalkTime\": 0}}}}"));
+            SCHEDULE_WANDER.to_owned()
+        };
+        slots.push(String::from_utf8_lossy(&b.0).into_owned());
+        let division = if many { SCHEDULE_FREE } else { SCHEDULE_ALWAYS };
+        typed.push((i, "ActionTimeDivision", crate::patch::flag_hash(division.as_bytes())));
+        typed.push((i, "ActionType", crate::patch::flag_hash(kind.as_bytes())));
+        if let Some(holds) = a.holds {
+            let state = crate::patch::flag_hash(if holds { HELD } else { PUT_AWAY });
+            typed.push((i, "Setting/EquipmentStateWhenWait", state));
+            typed.push((i, "Setting/EquipmentStateWhenWalk", state));
+        }
+        if let Some((hour, minute)) = a.at.filter(|_| many) {
+            typed.push((i, "StartTime", hour));
+            typed.push((i, "StartTime_Minutes", minute));
+        }
+    }
+    (slots.join(", "), typed)
+}
+
+/// The typed keys of a schedule's actions ([`action_list`]) as ops, `at` the schedule's path.
+fn typed_ops(ops: &mut Vec<String>, at: &str, typed: &[(usize, &'static str, u32)]) {
+    for (i, key, value) in typed {
+        ops.push(format!(
+            "{{\"op\": \"add\", \"path\": \"{at}/ActionSchedule/{i}/{key}\", \"value\": {value}, \"type\": \"uint\"}}"
+        ));
+    }
+}
+
 /// The fields of an actor's row that its own fields give (`name`, `range`), and their values as JSON.
 fn kit_rows(e: &Decl, table: &str) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
@@ -1643,11 +1705,18 @@ fn holds_spec(o: &mut Out<'_>, e: &Decl, spec: &mut String, h: &Json) {
 }
 
 /// A routine's schedule as an actor's own AIScheduleRef component: its spec line and its patch.
-fn schedule_patch(o: &mut Out<'_>, e: &Decl, spec: &mut String, routine: &Routine<'_>, schedule: &GameSchedule) {
+fn schedule_patch(
+    c: &Content,
+    o: &mut Out<'_>,
+    e: &Decl,
+    spec: &mut String,
+    routine: &Routine<'_>,
+    schedule: &GameSchedule,
+) {
     spec.push_str(&format!("component AIScheduleRef packs/{}/AIScheduleRef.json\n", e.name));
     let mut p = Buf::default();
     p.s("{\"target\": \"component\", \"ops\": [");
-    for (n, op) in Content::schedule_ops(routine, schedule).iter().enumerate() {
+    for (n, op) in c.schedule_ops(routine, schedule).iter().enumerate() {
         p.s(if n > 0 { ",\n  " } else { "\n  " });
         p.s(op);
     }
@@ -1667,15 +1736,35 @@ struct Routine<'a> {
     file: String,
     /// The path walked (its id, its rail's), if any action walks.
     rail: Option<&'a str>,
-    /// Its actions, in their order.
+    /// Its actions, in their order (none: the actor's own day stays, but for its states).
     actions: Vec<Action<'a>>,
+    /// Its states, in their order.
+    states: Vec<State<'a>>,
 }
 
 impl<'a> Routine<'a> {
     /// The actions that go to a place, each with its number among them from 1: the number of its anchor
     /// (`AnchorAction<n>`) and of the schedule's action that goes there (`Action<n>`).
     fn places(&self) -> impl Iterator<Item = (usize, &Action<'a>)> {
-        self.actions.iter().filter(|a| a.go.is_some()).enumerate().map(|(k, a)| (k + 1, a))
+        self.all_actions().filter(|a| a.go.is_some()).enumerate().map(|(k, a)| (k + 1, a))
+    }
+
+    /// Its actions, then its states'.
+    fn all_actions(&self) -> impl Iterator<Item = &Action<'a>> {
+        self.actions.iter().chain(self.states.iter().flat_map(|s| &s.actions))
+    }
+
+    /// The placements of the stage's own it is linked to: each place's anchor (the game's name for it, the number its
+    /// id is made of, where, and the way it faces), its home's and its bed's.
+    fn anchors(&self) -> Vec<(String, usize, [f64; 3], Option<f64>)> {
+        let mut out: Vec<_> =
+            self.places().filter_map(|(n, a)| Some((format!("AnchorAction{n}"), n, a.go?, a.face))).collect();
+        for (key, name, n) in [("home", "AnchorGoBackHome", 90), ("bed", "AnchorSleep", 91)] {
+            if let Some((at, face)) = routine_spot(&self.decl.json, key) {
+                out.push((name.to_owned(), n, at, face));
+            }
+        }
+        out
     }
 }
 
@@ -1686,6 +1775,10 @@ const SCHEDULE_ALWAYS: &str = "Always";
 const SCHEDULE_FREE: &str = "Free";
 /// The schedule's action of walking the Guide rail the placement names (1644798398).
 const SCHEDULE_WANDER: &str = "Wander1";
+/// The schedule's action of going home, to the `AnchorGoBackHome` the placement is linked to (1492167251).
+const SCHEDULE_HOME: &str = "GoBackHome";
+/// The schedule's action of sleeping, at the `AnchorSleep` the placement is linked to (3228979970).
+const SCHEDULE_SLEEP: &str = "Sleep1";
 /// The state of what a character holds, as the game's schedules name it: in its hands (1627154745)...
 const HELD: &[u8] = b"Hold";
 /// ... and out of sight (337902969).
@@ -2140,6 +2233,61 @@ mod tests {
     }
 
     #[test]
+    fn a_schedule_has_states_a_home_and_a_bed() {
+        let mut c = Content::new("a/b", "");
+        c.declare("flag", br#"{"id": "Busy", "kind": "bool"}"#).unwrap();
+        let def = r#"{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult",
+            "home": {"at": [9, 0, 9], "face": 90, "door": "0x0000000000000077"}, "bed": {"at": [2, 0, 2], "inBed": true},
+            "actions": [{"at": 6, "go": [4, 0, 2], "warp": true}, {"at": 20, "home": true}],
+            "states": [{"flag": ":Busy", "actions": [{"sleep": true, "animation": "Rest_Sleep"}]},
+                       {"flag": "Game_Flag", "not": true, "actions": [{"go": [5, 0, 5]}]}]}"#;
+        c.declare("schedule", def.as_bytes()).unwrap();
+        let mut game = village();
+        game.schedule.events = true;
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        let mut schedule = village_schedule();
+        applied(&mut schedule, output(&out, "patches/schedule-0.json"));
+        let root = schedule.root.unwrap();
+        let own = root.get("DefaultSchedule").unwrap().get("ActionSchedule").unwrap().as_array().unwrap();
+        assert_eq!(own[0].get("IsWarpToActionPos"), Some(&Node::Bool(true)));
+        assert_eq!(own[1].get("ActionType"), Some(&Node::UInt(1_492_167_251)));
+        let states = root.get("ConditionalSchedule").unwrap().as_array().unwrap();
+        assert_eq!(states.len(), 3, "the story's own, then the mod's");
+        let busy = &states[1];
+        let word = crate::plan::word("a/b");
+        assert_eq!(busy.get("ConditionFlag"), Some(&Node::string(&format!("{word}.Busy"))));
+        assert!(busy.get("IsReverseCondition").is_none());
+        let asleep = &busy.get("ActionSchedule").unwrap().as_array().unwrap()[0];
+        assert_eq!(asleep.get("ActionType"), Some(&Node::UInt(3_228_979_970)));
+        assert_eq!(asleep.get("Setting").unwrap().get("IsSleepInBed"), Some(&Node::Bool(true)));
+        assert_eq!(busy.get("EventEntry"), root.get("DefaultSchedule").unwrap().get("EventEntry"), "its talk");
+        assert_eq!(states[2].get("IsReverseCondition"), Some(&Node::Bool(true)));
+        let gone = &states[2].get("ActionSchedule").unwrap().as_array().unwrap()[0];
+        assert_eq!(gone.get("ActionType"), Some(&Node::UInt(crate::patch::flag_hash(b"Action2"))), "the second place");
+        let anchors = text_of(&out, "patches/anchors-0.json");
+        for name in ["AnchorAction1", "AnchorAction2", "AnchorGoBackHome", "AnchorSleep"] {
+            assert!(anchors.contains(&format!("\"Gyaml\": \"{name}\"")), "{anchors}");
+        }
+        let walk = text_of(&out, "patches/walk-0.json");
+        assert_eq!(walk.matches("\"link\"").count(), 5, "{walk}");
+        assert!(walk.contains("\"link\": \"0x0000000000000077\""), "the door: {walk}");
+    }
+
+    #[test]
+    fn a_state_alone_leaves_the_actors_own_days() {
+        let mut c = Content::new("a/b", "");
+        let def = r#"{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult",
+            "states": [{"flag": "Game_Flag", "actions": [{"go": [5, 0, 5]}]}]}"#;
+        c.declare("schedule", def.as_bytes()).unwrap();
+        let mut game = village();
+        game.schedule.conditional = Vec::new();
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        let ops = text_of(&out, "patches/schedule-0.json");
+        assert!(!ops.contains("\"path\": \"DefaultSchedule"), "{ops}");
+        assert!(ops.contains("{\"op\": \"add\", \"path\": \"ConditionalSchedule\", \"value\": [{"), "{ops}");
+    }
+
+    #[test]
     fn a_routine_says_what_is_in_its_walkers_hands() {
         let mut c = Content::new("a/b", "");
         let name =
@@ -2288,6 +2436,7 @@ mod tests {
             conditional: Vec::new(),
             default: true,
             actions: false,
+            events: false,
         };
         let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
         let mut schedule = byml(dict(vec![("DefaultSchedule", dict(vec![]))]));

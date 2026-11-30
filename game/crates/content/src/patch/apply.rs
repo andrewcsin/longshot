@@ -42,6 +42,9 @@ fn apply_op(doc: &mut Document, p: &Patch, op: &PatchOp) -> Result<(), Why> {
         PatchKind::Rails => apply_rail(doc, op),
         PatchKind::Keys => {
             let root = doc.root.as_mut().ok_or("the document is empty")?;
+            if let Some(from) = &op.from {
+                return copy_at(root, from, &op.parts);
+            }
             apply_at(root, op.op, &op.parts, op.raw.as_ref(), op.value_type)
         }
     }
@@ -167,6 +170,30 @@ fn convert(v: &Value, ty: u8) -> Result<Node, Why> {
         }
         _ => return Err(WRONG),
     })
+}
+
+/// What `root` has at `from`, copied to the new place `parts`: a null is added there, for the types and the places an
+/// add is held to, and takes the copy.
+fn copy_at(root: &mut Node, from: &str, parts: &[String]) -> Result<(), Why> {
+    let mut at = &*root;
+    for part in split_path(from).map_err(|_| "\"from\" is not a path")? {
+        let i = child_at(at, &part).ok_or("the path it copies is not in the document")?;
+        at = at.child(i).ok_or(NOT_IN)?;
+    }
+    let copy = at.clone();
+    apply_at(root, OpKind::Add, parts, Some(&Value::Null), None)?;
+    let (last, through) = parts.split_last().ok_or(NOT_IN)?;
+    let mut parent = root;
+    for part in through {
+        let i = child_at(parent, part).ok_or(NOT_IN)?;
+        parent = parent.child_mut(i).ok_or(NOT_IN)?;
+    }
+    let i = match (&*parent, last.as_str()) {
+        (Node::Array(v), "-") => v.len().saturating_sub(1),
+        _ => child_at(parent, last).ok_or(NOT_IN)?,
+    };
+    *parent.child_mut(i).ok_or(NOT_IN)? = copy;
+    Ok(())
 }
 
 /// A keys op at `root`: `kind` of `parts` with `value`, of type `ty` when `"type"` named one.

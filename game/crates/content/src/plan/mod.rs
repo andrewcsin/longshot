@@ -80,6 +80,8 @@ pub const SCHEDULE_ACTIONS: usize = 10;
 /// Places one schedule goes to, at most: the game's actions of that kind (`Action1` to `Action9`, each with its
 /// anchor).
 pub const SCHEDULE_PLACES: usize = 9;
+/// States of one schedule, at most.
+pub const SCHEDULE_STATES: usize = 8;
 
 /// A kind of declaration, as the content module names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

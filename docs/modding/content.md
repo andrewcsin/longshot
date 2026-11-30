@@ -553,6 +553,9 @@ a walk).
 | `face` | the way it stands at the place, in degrees about y | as it arrived |
 | `animation` | what it does at the place: the actor's own name for an animation | it stands |
 | `gait` | `"walk"` or `"run"`: how it walks the path or goes to the place | `"walk"` |
+| `home` | `true`: it goes [home](#home-bed-and-states) | one of `walk`, `go`, `home` and `sleep` |
+| `sleep` | `true`: it goes to its [bed](#home-bed-and-states) and sleeps (`animation`: how) | one of the four |
+| `warp` | `true`: it is at the place at once, not walking | it walks |
 | `holds` | what it [holds](#what-a-character-holds) is in its hands (`true`) or out of sight (`false`) | as a patrol's |
 
 It returns the placement's id. What it makes, beside what a patrol makes:
@@ -565,6 +568,33 @@ It returns the placement's id. What it makes, beside what a patrol makes:
 
 A schedule walks **one path** (its placement names one rail; several actions may walk it) and goes to **at most 9
 places**. The hours are the game's clock: where the game holds the time still, the action of that hour holds.
+
+#### Home, bed and states
+
+```ts
+const closed = flag({ id: "MarketClosed", kind: "bool" });
+
+schedule({
+  actor: "Npc_SomeVillager", placement: "00a1b2c3d4e5f607", map: "SomeVillage", age: "adult",
+  home: { at: [30, 41, -14], face: 180, door: "0a0b0c0d0e0f0102" },   // inside, behind that door
+  bed: { at: [31, 41, -16], inBed: true },
+  actions: [{ at: 7, go: [14, 40.2, 3] }, { at: 19, home: true }],
+  states: [{ flag: ":MarketClosed", actions: [{ sleep: true, animation: "Rest_Sleep" }] }],
+});
+```
+
+- **`home`** is where the character goes with `{ home: true }`: it walks there and is gone until its next action, as the
+  game's villagers do at night. `door` is a door of the map it opens on its way (its placement's id, in the same static
+  file; yours by `place()`); without one it walks to the spot and is gone there. The game puts the spot a few steps
+  behind the door.
+- **`bed`** is where it sleeps with `{ sleep: true }`. `inBed` for a bed with covers; `animation` how it sleeps (a name of the
+  actor's own: the game's sleepers have `Rest_Sleep`, `Act_SitChair_Sleep`, `Sleep`). It is not woken.
+- **`states`** are other days, each while a flag is set (`not`: while it is clear): the game's flag by its name, yours by
+  its id. Of the states whose flag holds **the last is the day**, after the game's own states of that character. In a state
+  the character's talk is that of its default schedule.
+- A schedule with `states` and **no `actions`** leaves the character its own days, and gives it yours only while a flag holds.
+
+Read from the game's schedules; a game run has yet to confirm the three.
 
 ### Your own actors and placements
 
@@ -595,13 +625,11 @@ its own): without one the placement is still the game's actor, and the stage say
 
 ### Not yet for paths
 
-- **A schedule under a flag of the story.** A patrol or a schedule is the same in every state of the story (the
-  game's own talk for each state is kept); a routine of your own for one state only is not yet.
 - **Talking to every walker.** In the adult village's test one walker stopped and talked, and two did not answer the
   talk button while on their paths (one of them answers at its other placement, which follows no path). Why is not
   yet known, so try the talk of the character you choose.
-- **More than one path a schedule**, sleeping, and the other settings of the game's actions (what a character does
-  when Link comes near, what it holds).
+- **More than one path a schedule**, and the other settings of the game's actions (what a character does when Link comes
+  near).
 - **A point's wait until a flag**, which the game's rails have beside the wait in seconds.
 - **Other kinds of rail** (a moving platform's, a sound's). A typed patch's [`rails`](files.md#rows-placements-texts-flags-and-rails)
   adds any.
@@ -931,7 +959,7 @@ Not in the game at all yet:
   ([calls and queries](behaviour.md#calling-your-script-from-a-tree)), with one answer for every actor: an answer for
   each actor is not yet ([why](../dev/reference/behaviour-trees.md#calling-a-mods-code-from-a-tree)).
 - New maps, and new scenes.
-- A schedule under a flag of the story, and more than one path a schedule ([Paths and patrols](#not-yet-for-paths)).
+- More than one path a schedule ([Paths and patrols](#not-yet-for-paths)).
 - Control tags the game has no tag for (`{pause}`, `{name}`), and colours other than the key-word highlight: the numbered
   form (`{tag:...}`) writes any tag the game's own texts use.
 - Saved flags of the kinds other than `bool64` (`save.flags`): a new item the game would remember by a flag of its own

@@ -5,7 +5,7 @@ use super::curve::{self, Knot};
 use super::raw::Src;
 use super::{
     Content, Decl, DeclareError, ID, Kind, NAME, PATH_POINTS, PATH_SPACING, PATH_WAIT, SCHEDULE_ACTIONS,
-    SCHEDULE_PLACES, count, cut, path_hash, place_hash, str_field,
+    SCHEDULE_PLACES, SCHEDULE_STATES, count, cut, path_hash, place_hash, str_field,
 };
 use crate::json::Json;
 
@@ -1083,6 +1083,12 @@ pub(super) struct Action<'a> {
     pub(super) animation: Option<&'a str>,
     /// At a run.
     pub(super) run: bool,
+    /// It goes home: to the schedule's `home`, and is gone till its next action.
+    pub(super) home: bool,
+    /// It sleeps at the schedule's `bed`.
+    pub(super) sleep: bool,
+    /// It is put there at once, not walking.
+    pub(super) warp: bool,
     /// What it holds in its hands (`true`) or put out of sight (`false`); the game's own way when `None`.
     pub(super) holds: Option<bool>,
 }
@@ -1113,22 +1119,67 @@ pub(super) fn routine_actions(kind: Kind, d: &Json) -> Vec<Action<'_>> {
             face: None,
             animation: None,
             run,
+            home: false,
+            sleep: false,
+            warp: false,
             holds,
         }];
     }
-    fn action(a: &Json) -> Action<'_> {
-        let go = a.get("go").and_then(Json::as_array).filter(|g| g.len() == 3);
-        Action {
-            at: a.get("at").and_then(clock),
-            walk: str_field(a, "walk"),
-            go: go.map(|g| std::array::from_fn(|k| g[k].as_f64().unwrap_or(0.0))),
-            face: a.get("face").and_then(Json::as_f64),
-            animation: str_field(a, "animation"),
-            run: patrol_gait(a) == "run",
-            holds: a.get("holds").and_then(Json::as_bool),
-        }
+    d.get("actions").and_then(Json::as_array).unwrap_or_default().iter().map(action_of).collect()
+}
+
+/// An action of a schedule, checked by its declaration.
+fn action_of(a: &Json) -> Action<'_> {
+    let go = a.get("go").and_then(Json::as_array).filter(|g| g.len() == 3);
+    Action {
+        at: a.get("at").and_then(clock),
+        walk: str_field(a, "walk"),
+        go: go.map(|g| std::array::from_fn(|k| g[k].as_f64().unwrap_or(0.0))),
+        face: a.get("face").and_then(Json::as_f64),
+        animation: str_field(a, "animation"),
+        run: patrol_gait(a) == "run",
+        holds: a.get("holds").and_then(Json::as_bool),
+        home: is(a, "home"),
+        sleep: is(a, "sleep"),
+        warp: is(a, "warp"),
     }
-    d.get("actions").and_then(Json::as_array).unwrap_or_default().iter().map(action).collect()
+}
+
+/// Whether `key` is true.
+fn is(d: &Json, key: &str) -> bool {
+    d.get(key) == Some(&Json::Bool(true))
+}
+
+/// A state of a schedule: the day it is while a flag is set (`not`: while it is clear).
+pub(super) struct State<'a> {
+    pub(super) flag: &'a str,
+    pub(super) not: bool,
+    pub(super) actions: Vec<Action<'a>>,
+}
+
+/// A schedule's states, in their order.
+pub(super) fn routine_states(d: &Json) -> Vec<State<'_>> {
+    let states = d.get("states").and_then(Json::as_array).unwrap_or_default();
+    states
+        .iter()
+        .map(|s| State {
+            flag: str_field(s, "flag").unwrap_or_default(),
+            not: is(s, "not"),
+            actions: s.get("actions").and_then(Json::as_array).unwrap_or_default().iter().map(action_of).collect(),
+        })
+        .collect()
+}
+
+/// A schedule's `home` or `bed`: where, and the way it faces there.
+pub(super) fn routine_spot(d: &Json, key: &str) -> Option<([f64; 3], Option<f64>)> {
+    let spot = d.get(key)?;
+    let at = spot.get("at").and_then(Json::as_array).filter(|a| a.len() == 3)?;
+    Some((std::array::from_fn(|k| at[k].as_f64().unwrap_or(0.0)), spot.get("face").and_then(Json::as_f64)))
+}
+
+/// The door of a schedule's `home`: its placement's id.
+pub(super) fn routine_door(d: &Json) -> Option<u64> {
+    d.get("home").and_then(|h| str_field(h, "door")).and_then(placement_id)
 }
 
 /// The map file a schedule is in: its placement's, its path's and its places'.
@@ -1248,10 +1299,21 @@ fn patrol_ok(c: &Content, d: &Json) -> R<String> {
     walker_ok(c, d, "a patrol", &file, Kind::Patrol)
 }
 
-/// A schedule (`{ actor, placement, map, age, actions }`): a placed character's day. Each action walks a path or goes
-/// to a place, from its hour until the next one's.
+/// What a schedule's lists of actions have in common: the path they walk, the places they go to, and whether they go
+/// home or sleep.
+#[derive(Default)]
+struct Days<'c> {
+    walked: Option<&'c str>,
+    places: usize,
+    home: bool,
+    sleep: bool,
+}
+
+/// A schedule (`{ actor, placement, map, age, actions, states, home, bed }`): a placed character's day. Each action
+/// walks a path, goes to a place, goes home or sleeps, from its hour until the next one's; a state's day is in place of
+/// it while a flag is set.
 fn schedule_ok(c: &Content, d: &Json) -> R<String> {
-    only(d, &["actor", "placement", "map", "age", "actions"], "a schedule")?;
+    only(d, &["actor", "placement", "map", "age", "actions", "states", "home", "bed"], "a schedule")?;
     if !str_field(d, "map").is_some_and(game_name_ok) {
         bail!("a schedule's \"map\" is a map's name (SomeVillage)");
     }
@@ -1259,81 +1321,166 @@ fn schedule_ok(c: &Content, d: &Json) -> R<String> {
         bail!("a schedule's \"age\" is \"child\" or \"adult\": the placement is in one of the map's two files");
     }
     let file = schedule_file(d);
+    let mut days = Days::default();
+    if d.get("actions").is_some() || d.get("states").is_none() {
+        actions_ok(c, d, &file, &mut days, "a schedule's")?;
+    }
+    if let Some(v) = d.get("states") {
+        let Some(states) = v.as_array().filter(|l| (1..=SCHEDULE_STATES).contains(&l.len())) else {
+            bail!("a schedule's \"states\" is a list of 1 to {SCHEDULE_STATES} states: {{ flag, not, actions }}");
+        };
+        for (i, s) in states.iter().enumerate() {
+            let what = format!("a schedule's state {}", i + 1);
+            if s.as_object().is_none() {
+                bail!("{what} is {{ flag, not, actions }}");
+            }
+            only(s, &["flag", "not", "actions"], "a schedule's state")?;
+            let Some(flag) = str_field(s, "flag").filter(|f| flag_ref_ok(f)) else {
+                bail!("{what}: \"flag\" is a bool flag: the game's by its name, or a content flag (\":Id\")");
+            };
+            own_flag_ok(c, flag, &what)?;
+            if s.get("not").is_some_and(|n| n.as_bool().is_none()) {
+                bail!("{what}: \"not\" is true (while the flag is clear) or false");
+            }
+            actions_ok(c, s, &file, &mut days, &format!("{what}'s"))?;
+        }
+    }
+    for (key, used) in [("home", days.home), ("bed", days.sleep)] {
+        let Some(spot) = d.get(key) else {
+            if used {
+                let how = if key == "home" { "home: true" } else { "sleep: true" };
+                bail!("a schedule with {{ {how} }} has \"{key}\": {{ at: [x, y, z] }}");
+            }
+            continue;
+        };
+        let known: &[&str] = if key == "home" { &["at", "face", "door"] } else { &["at", "face", "inBed"] };
+        if spot.as_object().is_none() || !number_list(spot.get("at"), 3) {
+            bail!("a schedule's \"{key}\" is {{ at: [x, y, z] }}");
+        }
+        only(spot, known, &format!("a schedule's \"{key}\""))?;
+        if spot.get("face").is_some_and(|f| !degrees_ok(f)) {
+            bail!("a schedule's \"{key}\": \"face\" is the way it stands there, in degrees about y (-360 to 360)");
+        }
+        if spot.get("door").is_some() && routine_door(d).is_none() {
+            bail!("a schedule's \"home\": \"door\" is a placement's id in the map (16 hex digits, or content.place's)");
+        }
+        if spot.get("inBed").is_some_and(|b| b.as_bool().is_none()) {
+            bail!("a schedule's \"bed\": \"inBed\" is true (under its covers) or false");
+        }
+        if !used {
+            bail!(
+                "a schedule's \"{key}\" is where an action of it goes ({{ home: true }}, {{ sleep: true }}): none does"
+            );
+        }
+    }
+    walker_ok(c, d, "a schedule", &file, Kind::Schedule)
+}
+
+/// A flag named as content names one: a game's name, `":Id"` or `"owner/name:Id"`.
+pub(super) fn flag_ref_ok(f: &str) -> bool {
+    !f.is_empty()
+        && f.len() < 256
+        && f.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'/' | b'-'))
+        && crate::evfl::flag_name("a/b", f).is_some()
+}
+
+/// A flag of this mod's own (`":Id"`) is a bool declared before it.
+pub(super) fn own_flag_ok(c: &Content, flag: &str, what: &str) -> R {
+    let Some(id) = flag.strip_prefix(':') else { return Ok(()) };
+    if !c.decls.iter().any(|e| e.kind == Kind::Flag && e.id == id && str_field(&e.json, "kind") == Some("bool")) {
+        bail!("{what}: \"{flag}\" is no bool flag of this mod's, declared before it");
+    }
+    Ok(())
+}
+
+/// One list of actions: a schedule's own (`whose`: "a schedule's"), or a state's ("a schedule's state 2's").
+fn actions_ok<'c>(c: &'c Content, d: &Json, file: &str, days: &mut Days<'c>, whose: &str) -> R {
     let list = d.get("actions").and_then(Json::as_array).filter(|l| (1..=SCHEDULE_ACTIONS).contains(&l.len()));
     let Some(list) = list else {
         bail!(
-            "a schedule's \"actions\" is a list of 1 to {SCHEDULE_ACTIONS} actions: {{ at, walk }} or {{ at, go, face, \
+            "{whose} \"actions\" is a list of 1 to {SCHEDULE_ACTIONS} actions: {{ at, walk }} or {{ at, go, face, \
              animation }}"
         );
     };
-    let (mut walked, mut places, mut last) = (None::<&str>, 0, None::<(u32, u32)>);
+    let mut last = None::<(u32, u32)>;
     for (i, a) in list.iter().enumerate() {
         let n = i + 1;
+        let what = format!("{whose} action {n}");
         if a.as_object().is_none() {
-            bail!("a schedule's action {n} is {{ at, walk }} or {{ at, go, face, animation }}");
+            bail!("{what} is {{ at, walk }} or {{ at, go, face, animation }}");
         }
-        only(a, &["at", "walk", "go", "face", "animation", "gait", "holds"], "a schedule's action")?;
-        if a.get("walk").is_some() == a.get("go").is_some() {
-            bail!("a schedule's action {n} has \"walk\" (a path) or \"go\" (a place), one of them");
+        only(
+            a,
+            &["at", "walk", "go", "home", "sleep", "face", "animation", "gait", "holds", "warp"],
+            "a schedule's action",
+        )?;
+        for key in ["home", "sleep", "warp"] {
+            if a.get(key).is_some_and(|v| *v != Json::Bool(true)) {
+                bail!("{what}: \"{key}\" is true, or left out");
+            }
+        }
+        if ["walk", "go", "home", "sleep"].iter().filter(|k| a.get(k).is_some()).count() != 1 {
+            bail!("{what} has \"walk\" (a path) or \"go\" (a place), one of them, or \"home\" or \"sleep\"");
         }
         if a.get("walk").is_some() {
             let path = str_field(a, "walk").and_then(|p| c.decls.iter().find(|e| e.kind == Kind::Path && e.name == p));
             let Some(path) = path else {
-                bail!("a schedule's action {n}: \"walk\" is a path's id that content.path gave, declared before it");
+                bail!("{what}: \"walk\" is a path's id that content.path gave, declared before it");
             };
-            if path_files(&path.json) != [file.as_str()] {
-                bail!("a schedule's action {n}: its path is not of the schedule's map and age alone ({file})");
+            if path_files(&path.json) != [file] {
+                bail!("{what}: its path is not of the schedule's map and age alone ({file})");
             }
-            if walked.is_some_and(|w| w != path.name) {
+            if days.walked.is_some_and(|w| w != path.name) {
                 bail!("a schedule walks one path, the rail its placement names: action {n} walks another");
             }
-            walked = Some(path.name.as_str());
-            if a.get("face").is_some() || a.get("animation").is_some() {
-                bail!(
-                    "a schedule's action {n}: \"face\" and \"animation\" go with \"go\" (a path's points have their own)"
-                );
-            }
-        } else {
+            days.walked = Some(path.name.as_str());
+        } else if a.get("go").is_some() {
             if !number_list(a.get("go"), 3) {
-                bail!("a schedule's action {n}: \"go\" is the place it goes to, [x, y, z]");
+                bail!("{what}: \"go\" is the place it goes to, [x, y, z]");
             }
-            places += 1;
-            if places > SCHEDULE_PLACES {
+            days.places += 1;
+            if days.places > SCHEDULE_PLACES {
                 bail!("a schedule goes to at most {SCHEDULE_PLACES} places");
             }
-            if a.get("face").is_some_and(|f| !degrees_ok(f)) {
-                bail!("a schedule's action {n}: \"face\" is the way it stands there, in degrees about y (-360 to 360)");
-            }
-            if a.get("animation").is_some_and(|x| !x.as_str().is_some_and(game_name_ok)) {
-                bail!(
-                    "a schedule's action {n}: \"animation\" is the actor's own name for what it does there (letters, \
-                     digits and _)"
-                );
-            }
+        }
+        days.home |= is(a, "home");
+        days.sleep |= is(a, "sleep");
+        if a.get("go").is_none() && (a.get("face").is_some() || (a.get("animation").is_some() && !is(a, "sleep"))) {
+            bail!("{what}: \"face\" and \"animation\" go with \"go\" (a path's points have their own)");
+        }
+        if a.get("warp").is_some() && a.get("walk").is_some() {
+            bail!("{what}: \"warp\" goes with a place, not with a path");
+        }
+        if a.get("face").is_some_and(|f| !degrees_ok(f)) {
+            bail!("{what}: \"face\" is the way it stands there, in degrees about y (-360 to 360)");
+        }
+        if a.get("animation").is_some_and(|x| !x.as_str().is_some_and(game_name_ok)) {
+            bail!("{what}: \"animation\" is the actor's own name for what it does there (letters, digits and _)");
         }
         if a.get("gait").is_some() && !matches!(str_field(a, "gait"), Some("walk" | "run")) {
-            bail!("a schedule's action {n}: \"gait\" is \"walk\" or \"run\"");
+            bail!("{what}: \"gait\" is \"walk\" or \"run\"");
         }
         if a.get("holds").is_some_and(|h| h.as_bool().is_none()) {
-            bail!("a schedule's action {n}: \"holds\" is true (in its hands) or false (out of sight)");
+            bail!("{what}: \"holds\" is true (in its hands) or false (out of sight)");
         }
         if list.len() == 1 {
             if a.get("at").is_some() {
-                bail!("a schedule of one action holds at every hour: it has no \"at\"");
+                if whose == "a schedule's" {
+                    bail!("a schedule of one action holds at every hour: it has no \"at\"");
+                }
+                bail!("{whose} one action holds at every hour: it has no \"at\"");
             }
             continue;
         }
         let Some(at) = a.get("at").and_then(clock) else {
-            bail!("a schedule's action {n}: \"at\" is when it starts, as \"6:30\" or \"18:00\" (0:00 to 23:59)");
+            bail!("{what}: \"at\" is when it starts, as \"6:30\" or \"18:00\" (0:00 to 23:59)");
         };
         if last.is_some_and(|l| at <= l) {
-            bail!(
-                "a schedule's actions are in the order of their hours: action {n} starts no later than the one before it"
-            );
+            bail!("{whose} actions are in the order of their hours: action {n} starts no later than the one before it");
         }
         last = Some(at);
     }
-    walker_ok(c, d, "a schedule", &file, Kind::Schedule)
+    Ok(())
 }
 
 /// A tree's source, `AI/<name>.<kind>.ainb`: its `<kind>.ainb` ("action.root.ainb").
@@ -1922,7 +2069,7 @@ mod tests {
         );
         assert_eq!(
             bad(&mut c, &format!(r#"{{"at": 6, "walk": "{rail}", "go": [1, 0, 1]}}, {walk}"#)),
-            "a schedule's action 1 has \"walk\" (a path) or \"go\" (a place), one of them"
+            "a schedule's action 1 has \"walk\" (a path) or \"go\" (a place), one of them, or \"home\" or \"sleep\""
         );
         assert_eq!(
             bad(&mut c, &format!(r#"{{"at": 6, "walk": "{rail}", "face": 90}}, {{"at": 7, "go": [1, 0, 1]}}"#)),
@@ -1947,6 +2094,30 @@ mod tests {
             (Some([1.0, 0.0, 1.0]), Some(90.0), Some("Act_Think_Wait"))
         );
         assert!(actions[2].run && !actions[1].run);
+        // (a home and a bed are where an action goes, a state is under a flag)
+        let more = |more: &str| {
+            format!(
+                r#"{{"actor": "Npc_Other", "placement": "00a1b2c3d4e5f699", "map": "Village", "age": "adult", {more}}}"#
+            )
+        };
+        let cases = [
+            (r#""actions": [{"home": true}]"#, "a schedule with { home: true } has \"home\""),
+            (r#""actions": [{"sleep": true}]"#, "a schedule with { sleep: true } has \"bed\""),
+            (r#""actions": [{"go": [0, 0, 0]}], "home": {"at": [0, 0, 0]}"#, "is where an action of it goes"),
+            (r#""actions": [{"home": true}], "home": {"at": [0, 0, 0], "door": "x"}"#, "\"door\" is a placement's id"),
+            (r#""actions": [{"home": false}], "home": {"at": [0, 0, 0]}"#, "\"home\" is true, or left out"),
+            (r#""states": []"#, "a schedule's \"states\" is a list of 1 to 8"),
+            (r#""states": [{"actions": [{"go": [0, 0, 0]}]}]"#, "a schedule's state 1: \"flag\" is a bool flag"),
+            (r#""states": [{"flag": ":No", "actions": [{"go": [0, 0, 0]}]}]"#, "is no bool flag of this mod's"),
+            (
+                r#""states": [{"flag": "F", "actions": [{"at": 1, "go": [0, 0, 0]}]}]"#,
+                "a schedule's state 1's one action",
+            ),
+        ];
+        for (def, why) in cases {
+            let said = c.declare("schedule", more(def).as_bytes()).unwrap_err().to_string();
+            assert!(said.contains(why), "{def}: {said}");
+        }
         // (the schedule is the actor's: no patrol of it beside)
         let patrol = format!(r#"{{"path": "{rail}", "actor": "Npc_Villager", "placement": "00a1b2c3d4e5f608"}}"#);
         assert_eq!(

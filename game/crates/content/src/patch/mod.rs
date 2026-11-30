@@ -218,7 +218,7 @@ pub struct PatchOp {
     pub rail: Option<u64>,
     /// A placements set's `"link"`: the placement of the file this one is linked to from now on.
     pub link: Option<u64>,
-    /// A row add's row copied.
+    /// A row add's row copied; a keys add's path copied.
     pub from: Option<String>,
     /// The value with its numbers as written, what applying reads.
     pub(crate) raw: Option<value::Value>,

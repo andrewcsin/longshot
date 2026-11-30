@@ -242,6 +242,8 @@ export type ContentScheduleAction = {
   readonly gait?: "walk" | "run";
   /** What it holds meanwhile is in its hands (`true`) or out of sight (`false`), as a patrol's. */
   readonly holds?: boolean;
+  /** It is at the place at once, not walking there (not with `walk`). */
+  readonly warp?: true;
 } & (
   | { /** The path walked: `path()`'s result, of the schedule's map and age. A schedule walks one path. */
       readonly walk: string }
@@ -250,7 +252,22 @@ export type ContentScheduleAction = {
       /** It stands there turned this way: degrees about y. Left out: as it arrives. */
       readonly face?: number;
       /** What it does there: the actor's own name for an animation (`Act_Think_Wait`). */
+      readonly animation?: string }
+  | { /** It goes to the schedule's `home`, and is gone until its next action. */
+      readonly home: true }
+  | { /** It goes to the schedule's `bed` and sleeps. */
+      readonly sleep: true;
+      /** How it sleeps: the actor's own name for an animation (`Rest_Sleep`). */
       readonly animation?: string });
+/** A day a schedule has in place of its own while a flag is set. */
+export type ContentScheduleState = {
+  /** The flag, a bool: the game's by its name, this mod's by its id (`":Busy"`), or another mod's (`"owner/name:Busy"`). */
+  readonly flag: string;
+  /** While the flag is clear. */
+  readonly not?: boolean;
+  /** Its day: 1 to 10 actions. */
+  readonly actions: readonly ContentScheduleAction[];
+};
 export type ContentSchedule = {
   /** The actor placed there: the game's, or one this mod's `actor()` made of a game actor (as `patrol`'s). */
   readonly actor: string;
@@ -260,8 +277,15 @@ export type ContentSchedule = {
   readonly map: string;
   /** Which of the map's two versions the placement is in. */
   readonly age: "child" | "adult";
-  /** Its day: 1 to 10 actions. */
-  readonly actions: readonly ContentScheduleAction[];
+  /** Its day: 1 to 10 actions. Left out (with `states`): the actor's own days stay, but for the states. */
+  readonly actions?: readonly ContentScheduleAction[];
+  /** Its days while flags are set, at most 8: of those whose flag holds, the last is its day. */
+  readonly states?: readonly ContentScheduleState[];
+  /** Where it goes when it goes home: behind a door, or wherever it is out of sight. `door`: the placement of the door in
+   *  the map's static file that it opens on its way. */
+  readonly home?: { readonly at: readonly [number, number, number]; readonly face?: number; readonly door?: string };
+  /** Where it sleeps. `inBed`: under the covers of a bed. */
+  readonly bed?: { readonly at: readonly [number, number, number]; readonly face?: number; readonly inBed?: boolean };
 };
 /** A change of one of the game's own actors, in its own pack and under its own name: `actor()`'s kit, so every one of it the
  *  game places changes. */
@@ -349,6 +373,8 @@ export type ContentPatch = { readonly target: string; readonly description?: str
 export type ContentPatchKeyOp = {
   readonly op: "set" | "add" | "remove"; readonly path: string; readonly value?: Value;
   readonly type?: "bool" | "int" | "uint" | "float" | "int64" | "uint64" | "double" | "string" | "null";
+  /** On an `add`, in place of `value`: the path in the file of what is copied there. */
+  readonly from?: string;
 };
 /** A row's change: `add` a row (its whole `value`, or a copy `from` another with `set`) or, with a `path`, a value inside
  *  the row of `key`; `set` a value inside it; `remove` it. */
@@ -635,6 +661,7 @@ returns = { type = "string", doc = "The placement's id, `0x` and 16 hex digits."
 
 [[function]]
 name = "schedule"
+features = ["content.schedule.states"]
 since = "0.1"
 permission = "content.add"
 contexts = ["content"]
@@ -644,10 +671,12 @@ at every hour. It is the actor's schedule, as `patrol` writes one walk: the game
 of the actor's other actions, in every state of the story the game schedules it for; its talk stays, each state's own. A place gone to is made a \
 placement of the game's own kind for it in the map's static file (an anchor), which the character's placement is linked \
 to; the character walks there by itself when the hour comes. A schedule walks one path and goes to at most 9 places. \
+It may go `home` (by a door of the map, gone until its next action) and `sleep`, and have other days while flags are \
+set (`states`, `content.schedule.states`). \
 The actor and the placement are the game's or the mod's own, as `patrol`'s (docs/modding/content.md#a-schedule). \
 **Preview**: read from the game's schedules; a game run has yet to confirm it."""
 params = [
-  { name = "def", type = "value", doc = "The schedule: `{ actor, placement, map, age, actions }` (docs/modding/content.md#a-schedule)" },
+  { name = "def", type = "value", doc = "The schedule: `{ actor, placement, map, age, actions?, states?, home?, bed? }` (docs/modding/content.md#a-schedule)" },
 ]
 ts = "schedule(def: ContentSchedule): string"
 returns = { type = "string", doc = "The placement's id, `0x` and 16 hex digits." }

@@ -173,8 +173,11 @@ fn op_name(name: Option<&Value>, with_add: bool) -> Result<OpKind, Why> {
 /// A keys op.
 fn read_op(o: &Value) -> Result<PatchOp, Why> {
     for (k, _) in members(o)? {
-        if !allowed(k, &["op", "path", "value", "type"]) {
-            return Err(format!("an op has the key \"{}\", which is not one of op, path, value, type", cut(k, 60)));
+        if !allowed(k, &["op", "path", "value", "from", "type"]) {
+            return Err(format!(
+                "an op has the key \"{}\", which is not one of op, path, value, from, type",
+                cut(k, 60)
+            ));
         }
     }
     let Some(Value::Str(name)) = o.get("op") else {
@@ -191,6 +194,16 @@ fn read_op(o: &Value) -> Result<PatchOp, Why> {
     op.path.clone_from(path);
     op.parts = split_path(path)?;
     let val = o.get("value");
+    if let Some(from) = o.get("from") {
+        // (an add that copies what the file has at another path)
+        let Value::Str(from) = from else { return Err("\"from\" is the path of what an add copies".to_owned()) };
+        if kind != OpKind::Add || val.is_some() || o.get("type").is_some() {
+            return Err("\"from\" goes with an add op alone, in place of a value and a type".to_owned());
+        }
+        split_path(from)?;
+        op.from = Some(from.clone());
+        return Ok(op);
+    }
     match (kind, val) {
         (OpKind::Remove, Some(_)) => return Err("a remove op with a value".to_owned()),
         (OpKind::Set | OpKind::Add, None) => return Err(format!("a {name} op without a value")),
@@ -953,6 +966,14 @@ mod tests {
         assert_eq!(p.kind, PatchKind::Rows);
         assert_eq!(p.column.as_deref(), Some("__RowId"));
         assert_eq!(p.ops[0].from.as_deref(), Some("Obj_Old"));
+        let copy = br#"{"target": "t", "ops": [{"op": "add", "path": "B/-", "from": "A/0"}]}"#;
+        assert_eq!(Patch::parse(copy).unwrap().ops[0].from.as_deref(), Some("A/0"));
+        for bad in
+            [r#"{"op": "set", "path": "B", "from": "A"}"#, r#"{"op": "add", "path": "B", "from": "A", "value": 1}"#]
+        {
+            let e = Patch::parse(format!(r#"{{"target": "t", "ops": [{bad}]}}"#).as_bytes()).unwrap_err();
+            assert!(e.to_string().contains("\"from\" goes with an add op alone"), "{e}");
+        }
         assert_eq!(p.ops[0].path, "Obj_New");
         assert_eq!(p.ops[1].path, "a~1b/Life");
         assert_eq!(p.ops[1].parts, ["a/b", "Life"]);

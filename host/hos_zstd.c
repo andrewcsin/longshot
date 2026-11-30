@@ -94,7 +94,8 @@ static int zs_mode(void) {
     static int mode = -1;
     int m = __atomic_load_n(&mode, __ATOMIC_RELAXED);
     if (m < 0) {
-        m = env_on("HOS_NATIVE_ZSTD") ? (env_int("HOS_NATIVE_ZSTD", 1) == 2 ? 2 : 1) : 0;
+        const int on = env_on("HOS_NATIVE_ZSTD");
+        m = getenv("HOS_NATIVE_ZSTD") ? (on ? (env_int("HOS_NATIVE_ZSTD", 1) == 2 ? 2 : 1) : 0) : 1;
         if (zs_publish(&mode, m) && m)
             hos_log("zstd: the game's stream decode on the host's libzstd %s (HOS_NATIVE_ZSTD=%d%s)", ZSTD_versionString(), m,
                     m == 1 ? ": the core given up while it decodes" : "");
@@ -361,7 +362,8 @@ static int zf_mode(void) {
     static int mode = -1;
     int m = __atomic_load_n(&mode, __ATOMIC_RELAXED);
     if (m < 0) {
-        m = env_on("HOS_NATIVE_ZSTD_FRAMES");
+        const int on = env_on("HOS_NATIVE_ZSTD_FRAMES");
+        m = getenv("HOS_NATIVE_ZSTD_FRAMES") ? on : 1;
         if (zs_publish(&mode, m) && m) hos_log("zstd: the game's whole-buffer decode on the host's libzstd %s (HOS_NATIVE_ZSTD_FRAMES)", ZSTD_versionString());
     }
     return m;

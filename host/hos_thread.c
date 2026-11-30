@@ -22,6 +22,8 @@
 #ifdef __EMSCRIPTEN__
 #include <sched.h>
 #include <stdatomic.h>
+#endif
+#ifndef _WIN32
 #include <unistd.h>
 #endif
 
@@ -130,7 +132,13 @@ int hos_cores(void) {
     static int n;
     if (!n) {
         const char *e = getenv("HOS_CORES");
-        n = e && atoi(e) >= 1 && atoi(e) <= 8 ? atoi(e) : 6;   /* (mkw-recomp: a Switch 2 application's six) */
+        int def = 6;
+#ifdef _WIN32
+        if (GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) >= 8) def = 8;
+#elif defined(_SC_NPROCESSORS_ONLN)
+        if (sysconf(_SC_NPROCESSORS_ONLN) >= 8) def = 8;
+#endif
+        n = e && atoi(e) >= 1 && atoi(e) <= 8 ? atoi(e) : def;   /* (mkw-recomp: a Switch 2 application's six, or 8 on >=8-core PCs) */
         if (!e && hos_game_cores()) n = hos_game_cores();   /* (totk_cores.c: the game set up for more cores) */
     }
     return n;
@@ -1835,27 +1843,33 @@ static void vc_acquire(HosThread *t) {
            t is starved (HOS_VCORE_STARVE_US), the worst holder there is, whatever its priority. The holder sees the
            request at its next nn::os call or SVC, or at a loop header (the interrupt polls) */
         const unsigned m = vc_allowed(t);
-        HosThread *worst = NULL;
-        for (int k = 0; k < vc_cores(); k++) {
+        HosThread *worst = NULL, *eq = NULL, *worst_any = NULL;
+        for (unsigned mask = m; mask; mask &= mask - 1) {
+            const int k = __builtin_ctz(mask);
             HosThread *h = vc_owner[k];
-            if ((m >> k & 1) && h && h->priority > t->priority && (!worst || h->priority > worst->priority)) worst = h;
+            if (!h) continue;
+            if (h->priority > t->priority && (!worst || h->priority > worst->priority)) worst = h;
+            if (!eq && h->priority == t->priority) eq = h;
+            if (!worst_any || h->priority > worst_any->priority) worst_any = h;
         }
-        if (!worst && hos_now_ns() - t0 > slice)
-            for (int k = 0; k < vc_cores() && !worst; k++)
-                if ((m >> k & 1) && vc_owner[k] && vc_owner[k]->priority == t->priority) worst = vc_owner[k];
-        if (!worst && t->vc_starved)
-            for (int k = 0; k < vc_cores(); k++) {
-                HosThread *h = vc_owner[k];
-                if ((m >> k & 1) && h && (!worst || h->priority > worst->priority)) worst = h;
-            }
+        const int64_t now = hos_now_ns();
+        const int64_t waited_now = now - t0;
+        if (!worst && waited_now >= slice) worst = eq;
+        if (!worst && t->vc_starved) worst = worst_any;
         if (worst && !worst->vc_kick) {
             worst->vc_kick = worst->priority > t->priority ? 1 : 2;
-            worst->vc_kick_at = hos_now_ns();
+            worst->vc_kick_at = now;
             Ctx *rc = worst->run_ctx;   /* (a fiber's context while it runs one) */
             __atomic_store_n(rc ? &rc->poll : &worst->ctx.poll, 1, __ATOMIC_RELAXED);
             vc_st.kicks++;
         }
-        SleepConditionVariableSRW(&t->vc_cv, &vc_lock, 1, 0);
+        const int64_t esc_limit = worst ? esc_better : esc_eq;
+        int64_t next_ns = waited_now < slice ? slice : (starve > 0 && waited_now < starve ? starve : esc_limit);
+        if (next_ns > esc_limit) next_ns = esc_limit;
+        const int64_t rem_ns = next_ns - waited_now;
+        const int64_t wait_ms_raw = (rem_ns + 999999) / 1000000;
+        const DWORD wait_ms = (DWORD)(rem_ns > 1000000000ll ? 1000 : wait_ms_raw < 1 ? 1 : wait_ms_raw);
+        SleepConditionVariableSRW(&t->vc_cv, &vc_lock, wait_ms, 0);
         if (t->vc_held) {   /* granted by a release */
             how = 0;
             break;
@@ -1866,8 +1880,8 @@ static void vc_acquire(HosThread *t) {
             break;
         }
         const int64_t waited = hos_now_ns() - t0;
-        if (starve > 0 && waited > starve) t->vc_starved = 1;
-        if (waited > (worst ? esc_better : esc_eq)) {
+        if (starve > 0 && waited >= starve) t->vc_starved = 1;
+        if (waited >= (worst ? esc_better : esc_eq)) {
             vc_dequeue(t);
             t->vc_starved = 0;
             t->vc_escaped = 1;

@@ -729,6 +729,33 @@ def patch_turn_rate(s):
     return s[:head] + body.replace(TURN_RATE_OLD, TURN_RATE_NEW, 1) + s[end:], 1
 
 
+CLOTH_DECL = (
+    "extern int hos_oot_cloth_capsule(Ctx *c);\n"
+    "extern int hos_oot_cloth_sphere(Ctx *c);\n"
+)
+CLOTH_CAPSULE_HEAD = "void f_81b8c000(Ctx *__restrict A64_NOESC c) {\n"
+CLOTH_CAPSULE_CALL = "    if (hos_oot_cloth_capsule(c)) return;\n"
+CLOTH_SPHERE_HEAD = "void f_81c1a240(Ctx *__restrict A64_NOESC c) {\n"
+CLOTH_SPHERE_CALL = "    if (hos_oot_cloth_sphere(c)) return;\n"
+
+
+def patch_cloth_kernels(s):
+    """Route Havok Cloth capsule (f_81b8c000) and sphere (f_81c1a240) kernels through native AVX2/FMA host hooks:
+    (s, [capsule_found, sphere_found]). Idempotent; declares both hooks once after #include "a64.h"."""
+    found = [0, 0]
+    out = s
+    for idx, (head, call) in enumerate(((CLOTH_CAPSULE_HEAD, CLOTH_CAPSULE_CALL),
+                                        (CLOTH_SPHERE_HEAD, CLOTH_SPHERE_CALL))):
+        if head + call in out:
+            found[idx] = 1
+        elif out.count(head) == 1:
+            out = out.replace(head, head + call, 1)
+            found[idx] = 1
+    if any(found) and CLOTH_DECL not in out:
+        out = out.replace('#include "a64.h"\n', '#include "a64.h"\n' + CLOTH_DECL, 1)
+    return out, found
+
+
 def patch_text_speed(s):
     """The scale at the head of the letters' block of f_80b1e140 (Text speed), and the call to hos_oot_text_pane after it
     (Text size: host/oot_text_size.c); None when the file has no such function, s unchanged when the
@@ -1130,6 +1157,12 @@ def patch_file(s, name, protect_hearts=False):
     if turn != out:
         lines.append("oot_patches: the saved steering rate above 60 fps in " + name)
     out = turn
+    cloth, found = patch_cloth_kernels(out) if protect_hearts else (out, [0, 0])
+    counts["cloth capsule hook"] += found[0]
+    counts["cloth sphere hook"] += found[1]
+    if cloth != out:
+        lines.append("oot_patches: native AVX2 Havok cloth collision hook in " + name)
+    out = cloth
     return out, counts, lines
 
 
@@ -1165,6 +1198,9 @@ def report(paths, counts, protect_hearts=False):
     if protect_hearts and heap_sites != [len(GPU_ALLOC_SITES), len(HEAP_ALLOC_SITES)]:   # (the supported build's functions)
         print("oot_patches: WARNING: the OptimizeChangeBank allocations were found %s times, not once each: a full heap is "
               "not tried again" % heap_sites)
+    cloth_sites = [total["cloth capsule hook"], total["cloth sphere hook"]]
+    if protect_hearts and cloth_sites != [1, 1]:
+        print("oot_patches: WARNING: the cloth collision kernels were found %s times, not [1, 1]" % cloth_sites)
     step_sites = total["step sites"]   # (the divides with the hook)
     step_files = [p for p, c in zip(paths, counts) if c["step sites"]]   # (the files that have it)
     whole_sites = total["whole sites"]   # (the counters of WHOLE_SITES with the whole frames: patch_whole_frames)

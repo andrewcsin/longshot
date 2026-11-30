@@ -39,6 +39,7 @@
 //!   (`bntx:<format>:<png>`, `bwav:<loop>:<file>`, `zs:<file>`);
 //! - `plan.json` last: the declarations as the content module made them, read back with [`Content::from_plan`].
 
+pub mod adventure;
 mod checks;
 mod curve;
 mod declare;
@@ -51,6 +52,7 @@ mod talk;
 #[cfg(test)]
 mod vectors;
 
+pub use adventure::Adventure;
 pub use maps::{Arrival, Exit};
 pub use outputs::{
     Game, GameFiles, GameModel, GameSchedule, Output, OutputError, OutputFile, RUN_CLIPS, WAIT_CLIPS, WALK_CLIPS,
@@ -137,10 +139,12 @@ pub enum Kind {
     Exit,
     /// `content.plants`: the game's plants placed.
     Plants,
+    /// `content.adventure`: a new game of the mod's own.
+    Adventure,
 }
 
 impl Kind {
-    const ALL: [Kind; 21] = [
+    const ALL: [Kind; 22] = [
         Kind::Item,
         Kind::Actor,
         Kind::Model,
@@ -162,6 +166,7 @@ impl Kind {
         Kind::Entrance,
         Kind::Exit,
         Kind::Plants,
+        Kind::Adventure,
     ];
 
     /// Its name as the content module and the plan write it ("item", "changeActor" ...).
@@ -189,6 +194,7 @@ impl Kind {
             Kind::Entrance => "entrance",
             Kind::Exit => "exit",
             Kind::Plants => "plants",
+            Kind::Adventure => "adventure",
         }
     }
 

@@ -226,6 +226,20 @@ export type ContentMap = {
   /** The baked light of the map it is like (when left out). */
   readonly bake?: boolean;
 };
+export type ContentAdventure = {
+  /** The mod's own name for it: a letter, then letters and digits, at most 24. */
+  readonly id: string;
+  /** Where a new game begins: `entrance()`'s result. */
+  readonly start: string;
+  /** The game's opening is not played (`"skip"`, when left out), or is (`"play"`). */
+  readonly opening?: "skip" | "play";
+  /** The time of day it begins at: `"8:30"`, or a whole hour. The game's own when left out. */
+  readonly time?: string | number;
+  /** Link is kept in its maps (when left out): those of `map()`, those this mod has an entrance or an exit in, and `also`. */
+  readonly stays?: boolean;
+  /** More of the game's maps Link may be in, at most 64 (`LakeHylia_Child`). */
+  readonly also?: readonly string[];
+};
 export type ContentEntrance = {
   /** The mod's own name for it: a letter, then letters and digits, at most 24. */
   readonly id: string;
@@ -869,6 +883,19 @@ doc = """A box in a map that takes Link to an entrance as he walks into it (docs
 params = [{ name = "def", type = "value", doc = "The exit: `{ id, map, age?, center, size, face?, to }`" }]
 ts = "exit(def: ContentExit): string"
 returns = { type = "string", doc = "The exit's name." }
+
+[[function]]
+name = "adventure"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """A new game of the mod's own: a save begun with the mod on goes to the mod's entrance in place of the game's opening, \
+and stays in the mod's maps (docs/modding/content.md#adventures). For a mod that plays in saves of its own \
+(`saves = "separate"` in mod.toml; without it nothing is done, and the log says so): the player's own saves are never \
+touched. One a mod, and one at a time: of several mods', the first's. **Preview**: a game run has yet to confirm it."""
+params = [{ name = "def", type = "value", doc = "The adventure: `{ id, start, opening?, time?, stays?, also? }`" }]
+ts = "adventure(def: ContentAdventure): string"
+returns = { type = "string", doc = "Its name." }
 
 [[function]]
 name = "plants"

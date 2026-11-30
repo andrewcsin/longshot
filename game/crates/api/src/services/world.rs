@@ -291,9 +291,13 @@ impl Services {
     }
 
     /// A travel to a mod's entrance asked for: its flag set, and the flags of the map's other entrances cleared (but not
-    /// in the map Link is in: the entrance he leaves by is one of them, and a travel without it is refused). Why not, when
-    /// it cannot be.
-    fn arrival_ask(&self, a: &content::plan::Arrival) -> Result<game_core::travel::Ticket, &'static str> {
+    /// in the map Link is in: the entrance he leaves by is one of them, and a travel without it is refused). `name`: the
+    /// entrance with its mod's, kept with the save once he is there. Why not, when it cannot be.
+    pub(crate) fn arrival_ask(
+        &self,
+        name: &str,
+        a: &content::plan::Arrival,
+    ) -> Result<game_core::travel::Ticket, &'static str> {
         let mgr = game_core::flags::GameData::current().ok_or("no save is loaded")?;
         let child = game_core::travel::situation().is_none_or(|s| s.child);
         let map = a.maps[usize::from(!child)].as_deref().ok_or("the entrance has no map for Link's age")?;
@@ -312,6 +316,7 @@ impl Services {
         {
             return Err("the game has no flag of the entrance's (its content was not added)");
         }
+        self.arrival_asked(name.to_owned(), map);
         Ok(game_core::travel::ask_place(to))
     }
 
@@ -333,7 +338,7 @@ impl Services {
             return;
         }
         let asked = match self.content_arrival(&id, &exit.to) {
-            Some(a) => self.arrival_ask(&a).map(|_| ()),
+            Some(a) => self.arrival_ask(&Self::arrival_name(&id, &exit.to), &a).map(|_| ()),
             None => Err("no such entrance (its mod is off, or has none of that id)"),
         };
         match asked {
@@ -345,8 +350,10 @@ impl Services {
     /// The world's frame (after `update`, before the Promises settle): the rays answered or given up, and the travels
     /// taken settled.
     pub(crate) fn world_step(&mut self, main: &MainThread) {
-        self.clock_step();
+        self.arrivals_step(main);
+        self.adventure_step(main);
         self.exits_step();
+        self.clock_step();
         let running = !self.running.get_mut().is_empty();
         let frame = self.frame_no();
         let w = self.world.get_mut();
@@ -748,7 +755,7 @@ impl WorldApi for Services {
                 "{shown:?} is no entrance of a mod's (content.entrance): \":Id\" of this one's, \"owner/name:Id\" another's"
             )));
         };
-        match self.arrival_ask(&a) {
+        match self.arrival_ask(&Self::arrival_name(cx.mod_id, entrance), &a) {
             Ok(ticket) => self.travel_queue(cx, Some(ticket), false, resolve::world_travel_to, promise),
             Err(why) => resolve::world_travel_to(promise, travel_json(false, None, Some(why))),
         }

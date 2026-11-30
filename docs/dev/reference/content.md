@@ -136,6 +136,16 @@ is linked).
 A path's points are kept at least 0.65 apart: the village tests of the hand-written rails found a walker stalling
 between points closer than its reach of one.
 
+## Arrivals and adventures
+
+A mod's entrance is there while its flag is set, and the flag is the session's, so a save made after an arrival at one (it names
+the entrance as where Link starts) would load into a map that has no such entrance: an arrival that never ends. The host keeps
+the last arrival with the save, in a store of its own beside the mods' (`longshot/world+host`, `storage.save`: written as the game
+writes its save), and sets that entrance's flag each frame of a load until Link is in play
+(`game/crates/api/src/services/adventure.rs`). An arrival is kept once a map has loaded since it was asked for and the map is
+its own. `content.adventure` is followed there too: in a save that has not begun it (a key of the same store) Link is taken to
+its start, and it has begun once he is there.
+
 ## Collision
 
 A map's collision is a static compound (`Phive/StaticCompoundBody/<map>/<map>.Nin_Ounce_NVN2.bphsc`): a Phive container whose

@@ -60,6 +60,7 @@ pub(super) fn check(c: &Content, k: Kind, src: Src<'_>) -> Result<Checked, Decla
         Kind::Entrance => super::maps::entrance_ok(c, d),
         Kind::Exit => super::maps::exit_ok(c, d),
         Kind::Plants => super::plants::plants_ok(c, d),
+        Kind::Adventure => super::adventure::adventure_ok(c, d),
     };
     name.map(|name| Checked { name, own_id }).map_err(|why| DeclareError::Invalid { why })
 }
@@ -1177,7 +1178,7 @@ pub(super) struct Action<'a> {
 }
 
 /// A time of day: `"6:30"`, `"18:00"` or `"7"`, or a whole number of hours.
-fn clock(v: &Json) -> Option<(u32, u32)> {
+pub(super) fn clock(v: &Json) -> Option<(u32, u32)> {
     if let Some(h) = v.as_f64() {
         return (h.fract() == 0.0 && (0.0..24.0).contains(&h)).then_some((h as u32, 0));
     }

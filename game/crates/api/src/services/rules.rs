@@ -312,7 +312,15 @@ impl Services {
             mine.sort_by_key(|e| e.order);
             out.extend(mine.into_iter().map(|e| e.rule.clone()));
         }
+        if kind == Kind::Skip {
+            out.extend(self.adventure.borrow().skips().iter().map(|n| Rule::Skip((*n).to_owned())));
+        }
         out
+    }
+
+    /// The skips are made again: a mod's adventure began or ended its own.
+    pub(crate) fn rules_skips_changed(&mut self) {
+        self.rules.get_mut().mark(Kind::Skip);
     }
 
     /// The rules' frame, after `update`: each changed kind's table made and published; the host's map for the rules

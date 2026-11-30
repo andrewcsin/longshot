@@ -445,6 +445,38 @@ may be given in its place. **No navigation mesh and no baked light** are made: c
 ([Paths](#paths-and-patrols)), and the light is that of the map it is `like`. **Preview**: grounds made this way by hand have
 been walked, climbed and swum in; one made by `map()` is yet to be seen.
 
+## Adventures
+
+```ts
+import { adventure, entrance, map } from "longshot/content";
+
+const isle = map({ id: "Isle", like: "LakeHylia_Child", collision: "maps/isle.glb" });
+const shore = entrance({ id: "Shore", map: isle, age: "none", position: [0, 1, 0] });
+adventure({ id: "Castaway", start: shore, time: "7:00" });
+```
+
+```toml
+saves = "separate"   # in mod.toml
+```
+
+An adventure is a game of your own in the game: your start, your maps, your people, and nothing of the game's story. With
+[`saves = "separate"`](storage.md#a-mods-own-save-folder) the mod plays in a save folder of its own, so the player's saves
+are never opened; turning the mod off gives them back as they were.
+
+- **A new game** begins at `start`: the game's opening is skipped (`opening: "play"` plays it), and once Link is in play he is
+  taken there, at `time`. What he begins with is your script's: a save that has not begun has no data of yours
+  (`if (!save.get("met")) ...` of `longshot/storage`, then [`items.grant`](items.md) and your flags).
+- **He stays** in your maps: those you made with [`map`](#maps), those you have an entrance or an exit in, and `also`. Coming to
+  another (an exit of the game's, an owl, a song) he is taken back to where he last came by. `stays: false` leaves the rest of
+  the game open to him.
+- **The game's own maps** may be yours: an entrance of yours in one makes it so. What is in it is the game's, with what you
+  [place](#placements) and [change](#changing-the-games-placements).
+
+A save made in one of your maps starts where Link last arrived, as the game's saves do: the [entrance](#entrances-and-exits) he
+came by is kept with the save. Not changed by an adventure: the title screen, the file list, the map and the quest pages of
+the pause menu, and what the game does when he falls in battle (it starts him at his last arrival). **Preview**: a game run has
+yet to show one.
+
 ## Changing the game's placements
 
 ```ts

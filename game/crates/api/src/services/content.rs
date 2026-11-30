@@ -187,13 +187,30 @@ impl Services {
             .collect()
     }
 
+    /// Whether a mod's content is followed as it is played: the mod runs, or has no script to (its content module alone).
+    fn content_on(&self, id: &ModId) -> bool {
+        let runs = self.running.borrow().contains_key(id);
+        runs || self.manifest(id.as_str()).is_some_and(|m| m.entry.is_none() && m.content.is_some())
+    }
+
+    /// Whether a mod's content has an entrance.
+    pub(crate) fn content_has_arrivals(&self) -> bool {
+        self.content.borrow().added.values().any(|c| c.arrivals().next().is_some())
+    }
+
+    /// The running mods' adventures, each with its mod.
+    pub(crate) fn content_adventures(&self) -> Vec<(ModId, content::plan::Adventure)> {
+        let s = self.content.borrow();
+        let on = s.added.iter().filter(|(id, _)| self.content_on(id));
+        on.filter_map(|(id, c)| c.adventure().map(|a| (id.clone(), a))).collect()
+    }
+
     /// The game's hashes of the running mods' flags bound to the hours of the clock, each with its hours.
     pub(crate) fn content_hour_binds(&self) -> Vec<(u32, [f64; 2])> {
         let s = self.content.borrow();
-        let running = self.running.borrow();
         s.added
             .iter()
-            .filter(|(id, _)| running.contains_key(*id))
+            .filter(|(id, _)| self.content_on(id))
             .flat_map(|(_, c)| c.hour_binds().map(|(name, h)| (super::game::flag_hash(name), h)))
             .collect()
     }
@@ -249,10 +266,9 @@ impl Services {
     /// The flags of the running mods' entrances in the map `map` (by the game's name), but for `but`.
     pub(crate) fn content_arrival_flags(&self, map: &str, but: Option<&str>) -> Vec<String> {
         let s = self.content.borrow();
-        let running = self.running.borrow();
         s.added
             .iter()
-            .filter(|(id, _)| running.contains_key(*id))
+            .filter(|(id, _)| self.content_on(id))
             .flat_map(|(_, c)| c.arrivals())
             .filter(|a| a.maps.iter().flatten().any(|m| m == map))
             .filter_map(|a| a.flag)
@@ -263,8 +279,7 @@ impl Services {
     /// The running mods' exits, each with its mod.
     pub(crate) fn content_exits(&self) -> Vec<(ModId, content::plan::Exit)> {
         let s = self.content.borrow();
-        let running = self.running.borrow();
-        let on = s.added.iter().filter(|(id, _)| running.contains_key(*id));
+        let on = s.added.iter().filter(|(id, _)| self.content_on(id));
         on.flat_map(|(id, c)| c.exits().map(move |e| (id.clone(), e))).collect()
     }
 
@@ -404,6 +419,9 @@ impl ContentApi for Services {
     }
     fn plants(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<String> {
         self.declare("plants", def.as_str())
+    }
+    fn adventure(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<String> {
+        self.declare("adventure", def.as_str())
     }
     fn patch(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<()> {
         self.declare("patch", def.as_str()).map(|_| ())

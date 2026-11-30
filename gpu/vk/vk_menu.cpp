@@ -1232,6 +1232,7 @@ void weak_laptop_apply() {
 namespace {   // (#1633: the anonymous namespace again, after what the modules ask)
 bool debug_warning = false;
 int debug_warning_choice = 0;
+bool menu_reset_repeat = false;   // (longshot) set_row that starts ANR gets a slow present that calls menu_tick again before the key is released; reset held_since so the repeat timer starts fresh
 
 static bool request_native_preview(Out target, bool from_field = false);
 void set_row(Row& r, int v, int dir, bool keep = true) {
@@ -1267,7 +1268,9 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
         *r.value = v > r.hi ? r.lo : v < r.lo ? r.hi : v;
         apply_preset(*r.value);
     } else {
+        const int was = *r.value;
         *r.value = v > r.hi ? r.lo : v < r.lo ? r.hi : v;   // (Game language: written when the row is left, game_lang_tick)
+        if (*r.value != was) menu_reset_repeat = true;   // (longshot) a slow present (ANR init, resolution change) calls menu_tick again while the key is still held; skip that tick's repeat check so it doesn't double-step
         // (another shape: the Output resolution moves to one of its sizes, the screen's own when it has that shape)
         if (r.value == &opts.ultrawide) {
             const int out = output_for_aspect(*r.value);
@@ -5067,24 +5070,35 @@ void menu_tick() {
                            : opts.pad_menu == 3 ? (int)HOS_PAD_RPADDLE1 : -1;
         if ((menu_pad >= 0 && pad(menu_pad)) || chord_now) press[0] = true;
     }
+    const bool skip_repeat = menu_reset_repeat;   // (longshot) set_row sets this when a value changes; a slow present (ANR init, resolution change) calls menu_tick again while the key is still held — skip that tick's arrow handling so it doesn't double-step
+    menu_reset_repeat = false;
     {   // holding an arrow or the D-pad repeats it: after 0.35 s, 12 a second, then 30 a second after 1.5 s held
-        static int64_t held_since[5], next_repeat[5];
+        static int64_t held_since[5], next_repeat[5], last_tick_time = 0;
         const int pads[5] = {0, HOS_PAD_UP, HOS_PAD_DOWN, HOS_PAD_LEFT, HOS_PAD_RIGHT};
         const int64_t t = prof_now();
-        for (int i = 1; i <= 4; i++) {
-            const bool down = held[i] || (open_now.load() && listening != 1 && (raw >> pads[i] & 1));
-            if (!down) { held_since[i] = 0; continue; }
-            if (!held_since[i]) { held_since[i] = t, next_repeat[i] = t + 350000000LL; continue; }
-            if (t >= next_repeat[i] && open_now.load() && listening == 0) {
-                press[i] = true;
-                next_repeat[i] = t + (t - held_since[i] > 1500000000LL ? 33000000LL : 83000000LL);
+        const bool tick_gap_abnormal = last_tick_time && (t - last_tick_time) > 100000000LL;   // (longshot) a slow present (ANR, resolution change) calls menu_tick again after a gap; don't let that gap count as key-hold time
+        last_tick_time = t;
+        if (skip_repeat || tick_gap_abnormal) {
+            for (int i = 1; i <= 4; i++) held_since[i] = 0;
+        } else {
+            for (int i = 1; i <= 4; i++) {
+                const bool down = held[i] || (open_now.load() && listening != 1 && (raw >> pads[i] & 1));
+                if (!down) { held_since[i] = 0; continue; }
+                if (!held_since[i]) { held_since[i] = t, next_repeat[i] = t + 350000000LL; continue; }
+                if (t >= next_repeat[i] && open_now.load() && listening == 0) {
+                    press[i] = true;
+                    next_repeat[i] = t + (t - held_since[i] > 1500000000LL ? 33000000LL : 83000000LL);
+                }
             }
         }
     }
     const bool can_clear_control = page == 1 && listening == 0 && control_confirmation.action == ControlAction::None;
     if (open_now.load() && listening != 1) {
-        press[1] |= pad(HOS_PAD_UP), press[2] |= pad(HOS_PAD_DOWN), press[3] |= pad(HOS_PAD_LEFT);
-        press[4] |= pad(HOS_PAD_RIGHT), press[5] |= pad(pad_back), press[7] |= pad(pad_confirm);
+        if (!skip_repeat) {
+            press[1] |= pad(HOS_PAD_UP), press[2] |= pad(HOS_PAD_DOWN), press[3] |= pad(HOS_PAD_LEFT);
+            press[4] |= pad(HOS_PAD_RIGHT);
+        }
+        press[5] |= pad(pad_back), press[7] |= pad(pad_confirm);
         press[8] |= can_clear_control && pad(pad_paste);
     }
     std::vector<uint32_t> scripted;   // (longshot: RX_VK_MENU_SCRIPT's typing, for the text field that has the keyboard)
@@ -5621,7 +5635,7 @@ void menu_tick() {
             else if (const FieldRow* f = press[7] ? field_row(r) : nullptr) edit_start(*f->field, f->apply), changed = true;   // (longshot)
             else if (press[7] && !r.value && can_bind()) page = 1, csel = 0, ccol = menu_hit::kCtlPrimary, changed = true;
             if (nfc_scan_moved()) changed = true;   // (a scan ends by itself: its line drawn again: gpu/vk/menu/nfc.cpp)
-            if ((press[3] || press[4] || press[7]) && r.value) {   // (Enter, or A, as Right)
+            if (!skip_repeat && (press[3] || press[4] || press[7]) && r.value) {   // (Enter, or A, as Right)
                 if (press[7]) press[4] = true;
                 set_row(r, *r.value + (press[4] ? r.step : -r.step), press[4] ? 1 : -1);
                 changed = true;

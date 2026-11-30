@@ -126,7 +126,7 @@ static void driver_env_choose() {}   // (host/hos_main.c: RADV_FORCE_VRS_CONFIG_
 static void hos_profiling_env() {}   // (host/profiling.c: HOS_PROFILE=1's switches)
 static int game_mod_tool(int, char**) { return -1; }   // (game/game.h: not the mod tools' command line, the game starts)
 static int game_start_args(int, char**) { return -1; }   // (game/game.h: no test mode's switches here, the game starts)
-static void user_dir_early(int, char**) {}   // (host/hos_main.c: the user folder chosen, for the sandbox)
+static void user_dir_early() {}   // (host/hos_main.c: the user folder the builder said, taken before the sandbox)
 static int hos_save_dir_choose() { return 1; }   // (host/nn_fs.c: the profile's saves folder chosen, before the sandbox)
 static int hos_sandbox_start(int, char**) {   // (host/sandbox_linux.c: confined, before SDL starts a thread)
     require(inits == 0, "sandbox started after SDL");

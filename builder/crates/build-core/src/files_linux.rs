@@ -549,8 +549,11 @@ mod tests {
             assert!(f.is_some_and(|(_, p)| p[..4] == result::FRAME.to_le_bytes()) && fd.is_none(), "a broken one");
             // (and the connection ended)
             crate::channel::send_with_fd(theirs.as_fd(), &frame::put(HELLO, 0, &[1, 0, 0, 0]).unwrap(), None).ok();
-            let got = crate::channel::recv_with_fd(theirs.as_fd(), &mut buf).unwrap();
-            assert_eq!(got.n, 0, "the end");
+            // (the end: nothing more to read, or, when the send above came after the builder's end closed, a reset)
+            match crate::channel::recv_with_fd(theirs.as_fd(), &mut buf) {
+                Ok(got) => assert_eq!(got.n, 0, "the end"),
+                Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset, "the end: {e}"),
+            }
         });
     }
 }

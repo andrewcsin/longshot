@@ -148,13 +148,17 @@ key column (`__RowId`, or the one `"column"` names), kept in that column's order
   "rows": [
     { "op": "add", "key": "Obj_M37444242_Rupee7", "from": "Obj_Rupee_Blue", "set": { "ModelVariationFmabFrame": 3.0 } },
     { "op": "set", "key": "Enemy_Octorok", "path": "CalcRadius", "value": 50.0 },
+    { "op": "add", "key": "Enemy_Octorok", "path": "AnimationResources/-", "value": { "ModelProjectName": "Octorok_More" } },
     { "op": "remove", "key": "Obj_Unused" } ] }
 ```
 
 `add` puts a new row in at its sorted place: the whole row (`"value"`), or a copy of the row of another key (`"from"`)
 with the paths of `"set"` set where the row has them and added where not (a copied row's `ActorName`, when it names the
-row copied, names the new row). `set` changes a path inside the row of `key` (a number keeps the value's type, as for
-keys), `remove` takes the row out. A key the table has already does not add; a key it has not does not set.
+row copied, names the new row). An `add` with a `"path"` and a `"value"` puts a value **inside** the row of `key`, as the
+keys' `add` does: a key the row lacks, or a place in one of its lists (`List/0` before its first, `List/-` after its
+last), so two mods that each add to a list are both there. `set` changes a path inside the row of `key` (a number keeps
+the value's type, as for keys), `remove` takes the row out. A key the table has already does not add a row; a key it has
+not does not set, nor add inside.
 
 **Placements in a map** (`"placements"`): a map's file (`Banc/<map>/<map>_<Child|Adult>_<Dynamic|Static>.bcett.byml.zs`)
 lists its placed actors, each named by its 64-bit `Hash`, written as `"0x"` and up to 16 hex digits.

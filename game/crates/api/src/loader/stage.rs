@@ -45,6 +45,8 @@ use crate::services::host::AudioDecode;
 
 /// The stage's folder in `modcache/`.
 pub const CONTENT_DIR: &str = "content";
+/// What to say of a stage's outputs at each start, one line each, beside their `plan.json` (none: no file).
+const NOTES_FILE: &str = "notes.txt";
 /// Script files a plan's key reads, at most.
 const PLAN_FILES: usize = 512;
 /// A script file's most bytes read for the key (`MODRT_MODULE_MAX`).
@@ -189,21 +191,30 @@ impl GameFiles for GameRom<'_> {
         })
     }
 
-    fn runs(&self, actor: &str) -> Result<bool, String> {
+    fn has(&self, path: &str) -> bool {
+        self.0.game_size(path).is_some()
+    }
+
+    fn animations_of(&self, actor: &str) -> Result<Vec<String>, String> {
         let Some(pack) = self.0.game(&format!("Pack/Actor/{actor}.pack.zs")) else {
             return Err(format!("the game has no actor {actor}"));
         };
         // (an actor with no Animation component has no clips at all)
-        let Ok((doc, _)) = content::pack::component(&pack, actor, "Animation") else { return Ok(false) };
+        let Ok((doc, _)) = content::pack::component(&pack, actor, "Animation") else { return Ok(Vec::new()) };
         let list = doc.root.as_ref().and_then(|r| r.get("AnimationResources")).and_then(content::byml::Node::as_array);
-        Ok(list.into_iter().flatten().any(|r| {
-            let project = r.get("ModelProjectName").and_then(content::byml::Node::text).unwrap_or_default();
-            !project.is_empty()
-                && self
-                    .0
-                    .game(&format!("Model/{project}.anim.bfres.zs"))
-                    .is_some_and(|b| content::assets::anim_named(&b, &content::plan::RUN_CLIPS))
-        }))
+        Ok(list
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.get("ModelProjectName").and_then(content::byml::Node::text))
+            .filter(|project| !project.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    fn plays(&self, animations: &[String], clips: &[&str]) -> bool {
+        animations.iter().any(|project| {
+            self.0.game(&content::plan::animation_path(project)).is_some_and(|b| content::assets::anim_named(&b, clips))
+        })
     }
 }
 
@@ -537,8 +548,18 @@ impl Loader {
             }
         }
         let dir = self.cfg.cache_dir.join(CONTENT_DIR).join(format!("{key:016x}"));
+        // (what to say of it: written as it is made, and said again at each start)
+        let notes_path = dir.join(NOTES_FILE);
+        let say = |line: &str| warn(&format!("mods: {id}: content: {line}"));
         if disk.kind(&dir.join("plan.json")) == Some(EntryKind::File) {
+            let notes = disk.read(&notes_path, PLAN_MAX).unwrap_or_default();
+            String::from_utf8_lossy(&notes).lines().for_each(say);
             return Some((dir, None));
+        }
+        let notes = c.notes(&game);
+        notes.iter().for_each(|line| say(line));
+        if !notes.is_empty() && !(disk.make_dirs(&dir) && disk.write_atomic(&notes_path, notes.join("\n").as_bytes())) {
+            warn(&format!("mods: {id}: content: {} cannot be written", notes_path.display()));
         }
         let mut written = 0;
         for o in &outputs {

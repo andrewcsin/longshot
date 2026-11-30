@@ -327,14 +327,27 @@ pub(super) fn anim_file(v: &Json) -> Option<&str> {
     v.as_str().or_else(|| if v.as_object().is_some() { str_field(v, "file") } else { None })
 }
 
+/// The game animation file an animation names (its "game": `Model/<name>.anim.bfres.zs`).
+pub(super) fn anim_game(v: &Json) -> Option<&str> {
+    v.as_object()?;
+    str_field(v, "game")
+}
+
+/// The game actor whose animation files an animation names (its "from").
+pub(super) fn anim_from(v: &Json) -> Option<&str> {
+    v.as_object()?;
+    str_field(v, "from")
+}
+
 /// Whether an animation goes after the game's ("order": "last").
 pub(super) fn anim_last(v: &Json) -> bool {
     v.as_object().is_some() && str_field(v, "order") == Some("last")
 }
 
-/// An actor's "animations": animation files of the mod's (.anim.bfres or .anim.bfres.zs, or `{ file, order }`), at
-/// most 8, each served as `Model/<word>_<id>_A<n>.anim.bfres.zs` and put in its AnimationParam's AnimationResources,
-/// before the game's ("first", when left out) or after them ("last").
+/// An actor's "animations": animation files of the mod's (.anim.bfres or .anim.bfres.zs, or `{ file, order }`), each
+/// served as `Model/<word>_<id>_A<n>.anim.bfres.zs`, or the game's (`{ game, order }` one file, `{ from, order }` another
+/// game actor's), at most 8, put in its AnimationParam's AnimationResources and its ActorInfo row's, before the game's
+/// ("first", when left out) or after them ("last").
 fn anims_ok(d: &Json, what: &str) -> R {
     let Some(a) = d.get("animations") else { return Ok(()) };
     let list = a.as_array().unwrap_or_default();
@@ -353,13 +366,28 @@ fn anims_ok(d: &Json, what: &str) -> R {
     }
     for m in list {
         if m.as_object().is_some() {
-            only(m, &["file", "order"], "an animation")?;
+            only(m, &["file", "game", "from", "order"], "an animation")?;
+            if ["file", "game", "from"].into_iter().filter(|k| m.get(k).is_some()).count() > 1 {
+                bail!("{what}'s animation has one of \"file\", \"game\" and \"from\"");
+            }
         }
-        let Some(f) =
+        let f = if let Some(name) = anim_game(m).or_else(|| anim_from(m)) {
+            if !game_name_ok(name) || names_a_word(name) {
+                bail!(
+                    "{what}'s animation \"{}\": \"game\" is the name of one of the game's animation files, \"from\" a \
+                     game actor whose animation files it takes",
+                    cut(name, 60)
+                );
+            }
+            name
+        } else if let Some(f) =
             anim_file(m).filter(|f| file_ok(f) && (f.ends_with(".anim.bfres") || f.ends_with(".anim.bfres.zs")))
-        else {
+        {
+            f
+        } else {
             bail!(
-                "{what}'s animations are .anim.bfres (or .anim.bfres.zs) files in the mod's folder, or {{ file, order }}"
+                "{what}'s animations are .anim.bfres (or .anim.bfres.zs) files in the mod's folder, or {{ file, order }}, \
+                 {{ game, order }} or {{ from, order }}"
             );
         };
         let o = if m.as_object().is_some() { str_field(m, "order") } else { None };

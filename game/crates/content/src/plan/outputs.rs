@@ -5,9 +5,9 @@ use std::f64::consts::PI;
 
 use super::curve;
 use super::declare::{
-    Action, TABLES, anim_file, anim_last, icon_file, model_texture_file, own_actor, own_place, path_closed, path_files,
-    path_knots, path_stops, place_file, ref_stem, routine_actions, schedule_file, skin_file, skin_format,
-    texture_name_of,
+    Action, TABLES, anim_file, anim_from, anim_game, anim_last, icon_file, model_texture_file, own_actor, own_place,
+    path_closed, path_files, path_knots, path_stops, place_file, ref_stem, routine_actions, schedule_file, skin_file,
+    skin_format, texture_name_of,
 };
 use super::raw::Src;
 use super::{Content, Decl, Kind, WAIT_FRAMES, anchor_hash, count, path_hash, path_point_hash, place_hash, str_field};
@@ -52,15 +52,34 @@ pub trait GameFiles {
     /// The schedule of one of the game's actors (its AISchedule component's file, found through its ActorParam's
     /// parents) as the player's copy has it; or why not (no such actor, an actor with no schedule).
     fn schedule_of(&self, actor: &str) -> Result<GameSchedule, String>;
-    /// Whether one of the game's actors has a run: one of its animation files (its Animation component's
-    /// `AnimationResources`) has the clip a schedule's `MovingAS: "Run"` plays ([`RUN_CLIPS`]); or why it cannot be
-    /// told (no such actor).
-    fn runs(&self, actor: &str) -> Result<bool, String>;
+    /// Whether the game has a file ([`GameFiles::file`], without reading it where that can be told).
+    fn has(&self, path: &str) -> bool {
+        self.file(path).is_some()
+    }
+    /// The animation files of one of the game's actors, by name (its Animation component's `AnimationResources`, each
+    /// `Model/<name>.anim.bfres.zs`), in its order; or why not (no such actor). One with no such component has none.
+    fn animations_of(&self, actor: &str) -> Result<Vec<String>, String>;
+    /// Whether one of these animation files of the game has a clip of one of these names.
+    fn plays(&self, animations: &[String], clips: &[&str]) -> bool;
+}
+
+/// The path of a game animation file, by its name.
+#[must_use]
+pub fn animation_path(name: &str) -> String {
+    format!("Model/{name}.anim.bfres.zs")
 }
 
 /// The clip a run plays: every one of the game's actors whose schedule asks for `MovingAS: "Run"` has one of these in
 /// its animation files (its people `Def_Move_Run`, its animals `Move_Run`), and most of its people have neither.
 pub const RUN_CLIPS: [&str; 2] = ["Def_Move_Run", "Move_Run"];
+
+/// The clip a walk plays (people's and animals'): of the game's 75 actors whose schedules walk a rail or go home, one, a
+/// poe that floats along, has neither. A copy given a path without one was seen to stay where it was placed.
+pub const WALK_CLIPS: [&str; 2] = ["Def_Move_Walk", "Move_Walk"];
+
+/// The clip a character stands with where nothing gives it an animation (people's and animals'): 18 of the game's 342
+/// actors with a schedule have neither, their schedules and talks giving them one wherever they are.
+pub const WAIT_CLIPS: [&str; 2] = ["Def_Wait", "Wait"];
 
 /// A game actor's schedule: its file, and what of a schedule the file has (a patch sets what is there and adds what
 /// is not).
@@ -149,6 +168,14 @@ pub enum OutputError {
         /// Why (the reader's, or "this build reads no game models").
         why: String,
     },
+    /// An actor's animations name an animation file or an actor the game does not have.
+    #[error("the animations of {actor}: {why}")]
+    Animations {
+        /// The actor's game name.
+        actor: String,
+        /// Why (no such actor, no such file, "this build reads no game files").
+        why: String,
+    },
     /// A patrol or a schedule names a placement or an actor the game does not have so.
     #[error("content.{kind} of the placement {placement}: {why}")]
     Patrol {
@@ -169,6 +196,7 @@ impl OutputError {
             OutputError::NoPouchTable { .. } => "plan.no_pouch_table",
             OutputError::NoSlot { .. } => "plan.no_slot",
             OutputError::ModelOf { .. } => "plan.model_of",
+            OutputError::Animations { .. } => "plan.animations",
             OutputError::Patrol { .. } => "plan.patrol",
         }
     }
@@ -286,9 +314,20 @@ fn text_for<'a>(v: Option<&'a Json>, archive: &str, dflt: &str) -> Option<&'a st
     keys.iter().filter(|k| !k.is_empty()).find_map(|k| str_field(v, k)).or_else(|| v.as_object()?.first()?.1.as_str())
 }
 
-/// The outputs being made, and the game models the modelOfs name (read before any output is made).
+/// An animation file an actor gets: its name (its `ModelProjectName`), whether it goes after the actor's own, and the
+/// file of the mod's it is (`None`: the game's).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AnimOf<'c> {
+    project: String,
+    last: bool,
+    file: Option<&'c str>,
+}
+
+/// The outputs being made, and the game's models and animation files the declarations name (read before any output is
+/// made): the animations by their actor's game name.
 struct Out<'c> {
     models: Vec<(&'c str, GameModel)>,
+    anims: Vec<(&'c str, Vec<AnimOf<'c>>)>,
     files: Vec<Output>,
 }
 
@@ -319,7 +358,12 @@ impl Content {
             let m = m.map_err(|why| OutputError::ModelOf { of: e.name.clone(), why })?;
             models.push((e.name.as_str(), m));
         }
-        let mut o = Out { models, files: Vec::new() };
+        let mut anims = Vec::new();
+        for e in self.decls.iter().filter(|e| e.kind.packed() && e.json.get("animations").is_some()) {
+            let list = self.animations(g, e).map_err(|why| OutputError::Animations { actor: e.name.clone(), why })?;
+            anims.push((e.name.as_str(), list));
+        }
+        let mut o = Out { models, anims, files: Vec::new() };
         for (path, table) in [g.actor_info, g.game_actor_info, g.pouch_actor_info].into_iter().zip(TABLES) {
             if let Some(path) = path {
                 self.rows_patch(&mut o, path, table);
@@ -348,6 +392,119 @@ impl Content {
         let mut files = o.files;
         files.push(Output { path: "plan.json".to_owned(), file: OutputFile::Bytes(self.plan().into_bytes()) });
         Ok(files)
+    }
+
+    /// The game actor an actor of the mod's is a copy of, in the end (the actor itself when it is the game's).
+    fn base_of<'c>(&'c self, actor: &'c str) -> &'c str {
+        let mut base = actor;
+        while let Some(own) = own_actor(self, base) {
+            base = str_field(&own.json, "from").unwrap_or_default();
+        }
+        base
+    }
+
+    /// The animation files an actor's "animations" give it, in their order: the mod's own by their place in the list,
+    /// the game's by name, another actor's each one the actor does not have already.
+    fn animations<'c>(&self, g: &Game<'_>, e: &'c Decl) -> Result<Vec<AnimOf<'c>>, String> {
+        let game = || g.files.ok_or_else(|| "this build reads no game files".to_owned());
+        let mut out: Vec<AnimOf<'c>> = Vec::new();
+        for (k, m) in e.json.get("animations").and_then(Json::as_array).unwrap_or_default().iter().enumerate() {
+            let last = anim_last(m);
+            if let Some(name) = anim_game(m) {
+                let files = game()?;
+                if files.reads_files() && !files.has(&animation_path(name)) {
+                    return Err(format!("the game has no animation file {}", animation_path(name)));
+                }
+                out.push(AnimOf { project: name.to_owned(), last, file: None });
+            } else if let Some(from) = anim_from(m) {
+                let files = game()?;
+                let has = files.animations_of(self.base_of(&e.name)).unwrap_or_default();
+                let theirs = files.animations_of(from)?;
+                if theirs.is_empty() {
+                    return Err(format!("the game's {from} has no animation files"));
+                }
+                for project in theirs {
+                    if !has.contains(&project) && !out.iter().any(|a| a.project == project) {
+                        out.push(AnimOf { project, last, file: None });
+                    }
+                }
+            } else {
+                out.push(AnimOf { project: format!("{}_{}_A{k}", self.word, e.id), last, file: anim_file(m) });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Where each of an actor's animations goes in its list (`AnimationResources/<n>` before the game's, `/-` after),
+    /// and its name.
+    fn animation_places<'a>(anims: &'a [AnimOf<'_>]) -> Vec<(String, &'a str)> {
+        let mut first = 0;
+        anims
+            .iter()
+            .map(|a| {
+                let at = if a.last {
+                    "-".to_owned()
+                } else {
+                    first += 1;
+                    (first - 1).to_string()
+                };
+                (format!("AnimationResources/{at}"), a.project.as_str())
+            })
+            .collect()
+    }
+
+    /// What to say of a character that would look wrong without it: one that walks with no clip of a walk, or stands
+    /// with none of standing. Read from the player's game, so made when the outputs are.
+    #[must_use]
+    pub fn notes(&self, g: &Game<'_>) -> Vec<String> {
+        const HOW: &str = "a copy takes those of a game actor with the same skeleton: \"animations: [{ from: ... }]\"";
+        let mut out = Vec::new();
+        let Some(files) = g.files.filter(|f| f.reads_files()) else { return out };
+        let routines = self.routines();
+        // (each character once: the walkers of the routines, and the new actors with a schedule)
+        let mut seen: Vec<&str> = Vec::new();
+        let walkers = routines.iter().map(|r| r.actor);
+        let new = self.decls.iter().filter(|e| e.kind.is_actor()).map(|e| e.name.as_str());
+        for actor in walkers.chain(new) {
+            if seen.contains(&actor) {
+                continue;
+            }
+            seen.push(actor);
+            let base = self.base_of(actor);
+            // (a copy of an actor with no schedule is not a character)
+            if base != actor && files.schedule_of(base).is_err() {
+                continue;
+            }
+            let Ok(mut projects) = files.animations_of(base) else { continue };
+            let mut brings = false;
+            let mut at = actor;
+            while let Some(e) = own_actor(self, at) {
+                for a in self.animations(g, e).unwrap_or_default() {
+                    brings |= a.file.is_some();
+                    projects.push(a.project);
+                }
+                at = str_field(&e.json, "from").unwrap_or_default();
+            }
+            // (a mod's animation files are not read here: they may hold the clip)
+            if brings {
+                continue;
+            }
+            let walks = routines.iter().any(|r| r.actor == actor && r.actions.iter().any(|a| !a.run));
+            if walks && !files.plays(&projects, &WALK_CLIPS) {
+                out.push(format!(
+                    "{actor} has no walk (its animations have no {} clip): it stays where it is; {HOW}",
+                    WALK_CLIPS[0]
+                ));
+            }
+            if !files.plays(&projects, &WAIT_CLIPS) {
+                out.push(format!(
+                    "{actor} has no way of standing (its animations have no {} clip): its arms are held out wherever \
+                     nothing gives it an animation; {HOW}",
+                    WAIT_CLIPS[0]
+                ));
+            }
+        }
+        out
     }
 
     /// The game model a declaration's "model" names, if any: `(project, fmdb, a game model's)`.
@@ -406,6 +563,7 @@ impl Content {
                     b.s(e.raw(v));
                     b.s("}");
                 }
+                self.animation_rows(o, e, &mut b, &mut any, actor_info);
                 continue;
             }
             if !e.kind.is_actor() {
@@ -458,10 +616,22 @@ impl Content {
                 b.s("}");
             }
             b.s("}");
+            self.animation_rows(o, e, &mut b, &mut any, actor_info);
         }
         b.s("\n]}\n");
         if any > 0 {
             o.emit(format!("patches/rows-{table}.json"), b);
+        }
+    }
+
+    /// An actor's animations in its ActorInfo row: the game's rows name the same files as their Animation components.
+    fn animation_rows(&self, o: &Out<'_>, e: &Decl, b: &mut Buf, any: &mut usize, actor_info: bool) {
+        let Some((_, anims)) = o.anims.iter().find(|(of, _)| actor_info && *of == e.name) else { return };
+        for (path, project) in Self::animation_places(anims) {
+            b.sep(any, ",");
+            b.s("\n  {\"op\": \"add\", \"key\": ");
+            b.js(&e.name);
+            b.s(&format!(", \"path\": \"{path}\", \"value\": {{\"ModelProjectName\": \"{project}\"}}}}"));
         }
     }
 
@@ -717,13 +887,18 @@ impl Content {
                 }
             }
             let game_actor = own.and_then(|a| str_field(&a.json, "from")).unwrap_or(r.actor);
-            // (a run: the actor's own clip of it. A mod's actor with animations of its own may bring one)
-            let own_clips = own.is_some_and(|a| a.json.get("animations").is_some());
-            if r.actions.iter().any(|a| a.run) && !own_clips && !files.runs(game_actor).map_err(fail)? {
-                return Err(fail(format!(
-                    "{game_actor} has no run (its animations have no {} clip): leave gait out for its walk",
-                    RUN_CLIPS[0]
-                )));
+            // (a run: the actor's own clip of it, or one of a game file's its "animations" give it. A mod's actor with
+            // animation files of the mod's may bring one)
+            if r.actions.iter().any(|a| a.run) {
+                let given = own.map(|a| self.animations(g, a)).transpose().map_err(fail)?.unwrap_or_default();
+                let mut animations = files.animations_of(game_actor).map_err(fail)?;
+                animations.extend(given.iter().map(|a| a.project.clone()));
+                if given.iter().all(|a| a.file.is_none()) && !files.plays(&animations, &RUN_CLIPS) {
+                    return Err(fail(format!(
+                        "{game_actor} has no run (its animations have no {} clip): leave gait out for its walk",
+                        RUN_CLIPS[0]
+                    )));
+                }
             }
             if !out.iter().any(|(k, _)| routines[*k].actor == r.actor) {
                 out.push((i, files.schedule_of(game_actor).map_err(fail)?));
@@ -1067,9 +1242,7 @@ impl Content {
         if let Some((mp, mf, game)) = &model {
             self.model_patch(o, e, &mut spec, (mp.as_str(), mf.as_str(), *game), mi);
         }
-        if let Some(anims) = e.json.get("animations").and_then(Json::as_array) {
-            self.animation_patch(o, e, &mut spec, anims);
-        }
+        Self::animation_patch(o, e, &mut spec);
         if let Some(skin) = skin {
             self.skin_patch(o, e, &mut spec, skin, mi);
         }
@@ -1147,24 +1320,17 @@ impl Content {
     }
 
     /// The Animation component's AnimationResources: each file's project, the first ones in their order.
-    fn animation_patch(&self, o: &mut Out<'_>, e: &Decl, spec: &mut String, anims: &[Json]) {
+    fn animation_patch(o: &mut Out<'_>, e: &Decl, spec: &mut String) {
+        let Some((_, anims)) = o.anims.iter().find(|(of, a)| *of == e.name && !a.is_empty()) else { return };
         spec.push_str(&format!("component AnimationRef packs/{}/AnimationRef.json\n", e.name));
         let mut p = Buf::default();
         p.s("{\"target\": \"component\", \"ops\": [");
-        let mut first = 0;
-        for (k, m) in anims.iter().enumerate() {
-            let path = if anim_last(m) {
-                "AnimationResources/-".to_owned()
-            } else {
-                first += 1;
-                format!("AnimationResources/{}", first - 1)
-            };
+        for (k, (path, project)) in Self::animation_places(anims).into_iter().enumerate() {
             p.s(if k > 0 { "," } else { "" });
             p.s(&format!(
-                "\n  {{\"op\": \"add\", \"path\": \"{path}\", \"value\": {{\"ModelProjectName\": \"{}_{}_A{k}\"}}}}",
-                self.word, e.id
+                "\n  {{\"op\": \"add\", \"path\": \"{path}\", \"value\": {{\"ModelProjectName\": \"{project}\"}}}}"
             ));
-            spec.push_str(&format!("anim Model/{}_{}_A{k}.anim.bfres.zs\n", self.word, e.id));
+            spec.push_str(&format!("anim {}\n", animation_path(project)));
         }
         p.s("\n]}\n");
         o.emit(format!("packs/{}/AnimationRef.json", e.name), p);
@@ -1225,10 +1391,11 @@ impl Content {
                     o.copy(format!("skins/{}/{k}.png", e.name), skin_file(m).unwrap_or_default());
                 }
                 // (a plain .anim.bfres made a frame: "zs:<file>")
-                for (k, m) in e.json.get("animations").and_then(Json::as_array).unwrap_or_default().iter().enumerate() {
-                    let f = anim_file(m).unwrap_or_default();
+                let anims = o.anims.iter().find(|(of, _)| *of == e.name).map(|(_, a)| a.clone()).unwrap_or_default();
+                for a in anims {
+                    let Some(f) = a.file else { continue };
                     let from = if f.ends_with(".zs") { f.to_owned() } else { format!("zs:{f}") };
-                    o.copy(format!("romfs/Model/{}_{}_A{k}.anim.bfres.zs", self.word, e.id), from);
+                    o.copy(format!("romfs/{}", animation_path(&a.project)), from);
                 }
             }
             match e.kind {
@@ -1511,6 +1678,8 @@ mod tests {
         schedule: GameSchedule,
         /// The villager has a run clip.
         runs: bool,
+        /// The clips the villager's own animation file lacks.
+        lacks: Vec<&'static str>,
     }
 
     const VILLAGE_MAP: &str = "Banc/Village/Village_Adult_Static.bcett.byml.zs";
@@ -1569,15 +1738,30 @@ mod tests {
                 Err(format!("the game has no actor {actor}"))
             }
         }
-        fn runs(&self, _actor: &str) -> Result<bool, String> {
-            Ok(self.runs)
+        fn has(&self, path: &str) -> bool {
+            path == "Model/Villagers_Animation.anim.bfres.zs"
+        }
+        fn animations_of(&self, actor: &str) -> Result<Vec<String>, String> {
+            match actor {
+                "Npc_Villager" => Ok(vec!["Villager".to_owned()]),
+                "Npc_Elder" => Ok(vec!["Villagers_Animation".to_owned(), "Villager".to_owned(), "Elder".to_owned()]),
+                "Obj_Pot" => Ok(Vec::new()),
+                _ => Err(format!("the game has no actor {actor}")),
+            }
+        }
+        fn plays(&self, animations: &[String], clips: &[&str]) -> bool {
+            // (the villagers' shared file has every clip)
+            animations.iter().any(|a| a == "Villagers_Animation")
+                || animations.iter().any(|a| a == "Villager")
+                    && clips.iter().any(|c| (self.runs || *c != "Def_Move_Run") && c.starts_with("Def_"))
+                    && !clips.iter().any(|c| self.lacks.contains(c))
         }
     }
 
     fn village() -> Village {
         // (its schedule file, [`village_schedule`]: one schedule of the story's, with a talk and no actions yet)
         let schedule = GameSchedule { conditional: vec![false], ..GameSchedule::named("Npc_Villager") };
-        Village { map: village_map().write().unwrap(), schedule, runs: true }
+        Village { map: village_map().write().unwrap(), schedule, runs: true, lacks: Vec::new() }
     }
 
     fn patrol_content(actor: &str, placement: &str, gait: &str) -> Content {
@@ -1691,6 +1875,179 @@ mod tests {
         assert_eq!(setting.get("MovingAS"), None, "a walk is the game's own gait: nothing names it");
     }
 
+    /// A game whose actor tables are named, over [`Village`].
+    fn tables(game: &Village) -> Game<'_> {
+        Game { files: Some(game), actor_info: Some("RSDB/ActorInfo.byml.zs"), ..Game::default() }
+    }
+
+    fn text_of(out: &[Output], path: &str) -> String {
+        let Some(Output { file: OutputFile::Bytes(b), .. }) = out.iter().find(|o| o.path == path) else {
+            panic!("no {path}")
+        };
+        String::from_utf8(b.clone()).unwrap()
+    }
+
+    #[test]
+    fn an_actors_animations_are_the_games_too_in_its_component_and_its_row() {
+        let mut c = Content::new("a/b", "");
+        let name = c
+            .declare(
+                "actor",
+                br#"{"id": "Guard", "from": "Npc_Villager", "animations": [
+                    {"from": "Npc_Elder"}, "anims/wave.anim.bfres", {"game": "Villagers_Animation", "order": "last"}]}"#,
+            )
+            .unwrap();
+        c.declare("changeActor", br#"{"actor": "Npc_Elder", "animations": [{"game": "Villagers_Animation"}]}"#)
+            .unwrap();
+        let game = village();
+        let out = c.outputs(&tables(&game)).unwrap();
+        let word = name.split('_').nth(1).unwrap().to_owned();
+        // (what the elder has and the villager lacks, in its order; the villager's own file is not given again)
+        let ops = |path: &str, project: &str| {
+            format!("{{\"op\": \"add\", \"path\": \"{path}\", \"value\": {{\"ModelProjectName\": \"{project}\"}}}}")
+        };
+        let row = |key: &str, path: &str, project: &str| {
+            ops(path, project).replace("\"path\"", &format!("\"key\": \"{key}\", \"path\""))
+        };
+        let mine = format!("{word}_Guard_A1");
+        let places = [
+            ("AnimationResources/0", "Villagers_Animation"),
+            ("AnimationResources/1", "Elder"),
+            ("AnimationResources/2", mine.as_str()),
+            ("AnimationResources/-", "Villagers_Animation"),
+        ];
+        let component = text_of(&out, &format!("packs/{name}/AnimationRef.json"));
+        let rows = text_of(&out, "patches/rows-ActorInfo.json");
+        let mut at = 0;
+        for (path, project) in places {
+            assert!(component.contains(&ops(path, project)), "{component}");
+            let want = row(&name, path, project);
+            let found = rows.find(&want).unwrap_or_else(|| panic!("{want} in {rows}"));
+            assert!(found > at, "the row's adds are in their order, after the row: {rows}");
+            at = found;
+        }
+        assert!(rows.contains(&row("Npc_Elder", "AnimationResources/0", "Villagers_Animation")), "{rows}");
+        assert_eq!(rows.matches("\"path\"").count(), 5, "{rows}");
+        crate::patch::Patch::parse(rows.as_bytes()).expect("the rows are a patch");
+        let spec = text_of(&out, &format!("packs/{name}.txt"));
+        assert!(spec.contains("anim Model/Elder.anim.bfres.zs\n"), "{spec}");
+        // (only the mod's own file is made)
+        let made: Vec<&str> = out.iter().filter(|o| o.path.starts_with("romfs/")).map(|o| o.path.as_str()).collect();
+        assert_eq!(made, [format!("romfs/Model/{mine}.anim.bfres.zs")]);
+    }
+
+    #[test]
+    fn an_animation_the_game_has_not_is_the_contents_error() {
+        let game = village();
+        let of = |anims: &str| {
+            let mut c = Content::new("a/b", "");
+            c.declare(
+                "actor",
+                format!(r#"{{"id": "Guard", "from": "Npc_Villager", "animations": [{anims}]}}"#).as_bytes(),
+            )?;
+            Ok::<_, super::super::DeclareError>(c)
+        };
+        let why = |anims: &str| of(anims).unwrap().outputs(&tables(&game)).unwrap_err();
+        let e = why(r#"{"game": "Nobody"}"#);
+        assert_eq!(e.code(), "plan.animations");
+        assert!(e.to_string().ends_with("the game has no animation file Model/Nobody.anim.bfres.zs"), "{e}");
+        assert!(why(r#"{"from": "Npc_Nobody"}"#).to_string().ends_with("the game has no actor Npc_Nobody"));
+        assert!(why(r#"{"from": "Obj_Pot"}"#).to_string().ends_with("the game's Obj_Pot has no animation files"));
+        let c = of(r#"{"from": "Npc_Elder"}"#).unwrap();
+        let e = c.outputs(&Game::default()).unwrap_err();
+        assert!(e.to_string().ends_with("this build reads no game files"), "{e}");
+        let refused = |anims: &str| of(anims).map(|_| ()).unwrap_err().to_string();
+        assert!(refused(r#"{"game": "A", "from": "Npc_Elder"}"#).contains("one of \"file\", \"game\" and \"from\""));
+        assert!(refused(r#"{"game": "a/b"}"#).contains("the name of one of the game's animation files"));
+        assert!(refused(r#"{"from": "Npc_M14cee539_Dancer"}"#).contains("a game actor whose animation files it takes"));
+        // (none new: the actor is as it was)
+        let c = of(r#"{"from": "Npc_Villager"}"#).unwrap();
+        let out = c.outputs(&tables(&game)).unwrap();
+        assert!(!out.iter().any(|o| o.path.ends_with("AnimationRef.json")));
+        assert!(!text_of(&out, "patches/rows-ActorInfo.json").contains("AnimationResources"));
+    }
+
+    #[test]
+    fn a_character_with_no_walk_or_no_way_of_standing_is_said() {
+        let walker = |anims: &str| {
+            let mut c = Content::new("a/b", "");
+            let rail = c
+                .declare(
+                    "path",
+                    br#"{"id": "Beat", "map": "Village", "age": "adult", "points": [[0, 0, 0], [6, 0, 0]]}"#,
+                )
+                .unwrap();
+            let guard =
+                c.declare("actor", format!(r#"{{"id": "Guard", "from": "Npc_Villager"{anims}}}"#).as_bytes()).unwrap();
+            let post = c
+                .declare(
+                    "place",
+                    format!(
+                        r#"{{"id": "Post", "map": "Village", "age": "adult", "layer": "static", "actor": "{guard}",
+                            "position": [0, 0, 0]}}"#
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+            c.declare(
+                "patrol",
+                format!(r#"{{"path": "{rail}", "actor": "{guard}", "placement": "{post}"}}"#).as_bytes(),
+            )
+            .unwrap();
+            c
+        };
+        let mut game = village();
+        assert_eq!(walker("").notes(&tables(&game)), [""; 0]);
+        game.lacks = vec!["Def_Move_Walk", "Def_Wait"];
+        let notes = walker("").notes(&tables(&game));
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[0].contains("Guard has no walk (its animations have no Def_Move_Walk clip)"), "{notes:?}");
+        assert!(notes[1].contains("Guard has no way of standing (its animations have no Def_Wait clip)"), "{notes:?}");
+        // (another actor's files have them; the mod's own may)
+        assert_eq!(walker(r#", "animations": [{"from": "Npc_Elder"}]"#).notes(&tables(&game)), [""; 0]);
+        assert_eq!(walker(r#", "animations": ["a.anim.bfres"]"#).notes(&tables(&game)), [""; 0]);
+        // (a copy of an actor with no schedule is no character, and with no game there is nothing to read)
+        let mut pot = Content::new("a/b", "");
+        pot.declare("actor", br#"{"id": "Pot", "from": "Obj_Pot"}"#).unwrap();
+        assert_eq!(pot.notes(&tables(&game)), [""; 0]);
+        assert_eq!(walker("").notes(&Game::default()), [""; 0]);
+    }
+
+    #[test]
+    fn a_run_may_be_of_an_animation_file_given() {
+        let mut game = village();
+        game.runs = false;
+        let of = |anims: &str| {
+            let mut c = Content::new("a/b", "");
+            let rail = c
+                .declare(
+                    "path",
+                    br#"{"id": "Beat", "map": "Village", "age": "adult", "points": [[0, 0, 0], [6, 0, 0]]}"#,
+                )
+                .unwrap();
+            let guard =
+                c.declare("actor", format!(r#"{{"id": "Guard", "from": "Npc_Villager"{anims}}}"#).as_bytes()).unwrap();
+            let post = c
+                .declare(
+                    "place",
+                    format!(
+                        r#"{{"id": "Post", "map": "Village", "age": "adult", "layer": "static", "actor": "{guard}",
+                            "position": [0, 0, 0]}}"#
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+            c.declare(
+                "patrol",
+                format!(r#"{{"path": "{rail}", "actor": "{guard}", "placement": "{post}", "gait": "run"}}"#).as_bytes(),
+            )
+            .unwrap();
+            c.outputs(&tables(&game)).map(|_| ())
+        };
+        assert!(of("").unwrap_err().to_string().contains("has no run"));
+        assert!(of(r#", "animations": [{"from": "Npc_Elder"}]"#).is_ok());
+    }
+
     #[test]
     fn a_patrols_schedule_adds_what_the_file_lacks_and_runs() {
         let c = patrol_content("Npc_Villager", "00a1b2c3d4e5f607", r#", "gait": "run""#);
@@ -1745,7 +2102,8 @@ mod tests {
         assert!(e.to_string().ends_with("this build reads no game files"), "{e}");
         // (a map the game cannot read, or does not have: nothing is made, where a schedule alone would leave the
         // character with a walk and no rail)
-        let unread = Village { map: Vec::new(), schedule: GameSchedule::named("Npc_Villager"), runs: true };
+        let unread =
+            Village { map: Vec::new(), schedule: GameSchedule::named("Npc_Villager"), runs: true, lacks: Vec::new() };
         let e = patrol_content("Npc_Villager", "00a1b2c3d4e5f607", "")
             .outputs(&Game { files: Some(&unread), ..Game::default() })
             .unwrap_err();
@@ -1779,8 +2137,11 @@ mod tests {
             fn schedule_of(&self, actor: &str) -> Result<GameSchedule, String> {
                 self.0.schedule_of(actor)
             }
-            fn runs(&self, actor: &str) -> Result<bool, String> {
-                self.0.runs(actor)
+            fn animations_of(&self, actor: &str) -> Result<Vec<String>, String> {
+                self.0.animations_of(actor)
+            }
+            fn plays(&self, animations: &[String], clips: &[&str]) -> bool {
+                self.0.plays(animations, clips)
             }
         }
         let stand_in = NoFiles(village());
@@ -2047,7 +2408,10 @@ mod tests {
             fn schedule_of(&self, _: &str) -> Result<GameSchedule, String> {
                 unreachable!()
             }
-            fn runs(&self, _: &str) -> Result<bool, String> {
+            fn animations_of(&self, _: &str) -> Result<Vec<String>, String> {
+                unreachable!()
+            }
+            fn plays(&self, _: &[String], _: &[&str]) -> bool {
                 unreachable!()
             }
         }

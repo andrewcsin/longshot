@@ -217,8 +217,18 @@ fn read_row_op(o: &Value) -> Result<PatchOp, Why> {
     };
     match op.op {
         OpKind::Add => {
-            if path.is_some() {
-                return Err("an add op puts a whole row: no path".to_owned());
+            // (a path: a value added inside the row of the key, as a keys add does)
+            if let Some(path) = path {
+                let (Value::Str(path), Some(v)) = (path, val) else {
+                    return Err("an add op inside a row has \"path\" and \"value\"".to_owned());
+                };
+                if from.is_some() || set.is_some() {
+                    return Err("an add op has a path inside a row, or copies a row: one of them".to_owned());
+                }
+                set_value(&mut op, v);
+                key_path(&mut op, key, Some(path))?;
+                op_type(o.get("type"), &mut op)?;
+                return Ok(op);
             }
             if val.is_some() == from.is_some() {
                 return Err(
@@ -947,6 +957,14 @@ mod tests {
         assert_eq!(p.ops[1].path, "a~1b/Life");
         assert_eq!(p.ops[1].parts, ["a/b", "Life"]);
         assert_eq!(p.ops[2].key.as_deref(), Some("Obj_Gone"));
+        assert_eq!(
+            err(r#"{"target": "t", "rows": [{"op": "add", "key": "k", "path": "a/-"}]}"#),
+            "op 1: an add op inside a row has \"path\" and \"value\""
+        );
+        assert_eq!(
+            err(r#"{"target": "t", "rows": [{"op": "add", "key": "k", "path": "a/-", "value": 1, "from": "j"}]}"#),
+            "op 1: an add op has a path inside a row, or copies a row: one of them"
+        );
         assert_eq!(
             err(r#"{"target": "t", "rows": [{"op": "add", "key": "k", "value": {}, "from": "j"}]}"#),
             "op 1: an add op has \"value\" (the row) or \"from\" (the key of the row it copies), one of them"

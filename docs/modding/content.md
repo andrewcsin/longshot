@@ -128,8 +128,8 @@ change is its parameters, its table rows and its model:
 - **`rows`**: changes of its rows in `ActorInfo` and `GameActorInfo` (and `PouchActorInfo`, for an item): paths in the
   row and their values. Its rows are copies of the copied actor's, set where the row has the path, added where not.
 - **`model`**: a model of yours (below), in place of the copied one.
-- **`skin`**: images of yours in place of textures of the copied model, and **`animations`**: animation files of yours in
-  its AnimationResources ([Assets](assets.md)).
+- **`skin`**: images of yours in place of textures of the copied model, and **`animations`**: animation files it gets, yours
+  or the game's own: a character's that has no walk, say, from one that does ([Assets](assets.md#the-games-own-animations)).
 
 It behaves as what it copies, unless you give it a behaviour of your own: a [scripted component](behaviour.md) (`scripts`)
 or a changed copy of its [behaviour tree](behaviour.md#trees), [new nodes](behaviour.md#new-nodes) and all.
@@ -460,8 +460,10 @@ played. The game counts a wait in frames, 30 to a second.
 **Not every character can run.** A run plays the actor's own run animation, and many of the game's people have
 none: of the five Hylian bodies looked at (`ML`, `MN`, `MO`, `WN`, `WX`) only `MN` has one; the dogs and cuccos do.
 A `gait: "run"` for an actor without one is refused when the game starts (`plan.patrol`: "has no run"), since the
-character would stand where it is instead. An actor of your own that brings animations is not checked: its run is
-yours to bring.
+character would stand where it is instead. An actor of your own may take another's run
+([`animations: [{ from }]`](assets.md#the-games-own-animations)); one that brings animation files of yours is not
+checked. A character with **no walk** is not refused, since not every body that moves walks, but the log says so: it
+stays where it is placed.
 
 It returns the placement's id. What it makes:
 

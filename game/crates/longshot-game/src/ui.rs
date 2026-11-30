@@ -120,6 +120,8 @@ unsafe fn input_of(c: &InputC) -> Input {
             surface: c.host_surface,
             bar: (c.bar_rect[2] > c.bar_rect[0] && c.bar_rect[3] > c.bar_rect[1]).then_some(c.bar_rect),
             fallback,
+            // (the menu's frame's "The menu is starting.": only in a tick that hosts no page)
+            unhosted: (c.host_surface == 1).then(|| crate::screens::menu_frame::LINE_ID.to_owned()),
         }
     });
     Input {

@@ -1,6 +1,7 @@
-//! `mod init [folder] [--id OWNER/NAME]`: a new mod in the folder (made when it is not there): its `mod.toml` (naming
+//! `mod init [folder] [--id OWNER/NAME] [--test]`: a new mod in the folder (made when it is not there): its `mod.toml` (naming
 //! its JSON Schema on its first line, `#:schema`), a `src/main.ts` to change into the mod, a `tsconfig.json` for TypeScript 7's `tsgo`,
-//! the API's types and the schema's local copy (`types/`, as `mod types` writes them), a `.gitignore` and a README.
+//! the API's types and the schema's local copy (`types/`, as `mod types` writes them), a `.gitignore` and a README;
+//! with `--test`, a starter test too (`test/main.test.ts`, which `mod test` runs).
 //! Nothing needs Node or npm: the game compiles `src/` itself as it loads it.
 //!
 //! The id is `--id`'s (`owner/name`; `owner.name`, a repository's form, is taken too), else `local/<the folder's
@@ -32,6 +33,9 @@ const TSCONFIG: &str = include_str!("../../../../../docs/modding/template/tsconf
 
 /// Its `.gitignore`.
 const GITIGNORE: &str = include_str!("../../../../../docs/modding/template/gitignore.tmpl");
+
+/// Its starter test, with `--test`.
+const MAIN_TEST: &str = include_str!("../../../../../docs/modding/template/test/main.test.ts");
 
 const README: &str = "# {{title}}
 
@@ -114,7 +118,7 @@ fn fill(text: &str, id: &str, title: &str) -> String {
 
 /// Runs `mod init`.
 pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
-    let a = Args::parse("init", args, &[], &["--id"])?;
+    let a = Args::parse("init", args, &["--test"], &["--id"])?;
     let dir = moddir::folder(a.at_most("init", 1)?);
     if dir.join(NAME).exists() {
         return Err(Error::Failed(format!("{}: a mod is there already ({NAME}): nothing was written", dir.display())));
@@ -129,13 +133,16 @@ pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Resu
     if let Err(e) = api::manifest::parse_toml(manifest.as_bytes(), api::manifest::Reader::Player) {
         return Err(Error::Failed(format!("the new mod's {NAME} is refused by the game: {e}")));
     }
-    let files = [
+    let mut files = vec![
         (NAME, manifest.clone()),
         ("src/main.ts", fill(MAIN_TS, &id, &title)),
         ("tsconfig.json", TSCONFIG.to_owned()),
         (".gitignore", GITIGNORE.to_owned()),
         ("README.md", fill(README, &id, &title)),
     ];
+    if a.has("--test") {
+        files.push(("test/main.test.ts", fill(MAIN_TEST, &id, &title)));
+    }
     let (mut written, mut kept) = (Vec::new(), Vec::new());
     for (rel, text) in &files {
         let path = dir.join(rel);
@@ -201,6 +208,23 @@ mod tests {
         // (a second init is refused: nothing is written over)
         let (r, _) = b.run(&["init", &d]);
         assert!(matches!(r, Err(Error::Failed(_))));
+        // (no starter test without --test)
+        assert!(!dir.join("test").exists());
+    }
+
+    #[test]
+    fn init_test_writes_a_starter_test_that_mod_test_passes() {
+        let s = Scratch::new("init-test");
+        let dir = s.path().join("heart-log");
+        let d = dir.to_string_lossy().into_owned();
+        let b = FakeBuilder::new("init-test");
+        let (r, text) = b.run(&["init", &d, "--test"]);
+        assert!(r.is_ok(), "{text}");
+        let test = std::fs::read_to_string(dir.join("test/main.test.ts")).expect("written");
+        assert!(!test.contains("{{"), "{test}");
+        let (r, text) = b.run(&["test", &d]);
+        assert!(r.is_ok(), "{text}");
+        assert!(text.contains("2 passed, 0 failed"), "{text}");
     }
 
     #[test]

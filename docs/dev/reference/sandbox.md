@@ -466,11 +466,11 @@ so it has no network at all. There is no broker process: the builder serves the 
 player's folders. It opens a file as any program does; when Windows refuses the container (`ERROR_ACCESS_DENIED`), the
 game's one file layer (`host/hos_file_windows.c`) asks the builder on its files connection (`game_builder_file`, `builder_link/files.rs`), which opens
 the file as the player, checks it, and duplicates the handle into the game (`build_core::files_windows`, its rules
-`build_core::files_rules`). Reads and writes on that handle are the game's own, at full
+`build_core::files_rules` and their Windows front, `files_rules::windows`). Reads and writes on that handle are the game's own, at full
 speed: only the open goes through the builder, once per file. So the game folder, the user folder and a profile's may
 be on any drive the player can use: NTFS whose permissions the account may not change, FAT32 and exFAT, a USB stick.
 
-A path is matched against the roots with ASCII letters alone folded (`build_core::files_rules::under`,
+A path is matched against the roots with ASCII letters alone folded (`build_core::files_rules::windows::under`,
 `build_core::sandbox_windows::under`). NTFS also folds other letters (`É` and `é`), so a request that names a root's
 non-ASCII letters in another case is refused, never widened: the checks fail closed.
 
@@ -491,7 +491,7 @@ What the builder serves (the plan's roots, `build_core::sandbox_windows::plan`):
 
 How a request is checked, against a confined game that may have been taken over:
 
-- **As text first** (`files_rules::decide`): a drive's or a share's whole path only, no `.` or `..`, no alternate data
+- **As text first** (`files_rules::windows::decide`, then the rules' own `files_rules::decide`): a drive's or a share's whole path only, no `.` or `..`, no alternate data
   stream (`:` past the drive's), no name ending in `.` or a space, no DOS device's name in any part (`CON`, `nul.txt`,
   `COM1`...), no `\\.\` path; the longest root that holds it decides (the game folder's `cache\` written, the game folder
   read); what the op may do there (a write, a create, a truncate or delete-on-close only in a written root or a file
@@ -648,8 +648,12 @@ and leaves something broken (a pad, a driver's cache) is what `HOS_SANDBOX=0` is
   `builder/crates/build-core/src/sandbox_windows.rs` and its `plan.rs` (the grants and the roots, unit tests on every
   system) and `gather.rs` (their input), the record, the grants, the start and the pipes (`serve`, `dump`);
   `tests/test_sandbox_windows.py` builds the C on any host and reads the sources.
-- The file service: `build_core::files_rules` (the requests, roots and rules: unit tests on every system; the game's side puts its requests with
-  `builder_link/files.rs`, its own unit tests),
+- The file service: `build_core::files_rules` (the requests, roots and rules, deciding on an ask that names no
+  system: an op and what an open wants, read, write, create, new, truncate or delete; each rule tested once in both
+  fronts' forms), its fronts `files_rules::windows` (the service's path form, CreateFileW's args read as wants, the check
+  after an open) and `files_rules::posix` (an absolute path as bytes, `open`'s flags read as wants; Linux's service is not
+  built yet), all unit-tested on every system; the game's side puts its requests with `builder_link/files.rs`, its own
+  unit tests;
   `build_core::files_windows` (the opens, the walk, the handles; its tests run under Wine as the test runner) and the
   confined game's file layer `host/hos_file_windows.c`, run together under Wine by `tests/test_builder_files_wine.py`
   (the server is build-core's example `files_serve_wine`, the game's client its example `files_client_wine`; no AppContainer there: the game's side is made to see every

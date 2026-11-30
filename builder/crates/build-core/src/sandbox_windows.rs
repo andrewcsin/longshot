@@ -30,6 +30,8 @@
 mod gather;
 pub mod plan;
 
+use crate::files_rules::Access;
+
 /// The AppContainer's name (its profile is made once, its SID derived from the name after).
 pub const CONTAINER: &str = "Longshot.Game";
 
@@ -40,37 +42,8 @@ const RECORD_MAX: usize = 48 * 4;
 /// A path's longest (`SBXW_PATH_MAX`, with its NUL).
 const PATH_MAX: usize = 1024;
 
-/// What a grant allows (host/sandbox_win_plan.h `SBXW_READ`...).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Access {
-    /// A folder: read, list and run, inherited by what is in it.
-    Read,
-    /// A folder: modify, inherited.
-    Write,
-    /// One file: read and write in place.
-    FileWrite,
-    /// One file: read.
-    FileRead,
-}
-
+/// A grant's ACE (a root's kind, [`crate::files_rules::Access`], as an ACL).
 impl Access {
-    /// Its name in the record and the plan.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Read => "read",
-            Self::Write => "write",
-            Self::FileWrite => "file-write",
-            Self::FileRead => "file-read",
-        }
-    }
-    /// The one `name` names.
-    pub fn of(name: &str) -> Option<Self> {
-        [Self::Read, Self::Write, Self::FileWrite, Self::FileRead].into_iter().find(|a| a.name() == name)
-    }
-    /// Whether it is a file's.
-    pub fn is_file(self) -> bool {
-        matches!(self, Self::FileWrite | Self::FileRead)
-    }
     /// The ACE's access mask.
     pub fn mask(self) -> u32 {
         match self {
@@ -124,7 +97,7 @@ pub fn path_norm(p: &str) -> Option<String> {
 
 /// Whether (normalised) `a` is `b` or lies under it, ASCII letters alone folded. NTFS folds other letters too, so a
 /// name differing from `b` in a non-ASCII letter's case is not under it: that fails closed, a refusal and never a wider
-/// grant ([`crate::files_rules::under`], docs/dev/reference/sandbox.md, "Windows").
+/// grant ([`crate::files_rules::windows::under`], docs/dev/reference/sandbox.md, "Windows").
 pub fn under(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     if a.len() < b.len() || !a[..b.len()].eq_ignore_ascii_case(b) {

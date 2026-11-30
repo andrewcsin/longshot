@@ -14,9 +14,9 @@ fn main() {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn main() {
+    use build_core::files_rules::Access;
     use build_core::files_rules::result;
     use build_core::frame;
-    use build_core::sandbox_windows::Access;
     use std::io::{Read, Write};
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};

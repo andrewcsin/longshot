@@ -71,10 +71,16 @@ void WriteStorage32(EmitContext& ctx, const IR::Value& binding, const IR::Value&
 
 void WriteStorageByCasLoop(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
                            Id value, Id bit_offset, Id bit_count) {
-    const Id pointer{StoragePointer(ctx, binding, offset, ctx.storage_types.U32, sizeof(u32),
-                                    &StorageDefinitions::U32)};
+    // (longshot, issue 17) whether the word is inside the bound buffer: the loop leaves one outside alone, after one
+    // attempt on word 0 in its place that asks for no change, and writes one inside until its exchange succeeds
+    // (spirv_emit_context.cpp CasLoop)
+    const Id ssbo{ctx.ssbos[binding.U32()].U32};
+    const Id index{StorageIndex(ctx, offset, sizeof(u32))};
+    const Id in_bounds{ctx.OpULessThan(ctx.U1, index, ctx.OpArrayLength(ctx.U32[1], ssbo, 0U))};
+    const Id pointer{ctx.OpAccessChain(ctx.storage_types.U32.element, ssbo, ctx.u32_zero_value,
+                                       ctx.OpSelect(ctx.U32[1], in_bounds, index, ctx.u32_zero_value))};
     ctx.OpFunctionCall(ctx.TypeVoid(), ctx.write_storage_cas_loop_func, pointer, value, bit_offset,
-                       bit_count);
+                       bit_count, in_bounds);
 }
 } // Anonymous namespace
 

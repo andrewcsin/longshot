@@ -1,9 +1,9 @@
 """A float add to a storage buffer is one OpAtomicFAddEXT where the GPU has it and it is wanted (by default with NVIDIA's
 and Intel's Windows drivers), and the compare-exchange loop elsewhere.
 
-The game's RED/ATOM.ADD.F32 were always a compare-exchange loop (f32_add_cas), and every such loop gives up after
-CAS_LOOP_MAX_TRIES attempts (issue 17's ceiling): when more invocations add to one word than that, the ones that give
-up lose their add. Where the device has VK_EXT_shader_atomic_float's shaderBufferFloat32AtomicAdd (the profile's
+The game's RED/ATOM.ADD.F32 were always a compare-exchange loop (f32_add_cas), which takes an attempt for each
+invocation adding to the same word before it (and once gave up after 1024 of them, losing the add: issue 17's ceiling,
+now a bounds check, tests/test_cas_loop_bounds.py). Where the device has VK_EXT_shader_atomic_float's shaderBufferFloat32AtomicAdd (the profile's
 support_float32_atomic_add, vk_main.cpp), the add is now the GPU's own atomic on an f32 view of the buffer.
 
 DefineStorageBuffers' decision, the loop it builds otherwise, and EmitStorageAtomicAddF32 with its helpers are cut out
@@ -349,11 +349,7 @@ def main():
     storage = cut(context, "void EmitContext::DefineStorageBuffers(", "spirv_emit_context.cpp")
     decide = storage[storage.index("    native_f32_add = "):storage.index("if (info.storage_buffers_descriptors.empty())")]
     loop = cut(storage, "if (info.uses_atomic_f32_add && !native_f32_add) {", "DefineStorageBuffers")
-    ceiling = context[context.index("constexpr u32 CAS_LOOP_MAX_TRIES"):]
     cas = "\n".join([cut(context, "Id CasFunction(EmitContext& ctx, Operation operation, Id value_type)", "CasFunction"),
-                     ceiling[:ceiling.index("\n") + 1],
-                     cut(context, "Id CasTriesVariable(EmitContext& ctx)", "CasTriesVariable"),
-                     cut(context, "Id CasLoopDone(EmitContext& ctx", "CasLoopDone"),
                      cut(context, "Id CasLoop(EmitContext& ctx", "CasLoop"),
                      cut(context, "Id SubgroupCasLoop(EmitContext& ctx", "SubgroupCasLoop")])
     helpers = "\n".join(cut(atomic, marker, "emit_spirv_atomic.cpp") for marker in (

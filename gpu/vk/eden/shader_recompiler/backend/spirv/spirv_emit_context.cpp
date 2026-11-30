@@ -399,29 +399,23 @@ Id CasFunction(EmitContext& ctx, Operation operation, Id value_type) {
     return func;
 }
 
-// (longshot, issue 17) A ceiling on a compare-exchange loop's attempts. Every attempt that fails does so because
-// another invocation's succeeded, so a contended word is always written in far fewer tries than this; the ceiling
-// only matters when the exchange never returns what it was given, as for a word out of bounds under robust buffer
-// access (seen on Intel Arc B390: no device loss, the frame never came back). One attempt counts: the condition to
-// leave the loop is success, or this many attempts made.
-constexpr u32 CAS_LOOP_MAX_TRIES = 1024;
-
-Id CasTriesVariable(EmitContext& ctx) {
-    const Id tries_var{ctx.AddLocalVariable(ctx.TypePointer(spv::StorageClass::Function, ctx.U32[1]),
-                                            spv::StorageClass::Function)};
-    ctx.OpStore(tries_var, ctx.u32_zero_value);
-    return tries_var;
-}
-
-Id CasLoopDone(EmitContext& ctx, Id tries_var, Id success) {
-    const Id tries{ctx.OpIAdd(ctx.U32[1], ctx.OpLoad(ctx.U32[1], tries_var), ctx.Const(1U))};
-    ctx.OpStore(tries_var, tries);
-    return ctx.OpLogicalOr(ctx.U1, success,
-                           ctx.OpUGreaterThanEqual(ctx.U1, tries, ctx.Const(CAS_LOOP_MAX_TRIES)));
-}
-
+// (longshot, issue 17) A compare-exchange loop on a word in bounds ends only when its exchange succeeds. Every attempt
+// that fails does so because another invocation's succeeded, so the loop always ends, however many invocations contend
+// for the word. What never succeeds is an exchange on a word out of bounds under robust buffer access: the read gives 0
+// and the write is dropped, so the loop spun for ever (seen on Intel Arc B390: no device loss, the frame never came
+// back). A storage buffer's word is therefore checked against the buffer's bound length, and a workgroup word against
+// the words the program declares (shared_words: an access past them is undefined, robust access does not cover
+// workgroup memory). A word out of bounds is left alone, and an atomic on it returns 0: the loop leaves after one
+// attempt that asks for no change (the new word is the expected one), on word 0 in its place, so nothing past the
+// buffer or the array is touched, with robust access off too (the Debug tab, RX_VK_ROBUST=0).
+// The check is not a branch around the loop: NVIDIA's compiler (617.42) faults on a compare-exchange loop inside a
+// selection on the bounds, in either form tried (32 of OoT's compute programs, a pipeline left out each time). The loop
+// keeps the shape it had with the ceiling, the function's whole body, and leaves on success or out of bounds.
+// The ceiling of attempts this replaces (1024) also ended loops on real words under heavy contention, and the add, store
+// or increment they made was lost without a trace. The global memory fallbacks only reach words their search has found
+// inside a bound buffer (DefineGlobalMemoryFunctions' define_body) or inside a page the page table maps (guest_lookup).
 Id CasLoop(EmitContext& ctx, Operation operation, Id array_pointer, Id element_pointer,
-           Id value_type, spv::Scope scope) {
+           Id value_type, spv::Scope scope, u32 shared_words = 0) {
     const bool is_shared{scope == spv::Scope::Workgroup};
     const bool is_struct{!is_shared || ctx.uses_explicit_workgroup_layout};
     const Id cas_func{CasFunction(ctx, operation, value_type)};
@@ -444,10 +438,13 @@ Id CasLoop(EmitContext& ctx, Operation operation, Id array_pointer, Id element_p
     // keep returning a stale copy (AMD), and the invocations that lost would never match again.
     const Id expected_var{ctx.AddLocalVariable(
         ctx.TypePointer(spv::StorageClass::Function, ctx.U32[1]), spv::StorageClass::Function)};
-    // (the attempt count's variable next: a function's OpVariables come before any other instruction)
-    const Id tries_var{CasTriesVariable(ctx)};
-    const Id word_pointer{is_struct ? ctx.OpAccessChain(element_pointer, base, zero, index)
-                                    : ctx.OpAccessChain(element_pointer, base, index)};
+    // (the words there are: the workgroup array's, or the bound buffer's length. An index past them is out of bounds,
+    // and replaced by word 0, which the attempt gives back unchanged)
+    const Id words{is_shared ? ctx.Const(shared_words) : ctx.OpArrayLength(ctx.U32[1], base, 0U)};
+    const Id in_bounds{ctx.OpULessThan(ctx.U1, index, words)};
+    const Id word_index{ctx.OpSelect(ctx.U32[1], in_bounds, index, zero)};
+    const Id word_pointer{is_struct ? ctx.OpAccessChain(element_pointer, base, zero, word_index)
+                                    : ctx.OpAccessChain(element_pointer, base, word_index)};
     ctx.OpStore(expected_var, ctx.OpLoad(ctx.U32[1], word_pointer));
     ctx.OpBranch(loop_header);
     ctx.AddLabel(loop_header);
@@ -470,14 +467,17 @@ Id CasLoop(EmitContext& ctx, Operation operation, Id array_pointer, Id element_p
     const Id new_word{packed_half ? ctx.OpPackHalf2x16(ctx.U32[1], new_value)
                       : is_u32    ? new_value
                                   : ctx.OpBitcast(ctx.U32[1], new_value)};
+    // (out of bounds: no change asked, and the loop left after this attempt)
+    const Id desired{ctx.OpSelect(ctx.U32[1], in_bounds, new_word, expected)};
     const Id atomic_res{ctx.OpAtomicCompareExchange(ctx.U32[1], word_pointer, scope_id, zero, zero,
-                                                    new_word, expected)};
+                                                    desired, expected)};
     ctx.OpStore(expected_var, atomic_res);
     const Id success{ctx.OpIEqual(ctx.U1, atomic_res, expected)};
-    ctx.OpBranchConditional(CasLoopDone(ctx, tries_var, success), merge_block, loop_header);
+    ctx.OpBranchConditional(ctx.OpLogicalOr(ctx.U1, success, ctx.OpLogicalNot(ctx.U1, in_bounds)), merge_block,
+                            loop_header);
 
     ctx.AddLabel(merge_block);
-    ctx.OpReturnValue(from_word(atomic_res));
+    ctx.OpReturnValue(from_word(ctx.OpSelect(ctx.U32[1], in_bounds, atomic_res, zero)));
     ctx.OpFunctionEnd();
     return func;
 }
@@ -830,12 +830,15 @@ void EmitContext::DefineSharedMemory(const IR::Program& program) {
         AddLabel();
         const Id expected_var{AddLocalVariable(TypePointer(spv::StorageClass::Function, U32[1]),
                                                spv::StorageClass::Function)};
-        const Id tries_var{CasTriesVariable(*this)};   // (with the other variable, before any other instruction)
         const Id word_offset{OpShiftRightArithmetic(U32[1], offset, Const(2U))};
         const Id shift_offset{OpShiftLeftLogical(U32[1], offset, Const(3U))};
         const Id bit_offset{OpBitwiseAnd(U32[1], shift_offset, Const(mask))};
         const Id count{Const(size)};
-        const Id word_pointer{OpAccessChain(shared_u32, shared_memory_u32, word_offset)};
+        // (a word past the array is left alone, word 0 asked in its place and given back unchanged; one inside is
+        // written until the exchange succeeds: CasLoop, with no branch around the loop)
+        const Id in_bounds{OpULessThan(U1, word_offset, Const(num_elements))};
+        const Id word_pointer{
+            OpAccessChain(shared_u32, shared_memory_u32, OpSelect(U32[1], in_bounds, word_offset, u32_zero_value))};
         OpStore(expected_var, OpLoad(U32[1], word_pointer));
         OpBranch(loop_header);
 
@@ -845,12 +848,13 @@ void EmitContext::DefineSharedMemory(const IR::Program& program) {
 
         AddLabel(continue_block);
         const Id old_value{OpLoad(U32[1], expected_var)};
-        const Id new_value{OpBitFieldInsert(U32[1], old_value, insert_value, bit_offset, count)};
+        const Id new_value{OpSelect(U32[1], in_bounds, OpBitFieldInsert(U32[1], old_value, insert_value, bit_offset, count),
+                                    old_value)};
         const Id atomic_res{OpAtomicCompareExchange(U32[1], word_pointer, Const(1U), u32_zero_value,
                                                     u32_zero_value, new_value, old_value)};
         OpStore(expected_var, atomic_res);
         const Id success{OpIEqual(U1, atomic_res, old_value)};
-        OpBranchConditional(CasLoopDone(*this, tries_var, success), merge_block, loop_header);
+        OpBranchConditional(OpLogicalOr(U1, success, OpLogicalNot(U1, in_bounds)), merge_block, loop_header);
 
         AddLabel(merge_block);
         OpReturn();
@@ -866,13 +870,15 @@ void EmitContext::DefineSharedMemory(const IR::Program& program) {
 }
 
 void EmitContext::DefineSharedMemoryFunctions(const IR::Program& program) {
+    // (the workgroup array's words, which CasLoop checks an index against: DefineSharedMemory's)
+    const u32 shared_words{Common::DivCeil(program.shared_memory_size, 4U)};
     if (program.info.uses_shared_increment) {
         increment_cas_shared = CasLoop(*this, Operation::Increment, shared_memory_u32_type,
-                                       shared_u32, U32[1], spv::Scope::Workgroup);
+                                       shared_u32, U32[1], spv::Scope::Workgroup, shared_words);
     }
     if (program.info.uses_shared_decrement) {
         decrement_cas_shared = CasLoop(*this, Operation::Decrement, shared_memory_u32_type,
-                                       shared_u32, U32[1], spv::Scope::Workgroup);
+                                       shared_u32, U32[1], spv::Scope::Workgroup, shared_words);
     }
 }
 
@@ -1071,18 +1077,21 @@ void EmitContext::DefineWriteStorageCasLoopFunction(const Info& info) {
     AddCapability(spv::Capability::VariablePointersStorageBuffer);
 
     const Id ptr_type{TypePointer(spv::StorageClass::StorageBuffer, U32[1])};
-    const Id func_type{TypeFunction(void_id, ptr_type, U32[1], U32[1], U32[1])};
+    // (the word's pointer, the value and its bits, and whether the word is inside the bound buffer: WriteStorageByCasLoop)
+    const Id func_type{TypeFunction(void_id, ptr_type, U32[1], U32[1], U32[1], U1)};
     const Id func{OpFunction(void_id, spv::FunctionControlMask::MaskNone, func_type)};
     const Id pointer{OpFunctionParameter(ptr_type)};
     const Id value{OpFunctionParameter(U32[1])};
     const Id bit_offset{OpFunctionParameter(U32[1])};
     const Id bit_count{OpFunctionParameter(U32[1])};
+    const Id in_bounds{OpFunctionParameter(U1)};
 
     AddLabel();
     // Each attempt expects the word the previous compare-exchange returned (see CasLoop).
     const Id expected_var{
         AddLocalVariable(TypePointer(spv::StorageClass::Function, U32[1]), spv::StorageClass::Function)};
-    const Id tries_var{CasTriesVariable(*this)};   // (with the other variable, before any other instruction)
+    // (a word out of bounds is left alone, after one attempt on word 0 in its place that asks for no change (the caller
+    // points there); one inside is written until the exchange succeeds: CasLoop, with no branch around the loop)
     OpStore(expected_var, OpLoad(U32[1], pointer));
     const Id scope_device{Const(1u)};
     const Id ordering_relaxed{u32_zero_value};
@@ -1098,12 +1107,13 @@ void EmitContext::DefineWriteStorageCasLoopFunction(const Info& info) {
 
     AddLabel(body_label);
     const Id expected_value{OpLoad(U32[1], expected_var)};
-    const Id desired_value{OpBitFieldInsert(U32[1], expected_value, value, bit_offset, bit_count)};
+    const Id desired_value{
+        OpSelect(U32[1], in_bounds, OpBitFieldInsert(U32[1], expected_value, value, bit_offset, bit_count), expected_value)};
     const Id actual_value{OpAtomicCompareExchange(U32[1], pointer, scope_device, ordering_relaxed,
                                                   ordering_relaxed, desired_value, expected_value)};
     OpStore(expected_var, actual_value);
     const Id store_successful{OpIEqual(U1, expected_value, actual_value)};
-    OpBranchConditional(CasLoopDone(*this, tries_var, store_successful), endloop_label, continue_label);
+    OpBranchConditional(OpLogicalOr(U1, store_successful, OpLogicalNot(U1, in_bounds)), endloop_label, continue_label);
 
     AddLabel(endloop_label);
     OpReturn();
@@ -1703,11 +1713,9 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
         // (one variable in the entry block: OpVariable with Function storage must lead the function)
         const Id expected_var{AddLocalVariable(TypePointer(spv::StorageClass::Function, U32[1]),
                                                spv::StorageClass::Function)};
-        const Id tries_var{AddLocalVariable(TypePointer(spv::StorageClass::Function, U32[1]),
-                                            spv::StorageClass::Function)};
+        // (until it succeeds: the search hands it only a word inside a bound buffer, or one the page table maps; CasLoop)
         const auto cas_loop{[&](Id pointer) {
             OpStore(expected_var, OpLoad(U32[1], pointer, spv::MemoryAccessMask::Aligned, 4U));
-            OpStore(tries_var, u32_zero_value);
             const Id scope_device{Const(static_cast<u32>(spv::Scope::Device))};
             const Id ordering_relaxed{u32_zero_value};
             const Id begin_label{OpLabel()};
@@ -1725,7 +1733,7 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
                                                     ordering_relaxed, desired, expected)};
             OpStore(expected_var, actual);
             const Id success{OpIEqual(U1, expected, actual)};
-            OpBranchConditional(CasLoopDone(*this, tries_var, success), end_label, continue_label);
+            OpBranchConditional(success, end_label, continue_label);
             AddLabel(end_label);
             OpReturn();
             AddLabel(continue_label);
@@ -1755,11 +1763,9 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
         AddLabel();
         const Id expected_var{native_f32_add ? Id{} : AddLocalVariable(TypePointer(spv::StorageClass::Function, U32[1]),
                                                                        spv::StorageClass::Function)};
-        const Id tries_var{native_f32_add ? Id{} : AddLocalVariable(TypePointer(spv::StorageClass::Function, U32[1]),
-                                                                    spv::StorageClass::Function)};
+        // (until it succeeds, as the byte stores' above)
         const auto cas_loop{[&](Id pointer) {
             OpStore(expected_var, OpLoad(U32[1], pointer, spv::MemoryAccessMask::Aligned, 4U));
-            OpStore(tries_var, u32_zero_value);   // (a ceiling of attempts, as every compare-exchange loop has: #548)
             const Id scope_device{Const(static_cast<u32>(spv::Scope::Device))};
             const Id ordering_relaxed{u32_zero_value};
             const Id begin_label{OpLabel()};
@@ -1777,7 +1783,7 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
                                                     ordering_relaxed, desired, expected)};
             OpStore(expected_var, actual);
             const Id success{OpIEqual(U1, expected, actual)};
-            OpBranchConditional(CasLoopDone(*this, tries_var, success), end_label, continue_label);
+            OpBranchConditional(success, end_label, continue_label);
             AddLabel(end_label);
             OpReturnValue(OpBitcast(F32[1], actual));
             AddLabel(continue_label);
@@ -2065,7 +2071,7 @@ void EmitContext::DefineConstantBufferIndirectFunctions(const Info& info) {
 
 void EmitContext::DefineStorageBuffers(const Info& info, u32& binding) {
     // (longshot) RED/ATOM.ADD.F32 as the GPU's own float add where it has one, on an f32 view of the buffer: the
-    // compare-exchange loop gives up after CAS_LOOP_MAX_TRIES attempts, and an add that gives up is lost. Decided before
+    // compare-exchange loop takes an attempt per contending invocation, where the GPU's add takes one. Decided before
     // the early return: DefineGlobalMemoryFunctions' fallback reads it too
     native_f32_add = profile.support_float32_atomic_add && profile.support_descriptor_aliasing && info.uses_atomic_f32_add;
     if (native_f32_add) {

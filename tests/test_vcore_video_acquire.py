@@ -65,8 +65,12 @@ static int64_t movie_totals[5];   /* (nn_video.c's: the performance summary's co
 static void hos_log(const char *f, ...) { (void)f; }
 static int64_t clock_ns = 1000000000;
 static int64_t hos_now_ns(void) { return clock_ns; }
+static int64_t hos_background_held_ns(void) { return 0; }
+static int64_t movie_now(void) { return hos_now_ns() - hos_background_held_ns(); }
+static int worker_enabled(void) { return 0; }   /* (these fixtures test the legacy Acquire path) */
 static void *hos_guest_range(uint64_t a, uint64_t n) { (void)a, (void)n; return NULL; }
 
+typedef void *HANDLE;
 @TYPES@
 
 /* the thread's virtual core, as hos_vcore_away / hos_vcore_back keep it (host/hos_thread.c) */

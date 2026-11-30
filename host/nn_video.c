@@ -589,8 +589,15 @@ static DWORD WINAPI dec_worker_main(LPVOID arg) {
     }
     return 0;
 }
+/* (longshot) The worker is the production path. HOS_VIDEO_WORKER_OFF=1 keeps the old Acquire decoding for
+   the legacy decoder tests and for a side-by-side fallback; the game never sets it. */
+static int worker_enabled(void) {
+    static int off = -1;
+    if (off < 0) off = env_on("HOS_VIDEO_WORKER_OFF");
+    return !off;
+}
 static void worker_start(Dec *d) {
-    if (!d || d->worker_on) return;
+    if (!d || d->worker_on || !worker_enabled()) return;
     d->worker_quit = 0;
     d->worker = CreateThread(NULL, 0, dec_worker_main, d, 0, NULL);
     d->worker_on = d->worker != NULL;
@@ -816,6 +823,7 @@ static void dec_acquire(Ctx *c) {
        holding the lock could stall a thread that holds a core and waits for the lock (dec_submit) */
     const int away = hos_vcore_away();
     AcquireSRWLockExclusive(&d->lock);
+    if (!worker_enabled()) decode_pending(d);   /* (the legacy path: the Acquire decodes, as before the worker) */
     /* (longshot) The wait is for a picture another thread's submission is about to bring. It was 50 tries of a
        2 ms sleep, and such a sleep takes 4-5 ms: 245-257 ms, on the thread a movie's end joins (title to game: the game's main
        thread in hos_thread_join for a frame of ~250 ms, every start). Now by the clock, ~100 ms, and none after a Stop or a Flush
@@ -828,6 +836,7 @@ static void dec_acquire(Ctx *c) {
         ReleaseSRWLockExclusive(&d->lock);
         hos_sleep_ns(2000000);
         AcquireSRWLockExclusive(&d->lock);
+        if (!worker_enabled()) decode_pending(d);
     }
     int slot = -1;
     for (int i = 0; i < MAX_SLOTS && slot < 0; i++)
@@ -873,6 +882,13 @@ static void dec_acquire(Ctx *c) {
         for (int guard = 0; !off && guard < 600 && !d->queue[d->qhead].last; guard++) {
             const int64_t due = d->clock_pts + (now - d->clock_ns);
             if (d->queue[d->qhead].pts + late >= due) break;
+            if (!worker_enabled() && d->qn < 2) {
+                if (!d->phead) break;
+                const int64_t spacing = d->decoded > 1 ? (d->end_pts - d->first_pts) / (d->decoded - 1) : 0;
+                if (spacing > 0 && (d->recent_ns > spacing || movie_now() - now >= spacing)) break;
+                decode_next(d);
+                continue;
+            }
             if (d->qn < 2) break;   /* (the decode worker fills it) */
             picture_free(&d->queue[d->qhead]);
             d->qhead = (d->qhead + 1) % MAX_QUEUE, d->qn--;

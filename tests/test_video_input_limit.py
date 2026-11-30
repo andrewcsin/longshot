@@ -88,6 +88,9 @@ static int64_t movie_totals[5];   /* (nn_video.c's: the performance summary's co
 static void hos_log(const char *f, ...) { (void)f; }
 static int64_t clock_ns = 1000000000;
 static int64_t hos_now_ns(void) { return clock_ns; }
+static int64_t hos_background_held_ns(void) { return 0; }
+static int64_t movie_now(void) { return hos_now_ns() - hos_background_held_ns(); }
+static int worker_enabled(void) { return 0; }   /* (these fixtures test the legacy Acquire path) */
 static void *hos_guest_range(uint64_t a, uint64_t n) { (void)n; return GP(a); }
 static void AcquireSRWLockExclusive(SRWLOCK *l) { l->locked = 1; }
 static void ReleaseSRWLockExclusive(SRWLOCK *l) { l->locked = 0; }
@@ -104,7 +107,11 @@ static void hos_system_event_clear(uint64_t key) { event_state[key] = 0, clears+
 static uint64_t ids;
 static uint64_t submitted(void) { submissions++; return ++ids; }
 
+typedef void *HANDLE;
 @TYPES@
+static void worker_start(Dec *d) { (void)d; }
+static void worker_stop(Dec *d) { (void)d; }
+
 
 static Dec dec;
 static Pool pool;

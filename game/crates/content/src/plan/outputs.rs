@@ -5,9 +5,9 @@ use std::f64::consts::PI;
 
 use super::curve;
 use super::declare::{
-    Action, TABLES, anim_file, anim_from, anim_game, anim_last, icon_file, model_texture_file, own_actor, own_place,
-    path_closed, path_files, path_knots, path_stops, place_file, ref_stem, routine_actions, schedule_file, skin_file,
-    skin_format, texture_name_of,
+    Action, RANGE_KEYS, TABLES, anim_file, anim_from, anim_game, anim_last, holds_hands, icon_file, model_texture_file,
+    own_actor, own_place, path_closed, path_files, path_knots, path_stops, place_file, range_of, ref_stem,
+    routine_actions, schedule_file, skin_file, skin_format, texture_name_of,
 };
 use super::raw::Src;
 use super::{Content, Decl, Kind, WAIT_FRAMES, anchor_hash, count, path_hash, path_point_hash, place_hash, str_field};
@@ -176,6 +176,14 @@ pub enum OutputError {
         /// Why (no such actor, no such file, "this build reads no game files").
         why: String,
     },
+    /// What an actor holds is not there to hold.
+    #[error("what {actor} holds: {why}")]
+    Holds {
+        /// The actor's game name.
+        actor: String,
+        /// Why (the game has no such actor).
+        why: String,
+    },
     /// A patrol or a schedule names a placement or an actor the game does not have so.
     #[error("content.{kind} of the placement {placement}: {why}")]
     Patrol {
@@ -197,6 +205,7 @@ impl OutputError {
             OutputError::NoSlot { .. } => "plan.no_slot",
             OutputError::ModelOf { .. } => "plan.model_of",
             OutputError::Animations { .. } => "plan.animations",
+            OutputError::Holds { .. } => "plan.holds",
             OutputError::Patrol { .. } => "plan.patrol",
         }
     }
@@ -362,6 +371,16 @@ impl Content {
         for e in self.decls.iter().filter(|e| e.kind.packed() && e.json.get("animations").is_some()) {
             let list = self.animations(g, e).map_err(|why| OutputError::Animations { actor: e.name.clone(), why })?;
             anims.push((e.name.as_str(), list));
+        }
+        for e in self.decls.iter().filter(|e| e.kind.packed()) {
+            let Some(h) = e.json.get("holds") else { continue };
+            for of in [str_field(h, "from").unwrap_or_default()].into_iter().chain(holds_hands(h)) {
+                let Some(f) = g.files.filter(|f| f.reads_files()) else { continue };
+                if !of.is_empty() && own_actor(self, of).is_none() && !f.has(&format!("Pack/Actor/{of}.pack.zs")) {
+                    let why = format!("the game has no actor {of}");
+                    return Err(OutputError::Holds { actor: e.name.clone(), why });
+                }
+            }
         }
         let mut o = Out { models, anims, files: Vec::new() };
         for (path, table) in [g.actor_info, g.game_actor_info, g.pouch_actor_info].into_iter().zip(TABLES) {
@@ -530,7 +549,7 @@ impl Content {
             let skin = e.json.get("skin").is_some();
             let model = self.model_of_decl(o, &e.json);
             if e.kind == Kind::ChangeActor {
-                // (a changed game actor: its own row's paths set, its model's names first)
+                // (a changed game actor: its own row's paths set, its model's names and its distances first)
                 let set = e.json.get("rows").and_then(|r| r.get(table));
                 let model = model.filter(|_| actor_info);
                 let skin = actor_info && skin;
@@ -548,6 +567,12 @@ impl Content {
                     b.s(&format!(", \"path\": \"{field}\", \"value\": "));
                     b.js(value);
                     b.s("}");
+                }
+                for (field, value) in kit_rows(e, table) {
+                    b.sep(&mut any, ",");
+                    b.s("\n  {\"op\": \"set\", \"key\": ");
+                    b.js(&e.name);
+                    b.s(&format!(", \"path\": \"{field}\", \"value\": {value}}}"));
                 }
                 for (k, v) in set.and_then(Json::as_object).unwrap_or_default() {
                     // (the model's names win)
@@ -583,7 +608,8 @@ impl Content {
             b.js(&e.name);
             b.s(", \"from\": ");
             b.js(str_field(&e.json, "from").unwrap_or_default());
-            if set.is_some() || ((model.is_some() || skin) && actor_info) {
+            let kit = kit_rows(e, table);
+            if set.is_some() || !kit.is_empty() || ((model.is_some() || skin) && actor_info) {
                 b.s(", \"set\": {");
                 let mut n = 0;
                 if let (Some((p, f, _)), true) = (&model, actor_info) {
@@ -597,6 +623,11 @@ impl Content {
                     b.s("\"ModelProjectName\": ");
                     b.js(&project);
                     n = 1;
+                }
+                for (field, value) in &kit {
+                    b.s(if n > 0 { ", " } else { "" });
+                    b.s(&format!("\"{field}\": {value}"));
+                    n += 1;
                 }
                 for (k, v) in set.and_then(Json::as_object).unwrap_or_default() {
                     if model.is_some() && actor_info && (k == "ModelProjectName" || k == "FmdbName") {
@@ -638,11 +669,15 @@ impl Content {
     /// One texts patch for each archive and message file the texts name.
     fn texts_patches(&self, o: &mut Out<'_>, g: &Game<'_>) {
         const POUCH: &str = "ActorMsg/PouchContent.msbt";
+        // (the names of those who speak, an enemy's among them)
+        const PEOPLE: &str = "ActorMsg/Npc.msbt";
+        let named = |e: &Decl| e.kind == Kind::Actor && e.json.get("name").is_some_and(|n| *n != Json::Bool(false));
         // (the message files the texts name, the items' first, each once)
         let mut files: Vec<&str> = Vec::new();
         for e in &self.decls {
             let f = match e.kind {
                 Kind::Item => Some(POUCH),
+                Kind::Actor if named(e) => Some(PEOPLE),
                 Kind::Text => str_field(&e.json, "file"),
                 Kind::Messages => Some(e.name.as_str()),
                 _ => None,
@@ -684,6 +719,8 @@ impl Content {
                         op(&mut b, &format!("{}_Caption", e.name), desc);
                         op(&mut b, &format!("{}_GetCaption", e.name), desc);
                         op(&mut b, &format!("{}_GetMessage", e.name), get);
+                    } else if named(e) && *file == PEOPLE {
+                        op(&mut b, &format!("{}_Name", e.name), e.json.get("name"));
                     } else if e.kind == Kind::Text && str_field(&e.json, "file") == Some(*file) {
                         op(&mut b, str_field(&e.json, "label").unwrap_or_default(), e.json.get("text"));
                     } else if e.kind == Kind::Messages && e.name == *file {
@@ -748,6 +785,9 @@ impl Content {
                 if e.json.get("scale").is_some() {
                     b.s(&format!(", \"Scale\": {}", triple(&s)));
                 }
+                if let Some(n) = e.json.get("createRange").and_then(Json::as_f64) {
+                    b.s(&format!(", \"ExtraCreateRadius\": {n:?}"));
+                }
                 if let Some(p) = e.json.get("params").filter(|p| count(p) > 0) {
                     b.s(", \"Dynamic\": ");
                     b.s(e.raw(p));
@@ -804,7 +844,7 @@ impl Content {
     fn routines(&self) -> Vec<Routine<'_>> {
         let mut out = Vec::new();
         for e in self.decls.iter().filter(|e| e.kind.is_routine()) {
-            let actions = routine_actions(e.kind, &e.json);
+            let mut actions = routine_actions(e.kind, &e.json);
             let rail = actions.iter().find_map(|a| a.walk);
             let file = if e.kind == Kind::Schedule {
                 schedule_file(&e.json)
@@ -815,6 +855,12 @@ impl Content {
             };
             let placement = u64::from_str_radix(e.name.trim_start_matches("0x"), 16).unwrap_or(0);
             let actor = str_field(&e.json, "actor").unwrap_or_default();
+            // (what an actor of the mod's was given to hold is in its hands, where its action does not say)
+            if own_actor(self, actor).is_some_and(|a| a.json.get("holds").is_some()) {
+                for a in &mut actions {
+                    a.holds.get_or_insert(true);
+                }
+            }
             out.push(Routine { decl: e, actor, placement, file, rail, actions });
         }
         out
@@ -1096,6 +1142,11 @@ impl Content {
             let division = if many { SCHEDULE_FREE } else { SCHEDULE_ALWAYS };
             typed.push((i, "ActionTimeDivision", crate::patch::flag_hash(division.as_bytes())));
             typed.push((i, "ActionType", crate::patch::flag_hash(kind.as_bytes())));
+            if let Some(holds) = a.holds {
+                let state = crate::patch::flag_hash(if holds { HELD } else { PUT_AWAY });
+                typed.push((i, "Setting/EquipmentStateWhenWait", state));
+                typed.push((i, "Setting/EquipmentStateWhenWalk", state));
+            }
             if let Some((hour, minute)) = a.at.filter(|_| many) {
                 typed.push((i, "StartTime", hour));
                 typed.push((i, "StartTime_Minutes", minute));
@@ -1218,7 +1269,7 @@ impl Content {
         let mut spec = format!("longshot content pack 1\nname {}\nfrom {from}\n", e.name);
         let model = self.model_of_decl(o, &e.json);
         let skin = e.json.get("skin").and_then(Json::as_object);
-        let (mi, trees) = self.component_patches(o, e, &mut spec, model.is_some() || skin.is_some());
+        let (mi, mut trees) = self.component_patches(o, e, &mut spec, model.is_some() || skin.is_some());
         // (a routine of this actor's: its schedule a component of its own, a copy of the file the actor it
         // copies names, changed; the pack builder takes that file from the RomFS where the pack has none)
         let routine = schedules.iter().map(|(i, s)| (&routines[*i], s)).find(|(r, _)| r.actor == e.name);
@@ -1229,8 +1280,20 @@ impl Content {
             let r = str_field(a, "ref").unwrap_or_default();
             match str_field(a, "file") {
                 Some(file) => spec.push_str(&format!("add-file {r} {file}\n")),
-                None => spec.push_str(&format!("add-from {r} {}\n", str_field(a, "from").unwrap_or_default())),
+                None => {
+                    let from = str_field(a, "from").unwrap_or_default();
+                    match a.get("set").filter(|s| count(s) > 0) {
+                        None => spec.push_str(&format!("add-from {r} {from}\n")),
+                        Some(set) => {
+                            spec.push_str(&format!("component-from {r} {from} packs/{}/{r}.json\n", e.name));
+                            self.ops_patch(o, e, r, set, &mut trees);
+                        }
+                    }
+                }
             }
+        }
+        if let Some(h) = e.json.get("holds") {
+            holds_spec(o, e, &mut spec, h);
         }
         for r in e.json.get("remove").and_then(Json::as_array).unwrap_or_default() {
             spec.push_str(&format!("remove {}\n", r.as_str().unwrap_or_default()));
@@ -1272,30 +1335,36 @@ impl Content {
                     continue;
                 }
                 spec.push_str(&format!("component {r} packs/{}/{r}.json\n", e.name));
-                let mut p = Buf::default();
-                p.s("{\"target\": \"component\", \"ops\": [");
-                let mut n = 0;
-                for (k, v) in m.as_object().unwrap_or_default() {
-                    p.sep(&mut n, ",");
-                    p.s("\n  {\"op\": \"set\", \"path\": ");
-                    p.js(k);
-                    p.s(", \"value\": ");
-                    self.put_value(&mut p, e, v);
-                    p.s("}");
-                    if let Some(t) = self.tree_named(v)
-                        && !trees.iter().any(|x| std::ptr::eq(*x, t))
-                        && trees.len() < 64
-                    {
-                        trees.push(t);
-                    }
-                }
-                p.s("\n]}\n");
-                if n > 0 {
-                    o.emit(format!("packs/{}/{r}.json", e.name), p);
-                }
+                self.ops_patch(o, e, &r, m, &mut trees);
             }
         }
         (mi, trees)
+    }
+
+    /// The patch of an actor's component `r` (`packs/<name>/<r>.json`): each path of `m` set to its value, and the
+    /// trees the values name added to `trees` (at most 64).
+    fn ops_patch<'d>(&'d self, o: &mut Out<'_>, e: &Decl, r: &str, m: &Json, trees: &mut Vec<&'d Decl>) {
+        let mut p = Buf::default();
+        p.s("{\"target\": \"component\", \"ops\": [");
+        let mut n = 0;
+        for (k, v) in m.as_object().unwrap_or_default() {
+            p.sep(&mut n, ",");
+            p.s("\n  {\"op\": \"set\", \"path\": ");
+            p.js(k);
+            p.s(", \"value\": ");
+            self.put_value(&mut p, e, v);
+            p.s("}");
+            if let Some(t) = self.tree_named(v)
+                && !trees.iter().any(|x| std::ptr::eq(*x, t))
+                && trees.len() < 64
+            {
+                trees.push(t);
+            }
+        }
+        p.s("\n]}\n");
+        if n > 0 {
+            o.emit(format!("packs/{}/{r}.json", e.name), p);
+        }
     }
 
     /// The ModelInfo component of an actor's model: its model names, and the params' changes of it.
@@ -1536,6 +1605,43 @@ impl Content {
     }
 }
 
+/// The fields of an actor's row that its own fields give (`name`, `range`), and their values as JSON.
+fn kit_rows(e: &Decl, table: &str) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    let name = e.json.get("name").filter(|_| e.kind == Kind::Actor);
+    if table == "ActorInfo" {
+        // (whose `<actor>_Name` text is shown: many of the game's say another's)
+        if name.is_some_and(|n| *n != Json::Bool(false)) {
+            out.push(("ActorName", json_str(e.name.as_bytes())));
+        }
+        let range = RANGE_KEYS.into_iter().zip(range_of(&e.json));
+        out.extend(range.filter_map(|(k, n)| Some((k, format!("{:?}", n?)))));
+    } else if table == "GameActorInfo"
+        && let Some(n) = name
+    {
+        out.push(("HasSpeakerName", (*n != Json::Bool(false)).to_string()));
+    }
+    out
+}
+
+/// What an actor holds: another actor's EquipmentUser component, or the plainest one's with an actor for each hand.
+fn holds_spec(o: &mut Out<'_>, e: &Decl, spec: &mut String, h: &Json) {
+    const REF: &str = "EquipmentUserRef";
+    if let Some(from) = str_field(h, "from") {
+        spec.push_str(&format!("add-from {REF} {from}\n"));
+        return;
+    }
+    spec.push_str(&format!("component-from {REF} {HOLDER} packs/{}/{REF}.json\n", e.name));
+    let mut p = Buf::default();
+    p.s("{\"target\": \"component\", \"ops\": [");
+    for (k, (path, actor)) in HANDS.into_iter().zip(holds_hands(h)).enumerate() {
+        p.s(if k > 0 { "," } else { "" });
+        p.s(&format!("\n  {{\"op\": \"set\", \"path\": \"{path}\", \"value\": \"{actor}\"}}"));
+    }
+    p.s("\n]}\n");
+    o.emit(format!("packs/{}/{REF}.json", e.name), p);
+}
+
 /// A routine's schedule as an actor's own AIScheduleRef component: its spec line and its patch.
 fn schedule_patch(o: &mut Out<'_>, e: &Decl, spec: &mut String, routine: &Routine<'_>, schedule: &GameSchedule) {
     spec.push_str(&format!("component AIScheduleRef packs/{}/AIScheduleRef.json\n", e.name));
@@ -1580,6 +1686,19 @@ const SCHEDULE_ALWAYS: &str = "Always";
 const SCHEDULE_FREE: &str = "Free";
 /// The schedule's action of walking the Guide rail the placement names (1644798398).
 const SCHEDULE_WANDER: &str = "Wander1";
+/// The state of what a character holds, as the game's schedules name it: in its hands (1627154745)...
+const HELD: &[u8] = b"Hold";
+/// ... and out of sight (337902969).
+const PUT_AWAY: &[u8] = b"Invisible";
+/// The actor whose EquipmentUser is copied for `holds: { right, left }`: the game's plainest, a hand of each side
+/// (`Weapon_R`, `Weapon_L`) and no offsets.
+const HOLDER: &str = "Npc_Hylia_Dampe_001";
+/// Where the blackboard table of every one of the game's 130 people with an EquipmentUser has the actors of the right
+/// and the left hand (`EquipmentUser_Accessory1` and `2`, of ten strings always in one order).
+const HANDS: [&str; 2] = [
+    "BlackboardTableRef/BlackboardParamStringArray/6/InitValConverted",
+    "BlackboardTableRef/BlackboardParamStringArray/7/InitValConverted",
+];
 
 /// How a model's PNG texture is made (the output's recipe `bntx:<format>:<file>`): bc7 or rgba8, sRGB (colour, the
 /// default) or unorm.
@@ -1739,7 +1858,12 @@ mod tests {
             }
         }
         fn has(&self, path: &str) -> bool {
-            path == "Model/Villagers_Animation.anim.bfres.zs"
+            [
+                "Model/Villagers_Animation.anim.bfres.zs",
+                "Pack/Actor/Npc_Villager.pack.zs",
+                "Pack/Actor/Npc_Elder.pack.zs",
+            ]
+            .contains(&path)
         }
         fn animations_of(&self, actor: &str) -> Result<Vec<String>, String> {
             match actor {
@@ -1934,6 +2058,113 @@ mod tests {
         // (only the mod's own file is made)
         let made: Vec<&str> = out.iter().filter(|o| o.path.starts_with("romfs/")).map(|o| o.path.as_str()).collect();
         assert_eq!(made, [format!("romfs/Model/{mine}.anim.bfres.zs")]);
+    }
+
+    #[test]
+    fn a_characters_name_what_it_holds_and_its_distances() {
+        let mut c = Content::new("a/b", "USen");
+        let lamp = c.declare("actor", br#"{"id": "Lamp", "from": "Obj_Lamp", "name": false}"#).unwrap();
+        let def = format!(
+            r#"{{"id": "Guard", "from": "Npc_Villager", "name": {{"en": "The Guard", "fr": "Le garde"}}, "range": 200,
+                "holds": {{"right": "{lamp}"}}, "rows": {{"ActorInfo": {{"CalcPriority": 2}}}},
+                "add": [{{"ref": "Talker", "from": "Npc_Elder", "set": {{"A/B": 3}}}}]}}"#
+        );
+        let name = c.declare("actor", def.as_bytes()).unwrap();
+        c.declare(
+            "changeActor",
+            br#"{"actor": "Npc_Elder", "range": {"active": 90}, "holds": {"from": "Npc_Villager"}}"#,
+        )
+        .unwrap();
+        c.declare(
+            "place",
+            br#"{"id": "P", "map": "M", "age": "child", "actor": "Obj_A", "position": [0, 0, 0], "createRange": 150}"#,
+        )
+        .unwrap();
+        let game = village();
+        let g = Game {
+            game_actor_info: Some("RSDB/GameActorInfo.byml.zs"),
+            mals: &["Mals/USen.Product.1.sarc.zs", "Mals/EUfr.Product.1.sarc.zs"],
+            ..tables(&game)
+        };
+        let out = c.outputs(&g).unwrap();
+        let rows = text_of(&out, "patches/rows-ActorInfo.json");
+        let set = format!(
+            "\"set\": {{\"ActorName\": \"{name}\", \"CalcRadius\": 200.0, \"DisplayRadius\": 200.0, \"LoadRadius\": \
+             300.0, \"CalcPriority\": 2}}"
+        );
+        assert!(rows.contains(&set), "{rows}");
+        assert!(
+            rows.contains("{\"op\": \"set\", \"key\": \"Npc_Elder\", \"path\": \"CalcRadius\", \"value\": 90.0}"),
+            "{rows}"
+        );
+        let rows = text_of(&out, "patches/rows-GameActorInfo.json");
+        assert!(rows.contains("\"from\": \"Obj_Lamp\", \"set\": {\"HasSpeakerName\": false}"), "{rows}");
+        assert!(rows.contains("\"from\": \"Npc_Villager\", \"set\": {\"HasSpeakerName\": true}"), "{rows}");
+        for (texts, said) in [("patches/texts-USen-0.json", "The Guard"), ("patches/texts-EUfr-0.json", "Le garde")] {
+            let texts = text_of(&out, texts);
+            assert!(texts.contains("\"file\": \"ActorMsg/Npc.msbt\""), "{texts}");
+            assert!(texts.contains(&format!("\"label\": \"{name}_Name\", \"text\": \"{said}\"")), "{texts}");
+            assert!(!texts.contains(&lamp), "no name, no text: {texts}");
+        }
+        let spec = text_of(&out, &format!("packs/{name}.txt"));
+        let parts = format!(
+            "component-from Talker Npc_Elder packs/{name}/Talker.json\n\
+             component-from EquipmentUserRef Npc_Hylia_Dampe_001 packs/{name}/EquipmentUserRef.json\n"
+        );
+        assert!(spec.contains(&parts), "{spec}");
+        let held = text_of(&out, &format!("packs/{name}/EquipmentUserRef.json"));
+        assert!(
+            held.contains(&format!(
+                "\"path\": \"BlackboardTableRef/BlackboardParamStringArray/6/InitValConverted\", \"value\": \"{lamp}\""
+            )),
+            "{held}"
+        );
+        assert!(held.contains("BlackboardParamStringArray/7/InitValConverted\", \"value\": \"\""), "{held}");
+        crate::patch::Patch::parse(held.as_bytes()).expect("what it holds is a patch");
+        assert!(text_of(&out, "packs/Npc_Elder.txt").contains("add-from EquipmentUserRef Npc_Villager\n"));
+        let mut map = byml(dict(vec![("Actors", Node::Array(Vec::new()))]));
+        applied(&mut map, output(&out, "patches/place-0.json"));
+        let placed = map.root.unwrap();
+        let placed = &placed.get("Actors").unwrap().as_array().unwrap()[0];
+        assert_eq!(placed.get("ExtraCreateRadius"), Some(&Node::Float(150.0)));
+    }
+
+    #[test]
+    fn what_the_game_has_not_is_not_held() {
+        let mut c = Content::new("a/b", "");
+        c.declare("actor", br#"{"id": "Guard", "from": "Npc_Villager", "holds": {"left": "Obj_Nothing"}}"#).unwrap();
+        let game = village();
+        let e = c.outputs(&tables(&game)).unwrap_err();
+        assert_eq!(e.code(), "plan.holds");
+        assert!(e.to_string().ends_with("the game has no actor Obj_Nothing"), "{e}");
+    }
+
+    #[test]
+    fn a_routine_says_what_is_in_its_walkers_hands() {
+        let mut c = Content::new("a/b", "");
+        let name =
+            c.declare("actor", br#"{"id": "Guard", "from": "Npc_Villager", "holds": {"from": "Npc_Elder"}}"#).unwrap();
+        let def = format!(
+            r#"{{"id": "Post", "map": "Village", "age": "adult", "layer": "static", "actor": "{name}", "position": [0, 0, 0]}}"#
+        );
+        let post = c.declare("place", def.as_bytes()).unwrap();
+        let def = format!(
+            r#"{{"actor": "{name}", "placement": "{post}", "map": "Village", "age": "adult", "actions": [
+                {{"at": 6, "go": [4, 0, 2]}}, {{"at": 12, "go": [9, 0, 2], "holds": false}}]}}"#
+        );
+        c.declare("schedule", def.as_bytes()).unwrap();
+        let game = village();
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        let ops = text_of(&out, &format!("packs/{name}/AIScheduleRef.json"));
+        for (n, state) in [(0, 1_627_154_745u32), (1, 337_902_969)] {
+            for when in ["Wait", "Walk"] {
+                let op = format!(
+                    "\"path\": \"DefaultSchedule/ActionSchedule/{n}/Setting/EquipmentStateWhen{when}\", \"value\": \
+                     {state}, \"type\": \"uint\""
+                );
+                assert!(ops.contains(&op), "{ops}");
+            }
+        }
     }
 
     #[test]

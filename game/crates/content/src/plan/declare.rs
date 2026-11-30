@@ -230,7 +230,7 @@ fn kit_ok(d: &Json, what: &str) -> R {
         if a.as_object().is_none() {
             bail!("{what}'s \"add\" holds {{ ref, file }} or {{ ref, from }}");
         }
-        only(a, &["ref", "file", "from"], "a component added")?;
+        only(a, &["ref", "file", "from", "set"], "a component added")?;
         let Some(r) = str_field(a, "ref").filter(|r| ref_ok(r)) else {
             bail!("{what}'s \"add\": \"ref\" is the component's reference (LiftableRef)");
         };
@@ -245,6 +245,12 @@ fn kit_ok(d: &Json, what: &str) -> R {
         }
         if a.get("from").is_some() && !str_field(a, "from").is_some_and(game_name_ok) {
             bail!("{what}'s \"add\" of {r}: \"from\" is an actor's name");
+        }
+        if a.get("set").is_some() {
+            if a.get("from").is_none() {
+                bail!("{what}'s \"add\" of {r}: \"set\" changes the component of another actor (\"from\")");
+            }
+            paths_ok(a.get("set"), &format!("{what}'s \"add\" of {r}: \"set\""))?;
         }
         seen.once(r, what)?;
     }
@@ -477,11 +483,131 @@ fn rows_ok(d: &Json, what: &str, pouch: bool, names: &str) -> R {
     Ok(())
 }
 
+/// The actors an actor's "holds" names for its hands, right and left ("" for none).
+pub(super) fn holds_hands(h: &Json) -> [&str; 2] {
+    ["right", "left"].map(|k| str_field(h, k).unwrap_or_default())
+}
+
+/// An actor's "holds": another game actor's (`{ from }`), or an actor for each hand (`{ right, left }`).
+fn holds_ok(c: &Content, d: &Json, what: &str) -> R {
+    let Some(h) = d.get("holds") else { return Ok(()) };
+    if h.as_object().is_none() {
+        bail!(
+            "{what}'s \"holds\" is {{ right, left }} (an actor for each hand) or {{ from }} (what another actor holds)"
+        );
+    }
+    only(h, &["from", "right", "left"], "what an actor holds")?;
+    let hands = h.get("right").is_some() || h.get("left").is_some();
+    if h.get("from").is_some() == hands {
+        bail!(
+            "{what}'s \"holds\" is {{ right, left }} (an actor for each hand) or {{ from }} (what another actor holds)"
+        );
+    }
+    for k in ["from", "right", "left"] {
+        let Some(v) = h.get(k) else { continue };
+        let Some(name) = v.as_str().filter(|n| game_name_ok(n)) else {
+            bail!("{what}'s \"holds\": \"{k}\" is an actor's game name");
+        };
+        if names_a_word(name) && (k == "from" || own_actor(c, name).is_none()) {
+            bail!(
+                "{what}'s \"holds\": \"{k}\" is the game's actor{}",
+                if k == "from" { "" } else { " or one of this mod's, declared before it" }
+            );
+        }
+    }
+    if kit_names(d, "EquipmentUser") {
+        bail!("{what} changes its EquipmentUser component itself: \"holds\" or its own changes, one of them");
+    }
+    Ok(())
+}
+
+/// The distances an actor's "range" gives, in the order of [`RANGE_KEYS`]: one number is for all it does (`active` and
+/// `drawn`, its files read 100 sooner, as the game's own rows have it); drawn farther, its files are read 100 sooner.
+pub(super) fn range_of(d: &Json) -> [Option<f64>; 3] {
+    let Some(r) = d.get("range") else { return [None; 3] };
+    if let Some(n) = r.as_f64() {
+        return [Some(n), Some(n), Some(n + RANGE_AHEAD)];
+    }
+    let at = |k: &str| r.get(k).and_then(Json::as_f64);
+    let (active, drawn, loaded) = (at("active"), at("drawn"), at("loaded"));
+    [active, drawn, loaded.or(drawn.map(|n| n + RANGE_AHEAD))]
+}
+
+/// The ActorInfo fields [`range_of`] gives values of.
+pub(super) const RANGE_KEYS: [&str; 3] = ["CalcRadius", "DisplayRadius", "LoadRadius"];
+/// How much sooner than it is drawn the game reads an actor's files (its LoadRadius over its DisplayRadius).
+const RANGE_AHEAD: f64 = 100.0;
+/// The farthest a distance may be.
+const RANGE_MAX: f64 = 2000.0;
+
+/// An actor's "range": a distance, or distances by what happens there, and no row's field given twice.
+fn range_ok(d: &Json, what: &str) -> R {
+    let Some(r) = d.get("range") else { return Ok(()) };
+    if r.as_f64().is_none() {
+        if r.as_object().is_none_or(|m| m.is_empty()) {
+            bail!("{what}'s \"range\" is a distance, or {{ active, drawn, loaded }}");
+        }
+        only(r, &["active", "drawn", "loaded"], "an actor's range")?;
+        for (k, v) in r.as_object().unwrap_or_default() {
+            if v.as_f64().is_none() {
+                bail!("{what}'s \"range\": \"{k}\" is a distance, in the map's units");
+            }
+        }
+    }
+    let range = range_of(d);
+    if range.iter().flatten().any(|n| !(1.0..=RANGE_MAX + RANGE_AHEAD).contains(n)) {
+        bail!("{what}'s \"range\" is a distance from 1 to {RANGE_MAX}, in the map's units");
+    }
+    let [active, drawn, loaded] = range;
+    if let Some(loaded) = loaded
+        && [active, drawn].iter().flatten().any(|n| *n > loaded)
+    {
+        bail!("{what}'s \"range\": its files are read (\"loaded\") before it is drawn and active");
+    }
+    for (key, _) in RANGE_KEYS.iter().zip(range).filter(|(_, n)| n.is_some()) {
+        row_once(d, what, "ActorInfo", key, "range")?;
+    }
+    Ok(())
+}
+
+/// A field of a row one of an actor's own fields (`by`) gives: not in its "rows" too.
+fn row_once(d: &Json, what: &str, table: &str, key: &str, by: &str) -> R {
+    if d.get("rows").and_then(|r| r.get(table)).is_some_and(|t| t.get(key).is_some()) {
+        bail!("{what}'s {table} row has {key} by \"{by}\" and by \"rows\": one of them");
+    }
+    Ok(())
+}
+
+/// A character's "name": its text, or `false` for none.
+fn name_ok(d: &Json, what: &str) -> R {
+    let Some(n) = d.get("name") else { return Ok(()) };
+    if *n == Json::Bool(false) {
+        return row_once(d, what, "GameActorInfo", "HasSpeakerName", "name");
+    }
+    localized_ok(Some(n), &format!("{what}'s name"))?;
+    row_once(d, what, "ActorInfo", "ActorName", "name")?;
+    row_once(d, what, "GameActorInfo", "HasSpeakerName", "name")
+}
+
 // ---- the kinds
 
 fn actor_ok(c: &Content, d: &Json, item: bool) -> R<String> {
-    const ACTOR: &[&str] =
-        &["id", "from", "params", "rows", "model", "skin", "animations", "components", "add", "remove", "scripts"];
+    const ACTOR: &[&str] = &[
+        "id",
+        "from",
+        "params",
+        "rows",
+        "model",
+        "skin",
+        "animations",
+        "components",
+        "add",
+        "remove",
+        "scripts",
+        "name",
+        "holds",
+        "range",
+    ];
     const ITEM: &[&str] = &[
         "id",
         "from",
@@ -522,6 +648,11 @@ fn actor_ok(c: &Content, d: &Json, item: bool) -> R<String> {
     anims_ok(d, what)?;
     let names = if item { "ActorInfo or GameActorInfo or PouchActorInfo" } else { "ActorInfo or GameActorInfo" };
     rows_ok(d, what, item, names)?;
+    if !item {
+        name_ok(d, what)?;
+        holds_ok(c, d, what)?;
+        range_ok(d, what)?;
+    }
     if item {
         localized_ok(d.get("name"), "an item's name")?;
         localized_ok(d.get("description"), "an item's description")?;
@@ -636,7 +767,8 @@ fn modelof_ok(d: &Json) -> R<String> {
 /// game's own actor's pack, under its own name); `own_id`: the stage's own for it, "C" and the FNV-1a 32 of the actor's
 /// name.
 fn change_actor_ok(c: &Content, d: &Json, own_id: &mut String) -> R<String> {
-    const KNOWN: &[&str] = &["actor", "model", "skin", "components", "add", "remove", "rows", "animations"];
+    const KNOWN: &[&str] =
+        &["actor", "model", "skin", "components", "add", "remove", "rows", "animations", "holds", "range"];
     let what = "a changed actor";
     only(d, KNOWN, what)?;
     let Some(actor) = str_field(d, "actor").filter(|a| game_name_ok(a)) else {
@@ -653,8 +785,8 @@ fn change_actor_ok(c: &Content, d: &Json, own_id: &mut String) -> R<String> {
     }
     if count(d) < 2 {
         bail!(
-            "a changed actor changes something: \"model\", \"skin\", \"components\", \"add\", \"remove\", \"rows\" or \
-             \"animations\""
+            "a changed actor changes something: \"model\", \"skin\", \"components\", \"add\", \"remove\", \"rows\", \
+             \"animations\", \"holds\" or \"range\""
         );
     }
     model_named_ok(c, d, what)?;
@@ -663,6 +795,8 @@ fn change_actor_ok(c: &Content, d: &Json, own_id: &mut String) -> R<String> {
     skin_ok(c, d, what, &id)?;
     anims_ok(d, what)?;
     rows_ok(d, what, true, "ActorInfo, GameActorInfo or PouchActorInfo")?;
+    holds_ok(c, d, what)?;
+    range_ok(d, what)?;
     *own_id = id;
     Ok(actor.to_owned())
 }
@@ -680,7 +814,8 @@ pub(super) fn place_file(map: &str, adult: bool, layer: Option<&str>) -> String 
 }
 
 fn place_ok(c: &Content, d: &Json) -> R<String> {
-    const KNOWN: &[&str] = &["id", "map", "actor", "position", "rotation", "scale", "params", "age", "layer"];
+    const KNOWN: &[&str] =
+        &["id", "map", "actor", "position", "rotation", "scale", "params", "age", "layer", "createRange"];
     only(d, KNOWN, "a placement")?;
     let (age, layer) = (str_field(d, "age"), str_field(d, "layer"));
     let Some(map) = str_field(d, "map").filter(|m| game_name_ok(m)) else {
@@ -717,6 +852,9 @@ fn place_ok(c: &Content, d: &Json) -> R<String> {
     }
     if d.get("layer").is_some() && !matches!(layer, Some("dynamic" | "static")) {
         bail!("a placement's \"layer\" is \"dynamic\" or \"static\"");
+    }
+    if d.get("createRange").is_some_and(|n| !n.as_f64().is_some_and(|n| (0.0..=RANGE_MAX).contains(&n))) {
+        bail!("a placement's \"createRange\" is how much farther away it is made, 0 to {RANGE_MAX}");
     }
     let file = place_file(map, age == Some("adult"), layer);
     Ok(format!("0x{:016x}", place_hash(&c.mod_id, &file, str_field(d, "id").unwrap_or_default())))
@@ -945,6 +1083,8 @@ pub(super) struct Action<'a> {
     pub(super) animation: Option<&'a str>,
     /// At a run.
     pub(super) run: bool,
+    /// What it holds in its hands (`true`) or put out of sight (`false`); the game's own way when `None`.
+    pub(super) holds: Option<bool>,
 }
 
 /// A time of day: `"6:30"`, `"18:00"` or `"7"`, or a whole number of hours.
@@ -965,7 +1105,16 @@ fn clock(v: &Json) -> Option<(u32, u32)> {
 pub(super) fn routine_actions(kind: Kind, d: &Json) -> Vec<Action<'_>> {
     if kind == Kind::Patrol {
         let run = patrol_gait(d) == "run";
-        return vec![Action { at: None, walk: str_field(d, "path"), go: None, face: None, animation: None, run }];
+        let holds = d.get("holds").and_then(Json::as_bool);
+        return vec![Action {
+            at: None,
+            walk: str_field(d, "path"),
+            go: None,
+            face: None,
+            animation: None,
+            run,
+            holds,
+        }];
     }
     fn action(a: &Json) -> Action<'_> {
         let go = a.get("go").and_then(Json::as_array).filter(|g| g.len() == 3);
@@ -976,6 +1125,7 @@ pub(super) fn routine_actions(kind: Kind, d: &Json) -> Vec<Action<'_>> {
             face: a.get("face").and_then(Json::as_f64),
             animation: str_field(a, "animation"),
             run: patrol_gait(a) == "run",
+            holds: a.get("holds").and_then(Json::as_bool),
         }
     }
     d.get("actions").and_then(Json::as_array).unwrap_or_default().iter().map(action).collect()
@@ -1067,6 +1217,9 @@ fn walker_ok(c: &Content, d: &Json, what: &str, file: &str, kind: Kind) -> R<Str
                 patrol_gait(&e.json)
             );
         }
+        if e.json.get("holds") != d.get("holds") {
+            bail!("{actor} patrols already, with another \"holds\": its schedule is one for all its placements");
+        }
     }
     Ok(name)
 }
@@ -1074,7 +1227,7 @@ fn walker_ok(c: &Content, d: &Json, what: &str, file: &str, kind: Kind) -> R<Str
 /// A patrol (`{ path, actor, placement, gait }`): a placed character walking one of the mod's paths at every hour,
 /// its actor's schedule made the walk.
 fn patrol_ok(c: &Content, d: &Json) -> R<String> {
-    only(d, &["path", "actor", "placement", "gait"], "a patrol")?;
+    only(d, &["path", "actor", "placement", "gait", "holds"], "a patrol")?;
     let path = str_field(d, "path").and_then(|p| c.decls.iter().find(|e| e.kind == Kind::Path && e.name == p));
     let Some(path) = path else {
         bail!("a patrol's \"path\" is a path's id that content.path gave, declared before it");
@@ -1087,6 +1240,9 @@ fn patrol_ok(c: &Content, d: &Json) -> R<String> {
     }
     if d.get("gait").is_some() && !matches!(str_field(d, "gait"), Some("walk" | "run")) {
         bail!("a patrol's \"gait\" is \"walk\" or \"run\"");
+    }
+    if d.get("holds").is_some_and(|h| h.as_bool().is_none()) {
+        bail!("a patrol's \"holds\" is true (in its hands) or false (out of sight)");
     }
     let file = path_files(&path.json).into_iter().next().unwrap_or_default();
     walker_ok(c, d, "a patrol", &file, Kind::Patrol)
@@ -1116,7 +1272,7 @@ fn schedule_ok(c: &Content, d: &Json) -> R<String> {
         if a.as_object().is_none() {
             bail!("a schedule's action {n} is {{ at, walk }} or {{ at, go, face, animation }}");
         }
-        only(a, &["at", "walk", "go", "face", "animation", "gait"], "a schedule's action")?;
+        only(a, &["at", "walk", "go", "face", "animation", "gait", "holds"], "a schedule's action")?;
         if a.get("walk").is_some() == a.get("go").is_some() {
             bail!("a schedule's action {n} has \"walk\" (a path) or \"go\" (a place), one of them");
         }
@@ -1157,6 +1313,9 @@ fn schedule_ok(c: &Content, d: &Json) -> R<String> {
         }
         if a.get("gait").is_some() && !matches!(str_field(a, "gait"), Some("walk" | "run")) {
             bail!("a schedule's action {n}: \"gait\" is \"walk\" or \"run\"");
+        }
+        if a.get("holds").is_some_and(|h| h.as_bool().is_none()) {
+            bail!("a schedule's action {n}: \"holds\" is true (in its hands) or false (out of sight)");
         }
         if list.len() == 1 {
             if a.get("at").is_some() {
@@ -1676,6 +1835,62 @@ mod tests {
         assert!(bad(&mut c, other).contains("is another mod's: a mod schedules its own and the game's"));
         let both = c.declare("path", br#"{"id": "Both", "map": "Village", "points": [[0, 0, 0], [4, 0, 0]]}"#).unwrap();
         assert!(bad(&mut c, patrol(&both, "")).starts_with("a patrol's path is of one age"));
+    }
+
+    #[test]
+    fn a_characters_name_what_it_holds_and_its_distances() {
+        let mut c = Content::new("a/b", "");
+        let bad = |c: &mut Content, more: &str| {
+            let def = format!(r#"{{"id": "Guard", "from": "Npc_Villager", {more}}}"#);
+            c.declare("actor", def.as_bytes()).unwrap_err().to_string()
+        };
+        let cases = [
+            (r#""name": true"#, "an actor's name"),
+            (r#""holds": "Obj_Lamp""#, "an actor's \"holds\" is { right, left }"),
+            (r#""holds": {"from": "Npc_Elder", "left": "Obj_Lamp"}"#, "an actor's \"holds\" is { right, left }"),
+            (r#""holds": {}"#, "an actor's \"holds\" is { right, left }"),
+            (r#""holds": {"right": "a lamp"}"#, "an actor's \"holds\": \"right\" is an actor's game name"),
+            (r#""holds": {"right": "Obj_M00000000_Lamp"}"#, "\"right\" is the game's actor or one of this mod's"),
+            (
+                r#""holds": {"right": "Obj_Lamp"}, "remove": ["EquipmentUserRef"]"#,
+                "changes its EquipmentUser component itself",
+            ),
+            (r#""range": 0"#, "an actor's \"range\" is a distance from 1 to 2000"),
+            (r#""range": {}"#, "an actor's \"range\" is a distance, or { active, drawn, loaded }"),
+            (r#""range": {"seen": 3}"#, "an actor's range"),
+            (r#""range": {"drawn": 200, "loaded": 100}"#, "its files are read (\"loaded\") before"),
+            (
+                r#""range": 200, "rows": {"ActorInfo": {"CalcRadius": 3}}"#,
+                "row has CalcRadius by \"range\" and by \"rows\"",
+            ),
+            (
+                r#""name": false, "rows": {"GameActorInfo": {"HasSpeakerName": true}}"#,
+                "row has HasSpeakerName by \"name\" and by \"rows\"",
+            ),
+            (
+                r#""add": [{"ref": "Hold", "file": "a.bgyml", "set": {"A": 1}}]"#,
+                "\"set\" changes the component of another",
+            ),
+        ];
+        for (more, why) in cases {
+            let said = bad(&mut c, more);
+            assert!(said.contains(why), "{more}: {said}");
+        }
+        let lamp = c.declare("actor", br#"{"id": "Lamp", "from": "Obj_Lamp"}"#).unwrap();
+        let def = format!(
+            r#"{{"id": "Guard", "from": "Npc_Villager", "name": {{"en": "Guard"}}, "range": {{"drawn": 150}},
+                "holds": {{"left": "{lamp}"}}, "add": [{{"ref": "Hold", "from": "Npc_Elder", "set": {{"A": 1}}}}]}}"#
+        );
+        c.declare("actor", def.as_bytes()).unwrap();
+        assert_eq!(range_of(&c.decls.last().unwrap().json), [None, Some(150.0), Some(250.0)]);
+        let e = c.declare("item", br#"{"id": "It", "from": "Obj_Gem", "holds": {"left": "Obj_Lamp"}}"#).unwrap_err();
+        assert!(e.to_string().contains("holds"), "{e}");
+        let place = |n: &str| {
+            format!(r#"{{"id": "P", "map": "M", "actor": "Obj_A", "position": [0, 0, 0], "createRange": {n}}}"#)
+        };
+        let e = c.declare("place", place("-1").as_bytes()).unwrap_err();
+        assert!(e.to_string().contains("\"createRange\" is how much farther away"), "{e}");
+        c.declare("place", place("150").as_bytes()).unwrap();
     }
 
     #[test]

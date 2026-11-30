@@ -15,14 +15,14 @@
 //! under the new actor's name, the change made there, and the copy's reference names the copy.
 //!
 //! **A spec.** Text, a line a fact: `longshot content pack 1` first, then `name <name>`, `from <actor>`, and lines
-//! `component <ref> <patch file>`, `add-file <ref> <member>`, `add-from <ref> <actor>`, `remove <ref>`,
-//! `tree <id> <spec file> <member>`, plus `model ...`, `game-model ...`, `skin-model <project>` and
+//! `component <ref> <patch file>`, `add-file <ref> <member>`, `add-from <ref> <actor>`, `component-from <ref> <actor>
+//! <patch file>`, `remove <ref>`, `tree <id> <spec file> <member>`, plus `model ...`, `game-model ...`, `skin-model <project>` and
 //! `skin <texture> <format> <file>` lines that other steps read. A line is at most 699 bytes (the rest is cut, as the
 //! C cut it: the stage writes none so long).
 //!
 //! **Reading the stage's files.** The builder reads what a spec names through a reader the caller gives (`rel` to
 //! bytes, `None` when there is none): a patch file by its path in the stage's folder, `"pack:<actor>"` that actor's
-//! pack (decompressed) for an `add-from`, and `"schema:ainb"` the player's game's tree schema for a tree that adds
+//! pack (decompressed) for an `add-from` or a `component-from`, and `"schema:ainb"` the player's game's tree schema for a tree that adds
 //! nodes ([`crate::ainb`]).
 //!
 //! The behaviour-tree lines (`tree`) are Phase 5's behaviour-tree calls: ported from C that never ran in the game.
@@ -346,6 +346,8 @@ enum LineKind {
     AddFile,
     /// `add-from <ref> <actor>`: that actor's component, copied from its pack.
     AddFrom,
+    /// `component-from <ref> <actor> <patch file>`: that actor's component, copied from its pack and changed.
+    ComponentFrom,
     /// `remove <ref>`: the reference set to "".
     Remove,
     /// `tree <id> <spec file> <member>`: a behaviour tree copied and changed.
@@ -359,7 +361,7 @@ struct Line {
     reference: String,
     /// The patch file, the member, the donor actor, the tree's spec file.
     arg: String,
-    /// A tree's member, the rest of its line.
+    /// A tree's member, or the patch file of another actor's component; the rest of its line.
     arg2: String,
 }
 
@@ -394,10 +396,11 @@ impl Spec {
     /// of 300 bytes or more, a reference of 80 or more. Other lines (`model ...`, `skin ...`) are passed over.
     #[must_use]
     pub fn parse(text: &[u8]) -> Option<Spec> {
-        const KINDS: [(&str, LineKind, usize); 5] = [
+        const KINDS: [(&str, LineKind, usize); 6] = [
             ("component ", LineKind::Component, 2),
             ("add-file ", LineKind::AddFile, 2),
             ("add-from ", LineKind::AddFrom, 2),
+            ("component-from ", LineKind::ComponentFrom, 3),
             ("remove ", LineKind::Remove, 1),
             ("tree ", LineKind::Tree, 3),
         ];
@@ -446,12 +449,12 @@ impl Spec {
         (!s.name.is_empty() && !s.from.is_empty()).then_some(s)
     }
 
-    /// The actors whose packs the spec copies components from (its `add-from` lines), each once, in order (each name
-    /// cut to 63 bytes).
+    /// The actors whose packs the spec copies components from (its `add-from` and `component-from` lines), each once,
+    /// in order (each name cut to 63 bytes).
     #[must_use]
     pub fn donors(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for l in self.lines.iter().filter(|l| l.kind == LineKind::AddFrom) {
+        for l in self.lines.iter().filter(|l| matches!(l.kind, LineKind::AddFrom | LineKind::ComponentFrom)) {
             let name = cut(&l.arg, NAME - 1);
             if !out.iter().any(|o| o == name) {
                 out.push(name.to_owned());
@@ -652,14 +655,18 @@ fn cut(s: &str, max: usize) -> &str {
 
 struct Build<'a> {
     base: &'a [u8],
-    /// The new actor's name.
-    name: &'a str,
+    /// What the copied files are named: the new actor's name.
+    name: String,
     puts: Vec<(String, Vec<u8>)>,
 }
 
 impl Build<'_> {
     fn put_index(&self, name: &str) -> Option<usize> {
         self.puts.iter().position(|(n, _)| n == name)
+    }
+    /// A member of the copied pack, else one copied into it from another actor's, read.
+    fn doc(&self, name: &str) -> Option<Document> {
+        member(self.base, name).or_else(|| Document::read(&self.puts[self.put_index(name)?].1).ok())
     }
     fn put_file(&mut self, name: &str, data: Vec<u8>) -> Result<(), PackError> {
         if self.put_index(name).is_some() {
@@ -717,12 +724,12 @@ fn walk_mut<'n>(n: Option<&'n mut Node>, parts: &[String]) -> Option<&'n mut Nod
     Some(n)
 }
 
-/// The parents' chain of a file in the pack, nearest first.
-fn chain_of(pack: &[u8], doc: &Document) -> Vec<Document> {
+/// The parents' chain of a file, nearest first, each found by its member's name.
+fn chain_of(find: &dyn Fn(&str) -> Option<Document>, doc: &Document) -> Vec<Document> {
     let mut out: Vec<Document> = Vec::new();
     let mut parent = str_of(root_child(doc, "$parent"));
     while out.len() < CHAIN {
-        let Some(d) = parent.as_deref().and_then(work_member).and_then(|m| member(pack, &m)) else { break };
+        let Some(d) = parent.as_deref().and_then(work_member).and_then(|m| find(&m)) else { break };
         parent = str_of(root_child(&d, "$parent"));
         out.push(d);
     }
@@ -818,7 +825,7 @@ fn patch_doc(b: &mut Build<'_>, doc: &mut Document, p: &Patch, what: &str, depth
     let nops = p.ops.len();
     // 0 to do, 1 done, 2 applied in a copy and its reference still to set
     let mut done = vec![0u8; nops];
-    let parents = chain_of(b.base, doc);
+    let parents = chain_of(&|m| b.doc(m), doc);
     let change = |op: &PatchOp, why: String| PackError::Change { what: what.to_owned(), path: op.path.clone(), why };
     for k in 0..nops {
         if done[k] != 0 {
@@ -863,7 +870,7 @@ fn patch_doc(b: &mut Build<'_>, doc: &mut Document, p: &Patch, what: &str, depth
         }
         // every op through the same file, made one patch of that file
         let names = work_member(&target).and_then(|m| {
-            let copy = renamed(&m, b.name)?;
+            let copy = renamed(&m, &b.name)?;
             let work = member_work(&copy)?;
             Some((m, copy, work))
         });
@@ -878,7 +885,7 @@ fn patch_doc(b: &mut Build<'_>, doc: &mut Document, p: &Patch, what: &str, depth
         let prior = b.put_index(&copy);
         let sub = match prior {
             Some(i) => Document::read(&b.puts[i].1).ok(),
-            None => member(b.base, &m),
+            None => b.doc(&m),
         };
         let Some(mut sub) = sub else {
             return Err(PackError::ThroughNotInPack {
@@ -1052,7 +1059,7 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
         version: src.version,
         root: Some(if in_place { src.root.unwrap_or(Node::Null) } else { Node::Dict(Dict::new()) }),
     };
-    let mut b = Build { base, name: &s.name, puts: Vec::new() };
+    let mut b = Build { base, name: s.name.clone(), puts: Vec::new() };
     // the Components dictionary, taken out of the document while the lines change it and put back after
     let mut had_components = false;
     let mut comps = Dict::new();
@@ -1101,6 +1108,37 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
                     })?;
                 copy_needs(&mut b, &donor, &from_member, 0)?;
                 (used, format!("?{from_member}"))
+            }
+            // the donor's file and what it needs, then a copy of it changed: the copies named for the component too,
+            // since the actor's own files of those types may have the actor's name
+            LineKind::ComponentFrom => {
+                let donor = read(&format!("pack:{}", l.arg))
+                    .ok_or_else(|| PackError::NoDonorPack { donor: l.arg.clone(), reference: l.reference.clone() })?;
+                let (from_member, used) =
+                    resolve_ref(&donor, &l.arg, &l.reference).filter(|(m, _)| !m.is_empty()).ok_or_else(|| {
+                        PackError::NoDonorComponent { donor: l.arg.clone(), reference: l.reference.clone() }
+                    })?;
+                copy_needs(&mut b, &donor, &from_member, 0)?;
+                let mut comp =
+                    b.doc(&from_member).ok_or_else(|| PackError::NotInDonor { member: from_member.clone() })?;
+                let p = match read(&l.arg2) {
+                    None => Err("cannot be read".to_owned()),
+                    Some(text) => Patch::parse(&text).map_err(|e| e.to_string()),
+                };
+                let p = p.map_err(|why| PackError::Changes { reference: used.clone(), why })?;
+                let own = format!("{}_{}", s.name, word_of(&used));
+                own.clone_into(&mut b.name);
+                let changed = patch_doc(&mut b, &mut comp, &p, &used, 0);
+                s.name.clone_into(&mut b.name);
+                changed?;
+                let name = renamed(&from_member, &own)
+                    .ok_or_else(|| PackError::NoType { actor: l.arg.clone(), member: from_member.clone() })?;
+                b.put_doc(&name, &comp)?;
+                let value = format!("?{name}");
+                if value.len() >= 420 {
+                    return Err(PackError::NameTooLong { name });
+                }
+                (used, value)
             }
             // the copied file, changed, under the new name
             LineKind::Component | LineKind::Tree => {
@@ -1192,7 +1230,7 @@ fn merge_under(dst: &mut Node, src: &Node) {
 
 /// A document merged over its parents' chain in the pack, its `"$parent"` left out.
 fn merge_chain(pack: &[u8], doc: &mut Document) {
-    let parents = chain_of(pack, doc);
+    let parents = chain_of(&|m| member(pack, m), doc);
     if let Some(root) = doc.root.as_mut() {
         for p in &parents {
             if let Some(pr) = &p.root {
@@ -1424,6 +1462,80 @@ mod tests {
             make(&base, b"longshot content pack 1\nname Obj_N\nfrom Obj_A\ncomponent Life p.json", &mut reader(files))
                 .unwrap();
         assert_eq!(component(&made, "Obj_N", "Life").unwrap().0.root.unwrap().get("Life"), Some(&Node::Int(7)));
+    }
+
+    #[test]
+    fn a_component_of_another_actors_is_copied_and_changed() {
+        // (the donor's: a file with a parent that names the file a change goes through, as the game's are)
+        let hold = "Component/Hold/Obj_B.game__component__Hold.bgyml";
+        let parent = "Component/Hold/Default.game__component__Hold.bgyml";
+        let table = "Component/Table/Hold.engine__component__Table.bgyml";
+        let donor = sarc::build(&[
+            (
+                "Actor/Obj_B.engine__actor__ActorParam.bgyml",
+                &file(dict(&[("Components", dict(&[("HoldRef", Node::string(&format!("?{hold}")))]))])),
+            ),
+            (
+                hold,
+                &file(dict(&[("$parent", Node::string(&member_work(parent).unwrap())), ("Bone", Node::string("R"))])),
+            ),
+            (parent, &file(dict(&[("TableRef", Node::string(&member_work(table).unwrap()))]))),
+            (
+                table,
+                &file(dict(&[(
+                    "List",
+                    Node::Array(vec![dict(&[("Key", Node::string("k")), ("Init", Node::string(""))])]),
+                )])),
+            ),
+        ])
+        .unwrap();
+        // (the copied actor has a table of its own name's, which is not to be taken for the donor's)
+        let base = sarc::put(
+            &base_pack(),
+            &[Put {
+                name: "Component/Table/Obj_N.engine__component__Table.bgyml",
+                data: &file(dict(&[("Own", Node::Int(1))])),
+                only_replace: false,
+            }],
+            PACK_MAX,
+        )
+        .unwrap()
+        .archive
+        .unwrap();
+        let mut files = HashMap::new();
+        files.insert("pack:Obj_B".to_owned(), donor);
+        files.insert(
+            "p.json".to_owned(),
+            br#"{"target": "x", "ops": [{"op": "set", "path": "TableRef/List/0/Init", "value": "Obj_Lamp"}]}"#.to_vec(),
+        );
+        let spec = b"longshot content pack 1\nname Obj_N\nfrom Obj_A\ncomponent-from Hold Obj_B p.json\n";
+        assert_eq!(donors(spec), ["Obj_B"]);
+        let made = make(&base, spec, &mut reader(files.clone())).unwrap();
+        let comps = read_member(&made, "Actor/Obj_N.engine__actor__ActorParam.bgyml");
+        let copy = "Component/Hold/Obj_N_Hold.game__component__Hold.bgyml";
+        assert_eq!(
+            comps.get("Components").and_then(|c| c.get("HoldRef")).and_then(Node::text),
+            Some(&*format!("?{copy}"))
+        );
+        assert_eq!(
+            read_member(&made, copy).get("TableRef").and_then(Node::text),
+            Some("Work/Component/Table/Obj_N_Hold.engine__component__Table.gyml")
+        );
+        let init = |m: &str| {
+            let list = read_member(&made, m);
+            list.get("List").and_then(Node::as_array).unwrap()[0].get("Init").and_then(Node::text).map(str::to_owned)
+        };
+        assert_eq!(init("Component/Table/Obj_N_Hold.engine__component__Table.bgyml").as_deref(), Some("Obj_Lamp"));
+        assert_eq!(init(table).as_deref(), Some(""), "the donor's own file as it is");
+        assert_eq!(
+            read_member(&made, "Component/Table/Obj_N.engine__component__Table.bgyml").get("Own"),
+            Some(&Node::Int(1))
+        );
+        let nothing = b"longshot content pack 1\nname Obj_N\nfrom Obj_A\ncomponent-from Nope Obj_B p.json\n";
+        assert_eq!(
+            make(&base, nothing, &mut reader(files)).unwrap_err().code(),
+            PackError::NoDonorComponent { donor: String::new(), reference: String::new() }.code()
+        );
     }
 
     #[test]

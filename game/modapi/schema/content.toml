@@ -30,8 +30,23 @@ export interface ContentComponents {
   readonly [component: string]: { readonly [path: string]: Value | ContentRelative | undefined } | undefined;
 }
 /** A component the copy gets that it did not have: a component file of its pack (`file`), or another actor's
- *  component of that reference, copied with the files it needs (`from`). */
-export type ContentAdd = { readonly ref: string; readonly file: string } | { readonly ref: string; readonly from: string };
+ *  component of that reference, copied with the files it needs (`from`), with values of it changed (`set`: paths and
+ *  values, as `components` takes them). */
+export type ContentAdd = { readonly ref: string; readonly file: string }
+  | { readonly ref: string; readonly from: string; readonly set?: { readonly [path: string]: Value | ContentRelative | undefined } };
+/** What an actor holds: an actor in each hand (the game's, as `Npc_Equipment_011`, or one this mod's `actor()` gave), or
+ *  all another of the game's actors holds and wears (`from`), as that one does. */
+export type ContentHolds = { readonly right?: string; readonly left?: string } | { readonly from: string };
+/** How far from the player things happen to an actor, in the map's units: one distance for all of them, or each by
+ *  itself (a person of the game's: active and drawn within 80, loaded within 180). */
+export type ContentRange = number | {
+  /** Within this it lives: it moves, plays its animations and keeps its hours. */
+  readonly active?: number;
+  /** Within this it is drawn. */
+  readonly drawn?: number;
+  /** Within this its files are read: `drawn` and 100 when left out. */
+  readonly loaded?: number;
+};
 /** Changes of the copied actor's rows in the game's actor tables (`ActorInfo`, `GameActorInfo`, `PouchActorInfo`):
  *  paths inside its row and their values. */
 export type ContentRows = { readonly [table: string]: { readonly [path: string]: Value } };
@@ -60,6 +75,13 @@ export type ContentActor = {
    *  (`order: "first"`, when left out) or after them (`"last"`): an animation named as one the actor plays already can
    *  take its place, and one it has no clip of is played (docs/modding/assets.md#animations). */
   readonly animations?: readonly ContentAnimation[];
+  /** Its name where it speaks: the name over its texts. `false`: none. Left out, as the copied actor: none of its own
+   *  where that one has a name of its own. */
+  readonly name?: ContentLocalized | false;
+  /** What it holds (docs/modding/content.md#what-a-character-holds). */
+  readonly holds?: ContentHolds;
+  /** How far from the player it lives and is drawn. */
+  readonly range?: ContentRange;
 };
 /** An animation file an actor gets: a file of the mod's (`.anim.bfres`, as `Longshot.exe mod anim` makes them from glTF, or
  *  `.anim.bfres.zs`); one of the game's by name (`game`: `Model/<name>.anim.bfres.zs`); or every one of another game
@@ -109,7 +131,7 @@ export type ContentTree = {
   /** Its changes, in order (at most 256), after its new nodes are added: they may name them by their ids. */
   readonly patch?: readonly ContentTreeChange[];
 };
-export type ContentItem = ContentActor & {
+export type ContentItem = Omit<ContentActor, "name" | "holds" | "range"> & {
   readonly name?: ContentLocalized;
   readonly description?: ContentLocalized;
   /** The get box's line when Link gets it (its `_GetMessage`): its name when left out. */
@@ -151,6 +173,8 @@ export type ContentPlace = {
   readonly age?: "child" | "adult" | "both";
   /** The map's file of dynamic placements (when left out) or of static ones. */
   readonly layer?: "dynamic" | "static";
+  /** How much farther from the player than others of its actor it is made, in the map's units (0 to 2000). */
+  readonly createRange?: number;
 };
 export type ContentChange = {
   /** The placement's map file, as `read.placements` gives it: `Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml.zs`. */
@@ -204,6 +228,9 @@ export type ContentPatrol = {
   /** `"walk"` (when left out): the actor's own walk. `"run"`: its run, refused for an actor with no run animation
    *  (most of the game's villagers). */
   readonly gait?: "walk" | "run";
+  /** What it holds is in its hands (`true`) or out of sight (`false`). Left out: in its hands for an actor of this mod's
+   *  given something to hold; as the game has it for the others. */
+  readonly holds?: boolean;
 };
 /** One action of a schedule: a path walked (`walk`) or a place gone to (`go`), from `at` until the next action's. */
 export type ContentScheduleAction = {
@@ -213,6 +240,8 @@ export type ContentScheduleAction = {
   /** `"walk"` (when left out) or `"run"`: how it walks the path, or goes to the place. A run is refused for an actor
    *  with no run animation (most of the game's villagers). */
   readonly gait?: "walk" | "run";
+  /** What it holds meanwhile is in its hands (`true`) or out of sight (`false`), as a patrol's. */
+  readonly holds?: boolean;
 } & (
   | { /** The path walked: `path()`'s result, of the schedule's map and age. A schedule walks one path. */
       readonly walk: string }
@@ -253,6 +282,10 @@ export type ContentActorChange = {
   readonly rows?: ContentRows;
   /** Animation files it gets (at most 8): the mod's, the game's or another game actor's, as `actor()`'s. */
   readonly animations?: readonly ContentAnimation[];
+  /** What it holds, in place of what it held. */
+  readonly holds?: ContentHolds;
+  /** How far from the player it lives and is drawn. */
+  readonly range?: ContentRange;
 };
 export type ContentFlag = {
   /** The mod's own name for it: a letter, then letters and digits, at most 24. A `bool64` flag's is the id of one of the
@@ -376,16 +409,17 @@ returns = { type = "string", doc = "The item's game name, such as `Obj_M1a2b3c4d
 
 [[function]]
 name = "actor"
-features = ["content.actor.gameAnimations"]
+features = ["content.actor.gameAnimations", "content.actor.character"]
 since = "0.1"
 permission = "content.add"
 contexts = ["content"]
 doc = """A new actor (an enemy, a character, an object): a copy of an existing actor's pack (`from`) under a new name, \
 with the component parameters, table rows and model the mod changes, or the copied model with the mod's images as its \
 textures (`skin`). Its behaviour is the actor it copies. `animations` gives it animation files: the mod's own, or the \
-game's (`content.actor.gameAnimations`: `{ game }` one of them, `{ from }` another game actor's)."""
+game's (`content.actor.gameAnimations`: `{ game }` one of them, `{ from }` another game actor's). A character's `name`, \
+what it `holds` and how far away it lives (`range`) are `content.actor.character`'s."""
 params = [
-  { name = "def", type = "value", doc = "The actor: `{ id, from, params?, rows?, model?, skin?, animations?, components?, add?, remove?, scripts? }` (docs/modding/content.md#actors)" },
+  { name = "def", type = "value", doc = "The actor: `{ id, from, name?, holds?, range?, params?, rows?, model?, skin?, animations?, components?, add?, remove?, scripts? }` (docs/modding/content.md#actors)" },
 ]
 ts = "actor(def: ContentActor): string"
 returns = { type = "string", doc = "The actor's game name, such as `Enemy_M1a2b3c4d_RedOctorok`." }
@@ -433,7 +467,7 @@ doc = """An actor placed in a map: the game's own or the mod's, at a position, w
 parameters, under a placement id made of the mod's id. A check (`items.checked`) of it names that id."""
 params = [
   { name = "def", type = "value", doc = """The placement: `{ id, map, actor, position, rotation?, scale?, params?, age?, \
-layer? }` (docs/modding/content.md#placements)""" },
+layer?, createRange? }` (docs/modding/content.md#placements)""" },
 ]
 ts = "place(def: ContentPlace): string"
 returns = { type = "string", doc = "The placement id, `0x` and 16 hex digits (the child's, when it is placed for both ages)." }
@@ -467,7 +501,7 @@ placement. Two mods changing one place of one actor (a component's path, a row's
 log and on both mods' lines; the one lower in the list is used. One `changeActor` an actor a mod; a mod's own actor is \
 changed in its `actor()`."""
 params = [
-  { name = "def", type = "value", doc = """The change: `{ actor, model?, skin?, components?, add?, remove?, rows?, animations? }` \
+  { name = "def", type = "value", doc = """The change: `{ actor, model?, skin?, components?, add?, remove?, rows?, animations?, holds?, range? }` \
 (docs/modding/content.md#changing-the-games-actors)""" },
 ]
 ts = "changeActor(def: ContentActorChange): string"
@@ -594,7 +628,7 @@ game placement the map's file does not have, one that is another actor's, or an 
 error at the start: the mod's content is not added (docs/modding/content.md#paths-and-patrols). **Preview**: a game \
 run has confirmed a game character's patrol; a mod's own actor's is yet to be seen."""
 params = [
-  { name = "def", type = "value", doc = "The patrol: `{ path, actor, placement, gait? }` (docs/modding/content.md#paths-and-patrols)" },
+  { name = "def", type = "value", doc = "The patrol: `{ path, actor, placement, gait?, holds? }` (docs/modding/content.md#paths-and-patrols)" },
 ]
 ts = "patrol(def: ContentPatrol): string"
 returns = { type = "string", doc = "The placement's id, `0x` and 16 hex digits." }

@@ -130,9 +130,48 @@ change is its parameters, its table rows and its model:
 - **`model`**: a model of yours (below), in place of the copied one.
 - **`skin`**: images of yours in place of textures of the copied model, and **`animations`**: animation files it gets, yours
   or the game's own: a character's that has no walk, say, from one that does ([Assets](assets.md#the-games-own-animations)).
+- **`name`**, **`holds`** and **`range`**: a character's, [below](#characters).
 
 It behaves as what it copies, unless you give it a behaviour of your own: a [scripted component](behaviour.md) (`scripts`)
 or a changed copy of its [behaviour tree](behaviour.md#trees), [new nodes](behaviour.md#new-nodes) and all.
+
+### Characters
+
+```ts
+const guard = actor({
+  id: "Guard",
+  from: "Npc_SomeVillager",
+  name: { en: "Guard", fr: "Garde" },            // over its texts; false: no name
+  holds: { right: "Npc_Equipment_003" },         // an actor in a hand
+  range: 120,                                    // lives and is drawn within 120 of the player
+  animations: [{ from: "Npc_SomeGuard" }],       // the clips its body lacks
+});
+```
+
+**A name** is the one shown over the character's texts, in every language you give
+([texts](#texts)). The game shows the text `<actor>_Name` of `ActorMsg/Npc.msbt` for the actor its ActorInfo row's
+`ActorName` says, when its GameActorInfo row has `HasSpeakerName`; `name` writes the three, and `false` takes the last
+away. A copy of a character that has a name has none of that name's text, so say its name, or `false`.
+
+#### What a character holds
+
+`holds: { right, left }` puts an actor into a hand (or both): one of the game's `Npc_Equipment_...` (its people's spears,
+brooms, buckets and lamps), or your own copy of one with a model of yours. `holds: { from }` takes all that another of the game's
+characters holds and wears, where that one has it (a mask on its head, two tools). It is the character's `EquipmentUser`
+component, another actor's copied into its pack, so not with a change of that component in the same `actor()`.
+
+The hands are the bones `Weapon_R` and `Weapon_L`, which the body's model must have (the game's people's have). What a
+character does with what it holds is its schedule's: a [patrol](#a-patrol) or a [schedule](#a-schedule) keeps it in its hands, or puts it
+out of sight with `holds: false`. A game character with something of its own that you give a patrol wants `holds: true`,
+since your walk takes the place of the action that said so.
+
+#### How far away
+
+A person of the game's lives and is drawn within 80 of the player (the map's units), and its files are read within 180.
+Past that it is not there: it does not walk, and stands at its place when the player comes near. `range` changes that for every one
+of the actor: one distance for living and being drawn (its files read 100 sooner), or `{ active, drawn, loaded }`. A single
+placement is made farther away with `place({ createRange })`. Each actor that lives is work in every frame: widen the
+few a scene needs.
 
 ### Changing the game's actors
 
@@ -150,8 +189,8 @@ changeActor({
 ```
 
 It takes `model` (yours, or a game model's: `modelOf`), `skin`, `components`, `add`, `remove`, `rows` (the actor's own
-rows in `ActorInfo`, `GameActorInfo` and `PouchActorInfo`: set where the row has the path) and `animations`, as `actor()`
-does; not `scripts` and not `id` (it is the game's actor, under its own name). Its pack is your copy of the game's actor's
+rows in `ActorInfo`, `GameActorInfo` and `PouchActorInfo`: set where the row has the path), `animations`, `holds` and
+`range`, as `actor()` does; not `scripts` and not `id` (it is the game's actor, under its own name). Its pack is your copy of the game's actor's
 pack, changed in place: its own ActorParam with the references you change, its component files with your changes. One
 `changeActor` an actor a mod; your own actors are changed in their `actor()`. It is `changeActor`, not `change.actor`:
 `change` is the function that changes a placement.
@@ -332,7 +371,8 @@ const id = place({
 
 An actor placed in one of the game's maps (`Banc/<map>/<map>_<Child|Adult>_<Dynamic|Static>.bcett.byml.zs`; `layer:
 "static"` for the static file). `params` is the placement's own parameters (its `Dynamic`: a pot's drop, a chest's
-contents). Its id is made of your mod's id, the map's file and your id, so it is the same every session; `items.checked`
+contents), and `createRange` makes it that much farther from the player than the game would
+([how far away](#how-far-away)). Its id is made of your mod's id, the map's file and your id, so it is the same every session; `items.checked`
 names it as `<map>/<its id without 0x>` when the game saves it as a check. **New maps** are not possible: a map is terrain,
 baked collision and lighting nobody can make yet.
 
@@ -456,6 +496,7 @@ played. The game counts a wait in frames, 30 to a second.
 | `actor` | the actor that is placed there: the game's, or [your own](#your-own-actors-and-placements) | (required) |
 | `placement` | that actor's placement in the path's map: its id, 16 hex digits | (required) |
 | `gait` | `"walk"` or `"run"` | `"walk"`: the actor's own walk |
+| `holds` | what it [holds](#what-a-character-holds) is in its hands (`true`) or out of sight (`false`) | in its hands, for your own actor given something to hold; else the game's way |
 
 **Not every character can run.** A run plays the actor's own run animation, and many of the game's people have
 none: of the five Hylian bodies looked at (`ML`, `MN`, `MO`, `WN`, `WX`) only `MN` has one; the dogs and cuccos do.
@@ -512,6 +553,7 @@ a walk).
 | `face` | the way it stands at the place, in degrees about y | as it arrived |
 | `animation` | what it does at the place: the actor's own name for an animation | it stands |
 | `gait` | `"walk"` or `"run"`: how it walks the path or goes to the place | `"walk"` |
+| `holds` | what it [holds](#what-a-character-holds) is in its hands (`true`) or out of sight (`false`) | as a patrol's |
 
 It returns the placement's id. What it makes, beside what a patrol makes:
 

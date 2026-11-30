@@ -408,6 +408,7 @@ fn apply_place(doc: &mut Document, op: &PatchOp) -> Result<(), Why> {
                 floats(&mut a, key);
             }
             let d = a.as_dict_mut().ok_or(WRONG)?;
+            float_at(d, "ExtraCreateRadius");
             // (the game's SRTHash is a uint: a JSON whole number reads as an int, or past 2^31 as an int64)
             if let Some(srt) = d.get_mut("SRTHash") {
                 match *srt {

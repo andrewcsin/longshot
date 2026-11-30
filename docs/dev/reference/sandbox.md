@@ -79,7 +79,8 @@ Everything not listed is denied, for reading as well as writing. The player's fo
 **roots**, on both systems: no Landlock rule and no ACL names them. The game opens a file as any program does; when
 the system refuses it, the game's file layer asks the builder, which opens the file as the player under the roots'
 rules and hands the game the descriptor or handle (`build_core::files_rules`; Linux: [the files slot](#the-files-slot),
-Windows: [below](#windows)). Reads and writes on it are then the game's own: only the open goes through the builder.
+Windows: [below](#windows)). Reads and writes on it are then the game's own: only the open, and a make, remove, rename
+or truncate (which the builder does itself), go through the builder.
 
 One list for both systems (`files_rules`' `GAME_SUBDIRS`, `USER_SUBDIRS`, `DIAGNOSTICS` and `STAND_IN`, made into roots
 by `build_core::sandbox_linux::served_roots` and `build_core::sandbox_windows::plan`). Paths are in `/` form; on Windows
@@ -102,7 +103,7 @@ the same with `\`.
 | the NFC tags (`LONGSHOT_NFC_DIR`; `~/.local/share/longshot/nfc`, `%LOCALAPPDATA%\Longshot\nfc`) | write | |
 | the folders of diagnostic switches (`RX_VK_SHOTS`, `HOS_PROFILE_DIR`, `HOS_SHADER_DUMP`, `RX_VK_DUMP`, `RX_VK_HANG_DUMP`, and the folder of a file switch such as `RX_VK_FRAME_LOG`'s: `files_rules` `SWITCH_DIRS`, `SWITCH_FILES`) | write | never the home, the root or a system folder; a player's `longshot_env.txt` names no path |
 
-No written root is at or above the game folder or holds the program's files, whatever named it (the log says
+No written root is at or above the game folder or holds the program's files, whatever named it (the log says why,
 `sandbox: not written: ...`): the game folder itself is written nowhere. A root inside a written one is none of its own.
 The source mods' store (the builder cache's `mods/`) has no switch naming it yet, so a confined game cannot read a
 source mod there. `tests/test_sandbox_profile.py` and `tests/test_sandbox_save_folders.py` hold the list to the code.
@@ -110,13 +111,16 @@ source mod there. `tests/test_sandbox_profile.py` and `tests/test_sandbox_save_f
 **What the fence still grants** is what the system's libraries open themselves: the game's code does not open these,
 the libraries it loads do, and no layer of the game's reaches their calls.
 
-- **Linux** (Landlock rules, `build_core::sandbox_linux::rules`): the system read and run (`/usr`, `/lib*`, `/bin`,
-  `/opt`, `/nix/store`, Flatpak's `/app`, Steam's `/run/host` and `/run/pressure-vessel`; `/etc`, `/sys`, `/run/udev`
-  and `/proc` read); the program's own files, each alone (`Input::program_files`: the executable and the shared objects
-  `ld.so` and `dlopen` map, never their folder); the Vulkan drivers' and layers' files and folders, MangoHud's and
-  vkBasalt's settings, `LD_LIBRARY_PATH` and `LD_PRELOAD`, X11's and PulseAudio's cookies, PipeWire's and ALSA's
-  settings, `~/.drirc`, DLSS's runtime (`~/.local/share/longshot/ngx`, `RX_VK_DLSS_DIR`) and Steam's runtime
-  (`Input::lib_read`); written: Steam's Fossilize dumps (`Input::lib_write`), the private `TMPDIR`
+- **Linux** (Landlock rules, `build_core::sandbox_linux::rules`): the system read and run (`/usr`, `/bin`, `/sbin`,
+  `/lib*`, `/opt`, `/nix/store`, `/gnu/store`, `/run/current-system`, `/run/opengl-driver*`, Flatpak's `/app` and
+  `/var/lib/flatpak`, `/snap`, Steam's `/run/host` and `/run/pressure-vessel`); `/etc`, `/var/cache/fontconfig`,
+  `/sys` and `/run/udev` read; `/proc` read, and written where the kernel lets your user (a thread's name); the
+  program's own files, each alone (`Input::program_files`: the executable and the shared objects `ld.so` and `dlopen`
+  map, never their folder); the user's Vulkan layers and drivers (`~/.local/share/vulkan`, `~/.config/vulkan`) and the
+  folders of their libraries, MangoHud's and vkBasalt's settings, `LD_LIBRARY_PATH` and `LD_PRELOAD`, X11's and
+  PulseAudio's cookies, PipeWire's and ALSA's settings, `~/.drirc`, DLSS's `~/.local/share/longshot/ngx`; and
+  `Input::lib_read`: `RX_VK_DLSS_DIR` when it holds DLSS's runtime, the Vulkan files the `VK_*` variables name and
+  Steam's runtime folders; written: Steam's Fossilize dumps (`Input::lib_write`), the private `TMPDIR`
   (`/tmp/longshot-<uid>`), `/dev/shm` under Steam, and the drivers' shader caches: Mesa's and NVIDIA's of the game's own
   (`~/.cache/longshot/mesa`, `~/.cache/longshot/nvidia`, which the builder names in `MESA_SHADER_CACHE_DIR` and
   `__GL_SHADER_DISK_CACHE_PATH` when neither you nor Steam named one, `build_core::driver_caches`; else the one named),
@@ -159,7 +163,7 @@ performance summaries are the builder's, over the channel; its clipboard is its 
 ## What stays open
 
 Landlock grew with the kernel. On an older one the game is still confined, with these left open or served another way
-(the log lists the ones that apply; `host/sandbox_plan.h` `sbx_abi_open`):
+(the log lists what stays open on its kernel; `host/sandbox_plan.h` `sbx_abi_open`):
 
 | Landlock ABI (kernel) | What it adds | Before it |
 |---|---|---|
@@ -360,7 +364,6 @@ the builder then trusts: each op holds what it is given to its own rule.
   opens Valve's real pads beside Steam Input's stand-ins for their motion (`host/steam_pads.h`'s rule, ported). Linux:
   the game's end of a `SOCK_SEQPACKET` pair in `LONGSHOT_PADS_FD`; Windows: a pipe of the builder's ([below](#windows)).
   A run the builder did not confine reads its pads itself and has no Steam Deck sensors (the builder's
-
   reader serves a confined game alone; the log says so once when Motion controls want them).
 - **The Steam Deck's own sensors** (Linux): started from Steam, SDL opens only Steam Input's stand-in pad, which has
   none, and keeps the Deck's controls on Steam's ignore list. While the game asks (its Motion controls on and no pad
@@ -557,7 +560,7 @@ player's folders. It opens a file as any program does; when Windows refuses the 
 game's one file layer (`host/hos_file_windows.c`) asks the builder on its files connection (`game_builder_file`, `builder_link/files.rs`), which opens
 the file as the player, checks it, and duplicates the handle into the game (`build_core::files_windows`, its rules
 `build_core::files_rules` and their Windows front, `files_rules::windows`). Reads and writes on that handle are the game's own, at full
-speed: only the open goes through the builder, once per file. So the game folder, the user folder and a profile's may
+speed: only the open (once per file), and a make, remove or rename (which the builder does itself), go through the builder. So the game folder, the user folder and a profile's may
 be on any drive the player can use: NTFS whose permissions the account may not change, FAT32 and exFAT, a USB stick.
 
 A path is matched against the roots with ASCII letters alone folded (`build_core::files_rules::windows::under`,
@@ -748,11 +751,11 @@ and leaves something broken (a pad, a driver's cache) is what `HOS_SANDBOX=0` is
   systems: a root, made before the start), and to [the roots' table](#files). A folder outside them (a cache every
   game folder shares, as the shader store): a field of `build_core::sandbox_linux::Input` and of the Windows plan's
   input, found as the code that writes it finds it, a root. A file at the top of a folder the game does not write: a
-  file root written in place (Linux `writable_files`, Windows `Access::FileWrite`; its stand-in its own), made first if
-  missing. A folder a library the game loads opens itself: a rule (`Input::lib_read`, `lib_write`) or, on Windows, an
+  file root written in place (`files_rules::USER_FILES` for the user folder's; its stand-in its own), made first when
+  an empty one reads right (the items journal), else left to the game to make by its stand-in's move (`mouse_sens.txt`,
+  which an empty file would read as a sensitivity of 0). A folder a library the game loads opens itself: a rule (`Input::lib_read`, `lib_write`) or, on Windows, an
   ACL. A device: its class in `DEV_DIRS` (`build_core::sandbox_linux`), never a whole `/dev`. A socket: only a server
   the game needs, never a bus.
-
 - Something new that needs the network, the desktop or a device: a new op of the builder's, with its own limits, never
   a hole in the sandbox; a device's reader is the builder's (`build_core::pads`, `build_core::deck_imu`), its readings
   on a slot. A local integration (another program's IPC, as Discord's) is a system mod over `longshot/ipc`, the

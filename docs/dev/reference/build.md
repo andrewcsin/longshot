@@ -438,8 +438,9 @@ nothing else and nobody else.
 
 Beside the channel the confined game has **slots**, connections of their own the builder made before the start and
 serves on threads of its own (the game's client `builder_link/slots.rs`; [the sandbox](sandbox.md#what-the-builder-does-for-the-game)).
-Each speaks the same frames, one message a datagram (Linux) or a pipe message (Windows), opening with a greeting (type 1)
-that says what the builder serves there:
+Each speaks the same frames, one message a datagram (Linux) or a pipe message (Windows; the channel's two pipes are
+byte streams). Each slot but the channel opens with a greeting (type 1) that says what the builder serves there; the
+channel opens with `hello`:
 
 | Slot | What it carries | Linux | Windows |
 |---|---|---|---|
@@ -448,9 +449,9 @@ that says what the builder serves there:
 | pads | the controllers: a bounded snapshot each poll, motion and rumble commands (type 12, `build_core::pads`) | `LONGSHOT_PADS_FD`, a `SOCK_SEQPACKET` pair | the second pipe (`PADS_SLOT`) |
 | files | the player's files opened under the roots (type 13, `build_core::files_rules`; [the files slot](sandbox.md#the-files-slot)) | `LONGSHOT_FILES_FD`, a `SOCK_SEQPACKET` pair, a descriptor beside an `OPEN`'s or `LIST`'s reply | the third pipe (`FILES_SLOT`), a handle duplicated into the game |
 
-A pads or files connection that dropped is made again by the channel's `reconnect`, at most 64 a slot a run. These ends
-and the crash block are all the game is handed in its environment: everything else the builder decided is in `hello`'s
-`start` (below).
+A pads or files connection that dropped is made again by the channel's `reconnect`, at most 64 a slot a run. Of the sandbox's
+own decisions, only these ends, the crash block and on Windows `LONGSHOT_NUP_HANDLE` are in the environment: the rest
+is in `hello`'s `start` (below).
 
 **Everything on it may be forged**: the game runs mod code, some native. So only typed ops, nothing generic (no
 fetching a URL, no adding a source), and trust is never granted over it: an op that needs the player's yes asks in a
@@ -496,7 +497,7 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
 
   | Op | `args` | What the builder does | Answer, refusals |
   |---|---|---|---|
-  | `hello` | `v`, `stamp` | the first request ([above](#the-games-channel-to-its-builder)) | `v`, `builder`, `ops`, `start` |
+  | `hello` | none: `v` and `stamp` are keys of the request itself | the first request ([above](#the-games-channel-to-its-builder)) | `v`, `builder`, `ops`, `start`; `refused` for another builder's stamp, or none, in `play` |
   | `profile` | none | | the folder, `name`, `color`, `version`, `game`, `start_slot`, `upscalers`, `mods` |
   | `set_mods` | `mods`, a list of `{id, on}` | changes the order of the profile's mod entries and each one's `on`, nothing else: every other key of an entry (`granted`, `version`, `hash`, `path`, ...) stays as it is whatever the request carries; never touches `trust.json`; under the profile's edit lock | `not_found` for a mod not in the profile (adding one is an install); `busy` while the lock is held |
   | `restart` | `build`, true or false | notes it; the game then exits normally and the builder starts it again ([as above](#building-again-for-the-game)) | `build`: whether it builds first |

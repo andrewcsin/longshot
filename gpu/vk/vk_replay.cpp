@@ -64,6 +64,7 @@
 #include "longshot_env.h"
 #endif
 #include "vk_programs.h"
+#include "parse_cache.h"   // (the 600-present line of the stages kept by their bytes)
 #include "readback_late.h"
 #include "cxx_escape.h"   // (the replay's threads: their exceptions said, a start that fails at the commit limit stops as out of memory)
 #include "hold_gpu.h"   // (longshot: sync_watch's rule for queues stopped past hold_ms)
@@ -4760,11 +4761,23 @@ void log_slow_frame() {
 
 uint64_t made_ring[32];
 int64_t made_ring_present = 0;
+/// (longshot, every 600 presents when it moved) the lowered stages kept by their bytes (parse_cache.h): how many stages a
+/// program read took as they were, how many were parsed and lowered, and what the cache holds
+void parse_cache_log() {
+    static int64_t last_hits, last_misses;
+    const ParseCache::Stats s = live_parse_cache().stats();
+    if (s.hits == last_hits && s.misses == last_misses) return;
+    logf("vk: stages kept by their bytes: since the last line %lld taken as they were, %lld parsed and lowered (%lld and %lld in "
+         "all); %zu kept, %.1f of %.0f MB, %lld let go for room, %lld too large to keep",
+         (long long)(s.hits - last_hits), (long long)(s.misses - last_misses), (long long)s.hits, (long long)s.misses, s.entries,
+         s.bytes / 1048576.0, s.budget / 1048576.0, (long long)s.evicted, (long long)s.too_large);
+    last_hits = s.hits, last_misses = s.misses;
+}
 void log_frame_stats() {
     log_slow_frame();
     made_ring[presents % 32] = texture_made();
     made_ring_present = presents;
-    if (presents % 600 == 0) programs_census_log("play");
+    if (presents % 600 == 0) programs_census_log("play"), parse_cache_log();
     if (++fps_n == 120) {
         const auto now = std::chrono::steady_clock::now();
         const double secs = std::chrono::duration<double>(now - fps_t).count();

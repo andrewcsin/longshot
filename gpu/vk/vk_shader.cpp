@@ -58,6 +58,7 @@
 #include "vk_paths.h"
 #include "vk_internal.h"
 #include "flat_map.h"
+#include "parse_cache.h"   // (read_live_code: the lowered stages by their bytes)
 #include "vk_jobs.h"
 #include "vk_draw.h"
 #include "vk_progcache.h"
@@ -202,11 +203,27 @@ Code read_code(const nvn_stage_data& sd) {
 
 using SharedCode = std::shared_ptr<const Code>;
 
-// The serial owns its lowered stages. This lookup keeps up to 2 MiB of code bytes to
-// recognize recent duplicates, and a weak reference so it cannot retain the lowered code.
+// The serial owns its lowered stages. (longshot) They are kept by their bytes too (parse_cache.h), within a budget, so a
+// new serial of code lowered before (the game's programs made again after a load) takes them as they are.
+// RX_VK_PARSE_CACHE=0: only the ring below, as before. It keeps up to 2 MiB of code bytes to recognize recent
+// duplicates, and a weak reference so it cannot retain the lowered code.
 SharedCode read_live_code(const nvn_stage_data& sd) {
     StageBytes bytes;
     if (!read_stage_bytes(sd, bytes)) return {};
+    static const bool dump_native = getenv("RX_VK_DUMP_NATIVE") != nullptr;
+    static const bool by_bytes = env_on_or("RX_VK_PARSE_CACHE", 1);
+    if (by_bytes && !dump_native) {   // (a native dump is written by the parse: each one parsed, as before)
+        ParseCache& cache = live_parse_cache();
+        const uint32_t variant = dev.native_mma;   // (all else parse_code reads is the bytes, or read once a run)
+        if (auto kept = cache.find(bytes.key, variant, bytes.control.data(), kControlSize, bytes.area.data(), bytes.area.size()))
+            return std::static_pointer_cast<const Code>(kept);
+        Code code = parse_code(bytes.control.data(), bytes.area, bytes.key);
+        if (!code.ok) return {};
+        auto lowered = std::make_shared<const Code>(std::move(code));
+        const size_t held = sizeof(Code) + lowered->code.size() * sizeof(uint64_t) + lowered->c1.size() + lowered->why.size();
+        return std::static_pointer_cast<const Code>(cache.insert(bytes.key, variant, bytes.control.data(), kControlSize,
+                                                                 std::move(bytes.area), std::move(lowered), held));
+    }
     struct Slot {
         StageBytes bytes;
         bool native_mma = false;
@@ -214,7 +231,6 @@ SharedCode read_live_code(const nvn_stage_data& sd) {
     };
     static std::array<Slot, 32> recent;
     auto& slot = recent[bytes.key % recent.size()];
-    static const bool dump_native = getenv("RX_VK_DUMP_NATIVE") != nullptr;
     const bool reuse = !dump_native && bytes.area.size() <= (64u << 10);
     if (reuse && slot.bytes.key == bytes.key && slot.native_mma == dev.native_mma) {
         if (auto lowered = slot.lowered.lock(); lowered && slot.bytes.control == bytes.control && slot.bytes.area == bytes.area)

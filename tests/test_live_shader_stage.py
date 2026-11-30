@@ -1,4 +1,12 @@
-"""Exercise the renderer's first-use stage reads with synthetic guest pages and a counting lowerer."""
+"""Exercise the renderer's first-use stage reads with synthetic guest pages and a counting lowerer.
+
+read_live_code is cut from gpu/vk/vk_shader.cpp and run twice: with the lowered stages kept by their bytes (parse_cache.h,
+the default), where a stage lowered before is taken again whatever owns it and however its key collides, and with
+RX_VK_PARSE_CACHE=0, where only the ring of recent stages still in use answers, as before. Then with RX_VK_DUMP_NATIVE set,
+where every stage is lowered (the dump is written by the lowering).
+
+    python -I -B tests/test_live_shader_stage.py --cxx clang++
+"""
 import argparse
 import os
 from pathlib import Path
@@ -20,11 +28,19 @@ FIXTURE = r'''
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
+#include "parse_cache.h"
+#include "compat/longshot_env.h"
+using mkwvk::ParseCache;
+using mkwvk::live_parse_cache;
 
 constexpr uint32_t kControlSize = 216;
-struct Code { bool ok = false; uint64_t key = 0; uint8_t source_byte = 0; };
+struct Code {
+    bool ok = false; uint64_t key = 0; uint8_t source_byte = 0;
+    std::vector<uint64_t> code; std::vector<uint8_t> c1; std::string why;   // (what an entry kept by its bytes holds)
+};
 struct nvn_stage_data { uint64_t control, data; };
 struct GuestProgram { uint64_t serial; uint32_t nstage; nvn_stage_data sd[6]; };
 struct NvnState { GuestProgram prog; };
@@ -51,7 +67,9 @@ uint64_t code_key(const uint8_t*, const uint8_t*, uint32_t) { return 17; }
 static unsigned calls;
 Code fake_parse(const uint8_t* ctl, const std::vector<uint8_t>& area) {
     ++calls;
-    return {ctl[1] != 255 && area.back() != 255, 17, area.back()};
+    Code c;
+    c.ok = ctl[1] != 255 && area.back() != 255, c.key = 17, c.source_byte = area.back();
+    return c;
 }
 @READERS@
 @LOWERER@
@@ -72,16 +90,20 @@ void defer_graphics(const NvnState& s, Program* raw) {
     @QUEUE_JOB@
 }
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr,"line %d: %s (lowerings %u)\n",__LINE__,#c,calls); return 1; } } while(0)
-int main(int argc, char**) {
+int main(int argc, char** argv) {
     guest.ctl[0]=1;
     auto draw=[](uint64_t serial) {
         NvnState s{}; s.prog={serial,1,{{serial*2+1,serial*2+2}}};
         return codes_of(s).size();
     };
-    if (argc==2) {
+    const std::string mode = argc == 2 ? argv[1] : "";
+    if (mode=="native-dump") {
         CHECK(draw(1)==1 && draw(2)==1 && calls==2);
         return 0;
     }
+    // (kept: the lowered stages kept by their bytes; ring: RX_VK_PARSE_CACHE=0, the ring alone as before)
+    const bool kept = mode=="kept";
+    if (!kept && mode!="ring") return std::fprintf(stderr,"mode?\n"), 1;
     CHECK(draw(1)==1 && calls==1);
     CHECK(draw(2)==1 && calls==1); // new serial and different GPU addresses, identical bytes
     codes.erase(1);
@@ -101,9 +123,20 @@ int main(int argc, char**) {
     guest.data.back()=7;
     CHECK(draw(8)==1 && calls==7);
     codes.clear();
-    CHECK(draw(9)==1 && calls==8); // all owners released
-    guest.data.resize(128*1024);
-    CHECK(draw(10)==1 && draw(11)==1 && calls==10);
+    if (kept) {
+        CHECK(draw(9)==1 && calls==7); // all owners released: the stage kept by its bytes is taken again
+        guest.data.back()=1;
+        CHECK(draw(14)==1 && calls==7); // and an older one, under the same (colliding) key, by its own bytes
+        guest.data.back()=7;
+        guest.data.resize(128*1024);
+        CHECK(draw(10)==1 && draw(11)==1 && calls==8); // a large stage is kept too
+        CHECK(live_parse_cache().stats().hits==6 && live_parse_cache().stats().entries==6);
+    } else {
+        CHECK(draw(9)==1 && calls==8); // all owners released
+        guest.data.resize(128*1024);
+        CHECK(draw(10)==1 && draw(11)==1 && calls==10);
+        CHECK(live_parse_cache().stats().hits==0 && live_parse_cache().stats().misses==0);
+    }
     guest.data.resize(128);
     guest.data.back()=42;
     NvnState first{}; first.prog={12,1,{{25,26}}};
@@ -115,6 +148,11 @@ int main(int argc, char**) {
     pending();
     CHECK(translated==42);
     pending = {};
+    if (kept) {   // (the stage of serial 12, freed and translated: kept by its bytes)
+        guest.data.back()=42;
+        const unsigned before = calls;
+        CHECK(draw(15)==1 && calls==before);
+    }
 }
 '''
 
@@ -138,11 +176,15 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         cpp, exe = Path(tmp)/'test.cpp', Path(tmp)/'test.exe'
         cpp.write_text(text)
-        subprocess.run([args.cxx, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', cpp, '-o', exe], check=True)
+        subprocess.run([args.cxx, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-I', ROOT / 'gpu/vk', cpp, '-o', exe],
+                       check=True)
         env = dict(os.environ)
         env.pop('RX_VK_DUMP_NATIVE', None)
-        subprocess.run([exe], env=env, check=True)
+        env.pop('RX_VK_PARSE_CACHE', None)
+        subprocess.run([exe, 'kept'], env=env, check=True)
+        subprocess.run([exe, 'ring'], env=dict(env, RX_VK_PARSE_CACHE='0'), check=True)
         subprocess.run([exe, 'native-dump'], env=dict(env, RX_VK_DUMP_NATIVE='11'), check=True)
+        print('PASS: first-use stage reads, kept by their bytes and by the ring alone')
         return 0
 
 if __name__ == '__main__':

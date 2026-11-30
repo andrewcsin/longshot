@@ -45,6 +45,7 @@ bool replay_flush_upload(VkCommandBuffer cur);   // (vk_replay.cpp: submits, wai
 // (longshot) held submits out, then vkDeviceWaitIdle with the present queue's lock taken too (dev.present_mu held): the device's
 // every queue is synchronized by the host around it
 void device_wait_idle_locked();
+bool device_idle_for_probe_locked();
 // (longshot) why the swapchain is SDR though the Insert menu's HDR is on (Device::hdr_sdr_why): no VK_EXT_swapchain_colorspace;
 // HDR off in Windows' display settings; HDR on there but the driver lists no HDR10 surface
 // (docs/user/common-issues.md); the display lists none and the system's setting is not known (Linux, or a Windows that doesn't say).
@@ -291,6 +292,9 @@ bool memory_init();                                   // vk_memory.cpp
 enum class TableCover : uint8_t { Held, Written, Conflict, Outside, Copy };
 TableCover memory_table_cover(uint64_t gpu, uint64_t n, uint64_t address);
 void page_table_check_close();   // (vk_draw.cpp: RX_VK_GP_TABLE's last line, the GPU waited for with =2)
+void present_probe_close();   // (vk_replay.cpp: RX_VK_PRESENT_PROBE's lines queued written, its file closed; at the window's close)
+bool present_probe_has_resources();  // (present_image_mu held, after close)
+void present_probe_retire();  // (after probe close, with present_image_mu held and the device successfully idle)
 void memory_cpu_owned(uint64_t guest, uint64_t size);   // (longshot: words the replay writes on the CPU, left out of write-backs)
 // (longshot) The replay's own CPU writes of guest memory, by GPU address: every one goes through guest_cpu_write (or, for a
 // write made in pieces, host->gpu_write and then guest_cpu_wrote over the whole range), so that the write-back diff's shadows
@@ -334,6 +338,9 @@ void checkpoints_report();
 /// The device is lost: that report once, then the process ends (vk_replay.cpp). why: the FATAL line, when it is not that the
 /// driver returned VK_ERROR_DEVICE_LOST (a hang it never reported: gpu_hang_watch_start)
 [[noreturn]] void device_lost(const char* why = nullptr);
+/// The renderer cannot go on for a reason that is not the device's (vk_main.cpp: a C++ exception out of it): the FATAL
+/// line why, the log written out and the process ended with exit code 3, as vk_replay.cpp's replay_fatal, which this is
+[[noreturn]] void fatal_end(const char* why);
 /// VK_AMD_buffer_marker's buffer, for RX_VK_CHECKPOINTS on a device without the NV checkpoints (vk_draw.cpp)
 void buffer_markers_init();
 void coopmat_init();   // vk_coopmat.cpp (once the device is made)
@@ -633,6 +640,7 @@ bool swapchain_dlssg();     // (vk_main.cpp: and DLSS-G makes its sets: V-Sync A
 void retire_swapchain();   // (dev.present_mu held)
 bool invalidate_lost_surface(VkResult result);   // (dev.present_mu held)
 bool replay_start();                          // vk_replay.cpp
+bool sim_turf_pools_on();                      // vk_shader.cpp
 bool precompile_wanted();                     // vk_draw.cpp
 void precompile_run(void (*progress)(size_t done, size_t total));
 void texture_pipelines_warm();                 // (vk_texture.cpp: the ASTC decoder, BC encoders and GPU unswizzle made before the game)

@@ -93,6 +93,7 @@ void vkCmdClearColorImage(VkCommandBuffer, VkImage, VkImageLayout, const VkClear
 }
 bool init() { ++initializations; return true; }
 bool init_pq_framegen() { return true; }
+void drain_framegen_sets() {}   // (vk_framegen.cpp: no sets in flight here)
 int multiplier() { return 2; }
 int framegen_running() { return opts.framegen; }   // (the menu's frame generation, nothing held: test_framegen_hold.py's)
 int framegen_now() { return framegen_running(); }   // (no Auto by DLSS FG here: the row as it runs)

@@ -282,6 +282,14 @@ fn apply_row(doc: &mut Document, p: &Patch, op: &PatchOp) -> Result<(), Why> {
             }
             return apply_at(&mut table[at], OpKind::Set, &op.parts[1..], op.raw.as_ref(), op.value_type);
         }
+        // (a value added inside a row)
+        OpKind::Add if op.parts.len() > 1 => {
+            let at = at.ok_or(NO_ROW)?;
+            if op.parts.len() == 2 && op.parts[1] == column {
+                return Err("a row's key is not added (the row has it)");
+            }
+            return apply_at(&mut table[at], OpKind::Add, &op.parts[1..], op.raw.as_ref(), op.value_type);
+        }
         OpKind::Add => {}
     }
     if at.is_some() {
@@ -814,6 +822,39 @@ mod tests {
     }
     fn whys(a: &Applied) -> Vec<&str> {
         a.failures.iter().map(|f| f.why.as_str()).collect()
+    }
+
+    #[test]
+    fn an_add_goes_inside_a_row() {
+        let row = |id: &str, list: &[i32]| {
+            let mut d = Dict::new();
+            d.insert(b"__RowId".as_slice(), Node::string(id));
+            d.insert(b"List".as_slice(), Node::Array(list.iter().map(|&i| Node::Int(i)).collect()));
+            Node::Dict(d)
+        };
+        let table = Node::Array(vec![row("Obj_A", &[1]), row("Obj_B", &[2])]);
+        let mut d = Document { big_endian: false, version: 7, root: Some(table) };
+        let a = run(
+            &mut d,
+            r#"{"target": "t", "rows": [
+              {"op": "add", "key": "Obj_B", "path": "List/0", "value": 7},
+              {"op": "add", "key": "Obj_B", "path": "List/-", "value": 9},
+              {"op": "add", "key": "Obj_C", "from": "Obj_B"},
+              {"op": "add", "key": "Obj_C", "path": "List/1", "value": 8},
+              {"op": "add", "key": "Obj_C", "path": "Life", "value": 3},
+              {"op": "add", "key": "Obj_C", "path": "Life", "value": 4},
+              {"op": "add", "key": "Obj_Q", "path": "List/-", "value": 1},
+              {"op": "add", "key": "Obj_B", "path": "__RowId", "value": "x"}]}"#,
+        );
+        assert_eq!((a.applied, a.failures.len()), (5, 3), "{a:?}");
+        let list = |d: &Document, i: usize| -> Vec<Node> {
+            let rows = d.root.as_ref().and_then(Node::as_array).unwrap();
+            rows[i].get("List").and_then(Node::as_array).unwrap().to_vec()
+        };
+        assert_eq!(list(&d, 0), [Node::Int(1)]);
+        assert_eq!(list(&d, 1), [Node::Int(7), Node::Int(2), Node::Int(9)]);
+        assert_eq!(list(&d, 2), [Node::Int(7), Node::Int(8), Node::Int(2), Node::Int(9)]);
+        assert_eq!(d.root.as_ref().and_then(Node::as_array).unwrap()[2].get("Life"), Some(&Node::Int(3)));
     }
 
     #[test]

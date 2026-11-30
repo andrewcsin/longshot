@@ -1412,10 +1412,15 @@ impl Step<'_, '_, '_> {
                     None => format!("{rel} is not there"),
                     Some((b, _)) => match crate::assets::anim_check(&b, model.as_deref()) {
                         Err(e) => format!("{rel} is no animation file the game reads: {e}"),
+                        // (one of the game's: what it holds is the game's own, and only its bones are said)
                         Ok(a) => format!(
-                            "{rel}: {} animations ({}){}{}",
+                            "{rel}: {} animations{}{}{}",
                             a.count,
-                            crate::assets::join_listed(&a.names, 300),
+                            if self.rom.game_size(&rel).is_some() {
+                                String::new()
+                            } else {
+                                format!(" ({})", crate::assets::join_listed(&a.names, 300))
+                            },
                             if a.missing.is_empty() {
                                 String::new()
                             } else {

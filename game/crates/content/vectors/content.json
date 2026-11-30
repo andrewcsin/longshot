@@ -3792,6 +3792,22 @@
        "value": 3.0
       },
       {
+       "op": "add",
+       "key": "Enemy_Madeup",
+       "path": "AnimationResources/0",
+       "value": {
+        "ModelProjectName": "M9672b484_C189ecf7c_A0"
+       }
+      },
+      {
+       "op": "add",
+       "key": "Enemy_Madeup",
+       "path": "AnimationResources/-",
+       "value": {
+        "ModelProjectName": "M9672b484_C189ecf7c_A1"
+       }
+      },
+      {
        "op": "set",
        "key": "Obj_Madeup_Chest",
        "path": "ModelProjectName",

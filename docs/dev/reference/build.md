@@ -888,9 +888,10 @@ game's code, so it is committed, xz-compressed (2.8 MB; 13.8 MB of text), and re
 
 Every build uses it: branch weights and entry counts in the IR; the functions that ran most in `lifted_hot_*` units at
 `-O2` (`RX_HOT_OPT`); the functions it saw never run in `lifted_cold_*` units at `-O0` (`RX_COLD_OPT`; `longshot-builder
-dev lift --cold-unit-cost 0` keeps them in the regular units). A function whose code changed since the recording (a game
-update, an ExeFS patch) takes none of its counts: it is built as without a profile. `--guest-profile <file>` builds
-with another profile, `--guest-profile generate` an instrumented game to record one.
+dev lift --cold-unit-cost 0` keeps them in the regular units); the functions it saw run in one piece at the start of
+the text, which the game moves to huge pages ([the links](builder.md#the-compile)). A function whose code changed since
+the recording (a game update, an ExeFS patch) takes none of its counts: it is built as without a profile.
+`--guest-profile <file>` builds with another profile, `--guest-profile generate` an instrumented game to record one.
 
 ### Record the guest profile
 

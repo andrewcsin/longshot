@@ -204,6 +204,37 @@ mod prepare_tests {
         assert!(!in_prepare(&unit("vk_draw.cpp", Module::Renderer, Tree, "gpu/vk/vk_draw.cpp")));
     }
 
+    #[test]
+    fn the_game_s_link_puts_the_code_that_ran_before_the_marker_and_the_cold_units_last() {
+        use plan::Kind::*;
+        let game = |name: &str, kind| unit(name, Module::Game, kind, "x");
+        let units = [
+            game("lifted_cold_80000100", LiftedColdIr),
+            game("host_hos_main", Tree),
+            game("lifted_80000000", LiftedIr),
+            game("host_code_huge_end", Tree),
+            game("lifted_hot_80000200", LiftedHotIr),
+            unit("vk_draw", Module::Renderer, Tree, "gpu/vk/vk_draw.cpp"),
+            game("lifted_80000300", LiftedIr),
+            game("a64_rt", LiftC),
+            game("lifted_cold_80000400", LiftedColdIr),
+        ];
+        let order: Vec<String> = game_link_order(&units).iter().map(|p| p.display().to_string()).collect();
+        assert_eq!(
+            order,
+            [
+                "lifted_hot_80000200.o",
+                "lifted_80000000.o",
+                "lifted_80000300.o",
+                "host_hos_main.o",
+                "a64_rt.o",
+                "host_code_huge_end.o",
+                "lifted_cold_80000100.o",
+                "lifted_cold_80000400.o",
+            ]
+        );
+    }
+
     /// The early shader preparation's driver is linked with the game's Rust, as the game is: a link without it made
     /// every Rust function the host calls a stand-in (data), and the driver's first call into one a SIGSEGV ("The
     /// shaders were not prepared now (the game was stopped by signal 11)", a Linux player's first build). A tree with
@@ -954,6 +985,26 @@ fn link_failure(stopped: Stopped, text: String) -> Links {
     Err(Failure { stopped, units: Vec::new(), text, objects: Vec::new() })
 }
 
+/// The game's objects in the order its Linux link lays out the code its call-graph sort leaves (lld keeps their order
+/// for it): the hot lifted units, the other lifted units (the functions the guest profile saw run, or changed since
+/// it), the lift's C, the host's and the rest, `host_code_huge_end.o`, then the cold lifted units (the functions it saw
+/// never run). The code that runs in play so ends at the marker's function, which the game moves to huge pages from the
+/// start of the text (host/code_huge.c); each group in the plan's order.
+fn game_link_order(units: &[plan::Unit]) -> Vec<PathBuf> {
+    let rank = |u: &plan::Unit| match u.object.file_name().and_then(|n| n.to_str()) {
+        Some("host_code_huge_end.o") => 4,
+        _ => match u.kind {
+            plan::Kind::LiftedHotIr => 1,
+            plan::Kind::LiftedIr => 2,
+            plan::Kind::LiftedColdIr => 5,
+            _ => 3,
+        },
+    };
+    let mut game: Vec<&plan::Unit> = units.iter().filter(|u| u.module == Module::Game).collect();
+    game.sort_by_key(|u| rank(u));
+    game.into_iter().map(|u| u.object.clone()).collect()
+}
+
 /// The game's executable and the renderer's module, linked (or found as the last links left them).
 fn links(
     o: &Options,
@@ -994,7 +1045,7 @@ fn links(
     if p.link_game {
         let exe = l.out.join(game_exe_name(linux));
         let rsp = l.out.join("objs.rsp");
-        link::response_file(&rsp, &objs(Module::Game))?;
+        link::response_file(&rsp, &if linux { game_link_order(&p.units) } else { objs(Module::Game) })?;
         let rust_link = rust_link(o, r, tc, l)?;
         let mut cmd: Vec<String>;
         if linux {
@@ -1008,11 +1059,15 @@ fn links(
             cmd.extend(tc.linker(&[format!("-Map={}.map", exe.display())]));
             // (--export-dynamic-symbol: the window's state, which the renderer's own Win32 calls read by name)
             // (the guest profile's call graph orders the functions: hfsort, not lld's default cdsort, which took 10.6 s
-            // of an 11.4 s link of the game with its profile, every relink; hfsort 0.9 s in all, and the same fps,
-            // 1 % low and game time in play: docs/dev/reference/builder.md, the compile)
+            // of an 11.4 s link of the game with its profile, every relink; hfsort 0.9-1.8 s in all. The functions it
+            // orders come first; the rest follow in the objects' order, game_link_order: so the code that runs in play
+            // ends at host/code_huge_end.c's function, before the units of the code that never ran, and the game moves
+            // the text up to it to huge pages (host/code_huge.c). Without the sort (the objects' order alone) the Market
+            // ran 3.5 % slower; an order file (--symbol-ordering-file) cost 12-19 s more a link.
+            // docs/dev/reference/builder.md, the compile)
             cmd.extend([
-                "-Wl,--gc-sections".into(),
                 "-Wl,--call-graph-profile-sort=hfsort".into(),
+                "-Wl,--gc-sections".into(),
                 "-Wl,--export-dynamic-symbol=hos_posix_*".into(),
                 format!("@{}", rsp.display()),
             ]);

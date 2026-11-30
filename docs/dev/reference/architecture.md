@@ -207,6 +207,19 @@ retranslate evicted ones as needed. Normal launches don't perform the compaction
   ([`host/code_warm.c`](../../../host/code_warm.c), `HOS_CODE_WARM`) reads a byte of each cached page of the process's
   main executable's mappings every 2 s, and the kernel reclaims other memory first. Its `code:` line in the log, once a minute,
   says how much code it keeps and what a pass costs.
+- <a id="the-code-in-huge-pages"></a>**The code that runs in play is in huge pages** (Linux,
+  [`host/code_huge.c`](../../../host/code_huge.c), `HOS_CODE_HUGE`). The link puts every function the guest profile
+  saw run at the start of the text, before a host marker ([the links](builder.md#the-compile)); at the start a thread
+  of its own copies the 2 MB pages of that piece (about 260 MB) to anonymous memory asked for in 2 MB pages while the
+  game starts from the file's pages, then moves the copy over them with `mremap`: the same bytes at the
+  same addresses (a thread running there meanwhile waits for the mappings, then runs the copy). A guest thread that faults
+  on code the page cache let go waits for the disk with its virtual core held, and the threads behind it wait too (on
+  a 16 GB PC with the game on a hard drive, frames of 100-500 ms); anonymous memory is reclaimed after the page cache,
+  to swap, and a 2 MB page takes one TLB entry for what took 512. On with 12 GB of RAM or more and transparent huge
+  pages not off; its `code:` line in the log says what moved, how much of it is in 2 MB pages and what the move took.
+  The crash record names a crash in the moved code by its offset in `longshot`, as before (`hos_code_huge_at`).
+  `HOS_CODE_WARM`, above, keeps warm what is still in the file's pages; it reads only file mappings, so it leaves the
+  moved part alone.
 - **Game-specific hooks** are gated on the game's build ID, never matched by guest address alone. For example, MKW's
   hooks check `hos_game_is_mkw`.
 

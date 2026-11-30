@@ -1314,6 +1314,8 @@ static int game_main(int argc, char **argv) {
     hos_mods_init(image);   /* mods.c: <exe folder>\mods (RomFS files) */
     hos_cheats_init();   /* (hookshot) cheats.c: the cheats of the mods that are on */
 
+    void hos_code_huge_start(void);
+    hos_code_huge_start();   /* (longshot) the code that runs in play in huge pages, before any of it runs: HOS_CODE_HUGE (host/code_huge.c) */
     Ctx *c = hos_boot_main_thread(hos_main_stack_size);
     uint64_t sp = c->x[31];
     void hos_prof_start(void);

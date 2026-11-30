@@ -7,6 +7,7 @@
 #endif
 #define _CRT_SECURE_NO_WARNINGS
 #include "hos_crash_record.h"
+#include "code_huge.h"
 #include "hos_report_privacy.h"
 #include "hos_report_run.h"
 #include <stdio.h>
@@ -310,6 +311,10 @@ static int module_at(uintptr_t pc, char *name, size_t cap, uint64_t *offset) {
     raw[n] = 0;
     hos_crash_redact(name, cap, raw, n); return name[0] != 0;
 #else
+    if (hos_code_huge_at(pc, offset)) {   /* (the hot code moved to anonymous memory, host/code_huge.c: no file names it) */
+        hos_crash_redact(name, cap, "longshot", 8);
+        return 1;
+    }
     if (maps_fd < 0) return 0;
     static char chunk[1024], line[PATH_CAP + 128], path[PATH_CAP + 128];
     uint64_t code_start = 0, base = 0;

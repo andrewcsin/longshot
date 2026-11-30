@@ -390,7 +390,15 @@ recompiler, sirit, Dear ImGui, ReShade's FX compiler and zbic's zstd. `cargo run
   game's link orders its functions by the guest profile's call graph with lld's hfsort, not its default cdsort: cdsort
   took 10.6 s of an 11.4 s link with the profile, every relink, and hfsort 0.9 s in all. In play the two are the same
   (1080p native, no upscaler, uncapped, RTX 3090, 3 interleaved pairs, median): Hyrule Field 124.8 against 124.7 fps,
-  1 % low 104.2 against 104.6; the Market 109.7 against 109.8 fps, 1 % low 78.1 against 80.7.
+  1 % low 104.2 against 104.6; the Market 109.7 against 109.8 fps, 1 % low 78.1 against 80.7. The functions hfsort
+  orders come first; on Linux the rest follow in the objects' order (`game_link_order`): the hot and the other lifted
+  units (the functions the profile saw run), the lift's runtime, the host's and the rest, `host/code_huge_end.c`'s
+  object, then the cold lifted units (the functions it saw never run). So the code that runs in play is the text from
+  its start to `longshot_code_ran_end` (about 260 MB, with the 31 MB of code that never ran which hfsort mixes in),
+  which the game moves to huge pages at its start ([the code in huge pages](architecture.md#the-code-in-huge-pages)).
+  The objects' order alone, without hfsort, made the Market 3.5 % slower; ordered by the profile's counts instead, the
+  code a tour runs was spread the same (90 % of its pages within the first 230-240 MB); an order file
+  (`--symbol-ordering-file`) cost 12-19 s more a link, whether it named two symbols or 72,000.
 - **The prebuilt third-party objects** (`prebuilt.rs`) a release ships go into the object store by their keys, each
   checked against its `set.json`, so a player's first build does not compile Eden, sirit, ImGui, zstd or libopus.
 - **The shader stamp** (`generated/shader_stamp.rs`): a hash of the shader translator's sources (`gpu/vk/eden`,

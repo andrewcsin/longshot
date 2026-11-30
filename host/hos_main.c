@@ -1307,7 +1307,7 @@ static int game_main(int argc, char **argv) {
             if (!hos_monitor_main_size(&sw,&sh)) {
                 sw=GetSystemMetrics(SM_CXSCREEN); sh=GetSystemMetrics(SM_CYSCREEN);
             }
-            hos_screen_ratio = sh > 0 ? (float)sw / (float)sh : 0.0f;
+            if (hos_screen_ratio <= 0.0f) hos_screen_ratio = sh > 0 ? (float)sw / (float)sh : 0.0f;   /* (Linux: set by the SDL init) */
             /* (then the settings: the saved fullscreen monitor's size, when it is the one the run starts on) */
             if (!hos_monitor_screen_size(&sw,&sh)) {
                 sw=GetSystemMetrics(SM_CXSCREEN); sh=GetSystemMetrics(SM_CYSCREEN);

@@ -93,6 +93,12 @@ static int hos_mod_language(const char *code, char *out, size_t cap) {
     if (!strncasecmp(code, "fr-", 3)) return snprintf(out, cap, "fr"), 2;
     return 0;
 }
+typedef int SRWLOCK;   /* (one thread here: the language's lock does nothing) */
+#define SRWLOCK_INIT 0
+static void AcquireSRWLockExclusive(SRWLOCK *l) { (void)l; }
+static void ReleaseSRWLockExclusive(SRWLOCK *l) { (void)l; }
+static void AcquireSRWLockShared(SRWLOCK *l) { (void)l; }
+static void ReleaseSRWLockShared(SRWLOCK *l) { (void)l; }
 @INI_TEXT@
 @DESIRED@
 const LsSettings *game_settings_at_start(void) {

@@ -121,10 +121,14 @@ std::string settings_language() {
 /// a language.txt a build from before left (the next build moves one into the settings: build-driver folder.rs), any case, English
 /// (US) when none names one the game has. It changes only with a restart, so the menu's Auto stays on it
 const std::string& game_language_started() {
+    // (the host's once it chose it: a game language a mod adds is played in its base, which no snapshot value says)
+    static std::once_flag host_once;
+    static std::string host_lang;
+    if (const char* played = played_language ? played_language() : nullptr; played && *played) {
+        std::call_once(host_once, [played] { host_lang = played_code(played); });
+        if (!host_lang.empty()) return host_lang;
+    }
     static const std::string lang = [] {
-        // (the host's, which chose it: a game language a mod adds is played in its base, which no snapshot value says)
-        if (const char* played = played_language ? played_language() : nullptr; played && *played)
-            if (std::string k = played_code(played); !k.empty()) return k;
         const char* env = getenv("HOS_LANGUAGE");
         std::string want = env ? played_code(env) : settings_language();
         if (!env && want.empty()) want = read_language_txt();

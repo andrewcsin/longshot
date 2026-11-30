@@ -598,6 +598,7 @@ static uintptr_t host_vulkan_loader_proc(void) {
 }
 #endif
 
+const char *hos_game_language_chosen(void);   /* (host/nn_applet.c, host/game_host.h) */
 static const MkwVkHost vk_host = {
     MKWVK_API_VERSION, host_log, hos_guest_base, hos_guest_size, hos_gpu_ptr, nvn_gpu_guest, nvn_gpu_read,
     nvn_gpu_write, host_collect, host_free_pages, host_mark_written, hos_ticks, hos_now_ns, nvn_tex_layout,
@@ -644,7 +645,7 @@ static const MkwVkHost vk_host = {
     game_settings_changed,                    /* (version 77, #2434: the bug report's changed settings, game/game.h) */
     hos_keyboard_counts,   /* (version 81, longshot: the Keyboard Auto/On/Off policy, host/nn_hid.c, issue #1563) */
     game_turf_actor_position,   /* (version 81, longshot: Link's place for the simulated turf, game/game.h, #2772) */
-    hos_game_language,          /* (version 83, #2434: the language the game plays in, host/nn_applet.c) */
+    hos_game_language_chosen,   /* (version 83, #2434: the language the game plays in, host/nn_applet.c) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

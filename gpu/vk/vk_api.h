@@ -544,7 +544,7 @@ typedef struct MkwVkHost {
     int (*turf_actor_position)(float position[3]);
     /* (version 83, #2434) the language the game plays in, as the host chose it at the start (host/nn_applet.c
        hos_game_language: HOS_LANGUAGE, the settings' Game language, a mod's game language's base, language.txt, else
-       "en-US"): the renderer reads no settings line for it. Any thread */
+       "en-US"), once the game chose it, NULL before: the renderer reads no settings line for it. Any thread */
     const char *(*game_language)(void);
 } MkwVkHost;
 

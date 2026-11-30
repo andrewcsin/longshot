@@ -205,6 +205,11 @@ def main():
     shape=main_c.index("hos_screen_ratio = sh > 0")
     assert main_c.index("hos_monitor_main_size(&sw,&sh)")<shape<main_c.index("hos_monitor_screen_size(&sw,&sh)"), \
         "the screen's shape is set from the main monitor before the settings (and the saved monitor) are read"
+    sdl_init=(ROOT/"host/posix/display_sdl.c").read_text(encoding="utf-8")
+    shape=sdl_init.index("hos_screen_ratio = (float)mw / (float)mh")
+    assert sdl_init.index("hos_monitor_main_size(&mw, &mh)")<shape<sdl_init.index("hos_monitor_load();\n    if (hos_monitor_screen_size"), \
+        "Linux: the SDL init sets the screen's shape before it first reads the settings"
+    assert "if (hos_screen_ratio <= 0.0f)" in main_c, "the game's start keeps the shape the SDL init set"
     for name,text in (("display.c",windows),("posix/display_sdl.c",(ROOT/"host/posix/display_sdl.c").read_text(encoding="utf-8"))):
         assert "hos_monitor_load" not in block(text,"void hos_monitor_prepare("), name+": preparing the monitors reads no setting"
     cases={"policy":BASE+common+POLICY,"startup":BASE+common+STARTUP,

@@ -47,14 +47,25 @@ static int chosen_language(char *out, size_t size) {
     char text[80], base[16];
     if (!ini_text("game_language", text, sizeof text)) return 0;
     text[strcspn(text, " \t\r\n")] = 0;
+    for (size_t i = 0; i < sizeof languages / sizeof *languages; i++)   /* (no snapshot yet: the line's own code) */
+        if (!_stricmp(text, languages[i].code)) return snprintf(out, size, "%s", languages[i].code), 1;
     if (text[0] && strlen(text) < size && hos_mod_language(text, base, sizeof base)) return snprintf(out, size, "%s", text), 1;
     if (text[0]) hos_log("oe: the settings' game_language \"%s\" is not a language the game has, nor one a mod on adds: passed over", text);
     return 0;
 }
 /* The language chosen when a mod adds it (its id, "en-US-x-retold"; the game is told its base, lang): "" otherwise */
 static char language_id[40];
+static char lang[8];   /* (the language the game is told, once it is chosen: language_lock) */
+static SRWLOCK language_lock = SRWLOCK_INIT;
+static const char *choose_language(void);
+/* Chosen once, under a lock: the game's thread and the renderer's ask */
 static const char *desired_language(void) {
-    static char lang[8];
+    AcquireSRWLockExclusive(&language_lock);
+    const char *l = choose_language();
+    ReleaseSRWLockExclusive(&language_lock);
+    return l;
+}
+static const char *choose_language(void) {
     if (lang[0]) return lang;
     char want[40] = "";
     const char *from = "the default";
@@ -123,6 +134,14 @@ static const char *desired_language(void) {
 }
 /* (longshot) the game's language for the game side (game/crates/longshot-game, content.read's own language) */
 const char *hos_game_language(void) { return desired_language(); }
+/* (longshot) that, for the renderer (MkwVkHost.game_language), once the game chose it, NULL before: an earlier choice,
+   before the mods' game languages are known, would keep a mod's language from the game for the run */
+const char *hos_game_language_chosen(void) {
+    AcquireSRWLockShared(&language_lock);
+    const char *l = lang[0] ? lang : NULL;
+    ReleaseSRWLockShared(&language_lock);
+    return l;
+}
 /* (longshot) the language chosen, a mod's game language's id when it is one (the game is told hos_game_language) */
 const char *hos_game_language_id(void) {
     desired_language();

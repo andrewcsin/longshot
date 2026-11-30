@@ -54,7 +54,8 @@ void main() {
 - **`params`** is optional: a `push_constant` block of `float`, `vec2`, `vec3` and `vec4` members, at most 16 of them and
   128 bytes laid out as GLSL lays them (a `vec3` starts on 16 bytes). A mod sets them by the members' names: a number for
   a `float`, a list of 2 to 4 numbers for a vector. Those never set are 0.
-- **Nothing else**: no other sampler (an [output effect](#output-effects)'s pass may have up to four), no uniform or storage buffer, no storage image, no specialization constant, no
+- **Nothing else**: no other sampler (the [scene's depth](#the-scenes-depth) at binding 1 for an effect that asks for it;
+  an [output effect](#output-effects)'s pass may have up to four), no uniform or storage buffer, no storage image, no specialization constant, no
   `discard`, no atomics, no barriers, no second output. Whatever you write to `color` is the pixel (the picture keeps no
   alpha: B10G11R11, or RGBA16F with native HDR).
 - **Loops are counted**: each is a `for` loop over a whole-number counter with constant bounds, as
@@ -100,6 +101,77 @@ built (`scripts/shaders.py`), and the system mods' trust hash covers them ([syst
   Render resolution row's 67%, 58%, 50% and 33% networks read it as RGB9E5 bits), and on a GPU whose upscale network
   does not translate (the renderer's own stand-in then draws it). `info()` says `unsupported` with the reason, and the
   effect runs when the path changes. `afterUpscale` has no such limit.
+
+## The scene's depth
+
+> **Preview.** Tested without the game (the game side's checks, the list the renderer takes, the depth's math); not yet
+> seen in a game run.
+
+An effect at `beforeUpscale` can also read the **depth of the 3D scene**: fog, a depth of field, an outline, a tilt-shift
+for photos. It asks with `inputs: ["depth"]`:
+
+```js
+using fog = gfx.effect({ shader: "effects/fog.glsl", at: "beforeUpscale", inputs: ["depth"],
+                         params: { start: 20, density: 0.02 } });
+```
+
+Its shader then has the depth at binding 1, and a param the renderer fills each frame, `depthModel`, to turn it into a
+distance. This is the template with them, and the helper to copy:
+
+```glsl
+#version 450
+layout(set = 0, binding = 0) uniform sampler2D scene;
+layout(set = 0, binding = 1) uniform sampler2D depth;   // the scene's depth, 0 to 1 as the GPU stores it (nearest)
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+layout(push_constant) uniform Params {
+    vec4 depthModel;   // filled by the renderer: never set it
+    float start;
+    float density;
+} params;
+
+// The distance from the camera along its view, in metres (the game's units); 1e30 for the sky and the far plane
+float linearDepth(vec2 uv) {
+    float d = texture(depth, uv * params.depthModel.zw).r;
+    float den = d - params.depthModel.x;
+    float v = params.depthModel.y / den;
+    return (abs(den) < 1e-7 || !(v > 0.0)) ? 1e30 : v;
+}
+
+void main() {
+    vec3 c = texture(scene, uv).rgb;
+    float f = 1.0 - exp(-max(linearDepth(uv) - params.start, 0.0) * params.density);
+    color = vec4(mix(c, vec3(0.6, 0.65, 0.7), f), 1.0);
+}
+```
+
+- **`depth`** is the depth the upscalers take, at the **render size**, as the picture at `beforeUpscale` is: the two
+  match pixel for pixel, and both move by the same sub-pixel offset each frame (the upscaler's jitter), so an edge found
+  in the depth is the picture's edge. Its values are the GPU's own (near 0 or near 1 for the near plane, as the game
+  draws), not a distance: use `linearDepth`.
+- **`depthModel`** (`vec4`, optional) is how that depth goes back to a distance `v` along the view: the depth is
+  `x + y / v`, so `v = y / (d - x)`; `z` and `w` are the share of the depth image the scene fills, across and down (the
+  depth image may be larger than the picture: sample it at `uv * depthModel.zw`). It does not change with the jitter. A
+  mod cannot set it (`set` refuses it), and an effect that did not ask for the depth cannot have it.
+- **Before the upscale only.** `inputs: ["depth"]` at `afterUpscale` or `beforeHud` is an `ArgumentError`: after the
+  upscale the picture is the output's size and still, the depth the render size's and jittered, and they would not
+  match at the edges. A look that needs the depth goes before the upscale, where the upscaler then smooths it as it
+  smooths the scene.
+- **Frame generation's made frames** (DLSS Frame Generation, FSR 3.1 frame interpolation) are made from the real frames
+  after the upscale: they carry what the effect drew on those, and the effect does not run on them.
+- **When there is no depth to give**: a frame whose scene the renderer does not recognise (not the gameplay camera's,
+  or a camera that is not a plain perspective one), or a path where the depth cannot be sampled, the effect is not drawn
+  that frame and `info()` says `unsupported` with the reason; it runs again when the depth is back. The depth is the
+  one the upscalers take: the scene camera found this frame, or the frame before when the game's present came between
+  its batches, of the picture's size; a frame whose camera was not found but whose picture has that size may so get
+  the frame before's depth. Where `beforeUpscale`
+  itself is not reached ([where it runs](#where-it-runs)), neither is the depth.
+- It costs little more than the effect: the renderer samples the depth it already keeps for the upscalers (no copy),
+  made readable first as the upscalers make it (a layout change of the depth, which they then need no more), and keeps
+  the frame's camera for it only while such an effect is on. Nothing is done while none is.
+
+A game without this (an older Longshot) refuses the `inputs` option with an `ArgumentError`, which a mod can catch to
+make its effect without the depth.
 
 ## Output effects
 
@@ -168,6 +240,29 @@ The example mod [scanlines](examples/scanlines) is two passes, an image of the m
 `hdr`, with its tests. Longshot's own CRT filter and Colour vision are output effects of their system mods, through this same
 API: `game/mods/crt` (a raster of the mod's size, then one of four libretro filters, the SDR picture only) and
 `game/mods/colour-vision` (one pass, in nits in HDR).
+
+### A colour filter
+
+The example mod [colour-filter](examples/colour-filter) is a colour filter of the whole screen with no new API: one
+output pass, `effects/grade.glsl`, with a grade (exposure in stops, contrast around mid grey, saturation, a tint from a
+`color` setting), a look (sepia or black and white) and a vignette. It works in light, so the same shader runs on the
+SDR picture and in HDR (`hdr: true`). Each knob is a setting of its `mod.toml`, sent to the pass with `set()` as it
+changes, and a before/after setting moves `setSplit`. Copy it for a look of your own: change the shader's last lines,
+keep the decode to light and the encode back.
+
+## Screenshots
+
+`gfx.screenshot({ name? })` (permission `gfx.capture`, low) saves the next frame shown as a PNG at the picture's own
+size: the game's output after the output effects (the player's ReShade preset and every mod's effects included),
+without Longshot's overlays (the Insert menu, the mods' UI, the FPS counter). It goes to the player's
+`screenshots/<mod>/` folder beside the mods' storage (the id's two parts as two folders: `some/photo/`), as `<name>.png`; a name is 1
+to 64 of `A-Z a-z 0-9 _ -`, and left out it is the time asked, UTC (`20261130-142501-123`). A name already there is
+written over. The Promise settles with the file's path once it is written whole (through a file of its own and a
+rename, so no one reads half a picture), or null when it is not: no renderer draws, the disk refused it, or no frame
+was shown for 600 frames. A mod that stops lets its Promises go (the renderer may still write the file). A mod has at most 4 waiting (LimitError). An HDR picture is written as the screen gets it, not
+tone-mapped. Nothing of the picture is handed to the script: only the path. A photo larger than the screen is taken in
+tiles ([camera](camera.md#tiled-photos)). In the fake game no file is written: the Promise settles with the path the
+game would have written.
 
 ## The renderer's state
 
@@ -284,5 +379,9 @@ a 75% and a 50% Render resolution), with [sepia-photo](examples/sepia-photo) and
    and that the copies add well under a millisecond; with no effect, a frame time inside the 2% band against `main`.
 4. **`beforeUpscale` where it is refused** (50%) says `unsupported` and draws nothing wrong; with the RGBA16F scene (Native HDR with PsychoV35),
    both points on the RGBA16F picture.
-5. **The Mods tab**: the mod's page lists the effect with its state and GPU time; its switch turns it off and on at once,
+5. **The scene's depth**: an effect with `inputs: ["depth"]` that shows `linearDepth` as grey bands every 10 m. The bands
+   sit on the scene's surfaces (walls, the ground) on every upscaler, a band 10 m from Link where an object 10 m away is
+   (move the camera), the sky white, no doubled edge; the log has no `is not drawn now` line for it in play, and has one
+   on a loading screen or a movie. With DLSS Frame Generation on, the made frames show the bands too.
+6. **The Mods tab**: the mod's page lists the effect with its state and GPU time; its switch turns it off and on at once,
    and `info().state` follows.

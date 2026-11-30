@@ -207,6 +207,7 @@ impl Services {
     #[must_use]
     pub fn new(cfg: ServicesConfig) -> Self {
         let items_file = cfg.storage_root.parent().map(|user| user.join(items::JOURNAL_NAME));
+        let shots_dir = cfg.storage_root.parent().map(|user| user.join("screenshots"));
         let storage = Storage::new(StorageConfig {
             disk: Arc::clone(&cfg.disk),
             root: cfg.storage_root,
@@ -243,7 +244,7 @@ impl Services {
             memory: RefCell::default(),
             hooks: RefCell::default(),
             hosts: RefCell::default(),
-            gfx: RefCell::default(),
+            gfx: RefCell::new(gfx::GfxService::with_shots_dir(shots_dir)),
             programs: RefCell::default(),
             pad: RefCell::default(),
             models: RefCell::default(),

@@ -161,6 +161,11 @@ double hos_mouse_sensitivity(void);
 /* host/rx_backend.c: the temporal upscalers' camera jitter for the projection at guest address `projection`, in
    clip space: 1 with it in `out` (two floats), 0 when none is added this frame. */
 int hos_dlss_jitter_clip(uint64_t projection, float out[2]);
+/* host/rx_backend.c: a PNG of the next frame shown, at the picture's own size, written to `path` (a mod's
+   gfx.screenshot): its ticket (from 1), 0 when not taken (no renderer, or too many waiting). */
+int64_t hos_mod_screenshot(const char *path);
+/* host/rx_backend.c: a screenshot's state by its ticket: 0 waiting, 1 written, 2 not written (or not known). */
+int hos_mod_screenshot_state(int64_t ticket);
 /* host/nn_applet.c: the Output resolution's width (`height` 0) or height (1); 2560 x 1440 as the game ships. */
 uint32_t hos_output_size(int height);
 /* host/nn_applet.c: the render targets' GPU pool for this output, from the game's `game` bytes (with the sun

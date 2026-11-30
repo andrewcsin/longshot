@@ -28,7 +28,7 @@ use game_sites::MainThread;
 
 use crate::bindings::{
     BillboardOptions, EffectApi, EffectInfo, EffectPoint, EffectState, GfxApi, GfxWorldApi, HandleType, ModelOptions,
-    RendererState, Rotation, Vec3, WorldOcclude, WorldShapeApi, WorldStyle,
+    RendererState, Rotation, ScreenshotOptions, Vec3, WorldOcclude, WorldShapeApi, WorldStyle,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult};
@@ -202,6 +202,35 @@ pub(crate) struct GfxService {
     pub(crate) roots: BTreeMap<ModId, std::path::PathBuf>,
     /// The mod whose ReShade before/after line is set (`gfx.setReShadeSplit`).
     reshade_split: Option<ModId>,
+    /// The folder the mods' screenshots go to, a folder a mod (`<user>/screenshots`); `None`: none can be taken.
+    pub(crate) shots_dir: Option<std::path::PathBuf>,
+    /// The screenshots waiting to be written: the mod, the renderer's ticket, the file and the Promise.
+    shots: Vec<(ModId, i64, std::path::PathBuf, Promise, i64)>,
+}
+
+impl GfxService {
+    /// The service, its mods' screenshots going to `shots_dir`.
+    pub(crate) fn with_shots_dir(shots_dir: Option<std::path::PathBuf>) -> Self {
+        Self { shots_dir, ..Self::default() }
+    }
+}
+
+/// Frames a screenshot may wait for the renderer (no frame shown: minimised, a lost device) before it settles null.
+pub const SHOT_WAIT_FRAMES: i64 = 600;
+
+/// Screenshots a mod has waiting at once.
+pub const SHOTS_PER_MOD: usize = 4;
+
+/// A screenshot's name checked: 1 to 64 of `A-Z a-z 0-9 _ -`.
+fn shot_name_ok(n: &str) -> bool {
+    (1..=64).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// A mod's folder under the screenshots folder: its id's parts as folders inside each other (`some/photo` is
+/// `some/photo/`), so no two mods share one. An id is checked at its load: ASCII letters, digits, `-`, `_`, `.`, with
+/// one `/`; a part that is empty, `.` or `..` is never one.
+fn shot_folder(id: &ModId) -> std::path::PathBuf {
+    id.as_str().split('/').filter(|p| !p.is_empty() && *p != "." && *p != "..").collect()
 }
 
 impl Default for GfxService {
@@ -215,6 +244,8 @@ impl Default for GfxService {
             world_published: false,
             roots: BTreeMap::new(),
             reshade_split: None,
+            shots_dir: None,
+            shots: Vec::new(),
         }
     }
 }
@@ -364,6 +395,9 @@ fn apply_params(info: &ShaderInfo, v: &serde_json::Value, block: &mut [u8]) -> A
         return Err(ApiError::argument("params is an object of numbers and lists of numbers, by name"));
     };
     for (k, val) in o {
+        if k == "depthModel" {
+            return Err(ApiError::argument("param \"depthModel\" is filled by the renderer each frame: it is not set"));
+        }
         let Some(p) = info.params.iter().find(|p| &p.name == k) else {
             let names: Vec<&str> = info.params.iter().map(|p| p.name.as_str()).collect();
             return Err(ApiError::argument(format!(
@@ -395,6 +429,77 @@ fn apply_params(info: &ShaderInfo, v: &serde_json::Value, block: &mut [u8]) -> A
         }
     }
     Ok(())
+}
+
+/// Whether a `gfx.effect`'s `options.inputs` asks for the scene's depth: left out or `[]`, no; `["depth"]` yes, at
+/// `beforeUpscale` alone (the depth is the render size's, as the picture there; after the upscale it is not offered).
+fn depth_asked(v: Option<&serde_json::Value>, point: EffectPoint) -> ApiResult<bool> {
+    let Some(v) = v else { return Ok(false) };
+    let Some(list) = v.as_array().filter(|l| l.len() <= 1) else {
+        return Err(ApiError::argument(
+            "options.inputs is a list of what the shader samples besides the picture: [] or [\"depth\"]",
+        ));
+    };
+    match list.first() {
+        None => Ok(false),
+        Some(serde_json::Value::String(s)) if s == "depth" => {
+            if point == EffectPoint::BeforeUpscale {
+                Ok(true)
+            } else {
+                Err(ApiError::argument(
+                    "options.inputs: [\"depth\"] is at: \"beforeUpscale\" only (the depth is the render size's, before the upscale)",
+                ))
+            }
+        }
+        Some(_) => Err(ApiError::argument(
+            "options.inputs is a list of what the shader samples besides the picture: [] or [\"depth\"]",
+        )),
+    }
+}
+
+/// A screen effect's inputs and the params the renderer fills, from its shader: the picture at binding 0, and with
+/// `depth` the scene's depth at binding 1 (which only then the shader may sample) and `depthModel` filled when its
+/// block has it.
+/// A pass's inputs and the params the renderer fills (with their byte offsets).
+type InputsFills = (Vec<StepInput>, Vec<(Fill, usize)>);
+
+fn screen_inputs(rel: &str, info: &ShaderInfo, depth: bool) -> ApiResult<InputsFills> {
+    let allowed = if depth { 0b11 } else { 0b1 };
+    if info.inputs & !allowed != 0 {
+        return Err(ApiError::argument(if depth {
+            format!(
+                "{rel:.200}: a screen effect with the depth samples the picture at binding 0 and the depth at binding 1, nothing else"
+            )
+        } else {
+            format!(
+                "{rel:.200}: a screen effect samples the picture alone, `layout(set = 0, binding = 0) uniform sampler2D scene` (the scene's depth at binding 1 is asked with inputs: [\"depth\"] at beforeUpscale; more inputs are an output effect's pass's: gfx.outputEffect)"
+            )
+        }));
+    }
+    let mut inputs = vec![StepInput { from: InputFrom::Picture, nearest: false, black_edge: false }];
+    let mut fills = Vec::new();
+    for p in &info.params {
+        match Fill::named(&p.name) {
+            Some((Fill::DepthModel, n)) if depth => {
+                if p.components != n {
+                    return Err(ApiError::argument(format!(
+                        "{rel:.200}: param \"depthModel\" is the renderer's, a vec4"
+                    )));
+                }
+                fills.push((Fill::DepthModel, p.offset));
+            }
+            Some((Fill::DepthModel, _)) => {
+                return Err(ApiError::argument(format!(
+                    "{rel:.200}: param \"depthModel\" is filled for an effect with inputs: [\"depth\"] only"
+                )));
+            }
+            _ => {}
+        }
+    }
+    if depth {
+        inputs.push(StepInput { from: InputFrom::Depth, nearest: true, black_edge: false });
+    }
+    Ok((inputs, fills))
 }
 
 fn point_of(p: EffectPoint) -> PostPoint {
@@ -498,6 +603,9 @@ impl Services {
                 "params": params_json(&first.info, &first.block),
                 "enabled": e.enabled,
             });
+            if first.inputs.iter().any(|i| i.from == InputFrom::Depth) {
+                v["inputs"] = json!(["depth"]);
+            }
             if e.point == EffectPoint::Output {
                 let passes: Vec<serde_json::Value> = e
                     .steps
@@ -512,6 +620,7 @@ impl Services {
                                         InputFrom::Previous => json!("previous"),
                                         InputFrom::Picture => json!("picture"),
                                         InputFrom::Step(k) => json!(k),
+                                        InputFrom::Depth => json!("depth"),
                                     },
                                     "filter": if i.nearest { "nearest" } else { "linear" },
                                     "edge": if i.black_edge { "black" } else { "clamp" },
@@ -634,6 +743,7 @@ impl Services {
     /// At the frame's end: the passes published when any changed, and the world layer when any shape changed, one
     /// follows an actor, or the marker layer changed.
     pub(crate) fn gfx_step(&mut self, main: &MainThread) {
+        self.shots_step();
         let hosts = self.hosts();
         // (the marker layer's shapes, drawn with the mods' own: shared.rs)
         let markers_moved = self.markers_step();
@@ -664,6 +774,17 @@ impl Services {
                             fills: st.fills.clone(),
                         })
                         .collect()
+                } else if first.inputs.iter().any(|i| i.from == InputFrom::Depth) {
+                    // (a screen effect with the scene's depth: its one pass's inputs and fills, for the renderer)
+                    vec![PostStep {
+                        code: first.source.clone(),
+                        spirv: Arc::clone(&first.spirv),
+                        block: first.block.clone(),
+                        size: first.size,
+                        format: first.format,
+                        inputs: first.inputs.clone(),
+                        fills: first.fills.clone(),
+                    }]
                 } else {
                     Vec::new()
                 };
@@ -783,11 +904,11 @@ impl GfxApi for Services {
         let main = cx.main()?;
         let o = options.to_value()?;
         let Some(obj) = o.as_object() else {
-            return Err(ApiError::argument("options is an object { shader, at?, params? }"));
+            return Err(ApiError::argument("options is an object { shader, at?, params?, inputs? }"));
         };
-        if let Some(k) = obj.keys().find(|k| !["shader", "at", "params"].contains(&k.as_str())) {
+        if let Some(k) = obj.keys().find(|k| !["shader", "at", "params", "inputs"].contains(&k.as_str())) {
             return Err(ApiError::argument(format!(
-                "options has no field {:?} (shader, at, params)",
+                "options has no field {:?} (shader, at, params, inputs)",
                 k.chars().take(64).collect::<String>()
             )));
         }
@@ -802,8 +923,9 @@ impl GfxApi for Services {
                 .filter(|p| !matches!(p, EffectPoint::Output | EffectPoint::AfterDraw))
                 .ok_or_else(|| ApiError::argument("options.at is one of beforeUpscale, afterUpscale, beforeHud (an output effect is gfx.outputEffect's)"))?,
         };
+        let depth = depth_asked(obj.get("inputs"), point)?;
         let id = cx.mod_id.clone();
-        let h = self.screen_effect_make(main, &id, rel, obj.get("params"), point, ShaderFiles::Folder)?;
+        let h = self.screen_effect_make_with(main, &id, rel, obj.get("params"), point, ShaderFiles::Folder, depth)?;
         Ok(h)
     }
 
@@ -812,6 +934,32 @@ impl GfxApi for Services {
         let o = options.to_value()?;
         let id = cx.mod_id.clone();
         self.output_effect_make(main, &id, &o, ShaderFiles::Folder)
+    }
+
+    fn screenshot(&self, cx: &mut CallCx<'_>, options: &ScreenshotOptions, promise: Promise) -> ApiResult<()> {
+        let _ = cx.main()?;
+        let name = match options.name.as_deref() {
+            Some(n) if shot_name_ok(n) => n.to_owned(),
+            Some(_) => return Err(ApiError::argument("a screenshot's name is 1 to 64 of A-Z a-z 0-9 _ -")),
+            None => shot_time_name(),
+        };
+        let id = cx.mod_id.clone();
+        let mut g = self.gfx.borrow_mut();
+        if g.shots.iter().filter(|(m, ..)| *m == id).count() >= SHOTS_PER_MOD {
+            return Err(ApiError::limit(format!("a mod has at most {SHOTS_PER_MOD} screenshots waiting")));
+        }
+        let Some(dir) = g.shots_dir.as_ref().map(|d| d.join(shot_folder(&id))) else {
+            crate::bindings::resolve::gfx_screenshot(promise, Json::null());
+            return Ok(());
+        };
+        let file = dir.join(format!("{name}.png"));
+        let ticket =
+            self.disk.make_dirs(&dir).then(|| host_sys::render::screenshot(&self.disk.host_path(&file))).flatten();
+        match ticket {
+            Some(t) => g.shots.push((id, t, file, promise, self.frame_no())),
+            None => crate::bindings::resolve::gfx_screenshot(promise, Json::null()),
+        }
+        Ok(())
     }
 
     fn renderer(&self, _cx: &mut CallCx<'_>) -> ApiResult<RendererState> {
@@ -839,14 +987,26 @@ impl Services {
         point: EffectPoint,
         files: ShaderFiles<'_>,
     ) -> ApiResult<Handle> {
+        self.screen_effect_make_with(main, id, rel, params, point, files, false)
+    }
+
+    /// [`Self::screen_effect_make`], with the scene's depth at binding 1 when `depth` (`inputs: ["depth"]`, at
+    /// `beforeUpscale` only: [`depth_asked`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn screen_effect_make_with(
+        &self,
+        main: &MainThread,
+        id: &ModId,
+        rel: &str,
+        params: Option<&serde_json::Value>,
+        point: EffectPoint,
+        files: ShaderFiles<'_>,
+        depth: bool,
+    ) -> ApiResult<Handle> {
         let id = id.clone();
         self.effect_room(&id)?;
         let (spirv, info, source) = self.shader_load(&id, rel, files)?;
-        if info.inputs & !1 != 0 {
-            return Err(ApiError::argument(format!(
-                "{rel:.200}: a screen effect samples the picture alone, `layout(set = 0, binding = 0) uniform sampler2D scene` (more inputs are an output effect's pass's: gfx.outputEffect)"
-            )));
-        }
+        let (inputs, fills) = screen_inputs(rel, &info, depth)?;
         let mut block = vec![0; info.block_bytes];
         if let Some(p) = params {
             apply_params(&info, p, &mut block)?;
@@ -861,14 +1021,15 @@ impl Services {
             source,
             size: StepSize::Output,
             format: StepFormat::Rgba16f,
-            inputs: vec![StepInput { from: InputFrom::Picture, nearest: false, black_edge: false }],
-            fills: Vec::new(),
+            inputs,
+            fills,
         };
         let h = self.effect_insert(main, &id, point, vec![step], (0, false, OutputWhen::Always, false))?;
         host_sys::log::info(&format!(
-            "mod runtime: {id}: effect {}: {rel} at {} ({nparams} params, {words} bytes of SPIR-V)",
+            "mod runtime: {id}: effect {}: {rel} at {}{} ({nparams} params, {words} bytes of SPIR-V)",
             h.id,
             point.name(),
+            if depth { " with the scene's depth" } else { "" },
         ));
         Ok(h)
     }
@@ -883,7 +1044,50 @@ impl Services {
     }
 }
 
+/// A screenshot's name from the clock: `YYYYMMDD-HHMMSS-mmm`, UTC.
+fn shot_time_name() -> String {
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let (secs, ms) = ((ms / 1000) as i64, ms % 1000);
+    let (days, s) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // (civil from days: Howard Hinnant's)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}{m:02}{d:02}-{:02}{:02}{:02}-{ms:03}", s / 3600, s / 60 % 60, s % 60)
+}
+
 impl Services {
+    /// The screenshots the renderer finished settled: their path, or null when not written, when no frame was shown for
+    /// [`SHOT_WAIT_FRAMES`], or when the mod stopped (the renderer may still write the file then).
+    fn shots_step(&mut self) {
+        let now = self.frame_no();
+        let g = self.gfx.get_mut();
+        if g.shots.is_empty() {
+            return;
+        }
+        let running = self.running.get_mut();
+        for (id, ticket, file, promise, asked) in std::mem::take(&mut g.shots) {
+            let state = host_sys::render::screenshot_state(ticket);
+            if state == host_sys::render::Shot::Waiting && running.contains_key(&id) && now - asked < SHOT_WAIT_FRAMES {
+                g.shots.push((id, ticket, file, promise, asked));
+                continue;
+            }
+            let v = if state == host_sys::render::Shot::Written {
+                Json::from_value(&serde_json::Value::String(file.to_string_lossy().into_owned()))
+                    .unwrap_or_else(|_| Json::null())
+            } else {
+                Json::null()
+            };
+            crate::bindings::resolve::gfx_screenshot(promise, v);
+        }
+    }
+
     /// The renderer's state now (`gfx.renderer()`): the tier, HDR presenting, the game's own HDR presented, the Insert
     /// menu open. With no renderer, none of them.
     #[must_use]
@@ -1475,6 +1679,79 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_screenshot_goes_to_the_mods_folder_and_settles_with_its_path() {
+        use crate::call::{ModId, Settled, Settlements};
+        use crate::disk::MemDisk;
+        use crate::manifest::{Reader, parse};
+        use crate::perms::Grants;
+        let main = MainThread::for_tests();
+        let disk = Arc::new(MemDisk::new());
+        let mut s = Services::for_tests(Arc::clone(&disk) as Arc<dyn crate::disk::Disk>);
+        let dir = std::path::PathBuf::from("/user/screenshots");
+        s.gfx.get_mut().shots_dir = Some(dir.clone());
+        let id = ModId::new("some/photo");
+        let json = br#"{"id":"some/photo","name":"X","version":"1.0.0","permissions":["gfx.capture"]}"#;
+        let m = Arc::new(parse(json, Reader::Player).unwrap());
+        s.mod_starting(&main, &id, &m, &Grants::from_names(["gfx.capture"]), true);
+        let to = Arc::new(Settlements::default());
+        let mut h = TestHost;
+        let mut ask = |s: &Services, n: u64, name: Option<&str>| {
+            let mut cx = CallCx::on_main(&main, &id, &mut h);
+            let o = ScreenshotOptions { name: name.map(str::to_owned) };
+            GfxApi::screenshot(s, &mut cx, &o, to.promise(n))
+        };
+        assert_eq!(ask(&s, 1, Some("bad name")).unwrap_err().class, crate::error::ErrorClass::Argument);
+        host_sys::fake::with_render(|r| r.shot_state = 0);
+        for n in 2..6 {
+            ask(&s, n, Some("tile_0-1")).unwrap();
+        }
+        assert_eq!(ask(&s, 6, None).unwrap_err().class, crate::error::ErrorClass::Limit, "4 waiting at most");
+        s.shots_step();
+        assert!(to.take(&main).is_empty(), "the renderer has not written them yet");
+        host_sys::fake::with_render(|r| r.shot_state = 1);
+        s.shots_step();
+        let got = to.take(&main);
+        assert_eq!(got.len(), 4);
+        let want = dir.join("some").join("photo").join("tile_0-1.png").to_string_lossy().into_owned();
+        assert!(matches!(&got[0].1, Settled::Whole(Ok(_))) && format!("{got:?}").contains(&want), "{got:?}");
+        assert_eq!(
+            crate::disk::Disk::kind(&*disk, &dir.join("some").join("photo")),
+            Some(crate::disk::EntryKind::Dir),
+            "its folder made"
+        );
+        assert_ne!(shot_folder(&ModId::new("a_b/c")), shot_folder(&ModId::new("a/b_c")), "no two mods share a folder");
+        // (a shot the renderer never answers: null once no frame was shown for its wait)
+        host_sys::fake::with_render(|r| r.shot_state = 0);
+        ask(&s, 7, Some("late")).unwrap();
+        s.frame_no.set(s.frame_no.get() + SHOT_WAIT_FRAMES as u64);
+        s.shots_step();
+        assert!(matches!(to.take(&main).as_slice(), [(7, Settled::Whole(Ok(_)))]), "settled (null) after its wait");
+    }
+
+    #[test]
+    fn a_screenshots_time_name_is_a_name() {
+        let n = shot_time_name();
+        assert!(shot_name_ok(&n) && n.len() == 19, "{n}");
+        assert!(!shot_name_ok("") && !shot_name_ok("a/b") && !shot_name_ok(&"x".repeat(65)));
+    }
+
+    struct TestHost;
+    impl crate::call::CallHost for TestHost {
+        fn promise(&mut self) -> crate::call::Promise {
+            unreachable!()
+        }
+        fn call_now(&mut self, _cb: crate::value::CallbackId) -> crate::error::ApiResult<crate::value::Value> {
+            unreachable!()
+        }
+        fn keep(&mut self, _cb: crate::value::CallbackId) {}
+        fn release(&mut self, _cb: crate::value::CallbackId) {}
+        fn charge(&mut self, _bytes: usize) -> Option<crate::call::HeapCharge> {
+            None
+        }
+        fn fault(&mut self, _at: &str, _what: &str) {}
+    }
+
+    #[test]
     fn colours_read_with_and_without_alpha() {
         assert_eq!(color_of("#ffcc00"), Some(0xFFCC_00FF));
         assert_eq!(color_of("#11223344"), Some(0x1122_3344));
@@ -1500,6 +1777,44 @@ mod tests {
         assert!(apply_params(&info, &serde_json::json!({ "k": [1] }), &mut b).is_err());
         assert!(apply_params(&info, &serde_json::json!({ "tint": [1, 2] }), &mut b).is_err());
         assert!(apply_params(&info, &serde_json::json!({ "nope": 1 }), &mut b).is_err());
+    }
+
+    #[test]
+    fn the_depth_is_asked_at_before_upscale_only() {
+        use serde_json::json;
+        let before = EffectPoint::BeforeUpscale;
+        assert!(!depth_asked(None, before).unwrap());
+        assert!(!depth_asked(Some(&json!([])), before).unwrap());
+        assert!(depth_asked(Some(&json!(["depth"])), before).unwrap());
+        assert!(depth_asked(Some(&json!(["depth"])), EffectPoint::AfterUpscale).is_err(), "no depth after the upscale");
+        assert!(depth_asked(Some(&json!(["depth"])), EffectPoint::BeforeHud).is_err());
+        assert!(depth_asked(Some(&json!(["motion"])), before).is_err());
+        assert!(depth_asked(Some(&json!(["depth", "depth"])), before).is_err());
+        assert!(depth_asked(Some(&json!("depth")), before).is_err());
+    }
+
+    #[test]
+    fn binding_1_is_the_depth_only_for_an_effect_that_asked() {
+        let info = |inputs, params: Vec<ShaderParam>| ShaderInfo { params, block_bytes: 32, inputs, source: None };
+        let model = || vec![ShaderParam { name: "depthModel".into(), offset: 16, components: 4 }];
+        // (the picture alone: either way)
+        let (i, f) = screen_inputs("a.glsl", &info(1, Vec::new()), false).unwrap();
+        assert_eq!((i.len(), f.len()), (1, 0));
+        // (binding 1 sampled: refused without the depth, the depth with it)
+        assert!(screen_inputs("a.glsl", &info(0b11, Vec::new()), false).is_err());
+        let (i, f) = screen_inputs("a.glsl", &info(0b11, model()), true).unwrap();
+        assert_eq!(i[1], StepInput { from: InputFrom::Depth, nearest: true, black_edge: false });
+        assert_eq!(f, [(Fill::DepthModel, 16)]);
+        // (binding 2 never; depthModel the renderer's, a vec4, and only with the depth)
+        assert!(screen_inputs("a.glsl", &info(0b101, Vec::new()), true).is_err());
+        assert!(screen_inputs("a.glsl", &info(1, model()), false).is_err());
+        let vec2 = vec![ShaderParam { name: "depthModel".into(), offset: 0, components: 2 }];
+        assert!(screen_inputs("a.glsl", &info(0b11, vec2), true).is_err());
+        // (and a mod never sets it)
+        let mut b = vec![0; 32];
+        assert!(
+            apply_params(&info(0b11, model()), &serde_json::json!({ "depthModel": [1, 2, 3, 4] }), &mut b).is_err()
+        );
     }
 
     #[test]

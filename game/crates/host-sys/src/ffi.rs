@@ -93,6 +93,11 @@ unsafe extern "C" {
     /// host/rx_backend.c: the temporal upscalers' camera jitter for the projection at guest address `projection`, in
     /// clip space: 1 with it in `out` (two floats), 0 when none is added this frame.
     pub fn hos_dlss_jitter_clip(projection: u64, out: *mut f32) -> c_int;
+    /// host/rx_backend.c: a PNG of the next frame shown, at the picture's own size, written to `path` (a mod's
+    /// gfx.screenshot): its ticket (from 1), 0 when not taken (no renderer, or too many waiting).
+    pub fn hos_mod_screenshot(path: *const c_char) -> i64;
+    /// host/rx_backend.c: a screenshot's state by its ticket: 0 waiting, 1 written, 2 not written (or not known).
+    pub fn hos_mod_screenshot_state(ticket: i64) -> c_int;
     /// host/nn_applet.c: the Output resolution's width (`height` 0) or height (1); 2560 x 1440 as the game ships.
     pub fn hos_output_size(height: c_int) -> u32;
     /// host/nn_applet.c: the render targets' GPU pool for this output, from the game's `game` bytes (with the sun

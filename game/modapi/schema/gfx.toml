@@ -66,11 +66,12 @@ doc = """Runs one of the mod's shaders over the picture from the next frame on. 
 mod's folder (`effects/tone.glsl`), compiled by the game (cached until the file changes) and checked \
 against the effect template (docs/modding/gfx.md); `options.at` is where it runs: `afterUpscale` (the default), \
 `beforeUpscale` or `beforeHud`; `options.params` sets the shader's params block by name (a number for a float, a list \
-of 2 to 4 for a vector; those left out are 0). The shader is refused with ArgumentError, saying why, when it breaks the \
+of 2 to 4 for a vector; those left out are 0); `options.inputs: ["depth"]`, at `beforeUpscale` only, gives the shader \
+the scene's depth at binding 1 and fills its `depthModel` param (docs/modding/gfx.md, Preview). The shader is refused with ArgumentError, saying why, when it breaks the \
 template or does not compile (its file and line). Effects run in the mods' load order, then the order they were made in. A \
 mod has at most 8 at once."""
 ts = "effect(options: EffectOptions): Effect"
-params = [{ name = "options", type = "value", doc = "`{ shader, at?, params? }`." }]
+params = [{ name = "options", type = "value", doc = "`{ shader, at?, params?, inputs? }`." }]
 returns = { type = "Effect", doc = "The effect, live until it is released or the mod stops." }
 throws = ["LimitError"]
 
@@ -107,6 +108,24 @@ Ultra; null before it is known), whether it presents HDR (the Insert menu's HDR 
 picture (Native HDR: an output effect without `hdr` is bypassed then), and whether the Insert menu is open. Read when \
 called; nothing tells when it changes, so a mod that follows it reads it in its `frame` listener."""
 returns = { type = "RendererState", doc = "Its state." }
+
+[[function]]
+name = "screenshot"
+since = "0.1"
+permission = "gfx.capture"
+contexts = ["mod"]
+doc = """Saves the next frame shown as a PNG at the picture's own size: the game's output after the output effects \
+(the player's ReShade preset and the mods' effects included), without Longshot's overlays (the Insert menu, the mods' \
+UI, the FPS counter). It goes to the player's `screenshots/<mod>/` folder beside the mods' storage, never anywhere \
+else, as `<name>.png` (a name already there is written over). The Promise settles with the file's path once it is \
+written whole, or null when it is not (no renderer draws, the disk refused it, no frame shown for 600 frames). A \
+mod has at most 4 waiting \
+(LimitError past that). An HDR picture is written as the screen gets it, not tone-mapped. For a picture larger than \
+the screen, take tiles with `CameraLens.tile` (docs/modding/camera.md#tiled-photos)."""
+params = [{ name = "options", type = "ScreenshotOptions", optional = true, doc = "`{ name? }`." }]
+returns = { type = "value", async = true, doc = "The file's path, or null." }
+throws = ["LimitError"]
+ts = "screenshot(options?: ScreenshotOptions): Promise<string | null>"
 
 [[function]]
 name = "setReShadeSplit"

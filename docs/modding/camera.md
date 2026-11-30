@@ -102,6 +102,8 @@ mouse.moved.on(({ dx, dy }) => {        // mouse look: a pointer capture's movem
 | `blendSeconds` | How long the view eases from the game's to the rig's when the override begins, 0 to 5. Releasing is at once | 0 |
 | `drivePlayerFacing` | `true`: the game's own camera turns with the view, so the left stick walks Link where you look and his camera is behind him when you release. The mouse look leaves the game's camera alone meanwhile. It takes hold after the first frames (once the game has built a view of its own). `has("camera.override.drivePlayerFacing")`; Preview: read from the game's code, not seen in a run yet | `false` |
 | `collide` | `true`: the eye is kept out of the walls between it and its pivot (Link at the offset's height on a rig on Link; the target on a `"target"` rig in the world; another rig is an `ArgumentError`), 0.2 m in front of what a ray from the pivot hits. The ray is cast each frame as `world.ray` casts it, and its answer used from the next, so a wall is felt a frame or two after the eye reaches it. `has("camera.override.collide")` is false while `has("world.ray")` is (no run has shown the game's rays yet) | `false` |
+| `roll` | Degrees the view turns about the way it looks, -180 to 180: positive turns its up toward its right, so the horizon tilts the other way (a Dutch angle). `setRoll` changes it; `angles()` reads it. Applied at once, not blended. `has("camera.override.roll")` | 0 |
+| `lens` | An off-centre lens, `{ zoom, x, y }` or `{ tile: { grid, col, row } }`: the picture magnified about a point of the game's picture and that point drawn in the middle ([tiled photos](#tiled-photos)). `setLens` changes it, `{}` takes it away. `has("camera.override.lens")` | none |
 | `near` | The near plane in metres, 0.01 to 10: nothing closer to the eye is drawn. An eye inside Link's head wants it just past the head (about 0.2), so the inside of his face is not drawn. The game's is back once the override ends. `has("camera.override.near")`; Preview: read from the game's code, not seen in a run yet | the game's |
 
 - Angles are degrees: the yaw about the world's up from +z toward +x (an actor's yaw), the pitch up from level. A rig
@@ -149,6 +151,48 @@ Not in this version (spec 9.10): a rig's own `bone` (a bone's place read where t
 frame of delay) and hiding a part of Link's model. Each needs something of the game Longshot cannot reach yet; the
 anchor above stands in for the first, and an eye inside the head with `near` about 0.2 keeps the inside of it from
 being drawn for the second.
+
+## Tiled photos
+
+A rig's `lens` draws one part of the view at the screen's size, so a picture larger than the screen is taken a tile at
+a time. `tile: { grid: 3, col, row }` is one of 3 x 3 tiles: put side by side they make a picture three times as wide
+and as high as the screen. `{ zoom, x, y }` is the same lens by hand: `zoom` 1 to 16, and the point of the game's
+picture drawn in the middle, `x` from its middle (0) toward its right edge (0.5), `y` likewise up. The lens's window
+stays inside the game's picture: `x` and `y` are at most `0.5 * (1 - 1 / zoom)` either way (an `ArgumentError` past
+it), so `zoom` 1 has no room to move and `zoom` 2 a quarter of the picture.
+
+The lens is put on the projection the game hands the renderer, after the game culls: the game culls with its whole
+view, and the window stays inside it, so a tile's edges are never missing what the full view shows. Whatever the
+renderer works out again from the game's own projection (the scene's depth for an effect, `depthModel`) is of the
+whole view, not the tile's. Screen-space effects of the game that work on the
+whole picture (its bloom, its depth of field) are worked out per tile, so a seam may show where they spread across
+the edge; keep them off, or take tiles with some overlap and blend them. A temporal upscaler (DLSS, FSR) and the
+anti-aliasing blend each frame with the ones before: after each change of lens, wait a few frames before taking the
+picture (with the game paused nothing else moves, so the frames settle on the new tile).
+
+```js
+import camera from "longshot/camera";
+import game from "longshot/game";
+import gfx from "longshot/gfx";
+import time from "longshot/time";
+
+const grid = 3;
+const pause = game.pause();
+const view = camera.override();   // where the game's camera is
+for (let row = 0; row < grid; row++) {
+  for (let col = 0; col < grid; col++) {
+    view.setLens({ tile: { grid, col, row } });
+    await new Promise((settle) => time.after(0.25, settle));   // the upscaler and anti-aliasing settle on it
+    await gfx.screenshot({ name: `tile_${row}_${col}` });
+  }
+}
+view.release();
+pause.release();
+```
+
+`gfx.screenshot` (permission `gfx.capture`) writes each tile to the player's `screenshots/<mod>/` folder; joining them
+is the player's (or a tool's) to do. A screenshot is of the picture as it is shown, the mods' effects included and
+Longshot's own overlays left out ([gfx](gfx.md#screenshots)).
 
 ## Pausing the game and hiding the HUD
 

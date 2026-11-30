@@ -261,9 +261,11 @@ declare module "longshot/testing" {
     set(view: null | { position?: Vec3; target?: Vec3; fov?: number | null }): FakeGame;
     /** The view the game would draw: the override's while one is on; null with no camera. near is the override's near
      *  plane in metres (null: the game's, as with no override), drivesPlayerFacing whether the rig turns the game's camera
-     *  with it (drivePlayerFacing). */
+     *  with it (drivePlayerFacing), roll the override's roll in degrees (0: level), lens its lens as CameraLens gives one
+     *  ({ zoom, x, y }, a tile's worked out; null: none). */
     readonly view: null | { readonly position: Vec3; readonly target: Vec3; readonly fov: number | null;
-      readonly overridden: boolean; readonly near?: number | null; readonly drivesPlayerFacing?: boolean };
+      readonly overridden: boolean; readonly near?: number | null; readonly drivesPlayerFacing?: boolean;
+      readonly roll: number; readonly lens: null | { readonly zoom: number; readonly x: number; readonly y: number } };
   }
 
   /** The game's memory (longshot/memory: the unsafe tier): parts a test maps, shared by the game's mods. */
@@ -402,6 +404,8 @@ declare module "longshot/testing" {
     readonly count: number;
     readonly key: string | null;
     readonly state: "queued" | "given" | "saved";
+    /** The save slot it belongs to (given only while that slot's playthrough is played); null for none yet. */
+    readonly slot: number | null;
   }
 
   /** A live screen effect as the renderer would draw it (longshot/gfx). */

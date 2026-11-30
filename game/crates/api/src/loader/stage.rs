@@ -27,8 +27,10 @@
 //!
 //! With no mod that has a content module, nothing here runs (and `game_init` makes no services for it).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use content::merge::Rom;
 use content::plan::{Content, Game, GameFiles, GameModel, GameSchedule, OutputFile};
@@ -47,6 +49,17 @@ use crate::services::host::AudioDecode;
 pub const CONTENT_DIR: &str = "content";
 /// What to say of a stage's outputs at each start, one line each, beside their `plan.json` (none: no file).
 const NOTES_FILE: &str = "notes.txt";
+/// The files made by recipes, each once, in the stage's folder: an output of the same recipe is this file under its name.
+const MADE_DIR: &str = "made";
+/// The made files a stage's outputs use, one a line, beside their `plan.json`.
+const MADE_FILE: &str = "made.txt";
+/// Outputs of earlier versions, or of mods that are off, that are kept: the newest.
+const KEPT: usize = 4;
+/// Images made at once, at most, and the outputs looked at for them together.
+const WORKERS: usize = 8;
+const BATCH: usize = 64;
+/// How often the making says how far it is, in ns.
+const SAY_NS: i64 = 5_000_000_000;
 /// Script files a plan's key reads, at most.
 const PLAN_FILES: usize = 512;
 /// A script file's most bytes read for the key (`MODRT_MODULE_MAX`).
@@ -235,12 +248,51 @@ fn recipe_file(from: &str) -> &str {
     if let Some(f) = from.strip_prefix("zs:") {
         return f;
     }
+    if let Some(f) = from.strip_prefix("game:") {
+        return f;
+    }
     for r in ["bntx:", "bwav:"] {
         if let Some(rest) = from.strip_prefix(r) {
             return rest.split_once(':').map_or("", |(_, f)| f);
         }
     }
     from
+}
+
+/// What a file made by a recipe is known by: its recipe, what it is made as (its name goes into it), and the file it is made
+/// of, by size and last write. `None` for a file of the mod's as it is, which needs no making, and for one that is not there.
+fn made_key(disk: &dyn crate::disk::Disk, rom: &dyn Rom, root: &Path, rel: &str, from: &str) -> Option<String> {
+    let of = recipe_file(from);
+    if of == from {
+        return None;
+    }
+    let (size, at) = match from.strip_prefix("game:") {
+        Some(file) => (rom.game_size(file)?, 0),
+        None => disk.meta(&root.join(of))?,
+    };
+    let key = mix(mix_str(SEED, "longshot content made"), &content::plan::VERSION.to_le_bytes());
+    let key = mix_str(mix_str(mix_str(key, rel), from), &root.to_string_lossy());
+    Some(format!("{:016x}", mix(mix(key, &size.to_le_bytes()), &at.to_le_bytes())))
+}
+
+/// A folder and all in it removed, no link followed: `true` when it is gone.
+fn remove_tree(disk: &dyn crate::disk::Disk, dir: &Path, depth: usize) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    for e in disk.list(dir).unwrap_or_default() {
+        let Some(name) = e.name else { return false };
+        let path = dir.join(name);
+        let gone = match e.kind {
+            EntryKind::Dir => remove_tree(disk, &path, depth + 1),
+            EntryKind::File => disk.remove_file(&path),
+            EntryKind::Other => false,
+        };
+        if !gone {
+            return false;
+        }
+    }
+    disk.remove_dir(dir)
 }
 
 /// A path the outputs name, kept inside the stage's folder.
@@ -576,18 +628,65 @@ impl Loader {
             warn(&format!("mods: {id}: content: {} cannot be written", notes_path.display()));
         }
         let mut written = 0;
-        for o in &outputs {
+        let made_dir = self.cfg.cache_dir.join(CONTENT_DIR).join(MADE_DIR);
+        let mut used: Vec<String> = Vec::new();
+        let mut images: BTreeMap<usize, Result<Vec<u8>, String>> = BTreeMap::new();
+        let started = host_sys::time::now_ns();
+        let mut said = started;
+        for (n, o) in outputs.iter().enumerate() {
+            if n % BATCH == 0 {
+                images = self.make_images(root, &outputs[n..outputs.len().min(n + BATCH)], n, &made_dir, rom);
+            }
+            let now = host_sys::time::now_ns();
+            if now - said > SAY_NS {
+                said = now;
+                log(&format!(
+                    "mods: {id}: content: preparing, {n} of {} files ({} s); kept for the next start",
+                    outputs.len(),
+                    (now - started) / 1_000_000_000
+                ));
+            }
             if !out_ok(&o.path) {
                 continue;
             }
             let path = dir.join(&o.path);
+            // (a file of a recipe, made before: the same file under this name)
+            let key = match &o.file {
+                OutputFile::Copy { from } => made_key(disk, rom, root, &o.path, from),
+                OutputFile::Bytes(_) => None,
+            };
+            let made_file = key.as_ref().map(|k| made_dir.join(k));
+            if let (Some(k), Some(file)) = (&key, &made_file)
+                && disk.kind(file) == Some(EntryKind::File)
+                && path.parent().is_some_and(|p| disk.make_dirs(p))
+                && disk.link(file, &path)
+            {
+                used.push(k.clone());
+                written += 1;
+                continue;
+            }
             let made = match &o.file {
                 OutputFile::Bytes(b) if o.path.ends_with(".zs") => {
                     path.parent().is_some_and(|p| disk.make_dirs(p)) && rom.write(&path, b, true)
                 }
                 OutputFile::Bytes(b) => path.parent().is_some_and(|p| disk.make_dirs(p)) && disk.write_atomic(&path, b),
-                OutputFile::Copy { from } => match self.make_copy(root, &o.path, from, &path, rom, decoder) {
-                    Ok(()) => true,
+                OutputFile::Copy { from } => match match images.remove(&n) {
+                    Some(image) => image.and_then(|b| {
+                        let dirs = path.parent().is_some_and(|p| disk.make_dirs(p));
+                        if dirs && rom.write(&path, &b, true) { Ok(()) } else { Err("it cannot be written".into()) }
+                    }),
+                    None => self.make_copy(root, &o.path, from, &path, rom, decoder),
+                } {
+                    Ok(()) => {
+                        // (kept under its recipe for the next version, where the disk can)
+                        if let (Some(k), Some(file)) = (&key, &made_file)
+                            && disk.make_dirs(&made_dir)
+                            && disk.link(&path, file)
+                        {
+                            used.push(k.clone());
+                        }
+                        true
+                    }
                     Err(why) => {
                         // (the rest is still made: a missing model leaves the actor with its own)
                         warn(&format!("mods: {id}: content: {} is not made: {why}", o.path));
@@ -601,7 +700,97 @@ impl Loader {
             }
             written += 1;
         }
+        used.sort();
+        used.dedup();
+        if !used.is_empty() {
+            let _ = disk.write_atomic(&dir.join(MADE_FILE), used.join("\n").as_bytes());
+        }
         Some((dir, Some(written)))
+    }
+
+    /// The images of these outputs (the first of them the `first`-th) that are not made yet, encoded on several threads: a
+    /// model's textures are most of a mod's first preparation, and each is its own.
+    fn make_images(
+        &self,
+        root: &Path,
+        outputs: &[content::plan::Output],
+        first: usize,
+        made_dir: &Path,
+        rom: &dyn Rom,
+    ) -> BTreeMap<usize, Result<Vec<u8>, String>> {
+        use content::assets::recipe::{Recipe, make_bntx};
+        let disk = self.cfg.disk.as_ref();
+        let mut jobs: Vec<(usize, &str, bool, bool, &str)> = Vec::new();
+        for (k, o) in outputs.iter().enumerate() {
+            let OutputFile::Copy { from } = &o.file else { continue };
+            let Some(Recipe::Bntx { bc7, srgb, file }) = Recipe::parse(from) else { continue };
+            let made = made_key(disk, rom, root, &o.path, from).map(|k| made_dir.join(k));
+            if out_ok(&o.path) && made.is_none_or(|m| disk.kind(&m) != Some(EntryKind::File)) {
+                jobs.push((first + k, &o.path, bc7, srgb, file));
+            }
+        }
+        let next = AtomicUsize::new(0);
+        let out = Mutex::new(BTreeMap::new());
+        let work = || {
+            while let Some((n, rel, bc7, srgb, file)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let image = disk.read_inside(root, file, ASSET_MAX).map_err(|e| format!("{file} cannot be read: {e}"));
+                let made = image.and_then(|b| make_bntx(rel, *bc7, *srgb, file, &b).map_err(|e| e.to_string()));
+                out.lock().unwrap_or_else(PoisonError::into_inner).insert(*n, made);
+            }
+        };
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        std::thread::scope(|s| {
+            for _ in 1..cores.min(WORKERS).min(jobs.len()) {
+                // (one that cannot start: the others do its work)
+                let _ = std::thread::Builder::new().name("lsmod-prepare".into()).spawn_scoped(s, work);
+            }
+            work();
+        });
+        out.into_inner().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The outputs of earlier versions, and of mods that are off, but for the newest few: their folders removed, and the made
+    /// files nothing that is left uses. A folder this start uses is never removed. How many folders went.
+    pub(super) fn sweep_content(&self) -> usize {
+        let disk = self.cfg.disk.as_ref();
+        let base = self.cfg.cache_dir.join(CONTENT_DIR);
+        let is_key = |n: &str| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit());
+        let used: BTreeSet<&Path> = self.rows.iter().filter_map(|r| r.content_out.as_deref()).collect();
+        let mut old: Vec<(u64, PathBuf)> = disk
+            .list(&base)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| e.kind == EntryKind::Dir)
+            .filter_map(|e| e.name.filter(|n| is_key(n)).map(|n| base.join(n)))
+            .filter(|p| !used.contains(p.as_path()))
+            .map(|p| (disk.meta(&p.join("plan.json")).map_or(0, |(_, at)| at), p))
+            .collect();
+        if old.len() <= KEPT {
+            return 0;
+        }
+        old.sort();
+        let gone = old.len() - KEPT;
+        let removed = old.drain(..gone).filter(|(_, p)| remove_tree(disk, p, 0)).count();
+        // (the made files: those a folder that is left names)
+        let left = used.into_iter().map(Path::to_path_buf).chain(old.into_iter().map(|(_, p)| p));
+        let mut named: BTreeSet<String> = BTreeSet::new();
+        for dir in left {
+            let text = disk.read(&dir.join(MADE_FILE), PLAN_MAX).unwrap_or_default();
+            named.extend(String::from_utf8_lossy(&text).lines().map(str::to_owned));
+        }
+        let made = base.join(MADE_DIR);
+        for e in disk.list(&made).unwrap_or_default() {
+            if let Some(n) = e.name.filter(|n| e.kind == EntryKind::File && is_key(n) && !named.contains(n)) {
+                disk.remove_file(&made.join(n));
+            }
+        }
+        if removed > 0 {
+            log(&format!(
+                "mods: modcache: {removed} prepared versions of content no mod that is on uses now removed (the newest \
+                 {KEPT} are kept)"
+            ));
+        }
+        removed
     }
 
     /// One copied or made output: a file of the mod's as it is (`<file>`), as a zstd frame (`zs:<file>`), one of the game's

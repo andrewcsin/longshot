@@ -1197,6 +1197,7 @@ impl Loader {
             // (the made files no mod that is on uses now, oldest first, while there are too many)
             if let (Some(rom), Some(m)) = (rom, merged) {
                 content::merge::sweep(rom, &self.cfg.cache_dir, &m.used, content::merge::FILES_MAX);
+                self.sweep_content();
             }
             // (the scan published the tab before the layers existed: the archive sentences are in this snapshot.
             // A rebuild while the game runs takes in the archives it serves, and the tab is published later, with the

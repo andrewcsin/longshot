@@ -103,6 +103,11 @@ pub trait Disk: Send + Sync {
     fn write_in_place(&self, path: &Path, data: &[u8]) -> bool;
     /// A file moved over another: `true` moved.
     fn rename(&self, from: &Path, to: &Path) -> bool;
+    /// A file under a second name (a hard link), an older file there replaced: `false` where that cannot be.
+    fn link(&self, from: &Path, to: &Path) -> bool {
+        let _ = (from, to);
+        false
+    }
     /// A file removed: `true` when it is not there now.
     fn remove_file(&self, path: &Path) -> bool;
     /// An empty folder removed.
@@ -255,6 +260,11 @@ impl Disk for OsDisk {
 
     fn rename(&self, from: &Path, to: &Path) -> bool {
         std::fs::rename(from, to).is_ok()
+    }
+
+    fn link(&self, from: &Path, to: &Path) -> bool {
+        let _ = std::fs::remove_file(to);
+        std::fs::hard_link(from, to).is_ok()
     }
 
     fn remove_file(&self, path: &Path) -> bool {
@@ -434,6 +444,15 @@ impl Disk for MemDisk {
 
     fn write_in_place(&self, path: &Path, data: &[u8]) -> bool {
         self.write_atomic(path, data)
+    }
+
+    fn link(&self, from: &Path, to: &Path) -> bool {
+        let (f, t) = (clean(from), clean(to));
+        self.with(|n| {
+            let Some(node @ MemNode::File(_)) = n.get(&f).cloned() else { return false };
+            n.insert(t, node);
+            true
+        })
     }
 
     fn rename(&self, from: &Path, to: &Path) -> bool {

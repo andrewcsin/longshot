@@ -855,13 +855,24 @@ impl Content {
                 }
             }
         }
-        for (fi, file) in files.iter().enumerate() {
-            let mut b = Buf::default();
-            let mut any = 0;
+        let start = |b: &mut Buf, file: &str| {
             b.s("{\"description\": \"the content stage: placements\", \"target\": ");
             b.js(file);
             b.s(", \"placements\": [");
+        };
+        for (fi, file) in files.iter().enumerate() {
+            let mut b = Buf::default();
+            let mut any = 0;
+            let mut part = 0;
+            start(&mut b, file);
             for e in self.decls.iter().filter(|e| e.kind == Kind::Place && files_of(e).contains(file)) {
+                // (a patch file has a largest size: a map of many has several)
+                if any == PLACEMENTS {
+                    b.s("\n]}\n");
+                    o.emit(format!("patches/place-{fi}-{part}.json"), std::mem::take(&mut b));
+                    (part, any) = (part + 1, 0);
+                    start(&mut b, file);
+                }
                 let t = numbers(e.json.get("position"), 1.0, 0.0);
                 let r = numbers(e.json.get("rotation"), PI / 180.0, 0.0);
                 let s = numbers(e.json.get("scale"), 1.0, 1.0);
@@ -902,7 +913,8 @@ impl Content {
             }
             b.s("\n]}\n");
             if any > 0 {
-                o.emit(format!("patches/place-{fi}.json"), b);
+                let part = if part > 0 { format!("-{part}") } else { String::new() };
+                o.emit(format!("patches/place-{fi}{part}.json"), b);
             }
         }
     }
@@ -1785,6 +1797,9 @@ fn typed_ops(ops: &mut Vec<String>, at: &str, typed: &[(usize, &'static str, u32
     }
 }
 
+/// Placements of one patch, at most: a patch file is at most [`crate::patch::MAX`] bytes.
+const PLACEMENTS: usize = 1500;
+
 /// The fields of an actor's row that its own fields give (`name`, `range`), and their values as JSON.
 fn kit_rows(e: &Decl, table: &str) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
@@ -2351,6 +2366,25 @@ mod tests {
         let placed = map.root.unwrap();
         let placed = &placed.get("Actors").unwrap().as_array().unwrap()[0];
         assert_eq!(placed.get("ExtraCreateRadius"), Some(&Node::Float(150.0)));
+    }
+
+    #[test]
+    fn many_placements_are_several_patches() {
+        let mut c = Content::new("a/b", "");
+        for n in 0..3100 {
+            let def = format!(
+                r#"{{"id": "P{n}", "map": "M", "age": "child", "actor": "Obj_A", "position": [{n}, 0, 0], "rotation": [0, 45, 0]}}"#
+            );
+            c.declare("place", def.as_bytes()).unwrap();
+        }
+        let out = c.outputs(&Game::default()).unwrap();
+        let mut count = 0;
+        for path in ["patches/place-0-0.json", "patches/place-0-1.json", "patches/place-0-2.json"] {
+            let text = text_of(&out, path);
+            assert!(text.len() < crate::patch::MAX, "{path} is {} bytes", text.len());
+            count += crate::patch::Patch::parse(text.as_bytes()).unwrap().ops.len();
+        }
+        assert_eq!(count, 3100);
     }
 
     #[test]

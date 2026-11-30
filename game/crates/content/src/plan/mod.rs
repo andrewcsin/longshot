@@ -69,7 +69,7 @@ pub const BINDS: [&str; 1] = ["ocarina.sung"];
 /// A game name's buffer, its NUL included: names are at most `NAME - 1` bytes.
 pub const NAME: usize = 64;
 /// Declarations of one mod, at most.
-pub const DECLS: usize = 1024;
+pub const DECLS: usize = 4096;
 /// Bytes of one declaration's JSON, at most.
 pub const DEF_MAX: usize = 65536;
 /// Points of one path, at most.

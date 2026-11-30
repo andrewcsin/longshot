@@ -1061,6 +1061,15 @@ against: an actor you copy that it has no pack of, a map file it lacks, is in `p
 not there is the stage's error (`error`); without it every name is the model `<name>.<name>`. Your `bool`, `int`, `uint` and
 `enum` flags are in the fake game's flags from the start (`game.flag(name)`), as they are in the game's.
 
+## The first preparation, and the ones after it
+
+What a content module declares is made into the game's files on the player's PC, once: the images of a mod with many models
+take most of it (they are encoded on several threads, and the log says how far it is). A file made by a recipe (a texture,
+a sound, a copy of the game's) is kept by what it is made of, so a **new version** of the mod makes only what changed in it.
+The outputs of earlier versions are removed as newer ones come: the newest four that no mod that is on uses are kept.
+
+A mod declares at most **4,096** things, and one declaration is at most 64 KB as JSON.
+
 ## What is not yet
 
 Not made by this Longshot yet (its game side is the Rust rewrite's; the C before it made them):

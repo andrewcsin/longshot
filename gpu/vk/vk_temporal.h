@@ -117,6 +117,14 @@ struct TemporalScene {
     uint32_t width, height;
 };
 bool temporal_world_scene(TemporalScene& out);
+/// (longshot) The frame's scene, for the mods' screen effects at beforeUpscale that sample its depth (vk_effects.cpp,
+/// fx_depth.h): the camera the gameplay upscale's input was drawn with (its projection, jittered as the picture is) and its
+/// depth image, when it is this frame's (or the last one's) and `in` is that input at its size. False otherwise
+bool temporal_scene_depth(const Texture* in, TemporalScene& out);
+/// (longshot) A depth-aspect view of the scene's depth for a screen effect to sample, the depth moved to
+/// DEPTH_STENCIL_READ_ONLY_OPTIMAL in cmd (outside a pass) and kept alive for the frame; VK_NULL_HANDLE when none can be
+/// made. The view is the upscalers' own cache's, let go when any texture is destroyed
+VkImageView temporal_scene_depth_view(VkCommandBuffer cmd, Texture* depth);
 
 /// Once a frame (the game's present): after 120 frames without an upscale by an engine (off, or the upscale not taken) the
 /// engine's own state, the chain's images and deferred frees are let go, so their video memory comes back. Nothing to do

@@ -32,7 +32,8 @@
 //! **The save's moments.** The game's file system and save request tell [`StorageNotes`] about the save slots, from
 //! any thread; [`Storage::frame`] acts on them at the next acquire phase. A save asked snapshots `storage.save`; the
 //! save written commits that snapshot to the slot; a slot read makes the working data that slot's (what changed since
-//! is dropped, as the game drops its own). The undo journal follows the same moments (save asked, saved, loaded).
+//! is dropped, as the game drops its own). The undo journal follows the same moments (save asked, saved, loaded), and
+//! the items' grant queue follows what became of each slot's playthrough ([`SlotChange`], [`Storage::take_slot_changes`]).
 //!
 //! **Quotas** (spec 12.6), checked before anything changes: `storage.global` 16 MB a mod, `storage.profile` 4 MB a
 //! mod and list, `storage.save` 4 MB a mod and slot, counted as each key's bytes and its value's JSON text; a key 1 to
@@ -124,6 +125,25 @@ pub enum Note {
     /// That staged save is no save any more: what was kept for the slot is dropped.
     Unstaged(i32),
 }
+
+/// What became of a save slot's playthrough, for the items' grant queue (`services::items`), in the notes' order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotChange {
+    /// The slot was deleted.
+    Gone(i32),
+    /// A new playthrough is in the slot: a new game made there, or a new game not yet saved saved into it.
+    New(i32),
+    /// The playthrough of slot `from` (the one played) was saved into slot `to`, which held another or none.
+    Copied {
+        /// The slot it was loaded or last saved as.
+        from: i32,
+        /// The slot it was saved into.
+        to: i32,
+    },
+}
+
+/// The most slot changes kept between two reads of them (more are dropped, oldest first).
+const SLOT_CHANGES: usize = 64;
 
 /// The slot a save path names, or `None`: `rel` is a path inside the save folder (`"slot_00/progress.sav"`; `/` or
 /// `\`), `file` for the slot's `progress.sav` (any case), else the slot's folder itself.
@@ -647,6 +667,7 @@ struct Inner {
     loaded_pending: bool,
     loaded_slot: Option<i32>,
     save_serial: u32,
+    slot_changes: VecDeque<SlotChange>,
 }
 
 /// The storage service.
@@ -937,6 +958,11 @@ impl Inner {
                 for k in 0..self.stores.len() {
                     self.commit(writer, k, slot);
                 }
+                match self.cur_slot {
+                    None => self.slot_changed(SlotChange::New(slot)),
+                    Some(c) if c != slot => self.slot_changed(SlotChange::Copied { from: c, to: slot }),
+                    Some(_) => (),
+                }
                 self.cur_slot = Some(slot);
             }
             Note::Staged(slot) => {
@@ -955,6 +981,7 @@ impl Inner {
                 if self.cur_slot.is_none_or(|c| c == slot) {
                     return;
                 }
+                self.slot_changed(SlotChange::New(slot));
                 for k in 0..self.stores.len() {
                     self.work_empty(k);
                 }
@@ -962,6 +989,7 @@ impl Inner {
                 self.loaded(None);
             }
             Note::Deleted(slot) => {
+                self.slot_changed(SlotChange::Gone(slot));
                 writer.enqueue(Job::DeleteDir(self.cfg.slot_dir(slot)));
                 for s in &mut self.stores {
                     s.staged.retain(|x| x.slot != slot);
@@ -974,6 +1002,13 @@ impl Inner {
                 }
             }
         }
+    }
+
+    fn slot_changed(&mut self, c: SlotChange) {
+        if self.slot_changes.len() == SLOT_CHANGES {
+            self.slot_changes.pop_front();
+        }
+        self.slot_changes.push_back(c);
     }
 
     fn loaded(&mut self, slot: Option<i32>) {
@@ -1091,6 +1126,7 @@ impl Storage {
             loaded_pending: false,
             loaded_slot: None,
             save_serial: 0,
+            slot_changes: VecDeque::new(),
         };
         Storage { inner: Arc::new(Mutex::new(inner)), writer, notes: StorageNotes::default() }
     }
@@ -1167,6 +1203,11 @@ impl Storage {
             return None;
         }
         Some(inner.loaded_slot)
+    }
+
+    /// What became of the slots' playthroughs since the last call, in order (for the items' grant queue).
+    pub fn take_slot_changes(&mut self, _main: &MainThread) -> Vec<SlotChange> {
+        self.lock().slot_changes.drain(..).collect()
     }
 
     /// A number that changes each time `storage.save`'s working data becomes a slot's (or none).
@@ -1509,6 +1550,30 @@ mod tests {
         s.frame(&main, 0, Some(true), &mut j);
         assert_eq!(s.get(&main, "a/b", Scope::Save, "k").unwrap(), None, "the title screen empties it");
         assert_eq!(s.take_loaded(&main), Some(None));
+    }
+
+    #[test]
+    fn what_became_of_each_slot_is_told_in_order() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let disk = Arc::new(MemDisk::new());
+        let mut s = storage(&disk);
+        let mut j = Journal::new();
+        let notes = s.notes();
+        s.watch(&main);
+        notes.note(Note::Written(1)); // (a new game's first save)
+        notes.note(Note::Written(1)); // (saved again: nothing new)
+        notes.note(Note::Written(2)); // (slot 1's playthrough saved into slot 2)
+        notes.note(Note::Created(2)); // (the slot it plays remade: nothing new)
+        notes.note(Note::Created(4)); // (a new game made in slot 4)
+        notes.note(Note::Deleted(1));
+        s.frame(&main, 0, None, &mut j);
+        let got = s.take_slot_changes(&main);
+        assert_eq!(
+            got,
+            [SlotChange::New(1), SlotChange::Copied { from: 1, to: 2 }, SlotChange::New(4), SlotChange::Gone(1)]
+        );
+        assert!(s.take_slot_changes(&main).is_empty());
     }
 
     #[test]

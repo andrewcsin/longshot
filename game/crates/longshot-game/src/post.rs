@@ -56,6 +56,9 @@ pub const GAME_OUT_FROM_PREVIOUS: u32 = 0;
 pub const GAME_OUT_FROM_PICTURE: u32 = 1;
 /// An earlier pass's image, `GameOutInput.step`.
 pub const GAME_OUT_FROM_STEP: u32 = 2;
+/// The scene's depth at the render size, at binding 1 of a screen effect (`GAME_PASS_SHADER` at
+/// `GAME_PASS_BEFORE_UPSCALE`, its `out` set) that asked for it (`gfx.effect`'s `inputs: ["depth"]`).
+pub const GAME_OUT_FROM_DEPTH: u32 = 3;
 
 /// What the renderer writes into a pass's block each frame (`GameOutFill.what`): SourceSize (vec4: width, height,
 /// 1/width, 1/height).
@@ -72,6 +75,9 @@ pub const GAME_FILL_PAPER_WHITE: u32 = 5;
 pub const GAME_FILL_PEAK_NITS: u32 = 6;
 /// worldDrawn (float).
 pub const GAME_FILL_WORLD_DRAWN: u32 = 7;
+/// depthModel (vec4: a, b of the scene's depth `d = a + b / v` for a distance `v` along the view, and the share of the
+/// depth image the scene fills, across and down). A screen effect's with the depth only.
+pub const GAME_FILL_DEPTH_MODEL: u32 = 8;
 
 /// When an output effect is drawn (`GamePass.when`): every frame.
 pub const GAME_OUT_ALWAYS: u32 = 0;
@@ -164,6 +170,7 @@ impl GameOutStep {
                 InputFrom::Previous => (GAME_OUT_FROM_PREVIOUS, 0),
                 InputFrom::Picture => (GAME_OUT_FROM_PICTURE, 0),
                 InputFrom::Step(k) => (GAME_OUT_FROM_STEP, k),
+                InputFrom::Depth => (GAME_OUT_FROM_DEPTH, 0),
             };
             *d = GameOutInput { from, step, nearest: u32::from(i.nearest), black_edge: u32::from(i.black_edge) };
             o.ninputs += 1;
@@ -216,6 +223,7 @@ fn fill_code(f: Fill) -> u32 {
         Fill::PaperWhite => GAME_FILL_PAPER_WHITE,
         Fill::PeakNits => GAME_FILL_PEAK_NITS,
         Fill::WorldDrawn => GAME_FILL_WORLD_DRAWN,
+        Fill::DepthModel => GAME_FILL_DEPTH_MODEL,
     }
 }
 
@@ -309,8 +317,15 @@ fn make(generation: u64, passes: &[PostPass]) -> Arc<Published> {
                 spirv_words,
                 block: if p.block.is_empty() { core::ptr::null() } else { p.block.as_ptr() },
                 block_len: u32::try_from(p.block.len()).unwrap_or(0),
+                // (a screen effect with the scene's depth: its inputs and fills; null for the others)
+                out: if p.steps.is_empty() {
+                    core::ptr::null()
+                } else {
+                    outs.get(next_out).map_or(core::ptr::null(), |o| o as *const GameOutStep)
+                },
                 ..base
             });
+            next_out += p.steps.len();
             texts.extend(code);
         }
         texts.push(owner);
@@ -506,6 +521,49 @@ mod tests {
         assert_eq!(b.size, 0);
         assert_eq!((ps[2].spirv_words, ps[2].block_len), (2, 8));
         assert!(ps[0].out.is_null());
+    }
+
+    #[test]
+    fn a_screen_effect_with_the_depth_carries_its_inputs_and_fill() {
+        use api::services::host::StepInput;
+        let step = PostStep {
+            code: "// depth".into(),
+            spirv: vec![0x0723_0203].into(),
+            block: vec![0; 32],
+            size: StepSize::Output,
+            format: StepFormat::Rgba16f,
+            inputs: vec![
+                StepInput { from: InputFrom::Picture, nearest: false, black_edge: false },
+                StepInput { from: InputFrom::Depth, nearest: true, black_edge: false },
+            ],
+            fills: vec![(Fill::DepthModel, 16)],
+        };
+        let mut fx = pass(5, PostKind::Shader, 0);
+        fx.point = PostPoint::BeforeUpscale;
+        fx.steps = vec![step];
+        // (an output effect after it in the list: its out is its own, not the depth effect's)
+        let mut out = pass(6, PostKind::Output, 0);
+        out.point = PostPoint::Present;
+        out.steps = vec![PostStep {
+            code: "// out".into(),
+            spirv: vec![0x0723_0203].into(),
+            block: Vec::new(),
+            size: StepSize::Output,
+            format: StepFormat::Rgba8,
+            inputs: vec![StepInput { from: InputFrom::Picture, nearest: false, black_edge: false }],
+            fills: Vec::new(),
+        }];
+        let l = make(1, &[out, fx, pass(7, PostKind::Shader, 0)]);
+        // SAFETY: three entries, as made.
+        let ps = unsafe { core::slice::from_raw_parts(l.list.passes, 3) };
+        assert_eq!(ps.iter().map(|p| p.id).collect::<Vec<_>>(), [5, 7, 6]);
+        // SAFETY: the depth effect's out points into the list's own steps.
+        let d = unsafe { &*ps[0].out };
+        assert_eq!((d.ninputs, d.inputs[1].from, d.nfills), (2, GAME_OUT_FROM_DEPTH, 1));
+        assert_eq!((d.fills[0].what, d.fills[0].offset), (GAME_FILL_DEPTH_MODEL, 16));
+        assert!(ps[1].out.is_null(), "a screen effect without the depth has no out");
+        // SAFETY: as above.
+        assert_eq!(unsafe { &*ps[2].out }.format, GAME_OUT_RGBA8, "the output effect's out is its own");
     }
 
     #[test]

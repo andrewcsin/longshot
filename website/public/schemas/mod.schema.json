@@ -762,6 +762,10 @@
             "description": "Can run its own graphics effects on your GPU"
           },
           {
+            "const": "gfx.capture",
+            "description": "Can save screenshots of the game to your screenshots folder"
+          },
+          {
             "const": "gfx.seen",
             "description": "Can tell which of the game's graphics programs were drawn lately"
           },
@@ -966,6 +970,10 @@
           {
             "const": "gfx.shader",
             "description": "Can run its own graphics effects on your GPU"
+          },
+          {
+            "const": "gfx.capture",
+            "description": "Can save screenshots of the game to your screenshots folder"
           },
           {
             "const": "gfx.seen",

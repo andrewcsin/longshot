@@ -101,7 +101,14 @@ impl Camera {
     pub fn view(&self) -> J {
         match self.drawn {
             Some((e, t, fov, overridden)) => {
-                json!({ "position": point(e), "target": point(t), "fov": fov, "overridden": overridden })
+                // (a rig's roll and lens, as the game's view and jitter sites put them on the picture)
+                let lens = game_core::camera::lens_now().map_or(
+                    J::Null,
+                    |[z, x, y]| json!({ "zoom": z, "x": f64::from(x) / 2.0, "y": f64::from(y) / 2.0 }),
+                );
+                let roll = if overridden { game_core::camera::roll() } else { 0.0 };
+                json!({ "position": point(e), "target": point(t), "fov": fov, "overridden": overridden, "roll": roll,
+                        "lens": lens })
             }
             None => J::Null,
         }

@@ -121,7 +121,12 @@ pub fn lens_by(g: &mut GuestCtx<'_>, k: f32) {
     let replaced = if mods { super::fov_hook(angle) } else { None };
     if let Some(theirs) = replaced {
         angle = theirs;
-    } else if plain {
+    }
+    if mods {
+        // (what an override's lens tells the gameplay projection's rows by at the jitter sites)
+        super::lens_angle(angle);
+    }
+    if replaced.is_none() && plain {
         return; // (only seen: the register is the game's, untouched)
     }
     g.set_vreg_f32(layout::ANGLE_VREG, angle);

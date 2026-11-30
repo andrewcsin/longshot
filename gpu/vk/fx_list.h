@@ -1,8 +1,8 @@
 // (longshot) The mods' screen effects taken from the game side's post-process passes (game/game.h game_post_passes): each
 // GAME_PASS_SHADER pass, in the list's order, as the renderer's MkwVkEffect (mod_gfx.h) with its SPIR-V, and each output
 // effect (GAME_PASS_OUTPUT_FX: its passes listed together under its id, one entry each) with its passes' SPIR-V, images and
-// inputs (the CRT filter's and colour vision's are output effects of their system mods'). A pass of a kind it does not know
-// is no effect. No Vulkan:
+// inputs (the CRT filter's and colour vision's are output effects of their system mods'). A screen effect that samples the
+// scene's depth (gfx.effect's inputs: ["depth"]) is read by fx_depth.h. A pass of a kind it does not know is no effect. No Vulkan:
 // gpu/vk/vk_effects.cpp takes the list once a present when its generation moved, and tests/test_gfx_effects.py runs it.
 #pragma once
 
@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "../../game/game.h"
+#include "fx_depth.h"
 #include "mod_gfx.h"
 
 namespace fx_list {
@@ -47,6 +48,7 @@ struct Taken {
     int hdr = 0;
     int when = GAME_OUT_ALWAYS;   // (an output effect drawn every frame, or by the frame's world)
     float split = -1.0f;          // (its before/after line, 0 to 1 of the width; below 0 none)
+    fx_depth::Ask depth;          // (a screen effect at beforeUpscale that samples the scene's depth: fx_depth.h)
 };
 
 /// Why pass k of an output effect cannot be drawn (null: it can)
@@ -133,6 +135,7 @@ inline std::vector<Taken> take(const GamePassList* l, size_t words_cap) {
         else if (!p.spirv || !p.spirv_words) t.why = "it has no SPIR-V";
         else if (p.spirv_words > words_cap) t.why = "its SPIR-V is larger than a shader may be";
         else if (p.block_len > MKWVK_FX_PARAM_BYTES || (p.block_len && !p.block)) t.why = "its params block is larger than 128 bytes";
+        else t.why = fx_depth::ask_of(p, t.depth);
         if (!t.why) {
             t.words.assign(p.spirv, p.spirv + p.spirv_words);
             t.e.push_bytes = p.block_len;

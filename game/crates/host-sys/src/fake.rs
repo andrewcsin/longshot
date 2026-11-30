@@ -610,6 +610,10 @@ pub struct Render {
     pub dynamic_frames: i32,
     /// `hos_res_module`.
     pub res_module: u64,
+    /// Screenshots asked for (`hos_mod_screenshot`): the last ticket given.
+    pub shots: i64,
+    /// What every screenshot's state is (`hos_mod_screenshot_state`): 1 written (no file is made), 2 not, 0 waiting.
+    pub shot_state: i32,
 }
 
 impl Default for Render {
@@ -621,6 +625,8 @@ impl Default for Render {
             fixed_scale_bits: 0x3f80_0000,
             dynamic_frames: 0,
             res_module: 0,
+            shots: 0,
+            shot_state: 1,
         }
     }
 }

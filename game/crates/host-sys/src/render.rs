@@ -43,6 +43,58 @@ pub fn scene_rgba16f_wanted() -> bool {
     }
 }
 
+/// A PNG of the next frame shown at the picture's own size, written to `path` on the renderer's thread
+/// (`hos_mod_screenshot`): its ticket, `None` when not taken (no renderer, too many waiting, or a path with a NUL).
+#[must_use]
+pub fn screenshot(path: &std::path::Path) -> Option<i64> {
+    #[cfg(not(feature = "fake"))]
+    {
+        let c = std::ffi::CString::new(path.to_string_lossy().into_owned()).ok()?;
+        // SAFETY: a NUL-ended path the host copies before it returns.
+        let t = unsafe { crate::ffi::hos_mod_screenshot(c.as_ptr()) };
+        (t > 0).then_some(t)
+    }
+    #[cfg(feature = "fake")]
+    {
+        let _ = path;
+        let mut t = 0;
+        crate::fake::with_render(|r| {
+            r.shots += 1;
+            t = r.shots;
+        });
+        Some(t)
+    }
+}
+
+/// A screenshot's state by its ticket (`hos_mod_screenshot_state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shot {
+    /// Not written yet.
+    Waiting,
+    /// The file is written whole.
+    Written,
+    /// Not written (the disk refused it, the renderer gave it up, or the ticket is too old to be known).
+    Failed,
+}
+
+/// Where the screenshot of that ticket is.
+#[must_use]
+pub fn screenshot_state(ticket: i64) -> Shot {
+    #[cfg(not(feature = "fake"))]
+    // SAFETY: a plain read of the host's ring.
+    let s = unsafe { crate::ffi::hos_mod_screenshot_state(ticket) };
+    #[cfg(feature = "fake")]
+    let s = {
+        let _ = ticket;
+        crate::fake::render().shot_state
+    };
+    match s {
+        0 => Shot::Waiting,
+        1 => Shot::Written,
+        _ => Shot::Failed,
+    }
+}
+
 /// Whether the host holds the fixed resolution path (`hos_fixed_resolution`).
 #[must_use]
 pub fn fixed_resolution() -> bool {

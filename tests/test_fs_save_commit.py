@@ -3,7 +3,7 @@
 Cases (a)-(h) cover failed overwrites, publication, discarded work, crash recovery, incomplete journals,
 delete/rename, staging failure and mount fallback. Extra checks cover links, hostile journals, retries,
 type changes, shared mounts, open writers and traces. --source accepts an unchanged nn_fs.c for the regression proof.
-The close (hos_close_finish, cut from host/hos_relaunch.c) waits for a Commit in progress and lets none start after.
+The close (hos_close_finish, cut from host/hos_close.c) waits for a Commit in progress and lets none start after.
 """
 import argparse
 import json
@@ -105,6 +105,17 @@ int __wrap_pthread_rwlock_rdlock(pthread_rwlock_t *lock) {
 void test_hold_save_lock(void) { __real_pthread_rwlock_wrlock(test_save_lock); }
 void test_release_save_lock(void) { pthread_rwlock_unlock(test_save_lock); }
 #endif
+/* (the builder's hello, as the test says it: TEST_SAID_<key> in the environment, host/nn_fs.c's save folder) */
+int game_builder_said(const char *key, char *out, size_t cap) {
+    char name[64];
+    snprintf(name, sizeof name, "TEST_SAID_%s", key);
+    const char *v = getenv(name);
+    if (!v) return -1;
+    const size_t n = strlen(v);
+    if (n + 1 > cap) return -2;
+    memcpy(out, v, n + 1);
+    return (int)n;
+}
 void hos_log(const char *fmt, ...) {
     size_t at = strlen(test_logs);
     va_list ap; va_start(ap, fmt);
@@ -162,7 +173,7 @@ BOOL __wrap_DeleteFileA(LPCSTR path) {
 #endif
 '''
 
-# (the shared close tail, host/hos_relaunch.c's hos_close_finish, compiled in; its other calls do nothing here: what it
+# (the shared close tail, host/hos_close.c's hos_close_finish, compiled in; its other calls do nothing here: what it
 # waits for is nn_fs.c's)
 CLOSE = r'''
 void hos_log(const char *fmt, ...);
@@ -172,6 +183,8 @@ void hos_pad_speaker_shutdown(void) {}
 void hos_sdl_vibration_shutdown(void) {}
 void hos_ab_end(void) {}
 void game_close_log(void) {}
+void game_shutdown(void) {}
+void hos_net_finish(void) {}
 void hos_crash_clean_end(void) {}
 /* HOS_CLOSE_FINISH */
 '''
@@ -925,9 +938,9 @@ def process_cases(libpath, tmp):
 
 
 def save_dir_worker(libpath, user, save_dir, want):
-    """One process (the save folder is chosen once a run): the game's saves in the profile's saves/ (LONGSHOT_PROFILE), or
-    its refusal; with no profile, the user folder's ("none"). A HOS_SAVE_DIR the environment brings (a switch that is gone)
-    changes nothing"""
+    """One process (the save folder is taken once a run): the game's saves in the folder the builder's hello names
+    (build_core::user_folder saves_of: the profile's saves/, made and tried there), or its refusal said; with none said,
+    the user folder's ("none"). A HOS_SAVE_DIR the environment brings (a switch that is gone) changes nothing"""
     lib = ctypes.CDLL(libpath)
     lib.hos_save_dir_choose.restype = ctypes.c_int
     lib.hos_save_dir_refused.restype = ctypes.c_char_p
@@ -949,10 +962,7 @@ def save_dir_worker(libpath, user, save_dir, want):
     saves = Path(save_dir)
     f = Fs(lib, Path(user))
     assert lib.hos_save_dir_choose() == 1
-    assert lib.hos_save_dir_source().decode() == "LONGSHOT_PROFILE"
-    assert (saves / "save").is_dir() and (saves / "save-work").is_dir() and (saves / "modstore").is_dir(), \
-        "the profile's saves folders made (modstore/: the mods' per-save data)"
-    assert not list((saves / "save").iterdir()), "the write test left nothing"
+    assert lib.hos_save_dir_source().decode() == "the builder"
     f.mount()
     f.replace("slot_00/progress.sav", b"profile two")
     assert f.commit() == 0
@@ -978,33 +988,27 @@ def save_dir_cases(libpath, tmp):
     base = tmp / "profiles"
     base.mkdir()
     # ((profile or None, the folder the worker checks, want, HOS_SAVE_DIR or None))
-    cases = [(str(base / "two/"), str(base / "two/saves"), "ok", None),
-             (str(base / "three"), str(base / "three/saves"), "ok", str(base / "elsewhere")),
-             (None, str(base / "gone"), "none", str(base / "gone")),
-             ("profile", "profile/saves", "not a whole path", None)]
-    if os.geteuid() != 0:
-        locked = base / "locked"
-        locked.mkdir()
-        (base / "five/saves/save").mkdir(parents=True)
-        (base / "five/saves/save-work").mkdir()
-        (base / "five/saves/save").chmod(0o500)
-        cases += [(str(locked / "inner"), str(locked / "inner/saves"), "could not be made", None),
-                  (str(base / "five"), str(base / "five/saves"), "cannot write", None)]
-        locked.chmod(0o500)
-    try:
-        for i, (profile, saves, want, other) in enumerate(cases):
-            env = {k: v for k, v in os.environ.items() if k not in ("HOS_SAVE_DIR", "LONGSHOT_PROFILE")}
-            if profile is not None:
-                env["LONGSHOT_PROFILE"] = profile
-            if other is not None:
-                env["HOS_SAVE_DIR"] = other
-            user = tmp / ("user-%d-%s" % (i, want.replace(" ", "-")))
-            subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--save-dir-worker", str(libpath), str(user),
-                            saves.rstrip("/"), want], env=env, check=True)
-    finally:
-        if os.geteuid() != 0:
-            (base / "locked").chmod(0o700)
-            (base / "five/saves/save").chmod(0o700)
+    # ((the folder hello says or None, its refusal or None, want, HOS_SAVE_DIR or None); the folder's own checks
+    # (a whole path, made, written to once) are the builder's: build_core::user_folder's tests)
+    refused = "the profile's saves folder profile/saves is not a whole path (a folder from the root, as a launcher gives it)"
+    cases = [(str(base / "two/saves"), None, "ok", None),
+             (str(base / "three/saves"), None, "ok", str(base / "elsewhere")),
+             (None, None, "none", str(base / "gone")),
+             (None, refused, "not a whole path", None)]
+    for i, (saves, why, want, other) in enumerate(cases):
+        env = {k: v for k, v in os.environ.items() if k not in ("HOS_SAVE_DIR", "LONGSHOT_PROFILE")}
+        if saves is not None:
+            for sub in ("save", "save-work", "modstore"):   # (made by the builder before the start)
+                (Path(saves) / sub).mkdir(parents=True, exist_ok=True)
+            env["TEST_SAID_saves"] = saves
+        if why is not None:
+            env["TEST_SAID_saves_refused"] = why
+        if other is not None:
+            env["HOS_SAVE_DIR"] = other
+        user = tmp / ("user-%d-%s" % (i, want.replace(" ", "-")))
+        folder = saves or str(base / ("gone" if want == "none" else "profile/saves"))
+        subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--save-dir-worker", str(libpath), str(user),
+                        folder, want], env=env, check=True)
 
 
 def close_worker(libpath, root):
@@ -1100,7 +1104,7 @@ def main():
         tmp = Path(temporary)
         (tmp / "a64.h").write_text(A64)
         (tmp / "stubs.c").write_text(STUBS)
-        finish = block((ROOT / "host/hos_relaunch.c").read_text(encoding="utf-8"), "void hos_close_finish(void) {")
+        finish = block((ROOT / "host/hos_close.c").read_text(encoding="utf-8"), "void hos_close_finish(void) {")
         (tmp / "close.c").write_text(CLOSE.replace("/* HOS_CLOSE_FINISH */", finish))
         if sys.platform == "win32":
             libpath = tmp / "fs.dll"

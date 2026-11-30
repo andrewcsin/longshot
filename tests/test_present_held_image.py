@@ -245,8 +245,8 @@ BROKEN = [
      "if (held_remake_due(now - held_since, remakes)) {", "if (false) {"),
     ("the remakes not kept further apart",
      "return held_ns >= kHeldRemakeNs << (remakes < 2 ? remakes : 2);", "return held_ns >= kHeldRemakeNs;"),
-    ("a failed remake tried again at every present",
-     "                held_since = now;   // (not made,", "                (void)0;   // (not made,"),
+    ("the held image's swapchain passed as oldSwapchain (main before #2727)",
+     "                if (swapchain_made_ready()) retire_swapchain();", "                (void)0;"),
 ]
 
 

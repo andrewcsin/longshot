@@ -60,7 +60,7 @@ then `sandbox: confined` or what was not.
 
 A mod's author runs it under the rules players run it under: the sandbox is the default. Nor can `longshot_env.txt` set
 the variables the builder sets for the confined game (`LONGSHOT_BUILDER_PIPES`,
-`LONGSHOT_PADS_FD`, `LONGSHOT_SANDBOX_NOTE`, `LONGSHOT_SANDBOX_USER`, `LONGSHOT_NUP_HANDLE`, `LONGSHOT_SANDBOX_NEEDS`,
+`LONGSHOT_PADS_FD`, `LONGSHOT_FILES_FD`, `LONGSHOT_SANDBOX_NOTE`, `LONGSHOT_SANDBOX_USER`, `LONGSHOT_NUP_HANDLE`, `LONGSHOT_SANDBOX_NEEDS`,
 `LONGSHOT_SANDBOX_BY_BUILDER`, `LONGSHOT_SANDBOX_PRIVATE`, `LONGSHOT_CRASH_BLOCK`; `HOS_ENV_FILE`'s file cannot
 either) or the control bridge's (`HOS_CONTROL*`).
 
@@ -319,10 +319,53 @@ the builder then trusts: each op holds what it is given to its own rule.
   opens Valve's real pads beside Steam Input's stand-ins for their motion (`host/steam_pads.h`'s rule, ported). Linux:
   the game's end of a `SOCK_SEQPACKET` pair in `LONGSHOT_PADS_FD`; Windows: a pipe of the builder's ([below](#windows)).
   A run the builder did not confine reads its pads itself, as before.
+- **The player's files** (Linux, behind a development switch for now; Windows: [below](#windows)): see
+  [the files slot](#the-files-slot).
+
+### The files slot
+
+The player's folders and files (the game folder and its caches, logs and summaries, the user folder's saves, the
+profile's saves, mods and lists, the `.nup`, the RomFS and the image, the shader store, the NFC tags, the diagnostic
+switches' folders) can be the builder's **roots** in place of Landlock rules: the builder opens them for the game, as
+Windows' builder does. `LONGSHOT_SANDBOX_FILES=served`, from the real environment alone (never `longshot_env.txt`), turns
+it on: `build_core::sandbox_linux::served_roots` takes them out of the rules (`sandbox: allowed <access> <path> (...),
+served by the builder` in the log, one line a root), and the game gets its end of a third `SOCK_SEQPACKET` pair in
+`LONGSHOT_FILES_FD`, made again by the channel's `reconnect` (`files`) as the pads' is. Without the switch nothing
+changes. The rest of the rules stay: the system's files, the program folder, devices and sockets, and what the system's
+libraries open themselves (the drivers' shader caches, the private `TMPDIR`, the Vulkan, X11, PulseAudio, PipeWire,
+ALSA, MangoHud and vkBasalt settings, DLSS's runtime, SDL's controller list).
+
+- **The game's side**, `host/hos_file_linux.c`: the game's links wrap its file calls (lld's `--wrap`, build-compile's
+  `LINUX_FILE_WRAPS`: `open`, `openat`, `creat`, `fopen`, `freopen`, `opendir`, `mkdir`, `mkdirat`, `rmdir`, `unlink`,
+  `unlinkat`, `remove`, `rename`, `renameat`, `renameat2`, `truncate`, `mkstemp`, `mkostemp`, their large-file `64`
+  names, and the fortified `__open_2`, `__open64_2`, `__openat_2`, `__openat64_2` that libstdc++'s `std::filesystem`
+  calls), in the executable and in `longshot_vk.so` (its own copy): the host's C, the renderer's C++
+  with its static libstdc++ and the game's Rust `std::fs` alike (`tests/test_builder_files_linux.py` links the game's
+  client and checks Rust's calls are reached, the game's Rust built with its thin LTO; its link map checks that every
+  file call libstdc++.a and the game's Rust leave undefined is wrapped or known). Each calls the real function
+  first and asks the builder only on `EACCES` (a rename's `EXDEV` too), so an unconfined run never asks and the layer
+  keeps no list of roots. A path is made whole first: relative to the working folder or the descriptor's folder,
+  doubled and trailing `/` and `.` parts dropped, a `..` resolved by the system; a trailing `/` keeps its meaning (a
+  folder's alone: no file made of `x/`, none removed). `stat` and `access` are not wrapped: Landlock refuses neither.
+  `fopen` is `fdopen` of the descriptor given, `opendir` `fdopendir`; a served `freopen` points the stream at the
+  descriptor and keeps the stream's own mode. Not reached: the system's libraries' own opens, `O_PATH` and `O_TMPFILE`
+  opens, and `link`/`symlink`.
+- **The builder's side**, `build_core::files_linux::Service`, its rules `build_core::files_rules`' POSIX front (paths as
+  bytes, UTF-8 or not): each root's folder (a file root's own folder) opened once, links followed, and held, under its
+  real spelling too (the one the layer resolves a `..` or a descriptor's folder to: Silverblue's `/home`); a request
+  is `openat2` beneath its root's descriptor (`RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS`: a `..`, an absolute link or one
+  leading out is refused by the kernel, whenever it was made); `MKDIR`, `DELETE`, `RMDIR` and `RENAME` open the parent
+  that way and act on its one name (`mkdirat`, `unlinkat`, `renameat2`, `0` or `RENAME_NOREPLACE`); `LIST` gives the
+  folder's descriptor; `STAT` is not served. The reply carries the errno the game's call sets, and an OK `OPEN`'s or
+  `LIST`'s descriptor beside it. The rate is `files_rules`' (4096 at once, 2000 a second; the layer waits and asks
+  again).
+- **The count**: the game logs `files: <n> served by the builder, <k> refused (<when>)` when the title is left for a
+  load, at the first frame in play and 60 s after it.
 
 The messages on a connection of the builder's are `build_core::frame`'s (the game's side: `builder_link/slots.rs`, one
 Rust client for every connection, its buffers its own): framed messages of at most 16 KiB, a peer
-that sends a malformed frame, an empty one or two descriptors loses its connection. Co-op does not exist yet; its
+that sends a malformed frame, an empty one or a descriptor beside a request loses its connection (a descriptor goes the other
+way only, beside the files' reply that gives one). Co-op does not exist yet; its
 sockets will live in the builder too. The updater is the launcher's, which is not confined.
 
 ## The trust file

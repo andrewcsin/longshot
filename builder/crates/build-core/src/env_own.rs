@@ -10,10 +10,11 @@
 //! ([`own`]): the game reads no file of switches, so it has no copy.
 
 /// The names, each whole.
-pub const OWN: [&str; 10] = [
+pub const OWN: [&str; 11] = [
     "HOS_SANDBOX",
     "LONGSHOT_BUILDER_PIPES",
     "LONGSHOT_PADS_FD",
+    "LONGSHOT_FILES_FD",
     "LONGSHOT_CRASH_BLOCK",
     "LONGSHOT_SANDBOX_NOTE",
     "LONGSHOT_SANDBOX_USER",

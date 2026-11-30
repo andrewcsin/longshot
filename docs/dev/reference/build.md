@@ -436,6 +436,12 @@ holds the channel for the run. The builder serves it on a thread while the game 
 waits at most half a second for the thread (a process the game started that kept an end would hold it). It serves
 nothing else and nobody else.
 
+Beside the channel the confined game has **slots**, connections of their own the builder made before the start and
+serves on threads of its own (`builder_link/slots.rs`; [the sandbox](sandbox.md#what-the-builder-does-for-the-game)):
+the pads' (type 12; Linux `LONGSHOT_PADS_FD`) and the files' (type 13; Linux `LONGSHOT_FILES_FD`, when
+`LONGSHOT_SANDBOX_FILES=served`, [the files slot](sandbox.md#the-files-slot)); on Windows also a main slot for the
+greeting, all three pipes in `LONGSHOT_BUILDER_PIPES`. One that dropped is made again by `reconnect`.
+
 **Everything on it may be forged**: the game runs mod code, some native. So only typed ops, nothing generic (no
 fetching a URL, no adding a source), and trust is never granted over it: an op that needs the player's yes asks in a
 window of the builder's own (`ui::Ui::confirm`, `BuilderCx::confirm`: Enter, Escape, closing it and any key in its first
@@ -482,7 +488,7 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
   folder opened, `build_driver::bug_report`; answering `{"dir"}`, `busy` within 2 s of the last or past 16 a run, on a
   thread of its own); `mods_watch` (no args: the
   profile's `mods/` and `profile.json` walked every second from then on, each change told as a `mods_changed` event
-  `{"paths": [...], "list", "overflow"}`, [hot reload](../../modding/dev.md#what-a-reload-does)); `net_channel` (no args: a channel of mods' network engine, its end beside the reply on Linux, a pipe handle duplicated into the game on Windows, one at a time, [net-engine](net-engine.md)); `reconnect` (`args.slot` alone, `pads` or, on Windows, `files`: the confined game's connection made again, its new end beside the reply or duplicated in, 64 a slot a run); `settings_write` (`args.text` alone: the profile's `settings/settings.toml` written whole and durably, at most 512 KiB, no NUL; the builder's path, never the game's; or `args.keep` `"unreadable"` alone: the file copied as it is to `settings.toml.unreadable`); `message_box` (`args.title`, at most 128 bytes, and `args.text`, at most 4 KiB, no control character but a line's end or a tab: the game's warning shown by the builder's own SDL3, its title always `Longshot: ...`, three a run, answered `{"shown"}` once it is closed: the sandboxed game runs no program, and SDL's boxes on Wayland run zenity). `set_mods` takes `args.mods`, a
+  `{"paths": [...], "list", "overflow"}`, [hot reload](../../modding/dev.md#what-a-reload-does)); `net_channel` (no args: a channel of mods' network engine, its end beside the reply on Linux, a pipe handle duplicated into the game on Windows, one at a time, [net-engine](net-engine.md)); `reconnect` (`args.slot` alone, `pads` or `files`: the confined game's connection made again, its new end beside the reply or duplicated in, 64 a slot a run); `settings_write` (`args.text` alone: the profile's `settings/settings.toml` written whole and durably, at most 512 KiB, no NUL; the builder's path, never the game's; or `args.keep` `"unreadable"` alone: the file copied as it is to `settings.toml.unreadable`); `message_box` (`args.title`, at most 128 bytes, and `args.text`, at most 4 KiB, no control character but a line's end or a tab: the game's warning shown by the builder's own SDL3, its title always `Longshot: ...`, three a run, answered `{"shown"}` once it is closed: the sandboxed game runs no program, and SDL's boxes on Wayland run zenity). `set_mods` takes `args.mods`, a
   list of `{id, on}`: it changes the order of the profile's mod entries and each one's `on`, nothing else: every other
   key of an entry (`granted`, `version`, `hash`, `path`, ...) stays as it is whatever the request carries, a mod that is
   not in the profile is `not_found` (adding one is an install), and it never touches `trust.json`. It writes under the

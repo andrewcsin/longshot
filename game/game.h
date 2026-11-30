@@ -616,6 +616,12 @@ enum {
    FILETIMEs and the u64 size. The result (GAME_BUILDER_*), -1 no builder or no answer. Any thread */
 int game_builder_file(int op, uint32_t access, uint32_t share, uint32_t disp, uint32_t flags, const char *path,
                       const char *path2, uint8_t *out, size_t cap, size_t *out_n);
+#else
+/* (Linux, the confined game's file layer: host/hos_file_linux.c) One request of the builder's file service: op on path
+   (whole, bytes; path2 RENAME's target, else NULL) with open's flags and mode (MKDIR: 0 and the mode; RENAME:
+   renameat2's flags, 0 or RENAME_NOREPLACE, and 0). *err the errno the game's call sets, *fd the descriptor an OK OPEN
+   or LIST gives (close-on-exec), -1 none. The result (GAME_BUILDER_*), -1 no builder or no answer. Any thread */
+int game_builder_file_fd(int op, uint32_t flags, uint32_t mode, const char *path, const char *path2, int *err, int *fd);
 #endif
 /* The builder's main connection made and greeted (Windows; Linux: nothing to make): 1 the builder serves this game, 0
    not. At the sandbox's start (host/sandbox_windows.c, host/sandbox_linux.c), once */

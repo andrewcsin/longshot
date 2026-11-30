@@ -78,9 +78,9 @@ def test_linux():
     """Linux's rules for a profile are the builder's (build_core::sandbox_linux rules): its saves' folders written, and its
     unit test the_input_for_a_played_game checks the rest (cargo test -p build-core), which this reads"""
     src = (ROOT / "builder/crates/build-core/src/sandbox_linux.rs").read_text(encoding="utf-8")
-    saves = set(re.findall(r'r\.add_in\(Some\(s\), b"([^"]+)", RW,', src))
+    saves = set(re.findall(r'r\.player_in\(Some\(s\), "([^"]+)", RW, Access::Write,', src))
     check(saves == {"save", "save-work", "modstore"}, "Linux: the profile's saves/ grants are %s" % sorted(saves))
-    check('r.add_p(Some(s), FS_READ_DIR, "the save folder' in src, "Linux: the profile's saves/ itself no longer listed alone")
+    check('r.player(Some(s), FS_READ_DIR, Access::FileRead, "the save folder' in src, "Linux: the profile's saves/ itself no longer listed alone")
     test = src[src.index("fn the_input_for_a_played_game()"):]
     test = test[:test.index("\n    }\n")]
     for want in ('i.read_only.contains(&profile.join("profile.json"))', 'i.read_only.contains(&profile.join("trust.json"))',

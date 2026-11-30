@@ -805,9 +805,9 @@ fn settings_put(profile: &std::path::Path, text: &str) -> Result<(), OpError> {
     build_core::fsx::write_atomic(&path, text.as_bytes()).map_err(|e| OpError::new("failed", e.to_string()))
 }
 
-/// `reconnect`: a new connection for the confined game's pads (or, on Windows, files: `args.slot`), whose last one
-/// dropped: Windows its pipe end duplicated into the game (`"handle"`; build_core::sandbox_windows), Linux its socket
-/// beside the reply (build_core::sandbox_linux, the pads alone).
+/// `reconnect`: a new connection for the confined game's pads or files (`args.slot`), whose last one dropped: Windows
+/// its pipe end duplicated into the game (`"handle"`; build_core::sandbox_windows), Linux its socket beside the reply
+/// (build_core::sandbox_linux).
 fn reconnect(shared: &Arc<Shared>, id: u64, args: &Value) {
     let slot = args.get("slot").and_then(Value::as_str).unwrap_or("");
     #[cfg(windows)]
@@ -820,7 +820,7 @@ fn reconnect(shared: &Arc<Shared>, id: u64, args: &Value) {
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsFd;
-        match build_core::sandbox_linux::pads_reconnect(slot) {
+        match build_core::sandbox_linux::reconnect(slot) {
             Ok(fd) => {
                 if !shared.send_passing(&Reply::Ok(json!({})).line(Some(id)), fd.as_fd()) {
                     shared.send(&Reply::err("failed", "the connection's end could not be sent").line(Some(id)));

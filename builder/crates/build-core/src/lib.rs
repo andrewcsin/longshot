@@ -23,6 +23,8 @@ pub mod curl;
 pub mod driver_caches;
 pub mod env_line;
 pub mod env_own;
+#[cfg(target_os = "linux")]
+pub mod files_linux;
 pub mod files_rules;
 #[cfg(windows)]
 pub mod files_windows;

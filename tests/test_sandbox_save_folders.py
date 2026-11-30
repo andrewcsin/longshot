@@ -45,7 +45,7 @@ def save_dir_rules():
     check('saves.join("modstore")' in runtime, "longshot-game's runtime no longer keeps the mods' per-save data in the profile's saves/modstore/")
     want = SAVES | {"modstore"}
     linux = (ROOT / LINUX_RULES).read_text(encoding="utf-8")
-    granted = set(re.findall(r'r\.add_in\(Some\(s\), b"([^"]+)", RW,', linux))
+    granted = set(re.findall(r'r\.player_in\(Some\(s\), "([^"]+)", RW, Access::Write,', linux))
     check(granted == want, "Linux: the profile saves' rules (%s) grant %s, the game writes %s" % (LINUX_RULES, sorted(granted), sorted(want)))
     win = (ROOT / WIN_PLAN).read_text(encoding="utf-8")
     # (a call rustfmt wraps over several lines counts too)
@@ -77,7 +77,7 @@ def linux(folders):
     m = re.search(r'pub const USER_SUBDIRS: \[&str; \d+\] = \[([^\]]*)\]', src)
     check(m, "%s has no USER_SUBDIRS" % LINUX_RULES)
     listed = set(re.findall(r'"([^"]+)"', m.group(1)))
-    check(re.search(r'for sub in USER_SUBDIRS \{\s*r\.add_in\(Some\(u\), sub\.as_bytes\(\), RW,', src),
+    check(re.search(r'for sub in USER_SUBDIRS \{\s*r\.player_in\(Some\(u\), sub, RW, Access::Write,', src),
           "%s: rules() no longer grants each of USER_SUBDIRS RW" % LINUX_RULES)
     missing = [f for f in folders if f not in listed]
     check(not missing, "Linux: USER_SUBDIRS (%s) lacks %s, which host/nn_fs.c writes in the user folder" %

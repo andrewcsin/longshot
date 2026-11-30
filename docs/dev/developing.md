@@ -357,9 +357,6 @@ the queue (`--mode shared`, or `--mode timing` for numbers). Ways to drive a run
   status and quit, from a script or an agent. Prefer it for anything automated: [control bridge](reference/control-bridge.md).
   `longshot_ctl.py launch <game folder> --profile test --repo-save <name>` starts a headless run from one of the
   repository's scrubbed saves ([saves](reference/saves.md#saves-in-the-repository)).
-- **`scripts/run-vk.ps1 -Window -Graceful`** (Windows, through PowerShell): a muted windowed run with a screenshot every 300 presents in
-  `work/runs/<name>/shots`, closed gracefully at the end. Parameters: `-Seconds`, `-Name`, `-BuildName "what this tests"`,
-  `-Sound`, `-ShotEvery`.
 - **A mod's own tests** (its `test/` folder, or every mod of a folder of mods): `dev.py game-tests <mod folder>` runs
   them in the game's test mode, headless from a repository save (`--save`, default `kokiri-start`) in the runtime
   (`--runtime`, default `rt-<checkout>` else `rt-base`), as one job of the queue in shared mode, and prints the results
@@ -831,7 +828,6 @@ The same steps for people and agents. Forge commands are Tooling's `forge.py`
 | `tests/run_all.py` (`mise run test`) | Every game-free check; `tests/srccut.py` cuts source for a check |
 | `tests/run_vulkan_fixtures.py` | Software-Vulkan fixture cases |
 | `scripts/longshot_ctl.py` | The control bridge's run harness (launch, runs); hands the bridge's commands to the builder's `mod` (its command line). Its client library is `scripts/longshot_bridge.py` ([control bridge](reference/control-bridge.md)) |
-| `scripts/run-vk.ps1` | A Windows test run with screenshots |
 | `scripts/memtour.py` | Memory tour |
 | `scripts/flash.py framelog\|probe` | Find a flash in a frame log; name the pass from a texel probe |
 | `scripts/perf.py report\|threads\|renderer\|stacks\|chain\|cpu\|ab` | Read profiles, samples, recordings and A/B traces ([profiling](reference/profiling.md#tools)) |

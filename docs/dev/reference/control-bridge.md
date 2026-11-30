@@ -35,10 +35,11 @@ Under `longshot-builder` (every player's start, and `longshot-builder game`), th
 (`build_core::control`) and hands each client's connection to the game over the game's channel (Linux the socket
 beside a `control_client` event, Windows the pipe instance's handle duplicated into the game); the game is told
 `LONGSHOT_CONTROL_BY_BUILDER=1` at every start through the builder and never listens itself, so a confined game needs
-no socket or pipe of its own. The builder takes `HOS_CONTROL` as the game would (its environment, else its file of
-switches: `HOS_ENV_FILE`'s or `longshot_env.txt`, `build_core::control::path_for`), and its stderr says `control: the
-builder listens at <path> for the game`. The builder then sets `HOS_CONTROL` in the game's environment; the game takes it from no
-`longshot_env.txt` itself, and the sandbox gives the game no right at the socket's folder. `longshot-builder game` (the tools' start) does the same. A game started
+no socket or pipe of its own. The builder takes `HOS_CONTROL` from the game's environment as it finishes it (the real
+environment, else the file of switches: `HOS_ENV_FILE`'s, or a bare name from `longshot_env.txt`,
+`build_core::game_env`; `build_core::control::path_for`), and its stderr says `control: the builder listens at <path>
+for the game`. The builder then sets `HOS_CONTROL` in the game's environment, the whole path; the game reads no file
+of switches, and the sandbox gives the game no right at the socket's folder. `longshot-builder game` (the tools' start) does the same. A game started
 without a builder listens itself, as below.
 
 The log says `control: listening on <path> (...)` once it serves, or `control: off (...)` and why it could not. The

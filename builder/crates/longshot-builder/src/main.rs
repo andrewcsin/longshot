@@ -1100,6 +1100,9 @@ fn game_cmd(args: &[String]) -> ExitCode {
         eprintln!("usage: longshot-builder game [--wait-for-debugger] <game process> [<its arguments>...]");
         return ExitCode::from(2);
     };
+    // (the file of switches is the builder's too: its own switches answer from it as the game's, build_driver::env)
+    let cwd = std::env::current_dir().unwrap_or_default();
+    build_driver::use_switches_file(&|k| std::env::var_os(k), &cwd, Path::new(program).parent());
     loop {
         let mut cmd = std::process::Command::new(program);
         cmd.args(rest);

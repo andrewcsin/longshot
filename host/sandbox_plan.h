@@ -49,8 +49,8 @@
    any word not below) and 1 are the same. A step the system refuses (no Landlock in the kernel, a rule refused, a drive
    with no ACLs) leaves the run unconfined with log lines saying why, and a player's script mod is then held
    (game/game.h game_set_confined). 0 turns it off (a player's script mods run unconfined then: for debugging), strict
-   refuses to start unconfined. Read from the real environment only (host/hos_main.c's env_sandbox_own refuses it from
-   longshot_env.txt and from HOS_ENV_FILE's file, either of which a confined run could write). The builder's --prepare-shaders run, which runs no game, is not
+   refuses to start unconfined. Read from the real environment only (the builder's build_core::game_env never takes it from
+   longshot_env.txt or HOS_ENV_FILE's file, either of which a confined run could write). The builder's --prepare-shaders run, which runs no game, is not
    confined */
 enum { SBX_MODE_OFF = 0, SBX_MODE_ON = 1, SBX_MODE_STRICT = 2, SBX_MODE_AUTO = 3 };
 static inline int sbx_mode_of(const char *v) {

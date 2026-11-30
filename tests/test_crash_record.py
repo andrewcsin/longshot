@@ -66,7 +66,7 @@ def source_contract():
     assert main.index("hos_crash_record_prepare(given && *given ? given : NULL);", prepare) - prepare < 120
     assert 'freopen(path, "w", stderr)' not in main and "longshot_log.txt\", 17" not in main
     assert "hos_crash_record_start(path, hos_version(), log_path);" in block(glue, "static void crash_record_prepare(")
-    banner = main[main.index('    hos_log("longshot %s", LONGSHOT_VERSION);'):main.index("    removed_switch_notes();")]
+    banner = main[main.index('    hos_log("longshot %s", LONGSHOT_VERSION);'):main.index("    void hos_control_start(const char *version);")]
     assert re.findall(r'hos_log\("([^"]+)"', banner)[:2] == ["longshot %s", "run_id: %s"]
     assert banner.index('hos_log("run_id: %s",') < banner.index("hos_game_layout_log();")
     assert banner.index('hos_log("run_id: %s",') < banner.index("hos_crash_record_log_notes();")

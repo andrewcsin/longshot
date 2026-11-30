@@ -335,7 +335,7 @@ the order of the work is the [fix-with-test skill](../../.claude/skills/fix-with
   ```python
   sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the test's folder off the path)
   from srccut import block, between
-  body = block(text, "static int env_line_allowed(")          # the marker to the brace that closes it
+  body = block(text, "static int started_by_builder(")        # the marker to the brace that closes it
   part = between(text, "// begin", "// end")                  # start up to, not including, end
   ```
 
@@ -366,7 +366,8 @@ the queue (`--mode shared`, or `--mode timing` for numbers). Ways to drive a run
   (`--json` for the results' JSON; `--dry-run` for the plan). The builder's `mod test` runs the same files over a fake
   game, with no game run.
   Each run's reports, the game's log and its user folder are in the development folder's `runs/game-tests/`.
-- **Switches** in the environment, or in a test's own file named by `HOS_ENV_FILE`, with its settings in its own
+- **Switches** in the environment, or in a test's own file named by `HOS_ENV_FILE` (read by the builder for its own
+  switches too, [switches](reference/switches.md#how-the-game-gets-them)), with its settings in its own
   profile's `settings/settings.ini` (the control bridge makes one per run: `longshot_ctl.py launch --options FILE`), so the
   player's files stay as they are. The game takes its settings, saves and start slot from a profile alone
   ([profiles](reference/profiles.md#playing-a-profile-longshot_profile)): a run of your own plays one of its own. The switches for test runs (headless, window size, build
@@ -503,8 +504,9 @@ launcher's shortcut), each log line goes there as well; a `--prepare-shaders` st
 pipe.
 
 - The first line is the version; the next names the run's random `run_id`, which its crash records repeat.
-- `vk: switches set (n): ...` lists every switch the run set, and names any `RX_` or `HOS_` name that is no switch
-  (misspelt, removed, or from another build). `env: ... left out` says a line of `longshot_env.txt` was not applied.
+- `vk: switches set (n): ...` lists every switch the run set; the builder's `env: NAME is set, and is ...` lines name
+  any `RX_` or `HOS_` name that is no switch (misspelt, removed, or from another build). `env: ... left out` says a
+  line of `longshot_env.txt` was not applied.
 - `vk: policy:` lines say what the renderer learned of the PC and which hardware rules apply
   ([device policy](reference/architecture.md#device-policy)).
 - `vk: driver shader cache:` lines (Linux, `gpu/vk/driver_cache_env.h`) give the size of the driver's own shader cache,

@@ -80,7 +80,7 @@ a folder, a file or a device the rules do not give. Report it with both logs.
 | the Vulkan drivers and layers the system, `~/.local/share/vulkan`, `~/.config/vulkan` and the `VK_*` variables name, and the folders their libraries are in (the Steam overlay's, MangoHud's); MangoHud's and vkBasalt's settings | the shader caches: Mesa's and NVIDIA's of the game's own (`~/.cache/longshot/mesa`, `~/.cache/longshot/nvidia`, which the game names in `MESA_SHADER_CACHE_DIR` and `__GL_SHADER_DISK_CACHE_PATH` when neither you nor Steam named one; else the one named), AMDVLK's (`~/.cache/AMD/VkCache`); Steam's `STEAM_FOSSILIZE_DUMP_PATH` |
 | `LD_LIBRARY_PATH`, `LD_PRELOAD` and its folders; Steam's `linux64`, `ubuntu12_*` and runtime, when Steam started the game | a private `/tmp/longshot-<uid>`, which the game gets as `TMPDIR`; `/dev/shm` when Steam started the game (its overlay) |
 | X11's cookie, PulseAudio's cookie, PipeWire's and ALSA's settings, `~/.drirc` | `LONGSHOT_NFC_DIR`, `HOS_CONTROL`'s folder; `~/.local/share/longshot/nfc` |
-| `--romfs`, the image, `HOS_ENV_FILE`; the profile's `mods/` (its manual mods) and each `LONGSHOT_DEV_MODS` folder (the development mods); `RX_VK_DLSS_DIR` when it holds DLSS's runtime; `~/.local/share/longshot/ngx`; the profile's `trust.json`, read alone (made first when missing: the unsafe tier's grants and the code the player accepted, which the launcher or an unconfined game writes and the builder only narrows, [below](#the-trust-file)) | the folders of diagnostic switches set in the real environment (`RX_VK_SHOTS`, `HOS_PROFILE_DIR`, `RX_VK_FRAME_LOG`'s, the dumps'), never the home, the root or a system folder |
+| `--romfs`, the image; the profile's `mods/` (its manual mods) and each `LONGSHOT_DEV_MODS` folder (the development mods); `RX_VK_DLSS_DIR` when it holds DLSS's runtime; `~/.local/share/longshot/ngx`; the profile's `trust.json`, read alone (made first when missing: the unsafe tier's grants and the code the player accepted, which the launcher or an unconfined game writes and the builder only narrows, [below](#the-trust-file)) | the folders of diagnostic switches set in the real environment (`RX_VK_SHOTS`, `HOS_PROFILE_DIR`, `RX_VK_FRAME_LOG`'s, the dumps'), never the home, the root or a system folder |
 
 A launcher profile (`LONGSHOT_PROFILE=<p>`, [profiles](profiles.md)) needs no rule of its own: the game sets the
 profile's switches before the sandbox looks, so `<p>/mods/` is read, `<p>/saves/` is the saves' folder (host/save_dir.h: its
@@ -308,8 +308,9 @@ the builder then trusts: each op holds what it is given to its own rule.
   and its end closes its devices. The game keeps its mappings, dead zones, motion filtering and input merge; a failed
   exchange clears its input, and the connection is made again at most once a second (the channel's `reconnect`, 64 a
   run). The request waits up to five seconds for SDL's device opening. Raw HD haptics are not served, so the game picks
-  ordinary motor vibration. The builder's SDL takes the `SDL_*` switches the game's would have (`longshot_env.txt`'s, as
-  the game reads them, then the command's environment; never `SDL_DYNAMIC_API`, and from a player's file no path), and
+  ordinary motor vibration. The builder's SDL takes the `SDL_*` switches the game's environment has (the command's, with the
+  file of switches' lines the builder put in it, `build_core::game_env`; never `SDL_DYNAMIC_API`, and from a player's
+  file no path), and
   opens Valve's real pads beside Steam Input's stand-ins for their motion (`host/steam_pads.h`'s rule, ported). Linux:
   the game's end of a `SOCK_SEQPACKET` pair in `LONGSHOT_PADS_FD`; Windows: a pipe of the builder's ([below](#windows)).
   A run the builder did not confine reads its pads itself, as before.
@@ -531,7 +532,7 @@ too often to ask:
   `AMD\DxcCache`, `Intel\ShaderCache`, `D3DSCache`), which the drivers open themselves; the renderer's shader store
   (`%LOCALAPPDATA%\Longshot\shaders`, or `LONGSHOT_SHADER_STORE`) and the NFC tags' folder, opened often: your own
   `%LOCALAPPDATA%`, never the game's or your documents;
-- DLSS's runtime (`%LOCALAPPDATA%\Longshot\ngx`, `RX_VK_DLSS_DIR` from the real environment, never longshot_env.txt: DLLs, read); `HOS_ENV_FILE` and
+- DLSS's runtime (`%LOCALAPPDATA%\Longshot\ngx`, `RX_VK_DLSS_DIR` from the real environment, never longshot_env.txt: DLLs, read);
   `SDL_GAMECONTROLLERCONFIG_FILE`, read (a refused grant is only said).
 
 Nothing at or above your own folders is ever granted (the profile, `%APPDATA%`, `%LOCALAPPDATA%`, Windows, Program Files,

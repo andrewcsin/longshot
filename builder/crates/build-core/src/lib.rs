@@ -27,6 +27,7 @@ pub mod files_rules;
 pub mod files_windows;
 pub mod frame;
 pub mod fsx;
+pub mod game_env;
 pub mod game_layout;
 pub mod game_log;
 pub mod jobs;

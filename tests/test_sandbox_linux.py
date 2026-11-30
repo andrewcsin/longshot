@@ -637,7 +637,7 @@ def test_game_told():
           "const char *hos_sandbox_held_why(void) {" in windows, "the held reason given on both")
     check("int hos_sandbox_lets_scripts(void) { return confined && network_closed; }" in windows,
           "Windows: the container and no capability, never one of the two")
-    banner = between(main, '    hos_log("run_id: %s", hos_report_run_id());', "    removed_switch_notes();")
+    banner = between(main, '    hos_log("run_id: %s", hos_report_run_id());', "    void hos_control_start(const char *version);")
     check(banner.index("hos_sandbox_log();") < banner.index(told), "what the sandbox did, in the log's banner, then the game side told")
     check(main.index(told) < main.index("    game_init();"), "the game side told before game_init")
     plan = (ROOT / "host/sandbox_plan.h").read_text(encoding="utf-8")
@@ -661,16 +661,14 @@ def test_source():
     check(linux_main.index("user_dir_early(argc, argv);") < start, "the user folder chosen (its move done) before the sandbox")
     check(start < linux_main.index("hos_display_init();") and start < linux_main.index("CreateThread("),
           "the sandbox before SDL and the game's thread")
-    check(linux_main.index("load_longshot_env();") < start and linux_main.index("hos_options_choose();") < start,
-          "the sandbox after longshot_env.txt and the settings file are chosen")
-    allowed_fn = block(main, "static int env_line_allowed(const char *name, const char *value) {")
-    own = (ROOT / "host/env_own.h").read_text(encoding="utf-8")   # (build_core::env_own's list, checked equal by its test)
-    check("hos_env_own" in block(main, "static int env_sandbox_own(const char *name) {"), "env_sandbox_own reads host/env_own.h")
+    check(linux_main.index("hos_options_choose();") < start, "the sandbox after the settings file is chosen")
+    src = ROOT / "builder/crates/build-core/src"
+    own = (src / "env_own.rs").read_text(encoding="utf-8")   # (the list build_core::game_env never takes from a file)
+    game_env = (src / "game_env.rs").read_text(encoding="utf-8")
     for name in ("HOS_SANDBOX", "LONGSHOT_BUILDER_PIPES", "LONGSHOT_PADS_FD",
                  "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER", "LONGSHOT_SANDBOX_BY_BUILDER", "LONGSHOT_SANDBOX_PRIVATE", "LONGSHOT_LOG_PATH"):
         check('"%s",' % name in own, "%s is refused from longshot_env.txt and HOS_ENV_FILE's file" % name)
-    check("if (env_sandbox_own(name)) return 0;" in allowed_fn and
-          "if (other && *other && env_sandbox_own(s)) {" in block(main, "static void load_longshot_env(void) {"),
+    check("if crate::env_own::own_on(name, case_blind) {" in game_env and "load_longshot_env" not in main,
           "the sandbox's switches come from the real environment only, never longshot_env.txt or HOS_ENV_FILE's file")
     linux = (ROOT / "host/sandbox_linux.c").read_text(encoding="utf-8")
     check("landlock_add_rule" not in linux and "landlock_restrict_self" not in linux and "unshare(" not in linux,

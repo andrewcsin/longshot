@@ -121,7 +121,6 @@
   "tests/test_dump_ssbo_read.py": 7.7,
   "tests/test_dynres_sites.py": 49.1,
   "tests/test_early_split_before_draw.py": 20.2,
-  "tests/test_env_file.py": 2.4,
   "tests/test_env_on.py": 21.3,
   "tests/test_event_handoff.py": 17.4,
   "tests/test_evict_reason.py": 3.0,

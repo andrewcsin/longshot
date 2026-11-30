@@ -544,6 +544,7 @@ dependencies = [
 name = "build-core"
 version = "0.1.0"
 dependencies = [
+ "launcher-profile",
  "libc",
  "serde",
  "serde_json",

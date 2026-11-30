@@ -249,7 +249,7 @@ bool value_shown(const std::string& name, const std::string& value) {
     const char mid = value[at++];
     return (mid == '.' || (mid == 'x' && !minus)) && digits(at) && at == value.size();   // (1.5, 1920x1080)
 }
-/// The switches set: the game's own (host/hos_main.c env_line_allowed's names) and what loads other code into it (the form
+/// The switches set: the game's own (the names build_core::env_line takes from longshot_env.txt) and what loads other code into it (the form
 /// asks about software hooked in), a NAME=VALUE line each, the value as value_shown allows; names: the names alone
 std::string switches(const std::vector<std::string>& env, std::string* names) {
     static const char* const prefixes[] = {"RX_", "HOS_", "LONGSHOT_", "EDEN_", "NVN_", "SDL_"};

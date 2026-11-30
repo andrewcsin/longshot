@@ -92,6 +92,8 @@ pub fn open() -> std::io::Result<(ServerEnd, ChildEnd)> {
 pub fn hello_only(cmd: &mut std::process::Command, passed: &Passed) -> std::io::Result<ChildEnd> {
     let (server, child) = open()?;
     child.prepare(cmd);
+    // (the game's environment finished first: its switches, from which the bridge's endpoint is read)
+    crate::game_env::apply_said(cmd);
     let control = crate::control::take_over(cmd);
     let passed = passed.clone();
     std::thread::Builder::new().name("game-channel".into()).spawn(move || answer_hello(server, control, passed))?;

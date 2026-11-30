@@ -4,10 +4,10 @@
 //! hand it another builder's pipes, through a file (docs/dev/reference/sandbox.md).
 //!
 //! And the switches whose value is a path ([`names_path`]): a player's file sets none of them, since the Windows
-//! plan grants what such a path names (crate::env_line, host/hos_main.c `env_line_allowed`).
+//! plan grants what such a path names (crate::env_line).
 //!
-//! One list for the builder's Linux and Windows confinement ([`own`]) and the game's C (`host/env_own.h`, written
-//! from [`OWN`], [`PATH_TAILS`] and [`PATH_BY_NAME`] by [`c_header`]; a test checks the two match).
+//! One list for the builder's environment of the game (crate::game_env) and its Linux and Windows confinement
+//! ([`own`]): the game reads no file of switches, so it has no copy.
 
 /// The names, each whole.
 pub const OWN: [&str; 13] = [
@@ -76,52 +76,28 @@ pub fn names_path(name: &str) -> bool {
     PATH_TAILS.iter().any(|t| name.len() > t.len() && name.ends_with(t)) || PATH_BY_NAME.contains(&name)
 }
 
-/// Whether `name` is one only the real environment may set.
+/// Whether `name` is one only the real environment may set (Windows: in any case, as its names are case-blind).
 #[must_use]
 pub fn own(name: &str) -> bool {
-    OWN.contains(&name) || name.starts_with(OWN_PREFIX)
+    own_on(name, cfg!(windows))
 }
 
-/// `host/env_own.h`'s text, as [`OWN`] and [`OWN_PREFIX`] make it.
+/// [`own`], the names compared case-blind or not.
 #[must_use]
-pub fn c_header() -> String {
-    let mut s = String::from(
-        "/* SPDX-License-Identifier: GPL-3.0-or-later */\n\
-         /* (longshot) The environment variables only the real environment may set (host/hos_main.c env_sandbox_own), and\n   \
-         the switches whose value is a path, which a player's longshot_env.txt never sets (env_line_allowed).\n   \
-         Written from builder/crates/build-core/src/env_own.rs (build_core::env_own::c_header): change the list there, then\n   \
-         copy c_header()'s text here; its test fails while the two differ. */\n\
-         #pragma once\n\n",
-    );
-    s.push_str(&format!("#define HOS_ENV_OWN_PREFIX \"{OWN_PREFIX}\"\n"));
-    s.push_str("static const char *const hos_env_own[] = {\n");
-    for n in OWN {
-        s.push_str(&format!("    \"{n}\",\n"));
-    }
-    s.push_str("    0,\n};\n");
-    for (c, list) in [("hos_env_path_tails", &PATH_TAILS[..]), ("hos_env_path_by_name", &PATH_BY_NAME[..])] {
-        s.push_str(&format!("static const char *const {c}[] = {{\n"));
-        for n in list {
-            s.push_str(&format!("    \"{n}\",\n"));
-        }
-        s.push_str("    0,\n};\n");
-    }
-    s
+pub fn own_on(name: &str, case_blind: bool) -> bool {
+    let upper;
+    let name = if case_blind {
+        upper = name.to_ascii_uppercase();
+        upper.as_str()
+    } else {
+        name
+    };
+    OWN.contains(&name) || name.starts_with(OWN_PREFIX)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_game_s_c_has_the_same_list() {
-        let header = include_str!("../../../../host/env_own.h");
-        assert_eq!(
-            header,
-            c_header(),
-            "host/env_own.h differs from build_core::env_own: write c_header()'s text there"
-        );
-    }
 
     #[test]
     fn the_names() {

@@ -1344,10 +1344,8 @@ mod os {
         }
 
         // the builder's minidump of the game as it crashes (HOS_CRASH_MINIDUMP: host/hos_crash_record.c)
-        // (the command's or the builder's, else the game's file of switches', which the game reads too)
-        let switch = var(cmd, "HOS_CRASH_MINIDUMP").map(|v| v.to_string_lossy().into_owned()).or_else(|| {
-            crate::control::env_file_lines(cmd)?.0.into_iter().find(|(k, _)| k == "HOS_CRASH_MINIDUMP").map(|(_, v)| v)
-        });
+        // (the game's environment's: the file of switches' lines in it, crate::game_env)
+        let switch = var(cmd, "HOS_CRASH_MINIDUMP").map(|v| v.to_string_lossy().into_owned());
         let minidump = switch.is_some_and(|v| !matches!(v.as_str(), "" | "0")).then(dump::Dump::new).flatten();
 
         // the game

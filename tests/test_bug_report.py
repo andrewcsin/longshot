@@ -219,14 +219,15 @@ def wiring():
     record = record[:record.index("\n}\n")]
     check("blit_crop(cmd, src, sw, sh, crop, ask_image," in record and "menu" not in record and "ReportShot" not in replay,
           "the picture is not copied from the game's frame into shot_ask's own image, or the menu is drawn into it")
-    host = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
     travel = (ROOT / "game" / "crates" / "game-core" / "src" / "travel.rs").read_text(encoding="utf-8")
     check('log::info(&format!("map: {line}"));' in travel and "m.text(layout::SEQ_CURRENT_BANC)" in travel,
           "the host does not log the map (Sequence_CurrentBanc) the report's place comes from")
-    # (the switches the report lists are the names longshot_env.txt takes: env_line_allowed's prefixes)
-    allowed = re.search(r"prefixes\[\] = \{([^}]*)\}", host[host.index("static int env_line_allowed("):]).group(1)
+    # (the switches the report lists are the names longshot_env.txt takes: the builder's env_line's prefixes)
+    line_rs = (ROOT / "builder" / "crates" / "build-core" / "src" / "env_line.rs").read_text(encoding="utf-8")
+    allowed = re.findall(r'"([A-Z]+_)"', re.search(r"let ours = \[([^\]]*)\]", line_rs).group(1))
     report = (ROOT / "gpu" / "vk" / "vk_bug_report.cpp").read_text(encoding="utf-8")
-    listed = re.search(r"prefixes\[\] = \{([^}]*)\}", report[report.index("std::string switches("):]).group(1)
+    listed = re.findall(r'"([A-Z]+_)"', re.search(r"prefixes\[\] = \{([^}]*)\}",
+                                                  report[report.index("std::string switches("):]).group(1))
     check(listed == allowed, "the report lists switches by %s, longshot_env.txt takes %s" % (listed, allowed))
     form = (ROOT / ".forgejo" / "ISSUE_TEMPLATE" / "1-game-problem.yml").read_text(encoding="utf-8")
     check(not (ROOT / ".github" / "ISSUE_TEMPLATE").exists(), "the GitHub issue forms are back beside Forgejo's")

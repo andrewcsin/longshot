@@ -1,17 +1,16 @@
 //! What the plan is made from, found on the PC for a game started as a command ([`plan_for`]), and the files and
 //! folders the game would make at its start made first (the plan's grants name them). Ported from host/sandbox_windows.c's
 //! plan-only run (the plan-only run that was and the game's start before it: host/hos_main.c `user_dir_early`,
-//! `load_longshot_env`, host/options_path.c `hos_options_choose`, host/nn_fs.c `hos_save_dir_choose`), which the
-//! builder no longer runs: the builder works the plan out itself, as the game would have, from the game's command, its
-//! environment and its file of switches.
+//! host/options_path.c `hos_options_choose`, host/nn_fs.c `hos_save_dir_choose`), which the builder no longer runs: the
+//! builder works the plan out itself, as the game would have, from the game's command and its environment (finished
+//! by crate::game_env: the file of switches' lines in it).
 
 use super::plan::{self, Grants, Input};
 use super::{Plan, path_norm};
-use crate::env_line::taken_from_file;
 use std::path::{Path, PathBuf};
 
-/// The game's environment as the game will have it (`load_longshot_env` done): the builder's, the command's changes,
-/// then the file of switches' lines the environment does not set. Windows' names are case-blind: kept upper-cased.
+/// The game's environment as the game will have it: the builder's, then the command's changes (crate::game_env's
+/// among them). Windows' names are case-blind: kept upper-cased.
 struct Env(std::collections::BTreeMap<String, String>);
 
 impl Env {
@@ -19,7 +18,7 @@ impl Env {
         self.0.get(&name.to_ascii_uppercase()).map(String::as_str).filter(|v| !v.is_empty())
     }
 
-    fn of(cmd: &std::process::Command, game: &Path, organized: bool) -> Self {
+    fn of(cmd: &std::process::Command) -> Self {
         let mut env: std::collections::BTreeMap<String, String> = std::env::vars_os()
             .map(|(k, v)| (k.to_string_lossy().to_ascii_uppercase(), v.to_string_lossy().into_owned()))
             .collect();
@@ -34,60 +33,7 @@ impl Env {
                 }
             }
         }
-        let mut e = Self(env);
-        e.overlay(game, organized);
-        e
-    }
-
-    /// The file of switches' lines (host/hos_main.c `load_longshot_env`): `HOS_ENV_FILE`'s (any name but the sandbox's
-    /// own), else the profile's `longshot_env.txt`, else the game folder's (`config\` organized): the game's switches
-    /// alone and no paths ([`crate::env_line::line_allowed`]). A name the environment sets is the environment's.
-    fn overlay(&mut self, game: &Path, organized: bool) {
-        let other = self.get("HOS_ENV_FILE").map(PathBuf::from);
-        let any = other.is_some();
-        let file = other.or_else(|| {
-            let in_profile = self
-                .get("LONGSHOT_PROFILE")
-                .map(|p| Path::new(p.trim_end_matches(['\\', '/'])).join("longshot_env.txt"));
-            in_profile
-                .filter(|p| p.exists())
-                .or_else(|| Some(game.join(if organized { "config\\longshot_env.txt" } else { "longshot_env.txt" })))
-        });
-        let Some(text) = file.and_then(|f| std::fs::read(f).ok()) else { return };
-        let text = String::from_utf8_lossy(&text);
-        let mut from_file: Vec<String> = Vec::new();
-        for line in text.split('\n') {
-            let s = line.strip_prefix('\u{feff}').unwrap_or(line).trim_start_matches([' ', '\t']);
-            let s = s.trim_end_matches(['\n', '\r', ' ', '\t']);
-            if s.is_empty() || s.starts_with('#') {
-                continue;
-            }
-            let Some((name, value)) = s.split_once('=') else { continue };
-            // (a note after the value: cut at a '#' that follows a space or a tab, and the spaces before it)
-            let value = match value
-                .char_indices()
-                .find(|&(i, c)| c == '#' && i > 0 && matches!(value.as_bytes()[i - 1], b' ' | b'\t'))
-            {
-                Some((i, _)) => value[..i].trim_end_matches([' ', '\t']),
-                None => value,
-            };
-            if !taken_from_file(name, value, any) {
-                continue;
-            }
-            let key = name.to_ascii_uppercase();
-            let ours = from_file.contains(&key);
-            if !ours && self.0.contains_key(&key) {
-                continue; // (the environment goes first)
-            }
-            if !ours {
-                from_file.push(key.clone());
-            }
-            if value.is_empty() {
-                self.0.remove(&key);
-            } else {
-                self.0.insert(key, value.to_owned());
-            }
-        }
+        Self(env)
     }
 }
 
@@ -413,7 +359,7 @@ pub(crate) fn plan_for(cmd: &std::process::Command) -> Result<Plan, String> {
     let (game, program_dir) = game_of(Path::new(cmd.get_program()));
     let game = game.unwrap_or_else(|| ".".into());
     let organized = Path::new(&game).join("data\\image.bin").exists();
-    let env = Env::of(cmd, Path::new(&game), organized);
+    let env = Env::of(cmd);
     let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
     let mut notes = Vec::new();
 
@@ -513,11 +459,7 @@ pub(crate) fn plan_for(cmd: &std::process::Command) -> Result<Plan, String> {
         dlss_dirs: [ngx, dlss].into_iter().flatten().filter(|d| is_dir(Some(d))).collect(),
         never: never_of(&env),
         record_dir: record.as_ref().map(|(_, d)| d.clone()),
-        extra_read: [whole(env.get("HOS_ENV_FILE"), &cwd), whole(env.get("SDL_GAMECONTROLLERCONFIG_FILE"), &cwd)]
-            .into_iter()
-            .flatten()
-            .filter(|f| exists(f))
-            .collect(),
+        extra_read: whole(env.get("SDL_GAMECONTROLLERCONFIG_FILE"), &cwd).into_iter().filter(|f| exists(f)).collect(),
     };
     let (ok, mut grants) = plan::plan(&input);
     grants.recheck(&input, super::os::real_path);

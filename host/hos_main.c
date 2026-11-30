@@ -32,7 +32,6 @@ void hos_tracy_start(void) {
 #include "save_dir.h"       /* (the profile's saves/: the run's save folder, refused at the start when unusable) */
 #include "start_timeline.h"   /* (the start-up timeline's marks) */
 #include "builder_channel.h"   /* (the builder's channel: the game runs only with one) */
-#include "env_own.h"       /* (the names only the real environment sets: env_sandbox_own) */
 #include "prepare_args.h"   /* (the supervised --prepare-shaders run's arguments) */
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
@@ -656,151 +655,6 @@ static void recover_writes(void) {
     hos_atomic_remove_stale(path);
 }
 
-/* longshot_env.txt in the profile, or beside the game when the profile has none: NAME=VALUE lines set as environment variables before anything reads them, for the
-   switches players are asked to test (RX_VK_NOOPT and the rest). Lines starting with # are notes. On Linux this runs
-   before the window, so HOS_HEADLESS and HOS_WINDOW_SIZE are already set when the window is made.
-   HOS_ENV_FILE=<path> reads that file instead: a scripted or A/B test run brings its own switches and leaves the
-   player's longshot_env.txt as it is.
-   (longshot) longshot_env.txt is a file players pass around, so it sets only the game's own switches (RX_, HOS_,
-   LONGSHOT_, EDEN_, NVN_ and SDL_ names), never HOS_ENV_FILE, HOS_CONTROL, HOS_CONTROL_PEER_SID or SDL's library override, and no
-   value that is a path: the system's variables (the Vulkan loader's layers, PATH and the like) can
-   load code, and the dump switches write files where they name. The file HOS_ENV_FILE names sets anything but the
-   sandbox's own switches (env_sandbox_own). */
-/* (longshot) HOS_SANDBOX, the builder's pipes and notes: from the real environment only, never from a file, not even the one
-   HOS_ENV_FILE names (which may lie where a confined run writes): a run the sandbox confined (host/sandbox_linux.c,
-   host/sandbox_windows.c) must not be able to turn the next run's sandbox off, or hand it another builder's pipes, through a file
-   (docs/dev/reference/sandbox.md) */
-static int env_sandbox_own(const char *name) {
-    /* (one list with the builder's: host/env_own.h, written from build_core::env_own) */
-    for (const char *const *n = hos_env_own; *n; n++)
-        if (!strcmp(name, *n)) return 1;
-    return !strncmp(name, HOS_ENV_OWN_PREFIX, strlen(HOS_ENV_OWN_PREFIX));
-}
-static int env_line_allowed(const char *name, const char *value) {
-    static const char *const prefixes[] = {"RX_", "HOS_", "LONGSHOT_", "EDEN_", "NVN_", "SDL_"};
-    int ok = 0;
-    for (size_t i = 0; i < sizeof prefixes / sizeof *prefixes; i++) ok |= !strncmp(name, prefixes[i], strlen(prefixes[i]));
-    if (!ok || !strcmp(name, "HOS_ENV_FILE") || !strcmp(name, "SDL_DYNAMIC_API")) return 0;
-    /* (longshot) nor HOS_CONTROL_PEER_SID: it lets one more account into the control bridge's pipe (host/control.c), so a
-       shared file would let another user of this PC steer the game and read its memory. The environment still sets it */
-    if (!strcmp(name, "HOS_CONTROL_PEER_SID")) return 0;
-    /* (longshot) nor HOS_CONTROL: the builder listens on the control bridge and sets it in the real environment when it
-       does (build_core::control::take_over); from a shared file it once widened the sandbox's rules to its folder */
-    if (!strcmp(name, "HOS_CONTROL")) return 0;
-    if (env_sandbox_own(name)) return 0;   /* (nor the sandbox's own switches) */
-    /* (longshot) nor the libraries SDL loads by name (SDL_VULKAN_LIBRARY, SDL_OPENGL_LIBRARY, SDL_VIDEO_GL_DRIVER,
-       SDL_VIDEO_EGL_DRIVER...): a bare file name is looked for beside the game and in the current folder on Windows */
-    if (!strncmp(name, "SDL_", 4) && (strstr(name, "_LIB") || strstr(name, "GL_DRIVER"))) return 0;
-    for (const char *p = name; *p; p++)
-        if (!((*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_')) return 0;
-    /* (longshot) the switches that name a file to write or a folder take no value here, not even a bare name: one
-       resolves in the game's folder (HOS_SAMPLE_FILE=longshot_vk.dll emptied the renderer). A path's is the real
-       environment's or the builder's alone: the Windows sandbox grants what it names (LONGSHOT_SHADER_STORE=... was the
-       game folder, written: GetFullPathNameW drops a name's trailing dots). build_core sandbox_windows/env_line.rs */
-    /* (one list with the builder's, the test switches whose value is a file or folder under another name too:
-       host/env_own.h, written from build_core::env_own) */
-    const size_t nl = strlen(name);
-    int names_file = 0;
-    for (const char *const *t = hos_env_path_tails; *t; t++)
-        names_file |= nl > strlen(*t) && !strcmp(name + nl - strlen(*t), *t);
-    for (const char *const *n = hos_env_path_by_name; *n; n++) names_file |= !strcmp(name, *n);
-    /* (RX_VK_DLSS_DIR too, as every _DIR: the Windows sandbox grants it read, and the game loads DLLs from it) */
-    if (names_file) return 0;
-    const int drive = ((value[0] | 0x20) >= 'a' && (value[0] | 0x20) <= 'z' && value[1] == ':');
-    /* (nor a value Windows reads as a folder: one ending in a dot or a space is the name without them, ... the
-       current folder) */
-    const size_t vl = strlen(value);
-    const int dotted = vl && (value[vl - 1] == '.' || value[vl - 1] == ' ');
-    return !strpbrk(value, "/\\") && !drive && value[0] != '~' && !dotted;
-}
-static void load_longshot_env(void) {
-    char path[HOS_PATH_CAP + 32];
-    const char *other = getenv("HOS_ENV_FILE");
-    FILE *f = NULL;
-    if (other && *other) {
-        f = fopen(other, "r");
-    } else {
-        if (longshot_profile_path(getenv(LONGSHOT_PROFILE), SEP, "longshot_env.txt", path, sizeof path)) {
-            f = fopen(path, "r");
-            if (!f && errno != ENOENT) return;
-        }
-        if (!f) {
-            DWORD n = hos_game_path_a(path, HOS_PATH_CAP);
-            if (!n || n >= HOS_PATH_CAP) return;
-            while (n && path[n - 1] != 92 && path[n - 1] != 47) n--;
-            snprintf(path + n, sizeof path - n, "%s", hos_organized_build() ? "config/longshot_env.txt" : "longshot_env.txt");
-            f = fopen(path, "r");
-        }
-    }
-    if (!f) return;
-    /* The environment the game was started with wins over the file: a switch set for one launch (HOS_FULLSCREEN=0 in a
-       shell, a script's RX_VK_FRAMEGEN=0) beats the same name saved in the file. The file's own later lines still replace its
-       earlier ones: the names it set are kept here (for the whole run: a second read sets them again), so they are not taken
-       for the environment's */
-    static char from_file[256][128];   /* (names of up to 127 characters; a file with more names than this has its later
-                                          lines for the names past it taken as the environment's, logged as left out) */
-    static int from_file_n;
-    char line[512];
-    while (fgets(line, sizeof line, f)) {
-        char *s = line;
-        if ((unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBB && (unsigned char)s[2] == 0xBF) s += 3;   /* (Notepad's BOM) */
-        while (*s == ' ' || *s == 9) s++;
-        size_t len = strlen(s);
-        while (len && (s[len - 1] == 10 || s[len - 1] == 13 || s[len - 1] == ' ' || s[len - 1] == 9)) s[--len] = 0;
-        if (!len || *s == '#' || !strchr(s, '=')) continue;
-        char *eq = strchr(s, '=');
-        *eq = 0;
-        /* a note after the value ("HOS_AUDIO=0  # mute"): cut at a '#' that follows a space or a tab, and the spaces
-           before it, so the note is not read as part of the value (where 0 once read as off, "0  # mute" would read
-           as on) */
-        for (char *v = eq + 1; *v; v++)
-            if (*v == '#' && v > eq + 1 && (v[-1] == ' ' || v[-1] == 9)) {
-                *v = 0;
-                while (v > eq + 1 && (v[-1] == ' ' || v[-1] == 9)) *--v = 0;
-                break;
-            }
-        if (!(other && *other) && !env_line_allowed(s, eq + 1)) {
-            fprintf(stderr, "env: longshot_env.txt: %s left out (only the game's switches, and no paths, are taken from it)\n", s);
-            continue;
-        }
-        if (other && *other && env_sandbox_own(s)) {
-            fprintf(stderr, "env: HOS_ENV_FILE: %s left out (the sandbox's switches come from the real environment only)\n", s);
-            continue;
-        }
-        int ours = 0;
-        for (int i = 0; i < from_file_n && !ours; i++) ours = !strcmp(from_file[i], s);
-        if (!ours && getenv(s)) {
-            fprintf(stderr, "env: %s: %s left out (set in the environment, which goes first)\n",
-                    other && *other ? "HOS_ENV_FILE" : "longshot_env.txt", s);
-            continue;
-        }
-        if (!ours && from_file_n < (int)(sizeof from_file / sizeof *from_file) && strlen(s) < sizeof from_file[0])
-            strcpy(from_file[from_file_n++], s);
-#ifdef _WIN32
-        *eq = '=';
-        _putenv(s);
-#else
-        setenv(s, eq + 1, 1);
-#endif
-    }
-    fclose(f);
-}
-
-/* Switches this build no longer reads, still set (in the environment or longshot_env.txt, as older issues told players):
-   one log line each, naming what took its place, so a bug report shows the switch did nothing. Only the names of
-   another family are left here: a removed RX_ or HOS_ switch is a GONE row of gpu/vk/switches.def, said by the
-   renderer's start (switches.h) */
-static void removed_switch_notes(void) {
-    static const char *const gone[][2] = {
-        {"TOTK_MINIMAL_LAYOUT", NULL},
-    };
-    for (size_t i = 0; i < sizeof gone / sizeof *gone; i++)
-        if (getenv(gone[i][0])) {
-            if (gone[i][1]) hos_log("env: %s is no longer read: use %s", gone[i][0], gone[i][1]);
-            else hos_log("env: %s is no longer read: it does nothing", gone[i][0]);
-        }
-}
-
 
 float hos_aspect_ratio = 0;   /* (the window's default shape: host/display.c) */
 /* (the widescreen system mod, game/mods/widescreen) read by the widescreen hook sites in the game's code; 0: the game's own 16:9 */
@@ -875,55 +729,6 @@ static void memory_notice(void) {
 static char driver_env_said[1024];
 static void driver_env_log(void) {
     if (driver_env_said[0]) hos_log("%s", driver_env_said);
-}
-/* (longshot) The profile's start slot (host/longshot_profile.h): with LONGSHOT_PROFILE, its profile.json's start_slot
-   handed on to the game's side as HOS_START_SLOT (0-99), the slot the run starts on. The profile is its one source: a
-   HOS_START_SLOT the environment or longshot_env.txt brought is taken away first, so the run starts on the profile's slot
-   or on none. Set before anything reads it (after longshot_env.txt); the log says what it did once it is open
-   (profile_note_log). The pressing is the Skip title mod's (the Mod API's) */
-static char profile_note[512];
-static void profile_start_slot(void) {
-    const char *profile = getenv(LONGSHOT_PROFILE);
-    char path[HOS_PATH_CAP];
-#ifdef _WIN32
-    SetEnvironmentVariableA("HOS_START_SLOT", NULL);
-    _putenv("HOS_START_SLOT=");
-#else
-    unsetenv("HOS_START_SLOT");
-#endif
-    if (!longshot_profile_file(profile, SEP, path, sizeof path)) return;
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        snprintf(profile_note, sizeof profile_note, "profile: %s (no %s: no start slot)", profile, LONGSHOT_PROFILE_FILE);
-        return;
-    }
-    static char text[LONGSHOT_PROFILE_FILE_MAX];
-    const size_t n = fread(text, 1, sizeof text, f);
-    fclose(f);
-    int slot = -1;
-    const char *why = NULL;
-    const int got = n < sizeof text ? longshot_profile_start_slot(text, n, &slot, &why) : (why = "it is too large", -2);
-    if (got == 1) {
-        char set[32];
-        snprintf(set, sizeof set, "%d", slot);
-#ifdef _WIN32
-        SetEnvironmentVariableA("HOS_START_SLOT", set);
-        char put[64];
-        snprintf(put, sizeof put, "HOS_START_SLOT=%s", set);
-        _putenv(put);
-#else
-        setenv("HOS_START_SLOT", set, 1);
-#endif
-        snprintf(profile_note, sizeof profile_note, "profile: %s; its start slot slot_%02d (HOS_START_SLOT=%d)", profile,
-                 slot, slot);
-    } else if (got == 0)
-        snprintf(profile_note, sizeof profile_note, "profile: %s (no start slot)", profile);
-    else
-        snprintf(profile_note, sizeof profile_note, "profile: %s: %s %s: no start slot taken (the run starts as it would "
-                 "without)", profile, got == -1 ? "its start_slot:" : LONGSHOT_PROFILE_FILE ":", why);
-}
-static void profile_note_log(void) {
-    if (profile_note[0]) hos_log("%s", profile_note);
 }
 #ifdef _WIN32
 /* (longshot) On laptops with two GPUs, the drivers run a program on the dedicated one when it exports these (NVIDIA Optimus, AMD
@@ -1053,9 +858,7 @@ static int game_main(int argc, char **argv) {
     wait_for_debugger();
     hos_start_mark("channel");
     hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there: longshot-game's layout.rs) */
-    load_longshot_env();
-    profile_start_slot();   /* (the profile's start_slot as HOS_START_SLOT, after the file, which may set it) */
-    hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
+    hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: the environment the builder gave, its file's lines in it) */
     {   /* (longshot) the game's test mode's switches (--mod-tests <folder>, or HOS_MOD_TESTS) and --mod-dev, before the
            options file, the sandbox and the mods are looked at (game/game.h game_start_args): -1 goes on, else the run
            did not start and this is its exit code */
@@ -1120,7 +923,6 @@ static int game_main(int argc, char **argv) {
 #endif
     void hos_crash_record_log_notes(void);
     hos_crash_record_log_notes();
-    removed_switch_notes();
     void hos_control_start(const char *version);
     hos_control_start(LONGSHOT_VERSION);   /* (HOS_CONTROL=<socket>: the control bridge, host/control.c) */
     const char *image = NULL;
@@ -1219,7 +1021,6 @@ static int game_main(int argc, char **argv) {
         return 1;
     }
     if (hos_save_dir_chosen()) hos_log("fs: the saves are kept in %s (%s)", hos_save_dir_chosen(), hos_save_dir_source());
-    profile_note_log();
     recover_writes();   /* (what a write of a setting that a kill cut left: before anything reads the settings) */
     CreateDirectoryA(hos_user_dir, NULL);
     hos_options_carry();   /* (a game folder's settings from before into the profile, once: host/options_path.c) */
@@ -1404,7 +1205,7 @@ static DWORD WINAPI game_thread(void *p) {
    in the game, vk_draw.cpp predict_run) are built into the driver's disk cache alone, not into longshot_vk_pipelines.bin, which is read in whole
    at every start. NVIDIA's cache holds 1 GiB by default and cleans itself down to that as it is written: a full preparation filled
    it to the limit (1026 MB) and the pipelines it dropped were compiled again in play. Mesa's (RADV, ANV) has the same 1 GiB default.
-   Raised for this process only, before anything loads Vulkan; a value the player set (or longshot_env.txt) is kept. Windows: the
+   Raised for this process only, before anything loads Vulkan; a value the player set (in the environment, or longshot_env.txt through the builder) is kept. Windows: the
    NVIDIA driver takes its size from the control panel's Shader Cache Size alone (no environment variable), for every program;
    the launcher raises it through NVIDIA's driver settings (LongshotLauncher's DriverSettings.RaiseShaderCache), and the game
    reads it for the log and the pipeline cache file's rule (gpu/vk/nvidia_cache_limit.h) */
@@ -1494,9 +1295,7 @@ int main(int argc, char **argv) {
     int hos_display_init(void);
     void hos_display_loop(void);
     hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there, --prepare-shaders too: longshot-game's layout.rs) */
-    load_longshot_env();
-    profile_start_slot();   /* (the profile's start_slot as HOS_START_SLOT, after the file, which may set it) */
-    hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
+    hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: the environment the builder gave, its file's lines in it) */
     {   /* (longshot) the game's test mode's switches (--mod-tests <folder>, or HOS_MOD_TESTS) and --mod-dev, before the
            options file, the sandbox and the mods are looked at (game/game.h game_start_args): -1 goes on, else the run
            did not start and this is its exit code */

@@ -101,15 +101,11 @@ def sources():
     name = re.search(r'#define LONGSHOT_BUILDER_CHANNEL "([A-Z_]+)"', header).group(1)
     if f'pub const ENV: &str = "{name}";' not in core:
         raise SystemExit("build_core::channel::ENV is not host/builder_channel.h's LONGSHOT_BUILDER_CHANNEL")
-    main = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
-    # (refused by name from host/env_own.h's path list, written from build_core::env_own)
-    own = (ROOT / "host" / "env_own.h").read_text(encoding="utf-8")
-    by_name = own[own.index("hos_env_path_by_name[] = {"):]
-    by_name = by_name[:by_name.index("};")]
-    if ('"LONGSHOT_BUILDER_CHANNEL",' not in by_name or '#include "env_own.h"' not in main
-            or "for (const char *const *n = hos_env_path_by_name; *n; n++) names_file |= !strcmp(name, *n);" not in main):
-        raise SystemExit("hos_main.c: longshot_env.txt may set LONGSHOT_BUILDER_CHANNEL (it must refuse it)")
-
+    # (never from a file of switches: a path's name, build_core::env_own's list)
+    own = (ROOT / "builder" / "crates" / "build-core" / "src" / "env_own.rs").read_text(encoding="utf-8")
+    by_name = own[own.index("pub const PATH_BY_NAME"):]
+    if '"LONGSHOT_BUILDER_CHANNEL",' not in by_name[:by_name.index("];")]:
+        raise SystemExit("build_core::env_own: longshot_env.txt may set LONGSHOT_BUILDER_CHANNEL (it must refuse it)")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

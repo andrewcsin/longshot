@@ -232,13 +232,13 @@ def test_source():
     win_main = between(main, "int main(int argc, char **argv) {\n#else\nstatic int game_main(int argc, char **argv) {",
                        "longshot_log.txt")
     at = win_main.index("hos_sandbox_start(argc, argv)")
-    check(win_main.index("load_longshot_env();") < at and win_main.index("hos_options_choose();") < at,
-          "the sandbox after longshot_env.txt and the settings file are chosen")
+    check(win_main.index("hos_options_choose();") < at, "the sandbox after the settings file is chosen")
     check("hos_sandbox_exit_code" not in main and "sandbox > 0" not in win_main, "no plan-only run, and no exit code of one")
     check("hos_sandbox_probe" not in main, "no probe at main's first line: the builder only starts the game again")
     rest = main[main.index("hos_sandbox_start(argc, argv);\n        if (sandbox < 0)"):]
     check(rest.index("longshot_log.txt") < rest.index("    game_init();"), "the sandbox before the log and the game side's start")
-    allowed = (ROOT / "host/env_own.h").read_text(encoding="utf-8")   # (env_sandbox_own's list: env_line_allowed's and HOS_ENV_FILE's refusals)
+    # (build_core::env_own's list: never from longshot_env.txt or HOS_ENV_FILE's file, build_core::game_env)
+    allowed = (ROOT / "builder/crates/build-core/src/env_own.rs").read_text(encoding="utf-8")
     table = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
     for name in ("LONGSHOT_NUP_HANDLE", "LONGSHOT_SANDBOX_NEEDS", "LONGSHOT_BUILDER_PIPES",
                  "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER"):

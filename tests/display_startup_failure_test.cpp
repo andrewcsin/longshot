@@ -118,8 +118,6 @@ static int game_module_first(int, char**) { return 1; }   // (host/hos_main.c: t
 static int started_by_builder() { return 1; }   // (host/hos_main.c: the builder's channel, here as though it started the game)
 static void wait_for_debugger() {}   // (host/hos_main.c: LONGSHOT_WAIT_FOR_DEBUGGER, not set here)
 static void hos_start_mark(const char*) {}   // (host/start_timeline.h: the start's marks, none kept here)
-static void load_longshot_env() {}
-static void profile_start_slot() {}   // (host/hos_main.c: the profile's start_slot handed on)
 static void hos_game_layout() {}   // (longshot-game's layout.rs: the game folder's cache/ and logs/)
 static void hos_options_choose() {}   // (host/options_path.c: the settings file, the profile's)
 static void driver_cache_room() {}   // (host/hos_main.c: the drivers' shader caches' size, #2033)

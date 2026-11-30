@@ -13,8 +13,8 @@
    mod is held.
 
    When: every run of the game, by default (host/sandbox_plan.h sbx_mode_of): HOS_SANDBOX=0 turns it off, strict refuses to
-   start unconfined. HOS_SANDBOX comes from the real environment only: hos_main.c's env_line_allowed refuses it from
-   longshot_env.txt. What it did decides whether a player's script mod may start (game/game.h game_set_confined: files and
+   start unconfined. HOS_SANDBOX comes from the real environment only: the builder never takes it from a file of
+   switches (build_core::game_env). What it did decides whether a player's script mod may start (game/game.h game_set_confined: files and
    the network both confined, and the local services out of reach: ABI 9, or the private folders).
 
    hos_sandbox_start runs in main() before SDL, the sound or Vulkan start a thread; seccomp's TSYNC covers every thread

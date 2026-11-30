@@ -704,6 +704,10 @@ pub(crate) fn open_channel(
         }
     };
     child.prepare(cmd);
+    // (the game's environment finished first: the file of switches' lines and the profile's start slot, from which the
+    // control bridge's endpoint is read; the game reads no file of switches itself. Its notes on the builder's stderr,
+    // which play's tee copies into the game's log)
+    build_core::game_env::apply_said(cmd);
     let output = crate::output::chosen();
     let cfg = build_driver::channel::Config {
         profile: profile.to_path_buf(),
@@ -826,6 +830,13 @@ pub fn run_with(
     let version = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
     let upscalers = resolved.upscalers(&version);
     let profile = resolved.dir;
+    // (the file of switches is the builder's too: HOS_ENV_FILE's, else the profile's longshot_env.txt, answers the
+    // builder's own switches, the build's included, as it answers the game's: build_driver::env)
+    let real = |k: &str| match k {
+        launcher_profile::SWITCH => Some(profile.clone().into_os_string()),
+        _ => env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).or_else(|| std::env::var_os(k)),
+    };
+    build_driver::use_switches_file(&real, &std::env::current_dir().unwrap_or_default(), None);
     // (one copy per profile: held while it builds and while the game runs; a second start, or a build of it, stops
     // here: single.rs)
     let _held = match crate::single::hold(&profile) {

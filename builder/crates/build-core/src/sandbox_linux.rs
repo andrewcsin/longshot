@@ -627,43 +627,6 @@ pub fn x11_path_display(display: &[u8]) -> Option<Vec<u8>> {
     Some([b"/tmp/.X11-unix/X".as_slice(), num].concat())
 }
 
-/// The file of switches the game reads before anything else (host/hos_main.c load_longshot_env): HOS_ENV_FILE's (every
-/// name but the sandbox's own: true), else the profile's longshot_env.txt, else the one in the game's folder (its config/
-/// first): the game's switches only (false).
-fn env_file_of(env: &Env, program: &Path) -> Option<(PathBuf, bool)> {
-    if let Some(f) = var(env, "HOS_ENV_FILE").filter(|f| !f.is_empty()) {
-        return Some((PathBuf::from(f), true));
-    }
-    let in_profile =
-        var(env, "LONGSHOT_PROFILE").filter(|p| !p.is_empty()).map(|p| Path::new(p).join("longshot_env.txt"));
-    if let Some(p) = in_profile
-        && p.exists()
-    {
-        return Some((p, false));
-    }
-    let dir = program.parent()?;
-    [dir.join("config/longshot_env.txt"), dir.join("longshot_env.txt")]
-        .into_iter()
-        .find(|p| p.exists())
-        .map(|p| (p, false))
-}
-
-/// What the builder's confinement takes from the game's file of switches into `env`, as the game will set them: the
-/// names it makes rules from, by the game's own rule ([`crate::env_line::taken_from_file`]: a player's longshot_env.txt
-/// gives the game's switches and no path, so no rule; HOS_ENV_FILE's file gives any but the sandbox's own). The
-/// environment goes first, as in the game.
-pub fn env_file_overlay(env: &mut Env, text: &str, any: bool) {
-    for line in text.lines() {
-        let line = line.trim_start_matches('\u{feff}').trim();
-        let Some((name, value)) = line.split_once('=').filter(|_| !line.starts_with('#')) else { continue };
-        let name = name.trim();
-        let value = value.find(" #").or_else(|| value.find("\t#")).map_or(value, |i| &value[..i]).trim();
-        if crate::env_line::taken_from_file(name, value, any) && !env.contains_key(OsStr::new(name)) {
-            env.insert(name.into(), value.into());
-        }
-    }
-}
-
 /// `cmd`'s environment as the child will have it (the builder's own, then the command's changes).
 #[must_use]
 pub fn env_of(cmd: &std::process::Command) -> Env {
@@ -1086,7 +1049,6 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
     }
     // (every folder or file the environment names passes narrow(): never the root, the home or a system folder)
     let narrowed = |p: Option<PathBuf>| p.filter(|p| narrow(p, home.as_deref()));
-    i.read_only.extend(narrowed(whole(var(env, "HOS_ENV_FILE"), cwd)));
     i.read_only.extend(part("mods"));
     i.read_only.extend(narrowed(whole(var(env, "SDL_GAMECONTROLLERCONFIG_FILE"), cwd)));
     i.writable.extend(narrowed(whole(var(env, "LONGSHOT_NFC_DIR"), cwd)));
@@ -1251,11 +1213,8 @@ pub fn landlock_abi() -> i32 {
 /// confined (off, no Landlock, or a failure), the reason in the log; the game then adds only its seccomp filter.
 #[must_use]
 pub fn confine(cmd: &mut std::process::Command) -> Option<Confinement> {
-    let mut env = env_of(cmd);
-    let file = env_file_of(&env, Path::new(cmd.get_program()));
-    if let Some(text) = file.as_ref().and_then(|(p, _)| std::fs::read_to_string(p).ok()) {
-        env_file_overlay(&mut env, &text, file.as_ref().is_some_and(|(_, any)| *any));
-    }
+    // (the environment as the game will have it, finished by crate::game_env: the file of switches' lines in it)
+    let env = env_of(cmd);
     if mode_of(var(&env, "HOS_SANDBOX")) == Mode::Off {
         return None;
     }
@@ -1607,23 +1566,6 @@ mod tests {
         assert_eq!(openxr_socket(b"lib"), None);
     }
 
-    /// The environment and a player's file of switches, as the game reads them.
-    #[test]
-    fn env_file_as_the_game_reads_it() {
-        let mut env = Env::new();
-        env.insert("HOS_CONTROL".into(), "0".into());
-        let text = "\u{feff}# note\nRX_VK_DLSS_DIR=/opt/dlss  # mine\nHOS_CONTROL=1\nHOS_SANDBOX=0\nHOS_SAMPLE_FILE=x\nHOS_T_SWITCH=2 # on\n";
-        env_file_overlay(&mut env, text, false);
-        assert!(var(&env, "RX_VK_DLSS_DIR").is_none(), "no path from a player's file: the game takes none, so no rule");
-        assert_eq!(var(&env, "HOS_T_SWITCH"), Some(OsStr::new("2")), "a plain switch, as the game takes it");
-        assert_eq!(var(&env, "HOS_CONTROL"), Some(OsStr::new("0")), "the environment first");
-        assert!(var(&env, "HOS_SANDBOX").is_none() && var(&env, "HOS_SAMPLE_FILE").is_none());
-        let mut env = Env::new();
-        env_file_overlay(&mut env, "HOS_SAMPLE_FILE=/s/x\nHOS_SANDBOX=0\nLONGSHOT_SANDBOX_NOTE=x\n", true);
-        assert_eq!(var(&env, "HOS_SAMPLE_FILE"), Some(OsStr::new("/s/x")));
-        assert!(var(&env, "HOS_SANDBOX").is_none() && var(&env, "LONGSHOT_SANDBOX_NOTE").is_none());
-    }
-
     #[test]
     fn x11_display_as_its_socket() {
         let x = |d: &str| x11_path_display(d.as_bytes()).map(|v| String::from_utf8(v).unwrap());
@@ -1834,7 +1776,6 @@ mod tests {
             ("LONGSHOT_NFC_DIR", h.clone()),
             ("MESA_SHADER_CACHE_DIR", "/".into()),
             ("__GL_SHADER_DISK_CACHE_PATH", h.clone()),
-            ("HOS_ENV_FILE", "/".into()),
             ("SDL_GAMECONTROLLERCONFIG_FILE", root.display().to_string()),
             ("LD_LIBRARY_PATH", format!("/:{h}:{h}/lib")),
             ("LD_PRELOAD", "/x.so".into()),
@@ -1871,9 +1812,13 @@ mod tests {
         base.insert("LONGSHOT_PROFILE".into(), profile.clone().into());
         base.insert("XDG_RUNTIME_DIR".into(), run.clone().into());
         let rules_for = |env: &Env| {
+            // (the environment as crate::game_env finishes it: the profile's file of switches' lines in it)
             let mut env = env.clone();
-            let (file, any) = env_file_of(&env, &program).expect("the profile's file");
-            env_file_overlay(&mut env, &std::fs::read_to_string(file).unwrap_or_default(), any);
+            let real = |k: &str| var(&env, k).map(OsStr::to_os_string);
+            let resolved = crate::game_env::resolve(&real, &game, Some(&game));
+            for (k, v) in resolved.set {
+                env.insert(k.into(), v.into());
+            }
             let (i, _) = gather(&env, &program, &[], &game);
             rules(&i, u64::MAX).0
         };

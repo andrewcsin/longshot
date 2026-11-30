@@ -17,9 +17,8 @@
 pub const BY_BUILDER_VAR: &str = "LONGSHOT_CONTROL_BY_BUILDER";
 
 /// The builder takes the control bridge over for the game `cmd` starts: where it listens ([`path_for`]), and the
-/// game's environment told so (`LONGSHOT_CONTROL_BY_BUILDER=1`, and `HOS_CONTROL` set from the real environment, so
-/// the game turns its side on even when the name came from a player's longshot_env.txt, which the game itself no
-/// longer takes `HOS_CONTROL` from: no file decides what the confined game gets at that path).
+/// game's environment told so (`LONGSHOT_CONTROL_BY_BUILDER=1`, and `HOS_CONTROL` set to the whole path). After
+/// [`crate::game_env::apply`], which takes a player's file's bare name for it.
 pub fn take_over(cmd: &mut std::process::Command) -> Option<std::path::PathBuf> {
     let path = path_for(cmd);
     cmd.env(BY_BUILDER_VAR, "1");
@@ -30,27 +29,12 @@ pub fn take_over(cmd: &mut std::process::Command) -> Option<std::path::PathBuf> 
     path
 }
 
-/// `HOS_CONTROL` as the game started by `cmd` would take it (host/hos_main.c load_longshot_env): its environment
-/// first, else its file of switches (`HOS_ENV_FILE`'s, else the profile's `longshot_env.txt`, else the game folder's
-/// `config/` one or its own; a player's file gives only a name with no `/` or `\`). A relative path is the game's
-/// working folder's (`cmd`'s, else its program's). `None` when unset, empty or `0`.
+/// `HOS_CONTROL` in the environment of the game `cmd` starts ([`crate::game_env::real`]). A relative path is the
+/// game's working folder's ([`crate::game_env::cwd_of`]). `None` when unset, empty or `0`.
 #[must_use]
 pub fn path_for(cmd: &std::process::Command) -> Option<std::path::PathBuf> {
-    use std::path::{Path, PathBuf};
-    let get = |name: &str| -> Option<std::ffi::OsString> {
-        match cmd.get_envs().find(|(k, _)| *k == name) {
-            Some((_, v)) => v.map(std::ffi::OsStr::to_os_string),
-            None => std::env::var_os(name),
-        }
-        .filter(|v| !v.is_empty())
-    };
-    let program = Path::new(cmd.get_program());
-    let value = get("HOS_CONTROL").or_else(|| {
-        let (lines, any) = env_file_lines(cmd)?;
-        lines.into_iter().find_map(|(name, value)| {
-            (name == "HOS_CONTROL" && (any || !value.contains(['/', '\\']))).then(|| value.into())
-        })
-    })?;
+    use std::path::PathBuf;
+    let value = crate::game_env::real(cmd)("HOS_CONTROL").filter(|v| !v.is_empty())?;
     if value == "0" {
         return None;
     }
@@ -58,73 +42,19 @@ pub fn path_for(cmd: &std::process::Command) -> Option<std::path::PathBuf> {
     if cfg!(windows) || p.is_absolute() {
         return Some(p);
     }
-    let cwd = cmd.get_current_dir().map(Path::to_path_buf).or_else(|| program.parent().map(Path::to_path_buf))?;
-    Some(cwd.join(p))
-}
-
-/// The game's file of switches as the game finds it (`HOS_ENV_FILE`'s, else the profile's `longshot_env.txt`, else the
-/// game folder's `config/` one or its own): its `name=value` lines (no comment, no empty value), and whether it is
-/// `HOS_ENV_FILE`'s (whose values may be paths; a player's file's may not). `None` when there is none.
-#[must_use]
-pub fn env_file_lines(cmd: &std::process::Command) -> Option<(Vec<(String, String)>, bool)> {
-    use std::path::{Path, PathBuf};
-    let get = |name: &str| -> Option<std::ffi::OsString> {
-        match cmd.get_envs().find(|(k, _)| *k == name) {
-            Some((_, v)) => v.map(std::ffi::OsStr::to_os_string),
-            None => std::env::var_os(name),
-        }
-        .filter(|v| !v.is_empty())
-    };
-    let program = Path::new(cmd.get_program());
-    let (file, any) = if let Some(f) = get("HOS_ENV_FILE") {
-        (PathBuf::from(f), true)
-    } else {
-        let mut at: Vec<PathBuf> =
-            get("LONGSHOT_PROFILE").map(|p| PathBuf::from(p).join("longshot_env.txt")).into_iter().collect();
-        if let Some(d) = program.parent() {
-            at.extend([d.join("config/longshot_env.txt"), d.join("longshot_env.txt")]);
-        }
-        (at.into_iter().find(|p| p.exists())?, false)
-    };
-    let text = std::fs::read_to_string(file).ok()?;
-    let lines = text
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim_start_matches('\u{feff}').trim();
-            let (name, value) = line.split_once('=').filter(|_| !line.starts_with('#'))?;
-            let value = value.find(" #").or_else(|| value.find("\t#")).map_or(value, |i| &value[..i]).trim();
-            (!value.is_empty()).then(|| (name.trim().to_owned(), value.to_owned()))
-        })
-        .collect();
-    Some((lines, any))
+    Some(crate::game_env::cwd_of(cmd).join(p))
 }
 
 /// The `SDL_*` switches the game's SDL would have, for the builder's (the game's pads are the builder's, crate::pads):
-/// the file of switches' (as the game takes them: never `SDL_DYNAMIC_API`, which loads code, and from a player's file no
-/// path), then the command's own environment's over them.
+/// those the command sets (its file of switches' among them, [`crate::game_env::apply`]), never `SDL_DYNAMIC_API`,
+/// which loads code.
 #[must_use]
 pub fn sdl_switches(cmd: &std::process::Command) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    let mut put = |k: String, v: String| {
-        if !k.starts_with("SDL_") || k == "SDL_DYNAMIC_API" {
-            return;
-        }
-        out.retain(|(have, _)| *have != k);
-        out.push((k, v));
-    };
-    if let Some((lines, any)) = env_file_lines(cmd) {
-        for (k, v) in lines {
-            if any || !v.contains(['/', '\\']) {
-                put(k, v);
-            }
-        }
-    }
-    for (k, v) in cmd.get_envs() {
-        if let (Some(k), Some(v)) = (k.to_str(), v.and_then(std::ffi::OsStr::to_str)) {
-            put(k.to_owned(), v.to_owned());
-        }
-    }
-    out
+    cmd.get_envs()
+        .filter_map(|(k, v)| Some((k.to_str()?, v?.to_str()?)))
+        .filter(|(k, _)| k.starts_with("SDL_") && *k != "SDL_DYNAMIC_API")
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect()
 }
 
 /// A client's connection, for the game: Linux its socket; Windows its pipe instance.
@@ -448,6 +378,7 @@ mod tests {
             .env("LONGSHOT_PROFILE", d.join("profile"))
             .env_remove("HOS_CONTROL")
             .env_remove("HOS_ENV_FILE");
+        crate::game_env::apply(&mut c, &mut |_| {});
         assert_eq!(take_over(&mut c), Some(d.join("ctl")));
         assert_eq!(env(&c, "HOS_CONTROL"), Some(d.join("ctl").into()));
         assert_eq!(env(&c, BY_BUILDER_VAR).as_deref(), Some(std::ffi::OsStr::new("1")));

@@ -402,6 +402,9 @@ impl ContentApi for Services {
     fn exit(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<String> {
         self.declare("exit", def.as_str())
     }
+    fn plants(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<String> {
+        self.declare("plants", def.as_str())
+    }
     fn patch(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<()> {
         self.declare("patch", def.as_str()).map(|_| ())
     }

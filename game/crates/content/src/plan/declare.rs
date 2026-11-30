@@ -59,6 +59,7 @@ pub(super) fn check(c: &Content, k: Kind, src: Src<'_>) -> Result<Checked, Decla
         Kind::Map => super::maps::map_ok(c, d),
         Kind::Entrance => super::maps::entrance_ok(c, d),
         Kind::Exit => super::maps::exit_ok(c, d),
+        Kind::Plants => super::plants::plants_ok(c, d),
     };
     name.map(|name| Checked { name, own_id }).map_err(|why| DeclareError::Invalid { why })
 }

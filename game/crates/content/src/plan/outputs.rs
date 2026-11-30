@@ -11,6 +11,7 @@ use super::declare::{
     texture_name_of,
 };
 use super::maps;
+use super::plants;
 use super::raw::Src;
 use super::talk;
 use super::{Content, Decl, Kind, WAIT_FRAMES, anchor_hash, count, path_hash, path_point_hash, place_hash, str_field};
@@ -208,6 +209,14 @@ pub enum OutputError {
         /// Why (the game has no map it is like, its params do not fit).
         why: String,
     },
+    /// Plants could not be placed.
+    #[error("content.plants {plants}: {why}")]
+    Plants {
+        /// The plants' name.
+        plants: String,
+        /// Why (the map has no such plant, a point is past what its cells reach).
+        why: String,
+    },
     /// A talk names a flow, or is of a character, the game does not have so.
     #[error("content.talk {talk}: {why}")]
     Talk {
@@ -240,6 +249,7 @@ impl OutputError {
             OutputError::Holds { .. } => "plan.holds",
             OutputError::Talk { .. } => "plan.talk",
             OutputError::Map { .. } => "plan.map",
+            OutputError::Plants { .. } => "plan.plants",
             OutputError::Patrol { .. } => "plan.patrol",
         }
     }
@@ -441,7 +451,7 @@ impl Content {
         for (path, text) in maps::patches(self, g) {
             o.emit(path, Buf(text.into_bytes()));
         }
-        for (path, file) in maps::files(self, g)? {
+        for (path, file) in maps::files(self, g)?.into_iter().chain(plants::files(self, g)?) {
             o.files.push(Output { path, file });
         }
         self.pack_specs(&mut o, &routines, &schedules, &talks);

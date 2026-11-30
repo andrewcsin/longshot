@@ -209,6 +209,19 @@ export type ContentEntrance = {
    *  holds about five, and an arrival at a later one never starts. Left out: there as `world.travelTo` and exits need it. */
   readonly always?: boolean;
 };
+export type ContentPlants = {
+  /** The mod's own name for them: a letter, then letters and digits, at most 24. */
+  readonly id: string;
+  readonly map: string;
+  /** Which of the map's two versions; "none" for a map of no age. */
+  readonly age: "child" | "adult" | "none";
+  /** The kind of the game's foliage. */
+  readonly kind: "turf" | "moss" | "stone" | "undergrowth4" | "undergrowth8";
+  /** Which of the kind's list: one the map has already (a map of the mod's: the map it is like). */
+  readonly plant: number;
+  /** Where, each on the ground: 1 to 4096 places (several declarations for more). */
+  readonly points: readonly (readonly [number, number, number])[];
+};
 export type ContentExit = {
   /** The mod's own name for it: a letter, then letters and digits, at most 24. */
   readonly id: string;
@@ -823,6 +836,18 @@ doc = """A box in a map that takes Link to an entrance as he walks into it (docs
 params = [{ name = "def", type = "value", doc = "The exit: `{ id, map, age?, center, size, face?, to }`" }]
 ts = "exit(def: ContentExit): string"
 returns = { type = "string", doc = "The exit's name." }
+
+[[function]]
+name = "plants"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """The game's own grass, moss, stones and undergrowth, placed by the mod, in a map of the game's (added to its own) or \
+of the mod's: its foliage, which sways in the wind and parts for Link (docs/modding/content.md#plants). **Preview**: files \
+made by these rules by hand have been seen in the game; made by this call, a game run has yet to confirm it."""
+params = [{ name = "def", type = "value", doc = "The plants: `{ id, map, age, kind, plant, points }`" }]
+ts = "plants(def: ContentPlants): string"
+returns = { type = "string", doc = "Their name." }
 
 [[function]]
 name = "patch"

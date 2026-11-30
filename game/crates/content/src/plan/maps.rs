@@ -411,6 +411,9 @@ pub(super) fn files(c: &Content, g: &Game<'_>) -> Result<Vec<(String, OutputFile
         let mut banc = Dict::new();
         banc.set("Main", Node::string(&format!("Work/Banc/Scene/{name}/{name}.bcett.json")));
         root.set("Banc", Node::Dict(banc));
+        if let Some(scene) = super::plants::scene_param(c, name) {
+            root.set("FoliageScene", Node::string(&scene));
+        }
         let mut doc = Document { big_endian: source.big_endian, version: source.version, root: Some(Node::Dict(root)) };
         if let Some(set) = e.json.get("params").and_then(Json::as_object) {
             change(&mut doc, e, set).map_err(fail)?;

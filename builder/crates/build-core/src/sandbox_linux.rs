@@ -497,8 +497,8 @@ pub fn rules(input: &Input, handled: u64) -> (Vec<Rule>, usize) {
     for n in &i.dev_nodes {
         let b = n.as_os_str().as_bytes();
         let has = |s: &[u8]| b.windows(s.len()).any(|w| w == s);
-        if b.starts_with(b"/dev/") && !has(b"uinput") && !has(b"tty") {
-            r.add(Some(b), DEV & FILE_RIGHTS, "a device the game uses (NVIDIA's, hidraw, udmabuf)");
+        if b.starts_with(b"/dev/") && !has(b"uinput") && !has(b"tty") && !has(b"hidraw") {
+            r.add(Some(b), DEV & FILE_RIGHTS, "a device the game uses (NVIDIA's, udmabuf)");
         }
     }
     if i.steam {
@@ -1292,31 +1292,14 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
         for e in rd.flatten() {
             let n = e.file_name();
             let b = n.as_bytes();
-            // (hidraw: Valve's alone, the Steam Deck's motion sensors host/deck_imu.c reads; every other pad is the
-            // builder's, crate::pads)
-            if (b.starts_with(b"nvidia") && b != b"nvidia-caps")
-                || (b.starts_with(b"hidraw") && hidraw_valve(&n))
-                || b == b"udmabuf"
-            {
+            // (no hidraw: every pad is the builder's, crate::pads, and the Steam Deck's motion sensors too,
+            // crate::deck_imu)
+            if (b.starts_with(b"nvidia") && b != b"nvidia-caps") || b == b"udmabuf" {
                 i.dev_nodes.push(Path::new("/dev").join(n));
             }
         }
     }
     (i, notes)
-}
-
-/// Whether hidraw node `name` is a Valve device (its `HID_ID`'s vendor 0x28de, /sys/class/hidraw/<name>/device/uevent).
-fn hidraw_valve(name: &OsStr) -> bool {
-    let uevent = Path::new("/sys/class/hidraw").join(name).join("device/uevent");
-    std::fs::read_to_string(uevent).is_ok_and(|t| hid_id_valve(&t))
-}
-
-/// Whether a HID device's uevent text says it is Valve's (`HID_ID=<bus>:000028DE:<product>`).
-fn hid_id_valve(uevent: &str) -> bool {
-    uevent
-        .lines()
-        .filter_map(|l| l.strip_prefix("HID_ID="))
-        .any(|id| id.split(':').nth(1).is_some_and(|v| u32::from_str_radix(v, 16) == Ok(0x28de)))
 }
 
 /// The game's private temporary folder, `/tmp/longshot-<uid>` (its TMPDIR), made 0700 and checked to be the user's own.
@@ -1865,12 +1848,8 @@ mod tests {
         }
         assert!(!a("/home/p/.cache/nvidia/x", W));
         assert!(allows(&rules(&input(true, false, false, false), u64::MAX).0, "/home/p/.cache/nvidia/x", W));
-        assert!(
-            a("/dev/dri/renderD128", FS_IOCTL_DEV)
-                && a("/dev/nvidia0", FS_IOCTL_DEV)
-                && a("/dev/hidraw3", FS_IOCTL_DEV)
-        );
-        for dev in ["/dev/uinput", "/dev/tty1", "/dev/sda", "/dev/hidraw9"] {
+        assert!(a("/dev/dri/renderD128", FS_IOCTL_DEV) && a("/dev/nvidia0", FS_IOCTL_DEV));
+        for dev in ["/dev/uinput", "/dev/tty1", "/dev/sda", "/dev/hidraw9", "/dev/hidraw3"] {
             assert!(!a(dev, FS_READ_FILE), "{dev}");
         }
         assert!(a("/dev/null", W) && !a("/dev/null", FS_IOCTL_DEV));
@@ -2305,12 +2284,5 @@ mod tests {
             (a.romfs.as_deref(), a.user.as_deref(), a.image.as_deref()),
             (Some("r".as_ref()), Some("u".as_ref()), Some("img.bin".as_ref()))
         );
-    }
-
-    #[test]
-    fn only_valve_s_hidraw_nodes_are_the_game_s() {
-        assert!(super::hid_id_valve("DRIVER=hid-steam\nHID_ID=0003:000028DE:00001205\nHID_NAME=Valve"));
-        assert!(!super::hid_id_valve("HID_ID=0005:0000057E:00002009\n"));
-        assert!(!super::hid_id_valve("HID_NAME=x\n"));
     }
 }

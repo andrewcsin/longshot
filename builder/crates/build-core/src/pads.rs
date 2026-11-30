@@ -11,15 +11,20 @@
 
 /// The most pads a snapshot holds.
 pub const PADS_MAX: usize = 8;
-/// A pad's state on the wire (`sizeof(BrokerPadState)`).
+/// A pad's state on the wire (the game's `builder_link::pads` state, 224 bytes).
 pub const STATE_BYTES: usize = 224;
-/// A request on the wire (`sizeof(BrokerPadRequest)`).
-pub const REQUEST_BYTES: usize = 196;
+/// A request on the wire: the version (2), eight commands, then whether the Steam Deck's own sensors are wanted.
+pub const REQUEST_BYTES: usize = 200;
+/// The request's version.
+pub const VERSION: u32 = 2;
+/// The snapshot's trailer: `u32` 1 when the Steam Deck's own sensors were read this poll, then their six `f32`
+/// ([`crate::deck_imu`]).
+pub const DECK_BYTES: usize = 28;
 /// A pad's buttons (SDL's gamepad buttons, 26) and axes (6).
 const BUTTONS: u32 = 26;
 const AXES: usize = 6;
 
-/// One pad's command (`BrokerPadCommand`): flags 1 the ordinary motors, 4 the accelerometer, 8 the gyroscope;
+/// One pad's command on the wire: flags 1 the ordinary motors, 4 the accelerometer, 8 the gyroscope;
 /// `enabled` bit 0 the accelerometer, bit 1 the gyroscope, changed only when its flag is set.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Command {
@@ -37,11 +42,13 @@ pub struct Command {
     pub enabled: u32,
 }
 
-/// A poll's request (`BrokerPadRequest`).
+/// A poll's request.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Request {
     /// The commands, one a pad.
     pub pads: [Command; PADS_MAX],
+    /// The Steam Deck's own sensors wanted (the game has no pad with sensors, and its Motion controls are on).
+    pub deck: bool,
 }
 
 impl Request {
@@ -53,7 +60,7 @@ impl Request {
             return None;
         }
         let u = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-        if u(0) != 1 {
+        if u(0) != VERSION || u(196) > 1 {
             return None;
         }
         let mut r = Request::default();
@@ -77,23 +84,25 @@ impl Request {
                 return None;
             }
         }
+        r.deck = u(196) == 1;
         Some(r)
     }
 
     /// Its bytes (the game's side's form; for tests).
     #[must_use]
     pub fn put(&self) -> Vec<u8> {
-        let mut out = 1u32.to_le_bytes().to_vec();
+        let mut out = VERSION.to_le_bytes().to_vec();
         for c in &self.pads {
             for v in [c.id, c.flags, c.low, c.high, c.ms, c.enabled] {
                 out.extend_from_slice(&v.to_le_bytes());
             }
         }
+        out.extend_from_slice(&u32::from(self.deck).to_le_bytes());
         out
     }
 }
 
-/// One pad's state (`BrokerPadState`).
+/// One pad's state.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
     /// Its wire id: SDL's instance id + 1 (0 is an empty slot).
@@ -173,12 +182,18 @@ fn cut(s: &str, max: usize) -> &str {
     &s[..n]
 }
 
-/// A snapshot's bytes, the reply's data: the count, then the pads (`BrokerPadSnapshot`, its populated slots alone).
+/// A snapshot's bytes, the reply's data: the count, then the pads (its populated slots alone), then the Steam Deck's
+/// own sensors ([`DECK_BYTES`]).
 #[must_use]
-pub fn snapshot(pads: &[State]) -> Vec<u8> {
-    let mut out = (pads.len() as u32).to_le_bytes().to_vec();
+pub fn snapshot(pads: &[State], deck: Option<[f32; 6]>) -> Vec<u8> {
+    let n = pads.len().min(PADS_MAX);
+    let mut out = (n as u32).to_le_bytes().to_vec();
     for p in pads.iter().take(PADS_MAX) {
         p.put(&mut out);
+    }
+    out.extend_from_slice(&u32::from(deck.is_some()).to_le_bytes());
+    for v in deck.unwrap_or_default() {
+        out.extend_from_slice(&v.to_le_bytes());
     }
     out
 }
@@ -232,6 +247,12 @@ pub trait Devices {
     fn sensor(&self, pad: usize, t: i32) -> Option<[f32; 3]>;
     /// What it says of itself.
     fn info(&self, pad: usize) -> Info;
+    /// The Steam Deck's own sensors (Linux, [`crate::deck_imu`]): their reading at `now_ms` while `want`, `None`
+    /// without one; not wanted, the reader stops (its setting put back). None by default.
+    fn deck(&self, want: bool, now_ms: u64) -> Option<[f32; 6]> {
+        let _ = (want, now_ms);
+        None
+    }
 }
 
 /// The one session at a time (`occupied`).
@@ -357,7 +378,8 @@ impl<'a, D: Devices> Session<'a, D> {
             }
             out.push(s);
         }
-        (OK, snapshot(&out))
+        let deck = dev.deck(req.deck, now_ms).filter(|m| m.iter().all(|x| x.is_finite()));
+        (OK, snapshot(&out, deck))
     }
 }
 
@@ -367,6 +389,7 @@ impl<D: Devices> Drop for Session<'_, D> {
             self.dev.close(*p);
         }
         if self.holds {
+            self.dev.deck(false, 0);
             OCCUPIED.store(false, std::sync::atomic::Ordering::SeqCst);
         }
     }
@@ -602,6 +625,9 @@ mod sdl {
         calls: Option<Calls>,
         started: std::sync::OnceLock<bool>,
         switches: Vec<(String, String)>,
+        /// The Steam Deck's own sensors, read beside SDL (it keeps the Deck's controls ignored under Steam).
+        #[cfg(target_os = "linux")]
+        deck: std::sync::Mutex<crate::deck_imu::Reader<crate::deck_imu::Sys>>,
     }
 
     impl Sdl {
@@ -618,7 +644,13 @@ mod sdl {
             if calls.is_none() {
                 tracing::warn!("pads: no SDL3 beside the builder or the game: the confined game sees no controllers");
             }
-            Self { calls, started: std::sync::OnceLock::new(), switches }
+            Self {
+                calls,
+                started: std::sync::OnceLock::new(),
+                switches,
+                #[cfg(target_os = "linux")]
+                deck: std::sync::Mutex::new(crate::deck_imu::Reader::new(crate::deck_imu::Sys)),
+            }
         }
 
         /// Whether SDL3 was found, with every call the builder makes.
@@ -777,6 +809,20 @@ mod sdl {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        fn deck(&self, want: bool, _now_ms: u64) -> Option<[f32; 6]> {
+            // (the reader's clock the builder's life's, as the reader is: a run's own clock starts at its start)
+            static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            let now_ms =
+                u64::try_from(BEGAN.get_or_init(std::time::Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX);
+            let mut r = self.deck.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if want {
+                r.poll(now_ms)
+            } else {
+                r.stop();
+                None
+            }
+        }
     }
 }
 
@@ -799,8 +845,13 @@ mod tests {
         rumbles: RefCell<Vec<(u16, u16, u32)>>,
         sensors_on: RefCell<u32>,
         enable_ok: RefCell<bool>,
+        deck_asks: RefCell<Vec<bool>>,
     }
     impl Devices for Fake {
+        fn deck(&self, want: bool, _: u64) -> Option<[f32; 6]> {
+            self.deck_asks.borrow_mut().push(want);
+            want.then_some([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+        }
         fn start(&self) -> bool {
             true
         }
@@ -869,8 +920,8 @@ mod tests {
     #[test]
     fn the_wire_sizes_are_the_c_structures() {
         assert_eq!(Request::default().put().len(), REQUEST_BYTES);
-        assert_eq!(snapshot(&[State::default()]).len(), 4 + STATE_BYTES);
-        assert_eq!(snapshot(&[]).len(), 4);
+        assert_eq!(snapshot(&[State::default()], None).len(), 4 + STATE_BYTES + DECK_BYTES);
+        assert_eq!(snapshot(&[], None).len(), 4 + DECK_BYTES);
     }
 
     #[test]
@@ -879,8 +930,11 @@ mod tests {
         assert!(Request::parse(&ok).is_some());
         assert!(Request::parse(&ok[..REQUEST_BYTES - 1]).is_none());
         let mut v2 = ok.clone();
-        v2[0] = 2;
-        assert!(Request::parse(&v2).is_none());
+        v2[0] = 1;
+        assert!(Request::parse(&v2).is_none(), "version 1");
+        let mut deck = ok.clone();
+        deck[196] = 2;
+        assert!(Request::parse(&deck).is_none(), "the Deck's word past 1");
         for bad in [
             Command { id: 1, flags: 2, ..Command::default() },
             Command { id: 0, flags: 1, ..Command::default() },
@@ -943,6 +997,26 @@ mod tests {
         }
         assert_eq!(*fake.closes.borrow(), 3, "the session's end closes what it held");
         assert_eq!(Session::new(&fake).serve(&req, 5000).0, OK, "and lets another hold them");
+    }
+
+    /// The Steam Deck's own sensors: read while the game asks, in the snapshot's trailer; not asked, stopped; the
+    /// session's end stops them too.
+    #[test]
+    fn the_deck_s_sensors_ride_the_snapshot_s_trailer() {
+        let _one = serial();
+        let fake = Fake::default();
+        {
+            let mut s = Session::new(&fake);
+            let r = Request { deck: true, ..Request::default() };
+            let (code, b) = s.serve(&r.put(), 1);
+            assert_eq!((code, count(&b), b.len()), (OK, 0, 4 + DECK_BYTES));
+            assert_eq!(u(&b, 4), 1, "a reading");
+            assert_eq!(f32::from_le_bytes(b[8..12].try_into().unwrap()), 1.0);
+            assert_eq!(f32::from_le_bytes(b[28..32].try_into().unwrap()), 6.0);
+            let (_, b) = s.serve(&Request::default().put(), 2);
+            assert_eq!((u(&b, 4), &b[8..]), (0, &[0u8; 24][..]), "not asked: none");
+        }
+        assert_eq!(*fake.deck_asks.borrow(), [true, false, false], "and stopped at the session's end");
     }
 
     #[test]

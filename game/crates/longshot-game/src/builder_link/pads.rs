@@ -5,12 +5,14 @@
 //! [`game_builder_pads_remote`] says so.
 //!
 //! The wire (fixed width, little-endian, no padding; build_core::pads `Request`, `State`): a request is `u32 version`
-//! (1) and eight commands of `u32 id, flags, low, high, ms, enabled` (flags: 1 the ordinary motors, 4 the
-//! accelerometer's enable, 8 the gyroscope's; `enabled` bit 0 accelerometer, bit 1 gyroscope), 196 bytes. A reply's
-//! data is `u32 count` and that many states of 224 bytes ([`STATE_BYTES`]): `u32 id, buttons`, six `i32` axes, `u32
-//! type, vendor, product`, `i32 wireless`, the Steam handle's two `u32`, `u32 sensors, valid, enabled, virtual`, six
-//! `f32` (accelerometer, gyroscope), a 128-byte NUL-ended name. No paths, device handles, raw reports, keyboard or
-//! mouse input cross it.
+//! (2), eight commands of `u32 id, flags, low, high, ms, enabled` (flags: 1 the ordinary motors, 4 the
+//! accelerometer's enable, 8 the gyroscope's; `enabled` bit 0 accelerometer, bit 1 gyroscope), then `u32` 1 when the
+//! Steam Deck's own sensors are wanted, 200 bytes. A reply's data is `u32 count`, that many states of 224 bytes
+//! ([`STATE_BYTES`]): `u32 id, buttons`, six `i32` axes, `u32 type, vendor, product`, `i32 wireless`, the Steam
+//! handle's two `u32`, `u32 sensors, valid, enabled, virtual`, six `f32` (accelerometer, gyroscope), a 128-byte
+//! NUL-ended name; then the Deck's ([`DECK_BYTES`]): `u32` 1 when they were read, their six `f32` (build_core::deck_imu
+//! reads the Deck's controller in the builder, so the game opens no hidraw node). No paths, device handles, raw
+//! reports, keyboard or mouse input cross it.
 //!
 //! Snapshots, handles and commands belong to pad_sdl.c's one poll thread (the lock below is never contended); the
 //! haptics worker cannot touch them: raw effects are not served. Nothing here allocates: the snapshot and the
@@ -28,7 +30,11 @@ pub const PADS_MAX: usize = 8;
 /// One pad's state on the wire.
 pub const STATE_BYTES: usize = 224;
 /// A request on the wire.
-pub const REQUEST_BYTES: usize = 196;
+pub const REQUEST_BYTES: usize = 200;
+/// The request's version.
+pub const VERSION: u32 = 2;
+/// The snapshot's trailer: the Steam Deck's own sensors.
+pub const DECK_BYTES: usize = 28;
 /// The name's bytes, its NUL included.
 pub const NAME_BYTES: usize = 128;
 
@@ -123,22 +129,33 @@ pub struct Snapshot {
     pub count: u32,
     /// The pads.
     pub pads: [Pad; PADS_MAX],
+    /// The Steam Deck's own sensors this poll (accelerometer, gyroscope), when read.
+    pub deck: Option<[f32; 6]>,
 }
 
 impl Snapshot {
     /// None.
-    pub const EMPTY: Snapshot = Snapshot { count: 0, pads: [Pad::NONE; PADS_MAX] };
+    pub const EMPTY: Snapshot = Snapshot { count: 0, pads: [Pad::NONE; PADS_MAX], deck: None };
 
     /// A reply's data read into `self`: `false` (and `self` left as it may be) when it is not a whole snapshot by the
-    /// rules (a count past eight, bytes that are not exactly its states, a state that breaks them, an id twice).
+    /// rules (a count past eight, bytes that are not exactly its states and the Deck's, a state that breaks them, an id
+    /// twice, the Deck's word past 1 or its values not finite, or present when not read).
     pub fn read(&mut self, b: &[u8]) -> bool {
         if b.len() < 4 {
             return false;
         }
         let count = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize;
-        if count > PADS_MAX || b.len() != 4 + count * STATE_BYTES {
+        if count > PADS_MAX || b.len() != 4 + count * STATE_BYTES + DECK_BYTES {
             return false;
         }
+        let d = &b[4 + count * STATE_BYTES..];
+        let f = |i: usize| f32::from_le_bytes([d[4 + 4 * i], d[5 + 4 * i], d[6 + 4 * i], d[7 + 4 * i]]);
+        let deck: [f32; 6] = std::array::from_fn(f);
+        let deck = match u32::from_le_bytes([d[0], d[1], d[2], d[3]]) {
+            0 if deck.iter().all(|v| *v == 0.0) => None,
+            1 if deck.iter().all(|v| v.is_finite()) => Some(deck),
+            _ => return false,
+        };
         for i in 0..count {
             let Some(p) = Pad::parse(&b[4 + i * STATE_BYTES..4 + (i + 1) * STATE_BYTES]) else { return false };
             if self.pads[..i].iter().any(|q| q.id == p.id) {
@@ -147,6 +164,7 @@ impl Snapshot {
             self.pads[i] = p;
         }
         self.count = count as u32;
+        self.deck = deck;
         true
     }
 
@@ -175,15 +193,20 @@ pub struct Command {
 /// A poll's request: the commands since the last.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Request {
-    /// 1.
+    /// [`VERSION`].
     pub version: u32,
     /// The commands, one a pad at most.
     pub pads: [Command; PADS_MAX],
+    /// The Steam Deck's own sensors wanted.
+    pub deck: bool,
 }
 
 impl Request {
-    const NONE: Request =
-        Request { version: 0, pads: [Command { id: 0, flags: 0, low: 0, high: 0, ms: 0, enabled: 0 }; PADS_MAX] };
+    const NONE: Request = Request {
+        version: 0,
+        pads: [Command { id: 0, flags: 0, low: 0, high: 0, ms: 0, enabled: 0 }; PADS_MAX],
+        deck: false,
+    };
 
     /// The request's bytes into `out` (at least [`REQUEST_BYTES`]).
     pub fn put(&self, out: &mut [u8]) {
@@ -194,6 +217,7 @@ impl Request {
                 out[at..at + 4].copy_from_slice(&v.to_le_bytes());
             }
         }
+        out[196..200].copy_from_slice(&u32::from(self.deck).to_le_bytes());
     }
 }
 
@@ -211,19 +235,29 @@ pub struct Client<X> {
     /// The pads the game opened, by slot (a handle is its slot + 1); a pad gone keeps its slot with neutral input.
     handles: [Pad; PADS_MAX],
     pending: Request,
+    /// The Steam Deck's own sensors wanted, asked again each poll until [`Client::deck`] says otherwise.
+    deck_wanted: bool,
 }
 
 impl<X: Exchange> Client<X> {
     /// A client over `x`, with no pads yet.
     pub const fn new(x: X) -> Self {
-        Self { x, latest: Snapshot::EMPTY, handles: [Pad::NONE; PADS_MAX], pending: Request::NONE }
+        Self { x, latest: Snapshot::EMPTY, handles: [Pad::NONE; PADS_MAX], pending: Request::NONE, deck_wanted: false }
+    }
+
+    /// The Steam Deck's own sensors wanted from the next poll on (`want`; not wanted, the builder stops reading them
+    /// and puts their setting back), and the last poll's reading: the accelerometer then the gyroscope.
+    pub fn deck(&mut self, want: bool) -> Option<[f32; 6]> {
+        self.deck_wanted = want;
+        if want { self.latest.deck } else { None }
     }
 
     /// The poll: the commands since the last sent, the builder's snapshot taken. None (a lost connection): no pads,
     /// and the handles' input neutral; a new session can reuse SDL's ids, but not their sensors' state.
     pub fn update(&mut self) {
         let mut got = Snapshot::EMPTY;
-        self.pending.version = 1;
+        self.pending.version = VERSION;
+        self.pending.deck = self.deck_wanted;
         if !self.x.exchange(&self.pending, &mut got) {
             got = Snapshot::EMPTY;
             self.handles = [Pad::NONE; PADS_MAX];
@@ -607,6 +641,29 @@ pub extern "C" fn game_builder_pad_wireless(pad: *mut c_void) -> c_int {
     field(pad, |p| p.wireless)
 }
 
+/// game/game.h `game_builder_deck_imu`: the Steam Deck's own sensors wanted from the next poll on (`want`: no pad
+/// with sensors of its own and Motion controls on; 0 stops the builder's reader, its setting put back), and the last
+/// poll's reading into `accel` and `gyro` (SDL's frame and units: m/s², rad/s): 1, or 0 with none. The poll thread.
+///
+/// # Safety
+///
+/// `accel` and `gyro` are each null or point at three writable floats.
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn game_builder_deck_imu(want: c_int, accel: *mut f32, gyro: *mut f32) -> c_int {
+    let Some(m) = client().deck(want != 0) else { return 0 };
+    // SAFETY: the caller's contract: three writable floats each, or null.
+    unsafe {
+        if !accel.is_null() {
+            core::ptr::copy_nonoverlapping(m.as_ptr(), accel, 3);
+        }
+        if !gyro.is_null() {
+            core::ptr::copy_nonoverlapping(m[3..].as_ptr(), gyro, 3);
+        }
+    }
+    1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -625,7 +682,7 @@ mod tests {
     impl Exchange for Script {
         fn exchange(&mut self, req: &Request, out: &mut Snapshot) -> bool {
             self.asked = *req;
-            assert_eq!(req.version, 1);
+            assert_eq!(req.version, VERSION);
             if self.down {
                 return false;
             }
@@ -692,6 +749,10 @@ mod tests {
             }
             b.extend_from_slice(&p.name);
         }
+        b.extend_from_slice(&u32::from(s.deck.is_some()).to_le_bytes());
+        for v in s.deck.unwrap_or_default() {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
         b
     }
 
@@ -702,7 +763,20 @@ mod tests {
         s.pads[1].wireless = -1;
         let mut got = Snapshot::EMPTY;
         assert!(got.read(&wire(&s)) && got == s, "both pads, every field");
-        assert_eq!(wire(&pads_of(1)).len(), 4 + STATE_BYTES);
+        assert_eq!(wire(&pads_of(1)).len(), 4 + STATE_BYTES + DECK_BYTES);
+        let mut deck = pads_of(0);
+        deck.deck = Some([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        let mut fresh = Snapshot::EMPTY;
+        assert!(fresh.read(&wire(&deck)) && fresh == deck, "the Deck's sensors");
+        let mut w = wire(&deck);
+        w[4] = 2;
+        assert!(!got.read(&w), "the Deck's word past 1");
+        let mut w = wire(&deck);
+        w[8..12].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(!got.read(&w), "the Deck's values not finite");
+        let mut w = wire(&deck);
+        w[4] = 0;
+        assert!(!got.read(&w), "values with no reading");
         let one = wire(&pads_of(1));
         let mut longer = one.clone();
         longer.push(0);
@@ -735,13 +809,34 @@ mod tests {
     }
 
     #[test]
-    fn a_request_is_196_bytes_in_order() {
-        let mut r = Request { version: 1, ..Request::default() };
+    fn a_request_is_200_bytes_in_order() {
+        let mut r = Request { version: VERSION, deck: true, ..Request::default() };
         r.pads[7] = Command { id: 9, flags: 1, low: 2, high: 3, ms: 4, enabled: 5 };
         let mut b = [0u8; REQUEST_BYTES];
         r.put(&mut b);
-        assert_eq!(&b[..4], &[1, 0, 0, 0]);
-        assert_eq!(&b[4 + 7 * 24..], &[9, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 5, 0, 0, 0]);
+        assert_eq!(&b[..4], &[2, 0, 0, 0]);
+        assert_eq!(&b[4 + 7 * 24..196], &[9, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 5, 0, 0, 0]);
+        assert_eq!(&b[196..], &[1, 0, 0, 0], "the Deck's sensors wanted");
+    }
+
+    /// The Steam Deck's own sensors: asked for each poll while wanted, their reading the last snapshot's; not wanted,
+    /// the next request says so and nothing is handed out.
+    #[test]
+    fn the_deck_s_sensors_are_asked_for_and_read() {
+        let mut shown = pads_of(0);
+        shown.deck = Some([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        let mut c = Client::new(Script { shown: Some(shown), ..Script::default() });
+        c.update();
+        assert!(!c.x.asked.deck, "not asked before it is wanted");
+        assert_eq!(c.deck(true), Some([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]));
+        c.update();
+        assert!(c.x.asked.deck, "asked while wanted");
+        assert_eq!(c.deck(false), None);
+        c.update();
+        assert!(!c.x.asked.deck, "and the reader let go");
+        c.x.down = true;
+        c.update();
+        assert_eq!(c.deck(true), None, "a lost connection: no reading");
     }
 
     #[test]

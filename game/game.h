@@ -651,6 +651,10 @@ uint16_t game_builder_pad_vendor(void *pad);
 uint16_t game_builder_pad_product(void *pad);
 uint64_t game_builder_pad_steam_handle(void *pad);
 int game_builder_pad_wireless(void *pad);
+/* The Steam Deck's own sensors, read by the builder (build_core::deck_imu): wanted from the next poll on (want; 0 lets
+   them go, their setting put back), and the last poll's reading in accel and gyro (SDL's frame: m/s^2, rad/s; each
+   may be NULL): 1, or 0 with none */
+int game_builder_deck_imu(int want, float *accel, float *gyro);
 
 /* Whether name matches a FindFirstFileExW pattern ('*' any run, '?' one character, ASCII case folded): 1 or 0 */
 int game_builder_file_match(const char *pattern, const char *name);

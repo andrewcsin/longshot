@@ -107,10 +107,9 @@ profile the settings' folder is the game folder's `settings/`, and there is no l
 
 **Devices**, by class, with their ioctls: the GPU (`/dev/dri`, NVIDIA's nodes, `/dev/dma_heap`, `/dev/udmabuf`) and sound
 (`/dev/snd`). `/dev/null`, `/dev/zero` and the random devices are written with no ioctl. Never a terminal (`TIOCSTI` types
-into it) and never `/dev/uinput` (a keyboard of the game's own). **No controller**: not `/dev/input`, not USB
-(`/dev/bus/usb`), and of `/dev/hidraw*` only Valve's there at the start (vendor 0x28de by its `uevent`'s `HID_ID`), for
-the Steam Deck's motion sensors, which `host/deck_imu.c` reads itself. The builder reads the pads
-([below](#what-the-builder-does-for-the-game)).
+into it) and never `/dev/uinput` (a keyboard of the game's own). Of single nodes, NVIDIA's and `/dev/udmabuf` alone.
+**No controller**: not `/dev/input`, not USB (`/dev/bus/usb`), no `/dev/hidraw*`. The builder reads the pads and the
+Steam Deck's own motion sensors ([below](#what-the-builder-does-for-the-game)).
 
 **Sockets** (Landlock ABI 9; below it, the same list through [the private folders](#the-private-folders)): the Wayland,
 X11, PipeWire and PulseAudio sockets (also where `PULSE_SERVER` or `PIPEWIRE_REMOTE` names one, as in Steam's runtime),
@@ -337,7 +336,15 @@ the builder then trusts: each op holds what it is given to its own rule.
   file no path), and
   opens Valve's real pads beside Steam Input's stand-ins for their motion (`host/steam_pads.h`'s rule, ported). Linux:
   the game's end of a `SOCK_SEQPACKET` pair in `LONGSHOT_PADS_FD`; Windows: a pipe of the builder's ([below](#windows)).
-  A run the builder did not confine reads its pads itself, as before.
+  A run the builder did not confine reads its pads itself, as before, and has no Steam Deck sensors (the builder's
+  reader serves a confined game alone; the log says so once when Motion controls want them).
+- **The Steam Deck's own sensors** (Linux): started from Steam, SDL opens only Steam Input's stand-in pad, which has
+  none, and keeps the Deck's controls on Steam's ignore list. While the game asks (its Motion controls on and no pad
+  with sensors of its own; `HOS_DECK_IMU=0` never), the builder reads the Deck's state report on the controller's own
+  hidraw node (`build_core::deck_imu`: Valve's protocol as SDL's Steam Deck driver has it; the sensors turned on with
+  one feature report where their setting could be read first, and put back as found when the game stops asking or
+  the session ends, where the builder still owns it) and hands the reading to the game in each snapshot's trailer
+  (`game_builder_deck_imu`), in SDL's frame and units. The game opens no hidraw node.
 - **The player's files** (both systems; Windows: [below](#windows)): see
   [the files slot](#the-files-slot).
 
@@ -729,4 +736,6 @@ and leaves something broken (a pad, a driver's cache) is what `HOS_SANDBOX=0` is
   (`Input::lib_read`, `lib_write`) or, on Windows, an ACL. A device: its
   class in `DEV_DIRS` (`build_core::sandbox_linux`), never a whole `/dev`. A socket: only a server the game needs, never a bus.
 - Something new that needs the network, the desktop or a device: a new op of the builder's, with its own limits, never
-  a hole in the sandbox. A call on the session bus: the builder's (`build_core::session_bus`), never the game's.
+  a hole in the sandbox; a device's reader is the builder's (`build_core::pads`, `build_core::deck_imu`), its readings
+  on a slot. A local integration (another program's IPC, as Discord's) is a system mod over `longshot/ipc`, the
+  builder's net engine's. A call on the session bus: the builder's (`build_core::session_bus`), never the game's.

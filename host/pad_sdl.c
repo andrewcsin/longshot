@@ -15,8 +15,9 @@
    lying still, as before.
 
    (longshot) The Steam Deck's own sensors: started from Steam, SDL opens only Steam Input's stand-in pad, which has
-   none, so with no pad of that kind open the Deck's controller is read instead (host/deck_imu.c): the same report and
-   the same filter, and the pad path is never displaced while a pad has a gyroscope. */
+   none, so with no pad of that kind open the Deck's controller is read instead, by the builder (build_core::deck_imu,
+   on the pads' connection: game_builder_deck_imu; the confined game opens no hidraw node): the same filter, and the pad
+   path is never displaced while a pad has a gyroscope. A run the builder does not confine has no such fallback. */
 #include "hos.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,7 +30,6 @@
 #include "rumble_renhdrum.h"
 #include "pad_speaker.h"
 #include "hos_motion.h"
-#include "deck_imu.h"
 #include "steam_pads.h"
 #include "sandbox.h"
 #include "../game/game.h"   /* (game_builder_pads_remote: a confined game's pads are the builder's, builder_link/pads.rs) */
@@ -104,6 +104,27 @@ static volatile LONG rumble_low, rumble_high;   /* 0..65535, set by the vibratio
    does, and that the controller rumbles at all) until when, hos_now_ns */
 static int64_t rumble_test_until;
 void hos_sdl_rumble_test(void) { __atomic_store_n(&rumble_test_until, hos_now_ns() + 400000000LL, __ATOMIC_RELAXED); }
+/* (longshot) The Deck's own sensors, the builder's (game_builder_deck_imu): wanted while want (Motion controls on and no
+   pad with sensors of its own; HOS_DECK_IMU=0 never), else let go, their setting put back. 1 with a reading */
+static int deck_poll(int want, float accel[3], float gyro[3]) {
+    static int on = -1;
+    if (on < 0) on = env_on_or("HOS_DECK_IMU", 1);
+    if (!game_builder_pads_remote()) {
+        /* (a run the builder did not confine: no pads' connection, so no Deck sensors; said once) */
+#ifndef _WIN32
+        static int said;
+        if (want && on && !said) {
+            said = 1;
+            hos_log("pads: no pad with sensors, and the Steam Deck's own are read by the builder for a confined game alone: "
+                    "this run is not confined (HOS_SANDBOX=0, or no Landlock), so Motion controls have no gyro without a pad "
+                    "of its own");
+        }
+#endif
+        return 0;
+    }
+    return game_builder_deck_imu(want && on, accel, gyro);
+}
+
 /* (a mod's rumble, host/game_host.h hos_rumble_mod: the game side's input.rumble) a level (0..65535, before the player's
    Vibration strength) until when (ms of hos_now_ns), in one word so the poll never reads one's level with another's end:
    over the game's own, which comes back after it. ms 0 ends it (the mod stopped) */
@@ -279,12 +300,12 @@ static void motion_poll(int64_t now, int count) {
     }
     /* (longshot) the Deck's reader is released whenever its fallback is not the source: Motion controls off, or an open
        pad with sensors of its own. Its setting goes back then, and it opens again if the fallback is needed later */
-    if (!want || any) deck_imu_stop();
+    if (!want || any) deck_poll(0, NULL, NULL);
     float a[3], g[3];
     const int read = pick >= 0 && hos_sdl_pad_sensor(pads[pick].gc, HOS_SDL_SENSOR_ACCEL, a, 3) &&
                      hos_sdl_pad_sensor(pads[pick].gc, HOS_SDL_SENSOR_GYRO, g, 3);
     float deck_a[3], deck_g[3];   /* (the Deck's, read from the controller itself: SDL's frame and units too) */
-    const int deck_read = !read && want && !any && deck_imu_poll(deck_a, deck_g, now);
+    const int deck_read = !read && want && !any && deck_poll(1, deck_a, deck_g);
     /* (the row's status follows a reading: no pad with sensors and no report read is still "the pad has no gyro") */
     InterlockedExchange(&gyro_status, (any || deck_read) ? 2 : count ? 1 : 0);
     /* (a gyroscope reading the very same values for over a second has stopped when its accelerometer does too: a real
@@ -317,7 +338,7 @@ static void motion_poll(int64_t now, int count) {
     }
     if (!read && !deck_read) {
         motion_pad = -1;
-        if (!want || any) deck_imu_stop();   /* (Motion off, or a pad's own sensors took over: its setting goes back) */
+        if (!want || any) deck_poll(0, NULL, NULL);   /* (Motion off, or a pad's own sensors took over: its setting goes back) */
         AcquireSRWLockExclusive(&state_lock);
         motion_live = 0, motion_count = 0;
         ReleaseSRWLockExclusive(&state_lock);
@@ -1017,6 +1038,6 @@ void hos_sdl_vibration_shutdown(void) {
         hos_sdl_pad_close(pads[i].gc);
         pads[i].gc = NULL;
     }
-    deck_imu_stop();   /* (the Deck's own sensors, if they were being read: the setting goes back as it was found) */
+    deck_poll(0, NULL, NULL);   /* (the Deck's own sensors, if they were being read: the builder puts the setting back) */
     ReleaseSRWLockExclusive(&pad_poll_lock);
 }

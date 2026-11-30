@@ -925,7 +925,7 @@ void nr_files_begin() { (void)nr_files_future(); }
 const NrFiles& nr_files() { return nr_files_future().get(); }
 bool nr_files_ready() { return nr_files_future().wait_for(std::chrono::seconds(0)) == std::future_status::ready; }
 /// Which file runs DLSS 5 (dlss_nr_model.h pick): the files found, an RTX 50 (Blackwell) or not, the DLSS 5 model row as the
-/// run started (an RX_VK_DLSS_NR_MODEL over it)
+/// run started
 dlss_nr::Model nr_model_now() {
     const NrFiles& f = nr_files();
     return dlss_nr::pick(dev.facts.arch() == GpuArch::NvidiaBlackwell, {!f.nvidia.empty(), !f.fp16.empty()},
@@ -1958,28 +1958,6 @@ bool dlss_fg_forced() {
     return forced && fg_possible();
 }
 
-bool dlss_fg_runtime_found() {
-    // (once a run: the build or the launcher puts it there before the game starts)
-    static const bool found = [] {
-        const fs::path game = game_dir();
-        if (game.empty() || game.is_relative()) return false;
-        for (const fs::path& d : runtime_dirs(game)) {
-            std::error_code ec;
-#ifdef _WIN32
-            const fs::path p = d / kFgRuntimeName;
-            if (fs::is_regular_file(p, ec) && !ec && fs::file_size(p, ec) > 0 && !ec) return true;
-#else   // (libnvidia-ngx-dlssg.so.<version>)
-            for (const auto& f : fs::directory_iterator(d, ec))
-                if (f.path().filename().native().rfind(kFgRuntimeName, 0) == 0 && f.is_regular_file(ec) && !ec &&
-                    f.file_size(ec) > 0 && !ec)
-                    return true;
-#endif
-        }
-        return false;
-    }();
-    return found;
-}
-
 bool dlss_fg_holds() {
     // (fg_skip is this set's reason: dlss_fg_frames sets it at each set it does not make, but one with nothing to blend from,
     // which framegen_record makes no frames for anyway. FG_SKIP_INPUTS comes after NGX's yes and the runtime's most. Only
@@ -2383,7 +2361,6 @@ int dlss_fg_skip(unsigned* most) {
 int dlss_fg_unavailable() { return FG_SKIP_NOT_BUILT; }
 void dlss_fg_probe() {}
 bool dlss_fg_forced() { return false; }
-bool dlss_fg_runtime_found() { return false; }
 bool dlss_fg_holds() { return false; }
 bool dlss_fg_runs(int) { return false; }
 int dlss_fg_most() { return 0; }

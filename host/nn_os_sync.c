@@ -183,7 +183,55 @@ static Obj *find_dead_locked(uint64_t key) {
     }
 }
 
+/* (longshot, HOS_SYNC_TABLE_COMPACT: on unless set off) Half the slots used, live objects and tombstones alike, with under a
+   quarter of them live: the table is rehashed where it is, at its size. The game makes and finalizes objects at new heap
+   addresses all the time, each leaving a tombstone; doubling at every half-full table (=0, as before) grew it, the objects
+   a full table holds and the old tables (kept for find_unlocked's readers) for the whole session, about 7 MB a minute in
+   a memory tour (tests/test_obj_table_bounded.py). In place, a lookup without the lock reads a slot emptied or refilled
+   meanwhile: an object is never freed and obj_is checks its identity, so it either finds its object or misses, and the
+   locked lookup answers a miss */
+static int compact_on(void) {
+    static int on = -1;
+    if (on < 0) on = env_on_or("HOS_SYNC_TABLE_COMPACT", 1);
+    return on;
+}
+/* (the table at its last resize or compaction, for the sync: object cache log line: written under table_lock, read by
+   obj_cache_flush without it) */
+static uint64_t table_log_cap, table_log_live, table_log_grown, table_log_compacted;
+static void table_log_locked(uint64_t live_n, int compacted) {
+    __atomic_store_n(&table_log_cap, cap, __ATOMIC_RELAXED);
+    __atomic_store_n(&table_log_live, live_n, __ATOMIC_RELAXED);
+    if (compacted) __atomic_store_n(&table_log_compacted, table_log_compacted + 1, __ATOMIC_RELAXED);
+    else __atomic_store_n(&table_log_grown, table_log_grown + 1, __ATOMIC_RELAXED);
+}
+static int compact_locked(void) {   /* 1: the tombstones buried and the live objects put back, the size kept */
+    uint64_t live_n = 0;
+    for (uint64_t i = 0; i < cap; i++) live_n += table[i] && table[i]->kind;
+    if (live_n * 4 >= cap) return 0;
+    Obj **keep = (Obj **)malloc((live_n ? live_n : 1) * sizeof *keep);
+    if (!keep) return 0;
+    uint64_t n = 0;
+    for (uint64_t i = 0; i < cap; i++) {
+        Obj *t = table[i];
+        if (!t) continue;
+        if (t->kind) keep[n++] = t;
+        else bury_locked(t);
+        __atomic_store_n(&table[i], (Obj *)NULL, __ATOMIC_RELEASE);
+    }
+    for (uint64_t k = 0; k < n; k++) {
+        uint64_t i = slot_of(keep[k]->key, cap);
+        while (table[i]) i = (i + 1) & (cap - 1);
+        __atomic_store_n(&table_keys[i], keep[k]->key, __ATOMIC_RELAXED);   /* (before the object: see find_unlocked) */
+        __atomic_store_n(&table[i], keep[k], __ATOMIC_RELEASE);
+    }
+    free(keep);
+    used = n;
+    table_log_locked(n, 1);
+    return 1;
+}
+
 static void insert_locked(Obj *o) {
+    if (table && used * 2 >= cap && compact_on()) compact_locked();
     if (!table || used * 2 >= cap) {
         uint64_t ncap = cap ? cap * 2 : 1 << 16;
         Table *t = (Table *)calloc(1, sizeof(Table) + ncap * (sizeof(Obj *) + sizeof(uint64_t)));
@@ -204,6 +252,7 @@ static void insert_locked(Obj *o) {
         cap = ncap;
         used = 0;
         for (uint64_t i = 0; i < cap; i++) used += table[i] != NULL;
+        table_log_locked(used, 0);
         __atomic_store_n(&live, t, __ATOMIC_RELEASE);
     }
     uint64_t i = slot_of(o->key, cap);
@@ -422,9 +471,13 @@ static void obj_cache_flush(void) {
     const int64_t now = hos_now_ns(), last = obj_cache_logged_ns;
     if (now - last > 10000000000ll && InterlockedCompareExchange64(&obj_cache_logged_ns, now, last) == last) {
         const int64_t l = InterlockedExchange64(&obj_cache_looks, 0), m = InterlockedExchange64(&obj_cache_misses, 0);
-        hos_log("sync: object cache (HOS_OBJ_CACHE=%d a thread, %lld made): %lld lookups, %lld missed (%.2f %%)",
+        hos_log("sync: object cache (HOS_OBJ_CACHE=%d a thread, %lld made): %lld lookups, %lld missed (%.2f %%); the objects' "
+                "table %llu slots, %llu objects live at its last resize (%llu grown, %llu compacted)",
                 __atomic_load_n(&obj_cache_size_logged, __ATOMIC_RELAXED), (long long)obj_cache_made, (long long)l,
-                (long long)m, l ? 100.0 * m / l : 0.0);
+                (long long)m, l ? 100.0 * m / l : 0.0, (unsigned long long)__atomic_load_n(&table_log_cap, __ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&table_log_live, __ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&table_log_grown, __ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&table_log_compacted, __ATOMIC_RELAXED));
     }
 }
 /* (longshot) HOS_OBJ_CACHE=sets (experiment): the per-thread cache as 2048 sets of 8 ways, a set one 64-byte line (8 tags,

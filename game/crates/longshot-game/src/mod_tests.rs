@@ -372,7 +372,8 @@ mod tests {
     fn a_folder_of_mods_tests_each_of_its_folders() {
         let names = ["hud".to_owned(), "map".to_owned()];
         let p = plan("/t/suite/", Some(&names), "/g", None).unwrap();
-        let dev = std::env::join_paths([Path::new("/t/suite/hud"), Path::new("/t/suite/map")]).unwrap();
+        let suite = Path::new("/t/suite");
+        let dev = std::env::join_paths([suite.join("hud"), suite.join("map")]).unwrap();
         assert_eq!(
             p.switches,
             [("HOS_MOD_TESTS", "/t/suite".to_owned()), ("LONGSHOT_DEV_MODS", dev.to_string_lossy().into_owned())]

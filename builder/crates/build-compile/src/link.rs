@@ -54,6 +54,10 @@ fn stats(paths: &[PathBuf]) -> Option<Vec<(PathBuf, Stat)>> {
 fn link_inputs(cmd: &[String], output: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let (mut objs, mut others) = (Vec::new(), Vec::new());
     for arg in cmd {
+        // Skip the output before a Windows drive colon can be parsed as an option delimiter.
+        if Path::new(arg) == output {
+            continue;
+        }
         if let Some(rsp) = arg.strip_prefix('@').filter(|r| Path::new(r).is_file()) {
             if let Ok(text) = std::fs::read_to_string(rsp) {
                 objs.extend(

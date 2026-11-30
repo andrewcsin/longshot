@@ -476,7 +476,11 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
   game folder's `perf_pending/` posted to the stamp's `perf_reports=`, answering `{"status"}`; `none` without an address,
   `busy` while one is in flight or past 64 a run; posted on a thread of its own); `save_download` (`args.name`,
   `args.show`, and on Windows `args.handle`: a file of the game's, a memory file beside the frame on Linux, saved in the
-  Downloads folder, answering `{"where", "dir"}`, [sandbox.md](sandbox.md#what-the-builder-does-for-the-game)); `mods_watch` (no args: the
+  Downloads folder, answering `{"where", "dir"}`, [sandbox.md](sandbox.md#what-the-builder-does-for-the-game)); `bug_report`
+  (`args.version`, `args.gpu` and `args.options`, each at most 16 KiB, and the picture as `save_download`'s file, on
+  Windows `args.handle`: the Insert menu's Bug report written by the builder in `bug-reports/<date>_<time>/` and its
+  folder opened, `build_driver::bug_report`; answering `{"dir"}`, `busy` within 2 s of the last or past 16 a run, on a
+  thread of its own); `mods_watch` (no args: the
   profile's `mods/` and `profile.json` walked every second from then on, each change told as a `mods_changed` event
   `{"paths": [...], "list", "overflow"}`, [hot reload](../../modding/dev.md#what-a-reload-does)); `net_channel` (no args: a channel of mods' network engine, its end beside the reply on Linux, a pipe handle duplicated into the game on Windows, one at a time, [net-engine](net-engine.md)); `reconnect` (`args.slot` alone, `pads` or, on Windows, `files`: the confined game's connection made again, its new end beside the reply or duplicated in, 64 a slot a run); `settings_write` (`args.text` alone: the profile's `settings/settings.toml` written whole and durably, at most 512 KiB, no NUL; the builder's path, never the game's; or `args.keep` `"unreadable"` alone: the file copied as it is to `settings.toml.unreadable`); `message_box` (`args.title`, at most 128 bytes, and `args.text`, at most 4 KiB, no control character but a line's end or a tab: the game's warning shown by the builder's own SDL3, its title always `Longshot: ...`, three a run, answered `{"shown"}` once it is closed: the sandboxed game runs no program, and SDL's boxes on Wayland run zenity). `set_mods` takes `args.mods`, a
   list of `{id, on}`: it changes the order of the profile's mod entries and each one's `on`, nothing else: every other

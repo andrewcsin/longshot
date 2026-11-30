@@ -73,7 +73,7 @@ a folder, a file or a device the rules do not give. Report it with both logs.
 
 | Read (and run) | Written |
 |---|---|
-| the game folder (never written: not `longshot_env.txt`, not `bin/`, not `image.bin` or the game files' index `longshot_romfs.idx`, not `longshot_version.txt`, not `system_mods/` or `mods/`) | the game folder's `cache/` (the pipeline caches, the button prompts), `logs/`, `bug-reports/`, `modcache/`, `perf_pending/`, `perf_sent/`, `user/`; in an organized game folder (#2708: its image in `data/`) the logs, crash records and summaries are `diagnostics/logs/`, `diagnostics/bug-reports/`, `diagnostics/perf_pending/` and `diagnostics/perf_sent/` instead (`host/sandbox_plan.h` `sbx_game_subdir`), the rest where they are |
+| the game folder (never written: not `longshot_env.txt`, not `bin/`, not `image.bin` or the game files' index `longshot_romfs.idx`, not `longshot_version.txt`, not `system_mods/` or `mods/`) | the game folder's `cache/` (the pipeline caches, the button prompts), `logs/` (the diagnostic files a switch writes; the run's log is the builder's), `modcache/`, `perf_pending/`, `perf_sent/`, `user/`; in an organized game folder (#2708: its image in `data/`) the logs and summaries are `diagnostics/logs/`, `diagnostics/perf_pending/` and `diagnostics/perf_sent/` instead. Not `bug-reports/`: the crash records and the Bug report are the builder's (`host/sandbox_plan.h` `sbx_game_subdir`), the rest where they are |
 | your `.nup`, wherever it is, read alone: the game reads its files in place from it ([the game files' index](../../../host/romfs_index.h); its path is taken from the index's header before the game opens it) | the renderer's shader store, which every game folder shares (`~/.cache/longshot/shaders`, or `LONGSHOT_SHADER_STORE` when it names a narrow folder) |
 | the system: `/usr`, `/lib*`, `/bin`, `/opt`, `/etc` (read only), `/nix/store`, Flatpak's `/app`, Steam's runtime (`/run/host`, `/run/pressure-vessel`) | in the user folder (`--user`, else `~/.local/share/longshot`, the place an older build's `user/` is moved to before the sandbox starts): `save/`, `save-work/` (the saves' work copies, their locks and journals), `temp/`, `cache/`, `nfc/`, `recordings/` (input recordings), `modstore/` (the script mods' data and settings). The user folder itself is only listed: the launcher keeps its own `launcher/` there (settings, builds, toolchains), which the game neither reads nor writes. With a launcher profile (`LONGSHOT_PROFILE`), its `saves/` folder's `save/`, `save-work/` and `modstore/` (the mods' per-save data) the same, the folder itself listed |
 | `/sys`, `/run/udev`; `/proc` (written only where the kernel lets your user, such as a thread's name; other processes' memory and environment are refused) | without a launcher profile, the game folder's own settings folder, `settings/`, where the game writes its settings file beside itself and moves it over, never in place (a profile's `settings/` is only read: the builder writes its file and keeps an unreadable one, `settings_write`, and makes the folder's one-time moves before the start, [below](#what-the-builder-does-for-the-game)); single files, written in place: the mods' items journal `longshot_mod_items.txt` in the user folder, `mouse_sens.txt` there, the game folder's `language.txt` (`config/language.txt` in an organized folder). Each is made at the start when missing, so the Game language row and the mods' items are kept (a profile's `profile.json` is not among them: it is read alone, and the builder writes it, `set_mods`): the folder takes no new file, so the game writes them in place where it cannot write a new one beside them (`host/hos_atomic_file.h`) |
@@ -116,7 +116,7 @@ v4 mitigation (SSBD) for every filtered thread, a cost on every game thread with
 `clone3`, whose flags the filter cannot read, answers "not there", and the C library falls back to `clone`). A user
 namespace would make the game root of a network of its own, and so reach netlink's nf_tables and the rest of the kernel's
 root-only code. Nor `userfaultfd`, the keyrings (`keyctl`, `add_key`, `request_key`), `perf_event_open`, `bpf`, `ptrace` or
-`process_vm_readv` (another process's memory, which Yama alone would gate), which the game does not use (`HOS_WATCH`'s data breakpoints are `perf_event_open`'s: they need `HOS_SANDBOX=0`). `ptrace`
+`process_vm_readv` or `process_vm_writev` (another process's memory, which Yama alone would gate), which the game does not use (`HOS_WATCH`'s data breakpoints are `perf_event_open`'s: they need `HOS_SANDBOX=0`). `ptrace`
 is Landlock's to scope too; the filter refuses it where Landlock is missing as well. Nor `execve` or `execveat`: once started, the game runs no program (its restart, its browser's opens and its
 performance summaries are the builder's, over the channel; its clipboard is its window's, SDL's; a driver it loads is
 `dlopen`'s `mmap`, not `execve`). The crash record's reads of the game's memory are the builder's, from outside
@@ -223,8 +223,9 @@ connection of its own the builder made for the run (the pads; on Windows the fil
 the builder then trusts: each op holds what it is given to its own rule.
 
 - **The game's log**: at every start but a `--prepare-shaders` run the builder turns the runs before over
-  (`longshot_log.txt` to `.1.txt` ... `.4.txt`, the last one's lines without your user name), makes a fresh
-  `longshot_log.txt`, and copies everything the game writes to its standard error into it and to the standard error the
+  (`longshot_log.txt` to `.1.txt` ... `.4.txt`), makes a fresh `longshot_log.txt`, and copies everything the game
+  writes to its standard error into it, a line at a time without your home folder and user name (`crash::redact`; the
+  game logs raw, and a line is redacted whole even when it came in two writes), and to the standard error the
   builder was given (a terminal, the launcher's file, a pipe you chose; not `/dev/null` or Steam's own log pipe)
   (`build_core::game_log`). A run's log is capped at 64 MiB: its first 48 MiB, a line saying how much was cut, and its
   last 8-16 MiB, kept on disk as it comes (`longshot_log.tail.txt` and `longshot_log.tail.old.txt` in the profile's `builder/logs`, a folder nothing grants the game, joined on when the game ends, or at
@@ -269,6 +270,11 @@ the builder then trusts: each op holds what it is given to its own rule.
   -, _ and .>.zip`), never over a link (it writes `<name>.new` fresh and renames it), at most 64 MiB, one every 2 s and
   16 a run, then opens that folder. The report is copied to the clipboard by the game itself, through the window's own
   server.
+- **The Bug report** (the Insert menu's Gameplay tab): the `bug_report` op (`MkwVkHost.builder_bug_report`). The game
+  sends what only it knows (its version, the GPU and its driver, the settings changed) and the picture of its frame,
+  written into its own temp folder, as `save_download`'s file goes. The builder writes `bug-reports/<date>_<time>/` in
+  the game folder (`build_driver::bug_report`: this PC, where the player is from the log's last `map:` line, the
+  switches the game was started with, both logs redacted) and opens the folder. One every 2 s, 16 a run.
 - **The trust file**: the `trust` op narrows it ([below](#the-trust-file)).
 - **The settings file**: the profile's `settings/settings.toml` is written by the builder (`settings_write`: the
   builder's own path for the profile it plays, never one the game names; the text alone, UTF-8 with no NUL, at most
@@ -479,7 +485,7 @@ What the builder serves (the plan's roots, `build_core::sandbox_windows::plan`):
 
 | Read (and listed) | Written (made, removed, renamed in) |
 |---|---|
-| the game folder and what is in it (`system_mods\`, `mods\`, `image.bin`, `longshot_romfs.idx`, `romfs\`); never written | the game folder's `cache\`, `logs\`, `bug-reports\`, `modcache\`, `perf_pending\`, `perf_sent\`, `user\`; in an organized folder (`data\image.bin`) its diagnostics in `diagnostics\logs\`, `diagnostics\bug-reports\`, `diagnostics\perf_pending\`, `diagnostics\perf_sent\` (`plan::game_subdir`) |
+| the game folder and what is in it (`system_mods\`, `mods\`, `image.bin`, `longshot_romfs.idx`, `romfs\`); never written | the game folder's `cache\`, `logs\`, `modcache\`, `perf_pending\`, `perf_sent\`, `user\`; in an organized folder (`data\image.bin`) its diagnostics in `diagnostics\logs\`, `diagnostics\perf_pending\`, `diagnostics\perf_sent\` (`plan::game_subdir`). Not `bug-reports\`: the builder's |
 | your `.nup`, read alone (also inherited as a handle, below); a `--romfs`, an image elsewhere; the profile's `mods\` and up to 4 `LONGSHOT_DEV_MODS` folders; the mod store's `blobs\` and `versions\`; the profile's `trust.json`, read alone | the user folder's (`--user`, else `%APPDATA%\Longshot`) `save\`, `save-work\`, `temp\`, `cache\`, `nfc\`, `recordings\`, `logs\`, `modcache\`, `modstore\`; the user folder itself only listed (the launcher keeps its `launcher\` there); a launcher profile's `saves\` `save\`, `save-work\`, `modstore\` |
 | a launcher profile's `settings\` (the builder writes its file) | without a profile, the game folder's `settings\`; written in place, never removed or renamed: the mods' items journal, the game folder's `language.txt` (`config\language.txt` organized) |
 

@@ -12,8 +12,8 @@
 //!   there is no window.
 //! - [`mark_shown`]: once a window showed it, or the player was told (bug-reports/shown.txt).
 //!
-//! What decides is ported from host/hos_crash_dialog.h, rule for rule; the redaction from
-//! gpu/vk/compat/longshot_redact.h ([`redact`], whose tests are the C's answers on the same inputs).
+//! What decides is ported from host/hos_crash_dialog.h, rule for rule. [`redact`] is the one redaction rule of every log
+//! and report (its tests keep the answers of the game's old C rule on the same inputs).
 
 pub mod build_report;
 pub mod clean;
@@ -117,7 +117,12 @@ fn write_record(paths: &Paths, run: &Run, who: &Who) -> Option<String> {
     let facts = record::RunFacts {
         pid: run.pid,
         started: run.started,
-        log: paths.log.as_ref().and_then(|l| l.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        log: paths
+            .log
+            .as_ref()
+            .and_then(|l| l.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
     };
     if let Some(seen) = &run.end.seen {
         return store::write_record(paths, "crash", &record::crash(seen, &facts, who, &host), run.pid);

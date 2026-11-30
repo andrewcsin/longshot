@@ -156,7 +156,7 @@ pub fn now() -> i64 {
 /// The log's tail facts an unclean record holds: its size, time, and whether its last 4 KB say FATAL, CRASH or device
 /// lost.
 pub(crate) fn log_facts_lines(log: &Path) -> Vec<String> {
-    let Ok(mut f) = fs::File::open(log) else { return Vec::new() };
+    let Ok(mut f) = build_core::game_log::open_plain(log) else { return Vec::new() };
     let Ok(meta) = f.metadata() else { return Vec::new() };
     if !meta.is_file() {
         return Vec::new();
@@ -396,7 +396,8 @@ pub struct RunLog {
 }
 
 fn log_lines(path: &Path) -> Option<impl Iterator<Item = (u64, String)>> {
-    let f = fs::File::open(path).ok()?;
+    // (a log of the game folder's, which the game writes: never through a link it left there)
+    let f = build_core::game_log::open_plain(path).ok()?;
     let mut r = std::io::BufReader::new(f.take(LOG_MAX));
     let mut at = 0u64;
     Some(std::iter::from_fn(move || {

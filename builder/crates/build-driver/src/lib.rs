@@ -18,6 +18,7 @@
 //! a person otherwise (docs/dev/reference/build-events.md).
 
 pub mod assets;
+pub mod bug_report;
 pub mod build;
 pub mod channel;
 pub mod clashes;
@@ -35,7 +36,6 @@ pub mod options;
 pub mod perf;
 pub mod play;
 pub mod read;
-pub mod redact;
 pub mod runtimes;
 pub mod sdk;
 pub mod shaders;

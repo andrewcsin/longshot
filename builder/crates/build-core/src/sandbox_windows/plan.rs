@@ -249,7 +249,7 @@ pub fn short_name(part: &str) -> bool {
 
 /// The folders the game writes in the game folder (the Linux sandbox's game folders, with `modcache\`, the user
 /// folder's `user\` when it is the game folder's).
-pub const GAME_SUBDIRS: [&str; 7] = ["cache", "logs", "bug-reports", "modcache", "perf_pending", "perf_sent", "user"];
+pub const GAME_SUBDIRS: [&str; 6] = ["cache", "logs", "modcache", "perf_pending", "perf_sent", "user"];
 /// The folders the game writes in the user folder (the Linux sandbox's, the script mods' stores' `modstore\`, and the
 /// `logs\` and `modcache\` the launcher's `--user` layout has).
 pub const USER_SUBDIRS: [&str; 9] =
@@ -267,10 +267,10 @@ pub const DRIVER_CACHES: [&str; 7] = [
     "D3DSCache",
 ];
 
-/// Where one of [`GAME_SUBDIRS`] is in the game folder: an organized folder's diagnostics (logs, crash records,
-/// performance summaries) in `diagnostics\`, every other at the top, as in the flat layout.
+/// Where one of [`GAME_SUBDIRS`] is in the game folder: an organized folder's diagnostics (logs, performance
+/// summaries) in `diagnostics\`, every other at the top, as in the flat layout.
 pub fn game_subdir(leaf: &str, organized: bool) -> String {
-    if organized && matches!(leaf, "logs" | "bug-reports" | "perf_pending" | "perf_sent") {
+    if organized && matches!(leaf, "logs" | "perf_pending" | "perf_sent") {
         format!("diagnostics\\{leaf}")
     } else {
         leaf.to_owned()
@@ -604,10 +604,11 @@ mod tests {
         let mut i = layout();
         i.organized = true;
         let q = made(&i);
-        for d in ["logs", "bug-reports", "perf_pending", "perf_sent"] {
+        for d in ["logs", "perf_pending", "perf_sent"] {
             assert!(has(&q, &format!(r"C:\Games\Longshot\diagnostics\{d}"), Access::Write), "{d}");
         }
         assert!(q.find(r"C:\Games\Longshot\logs").is_none(), "no logs\\ at the top");
+        assert!(q.find(r"C:\Games\Longshot\diagnostics\bug-reports").is_none(), "bug-reports\\ the builder's");
         assert!(has(&q, r"C:\Games\Longshot\cache", Access::Write), "cache\\ at the top, as flat");
         assert!(has(&q, r"C:\Games\Longshot\config\language.txt", Access::FileWrite), "config\\language.txt");
     }
@@ -678,7 +679,6 @@ mod tests {
             (r"C:\Games\Longshot\user", Access::Write),
             (r"C:\Games\Longshot\cache", Access::Write),
             (r"C:\Games\Longshot\diagnostics\logs", Access::Write),
-            (r"C:\Games\Longshot\diagnostics\bug-reports", Access::Write),
             (r"C:\Games\Longshot\settings", Access::Write),
             (r"C:\Games\Longshot\config\language.txt", Access::FileWrite),
         ] {

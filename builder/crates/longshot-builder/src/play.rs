@@ -505,22 +505,23 @@ impl Host for Player<'_> {
         crate::after::ui().done();
         let started = crash::store::now();
         // (the game's log file, the builder's at every start but a --prepare-shaders run: the runs before turned over,
-        // everything the game writes to its stderr copied into it and to the builder's own stderr; build_core::game_log)
+        // everything the game writes to its stderr copied into it and to the builder's own stderr, each line without
+        // the player's home folder and name: the game logs raw; build_core::game_log)
         let log_dir = build_core::game_layout::diagnostics(&crate::after::folder_of(program)).join("logs");
         // (its tail halves in the profile's builder/ folder, which nothing grants the game)
         let tails = launcher_profile::Layout::new(profile).builder_state().join("logs");
-        let who = crash::redact::Who::here();
         let log = (!args.iter().any(|a| a == "--prepare-shaders"))
-            .then(|| {
-                build_core::game_log::open(&log_dir, &tails, &|s| s.lines().map(|l| who.redact(l) + "\n").collect())
-            })
+            .then(|| build_core::game_log::open(&log_dir, &tails))
             .flatten();
         let nowhere = build_core::game_log::nowhere();
-        let _stderr_tee = log.and_then(|(_, file)| build_core::game_log::StderrTee::new(file, &tails, nowhere));
+        // (with a log file or without one: every start's stderr goes through the redacting relay)
+        let _stderr_tee = redacting_tee(log.map(|(_, file)| file), &tails, nowhere);
         // (the crash block: a crashing game writes its numbers there and waits; the builder reads the game from outside
         // and writes the record after the run, build_core::crash_block, crash::record)
         let block = build_core::crash_block::Block::new()
-            .map_err(|e| crate::output::log(format!("the crash block could not be made ({e}): a crash is not recorded")))
+            .map_err(|e| {
+                crate::output::log(format!("the crash block could not be made ({e}): a crash is not recorded"))
+            })
             .ok();
         // (the channel to the builder: its game ends given to this one child, the builder's served on a thread)
         let mut channel = self.open_channel(&mut c, profile);
@@ -534,20 +535,24 @@ impl Host for Player<'_> {
             // A child can report immediately, so establish the startup phase before spawn.
             reporter.send(build_core::report::Event::GameStarting);
         }
-        let status = build_core::run_game_with(&mut c, &mut |pid| {
-            // (started: the builder's copies of the game's ends close first, before the watch starts anything, so the
-            // game's closing is the end of the stream)
-            if let Some(ch) = &mut channel {
-                ch.child = None;
-                ch.passed.pid.store(pid, std::sync::atomic::Ordering::SeqCst);
-            }
-            reporter.send(build_core::report::Event::GameStarted);
-            run = Some((pid, crate::after::watch(pid)));
-            #[cfg(target_os = "linux")]
-            {
-                playing = build_core::session_bus::Playing::start(pid);
-            }
-        }, block.as_ref());
+        let status = build_core::run_game_with(
+            &mut c,
+            &mut |pid| {
+                // (started: the builder's copies of the game's ends close first, before the watch starts anything, so the
+                // game's closing is the end of the stream)
+                if let Some(ch) = &mut channel {
+                    ch.child = None;
+                    ch.passed.pid.store(pid, std::sync::atomic::Ordering::SeqCst);
+                }
+                reporter.send(build_core::report::Event::GameStarted);
+                run = Some((pid, crate::after::watch(pid)));
+                #[cfg(target_os = "linux")]
+                {
+                    playing = build_core::session_bus::Playing::start(pid);
+                }
+            },
+            block.as_ref(),
+        );
         #[cfg(target_os = "linux")]
         drop(playing);
         drop(c);
@@ -583,6 +588,18 @@ impl Host for Player<'_> {
             true,
         );
     }
+}
+
+/// The game's standard error relayed through the builder until dropped, each line without the player's home folder and
+/// name (the game logs raw: build_core::game_log::StderrTee, crash::redact), into `file` when there is one: every start
+/// of the game, `play`'s and `longshot-builder game`'s.
+pub(crate) fn redacting_tee(
+    file: Option<std::fs::File>,
+    tails: &Path,
+    nowhere: bool,
+) -> Option<build_core::game_log::StderrTee> {
+    let who = crash::redact::Who::here();
+    build_core::game_log::StderrTee::new(file, tails, nowhere, Box::new(move |l| who.redact_bytes(l)))
 }
 
 /// The one mod format: the mods left in an emulator's layout in profile `profile`'s `mods/`, said at each start until
@@ -724,6 +741,8 @@ pub(crate) fn open_channel(
         // (the control bridge's endpoint, the builder's: HOS_CONTROL as the game would be given it; the game takes
         // its clients on the channel and listens nowhere itself)
         control: build_core::control::take_over(cmd),
+        // (what the game is started with, for the Bug report's switches: build_driver::bug_report)
+        switches: build_core::game_env::effective(cmd),
         any_stamp,
     };
     let restart = cfg.restart.clone();

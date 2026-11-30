@@ -330,6 +330,11 @@ Events carry `sub`, the subscribe request's `id`:
 < {"event":"game","sub":11,"frame":6002,"game":{...,"flags":{"PlayerStatus.Life":12},"changed":{}}}
 ```
 
+A `log` event's line is the game's line as it wrote it, raw: the home folder and the user's name are not taken out.
+The game logs raw and the builder redacts each line as it copies the game's output into the log file
+(`build_core::game_log`); the bridge's connection is handed to the game and its events do not pass through the
+builder. A client that keeps or shares the lines redacts them itself.
+
 About `game` events:
 
 - The first sample comes at the next Link update, then no sooner than `every` presents after the last. `game.frame` dates

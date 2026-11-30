@@ -315,6 +315,23 @@ pub fn cwd_of(cmd: &std::process::Command) -> PathBuf {
     cmd.get_current_dir().map(Path::to_path_buf).or_else(|| std::env::current_dir().ok()).unwrap_or_default()
 }
 
+/// The game's whole environment as `cmd` starts it (after [`apply`]): the builder's own, with what `cmd` sets and takes
+/// out (Windows: the names case-blind); names and values that are not Unicode left out. The Bug report names its
+/// switches from it.
+#[must_use]
+pub fn effective(cmd: &std::process::Command) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = std::env::vars_os()
+        .filter(|(k, _)| !cmd.get_envs().any(|(c, _)| c.to_str().zip(k.to_str()).is_some_and(|(c, k)| same_name(c, k))))
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect();
+    for (k, v) in cmd.get_envs() {
+        if let (Some(k), Some(v)) = (k.to_str(), v.and_then(std::ffi::OsStr::to_str)) {
+            out.push((k.to_owned(), v.to_owned()));
+        }
+    }
+    out
+}
+
 /// The game `cmd` starts given its finished environment ([`resolve`]): every start of the game, before its channel is
 /// made (the control bridge's endpoint is read from it, [`crate::control::take_over`]). Each note goes to `say`, the
 /// game's log's (the builder's standard error, which play copies into it: build_core::game_log), then the table's

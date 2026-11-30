@@ -256,8 +256,10 @@ impl AbiPlan {
 
 /// What the game writes in a user folder.
 pub const USER_SUBDIRS: [&str; 7] = ["save", "save-work", "temp", "cache", "nfc", "recordings", "modstore"];
-/// What the game writes in its own folder (sbx_game_subdirs).
-pub const GAME_SUBDIRS: [&str; 7] = ["cache", "logs", "bug-reports", "modcache", "perf_pending", "perf_sent", "user"];
+/// What the game writes in its own folder (sbx_game_subdirs). Not `bug-reports/`: the crash records and the Bug report
+/// are the builder's (crate::crash_block, build_driver::bug_report); `logs/` for the diagnostic files a switch writes
+/// (the frame log, the texture hashes, HOS_PROFILE), the run's log itself being the builder's (crate::game_log).
+pub const GAME_SUBDIRS: [&str; 6] = ["cache", "logs", "modcache", "perf_pending", "perf_sent", "user"];
 const DEV_FILES: [&str; 5] = ["/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom"];
 /// (no `/dev/input` or `/dev/bus/usb`: the builder reads the pads, crate::pads, and the game has no USB driver of its own
 /// on Linux)
@@ -266,7 +268,7 @@ const DEV_DIRS: [&str; 4] = ["/dev/dri", "/dev/snd", "/dev/dma_heap", "/dev/nvid
 /// Where one of [`GAME_SUBDIRS`] is: an organized folder's (#2708) diagnostics in `diagnostics/`.
 #[must_use]
 pub fn game_subdir(leaf: &str, organized: bool) -> String {
-    if organized && matches!(leaf, "logs" | "bug-reports" | "perf_pending" | "perf_sent") {
+    if organized && matches!(leaf, "logs" | "perf_pending" | "perf_sent") {
         format!("diagnostics/{leaf}")
     } else {
         leaf.to_string()
@@ -472,7 +474,7 @@ pub fn rules(input: &Input, handled: u64) -> (Vec<Rule>, usize) {
             i.game_dir.as_deref(),
             game_subdir(sub, i.organized).as_bytes(),
             RW,
-            "the game folder's caches, logs, crash records and summaries",
+            "the game folder's caches, diagnostic files and summaries",
         );
     }
     for u in i.user_dirs.iter().take(4) {
@@ -1648,6 +1650,10 @@ mod tests {
         for sub in GAME_SUBDIRS {
             assert!(a(&format!("{game}/{sub}/f"), W | FS_MAKE_REG), "{sub}/ written");
         }
+        assert!(
+            !a(&format!("{game}/bug-reports/f"), W) && !a(&format!("{game}/bug-reports/f"), FS_MAKE_REG),
+            "bug-reports/ the builder's"
+        );
         assert!(a(&format!("{game}/language.txt"), W) && !a(&format!("{game}/language.txt"), FS_MAKE_REG));
         for sub in ["save/0/x", "temp/x", "cache/0/x", "nfc/x", "recordings/a.lsrec"] {
             assert!(a(&format!("{user}/{sub}"), W | FS_MAKE_REG), "{sub}");

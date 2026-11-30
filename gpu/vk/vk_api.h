@@ -25,7 +25,7 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
 #ifdef __cplusplus
 #endif
 
-#define MKWVK_API_VERSION 81   /* (81, #2434: main's keyboard_counts (#152) and turf_actor_position (#2772) last on MkwVkHost, turf_stats last on MkwVkRenderer) (80, #2434: builder_perf_send, builder_save_download, builder_open, once broker_*: the names alone) (79, #2434: frame_stats, last: the FPS counter is the system mod fps-counter, on longshot/stats) (78, #2434: startup_view: the game side draws the start-up screen) (77, #2434: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 82   /* (82: builder_bug_report last on MkwVkHost: the Bug report is the builder's) (81, #2434: main's keyboard_counts (#152) and turf_actor_position (#2772) last on MkwVkHost, turf_stats last on MkwVkRenderer) (80, #2434: builder_perf_send, builder_save_download, builder_open, once broker_*: the names alone) (79, #2434: frame_stats, last: the FPS counter is the system mod fps-counter, on longshot/stats) (78, #2434: startup_view: the game side draws the start-up screen) (77, #2434: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -550,6 +550,11 @@ typedef struct MkwVkHost {
     /* (version 81) Link's current world position, in game units (game/game.h game_turf_actor_position). Returns zero before
        play and when the actor has not been updated recently. Independent of the active camera (#2772) */
     int (*turf_actor_position)(float position[3]);
+    /* (version 82, longshot) the builder's bug_report (game/game.h game_builder_bug_report): the Insert menu's Bug report
+       written and its folder opened by the builder from version, gpu, the options changed and the picture (size bytes of a
+       PNG, 0 none): 1 written, the folder in dir (cap bytes); 0 not, why in dir; -1 no builder. Any thread but a frame's */
+    int (*builder_bug_report)(const char *version, const char *gpu, const char *options, const void *picture, size_t size,
+                              char *dir, size_t cap);
 } MkwVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */

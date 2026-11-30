@@ -228,6 +228,7 @@ fn a_control_client_reaches_the_bridge_through_the_real_builder_channel() {
         restart: Default::default(),
         passed: passed.clone(),
         control: Some(sock.clone()),
+        switches: Vec::new(),
         any_stamp: true,
     };
     let reader = build_core::channel::PassReader::new(server.reader, passed);

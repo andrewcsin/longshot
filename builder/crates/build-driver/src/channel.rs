@@ -16,7 +16,7 @@
 //! ```
 //!
 //! The built-in ops: `hello`, `profile`, `set_mods`, `restart`, `cancel`, and the broker's `open`,
-//! `trust`, `perf_send` and `save_download` ([`crate::broker`]), and `mods_watch` (the profile's `mods/` and
+//! `trust`, `perf_send`, `save_download` and `bug_report` ([`crate::game_ops`]), and `mods_watch` (the profile's `mods/` and
 //! `profile.json` watched for the game: `mods_changed` events, [`crate::mods_watch`]), `net_channel` ([`crate::net`])
 //! `reconnect` (the confined game's pads connection made again, or on Windows its files') and `settings_write` (the
 //! profile's settings file written for the game).
@@ -54,7 +54,7 @@ pub fn stamp_matches(game: &str, builder: &str) -> bool {
 }
 
 /// The ops the builder answers itself.
-pub const BUILT_IN: [&str; 14] = [
+pub const BUILT_IN: [&str; 15] = [
     "hello",
     "profile",
     "set_mods",
@@ -64,6 +64,7 @@ pub const BUILT_IN: [&str; 14] = [
     "trust",
     "perf_send",
     "save_download",
+    "bug_report",
     "mods_watch",
     "net_channel",
     "reconnect",
@@ -221,6 +222,9 @@ pub struct Config {
     /// The control bridge's endpoint (`HOS_CONTROL`), served by the builder once the game said hello
     /// ([`crate::control`]); `None` none.
     pub control: Option<PathBuf>,
+    /// The game's switches as it was started (its resolved environment, build_core::game_env::switches): the Bug
+    /// report names them (`bug_report`).
+    pub switches: Vec<(String, String)>,
     /// Any game's `hello` taken, whatever builder's stamp it says (`longshot-builder game`: a developer's tools start
     /// packs and runtimes with whichever builder they have); `false`: only [`Self::builder`]'s ([`stamp_matches`]).
     /// `longshot-builder game` builds nothing: a `restart` asking a build is a start again as it is there.
@@ -661,6 +665,25 @@ pub fn serve_with(
             "save_download" => {
                 let r = Reply::of(shared.ops.save_download(&shared.cfg.passed, &args));
                 shared.send(&r.line(Some(id)));
+            }
+            "bug_report" => {
+                // (copies of two logs of up to 10 MB each: on a thread of its own, the channel served meanwhile; the
+                // picture's fd taken now, before another request's could come)
+                #[cfg(unix)]
+                let fd = shared.cfg.passed.take_fd();
+                let s = shared.clone();
+                std::thread::spawn(move || {
+                    #[cfg(unix)]
+                    let passed = {
+                        let p = build_core::channel::Passed::default();
+                        *p.fd.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = fd;
+                        p
+                    };
+                    #[cfg(windows)]
+                    let passed = s.cfg.passed.clone();
+                    let r = s.ops.bug_report(s.cfg.game.as_deref(), &s.cfg.switches, &passed, &args);
+                    s.send(&Reply::of(r).line(Some(id)));
+                });
             }
             "perf_send" => match shared.ops.perf_take(shared.cfg.game.as_deref(), &args) {
                 // (curl takes up to 30 s: posted on a thread of its own, the channel served meanwhile)

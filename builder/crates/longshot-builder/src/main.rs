@@ -990,7 +990,7 @@ fn on_panic(format: Format, logs: Vec<PathBuf>) {
                  Longshot issues page.",
                 logs.first().map(|l| format!(" ({})", l.display())).unwrap_or_default()
             );
-            let who = build_driver::redact::Who::here();
+            let who = crash::redact::Who::here();
             let ended = build_core::report::ended();
             let event = Event::Error { code: "internal_error", text: build_driver::log::for_log(&who, &text) };
             if ended.is_none() {
@@ -1116,13 +1116,19 @@ fn game_cmd(args: &[String]) -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-        let status = build_core::run_game_with(&mut cmd, &mut |pid| {
-            channel.child = None;
-            channel.passed.pid.store(pid, std::sync::atomic::Ordering::SeqCst);
-            if wait {
-                eprintln!("longshot-builder: the game is process {pid}, waiting for a debugger to attach");
-            }
-        }, None); // (no crash block: a developer's run, a debugger its record; the game then records nothing)
+        // (its stderr redacted as every start's: the game logs raw; no log file, a developer's terminal has it)
+        let _stderr_tee = crate::play::redacting_tee(None, Path::new(""), build_core::game_log::nowhere());
+        let status = build_core::run_game_with(
+            &mut cmd,
+            &mut |pid| {
+                channel.child = None;
+                channel.passed.pid.store(pid, std::sync::atomic::Ordering::SeqCst);
+                if wait {
+                    eprintln!("longshot-builder: the game is process {pid}, waiting for a debugger to attach");
+                }
+            },
+            None,
+        ); // (no crash block: a developer's run, a debugger its record; the game then records nothing)
         let restart = channel.end();
         if let Some(code) = game_ended(&status, restart, program) {
             return code;

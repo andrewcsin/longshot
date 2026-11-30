@@ -27,6 +27,7 @@ fn profile(name: &str) -> (PathBuf, Config) {
         restart: Default::default(),
         passed: Default::default(),
         control: None,
+        switches: Vec::new(),
         any_stamp: false,
     };
     (d, cfg)
@@ -137,6 +138,7 @@ fn hello_answers_the_version_the_builder_and_the_ops() {
             "trust",
             "perf_send",
             "save_download",
+            "bug_report",
             "mods_watch",
             "net_channel",
             "reconnect",

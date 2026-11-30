@@ -10,11 +10,10 @@ no window. Crash records and logs themselves are covered in [developing](../deve
 
 | Part | What it does |
 |---|---|
-| [`builder/crates/crash`](../../../builder/crates/crash) | After the game: whether it crashed, the reports, their sending. `src/facts.rs` decides (verdict, cause, stage); `src/report.rs` builds the reports; `src/post.rs` posts them with `curl`; `src/record.rs` writes the crash and unclean records; `src/store.rs` reads and writes the files of `bug-reports/`; `src/redact.rs` is the redaction rule, ported from `longshot_redact.h`; `src/flow.rs` drives the window's pages |
+| [`builder/crates/crash`](../../../builder/crates/crash) | After the game: whether it crashed, the reports, their sending. `src/facts.rs` decides (verdict, cause, stage); `src/report.rs` builds the reports; `src/post.rs` posts them with `curl`; `src/record.rs` writes the crash and unclean records; `src/store.rs` reads and writes the files of `bug-reports/`; `src/redact.rs` is the one redaction rule (the game's log as the builder copies it, the builder's log, the reports); `src/flow.rs` drives the window's pages |
 | [`builder/crates/ui`](../../../builder/crates/ui) | The builder's Slint windows, the crash window among them |
 | [`builder/crates/build-core/src/crash_block.rs`](../../../builder/crates/build-core/src/crash_block.rs) | The crash block the builder hands the game, and what the builder reads of a crashing game from outside |
 | [`host/hos_crash_record.c`](../../../host/hos_crash_record.c) | The game's half: the block mapped, a crash's numbers written into it, the wait for the builder |
-| [`gpu/vk/compat/longshot_redact.h`](../../../gpu/vk/compat/longshot_redact.h) | The C redaction rule the game keeps, for its log and the Insert menu's Bug report |
 | [`assets/addresses.ini`](../../../assets/addresses.ini) | `crash_reports` (the telemetry endpoint, which keeps the reports where only the team reads them) |
 | `longshot_crash.ini` | In the game folder, written by the launcher: `send=1` sends reports without asking |
 
@@ -95,8 +94,8 @@ Posting uses the system's `curl` (on Windows `%SystemRoot%\System32\curl.exe`): 
 
 **Never sent:** register and memory rows (they hold game memory), key and pad bindings, the microphone's name, hardware
 hashes, audio device names, any file. The user's name and home folder are replaced (`~`, `%USERPROFILE%`, `<user>`);
-the server does it again. The game no longer rewrites its log once the run has ended; the next start's rotation still
-redacts it (`host/log_redact.h`).
+the server does it again. The game logs raw: the builder redacts each line as it copies the game's output into the log
+(`build_core::game_log`, by `crash::redact`).
 
 ## Out of memory (Linux)
 

@@ -67,7 +67,7 @@ pub extern "C" fn game_builder_connect() -> core::ffi::c_int {
     core::ffi::c_int::from(ok)
 }
 /// The ops the game may send (mod-ops.md, the "Game" column, and the builder's own `restart` and `cancel`).
-pub const GAME_OPS: [&str; 22] = [
+pub const GAME_OPS: [&str; 23] = [
     "set_mods",
     "sources",
     "search",
@@ -85,6 +85,7 @@ pub const GAME_OPS: [&str; 22] = [
     "trust",
     "perf_send",
     "save_download",
+    "bug_report",
     "mods_watch",
     "net_channel",
     "reconnect",
@@ -664,6 +665,12 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
         {
             return refused("save_download takes name, show (and on Windows handle) alone".into());
         }
+        "bug_report"
+            if ["version", "gpu", "options"].iter().any(|k| !a.get(*k).is_some_and(Value::is_string))
+                || a.keys().any(|k| !["version", "gpu", "options", "handle"].contains(&k.as_str())) =>
+        {
+            return refused("bug_report takes version, gpu, options (and on Windows handle) alone".into());
+        }
         "settings_write"
             if a.len() != 1
                 || !(a.get("text").and_then(Value::as_str).is_some_and(|t| t.len() <= SETTINGS_MAX)
@@ -920,6 +927,82 @@ pub unsafe extern "C" fn game_builder_save_download(
         Err(r) if r.code == "mod_tooling_missing" => -1,
         Err(r) => {
             host_sys::log::info(&format!("save_download: not saved ({}: {})", r.code, r.text));
+            0
+        }
+    }
+}
+
+/// The builder's `bug_report` (build_driver::game_ops, build_driver::bug_report): the Insert menu's Bug report written by
+/// the builder from what only the game knows (`version`, `gpu`, `options`: NUL-terminated texts) and the picture
+/// (`size` bytes of a PNG at `picture`, none when `size` is 0), passed as `save_download`'s file is; the builder adds
+/// this PC, the switches and the logs, and opens the folder. 1 written (the folder, relative to the game folder's
+/// diagnostics, in `dir`, `cap` bytes), 0 not (why in `dir`), -1 no channel to a builder. The renderer's `MkwVkHost`,
+/// any thread but a frame's.
+///
+/// # Safety
+///
+/// `version`, `gpu` and `options` are null or NUL-terminated strings; `picture` points at `size` readable bytes (or
+/// `size` is 0); `dir` is null or points at `cap` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_builder_bug_report(
+    version: *const core::ffi::c_char,
+    gpu: *const core::ffi::c_char,
+    options: *const core::ffi::c_char,
+    picture: *const core::ffi::c_void,
+    size: usize,
+    dir: *mut core::ffi::c_char,
+    cap: usize,
+) -> core::ffi::c_int {
+    let Some(l) = link() else { return -1 };
+    let text = |p: *const core::ffi::c_char| {
+        if p.is_null() {
+            return String::new();
+        }
+        // SAFETY: the caller's contract.
+        unsafe { core::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned()
+    };
+    let put = |what: &str| {
+        if !dir.is_null() && cap > 0 {
+            let n = what.len().min(cap - 1);
+            // SAFETY: the caller's contract: cap writable bytes at dir; n + 1 <= cap.
+            unsafe {
+                core::ptr::copy_nonoverlapping(what.as_ptr(), dir.cast::<u8>(), n);
+                *dir.add(n) = 0;
+            }
+        }
+    };
+    let bytes: &[u8] = if size == 0 || picture.is_null() || size > 32 << 20 {
+        &[]
+    } else {
+        // SAFETY: the caller's contract: size readable bytes at picture.
+        unsafe { core::slice::from_raw_parts(picture.cast::<u8>(), size) }
+    };
+    let file = (!bytes.is_empty()).then(|| download_file(bytes)).flatten();
+    #[allow(unused_mut)]
+    let mut args = json!({ "version": text(version), "gpu": text(gpu), "options": text(options) });
+    #[cfg(windows)]
+    if let Some(f) = &file {
+        use std::os::windows::io::AsRawHandle;
+        args["handle"] = json!(f.as_raw_handle() as usize as u64);
+    }
+    #[cfg(unix)]
+    let fd = {
+        use std::os::fd::AsRawFd;
+        file.as_ref().map(AsRawFd::as_raw_fd)
+    };
+    #[cfg(not(unix))]
+    let fd = None;
+    let r = l.call_passing("bug_report", args, fd, CALL_WAIT);
+    drop(file);
+    match r {
+        Ok(v) => {
+            put(v.get("dir").and_then(Value::as_str).unwrap_or_default());
+            1
+        }
+        Err(r) if r.code == "mod_tooling_missing" => -1,
+        Err(r) => {
+            host_sys::log::info(&format!("bug report: not written ({}: {})", r.code, r.text));
+            put(&r.text);
             0
         }
     }

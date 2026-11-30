@@ -572,6 +572,12 @@ int game_builder_perf_send(const char *path);
    bytes go as a memory file beside the request (Linux) or a temporary file's handle (Windows). 1 saved, the folder in dir
    (cap bytes), 0 not, -1 no channel to a builder. Any thread but a frame's */
 int game_builder_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
+/* The builder's `bug_report` (builder_link.rs; build_driver::bug_report): the Insert menu's Bug report written by the builder
+   in bug-reports/<date>_<time>/ from what only the game knows (version, gpu, the options changed) and the picture (size bytes
+   of a PNG, none when 0), the folder opened. 1 written, the folder in dir (cap bytes); 0 not, why in dir; -1 no channel to a
+   builder. Any thread but a frame's */
+int game_builder_bug_report(const char *version, const char *gpu, const char *options, const void *picture, size_t size,
+                            char *dir, size_t cap);
 /* The builder's `net_channel` (builder_link.rs; build_driver::net): a channel of mods' network engine in the builder,
    Linux its fd, Windows its pipe handle's value; -1 none. And whether the builder serves it (1) */
 int game_builder_net_channel(void);

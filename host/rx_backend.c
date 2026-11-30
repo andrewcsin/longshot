@@ -81,6 +81,8 @@ const char *hos_nfc_dir(void);
 int game_builder_perf_send(const char *path);   /* (game/game.h: the builder's ops, over the game's channel) */
 int game_builder_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
 int game_builder_open(const char *what);
+int game_builder_bug_report(const char *version, const char *gpu, const char *options, const void *picture, size_t size,
+                            char *dir, size_t cap);
 int hos_nfc_scan(int start);
 const char *hos_nfc_scan_name(void);
 void hos_bind(int set, int button, int slot, int code);
@@ -644,6 +646,7 @@ static const MkwVkHost vk_host = {
     game_settings_changed,                    /* (version 77, #2434: the bug report's changed settings, game/game.h) */
     hos_keyboard_counts,   /* (version 81, longshot: the Keyboard Auto/On/Off policy, host/nn_hid.c, issue #1563) */
     game_turf_actor_position,   /* (version 81, longshot: Link's place for the simulated turf, game/game.h, #2772) */
+    game_builder_bug_report,   /* (version 82, longshot: the Bug report, the builder's, game/game.h) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

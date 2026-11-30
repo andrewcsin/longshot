@@ -1125,32 +1125,76 @@ fn game_cmd(args: &[String]) -> ExitCode {
             }
         };
         let start = channel.passed.start.clone();
-        // (the crash block, as play's: none under a debugger, which owns the game's stops)
-        let block = if wait { None } else { build_core::crash_block::Block::new().ok() };
-        let started = crash::store::now();
-        let mut game_pid = 0;
-        let status = build_core::run_game_with(
+        let paths = game_profile(&cmd).map(|profile| game_paths(&resolved(program), &profile));
+        let (status, _) = game_start(
             &mut cmd,
+            wait,
+            paths.as_ref(),
             &mut |pid| {
                 channel.child = None;
                 channel.passed.pid.store(pid, std::sync::atomic::Ordering::SeqCst);
-                game_pid = pid;
                 if wait {
                     eprintln!("longshot-builder: the game is process {pid}, waiting for a debugger to attach");
                 }
             },
-            block.as_ref(),
             Some(&start),
         );
         let restart = channel.end();
-        // (the run's record first, then whether it starts again: a crash ends the loop)
-        if let (Some(b), Ok(s), Some(profile)) = (&block, &status, game_profile(&cmd)) {
-            game_record(&game_paths(Path::new(program), &profile), game_pid, started, *s, b.end());
-        }
         if let Some(code) = game_ended(&status, restart, program) {
             return code;
         }
     }
+}
+
+/// One start of `game`'s loop: `cmd` started with a crash block (none when `wait`: a debugger owns the game's stops, or
+/// when it cannot be made, which is said), waited for, and its run's record written to `paths` and said
+/// ([`game_record`]) before the loop decides whether it starts again (a crash ends it). Its status, and what was said.
+fn game_start(
+    cmd: &mut std::process::Command,
+    wait: bool,
+    paths: Option<&crash::Paths>,
+    on_start: &mut dyn FnMut(u32),
+    start: Option<&build_core::channel::SharedStart>,
+) -> (std::io::Result<std::process::ExitStatus>, Option<String>) {
+    let block = if wait {
+        None
+    } else {
+        build_core::crash_block::Block::new()
+            .map_err(|e| {
+                eprintln!("longshot-builder: the crash block could not be made ({e}): a crash is not recorded")
+            })
+            .ok()
+    };
+    let started = crash::store::now();
+    let mut game_pid = 0;
+    let status = build_core::run_game_with(
+        cmd,
+        &mut |pid| {
+            game_pid = pid;
+            on_start(pid);
+        },
+        block.as_ref(),
+        start,
+    );
+    let said = match (&block, &status, paths) {
+        (Some(b), Ok(s), Some(p)) => game_record(p, game_pid, started, *s, b.end()),
+        _ => None,
+    };
+    (status, said)
+}
+
+/// The game's program as a path: a bare name (no folder in it) found as the system would start it, through `PATH`,
+/// so its game folder is the one the record goes in; the path made whole when it can be.
+fn resolved(program: &str) -> PathBuf {
+    let p = Path::new(program);
+    let found = if p.components().count() == 1 && !program.contains(['/', '\\']) {
+        std::env::var_os("PATH")
+            .and_then(|path| std::env::split_paths(&path).map(|d| d.join(program)).find(|c| c.is_file()))
+    } else {
+        None
+    };
+    let p = found.unwrap_or_else(|| p.to_path_buf());
+    std::fs::canonicalize(&p).unwrap_or(p)
 }
 
 /// What `game` does once the game it started ended: start it again (`None`) after it asked for a restart and exited
@@ -1200,7 +1244,10 @@ fn game_record(
 ) -> Option<String> {
     let run = crash::Run { pid, started, exit: crash::Exit { code: status.code().map(|c| c as u32) }, oom: false, end };
     let shown = crash::after_run(paths, &run)?;
-    let said = format!("longshot-builder: {}", shown.text());
+    let mut said = format!("longshot-builder: {}", shown.text());
+    if shown.record_name.is_none() {
+        said.push_str(&format!("\nlongshot-builder: no record could be written to {}", paths.pending().display()));
+    }
     eprintln!("{said}");
     crash::mark_shown(&shown);
     Some(said)
@@ -1398,16 +1445,16 @@ mod tests {
             os.kill(os.getpid(), signal.SIGSTOP)\n\
             os._exit(3)\n";
         build_core::sandbox_linux::serve_no_pads(); // (no SDL3 started for a test's run)
-        let run = |program: &str, args: &[&str]| {
-            let block = build_core::crash_block::Block::new().unwrap();
+        // (game_cmd's own start: super::game_start, the block made there)
+        let run_as = |wait: bool, program: &str, args: &[&str]| {
             let mut cmd = std::process::Command::new(program);
             cmd.args(args).env("HOS_SANDBOX", "0");
-            let started = crash::store::now();
             let mut pid = 0;
-            let status = build_core::run_game_with(&mut cmd, &mut |p| pid = p, Some(&block), None).unwrap();
-            (status, super::game_record(&paths, pid, started, status, block.end()), pid)
+            let (status, said) = super::game_start(&mut cmd, wait, Some(&paths), &mut |p| pid = p, None);
+            (status.unwrap(), said, pid)
         };
-        let (status, said, pid) = run("python3", &["-c", CRASHES]);
+        let run = |program: &str, args: &[&str]| run_as(false, program, args);
+        let (status, said, pid) = run("python3", &["-I", "-c", CRASHES]);
         assert_eq!(status.code(), Some(3), "the game went on after the builder's read");
         let said = said.expect("a crash said");
         let (name, text) = crash::store::run_record(&paths, pid, crash::store::now() - 60).expect("its record");
@@ -1422,6 +1469,13 @@ mod tests {
         let (status, said, pid) = run("sh", &["-c", "exit 0"]);
         assert!(status.success() && said.is_none(), "a clean exit says nothing");
         assert!(crash::store::run_record(&paths, pid, crash::store::now() - 60).is_none(), "and has no record");
+        // (--wait-for-debugger: no block, so the game has none to fill, and no record)
+        let (status, said, pid) = run_as(true, "python3", &["-I", "-c", CRASHES]);
+        assert!(!status.success() && said.is_none(), "no block given: nothing recorded");
+        assert!(crash::store::run_record(&paths, pid, crash::store::now() - 60).is_none());
+        // (a bare program name found as the system starts it, so its game folder is the record's)
+        let sh = super::resolved("sh");
+        assert!(sh.is_absolute() && sh.is_file(), "{}", sh.display());
         let _ = std::fs::remove_dir_all(&game);
     }
 

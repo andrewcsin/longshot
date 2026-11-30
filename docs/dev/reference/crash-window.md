@@ -35,8 +35,8 @@ no window. Crash records and logs themselves are covered in [developing](../deve
    - Windows: it sets the request and waits (10 s at most). The builder reads the exception and context the game
      copied into the block, lists the modules and walks the stack with dbghelp through the process handle it holds,
      takes the minidump when `HOS_CRASH_MINIDUMP` asks, and sets done.
-3. Once the game has ended, the crate's `after_run` writes the run's record into `bug-reports/pending/`
-   (`crash-<UTC>.txt`, never over another; the newest 15 kept): the crash it read, else an unclean record when the game
+3. Once the game has ended, the crate's `after_run` writes the run's record into the game folder's
+   `bug-reports/pending/` (an organized folder's `diagnostics/bug-reports/pending/`) (`crash-<UTC>.txt`, never over another; the newest 15 kept): the crash it read, else an unclean record when the game
    neither ended cleanly (the block's `ended` word, written at every clean exit) nor ran its crash handler (killed, out
    of memory, ended before it set the block up). The run's log is found by the record's `run_id`. It also reads the
    run's settings file (the profile's `settings/settings.toml`, else the game folder's `settings/settings.toml`,

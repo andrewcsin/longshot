@@ -1156,14 +1156,14 @@ static void wake_lat_note(int how, int64_t lat_ns) {   /* how: 0 ready, 1 spun, 
     static SRWLOCK lk = SRWLOCK_INIT;
     /* (the row keeps its own copy of the name for the report: the thread's HosThread may be freed before it, #2544;
        the pointer only tells the rows apart, and is never read) */
-    static struct { const char *thread; char name[48]; int64_t n[3], lat, max; } tab[32];
+    static struct { const HosThread *thread; char name[48]; int64_t n[3], lat, max; } tab[32];
     static int64_t last;
-    const char *thread = hos_thread_name(hos_self());
+    HosThread *thread = hos_self();
     AcquireSRWLockExclusive(&lk);
     int i = 0;
     while (i < 32 && tab[i].thread && tab[i].thread != thread) i++;
     if (i < 32) {
-        if (!tab[i].thread) snprintf(tab[i].name, sizeof tab[i].name, "%s", thread);
+        if (!tab[i].thread) hos_thread_name_copy(thread, tab[i].name, sizeof tab[i].name);
         tab[i].thread = thread;
         tab[i].n[how]++;
         if (how == 2) {

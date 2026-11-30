@@ -27,7 +27,7 @@ typedef struct { char name[48]; } HosThread;
 static HosThread *current;
 static int64_t now;
 static HosThread *hos_self(void) { return current; }
-static const char *hos_thread_name(HosThread *t) { return t->name; }
+static void hos_thread_name_copy(HosThread *t, char *out, size_t cap) { snprintf(out, cap, "%s", t->name); }
 static int64_t hos_now_ns(void) { return now; }
 static void hos_log(const char *fmt, ...) { (void)fmt; }
 __NOTE__
@@ -71,12 +71,14 @@ static void hos_log_name(const char *fmt, ...) {
 
 
 def main():
+    sys.path.insert(0, str(ROOT / "tests"))
+    from compiler_command import compiler_command, parse_compiler
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cxx", default="clang")
+    ap.add_argument("--cxx", default=None)
     args = ap.parse_args()
-    cc = shutil.which(args.cxx)
-    if not cc:
-        print("SKIP: no C compiler", args.cxx)
+    cc = parse_compiler(args.cxx) if args.cxx else compiler_command("CC", "gcc", "clang", "cc")
+    if not cc or not cc[0]:
+        print("SKIP: no C compiler")
         return 0
     text = SOURCE.read_text(encoding="utf-8")
     work = Path(tempfile.mkdtemp(prefix="wake_lat_"))
@@ -84,7 +86,7 @@ def main():
         c = work / "wake.c"
         c.write_text(harness_for(text), encoding="utf-8")
         exe = work / "wake.exe"
-        build = subprocess.run([cc, "-std=c11", "-Wall", "-Werror=implicit-function-declaration", "-o", str(exe), str(c)],
+        build = subprocess.run(cc + ["-std=c11", "-Wall", "-Werror=implicit-function-declaration", "-o", str(exe), str(c)],
                                capture_output=True, text=True)
         if build.returncode:
             print(build.stderr)

@@ -10,7 +10,7 @@
 /// Elsewhere false (the caller copies the bytes).
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
-pub fn reflink(from: &std::fs::File, to: &std::fs::File) -> bool {
+pub(crate) fn reflink(from: &std::fs::File, to: &std::fs::File) -> bool {
     use std::os::fd::AsRawFd;
     // SAFETY: both are open files of this process; FICLONE reads the source's descriptor and nothing else.
     unsafe { libc::ioctl(to.as_raw_fd(), libc::FICLONE, from.as_raw_fd()) == 0 }
@@ -18,7 +18,7 @@ pub fn reflink(from: &std::fs::File, to: &std::fs::File) -> bool {
 
 /// `to` made a copy-on-write clone of `from`: not on this system (false).
 #[cfg(not(target_os = "linux"))]
-pub fn reflink(_: &std::fs::File, _: &std::fs::File) -> bool {
+pub(crate) fn reflink(_: &std::fs::File, _: &std::fs::File) -> bool {
     false
 }
 

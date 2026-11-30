@@ -263,7 +263,7 @@ pub(crate) fn clone_file(from: &Path, to: &Path) -> std::io::Result<()> {
         let src = File::open(from)?;
         let meta = src.metadata()?;
         let dst = File::options().write(true).create_new(true).open(&new)?;
-        if !build_core::sys::reflink(&src, &dst) {
+        if !fsx::reflink(&src, &dst) {
             std::io::copy(&mut &src, &mut &dst)?;
         }
         dst.set_permissions(meta.permissions())?;
@@ -1019,11 +1019,14 @@ mod tests {
         game(&base, "t");
         copy(&base, &rt).unwrap();
         seed(&rt, None, &stamp("t"), Some(&base), None);
-        fs::write(rt.join("cache/longshot_vk_pipelines.bin"), b"grown pipelines").unwrap();
+        fs::write(rt.join("cache/longshot_vk_pipelines.bin"), b"longshot_vk_pipelines.bin, grown").unwrap();
         fs::write(rt.join("cache/longshot_computes.bin"), b"new").unwrap();
         fs::write(rt.join("cache/longshot_driver_faults.txt"), b"its own").unwrap();
         give_back(&rt, &base, None, &quiet()).unwrap();
-        assert_eq!(fs::read(base.join("cache/longshot_vk_pipelines.bin")).unwrap(), b"grown pipelines");
+        assert_eq!(
+            fs::read(base.join("cache/longshot_vk_pipelines.bin")).unwrap(),
+            b"longshot_vk_pipelines.bin, grown"
+        );
         assert_eq!(fs::read(base.join("cache/longshot_computes.bin")).unwrap(), b"new");
         assert_eq!(fs::read(base.join("cache/longshot_programs.bin")).unwrap(), b"longshot_programs.bin");
         assert!(!base.join("cache/longshot_driver_faults.txt").exists());

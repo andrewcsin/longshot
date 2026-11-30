@@ -269,8 +269,10 @@ export type ContentFlag = {
   /** What Longshot keeps the flag set to, at the moment the game knows it, for the game's own event flows to branch on
    *  (a `bool` only): `"ocarina.sung"` is set when the ocarina recognises a song, before the event flow goes on with it,
    *  true when it was heard (the microphone) and false when it was played on the note buttons
-   *  (docs/modding/game-events.md#songs). Left out, only the game and the mod change it. */
-  readonly bind?: "ocarina.sung";
+   *  (docs/modding/game-events.md#songs). `{ hours: [20, 6] }` is set while the game's clock is in those hours, over
+   *  midnight where the second is the earlier: for a placement's `when`, a schedule's state or a talk. Left out, only the
+   *  game and the mod change it. */
+  readonly bind?: "ocarina.sung" | { readonly hours: readonly [number, number] };
 };
 export type ContentText = {
   /** The message file in each language's text archive: `ActorMsg/PouchContent.msbt` (or one of `messages`). */

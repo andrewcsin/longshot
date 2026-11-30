@@ -730,6 +730,19 @@ nothing (`has("game.songPlayed")` is false).
 it into a save. For a value kept with the playthrough, use [`storage.save.flags`](storage.md#save-flags) (kept beside the
 save, the game never reads it), or, for one of your placements, a saved flag (below).
 
+### Flags that follow the clock
+
+```ts
+const night = flag({ id: "Night", kind: "bool", bind: { hours: [20, 6] } });
+place({ id: "Lantern", map: "SomeVillage", age: "adult", actor: lantern, position: [4, 40, 2], when: { flag: ":Night" } });
+```
+
+A bool flag with `bind: { hours: [from, to] }` is set by Longshot while the game's clock is in those hours (over midnight
+where the second is the earlier), in play and while a map loads, so a map comes up as the hour has it. With a placement's
+[`when`](#placements), a schedule's [state](#home-bed-and-states) or a [talk](#talks)'s question that makes a market that packs up, a door shut
+at night or another greeting, with no script. From a script the time is `state().timeOfDay`, the hours as they pass
+`hourPassed` (`longshot/game`), and `world.setTime` and `world.holdTime` set and hold it.
+
 ### Saved flags
 
 ```ts

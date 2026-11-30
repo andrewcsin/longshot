@@ -204,6 +204,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "player.provideStat" => player_has(game_core::player::field::PIECES),
         "player.setAge" | "world" | "world.destinations" | "world.travel" | "world.states" | "world.state"
         | "world.setState" => true,
+        "world.setTime" | "world.holdTime" => game_core::debug::clock_settable() && state_has(st::TIME_OF_DAY),
+        "game.hourPassed" => state_has(st::TIME_OF_DAY),
         // (the closest-point call, the manager's variable and the update's site found in this build: game_core::nav)
         "nav" | "nav.closest" => game_core::nav::features() & game_core::nav::CLOSEST != 0,
         // (the query, its filter and both step sites found in this build: game_core::rays)

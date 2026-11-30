@@ -1445,13 +1445,29 @@ fn sound_ok(c: &Content, d: &Json) -> R<String> {
 }
 
 /// A flag: its op of a flags patch, read by [`crate::patch::check`], so the stage and the patch have one rule.
+/// The hours a flag's `bind: { hours }` is set in.
+pub(super) fn hours_of(bind: &Json) -> Option<[f64; 2]> {
+    let h = bind.get("hours")?.as_array().filter(|h| h.len() == 2)?;
+    let at = |k: usize| h[k].as_f64().filter(|v: &f64| (0.0..=24.0).contains(v));
+    Some([at(0)?, at(1)?])
+}
+
 fn flag_ok(c: &Content, src: Src<'_>) -> Result<String, DeclareError> {
     let d = src.json;
     let invalid = |why: String| DeclareError::Invalid { why };
     only(d, &["id", "kind", "default", "values", "reset", "saved", "bind"], "a flag").map_err(invalid)?;
     let id = str_field(d, "id").unwrap_or_default();
     if let Some(bind) = d.get("bind") {
-        if !bind.as_str().is_some_and(|b| super::BINDS.contains(&b)) {
+        if bind.as_object().is_some() {
+            only(bind, &["hours"], "a flag's bind").map_err(invalid)?;
+            if hours_of(bind).is_none() {
+                return Err(invalid(
+                    "a flag's \"bind\": \"hours\" is [from, to], the hours of the game's clock it is set in (0 to 24, \
+                     [20, 6.5] over midnight)"
+                        .to_owned(),
+                ));
+            }
+        } else if !bind.as_str().is_some_and(|b| super::BINDS.contains(&b)) {
             return Err(invalid(format!(
                 "a flag's \"bind\" is one of {} (what Longshot keeps it set to)",
                 super::BINDS.iter().map(|b| format!("\"{b}\"")).collect::<Vec<_>>().join(", ")

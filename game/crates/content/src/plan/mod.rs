@@ -484,6 +484,15 @@ impl Content {
             .filter_map(|e| e.json.get("bind").and_then(Json::as_str).map(|b| (e.name.as_str(), b)))
     }
 
+    /// The flags bound to the hours of the game's clock (`content.flag`'s `bind: { hours: [from, to] }`): each one's game
+    /// name and its hours.
+    pub fn hour_binds(&self) -> impl Iterator<Item = (&str, [f64; 2])> {
+        self.decls
+            .iter()
+            .filter(|e| e.kind == Kind::Flag)
+            .filter_map(|e| Some((e.name.as_str(), declare::hours_of(e.json.get("bind")?)?)))
+    }
+
     /// Saved flags (content.flag's `"saved": true`, a patch's bool64 flags) change what the game saves: allowed (a new
     /// `Content`'s), or refused at their declaration (a mod that lacks the permission save.flags).
     pub fn allow_saved(&mut self, allow: bool) {

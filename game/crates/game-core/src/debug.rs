@@ -1012,16 +1012,30 @@ pub fn free_view(view: u64) {
 
 // ---- the Cheats page's edits and the hour ----
 
+/// Sets the world clock (`ExecuteWmSetTime`'s call), `seconds` since midnight (taken modulo a day): whether it was there
+/// to set. From a guest thread only.
+pub fn set_clock(caller: &mut impl crate::call::Caller, seconds: u64) -> bool {
+    let world = mem::read_ptr(Location::state_world.addr(), 0).and_then(|s| mem::read_ptr(s, 0));
+    let Some(world) = world.filter(|&w| layout::SET_TIME.exists() && layout::WORLD_CLOCK.read_ptr(w).is_some()) else {
+        return false;
+    };
+    calls::set_world_time(caller, world, seconds % 86_400).is_ok()
+}
+
+/// Whether this build can set the world clock ([`set_clock`]).
+#[must_use]
+pub fn clock_settable() -> bool {
+    layout::SET_TIME.exists()
+}
+
 /// Sets the world clock to `hour`:00 (`game_set_time`): `ExecuteWmSetTime` passes seconds since midnight to the world
 /// manager.
 pub fn set_time(g: &mut GuestCtx<'_>, hour: u32) {
-    let world = mem::read_ptr(Location::state_world.addr(), 0).and_then(|s| mem::read_ptr(s, 0));
-    let Some(world) = world.filter(|&w| layout::SET_TIME.exists() && layout::WORLD_CLOCK.read_ptr(w).is_some()) else {
+    if set_clock(g, u64::from(hour) * 3600) {
+        log::info(&format!("cheats: requested {hour:02}:00"));
+    } else {
         log::info("cheats: world clock unavailable");
-        return;
-    };
-    let _ = calls::set_world_time(g, world, u64::from(hour) * 3600);
-    log::info(&format!("cheats: requested {hour:02}:00"));
+    }
 }
 
 /// A pouch edit (`game_edit_pouch`): one of [`layout::POUCH_EDIT_ITEMS`] changed by -10 to 10, by its action code.

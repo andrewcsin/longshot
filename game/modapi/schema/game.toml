@@ -133,6 +133,17 @@ By then the game has gone on with the song: an event flow that must branch on ho
 it instead (`content.flag`'s `bind`, docs/modding/game-events.md#songs). A filter keeps a listener to one song, one way \
 of playing, or both: `songPlayed.on(fn, { song: "sunsSong", source: "microphone" })`."""
 
+[[event]]
+name = "hourPassed"
+since = "0.1"
+permission = "state.read"
+phase = "acquire"
+order = 32
+payload = "HourPassed"
+doc = """A whole hour of the game's clock passed: each of them, in order, when several did at once (the Sun's Song, a load that \
+took time, a time set), `jumped` then. What passed while a map loaded is told after it. The first frame a mod listens, and \
+the first after the title screen, tell nothing: the time then is `state().timeOfDay`'s."""
+
 [[filter]]
 name = "textShown"
 since = "0.1"

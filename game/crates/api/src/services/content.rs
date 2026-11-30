@@ -187,6 +187,17 @@ impl Services {
             .collect()
     }
 
+    /// The game's hashes of the running mods' flags bound to the hours of the clock, each with its hours.
+    pub(crate) fn content_hour_binds(&self) -> Vec<(u32, [f64; 2])> {
+        let s = self.content.borrow();
+        let running = self.running.borrow();
+        s.added
+            .iter()
+            .filter(|(id, _)| running.contains_key(*id))
+            .flat_map(|(_, c)| c.hour_binds().map(|(name, h)| (super::game::flag_hash(name), h)))
+            .collect()
+    }
+
     /// The running stage ends with nothing kept: its module failed.
     pub fn content_abort(&self) {
         self.content.borrow_mut().running = None;

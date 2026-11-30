@@ -240,6 +240,29 @@ ts = "travel(map: string): Promise<{ done: boolean; map: string | null; why: str
 throws = ["UnknownNameError"]
 unknown_name = { list = "maps", param = "map" }
 
+# The clock (game_core::debug::set_clock, as the Debug tab's hour): the game's own set of it.
+[[function]]
+name = "setTime"
+since = "0.1"
+permission = "state.write"
+contexts = ["mod"]
+doc = """Sets the time of day, as the game's own events set it: the sky, the people's schedules and the shops follow. In play \
+only: elsewhere nothing is set and it answers false. Where the game holds its clock itself (some of the story's places), it \
+takes its own time again."""
+params = [{ name = "hours", type = "Hours", doc = "The time of day: 6.5 is half past six." }]
+returns = { type = "bool", doc = "True when set; false when the game is not in play now, or has no clock here." }
+throws = ["ArgumentError"]
+
+[[function]]
+name = "holdTime"
+since = "0.1"
+permission = "state.write"
+contexts = ["mod"]
+doc = """Holds the clock where it is (`true`), or lets it go (`false`, or the mod's stop): while any mod holds it, it is set back \
+as it runs a game minute on. `setTime` while it is held moves what it is held at."""
+params = [{ name = "hold", type = "bool", doc = "Held, or let go." }]
+returns = { type = "bool", doc = "True; false when there is no clock to hold (the title screen)." }
+
 # The world's state by name (api::services::world over the game's own flags: docs/dev/reference/world.md, "The
 # world's state"): for a randomizer's settings (an open forest, the Door of Time, the card, the gate, the trials, Ganon's
 # boss key). Each name is a few of the game's saved flags, set through the game's setter; names only, no values of the

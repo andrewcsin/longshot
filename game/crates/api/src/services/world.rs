@@ -88,6 +88,44 @@ struct Travel {
 pub(crate) struct WorldService {
     rays: Vec<Ray>,
     travels: Vec<Travel>,
+    /// The mods that hold the clock (`holdTime`), and the hour it is held at.
+    holders: Vec<ModId>,
+    held: Option<f64>,
+}
+
+/// A time of day as the clock takes it.
+fn seconds_of(hours: f64) -> u64 {
+    (hours * 3600.0).round() as u64
+}
+
+/// How far the clock may run from where it is held before it is set back, in hours: a game minute.
+const HELD_SLACK: f64 = 1.0 / 60.0;
+
+/// How far it is from `from` on to `to` by the clock, in hours: 0 up to 24.
+fn hours_on(from: f64, to: f64) -> f64 {
+    (to - from).rem_euclid(24.0)
+}
+
+/// Whether `h` is in the hours `[from, to)`, over midnight where `to` is the earlier (the same: the whole day).
+fn in_hours(h: f64, [from, to]: [f64; 2]) -> bool {
+    if from == to {
+        true
+    } else if from < to {
+        (from..to).contains(&h)
+    } else {
+        h >= from || h < to
+    }
+}
+
+/// The whole hours the clock passed from `from` to `to`, in order.
+pub(crate) fn hours_passed(from: f64, to: f64) -> Vec<i64> {
+    let on = hours_on(from, to);
+    // (set back by less than an hour, as a held clock is, is no day gone by)
+    if on > 23.0 {
+        return Vec::new();
+    }
+    let first = from.floor() + 1.0;
+    (0..24).map(|k| first + f64::from(k)).take_while(|h| h - from <= on).map(|h| h.rem_euclid(24.0) as i64).collect()
 }
 
 fn find_state(name: &str) -> ApiResult<&'static WorldState> {
@@ -216,9 +254,33 @@ impl Services {
         Ok(())
     }
 
+    /// The clock: held where a mod holds it, and the mods' flags bound to its hours set as they are.
+    fn clock_step(&self) {
+        let binds = self.content_hour_binds();
+        let held = self.world.borrow().held;
+        if binds.is_empty() && held.is_none() {
+            return;
+        }
+        let Some(now) = game_core::state::hours() else { return };
+        if let Some(at) = held {
+            let off = hours_on(at, now);
+            if off.min(24.0 - off) > HELD_SLACK && self.game_mode() == GameMode::Play {
+                game_core::debug::set_clock(&mut game_core::call::OwnThread, seconds_of(at));
+            }
+        }
+        let Some(mgr) = game_core::flags::GameData::current() else { return };
+        for (flag, hours) in binds {
+            let want = in_hours(now, hours);
+            if mgr.bool(flag).is_some_and(|v| v != want) {
+                let _ = mgr.set_bool_queued(&mut game_core::call::OwnThread, flag, want);
+            }
+        }
+    }
+
     /// The world's frame (after `update`, before the Promises settle): the rays answered or given up, and the travels
     /// taken settled.
     pub(crate) fn world_step(&mut self, main: &MainThread) {
+        self.clock_step();
         let running = !self.running.get_mut().is_empty();
         let frame = self.frame_no();
         let w = self.world.get_mut();
@@ -279,6 +341,10 @@ impl Services {
     /// A stopped mod's rays let go.
     pub(crate) fn world_gone(&self, main: &MainThread, id: &ModId) {
         let mut w = self.world.borrow_mut();
+        w.holders.retain(|h| h != id);
+        if w.holders.is_empty() {
+            w.held = None;
+        }
         w.rays.retain(|r| {
             if &r.owner == id {
                 game_core::rays::cancel(main, r.slot);
@@ -607,6 +673,36 @@ impl WorldApi for Services {
         Ok(())
     }
 
+    fn set_time(&self, _cx: &mut CallCx<'_>, hours: f64) -> ApiResult<bool> {
+        if !(0.0..24.0).contains(&hours) {
+            return Err(ApiError::argument(format!("a time of day is 0 up to 24 hours, not {hours}")));
+        }
+        if self.game_mode() != GameMode::Play
+            || !game_core::debug::set_clock(&mut game_core::call::OwnThread, seconds_of(hours))
+        {
+            return Ok(false);
+        }
+        let mut w = self.world.borrow_mut();
+        if w.held.is_some() {
+            w.held = Some(hours);
+        }
+        Ok(true)
+    }
+
+    fn hold_time(&self, cx: &mut CallCx<'_>, hold: bool) -> ApiResult<bool> {
+        let now = game_core::state::hours();
+        let mut w = self.world.borrow_mut();
+        w.holders.retain(|h| h != cx.mod_id);
+        if hold {
+            let Some(now) = now else { return Ok(false) };
+            w.holders.push(cx.mod_id.clone());
+            w.held.get_or_insert(now);
+        } else if w.holders.is_empty() {
+            w.held = None;
+        }
+        Ok(true)
+    }
+
     fn states(&self, _cx: &mut CallCx<'_>) -> ApiResult<Vec<String>> {
         Ok(STATES.iter().map(|s| s.name.to_owned()).collect())
     }
@@ -746,5 +842,31 @@ mod tests {
         assert!(box_of(&v(1e-100, 1.0, 1.0)).is_err());
         assert!(box_of(&v(1.0, 1e-100, 1.0)).is_err());
         assert!(box_of(&v(1.0, 1.0, 1e-100)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    #[test]
+    fn the_hours_passed_go_on_over_midnight_and_by_a_jump() {
+        assert_eq!(hours_passed(5.9, 6.1), [6]);
+        assert_eq!(hours_passed(6.0, 6.5), Vec::<i64>::new());
+        assert_eq!(hours_passed(6.5, 7.0), [7]);
+        assert_eq!(hours_passed(22.5, 1.2), [23, 0, 1]);
+        assert_eq!(hours_passed(7.02, 7.0), Vec::<i64>::new(), "held: set back a little");
+        assert_eq!(hours_passed(7.5, 6.4).len(), 23, "set to an earlier hour: the day goes by to it");
+        assert_eq!(hours_passed(7.5, 7.5), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn hours_over_midnight() {
+        assert!(in_hours(23.0, [20.0, 6.5]) && in_hours(6.0, [20.0, 6.5]));
+        assert!(!in_hours(6.5, [20.0, 6.5]) && !in_hours(12.0, [20.0, 6.5]));
+        assert!(in_hours(8.0, [8.0, 20.0]) && !in_hours(20.0, [8.0, 20.0]));
+        assert!(in_hours(3.0, [0.0, 0.0]), "the same hour: the whole day");
+        assert_eq!((hours_on(23.0, 1.0), hours_on(1.0, 23.0)), (2.0, 22.0));
+        assert_eq!(seconds_of(6.5), 23_400);
     }
 }

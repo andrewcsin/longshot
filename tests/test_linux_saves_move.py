@@ -83,6 +83,8 @@ static const char *hos_user_dir;
 #ifdef _WIN32
 static int hos_sandbox_in_container(void) { return 0; }   /* (user_dir_early's: host/sandbox_windows.c) */
 #endif
+/* (user_dir_early's: the builder's hello, which names no user folder here: an unconfined run's own choice) */
+static int game_builder_said(const char *key, char *out, size_t cap) { (void)key, (void)out, (void)cap; return 0; }
 static void hos_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); putchar(10); }
 '''.replace("@SEP@", sep.replace("\\", "\\\\")) + code + r'''
 int main(int argc, char **argv) { if (argc != 2) return 2; printf("uses %s\n", saves_dir(argv[1])); return 0; }

@@ -90,7 +90,8 @@ pub struct Start {
     /// The settings file (crate::settings_folder, its folder made and its one-time moves and carry done); `None`:
     /// none (every setting at its default), or a path that is no UTF-8.
     pub settings: Option<String>,
-    /// Windows: the user folder the builder chose and serves the confined game; `None`: the game's own choice.
+    /// The user folder the builder chose and serves the confined game (crate::sandbox_linux `user_early`, Windows'
+    /// gather's); `None`: the game's own choice.
     pub user: Option<String>,
     /// The builder's sandbox lines, for the game's log (Windows: what it did, and a partial confinement's warning).
     pub note: Vec<String>,

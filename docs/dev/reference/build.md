@@ -483,7 +483,8 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
   this start (`build_core::channel::Start`), so the game works none of it out again: `settings` (the settings file,
   `build_core::settings_folder`: the profile's `settings/settings.toml`, else the game folder's `settings/`, its folder
   made and an older Longshot's files moved and copied in once, before the start; `host/options_path.c` takes it),
-  `user` (Windows: the user folder the builder serves the confined game, `host/hos_main.c` `user_dir_early`), `note`
+  `user` (the user folder the builder chose and serves the confined game, an older build's `user/` kept where it is
+  while it holds saves; `host/hos_main.c` `user_dir_early`), `note`
   (the builder's sandbox lines for the game's log), `needs` (Windows: what the confined game must read before it
   starts), `landlock` and `private` (Linux: the ABI the builder confined the game with and what became of the private
   folders, which the game takes only with the kernel's word, [sandbox](sandbox.md)). A key the builder decided nothing

@@ -475,13 +475,14 @@ static int saves_rename(const char *from, const char *to) {
     return 1;
 }
 static const char *saves_dir(const char *beside);
-/* (longshot) The user folder chosen before the process sandbox (host/sandbox_linux.c, host/sandbox_windows.c), as game_main
-   would choose it for a game started with nothing beside its image.bin: saves_dir's, whose move of an older build's user/
-   into $XDG_DATA_HOME/longshot or %APPDATA%\Longshot must run before the sandbox (the confined game may write the folders
-   inside that folder, never the folder itself), and whose folder the sandbox grants. game_main keeps it; --user, an image
-   named or --prepare-shaders leave the choice to game_main. On Windows the confined game, started by the builder,
-   takes the folder the builder chose and serves (its hello's "user": game_builder_said) rather than choosing again from
-   inside the container. Its log lines go to the stderr the game was started with: the log is not open yet */
+/* (longshot) The user folder of a game started with nothing beside its image.bin, chosen at the start, as game_main would
+   choose it. A game the builder confined takes the folder the builder chose and serves (its hello's "user":
+   game_builder_said; build_core::sandbox_linux user_early, sandbox_windows gather's), which keeps an older build's user/
+   where it is while it holds saves: the confined game may write only the folders inside its user folder, never the
+   folder itself, so it cannot move them. Otherwise (HOS_SANDBOX=0) saves_dir's, whose move of an older build's user/ into
+   $XDG_DATA_HOME/longshot or %APPDATA%\Longshot runs here. game_main keeps it; --user, an image named or
+   --prepare-shaders leave the choice to game_main. Its log lines go to the stderr the game was started with: the log is
+   not open yet */
 static void user_dir_early(int argc, char **argv) {
     static char beside[HOS_PATH_CAP];
     for (int i = 1; i < argc; i++) {
@@ -490,12 +491,17 @@ static void user_dir_early(int argc, char **argv) {
              hos_settings_arg(argv[i]) == 2) && i + 1 < argc) i++;
         else if (strcmp(argv[i], "--trace") && !hos_settings_arg(argv[i])) return;   /* (an image named: game_main's choice) */
     }
+    /* (the builder's choice, said only for a game it confined (hello's "user": build_core::sandbox_linux user_early,
+       sandbox_windows gather's): the confined game moves no saves, which its folders' roots would refuse halfway) */
 #ifdef _WIN32
-    if (hos_sandbox_in_container() && game_builder_said("user", beside, sizeof beside) > 0) {
+    const int chosen = hos_sandbox_in_container() && game_builder_said("user", beside, sizeof beside) > 0;
+#else
+    const int chosen = game_builder_said("user", beside, sizeof beside) > 0;
+#endif
+    if (chosen) {
         hos_user_dir = beside;
         return;
     }
-#endif
     char dir[HOS_PATH_CAP], image[HOS_PATH_CAP + 16];
     const DWORD len = hos_game_path_a(dir, HOS_PATH_CAP);
     char *slash = len ? strrchr(dir, SEP) : NULL;
@@ -1308,10 +1314,12 @@ int main(int argc, char **argv) {
     }
 #ifndef __EMSCRIPTEN__
     // doc: docs/dev/reference/sandbox.md
-    /* (longshot) the process sandbox (host/sandbox_linux.c): every run, the user folder chosen (its move from an older build's
-       place done) and mods' network routed to the builder, then the process confined, before SDL, the sound or Vulkan start a thread (one
-       already running would stay outside Landlock below ABI 8). Not for the builder's preparation, which runs no game.
-       HOS_SANDBOX=0 turns it off; HOS_SANDBOX=strict that cannot confine ends the start here */
+    /* (longshot) the game's part of the sandbox (host/sandbox_linux.c), every run: the user folder taken (the builder's
+       choice for a game it confined; else the game's own, its move from an older build's place done: an unconfined run,
+       HOS_SANDBOX=0), the save folder made, then the builder's word checked with the kernel, mods' network routed to the
+       builder and the seccomp filter added, before SDL, the sound or Vulkan start a thread. The builder confined the
+       files before the exec. Not for the builder's preparation, which runs no game. HOS_SANDBOX=strict that cannot
+       confine ends the start here */
     if (!prepare_shaders) {
         user_dir_early(argc, argv);
         (void)hos_save_dir_choose();   /* (the save folder made before its rule: game_main refuses an unusable one) */

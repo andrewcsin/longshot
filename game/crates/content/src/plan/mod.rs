@@ -39,6 +39,7 @@
 //!   (`bntx:<format>:<png>`, `bwav:<loop>:<file>`, `zs:<file>`);
 //! - `plan.json` last: the declarations as the content module made them, read back with [`Content::from_plan`].
 
+mod checks;
 mod curve;
 mod declare;
 mod maps;

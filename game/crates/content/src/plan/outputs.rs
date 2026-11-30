@@ -3,6 +3,7 @@
 
 use std::f64::consts::PI;
 
+use super::checks;
 use super::curve;
 use super::declare::{
     Action, RANGE_KEYS, State, TABLES, anim_file, anim_from, anim_game, anim_last, holds_hands, icon_file, map_files,
@@ -564,13 +565,15 @@ impl Content {
             .collect()
     }
 
-    /// What to say of a character that would look wrong without it: one that walks with no clip of a walk, or stands
-    /// with none of standing. Read from the player's game, so made when the outputs are.
+    /// What to say of content that would go wrong in the game ([`checks`]), and of a character that would look wrong: one
+    /// that walks with no clip of a walk, or stands with none of standing. Read from the player's game, so made when the
+    /// outputs are.
     #[must_use]
     pub fn notes(&self, g: &Game<'_>) -> Vec<String> {
         const HOW: &str = "a copy takes those of a game actor with the same skeleton: \"animations: [{ from: ... }]\"";
         let mut out = Vec::new();
         let Some(files) = g.files.filter(|f| f.reads_files()) else { return out };
+        out.extend(checks::notes(self, files));
         let routines = self.routines();
         // (each character once: the walkers of the routines, and the new actors with a schedule)
         let mut seen: Vec<&str> = Vec::new();

@@ -222,6 +222,13 @@ measured. (The service that hands them to `inspect()` is `api::services::inspect
 builds its snapshot only when it is called, at most once per frame. The log lines
 are copied as they are written, at most 100 a second per mod.
 
+**A mod's own time, for any mod.** `stats.modTime()` of `longshot/stats` gives a mod its own script time, with no
+permission: `{ id, frameMs, averageMs, maxMs }`, the same numbers as its row here (the last frame, over a second, the
+most), or null while it is not measured. A read has the view made for a second after it (60 frames), so the first read
+(and the first after a second with none) finds null and the next frame's has the numbers; read it a few times a
+second, not every frame. `stats.mods()` gives every running mod's, in the rows' order, and
+needs `mods.inspect`. In the fake game, `game.modStats(id, { frameMs, averageMs, maxMs })` sets what they read.
+
 ## System mods as libraries
 
 A system mod may list `exports` and be called by any mod, as any library is

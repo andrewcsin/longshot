@@ -21,7 +21,7 @@ name = "override"
 since = "0.1"
 permission = "camera.write"
 contexts = ["mod"]
-features = ["camera.override.near", "camera.override.drivePlayerFacing", "camera.override.collide"]
+features = ["camera.override.near", "camera.override.drivePlayerFacing", "camera.override.collide", "camera.override.roll", "camera.override.lens"]
 doc = """Sets the view in place of the game's camera, from the next view the game builds, taking the claim `camera`. It \
 starts where the game's camera is (and its field of view, unless `rig` gives one); its handle's `setPosition`, \
 `setTarget` and `setFov` move it. Releasing the handle, or the mod stopping, gives the view back to the game at once. \

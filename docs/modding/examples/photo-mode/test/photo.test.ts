@@ -47,6 +47,31 @@ export default {
     assert.ok(Math.abs((v.fov ?? NaN) - 20) < 1e-6, "30 degrees a second narrower: " + v.fov);
   },
 
+  "the D-pad's right rolls the view": async (game, assert) => {
+    await enter(game);
+    game.input.setPad({ buttons: { dpadRight: true } });
+    await game.frames(31, { dt: 1 / 30 });
+    assert.ok(Math.abs(view(game).roll - 45) < 1e-6, "45 degrees a second: " + view(game).roll);
+  },
+
+  "O saves a picture, I takes four tiles twice the screen's size": async (game, assert) => {
+    await enter(game);
+    game.input.holdKey("O");
+    await game.frames(1);
+    game.input.releaseKey("O");
+    await game.frames(2);
+    assert.ok(game.logs.some((l) => /^photo mode: saved .*photo-\d+\.png$/.test(l.text)), JSON.stringify(game.logs));
+    game.input.holdKey("I");
+    await game.frames(1);
+    game.input.releaseKey("I");
+    await game.frames(1);
+    assert.deepEqual(view(game).lens, { zoom: 2, x: -0.25, y: 0.25 }, "the top left tile first");
+    await game.frames(4 * (20 + 3) + 2);   // (each tile: its settling, then its picture taken before the next)
+    const tiles = game.logs.filter((l) => l.text.startsWith("photo mode: tile")).map((l) => l.text.split(" ")[3]);
+    assert.deepEqual(tiles, ["r0c0", "r0c1", "r1c0", "r1c1"]);
+    assert.equal(view(game).lens, null, "the lens taken away after the last");
+  },
+
   "the mouse turns it while it holds the camera": async (game, assert) => {
     await enter(game);
     game.input.movePointer(-523.6, 0);   // (pi/2 at 0.003 a count: to the left)

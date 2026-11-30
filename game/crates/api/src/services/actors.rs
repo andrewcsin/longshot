@@ -54,9 +54,9 @@ pub const HOOKS_MAX: usize = 64;
 /// Actors a hook is asked about a frame.
 pub const ANSWER_ACTORS: usize = 32;
 /// A mod's actors spawned or waiting at once.
-pub const SPAWN_PER_MOD: usize = 16;
+pub const SPAWN_PER_MOD: usize = 64;
 /// Spawns a mod asks for ...
-pub const SPAWN_RATE: usize = 8;
+pub const SPAWN_RATE: usize = 32;
 /// ... in this many frames.
 pub const SPAWN_RATE_FRAMES: i64 = 60;
 /// Frames a made actor may go unlisted before it is removed and its Promise settles null.

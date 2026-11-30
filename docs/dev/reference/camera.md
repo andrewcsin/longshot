@@ -99,6 +99,23 @@ the last ray is its reach: the eye is pulled in along the line to stay 0.2 m in 
 0.1 m from the pivot. A ray not answered in 4 frames is cancelled and asked again. So a wall is felt a frame or two
 after the eye reaches it.
 
+### Roll and the lens
+
+A rig's roll turns the view's right and up rows about its back row where the view site writes an override's matrix
+(`debug.rs` `mod_view`, `camera::rolled`): the matrix the frame is drawn with is the rolled one, so culling, the
+recorded matrix the mods' world roots and projections read, the World UI and the upscalers' motion all follow it.
+
+A rig's lens is not put on the game's projection object: the game culls with that, and a lens must not narrow what
+it culls by. It is put on the projection's rows 0 and 1 in the registers at the three jitter sites (`jitter.view*`,
+`engine.rs` `lens_rows`), where the game copies each view's projection into the buffers the draws read, before the
+upscalers' jitter is added: each row scaled by the zoom and its third lane moved by the zoom times the point, so the
+point is drawn in the middle (`camera::lensed`). Only the gameplay view's projection is changed: one whose w row is
+`0 0 -1 0` and whose row 1 lane 1 is the cotangent of the half-angle the lens site last built the gameplay projection
+with (`camera::lens_angle`, within 1 %); a shadow map's or a portrait's is left alone. While no lens is on, each
+jitter site costs one load. A game run (2026-11-30) took 2 x 2 tiles and the whole view at once: the tiles put side
+by side are the whole view's geometry, row 0 the top (clip space's y is up), each at the output's size; the game's
+screen-space lighting (its light shafts, its bloom) is worked out per tile, so it differs at the seams.
+
 ### Not yet
 
 - A rig attached to a bone (Link's head for a first-person view): there is no known bone-matrix layout and no site

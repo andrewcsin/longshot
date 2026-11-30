@@ -1219,6 +1219,43 @@ fields = [
 ]
 
 [[record]]
+name = "ScreenshotOptions"
+since = "0.1"
+options = true
+doc = "The options of `gfx.screenshot`."
+fields = [
+  { name = "name", type = "string", doc = "The file's name without `.png`: 1 to 64 of `A-Z a-z 0-9 _ -`; left out, the time it was asked, UTC (`20261130-142501-123`)." },
+]
+
+[[record]]
+name = "CameraTile"
+since = "0.1"
+options = true
+doc = """One tile of a picture cut in `grid` by `grid` tiles (`CameraLens.tile`): each tile is drawn at the screen's \
+size, so the tiles put side by side make a picture `grid` times as wide and as high."""
+fields = [
+  { name = "grid", type = "int", doc = "Tiles across and down, 1 to 16." },
+  { name = "col", type = "int", doc = "The tile's column, 0 (left) to `grid` - 1." },
+  { name = "row", type = "int", doc = "The tile's row, 0 (top) to `grid` - 1." },
+]
+
+[[record]]
+name = "CameraLens"
+since = "0.1"
+options = true
+doc = """An off-centre lens (`CameraRig.lens`, `CameraOverride.setLens`): the picture magnified `zoom` times about the \
+point (`x`, `y`) of the game's picture, which is drawn in the middle. Either `tile`, or `zoom` with `x` and `y`: both \
+is an ArgumentError. The game's culling keeps its whole view. A temporal upscaler or anti-aliasing blends the frames \
+before a change of lens: hold the game still (`game.pause`) and wait a few frames after each change before taking \
+the picture (docs/modding/camera.md#tiled-photos)."""
+fields = [
+  { name = "zoom", type = "number", doc = "How many times the picture is magnified, 1 to 16; left out, 1." },
+  { name = "x", type = "number", doc = "The point drawn in the middle, from the game picture's middle (0) toward its right edge (0.5; -0.5 its left edge); left out, 0. The lens's window stays inside the game's picture (what the game culled with): at most 0.5 * (1 - 1 / zoom) either way, an ArgumentError past it." },
+  { name = "y", type = "number", doc = "Likewise up: 0.5 is its top edge; left out, 0, and within the same bound." },
+  { name = "tile", type = "CameraTile", doc = "One tile of a larger picture: the zoom and the point worked out from it." },
+]
+
+[[record]]
 name = "CameraRig"
 since = "0.1"
 options = true
@@ -1237,16 +1274,19 @@ fields = [
   { name = "blendSeconds", type = "Seconds", doc = "How long the view takes to move from the game's to the rig's when the override begins, 0 to 5 (smoothly, eased at both ends); left out, 0: at once." },
   { name = "near", type = "Metres", doc = "The near plane: nothing closer to the eye than this is drawn, 0.01 to 10. A view inside Link's head wants it a little beyond the head (about 0.2); left out, the game's. The game's is back once the override ends. Feature `camera.override.near`; Preview: read from the game's code, not confirmed by a run yet." },
   { name = "drivePlayerFacing", type = "bool", doc = "True: the game's own camera turns with the view (its yaw set to the view's each time it updates), so the left stick walks Link where the view looks and the game's camera is behind him when the override ends. The mouse look leaves the game's camera alone meanwhile. It takes hold once the game has built one view of its own while the mod's camera is on (the first frames). Left out, false: the game's camera turns by itself and Link walks by its direction. Feature `camera.override.drivePlayerFacing`; Preview: read from the game's code, not confirmed by a run yet." },
+  { name = "roll", type = "Degrees", doc = "Turns the view about the way it looks, -180 to 180: positive turns its up toward its right, so the picture's horizon tilts the other way (a Dutch angle). Left out, 0: level, as the game's. Applied at once, not blended by `blendSeconds`. Feature `camera.override.roll`." },
+  { name = "lens", type = "CameraLens", doc = "Magnifies the picture about a point of it and moves that point to the middle: an off-centre lens, for tiled photos larger than the screen (`CameraLens.tile`). Culling keeps the game's whole view, so nothing at a tile's edges is missing. Left out, none. Feature `camera.override.lens`." },
   { name = "collide", type = "bool", doc = "True: the eye is kept out of the walls between it and its pivot (Link at the offset's height with `attach: \"player\"`, else the target with `look: \"target\"`; another rig is an ArgumentError), 0.2 m in front of what a ray from the pivot hits, as `world.ray` casts it. The ray is cast each frame and its answer used from the next, so a wall is felt a frame or two after the eye reaches it. Left out, false. Feature `camera.override.collide`: absent while `world.ray` is (Preview: no run has shown the game's answers yet)." },
 ]
 
 [[record]]
 name = "CameraAngles"
 since = "0.1"
-doc = "Which way a camera override looks, as its yaw and pitch (`CameraOverride.angles`). Frozen."
+doc = "Which way a camera override looks, as its yaw, pitch and roll (`CameraOverride.angles`). Frozen."
 fields = [
   { name = "yaw", type = "Degrees", doc = "About the world's up, from +z toward +x (as an actor's yaw), -180 up to 180." },
   { name = "pitch", type = "Degrees", doc = "Up from level, within the rig's `pitchMin` and `pitchMax`." },
+  { name = "roll", type = "Degrees", doc = "About the way it looks (`CameraRig.roll`), -180 to 180; 0 level." },
 ]
 
 [[record]]
@@ -1456,6 +1496,23 @@ permission = "camera.write"
 contexts = ["mod"]
 doc = "Sets the vertical field of view."
 params = [{ name = "fov", type = "Degrees", doc = "5 to 140." }]
+
+[[handle.function]]
+name = "setRoll"
+since = "0.1"
+permission = "camera.write"
+contexts = ["mod"]
+doc = "Turns the view about the way it looks (`CameraRig.roll`), from the next view the game builds."
+params = [{ name = "roll", type = "Degrees", doc = "-180 to 180; positive turns the view's up toward its right." }]
+
+[[handle.function]]
+name = "setLens"
+since = "0.1"
+permission = "camera.write"
+contexts = ["mod"]
+doc = """Sets the view's off-centre lens (`CameraRig.lens`) from the next frame the game draws; `{}` takes it away. \
+For a tiled photo: one tile a step, the game held still, a few frames' wait, then `gfx.screenshot`."""
+params = [{ name = "lens", type = "CameraLens", doc = "The lens." }]
 
 [[handle.function]]
 name = "release"
@@ -2366,6 +2423,17 @@ fields = [
   { name = "writeBacks", type = "string", doc = "The GPU's results written back to the game's memory, in MB a frame." },
   { name = "nrTime", type = "string?", doc = "DLSS 5's GPU time a frame (`\"1.8 ms\"`, `\"-\"` before it was measured); null while DLSS 5 does not run." },
   { name = "nrVram", type = "string?", doc = "The video memory DLSS 5 holds (`\"0.42 GB\"`); null while DLSS 5 does not run." },
+]
+
+[[record]]
+name = "ModTime"
+since = "0.1"
+doc = """A mod's script time (`stats.modTime`, `stats.mods`), in ms, as the mod inspector counts it. Frozen."""
+fields = [
+  { name = "id", type = "string", doc = "The mod's id." },
+  { name = "frameMs", type = "number", doc = "Its script's time in the last frame." },
+  { name = "averageMs", type = "number", doc = "Its average a frame over the last second." },
+  { name = "maxMs", type = "number", doc = "The most one frame took since it started." },
 ]
 
 [[record]]

@@ -104,8 +104,26 @@ granted.on((e) => {
 A grant waiting from an earlier session (the queue is kept on the PC) has no Promise in this one: `granted` with your
 `key` tells when it arrives. A mod that stops leaves its Promises pending; its grants still wait in the queue.
 
-**Not yet:** the queue is one per mod, not one per save slot: play a multiworld seed in one slot until the queue
-follows a mod's own save folder.
+**Each grant belongs to a save slot**: the one loaded when it was asked. It is given only while that slot is the one
+played, so a multiworld mod's items follow the save they were sent to: loading another slot leaves them waiting
+(`pending()` counts only what the slot played now would be given), and loading theirs again gives them. A grant asked
+with no slot loaded (the title screen, a new game not saved yet) is given in whatever is played, and takes the slot of
+the next load or save; if it is still waiting and that slot knows its key for the mod already, it settles `known` and
+is dropped (one already given takes the slot, and the slot's other row of that key goes). Keys are known per mod and
+slot. After a save is loaded, nothing is given until the game has said which slot it was (half a second at most).
+
+What happens to a slot's grants follows its playthrough:
+
+- **Deleted, or a new game made or saved over it**: the old playthrough's keys are forgotten there (a key sent again
+  is given to the new one), and its grants still waiting go to no slot, so they reach whatever is played next.
+- **The played game saved into another slot** (a copy): the keys it knows, and the grants given since its last save,
+  go with it to that slot; the slot it came from keeps its own, and is given again what its file does not have. Grants
+  still waiting stay with the slot they were sent to.
+- **A queue from before grants had slots**: its saved keys are known in every slot, so nothing granted before is
+  granted twice in any of them.
+
+These follow what the game tells of its save files (Preview: a slot deleted, a new game and a copy are not yet
+checked in the game).
 
 ## In the fake game
 

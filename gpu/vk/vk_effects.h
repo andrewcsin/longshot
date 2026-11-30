@@ -23,6 +23,9 @@ struct Texture;
 void fx_poll();
 /// Whether any effect is on (a relaxed load): the dispatch path asks only this before anything else of the effects
 bool fx_any();
+/// Whether an effect that samples the scene's depth is on (a relaxed load; gfx.effect's inputs: ["depth"], fx_depth.h):
+/// the scene's camera and depth are kept for it (vk_temporal.cpp temporal_note_scene_draw) as for the upscalers
+bool fx_depth_wanted();
 /// The effects of `point` (MKWVK_FX_BEFORE_UPSCALE: on the gameplay upscale's input, its square-root encoded scene;
 /// MKWVK_FX_AFTER_UPSCALE: on its output, the picture, then those of MKWVK_FX_BEFORE_HUD) recorded over `target` (level 0,
 /// one layer, B10G11R11 or RGBA16F, sampled and stored into), outside a pass. view_format: the format the upscale reads the

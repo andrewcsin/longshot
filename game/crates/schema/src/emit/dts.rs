@@ -322,7 +322,7 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
             ind,
         );
         o += &format!(
-            "{ind}export type EffectOptions = {{ readonly shader: string; readonly at?: Exclude<EffectPoint, \"output\">; readonly params?: EffectParams }};\n\n"
+            "{ind}export type EffectOptions = {{ readonly shader: string; readonly at?: Exclude<EffectPoint, \"output\">; readonly params?: EffectParams; readonly inputs?: readonly \"depth\"[] }};\n\n"
         );
     }
     o += &doc(

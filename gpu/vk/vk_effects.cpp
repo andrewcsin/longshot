@@ -34,6 +34,7 @@
 #include "fx_list.h"
 #include "fx_spirv.h"
 #include "vk_draw.h"
+#include "vk_temporal.h"   // (temporal_scene_depth: the scene's depth for an effect that asked, gfx.effect's inputs: ["depth"])
 #include "vk_texture.h"
 
 #include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
@@ -75,6 +76,8 @@ struct Effect {
     int hdr = 0;                      // (an output effect takes nits while the game presents HDR)
     int when = GAME_OUT_ALWAYS;       // (and whether it is drawn by the frame's world)
     float split = -1.0f;              // (its before/after line, 0 to 1 of the width; below 0 none: Effect.setSplit)
+    fx_depth::Ask depth;              // (a beforeUpscale effect that samples the scene's depth at binding 1: fx_depth.h)
+    const char* depth_told = nullptr; // (why it last went undrawn for want of the depth, as logged; null drawn)
     bool failed = false;              // (stopped for the session: refused here, or over the budget)
     bool unsupported = false;         // (its point was not reached in a form it can be drawn on, the last time)
     std::string why;
@@ -127,6 +130,7 @@ State& st() {
 }
 std::atomic<bool> any_on{false};      // (an effect of the gameplay upscale's points runs)
 std::atomic<bool> any_out{false};     // (an output effect runs)
+std::atomic<bool> any_depth{false};   // (an effect that samples the scene's depth runs: the scene camera is kept for it)
 constexpr int kAfterKeys = 16;
 std::atomic<int> after_n{0};          // (the programs an effect after their draws runs for: after_keys' first after_n)
 std::atomic<uint64_t> after_keys[kAfterKeys]{};
@@ -322,14 +326,18 @@ bool make_effect(State& s, Effect& ef, const uint32_t* words, size_t n) {
     // (the game side checked these words at gfx.effect(); checked again here before any driver sees them)
     if (!fx_spirv_check(words, n, &info, why, sizeof why)) return ef.why = std::string("its shader breaks the template: ") + why, false;
     if (info.push_bytes != ef.e.push_bytes) return ef.why = "its params block is not the one the game side read", false;
-    if (info.inputs & ~1u) return ef.why = "its shader samples more than the picture (an output effect's pass may)", false;
+    if (!fx_depth::inputs_ok(info.inputs, ef.depth.depth))
+        return ef.why = ef.depth.depth ? "its shader samples more than the picture and the scene's depth"
+                                       : "its shader samples more than the picture (an output effect's pass may; the depth is asked with inputs: [\"depth\"])",
+               false;
     const auto t0 = std::chrono::steady_clock::now();
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     mi.codeSize = n * 4, mi.pCode = words;
     VkShaderModule frag{};
     IntelDriverGate gate;
     if (extern_guarded_shader_module(&mi, &frag) != VK_SUCCESS) return ef.why = "the driver did not take its shader", false;
-    ef.pipe = graphics(s, frag, s.layout, VK_FORMAT_R16G16B16A16_SFLOAT);
+    // (one that samples the depth: the output effects' layout, its bindings 0 and 1 pushed)
+    ef.pipe = graphics(s, frag, ef.depth.depth ? s.olayout : s.layout, VK_FORMAT_R16G16B16A16_SFLOAT);
     vkDestroyShaderModule(dev.device, frag, nullptr);
     if (!ef.pipe) return ef.why = "the driver did not make its pipeline", false;
     const long long ms_taken = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
@@ -440,6 +448,7 @@ void refresh(State& s, const GamePassList* l) {
         ef.hdr = t.hdr;
         ef.when = t.when;
         ef.split = t.split;
+        ef.depth = t.depth;
         for (int k = 0; k < MKWVK_FX_MAX && ef.slot < 0; k++)
             if (!s.slots[k]) s.slots[k] = true, ef.slot = k;
         if (t.why) ef.failed = true, ef.why = t.why;
@@ -466,7 +475,7 @@ bool runs(const State& s, const Effect& ef) {
 
 /// The effects' switches told to the dispatch path and to present (relaxed atomics: fx_any, fx_output_any)
 void tell_on(const State& s) {
-    bool on = false, out = false;
+    bool on = false, out = false, depth = false;
     int after = 0;
     for (const Effect& ef : s.fx) {
         if (ef.e.point == MKWVK_FX_AFTER_DRAW) {
@@ -477,10 +486,12 @@ void tell_on(const State& s) {
             continue;
         }
         (ef.e.point == MKWVK_FX_OUTPUT ? out : on) |= runs(s, ef);
+        depth |= ef.depth.depth && runs(s, ef);
     }
     after_n.store(after, std::memory_order_release);
     any_on.store(on && !kill_switch(), std::memory_order_relaxed);
     any_out.store(out && !kill_switch(), std::memory_order_relaxed);
+    any_depth.store(depth && !kill_switch(), std::memory_order_relaxed);
 }
 
 /// What the renderer says of the effect now (MKWVK_FX_*), and why (null: no reason to give)
@@ -615,6 +626,7 @@ const char* not_drawable(const Texture* t, VkFormat view_format) {
 } // namespace
 
 bool fx_any() { return any_on.load(std::memory_order_relaxed); }
+bool fx_depth_wanted() { return any_depth.load(std::memory_order_relaxed); }
 bool fx_output_on() { return any_out.load(std::memory_order_relaxed); }
 
 bool fx_output_ran_of(const char* mod) {
@@ -736,6 +748,34 @@ bool run_effects(State& s, VkCommandBuffer cmd, int point, const std::vector<Eff
         if (!why) ef->why.clear();
     }
     if (why) return false;
+    // (the effects that sample the scene's depth: this frame's, at the render size, or they are not drawn this frame)
+    float depth_model[4]{};
+    VkImageView depth_view = VK_NULL_HANDLE;
+    if (std::any_of(run.begin(), run.end(), [](const Effect* ef) { return ef->depth.depth; })) {
+        const char* dwhy = nullptr;
+        TemporalScene sc{};
+        if (point != MKWVK_FX_BEFORE_UPSCALE) dwhy = "the scene's depth is offered before the upscale only";
+        else if (!temporal_scene_depth(target, sc) || !sc.depth) dwhy = "no scene depth this frame (not the gameplay scene, or its camera was not found)";
+        else if (sc.depth->samples != VK_SAMPLE_COUNT_1_BIT || !(sc.depth->usage & VK_IMAGE_USAGE_SAMPLED_BIT) ||
+                 !(sc.depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT))
+            dwhy = "the scene's depth cannot be sampled on this path";
+        else if (!fx_depth::model(sc.projection, sc.width, sc.height, sc.depth->width, sc.depth->height, depth_model))
+            dwhy = "the scene's projection is not a plain perspective one";
+        else if (!(depth_view = temporal_scene_depth_view(cmd, sc.depth))) dwhy = "no view of the scene's depth";
+        std::vector<Effect*> kept;
+        for (Effect* ef : run) {
+            if (!ef->depth.depth || !dwhy) {
+                if (ef->depth.depth) ef->depth_told = nullptr;
+                kept.push_back(ef);
+                continue;
+            }
+            if (ef->depth_told != dwhy)
+                ef->depth_told = dwhy, logf("vk: screen effects: %s's effect %016llx is not drawn now: %s", ef->e.mod, (unsigned long long)ef->e.id, dwhy);
+            ef->unsupported = true, ef->why = dwhy;
+        }
+        if (kept.empty()) return false;
+        if (kept.size() != run.size()) return run_effects(s, cmd, point, kept, target, view_format);
+    }
     struct Disturbed {   // (the draw path's pushes and bindings are gone: they are made again)
         ~Disturbed() { descriptors_disturbed(); }
     } disturbed;
@@ -764,12 +804,22 @@ bool run_effects(State& s, VkCommandBuffer cmd, int point, const std::vector<Eff
         const VkRect2D scissor{{0, 0}, {w, h}};
         vkCmdSetViewport(cmd, 0, 1, &viewport);
         vkCmdSetScissor(cmd, 0, 1, &scissor);
-        const VkDescriptorImageInfo ii{s.linear, s.img[c][at].view, VK_IMAGE_LAYOUT_GENERAL};
-        VkWriteDescriptorSet wr{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        wr.dstBinding = 0, wr.descriptorCount = 1, wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        wr.pImageInfo = &ii;
-        vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 1, &wr);
-        vkCmdPushConstants(cmd, s.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, MKWVK_FX_PARAM_BYTES, ef->e.params);
+        // (binding 0 the picture; an effect that asked, binding 1 the scene's depth, nearest, read-only as the upscalers
+        // and ReShade sample it (temporal_scene_depth_view moved it there), and its depthModel filled)
+        const bool deep = ef->depth.depth;
+        const VkPipelineLayout layout = deep ? s.olayout : s.layout;
+        const VkDescriptorImageInfo ii[2] = {{s.linear, s.img[c][at].view, VK_IMAGE_LAYOUT_GENERAL},
+                                             {s.point, depth_view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL}};
+        VkWriteDescriptorSet wr[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+        for (uint32_t b = 0; b < 2; b++) {
+            wr[b].dstBinding = b, wr[b].descriptorCount = 1, wr[b].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            wr[b].pImageInfo = &ii[b];
+        }
+        vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, deep ? 2 : 1, wr);
+        uint8_t params[MKWVK_FX_PARAM_BYTES];
+        std::memcpy(params, ef->e.params, sizeof params);
+        if (deep && ef->depth.fill >= 0) std::memcpy(params + ef->depth.fill, depth_model, sizeof depth_model);
+        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, MKWVK_FX_PARAM_BYTES, params);
         vkCmdDraw(cmd, 3, 1, 0, 0);
         vkCmdEndRendering(cmd);
         if (timed) {

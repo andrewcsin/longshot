@@ -1036,9 +1036,9 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 's' => "saved",
                 _ => "queued",
             };
-            let list = grants.into_iter().map(|(item, count, key, c)| {
+            let list = grants.into_iter().map(|(item, count, key, c, slot)| {
                 let key = if key.is_empty() { J::Null } else { J::String(key) };
-                json!({ "item": item, "count": count, "key": key, "state": state(c) })
+                json!({ "item": item, "count": count, "key": key, "state": state(c), "slot": slot })
             });
             Ok(J::Array(list.collect()))
         }

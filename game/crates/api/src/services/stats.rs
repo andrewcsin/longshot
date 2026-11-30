@@ -3,11 +3,13 @@
 //! the system mod fps-counter draws, read from the renderer (`host_sys::settings_link::frame_stats`,
 //! `MkwVkRenderer.frame_stats`, `game/settings_caps.h` `LsFrameStats`). Each read says how much it needs; the renderer
 //! measures that much for a second after the last read that asked, and nothing while none does.
+//! `modTime` (no permission) and `mods` (`mods.inspect`) read the mods' script time from the inspector's view
+//! (`services::inspect`), which a read has made for a second after it.
 
 use host_sys::settings_link::{self as link, LsFrameStats, LsStatsColumn, c_text};
 
 use crate::bindings::{
-    DevStats, FrameParts, FrameStats, GraphColumn, RenderThreadParts, StatsApi, StatsDetail, SystemInfo,
+    DevStats, FrameParts, FrameStats, GraphColumn, ModTime, RenderThreadParts, StatsApi, StatsDetail, SystemInfo,
 };
 use crate::call::CallCx;
 use crate::error::ApiResult;
@@ -156,6 +158,21 @@ impl StatsApi for Services {
         // (0: asks for nothing; the renderer fills the names once any read has asked)
         Ok(link::frame_stats(0).and_then(|s| system_of(&s)))
     }
+
+    fn mod_time(&self, cx: &mut CallCx<'_>) -> ApiResult<Option<ModTime>> {
+        let id = cx.mod_id.as_str();
+        Ok(self.inspect_time_rows(Some(id), mod_time_of).pop())
+    }
+
+    fn mods(&self, _cx: &mut CallCx<'_>) -> ApiResult<Vec<ModTime>> {
+        Ok(self.inspect_time_rows(None, mod_time_of))
+    }
+}
+
+/// A row of the mods' view as `ModTime`.
+fn mod_time_of(r: &super::inspect::InspectRow) -> ModTime {
+    let (frame_ms, average_ms, max_ms) = super::inspect::row_times(r);
+    ModTime { id: r.id.clone(), frame_ms: num(frame_ms), average_ms: num(average_ms), max_ms: num(max_ms) }
 }
 
 #[cfg(test)]

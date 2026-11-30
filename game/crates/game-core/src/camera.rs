@@ -80,7 +80,7 @@ pub enum Last {
 // ---- the records ----
 
 const LAST_WORDS: usize = 15;
-const SET_WORDS: usize = 22;
+const SET_WORDS: usize = 26;
 
 /// A record of `N` 8-byte words under a sequence count (odd while written).
 struct Seq<const N: usize> {
@@ -214,6 +214,13 @@ pub struct View {
     /// With [`View::attach_player`], the actor the eye follows in Link's place (its address); 0: Link;
     /// [`FOLLOW_GONE`]: it is gone, and the game's view is drawn.
     pub follow: u64,
+    /// Degrees the view turns about the way it looks: positive turns its up toward its right (the picture's horizon
+    /// tilts the other way). 0: level, as the game's.
+    pub roll: f64,
+    /// The lens: the picture magnified `lens[0]` times (0 or 1: not at all) about a centre moved `lens[1]` to the
+    /// right and `lens[2]` up, in the picture's clip units (2: one picture's width or height), applied where the game
+    /// fills its views' projections ([`lens_rows`]), so culling keeps the game's whole view.
+    pub lens: [f64; 3],
 }
 
 /// [`View::follow`] once the actor followed is gone: no actor is there.
@@ -317,7 +324,7 @@ impl View {
 
 // (an override's words: on 0, the eye 1-3, the target 4-6, the fov 7, attached 8, the offset 9-11, look 12, yaw 13,
 // pitch 14, the blend's start 15 and length 16, near 17, drive_facing 18, collide 19, reach 20,
-// follow 21)
+// follow 21, roll 22, the lens 23-25)
 fn override_to_words(o: &Override) -> [u64; SET_WORDS] {
     let v = &o.v;
     let mut w = [0u64; SET_WORDS];
@@ -339,6 +346,10 @@ fn override_to_words(o: &Override) -> [u64; SET_WORDS] {
     w[19] = u64::from(v.collide);
     w[20] = v.reach.to_bits();
     w[21] = v.follow;
+    w[22] = v.roll.to_bits();
+    for (slot, x) in w[23..26].iter_mut().zip(&v.lens) {
+        *slot = x.to_bits();
+    }
     w
 }
 
@@ -362,6 +373,8 @@ fn override_from_words(w: &[u64; SET_WORDS]) -> Override {
             collide: w[19] & 1 != 0,
             reach: f(20),
             follow: w[21],
+            roll: f(22),
+            lens: [f(23), f(24), f(25)],
         },
     }
 }
@@ -404,6 +417,11 @@ struct Service {
     /// The view's yaw less the player camera's, in degrees (a multiple of 90), as the game's own views showed it;
     /// [`FACING_UNKNOWN`] until one did.
     facing_offset: AtomicI32,
+    /// An override with a lens is on (the jitter sites' first look, [`lens_rows`]).
+    lens_on: AtomicBool,
+    /// The vertical half-angle's cotangent the gameplay projection was last built with (f32 bits; 0: none seen),
+    /// which tells its projection rows from other views' at the jitter sites.
+    lens_cot: AtomicU32,
 }
 
 /// [`Service::facing_offset`] before the game's views have shown it.
@@ -430,6 +448,8 @@ impl Service {
             facing_game: AtomicU32::new(f32::NAN.to_bits()),
             facing_view: AtomicU64::new(f64::NAN.to_bits()),
             facing_offset: AtomicI32::new(FACING_UNKNOWN),
+            lens_on: AtomicBool::new(false),
+            lens_cot: AtomicU32::new(0),
         }
     }
 
@@ -479,6 +499,7 @@ impl Service {
         self.set.words_in(&override_to_words(&o));
         self.set.give(s);
         self.set_on.store(o.on, Ordering::Relaxed);
+        self.lens_on.store(o.on && lens_of(&o.v).is_some(), Ordering::Release);
         self.update_active();
     }
 
@@ -739,6 +760,89 @@ pub fn matrix_hook(m: &[f32; 12]) {
     CAMERA.matrix_hook(m);
 }
 
+/// The lens of a view, `None` when it changes nothing: (magnification, centre x, centre y) in clip units.
+fn lens_of(v: &View) -> Option<[f32; 3]> {
+    let [z, x, y] = v.lens;
+    let z = if z > 0.0 { z } else { 1.0 };
+    #[allow(clippy::float_cmp, reason = "1 and 0 exactly: no lens")]
+    let plain = z == 1.0 && x == 0.0 && y == 0.0;
+    (!plain && z.is_finite() && x.is_finite() && y.is_finite()).then_some([z as f32, x as f32, y as f32])
+}
+
+/// The view's roll in degrees, for the view site that writes an override's matrix (0: none, or no override).
+#[must_use]
+pub fn roll() -> f64 {
+    if !CAMERA.set_on.load(Ordering::Relaxed) {
+        return 0.0;
+    }
+    CAMERA.get_set().map_or(0.0, |o| o.v.roll).clamp(-180.0, 180.0)
+}
+
+/// The view's axes (right, up, back) turned by `roll` degrees about the back axis: positive turns up toward right.
+#[must_use]
+pub fn rolled(axes: [[f64; 3]; 3], roll: f64) -> [[f64; 3]; 3] {
+    if roll == 0.0 || !roll.is_finite() {
+        return axes;
+    }
+    let (s, c) = roll.to_radians().sin_cos();
+    let [r, u, b] = axes;
+    let right = core::array::from_fn(|i| r[i] * c - u[i] * s);
+    let up = core::array::from_fn(|i| u[i] * c + r[i] * s);
+    [right, up, b]
+}
+
+/// The lens site's call with the vertical angle (radians) the gameplay projection is built with this time: what
+/// [`lens_rows`] tells that projection by.
+pub fn lens_angle(angle: f32) {
+    let t = (angle * 0.5).tan();
+    let cot = if t.is_finite() && t > 0.0 { 1.0 / t } else { 0.0 };
+    CAMERA.lens_cot.store(cot.to_bits(), Ordering::Relaxed);
+}
+
+/// The lens of the override on now (magnification, point x, point y, in clip units), `None` with none: what the jitter
+/// sites put on the gameplay projection (the fake game's view shows it).
+#[must_use]
+pub fn lens_now() -> Option<[f32; 3]> {
+    lens_of(&CAMERA.get_set()?.v)
+}
+
+/// Whether an override with a lens is on: the jitter sites' first look, one load.
+#[must_use]
+pub fn lens_on() -> bool {
+    CAMERA.lens_on.load(Ordering::Acquire)
+}
+
+/// The jitter sites' call: for the gameplay view's projection `p` (16 floats, row major, as the game fills its
+/// views), the lens of an override, `None` for any other projection (not perspective, another angle: a shadow map, a
+/// portrait) or with no lens. One load while none is on.
+#[must_use]
+pub fn lens_rows(p: &[f32; 16]) -> Option<[f32; 3]> {
+    if !CAMERA.lens_on.load(Ordering::Acquire) {
+        return None;
+    }
+    lens_for(p, f32::from_bits(CAMERA.lens_cot.load(Ordering::Relaxed)), CAMERA.get_set()?.v)
+}
+
+fn lens_for(p: &[f32; 16], cot: f32, v: View) -> Option<[f32; 3]> {
+    #[allow(clippy::float_cmp, reason = "the w row of a perspective projection is exactly 0 0 -1 0")]
+    let perspective = p[12] == 0.0 && p[13] == 0.0 && p[14] == -1.0 && p[15] == 0.0 && p[0] > 0.0;
+    if !perspective || cot.is_nan() || cot <= 0.0 || ((p[5] - cot) / cot).abs() > 0.01 {
+        return None;
+    }
+    lens_of(&v)
+}
+
+/// A projection's rows 0 and 1 (x and y, 4 lanes each) through a lens (magnification, centre x, centre y): the
+/// picture magnified about the centre, which is moved to the middle of the picture.
+#[must_use]
+pub fn lensed(row: [f32; 4], axis: usize, lens: [f32; 3]) -> [f32; 4] {
+    let [z, x, y] = lens;
+    let shift = if axis == 0 { x } else { y };
+    let mut r = row.map(|v| v * z);
+    r[2] += z * shift;
+    r
+}
+
 /// Whether anything is watched or set (`game_camera_active`): the hooks' first look, one load.
 #[must_use]
 pub fn active() -> bool {
@@ -776,9 +880,76 @@ mod tests {
             collide: true,
             reach: 2.5,
             follow: 0x8123_4560,
+            roll: -12.0,
+            lens: [3.0, 0.5, -0.25],
         };
         let o = Override { on: true, v };
         assert_eq!(override_from_words(&override_to_words(&o)), o);
+    }
+
+    #[test]
+    fn a_roll_turns_the_views_up_toward_its_right_and_keeps_it_orthonormal() {
+        let axes = crate::debug::view_axes(0.7, 0.2);
+        let r = rolled(axes, 90.0);
+        let close = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9);
+        assert!(close(r[1], axes[0]), "a quarter turn: up is the old right");
+        assert!(close(r[0], axes[1].map(|v| -v)), "and right the old down");
+        assert!(close(r[2], axes[2]), "the way it looks is kept");
+        let r = rolled(axes, 33.0);
+        for a in 0..3 {
+            for b in 0..3 {
+                let d: f64 = (0..3).map(|i| r[a][i] * r[b][i]).sum();
+                assert!((d - if a == b { 1.0 } else { 0.0 }).abs() < 1e-9, "{a} {b}: {d}");
+            }
+        }
+        assert_eq!(rolled(axes, 0.0), axes);
+    }
+
+    #[test]
+    fn a_lens_is_put_only_on_the_gameplay_projection() {
+        // (a perspective projection of a 60 degree vertical angle, 16:9)
+        let cot = 1.0 / (30f32.to_radians()).tan();
+        let mut p = [0f32; 16];
+        p[0] = cot * 9.0 / 16.0;
+        p[5] = cot;
+        p[10] = -1.0;
+        p[11] = -0.2;
+        p[14] = -1.0;
+        let v = View { lens: [2.0, 0.5, 0.0], ..View::default() };
+        assert_eq!(lens_for(&p, cot, v), Some([2.0, 0.5, 0.0]));
+        assert_eq!(lens_for(&p, cot * 1.5, v), None, "another angle: another view's projection");
+        assert_eq!(lens_for(&p, 0.0, v), None, "no gameplay projection seen yet");
+        let mut ortho = p;
+        ortho[14] = 0.0;
+        ortho[15] = 1.0;
+        assert_eq!(lens_for(&ortho, cot, v), None, "a shadow map's");
+        assert_eq!(lens_for(&p, cot, View { lens: [1.0, 0.0, 0.0], ..v }), None, "no lens");
+        assert_eq!(lens_for(&p, cot, View::default()), None, "none set");
+    }
+
+    #[test]
+    fn a_lens_is_on_while_an_override_has_one_and_off_once_released() {
+        let s = Service::new();
+        assert!(!s.lens_on.load(Ordering::Relaxed));
+        s.set(Some(&View { lens: [2.0, 0.25, 0.0], ..View::default() }));
+        assert!(s.lens_on.load(Ordering::Relaxed));
+        s.set(Some(&View { lens: [1.0, 0.0, 0.0], ..View::default() }));
+        assert!(!s.lens_on.load(Ordering::Relaxed), "a plain lens is none");
+        s.set(Some(&View { lens: [2.0, 0.25, 0.0], ..View::default() }));
+        s.set(None);
+        assert!(!s.lens_on.load(Ordering::Relaxed), "released");
+    }
+
+    #[test]
+    fn a_lens_magnifies_about_its_point_and_moves_it_to_the_middle() {
+        // (row 0 of a projection: clip x = 1.5 x + 0.1 z; at z = -1 (w 1) the point x = 0.2 is at NDC 0.2)
+        let row = [1.5, 0.0, 0.1, 0.0];
+        let ndc = |r: [f32; 4], x: f32| (r[0] * x - r[2]) / 1.0;
+        let l = lensed(row, 0, [4.0, 0.2, -0.7]);
+        assert!(ndc(l, 0.2).abs() < 1e-6, "the lens's point is drawn in the middle");
+        let (a, b) = (ndc(row, 0.5), ndc(l, 0.5));
+        assert!((b - 4.0 * (a - 0.2)).abs() < 1e-5, "and the rest magnified four times about it");
+        assert_eq!(lensed(row, 1, [1.0, 0.0, 0.0]), row);
     }
 
     fn view(eye: [f64; 3], target: [f64; 3], fov: f64) -> View {

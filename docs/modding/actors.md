@@ -283,8 +283,8 @@ play; `removed` tells when it is gone) and answers false for an actor of the gam
 already. Everything a mod spawned goes when it **stops or reloads**; the game takes spawned actors with their **map**, as it
 takes its own, and by its own rules (an enemy defeated is gone, and its key with it).
 
-Limits: a mod has at most **16** actors spawned or waiting at once and calls `spawn` at most **8** times in 60 frames
-(LimitError past either); all mods together, 64. A mod with `actors.spawn` changes the world every player shares, so its
+Limits: a mod has at most **64** actors spawned or waiting at once and calls `spawn` at most **32** times in 60
+frames (LimitError past either); all mods together, 128. A mod with `actors.spawn` changes the world every player shares, so its
 manifest must say `multiplayer = "all"` or `"host"` ([the manifest](manifest.md)): `"local"`, the default, is
 refused. In a **co-op room** `spawn` is NotAvailableError (its `feature` is
 `actors.spawn`): there an actor one player makes has to exist in every member's game, and spawning becomes a
@@ -384,6 +384,21 @@ if (link && pot && attach(pot.actor, link.actor, { bone: "Head", offset: { x: 0,
   ([the reference](../dev/reference/actors.md#attaching) says what is known of it).
 - **When**: in play only. Outside play, or for an actor that is gone or has no model bind, nothing is done and
   `attach` returns false.
+- **Across a save and a load, or a map change**: an attachment never outlives its map. Loading a save reloads the map,
+  which takes the parent, the child and the bind with it; a mod that wants its item back attaches again (spawning the
+  child again first when it was the mod's) on `game.mapLoaded`:
+
+  ```js
+  import { attach, list, spawn } from "longshot/actors";
+  import game from "longshot/game";
+
+  game.mapLoaded.on(async () => {
+    const link = list({ type: "Player" })[0];
+    const key = link && await spawn({ type: ITEM, position: link.position });
+    const item = key && list({ key })[0];
+    if (item) attach(item.actor, link.actor, { bone: HAND });
+  });
+  ```
 - **Limits**: a mod has at most **16** actors attached at once, all mods together **64** (LimitError past either). In a
   **co-op room** `attach` is NotAvailableError (its `feature` is `actors.attach`), as spawning is.
 - **Not offered: a bind to several bones** (`bones: [{ bone, weight }]`). No action of the game's builds one: its

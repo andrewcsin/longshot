@@ -29,6 +29,9 @@ pub const TYPE_LAST: u16 = 13;
 /// The builder channel's frame type (host/builder_channel.h's `BC_JSON`): its payload is a JSON message. Outside the
 /// broker's types, which refuse it.
 pub const BUILDER_JSON: u16 = 14;
+/// A Switch 2 Pro Controller NFC reader's command, on the pads' connection (build_core::switch2): past
+/// [`BUILDER_JSON`], and taken by [`parse`] beside 1 to [`TYPE_LAST`].
+pub const SWITCH2: u16 = 15;
 /// The flag of a [`BUILDER_JSON`] frame whose message goes on in the next frame (`BC_MORE`).
 pub const MORE: u16 = 0x0001;
 /// The most bytes of one message, all its frames' payloads (`build_driver::channel::LINE_MAX`, `BC_LINE_MAX`).
@@ -101,7 +104,7 @@ fn parse_with(
 /// One datagram as `broker_frame_parse` takes it: `truncated` when it was longer than the buffer, `replies` whether
 /// replies are what this side takes.
 pub fn parse(buf: &[u8], truncated: bool, replies: bool) -> Result<Frame<'_>, ParseError> {
-    parse_with(buf, truncated, |f| f == 0, |t| (1..=TYPE_LAST).contains(&t), replies)
+    parse_with(buf, truncated, |f| f == 0, |t| (1..=TYPE_LAST).contains(&t) || t == SWITCH2, replies)
 }
 
 /// One frame of the builder's channel: a [`BUILDER_JSON`] (with [`REPLY`] when `replies`), its flags 0 or [`MORE`].
@@ -311,6 +314,8 @@ mod tests {
         assert_eq!(parse(&raw(0, 0, 0, 0), false, false), Err(ParseError::Type), "type 0");
         let unknown = raw(TYPE_LAST + 1, 0, 0, 0);
         assert_eq!(parse(&unknown, false, false), Err(ParseError::Type), "type unknown");
+        assert!(parse(&raw(SWITCH2, 0, 0, 0), false, false).is_ok(), "the Switch 2 reader's");
+        assert_eq!(parse(&raw(SWITCH2 + 1, 0, 0, 0), false, false), Err(ParseError::Type), "past it");
         let reply = raw(OPEN | REPLY, 0, 0, 0);
         assert_eq!(parse(&reply, false, false), Err(ParseError::Type), "a reply where a request is wanted");
         assert!(parse(&reply, false, true).is_ok(), "a reply where a reply is wanted");

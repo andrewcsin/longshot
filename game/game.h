@@ -664,6 +664,10 @@ int game_builder_pad_wireless(void *pad);
    them go, their setting put back), and the last poll's reading in accel and gyro (SDL's frame: m/s^2, rad/s; each
    may be NULL): 1, or 0 with none */
 int game_builder_deck_imu(int want, float *accel, float *gyro);
+/* A command of the Switch 2 Pro Controller's NFC reader (host/nn_nfp.c: command 0x01's read-only subcommands, its 8-byte
+   header first), asked of the builder, which holds the controller over USB (build_core::switch2): the answer's length
+   in in (at most cap), -2 no controller (or the builder serves no pads), -1 refused or no answer. Any thread */
+int game_builder_switch2(const uint8_t *out, size_t n, uint8_t *in, size_t cap);
 
 /* Whether name matches a FindFirstFileExW pattern ('*' any run, '?' one character, ASCII case folded): 1 or 0 */
 int game_builder_file_match(const char *pattern, const char *name);

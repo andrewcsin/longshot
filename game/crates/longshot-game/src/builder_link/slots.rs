@@ -29,6 +29,9 @@ pub const HELLO: u16 = 1;
 pub const PADS: u16 = 12;
 /// A file request ([`super::files`]).
 pub const FILE: u16 = 13;
+/// A Switch 2 Pro Controller NFC reader's command, on the pads' connection ([`super::pads`]
+/// `game_builder_switch2`; build_core::switch2).
+pub const SWITCH2: u16 = frame::SWITCH2;
 
 /// The replies' results (build_core::files_rules::result; game/game.h `GAME_BUILDER_*`).
 pub mod result {

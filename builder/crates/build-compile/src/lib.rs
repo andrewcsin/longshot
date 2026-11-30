@@ -1012,7 +1012,7 @@ fn links(
     let host_libs: Vec<String> = if linux {
         ["-lpthread", "-ldl", "-lm"].map(String::from).to_vec()
     } else {
-        // (the last three: host/pad_switch2.c, the Switch 2 Pro Controller over USB)
+        // (setupapi: host/hos_sdl.c's pads' containers)
         [
             "-lwinhttp",
             "-luser32",
@@ -1023,8 +1023,6 @@ fn links(
             "-lgdi32",
             "-ldbghelp",
             "-lsetupapi",
-            "-lwinusb",
-            "-lhid",
         ]
         .map(String::from)
         .to_vec()

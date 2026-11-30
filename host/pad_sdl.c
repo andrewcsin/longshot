@@ -904,16 +904,6 @@ static DWORD WINAPI pad_main(void *arg) {
     for (int state = 0; (state = pads_step(state)) > 0;) Sleep(4);
     return 0;
 }
-#ifdef _WIN32
-static void switch2_start_if_available(void) {
-    if (game_builder_pads_remote()) {   /* (its virtual pad would be the game's SDL's, which opens no controller then) */
-        hos_log("hid: Switch 2 Pro USB driver unavailable: the builder reads the controllers");
-        return;
-    }
-    void hos_switch2_start(void);
-    hos_switch2_start();
-}
-#endif
 #ifndef _WIN32
 int hos_display_owns_sdl(void);   /* host/posix/display_sdl.c */
 /* (linux) SDL also runs the window (host/posix/display_sdl.c), and its event queue is not for two threads. Polled
@@ -940,8 +930,7 @@ int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
             return 0;
         }
 #ifdef _WIN32
-        CreateThread(NULL, 0, pad_main, NULL, 0, NULL);
-        switch2_start_if_available();
+        CreateThread(NULL, 0, pad_main, NULL, 0, NULL);   /* (a Switch 2 Pro over USB: the builder's, build_core::switch2) */
 #else
         if (game_builder_pads_remote())
             CreateThread(NULL, 0, pad_main, NULL, 0, NULL);   /* (the builder's pads: no SDL of the game's pumped) */

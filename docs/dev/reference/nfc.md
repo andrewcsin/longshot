@@ -37,11 +37,12 @@ ahead of time), and **Remove tag** takes it away.
 
 ## Switch 2 Pro Controller reader (Windows, USB)
 
-Only when the builder serves the game no pads (no pads slot: the builder gives one to every start it makes, confined or
-not, and then reads the controllers itself; `host/pad_sdl.c` `switch2_start_if_available`), the Switch 2 USB driver
-runs and its reader with it; otherwise **Scan tag on controller** says it is unavailable. With the controller connected
-through `host/pad_switch2.c`, while the game waits and no file is held to the reader, a
-real tag on the controller is read and, if it is a figure's, given to the game. **Scan tag on controller** saves one to
+The builder holds the controller over USB ([`build_core::switch2`](../../../builder/crates/build-core/src/switch2.rs),
+one of its pads). The game's reader (`host/nn_nfp.c`) asks the controller's reader commands over the pads slot
+(`game_builder_switch2`, message type 15): the builder lets through the reader's read-only subcommands alone and answers
+with the controller's reply, or says there is no controller. Without the builder's pads (no pads slot) **Scan tag on
+controller** says it is unavailable. With the controller connected, while the game waits and no file is held to the
+reader, a real tag on the controller is read and, if it is a figure's, given to the game. **Scan tag on controller** saves one to
 the folder as `Scanned <ID>.bin`. A tag is read with the figure tags' password first, then without it if refused. The
 reader's commands and their answers are documented in a comment in `host/nn_nfp.c`. Nothing is ever written to a tag.
 

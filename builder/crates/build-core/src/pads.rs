@@ -404,7 +404,20 @@ impl<D: Devices> Drop for Session<'_, D> {
 /// its `SDL_*` switches set when it starts).
 pub fn shared(fallback: Option<&std::path::Path>, switches: impl FnOnce() -> Vec<(String, String)>) -> &'static Sdl {
     static SDL: std::sync::OnceLock<Sdl> = std::sync::OnceLock::new();
-    SDL.get_or_init(|| Sdl::load(fallback, switches()))
+    let mut game = None;
+    let sdl = SDL.get_or_init(|| {
+        let s = switches();
+        game = Some(s.clone());
+        Sdl::load(fallback, s)
+    });
+    // (the Switch 2 Pro Controller over USB, the builder's own driver: crate::switch2)
+    #[cfg(windows)]
+    if let Some(g) = game {
+        crate::switch2::start_driver(sdl, &g);
+    }
+    #[cfg(not(windows))]
+    let _ = game;
+    sdl
 }
 
 /// One pads connection served until its peer goes (Linux's, a `SOCK_SEQPACKET` socket: one message a read and a
@@ -448,6 +461,11 @@ pub fn serve_connection<C: std::io::Read + std::io::Write, D: Devices>(
             (T_PADS, true) if served => {
                 let ms = began.elapsed().as_millis() as u64;
                 let (r, d) = session.get_or_insert_with(|| Session::new(dev)).serve(f.payload, ms);
+                (r, d, false)
+            }
+            // (the Switch 2 Pro Controller's NFC reader, its read-only commands: crate::switch2)
+            (crate::switch2::T_SWITCH2, true) if served => {
+                let (r, d) = crate::switch2::ask_now(f.payload);
                 (r, d, false)
             }
             _ => (result::POLICY, Vec::new(), true),
@@ -508,7 +526,7 @@ pub fn steam_pads_without_valve(list: &str) -> Option<(String, usize)> {
     Some((kept.join(","), dropped))
 }
 
-pub use sdl::Sdl;
+pub use sdl::{Sdl, VirtualPad};
 
 /// SDL3's simple message box, loaded as [`Sdl::load`] finds it ([`crate::message_box::show`]'s).
 pub(crate) fn sdl_message_box(title: &str, text: &str) -> bool {
@@ -628,10 +646,190 @@ mod sdl {
         sensor: "SDL_GetGamepadSensorData": fn(*mut c_void, c_int, *mut f32, c_int) -> bool;
     }
 
+    /// SDL3's virtual joysticks (the builder's own pads: crate::switch2's controller), when this SDL3 has them.
+    macro_rules! virtual_calls {
+        ($($field:ident : $name:literal : fn($($a:ty),*) $(-> $r:ty)?;)*) => {
+            /// SDL3's virtual joysticks (the builder's own pads: crate::switch2's controller), when this SDL3 has them.
+            struct Virtual { $($field: unsafe extern "C" fn($($a),*) $(-> $r)?,)* }
+            impl Virtual {
+                fn load(m: *mut c_void) -> Option<Self> {
+                    // SAFETY: NUL-ended names of SDL3's exports, each of the signature SDL3's headers give it.
+                    unsafe {
+                        Some(Self { $($field: std::mem::transmute::<*const c_void, unsafe extern "C" fn($($a),*) $(-> $r)?>(
+                            symbol(m, CStr::from_bytes_with_nul(concat!($name, "\0").as_bytes()).ok()?)?),)* })
+                    }
+                }
+            }
+        };
+    }
+    virtual_calls! {
+        attach: "SDL_AttachVirtualJoystick": fn(*const VirtualDesc) -> u32;
+        detach: "SDL_DetachVirtualJoystick": fn(u32) -> bool;
+        open: "SDL_OpenJoystick": fn(u32) -> *mut c_void;
+        close: "SDL_CloseJoystick": fn(*mut c_void);
+        axis: "SDL_SetJoystickVirtualAxis": fn(*mut c_void, c_int, i16) -> bool;
+        button: "SDL_SetJoystickVirtualButton": fn(*mut c_void, c_int, bool) -> bool;
+        sensor: "SDL_SendJoystickVirtualSensorData": fn(*mut c_void, c_int, u64, *const f32, c_int) -> bool;
+        ticks: "SDL_GetTicksNS": fn() -> u64;
+    }
+
+    /// `SDL_VirtualJoystickSensorDesc`.
+    #[repr(C)]
+    struct SensorDesc {
+        ty: c_int,
+        rate: f32,
+    }
+    /// `SDL_VirtualJoystickDesc` (SDL 3.2, 136 bytes on 64 bits).
+    #[repr(C)]
+    #[allow(clippy::struct_field_names)]
+    struct VirtualDesc {
+        version: u32,
+        ty: u16,
+        padding: u16,
+        vendor_id: u16,
+        product_id: u16,
+        naxes: u16,
+        nbuttons: u16,
+        nballs: u16,
+        nhats: u16,
+        ntouchpads: u16,
+        nsensors: u16,
+        padding2: [u16; 2],
+        button_mask: u32,
+        axis_mask: u32,
+        name: *const c_char,
+        touchpads: *const c_void,
+        sensors: *const SensorDesc,
+        userdata: *mut c_void,
+        update: Option<extern "C" fn(*mut c_void)>,
+        set_player_index: Option<extern "C" fn(*mut c_void, c_int)>,
+        rumble: Option<extern "C" fn(*mut c_void, u16, u16) -> bool>,
+        rumble_triggers: Option<extern "C" fn(*mut c_void, u16, u16) -> bool>,
+        set_led: Option<extern "C" fn(*mut c_void, u8, u8, u8) -> bool>,
+        send_effect: Option<extern "C" fn(*mut c_void, *const c_void, c_int) -> bool>,
+        set_sensors_enabled: Option<extern "C" fn(*mut c_void, bool) -> bool>,
+        cleanup: Option<extern "C" fn(*mut c_void)>,
+    }
+    #[cfg(target_pointer_width = "64")]
+    const _: () = assert!(std::mem::size_of::<VirtualDesc>() == 136, "SDL_VirtualJoystickDesc is 136 bytes");
+
+    /// A virtual gamepad of the builder's in its SDL3 ([`Sdl::virtual_pad`]): set from its device's reports, detached
+    /// when dropped.
+    pub struct VirtualPad {
+        sdl: &'static Sdl,
+        id: u32,
+        joy: *mut c_void,
+        buttons: usize,
+    }
+    // SAFETY: SDL3's virtual joystick calls take its joystick lock.
+    unsafe impl Send for VirtualPad {}
+
+    impl VirtualPad {
+        /// The pad's state from its device (crate::switch2::State); its motion sent while the game has its sensors on.
+        pub fn set(&self, s: &crate::switch2::State, sensors: bool) {
+            let Some(v) = &self.sdl.virt else { return };
+            // SAFETY: an open virtual joystick; the values live across the calls.
+            unsafe {
+                for (k, on) in s.buttons.iter().enumerate().take(self.buttons) {
+                    (v.button)(self.joy, k as c_int, *on);
+                }
+                for (k, a) in s.axes.iter().enumerate() {
+                    (v.axis)(self.joy, k as c_int, *a);
+                }
+                if let (true, Some((accel, gyro))) = (sensors, &s.motion) {
+                    let t = (v.ticks)();
+                    (v.sensor)(self.joy, 1, t, accel.as_ptr(), 3);
+                    (v.sensor)(self.joy, 2, t, gyro.as_ptr(), 3);
+                }
+            }
+        }
+    }
+
+    impl Drop for VirtualPad {
+        fn drop(&mut self) {
+            if let Some(v) = &self.sdl.virt {
+                // SAFETY: the joystick opened and attached by virtual_pad, closed and detached once.
+                unsafe {
+                    (v.close)(self.joy);
+                    (v.detach)(self.id);
+                }
+            }
+        }
+    }
+
+    impl Sdl {
+        /// A virtual gamepad attached to this SDL3 (vendor and product ids, its name, `buttons` of SDL's gamepad
+        /// buttons and `axes` axes, an accelerometer and a gyroscope at 250 Hz; `rumble` and `sensors` its callbacks),
+        /// its triggers let go. `None` until SDL3's gamepads are started (the pads' first session), or without the calls.
+        #[allow(clippy::too_many_arguments)]
+        pub fn virtual_pad(
+            &'static self,
+            vendor: u16,
+            product: u16,
+            name: &'static CStr,
+            buttons: usize,
+            axes: usize,
+            rumble: extern "C" fn(*mut c_void, u16, u16) -> bool,
+            sensors: extern "C" fn(*mut c_void, bool) -> bool,
+        ) -> Option<VirtualPad> {
+            let v = self.virt.as_ref()?;
+            if self.started.get() != Some(&true) {
+                return None;
+            }
+            static SENSORS: [SensorDesc; 2] = [SensorDesc { ty: 1, rate: 250.0 }, SensorDesc { ty: 2, rate: 250.0 }];
+            let desc = VirtualDesc {
+                version: std::mem::size_of::<VirtualDesc>() as u32,
+                ty: 1, // (SDL_JOYSTICK_TYPE_GAMEPAD)
+                padding: 0,
+                vendor_id: vendor,
+                product_id: product,
+                naxes: axes as u16,
+                nbuttons: buttons as u16,
+                nballs: 0,
+                nhats: 0,
+                ntouchpads: 0,
+                nsensors: 2,
+                padding2: [0; 2],
+                button_mask: ((1u64 << buttons) - 1) as u32,
+                axis_mask: ((1u64 << axes) - 1) as u32,
+                name: name.as_ptr(),
+                touchpads: std::ptr::null(),
+                sensors: SENSORS.as_ptr(),
+                userdata: std::ptr::null_mut(),
+                update: None,
+                set_player_index: None,
+                rumble: Some(rumble),
+                rumble_triggers: None,
+                set_led: None,
+                send_effect: None,
+                set_sensors_enabled: Some(sensors),
+                cleanup: None,
+            };
+            // SAFETY: a description of SDL3's layout whose pointers ('static) outlive the joystick.
+            let id = unsafe { (v.attach)(&raw const desc) };
+            if id == 0 {
+                return None;
+            }
+            // SAFETY: the id just attached.
+            let joy = unsafe { (v.open)(id) };
+            if joy.is_null() {
+                // SAFETY: as above.
+                unsafe { (v.detach)(id) };
+                return None;
+            }
+            for a in 4..axes.min(6) {
+                // SAFETY: the joystick opened above: a trigger let go is the axis's low end.
+                unsafe { (v.axis)(joy, a as c_int, -32768) };
+            }
+            Some(VirtualPad { sdl: self, id, joy, buttons })
+        }
+    }
+
     /// SDL3, loaded at run time: `SDL3.dll` (Linux `libSDL3.so.0`) beside the builder, else in `fallback` (the game's
     /// program folder); Windows never from the current folder or PATH, Linux then the system's.
     pub struct Sdl {
         calls: Option<Calls>,
+        virt: Option<Virtual>,
         started: std::sync::OnceLock<bool>,
         switches: Vec<(String, String)>,
         /// The Steam Deck's own sensors, read beside SDL (it keeps the Deck's controls ignored under Steam).
@@ -649,7 +847,9 @@ mod sdl {
             if cfg!(unix) {
                 at.push(FILE.into());
             }
-            let calls = at.iter().find_map(|p| open(p).and_then(Calls::load));
+            let module = at.iter().find_map(|p| open(p).filter(|m| Calls::load(*m).is_some()));
+            let calls = module.and_then(Calls::load);
+            let virt = module.and_then(Virtual::load);
             if calls.is_none() {
                 tracing::warn!(
                     "pads: no SDL3 beside the builder or the game: the builder serves no pads (the game reads its own)"
@@ -657,6 +857,7 @@ mod sdl {
             }
             Self {
                 calls,
+                virt,
                 started: std::sync::OnceLock::new(),
                 switches,
                 #[cfg(target_os = "linux")]
@@ -711,7 +912,7 @@ mod sdl {
                 {
                     self.hint("SDL_GAMECONTROLLER_IGNORE_DEVICES", &kept, true);
                 }
-                for (k, v) in &self.switches {
+                for (k, v) in self.switches.iter().filter(|(k, _)| k.starts_with("SDL_")) {
                     self.hint(k, v, false);
                 }
                 // SAFETY: plain call.
@@ -1103,5 +1304,35 @@ mod tests {
         assert_eq!(caps, 1 << 1, "the greeting alone, no pads");
         assert_eq!(result(&c.written[1]), crate::files_rules::result::POLICY);
         assert!(none.opened.borrow().is_empty(), "no pad opened");
+    }
+
+    #[test]
+    fn the_switch_2_reader_s_commands_are_answered_on_the_pads_connection_and_nothing_else() {
+        let _one = serial();
+        let fake = Fake::default();
+        let msg = |ty: u16, p: &[u8]| crate::frame::put(ty, 0, p).unwrap();
+        let mut hello = 1u32.to_le_bytes().to_vec();
+        hello.extend_from_slice(&12u32.to_le_bytes());
+        let result = |m: &Vec<u8>| i32::from_le_bytes(m[8..12].try_into().unwrap());
+        let state = [0x01, 0x91, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00];
+        let flash = [0x02, 0x91, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00];
+        let mut c = Messages {
+            to_read: [msg(1, &hello), msg(crate::switch2::T_SWITCH2, &state), msg(crate::switch2::T_SWITCH2, &flash)]
+                .into(),
+            written: Vec::new(),
+        };
+        serve_connection(&mut c, &fake, std::time::Instant::now());
+        assert_eq!(c.written.len(), 3);
+        let (ty, _) = (u16::from_le_bytes(c.written[1][..2].try_into().unwrap()), 0);
+        assert_eq!(ty & !crate::frame::REPLY, crate::switch2::T_SWITCH2, "answered as the reader's");
+        // (no controller here: said so, the game's "no controller"; a command not the reader's refused)
+        assert_eq!((result(&c.written[1]), c.written[1][12]), (crate::files_rules::result::FAILED, 1));
+        assert_eq!(result(&c.written[2]), crate::files_rules::result::POLICY);
+        // (before the greeting, or without the builder's pads: refused)
+        let none = Fake { no_sdl: true, ..Fake::default() };
+        let mut c =
+            Messages { to_read: [msg(1, &hello), msg(crate::switch2::T_SWITCH2, &state)].into(), written: Vec::new() };
+        serve_connection(&mut c, &none, std::time::Instant::now());
+        assert_eq!(result(&c.written[1]), crate::files_rules::result::POLICY);
     }
 }

@@ -19,7 +19,7 @@
 //! connection's buffers are the client's own. A lost connection gives neutral input and a reconnect at most once a
 //! second.
 
-use super::slots::{self, Conn, PADS, PADS_SLOT, result};
+use super::slots::{self, Conn, PADS, PADS_SLOT, SWITCH2, result};
 use core::ffi::{c_char, c_int, c_void};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -415,6 +415,36 @@ impl Builder {
     }
 }
 
+impl Builder {
+    /// A Switch 2 Pro Controller NFC reader's command asked of the builder (build_core::switch2 `ask`): its answer's
+    /// bytes in `into`, their count; -2 no controller (or the builder serves no pads), -1 refused or no answer.
+    fn switch2(&mut self, cmd: &[u8], into: &mut [u8]) -> i32 {
+        if self.retry.is_some_and(|t| Instant::now() < t) || !self.connect() {
+            return -2;
+        }
+        let Some(to) = self.conn.payload_mut().get_mut(..cmd.len()) else { return -1 };
+        to.copy_from_slice(cmd);
+        #[cfg(windows)]
+        let reply = self.conn.transact(SWITCH2, cmd.len());
+        #[cfg(not(windows))]
+        let reply = self.conn.ask(SWITCH2, cmd.len(), 3000);
+        match reply {
+            Some((r, d)) if r == result::OK => {
+                let n = d.len().min(into.len());
+                into[..n].copy_from_slice(&d[..n]);
+                i32::try_from(n).unwrap_or(-1)
+            }
+            Some((r, d)) if r == result::FAILED && d.first() == Some(&1) => -2,
+            Some(_) => -1,
+            None => {
+                self.conn.close();
+                self.retry = Some(Instant::now() + Duration::from_secs(1));
+                -1
+            }
+        }
+    }
+}
+
 impl Exchange for Builder {
     fn exchange(&mut self, req: &Request, out: &mut Snapshot) -> bool {
         if self.retry.is_some_and(|t| Instant::now() < t) {
@@ -477,6 +507,27 @@ pub extern "C" fn game_builder_pads_remote() -> c_int {
         REMOTE.store(s, Ordering::Release);
     }
     c_int::from(s == 2)
+}
+
+/// game/game.h `game_builder_switch2`: a command of the Switch 2 Pro Controller's NFC reader (host/nn_nfp.c), asked
+/// of the builder, which holds the controller (build_core::switch2): the answer's length in `inp` (at most `cap`), -2
+/// no controller, -1 refused or no answer. Any thread.
+///
+/// # Safety
+/// `out` holds `n` bytes and `inp` has room for `cap` (either may be null when its count is 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_builder_switch2(out: *const u8, n: usize, inp: *mut u8, cap: usize) -> c_int {
+    if (out.is_null() && n > 0) || (inp.is_null() && cap > 0) || n > 64 {
+        return -1;
+    }
+    // SAFETY: the caller's buffers, of the counts given.
+    let (cmd, into) = unsafe {
+        (
+            if n == 0 { &[][..] } else { core::slice::from_raw_parts(out, n) },
+            if cap == 0 { &mut [][..] } else { core::slice::from_raw_parts_mut(inp, cap) },
+        )
+    };
+    client().x.switch2(cmd, into)
 }
 
 /// game/game.h `game_builder_pads_update`: the poll. The poll thread alone, as every pad call below.
@@ -924,6 +975,36 @@ mod tests {
         assert_eq!((got.count, got.pads[7].id), (8, 8));
         assert!(!x.exchange(&Request { version: 1, ..Request::default() }, &mut got));
         assert!(!x.conn.is_open() && x.retry.is_some(), "dropped, and not made again for a second");
+        server.join().unwrap();
+    }
+
+    /// The Switch 2 reader's command asked of a scripted builder: its answer, "no controller", a refusal.
+    #[cfg(unix)]
+    #[test]
+    fn the_switch_2_reader_s_command_is_asked_of_the_builder() {
+        use super::super::slots::SWITCH2;
+        // (the connection already greeted: an open one is taken as it is)
+        let (conn, b) = super::super::slots::tests::pair();
+        let mut x = Builder { conn, retry: None, warned: false };
+        let cmd = [0x01u8, 0x91, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00];
+        let server = std::thread::spawn(move || {
+            let mut buf = vec![0u8; super::super::frame::RECV_CAP];
+            let mut next = |b: &std::os::unix::net::UnixDatagram| {
+                let n = b.recv(&mut buf).unwrap();
+                let f = super::super::frame::parse(&buf[..n], false, false).unwrap();
+                (f.ty, f.payload.to_vec())
+            };
+            for (r, data) in [(0, vec![0x01, 0x91, 0x01, 0x05, 9]), (5, vec![1]), (2, vec![])] {
+                let (ty, p) = next(&b);
+                assert_eq!((ty, p.as_slice()), (SWITCH2, &cmd[..]), "the command as the reader asked it");
+                b.send(&super::super::slots::tests::reply(SWITCH2, r, &data)).unwrap();
+            }
+        });
+        let mut into = [0u8; 64];
+        assert_eq!(x.switch2(&cmd, &mut into), 5);
+        assert_eq!(&into[..5], &[0x01, 0x91, 0x01, 0x05, 9]);
+        assert_eq!(x.switch2(&cmd, &mut into), -2, "no controller");
+        assert_eq!(x.switch2(&cmd, &mut into), -1, "refused");
         server.join().unwrap();
     }
 }

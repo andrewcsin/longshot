@@ -243,6 +243,29 @@ pub const USER_SUBDIRS: [&str; 9] =
     ["save", "save-work", "temp", "cache", "nfc", "recordings", "logs", "modcache", "modstore"];
 /// Of [`GAME_SUBDIRS`], those an organized game folder keeps in `diagnostics/`.
 pub const DIAGNOSTICS: [&str; 3] = ["logs", "perf_pending", "perf_sent"];
+/// The diagnostic switches that name a folder the game writes in (made first), roots written on both systems when the
+/// folder is narrow (never the home, a drive's or the system's root, a system folder, nor at or above the game folder).
+pub const SWITCH_DIRS: [&str; 5] =
+    ["RX_VK_SHOTS", "HOS_PROFILE_DIR", "HOS_SHADER_DUMP", "RX_VK_DUMP", "RX_VK_HANG_DUMP"];
+/// The diagnostic switches that name a file the game writes: its folder a root written on both systems, as
+/// [`SWITCH_DIRS`]'.
+pub const SWITCH_FILES: [&str; 7] = [
+    "RX_VK_FRAME_LOG",
+    "RX_VK_FRAMELOG",
+    "HOS_SAMPLE_FILE",
+    "HOS_SAMPLE_ALL",
+    "HOS_AUDIO_DUMP",
+    "HOS_CHAIN",
+    "HOS_PRESENT_TRACE",
+];
+/// The builder's shader and pipeline caches' folder for the game it plays (build_driver::shaders::SHADER_CACHE_VAR:
+/// `<the builder's cache>/shaders/<translator stamp>/<driver>`, gpu/vk/vk_paths.h shader_cache_dir), a root written on
+/// both systems.
+pub const SHADER_CACHE: &str = "LONGSHOT_SHADER_CACHE";
+/// The single files the game writes whole in the user folder, roots on both systems (with their stand-ins,
+/// [`STAND_IN`]): the mods' items journal and the mouse's sensitivity (host/nn_hid.c, with `HOS_MOUSE_SENS`). None in
+/// the game folder: the game reads a `language.txt` a build from before left there and writes none (host/nn_applet.c).
+pub const USER_FILES: [&str; 2] = ["longshot_mod_items.txt", "mouse_sens.txt"];
 
 /// The roots, at most this many.
 pub const ROOTS_MAX: usize = 48;

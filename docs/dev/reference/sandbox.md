@@ -96,10 +96,11 @@ the same with `\`.
 | a launcher profile's `profile.json` and `trust.json` | read, each alone | the builder writes them (the channel's `set_mods`; [the trust file](#the-trust-file)), made first when missing. Nothing else of the profile is served |
 | the profile's `mods/`, each `LONGSHOT_DEV_MODS` folder, the mod store's `blobs/` and `versions/`, `--romfs`, the image (Linux: also `HOS_SYSTEM_MODS_DIR`) | read | |
 | your `.nup`, wherever it is | read, alone | the game reads its files in place from it ([the game files' index](../../../host/romfs_index.h) names it). On Windows it is also handed over open |
-| files written in place: the mods' items journal `longshot_mod_items.txt` in the user folder; on Linux `mouse_sens.txt` there; on Windows the game folder's `language.txt` (`config/language.txt` in an organized folder) | read and written whole, never removed | each with its stand-in `<file>.hosnew`, which the game writes and moves over it (`host/hos_atomic_file.h`, `files_rules` `STAND_IN`) |
+| files written in place, in the user folder: the mods' items journal `longshot_mod_items.txt` and `mouse_sens.txt` (`USER_FILES`) | read and written whole, never removed | each with its stand-in `<file>.hosnew`, which the game writes and moves over it (`host/hos_atomic_file.h`, `files_rules` `STAND_IN`). Not the game folder's `language.txt`: the game reads one a build from before left there, with the game folder, and writes none |
 | the renderer's shader store, which every game folder shares (`~/.cache/longshot/shaders`, `%LOCALAPPDATA%\Longshot\shaders`, or `LONGSHOT_SHADER_STORE` when it names a narrow folder) | write | made first |
+| the builder's shader caches for the game it plays (`LONGSHOT_SHADER_CACHE`: `<the builder's cache>/shaders/<translator stamp>/<driver>/`, [where things are](build.md#where-things-are)) | write | the prepared programs, the pipeline cache and its play files, the pipeline notes: so a second start compiles nothing (`files_rules` `SHADER_CACHE`) |
 | the NFC tags (`LONGSHOT_NFC_DIR`; `~/.local/share/longshot/nfc`, `%LOCALAPPDATA%\Longshot\nfc`) | write | |
-| Linux: the folders of diagnostic switches (`RX_VK_SHOTS`, `HOS_PROFILE_DIR`, `HOS_SHADER_DUMP`, `RX_VK_DUMP`, `RX_VK_HANG_DUMP`, and the folder of a file switch such as `RX_VK_FRAME_LOG`'s) | write | never the home, the root or a system folder; a player's `longshot_env.txt` names no path |
+| the folders of diagnostic switches (`RX_VK_SHOTS`, `HOS_PROFILE_DIR`, `HOS_SHADER_DUMP`, `RX_VK_DUMP`, `RX_VK_HANG_DUMP`, and the folder of a file switch such as `RX_VK_FRAME_LOG`'s: `files_rules` `SWITCH_DIRS`, `SWITCH_FILES`) | write | never the home, the root or a system folder; a player's `longshot_env.txt` names no path |
 
 No written root is at or above the game folder or holds the program's files, whatever named it (the log says
 `sandbox: not written: ...`): the game folder itself is written nowhere. A root inside a written one is none of its own.
@@ -329,7 +330,7 @@ the builder then trusts: each op holds what it is given to its own rule.
   profile the game folder's `settings/` stays written: its file is the game's own to write. The profile's
   `profile.json` is the builder's to write too (the channel's `set_mods`). The few files the game writes in place while
   it runs are roots of a file each, nothing made or removed beside them but their stand-in ([Files](#files)): the mods'
-  items journal (`longshot_mod_items.txt`, the items service), on Linux `mouse_sens.txt`, on Windows `language.txt`.
+  items journal (`longshot_mod_items.txt`, the items service) and `mouse_sens.txt`, in the user folder.
 - **The crash record** is the builder's ([crash window](crash-window.md#how-it-runs)): it hands every game a crash
   block (`LONGSHOT_CRASH_BLOCK`: Linux a memory file's descriptor; Windows a mapping and two events, in the confined
   game's handle list) that a crashing game fills with numbers and waits on, and reads the game's stacks and modules from

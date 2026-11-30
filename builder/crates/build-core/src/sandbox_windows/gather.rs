@@ -428,6 +428,14 @@ pub(crate) fn plan_for(cmd: &std::process::Command) -> Result<Plan, String> {
         Some(s) => whole(Some(s), &cwd),
         None => local.as_ref().map(|l| format!("{l}\\Longshot\\shaders")),
     };
+    let shader_cache = whole(env.get(crate::files_rules::SHADER_CACHE), &cwd);
+    // (the diagnostic switches' folders, and the folders of the files they name: the plan guards them as the store)
+    let mut switch_dirs: Vec<String> =
+        crate::files_rules::SWITCH_DIRS.iter().filter_map(|v| whole(env.get(v), &cwd)).collect();
+    for v in crate::files_rules::SWITCH_FILES {
+        let parent = whole(env.get(v), &cwd).and_then(|f| Some(f.rsplit_once('\\')?.0.to_owned()));
+        switch_dirs.extend(parent.filter(|d| !switch_dirs.contains(d)));
+    }
     let nfc_dir = match env.get("LONGSHOT_NFC_DIR") {
         Some(d) => whole(Some(d), &cwd),
         None => whole(Some(&format!("{}\\Longshot\\nfc", local.as_deref().unwrap_or("."))), &cwd),
@@ -456,6 +464,8 @@ pub(crate) fn plan_for(cmd: &std::process::Command) -> Result<Plan, String> {
         local_appdata: local.clone(),
         nfc_dir,
         shader_store,
+        shader_cache,
+        switch_dirs,
         dlss_dirs: [ngx, dlss].into_iter().flatten().filter(|d| is_dir(Some(d))).collect(),
         never: never_of(&env),
         record_dir: record.as_ref().map(|(_, d)| d.clone()),

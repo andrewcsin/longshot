@@ -1,5 +1,5 @@
 //! The game's broker ops the builder serves itself on the game's channel ([`crate::channel`]; docs/dev/reference/
-//! sandbox.md, "The broker"): the builder runs unconfined, as the player, so each op holds to a rule of its own and
+//! sandbox.md, "What the builder does for the game"): the builder runs unconfined, as the player, so each op holds to a rule of its own and
 //! nothing the game says widens it.
 //!
 //! - `open` `{"what": "<a link or a path>"}`: an https link under Longshot's pages or the stamp's `crash_issue=`

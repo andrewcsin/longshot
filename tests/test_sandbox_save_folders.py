@@ -102,6 +102,20 @@ def docs(folders):
           ", ".join(f + "/" for f in missing))
 
 
+def shared_lists():
+    """The diagnostic switches' folders, the builder's shader caches and the user folder's single files: one list in
+    files_rules for both systems, each read by both (Linux's gather, Windows' gather and plan)"""
+    linux = (ROOT / LINUX_RULES).read_text(encoding="utf-8")
+    win = (ROOT / WIN_PLAN).read_text(encoding="utf-8") + (ROOT / WIN_PLAN).with_name("gather.rs").read_text(encoding="utf-8")
+    rules = (ROOT / RULES).read_text(encoding="utf-8")
+    for name in ("SWITCH_DIRS", "SWITCH_FILES", "SHADER_CACHE", "USER_FILES"):
+        check(re.search(r"pub const %s\b" % name, rules), "%s has no %s" % (RULES, name))
+        for system, src in (("Linux", linux), ("Windows", win)):
+            check("files_rules::%s" % name in src, "%s does not take files_rules::%s: the systems' lists drift" % (system, name))
+    check('"language.txt"' not in rules.split("pub const USER_FILES")[1].split(";")[0],
+          "USER_FILES names language.txt: the game writes none")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.parse_args()
@@ -109,6 +123,7 @@ def main():
     save_dir_rules()
     roots(folders)
     docs(folders)
+    shared_lists()
     print("PASS: the sandbox grants the user folder's %s, every folder host/nn_fs.c and host/input_movie.c write there, on "
           "Linux and Windows (one list of roots), and the docs list them" % ", ".join(f + "/" for f in folders))
 

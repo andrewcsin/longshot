@@ -297,8 +297,8 @@ static void private_status(int abi) {
 }
 
 /* Left to the game, whether or not the builder confined its files (fs: the kernel says it did, at Landlock ABI abi):
-   mods' network routed to the builder, the session bus's address unset behind the private folders, and the seccomp filter, which a restart
-   has already (a network socket refused) */
+   mods' network routed to the builder, the session bus's address unset behind the private folders, and the seccomp filter
+   (a restart keeps the one the run before added, so a network socket refused already means it is in place) */
 static int builder_confined(int mode, int abi, const char *game, int fs) {
     (void)game;
 #ifdef HOS_HAS_NET_ENGINE

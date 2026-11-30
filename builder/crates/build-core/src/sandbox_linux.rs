@@ -809,15 +809,6 @@ fn prepare_file(path: &Path, text: &str) {
     }
 }
 
-fn writable_file(input: &mut Input, path: PathBuf) {
-    if !path.exists() {
-        return;
-    }
-    // (its stand-in, `<path>.hosnew`, which host/hos_atomic_file.h writes and moves over it, is the root's too:
-    // files_rules::STAND_IN)
-    input.writable_files.push(path);
-}
-
 /// A Vulkan JSON file's `library_path` (json_library).
 fn json_library(json: &Path) -> Option<Vec<u8>> {
     let text = std::fs::read(json).ok().filter(|t| t.len() <= 64 << 10)?;
@@ -1007,7 +998,7 @@ fn over_program(input: &Input, what: &str, p: &Path, notes: &mut Vec<String>) ->
 }
 
 fn diagnostic_dirs(input: &mut Input, env: &Env, cwd: &Path, notes: &mut Vec<String>) {
-    for d in ["RX_VK_SHOTS", "HOS_PROFILE_DIR", "HOS_SHADER_DUMP", "RX_VK_DUMP", "RX_VK_HANG_DUMP"] {
+    for d in crate::files_rules::SWITCH_DIRS {
         let Some(v) = whole(var(env, d), cwd) else { continue };
         if over_program(input, d, &v, notes) {
             continue;
@@ -1019,15 +1010,7 @@ fn diagnostic_dirs(input: &mut Input, env: &Env, cwd: &Path, notes: &mut Vec<Str
             notes.push(format!("sandbox: {d}={} is not given: the home, the root or a system folder", v.display()));
         }
     }
-    for f in [
-        "RX_VK_FRAME_LOG",
-        "RX_VK_FRAMELOG",
-        "HOS_SAMPLE_FILE",
-        "HOS_SAMPLE_ALL",
-        "HOS_AUDIO_DUMP",
-        "HOS_CHAIN",
-        "HOS_PRESENT_TRACE",
-    ] {
+    for f in crate::files_rules::SWITCH_FILES {
         let Some(v) = whole(var(env, f), cwd) else { continue };
         match v.parent().filter(|d| narrow(d, input.home.as_deref())) {
             Some(dir) if over_program(input, f, dir, notes) => {}
@@ -1176,11 +1159,6 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
             i.read_only.push(list);
         }
     }
-    if let Some(u) = i.user_dirs.first().cloned() {
-        let items = u.join("longshot_mod_items.txt");
-        prepare_file(&items, "");
-        writable_file(&mut i, items);
-    }
     // (the trust file, read alone: made first, so a restart can tell from it whether Landlock holds)
     if let Some(trust) = part("trust.json") {
         prepare_file(&trust, "{\n  \"mods\": []\n}\n");
@@ -1190,11 +1168,18 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
     }
     // (no language.txt: the game's language is the settings' game_language= (#2794), and the game writes no language.txt;
     // a leftover one from before is read with the game folder)
-    // (mouse_sens.txt a root whether or not it is there: the game writes it (host/nn_hid.c, with HOS_MOUSE_SENS) only
-    // when it was asked to, and an empty one made here would read as a sensitivity of 0 (its folder held, its name
-    // made by the stand-in's move))
+    // (the user folder's single files, files_rules::USER_FILES: the items journal made first; mouse_sens.txt a root
+    // whether or not it is there: the game writes it (host/nn_hid.c, with HOS_MOUSE_SENS) only when it was asked to,
+    // and an empty one made here would read as a sensitivity of 0 (its folder held, its name made by the stand-in's
+    // move))
     for u in &i.user_dirs {
-        i.writable_files.push(u.join("mouse_sens.txt"));
+        for name in crate::files_rules::USER_FILES {
+            let f = u.join(name);
+            if name == "longshot_mod_items.txt" {
+                prepare_file(&f, "");
+            }
+            i.writable_files.push(f);
+        }
     }
     // (every folder or file the environment names passes narrow(): never the root, the home or a system folder)
     let narrowed = |p: Option<PathBuf>| p.filter(|p| narrow(p, home.as_deref()));
@@ -1259,6 +1244,15 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
     {
         let _ = std::fs::create_dir_all(&store);
         i.shader_store = Some(store);
+    }
+    // (the builder's shader caches for the game it plays: written, as the store; a builder-owned variable, crate::env_own)
+    if let Some(cache) = whole(var(env, crate::files_rules::SHADER_CACHE), cwd) {
+        if !narrow(&cache, i.home.as_deref()) {
+            notes.push(format!("sandbox: LONGSHOT_SHADER_CACHE={} is not written: too wide", cache.display()));
+        } else if !over_program(&i, crate::files_rules::SHADER_CACHE, &cache, &mut notes) {
+            let _ = std::fs::create_dir_all(&cache);
+            i.writable.push(cache);
+        }
     }
     let mut vk = OsString::new();
     for v in VK_VARS {
@@ -1786,12 +1780,8 @@ mod tests {
             ],
             user_dirs: vec![p("/home/p/.local/share/longshot")],
             writable_files: vec![
-                p("/home/p/.local/share/longshot/longshot_options.ini"),
-                p(if organized {
-                    "/home/p/Games/Longshot/config/language.txt"
-                } else {
-                    "/home/p/Games/Longshot/language.txt"
-                }),
+                p("/home/p/.local/share/longshot/longshot_mod_items.txt"),
+                p("/home/p/.local/share/longshot/mouse_sens.txt"),
             ],
             read_only: vec![p("relative/ignored")],
             nup: Some(p("/home/p/Downloads/game.nup")),
@@ -1899,6 +1889,7 @@ mod tests {
         i.lib_write.push(PathBuf::from("/home/p/fossilize"));
         i.tmp = Some(PathBuf::from("/tmp/longshot-1000"));
         i.writable.push(PathBuf::from("/home/p/shots"));
+        i.writable.push(PathBuf::from("/home/p/.cache/longshot/longshot-builder/shaders/s1/nv"));
         let (all, dropped) = rules(&i, u64::MAX);
         assert_eq!(dropped, 0);
         let named = [
@@ -1940,10 +1931,12 @@ mod tests {
             assert_eq!(root(&format!("{game}/{sub}")), Some(Access::Write), "{sub}");
         }
         assert_eq!(
-            root(&format!("{game}/language.txt")),
+            root("/home/p/.local/share/longshot/mouse_sens.txt"),
             Some(Access::FileWrite),
             "written whole, its stand-in its own"
         );
+        assert_eq!(root("/home/p/.cache/longshot/longshot-builder/shaders/s1/nv"), Some(Access::Write), "the caches");
+        assert!(root(&format!("{game}/language.txt")).is_none(), "language.txt: the game writes none");
         assert!(root(&format!("{game}/bug-reports")).is_none(), "bug-reports/ the builder's");
         assert_eq!(root("/home/p/.local/share/longshot"), Some(Access::FileRead), "the user folder only listed");
         for sub in USER_SUBDIRS {
@@ -1962,11 +1955,10 @@ mod tests {
         paths.sort();
         paths.dedup();
         assert_eq!(paths.len(), roots.len(), "one root a path");
-        // (organized: the diagnostics in diagnostics/, language.txt in config/)
+        // (organized: the diagnostics in diagnostics/)
         let ro = served_roots(&input(false, false, false, true));
         let has = |p: &str| ro.iter().any(|(_, q, _)| q == Path::new(p));
         assert!(has(&format!("{game}/diagnostics/logs")) && !has(&format!("{game}/logs")));
-        assert!(has(&format!("{game}/config/language.txt")));
         // (the guard: no written root at or above the game folder, or holding the program's files, whatever named it)
         let mut w = input(false, false, false, false);
         w.writable.extend(["/home/p/Games/Longshot", "/home/p/Games", "/home/p"].map(PathBuf::from));
@@ -1981,7 +1973,7 @@ mod tests {
             wr.iter()
                 .all(|(a, p, _)| !matches!(a, Access::Write | Access::FileWrite) || !Path::new(game).starts_with(p))
         );
-        for inside in ["cache", "language.txt", "logs"] {
+        for inside in ["cache", "modcache", "logs"] {
             assert!(root(&format!("{game}/{inside}")).is_some(), "{inside}: kept");
         }
         assert_eq!(notes.len(), 4, "each dropped root said: {notes:?}");
@@ -2007,9 +1999,15 @@ mod tests {
         let mut env = Env::new();
         env.insert("HOME".into(), home.clone().into());
         env.insert("LONGSHOT_PROFILE".into(), profile.clone().into());
+        let cache = home.join(".cache/longshot/longshot-builder/shaders/s1/nv");
+        env.insert("LONGSHOT_SHADER_CACHE".into(), cache.clone().into());
         let (i, _) = gather(&env, &game.join("longshot-game-process"), &[], &game);
         let game = game.canonicalize().unwrap();
         assert_eq!(i.game_dir.as_deref(), Some(game.as_path()));
+        assert!(
+            cache.is_dir() && served_roots(&i).iter().any(|(a, p, _)| *a == Access::Write && *p == cache),
+            "the builder's shader caches (LONGSHOT_SHADER_CACHE) made and written"
+        );
         assert_eq!(i.user_dirs, vec![home.join(".local/share/longshot")]);
         assert!(home.join(".local/share/longshot/save").is_dir() && game.join("logs").is_dir());
         assert_eq!(i.save_dir.as_deref(), Some(profile.join("saves").as_path()));
@@ -2138,6 +2136,7 @@ mod tests {
         env.insert("LONGSHOT_NFC_DIR".into(), above.clone().into());
         env.insert("LONGSHOT_SHADER_STORE".into(), game.clone().into());
         env.insert("RX_VK_DUMP".into(), game.join("dumps").into());
+        env.insert("LONGSHOT_SHADER_CACHE".into(), above.clone().into());
         let (i, notes) = gather(&env, &game.join("longshot-game-process"), &[], &game);
         assert!(i.shader_store.is_none(), "the store at the game folder");
         let roots = served_roots(&i);
@@ -2149,7 +2148,14 @@ mod tests {
             );
         }
         assert!(roots.iter().any(|(a, p, _)| *a == Access::Write && *p == game.join("dumps")), "one below it kept");
-        for what in ["RX_VK_SHOTS", "HOS_PROFILE_DIR", "HOS_SAMPLE_FILE", "LONGSHOT_NFC_DIR", "LONGSHOT_SHADER_STORE"] {
+        for what in [
+            "RX_VK_SHOTS",
+            "HOS_PROFILE_DIR",
+            "HOS_SAMPLE_FILE",
+            "LONGSHOT_NFC_DIR",
+            "LONGSHOT_SHADER_STORE",
+            "LONGSHOT_SHADER_CACHE",
+        ] {
             assert!(notes.iter().any(|n| n.starts_with(&format!("sandbox: {what}="))), "{what} said");
         }
         let _ = std::fs::remove_dir_all(&root);

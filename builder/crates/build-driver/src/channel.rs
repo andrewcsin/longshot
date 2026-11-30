@@ -18,7 +18,8 @@
 //! The built-in ops: `hello`, `profile`, `set_mods`, `restart`, `cancel`, and the broker's `open`,
 //! `trust`, `perf_send`, `save_download` and `bug_report` ([`crate::game_ops`]), and `mods_watch` (the profile's `mods/` and
 //! `profile.json` watched for the game: `mods_changed` events, [`crate::mods_watch`]), `net_channel` ([`crate::net`])
-//! `reconnect` (the confined game's pads connection made again, or on Windows its files') and `settings_write` (the
+//! `reconnect` (the confined game's pads or files connection made again: Linux's slots,
+//! build_core::sandbox_linux::reconnect) and `settings_write` (the
 //! profile's settings file written for the game).
 //! Every other op is the hook's
 //! ([`crate::modhook::serve`], which also names them in `hello`'s `ops`). A request that is not one of those, or a name

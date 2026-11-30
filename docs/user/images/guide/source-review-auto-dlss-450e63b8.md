@@ -29,3 +29,10 @@ its fingerprint as it was.
 Rebased again onto `main` cb0a2763 (#2821 and #2819), with no conflict and no input of this image changed on both sides.
 The check then also reports `gpu/vk/device_policy.h`, which #2821 changes and this change does not; `main` cb0a2763
 reports it too, so it is also left as it was.
+
+Rebased again onto `main` 46291934 (#2183 merged, and #2833), where the record's conflicts were resolved from `main`'s
+version (#2183's record of `gpu/vk/device_policy.h`, `gpu/vk/vk_dlssg.h`, `gpu/vk/vk_internal.h` and `gpu/vk/vk_menu.h`,
+see [source-review-2183-cb0a2763.md](source-review-2183-cb0a2763.md)), with this change's own fingerprints replayed
+over it: `gpu/vk/vk_menu.h` stays recorded at this head, `main`'s file with this change's declaration and comment. No
+input of this image changed on both sides, and the check reports no `REVIEW REQUIRED` input for it, as on `main`. The
+review revision is now `sha256:533531d8...`.

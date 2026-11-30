@@ -329,7 +329,7 @@ static int switch2_connected(void) {
 }
 
 static int reader_cmd(uint8_t sub, const uint8_t *data, unsigned n, uint8_t *in, unsigned in_max) {
-    uint8_t out[40] = {0x01, 0x91, (uint8_t)(sub == 0x15 || sub == 0x0c ? 1 : 0), sub, 0x00, (uint8_t)n, 0x00, 0x00};
+    uint8_t out[40] = {0x01, 0x91, (uint8_t)(sub == 0x15 ? 1 : 0), sub, 0x00, (uint8_t)n, 0x00, 0x00};
     if (n > sizeof out - 8) return -1;
     if (n) memcpy(out + 8, data, n);
     const int got = game_builder_switch2(out, 8 + n, in, in_max);

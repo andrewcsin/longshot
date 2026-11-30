@@ -416,25 +416,32 @@ impl Builder {
 }
 
 impl Builder {
-    /// A Switch 2 Pro Controller NFC reader's command asked of the builder (build_core::switch2 `ask`): its answer's
-    /// bytes in `into`, their count; -2 no controller (or the builder serves no pads), -1 refused or no answer.
-    fn switch2(&mut self, cmd: &[u8], into: &mut [u8]) -> i32 {
-        if self.retry.is_some_and(|t| Instant::now() < t) || !self.connect() {
-            return -2;
+    /// One Switch 2 reader message to the builder (build_core::switch2 `Asker`), answered at once: a command (`OK`
+    /// when taken: 0), or, `payload` empty, its answer (its bytes in `into`, their count). -2 no controller (or none
+    /// asked), -3 the answer still worked out (or the last command), -1 refused, or the connection lost (then not
+    /// made again for a second).
+    fn switch2(&mut self, payload: &[u8], into: &mut [u8]) -> i32 {
+        if self.retry.is_some_and(|t| Instant::now() < t) {
+            return -1;
         }
-        let Some(to) = self.conn.payload_mut().get_mut(..cmd.len()) else { return -1 };
-        to.copy_from_slice(cmd);
+        if !self.connect() {
+            self.retry = Some(Instant::now() + Duration::from_secs(1));
+            return -1;
+        }
+        let Some(to) = self.conn.payload_mut().get_mut(..payload.len()) else { return -1 };
+        to.copy_from_slice(payload);
         #[cfg(windows)]
-        let reply = self.conn.transact(SWITCH2, cmd.len());
+        let reply = self.conn.transact(SWITCH2, payload.len());
         #[cfg(not(windows))]
-        let reply = self.conn.ask(SWITCH2, cmd.len(), 3000);
+        let reply = self.conn.ask(SWITCH2, payload.len(), 3000);
         match reply {
             Some((r, d)) if r == result::OK => {
                 let n = d.len().min(into.len());
                 into[..n].copy_from_slice(&d[..n]);
                 i32::try_from(n).unwrap_or(-1)
             }
-            Some((r, d)) if r == result::FAILED && d.first() == Some(&1) => -2,
+            Some((r, _)) if r == result::BUSY => -3,
+            Some((r, d)) if r == result::FAILED && matches!(d.first(), Some(1 | 3)) => -2,
             Some(_) => -1,
             None => {
                 self.conn.close();
@@ -442,6 +449,32 @@ impl Builder {
                 -1
             }
         }
+    }
+}
+
+/// A Switch 2 reader's command asked of the builder through `ask` (one message, its lock taken and let go each time,
+/// so the pads' polls go on between): the command sent, then its answer asked every 2 ms until it comes, 4 s at most.
+fn switch2_command(mut ask: impl FnMut(&[u8], &mut [u8]) -> i32, cmd: &[u8], into: &mut [u8]) -> i32 {
+    let mut sent = ask(cmd, &mut []);
+    let t = Instant::now();
+    while sent == -3 && t.elapsed() < Duration::from_secs(4) {
+        // (the last command's answer not yet taken: another reader's ask, or one given up on)
+        std::thread::sleep(Duration::from_millis(2));
+        let _ = ask(&[], &mut [0u8; 256]);
+        sent = ask(cmd, &mut []);
+    }
+    if sent < 0 {
+        return sent;
+    }
+    loop {
+        let got = ask(&[], into);
+        if got != -3 {
+            return got;
+        }
+        if t.elapsed() >= Duration::from_secs(4) {
+            return -1;
+        }
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -511,23 +544,27 @@ pub extern "C" fn game_builder_pads_remote() -> c_int {
 
 /// game/game.h `game_builder_switch2`: a command of the Switch 2 Pro Controller's NFC reader (host/nn_nfp.c), asked
 /// of the builder, which holds the controller (build_core::switch2): the answer's length in `inp` (at most `cap`), -2
-/// no controller, -1 refused or no answer. Any thread.
+/// no controller (or the builder serves no pads), -1 refused or no answer. Any thread but the pads' poll: it waits
+/// for the controller's answer, the pads' lock taken only for each message.
 ///
 /// # Safety
 /// `out` holds `n` bytes and `inp` has room for `cap` (either may be null when its count is 0).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn game_builder_switch2(out: *const u8, n: usize, inp: *mut u8, cap: usize) -> c_int {
-    if (out.is_null() && n > 0) || (inp.is_null() && cap > 0) || n > 64 {
+    if out.is_null() || (inp.is_null() && cap > 0) || !(8..=64).contains(&n) {
         return -1;
+    }
+    if game_builder_pads_remote() == 0 {
+        return -2;
     }
     // SAFETY: the caller's buffers, of the counts given.
     let (cmd, into) = unsafe {
         (
-            if n == 0 { &[][..] } else { core::slice::from_raw_parts(out, n) },
+            core::slice::from_raw_parts(out, n),
             if cap == 0 { &mut [][..] } else { core::slice::from_raw_parts_mut(inp, cap) },
         )
     };
-    client().x.switch2(cmd, into)
+    switch2_command(|p, into| client().x.switch2(p, into), cmd, into)
 }
 
 /// game/game.h `game_builder_pads_update`: the poll. The poll thread alone, as every pad call below.
@@ -994,17 +1031,40 @@ mod tests {
                 let f = super::super::frame::parse(&buf[..n], false, false).unwrap();
                 (f.ty, f.payload.to_vec())
             };
-            for (r, data) in [(0, vec![0x01, 0x91, 0x01, 0x05, 9]), (5, vec![1]), (2, vec![])] {
+            // (the command taken, its answer worked out once, then given; again, no controller; then a refusal)
+            let script: [(bool, i32, Vec<u8>); 6] = [
+                (true, 0, vec![]),
+                (false, 4, vec![]),
+                (false, 0, vec![0x01, 0x91, 0x01, 0x05, 9]),
+                (true, 0, vec![]),
+                (false, 5, vec![1]),
+                (true, 2, vec![]),
+            ];
+            for (i, (command, r, data)) in script.into_iter().enumerate() {
                 let (ty, p) = next(&b);
-                assert_eq!((ty, p.as_slice()), (SWITCH2, &cmd[..]), "the command as the reader asked it");
+                let want: &[u8] = if command { &cmd } else { &[] };
+                assert_eq!((ty, p.as_slice()), (SWITCH2, want), "message {i}");
                 b.send(&super::super::slots::tests::reply(SWITCH2, r, &data)).unwrap();
             }
         });
         let mut into = [0u8; 64];
-        assert_eq!(x.switch2(&cmd, &mut into), 5);
+        let messages = std::cell::Cell::new(0);
+        let mut ask = |p: &[u8], into: &mut [u8]| {
+            messages.set(messages.get() + 1);
+            x.switch2(p, into)
+        };
+        assert_eq!(switch2_command(&mut ask, &cmd, &mut into), 5);
         assert_eq!(&into[..5], &[0x01, 0x91, 0x01, 0x05, 9]);
-        assert_eq!(x.switch2(&cmd, &mut into), -2, "no controller");
-        assert_eq!(x.switch2(&cmd, &mut into), -1, "refused");
+        assert_eq!(messages.get(), 3, "one message a lock: the pads' polls go on between");
+        assert_eq!(switch2_command(&mut ask, &cmd, &mut into), -2, "no controller");
+        assert_eq!(switch2_command(&mut ask, &cmd, &mut into), -1, "refused");
         server.join().unwrap();
+    }
+    #[test]
+    fn no_pads_slot_no_switch_2_reconnect_storm() {
+        let mut x = Builder::new();
+        let cmd = [0x01u8, 0x91, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00];
+        assert_eq!(x.switch2(&cmd, &mut []), -1);
+        assert!(x.retry.is_some_and(|t| t > Instant::now()), "not made again for a second");
     }
 }

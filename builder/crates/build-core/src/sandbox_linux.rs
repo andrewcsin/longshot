@@ -200,7 +200,7 @@ pub fn pads_slot(cmd: &mut std::process::Command) -> Option<PadsSlot> {
         return None; // (the preparation runs no game)
     }
     let began = std::time::Instant::now();
-    let switches = crate::control::sdl_switches(cmd);
+    let switches = crate::control::pad_switches(cmd);
     let program_dir = Path::new(cmd.get_program()).parent().map(Path::to_path_buf);
     let (ours, theirs) = match seqpacket_pair() {
         Ok(p) => p,

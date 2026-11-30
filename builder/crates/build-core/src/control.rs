@@ -44,7 +44,7 @@ pub fn path_for(cmd: &std::process::Command) -> Option<std::path::PathBuf> {
 /// (`HOS_SWITCH2`, `HOS_SWITCH2_RUMBLE_TEST`: crate::switch2). Those the command sets (its file of switches' among
 /// them, [`crate::game_env::apply`]).
 #[must_use]
-pub fn sdl_switches(cmd: &std::process::Command) -> Vec<(String, String)> {
+pub fn pad_switches(cmd: &std::process::Command) -> Vec<(String, String)> {
     cmd.get_envs()
         .filter_map(|(k, v)| Some((k.to_str()?, v?.to_str()?)))
         .filter(|(k, _)| {

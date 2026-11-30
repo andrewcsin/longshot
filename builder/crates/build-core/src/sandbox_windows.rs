@@ -827,7 +827,7 @@ mod os {
                 crate::files_windows::Service::new(),
                 game,
                 cmd.get_program(),
-                crate::control::sdl_switches(cmd),
+                crate::control::pad_switches(cmd),
             );
             for (slot, (server, client)) in self.pairs.into_iter().enumerate() {
                 uninherit(&[client.as_raw_handle()]);
@@ -1437,7 +1437,7 @@ mod os {
             files,
             game.try_clone().map_err(|e| e.to_string())?,
             &program,
-            crate::control::sdl_switches(cmd),
+            crate::control::pad_switches(cmd),
         );
         for (slot, (server, client)) in pairs.into_iter().enumerate() {
             serving.serve(slot, server);
@@ -1514,7 +1514,7 @@ mod os {
             files: crate::files_windows::Service,
             game: OwnedHandle,
             program_dir: Option<std::path::PathBuf>,
-            sdl_switches: Vec<(String, String)>,
+            pad_switches: Vec<(String, String)>,
             made: [AtomicU32; SLOTS],
             began: std::time::Instant,
         }
@@ -1528,14 +1528,14 @@ mod os {
                 files: crate::files_windows::Service,
                 game: OwnedHandle,
                 program: &std::ffi::OsStr,
-                sdl_switches: Vec<(String, String)>,
+                pad_switches: Vec<(String, String)>,
             ) -> Arc<Self> {
                 let program_dir = std::path::Path::new(program).parent().map(std::path::Path::to_owned);
                 let s = Arc::new(Self {
                     files,
                     game,
                     program_dir,
-                    sdl_switches,
+                    pad_switches,
                     made: std::array::from_fn(|_| AtomicU32::new(0)),
                     began: std::time::Instant::now(),
                 });
@@ -1549,7 +1549,7 @@ mod os {
             }
 
             fn sdl(&self) -> &'static crate::pads::Sdl {
-                crate::pads::shared(self.program_dir.as_deref(), || self.sdl_switches.clone())
+                crate::pads::shared(self.program_dir.as_deref(), || self.pad_switches.clone())
             }
 
             /// `slot`'s server end served on a thread of its own.
@@ -1567,6 +1567,7 @@ mod os {
                 let mut buf = vec![0u8; frame::RECV_CAP];
                 let (mut first, mut dedicated) = (true, false);
                 let mut session: Option<crate::pads::Session<'static, crate::pads::Sdl>> = None;
+                let mut asker = crate::switch2::asker();
                 let reply = |pipe: &mut std::fs::File, ty: u16, r: i32, data: &[u8]| -> bool {
                     let mut payload = r.to_le_bytes().to_vec();
                     payload.extend_from_slice(&data[..data.len().min(frame::PAYLOAD_MAX - 4)]);
@@ -1601,9 +1602,10 @@ mod os {
                                 session.get_or_insert_with(|| crate::pads::Session::new(self.sdl())).serve(&p, ms);
                             reply(&mut pipe, ty, r, &data)
                         }
-                        // (the Switch 2 Pro Controller's NFC reader, its read-only commands: crate::switch2)
+                        // (the Switch 2 Pro Controller's NFC reader, its read-only commands, answered at once and
+                        // worked out off this thread: crate::switch2::Asker)
                         crate::switch2::T_SWITCH2 if dedicated => {
-                            let (r, data) = crate::switch2::ask_now(&p);
+                            let (r, data) = asker.serve(&p);
                             reply(&mut pipe, ty, r, &data)
                         }
                         T_FILE if slot == FILES => {

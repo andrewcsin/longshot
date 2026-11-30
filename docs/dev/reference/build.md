@@ -445,7 +445,7 @@ channel opens with `hello`:
 | Slot | What it carries | Linux | Windows |
 |---|---|---|---|
 | the channel | the JSON ops below (type 14) | `LONGSHOT_BUILDER_CHANNEL`, one `SOCK_SEQPACKET` socket | `LONGSHOT_BUILDER_CHANNEL`, two anonymous pipes |
-| pads | the controllers: a bounded snapshot each poll, motion and rumble commands (type 12, `build_core::pads`) | `LONGSHOT_PADS_FD`, a `SOCK_SEQPACKET` pair | the first of `LONGSHOT_BUILDER_PIPES`' two message-mode pipes (`PADS_SLOT`) |
+| pads | the controllers: a bounded snapshot each poll, motion and rumble commands (type 12, `build_core::pads`); the Switch 2 Pro Controller's NFC reader (type 15, `build_core::switch2`) | `LONGSHOT_PADS_FD`, a `SOCK_SEQPACKET` pair | the first of `LONGSHOT_BUILDER_PIPES`' two message-mode pipes (`PADS_SLOT`) |
 | files | the player's files opened under the roots (type 13, `build_core::files_rules`; [the files slot](sandbox.md#the-files-slot)) | `LONGSHOT_FILES_FD`, a `SOCK_SEQPACKET` pair, a descriptor beside an `OPEN`'s or `LIST`'s reply | the second pipe (`FILES_SLOT`), a handle duplicated into the game |
 
 A pads or files connection that dropped is made again by the channel's `reconnect`, at most 64 a slot a run. Of the sandbox's
@@ -460,7 +460,7 @@ window of the builder's own (`ui::Ui::confirm`, `BuilderCx::confirm`: Enter, Esc
 Every message is a frame of `build_core::frame`'s format (the game's side builds the same file: `builder_link.rs`'s
 `frame`): an 8-byte header (`u16` type, `u16` flags, `u32` the payload's length,
 little-endian), then at most 16 KiB. The channel takes one type, `BUILDER_JSON` (14; outside the types of the builder's
-other connections, 1 to 13, which refuse it): the game's requests plain, the builder's replies and events with the reply bit (`0x8000`). Its
+other connections, 1 to 13 and 15, which refuse it): the game's requests plain, the builder's replies and events with the reply bit (`0x8000`). Its
 payload is one JSON message (a line's text, with no newline). A message over 16 KiB goes as a run of frames, each but
 the last with the flag `MORE` (`0x0001`; no other flag is taken), joined up to 1 MiB. On Linux a frame is one
 datagram, and an fd may travel beside it (`SCM_RIGHTS`, at most one: `build_core::channel::send_with_fd` and

@@ -9,8 +9,8 @@
 //! u32 length  (the payload's, which must be exactly what follows)
 //! ```
 //!
-//! [`parse`] is `broker_frame_parse`'s rule (flags 0, a type the broker knows) and is held to its test vectors
-//! (the old C test's, kept here). The builder's channel carries [`BUILDER_JSON`] frames alone
+//! [`parse`] is the slots' rule, once `broker_frame_parse`'s (flags 0, a type 1 to [`TYPE_LAST`] or [`SWITCH2`]), and
+//! is held to its test vectors (the old C test's, kept here). The builder's channel carries [`BUILDER_JSON`] frames alone
 //! ([`parse_builder`]): the game's are requests, the builder's (replies and events alike) have [`REPLY`] set. Its
 //! payload is one JSON message, the text of a line without its newline. A message longer than [`PAYLOAD_MAX`] goes as
 //! a run of frames, each but the last with [`MORE`] set, their payloads joined ([`split`], [`Joiner`]), up to
@@ -24,7 +24,7 @@ pub const HEADER: usize = 8;
 pub const PAYLOAD_MAX: usize = 16 << 10;
 /// The reply bit of a type.
 pub const REPLY: u16 = 0x8000;
-/// The last type: [`parse`] knows 1 to it.
+/// The last of the slots' first run of types: [`parse`] takes 1 to it, and [`SWITCH2`].
 pub const TYPE_LAST: u16 = 13;
 /// The builder channel's frame type (host/builder_channel.h's `BC_JSON`): its payload is a JSON message. Outside the
 /// broker's types, which refuse it.

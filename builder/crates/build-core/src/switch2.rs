@@ -11,8 +11,9 @@
 //! SDL ([`Rumble`] plays them on the controller), and its Motion controls read its sensors.
 //!
 //! The bulk interface stays open for the controller's NFC reader: the game's reader (host/nn_nfp.c) asks its commands
-//! over the pads connection ([`ask`]), the reader's own read-only ones alone ([`reader_command`]): nothing is ever
-//! written to a tag, nor anything else sent to the controller from the game.
+//! over the pads connection, the reader's own read-only ones alone ([`reader_command`]), each answered off the pads'
+//! thread ([`Asker`], [`ask`]) so the polls never wait on the controller: nothing is ever written to a tag, nor anything
+//! else sent to the controller from the game.
 //!
 //! Windows only, and USB only: over Bluetooth the controller speaks a pairing and a link of Nintendo's own; on Linux
 //! the kernel and SDL have its driver. `HOS_SWITCH2=0` (the game's switches) turns it off, so a bridge program can have
@@ -199,16 +200,7 @@ pub const START: [&[u8]; 10] = [
 /// The controller started ([`START`]): whether every command could be sent (one not answered in time is no failure).
 pub fn start_controller(p: &impl Pipe) -> bool {
     let mut back = [0u8; 0x40];
-    START.iter().all(|c| command(p, c, &mut back).is_ok_or_timeout())
-}
-
-trait OkOrTimeout {
-    fn is_ok_or_timeout(&self) -> bool;
-}
-impl OkOrTimeout for Result<usize, Fail> {
-    fn is_ok_or_timeout(&self) -> bool {
-        !matches!(self, Err(Fail::Broken))
-    }
+    START.iter().all(|c| !matches!(command(p, c, &mut back), Err(Fail::Broken)))
 }
 
 /// The pad's state from one input report.
@@ -367,9 +359,9 @@ pub enum Play {
     Nothing,
     /// This output report written (a 40 ms timeout; [`Rumble::written`] told whether it was taken).
     Report(Vec<u8>),
-    /// One of the controller's own samples played (command 0x0A's subcommand 0x02: 1 a low buzz of about a second, 3 a
-    /// soft click, 0 silence).
-    Sample(u8),
+    /// The controller's own samples played, in order (command 0x0A's subcommand 0x02: 1 a low buzz of about a
+    /// second, 3 a soft click, 0 silence).
+    Samples(&'static [u8]),
 }
 
 /// The rumble, about every 12 ms while it plays and a few times when it stops. A controller can stop taking its
@@ -412,16 +404,18 @@ impl Rumble {
             if level == 0 {
                 if self.playing {
                     (self.playing, self.buzz_until) = (false, 0);
-                    return Play::Sample(0);
+                    return Play::Samples(&[0]);
                 }
             } else if level >= 0x2800 {
                 if now_ns >= self.buzz_until {
                     (self.buzz_until, self.playing) = (now_ns + 850_000_000, true);
-                    return Play::Sample(1);
+                    return Play::Samples(&[1]);
                 }
             } else if now_ns >= self.click_at {
+                // (a buzz still playing silenced first, as the old driver did)
+                let buzzing = self.playing && self.buzz_until != 0;
                 (self.click_at, self.playing, self.buzz_until) = (now_ns + 220_000_000, true, 0);
-                return Play::Sample(3);
+                return Play::Samples(if buzzing { &[0, 3] } else { &[3] });
             }
             return Play::Nothing;
         }
@@ -458,17 +452,107 @@ pub fn sample_command(id: u8) -> [u8; 12] {
     [0x0a, 0x91, 0x01, 0x02, 0x00, 0x04, 0x00, 0x00, id, 0x00, 0x00, 0x00]
 }
 
-/// Whether `cmd` is one of the NFC reader's commands the game may ask (command 0x01, its 8-byte header, at most 32
-/// bytes of data): 0x03 start looking, 0x04 stop, 0x05 the state, 0x06 read, 0x0c and 0x15 what was read. None writes to
-/// a tag or to the controller.
+/// Whether `cmd` is one of the NFC reader's commands the game may ask, as host/nn_nfp.c sends them: command 0x01, its
+/// 8-byte header (byte 2 is 1 for 0x15 and 0 otherwise, byte 5 the data's length, bytes 4, 6 and 7 zero), at most 32
+/// bytes of data; its subcommand 0x03 start looking, 0x04 stop, 0x05 the state, 0x06 read, or 0x15 what was read. None
+/// writes to a tag or to the controller.
 #[must_use]
 pub fn reader_command(cmd: &[u8]) -> bool {
     cmd.len() >= 8
         && cmd.len() <= 40
         && cmd[0] == 0x01
         && cmd[1] == 0x91
-        && matches!(cmd[3], 0x03 | 0x04 | 0x05 | 0x06 | 0x0c | 0x15)
+        && matches!(cmd[3], 0x03 | 0x04 | 0x05 | 0x06 | 0x15)
+        && cmd[2] == u8::from(cmd[3] == 0x15)
+        && cmd[4] == 0
+        && cmd[6] == 0
+        && cmd[7] == 0
         && usize::from(cmd[5]) == cmd.len() - 8
+}
+
+/// A reader command's answer worked out off the pads' thread, so a USB round trip (up to two seconds when the
+/// controller does not answer) never holds the pads' polls back. On the pads connection, a [`T_SWITCH2`] request is
+/// answered at once ([`Asker::serve`]): one with a command hands it to a worker of the connection's and says `OK`;
+/// an empty one asks for that command's answer: `BUSY` while it is worked out, then the answer ([`ask`]'s), once.
+pub struct Asker {
+    ask: std::sync::Arc<AskFn>,
+    to_worker: Option<std::sync::mpsc::Sender<Vec<u8>>>,
+    answer: std::sync::Arc<std::sync::Mutex<Answer>>,
+}
+
+/// How an [`Asker`] answers a command (as [`ask_now`]).
+type AskFn = dyn Fn(&[u8]) -> (i32, Vec<u8>) + Send + Sync;
+
+/// Where the connection's command is.
+enum Answer {
+    /// None asked (or its answer taken).
+    Idle,
+    /// Worked out now.
+    Pending,
+    /// Its answer, not yet taken.
+    Done(i32, Vec<u8>),
+}
+
+impl Asker {
+    /// An asker that answers through `ask` (the builder's: [`ask_now`]).
+    pub fn new(ask: impl Fn(&[u8]) -> (i32, Vec<u8>) + Send + Sync + 'static) -> Self {
+        Self {
+            ask: std::sync::Arc::new(ask),
+            to_worker: None,
+            answer: std::sync::Arc::new(std::sync::Mutex::new(Answer::Idle)),
+        }
+    }
+
+    /// A [`T_SWITCH2`] request's reply, at once: with a command, `OK` (handed to the worker), `POLICY` (not the
+    /// reader's) or `BUSY` (the last one still worked out); empty, `BUSY` while its answer is worked out, the answer,
+    /// or `FAILED` and `[3]` when none was asked.
+    pub fn serve(&mut self, p: &[u8]) -> (i32, Vec<u8>) {
+        use std::sync::PoisonError;
+        let mut a = self.answer.lock().unwrap_or_else(PoisonError::into_inner);
+        if p.is_empty() {
+            return match std::mem::replace(&mut *a, Answer::Idle) {
+                Answer::Idle => (result::FAILED, vec![3]),
+                Answer::Pending => {
+                    *a = Answer::Pending;
+                    (result::BUSY, Vec::new())
+                }
+                Answer::Done(r, d) => (r, d),
+            };
+        }
+        if !reader_command(p) {
+            return (result::POLICY, Vec::new());
+        }
+        if matches!(*a, Answer::Pending) {
+            return (result::BUSY, Vec::new());
+        }
+        if self.to_worker.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+            let (ask, answer) = (self.ask.clone(), self.answer.clone());
+            // (the worker ends with the connection: its sender dropped)
+            let spawned = std::thread::Builder::new().name("switch2-reader".into()).spawn(move || {
+                for cmd in rx {
+                    let (r, d) = ask(&cmd);
+                    *answer.lock().unwrap_or_else(PoisonError::into_inner) = Answer::Done(r, d);
+                }
+            });
+            if spawned.is_err() {
+                return (result::FAILED, vec![2]);
+            }
+            self.to_worker = Some(tx);
+        }
+        *a = Answer::Pending;
+        if self.to_worker.as_ref().is_none_or(|t| t.send(p.to_vec()).is_err()) {
+            *a = Answer::Idle;
+            return (result::FAILED, vec![2]);
+        }
+        (result::OK, Vec::new())
+    }
+}
+
+/// The builder's own asker: the controller it holds now ([`ask_now`]).
+#[must_use]
+pub fn asker() -> Asker {
+    Asker::new(ask_now)
 }
 
 /// The answer to a reader command the game asked over its pads connection ([`T_SWITCH2`]): `OK` and the controller's
@@ -507,16 +591,15 @@ impl Pipe for NoPipe {
     }
 }
 
-/// Whether the game's switches turn the driver on (`HOS_SWITCH2`, on unless 0) and the rumble test
-/// (`HOS_SWITCH2_RUMBLE_TEST`).
+/// Whether the game's switches turn the driver on (`HOS_SWITCH2`, on when unset) and the rumble test
+/// (`HOS_SWITCH2_RUMBLE_TEST`), read as every switch is ([`crate::switch`]: set empty is off; a value it does not
+/// know, the default).
 #[must_use]
 pub fn switches(game: &[(String, String)]) -> (bool, bool) {
-    let get = |k: &str| game.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-    let on = |v: Option<&str>, default: bool| match v.map(str::trim) {
-        None | Some("") => default,
-        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"),
+    let on = |k: &str, default: bool| {
+        game.iter().find(|(n, _)| n == k).map_or(default, |(_, v)| crate::switch(v).unwrap_or(default))
     };
-    (on(get("HOS_SWITCH2"), true), on(get("HOS_SWITCH2_RUMBLE_TEST"), false))
+    (on("HOS_SWITCH2", true), on("HOS_SWITCH2_RUMBLE_TEST", false))
 }
 
 #[cfg(windows)]
@@ -603,25 +686,15 @@ mod os {
         }
     }
 
-    /// A command under the interface's lock.
-    struct Locked<'a>(&'a Usb);
-    impl Pipe for Locked<'_> {
-        fn write(&self, out: &[u8]) -> bool {
-            self.0.write(out)
-        }
-        fn read(&self, buf: &mut [u8]) -> Result<usize, Fail> {
-            self.0.read(buf)
-        }
-    }
-
     /// The controller held now: its vendor interface, for the reader's commands.
     static NOW: Mutex<Option<Arc<Usb>>> = Mutex::new(None);
 
     /// A reader command from the game ([`super::ask`]) to the controller held now.
     pub fn ask(cmd: &[u8]) -> (i32, Vec<u8>) {
         let usb = NOW.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let guard = usb.as_ref().map(|u| (u.lock.lock().unwrap_or_else(PoisonError::into_inner), Locked(u)));
-        super::ask(guard.as_ref().map(|(_, l)| l), cmd)
+        // (one command and its answer at a time: the interface's lock held across both)
+        let _held = usb.as_ref().map(|u| u.lock.lock().unwrap_or_else(PoisonError::into_inner));
+        super::ask(usb.as_deref(), cmd)
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -907,33 +980,59 @@ mod os {
     }
 
     /// An overlapped transfer on `h` waited for `ms` at most, cancelled past it: Ok(bytes) or Err(true: timed out).
-    fn overlapped(h: HANDLE, ms: u32, start: impl FnOnce(*mut OVERLAPPED, &mut u32) -> i32) -> Result<usize, bool> {
-        // SAFETY: a new manual-reset event, closed below.
-        let ev = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
-        // SAFETY: a zeroed OVERLAPPED with its event.
-        let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
-        ov.hEvent = ev;
-        let mut got = 0u32;
-        // SAFETY: the event is ours.
-        unsafe { ResetEvent(ev) };
-        let r = if start(&mut ov, &mut got) != 0 {
-            Ok(got as usize)
-        } else if unsafe { GetLastError() } != ERROR_IO_PENDING {
-            Err(false)
-        } else if unsafe { WaitForSingleObject(ev, ms) } == WAIT_OBJECT_0 {
-            // SAFETY: the transfer done; ov and got live here.
-            if unsafe { GetOverlappedResult(h, &ov, &mut got, 0) } != 0 { Ok(got as usize) } else { Err(false) }
-        } else {
-            // SAFETY: the transfer cancelled and waited for, so ov outlives it.
-            unsafe {
-                CancelIoEx(h, &ov);
-                GetOverlappedResult(h, &ov, &mut got, 1);
+    /// A thread's event for its transfers, made once and closed when the thread ends.
+    struct Event(HANDLE);
+    impl Event {
+        fn new() -> Self {
+            // SAFETY: a new manual-reset event, unnamed, closed on drop.
+            Self(unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) })
+        }
+    }
+    impl Drop for Event {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: the event made by new, closed once.
+                unsafe { CloseHandle(self.0) };
             }
-            Err(true)
-        };
-        // SAFETY: the event made above.
-        unsafe { CloseHandle(ev) };
-        r
+        }
+    }
+
+    /// An overlapped transfer on `h` (its event `ev`) waited for `ms` at most, cancelled past it: Ok(bytes) or
+    /// Err(true: timed out).
+    fn overlapped(
+        h: HANDLE,
+        ev: &Event,
+        ms: u32,
+        start: impl FnOnce(*mut OVERLAPPED, &mut u32) -> i32,
+    ) -> Result<usize, bool> {
+        // SAFETY: a zeroed OVERLAPPED is a valid start; its event set below.
+        let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+        ov.hEvent = ev.0;
+        let mut got = 0u32;
+        // SAFETY: the thread's own event, no transfer of this thread's pending on it.
+        unsafe { ResetEvent(ev.0) };
+        if start(&mut ov, &mut got) != 0 {
+            return Ok(got as usize);
+        }
+        // SAFETY: plain call.
+        if unsafe { GetLastError() } != ERROR_IO_PENDING {
+            return Err(false);
+        }
+        // SAFETY: the event this transfer signals when done.
+        if unsafe { WaitForSingleObject(ev.0, ms) } == WAIT_OBJECT_0 {
+            // SAFETY: the transfer done; ov and got live here.
+            return if unsafe { GetOverlappedResult(h, &ov, &mut got, 0) } != 0 {
+                Ok(got as usize)
+            } else {
+                Err(false)
+            };
+        }
+        // SAFETY: the transfer cancelled and waited for (bWait), so ov and the buffer outlive it.
+        unsafe {
+            CancelIoEx(h, &ov);
+            GetOverlappedResult(h, &ov, &mut got, 1);
+        }
+        Err(true)
     }
 
     /// What the rumble thread and the SDL callbacks share.
@@ -961,12 +1060,19 @@ mod os {
         true
     }
 
-    /// The driver started once, when the builder's SDL3 is (crate::pads::shared): its controller thread and its
-    /// rumble thread, unless `HOS_SWITCH2=0`.
+    /// The driver started once, when the builder's SDL3 is loaded (crate::pads::shared): its controller thread and
+    /// its rumble thread, unless `HOS_SWITCH2=0`, or the SDL3 found lacks the gamepads' calls or the virtual
+    /// joysticks' (the controller would be taken from a bridge program and given to no one).
     pub fn start(sdl: &'static crate::pads::Sdl, game_switches: &[(String, String)]) {
         static STARTED: AtomicBool = AtomicBool::new(false);
         let (on, test) = super::switches(game_switches);
-        if !on || STARTED.swap(true, Ordering::SeqCst) {
+        if !on || !sdl.has_virtual_pads() {
+            if on {
+                tracing::info!("switch2: the builder's SDL3 has no virtual joysticks: no Switch 2 Pro over USB");
+            }
+            return;
+        }
+        if STARTED.swap(true, Ordering::SeqCst) {
             return;
         }
         let hid_now: Arc<Mutex<Option<Arc<Hid>>>> = Arc::new(Mutex::new(None));
@@ -983,37 +1089,42 @@ mod os {
 
     fn main(sdl: &'static crate::pads::Sdl, hid_now: &Mutex<Option<Arc<Hid>>>, generation: &AtomicU32, test: bool) {
         let mut told_busy = false;
+        let ev = Event::new();
         loop {
+            // (the controller taken only once its pad can be given: the builder's SDL started, by the pads' first
+            // session)
+            while !sdl.started_ok() {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
             let Some((usb, hid, cal)) = open(&mut told_busy) else {
                 std::thread::sleep(std::time::Duration::from_secs(2));
                 continue;
             };
-            // (the builder's SDL started: the pads' first session starts it)
-            let pad = loop {
-                if let Some(p) = sdl.virtual_pad(
-                    super::VID,
-                    super::PID_PRO,
-                    c"Nintendo Switch 2 Pro Controller",
-                    super::button::COUNT,
-                    super::AXES,
-                    v_rumble,
-                    v_sensors,
-                ) {
-                    break p;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(500));
+            let Some(pad) = sdl.virtual_pad(
+                super::VID,
+                super::PID_PRO,
+                c"Nintendo Switch 2 Pro Controller",
+                super::button::COUNT,
+                super::AXES,
+                v_rumble,
+                v_sensors,
+            ) else {
+                tracing::warn!("switch2: SDL3 did not take the controller's virtual pad: the controller let go");
+                drop((usb, hid));
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                continue;
             };
             let hid = Arc::new(hid);
+            generation.fetch_add(1, Ordering::SeqCst); // (before the rumble thread sees the new controller)
             *NOW.lock().unwrap_or_else(PoisonError::into_inner) = Some(usb.clone());
             *hid_now.lock().unwrap_or_else(PoisonError::into_inner) = Some(hid.clone());
-            generation.fetch_add(1, Ordering::SeqCst);
             let mut buf = vec![0u8; hid.in_len.clamp(64, 256)];
             let (mut silent, mut told) = (0, false);
             let mut rumble_test = test.then(RumbleTest::default);
             let why = loop {
                 let len = buf.len().min(hid.in_len.max(1));
                 // SAFETY: the handle is open; buf and the OVERLAPPED live until the transfer is done or cancelled.
-                let r = overlapped(hid.h, 1000, |ov, got| unsafe {
+                let r = overlapped(hid.h, &ev, 1000, |ov, got| unsafe {
                     ReadFile(hid.h, buf.as_mut_ptr(), len as u32, got, ov)
                 });
                 let n = match r {
@@ -1064,6 +1175,7 @@ mod os {
     fn rumble(hid_now: &Mutex<Option<Arc<Hid>>>, generation: &AtomicU32) {
         let mut r = Rumble::new();
         let mut seen = u32::MAX;
+        let ev = Event::new();
         loop {
             std::thread::sleep(std::time::Duration::from_millis(12));
             let Some(hid) = hid_now.lock().unwrap_or_else(PoisonError::into_inner).clone() else { continue };
@@ -1075,12 +1187,14 @@ mod os {
             let changed = SHARED.changed.swap(false, Ordering::Relaxed);
             match r.tick(now_ns(), lo, hi, changed, hid.out_len.max(1)) {
                 Play::Nothing => {}
-                Play::Sample(id) => {
-                    let _ = ask_raw(&super::sample_command(id));
+                Play::Samples(ids) => {
+                    for &id in ids {
+                        let _ = ask_raw(&super::sample_command(id));
+                    }
                 }
                 Play::Report(out) => {
                     // SAFETY: the handle is open; out and the OVERLAPPED live until done or cancelled.
-                    let taken = overlapped(hid.h, 40, |ov, got| unsafe {
+                    let taken = overlapped(hid.h, &ev, 40, |ov, got| unsafe {
                         WriteFile(hid.h, out.as_ptr(), out.len() as u32, got, ov)
                     })
                     .is_ok();
@@ -1250,11 +1364,17 @@ mod tests {
         // (three writes refused in a row: the samples from then on, said once)
         assert!(!r.written(false) && !r.written(false) && r.written(false) && !r.written(false));
         assert!(r.stuck());
-        assert_eq!(r.tick(1_000, 0xffff, 0, true, 64), Play::Sample(1), "a strong rumble: the buzz");
+        assert_eq!(r.tick(1_000, 0xffff, 0, true, 64), Play::Samples(&[1]), "a strong rumble: the buzz");
         assert_eq!(r.tick(2_000, 0xffff, 0, false, 64), Play::Nothing, "not again before it ends");
-        assert_eq!(r.tick(900_000_000, 0xffff, 0, false, 64), Play::Sample(1));
-        assert_eq!(r.tick(900_000_001, 0, 0, true, 64), Play::Sample(0), "stopped: silence");
-        assert_eq!(r.tick(900_000_002, 0x1000, 0, true, 64), Play::Sample(3), "a weak one: the click");
+        assert_eq!(r.tick(900_000_000, 0xffff, 0, false, 64), Play::Samples(&[1]));
+        assert_eq!(
+            r.tick(900_000_001, 0x1000, 0, true, 64),
+            Play::Samples(&[0, 3]),
+            "weaker: the buzz silenced, a click"
+        );
+        assert_eq!(r.tick(900_000_002, 0, 0, true, 64), Play::Samples(&[0]), "stopped: silence");
+        assert_eq!(r.tick(900_000_003, 0x1000, 0, true, 64), Play::Nothing, "a click not again within 220 ms");
+        assert_eq!(r.tick(1_200_000_002, 0x1000, 0, false, 64), Play::Samples(&[3]), "a weak one: the click alone");
         assert_eq!(sample_command(3)[8], 3);
         // (the test's: rest, then rumble, then off and the line)
         let mut t = RumbleTest::default();
@@ -1274,6 +1394,20 @@ mod tests {
         assert!(reader_command(&state));
         let look = [0x01, 0x91, 0x00, 0x03, 0x00, 0x05, 0x00, 0x00, 0x00, 0xe8, 0x03, 0x2c, 0x01];
         assert!(reader_command(&look));
+        assert!(
+            reader_command(&[0x01, 0x91, 0x01, 0x15, 0x00, 0x02, 0x00, 0x00, 0x3c, 0x00]),
+            "what was read: byte 2 is 1"
+        );
+        for bad in [
+            &[0x01, 0x91, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x00][..], // (a start-up command, not the reader's)
+            &[0x01, 0x91, 0x01, 0x05, 0x00, 0x00, 0x00, 0x00],     // (byte 2 set on another than 0x15)
+            &[0x01, 0x91, 0x00, 0x15, 0x00, 0x00, 0x00, 0x00],     // (0x15 without its 1)
+            &[0x01, 0x91, 0x00, 0x05, 0x01, 0x00, 0x00, 0x00],     // (byte 4)
+            &[0x01, 0x91, 0x00, 0x05, 0x00, 0x00, 0x01, 0x00],     // (byte 6)
+            &[0x01, 0x91, 0x00, 0x05, 0x00, 0x00, 0x00, 0x01],     // (byte 7)
+        ] {
+            assert!(!reader_command(bad), "{bad:02x?}");
+        }
         for bad in [
             &[0x02, 0x91, 0x00, 0x01, 0x00, 0x08, 0x00, 0x00][..], // (a flash read)
             &[0x01, 0x91, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00],     // (a subcommand not the reader's)
@@ -1291,6 +1425,35 @@ mod tests {
         assert_eq!(f.written.borrow().as_slice(), &[state.to_vec(), state.to_vec()], "sent as asked");
         #[cfg(not(windows))]
         assert_eq!(ask_now(&state), (result::FAILED, vec![1]), "no driver here: no controller");
+    }
+
+    #[test]
+    fn the_asker_answers_at_once_and_its_worker_answers_later() {
+        let state = [0x01, 0x91, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00];
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let go = std::sync::Mutex::new(go_rx);
+        let mut a = Asker::new(move |cmd| {
+            // (a slow controller: answers when the test says)
+            let _ = go.lock().unwrap().recv();
+            (result::OK, cmd[..4].to_vec())
+        });
+        assert_eq!(a.serve(&[]), (result::FAILED, vec![3]), "none asked");
+        assert_eq!(a.serve(&[0x02, 0x91, 0, 0x01, 0, 0, 0, 0]).0, result::POLICY, "not the reader's");
+        assert_eq!(a.serve(&state), (result::OK, vec![]), "taken, at once");
+        assert_eq!(a.serve(&[]).0, result::BUSY, "worked out");
+        assert_eq!(a.serve(&state).0, result::BUSY, "one at a time");
+        go_tx.send(()).unwrap();
+        let t = std::time::Instant::now();
+        let answer = loop {
+            let (r, d) = a.serve(&[]);
+            if r != result::BUSY {
+                break (r, d);
+            }
+            assert!(t.elapsed().as_secs() < 5, "the worker answers");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        assert_eq!(answer, (result::OK, state[..4].to_vec()));
+        assert_eq!(a.serve(&[]), (result::FAILED, vec![3]), "the answer taken once");
     }
 
     #[test]

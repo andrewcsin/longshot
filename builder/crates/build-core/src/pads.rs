@@ -410,9 +410,13 @@ pub fn shared(fallback: Option<&std::path::Path>, switches: impl FnOnce() -> Vec
         game = Some(s.clone());
         Sdl::load(fallback, s)
     });
-    // (the Switch 2 Pro Controller over USB, the builder's own driver: crate::switch2)
+    // (the Switch 2 Pro Controller over USB, the builder's own driver: crate::switch2, which gives it to this SDL3
+    // as a virtual pad, so only with one that has the gamepads' and the virtual joysticks' calls)
     #[cfg(windows)]
-    if let Some(g) = game {
+    if let Some(g) = game
+        && sdl.available()
+        && sdl.has_virtual_pads()
+    {
         crate::switch2::start_driver(sdl, &g);
     }
     #[cfg(not(windows))]
@@ -423,10 +427,16 @@ pub fn shared(fallback: Option<&std::path::Path>, switches: impl FnOnce() -> Vec
 /// One pads connection served until its peer goes (Linux's, a `SOCK_SEQPACKET` socket: one message a read and a
 /// write): its first message the pads' greeting (`HELLO` with `PADS`), every one after a `PADS`
 /// request; anything else ends it. `began` the clock of the device scans.
-pub fn serve_connection<C: std::io::Read + std::io::Write, D: Devices>(
+pub fn serve_connection<C: std::io::Read + std::io::Write, D: Devices>(conn: C, dev: &D, began: std::time::Instant) {
+    serve_connection_with(conn, dev, began, &mut crate::switch2::asker());
+}
+
+/// [`serve_connection`] with the Switch 2 reader's commands answered by `asker` (off this thread).
+pub fn serve_connection_with<C: std::io::Read + std::io::Write, D: Devices>(
     mut conn: C,
     dev: &D,
     began: std::time::Instant,
+    asker: &mut crate::switch2::Asker,
 ) {
     use crate::files_rules::result;
     use crate::frame;
@@ -463,9 +473,10 @@ pub fn serve_connection<C: std::io::Read + std::io::Write, D: Devices>(
                 let (r, d) = session.get_or_insert_with(|| Session::new(dev)).serve(f.payload, ms);
                 (r, d, false)
             }
-            // (the Switch 2 Pro Controller's NFC reader, its read-only commands: crate::switch2)
+            // (the Switch 2 Pro Controller's NFC reader, its read-only commands, answered at once and worked out off
+            // this thread: crate::switch2::Asker)
             (crate::switch2::T_SWITCH2, true) if served => {
-                let (r, d) = crate::switch2::ask_now(f.payload);
+                let (r, d) = asker.serve(f.payload);
                 (r, d, false)
             }
             _ => (result::POLICY, Vec::new(), true),
@@ -773,7 +784,7 @@ mod sdl {
             sensors: extern "C" fn(*mut c_void, bool) -> bool,
         ) -> Option<VirtualPad> {
             let v = self.virt.as_ref()?;
-            if self.started.get() != Some(&true) {
+            if !self.started_ok() {
                 return None;
             }
             static SENSORS: [SensorDesc; 2] = [SensorDesc { ty: 1, rate: 250.0 }, SensorDesc { ty: 2, rate: 250.0 }];
@@ -839,7 +850,7 @@ mod sdl {
 
     impl Sdl {
         /// SDL3 found and its calls looked up (`None` inside when it is not there or lacks one); `switches` the
-        /// game's `SDL_*` ones (crate::control::sdl_switches), set as hints when it starts, over the builder's own.
+        /// game's `SDL_*` ones (crate::control::pad_switches), set as hints when it starts, over the builder's own.
         pub fn load(fallback: Option<&std::path::Path>, switches: Vec<(String, String)>) -> Self {
             let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_owned));
             let mut at: Vec<std::path::PathBuf> =
@@ -869,6 +880,18 @@ mod sdl {
         #[must_use]
         pub fn available(&self) -> bool {
             self.calls.is_some()
+        }
+
+        /// Whether this SDL3 has the gamepads' calls and the virtual joysticks' ([`Sdl::virtual_pad`]).
+        #[must_use]
+        pub fn has_virtual_pads(&self) -> bool {
+            self.calls.is_some() && self.virt.is_some()
+        }
+
+        /// Whether SDL3's gamepads were started, and started well (the pads' first session starts them).
+        #[must_use]
+        pub fn started_ok(&self) -> bool {
+            self.started.get() == Some(&true)
         }
 
         fn hint(&self, name: &str, value: &str, over: bool) {
@@ -1307,6 +1330,35 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_switch_2_answer_does_not_hold_the_pads_back() {
+        let _one = serial();
+        let fake = Fake::default();
+        fake.present.borrow_mut().push(0);
+        let msg = |ty: u16, p: &[u8]| crate::frame::put(ty, 0, p).unwrap();
+        let mut hello = 1u32.to_le_bytes().to_vec();
+        hello.extend_from_slice(&12u32.to_le_bytes());
+        let result = |m: &Vec<u8>| i32::from_le_bytes(m[8..12].try_into().unwrap());
+        let state = [0x01, 0x91, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00];
+        let t2 = crate::switch2::T_SWITCH2;
+        // (a controller that takes two seconds to answer)
+        let mut asker = crate::switch2::Asker::new(|_| {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            (OK, vec![9])
+        });
+        let mut c = Messages {
+            to_read: [msg(1, &hello), msg(t2, &state), msg(12, &Request::default().put()), msg(t2, &[])].into(),
+            written: Vec::new(),
+        };
+        let t = std::time::Instant::now();
+        serve_connection_with(&mut c, &fake, std::time::Instant::now(), &mut asker);
+        assert!(t.elapsed() < std::time::Duration::from_millis(1500), "served in {:?}", t.elapsed());
+        assert_eq!(c.written.len(), 4);
+        assert_eq!(result(&c.written[1]), OK, "the command taken");
+        assert_eq!(result(&c.written[2]), OK, "the pads' snapshot, not behind the controller's answer");
+        assert_eq!(result(&c.written[3]), crate::files_rules::result::BUSY, "its answer still worked out");
+    }
+
+    #[test]
     fn the_switch_2_reader_s_commands_are_answered_on_the_pads_connection_and_nothing_else() {
         let _one = serial();
         let fake = Fake::default();
@@ -1323,10 +1375,10 @@ mod tests {
         };
         serve_connection(&mut c, &fake, std::time::Instant::now());
         assert_eq!(c.written.len(), 3);
-        let (ty, _) = (u16::from_le_bytes(c.written[1][..2].try_into().unwrap()), 0);
+        let ty = u16::from_le_bytes(c.written[1][..2].try_into().unwrap());
         assert_eq!(ty & !crate::frame::REPLY, crate::switch2::T_SWITCH2, "answered as the reader's");
-        // (no controller here: said so, the game's "no controller"; a command not the reader's refused)
-        assert_eq!((result(&c.written[1]), c.written[1][12]), (crate::files_rules::result::FAILED, 1));
+        // (taken at once, to be worked out off this thread; a command not the reader's refused)
+        assert_eq!((result(&c.written[1]), c.written[1].len()), (OK, 12));
         assert_eq!(result(&c.written[2]), crate::files_rules::result::POLICY);
         // (before the greeting, or without the builder's pads: refused)
         let none = Fake { no_sdl: true, ..Fake::default() };

@@ -369,7 +369,14 @@ the builder then trusts: each op holds what it is given to its own rule.
   The builder serves the pads to every start it makes, confined or not (`HOS_SANDBOX=0`, a kernel without Landlock,
   a confinement that failed: `build_core::sandbox_linux::pads_slot`, `sandbox_windows::pipes_unconfined`), the Steam
   Deck's own sensors with them; the game's SDL then opens no controller (`game_builder_pads_remote`: the slot there and
-  the builder serving), so none is read twice.
+  the builder serving), so none is read twice. On Windows the builder also drives a Switch 2 Pro Controller over USB
+  itself (`build_core::switch2`, WinUSB and HID, `HOS_SWITCH2`), given to its SDL3 as a virtual gamepad, and the pads
+  connection carries that controller's NFC reader (type 15): a command of at most 32 bytes of data, of the reader's
+  read-only subcommands alone (command 0x01's 0x03, 0x04, 0x05, 0x06 and 0x15, its header's other bytes as the game's
+  reader sends them: `switch2::reader_command`; anything else `POLICY`), taken at once and sent to the controller from
+  a thread of the connection's; an empty type 15 asks for its answer (`BUSY` until it comes, then the controller's
+  bytes, or `FAILED` with 1 when there is no controller, 2 when it did not answer). One command at a time; nothing is
+  ever written to a tag.
 - **The Steam Deck's own sensors** (Linux): started from Steam, SDL opens only Steam Input's stand-in pad, which has
   none, and keeps the Deck's controls on Steam's ignore list. While the game asks (its Motion controls on and no pad
   with sensors of its own; `HOS_DECK_IMU=0` never), the builder reads the Deck's state report on the controller's own

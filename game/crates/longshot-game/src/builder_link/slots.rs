@@ -1,12 +1,11 @@
 //! The builder's connections beside the game's channel (docs/dev/reference/sandbox.md, "What the builder does for the
 //! game"): the slots the builder serves the confined game on, each its own connection made before the game started.
 //!
-//! - [`MAIN`] (Windows): the greeting alone, which says what the builder serves (`1 << PADS`, `1 << FILE`);
 //! - [`PADS_SLOT`] (both systems): the pads, a bounded snapshot each poll ([`super::pads`]);
 //! - [`FILES_SLOT`] (both systems): a file of the sandbox's roots opened as the player ([`super::files`]).
 //!
 //! Windows: message-mode pipe pairs the builder made (build_core::sandbox_windows), their game ends in
-//! [`PIPES_ENV`] (`"<main>,<pads>,<files>"`, each `0x<hex>`). Linux: SOCK_SEQPACKET sockets, the pads' in
+//! [`PIPES_ENV`] (`"<pads>,<files>"`, each `0x<hex>`). Linux: SOCK_SEQPACKET sockets, the pads' in
 //! [`PADS_FD_ENV`], the files' in [`FILES_FD_ENV`] (build_core::sandbox_linux; the files' only when the builder serves
 //! the player's folders). A connection that dropped is made again by the builder's `reconnect` (at most 64 a slot a
 //! run, the builder's limit; its callers ask at most once a second).
@@ -47,14 +46,13 @@ pub mod result {
     pub const FAILED: i32 = 5;
 }
 
-/// The slots, in [`PIPES_ENV`]'s order (build_core::sandbox_windows; the channel's `reconnect` names 1 and 2).
-pub const MAIN: usize = 0;
-/// The pads' slot.
-pub const PADS_SLOT: usize = 1;
+/// The slots, in [`PIPES_ENV`]'s order (build_core::sandbox_windows; the channel's `reconnect` names them `pads` and
+/// `files`): the pads'.
+pub const PADS_SLOT: usize = 0;
 /// The files' slot.
-pub const FILES_SLOT: usize = 2;
+pub const FILES_SLOT: usize = 1;
 /// How many.
-pub const SLOTS: usize = 3;
+pub const SLOTS: usize = 2;
 /// (Windows) The game ends of the builder's pipes.
 pub const PIPES_ENV: &str = "LONGSHOT_BUILDER_PIPES";
 /// (Linux) The game end of the pads' socket pair.
@@ -257,9 +255,6 @@ pub fn slot_end(slot: usize) -> Option<Raw> {
     static TAKEN: [AtomicBool; SLOTS] = [const { AtomicBool::new(false) }; SLOTS];
     let taken = TAKEN.get(slot)?.swap(true, Ordering::AcqRel);
     let raw = if taken {
-        if slot == MAIN {
-            return None;
-        }
         let h = super::game_builder_reconnect(core::ffi::c_int::try_from(slot).ok()?);
         os::from_reconnect(h)?
     } else {
@@ -278,7 +273,7 @@ mod os {
         unsafe { libc::close(raw) };
     }
 
-    /// The pads' or the files' socket the builder passed (Linux has no main slot). The pads' variable is taken out of
+    /// The pads' or the files' socket the builder passed . The pads' variable is taken out of
     /// the environment so nothing this game starts is told it; the files' is left (its first request may come from
     /// any thread, while another reads the environment: a removal then is not safe), its end private all the same.
     pub(super) fn first_end(slot: usize) -> Option<Raw> {
@@ -531,10 +526,10 @@ pub(crate) mod tests {
         for bad in ["", "0x", "1a4", "0x1a5", "0x0", "0x123456780", "0x1g", "0x-4", " 0x4"] {
             assert_eq!(handle_parse(bad), None, "{bad}");
         }
-        assert_eq!(pipes_slot("0x10,0x20,0x30", FILES_SLOT), Some(0x30));
-        assert_eq!(pipes_slot("0x10,0x20", FILES_SLOT), None);
-        assert_eq!(pipes_slot(",,0x30", MAIN), None);
-        assert_eq!(pipes_slot(",,0x30", FILES_SLOT), Some(0x30));
+        assert_eq!(pipes_slot("0x20,0x30", FILES_SLOT), Some(0x30));
+        assert_eq!(pipes_slot("0x20", FILES_SLOT), None);
+        assert_eq!(pipes_slot(",0x30", PADS_SLOT), None);
+        assert_eq!(pipes_slot(",0x30", FILES_SLOT), Some(0x30));
     }
 
     /// A socket pair: the game's end in a [`Conn`], the builder's to script.

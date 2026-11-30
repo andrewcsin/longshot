@@ -31,7 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../game/game.h"   /* (game_builder_connect, game_builder_net_*: the builder's pipes and channel) */
+#include "../game/game.h"   /* (game_builder_started, game_builder_said, game_builder_net_*: the builder's pipes and channel) */
 /* (mods' network: the engine's files come with it, game/DESIGN.md "The together step's network and IPC") */
 #if defined(__has_include)
 #if __has_include("net_engine.h")
@@ -129,7 +129,7 @@ static void inside(void) {
     confined = 1;
     const int caps = token_capabilities();
     network_closed = caps == 0;
-    const int builder = game_builder_connect();
+    const int builder = game_builder_started();
     /* (the game's file layer: a file of the player's folders Windows refuses the container is asked of the builder. Before
        anything opens a file of the game's: the log is opened after this) */
     const int layer = builder && hos_file_hooks_install();

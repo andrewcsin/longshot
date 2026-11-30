@@ -247,8 +247,8 @@ game: a socket made later is not reached. The confined game also starts no proce
 Windows: `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`), so a runtime whose client starts its own service from the game
 does not start: SteamVR's client starts `vrstartup` when SteamVR is not running, and that start fails without a word.
 When the runtime cannot be reached the log says so (`vk: headset: with the sandbox on the game starts no process ...`).
-With the sandbox on, quit and start the game after turning the row on: a restart
-from the Insert menu keeps the rules of the run before.
+With the sandbox on, the row takes effect at the next start: a restart from the Insert menu
+is one (the builder starts the game again and reads the settings for its rules then).
 
 The row is in the settings file, whose text the confined game hands the builder to write: a run taken over can turn it
 on for the next run. What
@@ -555,7 +555,7 @@ so it has no network at all. There is no broker process: the builder serves the 
 2. **The roots**: the plan's player's folders and files, opened by the builder to find their real paths; one it
    cannot open is said (`sandbox: not served: ...`) and left out, and a start with none of them does not start.
 3. **The grants** that stay ACLs ([below](#what-keeps-an-acl)), and an older start's grant taken back.
-4. **The game**, suspended, in the builder's job; its three pipes served; then let go.
+4. **The game**, suspended, in the builder's job; its two pipes served; then let go.
 
 **Files: through the builder, no permission changed on your folders.** The confined game holds no ACL of its own on the
 player's folders. It opens a file as any program does; when Windows refuses the container (`ERROR_ACCESS_DENIED`), the
@@ -600,12 +600,12 @@ How a request is checked, against a confined game that may have been taken over:
   the whole game (past it `GAME_BUILDER_E_BUSY`, which the game waits out); a request that breaks the form (`GAME_BUILDER_E_FRAME`)
   ends its connection, which the game makes again (the channel's `reconnect`) at most once a second.
 
-**The builder's pipes**: three message-mode pipe pairs it makes for each run (`pipe_pair`: a name no one knows, one
+**The builder's pipes**: two message-mode pipe pairs it makes for each run (`pipe_pair`: a name no one knows, one
 instance, its owner's DACL alone, remote clients refused, connected by the builder itself and checked to be), their game
-ends in the game's handle list alone (`LONGSHOT_BUILDER_PIPES`; `builder_link/slots.rs` `MAIN`, `PADS_SLOT`, `FILES_SLOT`):
+ends in the game's handle list alone (`LONGSHOT_BUILDER_PIPES`; `builder_link/slots.rs` `PADS_SLOT`, `FILES_SLOT`). Each opens with a greeting that says what
+the builder serves (the pads when it found SDL3, the files when it has a root); whether the builder serves the game at
+all is its channel's `hello`:
 
-- **main**: the greeting alone, which says what the builder serves (the pads when it found SDL3, the files when it has
-  a root);
 - **pads**: the controllers ([above](#what-the-builder-does-for-the-game)), and only them: only this pipe's first greeting
   takes them;
 - **files**: the file requests, and only them.

@@ -623,9 +623,6 @@ int game_builder_file(int op, uint32_t access, uint32_t share, uint32_t disp, ui
    or LIST gives (close-on-exec), -1 none. The result (GAME_BUILDER_*), -1 no builder or no answer. Any thread */
 int game_builder_file_fd(int op, uint32_t flags, uint32_t mode, const char *path, const char *path2, int *err, int *fd);
 #endif
-/* The builder's main connection made and greeted (Windows; Linux: nothing to make): 1 the builder serves this game, 0
-   not. At the sandbox's start (host/sandbox_windows.c, host/sandbox_linux.c), once */
-int game_builder_connect(void);
 /* What the builder decided for this start, said in its channel's hello (build_core::channel::Start; builder_link.rs): key
    "settings" (the settings file: host/options_path.c), "user" (the user folder, an older build's moved
    in by the builder: host/hos_main.c user_dir_early), "saves" (the profile's save folder, made and tried: host/nn_fs.c

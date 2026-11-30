@@ -49,7 +49,7 @@ fn main() {
     };
     // SAFETY: our handle, made inheritable for the child (nothing else is started while it runs).
     unsafe { SetHandleInformation(client.as_raw_handle() as HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
-    let handles = format!(",,{:#x}", client.as_raw_handle() as usize); // (the files' slot: the third)
+    let handles = format!(",{:#x}", client.as_raw_handle() as usize); // (the files' slot: the second)
     let mut child = match std::process::Command::new(&args[2]).arg(root).env("LONGSHOT_BUILDER_PIPES", handles).spawn()
     {
         Ok(c) => c,

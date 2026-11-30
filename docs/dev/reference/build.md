@@ -445,9 +445,8 @@ channel opens with `hello`:
 | Slot | What it carries | Linux | Windows |
 |---|---|---|---|
 | the channel | the JSON ops below (type 14) | `LONGSHOT_BUILDER_CHANNEL`, one `SOCK_SEQPACKET` socket | `LONGSHOT_BUILDER_CHANNEL`, two anonymous pipes |
-| main | the greeting alone: whether the builder serves pads and files | (none) | the first of `LONGSHOT_BUILDER_PIPES`' three message-mode pipes (`MAIN`) |
-| pads | the controllers: a bounded snapshot each poll, motion and rumble commands (type 12, `build_core::pads`) | `LONGSHOT_PADS_FD`, a `SOCK_SEQPACKET` pair | the second pipe (`PADS_SLOT`) |
-| files | the player's files opened under the roots (type 13, `build_core::files_rules`; [the files slot](sandbox.md#the-files-slot)) | `LONGSHOT_FILES_FD`, a `SOCK_SEQPACKET` pair, a descriptor beside an `OPEN`'s or `LIST`'s reply | the third pipe (`FILES_SLOT`), a handle duplicated into the game |
+| pads | the controllers: a bounded snapshot each poll, motion and rumble commands (type 12, `build_core::pads`) | `LONGSHOT_PADS_FD`, a `SOCK_SEQPACKET` pair | the first of `LONGSHOT_BUILDER_PIPES`' two message-mode pipes (`PADS_SLOT`) |
+| files | the player's files opened under the roots (type 13, `build_core::files_rules`; [the files slot](sandbox.md#the-files-slot)) | `LONGSHOT_FILES_FD`, a `SOCK_SEQPACKET` pair, a descriptor beside an `OPEN`'s or `LIST`'s reply | the second pipe (`FILES_SLOT`), a handle duplicated into the game |
 
 A pads or files connection that dropped is made again by the channel's `reconnect`, at most 64 a slot a run. Of the sandbox's
 own decisions, only these ends, the crash block and on Windows `LONGSHOT_NUP_HANDLE` are in the environment: the rest

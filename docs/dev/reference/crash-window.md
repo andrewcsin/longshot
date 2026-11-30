@@ -36,8 +36,9 @@ no window. Crash records and logs themselves are covered in [developing](../deve
 3. Once the game has ended, the crate's `after_run` writes the run's record into `bug-reports/pending/`
    (`crash-<UTC>.txt`, never over another; the newest 15 kept): the crash it read, else an unclean record when the game
    neither ended cleanly (the block's `ended` word, written at every clean exit) nor ran its crash handler (killed, out
-   of memory, ended before it set the block up). The run's log is found by the record's `run_id`. It also reads
-   `longshot_options.ini`, `longshot_defaults.ini` and `longshot_version.txt`. A crash before the block is mapped is an
+   of memory, ended before it set the block up). The run's log is found by the record's `run_id`. It also reads the
+   run's settings file (the profile's `settings/settings.toml`, else the game folder's `settings/settings.toml`,
+   `config/` in an organized folder), and the game folder's `longshot_defaults.ini` and `longshot_version.txt`. A crash before the block is mapped is an
    unclean record only, as a kill is.
 4. The verdict, the cause and the stage are decided as the game's own crash window decided them before, rule for rule.
    These are not crashes, and the builder says nothing for them: a normal exit (0) and a quit (the record's

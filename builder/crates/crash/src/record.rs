@@ -295,7 +295,7 @@ mod tests {
         Who { home: "/home/private-user".into(), user: "private-user".into(), ..Who::default() }
     }
 
-    /// (the game's old C rule's cases, tests/test_report_privacy.py)
+    /// (the cases of the game's old C rule, which this replaced)
     #[test]
     fn a_label_with_an_identity_a_path_or_an_address_is_left_out_whole() {
         let w = who();

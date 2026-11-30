@@ -14,8 +14,8 @@
 //! - **The game**: `CreateProcessW` with `STARTUPINFOEX`: `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` (the
 //!   container's SID, no capability: no network) and a handle list of exactly its standard handles (`NUL` and two
 //!   pipes the builder relays to its own stdout and stderr, never a console's: a caller's console handles are what
-//!   made Windows end a confined game with 0xc0000142), the builder's channel, the game ends of three message-mode
-//!   pipe pairs (builder_link's slots.rs `MAIN`, `PADS_SLOT`, `FILES_SLOT`: the main connection, the pads', the files'; `LONGSHOT_BUILDER_PIPES`)
+//!   made Windows end a confined game with 0xc0000142), the builder's channel, the game ends of two message-mode
+//!   pipe pairs (builder_link's slots.rs `PADS_SLOT`, `FILES_SLOT`: the pads', the files'; `LONGSHOT_BUILDER_PIPES`)
 //!   and the `.nup` the builder opened. Suspended, put in the builder's kill-on-close job, the pipes served (`serve`:
 //!   the files by [`crate::files_windows`], the pads by [`crate::pads`], SDL3 in the builder), then let go. A pads or
 //!   files connection that dropped is made again by the channel's `reconnect` ([`reconnect`]). One that Windows could
@@ -363,7 +363,7 @@ mod os {
     /// A builder's pipe's buffers.
     const PIPE_BYTES: u32 = 64 << 10;
     /// The builder's pipes to the game (builder_link's slots.rs `SLOTS`).
-    const SLOTS: usize = 3;
+    const SLOTS: usize = 2;
 
     fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
         s.as_ref().encode_wide().chain([0]).collect()
@@ -1316,7 +1316,8 @@ mod os {
                 .into(),
         );
 
-        // the builder's pipes: the main connection, the pads', the files' (builder_link's slots.rs)
+        // the builder's pipes: the pads', the files' (builder_link's slots.rs; what the builder serves is said in the
+        // channel's hello and each connection's greeting)
         let mut pairs = Vec::new();
         for _ in 0..SLOTS {
             pairs.push(pipe_pair().map_err(|e| format!("the builder's pipes could not be made ({e})"))?);
@@ -1426,8 +1427,8 @@ mod os {
         Ok(Ok(code))
     }
 
-    /// The connections the builder serves the confined game (builder_link's slots.rs): the main one (the
-    /// greeting alone), the pads' ([`crate::pads`]) and the files' ([`crate::files_windows`]), each on a thread of its
+    /// The connections the builder serves the confined game (builder_link's slots.rs): the pads' ([`crate::pads`])
+    /// and the files' ([`crate::files_windows`]), each on a thread of its
     /// own until the game's end of its pipe closes; and the game's `reconnect` of a pads or files connection that
     /// dropped.
     pub(crate) mod serve {
@@ -1441,10 +1442,10 @@ mod os {
         use windows_sys::Win32::Foundation::{DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-        /// The slots (builder_link's slots.rs `MAIN` 0, `PADS_SLOT`, `FILES_SLOT`): the pads'.
-        pub const PADS: usize = 1;
+        /// The slots (builder_link's slots.rs `PADS_SLOT`, `FILES_SLOT`): the pads'.
+        pub const PADS: usize = 0;
         /// The files'.
-        pub const FILES: usize = 2;
+        pub const FILES: usize = 1;
         /// How many times a run's game may have a slot's connection made again.
         const RECONNECTS_MAX: u32 = 64;
 
@@ -2132,10 +2133,10 @@ mod tests {
         assert_eq!((r, dedicated), (0, true));
         assert_eq!(u32::from_le_bytes(back[4..8].try_into().unwrap()), 1 << 1 | 1 << 12 | 1 << 13);
         assert_eq!(hello(&pads, false, PADS, caps).0, 2, "not after the first message");
-        assert_eq!(hello(&pads, true, 2, caps).0, 2, "not on the files' slot");
-        let (r, _, dedicated) = hello(&1u32.to_le_bytes(), true, 0, Caps { pads: false, files: false });
+        assert_eq!(hello(&pads, true, 1, caps).0, 2, "not on the files' slot");
+        let (r, _, dedicated) = hello(&1u32.to_le_bytes(), true, 1, Caps { pads: false, files: false });
         assert_eq!((r, dedicated), (0, false));
-        assert_eq!(hello(&2u32.to_le_bytes(), true, 0, caps).0, 1, "another version breaks the form");
-        assert_eq!(hello(&[1, 0, 0, 0, 0], true, 0, caps).0, 1);
+        assert_eq!(hello(&2u32.to_le_bytes(), true, 1, caps).0, 1, "another version breaks the form");
+        assert_eq!(hello(&[1, 0, 0, 0, 0], true, 1, caps).0, 1);
     }
 }

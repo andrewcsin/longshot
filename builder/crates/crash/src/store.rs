@@ -78,14 +78,12 @@ impl Paths {
         self.reports.join("shown.txt")
     }
 
-    /// The run's options file: the one given, else the game folder's.
+    /// The run's options file: the one given, else the game folder's (`settings/settings.toml`, `config/` organized:
+    /// build_core::settings_folder's choice without a profile).
     pub fn options_file(&self) -> PathBuf {
         self.options.clone().unwrap_or_else(|| {
-            if build_core::game_layout::organized(&self.game) {
-                self.game.join("config/settings.toml")
-            } else {
-                self.game.join("settings.toml")
-            }
+            let organized = build_core::game_layout::organized(&self.game);
+            build_core::settings_folder::game_folder_dir(&self.game, organized).join("settings.toml")
         })
     }
 

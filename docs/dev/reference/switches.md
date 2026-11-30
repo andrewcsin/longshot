@@ -44,12 +44,14 @@ keeps the player's own value. The switches that only stood in for a setting are 
   - switches ending in `_FILE` or `_DIR`, and those that write files or press buttons on a timer (`HOS_INPUT_SCRIPT`,
     `HOS_INPUT_LIVE`, `RX_VK_MENU_SCRIPT`, `RX_VK_SHOTS`, `RX_VK_DUMP`, `HOS_CRASH_TEST` and others:
     `build_core::env_line` and `build_core::env_own`'s lists);
-  - `HOS_ENV_FILE`, `HOS_CONTROL_PEER_SID` and SDL's library overrides.
+  - `HOS_ENV_FILE`, `HOS_CONTROL_PEER_SID` and SDL's library overrides. (`HOS_CONTROL_PEER_SID` is the builder's own: it
+    reads it from its real environment alone when it makes the control bridge's pipe, so no file, `HOS_ENV_FILE`'s
+    either, lets another user in.)
 
   `HOS_CONTROL` is taken as a bare name (no `/` or `\`): the builder listens there ([control bridge](control-bridge.md)).
 - The file `HOS_ENV_FILE` names has none of these limits: use it for a scripted or A/B run, so the player's file stays as
-  it is. Its settings come from the run's own profile (`LONGSHOT_PROFILE`'s `settings/settings.ini`), the only place the game
-  reads them from.
+  it is. Its settings come from the run's own profile (`LONGSHOT_PROFILE`'s `settings/settings.toml`), the only place the
+  game reads them from.
 - The sandbox's own switches (`HOS_SANDBOX`, the builder's pipes and notes: `build_core::env_own`) come from neither
   file: from the real environment only.
 - Neither file gives the dynamic loader's names (`LD_PRELOAD`, `LD_LIBRARY_PATH` and every `LD_*`) or

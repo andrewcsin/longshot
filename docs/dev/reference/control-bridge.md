@@ -61,7 +61,8 @@ See [switches](switches.md) for how switches are set.
   shared `/tmp`); otherwise the bridge stays off and the builder says why. A non-socket file at the path is never replaced, nor is a
   socket a live game answers on; a stale socket is removed.
 - **What a client can do:** anything the player can do with a controller and the Insert menu's settings, plus the
-  teleport and age switch, writing a PNG anywhere you can write, listing the save folder, reading every GameDataMgr
+  teleport and age switch, a screenshot written as a PNG (where the game may write: a confined game its user folder's
+  `temp/`, which the tools then move; see [shot](#shot)), listing the save folder, reading every GameDataMgr
   flag through `subscribe` (no `HOS_CONTROL_MEM` needed), and quitting or relaunching the game.
 - **Guest memory is a second opt-in** (`HOS_CONTROL_MEM`). `ro` exposes all game and runtime memory; `rw` can corrupt
   or crash the game, and the corruption can be saved. Use a throwaway save. Any same-user process could already reach

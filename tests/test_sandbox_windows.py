@@ -190,6 +190,9 @@ def test_source():
           "no process of the game's serves anything: the builder serves the game's pipes")
     check("ImpersonateLoggedOnUser(" not in client and "ImpersonateNamedPipeClient(" not in client,
           "nothing acts as the game: what the game names is the builder's (its save_download)")
+    # (two pipes, the pads' and the files': no main one, whose greeting only said what hello says)
+    check("pub const SLOTS: usize = 2;" in slots and "const SLOTS: usize = 2;" in rs and "MAIN" not in slots and
+          "game_builder_connect" not in client + sbx, "the builder's pipes are the pads' and the files' alone")
     slot = between(slots, "pub fn slot_end(slot: usize)", "#[cfg(unix)]")
     check("PIPES_ENV" in slots and "TAKEN" in slot and "swap(true" in slot and "game_builder_reconnect(" in slot,
           "the game takes each of its pipe ends once from the builder's list, then from the builder's reconnect")

@@ -1109,6 +1109,9 @@ fn game_cmd(args: &[String]) -> ExitCode {
         if wait {
             cmd.env(build_driver::play::WAIT_FOR_DEBUGGER_VAR, "1");
         }
+        // (its stderr redacted as every start's, from before the channel: the environment's notes, game_env::apply_said,
+        // can name paths, and the game logs raw; no log file, a developer's terminal has it)
+        let _stderr_tee = crate::play::redacting_tee(None, Path::new(""), build_core::game_log::nowhere());
         let mut channel = match game_channel(&mut cmd) {
             Ok(c) => c,
             Err(why) => {
@@ -1116,8 +1119,6 @@ fn game_cmd(args: &[String]) -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-        // (its stderr redacted as every start's: the game logs raw; no log file, a developer's terminal has it)
-        let _stderr_tee = crate::play::redacting_tee(None, Path::new(""), build_core::game_log::nowhere());
         let start = channel.passed.start.clone();
         let status = build_core::run_game_with(
             &mut cmd,

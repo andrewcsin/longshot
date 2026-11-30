@@ -34,38 +34,9 @@ pub mod files;
 pub(crate) mod frame;
 /// The confined game's controllers through the builder.
 pub mod pads;
-/// The builder's connections beside the channel: the pads' and, on Windows, the files' and the main one.
+/// The builder's connections beside the channel: the pads' and the files'.
 pub mod slots;
 
-/// game/game.h `game_builder_connect`: (Windows) the builder's main connection made and greeted, what it serves kept
-/// for [`pads::game_builder_pads_remote`]: 1 the builder serves this game, 0 not (no pipes, or no answer). Linux: 1 (the
-/// pads' connection says itself whether the builder serves them). Once, at the sandbox's start; later calls give the
-/// first's answer.
-#[unsafe(no_mangle)]
-pub extern "C" fn game_builder_connect() -> core::ffi::c_int {
-    static DONE: OnceLock<bool> = OnceLock::new();
-    let ok = *DONE.get_or_init(|| {
-        if !cfg!(windows) {
-            return true;
-        }
-        // (the main connection is held for the run: the builder sees the game's end close when it ends)
-        static MAIN: Mutex<slots::Conn> = Mutex::new(slots::Conn::new());
-        let mut c = MAIN.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(raw) = slots::slot_end(slots::MAIN) else { return false };
-        c.adopt(raw);
-        match c.hello(false, 3000) {
-            Some(serves) => {
-                pads::SERVES.store(serves, std::sync::atomic::Ordering::Release);
-                true
-            }
-            None => {
-                c.close();
-                false
-            }
-        }
-    });
-    core::ffi::c_int::from(ok)
-}
 /// `key` of `hello`'s `start` (build_core::channel::Start) as the host's C takes it, bytes: `settings`, `user`,
 /// `saves` (paths: a string, or on Linux the array of a path's bytes that are no UTF-8), `saves_refused` (a
 /// sentence), `note` (its lines joined by `\n`), `needs`
@@ -1157,15 +1128,15 @@ pub extern "C" fn game_builder_net_channel() -> core::ffi::c_int {
 }
 
 /// The builder's `reconnect` (build_core::sandbox_windows, build_core::sandbox_linux): a new connection for `slot`
-/// ([`slots::PADS_SLOT`] 1 or, Windows alone, [`slots::FILES_SLOT`] 2) whose last one dropped: Windows its pipe
+/// ([`slots::PADS_SLOT`] or [`slots::FILES_SLOT`]) whose last one dropped: Windows its pipe
 /// end's handle value, duplicated into this process; Linux its socket's fd, beside the reply. -1 none (no builder, not
 /// one of those slots, or the builder made enough already). `game/game.h` `game_builder_reconnect`, any thread but a
 /// frame's.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_builder_reconnect(slot: core::ffi::c_int) -> core::ffi::c_longlong {
-    let name = match slot {
-        1 => "pads",
-        2 => "files",
+    let name = match usize::try_from(slot) {
+        Ok(slots::PADS_SLOT) => "pads",
+        Ok(slots::FILES_SLOT) => "files",
         _ => return -1,
     };
     let Some(l) = link() else { return -1 };

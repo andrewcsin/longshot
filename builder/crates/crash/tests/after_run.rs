@@ -280,8 +280,10 @@ fn report_manually_saves_and_says_so() {
     let game = folder("manual");
     let started = store::now() - 60;
     log(&game, &["[hos Main] CRASH: exception 0xc0000005 (read 0x8) at longshot-game+0x10"]);
+    // (the game folder's settings file, as the builder chooses it without a profile: build_core::settings_folder)
+    std::fs::create_dir_all(game.join("settings")).unwrap();
     std::fs::write(
-        game.join("settings.toml"),
+        game.join("settings/settings.toml"),
         "# a comment\n[\"system/graphics\"]\nultrawide = 1\n\n[lines]\nkey_a = 30\nmicrophone_device = \"My Mic\"\n",
     )
     .unwrap();

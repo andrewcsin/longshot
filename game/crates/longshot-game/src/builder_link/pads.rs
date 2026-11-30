@@ -21,7 +21,7 @@
 
 use super::slots::{self, Conn, PADS, PADS_SLOT, result};
 use core::ffi::{c_char, c_int, c_void};
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -400,14 +400,14 @@ impl Builder {
         Self { conn: Conn::new(), retry: None, warned: false }
     }
 
-    /// The connection made and greeted: whether it is. Linux: its greeting must say the builder serves the pads.
+    /// The connection made and greeted: whether it is. Its greeting must say the builder serves the pads.
     fn connect(&mut self) -> bool {
         if self.conn.is_open() {
             return true;
         }
         let Some(raw) = slots::slot_end(PADS_SLOT) else { return false };
         self.conn.adopt(raw);
-        let served = self.conn.hello(true, 3000).is_some_and(|caps| cfg!(windows) || caps & 1 << PADS != 0);
+        let served = self.conn.hello(true, 3000).is_some_and(|caps| caps & 1 << PADS != 0);
         if !served {
             self.conn.close();
         }
@@ -458,23 +458,20 @@ fn client() -> MutexGuard<'static, Client<Builder>> {
     PADS_CLIENT.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What the builder's main connection said it serves (Windows: `1 << type`; builder_link's `game_builder_connect`).
-pub(super) static SERVES: AtomicU32 = AtomicU32::new(0);
-
 /// A handle's slot (a handle is its slot + 1).
 fn slot_of(pad: *mut c_void) -> Option<usize> {
     (pad as usize).checked_sub(1).filter(|&s| s < PADS_MAX)
 }
 
 /// game/game.h `game_builder_pads_remote`: whether the pads are the builder's (the game confined, and the builder
-/// serves them: Windows its main connection's greeting, Linux the pads connection's). Decided at the first ask and
+/// serves them: the pads connection's greeting says so). Decided at the first ask and
 /// kept. Any thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_builder_pads_remote() -> c_int {
     static REMOTE: AtomicU8 = AtomicU8::new(0); // (0 not decided, 1 no, 2 yes)
     let mut s = REMOTE.load(Ordering::Acquire);
     if s == 0 {
-        let serves = if cfg!(windows) { SERVES.load(Ordering::Acquire) & 1 << PADS != 0 } else { client().x.connect() };
+        let serves = client().x.connect();
         s = if host_sys::builder::confined() && serves { 2 } else { 1 };
         REMOTE.store(s, Ordering::Release);
     }

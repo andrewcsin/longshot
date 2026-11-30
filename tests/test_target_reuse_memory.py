@@ -520,7 +520,9 @@ def compile_and_run(test, source, extra=()):
         built = subprocess.run([cxx, "-std=c++20", "-O1", "-DVK_NO_PROTOTYPES", "-I", str(ROOT / "gpu" / "vk"), *extra,
                                 str(src), "-o", str(exe)], capture_output=True, text=True)
         test.assertEqual(built.returncode, 0, built.stderr)
-        result = subprocess.run([str(exe)], capture_output=True, text=True)
+        # (the cut code reads its switches with getenv and the checks expect their defaults: none of the shell's goes in)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("RX_VK_")}
+        result = subprocess.run([str(exe)], capture_output=True, text=True, env=env)
         print(result.stdout, end="")
         test.assertEqual(result.returncode, 0, result.stdout)
 

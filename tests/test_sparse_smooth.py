@@ -124,9 +124,10 @@ def check_source():
     if unwaited != ["sparse_bind_infos(std::move(infos), &after, false"]:
         raise SystemExit("vk_memory.cpp: a bind other than the spares' unbinding is not waited for by the work after it")
     need(block(mem, "void sparse_grow_all(const std::vector<Pool*>& pools) {"), ["sparse_bind_infos(std::move(infos))"], "sparse_grow_all()")
-    # (a bind into a spare waits for its unbinding; the batch is bound with the largest of those)
+    # (a bind into a spare waits for its unbinding, only while the work after does not: RX_VK_SPARSE_UNBIND_ASYNC=0 is the old
+    # bind with no wait of its own, the whole change off; the batch is bound with the largest of those)
     fill = block(mem, "bool sparse_fill(")
-    ordered(fill, ["sparse_smooth::spare_wait(spare_after, sparse_tl_done())", "if (ok && sparse_together && !binds.empty()) {",
+    ordered(fill, ["spare_after && sparse_unbind_async() ? sparse_smooth::spare_wait(spare_after, sparse_tl_done()) : 0", "if (ok && sparse_together && !binds.empty()) {",
                    "sparse_smooth::bind_batch_flush(sparse_together->bytes, bytes, sparse_together_cap())", "sparse_together_flush();",
                    "sparse_together->items.push_back({&p, buffer, std::move(binds), wait_for});", "ok = sparse_bind(buffer, binds, wait_for);"],
             "sparse_fill()")

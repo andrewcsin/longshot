@@ -4716,7 +4716,9 @@ bool sparse_fill(Pool& p, VkBuffer buffer, const VkMemoryRequirements& req, cons
         const uint64_t at = (uint64_t)i * b;
         binds.push_back({at, std::min(b, req.size - at), m, off, 0});
     }
-    const uint64_t wait_for = spare_after ? sparse_smooth::spare_wait(spare_after, sparse_tl_done()) : 0;
+    // (a spare's unbinding is waited for here only while the work after it does not wait for it: RX_VK_SPARSE_UNBIND_ASYNC=0
+    // binds as before, with no wait of its own)
+    const uint64_t wait_for = spare_after && sparse_unbind_async() ? sparse_smooth::spare_wait(spare_after, sparse_tl_done()) : 0;
     if (ok && sparse_together && !binds.empty()) {   // (bound with the other new mirrors', before this submission's work)
         const uint64_t bytes = (uint64_t)binds.size() * b;
         if (sparse_smooth::bind_batch_flush(sparse_together->bytes, bytes, sparse_together_cap())) sparse_together_flush();

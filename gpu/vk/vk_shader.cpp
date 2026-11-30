@@ -87,6 +87,39 @@ bool seed_cs_buffer_word(uint32_t offset);   // (vk_bank.cpp)
 bool key_listed(const char* hex, const char* var);   // (below)
 // (longshot) Why a movie upscaler's network is not translated on a card that cannot run it as the console does: a trace line, not a failure
 constexpr char network_left_out[] = "a network left out on this card";
+
+// (longshot) A network program that this card leaves out is remembered by key in the game's
+// cache: the first run pays its translation once, later runs do not translate it to throw it
+// away again. The preparation can fill this too. No key is hardcoded; any program that fails
+// with network_left_out is recorded.
+static std::mutex left_out_mu;
+static std::unordered_set<uint64_t> left_out_keys;
+static bool left_out_loaded = false;
+static void left_out_load() {
+    if (left_out_loaded) return;
+    left_out_loaded = true;
+    const std::string path = cache_path("longshot_left_out.bin");
+    if (FILE* f = fopen(path.c_str(), "rb")) {
+        uint64_t k = 0;
+        while (fread(&k, sizeof k, 1, f) == 1) left_out_keys.insert(k);
+        fclose(f);
+    }
+}
+static bool left_out_known(uint64_t key) {
+    std::lock_guard<std::mutex> lk(left_out_mu);
+    left_out_load();
+    return left_out_keys.count(key) != 0;
+}
+static void left_out_remember(uint64_t key) {
+    std::lock_guard<std::mutex> lk(left_out_mu);
+    left_out_load();
+    if (!left_out_keys.insert(key).second) return;
+    const std::string path = cache_path("longshot_left_out.bin");
+    if (FILE* f = fopen(path.c_str(), "ab")) {
+        fwrite(&key, sizeof key, 1, f);
+        fclose(f);
+    }
+}
 }
 namespace {
 bool ptr_diag_on() {
@@ -1621,6 +1654,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
         // (an allocation refused in the translation fails this program (NewNothrow), rather than wait 5 s in the renderer's
         // new_handler and stop the game: a bad shader can ask for a size no PC has)
         const NewNothrow nothrow;
+        if (left_out_known(p.key)) throw std::runtime_error(network_left_out);
         if (driver_faulted_program(p.key)) throw std::runtime_error("the driver faulted on this program before: not asked of it again");
         Shader::Backend::Bindings bindings{};
         int questions = 0;
@@ -1823,6 +1857,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
         if (!trial) st_failed++;
         // (a network left out on purpose is a trace line, counted apart: the dozen of them on every AMD card took the 30 lines a failure gets)
         if (!strcmp(e.what(), network_left_out)) {
+            left_out_remember(p.key);
             if (!trial && st_left_out++ < kFailNamed) logf_at(log_trace, "vk: program %016llx not translated: %s", (unsigned long long)p.key, e.what());
         } else if (!trial && st_not_translated++ < kFailNamed) logf("vk: program %016llx not translated: %s", (unsigned long long)p.key, e.what());
     }

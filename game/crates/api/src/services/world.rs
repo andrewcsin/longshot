@@ -92,6 +92,8 @@ pub(crate) struct WorldService {
     holders: Vec<ModId>,
     /// Each mod's speed of the clock (`setTimeScale`), those at 1 left out: the clock runs at their product.
     rates: Vec<(ModId, f64)>,
+    /// The exit Link stands in, whose travel was asked for: not asked again until he is out of every exit.
+    in_exit: bool,
 }
 
 /// The speed the clock runs at for these mods' holds and speeds: 0 while one holds it, else the product of the speeds
@@ -226,9 +228,14 @@ fn actor_keys(main: &MainThread) -> Vec<(u64, String)> {
 }
 
 impl Services {
-    fn travel_queue(&self, cx: &CallCx<'_>, ticket: Option<game_core::travel::Ticket>, age: bool, promise: Promise) {
-        let settle: fn(Promise, Json) =
-            if age { crate::bindings::resolve::player_set_age } else { crate::bindings::resolve::world_travel };
+    fn travel_queue(
+        &self,
+        cx: &CallCx<'_>,
+        ticket: Option<game_core::travel::Ticket>,
+        age: bool,
+        settle: fn(Promise, Json),
+        promise: Promise,
+    ) {
         let mut w = self.world.borrow_mut();
         let Some(ticket) = ticket.filter(|t| t.0 > 0) else {
             settle(promise, travel_json(false, None, Some("the game has no such destination")));
@@ -257,7 +264,7 @@ impl Services {
                 return Err(ApiError::argument(format!("an age is \"child\" or \"adult\", not {shown:?}")));
             }
         };
-        self.travel_queue(cx, Some(game_core::travel::ask_age(adult)), true, promise);
+        self.travel_queue(cx, Some(game_core::travel::ask_age(adult)), true, resolve::player_set_age, promise);
         Ok(())
     }
 
@@ -283,10 +290,63 @@ impl Services {
         }
     }
 
+    /// A travel to a mod's entrance asked for: its flag set, and the flags of the map's other entrances cleared (but not
+    /// in the map Link is in: the entrance he leaves by is one of them, and a travel without it is refused). Why not, when
+    /// it cannot be.
+    fn arrival_ask(&self, a: &content::plan::Arrival) -> Result<game_core::travel::Ticket, &'static str> {
+        let mgr = game_core::flags::GameData::current().ok_or("no save is loaded")?;
+        let child = game_core::travel::situation().is_none_or(|s| s.child);
+        let map = a.maps[usize::from(!child)].as_deref().ok_or("the entrance has no map for Link's age")?;
+        let to = game_core::travel::place(map, &a.start, &a.boot).ok_or("the entrance's names are too long")?;
+        let set = |flag: &str, v: bool| {
+            let h = super::game::flag_hash(flag);
+            mgr.bool(h).is_some() && mgr.set_bool(h, v).is_ok()
+        };
+        if game_core::travel::current_map().as_deref() != Some(map) {
+            for f in self.content_arrival_flags(map, a.flag.as_deref()) {
+                set(&f, false);
+            }
+        }
+        if let Some(f) = &a.flag
+            && !set(f, true)
+        {
+            return Err("the game has no flag of the entrance's (its content was not added)");
+        }
+        Ok(game_core::travel::ask_place(to))
+    }
+
+    /// The mods' exits: Link in one of them is taken to its entrance.
+    fn exits_step(&self) {
+        let exits = self.content_exits();
+        if exits.is_empty() || self.game_mode() != GameMode::Play {
+            return;
+        }
+        let (Some(map), p) = (game_core::travel::current_map(), game_core::player::read()) else { return };
+        let Some(at) = p.pos.filter(|_| p.present) else { return };
+        let at = at.map(f64::from);
+        let inside = exits.into_iter().find(|(_, e)| e.maps.iter().flatten().any(|m| *m == map) && e.holds(at));
+        let Some((id, exit)) = inside else {
+            self.world.borrow_mut().in_exit = false;
+            return;
+        };
+        if std::mem::replace(&mut self.world.borrow_mut().in_exit, true) {
+            return;
+        }
+        let asked = match self.content_arrival(&id, &exit.to) {
+            Some(a) => self.arrival_ask(&a).map(|_| ()),
+            None => Err("no such entrance (its mod is off, or has none of that id)"),
+        };
+        match asked {
+            Ok(()) => host_sys::log::info(&format!("travel: {id}: an exit in {map} to {}", exit.to)),
+            Err(why) => host_sys::log::warn(&format!("travel: {id}: an exit in {map} to {}: {why}", exit.to)),
+        }
+    }
+
     /// The world's frame (after `update`, before the Promises settle): the rays answered or given up, and the travels
     /// taken settled.
     pub(crate) fn world_step(&mut self, main: &MainThread) {
         self.clock_step();
+        self.exits_step();
         let running = !self.running.get_mut().is_empty();
         let frame = self.frame_no();
         let w = self.world.get_mut();
@@ -677,7 +737,21 @@ impl WorldApi for Services {
                 format!("{shown:?} is no destination's map (world.destinations() lists them)"),
             ));
         };
-        self.travel_queue(cx, game_core::travel::ask_teleport(i), false, promise);
+        self.travel_queue(cx, game_core::travel::ask_teleport(i), false, resolve::world_travel, promise);
+        Ok(())
+    }
+
+    fn travel_to(&self, cx: &mut CallCx<'_>, entrance: &str, promise: Promise) -> ApiResult<()> {
+        let Some(a) = self.content_arrival(cx.mod_id, entrance) else {
+            let shown: String = entrance.chars().take(80).collect();
+            return Err(ApiError::argument(format!(
+                "{shown:?} is no entrance of a mod's (content.entrance): \":Id\" of this one's, \"owner/name:Id\" another's"
+            )));
+        };
+        match self.arrival_ask(&a) {
+            Ok(ticket) => self.travel_queue(cx, Some(ticket), false, resolve::world_travel_to, promise),
+            Err(why) => resolve::world_travel_to(promise, travel_json(false, None, Some(why))),
+        }
         Ok(())
     }
 

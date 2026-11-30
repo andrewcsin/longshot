@@ -89,6 +89,7 @@ struct Facts {
     mals: Vec<String>,
     tables: [Option<String>; 3],
     events: [Option<String>; 2],
+    maps: Option<String>,
     flags: Option<String>,
     pouch: Option<String>,
 }
@@ -119,6 +120,7 @@ fn facts(rom: &dyn Rom) -> Facts {
         tables: prefix.map(|p| last_of(rom, "RSDB", p, ".rstbl.byml.zs")),
         events: ["EventSetting.Product.", "GameAnalyzedEventInfo.Product."]
             .map(|p| last_of(rom, "RSDB", p, ".rstbl.byml.zs")),
+        maps: last_of(rom, "RSDB", "GameBancInfo.Product.", ".rstbl.byml.zs"),
         flags: last_of(rom, "GameData", "GameDataList.Product.", ".byml.zs"),
         pouch: [POUCH_TABLE.to_owned(), format!("{POUCH_TABLE}.zs")].into_iter().find(|p| rom.game_size(p).is_some()),
     }
@@ -197,6 +199,11 @@ impl GameFiles for GameRom<'_> {
 
     fn has(&self, path: &str) -> bool {
         self.0.game_size(path).is_some()
+    }
+
+    fn list(&self, dir: &str) -> Vec<String> {
+        let files = self.0.game_list(dir).unwrap_or_default().into_iter();
+        files.filter(|(_, is_dir)| !is_dir).map(|(n, _)| n).collect()
     }
 
     fn animations_of(&self, actor: &str) -> Result<Vec<String>, String> {
@@ -526,6 +533,7 @@ impl Loader {
             pouch_actor_info: f.tables[2].as_deref(),
             event_setting: f.events[0].as_deref(),
             event_info: f.events[1].as_deref(),
+            banc_info: f.maps.as_deref(),
             game_data_list: f.flags.as_deref(),
             pouch_table: f.pouch.as_deref(),
             files: Some(&game_rom),
@@ -596,7 +604,8 @@ impl Loader {
         Some((dir, Some(written)))
     }
 
-    /// One copied or made output: a file of the mod's as it is (`<file>`), as a zstd frame (`zs:<file>`), a PNG or KTX2
+    /// One copied or made output: a file of the mod's as it is (`<file>`), as a zstd frame (`zs:<file>`), one of the game's
+    /// under another name (`game:<path>`), a PNG or KTX2
     /// made a BNTX texture (`bntx:<bc7|rgba8>-<srgb|unorm>:<file>`), or a WAV or Ogg Vorbis sound made the game's
     /// stream at `rel` (`bwav:<game|none|sample>:<file>`: its channels, and its loop as asked).
     fn make_copy(
@@ -613,6 +622,11 @@ impl Loader {
             |file: &str| disk.read_inside(root, file, ASSET_MAX).map_err(|e| format!("{file} cannot be read: {e}"));
         if !path.parent().is_some_and(|p| disk.make_dirs(p)) {
             return Err(format!("{} cannot be made", path.display()));
+        }
+        if let Some(file) = from.strip_prefix("game:") {
+            let data = rom.game(file).ok_or_else(|| format!("the game has no {file}"))?;
+            let zs = path.extension().is_some_and(|e| e == "zs");
+            return if rom.write(path, &data, zs) { Ok(()) } else { Err("it cannot be written".into()) };
         }
         if let Some(file) = from.strip_prefix("zs:") {
             let data = read(file)?;

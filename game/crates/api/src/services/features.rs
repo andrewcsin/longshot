@@ -202,8 +202,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         }
         "player.setPosition" => player_has(game_core::player::field::PRESENT) && actors_have(Actors::WRITE_POS),
         "player.provideStat" => player_has(game_core::player::field::PIECES),
-        "player.setAge" | "world" | "world.destinations" | "world.travel" | "world.states" | "world.state"
-        | "world.setState" => true,
+        "player.setAge" | "world" | "world.destinations" | "world.travel" | "world.travelTo" | "world.states"
+        | "world.state" | "world.setState" => true,
         "world.setTime" => game_core::debug::clock_settable() && state_has(st::TIME_OF_DAY),
         // (the step of the time of day is cut at the site frame.wholeTimeOfDay: game_core::video::set_clock_rate)
         "world.holdTime" | "world.setTimeScale" | "world.timeScale" => {

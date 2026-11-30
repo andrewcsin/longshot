@@ -95,6 +95,7 @@ fn the_vectors() {
             pouch_actor_info: table("PouchActorInfo"),
             event_setting: table("EventSetting"),
             event_info: table("EventInfo"),
+            banc_info: table("GameBancInfo"),
             game_data_list: game.get("flags").and_then(Json::as_str),
             pouch_table: None,
             files: Some(&models),

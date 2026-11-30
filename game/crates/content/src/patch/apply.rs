@@ -436,6 +436,15 @@ fn apply_place(doc: &mut Document, op: &PatchOp) -> Result<(), Why> {
             }
             let d = a.as_dict_mut().ok_or(WRONG)?;
             float_at(d, "ExtraCreateRadius");
+            // (its links' placements, as hashes: a JSON number cannot say a uint64 it would be read as another type)
+            for l in d.get_mut("Links").and_then(Node::as_array_mut).into_iter().flatten() {
+                for key in ["Dst", "Src"] {
+                    let hash = l.get(key).and_then(Node::text).and_then(super::parse::hash_text);
+                    if let (Some(h), Some(l)) = (hash, l.as_dict_mut()) {
+                        l.set(key, Node::UInt64(h));
+                    }
+                }
+            }
             // (the game's SRTHash is a uint: a JSON whole number reads as an int, or past 2^31 as an int64)
             if let Some(srt) = d.get_mut("SRTHash") {
                 match *srt {

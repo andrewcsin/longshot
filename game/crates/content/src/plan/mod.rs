@@ -33,18 +33,22 @@
 //!   (the format [`crate::pack`] reads);
 //! - `trees/<name>.json`: each tree's changes;
 //! - `romfs/Event/EventFlow/<name>.bfevfl.zs`: each talk's event flow;
+//! - `patches/entrance-<n>.json`, `patches/starts.json`, `patches/rows-GameBancInfo.json` and `romfs/Banc/...`: the entrances,
+//!   the start positions and the mod's maps ([`maps`]);
 //! - `skins/...`, `romfs/...`: the mod's own files copied, or made on the player's PC by a recipe
 //!   (`bntx:<format>:<png>`, `bwav:<loop>:<file>`, `zs:<file>`);
 //! - `plan.json` last: the declarations as the content module made them, read back with [`Content::from_plan`].
 
 mod curve;
 mod declare;
+mod maps;
 mod outputs;
 mod raw;
 mod talk;
 #[cfg(test)]
 mod vectors;
 
+pub use maps::{Arrival, Exit};
 pub use outputs::{
     Game, GameFiles, GameModel, GameSchedule, Output, OutputError, OutputFile, RUN_CLIPS, WAIT_CLIPS, WALK_CLIPS,
     animation_path,
@@ -122,10 +126,16 @@ pub enum Kind {
     Schedule,
     /// `content.talk`: a conversation of a character of the mod's.
     Talk,
+    /// `content.map`: a map of the mod's.
+    Map,
+    /// `content.entrance`: a place Link arrives at.
+    Entrance,
+    /// `content.exit`: a box that takes Link to an entrance.
+    Exit,
 }
 
 impl Kind {
-    const ALL: [Kind; 17] = [
+    const ALL: [Kind; 20] = [
         Kind::Item,
         Kind::Actor,
         Kind::Model,
@@ -143,6 +153,9 @@ impl Kind {
         Kind::Patrol,
         Kind::Schedule,
         Kind::Talk,
+        Kind::Map,
+        Kind::Entrance,
+        Kind::Exit,
     ];
 
     /// Its name as the content module and the plan write it ("item", "changeActor" ...).
@@ -166,6 +179,9 @@ impl Kind {
             Kind::Patrol => "patrol",
             Kind::Schedule => "schedule",
             Kind::Talk => "talk",
+            Kind::Map => "map",
+            Kind::Entrance => "entrance",
+            Kind::Exit => "exit",
         }
     }
 

@@ -291,6 +291,19 @@ doc = """How fast the time of day runs now, for all the running mods' speeds and
 game's own, 0 held or stopped."""
 returns = { type = "number", doc = "The speed the clock runs at: 0 up to 60." }
 
+[[function]]
+name = "travelTo"
+since = "0.1"
+permission = "state.write"
+contexts = ["mod"]
+doc = """Takes Link to a mod's entrance (`content.entrance`): a place of any map, the game's or a mod's own, facing the way \
+it says. Asked and taken as `travel` is (one at a time, one every 8 s, at Link's next update in play). The entrance is \
+put there for it by its own flag, and the map's other entrances are put away."""
+params = [{ name = "entrance", type = "string", doc = "The entrance, by its id: `\":Gate\"` this mod's, `\"owner/name:Gate\"` another's." }]
+returns = { type = "value", async = true, doc = "`{ done, map, why }`, as `travel`'s." }
+ts = "travelTo(entrance: string): Promise<{ done: boolean; map: string | null; why: string | null }>"
+throws = ["ArgumentError"]
+
 # The world's state by name (api::services::world over the game's own flags: docs/dev/reference/world.md, "The
 # world's state"): for a randomizer's settings (an open forest, the Door of Time, the card, the gate, the trials, Ganon's
 # boss key). Each name is a few of the game's saved flags, set through the game's setter; names only, no values of the

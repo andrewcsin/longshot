@@ -239,6 +239,35 @@ impl Services {
             .map(|e| e.name.to_owned())
     }
 
+    /// A mod's entrance by its id (`"owner/name:id"`, `":id"` the caller's own).
+    pub(crate) fn content_arrival(&self, caller: &ModId, reference: &str) -> Option<content::plan::Arrival> {
+        let (owner, id) = reference.split_once(':')?;
+        let owner = if owner.is_empty() { caller.clone() } else { ModId::new(owner) };
+        self.content.borrow().added.get(&owner)?.arrival(id)
+    }
+
+    /// The flags of the running mods' entrances in the map `map` (by the game's name), but for `but`.
+    pub(crate) fn content_arrival_flags(&self, map: &str, but: Option<&str>) -> Vec<String> {
+        let s = self.content.borrow();
+        let running = self.running.borrow();
+        s.added
+            .iter()
+            .filter(|(id, _)| running.contains_key(*id))
+            .flat_map(|(_, c)| c.arrivals())
+            .filter(|a| a.maps.iter().flatten().any(|m| m == map))
+            .filter_map(|a| a.flag)
+            .filter(|f| Some(f.as_str()) != but)
+            .collect()
+    }
+
+    /// The running mods' exits, each with its mod.
+    pub(crate) fn content_exits(&self) -> Vec<(ModId, content::plan::Exit)> {
+        let s = self.content.borrow();
+        let running = self.running.borrow();
+        let on = s.added.iter().filter(|(id, _)| running.contains_key(*id));
+        on.flat_map(|(id, c)| c.exits().map(move |e| (id.clone(), e))).collect()
+    }
+
     fn declare(&self, kind: &str, def: &str) -> ApiResult<String> {
         let mut s = self.content.borrow_mut();
         let Some((_, c)) = s.running.as_mut() else {
@@ -363,6 +392,15 @@ impl ContentApi for Services {
     }
     fn talk(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<String> {
         self.declare("talk", def.as_str())
+    }
+    fn map(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<String> {
+        self.declare("map", def.as_str())
+    }
+    fn entrance(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<String> {
+        self.declare("entrance", def.as_str())
+    }
+    fn exit(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<String> {
+        self.declare("exit", def.as_str())
     }
     fn patch(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<()> {
         self.declare("patch", def.as_str()).map(|_| ())

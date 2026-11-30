@@ -169,12 +169,58 @@ export type ContentPlace = {
   readonly scale?: readonly [number, number, number];
   /** The placement's own parameters (its `Dynamic`): `{ Drop__DropActor: "Obj_Rupee_Blue" }`. */
   readonly params?: { readonly [key: string]: Value };
-  /** Which of the map's two versions: "child", "adult" or "both" (when left out). */
-  readonly age?: "child" | "adult" | "both";
+  /** Which of the map's two versions: "child", "adult" or "both" (when left out); "none" for a map of no age (a
+   *  dungeon, an interior, one of `map()`'s): its name is the map's own then, with its folder where that is another. */
+  readonly age?: "child" | "adult" | "both" | "none";
   /** The map's file of dynamic placements (when left out) or of static ones. */
   readonly layer?: "dynamic" | "static";
   /** How much farther from the player than others of its actor it is made, in the map's units (0 to 2000). */
   readonly createRange?: number;
+  /** Its own name in the map, by which the game's events find it. */
+  readonly name?: string;
+  /** It is there only while a bool flag is set (`not`: clear): the game's by its name, this mod's by its id (`":Id"`). */
+  readonly when?: { readonly flag: string; readonly not?: boolean };
+};
+export type ContentMap = {
+  /** The mod's own name for it: a letter, then letters and digits, at most 24. */
+  readonly id: string;
+  /** The game's map whose sky, light and rules it has (`Market_Child`). Its layouts start empty. */
+  readonly like: string;
+  /** Its collision: a static compound body of the mod's (`.bphsc`). Left out: the map has no ground. */
+  readonly collision?: string;
+  /** Paths in its parameters and their values, changed after the copy. */
+  readonly params?: { readonly [path: string]: Value };
+  /** The baked light of the map it is like (when left out). */
+  readonly bake?: boolean;
+};
+export type ContentEntrance = {
+  /** The mod's own name for it: a letter, then letters and digits, at most 24. */
+  readonly id: string;
+  readonly map: string;
+  /** As a placement's. */
+  readonly age?: "child" | "adult" | "both" | "none";
+  /** Where Link arrives. */
+  readonly position: readonly [number, number, number];
+  /** The way he faces, in degrees about y. */
+  readonly face?: number;
+  /** The event that plays as he arrives (`Dm_SY_BancChangeArrive` when left out). */
+  readonly boot?: string;
+  /** It is there at every time, for an exit of the game's that leads to it. At most four such near each other: the game
+   *  holds about five, and an arrival at a later one never starts. Left out: there as `world.travelTo` and exits need it. */
+  readonly always?: boolean;
+};
+export type ContentExit = {
+  /** The mod's own name for it: a letter, then letters and digits, at most 24. */
+  readonly id: string;
+  readonly map: string;
+  /** As a placement's. */
+  readonly age?: "child" | "adult" | "both" | "none";
+  /** The middle of its box, its sides, and the way it is turned, in degrees about y. */
+  readonly center: readonly [number, number, number];
+  readonly size: readonly [number, number, number];
+  readonly face?: number;
+  /** Where it leads: `entrance()`'s result, or another mod's entrance (`"owner/name:Gate"`). */
+  readonly to: string;
 };
 export type ContentChange = {
   /** The placement's map file, as `read.placements` gives it: `Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml.zs`. */
@@ -206,8 +252,9 @@ export type ContentPath = {
   readonly id: string;
   /** The map: `KakarikoVillage` (Banc/<map>/). */
   readonly map: string;
-  /** Which of the map's two versions: "child", "adult" or "both" (when left out). A path a patrol walks is of one. */
-  readonly age?: "child" | "adult" | "both";
+  /** Which of the map's two versions: "child", "adult" or "both" (when left out); "none" for a map of no age. A path a
+   *  patrol walks is of one. */
+  readonly age?: "child" | "adult" | "both" | "none";
   /** Its points in the order they are walked, 2 to 64 (a closed path 3 or more), each at least 0.65 from the next. */
   readonly points: readonly ContentPathPoint[];
   /** A circuit: its last point leads back to its first. An open path (when left out) ends at its last point. */
@@ -275,8 +322,8 @@ export type ContentSchedule = {
   readonly placement: string;
   /** The map: `KakarikoVillage`. */
   readonly map: string;
-  /** Which of the map's two versions the placement is in. */
-  readonly age: "child" | "adult";
+  /** Which of the map's two versions the placement is in; "none" for a map of no age. */
+  readonly age: "child" | "adult" | "none";
   /** Its day: 1 to 10 actions. Left out (with `states`): the actor's own days stay, but for the states. */
   readonly actions?: readonly ContentScheduleAction[];
   /** Its days while flags are set, at most 8: of those whose flag holds, the last is its day. */
@@ -531,6 +578,7 @@ returns = { type = "string", doc = "The name given, the handle a `model` field t
 
 [[function]]
 name = "place"
+features = ["content.place.when"]
 since = "0.1"
 permission = "content.add"
 contexts = ["content"]
@@ -538,7 +586,7 @@ doc = """An actor placed in a map: the game's own or the mod's, at a position, w
 parameters, under a placement id made of the mod's id. A check (`items.checked`) of it names that id."""
 params = [
   { name = "def", type = "value", doc = """The placement: `{ id, map, actor, position, rotation?, scale?, params?, age?, \
-layer?, createRange? }` (docs/modding/content.md#placements)""" },
+layer?, createRange?, name?, when? }` (docs/modding/content.md#placements)""" },
 ]
 ts = "place(def: ContentPlace): string"
 returns = { type = "string", doc = "The placement id, `0x` and 16 hex digits (the child's, when it is placed for both ages)." }
@@ -741,6 +789,40 @@ params = [
 ]
 ts = "talk(def: ContentTalk): string"
 returns = { type = "string", doc = "The talk's name, its event flow's." }
+
+[[function]]
+name = "map"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """A map of the mod's own: the sky, the light and the rules of one of the game's, empty layouts `place()` fills, and \
+the mod's collision (docs/modding/content.md#maps). **Preview**: a map made this way by hand has loaded; made by this call, \
+a game run has yet to confirm it."""
+params = [{ name = "def", type = "value", doc = "The map: `{ id, like, collision?, params?, bake? }`" }]
+ts = "map(def: ContentMap): string"
+returns = { type = "string", doc = "The map's game name, for `place` and the others (`age: \"none\"`)." }
+
+[[function]]
+name = "entrance"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """A place Link may arrive at, in a map of the game's or of the mod's: `world.travelTo(":Id")` takes him there, as does \
+an `exit` (docs/modding/content.md#entrances-and-exits). **Preview**: read from the game's entrances; a game run has yet to \
+confirm it."""
+params = [{ name = "def", type = "value", doc = "The entrance: `{ id, map, age?, position, face?, boot?, always? }`" }]
+ts = "entrance(def: ContentEntrance): string"
+returns = { type = "string", doc = "The entrance's name, the start position's." }
+
+[[function]]
+name = "exit"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """A box in a map that takes Link to an entrance as he walks into it (docs/modding/content.md#entrances-and-exits)."""
+params = [{ name = "def", type = "value", doc = "The exit: `{ id, map, age?, center, size, face?, to }`" }]
+ts = "exit(def: ContentExit): string"
+returns = { type = "string", doc = "The exit's name." }
 
 [[function]]
 name = "patch"

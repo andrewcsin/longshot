@@ -513,7 +513,8 @@ pub const TELEPORT_CHECK_NS: i64 = 1_500_000_000;
 struct Teleport {
     requested_at: i64,
     check_at: i64,
-    destination: usize,
+    /// Where the last request goes.
+    to: Option<Arrival>,
     /// The event manager's answer to the last request.
     answer: u64,
     /// The follow-up sent this request again: not a third time.
@@ -558,7 +559,7 @@ impl Traveller {
             last: Teleport {
                 requested_at: 0,
                 check_at: 0,
-                destination: 0,
+                to: None,
                 answer: 0,
                 resent: false,
                 pending: None,
@@ -592,6 +593,32 @@ impl Traveller {
         child: Option<bool>,
     ) -> Result<Sent, Refusal> {
         let d = DESTINATIONS.get(index).ok_or(Refusal::NoSuchDestination)?;
+        self.request(g, actor, |mgr| {
+            let child = child.or_else(|| child_now(mgr)).unwrap_or_else(|| {
+                log::info("cheats: Sequence_IsChildhood not found, using child maps");
+                true
+            });
+            let age = if child { "child" } else { "adult" };
+            let Some(to) = d.arrival(child) else {
+                log::info(&format!("cheats: teleport {index} has no {age} map"));
+                return Err(if child { Refusal::NoChildMap } else { Refusal::NoAdultMap });
+            };
+            Ok((to, age))
+        })
+    }
+
+    /// Sends the event request that takes Link to a place ([`place`]), as [`Traveller::teleport`] sends a destination's.
+    pub fn travel_to(&mut self, g: &mut GuestCtx<'_>, actor: u64, to: Arrival) -> Result<Sent, Refusal> {
+        self.request(g, actor, |_| Ok((to, "a mod's")))
+    }
+
+    /// The request itself: `pick` says where, once it may be sent.
+    fn request(
+        &mut self,
+        g: &mut GuestCtx<'_>,
+        actor: u64,
+        pick: impl FnOnce(Option<GameData>) -> Result<(Arrival, &'static str), Refusal>,
+    ) -> Result<Sent, Refusal> {
         let now = host_sys::time::now_ns();
         if self.last.requested_at != 0 && now - self.last.requested_at < TELEPORT_GAP_NS {
             log::info("cheats: teleport ignored, a request is still in progress");
@@ -611,15 +638,7 @@ impl Traveller {
             log::info("cheats: teleport ignored while a map loads");
             return Err(Refusal::Loading);
         }
-        let child = child.or_else(|| child_now(mgr)).unwrap_or_else(|| {
-            log::info("cheats: Sequence_IsChildhood not found, using child maps");
-            true
-        });
-        let age = if child { "child" } else { "adult" };
-        let Some(to) = d.arrival(child) else {
-            log::info(&format!("cheats: teleport {index} has no {age} map"));
-            return Err(if child { Refusal::NoChildMap } else { Refusal::NoAdultMap });
-        };
+        let (to, age) = pick(mgr)?;
 
         // The event reads its string arguments after this request returns, so they live in memory that stays.
         if self.strings == 0 {
@@ -689,7 +708,7 @@ impl Traveller {
         self.last.requested_at = now;
         self.last.check_at = now + TELEPORT_CHECK_NS;
         self.last.resent = false; // (a new request: the follow-up may send it once more)
-        self.last.destination = index;
+        self.last.to = Some(to);
         self.last.pending = ok.then_some(to.map);
         self.last.answer = answer;
         self.last.age_wait = None;
@@ -794,10 +813,11 @@ impl Traveller {
                  sending it again"
             ));
             self.last.requested_at = 0;
-            let destination = self.last.destination;
+            // (the same place again: an age switch's is the other age's map already)
+            let Some(to) = self.last.to else { return };
             let wait = self.last.age_wait.take();
-            let sent = self.teleport_as(g, actor, destination, wait.map(|w| w.child));
-            self.last.resent = true; // (teleport set it for a new request: this one is the same)
+            let sent = self.travel_to(g, actor, to);
+            self.last.resent = true; // (a request sets it for a new one: this one is the same)
             match sent {
                 Ok(sent) if sent.accepted => {
                     if let (Some(wait), Some(m)) = (wait, mgr) {
@@ -1046,6 +1066,8 @@ pub struct Ticket(pub i32);
 pub enum Ask {
     /// A teleport to the destination of that number.
     Teleport(usize),
+    /// A travel to a place ([`place`]).
+    Place(Arrival),
     /// The age switch, to the adult (`true`) or the child. The age wanted is checked when it is taken (the asker's
     /// sample of Link's age can be old): Link already that age, nothing is done.
     Age {
@@ -1157,6 +1179,38 @@ fn ask(a: Ask) -> Ticket {
 /// for no such destination. A later ask replaces one not taken yet.
 pub fn ask_teleport(index: usize) -> Option<Ticket> {
     (index < DESTINATIONS.len()).then(|| ask(Ask::Teleport(index)))
+}
+
+/// A place to travel to, by its names, kept for the process (each distinct place once): `None` when a name is empty or
+/// longer than the request's room for it, or there are too many places.
+#[must_use]
+pub fn place(map: &str, start: &str, boot: &str) -> Option<Arrival> {
+    static PLACES: Mutex<Vec<Arrival>> = Mutex::new(Vec::new());
+    let fits = |s: &str| (1..PLACE_NAME).contains(&s.len()) && !s.contains('\0');
+    if ![map, start, boot].into_iter().all(fits) {
+        return None;
+    }
+    let mut places = lock(&PLACES);
+    if let Some(a) = places.iter().find(|a| a.map == map && a.start == start && a.boot == boot) {
+        return Some(*a);
+    }
+    if places.len() >= PLACES_KEPT {
+        return None;
+    }
+    let keep = |s: &str| -> &'static str { Box::leak(s.to_owned().into_boxed_str()) };
+    let a = Arrival { map: keep(map), start: keep(start), boot: keep(boot) };
+    places.push(a);
+    Some(a)
+}
+
+/// Bytes of a place's name, its NUL included: the request's strings are this far apart.
+const PLACE_NAME: usize = 64;
+/// Distinct places kept.
+const PLACES_KEPT: usize = 4096;
+
+/// Asks for a travel to a place ([`place`]), taken as a teleport is.
+pub fn ask_place(to: Arrival) -> Ticket {
+    ask(Ask::Place(to))
 }
 
 /// Asks for the age switch to the adult (`true`) or the child (`hos_game_age_ask`), as a teleport is asked.
@@ -1930,6 +1984,19 @@ mod tests {
         set_heart_containers_taken(Some(8));
         set_heart_containers_taken(None);
         assert_eq!(heart_containers_taken(), None, "no mod gives it");
+    }
+
+    #[test]
+    fn a_place_is_kept_once_and_its_names_fit_the_request() {
+        let a = place("SomeMap", "Gate", "Dm_SY_BancChangeArrive").unwrap();
+        let b = place("SomeMap", "Gate", "Dm_SY_BancChangeArrive").unwrap();
+        assert!(std::ptr::eq(a.map, b.map), "the same place");
+        assert_eq!(place("", "Gate", "Boot"), None);
+        assert_eq!(place(&"m".repeat(64), "Gate", "Boot"), None);
+        assert!(place(&"m".repeat(63), "Gate", "Boot").is_some());
+        assert!((layout::STRINGS_START_AT as usize) >= PLACE_NAME);
+        assert!((layout::STRINGS_BOOT_AT - layout::STRINGS_START_AT) as usize >= PLACE_NAME);
+        assert!((layout::STRINGS_SIZE - layout::STRINGS_BOOT_AT) as usize >= PLACE_NAME);
     }
 
     #[test]

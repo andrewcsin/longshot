@@ -373,8 +373,50 @@ An actor placed in one of the game's maps (`Banc/<map>/<map>_<Child|Adult>_<Dyna
 "static"` for the static file). `params` is the placement's own parameters (its `Dynamic`: a pot's drop, a chest's
 contents), and `createRange` makes it that much farther from the player than the game would
 ([how far away](#how-far-away)). Its id is made of your mod's id, the map's file and your id, so it is the same every session; `items.checked`
-names it as `<map>/<its id without 0x>` when the game saves it as a check. **New maps** are not possible: a map is terrain,
-baked collision and lighting nobody can make yet.
+names it as `<map>/<its id without 0x>` when the game saves it as a check.
+
+- **`when: { flag, not? }`**: it is there only while a bool flag is set (or clear): the game's by its name, yours by its id
+  (`":GateOpen"`). The game checks it as the flag changes: a door that gives way, a crowd for one evening.
+- **`age: "none"`**: a map of no age (a dungeon, an interior, one of [your own](#maps)): its name is the map's own,
+  `SageRoom`, with its folder where that is another (`DreamWorld/DinolfosStage`).
+- **`name`**: its own name in the map, by which the game's events find it (`DestinationAnchor`s have one).
+
+## Entrances and exits
+
+```ts
+import { entrance, exit } from "longshot/content";
+
+const mouth = entrance({ id: "CaveMouth", map: cave, age: "none", position: [0, 10, 4], face: 180 });
+exit({ id: "IntoCave", map: "SomeVillage", age: "child", center: [40, 12, -8], size: [4, 4, 1], to: mouth });
+```
+
+An **entrance** is a place Link may arrive at, in any map: your script takes him there (`world.travelTo(":CaveMouth")`),
+and an **exit** does, a box he walks into (`face`: the way it is turned). He arrives facing `face`; `boot` is the event that
+plays (the game's plain arrival when left out).
+
+The game's own entrances are actors that register as they start, and it holds about five that are near each other: with
+more, an arrival at a later one never starts (a black screen that stays). So yours are there only as they are needed: each
+has a flag of its own, which `travelTo` and the exits set for the one arrived at. With `always: true` one is there at every
+time, for an exit of the **game's** that leads to it (a `change` of its `NextBancParamNameChild` and `NextStartPosName`):
+keep those to four near each other, the game's counted.
+
+## Maps
+
+```ts
+import { map, place } from "longshot/content";
+
+const cave = map({ id: "Cave", like: "BottomOfTheWell", collision: "maps/cave.bphsc" });
+place({ id: "Torch", map: cave, age: "none", actor: "Obj_Torch_A_01", position: [2, 10, 1] });
+```
+
+A map of your own has the sky, the light and the rules of one of the game's (`like`), with its baked light, and **empty
+layouts**: what is in it is what you place, your models as actors among it. `collision` is its ground: a static compound
+body (`.bphsc`), which a tool of yours makes (Longshot has none yet); without one the map has no ground. `params` changes
+its parameters after the copy. It needs an [entrance](#entrances-and-exits) to be reached by. It has no grass, no height
+fog and no people's paths of the map it is like: those are tied to that map's ground.
+
+Read from the game's 80 maps. **Preview**: a map put together this way by hand has loaded, drawn and been walked; one made by
+`map()` is yet to be seen.
 
 ## Changing the game's placements
 
@@ -1016,7 +1058,8 @@ Not in the game at all yet:
   nodes](behaviour.md#new-nodes) too: each a class of the game's code). A tree reaches your script through your flags
   ([calls and queries](behaviour.md#calling-your-script-from-a-tree)), with one answer for every actor: an answer for
   each actor is not yet ([why](../dev/reference/behaviour-trees.md#calling-a-mods-code-from-a-tree)).
-- New maps, and new scenes.
+- A map's collision, navigation mesh and baked light made from your models: `map()` takes a collision file, and the light of a
+  map of the game's.
 - More than one path a schedule ([Paths and patrols](#not-yet-for-paths)).
 - Control tags the game has no tag for (`{pause}`, `{name}`), and colours other than the key-word highlight: the numbered
   form (`{tag:...}`) writes any tag the game's own texts use.

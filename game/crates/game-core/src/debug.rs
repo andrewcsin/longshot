@@ -458,6 +458,8 @@ impl Tools {
         // its asker)
         let mut bridge: Option<Ticket> = None;
         let mut bridge_adult: Option<bool> = None;
+        // (a mod's travel to a place of its own has no action code: an input recording has the mod make it again)
+        let mut bridge_place: Option<travel::Arrival> = None;
         if code == 0
             && let Some((ticket, ask)) = travel::take()
         {
@@ -468,6 +470,7 @@ impl Tools {
                     bridge_adult = Some(adult);
                 }
                 Ask::Teleport(i) => code = Action::Teleport(i).code(),
+                Ask::Place(to) => bridge_place = Some(to),
             }
         }
         // (issue 1113) an input recording's playback gives the recording's actions at their frame and takes none of
@@ -488,6 +491,12 @@ impl Tools {
         self.player_speed(components);
         self.travel.refresh_map(g, now);
         let action = Action::from_code(code);
+        if let Some(to) = bridge_place {
+            let r = self.travel.travel_to(g, actor, to);
+            if let Some(t) = bridge.take() {
+                travel::finish(t, Outcome::of(r));
+            }
+        }
         match action {
             Some(Action::Inventory { item, op }) => inventory_edit(g, item, op),
             Some(Action::AgeSwitch) => {

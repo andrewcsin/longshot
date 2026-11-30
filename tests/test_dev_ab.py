@@ -275,12 +275,15 @@ class Facts(unittest.TestCase):
         self.assertEqual(len(ab.differences({("A", 1): vk, ("B", 1): other}, allow=["renderer"])), 2)
 
     def test_run_only_switches_not_compared(self):
-        """The build's name and the queue's job switches differ from run to run and say nothing of what ran"""
+        """The build's name, the queue's job switches and the control bridge's name (HOS_CONTROL, one a session) differ from
+        run to run and say nothing of what ran"""
         status = {"renderer": "r", "window": None}
         facts = ab.log_facts(LOG)
         runs = {}
-        for k, extra in ((1, {"LONGSHOT_BUILD_NAME": "rt-base", "LONGSHOT_JOB_ID": "7", "LONGSHOT_JOB_MODE": "timing"}),
-                         (2, {"LONGSHOT_BUILD_NAME": "rt-x", "LONGSHOT_JOB_ID": "8", "LONGSHOT_JOBS": "4"})):
+        for k, extra in ((1, {"LONGSHOT_BUILD_NAME": "rt-base", "LONGSHOT_JOB_ID": "7", "LONGSHOT_JOB_MODE": "timing",
+                              "HOS_CONTROL": "longshot-control-2de4..."}),
+                         (2, {"LONGSHOT_BUILD_NAME": "rt-x", "LONGSHOT_JOB_ID": "8", "LONGSHOT_JOBS": "4",
+                              "HOS_CONTROL": "longshot-control-fd44..."})):
             runs[("A", k)] = dict(ab.what_ran(status, [], dict(facts, switches=dict(facts["switches"], **extra))), version="v")
         self.assertEqual(ab.differences(runs), [])
         self.assertNotIn("LONGSHOT_BUILD_NAME", runs[("A", 1)]["switches"])

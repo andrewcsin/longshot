@@ -116,6 +116,15 @@ impl Host for Fake {
     fn inverted(&mut self, vertical: bool) -> bool {
         if vertical { self.invert_y } else { self.invert_x }
     }
+    fn loading(&mut self) -> bool {
+        self.loading
+    }
+    fn event(&mut self) -> bool {
+        self.event
+    }
+    fn map(&mut self) -> Option<u32> {
+        self.map
+    }
     fn log(&mut self, _line: &str) {}
 }
 

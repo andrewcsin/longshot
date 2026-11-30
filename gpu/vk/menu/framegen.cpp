@@ -220,8 +220,8 @@ const char* tx_dlss_fg_through(int v) {
     if (dlssg_through_row() == dlssg_rules::THROUGH_SWITCH) return "NGX";
     return v == dlssg_rules::kThroughNgx ? "NGX" : "Streamline";
 }
-/// Its line (vk_dlssg.h dlssg_through_row): the choice's; while its change waits for the restart (dlssg_through_restart),
-/// who makes the frames until then and after it; where it has nothing to choose now (locked: its line says why), that
+/// Its line (vk_dlssg.h dlssg_through_row): the choice's; while a restart waits (its own, dlssg_through_restart, or the
+/// Frame generation by row's, dlssg_restart_needed), who makes the frames until then and after it; where it has nothing to choose now (locked: its line says why), that
 /// RX_VK_DLSSG=0 chooses, that Streamline makes a Fixed multiplier's frames only, or that with this Upscaler NGX makes them
 /// (the Frame generation by row's own line for it). Variants (every one): the choice's, the two restart lines, the switch's,
 /// Auto's, the Upscaler's
@@ -252,7 +252,9 @@ const char* hn_dlss_fg_through(int v, int variant) {
     case dlssg_rules::THROUGH_UPSCALER: return upscaler;
     default: break;
     }
-    if (dlssg_through_restart()) return v == dlssg_rules::kThroughNgx ? to_ngx : to_sl;
+    // (a restart this row takes, or one the Frame generation by row takes while this row is a choice: Frame generation
+    // turned on with Streamline not started, say; who makes the frames until it and after it)
+    if (dlssg_through_restart() || dlssg_restart_needed()) return v == dlssg_rules::kThroughNgx ? to_ngx : to_sl;
     return choice;
 }
 /// Shown where DLSS FG's frames could be made both ways and DLSS FG is chosen (dlssg_through_row); locked, its line saying

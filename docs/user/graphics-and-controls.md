@@ -278,7 +278,9 @@ takes one away; a bottle with something in it stays.
   generation's Auto, or with an Upscaler other than NVIDIA DLSS or DLAA, Streamline does not run, so the row is locked
   and its line says why. `RX_VK_DLSSG=0` in `longshot_env.txt` still keeps Streamline out for a run, whatever the row
   says. The log says which one runs: `vk: Streamline started for DLSS Frame Generation`, or `vk: Streamline: not
-  started: the DLSS FG through row chooses NVIDIA's NGX`.
+  started: the DLSS FG through row chooses NVIDIA's NGX`. A game folder without NGX's `nvngx_dlssg.dll` uses Streamline
+  even with NGX saved; and where NGX was chosen but does not make the frames, the row stays, so you can choose
+  Streamline again.
 - **Game frame rate cap** limits the frames the game renders: with a cap of 60 and Frame generation at 2x, the output
   reaches 120 FPS. A cap above 60 is experimental: the game keeps real time, but some cutscenes and bosses count frames
   and can misbehave. **Uncapped** renders as fast as the PC can; with V-Sync on, the display's refresh still holds it.

@@ -267,6 +267,7 @@ enum DlssWhy { DLSS_OK, DLSS_NO_RUNTIME };
 enum FsrWhy { FSR_OK, FSR_NO_MODEL };
 enum XessWhy { XESS_OK };
 DlssWhy dlss_why() { return engine_runs ? DLSS_OK : DLSS_NO_RUNTIME; }
+bool dlss_fg_runtime_found() { return true; }   // (NGX's DLSS-G runtime there: the DLSS FG through row as saved, rows_now)
 FsrWhy fsr4_why() { return FSR_NO_MODEL; }
 XessWhy xess_why() { return XESS_OK; }
 namespace fsr3 {
@@ -643,9 +644,11 @@ def main():
     # dlssg_load: nothing of Streamline is loaded unless the rows as saved ask DLSS FG for frames (dlssg_rules.h) and its
     # files are there, on a PC with an NVIDIA GPU, sl.interposer.dll with NVIDIA's signature, by its full path
     load = block(sl, "PFN_vkGetInstanceProcAddr dlssg_load() {")
+    # (where Streamline does not start, its signature is checked on a thread of its own for the menu, nothing loaded:
+    # tests/test_dlss_fg_through.py; the check before the load is the one in the start's own order)
     ordered(load, "run_switches(s.start), saved_rows(s.start);", "if (!n || n >= exe.size()) return nullptr;",
             "if (!dlssg_rules::starts(s.start) || !s.could) return nullptr;", "if (!nvidia_adapter()) return nullptr;",
-            "verifyEmbeddedSignature(path.c_str())", "LoadLibraryW(path.c_str())", "s.init(pref",
+            "const bool signature = sl::security::verifyEmbeddedSignature(path.c_str());", "LoadLibraryW(path.c_str())", "s.init(pref",
             "s.supported(sl::kFeatureDLSS_G, sl::AdapterInfo{})", "s.loaded.store(true), s.active.store(true)",
             what="dlssg_load: Streamline is loaded before every check, or said to run before it started")
     need('"slShutdown"' in load and "!s.shutdown" in load, "dlssg_load: Streamline starts without its slShutdown")

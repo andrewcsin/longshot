@@ -292,6 +292,33 @@ int main() {
         CHECK(through_row(true, s) == THROUGH_HIDDEN);
     }
 
+    // (a saved NGX needs NGX's DLSS-G runtime: without it, Streamline. The restarts' could, and the row's two makers: a
+    // run started at NGX keeps the row where NGX's own DLSS-G said no, so the player can choose Streamline again)
+    {
+        CHECK(through_saved(kThroughNgx, true) == kThroughNgx);
+        CHECK(through_saved(kThroughNgx, false) == kThroughStreamline);
+        CHECK(through_saved(kThroughStreamline, true) == kThroughStreamline);
+        CHECK(through_saved(kThroughStreamline, false) == kThroughStreamline);
+        for (int files = 0; files <= 1; files++)
+            for (int fg = 0; fg <= 1; fg++)
+                for (int dlss = 0; dlss <= 1; dlss++)
+                    for (int ngx = 0; ngx <= 1; ngx++)
+                        for (int start = 0; start <= 1; start++) {
+                            const bool could = through_could(files, fg, dlss, start);
+                            const bool offered = through_offered(files, fg, dlss, ngx, start);
+                            CHECK(could == (files && (fg || (start == kThroughNgx && dlss))));
+                            if (start == kThroughStreamline) CHECK(offered == (files && fg && ngx));
+                            else CHECK(offered == could);
+                            if (!files) CHECK(!could && !offered);   // (never without Streamline's files passing)
+                        }
+        // (started at NGX, NGX's DLSS-G refused here, DLSS runs: the row shows and its Streamline takes a restart)
+        Start s = asking();
+        CHECK(through_offered(true, false, true, true, kThroughNgx) && through_could(true, false, true, kThroughNgx));
+        CHECK(through_restart(NOT_STARTED, through_could(true, false, true, kThroughNgx), s, kThroughNgx));
+        // (started at Streamline, NGX's DLSS-G runtime missing: no NGX to offer)
+        CHECK(!through_offered(true, true, true, false, kThroughStreamline));
+    }
+
     std::puts("PASS: Streamline starts where the saved rows ask DLSS FG for frames, and a change of them that needs it, or no "
               "longer does, takes a restart; another Upscaler than DLSS or DLAA keeps it out, the row's to change; the DLSS "
               "FG through row at NGX keeps it out, and names the restart it alone takes");

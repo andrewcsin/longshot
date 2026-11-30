@@ -140,9 +140,10 @@ ROW_FIXTURE = r"""
 #include "dlssg_rules.h"
 namespace mkwvk {
 struct Options { int dlss_fg_through = 0; } opts;
-int row_now = dlssg_rules::THROUGH_HIDDEN, restart_now = 0;
+int row_now = dlssg_rules::THROUGH_HIDDEN, restart_now = 0, restart_by = 0;
 int dlssg_through_row() { return row_now; }
 int dlssg_through_restart() { return restart_now; }
+int dlssg_restart_needed() { return restart_by; }   // (the Frame generation by row's restart)
 /* ROW */
 }  // namespace mkwvk
 using namespace mkwvk;
@@ -156,6 +157,11 @@ int main() {
                 std::printf("%s %d %d\t%d\t%s\t%s\t%s\n", rows[row], restart, v, through_shown() ? 1 : 0,
                             tx_dlss_fg_through(v), locked ? locked : "-", hn_dlss_fg_through(v, -1));
             }
+    restart_now = 0, restart_by = 1;   // (the Frame generation by row's restart, this row a choice)
+    for (int v = 0; v <= 1; v++) {
+        row_now = dlssg_rules::THROUGH_CHOICE, opts.dlss_fg_through = v;
+        std::printf("by %d\t%s\n", v, hn_dlss_fg_through(v, -1));
+    }
     for (int v = 0; v <= 1; v++)
         for (int k = 0; const char* h = hn_dlss_fg_through(v, k); k++) std::printf("variant %d\t%s\n", v, h);
 }
@@ -197,6 +203,19 @@ def check_start(cxx, tmp):
          "dlssg_load: the log does not say that the DLSS FG through row keeps Streamline out")
     need(0 <= load.find("s.signature.store(signature ? 1 : 0") < load.find("LoadLibraryW(path.c_str())"),
          "dlssg_load: the signature's answer is not kept for the menu's check (signed_ok)")
+    # (a saved NGX without NGX's DLSS-G runtime is Streamline, before the rule decides: the launcher's builds share one
+    # options file, and one built without nvngx_dlssg.dll would otherwise lose DLSS FG's frames with the row hidden)
+    ignored = load.find("if (s.start.through == dlssg_rules::kThroughNgx && !dlss_fg_runtime_found()) {")
+    need(0 <= ignored < said_at and "s.start.through = dlssg_rules::kThroughStreamline;" in load[ignored:said_at] and
+         "no nvngx_dlssg.dll is in NGX's folders" in load[ignored:said_at],
+         "dlssg_load: a saved NGX keeps Streamline out where NGX's DLSS-G runtime is not there")
+    # (not started with its files there: the signature on a thread of its own, never on the menu's: signed_ok reads it)
+    spawn = load.find("if (s.could && !dlssg_rules::starts(s.start))\n        std::thread([path] {")
+    need(0 <= spawn < load.find("if (!dlssg_rules::starts(s.start) || !s.could) return nullptr;") and
+         "verifyEmbeddedSignature(path.c_str())" in load[spawn:spawn + 300] and ".detach();" in load[spawn:spawn + 300],
+         "dlssg_load: NVIDIA's signature is not checked on a thread of its own where Streamline does not start")
+    need(block(sl, "bool signed_ok(const State& s) {").count("verifyEmbeddedSignature") == 0,
+         "signed_ok: WinTrust runs on the menu's thread (the present thread, its lock held)")
 
 
 def check_runtime(cxx, tmp):
@@ -268,7 +287,12 @@ def check_row(cxx, tmp):
                                              "until then")
     need(cases["choice 1 0"][3] == SL_STARTS, "the row at Streamline waiting for the restart does not say NGX makes them "
                                               "until then")
+    # (the Frame generation by row's restart, this row a choice: Frame generation turned on with Streamline not started
+    # makes NGX's frames until the restart, so the line says that, not the choice's own)
+    need(cases["by 0"][0] == SL_STARTS and cases["by 1"][0] == TEXTS[3],
+         "the row's line at a choice does not say who makes the frames until the Frame generation by row's restart")
     for v in (0, 1):
+        need(cases["by %d" % v][0] in variants[v], "a line the row shows is not among its variants (measure_help's room)")
         shown = {c[3] for k, c in cases.items() if k.endswith(" %d" % v) and c[0] == "1"}
         need(shown <= set(variants[v]), "a line the row shows is not among its variants (measure_help's room): %s"
              % sorted(shown - set(variants[v])))
@@ -290,22 +314,31 @@ def check_row(cxx, tmp):
 
 def check_wiring():
     sl = streamline_part()
-    need("now.through = opts.dlss_fg_through;" in block(sl, "dlssg_rules::Start rows_now(const State& s) {"),
-         "rows_now: the DLSS FG through row is not among the rows as they are")
+    rows = block(sl, "dlssg_rules::Start rows_now(const State& s) {")
+    need("now.through = dlssg_rules::through_saved(opts.dlss_fg_through," in rows and "dlss_fg_runtime_found()" in rows,
+         "rows_now: the DLSS FG through row is not among the rows as they are, NGX only with its runtime (as the start)")
     need('strncmp(line, "dlss_fg_through=", 16)' in block(sl, "void saved_rows(dlssg_rules::Start& s) {"),
          "saved_rows: the DLSS FG through row's line is not read")
     needed = block(sl, "int dlssg_restart_needed() {")
-    need("!dlssg_rules::through_restart(run, could, rows_now(s), s.start.through)" in needed,
+    need("dlssg_rules::restart_needed(run, could, rows_now(s)) && !dlssg_through_restart()" in needed,
          "dlssg_restart_needed: the Frame generation by row also says After restart for the DLSS FG through row's restart")
     own = block(sl, "int dlssg_through_restart() {")
     need(own.split("{", 1)[1].lstrip().startswith("if (!dev.device) return 0;") and
-         "dlssg_rules::through_restart(run_of(s), could_start(s), rows_now(s), s.start.through)" in own,
-         "dlssg_through_restart: not dlssg_rules.h's rule on the restart's start and could, or not 0 before the device")
+         "if (dlssg_through_row() == dlssg_rules::THROUGH_HIDDEN) return 0;" in own and
+         "dlssg_rules::through_restart(run_of(s), through_could(s), rows_now(s), s.start.through)" in own,
+         "dlssg_through_restart: not dlssg_rules.h's rule on the restart's start and could, not 0 before the device, or "
+         "a hidden row's restart")
+    need("dlssg_rules::through_could(streamline_files(s), dlss_fg_unavailable() == FG_SKIP_NONE, dlss_why() == DLSS_OK,"
+         in block(sl, "bool through_could(const State& s) {"),
+         "through_could: not dlssg_rules.h's rule on Streamline's files, NGX's answer and DLSS's")
     row = block(sl, "int dlssg_through_row() {")
-    need("could_start(s) && dlss_fg_runtime_found()" in row and "dlssg_rules::through_row(offered, rows_now(s))" in row,
-         "dlssg_through_row: not offered from Streamline's files passing its checks and NGX's DLSS-G runtime both")
+    first = row.find("if (dlssg_rules::through_row(true, now) == dlssg_rules::THROUGH_HIDDEN)")
+    need(0 <= first < row.find("dlssg_rules::through_offered(streamline_files(s),") and
+         "dlss_fg_runtime_found(), s.start.through)" in row and "return dlssg_rules::through_row(offered, now);" in row,
+         "dlssg_through_row: not the rows first, then offered from Streamline's files and NGX's DLSS-G runtime (or a "
+         "start at NGX)")
     need("signed_ok(s)" in block(sl, "bool could_start(const State& s) {") and
-         "verifyEmbeddedSignature(" in block(sl, "bool signed_ok(const State& s) {"),
+         "signed_ok(s)" in block(sl, "bool streamline_files(const State& s) {"),
          "could_start: Streamline's files are not checked for NVIDIA's signature, as dlssg_load checks them")
     stubs = read(VK / "vk_dlssg.cpp").split(STUBS, 1)[1]
     for stub in ("int dlssg_through_row() { return 0; }", "int dlssg_through_restart() { return 0; }"):

@@ -121,6 +121,28 @@ inline bool upscaler_keeps_out(Run run, bool could, const Start& s) {
            s.through == kThroughStreamline;
 }
 
+/// The DLSS FG through row's value as the start reads it: NGX only with NGX's DLSS-G runtime (nvngx_dlssg.dll) in a
+/// folder NGX looks in (ngx_runtime). Without it a saved NGX is Streamline: the options file is shared by the launcher's
+/// builds, and NGX's frames are not to be lost for one built without that file
+inline int through_saved(int row, bool ngx_runtime) { return row == kThroughNgx && ngx_runtime ? kThroughNgx : kThroughStreamline; }
+
+/// Whether a run not started with Streamline could start it at the next start (the restarts' could). streamline_files:
+/// its files beside longshot.exe pass dlssg_load's checks, on an NVIDIA GPU. fg_runs: DLSS FG runs here as far as NGX
+/// knows (its DLSS-G not refused). dlss_runs: DLSS itself runs here (an RTX GPU). Where the run started at NGX
+/// (start_through), NGX's no to its own DLSS-G says nothing of Streamline's, which has its own runtime: DLSS running is
+/// enough, so the row can bring Streamline back
+inline bool through_could(bool streamline_files, bool fg_runs, bool dlss_runs, int start_through) {
+    return streamline_files && (fg_runs || (start_through == kThroughNgx && dlss_runs));
+}
+
+/// Whether the DLSS FG through row has two makers to offer: Streamline could start (through_could) and NGX could make the
+/// frames (its runtime there, DLSS FG running as far as NGX knows); or the run started at NGX, where the row stays, so
+/// that a player whose NGX does not make the frames can choose Streamline again
+inline bool through_offered(bool streamline_files, bool fg_runs, bool dlss_runs, bool ngx_runtime, int start_through) {
+    if (start_through == kThroughNgx) return through_could(streamline_files, fg_runs, dlss_runs, start_through);
+    return streamline_files && fg_runs && ngx_runtime;
+}
+
 /// What the DLSS FG through row shows (menu/framegen.cpp). offered: the run could make DLSS FG's frames both ways, as far
 /// as is known: Streamline's files beside longshot.exe pass dlssg_load's checks on an NVIDIA GPU that runs DLSS FG, and
 /// NGX's DLSS-G runtime (nvngx_dlssg.dll) is in a folder NGX looks in. s: the rows as they are now, the run's switches

@@ -340,11 +340,16 @@ change without Streamline, is at once.
 
 **The DLSS FG through row** (`menu/framegen.cpp`, `dlssg_through_row`, `dlssg_rules::through_row`). Shown where DLSS
 FG's frames could be made both ways: `could_start` (Streamline's files beside `longshot.exe` with NVIDIA's signature,
-the same `verifyEmbeddedSignature` as `dlssg_load`'s, its answer kept or checked once by `signed_ok`; an NVIDIA GPU;
-DLSS FG running here as far as NGX knows) and NGX's DLSS-G runtime in a folder NGX looks in
+the same `verifyEmbeddedSignature` as `dlssg_load`'s: its answer where Streamline started, else made once at the start
+on a thread of its own, never on the menu's, as WinTrust can take long building the certificate chain; `signed_ok`
+reads it; an NVIDIA GPU; DLSS FG running here as far as NGX knows) and NGX's DLSS-G runtime in a folder NGX looks in
 (`dlss_fg_runtime_found`: under Streamline NGX's DLSS-G is never asked, so the file is what says NGX could make the
-frames), with Frame generation on by DLSS FG and a temporal Upscaler. Locked, its line saying why: `RX_VK_DLSSG=0`
-(NGX for the run, the row reads NGX), Frame generation's Auto, an Upscaler Streamline is not started with.
+frames), with Frame generation on by DLSS FG and a temporal Upscaler; the rows are asked first. Locked, its line saying
+why: `RX_VK_DLSSG=0` (NGX for the run, the row reads NGX), Frame generation's Auto, an Upscaler Streamline is not
+started with. A saved NGX needs NGX's DLSS-G runtime (`through_saved`): without it (the launcher's builds share one
+options file) the start and the rows take Streamline, and the log says so. A run started at NGX keeps the row where
+NGX's own DLSS-G says no (`through_offered`, `through_could`: Streamline's files and DLSS running are enough), so a
+player can choose Streamline again without editing the options file.
 
 **What the menu says.** Running, DLSS FG's name on the Frame generation by row is DLSS FG (Streamline)
 (`framegen_dlss_name`); the FPS counter says DLSS FG (`framegen_maker_name`: under the banner while the menu is open, a

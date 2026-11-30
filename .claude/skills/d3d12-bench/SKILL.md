@@ -33,7 +33,11 @@ names, the menu rows' texts and the switches: no game data.
 python -I scripts/d3d12_bench.py run                                   # market, hyrule-field, deku-tree, kokiri-forest; 3 runs a side, 60 s
 python -I scripts/d3d12_bench.py run --scenes market --runs 5 --seconds 90
 python -I scripts/d3d12_bench.py run --options <a copy of a player's longshot_options.ini>
+python -I scripts/d3d12_bench.py run --quick                           # by day: market, 2 runs a side, 30 s, no warm-up comparison
 ```
+
+- `--quick` (`--runs 1` allowed) checks that the bench and both back ends work; its record says profile `quick` and is
+  no baseline. Full series (profile `full`) only at night, 23:00 to 07:00 Berlin.
 
 - Per scene: one warm-up comparison (one run a side, 10 s, not recorded), then the measured one. Every game run is a job
   of the PC's queue in timing mode.

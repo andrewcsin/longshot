@@ -33,6 +33,7 @@ The script refuses to start while another process uses the GPU's 3D engine.
 | `gpu`, `system`, `window` | The GPU and driver as the log names them, the OS, the swapchain's size |
 | `settings`, `switches` | Every menu row's text and every switch set, as the first run reported them |
 | `scene`, `scene_about`, `seconds`, `warmup_s`, `runs_per_side` | Where and how long |
+| `profile` | `full` (a series) or `quick` (`--quick`: one scene, 1 or 2 runs a side, no baseline) |
 | `method` | The comparison as `dev.py ab` ran it, with the order of the runs |
 | `runs[]` | Each run: side, back end, fps, median and p99 frame time, 1 % low, frames, cold frames, warm, noisy; `cpu` the medians over the measured window of the frame trace's `game_ms`, `render_ms`, `main_cpu_ms`, `main_blocked_ms`, `wait_gpu_ms`, `gpu_wait_ms`, `pace_ms`; `d3d12` its own (`replay_ms`, `replay_cpu_ms`, `present_ms`, `send_ms`); `vram` from the log where it names it |
 | `sides` | Per back end: fps, median and p99 frame time and 1 % low as median, min, max and spread (%), and the CPU columns' medians |

@@ -5,6 +5,7 @@ and an append-only record of it in docs/engineering/benchmarks/ (docs/engineerin
     python -I scripts/d3d12_bench.py run [--scenes market,hyrule-field,deku-tree,kokiri-forest] [--runs 3] [--seconds 60]
                                          [--warmup 10] [--runtime DIR] [--options FILE] [--gpu-busy-max 10] [--no-warm-run]
                                          [--dry-run]
+    python -I scripts/d3d12_bench.py run --quick [--scenes market] [--runs 2] [--warm-run]   a short check by day
     python -I scripts/d3d12_bench.py record <dev.py ab folder> [--series ID]   the record of a comparison already run
     python -I scripts/d3d12_bench.py gpu-busy [--max 10]                       who uses the GPU's 3D engine now (Windows)
 
@@ -22,6 +23,10 @@ run, for each scene, in order:
 The pinned options file is --options (or no file: every row at its default) with the rows the Direct3D 12 back end does
 not apply (NEUTRAL) set to the value it draws as: the Vulkan back end would otherwise do work the other side never does
 (Anisotropic filtering is 16x by default, gpu/vk/vk_menu.h).
+
+--quick: one scene (market), 2 runs a side (1 or 2 allowed), 30 s each, no warm-up comparison unless --warm-run (dev.py
+ab still warms each run up until no frame waits for a pipeline); the record says profile "quick", a full series "full".
+Its numbers are a check that the bench and both back ends work, not a baseline.
 
 record: <series>-<scene>.json and .md beside it in docs/engineering/benchmarks/, never over an existing file (a series
 that exists is refused): the commit, the back ends, the build, GPU, driver, window, every menu row as it ran, the switches,
@@ -352,7 +357,7 @@ def markdown(rec):
     v = rec.get("verdict")
     lines = ["# %s: %s" % (rec["series"], rec.get("scene")), "",
              "- Commit: %s" % rec.get("commit"), "- GPU: %s" % rec.get("gpu"), "- Window: %s" % rec.get("window"),
-             "- Method: %s" % rec.get("method"), "- Measured: %s s a run after at least %s s of warm-up, %s runs a side" % (
+             "- Profile: %s" % (rec.get("profile") or "full"), "- Method: %s" % rec.get("method"), "- Measured: %s s a run after at least %s s of warm-up, %s runs a side" % (
                  rec.get("seconds"), rec.get("warmup_s"), rec.get("runs_per_side")),
              "- Verdict: %s" % (v if v is None or isinstance(v, str) else " ".join(str(x) for x in v)),
              "- Settings D3D12 ignores, equal and neutral on both sides: %s" % (
@@ -458,7 +463,8 @@ def cmd_run(a):
         if not new:
             die("%s: dev.py ab made no folder (exit %d)" % (scene, code))
         rec = build_record(os.path.join(where, new[-1]), series, scene,
-                           {"commit": head, "build": build, "ab_exit": code, "gpu_times": a.gpu_times or None},
+                           {"commit": head, "build": build, "ab_exit": code, "gpu_times": a.gpu_times or None,
+                            "profile": a.profile},
                            read_pinned(pinned))
         for p in write_record(rec):
             say("record: " + os.path.relpath(p, ROOT))
@@ -480,19 +486,21 @@ def cmd_gpu_busy(a):
     return 4 if busy_offenders(usage, a.max, names, own={os.getpid()}) else 0
 
 
-def main(argv=None):
+def parse(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="a series: D3D12 against Vulkan in each scene, recorded")
-    r.add_argument("--scenes", type=lambda s: [x for x in s.split(",") if x], default=DEFAULT_SCENES)
-    r.add_argument("--runs", type=int, default=3)
-    r.add_argument("--seconds", type=int, default=60)
+    r.add_argument("--quick", action="store_true", help="one scene, 2 runs a side of 30 s, no warm-up comparison")
+    r.add_argument("--scenes", type=lambda s: [x for x in s.split(",") if x])
+    r.add_argument("--runs", type=int)
+    r.add_argument("--seconds", type=int)
     r.add_argument("--warmup", type=int, default=10)
     r.add_argument("--runtime")
     r.add_argument("--options", help="a player's longshot_options.ini to pin (default: every row at its default)")
     r.add_argument("--gpu-busy-max", type=float, default=10.0)
     r.add_argument("--series", help="the record's name (default <date>-<time>-<commit>)")
     r.add_argument("--no-warm-run", action="store_true")
+    r.add_argument("--warm-run", action="store_true", help="--quick: the warm-up comparison all the same")
     r.add_argument("--gpu-times", type=int, default=0, metavar="N",
                    help="RX_D3D12_GPU_TIMES=N on both sides: costs the D3D12 side alone (default off)")
     r.add_argument("--dry-run", action="store_true")
@@ -503,8 +511,24 @@ def main(argv=None):
     g = sub.add_parser("gpu-busy", help="who uses the GPU's 3D engine now")
     g.add_argument("--max", type=float, default=10.0)
     a = p.parse_args(argv)
-    if a.cmd == "run" and a.runs < 3:
-        die("--runs: 3 or more a side (a spread needs them)")
+    if a.cmd == "run":
+        a.profile = "quick" if a.quick else "full"
+        if a.quick:
+            a.scenes, a.runs, a.seconds = a.scenes or ["market"], 2 if a.runs is None else a.runs, a.seconds or 30
+            a.no_warm_run = not a.warm_run
+            if len(a.scenes) != 1:
+                die("--quick: one scene")
+            if not 1 <= a.runs <= 2:
+                die("--quick: 1 or 2 runs a side (a series has 3 or more)")
+        else:
+            a.scenes, a.runs, a.seconds = a.scenes or DEFAULT_SCENES, 3 if a.runs is None else a.runs, a.seconds or 60
+            if a.runs < 3:
+                die("--runs: 3 or more a side (a spread needs them; --quick for a short check)")
+    return a
+
+
+def main(argv=None):
+    a = parse(argv)
     return {"run": cmd_run, "record": cmd_record, "gpu-busy": cmd_gpu_busy}[a.cmd](a)
 
 

@@ -221,5 +221,29 @@ class Record(unittest.TestCase):
             self.assertEqual(bench.record_paths("a b", "c/d", out)[0], os.path.join(out, "a-b-c-d.json"))
 
 
+class Profiles(unittest.TestCase):
+    """run's profiles: the full series' defaults (3 or more runs a side), and --quick: one scene, 2 runs a side of 30 s, no
+    warm-up comparison, 1 or 2 runs allowed, "quick" in the record"""
+    def test_full(self):
+        a = bench.parse(["run"])
+        self.assertEqual((a.profile, a.scenes, a.runs, a.seconds, a.no_warm_run),
+                         ("full", bench.DEFAULT_SCENES, 3, 60, False))
+        with self.assertRaises(SystemExit):
+            bench.parse(["run", "--runs", "2"])
+
+    def test_quick(self):
+        a = bench.parse(["run", "--quick"])
+        self.assertEqual((a.profile, a.scenes, a.runs, a.seconds, a.no_warm_run), ("quick", ["market"], 2, 30, True))
+        a = bench.parse(["run", "--quick", "--scenes", "deku-tree", "--runs", "1", "--warm-run"])
+        self.assertEqual((a.scenes, a.runs, a.seconds, a.no_warm_run), (["deku-tree"], 1, 30, False))
+        for bad in (["--scenes", "market,deku-tree"], ["--runs", "3"], ["--runs", "0"]):
+            with self.assertRaises(SystemExit):
+                bench.parse(["run", "--quick"] + bad)
+
+    def test_record_says_profile(self):
+        md = bench.markdown({"series": "s", "scene": "market", "profile": "quick", "equivalence": {"ok": True}})
+        self.assertIn("- Profile: quick", md)
+
+
 if __name__ == "__main__":
     unittest.main()

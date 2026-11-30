@@ -14,11 +14,13 @@ run, for each scene, in order:
     counters, three one-second samples): it names the process and leaves it alone;
   - one warm-up comparison (--runs 1 --seconds 10, not recorded) unless --no-warm-run, so neither side's first measured
     run makes the pipelines the other side's runs then find made;
-  - `dev.py ab --env RX_D3D12=1 --allow renderer --allow <each ONE_SIDED row> --runtime <rt> --scene <scene> --options
-    <pinned>`: side A unset (Vulkan), side B RX_D3D12=1 (Direct3D 12), on the same runtime, interleaved A, B, A, B, each run
-    a job of the PC's queue in timing mode, warmed up until no frame waits for a pipeline, measured from the frame trace
-    (RX_VK_FRAME_TRACE, both back ends write it), refused when the sides differ in anything but the renderer and the rows
-    one back end alone shows (ONE_SIDED); --gpu-times N adds RX_D3D12_GPU_TIMES=N, which costs the D3D12 side alone;
+  - `dev.py ab --env RX_D3D12=1 --allow renderer --allow window --allow <each ONE_SIDED and AREA_ROWS row> --runtime <rt>
+    --scene <scene> --options <pinned>`: side A unset (Vulkan), side B RX_D3D12=1 (Direct3D 12), on the same runtime,
+    interleaved A, B, A, B, each run a job of the PC's queue in timing mode, warmed up until no frame waits for a pipeline,
+    measured from the frame trace (RX_VK_FRAME_TRACE, both back ends write it), refused when the sides differ in anything
+    but the renderer, the swapchain's size (the output resolution is checked from the logs instead), the rows one back end
+    alone shows (ONE_SIDED) and the rows that follow the load state (AREA_ROWS); --gpu-times N adds RX_D3D12_GPU_TIMES=N,
+    which costs the D3D12 side alone;
   - the record of that comparison (record below).
 The pinned options file is --options (or no file: every row at its default) with the rows the Direct3D 12 back end does
 not apply (NEUTRAL) set to the value it draws as: the Vulkan back end would otherwise do work the other side never does
@@ -68,6 +70,15 @@ NEUTRAL = {
 # where these three were the only rows the two back ends did not both show. Sharpness is NEUTRAL too: its value is checked
 # from the pinned options file instead (it ran at 40 % by default on Vulkan)
 ONE_SIDED = {"sharpness": "vulkan", "upscaling": "vulkan", "intel_xell": "d3d12"}
+# (the Vulkan back end's per-area simulated-turf rows: "Load an area" until an area with turf is loaded
+# (gpu/vk/menu/sim_turf_settings.h decimal), so their text follows the load state, not a setting; gpu/d3d12 has no
+# simulated-turf code and its stand-ins show numbers. Not comparable: given to dev.py ab as --allow. Where an area has
+# turf, the Vulkan side applies its installed per-area preset, which the D3D12 side never does)
+AREA_ROWS = ("sim_turf_density", "sim_turf_fade_start", "sim_turf_far_power", "sim_turf_minimum_blades")
+# (the output resolution the game draws at, host/oe's line: one on both sides. The window is left out of dev.py ab's
+# check: each back end reports its swapchain (gpu/vk/vk_api.h frame_info), the window's on Vulkan, the picture's on
+# D3D12, whose buffers take the picture's size (gpu/d3d12/d3d_present.cpp swap_resize) in the same window)
+OUTPUT_RE = re.compile(r"\boe: output resolution (\d+x\d+)")
 # (the Upscaler row (key dlss) may name only an engine both back ends run: DLSS and FSR are the Vulkan back end's alone)
 UPSCALER_KEY, VULKAN_ONLY_UPSCALERS = "dlss", ("DLSS", "DLAA", "FSR")
 # (the frame trace's columns both back ends write (gpu/vk/vk_replay.cpp, gpu/d3d12/d3d_present.cpp): the game's and the
@@ -211,6 +222,15 @@ def equivalence(runs, pinned=None):
         elif not neutral:
             problems.append("%s ran at %r on both sides, not %r: the Vulkan side does work the Direct3D 12 side does not"
                             % (key, next(iter(seen)), text))
+    outputs = {}
+    for r in runs:
+        if "output" in r:
+            outputs.setdefault(r["side"], set()).add(r["output"])
+    seen = {o for os_ in outputs.values() for o in os_}
+    if None in seen:
+        problems.append("no output resolution in a run's log (oe: output resolution)")
+    elif len(seen) > 1:
+        problems.append("output resolution differs between the runs: %s" % {s: sorted(v) for s, v in sorted(outputs.items())})
     ups = {(r.get("options") or {}).get(UPSCALER_KEY) for r in runs} - {None}
     for u in sorted(ups):
         if any(w in str(u) for w in VULKAN_ONLY_UPSCALERS):
@@ -247,6 +267,18 @@ def column_medians(rows, window_ns, cols):
         if vals:
             out[c] = round(statistics.median(vals), 3)
     return out
+
+
+def output_from_log(path):
+    """The output resolution the game drew at ("2560x1440"), from the log's first such line, else None"""
+    if not path or not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            m = OUTPUT_RE.search(line)
+            if m:
+                return m.group(1)
+    return None
 
 
 def vram_from_log(path):
@@ -319,6 +351,8 @@ def build_record(folder, series, scene=None, meta=None, pinned=None):
             if e["backend"] == "d3d12":
                 e["d3d12"] = column_medians(rows, r.get("window_ns"), D3D12_COLS)
         e["vram"] = vram_from_log(r.get("log"))
+        e["output"] = output_from_log(r.get("log"))
+        e["swapchain"] = (r.get("ran") or {}).get("window")
         runs.append(e)
     ok = [x for x in runs if not x["error"]]
     sides = {}
@@ -418,6 +452,18 @@ def ab_folders():
     return base, (set(os.listdir(base)) if os.path.isdir(base) else set())
 
 
+def ab_command(rt, pinned, gpu_times=0):
+    """dev.py ab's command line without the scene and run counts: D3D12 against Vulkan on one runtime, the renderer, the
+    window (OUTPUT_RE: the output resolution checked instead), ONE_SIDED's and AREA_ROWS' rows left out of its check"""
+    cmd = [sys.executable, "-I", os.path.join(ROOT, "scripts", "dev.py"), "ab", "--env", "RX_D3D12=1", "--allow", "renderer",
+           "--allow", "window", "--runtime", rt, "--options", pinned]
+    for key in sorted(ONE_SIDED) + list(AREA_ROWS):
+        cmd += ["--allow", key]
+    if gpu_times:   # (D3D12's timers cost the D3D12 side alone, about 2 %: docs/d3d12-tools.md)
+        cmd += ["--set", "RX_D3D12_GPU_TIMES=%d" % gpu_times]
+    return cmd
+
+
 def cmd_run(a):
     if not a.dry_run:
         check_gpu(a.gpu_busy_max)
@@ -442,12 +488,7 @@ def cmd_run(a):
         die("no %s: dev.py d3d12 --copy-to %s first (docs/d3d12.md, section 10.1)" % (dll, rt))
     build = {"runtime": os.path.basename(rt), "d3d12_dll": file_digest(dll),
              "vk_dll": file_digest(os.path.join(rt, "longshot_vk.dll"))}
-    base = [sys.executable, "-I", os.path.join(ROOT, "scripts", "dev.py"), "ab", "--env", "RX_D3D12=1", "--allow", "renderer",
-            "--runtime", rt, "--options", pinned]
-    for key in sorted(ONE_SIDED):
-        base += ["--allow", key]
-    if a.gpu_times:   # (D3D12's timers cost the D3D12 side alone, about 2 %: docs/d3d12-tools.md)
-        base += ["--set", "RX_D3D12_GPU_TIMES=%d" % a.gpu_times]
+    base = ab_command(rt, pinned, a.gpu_times)
     for scene in a.scenes:
         if not a.dry_run and not a.no_warm_run:
             say("%s: the warm-up comparison (not recorded)" % scene)

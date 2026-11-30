@@ -110,6 +110,35 @@ class Options(unittest.TestCase):
         del missing[0]["options"]["hdr"]
         self.assertTrue(any(p.startswith("hdr: not among") for p in bench.equivalence(missing, PINNED)["problems"]))
 
+    def test_output_resolution(self):
+        """The window is left out of dev.py ab's check (each back end reports its own swapchain: Vulkan's the window's,
+        D3D12's the picture's); the output resolution the game draws at, from each run's log, must be one on both sides"""
+        same = [dict(r, output="2560x1440") for r in runs_with()]
+        self.assertTrue(bench.equivalence(same, PINNED)["ok"])
+        differ = [dict(r, output="2560x1440" if r["side"] == "A" else "1920x1080") for r in runs_with()]
+        self.assertTrue(any(p.startswith("output resolution differs") for p in bench.equivalence(differ, PINNED)["problems"]))
+        unknown = [dict(r, output=None if r["k"] == 1 else "2560x1440") for r in runs_with()]
+        self.assertTrue(any("no output resolution" in p for p in bench.equivalence(unknown, PINNED)["problems"]))
+        with tempfile.TemporaryDirectory() as tmp:
+            log = os.path.join(tmp, "log.txt")
+            Path(log).write_text("x\n[hos host] oe: output resolution 2560x1440 (none chosen: the game's)\n", encoding="utf-8")
+            self.assertEqual(bench.output_from_log(log), "2560x1440")
+            self.assertIsNone(bench.output_from_log(os.path.join(tmp, "none.txt")))
+
+    def test_ab_command(self):
+        """What dev.py ab is given: the renderer, the window and the rows that are not comparable left out of its check"""
+        cmd = bench.ab_command("RT", "PINNED", 0)
+        allowed = {cmd[i + 1] for i, x in enumerate(cmd) if x == "--allow"}
+        self.assertEqual(allowed, {"renderer", "window"} | set(bench.ONE_SIDED) | set(bench.AREA_ROWS))
+        self.assertNotIn("--set", cmd)
+        self.assertIn("RX_D3D12_GPU_TIMES=4", bench.ab_command("RT", "PINNED", 4))
+        # (the per-area simulated-turf rows: "Load an area" on Vulkan until an area with turf is loaded)
+        settings = (ROOT / "gpu" / "vk" / "menu" / "sim_turf_settings.h").read_text(encoding="utf-8")
+        self.assertIn('if (!multiplier && !ready) return "Load an area";', settings)
+        turf = (ROOT / "gpu" / "vk" / "menu" / "sim_turf.cpp").read_text(encoding="utf-8")
+        for key in bench.AREA_ROWS:
+            self.assertIn('.key = "%s"' % key, turf)
+
 
 class Citations(unittest.TestCase):
     def test_keys_are_saved_rows(self):
@@ -156,9 +185,10 @@ class Record(unittest.TestCase):
             rows.append("99,500,500,500,500,500,%d" % (start + 3 * 10**9))   # (after it)
             Path(d, "frames.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
             log = os.path.join(d, "log.txt")
-            Path(log).write_text("x\nvk: VRAM: 5000 MB used of 11349 MB allowed (Direct3D 12: the process's, as DXGI says)\n"
+            Path(log).write_text("oe: output resolution 2560x1440 (none chosen: the game's)\n" + (
+                                 "x\nvk: VRAM: 5000 MB used of 11349 MB allowed (Direct3D 12: the process's, as DXGI says)\n"
                                  "vk: VRAM: 5321 MB used of 11349 MB allowed (Direct3D 12: the process's, as DXGI says)\n"
-                                 if side == "B" else "vk: nothing about memory\n", encoding="utf-8")
+                                 if side == "B" else "vk: nothing about memory\n"), encoding="utf-8")
             runs.append({"side": side, "k": k, "folder": d, "seconds": 1, "warm": True, "cold": 0, "noisy": [],
                          "log": log, "window_ns": [start, start + 10**9],
                          "ran": {"renderer": renderer, "window": [1920, 1080], "options": dict(NEUTRAL_TEXTS, dlss="Off"),

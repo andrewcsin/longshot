@@ -210,8 +210,10 @@ void draw_comparison(ui::Ctx& c, menu_hit::Map& hits) {
 #ifndef MENU_LAYOUT_ONLY
 // (#2434: the preset, then the user's file, from the game's snapshot, in that order as the rows had them)
 MENU_SETTINGS(reshade, "reshade_preset", "reshade_user_pick") {
-    if (take_setting(opts.reshade, now.reshade_preset, 0, reshade::last_builtin_preset)) reshade::select(opts.reshade);
-    if (take_setting(user_pick, now.reshade_user_pick, 0, static_cast<int>(user_names.size()))) user_picked(user_pick);
+    // (the presets this build has, and the user's file a place in the files listed now: the renderer's lists)
+    if (take_setting(opts.reshade, std::clamp(now.reshade_preset, 0, reshade::last_builtin_preset)))
+        reshade::select(opts.reshade);
+    if (take_setting(user_pick, std::clamp(now.reshade_user_pick, 0, static_cast<int>(user_names.size())))) user_picked(user_pick);
 }
 #endif
 

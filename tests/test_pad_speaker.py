@@ -37,9 +37,8 @@ def main():
         base = {k: v for k, v in os.environ.items() if k not in SWITCHES}
         for mode, env in (("off", {"HOS_PAD_SPEAKER": "0"}),
                           ("modes", {}),
-                          ("menu", {}), ("ride", {}), ("ride_other", {}), ("wrap", {}), ("reject", {}), ("play", {"HOS_PAD_SPEAKER_VOLUME": "50"}),
-                          ("legacy", {"HOS_PAD_SPEAKER_HPF": "0", "HOS_PAD_SPEAKER_LIMITER": "0", "HOS_PAD_SPEAKER_LOW_LATENCY": "0",
-                                      "HOS_PAD_SPEAKER_VOLUME": "50"})):
+                          ("menu", {}), ("ride", {}), ("ride_other", {}), ("wrap", {}), ("reject", {}), ("play", {}),
+                          ("legacy", {"HOS_PAD_SPEAKER_HPF": "0", "HOS_PAD_SPEAKER_LIMITER": "0", "HOS_PAD_SPEAKER_LOW_LATENCY": "0"})):
             subprocess.run([str(exe), mode], check=True, timeout=60, env={**base, **env})
     # the mixer hands it every frame, and both ways out of the game give the jack back
     audio = (ROOT / "host/nn_audio.c").read_text(encoding="utf-8")
@@ -49,15 +48,15 @@ def main():
         text = (ROOT / rel).read_text(encoding="utf-8")
         assert text.index("hos_pad_speaker_shutdown();") < text.index(before), rel
     assert "hos_pad_speaker_pad(dualsense," in (ROOT / "host/pad_sdl.c").read_text(encoding="utf-8")
-    # the menu's page (gpu/vk/menu/controller_speaker.cpp): the speaker's own rows; the kinds of sound's rows are the
-    # controller-speaker system mod's (game/mods/controller-speaker), and the host knows no kind of sound
+    # the speaker's own rows; the kinds of sound's rows are the controller-speaker system mod's
+    # (game/mods/controller-speaker), and the host knows no kind of sound
     speaker = (ROOT / "host/pad_speaker.c").read_text(encoding="utf-8")
-    module = (ROOT / "gpu/vk/menu/controller_speaker.cpp").read_text(encoding="utf-8")
     keys = ["pad_speaker_volume", "pad_speaker_sync", "pad_speaker_headphones", "pad_speaker_headphone_volume"]
-    # (#2434 f: the renderer's module takes the four from the game's snapshot; the menu mod's layout has the page and
-    # the Audio tab's link to it)
-    assert 'MENU_SETTINGS(controller_speaker_rows, "%s") {' % '", "'.join(keys) in module
-    assert "take_setting(opts.pad_speaker_sync, now.pad_speaker_sync, -100, 150);" in module
+    # (#2434 f: the host reads the four from the game's snapshot, the renderer keeps no copy; the menu mod's layout has
+    # the page and the Audio tab's link to it)
+    assert "HOS_SETTING(pad_speaker_sync, HOS_OPT_PAD_SPEAKER_SYNC, 0)" in speaker
+    renderer = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in (ROOT / "gpu/vk").rglob("*.[ch]*"))
+    assert "opts.pad_speaker" not in renderer
     layout = (ROOT / "game/mods/menu/src/layout.ts").read_text(encoding="utf-8")
     assert '{ link: "controller_speaker", opens: "controller_speaker", label: "Controller speaker",' in layout
     assert '{ key: "controller_speaker", label: "Controller speaker", entries: [' in layout

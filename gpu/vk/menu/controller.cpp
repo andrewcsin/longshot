@@ -1,5 +1,6 @@
-// The Insert menu's controller rows (#1633), on the Controls tab: a controller read while another window has the focus,
-// the sticks' dead zone and range, and its vibration (#405): how, how strongly, and a test of it, which says what plays it.
+// The renderer's part of the controller's settings (#1633, #405): Test vibration, and what plays the controller, which the
+// host writes back. The settings themselves (Controller in background, the sticks' dead zone, Vibration and its strength)
+// are the controls area mod's, which the host reads from the game's snapshot (HOS_SETTING).
 #include "menu_module.h"
 #include "menu/controller.h"
 
@@ -7,7 +8,7 @@
 #include <string>
 
 #ifndef MENU_LAYOUT_ONLY
-#include "menu/settings_apply.h"   // (#2434: MENU_SETTINGS)
+#include "menu/settings_apply.h"   // (#2434: MENU_PRESS)
 #endif
 
 namespace mkwvk {
@@ -19,21 +20,6 @@ namespace mkwvk {
 std::atomic<int> vibration_status_cache{0};   // (no controller until the host reports)
 // (under Test vibration's help: what plays the controller now; every one, for the help's height)
 // (end of the vibration texts: tests/test_vibration_menu.py compiles them)
-
-namespace {
-} // namespace
-
-
-#ifndef MENU_LAYOUT_ONLY
-// (#2434: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)
-MENU_SETTINGS(controller_rows, "controller_in_background", "stick_dead_zone", "vibration", "rumble_strength", "dualsense_hd_haptics") {
-    take_setting(opts.pad_background, now.controller_in_background, 0, 1);
-    take_setting(opts.stick_dead_zone, now.stick_dead_zone, 0, 5);
-    take_setting(opts.vibration, now.vibration, 0, 2);
-    take_setting(opts.rumble, now.rumble_strength, 25, 200);
-    take_setting(opts.ds_hd_haptics, now.dualsense_hd_haptics, 0, 1);
-}
-#endif
 
 #ifndef MENU_LAYOUT_ONLY
 // (#2434: its buttons by their keys, apart from the rows: the game's typed press)

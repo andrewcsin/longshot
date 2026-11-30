@@ -78,7 +78,7 @@ void nfc_scan_start() {
 
 #ifndef MENU_LAYOUT_ONLY
 // (#2434: the NFC tag from the game's snapshot, held to the tags listed now: its place in the host's list)
-MENU_SETTINGS(nfc, "nfc_tag") { take_setting(nfc_choice, now.nfc_tag, 0, std::max(0, nfc_listed - 1)); }
+MENU_SETTINGS(nfc, "nfc_tag") { take_setting(nfc_choice, std::clamp(now.nfc_tag, 0, std::max(0, nfc_listed - 1))); }
 #endif
 
 #ifndef MENU_LAYOUT_ONLY

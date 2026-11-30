@@ -208,8 +208,10 @@ def source_checks():
             raise SystemExit("system/gameplay: the Pause in background setting lacks %s" % want)
     if re.search(r"^default = 1", row, re.M):
         raise SystemExit("system/gameplay: Pause in background is not off out of the box")
-    if "take_setting(opts.pause_background, now.pause_in_background, 0, 1);" not in read("gpu", "vk", "menu", "gameplay.cpp"):
-        raise SystemExit("gameplay.cpp: the renderer does not take Pause in background from the game's settings")
+    # (the host reads it from the game's snapshot, background_pause.c above; the renderer keeps no copy of its own)
+    if "opts.pause_background" in "\n".join(p.read_text(encoding="utf-8", errors="replace")
+                                            for p in (ROOT / "gpu" / "vk").rglob("*.[ch]*")):
+        raise SystemExit("gpu/vk: the renderer keeps its own copy of Pause in background beside the game's")
     # (the two rows locked, greyed out and showing the value it gives them, saying why, while it is on: "lockedBy")
     for mod, key, value, why in (("audio", "mute_in_background", "true", "On while Pause in background (Gameplay tab) is on."),
                                  ("controls", "controller_in_background", "false",
@@ -244,8 +246,13 @@ def source_checks():
     held_on, waits = pause_body.find("__atomic_store_n(&pause_held, 1"), pause_body.find("while (pause_now_wanted(")
     if not (0 <= begin < held_on < waits < end):
         raise SystemExit("background_pause.c: a hold's time is not counted from its start to its end (hos_background_held_ns)")
-    if "int pause_background = 0;" not in read("gpu", "vk", "vk_menu.h"):
-        raise SystemExit("vk_menu.h: Pause in background is not off out of the box")
+    # (off out of the box: the declaration's default above, and the host's read of the snapshot off before the game's first;
+    # the renderer's Options keeps no copy)
+    reads = re.findall(r"HOS_SETTING\(pause_in_background, HOS_OPT_PAUSE_BACKGROUND, (\w+)\)", pause)
+    if not reads or any(r != "0" for r in reads):
+        raise SystemExit("background_pause.c: Pause in background is not off before the game's first snapshot")
+    if "pause_background" in read("gpu", "vk", "vk_menu.h"):
+        raise SystemExit("vk_menu.h: the renderer keeps its own Pause in background beside the game's")
     value = option_values()
     ids = {}
     for name, v in value.items():

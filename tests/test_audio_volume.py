@@ -159,16 +159,11 @@ def source_checks():
     for name in ("HOS_OPT_VOLUME", "HOS_OPT_MUTE_BACKGROUND"):
         if name not in value:
             raise SystemExit("vk_api.h: %s, the input movies' and the old files' number, is gone" % name)
-    header = read("gpu", "vk", "vk_menu.h")
-    for default in ("int volume = 100;", "int mute_background = 0;"):
-        if default not in header:
-            raise SystemExit("vk_menu.h: out of the box the Audio tab is not 100% and not muted in background")
-    # (#2434 f: the rows are system/audio's, above; the renderer's module takes them from the game's snapshot, and the
-    # menu mod's layout has the Audio tab)
-    rows = read("gpu", "vk", "menu", "volume.cpp")
-    if "take_setting(opts.volume, now.volume, 0, 100);" not in rows or \
-            "take_setting(opts.mute_background, now.mute_in_background, 0, 1);" not in rows:
-        raise SystemExit("gpu/vk/menu/volume.cpp: the renderer does not take Volume and Mute in background from the game")
+    # (#2434 f: the rows are system/audio's, above, and their defaults its; the host reads them from the game's snapshot,
+    # the renderer keeps no copy of them, and the menu mod's layout has the Audio tab)
+    renderer = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in (ROOT / "gpu" / "vk").rglob("*.[ch]*"))
+    if re.search(r"\bopts\.(volume|mute_background)\b", renderer):
+        raise SystemExit("gpu/vk: the renderer keeps its own copy of Volume or Mute in background beside the game's")
     if '{ key: "audio", label: "Audio",' not in read("game", "mods", "menu", "src", "layout.ts"):
         raise SystemExit("game/mods/menu/src/layout.ts: the menu has no Audio tab")
     for name in ("HOS_OPT_VOLUME", "HOS_OPT_MUTE_BACKGROUND"):

@@ -48,9 +48,11 @@ static char *fake_getenv(const char *name) {
 #define getenv fake_getenv
 #include "ENV_ON_H"   /* (env_on_or, the switches' rule, reading through the fake) */
 #define hos_log(...) ((void)0)
-int hos_ini_option(const char *key, int other) { ++ini_reads; return !strcmp(key,"frame_rate_cap") ? chosen : other; }
 int rx_option(int id, int other) { return id == HOS_OPT_FPS_CAP ? chosen : id == 0 ? !per_frame : other; }
 HOS_SETTING_H
+#undef HOS_SETTING_START   /* (the start's Game frame rate cap: the chosen one, each read counted) */
+static int start_read(const char *key, int other) { ++ini_reads; return !strcmp(key, "frame_rate_cap") ? chosen : other; }
+#define HOS_SETTING_START(field, otherwise) start_read(#field, otherwise)
 static int64_t movie_seen;   /* (game/game.h game_movie_seen_ns: a movie player's last update, the game side's) */
 int64_t game_movie_seen_ns(void) { return movie_seen; }
 SELECTION

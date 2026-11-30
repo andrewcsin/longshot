@@ -81,7 +81,10 @@ int main(void) {
     assert "host" in layout.get("abi", []) and layout.get("presetExempt") is True, layout
     assert loop.index("audio_apply_gain(pcm") < mix < loop.index("output_frame(pcm)")
     assert "t.option = " not in read("gpu/vk/vk_replay.cpp")   # (#2434 f: the host reads the game's snapshot, not the renderer)
-    assert re.search(r"int audio_output\s*=\s*0;", read("gpu/vk/vk_menu.h"))
+    # (Auto out of the box: the declaration's default above, and the host's reads Auto before the game's first snapshot;
+    # the renderer's Options keeps no copy)
+    assert "HOS_SETTING_START(audio_output, 0)" in read("host/nn_audio.c")
+    assert not re.search(r"\baudio_output\s*=", read("gpu/vk/vk_menu.h"))
     # (the Speaker layout row: system/audio's, on the Audio tab, its channel layout taking a restart)
     assert layout.get("label") == "Speaker layout" and layout.get("restart") is True and layout["place"]["tab"] == "audio", layout
     assert "mono_audio" not in read("gpu/vk/vk_menu.h")

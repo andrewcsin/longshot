@@ -1,6 +1,7 @@
 #include "hos.h"
 #include "fullscreen_monitor.h"
 #include "options_path.h"
+#include "game_settings.h"   /* (the start's monitor and Fullscreen) */
 #include "../gpu/vk/compat/longshot_env.h"
 #include <windows.h>
 #include <stdio.h>
@@ -15,9 +16,9 @@ void hos_monitor_load(void) {
     AcquireSRWLockExclusive(&monitor_lock);
     if (!monitor_loaded) {
         monitor_loaded=1;
-        char id[4096];   /* (the game's lines: host/options_path.h hos_options_line) */
-        if (hos_options_line("fullscreen_monitor_id",id,sizeof id)) hos_monitor_copy_id(monitor_want,sizeof monitor_want,id);
-        monitor_start=hos_options_int("fullscreen",monitor_start)!=0;
+        /* (the start's monitor and Fullscreen: the game's settings, host/game_settings.h) */
+        hos_monitor_copy_id(monitor_want,sizeof monitor_want,HOS_SETTING_START(fullscreen_monitor_id,""));
+        monitor_start=HOS_SETTING_START(fullscreen,monitor_start)!=0;
         monitor_start=env_on_or("HOS_FULLSCREEN",monitor_start);   /* (set: over the saved row, by the switches' one rule) */
     }
     ReleaseSRWLockExclusive(&monitor_lock);

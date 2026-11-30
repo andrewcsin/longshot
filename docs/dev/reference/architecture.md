@@ -217,7 +217,7 @@ retranslate evicted ones as needed. Normal launches don't perform the compaction
   shuffles go through workgroup memory instead (`device_policy.h` `mesh_shared_warp`, `RX_VK_MESH_SHARED_WARP`).
 - Its threads: the game's own, one render thread that replays every command buffer, from 4 cores (where Auto's mode is
   safe; or alone with serial replay at 6 or more cores when only buffer-pool mirrors are absent on integrated GPUs or
-  `RX_VK_MIRROR=0`) a recorder thread that makes the driver's calls for it and ends and submits each part the replay hands
+  `buffer_mirrors=Off`) a recorder thread that makes the driver's calls for it and ends and submits each part the replay hands
   it, and a presenter thread ([threads.md](threads.md)).
 - `gpu/vk` is the only renderer. Without a usable Vulkan nothing is drawn, and the log says "no renderer".
 - The interface between the host and the renderer is `MkwVkHost` / `MkwVkRenderer` in
@@ -434,8 +434,9 @@ driver, VRAM, RAM, CPU count and OS. `tests/test_device_policy.py` runs every ru
   facts (including `arch()` / `arch_name()` from [`gpu/vk/gpu_arch.h`](../../../gpu/vk/gpu_arch.h), plus `rdna1()`..`rdna4()`
   and `amd_win()`), never Vulkan.
 - **`device_policy(facts)`** gives each rule's default for this PC.
-- **`device_policy_env(policy, facts, get)`** applies the switches and records which fields a switch set. The result is
-  `dev.policy`.
+- **`device_policy_settings(policy, facts, settings)`** applies the developer mod's hidden settings over them, then
+  **`device_policy_env(policy, facts, get)`** the three switches still over them; both record which fields they set. The
+  result is `dev.policy`.
 
 Each field's comment says **read** (its site uses `dev.policy`) or **site** (its site still decides with its own
 switch, and the header only mirrors the rule for the log and the test). Sizes that depend on the driver's allowance are
@@ -445,24 +446,28 @@ The program cache's stamp covers `vk_shader.cpp`, `vk_bank.cpp`, `vk_state.h`, `
 (`builder/crates/build-compile/src/generated/shader_stamp.rs`). `device_policy.h` is not in the stamp, so every field `vk_shader.cpp` reads must be folded
 into `translator_stamp`. The test fails if one is not.
 
-### How switches are read
+### How settings and switches are read
 
-`device_policy_env` reads every switch it handles by one rule:
+`device_policy_settings` reads the system/developer mod's hidden settings over the defaults, once as the run starts
+(`settings_start()`): a yes/no rule is a choice, `Auto` (the PC's default), `Off` or `On`; `fsr4_tune` and
+`position_invariant` only turn their rule off. A number is `0` (Auto) or its value, held to the field's range. A run sets
+one with `LONGSHOT_SET=system/developer:<key>=<value>` ([the gone switches](switches.md#the-gone-switches) lists them).
+
+`device_policy_env` reads the three that stay switches (`RX_VK_ASTC_CPU`, `RX_VK_QUEUE_PRIORITY`, `RX_VK_EQ_BIAS`) by one
+rule:
 
 - **Yes/no:** unset or empty gives the default. `0`, `false`, `off` or `no` turns it off (any case, surrounding spaces
   ignored). Any other value turns it on.
-- **Number:** decimal digits only, within the field's range (`RX_VK_EQ_BIAS` allows one decimal point). Anything else is
-  ignored, the default stays, and the log says so.
+- **Number:** `RX_VK_EQ_BIAS` takes digits with at most one decimal point, 0 to 65536; `RX_VK_QUEUE_PRIORITY` a level's
+  name or an off word. Anything else is ignored, the default stays, and the log says so.
 
-The shader translation's switches keep their own parsing: `RX_VK_FETCH_BOUNDS`, `RX_VK_NAN_BITS` and
-`RX_VK_GATHER_OFFSET` in `device_policy_fixes_env`, and `RX_VK_WARP64` and `RX_VK_FRAG_SHUFFLE_FALLBACK` in
-`make_profile`.
+`RX_VK_WARP64` and `RX_VK_FRAG_SHUFFLE_FALLBACK` keep their own parsing in `make_profile`.
 
 ### The log
 
 After `vk: driver:`, six `vk: policy:` lines appear: the facts, the driver fixes, what the card can do and what was
-measured, sizes by the allowance, auto settings and threads, and finally the switches. A `*` after a value means a
-switch set it, and the last line names those switches along with any ignored values. A field still decided at its site
+measured, sizes by the allowance, auto settings and threads, and finally the settings and switches. A `*` after a value
+means a setting or a switch set it, and the last line names them along with any ignored values. A field still decided at its site
 shows only its default.
 
 ### Adding or changing a rule
@@ -471,11 +476,12 @@ shows only its default.
    driver's code, and the vendor only when it is the hardware. Add a version bound when a report names the driver that
    fixed it. The field's comment says which PCs it applies to, why, the issue, the driver version and the switch.
 2. If you need a fact the struct lacks, add it to `DeviceFacts` and fill it in `create_device`.
-3. If the rule has a switch, read it in `device_policy_env` and give it an `Sw` value and a row in
-   [`switches.def`](../../../gpu/vk/switches.def). Prefer a default that is right for every PC over a new switch.
+3. If the rule needs a way to force it for an A/B, give it a hidden setting of the developer mod (`game/mods/developer`,
+   `hidden = true`, `abi = ["renderer"]`, `restart = true`), read it in `device_policy_settings` and give it an `Sw`
+   value. Prefer a default that is right for every PC over a new setting.
 4. Make the site read `dev.policy`, not Vulkan, the vendor ID or the environment.
 5. Add the field to `tests/test_device_policy.py` (`BOOLS` or `NUMS`), with its value on every made-up PC and a case for
-   its switch.
+   its setting (`SETTINGS`).
 6. If the rule changes what a GPU gets, say which GPUs and how in the pull request.
 
 Some rules are keyed on a fact that may be the wrong one, and settling each needs a run on that hardware:
@@ -498,7 +504,7 @@ read the rule before you simplify that code.
    submission as far as its waits allow, keeping state per queue. A stopped queue's submits still do their memory work
    in submit order and run later, when what they wait on is signalled.
 2. **Nothing the replay reads comes from live guest memory.** Games write per-frame data ahead of the GPU. Every read
-   comes from submit-time captures, and pools up to `RX_VK_CAPTURE_POOL_MB` (64) are captured from their creation, not
+   comes from submit-time captures, and pools up to `capture_pool_mb` (64) are captured from their creation, not
    from their first GPU use (`vk_memory.cpp`). Check: `live reads` in the [memory check](#the-memory-check) stays near 0.
 3. **Texture and sampler registrations are queued in order with the submits** (`register_texture_queued`), never
    applied out of band. Applied at once, a frame being replayed would sample the next frames' render targets, which
@@ -973,10 +979,23 @@ MENU_MODULE(hdr) {
 - **Hooks** instead of checks by label elsewhere: `shown`, `locked`, `text`, `hint`, `step_fn`, `on_change`,
   `on_activate`, `restart_value`, `restart_name` (what the restart line and question call its restart, when not its
   label), `stops_at_ends`, `restart`, `preset_exempt`.
+- **The settings it reads are the game's snapshot**, read where they are used: `settings_now().<field>`, or
+  `settings_start().<field>` for one that takes a restart or is read once for the run (`menu/settings_apply.h`). A
+  module's applier (`MENU_SETTINGS`) is only for an effect run when a value moves or a value the renderer holds itself
+  (`take_setting`, into `vk_menu.h`'s `Options`: a preview in trial, a module's lock); menu_init runs every applier once
+  first, taking the values with no effect (the start pass, `menu::starting()`).
+- **Settings flow one way.** The game makes every rule (`longshot-game` `engine_rules.rs`: the Quality presets, Custom,
+  Auto (this PC)'s choice at a start, its Render resolution for the upscaler that runs and its tuning in play, Set up for
+  a weak laptop, a low-spec first start, a new install's Output resolution) and keeps every line of the file, the
+  renderer's bookkeeping too (`memory_budget`, `auto_for`, `auto_tuned`, `auto_steps`: the graphics mod's hidden
+  settings; the devices' ids and names, written from the capabilities' lists). The renderer writes nothing back: it
+  reports facts, in its capabilities (Auto's choice and this PC's fingerprint, `low_spec`, `auto_preset_off`, the
+  start's size, the devices' ids) and its status (`auto_load`, what it measured in play; `binds_serial`, a move of the
+  host's bindings), which the game takes at its frame (`settings_now.rs` `take_facts`).
 - **What needs the renderer is fenced**: such code goes under `#ifndef MENU_LAYOUT_ONLY` and its hooks are
   `MENU_HOOK(...)`. What a module asks of the renderer is declared in `menu_module.h`'s "what modules ask the renderer"
   section. `tests/test_menu_hooks.py` builds the upscaler and Quality preset modules without `MENU_LAYOUT_ONLY`, over
-  stand-ins for those calls (`tests/menu_hooks/`), and checks their help, locks, appliers and preset engine by behaviour.
+  stand-ins for those calls (`tests/menu_hooks/`), and checks their help, locks and appliers by behaviour.
 - **Room for 256** module rows and headings (`kModuleRowsMax`, `tests/test_menu_module_slots.py`).
 
 ### The game's rows
@@ -1000,8 +1019,9 @@ The renderer's module reaches the game side only through `MkwVkHost` (version 49
 reactions to a game setting stay its own: Sprint's controls laid out when the Sprint setting changes
 (`apply_sprint_layout`). The Debug tools (the cheats mod's rows: Mark position, Teleport, the inventory...) and Damage
 taken are game rows like the others. Every row, the Controls page's grid too, is declared to the menu system mod
-(`system/menu`) as a generic row ([settings declarations](settings-declarations.md)), which draws them all. The menu's options file hands the game side every line
-it reads and writes back the game's own lines (`game_options_*`). What the game decides about the picture comes as
+(`system/menu`) as a generic row ([settings declarations](settings-declarations.md)), which draws them all. The renderer writes no setting back: it reads
+the game's snapshots and reports facts (its capabilities and status), and the game's rules take them
+([the Insert menu](#the-insert-menu)). What the game decides about the picture comes as
 post-process passes (`game_post_passes`): the CRT filter and Colour vision are the CRT and colour-vision system mods'
 output effects ([screen effects](#screen-effects)); the menu's own palette follows the colour-vision mod's setting
 (`menu_colour_vision_mode`) while its effect runs.

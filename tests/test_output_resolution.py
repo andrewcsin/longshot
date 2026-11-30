@@ -62,12 +62,20 @@ static int hos_options_line(const char *key, char *out, size_t cap) {
     fclose(f);
     return found;
 }
+// (the start's snapshot, host/game_settings.h HOS_SETTING_START: here the options file's line, as the game read it)
+static int start_int(const char *key, int otherwise) {
+    char t[80];
+    return hos_options_line(key, t, sizeof t) ? atoi(t) : otherwise;
+}
+#define HOS_SETTING_START(field, otherwise) start_int(#field, otherwise)
 void hos_log(const char *, ...) {}
 // (the main screen at boot, for an options file with no output_res=: none known here, so the game's 2560x1440)
 constexpr int SM_CXSCREEN = 0, SM_CYSCREEN = 1;
 int GetSystemMetrics(int) { return 0; }
 volatile uint64_t hos_wide_out = 0;   // (host/hos_main.c: the widescreen picture, 0 = none; nn_applet.c reads it)
-struct { int handheld, output_res, ultrawide; } opts;
+struct { int output_res, ultrawide; } opts;
+struct LsSettings { int handheld_profile; } start_settings;   // (the start's snapshot: the handheld profile, a restart's)
+const LsSettings& settings_start() { return start_settings; }
 #include "host/hos_wide_size.h"
 #include "host/shadow_res.h"
 #include <stdlib.h>
@@ -100,8 +108,8 @@ using namespace mkwvk;
 namespace ur = upscaler_rows;
 // (the screen's display modes: none, so the sizes offered before them)
 std::vector<display_modes::Size> screen_modes() { return {}; }
-''' + host[host.index("int hos_ini_option(const char *key, int otherwise);"):host.index("HLE(_ZN2nn2oe16GetOperationModeEv)")] + \
-        output_engine(ROOT, "#endif\n\nnamespace {\n} // namespace") + r'''
+''' + host[host.index("/* (longshot) The Output resolution's line as the run has it"):host.index("HLE(_ZN2nn2oe16GetOperationModeEv)")] + \
+        output_engine(ROOT, "#endif\n\n#ifndef MENU_LAYOUT_ONLY\n/// The Aspect ratio's values for the capabilities") + r'''
 int main(int argc, char **argv) {
     assert(argc == 7);
     const int mode = atoi(argv[1]), pool = atoi(argv[5]);   // (mode: the menu's choice, 6 the player's own size)
@@ -129,9 +137,9 @@ int main(int argc, char **argv) {
         hos_output_default(0, 0, &dw, &dh);
         snprintf(text, sizeof text, "%ux%u", dw, dh);
     }
-    opts.handheld = handheld();
-    opts.output_res = opts.handheld ? 0 : parse_output(text);
-    if (!opts.handheld) assert(opts.output_res == mode);
+    start_settings.handheld_profile = handheld();
+    opts.output_res = start_settings.handheld_profile ? 0 : parse_output(text);
+    if (!start_settings.handheld_profile) assert(opts.output_res == mode);
     assert(custom_index() == 6);
     assert(output_choice(-1) == 0 && output_choice(5) == 5 && output_choice(7) == 0);
     assert(output_choice(6) == (custom_output.w ? 6 : 0));
@@ -194,7 +202,7 @@ int main(int argc, char **argv) {
         // (a 16:9 size kept from before at the monitor's shape: the arrows walk the monitor's own sizes, the row's list, by the
         // size each shows: the kept 1920x1080 drawn 3840x1080, the game's own 4096x1152, then 5120x1440)
         opts.ultrawide = 1;
-        if (!opts.handheld) {
+        if (!start_settings.handheld_profile) {
             assert(step_shape(1) == "32:9" && step_output_choice(1, 1) == 0 && step_output_choice(1, -1) == 1);
             assert(step_output_choice(0, 1) == 4 && step_output_choice(4, -1) == 0);
         } else {   // (handheld: the picture is the console's, nothing widened, so the game's own is 16:9's and not walked here)
@@ -236,7 +244,7 @@ int main(int argc, char **argv) {
             // 2560x1080 and 3008x1264, as the list reads; it stays choice 0, which is what is saved. Handheld draws nothing
             // wider: the game's own is its 2048x1152 there, first)
             std::vector<unsigned> widths = {2560, 0, 3008, 3408, 3440, 3840, 3936, 4352, 5120};   // (0: the game's own)
-            if (opts.handheld) std::swap(widths[0], widths[1]);
+            if (start_settings.handheld_profile) std::swap(widths[0], widths[1]);
             std::vector<int> ids;
             int at = 0;
             while (step_output_choice(at, -1) != at) at = step_output_choice(at, -1);   // (the start)
@@ -251,7 +259,7 @@ int main(int argc, char **argv) {
                 if (!widths[i]) assert(ids[i] == 0);
                 else assert(output_at(ids[i]).w == widths[i] && display_modes::ratio_name(size_of(output_at(ids[i]))) == "21:9");
                 // (back down the same way; handheld's own size is 16:9's, not in the 21:9 walk from below)
-                if (i && !(opts.handheld && ids[i - 1] == 0)) assert(step_output_choice(ids[i], -1) == ids[i - 1]);
+                if (i && !(start_settings.handheld_profile && ids[i - 1] == 0)) assert(step_output_choice(ids[i], -1) == ids[i - 1]);
             }
         }
         aspect_started = opts.ultrawide, output_started = 0;
@@ -278,8 +286,8 @@ int main(int argc, char **argv) {
     assert(parse_output(saved) == opts.output_res);
     unsigned scene_w, scene_h;
     game_size(1.0f, scene_w, scene_h);
-    assert(scene_w == (opts.handheld ? 1536 : mode ? w : 2048));   // (7680x1440 too: 5120x2160's pixels, the most a wide picture takes)
-    assert(scene_h == (opts.handheld ? 864 : mode ? h : 1152));
+    assert(scene_w == (start_settings.handheld_profile ? 1536 : mode ? w : 2048));   // (7680x1440 too: 5120x2160's pixels, the most a wide picture takes)
+    assert(scene_h == (start_settings.handheld_profile ? 864 : mode ? h : 1152));
     if (mode == 1) {   // (DLSS at 1080p: its modes' render sizes, each a twelfth of the output, exact; DLAA the full size)
         up_now = ur::DLSS;
         // (each stop with its render size)
@@ -291,7 +299,7 @@ int main(int argc, char **argv) {
         up_now = ur::DLAA;
         up_now = ur::GAME;
     }
-    if (mode == 3 && !opts.handheld) {   // (a 16:9 size at the monitor's own shape: that shape at its height, the screen's own size named)
+    if (mode == 3 && !start_settings.handheld_profile) {   // (a 16:9 size at the monitor's own shape: that shape at its height, the screen's own size named)
         screen_w = 5120, screen_h = 1440, opts.ultrawide = aspect_index("32:9");   // (a 32:9 monitor, 32:9 chosen)
         assert(aspect_is_monitors(opts.ultrawide));
         opts.ultrawide = aspect_index("16:9");   // (16:9 on that monitor: the outputs as they are)
@@ -346,10 +354,18 @@ int main(int argc, char **argv) {
         (None, 0, "2048x1152", 0, 2560, 1440, "2048x1152 (reduced)", 512, "2048x1152"),   # (the reduced size, asked for)
     )
     # (none chosen, a new install: the game's 2560x1440, or the screen's own size where that has fewer pixels, host and menu alike)
+    # (the renderer reports the size hos_output_default gives as a fact, menu_capabilities' boot_output_w/h, and the game
+    # keeps it as output_res= when none chose one: settings_now.rs output_fact)
     for need, where, text in (("hos_output_default(", "host/nn_applet.c output_mode", host[host.index("static int output_mode(void)"):]),
-                              ("hos_output_default(", "vk_menu.cpp menu_init", menu[menu.index("void menu_init() {"):])):
+                              ("hos_output_default(sw, sh, &out->boot_output_w, &out->boot_output_h)", "vk_menu.cpp menu_capabilities",
+                               menu[menu.index("int menu_capabilities(LsCapabilities* out) {"):])):
         if need not in text[:text.index("\n}\n")]:
             raise SystemExit(where + ": an Output resolution none chose does not follow hos_output_default")
+    rules = (ROOT / "game/crates/longshot-game/src/settings_now.rs").read_text(encoding="utf-8")
+    fact = rules[rules.index("fn output_fact("):]
+    fact = fact[:fact.index("\n    }\n")]
+    if "caps.boot_output_w" not in fact or 'self.put("output_res"' not in fact or "!chosen" not in fact:
+        raise SystemExit("settings_now.rs output_fact: an Output resolution none chose is not the renderer's boot size")
     rule = r'''
 #include <cassert>
 #include <cstdio>

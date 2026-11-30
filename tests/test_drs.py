@@ -727,11 +727,17 @@ def check_wiring():
         if "opts.resolution =" in tick or "save();" in tick:
             print("FAIL: menu_drs_tick must never mutate opts.resolution or call save()", file=sys.stderr)
             ok = False
-    preset = (ROOT / "gpu/vk/menu/preset.cpp").read_text(encoding="utf-8")
-    need("gpu/vk/menu/preset.cpp", preset, "drs_publish_snapshot();")
-
+    # (a preset's or a row's new Upscaler or Render resolution comes in the game's snapshot: the upscaler module's applier
+    # resets the dynamic resolution for each, and drs_reset publishes the new (upscaler, effective_resolution) snapshot)
     upscaler = (ROOT / "gpu/vk/menu/upscaler.cpp").read_text(encoding="utf-8")
     need("gpu/vk/menu/upscaler.cpp", upscaler, "drs_reset();")
+    applier = block(upscaler, 'MENU_SETTINGS(upscaler,')
+    for field in ("now.dlss,", "now.resolution,"):
+        at = applier.find(field)
+        if at < 0 or "drs_reset();" not in applier[at:applier.find("}", at)]:
+            print("FAIL: upscaler.cpp's applier does not reset the dynamic resolution for " + field.rstrip(","), file=sys.stderr)
+            ok = False
+    need("vk_menu.cpp drs_reset", block(menu, "void drs_reset() {"), "drs_publish_snapshot();")
 
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     need("gpu/vk/vk_replay.cpp", replay, "if (menu_drs_enabled())")

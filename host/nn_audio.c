@@ -959,10 +959,10 @@ static int au_device_channels(void) { return hos_sdl_audio_channels(); }
 #endif
 /* (longshot) The Insert menu's Audio output (gpu/vk/menu/audio.cpp): audio_output= in longshot_options.ini (host/options_path.c),
    0 Auto, 1 Stereo, 2 5.1, 3 Mono (stereo with a live final average). A number past them is the nearest, as the menu reads
-   it. Read from the file, as host/nn_applet.c reads the Handheld profile: the game asks for its speakers only once,
-   at its start */
+   it. The start's value (host/game_settings.h HOS_SETTING_START), as host/nn_applet.c reads the Handheld profile: the game
+   asks for its speakers only once, at its start */
 static int au_menu_output(void) {
-    const int v = hos_options_int("audio_output", 0);   /* (the game's lines: host/options_path.h) */
+    const int v = HOS_SETTING_START(audio_output, 0);   /* (the start's: a change takes a restart) */
     return v < 1 ? 0 : v > 3 ? 3 : v;
 }
 /* The speakers the game mixes for: the Insert menu's Audio output, Stereo/Mono 2 or 5.1 6, HOS_AUDIO_CHANNELS=2 or 6 over it;
@@ -1525,7 +1525,7 @@ static int64_t audio_mix_deadline(int64_t now, int64_t next, int64_t period) {
     return next;
 }
 
-/* ---- the player's volume (the Insert menu's Audio tab, gpu/vk/menu/volume.cpp) --------------------------------- */
+/* ---- the player's volume (the Audio tab: system/audio's volume and mute_in_background) --------------------------- */
 /* The frame's samples (frames x channels, interleaved) scaled from `from`, the gain the last frame ended at, to `want`,
    step by step over the frame, so a change does not click. The gains are 0 to 1: nothing clips. Returns the gain the
    frame ended at. tests/test_audio_volume.py */

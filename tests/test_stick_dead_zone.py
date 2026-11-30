@@ -49,7 +49,6 @@ def main():
     sdl = (ROOT / "host" / "pad_sdl.c").read_text(encoding="utf-8")
     api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
     replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
-    header = (ROOT / "gpu" / "vk" / "vk_menu.h").read_text(encoding="utf-8")
     settings = (ROOT / "docs" / "user" / "graphics-and-controls.md").read_text(encoding="utf-8")
 
     check(not re.search(r"HOS_OPT_\w+ = 11\b", api), "a HOS_OPT_ enum also takes option 11")
@@ -63,11 +62,11 @@ def main():
           "hos_filter_stick(hos_sdl_pad_axis(gc, AX_RX), hos_sdl_pad_axis(gc, AX_RY), z, v + 2)" in poll,
           "SDL must filter both sticks with the menu's dead zone")
     check("t.option = " not in replay, "vk_replay.cpp: the renderer still answers settings by number (t.option, #2434 f)")
-    check("int stick_dead_zone = 0;" in header, "the option's default is not 0 (Default)")
     # (#2434: the game owns the setting; system/controls declares it, the host reads the game's snapshot)
     decl = setting("stick_dead_zone")
     check(decl is not None and decl.get("type") == "choice" and decl.get("store") == "options",
           "system/controls (game/mods/controls/mod.toml) declares no stick_dead_zone choice kept in the options file")
+    check(not decl.get("default"), "the option's default is not 0 (Default)")
     check(decl.get("options") == ["Default (24%)", "5%", "10%", "15%", "20%", "30%"] and decl.get("default", 0) == 0,
           "stick_dead_zone's choices are not Default (24%) ... 30%, Default first")
     check(decl.get("presetExempt") is True, "stick_dead_zone is not presetExempt: it would set the quality preset to Custom")

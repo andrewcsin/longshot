@@ -45,8 +45,17 @@ HOS_SETTING_C = (
     "    ((void)sizeof(((const LsSettings *)0)->field), rx_option((id), (otherwise)))\n"
     # (host/game_settings.h's other readers, as a fixture has them: the menu's hold its rx_option(1), no snapshot, the
     # Controls page's Toggle column its rx_option(HOS_OPT_HOLD_TOGGLE, 54))
+    # (the start's snapshot, HOS_SETTING_START: none in a fixture, every field its `otherwise`; a check that needs one
+    # defines its own after this)
+    "#undef HOS_SETTING_START\n"   # (game_options_stub.h's, where a fixture included it first)
+    "#define HOS_SETTING_START(field, otherwise) ((void)sizeof(((const LsSettings *)0)->field), (otherwise))\n"
     "int rx_option(int id, int otherwise);\n"
     "int hos_input_held(void) { return rx_option(1, 0); }\n"
     "const LsSettings *game_settings(void) { return 0; }\n"
     "uint32_t hos_hold_toggles(const LsSettings *s) { (void)s; return (uint32_t)rx_option(54, 0); }\n"
 )
+
+
+# mkwvk::settings_now() / settings_start() as a check's cut of renderer code reads them (tests/settings_stand_in.h: one
+# all-zero snapshot, mkwvk::test_settings(), that a fixture may set first). Put it at file scope, before the cut code.
+SETTINGS_CXX = '#include "%s"\n' % (ROOT / "tests" / "settings_stand_in.h").as_posix()

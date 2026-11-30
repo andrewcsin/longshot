@@ -50,8 +50,12 @@ sets a mod's screen effect's player switch (`LS_ACTION_EFFECT`: the mod's id, th
 debug page in play (`LS_ACTION_DEBUG`); and `renderer_effects(mod_id, out, cap)` lists a mod's screen effects as the
 renderer runs them (`LsEffectStatus`: where, the two switches, the state, the GPU time, why). They replace the `@fx:` and
 `@debug:` keys. The host wraps them as `rx_renderer_action` and `rx_renderer_effects`, the game side calls them through
-`host_sys::settings_link::action` and `effects`. A module's settings apply from the snapshot in its own applier
-(`gpu/vk/menu/settings_apply.h`, `MENU_SETTINGS`), not from its rows.
+`host_sys::settings_link::action` and `effects`. The renderer reads the snapshot where it uses a value:
+`settings_now().<field>`, or `settings_start().<field>` for one that takes a restart or is read once for the run
+(`gpu/vk/menu/settings_apply.h`; the game keeps every snapshot it hands over for the run, so the pointers stay good). It
+copies none: a module registers an applier (`MENU_SETTINGS`) only to run an effect when a value moves (the samplers made
+again, the host told) or to hold a value of its own (`take_setting`: an Output resolution preview in trial, a module's
+lock), and keeps no range of its own: the game holds each value to its declaration's.
 
 ## A declaration
 

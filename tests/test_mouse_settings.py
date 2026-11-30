@@ -22,10 +22,10 @@ def main():
     # (the menu: vk_menu.cpp and its modules' rows, #1633)
     menu, replay, api = menu_sources(), read("gpu", "vk", "vk_replay.cpp"), read("gpu", "vk", "vk_api.h")
     hid, native, backend = read("host", "nn_hid.c"), read("host", "mouse_native.c"), read("host", "rx_backend.c")
-    # (#2434 f: the renderer answers no setting by number; the host reads the game's snapshot. The - and = keys still
-    # hand the renderer option 7, which takes it as the menu's sensitivity and saves: its save hands the line to the game)
-    if "if (id != 7) return;" not in menu or "opts.mouse_sens = std::min(std::max(value, 10), 500);" not in menu:
-        raise SystemExit("menu_option_set does not take option 7 as the sensitivity, 10 to 500")
+    # (#2434 f: the renderer answers no setting by number and keeps no copy of the game's: the host reads the game's
+    # snapshot, and the sensitivity is the game's mouse_sensitivity alone)
+    if "opts.mouse_sens" in menu or "if (id != 7) return;" in menu:
+        raise SystemExit("the renderer keeps a sensitivity of its own beside the game's (menu_option_set's option 7)")
     if "t.option_set = menu_option_set" not in replay or "void (*option_set)(int id, int value);" not in api:
         raise SystemExit("the host cannot change the menu's sensitivity")
     if "vk->option_set(id, value)" not in backend:

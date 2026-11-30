@@ -25,7 +25,7 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
 #ifdef __cplusplus
 #endif
 
-#define MKWVK_API_VERSION 81   /* (81, #2434: main's keyboard_counts (#152) and turf_actor_position (#2772) last on MkwVkHost, turf_stats last on MkwVkRenderer) (80, #2434: builder_perf_send, builder_save_download, builder_open, once broker_*: the names alone) (79, #2434: frame_stats, last: the FPS counter is the system mod fps-counter, on longshot/stats) (78, #2434: startup_view: the game side draws the start-up screen) (77, #2434: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 83   /* (83, #2434 area 2: game_language last on MkwVkHost: the language the game plays in, as the host chose it) (82, #2434 area 2: no game_options_load, _key, _value or _has: the renderer reads the settings from the snapshots settings_apply hands it, valid for the run, and writes none back) (81, #2434: main's keyboard_counts (#152) and turf_actor_position (#2772) last on MkwVkHost, turf_stats last on MkwVkRenderer) (80, #2434: builder_perf_send, builder_save_download, builder_open, once broker_*: the names alone) (79, #2434: frame_stats, last: the FPS counter is the system mod fps-counter, on longshot/stats) (78, #2434: startup_view: the game side draws the start-up screen) (77, #2434: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -165,10 +165,6 @@ enum { HOS_OPT_PAD_SPEAKER_SYNC = 153 };
    HOS_OPT_PAD_SPEAKER_HEADPHONE_VOLUME, 155: their volume in percent. host/pad_speaker.c) */
 enum { HOS_OPT_PAD_SPEAKER_HEADPHONES = 154 };
 enum { HOS_OPT_PAD_SPEAKER_HEADPHONE_VOLUME = 155 };
-/* (longshot) not a row: rx_option_set(HOS_OPT_OPTIONS_SAVE, 1) asks the menu to write longshot_options.ini again, as a row's
-   change does, when the game side changed one of its own lines in it without the menu (a mod set a setting kept there:
-   host/game_host.c hos_options_save). Far past the rows' numbers */
-enum { HOS_OPT_OPTIONS_SAVE = 3999 };
 /* (longshot) not a row: LsRendererStatus.memory_tier (HOS_OPT_MEMORY_TIER the old id) is the memory tier the Quality preset and Auto picked
    (1 Minimum ... 5 Ultra; 0 not known yet), for the game side's choices made by it (Shadow resolution's Auto) */
 enum { HOS_OPT_MEMORY_TIER = 3998 };
@@ -458,8 +454,8 @@ typedef struct MkwVkHost {
     /* (version 49, longshot) the game side (game/game.h, the game's Rust in the executable), which the renderer's module
        reaches only through this table. The game's settings, every system mod's (GameSettingRow), which the renderer reads by
        key (gpu/vk/vk_menu.cpp menu_game_setting, menu_game_set): their rows (valid until settings_generation has changed twice), a value
-       by key as an int, a set as the player's, a value's text and its hint. The options file's lines: each line read handed
-       over, and the game's own lines to write back (gpu/vk/vk_menu.cpp's load and save). (Version 63: no Debug tab action:
+       by key as an int, a set as the player's, a value's text and its hint (version 82: no options-file lines: the settings
+       come as MkwVkRenderer.settings_apply's snapshots, and nothing is written back). (Version 63: no Debug tab action:
        those are the cheats mod's rows.) The post-process passes to draw this frame (the mods' screen and output effects:
        game_post_passes).
        Any thread. Version 48's game_menu_rows (game/menu/rows.c) is gone: those rows are system mods' settings */
@@ -470,10 +466,6 @@ typedef struct MkwVkHost {
     void (*game_setting_set)(const char *key, int value);
     void (*game_setting_text)(const char *key, int value, char *out, size_t cap);
     void (*game_setting_hint)(const char *key, int value, char *out, size_t cap);
-    void (*game_options_load)(const char *key, const char *value);
-    const char *(*game_options_key)(int i);
-    void (*game_options_value)(const char *key, char *out, size_t cap);
-    int (*game_options_has)(const char *key);
     const GamePassList *(*game_post_passes)(void);
     /* (version 51, longshot; named builder_* since 80) what the renderer asks the builder for, every run being confined: the builder's ops
        over the game's channel (builder_perf_send, builder_open: build_driver::game_ops) (game/game.h game_builder_*;
@@ -550,6 +542,10 @@ typedef struct MkwVkHost {
     /* (version 81) Link's current world position, in game units (game/game.h game_turf_actor_position). Returns zero before
        play and when the actor has not been updated recently. Independent of the active camera (#2772) */
     int (*turf_actor_position)(float position[3]);
+    /* (version 83, #2434) the language the game plays in, as the host chose it at the start (host/nn_applet.c
+       hos_game_language: HOS_LANGUAGE, the settings' Game language, a mod's game language's base, language.txt, else
+       "en-US"): the renderer reads no settings line for it. Any thread */
+    const char *(*game_language)(void);
 } MkwVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */
@@ -638,8 +634,9 @@ typedef struct MkwVkRenderer {
     int (*control_state)(char *out, size_t cap);
     /* (version 71) the game's settings, which it owns (#2434): `now` the values as the game holds them, `at_start` as they
        were when this run started (a setting that applies at the next start is read from it, never from `now`). Each a
-       snapshot of game/settings_abi.h's layout (a size or layout of another is refused: 0); valid during the call alone.
-       1 taken. Any thread: the renderer applies it as the menu's own change would, without saving (the game saves) */
+       snapshot of game/settings_abi.h's layout (a size or layout of another is refused: 0); valid for the run (the game
+       keeps every snapshot it hands out: the renderer reads its fields per use, settings_now). 1 taken. Any thread: the
+       renderer runs the effects of what changed, and writes nothing back (the game saves) */
     int (*settings_apply)(const LsSettings *now, const LsSettings *at_start);
     /* (version 71) what this PC can run, for the declarations' "needs" and lists (game/settings_caps.h): 1 filled, 0 not
        yet known (the card not chosen). Any thread */

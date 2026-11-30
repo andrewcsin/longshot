@@ -627,10 +627,10 @@ static const MkwVkHost vk_host = {
     NULL,
 #endif
     host_romfs_read, host_romfs_free,   /* (version 46, longshot: the RomFS through host/romfs.h; 47: its only way) */
-    /* (version 49, longshot: the game side, game/game.h: its settings, its options-file lines, the post-process passes;
+    /* (version 49, longshot: the game side, game/game.h: its settings and the post-process passes (82: no options-file lines);
        version 48's game_menu_rows is gone with game/menu/rows.c) */
     game_settings_generation, game_setting_count, game_setting_row, game_setting_get, game_setting_set, game_setting_text,
-    game_setting_hint, game_options_load, game_options_key, game_options_value, game_options_has, game_post_passes,
+    game_setting_hint, game_post_passes,
     game_builder_perf_send, game_builder_save_download, game_builder_open,   /* (version 51, longshot: the builder's ops, game/game.h) */
     game_texture_replacement, game_texture_replacement_image, game_texture_replacement_free,   /* (version 54, longshot: texture
                                                                                                   packs, game/game.h) */
@@ -644,6 +644,7 @@ static const MkwVkHost vk_host = {
     game_settings_changed,                    /* (version 77, #2434: the bug report's changed settings, game/game.h) */
     hos_keyboard_counts,   /* (version 81, longshot: the Keyboard Auto/On/Off policy, host/nn_hid.c, issue #1563) */
     game_turf_actor_position,   /* (version 81, longshot: Link's place for the simulated turf, game/game.h, #2772) */
+    hos_game_language,          /* (version 83, #2434: the language the game plays in, host/nn_applet.c) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

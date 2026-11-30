@@ -42,7 +42,6 @@ const char* dlss_preset_env() {
 
 namespace {
 #ifndef MENU_LAYOUT_ONLY
-int last_fixed_resolution = 3; // (remembered fixed resolution ID across Dynamic resolution On/Off; default 67% Quality)
 /// Why AMD FSR 4 and Intel XeSS do not run here, by their FsrWhy and XessWhy (nullptr: they run)
 const char* const fsr_no[FSR_WHY_COUNT] = {
     nullptr,
@@ -245,19 +244,19 @@ static const char* lock_resolution() { return fixed_by_line(ur::render_fixed(ups
 
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434: from the game's snapshot. The FSR 4 network chosen again; a Render resolution kept as the last fixed one, the
-// samplers' LOD bias made again and the temporal upscaler's failure forgotten, as a change from the menu makes them)
+// (#2434: from the game's snapshot, each held while its lock says why it cannot change. The FSR 4 network chosen again;
+// for the Upscaler and the Render resolution the samplers' LOD bias made again and the temporal upscaler's failure
+// forgotten)
 MENU_SETTINGS(upscaler, "dlss", "dlss_model", "fsr4_model", "resolution") {
-    if (take_setting(opts.dlss, now.dlss, 0, ur::kUpscalers - 1, lock_dlss)) {
+    if (take_setting(opts.dlss, now.dlss, lock_dlss)) {
         drs_reset();
         samplers_changed();
         temporal_reset_failure();
     }
-    if (take_setting(opts.dlss_model, now.dlss_model, 0, ur::kModels - 1, lock_dlss_model)) temporal_reset_failure();
-    if (take_setting(opts.fsr4_model, now.fsr4_model, 0, ur::kFsr4Models - 1, lock_fsr4_model))
+    if (take_setting(opts.dlss_model, now.dlss_model, lock_dlss_model)) temporal_reset_failure();
+    if (take_setting(opts.fsr4_model, now.fsr4_model, lock_fsr4_model))
         fsr4_set_model(opts.fsr4_model ? FSR4_MODEL_LITE : FSR4_MODEL_AUTO);
-    if (take_setting(opts.resolution, now.resolution, 0, ur::kValues - 1, lock_resolution)) {
-        if (ur::percent(opts.resolution)) last_fixed_resolution = opts.resolution;
+    if (take_setting(opts.resolution, now.resolution, lock_resolution)) {
         drs_reset();
         samplers_changed();
         temporal_reset_failure();
@@ -266,10 +265,10 @@ MENU_SETTINGS(upscaler, "dlss", "dlss_model", "fsr4_model", "resolution") {
 #endif
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)
-MENU_SETTINGS(upscaler_rows, "dlss_pre_bloom", "sharpness") {
-    take_setting(opts.dlss_pre_bloom, now.dlss_pre_bloom, 0, 1, lock_dlss_pre_bloom);
-    take_setting(opts.sharpness, now.sharpness, 0, 100);
+// (#2434: DLAA before the bloom, held while its lock says why it cannot change; Sharpness is read from the snapshot where
+// it is used)
+MENU_SETTINGS(upscaler_rows, "dlss_pre_bloom") {
+    take_setting(opts.dlss_pre_bloom, now.dlss_pre_bloom, lock_dlss_pre_bloom);
 }
 #endif
 

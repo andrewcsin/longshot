@@ -218,9 +218,6 @@ int hos_trust_set(const char *id, const char *key, const char *value);
 /* (host/control.c, host/control.h) a control bridge client the builder listens for, handed over on the game's channel
    (Linux an fd, Windows a handle value): 1 the bridge's from now on, 0 not taken (the caller closes it) */
 int hos_control_adopt(intptr_t h);
-/* (host/game_host.c) longshot_options.ini written again by the Insert menu's writer, the game side's lines with it: one of
-   them changed without the menu */
-void hos_options_save(void);
 /* (host/game_host.c) Whether the player's input is not the game's now (the Insert menu open, another window in front); and
    whether the key of a Windows key code (VK_*, 1 to 255) is down for the game now: never while the input is not its */
 int hos_input_taken(void);

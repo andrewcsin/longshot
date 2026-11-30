@@ -51,7 +51,7 @@ are in).
 | [`installed`, `resolve`, `build-state`, `settings`](#what-the-game-will-do) | What the game's next start makes of the profile's mods, and a mod's settings |
 | [`serve`](#serve) | The mod operations as JSON lines, for a launcher |
 | [`where`, `doctor`](#where-and-doctor) | Where everything is, and what is missing |
-| [`status`, `log`, `reload`, `restart`, `eval`, `shot`, `press`, `stick`, `sequence`, `teleport`, `wait`, `raw`, `stop`](#the-running-game) | The running game, over its control bridge |
+| [`status`, `log`, `reload`, `restart`, `eval`, `shot`, `press`, `stick`, `sequence`, `teleport`, `wait`, `relaunch`, `quit`, `raw`](#the-running-game) | The running game, over its control bridge |
 | [`allow`](#allow) | A mod of the profile trusted, in the builder's own window |
 
 ## What the tools run on your PC

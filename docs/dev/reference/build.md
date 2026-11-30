@@ -437,10 +437,20 @@ waits at most half a second for the thread (a process the game started that kept
 nothing else and nobody else.
 
 Beside the channel the confined game has **slots**, connections of their own the builder made before the start and
-serves on threads of its own (`builder_link/slots.rs`; [the sandbox](sandbox.md#what-the-builder-does-for-the-game)):
-the pads' (type 12; Linux `LONGSHOT_PADS_FD`) and the files' (type 13; Linux `LONGSHOT_FILES_FD`,
-[the files slot](sandbox.md#the-files-slot)); on Windows also a main slot for the
-greeting, all three pipes in `LONGSHOT_BUILDER_PIPES`. One that dropped is made again by `reconnect`.
+serves on threads of its own (the game's client `builder_link/slots.rs`; [the sandbox](sandbox.md#what-the-builder-does-for-the-game)).
+Each speaks the same frames, one message a datagram (Linux) or a pipe message (Windows), opening with a greeting (type 1)
+that says what the builder serves there:
+
+| Slot | What it carries | Linux | Windows |
+|---|---|---|---|
+| the channel | the JSON ops below (type 14) | `LONGSHOT_BUILDER_CHANNEL`, one `SOCK_SEQPACKET` socket | `LONGSHOT_BUILDER_CHANNEL`, two anonymous pipes |
+| main | the greeting alone: whether the builder serves pads and files | (none) | the first of `LONGSHOT_BUILDER_PIPES`' three message-mode pipes (`MAIN`) |
+| pads | the controllers: a bounded snapshot each poll, motion and rumble commands (type 12, `build_core::pads`) | `LONGSHOT_PADS_FD`, a `SOCK_SEQPACKET` pair | the second pipe (`PADS_SLOT`) |
+| files | the player's files opened under the roots (type 13, `build_core::files_rules`; [the files slot](sandbox.md#the-files-slot)) | `LONGSHOT_FILES_FD`, a `SOCK_SEQPACKET` pair, a descriptor beside an `OPEN`'s or `LIST`'s reply | the third pipe (`FILES_SLOT`), a handle duplicated into the game |
+
+A pads or files connection that dropped is made again by the channel's `reconnect`, at most 64 a slot a run. These ends
+and the crash block are all the game is handed in its environment: everything else the builder decided is in `hello`'s
+`start` (below).
 
 **Everything on it may be forged**: the game runs mod code, some native. So only typed ops, nothing generic (no
 fetching a URL, no adding a source), and trust is never granted over it: an op that needs the player's yes asks in a
@@ -480,29 +490,26 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
   of is left out. The game asks for `hello` at its first need of these, before `game_init` (game/game.h
   `game_builder_said`); what it needs before `hello` (the channel's, the pads' and the files' ends, the crash block)
   stays in its environment.
-- Built in: `hello`; `profile` (the folder, and `name`, `color`, `version`, `game`, `start_slot`, `upscalers`, `mods`);
-  `set_mods`; `restart` (`args.build`, true or false: the builder notes it and answers `build`, whether it builds first;
-  the game then exits normally and the builder starts it again, [as above](#building-again-for-the-game)); `cancel` (`args.id`: stops that
-  pending request, which answers `cancelled`; the answer says whether one was pending); `open` (`args.what` alone: a link
-  or a log or bug report's file or folder, opened on the desktop by the rule of
-  [sandbox.md](sandbox.md#what-the-builder-does-for-the-game), `build_driver::game_ops`: `refused`, `busy` within a second of the last, or
-  `failed`); `trust` (`args.id`, `args.key` and `args.value` alone: a change of the profile's `trust.json` kept only when
-  it narrows the file, a grant taken back, by `api::loader::trust::record` under the edit lock: a widening is `refused`,
-  a 257th change a run `busy`, [sandbox.md](sandbox.md#the-trust-file)); `perf_send` (`args.path` alone: a summary of the
-  game folder's `perf_pending/` posted to the stamp's `perf_reports=`, answering `{"status"}`; `none` without an address,
-  `busy` while one is in flight or past 64 a run; posted on a thread of its own); `save_download` (`args.name`,
-  `args.show`, and on Windows `args.handle`: a file of the game's, a memory file beside the frame on Linux, saved in the
-  Downloads folder, answering `{"where", "dir"}`, [sandbox.md](sandbox.md#what-the-builder-does-for-the-game)); `bug_report`
-  (`args.version`, `args.gpu` and `args.options`, each at most 16 KiB, and the picture as `save_download`'s file, on
-  Windows `args.handle`: the Insert menu's Bug report written by the builder in `bug-reports/<date>_<time>/` and its
-  folder opened, `build_driver::bug_report`; answering `{"dir"}`, `busy` within 2 s of the last or past 16 a run, on a
-  thread of its own); `mods_watch` (no args: the
-  profile's `mods/` and `profile.json` walked every second from then on, each change told as a `mods_changed` event
-  `{"paths": [...], "list", "overflow"}`, [hot reload](../../modding/dev.md#what-a-reload-does)); `net_channel` (no args: a channel of mods' network engine, its end beside the reply on Linux, a pipe handle duplicated into the game on Windows, one at a time, [net-engine](net-engine.md)); `reconnect` (`args.slot` alone, `pads` or `files`: the confined game's connection made again, its new end beside the reply or duplicated in, 64 a slot a run); `settings_write` (`args.text` alone: the profile's `settings/settings.toml` written whole and durably, at most 512 KiB, no NUL; the builder's path, never the game's; or `args.keep` `"unreadable"` alone: the file copied as it is to `settings.toml.unreadable`); `message_box` (`args.title`, at most 128 bytes, and `args.text`, at most 4 KiB, no control character but a line's end or a tab: the game's warning shown by the builder's own SDL3, its title always `Longshot: ...`, three a run, answered `{"shown"}` once it is closed: the sandboxed game runs no program, and SDL's boxes on Wayland run zenity). `set_mods` takes `args.mods`, a
-  list of `{id, on}`: it changes the order of the profile's mod entries and each one's `on`, nothing else: every other
-  key of an entry (`granted`, `version`, `hash`, `path`, ...) stays as it is whatever the request carries, a mod that is
-  not in the profile is `not_found` (adding one is an install), and it never touches `trust.json`. It writes under the
-  profile's edit lock.
+- Built in (`build_driver::channel::BUILT_IN`; `open`, `trust`, `perf_send`, `save_download` and `bug_report` are
+  `build_driver::game_ops`'):
+
+  | Op | `args` | What the builder does | Answer, refusals |
+  |---|---|---|---|
+  | `hello` | `v`, `stamp` | the first request ([above](#the-games-channel-to-its-builder)) | `v`, `builder`, `ops`, `start` |
+  | `profile` | none | | the folder, `name`, `color`, `version`, `game`, `start_slot`, `upscalers`, `mods` |
+  | `set_mods` | `mods`, a list of `{id, on}` | changes the order of the profile's mod entries and each one's `on`, nothing else: every other key of an entry (`granted`, `version`, `hash`, `path`, ...) stays as it is whatever the request carries; never touches `trust.json`; under the profile's edit lock | `not_found` for a mod not in the profile (adding one is an install); `busy` while the lock is held |
+  | `restart` | `build`, true or false | notes it; the game then exits normally and the builder starts it again ([as above](#building-again-for-the-game)) | `build`: whether it builds first |
+  | `cancel` | `id` | stops that pending request, which answers `cancelled` | whether one was pending |
+  | `open` | `what` alone | a link, or a log's or a bug report's file or folder, opened on the desktop by [the sandbox's rule](sandbox.md#what-the-builder-does-for-the-game) | `refused`, `busy` within a second of the last, `failed` |
+  | `trust` | `id`, `key`, `value` | a change of the profile's `trust.json` kept only when it narrows the file, a grant taken back (`api::loader::trust::record`, under the edit lock; [the trust file](sandbox.md#the-trust-file)) | a widening `refused`, a 257th change a run `busy` |
+  | `perf_send` | `path` alone | a summary in the game folder's `perf_pending/` posted to the stamp's `perf_reports=`, on a thread of its own | `{"status"}`; `none` without an address, `busy` while one is in flight or past 64 a run |
+  | `save_download` | `name`, `show`; Windows `handle` | a file of the game's (Linux: a memory file beside the frame) saved in the Downloads folder | `{"where", "dir"}`; `busy` within 2 s or past 16 a run |
+  | `bug_report` | `version`, `gpu`, `options` (each at most 16 KiB); the picture as `save_download`'s file, Windows `handle` | the Insert menu's Bug report written in `bug-reports/<date>_<time>/` and its folder opened (`build_driver::bug_report`), on a thread of its own | `{"dir"}`; `busy` within 2 s of the last or past 16 a run |
+  | `mods_watch` | none | the profile's `mods/` and `profile.json` walked every second from then on, each change told as a `mods_changed` event `{"paths": [...], "list", "overflow"}` ([hot reload](../../modding/dev.md#what-a-reload-does)) | `{}` |
+  | `net_channel` | none | a channel of mods' network engine, one at a time ([net-engine](net-engine.md)) | its end beside the reply (Linux) or `handle` (Windows); `busy` while one is served |
+  | `reconnect` | `slot`, `pads` or `files` | the confined game's connection made again | its end beside the reply (Linux) or `handle` (Windows); `refused` past 64 a slot a run |
+  | `settings_write` | `text` alone, or `keep` `"unreadable"` alone | the profile's `settings/settings.toml` written whole and durably (at most 512 KiB, no NUL; the builder's path, never the game's), or the file copied as it is to `settings.toml.unreadable` | `{}` |
+  | `message_box` | `title` (at most 128 bytes), `text` (at most 4 KiB, no control character but a line's end or a tab) | the game's warning shown by the builder's own SDL3, its title always `Longshot: ...`, on a thread of its own: the sandboxed game runs no program, and SDL's boxes on Wayland run zenity | `{"shown"}` once it is closed; `refused` past three a run |
 - Every other op goes to the hook (`build_driver::modhook::serve(req, cx, events)`), which the Mod API's crate fills; here
   it answers `mod_tooling_missing` to all. A name that can't be an op (`[a-z0-9_]`, up to 32) is `unknown_op`.
 - Codes: `unknown_op`, `bad_args` (not a JSON object, no op or id, `args` not an object), `refused` (no `hello` first, a

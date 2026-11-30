@@ -11,7 +11,7 @@ user_mount mounts by name. Then:
 - both systems (the builder's roots): build_core::files_rules USER_SUBDIRS names each of them, and both sandboxes serve
   each written (Linux: sandbox_linux.rs served_roots, gather() makes them first; Windows: sandbox_windows/plan.rs plan(),
   made first);
-- docs/dev/reference/sandbox.md's tables name each of them, for both systems.
+- docs/dev/reference/sandbox.md's roots' table (one for both systems, "Files") names each of them.
 
     python -I -B tests/test_sandbox_save_folders.py
 """
@@ -94,9 +94,12 @@ def roots(folders):
 
 def docs(folders):
     text = (ROOT / "docs/dev/reference/sandbox.md").read_text(encoding="utf-8")
-    for slash in ("/", "\\"):
-        missing = [f for f in folders if "`%s%s`" % (f, slash) not in text]
-        check(not missing, "docs/dev/reference/sandbox.md does not list the user folder's %s" % ", ".join(f + slash for f in missing))
+    m = re.search(r"\n### Files\n(.*?)\n#", text, re.S)
+    check(m, "docs/dev/reference/sandbox.md has no Files section (the roots' one table for both systems)")
+    row = next((line for line in m.group(1).splitlines() if "USER_SUBDIRS" in line and line.startswith("|")), "")
+    missing = [f for f in folders if "`%s/`" % f not in row]
+    check(not missing, "docs/dev/reference/sandbox.md's roots' table does not list the user folder's %s" %
+          ", ".join(f + "/" for f in missing))
 
 
 def main():

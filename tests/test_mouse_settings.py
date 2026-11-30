@@ -96,6 +96,11 @@ int main(int argc, char **argv) {
         sets_to(VK_OEM_PLUS, 500);
         sensitivity = 10;
         sets_to(VK_OEM_MINUS, 10);
+        /* a press not at its end moves at least one step, where 125% or 80% would round back to the same value */
+        sets_to(VK_OEM_PLUS, 20);    /* (12.5 rounds to 10) */
+        sets_to(VK_OEM_MINUS, 10);   /* (16 rounds to 20) */
+        sensitivity = 490;
+        sets_to(VK_OEM_PLUS, 500);
         CHECK(writes == 0);   /* (the file is HOS_MOUSE_SENS's alone) */
     } else if (!strcmp(argv[1], "env")) {   /* (HOS_MOUSE_SENS=2 set by the check) */
         hos_mouse_sens = 2;   /* (as mouse_setup reads it) */
@@ -130,7 +135,7 @@ def read(*parts):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cc", default=os.environ.get("CC", "gcc"))
     args = parser.parse_args()
     hid, native = read("host", "nn_hid.c"), read("host", "mouse_native.c")
     keys = block(hid, "static void mouse_sens_keys(")

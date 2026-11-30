@@ -5,12 +5,13 @@
 //! the model's and its other shapes made a speck far below: its classes (Havok's, which this does not write) and its tables
 //! stay the game's. Nothing of it is in the mod. What is known of the formats: docs/dev/reference/content.md#collision.
 //!
-//! [`mesh`] makes the shape, [`compound`] swaps it, [`phive`] is the container. The model is a `.glb`
+//! [`mesh`] makes the shape, [`compound`] swaps it, [`phive`] is the container, [`walk`] says where Link can go on it. The model is a `.glb`
 //! ([`crate::assets::gltf`]): its textures are not read, its materials' names say what each part is.
 
 pub mod compound;
 pub mod mesh;
 pub mod phive;
+pub mod walk;
 
 use std::collections::HashSet;
 
@@ -104,9 +105,23 @@ pub fn water_of(name: &str) -> Option<u32> {
     WATERS.iter().find(|(n, _)| *n == name).map(|(_, m)| *m)
 }
 
-/// The collision of a map, from the game's [`TEMPLATE`], what the mod says of it (`{ map, ground, materials, water }`, checked
-/// as it was declared) and its model.
-pub fn make(template: &[u8], spec: &Json, model: &[u8]) -> R<Vec<u8>> {
+/// What a map's collision is of: the model's ground, and the water.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shape {
+    /// The triangles, each one's material a place in `grounds`.
+    pub mesh: Mesh,
+    /// The grounds they are of, by their places in [`GROUNDS`].
+    pub grounds: Vec<usize>,
+    /// The boxes of water.
+    pub water: Vec<WaterBox>,
+}
+
+fn text(j: &Json, key: &str) -> Option<String> {
+    j.get(key).and_then(Json::as_str).map(str::to_owned)
+}
+
+/// What the mod says of a map's collision (`{ map, ground, materials, water }`, checked as it was declared) and its model.
+pub fn shape(spec: &Json, model: &[u8]) -> R<Shape> {
     let limits = gltf::Limits {
         file_bytes: FILE,
         triangles: TRIANGLES,
@@ -118,7 +133,6 @@ pub fn make(template: &[u8], spec: &Json, model: &[u8]) -> R<Vec<u8>> {
     };
     let mut none = |_: &str, _: usize| Err("a collision's model is one .glb file, with its data in it".to_owned());
     let model = gltf::read(model, &mut none, &limits).map_err(|e| CollisionError(e.to_string()))?;
-    let text = |j: &Json, key: &str| j.get(key).and_then(Json::as_str).map(str::to_owned);
     let usual = text(spec, "ground").unwrap_or_else(|| "stone".to_owned());
     let named = spec.get("materials").and_then(Json::as_object).unwrap_or_default();
     // (a name the model does not have is a mistake worth saying: its part would be the usual ground)
@@ -128,7 +142,24 @@ pub fn make(template: &[u8], spec: &Json, model: &[u8]) -> R<Vec<u8>> {
         names.sort_unstable();
         return bad(format!("the model has no material \"{k}\" (its materials: {})", names.join(", ")));
     }
-    let (mesh, materials) = mesh_of(&model, &usual, named)?;
+    let (mesh, grounds) = mesh_of(&model, &usual, named)?;
+    let water = spec.get("water").and_then(Json::as_array).unwrap_or_default();
+    let water = water
+        .iter()
+        .map(|w| WaterBox {
+            top: floats(w.get("top")),
+            size: floats(w.get("size")),
+            turn: w.get("face").and_then(Json::as_f64).unwrap_or(0.0).to_radians() as f32,
+            material: text(w, "kind").and_then(|k| water_of(&k)).unwrap_or(WATERS[0].1),
+        })
+        .collect();
+    Ok(Shape { mesh, grounds, water })
+}
+
+/// The collision of a map, from the game's [`TEMPLATE`], what the mod says of it and its model.
+pub fn make(template: &[u8], spec: &Json, model: &[u8]) -> R<Vec<u8>> {
+    let shape = shape(spec, model)?;
+    let materials: Vec<Material> = shape.grounds.iter().map(|g| GROUNDS[*g].1).collect();
     let mut p = compound::open(template)?;
     let speck = Mesh {
         vertices: vec![[0.0; 3], [0.0, 0.0, 0.02], [0.02, 0.0, 0.0]],
@@ -138,23 +169,13 @@ pub fn make(template: &[u8], spec: &Json, model: &[u8]) -> R<Vec<u8>> {
     for section in compound::SHAPES..compound::SHAPES + compound::shapes(&p) {
         for which in 0..compound::count(&p, section)? {
             if (section, which) == (compound::SHAPES, 0) {
-                compound::swap(&mut p, section, which, &mesh, Some(&materials))?;
+                compound::swap(&mut p, section, which, &shape.mesh, Some(&materials))?;
             } else {
                 compound::swap(&mut p, section, which, &speck, None)?;
             }
         }
     }
-    let water = spec.get("water").and_then(Json::as_array).unwrap_or_default();
-    let boxes: Vec<WaterBox> = water
-        .iter()
-        .map(|w| WaterBox {
-            top: floats(w.get("top")),
-            size: floats(w.get("size")),
-            turn: w.get("face").and_then(Json::as_f64).unwrap_or(0.0).to_radians() as f32,
-            material: text(w, "kind").and_then(|k| water_of(&k)).unwrap_or(WATERS[0].1),
-        })
-        .collect();
-    compound::set_water(&mut p, &boxes)?;
+    compound::set_water(&mut p, &shape.water)?;
     compound::set_name(&mut p, &text(spec, "map").unwrap_or_default())?;
     Ok(p.to_bytes())
 }
@@ -164,8 +185,8 @@ fn floats(v: Option<&Json>) -> V3 {
     core::array::from_fn(|k| list.get(k).and_then(Json::as_f64).unwrap_or(0.0) as f32)
 }
 
-/// The model's triangles, those with no area left out, and the materials they are of, each once.
-fn mesh_of(model: &gltf::Model, usual: &str, named: &[(String, Json)]) -> R<(Mesh, Vec<Material>)> {
+/// The model's triangles, those with no area left out, and the grounds they are of, each once.
+fn mesh_of(model: &gltf::Model, usual: &str, named: &[(String, Json)]) -> R<(Mesh, Vec<usize>)> {
     let mut mesh = Mesh { vertices: model.vertices.iter().map(|v| v.position).collect(), ..Mesh::default() };
     let mut used: Vec<usize> = Vec::new();
     for part in &model.parts {
@@ -194,7 +215,7 @@ fn mesh_of(model: &gltf::Model, usual: &str, named: &[(String, Json)]) -> R<(Mes
     if mesh.triangles.is_empty() {
         return bad("the model has no ground");
     }
-    Ok((mesh, used.into_iter().map(|u| GROUNDS[u].1).collect()))
+    Ok((mesh, used))
 }
 
 #[cfg(test)]

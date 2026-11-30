@@ -1095,6 +1095,13 @@ placement of an actor the game does not have, a character with no walk or no way
 path, a home's door that is not in the map, an exit with an entrance inside its box (Link would be taken on as he arrives),
 and more entrances that are always there than the game holds. None of them stops your content.
 
+Of a [map of yours](#maps) made of a model it says what its ground has wrong, once, as it is made: an entrance with no ground
+under it, or well above it; an exit, a character or a door that cannot be walked to from the entrances; and where Link can
+walk off the ground with nothing below (not at an exit of yours). It walks the model in cells of half a metre, up ledges of at
+most 2.2 m, down any fall that ends on ground, up ladders and ivy, through water: an estimate of what Link can do, so read its
+lines as places to look at. For a map of the game's, and for what a moving thing blocks, the
+[walk-check](examples/walk-check) example draws the same over the game as you play.
+
 ## The first preparation, and the ones after it
 
 What a content module declares is made into the game's files on the player's PC, once: the images of a mod with many models

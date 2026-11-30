@@ -622,7 +622,8 @@ impl Loader {
             String::from_utf8_lossy(&notes).lines().for_each(say);
             return Some((dir, None));
         }
-        let notes = c.notes(&game);
+        let mut notes = c.notes(&game);
+        notes.extend(self.ground_notes(root, c, &outputs));
         notes.iter().for_each(|line| say(line));
         if !notes.is_empty() && !(disk.make_dirs(&dir) && disk.write_atomic(&notes_path, notes.join("\n").as_bytes())) {
             warn(&format!("mods: {id}: content: {} cannot be written", notes_path.display()));
@@ -706,6 +707,24 @@ impl Loader {
             let _ = disk.write_atomic(&dir.join(MADE_FILE), used.join("\n").as_bytes());
         }
         Some((dir, Some(written)))
+    }
+
+    /// What is wrong on the grounds of the mod's maps that are made of its models. (A model that cannot be read is said where
+    /// its collision is made.)
+    fn ground_notes(&self, root: &Path, c: &Content, outputs: &[content::plan::Output]) -> Vec<String> {
+        use content::assets::recipe::{Recipe, collision_spec};
+        let mut out = Vec::new();
+        for o in outputs {
+            let OutputFile::Copy { from } = &o.file else { continue };
+            let Some(Recipe::Collision { spec, file }) = Recipe::parse(from) else { continue };
+            let model = self.cfg.disk.read_inside(root, file, ASSET_MAX).ok();
+            if let (Some(spec), Some(model)) = (collision_spec(spec), model)
+                && let Ok(shape) = content::collision::shape(&spec, &model)
+            {
+                out.extend(c.ground_notes(content::plan::ground::map_of(&spec), &shape));
+            }
+        }
+        out
     }
 
     /// The images of these outputs (the first of them the `first`-th) that are not made yet, encoded on several threads: a

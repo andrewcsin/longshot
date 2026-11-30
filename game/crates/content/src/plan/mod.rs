@@ -42,6 +42,7 @@
 mod checks;
 mod curve;
 mod declare;
+pub mod ground;
 mod maps;
 mod outputs;
 mod plants;

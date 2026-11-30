@@ -117,11 +117,17 @@ pub fn collision(spec: &str, file: &str) -> String {
     format!("collision:{hex}:{file}")
 }
 
-/// A map's collision (`collision:` recipe), of the game's compound and the mod's model. Or why not, naming the file.
-pub fn make_collision(spec: &str, file: &str, template: &[u8], model: &[u8]) -> Result<Vec<u8>, String> {
+/// What a collision's recipe says (its `spec`).
+#[must_use]
+pub fn collision_spec(spec: &str) -> Option<crate::json::Json> {
     let pairs = spec.as_bytes().chunks(2).map(|c| std::str::from_utf8(c).ok());
     let text: Option<Vec<u8>> = pairs.map(|c| c.and_then(|c| u8::from_str_radix(c, 16).ok())).collect();
-    let spec = text.and_then(|t| crate::json::parse(&t).ok()).ok_or_else(|| format!("{file}: not a collision's"))?;
+    crate::json::parse(&text?).ok()
+}
+
+/// A map's collision (`collision:` recipe), of the game's compound and the mod's model. Or why not, naming the file.
+pub fn make_collision(spec: &str, file: &str, template: &[u8], model: &[u8]) -> Result<Vec<u8>, String> {
+    let spec = collision_spec(spec).ok_or_else(|| format!("{file}: not a collision's"))?;
     crate::collision::make(template, &spec, model).map_err(|e| format!("{file}: {e}"))
 }
 

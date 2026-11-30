@@ -5863,9 +5863,10 @@ uint64_t account_ask(const mem_account::Ask& a, uint64_t used, uint64_t allowed)
     add({"textures", [](Report& r) { r.held[VRAM] = account.textures; }});
     add({"sparse textures", [](Report& r) { r.held[VRAM] = account.sparse; }});
     add({"textures in RAM", [](Report& r) { r.held[RAM] = account.in_ram; }});
-    // (the arbiter's order, mem_account.h: the capture spares 1 (vk_memory.cpp), the staging arenas 2, the blocks' free space 3,
-    // the target pool 4. The first two hold buffers nothing uses; the blocks are returned by a compaction, which costs copies;
-    // the pool's images are taken again every frame, so it goes last and by its own bound)
+    // (the arbiter's order, mem_account.h: the capture spares and the textures' spare blocks 1 (vk_memory.cpp, vk_vma.cpp), the
+    // staging arenas 2, the blocks' free space 3, the target pool 4. The first three hold memory nothing uses; the blocks are
+    // returned by a compaction, which costs copies; the pool's images are taken again every frame, so it goes last and by its
+    // own bound)
     // (asked last: pool_trim's own bound for the level, which texture_frame has just set (pool_pressure: half the pool's cap
     // near the allowance, none of it at the driver's line), now and not at the next present. What that destroyed)
     add({"target pool", [](Report& r) { both(r, account.pool), r.reuse[VRAM] = account.pool[VRAM], r.reuse[RAM] = account.pool[RAM]; }, 4,
@@ -5899,6 +5900,14 @@ uint64_t account_ask(const mem_account::Ask& a, uint64_t used, uint64_t allowed)
     add({"blocks free", [](Report& r) { r.held[VRAM] = r.reuse[VRAM] = account.blocks_free; }, 3,
          [](const Ask& a) -> uint64_t {
              if (a.ledger == VRAM && a.entered && compact_on()) compact.next_check = std::min(compact.next_check, frame_no);
+             return 0;
+         }});
+    // (the textures' pools' spare blocks, made ahead so that a texture makes none in the frame: vk_vma.cpp's block reserve. Off
+    // the 90% rule's pressure already, as the blocks' free space is (texture_frame's reclaim), so nothing is given at once: asked
+    // first, they all go on their thread, and none is made again for a while)
+    add({"block reserve", [](Report& r) { r.held[VRAM] = r.reuse[VRAM] = block_reserve_bytes(); }, 1,
+         [](const Ask& a) -> uint64_t {
+             if (a.ledger == VRAM) block_reserve_release();
              return 0;
          }});
     // (the idle arenas, where they are VRAM behind the BAR: all of them go at the next present, as when Linux's memory pressure
@@ -6332,6 +6341,9 @@ void texture_frame(uint64_t completed) {
     if (compact_on()) {
         uint64_t pool_blocks = 0, pool_free = 0, pool_kept = 0;
         if (textures_pool_usage(&pool_blocks, &pool_free, &pool_kept)) reclaim = vram_compact::reclaimable(block_free, pool_free);
+        // (and the pools' spare blocks: room the textures take, let go near the allowance, so they cost no texture its place.
+        // Out of pool_blocks, so kept_only sees the textures' blocks alone: vk_vma.cpp's block reserve)
+        reclaim += block_reserve_bytes();
         kept_only = vram_compact::kept_only(pool_blocks, pool_kept);
     }
     const uint64_t pressure = used - std::min(used, reclaim);

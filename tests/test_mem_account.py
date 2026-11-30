@@ -123,10 +123,11 @@ def check_source(mt):
     for name, text in (("vk_texture.cpp", tex), ("vk_memory.cpp", mem)):
         for m in re.finditer(r"\}, (\d+),\n\s+\[\]\(const Ask& a\) -> uint64_t \{", text):
             order[registered(text[:m.start()])[-1]] = int(m[1])
-    if order != {"capture spares": 1, "staging": 2, "blocks free": 3, "target pool": 4}:
+    if order != {"capture spares": 1, "block reserve": 1, "staging": 2, "blocks free": 3, "target pool": 4}:
         fail.append("the pools that give memory back, and their order, are %s" % order)
     for give, trim in (("target pool", "pool_trim();"), ("capture spares", "cap_free_trim(32ull << 20);"),
-                       ("staging", "linux_entered_pressure = true;"), ("blocks free", "compact.next_check = std::min(")):
+                       ("staging", "linux_entered_pressure = true;"), ("blocks free", "compact.next_check = std::min("),
+                       ("block reserve", "block_reserve_release();")):
         text = tex if give != "capture spares" else mem
         inside = block(text, "const bool account_registered = [] {")
         at = inside.index('add({"%s",' % give)

@@ -319,6 +319,7 @@ is in. On Linux, the guest memory behind `imports` is shared memory, so it is no
 | `dead images`, `dead buffers` | Allocations that are released but still wait for the GPU |
 | `other images`, `other buffers` | Every image or buffer made through `vk_vma.cpp` that no other pool reports: upscaler and frame generation images, recording streams, the 24 MB guest page table, mesh rings |
 | `blocks free` | Free space inside the allocator's blocks (the driver counts a whole block as used) |
+| `block reserve` | Whole blocks the textures' pools keep spare, made ahead on a thread of their own so that a texture whose pool is full takes one instead of making a block in the frame (`gpu/vk/texture_block_reserve.h`, `RX_VK_TEXTURE_BLOCK_RESERVE`) |
 | `mirrors`, `shadows` | VRAM copies of the game's pools, and the write-back's second copy |
 | `staging` | The texture upload arenas |
 | `captures`, `capture spares`, `capture staging spares`, `capture table` | Submit-time copies of guest pages, plus spares kept for reuse |
@@ -356,6 +357,9 @@ At level 1 or 2, the pools that keep memory only for reuse are asked in order, u
 
 1. `capture spares`: trimmed to 32 MB (`cap_free_trim`). This happens only where the spares are device memory, as on an
    integrated GPU.
+1. `block reserve`: the textures' pools' spare blocks are freed on their own thread, and none is made again for 30 s.
+   The budget already takes them off `pressure` as it does the blocks' free space, so nothing counts as given at once.
+   They also go by themselves once the driver's count passes 90% of the allowance.
 2. `staging`: idle VRAM arenas are released at the next present.
 3. `blocks free`: compaction runs at the next present.
 4. `target pool`: `pool_trim`, keeping half its cap at level 1 and nothing at level 2.

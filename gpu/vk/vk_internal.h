@@ -537,6 +537,12 @@ struct ImageMove {
 /// The free space inside the textures' pool's blocks, what the blocks hold in all, and the size of those made at the start
 /// (kept whatever is in them); false without the pool
 bool textures_pool_usage(uint64_t* block_bytes, uint64_t* free_bytes, uint64_t* kept_bytes = nullptr);
+/// (longshot, RX_VK_TEXTURE_BLOCK_RESERVE) The spare blocks the textures' pools hold, made ahead on a thread of their own so that a
+/// texture's pool does not make one in the frame (texture_block_reserve.h): their bytes (left out of textures_pool_usage); all of
+/// them let go on that thread, soon (the arbiter's ask); and the thread stopped, the spares freed (the window's close)
+uint64_t block_reserve_bytes();
+void block_reserve_release();
+void block_reserve_close();
 bool image_compact_begin(uint64_t max_bytes_a_pass, uint32_t max_moves_a_pass);
 bool image_compact_active();
 /// A pass begun: the moves VMA asks for. False: nothing left to move, the compaction is over (then *freed_bytes and

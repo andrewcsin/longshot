@@ -118,7 +118,14 @@ impl FakeUi {
                         };
                         // (a settings page with the menu's banner, where its top Tabs' titles go)
                         let bar = (surface == 1).then_some(BAR_RECT);
-                        Some(Host { rect: HOST_RECT, mod_id: mod_id.into(), surface, bar, fallback: None })
+                        Some(Host {
+                            rect: HOST_RECT,
+                            mod_id: mod_id.into(),
+                            surface,
+                            bar,
+                            fallback: None,
+                            unhosted: None,
+                        })
                     }
                     _ => return Err("game.ui.host({ mod, surface? }) or host(null)".into()),
                 };

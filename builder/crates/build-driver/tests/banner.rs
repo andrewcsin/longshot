@@ -20,10 +20,6 @@ fn reporter() -> Reporter {
 
 #[test]
 fn the_banner_is_published_in_the_game_folder_and_never_in_the_staging_one() {
-    // (the step decodes with an ffmpeg: without one it says so and makes nothing, which this cannot ask about)
-    if build_assets::hero::ffmpeg_bin().is_none() {
-        return;
-    }
     let d = scratch("where");
     let out = d.join("game");
     let into = d.join("finish");

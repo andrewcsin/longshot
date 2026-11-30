@@ -16,7 +16,7 @@
 #                          runtime pieces: the game is compiled and linked against it, so it runs on glibc 2.35 and newer
 #   linux-x64/ffmpeg       FFmpeg's libavcodec, libswscale, libswresample, libavutil, static and LGPL, with dav1d for OoT's
 #                          AV1 movies (VP8 / VP9 too), linked into the game
-#   linux-x64/ffmpeg-cli   the ffmpeg program the finish's banner step decodes the player's own movie with (the mark's
+#   linux-x64/  the ffmpeg program the finish's banner step decodes the player's own movie with (the mark's
 #                          picture): static, matroska in and one raw rgb24 frame out
 #   linux-x64/sdl2         libSDL2-2.0.so.0: the window, sound and controllers, placed beside the game
 #   linux-x64/cpm          Vulkan-Headers, SPIRV-Headers and VulkanMemoryAllocator, in the CPM cache layout
@@ -24,7 +24,6 @@
 #   windows-x64/llvm-mingw llvm-mingw's Windows release (UCRT, x86-64 host), trimmed to what a build for x86-64 uses
 #   windows-x64/cpm        linux-x64's headers, dav1d (windows-x64/dav1d.sh) and FFmpeg, cross-built with llvm-mingw's
 #                          Linux build for the GNU ABI the game links with
-#   windows-x64/ffmpeg-cli linux-x64/ffmpeg-cli's program for the Windows builder: bin/ffmpeg.exe, static, no DLL
 #   windows-x64/sdl        SDL3.dll and SDL2.dll (sdl2-compat), libsdl's own win32-x64 releases
 #
 # Each archive goes to <out>/<system>/<name>.tar.zst (default build-linux/tools-made), its tools.lock version beside it in
@@ -40,7 +39,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 TOOLS=$ROOT/builder/tools
-ALL="linux-x64/llvm linux-x64/sysroot linux-x64/ffmpeg linux-x64/ffmpeg-cli linux-x64/sdl2 linux-x64/cpm windows-x64/llvm-mingw windows-x64/cpm windows-x64/ffmpeg-cli windows-x64/sdl"
+ALL="linux-x64/llvm linux-x64/sysroot linux-x64/ffmpeg linux-x64/linux-x64/sdl2 linux-x64/cpm windows-x64/llvm-mingw windows-x64/cpm windows-x64/windows-x64/sdl"
 usage() { echo "usage: builder/tools/make.sh [--out <folder>] [--check] <system>/<name> ... | all"; exit 2; }
 
 OUT=$ROOT/build-linux/tools-made

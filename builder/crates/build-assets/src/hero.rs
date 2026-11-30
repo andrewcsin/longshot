@@ -491,6 +491,24 @@ mod tests {
         std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/av1-4.webm")).unwrap()
     }
 
+    /// The real movie, on a PC that has the dump: `LONGSHOT_HERO_ROMFS=<romfs> cargo test -p build-assets
+    /// the_dump_on_this_pc_makes_the_banner`. Skipped (not failed) where there is no dump to name.
+    #[test]
+    fn the_dump_on_this_pc_makes_the_banner() {
+        let Ok(romfs) = std::env::var("LONGSHOT_HERO_ROMFS") else { return };
+        let d = scratch("dump");
+        let made = make(&Folder::new(Path::new(&romfs)).unwrap(), &d, &root(), &reporter()).unwrap();
+        assert!(made, "the real movie makes a banner");
+        let bytes = std::fs::read(d.join(HERO_FILE)).unwrap();
+        assert!(whole_hero(&bytes), "a whole {HERO_W}x{HERO_H} banner");
+        assert!(bytes.len() > 10_000, "a picture, not a flat fill ({} bytes)", bytes.len());
+
+        // and a second run leaves it exactly as it is (the player's own, or the one just made)
+        let made = make(&Folder::new(Path::new(&romfs)).unwrap(), &d, &root(), &reporter()).unwrap();
+        assert!(made);
+        assert_eq!(std::fs::read(d.join(HERO_FILE)).unwrap(), bytes, "never replaced");
+    }
+
     #[test]
     fn the_movie_is_read_by_its_container_and_decoded_in_process() {
         let bytes = fixture();

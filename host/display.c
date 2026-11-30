@@ -267,12 +267,14 @@ static void set_fullscreen(HWND w, int on) {
             return;
         }
         fullscreen=1;
-        if (framed) fullscreen_frame_plain(w,1);
+        if (framed) { SetPropA(w,HOS_FS_FRAMED_PROP,(HANDLE)1); fullscreen_frame_plain(w,1); }
     } else {
+        const HANDLE framed_prop=RemovePropA(w,HOS_FS_FRAMED_PROP);
         SetWindowLongA(w, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
         fullscreen=0;
         if (GetWindowLongA(w,GWL_STYLE)!=(style|WS_OVERLAPPEDWINDOW) || !SetWindowPlacement(w,&windowed_place)) {
             SetWindowLongA(w,GWL_STYLE,style);
+            if (framed_prop) SetPropA(w,HOS_FS_FRAMED_PROP,framed_prop);
             fullscreen=1;
             hos_log("display: restoring window placement failed (%lu)",(unsigned long)GetLastError());
             return;

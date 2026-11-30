@@ -78,6 +78,10 @@ static int fullscreen,mouse_captured,clipped,placements,position_fail,restore_fa
 static int framed,plain_calls,plain_on;   /* (HOS_FULLSCREEN_FRAMED's mode, and the frame's look asked of the desktop) */
 static int fullscreen_framed(void){return framed;}
 static void fullscreen_frame_plain(HWND w,int on){(void)w;plain_calls++;plain_on=on;}
+typedef void *HANDLE;
+static HANDLE prop;   /* (the window's one property: HOS_FS_FRAMED_PROP) */
+static int SetPropA(HWND w,const char *n,HANDLE v){(void)w;CHECK(!strcmp(n,HOS_FS_FRAMED_PROP));prop=v;return 1;}
+static HANDLE RemovePropA(HWND w,const char *n){(void)w;CHECK(!strcmp(n,HOS_FS_FRAMED_PROP));HANDLE old=prop;prop=0;return old;}
 static LONG style=WS_OVERLAPPEDWINDOW;
 static RECT position={20,30,1300,750};
 static const RECT rects[2]={{0,0,1920,1080},{-2560,0,0,1440}};
@@ -120,10 +124,17 @@ int main(void){
     set_fullscreen((void *)1,1);
     CHECK(fullscreen && style==HOS_FS_CAPTION_BITS && position.left==0 && position.right==1920 && position.bottom==1080);
     CHECK(plain_calls==1 && plain_on==1 && hos_fullscreen_no_frame_area(fullscreen,framed));
+    /* the Insert menu's row tells fullscreen by the style: the caption is there, the mark says fullscreen */
+    CHECK(prop && hos_fullscreen_shown(style,0x00C00000,prop!=0) && !hos_fullscreen_shown(style,0x00C00000,0));
     hos_monitor_select("two");set_fullscreen((void *)1,1);   /* (a move while fullscreen keeps the style) */
     CHECK(fullscreen && style==HOS_FS_CAPTION_BITS && position.left==-2560);
     set_fullscreen((void *)1,0);
     CHECK(!fullscreen && (style&WS_OVERLAPPEDWINDOW)==WS_OVERLAPPEDWINDOW && plain_on==0);
+    CHECK(!prop && !hos_fullscreen_shown(style,0x00C00000,prop!=0));   /* (a window again: the mark is gone) */
+    framed=1;set_fullscreen((void *)1,1);restore_fail=1;set_fullscreen((void *)1,0);
+    CHECK(fullscreen && prop);restore_fail=0;   /* (leaving failed: still fullscreen, still marked) */
+    set_fullscreen((void *)1,0);CHECK(!fullscreen && !prop);
+    CHECK(hos_fullscreen_shown(0,0x00C00000,0));   /* (the plain fullscreen window: no caption) */
     CHECK(!hos_fullscreen_no_frame_area(fullscreen,framed));   /* (a window again: its frame has its area) */
     position_fail=1;style=WS_OVERLAPPEDWINDOW;set_fullscreen((void *)1,1);
     CHECK(!fullscreen && style==WS_OVERLAPPEDWINDOW);position_fail=0;

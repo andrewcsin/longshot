@@ -201,6 +201,7 @@ SW(HOS_PRESENT_NOWAIT, hw, bool, "follows the renderer's render thread: on with 
 SW(HOS_PRESENT_POLL, attempt, bool, "off", "=1 has OoT's present poll look at its NVN event between yields instead of sleeping the whole step.")
 SW(HOS_PRESENT_TRACE, diag, string, "no trace", "Writes a CSV line for every game present with host-clock times.")
 SW(HOS_PRIO, attempt, string, "off: no priority by thread name", "Sets host thread priority by thread name: <name part>=<-2..2>,...")
+SW(HOS_PROCESS_PRIORITY, kill, bool, "Windows: above-normal process priority class", "=0 leaves the process at normal priority class (also disabled by HOS_NO_PRIORITIES=1).")
 SW(HOS_PROFILE, diag, int, "off", "Turns the whole profiling mode on: sampler, traces and timing logs into a folder of their own.")
 SW(HOS_PROFILE_DIR, diag, string, "unset: the frame trace goes to logs/longshot_frames.csv", "The run's profile folder: RX_VK_FRAME_TRACE writes frames.csv there.")
 SW(HOS_PROFILE_EVERY, diag, int, "off (HOS_PROFILE=1 sets it to 5)", "Logs the process's busiest threads every <seconds>; also what lets HOS_SAMPLE sample a thread.")

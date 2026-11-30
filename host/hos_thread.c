@@ -168,7 +168,13 @@ int hos_cores(void) {
     static int n;
     if (!n) {
         const char *e = getenv("HOS_CORES");
-        n = e && atoi(e) >= 1 && atoi(e) <= 8 ? atoi(e) : 6;   /* (mkw-recomp: a Switch 2 application's six) */
+        int def_cores = 6;
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+        if (GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) >= 8) def_cores = 8;
+#elif defined(_SC_NPROCESSORS_ONLN)
+        if (sysconf(_SC_NPROCESSORS_ONLN) >= 8) def_cores = 8;
+#endif
+        n = e && atoi(e) >= 1 && atoi(e) <= 8 ? atoi(e) : def_cores;   /* (8 on >=8-core PCs, else Switch 2's 6) */
         if (!e && hos_game_cores()) n = hos_game_cores();   /* (totk_cores.c: the game set up for more cores) */
     }
     return n;
@@ -602,6 +608,13 @@ Ctx *hos_boot_main_thread(uint64_t stack_size) {
     __atomic_store_n(&t->serial, 1, __ATOMIC_RELAXED);
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &t->handle, 0, FALSE,
                     DUPLICATE_SAME_ACCESS);   /* a real handle, for the profiler */
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    {
+        const char *e = getenv("HOS_PROCESS_PRIORITY");
+        if (!env_on("HOS_NO_PRIORITIES") && !(e && env_value_off(e)))
+            SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+    }
+#endif
     SetThreadDescription(GetCurrentThread(), L"MainThread");   /* (HOS_SAMPLE finds threads by it) */
 #ifdef TRACY_ENABLE
     HT_THREAD_NAME("MainThread");
@@ -2128,28 +2141,34 @@ static void vc_acquire(HosThread *t) {
            t is starved (HOS_VCORE_STARVE_US), the worst holder there is, whatever its priority. The holder sees the
            request at its next nn::os call or SVC, or at a loop header (the interrupt polls) */
         const unsigned m = vc_allowed(t);
-        HosThread *worst = NULL;
-        for (int k = 0; k < vc_cores(); k++) {
+        const int64_t now = hos_now_ns();
+        const int64_t waited_now = now - t0;
+        HosThread *worst = NULL, *eq = NULL, *worst_any = NULL;
+        for (unsigned mask = m; mask; mask &= mask - 1) {
+            const int k = __builtin_ctz(mask);
             HosThread *h = vc_owner[k];
-            if ((m >> k & 1) && h && h->priority > t->priority && (!worst || h->priority > worst->priority)) worst = h;
+            if (!h) continue;
+            if (h->priority > t->priority && (!worst || h->priority > worst->priority)) worst = h;
+            if (!eq && h->priority == t->priority) eq = h;
+            if (!worst_any || h->priority > worst_any->priority) worst_any = h;
         }
-        if (!worst && hos_now_ns() - t0 > slice)
-            for (int k = 0; k < vc_cores() && !worst; k++)
-                if ((m >> k & 1) && vc_owner[k] && vc_owner[k]->priority == t->priority) worst = vc_owner[k];
-        if (!worst && t->vc_starved)
-            for (int k = 0; k < vc_cores(); k++) {
-                HosThread *h = vc_owner[k];
-                if ((m >> k & 1) && h && (!worst || h->priority > worst->priority)) worst = h;
-            }
+        if (!worst && waited_now > slice) worst = eq;
+        if (!worst && t->vc_starved) worst = worst_any;
         if (worst) {
             if (!worst->vc_kick) {
                 __atomic_store_n(&worst->vc_kick, worst->priority > t->priority ? 1 : 2, __ATOMIC_RELAXED);
-                worst->vc_kick_at = hos_now_ns();
+                worst->vc_kick_at = now;
                 vc_st.kicks++;
             }
             vc_wake_holder(worst);   /* (also repairs a request whose interrupt was already taken) */
         }
-        SleepConditionVariableSRW(&t->vc_cv, &vc_lock, 1, 0);
+        const int64_t esc_limit = worst ? esc_better : esc_eq;
+        const int64_t next_ns = waited_now <= slice ? slice : (starve > 0 && waited_now <= starve ? starve : esc_limit);
+        const int64_t cap_ns = next_ns < esc_limit ? next_ns : esc_limit;
+        const int64_t rem_ns = cap_ns - waited_now;
+        const int64_t wait_ms_raw = rem_ns / 1000000 + 1;
+        const DWORD wait_ms = (DWORD)(wait_ms_raw > 1000 ? 1000 : wait_ms_raw < 1 ? 1 : wait_ms_raw);
+        SleepConditionVariableSRW(&t->vc_cv, &vc_lock, wait_ms, 0);
         if (t->vc_held) {   /* granted by a release */
             how = 0;
             break;

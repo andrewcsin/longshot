@@ -620,6 +620,14 @@ since = "0.1"
 # checks WebGL's, and GPU time, which the renderer measures and caps (docs/modding/gfx.md).
 
 [[permission]]
+name = "gfx.capture"
+risk = "low"
+told = "Can save screenshots of the game to your screenshots folder"
+since = "0.1"
+# (gfx.screenshot.) Low: the picture is written to the player's own folder and nothing of it is handed back to the
+# script (only the file's path), so the mod cannot send it anywhere by this permission alone.
+
+[[permission]]
 name = "gfx.seen"
 risk = "low"
 told = "Can tell which of the game's graphics programs were drawn lately"

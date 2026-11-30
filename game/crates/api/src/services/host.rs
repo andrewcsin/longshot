@@ -202,6 +202,8 @@ pub enum InputFrom {
     Picture,
     /// That pass's of the same effect, one before this one.
     Step(u32),
+    /// The scene's depth at the render size (a `gfx.effect` at `beforeUpscale` with `inputs: ["depth"]`, binding 1).
+    Depth,
 }
 
 /// A param the renderer writes into a pass's block each frame, by its name in the GLSL.
@@ -222,11 +224,15 @@ pub enum Fill {
     /// `worldDrawn` (float): 1 when the frame drew the game's 3D world (in the last 3 presents), 0 in a pause, the
     /// map, a loading screen or a movie.
     WorldDrawn,
+    /// `depthModel` (vec4): how a device depth `d` of the scene's goes back to a distance along the view, `y / (d -
+    /// x)`, and the share of the depth image the scene fills (`z`, `w`: a `uv` times them samples it). A screen
+    /// effect's with `inputs: ["depth"]` only.
+    DepthModel,
 }
 
 impl Fill {
     /// Every fill, with its name and its floats.
-    pub const ALL: [(Self, &'static str, usize); 7] = [
+    pub const ALL: [(Self, &'static str, usize); 8] = [
         (Self::SourceSize, "SourceSize", 4),
         (Self::OutputSize, "OutputSize", 4),
         (Self::FinalViewportSize, "FinalViewportSize", 4),
@@ -234,6 +240,7 @@ impl Fill {
         (Self::PaperWhite, "paperWhite", 1),
         (Self::PeakNits, "peakNits", 1),
         (Self::WorldDrawn, "worldDrawn", 1),
+        (Self::DepthModel, "depthModel", 4),
     ];
 
     /// The fill a param of this name is, with the floats it must have.

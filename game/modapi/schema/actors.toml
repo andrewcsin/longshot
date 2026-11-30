@@ -170,8 +170,8 @@ when the game does not make it: no actor of that type, the game gave the request
 stopped first (a map change, a load, the title screen), or the call was made outside play. Asked in play only: while \
 a menu, a pause or an event holds the game, the request waits for play (at most those 20 seconds). What a mod spawned \
 is its own: `remove` takes it away, and all of it goes when the mod stops or reloads; the game removes it with its map, \
-as it removes its own actors, and by its own rules (an enemy defeated). A mod has at most 16 actors spawned or waiting \
-at once and asks for at most 8 a second (LimitError past either); all mods together 64. In a co-op room spawning is \
+as it removes its own actors, and by its own rules (an enemy defeated). A mod has at most 64 actors spawned or waiting \
+at once and asks for at most 32 in 60 frames (LimitError past either); all mods together 128. In a co-op room spawning is \
 NotAvailableError for now: there it becomes a shared-world event, made in every member's game, when co-op lands \
 ([#68](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68))."""
 params = [{ name = "actor", type = "ActorSpawn", doc = "Its type and place: `{ type, position, rotation? }`." }]

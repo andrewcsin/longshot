@@ -10,7 +10,8 @@ doc = """How fast the game runs, as the renderer measures it: the frame rate, th
 the last 4 seconds' frames, where each frame's time goes, the GPU's own time, the renderer's counters, and (`system`, \
 a permission of its own) what this PC renders with. Nothing is measured while no mod reads it: each read says how much it needs (`detail`), and the renderer \
 measures that much for a second after the last read that asked. The numbers move on four times a second (the graph's \
-columns sixty times), so a mod that shows them reads a few times a second, not every frame."""
+columns sixty times), so a mod that shows them reads a few times a second, not every frame. `modTime` is the mod's own \
+script time, with no permission; `mods` every running mod's (`mods.inspect`, Longshot's own mods only)."""
 
 [[function]]
 name = "frame"
@@ -44,3 +45,24 @@ doc = """What this PC renders with: Longshot's version, the processor, the GPU a
 shows them. They identify the PC, so they are a permission of their own (`stats.system`), never held with a way off the \
 PC. Null without a renderer, and until a `frame` read has had the renderer measure. Asks for nothing itself."""
 returns = { type = "SystemInfo?", doc = "The names, frozen." }
+
+[[function]]
+name = "modTime"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = """The calling mod's own script time: its last frame's, its average over the last second and its most, as the \
+mod inspector counts them. Measured for a second after the last read that asked (`modTime` or `mods`), so the first \
+read, and the first after a second with none, finds null until the next frame. Null too while the mod is no script \
+that runs. Read it a few times a second, not every frame."""
+returns = { type = "ModTime?", doc = "The mod's time, frozen." }
+
+[[function]]
+name = "mods"
+since = "0.1"
+permission = "mods.inspect"
+contexts = ["mod"]
+doc = """Every running mod's script time, as `modTime` reads the caller's, in the Mods tab's order: what the mod \
+inspector shows. Other mods' numbers are `mods.inspect`'s, which only Longshot's built-in mods hold, and the runtime \
+measures them every frame for such a mod."""
+returns = { type = "list<ModTime>", doc = "One a running mod, frozen; empty for none measured (as `modTime`'s null)." }

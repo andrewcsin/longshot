@@ -1168,6 +1168,34 @@ int rx_control_frame_info(int64_t *presents, int64_t *draws, int *width, int *he
 int rx_control_shot(const char *path, int64_t after, void (*done)(void *ctx, int64_t present, int ok), void *ctx) {
     return vk && vk->shot ? vk->shot(path, after, done, ctx) : 0;
 }
+/* The mods' screenshots (gfx.screenshot): each asked for is a ticket, its state in a ring of MOD_SHOTS words, the ticket
+   times 4 plus its state (0 waiting, 1 written, 2 not written), which the renderer's writing thread sets when it is done.
+   A ticket whose word holds another ticket is a lost one: more than MOD_SHOTS asked for since. */
+#define MOD_SHOTS 256   /* (more than every mod's waiting shots together: the renderer takes 16 at once) */
+static volatile int64_t mod_shots[MOD_SHOTS];
+static volatile int64_t mod_shot_next;
+static void mod_shot_done(void *ctx, int64_t present, int ok) {
+    (void)present;
+    const int64_t ticket = (int64_t)(intptr_t)ctx;
+    int64_t want = ticket * 4;
+    __atomic_compare_exchange_n(&mod_shots[ticket % MOD_SHOTS], &want, ticket * 4 + (ok ? 1 : 2), 0, __ATOMIC_ACQ_REL,
+                                __ATOMIC_ACQUIRE);
+}
+int64_t hos_mod_screenshot(const char *path) {
+    if (!path || !*path || !vk || vk->version < 86 || !vk->shot_full) return 0;
+    const int64_t ticket = __atomic_add_fetch(&mod_shot_next, 1, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&mod_shots[ticket % MOD_SHOTS], ticket * 4, __ATOMIC_RELEASE);
+    if (!vk->shot_full(path, mod_shot_done, (void *)(intptr_t)ticket)) {
+        __atomic_store_n(&mod_shots[ticket % MOD_SHOTS], ticket * 4 + 2, __ATOMIC_RELEASE);
+        return 0;
+    }
+    return ticket;
+}
+int hos_mod_screenshot_state(int64_t ticket) {
+    if (ticket <= 0) return 2;
+    const int64_t w = __atomic_load_n(&mod_shots[ticket % MOD_SHOTS], __ATOMIC_ACQUIRE);
+    return w / 4 == ticket ? (int)(w % 4) : 2;
+}
 /* The game side's settings for the control bridge (control.h's game_setting): each with a value (a toggle, a slider, a
    choice) its settings service lists, every mod's (a script mod's too, from its start on), the renderer's menu or not */
 static int control_game_value_row(const GameSettingRow *r) {

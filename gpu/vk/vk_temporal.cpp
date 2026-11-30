@@ -87,6 +87,7 @@
 #include "vk_texture.h"
 #include "vk_world_depth.h"   // (longshot: the mods' World roots tested against the scene's depth, temporal_world_depth)
 #include "vk_world_layer.h"   // (longshot: the mods' world layer, world_layer_any and temporal_world_scene)
+#include "vk_effects.h"       // (longshot: fx_depth_wanted, the mods' screen effects that sample the scene's depth)
 
 #include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
 #include "shaders/dlss_actor_frag_spv.h"
@@ -1010,9 +1011,10 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     // (with the Upscaler Off too: its stretch takes the fixed shares' networks only with the frame's scene as their input)
     // (and with no engine, for frame generation's inputs: temporal_fg_inputs)
     // (and for the mods' World roots' depth test: temporal_world_depth; and their world layer: temporal_world_scene)
+    // (and for the mods' screen effects that sample the depth: temporal_scene_depth)
     if (!temporal_scene_format(color0->format) ||
         (!temporal_wanted() && !temporal_off() && !temporal_fg_inputs() && !world_depth_wanted() && !world_layer_any() &&
-         !reshade::depth_requested.load(std::memory_order_relaxed)))
+         !fx_depth_wanted() && !reshade::depth_requested.load(std::memory_order_relaxed)))
         return;
     State& s = st();
     std::lock_guard lk(s.mu);
@@ -1976,6 +1978,34 @@ bool temporal_world_scene(TemporalScene& out) {
     out.jitter[0] = c.jitter[0], out.jitter[1] = c.jitter[1];
     out.depth = c.depth, out.width = c.width, out.height = c.height;
     return true;
+}
+
+bool temporal_scene_depth(const Texture* in, TemporalScene& out) {
+    if (!in) return false;
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    const Camera& c = s.cam;   // (the camera of the scene the upscale is about to take: as temporal_world_depth's)
+    if (!c.valid || texture_frame_no() - c.frame > 1 || in->width != c.width || in->height != c.height || !c.depth ||
+        c.depth_gen != texture_destroy_generation())
+        return false;
+    std::memcpy(out.view_projection, c.current, sizeof out.view_projection);
+    std::memcpy(out.projection, c.projection, sizeof out.projection);
+    out.jitter[0] = c.jitter[0], out.jitter[1] = c.jitter[1];
+    out.depth = c.depth, out.width = c.width, out.height = c.height;
+    return true;
+}
+
+VkImageView temporal_scene_depth_view(VkCommandBuffer cmd, Texture* depth) {
+    if (!depth || !depth->image) return VK_NULL_HANDLE;
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    const VkImageView view = depth_view(depth);   // (its cache let go whenever a texture is destroyed)
+    if (!view) return VK_NULL_HANDLE;
+    // (as the upscalers and ReShade sample it: read-only, so a compressed depth is made readable first)
+    texture_transition_layout(cmd, depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    depth->last_frame = texture_frame_no();
+    depth->last_value = std::max(depth->last_value, vk_retirement_value());
+    return view;
 }
 
 bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, VkImageView in_view, Texture* out,

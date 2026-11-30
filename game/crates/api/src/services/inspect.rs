@@ -7,8 +7,9 @@
 //!   (at most 100 lines a second a mod) and the engine's `InspectLog` (faults and stops). The control bridge's
 //!   `mod_logs` reads the same rings.
 //! - **The view** ([`InspectView`]): each row of the loader's with its script's numbers, set by `longshot-game::runtime`
-//!   after the loader's frame while a mod holding `mods.inspect` or `mods.control` runs. `inspect()` gives the same
-//!   frozen value for the rest of a frame.
+//!   after the loader's frame while a mod holding `mods.inspect` or `mods.control` runs, or for a second after a
+//!   `longshot/stats` read of the mods' time (`modTime`, `mods`). `inspect()` gives the same frozen value for the rest
+//!   of a frame.
 //! - **The asks** ([`ControlAsk`]), queued here and taken by `longshot-game::runtime` after the services' frame.
 
 use std::collections::VecDeque;
@@ -247,7 +248,33 @@ pub enum ControlAsk {
 #[derive(Debug, Default)]
 pub(crate) struct InspectState {
     view: Option<InspectView>,
+    /// The frame the view was made in.
+    view_frame: i64,
     asks: VecDeque<ControlAsk>,
+    /// The frame of the last `longshot/stats` read of the mods' time (`None`: none yet).
+    time_asked: Option<i64>,
+}
+
+/// Frames the view is made after the last read of the mods' time asked for it (a second at 60 fps).
+pub const TIME_ASK_FRAMES: i64 = 60;
+
+/// A row's script time, ms: its last frame's, its average over the last second and its most, as `inspect()` says
+/// them (the numbers the host gives for it, `given`, over its script's).
+#[must_use]
+pub fn row_times(r: &InspectRow) -> (f64, f64, f64) {
+    let s = r.script.clone().unwrap_or_default();
+    let last = s.history.last().map_or(0, |&(us, _)| i64::from(us) * 1000);
+    let newest_t = s.history.last().map_or(0, |&(_, t)| t);
+    let second: Vec<i64> = s
+        .history
+        .iter()
+        .rev()
+        .take_while(|&&(_, t)| newest_t - t < 1_000_000_000)
+        .map(|&(us, _)| i64::from(us) * 1000)
+        .collect();
+    let avg = if second.is_empty() { 0 } else { second.iter().sum::<i64>() / i64::try_from(second.len()).unwrap_or(1) };
+    let given = |k: &str, v: f64| r.given.as_ref().and_then(|g| g.get(k)).and_then(J::as_f64).unwrap_or(v);
+    (given("frameMs", ms(last)), given("averageMs", ms(avg)), given("maxMs", ms(s.max_ns)))
 }
 
 /// Asks waiting at most.
@@ -291,12 +318,30 @@ impl Services {
     /// Whether a running mod holds `mods.inspect` or `mods.control`: the view is worth making.
     #[must_use]
     pub fn inspect_wanted(&self) -> bool {
-        self.held_by_any_p(Permission::ModsInspect) || self.held_by_any_p(Permission::ModsControl)
+        self.held_by_any_p(Permission::ModsInspect)
+            || self.held_by_any_p(Permission::ModsControl)
+            || self.inspect.borrow().time_asked.is_some_and(|f| self.frame_no() - f <= TIME_ASK_FRAMES)
+    }
+
+    /// The running mods' rows of the view (only `id`'s, when given), each made into `f`'s answer, for
+    /// `longshot/stats`' reads of the mods' time; the view is made for a second from this read on. None while the view
+    /// is older than the last frame (not made since nobody asked): the first read after a pause has none.
+    pub(crate) fn inspect_time_rows<T>(&self, id: Option<&str>, f: impl Fn(&InspectRow) -> T) -> Vec<T> {
+        let now = self.frame_no();
+        let mut g = self.inspect.borrow_mut();
+        g.time_asked = Some(now);
+        let Some(v) = g.view.as_ref().filter(|_| now - g.view_frame <= 1) else { return Vec::new() };
+        let running = |r: &&InspectRow| {
+            r.state == "running" && (r.script.is_some() || r.given.is_some()) && id.is_none_or(|i| r.id == i)
+        };
+        v.rows.iter().filter(running).map(f).collect()
     }
 
     /// The view, set after the loader's frame.
     pub fn inspect_set_view(&self, view: InspectView) {
-        self.inspect.borrow_mut().view = Some(view);
+        let mut g = self.inspect.borrow_mut();
+        g.view = Some(view);
+        g.view_frame = self.frame_no();
     }
 
     /// The asks made since the last call, in order.
@@ -511,6 +556,24 @@ mod tests {
         r.push(&id, LogLevel::Info, "after");
         assert_eq!(r.lines_since(&id, before).len(), 1);
         assert_eq!(r.lines_since(&id, before)[0].text, "after");
+    }
+
+    #[test]
+    fn the_mods_time_is_none_once_the_view_is_older_than_a_frame() {
+        let s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+        let row = |id: &str| InspectRow {
+            id: id.into(),
+            state: "running",
+            script: Some(ScriptNumbers::default()),
+            ..InspectRow::default()
+        };
+        s.frame_no.set(10);
+        s.inspect_set_view(InspectView { rows: vec![row("a/x"), row("b/y")], ..InspectView::default() });
+        assert_eq!(s.inspect_time_rows(None, |r| r.id.clone()), ["a/x", "b/y"]);
+        s.frame_no.set(11);
+        assert_eq!(s.inspect_time_rows(Some("b/y"), |r| r.id.clone()), ["b/y"], "the caller's row only");
+        s.frame_no.set(76);
+        assert!(s.inspect_time_rows(None, |r| r.id.clone()).is_empty(), "not the view frozen long ago");
     }
 
     #[test]

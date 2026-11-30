@@ -831,6 +831,137 @@ update.on(() => {
     passes(&s, "insp");
 }
 
+/// `longshot/stats`' `modTime()` is the mod's own script time with no permission, null at the first read (the view is
+/// made from it on); `mods()` needs `mods.inspect`, and a system mod holding it reads every running mod's.
+#[test]
+fn a_mod_reads_its_own_time_and_a_system_mod_every_mods() {
+    let s = a_mod(
+        "mod-time",
+        r#"import { update } from "longshot/game";
+import log from "longshot/log";
+import stats from "longshot/stats";
+let n = 0;
+update.on(() => {
+  n += 1;
+  if (n !== 1 && n !== 3)
+    return;
+  log.info(JSON.stringify(stats.modTime()));
+  try { stats.mods(); log.info("mods: read"); } catch (e) { log.info(`mods: ${e.name}`); }
+});"#,
+        r#"export default {
+  "its own time": async (game, assert) => {
+    game.modStats("local/t", { frameMs: 1.5, averageMs: 1.25, maxMs: 3 });
+    await game.frames(3);
+    const lines = game.logs.map((l) => l.text);
+    assert.deepEqual(lines.filter((t) => t.startsWith("mods:")), ["mods: PermissionError", "mods: PermissionError"]);
+    const times = lines.filter((t) => !t.startsWith("mods:")).map((t) => JSON.parse(t));
+    assert.deepEqual(times, [null, { id: "local/t", frameMs: 1.5, averageMs: 1.25, maxMs: 3 }]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert!(r.tests.iter().all(|t| !t.status.failed()) && !r.tests.is_empty(), "{r:#?}");
+
+    let s = Scratch::new("mods-time");
+    s.write(
+        "insp/mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "system/insp", "name": "Insp", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read", "mods.inspect"], "system": { "enabled": "with-mods", "required": false } }"#,
+        ),
+    );
+    s.write(
+        "insp/src/main.js",
+        r#"import { update } from "longshot/game";
+import log from "longshot/log";
+import stats from "longshot/stats";
+update.on(() => log.info(JSON.stringify(stats.mods().map((m) => [m.id, m.frameMs]))));"#,
+    );
+    s.write(
+        "insp/test/t.test.js",
+        r#"export default {
+  "every running mod's time": async (game, assert) => {
+    game.fakeMod("mooki/a", {});
+    game.modStats("mooki/a", { frameMs: 2 });
+    await game.frames(2);
+    const got = game.logs.map((l) => JSON.parse(l.text));
+    // (a mod holding mods.inspect has the view made every frame: its first read is filled)
+    assert.deepEqual(got, [[["system/insp", 0], ["mooki/a", 2]], [["system/insp", 0], ["mooki/a", 2]]]);
+  },
+};"#,
+    );
+    passes(&s, "insp");
+}
+
+/// `items.grant`'s queue per save slot: a grant made while slot 0 is played waits while slot 1 is, and is given once
+/// slot 0 is loaded again; one made on a new game not saved yet takes the slot of the first save.
+#[test]
+fn a_grant_follows_the_save_slot_it_was_made_in() {
+    let s = Scratch::new("grant-slot");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/g", "name": "G", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["items.grant", "state.read"], "multiplayer": "all",
+  "settings": [{ "id": "key", "type": "text", "label": "Key" }] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"import { update } from "longshot/game";
+import { grant, pending } from "longshot/items";
+import log from "longshot/log";
+import settings, { changed } from "longshot/settings";
+changed.on(() => void grant("Item_Bomb", { key: settings.get("key") }));
+let last = -1;
+update.on(() => {
+  const n = pending();
+  if (n !== last) log.info(`pending ${n}`);
+  last = n;
+});"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "a grant waits for its slot": async (game, assert) => {
+    game.enterMap("test-field");
+    game.saveGame(0);
+    game.setState({ mode: "movie" });
+    await game.frames(1);
+    game.setSetting("key", "a");
+    await game.frames(1);
+    assert.deepEqual(game.grants.map((g) => [g.key, g.slot, g.state]), [["a", 0, "queued"]]);
+    game.saveGame(1);
+    game.loadSlot(1);
+    await game.frames(3);
+    assert.deepEqual(game.grants.map((g) => [g.key, g.slot, g.state]), [["a", 0, "queued"]], "not in slot 1");
+    game.loadSlot(0);
+    await game.frames(3);
+    assert.deepEqual(game.grants.map((g) => [g.key, g.slot, g.state]), [["a", 0, "given"]], "given in slot 0");
+    // (1 while slot 0 is played, 0 in slot 1, and still 0 in slot 0: it is given in the frame its slot is back)
+    assert.deepEqual(game.logs.map((l) => l.text).filter((t) => t.startsWith("pending")),
+      ["pending 0", "pending 1", "pending 0"]);
+  },
+  "a grant of no slot takes the first save's": async (game, assert) => {
+    game.enterMap("test-field");
+    game.setState({ mode: "movie" });
+    await game.frames(1);
+    game.setSetting("key", "b");
+    await game.frames(1);
+    assert.deepEqual(game.grants.map((g) => [g.key, g.slot]), [["b", null]]);
+    game.saveGame(3);
+    await game.frames(2);
+    assert.deepEqual(game.grants.map((g) => [g.key, g.slot]), [["b", 3]]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    for t in &r.tests {
+        assert!(!t.status.failed(), "{}: {}", t.name, t.message);
+    }
+    assert_eq!(r.tests.len(), 2, "{r:#?}");
+}
+
 /// The two mods of the lib-and-dependent example (each in a folder of its own, beside the other) pass their tests.
 #[test]
 fn the_library_and_its_dependent_pass_their_tests() {

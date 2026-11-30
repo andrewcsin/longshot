@@ -813,7 +813,23 @@ them (`gpu/vk/fx_list.h`), checks them against the template (`gpu/vk/fx_spirv.h`
    `fx_copy.frag` in the same rendering: a live before/after for `longshot/ui`'s `Compare`, at no extra pass. An effect's nits are RGBA16F, or RGBA32F (`GamePass.hdr`
    2, version 62: `hdr_encode.comp`'s `HDR_NITS32`, the stage's images) while one that asks for them runs on a GPU that is
    not small (`device_policy.h` `small_vram_textures`, or integrated: half floats there, logged once; each output effect's "made" line names the format it got).
-8. **The renderer's state is its status.** `gfx.renderer()` reads `LsRendererStatus.render_state` (an HDR10 swapchain,
+8. **The scene's depth, before the upscale only.** A `gfx.effect` at `beforeUpscale` with `inputs: ["depth"]` is still a
+   `GAME_PASS_SHADER` pass, with a `GameOutStep` as `out` (null for every other screen effect): the picture at binding 0,
+   `GAME_OUT_FROM_DEPTH` at binding 1, and at most the fill `GAME_FILL_DEPTH_MODEL` (`gpu/vk/fx_depth.h` reads it; any
+   other shape, or at another point, is stopped). Only such an effect's shader may sample binding 1 (`fx_depth::inputs_ok`
+   in `make_effect`; the game side refuses it at `gfx.effect()` already); its pipeline uses the output effects' layout. At
+   `fx_run`, the depth is the camera's that `vk_temporal.cpp` keeps for the upscalers and the World roots
+   (`temporal_scene_depth`: this frame's or the last one's, `in` at its size, its depth texture not destroyed since),
+   sampled in place (moved to `DEPTH_STENCIL_READ_ONLY_OPTIMAL` as the upscalers and ReShade sample it, through
+   `temporal_scene_depth_view` and their own cache of depth-aspect views; nearest; no copy), and `depthModel` is filled
+   from its projection
+   (`world_depth.h`'s `d = a + b / v`, and the share of the depth image the scene fills). Without that camera, or a
+   depth it cannot sample, or a projection that is not a plain perspective one, the effect is not drawn that frame
+   (`unsupported`, the reason logged once) and the others are. With no such effect, `fx_depth_wanted()` (a relaxed load)
+   is false and nothing is kept for it: `temporal_note_scene_draw` keeps the camera only when something asks. After the
+   upscale no depth is offered (it would be render-sized and jittered under an output-sized picture); frame generation's
+   made frames carry what the effect drew on the real frames before them. `tests/test_fx_depth.py`.
+9. **The renderer's state is its status.** `gfx.renderer()` reads `LsRendererStatus.render_state` (an HDR10 swapchain,
    `present_native_pq`, `menu_is_open()`, as bits) and `.memory_tier` through `longshot-game::post`'s sink, when a
    mod calls it: nothing is pushed to the game side.
 

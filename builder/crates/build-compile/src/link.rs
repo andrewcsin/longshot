@@ -377,6 +377,23 @@ mod tests {
         assert_eq!(l.undefined().len(), 2);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn drive_letter_in_the_output_is_not_a_linker_option() {
+        // Cargo runs the package tests in the package directory. These existing files stand in for
+        // the output and a named input, so the drive-relative spelling resolves on the same drive.
+        let output = std::path::absolute("Cargo.toml").unwrap();
+        let input = std::path::absolute("src/link.rs").unwrap();
+        assert!(output.is_file() && input.is_file());
+        let cmd = vec![
+            "clang".into(),
+            "-o".into(),
+            output.display().to_string(),
+            format!("-Xlink=/order:@{}", input.display()),
+        ];
+        assert_eq!(link_inputs(&cmd, &output), (Vec::new(), vec![input]));
+    }
+
     #[test]
     fn maps_and_named_files() {
         let cmd: Vec<String> =

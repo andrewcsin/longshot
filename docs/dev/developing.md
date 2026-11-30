@@ -829,7 +829,7 @@ The same steps for people and agents. Forge commands are Tooling's `forge.py`
 | `scripts/dev.py paths`, `migrate` | The development folder and its parts; the once-per-PC move into it ([where dev data lives](reference/build.md#where-dev-data-lives)) |
 | `tests/run_all.py` (`mise run test`) | Every game-free check; `tests/srccut.py` cuts source for a check |
 | `tests/run_vulkan_fixtures.py` | Software-Vulkan fixture cases |
-| `scripts/longshot_ctl.py` | The control bridge's command line; its client library is `scripts/longshot_bridge.py` ([control bridge](reference/control-bridge.md)) |
+| `scripts/longshot_ctl.py` | The control bridge's run harness (launch, runs); hands the bridge's commands to the builder's `mod` (its command line). Its client library is `scripts/longshot_bridge.py` ([control bridge](reference/control-bridge.md)) |
 | `scripts/run-vk.ps1` | A Windows test run with screenshots |
 | `scripts/memtour.py` | Memory tour |
 | `scripts/flash.py framelog\|probe` | Find a flash in a frame log; name the pass from a texel probe |

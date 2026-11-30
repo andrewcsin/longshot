@@ -6,8 +6,12 @@
     Session(folder)           a run: info(), connect(), request(), log(), stop(), finish(); list_runs(root)
     copy_save, copy_repo_save a save copied in as a profile's saves; game_exe(game_dir) the executable a folder starts
 
-scripts/longshot_ctl.py is its command line; the tours (scripts/pipeline_tour.py, scripts/memtour.py) and the tests import
-it. Run as a script, it is a run's supervisor (start_session starts it: python -I -B longshot_bridge.py supervise RUN).
+Bridge is the protocol's raw client: requests go by the bridge's own command names and fields
+(docs/dev/reference/control-bridge.md#commands), and the one thing it does for a command is take a shot the game staged
+(a confined game writes nothing where the socket is). The commands' command line is the builder's (`Longshot.exe mod
+<command>`, game/crates/modtool's cmd/live.rs); scripts/longshot_ctl.py hands them to it and keeps the runs. The tours
+(scripts/pipeline_tour.py, scripts/memtour.py), dev.py's tools and the tests import this. Run as a script, it is a run's
+supervisor (start_session starts it: python -I -B longshot_bridge.py supervise RUN).
 """
 import codecs
 import contextlib
@@ -116,7 +120,8 @@ def staged_at(path, name):
 def take_shot(stage, want):
     """The staged shot moved to `want`, the path the caller asked for: read through no link (the game can write the
     folder, so it could put one there), a plain file of at most SHOT_MAX bytes, written whole at `want` (.part, then a
-    rename), the staged file removed either way. False when there was nothing to take"""
+    rename), the staged file removed either way. False when there was nothing to take. The builder's `mod shot`
+    (game/crates/modtool's cmd/live.rs take_shot) is the same: a change here goes there too"""
     try:
         fd = os.open(stage, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     except OSError:
@@ -229,9 +234,6 @@ class Bridge:
         session = getattr(self, "session", None)
         if session:
             args = session.prepare(cmd, args)
-        if cmd == "sequence" and args.get("units") == "hos" and "script" in args:
-            args["steps"] = hos_steps(args.pop("script"))
-            args.pop("units")
         # (a shot: staged by the game in its user folder's temp/, which a confined game writes, under the client's name,
         # and moved here to the path asked, or shots/ beside the socket, by the client, which may write it)
         stage = want = None
@@ -333,63 +335,6 @@ def game_exe(game, exe=None):
     if exe:
         return os.path.abspath(exe)
     return os.path.join(game, program_name(game))
-
-
-def hos_steps(script):
-    """HOS seconds/ms to game presents at 60 Hz: nearest frame, halves up; a positive hold is at least one frame"""
-    steps = []
-    for text in script.split(","):
-        if not text.strip():
-            continue
-        match = re.fullmatch(r"\s*([0-9.+eE-]+):([^/,]+)(?:/([0-9.+eE-]+))?\s*", text)
-        if not match:
-            raise Failed("sequence: expected seconds:buttons[/milliseconds]", 2)
-        try:
-            at, held = float(match[1]), float(match[3] or 200)
-        except ValueError:
-            raise Failed("sequence: invalid seconds or milliseconds", 2)
-        if not math.isfinite(at) or not math.isfinite(held) or at < 0 or held <= 0 or at > 3600 or held > 3600000:
-            raise Failed("sequence: time outside 0..3600 seconds or hold outside 0..3600000 ms", 2)
-        steps.append({"at": math.floor(at * 60 + 0.5), "frames": max(1, math.floor(held * 60 / 1000 + 0.5)),
-                      "buttons": match[2].strip()})
-    if not 1 <= len(steps) <= 256:
-        raise Failed("sequence: 1..256 steps", 2)
-    return steps
-
-
-def relaunch(b, timeout):
-    """The game started again (the relaunch command), then its status once its bridge answers on the same endpoint from the
-    game started again: one whose uptime is no longer than the wait (its bridge started after the ask), not the old one
-    answering before it lets go of its connection (status gives the uptime to 0.1 s: 0.05 s to spare). A connection
-    dropped mid-request (Windows: a write to the pipe as the old game closes, EINVAL) is tried again. b is closed; the
-    status reply has after_s, the seconds it took.
-    The builder starts the game again (the channel's restart, host/hos_close.c) and listens on the endpoint for it: the
-    process a session (--run DIR) watches is the builder's, the same before and after, so the session goes on as it was.
-    A session whose game starts itself (an older build's OLD_GAME_EXE run as it is: no builder) is refused: it would
-    come back as a process the session does not watch"""
-    session = getattr(b, "session", None)
-    if session and starts_itself(session.info().get("command") or []):
-        raise Failed("relaunch: this run's game starts itself, with no builder (an older build): it would come back as a "
-                     "process the run does not watch; stop it and launch it again", 2)
-    check(b.request("relaunch"))
-    path = b.path
-    b.close()
-    t0 = time.monotonic()
-    while True:
-        try:
-            nb = Bridge(path, 2)
-            try:
-                st = nb.request("status", timeout=5)
-            finally:
-                nb.close()
-            waited = time.monotonic() - t0
-            if st.get("ok") and st.get("uptime", float("inf")) <= waited + 0.05:
-                return dict(st, after_s=round(waited, 1))
-        except (Failed, OSError):
-            pass
-        if time.monotonic() - t0 > timeout:
-            raise Failed("the game did not answer again in %.0f s" % timeout, 3)
-        time.sleep(0.2)
 
 
 def utc_now():
@@ -1108,6 +1053,14 @@ def starts_itself(command):
     return bool(command) and program == command[0] and os.path.basename(program or "") == OLD_GAME_EXE != GAME_EXE
 
 
+def builder_program(command):
+    """The builder command starts the game with (`<builder> game <program> ...`), None when it starts the game itself
+    (a test's stand-in executable)"""
+    if len(command) >= 3 and command[1] == "game" and os.path.basename(command[0]) in BUILDER_NAMES:
+        return command[0]
+    return None
+
+
 def game_program(command):
     """The game's program in command: what follows a builder's `game` (and its --wait-for-debugger), else command[0]"""
     if len(command) >= 3 and command[1] == "game" and os.path.basename(command[0]) in BUILDER_NAMES:
@@ -1331,7 +1284,7 @@ def start_session(game_dir, *, run=None, root=None, exe=None, image=None, romfs=
             "game": game, "executable": executable, "command": command, "cwd": working, "environment": changes,
             "profile": profile, "game_profile": changes["LONGSHOT_PROFILE"], "user": user_path, "save_source": os.path.abspath(save) if save else
             os.path.join(repo_saves_dir(repo), repo_save) if repo_save else None, "repo_save": repo_save, "slot": slot,
-            "socket": sock, "socket_dir": socket_dir, "log": str(log), "pid": None, "process_start": None,
+            "socket": sock, "socket_dir": socket_dir, "builder": builder_program(command), "log": str(log), "pid": None, "process_start": None,
             "owner": {"pid": None, "birth": None}, "created_at": utc_now(), "started_at": None, "ended_at": None,
             "state": "queued", "exit_code": None, "stop_method": None, "save_drain": "unsupported",
             "process_exited": False, "artifacts": [], "ready": ready, "ready_timeout": timeout, "wrapper": wrapper or []}

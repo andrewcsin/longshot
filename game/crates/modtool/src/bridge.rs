@@ -68,7 +68,7 @@ pub fn address(given: Option<&str>, cx: &BuilderCx<'_>) -> PathBuf {
 }
 
 /// A failure of the client or a refusal of the bridge, with its code.
-fn failure(code: &str, message: impl Into<String>) -> Error {
+pub(crate) fn failure(code: &str, message: impl Into<String>) -> Error {
     Error::Op(OpError::new(code, message))
 }
 

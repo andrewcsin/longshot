@@ -31,6 +31,8 @@ pub(crate) enum Op {
     Add,
     Import,
     Gc,
+    SaveProgress,
+    SaveProgressMark,
 }
 
 /// Performs an op for the command line: its progress on stderr in text mode (each step once).
@@ -257,8 +259,31 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
             out.line(format!("{verb} {n} versions, {} bytes", r["freed"]));
             out.result(r);
         }
+        Op::SaveProgress => {
+            let a = Args::parse("save-progress", args, &[], &[])?;
+            let slot = number(&one(&a, "save-progress", "slot")?, "slot")?;
+            let r = perform(cx, ops::Op::SaveProgress(ops::SaveProgressArgs { slot }))?;
+            let lines = r["lines"].as_array().map_or(&[][..], Vec::as_slice);
+            let done = lines.iter().filter(|l| l["done"] == true).count();
+            out.line(format!("slot {slot}: {done} of {} done ({})", lines.len(), s(&r, "file")));
+            out.result(r);
+        }
+        Op::SaveProgressMark => {
+            let a = Args::parse("save-progress-mark", args, &[], &[])?;
+            let [slot, line] = a.at_most("save-progress-mark", 2)? else {
+                return Err(Error::Usage("mod save-progress-mark <slot> <line>".into()));
+            };
+            let (slot, line) = (number(slot, "slot")?, number(line, "line")?);
+            let r = perform(cx, ops::Op::SaveProgressMark(ops::SaveProgressMarkArgs { slot, line }))?;
+            out.line(format!("line {line} marked done in slot {slot}; the save before is {}", s(&r, "backup")));
+            out.result(r);
+        }
     }
     Ok(())
+}
+
+fn number<T: std::str::FromStr>(text: &str, what: &str) -> Result<T> {
+    text.parse().map_err(|_| Error::Usage(format!("{what} {text}: a number")))
 }
 
 fn pick(a: &Args, id: String) -> ops::Pick {

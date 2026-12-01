@@ -109,6 +109,19 @@ local paths. The game draws them as opaque images and never fetches anything its
 `mod show <id>[@version]` (the command line) lists a stored version's files, its source, hash and dates: the store's
 blobs have no names.
 
+### A save's progress
+
+The Progress catalogue (`game/mods/progress/data/catalogue.tsv`, read by the crate `progress`) against a save slot of the
+profile, for the launcher's Progress page: the game's own window (`system/progress`) reads the live game instead. The
+slot's file is `<profile>/saves/save/<uid>/slot_NN/progress.sav` (the newest, when there are several uids).
+
+| Op | Args | Result | Game |
+|---|---|---|---|
+| `save_progress` | `slot` (0 to 99) | `{file, chapters: [[fr, en]], places: {key: [fr, en]}, lines: [{chapter, place, area, kind, reward, name: [fr, en], note: [fr, en], done, feasible, can_mark}]}`: every line of the catalogue in its order (a line is named by its index), its texts and its state in that save; `not_found` when the slot has no save | no |
+| `save_progress_mark` | `slot`, `line` (an index of `save_progress`'s `lines`) | `{backup}`: the line marked done as the game would have it (what the game writes for it, the catalogue's effects); the save first copied to `<profile>/saves/progress-backups/`, then replaced whole. Refused (`refused`) while the game plays the profile (its playing lock, `.longshot.lock`, is taken for the write, so the game cannot start meanwhile), for a line done already, not feasible yet or whose effects are not known | no |
+
+`mod save-progress <slot>` and `mod save-progress-mark <slot> <line>` are the same from the command line.
+
 ### Where mods live
 
 - **Mods from sources** are in the builder's cache, like the lift store: `<cache>/mods/blobs/<h[..2]>/<sha256>` (each

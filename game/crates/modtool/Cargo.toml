@@ -16,6 +16,8 @@ build-core.workspace = true
 content.workspace = true
 # (the profile's edit lock: #2286's, the one every program that writes a profile takes)
 launcher-profile.workspace = true
+# (the Progress catalogue and a save read and marked: save_progress, save_progress_mark)
+progress.workspace = true
 ed25519-dalek.workspace = true
 # (mod publish --new-key: a key's seed from the OS)
 getrandom.workspace = true

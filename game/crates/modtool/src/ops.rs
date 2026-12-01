@@ -79,6 +79,28 @@ pub enum Op {
     Import(PathArgs),
     /// The store's versions no profile pins, removed (not from the game).
     StoreGc(GcArgs),
+    /// A save slot's progress: every line of the Progress catalogue, its texts and its state (not from the game).
+    SaveProgress(SaveProgressArgs),
+    /// A line of the Progress catalogue marked done in a save slot, the game closed (not from the game).
+    SaveProgressMark(SaveProgressMarkArgs),
+}
+
+/// `save_progress`' arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveProgressArgs {
+    /// The save slot, 0 to 99 (`slot_NN`).
+    pub slot: u8,
+}
+
+/// `save_progress_mark`'s arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveProgressMarkArgs {
+    /// The save slot, 0 to 99.
+    pub slot: u8,
+    /// The line: its index in `save_progress`' `lines`.
+    pub line: usize,
 }
 
 /// The ops the builder's channel hands this crate (`build_driver::modhook::serve`; what `hello` lists beside the
@@ -101,6 +123,8 @@ pub const HOOK_OPS: &[&str] = &[
     "add_file",
     "import",
     "store_gc",
+    "save_progress",
+    "save_progress_mark",
 ];
 
 /// `set_mods`' arguments.

@@ -127,6 +127,10 @@ impl Item {
     pub fn name(&self, english: bool) -> &str {
         pick(&self.name, english)
     }
+    /// Its note whole, "reward║needs║detail", in English or French.
+    pub fn note(&self, english: bool) -> &str {
+        pick(&self.note, english)
+    }
     /// Reward, needs, detail (a note without ║ is all detail); each may be empty.
     pub fn parts(&self, english: bool) -> [&str; 3] {
         let mut p = pick(&self.note, english).splitn(3, '║');
@@ -367,6 +371,28 @@ impl Save {
         let (keys, _) = key_list(d, keys_start(d)?)?;
         Some(Save { values, keys: keys.into_iter().collect() })
     }
+}
+
+/// A save that holds only `values` (one section) and the 64-bit `keys`, in the game's format: no game data, for the
+/// tests of what reads and writes saves.
+pub fn blank_save(values: &[(u32, u32)], keys: &[u64]) -> Vec<u8> {
+    let mut table = vec![(0, 0)];
+    table.extend(values);
+    table.extend([(0, KEYS_SECTION), (KEYS_ENTRY, 0)]);
+    let end = 0x20 + table.len() * 8;
+    let mut d = vec![0u8; 0x20];
+    d[..4].copy_from_slice(&MAGIC.to_le_bytes());
+    d[8..12].copy_from_slice(&(end as u32).to_le_bytes());
+    for (h, v) in table {
+        d.extend(h.to_le_bytes());
+        d.extend(if h == KEYS_ENTRY { end as u32 } else { v }.to_le_bytes());
+    }
+    let mut keys = keys.to_vec();
+    keys.sort_unstable();
+    for k in keys.iter().chain([&0]) {
+        d.extend(k.to_le_bytes());
+    }
+    d
 }
 
 /// Whether the save meets a test (a value missing from the save reads as the test's default).

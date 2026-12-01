@@ -247,7 +247,9 @@ fn copy_tree(from: &Path, to: &Path, old: &[&Path], new: &Path) -> bool {
     }
     if !from.is_dir() {
         let copied = std::fs::copy(from, to).is_ok();
-        return copied && std::fs::File::open(to).and_then(|f| f.sync_all()).is_ok();
+        // (Windows flushes a file only through a handle that may write it: FlushFileBuffers)
+        let flushed = || std::fs::OpenOptions::new().read(true).write(cfg!(windows)).open(to)?.sync_all();
+        return copied && flushed().is_ok();
     }
     if std::fs::create_dir(to).is_err() && !to.is_dir() {
         return false;

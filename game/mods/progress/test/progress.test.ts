@@ -6,7 +6,7 @@ import type { FakeGame, Tests } from "longshot/testing";
 import { areaOf, catalogueSteps, cell, check, groups, hash, kindCount, readCatalogue, stateOf, zones } from "../src/view";
 import type { Show, Values } from "../src/view";
 
-const TITLE = "Progress";
+const TITLE = "Done and left";
 
 /** The player presses the window's key (F2) once */
 async function pressKey(game: FakeGame): Promise<void> {

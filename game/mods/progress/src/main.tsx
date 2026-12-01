@@ -21,12 +21,11 @@ import { KIND_NAMES, REWARDS, REWARD_NAMES, SHOWS, STORY, areaOf, catalogueSteps
   nextStep, parts, stateOf, text, zones } from "./view";
 import type { Catalogue, Show, State, Values } from "./view";
 
-const TITLE = "Progress";
 /** Seconds between two reads of the game while the window is open */
 const READ_EVERY = 0.25;
 /** The catalogue is read at most this many ms of a frame, so its whole read stays far within a callback's 5 ms */
 const READ_MS = 2;
-const ZONE_ROW = 46;
+const ZONE_ROW = 60;
 const ROW = 30;
 
 // (the file off the game's frame, then its lines a few at a time, at most READ_MS a frame)
@@ -66,8 +65,8 @@ const s = styles({
   stat: { color: "$muted", fontSize: "$text.small" },
   grow: { flexGrow: 1 },
   filters: { flexDirection: "row", gap: 2, padding: 2, background: "$surfaceSunken", borderRadius: "$radius" },
-  filter: { padding: { left: 10, right: 10, top: 3, bottom: 3 }, borderRadius: "$radius", focus: { background: "$selected" } },
-  filterOn: { background: "$selected" },
+  filter: { padding: { left: 10, right: 10, top: 3, bottom: 3 }, borderRadius: "$radius", focus: { borderColor: "$accent", border: 1 } },
+  filterOn: { background: "$surfaceRaised", borderColor: "$accent", border: 1 },
   small: { fontSize: "$text.small" },
   bar: { flexDirection: "row", size: { height: 20 }, margin: { left: 16, right: 16, top: 8, bottom: 0 }, flexShrink: 0,
     background: "$surfaceSunken", borderRadius: "$radius" },
@@ -83,12 +82,12 @@ const s = styles({
   eyebrow: { fontSize: "$text.small", color: "$accent", fontWeight: "bold" },
   zone: { flexDirection: "column", gap: 4, padding: { left: 8, right: 8, top: 5, bottom: 5 }, size: { height: ZONE_ROW },
     borderRadius: "$radius" },
-  zoneOn: { background: "$selected" },
+  zoneOn: { background: "$surfaceRaised", borderColor: "$accent", border: 2 },
   zoneTop: { flexDirection: "row", alignItems: "center", gap: 8 },
-  mark: { size: { width: 34 }, flexShrink: 0, fontSize: "$text.small", fontWeight: "bold", textAlign: "center" },
+  mark: { size: { width: 58 }, flexShrink: 0, fontSize: "$text.small", fontWeight: "bold", textAlign: "center" },
   zoneName: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, fontWeight: "bold" },
   gauge: { flexDirection: "row", size: { height: 5 }, background: "$surfaceSunken", borderRadius: "$radius",
-    margin: { left: 42 } },
+    margin: { left: 66 } },
   gaugeDone: { background: "$good" },
   gaugeFeasible: { background: "$warn" },
   right: { flexDirection: "column", flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, padding: 10, gap: 8 },
@@ -98,13 +97,13 @@ const s = styles({
   line: { flexDirection: "row", alignItems: "center", gap: 10, size: { height: ROW }, maxSize: { width: 780 },
     padding: { left: 8, right: 8 }, borderRadius: "$radius" },
   lineAlt: { background: "$surfaceSunken" },
-  lineOn: { background: "$selected" },
+  lineOn: { background: "$surfaceRaised", borderColor: "$accent", border: 2 },
   icon: { size: { width: 22 }, flexShrink: 0, textAlign: "center", fontWeight: "bold" },
   lineName: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
   chip: { flexShrink: 0, maxSize: { width: 330 }, padding: { left: 8, right: 8, top: 1, bottom: 1 },
     background: "$surfaceSunken", borderRadius: "$radius.pill", fontSize: "$text.small" },
   detail: { flexDirection: "column", gap: 4, flexShrink: 0, padding: { left: 12, right: 12, top: 8, bottom: 8 },
-    background: "$surfaceSunken", borderRadius: "$radius", size: { height: 104 } },
+    background: "$surfaceSunken", borderRadius: "$radius", minSize: { height: 64 } },
   rewards: { flexDirection: "row", flexWrap: "wrap", gap: 6, flexShrink: 0, padding: { left: 16, right: 16, top: 6, bottom: 6 },
     background: "$surfaceRaised" },
   help: { flexDirection: "row", gap: 18, flexShrink: 0, padding: { left: 16, right: 16, top: 6, bottom: 6 },
@@ -171,7 +170,7 @@ function Progress({ onClose }: { onClose: () => void }): UiNode {
     void loaded.then(() => setC(catalogue));
   }, []);
   return (
-    <Window title={t(TITLE)} width={1180} height={760} closeOn="open" onClose={onClose}>
+    <Window title={t("Done and left")} width={1180} height={760} closeOn="open" onClose={onClose}>
       <Box style={s.page}>
         {c ? <Atlas c={c} />
           : <Text style={broken ? s.danger : s.muted}>{broken ? t("The catalogue cannot be read: {why}", { why: broken }) : "…"}</Text>}
@@ -232,7 +231,6 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
   return (
     <>
       <Box style={s.head}>
-        <Text style={s.title}>{t(TITLE)}</Text>
         <Text style={s.stat}>{`${all.done}/${all.total}`}</Text>
         <Text style={s.stat}>{t("Skulltulas {done}/{total}", gs)}</Text>
         <Text style={s.stat}>{t("Hearts {done}/{total}", hearts)}</Text>
@@ -282,7 +280,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
             render={(z) => (
               <Box style={[s.zone, z.key === chosen ? s.zoneOn : null]}>
                 <Box style={s.zoneTop}>
-                  {z.key === link ? <Text style={[s.mark, s.accent]}>{t("here")}</Text>
+                  {z.key === link ? <Text style={[s.mark, s.accent]} maxLines={1}>{t("here")}</Text>
                     : z.done === z.total ? <Box style={s.mark}><Icon name="check" style={s.good} /></Box>
                       : <Text style={s.mark}>{""}</Text>}
                   <Text style={s.zoneName} maxLines={1}>{placeName(z.key)}</Text>
@@ -337,8 +335,8 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
               return (
                 <>
                   <Text style={{ fontWeight: "bold" }} maxLines={1}>{text(line.name, l)}</Text>
-                  <Text style={[s.small, s.accent]} maxLines={1}>{[gives, needs].filter((x) => x).join(" · ")}</Text>
-                  <Text style={[s.small, s.muted]} maxLines={2}>{how}</Text>
+                  {gives || needs ? <Text style={[s.small, s.accent]} maxLines={1}>{[gives, needs].filter((x) => x).join(" · ")}</Text> : null}
+                  <Text style={[s.small, s.muted]} maxLines={3}>{how}</Text>
                 </>
               );
             })()}

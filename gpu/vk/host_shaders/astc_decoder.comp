@@ -42,6 +42,11 @@ UNIFORM(7) uint native_tiling;
 UNIFORM(8) uint blocks_x;
 UNIFORM(9) uint blocks_y;
 UNIFORM(10) uint srgb;
+#ifdef ASTC_TO_TEXELS
+UNIFORM(11) uint level_w;      // (the texel buffer's level: its size, and its first word)
+UNIFORM(12) uint level_h;
+UNIFORM(13) uint out_offset;
+#endif
 END_PUSH_CONSTANTS
 #define block_dims (kSpecBlockW != 0u ? uvec2(kSpecBlockW, kSpecBlockH) : push_block_dims)
 // (a block's texel loops run to the footprint, a constant when specialized, and stop at the image's edge)
@@ -51,9 +56,21 @@ layout(binding = BINDING_INPUT_BUFFER, std430) readonly restrict buffer InputBuf
     uvec4 astc_data[];
 };
 
+#ifdef ASTC_TO_TEXELS
+// (Longshot, built with ASTC_TO_TEXELS: astc_texels_comp_spv.h) The texels go into a buffer, one word each (R | G << 8 | B << 16 |
+// A << 24), layer after layer, row after row of level_w x level_h, from out_offset words: what bc3_texels.comp encodes. No image
+layout(binding = BINDING_OUTPUT_IMAGE, std430) writeonly restrict buffer OutputTexels {
+    uint out_texels[];
+};
+void StoreTexel(ivec3 at, uvec4 v) {
+    out_texels[out_offset + (uint(at.z) * level_h + uint(at.y)) * level_w + uint(at.x)] = v.x | (v.y << 8u) | (v.z << 16u) | (v.w << 24u);
+}
+#else
 // The texels are stored as their bytes, through an R8G8B8A8_UINT view of the (R8G8B8A8_UNORM, MUTABLE_FORMAT) image: an integer
 // store keeps the bits as they are, where a UNORM store of n / 255.0 is exact only on a driver that rounds to nearest.
 layout(binding = BINDING_OUTPUT_IMAGE, rgba8ui) uniform writeonly restrict uimage2DArray dest_image;
+#define StoreTexel(at, v) imageStore(dest_image, at, v)
+#endif
 
 const uint GOB_SIZE_X_SHIFT = 6u;
 const uint GOB_SIZE_Y_SHIFT = 3u;
@@ -814,7 +831,7 @@ ivec3 image_extent;
 void FillError(ivec3 coord, uint max_x, uint max_y) {
     for (uint j = 0u; j < max_y; ++j) {
         for (uint i = 0u; i < max_x; ++i) {
-            imageStore(dest_image, coord + ivec3(int(i), int(j), 0), uvec4(0u));
+            StoreTexel(coord + ivec3(int(i), int(j), 0), uvec4(0u));
         }
     }
 }
@@ -829,7 +846,7 @@ void FillVoidExtentLDR(ivec3 coord, uint max_x, uint max_y) {
     const uvec4 color = uvec4(r, g, b, a);
     for (uint j = 0u; j < max_y; ++j) {
         for (uint i = 0u; i < max_x; ++i) {
-            imageStore(dest_image, coord + ivec3(int(i), int(j), 0), color);
+            StoreTexel(coord + ivec3(int(i), int(j), 0), color);
         }
     }
 }
@@ -1174,7 +1191,7 @@ void DecompressBlock(ivec3 coord, uint tid) {
             const uvec4 Cf = (C0 * (uvec4(64u) - wv) + C1 * wv + uvec4(32u)) >> 6u;
             // The texel is the top eight bits of the 16-bit result (astcenc's 8-bit decode truncates), channels (a, r, g, b) to (r, g, b, a).
             const uvec4 out_rgba = Cf.yzwx >> 8u;
-            imageStore(dest_image, ivec3(coord.x + int(i), y, coord.z), out_rgba);
+            StoreTexel(ivec3(coord.x + int(i), y, coord.z), out_rgba);
         }
     }
 }
@@ -1208,7 +1225,11 @@ void main() {
     offset += swizzle;
 
     const ivec3 coord = ivec3(gl_GlobalInvocationID * uvec3(block_dims, 1u));
+#ifdef ASTC_TO_TEXELS
+    image_extent = ivec3(int(level_w), int(level_h), 0x40000000);
+#else
     image_extent = imageSize(dest_image);
+#endif
     if (any(greaterThanEqual(coord, image_extent))) {
         return;
     }

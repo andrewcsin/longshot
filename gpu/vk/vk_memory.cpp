@@ -92,6 +92,7 @@ struct Pool {
     enum : uint8_t { MIRROR_NONE, MIRROR_WANTED, MIRROR_ON, MIRROR_REFUSED } mstate = MIRROR_NONE;
     VkBuffer mirror = VK_NULL_HANDLE;
     VmaAllocation mirror_alloc = nullptr;
+    VkDeviceAddress mirror_address = 0;
     uint64_t synced_gen = 0;     // every page stamped up to this generation is in the mirror
     uint64_t synced_epoch = 0;   // the submission that last brought it up to date
     uint64_t last_value = 0;     // (the newest submission that bound it: its mirror is in use until that one is done)
@@ -5509,12 +5510,12 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
         __atomic_fetch_add(&p->heat, Pool::heat_of(size), __ATOMIC_RELAXED);   // (longshot: mirrors_by_heat)
         if (!mirror_on() || !mirror_upload || p->mstate == Pool::MIRROR_REFUSED || p->mstate == Pool::MIRROR_WANTED) {
             note_in_place_read(!mirror_upload);
-            return remember({p->buffer, off, size, 0});
+            return remember({p->buffer, off, size, p->address ? p->address + off : 0});
         }
         if (p->mstate == Pool::MIRROR_ON && p->synced_epoch == mirror_epoch &&
             sparse_has(*p, off, size)) {   // (a sparse mirror's block with no memory: under the lock, below)
             sparse_touch(*p, off, size);
-            return remember({p->mirror, off, size, 0});
+            return remember({p->mirror, off, size, p->mirror_address ? p->mirror_address + off : 0});
         }
     }
     std::lock_guard lk(pools_mu);
@@ -5544,7 +5545,7 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
         // write-back diff's shadow no longer knows those pages, and reads them again at its next write-back, after this write
         if (written) shadow_forget(*p, off, std::min(size, p->hi - p->lo - off));
         note_in_place_read(!mirror_upload);
-        return remember({p->buffer, off, size, 0});
+        return remember({p->buffer, off, size, p->address ? p->address + off : 0});
     }
     // (a pool's mirror is made at its first binding, in this part's uploads: bound in guest memory until the next
     // submission, the GPU would read it there while the game's threads write it for their next frames, and a pass that
@@ -5567,7 +5568,7 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
         direct_bytes_by_pool[p->lo] += size;
         if (written) note_direct_write(*p, off, size);
         note_in_place_read();
-        return remember({p->buffer, off, size, 0});
+        return remember({p->buffer, off, size, p->address ? p->address + off : 0});
     }
     if (p->sparse && !sparse_has(*p, off, size) && sparse_gaps_outside_pools(*p, off, size)) {
         // (longshot, RX_VK_MIRROR_SPARSE) its blocks with no memory are all outside every game pool: a binding with a guessed
@@ -5591,7 +5592,7 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
         if (written) note_direct_write(*p, off, size), shadow_forget(*p, off, std::min(size, p->hi - p->lo - off));
         note_in_place_read();
         st_sparse_in_place++;
-        return remember({p->buffer, off, size, 0});
+        return remember({p->buffer, off, size, p->address ? p->address + off : 0});
     }
     sparse_touch(*p, off, size);   // (its mirror's blocks are in use: all with memory, or those without past every game pool)
     if (p->synced_epoch != mirror_epoch) mirror_sync(*p);
@@ -5610,7 +5611,7 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
             if (wb_skips_log()) wb_skip_note(wlo, whi);
         }
     }
-    return remember({p->mirror, off, size, 0});
+    return remember({p->mirror, off, size, p->mirror_address ? p->mirror_address + off : 0});
 }
 
 // ---- mirrors given back ----
@@ -5892,7 +5893,7 @@ void mirror_free(Pool& p) {
         dead_mirrors.push_back({p.mirror, p.mirror_alloc, std::max(mem_rec_value, p.last_value)});
     }
     shadow_free(p);
-    p.mirror = VK_NULL_HANDLE, p.mirror_alloc = nullptr;
+    p.mirror = VK_NULL_HANDLE, p.mirror_alloc = nullptr, p.mirror_address = 0;
     mirror_bytes -= std::min(mirror_bytes, size);
     st_mirror_bytes_freed += size;
     st_mirrors_freed++;
@@ -6458,6 +6459,7 @@ bool mirror_make(Pool& pool) {
         }
         {   // (longshot) the page table points at the mirror: what the GPU wrote is there, and guest memory has it only after the write-back
             const uint64_t ma = buffer_address(p->mirror);
+            p->mirror_address = ma;
             if (p->sparse)
                 sparse_table(*p, ma, 0, p->has.size());   // (and at guest memory where a block has no memory)
             else

@@ -41,7 +41,7 @@ template<class T> struct FaultVector : std::vector<T> {
 };
 struct Allocation { std::vector<uint8_t> bytes; };
 using VmaAllocation = Allocation*;
-struct { VkDevice device{}; VkPhysicalDeviceProperties props{}; } dev;
+struct { VkDevice device{}; VkPhysicalDeviceProperties props{}; VkPhysicalDeviceVulkan12Features vk12{}; bool descriptor_buffer = false; } dev;
 std::map<VkBuffer, Allocation> buffers;
 std::set<VkDescriptorPool> pools;
 std::map<VkDescriptorSet, VkDescriptorPool> sets;
@@ -120,6 +120,8 @@ constexpr VkBufferUsageFlags kStreamUse = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | V
 std::atomic<uint64_t> stream_extra{0}, stream_grown{0}, stream_peak{0}, pools_extra{0};
 struct BufferRef { VkBuffer buffer{}; uint64_t offset = 0, size = 0, address = 0; };
 /* POOL */
+VkBufferUsageFlags stream_use_flags() { return kStreamUse | (dev.vk12.bufferDeviceAddress ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0); }
+VkDeviceAddress query_buf_addr(VkBuffer) { return 0; }
 /* STREAM */
 thread_local VkCommandBuffer rec_cmd{};
 thread_local uint64_t rec_value = 0, targets_serial = 0;
@@ -138,6 +140,11 @@ int desc_reuse_level() { return 2; }   // (vk_draw.cpp: RX_VK_DESC_REUSE and the
 std::array<std::array<BankCache, kNvnStages>, 2>& bank_cache() { static thread_local std::array<std::array<BankCache, kNvnStages>, 2> b; return b; }
 void make_dummies() {}
 void mesh_conv_begin_recording() {}   // (vk_draw.cpp: RX_VK_MESH_CONV read for the recording, its last batch let go)
+VkDeviceAddress zero_address = 0;
+std::atomic<uint64_t> db_peak{0};
+bool db_insert(RecordingRes&, size_t, uint64_t) { return false; }
+void init_null_db_descriptors() {}
+void tex_desc_memo_begin_recording() {}
 /* BEGIN */
 #define FINE_SCOPE(...) ((void)0)
 #define FINE_N(...) ((void)0)
@@ -153,6 +160,7 @@ VkDescriptorBufferInfo cached_bank(const NvnState& s, const Stage& st) {
     const uint32_t index = 0, used = 16;
     const uint64_t align = 256;
     VkDescriptorBufferInfo bi{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
+    VkDeviceAddress* addr_out = nullptr;
     /* BANK_BRANCH */
     return bi;
 }

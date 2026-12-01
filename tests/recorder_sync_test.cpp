@@ -220,6 +220,9 @@ static void L(const VkWriteDescriptorSet& w) {   // (as a driver reads a push: b
     default: put(w.descriptorCount); break;   // (not read here: the packer leaves these to the direct call)
     }
 }
+static void L(const VkDescriptorBufferBindingInfoEXT& b) {
+    put(b.sType), put((uint8_t)!!b.pNext), put(b.address), put(b.usage);
+}
 template <class T>
 static void A(const T* p, uint64_t n) {
     each(p, n, [](const T& v) { L(v); });
@@ -367,6 +370,11 @@ F(vkCmdPushConstants, (VkCommandBuffer cb, VkPipelineLayout l, VkShaderStageFlag
   handle(cb), handle(l), put(f), put(o), put(s); if (readable(v, s / 16)) raw(v, s);)
 F(vkCmdPushDescriptorSetKHR, (VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout l, uint32_t set, uint32_t n, const VkWriteDescriptorSet* w),
   handle(cb), put(bp), handle(l), put(set); A(w, n);)
+F(vkCmdBindDescriptorBuffersEXT, (VkCommandBuffer cb, uint32_t n, const VkDescriptorBufferBindingInfoEXT* b),
+  handle(cb); A(b, n);)
+F(vkCmdSetDescriptorBufferOffsetsEXT, (VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout l, uint32_t first, uint32_t n,
+  const uint32_t* bi, const VkDeviceSize* off),
+  handle(cb), put(bp), handle(l), put(first); each(bi, n, [](uint32_t v) { put(v); }); each(off, n, [](VkDeviceSize v) { put(v); });)
 F(vkCmdSetViewport, (VkCommandBuffer cb, uint32_t first, uint32_t n, const VkViewport* v), handle(cb), put(first); A(v, n);)
 F(vkCmdSetScissor, (VkCommandBuffer cb, uint32_t first, uint32_t n, const VkRect2D* r), handle(cb), put(first); A(r, n);)
 F(vkCmdSetViewportWithCount, (VkCommandBuffer cb, uint32_t n, const VkViewport* v), handle(cb); A(v, n);)
@@ -798,6 +806,17 @@ static void frame() {
         if (g_mutate) poison(dyn, 3);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 2, 1, &sets[1], 0, dyn);   // (no dynamic offsets: not read)
         if (g_mutate) poison(sets, 2);
+        VkDescriptorBufferBindingInfoEXT db_bind[2]{
+            {VK_STRUCTURE_TYPE_DESCRIPTOR_BUFFER_BINDING_INFO_EXT, nullptr, 0x10000000ull, VK_BUFFER_USAGE_RESOURCE_DESCRIPTOR_BUFFER_BIT_EXT},
+            {VK_STRUCTURE_TYPE_DESCRIPTOR_BUFFER_BINDING_INFO_EXT, nullptr, 0x20000000ull, VK_BUFFER_USAGE_SAMPLER_DESCRIPTOR_BUFFER_BIT_EXT},
+        };
+        vkCmdBindDescriptorBuffersEXT(cmd, 2, db_bind);
+        if (g_mutate) poison(db_bind, 2);
+        uint32_t db_idx[2] = {0, 1};
+        VkDeviceSize db_off[2] = {0x40, 0x180};
+        vkCmdSetDescriptorBufferOffsetsEXT(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &db_idx[0], &db_off[0]);
+        vkCmdSetDescriptorBufferOffsetsEXT(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 2, db_idx, db_off);
+        if (g_mutate) poison(db_idx, 2), poison(db_off, 2);
     }
     {   // (texture work: uploads, copies, blits, resolves, clears; regions and values on the stack)
         VkBufferImageCopy bic[2]{};

@@ -75,7 +75,7 @@ struct GprofGlue {
 // (diag, RX_VK_CALL_COUNT=1) The replay's Vulkan calls counted by kind (vk_replay.cpp logs them a frame and a draw): which calls a
 // draw still makes once the repeats are skipped, the per-call cost being the driver's (about twice NVIDIA's on AMD's)
 namespace mkwvk {
-enum CallKind : int { CK_BindPipeline, CK_PushDescriptorSetKHR, CK_PushConstants, CK_BindDescriptorSets, CK_BindVertexBuffers2, CK_BindIndexBuffer, CK_SetViewportWithCount, CK_SetScissorWithCount, CK_SetViewport, CK_SetScissor, CK_SetBlendConstants, CK_SetStencilReference, CK_SetStencilCompareMask, CK_SetStencilWriteMask, CK_SetDepthBias, CK_SetDepthBiasEnable, CK_SetLineWidth, CK_SetDepthBoundsTestEnable, CK_SetCullMode, CK_SetFrontFace, CK_SetPrimitiveTopology, CK_SetPrimitiveRestartEnable, CK_SetDepthTestEnable, CK_SetDepthWriteEnable, CK_SetDepthCompareOp, CK_SetStencilTestEnable, CK_SetStencilOp, CK_SetRasterizerDiscardEnable, CK_SetDepthClampEnableEXT, CK_SetPolygonModeEXT, CK_SetColorBlendEnableEXT, CK_SetColorBlendEquationEXT, CK_SetColorWriteMaskEXT, CK_SetAlphaToCoverageEnableEXT, CK_SetCheckpointNV, kCallKinds };
+enum CallKind : int { CK_BindPipeline, CK_PushDescriptorSetKHR, CK_PushConstants, CK_BindDescriptorSets, CK_BindDescriptorBuffersEXT, CK_SetDescriptorBufferOffsetsEXT, CK_BindVertexBuffers2, CK_BindIndexBuffer, CK_SetViewportWithCount, CK_SetScissorWithCount, CK_SetViewport, CK_SetScissor, CK_SetBlendConstants, CK_SetStencilReference, CK_SetStencilCompareMask, CK_SetStencilWriteMask, CK_SetDepthBias, CK_SetDepthBiasEnable, CK_SetLineWidth, CK_SetDepthBoundsTestEnable, CK_SetCullMode, CK_SetFrontFace, CK_SetPrimitiveTopology, CK_SetPrimitiveRestartEnable, CK_SetDepthTestEnable, CK_SetDepthWriteEnable, CK_SetDepthCompareOp, CK_SetStencilTestEnable, CK_SetStencilOp, CK_SetRasterizerDiscardEnable, CK_SetDepthClampEnableEXT, CK_SetPolygonModeEXT, CK_SetColorBlendEnableEXT, CK_SetColorBlendEquationEXT, CK_SetColorWriteMaskEXT, CK_SetAlphaToCoverageEnableEXT, CK_SetCheckpointNV, kCallKinds };
 extern const char* const call_kind_names[kCallKinds];
 bool call_count_on();
 extern std::atomic<uint64_t> call_counts[kCallKinds];
@@ -87,6 +87,8 @@ inline void call_count(int k) {
 #define vkCmdPushDescriptorSetKHR(...) (::mkwvk::call_count(::mkwvk::CK_PushDescriptorSetKHR), ::mkwvk::rec::rx_vkCmdPushDescriptorSetKHR(__VA_ARGS__))
 #define vkCmdPushConstants(...) (::mkwvk::call_count(::mkwvk::CK_PushConstants), ::mkwvk::rec::rx_vkCmdPushConstants(__VA_ARGS__))
 #define vkCmdBindDescriptorSets(...) (::mkwvk::call_count(::mkwvk::CK_BindDescriptorSets), ::mkwvk::rec::rx_vkCmdBindDescriptorSets(__VA_ARGS__))
+#define vkCmdBindDescriptorBuffersEXT(...) (::mkwvk::call_count(::mkwvk::CK_BindDescriptorBuffersEXT), ::mkwvk::rec::rx_vkCmdBindDescriptorBuffersEXT(__VA_ARGS__))
+#define vkCmdSetDescriptorBufferOffsetsEXT(...) (::mkwvk::call_count(::mkwvk::CK_SetDescriptorBufferOffsetsEXT), ::mkwvk::rec::rx_vkCmdSetDescriptorBufferOffsetsEXT(__VA_ARGS__))
 #define vkCmdBindVertexBuffers2(...) (::mkwvk::call_count(::mkwvk::CK_BindVertexBuffers2), ::mkwvk::rec::rx_vkCmdBindVertexBuffers2(__VA_ARGS__))
 #define vkCmdBindIndexBuffer(...) (::mkwvk::call_count(::mkwvk::CK_BindIndexBuffer), ::mkwvk::rec::rx_vkCmdBindIndexBuffer(__VA_ARGS__))
 #define vkCmdSetViewportWithCount(...) (::mkwvk::call_count(::mkwvk::CK_SetViewportWithCount), ::mkwvk::rec::rx_vkCmdSetViewportWithCount(__VA_ARGS__))

@@ -329,23 +329,37 @@ const uint32_t kMissSlice = getenv("RX_VK_BLOCK_PROBE") ? 16384u : 512u, kMissSl
 VkBuffer miss_buf = VK_NULL_HANDLE;
 VmaAllocation miss_mem = nullptr;
 uint32_t* miss_map = nullptr;
+VkDeviceAddress miss_addr = 0;
 std::mutex miss_mu;
 std::unordered_map<uint64_t, uint32_t> miss_slot;   // program key -> slice
-VkDescriptorBufferInfo miss_binding(uint64_t prog) {
+VkDescriptorBufferInfo miss_binding(uint64_t prog, VkDeviceAddress* addr_out = nullptr) {
+    if (addr_out) *addr_out = 0;
     std::lock_guard lk(miss_mu);
     if (!miss_buf) {
         void* m = nullptr;
-        if (!create_buffer((uint64_t)kMissSlice * kMissSlices, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, miss_buf, miss_mem, &m))
+        const VkBufferUsageFlags u =
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | (dev.vk12.bufferDeviceAddress ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0);
+        if (!create_buffer((uint64_t)kMissSlice * kMissSlices, u, true, miss_buf, miss_mem, &m))
             return {VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
         miss_map = (uint32_t*)m;
         std::memset(miss_map, 0, (size_t)kMissSlice * kMissSlices);
+        if (dev.vk12.bufferDeviceAddress) {
+            VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+            da.buffer = miss_buf;
+            miss_addr = vkGetBufferDeviceAddress(dev.device, &da);
+        }
     }
     auto it = miss_slot.find(prog);
     if (it == miss_slot.end()) {
-        if (miss_slot.size() >= kMissSlices) return {miss_buf, 0, kMissSlice};   // (full: all share the first)
+        if (miss_slot.size() >= kMissSlices) {
+            if (addr_out && miss_addr) *addr_out = miss_addr;
+            return {miss_buf, 0, kMissSlice};   // (full: all share the first)
+        }
         it = miss_slot.emplace(prog, (uint32_t)miss_slot.size()).first;
     }
-    return {miss_buf, (VkDeviceSize)it->second * kMissSlice, kMissSlice};
+    const VkDeviceSize off = (VkDeviceSize)it->second * kMissSlice;
+    if (addr_out && miss_addr) *addr_out = miss_addr + off;
+    return {miss_buf, off, kMissSlice};
 }
 /// (longshot, RX_VK_GP_TABLE: vk_memory.cpp memory_table_cover) a storage buffer bound to a stage that reads global memory through the
 /// guest page table alone must have its memory in the table, or a load the storage buffer search found there reads otherwise. The
@@ -528,7 +542,9 @@ bool sim_turf_resize(SimTurfPrivate& g, bool pool, uint64_t salign) {
     VmaAllocation mem = nullptr;
     if (!size || size > dev.props.limits.maxStorageBufferRange ||
         !create_device_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-                                         (rings ? VK_BUFFER_USAGE_TRANSFER_DST_BIT : 0), buf, mem)) {
+                                         (rings ? VK_BUFFER_USAGE_TRANSFER_DST_BIT : 0) |
+                                         (dev.vk12.bufferDeviceAddress ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0),
+                              buf, mem)) {
         g.policy.install_failed();
         // Keep the existing allocation and retry persistent demand after a cooldown.
         g.retry_growth_at_frame = texture_frame_no() + 1 + 120;
@@ -747,8 +763,16 @@ void stats_note_bind(uint64_t prog, int stage, uint64_t addr, uint64_t size, boo
 thread_local VkCommandBuffer rec_cmd = VK_NULL_HANDLE;
 thread_local uint64_t rec_value = 0;
 
+static VkDeviceAddress query_buf_addr(VkBuffer buf) {
+    if (!buf || !dev.vk12.bufferDeviceAddress) return 0;
+    VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+    da.buffer = buf;
+    return vkGetBufferDeviceAddress(dev.device, &da);
+}
+
 // ---- per recording: a descriptor pool and an upload stream (reset when the recording is reused) ----
 struct RecordingRes {
+    static constexpr uint64_t kDescBufChunk = 256ull << 10;
     VkDescriptorPool pool = VK_NULL_HANDLE;
     std::vector<VkDescriptorPool> extra;   // (pools added when the first ran out)
     // (longshot) what the recording took of its pools: sets, and descriptors by make_pool's types (ub, sb, cis, si, utb, stb): the most
@@ -761,13 +785,25 @@ struct RecordingRes {
     VmaAllocation stream_alloc = nullptr;
     uint8_t* mapped = nullptr;
     uint64_t used = 0, size = 0;
-    struct Stream { VkBuffer buffer; VmaAllocation alloc; uint8_t* mapped; uint64_t size; };
+    VkDeviceAddress stream_addr = 0;
+    struct Stream { VkBuffer buffer; VmaAllocation alloc; uint8_t* mapped; uint64_t size; VkDeviceAddress address; };
     std::vector<Stream> streams;   // (the first, then the ones made on demand: kept for the slot's next recordings)
     size_t si = 0;                 // (the one in use)
     uint64_t before = 0;           // (what the recording used of the streams before this one)
     uint32_t idle = 0;             // (recordings of the slot that stayed in the first stream)
+    // (VK_EXT_descriptor_buffer: per-recording descriptor buffer ring, sized for zero WC readbacks)
+    struct DescBuf { VkBuffer buffer; VmaAllocation alloc; uint8_t* mapped; uint64_t size; VkDeviceAddress address; };
+    std::vector<DescBuf> dbufs;
+    size_t dbi = 0;
+    uint32_t db_idle = 0;
+    VkBuffer dbuf = VK_NULL_HANDLE;
+    VmaAllocation dbuf_alloc = nullptr;
+    uint8_t* db_mapped = nullptr;
+    uint64_t db_used = 0, db_size = 0, db_before = 0;
+    VkDeviceAddress db_addr = 0;
     // (flat (flat_map.h): an unordered_map put a malloc into every c1 upload kept, and a free into the next recording's clear)
-    FlatMap<uintptr_t, std::pair<VkBuffer, uint64_t>> c1_at;   // (c1 of a stage, by the stage's address: uploaded once a recording)
+    struct C1Loc { VkBuffer buffer; uint64_t off; VkDeviceAddress addr; };
+    FlatMap<uintptr_t, C1Loc> c1_at;   // (c1 of a stage, by the stage's address: uploaded once a recording)
     uint64_t ub_snap_epoch = 0;   // (this recording's number among all: its uniform copies in ub_snaps)
     VkBuffer sim_turf_readback = VK_NULL_HANDLE;
     VmaAllocation sim_turf_readback_mem = nullptr;
@@ -780,7 +816,7 @@ struct RecordingRes {
 // 48 streams are host-visible VRAM where the card has resizable BAR (a stream's uniforms, vertices and indices): 48 MB given
 // back to the textures)
 const uint64_t kStream = (getenv("RX_VK_STREAM_MB") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_STREAM_MB"))) : 1u) << 20;
-std::atomic<uint64_t> stream_peak{0}, stream_extra{0}, stream_grown{0};
+std::atomic<uint64_t> stream_peak{0}, stream_extra{0}, stream_grown{0}, db_peak{0};
 std::atomic<uint64_t> pools_extra{0};   // (descriptor pools made because a recording's own ran out: make_pool)
 std::atomic<uint64_t> pools_grown{0};   // (slots whose pool was made whole after one ran out: pool_shift_first)
 std::deque<RecordingRes> res;   // (a deque: a recording thread keeps its own in place while another is added)
@@ -817,17 +853,21 @@ VkDescriptorPool make_pool(uint32_t shift = 0) {
 constexpr VkBufferUsageFlags kStreamUse = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
                                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;   // (vertex too: a binding served from a copy, gpu_buffer_bind)
+inline VkBufferUsageFlags stream_use_flags() {
+    return kStreamUse | (dev.vk12.bufferDeviceAddress ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0);
+}
 // Commit ownership only after the complete mapping and its container entry exist.
 bool stream_insert(RecordingRes& r, size_t index, uint64_t bytes) {
     if (!bytes || index > r.streams.size()) return false;
     RecordingRes::Stream s{};
     s.size = bytes;
     void* mapped = nullptr;
-    if (!create_buffer(bytes, kStreamUse, true, s.buffer, s.alloc, &mapped, true) || !s.buffer || !s.alloc || !mapped) {
+    if (!create_buffer(bytes, stream_use_flags(), true, s.buffer, s.alloc, &mapped, true) || !s.buffer || !s.alloc || !mapped) {
         if (s.buffer || s.alloc) destroy_buffer(s.buffer, s.alloc);
         return false;
     }
     s.mapped = (uint8_t*)mapped;
+    s.address = query_buf_addr(s.buffer);
     try {
         r.streams.insert(r.streams.begin() + (ptrdiff_t)index, s);
     } catch (const std::exception&) {
@@ -858,7 +898,7 @@ bool stream_next(uint64_t need) {
     }
     r.before += r.used;
     r.stream = r.streams[r.si].buffer, r.stream_alloc = r.streams[r.si].alloc, r.mapped = r.streams[r.si].mapped;
-    r.size = r.streams[r.si].size, r.used = 0;
+    r.size = r.streams[r.si].size, r.stream_addr = r.streams[r.si].address, r.used = 0;
     return true;
 }
 /// Room for n bytes at align in the recording's stream, moving it to a bigger one when there is none (false: no room)
@@ -883,8 +923,71 @@ uint64_t stream_alloc(uint64_t n, uint64_t align) {
     return at;
 }
 
+bool db_insert(RecordingRes& r, size_t index, uint64_t bytes) {
+    if (!dev.descriptor_buffer || !bytes || index > r.dbufs.size()) return false;
+    RecordingRes::DescBuf db{};
+    db.size = bytes;
+    void* mapped = nullptr;
+    const VkBufferUsageFlags usage = VK_BUFFER_USAGE_RESOURCE_DESCRIPTOR_BUFFER_BIT_EXT |
+                                     VK_BUFFER_USAGE_SAMPLER_DESCRIPTOR_BUFFER_BIT_EXT |
+                                     VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+    if (!create_buffer(bytes, usage, true, db.buffer, db.alloc, &mapped, true) || !db.buffer || !db.alloc || !mapped) {
+        if (db.buffer || db.alloc) destroy_buffer(db.buffer, db.alloc);
+        return false;
+    }
+    db.mapped = (uint8_t*)mapped;
+    db.address = query_buf_addr(db.buffer);
+    if (!db.address) {
+        destroy_buffer(db.buffer, db.alloc);
+        return false;
+    }
+    try {
+        r.dbufs.insert(r.dbufs.begin() + (ptrdiff_t)index, db);
+    } catch (const std::exception&) {
+        destroy_buffer(db.buffer, db.alloc);
+        return false;
+    }
+    return true;
+}
+bool db_next(uint64_t need) {
+    constexpr uint64_t chunk = 256ull << 10;
+    if (!cur || need > UINT64_MAX - (chunk - 1)) return false;
+    RecordingRes& r = *cur;
+    if (r.dbi >= r.dbufs.size()) return false;
+    if (r.dbi + 1 < r.dbufs.size() && r.dbufs[r.dbi + 1].size >= need) {
+        r.dbi++;
+    } else {
+        const uint64_t bytes = std::max<uint64_t>((need + chunk - 1) & ~(chunk - 1), std::min<uint64_t>(r.db_size, 8ull << 20) * 2);
+        const size_t next = r.dbi + 1;
+        if (!db_insert(r, next, bytes)) return false;
+        r.dbi = next;
+    }
+    r.db_before += r.db_used;
+    r.dbuf = r.dbufs[r.dbi].buffer, r.dbuf_alloc = r.dbufs[r.dbi].alloc, r.db_mapped = r.dbufs[r.dbi].mapped;
+    r.db_size = r.dbufs[r.dbi].size, r.db_addr = r.dbufs[r.dbi].address, r.db_used = 0;
+    return true;
+}
+uint64_t db_alloc(uint64_t n, uint64_t align) {
+    if (!cur || !cur->dbuf || !cur->db_mapped || !align || (align & (align - 1))) return UINT64_MAX;
+    if (cur->db_used <= cur->db_size) {
+        const uint64_t padding = (0 - cur->db_used) & (align - 1);
+        const uint64_t left = cur->db_size - cur->db_used;
+        if (padding <= left && n <= left - padding) {
+            const uint64_t at = cur->db_used + padding;
+            cur->db_used = at + n;
+            return at;
+        }
+    }
+    if (n > UINT64_MAX - align || !db_next(n + align)) return UINT64_MAX;
+    const uint64_t at = (cur->db_used + align - 1) & ~(align - 1);
+    if (at > cur->db_size || n > cur->db_size - at) return UINT64_MAX;
+    cur->db_used = at + n;
+    return at;
+}
+
 VkBuffer zero_buffer = VK_NULL_HANDLE;   // (attributes the program reads that no stream supplies; 64 KB of zeros)
 VmaAllocation zero_alloc = nullptr;
+VkDeviceAddress zero_address = 0;
 
 // ---- NVN state to Vulkan ----
 /// 3-component 8/16-bit vertex formats are not vertex formats everywhere: read 4 (the 4th past the attribute)
@@ -923,6 +1026,48 @@ VkFormat supported_vertex_format(VkFormat f) {
 // (+ the guest page table's address, a task draw's first, and the fallback's two buffer addresses)
 constexpr uint32_t kPushSize = Shader::Backend::SPIRV::MESH_FALLBACK_PUSH_END;
 
+struct DbLayout {
+    uint64_t size = 0;
+    std::vector<uint32_t> binding_offsets;
+};
+std::mutex db_layouts_mu;
+std::unordered_map<VkPipelineLayout, std::unique_ptr<DbLayout>> db_layouts;
+struct DbLayoutEntry {
+    VkPipelineLayout key = VK_NULL_HANDLE;
+    const DbLayout* val = nullptr;
+};
+struct DbLayoutCache {
+    static constexpr size_t kSets = 512;
+    DbLayoutEntry sets[kSets][2]{};
+    uint8_t lru[kSets]{};
+};
+TLS_OBJECT(db_layout_cache, DbLayoutCache)
+
+const DbLayout* db_layout_of(VkPipelineLayout layout) {
+    if (!layout) return nullptr;
+    DbLayoutCache& c = db_layout_cache();
+    const size_t si = (size_t)((((uint64_t)(uintptr_t)layout * 0x9E3779B97F4A7C15ull) >> 55) & (DbLayoutCache::kSets - 1));
+    DbLayoutEntry* const w = c.sets[si];
+    if (w[0].key == layout) {
+        c.lru[si] = 1;
+        return w[0].val;
+    }
+    if (w[1].key == layout) {
+        c.lru[si] = 0;
+        return w[1].val;
+    }
+    const DbLayout* out = nullptr;
+    {
+        std::lock_guard lk(db_layouts_mu);
+        const auto it = db_layouts.find(layout);
+        if (it != db_layouts.end()) out = it->second.get();
+    }
+    const uint8_t victim = c.lru[si] & 1u;
+    w[victim] = {layout, out};
+    c.lru[si] = victim ^ 1u;
+    return out;
+}
+
 void ensure_layout(Program& p) {
     if (p.layout) return;
     std::vector<VkDescriptorSetLayoutBinding> bindings;
@@ -942,9 +1087,10 @@ void ensure_layout(Program& p) {
         add(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, st.vk_stage, st.info.texture_descriptors);
         add(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, st.vk_stage, st.info.image_descriptors);
     }
-    p.push = dev.push_descriptor && vkCmdPushDescriptorSetKHR && total <= dev.max_push_descriptors;
+    p.push = !dev.descriptor_buffer && dev.push_descriptor && vkCmdPushDescriptorSetKHR && total <= dev.max_push_descriptors;
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    if (p.push) li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+    if (dev.descriptor_buffer) li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
+    else if (p.push) li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
     li.bindingCount = (uint32_t)bindings.size();
     li.pBindings = bindings.data();
     vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &p.set_layout);
@@ -958,6 +1104,22 @@ void ensure_layout(Program& p) {
     pi.pPushConstantRanges = &range;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     vkCreatePipelineLayout(dev.device, &pi, nullptr, &layout);
+    if (dev.descriptor_buffer && layout) {
+        auto dbl = std::make_unique<DbLayout>();
+        if (!bindings.empty()) {
+            VkDeviceSize raw_size = 0;
+            vkGetDescriptorSetLayoutSizeEXT(dev.device, p.set_layout, &raw_size);
+            dbl->size = raw_size;
+            dbl->binding_offsets.resize(bindings.size());
+            for (size_t i = 0; i < bindings.size(); i++) {
+                VkDeviceSize boff = 0;
+                vkGetDescriptorSetLayoutBindingOffsetEXT(dev.device, p.set_layout, (uint32_t)i, &boff);
+                dbl->binding_offsets[i] = (uint32_t)boff;
+            }
+        }
+        std::lock_guard lk(db_layouts_mu);
+        db_layouts.emplace(layout, std::move(dbl));
+    }
     p.push_stages = stages;
     for (const Stage& st : p.stages) p.uses_render_area |= st.info.uses_render_area;
     p.uses_push = p.uses_render_area;
@@ -2148,6 +2310,7 @@ VkComputePipelineCreateInfo compute_pipeline_info(const Program& q, bool noopt) 
     ci.layout = q.layout;
     static const bool noopt_on = env_on("RX_VK_NOOPT");
     if (noopt && noopt_on) ci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+    if (dev.descriptor_buffer) ci.flags |= VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
     return ci;
 }
 /// (longshot) Before play on Intel's one-at-a-time builds (precompile_run, precompile_warm): ci asked without the optimizer, the
@@ -3125,6 +3288,7 @@ VkPipeline gpl_link(const Program& p, const NvnState& s, const Targets& at, VkPr
     li.libraryCount = n;
     li.pLibraries = libs;
     VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    if (dev.descriptor_buffer) ci.flags |= VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
     ci.pNext = &li;
     ci.layout = p.layout;
     VkPipeline pl = VK_NULL_HANDLE;
@@ -3479,6 +3643,7 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
         if (has_stencil(at.depth_format)) ri.stencilAttachmentFormat = at.depth_format;
     }
     VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    if (dev.descriptor_buffer) ci.flags |= VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
     ci.pNext = &ri;
     ci.stageCount = (uint32_t)stages.size();
     ci.pStages = stages.data();
@@ -3499,7 +3664,7 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
             VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT, VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT};
         library.flags = parts[part];
         ri.pNext = &library;
-        ci.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
+        ci.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | (dev.descriptor_buffer ? VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT : 0);
         for (const VkPipelineShaderStageCreateInfo& si : stages)
             if ((part == 2 && si.stage == VK_SHADER_STAGE_FRAGMENT_BIT) || (part == 1 && si.stage != VK_SHADER_STAGE_FRAGMENT_BIT))
                 part_stages.push_back(si);
@@ -4251,6 +4416,7 @@ struct BankCache {
     uint32_t index = 0, size = 0;
     uint64_t at = 0;
     VkBuffer buf = VK_NULL_HANDLE;   // (the stream it is in: a recording may have moved to a bigger one since)
+    VkDeviceAddress addr = 0;
     uint64_t bind_gen = ~0ull;   // (the bindings it was made for: the same and no new grid, the same bank)
     uint32_t grid[3]{};
     std::vector<uint8_t> bytes;
@@ -4325,6 +4491,7 @@ int ub_snap_dedup_mode() {
 struct UbSnap {
     uint64_t addr = 0, n = 0, view = 0, epoch = 0, at = 0;
     VkBuffer buf = VK_NULL_HANDLE;
+    VkDeviceAddress daddr = 0;
     std::vector<uint8_t> bytes;   // (RX_VK_UB_SNAP_DEDUP=2: the first copy's contents)
 };
 constexpr size_t kUbSnaps = 4096;   // (a thread's: a recording in the market held about 130 distinct ranges)
@@ -4399,7 +4566,8 @@ float grass_reach() {
     const int v = menu_grass_distance();
     return v >= 0 && v < 4 ? times[v] : 1.0f;
 }
-VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_t index) {
+VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_t index, VkDeviceAddress* addr_out = nullptr) {
+    if (addr_out) *addr_out = 0;
     VkDescriptorBufferInfo bi{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
     const uint64_t align = std::max<uint64_t>(dev.props.limits.minUniformBufferOffsetAlignment, 16);
     uint32_t used = index < Shader::Info::MAX_CBUFS ? st.info.constant_buffer_used_sizes[index] : 0;
@@ -4418,6 +4586,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
             driver_bank_fill(s, 0, 5, cur->mapped + at, n);
             grid_patch_at = at, grid_patch_buf = cur->stream;
             c.at = UINT64_MAX;   // (not shared: its first words change on the GPU)
+            if (addr_out && cur->stream_addr) *addr_out = cur->stream_addr + at;
             return {cur->stream, at, n};
         }
         const bool grid_same = st.nvn_stage != 5 || !std::memcmp(c.grid, s.grid, sizeof c.grid);
@@ -4428,6 +4597,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         const uint64_t gen = bank_stage > 4 ? s.bind_gen : index == 2 ? s.tex_gen[bank_stage] : s.ssbo_gen[bank_stage];
         if (!no_bank_cache && c.at != UINT64_MAX && c.bind_gen == gen && grid_same && c.size >= n) {
             FINE_N(FC_BANK_GEN, 1);
+            if (addr_out) *addr_out = c.addr;
             return {c.buf, c.at, n};
         }
         static thread_local std::vector<uint8_t> tmp;
@@ -4449,6 +4619,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
             c.bind_gen = gen;
             std::memcpy(c.grid, s.grid, sizeof c.grid);
             FINE_N(FC_BANK_SAME, 1);
+            if (addr_out) *addr_out = c.addr;
             return {c.buf, c.at, n};
         }
         const uint64_t at = stream_alloc(n, align);
@@ -4458,7 +4629,9 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         std::memcpy(cur->mapped + at, tmp.data(), n);
         c.bind_gen = gen;
         std::memcpy(c.grid, s.grid, sizeof c.grid);
-        c.prog = (const Program*)1, c.at = at, c.buf = cur->stream, c.size = n, c.bytes = tmp;
+        c.prog = (const Program*)1, c.at = at, c.buf = cur->stream,
+        c.addr = cur->stream_addr ? cur->stream_addr + at : 0, c.size = n, c.bytes = tmp;
+        if (addr_out) *addr_out = c.addr;
         return {cur->stream, at, n};
     }
     if (index == 1) {
@@ -4467,12 +4640,17 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         const uintptr_t key = (uintptr_t)&st;
         auto it = cur->c1_at.find(key);
         const uint64_t n = std::max<uint64_t>((st.c1.size() + 15) & ~15ull, 16);
-        if (it != cur->c1_at.end()) return {it->second.first, it->second.second, n};
+        if (it != cur->c1_at.end()) {
+            if (addr_out) *addr_out = it->second.addr;
+            return {it->second.buffer, it->second.off, n};
+        }
         const uint64_t at = stream_alloc(n, align);
         if (at == UINT64_MAX) return bi;
         std::memset(cur->mapped + at, 0, n);
         std::memcpy(cur->mapped + at, st.c1.data(), st.c1.size());
-        cur->c1_at[key] = {cur->stream, at};
+        const VkDeviceAddress daddr = cur->stream_addr ? cur->stream_addr + at : 0;
+        cur->c1_at[key] = {cur->stream, at, daddr};
+        if (addr_out) *addr_out = daddr;
         return {cur->stream, at, n};
     }
     if (index >= 3 && index < 3 + 16) {
@@ -4503,6 +4681,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
                         logf("vk: Grass distance %gx: program %016llx word %u %g -> %g", (double)reach,
                              (unsigned long long)ub_prog_key, (unsigned)word, (double)was, (double)v);
                 });
+                if (addr_out && cur->stream_addr) *addr_out = cur->stream_addr + at;
                 return {cur->stream, at, n};
             }
         }
@@ -4511,6 +4690,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         if (stream_reserve(n, align))
             if (const uint64_t at = ub_overlay(u.addr, n, cur->mapped, stream_alloc, align); at != UINT64_MAX) {
                 FINE_N(FC_UBO_OVERLAY, 1);
+                if (addr_out && cur->stream_addr) *addr_out = cur->stream_addr + at;
                 return {cur->stream, at, n};
             }
         // (RX_VK_UB_SNAPSHOT=1: the contents as they are now, in the stream, not the pool the GPU reads later)
@@ -4534,7 +4714,10 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         // (the guard's: after a write in this submission, then in an earlier one; bound in place, copied all the same)
         static std::atomic<int64_t> after_gpu[2][2];
         if (gpu_written) after_gpu[gpu_written - 1][b && !(b.offset & (align - 1)) ? 0 : 1].fetch_add(1, std::memory_order_relaxed);
-        if (b && !(b.offset & (align - 1))) return {b.buffer, b.offset, n};   // (a power of two: Vulkan's, and stream_reserve asks it)
+        if (b && !(b.offset & (align - 1))) {
+            if (addr_out) *addr_out = b.address ? b.address : query_buf_addr(b.buffer) + b.offset;
+            return {b.buffer, b.offset, n};   // (a power of two: Vulkan's, and stream_reserve asks it)
+        }
         // (the sharing and the batched reads are the snapshot's alone: with it off, a range that can't be bound in place, unaligned
         // or outside the pools, is read and copied at its binding as before, and bind_descriptors keeps its delta push)
         static const int dedup = snapshot ? ub_snap_dedup_mode() : 0;   // (the recording's earlier copy of the range: ub_snap_slot)
@@ -4542,7 +4725,10 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         const uint64_t view = dedup ? memory_capture_view() : 0;
         UbSnap* memo = dedup ? ub_snap_slot(u.addr, n, view, hit) : nullptr;
         if (dedup) ub_snap_count(hit && dedup == 1, n);
-        if (hit && dedup == 1) return {memo->buf, memo->at, n};
+        if (hit && dedup == 1) {
+            if (addr_out) *addr_out = memo->daddr;
+            return {memo->buf, memo->at, n};
+        }
         const uint64_t at = stream_alloc(n, align);   // (unaligned or outside the pools: copied into the stream)
         if (at == UINT64_MAX) return bi;
         FINE_N(FC_UBO_STREAM, 1);
@@ -4555,8 +4741,10 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
             if (batch != 1) memory_read_as_submitted(u.addr, cur->mapped + at, n);
             if (batch != 0) ub_reads_pending().push_back({u.addr, cur->mapped + at, n});   // (read at the build's end: UbReadsScope)
         }
+        const VkDeviceAddress daddr = cur->stream_addr ? cur->stream_addr + at : 0;
         if (memo && !hit)
-            memo->addr = u.addr, memo->n = n, memo->view = view, memo->epoch = cur->ub_snap_epoch, memo->at = at, memo->buf = cur->stream;
+            memo->addr = u.addr, memo->n = n, memo->view = view, memo->epoch = cur->ub_snap_epoch,
+            memo->at = at, memo->buf = cur->stream, memo->daddr = daddr;
         static int64_t copied;
         if (++copied % 5000 == 1)
             logf("vk: uniform buffer %#llx +%#llx copied into the stream (%s; %lld so; after a GPU write in the submission: "
@@ -4565,9 +4753,286 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
                  b ? "unaligned" : snapshot && !gpu_written ? "a snapshot" : "outside the pools", (long long)copied,
                  (long long)after_gpu[0][0].load(std::memory_order_relaxed), (long long)after_gpu[0][1].load(std::memory_order_relaxed),
                  (long long)after_gpu[1][0].load(std::memory_order_relaxed), (long long)after_gpu[1][1].load(std::memory_order_relaxed));
+        if (addr_out) *addr_out = daddr;
         return {cur->stream, at, n};
     }
     return bi;
+}
+
+inline VkDeviceAddress buf_dev_addr(const BufferRef& b) {
+    return b.address ? b.address : (b.buffer ? query_buf_addr(b.buffer) + b.offset : 0);
+}
+
+std::mutex null_db_mu;
+std::atomic<bool> null_db_ready{false};
+uint8_t null_ub_raw[64]{};
+uint8_t null_sb_raw[64]{};
+uint8_t null_si_raw[64]{};
+uint8_t null_utb_raw[64]{};
+uint8_t null_stb_raw[64]{};
+
+void init_null_db_descriptors() {
+    if (!dev.descriptor_buffer || null_db_ready.load(std::memory_order_acquire)) return;
+    std::lock_guard lk(null_db_mu);
+    if (null_db_ready.load(std::memory_order_relaxed)) return;
+    auto fill_buf = [](VkDescriptorType type, VkDeviceSize sz, uint8_t* dst) {
+        if (!sz || sz > 64) return;
+        VkDescriptorAddressInfoEXT ai{VK_STRUCTURE_TYPE_DESCRIPTOR_ADDRESS_INFO_EXT};
+        ai.address = zero_address;
+        ai.range = 16;
+        VkDescriptorGetInfoEXT gi{VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT};
+        gi.type = type;
+        if (type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+            gi.data.pUniformBuffer = dev.null_descriptor ? nullptr : (zero_address ? &ai : nullptr);
+        else
+            gi.data.pStorageBuffer = dev.null_descriptor ? nullptr : (zero_address ? &ai : nullptr);
+        vkGetDescriptorEXT(dev.device, &gi, sz, dst);
+    };
+    fill_buf(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, dev.db_ub_size, null_ub_raw);
+    fill_buf(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, dev.db_sb_size, null_sb_raw);
+    if (dev.db_si_size && dev.db_si_size <= 64) {
+        const VkDescriptorImageInfo ii{VK_NULL_HANDLE, dummies.view[VK_IMAGE_VIEW_TYPE_2D], VK_IMAGE_LAYOUT_GENERAL};
+        VkDescriptorGetInfoEXT gi{VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT};
+        gi.type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        gi.data.pStorageImage = (!dev.null_descriptor && ii.imageView) ? &ii : nullptr;
+        vkGetDescriptorEXT(dev.device, &gi, dev.db_si_size, null_si_raw);
+    }
+    auto fill_texel = [](VkDescriptorType type, VkDeviceSize sz, uint8_t* dst) {
+        if (!sz || sz > 64) return;
+        VkDescriptorAddressInfoEXT ai{VK_STRUCTURE_TYPE_DESCRIPTOR_ADDRESS_INFO_EXT};
+        ai.address = zero_address;
+        ai.range = 16;
+        ai.format = VK_FORMAT_R8G8B8A8_UNORM;
+        VkDescriptorGetInfoEXT gi{VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT};
+        gi.type = type;
+        if (type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER)
+            gi.data.pUniformTexelBuffer = dev.null_descriptor ? nullptr : (zero_address ? &ai : nullptr);
+        else
+            gi.data.pStorageTexelBuffer = dev.null_descriptor ? nullptr : (zero_address ? &ai : nullptr);
+        vkGetDescriptorEXT(dev.device, &gi, sz, dst);
+    };
+    fill_texel(VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, dev.db_utb_size, null_utb_raw);
+    fill_texel(VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, dev.db_stb_size, null_stb_raw);
+    null_db_ready.store(true, std::memory_order_release);
+}
+
+inline void copy_desc_small(uint8_t* dst, const uint8_t* src, size_t sz) {
+    if (sz == 4) {
+        uint32_t v;
+        std::memcpy(&v, src, 4);
+        std::memcpy(dst, &v, 4);
+        return;
+    }
+    if (sz == 8) {
+        uint64_t v;
+        std::memcpy(&v, src, 8);
+        std::memcpy(dst, &v, 8);
+        return;
+    }
+    if (sz == 16) {
+        uint8_t tmp[16];
+        std::memcpy(tmp, src, 16);
+        std::memcpy(dst, tmp, 16);
+        return;
+    }
+    std::memcpy(dst, src, sz);
+}
+
+struct Ub8Entry {
+    uint64_t key = 0;
+    uint64_t raw = 0;
+};
+static_assert(sizeof(Ub8Entry) == 16);
+
+struct UbRawCache {
+    static constexpr size_t kSets = 2048;
+    alignas(64) Ub8Entry sets[kSets][4]{};
+    uint8_t rr[kSets]{};
+};
+TLS_OBJECT(ub_raw_cache, UbRawCache)
+
+inline void write_ub_db(UbRawCache& cache, uint8_t* dst, VkDeviceAddress addr, VkDeviceSize range) {
+    const size_t sz = dev.db_ub_size;
+    if (!addr) {
+        copy_desc_small(dst, null_ub_raw, sz);
+        return;
+    }
+    if (sz == 8 && addr < (1ull << 48) && range <= 0xFFFF0ull && (range & 15u) == 0) {
+        const uint64_t key = addr | ((range >> 4) << 48);
+        uint64_t h = ((addr >> 4) ^ (range * 0x9E3779B97F4A7C15ull)) * 0xBF58476D1CE4E5B9ull;
+        h ^= h >> 29;
+        const size_t si = h & (UbRawCache::kSets - 1);
+        Ub8Entry* const w = cache.sets[si];
+        for (int i = 0; i < 4; i++) {
+            if (w[i].key == key) {
+                std::memcpy(dst, &w[i].raw, 8);
+                return;
+            }
+        }
+        const uint8_t v = cache.rr[si]++ & 3u;
+        VkDescriptorAddressInfoEXT ai{VK_STRUCTURE_TYPE_DESCRIPTOR_ADDRESS_INFO_EXT};
+        ai.address = addr;
+        ai.range = range;
+        VkDescriptorGetInfoEXT gi{VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT};
+        gi.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        gi.data.pUniformBuffer = &ai;
+        vkGetDescriptorEXT(dev.device, &gi, 8, &w[v].raw);
+        w[v].key = key;
+        std::memcpy(dst, &w[v].raw, 8);
+        return;
+    }
+    VkDescriptorAddressInfoEXT ai{VK_STRUCTURE_TYPE_DESCRIPTOR_ADDRESS_INFO_EXT};
+    ai.address = addr;
+    ai.range = range;
+    VkDescriptorGetInfoEXT gi{VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT};
+    gi.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    gi.data.pUniformBuffer = &ai;
+    vkGetDescriptorEXT(dev.device, &gi, sz, dst);
+}
+
+struct SmallBufEntry {
+    VkDeviceAddress addr = 0;
+    uint64_t range = 0;
+    uint8_t raw[16]{};
+};
+static_assert(sizeof(SmallBufEntry) == 32);
+
+struct SbRawCache {
+    static constexpr size_t kSets = 1024;
+    alignas(64) SmallBufEntry sets[kSets][2]{};
+    uint8_t lru[kSets]{};
+};
+TLS_OBJECT(sb_raw_cache, SbRawCache)
+
+template <class Cache>
+inline void write_buf_db(Cache& cache, uint8_t* dst, VkDescriptorType type, VkDeviceAddress addr, VkDeviceSize range) {
+    const size_t sz = dev.db_sb_size;
+    if (!addr) {
+        copy_desc_small(dst, null_sb_raw, sz);
+        return;
+    }
+    if (sz > 16) {
+        VkDescriptorAddressInfoEXT ai{VK_STRUCTURE_TYPE_DESCRIPTOR_ADDRESS_INFO_EXT};
+        ai.address = addr;
+        ai.range = range;
+        VkDescriptorGetInfoEXT gi{VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT};
+        gi.type = type;
+        gi.data.pStorageBuffer = &ai;
+        vkGetDescriptorEXT(dev.device, &gi, sz, dst);
+        return;
+    }
+    uint64_t h = ((addr >> 4) ^ (range * 0x9E3779B97F4A7C15ull)) * 0xBF58476D1CE4E5B9ull;
+    h ^= h >> 29;
+    const size_t si = h & (Cache::kSets - 1);
+    SmallBufEntry* const w = cache.sets[si];
+    if (w[0].addr == addr && w[0].range == range) {
+        copy_desc_small(dst, w[0].raw, sz);
+        cache.lru[si] = 1;
+        return;
+    }
+    if (w[1].addr == addr && w[1].range == range) {
+        copy_desc_small(dst, w[1].raw, sz);
+        cache.lru[si] = 0;
+        return;
+    }
+    const uint8_t victim = cache.lru[si] & 1u;
+    SmallBufEntry& e = w[victim];
+    VkDescriptorAddressInfoEXT ai{VK_STRUCTURE_TYPE_DESCRIPTOR_ADDRESS_INFO_EXT};
+    ai.address = addr;
+    ai.range = range;
+    VkDescriptorGetInfoEXT gi{VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT};
+    gi.type = type;
+    gi.data.pStorageBuffer = &ai;
+    vkGetDescriptorEXT(dev.device, &gi, sz, e.raw);
+    e.addr = addr;
+    e.range = range;
+    cache.lru[si] = victim ^ 1u;
+    copy_desc_small(dst, e.raw, sz);
+}
+
+struct CisSmallEntry {
+    VkSampler samp = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    uint8_t raw[16]{};
+};
+static_assert(sizeof(CisSmallEntry) == 32);
+
+struct CisRawCache {
+    static constexpr size_t kSets = 1024;
+    uint64_t destroy_gen = ~0ull;
+    uint64_t samp_gen = ~0ull;
+    alignas(64) CisSmallEntry sets[kSets][2]{};
+    uint8_t lru[kSets]{};
+};
+TLS_OBJECT(cis_raw_cache, CisRawCache)
+
+inline void write_cis_db(CisRawCache& cache, uint8_t* dst, VkSampler samp, VkImageView view, uint64_t dgen, uint64_t sgen) {
+    const size_t sz = dev.db_cis_size;
+    if (sz > 16) {
+        const VkDescriptorImageInfo ii{samp, view, VK_IMAGE_LAYOUT_GENERAL};
+        VkDescriptorGetInfoEXT gi{VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT};
+        gi.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        gi.data.pCombinedImageSampler = &ii;
+        vkGetDescriptorEXT(dev.device, &gi, sz, dst);
+        return;
+    }
+    if (dgen != cache.destroy_gen || sgen != cache.samp_gen) {
+        std::memset(cache.sets, 0, sizeof cache.sets);
+        std::memset(cache.lru, 0, sizeof cache.lru);
+        cache.destroy_gen = dgen;
+        cache.samp_gen = sgen;
+    }
+    uint64_t h = ((uint64_t)(uintptr_t)view * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)(uintptr_t)samp * 0xBF58476D1CE4E5B9ull);
+    h ^= h >> 29;
+    const size_t si = h & (CisRawCache::kSets - 1);
+    CisSmallEntry* const w = cache.sets[si];
+    if (w[0].samp == samp && w[0].view == view) {
+        copy_desc_small(dst, w[0].raw, sz);
+        cache.lru[si] = 1;
+        return;
+    }
+    if (w[1].samp == samp && w[1].view == view) {
+        copy_desc_small(dst, w[1].raw, sz);
+        cache.lru[si] = 0;
+        return;
+    }
+    const uint8_t victim = cache.lru[si] & 1u;
+    CisSmallEntry& e = w[victim];
+    const VkDescriptorImageInfo ii{samp, view, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorGetInfoEXT gi{VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT};
+    gi.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    gi.data.pCombinedImageSampler = &ii;
+    vkGetDescriptorEXT(dev.device, &gi, sz, e.raw);
+    e.samp = samp;
+    e.view = view;
+    cache.lru[si] = victim ^ 1u;
+    copy_desc_small(dst, e.raw, sz);
+}
+
+inline void write_si_db(uint8_t* dst, VkImageView view) {
+    const size_t sz = dev.db_si_size;
+    if (!view) {
+        copy_desc_small(dst, null_si_raw, sz);
+        return;
+    }
+    const VkDescriptorImageInfo ii{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorGetInfoEXT gi{VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT};
+    gi.type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    gi.data.pStorageImage = &ii;
+    vkGetDescriptorEXT(dev.device, &gi, sz, dst);
+}
+
+inline void write_texel_db(uint8_t* dst, bool storage, const VkDescriptorAddressInfoEXT* info) {
+    const size_t sz = storage ? dev.db_stb_size : dev.db_utb_size;
+    if (!info) {
+        copy_desc_small(dst, storage ? null_stb_raw : null_utb_raw, sz);
+        return;
+    }
+    VkDescriptorGetInfoEXT gi{VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT};
+    gi.type = storage ? VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    if (storage) gi.data.pStorageTexelBuffer = info;
+    else gi.data.pUniformTexelBuffer = info;
+    vkGetDescriptorEXT(dev.device, &gi, sz, dst);
 }
 
 struct DescWriter {
@@ -4578,6 +5043,9 @@ struct DescWriter {
     struct UboEntry {
         uint32_t write_idx, buf_idx;
         uint8_t nvn_stage, slot, st_index;
+        uint32_t db_off;
+        VkDeviceAddress db_addr;
+        VkDeviceSize db_range;
     };
     std::vector<VkWriteDescriptorSet> writes;
     std::vector<VkDescriptorBufferInfo> bufs;
@@ -4585,14 +5053,21 @@ struct DescWriter {
     std::vector<VkBufferView> views;
     std::vector<DepthSample> depth_samples;   // (all sampled depth/stencil textures and their imgs[] slot)
     std::vector<UboEntry> ubo_entries;
+    std::vector<uint8_t> db_shadow;
+    const DbLayout* db_layout = nullptr;
     const Program* prog = nullptr;   // (the program they were built for: a dispatch builds its own over a draw's)
     uint64_t build_id = 0;
     bool ubo_delta_safe = false;
+    bool db_failed_sampler = false;
+    bool db_dirty = false;
     void reset() {
         writes.clear(), bufs.clear(), imgs.clear(), views.clear(), depth_samples.clear();
         ubo_entries.clear();
+        db_layout = nullptr;
         build_id = 0;
         ubo_delta_safe = false;
+        db_failed_sampler = false;
+        db_dirty = false;
     }
 };
 TLS_OBJECT(dw, DescWriter)
@@ -4918,6 +5393,19 @@ void build_descriptors(const NvnState& s, const Program& p) {
     dump_inputs().clear();
     // (longshot) how many of each the program has: its own, the same at every build. Counted once and kept with the program
     // (desc_counts): every build walked six lists a stage only for these three numbers
+    const bool use_db = dev.descriptor_buffer;
+    const DbLayout* const dbl = use_db ? db_layout_of(p.layout) : nullptr;
+    if (use_db && dbl) {
+        if (out.db_shadow.size() < dbl->size) out.db_shadow.resize(dbl->size);
+        out.db_layout = dbl;
+        out.db_dirty = true;
+    }
+    UbRawCache* const ub_cache = use_db ? &ub_raw_cache() : nullptr;
+    SbRawCache* const sb_cache = use_db ? &sb_raw_cache() : nullptr;
+    CisRawCache* const cis_cache = use_db ? &cis_raw_cache() : nullptr;
+    const bool is_compute = !p.stages.empty() && p.stages[0].vk_stage == VK_SHADER_STAGE_COMPUTE_BIT;
+    const bool need_writes = !use_db || dump_on();
+    const bool need_imgs = !use_db || is_compute || dump_on();
     size_t nbuf = 0, nimg = 0, nview = 0;
     const uint64_t kept = p.desc_counts.load(std::memory_order_relaxed);
     if (kept != ~0ull) {
@@ -4937,7 +5425,8 @@ void build_descriptors(const NvnState& s, const Program& p) {
             if (packed != ~0ull) p.desc_counts.store(packed, std::memory_order_relaxed);
         }
     }
-    out.bufs.reserve(nbuf), out.imgs.reserve(nimg), out.views.reserve(nview);   // (stable pointers below)
+    if (need_writes) out.bufs.reserve(nbuf), out.imgs.reserve(nimg), out.views.reserve(nview);   // (stable pointers below)
+    else if (need_imgs) out.imgs.reserve(nimg);
     FINE_N(FC_DESCS, (int64_t)(nbuf + nimg + nview));
     uint32_t binding = 0;
     auto write = [&](VkDescriptorType type, uint32_t count) {
@@ -4953,19 +5442,32 @@ void build_descriptors(const NvnState& s, const Program& p) {
         const Shader::Info& info = st.info;
         const int ns = st.nvn_stage;
         for (const auto& d : info.constant_buffer_descriptors) {
-            const uint32_t write_idx = (uint32_t)out.writes.size();
+            const uint32_t bi_idx = binding;
+            const uint32_t write_idx = need_writes ? (uint32_t)out.writes.size() : 0;
             VkWriteDescriptorSet w = write(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, d.count);
+            uint8_t* const db_base = (use_db && dbl && bi_idx < dbl->binding_offsets.size())
+                                         ? out.db_shadow.data() + dbl->binding_offsets[bi_idx] : nullptr;
             const size_t first = out.bufs.size();
             for (uint32_t k = 0; k < d.count; k++) {
                 const auto t0 = slow_desc_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-                const uint32_t buf_idx = (uint32_t)out.bufs.size();
-                out.bufs.push_back(uniform_range(s, st, d.index + k));
-                if (out.ubo_delta_safe && d.index + k >= 3)
-                    out.ubo_entries.push_back({write_idx, buf_idx, (uint8_t)ns, (uint8_t)(d.index + k), (uint8_t)si});
-                if (slow_desc_timing()) slow_descriptor(t0, "uniform buffer", d.index + k, out.bufs.back().range);
+                const uint32_t buf_idx = need_writes ? (uint32_t)out.bufs.size() : 0;
+                VkDeviceAddress daddr = 0;
+                const VkDescriptorBufferInfo uinfo = uniform_range(s, st, d.index + k, use_db ? &daddr : nullptr);
+                if (db_base) {
+                    write_ub_db(*ub_cache, db_base + (size_t)k * dev.db_ub_size, daddr, uinfo.range);
+                }
+                if (need_writes) out.bufs.push_back(uinfo);
+                if (out.ubo_delta_safe && d.index + k >= 3) {
+                    const uint32_t u_off = db_base ? (uint32_t)(dbl->binding_offsets[bi_idx] + (size_t)k * dev.db_ub_size) : 0u;
+                    out.ubo_entries.push_back({write_idx, buf_idx, (uint8_t)ns, (uint8_t)(d.index + k), (uint8_t)si,
+                                               u_off, daddr, uinfo.range});
+                }
+                if (slow_desc_timing()) slow_descriptor(t0, "uniform buffer", d.index + k, uinfo.range);
             }
-            w.pBufferInfo = &out.bufs[first];
-            out.writes.push_back(w);
+            if (need_writes) {
+                w.pBufferInfo = &out.bufs[first];
+                out.writes.push_back(w);
+            }
         }
         const int sm_mode = (!info.storage_buffers_descriptors.empty() && tex_desc_memo_mode != 0 && !dump_on() &&
                              !watch_prog() && !stats_frame_now())
@@ -4979,12 +5481,18 @@ void build_descriptors(const NvnState& s, const Program& p) {
         for (const auto& d : info.storage_buffers_descriptors) {
             FINE_SCOPE(FT_STORAGE);
             FINE_N(FC_SSBO_DESCS, d.count);
+            const uint32_t bi_idx = binding;
             VkWriteDescriptorSet w = write(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, d.count);
+            uint8_t* const db_base = (use_db && dbl && bi_idx < dbl->binding_offsets.size())
+                                         ? out.db_shadow.data() + dbl->binding_offsets[bi_idx] : nullptr;
             const size_t first = out.bufs.size();
             for (uint32_t k = 0; k < d.count; k++) {
                 const uint32_t off = Shader::SimTurfStorageOrig(d) + k * 16;
                 if (d.count == 1 && d.cbuf_index == 0 && d.cbuf_offset == 0xff0) {   // (EvilOOT, RX_VK_MISS_LOG)
-                    out.bufs.push_back(miss_binding(p.key));
+                    VkDeviceAddress ma = 0;
+                    const VkDescriptorBufferInfo mb = miss_binding(p.key, use_db ? &ma : nullptr);
+                    if (db_base) write_buf_db(*sb_cache, db_base + (size_t)k * dev.db_sb_size, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, ma, mb.range);
+                    if (need_writes) out.bufs.push_back(mb);
                     continue;
                 }
                 const bool sm_eligible =
@@ -5000,7 +5508,8 @@ void build_descriptors(const NvnState& s, const Program& p) {
                         size = stage_cbuf_word(s, st, d.cbuf_index, off + 8);
                     }
                     if (!addr) {
-                        out.bufs.push_back(sm_null);
+                        if (db_base) write_buf_db(*sb_cache, db_base + (size_t)k * dev.db_sb_size, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 0, VK_WHOLE_SIZE);
+                        if (need_writes) out.bufs.push_back(sm_null);
                         continue;
                     }
                     if (size != 0 && size <= (256ull << 20) &&
@@ -5010,7 +5519,9 @@ void build_descriptors(const NvnState& s, const Program& p) {
                         BufferRef cached_ref;
                         if (tex_desc_memo::ssbo_lookup(*sm_st, base, n, sm_stamp, cached_ref)) {
                             if (page_table_cover_wanted(base, false)) gp_table_cover(p.key, st, base, n, cached_ref);
-                            out.bufs.push_back({cached_ref.buffer, cached_ref.offset, n});
+                            if (db_base) write_buf_db(*sb_cache, db_base + (size_t)k * dev.db_sb_size, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                                      buf_dev_addr(cached_ref), n);
+                            if (need_writes) out.bufs.push_back({cached_ref.buffer, cached_ref.offset, n});
                             continue;
                         }
                     }
@@ -5029,7 +5540,9 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                  g.buffer ? "the private one" : "the game's own");
                     }
                     if (g.buffer) {
-                        out.bufs.push_back(g);
+                        if (db_base) write_buf_db(*sb_cache, db_base + (size_t)k * dev.db_sb_size, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                                  query_buf_addr(g.buffer) + g.offset, g.range);
+                        if (need_writes) out.bufs.push_back(g);
                         continue;
                     }
                 }
@@ -5233,11 +5746,17 @@ void build_descriptors(const NvnState& s, const Program& p) {
                              "%#llx%s", (unsigned long long)p.key, ns, (unsigned)d.cbuf_index, off,
                              (unsigned long long)addr, (unsigned long long)size, d.is_written ? " (written)" : "");
                 }
+                if (db_base) {
+                    write_buf_db(*sb_cache, db_base + (size_t)k * dev.db_sb_size, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                 b ? buf_dev_addr(b) : 0, b ? n : VK_WHOLE_SIZE);
+                }
                 const VkDescriptorBufferInfo actual_buf =
-                    b ? VkDescriptorBufferInfo{b.buffer, b.offset, n}
-                      : VkDescriptorBufferInfo{dev.null_descriptor ? VK_NULL_HANDLE : zero_buffer, 0,
-                                               dev.null_descriptor ? VK_WHOLE_SIZE : 16};
-                out.bufs.push_back(actual_buf);
+                    (need_writes || sm_mode == 2)
+                        ? (b ? VkDescriptorBufferInfo{b.buffer, b.offset, n}
+                             : VkDescriptorBufferInfo{dev.null_descriptor ? VK_NULL_HANDLE : zero_buffer, 0,
+                                                      dev.null_descriptor ? VK_WHOLE_SIZE : 16})
+                        : VkDescriptorBufferInfo{};
+                if (need_writes) out.bufs.push_back(actual_buf);
                 if (sm_mode != 0 && !d.is_written && !Shader::IsSimTurfStorage(d) &&
                     !(d.cbuf_index == 0 && d.cbuf_offset == 0x880 && d.count == 3) && !bare && !wide_n) {
                     if (sm_mode == 2) {
@@ -5302,12 +5821,18 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     if (slow_desc_timing()) slow_descriptor(t1, "stamp", base, n);
                 }
             }
-            w.pBufferInfo = &out.bufs[first];
-            out.writes.push_back(w);
+            if (need_writes) {
+                w.pBufferInfo = &out.bufs[first];
+                out.writes.push_back(w);
+            }
         }
         auto texel_views = [&](const auto& list, VkDescriptorType type, bool storage) {
             for (const auto& d : list) {
+                const uint32_t bi_idx = binding;
                 VkWriteDescriptorSet w = write(type, d.count);
+                uint8_t* const db_base = (use_db && dbl && bi_idx < dbl->binding_offsets.size())
+                                             ? out.db_shadow.data() + dbl->binding_offsets[bi_idx] : nullptr;
+                const size_t stride = storage ? dev.db_stb_size : dev.db_utb_size;
                 const size_t first = out.views.size();
                 for (uint32_t k = 0; k < d.count; k++) {
                     const uint32_t handle = handle_of(s, st, d, k);
@@ -5315,13 +5840,22 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     nvn_tex t;
                     nvn_view v;
                     bool has_view = false;
-                    VkBufferView bv = VK_NULL_HANDLE;
-                    if (handle && texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view))
-                        bv = texel_buffer_view(&t, has_view ? &v : nullptr, storage);
-                    out.views.push_back(bv);
+                    const bool ok_tex = handle && texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view);
+                    if (db_base) {
+                        VkDescriptorAddressInfoEXT tinfo{};
+                        const bool ok = ok_tex && texel_buffer_info(&t, has_view ? &v : nullptr, storage, &tinfo);
+                        write_texel_db(db_base + (size_t)k * stride, storage, ok ? &tinfo : nullptr);
+                    }
+                    if (need_writes) {
+                        VkBufferView bv = VK_NULL_HANDLE;
+                        if (ok_tex) bv = texel_buffer_view(&t, has_view ? &v : nullptr, storage);
+                        out.views.push_back(bv);
+                    }
                 }
-                w.pTexelBufferView = &out.views[first];
-                out.writes.push_back(w);
+                if (need_writes) {
+                    w.pTexelBufferView = &out.views[first];
+                    out.writes.push_back(w);
+                }
             }
         };
         texel_views(info.texture_buffer_descriptors, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, false);
@@ -5353,7 +5887,10 @@ void build_descriptors(const NvnState& s, const Program& p) {
         };
         for (const auto& d : info.texture_descriptors) {
             FINE_SCOPE(FT_TEX);
+            const uint32_t bi_idx = binding;
             VkWriteDescriptorSet w = write(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, d.count);
+            uint8_t* const db_base = (use_db && dbl && bi_idx < dbl->binding_offsets.size())
+                                         ? out.db_shadow.data() + dbl->binding_offsets[bi_idx] : nullptr;
             const size_t first = out.imgs.size();
             const VkImageViewType vt = view_type(d.type);
             // (Lichii bd0171f7) A handle table's array: the shader indexes it per pixel with an index it read itself (OoT's
@@ -5381,9 +5918,13 @@ void build_descriptors(const NvnState& s, const Program& p) {
                             if (hr.fp_dummy) desc_fp_dummy = true;
                         }
                         if (hr.sampled_tex) tm_sampled->push_back(hr.sampled_tex);
-                        if (hr.depth_tex) out.depth_samples.push_back({hr.depth_tex, out.imgs.size()});
+                        if (hr.depth_tex) out.depth_samples.push_back({hr.depth_tex, need_imgs ? out.imgs.size() : 0});
                         if (hr.nonzero_dummy) st_dummy_textures++;
-                        out.imgs.push_back(hr.img);
+                        if (db_base) {
+                            if (!hr.img.sampler) out.db_failed_sampler = true;
+                            else write_cis_db(*cis_cache, db_base + (size_t)k * dev.db_cis_size, hr.img.sampler, hr.img.imageView, tm_dgen, tm_sgen);
+                        }
+                        if (need_imgs) out.imgs.push_back(hr.img);
                         continue;
                     }
                     desc_fp_note(handle);
@@ -5395,11 +5936,12 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     upload_defer_ok = false;
                     const bool depth_img = raw_view && is_depth_texture(tex);
                     if (raw_view && tex && tex->gpu_written) tm_sampled->push_back(tex);
-                    if (depth_img) out.depth_samples.push_back({tex, out.imgs.size()});
+                    if (depth_img) out.depth_samples.push_back({tex, need_imgs ? out.imgs.size() : 0});
                     const VkImageView view = raw_view ? raw_view : (st_dummy_textures += handle != 0, dummies.view[(int)vt]);
                     const VkSampler samp = sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1);
-                    out.imgs.push_back(
-                        {samp, view, depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL});
+                    if (need_imgs)
+                        out.imgs.push_back(
+                            {samp, view, depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL});
                     const uint64_t r_now = registrations_generation();
                     const uint64_t d_now = texture_destroy_generation();
                     const uint64_t s_now = sampler_registrations_generation();
@@ -5408,13 +5950,19 @@ void build_descriptors(const NvnState& s, const Program& p) {
                         tm_reg = r_now, tm_sgen = s_now;
                         tex_desc_memo::sync_generations(*tm_st, tm_reg, tm_sgen, texture_slot_version);
                     }
+                    if (db_base) {
+                        if (!samp) out.db_failed_sampler = true;
+                        else write_cis_db(*cis_cache, db_base + (size_t)k * dev.db_cis_size, samp, view, tm_dgen, tm_sgen);
+                    }
                     if (handle != 0 && samp != VK_NULL_HANDLE && (raw_view != VK_NULL_HANDLE || tex == nullptr)) {
                         tex_desc_memo::store(*tm_st, handle, vt, d.is_depth, tm_defer, samp, raw_view, tex, depth_img,
                                              tm_dgen, texture_slot_version((int)(handle & 0xFFFFF)), tm_epoch);
                     }
                 }
-                w.pImageInfo = &out.imgs[first];
-                out.writes.push_back(w);
+                if (need_writes) {
+                    w.pImageInfo = &out.imgs[first];
+                    out.writes.push_back(w);
+                }
                 continue;
             }
             uint32_t prev_handle = 0;
@@ -5516,13 +6064,18 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 const VkImageView raw_view = view;
                 const bool depth_img = view && is_depth_texture(tex);
                 if (view && tex && tex->gpu_written) draw_sampled().push_back(tex);
-                if (depth_img) out.depth_samples.push_back({tex, out.imgs.size()});
+                if (depth_img) out.depth_samples.push_back({tex, need_imgs ? out.imgs.size() : 0});
                 if (!view) view = dummies.view[(int)vt], st_dummy_textures += handle != 0;
                 // (an image of one level: no anisotropy of the row's, sampler_make)
                 const VkSampler samp = sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1);
                 const VkDescriptorImageInfo actual_img{samp, view,
                     depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
-                out.imgs.push_back(actual_img);
+                if (db_base) {
+                    if (!samp) out.db_failed_sampler = true;
+                    else write_cis_db(*cis_cache, db_base + (size_t)k * dev.db_cis_size, samp, view,
+                                      texture_destroy_generation(), sampler_registrations_generation());
+                }
+                if (need_imgs) out.imgs.push_back(actual_img);
                 if (tm_mode == 2 && !is_table) {
                     tex_desc_checks++;
                     const bool touch_expected = peek_res.hit && peek_res.tex && peek_res.tex_epoch != tm_epoch;
@@ -5566,11 +6119,16 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     }
                 }
             }
-            w.pImageInfo = &out.imgs[first];
-            out.writes.push_back(w);
+            if (need_writes) {
+                w.pImageInfo = &out.imgs[first];
+                out.writes.push_back(w);
+            }
         }
         for (const auto& d : info.image_descriptors) {
+            const uint32_t bi_idx = binding;
             VkWriteDescriptorSet w = write(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, d.count);
+            uint8_t* const db_base = (use_db && dbl && bi_idx < dbl->binding_offsets.size())
+                                         ? out.db_shadow.data() + dbl->binding_offsets[bi_idx] : nullptr;
             const size_t first = out.imgs.size();
             const VkImageViewType vt = view_type(d.type);
             for (uint32_t k = 0; k < d.count; k++) {
@@ -5600,20 +6158,35 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 if (view && tex && d.is_written && (dump_on() || probe_on())) dump_written().push_back({tex, level});
                 if (dump_on()) dump_input(d.is_written ? 'W' : 'R', (uint32_t)out.imgs.size(), handle, view ? tex : nullptr);
                 if (!view && !dev.null_descriptor) view = dummies.view[(int)vt];
-                out.imgs.push_back({VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL});
+                if (db_base) write_si_db(db_base + (size_t)k * dev.db_si_size, view);
+                if (need_imgs) out.imgs.push_back({VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL});
             }
-            w.pImageInfo = &out.imgs[first];
-            out.writes.push_back(w);
+            if (need_writes) {
+                w.pImageInfo = &out.imgs[first];
+                out.writes.push_back(w);
+            }
         }
     }
 }
 
 void update_ubo_descriptors(const NvnState& s, const Program& p, std::vector<uint32_t>& dirty_writes) {
     DescWriter& wr = dw();
-    for (const DescWriter::UboEntry& e : wr.ubo_entries) {
+    const bool use_db = dev.descriptor_buffer && wr.db_layout;
+    UbRawCache* const ub_cache = use_db ? &ub_raw_cache() : nullptr;
+    for (DescWriter::UboEntry& e : wr.ubo_entries) {
         const auto t0 = slow_desc_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-        const VkDescriptorBufferInfo bi = uniform_range(s, p.stages[e.st_index], e.slot);
+        VkDeviceAddress daddr = 0;
+        const VkDescriptorBufferInfo bi = uniform_range(s, p.stages[e.st_index], e.slot, use_db ? &daddr : nullptr);
         if (slow_desc_timing()) slow_descriptor(t0, "uniform buffer", e.slot, bi.range);
+        if (use_db) {
+            if (daddr != e.db_addr || bi.range != e.db_range) {
+                e.db_addr = daddr;
+                e.db_range = bi.range;
+                write_ub_db(*ub_cache, wr.db_shadow.data() + e.db_off, daddr, bi.range);
+                wr.db_dirty = true;
+            }
+            if (wr.bufs.empty()) continue;
+        }
         VkDescriptorBufferInfo& cur_bi = wr.bufs[e.buf_idx];
         if (bi.buffer != cur_bi.buffer || bi.offset != cur_bi.offset || bi.range != cur_bi.range) {
             cur_bi = bi;
@@ -5781,8 +6354,20 @@ std::atomic<bool> st_left_workers{false};
 void prepare_left_workers_note() { st_left_workers.store(true); }
 bool prepare_left_workers() { return st_left_workers.load(); }
 void draw_skip_report(double frames) { skip_report_impl(frames), fine_report(frames); }
+struct DbBound {
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    uint64_t build_id = 0;
+    VkDeviceAddress db_addr = 0;
+    VkDeviceSize set_off = 0;
+};
+TLS_OBJECT(db_bound, std::array<DbBound, 2>)   // [0] graphics, [1] compute
+thread_local VkDeviceAddress db_addr_bound = 0;
+
 void descriptors_disturbed() {
     pushed()[0].cmd = pushed()[1].cmd = VK_NULL_HANDLE;
+    db_bound()[0].cmd = db_bound()[1].cmd = VK_NULL_HANDLE;
+    db_addr_bound = 0;
 }
 bool stream_holds(const uint8_t* base, uint64_t at, uint64_t n) {
     return cur && cur->mapped == base && n && at + n >= at && at + n <= cur->used;
@@ -5791,11 +6376,48 @@ bool mesh_args_ready();             // (below: the task programs' firsts)
 extern uint64_t mesh_args_address;
 namespace {
 
+bool bind_descriptors_db(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program& p, DescWriter& wr) {
+    if (wr.db_failed_sampler) return false;
+    if (!wr.db_layout || wr.db_layout->size == 0) return true;
+    DbBound& db_ps = db_bound()[bp == VK_PIPELINE_BIND_POINT_COMPUTE];
+    static const bool whole = env_on("RX_VK_PUSH_ALL");
+    if (!whole && !wr.db_dirty && db_ps.cmd == cmd && db_ps.layout == p.layout && db_ps.build_id == wr.build_id &&
+        db_addr_bound == db_ps.db_addr && db_ps.db_addr == cur->db_addr) {
+        FINE_N(FC_PUSH_NONE, 1);
+        return true;
+    }
+    const uint64_t set_off = db_alloc(wr.db_layout->size, dev.db_offset_align);
+    if (set_off == UINT64_MAX) return false;
+    std::memcpy(cur->db_mapped + set_off, wr.db_shadow.data(), wr.db_layout->size);
+    wr.db_dirty = false;
+    if (g_fine) {
+        fine_n[FC_PUSH_DELTA]++;
+        fine_n[FC_PUSH_WRITES] += (int64_t)wr.db_layout->binding_offsets.size();
+    }
+    {
+        FINE_SCOPE(FT_PUSHCALL);
+        if (db_addr_bound != cur->db_addr) {
+            VkDescriptorBufferBindingInfoEXT binfo{VK_STRUCTURE_TYPE_DESCRIPTOR_BUFFER_BINDING_INFO_EXT};
+            binfo.address = cur->db_addr;
+            binfo.usage = VK_BUFFER_USAGE_RESOURCE_DESCRIPTOR_BUFFER_BIT_EXT |
+                          VK_BUFFER_USAGE_SAMPLER_DESCRIPTOR_BUFFER_BIT_EXT;
+            vkCmdBindDescriptorBuffersEXT(cmd, 1, &binfo);
+            db_addr_bound = cur->db_addr;
+        }
+        const uint32_t zero_idx = 0;
+        const VkDeviceSize off_sz = set_off;
+        vkCmdSetDescriptorBufferOffsetsEXT(cmd, bp, p.layout, 0, 1, &zero_idx, &off_sz);
+    }
+    db_ps = {cmd, p.layout, wr.build_id, cur->db_addr, set_off};
+    return true;
+}
+
 bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program& p) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("bind_descriptors");
 #endif
     DescWriter& wr = dw();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: build_descriptors resets it in place)
+    if (dev.descriptor_buffer) return bind_descriptors_db(cmd, bp, p, wr);
     if (wr.writes.empty()) return true;
     // A failed sampler is retryable, but cannot be published to either descriptor path.
     // Check the entire array before updating the pushed-state cache or allocating a set.
@@ -5904,6 +6526,7 @@ bool bind_descriptors_ubo_delta(VkCommandBuffer cmd, VkPipelineBindPoint bp, con
     HT_SCOPE_DRAW("bind_descriptors");
 #endif
     DescWriter& wr = dw();
+    if (dev.descriptor_buffer) return bind_descriptors_db(cmd, bp, p, wr);
     if (wr.writes.empty()) return true;
     Pushed& ps = pushed()[bp == VK_PIPELINE_BIND_POINT_COMPUTE];
     static const bool whole = env_on("RX_VK_PUSH_ALL");
@@ -6469,6 +7092,7 @@ struct CmdBound {
     /// clear): the next draw binds its pipeline, vertex streams and descriptors and sets its dynamic state again
     void reset_keeping_index() {
         dyn_valid = false, desc.valid = false, vb_valid = false, pipeline = VK_NULL_HANDLE;
+        db_addr_bound = 0;
         vertex_set.on = false;   // (the next draw binds its vertex streams again, as vb_valid above asks)
     }
     /// A new command buffer, or commands recorded by something else that may have bound anything (an upscaler's stand-in):
@@ -7158,6 +7782,12 @@ void draw_flush_recording(int slot) {
         const RecordingRes::Stream& s = r.streams[i];
         if (s.alloc) flush_mapped(s.alloc, i < r.si ? s.size : r.used);
     }
+    if (dev.descriptor_buffer) {
+        for (size_t i = 0; i <= r.dbi && i < r.dbufs.size(); i++) {
+            const RecordingRes::DescBuf& db = r.dbufs[i];
+            if (db.alloc) flush_mapped(db.alloc, i < r.dbi ? db.size : r.db_used);
+        }
+    }
 }
 
 namespace {
@@ -7213,45 +7843,64 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     if ((size_t)slot >= res.size()) res.resize((size_t)slot + 1);
     RecordingRes& r = res[slot];
     sim_turf_begin_recording(r);
-    if (!r.pool) {
-        r.pool_shift = pool_shift_first();
-        r.pool = make_pool(r.pool_shift);
-    } else {
-        {
-            rec::OwnSlot own;   // (RX_VK_RECORDER_OWN: the slot's own pools, vk_recorder.h; begin_recording's slot_begin)
-            vkResetDescriptorPool(dev.device, r.pool, 0);
-            for (VkDescriptorPool p : r.extra) vkDestroyDescriptorPool(dev.device, p, nullptr);
-            // (the last recording of the slot ran out of a pool smaller than whole: the slot's pool is made whole now)
-            if (!r.extra.empty() && r.pool_shift > 0) {
-                if (const VkDescriptorPool whole = make_pool(0)) {
-                    vkDestroyDescriptorPool(dev.device, r.pool, nullptr);
-                    r.pool = whole, r.pool_shift = 0;
-                    pools_grown.fetch_add(1, std::memory_order_relaxed);
+    if (!dev.descriptor_buffer) {
+        if (!r.pool) {
+            r.pool_shift = pool_shift_first();
+            r.pool = make_pool(r.pool_shift);
+        } else {
+            {
+                rec::OwnSlot own;   // (RX_VK_RECORDER_OWN: the slot's own pools, vk_recorder.h; begin_recording's slot_begin)
+                vkResetDescriptorPool(dev.device, r.pool, 0);
+                for (VkDescriptorPool p : r.extra) vkDestroyDescriptorPool(dev.device, p, nullptr);
+                // (the last recording of the slot ran out of a pool smaller than whole: the slot's pool is made whole now)
+                if (!r.extra.empty() && r.pool_shift > 0) {
+                    if (const VkDescriptorPool whole = make_pool(0)) {
+                        vkDestroyDescriptorPool(dev.device, r.pool, nullptr);
+                        r.pool = whole, r.pool_shift = 0;
+                        pools_grown.fetch_add(1, std::memory_order_relaxed);
+                    }
                 }
+            }
+            r.extra.clear();
+        }
+    } else {
+        if (r.dbufs.size() > 1) {
+            if (r.dbi > 0) r.db_idle = 0;
+            else if (++r.db_idle >= 120) {
+                for (size_t i = 1; i < r.dbufs.size(); i++) destroy_buffer(r.dbufs[i].buffer, r.dbufs[i].alloc);
+                r.dbufs.resize(1);
             }
         }
-        r.extra.clear();
-        // (the streams the last recording of the slot grew into: given back after 120 recordings that stayed in the first, the
-        // slot's last one being done (recording_wait))
-        if (r.streams.size() > 1) {
-            if (r.si > 0) r.idle = 0;
-            else if (++r.idle >= 120) {
-                for (size_t i = 1; i < r.streams.size(); i++) {
-                    stream_extra -= r.streams[i].size;
-                    destroy_buffer(r.streams[i].buffer, r.streams[i].alloc);
-                }
-                r.streams.resize(1);
+        if (r.dbufs.empty()) db_insert(r, 0, RecordingRes::kDescBufChunk);
+        if (!r.dbufs.empty()) {
+            const RecordingRes::DescBuf& db = r.dbufs[0];
+            r.dbi = 0, r.dbuf = db.buffer, r.dbuf_alloc = db.alloc, r.db_mapped = db.mapped, r.db_size = db.size, r.db_addr = db.address;
+        } else {
+            r.dbi = 0, r.dbuf = VK_NULL_HANDLE, r.dbuf_alloc = nullptr, r.db_mapped = nullptr, r.db_size = 0, r.db_addr = 0;
+        }
+    }
+    // (the streams the last recording of the slot grew into: given back after 120 recordings that stayed in the first, the
+    // slot's last one being done (recording_wait))
+    if (r.streams.size() > 1) {
+        if (r.si > 0) r.idle = 0;
+        else if (++r.idle >= 120) {
+            for (size_t i = 1; i < r.streams.size(); i++) {
+                stream_extra -= r.streams[i].size;
+                destroy_buffer(r.streams[i].buffer, r.streams[i].alloc);
             }
+            r.streams.resize(1);
         }
     }
     if (r.streams.empty()) stream_insert(r, 0, kStream);
     if (!r.streams.empty()) {
         const RecordingRes::Stream& s = r.streams[0];
-        r.si = 0, r.stream = s.buffer, r.stream_alloc = s.alloc, r.mapped = s.mapped, r.size = s.size;
+        r.si = 0, r.stream = s.buffer, r.stream_alloc = s.alloc, r.mapped = s.mapped, r.size = s.size, r.stream_addr = s.address;
     } else {
-        r.si = 0, r.stream = VK_NULL_HANDLE, r.stream_alloc = nullptr, r.mapped = nullptr, r.size = 0;
+        r.si = 0, r.stream = VK_NULL_HANDLE, r.stream_alloc = nullptr, r.mapped = nullptr, r.size = 0, r.stream_addr = 0;
     }
     if (r.before + r.used > stream_peak.load(std::memory_order_relaxed)) stream_peak.store(r.before + r.used, std::memory_order_relaxed);
+    if (dev.descriptor_buffer && r.db_before + r.db_used > db_peak.load(std::memory_order_relaxed))
+        db_peak.store(r.db_before + r.db_used, std::memory_order_relaxed);
     static int64_t begun;
     static std::atomic<size_t> c1_peak{0};   // (the most c1 stages a recording uploaded: c1_at's size before its reset)
     if (r.c1_at.size() > c1_peak.load(std::memory_order_relaxed)) c1_peak.store(r.c1_at.size(), std::memory_order_relaxed);
@@ -7262,15 +7911,16 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     r.pool_sets = 0;
     for (uint32_t& n : r.pool_descs) n = 0;
     if (++begun % 3000 == 0)
-        logf("vk: the recording streams: %zu of %llu MB, the most one held %llu KB; %llu made on demand (%llu MB kept now); "
+        logf("vk: the recording streams: %zu of %llu MB, the most one held %llu KB (desc bufs peak %llu KB); %llu made on demand (%llu MB kept now); "
              "c1 stages: at most %zu a recording; %llu descriptor pools made when a recording's own ran out (%llu slots' pools made "
              "whole); a recording's pool took at most %u sets (ub %u, sb %u, cis %u, si %u, utb %u, stb %u)", res.size(),
              (unsigned long long)(kStream >> 20), (unsigned long long)(stream_peak.load(std::memory_order_relaxed) >> 10),
+             (unsigned long long)(db_peak.load(std::memory_order_relaxed) >> 10),
              (unsigned long long)stream_grown.load(), (unsigned long long)(stream_extra.load() >> 20),
              c1_peak.load(std::memory_order_relaxed), (unsigned long long)pools_extra.load(std::memory_order_relaxed),
              (unsigned long long)pools_grown.load(std::memory_order_relaxed), sets_peak.load(), descs_peak[0].load(), descs_peak[1].load(), descs_peak[2].load(), descs_peak[3].load(),
              descs_peak[4].load(), descs_peak[5].load());
-    r.used = 0, r.before = 0;
+    r.used = 0, r.db_used = 0, r.before = 0, r.db_before = 0;
     r.c1_at.reset();   // (its array kept: emptied at every recording's start, it fills again to about the same size)
     static std::atomic<uint64_t> ub_snap_epochs{0};   // (every recording a number of its own: ub_snap_slot gives out only its copies)
     r.ub_snap_epoch = ++ub_snap_epochs;   // (the uniform copies of the slot's last recording are no longer given out)
@@ -7289,10 +7939,15 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
         for (BankCache& c : row) c = BankCache{}, c.at = UINT64_MAX;
     if (!zero_buffer) {
         void* mapped = nullptr;
-        create_buffer(65536, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                                 VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, zero_buffer, zero_alloc, &mapped);
+        create_buffer(65536,
+                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                          VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
+                          (dev.vk12.bufferDeviceAddress ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0),
+                      true, zero_buffer, zero_alloc, &mapped);
         if (mapped) std::memset(mapped, 0, 65536);
+        zero_address = query_buf_addr(zero_buffer);
         make_dummies();
+        if (dev.descriptor_buffer) init_null_db_descriptors();
     }
 }
 
@@ -9238,6 +9893,7 @@ bool fallback_compute_pipelines(Program& p) {
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage = si;
         ci.layout = p.layout;
+        if (dev.descriptor_buffer) ci.flags |= VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
         if (dev.task_mesh_fallback || env_on("RX_VK_NOOPT"))
             ci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
         if (const VkResult r = cached_compute(&ci, &made[i]); r != VK_SUCCESS) {
@@ -10220,7 +10876,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                            (cb.desc.bind == s.bind_gen || (desc_delta_on() && desc_stages_match(cb.desc, s, p, false))) &&
                            cb.desc.ub == ub_gen && cb.desc.dgen == dgen &&
                            (slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen) &&
-                           (!p.fallback || dw().prog == &p);
+                           (!p.fallback || dw().prog == &p) &&
+                           (!dev.descriptor_buffer || (db_bound()[0].cmd == cmd && db_bound()[0].db_addr == cur->db_addr));
     const bool ubo_delta = !same_desc && desc_delta_on() && !no_reuse && !early_rebind &&
                            !prev_depth_fb && !may_depth_fb && cb.desc.valid && cb.desc.prog == &p &&
                            cb.desc.dgen == dgen &&
@@ -10248,7 +10905,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         ub_prog_key = p.key;   // (the Grass distance row: uniform_range)
         build_descriptors(s, p);   // (textures first used here are uploaded by the recording's upload command buffer)
         ub_prog_key = 0;
-        FINE_N(FC_WRITES, (int64_t)dw().writes.size());
+        FINE_N(FC_WRITES, dev.descriptor_buffer ? (dw().db_layout ? (int64_t)dw().db_layout->binding_offsets.size() : 0)
+                                               : (int64_t)dw().writes.size());
         static std::string last_logged;
         if (dump_on()) {
             char head[256];
@@ -10296,7 +10954,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                              ps.depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
         at.depth_layout = depth_attachment_layout((samples & (1u << 8)) != 0, (writes & (1u << 8)) != 0, open_ro);
         depth_fb = at.depth_layout == VK_IMAGE_LAYOUT_GENERAL;
-        if (depth_fb) {
+        if (depth_fb && !dev.descriptor_buffer) {
             for (const auto& ds : dw().depth_samples)
                 if (ds.tex == at.depth) dw().imgs[ds.img_index].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         }
@@ -14230,7 +14888,7 @@ BufferRef stream_copy(const void* src, uint64_t n) {
     const uint64_t at = stream_alloc(n, align);
     if (at == UINT64_MAX) return {};
     std::memcpy(cur->mapped + at, src, n);
-    return {cur->stream, at, n, 0};
+    return {cur->stream, at, n, cur->stream_addr ? cur->stream_addr + at : 0};
 }
 
 UniformUpload uniform_upload(uint64_t size) {
@@ -14238,7 +14896,7 @@ UniformUpload uniform_upload(uint64_t size) {
     const uint64_t align = std::max<uint64_t>(256, dev.props.limits.minUniformBufferOffsetAlignment);
     const uint64_t at = stream_alloc(size, align);
     if (at == UINT64_MAX) return {};
-    return {{cur->stream, at, size, 0}, cur->mapped + at, cur->stream_alloc};
+    return {{cur->stream, at, size, cur->stream_addr ? cur->stream_addr + at : 0}, cur->mapped + at, cur->stream_alloc};
 }
 
 bool note_key_holds(const Program& p, const PipeNote& n) { return note_key_check(p, n); }   // (vk_pipelines.h)

@@ -5486,6 +5486,33 @@ VkBufferView texel_buffer_view(const nvn_tex* t, const nvn_view* v, bool storage
     return view;
 }
 
+bool texel_buffer_info(const nvn_tex* t, const nvn_view* v, bool storage, VkDescriptorAddressInfoEXT* out) {
+    if (!t || !t->gpu || !out) return false;
+    const int nf = view_nvn_format(t, v);
+    const VkFormat f = vk_format(nf).format;
+    if (f == VK_FORMAT_UNDEFINED) return false;
+    if (!(format_props(f).bufferFeatures & (storage ? VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT : VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT)))
+        return false;
+    int bw = 1, bh = 1;
+    const int bpb = nvn_block_size(nf, &bw, &bh);
+    if (bpb <= 0) return false;
+    const uint64_t size = (uint64_t)std::max(1u, t->d.width) * bpb;
+    if (storage) texture_gpu_wrote(t->gpu, size);
+    const BufferRef b = gpu_buffer(t->gpu, size);
+    if (!b || b.offset % std::max<uint64_t>(dev.props.limits.minTexelBufferOffsetAlignment, 1)) return false;
+    const uint64_t range = std::min<uint64_t>(size, (uint64_t)dev.props.limits.maxTexelBufferElements * bpb);
+    if (!range) return false;
+    VkDeviceAddress addr = b.address;
+    if (!addr && b.buffer && dev.vk12.bufferDeviceAddress) {
+        VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+        da.buffer = b.buffer;
+        if (const VkDeviceAddress base = vkGetBufferDeviceAddress(dev.device, &da)) addr = base + b.offset;
+    }
+    if (!addr) return false;
+    *out = {VK_STRUCTURE_TYPE_DESCRIPTOR_ADDRESS_INFO_EXT, nullptr, addr, range, f};
+    return true;
+}
+
 // ---- (longshot) VRAM compacted (on by default since the hold lets go of the dead render targets first and of long-unused
 // textures only; RX_VK_COMPACT=0: off, as before) ----
 // An evicted texture's memory stays inside its 128 MB block, and the driver counts the block whole: after some play 0.6 to

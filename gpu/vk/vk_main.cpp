@@ -530,7 +530,12 @@ bool create_device() {
     dlss_device_extensions(want, exts);   // (longshot: NVIDIA DLSS's, vk_dlss.cpp)
     dlss_fg_device_extensions(want, exts);   // (longshot: NVIDIA DLSS Frame Generation's through NGX, asked of NGX)
     bool fsr_descriptor_buffer = false;   // (longshot, linux: only with a Vulkan FSR 4 library beside the game, vk_fsr4.cpp)
-    if (fsr4_wants_descriptor_buffer()) optional(VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME, fsr_descriptor_buffer);
+    const char* const db_env = getenv("RX_VK_DESC_BUFFER");
+    const bool db_wanted = !(db_env && env_value_off(db_env));
+    bool has_descriptor_buffer = false;
+    if (fsr4_wants_descriptor_buffer() || db_wanted)
+        optional(VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME, has_descriptor_buffer);
+    if (fsr4_wants_descriptor_buffer()) fsr_descriptor_buffer = has_descriptor_buffer;
     xess_device_extensions(want, exts);   // (longshot: Intel XeSS's, when its library is there and the instance took its own)
     reflex_device_extensions(want, exts);   // (longshot: NVIDIA Reflex's, vk_reflex.cpp)
     dlssg_layer_device_extensions(want, exts);   // (longshot: present timing for Longshot's layer under Streamline, vk_dlssg_layer.cpp)
@@ -651,7 +656,7 @@ bool create_device() {
     VkPhysicalDeviceShaderAtomicFloatFeaturesEXT afloat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
     if (atomic_float) *tail = &afloat, tail = &afloat.pNext;
     VkPhysicalDeviceDescriptorBufferFeaturesEXT descriptor_buffer{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_FEATURES_EXT};
-    if (fsr_descriptor_buffer) *tail = &descriptor_buffer, tail = &descriptor_buffer.pNext;
+    if (has_descriptor_buffer) *tail = &descriptor_buffer, tail = &descriptor_buffer.pNext;
     reflex_device_features(tail);   // (present ids, when NVIDIA Reflex's extensions are there)
     dlssg_layer_device_features(tail);   // (longshot: present timing's, when its extensions were added)
     VkPhysicalDevicePresentIdFeaturesKHR present_id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};
@@ -1110,6 +1115,42 @@ bool create_device() {
         p2.pNext = &vp;
         vkGetPhysicalDeviceProperties2(dev.physical, &p2);
         dev.max_vertex_divisor = vp.maxVertexAttribDivisor;
+    }
+    if (has_descriptor_buffer) {
+        VkPhysicalDeviceDescriptorBufferPropertiesEXT dbp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_PROPERTIES_EXT};
+        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        p2.pNext = &dbp;
+        vkGetPhysicalDeviceProperties2(dev.physical, &p2);
+        const bool align_pow2 = dbp.descriptorBufferOffsetAlignment > 0 &&
+                                (dbp.descriptorBufferOffsetAlignment & (dbp.descriptorBufferOffsetAlignment - 1)) == 0;
+        const bool sizes_ok = dbp.uniformBufferDescriptorSize > 0 && dbp.uniformBufferDescriptorSize <= 64 &&
+                              dbp.storageBufferDescriptorSize > 0 && dbp.storageBufferDescriptorSize <= 64 &&
+                              dbp.combinedImageSamplerDescriptorSize > 0 && dbp.combinedImageSamplerDescriptorSize <= 64 &&
+                              dbp.storageImageDescriptorSize > 0 && dbp.storageImageDescriptorSize <= 64 &&
+                              dbp.uniformTexelBufferDescriptorSize > 0 && dbp.uniformTexelBufferDescriptorSize <= 64 &&
+                              dbp.storageTexelBufferDescriptorSize > 0 && dbp.storageTexelBufferDescriptorSize <= 64;
+        const bool fns_ok = vkx::vkGetDescriptorSetLayoutSizeEXT && vkx::vkGetDescriptorSetLayoutBindingOffsetEXT &&
+                            vkx::vkGetDescriptorEXT && vkx::vkCmdBindDescriptorBuffersEXT && vkx::vkCmdSetDescriptorBufferOffsetsEXT;
+        if (db_wanted && descriptor_buffer.descriptorBuffer && dev.vk12.bufferDeviceAddress &&
+            descriptor_buffer.descriptorBufferImageLayoutIgnored == VK_TRUE && dbp.maxResourceDescriptorBufferBindings >= 1 &&
+            dbp.maxSamplerDescriptorBufferBindings >= 1 && align_pow2 && sizes_ok && fns_ok) {
+            dev.descriptor_buffer = true;
+            dev.db_offset_align = dbp.descriptorBufferOffsetAlignment;
+            dev.db_ub_size = dbp.uniformBufferDescriptorSize;
+            dev.db_sb_size = dbp.storageBufferDescriptorSize;
+            dev.db_cis_size = dbp.combinedImageSamplerDescriptorSize;
+            dev.db_si_size = dbp.storageImageDescriptorSize;
+            dev.db_utb_size = dbp.uniformTexelBufferDescriptorSize;
+            dev.db_stb_size = dbp.storageTexelBufferDescriptorSize;
+        }
+        logf("vk: descriptor buffers %s (align %#llx, ub %zu sb %zu cis %zu si %zu utb %zu stb %zu)",
+             dev.descriptor_buffer ? "on" : !db_wanted ? "off (RX_VK_DESC_BUFFER=0)"
+                 : !descriptor_buffer.descriptorBufferImageLayoutIgnored ? "off (no imageLayoutIgnored)" : "off (unsupported)",
+             (unsigned long long)dbp.descriptorBufferOffsetAlignment, dbp.uniformBufferDescriptorSize,
+             dbp.storageBufferDescriptorSize, dbp.combinedImageSamplerDescriptorSize, dbp.storageImageDescriptorSize,
+             dbp.uniformTexelBufferDescriptorSize, dbp.storageTexelBufferDescriptorSize);
+    } else {
+        logf("vk: descriptor buffers off (%s)", db_wanted ? "no VK_EXT_descriptor_buffer" : "RX_VK_DESC_BUFFER=0");
     }
     return true;
 }

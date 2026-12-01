@@ -87,7 +87,7 @@ void logf(const char* fmt, ...);        // (vk_main.cpp)
     A(vkCmdClearColorImage) A(vkCmdClearDepthStencilImage) A(vkCmdClearAttachments) V(vkCmdFillBuffer) A(vkCmdUpdateBuffer)          \
     V(vkCmdBeginQuery) V(vkCmdEndQuery)                                                                                            \
     V(vkCmdBindPipeline) A(vkCmdBindDescriptorSets) V(vkCmdBindIndexBuffer) A(vkCmdBindVertexBuffers2) A(vkCmdPushConstants)        \
-    A(vkCmdPushDescriptorSetKHR)                                                                                                   \
+    A(vkCmdPushDescriptorSetKHR) A(vkCmdBindDescriptorBuffersEXT) A(vkCmdSetDescriptorBufferOffsetsEXT)                             \
     A(vkCmdSetViewport) A(vkCmdSetScissor) A(vkCmdSetViewportWithCount) A(vkCmdSetScissorWithCount) A(vkCmdSetBlendConstants)       \
     V(vkCmdSetStencilReference) V(vkCmdSetStencilCompareMask) V(vkCmdSetStencilWriteMask) V(vkCmdSetStencilOp) V(vkCmdSetDepthBias) \
     V(vkCmdSetDepthBiasEnable) V(vkCmdSetLineWidth) V(vkCmdSetDepthBoundsTestEnable) V(vkCmdSetCullMode) V(vkCmdSetFrontFace)       \
@@ -1520,6 +1520,38 @@ RX_REC_PACKER void pk_vkCmdPushDescriptorSetKHR(VkCommandBuffer cb, VkPipelineBi
            [&] { ::vkx::vkCmdPushDescriptorSetKHR(cb, bp, layout, set, n, w); });
 }
 inline constexpr auto& rx_vkCmdPushDescriptorSetKHR = Route<::vkx::vkCmdPushDescriptorSetKHR, pk_vkCmdPushDescriptorSetKHR>::call;
+
+RX_REC_PACKER void pk_vkCmdBindDescriptorBuffersEXT(VkCommandBuffer cb, uint32_t bufferCount,
+                                                    const VkDescriptorBufferBindingInfoEXT* pBindingInfos) {
+    for (uint32_t i = 0; i < bufferCount; i++)
+        if (pBindingInfos[i].pNext) return fallback([&] { ::vkx::vkCmdBindDescriptorBuffersEXT(cb, bufferCount, pBindingInfos); });
+    Enc e;
+    const VkDescriptorBufferBindingInfoEXT* c = e.dup(pBindingInfos, bufferCount);
+    e.emit(OP_vkCmdBindDescriptorBuffersEXT,
+           [=] { ::vkx::vkCmdBindDescriptorBuffersEXT(cb, bufferCount, c); },
+           [&] { ::vkx::vkCmdBindDescriptorBuffersEXT(cb, bufferCount, pBindingInfos); });
+}
+inline constexpr auto& rx_vkCmdBindDescriptorBuffersEXT = Route<::vkx::vkCmdBindDescriptorBuffersEXT, pk_vkCmdBindDescriptorBuffersEXT>::call;
+
+RX_REC_PACKER void pk_vkCmdSetDescriptorBufferOffsetsEXT(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout layout,
+                                                         uint32_t firstSet, uint32_t setCount, const uint32_t* pBufferIndices,
+                                                         const VkDeviceSize* pOffsets) {
+    Enc e;
+    if (setCount == 1) {
+        const uint32_t i0 = pBufferIndices[0];
+        const VkDeviceSize o0 = pOffsets[0];
+        e.emit(OP_vkCmdSetDescriptorBufferOffsetsEXT,
+               [=] { ::vkx::vkCmdSetDescriptorBufferOffsetsEXT(cb, bp, layout, firstSet, 1, &i0, &o0); },
+               [&] { ::vkx::vkCmdSetDescriptorBufferOffsetsEXT(cb, bp, layout, firstSet, setCount, pBufferIndices, pOffsets); });
+        return;
+    }
+    const uint32_t* ci = e.dup(pBufferIndices, setCount);
+    const VkDeviceSize* co = e.dup(pOffsets, setCount);
+    e.emit(OP_vkCmdSetDescriptorBufferOffsetsEXT,
+           [=] { ::vkx::vkCmdSetDescriptorBufferOffsetsEXT(cb, bp, layout, firstSet, setCount, ci, co); },
+           [&] { ::vkx::vkCmdSetDescriptorBufferOffsetsEXT(cb, bp, layout, firstSet, setCount, pBufferIndices, pOffsets); });
+}
+inline constexpr auto& rx_vkCmdSetDescriptorBufferOffsetsEXT = Route<::vkx::vkCmdSetDescriptorBufferOffsetsEXT, pk_vkCmdSetDescriptorBufferOffsetsEXT>::call;
 
 RX_REC_PACKER void pk_vkCmdSetViewport(VkCommandBuffer cb, uint32_t first, uint32_t n, const VkViewport* v) {
     Enc e;

@@ -22,7 +22,7 @@
 static void require(bool ok,const char* why) { if(!ok) { std::fprintf(stderr,"FAIL: %s\n",why); std::exit(1); } }
 struct Allocation { std::vector<uint8_t> cpu,visible; };
 using VmaAllocation=Allocation*;
-struct { VkDevice device{}; VkQueue queue{}; VkPhysicalDeviceProperties props{}; std::mutex present_mu; } dev;
+struct { VkDevice device{}; VkQueue queue{}; VkPhysicalDeviceProperties props{}; VkPhysicalDeviceVulkan12Features vk12{}; bool descriptor_buffer=false; std::mutex present_mu; } dev;
 std::map<VkBuffer,Allocation> buffers;
 uintptr_t serial=100;
 template<class T> T handle() { return reinterpret_cast<T>(++serial); }
@@ -60,10 +60,17 @@ constexpr VkBufferUsageFlags kStreamUse=VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT|VK_BU
 std::atomic<uint64_t> stream_extra{0},stream_grown{0},stream_peak{0},pools_extra{0};
 struct BufferRef { VkBuffer buffer{}; uint64_t offset=0,size=0,address=0; };
 void draw_flush_recording(int slot);
+VkBufferUsageFlags stream_use_flags() { return kStreamUse | (dev.vk12.bufferDeviceAddress ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0); }
+VkDeviceAddress query_buf_addr(VkBuffer) { return 0; }
 /* STREAM */
 VkCommandBuffer rec_cmd{};
 uint64_t rec_value=0,targets_serial=0;
 VkBuffer zero_buffer{}; VmaAllocation zero_alloc{};
+VkDeviceAddress zero_address=0;
+std::atomic<uint64_t> db_peak{0};
+bool db_insert(RecordingRes&,size_t,uint64_t) { return false; }
+void init_null_db_descriptors() {}
+void tex_desc_memo_begin_recording() {}
 VkDescriptorPool make_pool(uint32_t = 0) { return handle<VkDescriptorPool>(); }
 uint32_t pool_shift_first() { return 1; }   // (vk_draw.cpp: a slot's pool starts at half the size)
 std::atomic<uint64_t> pools_grown{0};

@@ -145,6 +145,9 @@ struct Device {
     DevicePolicy policy{};
     uint32_t max_push_descriptors = 0;
     uint32_t max_vertex_divisor = 0;   // (maxVertexAttribDivisor, with dev.vertex_divisor)
+    bool descriptor_buffer = false;
+    VkDeviceSize db_offset_align = 64;
+    size_t db_ub_size = 0, db_sb_size = 0, db_cis_size = 0, db_si_size = 0, db_utb_size = 0, db_stb_size = 0;
     // no window (HOS_HEADLESS): presents go to an image of their own, which RX_VK_SHOTS can write out
     bool offscreen = false;
     // the window

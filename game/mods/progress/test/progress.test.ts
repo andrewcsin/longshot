@@ -3,7 +3,7 @@
 // from the fake game's flags and placements through flags.getMany and flags.placements.
 
 import type { FakeGame, Tests } from "longshot/testing";
-import { areaOf, catalogueSteps, cell, check, groups, hash, kindCount, readCatalogue, stateOf, zones } from "../src/view";
+import { areaOf, catalogueSteps, cell, check, groups, hash, kindCount, marks, placementIds, readCatalogue, stateOf, zones } from "../src/view";
 import type { Show, Values } from "../src/view";
 
 const TITLE = "Done and left";
@@ -131,6 +131,20 @@ export default {
     assert.deepEqual(kindCount(c, states, "chest"), { done: 1, total: 3 });
   },
 
+  "a line's placements are its keys, its Gold Skulltula's and its chest's; the marks are the feasible ones, nearest first": async (_game, assert) => {
+    const c = readCatalogue("#chapter\t0\tUn\tOne\n"
+      + "0\tA\tChest\t\tbool IsTreasureBoxOpen.255 0\t\n"
+      + "0\tA\tHeart\t\tkey 16\t\n"
+      + "0\tA\tLocked\t\tkey 17\tbool Never 0\n"
+      + "0\tA\tFlag\t\tbool Step_X 0\t\n");
+    assert.deepEqual(c.lines.map(placementIds), [["00000000000000ff"], ["0000000000000010"], ["0000000000000011"], []]);
+    const states = c.lines.map((l) => stateOf(l, none()));
+    const at = new Map<string, [number, number, number]>([["00000000000000ff", [10, 0, 0]], ["0000000000000010", [2, 0, 0]],
+      ["0000000000000011", [1, 0, 0]]]);
+    assert.deepEqual(marks(c, states, at, [0, 0, 0], 5).map((m) => m.line), [1, 0], "the locked one has no mark");
+    assert.deepEqual(marks(c, states, at, [0, 0, 0], 1).map((m) => m.line), [1]);
+  },
+
   "F2 opens the window, which asks for a save on the title screen": async (game, assert) => {
     game.toTitle();
     await pressKey(game);
@@ -143,11 +157,15 @@ export default {
   "in play, the window lists the story and the areas, and a chest opened shows done": async (game, assert) => {
     game.enterMap("GerudoValley");
     game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    await game.frames(150);
+    await drawn(game);
+    assert.ok(/Gerudo Valley[\s\S]*feasible/.test(game.ui.text()), "the corner panel on entering the area: " + game.ui.text().slice(0, 300));
     await pressKey(game);
     const before = game.ui.text();
     assert.ok(before.includes("Gerudo") && before.includes("here"), before.slice(0, 1400));
     assert.ok(before.includes("Cliff Chest"), "Link's area chosen, its feasible chest listed");
     game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
+    await game.frames(420); // (the corner panel, which named it too, gone after its seconds)
     await drawn(game);
     assert.ok(!game.ui.text().includes("Cliff Chest"), "opened, it leaves what is feasible");
     game.ui.activate("All");

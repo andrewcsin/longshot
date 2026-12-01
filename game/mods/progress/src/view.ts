@@ -248,6 +248,50 @@ export const KIND_NAMES: Record<string, string> = {
   heart: "Pieces of Heart", fairy: "Great Fairies", bean: "Magic beans", poe: "Big Poes", skulltula: "Gold Skulltulas",
 };
 
+/** Each kind's built-in icon (longshot/ui's Icon names) */
+export const KIND_ICONS: Record<string, string> = {
+  story: "flag", quest: "flag", minigame: "clock", trade: "rupee", chest: "key", heart: "heart", fairy: "plus",
+  bean: "dot", poe: "eye", skulltula: "star",
+};
+
+/** The placement ids (16 hex digits) of the things a line's test reads, where the world has them: a placement's done
+ *  key, a Gold Skulltula's, a chest's IsTreasureBoxOpen flag (named by its placement's id) */
+export function placementIds(l: Line): string[] {
+  const out: string[] = [];
+  const walk = (t: Test): void => {
+    if (t.k === "key")
+      out.push(t.ids[0]);
+    else if (t.k === "any")
+      t.tests.forEach(walk);
+    else if (t.k === "bool") {
+      const chest = /^IsTreasureBoxOpen\.(\d+)$/.exec(t.flag);
+      if (chest)
+        out.push(hex(BigInt(chest[1])));
+    }
+  };
+  walk(l.test);
+  return out;
+}
+
+/** The lines worth a mark in the world now: feasible, not done, with a placement in `positions` (by its id); at most
+ *  `max`, the nearest to `from` first when it is known */
+export function marks(c: Catalogue, states: State[], positions: ReadonlyMap<string, [number, number, number]>,
+  from: [number, number, number] | null, max: number): { line: number; at: [number, number, number] }[] {
+  const out: { line: number; at: [number, number, number] }[] = [];
+  c.lines.forEach((l, i) => {
+    if (states[i].done || !states[i].feasible)
+      return;
+    const at = placementIds(l).map((id) => positions.get(id)).find((p) => p);
+    if (at)
+      out.push({ line: i, at });
+  });
+  if (from) {
+    const d = (p: [number, number, number]): number => (p[0] - from[0]) ** 2 + (p[1] - from[1]) ** 2 + (p[2] - from[2]) ** 2;
+    out.sort((a, b) => d(a.at) - d(b.at));
+  }
+  return out.slice(0, max);
+}
+
 /** The game's areas in the order the story reaches them (one unknown goes last) */
 export const AREA_ORDER = [
   "KokiriForest", "InsideTheDekuTree", "LostWood", "SacredForestMeadow", "HyruleField", "LonLonRanch", "Market",

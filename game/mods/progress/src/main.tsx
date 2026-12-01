@@ -1,141 +1,115 @@
 // The Progress window: what the save being played has done and what is left, as an atlas: the story and the areas on
-// the left, each with its bar and one mark (done, or "here" for Link's), the area chosen on the right, its lines kind by
-// kind, and the line chosen in full below. Its key (F2, or Plus and B on a controller; the player's own in the
-// Controls) opens and closes it; Esc, B or its close box closes it. Show (feasible now, what is left, all) and the
-// rewards shown are kept between openings. The rules are view.ts's; the catalogue is data/catalogue.tsv, the one the
-// launcher's Progress page reads through the modtool ops (game/crates/progress).
+// the left (Link's first), each with its bar and one mark (done, or "here"), the area chosen on the right, its lines kind
+// by kind with each one's icon and state, and the line chosen in full below. Its key (F2, or Plus and B on a
+// controller; the player's own in the Controls) opens and closes it; Esc, B or its close box closes it. Show (feasible
+// now, what is left, all) and the rewards shown are kept between openings. Sizes are the game's own px on its 1920x1080
+// screen: text 21 px (the theme's body is 27), areas 44 px and lines 40 px (its rows are 60), so the atlas fits.
 //
-// Nothing runs while the window is closed: it is mounted when it opens and unmounted when it closes. Open, the game is
-// read every READ_EVERY seconds, in two calls (flags.getMany, flags.placements), and the lists are worked out again
-// only when a value changed.
+// The rules are view.ts's; the catalogue and the read of the game, shared with the corner panel and the marks in the
+// world (companions.tsx), are shared.ts's. Nothing of the window runs while it is closed: it is mounted when it opens.
+// Open, the game is read every READ_EVERY seconds and the lists are worked out again only when a value changed.
 
-import { Box, Icon, List, Pressable, Text, Window, mount, styles, useEffect, useMemo, useState } from "longshot/ui";
+import { Box, ButtonPrompt, Icon, List, Pressable, Text, Window, mount, styles, useEffect, useMemo, useState } from "longshot/ui";
 import type { Mounted, UiNode } from "longshot/ui";
-import { flags, frame, state } from "longshot/game";
 import { lang, t } from "longshot/i18n";
 import { action } from "longshot/input";
 import { every } from "longshot/time";
 import { global as store } from "longshot/storage";
-import files from "longshot/files";
-import { KIND_NAMES, REWARDS, REWARD_NAMES, SHOWS, STORY, areaOf, catalogueSteps, cell, current, groups, kindCount,
-  nextStep, parts, stateOf, text, zones } from "./view";
+import { brokenWhy, catalogueNow, hereNow, loaded, readValues } from "./shared";
+import { KIND_ICONS, KIND_NAMES, REWARDS, REWARD_NAMES, SHOWS, STORY, cell, current, groups, kindCount, nextStep, parts,
+  stateOf, text, zones } from "./view";
 import type { Catalogue, Show, State, Values } from "./view";
+import "./companions";
 
 /** Seconds between two reads of the game while the window is open */
 const READ_EVERY = 0.25;
-/** The catalogue is read at most this many ms of a frame, so its whole read stays far within a callback's 5 ms */
-const READ_MS = 2;
-const ZONE_ROW = 60;
-const ROW = 30;
-
-// (the file off the game's frame, then its lines a few at a time, at most READ_MS a frame)
-let catalogue: Catalogue | null = null;
-let broken = "";
-const loaded = files.text("data/catalogue.tsv").then((tsv) => new Promise<void>((done) => {
-  const steps = catalogueSteps(tsv, 4);
-  const sub = frame.on(() => {
-    const start = Date.now();
-    try {
-      for (;;) {
-        const r = steps.next();
-        if (r.done) {
-          catalogue = r.value;
-          break;
-        }
-        if (Date.now() - start >= READ_MS)
-          return;
-      }
-    } catch (e) {
-      broken = (e as Error).message;
-    }
-    sub.off();
-    done();
-  });
-})).catch((e: unknown) => {
-  broken = (e as Error).message;
-});
+const ZONE_ROW = 44;
+const ROW = 40;
+const TEXT = 21;
+const SMALL = 17;
 
 const s = styles({
-  page: { flexDirection: "column", size: { width: "100%", height: "100%" }, background: "$surface" },
-  head: {
-    flexDirection: "row", alignItems: "center", gap: 14, flexShrink: 0, flexWrap: "wrap",
-    padding: { left: 16, right: 16, top: 8, bottom: 8 }, background: "$surfaceRaised",
-  },
-  title: { fontSize: "$text.large", fontWeight: "bold" },
-  stat: { color: "$muted", fontSize: "$text.small" },
+  page: { flexDirection: "column", size: { width: "100%", height: "100%" }, background: "$surface", fontSize: TEXT },
+  head: { flexDirection: "row", alignItems: "center", gap: 22, flexShrink: 0, padding: { left: 22, right: 22, top: 10, bottom: 10 },
+    background: "$surfaceRaised" },
+  stat: { flexDirection: "row", alignItems: "center", gap: 8 },
+  statIcon: { size: { width: 28, height: 28 }, borderRadius: 14, justifyContent: "center", alignItems: "center",
+    background: "$surfaceSunken" },
+  statIconGlyph: { fontSize: SMALL },
+  statNum: { fontSize: 23, fontWeight: "bold" },
+  statOf: { fontSize: 18, color: "$muted" },
   grow: { flexGrow: 1 },
-  filters: { flexDirection: "row", gap: 2, padding: 2, background: "$surfaceSunken", borderRadius: "$radius" },
-  filter: { padding: { left: 10, right: 10, top: 3, bottom: 3 }, borderRadius: "$radius", focus: { borderColor: "$accent", border: 1 } },
-  filterOn: { background: "$surfaceRaised", borderColor: "$accent", border: 1 },
-  small: { fontSize: "$text.small" },
-  bar: { flexDirection: "row", size: { height: 20 }, margin: { left: 16, right: 16, top: 8, bottom: 0 }, flexShrink: 0,
-    background: "$surfaceSunken", borderRadius: "$radius" },
-  barDone: { background: "$good", justifyContent: "center", alignItems: "center", borderRadius: "$radius" },
-  barFeasible: { background: "$warn", justifyContent: "center", alignItems: "center" },
-  barRest: { flexGrow: 1, justifyContent: "flexEnd", alignItems: "center", padding: { right: 8 } },
-  body: { flexDirection: "row", flexGrow: 1, flexShrink: 1, flexBasis: 0, minSize: { height: 0 } },
-  left: { flexDirection: "column", size: { width: "38%" }, padding: 10, gap: 6, borderColor: "$border",
-    border: { right: 1 } },
-  story: { flexDirection: "column", padding: { left: 10, right: 10, top: 6, bottom: 6 }, gap: 2,
-    background: "$surfaceSunken", borderRadius: "$radius" },
-  eyebrow: { fontSize: "$text.small", color: "$accent", fontWeight: "bold" },
-  zone: { flexDirection: "column", gap: 4, padding: { left: 8, right: 8, top: 5, bottom: 5 }, size: { height: ZONE_ROW },
+  seg: { flexDirection: "row", gap: 3, padding: 3, background: "$surfaceSunken", borderRadius: "$radius" },
+  segItem: { padding: { left: 14, right: 14, top: 5, bottom: 5 }, borderRadius: "$radius", focus: { borderColor: "$accent", border: 1 } },
+  segOn: { borderColor: "$accent", border: 2 },
+  segText: { fontSize: 19, color: "$muted" },
+  segTextOn: { fontSize: 19, color: "$accent", fontWeight: "bold" },
+  glyph: { size: { width: 30, height: 30 }, borderRadius: 15, background: "#e9e4d8", justifyContent: "center", alignItems: "center" },
+  glyphText: { fontSize: 17, fontWeight: "bold", color: "#16130e" },
+  rewards: { flexDirection: "row", flexWrap: "wrap", gap: 8, flexShrink: 0, padding: { left: 22, right: 22, top: 6, bottom: 6 },
+    background: "$surfaceRaised" },
+  big: { flexDirection: "row", alignItems: "center", gap: 14, flexShrink: 0, margin: { left: 22, right: 22, top: 10 } },
+  track: { flexDirection: "row", flexGrow: 1, size: { height: 10 }, borderRadius: 5, background: "$surfaceSunken" },
+  trackThin: { flexDirection: "row", size: { height: 4 }, borderRadius: 2, background: "$surfaceSunken" },
+  fillDone: { background: "$good", borderRadius: 5 },
+  fillFeasible: { background: "$warn" },
+  bigText: { fontSize: 18, color: "$muted" },
+  body: { flexDirection: "row", flexGrow: 1, flexShrink: 1, flexBasis: 0, minSize: { height: 0 }, margin: { top: 10 } },
+  left: { flexDirection: "column", size: { width: 470 }, flexShrink: 0, padding: { left: 12, right: 12, top: 10, bottom: 10 },
+    gap: 4, border: { right: 1 }, borderColor: "$border" },
+  story: { flexDirection: "column", gap: 2, padding: { left: 14, right: 14, top: 10, bottom: 10 }, background: "$surfaceSunken",
+    borderRadius: "$radius", flexShrink: 0, margin: { bottom: 6 } },
+  eyebrow: { fontSize: 16, color: "$accent", fontWeight: "bold", letterSpacing: 1 },
+  storyLine: { flexDirection: "row", alignItems: "center", gap: 10 },
+  list: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minSize: { height: 0 } },
+  zone: { flexDirection: "column", justifyContent: "center", gap: 4, size: { height: ZONE_ROW }, padding: { left: 10, right: 10 },
     borderRadius: "$radius" },
   zoneOn: { background: "$surfaceRaised", borderColor: "$accent", border: 2 },
-  zoneTop: { flexDirection: "row", alignItems: "center", gap: 8 },
-  mark: { size: { width: 58 }, flexShrink: 0, fontSize: "$text.small", fontWeight: "bold", textAlign: "center" },
-  zoneName: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, fontWeight: "bold" },
-  gauge: { flexDirection: "row", size: { height: 5 }, background: "$surfaceSunken", borderRadius: "$radius",
-    margin: { left: 66 } },
-  gaugeDone: { background: "$good" },
-  gaugeFeasible: { background: "$warn" },
-  right: { flexDirection: "column", flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, padding: 10, gap: 8 },
-  zoneTitle: { flexDirection: "row", alignItems: "center", gap: 10, flexShrink: 0 },
-  list: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minSize: { height: 0 } },
-  group: { flexDirection: "row", alignItems: "flexEnd", size: { height: ROW }, padding: { left: 8, right: 8, bottom: 2 } },
-  line: { flexDirection: "row", alignItems: "center", gap: 10, size: { height: ROW }, maxSize: { width: 780 },
-    padding: { left: 8, right: 8 }, borderRadius: "$radius" },
-  lineAlt: { background: "$surfaceSunken" },
+  zoneTop: { flexDirection: "row", alignItems: "center", gap: 10 },
+  zoneMark: { size: { width: 54 }, flexShrink: 0, fontSize: 16, fontWeight: "bold", color: "$accent", textAlign: "center" },
+  zoneName: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, fontSize: TEXT, fontWeight: "bold" },
+  zoneCount: { fontSize: SMALL, color: "$muted" },
+  zoneTrack: { margin: { left: 64 } },
+  right: { flexDirection: "column", flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, padding: { left: 18, right: 18, top: 10, bottom: 12 }, gap: 6 },
+  title: { flexDirection: "row", alignItems: "flexEnd", gap: 14, flexShrink: 0 },
+  titleText: { fontSize: 30, fontWeight: "bold" },
+  titleNote: { fontSize: 18, color: "$muted" },
+  group: { flexDirection: "row", alignItems: "flexEnd", size: { height: ROW }, padding: { left: 10, right: 10, bottom: 4 } },
+  groupText: { fontSize: 16, color: "$muted", fontWeight: "bold", letterSpacing: 1, flexGrow: 1 },
+  line: { flexDirection: "row", alignItems: "center", gap: 10, size: { height: ROW }, maxSize: { width: 980 }, padding: { left: 10, right: 10 },
+    borderRadius: "$radius" },
+  lineAlt: { background: "#ffffff08" },
   lineOn: { background: "$surfaceRaised", borderColor: "$accent", border: 2 },
-  icon: { size: { width: 22 }, flexShrink: 0, textAlign: "center", fontWeight: "bold" },
-  lineName: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
-  chip: { flexShrink: 0, maxSize: { width: 330 }, padding: { left: 8, right: 8, top: 1, bottom: 1 },
-    background: "$surfaceSunken", borderRadius: "$radius.pill", fontSize: "$text.small" },
-  detail: { flexDirection: "column", gap: 4, flexShrink: 0, padding: { left: 12, right: 12, top: 8, bottom: 8 },
-    background: "$surfaceSunken", borderRadius: "$radius", minSize: { height: 64 } },
-  rewards: { flexDirection: "row", flexWrap: "wrap", gap: 6, flexShrink: 0, padding: { left: 16, right: 16, top: 6, bottom: 6 },
-    background: "$surfaceRaised" },
-  help: { flexDirection: "row", gap: 18, flexShrink: 0, padding: { left: 16, right: 16, top: 6, bottom: 6 },
-    background: "$surfaceRaised" },
+  state: { size: { width: 26 }, flexShrink: 0, fontSize: 20, fontWeight: "bold", textAlign: "center" },
+  obj: { size: { width: 34, height: 34 }, flexShrink: 0, borderRadius: 6, background: "$surfaceSunken", justifyContent: "center", alignItems: "center" },
+  objIcon: { fontSize: 20 },
+  lineName: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, fontSize: TEXT },
+  chip: { flexShrink: 0, maxSize: { width: 380 }, padding: { left: 12, right: 12, top: 2, bottom: 2 }, borderRadius: "$radius.pill",
+    background: "$surfaceSunken", fontSize: SMALL },
+  detail: { flexDirection: "row", gap: 16, flexShrink: 0, padding: { left: 16, right: 16, top: 12, bottom: 12 }, background: "$surfaceSunken",
+    borderRadius: "$radius" },
+  detailIcon: { size: { width: 64, height: 64 }, flexShrink: 0, borderRadius: 10, background: "$surfaceRaised", justifyContent: "center", alignItems: "center" },
+  detailGlyph: { fontSize: 34 },
+  detailText: { flexDirection: "column", gap: 4, flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
+  detailName: { fontSize: 23, fontWeight: "bold" },
+  detailHow: { fontSize: 19, color: "$muted" },
+  help: { flexDirection: "row", alignItems: "center", gap: 26, flexShrink: 0, padding: { left: 22, right: 22, top: 9, bottom: 9 }, background: "$surfaceRaised" },
+  helpItem: { flexDirection: "row", alignItems: "center", gap: 8 },
+  helpText: { fontSize: 18, color: "$muted" },
   muted: { color: "$muted" },
   good: { color: "$good" },
   warn: { color: "$warn" },
   danger: { color: "$danger" },
   accent: { color: "$accent" },
+  heart: { color: "#ef8e80" },
 });
-
-/** What the game says now, or null with no save loaded */
-function read(c: Catalogue): Values | null {
-  if (state().mode === "title")
-    return null;
-  const fv = flags.getMany(c.flags), iv = flags.placements(c.ids);
-  return {
-    flags: new Map(c.flags.map((f, i) => [f, fv[i]])),
-    ids: new Map(c.ids.map((id, i) => [id, iv[i]])),
-  };
-}
-
-function here(): string {
-  const g = state();
-  return areaOf(g.map ?? null, g.savedPlace ?? null);
-}
 
 /** The game read every READ_EVERY seconds: a new object only when something changed */
 function useGame(c: Catalogue): { values: Values | null; here: string } {
-  const [now, setNow] = useState(() => ({ key: "", values: read(c), here: here() }));
+  const [now, setNow] = useState(() => ({ key: "", values: readValues(c), here: hereNow() }));
   useEffect(() => {
     const sub = every(READ_EVERY, () => {
-      const values = read(c), h = here();
+      const values = readValues(c), h = hereNow();
       const key = values ? [...values.flags.values(), ...values.ids.values()].join(",") : "";
       setNow((was) => (was.key === key && was.here === h ? was : { key, values, here: h }));
     });
@@ -157,22 +131,36 @@ function loadKept(): Kept {
   }
 }
 
-// (Y and X while the window is open: the next choice of what is shown, and the rewards row)
+// (Y and X, or F3 and F4, while the window is open: the next choice of what is shown, and the rewards row)
 let onShowKey: (() => void) | null = null;
 let onRewardKey: (() => void) | null = null;
 action("show").pressed.on(() => onShowKey?.());
 action("rewards").pressed.on(() => onRewardKey?.());
 
+function Glyph({ label }: { label: string }): UiNode {
+  return <Box style={s.glyph}><Text style={s.glyphText}>{label}</Text></Box>;
+}
+
+function Stat({ icon, tone, done, total, of }: { icon: string; tone: unknown; done: number; total: number; of?: string }): UiNode {
+  return (
+    <Box style={s.stat}>
+      <Box style={s.statIcon}><Icon name={icon} style={[s.statIconGlyph, tone as never]} /></Box>
+      <Text style={s.statNum}>{String(done)}</Text>
+      <Text style={s.statOf}>{`/${total}${of ? " " + of : ""}`}</Text>
+    </Box>
+  );
+}
+
 function Progress({ onClose }: { onClose: () => void }): UiNode {
-  const [c, setC] = useState(catalogue);
+  const [c, setC] = useState(catalogueNow());
   useEffect(() => {
-    void loaded.then(() => setC(catalogue));
+    void loaded.then((x) => setC(x));
   }, []);
   return (
-    <Window title={t("Done and left")} width={1180} height={760} closeOn="open" onClose={onClose}>
+    <Window title={t("Done and left")} width={1520} height={880} closeOn="open" onClose={onClose}>
       <Box style={s.page}>
         {c ? <Atlas c={c} />
-          : <Text style={broken ? s.danger : s.muted}>{broken ? t("The catalogue cannot be read: {why}", { why: broken }) : "…"}</Text>}
+          : <Text style={brokenWhy() ? s.danger : s.muted}>{brokenWhy() ? t("The catalogue cannot be read: {why}", { why: brokenWhy() }) : "…"}</Text>}
       </Box>
     </Window>
   );
@@ -224,82 +212,85 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
   // (the line shown in full: the one chosen, or on a kind's heading the first line under it)
   const pickRow = rows.findIndex((r, i) => i >= at && "line" in r);
   const pick = pickRow < 0 ? -1 : (rows[pickRow] as { line: number }).line;
-  const pct = (n: number): string => (all.total ? `${(100 * n) / all.total}%` : "0%");
-
+  const pct = (n: number, of: number): string => (of ? `${(100 * n) / of}%` : "0%");
   const showNames: Record<Show, string> = { feasible: t("Feasible"), left: t("Left"), all: t("All") };
+  const z = list.find((x) => x.key === chosen);
   return (
     <>
       <Box style={s.head}>
-        <Text style={s.stat}>{`${all.done}/${all.total}`}</Text>
-        <Text style={s.stat}>{t("Skulltulas {done}/{total}", gs)}</Text>
-        <Text style={s.stat}>{t("Hearts {done}/{total}", hearts)}</Text>
+        <Stat icon="check" tone={s.good} done={all.done} total={all.total} />
+        <Stat icon="heart" tone={s.heart} done={hearts.done} total={hearts.total} of={t("hearts")} />
+        <Stat icon="star" tone={s.accent} done={gs.done} total={gs.total} of={t("Skulltulas")} />
         <Box style={s.grow} />
-        <Box style={s.filters}>
+        <Box style={s.seg}>
           {SHOWS.map((sh) => (
-            <Pressable key={sh} style={[s.filter, kept.show === sh ? s.filterOn : null]} onPress={() => keep({ ...kept, show: sh })}
+            <Pressable key={sh} style={[s.segItem, kept.show === sh ? s.segOn : null]} onPress={() => keep({ ...kept, show: sh })}
               label={showNames[sh]}>
-              <Text style={[s.small, kept.show === sh ? s.accent : s.muted]}>{(kept.show === sh ? "✓ " : "") + showNames[sh]}</Text>
+              <Text style={kept.show === sh ? s.segTextOn : s.segText}>{(kept.show === sh ? "✓ " : "") + showNames[sh]}</Text>
             </Pressable>
           ))}
         </Box>
-        <Pressable style={[s.filter, rewardsOpen ? s.filterOn : null]} onPress={() => setRewardsOpen(!rewardsOpen)} label={t("Rewards")}>
-          <Text style={[s.small, off.size ? s.accent : s.muted]}>{t("Rewards {n}/{total}", { n: REWARDS.length - off.size, total: REWARDS.length })}</Text>
+        <Glyph label="Y" />
+        <Pressable style={[s.segItem, rewardsOpen ? s.segOn : null]} onPress={() => setRewardsOpen(!rewardsOpen)} label={t("Rewards")}>
+          <Text style={off.size ? s.segTextOn : s.segText}>{t("Rewards {n}/{total}", { n: REWARDS.length - off.size, total: REWARDS.length })}</Text>
         </Pressable>
+        <Glyph label="X" />
       </Box>
       {rewardsOpen ? (
         <Box style={s.rewards}>
           {REWARDS.map((r) => (
-            <Pressable key={r} style={[s.filter, off.has(r) ? null : s.filterOn]} label={t(REWARD_NAMES[r])}
+            <Pressable key={r} style={[s.segItem, off.has(r) ? null : s.segOn]} label={t(REWARD_NAMES[r])}
               onPress={() => keep({ ...kept, off: off.has(r) ? kept.off.filter((x) => x !== r) : [...kept.off, r] })}>
-              <Text style={[s.small, off.has(r) ? s.muted : s.accent]}>{(off.has(r) ? "" : "✓ ") + t(REWARD_NAMES[r])}</Text>
+              <Text style={off.has(r) ? s.segText : s.segTextOn}>{(off.has(r) ? "" : "✓ ") + t(REWARD_NAMES[r])}</Text>
             </Pressable>
           ))}
         </Box>
       ) : null}
-      <Box style={s.bar}>
-        <Box style={[s.barDone, { size: { width: pct(all.done) } }]} />
-        <Box style={[s.barFeasible, { size: { width: pct(all.feasible) } }]} />
-        {/* (the legend in the bar's own room, never cut by a narrow share) */}
-        <Box style={s.barRest}><Text style={[s.small, s.muted]} maxLines={1}>{t("{done} done · {feasible} feasible · {later} later",
-          { done: all.done, feasible: all.feasible, later: all.total - all.done - all.feasible })}</Text></Box>
+      <Box style={s.big}>
+        <Box style={s.track}>
+          <Box style={[s.fillDone, { size: { width: pct(all.done, all.total) } }]} />
+          <Box style={[s.fillFeasible, { size: { width: pct(all.feasible, all.total) } }]} />
+        </Box>
+        <Text style={s.bigText} maxLines={1}>{t("{done} done · {feasible} feasible · {later} later",
+          { done: all.done, feasible: all.feasible, later: all.total - all.done - all.feasible })}</Text>
       </Box>
       <Box style={s.body}>
         <Box style={s.left}>
           <Box style={s.story}>
-            <Text style={s.eyebrow}>{t("Story · chapter: {chapter}", { chapter })}</Text>
-            <Text maxLines={1}>{next < 0 ? t("All done") : text(c.lines[next].name, l)}</Text>
+            <Text style={s.eyebrow} maxLines={1}>{t("Story · chapter: {chapter}", { chapter })}</Text>
+            <Box style={s.storyLine}>
+              {next < 0 ? null : <Text style={[s.state, states[next].feasible ? s.warn : s.muted]}>{states[next].feasible ? "◆" : "·"}</Text>}
+              <Text maxLines={1}>{next < 0 ? t("All done") : text(c.lines[next].name, l)}</Text>
+            </Box>
           </Box>
           <List items={list} itemSize={ZONE_ROW} style={s.list} focusKey="zones"
-            selected={Math.max(0, list.findIndex((z) => z.key === chosen))}
-            keyOf={(z) => z.key}
-            onChange={(_i, z) => {
-              setZone(z.key);
+            selected={Math.max(0, list.findIndex((x) => x.key === chosen))}
+            keyOf={(x) => x.key}
+            onChange={(_i, x) => {
+              setZone(x.key);
               setAt(0);
             }}
-            render={(z) => (
-              <Box style={[s.zone, z.key === chosen ? s.zoneOn : null]}>
+            render={(x) => (
+              <Box style={[s.zone, x.key === chosen ? s.zoneOn : null]}>
                 <Box style={s.zoneTop}>
-                  {z.key === link ? <Text style={[s.mark, s.accent]} maxLines={1}>{t("here")}</Text>
-                    : z.done === z.total ? <Box style={s.mark}><Icon name="check" style={s.good} /></Box>
-                      : <Text style={s.mark}>{""}</Text>}
-                  <Text style={s.zoneName} maxLines={1}>{placeName(z.key)}</Text>
-                  <Text style={[s.small, s.muted]}>{`${z.done}/${z.total}`}</Text>
+                  {x.key === link ? <Text style={s.zoneMark} maxLines={1}>{t("here")}</Text>
+                    : x.done === x.total ? <Box style={s.zoneMark}><Icon name="check" style={s.good} /></Box>
+                      : <Box style={s.zoneMark} />}
+                  <Text style={s.zoneName} maxLines={1}>{placeName(x.key)}</Text>
+                  <Text style={s.zoneCount}>{`${x.done}/${x.total}`}</Text>
                 </Box>
-                <Box style={s.gauge}>
-                  <Box style={[s.gaugeDone, { size: { width: `${(100 * z.done) / Math.max(1, z.total)}%` } }]} />
-                  <Box style={[s.gaugeFeasible, { size: { width: `${(100 * z.feasible) / Math.max(1, z.total)}%` } }]} />
+                <Box style={[s.trackThin, s.zoneTrack]}>
+                  <Box style={[s.fillDone, { size: { width: pct(x.done, x.total) } }]} />
+                  <Box style={[s.fillFeasible, { size: { width: pct(x.feasible, x.total) } }]} />
                 </Box>
               </Box>
             )} />
         </Box>
         <Box style={s.right}>
-          <Box style={s.zoneTitle}>
-            <Text style={s.title}>{placeName(chosen)}</Text>
-            {(() => {
-              const z = list.find((x) => x.key === chosen);
-              return z ? <Text style={[s.small, s.muted]}>{t("{done} done · {feasible} feasible · {later} not yet",
-                { done: z.done, feasible: z.feasible, later: z.total - z.done - z.feasible })}</Text> : null;
-            })()}
+          <Box style={s.title}>
+            <Text style={s.titleText} maxLines={1}>{placeName(chosen)}</Text>
+            {z ? <Text style={s.titleNote} maxLines={1}>{t("{done} done · {feasible} feasible · {later} not yet",
+              { done: z.done, feasible: z.feasible, later: z.total - z.done - z.feasible })}</Text> : null}
           </Box>
           {rows.length ? (
             <List items={rows} itemSize={ROW} style={s.list} focusKey="lines" selected={Math.min(at, rows.length - 1)}
@@ -309,17 +300,18 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
                 if (!("line" in r))
                   return (
                     <Box style={s.group}>
-                      <Text style={[s.small, s.muted, s.grow]}>{t(KIND_NAMES[r.group] ?? r.group)}</Text>
-                      <Text style={[s.small, s.muted]}>{`${r.done}/${r.total}`}</Text>
+                      <Text style={s.groupText}>{t(KIND_NAMES[r.group] ?? r.group).toUpperCase()}</Text>
+                      <Text style={s.zoneCount}>{`${r.done}/${r.total}`}</Text>
                     </Box>
                   );
                 const line = c.lines[r.line], st = states[r.line];
                 const v = cell(line, st, l, { done: t("Done"), later: t("Later in the story") });
                 return (
-                  <Box style={[s.line, i % 2 ? s.lineAlt : null, i === at ? s.lineOn : null]}>
-                    {st.done ? <Box style={s.icon}><Icon name="check" style={s.good} /></Box>
-                      : st.feasible ? <Text style={[s.icon, s.warn]}>{"◆"}</Text>
-                        : <Box style={s.icon}><Icon name="lock" style={s.muted} /></Box>}
+                  <Box style={[s.line, i % 2 ? s.lineAlt : null, i === pickRow ? s.lineOn : null]}>
+                    {st.done ? <Box style={s.state}><Icon name="check" style={s.good} /></Box>
+                      : st.feasible ? <Text style={[s.state, s.warn]}>{"◆"}</Text>
+                        : <Box style={s.state}><Icon name="lock" style={s.muted} /></Box>}
+                    <Box style={s.obj}><Icon name={KIND_ICONS[line.kind] ?? "dot"} style={s.objIcon} /></Box>
                     <Text style={[s.lineName, st.done ? s.muted : null]} maxLines={1}>{text(line.name, l)}</Text>
                     <Text style={[s.chip, v.tone === "done" ? s.good : v.tone === "missing" ? s.danger : s.muted]}
                       maxLines={1}>{v.text}</Text>
@@ -327,23 +319,28 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
                 );
               }} />
           ) : <Box style={s.list}><Text style={s.muted}>{t("Nothing to show here with this choice.")}</Text></Box>}
-          {pick < 0 ? null : <Box style={s.detail}>
-            {(() => {
-              const line = c.lines[pick];
-              const [gives, needs, how] = parts(line, l);
-              return (
-                <>
-                  <Text style={{ fontWeight: "bold" }} maxLines={1}>{text(line.name, l)}</Text>
-                  {gives || needs ? <Text style={[s.small, s.accent]} maxLines={1}>{[gives, needs].filter((x) => x).join(" · ")}</Text> : null}
-                  <Text style={[s.small, s.muted]} maxLines={3}>{how}</Text>
-                </>
-              );
-            })()}
-          </Box>}
+          {pick < 0 ? null : (() => {
+            const line = c.lines[pick];
+            const [gives, needs, how] = parts(line, l);
+            return (
+              <Box style={s.detail}>
+                <Box style={s.detailIcon}><Icon name={KIND_ICONS[line.kind] ?? "dot"} style={s.detailGlyph} /></Box>
+                <Box style={s.detailText}>
+                  <Text style={s.detailName} maxLines={1}>{text(line.name, l)}</Text>
+                  {gives || needs ? <Text style={[s.helpText, s.accent]} maxLines={1}>{[gives, needs].filter((x) => x).join(" · ")}</Text> : null}
+                  {how ? <Text style={s.detailHow} maxLines={3}>{how}</Text> : null}
+                </Box>
+              </Box>
+            );
+          })()}
         </Box>
       </Box>
       <Box style={s.help}>
-        <Text style={[s.small, s.muted]}>{t("Up/Down: line · Left/Right: areas and lines · Y: show · X: rewards · B: close")}</Text>
+        <Box style={s.helpItem}><ButtonPrompt action="updown" /><Text style={s.helpText}>{t("line")}</Text></Box>
+        <Box style={s.helpItem}><ButtonPrompt action="leftright" /><Text style={s.helpText}>{t("areas and lines")}</Text></Box>
+        <Box style={s.helpItem}><Glyph label="Y" /><Text style={s.helpText}>{t("show")}</Text></Box>
+        <Box style={s.helpItem}><Glyph label="X" /><Text style={s.helpText}>{t("rewards")}</Text></Box>
+        <Box style={s.helpItem}><ButtonPrompt action="back" /><Text style={s.helpText}>{t("close")}</Text></Box>
       </Box>
     </>
   );

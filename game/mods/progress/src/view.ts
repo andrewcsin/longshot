@@ -336,7 +336,9 @@ export function groups(c: Catalogue, states: State[], zone: string, show: Show, 
     g.total++;
     g.done += states[i].done ? 1 : 0;
     const s = states[i];
-    const shown = show === "all" || (l.chapter <= cur && (show === "left" ? !s.done : s.feasible && !s.done));
+    // (what is feasible now is, whatever its chapter, so the area's count and its list agree; what is left stops at the
+    // current chapter)
+    const shown = show === "all" || (show === "left" ? !s.done && l.chapter <= cur : s.feasible && !s.done);
     if (shown && !rewardsOff.has(l.reward))
       g.lines.push(i);
   });

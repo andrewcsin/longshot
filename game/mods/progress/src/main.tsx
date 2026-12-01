@@ -73,7 +73,6 @@ const s = styles({
   barDone: { background: "$good", justifyContent: "center", alignItems: "center", borderRadius: "$radius" },
   barFeasible: { background: "$warn", justifyContent: "center", alignItems: "center" },
   barRest: { flexGrow: 1, justifyContent: "flexEnd", alignItems: "center", padding: { right: 8 } },
-  onBar: { fontSize: "$text.small", fontWeight: "bold", color: "#1a1408" },
   body: { flexDirection: "row", flexGrow: 1, flexShrink: 1, flexBasis: 0, minSize: { height: 0 } },
   left: { flexDirection: "column", size: { width: "38%" }, padding: 10, gap: 6, borderColor: "$border",
     border: { right: 1 } },
@@ -258,11 +257,11 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
         </Box>
       ) : null}
       <Box style={s.bar}>
-        <Box style={[s.barDone, { size: { width: pct(all.done) } }]}>
-          <Text style={s.onBar} maxLines={1}>{t("{n} done", { n: all.done })}</Text></Box>
-        <Box style={[s.barFeasible, { size: { width: pct(all.feasible) } }]}>
-          <Text style={s.onBar} maxLines={1}>{t("{n} feasible", { n: all.feasible })}</Text></Box>
-        <Box style={s.barRest}><Text style={[s.small, s.muted]}>{t("{n} later", { n: all.total - all.done - all.feasible })}</Text></Box>
+        <Box style={[s.barDone, { size: { width: pct(all.done) } }]} />
+        <Box style={[s.barFeasible, { size: { width: pct(all.feasible) } }]} />
+        {/* (the legend in the bar's own room, never cut by a narrow share) */}
+        <Box style={s.barRest}><Text style={[s.small, s.muted]} maxLines={1}>{t("{done} done · {feasible} feasible · {later} later",
+          { done: all.done, feasible: all.feasible, later: all.total - all.done - all.feasible })}</Text></Box>
       </Box>
       <Box style={s.body}>
         <Box style={s.left}>
@@ -328,8 +327,8 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
                 );
               }} />
           ) : <Box style={s.list}><Text style={s.muted}>{t("Nothing to show here with this choice.")}</Text></Box>}
-          <Box style={s.detail}>
-            {pick < 0 ? null : (() => {
+          {pick < 0 ? null : <Box style={s.detail}>
+            {(() => {
               const line = c.lines[pick];
               const [gives, needs, how] = parts(line, l);
               return (
@@ -340,7 +339,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
                 </>
               );
             })()}
-          </Box>
+          </Box>}
         </Box>
       </Box>
       <Box style={s.help}>

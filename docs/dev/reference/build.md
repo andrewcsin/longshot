@@ -654,9 +654,10 @@ too (`builder_link.rs`'s reader: `hos_quit`), its saves already written.
 ## A builder from source
 
 `longshot-builder from-source` makes a version folder on this PC from any commit's source: a pull request's head or
-main's newest commit, which have no release. The Longshot Launcher runs the newest nightly's builder for it (the
-player's PC compiles, not CI); what it makes is a version folder like a release's, so play, profiles, Steam and the
-rest work as they do for one.
+main's newest commit, which have no release: a developer's command (the player's PC compiles, not CI); what it makes
+is a version folder like a release's, so play, profiles, Steam and the rest work as they do for one. The Longshot
+Launcher no longer runs it: it downloads the commit's own builder, built by CI ([pull requests' and main's
+builds](releases.md#pull-requests-and-mains-builds)).
 
 ```sh
 longshot-builder from-source --commit <40 hex> [--url <repository's API>] --out <version folder> [--name <version>]

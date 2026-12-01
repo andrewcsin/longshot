@@ -15,6 +15,9 @@ pub struct Movie {
     pub codec: String,
     /// Its frames' payloads, in file order.
     pub frames: Vec<Vec<u8>>,
+    /// Which of those payloads the container marks as a keyframe (`false` when it does not say): a decoder can start
+    /// at one instead of at the movie's first byte.
+    pub keyframes: Vec<bool>,
 }
 
 fn why(msg: impl Into<String>) -> Error {
@@ -29,14 +32,16 @@ pub fn read(bytes: &[u8]) -> Result<Movie> {
     let number = video.track_number().get();
     let codec = video.codec_id().to_owned();
     let mut frames = Vec::new();
+    let mut keyframes = Vec::new();
     let mut frame = Frame::default();
     while mkv.next_frame(&mut frame).map_err(|e| why(format!("a block that does not parse ({e})")))? {
         if frame.track == number {
             frames.push(std::mem::take(&mut frame.data));
+            keyframes.push(frame.is_keyframe.unwrap_or(false));
         }
     }
     if frames.is_empty() {
         return Err(why("its video track has no frames"));
     }
-    Ok(Movie { codec, frames })
+    Ok(Movie { codec, frames, keyframes })
 }

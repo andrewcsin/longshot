@@ -102,7 +102,7 @@ pub fn extract(bytes: &[u8], frame: u32) -> Result<Vec<u8>> {
 pub(crate) fn decode(bytes: &[u8], frame: u32) -> Result<(u32, u32, Vec<u8>)> {
     let movie = crate::webm::read(bytes)?;
     match movie.codec.as_str() {
-        "V_AV1" => decode_av1(&movie.frames, frame),
+        "V_AV1" => decode_av1(&movie.frames, &movie.keyframes, frame),
         other => Err(Error::format(
             "the movie",
             format!("its video is {other}: this build decodes AV1 (V_AV1), and {HERO_FILE} is left unmade"),
@@ -111,17 +111,28 @@ pub(crate) fn decode(bytes: &[u8], frame: u32) -> Result<(u32, u32, Vec<u8>)> {
 }
 
 /// The `frame` shown, counted in display order, out of an AV1 movie's temporal units, as rgb24.
-fn decode_av1(units: &[Vec<u8>], want: u32) -> Result<(u32, u32, Vec<u8>)> {
+fn decode_av1(units: &[Vec<u8>], keyframes: &[bool], want: u32) -> Result<(u32, u32, Vec<u8>)> {
+    // (start at the last keyframe at or before the frame wanted, not at the movie's first byte: the frames before it
+    //  are decoded only to be thrown away, and on a staff roll that is most of a minute of video)
+    let start = keyframes
+        .iter()
+        .enumerate()
+        .take(want as usize + 1)
+        .filter(|(_, key)| **key)
+        .map(|(at, _)| at)
+        .next_back()
+        .unwrap_or(0);
+    let wanted = want as usize - start;
     let mut decoder = rav1d_safe::Decoder::new()
         .map_err(|e| Error::format("the movie", format!("a decoder for its AV1 does not start ({e})")))?;
-    let mut shown = 0u32;
-    for unit in units {
+    let mut shown = 0usize;
+    for unit in &units[start..] {
         let Some(frame) =
             decoder.decode(unit).map_err(|e| Error::format("the movie", format!("its AV1 does not decode ({e})")))?
         else {
             continue;
         };
-        if shown == want {
+        if shown == wanted {
             return Ok((frame.width(), frame.height(), to_rgb(&frame)?));
         }
         shown += 1;

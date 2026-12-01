@@ -206,6 +206,8 @@ pub(crate) struct GfxService {
     pub(crate) shots_dir: Option<std::path::PathBuf>,
     /// The screenshots waiting to be written: the mod, the renderer's ticket, the file and the Promise.
     shots: Vec<(ModId, i64, std::path::PathBuf, Promise, i64)>,
+    /// The shaders' compiles of the running call, not told yet ([`Services::compiles_uncounted`]): CPU and wall ns.
+    compiles: (i64, i64),
 }
 
 impl GfxService {
@@ -246,6 +248,7 @@ impl Default for GfxService {
             reshade_split: None,
             shots_dir: None,
             shots: Vec::new(),
+            compiles: (0, 0),
         }
     }
 }
@@ -925,15 +928,16 @@ impl GfxApi for Services {
         };
         let depth = depth_asked(obj.get("inputs"), point)?;
         let id = cx.mod_id.clone();
-        let h = self.screen_effect_make_with(main, &id, rel, obj.get("params"), point, ShaderFiles::Folder, depth)?;
-        Ok(h)
+        self.compiles_uncounted(cx, || {
+            self.screen_effect_make_with(main, &id, rel, obj.get("params"), point, ShaderFiles::Folder, depth)
+        })
     }
 
     fn output_effect(&self, cx: &mut CallCx<'_>, options: &Json) -> ApiResult<Handle> {
         let main = cx.main()?;
         let o = options.to_value()?;
         let id = cx.mod_id.clone();
-        self.output_effect_make(main, &id, &o, ShaderFiles::Folder)
+        self.compiles_uncounted(cx, || self.output_effect_make(main, &id, &o, ShaderFiles::Folder))
     }
 
     fn screenshot(&self, cx: &mut CallCx<'_>, options: &ScreenshotOptions, promise: Promise) -> ApiResult<()> {
@@ -976,6 +980,24 @@ impl GfxApi for Services {
 }
 
 impl Services {
+    /// `make`, its shaders' compiles counted in no budget: the call's host is told of them
+    /// ([`crate::call::CallHost::uncounted`]), so the calling script's deadline moves on by them, as by a TypeScript
+    /// compile. A first compile takes tens of ms (the budget is a few); one cached, or a system mod's prebuilt
+    /// SPIR-V, none. The effect is made, and ready, within the call all the same.
+    pub(crate) fn compiles_uncounted<T>(
+        &self,
+        cx: &mut CallCx<'_>,
+        make: impl FnOnce() -> ApiResult<T>,
+    ) -> ApiResult<T> {
+        self.gfx.borrow_mut().compiles = (0, 0);
+        let r = make();
+        let (cpu, wall) = std::mem::take(&mut self.gfx.borrow_mut().compiles);
+        if wall > 0 || cpu > 0 {
+            cx.host.uncounted(cpu, wall);
+        }
+        r
+    }
+
     /// A screen effect of one pass over the picture (`gfx.effect`) or after a program's draws
     /// (`gfx.programs.afterDraw`, `point` [`EffectPoint::AfterDraw`]): its shader loaded and checked, its params set.
     pub(crate) fn screen_effect_make(
@@ -1179,7 +1201,15 @@ impl Services {
                     return Err(ApiError::not_available("a mod's screen effects (no shader compiler here)"));
                 };
                 let name = rel.rsplit('/').next().unwrap_or(rel);
-                let words = compiler.compile(&source, name).map_err(|why| {
+                let (c0, w0) = (host_sys::time::thread_user_ns(), host_sys::time::now_ns());
+                let compiled = compiler.compile(&source, name);
+                // (a failed compile is not cached: excused, a loop of them would hold the game with no fault)
+                if compiled.is_ok() {
+                    let mut g = self.gfx.borrow_mut();
+                    g.compiles.0 += host_sys::time::thread_user_ns() - c0;
+                    g.compiles.1 += host_sys::time::now_ns() - w0;
+                }
+                let words = compiled.map_err(|why| {
                     let lines: Vec<String> = why.lines().take(8).map(|l| format!("{rel:.200}:{l:.300}")).collect();
                     ApiError::argument(format!("{rel:.200}: did not compile: {}", lines.join(" | ")))
                 })?;
@@ -1675,7 +1705,7 @@ impl WorldShapeApi for Services {
 
 #[cfg(test)]
 mod tests {
-    use super::super::host::ShaderParam;
+    use super::super::host::{ShaderCompiler, ShaderParam};
     use super::*;
 
     #[test]
@@ -1749,6 +1779,60 @@ mod tests {
             None
         }
         fn fault(&mut self, _at: &str, _what: &str) {}
+    }
+
+    /// `gfx.effect`'s shader compile (its first: 50-75 ms) is told to the call's host as work no budget counts, the
+    /// rest of the call is not, nor a failed compile (not cached: a loop of them would hold the game). (It was charged to the script, whose 5 ms budget it blew.)
+    #[test]
+    fn a_shader_compile_is_told_as_no_budgets() {
+        struct Slow;
+        impl ShaderCompiler for Slow {
+            fn compile(&self, source: &str, _: &str) -> Result<Vec<u32>, String> {
+                host_sys::fake::spend_user(60_000_000);
+                if source.contains("bad") { Err("1: error: bad".into()) } else { Ok(vec![0x0723_0203]) }
+            }
+        }
+        #[derive(Default)]
+        struct Told(Vec<(i64, i64)>);
+        impl crate::call::CallHost for Told {
+            fn promise(&mut self) -> crate::call::Promise {
+                unreachable!()
+            }
+            fn call_now(&mut self, _cb: crate::value::CallbackId) -> crate::error::ApiResult<crate::value::Value> {
+                unreachable!()
+            }
+            fn keep(&mut self, _cb: crate::value::CallbackId) {}
+            fn release(&mut self, _cb: crate::value::CallbackId) {}
+            fn charge(&mut self, _bytes: usize) -> Option<crate::call::HeapCharge> {
+                None
+            }
+            fn fault(&mut self, _at: &str, _what: &str) {}
+            fn uncounted(&mut self, cpu_ns: i64, wall_ns: i64) {
+                self.0.push((cpu_ns, wall_ns));
+            }
+        }
+        let main = MainThread::for_tests();
+        let s = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
+        s.set_hosts(super::super::host::Hosts {
+            shaders: Some(Arc::new(Slow) as Arc<dyn ShaderCompiler>),
+            ..super::super::host::Hosts::default()
+        });
+        let id = ModId::new("a/fx");
+        let mut told = Told::default();
+        for (glsl, ok) in [(&b"void main() {}"[..], true), (&b"bad"[..], false)] {
+            let files = [("fx/a.glsl", glsl)];
+            let mut cx = CallCx::on_main(&main, &id, &mut told);
+            let r = s.compiles_uncounted(&mut cx, || {
+                host_sys::fake::spend_user(1_000_000);
+                s.shader_compiled(&id, "fx/a.glsl", ShaderFiles::Given(&files))
+            });
+            assert_eq!(r.is_ok(), ok);
+        }
+        assert_eq!(told.0, vec![(60_000_000, 60_000_000)], "the good compile alone: a failed one is the mod's time");
+        // (a call that compiles nothing tells nothing)
+        let mut cx = CallCx::on_main(&main, &id, &mut told);
+        s.compiles_uncounted(&mut cx, || Ok(())).unwrap();
+        assert_eq!(told.0.len(), 1);
     }
 
     #[test]

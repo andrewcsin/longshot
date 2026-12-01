@@ -16,8 +16,10 @@
 //           destinations ([[child map, adult map], ...]), teleport(index) and age(adult) a ticket, result(ticket)
 //           [state, why, map] (1 sent, -1 refused, 2 already that age, 0 not yet, -2 dropped), faults() [the runner's
 //           faults so far, its last], say(line) a line in the game's log, report(json, junit, passed, failed,
-//           skipped) the mod's results (the run goes on with the next mod, or ends), and filter() the text a test's name
-//           must hold to run, or null (a live run's, the control bridge's mod_test: the others are left out)
+//           skipped) the mod's results (the run goes on with the next mod, or ends), filter() the text a test's name
+//           must hold to run, or null (a live run's, the control bridge's mod_test: the others are left out), and
+//           setup(fn) fn's result, called with the runner's grants beside the mod's (its setup API's calls alone: a
+//           test's own code holds the mod's grants)
 //
 // and, on a fake game (`Longshot.exe mod test`: the game under the API faked in Rust, one game a test), also:
 // fakeGame its members of `game` ({ extend(game, runner), stepped(kind, info) }), fake(op, json) its calls, onStep(fn)
@@ -68,6 +70,16 @@
     RUP: ["right", "y", 1], RDOWN: ["right", "y", -1], RLEFT: ["right", "x", -1], RRIGHT: ["right", "x", 1] };
   const AXES = { LX: ["left", "x"], LY: ["left", "y"], RX: ["right", "x"], RY: ["right", "y"] };
   const PRESS_FRAMES = 6;
+  const PAD_BUTTONS = Object.values(BUTTONS);
+  // A button as the pad's draft names it: a PadButton ("a", "dpadLeft"), any case, or a replay's name ("A", "LEFT").
+  // Thrown here, at the test's call: the draft is sealed, so a name it lacks threw in the pad filter, every frame.
+  function buttonOf(name) {
+    const up = typeof name === "string" ? name.toUpperCase() : "";
+    const b = BUTTONS[up] ?? PAD_BUTTONS.find((p) => p.toUpperCase() === up);
+    if (!b)
+      throw new TypeError(`${JSON.stringify(name)} is no button (${PAD_BUTTONS.join(", ")})`);
+    return b;
+  }
 
   function parseReplay(script) {
     if (Array.isArray(script))
@@ -366,7 +378,27 @@
 
   // ---- the run, in the real game ----
 
-  function run(files, api) {
+  // The API as the runner's own setup calls it: each function through native.setup, which holds the runner's grants
+  // beside the mod's for the call alone (a test's own code holds the mod's grants, no more). Its results as they are.
+  // Data (arrays, constants) is given as it is; a module, a namespace or a function is a proxy that reads through.
+  function asSetup(o, seen = new WeakMap(), self = undefined) {
+    const callable = typeof o === "function";
+    if (o === null || (typeof o !== "object" && !callable) || Array.isArray(o))
+      return o;
+    const holds = callable || Object.values(o).some((v) => typeof v === "function" || (v && typeof v === "object"));
+    if (!holds)
+      return o;
+    if (!seen.has(o))
+      // (over a target of its own: a proxy of a frozen module must give its properties back unchanged)
+      seen.set(o, new Proxy(callable ? () => {} : Object.create(null), {
+        get: (_, k) => asSetup(o[k], seen, o),
+        apply: (_, __, args) => native.setup(() => o.apply(self, args)),
+      }));
+    return seen.get(o);
+  }
+
+  function run(files, modApi) {
+    const api = asSetup(modApi);
     const L = api.longshot;
     const modId = native.mod();
     const started = Date.now();
@@ -468,7 +500,8 @@
       });
     }
     function hold(input, frames, from = frame + 1) {
-      const buttons = new Set(typeof input === "string" ? [input] : Array.isArray(input) ? input : input.buttons ?? []);
+      const names = typeof input === "string" ? [input] : Array.isArray(input) ? input : input.buttons ?? [];
+      const buttons = new Set(Array.from(names, buttonOf));
       held.push({ from, until: from + frames, buttons, left: input.left ?? null, right: input.right ?? null });
       pressing();
     }

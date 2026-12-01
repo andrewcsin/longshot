@@ -283,6 +283,14 @@ the renderer does nothing extra. A GPU without timestamps runs effects unmeasure
 
 Limits: 8 effects a mod at once (`LimitError`), 64 of all mods, 256 KB of SPIR-V a shader.
 
+**The compile is not your script's time.** A shader's first compile (tens of ms: 50 to 75 on a fast PC) happens inside
+`gfx.effect()` (and `gfx.outputEffect()`, `gfx.programs.afterDraw()`), which returns the effect ready to draw from the
+next frame, or throws its `ArgumentError`, as always. That compile counts in none of your budgets (5 ms a callback,
+8 ms a frame), as a TypeScript compile counts in none: the call is not interrupted, and it is never a
+fault. What your script does around it still counts. The game's frame waits for it all the same, once, so make your
+effects at your start or behind a setting, not in the middle of play; a compiled shader is cached, and making the
+effect again later costs next to nothing.
+
 ## The player's switch
 
 A mod's page in the Mods tab lists its effects under **Screen effects**, each with its state (running, waiting, stopped,

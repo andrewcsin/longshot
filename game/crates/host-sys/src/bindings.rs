@@ -308,6 +308,23 @@ pub fn bind(set: Set, button: i32, slot: i32, code: Option<i32>, swap: bool) -> 
     if rebind(set, button, slot, code, conflicts | one | REBIND_SWAP).0 { Bound::Done } else { Bound::Taken }
 }
 
+/// A control's inputs back to its defaults, its gamepad's and its keys' (`hos_binding_reset`: the Controls grid's Reset
+/// on its row); an input another control holds moves as a rebind moves it.
+pub fn reset(button: i32) {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: the host checks the button.
+        unsafe { ffi::hos_binding_reset(button) };
+    }
+    #[cfg(feature = "fake")]
+    {
+        fake::with(|f| {
+            f.binds.retain(|(_, b, _), _| *b != button);
+            f.changed.remove(&button);
+        });
+    }
+}
+
 /// `hos_rebind_control`: whether it bound, and the controls that use the input.
 fn rebind(set: Set, button: i32, slot: i32, code: i32, approved: u64) -> (bool, u64) {
     #[cfg(not(feature = "fake"))]
@@ -563,6 +580,7 @@ mod ffi {
     unsafe extern "C" {
         pub fn hos_binding(set: i32, button: i32, slot: i32) -> i32;
         pub fn hos_binding_is_default(button: i32) -> i32;
+        pub fn hos_binding_reset(button: i32);
         pub fn hos_rebind_control(
             set: i32,
             button: i32,

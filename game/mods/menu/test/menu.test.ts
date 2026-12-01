@@ -958,9 +958,13 @@ export default {
     await press(game, "@yes");
     game.menu.setBinding("bind_a", { pad: [2, 1], keys: [0x20, 0x76], isDefault: false });
     await reread(game);
+    assert.notEqual(input(game, "bind_a:reset").props.disabled, true, "not its defaults");
     await press(game, "bind_a:reset");
-    // (the inputs bound through the host itself, never a set; Reset the renderer's button)
-    assert.deepEqual(game.menu.asked, ["press bind_a"]);
+    await reread(game);
+    // (the inputs bound through the host itself, never a set; Reset the host's too, not a press of the renderer's,
+    // which has no such button: it was refused, unknown_row)
+    assert.deepEqual(game.menu.asked, []);
+    assert.equal(input(game, "bind_a:reset").props.disabled, true, "its defaults back");
   },
 
   "a confirm has the menu's own words for its row, else the row's label and verb": async (game: Game, assert: Assert) => {

@@ -217,6 +217,13 @@ fn granted(m: &ModState, p: Option<api::bindings::Permission>) -> bool {
     m.shared.services.with(|s| s.is_some_and(|s| s.granted(&m.id, p)))
 }
 
+/// Whether an event of `p` reaches the mod's subscriptions ([`api::perms::Perms::delivers`]: a test runner's setup's
+/// too; a worker's thread, which runs no runner, as [`granted`]).
+fn delivered(m: &ModState, p: Option<api::bindings::Permission>) -> bool {
+    let Some(q) = p else { return true };
+    m.shared.full.with(|f| f.map_or_else(|| granted(m, p), |f| f.delivers(&m.id, q)))
+}
+
 fn has(m: &ModState, f: Option<api::bindings::Feature>) -> bool {
     let Some(f) = f else { return true };
     m.shared.services.with(|s| s.is_some_and(|s| s.has(f)))
@@ -702,7 +709,7 @@ pub(crate) fn listener_where(t: &Tables, ei: usize) -> String {
 /// called.
 pub(crate) fn fire_mod(m: &ModState, ei: usize, handle: Option<Handle>, payload: &Value, round: u64, at: &str) {
     let ev = &m.shared.tables.events[ei];
-    if m.stopped.get() || !granted(m, ev.permission) {
+    if m.stopped.get() || !delivered(m, ev.permission) {
         return;
     }
     let n = m.bind.borrow().subs.len();
@@ -1134,6 +1141,10 @@ impl CallHost for CallHostImpl<'_> {
     fn frame_cpu_ns(&self) -> Option<i64> {
         Some(self.m.frame_spent_ns())
     }
+
+    fn uncounted(&mut self, cpu_ns: i64, wall_ns: i64) {
+        self.m.deadline_push(cpu_ns, wall_ns);
+    }
 }
 
 /// What a native member's call came to ([`native_call`]): its result, and the promise it made (or why it could not).
@@ -1190,6 +1201,10 @@ impl CallHost for NativeCallHost<'_> {
     fn frame_cpu_ns(&self) -> Option<i64> {
         self.inner.frame_cpu_ns()
     }
+
+    fn uncounted(&mut self, cpu_ns: i64, wall_ns: i64) {
+        self.inner.uncounted(cpu_ns, wall_ns);
+    }
 }
 
 /// A native member's call over the game's services (`crate::natives`): run with this mod's call host (its promise,
@@ -1243,9 +1258,11 @@ pub(crate) fn promise_drop(m: &ModState, id: u64) {
 fn run_thunk(m: &ModState, thunk: Thunk, vals: &[Value]) -> (ApiResult<Value>, u64) {
     let api0 = m.api_cpu_ns();
     let script0 = m.script_cpu_ns();
+    let excused0 = m.excused_cpu_ns();
     let c0 = thread_user_ns();
     let out = run_with(m, |svc, cx| thunk(svc, cx, vals));
-    let inner = (m.api_cpu_ns() - api0) + (m.script_cpu_ns() - script0);
+    // (a compile no budget counts, CallHost::uncounted's, is not the call's either)
+    let inner = (m.api_cpu_ns() - api0) + (m.script_cpu_ns() - script0) + (m.excused_cpu_ns() - excused0);
     m.api_cpu_spent(thread_user_ns() - c0 - inner);
     out
 }

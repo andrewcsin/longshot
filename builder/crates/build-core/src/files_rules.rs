@@ -246,8 +246,9 @@ pub const USER_SUBDIRS: [&str; 10] =
 pub const DIAGNOSTICS: [&str; 3] = ["logs", "perf_pending", "perf_sent"];
 /// The diagnostic switches that name a folder the game writes in (made first), roots written on both systems when the
 /// folder is narrow (never the home, a drive's or the system's root, a system folder, nor at or above the game folder).
-pub const SWITCH_DIRS: [&str; 5] =
-    ["RX_VK_SHOTS", "HOS_PROFILE_DIR", "HOS_SHADER_DUMP", "RX_VK_DUMP", "RX_VK_HANG_DUMP"];
+/// And the test mode's results' folder (`HOS_MOD_TESTS_OUT`, `dev.py game-tests`' run folder).
+pub const SWITCH_DIRS: [&str; 6] =
+    ["RX_VK_SHOTS", "HOS_PROFILE_DIR", "HOS_SHADER_DUMP", "RX_VK_DUMP", "RX_VK_HANG_DUMP", "HOS_MOD_TESTS_OUT"];
 /// The diagnostic switches that name a file the game writes: its folder a root written on both systems, as
 /// [`SWITCH_DIRS`]'.
 pub const SWITCH_FILES: [&str; 7] = [

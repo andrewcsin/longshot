@@ -1388,6 +1388,17 @@ impl SettingsHostApi for Services {
         } else if key == "weak_laptop" && self.hosts().at_start.is_some_and(|a| a.weak_laptop()) {
             // (Set up for a weak laptop: the game's rules, a preset of its own, engine_rules weak_laptop_lines)
             promise.resolve(Value::Bool(true));
+        } else if let Some((row, button)) = self
+            .service_row(key)
+            .filter(|r| matches!(r.kind, SettingKind::Binding { .. }))
+            .and_then(|r| Some((r, hb::button_of(key)?)))
+        {
+            // (a binding's Reset: the host's, not the renderer's (its MENU_PRESS has none: unknown_row): its inputs, and
+            // its Toggle (its own setting), back to their defaults)
+            hb::reset(button);
+            self.settings.borrow().menu().set(&row.mod_id, &row.key, row.default.clone());
+            self.binds_moved();
+            promise.resolve(Value::Bool(true));
         } else if link::action(link::Action::Press(key)) == 1 {
             // (the renderer's buttons: its MENU_PRESS table)
             promise.resolve(Value::Bool(true));
@@ -1483,20 +1494,26 @@ impl SettingsHostApi for Services {
         }
         match hb::bind(set, button, i32::from(at), code.map(i32::from), swap) {
             hb::Bound::Done => {
-                // (a swap moves another control's inputs too: every binding's row is built again)
-                let mut sv = self.settings_host.borrow_mut();
-                sv.binds = sv.binds.wrapping_add(1);
-                drop(sv);
-                // (the controls' lines and the Layout preset written as the host now holds them)
-                if let Some(a) = self.hosts().at_start {
-                    a.controls_changed();
-                }
+                self.binds_moved();
                 promise.resolve(Value::Bool(true));
             }
             hb::Bound::Taken => settle_set(-3, key, promise),
             hb::Bound::Refused => settle_set(-2, key, promise),
         }
         Ok(())
+    }
+}
+
+impl Services {
+    /// The host's controls changed (a bind, a swap, a binding's Reset): every binding's row is built again, and the
+    /// controls' lines and the Layout preset are written as the host now holds them.
+    fn binds_moved(&self) {
+        let mut sv = self.settings_host.borrow_mut();
+        sv.binds = sv.binds.wrapping_add(1);
+        drop(sv);
+        if let Some(a) = self.hosts().at_start {
+            a.controls_changed();
+        }
     }
 }
 

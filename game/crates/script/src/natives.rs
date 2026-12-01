@@ -132,7 +132,7 @@ pub static NATIVES: &[NativeSpec] = &[
         rejects: false,
     },
     // (longshot/ui's channel: api::services::ui, UI)
-    ui(NativeGroup::Ui, "commit", 1, ui_commit),
+    ui(NativeGroup::Ui, "commit", 2, ui_commit),
     ui(NativeGroup::Ui, "onEvents", 1, ui_on_events),
     ui(NativeGroup::Ui, "requestFlush", 1, ui_request_flush),
     ui(NativeGroup::Ui, "measure", 3, ui_measure),
@@ -178,7 +178,12 @@ fn frame_cpu_ms(_s: &Services, cx: &mut CallCx<'_>, _args: &[Value]) -> ApiResul
 /// UI's `commit(ops)`: a batch of the next channel (its JSON text) checked whole; `false` refused (a fault).
 fn ui_commit(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
     let text = text_arg(args, 0, "longshot/ui commit: ops are an array of ops; the argument")?;
-    s.ui_commit(cx, text).map(Value::Bool)
+    // (the batch's numbers: its canvases' typed arrays in one Float32Array, its draw ops' bulk commands')
+    let blob: &[u8] = match args.get(1) {
+        Some(Value::Bytes(b)) => b,
+        _ => &[],
+    };
+    s.ui_commit(cx, text, blob).map(Value::Bool)
 }
 
 /// UI's `onEvents(fn)` (or null).
@@ -399,7 +404,12 @@ fn call_native(m: &ModState, spec: &NativeSpec, args: &[Val]) -> JsResult<Val> {
         }
         // (the UI's arrays and objects cross as their JSON text, as the C's commit made them: JSON.stringify, the
         // script's getters run once inside its call, up to the batch's 1 MiB, read by the game's strict reader)
-        if spec.group == NativeGroup::Ui && cx.is_object(a) && cx.handle_of(a).is_none() {
+        if spec.group == NativeGroup::Ui
+            && cx.is_object(a)
+            && cx.handle_of(a).is_none()
+            && !cx.is_typed_array(a)
+            && !cx.is_array_buffer(a)
+        {
             let t = cx.stringify(a)?;
             match cx.is_string(&t).then(|| cx.to_text(&t)).transpose()? {
                 Some(Ok(text)) => vals.push(Value::String(text)),

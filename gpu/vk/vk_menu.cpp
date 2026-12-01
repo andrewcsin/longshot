@@ -1109,6 +1109,25 @@ static void stats_footer(bool render, LsFrameStats& out) {
     for (int i = 0; i < 2; i++) stats_put(out.render[i], sizeof out.render[i], now[i]);
 }
 
+int menu_frame_samples(LsStatsColumn* out, int cap, int64_t since_ns) {
+    namespace fs = fps_stats;
+    if (!out || cap <= 0 || !host || !host->now_ns) return 0;
+    if (startup_on.load(std::memory_order_acquire)) return 0;
+    // (the ring's clock is fps_clock's: one offset to the host's, read together)
+    const int64_t now = fps_clock(), off = host->now_ns() - now;
+    static thread_local std::vector<fs::Frame> got;
+    got.resize((size_t)std::min(cap, LS_STATS_SAMPLES));
+    const int n = fps_samples(since_ns - off, now, (int)got.size(), got.data());
+    for (int i = 0; i < n; i++) {
+        const fs::Frame& f = got[(size_t)i];
+        LsStatsColumn& c = out[i];
+        c.at_ns = f.at_ns + off, c.ms = f.ms, c.marked = f.pipelines || f.left_out;
+        for (int p = 0; p < fs::kParts; p++) c.part[p] = f.part[p];
+        for (int k = 0; k < fs::kRtParts; k++) c.rt[k] = f.rt[k];
+    }
+    return n;
+}
+
 int menu_frame_stats(LsFrameStats* out, int detail) {
     if (!out) return 0;
     if (detail > 0) {   // (the most detail any reader asked this second, and the render lines if one did)
@@ -1177,6 +1196,16 @@ static void stats_tick() {
         static fs::Frame col[LS_STATS_COLUMNS];
         static bool mark[LS_STATS_COLUMNS];
         (void)fps_graph(clock, LS_STATS_COLUMNS, col, mark, &work.scroll);   // (fixed slots, scrolled by how far into the newest one now is)
+        // (the newest slot's start on the host's clock, hos_now_ns: longshot/time's now() and the UI's presents', so a mod
+        // slides its graph by it; stamped by the
+        // slot, so it is the same to the ns at every reading: the renderer's slot start moved by one offset between the
+        // clocks, taken again only when they part by a millisecond (a mod finds a column read twice by its stamp, and
+        // a graph stamped by it slides without a jerk)
+        const int64_t host_now = host && host->now_ns ? host->now_ns() : 0;
+        static int64_t clock_offset = 0;
+        const int64_t span = fs::kGraphWindow / LS_STATS_COLUMNS, offset = host_now - clock;
+        if (!clock_offset || offset - clock_offset > 1000000 || clock_offset - offset > 1000000) clock_offset = offset;
+        work.slot_ns = host_now ? clock / span * span + clock_offset : 0;
         for (int i = 0; i < LS_STATS_COLUMNS; i++) {
             LsStatsColumn& c = work.columns[i];
             c.at_ns = col[i].ms > 0 ? col[i].at_ns : 0, c.ms = col[i].ms, c.marked = mark[i];

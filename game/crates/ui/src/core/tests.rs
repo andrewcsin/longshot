@@ -1878,3 +1878,54 @@ fn the_output_says_the_last_inputs_mode_keys_pad_or_pointer() {
     u.tick(&Input { pointer: [500.0, 300.0], keys: vec![u16::from(b'Q')], ..Input::default() });
     assert_eq!(u.core.output().flags & out::POINTER, 0);
 }
+
+/// A drift moves a node by the present clock alone: the same time reached by presents of any length (30, 60 or 144 a
+/// second, or one long one) gives the same move, and a new `since` takes it over at once; `repeat` starts it again.
+#[test]
+#[allow(clippy::cast_possible_truncation)]
+fn a_drift_moves_by_the_present_clock_whatever_the_frame_rate() {
+    let at = |dts: &[f32]| {
+        let mut u = Ui::new();
+        u.commit(json!([["style", 1, {"size": {"width": 10, "height": 10}, "background": "#ffffff",
+                "drift": {"x": -100, "y": 50, "since": 1000}}],
+            ["create", 1, "Box", {"style": 1}], ["mount", 1, "hud", null]]));
+        let mut now = 1_000_000_000_i64;
+        u.tick(&Input { now_ns: now, dt: 0.0, ..Input::default() });
+        for &dt in dts {
+            now += (f64::from(dt) * 1e9) as i64;
+            u.tick(&Input { now_ns: now, dt, ..Input::default() });
+        }
+        let l = u.core.look_of(1, 1).unwrap();
+        (l["translate"][0].as_f64().unwrap(), l["translate"][1].as_f64().unwrap())
+    };
+    let thirty = at(&[1.0 / 30.0; 30]);
+    let sixty = at(&[1.0 / 60.0; 60]);
+    let fast = at(&[1.0 / 144.0; 144]);
+    let once = at(&[1.0]);
+    for (x, y) in [thirty, sixty, fast, once] {
+        assert!((x + 100.0).abs() < 0.5 && (y - 50.0).abs() < 0.5, "a second's move: ({x}, {y})");
+    }
+    // (taken over: a new since moves it from there; repeat starts it again each period)
+    let mut u = Ui::new();
+    u.commit(json!([["style", 1, {"size": {"width": 10, "height": 10}, "drift": {"x": 10, "since": 0,
+            "repeat": {"every": 500}}}],
+        ["create", 1, "Box", {"style": 1}], ["mount", 1, "hud", null]]));
+    u.tick(&Input { now_ns: 1_250_000_000, dt: 0.0, ..Input::default() });
+    let x = u.core.look_of(1, 1).unwrap()["translate"][0].as_f64().unwrap();
+    assert!((x - 2.5).abs() < 0.01, "1250 ms modulo 500, at 10 px a second: {x}");
+    u.commit(json!([["style", 2, {"size": {"width": 10, "height": 10}, "drift": {"x": 10, "since": 1250}}],
+        ["set", 1, {"style": 2}]]));
+    u.tick(&Input { now_ns: 1_350_000_000, dt: 0.1, ..Input::default() });
+    let x = u.core.look_of(1, 1).unwrap()["translate"][0].as_f64().unwrap();
+    assert!((x - 1.0).abs() < 0.01, "from the new since: {x}");
+    assert!(u.core.output().flags & out::ANIMATING != 0, "drifting: animating, painted again each present");
+}
+
+/// A drift with no `since` starts where the node first drifts, and keeps that start while it drifts on.
+#[test]
+fn a_drift_with_no_since_starts_when_the_node_first_drifts() {
+    let d = crate::anim::drift(&serde_json::json!({"x": 10}), "drift").unwrap();
+    let first = d.settle(None, 5000.0);
+    assert!((first.since - 5000.0).abs() < 1e-9);
+    assert!((d.settle(Some(first), 9000.0).since - 5000.0).abs() < 1e-9);
+}

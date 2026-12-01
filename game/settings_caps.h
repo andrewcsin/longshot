@@ -8,7 +8,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_CAPS_LAYOUT 20u   /* moves on with any change below: a mirror of another is refused */
+#define LS_CAPS_LAYOUT 21u   /* moves on with any change below: a mirror of another is refused */
 
 /* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
 enum {
@@ -285,6 +285,7 @@ typedef struct LsStartupView {
 #define LS_STATS_RT_PARTS 3    /* fps_stats.h RenderPart */
 #define LS_STATS_DEV_LINES 11  /* fps_stats.h DevLine */
 #define LS_STATS_COLUMNS 64    /* the graph's 4 s, a column each 62.5 ms */
+#define LS_STATS_SAMPLES 4096  /* MkwVkRenderer.frame_samples (version 87): the most frames one read gives */
 typedef struct LsStatsColumn {
     int64_t at_ns;            /* its slowest frame's present (the frame's own id while it scrolls by), 0 none */
     float ms;                 /* that frame's time, 0 none */
@@ -322,7 +323,12 @@ typedef struct LsFrameStats {
     char render[2][128];      /* the render size, and the upscaler and anti-aliasing, as the last frame drew them */
     char nr[2][32];           /* at Dev while DLSS 5 evaluates: its GPU time a frame ("1.84 ms", "-" not measured) and its
                                  VRAM ("0.42 GB"); "" otherwise */
+    int64_t slot_ns;          /* the newest column's slot's start on the host's clock (hos_now_ns), ns; 0 none: column i's
+                                 slot starts (LS_STATS_COLUMNS - 1 - i) slots of 62.5 ms before it */
 } LsFrameStats;
+/* (MkwVkRenderer.frame_samples, version 87: longshot/stats history's raw frames) Each frame is an LsStatsColumn: at_ns its
+   present on the host's clock (hos_now_ns), ms present to present, its parts and the render thread's when measured
+   (Breakdown), marked: it built shaders or left draws out */
 
 /* Each struct's size and a few offsets, as host-sys's settings_link.rs mirrors them (its tests compare the fields by name
    and order): a change here that moves one fails to compile until the mirror and LS_CAPS_LAYOUT follow */
@@ -351,7 +357,8 @@ LS_CAPS_ASSERT(offsetof(LsStartupView, menu_lang) == 888, "LsStartupView.menu_la
 LS_CAPS_ASSERT(sizeof(LsStatsColumn) == 56, "LsStatsColumn");
 LS_CAPS_ASSERT(offsetof(LsStatsColumn, part) == 12, "LsStatsColumn.part");
 LS_CAPS_ASSERT(offsetof(LsStatsColumn, marked) == 52, "LsStatsColumn.marked");
-LS_CAPS_ASSERT(sizeof(LsFrameStats) == 4816, "LsFrameStats");
+LS_CAPS_ASSERT(sizeof(LsFrameStats) == 4824, "LsFrameStats");
+LS_CAPS_ASSERT(offsetof(LsFrameStats, slot_ns) == 4816, "LsFrameStats.slot_ns");
 LS_CAPS_ASSERT(offsetof(LsFrameStats, fps) == 40, "LsFrameStats.fps");
 LS_CAPS_ASSERT(offsetof(LsFrameStats, columns) == 176, "LsFrameStats.columns");
 LS_CAPS_ASSERT(offsetof(LsFrameStats, framegen_by) == 3760, "LsFrameStats.framegen_by");

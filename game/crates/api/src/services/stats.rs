@@ -9,7 +9,8 @@
 use host_sys::settings_link::{self as link, LsFrameStats, LsStatsColumn, c_text};
 
 use crate::bindings::{
-    DevStats, FrameParts, FrameStats, GraphColumn, ModTime, RenderThreadParts, StatsApi, StatsDetail, SystemInfo,
+    DevStats, FrameParts, FrameStats, GraphColumn, ModTime, RenderThreadParts, StatsApi, StatsDetail, StatsHistory,
+    SystemInfo,
 };
 use crate::call::CallCx;
 use crate::error::ApiResult;
@@ -137,6 +138,65 @@ pub(crate) fn system_of(s: &LsFrameStats) -> Option<SystemInfo> {
     })
 }
 
+/// A column's span, ns (`LS_STATS_COLUMNS` slots over the graph's 4 s).
+const SLOT_NS: i64 = 4_000_000_000 / 64;
+
+/// Frames as `StatsHistory`'s bytes, from `(at ms, the frame)`, `next` given.
+fn history_bytes(rows: &[(f64, &LsStatsColumn)], next: f64) -> StatsHistory {
+    let mut at = Vec::with_capacity(rows.len() * 8);
+    let mut ms = Vec::with_capacity(rows.len() * 4);
+    let mut parts = Vec::with_capacity(rows.len() * 4 * link::STATS_PARTS);
+    let mut rt = Vec::with_capacity(rows.len() * 4 * link::STATS_RT_PARTS);
+    let mut marked = Vec::with_capacity(rows.len());
+    let f = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    for (t, c) in rows {
+        at.extend_from_slice(&t.to_le_bytes());
+        ms.extend_from_slice(&f(c.ms).to_le_bytes());
+        for p in c.part {
+            parts.extend_from_slice(&f(p).to_le_bytes());
+        }
+        for p in c.rt {
+            rt.extend_from_slice(&f(p).to_le_bytes());
+        }
+        marked.push(u8::from(c.marked != 0));
+    }
+    StatsHistory {
+        count: i64::try_from(rows.len()).unwrap_or(0),
+        next,
+        #[allow(clippy::cast_precision_loss)]
+        slot_ms: SLOT_NS as f64 / 1e6,
+        at,
+        ms,
+        parts,
+        render_thread: rt,
+        marked,
+    }
+}
+
+/// The graph's columns starting at `since` (ms) or later, stamped with their slot's start; none below `graph` or
+/// before the renderer stamped them.
+#[must_use]
+#[allow(clippy::cast_precision_loss, reason = "ns of a run, far under 2^52")]
+pub(crate) fn history_of(s: &LsFrameStats, since: f64) -> StatsHistory {
+    if s.detail & 15 < 3 || s.slot_ns <= 0 {
+        return history_bytes(&[], since);
+    }
+    let n = s.columns.len();
+    let start = |i: usize| (s.slot_ns - (n - 1 - i) as i64 * SLOT_NS) as f64 / 1e6;
+    let rows: Vec<(f64, &LsStatsColumn)> =
+        (0..n).filter(|&i| start(i) >= since - 1e-6).map(|i| (start(i), &s.columns[i])).collect();
+    history_bytes(&rows, start(n - 1))
+}
+
+/// Every frame presented after `since` (ms), the renderer's raw ring.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, reason = "ns of a run, far under 2^52")]
+fn history_raw(since: f64) -> StatsHistory {
+    let frames = link::frame_samples((since * 1e6).round() as i64);
+    let rows: Vec<(f64, &LsStatsColumn)> = frames.iter().map(|c| (c.at_ns as f64 / 1e6, c)).collect();
+    let next = rows.last().map_or(since, |r| r.0);
+    history_bytes(&rows, next)
+}
+
 /// The graph's columns, oldest first; none below `graph`.
 #[must_use]
 pub(crate) fn columns_of(s: &LsFrameStats) -> Vec<GraphColumn> {
@@ -152,6 +212,13 @@ impl StatsApi for Services {
     fn graph(&self, _cx: &mut CallCx<'_>) -> ApiResult<Vec<GraphColumn>> {
         // (0: asks for nothing, the frame's read does)
         Ok(link::frame_stats(0).map(|s| columns_of(&s)).unwrap_or_default())
+    }
+
+    fn history(&self, _cx: &mut CallCx<'_>, since: f64, raw: bool) -> ApiResult<Option<StatsHistory>> {
+        // (0: asks for nothing, the frame's read does)
+        let Some(s) = link::frame_stats(0) else { return Ok(None) };
+        let since = if since.is_finite() { since.max(0.0) } else { 0.0 };
+        Ok(Some(if raw { history_raw(since) } else { history_of(&s, since) }))
     }
 
     fn system(&self, _cx: &mut CallCx<'_>) -> ApiResult<Option<SystemInfo>> {
@@ -270,6 +337,31 @@ mod tests {
         assert_eq!(f.detail, None);
         assert_eq!((f.fps, f.scroll), (0.0, 1.0));
         assert_eq!(f.frame_generation_by, None, "who makes the frames only with frame generation on");
+    }
+
+    #[test]
+    fn the_history_stamps_each_column_with_its_slot_and_reads_on_from_next() {
+        let f32s = |b: &[u8]| b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect::<Vec<_>>();
+        let f64s = |b: &[u8]| b.as_chunks::<8>().0.iter().map(|c| f64::from_le_bytes(*c)).collect::<Vec<_>>();
+        let mut s = measured(3);
+        s.slot_ns = 10_000_000_000; // (the newest slot starts at 10 s)
+        for (i, c) in s.columns.iter_mut().enumerate() {
+            c.ms = f32::from(u8::try_from(i).unwrap());
+            c.part[0] = 1.0;
+        }
+        let h = history_of(&s, 0.0);
+        assert_eq!(h.count, 64);
+        let at = f64s(&h.at);
+        assert_eq!((at[63], at[0]), (10_000.0, 10_000.0 - 63.0 * 62.5), "a slot each, back from the newest");
+        assert_eq!(f32s(&h.ms)[5], 5.0);
+        assert_eq!(f32s(&h.parts).len(), 64 * 7);
+        assert_eq!((h.next, h.slot_ms), (10_000.0, 62.5));
+        // (from next: the newest again, as it fills; from a slot back, it and the newest)
+        assert_eq!(history_of(&s, h.next).count, 1);
+        assert_eq!(history_of(&s, 10_000.0 - 62.5).count, 2);
+        // (below graph, or not stamped: none, since kept)
+        assert_eq!(history_of(&measured(2), 5.0).count, 0);
+        assert_eq!(history_of(&measured(2), 5.0).next, 5.0);
     }
 
     #[test]

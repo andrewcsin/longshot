@@ -245,6 +245,9 @@ unsafe extern "C" {
     pub fn rx_startup_view(out: *mut crate::settings_link::LsStartupView) -> c_int;
     /// The frame statistics a mod reads (version 79), measured from now at `detail` (`LS_STATS_*`): 1 filled.
     pub fn rx_frame_stats(out: *mut crate::settings_link::LsFrameStats, detail: c_int) -> c_int;
+    /// The frames presented after `since_ns` (the host's clock), oldest first, the last 4 s at most (version 87): their count, `out`
+    /// filled up to `cap` of them (the newest).
+    pub fn rx_frame_samples(out: *mut crate::settings_link::LsStatsColumn, cap: c_int, since_ns: i64) -> c_int;
     /// A mod's screen effects (version 74): their count, `out` filled up to `cap` of them.
     pub fn rx_renderer_effects(mod_id: *const c_char, out: *mut crate::settings_link::LsEffectStatus, cap: c_int) -> c_int;
 

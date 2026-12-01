@@ -9080,6 +9080,7 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.nvn_present_trial = present_tagged;
     t.turf_stats = turf_stats;
     t.shot_full = shot_full;   // (version 86: a mod's gfx.screenshot)
+    t.frame_samples = menu_frame_samples;   // (version 87: longshot/stats history's raw frames)
     t.nvn_register_texture = register_texture_queued;
     t.nvn_event_signal = event_signal_queued;
     t.option_set = menu_option_set;

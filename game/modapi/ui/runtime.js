@@ -34,7 +34,7 @@
   // (the built-ins it uses, taken once: the mod's own code runs later and may put its own names on its global)
   const ObjectC = Object, ArrayC = Array, ErrorC = Error, TypeErrorC = TypeError, JSONC = JSON, MapC = Map, SetC = Set,
     WeakSetC = WeakSet, WeakMapC = WeakMap, DateNow = Date.now, StringC = String, SymbolC = Symbol,
-    RangeErrorC = RangeError, MathC = Math;
+    RangeErrorC = RangeError, MathC = Math, Float32ArrayC = Float32Array, Float64ArrayC = Float64Array, Uint8ArrayC = Uint8Array;
   const freezeOne = ObjectC.freeze, isArray = ArrayC.isArray, is = ObjectC.is, keysOf = ObjectC.keys,
     hasOwn = ObjectC.prototype.hasOwnProperty, define = ObjectC.defineProperty, protoOf = ObjectC.getPrototypeOf,
     OBJECT_PROTO = ObjectC.prototype;
@@ -68,6 +68,7 @@
   const ELEMENT = symbolFor("longshot/ui element");
   const FRAGMENT = symbolFor("longshot/ui fragment");
   const DRAW = SymbolC("longshot/ui draw");   // (a Canvas's draw list, made when it renders: sent as the "draw" op)
+  const CANVAS = SymbolC("longshot/ui canvas");   // (a Canvas's handle, useCanvas's: never sent)
   const HOST = new MapC();    // the element components -> the host's element name
 
   function element(type, props, key) {
@@ -151,6 +152,31 @@
   const settingWatchers = new SetC(); // useSetting hooks
   let nextId = 1;
   let ops = [];
+  // (the batch's numbers: its canvases' bulk commands' typed arrays, sent beside it as one Float32Array)
+  let blobParts = [], blobLen = 0;
+  /** A Canvas's draw op, its list's numbers (`list.blob`) put after the batch's */
+  function pushDraw(f, list) {
+    if (list && list.blob) {
+      ops.push(["draw", f.id, list, blobLen]);
+      blobParts.push(list.blob);
+      blobLen += list.blob.length;
+    } else
+      ops.push(["draw", f.id, list || []]);
+  }
+  /** The batch's numbers, one Float32Array (each part copied natively), or null; the parts taken */
+  function takeBlob() {
+    if (!blobLen)
+      return null;
+    const b = new Float32ArrayC(blobLen);
+    let at = 0;
+    for (const part of blobParts) {
+      b.set(part, at);
+      at += part.length;
+    }
+    blobParts = [];
+    blobLen = 0;
+    return new Uint8ArrayC(b.buffer);   // (its bytes: what crosses to the game as a batch's numbers)
+  }
   let effects = [];               // fibers with effects to run after the commit, children first
   let cleanups = [];              // cleanups of unmounted fibers' effects, to run after the commit
   let errors = [];                // errors of this flush, thrown (the first) once it is over
@@ -175,7 +201,7 @@
     "justifyContent", "gap", "flexDirection", "flexWrap", "flexBasis", "flexGrow", "flexShrink", "gridTemplateRows",
     "gridTemplateColumns", "gridAutoFlow", "gridRow", "gridColumn", "color", "fontSize", "fontWeight", "fontStyle",
     "lineHeight", "letterSpacing", "wordSpacing", "textAlign", "textWrapMode", "background", "borderColor", "borderRadius",
-    "boxShadow", "opacity", "accent", "translate", "scale", "rotate", "transition", "enter", "exit"];
+    "boxShadow", "opacity", "accent", "translate", "scale", "rotate", "transition", "enter", "exit", "drift"];
   const STYLE_STATES = ["hover", "focus", "press", "selected", "disabled"];
   // (CSS's names a mod may reach for, and UI's)
   const STYLE_HINTS = { width: "size: { width }", height: "size: { height }", minWidth: "minSize: { width }",
@@ -314,6 +340,16 @@
       if (!finite(v))
         keysIn(v, ["all", "opacity", "background", "color", "borderColor", "translate", "scale", "size", "rotate"],
           "seconds, or { <property>: seconds or { duration, delay, easing } }");
+    } else if (k === "drift") {   // (a move at a constant speed the host steps every present: docs/modding/ui.md, Animation)
+      keysIn(v, ["x", "y", "since", "repeat"], "{ x, y, since, repeat: { every } }");
+      for (const sk of ["x", "y", "since"])
+        if (v[sk] !== undefined && !finite(v[sk]))
+          bad("{ x, y, since } of numbers");
+      if (v.repeat !== undefined) {
+        keysIn(v.repeat, ["every"], "{ repeat: { every } }, ms");
+        if (!finite(v.repeat.every))
+          bad("{ repeat: { every } } of a number");
+      }
     } else if (k === "enter" || k === "exit") {
       keysIn(v, ["opacity", "translate", "scale", "duration", "delay", "easing"],
         "{ opacity, translate, scale, duration, delay, easing }");
@@ -948,9 +984,11 @@
     }
     if (f.host === "Canvas") {   // (its draw list: sent when it differs from the one the host has)
       const list = props[DRAW] === undefined ? null : props[DRAW];
+      if (props[CANVAS] && props[CANVAS].f !== f)
+        props[CANVAS].f = f;   // (its handle's canvas: redraw() sends to it)
       if (!sameDraw(f.drawn, list)) {
         f.drawn = list;
-        ops.push(["draw", f.id, list || []]);
+        pushDraw(f, list);
       }
     }
   }
@@ -959,6 +997,8 @@
   function sameDraw(a, b) {
     if (a === b)
       return true;
+    if ((a && a.blob) || (b && b.blob))
+      return false;   // (typed arrays drawn: counted a change, never walked)
     const na = a ? a.length : 0, nb = b ? b.length : 0;
     if (na !== nb)
       return false;
@@ -1889,7 +1929,7 @@
       if (f.host === "Text")
         ops.push(["text", f.id, f.text]);
       if (f.drawn && f.drawn.length)
-        ops.push(["draw", f.id, f.drawn]);
+        pushDraw(f, f.drawn);
     }
     for (const k of f.kids)
       reemit(k);
@@ -1984,7 +2024,7 @@
         const batch = ops;
         ops = [];
         styleAt.clear();
-        const ok = native.commit(batch);
+        const ok = native.commit(batch, takeBlob());
         if (!ok)   // (refused whole, a fault already, which the log explains: the host kept what it had, so that is
                    //  reset and every tree sent again, next frame)
           resync = true;
@@ -2256,6 +2296,20 @@
       throw new RangeErrorC("a Canvas draws at most " + CANVAS_CMDS + " commands: draw fewer, or split it into Canvases");
     rec.cmds.push(c);
   }
+  /** A typed array's numbers added to the canvas's (its index among them), checked natively when sent */
+  function drawNums(self, fn, name, a, n) {
+    if (!(a instanceof Float32ArrayC) && !(a instanceof Float64ArrayC))
+      throw new TypeErrorC("d." + fn + ": " + name + " is a Float32Array or a Float64Array");
+    if (a.length < n)
+      throw new RangeErrorC("d." + fn + ": " + name + " has " + a.length + " numbers, fewer than " + n);
+    if (!drawing(self))
+      return -1;
+    const at = rec.nums;
+    rec.bufs.push(a.length === n ? a : a.subarray(0, n));
+    rec.nums += n;
+    return at;
+  }
+  const drawCount = (fn, v, hi) => drawNum(fn, "n", v, 0, hi) | 0;
   // (a shape with neither fill nor stroke is filled with the ink)
   const noPaint = (o) => o.fill === undefined && o.stroke === undefined;
   const C = COORD;
@@ -2380,6 +2434,47 @@
           r.cmds[r.cmds.length - 1] = ["unclip"];   // (at the cap: its last command makes room for the clip's end)
       }
     },
+    polyline(xs, ys, o) {
+      drawOpts("polyline", o);
+      const n = drawCount("polyline", o.n === undefined ? ys && ys.length : o.n, PATH_POINTS);
+      const yAt = drawNums(this, "polyline", "ys", ys, n);
+      const xAt = xs === null || xs === undefined ? -1 : drawNums(this, "polyline", "xs", xs, n);
+      drawPush(this, ["polyline", xAt, yAt, n, drawNum("polyline", "x0", o.x0, -C, C, 0),
+        drawNum("polyline", "dx", o.dx, -C, C, 1), o.color === undefined ? INK : drawColor("polyline", "color", o.color),
+        drawNum("polyline", "lineWidth", o.lineWidth, 0, 64, 2)]);
+    },
+    area(xs, ys, o) {
+      drawOpts("area", o);
+      const n = drawCount("area", o.n === undefined ? ys && ys.length : o.n, PATH_POINTS);
+      const yAt = drawNums(this, "area", "ys", ys, n);
+      const xAt = xs === null || xs === undefined ? -1 : drawNums(this, "area", "xs", xs, n);
+      drawPush(this, ["area", xAt, yAt, n, drawNum("area", "x0", o.x0, -C, C, 0), drawNum("area", "dx", o.dx, -C, C, 1),
+        drawNum("area", "base", o.base, -C, C), o.fill === undefined ? INK : drawColor("area", "fill", o.fill),
+        o.fillTo === undefined ? null : drawColor("area", "fillTo", o.fillTo)]);
+    },
+    rects(r, o) {
+      drawOpts("rects", o);
+      const n = drawCount("rects", o.n === undefined ? r && r.length / 4 : o.n, CANVAS_CMDS);
+      const at = drawNums(this, "rects", "the rects (x, y, w, h each)", r, n * 4);
+      drawPush(this, ["rects", at, n, o.color === undefined ? INK : drawColor("rects", "color", o.color)]);
+    },
+    bars(parts, o) {
+      drawOpts("bars", o);
+      if (!isArray(parts) || parts.length > 16)
+        throw new TypeErrorC("d.bars: parts is an array of at most 16 typed arrays, the bars' values bottom up");
+      const cols = o.colors;
+      if (!isArray(cols) || cols.length !== parts.length)
+        throw new TypeErrorC("d.bars: colors is an array, a colour each part");
+      const n = drawCount("bars", o.n === undefined ? parts.length && parts[0].length : o.n, PATH_POINTS / 2 - 1);
+      const ats = [], colors = [];
+      for (let i = 0; i < parts.length; i++) {
+        ats.push(drawNums(this, "bars", "a part", parts[i], n));
+        colors.push(drawColor("bars", "a colour", cols[i]));
+      }
+      drawPush(this, ["bars", n, drawNum("bars", "x0", o.x0, -C, C, 0), drawNum("bars", "w", o.w, 0, C),
+        drawNum("bars", "floor", o.floor, -C, C), drawNum("bars", "ceil", o.ceil, -C, C, -C),
+        drawNum("bars", "scale", o.scale, 0, C, 1), ats, colors]);
+    },
     measure(text, o) {
       const size = textSize("measure", o && o.size);
       const t = typeof text === "string" ? text : StringC(text);
@@ -2397,16 +2492,26 @@
       width: typeof width === "number" ? width : null,
       height: typeof height === "number" ? height : null,
       rect: M.rect, line: M.line, circle: M.circle, path: M.path, text: M.text, image: M.image, clip: M.clip,
-      measure: M.measure,
+      polyline: M.polyline, area: M.area, rects: M.rects, bars: M.bars, measure: M.measure,
     });
-    const was = rec, mine = { cmds: [], clips: 0, d };
+    const was = rec, mine = { cmds: [], clips: 0, d, bufs: [], nums: 0 };
     rec = mine;
     try {
       onDraw(d);
     } finally {
       rec = was;
     }
-    return mine.cmds;
+    const cmds = mine.cmds;
+    if (mine.nums) {   // (the typed arrays' numbers, one Float32Array: each copied natively)
+      const b = new Float32ArrayC(mine.nums);
+      let at = 0;
+      for (const a of mine.bufs) {
+        b.set(a, at);
+        at += a.length;
+      }
+      cmds.blob = b;
+    }
+    return cmds;
   }
 
   const TEXT_SIZES = { small: 21, body: 27, large: 32, title: 36 };
@@ -2431,10 +2536,60 @@
     const onDraw = props.onDraw;
     if (onDraw !== undefined && onDraw !== null && typeof onDraw !== "function")
       throw new TypeErrorC("<Canvas>'s onDraw is a function (d) => { d.rect(...) ... }");
-    p[DRAW] = onDraw ? record(onDraw, props.width, props.height) : null;
+    const handle = props.canvas;
+    if (handle !== undefined && handle !== null && !(handle instanceof CanvasHandle))
+      throw new TypeErrorC("<Canvas>'s canvas is a handle of useCanvas()");
+    delete p.canvas;
+    p[CANVAS] = handle || null;
+    // (with a handle and no onDraw: what its last redraw drew, so a render keeps it)
+    p[DRAW] = onDraw ? record(onDraw, props.width, props.height) : handle ? handle.list : null;
     return element(HostCanvas, p, null);
   }
   internal(Canvas, "Canvas");
+
+  /** A Canvas's handle (useCanvas): redraw(fn) records fn's drawing and sends it to the Canvas at once, one native
+   *  call, without rendering anything: the reconciler for the tree, this for the node drawn every few frames */
+  function CanvasHandle() {
+    this.f = null;      // (the host fiber of the Canvas it is given to)
+    this.list = null;   // (its last drawing)
+  }
+  CanvasHandle.prototype.redraw = function redraw(fn) {
+    if (typeof fn !== "function")
+      throw new TypeErrorC("redraw takes a function (d) => { ... }");
+    const list = record(fn, null, null);
+    this.list = list;
+    const f = this.f;
+    if (!f || !f.alive || !f.id)
+      return false;   // (not shown yet: its Canvas draws it when it is)
+    f.drawn = list;
+    // (a batch being made, or one asked for this frame (a root.update just before, a new drift with it): in that one,
+    //  so both land on the same present)
+    if (flushing || flushRequested || ops.length || resync) {
+      pushDraw(f, list);
+      request();
+      return true;
+    }
+    pushDraw(f, list);
+    const batch = ops;
+    ops = [];
+    if (!native.commit(batch, takeBlob()))
+      resync = true, request();
+    return true;
+  };
+  freezeOne(CanvasHandle.prototype);
+
+  /** A handle made outside a component (a mod's module-level drawing): as useCanvas's */
+  function createCanvas() {
+    return new CanvasHandle();
+  }
+  /** A handle for a Canvas drawn in the hot path: `<Canvas canvas={c} />`, then `c.redraw(d => ...)` whenever its data
+   *  changes, from an event, a timer or useFrame (docs/modding/ui.md, "Drawing without rendering") */
+  function useCanvas() {
+    const [hk, first] = hook("useCanvas", "useCanvas");
+    if (first)
+      hk.value = new CanvasHandle();
+    return hk.value;
+  }
 
   /** Hides the game's own HUD (hearts, buttons, map) while the handle lives: a photo mode's (camera.write). The host gives
    *  `native.hideGameHud()` (a function that shows it again, api::services::ui: the game's 2D layer, counted with
@@ -2543,7 +2698,7 @@
   const ui = {
     h, Fragment, mount, memo, share: shareValue, styles, measure, settingSpec,
     useState, useReducer, useRef, useMemo, useEffect, useGame, useSetting, useEvent, useHost, useSyncExternalStore, useFrame,
-    Box: E.Box, Text: E.Text, Image: E.Image, Icon: E.Icon, Pressable: E.Pressable, List: VirtualList,
+    useCanvas, createCanvas, Box: E.Box, Text: E.Text, Image: E.Image, Icon: E.Icon, Pressable: E.Pressable, List: VirtualList,
     Slider: E.Slider, Choice: E.Choice, Keybind: E.Keybind, TextInput: E.TextInput, Scroll: E.Scroll, Canvas,
     ButtonPrompt: E.ButtonPrompt, Window: E.Window, Tabs, World, Slot: NextSlot, ModPage: NextModPage, Compare: E.Compare,
     hideGameHud, project,

@@ -773,12 +773,16 @@ pub fn edits() -> J {
 /// `game.frameStats(s)`: the renderer's frame statistics as longshot/stats reads them (null: none, no renderer). `s` as
 /// `FrameStats` names its fields (`detail` a level's name, "fps" to "dev"; `parts` and `renderThread` lists in their
 /// records' order; a column `{ ms, id?, parts?, renderThread?, marked? }`; `dev` the eleven counters' texts in
-/// `DevStats`' order with `vramOver` beside them, `nr` DLSS 5's two while it runs); what is left out is 0, "" or none.
+/// `DevStats`' order with `vramOver` beside them, `nr` DLSS 5's two while it runs; `slotAt` the newest column's slot's
+/// start, ms on the present clock (left out: now less `scroll` of a slot); `samples` the raw frames `stats.history`
+/// gives, each `{ at, ms, parts?, renderThread?, marked? }`, `at` ms on the present clock); what is left out is 0, "" or
+/// none.
 pub fn stats(a: &J) -> Result<J, String> {
     bump();
     use host_sys::settings_link::{self as link, LsFrameStats, put_text};
     if a.is_null() {
         link::fake_stats(None);
+        link::fake_samples(Vec::new());
         return Ok(J::Null);
     }
     let f = |k: &str| a.get(k).and_then(J::as_f64).unwrap_or(0.0);
@@ -848,6 +852,36 @@ pub fn stats(a: &J) -> Result<J, String> {
     for (line, t) in s.nr.iter_mut().zip(a.get("nr").and_then(J::as_array).into_iter().flatten()) {
         put_text(line, t.as_str().unwrap_or_default());
     }
+    // (the newest slot's start: given, else now less the scroll's share of a slot, as the renderer stamps it)
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        s.slot_ns = match a.get("slotAt").and_then(J::as_f64) {
+            Some(ms) => (ms * 1e6) as i64,
+            None => host_sys::time::now_ns() - (s.scroll * 62_500_000.0) as i64,
+        };
+    }
+    let mut samples = Vec::new();
+    for j in a.get("samples").and_then(J::as_array).into_iter().flatten() {
+        let mut c = link::LsStatsColumn::default();
+        let mut p = [0.0; link::STATS_PARTS];
+        let mut r = [0.0; link::STATS_RT_PARTS];
+        list(j.get("parts"), &mut p);
+        list(j.get("renderThread"), &mut r);
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            c.at_ns = (j.get("at").and_then(J::as_f64).unwrap_or(0.0) * 1e6).round() as i64;
+            c.ms = j.get("ms").and_then(J::as_f64).unwrap_or(0.0) as f32;
+            for (o, x) in c.part.iter_mut().zip(p) {
+                *o = x as f32;
+            }
+            for (o, x) in c.rt.iter_mut().zip(r) {
+                *o = x as f32;
+            }
+        }
+        c.marked = u32::from(j.get("marked").and_then(J::as_bool).unwrap_or(false));
+        samples.push(c);
+    }
+    link::fake_samples(samples);
     link::fake_stats(Some(s));
     Ok(J::Null)
 }

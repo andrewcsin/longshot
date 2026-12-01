@@ -170,6 +170,19 @@ fs::Summary fps_summary(int64_t now, int64_t window, int64_t low_window) {
     return fs::summarize(ring, now, window, low_window);
 }
 
+int fps_samples(int64_t since, int64_t now, int cap, fs::Frame* out) {
+    if (cap <= 0) return 0;
+    std::lock_guard lk(ring_mu);
+    int n = 0;   // (the newest frames after since, within the graph's window: at most cap)
+    while (n < ring.size() && n < cap) {
+        const fs::Frame& f = ring.back(n);
+        if (f.at_ns <= since || now - f.at_ns > fs::kGraphWindow) break;
+        n++;
+    }
+    for (int i = 0; i < n; i++) out[i] = ring.back(n - 1 - i);   // (oldest first)
+    return n;
+}
+
 float fps_graph(int64_t now, int count, fs::Frame* frames, bool* marks, double* scroll) {
     static thread_local int idx[512];
     count = std::min(count, 512);

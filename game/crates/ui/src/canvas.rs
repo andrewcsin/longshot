@@ -220,13 +220,189 @@ fn color(v: &Value) -> Result<Option<Color>, ()> {
     }
 }
 
-/// One command onto `list` (`k` its index, `depth` the clips open).
+/// The bulk commands, drawn from the batch's numbers (`blob`, an f32 each: the script's typed arrays, copied once):
+/// `["polyline", xs, ys, n, x0, dx, color, lineWidth]`, `["area", xs, ys, n, x0, dx, base, fill, fillTo]` (xs -1:
+/// x0 + i dx), `["rects", at, n, color]` (x, y, w, h each) and `["bars", n, x0, w, floor, ceil, scale, [at...],
+/// [color...]]` (stacked parts, each n values from the floor up, `scale` px a unit, cut at `ceil`). Each made into
+/// the plain commands here, natively: no number of them passes the script one by one.
+const BULK: [&str; 4] = ["polyline", "area", "rects", "bars"];
+
+/// A bulk command onto `list` (`blob` the batch's numbers from this canvas's first).
+#[allow(clippy::too_many_lines, clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+fn bulk(list: &mut CanvasList, a: &[Value], blob: &[f32], k: usize) -> Result<(), String> {
+    let name = a[0].as_str().unwrap_or_default();
+    let c_ = DRAW_COORD;
+    let say = |what: &str| format!("command {k} ({name}): {what}");
+    let n = |i: usize, lo: f64, hi: f64, what: &str| {
+        a.get(i)
+            .and_then(|v| num(v, lo, hi))
+            .ok_or_else(|| say(&format!("{what} is a number from {} to {}", g(lo), g(hi))))
+    };
+    let col = |i: usize, what: &str| {
+        a.get(i)
+            .ok_or(())
+            .and_then(color)
+            .map_err(|()| say(&format!("{what} is null, \"#rrggbb\", \"#rrggbbaa\" or a token")))
+    };
+    // (`len` numbers of the blob from the index at `i`; -1 none)
+    let nums = |i: usize, len: usize, what: &str| -> Result<Option<&[f32]>, String> {
+        match a.get(i).and_then(Value::as_i64) {
+            Some(-1) => Ok(None),
+            Some(at) if at >= 0 && (at as usize).checked_add(len).is_some_and(|e| e <= blob.len()) => {
+                let s = &blob[at as usize..at as usize + len];
+                if s.iter().all(|v| v.is_finite() && f64::from(v.abs()) <= c_) {
+                    Ok(Some(s))
+                } else {
+                    Err(say(&format!("{what}: every number finite, from {} to {}", g(-c_), g(c_))))
+                }
+            }
+            _ => Err(say(&format!("{what} is the batch's numbers' index (its typed array's)"))),
+        }
+    };
+    let push_path =
+        |list: &mut CanvasList, pts: &mut dyn Iterator<Item = [f32; 2]>, cmd: &dyn Fn(usize, usize) -> Cmd| {
+            let first = list.points.len();
+            #[allow(clippy::cast_possible_truncation)]
+            let lim = DRAW_COORD as f32;
+            list.points.extend(pts.map(|[x, y]| [x.clamp(-lim, lim), y.clamp(-lim, lim)]));
+            let count = list.points.len() - first;
+            if list.points.len() > CANVAS_POINTS || count > PATH_POINTS + 2 {
+                list.points.truncate(first);
+                return Err(say(&format!("a path has at most {PATH_POINTS} points, a canvas {CANVAS_POINTS}")));
+            }
+            if count >= 2 {
+                list.cmds.push(cmd(first, count));
+            }
+            Ok(())
+        };
+    match name {
+        "polyline" | "area" => {
+            let len = n(3, 0.0, PATH_POINTS as f64, "n")? as usize;
+            let xs = nums(1, len, "xs")?;
+            let ys = nums(2, len, "ys")?.ok_or_else(|| say("ys is a typed array"))?;
+            let (x0, dx) = (n(4, -c_, c_, "x0")?, n(5, -c_, c_, "dx")?);
+            let x = |i: usize| xs.map_or(x0 + dx * i as f32, |xs| xs[i]);
+            if name == "polyline" {
+                let (stroke, line) = (col(6, "color")?, n(7, 0.0, 64.0, "lineWidth")?);
+                let mut pts = (0..len).map(|i| [x(i), ys[i]]);
+                push_path(list, &mut pts, &|first, count| Cmd::Path {
+                    first,
+                    count,
+                    fill: None,
+                    fill_to: None,
+                    stroke,
+                    line,
+                    closed: false,
+                })?;
+            } else {
+                let (base, fill, fill_to) = (n(6, -c_, c_, "base")?, col(7, "fill")?, col(8, "fillTo")?);
+                if len >= 2 {
+                    let mut pts = (0..len).map(|i| [x(i), ys[i]]).chain([[x(len - 1), base], [x(0), base]]);
+                    push_path(list, &mut pts, &|first, count| Cmd::Path {
+                        first,
+                        count,
+                        fill,
+                        fill_to,
+                        stroke: None,
+                        line: 0.0,
+                        closed: true,
+                    })?;
+                }
+            }
+        }
+        "rects" => {
+            let len = n(2, 0.0, CANVAS_CMDS as f64, "n")? as usize;
+            if list.cmds.len() + len > CANVAS_CMDS {
+                return Err(say(&format!("a Canvas draws at most {CANVAS_CMDS} commands")));
+            }
+            let r = nums(1, len * 4, "the rects")?.ok_or_else(|| say("the rects are a typed array"))?;
+            let fill = col(3, "color")?;
+            for q in r.as_chunks::<4>().0 {
+                list.cmds.push(Cmd::Rect {
+                    rect: rect(q[0], q[1], q[2].max(0.0), q[3].max(0.0)),
+                    fill,
+                    stroke: None,
+                    line: 0.0,
+                    radius: 0.0,
+                });
+            }
+        }
+        _ => {
+            // bars: each part a shape, the tops of its running total left to right then the floor back, drawn from the
+            // top part's down so each lower total covers the one above it
+            let len = n(1, 0.0, PATH_POINTS as f64 / 2.0 - 1.0, "n")? as usize;
+            let (x0, w, floor, ceil, scale) = (
+                n(2, -c_, c_, "x0")?,
+                n(3, 0.0, c_, "w")?,
+                n(4, -c_, c_, "floor")?,
+                n(5, -c_, c_, "ceil")?,
+                n(6, 0.0, c_, "scale")?,
+            );
+            let (Some(Value::Array(ats)), Some(Value::Array(cols))) = (a.get(7), a.get(8)) else {
+                return Err(say("its parts and their colours are arrays"));
+            };
+            if ats.len() != cols.len() || ats.len() > 16 {
+                return Err(say("as many colours as parts, 16 parts at most"));
+            }
+            if list.cmds.len() + ats.len() > CANVAS_CMDS {
+                return Err(say(&format!("a Canvas draws at most {CANVAS_CMDS} commands")));
+            }
+            let mut parts = Vec::with_capacity(ats.len());
+            for (i, c) in cols.iter().enumerate() {
+                let v = match ats[i].as_i64() {
+                    Some(o) if o >= 0 && (o as usize).checked_add(len).is_some_and(|e| e <= blob.len()) => {
+                        &blob[o as usize..o as usize + len]
+                    }
+                    _ => return Err(say("a part is the batch's numbers' index")),
+                };
+                if !v.iter().all(|x| x.is_finite()) {
+                    return Err(say("a part's values are finite"));
+                }
+                parts.push((v, color(c).map_err(|()| say("a colour is \"#rrggbb\", \"#rrggbbaa\" or a token"))?));
+            }
+            let mut sums = vec![0.0f32; len * parts.len()];
+            for i in 0..len {
+                let mut s = 0.0;
+                for (p, (v, _)) in parts.iter().enumerate() {
+                    s += v[i].max(0.0);
+                    sums[p * len + i] = s;
+                }
+            }
+            let top = ceil.min(floor);
+            for p in (0..parts.len()).rev() {
+                let fill = parts[p].1;
+                let y = |i: usize| (floor - sums[p * len + i] * scale).max(top);
+                let mut pts = (0..len)
+                    .flat_map(|i| {
+                        let x = x0 + w * i as f32;
+                        [[x, y(i)], [x + w, y(i)]]
+                    })
+                    .chain([[x0 + w * len as f32, floor], [x0, floor]]);
+                push_path(list, &mut pts, &|first, count| Cmd::Path {
+                    first,
+                    count,
+                    fill,
+                    fill_to: None,
+                    stroke: None,
+                    line: 0.0,
+                    closed: true,
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// One command onto `list` (`k` its index, `depth` the clips open; `blob` the batch's numbers, a bulk one's).
 #[allow(clippy::too_many_lines)]
-fn one(list: &mut CanvasList, c: &Value, k: usize, depth: &mut usize) -> Result<(), String> {
+fn one(list: &mut CanvasList, c: &Value, k: usize, depth: &mut usize, blob: &[f32]) -> Result<(), String> {
     const SAY: &str =
         "a command is an array that starts with its name (rect, line, circle, path, text, image, clip, unclip)";
     let Value::Array(a) = c else { return Err(format!("command {k}: {SAY}")) };
     let Some(name) = a.first().and_then(Value::as_str) else { return Err(format!("command {k}: {SAY}")) };
+    if BULK.contains(&name) {
+        return bulk(list, a, blob, k);
+    }
     let Some(op) = NAMES.iter().position(|n| *n == name) else {
         let shown: String = name.chars().take(20).collect();
         return Err(format!(
@@ -373,6 +549,11 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> [f32; 4] {
 
 /// A `"draw"` op's commands checked and kept. `Err` says which command and why, in the old channel's words.
 pub fn parse(cmds: &Value) -> Result<CanvasList, String> {
+    parse_with(cmds, &[])
+}
+
+/// [`parse`] with the batch's numbers its bulk commands draw from (`blob`, from this canvas's first).
+pub fn parse_with(cmds: &Value, blob: &[f32]) -> Result<CanvasList, String> {
     let Value::Array(cmds) = cmds else { return Err("a Canvas's commands are an array".into()) };
     if cmds.len() > CANVAS_CMDS {
         return Err(format!("a Canvas draws at most {CANVAS_CMDS} commands (it has {})", cmds.len()));
@@ -380,7 +561,7 @@ pub fn parse(cmds: &Value) -> Result<CanvasList, String> {
     let mut list = CanvasList { cmds: Vec::with_capacity(cmds.len()), ..CanvasList::default() };
     let mut depth = 0;
     for (k, c) in cmds.iter().enumerate() {
-        one(&mut list, c, k, &mut depth)?;
+        one(&mut list, c, k, &mut depth, blob)?;
     }
     Ok(list)
 }
@@ -936,5 +1117,43 @@ mod tests {
         let q = out.quads.iter().find(|q| q.kind == quad::IMAGE).unwrap();
         assert_eq!(q.rect, [110.0, 100.0, 130.0, 120.0], "contain: a 20 px square in the middle of 40 x 20");
         assert_eq!(out.textures, vec![Texture::Image(7)]);
+    }
+
+    /// The bulk commands read their numbers from the batch's (the script's typed arrays), made into plain paths and
+    /// rects natively; a bad index or number refuses them.
+    #[test]
+    fn bulk_commands_draw_from_the_batchs_numbers() {
+        let blob = [
+            0.0, 10.0, 20.0, /* ys */ 5.0, 6.0, 7.0, /* rects */ 1.0, 2.0, 3.0, 4.0, /* parts */ 1.0,
+            2.0, 3.0, 1.0, 1.0, 2.0,
+        ];
+        let cmds = serde_json::json!([
+            ["polyline", -1, 3, 3, 100.0, 4.0, "#ff0000", 2.0],
+            ["area", 0, 3, 3, 0.0, 1.0, 50.0, "#00ff00", null],
+            ["rects", 6, 1, "#0000ff"],
+            ["bars", 3, 0.0, 2.0, 40.0, 0.0, 10.0, [10, 13], ["#111111", "#222222"]],
+        ]);
+        let l = parse_with(&cmds, &blob).unwrap();
+        let pts = |i: usize| match l.cmds[i] {
+            Cmd::Path { first, count, .. } => l.points[first..first + count].to_vec(),
+            _ => panic!("command {i} is no path"),
+        };
+        assert_eq!(pts(0), vec![[100.0, 5.0], [104.0, 6.0], [108.0, 7.0]], "xs -1: x0 + i dx");
+        assert_eq!(pts(1), vec![[0.0, 5.0], [10.0, 6.0], [20.0, 7.0], [20.0, 50.0], [0.0, 50.0]], "down to its base");
+        assert!(matches!(l.cmds[2], Cmd::Rect { rect: [1.0, 2.0, 4.0, 6.0], .. }));
+        // (the top part's shape first, its running total; the lower part's over it)
+        assert_eq!(pts(3)[..2], [[0.0, 20.0], [2.0, 20.0]], "1 + 1 units, 10 px each, from the floor at 40");
+        assert_eq!(pts(4)[..2], [[0.0, 30.0], [2.0, 30.0]]);
+        assert_eq!(pts(3)[4], [4.0, 0.0], "cut at ceil: 3 + 2 units are 50 px, the ceiling 40 up");
+        for bad in [
+            serde_json::json!([["polyline", -1, 14, 3, 0.0, 1.0, null, 1.0]]),
+            serde_json::json!([["rects", 0, 9, null]]),
+            serde_json::json!([["bars", 3, 0.0, 2.0, 40.0, 0.0, 10.0, [10], []]]),
+        ] {
+            assert!(parse_with(&bad, &blob).is_err(), "{bad}");
+        }
+        assert!(
+            parse_with(&serde_json::json!([["polyline", -1, 0, 2, 0.0, 1.0, null, 1.0]]), &[f32::NAN, 1.0]).is_err()
+        );
     }
 }

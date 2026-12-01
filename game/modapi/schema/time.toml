@@ -37,6 +37,16 @@ returns = { type = "subscription", doc = "Cancels it." }
 throws = ["LimitError"]
 
 [[function]]
+name = "now"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = """The present clock, in ms: monotonic, the clock the UI animates by (a style's `drift` `since`) and the frame \
+statistics are stamped with (`longshot/stats` `history`). It runs on in menus and while paused; its zero is no date: \
+only differences of it mean something."""
+returns = { type = "number", doc = "Milliseconds, fractional." }
+
+[[function]]
 name = "gameStarted"
 since = "0.1"
 permission = "none"

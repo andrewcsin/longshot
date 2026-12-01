@@ -41,6 +41,10 @@
 #include "vk_draw.h"   // (pipeline_cache_save: Restart now keeps what was built)
 #include "vk_texture.h"   // (the FPS counter's Dev level: texture_count, texture_bytes, texture_stats)
 #include "../../game/game.h"   // (the game's: the Debug tab's inventory items, OOT_CHEAT_ITEMS; its menu rows, GameMenuRow)
+#include "progress_tab.h"   // (longshot: the Progress tab's list, draw_progress)
+#if __has_include("progress_catalogue.h")
+#include "progress_catalogue.h"   // (the build's, made from assets/progress/catalogue.tsv: the Progress tab's catalogue)
+#endif
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
 #include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
 #include "vk_ui.h"
@@ -123,7 +127,8 @@ enum MenuTab {
     TAB_NFC = 4,     // (longshot: the player's NFC tags, held to the game's reader: host/nn_nfp.c)
     TAB_MODS = 5,    // (the mods folder's mods and their cheats, shown when there are mods: draw_mods)
     TAB_DEBUG = 6,   // (the OoT debug tools, a tab of their own)
-    TAB_COUNT = 7,
+    TAB_PROGRESS = 7,   // (longshot: what there is to do and what is done, read live from the game: draw_progress)
+    TAB_COUNT = 8,
     TAB_MOTION = TAB_COUNT,   // (longshot: not a tab of the strip, the Motion page that the Controls tab's Motion row
                               // opens: one past the strip's tabs, so a tab added before TAB_COUNT moves it along)
     TAB_SPEAKER = TAB_MOTION + 1,   // (longshot: not a tab either, the Controller speaker page, from the Audio tab)
@@ -424,10 +429,10 @@ constexpr int kCoreRows = sizeof core::rows / sizeof core::rows[0];
 const char* (ini_key)(const Row& r);   // (spelled apart from its definition: the checks cut that by its text)
 /// The model's page for each MenuTab: the strip's tabs, then the pages a row opens
 const char* const kTabIds[TAB_PAGE + 1] = {"graphics", "audio",  "gameplay",    "controls",     "nfc",
-                                           "mods",     "debug",  "motion",      "controller_speaker", "fps_details",
+                                           "mods",     "debug",  "progress",    "motion",      "controller_speaker", "fps_details",
                                            "recordings", "sim_turf_settings", "dlss5_settings", "controls_page"};
 const char* const kTabLabels[TAB_PAGE + 1] = {"Graphics", "Audio", "Gameplay", "Controls",            "NFC",
-                                              "Mods",     "Debug", "Motion",   "Controller speaker",  "FPS counter details",
+                                              "Mods",     "Debug", "Progress", "Motion",   "Controller speaker",  "FPS counter details",
                                               "Play recording", "Simulated turf", "DLSS 5 settings", "Controls"};
 int page_tab(const char* id);   // (a page's MenuTab by its id: below)
 // (rows modules describe, headings included; past it a row is left out, and logged. Every row is a module's: 110 of them
@@ -2457,7 +2462,7 @@ void bug_report_save() {
 }
 namespace {   // (#1633: the anonymous namespace again, after what the modules ask)
 
-const char* const tab_titles[TAB_COUNT] = {"Graphics", "Audio", "Gameplay", "Controls", "NFC", "Mods", "Debug"};
+const char* const tab_titles[TAB_COUNT] = {"Graphics", "Audio", "Gameplay", "Controls", "NFC", "Mods", "Debug", "Progress"};
 inline const char* tab_title(int t) { return t >= 0 && t < TAB_COUNT ? tab_titles[t] : "Settings"; }
 inline bool cheat_is_toggle(int c) { return c == 0 || c == 1 || c == 7; }
 
@@ -2518,7 +2523,55 @@ bool mods_present() {
     int e;
     return can_mods() && host->mod_info(0, &n, &d, &o, &e);
 }
-bool tab_shown(int t) { return t != TAB_MODS || mods_present(); }
+// ---- (longshot) the Progress tab: progress_tab.h's list of the catalogue; the game read (MkwVkHost's track_read) only while
+// the tab is drawn, at most every 250 ms, with no call into the game; nothing at all while the menu is closed
+progress_tab::Tab progress;
+std::vector<GameTrackFlag> progress_flags;   // (the catalogue's flags as the host reads them, and the read's own state)
+std::vector<int> progress_at;
+std::vector<int32_t> progress_values;
+/// The catalogue, read the first time the tab is asked for (under a millisecond); false without one
+bool progress_ready() {
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+#ifdef PROGRESS_CATALOGUE
+        if (progress.load((const char*)progress_catalogue_tsv, progress_catalogue_len)) {
+            for (const progress_track::Flag& f : progress.track().flags()) progress_flags.push_back({f.type, f.key});
+            progress_at.assign(progress_flags.size(), -1);
+            progress_values.assign(progress_flags.size(), GAME_TRACK_NONE);
+        } else {
+            logf("menu: the Progress tab's catalogue does not read: %s", progress.track().error().c_str());
+        }
+#endif
+    }
+    return progress.loaded();
+}
+bool progress_shown() { return host->track_read && progress_ready(); }
+/// The game's flags and the map Link is in read, when it is time (the tab is being drawn); the catalogue's language, the
+/// menu's: French for a menu in French, else English (its two languages)
+void progress_refresh() {
+    if (!progress_shown()) return;
+    progress.set_lang(strncmp(i18n::lang_code(), "fr", 2) == 0 ? 0 : 1);
+    const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (!progress.due(now)) return;
+    const int n = host->track_read(progress_flags.data(), (int)progress_flags.size(), progress_values.data(), progress_at.data());
+    progress.take(n, progress_values.data());
+    char area[80];
+    if (host->track_area && host->track_area(area, sizeof area)) progress.set_map(area);
+}
+int progress_mouse = -1;   // (the row the mouse chose this tick: menu_tick's hover, taken by progress_tick)
+/// The Progress tab's keys (menu_tick): Up and Down choose a line, Left and Right the previous or next area, Enter (A) what
+/// the list shows
+void progress_tick(const bool* press, bool& changed) {
+    if (progress_mouse >= 0 && progress_mouse != progress.selected()) progress.select(progress_mouse), changed = true;
+    if (press[1] || press[2]) progress.move(press[1] ? -1 : 1), changed = true;
+    else if (press[3] || press[4]) progress.jump(press[3] ? -1 : 1), changed = true;
+    else if (press[13] || press[14]) progress.move(press[13] ? -10 : 10), changed = true;   // (Page Up and Page Down)
+    if (press[7]) progress.next_show(), changed = true;
+    progress_mouse = progress.selected();
+}
+
+bool tab_shown(int t) { return (t != TAB_MODS || mods_present()) && (t != TAB_PROGRESS || progress_shown()); }
 struct ModLine {
     char kind;   // 'm' a mod (index: its place), 'h' the heading over a mod's cheats, 's' a cheat file's own heading, 'c' a cheat
     int index;   // (the cheat's, for 'h', 's' and 'c')
@@ -2648,6 +2701,112 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
     ui::prompt_bar(c, prompt_list, prompts_n);
 }
 
+/// The Progress tab (progress_tab.h's list): what is shown and the counts over the list, then the story's next steps and
+/// area by area, each heading with its counts (Link's area marked here), each line with a mark (done: a tick; feasible now:
+/// a gold diamond; not yet: a ring) and the one thing to know about it in its value cell (what it gives, what it takes,
+/// what it still needs: progress_tab::Tab::key); the help says the selected line's detail, reward, needs and area
+void draw_progress(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narrow, float hh) {
+    const float s = c.s;
+    progress_refresh();
+    const int lang = progress.lang(), status = progress.status();
+    const progress_track::Track& t = progress.track();
+    const std::vector<progress_tab::Entry>& e = progress.entries();
+    const int count = (int)e.size(), sel = progress.selected(), line = progress.line();
+    static const char* const shows[progress_tab::kShows] = {"Feasible now", "Left (so far)", "All of the game"};
+    const progress_tab::Counts all = progress.counts();
+    char totals[96];
+    snprintf(totals, sizeof totals, i18n::tr("%d/%d done · %d feasible"), all.done, all.total, all.feasible);
+    const char* state = status == -1 ? "Load a save to see where it stands."
+                      : status == -2 ? "This version of the game cannot be read: the list shows the last values read." : nullptr;
+    std::string title = i18n::tr("Progress"), help = i18n::tr("Nothing to show with this choice."), hint;
+    if (line >= 0) {
+        const progress_track::Line& l = t.line(line);
+        title = l.name[lang];
+        help = std::string(l.part(lang, 2));
+        const auto add = [&](const char* label, std::string_view text) {
+            if (text.empty()) return;
+            hint += (hint.empty() ? "" : "\n") + std::string(i18n::tr(label)) + " " + std::string(text);
+        };
+        add("Reward:", l.part(lang, 0));
+        add("Needs:", l.part(lang, 1));
+        add("Where:", t.place(l.area, lang).empty() ? t.place(l.place, lang) : t.place(l.area, lang));
+        if (!state) state = l.done ? "Done" : l.doable ? "Feasible now" : "Not feasible yet";
+    }
+    ui::Prompt prompt_list[5] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Area"}, {ui::kConfirm, "Show"}, {ui::kTabs, "Tabs"},
+                                 {ui::kBack, "Close"}};
+    const float bar_top = ui::prompt_bar_top(c);
+    float bottom = std::min(c.h - c.safe, bar_top) - 10 * s;
+    if (narrow) {
+        const float help_h = (bottom - hh) * 0.4f;
+        bottom = std::min(bar_top, c.h - c.safe) - help_h - 16 * s;
+        help_box(c, hx0, hx1, bottom + 8 * s, title.c_str(), help.c_str(), hint.empty() ? nullptr : hint.c_str(), state, 0, false,
+                 bottom + 8 * s, bar_top - 10 * s);
+    } else {
+        help_box(c, hx0, hx1, kHelpCentre, title.c_str(), help.c_str(), hint.empty() ? nullptr : hint.c_str(), state, 0, false,
+                 hh + 18 * s, bar_top - 12 * s);
+    }
+    const float rx0 = cx0 + 44 * s, rx1 = cx1 - 44 * s, split = rx0 + (rx1 - rx0) * 0.56f;
+    {   // (what is shown, and the counts of the whole game)
+        const float y = hh + 26 * s;
+        std::string shown_line = std::string(i18n::tr("Show:")) + " " + i18n::tr(shows[progress.show()]);
+        ui::text_mid(c, c.f.body, 16 * s, rx0 + 2 * s, y, ui::kSoft, shown_line.c_str());
+        ui::text_mid_right(c, c.f.body, 16 * s, rx1, y, ui::kSoft, totals);
+    }
+    const float rh = 40 * s, pitch = 48 * s, top = hh + 48 * s;
+    int shown = 0;
+    const float first = scroll_rows(TAB_PROGRESS, count, std::max(sel, 0), top, bottom, pitch, &shown);
+    scroll_bar(c, cx0 + 20 * s, top, top + shown * pitch - (pitch - rh), count, shown, first);
+    marquee_max = 0;
+    c.d->PushClipRect(ImVec2(cx0, top - 8 * s), ImVec2(cx1, bottom + 8 * s));
+    for (int i = 0; i < count; i++) {   // (only the rows in view are drawn: the list's 450 rows cost nothing out of it)
+        const float y = top + (i - first) * pitch;
+        if (y + rh < top - 8 * s || y > bottom + 8 * s) continue;
+        if (e[i].kind == progress_tab::Entry::kHeading) {   // (the story's or an area's: its name, here, its counts, a rule)
+            const progress_tab::Counts k = progress.counts(&e[i].area);
+            char n[64];
+            snprintf(n, sizeof n, i18n::tr("%d feasible · %d/%d done"), k.feasible, k.done, k.total);
+            const bool here = !e[i].area.empty() && e[i].area == progress.here();
+            const float ty = y + rh * 0.62f, px = 19 * s, nw = ui::size_of(c.f.body, 15 * s, n).x;
+            const char* here_word = i18n::tr("here");
+            const float hw = here ? ui::size_of(c.f.strong, 15 * s, here_word).x + 26 * s : 0;
+            const std::string name = fit(c, c.f.heading, px, rx1 - rx0 - nw - hw - 40 * s,
+                                         t.place(e[i].area.empty() ? "Story" : e[i].area, lang), false);
+            float x = rx0 + 2 * s + ui::size_of(c.f.heading, px, name.c_str()).x;
+            ui::text_mid(c, c.f.heading, px, rx0 + 2 * s, ty, ui::kGoldHi, name.c_str());
+            if (here) {   // (Link is in this area: a gold diamond and the word)
+                ui::diamond(c, ImVec2(x + 12 * s, ty), 4 * s, ui::kGoldHi);
+                ui::text_mid(c, c.f.strong, 15 * s, x + 20 * s, ty, ui::kGoldHi, here_word);
+                x += hw;
+            }
+            c.d->AddLine(ImVec2(x + 14 * s, ty), ImVec2(rx1 - nw - 14 * s, ty), ui::alpha(ui::kEdge, 0.9f), std::max(1.0f, s));
+            ui::text_mid_right(c, c.f.body, 15 * s, rx1, ty, ui::kSoft, n);
+            continue;
+        }
+        const bool selected = i == sel;
+        const progress_track::Line& l = t.line(e[i].index);
+        const ImVec2 m(rx0 - 18 * s, y + rh * 0.5f);
+        if (l.done) {
+            c.d->AddLine(m + ImVec2(-6 * s, 0), m + ImVec2(-2 * s, 5 * s), ui::kAccent, 2.5f * s);
+            c.d->AddLine(m + ImVec2(-2 * s, 5 * s), m + ImVec2(7 * s, -6 * s), ui::kAccent, 2.5f * s);
+        } else if (l.doable) {
+            ui::diamond(c, m, 6 * s, ui::kGoldHi);
+        } else {
+            c.d->AddCircle(m, 5 * s, ui::kDim, 0, 1.5f * s);
+        }
+        name_cell(c, ImVec2(rx0, y), ImVec2(split, y + rh), l.name[lang].c_str(), selected);
+        const ImVec2 va(split, y), vb(rx1, y + rh);
+        const progress_tab::Key k = progress.key(l, i18n::tr("Done"), i18n::tr("Later in the story"));
+        value_frame(c, va, vb, selected);
+        const ImU32 ink = k.tone == progress_tab::Key::kMissing ? ui::kGold : k.tone == progress_tab::Key::kDone ? ui::kSoft : ui::kInk;
+        const std::string v = fit(c, c.f.body, 16 * s, vb.x - va.x - 24 * s, k.text, selected);
+        ui::text_mid_centre(c, c.f.body, 16 * s, (va.x + vb.x) * 0.5f, (va.y + vb.y) * 0.5f, ink, v.c_str());
+        if (selected) value_glow(c, va, vb);
+        hits.add(rx0, std::max(y, top - 8 * s), rx1, std::min(y + rh, bottom + 8 * s), menu_hit::kRow, i, va.x, vb.x);
+    }
+    c.d->PopClipRect();
+    ui::prompt_bar(c, prompt_list, 5);
+}
+
 void draw_sim_turf_workgroups(ui::Ctx& c, float x0, float x1, float y0) {
     MkwVkTurfStats stats{};
     const bool measured = turf_stats(&stats) && stats.mesh_limit;
@@ -2772,6 +2931,10 @@ void draw_options(ui::Ctx& c) {
         draw_mods(c, cx0, cx1, hx0, hx1, narrow, hh);
         return;
     }
+    if (cur_tab == TAB_PROGRESS) {   // (the Progress tab: the catalogue's lines, read live from the game)
+        draw_progress(c, cx0, cx1, hx0, hx1, narrow, hh);
+        return;
+    }
     const int count = tab_row_count(cur_tab), sel = tab_selected[cur_tab];
     const Row& selr = rows[tab_row_to_global(cur_tab, sel)];
     row_sync(selr);
@@ -2868,7 +3031,7 @@ void draw_options(ui::Ctx& c) {
 /// The tuning bar: a compact TV-style picture settings bar docked at the bottom of the screen,
 /// leaving 90% of the game scene visible so visual settings can be judged live.
 void draw_tune_bar(ui::Ctx& c) {
-    if (cur_tab == TAB_MODS) {   // (the Mods tab has no rows of the bar's kind, its lines are the host's: its full page, the
+    if (cur_tab == TAB_MODS || cur_tab == TAB_PROGRESS) {   // (the Mods and Progress tabs have no rows of the bar's kind: their full page, the
                                  // game behind dimmed as under the full menu, which draw_menu leaves out for the bar)
         c.d->AddRectFilled(ImVec2(0, 0), ImVec2(c.w, c.h), ui::kShade);
         draw_options(c);
@@ -4844,7 +5007,7 @@ void menu_option_set(int id, int value) {
 // its own thread: menu_mu keeps them apart from menu_tick (the present's thread) and from menu_option_set (the game's)
 bool bridge_row(int i) { return rows[i].value && !rows[i].heading && rows[i].cheat < 0 && (row_shown(i) || rows[i].value == &opts.resolution); }
 void bridge_fill(int i, MkwVkSetting* out) {
-    static const char* const tabs[] = {"graphics", "audio", "gameplay", "controls", "nfc", "mods", "debug", "motion",
+    static const char* const tabs[] = {"graphics", "audio", "gameplay", "controls", "nfc", "mods", "debug", "progress", "motion",
                                        "audio", "gameplay", "debug", "graphics", "graphics", "controls"};
     static_assert(sizeof tabs / sizeof tabs[0] == TAB_PAGE + 1, "a name for each MenuTab");
     const Row& r = rows[i];
@@ -5743,7 +5906,8 @@ void menu_tick() {
             const int ht = hit.part == menu_hit::kTab ? hit.index : hit.part == menu_hit::kTabPrev ? TAB_COUNT
                          : hit.part == menu_hit::kTabNext ? TAB_COUNT + 1 : -1;
             if (ht != hover_tab) hover_tab = ht, changed = true;
-            int& sel = cur_tab == TAB_MODS ? mods_sel : tab_selected[cur_tab];   // (the Mods tab: its line, draw_mods)
+            if (cur_tab == TAB_PROGRESS) progress_mouse = progress.selected();
+            int& sel = cur_tab == TAB_MODS ? mods_sel : cur_tab == TAB_PROGRESS ? progress_mouse : tab_selected[cur_tab];   // (the Mods tab: its line, draw_mods; Progress: progress_tick takes it)
             const bool on_row = hit.part == menu_hit::kRow || hit.part == menu_hit::kSlider;
             if (drag_state.active()) {   // (a slider held: it follows the cursor's x until let go)
                 Row& d = rows[drag_state.row];
@@ -5775,7 +5939,9 @@ void menu_tick() {
                 if (hit.part == menu_hit::kTabPrev) tab_left = true;
                 else if (hit.part == menu_hit::kTabNext) tab_right = true;
                 else if (hit.part == menu_hit::kTab && hit.index != cur_tab) cur_tab = hit.index, changed = true;
-                else if (hit.part == menu_hit::kRow && cur_tab == TAB_MODS) {
+                else if (hit.part == menu_hit::kRow && cur_tab == TAB_PROGRESS) {
+                    // (a line: the hover chose it already; its value cell says, it sets nothing)
+                } else if (hit.part == menu_hit::kRow && cur_tab == TAB_MODS) {
                     if (hit.side) press[hit.side < 0 ? 3 : 4] = true;   // (a switch's halves: Off and On)
                 } else if (hit.part == menu_hit::kSlider) {
                     Row& d = rows[tab_row_to_global(cur_tab, hit.index)];
@@ -5855,6 +6021,9 @@ void menu_tick() {
         if (cur_tab == TAB_MODS) {   // (the Mods tab: its own lines, draw_mods)
             if (pending) pending = nullptr, changed = true;   // (a Restart or Quit waiting for its second press: not on this tab)
             mods_tick(press, changed);
+        } else if (cur_tab == TAB_PROGRESS) {   // (the Progress tab: its own list, draw_progress)
+            if (pending) pending = nullptr, changed = true;
+            progress_tick(press, changed);
         } else if (tab_row_count(cur_tab) == 0) {
             // (#1633: a tab with no row shown, every row's shown() false: nothing to select or press, and no count to step
             // by; tests/test_menu_empty_tab.py)

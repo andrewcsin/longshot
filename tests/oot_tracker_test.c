@@ -16,6 +16,14 @@ unsigned char slots[0x300000], heap[0x100000];
 
 int game_track_read_from(uint64_t mgr, const GameTrackFlag *flags, int n, int32_t *values, int *at);
 
+/* (game/oot_tools.c's, the map Link is in: here, the test's) */
+static const char *test_map;
+int game_current_map(char *out, size_t cap) {
+    if (!test_map) return 0;
+    snprintf(out, cap, "%s", test_map);
+    return 1;
+}
+
 static void *at(uint64_t a, uint64_t n) { void *p = hos_guest_range(a, n); CHECK(p); return p; }
 static void w64(uint64_t a, uint64_t v) { memcpy(at(a, 8), &v, 8); }
 static void w32(uint64_t a, uint32_t v) { memcpy(at(a, 4), &v, 4); }
@@ -101,6 +109,23 @@ int main(void) {
     CHECK(game_track_read(f, N, v, pos) == N && v[4] == GAME_TRACK_NONE && v[0] == 1);
 
     CHECK(game_track_read(f, 0, NULL, NULL) == 0 && game_track_read(NULL, 1, v, pos) == -1);
+
+    /* the area Link is in: the map's to its '_'; on Hyrule Field's map, the lake or the ranch the last save named */
+    char area[32];
+    CHECK(!game_track_area(area, sizeof area));   /* (no map yet) */
+    test_map = "KakarikoVillage_Child";
+    CHECK(game_track_area(area, sizeof area) && !strcmp(area, "KakarikoVillage"));
+    test_map = "HyruleField_Adult";
+    CHECK(game_track_area(area, sizeof area) && !strcmp(area, "HyruleField"));   /* (no location written) */
+    const char *name = "CaptionData.LocationName";
+    const uint64_t text = alloc(64);
+    memcpy(at(text, 10), "LakeHylia", 10);
+    w64(flag(mgr, GAME_FLAG_TEXT, game_flag_hash(name, strlen(name))), text);
+    CHECK(game_track_area(area, sizeof area) && !strcmp(area, "LakeHylia"));
+    memcpy(at(text, 16), "KakarikoVillage", 16);   /* (a save elsewhere: the field's map is the field) */
+    CHECK(game_track_area(area, sizeof area) && !strcmp(area, "HyruleField"));
+    test_map = "LakeHylia_Child";   /* (a map of its own: as it is) */
+    CHECK(game_track_area(area, sizeof area) && !strcmp(area, "LakeHylia"));
     puts("PASS: the Progress tab reads the game's flags live, and says when there is no save or no readable flag");
     return 0;
 }

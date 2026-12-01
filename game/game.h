@@ -80,6 +80,8 @@ typedef struct GameTrackFlag {
     uint64_t key;
 } GameTrackFlag;
 int game_track_read(const GameTrackFlag *flags, int n, int32_t *values, int *at);
+/* The area Link is in, as the tab's catalogue names areas ("LakeHylia"): out, 0 before a map is known (oot_tracker.c) */
+int game_track_area(char *out, size_t cap);
 
 /* ---- files (host/nn_fs.c, host/prompts.c): what the mods replace, and the stand-ins for damaged files */
 int hos_mods_romfs(const char *rel, char *out, size_t cap);

@@ -423,6 +423,8 @@ typedef struct MkwVkHost {
        game_track_read, GameTrackFlag), on the menu's thread with no call into the game; n, -1 no save loaded, -2 the
        flags do not read */
     int (*track_read)(const struct GameTrackFlag *flags, int n, int32_t *values, int *at);
+    /* the area Link is in ("LakeHylia", game/game.h game_track_area): it leads the tab's list; 0 none yet */
+    int (*track_area)(char *out, size_t cap);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

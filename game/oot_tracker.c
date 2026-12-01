@@ -8,6 +8,7 @@
 #include "game_host.h"
 #include "flags.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #define TRACK_POUCH_SLOT 0x84e98e28ULL   /* the pouch manager's holder, dereferenced once */
@@ -34,6 +35,24 @@ int game_track_read_from(uint64_t mgr, const GameTrackFlag *flags, int n, int32_
         }
     }
     return n;
+}
+
+/* The area Link is in, as the catalogue names areas: the map's name to its first '_' ("KakarikoVillage_Child"), but on
+   Hyrule Field's map, which holds Lake Hylia and Lon Lon Ranch too, the area CaptionData.LocationName names when it is one
+   of them: the game writes that field when it saves (a save at the lake says LakeHylia; on the map it stays until the next
+   save, so a walk from the lake to the field shows the lake until then). 0 before a map is known */
+int game_track_area(char *out, size_t cap) {
+    char map[80], place[80];
+    if (!cap || !game_current_map(map, sizeof map)) return 0;
+    map[strcspn(map, "_")] = 0;
+    const uint64_t mgr = game_flags_mgr();
+    static const char name[] = "CaptionData.LocationName";
+    if (!strcmp(map, "HyruleField") && game_flag_text(mgr, game_flag_hash(name, sizeof name - 1), place, sizeof place) &&
+        (!strcmp(place, "LakeHylia") || !strcmp(place, "LonLonRanch")))
+        snprintf(out, cap, "%s", place);
+    else
+        snprintf(out, cap, "%s", map);
+    return 1;
 }
 
 int game_track_read(const GameTrackFlag *flags, int n, int32_t *values, int *at) {

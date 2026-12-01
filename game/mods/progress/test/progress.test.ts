@@ -157,7 +157,7 @@ export default {
   "in play, the window lists the story and the areas, and a chest opened shows done": async (game, assert) => {
     game.enterMap("GerudoValley");
     game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
-    await game.frames(150);
+    await game.frames(300);
     await drawn(game);
     assert.ok(/Gerudo Valley[\s\S]*feasible/.test(game.ui.text()), "the corner panel on entering the area: " + game.ui.text().slice(0, 300));
     await pressKey(game);
@@ -165,7 +165,7 @@ export default {
     assert.ok(before.includes("Gerudo") && before.includes("here"), before.slice(0, 1400));
     assert.ok(before.includes("Cliff Chest"), "Link's area chosen, its feasible chest listed");
     game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
-    await game.frames(420); // (the corner panel, which named it too, gone after its seconds)
+    await game.frames(560); // (the corner panel, which named it too, gone after its seconds)
     await drawn(game);
     assert.ok(!game.ui.text().includes("Cliff Chest"), "opened, it leaves what is feasible");
     game.ui.activate("All");

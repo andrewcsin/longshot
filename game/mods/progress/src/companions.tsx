@@ -17,7 +17,7 @@ import { hereNow, loaded, readStates } from "./shared";
 import { KIND_ICONS, STORY, marks, nextStep, parts, placementIds, text } from "./view";
 import type { Catalogue, State } from "./view";
 
-const CORNER_SECONDS = 6;
+const CORNER_SECONDS = 8;
 const CORNER_LINES = 3;
 const MARKS_MAX = 24;
 const COMPANION_EVERY = 1;
@@ -127,7 +127,7 @@ function showMarks(c: Catalogue, states: State[]): void {
   for (const m of want)
     if (!pins.has(m.line))
       pins.set(m.line, mount(
-        <World at={{ x: m.at[0], y: m.at[1], z: m.at[2] }} offset={{ x: 0, y: 1.2, z: 0 }} maxDistance={30} occlude="hide">
+        <World at={{ x: m.at[0], y: m.at[1], z: m.at[2] }} offset={{ x: 0, y: 1.2, z: 0 }} maxDistance={40} occlude="hide">
           <Pin c={c} line={m.line} />
         </World>));
 }
@@ -140,10 +140,16 @@ function clearMarks(): void {
 
 // ---- the loop ----
 
+/** Ticks in play since the last load or cutscene: the corner waits CORNER_AFTER of them, so it shows once the player
+ *  plays, not under a load's or an entrance cutscene's hidden HUD (where its seconds would run out unseen) */
+let inPlay = 0;
+const CORNER_AFTER = 3;
+
 function tick(c: Catalogue): void {
   const cornerMode = Number(settings.get("corner"));
   const marksOn = settings.get("marks") === true;
   const g = state();
+  inPlay = g.mode === "play" ? inPlay + 1 : 0;
   if (g.mode !== "play" || (cornerMode === CORNER_OFF && !marksOn)) {
     if (!marksOn || g.mode === "title")
       clearMarks();
@@ -153,7 +159,7 @@ function tick(c: Catalogue): void {
   if (!states)
     return;
   const area = hereNow();
-  if (cornerMode !== CORNER_OFF && (area !== cornerArea || cornerMode === CORNER_ALWAYS)) {
+  if (cornerMode !== CORNER_OFF && inPlay >= CORNER_AFTER && (area !== cornerArea || cornerMode === CORNER_ALWAYS)) {
     showCorner(c, states, area, cornerMode === CORNER_ALWAYS);
     cornerArea = area;
   }

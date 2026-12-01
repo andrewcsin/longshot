@@ -186,7 +186,13 @@ fn a_lifted_unit_s_text_made_on_demand_compiles_to_its_file_s_object_and_is_kept
         compiler: cc.clone(),
         source: gen_dir.join("lifted_80000000.ll"),
         object: obj.join(object),
-        flags: vec!["-O1".into(), "-g0".into(), "-Wno-override-module".into()],
+        // (on Windows the object has no time stamp, as the builder's compiles take it on that route (toolchain.rs's
+        // reproducible_object): else two compiles a second apart differ in their COFF header)
+        flags: [
+            vec!["-O1".into(), "-g0".into(), "-Wno-override-module".into()],
+            if cfg!(windows) { vec!["-mno-incremental-linker-compatible".into()] } else { vec![] },
+        ]
+        .concat(),
         extra: vec![],
         depfile: false,
         third_party: false,

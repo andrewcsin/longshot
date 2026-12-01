@@ -50,7 +50,8 @@ pub struct Toolchain {
     /// What makes `cxx` the C++ driver when it is clang itself (`--driver-mode=g++`: no `clang++` beside it), else
     /// nothing: every link run with `cxx` gives these first.
     pub cxx_mode: Vec<String>,
-    /// The target's flags for every compile and link (`native_target`, and the sysroot on Linux).
+    /// The target's flags for every compile and link (`native_target`, and the sysroot on Linux; on the llvm-mingw
+    /// route, `reproducible_object`'s option too, which only a compile takes: a Windows link takes `native_target`).
     pub target: Vec<String>,
     /// The bare target flags, without the sysroot (what a Windows link takes).
     pub native_target: Vec<String>,
@@ -286,6 +287,9 @@ impl Toolchain {
             vec![]
         };
         let mut target = native_target.clone();
+        if mingw.is_some() {
+            target.push(reproducible_object());
+        }
         if !s.windows
             && let Some(root) = &s.sysroot
         {
@@ -358,6 +362,13 @@ impl Toolchain {
 /// preparation, keyed by its SHA-1, ran again: minutes, with nothing changed.
 fn reproducible(mingw: bool) -> String {
     if mingw { "-Wl,-Xlink=/Brepro".into() } else { "-Wl,/Brepro".into() }
+}
+
+/// clang's option for a Windows object with no time stamp in its COFF header, the compile's [`reproducible`]: the same
+/// source compiles to the same bytes, which the object store and an unchanged relink go by (every compile's, on the
+/// llvm-mingw route: [`Toolchain::target`]).
+fn reproducible_object() -> String {
+    "-mno-incremental-linker-compatible".into()
 }
 
 /// (MSVC route) lld under the name lld-link (lld picks its COFF linker from its own file name), made on first use in
@@ -610,6 +621,37 @@ mod tests {
         assert_eq!(a, b, "the same inputs, the same bytes");
         assert_ne!(plain_a, plain_b, "without it, the link's time is in the image");
         assert_eq!(reproducible(true), "-Wl,-Xlink=/Brepro", "llvm-mingw's driver: the COFF option through -Xlink");
+    }
+
+    /// A Windows object compiled twice from the same source, a second apart: the same bytes with
+    /// [`reproducible_object`], other bytes (the compile's time in its COFF header) without. With the PC's clang, as
+    /// the link's check above.
+    #[test]
+    fn a_windows_object_of_the_same_source_is_the_same_bytes() {
+        let Some(cc) = which("clang") else {
+            assert_eq!(std::env::var("LONGSHOT_NO_CLANG").as_deref(), Ok("1"), "no clang to compile with");
+            return;
+        };
+        let d = crate::testdir("toolchain-object-time");
+        std::fs::write(d.join("m.c"), "int f(int x) { return x * 3; }\n").unwrap();
+        let compile = |out: &str, extra: &[String]| {
+            let status = clang(&cc)
+                .args(["--target=x86_64-w64-mingw32", "-c", "-O1", "-o"])
+                .arg(d.join(out))
+                .arg(d.join("m.c"))
+                .args(extra)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{out}");
+            std::fs::read(d.join(out)).unwrap()
+        };
+        let flag = [reproducible_object()];
+        let (a, plain_a) = (compile("a.o", &flag), compile("pa.o", &[]));
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let (b, plain_b) = (compile("b.o", &flag), compile("pb.o", &[]));
+        assert_eq!(a, b, "the same source, the same bytes");
+        assert_ne!(plain_a, plain_b, "without it, the compile's time is in the object");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

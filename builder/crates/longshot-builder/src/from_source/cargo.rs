@@ -70,6 +70,9 @@ impl Toolchain {
             .env("RUSTC_WRAPPER", "")
             .env("CARGO_BUILD_RUSTC_WRAPPER", "")
             .env("CARGO_TERM_COLOR", "never");
+        if cfg!(windows) {
+            long_git_paths(&mut c, &self.home);
+        }
         c
     }
 }
@@ -339,5 +342,43 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&at).unwrap().permissions().mode() & 0o777, 0o755);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+}
+
+/// Windows: a git dependency's checkout (cargo checks out its whole repository) may pass MAX_PATH, as oxc's test
+/// snapshots do. git, which fetches it (`CARGO_NET_GIT_FETCH_WITH_CLI`), and libgit2, which checks it out, are told
+/// `core.longpaths` (git by `GIT_CONFIG_*`, libgit2 by the global .gitconfig of a HOME of the cargo home's own), so
+/// they spell long paths `\\?\`. A release's builds never check one out: they vendor it (scripts/renhdrum.py vendor_git).
+#[cfg_attr(not(windows), allow(dead_code, reason = "Windows' alone; its test runs everywhere"))]
+fn long_git_paths(c: &mut Command, home: &Path) {
+    let git_home = home.join("git-home");
+    let config = git_home.join(".gitconfig");
+    if !config.is_file() {
+        let _ = std::fs::create_dir_all(&git_home);
+        let _ = std::fs::write(&config, "[core]\n\tlongpaths = true\n");
+    }
+    c.env("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "core.longpaths")
+        .env("GIT_CONFIG_VALUE_0", "true")
+        .env("HOME", &git_home);
+}
+
+#[cfg(test)]
+mod long_path_tests {
+    /// The checkout of a git dependency on Windows is told to take long paths.
+    #[test]
+    fn a_windows_checkout_takes_long_paths() {
+        let d = std::env::temp_dir().join(format!("long-git-{}", std::process::id()));
+        let mut c = std::process::Command::new("cargo");
+        super::long_git_paths(&mut c, &d);
+        let env: std::collections::HashMap<_, _> = c
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
+            .collect();
+        assert_eq!(env["GIT_CONFIG_KEY_0"].as_deref(), Some("core.longpaths"));
+        assert_eq!(env["CARGO_NET_GIT_FETCH_WITH_CLI"].as_deref(), Some("true"));
+        assert!(std::fs::read_to_string(d.join("git-home/.gitconfig")).unwrap().contains("longpaths = true"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

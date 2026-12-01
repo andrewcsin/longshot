@@ -3,7 +3,7 @@
 // from the fake game's flags and placements through flags.getMany and flags.placements.
 
 import type { FakeGame, Tests } from "longshot/testing";
-import { areaOf, cell, check, counts, hash, readCatalogue, rows, stateOf } from "../src/view";
+import { areaOf, catalogueSteps, cell, check, counts, hash, readCatalogue, rows, stateOf } from "../src/view";
 import type { Values } from "../src/view";
 
 const TITLE = "Progress";
@@ -48,6 +48,23 @@ export default {
     const c = readCatalogue("#chapter\t0\tUn\tOne\n0\tA\tL\t\tbool F 0\tbool G 0/key 255\n0\tA\tM\t\tbool F 0/gs 16\tbool G 0\n");
     assert.deepEqual(c.flags, ["F", "G"]);
     assert.deepEqual(c.ids, ["00000000000000ff", "0000000000000010", "0000000000000012"]);
+  },
+
+  "a catalogue reads a part at a time, the same as whole": async (_game, assert) => {
+    const lines = ["#chapter\t0\tUn\tOne"];
+    for (let i = 0; i < 25; i++)
+      lines.push(`0\tA\tL${i}\t\tbool F${i} 0\t`);
+    const text = lines.join("\n");
+    const steps = catalogueSteps(text, 10);
+    let parts = 0;
+    let r = steps.next();
+    while (!r.done) {
+      parts++;
+      r = steps.next();
+    }
+    assert.equal(parts, 2, "26 lines, 10 a part: two pauses");
+    assert.deepEqual(r.value.flags, readCatalogue(text).flags);
+    assert.equal(r.value.lines.length, 25);
   },
 
   "a missing flag reads as its default, an unknown placement as not done": async (_game, assert) => {

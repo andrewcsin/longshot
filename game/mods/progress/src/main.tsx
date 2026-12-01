@@ -10,12 +10,12 @@
 import { Box, Choice, List, Text, Window, mount, styles, useEffect, useMemo, useState } from "longshot/ui";
 import type { Mounted, UiNode } from "longshot/ui";
 import { Row as Across } from "longshot/ui/kit";
-import { flags, state } from "longshot/game";
+import { flags, frame, state } from "longshot/game";
 import { lang, t } from "longshot/i18n";
 import { action } from "longshot/input";
 import { every } from "longshot/time";
 import files from "longshot/files";
-import { SHOWS, areaOf, cell, counts, current, readCatalogue, rows, stateOf, text } from "./view";
+import { SHOWS, areaOf, catalogueSteps, cell, counts, current, rows, stateOf, text } from "./view";
 import type { Catalogue, Row, Show, State, Values } from "./view";
 
 const TITLE = "Progress";
@@ -24,12 +24,26 @@ const READ_EVERY = 0.25;
 /** A row's height, in virtual px */
 const ROW = 34;
 
-// (read once as the mod starts, off the game's frame; the window says so in the moment before it is)
+// (read once as the mod starts: the file off the game's frame, then its lines CATALOGUE_LINES a frame, as the whole
+// of it takes more than a callback's 5 ms of CPU in the game; the window says so in the moment before it is)
+const CATALOGUE_LINES = 40;
 let catalogue: Catalogue | null = null;
 let broken = "";
-const loaded = files.text("data/catalogue.tsv").then((tsv) => {
-  catalogue = readCatalogue(tsv);
-}).catch((e: unknown) => {
+const loaded = files.text("data/catalogue.tsv").then((tsv) => new Promise<void>((done) => {
+  const steps = catalogueSteps(tsv, CATALOGUE_LINES);
+  const sub = frame.on(() => {
+    try {
+      const r = steps.next();
+      if (!r.done)
+        return;
+      catalogue = r.value;
+    } catch (e) {
+      broken = (e as Error).message;
+    }
+    sub.off();
+    done();
+  });
+})).catch((e: unknown) => {
   broken = (e as Error).message;
 });
 

@@ -119,9 +119,20 @@ function readTest(text: string): Test {
   }
 }
 
-/** Reads the catalogue: "#chapter" and "#place" lines, then one line per thing to do (chapter, place, name, note,
- *  test, needs, English name, English note, area, kind, ...) */
+/** Reads the catalogue whole (catalogueSteps run to its end) */
 export function readCatalogue(text: string): Catalogue {
+  const steps = catalogueSteps(text);
+  for (;;) {
+    const r = steps.next();
+    if (r.done)
+      return r.value;
+  }
+}
+
+/** Reads the catalogue a part at a time: it yields after every `every` lines, so a caller spreads it over frames (the
+ *  whole of it takes more than a callback's 5 ms of CPU in the game). "#chapter" and "#place" lines, then one line per
+ *  thing to do (chapter, place, name, note, test, needs, English name, English note, area, kind, ...) */
+export function* catalogueSteps(text: string, every = 40): Generator<void, Catalogue> {
   const c: Catalogue = { chapters: [], places: new Map(), lines: [], flags: [], ids: [] };
   const flags = new Set<string>(), ids = new Set<string>();
   const seen = (t: Test): void => {
@@ -135,6 +146,8 @@ export function readCatalogue(text: string): Catalogue {
       flags.add(t.flag);
   };
   for (const [n, row] of text.split("\n").entries()) {
+    if (n > 0 && n % every === 0)
+      yield;
     const col = row.split("\t");
     try {
       if (col[0] === "")

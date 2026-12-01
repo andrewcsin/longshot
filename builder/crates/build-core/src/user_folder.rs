@@ -246,10 +246,7 @@ fn copy_tree(from: &Path, to: &Path, old: &[&Path], new: &Path) -> bool {
         };
     }
     if !from.is_dir() {
-        let copied = std::fs::copy(from, to).is_ok();
-        // (Windows flushes a file only through a handle that may write it: FlushFileBuffers)
-        let flushed = || std::fs::OpenOptions::new().read(true).write(cfg!(windows)).open(to)?.sync_all();
-        return copied && flushed().is_ok();
+        return std::fs::copy(from, to).is_ok() && flush(to).is_ok();
     }
     if std::fs::create_dir(to).is_err() && !to.is_dir() {
         return false;
@@ -259,6 +256,29 @@ fn copy_tree(from: &Path, to: &Path, old: &[&Path], new: &Path) -> bool {
         .flatten()
         .flatten()
         .all(|e| copy_tree(&e.path(), &to.join(e.file_name()), old, new))
+}
+
+/// `to`, a file just copied, made lasting on the disk. Windows flushes a file only through a handle that may write it
+/// (FlushFileBuffers), and its copy keeps a read-only file's attribute: such a copy is made writable for the flush, then
+/// read-only again.
+fn flush(to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let was = std::fs::metadata(to)?.permissions();
+        if was.readonly() {
+            let mut writable = was.clone();
+            #[allow(clippy::permissions_set_readonly_false)] // (Windows' read-only attribute alone, for the flush)
+            writable.set_readonly(false);
+            std::fs::set_permissions(to, writable)?;
+        }
+        let flushed = std::fs::OpenOptions::new().write(true).open(to).and_then(|f| f.sync_all());
+        if was.readonly() {
+            std::fs::set_permissions(to, was)?;
+        }
+        flushed
+    }
+    #[cfg(not(windows))]
+    std::fs::File::open(to)?.sync_all()
 }
 
 /// `dir`'s entries made lasting on the disk (a rename into it).

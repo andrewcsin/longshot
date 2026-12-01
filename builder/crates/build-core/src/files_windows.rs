@@ -355,6 +355,9 @@ fn open_in(
     attrs: u32,
     link_ok: bool,
 ) -> Result<(OwnedHandle, usize), u32> {
+    // (the check after the open reads the handle's attributes, which Windows refuses a handle without the right: a
+    // write-only open or a folder made would fail closed as a link; the game is given only what it asked, `give`)
+    let access = access | FILE_READ_ATTRIBUTES;
     let (h, info) = if windows::under(r.path, norm) && !r.access.is_file() {
         if disp != FILE_OPEN && disp != FILE_OPEN_IF {
             return Err(ERROR_ACCESS_DENIED);
@@ -766,7 +769,10 @@ mod tests {
         let s = service(&d);
         let (r, data) = s.serve(me(), &req(1, GENERIC_WRITE, 2, 0x80, &p(&d, r"game\cache\a.tmp"), ""));
         assert_eq!(r, result::OK);
-        handle_of(&data).write_all(b"hello cache").unwrap();
+        let mut f = handle_of(&data);
+        f.write_all(b"hello cache").unwrap();
+        // (the service's own handle reads attributes for its checks; the game's has only what it asked for)
+        assert!(tag_of(&OwnedHandle::from(f)).is_none(), "the game's write-only handle reads no attributes");
         let (r, data) = s.serve(me(), &req(2, 0, 0, 0, &p(&d, r"game\cache\a.tmp"), ""));
         assert_eq!(r, result::OK);
         assert_eq!(u64::from_le_bytes(data[32..40].try_into().unwrap()), 11);

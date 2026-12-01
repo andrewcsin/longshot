@@ -11081,14 +11081,15 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
 }
 
 /// (longshot) OoT's gameplay TAAU network (fd029a317a9a4b94) stood in for: its input upscaled into its output
-/// (shaders/taau_upscale.comp). The network's translation loses the blue channel, the yellow cast over every
-/// scene; with this the picture is right, without the network's temporal anti-aliasing.
-/// RX_VK_TAAU_KEYS=<program key prefixes,...> (default fd029a317a9a4b94; "-": none, the network runs)
+/// (shaders/taau_upscale.comp), without the network's temporal anti-aliasing. (It was first for the translation losing
+/// the blue channel, the yellow cast over every scene; on the Steam Deck's f16 pair dot product form, below, the colours are right.)
+/// RX_VK_TAAU_KEYS=<program key prefixes,...> (default fd029a317a9a4b94 where the multiplies are slow, below; "-": none, the network runs)
 bool taau_key(uint64_t key) {
-    // (the real network where the card runs it as the console does; on the software multiplies it cost most of a frame on AMD's cards, and a
-    // locked 60 with this in its place: Longshot issue 52)
+    // (the real network where the card runs it as the console does; on the slower software multiplies it cost most of a frame on AMD's
+    // cards, and a locked 60 with this in its place: Longshot issue 52. Their f16 pair dot product form (mma_software_form 3,
+    // mma_software.h SoftwareMmaForm::Dot2: RADV) runs it too: 1.08 ms a dispatch at 75 % on the Steam Deck, against 1.63 ms before #2439)
     static const char* keys = getenv("RX_VK_TAAU_KEYS") ? getenv("RX_VK_TAAU_KEYS")
-                              : Shader::Backend::SPIRV::mma_software || env_on("RX_VK_NO_F16")
+                              : (Shader::Backend::SPIRV::mma_software && Shader::Backend::SPIRV::mma_software_form < 3) || env_on("RX_VK_NO_F16")
                                     ? "fd029a317a9a4b94" : "-";   // (RX_VK_NO_F16: vk_shader.cpp leaves the network out)
     char hex[24];
     snprintf(hex, sizeof hex, "%016llx", (unsigned long long)key);

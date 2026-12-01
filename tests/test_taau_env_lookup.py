@@ -43,7 +43,7 @@ static const char* fixture_getenv(const char* name) {
 // (env_on, the switches' rule (longshot_env.h, included first), over the fixture's environment)
 static bool fixture_env_on(const char* name) { const char* v = fixture_getenv(name); return v && !env_value_off(v); }
 #define env_on fixture_env_on
-namespace Shader { namespace Backend { namespace SPIRV { static bool mma_software = true; } } }
+namespace Shader { namespace Backend { namespace SPIRV { static bool mma_software = true; static uint32_t mma_software_form = 0; } } }
 using VkCommandBuffer = int;
 using VkImageView = int;
 constexpr int VK_IMAGE_VIEW_TYPE_2D=2, VK_FORMAT_B10G11R11_UFLOAT_PACK32=7;
@@ -109,6 +109,9 @@ int main(int argc,char** argv){
     else if(!strcmp(argv[1],"disabled"))configured_keys="-",expected=false;
     else if(!strcmp(argv[1],"custom"))configured_keys="0123456789abcdef",target=0x0123456789abcdefull;
     else if(!strcmp(argv[1],"prefixes"))configured_keys="abcd,fd029a";
+    else if(!strcmp(argv[1],"unrolled-f16"))Shader::Backend::SPIRV::mma_software_form=2;
+    else if(!strcmp(argv[1],"dot2"))Shader::Backend::SPIRV::mma_software_form=3,expected=false;
+    else if(!strcmp(argv[1],"dot2-keys"))Shader::Backend::SPIRV::mma_software_form=3,configured_keys="fd029a317a9a4b94";
     else if(strcmp(argv[1],"software"))return 91;
     check(taau_key(target)==expected && !taau_key(0),"existing key matcher unchanged");
     NvnState state{};Program program{target,{}};Stage stage;
@@ -186,13 +189,13 @@ def main():
                        str(exe)]
         subprocess.run(command, cwd=folder, check=True)
         failed = False
-        for case in ('software', 'hardware', 'no-f16', 'empty', 'disabled', 'custom', 'prefixes'):
+        for case in ('software', 'hardware', 'no-f16', 'empty', 'disabled', 'custom', 'prefixes', 'unrolled-f16', 'dot2', 'dot2-keys'):
             result = subprocess.run([str(exe), case], cwd=folder)
             print(case, 'exit', result.returncode, flush=True)
             failed |= result.returncode != 0
         if failed:
             raise SystemExit(1)
-    print('PASS: seven key configurations; rejected lookups removed, eligible per-call forwarding preserved')
+    print('PASS: ten key configurations (the Dot2 form runs the network); rejected lookups removed, eligible per-call forwarding preserved')
 
 
 if __name__ == '__main__':

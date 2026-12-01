@@ -4,7 +4,8 @@
 # these sites and no other, each once, by this owner, and that sites at one instruction keep this order. The output.*
 # sites and hud.screenUpdate came after it (the builder's hand patches, 2026-11-26), the output size's ahead of
 # wide.outSize at its instruction; the cloth kernels' cloth.* sites (HOS_NATIVE_CLOTH, #2036) after cloth.solve, 2026-11-28;
-# the occlusion rasterizer's occ.* sites (HOS_NATIVE_OCC_RASTER, #2903) after cloth.bonesEnd, 2026-11-30.
+# the occlusion rasterizer's occ.* sites (HOS_NATIVE_OCC_RASTER, #2903) after cloth.bonesEnd, 2026-11-30;
+# the pool flags' pool.* sites (HOS_POOL_FLAGS_SITES, #2902) after foliage.impostorFlags, 2026-11-30.
 
 text.letterStep	system/text
 opening.request	core
@@ -157,6 +158,8 @@ jitter.viewRows	core
 jitter.viewRowX	core
 jitter.viewRowY	core
 foliage.impostorFlags	core
+pool.descFlags	core
+pool.eventFlags	core
 output.nativeRebuild	core
 output.windowSize	core
 output.displayList	core

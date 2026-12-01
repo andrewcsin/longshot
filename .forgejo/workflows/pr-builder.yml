@@ -1,18 +1,22 @@
-# Each pull request's own longshot-builder, and main's and mod-api's (docs/dev/reference/releases.md, "Pull requests'
-# and main's builds"): both platforms' program, made from the commit's tree (its builder's own plan, compile steps and
-# third-party list) by this workflow and scripts/longshot_builder.py program as the BASE branch has them, then published
-# here as the pre-release builder-<commit> for the launcher's pull request versions. A pull request runs as
-# pull_request_target, so Forgejo takes this file from the base branch and ignores the pull request's copy; its tree is
-# fetched as data into src/ and built by base/'s scripts (LONGSHOT_SOURCE_TREE): a pull request can't change the steps.
+# Builders for the launcher (docs/dev/reference/releases.md, "Pull requests' and main's builds"): each pull request's
+# own longshot-builder, and main's and mod-api's, published here as the pre-release builder-<commit> for the launcher's
+# pull request versions. Both platforms' program is made from the commit's tree (its builder's own plan, compile steps
+# and third-party list) by this workflow and scripts/longshot_builder.py program as the BASE branch has them: a pull
+# request runs as pull_request_target, so Forgejo takes this file from the base branch and ignores the pull request's
+# copy; its tree is fetched as data into src/ and built by base/'s scripts (LONGSHOT_SOURCE_TREE).
 #
-# Compiling that code runs it (build.rs, proc macros, the packager), so the build step runs as an unprivileged user with
-# an empty environment (no token, no secret), every process of that user is killed after it, and its program is read
-# back with that user's rights. pull_request_target hands the job a write token: only the steps that run base code
-# alone see it (the checkout, without keeping its credentials; the publishing by scripts/pr_builders.py, which checks
-# each json against the commit, splits each program into parts the forge's tunnel takes, publishes and prunes). The
-# builders are not signed: a pull request's is unreviewed code, which the launcher says before it builds one; it checks
-# the parts and the whole file by their SHA-256 (integrity, not trust). No cache is read or written.
-name: pr-builder
+# Linux builder and Windows builder run side by side. Compiling runs the pull request's code (build.rs, proc macros,
+# the packager), so each build step runs as an unprivileged user with an empty environment (no token, no secret), every
+# process of that user is killed after it, and its program is read back with that user's rights. Publish, base code
+# alone with the job's token, checks each json against the commit, splits each program into parts the forge's tunnel
+# takes, publishes and prunes (scripts/pr_builders.py). The builders are not signed: a pull request's is unreviewed
+# code, which the launcher says before it builds one; it checks the parts and the whole file by SHA-256.
+#
+# Caches: the downloads (Rust, the crates, the vendored git crates, the tools, the linker and sysroot) and cargo's
+# target folder, restored by every run and saved only by a push to main or mod-api (code only maintainers push), so a
+# pull request never writes what another run reads. The target folder's unchanged files are dated back
+# (scripts/ci_source_times.py), so cargo compiles only the crates whose files changed.
+name: Builders for the launcher
 
 on:
   pull_request_target:
@@ -21,9 +25,8 @@ on:
   push:
     branches: [main, mod-api]
 
-# (write: the last step publishes builder-<commit> with the job's token; no step that runs the pull request's code sees it)
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
@@ -33,15 +36,28 @@ defaults:
   run:
     shell: bash
 
+env:
+  NODE_VER: v24.22.3
+  NODE_SHA256: 4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb
+  # (mise.toml's test-deps pin: the system mods' screen effects, colour-vision and crt, are compiled with it)
+  GLSLANG_VER: 16.6.0
+  GLSLANG_SHA256: 2c34071f56ecf39d16233294d3739cf43f981fd39080f2fd9dccb782101191ce
+
 jobs:
-  builder:
+  build:
     # (a draft is not built: its builder appears once it is ready for review)
     if: github.event_name != 'pull_request_target' || !github.event.pull_request.draft
-    name: pr-builder
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - {target: linux, name: Linux builder, platform: linux-x64, file: longshot-builder-linux-x64}
+          - {target: windows, name: Windows builder, platform: windows-x64, file: longshot-builder-windows-x64.exe}
     runs-on: ubuntu-latest
     # (Ubuntu 22.04: glibc 2.35, the game's floor, which RenHDrum's link against the system's glibc keeps)
     container: ubuntu:22.04
-    timeout-minutes: 150
+    timeout-minutes: 90
     steps:
       - name: System packages
         env:
@@ -49,8 +65,8 @@ jobs:
         run: |
           echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/force-unsafe-io
           for try in 1 2 3; do
-            apt-get update && apt-get install -y --no-install-recommends git ca-certificates curl xz-utils zstd python3 procps cmake ninja-build \
-              build-essential && break
+            apt-get update && apt-get install -y --no-install-recommends git ca-certificates curl xz-utils zstd python3 procps \
+              cmake ninja-build build-essential && break
             [ "$try" = 3 ] && exit 1
             echo "::notice::the package install failed: trying again in 20 s ($try of 3)"
             sleep 20
@@ -58,9 +74,6 @@ jobs:
       # (the checkout, cache and artifact actions are JavaScript, and this container has no node: Node.js's own build,
       # pinned, as the release's jobs take it)
       - name: Node for the actions
-        env:
-          NODE_VER: v24.22.3
-          NODE_SHA256: 4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb
         run: |
           node_tar="$RUNNER_TEMP/node.tar.xz"
           curl -fL --retry 5 --retry-all-errors --retry-delay 5 --proto '=https' -o "$node_tar" \
@@ -104,42 +117,59 @@ jobs:
           protocol=$(sed -n 's/^pub const PROTOCOL: u32 = \([0-9]*\);/\1/p' src/builder/crates/longshot-builder/src/info.rs)
           [[ $protocol =~ ^[0-9]+$ ]] || { echo "::error::the source names no builder PROTOCOL"; exit 1; }
           echo "PROTOCOL=$protocol" >> "$GITHUB_ENV"
+      - name: glslang
+        run: |
+          dir="$RUNNER_TEMP/glslang"
+          mkdir -p "$dir"
+          curl -fL --retry 5 --retry-all-errors --retry-delay 5 --proto '=https' -o "$dir/glslang.tar.gz" \
+            "https://github.com/KhronosGroup/glslang/releases/download/$GLSLANG_VER/glslang-$GLSLANG_VER-linux-x86_64-release.tar.gz"
+          echo "$GLSLANG_SHA256  $dir/glslang.tar.gz" | sha256sum -c --quiet -
+          tar -xzf "$dir/glslang.tar.gz" -C "$dir"
+          chmod -R a+rX "$dir"
+          echo "LONGSHOT_GLSLANG=$dir/bin/glslangValidator" >> "$GITHUB_ENV"
       - name: llvm-mingw
+        if: matrix.target == 'windows'
         run: |
           dir=$(python3 -I base/scripts/longshot_builder.py llvm-mingw "$RUNNER_TEMP/llvm" --host linux)
           echo "LLVM_MINGW=$dir" >> "$GITHUB_ENV"
-      # (the base's `program` over src/ for each platform, as an unprivileged user with an empty environment: every step
-      # the release's build of the program takes, no last release's objects, so every third-party object is compiled
-      # from the tree)
-      - name: The programs, built by the base's steps
+      - name: Restore the caches
+        id: cache
+        uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /home/builder/work/temp
+          key: launcher-builder-${{ matrix.target }}-${{ hashFiles('src/Cargo.lock', 'src/tools.lock', 'src/scripts/renhdrum.py', 'src/builder/tools/pins.sh') }}-${{ steps.what.outputs.head }}
+          restore-keys: |
+            launcher-builder-${{ matrix.target }}-${{ hashFiles('src/Cargo.lock', 'src/tools.lock', 'src/scripts/renhdrum.py', 'src/builder/tools/pins.sh') }}-
+            launcher-builder-${{ matrix.target }}-
+      # (the base's `program` over src/, as an unprivileged user with an empty environment: every step the release's
+      # build of the program takes, every third-party object compiled from the tree)
+      - name: The program, built by the base's steps
         env:
           VERSION: ${{ steps.what.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          FILE: ${{ matrix.file }}
         run: |
-          useradd -m -s /bin/bash builder
           work=/home/builder/work
-          mkdir -p "$work/dist" && chown -R builder: src "$work"
-          chmod -R a-w base
+          target_dir="$work/temp/rust-work/target"
+          # (before the build user owns src/: git runs here as root on a tree no one else has written yet)
+          if [ -f "$target_dir/source-hashes.json" ]; then (cd src && python3 -I ../base/scripts/ci_source_times.py apply "$target_dir"); fi
+          useradd -m -s /bin/bash builder
+          mkdir -p "$work/dist" "$work/temp" && chown -R builder: src "$work"
           status=0
-          for target in linux windows; do
-            if [ $target = windows ]; then file=longshot-builder-windows-x64.exe; else file=longshot-builder-linux-x64; fi
-            runuser -u builder -- env -i HOME=/home/builder PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
-              LONGSHOT_SOURCE_TREE="$PWD/src" \
-              python3 -I base/scripts/longshot_builder.py program --target $target --version "$VERSION" \
-              --temp "$work/temp-$target" --out "$work/dist/$file" --jobs "$(nproc)" --llvm-mingw "$LLVM_MINGW" \
-              || { status=$?; break; }
-            rm -rf "$work/temp-$target"   # (each platform's work gone before the next: the runner's disk)
-          done
+          runuser -u builder -- env -i HOME=/home/builder PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
+            LONGSHOT_SOURCE_TREE="$PWD/src" LONGSHOT_GLSLANG="$LONGSHOT_GLSLANG" \
+            python3 -I base/scripts/longshot_builder.py program --target "$TARGET" --version "$VERSION" \
+            --temp "$work/temp" --out "$work/dist/$FILE" --jobs "$(nproc)" ${LLVM_MINGW:+--llvm-mingw "$LLVM_MINGW"} \
+            || status=$?
           # (nothing of the pull request's code outlives its step: every process of the build user killed)
           for _ in 1 2 3 4 5; do pkill -KILL -u builder || true; pgrep -u builder > /dev/null || break; sleep 1; done
           if pgrep -u builder > /dev/null; then echo "::error::the build user's processes would not stop"; exit 1; fi
           [ "$status" = 0 ] || exit "$status"
           # (read with the build user's rights, so a link it left can't make root copy something of root's)
           mkdir -p dist
-          for file in longshot-builder-linux-x64 longshot-builder-windows-x64.exe; do
-            runuser -u builder -- cat "$work/dist/$file" > "dist/$file"
-            if [ ! -f "dist/$file" ] || [ -L "dist/$file" ] || [ ! -s "dist/$file" ]; then echo "::error::no $file"; exit 1; fi
-          done
-      - name: builder-<platform>.json
+          runuser -u builder -- cat "$work/dist/$FILE" > "dist/$FILE"
+          if [ ! -f "dist/$FILE" ] || [ -L "dist/$FILE" ] || [ ! -s "dist/$FILE" ]; then echo "::error::no $FILE"; exit 1; fi
+      - name: builder-${{ matrix.platform }}.json
         env:
           PR: ${{ steps.what.outputs.pr }}
           RUN_ID: ${{ github.run_id }}
@@ -147,23 +177,82 @@ jobs:
           HEAD: ${{ steps.what.outputs.head }}
           REF: ${{ steps.what.outputs.ref }}
           BASE: ${{ steps.what.outputs.base }}
+          TARGET: ${{ matrix.target }}
+          FILE: ${{ matrix.file }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
-          for target in linux windows; do
-            if [ $target = windows ]; then file=longshot-builder-windows-x64.exe; p=windows-x64; else file=longshot-builder-linux-x64; p=linux-x64; fi
-            LONGSHOT_SOURCE_TREE="$PWD/src" python3 -I base/scripts/longshot_builder.py describe --protocol "$PROTOCOL" \
-              "dist/$file" --target $target --version "$VERSION" --commit "$HEAD" --ref "$REF" --workflow-commit "$BASE" \
-              ${PR:+--pr "$PR"} --run-id "$RUN_ID" --out "dist/builder-$p.json"
+          LONGSHOT_SOURCE_TREE="$PWD/src" python3 -I base/scripts/longshot_builder.py describe --protocol "$PROTOCOL" \
+            "dist/$FILE" --target "$TARGET" --version "$VERSION" --commit "$HEAD" --ref "$REF" --workflow-commit "$BASE" \
+            ${PR:+--pr "$PR"} --run-id "$RUN_ID" --out "dist/builder-$PLATFORM.json"
+      # (to Publish, in the artifact action's chunks: the forge's tunnel takes at most 100 MB a request)
+      - name: Hand the builder to Publish
+        uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e # v4
+        with:
+          name: launcher-builder-${{ matrix.platform }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      # (a push's alone is saved, after its build: what every run restores. Its tree is a maintainer's)
+      - name: Record the target folder's sources
+        if: github.event_name == 'push'
+        run: cd src && python3 -I ../base/scripts/ci_source_times.py record /home/builder/work/temp/rust-work/target
+      - name: Save the caches
+        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /home/builder/work/temp
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  publish:
+    needs: build
+    name: Publish
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    timeout-minutes: 30
+    # (write: this job alone publishes builder-<commit> with the job's token; it runs no code of the pull request)
+    permissions:
+      contents: write
+    steps:
+      - name: System packages
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          for try in 1 2 3; do
+            apt-get update && apt-get install -y --no-install-recommends git ca-certificates curl xz-utils python3 && break
+            [ "$try" = 3 ] && exit 1
+            sleep 20
           done
-      # (base code alone from here: the token publishes builder-<commit>, each program in parts of at most 90 MiB, the
-      # forge's tunnel taking 100 MB a request, then prunes the old ones)
+      - name: Node for the actions
+        run: |
+          node_tar="$RUNNER_TEMP/node.tar.xz"
+          curl -fL --retry 5 --retry-all-errors --retry-delay 5 --proto '=https' -o "$node_tar" \
+            "https://nodejs.org/dist/$NODE_VER/node-$NODE_VER-linux-x64.tar.xz"
+          echo "$NODE_SHA256  $node_tar" | sha256sum -c --quiet -
+          tar -xJf "$node_tar" -C /usr/local --strip-components=1 "node-$NODE_VER-linux-x64/bin/node"
+          rm -f "$node_tar"
+      - name: The base's scripts
+        uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: base
+      - name: The builders
+        uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e # v4
+        with:
+          pattern: launcher-builder-*
+          merge-multiple: true
+          path: dist
+      # (base code alone: the token publishes builder-<commit>, each program in parts of at most 90 MiB, the forge's
+      # tunnel taking 100 MB a request, then prunes the old ones)
       - name: Publish builder-<commit>
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PR: ${{ steps.what.outputs.pr }}
-          VERSION: ${{ steps.what.outputs.version }}
-          HEAD: ${{ steps.what.outputs.head }}
-          REF: ${{ steps.what.outputs.ref }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          # (made here, root's, in the workspace: never a shared folder the build user could have prepared)
+          [[ $HEAD =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no head commit"; exit 1; }
+          if [ -n "$PR" ]; then version="pr-$PR-${HEAD:0:8}"; ref="refs/pull/$PR/head"; else version="$REF_NAME-${HEAD:0:8}"; ref="refs/heads/$REF_NAME"; fi
+          # (made here, root's, in the workspace: never a shared folder)
           python3 -I base/scripts/pr_builders.py publish dist --out "$PWD/release" --commit "$HEAD" \
-            --version "$VERSION" --ref "$REF" ${PR:+--pr "$PR"}
+            --version "$version" --ref "$ref" ${PR:+--pr "$PR"}

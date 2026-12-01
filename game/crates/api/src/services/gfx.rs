@@ -1742,8 +1742,10 @@ mod tests {
         s.shots_step();
         let got = to.take(&main);
         assert_eq!(got.len(), 4);
+        // (the path as JSON: its debug text escapes Windows' `\` twice over, so the value itself is compared)
         let want = dir.join("some").join("photo").join("tile_0-1.png").to_string_lossy().into_owned();
-        assert!(matches!(&got[0].1, Settled::Whole(Ok(_))) && format!("{got:?}").contains(&want), "{got:?}");
+        let want = Json::from_value(&serde_json::Value::String(want)).unwrap();
+        assert!(got.iter().all(|(_, s)| *s == Settled::Whole(Ok(crate::value::Value::Json(want.clone())))), "{got:?}");
         assert_eq!(
             crate::disk::Disk::kind(&*disk, &dir.join("some").join("photo")),
             Some(crate::disk::EntryKind::Dir),

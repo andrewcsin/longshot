@@ -33,7 +33,7 @@ SW(HOS_COND_RECORD, attempt, enum, "0: conditional-render conditions read at rep
 SW(HOS_CONTROL, diag, string, "off: no control bridge", "Starts the control bridge on the given socket path, so a local tool or test can drive the game.")
 SW(HOS_CONTROL_MEM, diag, enum, "off: the control bridge cannot read or write guest memory", "ro or rw lets control bridge clients read (or read and write) the game's memory.")
 SW(HOS_CONTROL_PEER_SID, diag, string, "unset: the control pipe is this user's alone", "Lets one more Windows account (by SID) connect to the control bridge's pipe.")
-SW(HOS_CORES, tune, int, "6 (or the game's own count where it is set up for more)", "Sets how many cores the game sees, 1 to 8.")
+SW(HOS_CORES, tune, int, "8 when Windows or Linux reports at least 8 logical processors, otherwise 6 (or the game's own count)", "Sets how many cores the game sees, 1 to 8; the game can override the default when this switch is unset.")
 SW(HOS_CRASH_MINIDUMP, diag, bool, "off: no minidump", "=1 has a worker made at startup write a Windows minidump when the game crashes.")
 SW(HOS_CRASH_TEST, diag, string, "off", "Crashes the game on purpose (=start, or after <seconds>) to see its crash record and the builder's crash window.")
 SW(HOS_CV_SIGNAL_ALWAYS, kill, bool, "off: a signal with no waiter returns at once", "SignalConditionVariable always takes its lock and wakes, as before.")

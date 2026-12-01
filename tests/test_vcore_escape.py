@@ -84,7 +84,7 @@ static BOOL SleepConditionVariableSRW(PCONDITION_VARIABLE cv, PSRWLOCK lk, DWORD
         if (cv_woken) break;
     }
     sleeping_cv = NULL;
-    return 1;
+    return cv_woken;
 }
 static void WakeConditionVariable(PCONDITION_VARIABLE cv) {
     if (cv && cv == sleeping_cv) cv_woken = 1;
@@ -146,6 +146,33 @@ static void checkpoint(void) {
 static void order(void) {
     if (ticks == 300) vc_release(vc_owner[1]), picked_better = vc_owner[1] == &sb;
     else if (ticks == 301 && vc_owner[1] == &sb) vc_release(&sb);
+}
+static int change_kind, kick_tick;
+static void change_during_wait(void) {
+    if (ticks == 10) {
+        if (change_kind == 0) vc_set_affinity(&sw, -2, 3);
+        else if (change_kind == 1) vc_thread_priority(&sw, 1, 10);
+        else vc_thread_priority(&sa, 1, 40);
+    }
+    if (change_kind && sa.vc_kick) {
+        kick_tick = ticks;
+        vc_release(&sa);
+    }
+}
+static void changed_waiter(void) {
+    for (change_kind = 0; change_kind < 3; change_kind++) {
+        reset(2);
+        vc_take(&sa, 1);
+        kick_tick = 0;
+        on_sleep = change_during_wait;
+        hos_vcore_back();
+        if (!change_kind)
+            check(sw.vc_held == 1 && ticks == 10, "affinity change wakes the waiter to take a free core");
+        else
+            check(sw.vc_held == 2 && kick_tick <= 12 && kick_tick >= 10,
+                  "priority change wakes the waiter to request the holder's core");
+    }
+    on_sleep = NULL;
 }
 static void starvation(int off) {
     reset(2);   /* better threads take the core in turns */
@@ -250,6 +277,7 @@ int main(int argc, char **argv) {
     cur = &u;
     check(hos_vcore_away() == 0, "a thread that never escaped and holds no core takes none after a block");
     starvation(0);
+    changed_waiter();
     if (!bad) puts("ok");
     return bad;
 }

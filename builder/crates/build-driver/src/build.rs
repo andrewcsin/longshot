@@ -265,7 +265,6 @@ fn make_assets(
         ("the other controllers' button prompts", st.assets.prompts(at, r)),
         ("the shader list", st.assets.shader_list(at, r)),
         ("the shipped pipeline lists", st.assets.pipelines(at, r)),
-        ("the game's own banner", st.assets.game_banner(at, r)),
     ];
     if !windows {
         made.push(("the window's icon", st.assets.window_icon(at, r)));

@@ -461,10 +461,6 @@ fn run(
                 );
             }
             Kind::Test => {
-                services.perms.get_mut().started(
-                    &format!("tests:{}", j.id),
-                    api::perms::Grants::from_names(script::testing::RUNNER_GRANTS.iter().copied()),
-                );
                 if let Err(why) =
                     scripts.start_tests(main, services, &id, &r.root, j.arg.as_deref(), crate::runtime::test_hooks())
                 {

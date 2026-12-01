@@ -232,7 +232,7 @@ impl QuickJsHost {
                     if m.stopped.get() {
                         continue;
                     }
-                    let granted = fd.permission.is_none_or(|p| services.granted(&m.id, p));
+                    let granted = fd.permission.is_none_or(|p| services.delivers(&m.id, p));
                     if !granted {
                         continue;
                     }
@@ -379,6 +379,10 @@ impl QuickJsHost {
         }
         let n = files.len();
         let src = crate::testing::entry_source(&files);
+        // (the runner holds the mod's grants alone, as they change: its tests run as the mod does; its setup API adds
+        // the runner's own for each of its calls, testing.rs's native.setup)
+        let setup = api::perms::Grants::from_names(crate::testing::RUNNER_GRANTS.iter().copied());
+        services.perms.get_mut().runner_of(&format!("tests:{id}"), id.as_str(), setup);
         let host = RuntimeHost::for_mod(ModId::new(format!("tests:{id}")), root.to_path_buf(), false);
         let limits = self.limits;
         let shared = Rc::clone(&self.shared);

@@ -384,7 +384,9 @@ the queue (`--mode shared`, or `--mode timing` for numbers). Ways to drive a run
   (`--runtime`, default `rt-<checkout>` else `rt-base`), as one job of the queue in shared mode, and prints the results
   (`--json` for the results' JSON; `--dry-run` for the plan). The builder's `mod test` runs the same files over a fake
   game, with no game run.
-  Each run's reports, the game's log and its user folder are in the development folder's `runs/game-tests/`.
+  Each run's reports, the game's log and its user folder are in the development folder's `runs/game-tests/`. The
+  builder's sandbox reads the folder `HOS_MOD_TESTS` names (the mod, or the folder of mods), so pass the target alone:
+  no `LONGSHOT_DEV_MODS` ([sandbox](reference/sandbox.md)).
 - **Switches** in the environment, or in a test's own file named by `HOS_ENV_FILE` (read by the builder for its own
   switches too, [switches](reference/switches.md#how-the-game-gets-them)), with its settings in its own
   profile's `settings/settings.ini` (the control bridge makes one per run: `longshot_ctl.py launch --options FILE`), so the

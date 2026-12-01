@@ -277,8 +277,10 @@ impl Services {
     }
 
     fn input_settle(&mut self, filters: usize) {
-        // (a camera rig looking by the right stick reads the controller too)
-        let want_pad = self.held_by_any_p(Permission::InputRead)
+        // (a camera rig looking by the right stick reads the controller too, and a pad filter takes it as its draft:
+        // the test runner's holds input.write only while its setup subscribes)
+        let want_pad = filters > 0
+            || self.held_by_any_p(Permission::InputRead)
             || self.held_by_any_p(Permission::InputWrite)
             || self.camera.get_mut().wants_stick();
         // (the UI's world roots and placed sounds use the view too)

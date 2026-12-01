@@ -83,7 +83,7 @@ controller, and wait for the game to answer.
 | `await game.teleport(map, position?)` | `enterMap(map)`, then Link placed | the Debug tab's teleport to the destination with that map, the load waited for, then `player.setPosition` |
 | `await game.setPosition(pos)` | Link placed | `player.setPosition`, two frames waited |
 | `await game.switchAge(age)` | the map entered at that age | the Debug tab's Switch age, the reload waited for |
-| `await game.press(button, frames = 6)` | the button held on the fake pad | held through a filter on what the game reads (`input.pad.intercept`) |
+| `await game.press(button, frames = 6)` (`button` a `PadButton`, `"a"` or `"dpadLeft"`, or a replay's name, `"A"` or `"LEFT"`, any case; another throws `TypeError` at the call) | the button held on the fake pad | held through a filter on what the game reads (`input.pad.intercept`) |
 | `game.hold(button, frames)`, `game.release()` | held from the next frame, not waited for | the same |
 | `await game.replay(script)` | a replay played on the fake pad | the same replay, frame for frame |
 | `await game.record(frames)` | what the game read, as a replay | what the player holds (before any filter, so not the setup API's own presses): play a route once by hand, replay it in a test |
@@ -147,7 +147,9 @@ In its test mode the game:
   `profile.json` is neither read nor written;
 - loads your newest save, as Skip title screen does, and waits until Link is in play;
 - runs each test file of `test/` (`*.test.ts`, `.mts`, `.tsx`, `.js` or `.mjs`), as it is, in a script runtime of the
-  runner's own, beside your mod's, with a mod's budgets: a test that runs too long faults, fails, and the next one runs;
+  runner's own, beside your mod's, with a mod's budgets: a test that runs too long faults, fails, and the next one runs.
+  Your tests' own code holds your mod's permissions, as the mod holds them, and no more
+  ([what a test run grants](#what-a-test-run-grants));
 - writes `logs/mod-tests/results.json` and `logs/mod-tests/junit.xml` in the game folder, and quits: exit code 0 when
   every test passed, 1 when one failed, 2 when the run did not finish (`HOS_MOD_TESTS_TIMEOUT`, 3600 s), its report
   could not be written whole, or a folder's path is too long for it (the game then starts nothing).
@@ -166,6 +168,14 @@ A test run grants each mod it tests the permissions its manifest lists, with no 
 someone else's tests never gives their mod your PC. The trust file is the `trust.json` of the profile the game was started
 with (`LONGSHOT_PROFILE`); a test run reads it and never writes it. Without a profile there is none, and no unsafe
 permission is granted.
+
+Your tests' code holds what your mod holds, as it changes: an API your mod may not call throws `PermissionError` in a
+test too. The setup API (`game.press`, `game.teleport`, `game.give`, `game.waitFor` and the others) holds the runner's
+own permissions beside yours for its calls alone (`state.read`, `state.write`, `actors.read`, `actors.write`,
+`items.read`, `items.grant`, `input.read`, `input.write`, `camera.write`, `content.read`, `mods.inspect`), so it works
+whatever your manifest lists; what it subscribes to (its pad filter, the events `waitFor` waits for) keeps reaching it.
+This keeps a test from passing on a permission its mod lacks; it is no sandbox against a test's own code, which can
+reach those permissions through the setup API.
 
 ## What a result says
 

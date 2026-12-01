@@ -8,7 +8,7 @@ of the game's menus has the mouse, Longshot #1306), key_move_up from the file, a
 pad_ line for a keys-only control ignored, a key taken from the control that had it, and Enter with Alt still no key.
 Gamepad checks cover old single bindings, a saved alternate, either slot pressing the same button, reassignment and clearing.
 A control's defaults are told apart (hos_binding_is_default: both slots, Sprint's with Sprint on), and a rebind's
-conflicts asked about, refused, approved or swapped (hos_rebind_control).
+conflicts asked about, refused, approved or swapped (hos_rebind_control), and one control's Reset (hos_binding_reset).
 python -I -B tests/test_bound_keys.py   (needs a C compiler)
 """
 import shutil
@@ -273,6 +273,20 @@ int main(int argc, char **argv) {
     CHECK(hos_binding(HOS_BIND_PAD, HOS_SW_Y, 1) == HOS_PAD_EAST && hos_binding(HOS_BIND_PAD, HOS_SW_X, 0) == -1);
     CHECK(hos_rebind_control(HOS_BIND_PAD, HOS_KEY_OC_NOTE_L, 0, HOS_PAD_EAST, 0, &conflicts) && conflicts == 0);
     CHECK(hos_binding(HOS_BIND_PAD, HOS_SW_Y, 1) == HOS_PAD_EAST);
+    /* one control's Reset: its own slots back to its defaults (the menu's per-row Reset), the others' left as they are */
+    hos_bind(HOS_BIND_PAD, -1, 0, 0);
+    hos_bind(HOS_BIND_PAD, HOS_SW_ZL, 1, HOS_PAD_RPADDLE1);
+    hos_bind(HOS_BIND_KEY, HOS_SW_ZL, 0, 'Q');
+    hos_bind(HOS_BIND_KEY, HOS_SW_ZL, 1, 0);
+    hos_bind(HOS_BIND_KEY, HOS_SW_R, 0, 'P');
+    CHECK(!hos_binding_is_default(HOS_SW_ZL) && !hos_binding_is_default(HOS_SW_R));
+    hos_binding_reset(HOS_SW_ZL);
+    CHECK(hos_binding_is_default(HOS_SW_ZL) && !hos_binding_is_default(HOS_SW_R));
+    CHECK(hos_binding(HOS_BIND_KEY, HOS_SW_ZL, 0) == 'Z' && hos_binding(HOS_BIND_KEY, HOS_SW_ZL, 1) == VK_RBUTTON);
+    CHECK(hos_binding(HOS_BIND_PAD, HOS_SW_ZL, 1) == -1 && hos_binding(HOS_BIND_KEY, HOS_SW_R, 0) == 'P');
+    hos_binding_reset(-1);
+    hos_binding_reset(HOS_KEY_N);   /* (no such control: nothing) */
+    CHECK(!hos_binding_is_default(HOS_SW_R));
     if (!fails) printf("PASS\n");
     return fails != 0;
 }
@@ -289,6 +303,7 @@ class BoundKeysTests(unittest.TestCase):
                 between(hid, "static const char *const bind_names[HOS_KEY_N]", "void hos_bind(int set, int button, int slot, int code) {"),
                 block(hid, "int hos_rebind_control(int set, int button, int slot, int code, uint64_t approved, uint64_t *conflicts) {"),
                 block(hid, "static void binding_defaults("), block(hid, "int hos_binding_is_default("),
+                block(hid, "void hos_binding_reset("),
                 block(hid, "static uint64_t hud_pad_mask("), block(hid, "static uint64_t bound_pad_buttons("),
                 between(hid, "static int mouse_vk_slot(", "static int bound_down("), block(hid, "static void hud_shortcut(")]
         code = "\n".join(code).replace("GetModuleFileNameA(NULL,", "GetModuleFileNameA(0,")

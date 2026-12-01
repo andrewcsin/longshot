@@ -21,7 +21,6 @@ use api::script::{ScriptHost, ScriptMod};
 use api::services::inspect::LogRings;
 use api::services::{LogLevel, Services, ServicesConfig};
 use game_sites::{MainThread, Phase};
-use script::testing::RUNNER_GRANTS;
 use script::{QuickJsHost, ReportPoll};
 
 use super::beside::Side;
@@ -389,10 +388,6 @@ impl Session {
             (ModId::new(g.id.as_str()), g.root.clone())
         };
         let hooks = Rc::new(FakeHooks::new(Rc::clone(&self.game), k));
-        self.services
-            .perms
-            .get_mut()
-            .started(&format!("tests:{id}"), Grants::from_names(RUNNER_GRANTS.iter().copied()));
         self.scripts.start_fake_tests(&self.main, &mut self.services, &id, &root, files, filter, hooks)?;
         let mut frames: u64 = 0;
         let cap = 216_000 + FRAMES_AFTER;

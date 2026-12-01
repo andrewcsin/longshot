@@ -373,7 +373,7 @@ class Build(unittest.TestCase):
 
         def no_network(*a, **k):
             raise AssertionError("downloaded a crate the cache holds")
-        with mock.patch.object(rh, "locked_crates", lambda lock: [("x", "1.0.0", sha)]), \
+        with mock.patch.object(rh, "locked_crates", lambda lock, git=None: [("x", "1.0.0", sha)]), \
                 mock.patch.object(rh.helpers, "download", no_network):
             rh.vendor_crates(self.cache, into)
         self.assertTrue(os.path.isfile(os.path.join(into, "x-1.0.0", "Cargo.toml")))

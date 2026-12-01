@@ -250,17 +250,31 @@ def cmd_link_tools(a):
 
 
 def offline_cargo_home(cache, work):
-    """A cargo home in work whose only source is Cargo.lock's crates, unpacked from their checked downloads in cache into
-    a directory source in work, both made again each time"""
+    """A cargo home in work whose only sources are Cargo.lock's crates: crates.io's unpacked from their checked downloads
+    in cache, and its git ones (each pinned to a commit) as cargo vendor makes them, kept in cache by commit; one
+    directory source in work, both made again each time. No git checkout happens in the build itself"""
     shutil.rmtree(os.path.join(work, "cargo-home"), ignore_errors=True)
     shutil.rmtree(os.path.join(work, "crates"), ignore_errors=True)
     home = os.path.join(work, "cargo-home")
-    renhdrum.vendor_crates(cache, os.path.join(work, "crates"), lock=os.path.join(ROOT, "Cargo.lock"))
+    crates, git = os.path.join(work, "crates"), []
+    renhdrum.vendor_crates(cache, crates, lock=os.path.join(ROOT, "Cargo.lock"), git=git)
+    sources = []
+    if git:
+        sources = renhdrum.vendor_git(cache, crates, git, os.path.join(ROOT, "Cargo.toml"),
+                                      renhdrum.toolchain(cache, STD[renhdrum.host()]))
     os.makedirs(home)
     with open(os.path.join(home, "config.toml"), "w", encoding="utf-8") as f:
-        f.write('[source.crates-io]\nreplace-with = "pinned"\n\n[source.pinned]\ndirectory = "%s"\n'
-                % os.path.join(work, "crates").replace("\\", "/"))
+        f.write(cargo_config(crates, sources))
     return home
+
+
+def cargo_config(crates, sources):
+    """The cargo config of offline_cargo_home: crates.io, and each git source (its lock's spelling, url, commit), taken
+    from the directory crates"""
+    text = '[source.crates-io]\nreplace-with = "pinned"\n\n[source.pinned]\ndirectory = "%s"\n' % crates.replace("\\", "/")
+    for spelled, url, commit in sources:
+        text += '\n[source."%s"]\ngit = "%s"\nrev = "%s"\nreplace-with = "pinned"\n' % (spelled, url, commit)
+    return text
 
 
 def install(built, out, data):

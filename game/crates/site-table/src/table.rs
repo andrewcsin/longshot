@@ -405,6 +405,10 @@ pub enum Rule {
     ActorHold,
     /// A skeleton about to make its world matrices: hos_actor_pose(table, skeleton).
     SkeletonPose,
+    /// An actor about to be updated: hos_actor_animate(table, actor).
+    ActorAnimate,
+    /// An animation controller about to advance its animations: hos_anim_advance(table, controller).
+    AnimAdvance,
     /// A behaviour-tree query's answer about to be stored: answer = hos_query_answer(table, node, answer).
     QueryAnswer,
     /// A placement's drop just read: hos_rewards_drop(table, drop, info).
@@ -425,11 +429,13 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, by name.
-    pub const ALL: [Rule; 19] = [
+    pub const ALL: [Rule; 21] = [
+        Rule::ActorAnimate,
         Rule::ActorBinds,
         Rule::ActorHold,
         Rule::ActorLights,
         Rule::ActorWrites,
+        Rule::AnimAdvance,
         Rule::BottleRules,
         Rule::LifeRulesHit,
         Rule::MulF32,
@@ -461,6 +467,8 @@ impl Rule {
             Rule::ActorBinds => "actor_binds",
             Rule::ActorHold => "actor_hold",
             Rule::SkeletonPose => "skeleton_pose",
+            Rule::ActorAnimate => "actor_animate",
+            Rule::AnimAdvance => "anim_advance",
             Rule::QueryAnswer => "query_answer",
             Rule::RewardRulesDrop => "reward_rules_drop",
             Rule::RewardRulesGift => "reward_rules_gift",
@@ -494,7 +502,8 @@ impl Rule {
             Rule::ScaleF32 => &[("out", S)],
             Rule::NoteU64 => &[("what", X)],
             Rule::LifeRulesHit => &[("target", X), ("life", X), ("old", W), ("next", W), ("hit", W)],
-            Rule::ActorWrites | Rule::ActorBinds | Rule::ActorHold => &[("actor", X)],
+            Rule::ActorWrites | Rule::ActorBinds | Rule::ActorHold | Rule::ActorAnimate => &[("actor", X)],
+            Rule::AnimAdvance => &[("controller", X)],
             Rule::SkeletonPose => &[("skeleton", X)],
             Rule::ActorLights => &[("slot", X), ("state", W)],
             Rule::SpawnRulesMax | Rule::SpawnRulesLife => &[("target", X), ("cell", X), ("value", W)],

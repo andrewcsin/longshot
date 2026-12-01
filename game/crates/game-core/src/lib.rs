@@ -21,6 +21,7 @@ pub mod mem;
 pub mod flags;
 
 pub mod actors;
+pub mod anim;
 pub mod attach;
 pub mod bridge;
 pub mod camera;

@@ -40,6 +40,7 @@ use crate::storage::{Scope, Storage, StorageConfig};
 use crate::value::Value;
 
 pub mod actors;
+pub mod animations;
 pub mod audio;
 pub mod audio_mix;
 pub mod camera;

@@ -2399,6 +2399,49 @@ signature_offset = 0x24
 signature = "d10f83ff aa0103f4 aa0003f3 94000000/fc000000 b946a668"   # (as actors.update's)
 builds.e0f3ccfa = { fn = "f_82c3d740" }
 
+# The mods' animation plays and variables (docs/dev/reference/actors.md#animations): made at the actor's own update, as
+# its behaviour's own animation nodes ask.
+[[site]]
+name = "actors.animate"
+doc = "A GameActor's frame begins (x0 the actor): the mods' asked animation plays and animation variables of it are made"
+shape = "data"
+thread = "worker"
+rule = "actor_animate"
+value = "actors.animOps"
+args = ["x0:ptr:actor"]
+signature_offset = 0x24
+signature = "d10f83ff aa0103f4 aa0003f3 94000000/fc000000 b946a668"   # (as actors.update's)
+builds.e0f3ccfa = { fn = "f_82c3d740" }
+
+# The game's central animation play (docs/dev/reference/actors.md#animations): every state an animation controller is
+# asked to play goes through it; the mods' rules may change or cancel the play, and the plays are told.
+[[site]]
+name = "actors.animPlay"
+engine = "hos_site_anim_play"
+doc = "An animation controller is asked to play a state (x0 the controller, x1 the name's holder, w2 the slot, s1 the cross-fade in frames, w4 to w6 flags); a callback that answers non-zero cancels the play (x0 its result, 0)"
+can_return = true
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x0:ptr:controller", "x1:ptr:name", "w2:i32:slot", "s1:f32:blend", "w4:bool:quiet", "w5:bool:second", "w6:bool:direct"]
+signature_offset = 8
+signature = "6d0523e9 a9067bfd a90767fa a9085ff8 a90957f6 a90a4ff4 910183fd 2a1f03f8"   # (the play's prologue)
+builds.e0f3ccfa = { fn = "f_802228f0" }
+
+# Where the game's controller advances its animations (docs/dev/reference/actors.md#animations): the slots' speeds are
+# final for the frame (the player's reset is before it), the time steps by them next.
+[[site]]
+name = "actors.animAdvance"
+doc = "An animation controller is about to advance its animations (x0 the controller): the mods' held slot speeds are written in its slots"
+shape = "data"
+thread = "worker"
+hot = true
+rule = "anim_advance"
+value = "actors.animRates"
+args = ["x0:ptr:controller"]
+signature = "d503237f d10103ff fd000be8 a901fbfd f90017f5 a9034ff4 910063fd b9412c08"   # (the advance's entry)
+builds.e0f3ccfa = { fn = "f_802bd4a0" }
+
 # Holding an actor still (docs/dev/reference/actors.md#holding-an-actor-still): after the frame's flags are rebuilt,
 # before the update tests their skip bit.
 [[site]]
@@ -3081,6 +3124,27 @@ builds.e0f3ccfa = { data = 0x83f0a6d8 }
 name = "actors.update"            # (GameActor's per-frame method: the site actors.update's function)
 builds.e0f3ccfa = { fn = "f_82c3d740" }
 [[location]]
+name = "anim.request"             # (an animation play asked for by a request record: game_core::anim)
+builds.e0f3ccfa = { fn = "f_80aee1b0" }
+[[location]]
+name = "anim.remove"              # (a slot's animation removed with a cross-fade)
+builds.e0f3ccfa = { fn = "f_80759630" }
+[[location]]
+name = "anim.setInt"              # (an animation variable set by name: whole number)
+builds.e0f3ccfa = { fn = "f_837d97d0" }
+[[location]]
+name = "anim.setFloat"            # (the same, a float)
+builds.e0f3ccfa = { fn = "f_837d9d00" }
+[[location]]
+name = "anim.setBool"             # (the same, a boolean)
+builds.e0f3ccfa = { fn = "f_80463ba0" }
+[[location]]
+name = "anim.graph"               # (the state graph's class: a simple one's vtable)
+builds.e0f3ccfa = { data = 0x84c49bf0 }
+[[location]]
+name = "anim.graphParts"          # (a composite state graph's class)
+builds.e0f3ccfa = { data = 0x84c49ed8 }
+[[location]]
 name = "actors.vtable"            # (GameActor's class: Link's actor's too)
 builds.e0f3ccfa = { data = 0x84b45e18 }
 [[location]]
@@ -3401,6 +3465,15 @@ symbol = "hos_actor_writes_table"
 [[table]]
 name = "actors.binds"
 symbol = "hos_actor_binds_table"
+[[table]]
+name = "actors.animOps"
+symbol = "hos_actor_anim_ops_table"
+[[table]]
+name = "actors.animRates"
+symbol = "hos_actor_anim_rates_table"
+[[table]]
+name = "actors.animRules"
+symbol = "hos_actor_anim_rules_table"
 [[table]]
 name = "actors.holds"
 symbol = "hos_actor_holds_table"

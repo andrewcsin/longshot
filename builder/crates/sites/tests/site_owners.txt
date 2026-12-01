@@ -205,6 +205,9 @@ save.load	core
 actors.update	core
 actors.write	core
 actors.bind	core
+actors.animate	core
+actors.animPlay	core
+actors.animAdvance	core
 actors.hold	core
 actors.pose	core
 actors.poseInline	core

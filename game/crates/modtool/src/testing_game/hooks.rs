@@ -864,6 +864,39 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             let key = str_of(a, "bones(key): the actor's key")?;
             g.world.bones(key).ok_or_else(|| format!("bones: no actor {key:?} (setActor first)"))
         }
+        "animation" => {
+            let key = str_of(a, "animation(key): the actor's key")?;
+            g.world.animation(key).ok_or_else(|| format!("animation: no actor {key:?} (setActor first)"))
+        }
+        "setFaces" => {
+            let key = str_of(&a["key"], "setFaces(key, names): the actor's key")?;
+            let names: Vec<String> = a
+                .get("names")
+                .and_then(|n| n.as_array())
+                .ok_or("setFaces(key, names): names is a list of strings")?
+                .iter()
+                .filter_map(|n| n.as_str().map(str::to_owned))
+                .collect();
+            if !g.world.set_faces(key, &names) {
+                return Err(format!("setFaces: no actor {key:?} (setActor first)"));
+            }
+            Ok(J::Null)
+        }
+        "playAnimation" => {
+            let key = str_of(&a["key"], "playAnimation(key, slot, name): the actor's key")?;
+            let slot = a
+                .get("slot")
+                .and_then(J::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or("playAnimation: slot is a whole number")?;
+            let name = a.get("name").and_then(J::as_str).ok_or("playAnimation: name is a string")?;
+            let blend = a.get("blend").and_then(J::as_f64).map(|b| b as f32);
+            let played = g
+                .world
+                .play_animation(key, slot, name, blend)
+                .ok_or_else(|| format!("playAnimation: no actor {key:?} (setActor first)"))?;
+            Ok(J::Bool(played))
+        }
         "holdActor" => {
             let key = str_of(a, "holdActor(key): the actor's key")?;
             if !g.world.hold_actor(key) {

@@ -115,18 +115,11 @@ pub fn movie_stats() -> [i64; 5] {
     host_sys::info::movie_stats()
 }
 
-/// `"<release> (source <fingerprint>)"`, the host's static text (`hos_version`); a static stand-in in tests.
+/// `"<release> (source <fingerprint>)"`, the host's static text (`hos_version`), through host-sys: a static stand-in
+/// in its fake host, as every host call is in this crate's tests, its integration tests' too.
 #[must_use]
 pub fn version_text() -> *const c_char {
-    #[cfg(not(test))]
-    {
-        // SAFETY: a plain call; the host returns its static string.
-        unsafe { host_sys::ffi::hos_version() }
-    }
-    #[cfg(test)]
-    {
-        c"0.0.0 (source test)".as_ptr()
-    }
+    host_sys::info::version_c()
 }
 
 #[cfg(test)]

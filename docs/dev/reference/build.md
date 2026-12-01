@@ -1241,6 +1241,14 @@ Everything the development tools keep goes in one **development folder**, apart 
 `%LOCALAPPDATA%\longshot-dev` on Windows, or `LONGSHOT_DEV_HOME`. `python -I scripts/dev.py paths` prints it and each
 part; `dev.py paths <part>` prints one, for scripts.
 
+**On Windows, run the game from a shell outside a packaged app.** A Store (MSIX) app that keeps AppData virtualized (the
+Claude desktop app is one) has its processes' writes under `%LOCALAPPDATA%` and `%APPDATA%` put in a copy of its own
+(`%LOCALAPPDATA%\Packages\<app>\LocalCache\`), and the tools it starts, the builder among them, inherit that. The
+confined game is in the sandbox's container, not that app's package: it sees the real folders, so a run folder the tools
+made is not there for it (`dev.py smoke` stays on the title screen: `skip title: there is no saved game`), nor a shot it
+staged in the user folder's `temp\` for them. A terminal of your own (or the app's terminal panel, when it starts shells
+outside the package) sees the real folders, as the game does.
+
 | Part | What | Its own variable |
 |---|---|---|
 | `bases/` | Shared bases, one per commit of main (`dev.py base`) | |

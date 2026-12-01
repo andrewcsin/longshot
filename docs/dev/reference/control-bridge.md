@@ -271,8 +271,9 @@ written under another name and renamed, so the reply's path is complete.
 - A relative `path` is taken from the socket's folder; on Windows from `%TEMP%\longshot-control-<pipe name>\`.
 - `stage` (`shot-<32 lowercase hex>.png`, instead of `path`): the game writes the shot under that name in its user
   folder's `temp/` and answers with its whole path. `Longshot.exe mod shot` and `longshot_bridge.py` stage every shot
-  this way on Linux (a confined game writes nothing beside the socket), refuse an answer that is not that name in a
-  `temp/` folder, and move the file to the path asked, or `shots/` beside the socket.
+  this way on Linux (a confined game writes nothing beside the socket), and on Windows every shot to a path (nor
+  does it write a path the client names), refuse an answer that is not that name in a `temp/` folder, and move the
+  file to the path asked, or `shots/` beside the socket.
 
 ### option_get and option_set
 
@@ -525,7 +526,8 @@ What each does is [the tools page's](../../modding/tools.md#the-running-game). A
   and milliseconds to frames itself.
 - `shot` on Linux asks the game to stage the picture under a name of the client's (`stage`, `shot-<32 hex>.png`) in
   its user folder's `temp/`, the folder a confined game may write, takes only a plain file of that name there (no
-  link, at most 256 MiB) and moves it to `PATH` or to `shots/` beside the socket. On Windows the game writes `PATH`.
+  link, at most 256 MiB) and moves it to `PATH` or to `shots/` beside the socket. On Windows a shot to `PATH` is staged
+  the same way; with none, the game writes its own default.
 - `relaunch` asks for the builder's restart, then waits until a `status` answers from the game started again (its
   `uptime` shorter than the wait).
 - `watch` prints events as they come; with `--output json`, one JSON line each, and no document after them but a

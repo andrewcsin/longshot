@@ -16,6 +16,11 @@ use game_ui::shadow::{Grants, Shadow};
 pub const ID: &str = "engine:menu-frame";
 /// Its UI serial (past any mod's, beside the start-up screen's).
 pub const SERIAL: u32 = api::services::ui::SERIAL_BIT | 0x7fff_ff01;
+/// The engine tree of its line while it hosts no page, "The menu is starting." (UI shows it only in a tick that hosts
+/// no page: `Host::unhosted`).
+pub const LINE_ID: &str = "engine:menu-starting";
+/// Its UI serial.
+pub const LINE_SERIAL: u32 = api::services::ui::SERIAL_BIT | 0x7fff_ff02;
 /// The logo's image id.
 const LOGO_ID: u32 = 0x7fff_ff01; // (below MKW_UI_PAGE_BIT)
 const LOGO_SRC: &str = "longshot.png";
@@ -31,7 +36,7 @@ pub struct FrameIn {
     pub unit: f32,
     /// The margin.
     pub safe: f32,
-    /// The hosted page shows (else the menu is starting: "The menu is starting.").
+    /// The hosted page shows (its help box with it).
     pub hosted: bool,
     /// The focused control's name and help.
     pub label: String,
@@ -167,18 +172,6 @@ pub fn build(f: &FrameIn) -> (String, u32) {
     if !f.run_name.is_empty() {
         t.text(right, &format!("\"fontSize\":{:.1},\"color\":\"$muted\",\"opacity\":0.8", v(13.0 * s)), &f.run_name);
     }
-    if !f.hosted {
-        // (no page yet: the engine mounts the fallback's as soon as the menu's system mods are found not to run)
-        t.text(
-            root,
-            &format!(
-                "{},\"fontSize\":{:.1},\"color\":\"$muted\"",
-                place([v(ox + x0 + 44.0 * s), v(hh + 48.0 * s), v(x1 - x0 - 60.0 * s), v(40.0 * s)]),
-                v(18.0 * s)
-            ),
-            &tr("The menu is starting."),
-        );
-    }
     // (the help box: the focused control's name and help, and how a text field is typed into)
     let hint = f.typing.then(|| tr("Type it: Enter sets it, Esc puts it back."));
     if f.hosted && (!f.label.is_empty() || !f.help.is_empty() || hint.is_some()) {
@@ -288,10 +281,40 @@ pub fn build(f: &FrameIn) -> (String, u32) {
     (format!("[{}]", t.ops.join(",")), root)
 }
 
+/// The batch of the frame's line while it hosts no page, "The menu is starting." in the column, its root's id with it
+/// (a tree of its own: UI leaves it out of a tick that hosts a page, so it is never drawn over one).
+#[must_use]
+pub fn build_line(f: &FrameIn) -> (String, u32) {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a window's size, at least 1")]
+    let (scale, _) = game_ui::core::screen_for(f.w.max(1.0) as u32, f.h.max(1.0) as u32);
+    let v = |px: f32| px / scale.max(1e-3); // (pixels to virtual px)
+    let s = f.unit.max(0.1);
+    let safe = f.safe.max(0.0);
+    // (the column, as build lays it out)
+    let cw = f.w.min((f.h * 16.0 / 9.0 + 0.5).floor());
+    let ox = ((f.w - cw) * 0.5).floor();
+    let hh = (52.0 * s).max(safe + 36.0 * s);
+    let x0 = safe + 6.0 * s;
+    let x1 = (cw - safe).min((cw * 0.585).max(x0 + 560.0 * s));
+    let mut t = Tree { ops: vec!["[\"reset\"]".to_owned()], ..Tree::default() };
+    let root = t.node(0, "Box", r#""size":{"width":"100%","height":"100%"}"#, "");
+    t.text(
+        root,
+        &format!(
+            "{},\"fontSize\":{:.1},\"color\":\"$muted\"",
+            place([v(ox + x0 + 44.0 * s), v(hh + 48.0 * s), v(x1 - x0 - 60.0 * s), v(40.0 * s)]),
+            v(18.0 * s)
+        ),
+        &crate::engine_text::text_in(&f.lang, "The menu is starting."),
+    );
+    (format!("[{}]", t.ops.join(",")), root)
+}
+
 /// The frame's state between presents.
 #[derive(Default)]
 pub struct MenuFrame {
     shadow: Shadow,
+    line: Shadow,
     shown: Option<FrameIn>,
     logo_sent: bool,
 }
@@ -305,8 +328,10 @@ impl MenuFrame {
         let Some(f) = now else {
             self.shown = None;
             self.shadow = Shadow::default();
+            self.line = Shadow::default();
             self.logo_sent = false;
             send(Msg::Gone(SERIAL));
+            send(Msg::Gone(LINE_SERIAL));
             return;
         };
         let (ops, root) = build(&f);
@@ -332,6 +357,17 @@ impl MenuFrame {
                     height: img.height,
                     rgba: Arc::from(img.rgba),
                 });
+            }
+        }
+        let (ops, root) = build_line(&f);
+        if let Ok(batch) = serde_json::from_str::<serde_json::Value>(&ops) {
+            match self.line.commit(&batch, Grants::default(), &|_| Ok(())) {
+                Ok(mut changes) => {
+                    changes.push(Change::Mount(root, Surface::Screen));
+                    let (id, name) = (Arc::from(LINE_ID), Arc::from("Longshot"));
+                    send(Msg::Batch { mod_serial: LINE_SERIAL, id, name, changes });
+                }
+                Err(e) => host_sys::log::warn(&format!("mods: UI: the menu's line was refused: {e}")),
             }
         }
         self.shown = Some(f);
@@ -363,9 +399,10 @@ mod tests {
         for (hosted, typing, w) in
             [(false, false, 1920.0), (true, false, 1920.0), (true, true, 2560.0), (true, false, 900.0)]
         {
-            let (ops, _) = build(&input(hosted, typing, w));
-            let v: serde_json::Value = serde_json::from_str(&ops).unwrap();
-            Shadow::default().commit(&v, Grants::default(), &|_| Ok(())).unwrap();
+            for (ops, _) in [build(&input(hosted, typing, w)), build_line(&input(hosted, typing, w))] {
+                let v: serde_json::Value = serde_json::from_str(&ops).unwrap();
+                Shadow::default().commit(&v, Grants::default(), &|_| Ok(())).unwrap();
+            }
         }
     }
 
@@ -374,11 +411,11 @@ mod tests {
         let mut m = MenuFrame::default();
         let mut sent = Vec::new();
         m.tick(Some(input(true, false, 1920.0)), &mut |x| sent.push(x));
-        assert_eq!(sent.len(), 2);
+        assert_eq!(sent.len(), 3, "the frame, its logo and its line");
         sent.clear();
         m.tick(Some(input(true, false, 1920.0)), &mut |x| sent.push(x));
         assert!(sent.is_empty());
         m.tick(None, &mut |x| sent.push(x));
-        assert!(matches!(sent[..], [Msg::Gone(SERIAL)]));
+        assert!(matches!(sent[..], [Msg::Gone(SERIAL), Msg::Gone(LINE_SERIAL)]));
     }
 }

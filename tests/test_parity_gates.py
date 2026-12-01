@@ -452,9 +452,11 @@ class Ab(unittest.TestCase):
             if not a_missing:
                 make_run(out, name, pts)
             return 0
+        # (the runs stood in for, so what is checked is the comparison, the same on every system: the gates' own refusal
+        # to start a game on Windows, where the bridge's socket and /proc are not, is stood in for too)
         with mock.patch.object(pg, "launch", side_effect=launch), mock.patch.object(pg, "on_ram", return_value=False), \
-                mock.patch.object(pg, "catch_stops"), contextlib.redirect_stdout(io.StringIO()), \
-                contextlib.redirect_stderr(io.StringIO()):
+                mock.patch.object(pg, "catch_stops"), mock.patch.object(pg, "WINDOWS", False), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return pg.main(["ab", "--a", "main=" + tmp, "--b", "main=" + tmp, "--out", out])
 
     def test_the_same_passes(self):
@@ -489,6 +491,18 @@ class Queue(unittest.TestCase):
             code = pg.main(argv)
         return code, out.getvalue(), err.getvalue()
 
+    @mock.patch.object(pg, "WINDOWS", True)
+    def test_run_refuses_on_windows(self):
+        """The gates start no game on Windows, inside a shared job or not: the bridge's Unix socket and /proc are not there"""
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        code, _, err = self.call(["run", "--game", tmp, "--out", tmp, "--name", "a"],
+                                 {"LONGSHOT_JOB": "1", "LONGSHOT_JOB_MODE": "shared"})
+        self.assertEqual(code, 2)
+        self.assertIn("not on Windows", err)
+
+    # (the queue's rules, the same on every system: the gates' own refusal on Windows, checked first there, stood in for)
+    @mock.patch.object(pg, "WINDOWS", False)
     def test_run_refuses_outside_the_queue(self):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp)

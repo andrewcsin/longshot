@@ -90,6 +90,21 @@ pub fn version() -> String {
     }
 }
 
+/// [`version`] as the host's own static C string, for a C caller (the renderer's performance summary); a static
+/// stand-in in the fake host, so a build with it links no host.
+#[must_use]
+pub fn version_c() -> *const core::ffi::c_char {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: a plain call; the host returns its static string.
+        unsafe { crate::ffi::hos_version() }
+    }
+    #[cfg(feature = "fake")]
+    {
+        c"0.0.0 (source test)".as_ptr()
+    }
+}
+
 /// The stamp of the builder that built the game (host/version.c's `hos_build_stamp`): its channel's `hello` says it,
 /// and the builder that starts the game refuses another's. Empty with none (and in the fake host).
 #[must_use]

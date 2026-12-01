@@ -51,9 +51,6 @@ FIXTURE = r"""
 #include <cstdio>
 #include <cstdlib>
 #include "longshot_env.h"
-#ifdef _WIN32
-static int unsetenv(const char* name) { return _putenv_s(name, ""); }
-#endif
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); return 1; } } while (0)
 /* OPTIONS */
 Options opts;

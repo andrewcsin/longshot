@@ -355,6 +355,10 @@ fn open_in(
     attrs: u32,
     link_ok: bool,
 ) -> Result<(OwnedHandle, usize), u32> {
+    // (the check after the open reads the handle's attributes, which Windows refuses a handle without the right: a
+    // write-only open or a folder made would fail closed as a link; the game is given what it asked, `give`, with the
+    // attributes' read CreateFileW's own handle carries)
+    let access = access | FILE_READ_ATTRIBUTES;
     let (h, info) = if windows::under(r.path, norm) && !r.access.is_file() {
         if disp != FILE_OPEN && disp != FILE_OPEN_IF {
             return Err(ERROR_ACCESS_DENIED);
@@ -530,7 +534,10 @@ impl Service {
                     Ok(o) => o,
                     Err(e) => return failed(e),
                 };
-                let mut give_access = d.access;
+                // (CreateFileW gives its handle FILE_READ_ATTRIBUTES and SYNCHRONIZE beside what was asked: Rust's
+                // std::fs::metadata opens with access 0 and reads the attributes by the handle. A STAT tells them of
+                // any path the rules let the game open, so the handle reads nothing more)
+                let mut give_access = d.access | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
                 if is_dir(&h) {
                     give_access &= DIR_SET | if root.access == Access::Write { ACCESS_DELETE } else { 0 };
                 }
@@ -766,7 +773,10 @@ mod tests {
         let s = service(&d);
         let (r, data) = s.serve(me(), &req(1, GENERIC_WRITE, 2, 0x80, &p(&d, r"game\cache\a.tmp"), ""));
         assert_eq!(r, result::OK);
-        handle_of(&data).write_all(b"hello cache").unwrap();
+        let mut f = handle_of(&data);
+        f.write_all(b"hello cache").unwrap();
+        // (the game's handle carries what CreateFileW's does: the attributes' read beside what it asked)
+        assert!(tag_of(&OwnedHandle::from(f)).is_some(), "the game's write-only handle reads its attributes");
         let (r, data) = s.serve(me(), &req(2, 0, 0, 0, &p(&d, r"game\cache\a.tmp"), ""));
         assert_eq!(r, result::OK);
         assert_eq!(u64::from_le_bytes(data[32..40].try_into().unwrap()), 11);
@@ -783,6 +793,22 @@ mod tests {
         assert!(!d.0.join(r"game\cache\b.bin").exists());
         let (r, _) = s.serve(me(), &req(7, 0, 0, 0, &p(&d, "game"), ""));
         assert_eq!(r, result::OK);
+    }
+
+    #[test]
+    fn a_handle_given_reads_its_attributes_as_create_file_w_s_does() {
+        // (CreateFileW's handle always carries FILE_READ_ATTRIBUTES: Rust's std::fs::metadata, is_dir and is_file open
+        // with access 0 and read them by the handle, as the save list's and the title skip's search do)
+        let d = dir("attrs");
+        let s = service(&d);
+        for (rel, folder) in
+            [("game", true), (r"game\cache", true), (r"game\image.bin", false), (r"game\language.txt", false)]
+        {
+            let (r, data) = s.serve(me(), &req(1, 0, 3, FILE_FLAG_BACKUP_SEMANTICS, &p(&d, rel), ""));
+            assert_eq!(r, result::OK, "{rel}");
+            let m = handle_of(&data).metadata();
+            assert!(m.as_ref().is_ok_and(|m| m.is_dir() == folder), "{rel}: {m:?}");
+        }
     }
 
     #[test]

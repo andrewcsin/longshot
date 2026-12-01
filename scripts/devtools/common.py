@@ -18,6 +18,13 @@ except ImportError:   # (Windows: msvcrt's lock instead)
 # (this PC's system, for paths and process reads: the checks set it to try the other system's. The lock below goes by the
 # system Python runs on, whatever this says)
 WINDOWS = os.name == "nt"
+# (Windows: what goes to a pipe or a file is written in the ANSI code page there, which has no Δ, ≥ and the like the
+# reports print (dev.py ab's measurements), and print raised UnicodeEncodeError: UTF-8, as on Linux. A console takes
+# any character already)
+if os.name == "nt":
+    for _out in (sys.stdout, sys.stderr):
+        if _out is not None and hasattr(_out, "reconfigure") and not _out.isatty():
+            _out.reconfigure(encoding="utf-8", errors="replace")
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(SCRIPTS)
 GB = float(1 << 30)

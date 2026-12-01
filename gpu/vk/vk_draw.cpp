@@ -131,6 +131,7 @@ extern std::atomic<uint32_t> g_table_check_unchecked;
 #include "vk_dlssg.h"        // (dlssg_loaded for temporal scene gating)
 #include "xess_rules.h"      // (xess_rules::env_mode for temporal scene gating)
 #include "draw_overhead_lean.h"   // (RX_VK_DRAW_OVERHEAD_LEAN: inline draw/descriptor/pass lean guards)
+#include "push_desc_fast.h"  // (RX_VK_PUSH_DESC_FAST: PushedFast flat shadow)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -5325,6 +5326,14 @@ struct DescWriter {
     uint64_t build_id = 0;
     bool ubo_delta_safe = false;
     bool unbindable_image = false;   // (an image bind_descriptors refuses: draw_overhead_lean::image_unbindable)
+    bool has_unbindable_image = false;
+    void push_sampled(const VkDescriptorImageInfo& i) {
+        if (!i.sampler || (!dev.null_descriptor && !i.imageView)) {
+            has_unbindable_image = true;
+            unbindable_image = true;
+        }
+        imgs.push_back(i);
+    }
     DescWriter() {
         writes.reserve(32);
         bufs.reserve(48);
@@ -5342,6 +5351,7 @@ struct DescWriter {
         build_id = 0;
         ubo_delta_safe = false;
         unbindable_image = false;
+        has_unbindable_image = false;
     }
 };
 TLS_OBJECT(dw, DescWriter)
@@ -6160,8 +6170,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                         if (hr.sampled_tex) tm_sampled->push_back(hr.sampled_tex);
                         if (hr.depth_tex) out.depth_samples.push_back({hr.depth_tex, out.imgs.size()});
                         if (hr.nonzero_dummy) st_dummy_textures++;
-                        if (draw_overhead_lean::image_unbindable(hr.img, dev.null_descriptor)) out.unbindable_image = true;
-                        out.imgs.push_back(hr.img);
+                        out.push_sampled(hr.img);
                         continue;
                     }
                     const uint32_t pre_slot_ver = texture_slot_version((int)(handle & 0xFFFFF));
@@ -6177,10 +6186,8 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     if (depth_img) out.depth_samples.push_back({tex, out.imgs.size()});
                     const VkImageView view = raw_view ? raw_view : (st_dummy_textures += handle != 0, dummy_view);
                     const VkSampler samp = sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1);
-                    const VkDescriptorImageInfo img{samp, view,
-                        depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
-                    if (draw_overhead_lean::image_unbindable(img, dev.null_descriptor)) out.unbindable_image = true;
-                    out.imgs.push_back(img);
+                    out.push_sampled(
+                        {samp, view, depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL});
                     const uint64_t r_now = registrations_generation();
                     const uint64_t d_now = texture_destroy_generation();
                     const uint64_t s_now = sampler_registrations_generation();
@@ -6298,8 +6305,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 const VkSampler samp = sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1);
                 const VkDescriptorImageInfo actual_img{samp, view,
                     depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
-                if (draw_overhead_lean::image_unbindable(actual_img, dev.null_descriptor)) out.unbindable_image = true;
-                out.imgs.push_back(actual_img);
+                out.push_sampled(actual_img);
                 if (tm_mode == 2 && !is_table) {
                     tex_desc_checks++;
                     const bool touch_expected = peek_res.hit && peek_res.tex && peek_res.tex_epoch != tm_epoch;
@@ -6448,6 +6454,40 @@ void pack_template_data(const DescWriter& wr, uint8_t* dst) {
         else if (w.pTexelBufferView) bytes = (size_t)w.descriptorCount * sizeof(VkBufferView), src = w.pTexelBufferView;
         if (bytes && src) std::memcpy(dst, src, bytes), dst += bytes;
     }
+}
+TLS_OBJECT(pushed_fast, std::array<push_desc_fast::PushedFast, 2>)   // (RX_VK_PUSH_DESC_FAST: pushed()'s flat twin)
+TLS_OBJECT(push_changed_overflow, std::vector<VkWriteDescriptorSet>)
+thread_local int push_desc_fast_mode = 0;
+thread_local uint64_t push_desc_fast_checks = 0, push_desc_fast_mismatches = 0;
+
+// (off unless asked: the test farm and the AMD Lab measured it slower on AMD (Steam Deck, RX 580, RX 7900 XTX), PR #2975)
+int parse_push_desc_fast_env() {
+    const char* e = getenv("RX_VK_PUSH_DESC_FAST");
+    if (!e || !*e) return 0;
+    if (std::strcmp(e, "check") == 0) return 2;
+    return env_value_off(e) ? 0 : 1;
+}
+void push_desc_fast_note_check(bool ok, const char* fmt, ...) {
+    push_desc_fast_checks++;
+    if (!ok && push_desc_fast_mismatches++ < 20) {
+        char msg[512];
+        va_list ap;
+        va_start(ap, fmt);
+        vsnprintf(msg, sizeof msg, fmt, ap);
+        va_end(ap);
+        logf("vk: push_desc_fast mismatch: %s", msg);
+    }
+    if (push_desc_fast_checks % 100000 == 0) {
+        logf("vk: push_desc_fast check: %llu checks, %llu mismatches",
+             (unsigned long long)push_desc_fast_checks, (unsigned long long)push_desc_fast_mismatches);
+    }
+}
+void push_desc_fast_begin_recording() {
+    static const int env = parse_push_desc_fast_env();
+    // (HOS_AB=RX_VK_PUSH_DESC_FAST=<v>: each recording runs one way whole; rec::g_push_desc_fast updates for this recording)
+    const int v = host && host->ab_value ? host->ab_value("RX_VK_PUSH_DESC_FAST", env) : env;
+    push_desc_fast_mode = std::clamp(v, 0, 2);
+    rec::g_push_desc_fast.store(push_desc_fast_mode != 0, std::memory_order_relaxed);
 }
 } // namespace
 bool desc_span_fast_on() { return desc_span_fast_mode; }
@@ -6623,6 +6663,7 @@ void pipe_fast_close() { pipe_fast_log("close"); }
 void push_constants_disturbed();
 void descriptors_disturbed() {
     pushed()[0].cmd = pushed()[1].cmd = VK_NULL_HANDLE;
+    pushed_fast()[0].cmd = pushed_fast()[1].cmd = VK_NULL_HANDLE;
     push_constants_disturbed();
 }
 bool stream_holds(const uint8_t* base, uint64_t at, uint64_t n) {
@@ -6632,22 +6673,86 @@ bool mesh_args_ready();             // (below: the task programs' firsts)
 extern uint64_t mesh_args_address;
 namespace {
 
+bool walk_unbindable_image(const DescWriter& wr) {   // (RX_VK_PUSH_DESC_FAST off or check: every image looked at)
+    for (const auto& w : wr.writes)
+        if (w.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+            for (uint32_t k = 0; k < w.descriptorCount; k++)
+                if (!w.pImageInfo[k].sampler || (!dev.null_descriptor && !w.pImageInfo[k].imageView)) return true;
+    return false;
+}
+
+/// The writes that changed pushed (none: nothing)
+void push_changed(VkCommandBuffer cmd, VkPipelineBindPoint bp, VkPipelineLayout layout, const VkWriteDescriptorSet* ws, uint32_t n) {
+    if (!n) {
+        FINE_N(FC_PUSH_NONE, 1);
+        return;
+    }
+    if (g_fine) {
+        fine_n[FC_PUSH_DELTA]++, fine_n[FC_PUSH_WRITES] += (int64_t)n;
+        for (uint32_t i = 0; i < n; i++) fine_n[FC_PUSH_DESCS] += ws[i].descriptorCount;
+    }
+    FINE_SCOPE(FT_PUSHCALL);
+    vkCmdPushDescriptorSetKHR(cmd, bp, layout, 0, n, ws);
+}
+
+bool write_arrays_equal(const VkWriteDescriptorSet* a, size_t an, const VkWriteDescriptorSet* b, size_t bn) {
+    if (an != bn) return false;
+    for (size_t i = 0; i < an; i++) {
+        if (a[i].dstBinding != b[i].dstBinding || a[i].dstArrayElement != b[i].dstArrayElement ||
+            a[i].descriptorCount != b[i].descriptorCount || a[i].descriptorType != b[i].descriptorType ||
+            a[i].pImageInfo != b[i].pImageInfo || a[i].pBufferInfo != b[i].pBufferInfo ||
+            a[i].pTexelBufferView != b[i].pTexelBufferView)
+            return false;
+    }
+    return true;
+}
+
+VkWriteDescriptorSet* push_write_scratch(VkWriteDescriptorSet (&inline_buf)[push_desc_fast::kInlineWrites], size_t cap) {
+    if (cap <= push_desc_fast::kInlineWrites) return inline_buf;
+    std::vector<VkWriteDescriptorSet>& overflow = push_changed_overflow();
+    overflow.resize(cap);
+    return overflow.data();
+}
+
 bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program& p) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("bind_descriptors");
 #endif
     DescWriter& wr = dw();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: build_descriptors resets it in place)
     if (wr.writes.empty()) return true;
+    const int fast_mode = push_desc_fast_mode;
     // A failed sampler or an unavailable image fallback cannot be published to either descriptor path.
-    // Check the entire array before updating the pushed-state cache or allocating a set.
-    for (const auto& w : wr.writes)
-        if (w.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-            for (uint32_t k = 0; k < w.descriptorCount; k++)
-                if (!w.pImageInfo[k].sampler || (!dev.null_descriptor && !w.pImageInfo[k].imageView)) return false;
-    Pushed& ps = pushed()[bp == VK_PIPELINE_BIND_POINT_COMPUTE];
+    // Check the entire array before updating the pushed-state cache or allocating a set (RX_VK_PUSH_DESC_FAST: noted by the build)
+    if (fast_mode == 1) {
+        if (wr.has_unbindable_image) return false;
+    } else {
+        const bool unbindable = walk_unbindable_image(wr);
+        if (fast_mode == 2)
+            push_desc_fast_note_check(unbindable == wr.has_unbindable_image, "unbindable image legacy=%d fast=%d writes=%zu",
+                                      (int)unbindable, (int)wr.has_unbindable_image, wr.writes.size());
+        if (unbindable) return false;
+    }
+    const size_t bp_idx = bp == VK_PIPELINE_BIND_POINT_COMPUTE;
+    Pushed& ps = pushed()[bp_idx];
+    push_desc_fast::PushedFast& pf = pushed_fast()[bp_idx];
     if (p.push) {
         static const bool whole = env_on("RX_VK_PUSH_ALL");   // (A/B: every binding every time)
-        if (whole || ps.cmd != cmd || ps.layout != p.layout || ps.n != wr.writes.size()) {
+        // (longshot) With the uniform copies shared within a recording (ub_snap_dedup_mode), a draw's uniform buffer writes are
+        // often the ones pushed for the draw before. Intel Arc's driver draws wrong when a push carries some of a draw's uniform
+        // buffer writes and leaves others out as unchanged: objects with other objects' matrices, as with the snapshot off
+        // (ub_snapshot=Off). Pushing those left out along with them puts it right; adding them to a push with no uniform
+        // buffer write, or to a draw that pushes nothing, does not. The banks and c1, left out unchanged beside a draw's own new
+        // copies, draw right: what tells the two apart is not known. So every uniform buffer write is pushed, the textures and
+        // storage buffers only when changed
+        static const bool ub_every = ub_snapshot_wanted() && ub_snap_dedup_mode() == 1;
+        const auto again = [&](const VkWriteDescriptorSet& w) { return ub_every && w.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; };
+        const bool full = fast_mode == 1 ? whole || pf.cmd != cmd || pf.layout != p.layout || pf.n_writes != wr.writes.size()
+                                         : whole || ps.cmd != cmd || ps.layout != p.layout || ps.n != wr.writes.size();
+        if (fast_mode == 2) {
+            const bool fast_full = whole || pf.cmd != cmd || pf.layout != p.layout || pf.n_writes != wr.writes.size();
+            push_desc_fast_note_check(full == fast_full, "full-push gate legacy=%d fast=%d", (int)full, (int)fast_full);
+        }
+        if (full) {
             if (g_fine) {
                 fine_n[FC_PUSH_FULL]++, fine_n[FC_PUSH_WRITES] += (int64_t)wr.writes.size();
                 for (const VkWriteDescriptorSet& w : wr.writes) fine_n[FC_PUSH_DESCS] += w.descriptorCount;
@@ -6667,45 +6772,72 @@ bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program
                     vkCmdPushDescriptorSetKHR(cmd, bp, p.layout, 0, (uint32_t)wr.writes.size(), wr.writes.data());
                 }
             }
+            if (fast_mode != 0) pf.store_full(cmd, p.layout, wr.writes.data(), wr.writes.size());
+            if (fast_mode == 1) return true;
             ps.cmd = cmd, ps.layout = p.layout, ps.n = wr.writes.size();
             ps.words.clear(), ps.at.clear();
             for (const VkWriteDescriptorSet& w : wr.writes) ps.at.push_back((uint32_t)ps.words.size()), words_append(w, ps.words);
+            if (fast_mode == 2) push_desc_fast_note_check(pf.words_match_legacy(ps.words, ps.at, ps.n), "full-push words mismatch");
+            return true;
+        }
+        if (fast_mode == 1) {
+            VkWriteDescriptorSet changed_buf[push_desc_fast::kInlineWrites];
+            VkWriteDescriptorSet* changed_ptr = push_write_scratch(changed_buf, wr.writes.size());
+            uint32_t changed_n = 0;
+            for (size_t i = 0; i < wr.writes.size(); i++) {
+                const int same = pf.compare_and_store_write(i, wr.writes[i]);
+                if (same < 0) {   // (not so: nothing is known of what is pushed; the whole set again)
+                    pf.cmd = VK_NULL_HANDLE;
+                    return bind_descriptors(cmd, bp, p);
+                }
+                if (!same || again(wr.writes[i])) changed_ptr[changed_n++] = wr.writes[i];
+            }
+            push_changed(cmd, bp, p.layout, changed_ptr, changed_n);
             return true;
         }
         static thread_local std::vector<VkWriteDescriptorSet> changed;
         changed.clear();
-        // (longshot) With the uniform copies shared within a recording (ub_snap_dedup_mode), a draw's uniform buffer writes are
-        // often the ones pushed for the draw before. Intel Arc's driver draws wrong when a push carries some of a draw's uniform
-        // buffer writes and leaves others out as unchanged: objects with other objects' matrices, as with the snapshot off
-        // (ub_snapshot=Off). Pushing those left out along with them puts it right; adding them to a push with no uniform
-        // buffer write, or to a draw that pushes nothing, does not. The banks and c1, left out unchanged beside a draw's own new
-        // copies, draw right: what tells the two apart is not known. So every uniform buffer write is pushed, the textures and
-        // storage buffers only when changed
-        static const bool ub_every = ub_snapshot_wanted() && ub_snap_dedup_mode() == 1;
-        const auto again = [&](const VkWriteDescriptorSet& w) { return ub_every && w.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; };
         // (the same layout, so the same count of words in each write: compared and kept in place)
+        size_t legacy_neg_at = SIZE_MAX;
         for (size_t i = 0; i < wr.writes.size(); i++) {
             const uint64_t* end = ps.words.data() + (i + 1 < ps.at.size() ? ps.at[i + 1] : ps.words.size());
             const int same = words_same_store(wr.writes[i], ps.words.data() + ps.at[i], end);
             if (same < 0) {   // (not so: nothing is known of what is pushed; the whole set again)
-                ps.cmd = VK_NULL_HANDLE;
-                return bind_descriptors(cmd, bp, p);
+                legacy_neg_at = i;
+                break;
             }
             if (!same || again(wr.writes[i])) changed.push_back(wr.writes[i]);
         }
-        if (!changed.empty()) {
-            if (g_fine) {
-                fine_n[FC_PUSH_DELTA]++, fine_n[FC_PUSH_WRITES] += (int64_t)changed.size();
-                for (const VkWriteDescriptorSet& w : changed) fine_n[FC_PUSH_DESCS] += w.descriptorCount;
+        if (fast_mode == 2) {
+            VkWriteDescriptorSet fast_buf[push_desc_fast::kInlineWrites];
+            VkWriteDescriptorSet* fast_ptr = push_write_scratch(fast_buf, wr.writes.size());
+            uint32_t fast_n = 0;
+            size_t fast_neg_at = SIZE_MAX;
+            for (size_t i = 0; i < wr.writes.size(); i++) {
+                const int same = pf.compare_and_store_write(i, wr.writes[i]);
+                if (same < 0) {
+                    fast_neg_at = i;
+                    break;
+                }
+                if (!same || again(wr.writes[i])) fast_ptr[fast_n++] = wr.writes[i];
             }
-            FINE_SCOPE(FT_PUSHCALL);
-            vkCmdPushDescriptorSetKHR(cmd, bp, p.layout, 0, (uint32_t)changed.size(), changed.data());
-        } else {
-            FINE_N(FC_PUSH_NONE, 1);
+            const bool neg_ok = legacy_neg_at == fast_neg_at;
+            const bool arr_ok = legacy_neg_at != SIZE_MAX || write_arrays_equal(changed.data(), changed.size(), fast_ptr, fast_n);
+            const bool words_ok = legacy_neg_at != SIZE_MAX || pf.words_match_legacy(ps.words, ps.at, ps.n);
+            push_desc_fast_note_check(neg_ok && arr_ok && words_ok,
+                                      "delta bind_descriptors mismatch neg=%d (%zu vs %zu) arr=%d (%zu vs %u) words=%d",
+                                      (int)neg_ok, legacy_neg_at, fast_neg_at, (int)arr_ok, changed.size(), fast_n, (int)words_ok);
         }
+        if (legacy_neg_at != SIZE_MAX) {
+            ps.cmd = VK_NULL_HANDLE;
+            pf.cmd = VK_NULL_HANDLE;
+            return bind_descriptors(cmd, bp, p);
+        }
+        push_changed(cmd, bp, p.layout, changed.data(), (uint32_t)changed.size());
         return true;
     }
     ps.cmd = VK_NULL_HANDLE;   // (a set bound: what was pushed is not known to stay)
+    pf.cmd = VK_NULL_HANDLE;
     if (g_fine) {
         fine_n[FC_POOL_SETS]++;
         for (const VkWriteDescriptorSet& w : wr.writes) fine_n[FC_POOL_DESCS] += w.descriptorCount;
@@ -6893,10 +7025,51 @@ bool bind_descriptors_ubo_delta(VkCommandBuffer cmd, VkPipelineBindPoint bp, con
 #endif
     DescWriter& wr = dw();
     if (wr.writes.empty()) return true;
-    Pushed& ps = pushed()[bp == VK_PIPELINE_BIND_POINT_COMPUTE];
+    const int fast_mode = push_desc_fast_mode;
+    const size_t bp_idx = bp == VK_PIPELINE_BIND_POINT_COMPUTE;
+    Pushed& ps = pushed()[bp_idx];
+    push_desc_fast::PushedFast& pf = pushed_fast()[bp_idx];
     static const bool whole = env_on("RX_VK_PUSH_ALL");
-    if (whole || !p.push || ps.cmd != cmd || ps.layout != p.layout || ps.n != wr.writes.size() || p.fallback)
-        return (draw_overhead_lean_mode ? bind_descriptors_lean : bind_descriptors)(cmd, bp, p);
+    static const bool ub_every = ub_snapshot_wanted() && ub_snap_dedup_mode() == 1;
+    if (fast_mode == 1) {
+        if (whole || !p.push || pf.cmd != cmd || pf.layout != p.layout || pf.n_writes != wr.writes.size() || p.fallback)
+            return (draw_overhead_lean_mode ? bind_descriptors_lean : bind_descriptors)(cmd, bp, p);
+        if (dirty_writes.empty()) {
+            FINE_N(FC_PUSH_NONE, 1);
+            return true;
+        }
+        VkWriteDescriptorSet changed_buf[push_desc_fast::kInlineWrites];
+        VkWriteDescriptorSet* changed_ptr = push_write_scratch(changed_buf, std::max(wr.writes.size(), dirty_writes.size()));
+        uint32_t changed_n = 0;
+        for (const uint32_t wi : dirty_writes) {
+            const int same = pf.compare_and_store_write(wi, wr.writes[wi]);
+            if (same < 0) {
+                pf.cmd = VK_NULL_HANDLE;
+                return (draw_overhead_lean_mode ? bind_descriptors_lean : bind_descriptors)(cmd, bp, p);
+            }
+            if (!same) changed_ptr[changed_n++] = wr.writes[wi];
+        }
+        if (ub_every && changed_n > 0) {
+            changed_n = 0;
+            for (size_t i = 0; i < wr.writes.size(); i++) {
+                if (wr.writes[i].descriptorType != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) continue;
+                const int same = pf.compare_and_store_write(i, wr.writes[i]);
+                if (same < 0) {
+                    pf.cmd = VK_NULL_HANDLE;
+                    return (draw_overhead_lean_mode ? bind_descriptors_lean : bind_descriptors)(cmd, bp, p);
+                }
+                changed_ptr[changed_n++] = wr.writes[i];
+            }
+        }
+        push_changed(cmd, bp, p.layout, changed_ptr, changed_n);
+        return true;
+    }
+    const bool legacy_fb = whole || !p.push || ps.cmd != cmd || ps.layout != p.layout || ps.n != wr.writes.size() || p.fallback;
+    if (fast_mode == 2) {
+        const bool fast_fb = whole || !p.push || pf.cmd != cmd || pf.layout != p.layout || pf.n_writes != wr.writes.size() || p.fallback;
+        push_desc_fast_note_check(legacy_fb == fast_fb, "ubo_delta fallback gate legacy=%d fast=%d", (int)legacy_fb, (int)fast_fb);
+    }
+    if (legacy_fb) return (draw_overhead_lean_mode ? bind_descriptors_lean : bind_descriptors)(cmd, bp, p);
     if (dirty_writes.empty()) {
         FINE_N(FC_PUSH_NONE, 1);
         return true;
@@ -6941,39 +7114,69 @@ bool bind_descriptors_ubo_delta(VkCommandBuffer cmd, VkPipelineBindPoint bp, con
     }
     static thread_local std::vector<VkWriteDescriptorSet> changed;
     changed.clear();
-    for (const uint32_t wi : dirty_writes) {
+    size_t legacy_neg_at = SIZE_MAX;
+    for (size_t d_idx = 0; d_idx < dirty_writes.size(); d_idx++) {
+        const uint32_t wi = dirty_writes[d_idx];
         const uint64_t* end = ps.words.data() + (wi + 1 < ps.at.size() ? ps.at[wi + 1] : ps.words.size());
         const int same = lean_words_same_store(wr.writes[wi], ps.words.data() + ps.at[wi], end);
         if (same < 0) {
-            ps.cmd = VK_NULL_HANDLE;
-            return bind_descriptors(cmd, bp, p);
+            legacy_neg_at = d_idx;
+            break;
         }
         if (!same) changed.push_back(wr.writes[wi]);
     }
-    static const bool ub_every = ub_snapshot_wanted() && ub_snap_dedup_mode() == 1;
-    if (ub_every && !changed.empty()) {
+    if (legacy_neg_at == SIZE_MAX && ub_every && !changed.empty()) {
         changed.clear();
         for (size_t i = 0; i < wr.writes.size(); i++) {
             if (wr.writes[i].descriptorType != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) continue;
             const uint64_t* end = ps.words.data() + (i + 1 < ps.at.size() ? ps.at[i + 1] : ps.words.size());
             const int same = lean_words_same_store(wr.writes[i], ps.words.data() + ps.at[i], end);
             if (same < 0) {
-                ps.cmd = VK_NULL_HANDLE;
-                return bind_descriptors(cmd, bp, p);
+                legacy_neg_at = dirty_writes.size() + i;
+                break;
             }
             changed.push_back(wr.writes[i]);
         }
     }
-    if (!changed.empty()) {
-        if (g_fine) {
-            fine_n[FC_PUSH_DELTA]++, fine_n[FC_PUSH_WRITES] += (int64_t)changed.size();
-            for (const VkWriteDescriptorSet& w : changed) fine_n[FC_PUSH_DESCS] += w.descriptorCount;
+    if (fast_mode == 2) {
+        VkWriteDescriptorSet fast_buf[push_desc_fast::kInlineWrites];
+        VkWriteDescriptorSet* fast_ptr = push_write_scratch(fast_buf, std::max(wr.writes.size(), dirty_writes.size()));
+        uint32_t fast_n = 0;
+        size_t fast_neg_at = SIZE_MAX;
+        for (size_t d_idx = 0; d_idx < dirty_writes.size(); d_idx++) {
+            const uint32_t wi = dirty_writes[d_idx];
+            const int same = pf.compare_and_store_write(wi, wr.writes[wi]);
+            if (same < 0) {
+                fast_neg_at = d_idx;
+                break;
+            }
+            if (!same) fast_ptr[fast_n++] = wr.writes[wi];
         }
-        FINE_SCOPE(FT_PUSHCALL);
-        vkCmdPushDescriptorSetKHR(cmd, bp, p.layout, 0, (uint32_t)changed.size(), changed.data());
-    } else {
-        FINE_N(FC_PUSH_NONE, 1);
+        if (fast_neg_at == SIZE_MAX && ub_every && fast_n > 0) {
+            fast_n = 0;
+            for (size_t i = 0; i < wr.writes.size(); i++) {
+                if (wr.writes[i].descriptorType != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) continue;
+                const int same = pf.compare_and_store_write(i, wr.writes[i]);
+                if (same < 0) {
+                    fast_neg_at = dirty_writes.size() + i;
+                    break;
+                }
+                fast_ptr[fast_n++] = wr.writes[i];
+            }
+        }
+        const bool neg_ok = legacy_neg_at == fast_neg_at;
+        const bool arr_ok = legacy_neg_at != SIZE_MAX || write_arrays_equal(changed.data(), changed.size(), fast_ptr, fast_n);
+        const bool words_ok = legacy_neg_at != SIZE_MAX || pf.words_match_legacy(ps.words, ps.at, ps.n);
+        push_desc_fast_note_check(neg_ok && arr_ok && words_ok,
+                                  "ubo_delta mismatch neg=%d (%zu vs %zu) arr=%d (%zu vs %u) words=%d",
+                                  (int)neg_ok, legacy_neg_at, fast_neg_at, (int)arr_ok, changed.size(), fast_n, (int)words_ok);
     }
+    if (legacy_neg_at != SIZE_MAX) {
+        ps.cmd = VK_NULL_HANDLE;
+        pf.cmd = VK_NULL_HANDLE;
+        return bind_descriptors(cmd, bp, p);
+    }
+    push_changed(cmd, bp, p.layout, changed.data(), (uint32_t)changed.size());
     return true;
 }
 
@@ -8423,6 +8626,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     span_heat_plain_begin_recording();   // (RX_VK_SPAN_HEAT_PLAIN read for the recording; HOS_AB flips between recordings)
     draw_overhead_lean_begin_recording();   // (RX_VK_DRAW_OVERHEAD_LEAN read for the recording; HOS_AB flips between recordings)
     push_words_bulk_begin_recording();   // (RX_VK_PUSH_WORDS_BULK read for the recording; HOS_AB flips between recordings)
+    push_desc_fast_begin_recording();  // (RX_VK_PUSH_DESC_FAST read for the recording; HOS_AB flips between recordings)
     rec_value = value;
     if ((size_t)slot >= res.size()) res.resize((size_t)slot + 1);
     RecordingRes& r = res[slot];

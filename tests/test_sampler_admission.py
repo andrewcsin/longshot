@@ -62,8 +62,11 @@ def main():
     symbols = sorted(set(re.findall(r"\bNVN_[A-Z0-9_]+", actual)))
     enums = "enum { " + ", ".join(name + "=" + str(i + 1) for i, name in enumerate(symbols)) + " };"
     fixture = (ROOT / "tests/sampler_admission_test.cpp").read_text(encoding="utf-8")
+    # (RX_VK_PUSH_DESC_FAST's helpers bind_descriptors calls, where the source has them)
+    push_fast = [m for m in ("bool walk_unbindable_image(", "void push_changed(", "bool write_arrays_equal(",
+                             "VkWriteDescriptorSet* push_write_scratch(") if m in source]
     descriptors = block(source, "struct Pushed {") + ";\n" + "\n".join(block(source, marker) for marker in here([
-        "void words_append(", "int words_same_store(", "bool bind_descriptors("]))
+        "void words_append(", "int words_same_store("] + push_fast + ["bool bind_descriptors("]))
     fixture = fixture.replace("/* DESCRIPTORS */", descriptors)
     fixture = fixture.replace("/* DRAW_KEY */", '#include "draw_key.h"' if key_h.is_file() else "namespace mkwvk {}")
     fixture = fixture.replace("/* PARAMS */", params).replace("/* ENUMS */", enums).replace("/* ACTUAL */", actual)

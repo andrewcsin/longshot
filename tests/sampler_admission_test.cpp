@@ -1,6 +1,9 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 /* DRAW_KEY */
+#if __has_include("push_desc_fast.h")   // (RX_VK_PUSH_DESC_FAST: pushed()'s flat twin, which bind_descriptors keeps beside it)
+#include "push_desc_fast.h"
+#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -151,7 +154,7 @@ void vkDestroySampler(VkDevice, VkSampler sampler, const VkAllocationCallbacks*)
 /* ACTUAL */
 
 struct Program { bool push = true; VkPipelineLayout layout{}; VkDescriptorSetLayout set_layout{}; };
-struct DescWriter { std::vector<VkWriteDescriptorSet> writes; std::vector<uint8_t> tpl_data; } descriptor_writes;   // (bind_descriptors names the type)
+struct DescWriter { std::vector<VkWriteDescriptorSet> writes; std::vector<uint8_t> tpl_data; bool has_unbindable_image = false; } descriptor_writes;   // (bind_descriptors names the type)
 DescWriter& dw() { return descriptor_writes; }
 bool cmd_fast_on() { return false; }
 void vkCmdPushDescriptorSetWithTemplateKHR(VkCommandBuffer, VkDescriptorUpdateTemplate, VkPipelineLayout, uint32_t, const void*) {}
@@ -203,6 +206,12 @@ void vkCmdBindDescriptorSets(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLay
 }
 bool ub_snapshot_wanted() { return false; }   // (no uniform snapshot: bind_descriptors pushes only the writes that changed)
 int ub_snap_dedup_mode() { return 1; }
+#if __has_include("push_desc_fast.h")   // (RX_VK_PUSH_DESC_FAST as it ships, off: the walked guard and Pushed's words)
+int push_desc_fast_mode = 0;
+void push_desc_fast_note_check(bool, const char*, ...) {}
+std::array<push_desc_fast::PushedFast, 2>& pushed_fast() { static std::array<push_desc_fast::PushedFast, 2> state; return state; }
+std::vector<VkWriteDescriptorSet>& push_changed_overflow() { static std::vector<VkWriteDescriptorSet> v; return v; }
+#endif
 /* DESCRIPTORS */
 std::array<Pushed, 2>& pushed() { static std::array<Pushed, 2> state; return state; }
 

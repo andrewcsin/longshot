@@ -3,7 +3,8 @@
 ca58d6c gives a pool-less buffer writable scratch instead of address zero. The
 memory-pool accessor fixture does not call nvnBufferMap. Here newly allocated
 scratch must be zeroed and large enough, repeated maps retain their contents,
-and ordinary pooled mappings and null inputs keep their separate behavior.
+and ordinary pooled mappings and null inputs keep their separate behavior. Their 0 answers (no buffer, a pool with no
+storage) are logged by map_null as warnings naming which, at most 4 times.
 
 --source accepts the released a598 version as a negative control: it compiles,
 then fails the first pool-less mapping invariant. No game or GPU is involved.
@@ -33,8 +34,15 @@ def main():
         scratch = helpers.block(source, "static uint64_t scratch_map(")
     except ValueError:
         scratch = ""  # The released negative has no helper; its real map body still compiles.
+    try:   # (its 0 answers logged, which one: required of the checkout's own, a --source without it checked without it)
+        null_log = "#define HAVE_MAP_NULL 1\n" + helpers.block(source, "static void map_null(")
+    except ValueError:
+        if args.source.resolve() == (ROOT / "host/nvn_native.c").resolve():
+            raise SystemExit("test_nvn_buffer_map: host/nvn_native.c has no map_null: nvnBufferMap's 0 answers unlogged")
+        null_log = ""
     mapping = helpers.block(source, "NV(nvnBufferMap)")
-    fixture = r'''#include <stdint.h>
+    fixture = r'''#include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,6 +68,21 @@ typedef int SRWLOCK;
 static void AcquireSRWLockExclusive(SRWLOCK *lock) { (void)lock; }
 static void ReleaseSRWLockExclusive(SRWLOCK *lock) { (void)lock; }
 static void hos_log(const char *format, ...) { (void)format; }
+/* map_null's log: the level and the reason (its first argument) of each line, counted */
+typedef long LONG;
+static LONG InterlockedIncrement(volatile LONG *v) { return ++*v; }
+enum { HOS_LOG_ERROR, HOS_LOG_WARN, HOS_LOG_INFO };
+static int warn_lines, last_level = -1;
+static char last_why[64];
+static void hos_log_at(int level, const char *format, ...) {
+    va_list a;
+    va_start(a, format);
+    snprintf(last_why, sizeof last_why, "%s", va_arg(a, const char *));
+    va_end(a);
+    last_level = level;
+    warn_lines++;
+}
+static uint64_t h2g(const void *p) { return (uint64_t)(uintptr_t)p; }
 static void *allocations[4];
 static unsigned allocation_count;
 static uint64_t allocation_size;
@@ -72,7 +95,7 @@ static uint64_t hos_sys_alloc(uint64_t size, uint64_t alignment) {
     allocation_size = size;
     return (uint64_t)(uintptr_t)p;
 }
-''' + scratch + "\n" + mapping + r'''
+''' + scratch + "\n" + null_log + "\n" + mapping + r'''
 static void require(int ok, const char *message) {
     if (!ok) { fprintf(stderr, "FAIL: %s\n", message); exit(1); }
 }
@@ -116,11 +139,24 @@ int main(int argc, char **argv) {
         buffer.off = 7;
         buffer.size = 8;
         require(map(&buffer) == memory + 7, "a pooled map changed its pointer or offset");
+#ifdef HAVE_MAP_NULL
+        require(warn_lines == 0, "a map that answered memory was logged as a 0");
+#endif
         pool.mem = 0;
         require(map(&buffer) == NULL, "a pool without CPU memory must remain unmapped");
+#ifdef HAVE_MAP_NULL
+        require(warn_lines == 1 && last_level == HOS_LOG_WARN && !strcmp(last_why, "a pool with no storage"),
+                "a pool without CPU memory's 0 was not logged as a warning naming it");
+#endif
         require(map(NULL) == NULL, "a null buffer object must remain unmapped");
+#ifdef HAVE_MAP_NULL
+        require(warn_lines == 2 && last_level == HOS_LOG_WARN && !strcmp(last_why, "no buffer"),
+                "a null buffer's 0 was not logged as a warning naming it");
+        for (int i = 0; i < 8; i++) require(map(NULL) == NULL, "a null buffer object must remain unmapped");
+        require(warn_lines == 4, "the 0 answers were logged more than 4 times");
+#endif
         require(allocation_count == before, "pooled or null inputs allocated scratch");
-        puts("PASS: pool-less scratch size, contents and lifetime; pooled identity and null inputs");
+        puts("PASS: pool-less scratch size, contents and lifetime; pooled identity and null inputs; their 0s logged");
     }
     for (unsigned i = 0; i < allocation_count; i++) free(allocations[i]);
     return 0;

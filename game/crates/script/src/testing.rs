@@ -35,8 +35,9 @@ pub const EXIT_UNFINISHED: i32 = 2;
 pub const TEST_FILES: usize = 128;
 /// The runner's entry's name (made here, compiled in place of a file).
 pub const ENTRY_NAME: &str = "longshot-tests-entry.js";
-/// The permissions the services grant a runner (`tests:<id>`): what the setup API calls, and `mods.inspect` for the
-/// mod's log lines.
+/// The permissions the runner's own setup holds besides the mod's (`native.setup`: what the setup API calls, and
+/// `mods.inspect` for the mod's log lines). A test's own code holds the mod's grants alone
+/// ([`crate::QuickJsHost::start_tests`]).
 pub const RUNNER_GRANTS: &[&str] = &[
     "state.read",
     "state.write",
@@ -344,6 +345,21 @@ fn n_fake(m: &ModState, args: &[Val]) -> JsResult<Val> {
     }
 }
 
+/// `native.setup(fn)`: `fn` called with the runner's setup grants ([`RUNNER_GRANTS`]) beside the mod's, as they were
+/// after (a throw too); its result. The runner's setup API calls the game through it; a test's own code never does.
+fn n_setup(m: &ModState, args: &[Val]) -> JsResult<Val> {
+    let cx = &m.cx;
+    let Some(f) = args.first().filter(|f| cx.is_function(f)) else {
+        return Err(cx.throw_type("setup(fn): a function"));
+    };
+    let set =
+        |on: bool| m.shared.full.with(|s| s.is_some_and(|s| s.perms.borrow_mut().runner_setup(m.id.as_str(), on)));
+    let before = set(true);
+    let r = cx.call(f, &cx.undefined(), &[]);
+    set(before);
+    r
+}
+
 fn n_on_step(m: &ModState, args: &[Val]) -> JsResult<Val> {
     let f = args.first().filter(|f| m.cx.is_function(f)).cloned();
     m.testing.borrow_mut().step = f;
@@ -365,8 +381,9 @@ pub(crate) fn module(m: &ModState) -> JsResult<ModuleDef> {
     }
     let null = cx.null();
     let native = cx.new_object_proto(&null)?;
-    let fns: [(&str, i32, Native); 10] = [
+    let fns: [(&str, i32, Native); 11] = [
         ("mod", 0, n_mod),
+        ("setup", 1, n_setup),
         ("save", 0, n_save),
         ("destinations", 0, n_destinations),
         ("teleport", 1, n_teleport),

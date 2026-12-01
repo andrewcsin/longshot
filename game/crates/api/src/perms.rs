@@ -300,6 +300,16 @@ pub struct PermsFrame {
     pub granted: Vec<String>,
 }
 
+/// A test runner's grants: its mod's, and its setup's own beside them while its setup calls the game.
+struct Runner {
+    /// The mod whose grants it holds.
+    of: String,
+    /// Its setup's own.
+    setup: Grants,
+    /// Its setup calls the game now.
+    in_setup: bool,
+}
+
 /// The permissions service.
 #[derive(Default)]
 pub struct Perms {
@@ -308,6 +318,8 @@ pub struct Perms {
     running: BTreeMap<String, Grants>,
     /// What the running mods hold together, as bits ([`Perms::running_bits`]).
     any_bits: u64,
+    /// The test runners ([`Perms::runner_of`]) by their ids.
+    runners: BTreeMap<String, Runner>,
     /// `permissions.changed` to fire: (mod, permission, granted).
     changed: Vec<(String, ManifestPermission, bool)>,
     /// The Mods tab draws the prompt (`Hosts::drawn`): without it nothing is asked, and a mod is told where to grant.
@@ -440,6 +452,43 @@ impl Perms {
     /// A mod started with these grants.
     pub fn started(&mut self, id: &str, grants: Grants) {
         self.running.insert(id.to_owned(), grants);
+        self.follow();
+    }
+
+    /// A test runner, `runner`, holds what the mod `of` holds, as that changes, until the runner is gone: a mod's
+    /// tests run with the mod's grants, no more. Its setup holds `setup` beside them ([`Perms::runner_setup`]), and
+    /// what it subscribed to is delivered with them ([`Perms::delivers`]).
+    /// One runner runs at a time (the live run's, or the batch's mods in turn): one made before is gone with its grants.
+    pub fn runner_of(&mut self, runner: &str, of: &str, setup: Grants) {
+        for old in std::mem::take(&mut self.runners).into_keys() {
+            self.running.remove(&old);
+        }
+        self.runners.insert(runner.to_owned(), Runner { of: of.to_owned(), setup, in_setup: false });
+        self.follow();
+    }
+
+    /// The runner's setup calls the game (`true`) or no longer: whether it did before.
+    pub fn runner_setup(&mut self, runner: &str, on: bool) -> bool {
+        let Some(r) = self.runners.get_mut(runner) else { return false };
+        let before = std::mem::replace(&mut r.in_setup, on);
+        self.follow();
+        before
+    }
+
+    /// Whether an event or a filter of `p` reaches what the mod subscribed to: it holds `p` now, or it is a test
+    /// runner whose setup holds it (a test's own code subscribed with the mod's grants alone).
+    #[must_use]
+    pub fn delivers(&self, id: &str, p: Permission) -> bool {
+        self.holds_p(id, p) || self.runners.get(id).is_some_and(|r| r.setup.holds(p))
+    }
+
+    /// Each runner's grants made again from its mod's (and its setup's while it calls); then the bits.
+    fn follow(&mut self) {
+        for (id, r) in &self.runners {
+            let setup = r.in_setup.then_some(&r.setup);
+            let g: Grants = self.running.get(&r.of).into_iter().chain(setup).flat_map(Grants::iter).cloned().collect();
+            self.running.insert(id.clone(), g);
+        }
         self.rebits();
     }
 
@@ -456,7 +505,8 @@ impl Perms {
     /// A mod stopped: its grants and its requests waiting go.
     pub fn gone(&mut self, id: &str) {
         self.running.remove(id);
-        self.rebits();
+        self.runners.remove(id);
+        self.follow();
         self.lock().prompts.retain(|p| !(p.kind == PromptKind::Request && p.id == id));
     }
 
@@ -713,7 +763,7 @@ impl Perms {
             }
             self.changed.push((id, name, on));
         }
-        self.rebits();
+        self.follow();
         out
     }
 

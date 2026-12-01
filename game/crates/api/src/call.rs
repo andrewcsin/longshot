@@ -308,6 +308,11 @@ pub trait CallHost {
     fn frame_cpu_ns(&self) -> Option<i64> {
         None
     }
+    /// Work of the running call's that no budget counts (a shader's compile, `gfx.effect`'s): `cpu_ns` of the
+    /// thread's CPU and `wall_ns` waited. The engine moves the call's deadlines on by them.
+    fn uncounted(&mut self, cpu_ns: i64, wall_ns: i64) {
+        let _ = (cpu_ns, wall_ns);
+    }
 }
 
 /// One call into the API.

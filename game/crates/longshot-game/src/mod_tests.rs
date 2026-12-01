@@ -9,7 +9,7 @@
 //!   its `trust.json` grants the unsafe tier, read and never written. The results' folder (`HOS_MOD_TESTS_OUT`, else
 //!   `logs/mod-tests/`) is made and emptied. A path too long is refused, exit 2, before any switch is set.
 //! - **Each mod**, [`frame`] at the acquire phase after the loader's frame: the loader's tested rows in turn
-//!   (`Loader::test_row`); a mod that started gets a runner (`tests:<id>`, granted `testing::RUNNER_GRANTS`) over the
+//!   (`Loader::test_row`); a mod that started gets a runner (`tests:<id>`, granted the mod's own grants) over the
 //!   live run's (`QuickJsHost::start_batch_tests`, one at a time), and its report is kept; a mod that did not start,
 //!   has no test file, or whose runner stopped before its report is one error (`testing::Batch`).
 //! - **The end**: `junit.xml`, then `results.json`, each written whole; a line in the log; then the exit code (0 all
@@ -23,11 +23,10 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use api::ModId;
 use api::loader::TestRow;
-use api::perms::Grants;
 use game_sites::MainThread;
 use host_sys::paths::{self, Dir};
 use script::ReportPoll;
-use script::testing::{Batch, EXIT_UNFINISHED, RUN_TIMEOUT_S, RUNNER_GRANTS};
+use script::testing::{Batch, EXIT_UNFINISHED, RUN_TIMEOUT_S};
 
 use crate::runtime::Runtime;
 
@@ -313,10 +312,6 @@ pub fn frame(main: &MainThread, rt: &mut Runtime) {
             TestRow::Started { id, root } => {
                 run.k += 1;
                 let Runtime { services, scripts, .. } = &mut *rt;
-                services
-                    .perms
-                    .get_mut()
-                    .started(&format!("tests:{id}"), Grants::from_names(RUNNER_GRANTS.iter().copied()));
                 match scripts.start_batch_tests(
                     main,
                     services,

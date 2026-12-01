@@ -1108,6 +1108,8 @@ struct Args {
     user: Option<OsString>,
     image: Option<OsString>,
     romfs: Option<OsString>,
+    /// `--mod-tests <folder>`: the test mode's folder.
+    mod_tests: Option<OsString>,
 }
 
 fn args_of(args: &[OsString]) -> Args {
@@ -1116,9 +1118,10 @@ fn args_of(args: &[OsString]) -> Args {
     while let Some(x) = it.next() {
         match x.as_bytes() {
             b"--romfs" => a.romfs = it.next().cloned().or(a.romfs),
-            b"--compile-shaders" | b"--mod-tests" => {
+            b"--compile-shaders" => {
                 it.next();
             }
+            b"--mod-tests" => a.mod_tests = it.next().cloned().or(a.mod_tests),
             b"--user" => a.user = it.next().cloned().or(a.user),
             b"--trace" | b"--prepare-shaders" | b"--mod-dev" => {}
             _ if a.image.is_none() => a.image = Some(x.clone()),
@@ -1287,12 +1290,17 @@ pub fn gather(
             }
         }
     }
-    for part in var(env, "LONGSHOT_DEV_MODS").map(OsStr::as_bytes).unwrap_or_default().split(|&c| c == b':') {
+    // (the test mode's folder, `--mod-tests` else HOS_MOD_TESTS, as the game reads it (mod_tests.rs start): the game
+    // names its mods in LONGSHOT_DEV_MODS only once started, past this plan, so the folder that holds them is read)
+    let tests = a.mod_tests.as_deref().filter(|t| !t.is_empty()).or_else(|| var(env, "HOS_MOD_TESTS"));
+    let tests = tests.filter(|t| t.as_bytes() != b"0");
+    let dev = var(env, "LONGSHOT_DEV_MODS").map(OsStr::as_bytes).unwrap_or_default().split(|&c| c == b':');
+    for (name, part) in dev.map(|p| ("LONGSHOT_DEV_MODS", p)).chain(tests.map(|t| ("HOS_MOD_TESTS", t.as_bytes()))) {
         let Some(d) = whole(Some(OsStr::from_bytes(part)), cwd) else { continue };
         if is_dir(&d) && narrow(&d, i.home.as_deref()) {
             i.read_only.push(d);
         } else {
-            notes.push(format!("sandbox: LONGSHOT_DEV_MODS: {} is not read", d.display()));
+            notes.push(format!("sandbox: {name}: {} is not read", d.display()));
         }
     }
     if let Some(sys) = whole(var(env, "HOS_SYSTEM_MODS_DIR"), cwd)
@@ -2117,6 +2125,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The test mode's folder (`--mod-tests`, else `HOS_MOD_TESTS`) is read: the game names its mods
+    /// (`LONGSHOT_DEV_MODS`) only once started, past the plan, and `dev.py game-tests` found no mod.
+    #[test]
+    fn the_test_mode_s_folder_is_read() {
+        let root = std::env::temp_dir().join(format!("l-sbx-tests-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, game, mods, other) = (root.join("home"), root.join("game"), root.join("mods"), root.join("other"));
+        for d in [&home, &game, &mods.join("hud"), &other] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(game.join("image.bin"), "x").unwrap();
+        std::fs::write(game.join("longshot-game-process"), "x").unwrap();
+        let exe = game.join("longshot-game-process");
+        let mut env = Env::new();
+        env.insert("HOME".into(), home.clone().into());
+        let (i, _) = gathered(&env, &exe, &[], &game);
+        assert!(!i.read_only.contains(&mods), "no test run: not read");
+        env.insert("HOS_MOD_TESTS".into(), mods.clone().into());
+        let (i, _) = gathered(&env, &exe, &[], &game);
+        assert!(i.read_only.contains(&mods), "HOS_MOD_TESTS read: {:?}", i.read_only);
+        let args = [OsString::from("--mod-tests"), other.clone().into()];
+        let (i, _) = gathered(&env, &exe, &args, &game);
+        assert!(i.read_only.contains(&other) && !i.read_only.contains(&mods), "--mod-tests wins, as the game's");
+        env.insert("HOS_MOD_TESTS".into(), "0".into());
+        let (i, _) = gathered(&env, &exe, &[], &game);
+        assert!(!i.read_only.contains(&mods), "HOS_MOD_TESTS=0: off");
+        // (its results' folder, HOS_MOD_TESTS_OUT, made and written: the game wrote no results.json without it)
+        let out = root.join("run/mod-tests");
+        env.insert("HOS_MOD_TESTS_OUT".into(), out.clone().into());
+        let (i, _) = gathered(&env, &exe, &[], &game);
+        assert!(out.is_dir() && i.writable.contains(&out), "HOS_MOD_TESTS_OUT written: {:?}", i.writable);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// An older build's `user/` in the game folder: moved into the new place by the channel's start (crate::user_folder,
     /// every start), and the plan serves the place that start chose: the new one once moved, the old one while it holds
     /// what cannot go.
@@ -2447,5 +2489,7 @@ mod tests {
             (a.romfs.as_deref(), a.user.as_deref(), a.image.as_deref()),
             (Some("r".as_ref()), Some("u".as_ref()), Some("img.bin".as_ref()))
         );
+        let a = args_of(&["--mod-tests", "/m", "img.bin"].map(OsString::from));
+        assert_eq!((a.mod_tests.as_deref(), a.image.as_deref()), (Some("/m".as_ref()), Some("img.bin".as_ref())));
     }
 }

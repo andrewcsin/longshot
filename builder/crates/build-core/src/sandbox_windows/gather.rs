@@ -111,6 +111,8 @@ struct Args {
     user: Option<String>,
     romfs: Option<String>,
     image: Option<String>,
+    /// `--mod-tests <folder>`: the test mode's folder.
+    mod_tests: Option<String>,
 }
 
 fn args_of(args: &[String]) -> Args {
@@ -120,9 +122,10 @@ fn args_of(args: &[String]) -> Args {
         match x.as_str() {
             "--romfs" => a.romfs = it.next().cloned().or(a.romfs),
             "--user" => a.user = it.next().cloned().or(a.user),
-            "--compile-shaders" | "--mod-tests" => {
+            "--compile-shaders" => {
                 it.next();
             }
+            "--mod-tests" => a.mod_tests = it.next().cloned().or(a.mod_tests),
             _ if x.starts_with("--") => {}
             _ if a.image.is_none() => a.image = Some(x.clone()),
             _ => {}
@@ -301,9 +304,14 @@ pub(crate) fn plan_for(cmd: &std::process::Command, settings: Option<&Path>) -> 
     let settings_dir = settings.and_then(settings_folder_of).filter(|d| is_dir(Some(d)));
     let mods_dir = profile_part(&env, "mods", &cwd).filter(|d| is_dir(Some(d)));
     let dev_list = env.get("LONGSHOT_DEV_MODS"); // (the development mods' folders, read: four at most)
-    let dev_mods = dev_list
-        .unwrap_or("")
-        .split(';')
+    // (the test mode's folder, `--mod-tests` else HOS_MOD_TESTS, as the game reads it (mod_tests.rs start): the game
+    // names its mods in LONGSHOT_DEV_MODS only once started, past this plan, so the folder that holds them is read)
+    let tests = a.mod_tests.as_deref().filter(|t| !t.is_empty()).or_else(|| env.get("HOS_MOD_TESTS"));
+    // (first, so the four kept hold it)
+    let dev_mods = tests
+        .filter(|t| *t != "0")
+        .into_iter()
+        .chain(dev_list.unwrap_or("").split(';'))
         .filter(|p| !p.is_empty())
         .filter_map(|p| whole(Some(p), &cwd))
         .filter(|d| is_dir(Some(d)))

@@ -616,7 +616,8 @@ mod tests {
         std::fs::write(game.join("image.bin"), "x").unwrap();
         let exe = game.join("longshot-game");
         std::fs::write(&exe, "x").unwrap();
-        let game = game.canonicalize().unwrap();
+        // (as user_of has it: Windows takes the game folder as it is, never canonicalized to `\\?\`)
+        let game = if cfg!(windows) { game } else { game.canonicalize().unwrap() };
         let data = root.join("data");
         let get = |k: &str| match k {
             "XDG_DATA_HOME" | "APPDATA" => Some(data.clone().into_os_string()),

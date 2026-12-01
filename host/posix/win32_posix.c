@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <fnmatch.h>
 #include <limits.h>
+#include <link.h>
 #include <linux/futex.h>
 #include <signal.h>
 #include <sys/file.h>
@@ -290,6 +291,25 @@ static void *thread_entry(void *p) {
     thread_finish(t->fn(t->arg));
     return NULL;
 }
+/* The executable's static TLS block: glibc keeps it at the top of every thread's stack, so a stack that cannot hold the block
+   plus a guard page and a rest stack is either refused (pthread_create answers EINVAL: HOS_AB's 64 KiB thread never started on
+   the Deck, whose host binary's block is 0x00f1f0 = 61,936 bytes, while the same request starts in a small program) or, on a
+   glibc that takes it, leaves a few KiB of usable stack. Read from the phdrs rather than guessed, once. */
+static int tls_of_main(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    if (info->dlpi_name && info->dlpi_name[0]) return 0;   /* (a library's, not the executable's) */
+    SIZE_T *out = (SIZE_T *)data;
+    for (int i = 0; i < info->dlpi_phnum; i++)
+        if (info->dlpi_phdr[i].p_type == PT_TLS) *out += (SIZE_T)info->dlpi_phdr[i].p_memsz;
+    return 1;
+}
+static SIZE_T static_tls;
+static pthread_once_t static_tls_once = PTHREAD_ONCE_INIT;
+static void static_tls_read(void) { dl_iterate_phdr(tls_of_main, &static_tls); }
+static SIZE_T static_tls_size(void) {
+    pthread_once(&static_tls_once, static_tls_read);
+    return static_tls;
+}
 HANDLE CreateThread(void *attr, SIZE_T stack, LPTHREAD_START_ROUTINE fn, void *arg, DWORD flags, DWORD *id) {
     (void)attr;
     HThread *t = thread_new();
@@ -301,7 +321,14 @@ HANDLE CreateThread(void *attr, SIZE_T stack, LPTHREAD_START_ROUTINE fn, void *a
     pthread_attr_t a;
     pthread_attr_init(&a);
     /* (Windows' default is the executable's: 8 MB here, as longshot.exe's /stack; guest threads ask 64 MB) */
-    pthread_attr_setstacksize(&a, stack ? (stack + 0xFFFF) & ~(SIZE_T)0xFFFF : (8u << 20));
+    SIZE_T want = stack ? (stack + 0xFFFF) & ~(SIZE_T)0xFFFF : (8u << 20);
+    /* (Windows keeps TLS outside the thread's stack and honors any explicit size; glibc does not, so what a caller asks for
+       is a floor: hold the static TLS block plus 64 KiB, which is what HOS_AB's 64 KiB request needed on the Deck) */
+    if (stack) {
+        const SIZE_T floor = static_tls_size() + (64u << 10);
+        if (want < floor) want = (floor + 0xFFFF) & ~(SIZE_T)0xFFFF;
+    }
+    pthread_attr_setstacksize(&a, want);
     pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
     if (flags & CREATE_SUSPENDED) fprintf(stderr, "[win32] CreateThread: CREATE_SUSPENDED is not supported: started at once\n");
     const int r = pthread_create(&t->th, &a, thread_entry, t);

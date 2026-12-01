@@ -172,7 +172,8 @@ int main(void) {
     c.x[0] = 0x1000;
     option = 1;
     hos_site_present_event_poll(&c);
-    CHECK(called == 1 && c.x[0] == 7);   /* (the switch off, with the render thread: polled as the game does) */
+    /* (the switch off, with the render thread: polled as the game does; the switch answers, the renderer is not asked) */
+    CHECK(called == 1 && c.x[0] == 7 && asked == 0);
     puts("PASS: HOS_PRESENT_NOWAIT=0 keeps the poll");
     return 0;
 }

@@ -31,6 +31,11 @@
 //! **The hold is a setting**: [`set_hold_ms`], which the API sets (the system mod "OCB hold's switch"); 2000 ms until
 //! it does, as the C's `HOS_OCB_HOLD_MS` default; 0, the game's own choice at every frame. Another build than the one
 //! the manager's layout comes from: the game's own too.
+//!
+//! **No neighbour is preloaded during play** unless the hidden setting `system/host-settings:ocb_preload` (the
+//! switch `HOS_OCB_PRELOAD=1`) is on: then the game's preload, with the hold. The preload costs more during play
+//! than it saves at an entry: every map the game reads, unpacks and writes during play is copied for the renderer,
+//! and its threads take the game's cores, while an entry loads behind a fade ([`none`]).
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -322,6 +327,33 @@ pub fn step(s: &mut Hold, ld: &impl Load, mgr: u64, chosen: i32, hold_ns: i64, n
     }
 }
 
+/// The update's unit with no neighbour preloaded: none (-1), so the update asks for no map and lets go of the ones
+/// asked for before. A manager this file does not know ([`layout_ok`]) or a direct request in: the game's own choice.
+#[must_use]
+pub fn none(ld: &impl Load, mgr: u64, chosen: i32) -> i32 {
+    if !layout_ok(ld, mgr) || ld.load(mgr + layout::DIRECT, 1) & 1 != 0 {
+        return chosen;
+    }
+    -1
+}
+
+/// Whether no neighbour is preloaded during play (the `ocb_preload` setting off, its default; read once, said once).
+/// Another build than the one the manager's layout comes from: the game's preload (the hold's line says so).
+fn no_preload() -> bool {
+    static NO: OnceLock<bool> = OnceLock::new();
+    *NO.get_or_init(|| {
+        let on = host_sys::settings_link::now().is_some_and(|s| s.ocb_preload != 0);
+        let no = !on && build_ok();
+        if no {
+            host_sys::log::info(
+                "ocb: no neighbouring map preloaded during play: an area loads when it is entered (the ocb_preload \
+                 setting, HOS_OCB_PRELOAD=1: the game's preload)",
+            );
+        }
+        no
+    })
+}
+
 /// Whether this build is the one the manager's layout comes from (read once, said once when it is not).
 fn build_ok() -> bool {
     static OK: OnceLock<bool> = OnceLock::new();
@@ -337,6 +369,10 @@ static STATE: SpinCell<12> = SpinCell::new();
 #[must_use]
 pub fn ocb_pick(mgr: u64, chosen: u64) -> u64 {
     let want = chosen as u32 as i32;
+    if no_preload() {
+        let out = none(&Guest, mgr, want);
+        return if out == want { chosen } else { u64::from(out as u32) };
+    }
     let ms = hold_ms();
     let build = ms <= 0 || build_ok();
     let hold_ns = if build { ms * 1_000_000 } else { 0 };
@@ -560,6 +596,22 @@ mod tests {
         assert_eq!(parse_hold_ms(Some("9999999999999"), 2000), HOLD_MAX_MS);
         assert_eq!(parse_hold_ms(Some("5s"), 2000), 2000);
         assert_eq!(parse_hold_ms(Some("-"), 2000), 2000);
+    }
+
+    #[test]
+    fn with_no_preload_the_update_asks_for_no_map() {
+        // (main's #2900: the game's choice flickering between two units, one asked for before: none each time)
+        let mut m = manager(&["Field", "Lake"], "");
+        m.put(slot(MGR, 0) + layout::SLOT_ASKED, 1, 1);
+        for i in 0..100 {
+            assert_eq!(none(&m, MGR, i % 2), -1);
+        }
+        m.put(MGR + layout::DIRECT, 1, 1);
+        assert_eq!(none(&m, MGR, 1), 1, "a direct request in: the game's");
+        m.put(MGR + layout::DIRECT, 0, 1);
+        m.put(MGR, 8, 8);
+        assert_eq!(none(&m, MGR, 1), 1, "another vtable: another build or class");
+        assert_eq!(none(&Mem::default(), MGR, 3), 3, "a manager not known");
     }
 
     #[test]

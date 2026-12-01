@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0xbd8746774377b015ull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0x3e80571d29121b98ull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 512
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -88,6 +88,7 @@ typedef struct LsSettings {
     int32_t frame_generation_multiplier;     /* frame_generation_multiplier (graphics: renderer) */
     int32_t frame_generation_target;         /* frame_generation_target (graphics: renderer) */
     int32_t frame_generation_by;             /* frame_generation_by (graphics: renderer) */
+    int32_t dlss_fg_through;                 /* dlss_fg_through (graphics: renderer) */
     int32_t frame_rate_cap;                  /* frame_rate_cap (graphics: renderer, host) */
     int32_t nvidia_reflex;                   /* nvidia_reflex (graphics: renderer) */
     int32_t amd_anti_lag_2;                  /* amd_anti-lag_2 (graphics: renderer) */
@@ -151,6 +152,7 @@ typedef struct LsSettings {
     int32_t pad_speaker_path;                /* pad_speaker_path (host-settings: host) */
     int32_t mouse_decay_pct;                 /* mouse_decay_pct (host-settings: host, at the next start) */
     int32_t mouse_min_decay_pct;             /* mouse_min_decay_pct (host-settings: host, at the next start) */
+    int32_t ocb_preload;                     /* ocb_preload (host-settings: host, at the next start) */
     int32_t mirror_heat_cap_kb;              /* mirror_heat_cap_kb (memory-settings: renderer, at the next start) */
     int32_t mirror_hot_mb;                   /* mirror_hot_mb (memory-settings: renderer, at the next start) */
     int32_t mirror_small_pct;                /* mirror_small_pct (memory-settings: renderer, at the next start) */
@@ -164,6 +166,7 @@ typedef struct LsSettings {
     int32_t retire_seconds;                  /* retire_seconds (memory-settings: renderer, at the next start) */
     int32_t sparse_spare_mb;                 /* sparse_spare_mb (memory-settings: renderer, at the next start) */
     int32_t target_pool_mb;                  /* target_pool_mb (memory-settings: renderer, at the next start) */
+    int32_t target_pool_hold;                /* target_pool_hold (memory-settings: renderer, at the next start) */
     int32_t target_reuse_memory;             /* target_reuse_memory (memory-settings: renderer, at the next start) */
     int32_t texture_ahead_us;                /* texture_ahead_us (memory-settings: renderer, at the next start) */
     int32_t upload_budget_us;                /* upload_budget_us (memory-settings: renderer, at the next start) */
@@ -331,6 +334,7 @@ typedef struct LsSettings {
     X(frame_generation_multiplier, "frame_generation_multiplier") \
     X(frame_generation_target, "frame_generation_target") \
     X(frame_generation_by, "frame_generation_by") \
+    X(dlss_fg_through, "dlss_fg_through") \
     X(frame_rate_cap, "frame_rate_cap") \
     X(nvidia_reflex, "nvidia_reflex") \
     X(amd_anti_lag_2, "amd_anti-lag_2") \
@@ -389,6 +393,7 @@ typedef struct LsSettings {
     X(pad_speaker_path, "pad_speaker_path") \
     X(mouse_decay_pct, "mouse_decay_pct") \
     X(mouse_min_decay_pct, "mouse_min_decay_pct") \
+    X(ocb_preload, "ocb_preload") \
     X(mirror_heat_cap_kb, "mirror_heat_cap_kb") \
     X(mirror_hot_mb, "mirror_hot_mb") \
     X(mirror_small_pct, "mirror_small_pct") \
@@ -402,6 +407,7 @@ typedef struct LsSettings {
     X(retire_seconds, "retire_seconds") \
     X(sparse_spare_mb, "sparse_spare_mb") \
     X(target_pool_mb, "target_pool_mb") \
+    X(target_pool_hold, "target_pool_hold") \
     X(target_reuse_memory, "target_reuse_memory") \
     X(texture_ahead_us, "texture_ahead_us") \
     X(upload_budget_us, "upload_budget_us") \

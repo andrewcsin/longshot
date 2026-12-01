@@ -205,6 +205,46 @@ presetExempt = true
 abi = ["renderer"]
 place = { tab = "graphics", section = "framegen" }
 
+# (who runs DLSS FG's frames where both can: NVIDIA Streamline starts before Vulkan from this setting as the run started
+# (vk_dlssg.cpp saved_rows), so a change takes a restart, said by this row alone (LS_FG_THROUGH_RESTART, which the Frame
+# generation by row's LS_FG_STREAMLINE_RESTART then leaves out). status.fgThrough is dlssg_rules.h's ThroughRow: 0 hidden,
+# 1 RX_VK_DLSSG=0 chooses NGX for the run, 2 Frame generation's Auto, 3 an Upscaler Streamline is not started with, 4 the
+# player's choice)
+[[settings]]
+id = "dlss_fg_through"
+hideWhen = "status.fgThrough == 0"
+textWhen = [
+  { when = "status.fgThrough == 1", text = "NGX" },
+]
+hintWhen = [
+  { when = "(status.fgThrough == 3 || status.fgThrough == 4) && status.fgUnavailable % 128 != 0", text = "DLSS FG is unavailable through NGX in this run. Try Streamline with Fixed and NVIDIA DLSS or DLAA after a restart." },
+  { when = "status.fgThrough == 1", text = "%s is set: it chooses for this run.", vars = ["'RX_VK_DLSSG=0'"] },
+  { when = "status.fgThrough == 2", text = "NVIDIA Streamline makes a Fixed multiplier's frames only: choose Fixed on the Frame generation row for it." },
+  { when = "status.fgThrough == 3", text = "With this Upscaler NVIDIA's NGX makes these frames, without NVIDIA Streamline's even pacing: choose NVIDIA DLSS or DLAA for it." },
+  { when = "(bit(status.fgBits, 16) || bit(status.fgBits, 2)) && value == 1", text = "After a restart, NVIDIA's NGX makes DLSS FG's frames. Until then, NVIDIA Streamline makes them." },
+  { when = "bit(status.fgBits, 16) || bit(status.fgBits, 2)", text = "After a restart, NVIDIA Streamline makes DLSS FG's frames and shows them at even times. Until then, NVIDIA's NGX makes them." },
+]
+lockedWhen = [
+  { when = "status.fgThrough == 3 && status.fgUnavailable % 128 != 0", text = "DLSS FG is unavailable through NGX in this run. Try Streamline with Fixed and NVIDIA DLSS or DLAA after a restart." },
+  { when = "status.fgThrough == 1", text = "%s is set: it chooses for this run.", vars = ["'RX_VK_DLSSG=0'"] },
+  { when = "status.fgThrough == 2", text = "NVIDIA Streamline makes a Fixed multiplier's frames only: choose Fixed on the Frame generation row for it." },
+  { when = "status.fgThrough == 3", text = "With this Upscaler NVIDIA's NGX makes these frames, without NVIDIA Streamline's even pacing: choose NVIDIA DLSS or DLAA for it." },
+]
+restartWhen = "bit(status.fgBits, 16)"
+type = "choice"
+options = ["Streamline", "NGX"]
+hints = [
+  "NVIDIA DLSS Frame Generation through NVIDIA Streamline: made from the Upscaler's depth and motion, and shown at even times.",
+  "NVIDIA's NGX makes DLSS FG's frames, as in a game without NVIDIA Streamline.",
+]
+default = 0
+label = "DLSS FG through"
+help = "Who runs NVIDIA DLSS Frame Generation: NVIDIA Streamline, which shows its frames at even times with its own Reflex, or NVIDIA's NGX, as in a game without Streamline. Streamline runs at a Fixed multiplier with NVIDIA DLSS or DLAA. Shown where both can run. Applies after a restart."
+store = "options"
+presetExempt = true
+abi = ["renderer"]
+place = { tab = "graphics", section = "framegen" }
+
 [[settings]]
 id = "frame_rate_cap"
 type = "choice"

@@ -160,6 +160,14 @@ test('the Simulated turf link, the menu\'s own, has its card in the Detail secti
   assert.equal(setting.id, 'setting-simulated-turf');
 });
 
+test('DLSS FG through names both of its files and Frame generation as its conditions', () => {
+  const setting = readGraphicsSettings(page, menu).flatMap(group => group.settings).find(setting => setting.name === 'DLSS FG through');
+  assert.deepEqual(setting.badges, ["With Streamline's and NGX's DLSS FG files", 'While Frame generation is on']);
+  // (its restart is the renderer's to say, restartWhen, as Frame generation by's: no After a restart badge)
+  assert.equal(setting.restart, false);
+  assert.equal(setting.defaultValue, 'Streamline');
+});
+
 test('the DLSS 5 rows name their conditions; the page row only, and the page\'s rows ride on its card', () => {
   const settings = readGraphicsSettings(page, menu).flatMap(group => group.settings);
   const find = name => settings.find(setting => setting.name === name);

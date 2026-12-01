@@ -167,6 +167,52 @@ fn the_renderer_says_the_frame_generation_rows_restarts() {
     assert_eq!(d["frame_generation_by"].restart_label.as_deref(), Some("Frame generation (Streamline)"));
 }
 
+/// `LsRendererStatus.fg_bits`' `LS_FG_THROUGH_RESTART`, and `fg_through`'s `ThroughRow` (`gpu/vk/dlssg_rules.h`).
+const THROUGH_RESTART: u8 = 16;
+const THROUGH_HIDDEN: u8 = 0;
+const THROUGH_SWITCH: u8 = 1;
+const THROUGH_AUTO: u8 = 2;
+const THROUGH_UPSCALER: u8 = 3;
+const THROUGH_CHOICE: u8 = 4;
+
+#[test]
+fn dlss_fg_through_follows_the_renderers_row_state() {
+    let d = declared();
+    let mut a = At::new();
+    let hidden = |a: &At| a.ctx(0, |c| d["dlss_fg_through"].hide_when.as_ref().is_some_and(|e| e.eval(c).truth()));
+    let locked = |a: &At| a.ctx(0, |c| Rule::first(&d["dlss_fg_through"].locked_when, c));
+    let key = |h: Option<J>| h.and_then(|h| h["key"].as_str().map(str::to_owned)).unwrap_or_default();
+    let restarts = |a: &At| a.ctx(0, |c| d["dlss_fg_through"].restart_when.as_ref().is_some_and(|e| e.eval(c).truth()));
+    a.s.fg_through = THROUGH_HIDDEN;
+    assert!(hidden(&a), "nothing to choose: hidden");
+    a.s.fg_through = THROUGH_CHOICE;
+    assert!(!hidden(&a) && locked(&a).is_none(), "the player's choice");
+    assert_eq!(a.hint(&d, "dlss_fg_through", 0), None, "the choice's own line");
+    assert_eq!(a.text(&d, "dlss_fg_through", 0), None, "the choice's own name");
+    a.s.fg_bits = THROUGH_RESTART;
+    assert!(restarts(&a), "its own restart");
+    assert!(key(a.hint(&d, "dlss_fg_through", 1)).starts_with("After a restart, NVIDIA's NGX"));
+    assert!(key(a.hint(&d, "dlss_fg_through", 0)).starts_with("After a restart, NVIDIA Streamline"));
+    a.s.fg_bits = STREAMLINE_RESTART;
+    assert!(!restarts(&a), "the Frame generation by row's restart is that row's");
+    assert!(
+        key(a.hint(&d, "dlss_fg_through", 0)).starts_with("After a restart, NVIDIA Streamline"),
+        "but said here too"
+    );
+    a.s.fg_bits = 0;
+    a.s.fg_unavailable = 3;
+    assert!(key(a.hint(&d, "dlss_fg_through", 1)).starts_with("DLSS FG is unavailable through NGX"));
+    a.s.fg_unavailable = 0;
+    a.s.fg_through = THROUGH_SWITCH;
+    assert_eq!(a.text(&d, "dlss_fg_through", 0), Some(t("NGX")), "RX_VK_DLSSG=0: NGX whatever is saved");
+    assert_eq!(key(locked(&a)), "%s is set: it chooses for this run.");
+    a.s.fg_through = THROUGH_AUTO;
+    assert!(key(locked(&a)).starts_with("NVIDIA Streamline makes a Fixed multiplier's frames only"));
+    a.s.fg_through = THROUGH_UPSCALER;
+    assert!(key(locked(&a)).starts_with("With this Upscaler NVIDIA's NGX"));
+    assert_eq!(locked(&a), a.hint(&d, "dlss_fg_through", 0), "the lock's reason is its line");
+}
+
 #[test]
 fn reflex_under_streamline_says_it_is_kept_on_and_its_limit_while_frames_are_made() {
     let d = declared();
@@ -431,6 +477,7 @@ fn dlss5s_rows_hide_lock_and_show_their_preset_from_the_data() {
 const UNTRANSLATED: &[&str] = &[
     "%s between each two of the game's.",
     "DLSS FG (Streamline)",
+    "NGX", // (the DLSS FG through row's value under RX_VK_DLSSG=0: NVIDIA's name, as its option)
     "CNN (E)",
     "Preset %c (RX_VK_DLSS_PRESET)",
     "On: DLAA smooths the 3D before the game's bloom and tone map, so the glow is made from a smooth picture.",

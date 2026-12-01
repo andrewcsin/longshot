@@ -183,7 +183,8 @@ typedef struct LsRendererStatus {
     uint8_t fg_bits;          /* LS_FG_*: NVIDIA Streamline and the restarts of the Frame generation rows */
     uint8_t fg_running;       /* Frame generation as it runs now (vk_framegen.cpp framegen_running): the row's value, or the
                                  start's while a change waits for a restart */
-    uint8_t reserved4;
+    uint8_t fg_through;       /* what the DLSS FG through row shows: gpu/vk/dlssg_rules.h ThroughRow (0 hidden, 1 RX_VK_DLSSG=0,
+                                 2 Frame generation's Auto, 3 an Upscaler Streamline is not started with, 4 the choice) */
 } LsRendererStatus;
 /* (LsRendererStatus.fg_bits) */
 enum {
@@ -194,6 +195,8 @@ enum {
                                            (dlssg_upscaler_keeps_out) */
     LS_FG_WAITS_RESTART = 1u << 3,      /* Frame generation's change waits for a restart: the replay's queue's global
                                            priority follows it (vk_main.cpp create_device, menu_row_takes_restart) */
+    LS_FG_THROUGH_RESTART = 1u << 4,    /* the DLSS FG through row alone takes a restart (dlssg_through_restart): its own
+                                           restart, which LS_FG_STREAMLINE_RESTART then leaves out */
 };
 /* (LsRendererStatus.row_bits) */
 enum {

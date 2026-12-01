@@ -92,6 +92,8 @@ pub fn callbacks() -> Vec<EngineCallback> {
         rust("jitter.viewRowX", on_jitter_view_row_x),
         rust("jitter.viewRowY", on_jitter_view_row_y),
         rust("foliage.impostorFlags", on_foliage_impostor_flags),
+        rust("pool.descFlags", on_pool_desc_flags),
+        rust("pool.eventFlags", on_pool_event_flags),
     ];
     v.extend(features());
     v
@@ -168,6 +170,8 @@ fn features() -> Vec<EngineCallback> {
     }
     // ---- the Havok cloth on host kernels (HOS_NATIVE_CLOTH: none when it is 0; check mode's compares with it) ----
     v.extend(cloth::callbacks().into_iter().map(|(site, f)| rust(site, f)));
+    // ---- the software occlusion rasterizer on host code (HOS_NATIVE_OCC_RASTER: none when it is 0) ----
+    v.extend(occ_raster::callbacks().into_iter().map(|(site, f)| rust(site, f)));
     v
 }
 
@@ -337,6 +341,25 @@ fn on_foliage_impostor_flags(cx: &mut SiteCx<'_, '_>) -> i32 {
     0
 }
 
+/// Whether the two pools' flags are the PC's (`HOS_POOL_FLAGS_SITES`, on unless 0; read once).
+fn pool_flags_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::fixes::high_fps::switch_on_or("HOS_POOL_FLAGS_SITES", true))
+}
+
+/// `pool.descFlags` (replaces `mov w1, #0x22` in f_80966440, #2902): the unmapped descriptor pool is CPU_NO_ACCESS
+/// (0x21) on PC, nothing on the CPU reads or writes it.
+fn on_pool_desc_flags(cx: &mut SiteCx<'_, '_>) -> i32 {
+    cx.guest().set_x(1, if pool_flags_on() { 0x21 } else { 0x22 });
+    0
+}
+
+/// `pool.eventFlags` (replaces `mov w1, #0x12` in f_80f69040, #2902): the 4 KB NVNevent pool is CPU_NO_ACCESS (0x11).
+fn on_pool_event_flags(cx: &mut SiteCx<'_, '_>) -> i32 {
+    cx.guest().set_x(1, if pool_flags_on() { 0x11 } else { 0x12 });
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,6 +376,17 @@ mod tests {
     fn run_site(name: &str, regs: &mut guest::Ctx) -> i32 {
         let callback = callbacks().into_iter().find(|cb| cb.site == name);
         callback.as_ref().zip(SiteId::by_name(name)).map_or(0, |(cb, site)| cb.handler.run_for_test(site, regs))
+    }
+
+    #[test]
+    fn the_unmapped_pools_are_cpu_no_access() {
+        // (#2902: the replaced mov's value; HOS_POOL_FLAGS_SITES unset here, so on)
+        for (site, flags) in [("pool.descFlags", 0x21), ("pool.eventFlags", 0x11)] {
+            let mut regs = guest::Ctx::zeroed();
+            regs.x[1] = 0xdead;
+            assert_eq!(run_site(site, &mut regs), 0);
+            assert_eq!(regs.x[1], flags, "{site}");
+        }
     }
 
     #[test]

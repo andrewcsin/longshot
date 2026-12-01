@@ -134,8 +134,8 @@ function loadKept(): Kept {
 // (Y and X, or F3 and F4, while the window is open: the next choice of what is shown, and the rewards row)
 let onShowKey: (() => void) | null = null;
 let onRewardKey: (() => void) | null = null;
-action("show").pressed.on(() => onShowKey?.());
-action("rewards").pressed.on(() => onRewardKey?.());
+action("progress_show").pressed.on(() => onShowKey?.());
+action("progress_rewards").pressed.on(() => onRewardKey?.());
 
 function Glyph({ label }: { label: string }): UiNode {
   return <Box style={s.glyph}><Text style={s.glyphText}>{label}</Text></Box>;
@@ -157,7 +157,7 @@ function Progress({ onClose }: { onClose: () => void }): UiNode {
     void loaded.then((x) => setC(x));
   }, []);
   return (
-    <Window title={t("Done and left")} width={1520} height={880} closeOn="open" onClose={onClose}>
+    <Window title={t("Done and left")} width={1520} height={880} closeOn="progress_open" onClose={onClose}>
       <Box style={s.page}>
         {c ? <Atlas c={c} />
           : <Text style={brokenWhy() ? s.danger : s.muted}>{brokenWhy() ? t("The catalogue cannot be read: {why}", { why: brokenWhy() }) : "…"}</Text>}
@@ -358,4 +358,4 @@ export function toggleWindow(): void {
   else
     win = mount(<Progress onClose={closeWindow} />, { open: true, focus: true });
 }
-action("open").pressed.on(toggleWindow);
+action("progress_open").pressed.on(toggleWindow);

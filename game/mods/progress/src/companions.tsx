@@ -149,8 +149,8 @@ let cornerWasAlways = false;
 const CORNER_AFTER = 3;
 
 function tick(c: Catalogue): void {
-  const cornerMode = Number(settings.get("corner"));
-  const marksOn = settings.get("marks") === true;
+  const cornerMode = Number(settings.get("progress_corner"));
+  const marksOn = settings.get("progress_marks") === true;
   const g = state();
   inPlay = g.mode === "play" ? inPlay + 1 : 0;
   if (corner?.isMounted && (g.mode === "title" || (cornerMode !== CORNER_ALWAYS && cornerWasAlways))) {

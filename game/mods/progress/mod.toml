@@ -15,7 +15,7 @@ system = { enabled = "always", required = false }
 builds = ["*"]
 
 [[settings]]
-id = "open"
+id = "progress_open"
 type = "keybind"
 label = "Open the Progress window"
 default = "F2"
@@ -23,7 +23,7 @@ pad = "plus+b"
 help = "Opens what the save being played has done and what is left, area by area; Esc, B or its close box closes it."
 
 [[settings]]
-id = "show"
+id = "progress_show"
 type = "keybind"
 label = "Progress: what is shown"
 default = "F3"
@@ -31,7 +31,7 @@ pad = "y"
 help = "In the Progress window: feasible now, what is left, or all of the game."
 
 [[settings]]
-id = "rewards"
+id = "progress_rewards"
 type = "keybind"
 label = "Progress: rewards shown"
 default = "F4"
@@ -39,16 +39,18 @@ pad = "x"
 help = "In the Progress window: opens the row that switches each kind of reward on or off."
 
 [[settings]]
-id = "corner"
+id = "progress_corner"
 type = "choice"
 label = "Progress: corner panel"
 options = ["Off", "On entering an area", "Always"]
+place = { tab = "gameplay", order = 520, before = "bug_report" }
 default = 1
 help = "A panel at the right while you play: what is feasible in the area you are in, and the story's next step."
 
 [[settings]]
-id = "marks"
+id = "progress_marks"
 type = "toggle"
 label = "Progress: marks in the world"
+place = { tab = "gameplay", order = 521, before = "bug_report" }
 default = true
 help = "A mark over the chests, Pieces of Heart and Gold Skulltulas you can get now, near you, hidden behind walls."

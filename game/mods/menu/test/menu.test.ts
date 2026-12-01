@@ -406,7 +406,8 @@ const PLACED: Record<string, readonly string[]> = {
     "menu_size", "compact_menu",
     "menu_theme",
     "game_speed", "game_language", "menu_language", "> discord_settings", "pause_in_background", "field_of_view",
-    "text_speed", "text_size", "skip_title_screen", "area_name_banner", "skip_opening", "bug_report", "restart",
+    "text_speed", "text_size", "skip_title_screen", "area_name_banner", "progress_corner",
+    "progress_marks", "skip_opening", "bug_report", "restart",
     "quit",
   ],
   controls: [

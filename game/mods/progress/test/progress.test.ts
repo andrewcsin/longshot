@@ -161,7 +161,7 @@ export default {
     await drawn(game);
     assert.ok(/Gerudo Valley[\s\S]*feasible/.test(game.ui.text()), "the corner panel on entering the area: " + game.ui.text().slice(0, 300));
     // (the corner panel off: it names the same lines, so the window alone answers what follows)
-    game.setSetting("corner", 0);
+    game.setSetting("progress_corner", 0);
     await game.frames(90);
     assert.ok(!game.ui.text().includes("feasible"), "the corner panel gone with its setting off");
     await pressKey(game);

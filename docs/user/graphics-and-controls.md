@@ -157,6 +157,8 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Text size | Original, 110%, 125%, 150%, 175% (dialogue, Navi and signs) | Original |
 | | Skip title screen | Off, On (after a restart) | Off |
 | | Area name banner | Off, On (the place's name at the top of the screen for a few seconds as you enter a new area) | Off |
+| | Progress: corner panel | Off, On entering an area, Always (at the right while you play: what is feasible in the area you are in, and the story's next step) | On entering an area |
+| | Progress: marks in the world | Off, On (a mark over the chests, Pieces of Heart and Gold Skulltulas you can get now, near you) | On |
 | | Skip opening | Off, On (skips the new-game opening: the story movie and Navi waking Link; later cutscenes and the title screen stay) | Off |
 | | Bug report | Saves a report into a new folder in `bug-reports` | |
 | Controls | Controls | Opens the Controls page | |

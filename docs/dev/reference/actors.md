@@ -212,6 +212,73 @@ Runs (2026-11-30): a rolling rock of Kokiri Forest held for 2 s kept its place e
 go; Navi held for 2 s was drawn in the same place and the same wing pose in two screenshots a second apart, and flew
 on when let go.
 
+## Animations
+
+`actors.animation`, `faceNames`, `play`, `expression`, `stopAnimation`, `setAnimRate`, `clearAnimRate`, `setAnimVar`,
+`setAnimationRules` and the `animated` event work on an actor's **animation controller**. What was read (`layout/anim.rs`),
+with the code index, a write-watch and a function-hit trace, then run:
+
+- **The controller** is reached from the actor's components: the animation sequence component (+0x40), its info object
+  (+0x18), and that one's current controller (+0x18). The info object is a registry of controllers (a count and an array);
+  the game searches them last to first for a state's name and makes the one that has it current. A controller holds its
+  slots (a count, and 72-byte records whose first word is the slot object). A slot object holds the playing state's name
+  (a pointer to NUL-ended text), its speed (f32), its cross-fade in game frames (f32) and a flag whose bit 0 locks it (a
+  play or a removal is refused). Link's controller has nine slots and Navi's two; the stable names (`body` 0, `face` 4,
+  `voice` 6, `mask` 8) are Link's, seen by reading the names change in a run.
+- **The names.** A controller names a state graph (+0x48): a resource whose states, sorted, are looked up by a binary
+  search of `strcmp` over their names (real strings in the resource's pool, not hashes). A simple graph (one class) holds
+  its states' records in a blob; a composite graph (another class) holds several simple ones. Any state of a slot's graph
+  plays on that slot: no state says which layer it is for, so `faceNames` is the states whose names begin `Face`, the
+  game's data's own convention, and `expression` plays one on the face slot. The registry's controllers' graphs together
+  are the actor's set. A name the lookup does not find does nothing through the registry; on the direct path it empties the
+  slot's state and name before the play fails, so the API checks a name against the list first.
+- **The play.** One function every animation node and the NPC face code reaches (37 callers) takes the controller, a
+  pointer to a pointer to the name, the slot, an interpolation type, a start offset, a cross-fade and three flags, and
+  answers whether it played. The site `actors.animPlay` is an engine site at its entry (`can_return`: a non-zero answer
+  returns at once, with x0 0, the game's own refusal): the callback ([`game_core::anim::on_play`]) does nothing but one
+  relaxed load while no mod listens (`animated`) or rules. With either, it reads the name, notes the play in a ring the main
+  thread takes at the acquire phase (the damage notes' sequence lock), and applies the first rule that matches: a cancel,
+  or another name, cross-fade or speed. The request function above it (a 48-byte record: the actor, the name's text, the
+  slot, a speed, two floats, three bytes, the owning node, which may be null) is what `play` calls, from the actor's own
+  update.
+- **Where asks are made.** `play`, `setAnimVar` and `stopAnimation` are queued on the main thread and published as the
+  table `actors.animOps`; the inline rule `actors.animate` (the `actor_animate` template, at the entry of the actor's update,
+  with `actors.write` and `actors.bind`) takes each once by a compare-and-swap and makes the call on the thread about to
+  update the actor, with the record on the stack below the caller's. An ask not taken in four frames is dropped.
+- **The speed.** The player's step resets his slots 0 to 4 to a speed of 1 when it is 0.1 or more, at the start of his
+  update; no other actor is reset, and slots 5 and up never are. The controller's advance, later in the same update, steps
+  each slot's time by its speed. The inline rule `actors.animAdvance` (`anim_advance`, at the advance's entry) writes the
+  held speeds there from the table `actors.animRates`; clearing writes 1 for four frames more, so a speed no one puts
+  back is put back.
+- **Variables.** The controller's variables are an object (+0x40) with three setters by name (integer, float, boolean),
+  each answering 1 when the variable exists; the name is the real string, not a hash. The game sets its own constantly,
+  the face's emotion on events.
+- **Stopping.** The removal function clears a slot's state and name with a cross-fade (a negative cross-fade is the
+  frame's step) and refuses a locked slot.
+
+Runs (2026-12-01, `dev.py game-tests` of a probe mod, headless from `kokiri-start`; the list is what the reader gave):
+
+- **Reads.** `animation(link)` read nine slots (body 0 `Wait`, face 4 `Wait` before any face, voice 6 and mask 8 with
+  their own); Navi two, a Deku Baba three, a rupee one. The names of Link's graph (119 first words of state records, sorted,
+  then records of another size) include four `Face` states; a state record's word at +48 names the state it goes on to,
+  which is how `Wait`, the default face and the lock-on face were found (not in the records' first words). Whether the list
+  holds every state is not confirmed. The layer list behind the header's +0x6c is not the slots' (Navi's has twelve names
+  for two slots): not used.
+- **The hook.** `animated` told the plays the game asked (slot 4, the default face, cross-fade none, speed 1, no flags) and
+  those a mod asked; Link idle makes none for ten seconds.
+- **A play.** `expression` and `play` through the request made the slot hold the asked state at once (read on the same thread
+  after the call), and the game's behaviour replaced it within the same update: Link's body went back to `Wait`, his face to
+  its default. With a rule cancelling the face slot's plays, an asked face stayed 40 frames until the rule was cleared, then
+  the default came back.
+- **A rule.** A rule on the face slot's `FaceDefault` with `replace` turned the game's own play after a stop into another
+  face (`changed`, held 10 frames); a cancel held the face; a mod's own play passed the rule.
+- **A stop.** The removal cleared a face to the empty state at once; with the game's plays cancelled it stayed so.
+- **A speed.** The held speed read back exactly (0.05, 0.5, 3, as the controller held them when read: the earlier note's 0.05 reading back 0 was not seen). Link's bones stood exactly still over 480 frames at speed 0, moved faster at 2
+  and slower at 0.25 than at 1; the idle animation has variants of its own, so the sums of motion over windows are not a
+  proportion: a controlled time-warp comparison was not made.
+- **A variable.** `setAnimVar` of an integer the game's data does not have was refused by the game (the setter answered 0): the
+  call and the answer are confirmed, an effect on a face or a body is not.
+
 ## Spawning
 
 `actors.spawn`, `actors.remove` and `actors.despawn` use the spawner taken from
@@ -301,3 +368,6 @@ least 0; 0 and a negative amount are the game's):
 - Life at spawn: a ruled maximum on a new enemy, and Link left as he is.
 - Posing: `set` on several models; which of the game's passes turn a bone after the pose; the two callback methods (not seen run); an actor posed and then held drawn in its pose.
 - Holding still: an enemy held mid-attack, and its hit boxes and sound while held.
+- Animations: the full name list (whether a state is left out of the records read), a speed against a fixed animation
+  (the time-warp comparison), a variable the game's data has, Navi's and an enemy's `play` and `expression`, the rules over an
+  enemy's own plays, a stop of a body slot.

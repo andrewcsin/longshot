@@ -141,6 +141,22 @@ const CASES: &[Case] = &[
         answers: None,
     },
     Case {
+        rule: Rule::ActorAnimate,
+        value: "actors.animOps",
+        args: &["x0:ptr:actor"],
+        function: "hos_actor_animate",
+        passes: &["x0"],
+        answers: None,
+    },
+    Case {
+        rule: Rule::AnimAdvance,
+        value: "actors.animRates",
+        args: &["x0:ptr:controller"],
+        function: "hos_anim_advance",
+        passes: &["x0"],
+        answers: None,
+    },
+    Case {
         rule: Rule::QueryAnswer,
         value: "actors.answers.isDead",
         args: &["x0:ptr:node", "w21:u32:answer"],

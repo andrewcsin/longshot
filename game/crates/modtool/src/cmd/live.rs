@@ -1492,6 +1492,10 @@ mod windows_tests {
     #[test]
     fn a_staged_link_is_not_taken() {
         let s = Scratch::new("live-take-win");
+        let to = s.path().join("out.png");
+        let plain = s.write("plain.png", "\u{89}PNG");
+        assert!(super::take_shot(&plain, &to).is_ok() && !plain.exists(), "a plain file is taken");
+        std::fs::remove_file(&to).unwrap();
         let secret = s.write("secret.png", "mine");
         let link = s.path().join("link.png");
         if let Err(e) = std::os::windows::fs::symlink_file(&secret, &link) {
@@ -1499,10 +1503,7 @@ mod windows_tests {
             eprintln!("skipped: no symbolic link can be made here: {e}");
             return;
         }
-        let to = s.path().join("out.png");
         assert!(super::take_shot(&link, &to).is_err());
         assert!(!to.exists() && secret.exists(), "nothing taken through the link, its target kept");
-        let plain = s.write("plain.png", "\u{89}PNG");
-        assert!(super::take_shot(&plain, &to).is_ok() && !plain.exists(), "a plain file is taken");
     }
 }

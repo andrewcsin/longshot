@@ -965,6 +965,26 @@ int hos_binding_is_default(int button) {
     return is_default;
 }
 
+/* One control's inputs back to its defaults (the Controls grid's Reset on its row: game/crates/host-sys bindings.rs
+   reset), each slot set as an edit sets it (bind_one: an input another control holds moves as a rebind moves it). */
+void hos_binding_reset(int button) {
+    if (button < 0 || button >= HOS_KEY_N) return;
+    binds_load();
+    AcquireSRWLockExclusive(&input_bind_lock);
+    const int flags = button == HOS_SW_B && sprint_on ? sprint_auto_valid((int)sprint_auto) : 0;
+    int primary, first, second;
+    AcquireSRWLockShared(&pad_bind_lock);
+    binding_defaults(button, flags, &primary, &first, &second);
+    ReleaseSRWLockShared(&pad_bind_lock);
+    if (has_pad(button)) {
+        bind_one(HOS_BIND_PAD, button, 1, -1);
+        bind_one(HOS_BIND_PAD, button, 0, primary);
+    }
+    bind_one(HOS_BIND_KEY, button, 0, first);
+    bind_one(HOS_BIND_KEY, button, 1, second);
+    ReleaseSRWLockExclusive(&input_bind_lock);
+}
+
 /* The shortcut owns its physical inputs. Keep the other assignments so clearing the shortcut restores them.
    Call with pad_bind_lock held. */
 static uint64_t hud_pad_mask(void) {

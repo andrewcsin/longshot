@@ -353,6 +353,12 @@ impl Services {
         self.perms.borrow().holds_p(id.as_str(), p)
     }
 
+    /// Whether an event or a filter of `p` reaches what the mod subscribed to ([`crate::perms::Perms::delivers`]).
+    #[must_use]
+    pub fn delivers(&self, id: &ModId, p: Permission) -> bool {
+        self.perms.borrow().delivers(id.as_str(), p)
+    }
+
     /// A mod starts with these grants: its storage opened (granted `storage`), its settings' store, a system mod's
     /// settings that were the engine's taken once.
     pub fn mod_starting(&mut self, main: &MainThread, id: &ModId, m: &Arc<ModManifest>, grants: &Grants, system: bool) {

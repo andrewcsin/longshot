@@ -244,6 +244,9 @@ pub(crate) struct ModState {
     /// The call being made is not counted in the frame (a first UI flush): no frame cut, its time not the frame's.
     pub uncounted: Cell<bool>,
     pub ts_ns: Cell<i64>,
+    /// The work no budget counts ([`ModState::deadline_push`]: a TypeScript or shader compile), all told: CPU and wall
+    /// ns. A call's own leaves it out of its time.
+    excused: Cell<(i64, i64)>,
     /// CPU the API's own code spent on this thread in this mod's calls, all told (`bind::run_thunk`): the budget's, and
     /// counted apart for the stats.
     api_cpu_ns: Cell<i64>,
@@ -335,6 +338,7 @@ impl ModState {
             depth: Cell::new(0),
             uncounted: Cell::new(false),
             ts_ns: Cell::new(0),
+            excused: Cell::new((0, 0)),
             api_cpu_ns: Cell::new(0),
             script_cpu_ns: Cell::new(0),
             paged_at: Cell::new(0),
@@ -441,11 +445,18 @@ impl ModState {
 
     /// The running call's deadlines moved on by a compile no budget counts: `cpu_ns` of CPU and `wall_ns` waited.
     pub fn deadline_push(&self, cpu_ns: i64, wall_ns: i64) {
+        let (c, w) = self.excused.get();
+        self.excused.set((c.saturating_add(cpu_ns.max(0)), w.saturating_add(wall_ns.max(0))));
         let d = self.deadlines.get();
         if d.set() {
             self.deadlines.set(Deadlines { cpu: d.cpu + cpu_ns, wall: d.wall + wall_ns });
             self.watch.add_watch_at(wall_ns);
         }
+    }
+
+    /// The CPU of the work no budget counts so far, all told ([`Self::deadline_push`]).
+    pub fn excused_cpu_ns(&self) -> i64 {
+        self.excused.get().0
     }
 
     /// The CPU the API's own code spent in this mod's calls so far, all told.
@@ -655,6 +666,7 @@ impl ModState {
             self.outer_t0.set(t0);
         }
         let k0 = u0.cpu_ns;
+        let excused0 = self.excused.get();
         let w0 = now_ns();
         let saved = self.deadline_in_at(budget_ns, t0, w0);
         let wall_cap = self.deadlines.get().wall - w0;
@@ -698,13 +710,15 @@ impl ModState {
         // What a service does off this thread is on no budget, nor is the kernel's time for this one (page faults,
         // zram): that is shown, never counted. The script's own, apart, for the API calls' accounting)
         let u1 = host_sys::time::thread_usage();
-        let took = u1.user_ns - t0;
         let k1 = u1.cpu_ns;
-        let kernel = (k1 - k0 - took).max(0);
+        let kernel = (k1 - k0 - (u1.user_ns - t0)).max(0);
+        // (a compile no budget counts, deadline_push's, left out: of the call's time, the frame's and its cost)
+        let excused = self.excused.get();
+        let took = (u1.user_ns - t0 - (excused.0 - excused0.0)).max(0);
         let own = (took - (self.api_cpu_ns.get() - api0) - (self.script_cpu_ns.get() - script0)).max(0);
         self.script_cpu_ns.set(self.script_cpu_ns.get().saturating_add(own));
         let w1 = now_ns();
-        let wall = w1 - w0;
+        let wall = (w1 - w0 - (excused.1 - excused0.1)).max(0);
         self.depth.set(self.depth.get() - 1);
         let timed_out = self.interrupted.get() != Interrupt::No;
         self.deadline_restore_at(saved, u1.user_ns, w1);
@@ -1503,6 +1517,36 @@ mod tests {
         let e = m.last_error.borrow().clone();
         assert!(e.contains("over the 5 ms a callback may"), "{e}");
         assert_eq!(m.api_cpu_ns(), 20_000_000, "counted apart for the stats");
+        m.destroy();
+    }
+
+    /// Work no budget counts (`deadline_push`, `CallHost::uncounted`'s: `gfx.effect`'s first shader compile, 50-75 ms)
+    /// is left out of the call's time, the frame's and the cost's: the call that made it does not fault (it did: the
+    /// deadline moved on, but the time after the call still counted the compile).
+    #[test]
+    fn work_no_budget_counts_is_not_the_calls() {
+        let (m, r) = with_entry("");
+        assert_eq!(r, Ok(()));
+        let weak = Rc::downgrade(&m);
+        let f = clock_fn(&m, move || {
+            host_sys::fake::spend_user(60_000_000);
+            if let Some(m) = weak.upgrade() {
+                m.deadline_push(60_000_000, 0);
+            }
+        });
+        assert!(call_with(&m, "(function (f) { f(); })", f), "{}", m.last_error.borrow());
+        assert_eq!(m.faults_total.get(), 0, "{}", m.last_error.borrow());
+        assert!(m.frame_ns.get() < CALLBACK_NS && m.cost.borrow().cpu_ns < CALLBACK_NS, "not the frame's");
+        // (the rest is counted: 6 ms of the call's own beside it still faults)
+        let weak = Rc::downgrade(&m);
+        let g = clock_fn(&m, move || {
+            host_sys::fake::spend_user(66_000_000);
+            if let Some(m) = weak.upgrade() {
+                m.deadline_push(60_000_000, 0);
+            }
+        });
+        assert!(!call_with(&m, "(function (f) { f(); })", g));
+        assert!(m.last_error.borrow().contains("over the 5 ms a callback may"), "{}", m.last_error.borrow());
         m.destroy();
     }
 

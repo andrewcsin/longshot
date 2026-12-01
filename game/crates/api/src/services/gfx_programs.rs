@@ -482,7 +482,8 @@ impl GfxProgramsApi for Services {
         }
         let main = cx.main()?;
         let o = options.to_value()?;
-        self.program_after_draw(main, cx.mod_id, program, &o, ShaderFiles::Folder)
+        let id = cx.mod_id.clone();
+        self.compiles_uncounted(cx, || self.program_after_draw(main, &id, program, &o, ShaderFiles::Folder))
     }
 
     fn blend_history(&self, cx: &mut CallCx<'_>, program: &str, options: &Json) -> ApiResult<Handle> {

@@ -97,6 +97,61 @@ fn the_fake_games_time_is_its_frames_dt() {
     assert_eq!(status_of(&run_dir(&s, None), "time").status, Status::Passed);
 }
 
+/// `game.press` and `game.hold` hold their buttons through the runner's pad filter, whose draft is sealed: a replay's
+/// name (`"A"`) is taken as the PadButton (it threw "object is not extensible" in the filter, every frame), and a name
+/// that is no button throws at the call. The mod holds no `input.*`: the filter alone has the controller read.
+#[test]
+fn a_press_reaches_the_game_through_the_runner_s_pad_filter() {
+    let s = a_mod(
+        "press",
+        "",
+        r#"export default {
+  "press": async (game, assert) => {
+    game.enterMap("test-field");
+    game.input.setPad({});
+    await game.frames(1);
+    game.hold("A", 3);
+    await game.frames(2);
+    assert.equal(game.input.gameReads.buttons.a, true, JSON.stringify(game.input.gameReads));
+    await game.press("dpadLeft", 2);
+    assert.equal(game.input.gameReads.buttons.a, false);
+    assert.throws(() => game.hold("start"), /"start" is no button/);
+    await game.frames(2);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "press");
+    assert_eq!(t.status, Status::Passed, "{t:?}");
+}
+
+/// A test's own code holds the mod's grants, no more (it held the runner's alone: not the mod's `ui.hud`, and
+/// `items.grant` the mod never declared); the runner's setup API holds its own beside them for its calls.
+#[test]
+fn a_test_holds_the_mod_s_grants_and_the_setup_api_its_own() {
+    let s = a_mod(
+        "grants",
+        "",
+        r#"import permissions from "longshot/permissions";
+import items from "longshot/items";
+export default {
+  "grants": async (game, assert) => {
+    await game.frames(1);
+    assert.equal(permissions.has("ui.hud"), true, "the mod's");
+    assert.equal(permissions.has("state.read"), true, "the mod's");
+    assert.equal(permissions.has("items.grant"), false, "the runner's alone");
+    assert.throws(() => items.grant("bombs", { count: 1 }), /items\.grant/);
+    game.input.setPad({});
+    await game.press("b", 2);   // (the setup's pad filter: the runner's input.write)
+    assert.equal(permissions.has("input.write"), false, "the setup's, given back after its call");
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "grants");
+    assert_eq!(t.status, Status::Passed, "{t:?}");
+}
+
 #[test]
 fn the_filter_keeps_the_tests_whose_name_holds_it() {
     let s = a_mod(

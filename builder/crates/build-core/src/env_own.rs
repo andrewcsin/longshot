@@ -28,7 +28,7 @@ pub const PATH_TAILS: [&str; 7] = ["_FILE", "_DIR", "_DIRS", "_PATH", "_STORE", 
 
 /// The switches whose value is a file or a folder under a name that does not say so, or that press buttons and
 /// menu keys on a timer (a shared file erased a save from the file select).
-pub const PATH_BY_NAME: [&str; 32] = [
+pub const PATH_BY_NAME: [&str; 33] = [
     "HOS_AUDIO_DUMP",
     "HOS_AUDIO_WB_DUMP",
     "HOS_SHADER_DUMP",
@@ -40,6 +40,7 @@ pub const PATH_BY_NAME: [&str; 32] = [
     "HOS_CHAIN",
     "HOS_WATCH",
     "HOS_CRASH_TEST",
+    "HOS_MOD_TESTS",
     "HOS_MOD_TESTS_OUT",
     "HOS_PRESENT_TRACE",
     "LONGSHOT_BUILDER_HOME",

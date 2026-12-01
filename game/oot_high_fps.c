@@ -1,8 +1,8 @@
 /* (longshot) The sound manager's job at 60 Hz, the physics solver's steps rounded up, a horse's jump blend, a moving
-   floor's carry, a song playback's note flag once a note, the target of Link's driven body and a jump's takeoff, under a
-   Frame rate cap above 60, the cloth's time below 60 fps and its solves above 60: the lifted f_80435300, f_83373400,
+   floor's carry, a song playback's note flag once a note, the target of Link's driven body, a jump's takeoff and Navi's turn,
+   under a Frame rate cap above 60, the cloth's time below 60 fps and its solves above 60: the lifted f_80435300, f_83373400,
    f_838ceb80, f_838cfc10, f_82c59eb0, f_80159dc0, f_8015d490, f_838baa40, f_81b3aa48, f_81b47080, f_832b2af0, f_832b2dc0,
-   f_804f5030 and f_80b97d10 call these
+   f_804f5030, f_80b97d10 and f_808b5ff0 call these
    (hook sites, game/sites/sites.toml through game/oot_sites.c; game/oot_tools.c gives Link's
    body);
    game/oot_high_fps.h has why and the logic.
@@ -331,4 +331,34 @@ int hos_oot_cloth_solve(uint32_t step_bits) {
     if (solved >= 0)
         hos_log("oot: cloth solved %lld of the last 600 solve jobs (step %.3f, HOS_FPS_CLOTH_60; %lld jobs)", solved, step, calls);
     return solve;
+}
+
+/* f_808b5ff0, after Navi's level heading is turned by this frame's part and before it is projected onto her up vector's plane:
+   heading and up the bits of s0-s2 and s8-s10, slot the guest address of the pointer to the game's time object (its +0x10 the
+   frame's step). Above a cap of 60, 1 with the heading oot_navi_heading gives in out (bits); 0 where the game's own is used.
+   HOS_FPS_NAVI=0 (or off, false, no): always 0 */
+int hos_oot_navi_turn_heading(const uint32_t heading_bits[3], const uint32_t up_bits[3], uint64_t slot, uint32_t out_bits[3]) {
+    static int on = -1;   /* (read by the game's threads) */
+    int v = __atomic_load_n(&on, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char *e = getenv("HOS_FPS_NAVI");
+        v = !(e && *e && env_value_off(e));
+        __atomic_store_n(&on, v, __ATOMIC_RELAXED);
+    }
+    if (!v || !timed() || !hos_guest_range(slot, 8)) return 0;
+    const uint64_t time_object = G64(slot);
+    const uint64_t time = time_object && hos_guest_range(time_object, 8) ? G64(time_object) : 0;
+    const float step = time && hos_guest_range(time + 0x10, 4) ? oot_bits_float(*(const uint32_t *)GP(time + 0x10)) : 0.0f;
+    float heading[3], up[3], out[3];
+    for (int i = 0; i < 3; i++) heading[i] = oot_bits_float(heading_bits[i]), up[i] = oot_bits_float(up_bits[i]);
+    if (!oot_navi_heading(heading, up, step, 1, out)) return 0;
+    for (int i = 0; i < 3; i++) out_bits[i] = oot_float_bits(out[i]);
+    if (fps_log()) {
+        static volatile LONG64 turns;
+        const LONG64 n = InterlockedIncrement64(&turns);
+        if (n % 600 == 1)
+            hos_log("oot: Navi's turn: heading (%.3f, %.3f, %.3f) -> (%.3f, %.3f, %.3f), up (%.3f, %.3f, %.3f), step %.3f (%lld turns)",
+                    heading[0], heading[1], heading[2], out[0], out[1], out[2], up[0], up[1], up[2], step, (long long)n);
+    }
+    return 1;
 }

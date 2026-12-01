@@ -320,3 +320,36 @@ static inline int oot_song_cue(OotSongCue *s, int set, long long runs, int timed
     s->runs = runs;
     return set && !again;
 }
+
+/* Navi's turn (f_808b5ff0, the work of her rotation module): each frame the game turns her level heading toward its target by
+   the frame's step, then makes her rotation from it and her up vector, banked while she turns: right = up x heading, forward
+   = right x up. The second cross projects the heading onto up's plane, which swings it to the side a fixed angle a frame
+   whatever the step (2.4 degrees in the orientation she was seen stuck in). At 60 fps the turn outweighs the swing; above 60
+   (from about 144 or 180 fps, by the bank) the turn, scaled by the step, no longer does, she never comes within the 5 degrees
+   that end it, and an event that waits for her runs to its own limit of 360 sixtieths: a signpost's text box comes 6 s late,
+   a small chest's award waits (dyst's finding, PR #2809, for mod-api; this is its rule on main).
+   heading: her level heading, already turned by this frame's part; up: her up vector. On a frame shorter than a 60 fps one,
+   out is a heading in up's plane already (so the game's projection keeps it) that has swung by the step's part only, and 1
+   is returned; 0 (out untouched) where the game's own is used: a cap of 60, a step of 1 or more, a heading or an up vector
+   that is not finite, an up vector near the horizontal, no level heading */
+static inline int oot_navi_heading(const float heading[3], const float up[3], float step, int timed, float out[3]) {
+    if (!timed || !(step > 0.0f && step < 1.0f)) return 0;
+    for (int i = 0; i < 3; i++)
+        if (!isfinite(heading[i]) || !isfinite(up[i])) return 0;
+    if (up[1] < 0.1f) return 0;   /* (a plane near the vertical has no heading of its own; Navi's up is a bank from straight up) */
+    const float dot = heading[0] * up[0] + heading[1] * up[1] + heading[2] * up[2];
+    const float swung_x = heading[0] - up[0] * dot, swung_z = heading[2] - up[2] * dot;
+    if (hypotf(heading[0], heading[2]) < 1e-3f || hypotf(swung_x, swung_z) < 1e-3f) return 0;
+    const float pi = 3.14159265358979f;
+    const float from = atan2f(heading[0], heading[2]);
+    float swing = atan2f(swung_x, swung_z) - from;
+    if (swing > pi) swing -= 2.0f * pi;
+    else if (swing < -pi) swing += 2.0f * pi;
+    const float yaw = from + swing * step, sin_yaw = sinf(yaw), cos_yaw = cosf(yaw);
+    const float rise = -(up[0] * sin_yaw + up[2] * cos_yaw) / up[1];   /* (that yaw's direction in up's plane) */
+    const float level = 1.0f / hypotf(rise, 1.0f);
+    out[0] = sin_yaw * level;
+    out[1] = rise * level;
+    out[2] = cos_yaw * level;
+    return 1;
+}

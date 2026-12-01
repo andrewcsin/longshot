@@ -1119,6 +1119,15 @@ shape = "data"
 thread = "worker"
 args = ["x19:ptr:object", "x2:ptr:velocity"]
 
+# Navi's turn above 60 fps (game/oot_high_fps.c, HOS_FPS_NAVI).
+[[site]]
+name = "navi.turnHeading"
+doc = "Navi's level heading has been turned by this frame's part (s0, s1, s2), before it is projected onto her up vector's plane (s8, s9, s10)"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["s0:f32:headingX", "s1:f32:headingY", "s2:f32:headingZ", "s8:f32:upX", "s9:f32:upY", "s10:f32:upZ"]
+
 # The gameplay field of view (game/crates/oot/src/fov.rs).
 [[site]]
 name = "camera.lens"

@@ -1215,6 +1215,19 @@ in = "physics.driveTargetOther"   # (its function, f_804f5030)
 # the driven body's other copy, the second; the first hands Havok a zero velocity)
 point = { from = "physics.driveTargetOther", vcall = 0x190, ordinal = 1, of = 2 }
 
+# Navi's turn above 60 fps (game/oot_high_fps.c, hos_oot_navi_turn_heading; found by dyst, PR #2809 on mod-api). f_808b5ff0,
+# the work of NaviUtilCalcRotationModule, turns her level heading and her up vector (banked while she turns) toward their
+# targets with f_808b7510, by the frame's step, and makes her rotation from them: right = up x heading, forward = right x up.
+# The second cross projects the heading onto up's plane, which swings it to the side once a frame, unscaled. The callback
+# gives the heading in up's plane with the step's part of that swing, so the crosses keep it. Not on the path that takes the
+# target's heading at once (IsImmediately, which jumps past this).
+[[site]]
+name = "navi.turnHeading"
+function = "f_808b5ff0"
+offset = 0x9f8
+signature_offset = 0x9f8
+signature = "385943a8 0a140114 1e2a0823"   # (ldurb w8, [x29, #-0x6c]; and w20, w8, w20; fmul s3, s1, s10)
+
 # The gameplay field of view (game/crates/oot/src/fov.rs): the camera update loads its vertical angle (+0x13c) and then writes the angle
 # and its half-angle's sine, cosine and tangent into sead's perspective projection. After that load the host scales the
 # angle, so the game builds both its rendering and its CPU culling from the chosen one.

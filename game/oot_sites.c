@@ -686,6 +686,20 @@ int hos_site_jump_takeoff_velocity(Ctx *A64_NOESC c) {
     return 0;
 }
 
+int hos_oot_navi_turn_heading(const uint32_t heading_bits[3], const uint32_t up_bits[3], uint64_t slot,
+                              uint32_t out_bits[3]);   /* (game/oot_high_fps.c) */
+
+/* navi.turnHeading (after f_808b5ff0 turns Navi's level heading, s0-s2, before it is projected onto her up vector's plane,
+   s8-s10): s0-s2's low words the host's heading when it gives one, their upper halves kept */
+int hos_site_navi_turn_heading(Ctx *A64_NOESC c) {
+    const uint32_t heading[3] = {(uint32_t)c->vreg[0][0], (uint32_t)c->vreg[1][0], (uint32_t)c->vreg[2][0]};
+    const uint32_t up[3] = {(uint32_t)c->vreg[8][0], (uint32_t)c->vreg[9][0], (uint32_t)c->vreg[10][0]};
+    uint32_t out[3];
+    if (hos_oot_navi_turn_heading(heading, up, OOT_TIME_SLOT, out))
+        for (int i = 0; i < 3; i++) c->vreg[i][0] = out[i];
+    return 0;
+}
+
 void hos_oot_fov(Ctx *c, uint64_t camera);           /* (game/crates/oot/src/fov.rs: the gameplay field of view, in Rust) */
 void hos_oot_shadow(Ctx *c, uint64_t shadow);        /* (game/oot_shadow.c: the sun's shadow resolution) */
 void hos_shadow_fit_basis(Ctx *c, uint64_t cascade); /* (game/oot_shadow_fit.c: steady sun shadows) */

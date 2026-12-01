@@ -236,6 +236,9 @@ HOS_SITE_ENGINE(sprint_stance, "sprint.stance", hos_site_sprint_stance)
 HOS_SITE_ENGINE(jump_takeoffSpeed, "jump.takeoffSpeed", hos_site_jump_takeoff_speed)
 HOS_SITE_ENGINE(jump_takeoffVelocity, "jump.takeoffVelocity", hos_site_jump_takeoff_velocity)
 
+/* Navi's turn above 60 fps: game/oot_sites.c over game/oot_high_fps.c's hos_oot_navi_turn_heading */
+HOS_SITE_ENGINE(navi_turnHeading, "navi.turnHeading", hos_site_navi_turn_heading)
+
 /* Widescreen and ultrawide: game/oot_wide_sites.c over host/hos_main.c's and game/hos_wide_ui.c's values */
 HOS_SITE_ENGINE(wide_outSize, "wide.outSize", hos_site_wide_out_size)
 HOS_SITE_ENGINE(wide_outSizeOther, "wide.outSizeOther", hos_site_wide_out_size)

@@ -33,6 +33,7 @@
 #include "vk_fsr3_inputs.h"   // (AMD FSR 3.1 frame interpolation's depth and motion)
 #include "vk_fsr3fi.h"
 #include "vk_menu.h"
+#include "upscaler_rows.h"
 #include "vk_present_rect.h"
 #include "crt_policy.h"
 #include "vk_gprof.h"
@@ -1445,8 +1446,9 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
         scale.scaled_w = dw, scale.scaled_h = dh;
         to_general(cmd, scale.scaled.image);
     }
+    const bool fsr_scene_sharp = opts.sharpness > 0 && (opts.dlss == upscaler_rows::FSR3 || upscaler_rows::is_fsr4(opts.dlss));
     struct { int mode; float sharp; float x0, x1; int side; int crop[4]; } pc{
-        opts.upscale, opts.sharpness / 100.0f, wide.x0, 1.0f - wide.x0, wide.side,
+        opts.upscale, fsr_scene_sharp ? 0.0f : opts.sharpness / 100.0f, wide.x0, 1.0f - wide.x0, wide.side,
         {(int)source.x, (int)source.y, (int)source.w, (int)source.h}};
     if (wide.side == 1) {   // (the blurred sides: first the picture at 1/8, each pixel the mean of its 8 x 8, which they blur)
         // (the checked source rectangle, as the crop above: the picture src now holds)

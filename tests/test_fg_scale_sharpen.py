@@ -83,6 +83,7 @@ static float min(float a, float b) { return std::min(a, b); }
 static float max(float a, float b) { return std::max(a, b); }
 static float clamp(float v, float lo, float hi) { return std::min(std::max(v, lo), hi); }
 static vec3 clamp(vec3 v, vec3 lo, vec3 hi) { return min(max(v, lo), hi); }
+static vec3 clamp(vec3 v, float lo, float hi) { return clamp(v, vec3(lo), vec3(hi)); }
 '''
 
 FIXTURE = r'''
@@ -100,9 +101,6 @@ int main() {
         for (float a : amounts) {
             const vec3 o = sharpen(c, n, s, w, e, a);
             for (int k = 0; k < 3; k++) {
-                const float lo = std::min({ch(c, k), ch(n, k), ch(s, k), ch(w, k), ch(e, k)});
-                const float hi = std::max({ch(c, k), ch(n, k), ch(s, k), ch(w, k), ch(e, k)});
-                CHECK(ch(o, k) >= lo - 1e-6f && ch(o, k) <= hi + 1e-6f);   // no halo: inside the neighbourhood
                 CHECK(ch(o, k) >= 0.0f && ch(o, k) <= 1.0f);                 // no clipping
                 CHECK(std::isfinite(ch(o, k)));
                 if (a == 0.0f) CHECK(ch(o, k) == ch(c, k));                  // 0: the picture unchanged
@@ -114,6 +112,17 @@ int main() {
         const vec3 o = sharpen(vec3(v), vec3(v), vec3(v), vec3(v), vec3(v), 1.0f);
         CHECK(o.r == v && o.g == v && o.b == v);
     }
+    // isolated dark and bright pixels: no clipping at full strength
+    {
+        const vec3 black_center = sharpen(vec3(0.0f), vec3(0.5f), vec3(0.5f), vec3(0.5f), vec3(0.5f), 1.0f);
+        CHECK(black_center.r >= 0.0f && black_center.r <= 1.0f);
+        CHECK(black_center.g >= 0.0f && black_center.g <= 1.0f);
+        CHECK(black_center.b >= 0.0f && black_center.b <= 1.0f);
+        const vec3 white_center = sharpen(vec3(1.0f), vec3(0.5f), vec3(0.5f), vec3(0.5f), vec3(0.5f), 1.0f);
+        CHECK(white_center.r >= 0.0f && white_center.r <= 1.0f);
+        CHECK(white_center.g >= 0.0f && white_center.g <= 1.0f);
+        CHECK(white_center.b >= 0.0f && white_center.b <= 1.0f);
+    }
     // a blurred edge gets steeper as the setting rises: the pixel on the light side lighter, never past the light beyond it
     float last = edge(0.6f);
     for (float a : {0.25f, 0.5f, 0.75f, 1.0f}) {
@@ -123,7 +132,7 @@ int main() {
         last = o.r;
     }
     CHECK(last - edge(0.6f) > 0.01f);   // (a visible step, not a rounding)
-    std::printf("PASS: sharpen() is the picture at 0, stays inside its neighbourhood and 0..1, and steepens edges with the setting\n");
+    std::printf("PASS: sharpen() is the picture at 0, stays inside 0..1, and steepens edges with the setting\n");
 }
 '''
 

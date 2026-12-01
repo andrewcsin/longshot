@@ -604,8 +604,7 @@ bool upscale(VkCommandBuffer cmd, const Inputs& in) {
     }
     uint32_t rcas[4] = {0, 0, 0, 0};
     if (opts.sharpness > 0) {
-        const float attenuation = 1.0f - opts.sharpness / 100.0f;
-        const float sharp = std::exp2(-attenuation);
+        const float sharp = opts.sharpness / 100.0f;
         std::memcpy(rcas, &sharp, sizeof(float));
     }
     memcpy(mapped + g.slot_fsr + g.slot_spd, rcas, sizeof rcas);

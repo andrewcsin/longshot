@@ -81,7 +81,7 @@ vec3 sharpen(vec3 c, vec3 n, vec3 s, vec3 w, vec3 e, float amount) {
     const vec3 room = min(to_black, to_white);
     const float lobe = -clamp(min(min(room.r, room.g), room.b), 0.0, kMaxLobe) * clamp(amount, 0.0, 1.0);
     const vec3 sharp = (c + lobe * (n + s + w + e)) / (1.0 + 4.0 * lobe);
-    return sharp;
+    return clamp(sharp, 0.0, 1.0);
 }
 // beside a menu: what the game draws there (a menu's neighbouring pages, the frame of play) out of focus, a little dimmed, so the
 // middle stands out. From the picture at 1/8 (side 3's dispatch, each of its pixels the mean of an 8 x 8 block): a Gaussian of 9 x 9

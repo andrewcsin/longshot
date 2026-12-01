@@ -536,6 +536,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&t.root);
     }
 
+    /// A read-only file of the older folder moves with the rest, read-only still (Windows' copy keeps the attribute, and
+    /// its flush needs a handle that may write the copy).
+    #[test]
+    fn an_older_folder_s_read_only_file_moves_with_it() {
+        let t = tree("read-only");
+        let slot = t.old.join("save/0000/slot0");
+        let mut ro = std::fs::metadata(&slot).unwrap().permissions();
+        ro.set_readonly(true);
+        std::fs::set_permissions(&slot, ro).unwrap();
+        let mut notes = Vec::new();
+        let at = settle(&t.old, &t.new, &mut notes, &mut |_| false);
+        assert_eq!(at, t.new, "{notes:?}");
+        whole_in(&t, &t.new);
+        assert!(std::fs::metadata(t.new.join("save/0000/slot0")).unwrap().permissions().readonly(), "still read-only");
+        let _ = std::fs::remove_dir_all(&t.root);
+    }
+
     /// Killed at every step of the move: the next start finishes or undoes it, and the saves are whole in the place it
     /// uses, never in both, never in neither.
     #[test]

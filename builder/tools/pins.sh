@@ -46,7 +46,7 @@ VMA_TREE=ab0e5e18a0b0ba7303d0df7d3f5610e5dc99f045f8006c2404cb0e49d242d322
 # ---- windows-x64 ----
 LLVM_MINGW_VER=20261104
 LLVM_MINGW_SHA256=552191b5754c49a5a20723276a6fc56541ea1922c4c50b7b669022333fc1b40f
-LLVM_MINGW_TRIM=1
+LLVM_MINGW_TRIM=2
 # (llvm-mingw's Linux build of the same release: the Windows cpm's FFmpeg and dav1d are cross-built with it, and CI links
 # the Windows longshot-builder with it, scripts/longshot_builder.py llvm-mingw)
 LLVM_MINGW_LINUX_SHA256=919380403de87dca3c581c2053230cd298af5e891286628ba0613b7fed370926

@@ -262,6 +262,8 @@ struct Run {
 pub struct NodeAnim {
     /// The root it is laid out in.
     pub root: u32,
+    /// Its style's `drift`: a move at a constant speed, added to what it shows ([`NodeAnim::drift_to`]).
+    pub drift: Option<Drift>,
     target: Look,
     runs: [Option<Run>; prop::COUNT],
     enter: Option<(f64, Motion)>,
@@ -277,6 +279,7 @@ impl NodeAnim {
     pub fn new(root: u32, target: Look, enter: Option<&Motion>, now: f64) -> Self {
         let mut a = Self {
             root,
+            drift: None,
             target,
             runs: [None; prop::COUNT],
             enter: enter.map(|m| (now, *m)),
@@ -343,6 +346,17 @@ impl NodeAnim {
         (running, sizing)
     }
 
+    /// Its drift's move at `clock_ms` (the present clock, `Input::now_ns`'s) added to what it shows; true while it
+    /// has one (it moves every present).
+    pub fn drift_to(&mut self, clock_ms: f64) -> bool {
+        let Some(d) = self.drift else { return false };
+        let at = d.at(clock_ms);
+        let t = &mut self.out.0[prop::TRANSLATE];
+        t[0] += at[0];
+        t[1] += at[1];
+        true
+    }
+
     /// Its size now while a transition of it runs (what it is laid out at).
     #[must_use]
     pub fn sizing(&self) -> Option<[Option<f32>; 2]> {
@@ -360,6 +374,71 @@ fn num(v: &Value, what: &str, lo: f64, hi: f64) -> R<f32> {
         Some(n) if n.is_finite() && (lo..=hi).contains(&n) => Ok(n as f32),
         _ => Err(format!("{what} is a number from {lo} to {hi}")),
     }
+}
+
+/// A style's `drift`: a move at `velocity` (virtual px a second, x and y) since `since` (ms on the present clock,
+/// longshot/time's `now()`), added to the node's translate every present by the UI, no script a frame. With `every`
+/// (ms) it starts again each `every`: its move is `velocity` times the time since `since`, modulo `every`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Drift {
+    /// Virtual px a second.
+    pub velocity: [f32; 2],
+    /// Its start, ms on the present clock.
+    pub since: f64,
+    /// Its period, ms (0: none).
+    pub every: f64,
+}
+
+impl Drift {
+    /// Its move at `clock_ms`: none before its start.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn at(&self, clock_ms: f64) -> [f32; 2] {
+        let mut t = (clock_ms - self.since).max(0.0);
+        if self.every > 0.0 {
+            t = t.rem_euclid(self.every);
+        }
+        let s = (t / 1000.0) as f32;
+        [self.velocity[0] * s, self.velocity[1] * s]
+    }
+}
+
+impl Drift {
+    /// The drift a node keeps: one with no `since` starts when the node first drifts (`clock_ms`), and keeps
+    /// the start it had (`was`) while it drifts on.
+    #[must_use]
+    pub fn settle(mut self, was: Option<Drift>, clock_ms: f64) -> Drift {
+        if self.since < 0.0 {
+            self.since = was.map_or(clock_ms, |w| w.since);
+        }
+        self
+    }
+}
+
+/// A style's `drift`: `{ x, y, since, repeat: { every } }` (x, y: virtual px a second; since, every: ms).
+pub fn drift(v: &Value, what: &str) -> R<Drift> {
+    let Some(o) = v.as_object() else { return Err(format!("{what} is {{ x, y, since, repeat: {{ every }} }}")) };
+    for k in o.keys() {
+        if !["x", "y", "since", "repeat"].contains(&k.as_str()) {
+            return Err(format!("{what} is {{ x, y, since, repeat: {{ every }} }}: it has no \"{k}\""));
+        }
+    }
+    let n = |k: &str, lo: f64, hi: f64| o.get(k).map_or(Ok(0.0), |x| num(x, &format!("{what}.{k}"), lo, hi));
+    let since = match o.get("since") {
+        None => -1.0, // (none: from when the node first drifts: `Drift::settle`)
+        Some(x) => match x.as_f64() {
+            Some(t) if t.is_finite() && t >= 0.0 => t,
+            _ => return Err(format!("{what}.since is ms on the present clock (longshot/time's now()), 0 or more")),
+        },
+    };
+    let every = match o.get("repeat") {
+        None => 0.0,
+        Some(r) => match r.get("every").and_then(Value::as_f64) {
+            Some(e) if e.is_finite() && e > 0.0 && e <= SECONDS_MAX * 1000.0 => e,
+            _ => return Err(format!("{what}.repeat is {{ every }}: ms, more than 0, at most 60000")),
+        },
+    };
+    Ok(Drift { velocity: [n("x", -1e5, 1e5)?, n("y", -1e5, 1e5)?], since, every })
 }
 
 /// The most seconds a duration or a delay is.

@@ -13,7 +13,7 @@
 //! encodes them for its target (sRGB, or scaled to the paper white's nits for HDR).
 
 /// `MKW_UI_VERSION`: the layout of every struct below.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 /// A quad's kind (`MKW_UI_QUAD_*`).
 pub mod quad {
@@ -324,6 +324,8 @@ pub struct DrawList {
     pub batches: Vec<Batch>,
     /// The pages and images it samples (so the frame keeps them).
     pub textures: Vec<Texture>,
+    /// Batches below it take no more meshes ([`Self::seal`]).
+    sealed: usize,
 }
 
 impl DrawList {
@@ -385,7 +387,9 @@ impl DrawList {
         self.vertices.extend_from_slice(vertices);
         self.indices.extend(indices.iter().map(|i| i.saturating_add(base)));
         let count = u32::try_from(indices.len()).unwrap_or(u32::MAX);
+        let open = self.batches.len() > self.sealed;
         if let Some(b) = self.batches.last_mut()
+            && open
             && b.kind == batch::MESH
             && b.clip == clip
             && b.first + b.count == first
@@ -403,6 +407,7 @@ pub struct Marks {
     quads: usize,
     vertices: usize,
     clips: usize,
+    batches: usize,
 }
 
 /// What a part of a list is moved, scaled and faded by (an animation's: [`crate::anim`]).
@@ -444,18 +449,56 @@ impl Transform {
 }
 
 impl DrawList {
+    /// The batches so far closed to more meshes: what is drawn next starts batches of its own (whose clip
+    /// [`Self::transform_since_in`] may change).
+    pub fn seal(&mut self) {
+        self.sealed = self.batches.len();
+    }
+
     /// Where what is drawn next starts.
     #[must_use]
     pub fn marks(&self) -> Marks {
-        Marks { quads: self.quads.len(), vertices: self.vertices.len(), clips: self.clips.len() }
+        Marks {
+            quads: self.quads.len(),
+            vertices: self.vertices.len(),
+            clips: self.clips.len(),
+            batches: self.batches.len(),
+        }
     }
 
     /// What was drawn since `m` moved, scaled and faded by `t` (its clips made since too; those it is inside before
     /// stay, so a parent's cut still cuts it).
     pub fn transform_since(&mut self, m: Marks, t: &Transform) {
+        self.transform_since_in(m, t, 0);
+    }
+
+    /// [`Self::transform_since`] for a node drawn inside clip `outer` that was drawn since `m` as if unclipped (clip 0,
+    /// so its own clips were not cut before the move): its own clips moved with it and then cut to `outer`, taking its
+    /// rounded corners when they have none, and what it drew on clip 0 put on `outer`; as a CSS transform's children
+    /// stay inside their parent's `overflow: clip` box, part of them showing at its edges.
+    pub fn transform_since_in(&mut self, m: Marks, t: &Transform, outer: u32) {
+        if outer != 0 {
+            // (what it drew on clip 0 put on `outer` however small the move: a node drawn unclipped)
+            for q in self.quads.iter_mut().skip(m.quads) {
+                if q.clip == 0 {
+                    q.clip = outer;
+                }
+            }
+            for b in self.batches.iter_mut().skip(m.batches) {
+                if b.kind == batch::MESH && b.clip == 0 {
+                    b.clip = outer;
+                }
+            }
+        }
         if t.is_none() {
+            if let Some(o) = self.clips.get(outer as usize).copied().filter(|_| outer != 0) {
+                for c in self.clips.iter_mut().skip(m.clips.max(1)) {
+                    c.rect = intersect(c.rect, o.rect);
+                }
+            }
             return;
         }
+        let o = if outer == 0 { None } else { self.clips.get(outer as usize).copied() };
         let s = t.scale;
         for q in self.quads.iter_mut().skip(m.quads) {
             q.rect = t.rect(q.rect);
@@ -479,6 +522,13 @@ impl DrawList {
             c.rect = t.rect(c.rect);
             c.round = t.rect(c.round);
             c.radii = c.radii.map(|r| r * s);
+            if let Some(o) = o {
+                c.rect = intersect(c.rect, o.rect);
+                if c.radii.iter().all(|r| *r <= 0.0) && o.radii.iter().any(|r| *r > 0.0) {
+                    c.round = o.round;
+                    c.radii = o.radii;
+                }
+            }
         }
     }
 }
@@ -688,7 +738,8 @@ mod tests {
         assert_eq!(size_of::<FrameC>(), 24 + 9 * 8 + 10 * 4 + 8);
         assert_eq!(std::mem::offset_of!(FrameC, roots), 136);
         assert_eq!(size_of::<RootGroup>(), 88);
-        assert_eq!(size_of::<crate::input::InputC>(), 152);
+        assert_eq!(size_of::<crate::input::InputC>(), 160);
+        assert_eq!(std::mem::offset_of!(crate::input::InputC, now_ns), 152);
         assert_eq!(std::mem::offset_of!(crate::input::InputC, menu_unit), 144);
         assert_eq!(std::mem::offset_of!(crate::input::InputC, taken), 136);
         assert_eq!(std::mem::offset_of!(crate::input::InputC, bar_rect), 120);
@@ -736,5 +787,28 @@ mod tests {
         assert_eq!(c.rect, [50.0, 0.0, 100.0, 50.0]);
         assert_eq!(c.radii, [8.0; 4]);
         assert_eq!(c.round, [0.0, 0.0, 100.0, 100.0]);
+    }
+
+    /// A child moved by its translate (a drift) inside an `overflow: clip` box stays cut to that box, part of it showing
+    /// at either edge: its own clip moves with it and is cut to the box again (it used to be cut before the move, so
+    /// the box's edges moved with the child: whole columns popping in at one end and left showing at the other).
+    #[test]
+    fn a_moved_childs_clip_stays_inside_its_parents_box() {
+        let mut l = DrawList::new();
+        let window = l.clip(0, [100.0, 0.0, 200.0, 50.0], [0.0; 4]);
+        let m = l.marks();
+        // (a canvas 120 px wide from the window's left edge, moved 15 px left)
+        let own = l.clip(0, [100.0, 0.0, 220.0, 50.0], [0.0; 4]); // (drawn as if unclipped)
+        let t = Transform { about: [160.0, 25.0], scale: 1.0, translate: [-15.0, 0.0], alpha: 1.0 };
+        l.transform_since_in(m, &t, window);
+        assert_eq!(l.clips[own as usize].rect, [100.0, 0.0, 200.0, 50.0], "the window's edges, both cut");
+        // (moved right: what passes the window's right edge cut there, the left edge where the canvas starts now)
+        let mut l = DrawList::new();
+        let window = l.clip(0, [100.0, 0.0, 200.0, 50.0], [0.0; 4]);
+        let m = l.marks();
+        let own = l.clip(0, [100.0, 0.0, 220.0, 50.0], [0.0; 4]); // (drawn as if unclipped)
+        let t = Transform { about: [160.0, 25.0], scale: 1.0, translate: [30.0, 0.0], alpha: 1.0 };
+        l.transform_since_in(m, &t, window);
+        assert_eq!(l.clips[own as usize].rect, [130.0, 0.0, 200.0, 50.0]);
     }
 }

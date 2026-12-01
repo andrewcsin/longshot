@@ -1030,8 +1030,9 @@ pub enum Op<'a> {
     Mount(u32, Surface),
     /// `["unmount", id]`.
     Unmount(u32),
-    /// `["draw", id, commands]`.
-    Draw(u32, &'a Value),
+    /// `["draw", id, commands]`, or `["draw", id, commands, at]`: its bulk commands' numbers from index `at` of the
+    /// batch's (`Shadow::commit_with`'s blob).
+    Draw(u32, &'a Value, usize),
     /// `["lifetime", id, seconds]`: a mounted root goes after them (`mount(..., { for })`).
     Lifetime(u32, f32),
 }
@@ -1202,11 +1203,21 @@ fn one(a: &[Value]) -> R<Op<'_>> {
             Op::Lifetime(id(a.get(1), "id")?, secs)
         }
         "draw" => {
-            want(3)?;
+            if a.len() != 3 && a.len() != 4 {
+                return Err("a draw op has 3 or 4 parts".into());
+            }
             if !a[2].is_array() {
                 return Err("its commands are an array".into());
             }
-            Op::Draw(id(a.get(1), "id")?, &a[2])
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let at = match a.get(3) {
+                None => 0,
+                Some(v) => {
+                    v.as_u64().filter(|n| *n <= u64::from(u32::MAX)).ok_or("its numbers' index is a whole number")?
+                        as usize
+                }
+            };
+            Op::Draw(id(a.get(1), "id")?, &a[2], at)
         }
         _ => return Err(format!("\"{name}\" is no op")),
     })

@@ -964,7 +964,10 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
                 return fail(at, "declared twice");
             }
             let t = names.parse(&at, string(&at, "type", &f["type"])?, true)?;
-            if matches!(t, Type::Bytes | Type::List(_) | Type::Feature | Type::Callback | Type::Subscription) {
+            // (bytes may be a result record's field, not an options record's: an ArrayBuffer, as stats.history's)
+            if matches!(t, Type::List(_) | Type::Feature | Type::Callback | Type::Subscription)
+                || (options && t == Type::Bytes)
+            {
                 return fail(at, format!("a record field cannot be {} yet", t.text()));
             }
             // (an options record's field may be another options record declared before it: `where` of a rule)

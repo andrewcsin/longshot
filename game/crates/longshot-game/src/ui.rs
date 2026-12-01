@@ -137,6 +137,7 @@ unsafe fn input_of(c: &InputC) -> Input {
         nav: c.nav,
         wheel: c.wheel,
         dt: c.dt,
+        now_ns: if c.version >= 9 { c.now_ns } else { 0 },
         glyphs: c.glyphs,
         keys: keys.to_vec(),
         text: String::from_utf8_lossy(text).into_owned(),

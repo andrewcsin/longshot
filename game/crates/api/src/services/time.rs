@@ -188,6 +188,12 @@ impl TimeApi for Services {
         self.timer_add(cx, seconds, r#fn, false, true)
     }
 
+    fn now(&self, _cx: &mut CallCx<'_>) -> ApiResult<f64> {
+        // (the host's monotonic clock, ms: the UI's presents', so a style's drift `since` is one of these)
+        #[allow(clippy::cast_precision_loss, reason = "ns of a run, far under 2^52")]
+        Ok(host_sys::time::now_ns() as f64 / 1e6)
+    }
+
     fn game_started(&self, _cx: &mut CallCx<'_>) -> ApiResult<i64> {
         // (a host that never noted one, as a test: the first ask's time, kept)
         note_game_start();

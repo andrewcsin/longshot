@@ -389,6 +389,7 @@ pub enum Prop {
     Transition(Transitions),
     Enter(Motion),
     Exit(Motion),
+    Drift(anim::Drift),
 }
 
 /// A style's definition: its base properties, and those of each state, in the order given.
@@ -802,6 +803,7 @@ fn property(k: &str, v: &Value) -> R<Prop> {
         "transition" => Prop::Transition(anim::transitions(v, k)?),
         "enter" => Prop::Enter(anim::motion(v, k, false)?),
         "exit" => Prop::Exit(anim::motion(v, k, true)?),
+        "drift" => Prop::Drift(anim::drift(v, k)?),
         _ => return Err(format!("a style has no property \"{k}\"")),
     })
 }
@@ -1082,6 +1084,8 @@ pub struct Computed {
     pub enter: Option<Motion>,
     /// Its `exit`: played as it goes (a HUD root's, a window's).
     pub exit: Option<Motion>,
+    /// Its `drift`: a move at a constant speed, every present.
+    pub drift: Option<anim::Drift>,
 }
 
 impl Default for Computed {
@@ -1095,6 +1099,7 @@ impl Default for Computed {
             transition: None,
             enter: None,
             exit: None,
+            drift: None,
         }
     }
 }
@@ -1253,13 +1258,14 @@ impl Computed {
             Prop::Transition(t) => self.transition.get_or_insert_with(Transitions::default).merge(t),
             Prop::Enter(m) => self.enter = Some(*m),
             Prop::Exit(m) => self.exit = Some(*m),
+            Prop::Drift(d) => self.drift = Some(*d),
         }
     }
 
     /// It animates (a transition or an enter).
     #[must_use]
     pub fn animates(&self) -> bool {
-        self.transition.is_some() || self.enter.is_some()
+        self.transition.is_some() || self.enter.is_some() || self.drift.is_some()
     }
 
     /// It cuts what is under it (`overflow` other than visible).

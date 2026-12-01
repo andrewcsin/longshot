@@ -40,6 +40,12 @@ declare module "longshot/testing" {
     gpu?: string;
     driver?: string;
     render?: readonly string[];
+    /** The newest column's slot's start, ms on the present clock (longshot/time now()): stats.history's columns are
+     *  stamped back from it a slot (62.5 ms) each. Left out: now, less `scroll` of a slot. */
+    slotAt?: number;
+    /** The raw frames stats.history(since, true) gives, oldest first: `at` their present, ms on the present clock. */
+    samples?: readonly { at: number; ms: number; parts?: readonly number[]; renderThread?: readonly number[];
+      marked?: boolean }[];
   }
   export interface LogLine {
     readonly level: "debug" | "info" | "warn" | "error";

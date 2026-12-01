@@ -9,7 +9,7 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 20;
+pub const CAPS_LAYOUT: u32 = 21;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
 pub const CAPS_SIZES: usize = 64;
 /// `LS_CAPS_NAMES`: the monitors and the GPUs, at most.
@@ -709,9 +709,10 @@ pub struct LsFrameStats {
     pub driver: [u8; 96],
     pub render: [[u8; 128]; 2],
     pub nr: [[u8; 32]; 2],
+    pub slot_ns: i64,
 }
 
-const _: () = assert!(std::mem::size_of::<LsFrameStats>() == 4816);
+const _: () = assert!(std::mem::size_of::<LsFrameStats>() == 4824);
 
 impl Default for LsFrameStats {
     fn default() -> Self {
@@ -744,6 +745,7 @@ impl Default for LsFrameStats {
             driver: [0; 96],
             render: [[0; 128]; 2],
             nr: [[0; 32]; 2],
+            slot_ns: 0,
         }
     }
 }
@@ -777,6 +779,38 @@ pub fn frame_stats(detail: i32) -> Option<LsFrameStats> {
         }
         fake::lock(&fake::STATS).clone()
     }
+}
+
+/// `LS_STATS_SAMPLES`: the most frames one [`frame_samples`] read gives.
+pub const STATS_SAMPLES: usize = 4096;
+
+/// The renderer's frames presented after `since_ns` (the host's clock), oldest first, the last 4 s at most (each an
+/// [`LsStatsColumn`]: its present on the host's clock, its time, its parts when measured), [`STATS_SAMPLES`] at most
+/// (the newest). Empty with no renderer (or one before version 87). The fake host's: the last [`fake_samples`] set.
+#[must_use]
+pub fn frame_samples(since_ns: i64) -> Vec<LsStatsColumn> {
+    #[cfg(not(feature = "fake"))]
+    {
+        let mut out = vec![LsStatsColumn::default(); STATS_SAMPLES];
+        // SAFETY: out holds STATS_SAMPLES columns, the most the renderer writes.
+        let n = unsafe { crate::ffi::rx_frame_samples(out.as_mut_ptr(), STATS_SAMPLES as i32, since_ns) };
+        out.truncate(usize::try_from(n).unwrap_or(0).min(STATS_SAMPLES));
+        out
+    }
+    #[cfg(feature = "fake")]
+    {
+        let all = fake::lock(&fake::SAMPLES);
+        let mut v: Vec<LsStatsColumn> = all.iter().filter(|s| s.at_ns > since_ns).copied().collect();
+        let over = v.len().saturating_sub(STATS_SAMPLES);
+        v.drain(..over);
+        v
+    }
+}
+
+/// The fake host's raw frames (the tests'), oldest first.
+#[cfg(feature = "fake")]
+pub fn fake_samples(v: Vec<LsStatsColumn>) {
+    *fake::lock(&fake::SAMPLES) = v;
 }
 
 /// The fake host's frame statistics (the tests').
@@ -1016,7 +1050,9 @@ pub fn fake_applied() -> Option<LsSettings> {
 mod fake {
     use std::sync::{Mutex, MutexGuard, PoisonError};
 
-    use super::{LsCapabilities, LsEffectStatus, LsFrameStats, LsRendererStatus, LsSettings, LsStartupView};
+    use super::{
+        LsCapabilities, LsEffectStatus, LsFrameStats, LsRendererStatus, LsSettings, LsStartupView, LsStatsColumn,
+    };
 
     pub(super) static APPLIED: Mutex<Option<LsSettings>> = Mutex::new(None);
     pub(super) static CAPS: Mutex<Option<LsCapabilities>> = Mutex::new(None);
@@ -1024,6 +1060,7 @@ mod fake {
     pub(super) static STARTUP: Mutex<Option<LsStartupView>> = Mutex::new(None);
     pub(super) static STATS: Mutex<Option<LsFrameStats>> = Mutex::new(None);
     pub(super) static STATS_ASKED: Mutex<i32> = Mutex::new(0);
+    pub(super) static SAMPLES: Mutex<Vec<LsStatsColumn>> = Mutex::new(Vec::new());
     pub(super) static EFFECTS: Mutex<Vec<(String, LsEffectStatus)>> = Mutex::new(Vec::new());
     pub(super) static ACTIONS: Mutex<Vec<String>> = Mutex::new(Vec::new());
     pub(super) static PREVIEW: Mutex<FakePreview> =
@@ -1244,7 +1281,8 @@ mod tests {
                 "gpu",
                 "driver",
                 "render",
-                "nr"
+                "nr",
+                "slot_ns"
             ]
         );
         // and the sizes the header's own asserts hold it to
@@ -1329,7 +1367,8 @@ mod tests {
                 "gpu",
                 "driver",
                 "render",
-                "nr"
+                "nr",
+                "slot_ns"
             ]
         );
         for (name, n) in [

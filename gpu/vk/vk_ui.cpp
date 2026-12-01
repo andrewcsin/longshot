@@ -567,6 +567,7 @@ void ui_tick() {
     in.version = MKW_UI_VERSION;
     const int64_t now = prof_now();
     in.dt = last_tick ? (float)std::min((now - last_tick) / 1e9, 0.25) : 1.0f / 60.0f;
+    in.now_ns = host->now_ns ? host->now_ns() : 0;   // (the present on the host's clock: what a style's drift moves by)
     last_tick = now;
     std::vector<uint16_t> keys;
     std::string typed;

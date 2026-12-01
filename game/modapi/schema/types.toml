@@ -2535,6 +2535,24 @@ fields = [
 ]
 
 [[record]]
+name = "StatsHistory"
+since = "0.1"
+doc = """Frames of the renderer's (`stats.history`), oldest first, `count` of them, as little-endian bytes for typed \
+arrays: `new Float64Array(h.at)`, `new Float32Array(h.ms)`, `new Float32Array(h.parts)` (7 a frame, in `FrameParts`' \
+order: game, renderer, gpuPresent, pacing, renderThread, gpuFence, mainThread), `new Float32Array(h.renderThread)` (3 \
+a frame: recording, gpuSlot, idle), `new Uint8Array(h.marked)`. The parts are 0 below `breakdown`. Frozen."""
+fields = [
+  { name = "count", type = "int", doc = "How many frames (or columns)." },
+  { name = "next", type = "number", doc = "What to pass as `since` next time: the newest column's start (read again as it fills), or the newest frame's present." },
+  { name = "slotMs", type = "number", doc = "A column's span, 62.5 ms (the graph's 4 s over 64)." },
+  { name = "at", type = "bytes", doc = "Each one's time, ms on the present clock (Float64): a column's slot's start, a raw frame's present." },
+  { name = "ms", type = "bytes", doc = "Each frame's time, ms (Float32): a column's slowest; 0 for a column with no frame." },
+  { name = "parts", type = "bytes", doc = "Each frame's parts, ms (Float32, 7 a frame)." },
+  { name = "renderThread", type = "bytes", doc = "The render thread's parts, ms (Float32, 3 a frame)." },
+  { name = "marked", type = "bytes", doc = "1 where the frame (or one of a column's) built shaders or left draws out (Uint8)." },
+]
+
+[[record]]
 name = "DevStats"
 since = "0.1"
 doc = """The renderer's own counters as the FPS counter's Dev level wrote them, every half second: each a short text \

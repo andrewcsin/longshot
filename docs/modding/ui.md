@@ -169,6 +169,12 @@ mount(<Box style={s.toast}><Text>Saved</Text></Box>, { surface: "hud", region: "
   end; the other is none) or `[from, to]`. An enter plays when the node first shows with it (mounted, or inserted into
   a tree shown). An exit is a mounted root's (a HUD root's or a window's): `unmount()`, `close()` or its time running
   out takes it from the mod's tree at once, and the player sees it leave; a mod turned off goes at once.
+- **`drift`**: `{ x, y, since, repeat: { every } }`, a move at a constant speed (`x`, `y` virtual px a second)
+  since `since` (ms on the present clock: `longshot/time`'s `now()`), added to `translate` by the game at every
+  present, so it is smooth at any frame rate, frame generation's too, with no script a frame; with `repeat`, it starts
+  again each `every` ms. Give a new `since` (or speed) to take it over: the node jumps to the new move at once. A
+  scrolling graph slides this way: drawn when a column arrives, its `since` the column's slot's start
+  ([`longshot/stats` `history`](#a-graph-that-slides)).
 - **Easing**: CSS's names: `"linear"`, `"ease"` (the default), `"ease-in"`, `"ease-out"`, `"ease-in-out"`,
   `"step-start"`, `"step-end"`, `"cubic-bezier(x1, y1, x2, y2)"`, `"steps(n)"` or `"steps(n, start)"`.
 - **`mount(element, { for: seconds })`** shows a root for that long, then unmounts it, its exit playing: its handle's
@@ -176,8 +182,33 @@ mount(<Box style={s.toast}><Text>Saved</Text></Box>, { surface: "hud", region: "
 - **Cost.** A node animating is painted again each frame with the values of the moment, by the game: no style is made
   or resolved for a step and nothing is sent. A `size` animating is laid out again too. Animate the painted properties
   where you can; an idle tree costs nothing, as before.
-- **Testing.** In `mod test` the clock is the fake game's frames' (`frames(n, { dt })`): `game.ui.look(node)` gives
-  its `opacity`, `translate` and `scale` at that moment, a root leaving included (`leaving: true`).
+- **Testing.** In `mod test` the clock is the fake game's frames' (`frames(n, { dt })`), `now()`'s too:
+  `game.ui.look(node)` gives its `opacity`, `translate` (a drift's move in it) and `scale` at that moment, a root
+  leaving included (`leaving: true`).
+
+### A graph that slides
+
+`overflow: "clip"` cuts a node's children to its box, its rounded corners too (`borderRadius`), canvases included. A
+graph that scrolls by real time is a clipped box holding a Canvas that slides by `drift`: the script draws only when
+new data comes, the game moves it every present.
+
+```tsx
+import stats from "longshot/stats";
+const h = stats.history(since, false);            // the new columns, stamped with their slot's start (ms)
+// ...draw the complete columns into a Canvas (useCanvas, redraw) a column wider than the box on each side, the
+// newest complete one just past its right edge...
+const slide = { drift: { x: -w / h.slotMs * 1000, since: h.next } };   // a slot's width each slot's time
+<Box style={{ size, overflow: "clip", borderRadius: 8 }}><Box style={slide}><Canvas canvas={c} .../></Box></Box>
+```
+
+A column then scrolls in at the right edge and out at the left, cut by the box, the newest drawn once complete (a
+slot behind the present). A moved node's children stay cut to the box it is in, part of them showing at its edges.
+
+`stats.history(since, raw)` reads the frames since `since` in one call as bytes for typed arrays (`new
+Float64Array(h.at)`, `new Float32Array(h.ms)`, ...), `next` what to pass next time: by default the renderer's 62.5 ms
+columns of the last 4 s, each with its slowest frame; with `raw` every frame presented (the last 4 s, 4096 at most),
+read only while a mod asks. `longshot/time`'s `now()` is the present clock both are stamped on. The example
+[sparkline](examples/sparkline) draws one.
 
 ## The kit
 
@@ -428,6 +459,30 @@ again, nor anything under it: the cheap way to redraw one part of a HUD every fr
 element by making a new one, never by changing its props. `onPointer(e)` hears the mouse over it while its window has the input (`e.kind`:
 `"move"`, `"down"`, `"up"`, `"leave"`; `e.x`, `e.y` its own virtual px). Caps: 10,000 commands a canvas, 20,000 a mod's
 canvases together, 1,024 points a path.
+
+### Typed arrays, whole: polyline, area, rects, bars
+
+For data, four commands take typed arrays (`Float32Array` or `Float64Array`) and hand them to the game whole: the
+script never walks the numbers, the game reads and checks them and makes the shapes.
+
+- `d.polyline(xs, ys, { n, x0, dx, color, lineWidth })`: a line through `n` points; `xs` null spaces them evenly, from
+  `x0` by `dx`.
+- `d.area(xs, ys, { base, fill, fillTo, ... })`: the shape under such a line, down to y `base`.
+- `d.rects(r, { color })`: rectangles, `x, y, w, h` each in one array.
+- `d.bars(parts, { colors, w, floor, ceil, scale, x0, n })`: stacked bars, a typed array a part (its values from the
+  floor up, `scale` px a unit, cut at y `ceil`), a colour each; one shape a part.
+
+The arrays are read when the drawing is sent, after `onDraw` (or `redraw`'s function) returns: give each command its
+own array, not one changed between two commands. A canvas drawn with them counts as changed whenever it is drawn. A number that is not finite is drawn as 0, one past the canvas's range at its end.
+
+### Drawing without rendering: useCanvas
+
+`useCanvas()` gives a handle for a Canvas the script draws itself: `<Canvas canvas={c} style={...} />` in the tree,
+then `c.redraw(d => ...)` whenever its data changes, from a timer, an event or `useFrame`. A redraw is one call to the
+game: nothing renders and no tree is compared, as a browser's canvas drawn from `requestAnimationFrame`. A redraw
+made while a render is asked for this frame (a `root.update` just before it, a new `drift` with it) goes in the same
+batch, so both show on the same present. The example [sparkline](examples/sparkline) draws its bars and line this way,
+two bulk commands a new column, and its test holds a redraw under 0.2 ms of script.
 
 ## Surfaces: mount()
 

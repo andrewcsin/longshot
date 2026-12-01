@@ -355,12 +355,27 @@ impl P<'_, '_> {
         let (s, o, v) = (self.cx.scale, self.cx.origin, n.rect);
         let about = [o[0] + (v[0] - shift[0] + v[2] * 0.5) * s, o[1] + (v[1] - shift[1] + v[3] * 0.5) * s];
         let t = Transform { about, scale: sc, translate: [tr[0] * s, tr[1] * s], alpha: 1.0 };
-        let (marks, hits) = (self.out.list.marks(), self.out.hits.len());
-        self.body(i, shift, alpha, clip, scrollers, look);
-        self.out.list.transform_since(marks, &t);
+        self.out.list.seal();
+        let (marks, hits, slots) = (self.out.list.marks(), self.out.hits.len(), self.out.slots.len());
+        // (drawn unclipped, then moved, then cut to the clip it is in: its own clips cut after the move, not before)
+        self.body(i, shift, alpha, 0, scrollers, look);
+        self.out.list.transform_since_in(marks, &t, clip);
         for h in self.out.hits.iter_mut().skip(hits) {
             h.rect = t.rect(h.rect);
             h.visible = t.rect(h.visible);
+            if let Some(c) = self.out.list.clips.get(clip as usize)
+                && clip != 0
+            {
+                h.visible = crate::draw::intersect(h.visible, c.rect);
+            }
+        }
+        // (its slots' visible parts moved too, and cut to the clip it is in, as its hits')
+        let cut = self.out.list.clips.get(clip as usize).filter(|_| clip != 0).map(|c| c.rect);
+        for sl in self.out.slots.iter_mut().skip(slots) {
+            sl.2 = t.rect(sl.2);
+            if let Some(c) = cut {
+                sl.2 = crate::draw::intersect(sl.2, c);
+            }
         }
     }
 

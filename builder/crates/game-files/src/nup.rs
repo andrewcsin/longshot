@@ -1082,6 +1082,8 @@ fn file_damaged(path: &Path, expected: Option<[u8; 32]>) -> Result<bool> {
     }
     let Some(want) = expected else { return Ok(false) };
     let mut h = Sha256::new();
+    // (from the file's start: Windows' seek_read, read_at's there, moves the file's position, Unix's pread does not)
+    std::io::Seek::rewind(&mut f).at(path)?;
     std::io::copy(&mut f, &mut h).at(path)?;
     Ok(<[u8; 32]>::from(h.finalize()) != want)
 }

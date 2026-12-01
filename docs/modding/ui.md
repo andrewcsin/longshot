@@ -131,9 +131,10 @@ game/DESIGN.md, "Styles"; the types say each):
 - **parley's text** (inherited): `color`, `fontSize`, `fontWeight`, `fontStyle`, `lineHeight`, `letterSpacing`,
   `wordSpacing`, `textAlign`, `textWrapMode`;
 - **the visual**: `background`, `borderColor`, `borderRadius` (one length, or `{ topLeft, topRight, bottomRight,
-  bottomLeft }`), `boxShadow` (`{ x, y, blur, spread, color }`), `radialGradient` (`{ x, y, radius, color }`: a soft
+  bottomLeft }`), `boxShadow` (`{ x, y, blur, spread, color }`: the box's shape blurred by a true Gaussian, worked out per pixel in
+  closed form and dithered, so even a wide, faint one shows no bands, and any blur costs the same: cheap), `radialGradient` (`{ x, y, radius, color }`: a soft
   light, `color` at `x`, `y` of the box, fractions, fading to the box's `background` `radius` virtual px away; the game
-  dithers it, so it shows no bands, where a large `boxShadow` blur does), `opacity`, `accent`, `translate` (`{ x, y }`)
+  dithers it, so it shows no bands), `opacity`, `accent`, `translate` (`{ x, y }`)
   and `scale`, which move and scale the node as painted, its children with it, keeping its place in the layout;
 - **animation** ([below](#animation)): `transition`, `enter`, `exit`.
 
@@ -285,8 +286,13 @@ output effect of `longshot/gfx`, its value drives the effect's split too (`effec
 `<Canvas onDraw>` is a node like any other, its size its style's, and `onDraw(d)` draws in it in its own virtual px
 from its top-left (what passes its box is cut): `d.rect`, `d.line`, `d.circle`, `d.path`, `d.text`, `d.image`, `d.clip`
 and `d.measure`, colours `"#rrggbb"`, `"#rrggbbaa"` or tokens (`"$accent"`). The game makes its paths triangles
-(lyon), anti-aliased. `onDraw` runs when the Canvas renders, and its list is sent only when it changed, so a still
-canvas costs nothing a frame. `onPointer(e)` hears the mouse over it while its window has the input (`e.kind`:
+(lyon), anti-aliased; a `d.path`'s `fillTo` fades its fill from `fill` at its top to `fillTo` at its bottom (a graph's
+area under its line: the same colour, less opaque; the colours are blended as they are, so a fade to another
+colour's transparent passes through a darker one); `d.text`'s `shadow` outlines a text in a colour, for a HUD's text over any ground. `onDraw`
+runs when the Canvas renders, and its list is sent only when it changed, so a still canvas costs nothing a frame. An
+element kept and given again (`const plot = <Canvas .../>` made once, then `{plot}` in each render) is not looked at
+again, nor anything under it: the cheap way to redraw one part of a HUD every frame and leave the rest. Change a kept
+element by making a new one, never by changing its props. `onPointer(e)` hears the mouse over it while its window has the input (`e.kind`:
 `"move"`, `"down"`, `"up"`, `"leave"`; `e.x`, `e.y` its own virtual px). Caps: 10,000 commands a canvas, 20,000 a mod's
 canvases together, 1,024 points a path.
 

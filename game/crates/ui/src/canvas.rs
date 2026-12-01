@@ -98,8 +98,10 @@ pub enum Cmd {
         first: usize,
         /// Its points.
         count: usize,
-        /// The shape's fill.
+        /// The shape's fill (at its top, with `fill_to`).
         fill: Option<Color>,
+        /// The fill's colour at the shape's bottom: `fill` fades into it down the shape's height (`None`: one colour).
+        fill_to: Option<Color>,
         /// Its line.
         stroke: Option<Color>,
         /// The line's width.
@@ -124,6 +126,8 @@ pub enum Cmd {
         align: TextAlign,
         /// Bold.
         bold: bool,
+        /// An outline in this colour round it, for a text over any ground (`None`: none).
+        shadow: Option<Color>,
     },
     /// Image `src` of [`CanvasList::images`] in a box.
     Image {
@@ -172,13 +176,13 @@ impl CanvasList {
 }
 
 const NAMES: [&str; 8] = ["rect", "line", "circle", "path", "text", "image", "clip", "unclip"];
-const PARTS: [usize; 8] = [9, 7, 7, 6, 8, 8, 5, 1];
+const PARTS: [usize; 8] = [9, 7, 7, 7, 9, 8, 5, 1];
 const FORMS: [&str; 8] = [
     "[\"rect\", x, y, w, h, fill, stroke, lineWidth, radius]",
     "[\"line\", x1, y1, x2, y2, color, lineWidth]",
     "[\"circle\", x, y, r, fill, stroke, lineWidth]",
-    "[\"path\", [x0, y0, x1, y1, ...], fill, stroke, lineWidth, closed]",
-    "[\"text\", x, y, text, color, size, align, bold]",
+    "[\"path\", [x0, y0, x1, y1, ...], fill, stroke, lineWidth, closed, fillTo]",
+    "[\"text\", x, y, text, color, size, align, bold, shadow]",
     "[\"image\", src, x, y, w, h, tint, fit]",
     "[\"clip\", x, y, w, h]",
     "[\"unclip\"]",
@@ -294,6 +298,7 @@ fn one(list: &mut CanvasList, c: &Value, k: usize, depth: &mut usize) -> Result<
                 first,
                 count: pts.len() / 2,
                 fill: col(2, "fill")?,
+                fill_to: col(6, "fillTo")?,
                 stroke: col(3, "stroke")?,
                 line: n(4, 0.0, 64.0, "lineWidth")?,
                 closed: *closed,
@@ -318,9 +323,10 @@ fn one(list: &mut CanvasList, c: &Value, k: usize, depth: &mut usize) -> Result<
             let Some(Value::Bool(bold)) = a.get(7) else {
                 return Err(format!("command {k} (text): bold is true or false"));
             };
+            let shadow = col(8, "shadow")?;
             let first = list.text.len();
             list.text.push_str(t);
-            Cmd::Text { at, first, len: t.len(), color, size, align, bold: *bold }
+            Cmd::Text { at, first, len: t.len(), color, size, align, bold: *bold, shadow }
         }
         "image" => {
             let Some(src) = a.get(1).and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= SRC_BYTES) else {
@@ -486,10 +492,25 @@ fn miters(pts: &[[f32; 2]], closed: bool) -> Vec<[f32; 2]> {
 
 /// A closed shape filled in `color` (target px), its edge anti-aliased.
 pub(crate) fn fill_polygon(pts: &[[f32; 2]], color: [f32; 4], mesh: &mut Mesh) {
+    fill_graded(pts, color, color, mesh);
+}
+
+/// A closed shape filled from `top` at its highest point to `bottom` at its lowest (target px), blended by y, its edge
+/// anti-aliased.
+pub(crate) fn fill_graded(pts: &[[f32; 2]], top: [f32; 4], bottom: [f32; 4], mesh: &mut Mesh) {
     let pts = dedup(pts, true);
-    if pts.len() < 3 || color[3] <= 0.0 {
+    if pts.len() < 3 || (top[3] <= 0.0 && bottom[3] <= 0.0) {
         return;
     }
+    let (y0, y1) = pts.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), p| (a.min(p[1]), b.max(p[1])));
+    let span = y1 - y0;
+    let at = |p: [f32; 2]| -> [f32; 4] {
+        if top == bottom || span <= 1e-6 {
+            return top;
+        }
+        let t = ((p[1] - y0) / span).clamp(0.0, 1.0);
+        std::array::from_fn(|k| top[k] + (bottom[k] - top[k]) * t)
+    };
     let mut ms = miters(&pts, true);
     if area2(&pts) < 0.0 {
         for m in &mut ms {
@@ -513,7 +534,10 @@ pub(crate) fn fill_polygon(pts: &[[f32; 2]], color: [f32; 4], mesh: &mut Mesh) {
         .tessellate_path(
             &path,
             &fill,
-            &mut BuffersBuilder::new(&mut buffers, |v: FillVertex| Vertex { pos: v.position().to_array(), color }),
+            &mut BuffersBuilder::new(&mut buffers, |v: FillVertex| {
+                let pos = v.position().to_array();
+                Vertex { pos, color: at(pos) }
+            }),
         )
         .is_ok();
     if ok {
@@ -525,7 +549,7 @@ pub(crate) fn fill_polygon(pts: &[[f32; 2]], color: [f32; 4], mesh: &mut Mesh) {
     let n = pts.len();
     let base = mesh.base();
     for i in 0..n {
-        mesh.v.push(Vertex { pos: inner[i], color });
+        mesh.v.push(Vertex { pos: inner[i], color: at(inner[i]) });
         mesh.v.push(Vertex { pos: outer[i], color: CLEAR });
     }
     strip(mesh, base, n, 2, 0, true);
@@ -679,17 +703,17 @@ pub fn paint(
                     stroke_polyline(&pts, true, line * scale, col, &mut mesh);
                 }
             }
-            Cmd::Path { first, count, fill, stroke, line, closed } => {
+            Cmd::Path { first, count, fill, fill_to, stroke, line, closed } => {
                 let Some(raw) = list.points.get(*first..first.saturating_add(*count)) else { continue };
                 let pts: Vec<[f32; 2]> = raw.iter().map(|p| pen.at(*p)).collect();
                 if let Some(c) = pen.color(*fill) {
-                    fill_polygon(&pts, c, &mut mesh);
+                    fill_graded(&pts, c, pen.color(*fill_to).unwrap_or(c), &mut mesh);
                 }
                 if let Some(c) = pen.color(*stroke) {
                     stroke_polyline(&pts, *closed, line * scale, c, &mut mesh);
                 }
             }
-            Cmd::Text { at, first, len, color, size, align, bold } => {
+            Cmd::Text { at, first, len, color, size, align, bold, shadow } => {
                 mesh.flush(out, cur);
                 let Some(t) = list.text.get(*first..first.saturating_add(*len)) else { continue };
                 let style = TextStyle {
@@ -707,7 +731,15 @@ pub fn paint(
                 };
                 let p = pen.at(*at);
                 let c = pen.color(*color).unwrap_or(pen.ink);
-                text::paint(&l, [p[0] - w * k, p[1]], w, c, cur, atlas, out);
+                let at = [p[0] - w * k, p[1]];
+                if let Some(sh) = pen.color(*shadow) {
+                    // (an outline: the text at the four diagonal steps, a step a 28th of its size, a pixel at least)
+                    let o = (size / 28.0 * scale).max(1.0);
+                    for (dx, dy) in [(-o, -o), (o, -o), (-o, o), (o, o)] {
+                        text::paint(&l, [at[0] + dx, at[1] + dy], w, sh, cur, atlas, out);
+                    }
+                }
+                text::paint(&l, at, w, c, cur, atlas, out);
             }
             Cmd::Image { src, rect, tint, fit } => {
                 mesh.flush(out, cur);
@@ -786,8 +818,8 @@ mod tests {
     #[test]
     fn commands_are_checked_and_kept() {
         let l = parsed(
-            r##"[["rect",0,0,10,10,"$accent",null,1,2],["path",[0,0,5,5,10,0],"#ff000080",null,1,true],
-                ["text",1,2,"hi","ink",20,"center",false],["image","a.png",0,0,4,4,null,"cover"],
+            r##"[["rect",0,0,10,10,"$accent",null,1,2],["path",[0,0,5,5,10,0],"#ff000080",null,1,true,null],
+                ["text",1,2,"hi","ink",20,"center",false,null],["image","a.png",0,0,4,4,null,"cover"],
                 ["image","a.png",4,0,4,4,null,"fill"]]"##,
         )
         .unwrap();
@@ -823,11 +855,13 @@ mod tests {
         let many: Vec<&str> = (0..=CANVAS_CMDS).map(|_| "[\"unclip\"]").collect();
         assert!(parsed(&format!("[{}]", many.join(","))).unwrap_err().contains("at most 10000 commands"));
         let pts: Vec<String> = (0..=PATH_POINTS).map(|i| format!("{i},0")).collect();
-        let path = format!("[[\"path\",[{}],null,\"$ink\",1,false]]", pts.join(","));
+        let path = format!("[[\"path\",[{}],null,\"$ink\",1,false,null]]", pts.join(","));
         assert!(parsed(&path).unwrap_err().contains("2 to 1024 points"));
         let long = "x".repeat(DRAW_TEXT + 1);
         assert!(
-            parsed(&format!("[[\"text\",0,0,\"{long}\",null,20,\"start\",false]]")).unwrap_err().contains("1024 bytes")
+            parsed(&format!("[[\"text\",0,0,\"{long}\",null,20,\"start\",false,null]]"))
+                .unwrap_err()
+                .contains("1024 bytes")
         );
     }
 
@@ -853,6 +887,20 @@ mod tests {
         }
         assert!(m.i.iter().all(|i| (*i as usize) < m.v.len()));
         assert_eq!(m.i.len() % 3, 0);
+    }
+
+    #[test]
+    fn a_graded_fill_fades_from_its_top_to_its_bottom() {
+        let l = parsed(r##"[["path",[0,0,10,0,10,10,0,10],"#ff0000ff",null,1,true,"#ff000000"]]"##).unwrap();
+        assert!(matches!(l.cmds[0], Cmd::Path { fill_to: Some(_), .. }));
+        let mut m = Mesh::default();
+        let sq = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        fill_graded(&sq, [1.0, 0.0, 0.0, 1.0], [0.0; 4], &mut m);
+        let inside: Vec<&Vertex> = m.v.iter().filter(|v| v.color[3] > 0.0).collect();
+        assert!(!inside.is_empty());
+        for v in inside {
+            assert!((v.color[3] - (1.0 - v.pos[1] / 10.0)).abs() < 1e-4, "alpha by y: {v:?}");
+        }
     }
 
     #[test]

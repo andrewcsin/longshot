@@ -2768,12 +2768,12 @@ impl Core {
                     "y2": b[1], "color": c(color), "lineWidth": line }),
                 Cmd::Circle { c: at, r, fill, stroke, line } => json!({ "op": "circle", "x": at[0], "y": at[1],
                     "r": r, "fill": c(fill), "stroke": c(stroke), "lineWidth": line }),
-                Cmd::Path { first, count, fill, stroke, line, closed } => {
+                Cmd::Path { first, count, fill, fill_to, stroke, line, closed } => {
                     let pts = list.points.get(*first..first.saturating_add(*count)).unwrap_or_default();
-                    json!({ "op": "path", "points": pts, "fill": c(fill), "stroke": c(stroke), "lineWidth": line,
-                        "closed": closed })
+                    json!({ "op": "path", "points": pts, "fill": c(fill), "fillTo": c(fill_to), "stroke": c(stroke),
+                        "lineWidth": line, "closed": closed })
                 }
-                Cmd::Text { at, first, len, color, size, align, bold } => {
+                Cmd::Text { at, first, len, color, size, align, bold, shadow } => {
                     let text = list.text.get(*first..first.saturating_add(*len)).unwrap_or_default();
                     let align = match align {
                         TextAlign::Center => "center",
@@ -2781,7 +2781,7 @@ impl Core {
                         _ => "start",
                     };
                     json!({ "op": "text", "x": at[0], "y": at[1], "text": text, "color": c(color), "size": size,
-                        "align": align, "bold": bold })
+                        "align": align, "bold": bold, "shadow": c(shadow) })
                 }
                 Cmd::Image { src, rect, tint, fit } => {
                     let fit = match fit {

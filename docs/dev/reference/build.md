@@ -670,10 +670,13 @@ too (`builder_link.rs`'s reader: `hos_quit`), its saves already written.
 ## A builder from source
 
 `longshot-builder from-source` makes a version folder on this PC from any commit's source: a pull request's head or
-main's newest commit, which have no release: a developer's command (the player's PC compiles, not CI); what it makes
+main's newest commit, which have no release: the player's PC compiles, not CI; what it makes
 is a version folder like a release's, so play, profiles, Steam and the rest work as they do for one. The Longshot
-Launcher no longer runs it: it downloads the commit's own builder, built by CI ([pull requests' and main's
-builds](releases.md#pull-requests-and-mains-builds)).
+Launcher runs it with the commit's **own** builder, which it compiles first from that source with the toolchain the
+source pins ([pull requests' and main's builds](releases.md#pull-requests-and-mains-builds)): a builder of another
+commit (the nightly) knows its own plan, compile steps and third-party list, not the source's. The program it runs
+`cargo`, CMake (shaderc's glslang) and a C and C++ compiler through finds them on the PATH: the launcher puts its own
+first, so the PC need not have them.
 
 ```sh
 longshot-builder from-source --commit <40 hex> [--url <repository's API>] --out <version folder> [--name <version>]

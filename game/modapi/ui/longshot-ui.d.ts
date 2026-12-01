@@ -30,11 +30,16 @@ declare module "longshot/ui" {
     rect(o: { x: number; y: number; w: number; h: number; radius?: number } & Paint): void;
     line(o: { x1: number; y1: number; x2: number; y2: number; color?: DrawColor; lineWidth?: number }): void;
     circle(o: { x: number; y: number; r: number } & Paint): void;
-    /** Points as [x, y] pairs or x0, y0, x1, y1... (2 to 1,024); neither fill nor stroke: stroked with the ink. */
-    path(o: { points: readonly (readonly [number, number])[] | readonly number[]; closed?: boolean } & Paint): void;
+    /** Points as [x, y] pairs or x0, y0, x1, y1... (2 to 1,024); neither fill nor stroke: stroked with the ink. A
+     *  fill with fillTo fades from fill at the top to fillTo at the bottom (a graph's area). */
+    path(o: { points: readonly (readonly [number, number])[] | readonly number[]; closed?: boolean;
+      /** The fill's colour at the shape's bottom: `fill` (at its top) fades into it down the shape's height. */
+      fillTo?: DrawColor } & Paint): void;
     /** y is the text's top; x its start, middle or end (align). */
     text(text: string | number, o: { x: number; y: number; color?: DrawColor; size?: TextSize; weight?: Weight;
-      align?: "start" | "center" | "end" }): void;
+      align?: "start" | "center" | "end";
+      /** An outline in this colour round the text, drawn by the game: legible over any ground. */
+      shadow?: DrawColor }): void;
     /** A PNG of the mod's folder: in the box x, y, w, h, or of `size` with (x, y) its middle (a marker's). */
     image(src: string, o: { x: number; y: number; w?: number; h?: number; size?: number; fit?: Fit; tint?: DrawColor }): void;
     /** What fn draws cut to the rectangle (16 deep at most). */

@@ -13,7 +13,7 @@
 //      copied in and uploaded as only that rect; a fresh image a texture of its own. An idle frame uploads nothing;
 //   2. each batch in order, as convex polygons with a pixel's anti-aliased fringe: a shape as its rounded rect (each corner its
 //      own radius) filled inside its border's inner edge, the border a band between the two edges (each side its own width),
-//      a shadow as a few rounded rects growing and fading (no Gaussian), a radial gradient per pixel and dithered, a glyph
+//      a shadow per pixel (a Gaussian in closed form) and dithered, a radial gradient per pixel and dithered, a glyph
 //      as its page's part, an image (rounded), a
 //      mesh's triangles with their own colours. Each is cut to its clip's scissor, and to the clip's rounded rect by
 //      tessellation when it reaches one of its corners (the polygon cut by Sutherland-Hodgman, its uv and colours carried
@@ -363,18 +363,27 @@ void draw_quad(paint::List* dl, const MkwUiFrame& f, const MkwUiQuad& q, paint::
     static Poly poly, inner;
     const Poly* cut = rounded_clip(f, q.clip, q.rect);
     switch (q.kind) {
-    case MKW_UI_QUAD_SHADOW: {   // (a few rounded rects growing by the blur and fading out: no Gaussian)
-        const float sigma = std::max(q.blur, 0.0f);
-        constexpr int kSteps = 4;
-        const Col col = col_of(q.color, 1.0f / kSteps);
-        for (int i = kSteps; i >= 1; i--) {
-            const float g = sigma * 2.0f * (float)i / kSteps;
-            const float r[4] = {q.rect[0] - g, q.rect[1] - g, q.rect[2] + g, q.rect[3] + g};
-            const float radii[4] = {q.radii[0] + g, q.radii[1] + g, q.radii[2] + g, q.radii[3] + g};
-            round_rect(r, radii, 0, poly);
-            if (const Poly* c = rounded_clip(f, q.clip, r)) clip_poly(poly, *c);
-            fill_poly(dl, poly, col);
+    case MKW_UI_QUAD_SHADOW: {   // (the shape's fill blurred by a Gaussian, per pixel in closed form and dithered: the
+        // painter's AddShadow, drawn over the shape grown by 3 sigma, where it fades to nothing)
+        const float sigma = std::max(q.blur, 0.0f), g = 3.0f * sigma + 1.0f;
+        if (sigma < 0.25f) {   // (no blur to speak of: the shape itself, as the contract says)
+            round_rect(q.rect, q.radii, 0, poly);
+            if (cut) clip_poly(poly, *cut);
+            fill_poly(dl, poly, col_of(q.color));
+            break;
         }
+        const float r[4] = {q.rect[0] - g, q.rect[1] - g, q.rect[2] + g, q.rect[3] + g};
+        box_poly(r, nullptr, poly);
+        if (const Poly* c = rounded_clip(f, q.clip, r)) clip_poly(poly, *c);
+        if (poly.size() < 3) break;
+        static std::vector<Vec2> pts;
+        pts.clear();
+        for (const Pt& p : poly) pts.push_back(iv(p));
+        float colour[4];
+        encoded(q.color, colour);
+        dl->AddShadow(pts.data(), (int)pts.size(), Vec2((q.rect[0] + q.rect[2]) * 0.5f, (q.rect[1] + q.rect[3]) * 0.5f),
+                      Vec2(std::max(q.rect[2] - q.rect[0], 0.0f) * 0.5f, std::max(q.rect[3] - q.rect[1], 0.0f) * 0.5f),
+                      q.radii, sigma, colour);
         break;
     }
     case MKW_UI_QUAD_MASK:

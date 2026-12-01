@@ -50,9 +50,13 @@ struct Cmd {
     uint32_t IdxOffset = 0, ElemCount = 0;
     int gradient = -1;         // (an index into the list's Gradients: drawn by the gradient's pipeline; -1: none)
 };
-/// A radial gradient's two colours: sRGB-encoded, straight alpha, 0 to 1
+/// A radial gradient's two colours: sRGB-encoded, straight alpha, 0 to 1. Or (shadow) a rounded rect's shadow: centre its
+/// colour, outer its half width, half height, sigma (px) and radii its corners' (top left, top right, bottom right,
+/// bottom left)
 struct Gradient {
     float centre[4], outer[4];
+    bool shadow = false;
+    float radii[4] = {0, 0, 0, 0};
 };
 /// A vector with a Size field for its length, which the FPS counter's code reads
 template <class T>
@@ -105,6 +109,11 @@ public:
     /// A convex polygon of a radial gradient about centre, reaching radius across and down: per pixel and dithered
     /// (shaders/paint_gradient.frag), so a wide, faint one shows no bands
     void AddGradient(const Vec2* pts, int n, Vec2 centre, Vec2 radius, const Gradient& g);
+    /// A convex polygon of a rounded rect's shadow (the rect about centre, half its size half_size, its corners radii:
+    /// top left, top right, bottom right, bottom left), blurred by a Gaussian of sigma px: per pixel in closed form and
+    /// dithered (shaders/paint_gradient.frag), any blur the same cost, no bands. colour is sRGB-encoded, straight alpha
+    void AddShadow(const Vec2* pts, int n, Vec2 centre, Vec2 half_size, const float radii[4], float sigma,
+                   const float colour[4]);
     void AddQuadFilled(Vec2 a, Vec2 b, Vec2 c, Vec2 d, Col col);
     void AddCircle(Vec2 m, float r, Col col, int segments = 0, float thickness = 1.0f);
     void AddCircleFilled(Vec2 m, float r, Col col, int segments = 0);

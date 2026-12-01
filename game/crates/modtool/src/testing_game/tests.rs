@@ -460,6 +460,51 @@ mount(jsx(Hearts, {}), { surface: "hud", region: "top-left" });"#,
     assert_eq!(status_of(&r, "flags").status, Status::Passed, "{r:#?}");
 }
 
+/// A kept element is not looked at again (its Canvas not drawn again); a new one is. A canvas's flat path and its fill's
+/// fillTo, and a text's shadow, reach the draw list; a `d` kept past its onDraw adds nothing to another canvas's.
+#[test]
+fn a_kept_element_is_not_drawn_again_and_the_draw_lists_keep_their_parts() {
+    let s = a_mod(
+        "canvas-kept",
+        r##"import { Box, Canvas, mount } from "longshot/ui";
+import { every } from "longshot/time";
+import { jsx } from "longshot/ui/jsx-runtime";
+globalThis.draws = 0;
+let kept = null;
+const still = jsx(Canvas, { style: { size: { width: 40, height: 20 } }, onDraw: (d) => {
+  globalThis.draws++;
+  kept = d;
+  d.path({ points: [0, 0, 10, 0, 10, 10], closed: true, fill: "#ff0000", fillTo: "#ff000000" });
+  d.text("drawn " + globalThis.draws, { x: 1, y: 2, shadow: "#000000" });
+} });
+let n = 0;
+const root = mount(jsx(Box, { children: [still] }), { surface: "hud", region: "top-left" });
+every(0.001, () => {
+  n++;
+  const moving = jsx(Canvas, { style: { size: { width: 40, height: 20 } }, onDraw: (d) => {
+    if (kept) kept.rect({ x: 0, y: 0, w: 1, h: 1 });   // (the other canvas's d: adds nothing here)
+    d.line({ x1: 0, y1: 0, x2: n % 40, y2: 1 });
+  } });
+  root.update(jsx(Box, { children: [still, moving] }));
+});"##,
+        r##"export default {
+  "kept": async (game, assert) => {
+    await game.frames(10);
+    const [a, b] = game.ui.findAll({ kind: "Canvas" });
+    const first = game.ui.canvas(a), second = game.ui.canvas(b);
+    assert.equal(first.length, 2);
+    assert.deepEqual(first[0].points, [[0, 0], [10, 0], [10, 10]]);
+    assert.deepEqual(first[0].fillTo, game.ui.color("#ff000000"));
+    assert.deepEqual(first[1].shadow, game.ui.color("#000000"));
+    assert.equal(first[1].text, "drawn 1", "the kept Canvas drawn once");
+    assert.deepEqual(second.map((c) => c.op), ["line"], "the kept d drew nothing here");
+  },
+};"##,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "kept").status, Status::Passed, "{r:#?}");
+}
+
 /// `useHost`: a render whose deps changed never returns the old deps' value (undefined until the next frame's read); an event fired between a
 /// render that changed the events and their subscription is not lost; a read that fires its own event does not loop.
 #[test]

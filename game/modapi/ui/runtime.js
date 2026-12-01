@@ -129,6 +129,7 @@
       // host: the node's id, its element's name, the props sent, its handlers, its text, its children's ids
       id: 0, host: null, sent: null, handlers: null, text: null, hostKids: [], drawn: null,
       styles: null,   // (the style ids it names, counted: holdStyles)
+      styleIn: undefined, styleRef: null,   // (its last style prop and that prop's ref: hostProps)
       // component: its hooks
       hooks: null,
     };
@@ -610,7 +611,11 @@
         continue;   // ("key" is never in props: h() and jsx() take it out; ButtonPrompt's own key is its keyName)
       const v = props[k];
       if (k === "style") {   // (ids, interned here and sent before the op that names them)
-        const ref = styleRef(v, "<" + f.host + ">'s style");
+        // (the same deeply frozen style object as the last render's (intern's own cache): its ref again)
+        const ref = v !== null && typeof v === "object" && v === f.styleIn && frozenText.has(v) ? f.styleRef
+          : styleRef(v, "<" + f.host + ">'s style");
+        f.styleIn = v;
+        f.styleRef = ref;
         holdStyles(f, ref);
         if (ref !== null) {
           sendStyles(ref);
@@ -880,6 +885,10 @@
       return;
     }
     if (f.kind === HOST_F) {
+      // (the same props object, a kept element's: nothing in it or under it changed (a component under it that changed
+      //  itself is dirty and renders on its own), so nothing is looked at again)
+      if (el.props === f.props)
+        return;
       const before = f.sent;
       f.props = el.props;
       f.sent = hostProps(f, el.props);
@@ -893,7 +902,7 @@
     // List's item by its own fields too)
     // (memo's: its own test of the props, by default each prop's value by its parts)
     const same = f.type === ListItem ? sameItem : f.type[MEMO] || sameParts;
-    if (!f.dirty && same(f.props, el.props))
+    if (!f.dirty && ((f.props === el.props && same !== f.type[MEMO]) || same(f.props, el.props)))
       return;
     f.props = el.props;
     if (overSlice()) {   // (the slice spent: drawn as it was until the next flush renders it with these props)
@@ -953,12 +962,20 @@
     const na = a ? a.length : 0, nb = b ? b.length : 0;
     if (na !== nb)
       return false;
+    // (every command's own values first, a path's points after: a list redrawn with a moved line or a new number is
+    //  told apart at once, before any long array of points is walked)
     for (let i = 0; i < na; i++) {
       const x = a[i], y = b[i];
       if (x.length !== y.length)
         return false;
       for (let k = 0; k < x.length; k++)
-        if (!is(x[k], y[k]) && !(isArray(x[k]) && sameValue(x[k], y[k])))
+        if (!is(x[k], y[k]) && !(isArray(x[k]) && isArray(y[k]) && x[k].length === y[k].length))
+          return false;
+    }
+    for (let i = 0; i < na; i++) {
+      const x = a[i], y = b[i];
+      for (let k = 0; k < x.length; k++)
+        if (isArray(x[k]) && !is(x[k], y[k]) && !sameValue(x[k], y[k]))
           return false;
     }
     return true;
@@ -2191,7 +2208,7 @@
   // (the canvas's colours: "#rrggbb", "#rrggbbaa" or the theme's tokens, "$accent"; its ink "$ink")
   const INK = "$ink";
   const HEX = /^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
-  const ALIGNS = ["start", "center", "end"], FITS = ["contain", "cover", "fill", "none"];
+  const FITS = ["contain", "cover", "fill", "none"];
 
   /**
    * The draw list of onDraw(d): d's calls, in order, as the "draw" op's commands (docs/modding/ui.md, Free drawing).
@@ -2199,146 +2216,197 @@
    */
   const drawColors = new SetC();   // the draw lists' colours found good (strings only)
 
+  // (the checks, made once: a canvas drawn every frame makes no closure, no array but its commands, a command no
+  //  more than its own array; each throws with what is wrong, in the old words)
+  function drawNum(fn, name, v, lo, hi, dflt) {
+    if (v === undefined && dflt !== undefined)
+      return dflt;
+    if (typeof v !== "number" || !(v >= lo && v <= hi))
+      throw new TypeErrorC("d." + fn + ": " + name + " is a number from " + lo + " to " + hi + " (it was "
+        + (typeof v === "number" ? v : typeof v) + ")");
+    return v;
+  }
+  function drawColor(fn, name, v) {
+    if (v === undefined || v === null)
+      return null;
+    if (drawColors.has(v))   // (a colour seen before: a graph's hundred bars of three colours test each once)
+      return v;
+    if (typeof v !== "string" || !(TOKEN.test(v) || HEX.test(v)))
+      throw new TypeErrorC("d." + fn + ": " + name + " is a theme token (\"$accent\"), \"#rrggbb\" or \"#rrggbbaa\" "
+        + "(it was " + StringC(v) + ")");
+    if (drawColors.size < 1024)
+      drawColors.add(v);
+    return v;
+  }
+  function drawOpts(fn, o) {
+    if (o === null || typeof o !== "object")
+      throw new TypeErrorC("d." + fn + " takes an object of its options ({ x, y, ... })");
+    return o;
+  }
+  /** The recording the drawing methods add to (record's; null outside an onDraw: a call then adds nothing) */
+  let rec = null;
+  /** Whether a drawing method's d is the canvas being drawn (a d kept past its onDraw adds nothing, as before) */
+  const drawing = (self) => rec !== null && (self === undefined || self === rec.d || self === DRAW_METHODS);
+  /** A command checked and made, added to the canvas being drawn: not by a d kept past its onDraw (its calls still
+   *  checked and throwing as before, adding nothing) */
+  function drawPush(self, c) {
+    if (!drawing(self))
+      return;
+    if (rec.cmds.length >= CANVAS_CMDS)
+      throw new RangeErrorC("a Canvas draws at most " + CANVAS_CMDS + " commands: draw fewer, or split it into Canvases");
+    rec.cmds.push(c);
+  }
+  // (a shape with neither fill nor stroke is filled with the ink)
+  const noPaint = (o) => o.fill === undefined && o.stroke === undefined;
+  const C = COORD;
+  /** The drawing methods, one set for every canvas */
+  const DRAW_METHODS = {
+    rect(o) {
+      drawOpts("rect", o);
+      const none = noPaint(o);
+      const fill = none ? INK : drawColor("rect", "fill", o.fill);
+      const stroke = none ? null : drawColor("rect", "stroke", o.stroke);
+      drawPush(this, ["rect", drawNum("rect", "x", o.x, -C, C), drawNum("rect", "y", o.y, -C, C),
+        drawNum("rect", "w", o.w, 0, C), drawNum("rect", "h", o.h, 0, C), fill, stroke,
+        drawNum("rect", "lineWidth", o.lineWidth, 0, 64, 2), drawNum("rect", "radius", o.radius, 0, C / 2, 0)]);
+    },
+    line(o) {
+      drawOpts("line", o);
+      drawPush(this, ["line", drawNum("line", "x1", o.x1, -C, C), drawNum("line", "y1", o.y1, -C, C),
+        drawNum("line", "x2", o.x2, -C, C), drawNum("line", "y2", o.y2, -C, C),
+        o.color === undefined ? INK : drawColor("line", "color", o.color),
+        drawNum("line", "lineWidth", o.lineWidth, 0, 64, 2)]);
+    },
+    circle(o) {
+      drawOpts("circle", o);
+      const none = noPaint(o);
+      const fill = none ? INK : drawColor("circle", "fill", o.fill);
+      const stroke = none ? null : drawColor("circle", "stroke", o.stroke);
+      drawPush(this, ["circle", drawNum("circle", "x", o.x, -C, C), drawNum("circle", "y", o.y, -C, C),
+        drawNum("circle", "r", o.r, 0, C / 2), fill, stroke, drawNum("circle", "lineWidth", o.lineWidth, 0, 64, 2)]);
+    },
+    path(o) {
+      drawOpts("path", o);
+      const pts = o.points;
+      if (!isArray(pts))
+        throw new TypeErrorC("d.path: points is an array of [x, y] pairs, or of numbers x0, y0, x1, y1...");
+      // (flat numbers, a graph's, checked and copied in one plain loop; drawNum only to say what is wrong)
+      const n = pts.length;
+      let flat;
+      if (n && !isArray(pts[0])) {
+        flat = new ArrayC(n);
+        for (let i = 0; i < n; i++) {
+          const v = pts[i];
+          if (typeof v === "number" && v >= -C && v <= C)
+            flat[i] = v;
+          else {
+            flat = null;   // (a pair or a bad value among them: the general loop below, its checks and words)
+            break;
+          }
+        }
+      }
+      if (!flat) {
+        flat = [];
+        for (let i = 0; i < n; i++) {
+          const p = pts[i];
+          if (isArray(p))
+            flat.push(drawNum("path", "a point's x", p[0], -C, C), drawNum("path", "a point's y", p[1], -C, C));
+          else
+            flat.push(drawNum("path", "a coordinate", p, -C, C));
+        }
+      }
+      if (flat.length % 2 || flat.length < 4 || flat.length > 2 * PATH_POINTS)
+        throw new RangeErrorC("d.path: a path has 2 to " + PATH_POINTS + " points (it has " + flat.length / 2 + ")");
+      const none = noPaint(o);
+      drawPush(this, ["path", flat, none ? null : drawColor("path", "fill", o.fill),
+        none ? INK : drawColor("path", "stroke", o.stroke), drawNum("path", "lineWidth", o.lineWidth, 0, 64, 2),
+        o.closed === true, none || o.fillTo === undefined || o.fill === undefined || o.fill === null ? null
+          : drawColor("path", "fillTo", o.fillTo)]);
+    },
+    text(text, o) {
+      drawOpts("text", o);
+      if (typeof text === "number")
+        text = StringC(text);
+      if (typeof text !== "string")
+        throw new TypeErrorC("d.text: its first argument is the text (a string)");
+      text = wellFormed(text);
+      if (text.length > DRAW_TEXT)   // (a cheap first check; the host counts its UTF-8 bytes)
+        throw new RangeErrorC("d.text: a text is at most " + DRAW_TEXT + " bytes");
+      const align = o.align === undefined ? "start" : o.align;
+      if (align !== "start" && align !== "center" && align !== "end")
+        throw new TypeErrorC("d.text: align is \"start\", \"center\" or \"end\"");
+      drawPush(this, ["text", drawNum("text", "x", o.x, -C, C), drawNum("text", "y", o.y, -C, C), text,
+        o.color === undefined ? INK : drawColor("text", "color", o.color), textSize("text", o.size), align,
+        o.weight === "bold", o.shadow === undefined ? null : drawColor("text", "shadow", o.shadow)]);
+    },
+    image(src, o) {
+      drawOpts("image", o);
+      if (typeof src !== "string")
+        throw new TypeErrorC("d.image: its first argument is the src, a PNG of the mod's folder (\"images/pin.png\")");
+      const size = o.size === undefined ? undefined : drawNum("image", "size", o.size, 0, C);
+      const fit = o.fit === undefined ? "contain" : o.fit;
+      if (!FITS.includes(fit))
+        throw new TypeErrorC("d.image: fit is \"contain\", \"cover\", \"fill\" or \"none\"");
+      const w = drawNum("image", "w", o.w === undefined ? size : o.w, 0, C),
+        h = drawNum("image", "h", o.h === undefined ? size : o.h, 0, C);
+      // (x, y: its top-left; with size alone, its middle, as a marker's)
+      const mid = o.w === undefined && o.h === undefined;
+      const x = drawNum("image", "x", o.x, -C, C) - (mid ? w / 2 : 0),
+        y = drawNum("image", "y", o.y, -C, C) - (mid ? h / 2 : 0);
+      drawPush(this, ["image", src, MathC.max(-C, x), MathC.max(-C, y), w, h, drawColor("image", "tint", o.tint), fit]);
+    },
+    clip(o, fn) {
+      drawOpts("clip", o);
+      if (typeof fn !== "function")
+        throw new TypeErrorC("d.clip(rect, fn): fn draws what is cut to rect");
+      const r = drawing(this) ? rec : null;
+      if (r !== null && r.clips >= CLIP_DEPTH)
+        throw new RangeErrorC("d.clip: clips go " + CLIP_DEPTH + " deep at most");
+      if (r !== null)
+        drawPush(r.d, ["clip", drawNum("clip", "x", o.x, -C, C), drawNum("clip", "y", o.y, -C, C),
+          drawNum("clip", "w", o.w, 0, C), drawNum("clip", "h", o.h, 0, C)]);
+      if (r === null) {   // (a d kept past its onDraw: its fn called all the same, adding nothing)
+        fn(this);
+        return;
+      }
+      r.clips++;
+      try {
+        fn(r.d);
+      } finally {
+        r.clips--;
+        if (r.cmds.length < CANVAS_CMDS)
+          r.cmds.push(["unclip"]);
+        else
+          r.cmds[r.cmds.length - 1] = ["unclip"];   // (at the cap: its last command makes room for the clip's end)
+      }
+    },
+    measure(text, o) {
+      const size = textSize("measure", o && o.size);
+      const t = typeof text === "string" ? text : StringC(text);
+      return measure(t, { fontSize: size, fontWeight: o && o.weight === "bold" ? "bold" : "normal" });
+    },
+  };
+
+  /**
+   * The draw list of onDraw(d): d's calls, in order, as the "draw" op's commands (docs/modding/ui.md, Free drawing).
+   * Coordinates are the canvas's own virtual px from its top-left; what passes its box is cut.
+   */
   function record(onDraw, width, height) {
-    const cmds = [];
-    let clips = 0;
-    const where = (fn) => "d." + fn;
-    const num = (fn, name, v, lo, hi, dflt) => {
-      if (v === undefined && dflt !== undefined)
-        return dflt;
-      if (typeof v !== "number" || !(v >= lo && v <= hi))
-        throw new TypeErrorC(where(fn) + ": " + name + " is a number from " + lo + " to " + hi + " (it was "
-          + (typeof v === "number" ? v : typeof v) + ")");
-      return v;
-    };
-    const color = (fn, name, v) => {
-      if (v === undefined || v === null)
-        return null;
-      if (drawColors.has(v))   // (a colour seen before: a graph's hundred bars of three colours test each once)
-        return v;
-      if (typeof v !== "string" || !(TOKEN.test(v) || HEX.test(v)))
-        throw new TypeErrorC(where(fn) + ": " + name + " is a theme token (\"$accent\"), \"#rrggbb\" or \"#rrggbbaa\" "
-          + "(it was " + StringC(v) + ")");
-      if (drawColors.size < 1024)
-        drawColors.add(v);
-      return v;
-    };
-    const opts = (fn, o) => {
-      if (o === null || typeof o !== "object")
-        throw new TypeErrorC(where(fn) + " takes an object of its options ({ x, y, ... })");
-      return o;
-    };
-    const push = (c) => {
-      if (cmds.length >= CANVAS_CMDS)
-        throw new RangeErrorC("a Canvas draws at most " + CANVAS_CMDS + " commands: draw fewer, or split it into Canvases");
-      cmds.push(c);
-    };
-    // (a shape with neither fill nor stroke is filled with the ink)
-    const paint = (fn, o) => {
-      const fill = color(fn, "fill", o.fill), stroke = color(fn, "stroke", o.stroke);
-      return fill === null && stroke === null && o.fill === undefined && o.stroke === undefined ? [INK, null]
-        : [fill, stroke];
-    };
-    const C = COORD;
-    const d = {
+    const M = DRAW_METHODS;
+    const d = freezeOne({
       width: typeof width === "number" ? width : null,
       height: typeof height === "number" ? height : null,
-      rect(o) {
-        opts("rect", o);
-        const [fill, stroke] = paint("rect", o);
-        push(["rect", num("rect", "x", o.x, -C, C), num("rect", "y", o.y, -C, C), num("rect", "w", o.w, 0, C),
-          num("rect", "h", o.h, 0, C), fill, stroke, num("rect", "lineWidth", o.lineWidth, 0, 64, 2),
-          num("rect", "radius", o.radius, 0, C / 2, 0)]);
-      },
-      line(o) {
-        opts("line", o);
-        push(["line", num("line", "x1", o.x1, -C, C), num("line", "y1", o.y1, -C, C), num("line", "x2", o.x2, -C, C),
-          num("line", "y2", o.y2, -C, C), o.color === undefined ? INK : color("line", "color", o.color),
-          num("line", "lineWidth", o.lineWidth, 0, 64, 2)]);
-      },
-      circle(o) {
-        opts("circle", o);
-        const [fill, stroke] = paint("circle", o);
-        push(["circle", num("circle", "x", o.x, -C, C), num("circle", "y", o.y, -C, C), num("circle", "r", o.r, 0, C / 2),
-          fill, stroke, num("circle", "lineWidth", o.lineWidth, 0, 64, 2)]);
-      },
-      path(o) {
-        opts("path", o);
-        const pts = o.points;
-        if (!isArray(pts))
-          throw new TypeErrorC("d.path: points is an array of [x, y] pairs, or of numbers x0, y0, x1, y1...");
-        const flat = [];
-        for (const p of pts) {
-          if (isArray(p))
-            flat.push(num("path", "a point's x", p[0], -C, C), num("path", "a point's y", p[1], -C, C));
-          else
-            flat.push(num("path", "a coordinate", p, -C, C));
-        }
-        if (flat.length % 2 || flat.length < 4 || flat.length > 2 * PATH_POINTS)
-          throw new RangeErrorC("d.path: a path has 2 to " + PATH_POINTS + " points (it has " + flat.length / 2 + ")");
-        const [fill, stroke] = o.fill === undefined && o.stroke === undefined ? [null, INK]
-          : [color("path", "fill", o.fill), color("path", "stroke", o.stroke)];
-        push(["path", flat, fill, stroke, num("path", "lineWidth", o.lineWidth, 0, 64, 2), o.closed === true]);
-      },
-      text(text, o) {
-        opts("text", o);
-        if (typeof text === "number")
-          text = StringC(text);
-        if (typeof text !== "string")
-          throw new TypeErrorC("d.text: its first argument is the text (a string)");
-        text = wellFormed(text);
-        if (text.length > DRAW_TEXT)   // (a cheap first check; the host counts its UTF-8 bytes)
-          throw new RangeErrorC("d.text: a text is at most " + DRAW_TEXT + " bytes");
-        const align = o.align === undefined ? "start" : o.align;
-        if (!ALIGNS.includes(align))
-          throw new TypeErrorC("d.text: align is \"start\", \"center\" or \"end\"");
-        push(["text", num("text", "x", o.x, -C, C), num("text", "y", o.y, -C, C), text,
-          o.color === undefined ? INK : color("text", "color", o.color), textSize("text", o.size), align,
-          o.weight === "bold"]);
-      },
-      image(src, o) {
-        opts("image", o);
-        if (typeof src !== "string")
-          throw new TypeErrorC("d.image: its first argument is the src, a PNG of the mod's folder (\"images/pin.png\")");
-        const size = o.size === undefined ? undefined : num("image", "size", o.size, 0, C);
-        const fit = o.fit === undefined ? "contain" : o.fit;
-        if (!FITS.includes(fit))
-          throw new TypeErrorC("d.image: fit is \"contain\", \"cover\", \"fill\" or \"none\"");
-        const w = num("image", "w", o.w === undefined ? size : o.w, 0, C),
-          h = num("image", "h", o.h === undefined ? size : o.h, 0, C);
-        // (x, y: its top-left; with size alone, its middle, as a marker's)
-        const mid = o.w === undefined && o.h === undefined;
-        const x = num("image", "x", o.x, -C, C) - (mid ? w / 2 : 0), y = num("image", "y", o.y, -C, C) - (mid ? h / 2 : 0);
-        push(["image", src, MathC.max(-C, x), MathC.max(-C, y), w, h, color("image", "tint", o.tint), fit]);
-      },
-      clip(o, fn) {
-        opts("clip", o);
-        if (typeof fn !== "function")
-          throw new TypeErrorC("d.clip(rect, fn): fn draws what is cut to rect");
-        if (clips >= CLIP_DEPTH)
-          throw new RangeErrorC("d.clip: clips go " + CLIP_DEPTH + " deep at most");
-        push(["clip", num("clip", "x", o.x, -C, C), num("clip", "y", o.y, -C, C), num("clip", "w", o.w, 0, C),
-          num("clip", "h", o.h, 0, C)]);
-        clips++;
-        try {
-          fn(d);
-        } finally {
-          clips--;
-          if (cmds.length < CANVAS_CMDS)
-            cmds.push(["unclip"]);
-          else
-            cmds[cmds.length - 1] = ["unclip"];   // (at the cap: its last command makes room for the clip's end)
-        }
-      },
-      measure(text, o) {
-        const size = textSize("measure", o && o.size);
-        const t = typeof text === "string" ? text : StringC(text);
-        return measure(t, { fontSize: size, fontWeight: o && o.weight === "bold" ? "bold" : "normal" });
-      },
-    };
-    freezeOne(d);
-    onDraw(d);
-    return cmds;
+      rect: M.rect, line: M.line, circle: M.circle, path: M.path, text: M.text, image: M.image, clip: M.clip,
+      measure: M.measure,
+    });
+    const was = rec, mine = { cmds: [], clips: 0, d };
+    rec = mine;
+    try {
+      onDraw(d);
+    } finally {
+      rec = was;
+    }
+    return mine.cmds;
   }
 
   const TEXT_SIZES = { small: 21, body: 27, large: 32, title: 36 };

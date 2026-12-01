@@ -14,8 +14,8 @@ disagree, say so, and fix one.
 own: `shaders/paint.vert` with `paint.frag`, a vertex colour times a texel, and with `paint_gradient.frag` for a
 GRADIENT, per pixel; straight-alpha blending), inside the overlays' frame, as convex polygons with a pixel's
 anti-aliased fringe: a shape is its rounded rect (each corner its own radius) filled inside its border's inner edge, its
-border the band between the two edges (each side its own width), a shadow a few rounded rects growing and fading (no
-Gaussian), a glyph its page's part, an image a rounded polygon of its texture, a mesh its triangles. A clip is its
+border the band between the two edges (each side its own width), a shadow per pixel (the Gaussian in closed form below,
+dithered: no bands, any blur the same cost), a glyph its page's part, an image a rounded polygon of its texture, a mesh its triangles. A clip is its
 scissor (`rect`), and its rounded part (`round`, `radii`) by tessellation: what reaches one of its corners is cut to it
 as a polygon (Sutherland-Hodgman, the texture's place and the colours carried along; a border's band piece by piece,
 unfringed). The colours are made the painter's (sRGB, straight alpha), so the HDR, sRGB and Colour vision paths are the

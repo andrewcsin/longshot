@@ -8,11 +8,11 @@
 // too (Rebind or Cancel). The game's own questions (Restart Needed, the Output resolution preview's Keep changes? and
 // its countdown) and the Microphone level line are drawn from its status (questions.tsx, rows.tsx). The Mods tab's body
 // is a slot the Mods tab system mod (system/mods-tab) fills. Back presses the page's "@back" (or "@no") control, else
-// the menu goes back itself; "@close:" controls close the menu (the tune bar: tune.tsx). About: about.tsx.
+// the menu goes back itself; "@close:" controls close the menu. About: about.tsx.
 // TSX, compiled by the game as it loads it.
 
-import { Box, Scroll, Slot, Tabs, mount, useEffect, useMemo, useReducer, useRef } from "longshot/ui";
-import { Button, Section } from "longshot/ui/kit";
+import { Box, Choice, Scroll, Slot, Tabs, mount, styles, useEffect, useMemo, useReducer, useRef } from "longshot/ui";
+import { Link, Page, PageBody, SubPage } from "longshot/ui/kit";
 import * as host from "longshot/settings-host";
 import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import { showing, useDecls, useMenu, useRows, useStatus } from "longshot/settings-host/store";
@@ -22,20 +22,26 @@ import { MODS_SLOT, MODS_TAB, SHOWN_WITH_ROWS, START, laidOut, pageKeys } from "
 import type { View } from "./view.ts";
 import { TABS } from "./layout.ts";
 import { st } from "./shared.ts";
-import type { Act } from "./shared.ts";
-import { PageRows } from "./rows.tsx";
-import { Asked, Body, Page, gameQuestion } from "./questions.tsx";
+import type { Act, Go } from "./shared.ts";
+import { POWER_KEYS, PageRows, press } from "./rows.tsx";
+import { Asked, gameQuestion } from "./questions.tsx";
 import { ABOUT, AboutPage } from "./about.tsx";
 
 function step(v: View, a: Act): View {
   switch (a.kind) {
-    case "tab": return { tab: a.tab, page: null, asking: null };
-    case "open": return { ...v, page: { id: a.id, label: a.label }, asking: null };
-    case "back": return { ...v, page: null, came: v.page?.id ?? null };
+    case "tab": return { tab: a.tab, page: null, asking: null, again: (v.again ?? 0) + (a.tab === v.tab ? 1 : 0) };
+    case "open": return { ...v, page: { id: a.id, label: a.label, parent: v.page }, asking: null };
+    case "back": return { ...v, page: v.page?.parent ?? null, came: v.page?.id ?? null };
     case "ask": return { ...v, asking: a.asking };
     case "answered": return { ...v, asking: null };
   }
 }
+
+/** The Keyboard and Controller pages: the Controls page's bindings, each page its inputs. */
+const BIND_PAGES: Readonly<Record<string, "keys" | "pad">> = { controls_keys: "keys", controls_pad: "pad" };
+
+/** The page whose declarations a page shows (the Keyboard and Controller pages: the Controls page's). */
+const readOf = (page: string) => (BIND_PAGES[page] ? "controls_page" : page);
 
 /** The page shown's id: the page a link opened, else the tab's. */
 function shownPage(view: View): string {
@@ -67,6 +73,25 @@ interface Drawn {
   readonly decls: readonly SettingsHostDecl[];
 }
 
+const own = styles({ banner: { position: "absolute", size: { width: 0, height: 0 } } });
+
+/** The banner's power menu: Restart and Quit (the Gameplay tab's rows were), each as its row presses it, its question
+ *  asked first; its declaration read when picked. */
+function PowerMenu({ go }: { go: Go }) {
+  const pick = (i: number) => {
+    const key = POWER_KEYS[i];
+    if (!key)
+      return;
+    const d = host.decls([key], []).decls[0];
+    if (d)
+      press(d, go);
+  };
+  return (
+    <Choice banner name="power" style={own.banner} focusKey="@power" label={`${t("Restart")} / ${t("Quit")}`}
+      options={[t("Restart"), t("Quit")]} value={-1} onChange={pick} />
+  );
+}
+
 function Menu() {
   const [view, go] = useReducer(step, START);
   const { menuOpen } = useMenu();
@@ -75,14 +100,15 @@ function Menu() {
   const label = view.page?.label ?? "";
   // (read only while the menu is open: a page first shown in a generation has its declarations read in one frame and
   //  its rows the next; until then the page drawn before stays, whole)
-  const got = useDecls(menuOpen ? page : null, lay, pageKeys);
+  const got = useDecls(menuOpen ? readOf(page) : null, lay, pageKeys);
   const drawnRef = useRef<Drawn>({ page, label, decls: TABS_ONLY });
   if (!menuOpen)
     drawnRef.current = { page, label, decls: TABS_ONLY };
   else if (got && (got !== drawnRef.current.decls || page !== drawnRef.current.page))
     drawnRef.current = { page, label, decls: got };
   const drawn = drawnRef.current;
-  const keys = useMemo(() => (drawn.page === MODS_TAB ? [] : pageKeys(drawn.decls, drawn.page)), [drawn.decls, drawn.page]);
+  const keys = useMemo(() => (drawn.page === MODS_TAB ? [] : pageKeys(drawn.decls, readOf(drawn.page))),
+    [drawn.decls, drawn.page]);
   const select = useMemo(() => layoutOf(keys), [keys]);
   const layout = useRows(keys, select);
   // (the renderer told the page shown at each switch and open, its rows kept: one row's read when it was told another)
@@ -98,44 +124,44 @@ function Menu() {
   if (view.asking)
     return <Asked a={view.asking} go={go} />;
   const tabs = decls.filter((d) => d.kind === "tab");
-  const shown = tabs.findIndex((tab) => tab.key === drawn.page);
-  if (shown < 0) {
-    const p = { id: drawn.page, label: drawn.label };
-    const title = decls.find((d) => d.kind === "page" && d.key === p.id)?.label ?? p.label;
-    return (
-      <Page>
-        <Body>
-          <Button focusKey="@back" autoFocus onPress={() => go({ kind: "back" })}>{`< ${p.label}`}</Button>
-          <Section title={title}>
-            {p.id === ABOUT ? <AboutPage upscaler={status.upscaler} />
-              : <PageRows decls={decls} layout={layout} status={status} page={p.id} go={go} />}
-          </Section>
-        </Body>
-      </Page>
-    );
-  }
+  const at = tabs.findIndex((tab) => tab.key === drawn.page);
+  // (a page a link opened is drawn in its tab's panel, the tab bar still shown: choosing that tab again (a click, or
+  //  Confirm on its title) takes it back to the tab's top, as a browser's tab or a phone's tab bar does)
+  const shown = at >= 0 ? at : Math.min(view.tab, Math.max(tabs.length - 1, 0));
+  const sub = at < 0 ? { id: drawn.page, label: drawn.label } : null;
+  const subPage = sub ? (
+    <PageBody>
+      <SubPage back={t("Back")} title={decls.find((d) => d.kind === "page" && d.key === sub.id)?.label ?? sub.label}
+        onBack={() => go({ kind: "back" })}>
+        {sub.id === ABOUT ? <AboutPage upscaler={status.upscaler} />
+          : <PageRows decls={decls} layout={layout} status={status} page={readOf(sub.id)} go={go} came={view.came ?? null}
+            bind={BIND_PAGES[sub.id]} />}
+      </SubPage>
+    </PageBody>
+  ) : null;
   // (a panel each tab, only the shown one drawn; the Mods tab's the slot system/mods-tab fills)
   return (
-    <Page>
+    <Page hints={sub && BIND_PAGES[sub.id] ? [{ action: "key", keyName: "Del", label: t("Reset") }] : undefined}>
       <Tabs titles={tabs.map((tab) => tab.label)} selected={shown} style={st.fill}
         onChange={(i) => go({ kind: "tab", tab: i })}>
-        {tabs.map((tab, i) => i !== shown ? <Box key={tab.key} /> : tab.key === MODS_TAB ? (
-          <Scroll key={tab.key} style={st.fill}><Slot name={MODS_SLOT} /></Scroll>
+        {tabs.map((tab, i) => i !== shown ? <Box key={tab.key} /> : sub ? (
+          <Box key={`${tab.key}:${sub.id}`} style={st.fill}>{subPage}</Box>
+        ) : tab.key === MODS_TAB ? (
+          <Scroll key={tab.key} style={st.fill}><Slot name={MODS_SLOT} epoch={view.again ?? 0} /></Scroll>
         ) : (
           <Box key={tab.key} style={st.fill}>
-            <Body>
+            <PageBody>
               <PageRows decls={decls} layout={layout} status={status} page={tab.key} go={go} came={view.came ?? null} />
               {tab.key === "debug" ? (
-                <Button focusKey={ABOUT} autoFocus={view.came === ABOUT}
+                <Link label={t("About")} focusKey={ABOUT} autoFocus={view.came === ABOUT}
                   help={t("The third-party parts Longshot is built with, and their licences.")}
-                  onPress={() => go({ kind: "open", id: ABOUT, label: t("About") })}>
-                  {`${t("About")} >`}
-                </Button>
+                  onPress={() => go({ kind: "open", id: ABOUT, label: t("About") })} />
               ) : null}
-            </Body>
+            </PageBody>
           </Box>
         ))}
       </Tabs>
+      <PowerMenu go={go} />
     </Page>
   );
 }

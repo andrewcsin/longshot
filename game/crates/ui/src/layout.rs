@@ -314,7 +314,8 @@ impl Build<'_, '_, '_, '_> {
                 let t = crate::paint::prompt_text(p.action, p.key_name.as_deref(), 0);
                 #[allow(clippy::cast_precision_loss, reason = "a few characters")]
                 let chars = t.chars().count() as f32;
-                let w = (0.8 + 0.5 * chars).max(1.6);
+                // (one character: a square cap)
+                let w = if chars <= 1.0 { 1.5 } else { (0.8 + 0.5 * chars).max(1.6) };
                 measure = Some(Measure::Fixed(mine.font_size * w, mine.font_size * 1.5));
             }
             Kind::Canvas => measure = Some(Measure::Fixed(0.0, 0.0)),

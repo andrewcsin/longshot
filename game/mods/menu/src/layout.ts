@@ -65,6 +65,8 @@ export const TABS: readonly Panel[] = [
   { key: "nfc", label: "NFC", entries: [] },
   { key: "mods", label: "Mods", entries: [] },
   { key: "debug", label: "Debug", entries: [
+    // (the cheats on a page of their own, Debug's first line)
+    { link: "cheats", opens: "cheats", label: "Cheats" },
     { heading: "developer", label: "Developer" },
     { heading: "input_recording", label: "Input recording" },
     { link: "play_recording", opens: "recordings", label: "Play recording", after: "record_input" },
@@ -82,9 +84,16 @@ export const PAGES: readonly Panel[] = [
   ] },
   { key: "sim_turf_settings", label: "Simulated turf", entries: [] },
   { key: "discord_settings", label: "Discord status", entries: [] },
+  // (the bindings on two pages of their own, the keyboard's and the controller's (the grid of every input on one line
+  //  did not fit); the Controls page keeps the general rows, and Reset to defaults and the toggles at its end)
   { key: "controls_page", label: "Controls", entries: [
+    { link: "controls_keys", opens: "controls_keys", label: "Keyboard", after: "button_prompts" },
+    { link: "controls_pad", opens: "controls_pad", label: "Controller", after: "controls_keys" },
     { heading: "bindings", label: "Controls" },
   ] },
+  { key: "cheats", label: "Cheats", entries: [] },
+  { key: "controls_keys", label: "Keyboard", entries: [] },
+  { key: "controls_pad", label: "Controller", entries: [] },
 ];
 
 /** The menu's own lines' labels and help (keys in English). */

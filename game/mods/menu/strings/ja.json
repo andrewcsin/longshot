@@ -165,7 +165,6 @@
  "Discord status": "Discordステータス",
  "Display Hz": "ディスプレイHz",
  "Docked": "TVモード",
- "Done": "完了",
  "Down": "下",
  "Dynamic resolution": "動的解像度",
  "Each frame is shown at once: the least delay, and it can tear. Where the driver cannot, as Auto.": "各フレームをすぐに表示します。遅延は最小ですが、ティアリングが起きることがあります。ドライバーが対応していない場合はAutoと同じです。",
@@ -603,8 +602,6 @@
  "Tree shadow smoothing bound": "木の影のスムージング範囲",
  "Triangle": "△ボタン",
  "Tritan (blue-yellow)": "T型（青・黄）",
- "Tune": "調整",
- "Tune it over the game: the menu closes, this row stays at the screen's bottom.": "ゲームを見ながら調整します。メニューが閉じ、この行が画面下部に残ります。",
  "Turns the motion aim's left and right around.": "ジャイロでの狙いの左右を反転します。",
  "Turns the motion aim's up and down around.": "ジャイロでの狙いの上下を反転します。",
  "Twice as fast.": "2倍の速さです。",
@@ -643,7 +640,7 @@
  "Whether the controller plays the game while another window has the focus.": "ほかのウィンドウがアクティブなときも、コントローラーでゲームを操作するかどうかです。",
  "Which face button is which. Binding one yourself on the Controls page makes it Custom.": "各ボタンの配置です。「操作設定」ページで自分で割り当てると、カスタムになります。",
  "Which graphics card the game runs on. Applies after a restart.": "ゲームを動かすGPUです。再起動後に反映されます。",
- "Which key switches between the full menu and the compact bar (or opens directly to the compact bar when held with the menu shortcut).": "フルメニューとコンパクトバーを切り替えるキーです（メニューのショートカットと一緒に押し続けると、直接コンパクトバーで開きます）。",
+ "Which key makes the menu compact, and full again. On a controller, Y does.": "メニューをコンパクトにし、また通常サイズに戻すキーです。コントローラーではYです。",
  "Which keys open and close this menu. F1 always does; F1 only leaves Insert free for an overlay. With Esc, Esc opens it too, as a PC game's pause menu (open, Esc still goes back a page or closes it).": "このメニューを開閉するキーです。F1は常に使えます。「F1のみ」にすると、Insertをオーバーレイ用に空けておけます。「Insert、F1またはEsc」では、PCゲームのポーズメニューのようにEscでも開きます（開いている間は、Escで前のページに戻るか、メニューを閉じます）。",
  "Which lines the FPS counter's Dev level shows, and whether the version and hardware show at every level.": "FPS表示のDevレベルでどの行を表示するか、またバージョンとハードウェアをすべてのレベルで表示するかです。",
  "Which of NVIDIA's DLSS networks draws the picture.": "映像を描くNVIDIA DLSSのモデルを選びます。",
@@ -662,5 +659,7 @@
  "Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.": "画面本来のサイズです。HUDと文字がドット・バイ・ドットになり、ウィンドウに合わせた拡大縮小はありません。",
  "Z-targeting": "Z注目",
  "the game folder": "ゲームフォルダー",
- "your home folder": "ホームフォルダー"
+ "your home folder": "ホームフォルダー",
+ "Controller": "コントローラー",
+ "Cheats": "チート"
 }

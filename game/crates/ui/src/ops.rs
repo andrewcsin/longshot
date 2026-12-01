@@ -196,6 +196,9 @@ pub enum Surface {
     /// The whole screen, over everything else: the engine's own screens alone (the start-up screen,
     /// `longshot-game` `screens`). No batch mounts it ("screen" is no surface a mod names): the engine sends its mount.
     Screen,
+    /// The whole screen as `Screen`, but drawn by the host over the page it hosts (the Insert menu's prompts, which its
+    /// page scrolls under): the engine's alone, as `Screen`.
+    ScreenOverHost,
 }
 
 impl Surface {
@@ -207,7 +210,7 @@ impl Surface {
             Surface::World => "gfx.world",
             Surface::Window { .. } => "ui.window",
             Surface::Settings | Surface::Debug => "ui.settings",
-            Surface::Screen => "engine",
+            Surface::Screen | Surface::ScreenOverHost => "engine",
         }
     }
 }
@@ -284,6 +287,70 @@ pub enum Action {
     Tabs,
     /// A key, by `keyName`.
     Key,
+    /// The Insert menu's compact: Right Shift, the pad's Y.
+    Compact,
+}
+
+impl Action {
+    /// Its name in a batch and a test.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Action::Confirm => "confirm",
+            Action::Back => "back",
+            Action::UpDown => "updown",
+            Action::LeftRight => "leftright",
+            Action::Tabs => "tabs",
+            Action::Key => "key",
+            Action::Compact => "compact",
+        }
+    }
+}
+
+/// A hint a mod gives the host's controller bar (`hints`): an action, its label, and a key's name for `Key`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hint {
+    /// What the player presses (its glyph or key cap by the input's mode).
+    pub action: Action,
+    /// What it does.
+    pub label: Arc<str>,
+    /// For `Key`: the key's name ("F", "Space").
+    pub key_name: Option<Arc<str>>,
+}
+
+/// The hints of a `hints` prop: at most 8 of `{ action, label, keyName? }`.
+fn hints(v: &Value, what: &str) -> R<Arc<[Hint]>> {
+    let Some(a) = v.as_array().filter(|a| a.len() <= 8) else {
+        return Err(format!("{what} is an array of at most 8 {{ action, label }}"));
+    };
+    a.iter()
+        .enumerate()
+        .map(|(i, x)| {
+            let at = format!("{what}[{i}]");
+            let action = match word(
+                x.get("action").unwrap_or(&Value::Null),
+                &format!("{at}.action"),
+                &["confirm", "back", "updown", "leftright", "tabs", "key", "compact"],
+            )? {
+                "back" => Action::Back,
+                "updown" => Action::UpDown,
+                "leftright" => Action::LeftRight,
+                "tabs" => Action::Tabs,
+                "compact" => Action::Compact,
+                "key" => Action::Key,
+                _ => Action::Confirm,
+            };
+            let label = text(x.get("label").unwrap_or(&Value::Null), &format!("{at}.label"), 64)?;
+            let key_name = match x.get("keyName") {
+                None | Some(Value::Null) => None,
+                Some(k) => Some(text(k, &format!("{at}.keyName"), 32)?),
+            };
+            if action == Action::Key && key_name.is_none() {
+                return Err(format!("{at}: a \"key\" hint names its key (keyName)"));
+            }
+            Ok(Hint { action, label, key_name })
+        })
+        .collect()
 }
 
 /// A node's props, typed; each `None` when not given.
@@ -304,6 +371,16 @@ pub struct NodeProps {
     pub label: Option<Arc<str>>,
     pub focus_key: Option<Arc<str>>,
     pub auto_focus: bool,
+    /// A Box's `focusRow`: it is the row of the control inside it, the focus's highlight drawn on it in the keys' and
+    /// the pad's mode (a settings row: its label and its control), the pointer's hover still on the control alone.
+    pub focus_row: bool,
+    /// A Slot's `epoch`: when it moves on, each root filling it hears `onOpen` (its host chose it again: back to its top).
+    pub epoch: u32,
+    /// A Choice's `banner`: drawn as its icon (`name`) in the host's banner, at its action's place, a menu of its
+    /// options (its value -1: none chosen); reached from the hosted page's top Tabs like a last tab.
+    pub banner: bool,
+    /// `hints`: what the host's controller bar shows while the focus is in it (its nearest given wins).
+    pub hints: Option<Arc<[Hint]>>,
     pub max_lines: Option<u32>,
     pub src: Option<Arc<str>>,
     pub fit: Fit,
@@ -352,6 +429,10 @@ pub struct NodeProps {
     pub resizable: bool,
     pub dock: Option<Dock>,
     pub pass_input: bool,
+    /// A Window's or a HUD root Box's `density`: everything in it at this scale (none: 1).
+    pub density: Option<f32>,
+    /// A Box's `inert`: its controls take no focus and no pointer.
+    pub inert: bool,
     /// A Window's `closeOn`: one of its mod's declared actions, let through the window while it has the focus only to
     /// close it.
     pub close_on: Option<Arc<str>>,
@@ -522,7 +603,8 @@ fn handler(k: &str) -> Option<(u32, Option<&'static [Kind]>)> {
         "onResize" => (want::RESIZE, Some(&[K::Window])),
         "onPointer" => (want::POINTER, Some(&[K::Canvas])),
         "onRange" => (want::RANGE, Some(&[K::List])),
-        "onOpen" => (want::OPEN, Some(&[K::Window])),
+        // (a Window opened; a Box at a slot filler's root: the slot it fills chosen again (its `epoch` moved on))
+        "onOpen" => (want::OPEN, Some(&[K::Window, K::Box])),
         _ => return None,
     })
 }
@@ -573,6 +655,27 @@ impl NodeProps {
                 "autoFocus" => {
                     input()?;
                     self.auto_focus = !off && boolean(v, k)?;
+                }
+                "hints" => {
+                    self.hints = if off { None } else { Some(hints(v, k)?) };
+                }
+                "banner" => {
+                    only(&[K::Choice])?;
+                    self.banner = !off && boolean(v, k)?;
+                }
+                "density" => {
+                    only(&[K::Window, K::Box])?;
+                    #[allow(clippy::cast_possible_truncation)]
+                    let n = if off { None } else { Some(number(v, k, 0.5, 1.0)? as f32) };
+                    self.density = n;
+                }
+                "inert" => {
+                    only(&[K::Box])?;
+                    self.inert = !off && boolean(v, k)?;
+                }
+                "focusRow" => {
+                    only(&[K::Box])?;
+                    self.focus_row = !off && boolean(v, k)?;
                 }
                 "selected" => {
                     only(&[K::Pressable, K::List, K::Tabs, K::Scroll])?;
@@ -666,6 +769,10 @@ impl NodeProps {
                 "name" if kind == K::Slot => {
                     self.slot = if off { None } else { Some(text(v, k, 64)?) };
                 }
+                "epoch" => {
+                    only(&[K::Slot])?;
+                    self.epoch = if off { 0 } else { int(v, k, 0, u32::MAX)? };
+                }
                 "of" => {
                     only(&[K::Slot])?;
                     self.slot_of = if off { None } else { Some(text(v, k, 128)?) };
@@ -691,7 +798,7 @@ impl NodeProps {
                     };
                 }
                 "name" => {
-                    only(&[K::Icon])?;
+                    only(&[K::Icon, K::Choice])?;
                     self.icon = if off {
                         None
                     } else {
@@ -717,7 +824,16 @@ impl NodeProps {
                 "value" => match kind {
                     K::Slider => self.value = if off { 0.0 } else { number(v, k, -1e12, 1e12)? },
                     K::Compare => self.value = if off { 0.5 } else { number(v, k, 0.0, 1.0)? },
-                    K::Choice => self.value = if off { 0.0 } else { f64::from(int(v, k, 0, 63)?) },
+                    K::Choice => {
+                        // (-1: none chosen, a banner menu's)
+                        self.value = if off {
+                            0.0
+                        } else if v.as_i64() == Some(-1) {
+                            -1.0
+                        } else {
+                            f64::from(int(v, k, 0, 63)?)
+                        };
+                    }
                     K::Keybind => self.text = if off { None } else { Some(text(v, k, 64)?) },
                     K::TextInput => self.text = if off { None } else { Some(text(v, k, caps::TEXT_BYTES)?) },
                     _ => return Err(format!("a {} takes no \"value\"", kind.name())),
@@ -798,11 +914,12 @@ impl NodeProps {
                     self.action = if off {
                         Action::Confirm
                     } else {
-                        match word(v, k, &["confirm", "back", "updown", "leftright", "tabs", "key"])? {
+                        match word(v, k, &["confirm", "back", "updown", "leftright", "tabs", "key", "compact"])? {
                             "back" => Action::Back,
                             "updown" => Action::UpDown,
                             "leftright" => Action::LeftRight,
                             "tabs" => Action::Tabs,
+                            "compact" => Action::Compact,
                             "key" => Action::Key,
                             _ => Action::Confirm,
                         }

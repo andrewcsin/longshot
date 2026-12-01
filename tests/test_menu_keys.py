@@ -82,6 +82,19 @@ int main(int argc, char** argv) {
     CHECK(paste(kEast, kSouth) == kNorth);
     CHECK(paste(kNorth, kEast) == kWest);
     CHECK(paste(kNorth, kWest) == kEast);
+    CHECK(compact(false, kEast, kSouth) == kNorth && compact(false, kSouth, kEast) == kNorth);   // (Y, a triangle: the top)
+    {   // (the compact key: on its release, alone)
+        HeldAlone k;
+        CHECK(!k.tick(true, true, false) && !k.tick(true, true, false) && k.tick(false, true, false) && !k.tick(false, true, false));
+        CHECK(!k.tick(true, true, false) && !k.tick(true, true, true) && !k.tick(false, true, false));   // (Right Shift+Tab)
+        CHECK(!k.tick(true, true, true) && !k.tick(false, true, false));    // (with another in the same present)
+        CHECK(!k.tick(true, true, false) && !k.tick(false, true, true));    // (as it is let go)
+        CHECK(!k.tick(true, false, false) && !k.tick(true, true, false) && !k.tick(false, true, false));   // (down before the menu opened)
+        CHECK(!k.tick(true, true, false) && !k.tick(false, false, false));  // (the menu closed, or the window left, meanwhile)
+        CHECK(!k.tick(true, true, false) && k.tick(false, true, false));    // (and again alone)
+    }
+    CHECK(compact(true, kEast, kSouth) == kWest);      // (a Nintendo pad's Y: its left button)
+    CHECK(compact(false, kNorth, kEast) == kWest && compact(true, kWest, kEast) == kNorth);   // (A or B there: a spare one)
     CHECK(dot(kSouth) == 3 && dot(kEast) == 1 && dot(kWest) == 2 && dot(kNorth) == 0);
     std::printf("PASS: confirm and back follow A and B\n");
 }

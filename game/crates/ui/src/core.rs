@@ -21,7 +21,15 @@ use crate::ops::{Change, Kind, Surface, want};
 use crate::paint::{self, Hit, PaintCx, Painted};
 use crate::style::{Direction, Theme, state};
 use crate::text::{EditOutcome, Editor, Fonts};
-use crate::widgets::{Drag, Key, Place, Widgets, choice_value, key_name, slider_value};
+use crate::widgets::{
+    Drag, Key, POPUP_ROW, Place, Popup, Widgets, choice_value, key_name, popup_rect, popup_row_at, slider_value,
+};
+
+/// Whether the control under the pointer takes the focus as the pointer moves onto it (as many game menus do), or
+/// only shows its hover while the focus stays where the keys or the controller left it (as a web page does: a click
+/// moves it). Off: a mouse resting on the menu never pulls the focus from under a player on the keys or the pad, and
+/// a page scrolled under a still pointer does not move the focus as the rows pass under it.
+const HOVER_FOCUSES: bool = false;
 
 /// What the main thread sends the UI thread.
 #[derive(Debug, Clone)]
@@ -61,7 +69,7 @@ pub enum Msg {
         /// Its src.
         src: Arc<str>,
     },
-    /// The Menu theme (0 Modern dark, 1 Classic).
+    /// The Menu theme (0 Modern dark, 1 Classic, 2 Modern blue).
     Theme(i32),
     /// A font for the fallbacks.
     Font(Vec<u8>),
@@ -131,6 +139,45 @@ pub struct Host {
     /// An engine tree whose screens show only in a tick that hosts no page (the menu's frame's "The menu is
     /// starting.", `engine:menu-starting`): decided with the page, so it is never drawn over one.
     pub unhosted: Option<String>,
+    /// The height of the host's hint bar along the page's bottom while it shows (pixels; the keys' and the pad's mode):
+    /// the page's room ends at its top, eased with its slide, so no row is under it.
+    pub hint_bar: f32,
+    /// The banner's action's place, pixels (left, top, right, bottom): a `banner` Choice of the hosted page is drawn
+    /// and clicked there (the Insert menu's power menu).
+    pub action: Option<[f32; 4]>,
+    /// The page's density: everything in it and in the banner's titles at this scale (0: 1, the full size; the Insert
+    /// menu's compact: [`COMPACT_DENSITY`]). A change of it eases.
+    pub density: f32,
+}
+
+/// The compact Insert menu's density: its card a quarter of the window wide is the full size's two fifths at this
+/// scale, so a page lays out in it as it does at the full size (at the Large Menu size, whose card is wider than two
+/// fifths, in less room).
+pub const COMPACT_DENSITY: f32 = 0.625;
+/// How long the hosted page's density eases, seconds (the menu's frame's transitions are the same).
+pub const DENSITY_EASE: f32 = 0.18;
+
+impl Dense {
+    /// Where its page shows at `p` (0 to 1) on its way to `at`, pixels.
+    fn rect_at(&self, at: [f32; 4], p: f32) -> [f32; 4] {
+        std::array::from_fn(|i| self.from[i] + (at[i] - self.from[i]) * p)
+    }
+
+    /// How much larger than it is laid out its page shows at `p`.
+    fn scale_at(&self, p: f32) -> f32 {
+        self.ratio + (1.0 - self.ratio) * p
+    }
+}
+
+/// The hosted page's density easing: from where and at which scale it was, over its new place's.
+#[derive(Debug, Clone, Copy)]
+struct Dense {
+    /// When it began, on the clock.
+    start: f64,
+    /// The page's rect before, pixels: left, top, right, bottom.
+    from: [f32; 4],
+    /// The page's density before over its density now.
+    ratio: f32,
 }
 
 /// Where a slot's fillers go: its painted box and what of it shows (pixels), and the Scrolls it is in.
@@ -139,21 +186,54 @@ struct SlotAt {
     rect: [f32; 4],
     visible: [f32; 4],
     scrollers: Vec<Key>,
+    /// It is in an `inert` Box: so are its fillers.
+    inert: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Root {
     surface: Option<Surface>,
     /// Its taffy tree, kept between layouts.
     tree: layout::RootTree,
     layout: RootLayout,
     painted: Painted,
-    /// Where its top-left is, virtual px.
+    /// Where its top-left is, virtual px of the screen.
     at: [f32; 2],
+    /// Its density: its own virtual px are this many of the screen's (its layout's sizes, its styles' lengths).
+    density: f32,
     dirty: bool,
     /// Painted again this tick, not laid out (an animation steps).
     repaint: bool,
     shown: bool,
+}
+
+impl Default for Root {
+    fn default() -> Self {
+        Self {
+            surface: None,
+            tree: layout::RootTree::default(),
+            layout: RootLayout::default(),
+            painted: Painted::default(),
+            at: [0.0; 2],
+            density: 1.0,
+            dirty: false,
+            repaint: false,
+            shown: false,
+        }
+    }
+}
+
+impl Root {
+    /// Its size, virtual px of the screen.
+    fn size(&self) -> [f32; 2] {
+        self.layout.size.map(|v| v * self.density)
+    }
+
+    /// Its box at `s` pixels a virtual px of the screen: left, top, right, bottom.
+    fn frame(&self, s: f32) -> [f32; 4] {
+        let [w, h] = self.size();
+        [self.at[0] * s, self.at[1] * s, (self.at[0] + w) * s, (self.at[1] + h) * s]
+    }
 }
 
 /// A root gone that plays its exit: its last list, faded, moved and scaled as the exit says, until it ends.
@@ -198,6 +278,23 @@ pub struct Core {
     focus: Option<Key>,
     ring: bool,
     hover: Option<Key>,
+    /// The tab title under the pointer, when `hover` is a Tabs.
+    hover_tab: Option<usize>,
+    /// Where the pointer is this tick (target px).
+    pointer_at: [f32; 2],
+    /// This present's seconds (a touchpad's speed is its delta over them).
+    last_dt: f32,
+    /// A Tabs switched to a tab by the player (its key and the tab): its panel's first control takes the focus once
+    /// the panel shows it, unless the player moves the focus first.
+    tab_focus: Option<(Key, u32)>,
+    /// How much of the hosted page's bottom the hint bar takes now (pixels), easing to its height or to none.
+    bar_in: f32,
+    /// The row the focus lights (keys and pad mode), as last painted: its mod's serial and id.
+    lit_row: Option<Key>,
+    /// Where on a Slider's thumb the drag grabbed it (target px from its centre).
+    slider_grab: f32,
+    /// Where it eases to.
+    bar_to: f32,
     /// The Canvas with `onPointer` the pointer is over: told "move" as the pointer moves over it, "leave" as it goes.
     canvas_over: Option<Key>,
     press: Option<Key>,
@@ -234,12 +331,24 @@ pub struct Core {
     hosted: Option<(Key, [f32; 4])>,
     /// The host's banner (target px), where the hosted page's top Tabs' titles go.
     hosted_bar: Option<[f32; 4]>,
+    /// The host's banner action's place (`Host::action`), while it hosts a page.
+    hosted_action: Option<[f32; 4]>,
+    /// The hosted page's density (`Host::density`).
+    hosted_density: f32,
+    /// Its density easing.
+    dense: Option<Dense>,
+    /// Its density changed: the focused control is kept in view once it is laid out anew.
+    dense_reveal: bool,
+    /// The player's compact menu ([`navb::COMPACT`]), kept for the run: a host lays the page out so.
+    compact: bool,
     /// Each slot node's place, as its owner last painted it.
     slot_at: HashMap<Key, SlotAt>,
     /// Each slot node's fillers' size, virtual px (what it measures).
     slot_size: HashMap<Key, [f32; 2]>,
     /// Each filler root's slot this tick.
     filler_of: HashMap<Key, Key>,
+    /// Each filled slot's `epoch` as last seen.
+    slot_epochs: HashMap<Key, u32>,
     /// The Scrolls and Lists that follow their end the player scrolled away from it.
     unfollowed: std::collections::HashSet<Key>,
     /// Each Scroll's `selected` child last scrolled into view.
@@ -325,6 +434,7 @@ fn look_of(l: &crate::layout::Laid) -> Look {
     k.0[prop::BORDER_COLOR] = v.border_color;
     k.0[prop::TRANSLATE] = [v.translate[0], v.translate[1], 0.0, 0.0];
     k.0[prop::SCALE][0] = v.scale;
+    k.0[prop::ROTATE][0] = v.rotate;
     k.0[prop::SIZE] =
         [size.width.into_option().unwrap_or(f32::NAN), size.height.into_option().unwrap_or(f32::NAN), 0.0, 0.0];
     k
@@ -348,8 +458,17 @@ impl Core {
             z: Vec::new(),
             window_focus: None,
             focus: None,
-            ring: false,
+            // (the keys' mode until the pointer moves: the menu opens by a key or a button, its hints showing)
+            ring: true,
             hover: None,
+            hover_tab: None,
+            pointer_at: [0.0; 2],
+            last_dt: 0.0,
+            tab_focus: None,
+            bar_in: 0.0,
+            lit_row: None,
+            slider_grab: 0.0,
+            bar_to: 0.0,
             canvas_over: None,
             press: None,
             editor: None,
@@ -375,9 +494,15 @@ impl Core {
             hud_places: HashMap::new(),
             hosted: None,
             hosted_bar: None,
+            hosted_action: None,
+            hosted_density: 1.0,
+            dense: None,
+            dense_reveal: false,
+            compact: false,
             slot_at: HashMap::new(),
             slot_size: HashMap::new(),
             filler_of: HashMap::new(),
+            slot_epochs: HashMap::new(),
             unfollowed: std::collections::HashSet::new(),
             revealed: HashMap::new(),
             work: Work::default(),
@@ -400,6 +525,22 @@ impl Core {
     #[must_use]
     pub fn atlas(&self) -> &Atlas {
         &self.atlas
+    }
+
+    /// The row the focus lights now (the keys' and the pad's mode; none with the pointer or without a row).
+    #[must_use]
+    pub fn lit_row(&self) -> Option<Key> {
+        let f = self.focus?;
+        if !self.ring {
+            return None;
+        }
+        self.lit_row.filter(|r| r.0 == f.0)
+    }
+
+    /// The hints the host's controller bar shows from the page now (`hints`, the focus's nearest), as of the last tick.
+    #[must_use]
+    pub fn hints(&self) -> Option<Arc<[crate::ops::Hint]>> {
+        self.out.hints.clone()
     }
 
     /// What the UI asks of the renderer, as of the last tick (a copy, Back and close asked once: taken here).
@@ -465,8 +606,7 @@ impl Core {
             return;
         }
         let Some(exit) = r.layout.nodes.first().and_then(|n| n.computed.exit) else { return };
-        let s = self.scale;
-        let rect = [r.at[0] * s, r.at[1] * s, (r.at[0] + r.layout.size[0]) * s, (r.at[1] + r.layout.size[1]) * s];
+        let rect = r.frame(self.scale);
         let images: Vec<u32> = r
             .painted
             .list
@@ -541,6 +681,39 @@ impl Core {
                 let g = self.ghosts.remove(i);
                 self.release_images(&g.images);
             }
+            changed = true;
+        }
+        // (the scrolls moving: a reveal's spring, a fling's glide, an end's pull back; by the real dt)
+        if !self.widgets.easing.is_empty() {
+            let keys: Vec<Key> = self.widgets.easing.keys().copied().collect();
+            let mut eased = Vec::new();
+            for k in keys {
+                let (now, most) = (self.scroll_now(k), self.scroll_most(k));
+                let most = if most.is_finite() { most } else { f32::MAX / 4.0 };
+                if let Some(m) = self.widgets.easing.get_mut(&k) {
+                    let (y, done) = m.step(now, dt, most);
+                    eased.push((k, y));
+                    if done {
+                        self.widgets.easing.remove(&k);
+                    }
+                }
+            }
+            for (k, y) in eased {
+                if let Some(o) = self.widgets.scroll.get_mut(&k) {
+                    o[1] = y;
+                } else if self.mods.get(&k.0).is_some_and(|d| d.nodes.contains_key(&k.1)) {
+                    self.widgets.scroll.insert(k, [0.0, y]);
+                }
+                self.dirty_root_of(k);
+            }
+            changed = true;
+        }
+        // (the open dropdown's list easing to its cursor)
+        if let Some(pp) = self.widgets.popup.as_mut()
+            && pp.ease(dt)
+        {
+            let k = pp.key;
+            self.dirty_root_of(k);
             changed = true;
         }
         // (stepped before they are laid out: a size animating is laid out at this present's)
@@ -771,6 +944,12 @@ impl Core {
                 *k = None;
             }
         }
+        if self.tab_focus.is_some_and(|t| t.0.0 == s) {
+            self.tab_focus = None;
+        }
+        if self.hover.is_none() {
+            self.hover_tab = None;
+        }
         if self.editor.as_ref().is_some_and(|(k, _, _)| k.0 == s) {
             self.editor = None;
         }
@@ -804,7 +983,8 @@ impl Core {
             let sk = (k.0, *id);
             let off = self.widgets.scroll.get(&sk).map_or(0.0, |o| o[1]);
             let most = (content[1] - view[1]).max(0.0);
-            if n.props.follow_end && !self.unfollowed.contains(&sk) && (off - most).abs() > 0.5 {
+            let easing_there = self.widgets.easing.get(&sk).is_some_and(|e| (e.rest(off) - most).abs() <= 0.5);
+            if n.props.follow_end && !self.unfollowed.contains(&sk) && (off - most).abs() > 0.5 && !easing_there {
                 moves.push((sk, most));
                 continue;
             }
@@ -823,6 +1003,7 @@ impl Core {
         }
         let moved = !moves.is_empty();
         for (sk, to) in moves {
+            self.widgets.easing.remove(&sk);
             self.widgets.scroll.entry(sk).or_insert([0.0; 2])[1] = to;
         }
         moved
@@ -878,7 +1059,8 @@ impl Core {
             }
             if let Some(i) = r.layout.index.get(&id) {
                 let l = r.layout.nodes.get(*i)?;
-                return Some([r.at[0] + l.rect[0], r.at[1] + l.rect[1], l.rect[2], l.rect[3]]);
+                let d = r.density;
+                return Some([r.at[0] + l.rect[0] * d, r.at[1] + l.rect[1] * d, l.rect[2] * d, l.rect[3] * d]);
             }
         }
         None
@@ -906,7 +1088,7 @@ impl Core {
         let look = self.anims.get(&(mod_serial, id)).map_or_else(|| look_of(l), |a| a.out).with(group);
         Some(serde_json::json!({ "color": look.0[prop::COLOR], "background": look.0[prop::BACKGROUND],
             "fontSize": l.inh.font_size, "fontWeight": l.inh.font_weight, "opacity": look.opacity(),
-            "translate": look.translate(), "scale": look.scale(), "leaving": live.is_none() }))
+            "translate": look.translate(), "scale": look.scale(), "rotate": look.rotate(), "leaving": live.is_none() }))
     }
 
     /// A colour's text (`"#rrggbb"`, `"#rrggbbaa"`, `"$token"`) as the theme draws it: linear light, premultiplied.
@@ -921,6 +1103,48 @@ impl Core {
         (self.window_focus, self.focus)
     }
 
+    /// The control under the pointer (its hover state), for `mod test`.
+    #[must_use]
+    pub fn hovered(&self) -> Option<Key> {
+        self.hover
+    }
+
+    /// The Choice open as a dropdown, and its list's box and row height (target px), for `mod test`.
+    #[must_use]
+    pub fn dropdown(&self) -> Option<(Key, [f32; 4], f32)> {
+        let pk = self.widgets.popup?;
+        self.popup_at().map(|(r, row)| (pk.key, r, row))
+    }
+
+    /// The open dropdown's cursor (its row), for `mod test`.
+    #[must_use]
+    pub fn dropdown_cursor(&self) -> Option<usize> {
+        self.widgets.popup.map(|pp| pp.cursor)
+    }
+
+    /// Where the pointer clicks the open dropdown's option `i` (target px): none when it is not open or that option is
+    /// scrolled out of its list's view.
+    #[must_use]
+    pub fn dropdown_option_at(&self, i: usize) -> Option<[f32; 2]> {
+        let pk = self.widgets.popup?;
+        let (r, row) = self.popup_at()?;
+        #[allow(clippy::cast_precision_loss)]
+        let y = r[1] + (i as f32 + 0.5) * row - pk.scroll * self.scale_of(pk.key);
+        (y > r[1] && y < r[3]).then_some([(r[0] + r[2]) * 0.5, y])
+    }
+
+    /// The last input was the pointer's (a Choice a dropdown, no focus ring), not the keys' or the controller's.
+    #[must_use]
+    pub fn pointer_mode(&self) -> bool {
+        !self.ring
+    }
+
+    /// A Scroll's or List's offset now and where it eases to (virtual px), for `mod test`.
+    #[must_use]
+    pub fn scroll_of(&self, k: Key) -> (f32, f32) {
+        (self.scroll_now(k), self.scroll_target(k))
+    }
+
     /// One present: the input acted on, what changed laid out and painted; a new frame, or `None` when the last one
     /// stands.
     pub fn tick(&mut self, input: &Input, w: u32, h: u32) -> Option<Frame> {
@@ -933,11 +1157,25 @@ impl Core {
                 d.all_dirty = true;
             }
         }
+        let bar_moved = self.ease_hint_bar(input);
         let hosted = self.host_page(input);
+        self.last_dt = input.dt.max(0.0);
+        if bar_moved {
+            // (the page's room changed: laid out again, the focus kept in view in it)
+            if let Some(h) = hosted {
+                self.dirty_root_of(h);
+            }
+            if let Some(f) = self.focus {
+                self.reveal(f);
+            }
+        }
         let clocked = self.step_clock(input.dt);
         let before = (self.hover, self.focus, self.press, self.window_focus, self.serial);
         if !input.has(flag::MENU_OPEN) || (hosted.is_some() && input.has(flag::HOSTED)) {
-            self.input(input);
+            match self.wasd(input, hosted) {
+                Some(moved) => self.input(&moved),
+                None => self.input(input),
+            }
         }
         self.caret_t += input.dt.max(0.0);
         let blink_was = self.caret_on_at(self.caret_t - input.dt.max(0.0));
@@ -968,8 +1206,14 @@ impl Core {
         order.extend(fillers.iter().map(|f| f.0));
         let hidden = self.mark_dirty(&order);
         let any_dirty = self.roots.values().any(|r| r.dirty || r.repaint);
+        // (the density easing: the same lists, moved and scaled again, and once more as it ends)
+        let dense = self.dense.is_some();
+        if dense && self.dense_now().is_none() {
+            self.dense = None;
+        }
         let shown_changed = hidden
             || clocked
+            || dense
             || before.4 != after.4
             || !self.image_drops.is_empty()
             || self.images.values().any(|i| !i.uploaded);
@@ -981,6 +1225,11 @@ impl Core {
         }
         self.touch_kept_pages();
         self.place_and_paint(&order, &fillers, hosted);
+        if std::mem::take(&mut self.dense_reveal)
+            && let Some(f) = self.focus
+        {
+            self.reveal(f);
+        }
         let (pages, dropped_pages) = self.take_pages();
         self.events_after_paint();
         let f = self.build_frame(w, h, &order, &fillers, hud_end, hosted, pages, dropped_pages);
@@ -988,6 +1237,66 @@ impl Core {
         self.finish_output(input);
         self.last = input.clone();
         Some(f)
+    }
+
+    /// W, A, S and D as the arrows, Q and E as the tab keys and Space as Enter on a hosted page (the Insert menu), by the key's place
+    /// as the game's keys are (AZERTY's Z, Q, S, D and A, E): the input with their moves, or None when there are none or
+    /// they are letters now (a text field typed into, a Keybind listening).
+    fn wasd(&self, input: &Input, hosted: Option<Key>) -> Option<Input> {
+        if hosted.is_none() || self.editor.is_some() || self.widgets.listening.is_some() || input.keys.is_empty() {
+            return None;
+        }
+        let mut nav = input.nav;
+        for k in &input.keys {
+            nav |= match *k {
+                0x57 => navb::UP,
+                0x41 => navb::LEFT,
+                0x53 => navb::DOWN,
+                0x44 => navb::RIGHT,
+                0x51 => navb::TAB_PREV,
+                0x45 => navb::TAB_NEXT,
+                0x20 => navb::CONFIRM,
+                _ => 0,
+            };
+        }
+        (nav != input.nav).then(|| Input { nav, ..input.clone() })
+    }
+
+    /// The hosted page's room above the host's hint bar, eased with the bar's slide (0.18 s, ease-out: about three time
+    /// constants of 60 ms): the page laid out again each step, and the focused control kept in view in the room left
+    /// (its reveal's spring follows the shrinking view, so nothing jumps).
+    fn ease_hint_bar(&mut self, input: &Input) -> bool {
+        const TAU: f32 = 0.06;
+        let hosted = input.host.is_some();
+        let full = input.host.as_ref().map_or(0.0, |h| h.hint_bar.max(0.0));
+        // (the bar shows only with something to say: the keys' or the pad's mode, a control focused)
+        self.bar_to = if hosted && self.ring && self.focus.is_some() { full } else { 0.0 };
+        let to = self.bar_to;
+        // (a page just hosted: its room ends at the bar from its first frame, as the host shows the bar from its first,
+        //  the keys' mode: host_page)
+        if hosted && self.hosted.is_none() && input.host.as_ref().is_some_and(|h| h.surface == 1) {
+            self.bar_to = full;
+            self.bar_in = full;
+            return false;
+        }
+        // (its density changes this tick: the room is the new layout's at once, so the page is laid out once and its
+        //  picture eased, host_density)
+        let density = input.host.as_ref().map_or(1.0, |h| if h.density > 0.0 { h.density } else { 1.0 });
+        if self.hosted.is_some() && (density - self.hosted_density).abs() > f32::EPSILON {
+            let moved = (self.bar_in - to).abs() > f32::EPSILON;
+            self.bar_in = to;
+            return moved;
+        }
+        if (self.bar_in - to).abs() < f32::EPSILON {
+            return false;
+        }
+        let k = 1.0 - (-input.dt.max(0.0) / TAU).exp();
+        let mut now = self.bar_in + (to - self.bar_in) * k;
+        if (now - to).abs() < 0.5 || !hosted {
+            now = to;
+        }
+        self.bar_in = now;
+        true
     }
 
     /// The page the renderer hosts this tick (its root, laid into its rect), and what changes with it: its bar, the
@@ -1003,10 +1312,20 @@ impl Core {
             };
             let (s, r) = h.fallback.as_deref().and_then(root_of).or_else(|| root_of(&h.mod_id))?;
             let v = |i: usize| h.rect[i] / self.scale.max(1e-3);
-            Some(((s, r), [v(0), v(1), (v(2) - v(0)).max(0.0), (v(3) - v(1)).max(0.0)]))
+            // (its bottom at the hint bar's top while the bar shows: the rows scroll above it, never under it)
+            let bottom = v(3) - self.bar_in / self.scale.max(1e-3);
+            Some(((s, r), [v(0), v(1), (v(2) - v(0)).max(0.0), (bottom - v(1)).max(0.0)]))
         });
         let hosted = self.hosted.map(|h| h.0);
+        self.host_density(input, was_hosted);
         let bar = input.host.as_ref().and_then(|h| h.bar).filter(|_| hosted.is_some());
+        let action = input.host.as_ref().and_then(|h| h.action).filter(|_| hosted.is_some());
+        if action != self.hosted_action {
+            self.hosted_action = action;
+            if let Some(h) = hosted {
+                self.dirty_root_of(h);
+            }
+        }
         if bar != self.hosted_bar {
             self.hosted_bar = bar;
             if let Some(h) = hosted {
@@ -1033,6 +1352,14 @@ impl Core {
             {
                 self.post_if(h, want::OPEN, Ev::Open, Payload::None);
             }
+            // (a page the host opens, by a key or a button (Insert, Home): the keys' mode, its hints showing, until
+            //  the pointer moves)
+            if hosted.is_some() && !self.ring {
+                self.ring = true;
+                for r in self.roots.values_mut() {
+                    r.repaint = true;
+                }
+            }
             if let Some(h) = hosted {
                 self.want_focus.retain(|w| w.0 != h);
                 self.want_focus.push((h, false));
@@ -1047,6 +1374,63 @@ impl Core {
             self.window_focus = Some(h);
         }
         hosted
+    }
+
+    /// The hosted page's density now, its change eased from where the page was (a page just hosted, or left: at once).
+    fn host_density(&mut self, input: &Input, was: Option<Key>) {
+        let now = match (&input.host, self.hosted) {
+            (Some(h), Some(_)) if h.density > 0.0 => h.density.clamp(0.25, 4.0),
+            _ => 1.0,
+        };
+        if (now - self.hosted_density).abs() < f32::EPSILON {
+            return;
+        }
+        // (an ease still under way goes on from what it shows)
+        let eased = self.dense_now();
+        let before = std::mem::replace(&mut self.hosted_density, now);
+        self.dense = None;
+        if let Some((k, _)) = self.hosted.filter(|h| was == Some(h.0))
+            && let Some(r) = self.roots.get(&k).filter(|r| r.shown && !r.painted.list.is_empty())
+        {
+            let at = r.frame(self.scale);
+            let (from, shown) = eased.map_or((at, 1.0), |(d, p)| (d.rect_at(at, p), d.scale_at(p)));
+            self.dense = Some(Dense { start: self.clock, from, ratio: before * shown / now });
+            self.dense_reveal = true;
+        }
+    }
+
+    /// The hosted page's density easing at the clock's now: how far (0 to 1), eased out as the menu's frame eases.
+    fn dense_now(&self) -> Option<(Dense, f32)> {
+        let d = self.dense?;
+        let t = crate::anim::Timing {
+            duration: DENSITY_EASE,
+            delay: 0.0,
+            easing: crate::anim::Easing::Bezier([0.0, 0.0, 0.58, 1.0]),
+        };
+        let (p, done) = t.progress(self.clock - d.start);
+        (!done).then_some((d, p))
+    }
+
+    /// The density root `k` is laid out at: the hosted page's, a slot filler's its slot's root's, else its own
+    /// `density` (a window's, a HUD root's).
+    fn density_of(&self, k: Key, fillers: &[(Key, Key)], hosted: Option<Key>) -> f32 {
+        if Some(k) == hosted {
+            return self.hosted_density;
+        }
+        if let Some((_, slot)) = fillers.iter().find(|f| f.0 == k) {
+            let owner = self.mods.get(&slot.0).map(|d| (slot.0, d.root_of(slot.1)));
+            return owner.and_then(|o| self.roots.get(&o)).map_or(1.0, |r| r.density);
+        }
+        let n = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1));
+        n.filter(|n| matches!(n.mount, Some(Surface::Window { .. } | Surface::Hud { .. })))
+            .and_then(|n| n.props.density)
+            .unwrap_or(1.0)
+    }
+
+    /// Pixels a virtual px of node `k`'s root.
+    fn scale_of(&self, k: Key) -> f32 {
+        let root = self.mods.get(&k.0).map(|d| (k.0, d.root_of(k.1)));
+        self.scale * root.and_then(|r| self.roots.get(&r)).map_or(1.0, |r| r.density)
     }
 
     /// The roots shown, in order: World roots far to near, HUD roots by mod and mount, then windows back to front,
@@ -1097,7 +1481,7 @@ impl Core {
                 continue;
             }
             for r in &d.roots {
-                if d.nodes.get(r).and_then(|n| n.mount) == Some(Surface::Screen) {
+                if matches!(d.nodes.get(r).and_then(|n| n.mount), Some(Surface::Screen | Surface::ScreenOverHost)) {
                     order.push((*s, *r));
                 }
             }
@@ -1135,6 +1519,19 @@ impl Core {
                     }
                 }
             }
+        }
+        // (a slot whose epoch moved on: its fillers hear onOpen, at their roots)
+        let slots: std::collections::HashSet<Key> = self.filler_of.values().copied().collect();
+        let mut moved = std::collections::HashSet::new();
+        for slot in slots {
+            let e = self.mods.get(&slot.0).and_then(|d| d.nodes.get(&slot.1)).map_or(0, |n| n.props.epoch);
+            if self.slot_epochs.insert(slot, e).is_some_and(|w| w != e) {
+                moved.insert(slot);
+            }
+        }
+        let opened: Vec<Key> = self.filler_of.iter().filter(|(_, s)| moved.contains(*s)).map(|(f, _)| *f).collect();
+        for f in opened {
+            self.post_if(f, want::OPEN, Ev::Open, Payload::None);
         }
     }
 
@@ -1205,6 +1602,11 @@ impl Core {
             let Some(r) = self.roots.get(k) else { continue };
             let surface = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).and_then(|n| n.mount);
             let was_dirty = r.dirty;
+            let density = self.density_of(*k, fillers, hosted);
+            let r = self.roots.entry(*k).or_default();
+            let was_dirty = was_dirty || (r.density - density).abs() > f32::EPSILON;
+            r.density = density;
+            r.dirty |= was_dirty;
             self.layout_root(*k, surface, was_dirty, fillers, hosted, &mut cascade);
             self.position_root(k, surface, &mut hud_stack);
             self.paint_root(k, fillers);
@@ -1229,8 +1631,8 @@ impl Core {
             let sa = self.slot_at.get(&slot).cloned().unwrap_or_default();
             let s = self.scale.max(1e-3);
             let at = [sa.rect[0] / s, sa.rect[1] / s];
-            let width = ((sa.rect[2] - sa.rect[0]) / s).max(0.0);
             let r = self.roots.entry(k).or_default();
+            let width = ((sa.rect[2] - sa.rect[0]) / (s * r.density)).max(0.0);
             if was_dirty || r.at != at || (r.layout.size[0] - width).abs() > 0.5 {
                 self.relayout_in(k, surface, [Some(width), None]);
                 let r = self.roots.entry(k).or_default();
@@ -1245,14 +1647,15 @@ impl Core {
         } else if Some(k) == hosted {
             let rect = self.hosted.map(|h| h.1).unwrap_or_default();
             let r = self.roots.entry(k).or_default();
-            if was_dirty || r.at != [rect[0], rect[1]] || r.layout.size != [rect[2], rect[3]] {
-                self.relayout_in(k, surface, [Some(rect[2]), Some(rect[3])]);
+            let size = [rect[2] / r.density, rect[3] / r.density];
+            if was_dirty || r.at != [rect[0], rect[1]] || r.layout.size != size {
+                self.relayout_in(k, surface, [Some(size[0]), Some(size[1])]);
                 let r = self.roots.entry(k).or_default();
                 r.at = [rect[0], rect[1]];
-                r.layout.size = [rect[2], rect[3]];
+                r.layout.size = size;
                 r.dirty = true;
             }
-        } else if surface == Some(Surface::Screen) {
+        } else if matches!(surface, Some(Surface::Screen | Surface::ScreenOverHost)) {
             // (an engine screen: the whole screen, laid out again when it changes or the screen does)
             let r = self.roots.entry(k).or_default();
             if was_dirty || r.layout.size != self.screen {
@@ -1267,10 +1670,12 @@ impl Core {
             && self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).is_some_and(|n| n.props.fullscreen)
         {
             // (a fullscreen window: the whole screen, where nothing moves it)
-            self.relayout_in(k, surface, [Some(self.screen[0]), Some(self.screen[1])]);
+            let d = self.roots.get(&k).map_or(1.0, |r| r.density);
+            let size = self.screen.map(|v| v / d);
+            self.relayout_in(k, surface, [Some(size[0]), Some(size[1])]);
             if let Some(r) = self.roots.get_mut(&k) {
                 r.at = [0.0, 0.0];
-                r.layout.size = self.screen;
+                r.layout.size = size;
             }
         } else if was_dirty {
             self.relayout(k, surface, cascade);
@@ -1297,7 +1702,7 @@ impl Core {
             && let Some(r) = self.roots.get_mut(k)
         {
             let region = self.hud_places.get(k).and_then(|p| p.0).filter(|r| *r < 9).unwrap_or(region);
-            let size = r.layout.size;
+            let size = r.size();
             let m = f32::from(margin);
             let col = f32::from(anchor.unwrap_or(region % 3));
             let row = region / 3;
@@ -1328,9 +1733,9 @@ impl Core {
             }
             // (its slots where they are now: their fillers follow)
             let slots = self.roots.get(k).map(|r| r.painted.slots.clone()).unwrap_or_default();
-            for (id, rect, visible, scrollers) in slots {
+            for (id, rect, visible, scrollers, inert) in slots {
                 let sk = (k.0, id);
-                let now = SlotAt { rect, visible, scrollers };
+                let now = SlotAt { rect, visible, scrollers, inert };
                 if self.slot_at.get(&sk) != Some(&now) {
                     self.slot_at.insert(sk, now);
                     for (f, s) in fillers {
@@ -1433,13 +1838,30 @@ impl Core {
     fn push_root(&self, f: &mut Frame, k: &Key, hosted: Option<Key>) {
         let Some(r) = self.roots.get(k) else { return };
         let first = u32::try_from(f.list.batches.len()).unwrap_or(u32::MAX);
-        f.push_list(&r.painted.list);
+        // (the hosted page's density easing: its picture, laid out at the new density, scaled and moved from where it
+        //  was, cut to the card's rect on its way)
+        let easing = self.dense_now().filter(|_| Some(*k) == hosted);
+        let mut pushed = Frame::default();
+        let to = if easing.is_some() { &mut pushed } else { &mut *f };
+        to.push_list(&r.painted.list);
         let mut inside = Vec::new();
         self.fillers_in(*k, 0, &mut inside);
         for (fk, slot) in inside {
             if let (Some(fr), Some(sa)) = (self.roots.get(&fk), self.slot_at.get(&slot)) {
-                f.push_list_in(&fr.painted.list, Some(sa.visible));
+                to.push_list_in(&fr.painted.list, Some(sa.visible));
             }
+        }
+        if let Some((d, p)) = easing {
+            let at = r.frame(self.scale);
+            let now = d.rect_at(at, p);
+            let t = Transform {
+                about: [at[0], at[1]],
+                scale: d.scale_at(p),
+                translate: [now[0] - at[0], now[1] - at[1]],
+                alpha: 1.0,
+            };
+            pushed.list.transform_since(crate::draw::Marks::default(), &t);
+            f.push_list_in(&pushed.list, Some(now));
         }
         let count = u32::try_from(f.list.batches.len()).unwrap_or(u32::MAX) - first;
         let surface = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).and_then(|n| n.mount);
@@ -1448,9 +1870,15 @@ impl Core {
         } else {
             let s = self.scale;
             RootGroup {
-                kind: if Some(*k) == hosted { root::HOSTED } else { root::SCREEN },
+                kind: if Some(*k) == hosted {
+                    root::HOSTED
+                } else if surface == Some(Surface::ScreenOverHost) {
+                    root::OVER_HOSTED
+                } else {
+                    root::SCREEN
+                },
                 key: u64::from(k.0) << 32 | u64::from(k.1),
-                rect: [r.at[0] * s, r.at[1] * s, (r.at[0] + r.layout.size[0]) * s, (r.at[1] + r.layout.size[1]) * s],
+                rect: r.frame(s),
                 scale: 1.0,
                 alpha: 1.0,
                 ..RootGroup::default()
@@ -1465,7 +1893,16 @@ impl Core {
             && !r.painted.bar.is_empty()
         {
             let first = u32::try_from(f.list.batches.len()).unwrap_or(u32::MAX);
-            f.push_list(&r.painted.bar);
+            match easing {
+                // (the banner's titles at their new size fade in as the page eases)
+                Some((_, p)) => {
+                    let mut bar = r.painted.bar.clone();
+                    let t = Transform { about: [0.0; 2], scale: 1.0, translate: [0.0; 2], alpha: p };
+                    bar.transform_since(crate::draw::Marks::default(), &t);
+                    f.push_list(&bar);
+                }
+                None => f.push_list(&r.painted.bar),
+            }
             let count = u32::try_from(f.list.batches.len()).unwrap_or(u32::MAX) - first;
             f.roots.push(RootGroup {
                 kind: root::HOSTED_BAR,
@@ -1537,14 +1974,34 @@ impl Core {
             f |= out::TEXT | out::ANIMATING;
             if let Some(h) = self.hit(*k) {
                 let c = e.caret_rect();
-                let s = self.scale;
+                let s = self.scale_of(*k);
                 ime = [h.rect[0] + c[0] * s, h.rect[1] + c[1] * s, h.rect[0] + c[2] * s, h.rect[1] + c[3] * s];
             }
         }
+        if !self.ring {
+            f |= out::POINTER;
+        }
+        if self.ring && input.has(flag::PAD) {
+            f |= out::PAD;
+        }
+        if self.widgets.popup.is_some() {
+            f |= out::DROPDOWN;
+        }
+        if self.compact {
+            f |= out::COMPACT;
+        }
+        #[allow(clippy::float_cmp)]
+        if self.widgets.popup.is_some_and(|pp| pp.moving()) {
+            f |= out::ANIMATING;
+        }
+        #[allow(clippy::float_cmp)]
         if self.widgets.drag.is_some()
+            || self.bar_in != self.bar_to
+            || !self.widgets.easing.is_empty()
             || !self.animating.is_empty()
             || !self.ghosts.is_empty()
             || !self.lifetimes.is_empty()
+            || self.dense.is_some()
         {
             f |= out::ANIMATING;
         }
@@ -1563,7 +2020,27 @@ impl Core {
             label: props.as_ref().and_then(|p| p.label.clone()),
             help: props.as_ref().and_then(|p| p.help.clone()),
             focus: props.as_ref().and_then(|p| focus_name(p)),
+            hints: self.hints_in(),
+            focused: self.window_focus.and(self.focus).is_some(),
         };
+    }
+
+    /// The nearest `hints` from the focused control up to its root, else the hosted page's root's.
+    fn hints_in(&self) -> Option<Arc<[crate::ops::Hint]>> {
+        let from = self.window_focus.and(self.focus).or(self.hosted.map(|h| h.0))?;
+        let doc = self.mods.get(&from.0)?;
+        let mut id = from.1;
+        for _ in 0..crate::caps::DEPTH {
+            let n = doc.nodes.get(&id)?;
+            if let Some(h) = &n.props.hints {
+                return Some(Arc::clone(h));
+            }
+            if n.parent == 0 {
+                break;
+            }
+            id = n.parent;
+        }
+        None
     }
 
     /// A root laid out in `avail` (virtual px; a filler, the hosted page), its place left as it is.
@@ -1581,6 +2058,8 @@ impl Core {
 
     fn relayout_avail(&mut self, k: Key, surface: Option<Surface>, cascade: &mut u32, avail: [Option<f32>; 2]) {
         let bar_tabs = self.bar_of(k).map(|b| b.0);
+        let density = self.roots.get(&k).map_or(1.0, |r| r.density);
+        self.fonts.set_density(density);
         let Some(doc) = self.mods.get_mut(&k.0) else { return };
         let serial = doc.serial;
         let hover = self.hover;
@@ -1610,7 +2089,7 @@ impl Core {
             theme: &self.theme,
             fonts: &mut self.fonts,
             texts: &mut self.texts,
-            scale: self.scale,
+            scale: self.scale * density,
             state: &state,
             tab: &tab,
             slot: &slot,
@@ -1623,7 +2102,7 @@ impl Core {
         let at = match surface {
             Some(Surface::Window { .. }) => {
                 let p = doc.nodes.get(&k.1).map(|n| Arc::clone(&n.props));
-                let size = lay.size;
+                let size = lay.size.map(|v| v * density);
                 let place = self.widgets.places.get(&k).copied();
                 let mut at = [(self.screen[0] - size[0]) * 0.5, (self.screen[1] - size[1]) * 0.5];
                 if let Some(p) = &p {
@@ -1677,7 +2156,53 @@ impl Core {
         let Some(doc) = self.mods.get(&k.0) else { return };
         let Some(r) = self.roots.get(&k) else { return };
         let s = self.scale;
-        let focus = self.focus.filter(|f| f.0 == k.0 && self.window_focus == Some(k)).map(|f| (f.1, self.ring));
+        self.fonts.set_density(r.density);
+        // (a slot's filler (the Mods tab's) shows the focus of the window it fills: the hosted page's)
+        let filler = matches!(r.surface, Some(Surface::Slot { .. })) && self.window_focus.is_some();
+        let focus =
+            self.focus.filter(|f| f.0 == k.0 && (self.window_focus == Some(k) || filler)).map(|f| (f.1, self.ring));
+        // (its row: the nearest focusRow Box it is in, in the keys' and the pad's mode)
+        // (its row: the nearest focusRow Box it is in; else, by default for every page and window, the nearest row-wise
+        //  Box, at most three up, whose first child is a Text (a label beside its control: a settings row however it is
+        //  built). In the keys' and the pad's mode alone)
+        let focus_row = focus.filter(|f| f.1).and_then(|(f, _)| {
+            let mut id = doc.nodes.get(&f)?.parent;
+            let mut labelled = None;
+            for depth in 0..crate::caps::DEPTH {
+                let n = doc.nodes.get(&id)?;
+                if n.props.focus_row {
+                    return Some(id);
+                }
+                if labelled.is_none() && depth < 3 && n.kind == Kind::Box && Self::label_row(doc, &r.layout, id) {
+                    labelled = Some(id);
+                }
+                if n.parent == 0 {
+                    break;
+                }
+                id = n.parent;
+            }
+            labelled
+        });
+        if focus.is_some() {
+            self.lit_row = focus_row.map(|r| (k.0, r));
+        }
+        // (a row of more than one control (a binding's two keys): the row lit faintly, the focused control's ring too)
+        let row_multi = focus_row.is_some_and(|row| {
+            let mut n = 0;
+            let mut at = vec![row];
+            while let Some(id) = at.pop() {
+                if let Some(x) = doc.nodes.get(&id) {
+                    if x.kind.focusable() {
+                        n += 1;
+                    }
+                    at.extend(x.children.iter().copied());
+                }
+                if n > 1 || at.len() > 256 {
+                    break;
+                }
+            }
+            n > 1
+        });
         let caret_on = self.caret_on();
         let editor = match &mut self.editor {
             Some((ek, e, _)) if ek.0 == k.0 => Some((ek.1, e)),
@@ -1698,16 +2223,29 @@ impl Core {
             fonts: &mut self.fonts,
             atlas: &mut self.atlas,
             texts: &mut self.texts,
-            scale: s,
+            scale: s * r.density,
             origin: [r.at[0] * s, r.at[1] * s],
             widgets: &self.widgets,
             focus,
+            focus_row,
+            row_multi,
+            inert: self.filler_of.get(&k).and_then(|s| self.slot_at.get(s)).is_some_and(|s| s.inert),
+            banner: self.hosted_action.filter(|_| self.hosted.is_some_and(|h| h.0 == k)),
             editor,
             caret_on,
             glyphs: self.last.glyphs,
             title,
             bar,
             looks: &self.anims,
+            hover: self.hover.filter(|h| h.0 == k.0).map(|h| (h.1, self.hover_tab)),
+            pointer: !self.ring,
+            popup: self.widgets.popup.filter(|pp| pp.key.0 == k.0).map(|pp| paint::PopupPaint {
+                id: pp.key.1,
+                scroll: pp.scroll,
+                #[allow(clippy::cast_precision_loss)]
+                screen: [self.size[0] as f32, self.size[1] as f32],
+                cursor: pp.cursor,
+            }),
         };
         let painted = paint::paint_root(&r.layout, doc, &mut cx);
         self.work.paints += 1;
@@ -1717,9 +2255,16 @@ impl Core {
         let mut was_auto: Vec<u32> = Vec::new();
         if let Some(r) = self.roots.get_mut(&k) {
             was_auto = r.painted.hits.iter().filter(|h| auto_of(h)).map(|h| h.id).collect();
+            for (id, o) in &painted.tab_offs {
+                self.widgets.tab_off.insert((k.0, *id), *o);
+            }
             r.painted = painted;
             r.dirty = false;
             r.repaint = false;
+        }
+        // (a tab the player switched to: its first control takes the focus once its panel shows)
+        if self.window_focus == Some(k) {
+            self.focus_new_tab(k);
         }
         // (a root that stays open: the focused control gone (a page swapped for a question in the same hosted page),
         //  or an autoFocus control new in it while the focus is the root's (a link Back came to, a question's
@@ -1741,7 +2286,10 @@ impl Core {
                     // (none asks: its first control past a tab strip, the new page's first row after a tab switch)
                     .or_else(|| {
                         if lost && self.focus.is_some() {
-                            hits.iter().find(|h| h.kind.focusable() && !h.props.disabled && h.kind != Kind::Tabs)
+                            let takes = |h: &&Hit| {
+                                h.kind.focusable() && !h.props.disabled && h.kind != Kind::Tabs && !h.props.banner
+                            };
+                            hits.iter().find(|h| takes(h) && !h.is_section_title()).or_else(|| hits.iter().find(takes))
                         } else {
                             None
                         }
@@ -1759,7 +2307,11 @@ impl Core {
         //  the focus went elsewhere meanwhile)
         if let Some(i) = self.want_focus.iter().position(|w| w.0 == k) {
             let took = self.want_focus[i].1;
-            if took && (self.window_focus != Some(k) || self.focus.is_some_and(|f| f.0 == k.0 && self.hit(f).is_some()))
+            // (a tab bar's titles, taken while they were all it had, hold the ask until a control shows)
+            let on_titles = self.focus.and_then(|f| self.hit(f)).is_some_and(|h| h.kind == Kind::Tabs);
+            if took
+                && (self.window_focus != Some(k)
+                    || (!on_titles && self.focus.is_some_and(|f| f.0 == k.0 && self.hit(f).is_some())))
             {
                 self.want_focus.remove(i);
                 return;
@@ -1770,14 +2322,26 @@ impl Core {
                 hits.iter()
                     .find(|h| h.props.auto_focus && !h.props.disabled && (h.kind.focusable() || h.kind == Kind::List))
                     .or_else(|| {
-                        // (a List takes the focus as the D-pad's walk does: its rows are its own)
-                        hits.iter().find(|h| (h.kind.focusable() && !h.props.disabled) || h.kind == Kind::List)
+                        // (a List takes the focus as the D-pad's walk does: its rows are its own. A tab bar's titles only
+                        //  when there is nothing else: Up from its panel's first control reaches them)
+                        let takes = |h: &&Hit| {
+                            (h.kind.focusable() && !h.props.disabled && !h.props.banner) || h.kind == Kind::List
+                        };
+                        let mine = |h: &&Hit| takes(h) && h.kind != Kind::Tabs;
+                        hits.iter()
+                            .find(|h| mine(h) && !h.is_section_title())
+                            .or_else(|| hits.iter().find(mine))
+                            .or_else(|| hits.iter().find(takes))
                     })
-                    .map(|h| h.id)
+                    .map(|h| (h.id, h.kind == Kind::Tabs))
             });
             match first {
-                Some(id) => {
-                    self.want_focus.remove(i);
+                Some((id, titles)) => {
+                    if titles {
+                        self.want_focus[i].1 = true;
+                    } else {
+                        self.want_focus.remove(i);
+                    }
                     self.set_focus(Some((k.0, id)));
                 }
                 None => self.want_focus[i].1 = true,
@@ -1834,9 +2398,7 @@ impl Core {
     }
 
     fn window_frame(&self, k: Key) -> Option<[f32; 4]> {
-        let r = self.roots.get(&k)?;
-        let s = self.scale;
-        Some([r.at[0] * s, r.at[1] * s, (r.at[0] + r.layout.size[0]) * s, (r.at[1] + r.layout.size[1]) * s])
+        Some(self.roots.get(&k)?.frame(self.scale))
     }
 
     fn window_at(&self, p: [f32; 2]) -> Option<Key> {
@@ -1844,7 +2406,8 @@ impl Core {
             && self.last.has(flag::HOSTED)
         {
             let over = self.window_frame(h).is_some_and(|f| inside(f, p))
-                || self.hosted_bar.is_some_and(|b| inside(b, p) && self.bar_of(h).is_some());
+                || self.hosted_bar.is_some_and(|b| inside(b, p) && self.bar_of(h).is_some())
+                || self.hosted_action.is_some_and(|a| inside(a, p));
             return over.then_some(h);
         }
         self.z.iter().rev().copied().find(|k| {
@@ -1885,14 +2448,16 @@ impl Core {
         let reach = (frame[2] - frame[0]) * 0.5;
         self.hits_of(w)
             .into_iter()
-            .filter(|h| h.kind.focusable() && !h.props.disabled)
+            .filter(|h| h.kind.focusable() && !h.props.disabled && !h.props.banner)
             .filter(|h| p[1] >= h.visible[1] && p[1] < h.visible[3] && h.visible[0] > p[0])
             .filter(|h| h.visible[0] - p[0] <= reach)
             .min_by(|a, b| a.visible[0].total_cmp(&b.visible[0]))
             .map(|h| (h.serial, h.id))
     }
 
-    fn set_focus(&mut self, to: Option<Key>) {
+    pub(crate) fn set_focus(&mut self, to: Option<Key>) {
+        // (any focus move settles a tab's pending first control: it is never taken later, unasked)
+        self.tab_focus = None;
         if self.focus == to {
             return;
         }
@@ -1908,36 +2473,141 @@ impl Core {
         }
     }
 
-    /// The focused control kept in view in its Scrolls (the least scroll that shows it).
+    /// A Scroll's or List's scrollbar (its thumb and track, target px) as painted, when it scrolls and the pointer
+    /// is the input.
+    fn scrollbar_of(&self, k: Key) -> Option<([f32; 4], [f32; 4])> {
+        if self.ring {
+            return None;
+        }
+        let h = self.hit(k)?;
+        let (view, content) =
+            self.roots.values().flat_map(|r| r.painted.extents.iter()).find(|e| e.0 == k.1).map(|e| (e.1, e.2))?;
+        let s = self.scale_of(k);
+        let thumb = paint::scrollbar_thumb(h.visible, view[1], content[1], self.scroll_now(k), s)?;
+        Some((thumb, paint::scrollbar_track(h.visible, s)))
+    }
+
+    /// The scrollbar under `p` in window `w`: its Scroll, thumb and track.
+    fn scrollbar_at(&self, w: Key, p: [f32; 2]) -> Option<(Key, [f32; 4], [f32; 4])> {
+        self.hits_of(w)
+            .into_iter()
+            .filter(|h| matches!(h.kind, Kind::Scroll | Kind::List))
+            .filter_map(|h| {
+                let k = (h.serial, h.id);
+                let (thumb, track) = self.scrollbar_of(k)?;
+                inside(track, p).then_some((k, thumb, track))
+            })
+            .last()
+    }
+
+    /// The offset that puts a scrollbar's thumb's top at `y` (target px).
+    fn scroll_for_thumb(&self, k: Key, thumb: [f32; 4], track: [f32; 4], y: f32) -> f32 {
+        let most = self.scroll_most(k).max(0.0);
+        let travel = ((track[3] - track[1]) - (thumb[3] - thumb[1])).max(1.0);
+        ((y - track[1]) / travel * most).clamp(0.0, most)
+    }
+
+    /// Whether Box `id` is a labelled row: laid out row-wise, its first child a Text.
+    fn label_row(doc: &ModDoc, lay: &crate::layout::RootLayout, id: u32) -> bool {
+        let Some(n) = doc.nodes.get(&id) else { return false };
+        let first = n.children.first().and_then(|c| doc.nodes.get(c));
+        if !first.is_some_and(|c| c.kind == Kind::Text) || n.children.len() < 2 {
+            return false;
+        }
+        lay.index.get(&id).and_then(|i| lay.nodes.get(*i)).is_some_and(|l| {
+            matches!(
+                l.computed.layout.flex_direction,
+                taffy::style::FlexDirection::Row | taffy::style::FlexDirection::RowReverse
+            )
+        })
+    }
+
+    /// The focused control eased into view in its Scrolls (the least scroll that shows it, from where each is going:
+    /// a held D-pad's repeats go on from the last one's target, not from where the easing is now).
     fn reveal(&mut self, k: Key) {
         let Some(h) = self.hit(k).cloned() else { return };
-        let s = self.scale;
+        let s = self.scale_of(k);
         for sc in &h.scrollers {
             let sk = *sc;
             let Some(view) = self.hit(sk).map(|x| x.visible) else { continue };
-            let d = nav::reveal_delta(h.rect[1], h.rect[3] - h.rect[1], view[1], view[3] - view[1]) / s;
+            let (now, to) = (self.scroll_now(sk), self.scroll_target(sk));
+            let top = h.rect[1] - (to - now) * s;
+            // (a row's room more each way, so the row past the focused one shows too: the next going down, the one
+            //  before going up; at the ends the offset's clamp leaves it at the end)
+            let m =
+                (crate::scroll::REVEAL_MARGIN * s).min(((view[3] - view[1]) - (h.rect[3] - h.rect[1])).max(0.0) * 0.5);
+            let d = nav::reveal_delta(top - m, h.rect[3] - h.rect[1] + 2.0 * m, view[1], view[3] - view[1]) / s;
             if d != 0.0 {
-                let o = self.widgets.scroll.entry(sk).or_insert([0.0; 2]);
-                o[1] = (o[1] + d).max(0.0);
-                self.dirty_root_of(sk);
+                let most = self.scroll_most(sk);
+                self.ease_scroll(sk, (to + d).clamp(0.0, most.max(0.0)));
             }
         }
     }
 
-    fn scroll_by(&mut self, k: Key, dy: f32) {
+    /// A Scroll's or List's offset now (virtual px).
+    fn scroll_now(&self, k: Key) -> f32 {
+        self.widgets.scroll.get(&k).map_or(0.0, |o| o[1])
+    }
+
+    /// Where a Scroll's or List's offset is going: its spring's target or its glide's end, else where it is.
+    fn scroll_target(&self, k: Key) -> f32 {
+        let now = self.scroll_now(k);
+        self.widgets.easing.get(&k).map_or(now, |e| e.rest(now))
+    }
+
+    /// The most a Scroll or List scrolls (its content past its view; unbounded before it was painted).
+    fn scroll_most(&self, k: Key) -> f32 {
         let ext = self.roots.values().flat_map(|r| r.painted.extents.iter()).find(|e| e.0 == k.1).map(|e| (e.1, e.2));
-        let most = ext.map_or(f32::INFINITY, |(view, content)| (content[1] - view[1]).max(0.0));
-        let o = self.widgets.scroll.entry(k).or_insert([0.0; 2]);
-        let next = (o[1] + dy).clamp(0.0, most);
-        if (next - o[1]).abs() > f32::EPSILON {
-            o[1] = next;
-            // (a follower scrolled back from its end stays there, until it is scrolled to its end again)
-            if next < most - 0.5 {
-                self.unfollowed.insert(k);
-            } else {
-                self.unfollowed.remove(&k);
+        ext.map_or(f32::INFINITY, |(view, content)| (content[1] - view[1]).max(0.0))
+    }
+
+    /// A Scroll's or List's offset sprung to `to` (virtual px), keeping the velocity it has: a new target while it moves
+    /// goes on smoothly ([`crate::scroll`]).
+    fn ease_scroll(&mut self, k: Key, to: f32) {
+        let now = self.scroll_now(k);
+        let m = self.widgets.easing.get(&k).copied().unwrap_or_default();
+        if (to - now).abs() <= f32::EPSILON && m.vel == 0.0 {
+            self.widgets.easing.remove(&k);
+            return;
+        }
+        self.widgets.easing.insert(k, m.reveal(to));
+        self.dirty_root_of(k);
+        self.follow_note(k, to);
+    }
+
+    /// The wheel or a touchpad on a Scroll or List, `units` down: a notch flings it (its velocity decaying), a precise
+    /// delta (a touchpad's, a fraction of a notch) moves it 1:1, its velocity kept for the glide after.
+    fn scroll_by(&mut self, k: Key, units: f32) {
+        let most = self.scroll_most(k);
+        let most = if most.is_finite() { most } else { f32::MAX / 4.0 };
+        let now = self.scroll_now(k);
+        let m = self.widgets.easing.get(&k).copied().unwrap_or_default();
+        let precise = units.fract().abs() > 1e-3;
+        let m = if precise {
+            let to = crate::scroll::follow(now, units, most);
+            self.widgets.scroll.entry(k).or_insert([0.0; 2])[1] = to;
+            // (its speed as the fingers move it: the glide after they lift)
+            let dt = self.last_dt.max(1.0 / 240.0);
+            crate::scroll::ScrollMotion {
+                vel: 0.5 * m.vel + 0.5 * crate::scroll::PRECISE_GLIDE * (to - now) / dt,
+                target: None,
+                omega: 0.0,
             }
-            self.dirty_root_of(k);
+        } else {
+            m.fling(units)
+        };
+        self.widgets.easing.insert(k, m);
+        self.dirty_root_of(k);
+        self.follow_note(k, m.rest(self.scroll_now(k)).clamp(0.0, most));
+    }
+
+    /// A follower (`follow: "end"`) scrolled back from its end stays there, until it is scrolled to its end again.
+    fn follow_note(&mut self, k: Key, to: f32) {
+        let most = self.scroll_most(k);
+        if to < most - 0.5 {
+            self.unfollowed.insert(k);
+        } else {
+            self.unfollowed.remove(&k);
         }
     }
 
@@ -1980,7 +2650,9 @@ impl Core {
         let multiline = n.props.multiline;
         let width = lay.map(|l| l.rect[2] - 24.0);
         let max = n.props.max_length.and_then(|m| usize::try_from(m).ok());
-        let mut e = Editor::new(&mut self.fonts, &text, &crate::text::TextStyle { wrap: multiline, ..ts }, self.scale);
+        let s = self.scale_of(k);
+        self.fonts.set_density(s / self.scale.max(1e-3));
+        let mut e = Editor::new(&mut self.fonts, &text, &crate::text::TextStyle { wrap: multiline, ..ts }, s);
         e.set_multiline(multiline);
         e.set_max_length(max);
         e.set_width(&mut self.fonts, if multiline { width } else { None });
@@ -1993,13 +2665,14 @@ impl Core {
     /// (moved off it, onto a window or a control above it, or out of the picture).
     fn canvas_pointer(&mut self, inp: &Input, over_window: Option<Key>) {
         let p = inp.pointer;
-        let s = self.scale;
         let now = over_window.filter(|_| inp.has(flag::POINTER_IN)).and_then(|w| {
             self.top_hit(w, p, &|h| h.kind.focusable() || matches!(h.kind, Kind::Canvas | Kind::List))
                 .filter(|h| h.kind == Kind::Canvas && h.props.want & want::POINTER != 0)
         });
         let key = now.as_ref().map(|h| (h.serial, h.id));
+        let s = key.map_or(self.scale, |k| self.scale_of(k));
         if let Some(was) = self.canvas_over.filter(|w| Some(*w) != key) {
+            let s = self.scale_of(was);
             let at = self.hit(was).map_or([0.0; 2], |h| [(p[0] - h.rect[0]) / s, (p[1] - h.rect[1]) / s]);
             self.post(was.0, was.1, Ev::Pointer, Payload::Pointer(at[0], at[1], "leave"));
         }
@@ -2028,37 +2701,74 @@ impl Core {
     /// for the window with the focus.
     fn input(&mut self, inp: &Input) {
         let p = inp.pointer;
-        // (the pointer: hover, drags, presses)
-        if inp.pointer != self.last.pointer || inp.pressed != 0 || inp.released != 0 {
-            self.ring = false;
+        // (the last input the player used: the pointer (its look: a Choice a dropdown, no focus ring), or the keys and
+        //  the controller (a Choice's arrows, the ring))
+        //  A key in the same tick wins; a pointer moved less than a few px (a mouse on the desk jittering) is no switch.
+        let compact = self.toggle_compact(inp);
+        let inp = compact.as_ref().unwrap_or(inp);
+        let moved = (inp.pointer[0] - self.last.pointer[0]).abs() + (inp.pointer[1] - self.last.pointer[1]).abs() > 3.0;
+        let ring = if inp.nav != 0 || !inp.keys.is_empty() {
+            true
+        } else if moved || inp.pressed != 0 || inp.wheel != [0.0; 2] {
+            false
+        } else {
+            self.ring
+        };
+        if ring != self.ring {
+            self.ring = ring;
+            for r in self.roots.values_mut() {
+                r.repaint = true;
+            }
         }
+        self.pointer_at = p;
+        let (took_press, took_wheel, took_back) = self.popup_input(inp);
+        // (the pointer: hover, drags, presses)
         let over_window = self.window_at(p);
-        let hover = over_window
-            .and_then(|w| self.top_hit(w, p, &|h| h.kind.focusable() && !h.props.disabled))
-            .map(|h| (h.serial, h.id));
+        let over_popup = self.popup_at().is_some_and(|(r, _)| inside(r, p))
+            && self.widgets.popup.is_some_and(|pk| over_window.is_none_or(|w| w.0 == pk.key.0));
+        let top = over_window
+            .filter(|_| !over_popup)
+            .and_then(|w| self.top_hit(w, p, &|h| h.kind.focusable() && !h.props.disabled));
+        let hover = top.as_ref().map(|h| (h.serial, h.id));
+        let hover_tab = top.as_ref().filter(|h| h.kind == Kind::Tabs).and_then(|h| self.tab_at(h, p));
+        if hover_tab != self.hover_tab {
+            self.hover_tab = hover_tab;
+            if let Some(k) = hover {
+                self.dirty_root_of(k);
+            }
+        }
+        if HOVER_FOCUSES
+            && inp.pointer != self.last.pointer
+            && hover != self.hover
+            && let Some(h) = top.filter(|h| h.kind != Kind::Tabs)
+            && self.window_focus == over_window
+        {
+            self.set_focus(Some((h.serial, h.id)));
+        }
         self.hover = hover;
         self.canvas_pointer(inp, over_window);
         self.drag_to(p);
-        if inp.pressed & button::LEFT != 0 {
+        if inp.pressed & button::LEFT != 0 && !took_press {
             self.left_press(inp, over_window);
         }
         if inp.released & button::LEFT != 0 {
             self.left_release(p);
         }
         if inp.wheel[1] != 0.0
+            && !took_wheel
             && let Some(w) = over_window
             && let Some(h) = self.top_hit(w, p, &|h| matches!(h.kind, Kind::Scroll | Kind::List))
         {
-            self.scroll_by((h.serial, h.id), -inp.wheel[1] * 48.0);
+            self.scroll_by((h.serial, h.id), -inp.wheel[1]);
         }
         // (the keys and the controller: only for the window with the focus)
         let Some(w) = self.window_focus else { return };
+        if took_back {
+            return;
+        }
         let pass = self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1)).is_some_and(|n| n.props.pass_input);
         if pass {
             return;
-        }
-        if inp.nav != 0 {
-            self.ring = true;
         }
         if let Some(k) = self.widgets.listening {
             self.listen_key(k, inp);
@@ -2070,6 +2780,197 @@ impl Core {
             return;
         }
         self.nav_input(w, inp);
+    }
+
+    /// The compact key or button on the hosted settings page (the Insert menu): it toggles compact, and is no other
+    /// input (the input without it is returned: the mode, the focus and an open dropdown stay as they are but the
+    /// dropdown closes). Not while a text field is typed into or a Keybind listens.
+    fn toggle_compact(&mut self, inp: &Input) -> Option<Input> {
+        if inp.nav & navb::COMPACT == 0 {
+            return None;
+        }
+        let menu = inp.host.as_ref().is_some_and(|h| h.surface == 1) && self.hosted.is_some();
+        // (nor while the pointer holds something: a thumb would follow the page moving under it)
+        let held = self.widgets.drag.is_some() || self.press.is_some();
+        if menu && !held && self.editor.is_none() && self.widgets.listening.is_none() {
+            self.compact = !self.compact;
+            self.close_popup();
+            self.serial += 1;
+        }
+        Some(Input { nav: inp.nav & !navb::COMPACT, ..inp.clone() })
+    }
+
+    /// The open dropdown's box and row height (target px), from its Choice as painted.
+    fn popup_at(&self) -> Option<([f32; 4], f32)> {
+        let pk = self.widgets.popup?;
+        let h = self.hit(pk.key)?;
+        #[allow(clippy::cast_precision_loss)]
+        let screen = [self.size[0] as f32, self.size[1] as f32];
+        let s = self.scale_of(pk.key);
+        Some(popup_rect(crate::widgets::popup_anchor(h.rect, &h.props, s), h.props.options.len(), screen, s))
+    }
+
+    /// The open dropdown takes the input it is for: a click on an option chooses it and closes it, a click elsewhere
+    /// only closes it, the wheel over it scrolls it, the pointer over a row puts the cursor there; Up and Down move
+    /// the cursor, Confirm (Enter, A) chooses its row and closes it, Back (Esc, B) closes it, Left and Right are eaten,
+    /// the other keys and buttons close it and go on. Whether it took the press, the wheel and the keys.
+    fn popup_input(&mut self, inp: &Input) -> (bool, bool, bool) {
+        let Some(pk) = self.widgets.popup else { return (false, false, false) };
+        let Some((r, row)) = self.popup_at().filter(|_| self.hit(pk.key).is_some_and(|h| !h.props.disabled)) else {
+            self.close_popup();
+            return (false, false, false);
+        };
+        let p = inp.pointer;
+        let s = self.scale_of(pk.key);
+        let n = self.hit(pk.key).map_or(0, |h| h.props.options.len());
+        // (its list is its own root's top: where another mod's window is over it, the window has the pointer)
+        let r = if self.window_at(p).is_none_or(|w| w.0 == pk.key.0) { r } else { [0.0; 4] };
+        #[allow(clippy::cast_precision_loss)]
+        let most = (n as f32 * POPUP_ROW - (r[3] - r[1]) / s).max(0.0);
+        if p != self.last.pointer {
+            self.dirty_root_of(pk.key);
+            // (the pointer over a row: the cursor there)
+            let scroll = pk.scroll * s;
+            if let Some(i) = popup_row_at(r, row, scroll, n, p)
+                && let Some(pp) = self.widgets.popup.as_mut()
+            {
+                pp.cursor = i;
+            }
+        }
+        let mut took = (false, false, false);
+        if inp.wheel[1] != 0.0 && inside(r, p) {
+            if let Some(pp) = self.widgets.popup.as_mut() {
+                // (as every Scroll's: a notch glides, a touchpad's fine delta follows 1:1)
+                let units = -inp.wheel[1];
+                pp.most = most;
+                if units.fract().abs() > 1e-3 {
+                    pp.scroll = crate::scroll::follow(pp.scroll, units, most);
+                    pp.motion = crate::scroll::ScrollMotion::default();
+                } else {
+                    pp.motion = pp.motion.fling(units);
+                }
+            }
+            self.dirty_root_of(pk.key);
+            took.1 = true;
+        }
+        // (its scrollbar, as a Scroll's: the thumb dragged 1:1, a press on the track bringing it there)
+        if inp.pressed & button::LEFT != 0
+            && !self.ring
+            && let Some(pp) = self.widgets.popup
+        {
+            #[allow(clippy::cast_precision_loss)]
+            let all = n as f32 * POPUP_ROW;
+            let view = (r[3] - r[1]) / s;
+            let track = paint::scrollbar_track(r, s);
+            if let Some(thumb) = paint::scrollbar_thumb(r, view, all, pp.scroll, s)
+                && inside(track, p)
+            {
+                let travel = ((track[3] - track[1]) - (thumb[3] - thumb[1])).max(1.0);
+                let from = if inside(thumb, p) {
+                    pp.scroll
+                } else {
+                    ((p[1] - (thumb[3] - thumb[1]) * 0.5 - track[1]) / travel * most).clamp(0.0, most)
+                };
+                if let Some(q) = self.widgets.popup.as_mut() {
+                    q.scroll = from;
+                    q.most = most;
+                    q.motion = crate::scroll::ScrollMotion::default();
+                }
+                self.widgets.drag = Some(Drag::PopupBar(p[1], from));
+                self.dirty_root_of(pk.key);
+                return (true, took.1, took.2);
+            }
+        }
+        if inp.pressed & button::LEFT != 0 {
+            let scroll = self.widgets.popup.map_or(0.0, |pp| pp.scroll) * s;
+            if let Some(i) = popup_row_at(r, row, scroll, n, p) {
+                #[allow(clippy::cast_precision_loss)]
+                self.post_if(pk.key, want::CHANGE, Ev::Change, Payload::Number(i as f64));
+            }
+            self.close_popup();
+            took.0 = true;
+        }
+        if inp.nav != 0 && self.widgets.popup.is_some() {
+            took.2 = true;
+            if inp.nav & navb::BACK != 0 {
+                self.close_popup();
+            } else if inp.nav & navb::CONFIRM != 0 {
+                let i = self.widgets.popup.map_or(0, |pp| pp.cursor);
+                #[allow(clippy::cast_precision_loss)]
+                self.post_if(pk.key, want::CHANGE, Ev::Change, Payload::Number(i as f64));
+                self.close_popup();
+            } else if inp.nav & (navb::UP | navb::DOWN) != 0 {
+                let view = (r[3] - r[1]) / s;
+                if let Some(pp) = self.widgets.popup.as_mut() {
+                    pp.cursor = if inp.nav & navb::UP != 0 {
+                        pp.cursor.saturating_sub(1)
+                    } else {
+                        (pp.cursor + 1).min(n.saturating_sub(1))
+                    };
+                    // (the cursor kept in view: the list eases to it)
+                    #[allow(clippy::cast_precision_loss)]
+                    let top = pp.cursor as f32 * POPUP_ROW;
+                    let to = pp.motion.rest(pp.scroll).min(top).max(top + POPUP_ROW - view).clamp(0.0, most);
+                    pp.most = most;
+                    pp.motion = pp.motion.reveal(to);
+                }
+                self.dirty_root_of(pk.key);
+            } else if inp.nav & (navb::LEFT | navb::RIGHT) == 0 {
+                took.2 = false;
+                self.close_popup();
+            }
+        }
+        took
+    }
+
+    /// Choice `k` (`h`) opened as a dropdown, its cursor on its value, the list scrolled to show it in the middle.
+    fn open_popup(&mut self, k: Key, h: &Hit) {
+        let n = h.props.options.len();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let cursor = (h.props.value.max(0.0) as usize).min(n.saturating_sub(1));
+        #[allow(clippy::cast_precision_loss)]
+        let scroll = {
+            let shown = n.clamp(1, crate::widgets::POPUP_ROWS) as f32;
+            ((cursor as f32 - (shown - 1.0) * 0.5).round() * POPUP_ROW)
+                .clamp(0.0, (n as f32 - shown).max(0.0) * POPUP_ROW)
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let most = (n as f32 - n.clamp(1, crate::widgets::POPUP_ROWS) as f32).max(0.0) * POPUP_ROW;
+        self.widgets.popup =
+            Some(Popup { key: k, scroll, motion: crate::scroll::ScrollMotion::default(), most, cursor });
+        self.dirty_root_of(k);
+    }
+
+    fn close_popup(&mut self) {
+        if let Some(pk) = self.widgets.popup.take() {
+            self.dirty_root_of(pk.key);
+        }
+    }
+
+    /// The tab title of Tabs `h` at `p` (target px): along its strip (the banner's titles, for the hosted page's
+    /// top Tabs), none below it; its cells as painted ([`paint::tab_cells`]).
+    fn tab_at(&mut self, h: &Hit, p: [f32; 2]) -> Option<usize> {
+        let in_bar = self.hosted.is_some_and(|x| self.bar_of(x.0).is_some_and(|b| b.0 == h.id));
+        let s = self.scale_of((h.serial, h.id));
+        self.fonts.set_density(s / self.scale.max(1e-3));
+        let strip = if in_bar { h.rect[3] - h.rect[1] } else { crate::layout::TAB_STRIP * s };
+        if h.props.options.is_empty() || p[1] < h.rect[1] || p[1] >= h.rect[1] + strip {
+            return None;
+        }
+        let rtl = self
+            .roots
+            .iter()
+            .filter(|(k, _)| k.0 == h.serial)
+            .find_map(|(_, r)| r.layout.index.get(&h.id).and_then(|i| r.layout.nodes.get(*i)))
+            .is_some_and(|l| l.inh.direction == Direction::Rtl);
+        let span = match self.hosted_bar.filter(|_| in_bar) {
+            Some(b) => paint::bar_room(b, s),
+            None => [h.rect[0], h.rect[2]],
+        };
+        let sel = usize::try_from(self.widgets.tab_of((h.serial, h.id), &h.props)).unwrap_or(0);
+        let prev = self.widgets.tab_off.get(&(h.serial, h.id)).copied().unwrap_or(0.0);
+        let (cells, _) = paint::tab_cells(&mut self.fonts, &h.props.options, sel, span, s, in_bar, rtl, prev);
+        cells.iter().position(|c| p[0] >= c[0].max(span[0]) && p[0] < c[1].min(span[1]))
     }
 
     /// A drag goes on: a window moved, a Compare's or a Slider's value followed.
@@ -2088,6 +2989,33 @@ impl Core {
                     r.dirty = true;
                 }
             }
+            Some(Drag::Scroll(k, grab, from)) => {
+                if let Some((thumb, track)) = self.scrollbar_of(k) {
+                    let most = self.scroll_most(k);
+                    let travel = ((track[3] - track[1]) - (thumb[3] - thumb[1])).max(1.0);
+                    let to = (from + (p[1] - grab) / travel * most).clamp(0.0, most.max(0.0));
+                    self.widgets.scroll.entry(k).or_insert([0.0; 2])[1] = to;
+                    self.dirty_root_of(k);
+                }
+            }
+            Some(Drag::PopupBar(grab, from)) => {
+                if let (Some(pp), Some((r, _))) = (self.widgets.popup, self.popup_at()) {
+                    let s = self.scale_of(pp.key);
+                    let n = self.hit(pp.key).map_or(0, |h| h.props.options.len());
+                    #[allow(clippy::cast_precision_loss)]
+                    let all = n as f32 * POPUP_ROW;
+                    let view = (r[3] - r[1]) / s;
+                    let most = (all - view).max(0.0);
+                    let track = paint::scrollbar_track(r, s);
+                    if let Some(thumb) = paint::scrollbar_thumb(r, view, all, pp.scroll, s) {
+                        let travel = ((track[3] - track[1]) - (thumb[3] - thumb[1])).max(1.0);
+                        if let Some(q) = self.widgets.popup.as_mut() {
+                            q.scroll = (from + (p[1] - grab) / travel * most).clamp(0.0, most);
+                        }
+                        self.dirty_root_of(pp.key);
+                    }
+                }
+            }
             Some(Drag::Compare(k)) => {
                 if let Some(h) = self.hit(k).cloned() {
                     let v = f64::from(((p[0] - h.rect[0]) / (h.rect[2] - h.rect[0]).max(1.0)).clamp(0.0, 1.0));
@@ -2101,13 +3029,18 @@ impl Core {
                     self.hit(k).cloned(),
                     self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).map(|n| Arc::clone(&n.props)),
                 ) {
-                    let rtl = false;
-                    let share = f64::from(((p[0] - h.rect[0]) / (h.rect[2] - h.rect[0]).max(1.0)).clamp(0.0, 1.0));
-                    let v = slider_value(&n, n.value, 0, Some(if rtl { 1.0 - share } else { share }));
-                    if n.commit_on_release {
-                        self.widgets.pending.insert(k, v);
+                    // (the thumb's centre under the pointer, less where on the thumb it was grabbed: the track's span
+                    //  as the paint's, the value's text and the thumb's room left out; held while the pointer is off it)
+                    let value = self.widgets.pending.get(&k).copied().unwrap_or(n.value);
+                    let t = paint::slider_track(h.rect, paint::slider_text(&n, value).is_some(), false);
+                    let share = paint::slider_share(t, p[0] - self.slider_grab, false);
+                    let v = slider_value(&n, n.value, 0, Some(share));
+                    // (the thumb drawn at the drag's value at once, not a frame later when the mod has it)
+                    let was = self.widgets.pending.insert(k, v);
+                    if was != Some(v) {
                         self.dirty_root_of(k);
-                    } else if (v - n.value).abs() > f64::EPSILON {
+                    }
+                    if !n.commit_on_release && (v - n.value).abs() > f64::EPSILON && was != Some(v) {
                         self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(v));
                     }
                 }
@@ -2120,9 +3053,9 @@ impl Core {
     /// grip (a resize) or the control under the pointer; outside every window, the input back to the game.
     fn left_press(&mut self, inp: &Input, over_window: Option<Key>) {
         let p = inp.pointer;
-        let s = self.scale;
         match over_window {
             Some(w) => {
+                let s = self.scale_of(w);
                 self.z.retain(|x| *x != w);
                 self.z.push(w);
                 self.window_focus = Some(w);
@@ -2131,20 +3064,38 @@ impl Core {
                 let close = [frame[2] - TITLE_BAR * s, frame[1], frame[2], bar[3]];
                 let grip = [frame[2] - 28.0 * s, frame[3] - 28.0 * s, frame[2], frame[3]];
                 let resizable = self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1)).is_some_and(|n| n.props.resizable);
-                if inside(close, p) {
+                // (the hosted page has no title bar, close box or grip of its own: its host draws its frame, and a
+                //  click at its top is its first row's)
+                let chrome = !self.hosted.is_some_and(|h| h.0 == w);
+                if chrome && inside(close, p) {
                     self.close_window(w);
-                } else if inside(bar, p)
+                } else if chrome
+                    && inside(bar, p)
                     && !self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1)).is_some_and(|n| n.props.fullscreen)
                 {
                     self.widgets.drag = Some(Drag::Move(w, [p[0] - frame[0], p[1] - frame[1]]));
-                } else if resizable && inside(grip, p) {
+                } else if chrome && resizable && inside(grip, p) {
                     self.widgets.drag = Some(Drag::Resize(w, p));
+                } else if let Some((k, thumb, track)) = self.scrollbar_at(w, p) {
+                    // (a scrollbar: its thumb dragged from where it was taken; a press on its track brings the
+                    //  thumb's middle there first)
+                    let (now, grab) = if inside(thumb, p) {
+                        (self.scroll_now(k), p[1])
+                    } else {
+                        let to = self.scroll_for_thumb(k, thumb, track, p[1] - (thumb[3] - thumb[1]) * 0.5);
+                        (to, p[1])
+                    };
+                    self.widgets.easing.remove(&k);
+                    self.widgets.scroll.entry(k).or_insert([0.0; 2])[1] = now;
+                    self.dirty_root_of(k);
+                    self.widgets.drag = Some(Drag::Scroll(k, grab, now));
                 } else if let Some(h) =
                     self.top_hit(w, p, &|h| h.kind.focusable() || matches!(h.kind, Kind::Canvas | Kind::List))
                 {
                     let k = (h.serial, h.id);
                     if h.kind == Kind::Canvas {
                         if h.props.want & want::POINTER != 0 {
+                            let s = self.scale_of(k);
                             self.post(
                                 k.0,
                                 k.1,
@@ -2156,8 +3107,12 @@ impl Core {
                         self.press_control(inp, k, &h);
                     }
                 } else if let Some(k) = self.labelled_at(w, p) {
-                    // (a click on a row's name, a Field's label: its control takes the focus, as an HTML label's)
+                    // (a click on a row's name, a Field's label: its control takes the focus, as an HTML label's; a
+                    //  Pressable beside it (a checkbox) is pressed too, as a label for a checkbox does)
                     self.set_focus(Some(k));
+                    if self.hit(k).is_some_and(|h| h.kind == Kind::Pressable) {
+                        self.post_if(k, want::PRESS, Ev::Press, Payload::None);
+                    }
                 }
             }
             None => {
@@ -2171,14 +3126,26 @@ impl Core {
     /// A control pressed with the pointer (`h`, not disabled): it takes the press and the focus, and what its kind does.
     fn press_control(&mut self, inp: &Input, k: Key, h: &Hit) {
         let p = inp.pointer;
-        let s = self.scale;
+        let s = self.scale_of(k);
         self.press = Some(k);
+        self.tab_focus = None;
         if self.editor.as_ref().is_some_and(|e| e.0 != k) {
             self.end_edit(true);
         }
         self.set_focus(Some(k));
         match h.kind {
-            Kind::Slider => self.widgets.drag = Some(Drag::Slider(k)),
+            Kind::Slider => {
+                // (a press on the thumb keeps where on it it was grabbed; elsewhere the thumb jumps under the pointer)
+                let t = paint::slider_track(h.rect, paint::slider_text(&h.props, h.props.value).is_some(), false);
+                let span = if h.props.max > h.props.min { h.props.max - h.props.min } else { 1.0 };
+                #[allow(clippy::cast_possible_truncation)]
+                let share = ((h.props.value - h.props.min) / span).clamp(0.0, 1.0) as f32;
+                let thumb = t[0] + (t[1] - t[0]) * share;
+                let grab = inp.pointer[0] - thumb;
+                self.slider_grab = if grab.abs() <= (h.rect[3] - h.rect[1]) * 0.22 { grab } else { 0.0 };
+                self.widgets.drag = Some(Drag::Slider(k));
+                self.drag_to(inp.pointer);
+            }
             Kind::Compare => self.widgets.drag = Some(Drag::Compare(k)),
             Kind::List => {
                 // (the row under the pointer selected; pressed when let go over the list)
@@ -2205,15 +3172,15 @@ impl Core {
             }
             Kind::Keybind => self.widgets.listening = Some(k),
             Kind::Choice => {
-                let left = p[0] < (h.rect[0] + h.rect[2]) * 0.5;
-                let v = choice_value(&h.props, if left { -1 } else { 1 });
-                self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(v));
+                // (the pointer's Choice is a dropdown: its options listed under it, the one it has in view)
+                self.open_popup(k, h);
             }
             Kind::Tabs => {
-                let n = h.props.options.len().max(1);
-                #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let t = (((p[0] - h.rect[0]) / (h.rect[2] - h.rect[0]).max(1.0)) * n as f32) as u32;
-                self.choose_tab(k, h, t);
+                if let Some(t) = self.tab_at(h, p).and_then(|t| u32::try_from(t).ok()) {
+                    // (a click switches the tab and leaves the focus where the click put it, on the bar, as a
+                    //  browser's: no ring in the pointer's mode; the tab keys and Down hand it to the panel)
+                    self.choose_tab(k, h, t, false);
+                }
             }
             _ => {}
         }
@@ -2250,7 +3217,14 @@ impl Core {
             }
             Some(Drag::Slider(k)) => {
                 if let Some(v) = self.widgets.pending.remove(&k) {
-                    self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(v));
+                    let n = self
+                        .mods
+                        .get(&k.0)
+                        .and_then(|d| d.nodes.get(&k.1))
+                        .map(|n| (n.props.commit_on_release, n.props.value));
+                    if n.is_some_and(|(commit, now)| commit || (now - v).abs() > f64::EPSILON) {
+                        self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(v));
+                    }
                     self.dirty_root_of(k);
                 }
             }
@@ -2362,11 +3336,43 @@ impl Core {
             && let Some(t) = hits.iter().find(|h| h.kind == Kind::Tabs)
         {
             let k = (t.serial, t.id);
-            let cur = self.widgets.tab_of(k, &t.props);
+            let tab_now = self.widgets.tab_of(k, &t.props);
             let n = u32::try_from(t.props.options.len()).unwrap_or(1).max(1);
+            // (the banner's menu is the tab bar's last stop: E past the last tab lands on it, Q from it goes back to
+            //  the tab bar, E from it to the first tab)
+            let banner = hits.iter().find(|h| h.kind == Kind::Choice && h.props.banner).map(|h| (h.serial, h.id));
+            let on_banner = banner.is_some() && cur.as_ref().is_some_and(|c| Some((c.serial, c.id)) == banner);
+            if on_banner && inp.nav & navb::TAB_PREV != 0 {
+                self.set_focus(Some(k));
+                return;
+            }
+            // (the bar is a ring: E past the last tab, or Q before the first, lands on the banner's menu)
+            if !on_banner
+                && banner.is_some()
+                && (inp.nav & navb::TAB_NEXT != 0 && tab_now + 1 >= n || inp.nav & navb::TAB_PREV != 0 && tab_now == 0)
+            {
+                self.set_focus(banner);
+                return;
+            }
+            if on_banner && inp.nav & navb::TAB_NEXT != 0 {
+                let t = t.clone();
+                self.choose_tab(k, &t, 0, true);
+                self.set_focus(Some(k));
+                return;
+            }
+            let cur = tab_now;
             let next = if inp.nav & navb::TAB_PREV != 0 { (cur + n - 1) % n } else { (cur + 1) % n };
             let t = t.clone();
-            self.choose_tab(k, &t, next);
+            self.choose_tab(k, &t, next, true);
+            return;
+        }
+        // (Down on a tab bar: its panel's first control, wherever the layout puts it)
+        if inp.nav & navb::DOWN != 0
+            && let Some(t) = cur.as_ref().filter(|h| h.kind == Kind::Tabs)
+            && let Some(to) = Self::first_in_panel(&hits, (t.serial, t.id))
+        {
+            self.tab_focus = None;
+            self.set_focus(Some(to));
             return;
         }
         if let Some(dir) = nav_dir(inp.nav) {
@@ -2376,7 +3382,7 @@ impl Core {
 
     /// The navigation of the control with the focus (`h`): a value stepped, a confirm or a reset. True when it took it.
     fn nav_control(&mut self, w: Key, inp: &Input, h: &Hit, rtl: bool) -> bool {
-        let s = self.scale;
+        let s = self.scale_of((h.serial, h.id));
         let lr = |b: u32| -> i32 {
             let d = if b & navb::LEFT != 0 {
                 -1
@@ -2396,6 +3402,16 @@ impl Core {
                 self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(v));
                 return true;
             }
+            Kind::Choice if horiz != 0 && p.banner => {
+                // (the banner's menu: Left goes back to the tab bar it ends; Right wraps to its first tab)
+                if let Some(t) = self.hits_of(w).into_iter().find(|x| x.kind == Kind::Tabs) {
+                    if horiz > 0 {
+                        self.choose_tab((t.serial, t.id), &t, 0, false);
+                    }
+                    self.set_focus(Some((t.serial, t.id)));
+                }
+                return true;
+            }
             Kind::Choice if horiz != 0 => {
                 self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(choice_value(&p, horiz)));
                 return true;
@@ -2408,8 +3424,15 @@ impl Core {
             Kind::Tabs if horiz != 0 => {
                 let t = self.widgets.tab_of(k, &p);
                 let n = u32::try_from(p.options.len()).unwrap_or(1).max(1);
+                // (Right past the last tab or Left before the first: the banner's menu, when the page has one)
+                if (horiz > 0 && t + 1 >= n || horiz < 0 && t == 0)
+                    && let Some(b) = self.hits_of(w).into_iter().find(|x| x.kind == Kind::Choice && x.props.banner)
+                {
+                    self.set_focus(Some((b.serial, b.id)));
+                    return true;
+                }
                 let next = if horiz < 0 { (t + n - 1) % n } else { (t + 1) % n };
-                self.choose_tab(k, h, next);
+                self.choose_tab(k, h, next, false);
                 return true;
             }
             Kind::List if inp.nav & (navb::UP | navb::DOWN) != 0 => {
@@ -2422,10 +3445,10 @@ impl Core {
                     let view = h.rect[3] - h.rect[1];
                     #[allow(clippy::cast_precision_loss)]
                     let top = n as f32 * p.item_size * s;
-                    let off = self.widgets.scroll.get(&k).map_or(0.0, |o| o[1]) * s;
+                    let off = self.scroll_target(k) * s;
                     let d = nav::reveal_delta(top, p.item_size * s, off, view) / s;
                     if d != 0.0 {
-                        self.scroll_by(k, d);
+                        self.ease_scroll(k, self.scroll_target(k) + d);
                     }
                     self.dirty_root_of(k);
                     return true;
@@ -2453,7 +3476,13 @@ impl Core {
                     self.widgets.listening = Some(k);
                     self.dirty_root_of(k);
                 }
-                Kind::Choice => self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(choice_value(&p, 1))),
+                // (the keys' and the pad's Choice opens as the pointer's: a dropdown, its cursor on its value)
+                Kind::Choice => self.open_popup(k, h),
+                // (Confirm on a tab title: that tab chosen again, which takes a page with sub-pages back to its top)
+                Kind::Tabs => {
+                    let t = self.widgets.tab_of(k, &h.props);
+                    self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(f64::from(t)));
+                }
                 _ => {}
             }
             return true;
@@ -2467,8 +3496,12 @@ impl Core {
 
     /// The focus moved `dir` from `cur` among window's controls `hits` (and its Lists).
     fn move_focus(&mut self, hits: &[Hit], cur: Option<&Hit>, dir: Dir) {
-        let focusable: Vec<&Hit> =
-            hits.iter().filter(|h| h.kind.focusable() && !h.props.disabled || h.kind == Kind::List).collect();
+        self.tab_focus = None;
+        // (not the banner's menu: the tab bar's last stop, reached from it alone)
+        let focusable: Vec<&Hit> = hits
+            .iter()
+            .filter(|h| (h.kind.focusable() && !h.props.disabled || h.kind == Kind::List) && !h.props.banner)
+            .collect();
         let items: Vec<Item> = focusable
             .iter()
             // (a control scrolled out of its Scroll's view is reached too, and the focus reveals it, so Down walks
@@ -2489,7 +3522,9 @@ impl Core {
         }
     }
 
-    fn choose_tab(&mut self, k: Key, h: &Hit, t: u32) {
+    /// A tab chosen by the player; `to_panel`: its panel's first control takes the focus once it shows (the tab keys and
+    /// shoulder buttons), else the focus stays on the tab bar (Left and Right on it, a click).
+    fn choose_tab(&mut self, k: Key, h: &Hit, t: u32, to_panel: bool) {
         let n = u32::try_from(h.props.options.len()).unwrap_or(0);
         if t >= n {
             return;
@@ -2498,7 +3533,39 @@ impl Core {
             self.widgets.tab.insert(k, t);
             self.dirty_root_of(k);
         }
+        self.tab_focus = to_panel.then_some((k, t));
         self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(f64::from(t)));
+    }
+
+    /// A tab the player switched to: once its panel shows a control, the first takes the focus (the first after the
+    /// Tabs among the window's controls, a slot's fillers' too). True when it moved.
+    fn focus_new_tab(&mut self, w: Key) -> bool {
+        let Some((tk, t)) = self.tab_focus else { return false };
+        if tk.0 != w.0 {
+            return false;
+        }
+        let hits = self.hits_of(w);
+        let Some(ti) = hits.iter().position(|h| (h.serial, h.id) == tk) else { return false };
+        if self.widgets.tab_of(tk, &hits[ti].props) != t {
+            return false; // (the mod has not shown it yet: its old panel still drawn)
+        }
+        // (its first row: a Section's title over it is reached by Up from it, and by Down from the bar)
+        let rows: Vec<Hit> = hits.iter().filter(|h| !h.is_section_title()).cloned().collect();
+        let first = Self::first_in_panel(&rows, tk).or_else(|| Self::first_in_panel(&hits, tk));
+        let Some(to) = first else { return false };
+        self.set_focus(Some(to));
+        true
+    }
+
+    /// The first control of Tabs `tk`'s panel shown: the first after it among the window's controls `hits`.
+    fn first_in_panel(hits: &[Hit], tk: Key) -> Option<Key> {
+        let ti = hits.iter().position(|h| (h.serial, h.id) == tk)?;
+        // (a hidden panel's controls are painted with no size: not those)
+        hits[ti + 1..]
+            .iter()
+            .filter(|h| h.rect[2] > h.rect[0] && h.rect[3] > h.rect[1])
+            .find(|h| h.kind.focusable() && !h.props.disabled && h.kind != Kind::Tabs && !h.props.banner)
+            .map(|h| (h.serial, h.id))
     }
 
     /// Every mod's mounted trees as plain data, for `mod test` (`game.ui.tree()`): `[{mod, root, surface, node}]`,
@@ -2544,7 +3611,12 @@ impl Core {
             } else if p.selected {
                 props.insert("selected".into(), true.into());
             }
-            for (k, on) in [("disabled", p.disabled), ("autoFocus", p.auto_focus), ("passInput", p.pass_input)] {
+            for (k, on) in [
+                ("disabled", p.disabled),
+                ("autoFocus", p.auto_focus),
+                ("passInput", p.pass_input),
+                ("banner", p.banner),
+            ] {
                 if on {
                     props.insert(k.into(), true.into());
                 }
@@ -2574,7 +3646,7 @@ impl Core {
                     Some(Surface::Debug) => "debug",
                     Some(Surface::World) => "world",
                     Some(Surface::Slot { .. }) => "slot",
-                    Some(Surface::Screen) => "screen",
+                    Some(Surface::Screen | Surface::ScreenOverHost) => "screen",
                     None => continue,
                 };
                 let closed =
@@ -2716,7 +3788,8 @@ impl Core {
     #[must_use]
     pub fn window_handles(&self, k: Key) -> Option<[[f32; 2]; 3]> {
         let f = self.window_frame(k)?;
-        let (s, bar) = (self.scale, TITLE_BAR * self.scale);
+        let s = self.scale_of(k);
+        let bar = TITLE_BAR * s;
         Some([
             [(f[0] + f[2] - bar) * 0.5, f[1] + bar * 0.5],
             [f[2] - bar * 0.5, f[1] + bar * 0.5],

@@ -36,4 +36,24 @@ inline int paste(int confirm, int back) {
     return kNorth;
 }
 
+/// The button that makes the menu compact and full again: the one Y is printed on (a Nintendo pad's left one, any other's
+/// top one, a PlayStation's triangle), or a spare one where it confirms or goes back
+inline int compact(bool nintendo, int confirm, int back) {
+    const int y = nintendo ? kWest : kNorth;
+    return y != confirm && y != back ? y : paste(confirm, back);
+}
+
+/// The compact menu's key: it acts when let go, and only if it went down with the menu's page shown (`can`, all the while)
+/// and no other key was pressed while it was held (Right Shift+Tab is Shift+Tab)
+struct HeldAlone {
+    bool held = false, alone = false;
+    bool tick(bool down, bool can, bool other) {
+        if (down && !held) alone = true;
+        if (!can || other) alone = false;
+        const bool acts = held && !down && alone;
+        held = down;
+        return acts;
+    }
+};
+
 } // namespace mkwvk::menu_keys

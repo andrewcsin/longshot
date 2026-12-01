@@ -15,7 +15,7 @@ export const CREDITS: readonly Credit[] = [
   { folder: "crt_shaders", name: "libretro slang-shaders (CRT filters)", licence: "Public domain, MIT and GPL-2.0-or-later", url: "https://github.com/libretro/slang-shaders" },
   { folder: "fidelityfx", name: "AMD FidelityFX SDK, FSR API headers", licence: "MIT", url: "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK" },
   { folder: "fidelityfx-sdk", name: "AMD FidelityFX SDK", licence: "MIT", url: "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK" },
-  { folder: "fonts", name: "Libertinus and the menu's fonts", licence: "SIL Open Font License 1.1", url: "https://github.com/alerque/libertinus" },
+  { folder: "fonts", name: "Atkinson Hyperlegible Next and Libertinus (the menu's fonts)", licence: "SIL Open Font License 1.1", url: "https://github.com/googlefonts/atkinson-hyperlegible-next" },
   { folder: "kenney_input", name: "Kenney Input Prompts", licence: "CC0", url: "https://kenney.nl/assets/input-prompts" },
   { folder: "kenney_input_keyboard", name: "Kenney Input Prompts: Keyboard & Mouse", licence: "CC0", url: "https://kenney.nl/assets/input-prompts" },
   { folder: "openxr", name: "Khronos OpenXR headers", licence: "Apache-2.0 OR MIT", url: "https://github.com/KhronosGroup/OpenXR-SDK" },

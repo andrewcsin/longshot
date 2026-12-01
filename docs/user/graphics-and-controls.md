@@ -147,7 +147,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | FPS counter size | Auto, Small, Medium, Large | Auto |
 | | FPS counter details | Opens the FPS counter details page: Version and hardware at every level (Off, On; Off), then a line each of the Dev level (VRAM, Textures, Draws, Dispatches, Render passes, Draws skipped, Texture uploads, Pipelines built, GPU slot waits, Queue submits, Write-backs) and the footer's CPU and GPU lines and its render lines: the resolution the 3D is drawn at and what upscales it (Off, On; On each) | Version and hardware off, every line on |
 | | Menu size | Small, Medium, Large | Medium |
-| | Menu theme | Modern dark, Classic (the game's own tan and gold); the menu, the FPS counter and the start-up screen | Modern dark |
+| | Menu theme | Modern dark (the launcher's browns), Classic (the game's own tan and gold), Modern blue (slate greys and blue, the menu's earlier look); the menu, the FPS counter and the start-up screen | Modern dark |
 | | Game speed | Per frame, Real time | Real time |
 | | Game language | The game's 16 languages, each by its own name (after a restart) | The language your version was built in, else English (US) |
 | | Menu language | Auto (the game's language), or English, Português (Brasil), Español (Latinoamérica), Español (España), Français, Deutsch, Italiano, Nederlands, Polski, Русский, 日本語, 한국어, 简体中文, 繁體中文 | Auto |
@@ -162,7 +162,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Bug report | Saves a report into a new folder in `bug-reports` | |
 | Controls | Controller in background | Off, On; off, and locked, while Pause in background (Gameplay) is on | Off |
 | | Keyboard | On, Auto (ignores the keyboard while a controller is connected), Off; applies to gameplay and menu navigation; F1 and the enabled Insert shortcut remain available. A Steam Deck played in Desktop Mode outside Steam wants Auto or Off: Steam Input's Desktop layout sends its stick and buttons to the game as the arrow keys, Enter, Esc and Tab | On |
-| | Mouse camera | As the stick, Native, Off | As the stick |
+| | Mouse camera | As the stick, Native, Off | Native |
 | | Disable camera centering | Off, On | Off |
 | | Mouse sensitivity | 0.10 to 5.00, in steps of 0.10 | 1.00 |
 | | Invert mouse vertical | Off, On | Off |
@@ -178,22 +178,24 @@ elements retain their usual placement, including the width limit on very wide sc
 | | DualSense HD Haptics | On, Off | On |
 | | Layout preset | Nintendo (Def), Xbox / PC, Swap Face, Switch 2 Pro; Custom once you bind a button yourself (on the Controls page) | Nintendo (Def) |
 | | Button prompts | Auto, Switch, Xbox, PlayStation 4, PlayStation 5, Steam Deck, Keyboard (on the Controls page; changes at once where the game allows it, else after a restart) | Auto |
-| | Reset to defaults | an action, on the Controls page: puts every binding on the page back to its default, after asking first | — |
+| | Keyboard | Opens the Keyboard page (on the Controls page): each control's two keys (Confirm, then the key; Delete puts it back), its Reset, its Toggle where it has one, and Reset to defaults | |
+| | Controller | Opens the Controller page (on the Controls page): each control's two gamepad inputs, its Reset, its Toggle where it has one, and Reset to defaults | |
+| | Reset to defaults | an action, on the Keyboard and Controller pages: puts every binding back to its default, after asking first | — |
 | | Motion | Opens the Motion page: Motion controls (Off, On; On), Motion sensitivity X (10% to 600%) and Y (10% to 300%, in steps of 10; 100%), Invert motion X and Y (Off, On; Off), Motion deadzone (Low, Standard, High; Standard) | |
 | | Walk mode | Hold, Toggle | Hold |
 | | Walk speed | 15% to 90%, in steps of 5 | 45% |
-| | Sprint | Off, On (a press of <kbd>Shift</kbd> or the left stick pressed in makes Link run, without rolling, until he stops or does something else; the Controls page's Toggle cell, on by default, turns off to sprint only while you hold it; turning Sprint on moves Shift and the left stick's press to Sprint) | Off |
+| | Sprint | Off, On (a press of <kbd>Shift</kbd> or the left stick pressed in makes Link run, without rolling, until he stops or does something else; the Keyboard and Controller pages' Sprint: Toggle checkbox, on by default, turns off to sprint only while you hold it; turning Sprint on moves Shift and the left stick's press to Sprint) | Off |
 | | Controls | Opens the Controls page | |
 | | Menu shortcut | Insert or F1; F1 only; Insert, F1 or Esc | Insert, F1 or Esc |
 | | Controller menu button | None, Home, Back left (GL), Back right (GR) | Home |
-| | Compact menu key | Right Shift, Right Ctrl (not shown in the menu for now: the compact bar went with the old menu; the line is kept) | Right Shift |
+| | Compact menu key | Right Shift, Right Ctrl: makes the menu compact, and full again (a controller's Y does too) | Right Shift |
 | | Command palette key | None, F2 to F9 (not shown in the menu for now: it opened the old menu's Commands page, which the Mods tab does not open from play yet; the line is kept) | None |
 | NFC | NFC tag | The tag files of your NFC folder, by their names | The first |
 | | Tap tag | Holds the chosen tag to the game's reader | |
 | | Remove tag | Takes it off the reader | |
 | | Scan tag on controller | Reads a tag you own with a Switch 2 Pro Controller (USB) and saves it in your NFC folder | |
-| Debug | Debug tools | Off, On (while on, the tools below it: Heart protection, No-clip flight, Mark position, Return to mark, Time of day and Set time, Pouch item, Change by and Change quantity, Free camera, Teleport to and Teleport, Switch age, an item of each inventory section (Equipment, Items, Masks, Upgrades, Quest) and its Amount, Movement speed) | Off |
-| | Autosave | On or Off, available with Debug tools off. Enabling Debug tools switches Autosave to Off. Off skips supported autosaves, including the verified map transitions. You can still save manually. | On |
+| Debug | Debug tools | On Debug's **Cheats** page, its first line, as the rows below it to Movement speed: Off, On (while on, the tools below it: Heart protection, No-clip flight, Mark position, Return to mark, Time of day and Set time, Pouch item, Change by and Change quantity, Free camera, Teleport to and Teleport, Switch age, an item of each inventory section (Equipment, Items, Masks, Upgrades, Quest) and its Amount, Movement speed) | Off |
+| | Autosave | On the Cheats page, with Debug tools. On or Off, available with Debug tools off. Enabling Debug tools switches Autosave to Off. Off skips supported autosaves, including the verified map transitions. You can still save manually. | On |
 | | Player: Damage taken | Half, Normal, Double, Quadruple (live, while Debug tools is on; Half rounds damage up to a quarter heart; Heart protection wins) | Normal |
 | | Developer: Save my pipeline list | Saves a zip of the pipelines your play built into Downloads ([send your pipeline list](reporting-and-contributing.md#send-your-pipeline-list)) | |
 | | Developer: Frame pacing | Off, On | Off; a quality preset turns it on |
@@ -212,9 +214,12 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Input recording: Play recording | Opens a page: Stop playback while one plays, Last recording, then your recordings, newest first. Link is taken to a recording's age and map and put where it started; your controller does nothing for the game until it ends or you stop it, and the menu turns compact so you can watch | |
 | | Input recording: Drift correction | Off, Every update, Every second, Every 5 s: how often a replay puts Link and the camera back on the recording while they are within 1 m of it | Every update |
 
-For a live preview while adjusting Custom HUD placement, use the compact menu. Right Shift switches to it by default.
+For a live preview while adjusting Custom HUD placement, use the compact menu: the menu's card a quarter of the screen
+wide and half as high, smaller text, and more of the game through it. Right Shift (or Y on a controller; △ on
+PlayStation's) switches to it and back (as you let the key go, with no other key pressed meanwhile); the menu stays so until you quit the game. A section's title shuts and opens the
+section (Enter, A or a click).
 
-The **Debug** tab is for testing. Its **Debug tools** (or `LONGSHOT_SET=system/cheats:debug_tools=1` in `longshot_env.txt`) add flight, a free
+The **Debug** tab is for testing. Its first line opens the **Cheats** page. There, **Debug tools** (or `LONGSHOT_SET=system/cheats:debug_tools=1` in `longshot_env.txt`) add flight, a free
 camera, teleport, the inventory and the other tools below the row. Its **Developer** rows are workarounds to try when a
 helper asks you to. Each ammunition's amount fits in its bag, as in the game: adding ammunition Link has no bag for
 gives the smallest bag first, filled. The Inventory's Upgrades and More Upgrades hold the bags. Empty Bottle counts the
@@ -388,18 +393,18 @@ empty bottles Link carries, and Left takes one away; a bottle with something in 
 - **Walk mode** and **Walk speed:** while the Walk key is held (<kbd>Caps Lock</kbd> unless you change it), the movement
   keys tilt the stick only Walk speed of the way. With Toggle, one press walks and the next runs.
 - **Sprint** (Controls tab, off by default): Link runs the game's own run, the one after a roll, without the roll.
-  By default (its **Toggle** cell on the Controls page on), press <kbd>Shift</kbd>, or on a controller press the left
+  By default (its **Sprint: Toggle** checkbox on the Keyboard and Controller pages on), press <kbd>Shift</kbd>, or on a controller press the left
   stick in, and run: he sprints until he stops (a few frames standing still, or a second and a half after a press made
   standing still, to start moving), or until he attacks, targets with ZL, uses an item, talks, swims, climbs or rides, or
   you press it again. A roll, a jump or a turn, a U-turn too, keeps it. Opening Insert or the game's pause, or
   switching to another window, does not end it: back in the game, he has the same second and a half to move on. With
-  the Toggle cell off, hold <kbd>Shift</kbd> or the left stick pressed in while you move instead; let go and he moves as
+  the Toggle checkbox off, hold <kbd>Shift</kbd> or the left stick pressed in while you move instead; let go and he moves as
   before.
   Sprint never presses A: he runs past people, signs and pots without talking, reading or picking up, and A rolls or acts
   as usual, sprinting or not. In a conversation or a cutscene the left stick's press is the game's again (it hides the
   text box) and starts no sprint. Sprint is disabled while the instrument is waiting for a note. Turning the row on moves <kbd>Shift</kbd> from B
   to Sprint (B goes to <kbd>V</kbd>, when no control has V) and the left stick's press from LS to Sprint; turning it off
-  puts them back. Controls you rebound yourself are left alone, and the Controls page's **Sprint** line rebinds it.
+  puts them back. Controls you rebound yourself are left alone, and the Keyboard and Controller pages' **Sprint** rows rebind it.
 
 ### Discord status
 
@@ -437,18 +442,21 @@ during the current session. The dungeon's small-key count follows the minimap's 
 stays available with its own small-key count and the Boss Key icon when owned. While assigned, the shortcut takes priority
 over any gameplay action on the same key or button.
 
-**Change a binding** on the Controls tab's **Controls** page: choose a row and a column (Gamepad or Keyboard), press
-<kbd>Enter</kbd> (or the bottom face button), then the new button or key. <kbd>Esc</kbd> cancels, <kbd>Delete</kbd>
-clears it. With a controller, use the face button shown next to **Clear**. Use the curved arrow at the end of a row
-to restore that control's default gamepad and keyboard
-bindings and its Toggle's default (on for Sprint, off for the buttons). The arrow is disabled when the row already
-matches its defaults. Up and Down skip
-unavailable Toggle cells and reset buttons. If another control already uses a required input, free it
-first. **Reset to defaults** at the bottom
+**Restart or quit** from the power button at the banner's right end, beside the version: click it, or press
+<kbd>E</kbd> past the last tab (Right on the tab bar's last tab), then <kbd>Enter</kbd>; choose Restart or Quit, each
+asked first.
+
+**Change a binding** on the Controls tab's **Controls** page, then **Keyboard** or **Controller**: each control is a
+row, its name, then its two keys (or its two gamepad inputs), then **Reset**. On the Keyboard page choose a key's box,
+press <kbd>Enter</kbd> (or the bottom face button), then the new key; <kbd>Esc</kbd> cancels, and <kbd>Delete</kbd> on
+a box puts that control's defaults back. On the Controller page each input is a list of the gamepad's inputs. **Reset**
+restores that control's default gamepad and keyboard bindings and its Toggle's default (on for Sprint, off for the
+buttons); it is disabled when the row already matches its defaults. **Reset to defaults** at the bottom of either page
 restores all controls together. Both resets ask for confirmation. If a new binding is already in use, the menu names
-the input and the affected control. Confirm to remove the old assignment and apply the new one. The **Toggle** column
-makes a Switch button stay held from one press to the next (off by default), and Sprint run from a press until
-Link stops or the next press instead of while held (on by default), when the Controls tab's Sprint setting is On. The five note rows (the
+the input and the affected control, and asks: Rebind removes the old assignment and applies the new one. A control's
+**Toggle** checkbox, under its row, makes a Switch button stay held from one press to the next (off by default), and
+Sprint run from a press until Link stops or the next press instead of while held (on by default), when the Controls
+tab's Sprint setting is On. The five note rows (the
 instrument's notes) are unset until you bind them to inputs of your own.
 
 **Mouse in the game's menus (Windows):** the title screen, the pause menu, the map and the save dialogs free the mouse.

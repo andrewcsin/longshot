@@ -303,19 +303,6 @@ ui::Ctx ui_ctx(uint32_t w, uint32_t h) {
     ui::set_theme(settings_now().menu_theme);   // (the Menu theme's palette, before anything is drawn)
     return c;
 }
-/// The banner's height
-float banner_h(const ui::Ctx& c) { return std::max(52 * c.s, c.safe + 36 * c.s); }
-
-/// The menu's column: from the safe margin to about 58% of the width (wide enough for a row at any unit); the help box beside it,
-/// or, on a narrow window, over the column's foot (*narrow)
-void columns(const ui::Ctx& c, float* x0, float* x1, float* hx0, float* hx1, bool* narrow) {
-    const float s = c.s;
-    *x0 = c.safe + 6 * s;
-    *x1 = std::min(c.w - c.safe, std::max(c.w * 0.585f, *x0 + 560 * s));
-    *hx0 = *x1 + 28 * s, *hx1 = c.w - c.safe;
-    *narrow = *hx1 - *hx0 < 260 * s;
-    if (*narrow) *hx0 = *x0 + 20 * s, *hx1 = *x1 - 20 * s;
-}
 // A report cannot format Options{} as a live list index, or format a hypothetical
 /// (the report's picture: the control bridge's kind of shot, of the next present, vk_replay.cpp shot_ask_next: an image and a
 /// buffer of its own, 1280x720, copied from the game's frame, which the menu is never drawn into, read back once the GPU is past it)
@@ -479,35 +466,15 @@ std::atomic<bool> close_held{false}, close_asked{false}, close_wanted{false};
 // or "@back" control (else the menu closes), Enter on its "@close" control closes the menu.
 // docs/dev/reference/settings-declarations.md ----
 constexpr const char* kHostedMod = "system/menu";
-/// The banner's room at either side, for the logo and the version: the hosted page's tab titles keep between
-float banner_side(const ui::Ctx& c) { return c.w * 0.25f; }
-/// The hosted page's rects for c's window: its body in the menu's column, between the banner and the prompt bar, and its
-/// bar, the banner (the page's top Tabs' titles, as the menu's own tabs). Worked out from c's size, unit and margin alone
-/// (no draw list, no font), so UI can be asked for the page before the menu is first drawn (menu_host_ask)
-void host_rects(const ui::Ctx& c, float body[4], float bar[4]) {
-    const float s = c.s, hh = banner_h(c), bar_top = ui::prompt_bar_top(c);
-    float cx0, cx1, hx0, hx1;
-    bool narrow;
-    columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
-    float bottom = std::min(c.h - c.safe, bar_top) - 10 * s;
-    if (narrow) bottom = std::min(bar_top, c.h - c.safe) - (bottom - hh) * 0.4f - 16 * s;
-    body[0] = cx0 + 24 * s, body[1] = hh + 24 * s, body[2] = cx1 - 24 * s, body[3] = bottom;
-    // (the banner's middle, between the logo's and the version's banner_side at either side: the page's top Tabs'
-    // titles and their keys' caps, as the menu's own tabs, so neither side's text runs under them)
-    const float side = banner_side(c);
-    bar[0] = side, bar[1] = 0, bar[2] = c.w - side, bar[3] = hh;
-}
-/// (longshot) system/menu's page asked of UI for a target w x h while the menu is open and its draw has not asked yet
+/// The hosted page's rects are the game side's (game/crates/ui menu_layout.rs: the card it is in and the banner its tabs
+/// are in, from the window, the menu's unit and margin, and whether the menu is compact)
+constexpr float kNoRect[4] = {0, 0, 0, 0};
+/// (longshot) system/menu's page asked of UI while the menu is open and its draw has not asked yet
 /// (vk_ui.cpp ui_tick): laid out from the menu's first tick, not after its first draw. Headless the menu is drawn only
 /// into a shot (RX_VK_SHOT_MENU), and asked for by the draw alone its first shots said "The menu is starting."
 } // namespace   // (vk_ui.cpp asks for it)
-void menu_host_ask(uint32_t w, uint32_t h) {
-    ui::Ctx c{};
-    c.w = menu_hit::column_of((float)w, (float)h).w, c.h = (float)h;   // (the menu's column, as draw_menu lays it out)
-    c.s = ui::unit(c.h, settings_now().menu_size, &c.safe);   // (as ui_ctx)
-    float body[4], bar[4];
-    host_rects(c, body, bar);
-    ui_host(body, bar, kHostedMod, 1);
+void menu_host_ask() {
+    ui_host(kNoRect, kNoRect, kHostedMod, 1);
 }
 /// (longshot) What is up, for the control bridge's status (MkwVkRenderer.control_state, version 69): a JSON object into out
 /// (cap bytes, cut short: "{}"), its length. Any thread: the menu's open flag and UI's snapshot of its last tick
@@ -542,16 +509,10 @@ namespace {   // (the anonymous namespace again)
 /// titles in the banner. Its frame (the game dimmed, the column, the banner, the help box, the prompts) is the game
 /// side's, drawn on UI under it (longshot-game screens/menu_frame.rs)
 void draw_options(ui::Ctx& c) {
-    float body[4], bar[4];
-    host_rects(c, body, bar);
-    ui_host(body, bar, kHostedMod, 1);   // ((longshot) UI's page asked for, at the rects it shows in)
+    ui_host(kNoRect, kNoRect, kHostedMod, 1);   // ((longshot) UI's page asked for)
     if (!ui_hosted()) return;
-    float cx0, cx1, hx0, hx1;
-    bool narrow;
-    columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
-    c.d->PushClipRect(ui::Vec2(cx0, body[1]), ui::Vec2(cx1, body[3]), true);
     ui_draw_hosted(c.d);
-    c.d->PopClipRect();
+    ui_draw_over_hosted(c.d);   // (the prompts, over the page that scrolls under them)
     ui_draw_hosted_bar(c.d);
 }
 
@@ -1605,7 +1566,8 @@ void menu_tick() {
                 static const struct { const char* name; uint32_t nav; } navs[] = {
                     {"UP", MKW_UI_NAV_UP}, {"DOWN", MKW_UI_NAV_DOWN}, {"LEFT", MKW_UI_NAV_LEFT}, {"RIGHT", MKW_UI_NAV_RIGHT},
                     {"ENTER", MKW_UI_NAV_CONFIRM}, {"ESC", MKW_UI_NAV_BACK}, {"TABL", MKW_UI_NAV_TAB_PREV},
-                    {"TABR", MKW_UI_NAV_TAB_NEXT}, {"PADS", MKW_UI_NAV_CONFIRM}, {"PADE", MKW_UI_NAV_BACK}};
+                    {"TABR", MKW_UI_NAV_TAB_NEXT}, {"PADS", MKW_UI_NAV_CONFIRM}, {"PADE", MKW_UI_NAV_BACK},
+                    {"COMPACT", MKW_UI_NAV_COMPACT}};
                 for (const auto& k : navs)
                     if (!strcmp(key, k.name)) ui_host_nav(k.nav);
             }

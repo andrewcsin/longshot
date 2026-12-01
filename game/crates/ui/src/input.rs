@@ -25,6 +25,8 @@ pub mod nav {
     pub const TAB_NEXT: u32 = 128;
     /// Delete: an input's default asked for (`onReset`).
     pub const RESET: u32 = 256;
+    /// Right Shift, the pad's Y: the hosted settings page's compact toggled (the Insert menu's).
+    pub const COMPACT: u32 = 512;
 }
 
 /// `MKW_UI_IN_*`: the input's own switches.
@@ -65,6 +67,18 @@ pub mod out {
     /// A control of the hosted page whose `focusKey` is `@close` or starts `@close:` was pressed: the host closes (the
     /// menu, over a strip it opened). Once.
     pub const CLOSE: u32 = 128;
+    /// The last input the player used was the pointer (moved, clicked, the wheel), not the keys or the controller: a
+    /// host shows the pointer's look (its prompts hidden). Every present while it holds.
+    pub const POINTER: u32 = 256;
+    /// The last input the player used was the controller (`flag::PAD`, not the pointer since): a host shows the
+    /// controller's look (the Insert menu's controller bar). Every present while it holds.
+    pub const PAD: u32 = 512;
+    /// A Choice is open as a dropdown: Up and Down move its cursor, Confirm chooses, Back closes it (a host's hints say
+    /// so). Every present while it holds.
+    pub const DROPDOWN: u32 = 1024;
+    /// The player's Insert menu is compact: its host lays its page out so (`Host::density`). Every present while it
+    /// holds, the menu closed too (kept for the run).
+    pub const COMPACT: u32 = 2048;
 }
 
 /// `MKW_UI_BUTTON_*`: the mouse's buttons.
@@ -196,8 +210,13 @@ pub struct Output {
     pub label: Option<Arc<str>>,
     /// The focused control's `help`.
     pub help: Option<Arc<str>>,
+    /// The hints a mod gives the host's controller bar: the nearest `hints` from the focused control up to its root
+    /// (the hosted page's root's when nothing is focused).
+    pub hints: Option<Arc<[crate::ops::Hint]>>,
     /// The focused control's name for a host's status: its `label`, else a Tabs' shown title, else its `focusKey`.
     pub focus: Option<Arc<str>>,
+    /// A control has the focus (in the window with it): the host's hint bar shows only then.
+    pub focused: bool,
 }
 
 impl Output {

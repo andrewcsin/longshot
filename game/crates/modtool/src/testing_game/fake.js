@@ -470,6 +470,68 @@
       }
       return out;
     };
+    // The controls the focus can reach by Up, Down, Left and Right from where it is (ui.reachable): a walk of the focus
+    // graph, each control's ways tried once (Left and Right not on a control they change: a Slider, a Choice, a Compare,
+    // a Tabs), a control met before gone back to along the ways known. What the player's keys and pad reach, with no press, no
+    // confirm and no value changed.
+    const VALUE_KINDS = new Set(["Slider", "Choice", "Compare", "Tabs"]);
+    const FOCUS_KINDS = new Set(["Pressable", "Choice", "Slider", "Compare", "TextInput", "Keybind", "List", "Tabs"]);
+    const uiReachable = (options) => {
+      const all = uiNodes(options?.surface);
+      const kindOf = new Map(all.map((n) => [n.id, n.kind]));
+      // (not a banner's menu: the tab bar's last stop, reached by the tab keys)
+      const wanted = all.filter((n) => FOCUS_KINDS.has(n.kind) && !n.props?.disabled && !n.props?.banner
+        && (options?.focusKeyOnly !== true || typeof n.props?.focusKey === "string"));
+      const at = () => call("ui.focused").control;
+      if (at() === null)
+        call("ui.nav", "down");
+      const edges = new Map();   // (id -> { dir: id })
+      const seen = new Set(at() === null ? [] : [at()]);
+      const go = (dir) => {
+        const from = at();
+        call("ui.nav", dir);
+        const to = at();
+        if (!edges.has(from))
+          edges.set(from, {});
+        edges.get(from)[dir] = to;
+        if (to !== null)
+          seen.add(to);
+      };
+      const open = (id) => (VALUE_KINDS.has(kindOf.get(id)) ? ["down", "up"] : ["down", "up", "right", "left"])
+        .filter((d) => !(d in (edges.get(id) ?? {})));
+      // (the ways known from `from` to the nearest control with a way not tried yet: [its id, the ways], or null)
+      const nearestOpen = (from) => {
+        const back = new Map([[from, null]]);
+        const queue = [from];
+        while (queue.length) {
+          const u = queue.shift();
+          if (open(u).length) {
+            const ways = [];
+            for (let x = u; back.get(x) !== null; x = back.get(x)[0])
+              ways.unshift(back.get(x)[1]);
+            return [u, ways];
+          }
+          for (const [dir, v] of Object.entries(edges.get(u) ?? {}))
+            if (v !== null && !back.has(v)) {
+              back.set(v, [u, dir]);
+              queue.push(v);
+            }
+        }
+        return null;
+      };
+      const cap = options?.maxSteps ?? 20000;
+      for (let steps = 0; steps < cap && at() !== null; steps++) {
+        const found = nearestOpen(at());
+        if (found === null)
+          break;
+        const [target, ways] = found;
+        for (const dir of ways)
+          go(dir);
+        if (at() === target)   // (else a way went elsewhere this time: the walk goes on from there)
+          go(open(target)[0]);
+      }
+      return { reached: wanted.filter((n) => seen.has(n.id)), missed: wanted.filter((n) => !seen.has(n.id)) };
+    };
     let debugKey = null;   // (the Open debug page key the test set, game.ui.setDebugKey)
     const uiDebug = (mod) => {
       const r = call("ui.tree").find((x) => x.surface === "debug" && (mod === undefined ? true : x.modId === mod));
@@ -515,7 +577,12 @@
       /** Delete on a control: its default asked for. */
       reset: (target) => { call("ui.reset", { target: uiTarget(target) }); },
       /** The page the Insert menu hosts: a mod's settings page (or its debug page), its input the menu's; null: none. */
-      host: (mod, surface) => { call("ui.host", mod === null ? null : { mod, surface: surface ?? "settings" }); },
+      host: (mod, surface, window) => {
+        call("ui.host", mod === null ? null
+          : { mod, surface: surface ?? "settings", width: window?.width, height: window?.height });
+      },
+      /** The Insert menu round the hosted page: compact or not, its parts (pixels). */
+      menu: () => call("ui.menu"),
       /** How a node is drawn: { color, background, fontSize, fontWeight, opacity }, its colours as color() gives one. */
       look: (target) => call("ui.look", uiTarget(target)),
       /** A colour ("#rrggbb", "#rrggbbaa", "$token") as the theme draws it: linear light, premultiplied. */
@@ -524,6 +591,24 @@
       type: (text) => { call("ui.type", text); },
       key: (vk) => { call("ui.key", vk); },
       focused: () => call("ui.focused"),
+      /** The controls the focus reaches by Up, Down, Left and Right from where it is (Left and Right not on a Slider, a
+       *  Choice or a Tabs, which they change): { reached, missed }, each the enabled controls of the roots shown (a
+       *  surface's alone, when given; focusKeyOnly: those with a focusKey). */
+      reachable: (options) => uiReachable(options),
+      /** The pointer moved onto a node's middle (null: off every window); hovered() is the control it hovers, or null. */
+      hover: (target) => { call("ui.hover", target === null ? null : uiTarget(target)); },
+      hovered: () => call("ui.hovered"),
+      /** The row the focus lights now (the keys' and the pad's mode: a labelled row's whole box), by its id, or null. */
+      litRow: () => call("ui.litRow"),
+      /** The hints the page gives the controller bar now (its `hints`, the focus's nearest): [{ action, label, keyName }]. */
+      hints: () => call("ui.hints"),
+      /** The Choice open as a dropdown: { control, x, y, width, height, row } (target px) and its cursor's row, or
+       *  null. */
+      dropdown: () => call("ui.dropdown"),
+      /** The player clicks the open dropdown's option by its index. */
+      pick: (index) => { call("ui.pick", index); },
+      /** A Scroll's or List's offset now and where it eases to: { offset, target } (virtual px). */
+      scroll: (target) => call("ui.scroll", uiTarget(target)),
       /** The picture as the reference renderer draws it: a PNG's bytes. */
       snapshot: () => new Uint8Array(call("ui.snapshot")),
       /** The windows open, back to front: { mod, root, title, open, focused, x, y, width, height } (target px). */

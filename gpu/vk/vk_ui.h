@@ -42,6 +42,8 @@ const std::string& ui_help_text();
 bool ui_hosted();
 /// That page's batches drawn into dl (the menu's frame, where it asked for it)
 void ui_draw_hosted(paint::List* dl);
+/// The engine screens the host draws over its hosted page (MKW_UI_ROOT_OVER_HOSTED: the Insert menu's prompts), unclipped.
+void ui_draw_over_hosted(paint::List* dl);
 /// A mod's debug page in play, the menu closed (its key): opened, or closed when it is the one open. UI hosts it in the
 /// middle of the picture with the input; Back or its "@close" control closes it
 void ui_debug_toggle(const char* mod);

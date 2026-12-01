@@ -78,10 +78,20 @@ pub enum ColorToken {
     BackdropGlow,
     /// The Longshot wordmark's.
     Wordmark,
+    /// A card over the live game (the Insert menu's, its help card): the theme's card colour at 80%.
+    Card,
+    /// The same at 70%, for a compact one.
+    CardCompact,
+    /// Soft ink: a tab's title, a Choice's chevrons, a key cap.
+    Sand,
+    /// The selected tab's fill.
+    Tab,
+    /// A tab's under the pointer.
+    TabHover,
 }
 
 impl ColorToken {
-    const ALL: [(&'static str, ColorToken); 19] = [
+    const ALL: [(&'static str, ColorToken); 24] = [
         ("ink", ColorToken::Ink),
         ("inkBright", ColorToken::InkBright),
         ("muted", ColorToken::Muted),
@@ -101,6 +111,11 @@ impl ColorToken {
         ("backdrop", ColorToken::Backdrop),
         ("backdropGlow", ColorToken::BackdropGlow),
         ("wordmark", ColorToken::Wordmark),
+        ("card", ColorToken::Card),
+        ("cardCompact", ColorToken::CardCompact),
+        ("sand", ColorToken::Sand),
+        ("tab", ColorToken::Tab),
+        ("tabHover", ColorToken::TabHover),
     ];
 
     /// By its name without the `$`.
@@ -131,6 +146,12 @@ pub enum SizeToken {
     Radius,
     /// A bar's ends: round all the way, or the theme's square corners.
     RadiusPill,
+    /// A card's over the live game: the launcher's, in every theme.
+    RadiusCard,
+    /// A tab's.
+    RadiusTab,
+    /// A header tab's height.
+    Tab,
     /// An input's row.
     Row,
 }
@@ -146,6 +167,9 @@ impl SizeToken {
             "text.title" => SizeToken::TextTitle,
             "radius" => SizeToken::Radius,
             "radius.pill" => SizeToken::RadiusPill,
+            "radius.card" => SizeToken::RadiusCard,
+            "radius.tab" => SizeToken::RadiusTab,
+            "tab" => SizeToken::Tab,
             "row" => SizeToken::Row,
             _ => {
                 let n = s.strip_prefix("space.")?;
@@ -360,6 +384,7 @@ pub enum Prop {
     Accent(Color),
     Translate([f32; 2]),
     Scale(f32),
+    Rotate(f32),
     // (animation's: [`crate::anim`])
     Transition(Transitions),
     Enter(Motion),
@@ -773,6 +798,7 @@ fn property(k: &str, v: &Value) -> R<Prop> {
         "accent" => Prop::Accent(color(v, k)?),
         "translate" => Prop::Translate(anim::point(v, k)?),
         "scale" => Prop::Scale(num(v, k, 0.0, 16.0)?),
+        "rotate" => Prop::Rotate(num(v, k, -360.0, 360.0)?),
         "transition" => Prop::Transition(anim::transitions(v, k)?),
         "enter" => Prop::Enter(anim::motion(v, k, false)?),
         "exit" => Prop::Exit(anim::motion(v, k, true)?),
@@ -821,9 +847,12 @@ pub fn parse_def(v: &Value) -> R<StyleDef> {
 pub struct Theme {
     /// One more each time it changes.
     pub generation: u64,
-    colors: [[f32; 4]; 19],
+    colors: [[f32; 4]; 24],
     radius: f32,
 }
+
+/// A card's corners over the live game, virtual px: the launcher's side card's (14 of its px).
+pub const RADIUS_CARD: f32 = 19.0;
 
 /// The spacing scale, virtual px.
 pub const SPACE: [f32; 9] = [0.0, 4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 64.0];
@@ -832,28 +861,71 @@ impl Theme {
     /// Modern dark (`vk_ui_theme.h` `set_theme(kModernDark)`).
     #[must_use]
     pub fn modern_dark() -> Self {
+        // (the Longshot Launcher's palette, docs: MagicBean design system's "Launcher palette": a warm dark brown, cream
+        //  ink, mustard focus and selection, light gold accents, sage for what is on)
         Self {
             generation: 1,
             colors: [
-                rgba8(226, 230, 238, 255),
-                rgba8(255, 255, 255, 255),
-                rgba8(140, 148, 164, 255),
-                rgba8(138, 174, 255, 255),
-                rgba8(8, 14, 32, 255),
-                rgba8(236, 110, 90, 255),
-                rgba8(224, 160, 64, 255),
-                rgba8(95, 208, 138, 255),
-                rgba8(21, 23, 30, 250),
-                rgba8(29, 32, 41, 238),
-                rgba8(10, 12, 17, 245),
-                rgba8(255, 255, 255, 64),
-                rgba8(110, 148, 250, 255),
-                rgba8(5, 6, 9, 185),
-                rgba8(110, 148, 250, 255),
-                rgba8(138, 174, 255, 44),
-                rgba8(8, 9, 12, 255),
-                rgba8(14, 18, 29, 255),
-                rgba8(236, 240, 248, 255),
+                rgba8(242, 227, 198, 255), // ink: cream
+                rgba8(255, 246, 229, 255), // inkBright
+                rgba8(196, 176, 146, 255), // muted: muted sand
+                rgba8(227, 180, 81, 255),  // accent: light gold
+                rgba8(26, 18, 9, 255),     // accentInk
+                rgba8(214, 118, 86, 255),  // danger: russet, lighter to read on brown
+                rgba8(216, 168, 64, 255),  // warn: mustard
+                rgba8(169, 196, 126, 255), // good: light sage
+                rgba8(33, 23, 16, 250),    // surface: the launcher's page
+                rgba8(51, 38, 27, 245),    // surfaceRaised: its card
+                rgba8(22, 16, 11, 250),    // surfaceSunken: its well
+                rgba8(75, 59, 46, 255),    // border: its line
+                rgba8(216, 168, 64, 255),  // focus: mustard
+                rgba8(8, 5, 3, 185),       // shade
+                rgba8(216, 168, 64, 255),  // selected
+                rgba8(216, 168, 64, 30),   // hover: mustard, faint
+                rgba8(13, 10, 8, 255),     // backdrop: its black
+                rgba8(45, 29, 18, 255),    // backdropGlow
+                rgba8(242, 227, 198, 255), // wordmark
+                rgba8(13, 10, 8, 204),     // card: the launcher's side card (its black), at 80%
+                rgba8(13, 10, 8, 179),     // cardCompact: at 70%
+                rgba8(216, 188, 140, 255), // sand
+                rgba8(33, 23, 16, 255),    // tab: the launcher's page
+                rgba8(22, 16, 11, 255),    // tabHover: its well
+            ],
+            radius: 10.0,
+        }
+    }
+
+    /// Modern blue: the menu's palette before the launcher's (slate greys, a soft blue for the focus and selection),
+    /// on the new layout and controls.
+    #[must_use]
+    pub fn modern_blue() -> Self {
+        Self {
+            generation: 1,
+            colors: [
+                rgba8(226, 230, 238, 255), // ink
+                rgba8(255, 255, 255, 255), // inkBright
+                rgba8(140, 148, 164, 255), // muted
+                rgba8(138, 174, 255, 255), // accent: soft blue
+                rgba8(8, 14, 32, 255),     // accentInk
+                rgba8(236, 110, 90, 255),  // danger
+                rgba8(224, 160, 64, 255),  // warn
+                rgba8(95, 208, 138, 255),  // good
+                rgba8(21, 23, 30, 250),    // surface: slate
+                rgba8(29, 32, 41, 238),    // surfaceRaised
+                rgba8(10, 12, 17, 245),    // surfaceSunken
+                rgba8(255, 255, 255, 64),  // border
+                rgba8(110, 148, 250, 255), // focus
+                rgba8(5, 6, 9, 185),       // shade
+                rgba8(110, 148, 250, 255), // selected
+                rgba8(138, 174, 255, 44),  // hover
+                rgba8(8, 9, 12, 255),      // backdrop
+                rgba8(14, 18, 29, 255),    // backdropGlow
+                rgba8(236, 240, 248, 255), // wordmark
+                rgba8(14, 16, 21, 204),    // card: its dark slate, at 80%
+                rgba8(14, 16, 21, 179),    // cardCompact: at 70%
+                rgba8(190, 197, 210, 255), // sand
+                rgba8(38, 42, 54, 255),    // tab
+                rgba8(24, 27, 35, 255),    // tabHover
             ],
             radius: 6.0,
         }
@@ -876,7 +948,7 @@ impl Theme {
                 rgba8(36, 28, 19, 248),
                 rgba8(60, 47, 32, 240),
                 rgba8(20, 15, 9, 248),
-                rgba8(122, 98, 64, 220),
+                rgba8(122, 98, 64, 170),
                 rgba8(222, 152, 40, 255),
                 rgba8(8, 5, 2, 185),
                 rgba8(222, 152, 40, 255),
@@ -884,15 +956,24 @@ impl Theme {
                 rgba8(14, 10, 6, 255),
                 rgba8(25, 18, 10, 255),
                 rgba8(246, 232, 204, 255),
+                rgba8(26, 20, 13, 204),    // card
+                rgba8(26, 20, 13, 179),    // cardCompact
+                rgba8(214, 204, 184, 255), // sand
+                rgba8(60, 47, 32, 255),    // tab
+                rgba8(36, 28, 19, 255),    // tabHover
             ],
             radius: 0.0,
         }
     }
 
-    /// By the Menu theme's number (0 Modern dark, 1 Classic), its generation `generation`.
+    /// By the Menu theme's number (0 Modern dark, 1 Classic, 2 Modern blue), its generation `generation`.
     #[must_use]
     pub fn by_number(n: i32, generation: u64) -> Self {
-        let mut t = if n == 1 { Self::classic() } else { Self::modern_dark() };
+        let mut t = match n {
+            1 => Self::classic(),
+            2 => Self::modern_blue(),
+            _ => Self::modern_dark(),
+        };
         t.generation = generation;
         t
     }
@@ -924,6 +1005,9 @@ impl Theme {
                     0.0
                 }
             }
+            SizeToken::RadiusCard => RADIUS_CARD,
+            SizeToken::RadiusTab => 11.0,
+            SizeToken::Tab => 57.0,
             SizeToken::Row => 60.0,
         }
     }
@@ -935,7 +1019,6 @@ impl Default for Theme {
     }
 }
 
-// ---- resolving ----
 // ---- resolving ----
 
 /// What a style paints that is neither layout nor text: the box's fill, its border's colour (its widths are the
@@ -960,6 +1043,8 @@ pub struct Visual {
     pub translate: [f32; 2],
     /// Its scale as painted (and its children's), about its middle (1 none).
     pub scale: f32,
+    /// An Icon's turn about its middle, degrees clockwise.
+    pub rotate: f32,
 }
 
 /// The text's properties a style gives (parley's), each `None` when it gives none: a Text inherits those from its
@@ -1164,6 +1249,7 @@ impl Computed {
             Prop::Accent(c) => self.visual.accent = theme.color(*c),
             Prop::Translate(t) => self.visual.translate = *t,
             Prop::Scale(k) => self.visual.scale = *k,
+            Prop::Rotate(d) => self.visual.rotate = *d,
             Prop::Transition(t) => self.transition.get_or_insert_with(Transitions::default).merge(t),
             Prop::Enter(m) => self.enter = Some(*m),
             Prop::Exit(m) => self.exit = Some(*m),
@@ -1413,6 +1499,21 @@ mod tests {
         assert_eq!(r.misses, 2);
         let again = r.resolve(&ids, 0, &Theme::by_number(1, 2));
         assert!(!Rc::ptr_eq(&plain, &again), "a new theme resolves again");
+    }
+
+    #[test]
+    fn the_menu_themes_by_number_each_a_full_token_set() {
+        let all = [Theme::by_number(0, 1), Theme::by_number(1, 1), Theme::by_number(2, 1)];
+        assert_eq!(all[0], Theme::modern_dark());
+        assert_eq!(all[1], Theme::classic());
+        assert_eq!(all[2], Theme::modern_blue());
+        assert_eq!(Theme::by_number(9, 1), Theme::modern_dark(), "an unknown number: the default");
+        for t in &all {
+            assert!(t.colors.iter().all(|c| c[3] > 0.0), "every token set: {t:?}");
+        }
+        // (Modern blue: the slate surface and the soft blue focus of the menu before the launcher's palette)
+        assert_eq!(all[2].color(Color::Token(ColorToken::Surface)), rgba8(21, 23, 30, 250));
+        assert_eq!(all[2].color(Color::Token(ColorToken::Focus)), rgba8(110, 148, 250, 255));
     }
 
     #[test]

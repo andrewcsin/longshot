@@ -213,6 +213,31 @@ static int scancode_vk(int sc) {   /* 0: none */
     default: return 0;
     }
 }
+/* The UI's keys (Esc, Enter, Tab, Backspace, Delete, the arrows) by the key the layout and the system's remaps make of the
+   press (SDL's keycode: Caps Lock remapped to Esc, XKB's caps:escape, is Esc), every other key by its place (its
+   scancode, as the game's controls and the saved bindings are) */
+static int ui_key_vk(int keycode, int scancode) {
+    switch (keycode) {
+    case 0x1B: return VK_ESCAPE;
+    case 0x0D: case 0x40000058: return VK_RETURN;   /* (SDLK_RETURN, SDLK_KP_ENTER) */
+    case 0x09: return VK_TAB;
+    case 0x08: return VK_BACK;
+    case 0x7F: return VK_DELETE;
+    case 0x4000004F: return VK_RIGHT;
+    case 0x40000050: return VK_LEFT;
+    case 0x40000051: return VK_DOWN;
+    case 0x40000052: return VK_UP;
+    default: break;
+    }
+    const int vk = scancode_vk(scancode);
+    /* (a key whose place is a UI key but which the layout made something else: not that UI key) */
+    switch (vk) {
+    case VK_ESCAPE: case VK_RETURN: case VK_TAB: case VK_BACK: case VK_DELETE:
+    case VK_RIGHT: case VK_LEFT: case VK_DOWN: case VK_UP:
+        return keycode ? 0 : vk;
+    default: return vk;
+    }
+}
 /* (longshot) a key the control bridge pushed is held for kBridgeHoldMs from its press (hos_display_push_key): its down
    and up arrive in one batch, so SDL's state never shows it, and what reads held keys (a mod's action key, longshot/input,
    game_host.c hos_key_down) would never see it. Its press still goes to the renderer's queue as the bridge's (key_press).
@@ -253,7 +278,7 @@ static void keys_update(void) {
    VK_CONTROL; nothing with Alt (Windows sends those as WM_SYSKEYDOWN: Alt+Enter is fullscreen, not Enter). A key the
    control bridge pushed (e->bridge, hos_display_push_key) is noted as the bridge's: the menu takes it unfocused too */
 static void key_press(const HosSdlEvent *e) {
-    int vk = scancode_vk(e->scancode);
+    int vk = ui_key_vk(e->key, e->scancode);
     if (e->repeat || (e->mod & 0x300) || vk == VK_LMENU || vk == VK_RMENU) return;
     if (vk == VK_LSHIFT || vk == VK_RSHIFT) vk = VK_SHIFT;
     if (vk == VK_LCONTROL || vk == VK_RCONTROL) vk = VK_CONTROL;
@@ -291,8 +316,12 @@ static void text_key(const HosSdlEvent *e) {
         if (!e->repeat) hos_text_put(HOS_TEXT_KEY | (uint32_t)(e->key - 'a' + 'A'));
         return;
     }
+    const int vk = ui_key_vk(e->key, e->scancode);   /* (by the layout's key: a remapped Esc is Esc) */
     for (size_t i = 0; i < sizeof keys / sizeof keys[0] && !(e->mod & 0x300); i++)   /* (not with Alt: Alt+Enter is fullscreen) */
-        if (e->scancode == keys[i].scancode) hos_text_put(HOS_TEXT_KEY | (uint32_t)keys[i].vk);
+        if (vk == keys[i].vk) {
+            hos_text_put(HOS_TEXT_KEY | (uint32_t)keys[i].vk);
+            break;
+        }
 }
 
 /* ---- the window ---- */
@@ -681,7 +710,7 @@ void hos_display_loop(void) {
                         void hos_keyboard_note_dropped(void);
                         const int counts = hos_keyboard_counts(0);
                         if (!e.repeat && !counts) hos_keyboard_note_dropped();
-                        if (scancode == 41 && counts) {   /* Esc (it may open the Insert menu too: the capture comes back) */
+                        if (ui_key_vk(e.key, scancode) == VK_ESCAPE && counts) {   /* Esc, a remapped one too (it may open the Insert menu: the capture comes back) */
                             if (!menu_open && mouse_captured) esc_had_capture = 1;
                             mouse_capture(0);
                         }

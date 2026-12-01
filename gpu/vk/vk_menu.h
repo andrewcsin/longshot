@@ -111,9 +111,9 @@ bool output_preview_answer(bool keep);
 uint64_t output_preview_take_rebuilt_size();
 void menu_tick();             // (each frame shown: the keys, while the game's window has the focus)
 bool menu_is_open();
-/// (longshot) The Insert menu's page (system/menu's) asked of UI for a target w x h, at the rects the menu's draw lays it in:
+/// (longshot) The Insert menu's page (system/menu's) asked of UI:
 /// UI's tick asks it while the menu is open and its draw has not (headless the menu is drawn only into a shot)
-void menu_host_ask(uint32_t w, uint32_t h);
+void menu_host_ask();
 /// (longshot) MkwVkRenderer.control_state (version 69): what is up, a JSON object into out, its length
 int menu_control_state(char* out, size_t cap);
 /// (longshot) The scene buffer is RGBA16F now, not the game's R11G11B10F: a mod asked for it with Native HDR (the host's

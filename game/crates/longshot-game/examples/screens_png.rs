@@ -63,10 +63,11 @@ fn main() {
         }
         shoot(msgs, &dir.join(name));
     }
-    for (name, typing, hosted) in [
-        ("menu_frame.png", false, true),
-        ("menu_frame_typing.png", true, true),
-        ("menu_frame_starting.png", false, false),
+    for (name, typing, hosted, compact) in [
+        ("menu_frame.png", false, true, false),
+        ("menu_frame_compact.png", false, true, true),
+        ("menu_frame_typing.png", true, true, false),
+        ("menu_frame_starting.png", false, false, false),
     ] {
         let mut msgs = Vec::new();
         let f = FrameIn {
@@ -81,6 +82,11 @@ fn main() {
             version: "Nightly 46 \u{b7} 434712bb".into(),
             run_name: "#2434 l12".into(),
             lang: "en".into(),
+            keys: true,
+            compact,
+            compact_ctrl: false,
+            dropdown: false,
+            hints: Vec::new(),
         };
         MenuFrame::default().tick(Some(f), &mut |m| msgs.push(m));
         shoot(msgs, &dir.join(name));

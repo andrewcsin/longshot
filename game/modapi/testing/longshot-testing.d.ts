@@ -660,21 +660,51 @@ declare module "longshot/testing" {
     submit(target: UiTarget, text: string): void;
     /** Delete on a control: its default asked for. */
     reset(target: UiTarget): void;
-    /** The page the Insert menu hosts (its body, the menu's input): a mod's settings or debug page; null: none. */
-    host(mod: string | null, surface?: "settings" | "debug"): void;
+    /** The page the Insert menu hosts (its body, the menu's input): a mod's settings or debug page; null: none. A
+     *  settings page is in the menu's card; window: the game's window it is in (1920 x 1080 when left out). */
+    host(mod: string | null, surface?: "settings" | "debug", window?: { width: number; height: number }): void;
+    /** The Insert menu round the hosted settings page: whether it is compact (nav("compact") toggles it), its density,
+     *  and where its parts are, the window's pixels: its card, its help card, its banner and the tabs' room in it, and
+     *  its controller bar. */
+    menu(): { compact: boolean; density: number }
+      & Record<"card" | "help" | "banner" | "tabs" | "hints", { x: number; y: number; width: number; height: number }>;
     /** How a node is drawn now: its text's colour, its background, its text's size and weight, its opacity, its move
      *  and scale, each as its animation has it at this frame (the fake game's UI clock is its frames' dt); leaving:
      *  a root gone (or a node of it) that plays its exit. */
     look(target: UiTarget): { color: number[]; background: number[]; fontSize: number; fontWeight: number;
-      opacity: number; translate: [number, number]; scale: number; leaving: boolean };
+      opacity: number; translate: [number, number]; scale: number; rotate: number; leaving: boolean };
     /** A colour ("#rrggbb", "#rrggbbaa", "$token") as the theme draws it (linear light, premultiplied): what look's are. */
     color(text: string): number[];
-    nav(dir: "up" | "down" | "left" | "right" | "confirm" | "back" | "tabPrev" | "tabNext" | "reset"): void;
+    nav(dir: "up" | "down" | "left" | "right" | "confirm" | "back" | "tabPrev" | "tabNext" | "reset" | "compact"): void;
     type(text: string): void;
     /** A key pressed: a Windows virtual-key code. */
     key(vk: number): void;
     /** The window (or hosted page) with the focus and its focused control, by their ids. */
-    focused(): { window: number | null; control: number | null };
+    focused(): { window: number | null; control: number | null; pointer: boolean };
+    /** The controls the focus reaches by Up, Down, Left and Right from where it is, as the player's keys and pad move it
+     *  (Left and Right are not tried on a Slider, a Choice, a Compare or a Tabs: they change it; nothing is pressed): every
+     *  enabled Pressable, Choice, Slider, Compare, TextInput, Keybind, List and Tabs of the roots shown (a surface's
+     *  alone, when given; focusKeyOnly: those with a focusKey), reached or missed. Synchronous: no frame passes. */
+    reachable(options?: { surface?: string; focusKeyOnly?: boolean; maxSteps?: number }):
+      { reached: UiTreeNode[]; missed: UiTreeNode[] };
+    /** The pointer moved onto a node's middle (null: off every window). */
+    hover(target: UiTarget | null): void;
+    /** The hints the page gives the host's controller bar now (its nodes' `hints`, the focused control's nearest). */
+    hints(): { action: string; label: string; keyName: string | null }[];
+    /** The row the focus lights now (the keys' and the pad's mode: the focused control's labelled row, label and
+     *  control together), by its id, or null (the pointer's mode, or a control in no row). */
+    litRow(): number | null;
+    /** The control under the pointer (its hover state), by its id, or null. */
+    hovered(): number | null;
+    /** The Choice open as a dropdown (a click, or Confirm on it): its id, its list's box and row height (target px)
+     *  and its cursor's row (Up and Down move it, the pointer over a row puts it there), or null. */
+    dropdown(): {
+      control: number; x: number; y: number; width: number; height: number; row: number; cursor: number;
+    } | null;
+    /** The player clicks the open dropdown's option by its index. */
+    pick(index: number): void;
+    /** A Scroll's or List's offset now and where it eases to, virtual px. */
+    scroll(target: UiTarget): { offset: number; target: number };
     /** The picture as the reference renderer draws it: a PNG's bytes. */
     snapshot(): Uint8Array;
     /** The windows open, back to front (target px; title as the mod gave it). */

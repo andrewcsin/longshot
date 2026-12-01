@@ -107,9 +107,10 @@ const s = styles({
   style each frame, which costs a definition sent and resolved each time.
 - **Tokens.** A colour is `"#rrggbb"`, `"#rrggbbaa"` or a theme token: `$ink`, `$inkBright`, `$muted`, `$accent`,
   `$accentInk`, `$danger`, `$warn`, `$good`, `$surface`, `$surfaceRaised`, `$surfaceSunken`, `$border`, `$focus`, `$shade`, `$selected`,
-  `$hover`, `$backdrop`, `$backdropGlow`, `$wordmark` (the last three the start-up screen's). A length is virtual px of
+  `$hover`, `$card` and `$cardCompact` (a card over the live game, 80% and 70% opaque: the Insert menu's), `$sand` (soft ink: a tab's title, a key cap), `$tab` and `$tabHover` (the selected tab's fill and one under the pointer), `$backdrop`,
+  `$backdropGlow`, `$wordmark` (the last three the start-up screen's). A length is virtual px of
   the 1920 x 1080 screen, `"n%"`, `"auto"` or a size token: `$text.small`, `$text.body`, `$text.large`, `$text.title`,
-  `$space.0` to `$space.8`, `$radius`, `$radius.pill` (round ends in Modern dark, square in Classic), `$row`. Tokens are
+  `$space.0` to `$space.8`, `$radius`, `$radius.pill` (round ends in Modern dark, square in Classic), `$radius.card` and `$radius.tab` (a card's over the game and a tab's, the same in every theme), `$row`, `$tab` (a header tab's height). Tokens are
   sent as tokens and resolved by the game against the theme the player chose (the Menu theme: Modern dark or Classic),
   so a mod styled by tokens follows it, and a theme change costs the mod nothing.
 - **The keys are the libraries' own.** A resolved style is taffy's `Style` (the layout), parley's text properties and a
@@ -159,7 +160,7 @@ mount(<Box style={s.toast}><Text>Saved</Text></Box>, { surface: "hud", region: "
 
 - **`transition`**: seconds for every property, or each property's (and `all`'s) seconds or `{ duration, delay,
   easing }` (at most 60 seconds). The properties that animate: `opacity`, `background`, `color`, `borderColor`,
-  `translate`, `scale`, and `size` (between two lengths of px: from or to `auto` or a percentage it changes at once).
+  `translate`, `scale`, a built-in Icon's `rotate` (degrees) and `size` (between two lengths of px: from or to `auto` or a percentage it changes at once).
   A change halfway eases on from where it is. A state's block gives its own (`hover: { transition: ... }`), merged
   over the base's property by property. A node's `color` eases on the node that sets it (a `Text`); its children
   inherit it as laid out.
@@ -182,15 +183,116 @@ mount(<Box style={s.toast}><Text>Saved</Text></Box>, { surface: "hud", region: "
 
 `longshot/ui/kit` is TypeScript Longshot ships, each control a composition of the primitives and `styles()` a mod
 could write itself: `Row`, `Column`, `Stack` (its first child in the flow, the rest over it), `Grid` (`columns`),
-`Spacer`, `Divider`, `Section` (`title`), `Card`, `Badge` (`tone`), `Progress`, `Button`, `Toggle`, `Field` (a label and
-a control in the menu's row) and `SettingRow` (one of the mod's [declared settings](settings.md) as its standard row,
-bound to its value). The containers take `gap`, `padding`, `align`, `justify`, `wrap` and `grow` as props; every control
+`Spacer`, `Divider`, `Section` (`title`: a heading's rows, its title small in the accent; `rule`: a line under it; its title a row that shuts and opens it, a chevron at its end, that turns, its rows eased by their height and `inert` while shut (the focus walks past them), shut for the session by `id` or title; `collapsible={false}` for a fixed one; a page's focus starts at its first row, the title over it reached by Up),
+`Card` (`over`: the Insert menu's card over the live game, `compact` for its clearer one), `Badge` (`tone`), `Progress`, `Button` (`variant`: `"secondary"`, a settings row's action drawn as the inputs' well across its room; `"primary"`, an important action in the accent), `Checkbox` (on or off, the launcher's checkbox; `Toggle` is the same), `Field` (a label and a control in the menu's row: every
+Field's control one width, 55% of the row and at least 280, its label the rest on one line; `compact`: the control as wide as it is, the label taking all the rest (a labelled `Checkbox` is such a row); with no label, the control
+across the row, from the labels' start to the controls' end), `Link` (a link to another page or a row's own action: a
+well across the row, its label, an optional muted `value` and a chevron; `back` for a page's Back; `inline` for a row
+the mod lays out itself), `Page` and `PageBody` (a page whole, and its rows scrolling in the room left), `SubPage` (a page a link opened: its first row "‹ Back", then its title's section) and
+`SettingRow` (one of the mod's [declared settings](settings.md) as its standard row, bound to its value). The Insert
+menu is built from these same parts, as any mod would use them ([A settings page](#a-settings-page)). The containers take `gap`, `padding`, `align`, `justify`, `wrap` and `grow` as props; every control
 takes a `style` given after its own, so a mod restyles one without copying it. The game compiles the kit the first time a
 mod imports it in a run, as it compiles a mod's own TSX.
 
+Each control is one focus stop the keys and the pad reach with Up and Down. A second action belongs on a row of its own
+under the control (a choice's verb in the Insert menu is a link row: a well across the row, a chevron at its
+end), never beside a `Slider` or a `Choice`: there Left and Right change the value, so a button beside one is reached
+only by the pointer. `game.ui.reachable()` (Testing it, below) checks a page for such a control.
+
+## A settings page
+
+A page of settings, as the Insert menu's own pages are, is the kit's parts over the engine's controls
+([settings-page](examples/settings-page) is one whole, with its tests):
+
+```tsx
+import { Choice, Slider, mount, useState } from "longshot/ui";
+import { Checkbox, Field, Link, Page, PageBody, Section } from "longshot/ui/kit";
+
+function Look({ onOpen }: { onOpen: () => void }) {
+  const [colour, setColour] = useState(0);
+  const [glow, setGlow] = useState(true);
+  return (
+    <Page>
+      <PageBody>
+        <Section title="Tunic">
+          <Field label="Colour">
+            <Choice label="Colour" help="The tunic's colour." options={["Forest", "Fire", "Water"]} value={colour}
+              onChange={setColour} />
+          </Field>
+          <Checkbox label="Glow" value={glow} onChange={setGlow} />
+        </Section>
+        <Link label="Advanced" onPress={onOpen} />
+      </PageBody>
+    </Page>
+  );
+}
+```
+
+What each part gives, and where it lives:
+
+- **Rows** (kit): `Field` puts a label at the start and the control in one width at the end, so every row's control
+  lines up; `Checkbox` with a label is such a row, its box where the controls start (a click on the label checks
+  it too); `Link` is a row that opens a page (`back` for its Back), and the place for a
+  row's second action, under it (never beside a Slider or a Choice, whose Left and Right change the value).
+- **Headings** (kit): `Section`, its title where the rows' labels start.
+- **Scrolling** (engine): a `Scroll` (`PageBody`'s) scrolls the focus into view with a row to spare, eased by a
+  critically damped spring that keeps its speed when the focus moves on (a held D-pad scrolls steadily); a wheel notch
+  glides about 100 px and stops within 0.3 s; a touchpad moves the content 1:1 and glides gently after; an end is a
+  hard stop (no overscroll). All of it runs in the engine at paint time: no script runs a frame for it, and the mod's tree is not
+  rendered again.
+- **Choice** (engine): with the pointer, a click opens it as a dropdown under it (Up, Down and Confirm move and choose
+  in it, Back closes it); with the keys and the pad, Left and Right step it, as the arrows drawn beside its value say.
+- **Tabs** (engine): each title as wide as its label, the bar scrolling when they do not fit; Left and Right on the bar
+  change the tab and keep the focus there; a click changes it and leaves the focus on the bar (with no ring, as a
+  browser's); Down, or the tab keys and shoulder buttons, go to the tab's first control.
+- **The highlight** (engine): one look for every control, a 2 px edge in `$focus`. With the keys and the pad the
+  focus lights its whole row (a Box with `focusRow`, as every labelled `Field` is: label and control together), or
+  the control when it has no row; with the pointer only the control under it shows a faint edge (and its own `hover`
+  style), never the row. Hover never moves the focus. The focus shows as `:focus-visible` does on the web: in the keys' and the
+  pad's mode, never after a click (a TextInput's always, while it is typed into). The last input decides the mode: a
+  key or the pad, the keys' mode; the pointer moved, a click or the wheel, the pointer's.
+- **A banner menu** (engine): a `Choice` with `banner` and an icon (`name`) is drawn in the host's banner, at its
+  right end (the Insert menu's power menu: `<Choice banner name="power" options={["Restart", "Quit"]} value={-1}
+  onChange={...} />`). It is the tab bar's last stop: E past the last tab or Right on it reaches it, Q or Left goes
+  back; Confirm or a click opens its options as a dropdown under it, right-aligned; value -1 chooses none.
+- **Keys on a hosted page** (engine): W, A, S and D are the arrows, Q and E the tab keys, Space is Enter, by the
+  keys' places (AZERTY's Z, Q, S, D and A, E), except while a text field is typed into or a Keybind listens.
+- **The frame** (host): a page hosted in the Insert menu (`surface: "settings"`; a mod's page in the Mods tab is a
+  `ModPage` of it) sits in the menu's card (`$card` over the live game, two fifths of the screen wide), with a help card
+  beside it showing the focused control's `label` and `help`, and a controller bar of hints in the keys'
+  and the pad's mode. The page's room starts at the header's bottom edge (its rows scroll up under it) and ends at
+  the bar's top while the bar shows, growing back as it slides out, the focus kept in view all the while (`PageBody`'s
+  scroll takes that room). These are the host's, drawn by the engine around whatever page it hosts: a mod gets them by
+  giving its controls a `label` and a `help`, and by being hosted. A page adds its own hints to the bar with
+  `hints` on any node (`Page` takes it too): `[{ action: "confirm", label: "Change" }, { action: "key", keyName: "R",
+  label: "Reset all" }]`, the focused control's nearest `hints` winning. They show first, with the right glyphs or
+  key caps for the input's mode; the bar's own hints of other actions follow. `game.ui.hints()` reads them in a test. A floating `Window` has no card, help card or bar.
+  Right Shift (or Right Ctrl, the player's Compact menu key) or a pad's Y makes the menu **compact**: the page in a card a
+  quarter of the screen wide and half as high, everything in it at a density of 0.625. A page needs nothing for it: on a
+  16:9 screen at the Small and Medium Menu sizes its layout is the full size's, scaled (at Large it is narrower) (`game.ui.nav("compact")` toggles it in a test, `game.ui.menu()` says
+  where the cards are, and `game.ui.host(mod, "settings", { width, height })` hosts the page in a window of that size).
+
+## Density
+
+A `Window`'s `density` (a HUD root `Box`'s too) is a scale of everything in it, 0.5 to 1: its text, its controls and
+their rows, its paddings, gaps, corners and its own width and height, as the compact Insert menu's page is. Nothing in the
+tree changes: every length in it is still its own virtual px, the engine lays it out and draws it smaller, and the focus,
+the hover and the highlight follow. A text is never drawn under 11 px of the screen for the density's sake (or under what
+it is at 1, when that is less): its box wraps it, cuts it or scrolls instead.
+
+```tsx
+function Tracker({ small }: { small: boolean }) {
+  return (
+    <Window title="Tracker" width={600} density={small ? 0.6 : 1}>
+      <Card over compact={small}><Text>3 hearts</Text></Card>
+    </Window>
+  );
+}
+```
+
 ## A big tree over a few frames
 
-The reconciler renders until the mod's script has run 1 ms of CPU in the frame (every callback of the frame counted, as
+The reconciler renders until the mod's script has run 0.5 ms of CPU in the frame (every callback of the frame counted, as
 the 2 ms warning counts them). A component still to render past that (one made, or one given new
 props) renders at the next frame, what it showed staying till then: a page of a few hundred nodes built whole, or a
 big tree drawn again, takes a few frames, and the frame stays under the 2 ms warning (the batch is committed after
@@ -231,9 +333,35 @@ measure.
 
 There is one focus model, the Insert menu's: the arrows and the D-pad move the focus to the nearest control that way on
 the screen (a `List` row by row), Enter and A press, Left and Right change a `Slider` or a `Choice`, the shoulders and
-PageUp and PageDown switch a window's `Tabs`, Back closes what is open inside before the window. The mouse hovers and
-clicks; typing goes to the text field with the focus. A mod hints with `focusKey` and `autoFocus`; it cannot break the
-order, which is the layout's.
+PageUp and PageDown switch a window's `Tabs`, Back closes what is open inside before the window. A tab the player
+switches to gives the focus to its panel's first control (not the `Tabs`) once the mod shows that panel. The mouse
+hovers and clicks; typing goes to the text field with the focus. A mod hints with `focusKey` and `autoFocus`; it cannot
+break the order, which is the layout's.
+
+- **Hover is not the focus.** The control under the pointer is in its `hover` state while the focus stays where the
+  keys or the controller left it. Both are one highlight the game draws on the control's own box: its edge in the
+  `$focus` colour, strong with the focus, faint under the pointer (a tab bar's on the selected title); where they meet
+  only the focus shows. A `Pressable`'s `hover` and `focus` blocks add to it (a fill, an ink). A click moves the focus. (The game's
+  `HOVER_FOCUSES`, in game/crates/ui/src/core.rs, makes hovering move the focus instead; it is off.)
+- **The last input decides the look.** Moving or clicking the mouse, or its wheel, puts the UI in the pointer's mode:
+  every `Choice` a dropdown (its value at the start and a chevron at the end; a click opens its options under it, or
+  over it near the screen's bottom, the one it has filled and checked, the one under the pointer lit, six at most
+  shown then scrolled; a click on one chooses it, a click elsewhere, Back or a key closes it). A key or a pad button
+  puts it back in the keys' mode: a `Choice`'s `‹ value ›` switcher, Left and Right stepping it, Confirm (Enter, A)
+  opening the same dropdown with a cursor on its value: Up and Down move the cursor (held, they repeat; the list
+  scrolls to keep it in view), Confirm chooses its option and closes it with the focus on the `Choice`, Back (Esc, B)
+  closes it choosing nothing, Left and Right do nothing while it is open, and any other key closes it. The pointer
+  over a row moves the same cursor. A host reads the mode from its output (`MKW_UI_OUT_POINTER` for the pointer's,
+  `MKW_UI_OUT_PAD` for the controller's; the Insert menu's hint bar shows with the keys and the controller, not the
+  pointer; a page the host opens starts in the keys' mode) and an open
+  dropdown from `MKW_UI_OUT_DROPDOWN`.
+- **Scrolling moves as a platform's does.** The focus moved past a `Scroll`'s or a `List`'s view springs it into view
+  (critically damped, about 0.25 s), a row's room past the control too (`REVEAL_MARGIN`: the next row going down, the one
+  before going up); a new target while it moves (a held D-pad's repeats) keeps the speed it has, so
+  it scrolls steadily. A wheel notch flings it (its speed decaying with friction: a quick flick goes further); a
+  touchpad's or a high-resolution wheel's fine deltas move it 1:1, then it glides. It never goes past an end: a
+  glide stops there at once. Each step is the motion's exact solution over the present's real time, the same at 30 and 240 fps.
+  The tunables are named constants in game/crates/ui/src/scroll.rs; there is no reduced-motion setting yet.
 
 ## Testing it: game.ui
 
@@ -247,14 +375,18 @@ order, which is the layout's.
 | `nav(dir)` | the player's arrow or D-pad (`"up"`, `"down"`, `"left"`, `"right"`): the focus moves as in the game |
 | `nodes(surface?)`, `find(query)`, `findAll(query)`, `query(query)`, `text(node?)` | every node shown (each with its `mod`, `root`, `surface` and `parent`), those a query matches (a text, a RegExp, or `{ kind, text, focusKey, label, title, name, of, props }`; `within` a node), and the text under a node or of every root |
 | `click(target)`, `change(target, value)`, `activate(target)`, `submit(target, text)`, `reset(target)`, `type(text)`, `key(vk)` | the player clicks a node, gives a control a value at once (a Slider's number, a Tabs' tab, a List's row, a TextInput's text), presses it (wherever it is scrolled), submits a field, asks for its default (Delete), types, presses a key |
-| `focused()` | `{ window, control }`: the window with the input (its root's id, null: the game has it) and the focused control |
-| `look(target)`, `color(text)` | how a node is drawn now (`{ color, background, fontSize, fontWeight, opacity, translate, scale, leaving }`, as its animation has it at this frame) and a colour as the theme draws it, to compare with |
+| `focused()` | `{ window, control, pointer }`: the window with the input (its root's id, null: the game has it), the focused control, and whether the last input was the pointer's |
+| `reachable(options?)` | `{ reached, missed }`: the enabled controls the focus reaches from where it is by Up, Down, Left and Right as the player's keys and pad move it (Left and Right not tried on a Slider, Choice, Compare or Tabs, which they change; nothing pressed, no frame passed); `surface` to keep to one surface, `focusKeyOnly` for the controls with a `focusKey`. A test that `missed` is empty on each page is a test that a pad player can get to every control |
+| `hover(target)`, `hovered()` | the pointer moved onto a node (null: off every window), and the control it hovers (its `hover` state), or null |
+| `dropdown()`, `pick(index)` | the Choice open as the pointer's dropdown (`{ control, x, y, width, height, row }`, target px) and the player clicking one of its options |
+| `scroll(target)` | a Scroll's or List's offset now and where it eases to (`{ offset, target }`, virtual px) |
+| `look(target)`, `color(text)` | how a node is drawn now (`{ color, background, fontSize, fontWeight, opacity, translate, scale, rotate, leaving }`, as its animation has it at this frame) and a colour as the theme draws it, to compare with |
 | `windows()`, `window(title)` | the windows open, back to front, each `{ mod, root, title, open, focused, x, y, width, height }` (target px), and one by its title (open or closed by the player) |
 | `close(window)`, `move(window, dx, dy)`, `resize(window, dx, dy)`, `clickOutside()` | the player presses a window's close box, drags its title bar or its grip, clicks where no window is (the input back to the game) |
 | `worlds()` | each World root and where the game placed it this frame (`visible`, `x`, `y`, `depth`, `alpha`, `point`), through the fake camera |
 | `canvas(target?)` | a Canvas's draw list as the game keeps it, a command an object (`{ op: "circle", x, y, r, fill, ... }`), its colours as `color()` gives them |
 | `image(target?)` | an image as the game has it: `{ src, state, width, height, bytes, why }` (`"ready"`, `"failed"` with the game's reason, `"loading"`) |
-| `host(mod, surface?)`, `openDebug(mod?)`, `closeDebug()`, `debugPage()`, `setDebugKey(key)`, `pressDebugKey()` | a page hosted as the Insert menu hosts one (a settings page, its top Tabs' titles on the banner), the player opening and closing the debug page, and the debug page mounted (`{ root, title, open }`) |
+| `host(mod, surface?, window?)`, `menu()`, `openDebug(mod?)`, `closeDebug()`, `debugPage()`, `setDebugKey(key)`, `pressDebugKey()` | a page hosted as the Insert menu hosts one (a settings page, its top Tabs' titles on the banner; in a window of a size of its own), the Insert menu round it (`{ compact, density, card, help, banner, tabs, hints }`, pixels), the player opening and closing the debug page, and the debug page mounted (`{ root, title, open }`) |
 | `commits`, `lastBatch` | the batches the mod's UI sent, and the last one's changes (`["text", id, text]`, `["draw", id]`, ...): an idle frame sends none |
 | `snapshot()` | the screen drawn by the reference renderer, as PNG bytes: compare against a file of the mod's |
 
@@ -270,7 +402,8 @@ pixels, 4 MiB decoded, a mod's images 16 MiB together and 64 at once.
 
 `<Icon name>` is a **built-in icon** in the text's colour (or `tint`) and size: `heart`, `heart-empty`, `rupee`, the
 arrows, `check`, `cross`, `plus`, `minus`, `gear`, `star`, `map-pin`, `info`, `warning`, `clock`, `eye`, `lock`, `bell`,
-`home`, `search`, `person`, `flag`, `sword`, `shield`, `key`, `dot`, `circle`, `square`. `<Icon item>` is **the game's
+`home`, `search`, `person`, `flag`, `sword`, `shield`, `key`, `dot`, `circle`, `square`, and the chevrons
+`chevron-left`, `chevron-right`, `chevron-up`, `chevron-down` (a `Choice`'s arrows are these). `<Icon item>` is **the game's
 own icon of an item** (`item="Item_Bomb"`, as `items.held()` and `content.read` name it), read from the game's files:
 the mod never sees its pixels; tinted only when `tint` is given; it counts among the mod's images.
 
@@ -427,5 +560,5 @@ open and the status. A new generation forgets the declarations and rows kept (th
   generation before too (read only when never read); `showing(keys)` tells the game the page shown is the one of those
   rows (a read of its first, unless the last read told it already): the renderer runs page-bound work, such as the
   microphone test on Audio, by it.
-- A row's `useRow` reads it by itself when it was not read with its page (the tune bar's row); while a page's read is
+- A row's `useRow` reads it by itself when it was not read with its page; while a page's read is
   pending, a line draws the row it had.

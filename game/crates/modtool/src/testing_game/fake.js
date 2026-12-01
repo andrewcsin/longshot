@@ -1019,6 +1019,8 @@
       get sites() { return sites; },
       /** The mod's attachments as the game has them: { live, ended }, by the test's actor keys */
       get attached() { return call("attached"); },
+      /** The actor's bones (Root, Spine, Head) as the game has them now, and whether its last update was skipped */
+      bones(key) { return call("bones", key); },
       /** The game holds this actor bound itself: attach() of it returns false */
       holdActor(key) {
         call("holdActor", key);

@@ -14,9 +14,10 @@ read from the lifted code of one game build (e0f3ccfa); each feature is offered 
 | The writes and the lights | `game/crates/game-core/src/actors/writes.rs`, `game/crates/game-core/src/actors/lights.rs` |
 | The answers to behaviour-tree queries | `game/crates/game-core/src/queries.rs`, `game/crates/game-core/src/layout/queries.rs` |
 | Attaching | `game/crates/game-core/src/attach.rs`, `game/crates/game-core/src/layout/attach.rs` |
+| Posing and holding still | `game/crates/game-core/src/pose.rs`, `game/crates/game-core/src/layout/pose.rs`; the API's side `game/crates/api/src/services/poses.rs` |
 | Spawning and despawning | `game/crates/game-core/src/spawn.rs` |
 | The rules: damage, life at spawn, heals, falls, rupees | `game/crates/game-core/src/rules.rs`, `game/crates/game-core/src/layout/rules.rs` |
-| The sites | `actors.update`, `actors.write`, `actors.bind`, `actors.lights`, `actors.answers.*`, `rules.*` in `game/sites/sites.toml` |
+| The sites | `actors.update`, `actors.write`, `actors.bind`, `actors.hold`, `actors.pose` (and `actors.poseInline`, `actors.poseLoop`, `actors.poseCall`, `actors.poseCallOther`), `actors.lights`, `actors.answers.*`, `rules.*` in `game/sites/sites.toml` |
 | The checks | `cargo test -p game-core`, `cargo test -p api` (game-free: the tables, the slots, the rules' arithmetic) |
 
 ## The list
@@ -147,6 +148,70 @@ the pot's own lift state; attach does not.
 One game run has made a bind: a pot in Link's hand bone `Weapon_R`, which the game bound, and in the same frame the pot
 died (damage not Link's), dropped a rupee and was removed.
 
+## Posing
+
+`actors.pose`, `actors.poseBone`, `actors.setPose` and `actors.clearPose` read and write the bones of an actor's model. What was read
+(`layout/pose.rs`), with the code index, a write-watch and a function-hit trace, then run:
+
+- **The skeleton's step.** Once a frame per skeleton, inside its actor's update on the actor's job thread, a method of
+  the skeleton makes each bone's world matrix from its parent's and its local transform, in the array's order (a parent
+  before its children). At its entry the frame's local transforms are final and no world matrix of the frame is made.
+  The site `actors.pose` is an inline table rule there (`skeleton_pose`, x0 the skeleton), `hot`: about 16 skeletons a
+  frame in Link's house. A write-watch of the world matrices named only this step as their writer.
+- **Five methods.** The step has five sibling methods, one per kind of skeleton, each reading the same skeleton (x0;
+  local transforms at +0x18, world matrices at +0x20) and the same flags: the one above (the player's), two short ones
+  (one making the bones itself, one through a loop: Navi's, the plants', about three skeletons in four in Link's house)
+  and two more with a per-bone callback (not seen run). The same rule is at the entry of each: `actors.pose`,
+  `actors.poseInline`, `actors.poseLoop`, `actors.poseCall`, `actors.poseCallOther`. Each reads a bone's scale from its
+  local transform under the same pair of flags (the short ones too), so a posed scale applies on each.
+- **The skeleton** and its resource, a bone's record and a local transform are laid out as `layout/pose.rs` says: a
+  local transform is a flags word, a scale and four rows (the bone's axes in its parent's space, then its translation);
+  a pair of flag bits stands for no rotation and translation, another for a scale of 1. A pose written clears the pair
+  of what it sets, as the game's own per-bone callback does before it writes a record.
+- **Whose skeleton.** The skeleton names its world matrices; so does its actor's model (through the model component).
+  The main thread reads the model's pointer for each posed or read actor and keys the table by it; the site reads the
+  skeleton's, looks it up (a binary search), and notes the skeleton for the main thread, which reads the bones' names
+  and transforms from it. An actor has other skeletons too (what it holds or wears); only its model's is keyed.
+
+The main thread keeps each actor's pose (at most 64 bones; 64 actors posed, held or read) and publishes the table
+`actors.poses` when it changes, taken back when nothing is posed or read: with no table the site is one relaxed load.
+The site writes each posed bone: `add` turns the bone in its own axes, adds the translation and multiplies the scale;
+`set` puts each given part in place. It keeps what it found under its write and what it wrote: a bone the game did not
+write again since (no animation moves it) starts from what was found, so an added turn never adds up frame after frame,
+and a bone no longer posed is put back while it still holds the site's write (the entry stays until each is put back, so a pose cleared while the actor was held is put back at its next step). A read
+(`pose`) puts the actor in the table for 60 frames with no bones, so its next frame finds the skeleton; the skeleton
+last found is kept after, so a later read finds it at once.
+
+After the site, the step calls a per-bone callback of the skeleton's for one bone, which makes that bone's world
+matrix again (a look-at, by its use): a pose of that bone is then the game's. A read on the main thread sees the
+transforms as they are when read: an animated bone as its animation left it, a bone no animation moves as posed.
+
+Run (2026-11-30, one shared run on this PC from `kokiri-start`): `pose(link)` named the bones of his model; `poseBone`
+of `Head` (roll 60, scale 1.8) and `Arm_1_L` (pitch 80) turned and grew his head and raised his arm in the screenshot,
+and `clearPose` put both back. A later run posed `head`, `armL` and `handR` by their aliases in one
+`setPose`, as the screenshot showed, and read back every alias. Navi's skeleton was not found then: it is stepped by another of the five methods (above), hooked since; a later run
+read her 22 bones and posed one.
+
+Link's main bones also have aliases of the API's own (`game_core::pose::LINK_ALIASES`, read from his model in
+a run), resolved by the API for Link's actor alone.
+
+## Holding an actor still
+
+`actors.freeze` skips an actor's whole update. GameActor's per-frame method (the site `actors.update`'s function) first
+rebuilds the actor's frame flags once a frame, then skips the rest of the update when one of them is set. A flag set
+from outside the frame is rebuilt away before it is tested, so the site `actors.hold` is right after the rebuild,
+before the test (`actor_hold`, an inline table rule, x19 the actor): an actor in the table `actors.holds` gets the
+flag, and its update skips the frame. The site `actors.update` and the queued writes and binds at the method's entry
+still run: a held actor stays listed and takes its writes.
+
+Everything of the update is skipped: the behaviour tree, the movement, the animation and the skeleton's step (the
+world matrices stay those of the last frame it was updated, and it is drawn with them). No smaller switch (the
+behaviour alone, the physics alone) was looked for. The held actors are every mod's holds together.
+
+Runs (2026-11-30): a rolling rock of Kokiri Forest held for 2 s kept its place exactly, and rolled on from it when let
+go; Navi held for 2 s was drawn in the same place and the same wing pose in two screenshots a second apart, and flew
+on when let go.
+
 ## Spawning
 
 `actors.spawn`, `actors.remove` and `actors.despawn` use the spawner taken from
@@ -234,3 +299,5 @@ least 0; 0 and a negative amount are the game's):
 - The [octorok-ambush](../../modding/examples/octorok-ambush) example: an Octorok appears a few seconds after a
   map change and is removed a minute later, and nothing is left at a load or a map change.
 - Life at spawn: a ruled maximum on a new enemy, and Link left as he is.
+- Posing: `set` on several models; which of the game's passes turn a bone after the pose; the two callback methods (not seen run); an actor posed and then held drawn in its pose.
+- Holding still: an enemy held mid-attack, and its hit boxes and sound while held.

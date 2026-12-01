@@ -120,6 +120,10 @@ fn sites_of(name: &str) -> &'static [&'static str] {
         "actors.attach" | "actors.detach" | "actors.attached" => &["actors.bind"],
         "actors.answer" => &["actors.answers.isDead", "actors.answers.isThrown", "actors.answers.isPutAway"],
         "actors.light" => &["actors.lights"],
+        "actors.pose" | "actors.poseBone" | "actors.setPose" | "actors.clearPose" => {
+            &["actors.pose", "actors.poseInline", "actors.poseLoop", "actors.poseCall", "actors.poseCallOther"]
+        }
+        "actors.freeze" => &["actors.hold"],
         // (the spawner works from Link's update, player.update: not the actors' own site)
         "actors.spawn" | "actors.remove" | "actors.despawn" => &[],
         _ if member("actors") => &["actors.update"],
@@ -246,6 +250,10 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
             game_core::attach::features() && actors_have(Actors::LIST)
         }
         "actors.answer" => game_core::queries::features() != 0 && actors_have(Actors::LIST),
+        "actors.pose" | "actors.poseBone" | "actors.setPose" | "actors.clearPose" => {
+            game_core::pose::features().pose && actors_have(Actors::LIST)
+        }
+        "actors.freeze" => game_core::pose::features().hold && actors_have(Actors::LIST),
         "actors.damaged" => actors_have(Actors::LIFE) && rules.damage,
         "actors.spawn" | "actors.remove" => game_core::spawn::features().spawn && actors_have(Actors::LIST),
         "actors.despawn" => game_core::spawn::features().despawn && actors_have(Actors::LIST),

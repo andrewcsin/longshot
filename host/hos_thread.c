@@ -54,6 +54,10 @@ struct HosThread {
        whether it has run without one since an escape (vc_acquire; until its next block, hos_vcore_away, or the next
        hos_vcore_back); vc_starved: waiting longer than HOS_VCORE_STARVE_US (it goes first at the next release) */
     int vc_held, vc_last, vc_queued, vc_escaped, vc_starved;
+    /* (longshot) HOS_VCORE_STEAL: 0, VC_ARMED (a steal signal sent, not yet handled) or VC_STOLEN (its core taken while it
+       was stopped in a fault in lifted code; its handler takes one back before any guest instruction) */
+    volatile int vc_steal;
+    int vc_no_escape;   /* (vc_acquire waits for a core however long: set by a stolen holder's handler around its wait) */
     volatile int vc_kick;
     int64_t vc_since;
     /* (longshot) a long wait's cause (HOS_VCORE_LOG_MS, vc_long_wait): when it took the core it holds and when a waiter asked
@@ -1870,6 +1874,12 @@ void hos_thread_log_handles(void) {
     ReleaseSRWLockShared(&threads_lock);
 }
 
+/* (HOS_VCORE_STEAL below: Linux's; tests that compile the virtual-core block alone leave it out) */
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+#define HOS_VC_STEAL 1
+#else
+#define HOS_VC_STEAL 0
+#endif
 /* ---- virtual cores (on unless HOS_VCORES=0) -------------------------------------------------------------------
    Horizon runs at most one thread per core, and TOTK keys per-core data (allocators, job queues) by the current core
    number without locks; both MacNativeGames (threads.c) and totk-pc-recomp (runtime/kernel.c, MIT) schedule the game's
@@ -1894,7 +1904,110 @@ static SRWLOCK vc_lock = SRWLOCK_INIT;
 static HosThread *vc_owner[8];
 static HosThread *vc_queue[1024];
 static int vc_nq;
-static struct { int64_t takes, waits, wait_ns, max_ns, escapes, kicks, yields, boosts, long_waits, since; } vc_st;
+static struct { int64_t takes, waits, wait_ns, max_ns, escapes, kicks, yields, boosts, long_waits, since,
+                steals, races, probes[5]; } vc_st;
+static int64_t vc_park_ns;   /* (HOS_VCORE_STEAL: stolen holders' parked time, added outside vc_lock: atomics only) */
+
+/* (longshot) HOS_VCORE_STEAL (Linux): a better waiter whose request a holder has left unanswered for HOS_VCORE_STEAL_MS (4)
+   looks at what the holder does (host/posix/prof.c hos_vc_probe). A holder stopped in a page fault in lifted code (a read
+   from the disk: it runs nothing until the read ends) loses its core at once, as Horizon would preempt it: the waiter first
+   sends it a signal (VC_ARMED), then reads its state, and only a compare-and-swap of VC_ARMED to VC_STOLEN takes the core.
+   The signal is then still pending, so the kernel runs its handler (vc_steal_handler) as the fault ends, before any guest
+   instruction, and the handler takes a core again (vc_acquire) before the faulting instruction runs again. The thread
+   took no host lock between the guest instruction and the park; locks host frames below the lifted code hold are held as
+   at a loop poll's yield. A handler that finds VC_ARMED (the holder was running) yields there if it was stopped in lifted
+   code and is still asked, as a poll would. Most of the time that is what happens: a signal ends a user page fault's wait
+   for the disk (the kernel retries the fault after the handler), so the holder yields at once and its core is rarely taken.
+   0: off; 1: for a waiter better than the holder; 2: also for one as good that
+   has waited the time slice (HOS_VCORE_SLICE_US); 3: look and count only (the 5 s line), never signal or steal */
+enum { VC_ARMED = 1, VC_STOLEN = 2 };
+#if HOS_VC_STEAL
+int hos_vc_steal_init(void (*fn)(uintptr_t pc));
+int hos_vc_steal_signal(int tid);
+int hos_vc_probe(int tid, uintptr_t *pc);
+int hos_vc_pc_lifted(uintptr_t pc);
+uintptr_t hos_vc_exe_base(void);
+static void vc_acquire(HosThread *);
+static void vc_yield(HosThread *t, int strict);
+static void vc_grant(int c, HosThread *by);
+static volatile int vc_steal_ready;
+static int vc_steal_mode(void) {
+    static int m = -1;
+    if (m < 0) {
+        m = env_int("HOS_VCORE_STEAL", 1);   /* (on: on the 16 GB hard-drive lab PC, 13 % fewer frames over 50 ms in play) */
+    }
+    return m;
+}
+static void vc_steal_handler(uintptr_t pc) {
+    HosThread *t = cur;
+    if (!t) return;
+    const int was = __atomic_exchange_n(&t->vc_steal, 0, __ATOMIC_ACQ_REL);
+    if (was == VC_STOLEN) {
+        /* (no instruction ran since the fault in lifted code: nothing of the host's is half done on this thread) */
+        const int64_t t0 = hos_now_ns();
+        /* the waiter swaps to VC_STOLEN and hands the core on in one hold of vc_lock (vc_try_steal): taking the lock here
+           waits for that hand-over to end before vc_held is read */
+        AcquireSRWLockExclusive(&vc_lock);
+        const int held = t->vc_held;
+        ReleaseSRWLockExclusive(&vc_lock);
+        /* (never an escape: a stolen holder runs on only with a core, however long the wait; the starved grant still
+           ends it) */
+        if (!held) {
+            t->vc_no_escape = 1;
+            vc_acquire(t);
+            t->vc_no_escape = 0;
+        }
+        const int64_t parked = hos_now_ns() - t0;
+        __atomic_add_fetch(&vc_park_ns, parked, __ATOMIC_RELAXED);
+        if (parked > 2000000000LL) hos_log("vcores: %s (priority %d) waited %.1f s for a core after its was taken in a fault", t->name, t->priority, parked / 1e9);
+    } else if (was == VC_ARMED && hos_vc_pc_lifted(pc)) {
+        const int kick = __atomic_load_n(&t->vc_kick, __ATOMIC_RELAXED);
+        if (kick) vc_yield(t, kick == 1);
+    }
+}
+static DWORD WINAPI vc_steal_setup(void *p) {
+    (void)p;
+    if (hos_vc_steal_init(vc_steal_handler)) __atomic_store_n(&vc_steal_ready, 1, __ATOMIC_RELEASE);
+    return 0;
+}
+/* holding vc_lock: t waits for core c, which h (worse than t, or as good once t has waited a time slice) holds and was asked
+   for at least HOS_VCORE_STEAL_MS ago */
+static void vc_try_steal(HosThread *t, HosThread *h) {
+    const int mode = vc_steal_mode();
+    const int c = h->vc_held - 1;
+    const DWORD tid = GetThreadId(h->handle);
+    if (!tid || c < 0) return;
+    const int act = mode == 1 || mode == 2;
+    if (act && __atomic_load_n(&h->vc_steal, __ATOMIC_ACQUIRE) == 0) {
+        int z = 0;
+        if (__atomic_compare_exchange_n(&h->vc_steal, &z, VC_ARMED, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) &&
+            !hos_vc_steal_signal((int)tid))
+            __atomic_store_n(&h->vc_steal, 0, __ATOMIC_RELEASE);
+    }
+    uintptr_t pc;
+    const int cls = hos_vc_probe((int)tid, &pc);
+    vc_st.probes[cls]++;
+    static int logged;
+    if (logged < 60) {
+        logged++;
+        hos_log("vcores: %s (priority %d), asked %.1f ms ago for %s (priority %d): %s at longshot+%llx", h->name, h->priority,
+                (hos_now_ns() - h->vc_kick_at) / 1e6, t->name, t->priority,
+                (const char *[]){"running", "in a syscall", "in a fault in lifted code", "in a fault in host code", "blocked"}[cls],
+                (unsigned long long)(pc ? pc - hos_vc_exe_base() : 0));
+    }
+    if (!act || cls != 2) return;
+    int armed = VC_ARMED;
+    if (!__atomic_compare_exchange_n(&h->vc_steal, &armed, VC_STOLEN, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        vc_st.races++;   /* (its handler ran between the look and the swap: it runs, and yields itself) */
+        return;
+    }
+    vc_st.steals++;
+    vc_owner[c] = NULL;
+    h->vc_held = 0;
+    __atomic_store_n(&h->vc_kick, 0, __ATOMIC_RELAXED);
+    vc_grant(c, h);
+}
+#endif
 
 /* Priority changes can affect every waiter's choice of holder and the order of grants. */
 static int vc_thread_priority(HosThread *t, int set, int value) {
@@ -1912,6 +2025,12 @@ int hos_vcores_on(void) {
     static int on = -1;
     if (on < 0) {
         on = env_on_or("HOS_VCORES", 1);   /* (mkw-recomp: on unless HOS_VCORES=0; the game's job queues need it) */
+#if HOS_VC_STEAL
+        if (on && vc_steal_mode()) {
+            HANDLE h = CreateThread(NULL, 0, vc_steal_setup, NULL, 0, NULL);
+            if (h) CloseHandle(h);
+        }
+#endif
     }
     return on;
 }
@@ -2076,10 +2195,13 @@ static void vc_stats_locked(int64_t now) {
     if (!vc_st.since) vc_st.since = now;
     if (now - vc_st.since < 5000000000LL) return;
     hos_log("vcores: %lld takes, %lld waits (mean %.0f us, longest %.1f ms, %lld over HOS_VCORE_LOG_MS), %lld kicks, %lld yields, "
-            "%lld starved grants, %lld escapes in %.0f s",
+            "%lld starved grants, %lld escapes, %lld steals (%lld races, parked %.0f ms; holders looked at: %lld running, %lld in a "
+            "syscall, %lld in a fault in lifted code, %lld in one in host code, %lld blocked) in %.0f s",
             (long long)vc_st.takes, (long long)vc_st.waits, vc_st.waits ? vc_st.wait_ns / 1e3 / vc_st.waits : 0.0,
             vc_st.max_ns / 1e6, (long long)vc_st.long_waits, (long long)vc_st.kicks, (long long)vc_st.yields,
-            (long long)vc_st.boosts, (long long)vc_st.escapes, (now - vc_st.since) / 1e9);
+            (long long)vc_st.boosts, (long long)vc_st.escapes, (long long)vc_st.steals, (long long)vc_st.races,
+            __atomic_exchange_n(&vc_park_ns, 0, __ATOMIC_RELAXED) / 1e6, (long long)vc_st.probes[0], (long long)vc_st.probes[1], (long long)vc_st.probes[2],
+            (long long)vc_st.probes[3], (long long)vc_st.probes[4], (now - vc_st.since) / 1e9);
     memset(&vc_st, 0, sizeof vc_st);
     vc_st.since = now;
 }
@@ -2132,8 +2254,10 @@ static void vc_long_wait(HosThread *t, int64_t waited, int how, unsigned m) {
                         waited / 1e6, (long long)(now - waited), t->name, t->priority, by, who);
 }
 static void vc_acquire(HosThread *t) {
-    static int64_t esc_better = -1, esc_eq, slice, starve;
+    static int64_t esc_better = -1, esc_eq, slice, starve, steal_ns;
     if (esc_better < 0) {
+        steal_ns = vc_env_ns("HOS_VCORE_STEAL_MS", 4) * 1000;
+        (void)steal_ns;   /* (HOS_VC_STEAL 0: not read) */
         esc_eq = vc_env_ns("HOS_VCORE_ESCAPE_EQ_US", 2000000);
         esc_better = vc_env_ns("HOS_VCORE_ESCAPE_US", 2000000);
         slice = vc_env_ns("HOS_VCORE_SLICE_US", 2000);
@@ -2190,12 +2314,27 @@ static void vc_acquire(HosThread *t) {
             }
             vc_wake_holder(worst);   /* (also repairs a request whose interrupt was already taken) */
         }
+#if HOS_VC_STEAL
+        const int steal_watch = worst && worst->vc_held && worst->vc_kick &&
+                                (worst->priority > t->priority || (worst->priority == t->priority && vc_steal_mode() >= 2)) &&
+                                __atomic_load_n(&vc_steal_ready, __ATOMIC_ACQUIRE);
+        if (steal_watch && worst->vc_kick_at && now - worst->vc_kick_at >= steal_ns) {
+            vc_try_steal(t, worst);
+            if (t->vc_held) {   /* (the stolen core came to t) */
+                how = 0;
+                break;
+            }
+        }
+#else
+        const int steal_watch = 0;
+#endif
         const int64_t esc_limit = worst ? esc_better : esc_eq;
         const int64_t next_ns = waited_now <= slice ? slice : (starve > 0 && waited_now <= starve ? starve : esc_limit);
         const int64_t cap_ns = next_ns < esc_limit ? next_ns : esc_limit;
         const int64_t rem_ns = cap_ns - waited_now;
         const int64_t wait_ms_raw = rem_ns / 1000000 + 1;
-        const DWORD wait_ms = (DWORD)(!registered ? 1 : wait_ms_raw > 1000 ? 1000 : wait_ms_raw < 1 ? 1 : wait_ms_raw);
+        const DWORD wait_ms = (DWORD)(!registered || steal_watch ? (steal_watch ? 2 : 1)
+                                                                  : wait_ms_raw > 1000 ? 1000 : wait_ms_raw < 1 ? 1 : wait_ms_raw);
         const BOOL woken = SleepConditionVariableSRW(&t->vc_cv, &vc_lock, wait_ms, 0);
         if (t->vc_held) {   /* granted by a release */
             how = 0;
@@ -2209,7 +2348,7 @@ static void vc_acquire(HosThread *t) {
         const int64_t waited = hos_now_ns() - t0;
         if (starve > 0 && waited > starve) t->vc_starved = 1;
         if (woken) continue;   /* affinity or priority may have changed: reconsider before escaping */
-        if (waited > (worst ? esc_better : esc_eq)) {
+        if (!t->vc_no_escape && waited > (worst ? esc_better : esc_eq)) {
             vc_dequeue(t);
             t->vc_starved = 0;
             t->vc_escaped = 1;

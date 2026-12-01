@@ -207,6 +207,14 @@ retranslate evicted ones as needed. Normal launches don't perform the compaction
   ([`host/code_warm.c`](../../../host/code_warm.c), `HOS_CODE_WARM`) reads a byte of each cached page of the process's
   main executable's mappings every 2 s, and the kernel reclaims other memory first. Its `code:` line in the log, once a minute,
   says how much code it keeps and what a pass costs.
+- **A holder in a page fault gives its core up** (Linux, `HOS_VCORE_STEAL`). Pages still fault: data, and code the cache
+  let go anyway. A better thread that asked for the core and has waited 4 ms sends the holder a signal
+  ([`host/hos_thread.c`](../../../host/hos_thread.c) `vc_try_steal`). A signal ends a user page fault's wait for the disk,
+  and the handler, finding the thread stopped in lifted code and still asked, yields there as a loop poll would; the fault
+  is taken again once the thread has a core. A holder still in the fault after the signal (state D, not in a syscall, its
+  pc in a lifted function: [`host/posix/prof.c`](../../../host/posix/prof.c) `hos_vc_probe`) loses its core at once, and
+  its handler takes one back before any guest instruction. Holders in host code or in a syscall keep theirs. The 5 s
+  `vcores:` line counts what the holders were doing and the cores taken.
 - **Game-specific hooks** are gated on the game's build ID, never matched by guest address alone. For example, MKW's
   hooks check `hos_game_is_mkw`.
 

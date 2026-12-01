@@ -265,6 +265,8 @@ SW(HOS_VCORE_ESCAPE_US, tune, int, "2000000 us (2 s)", "Sets how long a better-p
 SW(HOS_VCORE_LOG_MS, diag, int, "50 ms", "Sets how long a wait for a virtual core must last to be logged with its cause (0: none).")
 SW(HOS_VCORE_SLICE_US, tune, int, "2000 us", "Sets the wait after which a holder as good as the waiter is asked to give its core up (a time slice).")
 SW(HOS_VCORE_STARVE_US, tune, int, "1000000 us (1 s)", "Sets the wait after which a waiter goes before every other at the next core release (0: never).")
+SW(HOS_VCORE_STEAL, tune, int, "1 on Linux: a holder that leaves a better waiter's request unanswered for 4 ms is signalled, and one stopped in a page fault in lifted code loses its core", "0: off (the holder keeps its core until its next poll or nn::os call); 2: also for a waiter as good after the time slice; 3: only count what the holders were doing (the 5 s vcores: line). Linux only.")
+SW(HOS_VCORE_STEAL_MS, tune, int, "4 ms", "Sets how long a request for a core stands unanswered before HOS_VCORE_STEAL acts.")
 SW(HOS_VIDEO_ACQUIRE_TRIES, kill, bool, "off: the wait for a picture is ~100 ms by the clock", "A movie waits for a picture by 50 sleeps of 2 ms (~250 ms), as before.")
 SW(HOS_VIDEO_INPUT_LIMIT, tune, int, "16", "How many submissions a video decoder holds before refusing the next; 0: no limit, as before.")
 SW(HOS_VIDEO_LOG, diag, bool, "off", "Logs video decoder submissions and acquisitions and the time between a movie's pictures.")

@@ -565,3 +565,124 @@ void hos_prof_start(void) {
     if (watch && *watch) CreateThread(NULL, 0, watch_thread, (void *)watch, 0, NULL);
     hos_profiling_start();   /* (longshot: HOS_PROFILE=1, the profiling mode: host/profiling.c) */
 }
+
+/* ---- (longshot) virtual cores: taking the core of a holder stopped in a page fault in lifted code (HOS_VCORE_STEAL) ----
+   hos_thread.c vc_acquire asks a holder for its core; the holder answers at its next loop poll or nn::os call. A holder
+   in a major fault (code or data read from the disk) runs no instruction until the read ends, 100-600 ms on a hard drive,
+   and the better waiter waits for it. Here: which lifted functions the executable has (its own .symtab: f_* and lifter.*,
+   by st_size), a signal sent to the holder, and its state read from /proc. The protocol is hos_thread.c's (vc_steal). */
+#include <elf.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#define STEAL_SIG (SIGRTMIN + 4)
+typedef struct { uintptr_t lo, hi; } Span;
+static Span *lifted;
+static int nlifted;
+static int span_cmp(const void *a, const void *b) {
+    const uintptr_t x = ((const Span *)a)->lo, y = ((const Span *)b)->lo;
+    return x < y ? -1 : x > y;
+}
+static void lifted_load(void) {
+    const int fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    struct stat st;
+    if (fstat(fd, &st) || st.st_size < (off_t)sizeof(Elf64_Ehdr)) { close(fd); return; }
+    const unsigned char *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) return;
+    const Elf64_Ehdr *eh = (const Elf64_Ehdr *)m;
+    const uintptr_t base = eh->e_type == ET_DYN ? exe_base() : 0;
+    const Elf64_Shdr *sh = (const Elf64_Shdr *)(m + eh->e_shoff);
+    for (int i = 0; i < eh->e_shnum && !lifted; i++) {
+        if (sh[i].sh_type != SHT_SYMTAB) continue;
+        const Elf64_Sym *sy = (const Elf64_Sym *)(m + sh[i].sh_offset);
+        const size_t n = sh[i].sh_size / sizeof *sy;
+        const char *str = (const char *)(m + sh[sh[i].sh_link].sh_offset);
+        Span *out = (Span *)malloc(n * sizeof *out);
+        int k = 0;
+        for (size_t j = 0; out && j < n; j++) {
+            if (ELF64_ST_TYPE(sy[j].st_info) != STT_FUNC || !sy[j].st_size || !sy[j].st_value) continue;
+            const char *nm = str + sy[j].st_name;
+            if (strncmp(nm, "f_", 2) && strncmp(nm, "lifter.", 7)) continue;
+            out[k].lo = base + sy[j].st_value, out[k].hi = out[k].lo + sy[j].st_size, k++;
+        }
+        if (out) qsort(out, (size_t)k, sizeof *out, span_cmp);
+        nlifted = k, lifted = out;
+    }
+    munmap((void *)m, (size_t)st.st_size);
+    hos_log("vcores: %d lifted functions known for HOS_VCORE_STEAL", nlifted);
+}
+/* (async-signal-safe: reads only the table built before the signal was installed) */
+int hos_vc_pc_lifted(uintptr_t pc) {
+    int lo = 0, hi = nlifted - 1;
+    while (lo <= hi) {
+        const int mid = (lo + hi) / 2;
+        if (pc < lifted[mid].lo) hi = mid - 1;
+        else if (pc >= lifted[mid].hi) lo = mid + 1;
+        else return 1;
+    }
+    return 0;
+}
+static void (*steal_fn)(uintptr_t);
+static void on_steal(int sig, siginfo_t *si, void *uctx) {
+    (void)sig, (void)si;
+    const int saved = errno;
+    steal_fn((uintptr_t)((const ucontext_t *)uctx)->uc_mcontext.gregs[REG_RIP]);
+    errno = saved;
+}
+/* 1 when it is set up: the table loaded and the handler installed */
+int hos_vc_steal_init(void (*fn)(uintptr_t pc)) {
+    lifted_load();
+    if (!nlifted) return 0;
+    steal_fn = fn;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = on_steal;
+    sa.sa_flags = SA_SIGINFO | SA_RESTART | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    return sigaction(STEAL_SIG, &sa, NULL) == 0;
+}
+int hos_vc_steal_signal(int tid) { return syscall(SYS_tgkill, getpid(), tid, STEAL_SIG) == 0; }
+static int read_small(const char *path, char *buf, size_t cap) {
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    const ssize_t n = read(fd, buf, cap - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    buf[n] = 0;
+    return 1;
+}
+/* What a thread is doing (HOS_VCORE_STEAL's classes): 0 running or runnable, 1 in a syscall, 2 blocked in a fault in lifted
+   code (state D, not in a syscall, the steal signal not blocked), 3 blocked in a fault elsewhere, 4 blocked otherwise or
+   unreadable; *pc its user pc when known. Racy by nature: the caller's compare-and-swap decides */
+int hos_vc_probe(int tid, uintptr_t *pc) {
+    char p[64], b[1600];
+    *pc = 0;
+    snprintf(p, sizeof p, "/proc/self/task/%d/stat", tid);
+    if (!read_small(p, b, sizeof b)) return 4;
+    const char *s = strrchr(b, ')');
+    const char state = s && s[1] == ' ' ? s[2] : '?';
+    if (state == 'R') return 0;
+    snprintf(p, sizeof p, "/proc/self/task/%d/syscall", tid);
+    if (!read_small(p, b, sizeof b)) return 4;
+    if (!strncmp(b, "running", 7)) return 0;
+    long nr = 0;
+    unsigned long long a[8];
+    const int got = sscanf(b, "%ld 0x%llx 0x%llx 0x%llx 0x%llx 0x%llx 0x%llx 0x%llx 0x%llx", &nr, &a[0], &a[1], &a[2], &a[3],
+                           &a[4], &a[5], &a[6], &a[7]);
+    if (nr >= 0) {
+        if (got == 9) *pc = (uintptr_t)a[7];
+        return 1;
+    }
+    if (got < 3) return 4;
+    *pc = (uintptr_t)a[1];   /* ("-1 sp pc": blocked, not in a syscall) */
+    if (state != 'D') return 4;
+    snprintf(p, sizeof p, "/proc/self/task/%d/status", tid);
+    if (!read_small(p, b, sizeof b)) return 4;
+    const char *blk = strstr(b, "SigBlk:");
+    const unsigned long long mask = blk ? strtoull(blk + 7, NULL, 16) : ~0ULL;
+    if (mask >> (STEAL_SIG - 1) & 1) return 4;
+    return hos_vc_pc_lifted(*pc) ? 2 : 3;
+}
+uintptr_t hos_vc_exe_base(void) { return exe_base(); }

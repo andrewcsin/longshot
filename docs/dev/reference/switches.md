@@ -330,6 +330,7 @@ The memory budget and its `vk: budget:` lines are in [architecture](architecture
 | Switch | What it does |
 |---|---|
 | `HOS_VCORES=0` | No virtual cores |
+| `HOS_VCORE_STEAL=0/1/2/3` | Linux: a holder that leaves a better thread's request for its core unanswered for `HOS_VCORE_STEAL_MS` (4) is signalled and yields, or loses the core if it is stuck in a page fault in lifted code (`1`, the default; [architecture](architecture.md)). `0` off, `2` also for a thread as good after the time slice, `3` only counts |
 | `HOS_CORES=<1..8>` | The cores the game sees. Defaults to 8 when Windows or Linux reports at least 8 logical processors, otherwise 6; when unset, a game can override that default with its own configured count. |
 | `HOS_RESERVE_CORE=0/1` | Keep a core for the replay (one is kept with 8 or more logical processors, but none on Windows CPUs whose L3 caches differ, unless `=1`) |
 | `HOS_AB=<switch>=<value>[,<s>[,<warm-up s>]]` | Alternate a switch within one run for an A/B ([developing](../developing.md#an-ab-within-one-run)) |

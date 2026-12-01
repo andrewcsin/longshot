@@ -145,6 +145,7 @@ function clearMarks(): void {
 /** Ticks in play since the last load or cutscene: the corner waits CORNER_AFTER of them, so it shows once the player
  *  plays, not under a load's or an entrance cutscene's hidden HUD (where its seconds would run out unseen) */
 let inPlay = 0;
+let cornerWasAlways = false;
 const CORNER_AFTER = 3;
 
 function tick(c: Catalogue): void {
@@ -152,6 +153,11 @@ function tick(c: Catalogue): void {
   const marksOn = settings.get("marks") === true;
   const g = state();
   inPlay = g.mode === "play" ? inPlay + 1 : 0;
+  if (corner?.isMounted && (g.mode === "title" || (cornerMode !== CORNER_ALWAYS && cornerWasAlways))) {
+    corner.unmount();
+    corner = null;
+  }
+  cornerWasAlways = cornerMode === CORNER_ALWAYS;
   if (g.mode !== "play" || (cornerMode === CORNER_OFF && !marksOn)) {
     if (!marksOn || g.mode === "title")
       clearMarks();
@@ -171,7 +177,9 @@ function tick(c: Catalogue): void {
   }
   if (marksOn) {
     if (g.map && g.map !== marksMap)
-      void readPositions(c, g.map);
+      readPositions(c, g.map).catch(() => {
+        positions = new Map();
+      });
     showMarks(c, states);
   } else
     clearMarks();

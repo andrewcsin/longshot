@@ -367,7 +367,11 @@ impl Save {
         if word(d, 0)? != MAGIC || word(d, 8)? as usize > d.len() {
             return None;
         }
-        let values = pairs(d).filter(|p| p.1 != KEYS_SECTION).map(|p| (p.2, p.3)).collect();
+        // (the first pair of a hash, as the game reads it and as `complete` writes it)
+        let mut values = HashMap::new();
+        for p in pairs(d).filter(|p| p.1 != KEYS_SECTION) {
+            values.entry(p.2).or_insert(p.3);
+        }
         let (keys, _) = key_list(d, keys_start(d)?)?;
         Some(Save { values, keys: keys.into_iter().collect() })
     }
@@ -514,19 +518,19 @@ pub fn complete(d: &[u8], item: &Item) -> Result<Vec<u8>> {
             }
             "piece" => {
                 let (p, l, m) = (arg(&a, 1)?, arg(&a, 2)?, arg(&a, 3)?);
-                if get(&out, p) + 1 >= 4 {
-                    let max = get(&out, m) + 4;
+                if get(&out, p).saturating_add(1) >= 4 {
+                    let max = get(&out, m).saturating_add(4);
                     set(&mut out, p, 0)?;
                     set(&mut out, m, max)?;
                     set(&mut out, l, max)?;
                 } else {
-                    let v = get(&out, p) + 1;
+                    let v = get(&out, p).saturating_add(1);
                     set(&mut out, p, v)?;
                 }
             }
             "container" => {
                 let (l, m) = (arg(&a, 1)?, arg(&a, 2)?);
-                let max = get(&out, m) + 4;
+                let max = get(&out, m).saturating_add(4);
                 set(&mut out, m, max)?;
                 set(&mut out, l, max)?;
             }

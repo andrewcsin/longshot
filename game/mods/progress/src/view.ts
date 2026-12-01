@@ -256,7 +256,12 @@ export const KIND_ICONS: Record<string, string> = {
 
 /** The placement ids (16 hex digits) of the things a line's test reads, where the world has them: a placement's done
  *  key, a Gold Skulltula's, a chest's IsTreasureBoxOpen flag (named by its placement's id) */
+const placementCache = new WeakMap<Line, string[]>();
+
 export function placementIds(l: Line): string[] {
+  const kept = placementCache.get(l);
+  if (kept)
+    return kept;
   const out: string[] = [];
   const walk = (t: Test): void => {
     if (t.k === "key")
@@ -270,6 +275,7 @@ export function placementIds(l: Line): string[] {
     }
   };
   walk(l.test);
+  placementCache.set(l, out);
   return out;
 }
 

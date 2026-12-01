@@ -66,10 +66,10 @@ const s = styles({
     borderRadius: "$radius" },
   zoneOn: { background: "$surfaceRaised", borderColor: "$accent", border: 2 },
   zoneTop: { flexDirection: "row", alignItems: "center", gap: 10 },
-  zoneMark: { size: { width: 54 }, flexShrink: 0, fontSize: 16, fontWeight: "bold", color: "$accent", textAlign: "center" },
+  zoneMark: { size: { width: 30 }, flexShrink: 0, fontSize: 20, color: "$accent", alignItems: "center" },
   zoneName: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, fontSize: TEXT, fontWeight: "bold" },
   zoneCount: { fontSize: SMALL, color: "$muted" },
-  zoneTrack: { margin: { left: 64 } },
+  zoneTrack: { margin: { left: 40 } },
   right: { flexDirection: "column", flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, padding: { left: 18, right: 18, top: 10, bottom: 12 }, gap: 6 },
   title: { flexDirection: "row", alignItems: "flexEnd", gap: 14, flexShrink: 0 },
   titleText: { fontSize: 30, fontWeight: "bold" },
@@ -273,7 +273,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
             render={(x) => (
               <Box style={[s.zone, x.key === chosen ? s.zoneOn : null]}>
                 <Box style={s.zoneTop}>
-                  {x.key === link ? <Text style={s.zoneMark} maxLines={1}>{t("here")}</Text>
+                  {x.key === link ? <Box style={s.zoneMark}><Icon name="person" style={s.accent} /></Box>
                     : x.done === x.total ? <Box style={s.zoneMark}><Icon name="check" style={s.good} /></Box>
                       : <Box style={s.zoneMark} />}
                   <Text style={s.zoneName} maxLines={1}>{placeName(x.key)}</Text>

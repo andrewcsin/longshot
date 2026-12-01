@@ -86,11 +86,15 @@ pub(crate) fn save_progress_mark(profile: &Path, a: &SaveProgressMarkArgs) -> Re
     let Some(_playing) = build_core::lock::ProfileLock::take(profile).map_err(|e| failed(e.to_string()))? else {
         return Err(OpError::refused("Close the game first: it is playing this profile."));
     };
+    // (a save the game left half written is put back by the game from its journal at its next start, over a mark)
+    if pending_journal(profile) {
+        return Err(OpError::refused("Start the game once and quit it: it has a save to finish first."));
+    }
     let before = fs::read(&file).map_err(|e| failed(format!("{}: {e}", file.display())))?;
     let after = progress::complete(&before, item).map_err(|e| OpError::refused(e.to_string()))?;
     let backup = new_backup(&profile.join("saves").join("progress-backups"), a.slot, &before)?;
     let temporary = file.with_extension("sav.progress");
-    let written = fs::write(&temporary, &after).and_then(|()| fs::rename(&temporary, &file));
+    let written = write_synced(&temporary, &after).and_then(|()| fs::rename(&temporary, &file));
     if let Err(e) = written {
         let _ = fs::remove_file(&temporary);
         return Err(failed(format!("{}: {e}", file.display())));
@@ -109,12 +113,31 @@ fn new_backup(dir: &Path, slot: u8, d: &[u8]) -> Result<PathBuf, OpError> {
             format!("{when}-slot_{slot:02}-{n}-progress.sav")
         });
         match fs::OpenOptions::new().write(true).create_new(true).open(&p) {
-            Ok(mut f) => return f.write_all(d).map(|()| p).map_err(|e| failed(e.to_string())),
+            Ok(mut f) => {
+                return f.write_all(d).and_then(|()| f.sync_all()).map(|()| p).map_err(|e| failed(e.to_string()));
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(failed(format!("{}: {e}", p.display()))),
         }
     }
     Err(failed("too many backups at once"))
+}
+
+/// `d` written to `path` and flushed to the disk before the rename that puts it in place.
+fn write_synced(path: &Path, d: &[u8]) -> std::io::Result<()> {
+    let mut f = fs::File::create(path)?;
+    f.write_all(d)?;
+    f.sync_all()
+}
+
+/// Whether the game left a save journal to replay (`saves/save-work/*.journal`): it writes its saves through one and
+/// puts them in place again from it at its next start.
+fn pending_journal(profile: &Path) -> bool {
+    fs::read_dir(profile.join("saves").join("save-work"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| e.path().extension().is_some_and(|x| x == "journal"))
 }
 
 #[cfg(test)]
@@ -174,6 +197,17 @@ mod tests {
         assert_eq!(after["lines"][a.line]["done"], true);
         assert_eq!(save_progress_mark(s.path(), &a).unwrap_err().code, "refused", "done already");
         assert!(!s.path().join("saves/save/u/slot_00/progress.sav.progress").exists(), "no temporary file left");
+    }
+
+    #[test]
+    fn a_mark_is_refused_while_the_game_has_a_save_journal_to_replay() {
+        let s = Scratch::new("progress-journal");
+        let file = s.write("saves/save/u/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
+        s.write("saves/save-work/u.journal", b"pending");
+        let before = fs::read(&file).unwrap();
+        let a = SaveProgressMarkArgs { slot: 0, line: line("Piece of Heart: Cliff Chest") };
+        assert_eq!(save_progress_mark(s.path(), &a).unwrap_err().code, "refused");
+        assert_eq!(fs::read(&file).unwrap(), before, "the save untouched");
     }
 
     #[test]

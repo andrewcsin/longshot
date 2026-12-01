@@ -8,7 +8,7 @@ api = "0.1"
 runtime = "js"
 entry = "src/main.tsx"
 permissions = ["state.read", "ui.window", "ui.hud", "gfx.world", "content.read", "input.read", "storage"]
-requires = ["input.action", "game.flags.getMany", "game.flags.placements"]
+requires = ["input.action", "game.flags.getMany", "game.flags.placements", "content.read.placements"]
 system = { enabled = "always", required = false }
 
 [game]

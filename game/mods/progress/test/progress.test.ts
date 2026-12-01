@@ -160,12 +160,16 @@ export default {
     await game.frames(300);
     await drawn(game);
     assert.ok(/Gerudo Valley[\s\S]*feasible/.test(game.ui.text()), "the corner panel on entering the area: " + game.ui.text().slice(0, 300));
+    // (the corner panel off: it names the same lines, so the window alone answers what follows)
+    game.setSetting("corner", 0);
+    await game.frames(90);
+    assert.ok(!game.ui.text().includes("feasible"), "the corner panel gone with its setting off");
     await pressKey(game);
     const before = game.ui.text();
-    assert.ok(before.includes("Gerudo") && before.includes("here"), before.slice(0, 1400));
+    assert.ok(before.includes("Gerudo Valley"), before.slice(0, 1400));
     assert.ok(before.includes("Cliff Chest"), "Link's area chosen, its feasible chest listed");
     game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
-    await game.frames(560); // (the corner panel, which named it too, gone after its seconds)
+    await game.frames(30);
     await drawn(game);
     assert.ok(!game.ui.text().includes("Cliff Chest"), "opened, it leaves what is feasible");
     game.ui.activate("All");

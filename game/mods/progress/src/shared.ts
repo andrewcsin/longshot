@@ -8,7 +8,7 @@ import { areaOf, catalogueSteps, stateOf } from "./view";
 import type { Catalogue, State, Values } from "./view";
 
 /** The catalogue is read at most this many ms of a frame */
-const READ_MS = 2;
+const READ_MS = 1;
 
 let catalogue: Catalogue | null = null;
 let broken = "";

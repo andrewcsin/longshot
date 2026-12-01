@@ -18,15 +18,21 @@ pub fn hero_in_game(game: &Path, r: &Reporter) -> Result<()> {
     {
         return Ok(());
     }
-    let romfs = Folder::new(&game.join("romfs"))?;
-    if build_assets::hero::recipe_in(&romfs).is_none() {
+    // (a .nup install reads through the index the build staged into the game's data folder; an unpacked dump
+    //  links its romfs folder, and that is the fallback)
+    let idx = build_core::game_layout::data(game).join(INDEX_FILE);
+    let romfs: Box<dyn Romfs> =
+        if idx.is_file() { Box::new(indexed(&idx)?) } else { Box::new(Folder::new(&game.join("romfs"))?) };
+    let where_the_movie_would_be =
+        if idx.is_file() { idx.display().to_string() } else { game.join("romfs").display().to_string() };
+    if build_assets::hero::recipe_in(romfs.as_ref()).is_none() {
         let movies = build_assets::hero::RECIPES.iter().map(|(_, recipe)| recipe.0).collect::<Vec<_>>().join(", ");
         return Err(Error::player(
             "romfs_incomplete",
-            format!("{} has no banner movie (expected {movies}).", game.join("romfs").display()),
+            format!("{where_the_movie_would_be} has no banner movie (expected {movies})."),
         ));
     }
-    build_assets::Finish::new(&romfs, game, Path::new(""), Path::new(""), 1).hero(r)
+    build_assets::Finish::new(romfs.as_ref(), game, Path::new(""), Path::new(""), 1).hero(r)
 }
 
 /// The romfs of a game built from a .nup: its index.
@@ -61,13 +67,18 @@ impl Romfs for Indexed {
 pub const MADE: [&str; 5] =
     ["texts", "prompts", build_assets::census::FILE, build_assets::pipelines::SHIPPED, build_assets::icon::WINDOW_ICON];
 
+/// A staged index, with the identity every file's fingerprint starts with.
+fn indexed(idx: &Path) -> Result<Indexed> {
+    let head = std::fs::read(idx).map_err(|e| Error::io(idx, e))?;
+    let identity = build_core::key::sha1_hex(&head[..head.len().min(0x40)]);
+    Ok(Indexed { index: Index::open(idx)?, identity })
+}
+
 /// The game's romfs: the staged index, else the game folder's linked folder.
 fn open(at: &AssetPlaces<'_>) -> Result<Box<dyn Romfs>> {
     let idx = at.into.join(INDEX_FILE);
     if idx.is_file() {
-        let head = std::fs::read(&idx).map_err(|e| Error::io(&idx, e))?;
-        let identity = build_core::key::sha1_hex(&head[..head.len().min(0x40)]);
-        return Ok(Box::new(Indexed { index: Index::open(&idx)?, identity }));
+        return Ok(Box::new(indexed(&idx)?));
     }
     Ok(Box::new(Folder::new(&at.out.join("romfs"))?))
 }

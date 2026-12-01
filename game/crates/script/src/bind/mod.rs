@@ -1450,7 +1450,8 @@ fn call_args(
         let arg = if structured {
             values::to_json(m, a)
         } else if record {
-            values::to_fields(m, a)
+            // (a record's bit is a list of records' too: an array goes as one, anything else as a record)
+            values::to_record_list(m, a)
         } else {
             values::to_value(m, a)
         };

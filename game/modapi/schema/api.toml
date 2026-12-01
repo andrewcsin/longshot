@@ -478,6 +478,15 @@ since = "0.1"
 # writes (any actor but Link), so the same permission (docs/modding/actors.md).
 
 [[permission]]
+name = "actors.pose"
+risk = "low"
+told = "Can change how characters stand: turn, move and scale the bones of their bodies"
+since = "0.1"
+# (longshot/actors' poseBone and clearPose: the bones' local transforms written as the game makes each skeleton's
+# matrices, game_core::pose.) Low: it changes only the picture, nothing in the save, and nothing the mod could not
+# already see; a photo mod asks it without asking actors.write's health and position writes.
+
+[[permission]]
 name = "actors.spawn"
 risk = "high"
 told = "Can make characters, enemies and things appear in your game, and take away the ones it made"

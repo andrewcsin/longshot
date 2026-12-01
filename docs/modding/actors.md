@@ -415,6 +415,107 @@ has made a bind (the pot in his hand, above, which broke); which bones follow as
 still to confirm: what a run must show is in
 [docs/dev/reference/actors.md](../dev/reference/actors.md#what-a-game-run-has-to-confirm).
 
+## Posing
+
+`pose(actor)` (the permission `actors.read`) reads an actor's bones: its model's skeleton, each bone's name, index and
+parent, and its **local transform**, its rotation, translation and scale in its parent bone's space. `poseBone(actor,
+{ bone | index, rotation?, translation?, scale?, mode? })` (the permission **`actors.pose`**, low: it changes only the
+picture, nothing in the save) turns, moves and scales one bone; `clearPose(actor)` ends the mod's pose of it. The pose
+is written into the skeleton's local transforms as the game makes each frame's matrices from them, so it stands every
+frame, on top of whatever the game's animation does, until it is cleared.
+
+```ts
+import { clearPose, list, pose, poseBone } from "longshot/actors";
+
+const [link] = list({ type: "Player", limit: 1 });
+const bones = link ? pose(link.actor) : null;            // null the first time: the skeleton is found at the next frame
+if (link && bones?.some((b) => b.name === "Head")) {
+  poseBone(link.actor, { bone: "Head", rotation: { roll: 15 } });             // a tilt, on top of his animation
+  poseBone(link.actor, { bone: "Arm_1_L", rotation: { pitch: 80 } });         // another bone keeps its own pose
+  // ... later
+  clearPose(link.actor);                                                       // every bone his own again
+}
+```
+
+| `mode` | The bone |
+|---|---|
+| `add` (left out) | the game's transform for the frame, turned by `rotation` in the bone's **own** axes, moved by `translation`, its scale multiplied by `scale` |
+| `set` | `rotation`, `translation` and `scale` in its place, in the **parent's** space; each one left out stays the game's |
+
+- **The bones** are the game's own, by name (`Head`, `Arm_1_L`, `Weapon_R`: the game's data names them, so these docs
+  list none: `pose` prints them) or by index. A bone's axes are the model's: which way a bone's `roll` turns it is
+  the model's choice, so try a small angle first. `rotation` is `{ yaw, pitch, roll }` in degrees as
+  [Rotation](#rotation) makes a 3x3 from it (`yaw` about the bone's y, `pitch` about its x, `roll` about its z),
+  each within 3,600; `translation` within 1,000 on each axis, in the model's units; `scale` 0.01 to 100 on each axis.
+- **Posing a bone again** replaces that bone's pose; the actor's other bones keep theirs. At most 64 bones an actor.
+- **A whole pose at once**: `setPose(actor, [{ bone, ... }, ...])` puts the list in place of every bone this mod posed
+  on the actor, and the game takes it in one frame: no frame shows half of it. A bone named twice takes its last
+  entry; an empty list clears the pose.
+- **What `pose` reads** is each bone's transform as the game's skeleton holds it when called (the game writes it on its
+  own threads): an animated bone reads as its animation left it, since a pose is written only for the frame's
+  matrices; a bone no animation moves reads as posed. The first call for an
+  actor returns null until its next frame finds its skeleton (and for an actor with no skeleton); keep calling it.
+- **Only the actor's model** is posed: what it holds or wears that is a model of its own (Link's sword, his shield) has
+  a skeleton of its own, not this one, and follows its bone of his as the game binds it.
+- **Only the picture** changes: what the game makes of the bones (where the actor is, its collision, what it holds
+  through its own binds) follows the posed bones only where the game reads them after this frame's matrices. A bone
+  the game's own code turns after the pose (a look-at, a foot placed on the ground) is the game's.
+- **Arbitration**: one mod poses an actor at once: another mod's `poseBone` of it is ArgumentError, naming the first.
+  Any actor may be posed, **Link too**. A mod poses at most 16 actors at once, all mods together 64, and at most 64 actors are posed, held or read at once (LimitError).
+- **It ends** with `clearPose(actor)` (a bone no animation moves is put back as it was, at the actor's next step, even after it was held), when the actor goes (a map
+  change), and when the mod stops or reloads. In play only: outside play, or for an actor gone, `poseBone` returns
+  false.
+- **Preview**: the hook, the names and the bones' transforms were confirmed in a game run (Link's head turned and
+  scaled, his arm raised, put back on `clearPose`); what `set` does with each of the game's models, and which of the
+  game's own passes turn a bone after the pose, were not.
+
+### Link's bones
+
+Link's model names its bones as the game's data does. These stable names of the API's stand for his main ones, in
+`poseBone`, `setPose` and `pose` (each bone's `alias`); his model's own names work as well. Only Link's: another
+actor's bones go by their own names.
+
+| Alias | The bone |
+|---|---|
+| `head` | his head |
+| `neck` | his neck |
+| `spine` | his upper spine |
+| `hips` | his hips, the skeleton's root under the model's |
+| `armL`, `armR` | his upper arms |
+| `forearmL`, `forearmR` | his forearms |
+| `handL`, `handR` | his wrists |
+| `weaponL`, `weapon` | the bones his left and right hands hold things by |
+| `thighL`, `thighR` | his thighs |
+| `shinL`, `shinR` | his shins |
+| `footL`, `footR` | his ankles (the feet turn on them) |
+| `toeL`, `toeR` | his toes |
+
+## Holding an actor still
+
+`freeze(actor, true)` (the permission `actors.write`) holds an actor still: from its next frame the game skips its
+**whole update**, its behaviour, its movement and its animation, while it is still drawn in its last pose.
+`freeze(actor, false)` lets it go: it goes on from where it stood.
+
+```ts
+import { freeze, list, poseBone } from "longshot/actors";
+
+for (const e of list({ typePrefix: "Enemy_", limit: 8 }))
+  freeze(e.actor, true);
+```
+
+- It is **all of the update or none of it**: the game has no smaller switch found yet (its behaviour alone, its
+  physics alone), so a held actor neither thinks, moves nor animates. Its writes (`setPosition` and the rest) are made
+  all the same, at the start of its update.
+- A held actor makes **no new pose**: its skeleton's matrices are made in its update. Pose it first (`poseBone`), then
+  hold it the next frame: it is drawn in that pose.
+- **Not Link** (ArgumentError: his update is the game's and the player's). Several mods may hold the same actor: it
+  moves again when none holds it. A mod holds at most 64 actors at once (LimitError).
+- **It ends** with `freeze(actor, false)` (true when it was this mod's hold), when the actor goes, and when the mod
+  stops or reloads. In play only: outside play, or for an actor gone, false.
+- **Preview**: game runs held a rolling rock (its place stood for two seconds and it went on when let go) and Navi
+  (drawn in the same place and wing pose a second apart); an actor posed and then held is not run yet; see
+  [the reference](../dev/reference/actors.md#holding-an-actor-still) for what is confirmed.
+
 ## Answers
 
 An actor's behaviour (its behaviour trees) asks the game questions: is it dead, is it thrown. `answer(query, filter, fn)`
@@ -523,3 +624,8 @@ only one that never returns, after 2 s, as any callback); in the game each call 
   material's ignition frame, but which is the fuse and how it compares was not found, and no run has shown the count
   rising after `light()`: until one does, neither a `fuse` in seconds nor a raw count is offered.
 - An actor's alertness: [What an actor reads](#what-an-actor-reads).
+- **Animations and faces**: playing, stopping or speeding up one of an actor's animations, and its face (eyes and
+  mouth are an animation layer of their own and a texture pattern, not only bones). The game's calls for them were
+  not found yet; [Posing](#posing) turns bones on top of whatever plays.
+- **Holding part of an actor**: its behaviour alone, or its physics alone. [Holding an actor
+  still](#holding-an-actor-still) skips its whole update.

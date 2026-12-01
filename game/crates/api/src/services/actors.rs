@@ -1,6 +1,6 @@
 //! `longshot/actors` (actors.c, attach.c, spawn.c): the game's live actors through game-core's actor list, their events,
 //! the writes made at each actor's next update, lighting bombs, attaching one actor to another's bone, the mods'
-//! answers to the game's behaviour queries, spawning and despawning.
+//! answers to the game's behaviour queries, spawning and despawning; posing and holding actors (poses.rs).
 //!
 //! While a running mod holds `actors.read` (or the service needs the list: a spawn waiting for its key, an attachment,
 //! an answer hook), the list is watched and polled after the items' events: `removed`, `spawned`, `died`, then
@@ -20,8 +20,8 @@ use game_sites::MainThread;
 
 use crate::bindings::{
     ActorDamage, ActorEvent, ActorInfo, ActorLiftEvent, ActorQuery, ActorSpawn, ActorsApi, AnswerFilter, AttachMode,
-    AttachOptions, BehaviourQuery, DamageSourceKind, DespawnOptions, DropKind, EventId, GameMode, HandleType,
-    LiftState, Permission, Rotation, Vec3,
+    AttachOptions, BehaviourQuery, BonePose, BoneState, DamageSourceKind, DespawnOptions, DropKind, EventId, GameMode,
+    HandleType, LiftState, Permission, Rotation, Vec3,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -156,6 +156,8 @@ pub(crate) struct ActorsService {
     despawned: Vec<(ModId, u64, u32)>,
     told_writes: bool,
     told_despawn: bool,
+    pub(crate) posings: Vec<super::poses::Posing>,
+    pub(crate) holdings: Vec<super::poses::Holding>,
 }
 
 /// What a poll saw, gathered so the events fire with no borrow held.
@@ -351,6 +353,7 @@ impl Services {
             let s = self.actors.get_mut();
             read |= s.spawned.iter().any(|x| x.owner.is_some() && x.key.is_none() && !x.removing);
             read |= !s.attachments.is_empty() || !s.hooks.is_empty();
+            read |= !s.posings.is_empty() || !s.holdings.is_empty();
         }
         let f = game_core::actors::features();
         let watch = read && f.contains(game_core::actors::Features::LIST);
@@ -373,7 +376,10 @@ impl Services {
             self.actors.get_mut().polls += 1;
             for (ev, a, how) in seen.out {
                 match ev {
-                    EventId::ActorsRemoved => self.attach_actor_gone(main, handle_of(&a), false),
+                    EventId::ActorsRemoved => {
+                        self.attach_actor_gone(main, handle_of(&a), false);
+                        self.poses_actor_gone(main, handle_of(&a));
+                    }
                     EventId::ActorsDied => self.attach_actor_gone(main, handle_of(&a), true),
                     _ => {}
                 }
@@ -404,6 +410,7 @@ impl Services {
         self.spawn_step(main);
         self.answers_step(main, scripts);
         game_core::attach::frame(main);
+        game_core::pose::frame(main);
     }
 
     fn fire_damage(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
@@ -1206,6 +1213,26 @@ impl ActorsApi for Services {
             game_core::attach::poll(main, a.slot),
             game_core::attach::AttachState::Asked | game_core::attach::AttachState::Made
         ))
+    }
+
+    fn pose(&self, cx: &mut CallCx<'_>, actor: Handle) -> ApiResult<Option<Vec<BoneState>>> {
+        self.pose_read(cx, actor)
+    }
+
+    fn pose_bone(&self, cx: &mut CallCx<'_>, actor: Handle, pose: &BonePose) -> ApiResult<bool> {
+        Services::pose_bone(self, cx, actor, pose)
+    }
+
+    fn set_pose(&self, cx: &mut CallCx<'_>, actor: Handle, bones: &[BonePose]) -> ApiResult<bool> {
+        self.pose_set(cx, actor, bones)
+    }
+
+    fn clear_pose(&self, cx: &mut CallCx<'_>, actor: Handle) -> ApiResult<bool> {
+        self.pose_clear(cx, actor)
+    }
+
+    fn freeze(&self, cx: &mut CallCx<'_>, actor: Handle, frozen: bool) -> ApiResult<bool> {
+        self.pose_freeze(cx, actor, frozen)
     }
 
     fn answer(

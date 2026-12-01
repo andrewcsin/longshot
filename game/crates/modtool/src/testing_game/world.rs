@@ -171,6 +171,9 @@ pub struct World {
     pub rules_published: u32,
     /// Link's life component.
     link_life: u64,
+    /// Link's skeleton, and whether his last update was skipped.
+    link_skeleton: u64,
+    link_held: bool,
     /// The actor links' ids handed out.
     link_ids: u32,
     /// The actors' ids handed out (the engine's, in their handles).
@@ -214,6 +217,10 @@ pub struct Actor {
     max: u64,
     /// In the map: updated each frame of play.
     pub here: bool,
+    /// Its model's skeleton (three bones: Root, Spine_2, Head), whose local transforms the pose site writes.
+    skeleton: u64,
+    /// Its last update was skipped: a mod held it (`actors.freeze`).
+    held: bool,
 }
 
 /// What a test gives of an actor (`setActor`'s spec): each field left out is kept (or its default, for a new one).
@@ -352,6 +359,8 @@ impl World {
             bool64_used: 0,
             cell: 0,
             link_life: 0,
+            link_skeleton: 0,
+            link_held: false,
             link_ids: 0,
             actor_ids: 1000,
             model_bind_class: 0,
@@ -526,6 +535,7 @@ impl World {
         host_sys::fake::write_u64(lc + la::LIFE_MAX.offset(), max);
         host_sys::fake::write_u64(lc + game_core::layout::rules::LIFE_ACTOR.offset(), link);
         self.link_life = lc;
+        self.link_skeleton = self.make_skeleton(components);
         let components = read_u64(link + lp::COMPONENTS.offset());
         host_sys::fake::write_u64(components + la::LIFE_COMPONENT.offset(), lc);
     }
@@ -1576,7 +1586,73 @@ impl World {
         ] {
             host_sys::fake::write_u64(vtable + slot, loc.addr());
         }
-        Actor { address, components, life, max, here: true }
+        let skeleton = self.make_skeleton(components);
+        Actor { address, components, life, max, here: true, skeleton, held: false }
+    }
+
+    /// An actor's model and its skeleton, as the pose site finds them (game_core::layout::pose): the components'
+    /// model component, its model naming the skeleton's world matrices, and the skeleton's resource with three bones
+    /// (`Root`, `Spine_2` its child, `Head` the spine's), their local transforms none (the game's identity flags).
+    fn make_skeleton(&mut self, components: u64) -> u64 {
+        use game_core::layout::pose as lpose;
+        const BONES: [(&str, u16); 3] = [("Root", lpose::NO_PARENT), ("Spine_2", 0), ("Head", 1)];
+        let block = self.alloc(0x1000);
+        let (part, model, world, local) = (block, block + 0x100, block + 0x500, block + 0x600);
+        let (resource, records, skeleton, names) = (block + 0x780, block + 0x800, block + 0x940, block + 0xa00);
+        host_sys::fake::write_u64(components + lpose::COMPONENTS_MODEL.offset(), part);
+        host_sys::fake::write_u64(part + lpose::MODEL_OBJECT.offset(), model);
+        host_sys::fake::write_u64(model + lpose::MODEL_WORLD.offset(), world);
+        host_sys::fake::write_u64(skeleton + lpose::SKELETON_RESOURCE.offset(), resource);
+        host_sys::fake::write_u64(skeleton + lpose::SKELETON_LOCAL.offset(), local);
+        host_sys::fake::write_u64(skeleton + lpose::SKELETON_WORLD.offset(), world);
+        host_sys::fake::write_u64(resource + lpose::RESOURCE_BONES.offset(), records);
+        host_sys::fake::write(resource + lpose::RESOURCE_COUNT.offset(), &(BONES.len() as u16).to_le_bytes());
+        for (i, (name, parent)) in BONES.iter().enumerate() {
+            let i = i as u64;
+            let text = names + 0x20 * i;
+            host_sys::fake::write(text, &(name.len() as u16).to_le_bytes());
+            host_sys::fake::write(text + 2, name.as_bytes());
+            let record = records + lpose::BONE_SIZE * i;
+            host_sys::fake::write_u64(record + lpose::BONE_NAME.offset(), text);
+            host_sys::fake::write(record + lpose::BONE_PARENT.offset(), &parent.to_le_bytes());
+            let flags = lpose::FLAGS_IDENTITY | lpose::FLAGS_SCALE_ONE;
+            host_sys::fake::write(local + lpose::LOCAL_SIZE as u64 * i, &flags.to_le_bytes());
+        }
+        skeleton
+    }
+
+    /// `game.bones(key)`: the actor's bones' local transforms as the game has them now, by name; and whether its last
+    /// update was skipped (`held`). `None` for no such actor.
+    pub fn bones(&self, key: &str) -> Option<J> {
+        use game_core::layout::pose as lpose;
+        // (Link himself is named by the test's actor of type Player, or "Player")
+        let player = |a: &Actor| {
+            let lc = self.life_of(a);
+            lc != 0 && mem_text(read_u64(lc + la::LIFE_RESOURCE.offset()) + la::RESOURCE_NAME) == "Player"
+        };
+        let (skeleton, held) = match self.actor(key) {
+            Some(a) if player(a) => (self.link_skeleton, self.link_held),
+            Some(a) => (a.skeleton, a.held),
+            None if key == "Player" => (self.link_skeleton, self.link_held),
+            None => return None,
+        };
+        let local = read_u64(skeleton + lpose::SKELETON_LOCAL.offset());
+        let mut out = serde_json::Map::new();
+        for (i, name) in ["Root", "Spine_2", "Head"].iter().enumerate() {
+            let b = host_sys::fake::read(local + (lpose::LOCAL_SIZE * i) as u64, lpose::LOCAL_SIZE);
+            let l = game_core::pose::Local::read(&b.try_into().ok()?);
+            let r = game_core::actors::rotation_to_angles(&l.rotation()).unwrap_or_default();
+            let v3 = |v: [f32; 3]| serde_json::json!({ "x": v[0], "y": v[1], "z": v[2] });
+            out.insert(
+                (*name).to_owned(),
+                serde_json::json!({
+                    "rotation": { "yaw": r.yaw, "pitch": r.pitch, "roll": r.roll },
+                    "translation": v3(l.translation),
+                    "scale": v3(l.scale),
+                }),
+            );
+        }
+        Some(serde_json::json!({ "bones": out, "held": held }))
     }
 
     /// The actor's life component, made at its first use (a resource, named as its type, and no parameters yet).
@@ -1723,6 +1799,14 @@ impl World {
         }
         if matches!(self.mode, Mode::Play | Mode::Movie) {
             // (each actor's update makes the writes published for it: the site actors.write, played here)
+            if self.link_here {
+                use game_core::layout::pose as lpose;
+                host_sys::fake::write_u32(self.link + lpose::FRAME_FLAGS.offset(), 0);
+                self.link_held = game_core::pose::fake_hold(self.link);
+                if !self.link_held {
+                    game_core::pose::fake_pose(self.link_skeleton);
+                }
+            }
             let actors: Vec<(String, Actor)> = self.actors.iter().filter(|(_, a)| a.here).cloned().collect();
             for (key, a) in actors {
                 let mut made = Vec::new();
@@ -1735,6 +1819,18 @@ impl World {
                 }
                 // (then the site actors.bind, at the entry of its frame: the binds and clears asked for it)
                 game_core::attach::fake_binds(a.address, self.link_sp);
+                // (its frame flags rebuilt, the site actors.hold right after: a held actor skips the rest of its
+                // update, its skeleton too; else the site actors.pose as its skeleton makes its matrices)
+                use game_core::layout::pose as lpose;
+                let flags = lpose::FRAME_FLAGS.offset();
+                host_sys::fake::write_u32(a.address + flags, 0);
+                let held = game_core::pose::fake_hold(a.address);
+                if !held {
+                    game_core::pose::fake_pose(a.skeleton);
+                }
+                if let Some((_, x)) = self.actors.iter_mut().find(|(k, _)| *k == key) {
+                    x.held = held;
+                }
             }
         }
     }

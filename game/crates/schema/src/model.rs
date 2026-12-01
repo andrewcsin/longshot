@@ -356,6 +356,8 @@ pub struct Param {
     pub record: Option<String>,
     /// A trailing options record that may be left out.
     pub optional: bool,
+    /// A list of records (`list<R>`, R an options record): the record's name, each item read as `record`'s are.
+    pub list_of: Option<String>,
     /// A callback's TypeScript type (`() => void` unless the schema says).
     pub ts: Option<String>,
 }

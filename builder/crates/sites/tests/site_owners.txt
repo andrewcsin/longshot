@@ -202,6 +202,12 @@ save.load	core
 actors.update	core
 actors.write	core
 actors.bind	core
+actors.hold	core
+actors.pose	core
+actors.poseInline	core
+actors.poseLoop	core
+actors.poseCall	core
+actors.poseCallOther	core
 rules.lifeInitMax	core
 rules.lifeInit	core
 actors.answers.isDead	core

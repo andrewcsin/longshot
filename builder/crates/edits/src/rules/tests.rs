@@ -125,6 +125,22 @@ const CASES: &[Case] = &[
         answers: None,
     },
     Case {
+        rule: Rule::ActorHold,
+        value: "actors.holds",
+        args: &["x19:ptr:actor"],
+        function: "hos_actor_hold",
+        passes: &["x19"],
+        answers: None,
+    },
+    Case {
+        rule: Rule::SkeletonPose,
+        value: "actors.poses",
+        args: &["x0:ptr:skeleton"],
+        function: "hos_actor_pose",
+        passes: &["x0"],
+        answers: None,
+    },
+    Case {
         rule: Rule::QueryAnswer,
         value: "actors.answers.isDead",
         args: &["x0:ptr:node", "w21:u32:answer"],

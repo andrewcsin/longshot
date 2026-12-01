@@ -401,6 +401,10 @@ pub enum Rule {
     SpawnRulesLife,
     /// An actor about to be updated: hos_actor_binds(table, actor).
     ActorBinds,
+    /// An actor's frame flags just rebuilt, their skip test next: hos_actor_hold(table, actor).
+    ActorHold,
+    /// A skeleton about to make its world matrices: hos_actor_pose(table, skeleton).
+    SkeletonPose,
     /// A behaviour-tree query's answer about to be stored: answer = hos_query_answer(table, node, answer).
     QueryAnswer,
     /// A placement's drop just read: hos_rewards_drop(table, drop, info).
@@ -421,8 +425,9 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, by name.
-    pub const ALL: [Rule; 17] = [
+    pub const ALL: [Rule; 19] = [
         Rule::ActorBinds,
+        Rule::ActorHold,
         Rule::ActorLights,
         Rule::ActorWrites,
         Rule::BottleRules,
@@ -437,6 +442,7 @@ impl Rule {
         Rule::ScaleF32,
         Rule::ScaleRules,
         Rule::ScaleRulesBy,
+        Rule::SkeletonPose,
         Rule::SpawnRulesLife,
         Rule::SpawnRulesMax,
     ];
@@ -453,6 +459,8 @@ impl Rule {
             Rule::SpawnRulesMax => "spawn_rules_max",
             Rule::SpawnRulesLife => "spawn_rules_life",
             Rule::ActorBinds => "actor_binds",
+            Rule::ActorHold => "actor_hold",
+            Rule::SkeletonPose => "skeleton_pose",
             Rule::QueryAnswer => "query_answer",
             Rule::RewardRulesDrop => "reward_rules_drop",
             Rule::RewardRulesGift => "reward_rules_gift",
@@ -486,7 +494,8 @@ impl Rule {
             Rule::ScaleF32 => &[("out", S)],
             Rule::NoteU64 => &[("what", X)],
             Rule::LifeRulesHit => &[("target", X), ("life", X), ("old", W), ("next", W), ("hit", W)],
-            Rule::ActorWrites | Rule::ActorBinds => &[("actor", X)],
+            Rule::ActorWrites | Rule::ActorBinds | Rule::ActorHold => &[("actor", X)],
+            Rule::SkeletonPose => &[("skeleton", X)],
             Rule::ActorLights => &[("slot", X), ("state", W)],
             Rule::SpawnRulesMax | Rule::SpawnRulesLife => &[("target", X), ("cell", X), ("value", W)],
             Rule::QueryAnswer => &[("node", X), ("answer", W)],

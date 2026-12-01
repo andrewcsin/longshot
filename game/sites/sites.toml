@@ -2383,6 +2383,92 @@ signature_offset = 0x24
 signature = "d10f83ff aa0103f4 aa0003f3 94000000/fc000000 b946a668"   # (as actors.update's)
 builds.e0f3ccfa = { fn = "f_82c3d740" }
 
+# Holding an actor still (docs/dev/reference/actors.md#holding-an-actor-still): after the frame's flags are rebuilt,
+# before the update tests their skip bit.
+[[site]]
+name = "actors.hold"
+doc = "A GameActor's frame flags were just rebuilt (x19 the actor), the skip test next: the mods' held actors skip their update"
+at = "before"
+shape = "data"
+thread = "worker"
+hot = true
+rule = "actor_hold"
+value = "actors.holds"
+args = ["x19:ptr:actor"]
+offset = 0x34
+signature_offset = 0x24
+signature = "d10f83ff aa0103f4 aa0003f3 94000000/fc000000 b946a668 37300008/fff8001f"   # (as actors.update's; then tbnz w8, #6, *)
+builds.e0f3ccfa = { fn = "f_82c3d740", offset = 0x34 }
+
+# Posing an actor's bones (docs/dev/reference/actors.md#posing): a skeleton's local transforms are final, its world
+# matrices are made next.
+[[site]]
+name = "actors.pose"
+doc = "A skeleton is about to make its bones' world matrices from their local transforms (x0 the skeleton): the mods' poses are put in its local transforms"
+shape = "data"
+thread = "worker"
+hot = true
+rule = "skeleton_pose"
+value = "actors.poses"
+args = ["x0:ptr:skeleton"]
+signature_offset = 0x18
+signature = "79409408 a941cc14"   # (ldrh w8, [x0, #0x4a]; ldp x20, x19, [x0, #0x18])
+builds.e0f3ccfa = { fn = "f_81500ff0" }
+
+# The step's sibling methods, the same skeleton (x0; its local transforms at +0x18, world matrices at +0x20), each for
+# another kind of skeleton: the same rule on each (most of a scene's skeletons go through the first two).
+[[site]]
+name = "actors.poseInline"
+doc = "A skeleton (its bones made in the method itself) is about to make its bones' world matrices (x0 the skeleton): the mods' poses"
+shape = "data"
+thread = "worker"
+hot = true
+rule = "skeleton_pose"
+value = "actors.poses"
+args = ["x0:ptr:skeleton"]
+signature_offset = 0
+signature = "a941a009 52a1800b b940012a 6a2a017f 540002c1 f9401c2a f940142b f900150b"   # (ldp x9, x8, [x0, #0x18]; mov w11, #0x0c000000; ldr w10, [x9]; bics; b.ne; ...)
+builds.e0f3ccfa = { fn = "f_81500720" }
+
+[[site]]
+name = "actors.poseLoop"
+doc = "A skeleton (its bones made by a loop it tail-calls) is about to make its bones' world matrices (x0 the skeleton): the mods' poses"
+shape = "data"
+thread = "worker"
+hot = true
+rule = "skeleton_pose"
+value = "actors.poses"
+args = ["x0:ptr:skeleton"]
+signature_offset = 0
+signature = "a941a009 79409403 52a1800b"   # (ldp x9, x8, [x0, #0x18]; ldrh w3, [x0, #0x4a]; mov w11, #0x0c000000)
+builds.e0f3ccfa = { fn = "f_81500960" }
+
+[[site]]
+name = "actors.poseCall"
+doc = "A skeleton (with a per-bone callback) is about to make its bones' world matrices (x0 the skeleton): the mods' poses"
+shape = "data"
+thread = "worker"
+hot = true
+rule = "skeleton_pose"
+value = "actors.poses"
+args = ["x0:ptr:skeleton"]
+signature_offset = 0x18
+signature = "910103fd 79409408 910063a9 b9001bbf 52a1800c"   # (add x29, sp, #0x40; ldrh w8, [x0, #0x4a]; add x9, x29, #0x18; str wzr, [x29, #0x18]; mov w12, #0x0c000000)
+builds.e0f3ccfa = { fn = "f_81500a80" }
+
+[[site]]
+name = "actors.poseCallOther"
+doc = "A skeleton (with a per-bone callback, another kind) is about to make its bones' world matrices (x0 the skeleton): the mods' poses"
+shape = "data"
+thread = "worker"
+hot = true
+rule = "skeleton_pose"
+value = "actors.poses"
+args = ["x0:ptr:skeleton"]
+signature_offset = 0x20
+signature = "79409408 a941d015 910073e9 52a1800a"   # (ldrh w8, [x0, #0x4a]; ldp x21, x20, [x0, #0x18]; add x9, sp, #0x1c; mov w10, #0x0c000000)
+builds.e0f3ccfa = { fn = "f_81500d00" }
+
 # The mods' actor-life rules (docs/dev/reference/actors.md#an-actors-life-at-spawn).
 [[site]]
 name = "rules.lifeInitMax"
@@ -3299,6 +3385,12 @@ symbol = "hos_actor_writes_table"
 [[table]]
 name = "actors.binds"
 symbol = "hos_actor_binds_table"
+[[table]]
+name = "actors.holds"
+symbol = "hos_actor_holds_table"
+[[table]]
+name = "actors.poses"
+symbol = "hos_actor_poses_table"
 [[table]]
 name = "actors.answers.isDead"
 symbol = "hos_query_dead_table"

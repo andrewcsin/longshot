@@ -405,6 +405,18 @@ only when there is a location, `{!location|...}` only when there is none (any fi
 field takes its brackets and spaces with it. Write a brace as `{{`. `discord_text=` with nothing after it shows only the
 picture and the time.
 
+### Progress tab
+
+The **Progress** tab shows what there is to do in the game and what you have done, read from the game as you play (no
+need to save first): the story's next steps, then area by area, the area Link is in first (marked *here*), then the
+areas with something you can do now. Each line's right cell says the one thing to know: what a chest or a minigame
+gives, what a Piece of Heart or a Gold Skulltula takes (an item, night, a price), what you still miss, or **Done**; the
+box beside the list says how to do it. <kbd>↑</kbd> <kbd>↓</kbd> choose a line, <kbd>←</kbd> <kbd>→</kbd> jump to the
+previous or next area, <kbd>Enter</kbd> (A) changes what is shown: what you can do now, what is left so far (up to the
+story's current chapter), or all of the game with what is done. The lines are in French with a French menu, in English
+otherwise. It is the list the launcher's Progress page shows. On Hyrule Field, Lake Hylia and Lon Lon Ranch are on the
+same map: there, the tab takes the place your last save named.
+
 ## Controls
 
 Use a controller, or the keyboard and mouse. On the keyboard, <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> move

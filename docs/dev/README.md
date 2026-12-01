@@ -29,7 +29,7 @@ How each part is implemented.
 | [CI](reference/ci.md) | what Forgejo Actions runs, when, and on which runners |
 
 Features: [crash window](reference/crash-window.md) · [fullscreen monitor](reference/fullscreen.md) ·
-[input](reference/input.md) · [mods](reference/mods.md) · [NFC tags](reference/nfc.md) · [profiles](reference/profiles.md) ·
+[input](reference/input.md) · [mods](reference/mods.md) · [NFC tags](reference/nfc.md) · [Progress tab](reference/progress-tab.md) · [profiles](reference/profiles.md) ·
 [saves](reference/saves.md) · [upscalers and frame generation](reference/upscalers.md)
 
 The game's code as Longshot changes it: [hook sites](reference/hooks.md) and the [parity gates](reference/parity-gates.md)

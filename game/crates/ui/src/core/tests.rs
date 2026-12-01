@@ -856,3 +856,34 @@ fn an_autofocus_list_drawn_after_the_window_opened_takes_the_focus() {
     u.tick(&Input::default());
     assert_eq!(u.core.focused().1, Some((1, 9)), "the autoFocus List");
 }
+
+/// A box's shadow is one SHADOW quad: the box moved by its offset and grown by its spread, its blur's sigma half the
+/// blur, its corners the box's; drawn (the reference, as the renderer's shader) as the Gaussian in closed form: whole
+/// inside, half at its edge, nothing three sigma past it.
+#[test]
+fn a_box_shadow_is_one_quad_of_the_blurred_shape() {
+    let mut u = Ui::new();
+    u.commit(json!([["style", 1, {"size": {"width": 100, "height": 40}, "background": "#ffffff", "borderRadius": 8,
+            "boxShadow": {"x": 4, "y": 6, "blur": 20, "spread": 2, "color": "#00000080"}}],
+        ["create", 1, "Box", {"style": 1}], ["mount", 1, "hud", null]]));
+    let f = u.tick(&Input::default()).unwrap();
+    let b = u.core.layout_of(1, 1).unwrap();
+    let q = f.list.quads[0];
+    assert_eq!(q.kind, crate::draw::quad::SHADOW);
+    let want = [b[0] + 4.0 - 2.0, b[1] + 6.0 - 2.0, b[0] + b[2] + 4.0 + 2.0, b[1] + b[3] + 6.0 + 2.0];
+    for k in 0..4 {
+        assert!((q.rect[k] - want[k]).abs() < 0.01, "{:?} against {want:?}", q.rect);
+    }
+    assert!((q.blur - 10.0).abs() < 1e-3, "sigma: half the blur");
+    assert_eq!(q.radii, [8.0; 4]);
+    assert!((q.color[3] - 128.0 / 255.0).abs() < 0.01);
+    #[cfg(feature = "reference")]
+    {
+        let mid = [(q.rect[0] + q.rect[2]) * 0.5, (q.rect[1] + q.rect[3]) * 0.5];
+        let wide = [q.rect[0] - 200.0, q.rect[1] - 200.0, q.rect[2] + 200.0, q.rect[3] + 200.0];
+        assert!(crate::reference::shadow(wide, mid, q.blur, 8.0) > 0.99);
+        let edge = crate::reference::shadow(q.rect, [mid[0], q.rect[1]], q.blur, 8.0);
+        assert!((edge - 0.5).abs() < 0.15, "half at the edge: {edge}");
+        assert!(crate::reference::shadow(q.rect, [mid[0], q.rect[1] - 3.0 * q.blur - 1.0], q.blur, 8.0) < 0.01);
+    }
+}

@@ -1550,7 +1550,8 @@ VkImage framegen_made_image(uint32_t* w, uint32_t* h, int* index) {
 namespace {
 /// (longshot, #1075) Whether NVIDIA DLSS Frame Generation through NGX makes this present's frames, so it is given the
 /// picture from before the HUD (vk_dlss.h DlssFgHud): its switch on (dlss_fg_hudless_wanted), DLSS FG asked and running on
-/// a temporal Upscaler (dlss_fg_most: 0 otherwise, and before NGX's answer), at a fixed multiplier (framegen_now: 0 while
+/// a temporal Upscaler (dlss_fg_most: 0 otherwise, and before NGX's answer), at a multiplier of 2 or more, a Fixed one or
+/// Auto's by DLSS FG (framegen_now: 1 at the renderer's own Auto, 0 while
 /// NVIDIA Streamline makes them, which this file's sets do not)
 bool dlss_fg_takes_hud() { return dlss_fg_hudless_wanted() && dlss_fg_most() > 0 && framegen_now() >= 2; }
 } // namespace

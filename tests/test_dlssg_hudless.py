@@ -20,7 +20,7 @@ for NGX's DLSS-G calls (no GPU, no NVIDIA SDK, no game):
     HDR10 output encodes its picture (hudless_pq: PQ of Rec. 2020 at the paper white, its maths:
     test_dlssg_hudless_pq.py), from this frame's pictures, and given as pHudless in the back buffer's format (RGB10A2);
     none on a present without a copy;
-  - frame generation at Auto, or DLSS FG not making the sets, with FSR 3.1 not asked: nothing copied, as before;
+  - the renderer's own Auto, or DLSS FG not making the sets, with FSR 3.1 not asked: nothing copied, as before;
   - RX_VK_DLSS_FG_HUDLESS=0 (read once: a run of its own): no pHudless, and no copy for DLSS-G, as before;
   - RX_VK_DLSS_FG_UIR=1 (a run of its own): NGX's UI recomposition asked at the feature's creation and pUI given, the
     HUD alone (shaders/fg_hud_ui.comp, its maths: test_dlssg_hud_ui.py), made from this frame's mask and HUD layer;
@@ -351,6 +351,22 @@ template <class H> const Pass* last_pq(H& h) {
     if constexpr (requires { h.pq_pipe; }) return last_of(h.pq_pipe);
     else return nullptr;
 }
+// (the UI pass's pipeline or image not made (on: hud_ui makes none from then on), and back (off))
+template <class H> void refuse_ui(H& h, bool on) {
+    if constexpr (requires { h.ui_failed; }) h.ui_failed = on;
+}
+template <class G> void reset_uir_changes(G& g) {
+    if constexpr (requires { g.uir_changes; }) g.uir_changes = 0;
+}
+template <class H> size_t ui_passes(H& h) {
+    if constexpr (requires { h.ui_pipe; })
+        return (size_t)std::count_if(passes.begin(), passes.end(), [&](const Pass& p) { return p.pipe == &h.ui_pipe; });
+    else return 0;
+}
+bool uir_of(const Made& f) {
+    const auto it = f.params.find(NVSDK_NGX_DLSSG_Parameter_UserInterfaceRecompositionEnabled);
+    return it != f.params.end() && it->second != 0;
+}
 // (its pass's pipeline refused by the driver: hudless_pq makes none from then on)
 template <class H> void refuse_pq(H& h) {
     if constexpr (requires { h.pq_failed; }) h.pq_failed = true;
@@ -414,6 +430,30 @@ int main(int argc, char** argv) {
             const Pass* fit = last_of(hud.fit_pipe_rgba8);
             CHECK(fit && ui->views[3] == fit->views[5] && ui->pc[2] == 2);   // (SDR: the packed RGBA8 layer)
             CHECK(ui->pc[0] == 2560 && ui->pc[1] == 1440 && ui->w == 2560 && ui->h == 1440);
+            // (the UI pass's pipeline or image not made: the set is given the HUD-less picture by a feature made again
+            // without UI recomposition, not by the one that wants the HUD alone with it (NGX); the HUD alone back: with it)
+            refuse_ui(hud, true);
+            size_t made = made_features.size();
+            CHECK(present());
+            EXPECT(evals.back().has_hudless && !evals.back().has_ui && made_features.size() == made + 1 &&
+                       !uir_of(made_features.back()),
+                   "RX_VK_DLSS_FG_UIR=1, the UI pass failed: the HUD-less picture goes without the HUD alone to a "
+                   "feature made with UI recomposition (NGX wants both)");
+            refuse_ui(hud, false);
+            CHECK(present());
+            EXPECT(evals.back().has_ui && uir_of(made_features.back()),
+                   "RX_VK_DLSS_FG_UIR=1: UI recomposition not asked again once the HUD alone is back");
+            // (the HUD alone coming and going: after kFgUirChangesOff features made again, UI recomposition stays off)
+            for (int i = 0; i < 8; i++) {
+                refuse_ui(hud, i % 2 == 0);
+                CHECK(present());
+            }
+            made = made_features.size();
+            CHECK(present() && present());
+            EXPECT(made_features.size() == made && !uir_of(made_features.back()) && !evals.back().has_ui &&
+                       evals.back().has_hudless,
+                   "RX_VK_DLSS_FG_UIR=1: the HUD alone coming and going makes a feature again and again");
+            reset_uir_changes(g);   // (the cap reached on purpose: the cases below with UI recomposition back)
         } else {
             EXPECT(!uir_asked && !e.has_ui && !e.has_ui_alpha,
                    "UI recomposition asked, or a UI given, without RX_VK_DLSS_FG_UIR=1");
@@ -421,7 +461,8 @@ int main(int argc, char** argv) {
     }
 
     // (a present with no gameplay upscale since (a menu, a movie): no HUD-less picture, not last frame's)
-    CHECK(present(false) && evals.size() == 2);
+    const size_t evals_before = evals.size();
+    CHECK(present(false) && evals.size() == evals_before + 1);
     EXPECT(!evals.back().has_hudless && !evals.back().has_ui, "a present with no copy since is given last frame's HUD-less picture");
 
     // (FSR 3.1 not asked (RX_VK_FSR_FG=0, a GPU it does not run on): the copies are made for DLSS-G itself)
@@ -430,7 +471,7 @@ int main(int argc, char** argv) {
         return std::count_if(copies.begin(), copies.end(), [](const Copy& c) { return c.src == picture.image; });
     };
     const auto copies_before = picture_copies();
-    CHECK(present() && evals.size() == 3);
+    CHECK(present() && evals.size() == evals_before + 2);
     if (mode == "off") {
         EXPECT(picture_copies() == copies_before && !evals.back().has_hudless,
                "RX_VK_DLSS_FG_HUDLESS=0 still copies the picture for DLSS-G, or gives it a HUD-less picture");
@@ -439,7 +480,7 @@ int main(int argc, char** argv) {
                "with AMD FSR 3.1 not asked, DLSS-G is given no HUD-less picture: the copies are made only for FSR 3.1");
     }
 
-    // (frame generation at Auto, or DLSS FG not making the sets (another maker, before NGX's answer), FSR 3.1 not asked:
+    // (the renderer's own Auto, or DLSS FG not making the sets (another maker, before NGX's answer), FSR 3.1 not asked:
     // nothing copied for anyone, as before)
     for (const auto& [now, most] : {std::pair{1, 3}, std::pair{2, 0}}) {
         fg_now = now, fg_most = most;
@@ -455,8 +496,11 @@ int main(int argc, char** argv) {
     // as HDR10 (hudless_pq: PQ of Rec. 2020 at the paper white, as hdr_encode.comp), and given so)
     fsr3fi::wanted = true;
     picture.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    const size_t ui_before = ui_passes(hud);
     CHECK(present(true, true));
     CHECK(present(true, true));
+    EXPECT(ui_passes(hud) == ui_before,
+           "Native HDR makes the HUD alone (the UI pass would read the HUD-less copy before it is encoded)");
     {
         const Eval& p = evals.back();
         CHECK(p.back.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32);

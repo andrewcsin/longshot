@@ -353,13 +353,17 @@ before any UI, the back buffer itself wherever no UI is), which is exactly `hud.
    The log says it once (`vk: DLSS Frame Gen (NGX): Native HDR: the HUD-less picture under the HUD encoded as ...`). If
    its pipeline is not made, Native HDR gets no HUD-less picture.
 3. The copies are made for DLSS-G itself where FSR 3.1 does not ask for them (`RX_VK_FSR_FG=0`, a GPU FSR 3.1 does not
-   run on): `dlss_fg_takes_hud` (DLSS FG asked and running on a temporal upscaler, `dlss_fg_most() > 0`, at a fixed
-   multiplier, `framegen_now() >= 2`). Without FSR 3.1 the HUD layer is not made for it.
-4. `RX_VK_DLSS_FG_UIR=1` (off, for an A/B; not in Native HDR): NGX's UI recomposition is asked at the feature's creation
+   run on): `dlss_fg_takes_hud` (DLSS FG asked and running on a temporal upscaler, `dlss_fg_most() > 0`, at a
+   multiplier of 2 or more, `framegen_now() >= 2`: a Fixed one, or Auto's by DLSS FG). Without FSR 3.1 the HUD layer is
+   not made for it.
+4. `RX_VK_DLSS_FG_UIR=1` (off, for an A/B): NGX's UI recomposition is asked at the feature's creation
    (`UserInterfaceRecompositionEnabled`), and each set is also given the HUD alone as `pUI` (`hud_ui`,
    `shaders/fg_hud_ui.comp`, `RGBA8`): how opaque each HUD pixel is, `1 - T` where the HUD layer knows its
    see-through amount, else 1, and its colour premultiplied so that `ui + (1 - a) × hudless` is this frame. DLSS-G then
-   makes its frames from the scene alone and lays the HUD back over them. The layer is made for it then.
+   makes its frames from the scene alone and lays the HUD back over them. The layer is made for it then. A feature with
+   UI recomposition wants the HUD alone with each HUD-less picture, so a set without it (its pass or image not made, no
+   copy this present, Native HDR, where no HUD alone is made) is made by a feature without UI recomposition, made again
+   so; after 6 such changes in a run UI recomposition stays off (`kFgUirChangesOff`, the log says it).
 5. NGX's 600-present line counts the sets DLSS-G made with the HUD-less picture (and with the HUD alone).
 
 What the copies cost at the output size: `hud.before` and `hud.after`, two of each at the picture's size and format

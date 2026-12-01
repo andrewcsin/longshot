@@ -1,0 +1,167 @@
+# Each pull request's own longshot-builder, and main's and mod-api's (docs/dev/reference/releases.md, "Pull requests'
+# and main's builds"): both platforms' program, made from the commit's tree (its builder's own plan, compile steps and
+# third-party list) by this workflow and scripts/longshot_builder.py program as the BASE branch has them, then published
+# here as the pre-release builder-<commit> for the launcher's pull request versions. A pull request runs as
+# pull_request_target, so Forgejo takes this file from the base branch and ignores the pull request's copy; its tree is
+# fetched as data into src/ and built by base/'s scripts (LONGSHOT_SOURCE_TREE): a pull request can't change the steps.
+#
+# Compiling that code runs it (build.rs, proc macros, the packager), so the build step runs as an unprivileged user with
+# an empty environment (no token, no secret), every process of that user is killed after it, and its program is read
+# back with that user's rights. pull_request_target hands the job a write token: only the steps that run base code
+# alone see it (the checkout, without keeping its credentials; the publishing by scripts/pr_builders.py, which checks
+# each json against the commit, splits each program into parts the forge's tunnel takes, publishes and prunes). The
+# builders are not signed: a pull request's is unreviewed code, which the launcher says before it builds one; it checks
+# the parts and the whole file by their SHA-256 (integrity, not trust). No cache is read or written.
+name: pr-builder
+
+on:
+  pull_request_target:
+    # (Forgejo has no ready_for_review: taking WIP: off a title is an edit)
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main, mod-api]
+
+# (write: the last step publishes builder-<commit> with the job's token; no step that runs the pull request's code sees it)
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  builder:
+    # (a draft is not built: its builder appears once it is ready for review)
+    if: github.event_name != 'pull_request_target' || !github.event.pull_request.draft
+    name: pr-builder
+    runs-on: ubuntu-latest
+    # (Ubuntu 22.04: glibc 2.35, the game's floor, which RenHDrum's link against the system's glibc keeps)
+    container: ubuntu:22.04
+    timeout-minutes: 150
+    steps:
+      - name: System packages
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/force-unsafe-io
+          for try in 1 2 3; do
+            apt-get update && apt-get install -y --no-install-recommends git ca-certificates curl xz-utils zstd python3 procps \
+              build-essential && break
+            [ "$try" = 3 ] && exit 1
+            echo "::notice::the package install failed: trying again in 20 s ($try of 3)"
+            sleep 20
+          done
+      # (the checkout, cache and artifact actions are JavaScript, and this container has no node: Node.js's own build,
+      # pinned, as the release's jobs take it)
+      - name: Node for the actions
+        env:
+          NODE_VER: v24.22.3
+          NODE_SHA256: 4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb
+        run: |
+          node_tar="$RUNNER_TEMP/node.tar.xz"
+          curl -fL --retry 5 --retry-all-errors --retry-delay 5 --proto '=https' -o "$node_tar" \
+            "https://nodejs.org/dist/$NODE_VER/node-$NODE_VER-linux-x64.tar.xz"
+          echo "$NODE_SHA256  $node_tar" | sha256sum -c --quiet -
+          tar -xJf "$node_tar" -C /usr/local --strip-components=1 "node-$NODE_VER-linux-x64/bin/node"
+          rm -f "$node_tar"
+      # (the trusted definition: the base's scripts. pull_request_target checks out the base branch; a push, the pushed
+      # commit of main or mod-api, which only maintainers push. Its credentials are not kept)
+      - name: The base's scripts
+        uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: base
+      - name: What it is
+        id: what
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          [[ $HEAD =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no head commit"; exit 1; }
+          short=${HEAD:0:8}
+          if [ -n "$PR" ]; then version="pr-$PR-$short"; ref="refs/pull/$PR/head"; else version="$REF_NAME-$short"; ref="refs/heads/$REF_NAME"; fi
+          {
+            echo "version=$version"; echo "ref=$ref"; echo "head=$HEAD"; echo "pr=$PR"
+            echo "base=$(git -C base rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+      # (the tree to build, as data: fetched anonymously by its ref, then held to the head commit; never run here)
+      - name: The source, as data
+        env:
+          REPO: ${{ github.server_url }}/${{ github.repository }}.git
+          REF: ${{ steps.what.outputs.ref }}
+          HEAD: ${{ steps.what.outputs.head }}
+        run: |
+          git init -q src
+          git -C src -c credential.helper= fetch -q --depth 1 "$REPO" "$REF"
+          [ "$(git -C src rev-parse FETCH_HEAD)" = "$HEAD" ] || { echo "::error::$REF is not $HEAD any more"; exit 1; }
+          git -C src -c advice.detachedHead=false checkout -q FETCH_HEAD
+          # (read now, before any of its code runs or the build user owns it)
+          protocol=$(sed -n 's/^pub const PROTOCOL: u32 = \([0-9]*\);/\1/p' src/builder/crates/longshot-builder/src/info.rs)
+          [[ $protocol =~ ^[0-9]+$ ]] || { echo "::error::the source names no builder PROTOCOL"; exit 1; }
+          echo "PROTOCOL=$protocol" >> "$GITHUB_ENV"
+      - name: llvm-mingw
+        run: echo "LLVM_MINGW=$(python3 -I base/scripts/longshot_builder.py llvm-mingw "$RUNNER_TEMP/llvm" --host linux)" >> "$GITHUB_ENV"
+      # (the base's `program` over src/ for each platform, as an unprivileged user with an empty environment: every step
+      # the release's build of the program takes, no last release's objects, so every third-party object is compiled
+      # from the tree)
+      - name: The programs, built by the base's steps
+        env:
+          VERSION: ${{ steps.what.outputs.version }}
+        run: |
+          useradd -m -s /bin/bash builder
+          work=/home/builder/work
+          mkdir -p "$work/dist" && chown -R builder: src "$work"
+          chmod -R a-w base
+          status=0
+          for target in linux windows; do
+            if [ $target = windows ]; then file=longshot-builder-windows-x64.exe; else file=longshot-builder-linux-x64; fi
+            runuser -u builder -- env -i HOME=/home/builder PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
+              LONGSHOT_SOURCE_TREE="$PWD/src" \
+              python3 -I base/scripts/longshot_builder.py program --target $target --version "$VERSION" \
+              --temp "$work/temp-$target" --out "$work/dist/$file" --jobs "$(nproc)" --llvm-mingw "$LLVM_MINGW" \
+              || { status=$?; break; }
+            rm -rf "$work/temp-$target"   # (each platform's work gone before the next: the runner's disk)
+          done
+          # (nothing of the pull request's code outlives its step: every process of the build user killed)
+          for _ in 1 2 3 4 5; do pkill -KILL -u builder || true; pgrep -u builder > /dev/null || break; sleep 1; done
+          if pgrep -u builder > /dev/null; then echo "::error::the build user's processes would not stop"; exit 1; fi
+          [ "$status" = 0 ] || exit "$status"
+          # (read with the build user's rights, so a link it left can't make root copy something of root's)
+          mkdir -p dist
+          for file in longshot-builder-linux-x64 longshot-builder-windows-x64.exe; do
+            runuser -u builder -- cat "$work/dist/$file" > "dist/$file"
+            if [ ! -f "dist/$file" ] || [ -L "dist/$file" ] || [ ! -s "dist/$file" ]; then echo "::error::no $file"; exit 1; fi
+          done
+      - name: builder-<platform>.json
+        env:
+          PR: ${{ steps.what.outputs.pr }}
+          RUN_ID: ${{ github.run_id }}
+          VERSION: ${{ steps.what.outputs.version }}
+          HEAD: ${{ steps.what.outputs.head }}
+          REF: ${{ steps.what.outputs.ref }}
+          BASE: ${{ steps.what.outputs.base }}
+        run: |
+          for target in linux windows; do
+            if [ $target = windows ]; then file=longshot-builder-windows-x64.exe; p=windows-x64; else file=longshot-builder-linux-x64; p=linux-x64; fi
+            LONGSHOT_SOURCE_TREE="$PWD/src" python3 -I base/scripts/longshot_builder.py describe --protocol "$PROTOCOL" \
+              "dist/$file" --target $target --version "$VERSION" --commit "$HEAD" --ref "$REF" --workflow-commit "$BASE" \
+              ${PR:+--pr "$PR"} --run-id "$RUN_ID" --out "dist/builder-$p.json"
+          done
+      # (base code alone from here: the token publishes builder-<commit>, each program in parts of at most 90 MiB, the
+      # forge's tunnel taking 100 MB a request, then prunes the old ones)
+      - name: Publish builder-<commit>
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR: ${{ steps.what.outputs.pr }}
+          VERSION: ${{ steps.what.outputs.version }}
+          HEAD: ${{ steps.what.outputs.head }}
+          REF: ${{ steps.what.outputs.ref }}
+        run: |
+          # (made here, root's, in the workspace: never a shared folder the build user could have prepared)
+          python3 -I base/scripts/pr_builders.py publish dist --out "$PWD/release" --commit "$HEAD" \
+            --version "$VERSION" --ref "$REF" ${PR:+--pr "$PR"}

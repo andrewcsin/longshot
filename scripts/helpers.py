@@ -14,7 +14,9 @@ import tarfile
 import urllib.request
 import zipfile
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# (LONGSHOT_SOURCE_TREE: another checkout these scripts work on as data, their own copy being the trusted one: the
+# pull requests' builders, .forgejo/workflows/pr-builder.yml, build a pull request's tree with main's scripts)
+ROOT = os.environ.get("LONGSHOT_SOURCE_TREE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def sha256_file(path):

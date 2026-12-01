@@ -15,6 +15,7 @@ import io
 import os
 from pathlib import Path
 import shutil
+import sys
 import subprocess
 import tempfile
 import unittest
@@ -134,6 +135,86 @@ class CargoConfig(unittest.TestCase):
         self.assertIn('[source."git+https://github.com/oxc-project/oxc?rev=%s"]\ngit = "https://github.com/oxc-project/oxc"'
                       '\nrev = "%s"\nreplace-with = "pinned"' % (c, c), text)
         self.assertEqual(lb.cargo_config("C:\\w\\crates", []).count("C:/w/crates"), 1)
+
+
+class Program(unittest.TestCase):
+    """`program`: the release's steps in the release's order, for both systems, from this checkout; the last release's
+    objects taken only when there are some (a pull request's run has none: all compiled)"""
+
+    def whats(self, steps):
+        return [w for w, _, _ in steps]
+
+    def test_linux_runs_the_release_s_steps_in_order(self):
+        steps = lb.program_steps("linux", "pr-1-0123abcd", "/t", "/o/b", 4)
+        self.assertEqual(self.whats(steps)[:5], ["the linker and sysroot", "longshot-packager",
+                                                 "tools.lock has every tool, each in Longshot's store",
+                                                 "tools.lock's archives in Longshot's store",
+                                                 "longshot-builder, before its pack"])
+        self.assertEqual(self.whats(steps)[-3:], ["the pack", "the program with its pack", "its headers"])
+        build = dict((w, a) for w, a, _ in steps)["longshot-builder, before its pack"]
+        self.assertIn("/t/link-tools/sysroot", build)
+        self.assertEqual(build[build.index("--profile") + 1], "dist")
+        third = [e for w, _, e in steps if w == "the third-party objects"][0]
+        self.assertEqual(third["LONGSHOT_THIRD_PARTY_OBJECTS"], "0", "no last release: everything compiled")
+        pack = dict((w, a) for w, a, _ in steps)["the pack"]
+        self.assertNotIn("--reuse", pack)
+        self.assertIn("pr-1-0123abcd", pack)
+        self.assertIn("third_party/renhdrum/renhdrum.so=/t/renhdrum/renhdrum.so", pack)
+        renhdrum = dict((w, a) for w, a, _ in steps)["RenHDrum"]
+        self.assertEqual(renhdrum[2], os.path.join(ROOT, "scripts", "renhdrum.py"), "the scripts' own, never the tree's")
+
+    def test_windows_compiles_for_windows_with_llvm_mingw(self):
+        steps = lb.program_steps("windows", "v1.2.3", "/t", "/o/b.exe", 4, llvm_mingw="/m")
+        self.assertNotIn("the linker and sysroot", self.whats(steps))
+        third = [e for w, _, e in steps if w == "the third-party objects"][0]
+        self.assertEqual((third["RX_TARGET"], third["LONGSHOT_MINGW"]), ("windows", "/m"))
+        args = dict((w, a) for w, a, _ in steps)
+        self.assertIn("/m", args["longshot-builder, before its pack"])
+        self.assertIn("windows-x64", args["the build tools"])
+        self.assertEqual(args["the program with its pack"][-1], "/o/b.exe")
+        self.assertIn("/m", args["liblongshot_rs.a"], "QuickJS-ng's C compiled by llvm-mingw")
+
+    def test_the_last_release_s_objects_and_pack_are_reused_when_there(self):
+        with tempfile.TemporaryDirectory() as d:
+            objects = os.path.join(d, "objects", "third_party_objects")
+            os.makedirs(objects)
+            Path(objects, "set.json").write_text("{}")
+            Path(d, "sources.pack").write_bytes(b"pack")
+            steps = lb.program_steps("linux", "nightly-1", "/t", "/o/b", 4, last=d)
+            third = [e for w, _, e in steps if w == "the third-party objects"][0]
+            self.assertEqual(third["LONGSHOT_THIRD_PARTY_OBJECTS"], objects)
+            pack = dict((w, a) for w, a, _ in steps)["the pack"]
+            self.assertEqual(pack[pack.index("--reuse") + 1], os.path.join(d, "sources.pack"))
+
+    def test_describe_names_what_the_launcher_checks(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d, "longshot-builder-linux-x64")
+            f.write_bytes(b"program")
+            c = "0123456789abcdef0123456789abcdef01234567"
+            j = lb.describe(str(f), "linux", "pr-7-01234567", c, "refs/pull/7/head", lb.builder_protocol(), 7, 99)
+            import hashlib
+            self.assertEqual(j["sha256"], hashlib.sha256(b"program").hexdigest())
+            self.assertEqual((j["commit"], j["platform"], j["program"], j["size"], j["pr"]),
+                             (c, "linux-x64", lb.PROGRAMS["linux"], 7, 7))
+            self.assertEqual(j["protocol"], 2)
+            self.assertEqual(j["built_by"]["scripts_sha256"], lb.scripts_sha256())
+            self.assertEqual(len(lb.scripts_sha256()), 64)
+            with self.assertRaises(SystemExit):
+                lb.describe(str(f), "linux", "v", "abc", "r", 2)
+
+
+class SourceTree(unittest.TestCase):
+    """LONGSHOT_SOURCE_TREE: the scripts build another checkout as data (pr-builder.yml: main's scripts, a pull
+    request's tree), every path of the tree read from it"""
+
+    def test_the_tree_is_the_one_named(self):
+        with tempfile.TemporaryDirectory() as d:
+            code = "import re, sys; sys.path.append(%r); import longshot_builder as lb; print(lb.ROOT); print(lb.RUST_DIR)" % str(ROOT / "scripts")
+            out = subprocess.run([sys.executable, "-I", "-c", code], env=dict(os.environ, LONGSHOT_SOURCE_TREE=d),
+                                 capture_output=True, text=True, check=True).stdout.split()
+            self.assertEqual(out, [d, os.path.join(d, "builder")])
+            steps = dict((w, a) for w, a, _ in lb.program_steps("linux", "v", "/t", "/o", 1))
+            self.assertIn(str(ROOT), steps["the build tools"], "without it, the scripts' own checkout")
 
 if __name__ == "__main__":
     unittest.main()

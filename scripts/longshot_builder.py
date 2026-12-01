@@ -580,7 +580,8 @@ def cmd_program(a):
     for what, argv, extra in program_steps(target, a.version, temp, out, a.jobs or os.cpu_count() or 1, a.last,
                                            llvm_mingw):
         print("longshot_builder: program: %s" % what, flush=True)
-        code = subprocess.run(argv, env=dict(os.environ, **extra)).returncode
+        # (in the tree built: the packager's commands find its tools.lock from there, as from a checkout's root)
+        code = subprocess.run(argv, env=dict(os.environ, **extra), cwd=ROOT).returncode
         if code:
             fail("program: %s failed (exit status %d)" % (what, code))
     return 0

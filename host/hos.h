@@ -200,6 +200,7 @@ void hos_thread_set_name(HosThread *t, const char *name);
 void hos_thread_pin(void *h, const char *name);   /* HOS_PIN: host CPU affinity by thread name */
 int hos_game_cores(void);   /* totk_cores.c: HOS_GAME_CORES, or 0 */
 const char *hos_thread_name(HosThread *t);
+void hos_thread_name_copy(HosThread *t, char *out, size_t cap);
 int hos_thread_serial(const HosThread *t);   /* one of the frame's serial threads (game thread, Presentation Thread) */
 int64_t hos_spin_ns(void);   /* the calling thread's spin before a wait sleeps, ns (HOS_SPIN_US, HOS_SPIN_OTHER_US) */
 void hos_thread_affinity(HosThread *t, int ideal, uint64_t mask);
@@ -255,5 +256,6 @@ uint32_t movie_reader_codec(MovieReader *r);   /* the stream's FourCC: 'VP90', '
 /* ---- time */
 uint64_t hos_ticks(void);
 void hos_sleep_ns(int64_t ns);
+void hos_sleep_thread_cleanup(void);   /* (close this thread's high-resolution sleep timer, if it made one) */
 int64_t hos_now_ns(void);
 #endif

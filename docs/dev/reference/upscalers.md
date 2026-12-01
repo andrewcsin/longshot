@@ -192,8 +192,8 @@ The chain starts a new history (`reset`) in the same frame when any of these hol
   about 65 degrees or a jump of about 8 metres along the view is. That frame has no motion either, so every user of
   the motion starts again together: the engines and DLSS 5 (`f.reset`), DLSS Frame Generation through NGX (`f.reset`)
   and through Streamline (the motion), and FSR 3.1's frame interpolation, whose own inputs (`vk_fsr3_inputs.cpp`) ask
-  the same test. The log says `vk: upscaler: a camera cut at frame N`; `RX_VK_DLSS_CUT=0` turns the test off for an
-  A/B;
+  the same test. The log says `vk: upscaler: a camera cut at frame N (K so far)` for the first 20 cuts of a run, then
+  for every 100th (a cut is counted every time, logged or not); `RX_VK_DLSS_CUT=0` turns the test off for an A/B;
 - a different engine draws (the previous engine is released);
 - the engine made its feature or context again (`prepare` returned 2);
 - the scene's format, the PsychoV35 route, or DLAA's before/after-bloom position changed. A change of position

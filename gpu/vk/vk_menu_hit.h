@@ -25,17 +25,17 @@ inline void to_image(int x, int y, int win_w, int win_h, int img_w, int img_h, i
     *ix = win_w > 0 ? (int)((long long)x * img_w / win_w) : x;
     *iy = win_h > 0 ? (int)((long long)y * img_h / win_h) : y;
 }
-/// The menu's column in a window image w x h pixels: as wide as a 16:9 screen of its height, in the middle (a window of 16:9
-/// or narrower: the whole of it). draw_menu lays its pages out from x 0 in a column w wide and moves what it drew over by
-/// ox, the hosted page's controls (UI, vk_ui.cpp) with them. The one transform of the menu's picture, for drawing and for the
-/// mouse alike: a cursor tested against what the menu drew goes through to_column
+/// The menu's column in a window image w x h pixels: the whole window (its card is in it, game/crates/ui
+/// menu_layout.rs, on every shape, 21:9 too), so ox is 0. draw_menu lays its pages out from x 0 in a column w wide and
+/// moves what it drew over by ox, the hosted page's controls (UI, vk_ui.cpp) with them. The one transform of the menu's
+/// picture, for drawing and for the mouse alike: a cursor tested against what the menu drew goes through to_column
 struct Column {
     float ox = 0, w = 0;
 };
 inline Column column_of(float w, float h) {
     Column c;
-    c.w = std::min(w, std::floor(h * 16.0f / 9.0f + 0.5f));
-    c.ox = std::floor((w - c.w) * 0.5f);
+    (void)h;
+    c.w = w, c.ox = 0;
     return c;
 }
 /// The cursor (x, y in a window win_w x win_h pixels) in the menu column's pixels of an image img_w x img_h: to_image, then

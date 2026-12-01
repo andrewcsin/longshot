@@ -3,9 +3,11 @@
 //! painted into a draw list through the [`Atlas`], the editor of a `TextInput` ([`Editor`], over parley's
 //! `PlainEditor`: the keys, the IME's composition, the caret and the selection), and the main thread's [`Measurer`].
 //!
-//! **Fonts.** Libertinus Sans (regular and bold, `third_party/fonts/libertinus`) is built in and first. A font the host
-//! adds ([`Fonts::add`]: the game's menu font, a system font) joins the family list after it, so a letter Libertinus
-//! lacks is looked up in the next. The system's fonts for CJK, Arabic and Hebrew ([`Fonts::add_system_fallbacks`],
+//! **Fonts.** Atkinson Hyperlegible Next (regular and bold, `third_party/fonts/atkinson-hyperlegible-next`, the
+//! Launcher's body font) is built in and first, Libertinus Sans (regular and bold, `third_party/fonts/libertinus`) built
+//! in after it for the letters it lacks. A font the host adds ([`Fonts::add`]: the game's menu font, a system font)
+//! joins the family list after them, so a letter neither has is looked
+//! up in the next. The system's fonts for CJK, Arabic and Hebrew ([`Fonts::add_system_fallbacks`],
 //! the paths `gpu/vk/vk_paint.cpp`'s `kScriptFonts` reads and a few more) are read once, the first time a text needs
 //! them, and set as fontique's fallbacks for their scripts too.
 //!
@@ -24,6 +26,12 @@ use parley::{
 use crate::atlas::Atlas;
 use crate::draw::{DrawList, Quad, Texture, quad};
 
+/// Atkinson Hyperlegible Next, regular: the body font.
+const ATKINSON: &[u8] =
+    include_bytes!("../../../../third_party/fonts/atkinson-hyperlegible-next/AtkinsonHyperlegibleNext-Regular.ttf");
+/// Atkinson Hyperlegible Next, bold.
+const ATKINSON_BOLD: &[u8] =
+    include_bytes!("../../../../third_party/fonts/atkinson-hyperlegible-next/AtkinsonHyperlegibleNext-Bold.ttf");
 /// Libertinus Sans, regular.
 const LIBERTINUS: &[u8] = include_bytes!("../../../../third_party/fonts/libertinus/LibertinusSans-Regular.ttf");
 /// Libertinus Sans, bold.
@@ -107,7 +115,13 @@ pub struct Fonts {
     system_read: bool,
     /// They may be read when a text needs them.
     system_auto: bool,
+    /// The density of the root whose texts are laid out now: below 1, a text is kept readable ([`LEGIBLE_PX`]).
+    density: f32,
 }
+
+/// The least size a root's density takes a text down to, pixels (a text smaller than it at density 1 stays as it is
+/// there): its box wraps it, cuts it or scrolls instead.
+pub const LEGIBLE_PX: f32 = 11.0;
 
 impl std::fmt::Debug for Fonts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -122,7 +136,7 @@ impl Default for Fonts {
 }
 
 impl Fonts {
-    /// Libertinus Sans alone, the system's fonts read when a text first needs them.
+    /// Atkinson Hyperlegible Next, then Libertinus Sans, the system's fonts read when a text first needs them.
     #[must_use]
     pub fn new() -> Self {
         let collection = Collection::new(CollectionOptions { shared: false, system_fonts: false });
@@ -133,7 +147,10 @@ impl Fonts {
             stack: FontFamily::List(Cow::Owned(Vec::new())),
             system_read: false,
             system_auto: true,
+            density: 1.0,
         };
+        f.register(Blob::new(Arc::new(ATKINSON)));
+        f.register(Blob::new(Arc::new(ATKINSON_BOLD)));
         f.register(Blob::new(Arc::new(LIBERTINUS)));
         f.register(Blob::new(Arc::new(LIBERTINUS_BOLD)));
         f
@@ -143,6 +160,16 @@ impl Fonts {
     /// [`Fonts::add_system_fallbacks`] reads them: the tests keep to the built-in font this way.
     pub fn set_system_auto(&mut self, on: bool) {
         self.system_auto = on;
+    }
+
+    /// The density of the root whose texts are laid out next (1: as their styles say).
+    pub fn set_density(&mut self, density: f32) {
+        self.density = if density.is_finite() && density > 0.0 { density } else { 1.0 };
+    }
+
+    /// `size` (virtual px) as it is shaped at `scale`: no smaller than [`LEGIBLE_PX`] for the density's sake.
+    fn legible(&self, size: f32, scale: f32) -> f32 {
+        if self.density >= 1.0 { size } else { size.max((size / self.density).min(LEGIBLE_PX / scale)) }
     }
 
     /// The family names, in the order they are tried.
@@ -303,6 +330,7 @@ fn alignment(a: TextAlign) -> Alignment {
 /// `text` shaped with `style` at `scale`: parley's layout, not broken into lines yet.
 fn shape(fonts: &mut Fonts, text: &str, style: &TextStyle, scale: f32) -> Layout<()> {
     fonts.for_text(text);
+    let style = &TextStyle { size: fonts.legible(style.size, scale), ..style.clone() };
     let p = props(fonts, style);
     let Fonts { fcx, lcx, .. } = fonts;
     let mut b = lcx.ranged_builder(fcx, text, scale, true);
@@ -460,6 +488,9 @@ impl TextLayout {
     fn align_width(&self) -> f32 {
         match self.broken {
             Some(Some(w)) if self.style.wrap => w,
+            // (a line cut with an ellipsis is as wide as what is kept and the ellipsis, not its whole text: centred
+            //  or at the end, it stays in its box)
+            _ if !self.cuts.is_empty() => self.size.0,
             _ => self.layout.width(),
         }
     }
@@ -656,6 +687,7 @@ impl Editor {
     pub fn new(fonts: &mut Fonts, text: &str, style: &TextStyle, scale: f32) -> Self {
         let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
         fonts.for_text(text);
+        let style = &TextStyle { size: fonts.legible(style.size, scale), ..style.clone() };
         let mut editor = PlainEditor::new(style.size);
         editor.set_scale(scale);
         editor.set_quantize(true);
@@ -1011,9 +1043,9 @@ mod tests {
     }
 
     #[test]
-    fn libertinus_is_built_in_and_a_layout_has_a_stable_size() {
+    fn atkinson_then_libertinus_are_built_in_and_a_layout_has_a_stable_size() {
         let mut f = fonts();
-        assert_eq!(f.families(), ["Libertinus Sans"]);
+        assert_eq!(f.families(), ["Atkinson Hyperlegible Next", "Libertinus Sans"]);
         let a = layout(&mut f, "Hello, Hyrule", &style(), 1.0);
         let b = layout(&mut f, "Hello, Hyrule", &style(), 2.0);
         let (w, h) = a.size();
@@ -1022,6 +1054,53 @@ mod tests {
         let (w2, h2) = b.size();
         assert!((w - w2).abs() < 2.0 && (h - h2).abs() < 1.0, "the same in virtual px at any scale");
         assert!(a.baseline() > 10.0 && a.baseline() < h);
+    }
+
+    /// The family names of a layout's glyph runs, and whether any glyph is the missing glyph (id 0).
+    fn run_families(l: &TextLayout) -> (Vec<String>, bool) {
+        let (mut names, mut missing) = (Vec::new(), false);
+        for line in l.layout.lines() {
+            for item in line.items() {
+                if let PositionedLayoutItem::GlyphRun(g) = item {
+                    let font = g.run().font();
+                    let name = skrifa::FontRef::from_index(font.data.data(), font.index)
+                        .ok()
+                        .and_then(|r| {
+                            use skrifa::MetadataProvider as _;
+                            r.localized_strings(skrifa::string::StringId::FAMILY_NAME).english_or_first()
+                        })
+                        .map(|s| s.chars().collect::<String>())
+                        .unwrap_or_default();
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                    missing |= g.glyphs().any(|gl| gl.id == 0);
+                }
+            }
+        }
+        (names, missing)
+    }
+
+    #[test]
+    fn atkinson_is_the_body_font_and_letters_it_lacks_fall_back() {
+        let mut f = fonts();
+        let (latin, missing) = run_families(&layout(&mut f, "Tune volume", &style(), 1.0));
+        assert_eq!(latin, ["Atkinson Hyperlegible Next"]);
+        assert!(!missing);
+        let (bold, _) = run_families(&layout(&mut f, "Tune", &TextStyle { weight: 700.0, ..style() }, 1.0));
+        assert_eq!(bold, ["Atkinson Hyperlegible Next"], "its own bold");
+        // Cyrillic (the Russian strings): Atkinson has none, Libertinus has it
+        let (cyr, missing) = run_families(&layout(&mut f, "Громкость", &style(), 1.0));
+        assert_eq!(cyr, ["Libertinus Sans"]);
+        assert!(!missing);
+        // CJK: neither has it; the system's CJK font shapes it where the system has one
+        f.add_system_fallbacks();
+        let has_cjk = SYSTEM_FONTS[0].1.iter().copied().filter_map(expand).any(|p| std::path::Path::new(&p).exists());
+        let (cjk, missing) = run_families(&layout(&mut f, "音量", &style(), 1.0));
+        if has_cjk {
+            assert!(!missing, "CJK shaped by the system's font: {cjk:?}");
+            assert!(!cjk.iter().any(|n| n == "Atkinson Hyperlegible Next" || n == "Libertinus Sans"), "{cjk:?}");
+        }
     }
 
     #[test]
@@ -1081,6 +1160,26 @@ mod tests {
         assert!(out.quads.len() < full.quads.len());
         let bottom = out.quads.iter().map(|q| q.rect[3]).fold(0.0, f32::max);
         assert!(bottom <= l.size().1 + 6.0, "nothing past the second line");
+    }
+
+    #[test]
+    fn a_cut_line_centred_stays_inside_its_box() {
+        // (a Choice's long value: one line, no wrap, centred, cut with an ellipsis: drawn inside its box, not from
+        //  left of it as its whole text centred would be)
+        let mut f = fonts();
+        let mut atlas = Atlas::new();
+        let st = TextStyle { wrap: false, max_lines: Some(1), align: TextAlign::Center, ..style() };
+        let mut l =
+            layout(&mut f, "Ryzen HD Audio Controller Digital Stereo (IEC958) output of the long kind", &st, 1.0);
+        l.break_lines(Some(120.0));
+        assert!(l.size().0 <= 120.5);
+        let mut out = DrawList::new();
+        paint(&l, [100.0, 0.0], 120.0, [1.0; 4], 0, &mut atlas, &mut out);
+        assert!(!out.quads.is_empty());
+        let left = out.quads.iter().map(|q| q.rect[0]).fold(f32::INFINITY, f32::min);
+        let right = out.quads.iter().map(|q| q.rect[2]).fold(0.0, f32::max);
+        assert!(left >= 99.0, "starts inside the box: {left}");
+        assert!(right <= 221.0, "ends inside the box: {right}");
     }
 
     #[test]

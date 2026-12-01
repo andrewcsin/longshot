@@ -114,6 +114,10 @@ public:
     /// dithered (shaders/paint_gradient.frag), any blur the same cost, no bands. colour is sRGB-encoded, straight alpha
     void AddShadow(const Vec2* pts, int n, Vec2 centre, Vec2 half_size, const float radii[4], float sigma,
                    const float colour[4]);
+    /// The same shadow in the ring between two outlines of n points each, in order, that pair up (hole inside outer):
+    /// none of it under the hole
+    void AddShadowAround(const Vec2* hole, const Vec2* outer, int n, Vec2 centre, Vec2 half_size, const float radii[4],
+                         float sigma, const float colour[4]);
     void AddQuadFilled(Vec2 a, Vec2 b, Vec2 c, Vec2 d, Col col);
     void AddCircle(Vec2 m, float r, Col col, int segments = 0, float thickness = 1.0f);
     void AddCircleFilled(Vec2 m, float r, Col col, int segments = 0);

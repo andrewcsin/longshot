@@ -2,9 +2,9 @@
 // changes? and its countdown, from its status), and the menu's asking (a row's `confirm`, a binding another control
 // uses: Rebind or Cancel).
 
-import { Box, Scroll, Text } from "longshot/ui";
+import { Text } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
-import { Button, Row, Section } from "longshot/ui/kit";
+import { Button, Page, PageBody, Row, Section } from "longshot/ui/kit";
 import * as host from "longshot/settings-host";
 import type { SettingsHostStatus } from "longshot/settings-host";
 import { t } from "longshot/i18n";
@@ -13,27 +13,17 @@ import type { Asking } from "./view.ts";
 import { settle, st } from "./shared.ts";
 import type { Go } from "./shared.ts";
 
-/** The page's root: the hosted body whole. */
-export function Page({ children }: { children?: UiNode }) {
-  return <Box style={st.page}>{children}</Box>;
-}
-
-/** What scrolls in the page: its rows, down. */
-export function Body({ children }: { children?: UiNode }) {
-  return <Scroll style={st.fill}><Box style={st.rows}>{children}</Box></Scroll>;
-}
-
 /** A question in the page's stead: its title, its text, a line under it, and its two buttons. */
 function Question({ title, text, hint, children }: { title: string; text: string; hint?: string; children?: UiNode }) {
   return (
     <Page>
-      <Body>
-        <Section title={title}>
+      <PageBody>
+        <Section title={title} collapsible={false}>
           <Text>{text}</Text>
           {hint ? <Text style={st.muted}>{hint}</Text> : null}
           <Row>{children}</Row>
         </Section>
-      </Body>
+      </PageBody>
     </Page>
   );
 }

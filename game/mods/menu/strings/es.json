@@ -167,7 +167,6 @@
  "Discord status": "Estado de Discord",
  "Display Hz": "Hz de la pantalla",
  "Docked": "Modo TV",
- "Done": "Listo",
  "Down": "Abajo",
  "Dynamic resolution": "Resolución dinámica",
  "Each frame is shown at once: the least delay, and it can tear. Where the driver cannot, as Auto.": "Cada fotograma se muestra al instante: el menor retraso, y puede haber tearing. Donde el controlador no puede, como Auto.",
@@ -603,8 +602,6 @@
  "Tree shadow smoothing bound": "Límite del suavizado de sombras de árboles",
  "Triangle": "Triángulo",
  "Tritan (blue-yellow)": "Tritán (azul-amarillo)",
- "Tune": "Ajustar",
- "Tune it over the game: the menu closes, this row stays at the screen's bottom.": "Ajústalo sobre el juego: el menú se cierra y esta fila se queda en la parte inferior de la pantalla.",
  "Turns the motion aim's left and right around.": "Invierte izquierda y derecha en la mira por movimiento.",
  "Turns the motion aim's up and down around.": "Invierte arriba y abajo en la mira por movimiento.",
  "Twice as fast.": "El doble de rápido.",
@@ -642,7 +639,7 @@
  "Whether the controller plays the game while another window has the focus.": "Si el mando controla el juego mientras otra ventana tiene el foco.",
  "Which face button is which. Binding one yourself on the Controls page makes it Custom.": "Qué botón frontal es cada uno. Asignar uno tú mismo en la página Controles lo cambia a Personalizado.",
  "Which graphics card the game runs on. Applies after a restart.": "En qué tarjeta gráfica se ejecuta el juego. Se aplica tras reiniciar.",
- "Which key switches between the full menu and the compact bar (or opens directly to the compact bar when held with the menu shortcut).": "Qué tecla alterna entre el menú completo y la barra compacta (o abre directamente la barra compacta si se mantiene pulsada con el atajo del menú).",
+ "Which key makes the menu compact, and full again. On a controller, Y does.": "Qué tecla hace el menú compacto y de nuevo completo. En un mando, Y.",
  "Which keys open and close this menu. F1 always does; F1 only leaves Insert free for an overlay. With Esc, Esc opens it too, as a PC game's pause menu (open, Esc still goes back a page or closes it).": "Qué teclas abren y cierran este menú. F1 siempre lo hace; Solo F1 deja Insert libre para un overlay. Con Esc, Esc también lo abre, como el menú de pausa de un juego de PC (con el menú abierto, Esc sigue volviendo una página atrás o cerrándolo).",
  "Which lines the FPS counter's Dev level shows, and whether the version and hardware show at every level.": "Qué líneas muestra el nivel Dev del contador de FPS, y si la versión y el hardware aparecen en todos los niveles.",
  "Which of NVIDIA's DLSS networks draws the picture.": "Qué red DLSS de NVIDIA dibuja la imagen.",
@@ -661,5 +658,7 @@
  "Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.": "El tamaño de tu pantalla: el HUD y el texto píxel a píxel, nada que escalar a la ventana.",
  "Z-targeting": "Fijación Z",
  "the game folder": "la carpeta del juego",
- "your home folder": "tu carpeta personal"
+ "your home folder": "tu carpeta personal",
+ "Controller": "Mando",
+ "Cheats": "Trucos"
 }

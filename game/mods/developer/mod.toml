@@ -18,7 +18,7 @@ help = "Works with Debug tools off. Turning it off skips supported autosaves. Yo
 store = "options"
 presetExempt = true
 abi = ["renderer", "host"]
-place = { tab = "debug" }
+place = { tab = "cheats" }
 
 [[settings]]
 id = "frame_pacing"

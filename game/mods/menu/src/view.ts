@@ -226,8 +226,11 @@ export interface Asking {
 /** What is shown: a tab of the strip, a page a link opened (from that tab), a question in the page's stead. */
 export interface View {
   readonly tab: number;
-  readonly page: { readonly id: string; readonly label: string } | null;
+  /** The page a link opened, and the page that link was on (Back goes there; none: the tab). */
+  readonly page: { readonly id: string; readonly label: string; readonly parent?: View["page"] } | null;
   readonly asking: Asking | null;
+  /** How many times the tab was chosen again while shown (the Mods tab's slot's epoch: its filler back to its top). */
+  readonly again?: number;
   /** The page Back left (its link takes the focus again), null none. */
   readonly came?: string | null;
 }
@@ -250,6 +253,16 @@ export function valuesOf(d: SettingsHostDecl, most: number, now?: number): numbe
       out.push(v);
   }
   return out;
+}
+
+/** The limits whose "no limit" (their last value: Uncapped) is shown first; their values and ids stay as they are. */
+export const NO_LIMIT_FIRST: ReadonlySet<string> = new Set(["frame_rate_cap"]);
+
+/** A choice's values in the order shown: a limit's "no limit" first (NO_LIMIT_FIRST), the rest as declared. */
+export function shownOrder<T>(d: SettingsHostDecl, values: readonly T[]): T[] {
+  if (!NO_LIMIT_FIRST.has(d.key) || values.length < 2)
+    return [...values];
+  return [values[values.length - 1]!, ...values.slice(0, -1)];
 }
 
 /** A row's question, its yes doing `then`; `tr` puts the menu's own words in its language. */

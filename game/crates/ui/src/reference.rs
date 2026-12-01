@@ -233,7 +233,14 @@ fn quad_color(q: &Quad, p: [f32; 2], tex: Option<(&Tex, bool)>) -> [f32; 4] {
                 q.radii[2]
             };
             let a = if q.blur > 0.25 {
-                shadow(q.rect, p, q.blur, corner)
+                // (cut out under its box, a pixel in from its edge)
+                let hole = q.uv;
+                let under = if hole[2] > hole[0] && hole[3] > hole[1] {
+                    coverage(sd_round_rect(p, hole, q.radii) + 1.0)
+                } else {
+                    0.0
+                };
+                shadow(q.rect, p, q.blur, corner) * (1.0 - under)
             } else {
                 coverage(sd_round_rect(p, q.rect, q.radii))
             };

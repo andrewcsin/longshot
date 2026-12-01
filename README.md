@@ -117,7 +117,7 @@ are Longshot's.
 
 It includes code from Eden and suyu, which are under the GPL too. Third-party parts under other licenses that
 work with the GPL (Sirit, the Vulkan Memory Allocator, SDL, Opus, stb_truetype, zstd, shaderc with glslang and SPIRV-Tools,
-the Libertinus fonts and zbic) keep their own notices in their folders; TOTKPort's notice for the parts after a64-kit (host/, builder/rt) is
+the Atkinson Hyperlegible Next and Libertinus fonts and zbic) keep their own notices in their folders; TOTKPort's notice for the parts after a64-kit (host/, builder/rt) is
 host/NOTICE.TOTKPort.md.
 
 Longshot is an unofficial fan project, not affiliated with or endorsed by Nintendo. The Legend of Zelda and Ocarina of

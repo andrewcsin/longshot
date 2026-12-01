@@ -166,7 +166,6 @@
  "Discord status": "Статус Discord",
  "Display Hz": "Гц экрана",
  "Docked": "Режим ТВ",
- "Done": "Готово",
  "Down": "Вниз",
  "Dynamic resolution": "Динамическое разрешение",
  "Each frame is shown at once: the least delay, and it can tear. Where the driver cannot, as Auto.": "Каждый кадр показывается сразу: наименьшая задержка, но возможны разрывы. Где драйвер этого не умеет, как «Авто».",
@@ -606,8 +605,6 @@
  "Tree shadow smoothing bound": "Предел сглаживания теней деревьев",
  "Triangle": "Треугольник",
  "Tritan (blue-yellow)": "Тритан (синий-жёлтый)",
- "Tune": "Настроить",
- "Tune it over the game: the menu closes, this row stays at the screen's bottom.": "Настройка поверх игры: меню закрывается, эта строка остаётся внизу экрана.",
  "Turns the motion aim's left and right around.": "Меняет местами лево и право при прицеливании движением.",
  "Turns the motion aim's up and down around.": "Меняет местами верх и низ при прицеливании движением.",
  "Twice as fast.": "В два раза быстрее.",
@@ -646,7 +643,7 @@
  "Whether the controller plays the game while another window has the focus.": "Управляет ли контроллер игрой, когда в фокусе другое окно.",
  "Which face button is which. Binding one yourself on the Controls page makes it Custom.": "Какая лицевая кнопка где. Своё назначение на странице «Управление» переключает на «Свой».",
  "Which graphics card the game runs on. Applies after a restart.": "На какой видеокарте работает игра. Применяется после перезапуска.",
- "Which key switches between the full menu and the compact bar (or opens directly to the compact bar when held with the menu shortcut).": "Какая клавиша переключает между полным меню и компактной панелью (или, если удерживать её вместе с клавишей меню, сразу открывает компактную панель).",
+ "Which key makes the menu compact, and full again. On a controller, Y does.": "Какая клавиша делает меню компактным и снова полным. На контроллере это Y.",
  "Which keys open and close this menu. F1 always does; F1 only leaves Insert free for an overlay. With Esc, Esc opens it too, as a PC game's pause menu (open, Esc still goes back a page or closes it).": "Какие клавиши открывают и закрывают это меню. F1 работает всегда; «Только F1» оставляет Insert свободным для оверлея. С Esc меню открывает и Esc, как меню паузы в игре для ПК (в открытом меню Esc по-прежнему возвращает на страницу назад или закрывает его).",
  "Which lines the FPS counter's Dev level shows, and whether the version and hardware show at every level.": "Какие строки показывает уровень Dev счётчика FPS и видны ли версия и оборудование на каждом уровне.",
  "Which of NVIDIA's DLSS networks draws the picture.": "Какая из нейросетей DLSS от NVIDIA рисует изображение.",
@@ -666,5 +663,7 @@
  "Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.": "Собственный размер экрана: HUD и текст пиксель в пиксель, масштабировать под окно нечего.",
  "Z-targeting": "Z-наведение",
  "the game folder": "папке игры",
- "your home folder": "домашней папке"
+ "your home folder": "домашней папке",
+ "Controller": "Контроллер",
+ "Cheats": "Читы"
 }

@@ -3,16 +3,15 @@
 
 import { Choice, Keybind, Slider, Text, TextInput, memo } from "longshot/ui";
 import type { StyleRef, UiNode } from "longshot/ui";
-import { Button, Column, Field, Progress, Row, Section, Toggle } from "longshot/ui/kit";
+import { Button, Checkbox, Column, Field, Link, Progress, Row, Section, Toggle } from "longshot/ui/kit";
 import * as host from "longshot/settings-host";
 import type { SettingsHostDecl, SettingsHostRow, SettingsHostStatus } from "longshot/settings-host";
 import { keptRow, useRow } from "longshot/settings-host/store";
 import { t } from "longshot/i18n";
-import { BIND, CHOICES, RECORDING_ROWS, askingOf, bindValue, helpOf, micTexts, pageLines, rowState, swapOf,
+import { BIND, CHOICES, RECORDING_ROWS, askingOf, shownOrder, bindValue, helpOf, micTexts, pageLines, rowState, swapOf,
   valuesOf } from "./view.ts";
 import { set, settle, st, textsOf } from "./shared.ts";
 import type { Go } from "./shared.ts";
-import { tune } from "./tune.tsx";
 
 /** A binding's Toggle cell's help, by its key (English, the strings' keys): Sprint's says what its toggle does. */
 const TOGGLE_HELP: Readonly<Record<string, string>> = {
@@ -29,25 +28,19 @@ interface RowProps {
   readonly came?: string | null;
   /** Its Field's style. */
   readonly style?: StyleRef;
-  /** A button after its input, in the Field's control. */
-  readonly after?: UiNode;
+  /** A binding's page: its keys' row (the Keyboard page) or its gamepad's (the Controller page). */
+  readonly bind?: "keys" | "pad";
 }
 
 /** A press of the row: asked first when it has a question. */
-function press(d: SettingsHostDecl, go: Go) {
+export function press(d: SettingsHostDecl, go: Go) {
   if (d.confirm)
     go({ kind: "ask", asking: askingOf(d, { kind: "press" }, t) });
   else
     settle(d.key, host.press(d.key));
 }
 
-/** An input with a button after it, the pair filling its Field's control (the input the room the button leaves); the
- *  input alone when there is none. */
-function Beside({ after, children }: { after?: UiNode; children?: UiNode }) {
-  return after ? <Row>{children}{after}</Row> : <>{children}</>;
-}
-
-function ChoiceRow({ d, s, style, after }: RowProps) {
+function ChoiceRow({ d, s, style }: RowProps) {
   const values = valuesOf(d, CHOICES, s.value);
   const help = helpOf(d, s);
   const disabled = s.fixed || s.locked !== "";
@@ -61,26 +54,27 @@ function ChoiceRow({ d, s, style, after }: RowProps) {
       </Field>
     );
   }
-  const index = Math.max(values.indexOf(s.value), 0);
+  const shown = shownOrder(d, values);   // (a limit's "no limit" first)
+  const index = Math.max(shown.indexOf(s.value), 0);
   return (
     <Field label={d.label} style={style}>
-      <Beside after={after}>
-        <Choice style={after ? st.grow : undefined} label={d.label} focusKey={d.key} help={help} disabled={disabled}
-          options={textsOf(d, values)} value={index} onReset={() => set(d, d.default)}
-          onChange={(i) => { const v = values[i]; if (v !== undefined) set(d, v); }} />
-      </Beside>
+      <Choice label={d.label} focusKey={d.key} help={help} disabled={disabled}
+        options={shownOrder(d, textsOf(d, values))} value={index} onReset={() => set(d, d.default)}
+        onChange={(i) => { const v = shown[i]; if (v !== undefined) set(d, v); }} />
     </Field>
   );
 }
 
-/** A control's inputs on a line: its name, its gamepad's two as choices of the renderer's inputs, its two keys as
- *  Keybinds, its toggle, and Reset (its defaults back, asked first), off while they are its defaults. */
-function BindingRow({ d, s, go }: RowProps) {
+/** A binding's row on the Keyboard or the Controller page (`bind`): its name, then in the one control width its two
+ *  keys (Keybinds: a press listens for the next key, Delete puts its default back) or its gamepad's two inputs (choices
+ *  of the renderer's inputs), and Reset (its defaults back, asked first), off while they are its defaults; a binding
+ *  with a toggle has it as a checkbox row under it. An input another control uses is asked first (Rebind or Cancel). */
+function BindingRow({ d, s, go, bind }: RowProps) {
   const b = host.binding(d.key);
   if (!b)
     return null;
   const disabled = s.fixed || s.locked !== "";
-  const bind = (slot: number, input: number | string | null) => {
+  const set = (slot: number, input: number | string | null) => {
     const question = host.bindQuestion(d.key, slot, input);
     if (question) {
       go({ kind: "ask", asking: swapOf(d, question, slot, input, t) });
@@ -89,27 +83,40 @@ function BindingRow({ d, s, go }: RowProps) {
   };
   const onText = b.toggle === null ? "" : host.texts(d.key, [bindValue(BIND.toggle, 1)])[0] ?? "";
   const names = b.inputs.map((x) => x.name);
+  const reset = () => press(d, go);
+  const inputs = bind === "pad"
+    ? (b.pad ? BIND.pad.map((slot, k) => (
+      <Choice key={`pad${slot}`} style={st.bindInput} label={d.label} focusKey={`${d.key}:pad${slot}`}
+        disabled={disabled} options={names} value={Math.max(names.indexOf(b.pad?.[k] ?? ""), 0)} onReset={reset}
+        onChange={(i) => { const x = b.inputs[i]; if (x) set(slot, x.code); }} />
+    )) : null)
+    : BIND.keys.map((slot, k) => (
+      <Keybind key={`key${slot}`} style={st.bindInput} label={d.label} focusKey={`${d.key}:key${slot}`}
+        disabled={disabled} value={b.keys[k] ?? ""} onReset={reset}
+        onChange={(name) => set(slot, name === "" ? null : name)} />
+    ));
+  if (!inputs)
+    return null;
   return (
-    <Row>
-      <Text style={st.bindLabel}>{d.label}</Text>
-      {b.pad ? BIND.pad.map((slot, k) => (
-        <Choice key={`pad${slot}`} style={st.bindInput} label={d.label} focusKey={`${d.key}:pad${slot}`} disabled={disabled} options={names}
-          value={Math.max(names.indexOf(b.pad?.[k] ?? ""), 0)}
-          onChange={(i) => { const x = b.inputs[i]; if (x) bind(slot, x.code); }} />
-      )) : null}
-      {BIND.keys.map((slot, k) => (
-        <Keybind key={`key${slot}`} style={st.bindInput} label={d.label} focusKey={`${d.key}:key${slot}`} disabled={disabled}
-          value={b.keys[k] ?? ""} onChange={(name) => bind(slot, name === "" ? null : name)} />
-      ))}
+    <>
+      <Field label={d.label}>
+        <Row gap="$space.2">
+          {inputs}
+          {/* (beside the keys, Reset; beside the gamepad's choices none: their Left and Right change them, so a button
+              there is reached by the pointer alone. Delete on an input resets the control, as the page's hint says) */}
+          {bind === "pad" ? null : (
+            <Button label={d.label} focusKey={`${d.key}:reset`} disabled={b.isDefault} onPress={reset}>
+              {d.verb || t("Reset")}
+            </Button>
+          )}
+        </Row>
+      </Field>
       {b.toggle !== null ? (
-        <Toggle label={d.label} focusKey={`${d.key}:toggle`} disabled={disabled} value={b.toggle === onText}
-          help={TOGGLE_HELP[d.key] ? t(TOGGLE_HELP[d.key]) : undefined}
-          onChange={(on) => bind(BIND.toggle, on ? 1 : 0)} />
+        <Checkbox label={`${d.label}: ${t("Toggle")}`} focusKey={`${d.key}:toggle`} disabled={disabled}
+          value={b.toggle === onText} help={TOGGLE_HELP[d.key] ? t(TOGGLE_HELP[d.key]) : undefined}
+          onChange={(on) => set(BIND.toggle, on ? 1 : 0)} />
       ) : null}
-      <Button label={d.label} focusKey={`${d.key}:reset`} disabled={b.isDefault} onPress={() => press(d, go)}>
-        {d.verb || "Reset"}
-      </Button>
-    </Row>
+    </>
   );
 }
 
@@ -129,10 +136,13 @@ function SettingLineOf(props: RowProps): UiNode {
         }} />;
     case "choice":
       if (d.verb) {
-        // (a choice a press acts on: the button beside it)
+        // (a choice a press acts on: its verb a row of its own under it)
         return (
-          <ChoiceRow {...props} after={
-            <Button label={d.label} focusKey={`${d.key}:press`} onPress={() => press(d, go)}>{d.verb}</Button>} />
+          <>
+            <ChoiceRow {...props} />
+            {/* (its verb a row of its own: Up and Down reach it, as every row; beside the Choice, Left and Right change the value) */}
+            <Link label={d.verb} focusKey={`${d.key}:press`} onPress={() => press(d, go)} />
+          </>
         );
       }
       return <ChoiceRow {...props} />;
@@ -144,30 +154,41 @@ function SettingLineOf(props: RowProps): UiNode {
         return <ChoiceRow {...props} />;
       return (
         <Field label={d.label}>
-          <Row>
-            <Slider style={st.grow} label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value}
-              min={d.lo} max={d.hi} step={Math.max(d.step, 1)} unit={unit ? unit : undefined}
-              displayScale={d.displayScale ?? undefined} options={values ? textsOf(d, values) : undefined}
-              commitOnRelease={d.flags.commitOnRelease || undefined}
-              onReset={() => set(d, d.default)}
-              onChange={(v) => set(d, Math.round(v))} />
-            {/* (Tune: the menu closes ("@close:"), and this row alone stays over the live game) */}
-            <Button label={d.label} focusKey={`@close:${d.key}`} disabled={disabled}
-              help={t("Tune it over the game: the menu closes, this row stays at the screen's bottom.")}
-              onPress={() => tune(d)}>{t("Tune")}</Button>
-          </Row>
+          <Slider label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value}
+            min={d.lo} max={d.hi} step={Math.max(d.step, 1)} unit={unit ? unit : undefined}
+            displayScale={d.displayScale ?? undefined} options={values ? textsOf(d, values) : undefined}
+            commitOnRelease={d.flags.commitOnRelease || undefined}
+            onReset={() => set(d, d.default)}
+            onChange={(v) => set(d, Math.round(v))} />
         </Field>
       );
     }
-    case "button":
     case "link":
       return (
-        <Button label={d.label} focusKey={d.key} help={help || undefined} disabled={s.locked !== ""}
-          autoFocus={d.kind === "link" && !!props.came && d.opens === props.came}
-          onPress={() => (d.kind === "link" ? go({ kind: "open", id: d.opens, label: d.label }) : press(d, go))}>
-          <Text>{d.kind === "link" ? `${d.label} >` : d.label}</Text>
-          {d.kind === "button" && s.text ? <Text style={st.muted}>{s.text}</Text> : null}
-        </Button>
+        <Link label={d.label} focusKey={d.key} help={help || undefined} disabled={s.locked !== ""}
+          autoFocus={!!props.came && d.opens === props.came}
+          onPress={() => go({ kind: "open", id: d.opens, label: d.label })} />
+      );
+    case "button":
+      // (a button with its action's word (Test microphone: Start test): a row as every other, its name the label, the
+      //  button in the controls' place; one with none, across the row as a link is)
+      if (s.text || d.verb) {
+        return (
+          <Field label={d.label}>
+            <Button variant="secondary" label={d.label} focusKey={d.key} help={help || undefined}
+              disabled={s.locked !== ""} onPress={() => press(d, go)}>
+              {s.text || d.verb}
+            </Button>
+          </Field>
+        );
+      }
+      return (
+        <Field>
+          <Button variant="secondary" label={d.label} focusKey={d.key} help={help || undefined}
+            disabled={s.locked !== ""} onPress={() => press(d, go)}>
+            <Text>{d.label}</Text>
+          </Button>
+        </Field>
       );
     case "text":
       return (
@@ -190,6 +211,12 @@ function SettingLineOf(props: RowProps): UiNode {
   }
 }
 
+/** The rows the banner's power menu presses, in its order (Restart, Quit): on no page. */
+export const POWER_KEYS: readonly string[] = ["restart", "quit"];
+
+/** The Controls page's Reset to defaults (every binding's): on the Keyboard and Controller pages, at their end. */
+const BINDINGS_RESET = "bindings_reset";
+
 /** A row's look, drawn again only when its declaration or its state changed (memo). */
 const SettingLine = memo(SettingLineOf);
 
@@ -210,7 +237,7 @@ function MicLine({ d, status }: { d: SettingsHostDecl; status: SettingsHostStatu
 /** The empty Play recording page's line: none yet, and a press records one (Record input's press). */
 function NoRecordings({ d }: { d: SettingsHostDecl }) {
   return (
-    <Button label={d.label} focusKey={d.key} help={d.help || undefined}
+    <Button variant="secondary" label={d.label} focusKey={d.key} help={d.help || undefined}
       onPress={() => settle("record_input", host.press("record_input"))}>
       <Text>{d.label}</Text>
       <Text style={st.muted}>{t("Record one")}</Text>
@@ -219,22 +246,23 @@ function NoRecordings({ d }: { d: SettingsHostDecl }) {
 }
 
 /** A row's line: its row (useRow), drawn again only when that row changed or its declaration did. */
-function RowLineOf({ d, go, came }: { d: SettingsHostDecl; go: Go; came?: string | null }): UiNode {
+function RowLineOf({ d, go, came, bind }: { d: SettingsHostDecl; go: Go; came?: string | null; bind?: "keys" | "pad" }):
+  UiNode {
   const s = rowState(d, useRow(d.key));
-  return s ? <SettingLine d={d} s={s} go={go} came={came} /> : null;
+  return s ? <SettingLine d={d} s={s} go={go} came={came} bind={bind} /> : null;
 }
 const RowLine = memo(RowLineOf);
 
 /** A page's rows, its headings made sections; a section with no row shown is left out. Laid out again only when
  *  `layout` (what of the rows is shown: the menu's useRows) or the status changed; each line reads its own row. */
-function PageRowsOf({ decls, status, page, go, came }: { decls: readonly SettingsHostDecl[]; layout: string;
-  status: SettingsHostStatus; page: string; go: Go; came?: string | null }) {
+function PageRowsOf({ decls, status, page, go, came, bind }: { decls: readonly SettingsHostDecl[]; layout: string;
+  status: SettingsHostStatus; page: string; go: Go; came?: string | null; bind?: "keys" | "pad" }) {
   const out: UiNode[] = [];
   let section: UiNode[] | null = null;
   let title = "";
   const flush = () => {
-    if (section)
-      out.push(<Section key={`@section:${out.length}`} title={title}>{section}</Section>);
+    if (section?.length)
+      out.push(<Section key={`@section:${title}`} id={`${page}:${title}`} title={title}>{section}</Section>);
     section = null;
   };
   // (the Play recording page's empty line: only while nothing else on it is shown; its rows are that page's, read with it)
@@ -242,6 +270,8 @@ function PageRowsOf({ decls, status, page, go, came }: { decls: readonly Setting
   const testing = (status.mic.state & 1) !== 0;
   for (const l of pageLines(decls, page, keptRow)) {
     if ("heading" in l) {
+      if (bind)
+        continue;   // (the bindings' pages: their rows alone, under the page's title)
       flush();
       section = [];
       title = l.heading.label;
@@ -250,9 +280,15 @@ function PageRowsOf({ decls, status, page, go, came }: { decls: readonly Setting
     const key = l.row.key;
     if ((key === "no_recordings" && recordings()) || (key === "microphone_level" && !testing))
       continue;   // (the meter only while the test runs)
+    // (the bindings and their Reset to defaults on the Keyboard and Controller pages alone; those pages show nothing else)
+    if (POWER_KEYS.includes(key))
+      continue;   // (Restart and Quit: the banner's power menu's, main.tsx)
+    const binds = l.row.kind === "binding" || key === BINDINGS_RESET;
+    if (binds !== (bind !== undefined))
+      continue;
     const line = key === "microphone_level" ? <MicLine key={key} d={l.row} status={status} />
       : key === "no_recordings" ? <NoRecordings key={key} d={l.row} />
-      : <RowLine key={key} d={l.row} go={go} came={l.row.kind === "link" ? came : undefined} />;
+      : <RowLine key={key} d={l.row} go={go} came={l.row.kind === "link" ? came : undefined} bind={bind} />;
     (section ?? out).push(line);
   }
   flush();

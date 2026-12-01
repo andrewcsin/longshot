@@ -115,13 +115,18 @@ def check_menu_page_asked_at_once(c):
     asks, reads = tick.find("menu_host_ask("), tick.find("const bool asked_host")
     c.true("vk_ui.cpp: ui_tick asks for the menu's page itself (menu_host_ask) while the menu is open, before it reads the ask",
            0 <= asks < reads, tick[:600])
-    has = "void menu_host_ask(" in menu and "void host_rects(" in menu
-    c.true("vk_menu.cpp: menu_host_ask and host_rects, the hosted page's rects worked out without a draw", has)
+    # (the compact key: the right Shift, or the right Ctrl by the Compact menu key row, never either of the two)
+    keys = tick[tick.find("const int compact_vk"):tick.find("in.nav |= MKW_UI_NAV_COMPACT;\n        if (text_on")]
+    c.true("vk_ui.cpp: the compact menu's key is the right Shift or Ctrl alone, let go with nothing else pressed (HeldAlone)",
+           "settings_now().compact_menu_key == 1 ? VK_RCONTROL : VK_RSHIFT" in keys and "!keys.empty()" in keys
+           and "compact_key.tick(down(compact_vk), can, other)" in keys and "VK_SHIFT" not in keys, keys)
+    has = "void menu_host_ask(" in menu
+    c.true("vk_menu.cpp: menu_host_ask, the hosted page asked for without a draw", has)
     if has:
-        c.true("vk_menu.cpp: menu_host_ask asks for system/menu's page at host_rects' rects",
-               "host_rects(" in block(menu, "void menu_host_ask(") and "ui_host(" in block(menu, "void menu_host_ask("))
-        c.true("vk_menu.cpp: the draw asks at the same rects (host_rects), so the page asked for early is not laid out again",
-               "host_rects(" in block(menu, "void draw_options("))
+        # (the page's rects are the game side's, menu_layout.rs, for both asks: the early one is not laid out again)
+        ask = "ui_host(kNoRect, kNoRect, kHostedMod, 1)"
+        c.true("vk_menu.cpp: menu_host_ask asks for system/menu's page", ask in block(menu, "void menu_host_ask("))
+        c.true("vk_menu.cpp: the draw asks for it as menu_host_ask does", ask in block(menu, "void draw_options("))
 
 
 def main():

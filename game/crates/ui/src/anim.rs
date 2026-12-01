@@ -4,7 +4,7 @@
 //! style is resolved again for a step (a node animating is painted again with its values of the moment; a size
 //! animating is laid out again too).
 //!
-//! The properties that animate are the painted ones ([`prop`]: opacity, the colours, `translate`, `scale`) and `size`
+//! The properties that animate are the painted ones ([`prop`]: opacity, the colours, `translate`, `scale`, an Icon's `rotate`) and `size`
 //! (between two lengths of px). An enter's or an exit's values are its own: a multiple of the node's opacity and scale,
 //! and a move added to its place, from the given values to none (an exit: from none to them).
 
@@ -26,10 +26,13 @@ pub mod prop {
     pub const SCALE: usize = 5;
     /// `size`: width, height (NaN: not a length of px).
     pub const SIZE: usize = 6;
+    /// `rotate`: an Icon's turn, degrees.
+    pub const ROTATE: usize = 7;
     /// How many.
-    pub const COUNT: usize = 7;
+    pub const COUNT: usize = 8;
     /// Their names in a style's `transition` (and `"all"` for every one).
-    pub const NAMES: [&str; COUNT] = ["opacity", "background", "color", "borderColor", "translate", "scale", "size"];
+    pub const NAMES: [&str; COUNT] =
+        ["opacity", "background", "color", "borderColor", "translate", "scale", "size", "rotate"];
 }
 
 /// How a property's progress runs from 0 to 1 (CSS's easing functions).
@@ -217,6 +220,12 @@ impl Look {
     #[must_use]
     pub fn scale(&self) -> f32 {
         self.0[prop::SCALE][0]
+    }
+
+    /// An Icon's turn, degrees clockwise.
+    #[must_use]
+    pub fn rotate(&self) -> f32 {
+        self.0[prop::ROTATE][0]
     }
 
     /// The size animating, virtual px (none on an axis that is not a length of px).

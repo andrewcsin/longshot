@@ -166,7 +166,6 @@
  "Discord status": "Discord 상태",
  "Display Hz": "디스플레이 Hz",
  "Docked": "TV 모드",
- "Done": "완료",
  "Down": "아래",
  "Dynamic resolution": "동적 해상도",
  "Each frame is shown at once: the least delay, and it can tear. Where the driver cannot, as Auto.": "각 프레임을 즉시 표시합니다. 지연이 가장 적지만 화면 찢김이 생길 수 있습니다. 드라이버가 지원하지 않으면 자동과 같습니다.",
@@ -606,8 +605,6 @@
  "Tree shadow smoothing bound": "나무 그림자 부드럽게 범위",
  "Triangle": "세모",
  "Tritan (blue-yellow)": "제3형 (청색-황색)",
- "Tune": "조정",
- "Tune it over the game: the menu closes, this row stays at the screen's bottom.": "게임 위에서 조정합니다. 메뉴가 닫히고 이 줄은 화면 아래에 남습니다.",
  "Turns the motion aim's left and right around.": "모션 조준의 좌우를 반전합니다.",
  "Turns the motion aim's up and down around.": "모션 조준의 상하를 반전합니다.",
  "Twice as fast.": "2배 빠릅니다.",
@@ -646,7 +643,7 @@
  "Whether the controller plays the game while another window has the focus.": "다른 창에 포커스가 있을 때도 컨트롤러로 게임을 조작할지 정합니다.",
  "Which face button is which. Binding one yourself on the Controls page makes it Custom.": "각 페이스 버튼의 배치입니다. 조작 페이지에서 직접 지정하면 사용자 지정이 됩니다.",
  "Which graphics card the game runs on. Applies after a restart.": "게임을 실행할 그래픽 카드입니다. 재시작 후 적용됩니다.",
- "Which key switches between the full menu and the compact bar (or opens directly to the compact bar when held with the menu shortcut).": "전체 메뉴와 컴팩트 바를 전환하는 키입니다(메뉴 단축키와 함께 누르고 있으면 바로 컴팩트 바로 열립니다).",
+ "Which key makes the menu compact, and full again. On a controller, Y does.": "메뉴를 컴팩트하게 하거나 다시 전체 크기로 되돌리는 키입니다. 컨트롤러에서는 Y입니다.",
  "Which keys open and close this menu. F1 always does; F1 only leaves Insert free for an overlay. With Esc, Esc opens it too, as a PC game's pause menu (open, Esc still goes back a page or closes it).": "이 메뉴를 열고 닫는 키입니다. F1은 항상 작동하며, F1만으로 하면 Insert를 오버레이용으로 비워 둡니다. Esc가 포함된 설정에서는 PC 게임의 일시 정지 메뉴처럼 Esc로도 열립니다(열려 있을 때 Esc는 여전히 이전 페이지로 돌아가거나 메뉴를 닫습니다).",
  "Which lines the FPS counter's Dev level shows, and whether the version and hardware show at every level.": "FPS 카운터의 Dev 단계에서 어떤 줄을 표시할지, 그리고 모든 단계에서 버전과 하드웨어를 표시할지 정합니다.",
  "Which of NVIDIA's DLSS networks draws the picture.": "화면을 그릴 NVIDIA DLSS 네트워크를 고릅니다.",
@@ -665,5 +662,7 @@
  "Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.": "화면 고유의 크기입니다. HUD와 텍스트가 픽셀 단위로 일치하며 창에 맞출 필요가 없습니다.",
  "Z-targeting": "Z 주목",
  "the game folder": "게임 폴더",
- "your home folder": "홈 폴더"
+ "your home folder": "홈 폴더",
+ "Controller": "컨트롤러",
+ "Cheats": "치트"
 }

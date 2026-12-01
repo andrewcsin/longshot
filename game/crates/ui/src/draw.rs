@@ -51,6 +51,8 @@ pub mod root {
     pub const HOSTED: u32 = 2;
     /// The hosted page's top Tabs' titles, drawn by the host in its banner (`MkwUiInput.bar_rect`).
     pub const HOSTED_BAR: u32 = 3;
+    /// An engine screen the host draws over its hosted page (`Surface::ScreenOverHost`: the Insert menu's prompts).
+    pub const OVER_HOSTED: u32 = 4;
 }
 
 /// `MkwUiRoot` (88 bytes): one root's batches (and its slots' fillers'), and how the renderer places them.
@@ -465,6 +467,8 @@ impl DrawList {
             if q.kind == quad::GRADIENT {
                 let [x, y] = t.point([q.uv[0], q.uv[1]]);
                 q.uv = [x, y, q.uv[2] * s, q.uv[3] * s];
+            } else if q.kind == quad::SHADOW && q.uv != [0.0; 4] {
+                q.uv = t.rect(q.uv);
             }
         }
         for v in self.vertices.iter_mut().skip(m.vertices) {

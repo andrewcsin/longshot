@@ -38,6 +38,7 @@
 #define MKW_UI_NAV_TAB_PREV 64u
 #define MKW_UI_NAV_TAB_NEXT 128u
 #define MKW_UI_NAV_RESET 256u
+#define MKW_UI_NAV_COMPACT 512u      /* Right Shift, the pad's Y: the Insert menu compact or full */
 /* the input's switches */
 #define MKW_UI_IN_MENU_OPEN 1u   /* the Insert menu is open: it has every input */
 #define MKW_UI_IN_POINTER_IN 2u  /* the pointer is over the window's client area */
@@ -51,6 +52,7 @@
 #define MKW_UI_ROOT_WORLD 1u     /* a World root: placed at its point on the picture, scaled about it, faded; or in the scene */
 #define MKW_UI_ROOT_HOSTED 2u    /* the page the renderer hosts: drawn by the host where it asked (host_rect) */
 #define MKW_UI_ROOT_HOSTED_BAR 3u /* the hosted page's top Tabs' titles, drawn by the host in its banner (bar_rect) */
+#define MKW_UI_ROOT_OVER_HOSTED 4u /* an engine screen the host draws over its hosted page (the menu's prompts) */
 /* a World root's occlusion */
 #define MKW_UI_OCCLUDE_NONE 0u
 #define MKW_UI_OCCLUDE_HIDE 1u
@@ -65,6 +67,10 @@
 #define MKW_UI_OUT_COPY 32u          /* a field's selection copied or cut: copy goes on the system's clipboard (once) */
 #define MKW_UI_OUT_BACK 64u          /* the hosted page did not take Back: the host goes back (the menu closes; once) */
 #define MKW_UI_OUT_CLOSE 128u        /* a hosted page's "@close" control was pressed: the host closes (once) */
+#define MKW_UI_OUT_POINTER 256u      /* the last input was the pointer, not the keys or the pad: the pointer's look */
+#define MKW_UI_OUT_PAD 512u          /* the last input was the controller: the controller's look (the menu's controller bar) */
+#define MKW_UI_OUT_COMPACT 2048u     /* the player's Insert menu is compact (kept for the run) */
+#define MKW_UI_OUT_DROPDOWN 1024u    /* a Choice is open as a dropdown: Up/Down move, Confirm picks, Back closes */
 /* the mouse's buttons */
 #define MKW_UI_BUTTON_LEFT 1u
 #define MKW_UI_BUTTON_RIGHT 2u
@@ -74,7 +80,7 @@
 typedef struct MkwUiQuad {
     float rect[4];           /* left, top, right, bottom; a shadow's is the shape's (drawn grown by 3 sigma) */
     float uv[4];             /* u0, v0, u1, v1 of the texture over the box (MASK, IMAGE); a GRADIENT's centre x, y
-                                and radius across, down, in pixels */
+                                and radius across, down, in pixels; a SHADOW's box, cut out of it (all 0: none) */
     float color[4];          /* the fill (SHAPE, SHADOW), a GRADIENT's outer colour, or what the texture is multiplied
                                 by (MASK, IMAGE) */
     float border_color[4];   /* SHAPE; a GRADIENT's centre colour */

@@ -14,9 +14,9 @@
 // Back up a page focuses the line that opened it. Read-only (a Safe start): the tab says why and changes nothing.
 // TSX, compiled by the game as it loads it.
 
-import { Choice, Keybind, ModPage, Slider, Text, TextInput, memo, mount, styles, useFrame, useHost, useState } from "longshot/ui";
+import { Box, Choice, Keybind, ModPage, Slider, Text, TextInput, memo, mount, styles, useFrame, useHost, useState } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
-import { Button, Column, Field, Row, Section, Toggle } from "longshot/ui/kit";
+import { Button, Column, Field, Link, Row, Section, SubPage, Toggle } from "longshot/ui/kit";
 import * as host from "longshot/mods-host";
 import type { ModsHostArg, ModsHostMod, ModsHostSetting, ModsHostTab } from "longshot/mods-host";
 import log from "longshot/log";
@@ -50,6 +50,17 @@ const look = styles({
   names: { flexDirection: "column", padding: { left: "$space.5" } },
   tab: { flexDirection: "column", gap: "$space.3", size: { width: "100%" }, padding: "$space.4" },
 });
+
+/** A line that opens a page: its name, what it holds (muted) and a chevron: the kit's Link, in a row of its own. */
+function LinkLine(p: { focusKey: string; autoFocus?: boolean; help?: string; label: string; value?: string;
+  mark?: UiNode; grow?: boolean; disabled?: boolean; onPress: () => void }) {
+  return (
+    <Link inline style={p.grow ? look.grow : undefined} focusKey={p.focusKey} autoFocus={p.autoFocus} help={p.help}
+      label={p.label} value={p.value} disabled={p.disabled} onPress={p.onPress}>
+      {p.mark ?? null}
+    </Link>
+  );
+}
 
 /** Where a screen effect runs, as its line says it. */
 const EFFECT_POINT = { beforeUpscale: "before upscaling", afterUpscale: "after upscaling", beforeHud: "before the HUD" } as const;
@@ -116,10 +127,7 @@ function ActionLine({ cx, focus, name, value, help, onPress }: { cx: Cx; focus: 
 
 function OpenLine({ cx, focus, name, value, page }: { cx: Cx; focus: string; name: string; value: string; page: Page }) {
   return (
-    <Row align="center">
-      <Button {...focusOf(cx, focus)} onPress={() => open(cx, page)}><Text>{`${name} >`}</Text></Button>
-      {value ? <Text style={look.muted}>{value}</Text> : null}
-    </Row>
+    <LinkLine {...focusOf(cx, focus)} label={name} value={value} onPress={() => open(cx, page)} />
   );
 }
 
@@ -199,11 +207,8 @@ function ModLineOf({ r, offAsked, listBad, grabbed, aboveSystem, last, writable,
   const help = modHelp(listBad, r, offAsked ? r.id : null, false);
   return (
     <Row align="center">
-      <Button {...fk(r.id, help)} label={modName(r)} onPress={() => open(null, { kind: "mod", id: r.id })}
-        style={look.grow}>
-        <Text>{`${modName(r)} >`}</Text>
-        {danger(r) ? <Text style={look.danger}>!</Text> : null}
-      </Button>
+      <LinkLine {...fk(r.id, help)} label={modName(r)} grow onPress={() => open(null, { kind: "mod", id: r.id })}
+        mark={danger(r) ? <Text style={look.danger}>!</Text> : undefined} />
       {/* (its name once: the line's button says it, the switch draws none) */}
       <Toggle {...fk(`${r.id}:on`, help)} value={r.enabled}
         disabled={(r.required && r.enabled) || !writable} onChange={(on) => switchMod(r, on)} />
@@ -295,10 +300,7 @@ function Head({ cx, title, children }: { cx: Cx; title: string; children?: UiNod
       cx.set({ ...cx.st, page: u.page, focus: u.focus });
   };
   return (
-    <>
-      <Button focusKey="@back" autoFocus onPress={back}><Text>{`< ${t("Back")}`}</Text></Button>
-      <Section title={title}>{children}</Section>
-    </>
+    <SubPage back={t("Back")} title={title} onBack={back}>{children}</SubPage>
   );
 }
 
@@ -376,14 +378,11 @@ function ModView({ cx, r }: { cx: Cx; r: ModsHostMod }) {
             onPress={() => edit("accept", { id: r.id })}><Text>{t("Accept")}</Text></Button>
         ) : null}
         {p && p.permissions.length ? (
-          <Row align="center">
-            <Button {...focusOf(cx, "@permissions", join(t("What {name} may do: what it needs, granted when it was turned "
-              + "on, and what it may ask for while it runs ({n} optional).", { name: modName(r), n: optional }),
-              t("Enter shows them, with their risks; the optional ones are switched there.")))} onPress={() => open(cx, { kind: "permissions", id: r.id })}>
-              <Text>{`${t("Permissions")} >`}</Text>
-            </Button>
-            <Text style={look.muted}>{t("{n} of {all} granted", { n: granted, all: p.permissions.length })}</Text>
-          </Row>
+          <LinkLine {...focusOf(cx, "@permissions", join(t("What {name} may do: what it needs, granted when it was turned "
+            + "on, and what it may ask for while it runs ({n} optional).", { name: modName(r), n: optional }),
+            t("Enter shows them, with their risks; the optional ones are switched there.")))}
+            label={t("Permissions")} value={t("{n} of {all} granted", { n: granted, all: p.permissions.length })}
+            onPress={() => open(cx, { kind: "permissions", id: r.id })} />
         ) : null}
       </Head>
       {settings.length ? (
@@ -504,12 +503,13 @@ function CommandsPage({ cx }: { cx: Cx }) {
   return (
     <Column>
       <Head cx={cx} title={t("Commands")}>
-        {cx.tab.commands.map((c, k) => (
+        {cx.tab.commands.map((c, k) => c.args.length ? (
+          // (a command with arguments opens their page: a link; one with none runs: a button)
+          <LinkLine key={`${c.modId}:${c.id}`} {...focusOf(cx, `@command:${k}`, c.help)} disabled={!cx.writable}
+            label={c.label} onPress={() => open(cx, { kind: "command", index: k })} />
+        ) : (
           <Button key={`${c.modId}:${c.id}`} {...focusOf(cx, `@command:${k}`, c.help)} disabled={!cx.writable}
-            onPress={() => (c.args.length ? open(cx, { kind: "command", index: k })
-              : edit("command", { id: c.modId, command: c.id, args: null }))}>
-            <Text>{c.args.length ? `${c.label} >` : c.label}</Text>
-          </Button>
+            onPress={() => edit("command", { id: c.modId, command: c.id, args: null })}><Text>{c.label}</Text></Button>
         ))}
       </Head>
     </Column>
@@ -631,11 +631,12 @@ function ModsTab() {
     case "hud": body = <HudPage cx={cx} />; break;
     default: body = <List cx={cx} />;
   }
+  // (the menu's Mods tab chosen again (its slot's epoch moved on): back to the list, as a tab chosen again does)
   return (
-    <Column style={look.tab}>
+    <Box style={look.tab} onOpen={() => set({ ...START })}>
       {!state.channel && state.why && tab.safeStart === 0 ? <Text style={look.muted}>{state.why}</Text> : null}
       {body}
-    </Column>
+    </Box>
   );
 }
 

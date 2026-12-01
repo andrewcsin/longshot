@@ -5,8 +5,8 @@
 // The game pushes what changed, so nothing here polls: `rowsChanged` gives each row a mod read (`rows`) again when it
 // changes, worded as `rows` would give it, and `changed` gives the declarations' generation, whether the menu is open
 // and the status. A new generation forgets the declarations and the rows (the game forgets what the mod watched): what
-// is shown is read again: a page's rows in one `rows` call as its declarations are read, a row shown off any page (the
-// tune bar's) by itself.
+// is shown is read again: a page's rows in one `rows` call as its declarations are read, a row shown off any page
+// by itself.
 
 import * as host from "longshot/settings-host";
 import type { SettingsHostDecl, SettingsHostRow, SettingsHostStatus } from "longshot/settings-host";
@@ -114,7 +114,7 @@ function step() {
       p.ready = true;
       loading = null;
       tellAll();
-      tellRows();   // (a row a line shows off the pages read, such as the tune bar's: read now)
+      tellRows();   // (a row a line shows off the pages read: read now)
     }
   }
   if (!loading && ticking) {
@@ -138,7 +138,7 @@ function read(keys: readonly string[]) {
 /** A row as kept, read now when it is not, or not since the generation moved on (one `rows` call for it). */
 export function row(key: string): Row {
   // (with the shown page's first row ahead of it: `rows` tells the renderer the page of its first key, which must stay
-  //  the page shown, not the page of a row drawn elsewhere, the tune bar's)
+  //  the page shown, not the page of a row drawn elsewhere)
   if (!fresh.has(key))
     read(shown !== null && shown !== key ? [shown, key] : [key]);
   return rows.get(key) ?? null;

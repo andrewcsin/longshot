@@ -122,6 +122,10 @@ unsafe fn input_of(c: &InputC) -> Input {
             fallback,
             // (the menu's frame's "The menu is starting.": only in a tick that hosts no page)
             unhosted: (c.host_surface == 1).then(|| crate::screens::menu_frame::LINE_ID.to_owned()),
+            // (the Insert menu's page's rects, the frame's: game_ui_present)
+            action: None,
+            hint_bar: 0.0,
+            density: 1.0,
         }
     });
     Input {
@@ -172,9 +176,24 @@ pub unsafe extern "C" fn game_ui_present(
     let p = &mut *p;
     let mut g = t.lock().unwrap_or_else(PoisonError::into_inner);
     p.startup.tick(startup.as_ref(), &mut |m| g.send(m));
+    // (where the menu's page goes: in the frame's card, its tabs and its power menu in the banner, the page's room
+    //  ending at the hint bar's top; compact, when the player's is)
+    let mut inp = inp;
+    let compact = p.asked.flags & game_ui::input::out::COMPACT != 0;
+    if let Some(h) = inp.host.as_mut().filter(|h| h.surface == 1 && unit > 0.0) {
+        #[allow(clippy::cast_precision_loss, reason = "a window's size")]
+        let m = game_ui::menu_layout::Screen { w: width as f32, h: height as f32, unit, safe, compact, bar: false };
+        h.rect = m.page();
+        h.bar = Some(m.tabs());
+        h.action = Some(m.action());
+        h.hint_bar = m.hint_bar();
+        h.density = m.density();
+    }
     // (the Insert menu's frame while the menu hosts its page: its help from the last tick's asks)
-    let menu = inp.host.as_ref().filter(|h| h.surface == 1 && unit > 0.0).map(|_| {
-        let hosted = p.hosted;
+    let open = inp.host.as_ref().is_some_and(|h| h.surface == 1 && unit > 0.0);
+    let pointer = p.asked.flags & game_ui::input::out::POINTER != 0;
+    let (hosted, keys) = p.menu_frame.settle(open, p.hosted, pointer, p.asked.focused);
+    let menu = open.then(|| {
         let owned = |x: &Option<Arc<str>>| x.as_deref().unwrap_or("").to_owned();
         let (label, help) = (owned(&p.asked.label), owned(&p.asked.help));
         let typing = p.asked.flags & game_ui::input::out::TEXT != 0;
@@ -192,6 +211,20 @@ pub unsafe extern "C" fn game_ui_present(
             version: text(startup.as_ref().map(|v| &v.version[..])),
             run_name: text(startup.as_ref().map(|v| &v.run_name[..])),
             lang: text(startup.as_ref().map(|v| &v.menu_lang[..])),
+            keys,
+            compact,
+            compact_ctrl: host_sys::settings_link::now().is_some_and(|s| s.compact_menu_key == 1),
+            dropdown: p.asked.flags & game_ui::input::out::DROPDOWN != 0,
+            hints: p
+                .asked
+                .hints
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|h| {
+                    (h.action.name().to_owned(), h.label.to_string(), h.key_name.as_deref().unwrap_or("").to_owned())
+                })
+                .collect(),
         }
     });
     p.menu_frame.tick(menu, &mut |x| g.send(x));
@@ -211,7 +244,7 @@ pub unsafe extern "C" fn game_ui_present(
     p.view.as_ref().map_or(std::ptr::null(), |v| v.0.as_ptr())
 }
 
-/// The Menu theme the tokens resolve against (0 Modern dark, 1 Classic). Any thread.
+/// The Menu theme the tokens resolve against (0 Modern dark, 1 Classic, 2 Modern blue). Any thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_ui_theme(theme: c_int) {
     if let Some(t) = thread() {

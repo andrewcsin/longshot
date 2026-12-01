@@ -27,7 +27,7 @@ inline Col kInk = rgba(240, 232, 214), kSoft = rgba(214, 204, 184), kGold = rgba
            kGoldInk = rgba(36, 24, 8), kEdge = rgba(122, 98, 64, 150), kCellName = rgba(60, 47, 32, 240),
            kBox = rgba(36, 28, 19, 248);
 inline float kRound = 0;   // (cells' and boxes' corners, points: square in Classic)
-enum Theme { kModernDark = 0, kClassic = 1 };
+enum Theme { kModernDark = 0, kClassic = 1, kModernBlue = 2 };   // (Modern dark and Modern blue: the slate palette here)
 /// The Menu theme's palette (the settings' menu_theme): Modern dark, slate greys with a soft blue for the selection; Classic, the game's
 /// own pause menu's tan and gold. Each text keeps its 4.5:1 on its background in both
 inline void set_theme(int theme) {
@@ -83,7 +83,8 @@ inline void gold(Ctx& c, Vec2 a0, Vec2 b0) {
     else c.d->AddRectFilledMultiColor(a0, b0, kGoldHi, kGoldHi, kGold, kGold);
 }
 
-/// The prompt strip's top (the game side's menu frame draws the strip; what the renderer draws above it stays clear)
-inline float prompt_bar_top(const Ctx& c) { return c.h - c.safe - (17 * c.s + 10 * c.s) - 12 * c.s; }
+/// The controller bar's top while it shows (pad mode; the game side's menu frame draws it, 48 design px: menu_frame.rs bar_h;
+/// what the renderer draws above it stays clear)
+inline float prompt_bar_top(const Ctx& c) { return c.h - std::round(48 * c.s / 1.35f); }
 
 } // namespace mkwvk::ui

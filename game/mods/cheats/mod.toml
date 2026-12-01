@@ -2,7 +2,7 @@
 id = "system/cheats"
 name = "Cheats"
 version = "1.0.0"
-description = "The Debug tab's tools (heart protection, no-clip flight, a free camera, movement speed) and the cheat files."
+description = "The Debug tab's Cheats page (heart protection, no-clip flight, a free camera, movement speed) and the cheat files."
 author = "Longshot"
 license = "GPL-3.0-or-later"
 api = "0.1"
@@ -15,7 +15,7 @@ type = "toggle"
 label = "Debug tools"
 help = "Testing tools: no-clip flight, a free camera, teleport, Link's age, the inventory, the clock, heart protection and movement speed. Off puts flight, the free camera and heart protection away and Link back to his own speed and damage."
 default = false
-place = { tab = "debug", section = "input_recording", order = 10 }
+place = { tab = "cheats", order = 10 }
 store = "options"
 presetExempt = true
 
@@ -25,7 +25,7 @@ type = "toggle"
 label = "Heart protection"
 help = "Protects Link's hearts. Hits can still knock him back."
 default = false
-place = { tab = "debug", after = "debug_tools", order = 0 }
+place = { tab = "cheats", after = "debug_tools", order = 0 }
 store = "run"
 legacyId = 32
 presetExempt = true
@@ -37,7 +37,7 @@ type = "toggle"
 label = "No-clip flight"
 help = "Enable double-tap Jump for takeoff and landing. Hold Jump to climb or L to descend."
 default = false
-place = { tab = "debug", after = "debug_tools", order = 10 }
+place = { tab = "cheats", after = "debug_tools", order = 10 }
 store = "run"
 legacyId = 33
 presetExempt = true
@@ -50,7 +50,7 @@ label = "Movement speed"
 help = "How fast Link walks, runs and swims, as a multiple of his own speed. Choose with Left or Right."
 options = ["1x", "1.25x", "1.5x", "2x", "3x"]
 default = 0
-place = { tab = "debug", after = "debug_tools", order = 110 }
+place = { tab = "cheats", after = "debug_tools", order = 110 }
 store = "run"
 legacyId = 36
 presetExempt = true
@@ -62,7 +62,7 @@ type = "toggle"
 label = "Free camera"
 help = "Move and look with your usual controls. Page Up / Page Down or R / L changes height."
 default = false
-place = { tab = "debug", after = "debug_tools", order = 70 }
+place = { tab = "cheats", after = "debug_tools", order = 70 }
 store = "run"
 legacyId = 35
 presetExempt = true
@@ -73,7 +73,7 @@ id = "mark_position"
 type = "button"
 label = "Mark position"
 help = "Remembers where Link stands, to come back to with Return to mark."
-place = { tab = "debug", after = "debug_tools", order = 120 }
+place = { tab = "cheats", after = "debug_tools", order = 120 }
 store = "run"
 presetExempt = true
 shownIf = "debug_tools"
@@ -83,7 +83,7 @@ id = "return_to_mark"
 type = "button"
 label = "Return to mark"
 help = "Takes Link back to the position marked last."
-place = { tab = "debug", after = "debug_tools", order = 30 }
+place = { tab = "cheats", after = "debug_tools", order = 30 }
 store = "run"
 presetExempt = true
 shownIf = "debug_tools"
@@ -120,7 +120,7 @@ options = [
   "23:00",
 ]
 default = 12
-place = { tab = "debug", after = "debug_tools", order = 40 }
+place = { tab = "cheats", after = "debug_tools", order = 40 }
 store = "run"
 presetExempt = true
 shownIf = "debug_tools"
@@ -130,7 +130,7 @@ id = "set_time"
 type = "button"
 label = "Set time"
 help = "Sets the world's clock to the hour of Time of day."
-place = { tab = "debug", after = "debug_tools", order = 41 }
+place = { tab = "cheats", after = "debug_tools", order = 41 }
 store = "run"
 presetExempt = true
 shownIf = "debug_tools"
@@ -142,7 +142,7 @@ label = "Pouch item"
 help = "The item Change quantity changes."
 options = ["Deku Seeds", "Deku Nuts", "Deku Sticks", "Bombs", "Arrows"]
 default = 0
-place = { tab = "debug", after = "debug_tools", order = 50 }
+place = { tab = "cheats", after = "debug_tools", order = 50 }
 store = "run"
 presetExempt = true
 shownIf = "debug_tools"
@@ -175,7 +175,7 @@ options = [
   "+10",
 ]
 default = 10
-place = { tab = "debug", after = "debug_tools", order = 51 }
+place = { tab = "cheats", after = "debug_tools", order = 51 }
 store = "run"
 presetExempt = true
 shownIf = "debug_tools"
@@ -185,7 +185,7 @@ id = "change_quantity"
 type = "button"
 label = "Change quantity"
 help = "Adds Change by to the pouch item's amount."
-place = { tab = "debug", after = "debug_tools", order = 52 }
+place = { tab = "cheats", after = "debug_tools", order = 52 }
 store = "run"
 presetExempt = true
 shownIf = "debug_tools"
@@ -229,7 +229,7 @@ options = [
   "Ganon's Castle",
 ]
 default = 0
-place = { tab = "debug", after = "debug_tools", order = 80 }
+place = { tab = "cheats", after = "debug_tools", order = 80 }
 store = "run"
 presetExempt = true
 shownIf = "debug_tools"
@@ -239,7 +239,7 @@ id = "teleport"
 type = "button"
 label = "Teleport"
 help = "Takes Link to the place of Teleport to. Close the menu to see him arrive."
-place = { tab = "debug", after = "debug_tools", order = 81 }
+place = { tab = "cheats", after = "debug_tools", order = 81 }
 store = "run"
 presetExempt = true
 shownIf = "debug_tools"
@@ -249,7 +249,7 @@ id = "switch_age"
 type = "button"
 label = "Switch age"
 help = "Switches Link between the child and the adult. The map loads again."
-place = { tab = "debug", after = "debug_tools", order = 90 }
+place = { tab = "cheats", after = "debug_tools", order = 90 }
 store = "run"
 presetExempt = true
 shownIf = "debug_tools"
@@ -273,7 +273,7 @@ options = [
   "Hover Boots",
 ]
 default = 0
-place = { tab = "debug", after = "debug_tools", order = 100 }
+place = { tab = "cheats", after = "debug_tools", order = 100 }
 store = "run"
 presetExempt = true
 shownIf = "debug_tools"
@@ -310,7 +310,7 @@ options = [
   "Zelda's Letter",
 ]
 default = 0
-place = { tab = "debug", after = "debug_tools", order = 101 }
+place = { tab = "cheats", after = "debug_tools", order = 101 }
 store = "run"
 presetExempt = true
 shownIf = "debug_tools"
@@ -331,7 +331,7 @@ options = [
   "Mask of Truth",
 ]
 default = 0
-place = { tab = "debug", after = "debug_tools", order = 102 }
+place = { tab = "cheats", after = "debug_tools", order = 102 }
 store = "run"
 presetExempt = true
 shownIf = "debug_tools"
@@ -363,7 +363,7 @@ options = [
   "Double Defense",
 ]
 default = 0
-place = { tab = "debug", after = "debug_tools", order = 103 }
+place = { tab = "cheats", after = "debug_tools", order = 103 }
 store = "run"
 presetExempt = true
 shownIf = "debug_tools"
@@ -400,7 +400,7 @@ options = [
   "Gold Skulltula Tokens",
 ]
 default = 0
-place = { tab = "debug", after = "debug_tools", order = 104 }
+place = { tab = "cheats", after = "debug_tools", order = 104 }
 store = "run"
 presetExempt = true
 shownIf = "debug_tools"
@@ -419,7 +419,7 @@ options = [
   "Biggest Deku Nut Bag",
 ]
 default = 0
-place = { tab = "debug", after = "debug_tools", order = 105 }
+place = { tab = "cheats", after = "debug_tools", order = 105 }
 store = "run"
 presetExempt = true
 shownIf = "debug_tools"
@@ -433,7 +433,7 @@ min = 0
 max = 999
 step = 1
 default = 0
-place = { tab = "debug", after = "debug_tools", order = 106 }
+place = { tab = "cheats", after = "debug_tools", order = 106 }
 store = "run"
 presetExempt = true
 shownIf = "debug_tools"

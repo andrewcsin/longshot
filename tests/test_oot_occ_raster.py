@@ -1,9 +1,8 @@
 """Unit tests for game/occ_raster.h: bit-for-bit parity between AVX2+FMA / scalar kernel and literal pixel-by-pixel reference."""
 import ctypes
 import math
-import os
+import platform
 import random
-import shutil
 import struct
 import subprocess
 import sys
@@ -11,14 +10,22 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from compiler_command import compiler_command  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 
-
-def find_clang():
-    mingw_clang = Path(os.environ.get("LOCALAPPDATA", "")) / "longshot-dev" / "tools-store" / "871e15b8d892" / "tools" / "llvm-mingw" / "bin" / "clang.exe"
-    if mingw_clang.is_file():
-        return str(mingw_clang)
-    return shutil.which("clang") or shutil.which("gcc")
+# The compiler's CPU detection also checks that the OS enables AVX register state.
+CPU_PROBE_C = r"""
+int main(void) {
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_cpu_init();
+    return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") ? 0 : 1;
+#else
+    return 1;
+#endif
+}
+"""
 
 
 TEST_BIN_C = r"""
@@ -396,14 +403,27 @@ int main(void) {
 
 class OccRasterTests(unittest.TestCase):
     def test_bit_exact_avx2_and_scalar(self):
-        cc = find_clang()
-        self.assertIsNotNone(cc, "clang/gcc not found")
+        cc = compiler_command("CC", "clang", "gcc", "cc")
+        self.assertTrue(cc and cc[0], "C compiler not found (set CC or install clang/gcc)")
         with tempfile.TemporaryDirectory() as td:
+            baseline = (["-mno-avx", "-mno-avx2", "-mno-fma"]
+                        if platform.machine().lower() in ("x86_64", "amd64", "i386", "i686") else [])
             src = Path(td) / "test_occ.c"
             src.write_text(TEST_BIN_C, encoding="utf-8")
+            probe_src = Path(td) / "cpu_probe.c"
+            probe_exe = Path(td) / "cpu_probe.exe"
+            probe_src.write_text(CPU_PROBE_C, encoding="utf-8")
             for extra in ([], ["-mavx2", "-mfma"]):
+                if extra:
+                    r = subprocess.run([*cc, *baseline, str(probe_src), "-o", str(probe_exe)], capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 0, f"CPU probe compile failed: {r.stderr}")
+                    r = subprocess.run([str(probe_exe)], capture_output=True, text=True)
+                    self.assertIn(r.returncode, (0, 1), f"CPU probe failed: {r.stderr}")
+                    if r.returncode == 1:
+                        print("AVX2/FMA test skipped: CPU or OS support unavailable")
+                        continue
                 exe = Path(td) / ("test_avx2.exe" if extra else "test_scalar.exe")
-                cmd = [cc, "-O2", "-I", str(ROOT / "game"), *extra, str(src), "-o", str(exe)]
+                cmd = [*cc, "-O2", "-I", str(ROOT / "game"), *(extra or baseline), str(src), "-o", str(exe)]
                 r = subprocess.run(cmd, capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, f"compile failed ({extra}): {r.stderr}")
                 rr = subprocess.run([str(exe)], capture_output=True, text=True)

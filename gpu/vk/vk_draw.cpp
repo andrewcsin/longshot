@@ -971,6 +971,34 @@ struct BorrowTplGuard {
     ~BorrowTplGuard() { desc_template_destroy(p); }
 };
 
+size_t build_desc_template_entries(const std::vector<VkDescriptorSetLayoutBinding>& bindings,
+                                   std::vector<VkDescriptorUpdateTemplateEntry>& entries) {
+    entries.reserve(bindings.size());
+    size_t offset = 0;
+    for (const VkDescriptorSetLayoutBinding& b : bindings) {
+        if (!b.descriptorCount) continue;
+        size_t stride = 0;
+        switch (b.descriptorType) {
+        case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+        case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+        case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
+        case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC: stride = sizeof(VkDescriptorBufferInfo); break;
+        case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+        case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+        case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+        case VK_DESCRIPTOR_TYPE_SAMPLER:
+        case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: stride = sizeof(VkDescriptorImageInfo); break;
+        case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+        case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER: stride = sizeof(VkBufferView); break;
+        default: break;
+        }
+        if (!stride) continue;
+        entries.push_back({b.binding, 0, b.descriptorCount, b.descriptorType, offset, stride});
+        offset += (size_t)b.descriptorCount * stride;
+    }
+    return offset;
+}
+
 void ensure_layout(Program& p) {
     if (p.layout) return;
     static std::mutex layout_mu;
@@ -1012,30 +1040,7 @@ void ensure_layout(Program& p) {
     DescTemplate dt{};
     dt.layout = layout;
     std::vector<VkDescriptorUpdateTemplateEntry> entries;
-    entries.reserve(bindings.size());
-    size_t offset = 0;
-    for (const VkDescriptorSetLayoutBinding& b : bindings) {
-        if (!b.descriptorCount) continue;
-        size_t stride = 0;
-        switch (b.descriptorType) {
-        case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
-        case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
-        case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
-        case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC: stride = sizeof(VkDescriptorBufferInfo); break;
-        case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
-        case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
-        case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
-        case VK_DESCRIPTOR_TYPE_SAMPLER:
-        case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: stride = sizeof(VkDescriptorImageInfo); break;
-        case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
-        case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER: stride = sizeof(VkBufferView); break;
-        default: break;
-        }
-        if (!stride) continue;
-        entries.push_back({b.binding, 0, b.descriptorCount, b.descriptorType, offset, stride});
-        offset += (size_t)b.descriptorCount * stride;
-    }
-    dt.data_bytes = offset;
+    dt.data_bytes = build_desc_template_entries(bindings, entries);
     if (!entries.empty() && vkCreateDescriptorUpdateTemplate) {
         if (!p.push && vkUpdateDescriptorSetWithTemplate) {
             VkDescriptorUpdateTemplateCreateInfo ti{VK_STRUCTURE_TYPE_DESCRIPTOR_UPDATE_TEMPLATE_CREATE_INFO};

@@ -85,6 +85,7 @@ FIXTURE = r"""#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <vector>
 #include <vulkan/vulkan_core.h>
 
@@ -246,6 +247,7 @@ static bool target_write_mask(const Program&, const NvnState&, int i) { return (
 static bool depth_writes_enabled(const NvnState&, const Targets& at) { return g_fake_depth_write && at.depth != nullptr; }
 static bool writes_sampled_target(uint16_t writes, uint16_t sampled_targets) { return (writes & sampled_targets) != 0; }
 
+/* BUILD_DESC_TEMPLATE_ENTRIES */
 /* PACK_TEMPLATE_DATA */
 /* PUSH_CONSTANTS */
 /* BEGIN_PASS */
@@ -263,25 +265,24 @@ static void test_template_layout_parity() {
         {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
     };
     std::vector<VkDescriptorUpdateTemplateEntry> entries;
-    size_t offset = 0;
-    for (const auto& b : bindings) {
-        if (!b.descriptorCount) continue;
-        size_t stride = 0;
-        switch (b.descriptorType) {
-        case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
-        case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: stride = sizeof(VkDescriptorBufferInfo); break;
-        case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
-        case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: stride = sizeof(VkDescriptorImageInfo); break;
-        case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
-        case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER: stride = sizeof(VkBufferView); break;
-        default: break;
-        }
-        entries.push_back({b.binding, 0, b.descriptorCount, b.descriptorType, offset, stride});
-        offset += (size_t)b.descriptorCount * stride;
+    const size_t data_bytes = build_desc_template_entries(bindings, entries);
+    const size_t buf = sizeof(VkDescriptorBufferInfo), view = sizeof(VkBufferView), img = sizeof(VkDescriptorImageInfo);
+    const VkDescriptorUpdateTemplateEntry expected[] = {
+        {0, 0, 2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 0, buf},
+        {1, 0, 3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * buf, buf},
+        {2, 0, 2, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 5 * buf, view},
+        {4, 0, 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5 * buf + 2 * view, img},
+        {5, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 5 * buf + 2 * view + 2 * img, img},
+    };
+    CHECK(entries.size() == std::size(expected));
+    CHECK(data_bytes == 5 * buf + 2 * view + 3 * img);
+    for (size_t i = 0; i < entries.size(); i++) {
+        const auto& e = entries[i];
+        const auto& x = expected[i];
+        CHECK(e.dstBinding == x.dstBinding && e.dstArrayElement == x.dstArrayElement);
+        CHECK(e.descriptorCount == x.descriptorCount && e.descriptorType == x.descriptorType);
+        CHECK(e.offset == x.offset && e.stride == x.stride);
     }
-    const size_t data_bytes = offset;
-    CHECK(entries.size() == 5);
-    CHECK(data_bytes == 5 * sizeof(VkDescriptorBufferInfo) + 2 * sizeof(VkBufferView) + 3 * sizeof(VkDescriptorImageInfo));
 
     DescWriter wr;
     wr.bufs = {
@@ -497,6 +498,7 @@ def main():
     draw = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
     src = (
         FIXTURE
+        .replace("/* BUILD_DESC_TEMPLATE_ENTRIES */", block(draw, "size_t build_desc_template_entries("))
         .replace("/* PACK_TEMPLATE_DATA */", block(draw, "void pack_template_data("))
         .replace("/* PUSH_CONSTANTS */", block(draw, "void push_constants("))
         .replace("/* BEGIN_PASS */", block(draw, "void begin_pass("))

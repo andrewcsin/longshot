@@ -49,7 +49,7 @@ jobs:
         run: |
           echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/force-unsafe-io
           for try in 1 2 3; do
-            apt-get update && apt-get install -y --no-install-recommends git ca-certificates curl xz-utils zstd python3 procps \
+            apt-get update && apt-get install -y --no-install-recommends git ca-certificates curl xz-utils zstd python3 procps cmake ninja-build \
               build-essential && break
             [ "$try" = 3 ] && exit 1
             echo "::notice::the package install failed: trying again in 20 s ($try of 3)"
@@ -105,7 +105,9 @@ jobs:
           [[ $protocol =~ ^[0-9]+$ ]] || { echo "::error::the source names no builder PROTOCOL"; exit 1; }
           echo "PROTOCOL=$protocol" >> "$GITHUB_ENV"
       - name: llvm-mingw
-        run: echo "LLVM_MINGW=$(python3 -I base/scripts/longshot_builder.py llvm-mingw "$RUNNER_TEMP/llvm" --host linux)" >> "$GITHUB_ENV"
+        run: |
+          dir=$(python3 -I base/scripts/longshot_builder.py llvm-mingw "$RUNNER_TEMP/llvm" --host linux)
+          echo "LLVM_MINGW=$dir" >> "$GITHUB_ENV"
       # (the base's `program` over src/ for each platform, as an unprivileged user with an empty environment: every step
       # the release's build of the program takes, no last release's objects, so every third-party object is compiled
       # from the tree)

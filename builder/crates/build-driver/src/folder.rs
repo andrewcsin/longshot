@@ -131,15 +131,26 @@ fn is_sha256(h: &str) -> bool {
 }
 
 /// What says a file in the game folder is still the one the finish put there: nothing but a write that keeps its size
-/// and time, in place, changes all three.
+/// and time, in place, changes all three. The id: the inode on Unix, Windows' file id ([`build_core::fsx::file_key`],
+/// 0 where the file system gives none), so another file with the same size and time (a copy keeps the time on
+/// Windows) is not taken for it.
 pub(crate) fn stat_of(path: &Path) -> Option<(u64, u128, u64)> {
     let m = std::fs::metadata(path).ok()?;
     let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
     #[cfg(unix)]
     let id = std::os::unix::fs::MetadataExt::ino(&m);
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let id = build_core::fsx::file_key(path).unwrap_or(0);
+    #[cfg(not(any(unix, windows)))]
     let id = 0;
     Some((m.len(), t, id))
+}
+
+/// Whether `now` ([`stat_of`]) is the file a note's `noted` stat names: its size and time, and its id where the note
+/// has one. A note written before Windows' file ids were recorded has 0 there and is compared without it, as then: no
+/// game folder copies its files again for it.
+pub(crate) fn stat_matches(noted: (u64, u128, u64), now: Option<(u64, u128, u64)>) -> bool {
+    now.is_some_and(|n| n.0 == noted.0 && n.1 == noted.1 && (noted.2 == 0 || n.2 == noted.2))
 }
 
 fn rel_name(out: &Path, dst: &Path) -> String {
@@ -318,7 +329,7 @@ pub fn ours(out: &Path, dst: &Path) -> bool {
 }
 
 fn owned(note: &BTreeMap<String, Installed>, out: &Path, dst: &Path) -> bool {
-    note.get(&rel_name(out, dst)).is_some_and(|h| Some(h.stat) == stat_of(dst))
+    note.get(&rel_name(out, dst)).is_some_and(|h| stat_matches(h.stat, stat_of(dst)))
 }
 
 /// [`ours`] of each of `dsts`, the note read once.
@@ -511,7 +522,7 @@ pub fn install(
         let sha = sha256_of(src)?;
         let had = note.get(&rel_name(out, dst));
         // (the destination itself is never read: on a cold cache that read took longer than the copy)
-        if had.is_some_and(|h| h.sha256 == sha && Some(h.stat) == stat_of(dst)) {
+        if had.is_some_and(|h| h.sha256 == sha && stat_matches(h.stat, stat_of(dst))) {
             count.kept += 1;
             continue;
         }
@@ -523,7 +534,7 @@ pub fn install(
         let linked = noted.is_some_and(|(at, stat)| {
             let made =
                 new.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::hard_link(&at, &new));
-            if made.is_ok() && stat_of(&new) != Some(stat) {
+            if made.is_ok() && !stat_matches(stat, stat_of(&new)) {
                 let _ = std::fs::remove_file(&new);
                 return false;
             }
@@ -1083,6 +1094,25 @@ mod tests {
         assert_eq!(install(&out, &files, &[], &[], None).unwrap().copied, 1);
         assert_eq!(std::fs::read(out.join("bin/b")).unwrap(), b"two");
         assert!(!out.join("a.new").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_noted_stat_names_its_file_and_a_note_with_no_id_is_compared_without() {
+        let now = Some((3, 7, 42));
+        assert!(stat_matches((3, 7, 42), now));
+        assert!(!stat_matches((3, 7, 41), now), "another file of the same size and time");
+        assert!(stat_matches((3, 7, 0), now), "a note from before Windows' file ids: by size and time, as then");
+        assert!(!stat_matches((3, 8, 0), now) && !stat_matches((4, 7, 0), now) && !stat_matches((3, 7, 42), None));
+        // (this system's id is recorded: two files of the same size and time are told apart)
+        let d = scratch("stat-ids");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a"), b"same").unwrap();
+        std::fs::copy(d.join("a"), d.join("b")).unwrap();
+        let (a, b) = (stat_of(&d.join("a")).unwrap(), stat_of(&d.join("b")).unwrap());
+        assert_ne!(a.2, 0, "a file id recorded");
+        assert_ne!(a.2, b.2, "a copy is another file");
+        assert!(!stat_matches(a, Some(b)), "{a:?} {b:?}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

@@ -471,6 +471,51 @@ impl GameData {
         None
     }
 
+    /// Many Bool64bitKey flags in one pass over the list: for each of `ids`, `Some(set)`, or `None` when not in it.
+    /// `None` as a whole when there is no list to read.
+    pub fn bool64_many(self, ids: &[u64]) -> Option<Vec<Option<bool>>> {
+        const PART: u32 = 256;
+        if self.0 == 0 {
+            return None;
+        }
+        let count = mem::read::<u32>(self.0, layout::BOOL64_AT)?;
+        let entries = mem::read::<u64>(self.0, layout::BOOL64_AT + 8)?;
+        if count == 0 || count > layout::BOOL64_MAX || entries < guest::NULL_PAGE_END {
+            return None;
+        }
+        let stride = layout::BOOL64_STRIDE;
+        mem::at(entries, 0, u64::from(count) * stride)?;
+        let mut wanted: std::collections::HashMap<u64, Vec<usize>> = std::collections::HashMap::new();
+        for (i, id) in ids.iter().enumerate() {
+            wanted.entry(*id).or_default().push(i);
+        }
+        let mut out = vec![None; ids.len()];
+        let mut left = wanted.len();
+        let mut buf = vec![0u8; PART as usize * stride as usize];
+        let mut i = 0;
+        while i < count && left > 0 {
+            let m = (count - i).min(PART);
+            let part = &mut buf[..m as usize * stride as usize];
+            if !mem::read_bytes(entries, u64::from(i) * stride, part) {
+                return None;
+            }
+            for j in 0..m as usize {
+                let at = j * stride as usize;
+                let mut k = [0u8; 8];
+                k.copy_from_slice(&part[at + layout::BOOL64_ID as usize..at + layout::BOOL64_ID as usize + 8]);
+                if let Some(slots) = wanted.remove(&u64::from_le_bytes(k)) {
+                    let v = part[at + layout::BOOL64_VALUE as usize] != 0;
+                    for s in slots {
+                        out[s] = Some(v);
+                    }
+                    left -= 1;
+                }
+            }
+            i += m;
+        }
+        Some(out)
+    }
+
     /// A container's header, read whole and checked (its table and entries mapped, its size at most 1 << 22, its
     /// count at most its size): what the changes scan works from. A scan reads it again after a pass, to know the
     /// pass saw one table.

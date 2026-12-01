@@ -172,6 +172,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         | "game.flags.get"
         | "game.flags.has"
         | "game.flags.placement"
+        | "game.flags.getMany"
+        | "game.flags.placements"
         | "game.flagChanged"
         | "game.paused"
         | "game.songPlayed" => true,

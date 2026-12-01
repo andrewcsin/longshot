@@ -175,6 +175,9 @@ fields = [
   { name = "map", type = "string?", doc = "The current map's name: the game's own name of it until Longshot's name list exists; null on the title screen." },
   { name = "age", type = "Age?", doc = "Link's age; null on the title screen." },
   { name = "timeOfDay", type = "Hours?", doc = "The time of day in the game; null on the title screen.", feature = "game.state.timeOfDay" },
+  { name = "savedPlace", type = "string?", doc = """The place the game last named for the save's caption (its \
+`CaptionData.LocationName`, such as `LakeHylia` inside the map `HyruleField`): finer than `map`, but written when the \
+game saves, so it can be behind where Link is now. Null before a save is loaded.""" },
   { name = "loading", type = "bool", doc = """The game's own flag that a map loads, on the title screen too: a save's load from the file \
 select sets it while `mode` still says `title` (there is no map yet). `mode` is `loading` for a load once Link is in a map.""" },
 ]

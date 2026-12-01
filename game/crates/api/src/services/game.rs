@@ -399,6 +399,9 @@ impl Services {
             time_of_day: s.hours.filter(|h| (0.0..24.0).contains(h)),
             // (the game's own flag, at the title too: a save's load from the file select, before there is a map)
             loading: s.loading == Some(true),
+            saved_place: game_core::flags::GameData::current()
+                .and_then(|d| d.text(flag_hash("CaptionData.LocationName")))
+                .filter(|p| !p.is_empty() && p.is_ascii()),
         }
     }
 }
@@ -472,6 +475,55 @@ impl GameFlagsApi for Services {
         p.cursors.push((key, cursor));
         Ok(done)
     }
+
+    fn get_many(&self, cx: &mut CallCx<'_>, names: &Json) -> ApiResult<Json> {
+        let names = strings(names, "names")?;
+        let values: Vec<serde_json::Value> = names
+            .iter()
+            .map(|n| {
+                flag_name(cx.mod_id, n)
+                    .and_then(|n| flag_value(flag_hash(&n)).ok().flatten())
+                    .map_or(serde_json::Value::Null, serde_json::Value::from)
+            })
+            .collect();
+        Json::tree(serde_json::Value::Array(values))
+    }
+
+    fn placements(&self, _cx: &mut CallCx<'_>, ids: &Json) -> ApiResult<Json> {
+        let ids = strings(ids, "ids")?;
+        let mut keys = Vec::with_capacity(ids.len());
+        for id in &ids {
+            let Some(key) = super::rules::placement_id(id) else {
+                let shown: String = id.chars().take(40).collect();
+                return Err(ApiError::argument(format!(
+                    "{shown:?} is no placement id (16 hex digits, 0x before them or not)"
+                )));
+            };
+            keys.push(key);
+        }
+        let done = game_core::flags::GameData::current()
+            .and_then(|d| d.bool64_many(&keys))
+            .unwrap_or_else(|| vec![None; keys.len()]);
+        let values = done.into_iter().map(|d| d.map_or(serde_json::Value::Null, serde_json::Value::Bool)).collect();
+        Json::tree(serde_json::Value::Array(values))
+    }
+}
+
+/// The most names or ids `getMany` and `placements` take in one call.
+const MANY_MAX: usize = 4096;
+
+/// A `value` argument that must be a list of at most [`MANY_MAX`] strings.
+fn strings(v: &Json, what: &str) -> ApiResult<Vec<String>> {
+    let serde_json::Value::Array(items) = v.to_value()? else {
+        return Err(ApiError::argument(format!("{what} must be a list of strings")));
+    };
+    if items.len() > MANY_MAX {
+        return Err(ApiError::argument(format!("{what}: {} given, at most {MANY_MAX} a call", items.len())));
+    }
+    items
+        .iter()
+        .map(|s| s.as_str().map(str::to_owned).ok_or_else(|| ApiError::argument(format!("{what} must be a list of strings"))))
+        .collect()
 }
 
 impl PlayerApi for Services {

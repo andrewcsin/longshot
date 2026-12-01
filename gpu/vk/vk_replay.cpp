@@ -7021,7 +7021,8 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
                 // on NVIDIA already: AMD's Windows driver (26.11.2) given it did not return from vkCreateSwapchainKHR for 20 s,
                 // or ever, the queue's lock held all that time, the recorder and the game stopped with it)
                 const uint32_t width = dev.swap_extent.width, height = dev.swap_extent.height;
-                if (swapchain_made_ready()) retire_swapchain();
+                if (!swapchain_made_ready()) return;
+                retire_swapchain();
                 create_swapchain(width, height);   // (the held image let go with its swapchain)
                 held_since = now;   // (not made, a window with no size: the chain is gone, made again by the next present as after a resize)
             }

@@ -422,7 +422,7 @@ stable release predates that layout, Settings explains the limitation and direct
 A pull request's head, or main's or mod-api's newest commit, has no release. CI builds its own `longshot-builder`
 instead, so the launcher's version of a pull request is always built by that commit's own plan, compile steps and
 third-party list, never the nightly's ([`.forgejo/workflows/pr-builder.yml`](../../../.forgejo/workflows/pr-builder.yml),
-one job on `ubuntu-latest`):
+"Builders for the launcher": a Linux builder and a Windows builder job side by side on `ubuntu-latest`, then Publish):
 
 1. **When:** every pull request that is not a draft (opened, pushed to, reopened, or edited: Forgejo marks one ready by an
    edit of its title) and every push to main or mod-api. A newer push cancels the run before it.
@@ -431,11 +431,15 @@ one job on `ubuntu-latest`):
    commit's tree as data (`src/`) and builds both platforms' program with the base's `scripts/longshot_builder.py
    program` (`LONGSHOT_SOURCE_TREE=src`): the release's steps (the packager, the builder, the tools, the third-party
    objects, the game's Rust, RenHDrum, the pack, attached and checked), every third-party object compiled from the
-   tree. The pins those steps take (Rust's version) are the base's until the pull request merges.
+   tree. The pins those steps take (Rust's version) are the base's until the pull request merges. The downloads and
+   cargo's target folder are cached: every run restores them, and only a push to main or mod-api saves them, so a pull
+   request never writes what another run reads; the target folder's unchanged files are dated back
+   (`scripts/ci_source_times.py`), so cargo compiles only what changed. glslang (mise.toml's pin) compiles the system
+   mods' screen effects.
 3. **The pull request's code runs unprivileged:** compiling runs it (build.rs, proc macros, the packager, which is the
    pull request's own code), so that step runs as a user of its own with an empty environment: no token, no secret.
    Every process of that user is killed after it, and each program is read back with its rights. The job's token (a
-   write token: pull_request_target's) reaches only the steps that run base code alone.
+   write token: pull_request_target's) reaches only Publish, which runs base code alone.
 4. **Published:** `describe` writes `builder-<platform>.json` (commit, version `pr-<number>-<first 8>`, `main-<first 8>`
    or `mod-api-<first 8>`, platform, the program name to install it as, protocol, SHA-256, size, pull request, ref, run,
    and `built_by`: the base's workflow commit and its scripts' SHA-256). `scripts/pr_builders.py` checks each json
@@ -445,7 +449,7 @@ one job on `ubuntu-latest`):
    request and of each branch is kept, a closed pull request's go 7 days after it closed.
 5. **Downloaded and checked:** the Longshot Launcher fetches `builder-<head commit>` anonymously, checks each part's and
    the whole program's size and SHA-256 and the json's commit, protocol and platform, and puts the program in the
-   version folder. With none yet, it says why from the commit's `pr-builder` status (building, failed, not built: a
+   version folder. With none yet, it says why from the commit's "Builders for the launcher" statuses (building, failed, not built: a
    draft, or CI not run; or being published) with a link and Try again. It never builds a builder itself.
 
 Nothing is signed: the SHA-256s say the files are the ones CI published (integrity), not that anyone reviewed the code.

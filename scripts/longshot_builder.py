@@ -8,8 +8,6 @@ library only.
     python -I scripts/longshot_builder.py check <file> [--target linux|windows]
     python -I scripts/longshot_builder.py program --version <v> --temp <folder> --out <file> [--target ...] [--last <folder>]
                                               [--llvm-mingw <folder>] [--jobs N]
-    python -I scripts/longshot_builder.py describe <file> --target ... --version <v> --commit <40 hex> --ref <ref>
-                                              [--pr N] [--run-id N] --out <json>
     python -I scripts/longshot_builder.py llvm-mingw [<folder>] [--name] [--host linux]
     python -I scripts/longshot_builder.py link-tools <folder>
     python -I scripts/longshot_builder.py packager [--linker <cc>] [--cache <folder>] [--work <folder>] [--out <file>]
@@ -32,12 +30,10 @@ release's build jobs builds both: the packager for itself, and the longshot-buil
   SHA-256 and unpacked into <folder>/<name>, each printed as `<name>=<folder>`: what links the Linux longshot-builder
   (`build --linker <llvm>/bin/clang --sysroot <sysroot>`), needed before there is a builder to install them with
   (`longshot-builder dev tools install`). Needs the zstd program (the archives are .tar.zst).
-- `program`: the whole program a platform ships, as the release makes it (the pull requests' pr-builder.yml runs it;
-  the release's longshot.yml may adopt it, a follow-up): `packager`, `tools check`, `build`, `tools install`, the
+- `program`: the whole program a platform ships, as the release makes it (the release's longshot.yml may adopt it, a
+  follow-up): `packager`, `tools check`, `build`, `tools install`, the
   third-party objects, `game-rust`, RenHDrum, `release sources` and `release attach`, then `check`. Caches and the last release's objects (`--last`) are
   the caller's.
-- `describe`: builder-<platform>.json for a built program (commit, version, platform, the program name to install it
-  as, protocol, SHA-256, size, pull request, ref, run): what the launcher checks a pull request's builder against.
 - `check`: a built program's headers, as `build` checks its own output: x86-64, and a Linux program that loads glibc's
   libraries only (GLIBC_2.35 at most: the game's floor, Ubuntu 22.04), a Windows one with Windows' own only. It reads the program before anything runs it (a Windows one cannot run on
   the Linux runner that built it) and shares scripts/renhdrum.py's readers of ELF and PE headers.
@@ -495,18 +491,16 @@ def cmd_game_rust(a):
     return 0
 
 
-# (these scripts' own folder: the steps they run are theirs, never a LONGSHOT_SOURCE_TREE's, which is data)
+# (these scripts' own folder)
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# (what a version folder names the program by, on each system: the launcher installs a downloaded builder under it)
-PROGRAMS = {"linux": "Longshot", "windows": "Longshot.exe"}
+# (the platform names of the program's pack: build-driver's sources.rs)
 PLATFORMS = {"linux": "linux-x64", "windows": "windows-x64"}
 
 
 def program_steps(target, version, temp, out, jobs, last=None, llvm_mingw=None):
     """The commands `program` runs, in order, as (what, argv, extra environment): the release's build of the program a
-    platform ships, from this checkout (or LONGSHOT_SOURCE_TREE's): Longshot's pr-builder.yml runs it, so a pull
-    request's builder is made as a release's is. temp holds everything (the Rust and crates in
+    platform ships, from this checkout, as a release makes it. temp holds everything (the Rust and crates in
     temp/rust, compiled in temp/rust-work); last is the channel's newest release's objects and pack
     (`longshot-packager release last-objects`'s --out), taken where unchanged, or none: all compiled."""
     py = [sys.executable, "-I"]
@@ -587,55 +581,6 @@ def cmd_program(a):
     return 0
 
 
-def scripts_sha256():
-    """The SHA-256 of the scripts that make the program (this one, renhdrum.py, helpers.py), as run"""
-    h = hashlib.sha256()
-    here = os.path.dirname(os.path.abspath(__file__))
-    for name in ("longshot_builder.py", "renhdrum.py", "helpers.py"):
-        with open(os.path.join(here, name), "rb") as f:
-            h.update(name.encode() + b"\0" + f.read())
-    return h.hexdigest()
-
-
-def describe(path, target, version, commit, ref, protocol, pr=None, run_id=None, workflow_commit=None):
-    """builder-<platform>.json for the program at path: what the launcher checks a downloaded builder against
-    (docs/dev/reference/releases.md, "Pull requests' and main's builds")"""
-    if not re.fullmatch(r"[0-9a-f]{40}", commit or ""):
-        fail("--commit: the full 40-hex commit")
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return {"v": 1, "commit": commit, "version": version, "platform": PLATFORMS[target],
-            "file": os.path.basename(path), "program": PROGRAMS[target], "protocol": protocol,
-            "sha256": h.hexdigest(), "size": os.path.getsize(path), "pr": pr, "ref": ref, "run_id": run_id,
-            "built_by": {"workflow_commit": workflow_commit, "scripts_sha256": scripts_sha256()}}
-
-
-def builder_protocol():
-    """The builder's protocol (builder/crates/longshot-builder/src/info.rs, PROTOCOL)"""
-    with open(os.path.join(ROOT, "builder", "crates", "longshot-builder", "src", "info.rs"), encoding="utf-8") as f:
-        m = re.search(r"^pub const PROTOCOL: u32 = (\d+);", f.read(), re.M)
-    if not m:
-        fail("info.rs names no PROTOCOL")
-    return int(m.group(1))
-
-
-def cmd_describe(a):
-    import json
-    if a.workflow_commit and not re.fullmatch(r"[0-9a-f]{40}", a.workflow_commit):
-        fail("--workflow-commit: the full 40-hex commit")
-    d = describe(a.file, a.target, a.version, a.commit, a.ref, a.protocol or builder_protocol(), a.pr, a.run_id,
-                 a.workflow_commit)
-    with open(a.out + ".new", "w", encoding="utf-8") as f:
-        json.dump(d, f, indent=1)
-        f.write("\n")
-    os.replace(a.out + ".new", a.out)
-    print("longshot_builder: %s: %s %s" % (a.out, d["file"], d["sha256"]))
-    return 0
-
-
-
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     s = p.add_subparsers(dest="what", required=True)
@@ -688,18 +633,6 @@ def main(argv=None):
     r.add_argument("--llvm-mingw", help="windows: llvm-mingw's folder (default: LONGSHOT_MINGW)")
     r.add_argument("--jobs", type=int, help="jobs (default: this machine's CPUs)")
     r.set_defaults(fn=cmd_program)
-    d = s.add_parser("describe", help="builder-<platform>.json for a program: its commit, version, SHA-256, protocol")
-    d.add_argument("file")
-    d.add_argument("--target", choices=sorted(TARGETS), required=True)
-    d.add_argument("--version", required=True)
-    d.add_argument("--commit", required=True)
-    d.add_argument("--ref", required=True)
-    d.add_argument("--pr", type=int)
-    d.add_argument("--run-id", type=int)
-    d.add_argument("--protocol", type=int, help="the builder's protocol, read before anything ran (default: info.rs's)")
-    d.add_argument("--workflow-commit", help="the commit whose workflow and scripts built it (the base's, for a pull request)")
-    d.add_argument("--out", required=True)
-    d.set_defaults(fn=cmd_describe)
     c = s.add_parser("check", help="check a longshot-builder program's headers: x86-64, and no library a player lacks")
     c.add_argument("file")
     c.add_argument("--target", choices=sorted(TARGETS), help="its system (default: by its name)")

@@ -230,9 +230,14 @@ fn shot_name_ok(n: &str) -> bool {
 
 /// A mod's folder under the screenshots folder: its id's parts as folders inside each other (`some/photo` is
 /// `some/photo/`), so no two mods share one. An id is checked at its load: ASCII letters, digits, `-`, `_`, `.`, with
-/// one `/`; a part that is empty, `.` or `..` is never one.
+/// one `/`; a part that is empty, `.` or `..` is never one. A part that is one of Windows' device names gets `_` first,
+/// which no id's part begins with, as a mod's store's file does ([`crate::storage::file_name`]).
 fn shot_folder(id: &ModId) -> std::path::PathBuf {
-    id.as_str().split('/').filter(|p| !p.is_empty() && *p != "." && *p != "..").collect()
+    id.as_str()
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != "." && *p != "..")
+        .map(|p| if crate::storage::device_name(p) { format!("_{p}") } else { p.to_owned() })
+        .collect()
 }
 
 impl Default for GfxService {

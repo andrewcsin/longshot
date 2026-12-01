@@ -32,6 +32,8 @@ static void *fake_calloc(size_t n, size_t s) { return refuse_calloc ? NULL : cal
 static void monitor_init(fake_mutex_t *m, fake_cond_t *c) { (void)m, (void)c, inits++; }
 static DWORD error_of(int e) { return (DWORD)e; }
 static void *thread_entry(void *arg);
+/* (the executable's static TLS block: this fixture starts no thread and asks for no stack size, so none) */
+static SIZE_T static_tls_size(void) { return 0; }
 static int pthread_attr_init(fake_attr_t *a) { (void)a; return 0; }
 static int pthread_attr_destroy(fake_attr_t *a) { (void)a; return 0; }
 static int pthread_attr_setstacksize(fake_attr_t *a, size_t n) { (void)a, (void)n; return 0; }

@@ -92,13 +92,18 @@ def open_windows_pipe(name, timeout):
 SHOT_MAX = 256 << 20   # (a staged shot's bytes, at most: a 8K PNG is far under it)
 
 
+def shot_name():
+    """A name of the client's own for a staged shot: shot-<32 hex>.png"""
+    return "shot-" + uuid.uuid4().hex + ".png"
+
+
 def shot_stage(sock):
-    """The name the game stages a shot under (shot-<32 hex>.png, the client's own): the game writes it in its user
-    folder's temp/ (a confined game writes nothing where the socket is, docs/dev/reference/sandbox.md) and answers with
-    its whole path, which the client then moves. None on Windows (a named pipe, no folder) or for a socket with no
-    folder: the game then writes the path asked itself"""
+    """The name the game stages a shot under (shot_name): the game writes it in its user folder's temp/ (a confined game
+    writes nothing where the socket is, docs/dev/reference/sandbox.md) and answers with its whole path, which the client
+    then moves. None on Windows (a named pipe, no folder) or for a socket with no folder: a shot with no path asked goes
+    where the game puts it (on Windows one to a path is staged all the same: Bridge.request)"""
     folder = os.path.dirname(os.path.abspath(sock)) if sock and not WINDOWS else ""
-    return "shot-" + uuid.uuid4().hex + ".png" if folder else None
+    return shot_name() if folder else None
 
 
 def shots_folder(sock):
@@ -123,13 +128,19 @@ def take_shot(stage, want):
     rename), the staged file removed either way. False when there was nothing to take. The builder's `mod shot`
     (game/crates/modtool's cmd/live.rs take_shot) is the same: a change here goes there too"""
     try:
-        fd = os.open(stage, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        seen = os.lstat(stage)
+        fd = os.open(stage, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
     except OSError:
         with contextlib.suppress(OSError):
             os.unlink(stage)
         return False
     try:
         st = os.fstat(fd)
+        # (Windows has no O_NOFOLLOW: the name was no link, nor any other reparse point (0x400,
+        # FILE_ATTRIBUTE_REPARSE_POINT), when looked at, and the file opened is the one looked at)
+        link = stat.S_ISLNK(seen.st_mode) or getattr(seen, "st_file_attributes", 0) & 0x400
+        if link or (st.st_dev, st.st_ino) != (seen.st_dev, seen.st_ino):
+            return False
         if not stat.S_ISREG(st.st_mode) or st.st_size > SHOT_MAX:
             return False
         with os.fdopen(fd, "rb") as f:
@@ -235,10 +246,11 @@ class Bridge:
         if session:
             args = session.prepare(cmd, args)
         # (a shot: staged by the game in its user folder's temp/, which a confined game writes, under the client's name,
-        # and moved here to the path asked, or shots/ beside the socket, by the client, which may write it)
+        # and moved here to the path asked, or shots/ beside the socket, by the client, which may write it; on Windows,
+        # a pipe with no folder, a shot to a path)
         stage = want = None
         if cmd == "shot":
-            stage = shot_stage(self.path)
+            stage = shot_stage(self.path) or (shot_name() if WINDOWS and args.get("path") else None)
             if stage:
                 want = os.path.abspath(args["path"]) if args.get("path") else None
                 args = {k: v for k, v in args.items() if k != "path"}

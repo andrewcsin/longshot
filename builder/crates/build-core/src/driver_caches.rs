@@ -52,24 +52,30 @@ mod tests {
 
     #[test]
     fn the_caches_are_longshots_own_unless_one_is_named() {
-        let p = plan(env(&[("HOME", "/h")]), true);
+        // (whole paths where the check runs: /h, or C:/h on Windows, where a path from / alone is not whole)
+        let root = if cfg!(windows) { "C:" } else { "" };
+        let (h, c) = (format!("{root}/h"), format!("{root}/c"));
+        let p = plan(env(&[("HOME", &h)]), true);
         assert_eq!(
             p,
             vec![
-                ("MESA_SHADER_CACHE_DIR", PathBuf::from("/h/.cache/longshot/mesa")),
-                ("__GL_SHADER_DISK_CACHE_PATH", PathBuf::from("/h/.cache/longshot/nvidia")),
+                ("MESA_SHADER_CACHE_DIR", PathBuf::from(format!("{h}/.cache/longshot/mesa"))),
+                ("__GL_SHADER_DISK_CACHE_PATH", PathBuf::from(format!("{h}/.cache/longshot/nvidia"))),
             ]
         );
-        assert_eq!(plan(env(&[("HOME", "/h"), ("XDG_CACHE_HOME", "/c")]), false)[0].1, Path::new("/c/longshot/mesa"));
         assert_eq!(
-            plan(env(&[("HOME", "/h"), ("XDG_CACHE_HOME", "rel")]), false)[0].1,
-            Path::new("/h/.cache/longshot/mesa")
+            plan(env(&[("HOME", &h), ("XDG_CACHE_HOME", &c)]), false)[0].1,
+            PathBuf::from(format!("{c}/longshot/mesa"))
+        );
+        assert_eq!(
+            plan(env(&[("HOME", &h), ("XDG_CACHE_HOME", "rel")]), false)[0].1,
+            PathBuf::from(format!("{h}/.cache/longshot/mesa"))
         );
         assert!(
-            plan(env(&[("HOME", "/h"), ("MESA_GLSL_CACHE_DIR", "/m"), ("__GL_SHADER_DISK_CACHE_PATH", "/n")]), true)
+            plan(env(&[("HOME", &h), ("MESA_GLSL_CACHE_DIR", "/m"), ("__GL_SHADER_DISK_CACHE_PATH", "/n")]), true)
                 .is_empty()
         );
-        assert_eq!(plan(env(&[("HOME", "/h")]), false).len(), 1, "no NVIDIA driver: none of its");
+        assert_eq!(plan(env(&[("HOME", &h)]), false).len(), 1, "no NVIDIA driver: none of its");
         assert!(plan(env(&[]), true).is_empty(), "no home: none");
     }
 }

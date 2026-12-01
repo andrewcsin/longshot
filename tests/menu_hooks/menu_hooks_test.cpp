@@ -126,7 +126,10 @@ void check_locks() {
     const char* why = lock_dlss();
     need(why != nullptr, "lock_dlss: the Upscaler is not locked with only the game's own running (ur::upscaler_fixed)");
     need(has(why, menu_dlss_why_text(DLSS_NEEDS_RTX)), "lock_dlss: its line does not say why DLSS is not offered");
-    need(lock_of("dlss") && lock_of("dlss")->why() == why, "the dlss lock by key is not lock_dlss");
+    // (the same line, not the same pointer: it is made again at each call, and may be in a new buffer)
+    const std::string line = why ? why : "";
+    const char* by_key = lock_of("dlss") ? lock_of("dlss")->why() : nullptr;
+    need(by_key && line == by_key, "the dlss lock by key is not lock_dlss");
     for (int u = 0; u < ur::kUpscalers; u++) {
         hooks::reset();
         hooks::running = u;

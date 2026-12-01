@@ -31,6 +31,8 @@
  "Paste": "粘贴",
  "Longshot's menu could not start": "Longshot 的菜单无法启动",
  "The menu's system mod (%s) did not start, so this is the fallback. The log says why.": "菜单的系统模组 (%s) 未能启动，因此显示备用菜单。日志中有原因。",
+ "Longshot's menu is starting": "Longshot 的菜单正在启动",
+ "The menu's system mod (%s) is starting: it shows in a moment.": "菜单的系统模组 (%s) 正在启动，稍后即会显示。",
  "Resume": "继续",
  "Output resolution": "输出分辨率",
  "Turn mods off": "关闭模组",

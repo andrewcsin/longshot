@@ -264,7 +264,9 @@ def main():
         inc = tmp / "host"
         inc.mkdir()
         (inc / "hos.h").write_text(HOS_H, encoding="utf-8")
-        for name in ("audio_source.c", "audio_source.h", "romfs.h", "romfs.c", "romfs_index.h", "romfs_index.c", "zs.c"):
+        # (sandbox_win_plan.h and sandbox_plan.h: romfs_index.c's Windows side reads the .nup's handle the sandbox passed)
+        for name in ("audio_source.c", "audio_source.h", "romfs.h", "romfs.c", "romfs_index.h", "romfs_index.c", "zs.c",
+                     "sandbox_win_plan.h", "sandbox_plan.h"):
             shutil.copy(ROOT / "host" / name, inc / name)
         (tmp / "gpu/vk/compat").mkdir(parents=True)
         shutil.copy(ROOT / "gpu/vk/compat/longshot_env.h", tmp / "gpu/vk/compat/longshot_env.h")

@@ -446,6 +446,9 @@ fn take_shot(staged: &Path, to: &Path) -> Result<()> {
         open.read(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, libc::O_NOFOLLOW);
+        // (Windows: the link itself opened, FILE_FLAG_OPEN_REPARSE_POINT: its metadata then says it is no plain file)
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut open, 0x0020_0000);
         let f = open.open(staged).map_err(|e| Error::io(staged, e))?;
         let meta = f.metadata().map_err(|e| Error::io(staged, e))?;
         let refused =
@@ -473,9 +476,9 @@ fn take_shot(staged: &Path, to: &Path) -> Result<()> {
     taken
 }
 
-/// A shot: on Linux the game writes it under a name of this client's in its user folder's `temp/` (a confined game
-/// writes nothing where the socket is) and the client moves it to `PATH`, else to `shots/` beside the socket; on
-/// Windows (a pipe, no folder) the game writes `PATH` itself.
+/// A shot: the game writes it under a name of this client's in its user folder's `temp/` (a confined game writes
+/// nothing where the socket is, nor a path the client names) and the client moves it to `PATH`, else to `shots/` beside
+/// the socket; on Windows (a pipe, no folder) a shot with no `PATH` goes where the game puts it.
 fn shot(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
     let a = Args::parse("shot", args, &[], &["--socket", "--timeout", "--after"])?;
     let timeout = secs(&a, "shot", "--timeout", 30.0, false)?;
@@ -486,7 +489,7 @@ fn shot(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
     if let Some(after) = maybe(&a, "shot", "--after")? {
         req["after"] = json!(after);
     }
-    let stage = (!cfg!(windows)).then(stage_name);
+    let stage = (!cfg!(windows) || want.is_some()).then(stage_name);
     match (&stage, &want) {
         (Some(s), _) => req["stage"] = json!(s),
         (None, Some(w)) => req["path"] = json!(w.display().to_string()),
@@ -1477,5 +1480,30 @@ mod tests {
         assert_eq!(new_lines(&before, &[l("a"), l("b"), l("c")]), [] as [Value; 0]);
         assert_eq!(new_lines(&[], &[l("x")]), [l("x")]);
         assert_eq!(new_lines(&before, &[l("x"), l("y")]), [l("x"), l("y")]);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use crate::testing::Scratch;
+
+    /// A staged shot is taken through no link on Windows too (the confined game's temp/ is staged in from a pipe's
+    /// client): a symbolic link the game left is not read through, its target kept.
+    #[test]
+    fn a_staged_link_is_not_taken() {
+        let s = Scratch::new("live-take-win");
+        let to = s.path().join("out.png");
+        let plain = s.write("plain.png", "\u{89}PNG");
+        assert!(super::take_shot(&plain, &to).is_ok() && !plain.exists(), "a plain file is taken");
+        std::fs::remove_file(&to).unwrap();
+        let secret = s.write("secret.png", "mine");
+        let link = s.path().join("link.png");
+        if let Err(e) = std::os::windows::fs::symlink_file(&secret, &link) {
+            // (no right to make links here: then no game can leave one either)
+            eprintln!("skipped: no symbolic link can be made here: {e}");
+            return;
+        }
+        assert!(super::take_shot(&link, &to).is_err());
+        assert!(!to.exists() && secret.exists(), "nothing taken through the link, its target kept");
     }
 }

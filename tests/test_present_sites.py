@@ -101,6 +101,9 @@ FIXTURE = r'''#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "longshot_env.h"
+#ifdef _WIN32   /* (no unsetenv in Windows' C runtime: "NAME=" takes the variable away) */
+#define unsetenv(name) _putenv(name "=")
+#endif
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 #define A64_NOESC
 #define RET(v) (c->x[0] = (uint64_t)(v))
@@ -169,7 +172,8 @@ int main(void) {
     c.x[0] = 0x1000;
     option = 1;
     hos_site_present_event_poll(&c);
-    CHECK(called == 1 && c.x[0] == 7);   /* (the switch off, with the render thread: polled as the game does) */
+    /* (the switch off, with the render thread: polled as the game does; the switch answers, the renderer is not asked) */
+    CHECK(called == 1 && c.x[0] == 7 && asked == 0);
     puts("PASS: HOS_PRESENT_NOWAIT=0 keeps the poll");
     return 0;
 }

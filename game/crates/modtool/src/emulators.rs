@@ -391,11 +391,25 @@ mod tests {
             .iter()
             .map(|m| (m["name"].as_str().unwrap(), m["enabled"].clone(), m["code"].as_bool().unwrap()))
             .collect();
-        // (by folder: the title id in capitals first)
-        assert_eq!(mods, [("Speed", json!(false), true), ("Grass", json!(true), false), ("Hud", Value::Null, false)]);
-        let speed = &r["mods"][0];
+        // (by folder: the title id in capitals first; one folder where the file system folds case, Windows' and macOS',
+        // its mods by name)
+        let load = s.path().join(".local/share/eden/load");
+        let ours = std::fs::read_dir(&load).unwrap().filter(|e| e.as_ref().unwrap().file_name() != "0100000000000000");
+        if ours.count() == 2 {
+            assert_eq!(
+                mods,
+                [("Speed", json!(false), true), ("Grass", json!(true), false), ("Hud", Value::Null, false)]
+            );
+        } else {
+            assert_eq!(
+                mods,
+                [("Grass", json!(true), false), ("Speed", json!(false), true), ("Hud", Value::Null, false)]
+            );
+        }
+        let named = |n: &str| r["mods"].as_array().unwrap().iter().find(|m| m["name"] == n).unwrap();
+        let speed = named("Speed");
         assert_eq!((speed["patches"].clone(), speed["modules"].clone()), (json!(["p.ips"]), json!([])));
-        let grass = &r["mods"][1];
+        let grass = named("Grass");
         assert_eq!((grass["romfs_files"].as_u64(), grass["romfs_bytes"].as_u64()), (Some(1), Some(1)));
         assert_eq!((grass["already"].as_str(), speed["already"].as_str()), (Some("mods/local~grass"), None));
         assert!(r["looked"].as_array().unwrap().iter().any(|l| l.as_str().unwrap().ends_with("yuzu")));

@@ -547,7 +547,7 @@ class Rt(unittest.TestCase):
             return self.rc
         with mock.patch.object(build.jobqueue, "run", run), mock.patch.object(packs, "builder", lambda tree, keep: keep), \
                 mock.patch.object(build, "base_lock", lock), contextlib.redirect_stdout(io.StringIO()):
-            build.cmd_rt(mock.Mock(empty=empty))
+            build.cmd_rt(mock.Mock(empty=empty, re=False))   # (a Mock's own attribute is truthy: --re named, not given)
         return ran
 
     def test_rt_builds_over_the_base(self):

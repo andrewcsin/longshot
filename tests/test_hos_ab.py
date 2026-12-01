@@ -345,6 +345,8 @@ BROKEN_C = [
 WIRED = {
     # (read at each walk of the write marks; the pages found, their order and the marks cleared are the same either way)
     "HOS_COLLECT_WIDE": "host/rx_backend.c",
+    # (read at EndRecording / pool_get / pool_put; both sides use identical copy_prefix + segment binary layout and pool_put paths)
+    "HOS_NVN_ZEROCOPY_REC": "host/nvn_native.c",
     # (read at each barrier sleep and each OR's wake; the game's loop looks at its masks again after a wait or a sleep alike,
     # and a wake skipped while off costs a waiter its 1 ms timeout at most)
     "HOS_GAME_BARRIER_WAIT": "game/crates/game-core/src/fixes/barrier.rs",

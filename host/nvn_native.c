@@ -1386,34 +1386,238 @@ NV(nvnQueueSetDebugLabel) {}
    process heap (~13k copies a frame, segments freed at Finalize and made again), the frees decommitted pages that the
    next allocations faulted in again: NtFreeVirtualMemory ~0.6% of the recording thread (ModuleSystemWorker1), more in
    page faults. A class keeps at most POOL_KEEP bytes; the rest goes back to the heap. NVN_NO_POOL=1: the heap. */
+#ifndef _WIN32
+#include <pthread.h>
+#endif
+#define COPY_MAGIC 0x59504f43444d43ull   /* "CMDCOPY" */
+typedef struct { uint64_t magic, bytes, cls; } copy_prefix;   /* (cls: its pool class) */
+typedef struct rec_node { uint64_t ctl; uint8_t *copy; struct rec_node *next; uint8_t marked, pooled; } rec_node;
+
+/* HOS_NVN_ZEROCOPY_REC (default 1, =0 off, HOS_AB-wired): zero-copy segment handoff at EndRecording,
+   per-thread lock-free slab magazines for pool_get/pool_put, and slab-pooled rec_node freelists. */
+static int zerocopy_rec_on(void) {
+    static int base = -1;
+    int b = __atomic_load_n(&base, __ATOMIC_RELAXED);
+    if (__builtin_expect(b < 0, 0)) {
+        b = env_on_or("HOS_NVN_ZEROCOPY_REC", 1);
+        __atomic_store_n(&base, b, __ATOMIC_RELAXED);
+    }
+    return hos_ab_value("HOS_NVN_ZEROCOPY_REC", b);
+}
+
 #define POOL_MIN 6       /* 64 bytes */
 #define POOL_MAX 26      /* 64 MiB: bigger blocks use the heap */
 #define POOL_KEEP (64ull << 20)
+#define POOL_MAG_MAX_CLS 16   /* TLS magazine covers up to 64 KiB */
+#define POOL_MAG_CAP 32
+#define POOL_MAG_BATCH 8
+#define POOL_MAG_DRAIN 16
+#define POOL_MAG_MAX_BYTES (1ull << 20)      /* 1 MiB retained per-thread across magazine classes */
+#define REC_NODE_SLAB_BYTES 16384u
+#define REC_NODE_SLAB_MAX_BYTES (16ull << 20) /* 16 MiB cap on permanently retained node slabs */
+#define REC_NODE_MAG_BATCH 32
 static SRWLOCK pool_lock = SRWLOCK_INIT;
 static void *pool_head[POOL_MAX + 1];
 static uint64_t pool_bytes[POOL_MAX + 1];
+static uint64_t pool_mag_bytes[POOL_MAX + 1];
+static SRWLOCK rec_node_lock = SRWLOCK_INIT;
+static rec_node *rec_node_free;
+static uint64_t rec_node_slab_bytes;
 static int pool_off(void) {
     static int off = -1;
-    if (off < 0) off = env_on("NVN_NO_POOL");
-    return off;
+    int v = __atomic_load_n(&off, __ATOMIC_RELAXED);
+    if (__builtin_expect(v < 0, 0)) {
+        v = env_on("NVN_NO_POOL");
+        __atomic_store_n(&off, v, __ATOMIC_RELAXED);
+    }
+    return v;
 }
 static unsigned pool_class(size_t n) {
     unsigned c = POOL_MIN;
     while (c <= POOL_MAX && ((size_t)1 << c) < n) c++;
     return c;
 }
+typedef struct {
+    void *head[POOL_MAG_MAX_CLS + 1];
+    uint32_t count[POOL_MAG_MAX_CLS + 1];
+    uint32_t acct_count[POOL_MAG_MAX_CLS + 1];
+    size_t bytes;
+    rec_node *rn_head;
+    uint32_t rn_count;
+} PoolMag;
+static void pool_mag_sync_acct(PoolMag *m, unsigned c) {
+    if (m->count[c] != m->acct_count[c]) {
+        if (m->count[c] > m->acct_count[c]) {
+            const uint64_t add = (uint64_t)(m->count[c] - m->acct_count[c]) << c;
+            __atomic_fetch_add(&pool_mag_bytes[c], add, __ATOMIC_RELAXED);
+        } else {
+            const uint64_t sub = (uint64_t)(m->acct_count[c] - m->count[c]) << c;
+            __atomic_fetch_sub(&pool_mag_bytes[c], sub, __ATOMIC_RELAXED);
+        }
+        m->acct_count[c] = m->count[c];
+    }
+}
+static void pool_put_global(void *b, unsigned cls) {
+    if (!b) return;
+    if (cls > POOL_MAX) {
+        free(b);
+        return;
+    }
+    const uint64_t mag_b = __atomic_load_n(&pool_mag_bytes[cls], __ATOMIC_RELAXED);
+    AcquireSRWLockExclusive(&pool_lock);
+    const int keep = pool_bytes[cls] + mag_b + ((uint64_t)1 << cls) <= POOL_KEEP;
+    if (keep) {
+        *(void **)b = pool_head[cls];
+        pool_head[cls] = b;
+        pool_bytes[cls] += (uint64_t)1 << cls;
+    }
+    ReleaseSRWLockExclusive(&pool_lock);
+    if (!keep) free(b);
+}
+static _Thread_local PoolMag *tls_pool_mag;
+static _Thread_local uint8_t tls_pool_mag_dead;
+static void pool_mag_drain_all(PoolMag *m) {
+    if (!m) return;
+    if (tls_pool_mag == m) {
+        tls_pool_mag = NULL;
+        tls_pool_mag_dead = 1;
+    }
+    for (unsigned c = POOL_MIN; c <= POOL_MAG_MAX_CLS; c++) {
+        void *head = m->head[c];
+        m->head[c] = NULL;
+        m->count[c] = 0;
+        pool_mag_sync_acct(m, c);
+        while (head) {
+            void *b = head;
+            head = *(void **)b;
+            pool_put_global(b, c);
+        }
+    }
+    m->bytes = 0;
+    if (m->rn_head) {
+        AcquireSRWLockExclusive(&rec_node_lock);
+        while (m->rn_head) {
+            rec_node *n = m->rn_head;
+            m->rn_head = n->next;
+            n->next = rec_node_free;
+            rec_node_free = n;
+        }
+        ReleaseSRWLockExclusive(&rec_node_lock);
+        m->rn_count = 0;
+    }
+    free(m);
+}
+#ifdef _WIN32
+static DWORD pool_mag_fls = FLS_OUT_OF_INDEXES;
+static INIT_ONCE pool_mag_once = INIT_ONCE_STATIC_INIT;
+static VOID CALLBACK pool_mag_fls_free(PVOID p) { pool_mag_drain_all((PoolMag *)p); }
+static BOOL CALLBACK pool_mag_fls_init(PINIT_ONCE o, PVOID a, PVOID *ctx) {
+    (void)o, (void)a, (void)ctx;
+    pool_mag_fls = FlsAlloc(pool_mag_fls_free);
+    return TRUE;
+}
+#else
+static pthread_key_t pool_mag_key;
+static pthread_once_t pool_mag_once = PTHREAD_ONCE_INIT;
+static int pool_mag_key_ok;
+static void pool_mag_pthread_free(void *p) { pool_mag_drain_all((PoolMag *)p); }
+static void pool_mag_pthread_init(void) { pool_mag_key_ok = pthread_key_create(&pool_mag_key, pool_mag_pthread_free) == 0; }
+#endif
+static PoolMag *pool_mag_get(void) {
+    if (__builtin_expect(tls_pool_mag_dead, 0)) return NULL;
+    PoolMag *m = tls_pool_mag;
+    if (__builtin_expect(m != NULL, 1)) return m;
+    m = (PoolMag *)calloc(1, sizeof *m);
+    if (!m) return NULL;
+#ifdef _WIN32
+    if (!InitOnceExecuteOnce(&pool_mag_once, pool_mag_fls_init, NULL, NULL) ||
+        pool_mag_fls == FLS_OUT_OF_INDEXES || !FlsSetValue(pool_mag_fls, m)) {
+        free(m);
+        return NULL;
+    }
+#else
+    if (pthread_once(&pool_mag_once, pool_mag_pthread_init) != 0 || !pool_mag_key_ok ||
+        pthread_setspecific(pool_mag_key, m) != 0) {
+        free(m);
+        return NULL;
+    }
+#endif
+    tls_pool_mag = m;
+    return m;
+}
+static void pool_refill_mag(PoolMag *m, unsigned c) {
+    AcquireSRWLockExclusive(&pool_lock);
+    for (int i = 0; i < POOL_MAG_BATCH && pool_head[c]; i++) {
+        void *b = pool_head[c];
+        pool_head[c] = *(void **)b;
+        pool_bytes[c] -= (uint64_t)1 << c;
+        *(void **)b = m->head[c];
+        m->head[c] = b;
+        m->count[c]++;
+        m->bytes += (size_t)1 << c;
+    }
+    ReleaseSRWLockExclusive(&pool_lock);
+    pool_mag_sync_acct(m, c);
+}
+static void pool_drain_mag(PoolMag *m, unsigned c) {
+    void *overflow[POOL_MAG_DRAIN];
+    int n = 0;
+    while (n < POOL_MAG_DRAIN && m->head[c]) {
+        void *b = m->head[c];
+        m->head[c] = *(void **)b;
+        m->count[c]--;
+        m->bytes -= (size_t)1 << c;
+        overflow[n++] = b;
+    }
+    pool_mag_sync_acct(m, c);
+    const uint64_t mag_b = __atomic_load_n(&pool_mag_bytes[c], __ATOMIC_RELAXED);
+    AcquireSRWLockExclusive(&pool_lock);
+    for (int i = 0; i < n; i++) {
+        void *b = overflow[i];
+        const int keep = pool_bytes[c] + mag_b + ((uint64_t)1 << c) <= POOL_KEEP;
+        if (keep) {
+            *(void **)b = pool_head[c];
+            pool_head[c] = b;
+            pool_bytes[c] += (uint64_t)1 << c;
+            overflow[i] = NULL;
+        }
+    }
+    ReleaseSRWLockExclusive(&pool_lock);
+    for (int i = 0; i < n; i++)
+        if (overflow[i]) free(overflow[i]);
+}
 /* a block of at least n bytes; *cls its class (POOL_MAX + 1: from the heap, n bytes) */
 static void *pool_get(size_t n, unsigned *cls, const char *what) {   /* (never NULL: hos_xmalloc) */
     const unsigned c = pool_off() ? POOL_MAX + 1 : pool_class(n);
     *cls = c;
     if (c > POOL_MAX) return hos_xmalloc(n, what);
-    AcquireSRWLockExclusive(&pool_lock);
-    void *b = pool_head[c];
-    if (b) {
-        pool_head[c] = *(void **)b;
-        pool_bytes[c] -= (uint64_t)1 << c;
+    void *b = NULL;
+    int checked_global = 0;
+    if (c <= POOL_MAG_MAX_CLS && zerocopy_rec_on()) {
+        PoolMag *m = pool_mag_get();
+        if (m) {
+            if (!m->count[c]) {
+                pool_refill_mag(m, c);
+                checked_global = 1;
+            }
+            if (m->count[c]) {
+                b = m->head[c];
+                m->head[c] = *(void **)b;
+                m->count[c]--;
+                m->bytes -= (size_t)1 << c;
+                return b;
+            }
+        }
     }
-    ReleaseSRWLockExclusive(&pool_lock);
+    if (!checked_global) {
+        AcquireSRWLockExclusive(&pool_lock);
+        b = pool_head[c];
+        if (b) {
+            pool_head[c] = *(void **)b;
+            pool_bytes[c] -= (uint64_t)1 << c;
+        }
+        ReleaseSRWLockExclusive(&pool_lock);
+    }
     return b ? b : hos_xmalloc((size_t)1 << c, what);
 }
 static void pool_put(void *b, unsigned cls) {
@@ -1422,15 +1626,130 @@ static void pool_put(void *b, unsigned cls) {
         free(b);
         return;
     }
-    AcquireSRWLockExclusive(&pool_lock);
-    const int keep = pool_bytes[cls] + ((uint64_t)1 << cls) <= POOL_KEEP;
-    if (keep) {
-        *(void **)b = pool_head[cls];
-        pool_head[cls] = b;
-        pool_bytes[cls] += (uint64_t)1 << cls;
+    if (cls <= POOL_MAG_MAX_CLS && zerocopy_rec_on()) {
+        PoolMag *m = pool_mag_get();
+        if (m) {
+            *(void **)b = m->head[cls];
+            m->head[cls] = b;
+            m->count[cls]++;
+            m->bytes += (size_t)1 << cls;
+            if (m->count[cls] >= POOL_MAG_CAP || (m->bytes > POOL_MAG_MAX_BYTES && m->count[cls] >= 2))
+                pool_drain_mag(m, cls);
+            while (m->bytes > POOL_MAG_MAX_BYTES) {
+                unsigned c = POOL_MAG_MAX_CLS + 1;
+                while (c > POOL_MIN) {
+                    c--;
+                    if (m->count[c]) {
+                        pool_drain_mag(m, c);
+                        break;
+                    }
+                    if (c == POOL_MIN) return;
+                }
+            }
+            return;
+        }
     }
-    ReleaseSRWLockExclusive(&pool_lock);
-    if (!keep) free(b);
+    pool_put_global(b, cls);
+}
+static rec_node *rec_node_get(int zc) {
+    if (!zc) {
+        rec_node *n = (rec_node *)malloc(sizeof *n);
+        if (!n) die("out of memory allocating recording node");
+        n->pooled = 0;
+        return n;
+    }
+    PoolMag *m = pool_mag_get();
+    if (m) {
+        if (!m->rn_count) {
+            int can_slab = 0;
+            AcquireSRWLockExclusive(&rec_node_lock);
+            for (int i = 0; i < REC_NODE_MAG_BATCH && rec_node_free; i++) {
+                rec_node *n = rec_node_free;
+                rec_node_free = n->next;
+                n->next = m->rn_head;
+                m->rn_head = n;
+                m->rn_count++;
+            }
+            if (!m->rn_count && rec_node_slab_bytes + REC_NODE_SLAB_BYTES <= REC_NODE_SLAB_MAX_BYTES) {
+                rec_node_slab_bytes += REC_NODE_SLAB_BYTES;
+                can_slab = 1;
+            }
+            ReleaseSRWLockExclusive(&rec_node_lock);
+            if (!m->rn_count) {
+                if (!can_slab) {
+                    rec_node *n = (rec_node *)malloc(sizeof *n);
+                    if (!n) die("out of memory allocating recording node");
+                    n->pooled = 0;
+                    return n;
+                }
+                unsigned cls;
+                uint8_t *slab = (uint8_t *)pool_get(REC_NODE_SLAB_BYTES, &cls, "native NVN: rec_node slab");
+                const size_t cnt = REC_NODE_SLAB_BYTES / sizeof(rec_node);
+                rec_node *nodes = (rec_node *)slab;
+                for (size_t i = 1; i < cnt; i++) {
+                    nodes[i].pooled = 1;
+                    nodes[i].next = (i + 1 < cnt) ? &nodes[i + 1] : NULL;
+                }
+                if (cnt > 1) {
+                    m->rn_head = &nodes[1];
+                    m->rn_count = (uint32_t)(cnt - 1);
+                }
+                nodes[0].pooled = 1;
+                return &nodes[0];
+            }
+        }
+        rec_node *n = m->rn_head;
+        m->rn_head = n->next;
+        m->rn_count--;
+        n->pooled = 1;
+        return n;
+    }
+    int can_slab = 0;
+    AcquireSRWLockExclusive(&rec_node_lock);
+    rec_node *n = rec_node_free;
+    if (n) {
+        rec_node_free = n->next;
+        ReleaseSRWLockExclusive(&rec_node_lock);
+        n->pooled = 1;
+        return n;
+    }
+    if (rec_node_slab_bytes + REC_NODE_SLAB_BYTES <= REC_NODE_SLAB_MAX_BYTES) {
+        rec_node_slab_bytes += REC_NODE_SLAB_BYTES;
+        can_slab = 1;
+    }
+    ReleaseSRWLockExclusive(&rec_node_lock);
+    if (!can_slab) {
+        n = (rec_node *)malloc(sizeof *n);
+        if (!n) die("out of memory allocating recording node");
+        n->pooled = 0;
+        return n;
+    }
+    unsigned cls;
+    uint8_t *slab = (uint8_t *)pool_get(REC_NODE_SLAB_BYTES, &cls, "native NVN: rec_node slab");
+    const size_t cnt = REC_NODE_SLAB_BYTES / sizeof(rec_node);
+    rec_node *nodes = (rec_node *)slab;
+    if (cnt > 1) {
+        AcquireSRWLockExclusive(&rec_node_lock);
+        for (size_t i = 1; i < cnt; i++) {
+            nodes[i].pooled = 1;
+            nodes[i].next = rec_node_free;
+            rec_node_free = &nodes[i];
+        }
+        ReleaseSRWLockExclusive(&rec_node_lock);
+    }
+    nodes[0].pooled = 1;
+    return &nodes[0];
+}
+static void rec_node_put(rec_node *n) {
+    if (!n) return;
+    if (!n->pooled) {
+        free(n);
+        return;
+    }
+    AcquireSRWLockExclusive(&rec_node_lock);
+    n->next = rec_node_free;
+    rec_node_free = n;
+    ReleaseSRWLockExclusive(&rec_node_lock);
 }
 
 /* (longshot) A command buffer's recording buffer lives in host memory, and its pointers in this table, not in the
@@ -1453,12 +1772,13 @@ static cmd_rec *cmd_adopt(nvn_cmd *o) {
     const uint64_t me = h2g(o);
     AcquireSRWLockExclusive(&cmd_lock);
     const uint32_t s = ncmd_free ? cmd_free[--ncmd_free] : cmd_next++;
-    if ((s >> CMD_CHUNK_BITS) >= CMD_CHUNKS) die("too many command buffers");
-    if (!cmd_chunks[s >> CMD_CHUNK_BITS]) {
-        cmd_rec *k = (cmd_rec *)hos_xcalloc((size_t)1 << CMD_CHUNK_BITS, sizeof *k, "native NVN: command buffer table");
+    if (!s || (s >> CMD_CHUNK_BITS) >= CMD_CHUNKS) die("too many command buffers");
+    cmd_rec *k = cmd_chunks[s >> CMD_CHUNK_BITS];
+    if (!k) {
+        k = (cmd_rec *)hos_xcalloc((size_t)1 << CMD_CHUNK_BITS, sizeof *k, "native NVN: command buffer table");
         cmd_chunks[s >> CMD_CHUNK_BITS] = k;
     }
-    cmd_rec *r = cmd_slot(s);
+    cmd_rec *r = &k[s & ((1u << CMD_CHUNK_BITS) - 1)];
     memset(r, 0, sizeof *r);
     r->owner = me;
     ReleaseSRWLockExclusive(&cmd_lock);
@@ -1495,6 +1815,26 @@ static void cmd_release(nvn_cmd *o) {   /* the object's slot and recording buffe
     ReleaseSRWLockExclusive(&cmd_lock);
     o->slot = 0;
 }
+static uint32_t *volatile cmd_pred_chunks[CMD_CHUNKS];
+static uint32_t cmd_pred_get(uint32_t s) {
+    if (!s || (s >> CMD_CHUNK_BITS) >= CMD_CHUNKS) return 0;
+    const uint32_t *k = __atomic_load_n(&cmd_pred_chunks[s >> CMD_CHUNK_BITS], __ATOMIC_ACQUIRE);
+    return k ? __atomic_load_n(&k[s & ((1u << CMD_CHUNK_BITS) - 1)], __ATOMIC_RELAXED) : 0;
+}
+static void cmd_pred_set(uint32_t s, uint32_t v) {
+    if (!s || (s >> CMD_CHUNK_BITS) >= CMD_CHUNKS) return;
+    const uint32_t ci = s >> CMD_CHUNK_BITS;
+    uint32_t *k = __atomic_load_n(&cmd_pred_chunks[ci], __ATOMIC_ACQUIRE);
+    if (!k) {
+        uint32_t *fresh = (uint32_t *)calloc((size_t)1 << CMD_CHUNK_BITS, sizeof *fresh);
+        if (!fresh) return;
+        if (__atomic_compare_exchange_n(&cmd_pred_chunks[ci], &k, fresh, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
+            k = fresh;
+        else
+            free(fresh);
+    }
+    __atomic_store_n(&k[s & ((1u << CMD_CHUNK_BITS) - 1)], v, __ATOMIC_RELAXED);
+}
 NV(nvnCommandBufferInitialize) {
     nvn_cmd *o = CB(P(0));
     cmd_release(o);   /* (initialized again without Finalize: its recording buffer back) */
@@ -1503,6 +1843,7 @@ NV(nvnCommandBufferInitialize) {
     o->inline_cur = ~0ull;
     o->inline_end = 0;
     cmd_adopt(o);
+    cmd_pred_set(o->slot, 0);
     RET(1);
 }
 NV(nvnCommandBufferFinalize) {
@@ -1519,28 +1860,42 @@ NV(nvnCommandBufferSetControlMemoryCallbackEnabled) {}
 NV(nvnCommandBufferSetDebugLabel) {}
 
 static void put_hdr(uint8_t *p, uint32_t op, uint32_t size) { nvn_op_hdr h = {op, size}; memcpy(p, &h, sizeof h); }
-static void cmd_reserve_rec(cmd_rec *o, size_t need) {
+static void cmd_reserve_rec(cmd_rec *o, size_t need, uint32_t slot) {
     if (o->seg && need + OP_RESERVE <= (size_t)(o->end - o->cur)) return;
-    const size_t used = o->seg ? (size_t)(o->cur - o->seg) : 0;
+    const size_t used = o->seg ? (size_t)(o->cur - o->seg) : sizeof(copy_prefix);
     size_t cap = o->seg ? (size_t)(o->end - o->seg) : 0;
-    if (!cap) cap = 64 << 10;
-    while (used + need + OP_RESERVE > cap) cap *= 2;
+    if (!cap) {
+        if (zerocopy_rec_on() && !pool_off()) {
+            const uint32_t pred = cmd_pred_get(slot);
+            const size_t min_pay = need + OP_RESERVE;
+            const size_t base = (size_t)pred > min_pay ? (size_t)pred : min_pay;
+            const size_t want = sizeof(copy_prefix) + (base > 512u ? base : 512u);
+            const unsigned want_cls = pool_class(want);
+            cap = want_cls <= POOL_MAX ? ((size_t)1 << want_cls) : want;
+        } else {
+            cap = 64u << 10;
+            while (used + need + OP_RESERVE > cap) cap *= 2;
+        }
+    } else {
+        while (used + need + OP_RESERVE > cap) cap *= 2;
+    }
     unsigned cls;
     uint8_t *b = (uint8_t *)pool_get(cap, &cls, "native NVN: recording buffer");
+    const size_t actual = cls <= POOL_MAX ? ((size_t)1 << cls) : cap;
     if (o->seg) {
-        memcpy(b, o->seg, used);
+        if (used > sizeof(copy_prefix)) memcpy(b + sizeof(copy_prefix), o->seg + sizeof(copy_prefix), used - sizeof(copy_prefix));
         InterlockedAdd64(&seg_bytes, -(LONG64)(o->end - o->seg));
         pool_put(o->seg, pool_off() ? POOL_MAX + 1 : pool_class((size_t)(o->end - o->seg)));
     } else {
         InterlockedIncrement64(&seg_count);
     }
-    InterlockedAdd64(&seg_bytes, (LONG64)cap);
-    o->seg = b, o->cur = b + used, o->end = b + cap;
+    InterlockedAdd64(&seg_bytes, (LONG64)actual);
+    o->seg = b, o->cur = b + used, o->end = b + actual;
 }
 static uint8_t *cmd_alloc(nvn_cmd *o, uint32_t size) {
     size = (size + 7) & ~7u;
     cmd_rec *r = cmd_host(o);
-    cmd_reserve_rec(r, size);
+    cmd_reserve_rec(r, size, o->slot);
     uint8_t *p = r->cur;
     r->cur += size;
     o->cmd_used += size;
@@ -1567,7 +1922,6 @@ NV(nvnCommandBufferAddCommandMemory) {
    looking at the others (a scan of every copy at each call was ~4% of TOTK's frame threads: ~22000 live copies). By
    4 KiB page a 2 MiB range walked ~500 buckets under the exclusive lock the recording threads also take
    (totk-pc-recomp dc69797: 1.4.3 field walk 72-77 -> 78-80 fps with 64 KiB blocks). HOS_NVN_REC_SHIFT=12 (system/host-settings:nvn_rec_shift): by page. */
-typedef struct rec_node { uint64_t ctl; uint8_t *copy; struct rec_node *next; int marked; } rec_node;
 #define REC_BUCKETS 65536u
 static rec_node **rec_buckets;
 static size_t ncopies;
@@ -1576,8 +1930,6 @@ static unsigned rec_shift = 16;   /* (set when the buckets are made) */
 static unsigned rec_bucket(uint64_t ctl) { return (unsigned)(((ctl >> rec_shift) * 0x9E3779B97F4A7C15ull) >> 48) & (REC_BUCKETS - 1); }
 static SRWLOCK copy_lock = SRWLOCK_INIT;
 static volatile LONG64 copy_bytes;
-#define COPY_MAGIC 0x59504f43444d43ull   /* "CMDCOPY" */
-typedef struct { uint64_t magic, bytes, cls; } copy_prefix;   /* (cls: its pool class) */
 /* released copies wait until the replay passed every submit made before their release (the replay runs behind) */
 typedef struct { copy_prefix *p; uint64_t after; } dead_copy;
 static dead_copy *dead;
@@ -1697,7 +2049,7 @@ static void release_copies(uint64_t lo, uint64_t hi) {
             live_handle_remove((uint64_t)(uintptr_t)n->copy);
             dead_copy_add(p, after);
             *pn = n->next;
-            free(n);
+            rec_node_put(n);
             ncopies--;
         }
     }
@@ -1749,7 +2101,7 @@ static size_t sweep_overwritten_copies(void) {   /* (copy_lock held) */
             live_handle_remove((uint64_t)(uintptr_t)n->copy);
             dead_copy_add(pre, after);
             *pn = n->next;
-            free(n);
+            rec_node_put(n);
             ncopies--;
             swept++;
         }
@@ -1778,7 +2130,7 @@ NV(nvnCommandBufferBeginRecording) {
     if (o->recording) hos_log("nvn: BeginRecording while recording");
     o->recording = 1;
     cmd_rec *r = cmd_host(o);
-    r->cur = r->seg;
+    r->cur = r->seg ? r->seg + sizeof(copy_prefix) : NULL;
     o->rec_start = o->cmd_used;
     uint8_t *p = cmd_alloc(o, 8);
     put_hdr(p, NOP_BEGIN, 8);
@@ -1827,12 +2179,40 @@ NV(nvnCommandBufferEndRecording) {
     put_hdr(p, NOP_END, 8);
     o->hw_used -= 8;
     o->recording = 0;
-    const cmd_rec *r = cmd_host(o);
-    uint8_t *copy = flatten(r->seg, (size_t)(r->cur - r->seg));
+    cmd_rec *r = cmd_host(o);
+    const size_t used_payload = r->seg ? (size_t)(r->cur - (r->seg + sizeof(copy_prefix))) : 0;
+    const size_t total = sizeof(copy_prefix) + used_payload;
+    const int zc = zerocopy_rec_on();
+    uint8_t *copy = NULL;
+    if (zc && r->seg && !pool_off()) {
+        const size_t cap = (size_t)(r->end - r->seg);
+        const unsigned cls = pool_class(cap);
+        const unsigned want_cls = pool_class(total);
+        if (cls == want_cls || (cls <= 10 && want_cls <= 10)) {
+            copy_prefix *pre = (copy_prefix *)r->seg;
+            pre->cls = cls;
+            pre->magic = COPY_MAGIC;
+            pre->bytes = total;
+            copy = r->seg + sizeof(copy_prefix);
+            InterlockedAdd64(&copy_bytes, (LONG64)pre->bytes);
+            InterlockedAdd64(&seg_bytes, -(LONG64)cap);
+            InterlockedDecrement64(&seg_count);
+            r->seg = r->cur = r->end = NULL;
+        } else {
+            copy = flatten(r->seg + sizeof(copy_prefix), used_payload);
+            InterlockedAdd64(&seg_bytes, -(LONG64)cap);
+            InterlockedDecrement64(&seg_count);
+            pool_put(r->seg, cls);
+            r->seg = r->cur = r->end = NULL;
+        }
+        cmd_pred_set(o->slot, (uint32_t)(used_payload > 0xffffffffu ? 0xffffffffu : used_payload));
+    } else {
+        copy = flatten(r->seg + sizeof(copy_prefix), used_payload);
+    }
     /* the copy is tied to the control memory position the console driver's descriptor would take */
     const uint64_t at = o->ctl + (o->ctl_used < o->ctl_size ? o->ctl_used : 0);
     o->ctl_used += 64;
-    rec_node *n = (rec_node *)malloc(sizeof *n);
+    rec_node *n = rec_node_get(zc);
     n->ctl = o->ctl ? at : ~0ull;
     n->copy = copy;
     n->marked = 0;
@@ -1903,7 +2283,7 @@ static void inline_recording(nvn_cmd *o, uint64_t h) {
     if (total <= 16) return;
     const size_t n = total - 16;
     cmd_rec *r = cmd_host(o);
-    cmd_reserve_rec(r, n);
+    cmd_reserve_rec(r, n, o->slot);
     memcpy(r->cur, (const uint8_t *)(uintptr_t)h + 8, n);
     r->cur += n;
     o->cmd_used += n;

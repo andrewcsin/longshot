@@ -47,11 +47,12 @@ const TITLE: &str = "Longshot";
 
 /// The builder's commands: under a play name, a first word that is none of these starts the game with it. Every
 /// command main.rs takes is here (main.rs's `every_command_it_takes_is_one_play_leaves_alone` checks it).
-pub const COMMANDS: [&str; 18] = [
+pub const COMMANDS: [&str; 19] = [
     "build",
     "check",
     "extract-romfs",
     "verify",
+    "steam-art",
     "perf-report",
     "dev",
     "play",
@@ -687,7 +688,7 @@ pub fn run_with(
     match crate::output::take(&mut args) {
         Ok(asked) => crate::output::set(asked),
         Err(why) => {
-            crate::usage_error(why, json);
+            let _ = crate::usage_error(why, json);
             return 2;
         }
     };

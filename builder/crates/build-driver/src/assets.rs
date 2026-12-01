@@ -7,6 +7,27 @@ use build_assets::romfs::{Folder, Romfs};
 use build_core::report::Reporter;
 use build_core::{Error, Result};
 use game_files::romfs::{INDEX_FILE, Index};
+use std::path::Path;
+
+/// Make the Steam banner in an existing game folder, without rebuilding the game.
+pub fn hero_in_game(game: &Path, r: &Reporter) -> Result<()> {
+    if game
+        .join(build_assets::hero::HERO_FILE)
+        .try_exists()
+        .map_err(|e| Error::io(game.join(build_assets::hero::HERO_FILE), e))?
+    {
+        return Ok(());
+    }
+    let romfs = Folder::new(&game.join("romfs"))?;
+    if build_assets::hero::recipe_in(&romfs).is_none() {
+        let movies = build_assets::hero::RECIPES.iter().map(|(_, recipe)| recipe.0).collect::<Vec<_>>().join(", ");
+        return Err(Error::player(
+            "romfs_incomplete",
+            format!("{} has no banner movie (expected {movies}).", game.join("romfs").display()),
+        ));
+    }
+    build_assets::Finish::new(&romfs, game, Path::new(""), Path::new(""), 1).hero(r)
+}
 
 /// The romfs of a game built from a .nup: its index.
 struct Indexed {
@@ -91,5 +112,76 @@ impl Assets for FinishAssets {
         let (_, icon) = crate::read::title_of(at.into, at.out);
         let none = build_assets::romfs::Folder::empty();
         build_assets::Finish::new(&none, at.into, at.work, at.root, at.jobs).window_icon(icon.as_deref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reporter() -> Reporter {
+        Reporter::to(build_core::report::Format::Text, Box::new(Vec::new()))
+    }
+
+    #[test]
+    fn steam_art_leaves_an_existing_file_without_opening_romfs() {
+        let game = crate::scratch("steam-art-existing");
+        let bytes = build_assets::raster::Image::new(1920, 620, 4, &[1, 2, 3, 255]).png();
+        let hero = game.join(build_assets::hero::HERO_FILE);
+        std::fs::write(&hero, &bytes).unwrap();
+        hero_in_game(&game, &reporter()).unwrap();
+        assert_eq!(std::fs::read(&hero).unwrap(), bytes);
+        std::fs::write(&hero, b"the player's file").unwrap();
+        hero_in_game(&game, &reporter()).unwrap();
+        assert_eq!(std::fs::read(&hero).unwrap(), b"the player's file");
+        std::fs::remove_dir_all(game).unwrap();
+    }
+
+    /// `LONGSHOT_HERO_ROMFS=<romfs> cargo test -p build-driver steam_art_from_a_real_dump_is_kept_without_decoding`.
+    /// No dump is copied: the game's romfs is a link, and the generated banner stays in test-scratch.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn steam_art_from_a_real_dump_is_kept_without_decoding() {
+        let Some(romfs) = std::env::var_os("LONGSHOT_HERO_ROMFS") else { return };
+        let romfs = std::fs::canonicalize(romfs).unwrap();
+        let game = crate::scratch("steam-art-real-dump");
+        let link = game.join("romfs");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&romfs, &link).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&romfs, &link).unwrap();
+        hero_in_game(&game, &reporter()).unwrap();
+        let hero = game.join(build_assets::hero::HERO_FILE);
+        let bytes = std::fs::read(&hero).unwrap();
+        assert!(build_assets::hero::whole_hero(&bytes));
+        // No romfs remains to open or decode: the second Add to Steam must still succeed for free.
+        #[cfg(unix)]
+        std::fs::remove_file(&link).unwrap();
+        #[cfg(windows)]
+        std::fs::remove_dir(&link).unwrap();
+        hero_in_game(&game, &reporter()).unwrap();
+        assert_eq!(std::fs::read(&hero).unwrap(), bytes);
+        std::fs::remove_dir_all(game).unwrap();
+    }
+
+    #[test]
+    fn steam_art_names_the_missing_movie() {
+        let game = crate::scratch("steam-art-no-movie");
+        std::fs::create_dir(game.join("romfs")).unwrap();
+        let error = hero_in_game(&game, &reporter()).unwrap_err();
+        assert_eq!(error.code(), "romfs_incomplete");
+        assert!(error.to_string().contains(build_assets::hero::RECIPES[0].1.0), "{error}");
+        assert!(!game.join(build_assets::hero::HERO_FILE).exists());
+        std::fs::remove_dir_all(game).unwrap();
+    }
+
+    #[test]
+    fn steam_art_requires_the_game_folders_romfs() {
+        let game = crate::scratch("steam-art-no-romfs");
+        let error = hero_in_game(&game, &reporter()).unwrap_err();
+        assert_eq!(error.code(), "no_romfs");
+        assert!(error.to_string().contains(&game.join("romfs").display().to_string()), "{error}");
+        assert!(!game.join(build_assets::hero::HERO_FILE).exists());
+        std::fs::remove_dir_all(game).unwrap();
     }
 }

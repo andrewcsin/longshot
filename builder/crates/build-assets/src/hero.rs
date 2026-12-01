@@ -31,6 +31,7 @@ use crate::raster::{Filter, Image};
 use crate::romfs::Romfs;
 use build_core::report::Reporter;
 use build_core::{Error, Result, fsx};
+use std::borrow::Cow;
 use std::path::Path;
 
 /// The banner's file in the game folder: the name the launcher reads for its Steam hero
@@ -320,9 +321,13 @@ impl Mark {
     }
 }
 
-/// A file's bytes, its path in the error when it cannot be read.
-fn read_bytes(path: &Path) -> Result<Vec<u8>> {
-    std::fs::read(path).map_err(|e| Error::io(path, e))
+/// A checkout's mark source, or the builder's own copy when no tools root is needed (`steam-art`).
+fn source_bytes(root: &Path, rel: &str, embedded: &'static [u8]) -> Result<Cow<'static, [u8]>> {
+    if root.as_os_str().is_empty() {
+        return Ok(Cow::Borrowed(embedded));
+    }
+    let path = root.join(rel);
+    std::fs::read(&path).map(Cow::Owned).map_err(|e| Error::io(path, e))
 }
 
 /// A whole banner PNG of the hero's exact size (the launcher's `SteamShortcuts.GameHero` reads no less).
@@ -331,10 +336,9 @@ pub fn whole_hero(bytes: &[u8]) -> bool {
 }
 
 /// `game`'s [`HERO_FILE`], made from the romfs at `root`'s glyph master and face: whether the game folder has a whole
-/// banner after this (made now, or already there). `ffmpeg` is the decoder to use ([`decoder`]'s); `None` says this
-/// PC has none, which leaves the launcher's own banner standing with a line saying so. Every other fault ends the
-/// step with no banner and no half one: nothing is ever staged beside the destination, and no file at that name is
-/// ever replaced, whole or broken.
+/// banner after this (made now, or already there). An empty `root` uses the builder's embedded glyph and face,
+/// so a standalone `steam-art` needs no checkout. Every fault ends the step with no banner and no half one:
+/// nothing is ever staged beside the destination, and no file at that name is ever replaced, whole or broken.
 pub fn make(romfs: &dyn Romfs, game: &Path, root: &Path, r: &Reporter) -> Result<bool> {
     let dst = game.join(HERO_FILE);
     match std::fs::read(&dst) {
@@ -352,9 +356,13 @@ pub fn make(romfs: &dyn Romfs, game: &Path, root: &Path, r: &Reporter) -> Result
         r.log("no banner recipe for this game's movies: the tile keeps the launcher's own banner");
         return Ok(false);
     };
-    let glyph = read_bytes(&root.join(GLYPH_PNG))?;
+    let glyph = source_bytes(root, GLYPH_PNG, include_bytes!("../../../../assets/longshot.png"))?;
     let glyph = crate::icon::decode(&glyph, GLYPH_PNG)?;
-    let font = read_bytes(&root.join(WORD_FONT))?;
+    let font = source_bytes(
+        root,
+        WORD_FONT,
+        include_bytes!("../../../../third_party/fonts/libertinus/LibertinusSerif-Semibold.ttf"),
+    )?;
     let face = ttf_parser::Face::parse(&font, 0)
         .map_err(|e| Error::format(WORD_FONT, format!("not a face this reads ({e})")))?;
 
@@ -407,6 +415,12 @@ mod tests {
     fn glyph() -> Image {
         let bytes = std::fs::read(root().join(GLYPH_PNG)).unwrap();
         crate::icon::decode(&bytes, GLYPH_PNG).unwrap()
+    }
+
+    #[test]
+    fn an_empty_tools_root_uses_the_embedded_mark_sources() {
+        let bytes = source_bytes(Path::new(""), "no-checkout-here", b"the shipped mark").unwrap();
+        assert_eq!(bytes.as_ref(), b"the shipped mark");
     }
 
     #[test]

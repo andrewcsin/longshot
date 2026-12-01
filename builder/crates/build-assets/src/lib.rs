@@ -116,8 +116,8 @@ impl<'a> Finish<'a> {
         Ok(())
     }
 
-    /// The game's own banner for the launcher's Steam tile (`hero`): the still in the game folder when `ffmpeg` can
-    /// decode one, nothing (and the launcher's own banner stands) when it cannot.
+    /// The game's own banner for the launcher's Steam tile (`hero`), decoded in process. An empty tools root uses
+    /// the embedded mark sources; otherwise they are read from the checkout.
     pub fn hero(&self, r: &Reporter) -> Result<()> {
         hero::make(self.romfs, &self.game, &self.root, r)?;
         Ok(())

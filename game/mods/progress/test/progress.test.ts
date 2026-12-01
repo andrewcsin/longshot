@@ -3,8 +3,8 @@
 // from the fake game's flags and placements through flags.getMany and flags.placements.
 
 import type { FakeGame, Tests } from "longshot/testing";
-import { areaOf, catalogueSteps, cell, check, counts, hash, readCatalogue, rows, stateOf } from "../src/view";
-import type { Values } from "../src/view";
+import { areaOf, catalogueSteps, cell, check, groups, hash, kindCount, readCatalogue, stateOf, zones } from "../src/view";
+import type { Show, Values } from "../src/view";
 
 const TITLE = "Progress";
 
@@ -97,18 +97,38 @@ export default {
     assert.equal(cell(c.lines[0], stateOf(c.lines[0], v), 1, { done: "Done", later: "Later" }).tone, "done");
   },
 
-  "the area Link is in comes first; inside Hyrule Field, the lake or the ranch the save last named": async (_game, assert) => {
+  "inside Hyrule Field, Link's area is the lake or the ranch the save last named": async (_game, assert) => {
     assert.equal(areaOf("HyruleField_Child", null), "HyruleField");
     assert.equal(areaOf("HyruleField", "LakeHylia"), "LakeHylia");
     assert.equal(areaOf("Market_Adult", "LakeHylia"), "Market");
-    const c = readCatalogue("#chapter\t0\tUn\tOne\n0\tStory\tS\t\tbool S 0\t\n0\tKokiriForest\tK\t\tbool K 0\t\n"
-      + "0\tGerudoValley\tG\t\tbool G 0\t\n0\tMarket\tM\t\tbool M 0\tbool Never 0\n");
-    const states = c.lines.map((l) => stateOf(l, none()));
-    const headings = (here: string): string[] =>
-      rows(c, states, "all", here).flatMap((r) => ("heading" in r ? [r.heading] : []));
-    assert.deepEqual(headings("GerudoValley"), ["", "GerudoValley", "KokiriForest", "Market"], "here, feasible, story order");
-    assert.deepEqual(headings(""), ["", "KokiriForest", "GerudoValley", "Market"]);
-    assert.equal(counts(c, states, "all").total, 4);
+  },
+
+  "the atlas lists the story, then the areas in the story's order, each with its counts": async (_game, assert) => {
+    const c = readCatalogue("#chapter\t0\tUn\tOne\n0\tStory\tS\t\tbool S 0\t\n0\tGerudoValley\tG\t\tbool G 0\t\n"
+      + "0\tKokiriForest\tK\t\tbool K 0\t\n0\tKokiriForest\tK2\t\tbool K2 0\tbool Never 0\n");
+    const v = none();
+    v.flags.set("K", 1);
+    const z = zones(c, c.lines.map((l) => stateOf(l, v)));
+    assert.deepEqual(z.map((x) => x.key), ["Story", "KokiriForest", "GerudoValley"]);
+    assert.deepEqual(z[1], { key: "KokiriForest", done: 1, feasible: 0, total: 2 });
+  },
+
+  "an area's lines come kind by kind, feasible first, then not yet, then done; a reward switched off is left out": async (_game, assert) => {
+    const c = readCatalogue("#chapter\t0\tUn\tOne\n"
+      + "0\tA\tDone chest\t\tbool D 0\t\t\t\t\tchest\t\titem\n"
+      + "0\tA\tLocked chest\t\tbool L 0\tbool Never 0\t\t\t\tchest\t\titem\n"
+      + "0\tA\tFeasible chest\t\tbool F 0\t\t\t\t\tchest\t\trupees\n"
+      + "0\tA\tHeart\t\tbool H 0\t\t\t\t\theart\t\theart\n");
+    const v = none();
+    v.flags.set("D", 1);
+    const states = c.lines.map((l) => stateOf(l, v));
+    const names = (show: Show, off: string[] = []): string[][] =>
+      groups(c, states, "A", show, new Set(off)).map((g) => g.lines.map((i) => c.lines[i].name[0]));
+    assert.deepEqual(names("all"), [["Feasible chest", "Locked chest", "Done chest"], ["Heart"]]);
+    assert.deepEqual(names("feasible"), [["Feasible chest"], ["Heart"]]);
+    assert.deepEqual(names("left"), [["Feasible chest", "Locked chest"], ["Heart"]]);
+    assert.deepEqual(names("all", ["heart", "rupees"]), [["Locked chest", "Done chest"]]);
+    assert.deepEqual(kindCount(c, states, "chest"), { done: 1, total: 3 });
   },
 
   "F2 opens the window, which asks for a save on the title screen": async (game, assert) => {
@@ -125,12 +145,13 @@ export default {
     game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
     await pressKey(game);
     const before = game.ui.text();
-    assert.ok(before.includes("Gerudo") && before.includes("here"), before.slice(0, 400));
-    const done = (): number => (game.ui.text().match(/✓/g) ?? []).length;
-    const was = done();
+    assert.ok(before.includes("Gerudo") && before.includes("here"), before.slice(0, 1400));
+    assert.ok(before.includes("Cliff Chest"), "Link's area chosen, its feasible chest listed");
     game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
     await drawn(game);
-    assert.equal(done(), was, "the default view shows what is feasible, not what is done");
-    assert.notEqual(game.ui.text(), before, "the chest opened left the list");
+    assert.ok(!game.ui.text().includes("Cliff Chest"), "opened, it leaves what is feasible");
+    game.ui.activate("All");
+    await drawn(game);
+    assert.ok(game.ui.text().includes("Cliff Chest"), "All shows it again, done");
   },
 } satisfies Tests;

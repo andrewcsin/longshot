@@ -29,6 +29,8 @@ export interface Line {
   note: [string, string];
   area: string;
   kind: string;
+  /** What it gives: a key of REWARDS (column 12; "other" when left empty or unknown) */
+  reward: string;
   test: Test;
   /** Paths (one is enough), each a list of requirements (all needed), each a choice of tests */
   needs: Test[][][];
@@ -89,10 +91,20 @@ function rotl(x: number, r: number): number {
 }
 
 /** A value of the catalogue: a number, or a name read as its hash */
+/** The names' hashes already worked out: the catalogue names the same enum values many times */
+const hashes = new Map<string, number>();
+
 function value(token: string | undefined): number {
   if (!token)
     throw new Error("a name or a number was expected");
-  return /^\d+$/.test(token) ? Number(token) : hash(token);
+  if (/^\d+$/.test(token))
+    return Number(token);
+  let h = hashes.get(token);
+  if (h === undefined) {
+    h = hash(token);
+    hashes.set(token, h);
+  }
+  return h;
 }
 
 /** A placement key as flags.placements takes it */
@@ -166,6 +178,7 @@ export function* catalogueSteps(text: string, every = 40): Generator<void, Catal
           note: [col[3] ?? "", col[7] ?? ""],
           area: col[8] || col[1],
           kind: col[9] || "chest",
+          reward: REWARDS.includes(col[11]) ? col[11] : "other",
           test: readTest(col[4] ?? ""),
           needs,
         };
@@ -222,6 +235,19 @@ export function stateOf(l: Line, v: Values): State {
 
 /** The kinds of lines, in the order an area shows them (the catalogue's keys) */
 export const KINDS = ["story", "quest", "minigame", "trade", "chest", "heart", "fairy", "bean", "poe", "skulltula"];
+/** The kinds of reward the window filters by (the catalogue's keys); the last takes what no other fits */
+export const REWARDS = ["item", "heart", "skulltula", "fairy", "rupees", "dungeon", "upgrade", "other"];
+/** Their names, in English (the window's strings translate them) */
+export const REWARD_NAMES: Record<string, string> = {
+  item: "One-off items", heart: "Pieces of Heart and containers", skulltula: "Gold Skulltulas", fairy: "Great Fairy gifts",
+  rupees: "Rupees", dungeon: "Keys and dungeon items", upgrade: "Ammo and upgrades", other: "Everything else",
+};
+/** The kinds' names, in English, as an area's groups head them */
+export const KIND_NAMES: Record<string, string> = {
+  story: "Story", quest: "Side quests", minigame: "Minigames", trade: "Trades", chest: "Chests",
+  heart: "Pieces of Heart", fairy: "Great Fairies", bean: "Magic beans", poe: "Big Poes", skulltula: "Gold Skulltulas",
+};
+
 /** The game's areas in the order the story reaches them (one unknown goes last) */
 export const AREA_ORDER = [
   "KokiriForest", "InsideTheDekuTree", "LostWood", "SacredForestMeadow", "HyruleField", "LonLonRanch", "Market",
@@ -250,9 +276,6 @@ export function areaOf(map: string | null, savedPlace: string | null): string {
 export const SHOWS = ["feasible", "left", "all"] as const;
 export type Show = (typeof SHOWS)[number];
 
-/** A row of the list: a heading (the story's: area "", or an area's) or a line (an index of the catalogue's lines) */
-export type Row = { heading: string } | { line: number };
-
 /** The current chapter: the first whose story is not done (the last when all is) */
 export function current(c: Catalogue, states: State[]): number {
   for (let ch = 0; ch < c.chapters.length; ch++)
@@ -261,62 +284,91 @@ export function current(c: Catalogue, states: State[]): number {
   return Math.max(0, c.chapters.length - 1);
 }
 
-/** Lines done, feasible (and not done), all: of the whole catalogue, or of an area ("" the story's), within what is
- *  shown's chapters */
-export function counts(c: Catalogue, states: State[], show: Show, area?: string): { done: number; feasible: number; total: number } {
-  const cur = current(c, states);
-  const k = { done: 0, feasible: 0, total: 0 };
-  c.lines.forEach((l, i) => {
-    if (area !== undefined && (l.place === "Story" ? area !== "" : area !== l.area))
-      return;
-    if (area !== undefined && show !== "all" && l.chapter > cur)
-      return;
-    k.done += states[i].done ? 1 : 0;
-    k.feasible += states[i].feasible && !states[i].done ? 1 : 0;
-    k.total++;
-  });
-  return k;
+/** The story, as the atlas's first entry is keyed */
+export const STORY = "Story";
+
+/** An entry of the atlas's list of areas: the story first, then the areas in the story's order */
+export interface Zone {
+  key: string;
+  done: number;
+  /** Feasible now and not done */
+  feasible: number;
+  total: number;
 }
 
-/** The list as shown */
-export function rows(c: Catalogue, states: State[], show: Show, here: string): Row[] {
-  const out: Row[] = [];
-  const cur = current(c, states);
-  const inScope = (i: number): boolean => show === "all" || c.lines[i].chapter <= cur;
-  const shown = (i: number): boolean =>
-    inScope(i) && (show === "all" || (show === "left" ? !states[i].done : states[i].feasible && !states[i].done));
-  // (the story: its next two steps not done, what is feasible first)
-  const story = c.lines.map((_, i) => i).filter((i) => c.lines[i].place === "Story" && inScope(i) && !states[i].done)
-    .sort((a, b) => Number(!states[a].feasible) - Number(!states[b].feasible) || c.lines[a].chapter - c.lines[b].chapter)
-    .slice(0, 2);
-  if (story.length) {
-    out.push({ heading: "" });
-    story.forEach((line) => out.push({ line }));
-  }
-  // (the areas, Link's first, then those with something feasible, then the story's order)
-  const areas = new Map<string, { feasible: number; lines: number[] }>();
+/** The atlas's list: the story, then every area of the catalogue in the story's order (its lines whatever the choice
+ *  of what is shown, so its counts and bars do not move with it) */
+export function zones(c: Catalogue, states: State[]): Zone[] {
+  const by = new Map<string, Zone>();
   c.lines.forEach((l, i) => {
-    if (l.place === "Story" || !inScope(i))
-      return;
-    const a = areas.get(l.area) ?? { feasible: 0, lines: [] };
-    areas.set(l.area, a);
-    a.feasible += states[i].feasible && !states[i].done ? 1 : 0;
-    if (shown(i))
-      a.lines.push(i);
+    const key = l.place === STORY ? STORY : l.area;
+    const z = by.get(key) ?? { key, done: 0, feasible: 0, total: 0 };
+    by.set(key, z);
+    z.total++;
+    if (states[i].done)
+      z.done++;
+    else if (states[i].feasible)
+      z.feasible++;
   });
-  const order = [...areas.entries()].sort(([x, a], [y, b]) =>
-    Number(x !== here) - Number(y !== here) || Number(a.feasible === 0) - Number(b.feasible === 0)
-    || rank(AREA_ORDER, x) - rank(AREA_ORDER, y));
-  for (const [key, a] of order) {
-    if (!a.lines.length)
-      continue;
-    const open = (i: number): number => Number(!(states[i].done || states[i].feasible));
-    a.lines.sort((i, j) => rank(KINDS, c.lines[i].kind) - rank(KINDS, c.lines[j].kind) || open(i) - open(j)
-      || c.lines[i].chapter - c.lines[j].chapter);
-    out.push({ heading: key });
-    a.lines.forEach((line) => out.push({ line }));
-  }
-  return out;
+  return [...by.values()].sort((a, b) => Number(b.key === STORY) - Number(a.key === STORY)
+    || rank(AREA_ORDER, a.key) - rank(AREA_ORDER, b.key));
+}
+
+/** One kind's lines in an area, as shown */
+export interface Group {
+  kind: string;
+  /** Of the kind's lines in the area, whatever is shown */
+  done: number;
+  total: number;
+  lines: number[];
+}
+
+/** An area's lines (STORY: the story's) as shown, kind by kind: what is feasible first, then what is not yet, then what
+ *  is done; the rewards switched off left out. "feasible" and "left" stop at the current chapter */
+export function groups(c: Catalogue, states: State[], zone: string, show: Show, rewardsOff: ReadonlySet<string>): Group[] {
+  const cur = current(c, states);
+  const by = new Map<string, Group>();
+  c.lines.forEach((l, i) => {
+    if ((zone === STORY) !== (l.place === STORY) || (zone !== STORY && l.area !== zone))
+      return;
+    const g = by.get(l.kind) ?? { kind: l.kind, done: 0, total: 0, lines: [] };
+    by.set(l.kind, g);
+    g.total++;
+    g.done += states[i].done ? 1 : 0;
+    const s = states[i];
+    const shown = show === "all" || (l.chapter <= cur && (show === "left" ? !s.done : s.feasible && !s.done));
+    if (shown && !rewardsOff.has(l.reward))
+      g.lines.push(i);
+  });
+  const order = (i: number): number => (states[i].done ? 2 : states[i].feasible ? 0 : 1);
+  for (const g of by.values())
+    g.lines.sort((a, b) => order(a) - order(b) || c.lines[a].chapter - c.lines[b].chapter);
+  return [...by.values()].filter((g) => g.lines.length).sort((a, b) => rank(KINDS, a.kind) - rank(KINDS, b.kind));
+}
+
+/** The story's next step: its first line not done, what is feasible first (-1 when all is done) */
+export function nextStep(c: Catalogue, states: State[]): number {
+  let best = -1;
+  c.lines.forEach((l, i) => {
+    if (l.place !== STORY || states[i].done)
+      return;
+    if (best < 0 || (states[i].feasible && !states[best].feasible)
+      || (states[i].feasible === states[best].feasible && l.chapter < c.lines[best].chapter))
+      best = i;
+  });
+  return best;
+}
+
+/** Done and all of one kind, over the whole catalogue (the header's Skulltulas and Pieces of Heart) */
+export function kindCount(c: Catalogue, states: State[], kind: string): { done: number; total: number } {
+  let done = 0, total = 0;
+  c.lines.forEach((l, i) => {
+    if (l.kind === kind) {
+      total++;
+      done += states[i].done ? 1 : 0;
+    }
+  });
+  return { done, total };
 }
 
 /** A line's texts in the language shown: 0 French, 1 English (the French when the English is empty) */

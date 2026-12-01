@@ -1945,7 +1945,9 @@ mod tests {
         assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::from(77)));
         let (args, profile, version, _) = seen.take().expect("the hook was called");
         assert_eq!(args, ["init", "--x"].map(std::ffi::OsString::from));
-        assert_eq!((profile.as_path(), version.as_path()), (Path::new("/p/ann"), Path::new("/v")));
+        // (the profile made whole: on Windows `/p/ann` is on the current drive)
+        let whole = std::path::absolute("/p/ann").unwrap();
+        assert_eq!((profile.as_path(), version.as_path()), (whole.as_path(), Path::new("/v")));
         // (a bad flag is a usage error: the hook is not called)
         assert_eq!(format!("{:?}", mod_cmd(exe, &["--profile".into()], &hook)), format!("{:?}", ExitCode::from(2)));
         assert!(seen.take().is_none());
@@ -2038,9 +2040,13 @@ mod tests {
     #[test]
     fn a_build_for_a_profile_writes_profile_json_and_its_settings() {
         use build_driver::play::Profile;
-        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../target/test-scratch")
-            .join(format!("main-profile-{}", std::process::id()));
+        // (whole, as profile_of makes the profile's path: Windows' resolves the `..`, Unix's keeps it)
+        let d = std::path::absolute(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../target/test-scratch")
+                .join(format!("main-profile-{}", std::process::id())),
+        )
+        .unwrap();
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("g.nup"), b"nup").unwrap();
@@ -2187,10 +2193,12 @@ mod tests {
         assert!(m["exit_codes"][play::FAILED.to_string()].as_str().unwrap().contains(play::LOG));
         assert!(m["exit_codes"][single::IN_USE.to_string()].as_str().unwrap().contains("already running"));
         // (the version folder's default game folder, the profile's saves)
+        // (the manifest's paths with `/` on every system, which Windows takes too)
+        let slashed = |p: &Path| p.to_string_lossy().replace('\\', "/");
         let game = build_driver::play::game_folder(Path::new("{install}"), None);
-        assert_eq!(m["folders"]["game"][0]["path"], game.to_string_lossy().as_ref());
-        assert_eq!(m["prepare"]["done"][0], game.join(build_driver::folder::RECORD_FILE).to_string_lossy().as_ref());
+        assert_eq!(m["folders"]["game"][0]["path"], slashed(&game));
+        assert_eq!(m["prepare"]["done"][0], slashed(&game.join(build_driver::folder::RECORD_FILE)));
         let saves = build_driver::play::saves(Path::new("{config}/Longshot"));
-        assert_eq!(m["saves"][0], saves.join("save").to_string_lossy().as_ref());
+        assert_eq!(m["saves"][0], slashed(&saves.join("save")));
     }
 }

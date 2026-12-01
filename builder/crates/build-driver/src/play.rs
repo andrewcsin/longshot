@@ -576,6 +576,14 @@ pub fn carry_saves(profile: &Path, from: &[PathBuf]) -> std::io::Result<Option<P
         Ok(())
     });
     let done = done.and_then(|_| {
+        // (what is at the saves' place and is no folder, a file or a link, stays and the import fails: Linux's rename
+        // refuses a folder over it, Windows' would replace it, and its remove_dir takes a link to a folder away)
+        if std::fs::symlink_metadata(&to).is_ok_and(|m| !m.is_dir()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotADirectory,
+                format!("{} is there and is not a folder", to.display()),
+            ));
+        }
         let _ = std::fs::remove_dir(&to);
         std::fs::rename(&part, &to)
     });

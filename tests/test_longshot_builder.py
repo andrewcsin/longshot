@@ -90,12 +90,15 @@ class Build(unittest.TestCase):
         self.assertIn("--remap-path-prefix=%s=rust" % rust, flags)
         self.assertIn("--remap-path-prefix=%s=crates" % os.path.join(work, "crates"), flags)
         if target == "windows":
-            for want in (["-C", "target-feature=+crt-static"], ["-C", "link-arg=-Wl,--no-insert-timestamp"]):
+            for want in (["-C", "target-feature=+crt-static"], ["-C", "link-arg=-Wl,--no-insert-timestamp"],
+                         ["-C", "link-arg=-l:libc++.a"], ["-C", "link-arg=-l:libc++abi.a"]):
                 self.assertIn(want, pairs(flags))
         else:
             for want in (["-C", "link-arg=-Wl,--build-id=none"], ["-C", "link-arg=--sysroot=%s" % sysroot],
-                         ["-C", "link-arg=-fuse-ld=lld"]):
+                         ["-C", "link-arg=-fuse-ld=lld"], ["-C", "link-arg=-l:libstdc++.a"]):
                 self.assertIn(want, pairs(flags))
+        # (each flag whole: a string added to the list one character at a time is not rustc's)
+        self.assertEqual([f for f in flags if len(f) < 2], [], "flags of one character")
         return flags
 
     def test_the_flags(self):

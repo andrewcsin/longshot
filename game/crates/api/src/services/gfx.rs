@@ -230,9 +230,14 @@ fn shot_name_ok(n: &str) -> bool {
 
 /// A mod's folder under the screenshots folder: its id's parts as folders inside each other (`some/photo` is
 /// `some/photo/`), so no two mods share one. An id is checked at its load: ASCII letters, digits, `-`, `_`, `.`, with
-/// one `/`; a part that is empty, `.` or `..` is never one.
+/// one `/`; a part that is empty, `.` or `..` is never one. A part that is one of Windows' device names gets `_` first,
+/// which no id's part begins with, as a mod's store's file does ([`crate::storage::file_name`]).
 fn shot_folder(id: &ModId) -> std::path::PathBuf {
-    id.as_str().split('/').filter(|p| !p.is_empty() && *p != "." && *p != "..").collect()
+    id.as_str()
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != "." && *p != "..")
+        .map(|p| if crate::storage::device_name(p) { format!("_{p}") } else { p.to_owned() })
+        .collect()
 }
 
 impl Default for GfxService {
@@ -1742,8 +1747,10 @@ mod tests {
         s.shots_step();
         let got = to.take(&main);
         assert_eq!(got.len(), 4);
+        // (the path as JSON: its debug text escapes Windows' `\` twice over, so the value itself is compared)
         let want = dir.join("some").join("photo").join("tile_0-1.png").to_string_lossy().into_owned();
-        assert!(matches!(&got[0].1, Settled::Whole(Ok(_))) && format!("{got:?}").contains(&want), "{got:?}");
+        let want = Json::from_value(&serde_json::Value::String(want)).unwrap();
+        assert!(got.iter().all(|(_, s)| *s == Settled::Whole(Ok(crate::value::Value::Json(want.clone())))), "{got:?}");
         assert_eq!(
             crate::disk::Disk::kind(&*disk, &dir.join("some").join("photo")),
             Some(crate::disk::EntryKind::Dir),
@@ -1756,6 +1763,16 @@ mod tests {
         s.frame_no.set(s.frame_no.get() + SHOT_WAIT_FRAMES as u64);
         s.shots_step();
         assert!(matches!(to.take(&main).as_slice(), [(7, Settled::Whole(Ok(_)))]), "settled (null) after its wait");
+    }
+
+    #[test]
+    fn a_mods_screenshot_folder_is_never_a_devices_name() {
+        // (Windows opens the device for a folder named `nul`, `con` or `com1.x`: an id's part that is one gets `_`
+        // first, as the mods' stores' files do, and no id's part begins with `_`)
+        let p = |a: &str, b: &str| std::path::Path::new(a).join(b);
+        assert_eq!(shot_folder(&ModId::new("nul/photo")), p("_nul", "photo"));
+        assert_eq!(shot_folder(&ModId::new("some/com1.x")), p("some", "_com1.x"));
+        assert_eq!(shot_folder(&ModId::new("console/photo")), p("console", "photo"), "a name that only begins as one");
     }
 
     #[test]

@@ -29,6 +29,19 @@ pub fn temporary(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// (Windows) A file's identity as one number, never 0: its volume's serial and its 128-bit file id ([`same_file`]'s)
+/// hashed (FNV-1a), following links; `None` where the file system gives none.
+#[cfg(windows)]
+#[must_use]
+pub fn file_key(path: &Path) -> Option<u64> {
+    let (volume, id) = crate::sys::file_id(path)?;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in volume.to_le_bytes().iter().chain(&id) {
+        h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    Some(h.max(1))
+}
+
 /// Whether `a` and `b` are one file (the same file id: a hard link of it, or the same path by another spelling).
 pub fn same_file(a: &Path, b: &Path) -> bool {
     #[cfg(unix)]

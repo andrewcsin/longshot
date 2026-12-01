@@ -591,6 +591,12 @@ pub fn test_hooks() -> Rc<dyn script::testing::TestHooks> {
 mod tests {
     use super::*;
 
+    /// `p` as a whole path here: as it is on Unix, under a drive on Windows, where `/u` is only rooted and the
+    /// profile's folder, made whole (`std::path::absolute`), takes the current drive.
+    fn whole(p: &str) -> PathBuf {
+        if cfg!(windows) { Path::new("C:\\").join(p.trim_start_matches('/')) } else { PathBuf::from(p) }
+    }
+
     #[test]
     fn the_release_and_the_api_are_read_from_their_texts() {
         assert_eq!(release_of("0.9.3 (source abc123)"), Version::parse("0.9.3", false));
@@ -613,7 +619,8 @@ mod tests {
         use api::disk::{Disk, MemDisk};
         use profiles::ProfileMod;
         host_sys::fake::reset();
-        let user = std::path::Path::new("/u");
+        let user = whole("/u");
+        let user = user.as_path();
         host_sys::fake::set_dir(Dir::User, user);
         let disk = MemDisk::new();
         let shared =
@@ -653,8 +660,9 @@ mod tests {
         use api::disk::{Disk, MemDisk};
         use profiles::ProfileMod;
         host_sys::fake::reset();
-        host_sys::fake::set_dir(Dir::User, std::path::Path::new("/u"));
-        let launcher = std::path::Path::new("/profiles/two");
+        host_sys::fake::set_dir(Dir::User, &whole("/u"));
+        let launcher = whole("/profiles/two");
+        let launcher = launcher.as_path();
         host_sys::fake::set_dir(Dir::Saves, launcher);
         let disk = MemDisk::new();
         let rando =

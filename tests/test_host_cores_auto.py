@@ -2,8 +2,8 @@
 the PC reports at least 8 logical processors, else a Switch 2 application's 6 (main's #2876); a game set up for more
 cores (hos_game_cores) over either; host_cores 1 to 8 over everything.
 
-hos_cores is compiled as it is, with the setting, the game's count and the PC's logical processors (sysconf) stubbed; each
-case in a process of its own (hos_cores reads once).
+hos_cores is compiled as it is, with the setting, the game's count and the PC's logical processors (sysconf; on Windows
+GetActiveProcessorCount, its branch there) stubbed; each case in a process of its own (hos_cores reads once).
 
 python -I -B tests/test_host_cores_auto.py [--cc gcc]
 """
@@ -31,13 +31,21 @@ def block(text, marker):
 PRELUDE = r"""
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h>
 static int setting, game_cores;
 static long nproc;
 #define HOS_SETTING_START(field, otherwise) setting
 static int hos_game_cores(void) { return game_cores; }
+#ifdef _WIN32   /* (hos_cores' Windows branch: the logical processors of every group) */
+#define ALL_PROCESSOR_GROUPS 0xffff
+static unsigned long fake_active_processors(unsigned short group) {
+    return group == ALL_PROCESSOR_GROUPS ? (unsigned long)nproc : 0;
+}
+#define GetActiveProcessorCount fake_active_processors
+#else
+#include <unistd.h>
 static long fake_sysconf(int name) { return name == _SC_NPROCESSORS_ONLN ? nproc : -1; }
 #define sysconf fake_sysconf
+#endif
 """
 
 MAIN = r"""

@@ -31,6 +31,8 @@
  "Paste": "붙여넣기",
  "Longshot's menu could not start": "Longshot 메뉴를 시작할 수 없었습니다",
  "The menu's system mod (%s) did not start, so this is the fallback. The log says why.": "메뉴 시스템 모드(%s)가 시작되지 않아 예비 메뉴를 표시합니다. 이유는 로그에 있습니다.",
+ "Longshot's menu is starting": "Longshot 메뉴를 시작하는 중입니다",
+ "The menu's system mod (%s) is starting: it shows in a moment.": "메뉴 시스템 모드(%s)를 시작하는 중입니다. 곧 표시됩니다.",
  "Resume": "계속",
  "Output resolution": "출력 해상도",
  "Turn mods off": "모드 끄기",

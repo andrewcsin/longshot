@@ -314,6 +314,39 @@ pub fn start(
         .map_err(|e| format!("its thread: {e}"))
 }
 
+/// Windows: `client`'s handle duplicated into the game's process `pid`: its value there.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn into_game(client: &Client, pid: u32) -> Option<u64> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE};
+    if pid == 0 {
+        return None;
+    }
+    // SAFETY: plain calls; the process handle is owned below.
+    let game = unsafe { OpenProcess(PROCESS_DUP_HANDLE, 0, pid) };
+    if game.is_null() {
+        return None;
+    }
+    // SAFETY: a handle this function opened.
+    let game = unsafe { OwnedHandle::from_raw_handle(game) };
+    let mut there: HANDLE = std::ptr::null_mut();
+    // SAFETY: the client's handle, duplicated into the game; the builder's copy closes with `client`.
+    let ok = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            client.as_raw_handle(),
+            game.as_raw_handle(),
+            &mut there,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
+    (ok != 0 && !there.is_null()).then_some(there as usize as u64)
+}
+
 #[cfg(test)]
 mod sid_tests {
     use super::*;
@@ -408,8 +441,17 @@ mod pipe_tests {
         )
         .unwrap();
         let w = wide(&name);
-        // SAFETY: a live name; waits for the builder's instance.
-        assert!((0..100).any(|_| unsafe { WaitNamedPipeW(w.as_ptr(), 50) } != 0), "the builder's instance");
+        // (Windows' WaitNamedPipeW returns at once while no instance has the name: the serving thread may not have made
+        // it yet, so each try that finds none waits before the next)
+        let up = || {
+            // SAFETY: a live name; waits for the builder's instance.
+            let there = unsafe { WaitNamedPipeW(w.as_ptr(), 50) } != 0;
+            if !there {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            there
+        };
+        assert!((0..100).any(|_| up()), "the builder's instance");
         // SAFETY: plain calls with live arguments; a handle made is closed.
         let squat = unsafe {
             CreateNamedPipeW(
@@ -549,37 +591,4 @@ mod tests {
         assert!(c.get_envs().any(|(k, v)| k == "HOS_CONTROL" && v.is_none()), "off: the game is not told one");
         let _ = std::fs::remove_dir_all(&d);
     }
-}
-
-/// Windows: `client`'s handle duplicated into the game's process `pid`: its value there.
-#[cfg(windows)]
-#[allow(unsafe_code)]
-pub fn into_game(client: &Client, pid: u32) -> Option<u64> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE};
-    if pid == 0 {
-        return None;
-    }
-    // SAFETY: plain calls; the process handle is owned below.
-    let game = unsafe { OpenProcess(PROCESS_DUP_HANDLE, 0, pid) };
-    if game.is_null() {
-        return None;
-    }
-    // SAFETY: a handle this function opened.
-    let game = unsafe { OwnedHandle::from_raw_handle(game) };
-    let mut there: HANDLE = std::ptr::null_mut();
-    // SAFETY: the client's handle, duplicated into the game; the builder's copy closes with `client`.
-    let ok = unsafe {
-        DuplicateHandle(
-            GetCurrentProcess(),
-            client.as_raw_handle(),
-            game.as_raw_handle(),
-            &mut there,
-            0,
-            0,
-            DUPLICATE_SAME_ACCESS,
-        )
-    };
-    (ok != 0 && !there.is_null()).then_some(there as usize as u64)
 }

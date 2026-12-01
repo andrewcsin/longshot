@@ -31,6 +31,8 @@
  "Paste": "Einfügen",
  "Longshot's menu could not start": "Das Menü von Longshot konnte nicht starten",
  "The menu's system mod (%s) did not start, so this is the fallback. The log says why.": "Der System-Mod des Menüs (%s) ist nicht gestartet, daher dieses Ersatzmenü. Das Protokoll nennt den Grund.",
+ "Longshot's menu is starting": "Das Menü von Longshot startet",
+ "The menu's system mod (%s) is starting: it shows in a moment.": "Der System-Mod des Menüs (%s) startet und erscheint gleich.",
  "Resume": "Fortsetzen",
  "Output resolution": "Ausgabeauflösung",
  "Turn mods off": "Mods ausschalten",

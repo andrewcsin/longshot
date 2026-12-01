@@ -128,6 +128,9 @@ pub struct Host {
     /// A tree hosted in `mod_id`'s place while it has a root of the surface (the engine's fallback menu page,
     /// `engine:menu-fallback`, in `system/menu`'s while a menu system mod does not run).
     pub fallback: Option<String>,
+    /// An engine tree whose screens show only in a tick that hosts no page (the menu's frame's "The menu is
+    /// starting.", `engine:menu-starting`): decided with the page, so it is never drawn over one.
+    pub unhosted: Option<String>,
 }
 
 /// Where a slot's fillers go: its painted box and what of it shows (pixels), and the Scrolls it is in.
@@ -953,7 +956,8 @@ impl Core {
                 self.dirty_root_of(k);
             }
         }
-        let (mut order, hud_end) = self.shown_order(hosted);
+        let unhosted = input.host.as_ref().and_then(|h| h.unhosted.as_deref());
+        let (mut order, hud_end) = self.shown_order(hosted, unhosted);
         self.find_filler_slots(hosted);
         let mut fillers: Vec<(Key, Key)> = Vec::new();
         for k in &order {
@@ -1047,7 +1051,7 @@ impl Core {
 
     /// The roots shown, in order: World roots far to near, HUD roots by mod and mount, then windows back to front,
     /// then the hosted page, then the engine's screens; and where the HUD roots end.
-    fn shown_order(&self, hosted: Option<Key>) -> (Vec<Key>, usize) {
+    fn shown_order(&self, hosted: Option<Key>, unhosted: Option<&str>) -> (Vec<Key>, usize) {
         let mut order: Vec<Key> = Vec::new();
         let mut worlds: Vec<(Key, f32)> = Vec::new();
         for (s, d) in &self.mods {
@@ -1087,8 +1091,11 @@ impl Core {
         if let Some(h) = hosted {
             order.push(h);
         }
-        // (the engine's screens over everything: the start-up screen)
+        // (the engine's screens over everything: the start-up screen; `unhosted`'s only while no page is hosted)
         for (s, d) in &self.mods {
+            if hosted.is_some() && unhosted == Some(&*d.id) {
+                continue;
+            }
             for r in &d.roots {
                 if d.nodes.get(r).and_then(|n| n.mount) == Some(Surface::Screen) {
                     order.push((*s, *r));

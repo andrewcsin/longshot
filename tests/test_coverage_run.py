@@ -5,7 +5,7 @@ times) with the given clang, then runs it under `cover.py run` (the real cover_d
 checks the run folder: four functions found in the exe's symbol table, the two called ones and only those in covered.txt,
 in the order they first ran, and the program ending normally (exit code 0) after the breakpoints.
 
-python -I -B tests/test_coverage_run.py --cc clang       (llvm-mingw's: llvm-nm is taken from beside it)
+python -I -B tests/test_coverage_run.py --cc clang       (llvm-mingw's: llvm-nm is taken from beside it, else the PATH's)
 """
 import argparse
 import os
@@ -45,8 +45,11 @@ def main():
     a = p.parse_args()
     cc = shutil.which(a.cc) or a.cc
     nm = os.path.join(os.path.dirname(cc), "llvm-nm.exe")
+    # (none there, as in tools.lock's llvm-mingw: the PATH's, where cover.py's own lookup finds it too)
     if not os.path.exists(nm):
-        sys.exit("test_coverage_run: no llvm-nm beside %s (llvm-mingw has one)" % cc)
+        nm = shutil.which("llvm-nm")
+    if not nm:
+        sys.exit("test_coverage_run: no llvm-nm beside %s nor on the PATH (a whole llvm-mingw has one)" % cc)
     with tempfile.TemporaryDirectory() as tmp:
         game = os.path.join(tmp, "game")
         os.makedirs(game)

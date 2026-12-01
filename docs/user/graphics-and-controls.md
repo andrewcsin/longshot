@@ -438,7 +438,7 @@ instrument's notes) are unset until you bind them to inputs of your own.
 
 **Mouse in the game's menus (Windows):** the title screen, the pause menu, the map and the save dialogs free the mouse.
 Point at an entry and left-click to choose it (A), right-click to go back (B); the wheel turns the pause menu's pages,
-scrolls lists and zooms the map, and dragging pans the map.
+and the map screen's on Key Items or over its tabs, scrolls lists and zooms the map, and dragging pans the map.
 
 **Rumble:** a Switch Pro Controller plays the game's HD rumble as the console does (on Linux it needs Steam's
 udev rules, the `steam-devices` package on most distributions). A third-party pad in Switch mode that turns it into

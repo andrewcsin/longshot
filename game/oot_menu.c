@@ -456,7 +456,8 @@ static void mouse_tick_locked(Ctx *c, uint64_t screen) {
         if (map && (pressed & HOS_MOUSE_MIDDLE)) hos_hid_tap("0:Y/80");
         if (ldown) moved = 0;   /* (no hover while dragging) */
     }
-    /* the wheel: the pause menu's pages (L, R). Elsewhere it scrolls a list: the focus to the row shown last that way
+    /* the wheel: the pause menu's pages (L, R), and the panel's on Key Items (nothing else takes the wheel there) or
+       over its tab bar (y 900 up, on every page). Elsewhere it scrolls a list: the focus to the row shown last that way
        (the lowest for down), then the pad's down (up) a notch each, which moves the list on by a row as at its end;
        then the focus back to the row the mouse is over */
     static int64_t refocus_ns;
@@ -468,11 +469,20 @@ static void mouse_tick_locked(Ctx *c, uint64_t screen) {
         int n = 0;
         const int k = wheel < 0 ? -wheel : wheel;
         float at = 0;
-        int list = !keys, pan_off = keys;   /* (the wheel scrolls a list, or turns the pages; nothing on Key Items) */
+        int list = !keys, pan_off = keys;   /* (the wheel scrolls a list, or turns the pages) */
+        /* The panel's pages: L or R a notch each (75 ms, as its tab clicks), 0.3 s apart (a press while a page slides
+           in is lost), at most its other two pages */
+        const int panel_turn = page >= 0 && (keys || (!hidden && hit.y > 900 && hit.y < 1080));
+        if (panel_turn) {
+            for (int i = 0; i < k && i < 2; i++)
+                n += snprintf(taps + n, sizeof taps - (size_t)n, "%s%.2f:%s/75", n ? "," : "", i * 0.3, wheel > 0 ? "L" : "R");
+            if (trace) hos_log("menu: panel page %d wheel %d: the pages (%s)", page, wheel, wheel > 0 ? "L" : "R");
+            list = 0, pan_off = 1;
+        }
         /* The Map page, anywhere: a dungeon's floors (the pad's up and down, a notch each) and the world map's zoom (the
            right stick, below): each view takes its own and lets the other be (the world map has nothing on the pad's up
            and down). The view shown is not known */
-        if (map) {
+        if (map && !panel_turn) {
             const char *dir = wheel > 0 ? "UP" : "DOWN";
             for (int i = 0; i < k && i < 4; i++)
                 n += snprintf(taps + n, sizeof taps - (size_t)n, "%s%.2f:%s/75", n ? "," : "", i * 0.25, dir);

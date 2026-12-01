@@ -1479,3 +1479,27 @@ mod tests {
         assert_eq!(new_lines(&before, &[l("x"), l("y")]), [l("x"), l("y")]);
     }
 }
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use crate::testing::Scratch;
+
+    /// A staged shot is taken through no link on Windows too (the confined game's temp/ is staged in from a pipe's
+    /// client): a symbolic link the game left is not read through, its target kept.
+    #[test]
+    fn a_staged_link_is_not_taken() {
+        let s = Scratch::new("live-take-win");
+        let secret = s.write("secret.png", "mine");
+        let link = s.path().join("link.png");
+        if let Err(e) = std::os::windows::fs::symlink_file(&secret, &link) {
+            // (no right to make links here: then no game can leave one either)
+            eprintln!("skipped: no symbolic link can be made here: {e}");
+            return;
+        }
+        let to = s.path().join("out.png");
+        assert!(super::take_shot(&link, &to).is_err());
+        assert!(!to.exists() && secret.exists(), "nothing taken through the link, its target kept");
+        let plain = s.write("plain.png", "\u{89}PNG");
+        assert!(super::take_shot(&plain, &to).is_ok() && !plain.exists(), "a plain file is taken");
+    }
+}

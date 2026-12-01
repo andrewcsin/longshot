@@ -211,7 +211,7 @@ def serve(f):
                 f.write((json.dumps(r) + "\n").encode())
                 continue
             os.makedirs(temp, exist_ok=True)
-            if os.name != "nt" and os.path.dirname(os.path.abspath(dest)) != temp:
+            if os.path.dirname(os.path.abspath(dest)) != temp:
                 r = {"id": rid, "ok": False, "frame": frame[0], "error": "write_failed",
                      "message": "the PNG could not be written to %s" % dest}
                 f.write((json.dumps(r) + "\n").encode())
@@ -435,14 +435,15 @@ class ShotStaging(unittest.TestCase):
     folder's temp/ under the client's name and moved by the client, through no link the game could leave, and a path
     the game names elsewhere is neither read nor removed"""
 
-    @unittest.skipIf(WINDOWS, "a named pipe has no folder: the game writes the asked path itself, nothing is staged, so nothing is moved")
     def test_a_staged_shot_is_moved_and_a_link_is_not_followed(self):
         m = client_module()
+        # (Windows: a pipe, no folder; a request with a path stages under such a name)
+        stage_name = lambda sock: m.shot_stage(sock) or "shot-%s.png" % ("5a" * 16)  # noqa: E731
         with tempfile.TemporaryDirectory(prefix="shot-stage-") as tmp:
             control, run, temp = os.path.join(tmp, "control"), os.path.join(tmp, "run"), os.path.join(tmp, "user", "temp")
             os.mkdir(control)
             os.makedirs(temp)
-            name = m.shot_stage(os.path.join(control, "control.sock"))
+            name = stage_name(os.path.join(control, "control.sock"))
             self.assertRegex(name, r"^shot-[0-9a-f]{32}\.png$")
             stage = os.path.join(temp, name)
             self.assertTrue(m.staged_at(stage, name))
@@ -457,15 +458,17 @@ class ShotStaging(unittest.TestCase):
             self.assertFalse(os.path.exists(stage))
             secret = os.path.join(tmp, "secret")
             Path(secret).write_bytes(b"not the game's")
-            stage = os.path.join(temp, m.shot_stage(os.path.join(control, "control.sock")))
-            os.symlink(secret, stage)
+            stage = os.path.join(temp, stage_name(os.path.join(control, "control.sock")))
+            try:
+                os.symlink(secret, stage)
+            except OSError as e:   # (Windows without the right to make links: then no game can leave one either)
+                self.skipTest("no symbolic link can be made here: %s" % e)
             other = os.path.join(run, "shots", "b.png")
             self.assertFalse(m.take_shot(stage, other), "a link the game left is not read through")
             self.assertFalse(os.path.exists(other))
             self.assertFalse(os.path.lexists(stage))
             self.assertFalse(m.take_shot(os.path.join(control, "none.png"), other), "nothing written: nothing taken")
 
-    @unittest.skipIf(WINDOWS, "a named pipe has no folder: the game writes the asked path itself, nothing is staged, so nothing is moved")
     def test_a_confined_game_writes_the_shot_a_session_asks_for(self):
         # (the fake game writes a shot only in its user folder's temp/, as the sandbox lets it: without the staging the
         # session's run/shots/ shot fails, as it would in a confined run)
@@ -490,7 +493,7 @@ class ShotStaging(unittest.TestCase):
                 self.assertTrue(r["ok"], r)
                 self.assertEqual(r["path"], want)
                 self.assertEqual(Path(want).read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
-                self.assertEqual(os.listdir(control), ["control.sock"], "nothing written beside the socket")
+                self.assertEqual(os.listdir(control), [] if WINDOWS else ["control.sock"], "nothing written beside the socket")
                 self.assertEqual(os.listdir(os.path.join(tmp, "user", "temp")), [], "nothing staged is left")
                 b.close()
             finally:
@@ -516,15 +519,9 @@ class ShotStaging(unittest.TestCase):
                 b = m.Bridge(sock, 10)
                 want = os.path.join(tmp, "s.png")
                 r = b.request("shot", path=want)
-                if WINDOWS:
-                    # (a named pipe has no folder: nothing is staged, the game is asked to write the path itself, and
-                    # the client reads, moves and removes nothing the game names)
-                    self.assertTrue(r["ok"], r)
-                    self.assertNotIn("game_path", r)
-                else:
-                    self.assertFalse(r["ok"], r)
-                    self.assertEqual(r["error"], "shot_refused")
-                    self.assertFalse(os.path.exists(want))
+                self.assertFalse(r["ok"], r)
+                self.assertEqual(r["error"], "shot_refused")
+                self.assertFalse(os.path.exists(want))
                 self.assertEqual(Path(victim).read_bytes(), b"the user's own", "neither read into the shot nor removed")
                 b.close()
             finally:
@@ -1101,13 +1098,9 @@ class Sessions(unittest.TestCase):
         reply = session.request("shot")
         # (the game wrote it in its user folder's temp/, the confined game's; the client moved it to the run's shots/)
         self.assertEqual(Path(reply["path"]).parent, session.folder / "shots")
-        if WINDOWS:   # (a named pipe has no folder: nothing staged, the game wrote the asked path itself)
-            self.assertNotIn("game_path", reply)
-            written = reply["path"]
-        else:
-            self.assertEqual(Path(reply["game_path"]).parent.name, "temp")
-            self.assertFalse(os.path.exists(reply["game_path"]), "the staged shot is taken, not left")
-            written = reply["game_path"]
+        self.assertEqual(Path(reply["game_path"]).parent.name, "temp")
+        self.assertFalse(os.path.exists(reply["game_path"]), "the staged shot is taken, not left")
+        written = reply["game_path"]
         line = "vk: present %d written to %s (the control bridge)" % (reply["present"], written)
         self.assertTrue(session.expect_log(line, cursor, timeout=1)["matched"])
         data = Path(reply["path"]).read_bytes()

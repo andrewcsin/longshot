@@ -1469,6 +1469,36 @@ T payload(const uint8_t* a, uint32_t bytes) {
     return v;
 }
 
+nvn_p_bind_bufs read_bind_bufs(const uint8_t* a, uint32_t avail) {
+    constexpr size_t hdr = offsetof(nvn_p_bind_bufs, r);
+    nvn_p_bind_bufs b;
+    if (draw_self_fast_on() && avail >= hdr) {
+        std::memcpy(&b, a, hdr);
+        const int count = std::clamp(b.n, 0, 16);
+        const size_t want = hdr + (size_t)count * sizeof(NVNbufferRange);
+        if (avail >= want) [[likely]] {
+            if (count > 0) std::memcpy(b.r, a + hdr, (size_t)count * sizeof(NVNbufferRange));
+            return b;
+        }
+    }
+    return payload<nvn_p_bind_bufs>(a, avail);
+}
+
+void read_bind_handles(const uint8_t* a, uint32_t avail, nvn_p_bind_handles& b) {
+    constexpr size_t hdr = offsetof(nvn_p_bind_handles, h);
+    if (draw_self_fast_on() && avail >= hdr) {
+        std::memcpy(&b, a, hdr);
+        const int count = std::clamp(b.n, 0, 32);
+        const size_t want = hdr + (size_t)count * sizeof(uint64_t);
+        if (avail >= want) [[likely]] {
+            if (count > 0) std::memcpy(b.h, a + hdr, (size_t)count * sizeof(uint64_t));
+            return;
+        }
+    }
+    std::memset(&b, 0, sizeof b);
+    std::memcpy(&b, a, std::min<size_t>(sizeof b, avail));
+}
+
 int64_t st_barriers, st_ub_updates, st_ub_overlays, st_submits;
 std::map<int32_t, int64_t> st_barrier_flags;   // (the game's nvnCommandBufferBarrier bits: how many of each combination, the frame log)
 std::mutex st_barrier_flags_mu;
@@ -2302,7 +2332,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             break;
         }
         case NOP_BIND_BUFS: {
-            auto b = payload<nvn_p_bind_bufs>(a, avail);
+            const auto b = read_bind_bufs(a, avail);
             // (deferred binds: the ranges as the game's array held them at the submit, which the host copied into
             // the recording then (nvn_native.c resolve_deferred). Read again here, at the replay, the array was
             // often the next frame's already (MKW refills it as soon as the submit returns): the terrain patches
@@ -2364,8 +2394,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         }
         case NOP_BIND_TEX: case NOP_BIND_SAMP: case NOP_BIND_IMG: {
             nvn_p_bind_handles b;
-            std::memset(&b, 0, sizeof b);
-            std::memcpy(&b, a, std::min<size_t>(sizeof b, h.size - 8));
+            read_bind_handles(a, avail, b);
             // (deferred: the handles as of the submit, as the ranges above)
             if (b.stage >= kNvnStages) log_stage_bind(h.op, b.stage);
             if (b.stage < 0 || b.stage >= kNvnStages || b.first < 0) break;

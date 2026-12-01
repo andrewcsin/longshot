@@ -404,6 +404,7 @@ void gp_table_cover(uint64_t prog, const Stage& st, uint64_t base, uint64_t n, c
          : base >= (1ull << 40)    ? "in a virtual pool past the table's window: its loads through the table read 0"
                                    : "outside the table's windows: its loads through the table read 0");
 }
+extern thread_local int draw_overhead_lean_mode;   // (below: RX_VK_DRAW_OVERHEAD_LEAN, read at each recording's start)
 /// (longshot, RX_VK_GP_TABLE) how the storage buffers of the stages reading through the guest page table were covered
 /// (gp_table_cover, the CPU's own counts), a line every 30 s with RX_VK_GP_TABLE set, else when bindings could not be covered or
 /// conflicted; and with =2, at close only (final), the loads the table answered otherwise than the bound buffer, by program, from
@@ -414,6 +415,10 @@ void gp_table_check_log(bool final) {
         return e ? atoi(e) : 0;
     }();
     if (!Shader::Backend::SPIRV::graphics_table_loads) return;
+    // (RX_VK_DRAW_SELF_FAST: one call in 4096 reads the clock; RX_VK_DRAW_OVERHEAD_LEAN=1's draw, with no statistics folder,
+    // calls this once in 4096 draws already)
+    static thread_local uint32_t gp_check_ticks = 0;
+    if (!final && draw_self_fast_on() && draw_overhead_lean_mode != 1 && (++gp_check_ticks & 4095) != 0) return;
     static auto next = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     const auto now = std::chrono::steady_clock::now();
     if (!final && now < next) return;
@@ -5443,6 +5448,40 @@ int desc_reuse_level() {
     return level;
 }
 bool desc_slotgen_on() { return desc_reuse_level() == 2; }
+thread_local bool draw_self_fast_mode = true;
+thread_local bool desc_slotgen_rec = true;
+bool desc_slotgen_cached() { return draw_self_fast_mode ? desc_slotgen_rec : desc_slotgen_on(); }
+struct WritesSsboCache {
+    struct Entry {
+        const Program* prog = nullptr;
+        bool writes = false;
+    };
+    Entry entries[128]{};
+};
+thread_local WritesSsboCache writes_ssbo_cache{};
+bool program_writes_ssbo(const Program& p) {
+    const auto scan = [&] {
+        for (const Stage& st : p.stages)
+            for (const auto& d : st.info.storage_buffers_descriptors)
+                if (d.is_written) return true;
+        return false;
+    };
+    if (!draw_self_fast_mode) return scan();
+    const size_t idx = (((uintptr_t)&p >> 6) ^ ((uintptr_t)&p >> 13)) & 127u;
+    WritesSsboCache::Entry& e = writes_ssbo_cache.entries[idx];
+    if (e.prog == &p) return e.writes;
+    const bool w = scan();
+    e.prog = &p;
+    e.writes = w;
+    return w;
+}
+void draw_self_fast_begin_recording() {
+    static const bool env = env_on_or("RX_VK_DRAW_SELF_FAST", 1);
+    // (HOS_AB=RX_VK_DRAW_SELF_FAST=<v>: each recording runs one way whole)
+    const int v = host && host->ab_value ? host->ab_value("RX_VK_DRAW_SELF_FAST", env ? 1 : 0) : (env ? 1 : 0);
+    draw_self_fast_mode = v != 0;
+    desc_slotgen_rec = desc_slotgen_on();
+}
 bool desc_delta_on() {
     static const bool on = env_on_or("RX_VK_DESC_DELTA", 1);
     return on;
@@ -5654,7 +5693,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
     out.ubo_delta_safe = program_ubo_delta_safe(p);
     desc_fp().clear(), desc_fp_dummy = false;   // (Descriptor reuse: the samplers' generation is read before the first handle,
     if (draw_overhead_lean_mode != 0 && desc_fp().capacity() < 32) desc_fp().reserve(32);
-    desc_fp_on = desc_slotgen_on();             // (the row read once for the whole build: it changes in play)
+    desc_fp_on = desc_slotgen_cached();         // (the row read once for the whole build: it changes in play)
     desc_samp_seen = sampler_registrations_generation();   // (so one registered during the build still forces the next rebuild)
     desc_destroy_seen = texture_destroy_generation();      // (an eviction retires views behind the slots' backs: it bumps only this)
     draw_sampled().clear();
@@ -7288,8 +7327,12 @@ int64_t st_desc_reused;
 
 thread_local uint64_t targets_serial = ~0ull;   // (the state's render targets resolved once per NOP_SET_RT)
 thread_local Targets cached_targets;
+thread_local uint8_t cached_color_types[8]{};
+thread_local uint64_t bare_targets_serial = ~0ull;
+thread_local float bare_targets_vp[4]{};
+thread_local Targets cached_bare_targets;
 
-Targets targets(NvnState& s) {
+const Targets& targets_ref(NvnState& s) {
     if (targets_serial == s.rt_serial) return cached_targets;
     Targets at;
     at.n = std::clamp(s.rt.n, 0, 8);
@@ -7344,8 +7387,10 @@ Targets targets(NvnState& s) {
     targets_serial = s.rt_serial;
     at.rt_serial = s.rt_serial;
     cached_targets = at;
-    return at;
+    color_types_of(cached_targets, cached_color_types);
+    return cached_targets;
 }
+Targets targets(NvnState& s) { return targets_ref(s); }
 
 /// A draw with no target at all (a fragment shader that only writes storage): the pass is the viewport's area
 Targets bare_targets(const NvnState& s, Targets at) {
@@ -7372,13 +7417,15 @@ VkImageLayout depth_attachment_layout(bool samples_depth, bool writes_depth, boo
 }
 
 void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth_clear_aspect = 0,
-                VkClearDepthStencilValue depth_clear_val = VkClearDepthStencilValue()) {
+                VkClearDepthStencilValue depth_clear_val = VkClearDepthStencilValue(),
+                VkImageLayout depth_layout_in = VK_IMAGE_LAYOUT_MAX_ENUM) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
+    const VkImageLayout depth_layout = depth_layout_in != VK_IMAGE_LAYOUT_MAX_ENUM ? depth_layout_in : at.depth_layout;
     bool same = false;
     if (cmd_fast_on() && ps.open && ps.rt_serial != ~0ull && ps.rt_serial == at.rt_serial) {
-        same = (!at.depth || ps.depth_layout == at.depth_layout) && !depth_clear_aspect;
+        same = (!at.depth || ps.depth_layout == depth_layout) && !depth_clear_aspect;
     } else {
-        same = ps.open && ps.depth == at.depth_view && (!at.depth || ps.depth_layout == at.depth_layout) &&
+        same = ps.open && ps.depth == at.depth_view && (!at.depth || ps.depth_layout == depth_layout) &&
                ps.n == at.n && ps.width == at.width && ps.height == at.height && !depth_clear_aspect;
         for (int i = 0; i < at.n && same; i++) same = ps.color[i] == at.color_view[i];
     }
@@ -7396,7 +7443,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
     if (at.depth) {
         const bool discard = depth_clear_aspect == at.depth->aspect && at.depth->levels == 1 && at.depth->layers == 1 &&
                              at.width == at.depth->width && at.height == at.depth->height;
-        texture_transition_layout(cmd, at.depth, at.depth_layout, discard);
+        texture_transition_layout(cmd, at.depth, depth_layout, discard);
     }
     work_since_barrier = true;
     VkRenderingAttachmentInfo ca[8]{};
@@ -7416,9 +7463,9 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
     VkRenderingAttachmentInfo da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     VkRenderingAttachmentInfo sa{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     if (at.depth) {
-        const bool ro = at.depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        const bool ro = depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
         da.imageView = at.depth_view;
-        da.imageLayout = at.depth_layout;
+        da.imageLayout = depth_layout;
         da.loadOp = (depth_clear_aspect & VK_IMAGE_ASPECT_DEPTH_BIT) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
         da.storeOp = ro ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
         da.clearValue.depthStencil = depth_clear_val;
@@ -7428,7 +7475,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
         texture_rendered(at.depth);
     }
     ps.depth = at.depth_view;
-    ps.depth_layout = at.depth ? at.depth_layout : VK_IMAGE_LAYOUT_UNDEFINED;
+    ps.depth_layout = at.depth ? depth_layout : VK_IMAGE_LAYOUT_UNDEFINED;
     ps.has_block_images = at.has_block_images;
     ps.depth_tex = at.depth, ps.depth_level = at.depth_level, ps.depth_layer = at.depth_layer;
     ps.n = at.n, ps.width = at.width, ps.height = at.height;
@@ -7590,6 +7637,7 @@ namespace {
 bool desc_slots_kept(const DescBound& k, uint64_t reg_gen) {
     if (k.samp != sampler_registrations_generation()) return false;
     if (k.destroy != texture_destroy_generation()) return false;   // (an eviction sweep: destroy_later retires the
+    if (draw_self_fast_on() && k.reg == reg_gen) return true;
     if (k.fp_dummy && k.reg != reg_gen) return false;      // (views without bumping any slot, so they alone stay silent)
     for (const uint64_t e : k.fp)
         if (texture_slot_version((int)(e & 0xFFFFF)) != (uint32_t)(e >> 20)) return false;
@@ -8347,6 +8395,8 @@ void push_constants_disturbed() { bound().push_valid = false; }
 namespace {
 } // namespace
 
+bool draw_self_fast_on() { return draw_self_fast_mode; }
+
 void draw_flush_recording(int slot) {
     const RecordingRes& r = res[slot];
     // Earlier descriptors still name streams we outgrew; later retained streams were not used this recording.
@@ -8415,6 +8465,8 @@ static void sim_turf_prepare_readback(RecordingRes& r) {
 void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     rec_cmd = cmd;
     cmd_fast_begin_recording();      // (RX_VK_CMD_FAST read for the recording; HOS_AB flips between recordings)
+    draw_self_fast_begin_recording();
+    upscale_route::begin_recording();
     mesh_conv_begin_recording();   // (RX_VK_MESH_CONV read for the recording; the last batch let go)
     desc_span_fast_begin_recording();  // (RX_VK_DESC_SPAN_FAST read for the recording; HOS_AB flips between recordings)
     tex_desc_memo_begin_recording();   // (RX_VK_TEX_DESC_MEMO read for the recording; HOS_AB flips between recordings)
@@ -8497,6 +8549,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     if (value != hits_value) {            // collected between them; resolved handles last while their slot and
         hits_value = value;               // texture do, and are touched again once a submission)
         targets_serial = ~0ull;
+        bare_targets_serial = ~0ull;
         if (handle_hits().size() > 65536) handle_hits().clear();
     }
     for (auto& row : bank_cache())
@@ -11274,7 +11327,30 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         static int logged;
         if (logged++ < 5) logf("vk: a draw with patches");
     }
-    Targets at = bare_targets(s, targets(s));
+    const Targets* at_ptr = nullptr;
+    Targets at_copy;
+    uint8_t types_local[8];
+    const uint8_t* types = nullptr;
+    if (draw_self_fast_on()) {
+        const Targets& base = targets_ref(s);
+        if (base.n || base.depth || base.width) {
+            at_ptr = &base;
+        } else {
+            if (bare_targets_serial != s.rt_serial || std::memcmp(bare_targets_vp, s.viewport[0], 16) != 0) {
+                cached_bare_targets = bare_targets(s, base);
+                std::memcpy(bare_targets_vp, s.viewport[0], 16);
+                bare_targets_serial = s.rt_serial;
+            }
+            at_ptr = &cached_bare_targets;
+        }
+        types = cached_color_types;
+    } else {
+        at_copy = bare_targets(s, targets(s));
+        at_ptr = &at_copy;
+        color_types_of(at_copy, types_local);
+        types = types_local;
+    }
+    const Targets& at = *at_ptr;
     if (!at.width || !at.height) SKIP_HERE();
     // (longshot) the scene's camera and depth for the temporal upscalers: NVIDIA DLSS and AMD FSR 4 (vk_temporal.cpp) and AMD
     // FSR 3.1 (vk_fsr3_inputs.cpp). The vertex stage's uniform buffer 3 (NVN's binding 0)
@@ -11340,8 +11416,6 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 upscale_route::note_scene(at.width, at.height);
         }
     }
-    uint8_t types[8];
-    color_types_of(at, types);
     const bool actor_turf = d.mesh && turf_mesh_uses_actor(d.indirect);
     const Program* cp;
     ProgramUse use(s.prog, s.has_prog, false);   // (the program's first draw, for the census: vk_programs.h)
@@ -11751,33 +11825,27 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // dispatches, so they must be its own. A dispatch since its last draw built the compute program's over them: pushed
     // with the fallback's layout, its task and mesh stages would read another program's buffers, and descriptors the push
     // left as they were: stale addresses a GPU can fault on)
-    const bool slotgen = desc_slotgen_on();
+    const bool slotgen = desc_slotgen_cached();
     // (RX_VK_READBACK_EARLY, once a read of pages written in place has waited: a program that writes a storage buffer builds its
     // descriptors at each draw, so each write is noted
     // with the part it is recorded in (vk_memory.cpp early_in_place_write); a draw that kept the set before noted nothing, and a
     // read could have gone on after an earlier writer's part)
     static const bool early = readback_early_on();
-    const bool early_rebind = early && memory_readback_early_active() && [&] {
-        for (const Stage& st : p.stages)
-            for (const auto& d : st.info.storage_buffers_descriptors)
-                if (d.is_written) return true;
-        return false;
-    }();
+    const bool early_rebind = early && memory_readback_early_active() && program_writes_ssbo(p);
     const bool depth_w = depth_writes_enabled(s, at);
     const bool prev_depth_fb = cb.desc.valid && cb.desc.depth_feedback;
     const bool may_depth_fb = depth_w && at.depth &&
                               std::find(gfx_depth_sampled().begin(), gfx_depth_sampled().end(), at.depth) !=
                                   gfx_depth_sampled().end();
-    const bool same_desc = !no_reuse && !early_rebind && !prev_depth_fb && !may_depth_fb &&
-                           cb.desc.valid && cb.desc.prog == &p &&
+    const bool reuse_base = !no_reuse && !early_rebind && !prev_depth_fb && !may_depth_fb &&
+                            cb.desc.valid && cb.desc.prog == &p && cb.desc.dgen == dgen && cb.desc.pgen == pgen;
+    const bool slots_ok = reuse_base &&
+                          (slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen);
+    const bool same_desc = slots_ok &&
                            (cb.desc.bind == s.bind_gen || (desc_delta_on() && desc_stages_match(cb.desc, s, p, false))) &&
-                           cb.desc.ub == ub_gen && cb.desc.dgen == dgen && cb.desc.pgen == pgen &&
-                           (slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen) &&
+                           cb.desc.ub == ub_gen &&
                            (!p.fallback || dw().prog == &p);
-    const bool ubo_delta = !same_desc && desc_delta_on() && !no_reuse && !early_rebind &&
-                           !prev_depth_fb && !may_depth_fb && cb.desc.valid && cb.desc.prog == &p &&
-                           cb.desc.dgen == dgen && cb.desc.pgen == pgen &&
-                           (slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen) &&
+    const bool ubo_delta = !same_desc && slots_ok && desc_delta_on() &&
                            dw().prog == &p && dw().build_id == cb.desc.build_id &&
                            dw().ubo_delta_safe && !dw().ubo_entries.empty() &&
                            desc_stages_match(cb.desc, s, p, true) && !dump_on() && !watched(p.key);
@@ -11859,11 +11927,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         writes = draw_hazards(cmd, p, s, at, samples);
     }
     bool depth_fb = false;
+    VkImageLayout draw_depth_layout = at.depth_layout;
     if (at.depth) {
         const bool open_ro = ps.open && ps.depth == at.depth_view &&
                              ps.depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-        at.depth_layout = depth_attachment_layout((samples & (1u << 8)) != 0, (writes & (1u << 8)) != 0, open_ro);
-        depth_fb = at.depth_layout == VK_IMAGE_LAYOUT_GENERAL;
+        draw_depth_layout = depth_attachment_layout((samples & (1u << 8)) != 0, (writes & (1u << 8)) != 0, open_ro);
+        depth_fb = draw_depth_layout == VK_IMAGE_LAYOUT_GENERAL;
         if (depth_fb) {
             for (const auto& ds : dw().depth_samples)
                 if (ds.tex == at.depth) dw().imgs[ds.img_index].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
@@ -11955,19 +12024,19 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     {
         FINE_SCOPE(FT_HAZARD);
         const bool pass_hit =
-            ps.open && (!at.depth || ps.depth_layout == at.depth_layout) &&
+            ps.open && (!at.depth || ps.depth_layout == draw_depth_layout) &&
             draw_overhead_lean::pass_targets_eq(ps.color, ps.n, ps.depth, ps.width, ps.height,
                                                 at.color_view, at.n, at.depth_view, at.width, at.height);
         if (lean_mode == 1) {
-            if (!pass_hit) [[unlikely]] begin_pass(cmd, at);
+            if (!pass_hit) [[unlikely]] begin_pass(cmd, at, 0, VkClearDepthStencilValue(), draw_depth_layout);
         } else {
             if (lean_mode == 2) [[unlikely]] {
-                bool leg_hit = ps.open && ps.depth == at.depth_view && (!at.depth || ps.depth_layout == at.depth_layout) &&
+                bool leg_hit = ps.open && ps.depth == at.depth_view && (!at.depth || ps.depth_layout == draw_depth_layout) &&
                                ps.n == at.n && ps.width == at.width && ps.height == at.height;
                 for (int i = 0; i < at.n && leg_hit; i++) leg_hit = ps.color[i] == at.color_view[i];
                 draw_lean_note_check("begin_pass pass_targets_eq", pass_hit == leg_hit, pass_hit, pass_hit, leg_hit);
             }
-            begin_pass(cmd, at);
+            begin_pass(cmd, at, 0, VkClearDepthStencilValue(), draw_depth_layout);
         }
     }
     probe_draw(s, p, ps.draws);   // (longshot: RX_VK_PROBE)
@@ -12006,7 +12075,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         cb.desc.ub = ub_gen, cb.desc.dgen = dgen, cb.desc.pgen = pgen;
         cb.desc.depth_feedback = depth_fb;
         cb.desc.fp_on = desc_fp_on;
-        if (desc_fp_on)   // (Descriptor reuse: what its handles resolved; the next such draw may keep it through other slots' churn)
+        if (desc_fp_on && (!draw_self_fast_on() || !ubo_delta))   // (Descriptor reuse: what its handles resolved; the next such draw may keep it through other slots' churn)
             cb.desc.fp = desc_fp(), cb.desc.fp_dummy = desc_fp_dummy, cb.desc.samp = desc_samp_seen,
             cb.desc.destroy = desc_destroy_seen;
         desc_stages_record(cb.desc, s, p);

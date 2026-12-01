@@ -265,6 +265,9 @@ struct State {
     bool rgba_last = false; // A scene format or input encoding change discards temporal history.
     VkFormat history_input = VK_FORMAT_UNDEFINED;
     Camera cam;               // (this frame's, since the last upscale)
+    // Lock-free scene-draw fast-exit shadow of cam.{frame, width*height} updated under mu.
+    std::atomic<uint64_t> fast_cam_frame{~0ull};
+    std::atomic<uint64_t> fast_cam_area{0};
     SceneDepth reshade_depth; // The upscale consumes the camera before the post-processing pass can use its depth.
     // (longshot) the frame's scene camera for the mods' world layer (temporal_world_scene), the largest of the frame as cam:
     // the world layer draws on the picture after the upscale wrote it, and every upscaler takes cam as it draws (valid
@@ -1066,8 +1069,11 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
         !reshade::depth_requested.load(std::memory_order_relaxed))
         return;
     State& s = st();
-    std::lock_guard lk(s.mu);
     const uint64_t now = texture_frame_no();
+    if (!sharpen_only && draw_self_fast_on() && s.fast_cam_frame.load(std::memory_order_acquire) == now &&
+        (uint64_t)width * height <= s.fast_cam_area.load(std::memory_order_relaxed))
+        return;
+    std::lock_guard lk(s.mu);
     if (!sharpen_only && s.cam.valid && s.cam.frame == now &&
         (uint64_t)width * height <= (uint64_t)s.cam.width * s.cam.height)
         return;   // (the largest one of the frame wins)
@@ -1099,6 +1105,8 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     k.valid = true;
     if (sharpen_only) return;
     if (world) s.world_cam = k;
+    s.fast_cam_area.store((uint64_t)width * height, std::memory_order_relaxed);
+    s.fast_cam_frame.store(now, std::memory_order_release);
     if (reshade::depth_requested.load(std::memory_order_relaxed))
         s.reshade_depth = {depth, width, height, k.depth_gen, now};
     // (longshot) DLAA before the bloom: the scene at the output's size (as last seen: a frame that changed it runs DLAA at the
@@ -1557,6 +1565,7 @@ bool stretch(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, VkImage
         note_output(out, out_level);
     }
     s.cam.valid = false;   // (each frame's own camera)
+    s.fast_cam_frame.store(~0ull, std::memory_order_release);
     bool mako = temporal_row() == ur::MAKO;
     const char* const name = mako ? "MAKO" : "Off";
     if (!stretch_record(cmd, in_view, out, out_view, ow, oh, &mako)) {
@@ -1593,7 +1602,10 @@ void fg_inputs(VkCommandBuffer cmd, bool known, Texture* in, VkImageView in_view
     if (!known && (out->width >> out_level) <= in->width) return;
     note_output(out, out_level);   // (the scene sizes the camera and the skinned draws are taken at follow from it)
     const Camera cam = s.cam;
-    if (!temporal_spatial()) s.cam.valid = false;   // (each frame's own camera; with Off, the stretch after this takes it)
+    if (!temporal_spatial()) {
+        s.cam.valid = false;   // (each frame's own camera; with Off, the stretch after this takes it)
+        s.fast_cam_frame.store(~0ull, std::memory_order_release);
+    }
     struct SkinsDone {   // (the skinned draws, each frame's own: actor_motion takes them, or they go here)
         State& s;
         ~SkinsDone() { s.skins.clear(); }
@@ -2162,6 +2174,7 @@ bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in
     if (known && in && out && temporal_colour_pair(in->format, out->format)) note_output(out, out_level);
     const Camera cam = s.cam;
     s.cam.valid = false;   // (each frame's own camera)
+    s.fast_cam_frame.store(~0ull, std::memory_order_release);
     struct SkinsDone {     // (the skinned draws, each frame's own too: actor_motion takes them, or they go here)
         State& s;
         ~SkinsDone() { s.skins.clear(); }

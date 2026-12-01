@@ -30,7 +30,10 @@ struct Sample {
 // (display thread) The footer shows its render lines now: the drawing paths publish for a second after the last call
 inline std::atomic<int64_t> g_wanted_at{0};
 void want();
-// (replay thread) Whether any path should publish: one relaxed load and a clock read
+// (replay thread) Clear the per-recording wanted() cache at recording start.
+void begin_recording();
+// (replay thread) Whether any path should publish: one relaxed load and a clock read; with RX_VK_DRAW_SELF_FAST a yes is kept
+// for the recording (until want() is called again), and an expired request is cleared for wanted_fast()
 bool wanted();
 // (replay thread) Fast O(1) precheck without cross-TU call when the footer has not been requested recently.
 inline bool wanted_fast() { return g_wanted_at.load(std::memory_order_relaxed) != 0; }

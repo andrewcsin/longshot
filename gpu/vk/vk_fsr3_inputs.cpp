@@ -62,6 +62,9 @@ struct Camera {
 struct State {
     std::mutex mu;
     Camera cam;               // (this frame's, since the last prepare)
+    // Lock-free scene-draw fast-exit shadow of cam.{frame, width*height} updated under mu.
+    std::atomic<uint64_t> fast_cam_frame{~0ull};
+    std::atomic<uint64_t> fast_cam_area{0};
     Image color, depth, motion;
     VkDescriptorSetLayout set = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -241,8 +244,11 @@ void note_scene_draw(const Texture* color0, uint32_t width, uint32_t height, Tex
     if (!color0 || !depth || !camera || camera_size < 0x230 || width < 640 || height < 360) return;
     if (!scene_format(color0->format) || !wanted()) return;
     State& s = st();
-    std::lock_guard lk(s.mu);
     const uint64_t now = texture_frame_no();
+    if (draw_self_fast_on() && s.fast_cam_frame.load(std::memory_order_acquire) == now &&
+        (uint64_t)width * height <= s.fast_cam_area.load(std::memory_order_relaxed))
+        return;
+    std::lock_guard lk(s.mu);
     if (s.cam.valid && s.cam.frame == now && (uint64_t)width * height <= (uint64_t)s.cam.width * s.cam.height)
         return;   // (the largest one of the frame wins)
     float c[0x230 / 4];
@@ -258,6 +264,8 @@ void note_scene_draw(const Texture* color0, uint32_t width, uint32_t height, Tex
     k.jitter[0] = -c[0x78 / 4], k.jitter[1] = -c[0x88 / 4];
     k.width = width, k.height = height, k.depth = depth, k.depth_gen = texture_destroy_generation(), k.frame = now;
     k.valid = true;
+    s.fast_cam_area.store((uint64_t)width * height, std::memory_order_relaxed);
+    s.fast_cam_frame.store(now, std::memory_order_release);
 }
 
 bool is_scene(const Texture* in) {
@@ -273,6 +281,7 @@ bool prepare(VkCommandBuffer cmd, Texture* in, VkImageView in_view, Frame& out) 
     free_dead();
     const Camera cam = s.cam;
     s.cam.valid = false;   // (each frame's own camera)
+    s.fast_cam_frame.store(~0ull, std::memory_order_release);
     if (!in || !in_view) return fail("no input view");
     if (!scene_format(in->format)) return fail("unexpected scene colour format");
     const uint64_t now = texture_frame_no();

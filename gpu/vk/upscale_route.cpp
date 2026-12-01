@@ -1,5 +1,6 @@
 // (longshot) The gameplay upscale as drawn, for the FPS counter's footer: upscale_route.h
 #include "upscale_route.h"
+#include "vk_internal.h"
 
 #include <atomic>
 #include <chrono>
@@ -16,6 +17,9 @@ constexpr int64_t kSceneNs = 100000000;    // (a scene size seen this long ago i
 std::atomic<uint64_t> scene_wh{0};   // (replay thread only: the largest scene-like target lately, and when)
 std::atomic<int64_t> scene_at{0};
 
+thread_local bool want_cached = false;
+thread_local int64_t want_cached_at = 0;
+
 std::mutex mu;   // (one record: the replay thread writes it at most a few times a frame, the footer reads it 4 times a second)
 Sample last;
 int64_t last_at = 0;
@@ -23,10 +27,16 @@ int64_t last_at = 0;
 
 void want() { g_wanted_at.store(now_ns(), std::memory_order_relaxed); }
 
+void begin_recording() { want_cached = false; }
+
 bool wanted() {
     int64_t at = g_wanted_at.load(std::memory_order_relaxed);
     if (!at) return false;
-    if (now_ns() - at < kWantNs) return true;
+    if (draw_self_fast_on() && want_cached && want_cached_at == at) return true;
+    if (now_ns() - at < kWantNs) {
+        if (draw_self_fast_on()) want_cached = true, want_cached_at = at;
+        return true;
+    }
     g_wanted_at.compare_exchange_weak(at, 0, std::memory_order_relaxed);
     return false;
 }

@@ -16,7 +16,10 @@ for NGX's DLSS-G calls (no GPU, no NVIDIA SDK, no game):
   - a frame of play, DLSS FG making the set at 2x: NGX's evaluation is given pHudless, the mask pass's HUD-less output
     (not the frame itself), at the back buffer's size and format; the same with AMD FSR 3.1 not asked;
   - a present with no copy since (a menu, a movie: no gameplay upscale): no pHudless, not last frame's picture;
-  - Native HDR (PQ): no pHudless (the copy is the linear picture, not the presented PQ frame), as FSR 3.1 has it;
+  - Native HDR (PQ): the copy is the game's linear picture, so the scene under the HUD is encoded again as the game's
+    HDR10 output encodes its picture (hudless_pq: PQ of Rec. 2020 at the paper white, its maths:
+    test_dlssg_hudless_pq.py), from this frame's pictures, and given as pHudless in the back buffer's format (RGB10A2);
+    none on a present without a copy;
   - frame generation at Auto, or DLSS FG not making the sets, with FSR 3.1 not asked: nothing copied, as before;
   - RX_VK_DLSS_FG_HUDLESS=0 (read once: a run of its own): no pHudless, and no copy for DLSS-G, as before;
   - RX_VK_DLSS_FG_UIR=1 (a run of its own): NGX's UI recomposition asked at the feature's creation and pUI given, the
@@ -72,7 +75,7 @@ constexpr int kMaxMult = 8;
 // (a failure that says what a player sees)
 #define EXPECT(x, why) do { if (!(x)) { std::fprintf(stderr, "FAIL line %d: %s\n  (%s)\n", __LINE__, why, #x); \
                                          std::exit(1); } } while (0)
-struct { int framegen = 2, framegen_by = 0, hdr_peak = 1000, hdr = 0; } opts;   // (framegen_by 0: DLSS FG)
+struct { int framegen = 2, framegen_by = 0, hdr_peak = 1000, hdr = 0, hdr_white = 203; } opts;   // (framegen_by 0: DLSS FG)
 struct { bool hdr = false; std::mutex present_mu; } dev;
 void logf(const char*, ...) {}
 int env_switch(const char* name) {   // (vk_dlss.cpp's: -1 unset)
@@ -177,7 +180,15 @@ bool dlssg_active() { return false; }   // (NVIDIA Streamline not making the fra
 bool temporal_wanted() { return true; }   // (DLSS or DLAA on the Upscaler row)
 constexpr int kFgRefusalsOff = 3;
 constexpr const char* kFgRuntime = "nvngx_dlssg.dll";
-bool create_buffer_cached(uint64_t, VkBufferUsageFlags, VkBuffer&, VmaAllocation&, void**, bool = false) { return false; }
+// (host-visible buffers, NGX's hint ring's: memory of their own, by their handle)
+std::map<VkBuffer, std::vector<uint8_t>> buffers;
+bool create_buffer_cached(uint64_t size, VkBufferUsageFlags, VkBuffer& b, VmaAllocation&, void** mapped, bool = false) {
+    b = handle<VkBuffer>();
+    auto& m = buffers[b];
+    m.assign(size, 0);
+    *mapped = m.data();
+    return true;
+}
 void invalidate_mapped(VmaAllocation, uint64_t) {}
 void vkCmdFillBuffer(VkCommandBuffer, VkBuffer, VkDeviceSize, VkDeviceSize, uint32_t) {}
 std::atomic<int> fg_skip{0};
@@ -206,6 +217,7 @@ FG_STUBS = r'''
 [[maybe_unused]] constexpr uint32_t FG_HUD_LAYER_RGBA8_COMP_SPV[] = {3};
 [[maybe_unused]] constexpr uint32_t FG_HUD_COMPOSITE_RGBA8_COMP_SPV[] = {4};
 [[maybe_unused]] constexpr uint32_t FG_HUD_UI_COMP_SPV[] = {6};
+[[maybe_unused]] constexpr uint32_t FG_HUDLESS_PQ_COMP_SPV[] = {7};
 #define BUILTIN_SPV_ARGS(words) words, sizeof words
 struct Texture {   // (vk_texture.h's, the fields framegen_hud_before reads)
     VkImage image = VK_NULL_HANDLE;
@@ -334,6 +346,20 @@ template <class H> const Pass* last_ui(H& h) {
     if constexpr (requires { h.ui_pipe; }) return last_of(h.ui_pipe);
     else return nullptr;
 }
+// (Native HDR's pass, the scene under the HUD encoded as the frame is: likewise)
+template <class H> const Pass* last_pq(H& h) {
+    if constexpr (requires { h.pq_pipe; }) return last_of(h.pq_pipe);
+    else return nullptr;
+}
+// (its pass's pipeline refused by the driver: hudless_pq makes none from then on)
+template <class H> void refuse_pq(H& h) {
+    if constexpr (requires { h.pq_failed; }) h.pq_failed = true;
+}
+float pc_float(const Pass* p, int i) {
+    float f;
+    std::memcpy(&f, &p->pc[i], sizeof f);
+    return f;
+}
 
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "default";   // (default, off: RX_VK_DLSS_FG_HUDLESS=0, uir: _UIR=1)
@@ -425,14 +451,46 @@ int main(int argc, char** argv) {
     }
     fg_now = 2, fg_most = 3;
 
-    // (Native HDR, PQ: the copy is the game's linear picture, not the presented PQ frame: no HUD-less picture for DLSS-G,
-    // as FSR 3.1 is given none there)
+    // (Native HDR, PQ: the copy is the game's linear picture, not the presented PQ frame. Under the HUD it is encoded again
+    // as HDR10 (hudless_pq: PQ of Rec. 2020 at the paper white, as hdr_encode.comp), and given so)
     fsr3fi::wanted = true;
     picture.format = VK_FORMAT_R16G16B16A16_SFLOAT;
     CHECK(present(true, true));
     CHECK(present(true, true));
-    CHECK(evals.back().back.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
-    EXPECT(!evals.back().has_hudless && !evals.back().has_ui, "Native HDR (PQ) gives DLSS-G the linear copy as HUD-less");
+    {
+        const Eval& p = evals.back();
+        CHECK(p.back.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+        if (mode != "off") {
+            const Pass* mask = last_mask();
+            const Pass* pq = last_pq(hud);
+            EXPECT(pq, "Native HDR: no pass encodes the scene under the HUD as the frame is (hudless_pq)");
+            EXPECT(p.has_hudless && p.hudless.view == mask->views[4] &&
+                       p.hudless.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && p.hudless.w == p.back.w &&
+                       p.hudless.h == p.back.h,
+                   "Native HDR: DLSS-G is given no HUD-less picture in the back buffer's format");
+            EXPECT(pq->views.size() == 3 && pq->views[0] == mask->views[1] && pq->views[1] == mask->views[2] &&
+                       pq->views[2] == mask->views[4] && pc_float(pq, 4) == 203.0f && pq->w == 2560 && pq->h == 1440,
+                   "Native HDR: the HUD-less copy is not encoded from this frame's pictures at the paper white");
+            EXPECT(!p.has_ui, "Native HDR gives DLSS-G the HUD alone (its UI recomposition is SDR's and Expanded HDR's)");
+            {   // (the feature made again for the RGB10A2 back buffer: no UI recomposition asked, no HUD alone comes)
+                const Made& f = made_features.back();
+                const auto it = f.params.find(NVSDK_NGX_DLSSG_Parameter_UserInterfaceRecompositionEnabled);
+                EXPECT(f.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && it != f.params.end() && it->second == 0,
+                       "Native HDR: NGX's UI recomposition is asked at the feature's creation, but no HUD alone is "
+                       "given there (NGX wants one with each HUD-less picture)");
+            }
+            // (a present with no copy since: none, not last frame's)
+            CHECK(present(false, true));
+            EXPECT(!evals.back().has_hudless, "Native HDR: a present with no copy since is given last frame's HUD-less picture");
+            // (the encode's pass not made: none, not the linear copy)
+            refuse_pq(hud);
+            CHECK(present(true, true));
+            EXPECT(!evals.back().has_hudless, "Native HDR: the linear copy is given as HUD-less when its encode was not made");
+        } else {
+            EXPECT(!p.has_hudless && !last_pq(hud),
+                   "RX_VK_DLSS_FG_HUDLESS=0 still encodes or gives a HUD-less picture for DLSS-G in Native HDR");
+        }
+    }
     picture.format = VK_FORMAT_B10G11R11_UFLOAT_PACK32;
     std::printf("dlssg hudless (%s): ok\n", mode.c_str());
     return 0;
@@ -440,7 +498,7 @@ int main(int argc, char** argv) {
 '''
 
 FG_OPTIONAL = ("bool dlss_fg_takes_hud(", "bool framegen_hud_wanted(")   # (the fix's: cut where the source has them)
-HUD_OPTIONAL = ("bool hud_ui(", "const DlssFgHud* hud_for_dlss_fg(")
+HUD_OPTIONAL = ("bool hud_ui(", "bool hudless_pq(", "const DlssFgHud* hud_for_dlss_fg(")
 DLSS_OPTIONAL = ("bool dlss_fg_hudless_wanted(", "bool dlss_fg_uir(")
 
 

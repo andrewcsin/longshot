@@ -49,6 +49,7 @@
 #include "shaders/fg_hud_layer_comp_spv.h"   // (how see-through the HUD is: hud_source)
 #include "shaders/fg_hud_layer_rgba8_comp_spv.h"
 #include "shaders/fg_hud_ui_comp_spv.h"   // (the HUD alone, for DLSS-G's UI recomposition: hud_source)
+#include "shaders/fg_hudless_pq_comp_spv.h"   // (DLSS-G's HUD-less colour in Native HDR: hudless_pq)
 #include "shaders/fg_luma_comp_spv.h"
 #include "shaders/fg_median_comp_spv.h"
 #include "shaders/fg_scale_comp_spv.h"
@@ -1588,7 +1589,9 @@ bool framegen_hud_wanted() { return fsr3fi::frames_wanted() || dlss_fg_takes_hud
 // (framegen_record: vk_dlss.h DlssFgHud; RX_VK_DLSS_FG_HUDLESS=0: the frame alone, as before). The copies are made for it
 // too where FSR 3.1 does not ask for them (framegen_hud_wanted). With its UI recomposition (RX_VK_DLSS_FG_UIR=1) it is
 // given the HUD alone as well (hud_ui, shaders/fg_hud_ui.comp: from the mask, and from the layer where T is known), and lays
-// it back over its made frames itself.
+// it back over its made frames itself. In Native HDR the copies are the game's linear picture and the frame is its own
+// HDR10 picture: the scene under the HUD is encoded as HDR10 too, as Longshot's own HDR10 output encodes a linear
+// picture (hudless_pq, shaders/fg_hudless_pq.comp: PQ of Rec. 2020 at the paper white, as hdr_encode.comp).
 namespace {
 struct HudState {
     std::mutex mu;   // (framegen_hud_before is called from the replay's workers)
@@ -1615,6 +1618,10 @@ struct HudState {
     bool ui_failed = false;
     Img ui;              // (the HUD alone, the crop's size, RGBA8: its colour premultiplied, how opaque it is)
     bool ui_ready = false;   // (this present's made: framegen_record gives it to DLSS-G)
+    // (Native HDR, DLSS-G's HUD-less colour: hudless_pq, shaders/fg_hudless_pq.comp; pq_made: this present's encoded so)
+    Pipe pq_pipe;
+    bool pq_failed = false, pq_told = false;
+    bool pq_made = false;
     VkFormat format = VK_FORMAT_UNDEFINED;
     uint32_t pw = 0, ph = 0, sw = 0, sh = 0;
     VkImage picture = VK_NULL_HANDLE;   // (the picture copied: framegen_hud_before's, its image)
@@ -1753,13 +1760,41 @@ bool hud_ui(VkCommandBuffer cmd, int cur, uint32_t w, uint32_t h, bool layered) 
     return true;
 }
 
+/// (#1075, Native HDR) DLSS-G's HUD-less colour encoded as HDR10, as the frame is
+/// (shaders/fg_hudless_pq.comp: under the HUD, hud.hudless written again from the linear scene, PQ of Rec. 2020 at the
+/// paper white the game is given). True: this present's HUD-less colour is encoded so (pq_made)
+bool hudless_pq(VkCommandBuffer cmd, int x0, int y0, uint32_t w, uint32_t h) {
+    if (hud.pq_failed) return false;
+    const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    if (!hud.pq_pipe.pipe && !make_pipe(hud.pq_pipe, BUILTIN_SPV_ARGS(FG_HUDLESS_PQ_COMP_SPV), {S, S, I}, 20)) {
+        hud.pq_failed = true;
+        logf("vk: DLSS Frame Gen (NGX): Native HDR: the HUD-less colour's pipeline was not made: no HUD-less picture there");
+        return false;
+    }
+    const float white = (float)std::clamp(opts.hdr_white, 80, 500);   // (as the game is given it: HOS_OPT_HDR_WHITE)
+    struct {
+        int32_t x0, y0, w, h;
+        float white;
+    } pc{x0, y0, (int32_t)w, (int32_t)h, white};
+    const int k = hud.k;
+    pass(cmd, hud.pq_pipe,
+         {{hud.before[k].view, fg.nearest}, {hud.after[k].view, fg.nearest}, {hud.hudless.view, VK_NULL_HANDLE}}, w, h, &pc,
+         sizeof pc);
+    if (!hud.pq_told) {
+        hud.pq_told = true;
+        logf("vk: DLSS Frame Gen (NGX): Native HDR: the HUD-less picture under the HUD encoded as HDR10 (PQ of Rec. 2020 "
+             "at paper white %.0f nits)", white);
+    }
+    return true;
+}
+
 /// This present's interpolation source with the HUD marked (hud.source), from the game's frame cropped into fg.frames[cur]
 /// (at x0, y0 of the presented picture, sw x sh): when the picture was copied after its upscale this frame and is the
 /// presented picture's size. False: the frame as it is, the HUD guessed. And its HUD layer (hud_layer: hud.layered)
 bool hud_source(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, int y0, uint32_t w, uint32_t h, bool pq) {
     std::lock_guard lk(hud.mu);
     hud_free_dead();
-    hud.ready = hud.layered = hud.ui_ready = false;
+    hud.ready = hud.layered = hud.ui_ready = hud.pq_made = false;
     const bool fresh = hud.fresh;
     hud.fresh = false;
     const int k = hud.k;
@@ -1816,11 +1851,12 @@ bool hud_source(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, 
              sw, sh, (int)hud.format);
     }
     // (the HUD layer: FSR 3.1's, and DLSS-G's UI recomposition's. Not for DLSS-G's HUD-less picture alone, which needs
-    // no more than the mask pass made)
-    const bool uir = hudless_wanted(pq) && dlss_fg_uir() && dlss_fg_takes_hud();
-    hud.layered = hudless_wanted(pq) && (fsr3fi::frames_wanted() || uir) &&
+    // no more than the mask pass made; in Native HDR that encoded as the game's frame is, hudless_pq)
+    const bool dlss = dlss_fg_takes_hud(), uir = !pq && dlss && dlss_fg_uir();
+    hud.layered = ((hudless_wanted(pq) && fsr3fi::frames_wanted()) || uir) &&
                   hud_layer(cmd, x0, y0, w, h, pq || dev.hdr || opts.hdr != 0);
     hud.ui_ready = uir && hud_ui(cmd, cur, w, h, hud.layered);
+    hud.pq_made = pq && dlss && hudless_pq(cmd, x0, y0, w, h);
     // (a fit uses the preceding pair only if its layer ran; a Native HDR capture must not feed the next sRGB fit)
     hud.prev = hud.layered;
     hud.k ^= 1;
@@ -1830,10 +1866,10 @@ bool hud_source(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, 
 
 /// (#1075) This present's HUD for NVIDIA DLSS Frame Generation (vk_dlss.h DlssFgHud), into out: the picture from before
 /// the HUD when hud_source made it this present, so DLSS-G moves the scene and not the HUD; with its UI recomposition the
-/// HUD alone too. Null: none (no copy this present: a menu, a movie; Native HDR, whose copy is the game's linear picture
-/// and not the presented PQ frame, as FSR 3.1 has it; RX_VK_DLSS_FG_HUDLESS=0)
+/// HUD alone too. In Native HDR once it was encoded as HDR10, as the frame is (hudless_pq: the copy is the game's
+/// linear picture). Null: none (no copy this present: a menu, a movie; RX_VK_DLSS_FG_HUDLESS=0)
 const DlssFgHud* hud_for_dlss_fg(bool native_pq, DlssFgHud& out) {
-    if (!hud.ready || !hudless_wanted(native_pq) || !dlss_fg_hudless_wanted()) return nullptr;
+    if (!hud.ready || !dlss_fg_hudless_wanted() || (native_pq && !hud.pq_made)) return nullptr;
     out = DlssFgHud{};
     out.hudless = hud.hudless.image, out.hudless_view = hud.hudless.view;
     if (hud.ui_ready) out.ui = hud.ui.image, out.ui_view = hud.ui.view;

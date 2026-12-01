@@ -163,7 +163,7 @@ bool dlss_fg_uir();
 /// window's, w x h RGBA8) into out[0..count). Returns count, or 0 when it did not make them (the renderer's own methods do).
 /// blend: there is a picture before this one; sequence: the present's count (one skipped makes a new history); hud: this
 /// present's HUD-less picture (and the HUD alone), null when there is none this present (no gameplay upscale: a menu, a
-/// movie; Native HDR; RX_VK_DLSS_FG_HUDLESS=0)
+/// movie; in Native HDR, its encode not made; RX_VK_DLSS_FG_HUDLESS=0)
 int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, VkFormat color_format,
                    uint32_t w, uint32_t h, int count,
                    const VkImage* out, const VkImageView* out_views, bool blend, uint64_t sequence,

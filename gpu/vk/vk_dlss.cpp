@@ -2264,9 +2264,10 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, V
         NVSDK_NGX_Parameter_SetUI(g.params, NVSDK_NGX_DLSSG_Parameter_InternalHeight, g.rh);
         NVSDK_NGX_Parameter_SetUI(g.params, NVSDK_NGX_DLSSG_Parameter_DynamicResolution, 0u);
         // (#1075, RX_VK_DLSS_FG_UIR=1: its frames made from the HUD-less picture alone and the HUD laid back over them, from
-        // the HUD alone given with it each set (pUI). Asked at the creation only, as NGX has it)
-        NVSDK_NGX_Parameter_SetUI(g.params, NVSDK_NGX_DLSSG_Parameter_UserInterfaceRecompositionEnabled,
-                                  dlss_fg_uir() ? 1u : 0u);
+        // the HUD alone given with it each set (pUI). Asked at the creation only, as NGX has it. Not in Native HDR (the
+        // back buffer RGB10A2): hud_source makes no HUD alone there, and NGX wants one with each HUD-less picture)
+        const bool uir = dlss_fg_uir() && color_format != VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+        NVSDK_NGX_Parameter_SetUI(g.params, NVSDK_NGX_DLSSG_Parameter_UserInterfaceRecompositionEnabled, uir ? 1u : 0u);
         ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (NGX records into cmd itself)
         const NVSDK_NGX_Result r = NGX_VK_CREATE_DLSSG(cmd, 1, 1, &g.feature, g.params, &cp);
         note_other_work();
@@ -2286,7 +2287,7 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, V
              "the HUD-less picture %s, UI recomposition %s",
              w, h, g.rw, g.rh, count, (unsigned)color_format,
              dlss_fg_hudless_wanted() ? "given" : "off (RX_VK_DLSS_FG_HUDLESS=0)",
-             dlss_fg_uir() ? "on (RX_VK_DLSS_FG_UIR=1)" : "off");
+             uir ? "on (RX_VK_DLSS_FG_UIR=1)" : dlss_fg_uir() ? "off in Native HDR" : "off");
     }
     const VkImageSubresourceRange one{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     NVSDK_NGX_Resource_VK back = NVSDK_NGX_Create_ImageView_Resource_VK(color_view, color, one, color_format, w, h, false);

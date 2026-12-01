@@ -44,7 +44,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 ROOT = Path(__file__).resolve().parents[1]
 LAYER_HELPERS = ("bool hud_layer_wanted(", "bool hudless_wanted(", "VkFormat hud_layer_format(", "bool hud_layer(")
 # (NVIDIA DLSS Frame Generation's part, #1075: its UI pass among the HUD's helpers, and the gate the copies share)
-DLSS_HELPERS = ("bool hud_ui(",)
+DLSS_HELPERS = ("bool hud_ui(", "bool hudless_pq(")
 GATE = ("bool dlss_fg_takes_hud(", "bool framegen_hud_wanted(")
 
 PREFIX = r'''
@@ -72,7 +72,7 @@ constexpr int kMaxMult = 8;
 '''
 
 STUBS = r'''
-struct { int framegen = 2, hdr_peak = 1000, hdr = 0; } opts;
+struct { int framegen = 2, hdr_peak = 1000, hdr = 0, hdr_white = 200; } opts;
 struct { bool hdr = false; } dev;
 constexpr uint32_t FG_HUD_COMP_SPV[] = {0};
 constexpr uint32_t FG_HUD_PQ_COMP_SPV[] = {0};
@@ -87,6 +87,8 @@ bool dlss_fg_hudless_wanted() { return true; }
 bool dlss_fg_uir() { return false; }
 int dlss_fg_most() { return 0; }
 int framegen_now() { return 2; }
+// (its Native HDR HUD-less colour, hudless_pq: never asked here, DLSS-G not making the frames)
+[[maybe_unused]] constexpr uint32_t FG_HUDLESS_PQ_COMP_SPV[] = {7};
 #define BUILTIN_SPV_ARGS(words) words, sizeof words
 struct Texture {   // (vk_texture.h's, the fields framegen_hud_before reads)
     VkImage image = VK_NULL_HANDLE;
@@ -443,7 +445,7 @@ def main():
     # below for what it does, not for what it lacks)
     functions = "\n".join(block(fg, m) for m in ("void hud_retire(", "void hud_free_dead(", "bool hud_image(",
                                                   "bool hud_layer_wanted(", "bool hudless_wanted(",
-                                                  "VkFormat hud_layer_format(", "bool hud_layer(", "bool hud_ui(",
+                                                  "VkFormat hud_layer_format(", "bool hud_layer(", "bool hud_ui(", "bool hudless_pq(",
                                                   "bool hud_source(", "void framegen_hud_before(",
                                                   "int fsr3fi_frames(")
                           if m in fg or m not in LAYER_HELPERS + DLSS_HELPERS)

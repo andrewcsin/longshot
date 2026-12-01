@@ -341,18 +341,26 @@ with the scene's motion in the frames it makes (#1075). NGX takes a HUD-less col
 before any UI, the back buffer itself wherever no UI is), which is exactly `hud.hudless` above.
 
 1. `framegen_record` gives `hud.hudless` to `dlss_fg_frames` (`DlssFgHud`) when `hud_source` made it this present, and
-   `dlss_fg_frames` gives it to NGX as `pHudless`, at the back buffer's size and format (`RGBA8`). Not in Native HDR
-   (the copy is the game's linear picture, not the presented PQ frame), and not on a present without a copy (a menu, a
-   movie). `RX_VK_DLSS_FG_HUDLESS=0` gives the picture alone, as before.
-2. The copies are made for DLSS-G itself where FSR 3.1 does not ask for them (`RX_VK_FSR_FG=0`, a GPU FSR 3.1 does not
+   `dlss_fg_frames` gives it to NGX as `pHudless`, at the back buffer's size and format (`RGBA8`, `RGB10A2` in Native
+   HDR). Not on a present without a copy (a menu, a movie). `RX_VK_DLSS_FG_HUDLESS=0` gives the picture alone, as before.
+   It does not follow FSR 3.1's own `RX_VK_FSR_FG_HUDLESS`.
+2. Native HDR: the copies are the game's linear picture (`RGBA16F`) and the frame is the game's own HDR10 picture (PQ,
+   Rec. 2020), so `hudless_pq` (`shaders/fg_hudless_pq.comp`) writes the scene under the HUD again, encoded as HDR10
+   as the standards have it and as Longshot's own HDR10 output encodes a linear picture (`hdr_encode.comp`'s Expanded
+   mode with no highlight gain, `vk_imgui.cpp` `hdr10_of`): Rec. 709's primaries to Rec. 2020's (ITU-R BT.2087), 1 at
+   the paper white (`HOS_OPT_HDR_WHITE`, the white the game is given too), then per channel ST 2084's PQ (ITU-R
+   BT.2100) of the light over 10000 nits. Where no HUD is, the HUD-less picture is the presented frame itself.
+   The log says it once (`vk: DLSS Frame Gen (NGX): Native HDR: the HUD-less picture under the HUD encoded as ...`). If
+   its pipeline is not made, Native HDR gets no HUD-less picture.
+3. The copies are made for DLSS-G itself where FSR 3.1 does not ask for them (`RX_VK_FSR_FG=0`, a GPU FSR 3.1 does not
    run on): `dlss_fg_takes_hud` (DLSS FG asked and running on a temporal upscaler, `dlss_fg_most() > 0`, at a fixed
    multiplier, `framegen_now() >= 2`). Without FSR 3.1 the HUD layer is not made for it.
-3. `RX_VK_DLSS_FG_UIR=1` (off, for an A/B): NGX's UI recomposition is asked at the feature's creation
+4. `RX_VK_DLSS_FG_UIR=1` (off, for an A/B; not in Native HDR): NGX's UI recomposition is asked at the feature's creation
    (`UserInterfaceRecompositionEnabled`), and each set is also given the HUD alone as `pUI` (`hud_ui`,
    `shaders/fg_hud_ui.comp`, `RGBA8`): how opaque each HUD pixel is, `1 - T` where the HUD layer knows its
    see-through amount, else 1, and its colour premultiplied so that `ui + (1 - a) × hudless` is this frame. DLSS-G then
    makes its frames from the scene alone and lays the HUD back over them. The layer is made for it then.
-4. NGX's 600-present line counts the sets DLSS-G made with the HUD-less picture (and with the HUD alone).
+5. NGX's 600-present line counts the sets DLSS-G made with the HUD-less picture (and with the HUD alone).
 
 What the copies cost at the output size: `hud.before` and `hud.after`, two of each at the picture's size and format
 (`B10G11R11`: 4 bytes a pixel; `RGBA16F`: 8), `hud.source` and `hud.hudless` (4 bytes), and with the layer `hud.fit`

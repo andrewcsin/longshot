@@ -1091,8 +1091,9 @@ mod tests {
         let d = scratch("runtime-prepare-only");
         let base = d.join("base");
         game(&base, "t");
-        // (a game program that fails if it runs: the caches stand, so it never does)
-        fs::write(base.join("longshot-game"), b"#!/bin/sh\nexit 9\n").unwrap();
+        // (a game program that fails if it runs: the caches stand, so it never does. By this system's name: the step
+        // finds the program as play::game_program does, longshot-game.exe on Windows)
+        fs::write(base.join(build_core::game_layout::program_name_here()), b"#!/bin/sh\nexit 9\n").unwrap();
         let said = Said::default();
         prepare_only(&base, None, 1, &Reporter::to(build_core::report::Format::Text, Box::new(said.clone()))).unwrap();
         let said = String::from_utf8(said.0.lock().unwrap().clone()).unwrap();

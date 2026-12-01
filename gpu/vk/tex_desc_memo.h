@@ -79,6 +79,7 @@ struct PeekResult {
     uint64_t fp_word;
     bool fp_dummy;
     bool nonzero_dummy;
+    uint32_t tex_epoch;
 };
 
 [[gnu::always_inline]] inline uint32_t c2_read_word(const NvnState& s, int stage, uint32_t offset) {
@@ -245,6 +246,7 @@ inline PeekResult peek(const State& st, uint32_t handle, VkImageViewType vt, boo
             r.img = {e.sampler, e.view,
                      depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
             r.tex = e.tex;
+            r.tex_epoch = e.tex_epoch;
             r.depth_img = depth_img;
             r.fp_word = ((uint64_t)e.slot_ver << 20) | (handle & 0xFFFFFu);
             r.fp_dummy = false;
@@ -299,6 +301,8 @@ inline PeekResult peek(const State& st, uint32_t handle, VkImageViewType vt, boo
 
 [[gnu::always_inline]] inline bool ssbo_lookup(State& st, uint64_t base, uint64_t n, uint64_t stamp,
                                                BufferRef& out_ref) {
+    // Virtual pools must be translated and checked for a contiguous range on every bind.
+    if (base >= (1ull << 40)) return false;
     const uint32_t set = ssbo_hash(base, n);
     const uint8_t first = st.ssbo_mru[set] & 1u;
     for (uint8_t probe = 0; probe < 2; probe++) {
@@ -315,7 +319,7 @@ inline PeekResult peek(const State& st, uint32_t handle, VkImageViewType vt, boo
 
 [[gnu::noinline]] inline void ssbo_store(State& st, uint64_t base, uint64_t n, uint64_t stamp,
                                          const BufferRef& ref) {
-    if (ref.buffer == VK_NULL_HANDLE) return;
+    if (base >= (1ull << 40) || ref.buffer == VK_NULL_HANDLE) return;
     const uint32_t set = ssbo_hash(base, n);
     uint8_t w = (st.ssbo_mru[set] & 1u) ^ 1u;
     for (uint8_t probe = 0; probe < 2; probe++) {

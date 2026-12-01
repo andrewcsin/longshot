@@ -28,6 +28,7 @@ MUST_FAIL = (
     "skip_touch",
     "ignore_still_resolved",
     "ignore_ssbo_stamp",
+    "broken_c2_handle",
 )
 
 VK_STATE_STUB = r"""#pragma once
@@ -408,6 +409,23 @@ int main() {
     CHECK(!tex_desc_memo::ssbo_lookup(*memo, 0x8000100000ull, 0x200, 11, sb_out));
     CHECK(!tex_desc_memo::ssbo_lookup(*memo, 0x8000100000ull, 0x300, 10, sb_out));
 
+    // Virtual addresses always go through the binder, even after remapping or unmapping.
+    const uint64_t virtual_base = 1ull << 40;
+    BufferRef mapping = sb_ref;
+    auto bind_virtual = [&]() {
+        BufferRef result{};
+        if (!tex_desc_memo::ssbo_lookup(*memo, virtual_base, 0x200, 10, result)) {
+            result = mapping; // The binder translates and validates the current mapping.
+            tex_desc_memo::ssbo_store(*memo, virtual_base, 0x200, 10, result);
+        }
+        return result;
+    };
+    CHECK(bind_virtual().buffer == sb_ref.buffer);
+    mapping = {0x50000002ull, 0x800, 0x200, 0};
+    CHECK(bind_virtual().buffer == mapping.buffer && bind_virtual().offset == mapping.offset);
+    mapping = {};
+    CHECK(!bind_virtual().buffer);
+
     // 3. 3,000-op randomized A/B trace against oracle
     uint32_t rng = 0xBADC0FFE;
     for (int step = 0; step < 3000; step++) {
@@ -514,6 +532,10 @@ def mutate_header(src_text, variant):
         old = "&& e.stamp == stamp"
         assert old in src_text
         return src_text.replace(old, "&& ((void)stamp, true)", 1)
+    if variant == "broken_c2_handle":
+        old = "uint32_t h = c2_read_word(s, ns, d.cbuf_offset + k * step);"
+        assert old in src_text
+        return src_text.replace(old, "uint32_t h = c2_read_word(s, ns, d.cbuf_offset + k * step) ^ 1u;", 1)
     raise ValueError("unknown variant: " + variant)
 
 
@@ -530,6 +552,11 @@ def source_checks(src):
     if ("tex_desc_memo::lookup(" not in bd or "tex_desc_memo::store(" not in bd or
             "tex_desc_memo::ssbo_lookup(" not in bd or "tex_desc_memo::ssbo_store(" not in bd):
         fail("build_descriptors does not wire tex_desc_memo texture and ssbo lookup/store")
+    if ("fast_handle == handle && check_touched == touch_expected" not in bd or
+            "check_lookup = tex_desc_memo::lookup(" not in bd or
+            "peek_res.tex_epoch != tm_epoch" not in bd or
+            "check_hit.img.imageView == actual_img.imageView" not in bd):
+        fail("check mode does not compare fast decoding, touch, and descriptor state")
     ab_test = (src / "tests/test_hos_ab.py").read_text(encoding="utf-8")
     if '"RX_VK_TEX_DESC_MEMO": "gpu/vk/vk_draw.cpp"' not in ab_test:
         fail('tests/test_hos_ab.py WIRED does not list "RX_VK_TEX_DESC_MEMO"')

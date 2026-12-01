@@ -5381,11 +5381,30 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 const uint32_t handle = is_table ? table[k]
                                         : (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT && handle_is_storage_pointer(info, d, k))
                                             ? 0u : handle_of(s, st, d, k);
+                const bool check_ptr = st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT &&
+                    (d.handle_is_pointer_word || (tm_frag_has_sb && handle_is_storage_pointer(info, d, k)));
+                const uint32_t fast_handle = tm_mode == 2 && !is_table
+                    ? (check_ptr ? 0u : (tex_desc_memo::c2_can_read(ns, d)
+                                             ? tex_desc_memo::c2_handle_of(s, ns, d, k)
+                                             : handle_of(s, st, d, k)))
+                    : handle;
                 const tex_desc_memo::PeekResult peek_res =
                     (tm_mode == 2 && !is_table)
-                        ? tex_desc_memo::peek(*tm_st, handle, vt, d.is_depth, tm_defer, tm_dgen, tex_desc_exact_stale,
+                        ? tex_desc_memo::peek(*tm_st, fast_handle, vt, d.is_depth, tm_defer, tm_dgen, tex_desc_exact_stale,
                                               dummies.view[(int)vt], texture_still_resolved)
                         : tex_desc_memo::PeekResult{};
+                tex_desc_memo::HitResult check_hit{};
+                bool check_touched = false;
+                bool check_lookup = false;
+                if (tm_mode == 2 && !is_table) {
+                    auto check_touch = [&](tex_desc_memo::State& state, tex_desc_memo::Entry& entry, uint32_t epoch, bool defer) {
+                        check_touched = true;
+                        tm_touch_cb(state, entry, epoch, defer);
+                    };
+                    check_lookup = tex_desc_memo::lookup(*tm_st, fast_handle, vt, d.is_depth, tm_defer, tm_epoch, tm_dgen,
+                                                        tex_desc_exact_stale, dummies.view[(int)vt], check_hit,
+                                                        texture_still_resolved, tex_desc_zero_sampler, check_touch);
+                }
                 const bool prev_fp_dummy = desc_fp_dummy;
                 const size_t prev_fp_n = tm_fp ? tm_fp->size() : 0;
                 desc_fp_note(handle);   // (Descriptor reuse)
@@ -5453,24 +5472,25 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 out.imgs.push_back(actual_img);
                 if (tm_mode == 2 && !is_table) {
                     tex_desc_checks++;
-                    if (peek_res.hit) {
+                    const bool touch_expected = peek_res.hit && peek_res.tex && peek_res.tex_epoch != tm_epoch;
+                    bool ok = fast_handle == handle && check_touched == touch_expected && (!peek_res.hit || check_lookup);
+                    if (check_lookup) {
                         tex_desc_hits++;
-                        const bool fp_word_ok = !tm_fp || tm_fp->size() <= prev_fp_n || peek_res.fp_word == (*tm_fp)[prev_fp_n];
-                        const bool fp_dummy_ok = !tm_fp || ((prev_fp_dummy || peek_res.fp_dummy) == desc_fp_dummy);
-                        const bool ok = peek_res.img.sampler == actual_img.sampler &&
-                                        peek_res.img.imageView == actual_img.imageView &&
-                                        peek_res.img.imageLayout == actual_img.imageLayout && peek_res.tex == tex &&
-                                        peek_res.depth_img == depth_img && fp_word_ok && fp_dummy_ok;
-                        if (!ok && tex_desc_mismatches++ < 20) {
-                            logf("vk: tex_desc_memo mismatch (handle=%#x vt=%d depth=%d): peek=(%p,%p,%d,%p,%d) actual=(%p,%p,%d,%p,%d)",
-                                 handle, (int)vt, (int)d.is_depth, (void*)peek_res.img.sampler, (void*)peek_res.img.imageView,
-                                 (int)peek_res.img.imageLayout, (void*)peek_res.tex, (int)peek_res.depth_img,
-                                 (void*)actual_img.sampler, (void*)actual_img.imageView, (int)actual_img.imageLayout,
-                                 (void*)tex, (int)depth_img);
-                        }
+                        const bool fp_word_ok = !tm_fp || (tm_fp->size() > prev_fp_n && check_hit.fp_word == (*tm_fp)[prev_fp_n]);
+                        const bool fp_dummy_ok = !tm_fp || ((prev_fp_dummy || check_hit.fp_dummy) == desc_fp_dummy);
+                        ok = ok && check_hit.img.sampler == actual_img.sampler &&
+                             check_hit.img.imageView == actual_img.imageView &&
+                             check_hit.img.imageLayout == actual_img.imageLayout &&
+                             check_hit.sampled_tex == (raw_view && tex && tex->gpu_written ? tex : nullptr) &&
+                             check_hit.depth_tex == (depth_img ? tex : nullptr) &&
+                             check_hit.nonzero_dummy == (!raw_view && handle != 0) && fp_word_ok && fp_dummy_ok;
                     } else {
                         tex_desc_misses++;
                     }
+                    if (!ok && tex_desc_mismatches++ < 20)
+                        logf("vk: tex_desc_memo mismatch (handle=%#x fast=%#x vt=%d depth=%d hit=%d touch=%d expected=%d)",
+                             handle, fast_handle, (int)vt, (int)d.is_depth, (int)check_lookup,
+                             (int)check_touched, (int)touch_expected);
                     if (tex_desc_checks % 100000 == 0) {
                         logf("vk: tex_desc_memo check: %llu checks, %llu hits (%.1f%%), %llu misses, %llu mismatches",
                              (unsigned long long)tex_desc_checks, (unsigned long long)tex_desc_hits,

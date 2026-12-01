@@ -45,6 +45,7 @@
 #include "wb_learn.h"
 #include "wb_cpu_words_fast.h"
 #include "mem_check.h"   // (RX_VK_MEM_CHECK: the memory sync's rules, counted)
+#include "memsync_fast.h"   // (RX_VK_MEMSYNC_FAST: 64-page sub-region summary, GenBufCache, SmallCapRuns)
 #include "late_replay.h"   // (a capture's late pages, completed at its take)
 #include "mirror_inherit.h"
 #include "retired_give_back.h"
@@ -99,6 +100,7 @@ struct Pool {
     VmaAllocation mirror_alloc = nullptr;
     VkDeviceAddress cached_mirror_address = 0;
     VkBuffer cached_mirror_buf = VK_NULL_HANDLE;
+    VkDeviceAddress mirror_address = 0;   // (the mirror's device address, asked once: mirror_free forgets it)
     uint64_t synced_gen = 0;     // every page stamped up to this generation is in the mirror
     uint64_t synced_epoch = 0;   // the submission that last brought it up to date
     uint64_t last_value = 0;     // (the newest submission that bound it: its mirror is in use until that one is done)
@@ -948,6 +950,39 @@ std::vector<uint64_t> region_gen(kPages / kRegionPages);
 // (and the generation every page of a region was written at, at least: a large stamp (a storage buffer a dispatch may
 // write, hundreds of MB) marks whole regions, not 512 pages each; it took dispatches 8-150 ms)
 std::vector<uint64_t> region_full(kPages / kRegionPages);
+// (longshot, RX_VK_MEMSYNC_FAST) 64-page (256 KB) max-generation summary, 8 words per 2 MB region on one cache line.
+// Allocated lazily on first active use so static RX_VK_MEMSYNC_FAST=0 pays zero memory or stamp overhead;
+// when HOS_AB flips 0->1, stamps skipped while off raise subregion_gen.untracked_gen to prevent stale skips.
+memsync_fast::SubRegionTable subregion_gen;
+std::mutex subregion_init_mu;
+int parse_memsync_fast_env() {
+    const char* e = getenv("RX_VK_MEMSYNC_FAST");
+    if (!e || !*e) return 1;
+    if (std::strcmp(e, "check") == 0) return 2;
+    return env_value_off(e) ? 0 : 1;
+}
+int memsync_fast_env() {
+    static const int env = parse_memsync_fast_env();
+    return env;
+}
+bool parse_memsync_fast_ab() {
+    const char* ab = getenv("HOS_AB");
+    return ab && std::strncmp(ab, "RX_VK_MEMSYNC_FAST=", 19) == 0;
+}
+bool memsync_fast_ab_possible() {
+    static const bool ab = parse_memsync_fast_ab();
+    return ab;
+}
+std::atomic<int> memsync_fast_mode{-1};   // (-1 until first memory_begin_submission; 0=off, 1=fast, 2=check)
+int memsync_fast_mode_now() {
+    const int v = memsync_fast_mode.load(std::memory_order_acquire);
+    return v >= 0 ? v : memsync_fast_env();
+}
+void ensure_subregion_table() {
+    if (subregion_gen.ready.load(std::memory_order_acquire)) return;
+    std::lock_guard lk(subregion_init_mu);
+    subregion_gen.ensure(kPages / kRegionPages);
+}
 inline uint64_t load_gen(uint64_t& x) {
     return std::atomic_ref<uint64_t>(x).load(std::memory_order_acquire);
 }
@@ -983,7 +1018,13 @@ void stamp_page(uint64_t p, uint64_t g) {
         std::fill(c.get(), c.get() + kChunkPages, uint64_t{0});
     }
     store_gen(c[p % kChunkPages], g);
-    region_gen[p / kRegionPages] = g;
+    if (memsync_fast_mode_now() != 0) {
+        ensure_subregion_table();
+        subregion_gen.bump_page(p, g);
+    } else if (memsync_fast_ab_possible()) {
+        subregion_gen.note_untracked(g);
+    }
+    memsync_fast::bump_gen_rel(region_gen[p / kRegionPages], g);
 }
 } // namespace
 
@@ -1121,8 +1162,17 @@ void memory_check_submit(uint64_t value) {
 bool memory_written_since(uint64_t guest, uint64_t size, uint64_t gen) {
     if (!size) return false;
     const uint64_t p0 = guest >> kPageShift, p1 = std::min((guest + size - 1) >> kPageShift, kPages - 1);
+    if (memsync_fast_mode_now() != 0) {
+        bool found = false;
+        memsync_fast::walk_dirty_pages(p0, p1 + 1, gen, region_gen, region_full, subregion_gen, gen_chunks, kChunkPages,
+                                       subregion_gen.usable(gen), [&](uint64_t, uint64_t) {
+                                           found = true;
+                                           return false;
+                                       });
+        return found;
+    }
     for (uint64_t r = p0 / kRegionPages; r <= p1 / kRegionPages; r++) {
-        if (region_gen[r] <= gen) continue;
+        if (memsync_fast::load_gen_acq(region_gen[r]) <= gen) continue;
         if (load_gen(region_full[r]) > gen) return true;
         const uint64_t a = std::max(p0, r * kRegionPages), b = std::min(p1, r * kRegionPages + kRegionPages - 1);
         for (uint64_t p = a; p <= b; p++)
@@ -1133,15 +1183,24 @@ bool memory_written_since(uint64_t guest, uint64_t size, uint64_t gen) {
 void memory_written_runs(uint64_t guest, uint64_t size, uint64_t gen, std::vector<std::pair<uint64_t, uint64_t>>& out) {
     if (!size) return;
     const uint64_t p0 = guest >> kPageShift, p1 = std::min((guest + size - 1) >> kPageShift, kPages - 1);
+    auto emit_page = [&](uint64_t p, uint64_t) {
+        const uint64_t lo = std::max(p << kPageShift, guest) - guest;
+        const uint64_t hi = std::min((p + 1) << kPageShift, guest + size) - guest;
+        if (!out.empty() && out.back().second == lo) out.back().second = hi;
+        else out.push_back({lo, hi});
+        return true;
+    };
+    if (memsync_fast_mode_now() != 0) {
+        memsync_fast::walk_dirty_pages(p0, p1 + 1, gen, region_gen, region_full, subregion_gen, gen_chunks, kChunkPages,
+                                       subregion_gen.usable(gen), emit_page);
+        return;
+    }
     for (uint64_t r = p0 / kRegionPages; r <= p1 / kRegionPages; r++) {
-        if (region_gen[r] <= gen) continue;
+        if (memsync_fast::load_gen_acq(region_gen[r]) <= gen) continue;
         const uint64_t a = std::max(p0, r * kRegionPages), b = std::min(p1, r * kRegionPages + kRegionPages - 1);
         for (uint64_t p = a; p <= b; p++) {
             if (page_gen(p) <= gen) continue;
-            const uint64_t lo = std::max(p << kPageShift, guest) - guest;
-            const uint64_t hi = std::min((p + 1) << kPageShift, guest + size) - guest;
-            if (!out.empty() && out.back().second == lo) out.back().second = hi;
-            else out.push_back({lo, hi});
+            emit_page(p, 0);
         }
     }
 }
@@ -1241,12 +1300,14 @@ bool gpu_page(uint64_t page) {
 // pool's last sync. Nothing is copied back to guest memory (that overwrote the CPU's own data beside them once).
 std::mutex prot_mu;
 std::unordered_map<uint32_t, uint64_t> prot_pages;   // page -> gen_now when a shader last wrote through it
+std::atomic<bool> prot_pages_any{false};
 std::atomic<int64_t> st_prot_kept{0};
 bool protect_bare_on() {
     static const bool v = getenv("RX_VK_PROTECT_BARE") && getenv("RX_VK_PROTECT_BARE")[0] == '1';
     return v;
 }
 bool prot_page_since(uint64_t page, uint64_t synced) {
+    if (!prot_pages_any.load(std::memory_order_acquire)) return false;
     std::lock_guard lk(prot_mu);
     const auto it = prot_pages.find((uint32_t)page);
     return it != prot_pages.end() && it->second >= synced;
@@ -1258,6 +1319,7 @@ void memory_protect_gpu(uint64_t guest, uint64_t size) {
     std::lock_guard lk(prot_mu);
     for (uint64_t p = p0; p <= p1; p++) prot_pages[(uint32_t)p] = gen_now;
     if (prot_pages.size() > 4000000) prot_pages.clear();
+    prot_pages_any.store(!prot_pages.empty(), std::memory_order_release);
 }
 
 void memory_stamp(uint64_t guest, uint64_t size) {
@@ -1278,8 +1340,15 @@ void memory_stamp(uint64_t guest, uint64_t size) {
     const uint64_t p0 = guest >> kPageShift, p1 = std::min((guest + size - 1) >> kPageShift, kPages - 1);
     for (uint64_t p = p0; p <= p1;) {
         if (p % kRegionPages == 0 && p + kRegionPages - 1 <= p1) {   // (a whole region)
-            store_gen(region_full[p / kRegionPages], g);
-            region_gen[p / kRegionPages] = g;
+            const uint64_t r = p / kRegionPages;
+            memsync_fast::bump_gen_rel(region_full[r], g);
+            if (memsync_fast_mode_now() != 0) {
+                ensure_subregion_table();
+                subregion_gen.bump_region(r, g);
+            } else if (memsync_fast_ab_possible()) {
+                subregion_gen.note_untracked(g);
+            }
+            memsync_fast::bump_gen_rel(region_gen[r], g);
             p += kRegionPages;
             continue;
         }
@@ -1393,7 +1462,7 @@ inline void cap_entry_set(uint64_t page, CapEntry e) {
     cap_table[c][page % kCapChunkPages] = e;
 }
 // (each kept capture's copy on the GPU, by its generation)
-struct CapBuf { uint64_t value; VkBuffer buffer; VmaAllocation alloc; uint64_t size; void* map; uint64_t last_use = 0; };
+struct CapBuf { uint64_t value; VkBuffer buffer; VmaAllocation alloc; uint64_t size; void* map; uint64_t last_use = 0; VkDeviceAddress address = 0; };
 std::map<uint64_t, CapBuf> cap_bufs;
 uint64_t cap_bytes = 0;
 constexpr size_t kKeep = 24;
@@ -4855,7 +4924,7 @@ uint64_t device_vram_bytes() {
     return test_vram_bytes(vram);
 }
 // (RX_VK_MSYNC_PASS: defined after memory_end_submission)
-bool msync_pass_add(Pool& p, VkBuffer buf, const std::vector<VkBufferCopy>& rs);
+bool msync_pass_add(Pool& p, VkBuffer buf, const std::vector<VkBufferCopy>& rs, VkDeviceAddress buf_addr = 0);
 void msync_pass_flush();
 void msync_pass_report();
 namespace {
@@ -5491,17 +5560,7 @@ void transfer_barrier(VkCommandBuffer cmd) {
 // Captured pages in a run are copied from one buffer to one mirror. Combining only contiguous source and
 // destination bytes leaves gaps, overlaps and the order of the remaining regions unchanged.
 void append_capture_copy(std::vector<VkBufferCopy>& runs, const VkBufferCopy& next) {
-    if (!runs.empty()) {
-        VkBufferCopy& last = runs.back();
-        if (last.size && next.size && last.size <= UINT64_MAX - last.srcOffset &&
-            last.size <= UINT64_MAX - last.dstOffset && next.size <= UINT64_MAX - last.size &&
-            next.size <= UINT64_MAX - next.srcOffset && next.size <= UINT64_MAX - next.dstOffset &&
-            last.srcOffset + last.size == next.srcOffset && last.dstOffset + last.size == next.dstOffset) {
-            last.size += next.size;
-            return;
-        }
-    }
-    runs.push_back(next);
+    memsync_fast::append_copy(runs, next);
 }
 
 // ---- RX_VK_MEM_CHECK: a sync's candidate pages judged by their bytes (mem_check.h) ----
@@ -5626,95 +5685,11 @@ void mem_check_probes_resolve() {
     }
 }
 
-/// The pages of the pool the CPU wrote since its mirror's sync, copied in (the upload command buffer)
-void mirror_sync(Pool& p) {
-#ifdef TRACY_ENABLE
-    HT_SCOPE("mirror_sync");
-#endif
-    late_fix_emit();   // (the late pages' fix, before this copies out of a capture's buffer)
-    p.synced_epoch = mirror_epoch;
-    mirror_synced.push_back(&p);
-    std::vector<VkBufferCopy> runs;   // (from guest memory)
-    std::map<VkBuffer, std::vector<VkBufferCopy>> cap_runs;   // (from the captures' copies)
-    uint64_t run_lo = 0, run_hi = 0;
-    const uint64_t end_page = (p.hi + 4095) >> kPageShift;
-    const bool note_writes = memory_wb_followed(p.lo, p.hi);   // (wb_learn.h: once a pool, not a page)
-    for (uint64_t page = p.lo >> kPageShift; page < end_page;) {
-        if (region_gen[page / kRegionPages] <= p.synced_gen) {   // (a clean 2 MB region, or its rest when the pool starts in it)
-            page = std::min(end_page, (page / kRegionPages + 1) * kRegionPages);
-            continue;
-        }
-        const uint64_t pg = page_gen(page);
-        const bool dirty = pg > p.synced_gen;
-        if (dirty && gpu_page(page)) {   // (diagnostic: see memory_stamp_gpu)
-            st_sync_gpu_pages++;
-            const CapEntry e0 = cap_entry(page);
-            const bool live = !(e0.gen && e0.gen == pg && cap_bufs.count(e0.gen));
-            st_sync_gpu_live += live;
-            static int logged;
-            if (logged++ < 40)
-                logf("vk: a mirror sync copies the CPU's version of page %#llx over the GPU's (pool %#llx, %s, page gen %llu, "
-                     "pool synced at %llu, gen now %llu)", (unsigned long long)(page << kPageShift), (unsigned long long)p.lo,
-                     live ? "live" : "from a capture", (unsigned long long)pg, (unsigned long long)p.synced_gen,
-                     (unsigned long long)gen_now);
-        }
-        // (longshot) the CPU wrote this page: in a large binding whose write-back may be left out, the copy below would bring
-        // guest memory's stale rest of the page over the GPU's: that binding is written back from now on (wb_learn.h)
-        if (dirty && note_writes) memory_note_cpu_access(page << kPageShift, 1ull << kPageShift, true);
-        if (dirty && protect_bare_on() && prot_page_since(page, p.synced_gen)) {   // (the GPU's records kept: see prot_pages)
-            st_prot_kept++;
-            page++;
-            continue;
-        }
-        if (dirty) {   // (as a capture took it, if the page was not written since)
-            const CapEntry e = cap_entry(page);
-            if (e.gen && e.gen == pg) {
-                auto b = cap_bufs.find(e.gen);
-                if (b != cap_bufs.end()) {
-                    const uint64_t ga = std::max(page << kPageShift, p.lo), gb = std::min((page + 1) << kPageShift, p.hi);
-                    append_capture_copy(cap_runs[b->second.buffer],
-                        {(uint64_t)e.slot * 4096 + (ga - (page << kPageShift)), ga - p.lo, gb - ga});
-                    b->second.last_use = std::max(b->second.last_use, cur_cap_value);
-                    (e.gen == cur_cap_gen ? st_sync_cap_pages : st_sync_old_pages)++;
-                    if (mem_check_on())   // (RX_VK_MEM_CHECK: over a newer GPU write?)
-                        mem_check_sync(p, page, true, (const uint8_t*)b->second.map + (uint64_t)e.slot * 4096, pg);
-                    page++;
-                    continue;
-                }
-            }
-        }
-        if (dirty) {
-            st_sync_live_pages++;   // (dirty, not in this submit's capture: guest memory as it is now)
-            live_by_pool[p.lo]++;
-            if (mem_check_on()) {   // (RX_VK_MEM_CHECK: a live read, by why no capture had the page)
-                const CapEntry e = cap_entry(page);
-                mem_check_sync(p, page, false, (const uint8_t*)host->guest_base() + (page << kPageShift), pg);
-                mem_checker().live_read(page, pg, e.gen, e.gen && cap_bufs.count(e.gen));
-            }
-            {   // (RX_VK_LOG_LIVE=1: why, 300 lines: the page's generation, its entry's, the newest capture's)
-                static const bool log_live = env_on("RX_VK_LOG_LIVE");
-                static int logged;
-                if (log_live && logged < 300 && (++live_seen % 97) == 0) {
-                    logged++;
-                    const CapEntry e = cap_entry(page);
-                    logf("vk: live page %#llx: gen %llu, entry gen %llu (buffer %s), current capture %llu, pool synced at %llu, gen now %llu",
-                         (unsigned long long)(page << kPageShift), (unsigned long long)pg, (unsigned long long)e.gen,
-                         e.gen ? (cap_bufs.count(e.gen) ? "kept" : "gone") : "-", (unsigned long long)cur_cap_gen,
-                         (unsigned long long)p.synced_gen, (unsigned long long)gen_now);
-                }
-            }
-            const uint64_t a = std::max(page << kPageShift, p.lo) - p.lo, b = std::min((page + 1) << kPageShift, p.hi) - p.lo;
-            if (run_hi == a && run_hi) run_hi = b;
-            else {
-                if (run_hi) runs.push_back({run_lo, run_lo, run_hi - run_lo});
-                run_lo = a, run_hi = b;
-            }
-        }
-        page++;
-    }
-    if (run_hi) runs.push_back({run_lo, run_lo, run_hi - run_lo});
-    for (const auto& [buf, rs] : cap_runs) {
-        if (msync_pass_on() && msync_pass_add(p, buf, rs)) {   // (as the pass's chunks: dispatched below, or after the presync's loop)
+/// Records capture-buffer and guest-memory copy commands for a mirror_sync pass (pools_mu held).
+template <class CapRunsT>
+void emit_mirror_sync_copies(Pool& p, const CapRunsT& cap_runs, const std::vector<VkBufferCopy>& runs) {
+    const auto emit_cap = [&](VkBuffer buf, const std::vector<VkBufferCopy>& rs, VkDeviceAddress buf_addr) {
+        if (msync_pass_on() && msync_pass_add(p, buf, rs, buf_addr)) {   // (as the pass's chunks: dispatched below, or after the presync's loop)
             if (p.shadow) {   // (RX_VK_PASS_TIMING: a span of their own; the copies' span below times both)
                 GprofSpan gp(upload_command_buffer(), "msync shadow copies (CPU pages from a capture -> shadow)");
                 gp.items = (int)rs.size();
@@ -5723,7 +5698,7 @@ void mirror_sync(Pool& p) {
             }
             for (const VkBufferCopy& r : rs) st_sync_bytes += (int64_t)r.size;
             st_sync_copies += (int64_t)rs.size();
-            continue;
+            return;
         }
         GprofSpan gp(upload_command_buffer(), "msync copies (CPU pages from a capture -> mirror)");
         gp.items = (int)rs.size();
@@ -5731,6 +5706,11 @@ void mirror_sync(Pool& p) {
         shadow_sync_copy(upload_command_buffer(), buf, p, rs);   // (the shadow as the mirror: see shadow_sync_copy)
         for (const VkBufferCopy& r : rs) st_sync_bytes += (int64_t)r.size, gp.bytes += r.size;
         st_sync_copies += (int64_t)rs.size();
+    };
+    if constexpr (requires { cap_runs.begin()->buf; }) {
+        for (const auto& entry : cap_runs) emit_cap(entry.buf, entry.copies, entry.tag);
+    } else {
+        for (const auto& [buf, rs] : cap_runs) emit_cap(buf, rs, 0);
     }
     msync_pass_flush();
     if (runs.empty()) return;
@@ -5742,6 +5722,295 @@ void mirror_sync(Pool& p) {
     shadow_sync_copy(upload_command_buffer(), p.buffer, p, runs);
     for (const VkBufferCopy& r : runs) st_sync_bytes += (int64_t)r.size, gp.bytes += r.size;
     st_sync_copies += (int64_t)runs.size();
+}
+
+/// Read-only legacy reference scan for RX_VK_MEMSYNC_FAST=check parity verification (pools_mu held).
+void mirror_sync_reference_scan(const Pool& p, uint64_t start_page, uint64_t end_page,
+                                std::vector<std::pair<uint64_t, uint64_t>>& ref_dirty,
+                                std::map<VkBuffer, std::vector<VkBufferCopy>>& ref_cap_runs,
+                                std::vector<VkBufferCopy>& ref_runs) {
+    ref_dirty.clear(), ref_cap_runs.clear(), ref_runs.clear();
+    uint64_t run_lo = 0, run_hi = 0;
+    for (uint64_t page = start_page; page < end_page;) {
+        if (memsync_fast::load_gen_acq(region_gen[page / kRegionPages]) <= p.synced_gen) {
+            page = std::min(end_page, (page / kRegionPages + 1) * kRegionPages);
+            continue;
+        }
+        const uint64_t pg = page_gen(page);
+        if (pg > p.synced_gen) {
+            ref_dirty.push_back({page, pg});
+            if (protect_bare_on() && prot_page_since(page, p.synced_gen)) {
+                page++;
+                continue;
+            }
+            bool from_cap = false;
+            const CapEntry e = cap_entry(page);
+            if (e.gen && e.gen == pg) {
+                auto b = cap_bufs.find(e.gen);
+                if (b != cap_bufs.end()) {
+                    const uint64_t ga = std::max(page << kPageShift, p.lo), gb = std::min((page + 1) << kPageShift, p.hi);
+                    append_capture_copy(ref_cap_runs[b->second.buffer],
+                        {(uint64_t)e.slot * 4096 + (ga - (page << kPageShift)), ga - p.lo, gb - ga});
+                    from_cap = true;
+                }
+            }
+            if (!from_cap) {
+                const uint64_t a = std::max(page << kPageShift, p.lo) - p.lo, b = std::min((page + 1) << kPageShift, p.hi) - p.lo;
+                if (run_hi == a && run_hi) run_hi = b;
+                else {
+                    if (run_hi) ref_runs.push_back({run_lo, run_lo, run_hi - run_lo});
+                    run_lo = a, run_hi = b;
+                }
+            }
+        }
+        page++;
+    }
+    if (run_hi) ref_runs.push_back({run_lo, run_lo, run_hi - run_lo});
+}
+
+bool copies_equal(const std::vector<VkBufferCopy>& a, const std::vector<VkBufferCopy>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (a[i].srcOffset != b[i].srcOffset || a[i].dstOffset != b[i].dstOffset || a[i].size != b[i].size) return false;
+    return true;
+}
+
+/// Compares fast-path mirror_sync outputs against legacy reference scan and logs mismatches + 100k summaries.
+bool verify_memsync_parity(const Pool& p, const std::vector<std::pair<uint64_t, uint64_t>>& fast_dirty,
+                           const memsync_fast::SmallCapRuns<VkBuffer, VkBufferCopy>& fast_cap,
+                           const std::vector<VkBufferCopy>& fast_runs,
+                           const std::vector<std::pair<uint64_t, uint64_t>>& ref_dirty,
+                           const std::map<VkBuffer, std::vector<VkBufferCopy>>& ref_cap,
+                           const std::vector<VkBufferCopy>& ref_runs) {
+    static uint64_t syncs = 0, pages = 0, mismatches = 0;
+    const uint64_t prev_bucket = pages / 100000;
+    syncs++;
+    pages += (uint64_t)ref_dirty.size();
+    bool ok = (fast_dirty == ref_dirty) && copies_equal(fast_runs, ref_runs) && (fast_cap.size() == ref_cap.size());
+    if (ok) {
+        size_t idx = 0;
+        for (const auto& [buf, rs] : ref_cap) {
+            const auto& fe = fast_cap.entries[idx++];
+            if (fe.buf != buf || !copies_equal(fe.copies, rs)) {
+                ok = false;
+                break;
+            }
+        }
+    }
+    if (!ok) {
+        mismatches++;
+        if (mismatches <= 20)
+            logf("vk: RX_VK_MEMSYNC_FAST=check mismatch #%llu on pool %#llx..%#llx (synced_gen %llu): "
+                 "dirty %zu vs %zu, runs %zu vs %zu, cap_bufs %zu vs %zu",
+                 (unsigned long long)mismatches, (unsigned long long)p.lo, (unsigned long long)p.hi,
+                 (unsigned long long)p.synced_gen, fast_dirty.size(), ref_dirty.size(),
+                 fast_runs.size(), ref_runs.size(), fast_cap.size(), ref_cap.size());
+    }
+    if (pages / 100000 != prev_bucket || syncs % 100000 == 0)
+        logf("vk: RX_VK_MEMSYNC_FAST=check: %llu syncs, %llu dirty pages checked, %llu mismatches",
+             (unsigned long long)syncs, (unsigned long long)pages, (unsigned long long)mismatches);
+    return ok;
+}
+
+/// The pages of the pool the CPU wrote since its mirror's sync, copied in (the upload command buffer)
+void mirror_sync(Pool& p) {
+#ifdef TRACY_ENABLE
+    HT_SCOPE("mirror_sync");
+#endif
+    late_fix_emit();   // (the late pages' fix, before this copies out of a capture's buffer)
+    p.synced_epoch = mirror_epoch;
+    mirror_synced.push_back(&p);
+    const uint64_t start_page = p.lo >> kPageShift;
+    const uint64_t end_page = (p.hi + 4095) >> kPageShift;
+    const bool note_writes = memory_wb_followed(p.lo, p.hi);   // (wb_learn.h: once a pool, not a page)
+    const int mode = memsync_fast_mode_now();
+
+    if (mode == 0) {
+        std::vector<VkBufferCopy> runs;   // (from guest memory)
+        std::map<VkBuffer, std::vector<VkBufferCopy>> cap_runs;   // (from the captures' copies)
+        uint64_t run_lo = 0, run_hi = 0;
+        for (uint64_t page = start_page; page < end_page;) {
+            if (memsync_fast::load_gen_acq(region_gen[page / kRegionPages]) <= p.synced_gen) {   // (a clean 2 MB region, or its rest when the pool starts in it)
+                page = std::min(end_page, (page / kRegionPages + 1) * kRegionPages);
+                continue;
+            }
+            const uint64_t pg = page_gen(page);
+            const bool dirty = pg > p.synced_gen;
+            if (dirty && gpu_page(page)) {   // (diagnostic: see memory_stamp_gpu)
+                st_sync_gpu_pages++;
+                const CapEntry e0 = cap_entry(page);
+                const bool live = !(e0.gen && e0.gen == pg && cap_bufs.count(e0.gen));
+                st_sync_gpu_live += live;
+                static int logged;
+                if (logged++ < 40)
+                    logf("vk: a mirror sync copies the CPU's version of page %#llx over the GPU's (pool %#llx, %s, page gen %llu, "
+                         "pool synced at %llu, gen now %llu)", (unsigned long long)(page << kPageShift), (unsigned long long)p.lo,
+                         live ? "live" : "from a capture", (unsigned long long)pg, (unsigned long long)p.synced_gen,
+                         (unsigned long long)gen_now);
+            }
+            // (longshot) the CPU wrote this page: in a large binding whose write-back may be left out, the copy below would bring
+            // guest memory's stale rest of the page over the GPU's: that binding is written back from now on (wb_learn.h)
+            if (dirty && note_writes) memory_note_cpu_access(page << kPageShift, 1ull << kPageShift, true);
+            if (dirty && protect_bare_on() && prot_page_since(page, p.synced_gen)) {   // (the GPU's records kept: see prot_pages)
+                st_prot_kept++;
+                page++;
+                continue;
+            }
+            if (dirty) {   // (as a capture took it, if the page was not written since)
+                const CapEntry e = cap_entry(page);
+                if (e.gen && e.gen == pg) {
+                    auto b = cap_bufs.find(e.gen);
+                    if (b != cap_bufs.end()) {
+                        const uint64_t ga = std::max(page << kPageShift, p.lo), gb = std::min((page + 1) << kPageShift, p.hi);
+                        append_capture_copy(cap_runs[b->second.buffer],
+                            {(uint64_t)e.slot * 4096 + (ga - (page << kPageShift)), ga - p.lo, gb - ga});
+                        b->second.last_use = std::max(b->second.last_use, cur_cap_value);
+                        (e.gen == cur_cap_gen ? st_sync_cap_pages : st_sync_old_pages)++;
+                        if (mem_check_on())   // (RX_VK_MEM_CHECK: over a newer GPU write?)
+                            mem_check_sync(p, page, true, (const uint8_t*)b->second.map + (uint64_t)e.slot * 4096, pg);
+                        page++;
+                        continue;
+                    }
+                }
+            }
+            if (dirty) {
+                st_sync_live_pages++;   // (dirty, not in this submit's capture: guest memory as it is now)
+                live_by_pool[p.lo]++;
+                if (mem_check_on()) {   // (RX_VK_MEM_CHECK: a live read, by why no capture had the page)
+                    const CapEntry e = cap_entry(page);
+                    mem_check_sync(p, page, false, (const uint8_t*)host->guest_base() + (page << kPageShift), pg);
+                    mem_checker().live_read(page, pg, e.gen, e.gen && cap_bufs.count(e.gen));
+                }
+                {   // (RX_VK_LOG_LIVE=1: why, 300 lines: the page's generation, its entry's, the newest capture's)
+                    static const bool log_live = env_on("RX_VK_LOG_LIVE");
+                    static int logged;
+                    if (log_live && logged < 300 && (++live_seen % 97) == 0) {
+                        logged++;
+                        const CapEntry e = cap_entry(page);
+                        logf("vk: live page %#llx: gen %llu, entry gen %llu (buffer %s), current capture %llu, pool synced at %llu, gen now %llu",
+                             (unsigned long long)(page << kPageShift), (unsigned long long)pg, (unsigned long long)e.gen,
+                             e.gen ? (cap_bufs.count(e.gen) ? "kept" : "gone") : "-", (unsigned long long)cur_cap_gen,
+                             (unsigned long long)p.synced_gen, (unsigned long long)gen_now);
+                    }
+                }
+                const uint64_t a = std::max(page << kPageShift, p.lo) - p.lo, b = std::min((page + 1) << kPageShift, p.hi) - p.lo;
+                if (run_hi == a && run_hi) run_hi = b;
+                else {
+                    if (run_hi) runs.push_back({run_lo, run_lo, run_hi - run_lo});
+                    run_lo = a, run_hi = b;
+                }
+            }
+            page++;
+        }
+        if (run_hi) runs.push_back({run_lo, run_lo, run_hi - run_lo});
+        emit_mirror_sync_copies(p, cap_runs, runs);
+        return;
+    }
+
+    // Fast path (mode == 1 or check mode == 2): reusable flat scratch, 64-page sub-region skip, and cached cap_bufs lookup.
+    static thread_local std::vector<VkBufferCopy> fast_runs;
+    static thread_local memsync_fast::SmallCapRuns<VkBuffer, VkBufferCopy> fast_cap_runs;
+    static thread_local std::vector<std::pair<uint64_t, uint64_t>> fast_dirty;
+    fast_runs.clear();
+    fast_cap_runs.clear();
+    if (mode == 2) fast_dirty.clear();
+    memsync_fast::GenBufCache<CapBuf> buf_cache;
+    uint64_t run_lo = 0, run_hi = 0;
+    int64_t local_cap_pages = 0, local_old_pages = 0, local_live_pages = 0;
+    uint64_t last_cap_chunk_idx = ~0ull;
+    const CapEntry* last_cap_chunk = nullptr;
+    const bool check_mode = (mode == 2);
+    const bool msync_pass = msync_pass_on();
+    const bool gpu_pages_chk = gpu_pages_on();
+    const bool prot_bare_chk = protect_bare_on();
+    const bool mem_chk = mem_check_on();
+    static const bool log_live = env_on("RX_VK_LOG_LIVE");
+
+    memsync_fast::walk_dirty_pages(
+        start_page, end_page, p.synced_gen, region_gen, region_full, subregion_gen, gen_chunks, kChunkPages,
+        subregion_gen.usable(p.synced_gen),
+        [&](uint64_t page, uint64_t pg) {
+            if (check_mode) fast_dirty.push_back({page, pg});
+            const uint64_t cc = page / kCapChunkPages;
+            if (cc != last_cap_chunk_idx) {
+                last_cap_chunk_idx = cc;
+                last_cap_chunk = (cc < cap_table.size()) ? cap_table[cc].get() : nullptr;
+            }
+            const CapEntry e = last_cap_chunk ? last_cap_chunk[page % kCapChunkPages] : CapEntry{0, 0};
+            CapBuf* cb = (e.gen && e.gen == pg) ? buf_cache.find(e.gen, cap_bufs) : nullptr;
+            if (gpu_pages_chk && gpu_page(page)) {
+                st_sync_gpu_pages++;
+                const bool live = !(cb != nullptr);
+                st_sync_gpu_live += live;
+                static int logged;
+                if (logged++ < 40)
+                    logf("vk: a mirror sync copies the CPU's version of page %#llx over the GPU's (pool %#llx, %s, page gen %llu, "
+                         "pool synced at %llu, gen now %llu)", (unsigned long long)(page << kPageShift), (unsigned long long)p.lo,
+                         live ? "live" : "from a capture", (unsigned long long)pg, (unsigned long long)p.synced_gen,
+                         (unsigned long long)gen_now);
+            }
+            if (note_writes) memory_note_cpu_access(page << kPageShift, 1ull << kPageShift, true);
+            if (prot_bare_chk && prot_page_since(page, p.synced_gen)) {
+                st_prot_kept++;
+                return true;
+            }
+            if (cb) {
+                const uint64_t ga = std::max(page << kPageShift, p.lo), gb = std::min((page + 1) << kPageShift, p.hi);
+                auto& entry = fast_cap_runs.get_or_add_entry(cb->buffer);
+                if (!entry.tag && msync_pass) {
+                    if (!cb->address) cb->address = buffer_address(cb->buffer);
+                    entry.tag = cb->address;
+                }
+                append_capture_copy(entry.copies,
+                    {(uint64_t)e.slot * 4096 + (ga - (page << kPageShift)), ga - p.lo, gb - ga});
+                cb->last_use = std::max(cb->last_use, cur_cap_value);
+                (e.gen == cur_cap_gen ? local_cap_pages : local_old_pages)++;
+                if (mem_chk)
+                    mem_check_sync(p, page, true, (const uint8_t*)cb->map + (uint64_t)e.slot * 4096, pg);
+                return true;
+            }
+            local_live_pages++;
+            if (mem_chk) {
+                mem_check_sync(p, page, false, (const uint8_t*)host->guest_base() + (page << kPageShift), pg);
+                mem_checker().live_read(page, pg, e.gen, e.gen && buf_cache.find(e.gen, cap_bufs) != nullptr);
+            }
+            if (log_live) {
+                static int logged;
+                if (logged < 300 && (++live_seen % 97) == 0) {
+                    logged++;
+                    logf("vk: live page %#llx: gen %llu, entry gen %llu (buffer %s), current capture %llu, pool synced at %llu, gen now %llu",
+                         (unsigned long long)(page << kPageShift), (unsigned long long)pg, (unsigned long long)e.gen,
+                         e.gen ? (buf_cache.find(e.gen, cap_bufs) != nullptr ? "kept" : "gone") : "-",
+                         (unsigned long long)cur_cap_gen, (unsigned long long)p.synced_gen, (unsigned long long)gen_now);
+                }
+            }
+            const uint64_t a = std::max(page << kPageShift, p.lo) - p.lo, b = std::min((page + 1) << kPageShift, p.hi) - p.lo;
+            if (run_hi == a && run_hi) run_hi = b;
+            else {
+                if (run_hi) fast_runs.push_back({run_lo, run_lo, run_hi - run_lo});
+                run_lo = a, run_hi = b;
+            }
+            return true;
+        });
+    if (run_hi) fast_runs.push_back({run_lo, run_lo, run_hi - run_lo});
+    st_sync_cap_pages += local_cap_pages;
+    st_sync_old_pages += local_old_pages;
+    if (local_live_pages) {
+        st_sync_live_pages += local_live_pages;
+        live_by_pool[p.lo] += local_live_pages;
+    }
+
+    if (check_mode) {
+        static thread_local std::vector<std::pair<uint64_t, uint64_t>> ref_dirty;
+        static thread_local std::map<VkBuffer, std::vector<VkBufferCopy>> ref_cap_runs;
+        static thread_local std::vector<VkBufferCopy> ref_runs;
+        mirror_sync_reference_scan(p, start_page, end_page, ref_dirty, ref_cap_runs, ref_runs);
+        if (!verify_memsync_parity(p, fast_dirty, fast_cap_runs, fast_runs, ref_dirty, ref_cap_runs, ref_runs)) {
+            emit_mirror_sync_copies(p, ref_cap_runs, ref_runs);
+            return;
+        }
+    }
+    emit_mirror_sync_copies(p, fast_cap_runs, fast_runs);
 }
 
 } // namespace
@@ -6745,7 +7014,7 @@ void mirror_free(Pool& p) {
         dead_mirrors.push_back({p.mirror, p.mirror_alloc, std::max(mem_rec_value, p.last_value)});
     }
     shadow_free(p);
-    p.mirror = VK_NULL_HANDLE, p.mirror_alloc = nullptr;
+    p.mirror = VK_NULL_HANDLE, p.mirror_alloc = nullptr, p.mirror_address = 0;
     p.cached_mirror_address = 0, p.cached_mirror_buf = VK_NULL_HANDLE;
     mirror_bytes -= std::min(mirror_bytes, size);
     st_mirror_bytes_freed += size;
@@ -7237,6 +7506,16 @@ void mirrors_by_heat() {   // (pools_mu held)
 void memory_begin_submission() {
     std::lock_guard lk(pools_mu);
     span_memo_flush(true);
+    const int fast_env = memsync_fast_env();
+    // (HOS_AB=RX_VK_MEMSYNC_FAST=<v>: each submission runs one way whole)
+    const int fast_v = host && host->ab_value ? host->ab_value("RX_VK_MEMSYNC_FAST", fast_env) : fast_env;
+    const int prev_mode = memsync_fast_mode_now();
+    const int new_mode = std::clamp(fast_v, 0, 2);
+    if (new_mode != 0) {
+        ensure_subregion_table();
+        if (prev_mode == 0) subregion_gen.note_untracked(gen_now);
+    }
+    memsync_fast_mode.store(new_mode, std::memory_order_release);
     reap_mirrors();
     sparse_reap();   // (longshot, RX_VK_MIRROR_SPARSE: released blocks and freed sparse mirrors the GPU is past)
     retired_imports_give_back();
@@ -7394,6 +7673,7 @@ bool mirror_make(Pool& pool) {
         }
         {   // (longshot) the page table points at the mirror: what the GPU wrote is there, and guest memory has it only after the write-back
             const uint64_t ma = buffer_address(p->mirror);
+            p->mirror_address = ma;
             if (p->sparse)
                 sparse_table(*p, ma, 0, p->has.size());   // (and at guest memory where a block has no memory)
             else
@@ -7533,6 +7813,40 @@ namespace {
 /// The pages of guest [lo, hi) (inside p) a capture holds as they were at their submit, as copies into p's mirror by the
 /// capture's buffer; a sparse mirror's blocks with no memory left out
 void cap_pages_over(Pool& p, uint64_t lo, uint64_t hi, std::map<VkBuffer, std::vector<VkBufferCopy>>& over) {
+    if (cap_bufs.empty()) return;
+    if (memsync_fast_mode_now() != 0) {
+        memsync_fast::GenBufCache<CapBuf> buf_cache;
+        const uint64_t end_page = (hi + 4095) >> kPageShift;
+        for (uint64_t page = lo >> kPageShift; page < end_page;) {
+            const uint64_t cc = page / kCapChunkPages;
+            const CapEntry* cchunk = (cc < cap_table.size()) ? cap_table[cc].get() : nullptr;
+            if (!cchunk) {
+                page = std::min(end_page, (cc + 1) * kCapChunkPages);
+                continue;
+            }
+            const uint64_t r = page / kRegionPages;
+            if (!memsync_fast::load_gen_acq(region_gen[r])) {
+                page = std::min(end_page, (r + 1) * kRegionPages);
+                continue;
+            }
+            const uint64_t r_end = std::min(end_page, (r + 1) * kRegionPages);
+            for (; page < r_end; ++page) {
+                const CapEntry e = cchunk[page % kCapChunkPages];
+                if (!e.gen || e.gen != page_gen(page)) continue;
+                CapBuf* cb = buf_cache.find(e.gen, cap_bufs);
+                if (!cb) continue;
+                const uint64_t ga = std::max(page << kPageShift, lo), gb = std::min((page + 1) << kPageShift, hi);
+                if (gb <= ga) continue;
+                if (p.sparse) {
+                    const uint64_t blk = (ga - p.lo) / sparse_block(p);
+                    if (blk >= p.has.size() || !block_has(p, (size_t)blk)) continue;
+                }
+                over[cb->buffer].push_back({(uint64_t)e.slot * 4096 + (ga - (page << kPageShift)), ga - p.lo, gb - ga});
+                cb->last_use = std::max(cb->last_use, mem_rec_value);
+            }
+        }
+        return;
+    }
     for (uint64_t page = lo >> kPageShift; page < (hi + 4095) >> kPageShift; page++) {
         const CapEntry e = cap_entry(page);
         if (!e.gen || e.gen != page_gen(page)) continue;
@@ -7663,7 +7977,7 @@ void sparse_grow_all(const std::vector<Pool*>& pools) {
                 for (const auto& [buf, rs] : over) vkCmdCopyBuffer(up, buf, p.mirror, (uint32_t)rs.size(), rs.data());
             }
         }
-        const VkDeviceAddress ma = buffer_address(p.mirror);
+        const VkDeviceAddress ma = p.mirror_address ? p.mirror_address : (p.mirror_address = buffer_address(p.mirror));
         for (size_t i : g.blocks) sparse_table(p, ma, i, i + 1);
         p.resident_bytes += g.blocks.size() * b;
         mirror_bytes += g.blocks.size() * b;
@@ -8759,6 +9073,7 @@ struct MsyncCopy {
     std::vector<VkBufferCopy> rs;
 };
 std::vector<MsyncCopy> msync_copies;   // (the same, as copies: for a sync whose table finds no room)
+size_t msync_copies_n = 0;             // (active entries in msync_copies; keeps inner vector capacities across flushes)
 int64_t st_msync_dispatches = 0, st_msync_chunks = 0, st_msync_fallbacks = 0;
 struct MsyncBlock {
     VkBuffer buf = VK_NULL_HANDLE;
@@ -8820,13 +9135,10 @@ MsyncBlock* msync_block_get(uint64_t bytes, uint64_t& at) {
 
 /// (pools_mu held) A capture buffer's runs into p's mirror (offsets: the buffer's, the pool's) as the pass's chunks, for
 /// msync_pass_flush; false: none taken, the caller copies them (no pass, or a run not in whole words)
-bool msync_pass_add(Pool& p, VkBuffer buf, const std::vector<VkBufferCopy>& rs) {
+bool msync_pass_add(Pool& p, VkBuffer buf, const std::vector<VkBufferCopy>& rs, VkDeviceAddress buf_addr) {
     if (rs.empty() || !p.mirror || !buf || !wbd_pipe_ready()) return false;
-    VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
-    da.buffer = buf;
-    const VkDeviceAddress src = vkGetBufferDeviceAddress(dev.device, &da);
-    da.buffer = p.mirror;
-    const VkDeviceAddress dst = vkGetBufferDeviceAddress(dev.device, &da);
+    const VkDeviceAddress src = buf_addr ? buf_addr : buffer_address(buf);
+    const VkDeviceAddress dst = p.mirror_address ? p.mirror_address : (p.mirror_address = buffer_address(p.mirror));
     if (!src || !dst) return false;
     for (const VkBufferCopy& r : rs)
         if (!r.size || ((src + r.srcOffset) | (dst + r.dstOffset) | r.size) & 3) return false;
@@ -8843,7 +9155,10 @@ bool msync_pass_add(Pool& p, VkBuffer buf, const std::vector<VkBufferCopy>& rs) 
             msync_chunks.push_back({s + (a - d), a, a, (uint32_t)(len / (vecs ? 16 : 4)), vecs ? 1u : 0u});
         });
     }
-    msync_copies.push_back({buf, p.mirror, rs});
+    if (msync_copies_n == msync_copies.size()) msync_copies.emplace_back();
+    MsyncCopy& mc = msync_copies[msync_copies_n++];
+    mc.src = buf, mc.dst = p.mirror;
+    mc.rs.assign(rs.begin(), rs.end());
     return true;
 }
 
@@ -8853,7 +9168,7 @@ void msync_pass_flush() {
     HT_SCOPE("msync_pass_flush");
 #endif
     if (msync_chunks.empty()) {
-        msync_copies.clear();
+        msync_copies_n = 0;
         return;
     }
     VkCommandBuffer cmd = upload_command_buffer();
@@ -8861,7 +9176,8 @@ void msync_pass_flush() {
     uint64_t at = 0;
     MsyncBlock* b = msync_block_get(bytes, at);
     if (!b) {
-        for (const MsyncCopy& c : msync_copies) {
+        for (size_t i = 0; i < msync_copies_n; ++i) {
+            const MsyncCopy& c = msync_copies[i];
             GprofSpan gp(cmd, "msync copies (CPU pages from a capture -> mirror)");
             gp.items = (int)c.rs.size();
             vkCmdCopyBuffer(cmd, c.src, c.dst, (uint32_t)c.rs.size(), c.rs.data());
@@ -8888,7 +9204,7 @@ void msync_pass_flush() {
         st_msync_dispatches++, st_msync_chunks += (int64_t)n;
     }
     msync_chunks.clear();
-    msync_copies.clear();
+    msync_copies_n = 0;
 }
 
 /// (pools_mu held, every 600 submissions: memory_end_submission) How the pass's dispatches went

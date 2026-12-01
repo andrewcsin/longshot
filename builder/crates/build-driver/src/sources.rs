@@ -660,7 +660,7 @@ fn write_files(m: &Member<'_>, dir: &Path) -> Result<u64> {
 /// The tree a player's build reads, as tracked: the game's sources (`host/`, `game/`, `gpu/`, and the game's Rust, whose
 /// key says whether the prebuilt `liblongshot_rs.a` added with `--add` is theirs: build-compile's `rust`), the
 /// third-party code it compiles and the licences the game folder gets, the assets the finish makes its files from.
-pub const TREE: [&str; 18] = [
+pub const TREE: [&str; 19] = [
     "Cargo.toml",
     "Cargo.lock",
     "longshot-rs",
@@ -671,6 +671,7 @@ pub const TREE: [&str; 18] = [
     "assets/profiles",
     "assets/pipeline_states",
     "assets/prompt_faces",
+    "assets/progress",
     "assets/longshot.png",
     "assets/longshot.ico",
     "assets/longshot-window.png",

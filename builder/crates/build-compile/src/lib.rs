@@ -367,6 +367,10 @@ fn prepare(o: &Options, r: &Reporter) -> Result<Prepared> {
             generated::logo_header(&o.root.join("assets/longshot.png"))?.as_bytes(),
         )?;
         generated::write(
+            &l.made.join("progress_catalogue.h"),
+            generated::progress_catalogue_header(&o.root.join("assets/progress/catalogue.tsv"))?.as_bytes(),
+        )?;
+        generated::write(
             &l.made.join("ui_fonts.cpp"),
             generated::fonts_cpp(&o.root.join("third_party/fonts/libertinus"))?.as_bytes(),
         )?;

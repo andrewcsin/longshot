@@ -36,6 +36,19 @@ declare module "longshot/ui" {
     path(o: { points: readonly (readonly [number, number])[] | readonly number[]; closed?: boolean;
       /** The fill's colour at the shape's bottom: `fill` (at its top) fades into it down the shape's height. */
       fillTo?: DrawColor } & Paint): void;
+    /** A line through `n` points (ys' length by default) from typed arrays, handed over whole: the game reads and
+     *  checks them, no number at a time in script. `xs` null: x0 + i * dx. */
+    polyline(xs: Float32Array | Float64Array | null, ys: Float32Array | Float64Array,
+      o: { n?: number; x0?: number; dx?: number; color?: DrawColor; lineWidth?: number }): void;
+    /** The shape under a polyline down to y `base`, filled (fading to `fillTo` at its bottom when given). */
+    area(xs: Float32Array | Float64Array | null, ys: Float32Array | Float64Array,
+      o: { base: number; n?: number; x0?: number; dx?: number; fill?: DrawColor; fillTo?: DrawColor }): void;
+    /** `n` filled rectangles, x, y, w, h each in one typed array. */
+    rects(r: Float32Array | Float64Array, o: { n?: number; color?: DrawColor }): void;
+    /** Stacked bars: `n` bars of width `w` from x0, each part's values (units, `scale` px a unit) stacked from y
+     *  `floor` up in parts' order, cut at y `ceil`; a colour each part. One shape a part, made by the game. */
+    bars(parts: readonly (Float32Array | Float64Array)[], o: { colors: readonly DrawColor[]; w: number; floor: number;
+      ceil?: number; scale?: number; n?: number; x0?: number }): void;
     /** y is the text's top; x its start, middle or end (align). */
     text(text: string | number, o: { x: number; y: number; color?: DrawColor; size?: TextSize; weight?: Weight;
       align?: "start" | "center" | "end";
@@ -193,6 +206,10 @@ declare module "longshot/ui" {
     /** Played as a HUD root or a window goes (unmount(), close(), a mount's for running out): each value where it
      *  ends (or [from, to]). Its tree is gone at once for the mod; the player sees it leave. */
     exit?: Motion;
+    /** A move at a constant speed the game adds to `translate` every present, no script a frame: `x`, `y` virtual px a
+     *  second since `since` (ms on the present clock, longshot/time's `now()`), starting again each `repeat.every` ms
+     *  if given; with no `since`, from when the node first drifts. A new `since` or speed takes over at once: what a graph that slides by real time needs. */
+    drift?: { x?: number; y?: number; since?: number; repeat?: { every: number } };
   }
   /** The properties a transition eases. */
   export type AnimatedProperty = "opacity" | "background" | "color" | "borderColor" | "translate" | "scale" | "size"
@@ -334,7 +351,19 @@ declare module "longshot/ui" {
   export function Compare(props: NodeProps & ChildrenProps & { value: number; onChange?: (value: number) => void;
     disabled?: boolean; help?: string; label?: string; focusKey?: string }): UiNode;
   /** Free drawing: onDraw(d) as longshot/ui's Canvas (colours "#rrggbb", "#rrggbbaa" or tokens), its size its style's. */
-  export function Canvas(props: NodeProps & { onDraw?: (d: Draw) => void; onPointer?: (e: PointerEvent) => void }): UiNode;
+  export function Canvas(props: NodeProps & { onDraw?: (d: Draw) => void; onPointer?: (e: PointerEvent) => void;
+    /** useCanvas()'s handle: its redraw(fn) draws this Canvas at once, without rendering. */
+    canvas?: CanvasHandle }): UiNode;
+  /** A Canvas drawn without rendering: `<Canvas canvas={c} />`, then `c.redraw(d => ...)` when its data changes. */
+  export interface CanvasHandle {
+    /** fn's drawing sent to the Canvas now: one call to the game, no render, no tree compared. False when its Canvas
+     *  is not shown yet (it draws this when it is). */
+    redraw(fn: (d: Draw) => void): boolean;
+  }
+  /** A handle for a Canvas the mod draws itself, as often as its data changes (docs/modding/ui.md). */
+  export function useCanvas(): CanvasHandle;
+  /** The same handle made outside a component (a module's own drawing). */
+  export function createCanvas(): CanvasHandle;
   export function ButtonPrompt(props: NodeProps & {
     action: "confirm" | "back" | "updown" | "leftright" | "tabs" | "key" | "compact";
     keyName?: string }): UiNode;

@@ -313,6 +313,9 @@ int rx_output_preview(int op, uint32_t width, uint32_t height);
 int rx_startup_view(LsStartupView *out);
 /* The frame statistics a mod reads (version 79), measured from now at `detail` (`LS_STATS_*`): 1 filled. */
 int rx_frame_stats(LsFrameStats *out, int detail);
+/* The frames presented after `since_ns` (the host's clock), oldest first, the last 4 s at most (version 87): their count, `out`
+   filled up to `cap` of them (the newest). */
+int rx_frame_samples(LsStatsColumn *out, int cap, int64_t since_ns);
 /* A mod's screen effects (version 74): their count, `out` filled up to `cap` of them. */
 int rx_renderer_effects(const char *mod_id, LsEffectStatus *out, int cap);
 

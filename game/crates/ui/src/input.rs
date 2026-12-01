@@ -147,6 +147,8 @@ pub struct InputC {
     pub menu_unit: f32,
     /// And the edge it keeps clear, pixels (the menu's frame is drawn by them: `longshot-game` `screens`).
     pub menu_safe: f32,
+    /// This present's time on the host's clock (`hos_now_ns`, longshot/time's `now()`), ns; 0 none.
+    pub now_ns: i64,
 }
 
 /// `MkwUiOutput`: what the UI asks of the renderer, as of the last tick done. Its texts are UTF-8, not
@@ -254,6 +256,8 @@ pub struct Input {
     pub wheel: [f32; 2],
     /// Seconds since the last present.
     pub dt: f32,
+    /// This present's time on the host's clock, ns (0: none): what a style's drift moves by.
+    pub now_ns: i64,
     /// The controller's glyphs.
     pub glyphs: u32,
     /// Keys pressed, virtual-key codes.

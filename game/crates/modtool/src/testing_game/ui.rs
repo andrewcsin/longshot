@@ -143,7 +143,8 @@ impl FakeUi {
             "tick" => {
                 #[allow(clippy::cast_possible_truncation)]
                 let dt = a.as_f64().map_or(1.0 / 60.0, |d| d as f32);
-                self.tick(&Input { dt, ..Input::default() });
+                // (the present on the host's clock, the fake's: the frame's, as longshot/time's now() reads it)
+                self.tick(&Input { dt, now_ns: host_sys::time::now_ns(), ..Input::default() });
                 Ok(J::Null)
             }
             "tree" => Ok(with(|g| g.core.tree())),

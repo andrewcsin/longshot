@@ -29,6 +29,7 @@ const NAMED: &[(&str, &str, bool)] = &[
     ("LsRendererAction", "crate::settings_link::LsRendererAction", false),
     ("LsStartupView", "crate::settings_link::LsStartupView", false),
     ("LsFrameStats", "crate::settings_link::LsFrameStats", false),
+    ("LsStatsColumn", "crate::settings_link::LsStatsColumn", false),
     ("LsEffectStatus", "crate::settings_link::LsEffectStatus", false),
     ("GameCallMore", "GameCallMore", false),
     ("MovieCam", "MovieCam", false),

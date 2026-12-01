@@ -357,6 +357,8 @@ pub struct Core {
     pub work: Work,
     /// The animations' clock: the presents' seconds added up.
     clock: f64,
+    /// The present clock, ms (`Input::now_ns`): what a style's drift moves by.
+    clock_ms: f64,
     /// The nodes with a transition or an enter, by key.
     anims: HashMap<Key, NodeAnim>,
     /// The roots with some of those.
@@ -507,6 +509,7 @@ impl Core {
             revealed: HashMap::new(),
             work: Work::default(),
             clock: 0.0,
+            clock_ms: 0.0,
             anims: HashMap::new(),
             moving: HashSet::new(),
             animating: HashMap::new(),
@@ -750,11 +753,14 @@ impl Core {
             seen.insert(l.id);
             match self.anims.entry((k.0, l.id)) {
                 std::collections::hash_map::Entry::Vacant(e) => {
-                    e.insert(NodeAnim::new(k.1, target, c.enter.as_ref(), now));
+                    let a = e.insert(NodeAnim::new(k.1, target, c.enter.as_ref(), now));
+                    a.drift = c.drift.map(|d| d.settle(None, self.clock_ms));
+                    a.drift_to(self.clock_ms);
                 }
                 std::collections::hash_map::Entry::Occupied(mut e) => {
                     let a = e.get_mut();
                     a.root = k.1;
+                    a.drift = c.drift.map(|d| d.settle(a.drift, self.clock_ms));
                     let was = a.sizing().is_some();
                     a.retarget(target, c.transition.as_ref(), now);
                     resize |= !was && a.sizing().is_some();
@@ -778,7 +784,7 @@ impl Core {
         for (key, a) in &mut self.anims {
             if key.0 == k.0 && a.root == k.1 {
                 let (r, s) = a.step(now);
-                running |= r;
+                running |= r | a.drift_to(self.clock_ms);
                 sizing |= s;
             }
         }
@@ -1169,6 +1175,11 @@ impl Core {
                 self.reveal(f);
             }
         }
+        // (the present clock, ms: what a style's drift moves by, longshot/time's now(); none where the renderer
+        //  gives none: a drift then stays still, its `since` being on a clock the UI lacks)
+        #[allow(clippy::cast_precision_loss, reason = "ns of a run, far under 2^52")]
+        let ms = input.now_ns as f64 / 1e6;
+        self.clock_ms = if input.now_ns > 0 { ms } else { 0.0 };
         let clocked = self.step_clock(input.dt);
         let before = (self.hover, self.focus, self.press, self.window_focus, self.serial);
         if !input.has(flag::MENU_OPEN) || (hosted.is_some() && input.has(flag::HOSTED)) {

@@ -54,6 +54,8 @@ struct Node {
 pub struct Shadow {
     nodes: HashMap<u32, Node>,
     styles: HashSet<u32>,
+    /// The batch being committed's numbers (`commit_with`), its draw ops' bulk commands'.
+    blob: Vec<f32>,
 }
 
 type R<T = ()> = Result<T, String>;
@@ -108,6 +110,33 @@ impl Shadow {
     /// A batch (its JSON) applied whole with the mod's grants now: the changes to tell the UI thread, or why it was
     /// refused (nothing changed). `src` checks an Image's path.
     pub fn commit(&mut self, batch: &Value, grants: Grants, src: &dyn Fn(&str) -> R) -> Result<Vec<Change>, Refused> {
+        self.commit_with(batch, &[], grants, src)
+    }
+
+    /// [`Self::commit`] with the batch's numbers (`blob`, little-endian f32s: the script's typed arrays, one copy)
+    /// its draw ops' bulk commands draw from.
+    pub fn commit_with(
+        &mut self,
+        batch: &Value,
+        blob: &[u8],
+        grants: Grants,
+        src: &dyn Fn(&str) -> R,
+    ) -> Result<Vec<Change>, Refused> {
+        self.blob.clear();
+        // (a number the script could not draw (NaN, past the canvas's range) made 0 or the range's end: data such as
+        //  a frame time may hold one, and one should not refuse the mod's whole tree)
+        #[allow(clippy::cast_possible_truncation)]
+        let lim = crate::canvas::DRAW_COORD as f32;
+        self.blob.extend(blob.as_chunks::<4>().0.iter().map(|b| {
+            let v = f32::from_le_bytes(*b);
+            if v.is_nan() { 0.0 } else { v.clamp(-lim, lim) }
+        }));
+        let out = self.commit_ops(batch, grants, src);
+        self.blob.clear();
+        out
+    }
+
+    fn commit_ops(&mut self, batch: &Value, grants: Grants, src: &dyn Fn(&str) -> R) -> Result<Vec<Change>, Refused> {
         let list = ops::parse(batch)?;
         let styles = self.styles.clone();
         let mut j = Journal::default();
@@ -399,11 +428,12 @@ impl Shadow {
                 }
                 out.push(Change::Lifetime(id, secs));
             }
-            Op::Draw(id, cmds) => {
+            Op::Draw(id, cmds, at) => {
                 if self.get(id)?.kind != Kind::Canvas {
                     return Err(format!("node {id} is no Canvas"));
                 }
-                let list = Arc::new(canvas::parse(cmds)?);
+                let blob = self.blob.get(at..).unwrap_or(&[]);
+                let list = Arc::new(canvas::parse_with(cmds, blob)?);
                 for s in list.images() {
                     src(s).map_err(|e| format!("an image's src: {e}"))?;
                 }

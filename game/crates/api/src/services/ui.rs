@@ -238,12 +238,12 @@ impl Services {
 
     /// A batch (JSON text) for mod `id`: `Ok(true)` kept and sent to the UI thread, `Ok(false)` refused (a fault, as
     /// the old channel's).
-    pub fn ui_commit(&self, cx: &mut CallCx<'_>, text: &str) -> ApiResult<bool> {
+    pub fn ui_commit(&self, cx: &mut CallCx<'_>, text: &str, blob: &[u8]) -> ApiResult<bool> {
         let main = cx.main()?;
         let id = cx.mod_id.clone();
         self.ui_made(main, &id)?;
         let grants = self.ui_grants(&id);
-        match self.ui_commit_text(&id, grants, text, &mut |a| self.ui_is_action(cx, &id, a)) {
+        match self.ui_commit_text(&id, grants, text, blob, &mut |a| self.ui_is_action(cx, &id, a)) {
             Ok(()) => Ok(true),
             Err(why) => {
                 cx.host.fault("longshot/ui commit", &why);
@@ -260,7 +260,7 @@ impl Services {
         }
         self.ui_made(main, id).map_err(|e| e.to_string())?;
         let grants = Grants { hud: false, window: false, settings: true, world: false };
-        self.ui_commit_text(id, grants, text, &mut |_| false)
+        self.ui_commit_text(id, grants, text, &[], &mut |_| false)
     }
 
     /// An engine tree's events since they were last taken (UI's, at the frame's start).
@@ -275,8 +275,12 @@ impl Services {
         id: &ModId,
         grants: Grants,
         text: &str,
+        blob: &[u8],
         action: &mut dyn FnMut(&str) -> bool,
     ) -> Result<(), String> {
+        if blob.len() > game_ui::caps::BATCH_BYTES * 4 || !blob.len().is_multiple_of(4) {
+            return Err(format!("a batch's numbers are f32s, at most {} bytes", game_ui::caps::BATCH_BYTES * 4));
+        }
         if text.len() > game_ui::caps::BATCH_BYTES {
             return Err(format!("a batch is at most {} bytes of JSON", game_ui::caps::BATCH_BYTES));
         }
@@ -300,7 +304,7 @@ impl Services {
             let Some(u) = g.mods.get_mut(id) else { return Err("the mod has no UI".into()) };
             let mut hud = u.hud.clone();
             mounts_read(&mut batch, &mut hud);
-            let c = u.shadow.commit(&batch, grants, &|s| images::ui_src_ok(s)).map_err(|e| e.to_string())?;
+            let c = u.shadow.commit_with(&batch, blob, grants, &|s| images::ui_src_ok(s)).map_err(|e| e.to_string())?;
             u.ops = u.ops.saturating_add(batch.as_array().map_or(0, |a| a.len() as u64));
             for ch in &c {
                 match ch {

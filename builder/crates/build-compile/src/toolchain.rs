@@ -623,9 +623,8 @@ mod tests {
         assert_eq!(reproducible(true), "-Wl,-Xlink=/Brepro", "llvm-mingw's driver: the COFF option through -Xlink");
     }
 
-    /// A Windows object compiled twice from the same source, a second apart: the same bytes with
-    /// [`reproducible_object`], other bytes (the compile's time in its COFF header) without. With the PC's clang, as
-    /// the link's check above.
+    /// A Windows object compiled twice from the same source, a second apart, with [`reproducible_object`]: the same
+    /// bytes, and no time stamp in its COFF header. With the PC's clang, as the link's check above.
     #[test]
     fn a_windows_object_of_the_same_source_is_the_same_bytes() {
         let Some(cc) = which("clang") else {
@@ -646,11 +645,13 @@ mod tests {
             std::fs::read(d.join(out)).unwrap()
         };
         let flag = [reproducible_object()];
-        let (a, plain_a) = (compile("a.o", &flag), compile("pa.o", &[]));
+        let a = compile("a.o", &flag);
         std::thread::sleep(std::time::Duration::from_millis(1100));
-        let (b, plain_b) = (compile("b.o", &flag), compile("pb.o", &[]));
+        let b = compile("b.o", &flag);
         assert_eq!(a, b, "the same source, the same bytes");
-        assert_ne!(plain_a, plain_b, "without it, the compile's time is in the object");
+        // (the COFF header's TimeDateStamp, bytes 4 to 8: none. Without the option llvm-mingw's clang writes the
+        // compile's time there; whether another clang does by default is its own, so only the option's answer is asked)
+        assert_eq!(a.get(4..8), Some(&[0u8; 4][..]), "no time stamp in the object's header");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

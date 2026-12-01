@@ -291,8 +291,24 @@ def toolchain(cache, target):
     return os.path.join(prefix, "bin")
 
 
-def locked_crates(lock):
-    """[(name, version, sha256)] of Cargo.lock's crates.io packages (the build's dependencies; the crate itself has none)"""
+# (the hosts a Cargo.lock may take a git dependency from, pinned to a full commit: tests/test_cargo_lock_sources.py)
+GIT_HOSTS = ("github.com", "git.magicbean.dev")
+GIT_SOURCE = re.compile(r"^git\+https://(?P<host>[^/?#]+)/(?P<path>[^?#]+)\?rev=(?P<rev>[0-9a-f]{40})#(?P<commit>[0-9a-f]{40})$")
+
+
+def git_source(source):
+    """(url, commit) of a Cargo.lock git source pinned by `rev = "<full commit>"` on an allowlisted host, else None
+    (a tag, a branch, a short hash or another host)"""
+    m = GIT_SOURCE.match(source or "")
+    if not m or m.group("rev") != m.group("commit") or m.group("host") not in GIT_HOSTS:
+        return None
+    return "https://%s/%s" % (m.group("host"), m.group("path")), m.group("rev")
+
+
+def locked_crates(lock, git=None):
+    """[(name, version, sha256)] of Cargo.lock's crates.io packages (the build's dependencies; the crate itself has
+    none). Its git packages are put in git, [(name, version, url, commit)], when given; refused otherwise, and always
+    when not pinned to a full commit on an allowlisted host"""
     out = []
     for block in lock.split("[[package]]")[1:]:
         f = dict(re.findall(r'^(name|version|source|checksum) = "([^"]*)"', block, re.M))
@@ -301,16 +317,94 @@ def locked_crates(lock):
                 fail("Cargo.lock's %s %s has no checksum" % (f.get("name"), f.get("version")))
             out.append((f["name"], f["version"], f["checksum"]))
         elif "source" in f:
-            fail("Cargo.lock's %s comes from %s, not crates.io" % (f.get("name"), f["source"]))
+            pinned = git_source(f["source"])
+            if pinned is None or git is None:
+                fail("Cargo.lock's %s comes from %s: a release vendors crates.io's crates, and git ones pinned by "
+                     "`rev = \"<full commit>\"` from %s only" % (f.get("name"), f["source"], " or ".join(GIT_HOSTS)))
+            git.append((f["name"], f["version"]) + pinned)
     return out
 
 
-def vendor_crates(cache, into, lock=None):
+def patch_section(manifest_text, url):
+    """The [patch."<url>"] table of a Cargo.toml's text, as it is (its header and lines), or \"\" """
+    m = re.search(r'^\[patch\."%s"\]\n(?:(?!\[).*\n?)*' % re.escape(url), manifest_text, re.M)
+    return m.group(0) if m else ""
+
+
+def vendor_git(cache, into, packages, manifest, bin_dir):
+    """Cargo.lock's git packages ([(name, version, url, commit)]) as a cargo directory source in into/: cargo vendor's
+    (each manifest normalized as a published one's), made once per commit and kept in cache (the commit pins every
+    byte), from a manifest of their own that takes the workspace's [patch] of their repository. The source entries
+    for a cargo config: [(lock's source, url, commit)]"""
+    entries = []
+    with open(manifest, encoding="utf-8") as f:
+        root_toml = f.read()
+    by_repo = {}
+    for name, version, url, commit in packages:
+        by_repo.setdefault((url, commit), []).append((name, version))
+    exe = ".exe" if os.name == "nt" else ""
+    for (url, commit), pkgs in sorted(by_repo.items()):
+        key = hashlib.sha256(("%s\0%s\0%s\0%s" % (url, commit, sorted(pkgs), patch_section(root_toml, url)))
+                             .encode()).hexdigest()[:16]
+        kept = os.path.join(cache, "git-vendor", key)
+        if not os.path.isfile(os.path.join(kept, ".done")):
+            work = kept + ".part"
+            shutil.rmtree(work, ignore_errors=True)
+            os.makedirs(os.path.join(work, "p", "src"))
+            with open(os.path.join(work, "p", "src", "lib.rs"), "w", encoding="utf-8") as f:
+                f.write("")
+            deps = "".join('%s = { git = "%s", rev = "%s" }\n' % (n, url, commit) for n, _ in sorted(set(pkgs)))
+            # (the workspace's lock, so the manifest resolves as the workspace does: cargo keeps its entries that apply)
+            lock = os.path.join(os.path.dirname(manifest), "Cargo.lock")
+            if os.path.isfile(lock):
+                shutil.copyfile(lock, os.path.join(work, "p", "Cargo.lock"))
+            with open(os.path.join(work, "p", "Cargo.toml"), "w", encoding="utf-8") as f:
+                f.write('[package]\nname = "git-vendor"\nversion = "0.0.0"\nedition = "2021"\n\n[dependencies]\n%s\n%s'
+                        % (deps, patch_section(root_toml, url)))
+            print("vendoring %s at %s: %s" % (url, commit[:12], ", ".join(n for n, _ in pkgs)), flush=True)
+            # (git, which fetches, and libgit2, which checks the whole repository out, told core.longpaths: a Windows
+            # host passes MAX_PATH on oxc's test snapshots otherwise; from_source/cargo.rs long_git_paths does the same)
+            git_home = os.path.join(cache, "git-vendor-home", "git-home")
+            os.makedirs(git_home, exist_ok=True)
+            with open(os.path.join(git_home, ".gitconfig"), "w", encoding="utf-8") as f:
+                f.write("[core]\n\tlongpaths = true\n")
+            env = dict(os.environ, CARGO_HOME=os.path.join(cache, "git-vendor-home"), HOME=git_home,
+                       CARGO_NET_GIT_FETCH_WITH_CLI="true", GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.longpaths",
+                       GIT_CONFIG_VALUE_0="true")
+            for k in ("RUSTUP_TOOLCHAIN", "CARGO_TARGET_DIR"):
+                env.pop(k, None)
+            out = os.path.join(work, "v")
+            if subprocess.run([os.path.join(bin_dir, "cargo" + exe), "vendor", "--quiet", out],
+                              cwd=os.path.join(work, "p"), env=env).returncode:
+                fail("cargo vendor of %s at %s failed" % (url, commit))
+            os.makedirs(os.path.join(work, "keep"))
+            for name, version in pkgs:
+                d = os.path.join(out, name)
+                with open(os.path.join(d, "Cargo.toml"), encoding="utf-8") as f:
+                    got = re.search(r'^version = "([^"]*)"', f.read(), re.M)
+                if not got or got.group(1) != version:
+                    fail("%s from %s at %s is version %s, Cargo.lock says %s"
+                         % (name, url, commit[:12], got and got.group(1), version))
+                shutil.copytree(d, os.path.join(work, "keep", "%s-%s" % (name, version)))
+            shutil.rmtree(kept, ignore_errors=True)
+            os.replace(os.path.join(work, "keep"), kept)
+            shutil.rmtree(work, ignore_errors=True)
+            with open(os.path.join(kept, ".done"), "w", encoding="utf-8") as f:
+                f.write("%s %s\n" % (url, commit))
+        for d in sorted(os.listdir(kept)):
+            if d != ".done":
+                shutil.copytree(os.path.join(kept, d), os.path.join(into, d))
+        entries.append(("git+%s?rev=%s" % (url, commit), url, commit))
+    return entries
+
+
+def vendor_crates(cache, into, lock=None, git=None):
     """Cargo.lock's crates (third_party/renhdrum's, or lock), each downloaded once into cache and checked by its SHA-256,
     unpacked into into/ as a cargo directory source (the .cargo-checksum.json cargo asks for, with the package's checksum,
-    which --locked compares)"""
+    which --locked compares). Its git packages, pinned by commit, are put in git ([(name, version, url, commit)]) for
+    vendor_git when given, else refused"""
     with open(lock or os.path.join(SRC, "Cargo.lock"), encoding="utf-8") as f:
-        crates = locked_crates(f.read())
+        crates = locked_crates(f.read(), git)
     os.makedirs(into)
     for name, version, want in crates:
         archive = os.path.join(cache, "crates", "%s-%s.crate" % (name, version))

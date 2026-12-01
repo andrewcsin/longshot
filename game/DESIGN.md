@@ -101,8 +101,10 @@ implements, so `api` does not depend on the interpreter. A system mod depends on
 
 - `oxc_formatter` and `oxc_formatter_core` (`mod-format`): oxc's formatter, oxfmt's engine, so the builder's `mod format`
   needs no Node. oxc does not
-  publish it, so it comes from oxc's repository at `crates_v0.157.0`, the compiler's release, and the oxc crates both
-  use are patched to that tag (`[patch.crates-io]`): one copy, the same source as crates.io's 0.157.0.
+  publish it, so it comes from oxc's repository at the commit of `crates_v0.157.0`, the compiler's release (`rev`,
+  never a tag), and the oxc crates it shares with the compiler are crates.io's (`[patch."https://github.com/oxc-project/oxc"]`):
+  one copy of each. A release vendors it from that commit (`scripts/renhdrum.py` `vendor_git`), so no build checks
+  oxc's repository out (its deep paths pass Windows' MAX_PATH).
 - `miniz_oxide` (`content`): inflate for mods' zip packages and PNGs, pure Rust.
 - `lewton` (`longshot-game`): the mods' Ogg Vorbis sounds, decoded whole and streamed a packet at a time, in place of
   a C decoder: pure, safe Rust, no C to vendor.

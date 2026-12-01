@@ -120,5 +120,20 @@ class Build(unittest.TestCase):
         self.assertNotIn("--cfg=pc", flags)
 
 
+
+class CargoConfig(unittest.TestCase):
+    """offline_cargo_home's config: crates.io and each pinned git source replaced by the one directory of vendored crates,
+    so cargo checks nothing out"""
+
+    def test_each_source_is_the_directory(self):
+        c = "f799f174b5db10f1fa9e136594e53de82d4f4f83"
+        text = lb.cargo_config("/w/crates", [("git+https://github.com/oxc-project/oxc?rev=" + c,
+                                              "https://github.com/oxc-project/oxc", c)])
+        self.assertIn('[source.crates-io]\nreplace-with = "pinned"', text)
+        self.assertIn('[source.pinned]\ndirectory = "/w/crates"', text)
+        self.assertIn('[source."git+https://github.com/oxc-project/oxc?rev=%s"]\ngit = "https://github.com/oxc-project/oxc"'
+                      '\nrev = "%s"\nreplace-with = "pinned"' % (c, c), text)
+        self.assertEqual(lb.cargo_config("C:\\w\\crates", []).count("C:/w/crates"), 1)
+
 if __name__ == "__main__":
     unittest.main()

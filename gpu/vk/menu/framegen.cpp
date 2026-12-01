@@ -82,8 +82,11 @@ unsigned framegen_status_bits() {
     const int start = framegen_restart_start.load(std::memory_order_relaxed);
     return (dlssg_active() ? LS_FG_STREAMLINE : 0u) | (dlssg_restart_needed() ? LS_FG_STREAMLINE_RESTART : 0u) |
            (dlssg_upscaler_keeps_out() ? LS_FG_UPSCALER_KEEPS_OUT : 0u) |
-           (start >= 0 && framegen_restart_now(opts.framegen) != start ? LS_FG_WAITS_RESTART : 0u);
+           (start >= 0 && framegen_restart_now(opts.framegen) != start ? LS_FG_WAITS_RESTART : 0u) |
+           (dlssg_through_restart() ? LS_FG_THROUGH_RESTART : 0u);
 }
+
+unsigned framegen_through_row() { return (unsigned)dlssg_through_row(); }
 
 // (#2434: the locks above, by their keys, for the capabilities' locked list apart from the rows)
 MENU_LOCK(lock_frame_generation_multiplier, "frame_generation_multiplier")

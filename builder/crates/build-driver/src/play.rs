@@ -1729,6 +1729,36 @@ mod tests {
     }
 
     #[test]
+    fn restart_now_starts_the_game_again_without_a_build_as_often_as_asked() {
+        // (main's #2884, Windows' Restart now when the builder started the game: here the game asks over its channel on
+        // every platform, host/hos_close.c. Started again with the same arguments and the profile, never built, never
+        // counted against MAX_RESTARTS)
+        let d = scratch("play-restart-now");
+        let prof = d.join(PROFILE);
+        std::fs::create_dir_all(&prof).unwrap();
+        std::fs::write(d.join("g.nup"), b"nup").unwrap();
+        let p = Profile::new(d.join("g.nup"));
+        p.write(&prof).unwrap();
+        let args = vec!["--fullscreen".to_string()];
+        let mut h = fake(&[]);
+        play(&d, &prof, &p, "b1", &args, &no_prepare, &mut h, &mut |_, _| {});
+        let mut asks = vec![(0, Restart::Start); MAX_RESTARTS as usize + 2];
+        asks.push((5, Restart::No));
+        let mut h = fake(&asks);
+        let r = play(&d, &prof, &p, "b1", &args, &no_prepare, &mut h, &mut |_, _| {});
+        assert_eq!((r, h.starts.len(), h.updates.len()), (Played::Exited(5), MAX_RESTARTS as usize + 3, 0));
+        assert!(h.starts.iter().all(|(a, pr)| *a == args && *pr == prof) && !h.too_many);
+        // (a build asked, then Restart now: built once, as asked)
+        let mut h = fake(&[(0, Restart::Build), (0, Restart::Start), (0, Restart::No)]);
+        let r = play(&d, &prof, &p, "b1", &args, &no_prepare, &mut h, &mut |_, _| {});
+        assert_eq!(
+            (r, h.starts.len(), h.updates.as_slice()),
+            (Played::Exited(0), 3, &[RebuildReason::GameRequested][..])
+        );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn play_updates_only_when_needed_and_builds_again_when_the_game_asks() {
         let d = scratch("play-loop");
         let prof = d.join(PROFILE);

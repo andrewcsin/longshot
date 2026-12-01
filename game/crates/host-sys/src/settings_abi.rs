@@ -5,7 +5,7 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0xbd8746774377b015;
+pub const LAYOUT: u64 = 0x3e80571d29121b98;
 /// The bytes of a device's id field, its NUL included.
 pub const ID_BYTES: usize = 512;
 
@@ -92,6 +92,7 @@ pub struct LsSettings {
     pub frame_generation_multiplier: i32,
     pub frame_generation_target: i32,
     pub frame_generation_by: i32,
+    pub dlss_fg_through: i32,
     pub frame_rate_cap: i32,
     pub nvidia_reflex: i32,
     pub amd_anti_lag_2: i32,
@@ -155,6 +156,7 @@ pub struct LsSettings {
     pub pad_speaker_path: i32,
     pub mouse_decay_pct: i32,
     pub mouse_min_decay_pct: i32,
+    pub ocb_preload: i32,
     pub mirror_heat_cap_kb: i32,
     pub mirror_hot_mb: i32,
     pub mirror_small_pct: i32,
@@ -168,6 +170,7 @@ pub struct LsSettings {
     pub retire_seconds: i32,
     pub sparse_spare_mb: i32,
     pub target_pool_mb: i32,
+    pub target_pool_hold: i32,
     pub target_reuse_memory: i32,
     pub texture_ahead_us: i32,
     pub upload_budget_us: i32,
@@ -281,7 +284,7 @@ pub struct LsSettings {
 }
 
 /// Each setting the snapshot holds: (its key, its codec, its readers, restart).
-pub const SETTINGS: [(&str, &str, &[&str], bool); 255] = [
+pub const SETTINGS: [(&str, &str, &[&str], bool); 258] = [
     ("output_device", "device", &["host"], false),
     ("audio_output", "int", &["host"], true),
     ("microphone", "mic", &["host"], false),
@@ -353,6 +356,7 @@ pub const SETTINGS: [(&str, &str, &[&str], bool); 255] = [
     ("frame_generation_multiplier", "int", &["renderer"], false),
     ("frame_generation_target", "int", &["renderer"], false),
     ("frame_generation_by", "int", &["renderer"], false),
+    ("dlss_fg_through", "int", &["renderer"], false),
     ("frame_rate_cap", "int", &["renderer", "host"], false),
     ("nvidia_reflex", "int", &["renderer"], false),
     ("amd_anti-lag_2", "int", &["renderer"], false),
@@ -414,6 +418,7 @@ pub const SETTINGS: [(&str, &str, &[&str], bool); 255] = [
     ("pad_speaker_path", "int", &["host"], false),
     ("mouse_decay_pct", "int", &["host"], true),
     ("mouse_min_decay_pct", "int", &["host"], true),
+    ("ocb_preload", "int", &["host"], true),
     ("mirror_heat_cap_kb", "int", &["renderer"], true),
     ("mirror_hot_mb", "int", &["renderer"], true),
     ("mirror_small_pct", "int", &["renderer"], true),
@@ -427,6 +432,7 @@ pub const SETTINGS: [(&str, &str, &[&str], bool); 255] = [
     ("retire_seconds", "int", &["renderer"], true),
     ("sparse_spare_mb", "int", &["renderer"], true),
     ("target_pool_mb", "int", &["renderer"], true),
+    ("target_pool_hold", "int", &["renderer"], true),
     ("target_reuse_memory", "int", &["renderer"], true),
     ("texture_ahead_us", "int", &["renderer"], true),
     ("upload_budget_us", "int", &["renderer"], true),
@@ -622,6 +628,7 @@ impl LsSettings {
             frame_generation_multiplier: 0,
             frame_generation_target: 0,
             frame_generation_by: 0,
+            dlss_fg_through: 0,
             frame_rate_cap: 0,
             nvidia_reflex: 0,
             amd_anti_lag_2: 0,
@@ -685,6 +692,7 @@ impl LsSettings {
             pad_speaker_path: 0,
             mouse_decay_pct: 0,
             mouse_min_decay_pct: 0,
+            ocb_preload: 0,
             mirror_heat_cap_kb: 0,
             mirror_hot_mb: 0,
             mirror_small_pct: 0,
@@ -698,6 +706,7 @@ impl LsSettings {
             retire_seconds: 0,
             sparse_spare_mb: 0,
             target_pool_mb: 0,
+            target_pool_hold: 0,
             target_reuse_memory: 0,
             texture_ahead_us: 0,
             upload_budget_us: 0,
@@ -886,6 +895,7 @@ impl LsSettings {
             "frame_generation_multiplier" => self.frame_generation_multiplier = v,
             "frame_generation_target" => self.frame_generation_target = v,
             "frame_generation_by" => self.frame_generation_by = v,
+            "dlss_fg_through" => self.dlss_fg_through = v,
             "frame_rate_cap" => self.frame_rate_cap = v,
             "nvidia_reflex" => self.nvidia_reflex = v,
             "amd_anti-lag_2" => self.amd_anti_lag_2 = v,
@@ -946,6 +956,7 @@ impl LsSettings {
             "pad_speaker_path" => self.pad_speaker_path = v,
             "mouse_decay_pct" => self.mouse_decay_pct = v,
             "mouse_min_decay_pct" => self.mouse_min_decay_pct = v,
+            "ocb_preload" => self.ocb_preload = v,
             "mirror_heat_cap_kb" => self.mirror_heat_cap_kb = v,
             "mirror_hot_mb" => self.mirror_hot_mb = v,
             "mirror_small_pct" => self.mirror_small_pct = v,
@@ -959,6 +970,7 @@ impl LsSettings {
             "retire_seconds" => self.retire_seconds = v,
             "sparse_spare_mb" => self.sparse_spare_mb = v,
             "target_pool_mb" => self.target_pool_mb = v,
+            "target_pool_hold" => self.target_pool_hold = v,
             "target_reuse_memory" => self.target_reuse_memory = v,
             "texture_ahead_us" => self.texture_ahead_us = v,
             "upload_budget_us" => self.upload_budget_us = v,
@@ -1149,6 +1161,7 @@ impl LsSettings {
             "frame_generation_multiplier" => self.frame_generation_multiplier,
             "frame_generation_target" => self.frame_generation_target,
             "frame_generation_by" => self.frame_generation_by,
+            "dlss_fg_through" => self.dlss_fg_through,
             "frame_rate_cap" => self.frame_rate_cap,
             "nvidia_reflex" => self.nvidia_reflex,
             "amd_anti-lag_2" => self.amd_anti_lag_2,
@@ -1209,6 +1222,7 @@ impl LsSettings {
             "pad_speaker_path" => self.pad_speaker_path,
             "mouse_decay_pct" => self.mouse_decay_pct,
             "mouse_min_decay_pct" => self.mouse_min_decay_pct,
+            "ocb_preload" => self.ocb_preload,
             "mirror_heat_cap_kb" => self.mirror_heat_cap_kb,
             "mirror_hot_mb" => self.mirror_hot_mb,
             "mirror_small_pct" => self.mirror_small_pct,
@@ -1222,6 +1236,7 @@ impl LsSettings {
             "retire_seconds" => self.retire_seconds,
             "sparse_spare_mb" => self.sparse_spare_mb,
             "target_pool_mb" => self.target_pool_mb,
+            "target_pool_hold" => self.target_pool_hold,
             "target_reuse_memory" => self.target_reuse_memory,
             "texture_ahead_us" => self.texture_ahead_us,
             "upload_budget_us" => self.upload_budget_us,

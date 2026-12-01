@@ -111,7 +111,7 @@ class TargetImagePoolTests(unittest.TestCase):
         held = block(self.tex, "bool pool_held(uint64_t key)")
         self.assertIn("if (!pool_hold_on()) return false;", held)
         hold = block(self.tex, "uint64_t pool_hold_window()")
-        self.assertIn('target_pool::hold_window(getenv("RX_VK_TARGET_POOL_HOLD"))', hold)   # (unset: on at 128 presents; 0 off)
+        self.assertIn('target_pool::hold_window(setting_number(settings_start().target_pool_hold, 1).c_str())', hold)   # (unset: on at 128 presents; 0 off)
         take = block(self.tex, "bool pool_take(uint64_t key, VkImage& image")
         self.assertIn("if (pool_hold_on()) pool_demand[key].asked(frame_no, pool_hold_window());", take)
         destroy = block(self.tex, "void pool_destroy(Pooled& p)")

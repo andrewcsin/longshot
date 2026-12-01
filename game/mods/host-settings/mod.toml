@@ -121,3 +121,16 @@ store = "options"
 presetExempt = true
 abi = ["host"]
 restart = true
+
+[[settings]]
+id = "ocb_preload"
+switch = "HOS_OCB_PRELOAD"
+type = "toggle"
+default = false
+label = "Preload neighbouring maps"
+help = "On: the game's preload of the neighbouring map Link heads towards during play, held 2 s against a flickering choice, as before. Off (the default): no neighbour preloaded during play; an area loads when it is entered, behind its fade, and the maps the game read, unpacked and wrote during play are not copied for the renderer nor take the game's cores. Applies after a restart."
+hidden = true
+store = "options"
+presetExempt = true
+abi = ["host"]
+restart = true

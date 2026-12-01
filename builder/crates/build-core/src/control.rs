@@ -441,8 +441,17 @@ mod pipe_tests {
         )
         .unwrap();
         let w = wide(&name);
-        // SAFETY: a live name; waits for the builder's instance.
-        assert!((0..100).any(|_| unsafe { WaitNamedPipeW(w.as_ptr(), 50) } != 0), "the builder's instance");
+        // (Windows' WaitNamedPipeW returns at once while no instance has the name: the serving thread may not have made
+        // it yet, so each try that finds none waits before the next)
+        let up = || {
+            // SAFETY: a live name; waits for the builder's instance.
+            let there = unsafe { WaitNamedPipeW(w.as_ptr(), 50) } != 0;
+            if !there {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            there
+        };
+        assert!((0..100).any(|_| up()), "the builder's instance");
         // SAFETY: plain calls with live arguments; a handle made is closed.
         let squat = unsafe {
             CreateNamedPipeW(

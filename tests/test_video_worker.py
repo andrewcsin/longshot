@@ -7,7 +7,8 @@ that produces NV12 pictures. It checks that:
 - a submission is decoded by the worker and published in the queue;
 - a decoder that produces more pictures than the ring holds never overruns the ring;
 - the end submission marks the last picture and leaves the decoder at EOS;
-- stopping the worker joins it, and a later submission starts a new one;
+- a Flush with decoded and pending work joins the worker, clears both, and a later submission starts a new worker
+  whose picture is not the pre-flush one;
 - if CreateThread fails, worker_start leaves the decoder on the synchronous path.
 
 python -I -B tests/test_video_worker.py [--cxx clang++]
@@ -123,6 +124,12 @@ static DWORD WaitForSingleObject(void *h, DWORD) {
 static void CloseHandle(void *) {}
 
 @TYPES@
+typedef struct { uint64_t x[32]; } Ctx;
+#define ARG(n) (c->x[n])
+#define RET(v) (c->x[0] = (uint64_t)(v))
+static Dec *flush_dec;
+static Dec *host_of(uint64_t obj, uint32_t magic) { (void)obj; (void)magic; return flush_dec; }
+static void movie_report(Dec *d) { (void)d; }
 static void picture_free(Picture *p);
 static void pending_free(Dec *d);
 
@@ -204,18 +211,48 @@ int main(void) {
     free_queue(d);
     delete d;
 
+    /* A flush with decoded work and a queued submission clears both, joins the worker, and leaves the next
+       submission to a new worker with a picture that is not the pre-flush one. */
     d = new Dec();
+    d->ctx = (AVCodecContext *)1;
     d->mf = (void *)1;
     d->av1 = &fake_av1;
     fake_pictures = 1;
     push_pending(d, 0, 0);
     worker_start(d);
-    CHECK(wait_for(d, &d->qn, 1) == 0, "the first worker decodes");
-    worker_stop(d);
+    CHECK(wait_for(d, &d->qn, 1) == 0, "the first worker decodes before the flush");
+    CHECK(d->qn == 1, "the pre-flush picture is queued");
     push_pending(d, 1, 0);
+    flush_dec = d;
+    Ctx flush_ctx = {0};
+    dec_flush(&flush_ctx, "test");
+    CHECK(d->qn == 0, "Flush clears the decoded queue");
+    CHECK(d->phead == NULL, "Flush clears the pending submissions");
+    CHECK(!d->worker_on, "Flush joins the worker");
+    CHECK(d->stopped, "Flush marks the decoder stopped");
+    push_pending(d, 99, 0);
     worker_start(d);
-    CHECK(wait_for(d, &d->qn, 1) == 0, "a submission after stop starts a new worker");
+    CHECK(wait_for(d, &d->qn, 1) == 0, "a submission after Flush starts a new worker");
+    CHECK(d->queue[d->qhead].pts == 99,
+          "the restarted worker's picture is the new submission, not the pre-flush one");
     worker_stop(d);
+    free_queue(d);
+    delete d;
+
+    /* The same flush path with work still waiting in the submission list and no worker running. */
+    d = new Dec();
+    d->ctx = (AVCodecContext *)1;
+    d->mf = (void *)1;
+    d->av1 = &fake_av1;
+    fake_pictures = 1;
+    push_pending(d, 40, 0);
+    push_pending(d, 41, 0);
+    CHECK(d->phead != NULL && d->qn == 0, "the pending-only flush has queued work");
+    flush_dec = d;
+    Ctx pending_flush_ctx = {0};
+    dec_flush(&pending_flush_ctx, "test");
+    CHECK(d->phead == NULL, "Flush clears submissions that were never decoded");
+    CHECK(d->qn == 0, "Flush leaves no picture from the pending-only work");
     free_queue(d);
     delete d;
 
@@ -268,7 +305,8 @@ def main():
                       block(src, "static DWORD WINAPI dec_worker_main(LPVOID arg) {"),
                       block(src, "static int worker_enabled(void) {"),
                       block(src, "static void worker_start(Dec *d) {"),
-                      block(src, "static void worker_stop(Dec *d) {")))
+                      block(src, "static void worker_stop(Dec *d) {"),
+                      block(src, "static void dec_flush(Ctx *c, const char *what) {")))
     fixture = HARNESS.replace("@TYPES@", types).replace("@CODE@", code)
     compiler = shutil.which(args.cxx)
     if not compiler:

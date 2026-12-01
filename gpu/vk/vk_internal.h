@@ -770,6 +770,9 @@ struct NvnState;
 const uint64_t* state_ubo_gen(const NvnState& s);
 /// Runtime A/B switch RX_VK_CMD_FAST (read at draw_begin_recording): descriptor update templates, push-constant dedup, pass target serials, and vertex state slice.
 bool cmd_fast_on();
+/// Vertex-input pipeline generation (bumped only on NOP_BIND_VATTR or NOP_BIND_VSTREAM divisor change) and dirty vertex-stream mask (0..14).
+uint64_t state_vinput_gen(const NvnState& s);
+uint16_t state_vb_dirty_take(NvnState& s);
 
 } // namespace mkwvk
 

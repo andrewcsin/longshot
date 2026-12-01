@@ -131,6 +131,7 @@ extern std::atomic<uint32_t> g_table_check_unchecked;
 #include "vk_dlssg.h"        // (dlssg_loaded for temporal scene gating)
 #include "xess_rules.h"      // (xess_rules::env_mode for temporal scene gating)
 #include "draw_overhead_lean.h"   // (RX_VK_DRAW_OVERHEAD_LEAN: inline draw/descriptor/pass lean guards)
+#include "pipe_vb_memo.h"    // (RX_VK_PIPE_VB_FAST: L1 PipeMemo + pipeline-masked sparse vertex buffer binding)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -1765,6 +1766,7 @@ struct Targets {
     uint32_t width = 0, height = 0;
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
     uint64_t rt_serial = ~0ull;
+    uint64_t rt_pipe_sig = 0;
 };
 
 /// (longshot) The colour output types a program is translated for: each target's, by its format (Shader::AttributeType). The draw's,
@@ -1800,6 +1802,9 @@ struct PipeEntry {
     std::atomic<VkPipeline> pipeline{VK_NULL_HANDLE};   // (a fast-linked one first, the worker's full build over it)
     std::atomic<uint8_t> how{0};   // (the census: how play made it, UseCounters::made_how; 0: before play, or not made)
     std::atomic<uint8_t> quick{0};   // (longshot: quick_pipeline's, before the full build: quick_pipe.h's kNone, kMaking, kTried)
+    uint16_t stream_mask = 0;
+    bool zero_used = false;
+    bool vb_mask_set = false;
 };
 std::unordered_map<uint64_t, std::unique_ptr<PipeEntry>> pipelines;   // (the replay thread's)
 // (longshot) Pipelines made ahead of their first draw by the load at a program's create call (vk_programs.cpp), by their keys.
@@ -3529,6 +3534,39 @@ struct PipeFast {
     uint64_t blend[8]{};
 };
 thread_local PipeFast pipe_fast[2];
+TLS_OBJECT(pipe_memo_tls, pipe_vb_memo::State)
+thread_local int pipe_vb_fast_mode = 1;
+thread_local uint64_t pipe_vb_fast_checks = 0, pipe_vb_fast_pipe_hits = 0, pipe_vb_fast_pipe_misses = 0;
+thread_local uint64_t pipe_vb_fast_vb_checks = 0, pipe_vb_fast_mismatches = 0, pipe_vb_fast_last_log = 0;
+
+void pipe_vb_fast_maybe_log_summary() {
+    if (pipe_vb_fast_checks - pipe_vb_fast_last_log < 100000) return;
+    pipe_vb_fast_last_log = pipe_vb_fast_checks;
+    logf("vk: pipe_vb_fast check: %llu draws, %llu pipe hits (%.1f%%), %llu pipe misses, %llu vb checks, %llu mismatches",
+         (unsigned long long)pipe_vb_fast_checks, (unsigned long long)pipe_vb_fast_pipe_hits,
+         100.0 * (double)pipe_vb_fast_pipe_hits / (double)pipe_vb_fast_checks,
+         (unsigned long long)pipe_vb_fast_pipe_misses, (unsigned long long)pipe_vb_fast_vb_checks,
+         (unsigned long long)pipe_vb_fast_mismatches);
+}
+
+int parse_pipe_vb_fast_env() {
+    const char* e = getenv("RX_VK_PIPE_VB_FAST");
+    if (!e || !*e) return 1;
+    if (std::strcmp(e, "check") == 0) return 2;
+    return env_value_off(e) ? 0 : 1;
+}
+
+void pipe_vb_fast_begin_recording() {
+    static const int env = parse_pipe_vb_fast_env();
+    // (HOS_AB=RX_VK_PIPE_VB_FAST=<v>: each recording runs one way whole; bound().reset() clears VB state)
+    const int v = host && host->ab_value ? host->ab_value("RX_VK_PIPE_VB_FAST", env) : env;
+    const int next_mode = std::clamp(v, 0, 2);
+    if (next_mode != pipe_vb_fast_mode) {
+        pipe_vb_fast_mode = next_mode;
+        if (pipe_vb_fast_mode != 0) std::memset(&pipe_memo_tls(), 0, sizeof(pipe_vb_memo::State));
+    }
+    if (pipe_vb_fast_mode != 0) (void)pipe_memo_tls();
+}
 
 static_assert(VK_SHADER_STAGE_VERTEX_BIT == pipe_fast::kVkStageVertexBit &&
               VK_SHADER_STAGE_FRAGMENT_BIT == pipe_fast::kVkStageFragmentBit);
@@ -7341,6 +7379,8 @@ Targets targets(NvnState& s) {
             }
         }
     }
+    at.rt_pipe_sig = pipe_vb_memo::compute_rt_pipe_sig(at.n, (uint32_t)at.samples, at.depth_format, at.depth != nullptr,
+                                                       at.color_format);
     targets_serial = s.rt_serial;
     at.rt_serial = s.rt_serial;
     cached_targets = at;
@@ -7493,6 +7533,10 @@ struct CmdBound {
     VkPipeline pipeline = VK_NULL_HANDLE;
     LastVb vb{};
     bool vb_valid = false;
+    uint16_t vb_bound_mask = 0;
+    uint16_t vb_known_mask = 0;
+    uint64_t vb_stamp = 0;
+    uint64_t vb_reset_seq = 0;
     VertexSet vertex_set;   // (the guest streams bound: a draw with the same ones looks no buffer up)
     IndexBind ib;
     DynState dyn{};
@@ -7508,6 +7552,7 @@ struct CmdBound {
     void reset_keeping_index() {
         dyn_valid = false, desc.valid = false, vb_valid = false, pipeline = VK_NULL_HANDLE;
         push_valid = false, push_layout = VK_NULL_HANDLE, push_stages = 0;
+        vb_bound_mask = 0, vb_known_mask = 0, vb_stamp = 0, vb_reset_seq++;
         vertex_set.on = false;   // (the next draw binds its vertex streams again, as vb_valid above asks)
     }
     /// A new command buffer, or commands recorded by something else that may have bound anything (an upscaler's stand-in):
@@ -8423,6 +8468,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     span_heat_plain_begin_recording();   // (RX_VK_SPAN_HEAT_PLAIN read for the recording; HOS_AB flips between recordings)
     draw_overhead_lean_begin_recording();   // (RX_VK_DRAW_OVERHEAD_LEAN read for the recording; HOS_AB flips between recordings)
     push_words_bulk_begin_recording();   // (RX_VK_PUSH_WORDS_BULK read for the recording; HOS_AB flips between recordings)
+    pipe_vb_fast_begin_recording();    // (RX_VK_PIPE_VB_FAST read for the recording; HOS_AB flips between recordings)
     rec_value = value;
     if ((size_t)slot >= res.size()) res.resize((size_t)slot + 1);
     RecordingRes& r = res[slot];
@@ -11560,7 +11606,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     if (rt_capture_only) return rt_capture_draw(cmd, s, p, d, at);   // (no pipeline, no pass)
     topo = pipeline_topology(p, topo);   // (the mesh fallback's: its mesh program's points, lines or triangles)
-    PipeEntry* pe;
+    PipeEntry* pe = nullptr;
     {
         PROF_HOT(PROF_PIPE);
         if (!p.layout) {
@@ -11568,7 +11614,40 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             ensure_layout(p);
         }
         const int64_t pipes_new = use.on ? use_counters.pipes_new : 0;   // (another file's thread-local: read for the life log only)
-        pe = graphics_pipeline(p, s, at, topo, types);
+        const int pmode = pipe_vb_fast_mode;
+        pipe_vb_memo::PipeMemoKey pmk{};
+        PipeEntry* memo_pe = pmode != 0
+            ? pipe_vb_memo::memo_lookup<PipeEntry>(
+                  pipe_memo_tls(), p, s, at, topo, state_vinput_gen(s),
+                  dev.eds3_blend, dev.eds3_polygon, dev.eds3_clamp, dev.eds3_a2c,
+                  [](const Program& pr, const NvnState& st, int i) { return target_write_mask(pr, st, i); },
+                  pmk)
+            : nullptr;
+        if (pmode == 1 && memo_pe) {
+            FINE_N(FC_PIPE_FAST, 1);
+            pe = memo_pe;
+        } else {
+            pe = graphics_pipeline(p, s, at, topo, types);
+            if (pmode != 0 && pe) {
+                if (!pe->vb_mask_set) {
+                    pipe_vb_memo::compute_vertex_stream_mask(p, s, &pe->stream_mask, &pe->zero_used);
+                    pe->vb_mask_set = true;
+                }
+                if (pmode == 2) {
+                    pipe_vb_fast_checks++;
+                    if (memo_pe) {
+                        pipe_vb_fast_pipe_hits++;
+                        if (memo_pe != pe && pipe_vb_fast_mismatches++ < 20)
+                            logf("vk: pipe_vb_fast pipe mismatch (prog=%016llx memo=%p legacy=%p)",
+                                 (unsigned long long)p.key, (void*)memo_pe, (void*)pe);
+                    } else {
+                        pipe_vb_fast_pipe_misses++;
+                    }
+                    if (d.mesh) pipe_vb_fast_maybe_log_summary();
+                }
+                pipe_vb_memo::memo_store(pipe_memo_tls(), pmk, pe);
+            }
+        }
         if (use.on) use.pipeline(pe->ready.load(std::memory_order_acquire), use_counters.pipes_new != pipes_new);
     }
     if (!pe->ready.load(std::memory_order_acquire)) {
@@ -11993,6 +12072,10 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             // Drop both bind-skip caches; the resolved buffer references themselves are still reusable.
             cb.vb_valid = false;
             cb.vertex_set.on = false;
+            cb.vb_bound_mask = 0;
+            cb.vb_known_mask = 0;
+            cb.vb_stamp = 0;
+            cb.vb_reset_seq++;
         }
     }
     if (!same_desc || pre_recorded) {   // (longshot: after DLAA's commands, its pushes are gone: temporal_pre_bloom)
@@ -12206,6 +12289,31 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // skipped until the submission or the mirror changes. The whole set, already bound on this command buffer, skips
     // the lookup and the bind)
     const int64_t fine_vertex_t0 = g_fine ? prof_now() : 0;
+    if (pipe_vb_fast_mode == 1) {
+        const uint16_t vb_dirty = state_vb_dirty_take(s);
+        const uint64_t vstamp = gpu_bind_stamp();
+        const bool complete_fast = pipe_vb_memo::bind_vertex_streams_fast(
+            cmd, s, vb_dirty, vstamp, pe->stream_mask, pe->zero_used, cb, kept_vb, zero_buffer,
+            [] { return gpu_bind_stamp(); },
+            [](uint64_t addr, uint64_t sz, bool wr) { return gpu_buffer_bind(addr, sz, wr); },
+            [](VkCommandBuffer c, uint32_t first, uint32_t n, const VkBuffer* b, const VkDeviceSize* o,
+               const VkDeviceSize* z, const VkDeviceSize* st) {
+                vkCmdBindVertexBuffers2(c, first, n, b, o, z, st);
+            },
+            [] { FINE_N(FC_VBIND, 1); });
+        if (g_fine) fine_ns[FT_VERTEX] += prof_now() - fine_vertex_t0;
+        if (!complete_fast) occ.drop(kOccVertexInput);
+        goto vb_after_bind;
+    }
+    if (pipe_vb_fast_mode == 2) {
+        const uint16_t vb_dirty = state_vb_dirty_take(s);
+        const uint64_t vstamp = gpu_bind_stamp();
+        pipe_vb_memo::check_vb_shadow_step(
+            pipe_memo_tls().check_vb, s, vb_dirty, vstamp, cb.vb_reset_seq, pe->stream_mask, pe->zero_used,
+            kept_vb, zero_buffer, [] { return gpu_bind_stamp(); },
+            [](uint64_t addr, uint64_t sz, bool wr) { return gpu_buffer_bind(addr, sz, wr); });
+    }
+    {
     uint64_t vaddr[16]{};
     uint64_t vsize[16]{};
     uint32_t vstride_key[16]{};
@@ -12271,6 +12379,21 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     if (g_fine) fine_ns[FT_VERTEX] += prof_now() - fine_vertex_t0;
     if (!vertex_complete) occ.drop(kOccVertexInput);
+    }
+    vb_after_bind:
+    if (pipe_vb_fast_mode == 2) {
+        pipe_vb_fast_vb_checks++;
+        pipe_vb_memo::check_vb_parity(
+            pipe_memo_tls().check_vb, cb, pe->stream_mask, pe->zero_used, p.key, pipe_vb_fast_mismatches,
+            [](uint32_t b, uint64_t pk, VkBuffer fb, VkDeviceSize fo, VkDeviceSize fz, VkDeviceSize fs,
+               VkBuffer lb, VkDeviceSize lo, VkDeviceSize lz, VkDeviceSize ls) {
+                logf("vk: pipe_vb_fast vb mismatch slot %u (prog=%016llx fast=(%p,%llu,%llu,%llu) legacy=(%p,%llu,%llu,%llu))",
+                     b, (unsigned long long)pk, (void*)fb, (unsigned long long)fo, (unsigned long long)fz,
+                     (unsigned long long)fs, (void*)lb, (unsigned long long)lo, (unsigned long long)lz,
+                     (unsigned long long)ls);
+            });
+        pipe_vb_fast_maybe_log_summary();
+    }
     const VkIndexType itype = d.itype == 0 ? VK_INDEX_TYPE_UINT8_EXT : d.itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
     // (quads read their indices on the CPU and draw with 32-bit ones: they need no uint8 index support)
     if (d.indexed && d.itype == 0 && !dev.index_uint8 && d.prim != NVN_DRAW_PRIMITIVE_QUADS) SKIP_HERE();

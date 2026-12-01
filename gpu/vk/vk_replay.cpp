@@ -1404,19 +1404,27 @@ void ensure_upload_begun(Recording& r) {
 
 // ---- NVN state (the draw path's, vk_state.h) ----
 NvnState state;
-std::array<uint64_t, 8> state_ubo_gen_arr{};
+struct StateExtra {
+    std::array<uint64_t, 8> ubo_gen{};
+    uint64_t vinput_gen = 1;
+    uint16_t vb_dirty = 0xFFFFu;
+};
+StateExtra state_extra_main{};
 // (each of the game's queues has one of its own, as the console's channels do: their command buffers are replayed in
 // turns at their event waits (submit_job), and one's draws went on with what another's had set. A queue seen first
 // starts from the state the replay was at, as all of them did before. The queue-less replays (RX_VK_ASYNC=0, the
 // bench) keep the one above.)
 std::unordered_map<uint64_t, NvnState> qstates;
-std::unordered_map<const NvnState*, std::array<uint64_t, 8>> q_ubo_gens;
+std::unordered_map<const NvnState*, StateExtra> q_state_extras;
 NvnState* cur_state = &state;
-uint64_t* cur_ubo_gen = state_ubo_gen_arr.data();
+StateExtra* cur_state_extra = &state_extra_main;
+StateExtra& state_extra_for(const NvnState& s) {
+    if (&s == cur_state) return *cur_state_extra;
+    if (&s == &state) return state_extra_main;
+    return q_state_extras[&s];
+}
 uint64_t* ubo_gen_for(const NvnState& s) {
-    if (&s == cur_state) return cur_ubo_gen;
-    if (&s == &state) return state_ubo_gen_arr.data();
-    return q_ubo_gens[&s].data();
+    return state_extra_for(s).ubo_gen.data();
 }
 /// (longshot) The first query of the oldest occlusion run still open in a queue's state other than except (UINT64_MAX: none)
 uint64_t occ_open_oldest(const NvnState* except) {
@@ -1433,23 +1441,23 @@ void use_queue_state(uint64_t queue) {
     if (queue) {
         auto it = qstates.find(queue);
         if (it == qstates.end()) {
-            std::array<uint64_t, 8> prev_ubo{};
-            std::copy_n(cur_ubo_gen, 8, prev_ubo.begin());
+            const StateExtra prev_extra = *cur_state_extra;
             it = qstates.emplace(queue, *cur_state).first;
-            q_ubo_gens.emplace(&it->second, prev_ubo);
+            q_state_extras.emplace(&it->second, prev_extra);
             occ_state_copied(it->second);   // (longshot: the other queue's open occlusion run is not this one's)
         }
         s = &it->second;
     }
     if (s == cur_state) return;
     cur_state = s;
-    uint64_t* ug = (s == &state) ? state_ubo_gen_arr.data() : q_ubo_gens[s].data();
-    cur_ubo_gen = ug;
+    cur_state_extra = (s == &state) ? &state_extra_main : &q_state_extras[s];
     static uint64_t gen_base = 0;
     gen_base += 1ull << 32;
     s->bind_gen = gen_base, s->rt_serial = gen_base;
     for (int k = 0; k < kNvnStages; k++) s->tex_gen[k] = gen_base, s->ssbo_gen[k] = gen_base;
-    for (int k = 0; k < 8; k++) ug[k] = gen_base;
+    for (int k = 0; k < 8; k++) cur_state_extra->ubo_gen[k] = gen_base;
+    cur_state_extra->vinput_gen = gen_base;
+    cur_state_extra->vb_dirty = 0xFFFFu;
 }
 
 /// payload's copy of a payload shorter than its type, rare: a function of its own, so that the compiler can't merge it with the
@@ -1673,10 +1681,27 @@ uint64_t ub_generation() {
     return ub_gen;
 }
 const uint64_t* state_ubo_gen(const NvnState& s) {
-    if (&s == cur_state) return cur_ubo_gen;
-    if (&s == &state) return state_ubo_gen_arr.data();
-    auto it = q_ubo_gens.find(&s);
-    return it != q_ubo_gens.end() ? it->second.data() : nullptr;
+    if (&s == cur_state) return cur_state_extra->ubo_gen.data();
+    if (&s == &state) return state_extra_main.ubo_gen.data();
+    auto it = q_state_extras.find(&s);
+    return it != q_state_extras.end() ? it->second.ubo_gen.data() : nullptr;
+}
+uint64_t state_vinput_gen(const NvnState& s) {
+    if (&s == cur_state) return cur_state_extra->vinput_gen;
+    if (&s == &state) return state_extra_main.vinput_gen;
+    auto it = q_state_extras.find(&s);
+    return it != q_state_extras.end() ? it->second.vinput_gen : 1;
+}
+uint16_t state_vb_dirty_take(NvnState& s) {
+    StateExtra* ex = (&s == cur_state) ? cur_state_extra : (&s == &state) ? &state_extra_main : nullptr;
+    if (!ex) {
+        auto it = q_state_extras.find(&s);
+        if (it == q_state_extras.end()) return 0xFFFFu;
+        ex = &it->second;
+    }
+    const uint16_t d = ex->vb_dirty;
+    ex->vb_dirty = 0;
+    return d;
 }
 void ub_thread_off() {
     ub_limit = 0;
@@ -2286,19 +2311,43 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         }
         case NOP_BIND_VATTR: {
             const auto v = payload<nvn_p_bind_vattr>(a, avail);
-            std::memset(s.vattr, 0, sizeof s.vattr);
-            for (int i = 0; i < v.n && i < 16; i++) s.vattr[i] = v.st[i];
-            s.nvattr = std::min(v.n, 16);
+            const int new_n = std::min(v.n, 16);
+            uint32_t next[16]{};
+            for (int i = 0; i < new_n; i++) next[i] = v.st[i];
+            if (s.nvattr != new_n || std::memcmp(s.vattr, next, sizeof next) != 0) {
+                std::memcpy(s.vattr, next, sizeof s.vattr);
+                s.nvattr = new_n;
+                state_extra_for(s).vinput_gen++;
+            }
             break;
         }
         case NOP_BIND_VSTREAM: {
             const auto v = payload<nvn_p_bind_vstream>(a, avail);
-            for (int i = 0; i < v.n && i < 16; i++) s.vstream[i] = v.st[i];
+            bool div_changed = false;
+            uint16_t dirty = 0;
+            for (int i = 0; i < v.n && i < 16; i++) {
+                if (s.vstream[i].divisor != v.st[i].divisor) div_changed = true;
+                if (i < 15 && s.vstream[i].stride != v.st[i].stride) dirty |= uint16_t(1u << i);
+                s.vstream[i] = v.st[i];
+            }
+            if (div_changed || dirty) {
+                StateExtra& ex = state_extra_for(s);
+                if (div_changed) ex.vinput_gen++;
+                ex.vb_dirty |= dirty;
+            }
             break;
         }
         case NOP_BIND_VBUF: {
             const auto v = payload<nvn_p_bind_vbuf>(a, avail);
-            for (int i = 0; i < v.n && v.first + i < 16; i++) s.vbuf[v.first + i] = v.r[i];
+            uint16_t dirty = 0;
+            for (int i = 0; i < v.n && v.first + i < 16; i++) {
+                const int slot = v.first + i;
+                if (slot < 0) continue;
+                if (slot < 15 && (s.vbuf[slot].address != v.r[i].address || s.vbuf[slot].size != v.r[i].size))
+                    dirty |= uint16_t(1u << slot);
+                s.vbuf[slot] = v.r[i];
+            }
+            if (dirty) state_extra_for(s).vb_dirty |= dirty;
             break;
         }
         case NOP_BIND_BUFS: {

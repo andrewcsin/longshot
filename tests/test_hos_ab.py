@@ -387,6 +387,10 @@ WIRED = {
     # (read at each recording's start: when on, hot vkCmd* commands encode compact POD packets with exact-size ring reservation;
     # when off, the legacy closure encoder runs; the consumer decodes both packet kinds from the ring regardless)
     "RX_VK_RECORDER_FAST": "gpu/vk/vk_replay.cpp",
+    # (read at each recording's start: when off, draw() resolves pipelines via graphics_pipeline() and full vertex_bind_range;
+    # when on, PipeMemo skips pipeline_key hashing and sparse VB binding skips unused/unchanged streams; bound().reset()
+    # clears VB state at every recording's start)
+    "RX_VK_PIPE_VB_FAST": "gpu/vk/vk_draw.cpp",
     # (read at each recording's start: when off, sampled texture descriptors resolve directly through handle_hits and
     # sampler_for; when on, per-thread 2-way memo skips duplicate lookups only within unchanged registration/destroy/sampler
     # generations)

@@ -142,6 +142,7 @@ namespace rt {
 inline bool on() { return false; }
 template <class P, class S> inline void scene_program_translated(const P&, const S&) {}
 }
+void populate_fast_answers(Program&) {}
 bool env_on(const char*) { return false; }
 #define PROF_EXACT() ((void)0)
 

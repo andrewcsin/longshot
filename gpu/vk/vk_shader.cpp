@@ -481,12 +481,7 @@ Shader::TextureType handle_texture_type(uint32_t handle) {
 
 namespace {
 
-bool handle_is_integer(uint32_t handle) {
-    nvn_tex t;
-    nvn_view v;
-    bool has_view = false;
-    if (!handle || !texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view)) return false;
-    const VkFormat f = vk_format(has_view && v.set_format ? v.format : t.d.format).format;
+bool format_is_integer(VkFormat f) {
     switch (f) {
     case VK_FORMAT_R8_UINT: case VK_FORMAT_R8_SINT: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8_SINT:
     case VK_FORMAT_R8G8B8A8_UINT: case VK_FORMAT_R8G8B8A8_SINT: case VK_FORMAT_R16_UINT: case VK_FORMAT_R16_SINT:
@@ -496,6 +491,24 @@ bool handle_is_integer(uint32_t handle) {
     case VK_FORMAT_A2B10G10R10_UINT_PACK32: case VK_FORMAT_S8_UINT: return true;
     default: return false;
     }
+}
+
+bool handle_is_integer(uint32_t handle) {
+    nvn_tex t;
+    nvn_view v;
+    bool has_view = false;
+    if (!handle || !texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view)) return false;
+    return format_is_integer(vk_format(has_view && v.set_format ? v.format : t.d.format).format);
+}
+
+uint8_t handle_answer_uncached(uint32_t handle) {
+    nvn_tex t;
+    nvn_view v;
+    bool has_view = false;
+    if (!handle || !texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view)) return (uint8_t)Shader::TextureType::Color2D;
+    const Shader::TextureType tt = texture_type(has_view && v.set_target ? v.target : t.d.target);
+    const VkFormat f = vk_format(has_view && v.set_format ? v.format : t.d.format).format;
+    return (uint8_t)((uint8_t)tt | (format_is_integer(f) ? 0x80 : 0));
 }
 
 // (longshot) A compute program's texture variants (seed_compute): translated with nothing bound, every texture question of a compute program
@@ -1058,7 +1071,7 @@ uint8_t texture_answer(uint32_t handle) {
     if (id >= known.size()) known.resize(std::min<size_t>(std::max<size_t>(id + 1, known.size() * 2), 1u << 20));
     Known& k = known[id];
     if (k.set && k.version == version) return k.answer;
-    const uint8_t a = (uint8_t)((uint8_t)handle_texture_type(handle) | (handle_is_integer(handle) ? 0x80 : 0));
+    const uint8_t a = handle_answer_uncached(handle);
     k = {version, a, 1};
     return a;
 }
@@ -1209,8 +1222,148 @@ bool still_valid(const NvnState& s, const Program& p) {
     }
     return true;
 }
+inline uint32_t fast_c2_word(const NvnState& s, uint8_t nvn_stage, uint8_t src, uint8_t slot) {
+    switch (src) {
+    case 1: return (uint32_t)s.tex[nvn_stage][slot];
+    case 2: return (uint32_t)s.samp[nvn_stage][slot];
+    case 3: return (uint32_t)s.img[nvn_stage][slot];
+    default: return 0u;
+    }
+}
+bool fast_still_valid(const NvnState& s, const Program& p) {
+    if (p.fast_answers.empty()) return p.answers.empty() ? true : still_valid(s, p);
+    for (const Program::FastAnswer& fa : p.fast_answers) {
+        uint32_t h;
+        if (fa.c2_only) {
+            h = fast_c2_word(s, fa.nvn_stage, fa.src0, fa.slot0) << fa.shift0;
+            if (fa.has_secondary) h |= fast_c2_word(s, fa.nvn_stage, fa.src1, fa.slot1) << fa.shift1;
+        } else {
+            const Stage& st = p.stages[fa.stage];
+            h = fa.is_image ? descriptor_handle(s, st, st.info.image_descriptors[fa.desc])
+                            : descriptor_handle(s, st, st.info.texture_descriptors[fa.desc]);
+        }
+        if (!h) continue;
+        if (fa.canon_uint_image) {
+            if (0x80 != fa.expected_canon) return false;
+            continue;
+        }
+        uint8_t t = texture_answer(h);
+        if (fa.is_image) {
+            t &= 0x80;
+        } else {
+            if (fa.type_fixed) {
+                const uint8_t dim = t & 0x7f;
+                if (dim != (uint8_t)Shader::TextureType::Color2DRect && dim != (uint8_t)Shader::TextureType::Buffer)
+                    t = (uint8_t)((t & 0x80) | fa.fixed_type);
+            }
+            if (fa.strip_int) t &= 0x7f;
+        }
+        if (t != fa.expected_canon) return false;
+    }
+    return true;
+}
 
 } // namespace
+// (longshot) The stages whose bindings a graphics or mesh program's answers are read from, one bit a stage, when each answer is a handle in c2 of the
+// stage itself (a handle program reads uniform memory, another bank other state): then the pick stands while those stages' textures,
+// samplers and images do (NvnState::tex_gen), whatever else was bound. ~0: not so, the pick stands while nothing at all was bound anew
+uint32_t answer_stage_mask(const Program& p) {
+    uint32_t mask = 0;
+    for (const Program::Answer& a : p.answers) {
+        const Stage& st = p.stages[a.stage];
+        if (st.nvn_stage < 0 || st.nvn_stage == 5 || st.nvn_stage >= kNvnStages) return ~0u;
+        bool c2;
+        if (a.image) {
+            const auto& d = st.info.image_descriptors[a.desc];
+            c2 = d.handle_program == ~0U && d.cbuf_index == 2;
+        } else {
+            const auto& d = st.info.texture_descriptors[a.desc];
+            c2 = d.handle_program == ~0U && d.cbuf_index == 2 && (!d.has_secondary || d.secondary_cbuf_index == 2);
+        }
+        if (!c2) return ~0u;
+        mask |= 1u << st.nvn_stage;
+    }
+    return mask;
+}
+namespace {
+void c2_decode_slot(uint32_t offset, uint8_t& src, uint8_t& slot) {
+    src = 0, slot = 0;
+    if (offset & 7u) return;
+    if (offset >= 0x568u && offset < 0x568u + 8u * 128u) {
+        src = 2, slot = (uint8_t)((offset - 0x568u) >> 3);
+    } else if (offset >= 0x168u && offset < 0x168u + 8u * 128u) {
+        src = 1, slot = (uint8_t)((offset - 0x168u) >> 3);
+    } else if (offset >= 0x120u && offset < 0x120u + 8u * 9u) {
+        src = 3, slot = (uint8_t)((offset - 0x120u) >> 3);
+    } else if (offset >= 0x20u && offset < 0x20u + 8u * 32u) {
+        src = 1, slot = (uint8_t)((offset - 0x20u) >> 3);
+    }
+}
+bool image_format_is_uint_canon(Shader::ImageFormat fmt) {
+    switch (fmt) {
+    case Shader::ImageFormat::R8_UINT:
+    case Shader::ImageFormat::R16_UINT:
+    case Shader::ImageFormat::R32_UINT:
+    case Shader::ImageFormat::R32G32_UINT:
+    case Shader::ImageFormat::R32G32B32A32_UINT:
+        return true;
+    default:
+        return false;
+    }
+}
+} // namespace
+void populate_fast_answers(Program& p) {
+    static const bool strict = [] {
+        const char* capture = getenv("RX_VK_CAPTURE");
+        return capture && atoi(capture) == 0;
+    }();
+    p.cached_amask = p.compute ? ~0u : answer_stage_mask(p);
+    p.fast_answers.clear();
+    p.fast_answers.reserve(p.answers.size());
+    for (const Program::Answer& a : p.answers) {
+        if (a.stage >= p.stages.size()) continue;
+        const Stage& st = p.stages[a.stage];
+        Program::FastAnswer fa{};
+        fa.stage = a.stage;
+        fa.desc = a.desc;
+        fa.nvn_stage = (uint8_t)st.nvn_stage;
+        fa.is_image = a.image;
+        fa.expected_canon = canonical_answer(p, a, a.type);
+        if (a.image) {
+            if (a.desc >= st.info.image_descriptors.size()) continue;
+            const auto& d = st.info.image_descriptors[a.desc];
+            fa.cbuf_index = d.cbuf_index;
+            fa.off0 = d.cbuf_offset;
+            fa.c2_only = d.handle_program == ~0U && d.cbuf_index == 2 &&
+                         (unsigned)st.nvn_stage < (unsigned)kNvnStages;
+            fa.canon_uint_image = !strict && d.is_integer && image_format_is_uint_canon(d.format);
+            if (fa.c2_only) c2_decode_slot(fa.off0, fa.src0, fa.slot0);
+        } else {
+            if (a.desc >= st.info.texture_descriptors.size()) continue;
+            const auto& d = st.info.texture_descriptors[a.desc];
+            fa.is_depth = d.is_depth;
+            fa.cbuf_index = d.cbuf_index;
+            fa.off0 = d.cbuf_offset;
+            fa.off1 = d.secondary_cbuf_offset;
+            fa.has_secondary = d.has_secondary;
+            fa.shift0 = (uint8_t)((d.has_secondary || d.shift_single_word) && d.shift_left < 32u ? d.shift_left : 0u);
+            fa.shift1 = (uint8_t)(d.has_secondary && d.secondary_shift_left < 32u ? d.secondary_shift_left : 0u);
+            fa.c2_only = d.handle_program == ~0U && d.cbuf_index == 2 &&
+                         (unsigned)st.nvn_stage < (unsigned)kNvnStages &&
+                         (!d.has_secondary ||
+                          (d.secondary_cbuf_index == 2 && d.shift_left < 32u && d.secondary_shift_left < 32u)) &&
+                         (!d.shift_single_word || d.shift_left < 32u);
+            fa.type_fixed = !strict && d.type_fixed;
+            fa.fixed_type = (uint8_t)d.type;
+            fa.strip_int = !strict && d.is_depth && !d.is_integer;
+            if (fa.c2_only) {
+                c2_decode_slot(fa.off0, fa.src0, fa.slot0);
+                if (fa.has_secondary) c2_decode_slot(fa.off1, fa.src1, fa.slot1);
+            }
+        }
+        p.fast_answers.push_back(fa);
+    }
+}
 std::mutex shader_mu;
 std::unordered_map<uint64_t, std::vector<std::unique_ptr<Program>>> programs;   // by the stages' code keys
 namespace {
@@ -1900,6 +2053,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
         for (const Stage& st : p.stages)
             if (!st.module) throw Shader::LogicError("vkCreateShaderModule failed");
         if (questions || answers_in) record_answers(p, s);
+        populate_fast_answers(p);
         st_translated++;
         ptr_diag_log(p.key, csc ? "compute" : fsc ? "graphics" : "vertex");
         if (seed_capture) *seed_capture = std::move(kept);
@@ -2136,6 +2290,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
         for (const Stage& st : p.stages)
             if (!st.module) throw Shader::LogicError("vkCreateShaderModule failed");
         record_answers(p, s);   // (task questions not counted: kept conservative)
+        populate_fast_answers(p);
         (void)questions;
         ptr_diag_log(p.key, task ? "task+mesh" : "mesh");
         program_cache_save(p, kept);
@@ -2188,7 +2343,7 @@ const Program* mesh_program_locked(const NvnState& s, const uint8_t color_types[
         if (p->fallback != fallback || p->mesh == fallback) continue;
         if (!p->ready.load(std::memory_order_acquire)) return p.get();
         if (p->failed) return nullptr;
-        if (still_valid(s, *p)) return p.get();
+        if (prog_fast_on() ? fast_still_valid(s, *p) : still_valid(s, *p)) return p.get();
     }
     miss_note(key, "mesh", mesh->key, fsc ? fsc->key : 0, s, color_types, variants.size());
     auto p = std::make_unique<Program>();
@@ -2311,32 +2466,6 @@ bool prog_same(int kind, uint64_t serial, uint64_t stages, uint64_t bind, uint64
         if (ct[i] != cct[i]) return false;
     return true;
 }
-uint64_t prog_stage_sig(const nvn_prog& p) {
-    uint64_t h = (uint64_t)p.nstage << 32 | p.magic;
-    for (int i = 0; i < 6; i++) h = h * 1099511628211ull ^ p.sd[i].data ^ (p.sd[i].control << 1);
-    return h ^ p.serial;
-}
-// (longshot) The stages whose bindings a graphics program's answers are read from, one bit a stage, when each answer is a handle in c2 of the
-// stage itself (a handle program reads uniform memory, another bank other state): then the pick stands while those stages' textures,
-// samplers and images do (NvnState::tex_gen), whatever else was bound. ~0: not so, the pick stands while nothing at all was bound anew
-uint32_t answer_stage_mask(const Program& p) {
-    uint32_t mask = 0;
-    for (const Program::Answer& a : p.answers) {
-        const Stage& st = p.stages[a.stage];
-        if (st.nvn_stage < 0 || st.nvn_stage > 4) return ~0u;
-        bool c2;
-        if (a.image) {
-            const auto& d = st.info.image_descriptors[a.desc];
-            c2 = d.handle_program == ~0U && d.cbuf_index == 2;
-        } else {
-            const auto& d = st.info.texture_descriptors[a.desc];
-            c2 = d.handle_program == ~0U && d.cbuf_index == 2 && (!d.has_secondary || d.secondary_cbuf_index == 2);
-        }
-        if (!c2) return ~0u;
-        mask |= 1u << st.nvn_stage;
-    }
-    return mask;
-}
 struct ProgFast {
     bool on = false;
     bool actor_turf = false;
@@ -2349,11 +2478,13 @@ struct ProgFast {
     uint32_t amask = ~0u;           // (answer_stage_mask of p, ~0 for a compute program)
     uint64_t tex_gen[kNvnStages]{};   // (the stages' tex_gen it was kept at)
 };
-thread_local ProgFast prog_fast[2];
+constexpr size_t kProgFastWays = 8;
+thread_local std::array<ProgFast, kProgFastWays> prog_fast{};
 
 const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t color_types[8], bool actor_turf) {
     if (!s.has_prog) return nullptr;
-    if (kind == ProgramKind::Mesh) return mesh_program_for(s, color_types, actor_turf);
+    const bool fast = prog_fast_on();
+    if (!fast && kind == ProgramKind::Mesh) return mesh_program_for(s, color_types, actor_turf);
     {   // (the mods' CURVE hooks changed: the picks before it name the other variant of the programs they take)
         static thread_local uint64_t curves_seen = 0;
         const program_hooks::Table* hooks = program_hooks_now();
@@ -2361,7 +2492,7 @@ const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t co
         if (curves_now != curves_seen) {
             curves_seen = curves_now;
             picks.clear();
-            prog_fast[0].on = prog_fast[1].on = false;
+            for (auto& f : prog_fast) f.on = false;
         }
     }
     const bool compute = kind == ProgramKind::Compute;
@@ -2369,14 +2500,22 @@ const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t co
     if (++st_calls % 200000 == 0)
         logf("vk: program picks: %lld kept (%lld by the last picks' textures, a uniform buffer bound since), %lld new, %lld with other textures (of %lld)",
              (long long)st_hit, (long long)st_by_tex, (long long)st_none, (long long)st_differ, (long long)st_calls);
-    const uint64_t stages = prog_stage_sig(s.prog);
+    const uint64_t stages = fast ? state_prog_sig(s) : prog_stage_sig(s.prog);
     const uint64_t bind = s.bind_gen, reg = registrations_generation(), ub = ub_generation();
     // (longshot) the pair of the last picks stood only while nothing at all was bound anew, and the game binds a uniform buffer for nearly every
     // draw: a draw of the same program with the same textures found its program through the full pick (the key, the answers' handles, a
     // compare). It stands now while the textures its answers are read from do (answer_stage_mask)
-    for (const ProgFast& f : prog_fast) {   // (the draw before this one, and the one that took turns with it)
-        if (f.actor_turf != actor_turf) continue;
-        if (!(f.on && f.p && f.p->ready.load(std::memory_order_acquire) && !f.p->failed)) continue;
+    const size_t fast_slots = fast ? kProgFastWays : 2;
+    for (size_t i = 0; i < fast_slots; i++) {
+        const ProgFast& f = prog_fast[i];
+        if (!f.on) {
+            if (fast) break;
+            continue;
+        }
+        if (f.serial != s.prog.serial || f.stages != stages || f.kind != (int)kind || f.actor_turf != actor_turf ||
+            f.reg != reg)
+            continue;
+        if (!(f.p && f.p->ready.load(std::memory_order_acquire) && !f.p->failed)) continue;
         uint64_t fbind = f.bind;
         bool by_tex = false;
         if (fbind != bind && !compute && f.amask != ~0u) {
@@ -2385,26 +2524,55 @@ const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t co
                 if ((f.amask >> k & 1) && f.tex_gen[k] != s.tex_gen[k]) by_tex = false;
             if (by_tex) fbind = bind;
         }
+        const uint64_t fub = (fast && f.amask != ~0u) ? ub : f.ub;
         if (prog_same((int)kind, s.prog.serial, stages, bind, reg, ub, s.nvattr, s.vattr, color_types, f.kind, f.serial,
-                      f.stages, fbind, f.reg, f.ub, f.nvattr, f.vattr, f.ct)) {
+                      f.stages, fbind, f.reg, fub, f.nvattr, f.vattr, f.ct)) {
             st_by_tex += by_tex && f.bind != bind;
-            return st_hit++, f.p;
+            const Program* hit_p = f.p;
+            if (fast && i > 0)
+                std::rotate(prog_fast.begin(), prog_fast.begin() + (ptrdiff_t)i, prog_fast.begin() + (ptrdiff_t)i + 1);
+            return st_hit++, hit_p;
         }
     }
-    const uint64_t key = turf_program_key((compute ? 0x5EED : pick_inputs(s, color_types)) * 1099511628211ull ^ s.prog.serial,
-                                          actor_turf);
+    const uint64_t ct_hash = [&] {
+        uint64_t ct = 0;
+        std::memcpy(&ct, color_types, 8);
+        return ct ^ 0x4D455348ull;
+    }();
+    const uint64_t inputs_hash =
+        compute ? 0x5EED : (kind == ProgramKind::Mesh ? ct_hash : pick_inputs(s, color_types));
+    const uint64_t key = turf_program_key(
+        (inputs_hash * 1099511628211ull ^ s.prog.serial) ^ (uint64_t)kind * 0x9E3779B97F4A7C15ull, actor_turf);
     // (held across program_pick below and written through after it, though an insert into the FlatMap picks would move it
     // (flat_map.h): nothing in between inserts into this thread's picks. program_pick takes shader_mu, which is not recursive,
     // so it cannot reach program_for again; a callback from it into the draw path would have to look pk up anew)
     Pick& pk = picks[key];
     auto keep = [&](const Program* p) {
         if (!p || !p->ready.load(std::memory_order_acquire) || p->failed) return p;
-        if (!(prog_fast[0].on && prog_fast[0].p == p)) prog_fast[1] = prog_fast[0];
+        if (fast) {
+            size_t move_from = kProgFastWays - 1;
+            for (size_t i = 0; i < kProgFastWays; i++) {
+                const ProgFast& cur = prog_fast[i];
+                if (!cur.on ||
+                    (cur.p == p && cur.serial == s.prog.serial && cur.kind == (int)kind &&
+                     cur.actor_turf == actor_turf && cur.nvattr == s.nvattr &&
+                     std::memcmp(cur.vattr, s.vattr, sizeof cur.vattr) == 0 &&
+                     std::memcmp(cur.ct, color_types, sizeof cur.ct) == 0)) {
+                    move_from = i;
+                    break;
+                }
+            }
+            if (move_from > 0)
+                std::rotate(prog_fast.begin(), prog_fast.begin() + (ptrdiff_t)move_from,
+                            prog_fast.begin() + (ptrdiff_t)move_from + 1);
+        } else {
+            if (!(prog_fast[0].on && prog_fast[0].p == p)) prog_fast[1] = prog_fast[0];
+        }
         ProgFast& f = prog_fast[0];
         f.on = true, f.kind = (int)kind, f.serial = s.prog.serial, f.stages = stages, f.bind = bind, f.reg = reg, f.ub = ub;
         f.actor_turf = actor_turf;
         f.nvattr = s.nvattr, f.p = p;
-        f.amask = compute ? ~0u : answer_stage_mask(*p);
+        f.amask = compute ? ~0u : p->cached_amask;
         std::memcpy(f.tex_gen, s.tex_gen, sizeof f.tex_gen);
         std::memcpy(f.vattr, s.vattr, sizeof f.vattr);
         std::memcpy(f.ct, color_types, sizeof f.ct);
@@ -2412,21 +2580,32 @@ const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t co
     };
     if (pk.p && pk.p->ready.load(std::memory_order_acquire) && !pk.p->failed) {
         if (pk.p->answers.empty()) return st_hit++, keep(pk.p);
-        static thread_local std::vector<uint32_t> now;
-        answer_handles(s, *pk.p, now);
-        if (now == pk.handles) return st_hit++, keep(pk.p);
-        st_differ++;
-        if (still_valid(s, *pk.p)) {   // (other textures of the same types: the same variant)
-            pk.handles.swap(now);
-            return keep(pk.p);
+        if (fast) {
+            if (!pk.handles.empty()) pk.handles.clear();
+            if (fast_still_valid(s, *pk.p)) return st_hit++, keep(pk.p);
+            st_differ++;
+        } else {
+            static thread_local std::vector<uint32_t> now;
+            answer_handles(s, *pk.p, now);
+            if (now == pk.handles) return st_hit++, keep(pk.p);
+            st_differ++;
+            if (still_valid(s, *pk.p)) {   // (other textures of the same types: the same variant)
+                pk.handles.swap(now);
+                return keep(pk.p);
+            }
         }
     } else {
         st_none++;
     }
-    const Program* picked = program_pick(s, kind, color_types, actor_turf);
+    const Program* picked = kind == ProgramKind::Mesh ? mesh_program_for(s, color_types, actor_turf)
+                                                      : program_pick(s, kind, color_types, actor_turf);
     if (picked && picked->ready.load(std::memory_order_acquire) && !picked->failed) {
         pk.p = picked;
-        answer_handles(s, *picked, pk.handles);
+        if (fast) {
+            if (!pk.handles.empty()) pk.handles.clear();
+        } else {
+            answer_handles(s, *picked, pk.handles);
+        }
     } else {
         pk.p = nullptr;
     }
@@ -2460,7 +2639,7 @@ const Program* program_pick(const NvnState& s, ProgramKind kind, const uint8_t c
     for (auto& p : variants) {
         if (!p->ready.load(std::memory_order_acquire)) return p.get();   // (being translated)
         if (p->failed) return nullptr;
-        if (still_valid(s, *p)) return p.get();
+        if (prog_fast_on() ? fast_still_valid(s, *p) : still_valid(s, *p)) return p.get();
     }
     miss_note(key, compute ? "compute" : "graphics", stage_code[compute ? 5 : 0]->key, stage_code[1] ? stage_code[1]->key : 0, s, color_types,
               variants.size());

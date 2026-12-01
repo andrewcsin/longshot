@@ -1405,6 +1405,7 @@ void ensure_upload_begun(Recording& r) {
 // ---- NVN state (the draw path's, vk_state.h) ----
 NvnState state;
 std::array<uint64_t, 8> state_ubo_gen_arr{};
+prog_sig::ProgSigCache<NvnState> prog_sigs{&state, prog_stage_sig(nvn_prog{})};
 // (each of the game's queues has one of its own, as the console's channels do: their command buffers are replayed in
 // turns at their event waits (submit_job), and one's draws went on with what another's had set. A queue seen first
 // starts from the state the replay was at, as all of them did before. The queue-less replays (RX_VK_ASYNC=0, the
@@ -1437,6 +1438,7 @@ void use_queue_state(uint64_t queue) {
             std::copy_n(cur_ubo_gen, 8, prev_ubo.begin());
             it = qstates.emplace(queue, *cur_state).first;
             q_ubo_gens.emplace(&it->second, prev_ubo);
+            prog_sigs.on_new_queue(it->second);
             occ_state_copied(it->second);   // (longshot: the other queue's open occlusion run is not this one's)
         }
         s = &it->second;
@@ -1445,6 +1447,7 @@ void use_queue_state(uint64_t queue) {
     cur_state = s;
     uint64_t* ug = (s == &state) ? state_ubo_gen_arr.data() : q_ubo_gens[s].data();
     cur_ubo_gen = ug;
+    prog_sigs.on_switch_queue(s);
     static uint64_t gen_base = 0;
     gen_base += 1ull << 32;
     s->bind_gen = gen_base, s->rt_serial = gen_base;
@@ -1677,6 +1680,9 @@ const uint64_t* state_ubo_gen(const NvnState& s) {
     if (&s == &state) return state_ubo_gen_arr.data();
     auto it = q_ubo_gens.find(&s);
     return it != q_ubo_gens.end() ? it->second.data() : nullptr;
+}
+uint64_t state_prog_sig(const NvnState& s) {
+    return prog_sigs.get(s);
 }
 void ub_thread_off() {
     ub_limit = 0;
@@ -2259,11 +2265,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         }
         case NOP_BIND_PROGRAM: {
             const auto b = payload<nvn_p_bind_program>(a, avail);
-            // (the same program bound again: its descriptors already stand)
-            const bool same = b.prog && s.has_prog ? std::memcmp(&s.prog, b.prog, sizeof s.prog) == 0 : !b.prog && !s.has_prog;
-            if (!same) s.bind_gen++;
-            if (b.prog) s.prog = *b.prog;
-            s.has_prog = b.prog != nullptr && b.prog->nstage > 0;
+            prog_sigs.bind_program(s, b.prog);
             break;
         }
         case NOP_BIND_STATE: {

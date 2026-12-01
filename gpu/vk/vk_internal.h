@@ -15,6 +15,7 @@
 #endif
 #include "device_policy.h"
 #include "gpu_choice.h"
+#include "prog_fast.h"
 
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
 #include <intrin.h>
@@ -770,6 +771,12 @@ struct NvnState;
 const uint64_t* state_ubo_gen(const NvnState& s);
 /// Runtime A/B switch RX_VK_CMD_FAST (read at draw_begin_recording): descriptor update templates, push-constant dedup, pass target serials, and vertex state slice.
 bool cmd_fast_on();
+/// Cached signature of s.prog (vk_replay.cpp), updated on NOP_BIND_PROGRAM and queue state switches.
+inline uint64_t prog_stage_sig(const nvn_prog& p) { return prog_sig::stage_sig(p); }
+uint64_t state_prog_sig(const NvnState& s);
+/// (longshot, RX_VK_PROG_FAST) Per-recording toggle for the expanded program_for fast path (vk_draw.cpp prog_fast_begin_recording).
+inline thread_local bool prog_fast_enabled = true;
+inline bool prog_fast_on() { return prog_fast_enabled; }
 
 } // namespace mkwvk
 

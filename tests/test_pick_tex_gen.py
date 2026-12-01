@@ -24,18 +24,22 @@ def block(text, marker):
 def main():
     shader = (ROOT / "gpu" / "vk" / "vk_shader.cpp").read_text(encoding="utf-8")
     mask = block(shader, "uint32_t answer_stage_mask(")
-    for needle in ("handle_program == ~0U", "cbuf_index == 2", "secondary_cbuf_index == 2", "nvn_stage > 4) return ~0u"):
+    for needle in ("handle_program == ~0U", "cbuf_index == 2", "secondary_cbuf_index == 2",
+                   "st.nvn_stage == 5 || st.nvn_stage >= kNvnStages) return ~0u"):
         if needle not in mask:
             raise SystemExit(f"an answer may come from somewhere tex_gen does not cover: {needle} missing")
     if mask.count("return ~0u") != 2 or "image_descriptors" not in mask or "texture_descriptors" not in mask:
         raise SystemExit("answer_stage_mask does not refuse every other source")
+    pop = block(shader, "void populate_fast_answers(")
+    if "p.cached_amask = p.compute ? ~0u : answer_stage_mask(p);" not in pop:
+        raise SystemExit("populate_fast_answers does not precompute cached_amask via answer_stage_mask")
     pick = block(shader, "const Program* program_for(")
     if "if (fbind != bind && !compute && f.amask != ~0u) {" not in pick:
         raise SystemExit("the last pick is not tried by its textures, or a compute program is picked by textures")
     if "f.tex_gen[k] != s.tex_gen[k]" not in pick or "f.amask >> k & 1" not in pick:
         raise SystemExit("the stages' textures are not compared")
     keep = pick[pick.index("auto keep = "):]
-    if "f.amask = compute ? ~0u : answer_stage_mask(*p)" not in keep or "f.tex_gen, s.tex_gen" not in keep:
+    if "f.amask = compute ? ~0u : p->cached_amask;" not in keep or "f.tex_gen, s.tex_gen" not in keep:
         raise SystemExit("a kept pick does not remember its stages' textures")
     for field in ("serial", "stages", "reg", "ub", "nvattr", "vattr", "ct"):
         if f"f.{field}" not in pick[: pick.index("auto keep = ")]:

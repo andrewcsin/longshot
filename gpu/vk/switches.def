@@ -616,6 +616,7 @@ SW(RX_VK_PROBE_UBO, diag, string, "unset: no uniform buffers probed at speed", "
 SW(RX_VK_PROBE_UBO_HEX, diag, bool, "off", "Adds the probed uniform buffers' words in hex to the probe output.")
 SW(RX_VK_PROF_ALL, diag, bool, "off: one draw in eight is timed", "Times every profiling scope instead of sampling, making the phase breakdown exact.")
 SW(RX_VK_PROF_FINE, diag, bool, "off", "1 times the draw path's sections and counts what each draw does, finer than the frame line's phases.")
+SW(RX_VK_PROG_FAST, kill, bool, "on (1): 8-way MRU program_for cache, cached prog_sig and amask, inline c2 fast_answers, mesh routing, and UBO-gen skip when c2-only", "=0 (or off, false, no): off, uses the legacy 2-slot prog_fast, direct mesh_program_for, and answer_handles + still_valid path (HOS_AB may flip).")
 SW(RX_VK_PROGRAM_CACHE_ZSTD, attempt, bool, "off", "Stores program cache records zstd-compressed in a separate file (longshot_programs.zst.bin).")
 SW(RX_VK_PROTECT_BARE, attempt, bool, "off", "1 keeps the GPU's version of pages a shader writes through a bare table pointer when the CPU also wrote them.")
 SW(RX_VK_PTR_DIAG, diag, bool, "off: no lines", "Logs a line for each program whose global memory accesses are not all plain constant buffer pointers.")

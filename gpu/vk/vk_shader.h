@@ -104,7 +104,26 @@ struct Program {
         uint8_t type;   // Shader::TextureType | 0x80 when the format is integer
         bool image = false;   // (longshot) a storage image descriptor's: only whether its format is integer
     };
+    struct FastAnswer {
+        uint32_t cbuf_index = 0, off0 = 0, off1 = 0;
+        uint16_t stage = 0, desc = 0;
+        uint8_t expected_canon = 0;
+        uint8_t nvn_stage = 0;
+        uint8_t shift0 = 0, shift1 = 0;
+        uint8_t src0 = 0, slot0 = 0;   // (c2 direct slot: 0 zero, 1 tex, 2 samp, 3 img)
+        uint8_t src1 = 0, slot1 = 0;
+        uint8_t fixed_type = 0;
+        bool is_image = false;
+        bool is_depth = false;
+        bool c2_only = false;
+        bool has_secondary = false;
+        bool type_fixed = false;
+        bool strip_int = false;
+        bool canon_uint_image = false;
+    };
     std::vector<Answer> answers;
+    std::vector<FastAnswer> fast_answers;
+    uint32_t cached_amask = ~0u;
     uint64_t variant = 0;   // (a hash of the answers: key alone names all the variants of these stages)
     mutable std::atomic<int64_t> wm_sig{-1};   // (longshot: what its write masks are made from, vk_draw.cpp program_wm_sig; -1: not asked yet)
     // (longshot) how many buffer, image and texel view descriptors its stages have, packed (draw_key.h desc_counts_pack); ~0: not counted yet

@@ -387,6 +387,10 @@ WIRED = {
     # (read at each recording's start: when on, hot vkCmd* commands encode compact POD packets with exact-size ring reservation;
     # when off, the legacy closure encoder runs; the consumer decodes both packet kinds from the ring regardless)
     "RX_VK_RECORDER_FAST": "gpu/vk/vk_replay.cpp",
+    # (read at each recording's start: when off, program_for runs the legacy 2-slot prog_fast, direct mesh_program_for, and
+    # answer_handles + still_valid; when on, it uses 8-way MRU prog_fast, cached prog_sig/amask, inline fast_answers, mesh
+    # routing, and UBO-gen skip when c2-only)
+    "RX_VK_PROG_FAST": "gpu/vk/vk_draw.cpp",
     # (read at each recording's start: when off, sampled texture descriptors resolve directly through handle_hits and
     # sampler_for; when on, per-thread 2-way memo skips duplicate lookups only within unchanged registration/destroy/sampler
     # generations)

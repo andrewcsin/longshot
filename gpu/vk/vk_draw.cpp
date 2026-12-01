@@ -5589,6 +5589,19 @@ void tex_desc_memo_begin_recording() {
     if (tex_desc_memo_mode != 0) (void)tex_desc_memo_tls();
 }
 
+int parse_prog_fast_env() {
+    const char* e = getenv("RX_VK_PROG_FAST");
+    if (!e || !*e) return 1;
+    return env_value_off(e) ? 0 : 1;
+}
+
+void prog_fast_begin_recording() {
+    static const int env = parse_prog_fast_env();
+    // (HOS_AB=RX_VK_PROG_FAST=<v>: each recording runs one way whole)
+    const int v = host && host->ab_value ? host->ab_value("RX_VK_PROG_FAST", env) : env;
+    prog_fast_enabled = v != 0;
+}
+
 [[gnu::noinline]] void tex_desc_touch_slow(tex_desc_memo::State& st, tex_desc_memo::Entry& e, uint32_t build_epoch,
                                            bool defer_ok, uint64_t* destroy_gen_io) {
     upload_defer_ok = defer_ok;
@@ -8423,6 +8436,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     span_heat_plain_begin_recording();   // (RX_VK_SPAN_HEAT_PLAIN read for the recording; HOS_AB flips between recordings)
     draw_overhead_lean_begin_recording();   // (RX_VK_DRAW_OVERHEAD_LEAN read for the recording; HOS_AB flips between recordings)
     push_words_bulk_begin_recording();   // (RX_VK_PUSH_WORDS_BULK read for the recording; HOS_AB flips between recordings)
+    prog_fast_begin_recording();   // (RX_VK_PROG_FAST read for the recording; HOS_AB flips between recordings)
     rec_value = value;
     if ((size_t)slot >= res.size()) res.resize((size_t)slot + 1);
     RecordingRes& r = res[slot];

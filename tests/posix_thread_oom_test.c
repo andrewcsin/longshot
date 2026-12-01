@@ -36,7 +36,6 @@ static DWORD error_of(int e) { return (DWORD)e; }
 static void *thread_entry(void *arg);
 /* (the executable's static TLS block: this fixture starts no thread and asks for no stack size, so none) */
 static SIZE_T stack_round(SIZE_T n) { return (n + 0xFFFF) & ~(SIZE_T)0xFFFF; }
-static SIZE_T static_tls_size(void) { return 0; }
 static SIZE_T stack_want(SIZE_T n) { return n ? (n + 0xFFFF) & ~(SIZE_T)0xFFFF : (8u << 20); }
 static int pthread_attr_init(fake_attr_t *a) { (void)a; return 0; }
 static int pthread_attr_destroy(fake_attr_t *a) { (void)a; return 0; }

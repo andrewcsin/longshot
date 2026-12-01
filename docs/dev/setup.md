@@ -147,7 +147,15 @@ set yourself (such as `RX_CPM`) wins over it.
    own llvm-mingw instead: `LONGSHOT_OWN_TOOLS=1` with `LONGSHOT_MINGW`, `RX_CPM` and `LONGSHOT_SDL_DIR`; without
    `LONGSHOT_MINGW` the build takes clang from the PATH or emsdk (`C:\emsdk`, or `EMSDK`), with Visual Studio's C++
    tools and the Windows SDK (the MSVC target).
-3. RenHDrum (some controllers' vibration): `python -I scripts/renhdrum.py build` makes `renhdrum.dll` from
+3. `git config --global core.longpaths true`: cargo checks out oxc's repository (Cargo.toml's `[patch.crates-io]`)
+   into its cargo home with libgit2, which honours that setting; some of its file names are about 190 characters, so
+   without it the checkout passes 260 under most cargo homes and cargo stops (`path too long`).
+4. An `llvm-ar` on the PATH, which tools.lock's trimmed llvm-mingw does not have: it archives the game's Rust's C and
+   C++ (shaderc's CMake among them), whose objects' paths pass 260 characters, which MinGW's `ar` cannot open.
+   `rustup component add llvm-tools` puts one in `lib\rustlib\x86_64-pc-windows-msvc\bin` of the toolchain's folder
+   (`rustc --print sysroot`). The game's Rust is built for llvm-mingw's target only: the MSVC target cannot compile the
+   cloth's kernels.
+5. RenHDrum (some controllers' vibration): `python -I scripts/renhdrum.py build` makes `renhdrum.dll` from
    `third_party/renhdrum`, with a pinned Rust it downloads. The renderer's play profile is committed in
    `assets/profiles/`: nothing else to copy.
 

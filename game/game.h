@@ -68,6 +68,18 @@ void hos_cheat_set(int i, int on);
 const char *hos_perf_info(char *map, int cap, int64_t movie[5], float pose[5], int *has_pose);
 void hos_perf_tracking(int enabled);
 int game_turf_actor_position(float position[3]);
+/* The Insert menu's Progress tab (gpu/vk/menu/progress_tab.cpp, through MkwVkHost's track_read; game/oot_tracker.c): the
+   live values of n of the game's flags, read through game/flags.h on the caller's thread with no call into the game. A
+   Bool 0 or 1, an Int its value, a 64-bit placement key 0 or 1, an Enum the hash of its value; GAME_TRACK_NONE for a flag
+   the game has none of. at[] is the caller's, n of them, -1 at first: where each key was found (a read after the first is
+   one record, not a search). n, -1 while no save is loaded, -2 when the game's flags do not read as they should */
+enum { GAME_TRACK_BOOL, GAME_TRACK_INT, GAME_TRACK_KEY64, GAME_TRACK_ENUM };
+#define GAME_TRACK_NONE INT32_MIN
+typedef struct GameTrackFlag {
+    uint8_t type;
+    uint64_t key;
+} GameTrackFlag;
+int game_track_read(const GameTrackFlag *flags, int n, int32_t *values, int *at);
 
 /* ---- files (host/nn_fs.c, host/prompts.c): what the mods replace, and the stand-ins for damaged files */
 int hos_mods_romfs(const char *rel, char *out, size_t cap);

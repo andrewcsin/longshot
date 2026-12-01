@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 56   /* (49: shared keyboard policy; 56: turf actor position and statistics) */
+#define MKWVK_API_VERSION 57   /* (49: shared keyboard policy; 56: turf actor position and statistics; 57: the Progress tab's read) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -419,6 +419,10 @@ typedef struct MkwVkHost {
     /* (version 56) Link's current world position, in game units. Returns zero before play
        and when the actor has not been updated recently. Independent of the active camera. */
     int (*turf_actor_position)(float position[3]);
+    /* (version 57, longshot) the Insert menu's Progress tab: the live values of n of the game's flags (game/game.h
+       game_track_read, GameTrackFlag), on the menu's thread with no call into the game; n, -1 no save loaded, -2 the
+       flags do not read */
+    int (*track_read)(const struct GameTrackFlag *flags, int n, int32_t *values, int *at);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

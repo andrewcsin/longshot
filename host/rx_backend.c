@@ -541,6 +541,7 @@ static const MkwVkHost vk_host = {
     game_menu_rows,   /* (version 48, longshot: the game's Insert menu rows, game/menu/) */
     hos_keyboard_counts,   /* (version 49, longshot: the Keyboard Auto/On/Off policy, host/nn_hid.c, issue #1563) */
     game_turf_actor_position,
+    game_track_read,   /* (version 57, longshot: the Progress tab, game/oot_tracker.c) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

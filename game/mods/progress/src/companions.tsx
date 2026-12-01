@@ -1,5 +1,5 @@
 // The Progress window's two companions while the player plays, each switched by its setting:
-// - the corner panel (HUD, top right, never takes input): on entering an area, for CORNER_SECONDS, what is feasible
+// - the corner panel (HUD, at the right, under the game's own, never takes input): on entering an area, for CORNER_SECONDS, what is feasible
 //   there and the story's next step; or always shown, kept up to date;
 // - the marks in the world: over the chests, Pieces of Heart and Gold Skulltulas feasible now in the map Link is in,
 //   the nearest MARKS_MAX, hidden behind walls. Their places are the map's placements (content.read), read once a map.
@@ -26,7 +26,7 @@ const CORNER_OFF = 0, CORNER_ALWAYS = 2;
 
 const s = styles({
   corner: { flexDirection: "column", gap: 6, padding: { left: 16, right: 16, top: 12, bottom: 12 }, size: { width: 420 },
-    background: "#120f0bc8", borderRadius: "$radius", enter: { opacity: 0, translate: { x: 24 }, duration: 0.25 },
+    background: "#120f0bec", borderRadius: "$radius", enter: { opacity: 0, translate: { x: 24 }, duration: 0.25 },
     exit: { opacity: 0, duration: 0.4 } },
   head: { flexDirection: "row", alignItems: "center", gap: 10 },
   area: { fontSize: 24, fontWeight: "bold", flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
@@ -35,7 +35,8 @@ const s = styles({
   mark: { color: "$warn", fontSize: 18, size: { width: 18 } },
   name: { fontSize: 19, flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
   need: { fontSize: 16, color: "$muted", flexShrink: 0, maxSize: { width: 150 } },
-  next: { fontSize: 17, color: "$muted", border: { top: 1 }, borderColor: "$border", padding: { top: 6 } },
+  rule: { size: { height: 1 }, background: "$border", margin: { top: 2 } },
+  next: { fontSize: 17, color: "$muted" },
   nextName: { color: "$accent" },
   pin: { flexDirection: "column", alignItems: "center", gap: 2 },
   pinDot: { size: { width: 44, height: 44 }, borderRadius: 22, background: "#120f0bd0", border: 3, borderColor: "$warn",
@@ -67,6 +68,7 @@ function Corner({ c, states, area }: { c: Catalogue; states: State[]; area: stri
           <Text style={s.need} maxLines={1}>{parts(c.lines[i], l)[1]}</Text>
         </Box>
       ))}
+      {next >= 0 ? <Box style={s.rule} /> : null}
       {next >= 0 ? <Text style={s.next} maxLines={1}>{t("Story: {step}", { step: text(c.lines[next].name, l) })}</Text> : null}
     </Box>
   );
@@ -82,7 +84,7 @@ function showCorner(c: Catalogue, states: State[], area: string, always: boolean
     return;
   }
   corner?.unmount();
-  corner = mount(el, { surface: "hud", id: "corner", title: t("Progress: the area's corner"), region: "top-right",
+  corner = mount(el, { surface: "hud", id: "corner", title: t("Progress: the area's corner"), region: "right",
     margin: 24, ...(always ? {} : { for: CORNER_SECONDS }) });
 }
 

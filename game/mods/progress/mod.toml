@@ -44,7 +44,7 @@ type = "choice"
 label = "Progress: corner panel"
 options = ["Off", "On entering an area", "Always"]
 default = 1
-help = "A panel at the top right while you play: what is feasible in the area you are in, and the story's next step."
+help = "A panel at the right while you play: what is feasible in the area you are in, and the story's next step."
 
 [[settings]]
 id = "marks"

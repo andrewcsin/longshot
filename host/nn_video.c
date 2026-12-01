@@ -163,7 +163,7 @@ typedef struct {
     int64_t gaps[2][4];              /* (HOS_VIDEO_LOG) those times, the movie's first 5 s and after: under 20 ms, 20-50, 50-90, over */
     SRWLOCK lock;
     HANDLE worker;                   /* (longshot) the decode worker: submissions decoded off the acquire thread */
-    int worker_on, worker_quit, worker_busy;
+    int worker_on, worker_quit, worker_busy, worker_stopping;
 } Dec;
 
 /* (longshot) the host objects of the game's pool and decoder objects, by the guest object's address: kept here, not in
@@ -652,6 +652,7 @@ static DWORD WINAPI dec_worker_main(LPVOID arg) {
         input_room(d);
         ReleaseSRWLockExclusive(&d->lock);
     }
+    hos_sleep_thread_cleanup();   /* (the host timer is thread-local: this short-lived thread owns its only handle) */
     return 0;
 }
 /* (longshot) The worker is the production path. HOS_VIDEO_WORKER_OFF=1 keeps the old Acquire decoding for
@@ -662,21 +663,34 @@ static int worker_enabled(void) {
     return !off;
 }
 static void worker_start(Dec *d) {
-    if (!d || d->worker_on || !worker_enabled()) return;
+    if (!d || d->worker_on || d->worker_stopping || !worker_enabled()) return;
     d->worker_quit = 0;
     d->worker = CreateThread(NULL, 0, dec_worker_main, d, 0, NULL);
     d->worker_on = d->worker != NULL;
 }
+/* (longshot) Stop the worker, and keep every caller that could start a replacement out until the caller has finished
+   the backend and queue cleanup. The stop is serialized by the decoder lock, which is released across the join because
+   the worker needs it to exit. `worker_stopping` is cleared by dec_flush after that cleanup; a final decoder is freed,
+   so it leaves it set. */
 static void worker_stop(Dec *d) {
-    if (!d || !d->worker_on) return;
+    HANDLE worker;
+    if (!d) return;
     AcquireSRWLockExclusive(&d->lock);
+    d->worker_stopping = 1;
+    if (!d->worker_on) {
+        ReleaseSRWLockExclusive(&d->lock);
+        return;
+    }
     d->worker_quit = 1;
+    worker = d->worker;
     ReleaseSRWLockExclusive(&d->lock);
-    WaitForSingleObject(d->worker, INFINITE);
-    CloseHandle(d->worker);
+    WaitForSingleObject(worker, INFINITE);
+    CloseHandle(worker);
+    AcquireSRWLockExclusive(&d->lock);
     d->worker = NULL;
     d->worker_on = 0;
     d->worker_quit = 0;
+    ReleaseSRWLockExclusive(&d->lock);
 }
 
 /* (longshot) every movie's totals this session, for the performance summary (hos_perf_info, gpu/vk/perf_report.cpp): pictures
@@ -860,6 +874,7 @@ static void dec_flush(Ctx *c, const char *what) {
         d->eos = 0;
         d->clock_set = 0;
         d->stopped = 1;   /* (longshot: until the next submission, dec_acquire has nothing to wait for) */
+        d->worker_stopping = 0;   /* (the backend and queue are clear: a later submission may start a new worker) */
         for (int i = 0; i < MAX_SLOTS; i++) d->slot_last[i] = 0;
         input_room(d);   /* (emptied: there is room again) */
         ReleaseSRWLockExclusive(&d->lock);

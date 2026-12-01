@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 
-RUN_ALL_ARGS = ["--cc", "clang"]
+RUN_ALL_ARGS = ["--cc", "clang", "--nm", "{llvm_nm}"]   # (no llvm-nm here: skipped, as cover.py cannot run)
 RUN_ALL_SKIP = {"linux": "cover.py run hooks the Windows game (report and compare are checked by test_coverage_report.py)"}
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -42,9 +42,10 @@ int main(int argc, char **argv) {
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--cc", default="clang")
+    p.add_argument("--nm", help="llvm-nm (run_all.py: the PATH's, or LLVM_NM); else the one beside --cc, else the PATH's")
     a = p.parse_args()
     cc = shutil.which(a.cc) or a.cc
-    nm = os.path.join(os.path.dirname(cc), "llvm-nm.exe")
+    nm = a.nm or os.path.join(os.path.dirname(cc), "llvm-nm.exe")
     # (none there, as in tools.lock's llvm-mingw: the PATH's, where cover.py's own lookup finds it too)
     if not os.path.exists(nm):
         nm = shutil.which("llvm-nm")
@@ -75,7 +76,8 @@ def main():
         with open(os.path.join(out, "covered.txt"), encoding="ascii") as f:
             got = [line.split()[0] for line in f]
         assert got == ["f_80000000", "f_80000200"], got
-        with open(os.path.join(out, "cover.bin.log"), encoding="ascii") as f:
+        # (the DLL writes the run's paths in the ANSI code page: a user name's letter outside ASCII, replaced)
+        with open(os.path.join(out, "cover.bin.log"), encoding="ascii", errors="replace") as f:
             log = f.read()
         assert "4 functions marked" in log and "exit, 2 functions ran" in log, log
     print("test_coverage_run: OK")

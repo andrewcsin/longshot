@@ -101,7 +101,7 @@ class Linux(OnSystem):
         self.assertEqual(db.base_dir("0123456789abcdef"), os.path.join("rel/home", "bases", "0123456789ab"))
         self.assertEqual(db.own_dir(), os.path.join(db.ROOT, "build-linux"))
         self.assertEqual(db.renderer_name(), "longshot_vk.so")
-        self.assertEqual(db.game_roots(), [os.path.expanduser("~/Games")])
+        self.assertEqual(db.game_roots(), [os.path.expanduser(os.path.join("~", "Games"))])
 
     def test_tools_lock_linux_lines(self):
         self.assertEqual(db.system(), "linux-x64")
@@ -268,6 +268,10 @@ class Linux(OnSystem):
     def test_a_job_above_with_no_marker_left(self):
         """dev.py's builds inside a job whose markers are gone (`env -i`, a caller's own environment) still run directly: a
         running job's ticket, any version's (as main's runner writes it), whose runner is above this process says so"""
+        # (the processes above this one are this PC's: read as its own system reads them, the class's Linux aside)
+        host = mock.patch.object(common, "WINDOWS", os.name == "nt")
+        host.start()
+        self.addCleanup(host.stop)
         qdir = os.path.join(self.tmp, "queue-tickets")
         os.environ["LONGSHOT_QUEUE_DIR"] = qdir
         self.assertIsNone(packs.why_direct(dict(os.environ)))

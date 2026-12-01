@@ -5,6 +5,7 @@
 //! name is a [`crate::locations::Location`] instead.
 
 pub mod actors;
+pub mod anim;
 pub mod attach;
 pub mod bridge;
 pub mod camera;

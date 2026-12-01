@@ -387,6 +387,8 @@ fn the_rules_over_a_table_read_with_their_arguments() {
         ("actor_binds", "actors.binds", r#"["x0:ptr:actor"]"#),
         ("actor_hold", "actors.holds", r#"["x19:ptr:actor"]"#),
         ("skeleton_pose", "actors.poses", r#"["x0:ptr:skeleton"]"#),
+        ("actor_animate", "actors.animOps", r#"["x0:ptr:actor"]"#),
+        ("anim_advance", "actors.animRates", r#"["x0:ptr:controller"]"#),
         ("query_answer", "actors.answers.isDead", r#"["x0:ptr:node", "w21:u32:answer"]"#),
         ("actor_lights", "actors.lights", r#"["x0:ptr:slot", "w19:u32:state"]"#),
         ("reward_rules_drop", "rewards.drop", r#"["x24:ptr:drop", "x22:ptr:info"]"#),

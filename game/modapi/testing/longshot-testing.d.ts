@@ -823,6 +823,20 @@ declare module "longshot/testing" {
       bones: Record<string, { rotation: Rotation; translation: Vec3; scale: Vec3 }>;
       held: boolean;
     };
+    /** An actor's animation controller as the game has it now: nine slots (the face the fifth, index 4), each with the
+     *  state playing (null: none), its speed, its cross-fade in game frames (-1 none) and its time (the sum of its
+     *  speeds over the updates that played it), and the variables the game was asked to set, by name. */
+    animation(key: string): {
+      slots: { slot: number; name: string | null; rate: number; blend: number; time: number }[];
+      variables: Record<string, number | boolean>;
+    };
+    /** The actor's animation graph has these states too besides its own (`Idle`, `Walk`, `Roll`): the ones whose names
+     *  begin `Face` are its face animations. */
+    setFaces(key: string, names: readonly string[]): this;
+    /** The game asks the actor's controller to play a state in a slot, as its own animation nodes do: the mods' rules
+     *  and the `animated` event apply, then the slot has the state (a name the graph lacks empties it). Whether it
+     *  played. */
+    playAnimation(key: string, slot: number, name: string, options?: { blend?: number }): boolean;
     /** The game holds this actor bound itself (carried, equipped): attach() and despawn() of it return false, an asked
      *  attachment ends busy. */
     holdActor(key: string): this;

@@ -698,6 +698,10 @@
             "description": "Can change how characters stand: turn, move and scale the bones of their bodies"
           },
           {
+            "const": "actors.animate",
+            "description": "Can change how characters move: play their animations and faces, change how fast they play and cancel the game's own"
+          },
+          {
             "const": "actors.spawn",
             "description": "Can make characters, enemies and things appear in your game, and take away the ones it made"
           },
@@ -910,6 +914,10 @@
           {
             "const": "actors.pose",
             "description": "Can change how characters stand: turn, move and scale the bones of their bodies"
+          },
+          {
+            "const": "actors.animate",
+            "description": "Can change how characters move: play their animations and faces, change how fast they play and cancel the game's own"
           },
           {
             "const": "actors.spawn",

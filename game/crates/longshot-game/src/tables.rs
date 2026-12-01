@@ -8,6 +8,7 @@
 use core::ffi::c_void;
 
 use game_core::actors::{LightTable, WriteTable};
+use game_core::anim::{OpTable, RateTable};
 use game_core::attach::BindTable;
 use game_core::pose::{HoldTable, PoseTable};
 use game_core::queries::AnswerTable;
@@ -185,6 +186,32 @@ pub unsafe extern "C" fn hos_actor_binds(c: *mut Ctx, t: *const c_void, actor: u
     // SAFETY: the site hands the published actors.binds table, and its own live context.
     let (Some(t), Some(mut g)) = (unsafe { table::<BindTable>(t) }, unsafe { GuestCtx::from_raw(c) }) else { return };
     game_core::attach::site_binds(&mut g, t, actor);
+}
+
+/// `actors.animate`: the mods' animation plays and variables asked for this actor, made the game's own way on this thread.
+///
+/// # Safety
+///
+/// `t` is null or the [`OpTable`] `game-core` published for this site, kept alive while the site can hold it; `c` is
+/// null or the calling site's own live context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hos_actor_animate(c: *mut Ctx, t: *const c_void, actor: u64) {
+    // SAFETY: the site hands the published actors.animOps table, and its own live context.
+    let (Some(t), Some(mut g)) = (unsafe { table::<OpTable>(t) }, unsafe { GuestCtx::from_raw(c) }) else { return };
+    game_core::anim::site_animate(&mut g, t, actor);
+}
+
+/// `actors.animAdvance`: the mods' held slot speeds written in the controller's slots before it advances them.
+///
+/// # Safety
+///
+/// `t` is null or the [`RateTable`] `game-core` published for this site, kept alive while the site can hold it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hos_anim_advance(_c: *mut Ctx, t: *const c_void, controller: u64) {
+    // SAFETY: the site hands the published actors.animRates table.
+    if let Some(t) = unsafe { table::<RateTable>(t) } {
+        game_core::anim::site_advance(t, controller);
+    }
 }
 
 /// `actors.hold`: a held actor's update skipped this frame, right after the game rebuilt its frame flags.

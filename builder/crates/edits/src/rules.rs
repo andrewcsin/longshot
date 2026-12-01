@@ -1,5 +1,5 @@
 //! The data rules over a table (the `[[table]]`s of game/sites/sites.toml): the mods' damage, actor-life, scale,
-//! reward, price and bottle rules, the actors' queued writes, binds, holds and poses, the query answers and the lit bombs
+//! reward, price and bottle rules, the actors' queued writes, binds, holds, poses and animations, the query answers and the lit bombs
 //! (docs/dev/reference/hooks.md#inline-data-rules). Each is the C era's template (nx2/hooks.py's `LIFE_RULES`,
 //! `TABLE_CALL` and `TABLE_ANSWER`) as statements: one relaxed load of the table's pointer while no table is
 //! published; while one is, the table's reader count around a call of the game side's function for it
@@ -41,6 +41,8 @@ fn template(rule: Rule) -> Template {
         Rule::ActorBinds => ("hos_actor_binds", &[X("actor")], None),
         Rule::ActorHold => ("hos_actor_hold", &[X("actor")], None),
         Rule::SkeletonPose => ("hos_actor_pose", &[X("skeleton")], None),
+        Rule::ActorAnimate => ("hos_actor_animate", &[X("actor")], None),
+        Rule::AnimAdvance => ("hos_anim_advance", &[X("controller")], None),
         Rule::ActorLights => ("hos_actor_lights", &[X("slot"), W("state")], Some("state")),
         Rule::SpawnRulesMax => ("hos_rules_spawn_max", &[X("target"), X("cell"), W("value")], Some("value")),
         Rule::SpawnRulesLife => ("hos_rules_spawn_life", &[X("target"), X("cell"), W("value")], Some("value")),

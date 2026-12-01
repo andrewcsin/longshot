@@ -146,7 +146,7 @@ fn bone_state(b: &game_core::pose::BoneState, link: bool) -> BoneState {
 
 impl Services {
     /// The listed actor of that handle: its address and its type, `None` when it is gone.
-    fn pose_actor(main: &MainThread, actor: Handle) -> Option<game_core::actors::Actor> {
+    pub(super) fn pose_actor(main: &MainThread, actor: Handle) -> Option<game_core::actors::Actor> {
         game_core::actors::find(main, game_core::actors::Handle { id: actor.id, generation: actor.generation })
     }
 

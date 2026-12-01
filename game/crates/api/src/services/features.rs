@@ -124,6 +124,9 @@ fn sites_of(name: &str) -> &'static [&'static str] {
             &["actors.pose", "actors.poseInline", "actors.poseLoop", "actors.poseCall", "actors.poseCallOther"]
         }
         "actors.freeze" => &["actors.hold"],
+        "actors.play" | "actors.expression" | "actors.setAnimVar" | "actors.stopAnimation" => &["actors.animate"],
+        "actors.setAnimRate" | "actors.clearAnimRate" => &["actors.animAdvance"],
+        "actors.setAnimationRules" | "actors.clearAnimationRules" | "actors.animated" => &["actors.animPlay"],
         // (the spawner works from Link's update, player.update: not the actors' own site)
         "actors.spawn" | "actors.remove" | "actors.despawn" => &[],
         _ if member("actors") => &["actors.update"],
@@ -254,6 +257,14 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
             game_core::pose::features().pose && actors_have(Actors::LIST)
         }
         "actors.freeze" => game_core::pose::features().hold && actors_have(Actors::LIST),
+        "actors.animation" | "actors.faceNames" => game_core::anim::features().read && actors_have(Actors::LIST),
+        "actors.play" | "actors.expression" | "actors.setAnimVar" | "actors.stopAnimation" => {
+            game_core::anim::features().ask && actors_have(Actors::LIST)
+        }
+        "actors.setAnimRate" | "actors.clearAnimRate" => game_core::anim::features().rate && actors_have(Actors::LIST),
+        "actors.setAnimationRules" | "actors.clearAnimationRules" | "actors.animated" => {
+            game_core::anim::features().hook && actors_have(Actors::LIST)
+        }
         "actors.damaged" => actors_have(Actors::LIFE) && rules.damage,
         "actors.spawn" | "actors.remove" => game_core::spawn::features().spawn && actors_have(Actors::LIST),
         "actors.despawn" => game_core::spawn::features().despawn && actors_have(Actors::LIST),

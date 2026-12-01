@@ -516,6 +516,77 @@ for (const e of list({ typePrefix: "Enemy_", limit: 8 }))
   (drawn in the same place and wing pose a second apart); an actor posed and then held is not run yet; see
   [the reference](../dev/reference/actors.md#holding-an-actor-still) for what is confirmed.
 
+## Animations
+
+An actor's animations play in the **slots** of its animation controller, one layer each: the body's, its face's, its
+voice's, its mask's. Each slot holds one **state**, an animation the game's data names (the names are the game's own, so
+these docs list none: `animation(actor)` prints them). `animation(actor)` (the permission `actors.read`) lists each slot
+with the state playing in it; `faceNames(actor)` lists the face animations the actor's animation set has, read from the
+game's data when it is called (they are the states whose names begin `Face`); the `animated` event tells each play the
+game asks. The permission **`actors.animate`** (medium: a game behaviour waits for its animations, so changing them
+changes what an actor does, not only its picture) plays, speeds, stops and changes animations.
+
+```ts
+import { animSlots, animation, clearAnimRate, expression, faceNames, list, setAnimRate } from "longshot/actors";
+
+const [link] = list({ type: "Player", limit: 1 });
+const faces = faceNames(link.actor) ?? [];     // the face states his animation set has
+if (faces.length > 0)
+  expression(link.actor, faces[0]);            // an unknown name is an ArgumentError naming the ones he has
+setAnimRate(link.actor, animSlots.body, 0.5);  // his body at half speed until clearAnimRate
+// ... later
+clearAnimRate(link.actor);
+```
+
+- **Slots**: an index, 0 up (at most 31). `animSlots` names Link's: `body` 0, `face` 4, `voice` 6 and `mask` 8; any other
+  index is taken as it is. Other actors have fewer slots (`animation` lists them): a small actor has its body in
+  slot 0 and little else, and their indices are not Link's.
+- **`play(actor, slot, name, { blend?, rate? })`** asks the actor's controller to play a state in a slot, at the actor's
+  next update, by the game's own request (the one its animation nodes use): it cross-fades from what played, and its
+  animation events fire. `name` is checked against the states the actor's set has (ArgumentError past that); the engine
+  keeps each name for the session (at most 1,024 different ones, LimitError past that), so a name outlives the
+  animation in the slot. **The game's behaviour plays its own state again at the next update** (a waiting Link plays
+  his waiting state, his face his default face, at each update they are not playing it): a played animation lasts that
+  one frame unless the game's own plays of the slot are cancelled meanwhile with a rule (below); a mod's own `play`,
+  `expression` and `stopAnimation` are never ruled. `blend` is in **game frames**, the game's own
+  unit (its step is 1 at full speed and more in a slow run, so seconds do not convert to a fixed number of frames);
+  `rate` is the speed the slot starts at (1 normal; for Link's first slots the game puts it back to 1 in the same update:
+  use `setAnimRate`).
+- **`expression(actor, name, { blend?, rate? })`** is `play` on the actor's face slot for a name `faceNames` has, and an
+  ArgumentError listing the ones the actor has for any other. Link's face is slot 4; another actor's is the layer its
+  graph names so, when it has one. The game's own face code plays its faces as the actor moves and takes the slot back
+  at its next change. Emotion numbers and eye patterns are not offered: none is confirmed.
+- **`setAnimRate(actor, slot, rate)`** holds a slot's speed (0 to 16: 1 normal, 0.5 half, 0 stopped) until
+  `clearAnimRate(actor, { slot? })`, the actor going, or the mod stopping. The game puts Link's first slots' speeds back
+  to 1 at the start of each of his updates, so the engine writes the held speed every frame, after that and right
+  before the controller advances the animations. One mod holds a slot's speed at once; at most 64 a mod.
+- **`stopAnimation(actor, slot, { blend? })`** removes the slot's animation with a cross-fade, as the game's own
+  nodes do: the slot reads as the game's empty state (`Wait`, for Link's face) from the actor's next update, and the
+  game's behaviour plays its own again at once, as for `play`: cancel its plays of the slot to keep it empty. A slot the
+  game has locked refuses.
+- **`setAnimVar(actor, name, value)`** sets one named variable of the controller, at the actor's next update: a
+  boolean, a whole number (an integer variable, or else a float one) or another number (a float one). It is set
+  once; the game sets many variables again every frame, and an event (a face's emotion) sets its own when it fires.
+  A name the controller has no variable of is ignored by the game.
+- **`setAnimationRules(rules)`** says what happens to the plays the game asks for: each rule names the plays it is for
+  (`type`, `file` or `key` of the actor, `slot`, `name`) and what to do (`cancel` it, play `replace` instead, another
+  `blend` or `rate`). The first rule that matches a play applies, a mod's before the next mod's (load order); a rule for an
+  actor type or file knows the actor from the frame after it appeared. At most 16 rules a mod, 64 in all.
+  `clearAnimationRules()` ends them; they end when the mod stops.
+- **`animated`** (an event, `actors.read`) tells each play the game asked since the last frame, at most 256 a frame:
+  the actor, `slot`, `label` (Link's slot names), `name`, `blend` (null: the game's), `rate`, `flags` (the play's
+  three flag arguments, bit 0 to 2), and what the rules did (`result`: `played`, `changed`, `cancelled`). A mod hears
+  every ask, the face's and the walk's included: filter by `type` or `key`.
+- **Keeping an animation**: `setAnimationRules([{ slot: animSlots.face, cancel: true }])` and then `expression(link,
+  name)`: the game's own face plays are cancelled, the mod's is not, so the face stays until `clearAnimationRules()`.
+- **The names** are read from the game's data when a call asks: the states of the actor's animation graph, and the
+  states those go on to (the game's `Wait` and its default faces are met so). An actor's list is its own: Link's faces
+  are the states whose names begin `Face`. Which of those a given state is for (a layer) is not in the data: any state
+  plays on any slot, and what a body state does in a face slot is the game's.
+- **Preview**: see [the reference](../dev/reference/actors.md#animations) for what a game run confirmed (the reads, the
+  hook, a play, a cancel, a change, a stop, a held speed) and what it did not (the variables' effect, the speeds'
+  proportion, the full name list).
+
 ## Answers
 
 An actor's behaviour (its behaviour trees) asks the game questions: is it dead, is it thrown. `answer(query, filter, fn)`

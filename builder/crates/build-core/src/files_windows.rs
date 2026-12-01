@@ -771,8 +771,8 @@ mod tests {
         assert_eq!(r, result::OK);
         let mut f = handle_of(&data);
         f.write_all(b"hello cache").unwrap();
-        // (the service's own handle reads attributes for its checks; the game's has only what it asked for)
-        assert!(tag_of(&OwnedHandle::from(f)).is_none(), "the game's write-only handle reads no attributes");
+        // (the game's handle carries what CreateFileW's does: the attributes' read beside what it asked)
+        assert!(tag_of(&OwnedHandle::from(f)).is_some(), "the game's write-only handle reads its attributes");
         let (r, data) = s.serve(me(), &req(2, 0, 0, 0, &p(&d, r"game\cache\a.tmp"), ""));
         assert_eq!(r, result::OK);
         assert_eq!(u64::from_le_bytes(data[32..40].try_into().unwrap()), 11);
@@ -789,6 +789,22 @@ mod tests {
         assert!(!d.0.join(r"game\cache\b.bin").exists());
         let (r, _) = s.serve(me(), &req(7, 0, 0, 0, &p(&d, "game"), ""));
         assert_eq!(r, result::OK);
+    }
+
+    #[test]
+    fn a_handle_given_reads_its_attributes_as_create_file_w_s_does() {
+        // (CreateFileW's handle always carries FILE_READ_ATTRIBUTES: Rust's std::fs::metadata, is_dir and is_file open
+        // with access 0 and read them by the handle, as the save list's and the title skip's search do)
+        let d = dir("attrs");
+        let s = service(&d);
+        for (rel, folder) in
+            [("game", true), (r"game\cache", true), (r"game\image.bin", false), (r"game\language.txt", false)]
+        {
+            let (r, data) = s.serve(me(), &req(1, 0, 3, FILE_FLAG_BACKUP_SEMANTICS, &p(&d, rel), ""));
+            assert_eq!(r, result::OK, "{rel}");
+            let m = handle_of(&data).metadata();
+            assert!(m.as_ref().is_ok_and(|m| m.is_dir() == folder), "{rel}: {m:?}");
+        }
     }
 
     #[test]

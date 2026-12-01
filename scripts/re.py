@@ -673,6 +673,7 @@ def run(a):
         (data_root() / "current").write_text(str(db), encoding="utf-8")
         ix = Index(db)
         counts = {t: ix.q(f"SELECT COUNT(*) FROM {t}")[0][0] for t in FILES}
+        ix.db.close()
         show({"index": str(db), "build": bid, **counts}, a.json)
         return 0
 
@@ -717,6 +718,10 @@ def run(a):
         out = cmd_trace(a, ix)
     else:
         out = cmd_watch(a, ix)
+    if ix:
+        # (closed here: the connection's own statement cache keeps it open past `ix` until a collection, and Windows
+        # deletes or replaces no file that is open)
+        ix.db.close()
     show(out, a.json)
     return 0
 

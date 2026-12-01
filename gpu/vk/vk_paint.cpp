@@ -287,6 +287,25 @@ void List::PrimReserve(int idx, int vtx) {
     IdxBuffer.v.reserve(IdxBuffer.v.size() + (size_t)idx);
 }
 
+void List::AddShadow(const Vec2* pts, int n, Vec2 centre, Vec2 half_size, const float radii[4], float sigma,
+                     const float colour[4]) {
+    if (n < 3 || !(half_size.x >= 0) || !(half_size.y >= 0) || !(colour[3] > 0)) return;
+    Gradient g;
+    for (int k = 0; k < 4; k++) g.centre[k] = colour[k];
+    g.outer[0] = half_size.x, g.outer[1] = half_size.y, g.outer[2] = std::max(sigma, 0.0f), g.outer[3] = 0;
+    for (int k = 0; k < 4; k++) g.radii[k] = std::max(radii[k], 0.0f);
+    g.shadow = true;
+    gradient_ = Gradients.Size;
+    Gradients.push_back(g);
+    const int first = VtxBuffer.Size;
+    AddConvexPolyFilled(pts, n, rgba(255, 255, 255));
+    for (int i = first; i < VtxBuffer.Size; i++) {   // (the place from the rect's middle, px: moved with the vertex after)
+        Vertex& v = VtxBuffer[i];
+        v.uv = Vec2(v.pos.x - centre.x, v.pos.y - centre.y);
+    }
+    gradient_ = -1;
+}
+
 void List::AddGradient(const Vec2* pts, int n, Vec2 centre, Vec2 radius, const Gradient& g) {
     if (n < 3 || !(radius.x > 0) || !(radius.y > 0)) return;
     gradient_ = Gradients.Size;
@@ -798,6 +817,22 @@ struct Colours {
     /// them (an sRGB view's linear light, HDR10 at the paper white) with the image's step to dither by
     std::array<float, 12> gradient(const Gradient& g, VkFormat format) const {
         std::array<float, 12> p{};
+        const bool ten = format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || format == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+        if (g.shadow) {   // (one colour, made the target's here; its geometry and corners in the rest: the shader's layout)
+            std::array<float, 3> rgb{g.centre[0], g.centre[1], g.centre[2]};
+            if (colour_vision::enabled(mode)) {
+                const auto o = colour_vision::correct_srgb({rgb[0], rgb[1], rgb[2]}, mode);
+                rgb = {o[0], o[1], o[2]};
+            }
+            auto byte = [](float v) { return (Col)std::clamp((int)(v * 255.0f + 0.5f), 0, 255); };
+            Col c = byte(rgb[0]) | byte(rgb[1]) << 8 | byte(rgb[2]) << 16 | kAlphaMask;
+            if (srgb_target) c = linear_of(c);
+            else if (hdr) c = hdr10_of(c, white);
+            p[0] = (c & 0xFF) / 255.0f, p[1] = (c >> 8 & 0xFF) / 255.0f, p[2] = (c >> 16 & 0xFF) / 255.0f, p[3] = g.centre[3];
+            p[4] = g.outer[0], p[5] = g.outer[1], p[6] = g.outer[2], p[7] = g.radii[0];
+            p[8] = g.radii[1], p[9] = g.radii[2], p[10] = 1.0f / (ten ? 1023.0f : 255.0f), p[11] = 1.0f + g.radii[3];
+            return p;
+        }
         for (int k = 0; k < 2; k++) {
             const float* c = k ? g.outer : g.centre;
             std::array<float, 3> rgb{c[0], c[1], c[2]};
@@ -807,7 +842,6 @@ struct Colours {
             }
             p[k * 4] = rgb[0], p[k * 4 + 1] = rgb[1], p[k * 4 + 2] = rgb[2], p[k * 4 + 3] = c[3];
         }
-        const bool ten = format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || format == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
         p[8] = srgb_target ? 1.0f : hdr ? 2.0f : 0.0f, p[9] = white, p[10] = 1.0f / (ten ? 1023.0f : 255.0f);
         return p;
     }

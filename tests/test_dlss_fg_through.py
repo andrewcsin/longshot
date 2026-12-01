@@ -210,7 +210,7 @@ def check_start(cxx, tmp):
          "no nvngx_dlssg.dll is in NGX's folders" in load[ignored:said_at],
          "dlssg_load: a saved NGX keeps Streamline out where NGX's DLSS-G runtime is not there")
     # (not started with its files there: the signature on a thread of its own, never on the menu's: signed_ok reads it)
-    spawn = load.find("if (s.could && !dlssg_rules::starts(s.start))\n        std::thread([path] {")
+    spawn = load.find("if (s.could && !s.start.prepare_only && !dlssg_rules::starts(s.start))\n        std::thread([path] {")
     need(0 <= spawn < load.find("if (!dlssg_rules::starts(s.start) || !s.could) return nullptr;") and
          "verifyEmbeddedSignature(path.c_str())" in load[spawn:spawn + 300] and ".detach();" in load[spawn:spawn + 300],
          "dlssg_load: NVIDIA's signature is not checked on a thread of its own where Streamline does not start")
@@ -333,8 +333,10 @@ def check_wiring():
          "through_could: not dlssg_rules.h's rule on Streamline's files, NGX's answer and DLSS's")
     row = block(sl, "int dlssg_through_row() {")
     first = row.find("if (dlssg_rules::through_row(true, now) == dlssg_rules::THROUGH_HIDDEN)")
-    need(0 <= first < row.find("dlssg_rules::through_offered(streamline_files(s),") and
-         "dlss_fg_runtime_found(), s.start.through)" in row and "return dlssg_rules::through_row(offered, now);" in row,
+    need(0 <= first < row.find("const bool files = streamline_files(s);") <
+         row.find("files && dlssg_rules::through_offered(files,") and
+         re.search(r"dlss_fg_runtime_found\(\),\s*s\.start\.through\)", row) and
+         "return dlssg_rules::through_row(offered, now);" in row,
          "dlssg_through_row: not the rows first, then offered from Streamline's files and NGX's DLSS-G runtime (or a "
          "start at NGX)")
     need("signed_ok(s)" in block(sl, "bool could_start(const State& s) {") and

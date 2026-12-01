@@ -106,8 +106,8 @@ struct State {
     dlssg_rules::Start start;   // (the run's switches, and the rows as saved)
     bool could = false;         // (Streamline's files are beside longshot.exe, and it did not fail to start in this run)
     // (sl.interposer.dll's NVIDIA signature: -1 not checked yet, 0 not valid, 1 valid. dlssg_load checks it where it starts
-    // Streamline, else the menu the first time it asks whether Streamline could start: signed_ok)
-    mutable std::atomic<int> signature{-1};
+    // Streamline, else a thread of its own does, started there; the menu only reads it: signed_ok)
+    std::atomic<int> signature{-1};
     bool rect = true;           // (RX_VK_DLSSG_RECT)
     // (loaded: Streamline's loader is the renderer's. active: and it makes DLSS FG's frames; false again once it gave up)
     std::atomic<bool> loaded{false}, active{false};
@@ -389,7 +389,7 @@ PFN_vkGetInstanceProcAddr dlssg_load() {
         s.start.through = dlssg_rules::kThroughStreamline;
         if (s.could && dlssg_rules::starts(s.start))
             logf("vk: Streamline: the DLSS FG through row chooses NVIDIA's NGX, but no nvngx_dlssg.dll is in NGX's folders: "
-                 "Streamline makes DLSS Frame Generation's frames");
+                 "DLSS Frame Generation takes Streamline");
     }
     // (the DLSS FG through row at NGX, where Streamline would start with it at Streamline: said)
     if (s.could && dlssg_rules::through_keeps_out(s.start))
@@ -397,8 +397,8 @@ PFN_vkGetInstanceProcAddr dlssg_load() {
              "Generation");
     // (not started with its files there: NVIDIA's signature checked on a thread of its own, for the menu's DLSS FG through
     // row and restarts (signed_ok), never on the menu's thread: WinTrust can take long, building the certificate chain.
-    // Where it starts, the check is made below, before it is loaded)
-    if (s.could && !dlssg_rules::starts(s.start))
+    // Where it starts, the check is made below, before it is loaded; a --prepare-shaders run has no menu)
+    if (s.could && !s.start.prepare_only && !dlssg_rules::starts(s.start))
         std::thread([path] {
             st().signature.store(sl::security::verifyEmbeddedSignature(path.c_str()) ? 1 : 0, std::memory_order_release);
         }).detach();
@@ -569,8 +569,11 @@ int dlssg_through_row() {
     if (dlssg_rules::through_row(true, now) == dlssg_rules::THROUGH_HIDDEN) return dlssg_rules::THROUGH_HIDDEN;
     // (both ways: Streamline's files pass its checks here, and NGX's DLSS-G runtime is in a folder NGX looks in; or the
     // run started at NGX, so a player whose NGX makes no frames can choose Streamline again)
-    const bool offered = dlssg_rules::through_offered(streamline_files(s), dlss_fg_unavailable() == FG_SKIP_NONE,
-                                                      dlss_why() == DLSS_OK, dlss_fg_runtime_found(), s.start.through);
+    // (Streamline's files first: without them nothing else is looked for)
+    const bool files = streamline_files(s);
+    const bool offered = files && dlssg_rules::through_offered(files, dlss_fg_unavailable() == FG_SKIP_NONE,
+                                                               dlss_why() == DLSS_OK, dlss_fg_runtime_found(),
+                                                               s.start.through);
     return dlssg_rules::through_row(offered, now);
 }
 

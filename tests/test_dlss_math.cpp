@@ -165,10 +165,20 @@ int main() {
         CHECK("a sideways step (0.3): no cut", !cut(yaw, x, z, yaw, x + 0.3f * fz, z - 0.3f * fx, none, &seen));
         CHECK("a fast turn (30 degrees in a frame): no cut", !cut(yaw, x, z, yaw + 0.5236f, x, z, none, &seen) && seen > 37);
         CHECK("the same the other way", !cut(yaw, x, z, yaw - 0.5236f, x, z, none, &seen));
-        CHECK("a turn of 90 degrees: a cut", cut(yaw, x, z, yaw + 1.5708f, x, z, none, &seen) && seen < 38);
+        CHECK("a turn of 45 degrees in a frame: no cut", !cut(yaw, x, z, yaw + 0.7854f, x, z, none, &seen));
+        // (the camera's quick swing behind Link: in the game 25 to 36 points seen a frame, for several frames. Here an orbit
+        // of 50 degrees in a frame around a point 4 metres ahead, the camera still facing it)
+        {
+            const float cx = x + 4 * fx, cz = z + 4 * fz, a = yaw + 0.8727f;   // (the point; the camera's yaw after)
+            CHECK("the swing behind Link: no cut",
+                  !cut(yaw, x, z, a, cx + 4 * std::sin(a), cz + 4 * std::cos(a), none, &seen) && seen >= 15);
+        }
+        CHECK("a turn of 70 degrees: a cut", cut(yaw, x, z, yaw + 1.2217f, x, z, none, &seen) && seen < 15);
+        CHECK("a turn of 90 degrees: a cut", cut(yaw, x, z, yaw + 1.5708f, x, z, none, &seen) && seen == 0);
         CHECK("the reverse shot (180 degrees): a cut, nothing seen", cut(yaw, x, z, yaw + 3.1416f, x, z, none, &seen) && seen == 0);
-        CHECK("4 metres forward (into first person): a cut", cut(yaw, x, z, yaw, x + 4 * fx, z + 4 * fz, none, &seen));
-        CHECK("4 metres back: a cut", cut(yaw, x, z, yaw, x - 4 * fx, z - 4 * fz, none, &seen));
+        CHECK("4 metres forward: no cut (the far points still match)", !cut(yaw, x, z, yaw, x + 4 * fx, z + 4 * fz, none, &seen));
+        CHECK("10 metres forward: a cut", cut(yaw, x, z, yaw, x + 10 * fx, z + 10 * fz, none, &seen));
+        CHECK("10 metres back: a cut", cut(yaw, x, z, yaw, x - 10 * fx, z - 10 * fz, none, &seen));
         CHECK("another place altogether: a cut", cut(yaw, x, z, -1.2f, x + 30.0f, z - 12.0f, jit, &seen));
         float m[16], c[16];
         camera(yaw + 3.1416f, x, z, none, c), camera(yaw, x, z, none, plain);

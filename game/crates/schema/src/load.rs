@@ -309,8 +309,27 @@ impl Ctx<'_> {
             let t = self.names.parse(&pw, string(&pw, "type", &p["type"])?, false)?;
             let variadic = flag(&pw, p, "variadic")?;
             let optional = flag(&pw, p, "optional")?;
-            if matches!(t, Type::List(_) | Type::Subscription | Type::Optional(_)) {
+            // (a list parameter holds options records: each item read as a record argument is, at most 256 of them)
+            let list_of = match &t {
+                Type::List(of) => match &**of {
+                    Type::Record(rn) if self.record(rn).options => Some(rn.clone()),
+                    _ => {
+                        return fail(
+                            &pw,
+                            format!(
+                                "{} parameters are not supported by the bindings yet (a list of options records is)",
+                                t.text()
+                            ),
+                        );
+                    }
+                },
+                _ => None,
+            };
+            if matches!(t, Type::Subscription | Type::Optional(_)) {
                 return fail(&pw, format!("{} parameters are not supported by the bindings yet", t.text()));
+            }
+            if list_of.is_some() && (variadic || optional) {
+                return fail(&pw, "a list parameter is neither variadic nor optional");
             }
             if t == Type::Bytes && (variadic || optional) {
                 return fail(&pw, "a bytes parameter is neither variadic nor optional");
@@ -377,7 +396,7 @@ impl Ctx<'_> {
                 None
             };
             let record = t.name().filter(|_| matches!(t, Type::Record(_))).map(str::to_owned);
-            params.push(Param { name: pname, ty: t, doc, variadic, structured, record, optional, ts });
+            params.push(Param { name: pname, ty: t, doc, variadic, structured, record, optional, list_of, ts });
         }
         let callbacks: Vec<usize> =
             params.iter().enumerate().filter(|(_, p)| p.ty == Type::Callback).map(|(k, _)| k).collect();

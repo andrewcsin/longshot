@@ -70,6 +70,7 @@ pub mod nav;
 pub mod net;
 pub mod ogg;
 pub mod pad_routes;
+pub mod poses;
 pub mod recordings;
 pub mod reload;
 pub mod rules;

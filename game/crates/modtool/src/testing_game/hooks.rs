@@ -860,6 +860,10 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "attached" => Ok(g.world.attached()),
+        "bones" => {
+            let key = str_of(a, "bones(key): the actor's key")?;
+            g.world.bones(key).ok_or_else(|| format!("bones: no actor {key:?} (setActor first)"))
+        }
         "holdActor" => {
             let key = str_of(a, "holdActor(key): the actor's key")?;
             if !g.world.hold_actor(key) {

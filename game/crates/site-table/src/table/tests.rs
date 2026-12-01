@@ -385,6 +385,8 @@ fn the_rules_over_a_table_read_with_their_arguments() {
         ("spawn_rules_life", "rules.spawn", r#"["x19:ptr:target", "x9:ptr:cell", "w8:u32:value"]"#),
         ("actor_writes", "actors.writes", r#"["x0:ptr:actor"]"#),
         ("actor_binds", "actors.binds", r#"["x0:ptr:actor"]"#),
+        ("actor_hold", "actors.holds", r#"["x19:ptr:actor"]"#),
+        ("skeleton_pose", "actors.poses", r#"["x0:ptr:skeleton"]"#),
         ("query_answer", "actors.answers.isDead", r#"["x0:ptr:node", "w21:u32:answer"]"#),
         ("actor_lights", "actors.lights", r#"["x0:ptr:slot", "w19:u32:state"]"#),
         ("reward_rules_drop", "rewards.drop", r#"["x24:ptr:drop", "x22:ptr:info"]"#),

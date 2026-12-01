@@ -1,9 +1,9 @@
 """The game's side of its channel to the builder (host/builder_channel.{h,c}; docs/dev/reference/build.md, "The game's
 channel to its builder"): the variable's value, and the ends claimed on a real SOCK_SEQPACKET socket pair (made
-close-on-exec so nothing the game starts has it, the variable taken out of the environment) and handed over once; the
-variable's name the builder's side (build_core::channel) gives. The frames and messages are the game side's client's
-(game/crates/longshot-game builder_link.rs) and its tests'. Linux's I/O; Windows' branches are compiled by
-scripts/check_host_compile.py. No game or GPU.
+close-on-exec so nothing the game starts has it, the variable taken out of the environment) and handed over once; on
+Windows a real pipe's two handles, made not inheritable the same way; the variable's name the builder's side
+(build_core::channel) gives. The frames and messages are the game side's client's (game/crates/longshot-game
+builder_link.rs) and its tests'. No game or GPU.
 
 python -I -B tests/test_builder_channel.py [--cc gcc]
 """
@@ -20,12 +20,17 @@ ROOT = Path(__file__).resolve().parents[1]
 CHANNEL_TEST = r"""
 #include "builder_channel.h"
 #include <assert.h>
-#include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
 
 static void the_variable(void) {
     long long r = 0, w = 0;
@@ -38,6 +43,55 @@ static void the_variable(void) {
     assert(!bc_parse_env("99999999999999999999999,6", &r, &w));
 }
 
+#ifdef _WIN32
+static int inheritable(HANDLE h) {
+    DWORD flags = 0;
+    return GetHandleInformation(h, &flags) && (flags & HANDLE_FLAG_INHERIT);
+}
+
+static void put(const char *value) { _putenv_s(LONGSHOT_BUILDER_CHANNEL, value ? value : ""); }
+
+static void ends(char *value, size_t cap, HANDLE rd, HANDLE wr) {
+    snprintf(value, cap, "%lld,%lld", (long long)(intptr_t)rd, (long long)(intptr_t)wr);
+}
+
+/* What is no channel: nothing changed, or -1 and the variable taken out */
+static void not_a_channel(void) {
+    HANDLE rd, wr;
+    char value[64];
+    long long r = -1, w = -1;
+    put(NULL);
+    assert(bc_take(&r, &w) == 0 && r == -1);
+    put("junk");
+    assert(bc_take(&r, &w) == -1 && !getenv(LONGSHOT_BUILDER_CHANNEL));
+    put("5");
+    assert(bc_take(&r, &w) == -1 && "one number: Linux's socket, not Windows' pipes");
+    assert(CreatePipe(&rd, &wr, NULL, 0));
+    ends(value, sizeof value, rd, wr);
+    CloseHandle(rd), CloseHandle(wr);
+    put(value);
+    assert(bc_take(&r, &w) == -1 && "handles that are not open");
+    assert(r == -1 && w == -1);
+}
+
+/* bc_claim at the start: both ends private (not inherited by what the game starts) and the variable gone before
+   anything is started; bc_take later hands them over, once */
+static void claimed_at_the_start(void) {
+    SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};   /* (the game's ends as the builder leaves them: inheritable) */
+    HANDLE rd, wr;
+    char value[64];
+    long long r = -1, w = -1;
+    assert(CreatePipe(&rd, &wr, &sa, 0) && inheritable(rd) && inheritable(wr));
+    ends(value, sizeof value, rd, wr);
+    put(value);
+    assert(bc_claim() == 1);
+    assert(!inheritable(rd) && !inheritable(wr) && !getenv(LONGSHOT_BUILDER_CHANNEL));
+    assert(bc_claim() == 1 && "claimed: the same answer again");
+    assert(bc_take(&r, &w) == 1 && r == (long long)(intptr_t)rd && w == (long long)(intptr_t)wr);
+    assert(bc_take(&r, &w) == 0 && "taken: no second owner of the same end");
+    CloseHandle(rd), CloseHandle(wr);
+}
+#else
 static int cloexec(int fd) { return (fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0; }
 
 static void pair(int sv[2]) {
@@ -83,6 +137,7 @@ static void claimed_at_the_start(void) {
     assert(bc_take(&r, &w) == 0 && "taken: no second owner of the same end");
     close(sv[0]), close(sv[1]);
 }
+#endif
 
 int main(void) {
     the_variable();

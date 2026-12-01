@@ -417,7 +417,7 @@ uint UnquantizeColorValue(uint encoding, uint bitlen, uint bitval, uint D) {
     return (A & 0x80u) | (T >> 2u);
 }
 
-uint UnquantizeTexelWeight(uint encoding, uint bitlen, uint bitval, uint D) {
+uint UnquantizeTexelWeightArith(uint encoding, uint bitlen, uint bitval, uint D) {
     if (encoding == JUST_BITS) {
         if (bitlen >= 1u && bitlen <= 5u) {
             // The specification's table: the weight's bits replicated to six, then 1 added above 32.
@@ -454,6 +454,30 @@ uint UnquantizeTexelWeight(uint encoding, uint bitlen, uint bitval, uint D) {
         return res + (res > 32u ? 1u : 0u);
     }
     return 0u;
+}
+
+// (Longshot) The texel weights' unquantized values, a table: kWeightAt[encoding * 6 + bits] is where the range's values start
+// (0xFFFF: none in the table, a range texel weights never use), value D << bits | bitval there. Made from
+// UnquantizeTexelWeightArith above (every value of every range), which the decoder's fixture holds bit-exact
+const uint kWeightAt[18] = uint[](
+    0u, 1u, 3u, 7u, 15u, 31u,
+    63u, 68u, 78u, 65535u, 65535u, 65535u,
+    98u, 101u, 107u, 119u, 65535u, 65535u
+);
+const uint kWeightLut[143] = uint[](
+    0u, 0u, 64u, 0u, 21u, 43u, 64u, 0u, 9u, 18u, 27u, 37u, 46u, 55u, 64u, 0u,
+    4u, 8u, 12u, 17u, 21u, 25u, 29u, 35u, 39u, 43u, 47u, 52u, 56u, 60u, 64u, 0u,
+    2u, 4u, 6u, 8u, 10u, 12u, 14u, 16u, 18u, 20u, 22u, 24u, 26u, 28u, 30u, 34u,
+    36u, 38u, 40u, 42u, 44u, 46u, 48u, 50u, 52u, 54u, 56u, 58u, 60u, 62u, 64u, 0u,
+    16u, 32u, 48u, 64u, 0u, 64u, 7u, 57u, 14u, 50u, 21u, 43u, 28u, 36u, 0u, 64u,
+    16u, 48u, 3u, 61u, 19u, 45u, 6u, 58u, 23u, 41u, 9u, 55u, 26u, 38u, 13u, 51u,
+    29u, 35u, 0u, 32u, 64u, 0u, 64u, 12u, 52u, 25u, 39u, 0u, 64u, 17u, 47u, 5u,
+    59u, 23u, 41u, 11u, 53u, 28u, 36u, 0u, 64u, 8u, 56u, 16u, 48u, 24u, 40u, 2u,
+    62u, 11u, 53u, 19u, 45u, 27u, 37u, 5u, 59u, 13u, 51u, 22u, 42u, 30u, 34u
+);
+uint UnquantizeTexelWeight(uint encoding, uint bitlen, uint bitval, uint D) {
+    const uint at = bitlen < 6u ? kWeightAt[encoding * 6u + bitlen] : 0xFFFFu;
+    return at != 0xFFFFu ? kWeightLut[at + ((D << bitlen) | bitval)] : UnquantizeTexelWeightArith(encoding, bitlen, bitval, D);
 }
 
 void EmitDecodedValue(uint tid, uint encoding, uint num_bits, uint bit_val, uint qt_val, bool is_color) {

@@ -1,0 +1,119 @@
+// The Progress window's tests, run with `Longshot.exe mod test game/mods/progress` over the fake game (also run by
+// `cargo test -p modtool`): its rules alone (view.ts), and the window as the player opens and reads it, its lines read
+// from the fake game's flags and placements through flags.getMany and flags.placements.
+
+import type { FakeGame, Tests } from "longshot/testing";
+import { areaOf, cell, check, counts, hash, readCatalogue, rows, stateOf } from "../src/view";
+import type { Values } from "../src/view";
+
+const TITLE = "Progress";
+
+/** The player presses the window's key (F2) once */
+async function pressKey(game: FakeGame): Promise<void> {
+  await game.frames(1);
+  game.input.holdKey("F2");
+  await game.frames(1);
+  game.input.releaseKey("F2");
+  await game.frames(2);
+  await drawn(game);
+}
+
+/** Frames until the window is drawn whole and a read of the game reached it */
+async function drawn(game: FakeGame): Promise<void> {
+  for (let i = 0; i < 90; i++) {
+    const c = game.ui.commits;
+    await game.frames(1);
+    if (game.ui.commits === c && !game.ui.pending && i > 20)
+      return;
+  }
+}
+
+/** A chest of Gerudo Valley's in the shipped catalogue, with nothing needed: Piece of Heart, Cliff Chest */
+const CLIFF_CHEST = "IsTreasureBoxOpen.15856256242099990922";
+const none = (): Values => ({ flags: new Map(), ids: new Map() });
+
+/** One catalogue line (chapter 0), read as the window reads it */
+function one(test: string, needs = "", note = "", kind = ""): ReturnType<typeof readCatalogue> {
+  return readCatalogue(`#chapter\t0\tUn\tOne\n0\tField\tL\t${note}\t${test}\t${needs}\tL\t${note}\t\t${kind}\n`);
+}
+
+export default {
+  "the hash is MurmurHash3 x86 32 with seed 0, as the game's and the Rust reader's": async (_game, assert) => {
+    assert.equal(hash(""), 0);
+    assert.equal(hash("hello"), 0x248bfa47);
+    assert.equal(hash("The quick brown fox jumps over the lazy dog"), 0x2e4ff723);
+  },
+
+  "a catalogue lists each flag and placement it reads once": async (_game, assert) => {
+    const c = readCatalogue("#chapter\t0\tUn\tOne\n0\tA\tL\t\tbool F 0\tbool G 0/key 255\n0\tA\tM\t\tbool F 0/gs 16\tbool G 0\n");
+    assert.deepEqual(c.flags, ["F", "G"]);
+    assert.deepEqual(c.ids, ["00000000000000ff", "0000000000000010", "0000000000000012"]);
+  },
+
+  "a missing flag reads as its default, an unknown placement as not done": async (_game, assert) => {
+    const v = none();
+    assert.equal(check(one("bool Missing 0").lines[0].test, v), false);
+    assert.equal(check(one("bool Missing 1").lines[0].test, v), true);
+    assert.equal(check(one("key 12345678901234").lines[0].test, v), false);
+  },
+
+  "an enum is done at its last value, by the value's name; a Gold Skulltula by its key or the key + 2": async (_game, assert) => {
+    const v = none();
+    v.flags.set("Step_Example", hash("Done"));
+    assert.ok(check(one("enum Step_Example Start Done").lines[0].test, v));
+    assert.ok(!check(one("enum Step_Example Start Later").lines[0].test, v));
+    const gs = one("gs 100").lines[0].test;
+    v.ids.set((102).toString(16).padStart(16, "0"), true);
+    assert.ok(check(gs, v));
+  },
+
+  "a line is feasible when one path meets all its needs, and its cell says what it needs": async (_game, assert) => {
+    const c = one("bool Chest 0", "bool Sword 0;bool Boots 0|bool Bow 0", "║iron boots║In the lake");
+    const v = none();
+    v.flags.set("Sword", 1);
+    const s = stateOf(c.lines[0], v);
+    assert.ok(!s.feasible);
+    assert.equal(cell(c.lines[0], s, 1, { done: "Done", later: "Later" }).text, "Iron boots");
+    v.flags.set("Boots", 1);
+    assert.ok(stateOf(c.lines[0], v).feasible);
+    v.flags.set("Chest", 1);
+    assert.equal(cell(c.lines[0], stateOf(c.lines[0], v), 1, { done: "Done", later: "Later" }).tone, "done");
+  },
+
+  "the area Link is in comes first; inside Hyrule Field, the lake or the ranch the save last named": async (_game, assert) => {
+    assert.equal(areaOf("HyruleField_Child", null), "HyruleField");
+    assert.equal(areaOf("HyruleField", "LakeHylia"), "LakeHylia");
+    assert.equal(areaOf("Market_Adult", "LakeHylia"), "Market");
+    const c = readCatalogue("#chapter\t0\tUn\tOne\n0\tStory\tS\t\tbool S 0\t\n0\tKokiriForest\tK\t\tbool K 0\t\n"
+      + "0\tGerudoValley\tG\t\tbool G 0\t\n0\tMarket\tM\t\tbool M 0\tbool Never 0\n");
+    const states = c.lines.map((l) => stateOf(l, none()));
+    const headings = (here: string): string[] =>
+      rows(c, states, "all", here).flatMap((r) => ("heading" in r ? [r.heading] : []));
+    assert.deepEqual(headings("GerudoValley"), ["", "GerudoValley", "KokiriForest", "Market"], "here, feasible, story order");
+    assert.deepEqual(headings(""), ["", "KokiriForest", "GerudoValley", "Market"]);
+    assert.equal(counts(c, states, "all").total, 4);
+  },
+
+  "F2 opens the window, which asks for a save on the title screen": async (game, assert) => {
+    game.toTitle();
+    await pressKey(game);
+    assert.ok(game.ui.window(TITLE)?.open, "the window is open");
+    assert.ok(game.ui.text().includes("Load a save"), game.ui.text());
+    await pressKey(game);
+    assert.ok(!game.ui.window(TITLE)?.open, "its key again closes it");
+  },
+
+  "in play, the window lists the story and the areas, and a chest opened shows done": async (game, assert) => {
+    game.enterMap("GerudoValley");
+    game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    await pressKey(game);
+    const before = game.ui.text();
+    assert.ok(before.includes("Gerudo") && before.includes("here"), before.slice(0, 400));
+    const done = (): number => (game.ui.text().match(/✓/g) ?? []).length;
+    const was = done();
+    game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
+    await drawn(game);
+    assert.equal(done(), was, "the default view shows what is feasible, not what is done");
+    assert.notEqual(game.ui.text(), before, "the chest opened left the list");
+  },
+} satisfies Tests;

@@ -743,6 +743,18 @@ fn skip_title_passes_its_tests() {
     assert!(r.counts().0 >= 4, "its tests ran: {:?}", r.counts());
 }
 
+/// Progress (`game/mods/progress`) passes its tests on the fake game: its rules, and the window read from the fake
+/// game's flags and placements through `flags.getMany` and `flags.placements`.
+#[test]
+fn progress_passes_its_tests() {
+    let r = run(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods/progress"), None, false, &mut |_| {})
+        .expect("a run");
+    let failed: Vec<String> =
+        r.tests.iter().filter(|t| t.status.failed()).map(|t| format!("{}: {}", t.name, t.message)).collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    assert!(r.counts().0 >= 8, "its tests ran: {:?}", r.counts());
+}
+
 /// The test of a made-up mod (`dir`'s mod.toml and src/main.js beside its other files) run alone: it must pass.
 fn passes(s: &Scratch, dir: &str) {
     let r = run(&s.path().join(dir), None, false, &mut |_| {}).expect("a run");

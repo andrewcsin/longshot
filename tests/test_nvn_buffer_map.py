@@ -68,16 +68,19 @@ typedef int SRWLOCK;
 static void AcquireSRWLockExclusive(SRWLOCK *lock) { (void)lock; }
 static void ReleaseSRWLockExclusive(SRWLOCK *lock) { (void)lock; }
 static void hos_log(const char *format, ...) { (void)format; }
-/* map_null's log: the level and the reason (its first argument) of each line, counted */
+/* map_null's log: each line's level, its reason (the first argument) and the whole line as written, counted */
 typedef long LONG;
 static LONG InterlockedIncrement(volatile LONG *v) { return ++*v; }
 enum { HOS_LOG_ERROR, HOS_LOG_WARN, HOS_LOG_INFO };
 static int warn_lines, last_level = -1;
-static char last_why[64];
+static char last_why[64], last_line[512];
 static void hos_log_at(int level, const char *format, ...) {
     va_list a;
     va_start(a, format);
     snprintf(last_why, sizeof last_why, "%s", va_arg(a, const char *));
+    va_end(a);
+    va_start(a, format);
+    vsnprintf(last_line, sizeof last_line, format, a);
     va_end(a);
     last_level = level;
     warn_lines++;
@@ -143,15 +146,28 @@ int main(int argc, char **argv) {
         require(warn_lines == 0, "a map that answered memory was logged as a 0");
 #endif
         pool.mem = 0;
+        buffer.magic = 0x42554600u;   /* (what the line must carry: the caller, the buffer, the pool and its state) */
+        pool.magic = 0x4c4f4f50u;
+        pool.flags = 0x9u;
+        pool.size = 0x20000;
         require(map(&buffer) == NULL, "a pool without CPU memory must remain unmapped");
 #ifdef HAVE_MAP_NULL
         require(warn_lines == 1 && last_level == HOS_LOG_WARN && !strcmp(last_why, "a pool with no storage"),
                 "a pool without CPU memory's 0 was not logged as a warning naming it");
+        char want[512];
+        snprintf(want, sizeof want, "nvn: nvnBufferMap of a pool with no storage (lr 0x1234, buffer %#llx magic 0x42554600, "
+                 "pool %#llx magic 0x4c4f4f50 flags 0x9 size 0x20000): 0", (unsigned long long)(uintptr_t)&buffer,
+                 (unsigned long long)(uintptr_t)&pool);
+        if (strcmp(last_line, want)) fprintf(stderr, "got:  %s\nwant: %s\n", last_line, want);
+        require(!strcmp(last_line, want), "a pool without CPU memory's line misreports the caller, buffer or pool");
 #endif
         require(map(NULL) == NULL, "a null buffer object must remain unmapped");
 #ifdef HAVE_MAP_NULL
         require(warn_lines == 2 && last_level == HOS_LOG_WARN && !strcmp(last_why, "no buffer"),
                 "a null buffer's 0 was not logged as a warning naming it");
+        const char *want_null = "nvn: nvnBufferMap of no buffer (lr 0x1234, buffer 0 magic 0, pool 0 magic 0 flags 0 size 0): 0";
+        if (strcmp(last_line, want_null)) fprintf(stderr, "got:  %s\nwant: %s\n", last_line, want_null);
+        require(!strcmp(last_line, want_null), "a null buffer's line misreports the caller or names an object");
         for (int i = 0; i < 8; i++) require(map(NULL) == NULL, "a null buffer object must remain unmapped");
         require(warn_lines == 4, "the 0 answers were logged more than 4 times");
 #endif

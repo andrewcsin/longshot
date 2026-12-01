@@ -26,6 +26,17 @@ const KERNELS: [&str; 13] = [
 
 fn main() {
     let mut b = cc::Build::new();
+    println!("cargo:rerun-if-env-changed=LONGSHOT_GAME_RUST");
+    if b.get_compiler().is_like_msvc() {
+        // (the game's own Rust, which build-compile's rust.rs marks: the game runs the kernels, so never stand-ins there)
+        if std::env::var_os("LONGSHOT_GAME_RUST").is_some() {
+            panic!(
+                "the cloth's kernels need clang or GCC, not MSVC's compiler: build the Windows game with llvm-mingw \
+                 (LONGSHOT_MINGW, or the checkout's tools/llvm-mingw: mise run tools)"
+            );
+        }
+        return msvc_stand_ins(b);
+    }
     b.cpp(true)
         .cpp_link_stdlib(None)
         .std("c++17")
@@ -46,6 +57,31 @@ fn main() {
     b.file("kernels/layout.cpp");
     println!("cargo:rerun-if-changed=kernels");
     b.compile("cloth_kernels");
+}
+
+/// An MSVC-like compiler (cl, which has no `__int128` and none of the kernels' GCC attributes, builtins and pragmas;
+/// clang-cl, which takes cl's flags, not the ones above): a developer's `longshot-builder` on Windows, built by mise's
+/// Rust for its MSVC host (scripts/devtools/packs.py), has `game-core` and this crate inside but never runs the game's
+/// cloth (the game is another program, whose Rust build-compile's rust.rs marks with `LONGSHOT_GAME_RUST`: refused
+/// above). In place of the kernels, one function for each that `src/ffi.rs` declares, which says so and stops the
+/// program, so the link finds them all and none is ever wrong. The crate's tests need the kernels (`cloth_layout`
+/// among them): they run where clang or GCC compiles them.
+fn msvc_stand_ins(mut b: cc::Build) {
+    println!("cargo:rerun-if-changed=src/ffi.rs");
+    println!("cargo:warning=cloth: built by an MSVC-like compiler, with stand-ins for its kernels (never run here)");
+    let ffi = std::fs::read_to_string("src/ffi.rs").expect("src/ffi.rs");
+    let block = ffi.split("unsafe extern \"C\" {").nth(1).expect("src/ffi.rs: its unsafe extern \"C\" block");
+    let block = &block[..block.find("\n}").expect("the extern block's end")];
+    let mut c = String::from("#include <stdio.h>\n#include <stdlib.h>\n");
+    for line in block.lines().map(str::trim) {
+        let Some(name) = line.strip_prefix("pub fn ").and_then(|r| r.split('(').next()) else { continue };
+        c += &format!(
+            "void {name}(void) {{ fputs(\"cloth: {name}: this program was built by MSVC, without the cloth's kernels\\n\", stderr); abort(); }}\n"
+        );
+    }
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("cloth_msvc_stand_ins.c");
+    std::fs::write(&out, c).expect("the stand-ins' C");
+    b.file(out).compile("cloth_kernels");
 }
 
 /// The CPU level the Rust of the game is built for (its `-Ctarget-cpu`, which build-compile takes from the C's

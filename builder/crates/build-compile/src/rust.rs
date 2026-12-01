@@ -221,6 +221,8 @@ fn from_store(
         .arg(src.join("Cargo.toml"))
         .current_dir(root)
         .env("CARGO_TARGET_DIR", &target_dir)
+        // (the game's own Rust: a crate whose code the game runs refuses a stand-in it allows elsewhere, cloth/build.rs)
+        .env("LONGSHOT_GAME_RUST", "1")
         .envs(cc.iter().map(|(k, v)| (k, v)))
         .envs(remap_flags(target, &src, cc))
         .output()

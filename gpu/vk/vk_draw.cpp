@@ -131,6 +131,7 @@ extern std::atomic<uint32_t> g_table_check_unchecked;
 #include "vk_dlssg.h"        // (dlssg_loaded for temporal scene gating)
 #include "xess_rules.h"      // (xess_rules::env_mode for temporal scene gating)
 #include "draw_overhead_lean.h"   // (RX_VK_DRAW_OVERHEAD_LEAN: inline draw/descriptor/pass lean guards)
+#include "tex_table_fast.h"   // (RX_VK_TEX_TABLE_FAST: 128 KB L2 MRU non-wiping texture + handle-table memo)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -5547,6 +5548,7 @@ void dump_ssbos(VkCommandBuffer cmd, const Program& p, const char* when) {
 }
 
 TLS_OBJECT(tex_desc_memo_tls, tex_desc_memo::State)
+TLS_OBJECT(tex_desc_ssbo_tls, tex_desc_memo::SsboState)
 thread_local int tex_desc_memo_mode = 1;
 thread_local bool desc_span_fast_mode = true;
 thread_local bool tex_desc_exact_stale = true;
@@ -5586,7 +5588,9 @@ void tex_desc_memo_begin_recording() {
     const int v = host && host->ab_value ? host->ab_value("RX_VK_TEX_DESC_MEMO", env) : env;
     tex_desc_memo_mode = diag_active ? 0 : std::clamp(v, 0, 2);
     tex_desc_exact_stale = exact_stale;
-    if (tex_desc_memo_mode != 0) (void)tex_desc_memo_tls();
+    // Only pre-allocate the small SSBO cache here; legacy texture storage (512 KB) is lazily
+    // allocated in build_descriptors only when the legacy texture path actually runs (tf_mode == 0).
+    if (tex_desc_memo_mode != 0) (void)tex_desc_ssbo_tls();
 }
 
 [[gnu::noinline]] void tex_desc_touch_slow(tex_desc_memo::State& st, tex_desc_memo::Entry& e, uint32_t build_epoch,
@@ -5611,6 +5615,50 @@ void tex_desc_memo_begin_recording() {
 }
 
 VkSampler tex_desc_zero_sampler(bool is_depth) { return sampler_for(0, is_depth, false); }
+
+TLS_OBJECT(tex_table_fast_tls, tex_table_fast::State)
+thread_local int tex_table_fast_mode = 1;
+thread_local uint64_t tex_table_checks = 0, tex_table_hits = 0, tex_table_rle_hits = 0, tex_table_misses = 0,
+                      tex_table_mismatches = 0;
+
+int parse_tex_table_fast_env() {
+    const char* e = getenv("RX_VK_TEX_TABLE_FAST");
+    if (!e || !*e) return 1;
+    if (std::strcmp(e, "check") == 0) return 2;
+    return env_value_off(e) ? 0 : 1;
+}
+
+void tex_table_fast_begin_recording() {
+    static const int env = parse_tex_table_fast_env();
+    // (HOS_AB=RX_VK_TEX_TABLE_FAST=<v>: each recording runs one way whole)
+    const int v = host && host->ab_value ? host->ab_value("RX_VK_TEX_TABLE_FAST", env) : env;
+    tex_table_fast_mode = (tex_desc_memo_mode != 1) ? 0 : std::clamp(v, 0, 2);
+    if (tex_table_fast_mode != 0) (void)tex_table_fast_tls();
+}
+
+[[gnu::noinline]] void tex_table_touch_slow(tex_table_fast::State& st, tex_table_fast::Entry& e, uint32_t build_epoch,
+                                            bool defer_ok, uint64_t* destroy_gen_io, uint64_t* reg_gen_io,
+                                            uint64_t* samp_gen_io) {
+    upload_defer_ok = defer_ok;
+    if (!texture_touch_quick(e.tex, true)) {
+        const uint64_t dg0 = texture_destroy_generation();
+        texture_touch(e.tex, true);
+        const uint64_t dg1 = texture_destroy_generation();
+        if (dg1 != dg0) {
+            *destroy_gen_io = dg1;
+            e.destroy_gen = dg1;
+        }
+        const uint64_t r_now = registrations_generation();
+        const uint64_t s_now = sampler_registrations_generation();
+        if (r_now != st.reg_gen || s_now != st.samp_gen) {
+            *reg_gen_io = r_now;
+            *samp_gen_io = s_now;
+            tex_table_fast::sync_generations(st, r_now, s_now, texture_slot_version);
+        }
+    }
+    upload_defer_ok = false;
+    e.tex_epoch = build_epoch;
+}
 
 bool program_ubo_delta_safe(const Program& p) {
     if (p.stages.size() > 8) return false;
@@ -6106,15 +6154,23 @@ void build_descriptors(const NvnState& s, const Program& p) {
                              !sampler_book.watching.load(std::memory_order_relaxed))
                                 ? tex_desc_memo_mode
                                 : 0;
+        const int tf_mode = (tm_mode == 1 && tex_table_fast_mode != 0 && !log_img_wanted(p.key))
+                                ? tex_table_fast_mode
+                                : 0;
         tex_desc_memo::State* tm_st = nullptr;
         uint64_t tm_reg = 0, tm_dgen = 0, tm_sgen = 0;
         uint32_t tm_epoch = 0;
         std::vector<uint64_t>* tm_fp = nullptr;
         std::vector<const Texture*>* tm_sampled = nullptr;
+        tex_table_fast::State* tf_st = nullptr;
+        uint64_t tf_reg = 0, tf_dgen = 0, tf_sgen = 0;
+        uint32_t tf_epoch = 0;
+        std::vector<uint64_t>* tf_fp = nullptr;
+        std::vector<const Texture*>* tf_sampled = nullptr;
         const bool tm_defer = st.vk_stage != VK_SHADER_STAGE_COMPUTE_BIT;
         const bool tm_frag_has_sb =
             (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) && !info.storage_buffers_descriptors.empty();
-        if (tm_mode != 0) {
+        if (tm_mode != 0 && tf_mode == 0) {
             tm_st = &tex_desc_memo_tls();
             tm_reg = registrations_generation();
             tm_dgen = texture_destroy_generation();
@@ -6124,8 +6180,21 @@ void build_descriptors(const NvnState& s, const Program& p) {
             tm_fp = desc_fp_on ? &desc_fp() : nullptr;
             tm_sampled = &draw_sampled();
         }
+        if (tf_mode != 0) {
+            tf_st = &tex_table_fast_tls();
+            tf_reg = registrations_generation();
+            tf_dgen = texture_destroy_generation();
+            tf_sgen = sampler_registrations_generation();
+            tex_table_fast::sync_generations(*tf_st, tf_reg, tf_sgen, texture_slot_version);
+            tf_epoch = texture_epoch();
+            tf_fp = desc_fp_on ? &desc_fp() : nullptr;
+            tf_sampled = &draw_sampled();
+        }
         auto tm_touch_cb = [&](tex_desc_memo::State& st_ref, tex_desc_memo::Entry& e_ref, uint32_t ep, bool def) {
             tex_desc_touch_slow(st_ref, e_ref, ep, def, &tm_dgen);
+        };
+        auto tf_touch_cb = [&](tex_table_fast::State& st_ref, tex_table_fast::Entry& e_ref, uint32_t ep, bool def) {
+            tex_table_touch_slow(st_ref, e_ref, ep, def, &tf_dgen, &tf_reg, &tf_sgen);
         };
         for (const auto& d : info.texture_descriptors) {
             FINE_SCOPE(FT_TEX);
@@ -6140,7 +6209,118 @@ void build_descriptors(const NvnState& s, const Program& p) {
             static thread_local std::vector<uint32_t> table;
             const bool is_table = d.handle_program != ~0U && d.count > 1;
             if (is_table) table.resize(d.count), stage_handles(s, st, d.handle_program, d.count, table.data(), p.key);
-            if (tm_mode == 1 && !is_table) {
+            if (tf_mode == 1) {
+                uint32_t prev_handle = 0;
+                bool have_prev = false;
+                tex_table_fast::HitResult prev_hr{};
+                for (uint32_t k = 0; k < d.count; k++) {
+                    uint32_t handle;
+                    if (is_table) {
+                        handle = table[k];
+                        if (have_prev && handle == prev_handle) {
+                            if (tf_fp) {
+                                tf_fp->push_back(prev_hr.fp_word);
+                                if (prev_hr.fp_dummy) desc_fp_dummy = true;
+                            }
+                            if (prev_hr.sampled_tex) tf_sampled->push_back(prev_hr.sampled_tex);
+                            if (prev_hr.depth_tex) out.depth_samples.push_back({prev_hr.depth_tex, out.imgs.size()});
+                            if (prev_hr.nonzero_dummy) st_dummy_textures++;
+                            out.imgs.push_back(prev_hr.img);
+                            continue;
+                        }
+                    } else {
+                        const bool is_ptr =
+                            (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) &&
+                            (d.handle_is_pointer_word || (tm_frag_has_sb && handle_is_storage_pointer(info, d, k)));
+                        handle = is_ptr ? 0u
+                                        : (tex_table_fast::c2_can_read(ns, d)
+                                               ? tex_table_fast::c2_handle_of(s, ns, d, k)
+                                               : handle_of(s, st, d, k));
+                    }
+                    tex_table_fast::HitResult hr;
+                    if (tex_table_fast::lookup(*tf_st, handle, vt, d.is_depth, tm_defer, tf_epoch, tf_dgen,
+                                               tex_desc_exact_stale, dummy_view, hr, texture_slot_version,
+                                               texture_still_resolved, sampler_for, tf_touch_cb)) {
+                        if (tf_fp) {
+                            tf_fp->push_back(hr.fp_word);
+                            if (hr.fp_dummy) desc_fp_dummy = true;
+                        }
+                        if (hr.sampled_tex) tf_sampled->push_back(hr.sampled_tex);
+                        if (hr.depth_tex) out.depth_samples.push_back({hr.depth_tex, out.imgs.size()});
+                        if (hr.nonzero_dummy) st_dummy_textures++;
+                        out.imgs.push_back(hr.img);
+                        if (is_table) {
+                            prev_handle = handle;
+                            prev_hr = hr;
+                            have_prev = true;
+                        }
+                        continue;
+                    }
+                    const uint64_t pre_reg = tf_reg;
+                    const uint64_t pre_dgen = tf_dgen;
+                    const uint64_t pre_sgen = tf_sgen;
+                    const uint32_t slot = handle & 0xFFFFFu;
+                    const uint32_t miss_slot_ver = texture_slot_version((int)slot);
+                    if (tf_fp) {
+                        tf_fp->push_back(((uint64_t)miss_slot_ver << 20) | slot);
+                        desc_fp_dummy |= (handle == 0);
+                    }
+                    Texture* tex = nullptr;
+                    upload_defer_ok = tm_defer;
+                    VkImageView raw_view = handle ? texture_view_of(handle, vt, ViewUse::Sample, VK_FORMAT_UNDEFINED, &tex)
+                                                  : VK_NULL_HANDLE;
+                    upload_defer_ok = false;
+                    guard_depth_comparison(raw_view, tex, last_view_format, d.is_depth, is_table, p.key, k);
+                    const bool depth_img = raw_view && is_depth_texture(tex);
+                    const VkSampler samp = sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1);
+                    const VkImageView view = raw_view ? raw_view : (st_dummy_textures += handle != 0, dummy_view);
+                    const VkDescriptorImageInfo img{
+                        samp, view,
+                        depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
+                    Texture* sampled_tex = (raw_view && tex && tex->gpu_written) ? tex : nullptr;
+                    Texture* depth_tex = depth_img ? tex : nullptr;
+                    if (sampled_tex) tf_sampled->push_back(sampled_tex);
+                    if (depth_tex) out.depth_samples.push_back({depth_tex, out.imgs.size()});
+                    out.imgs.push_back(img);
+                    if (is_table) {
+                        prev_handle = handle;
+                        prev_hr.img = img;
+                        prev_hr.sampled_tex = sampled_tex;
+                        prev_hr.depth_tex = depth_tex;
+                        prev_hr.fp_word = ((uint64_t)miss_slot_ver << 20) | slot;
+                        prev_hr.fp_dummy = (handle == 0);
+                        prev_hr.nonzero_dummy = (!raw_view && handle != 0);
+                        prev_hr.has_raw_view = (raw_view != VK_NULL_HANDLE);
+                        prev_hr.tex_id = (raw_view && tex) ? tex->id : 0;
+                        have_prev = true;
+                    }
+                    const uint64_t r_now = registrations_generation();
+                    const uint64_t d_now = texture_destroy_generation();
+                    const uint64_t s_now = sampler_registrations_generation();
+                    if (d_now != tf_dgen) tf_dgen = d_now;
+                    if (r_now != tf_reg || s_now != tf_sgen) {
+                        tf_reg = r_now, tf_sgen = s_now;
+                        tex_table_fast::sync_generations(*tf_st, tf_reg, tf_sgen, texture_slot_version);
+                    }
+                    // (what was bound, after the guard: a slot registered again while its view was made is not kept)
+                    if (handle != 0 && samp != VK_NULL_HANDLE && (raw_view != VK_NULL_HANDLE || tex == nullptr) &&
+                        s_now == pre_sgen && texture_slot_version((int)slot) == miss_slot_ver) {
+                        tex_table_fast::store(*tf_st, handle, vt, d.is_depth, tm_defer, samp, raw_view, tex, depth_img,
+                                              pre_dgen, pre_reg, miss_slot_ver, tf_epoch);
+                    }
+                }
+                if (is_table && have_prev && prev_hr.has_raw_view) {
+                    static std::atomic<bool> told{false};
+                    if (!told.exchange(true))
+                        logf("vk: handle table: last element %u of program %016llx names texture #%u: the table may "
+                             "have more entries than the array, and those take this texture (said once)",
+                             d.count - 1, (unsigned long long)p.key, prev_hr.tex_id);
+                }
+                w.pImageInfo = &out.imgs[first];
+                out.writes.push_back(w);
+                continue;
+            }
+            if (tm_mode == 1 && tf_mode == 0 && !is_table) {
                 for (uint32_t k = 0; k < d.count; k++) {
                     const bool is_ptr =
                         (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) &&
@@ -6203,6 +6383,9 @@ void build_descriptors(const NvnState& s, const Program& p) {
             VkImageView prev_view = VK_NULL_HANDLE;
             Texture* prev_tex = nullptr;
             bool have_prev = false;
+            uint32_t tf_prev_handle = 0;
+            tex_table_fast::HitResult tf_prev_hr{};
+            bool tf_have_prev = false;
             for (uint32_t k = 0; k < d.count; k++) {
                 // (Fritchii d603d98bb) A handle word where a storage buffer of the same program keeps its address is not a
                 // handle: the game's water samples each light's texture with a handle loaded per pixel from the light buffer, and
@@ -6218,10 +6401,14 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                             ? 0u : handle_of(s, st, d, k);
                 const bool check_ptr = st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT &&
                     (d.handle_is_pointer_word || (tm_frag_has_sb && handle_is_storage_pointer(info, d, k)));
-                const uint32_t fast_handle = tm_mode == 2 && !is_table
-                    ? (check_ptr ? 0u : (tex_desc_memo::c2_can_read(ns, d)
-                                             ? tex_desc_memo::c2_handle_of(s, ns, d, k)
-                                             : handle_of(s, st, d, k)))
+                const uint32_t fast_handle = (tm_mode == 2 || tf_mode == 2) && !is_table
+                    ? (check_ptr ? 0u : (tf_mode == 2
+                                             ? (tex_table_fast::c2_can_read(ns, d)
+                                                    ? tex_table_fast::c2_handle_of(s, ns, d, k)
+                                                    : handle_of(s, st, d, k))
+                                             : (tex_desc_memo::c2_can_read(ns, d)
+                                                    ? tex_desc_memo::c2_handle_of(s, ns, d, k)
+                                                    : handle_of(s, st, d, k))))
                     : handle;
                 const tex_desc_memo::PeekResult peek_res =
                     (tm_mode == 2 && !is_table)
@@ -6242,8 +6429,36 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                                         texture_slot_version);
                 }
                 const uint32_t pre_slot_ver = (tm_mode == 2 && !is_table) ? texture_slot_version((int)(handle & 0xFFFFF)) : 0;
+                const bool tf_rle_hit = (tf_mode == 2 && is_table && tf_have_prev && fast_handle == tf_prev_handle);
+                const tex_table_fast::PeekResult tf_peek_res =
+                    (tf_mode == 2 && !tf_rle_hit)
+                        ? tex_table_fast::peek(*tf_st, fast_handle, vt, d.is_depth, tm_defer, tf_dgen, tex_desc_exact_stale,
+                                               dummy_view, texture_slot_version, texture_still_resolved)
+                        : tex_table_fast::PeekResult{};
+                tex_table_fast::HitResult tf_check_hit{};
+                bool tf_check_touched = false;
+                bool tf_check_lookup = false;
+                uint64_t tf_pre_reg = 0, tf_pre_dgen = 0, tf_pre_sgen = 0;
+                uint32_t tf_miss_slot_ver = 0;
+                if (tf_mode == 2 && !tf_rle_hit) {
+                    auto tf_check_touch = [&](tex_table_fast::State& state, tex_table_fast::Entry& entry, uint32_t epoch,
+                                              bool defer) {
+                        tf_check_touched = true;
+                        tf_touch_cb(state, entry, epoch, defer);
+                    };
+                    tf_check_lookup = tex_table_fast::lookup(*tf_st, fast_handle, vt, d.is_depth, tm_defer, tf_epoch, tf_dgen,
+                                                             tex_desc_exact_stale, dummy_view, tf_check_hit,
+                                                             texture_slot_version, texture_still_resolved, sampler_for,
+                                                             tf_check_touch);
+                    if (!tf_check_lookup) {
+                        tf_pre_reg = tf_reg;
+                        tf_pre_dgen = tf_dgen;
+                        tf_pre_sgen = tf_sgen;
+                        tf_miss_slot_ver = texture_slot_version((int)(fast_handle & 0xFFFFFu));
+                    }
+                }
                 const bool prev_fp_dummy = desc_fp_dummy;
-                const size_t prev_fp_n = tm_fp ? tm_fp->size() : 0;
+                const size_t prev_fp_n = desc_fp_on ? desc_fp().size() : 0;
                 desc_fp_note(handle);   // (Descriptor reuse)
                 Texture* tex = nullptr;
                 VkImageView view = VK_NULL_HANDLE;
@@ -6341,6 +6556,77 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                texture_slot_version((int)(handle & 0xFFFFF)) == pre_slot_ver) {
                         tex_desc_memo::store(*tm_st, handle, vt, d.is_depth, tm_defer, samp, raw_view, tex, depth_img,
                                              tm_dgen, pre_slot_ver, tm_epoch);
+                    }
+                }
+                if (tf_mode == 2) {
+                    tex_table_checks++;
+                    const bool tf_hit = tf_rle_hit || tf_check_lookup;
+                    const tex_table_fast::HitResult& tf_res = tf_rle_hit ? tf_prev_hr : tf_check_hit;
+                    const bool touch_expected =
+                        !tf_rle_hit && tf_peek_res.hit && tf_peek_res.tex && tf_peek_res.tex_epoch != tf_epoch;
+                    bool ok = fast_handle == handle && tf_check_touched == touch_expected &&
+                              (!tf_peek_res.hit || tf_check_lookup);
+                    if (tf_hit) {
+                        if (tf_rle_hit) tex_table_rle_hits++;
+                        else tex_table_hits++;
+                        const bool fp_word_ok =
+                            !tf_fp || (tf_fp->size() > prev_fp_n && tf_res.fp_word == (*tf_fp)[prev_fp_n]);
+                        const bool fp_dummy_ok = !tf_fp || ((prev_fp_dummy || tf_res.fp_dummy) == desc_fp_dummy);
+                        ok = ok && tf_res.img.sampler == actual_img.sampler &&
+                             tf_res.img.imageView == actual_img.imageView &&
+                             tf_res.img.imageLayout == actual_img.imageLayout &&
+                             tf_res.sampled_tex == (raw_view && tex && tex->gpu_written ? tex : nullptr) &&
+                             tf_res.depth_tex == (depth_img ? tex : nullptr) &&
+                             tf_res.nonzero_dummy == (!raw_view && handle != 0) && fp_word_ok && fp_dummy_ok;
+                    } else {
+                        tex_table_misses++;
+                    }
+                    if (!ok && tex_table_mismatches++ < 20)
+                        logf("vk: tex_table_fast mismatch (table=%d handle=%#x fast=%#x vt=%d depth=%d hit=%d rle=%d "
+                             "touch=%d expected=%d)",
+                             (int)is_table, handle, fast_handle, (int)vt, (int)d.is_depth, (int)tf_check_lookup,
+                             (int)tf_rle_hit, (int)tf_check_touched, (int)touch_expected);
+                    if (tex_table_checks % 100000 == 0) {
+                        logf("vk: tex_table_fast check: %llu checks, %llu hits (%.1f%%, %llu rle), %llu misses, %llu "
+                             "mismatches",
+                             (unsigned long long)tex_table_checks,
+                             (unsigned long long)(tex_table_hits + tex_table_rle_hits),
+                             100.0 * (double)(tex_table_hits + tex_table_rle_hits) / (double)tex_table_checks,
+                             (unsigned long long)tex_table_rle_hits, (unsigned long long)tex_table_misses,
+                             (unsigned long long)tex_table_mismatches);
+                    }
+                    if (!tf_rle_hit) {
+                        const uint64_t r_now = registrations_generation();
+                        const uint64_t d_now = texture_destroy_generation();
+                        const uint64_t s_now = sampler_registrations_generation();
+                        if (d_now != tf_dgen) tf_dgen = d_now;
+                        if (r_now != tf_reg || s_now != tf_sgen) {
+                            tf_reg = r_now, tf_sgen = s_now;
+                            tex_table_fast::sync_generations(*tf_st, tf_reg, tf_sgen, texture_slot_version);
+                        }
+                        if (!tf_check_lookup && handle != 0 && samp != VK_NULL_HANDLE &&
+                            (raw_view != VK_NULL_HANDLE || tex == nullptr) && s_now == tf_pre_sgen &&
+                            texture_slot_version((int)(handle & 0xFFFFF)) == tf_miss_slot_ver) {
+                            tex_table_fast::store(*tf_st, handle, vt, d.is_depth, tm_defer, samp, raw_view, tex, depth_img,
+                                                  tf_pre_dgen, tf_pre_reg, tf_miss_slot_ver, tf_epoch);
+                        }
+                    }
+                    if (is_table) {
+                        tf_prev_handle = fast_handle;
+                        if (tf_hit) {
+                            tf_prev_hr = tf_res;
+                        } else {
+                            tf_prev_hr.img = actual_img;
+                            tf_prev_hr.sampled_tex = (raw_view && tex && tex->gpu_written) ? tex : nullptr;
+                            tf_prev_hr.depth_tex = depth_img ? tex : nullptr;
+                            tf_prev_hr.fp_word =
+                                (tf_fp && tf_fp->size() > prev_fp_n) ? (*tf_fp)[prev_fp_n] : 0;
+                            tf_prev_hr.fp_dummy = (handle == 0);
+                            tf_prev_hr.nonzero_dummy = (!raw_view && handle != 0);
+                            tf_prev_hr.has_raw_view = (raw_view != VK_NULL_HANDLE);
+                            tf_prev_hr.tex_id = (raw_view && tex) ? tex->id : 0;
+                        }
+                        tf_have_prev = true;
                     }
                 }
             }
@@ -8423,6 +8709,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     span_heat_plain_begin_recording();   // (RX_VK_SPAN_HEAT_PLAIN read for the recording; HOS_AB flips between recordings)
     draw_overhead_lean_begin_recording();   // (RX_VK_DRAW_OVERHEAD_LEAN read for the recording; HOS_AB flips between recordings)
     push_words_bulk_begin_recording();   // (RX_VK_PUSH_WORDS_BULK read for the recording; HOS_AB flips between recordings)
+    tex_table_fast_begin_recording();   // (RX_VK_TEX_TABLE_FAST read for the recording; HOS_AB flips between recordings)
     rec_value = value;
     if ((size_t)slot >= res.size()) res.resize((size_t)slot + 1);
     RecordingRes& r = res[slot];

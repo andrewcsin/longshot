@@ -51,6 +51,11 @@ struct SsboEntry {
     BufferRef ref;
 };
 
+struct SsboState {
+    SsboEntry ssbo_ways[kSsboSets][kSsboWays];
+    uint8_t ssbo_mru[kSsboSets];
+};
+
 struct State {
     uint64_t reg_gen;
     uint64_t samp_gen;
@@ -59,8 +64,7 @@ struct State {
     VkSampler zero_sampler[2];
     Entry ways[kSets][kWays];
     uint8_t next_victim[kSets];
-    SsboEntry ssbo_ways[kSsboSets][kSsboWays];
-    uint8_t ssbo_mru[kSsboSets];
+    SsboState ssbo;
 };
 
 struct HitResult {
@@ -332,7 +336,7 @@ inline PeekResult peek(const State& st, uint32_t handle, VkImageViewType vt, boo
     return (uint32_t)(h >> 32) & (uint32_t)(kSsboSets - 1);
 }
 
-[[gnu::always_inline]] inline bool ssbo_lookup(State& st, uint64_t base, uint64_t n, uint64_t stamp,
+[[gnu::always_inline]] inline bool ssbo_lookup(SsboState& st, uint64_t base, uint64_t n, uint64_t stamp,
                                                BufferRef& out_ref) {
     // Virtual pools must be translated and checked for a contiguous range on every bind.
     if (base >= (1ull << 40)) return false;
@@ -350,7 +354,12 @@ inline PeekResult peek(const State& st, uint32_t handle, VkImageViewType vt, boo
     return false;
 }
 
-[[gnu::noinline]] inline void ssbo_store(State& st, uint64_t base, uint64_t n, uint64_t stamp,
+[[gnu::always_inline]] inline bool ssbo_lookup(State& st, uint64_t base, uint64_t n, uint64_t stamp,
+                                               BufferRef& out_ref) {
+    return ssbo_lookup(st.ssbo, base, n, stamp, out_ref);
+}
+
+[[gnu::noinline]] inline void ssbo_store(SsboState& st, uint64_t base, uint64_t n, uint64_t stamp,
                                          const BufferRef& ref) {
     if (base >= (1ull << 40) || ref.buffer == VK_NULL_HANDLE) return;
     const uint32_t set = ssbo_hash(base, n);
@@ -364,6 +373,11 @@ inline PeekResult peek(const State& st, uint32_t handle, VkImageViewType vt, boo
     }
     st.ssbo_ways[set][w] = {base, n, stamp, ref};
     st.ssbo_mru[set] = w;
+}
+
+[[gnu::always_inline]] inline void ssbo_store(State& st, uint64_t base, uint64_t n, uint64_t stamp,
+                                              const BufferRef& ref) {
+    ssbo_store(st.ssbo, base, n, stamp, ref);
 }
 
 } // namespace mkwvk::tex_desc_memo

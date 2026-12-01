@@ -401,6 +401,9 @@ WIRED = {
     # (read at each recording's start: on, a read span's hit adds its pool's heat with a relaxed load and store; off, the
     # locked add)
     "RX_VK_SPAN_HEAT_PLAIN": "gpu/vk/vk_draw.cpp",
+    # (read at each recording's start: when off, runs legacy tex_desc_memo; when on, 128 KB non-wiping MRU memo covers
+    # both direct and handle-table descriptors with RLE fast-skip, validating slot_ver/destroy_gen/samp_gen on lookup)
+    "RX_VK_TEX_TABLE_FAST": "gpu/vk/vk_draw.cpp",
 }
 
 

@@ -3,7 +3,8 @@
 # game/mods/<name>/sites.toml defines it. builder/crates/sites/tests/repository.rs checks that the tables define
 # these sites and no other, each once, by this owner, and that sites at one instruction keep this order. The output.*
 # sites and hud.screenUpdate came after it (the builder's hand patches, 2026-11-26), the output size's ahead of
-# wide.outSize at its instruction; the cloth kernels' cloth.* sites (HOS_NATIVE_CLOTH, #2036) after cloth.solve, 2026-11-28.
+# wide.outSize at its instruction; the cloth kernels' cloth.* sites (HOS_NATIVE_CLOTH, #2036) after cloth.solve, 2026-11-28;
+# the occlusion rasterizer's occ.* sites (HOS_NATIVE_OCC_RASTER, #2903) after cloth.bonesEnd, 2026-11-30.
 
 text.letterStep	system/text
 opening.request	core
@@ -48,6 +49,8 @@ cloth.skin	core
 cloth.skinEnd	core
 cloth.bones	core
 cloth.bonesEnd	core
+occ.raster	core
+occ.rasterEnd	core
 movie.frameCount	core
 render.sceneFormat	core
 rules.lifeHit	core

@@ -12,6 +12,7 @@ guest.workspace = true
 host-sys.workspace = true
 game-core.workspace = true
 cloth.workspace = true
+occ-raster.workspace = true
 game-sites.workspace = true
 api.workspace = true
 # (a mod's screen effects compiled from its GLSL when it asks for them: shaderc, glslang inside)

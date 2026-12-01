@@ -170,6 +170,8 @@ pub extern "C" fn game_shutdown() {
     settings_now::flush();
     // (HOS_CLOTH_DECLINES: the cloth's last counts in the log)
     cloth::end();
+    // (HOS_NATIVE_OCC_RASTER=check: the compares' last counts in the log)
+    occ_raster::end();
 }
 
 /// Frees memory the game side handed to the host or the renderer (a JSON answer of the control bridge's).

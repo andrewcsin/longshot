@@ -446,11 +446,11 @@ void pool_unindex(std::list<Pooled>::iterator it) {
     if (auto at = std::find(c->second.begin(), c->second.end(), it); at != c->second.end()) c->second.erase(at);
     if (c->second.empty()) by_class.erase(c);
 }
-// (longshot) RX_VK_TARGET_POOL_HOLD=<presents>: a shape the game asks for again and again in that window keeps its images in
-// the pool (target_pool.h Demand); unset or 1: 128 presents; 0: as before
+// (longshot) the target_pool_hold setting (RX_VK_TARGET_POOL_HOLD=<presents>, stored n + 1): a shape the game asks for again
+// and again in that window keeps its images in the pool (target_pool.h Demand); Auto or 1: 128 presents; 0: as before
 uint64_t pool_hold_window() {
     static const uint64_t v = [] {
-        const uint64_t w = target_pool::hold_window(getenv("RX_VK_TARGET_POOL_HOLD"));
+        const uint64_t w = target_pool::hold_window(setting_number(settings_start().target_pool_hold, 1).c_str());
         if (w) logf("vk: render target pool: a shape asked for in %llu of the last %llu presents keeps its images (RX_VK_TARGET_POOL_HOLD)",
                     (unsigned long long)target_pool::Demand::kPresents, (unsigned long long)w);
         return w;

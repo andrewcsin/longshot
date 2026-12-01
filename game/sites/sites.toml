@@ -543,6 +543,33 @@ shape = "event"
 thread = "worker"
 builds.e0f3ccfa = { fn = "f_81ce6500", within = "cloth.bones", offset = 0x35c }   # (the loop's way out)
 
+# The software occlusion rasterizer and Hi-Z pyramid on host code (HOS_NATIVE_OCC_RASTER; game/crates/occ-raster).
+[[site]]
+name = "occ.raster"
+engine = "hos_site_occ_raster"
+doc = "Software occlusion heightfield rasterizer and Hi-Z pyramid (f_808226e0, x19 self, w8 pixel count): non-zero, host did the body"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:self"]
+# e0f3ccfa: f_808226e0's cell-raster and mip-build loops (+0x48c..+0x117c); the guard: the code at the way on, which
+# reads w8 and the object's stats.
+signature_offset = 0x48c
+signature = "7100047f 5400000b/ff00001f 1b097c62 aa1f03e1 d503201f f9432a6e"
+guards = [
+    { offset = 0x117c, signature = "39400669 37000009/fff8001f 6d5323e9 6d522beb" },
+]
+builds.e0f3ccfa = { fn = "f_808226e0", offset = 0x48c, to = 0x117c }   # (the cell loop's set-up) # (the way on after the Hi-Z pyramid)
+
+[[site]]
+name = "occ.rasterEnd"
+engine = "hos_site_occ_raster_end"
+doc = "Software occlusion rasterizer body and Hi-Z pyramid ended (its way out)"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_808226e0", within = "occ.raster", offset = 0x117c }   # (the way on)
+
 # A movie's frame count above a 60 cap (issue 1742; game_core::video).
 [[site]]
 name = "movie.frameCount"
@@ -2033,6 +2060,32 @@ args = ["w8:u32:sceneFlags", "w9:u32:performanceFlags"]
 signature_offset = 0x388
 signature = "12137909 721d055f 32100129 1a890108"
 builds.e0f3ccfa = { fn = "f_80587c80", offset = 0x390 }
+
+# NVN2 pool flags for two unmapped, GPU-only pools (#2902; game/crates/game-core/src/engine.rs on_pool_*_flags): the
+# game makes them CPU-cached; on PC they are CPU_NO_ACCESS. HOS_POOL_FLAGS_SITES=0: the game's flags.
+[[site]]
+name = "pool.descFlags"
+engine = "hos_site_pool_desc_flags"
+doc = "Set NVN memory pool flags (w1 = 0x22) for the unmapped descriptor pool: 0x21 marks it CPU_NO_ACCESS on PC"
+at = "replace"
+shape = "data"
+thread = "worker"
+args = ["w1:u32:flags"]
+signature_offset = 0x128
+signature = "f0021a28 910003e0 52800441 f947f908 f9400108 d63f0100"
+builds.e0f3ccfa = { fn = "f_80966440", offset = 0x130 }
+
+[[site]]
+name = "pool.eventFlags"
+engine = "hos_site_pool_event_flags"
+doc = "Set NVN memory pool flags (w1 = 0x12) for the 4 KB NVNevent pool: 0x11 marks it CPU_NO_ACCESS on PC"
+at = "replace"
+shape = "data"
+thread = "worker"
+args = ["w1:u32:flags"]
+signature_offset = 0x244
+signature = "9001ea28 910163e0 52800241 f947f908 f9400108 d63f0100 52820000 52820002"
+builds.e0f3ccfa = { fn = "f_80f69040", offset = 0x24c }
 
 # ---- The output size (the Insert menu's Output resolution, host/nn_applet.c hos_output_size; 2560 x 1440 as the game
 # ships) and what grows with it: the window's and the frame's sizes, the 3D's largest size, the render targets' GPU pool

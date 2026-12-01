@@ -192,7 +192,13 @@ int hos_cores(void) {
     if (!n) {
         /* (system/thread-settings:host_cores, HOS_CORES's: 1 to 8, 0 Auto) */
         const int set = HOS_SETTING_START(host_cores, 0);
-        n = set >= 1 && set <= 8 ? set : 6;   /* (mkw-recomp: a Switch 2 application's six) */
+        int auto_cores = 6;   /* (mkw-recomp: a Switch 2 application's six; 8 where the PC has at least 8 logical processors) */
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+        if (GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) >= 8) auto_cores = 8;
+#elif defined(_SC_NPROCESSORS_ONLN)
+        if (sysconf(_SC_NPROCESSORS_ONLN) >= 8) auto_cores = 8;
+#endif
+        n = set >= 1 && set <= 8 ? set : auto_cores;
         if (!set && hos_game_cores()) n = hos_game_cores();   /* (totk_cores.c: the game set up for more cores) */
     }
     return n;

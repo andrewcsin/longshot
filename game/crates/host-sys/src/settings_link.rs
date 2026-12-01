@@ -386,7 +386,7 @@ pub struct LsRendererStatus {
     pub dlss_env_preset: u8,
     pub fg_bits: u8,
     pub fg_running: u8,
-    pub reserved4: u8,
+    pub fg_through: u8,
 }
 
 /// `LsRendererStatus.fg_bits`'s (`game/settings_caps.h` `LS_FG_*`).
@@ -397,6 +397,8 @@ pub const FG_STREAMLINE_RESTART: u8 = 1 << 1;
 pub const FG_UPSCALER_KEEPS_OUT: u8 = 1 << 2;
 /// Frame generation's change waits for a restart (the replay's queue's global priority follows it).
 pub const FG_WAITS_RESTART: u8 = 1 << 3;
+/// The DLSS FG through row alone takes a restart (its own, which `FG_STREAMLINE_RESTART` then leaves out).
+pub const FG_THROUGH_RESTART: u8 = 1 << 4;
 
 /// A NUL-ended field's text.
 #[must_use]
@@ -454,7 +456,7 @@ impl Default for LsRendererStatus {
             dlss_env_preset: 0,
             fg_bits: 0,
             fg_running: 0,
-            reserved4: 0,
+            fg_through: 0,
         }
     }
 }
@@ -1163,7 +1165,7 @@ mod tests {
                 "dlss_env_preset",
                 "fg_bits",
                 "fg_running",
-                "reserved4"
+                "fg_through"
             ]
         );
         assert_eq!(std::mem::size_of::<LsSize>(), 12);

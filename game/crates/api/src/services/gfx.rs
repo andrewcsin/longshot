@@ -1761,6 +1761,16 @@ mod tests {
     }
 
     #[test]
+    fn a_mods_screenshot_folder_is_never_a_devices_name() {
+        // (Windows opens the device for a folder named `nul`, `con` or `com1.x`: an id's part that is one gets `_`
+        // first, as the mods' stores' files do, and no id's part begins with `_`)
+        let p = |a: &str, b: &str| std::path::Path::new(a).join(b);
+        assert_eq!(shot_folder(&ModId::new("nul/photo")), p("_nul", "photo"));
+        assert_eq!(shot_folder(&ModId::new("some/com1.x")), p("some", "_com1.x"));
+        assert_eq!(shot_folder(&ModId::new("console/photo")), p("console", "photo"), "a name that only begins as one");
+    }
+
+    #[test]
     fn a_screenshots_time_name_is_a_name() {
         let n = shot_time_name();
         assert!(shot_name_ok(&n) && n.len() == 19, "{n}");

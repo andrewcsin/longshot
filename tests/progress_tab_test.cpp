@@ -29,7 +29,7 @@ static const char* const kText =
     "0\tKokiriForest\tCoffre\tRubis rouge║║Derrière la boutique\tbool 10 0\t\t\t\tKokiriForest\tchest\n"   // 2
     "0\tKokiriForest\tFragment de cœur : la souche\tFragment║insectes║La nuit, payer 10 rubis\tbool 11 0\t\t\t\tKokiriForest\theart\n"   // 3
     "0\tLakeHylia\tSkulltula d'or : le labo\t║boomerang (enfant) ou grappin (adulte)║De nuit\tbool 12 0\tbool 30 0\t\t\tLakeHylia\tskulltula\n"   // 4
-    "0\tLakeHylia\tCoffre du lac\tRubis bleu║║Au fond\tbool 13 0\t\t\t\tLakeHylia\tchest\n"       // 5
+    "0\tLakeHylia\tCoffre du lac\tRubis bleu║║Au fond, de jour\tbool 13 0\t\t\t\tLakeHylia\tchest\n"       // 5
     "1\tLakeHylia\tPlongée\tÉcaille║║Plonger\tbool 14 0\t\t\t\tLakeHylia\tminigame\n";      // 6
 
 static std::vector<int32_t> values(const Tab& t, std::vector<std::pair<uint64_t, int32_t>> set) {
@@ -107,6 +107,12 @@ int main() {
     const auto& L = t.track();
     auto key = [&](int i) { return t.key(L.line(i), "Fait", "Plus tard"); };
     CHECK(key(5).tone == Key::kDone && key(5).text == "Fait");
+    {   // (by day is no condition: the lake's chest, not done, says its reward alone)
+        Tab u;
+        u.load(kText, std::char_traits<char>::length(kText));
+        u.set_lang(0);
+        CHECK(u.key(u.track().line(5), "Fait", "Plus tard").text == "Rubis bleu");
+    }
     CHECK(key(4).tone == Key::kMissing && key(4).text == "Boomerang (enfant)");   // (its first way)
     CHECK(key(2).tone == Key::kPlain && key(2).text == "Rubis rouge");              // (a chest: its reward)
     CHECK(key(3).text == "Insectes \xC2\xB7 la nuit \xC2\xB7 10 rubis");            // (a heart: what it takes)

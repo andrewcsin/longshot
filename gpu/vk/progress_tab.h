@@ -236,13 +236,12 @@ private:
         for (const char* sep : {" \xC2\xB7 ou ", " ou ", " \xC2\xB7 or ", " or "}) at = std::min(at, s.find(sep));
         return s.substr(0, at);
     }
-    /// The time of day the detail asks for, in its own words ("" none)
+    /// Night, when the detail asks for it, in its own words ("" none): the one time of day that is a condition (what is
+    /// there by day is there at night too, a detail's "by day" only says when it is easier to see)
     static std::string moment(const std::string& d) {
         const std::string l = lower(d);
         for (const char* night : {"la nuit", "de nuit", "at night"})
             if (contains(l, night)) return night;
-        for (const char* day : {"de jour", "le jour", "during the day", "by day"})
-            if (contains(l, day)) return day;
         return {};
     }
     /// The first price in the detail ("10 rubis", "10 rupees"; "" none)

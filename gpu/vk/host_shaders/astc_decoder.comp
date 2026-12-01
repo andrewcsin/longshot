@@ -26,8 +26,13 @@
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
+// (Longshot) The block footprint as specialization constants 1 and 2: the renderer makes a pipeline a footprint
+// (vk_texture.cpp astc_ready), so the driver folds the weight grid's steps and unrolls the texel loops. 0, a pipeline made
+// without them: the push constants' footprint
+layout(constant_id = 1) const uint kSpecBlockW = 0u;
+layout(constant_id = 2) const uint kSpecBlockH = 0u;
 BEGIN_PUSH_CONSTANTS
-UNIFORM(1) uvec2 block_dims;
+UNIFORM(1) uvec2 push_block_dims;
 UNIFORM(2) uint layer_stride;
 UNIFORM(3) uint block_size;
 UNIFORM(4) uint x_shift;
@@ -38,6 +43,9 @@ UNIFORM(8) uint blocks_x;
 UNIFORM(9) uint blocks_y;
 UNIFORM(10) uint srgb;
 END_PUSH_CONSTANTS
+#define block_dims (kSpecBlockW != 0u ? uvec2(kSpecBlockW, kSpecBlockH) : push_block_dims)
+// (a block's texel loops run to the footprint, a constant when specialized, and stop at the image's edge)
+#define TEXEL_LOOP(v, edge, dim) for (uint v = 0u; v < dim; ++v) if (v >= edge) break; else
 
 layout(binding = BINDING_INPUT_BUFFER, std430) readonly restrict buffer InputBufferU32 {
     uvec4 astc_data[];
@@ -1074,7 +1082,7 @@ void DecompressBlock(ivec3 coord, uint tid) {
     const uvec4 C0_3 = num_partitions > 3u ? ReplicateByteTo16(ep0_3) : uvec4(0u);
     const uvec4 C1_3 = num_partitions > 3u ? ReplicateByteTo16(ep1_3) : uvec4(0u);
 
-    for (uint j = 0u; j < max_y; ++j) {
+    TEXEL_LOOP(j, max_y, block_dims.y) {
         uint row_v0 = 0u, ft = 0u;
         if (direct_grid) {
             row_v0 = j * size_params.x;
@@ -1089,7 +1097,7 @@ void DecompressBlock(ivec3 coord, uint tid) {
         const uint row_d = num_partitions > 3u ? (pp.s8 * j + pp.o4) : 0u;
         const int y = coord.y + int(j);
 
-        for (uint i = 0u; i < max_x; ++i) {
+        TEXEL_LOOP(i, max_x, block_dims.x) {
             uint primary_w, secondary_w = 0u;
             if (direct_grid) {
                 const uint idx = row_v0 + i;

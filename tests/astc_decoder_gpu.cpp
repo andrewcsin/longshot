@@ -503,6 +503,8 @@ struct Buf {
     void* ptr = nullptr;
 };
 
+bool g_spec = false;   // (--spec: every level decoded by the pipeline specialized for its footprint)
+
 struct Gpu {
     void* loader = nullptr;
     VkInstance instance{};
@@ -512,6 +514,9 @@ struct Gpu {
     VkDescriptorSetLayout set_layout{};
     VkPipelineLayout pipe_layout{};
     VkPipeline pipeline{};
+    VkShaderModule shader_module{};
+    std::map<uint32_t, VkPipeline> spec_pipes;   // (--spec: the decoder specialized a footprint, as the renderer makes it)
+    bool spec = false;
     VkDescriptorPool pool{};
     VkDescriptorSet set{};
     VkCommandPool cmd_pool{};
@@ -651,7 +656,7 @@ struct Gpu {
         cpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT, cpci.stage.module = shader, cpci.stage.pName = "main";
         cpci.layout = pipe_layout;
         CHECK(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpci, nullptr, &pipeline) == VK_SUCCESS);
-        vkDestroyShaderModule(device, shader, nullptr);
+        shader_module = shader;
         const VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1}};
         VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         dpci.maxSets = 1, dpci.poolSizeCount = 2, dpci.pPoolSizes = sizes;
@@ -754,7 +759,7 @@ struct Gpu {
         barrier.image = image, barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, l.layers};
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1,
                              &barrier);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_for(l.push.block_dims[0], l.push.block_dims[1]));
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_layout, 0, 1, &set, 0, nullptr);
         vkCmdPushConstants(cmd, pipe_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(AstcPush), &l.push);
         vkCmdDispatch(cmd, (l.bx + 7u) / 8u, (l.by + 7u) / 8u, l.layers);
@@ -783,9 +788,30 @@ struct Gpu {
         return out;
     }
 
+    /// The pipeline for a footprint: --spec, the decoder with specialization constants 1 and 2 set to it (made once); else the one
+    /// that reads it from the push constants
+    VkPipeline pipeline_for(uint32_t bw, uint32_t bh) {
+        if (!spec) return pipeline;
+        VkPipeline& p = spec_pipes[bw << 8 | bh];
+        if (!p) {
+            const uint32_t dims[2] = {bw, bh};
+            const VkSpecializationMapEntry entries[2] = {{1, 0, sizeof(uint32_t)}, {2, sizeof(uint32_t), sizeof(uint32_t)}};
+            const VkSpecializationInfo si{2, entries, sizeof dims, dims};
+            VkComputePipelineCreateInfo cpci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+            cpci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            cpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT, cpci.stage.module = shader_module, cpci.stage.pName = "main";
+            cpci.stage.pSpecializationInfo = &si;
+            cpci.layout = pipe_layout;
+            CHECK(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpci, nullptr, &p) == VK_SUCCESS);
+        }
+        return p;
+    }
+
     void close() {
         if (!loader) return;
         if (device) {
+            for (auto& [k, p] : spec_pipes) vkDestroyPipeline(device, p, nullptr);
+            if (shader_module) vkDestroyShaderModule(device, shader_module, nullptr);
             vkDestroyFence(device, fence, nullptr);
             vkDestroyCommandPool(device, cmd_pool, nullptr);
             vkDestroyDescriptorPool(device, pool, nullptr);
@@ -891,6 +917,7 @@ int run_gpu(const std::vector<Vector>& vectors, const char* device, bool print_t
     check_vectors_cpu(vectors);
     check_hand_blocks_cpu();
     Gpu gpu;
+    gpu.spec = g_spec;
     const int opened = gpu.open(device);
     if (opened) {
         gpu.close();
@@ -1005,7 +1032,8 @@ int run_gpu(const std::vector<Vector>& vectors, const char* device, bool print_t
         return 1;
     }
     if (failed) return 1;
-    std::printf("PASS: the GPU ASTC decoder equals astcenc and texdecode on the GPU\n");
+    std::printf("PASS: the GPU ASTC decoder equals astcenc and texdecode on the GPU%s\n",
+                g_spec ? ", specialized a footprint (specialization constants 1 and 2)" : "");
     return 0;
 }
 
@@ -1020,14 +1048,15 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--device") && i + 1 < argc) gpu = true, device = argv[++i];
         else if (!std::strcmp(argv[i], "--cpu-only")) gpu = false;
         else if (!std::strcmp(argv[i], "--table")) table = true;
+        else if (!std::strcmp(argv[i], "--spec")) g_spec = true;
         else if (!vectors_arg) vectors_arg = i;
         else {
-            std::fprintf(stderr, "usage: %s vectors.vec [--cpu-only | --gpu [--device NAME_SUBSTRING]] [--table]\n", argv[0]);
+            std::fprintf(stderr, "usage: %s vectors.vec [--cpu-only | --gpu [--device NAME_SUBSTRING] [--spec]] [--table]\n", argv[0]);
             return 2;
         }
     }
     if (!vectors_arg) {
-        std::fprintf(stderr, "usage: %s vectors.vec [--cpu-only | --gpu [--device NAME_SUBSTRING]] [--table]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s vectors.vec [--cpu-only | --gpu [--device NAME_SUBSTRING] [--spec]] [--table]\n", argv[0]);
         return 2;
     }
 #ifdef _WIN32

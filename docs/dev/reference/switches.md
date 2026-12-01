@@ -292,6 +292,7 @@ above): the device line (`vk: <GPU>, Vulkan ...; mesh shaders ...`) says `used`,
 | `RX_VK_WB_PROBATION=<n>` | Submissions that write such a binding back whole before it may be left out (8) |
 | `RX_VK_ASTC_BC7=1` | Re-encode big ASTC textures as BC7 instead of BC3: the same memory, better gradients and alpha. `RX_VK_ASTC_RGBA8=1` wins over it |
 | `RX_VK_ASTC_CHUNK_MPX=<n>`, `RX_VK_ASTC_CPU=1` | Decoded megatexels per GPU ASTC upload submission before flushing (16; `0`: one submission), or decode ASTC on the CPU to RGBA8 instead |
+| `RX_VK_ASTC_SPEC=0` | A kill switch, on by default: the GPU ASTC decoder is made once per ASTC footprint (14 pipelines, before the game), the footprint its specialization constants, so the driver unrolls the texel loops (4-7 % less GPU time a decode on an RX 580). `=0` makes only the pipeline that reads the footprint from push constants, as before; a footprint whose pipeline is refused uses that one anyway |
 | `RX_VK_LOW_VRAM_MIPS=0` | No smaller texture limits on low-VRAM PCs (below) |
 | `RX_VK_TEX_MAX_DIM=<px>` | Width above which a big decoded ASTC texture leaves out top mip levels (2048; 1024 under the low-VRAM rule) |
 | `RX_VK_TEX_SKIP_MB=<MB>` | Size as RGBA8 from which such a texture loses top levels (64; 8 under the low-VRAM rule) |

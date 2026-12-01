@@ -783,7 +783,7 @@ def main():
     keeps = block(sl, "bool dlssg_upscaler_keeps_out() {")
     need(keeps.split("{", 1)[1].lstrip().startswith("if (!dev.device) return false;") and
          "dlssg_rules::upscaler_keeps_out(run_of(s), could_start(s), rows_now(s))" in keeps and
-         "const dlssg_rules::Run run = run_of(s);" in needed and "const bool could = could_start(s);" in needed,
+         "const dlssg_rules::Run run = run_of(s);" in needed and "const bool could = could_start_or_pending(s);" in needed,
          "dlssg_upscaler_keeps_out: not dlssg_rules.h's rule on the restart's start and could")
     # (how the start went, and whether it could start: the restart's own, as dlssg_restart_needed had them inline)
     run_of = block(sl, "dlssg_rules::Run run_of(const State& s) {")
@@ -794,6 +794,10 @@ def main():
     need("return s.could && dev.props.vendorID == 0x10DE && dlss_fg_unavailable() == FG_SKIP_NONE && signed_ok(s);" in could,
          "could_start: not its files there with NVIDIA's signature, an NVIDIA GPU and DLSS FG running here as far as NGX "
          "knows")
+    pending = block(sl, "bool could_start_or_pending(const State& s) {")
+    need("s.signature.load(std::memory_order_acquire) != 0" in pending and
+         "dlss_fg_unavailable() == FG_SKIP_NONE" in pending and "dev.props.vendorID == 0x10DE" in pending,
+         "restart: a pending signature must remain possible, while a failed signature must not")
     # (the Frame generation rows choose it, and the DLSS FG through row, menu/framegen.cpp, who runs it: no row or option
     # of Streamline's own in the menu's core; tests/test_dlss_fg_through.py checks that row)
     for name in ("vk_menu.cpp", "vk_menu.h"):

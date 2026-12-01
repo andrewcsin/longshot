@@ -239,13 +239,18 @@ const char* hn_dlss_fg_through(int v, int variant) {
                                        "generation row for it.";
     static const char* const upscaler = "With this Upscaler NVIDIA's NGX makes these frames, without NVIDIA Streamline's "
                                         "even pacing: choose NVIDIA DLSS or DLAA for it.";
+    static const char* const recovery = "DLSS FG is unavailable through NGX in this run. Try Streamline with Fixed and NVIDIA DLSS or DLAA after a restart.";
     static char forced[96];
     if (!forced[0]) snprintf(forced, sizeof forced, "%s is set: it chooses for this run.", "RX_VK_DLSSG=0");   // (as the V-Sync row's)
     const char* const choice = t[std::clamp(v, 0, 1)];
     if (variant >= 0) {
-        const char* const lines[] = {choice, to_ngx, to_sl, forced, at_auto, upscaler};
+        const char* const lines[] = {choice, to_ngx, to_sl, forced, at_auto, upscaler, recovery};
         return variant < (int)(sizeof lines / sizeof lines[0]) ? lines[variant] : nullptr;
     }
+    // (The recovery row stays visible when NGX refused DLSS FG; the preceding row names the fallback.)
+    const int row = dlssg_through_row();
+    if ((row == dlssg_rules::THROUGH_CHOICE || row == dlssg_rules::THROUGH_UPSCALER) &&
+        dlss_fg_unavailable() != FG_SKIP_NONE) return recovery;
     switch (dlssg_through_row()) {
     case dlssg_rules::THROUGH_SWITCH: return forced;
     case dlssg_rules::THROUGH_AUTO: return at_auto;

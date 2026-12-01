@@ -144,6 +144,9 @@ int row_now = dlssg_rules::THROUGH_HIDDEN, restart_now = 0, restart_by = 0;
 int dlssg_through_row() { return row_now; }
 int dlssg_through_restart() { return restart_now; }
 int dlssg_restart_needed() { return restart_by; }   // (the Frame generation by row's restart)
+int unavailable = 0;
+constexpr int FG_SKIP_NONE = 0;
+int dlss_fg_unavailable() { return unavailable; }
 /* ROW */
 }  // namespace mkwvk
 using namespace mkwvk;
@@ -164,6 +167,12 @@ int main() {
     }
     for (int v = 0; v <= 1; v++)
         for (int k = 0; const char* h = hn_dlss_fg_through(v, k); k++) std::printf("variant %d\t%s\n", v, h);
+    unavailable = 1;
+    for (int row = 1; row < 5; row++) {
+        row_now = row;
+        for (int v = 0; v <= 1; v++)
+            std::printf("recovery %d %d\t%s\n", row, v, hn_dlss_fg_through(v, -1));
+    }
 }
 """
 
@@ -291,6 +300,11 @@ def check_row(cxx, tmp):
     # makes NGX's frames until the restart, so the line says that, not the choice's own)
     need(cases["by 0"][0] == SL_STARTS and cases["by 1"][0] == TEXTS[3],
          "the row's line at a choice does not say who makes the frames until the Frame generation by row's restart")
+    for row in (3, 4):
+        for v in (0, 1):
+            need(cases["recovery %d %d" % (row, v)][0] ==
+                 "DLSS FG is unavailable through NGX in this run. Try Streamline with Fixed and NVIDIA DLSS or DLAA after a restart.",
+                 "recovery: the row must explain that NGX cannot make DLSS FG in this run")
     for v in (0, 1):
         need(cases["by %d" % v][0] in variants[v], "a line the row shows is not among its variants (measure_help's room)")
         shown = {c[3] for k, c in cases.items() if k.endswith(" %d" % v) and c[0] == "1"}

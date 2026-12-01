@@ -524,6 +524,11 @@ bool streamline_files(const State& s) { return s.could && dev.props.vendorID == 
 bool could_start(const State& s) {
     return s.could && dev.props.vendorID == 0x10DE && dlss_fg_unavailable() == FG_SKIP_NONE && signed_ok(s);
 }
+/// A pending signature may still pass. Keep the restart indication until the asynchronous check finishes.
+bool could_start_or_pending(const State& s) {
+    return s.could && dev.props.vendorID == 0x10DE && dlss_fg_unavailable() == FG_SKIP_NONE &&
+           s.signature.load(std::memory_order_acquire) != 0;
+}
 /// The restarts' could where the DLSS FG through row is concerned (dlssg_rules.h through_could): could_start, or, the run
 /// started at NGX, Streamline's files and DLSS running here (NGX's no to its own DLSS-G says nothing of Streamline's)
 bool through_could(const State& s) {
@@ -548,7 +553,7 @@ int dlssg_restart_needed() {
     const State& s = st();
     const dlssg_rules::Run run = run_of(s);
     // (not started: offered only where it would start, and DLSS FG runs here as far as NGX knows)
-    const bool could = could_start(s);
+    const bool could = could_start_or_pending(s);
     // (one the DLSS FG through row alone takes is that row's: its own restart value, so one row names it)
     return dlssg_rules::restart_needed(run, could, rows_now(s)) && !dlssg_through_restart() ? 1 : 0;
 }

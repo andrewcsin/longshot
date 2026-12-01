@@ -56,7 +56,7 @@
   // as they were till then, so a page built whole, or a big tree drawn again, takes a few frames and the frame, its
   // commit and the collector after the slice, stays under the warning. Each flush renders at least one fiber, so it
   // always gets there. (Where frameCpuMs is null, the wall clock's whole ms: SLICE_MS of it.)
-  const SLICE_CPU_MS = 1, SLICE_LOOK = 4, SLICE_MS = 1;
+  const SLICE_CPU_MS = 0.5, SLICE_LOOK = 2, SLICE_MS = 1;   // (a frame's script under 1 ms with its commit)
   const BY_CPU = typeof native.frameCpuMs() === "number";
   // (under mod test's fake game, a count of components instead (native sliceFibers, 0 in the game): the wall clock's
   //  2 ms is stretched by a busy PC, so a test's page took more frames there; a count is the same on every PC)
@@ -175,7 +175,7 @@
     "justifyContent", "gap", "flexDirection", "flexWrap", "flexBasis", "flexGrow", "flexShrink", "gridTemplateRows",
     "gridTemplateColumns", "gridAutoFlow", "gridRow", "gridColumn", "color", "fontSize", "fontWeight", "fontStyle",
     "lineHeight", "letterSpacing", "wordSpacing", "textAlign", "textWrapMode", "background", "borderColor", "borderRadius",
-    "boxShadow", "opacity", "accent", "translate", "scale", "transition", "enter", "exit"];
+    "boxShadow", "opacity", "accent", "translate", "scale", "rotate", "transition", "enter", "exit"];
   const STYLE_STATES = ["hover", "focus", "press", "selected", "disabled"];
   // (CSS's names a mod may reach for, and UI's)
   const STYLE_HINTS = { width: "size: { width }", height: "size: { height }", minWidth: "minSize: { width }",
@@ -200,7 +200,7 @@
   };
   const OVERFLOW = ["visible", "clip", "hidden", "scroll"];
   const STYLE_COLORS = ["background", "borderColor", "accent", "color"];
-  const STYLE_NUMBERS = ["flexGrow", "flexShrink", "aspectRatio", "opacity", "letterSpacing", "wordSpacing", "scale"];
+  const STYLE_NUMBERS = ["flexGrow", "flexShrink", "aspectRatio", "opacity", "letterSpacing", "wordSpacing", "scale", "rotate"];
   const STYLE_SIDES = ["inset", "margin", "padding", "border"];
   const STYLE_SIZES = ["size", "minSize", "maxSize", "gap"];
   const TOKEN = /^\$[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)?$/;
@@ -312,7 +312,7 @@
           bad("{ x, y } of numbers");
     } else if (k === "transition") {   // (each property's timing: the host reads them, docs/modding/ui.md, Animation)
       if (!finite(v))
-        keysIn(v, ["all", "opacity", "background", "color", "borderColor", "translate", "scale", "size"],
+        keysIn(v, ["all", "opacity", "background", "color", "borderColor", "translate", "scale", "size", "rotate"],
           "seconds, or { <property>: seconds or { duration, delay, easing } }");
     } else if (k === "enter" || k === "exit") {
       keysIn(v, ["opacity", "translate", "scale", "duration", "delay", "easing"],

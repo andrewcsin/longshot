@@ -60,6 +60,7 @@ hints = [
   "The mouse turns the camera itself, one to one, as in a PC game.",
   "The mouse plays no part: a click in the window doesn't capture it. For a controller or the keyboard alone.",
 ]
+default = 1
 label = "Mouse camera"
 help = "How the captured mouse turns the camera."
 store = "options"

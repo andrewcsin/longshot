@@ -10,6 +10,7 @@ use game_ui::core::{Core, Host, Msg};
 use game_ui::draw::Frame;
 use game_ui::events::{Event, Kind as Ev, Payload};
 use game_ui::input::{Input, button, flag, nav};
+use game_ui::menu_layout::Screen;
 use game_ui::reference::{Picture, Textures};
 use serde_json::{Value as J, json};
 
@@ -22,9 +23,10 @@ thread_local! {
     static INNER: RefCell<Inner> = RefCell::new(Inner::default());
 }
 
-#[derive(Default)]
 struct Inner {
     core: Core,
+    /// The target, pixels ([`SIZE`], or what a test hosts a page at).
+    size: [u32; 2],
     events: Vec<Event>,
     textures: Textures,
     picture: Option<Picture>,
@@ -36,10 +38,45 @@ struct Inner {
     worlds: std::collections::HashMap<(u32, u32), Option<game_ui::core::WorldPlace>>,
 }
 
-/// Where the fake game hosts a page: the Insert menu's body at 1920 x 1080.
-const HOST_RECT: [f32; 4] = [240.0, 160.0, 1680.0, 980.0];
-/// The Insert menu's banner at 1920 x 1080: a settings page's top Tabs' titles.
-const BAR_RECT: [f32; 4] = [0.0, 0.0, 1920.0, 120.0];
+impl Default for Inner {
+    fn default() -> Self {
+        Self {
+            core: Core::default(),
+            size: SIZE,
+            events: Vec::new(),
+            textures: Textures::default(),
+            picture: None,
+            host: None,
+            batches: std::collections::HashMap::new(),
+            worlds: std::collections::HashMap::new(),
+        }
+    }
+}
+
+/// The Insert menu's parts on a target of `size`, at the Medium Menu size (`game_ui::menu_layout`).
+fn menu_screen(size: [u32; 2], compact: bool) -> Screen {
+    #[allow(clippy::cast_precision_loss)]
+    let (w, h) = (size[0] as f32, size[1] as f32);
+    Screen { w, h, unit: h / 720.0 * 0.9, safe: h * 0.025, compact, bar: false }
+}
+
+/// A settings page's host as the menu hosts one: in its card, its tabs and its power menu in the banner.
+fn menu_host(mod_id: &str, size: [u32; 2], compact: bool) -> Host {
+    let m = menu_screen(size, compact);
+    Host {
+        rect: m.page(),
+        mod_id: mod_id.into(),
+        surface: 1,
+        bar: Some(m.tabs()),
+        hint_bar: m.hint_bar(),
+        action: Some(m.action()),
+        density: m.density(),
+        ..Host::default()
+    }
+}
+
+/// A debug page's place on a 1920 x 1080 target.
+const DEBUG_RECT: [f32; 4] = [240.0, 160.0, 1680.0, 980.0];
 
 /// UI as the fake game runs it (its state the fake game's thread's).
 #[derive(Debug, Default)]
@@ -84,8 +121,13 @@ impl FakeUi {
                 input.flags |= flag::MENU_OPEN | flag::HOSTED;
                 input.host = Some(h.clone());
             }
-            if let Some(f) = g.core.tick(&input, SIZE[0], SIZE[1]) {
+            if let Some(f) = g.core.tick(&input, g.size[0], g.size[1]) {
                 draw(g, &f);
+            }
+            // (compact: the menu lays its page out so from the next present, as the game's)
+            let compact = g.core.output().flags & game_ui::input::out::COMPACT != 0;
+            if let Some(h) = g.host.as_mut().filter(|h| h.surface == 1) {
+                *h = menu_host(&h.mod_id, g.size, compact);
             }
             let ev = g.core.take_events();
             g.events.extend(ev);
@@ -116,20 +158,36 @@ impl FakeUi {
                             Some("debug") => 2,
                             Some(_) => return Err("game.ui.host: surface is \"settings\" or \"debug\"".into()),
                         };
-                        // (a settings page with the menu's banner, where its top Tabs' titles go)
-                        let bar = (surface == 1).then_some(BAR_RECT);
-                        Some(Host {
-                            rect: HOST_RECT,
-                            mod_id: mod_id.into(),
-                            surface,
-                            bar,
-                            fallback: None,
-                            unhosted: None,
+                        // (the window the test hosts it in: the target's size from now on)
+                        let side = |k: &str, d: u32| -> Result<u32, String> {
+                            match o.get(k) {
+                                None | Some(J::Null) => Ok(d),
+                                Some(v) => v
+                                    .as_u64()
+                                    .and_then(|v| u32::try_from(v).ok())
+                                    .filter(|v| (320..=8192).contains(v))
+                                    .ok_or_else(|| format!("game.ui.host: {k} is pixels, 320 to 8192")),
+                            }
+                        };
+                        let size = [side("width", SIZE[0])?, side("height", SIZE[1])?];
+                        let compact = with(|g| {
+                            g.size = size;
+                            g.core.output().flags & game_ui::input::out::COMPACT != 0
+                        });
+                        Some(if surface == 1 {
+                            menu_host(mod_id, size, compact)
+                        } else {
+                            Host { rect: DEBUG_RECT, mod_id: mod_id.into(), surface, ..Host::default() }
                         })
                     }
                     _ => return Err("game.ui.host({ mod, surface? }) or host(null)".into()),
                 };
-                with(|g| g.host = host);
+                with(|g| {
+                    if host.is_none() {
+                        g.size = SIZE;
+                    }
+                    g.host = host;
+                });
                 self.tick(&Input::default());
                 Ok(J::Null)
             }
@@ -165,9 +223,10 @@ impl FakeUi {
                     Some("tabPrev") => nav::TAB_PREV,
                     Some("tabNext") => nav::TAB_NEXT,
                     Some("reset") => nav::RESET,
+                    Some("compact") => nav::COMPACT,
                     _ => {
                         return Err("game.ui.nav(dir): \"up\", \"down\", \"left\", \"right\", \"confirm\", \"back\", \
-                                     \"tabPrev\", \"tabNext\" or \"reset\""
+                                     \"tabPrev\", \"tabNext\", \"reset\" or \"compact\""
                             .into());
                     }
                 };
@@ -230,7 +289,64 @@ impl FakeUi {
             }
             "focused" => {
                 let (w, f) = with(|g| g.core.focused());
-                Ok(json!({ "window": w.map(|k| k.1), "control": f.map(|k| k.1) }))
+                Ok(
+                    json!({ "window": w.map(|k| k.1), "control": f.map(|k| k.1), "pointer": with(|g| g.core.pointer_mode()) }),
+                )
+            }
+            // (the pointer moved onto a node's middle (null: off every window), and what it hovers: a control's id)
+            "hover" => {
+                // (null: the pointer off the picture, over no window)
+                let (p, flags) = match a {
+                    J::Null => ([-100.0, -100.0], 0),
+                    t => {
+                        let key = self.target(t)?;
+                        (with(|g| g.core.middle_of(key)).ok_or("game.ui.hover: it is not drawn")?, flag::POINTER_IN)
+                    }
+                };
+                self.tick(&Input { flags, pointer: p, ..Input::default() });
+                Ok(J::Null)
+            }
+            "hovered" => Ok(json!(with(|g| g.core.hovered()).map(|k| k.1))),
+            // (the row the focus lights in the keys' and the pad's mode, by its id; null none)
+            "litRow" => Ok(json!(with(|g| g.core.lit_row()).map(|k| k.1))),
+            // (the hints the page gives the controller bar now: [{ action, label, keyName? }])
+            "hints" => {
+                let h = with(|g| g.core.hints());
+                Ok(J::Array(h.as_deref().unwrap_or_default().iter().map(|h| {
+                    json!({ "action": h.action.name(), "label": &*h.label, "keyName": h.key_name.as_deref() })
+                }).collect()))
+            }
+            // (the Choice open as a dropdown, its list's box and row height (target px) and its cursor; null: none)
+            "dropdown" => {
+                let d = with(|g| g.core.dropdown().zip(g.core.dropdown_cursor()));
+                Ok(d.map_or(J::Null, |((k, r, row), c)| {
+                    json!({ "control": k.1, "x": r[0], "y": r[1], "width": r[2] - r[0], "height": r[3] - r[1],
+                        "row": row, "cursor": c })
+                }))
+            }
+            // (the player clicks the open dropdown's option `index`)
+            "pick" => {
+                let i = a.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or("game.ui.pick(index): an index")?;
+                let p = with(|g| g.core.dropdown_option_at(i))
+                    .ok_or("game.ui.pick: no dropdown open, or that option is scrolled out of its view")?;
+                let at = |pressed, released, buttons| Input {
+                    flags: flag::POINTER_IN,
+                    pointer: p,
+                    pressed,
+                    released,
+                    buttons,
+                    ..Input::default()
+                };
+                self.tick(&at(0, 0, 0));
+                self.tick(&at(button::LEFT, 0, button::LEFT));
+                self.tick(&at(0, button::LEFT, 0));
+                Ok(J::Null)
+            }
+            // (a Scroll's or List's offset now and where it eases to, virtual px)
+            "scroll" => {
+                let key = self.target(a)?;
+                let (now, to) = with(|g| g.core.scroll_of(key));
+                Ok(json!({ "offset": now, "target": to }))
             }
             // (the windows mounted, back to front; one closed by the player is open: false)
             "windows" => Ok(with(|g| g.core.windows())),
@@ -287,6 +403,16 @@ impl FakeUi {
             }
             // (the hosted page now: its root's mod and id, null none)
             "hosted" => Ok(with(|g| g.core.hosted()).map_or(J::Null, |k| json!({ "mod": k.0, "root": k.1 }))),
+            // (the menu round the hosted settings page: compact or not, and where its parts are, pixels)
+            "menu" => Ok(with(|g| {
+                let compact = g.core.output().flags & game_ui::input::out::COMPACT != 0;
+                let m = menu_screen(g.size, compact);
+                let r = |r: [f32; 4]| json!({ "x": r[0], "y": r[1], "width": r[2], "height": r[3] });
+                let [x0, y0, x1, y1] = m.tabs();
+                json!({ "compact": compact, "density": m.density(), "card": r(m.card()), "help": r(m.help()),
+                    "banner": r([0.0, 0.0, m.w, m.banner_h()]), "tabs": r([x0, y0, x1 - x0, y1 - y0]),
+                    "hints": r(Screen { bar: true, ..m }.bar()) })
+            })),
             "batches" => {
                 let id = a.as_str().unwrap_or_default();
                 let (n, last) = with(|g| g.batches.get(id).cloned()).unwrap_or((0, J::Null));

@@ -14,7 +14,8 @@ declare module "longshot/ui" {
   export type Fit = "contain" | "cover" | "fill" | "none";
   export type IconName = "heart" | "heart-empty" | "rupee" | "arrow-up" | "arrow-down" | "arrow-left" | "arrow-right" |
     "check" | "cross" | "plus" | "minus" | "gear" | "star" | "map-pin" | "info" | "warning" | "clock" | "eye" | "lock" |
-    "bell" | "home" | "search" | "person" | "flag" | "sword" | "shield" | "key" | "dot" | "circle" | "square";
+    "bell" | "home" | "search" | "person" | "flag" | "sword" | "shield" | "key" | "dot" | "circle" | "square" |
+    "chevron-left" | "chevron-right" | "chevron-up" | "chevron-down" | "power";
   export type DrawColor = Color;
   export interface Paint {
     /** Neither fill nor stroke: filled with the ink. */
@@ -87,10 +88,10 @@ declare module "longshot/ui" {
   export type Token = `$${string}`;
   /** "#rrggbb", "#rrggbbaa" or a colour token: $ink, $inkBright, $muted, $accent, $accentInk, $danger, $warn, $good, $surface,
    *  $surfaceRaised, $surfaceSunken, $border, $focus, $shade, $selected, $hover, $backdrop, $backdropGlow,
-   *  $wordmark. */
+   *  $wordmark, $card, $cardCompact, $sand, $tab, $tabHover. */
   export type Color = `#${string}` | Token;
   /** Virtual px of the 1920 x 1080 screen, "n%", "auto", or a size token: $text.small ... $text.title, $space.0 ...
-   *  $space.8, $radius, $radius.pill, $row. */
+   *  $space.8, $radius, $radius.pill, $radius.card, $radius.tab, $row, $tab. */
   export type Length = number | `${number}%` | "auto" | Token;
   export interface Shadow {
     x?: number;
@@ -180,6 +181,8 @@ declare module "longshot/ui" {
     translate?: { x?: number; y?: number };
     /** Its scale as painted, with its children, about its middle (1: none). */
     scale?: number;
+    /** A built-in Icon's turn about its middle, degrees clockwise (an item's picture does not turn). */
+    rotate?: number;
     // (animation: docs/modding/ui.md, Animation; stepped by UI, no script a frame)
     /** How a change of these properties eases from the value shown to the new one (CSS's transition): seconds for
      *  every one, or each property's (or "all"'s) seconds or timing. size eases between lengths of px. */
@@ -192,7 +195,8 @@ declare module "longshot/ui" {
     exit?: Motion;
   }
   /** The properties a transition eases. */
-  export type AnimatedProperty = "opacity" | "background" | "color" | "borderColor" | "translate" | "scale" | "size";
+  export type AnimatedProperty = "opacity" | "background" | "color" | "borderColor" | "translate" | "scale" | "size"
+    | "rotate";
   /** CSS's easing functions. */
   export type Easing = "linear" | "ease" | "ease-in" | "ease-out" | "ease-in-out" | "step-start" | "step-end"
     | `cubic-bezier(${string})` | `steps(${string})`;
@@ -231,8 +235,18 @@ declare module "longshot/ui" {
   // ---- the primitives ----
 
   /** What every primitive takes. */
+  /** A hint for the host's controller bar: what the player presses (its glyph or key cap by the input's mode) and
+   *  what it does; "key" names its key (keyName: "F", "Space"). */
+  export interface Hint {
+    action: "confirm" | "back" | "updown" | "leftright" | "tabs" | "key" | "compact";
+    label: string;
+    keyName?: string;
+  }
   export interface NodeProps {
     style?: StyleRef;
+    /** The hints the Insert menu's controller bar shows while the focus is in this node (the focus's nearest
+     *  `hints` wins; at most 8), before the bar's own of other actions. */
+    hints?: readonly Hint[];
     /** Its laid-out size (virtual px), when it changes: the game's own layout. */
     onLayout?: (size: Size) => void;
   }
@@ -255,7 +269,15 @@ declare module "longshot/ui" {
     onReset?: () => void;
   }
   /** A box: a flex (or grid) container, its look its style. */
-  export function Box(props: NodeProps & ChildrenProps): UiNode;
+  /** focusRow: it is the row of the control inside it (a settings row): in the keys' and the pad's mode the focus's
+   *  highlight is drawn on it whole, label and control; the pointer's hover stays on the control alone. */
+  /** onOpen: at a slot filler's root, the slot it fills chosen again by its host (its `epoch` moved on: the Insert
+   *  menu's Mods tab chosen again), to go back to its top. */
+  /** density: at a HUD root, everything in it at this scale, 0.5 to 1 (as a Window's density). inert: the controls in it
+   *  are drawn, and take no focus and no pointer (a Section's shut rows). */
+  export function Box(props: NodeProps & ChildrenProps & {
+    focusRow?: boolean; onOpen?: () => void; density?: number; inert?: boolean;
+  }): UiNode;
   /** Text: its children, strings and numbers. maxLines cuts it with an ellipsis. */
   export function Text(props: NodeProps & { maxLines?: number; children?: string | number | boolean | null | undefined |
     readonly (string | number | boolean | null | undefined)[] }): UiNode;
@@ -293,8 +315,11 @@ declare module "longshot/ui" {
   export function Slider(props: InputProps & { value: number; min: number; max: number; step?: number;
     unit?: string; displayScale?: number; options?: readonly string[]; commitOnRelease?: boolean;
     onChange?: (value: number) => void }): UiNode;
+  /** banner: a menu in the host's banner (the Insert menu's power menu): drawn as its icon (`name`) at the banner's
+   *  action place, reached from the page's top Tabs as their last stop (E past the last tab, Right on the last), its
+   *  options a dropdown under it; value -1 chooses none, and onChange(index) is the option picked. */
   export function Choice(props: InputProps & { options: readonly string[]; value: number;
-    onChange?: (index: number) => void }): UiNode;
+    onChange?: (index: number) => void; banner?: boolean; name?: IconName }): UiNode;
   /** A key (or with pad, a controller's button) the player binds: its name. */
   export function Keybind(props: InputProps & { value: string; pad?: boolean; onChange?: (key: string) => void }): UiNode;
   /** A text field: typed in Rust (IME included); onChange as it is typed, onSubmit on Enter. */
@@ -310,7 +335,8 @@ declare module "longshot/ui" {
     disabled?: boolean; help?: string; label?: string; focusKey?: string }): UiNode;
   /** Free drawing: onDraw(d) as longshot/ui's Canvas (colours "#rrggbb", "#rrggbbaa" or tokens), its size its style's. */
   export function Canvas(props: NodeProps & { onDraw?: (d: Draw) => void; onPointer?: (e: PointerEvent) => void }): UiNode;
-  export function ButtonPrompt(props: NodeProps & { action: "confirm" | "back" | "updown" | "leftright" | "tabs" | "key";
+  export function ButtonPrompt(props: NodeProps & {
+    action: "confirm" | "back" | "updown" | "leftright" | "tabs" | "key" | "compact";
     keyName?: string }): UiNode;
   /** A window: a window's and a debug page's root. The player drags it by its title bar; dock puts it at an edge;
    *  passInput leaves the game its keys and controller while it has the focus. */
@@ -319,6 +345,10 @@ declare module "longshot/ui" {
     /** The whole screen, between its title bar and the edges: neither dragged nor resized. */
     fullscreen?: boolean;
     dock?: "top" | "bottom" | "start" | "end"; passInput?: boolean;
+    /** Everything in it at this scale, 0.5 to 1 (1 left out): its text, controls, paddings and its own width and
+     *  height, as the compact Insert menu's page is. No text goes under 11 px of the screen for it: it wraps, is cut or
+     *  scrolls instead. */
+    density?: number;
     /** One of the mod's own actions (a keybind setting's id): its key or chord, pressed while the window has the
      *  focus, closes it (and does nothing else); Esc, B and the close box close it too. */
     closeOn?: string;
@@ -338,7 +368,8 @@ declare module "longshot/ui" {
   }): UiNode;
   /** A place other mods (and this one) fill by its name, with mount(element, { surface: "slot", mod: "<this mod's id>",
    *  name }): as wide as its parent gives it, as tall as what fills it; their controls are in its window's focus. */
-  export function Slot(props: NodeProps & { name: string }): UiNode;
+  /** epoch: moved on when the host chooses it again (a tab chosen again): the roots filling it hear onOpen. */
+  export function Slot(props: NodeProps & { name: string; epoch?: number }): UiNode;
   /** Another mod's settings page (its "settings" root), drawn here with its own events (ui.settings): the Mods tab's. */
   export function ModPage(props: { of: string; style?: StyleRef }): UiNode;
   /** Tabs: their titles, their panels as children (the selected one shown); without selected it keeps its own. */
@@ -444,7 +475,7 @@ declare module "longshot/ui/jsx-runtime" {
 
 declare module "longshot/ui/kit" {
   import type { SettingId } from "longshot";
-  import type { StyleRef, UiNode } from "longshot/ui";
+  import type { Hint, StyleRef, UiNode } from "longshot/ui";
 
   export interface FlexProps {
     gap?: number | string;
@@ -465,8 +496,27 @@ declare module "longshot/ui/kit" {
   export function Grid(props: FlexProps & { columns?: number | readonly (number | string)[] }): UiNode;
   export function Spacer(props: { size?: number }): UiNode;
   export function Divider(props: { vertical?: boolean; style?: StyleRef }): UiNode;
-  export function Section(props: FlexProps & { title: string }): UiNode;
-  export function Card(props: FlexProps): UiNode;
+  /** A heading's rows: its title small in the accent, where the rows' labels start (`rule`: a line under it). */
+  /** collapsible (default true): its title a row that shuts and opens it (Enter, A or a click), a chevron at its end,
+   *  its rows eased shut and not drawn (the focus walks past them); shut stays shut for the session, by `id` or title. */
+  export function Section(props: FlexProps & { title: string; rule?: boolean; collapsible?: boolean; id?: string }): UiNode;
+  /** A page: the room its surface gives it, whole, its children down (a Tabs filling it, or a PageBody). */
+  export function Page(props: { style?: StyleRef; hints?: readonly Hint[]; children?: UiNode }): UiNode;
+  /** A page's rows, down, scrolling in the room left (the focus kept in view with a row to spare, momentum for the
+   *  wheel and the touchpad); hosted, its room ends at the controller bar's top while the bar shows. */
+  export function PageBody(props: { style?: StyleRef; children?: UiNode }): UiNode;
+  /** A page a link opened: its first row "‹ Back" (`back`, the word in the mod's language; focus key "@back",
+   *  focused first unless autoFocus is false), then its title's section and the children. */
+  export function SubPage(props: { back: string; title: string; onBack: () => void; autoFocus?: boolean;
+    children?: UiNode }): UiNode;
+  /** A link to a page (or a row's own action): across the row as a well, its label, `value` (muted) and children,
+   *  and a chevron at the end; `back`: the chevron first, pointing back; `inline`: the well alone, not in a Field. */
+  export function Link(props: {
+    label: string; onPress?: () => void; back?: boolean; inline?: boolean; value?: string; help?: string;
+    focusKey?: string; autoFocus?: boolean; disabled?: boolean; style?: StyleRef; children?: UiNode;
+  }): UiNode;
+  /** A raised panel with a soft shadow; over: the Insert menu's card, over the live game, 80% opaque (compact: 70%). */
+  export function Card(props: FlexProps & { over?: boolean; compact?: boolean }): UiNode;
   export function Badge(props: { tone?: "plain" | "accent" | "danger"; style?: StyleRef; children?: UiNode }): UiNode;
   /** A bar filled value / max of the way, in the accent (or tone "danger"). */
   export function Progress(props: { value: number; max?: number; tone?: "accent" | "danger"; style?: StyleRef }): UiNode;
@@ -474,14 +524,23 @@ declare module "longshot/ui/kit" {
   export function Button(props: {
     onPress?: () => void; disabled?: boolean; label?: string; help?: string; focusKey?: string; autoFocus?: boolean;
     onFocus?: () => void; onBlur?: () => void; onReset?: () => void; style?: StyleRef; children?: UiNode;
+    /** "secondary": the inputs' well across its room (a settings row's action, as a Choice looks); "primary": an
+     *  important action, the accent's fill. */
+    variant?: "default" | "secondary" | "primary";
   }): UiNode;
-  /** Its label drawn at the start, and its name for the help box. */
+  /** On or off as a checkbox; with a label, a settings row (the label checks it too). */
+  export function Checkbox(props: {
+    label?: string; value: boolean; onChange?: (value: boolean) => void; disabled?: boolean; help?: string;
+    focusKey?: string; autoFocus?: boolean; onReset?: () => void; style?: StyleRef;
+  }): UiNode;
+  /** The same as Checkbox (its old name). */
   export function Toggle(props: {
     label?: string; value: boolean; onChange?: (value: boolean) => void; disabled?: boolean; help?: string;
     focusKey?: string; autoFocus?: boolean; onReset?: () => void; style?: StyleRef;
   }): UiNode;
-  /** A labelled row: the label at the start, the control at the end. */
-  export function Field(props: { label: string; style?: StyleRef; children?: UiNode }): UiNode;
+  /** A label and a control in the menu's row; with no label, the control spans the row (labels' start to controls' end). */
+  /** compact: the control as wide as it is (a checkbox, a small button), the label taking all the rest of the row. */
+  export function Field(props: { label?: string; style?: StyleRef; compact?: boolean; children?: UiNode }): UiNode;
   /** A declared setting as its standard row, bound to its value. */
   export function SettingRow(props: { id: SettingId; style?: StyleRef }): UiNode;
 }

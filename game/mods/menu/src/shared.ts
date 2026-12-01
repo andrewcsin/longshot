@@ -7,22 +7,12 @@ import log from "longshot/log";
 import type { Asking } from "./view.ts";
 
 export const st = styles({
-  /** The page: the hosted body whole, its Tabs filling it. */
-  page: { flexDirection: "column", size: { width: "100%", height: "100%" } },
   /** (as tall as the room left, and no taller: what scrolls inside it scrolls) */
   fill: { flexGrow: 1, flexDirection: "column", size: { width: "100%" }, minSize: { height: 0 } },
-  /** A panel's rows, down. */
-  rows: {
-    flexDirection: "column", gap: "$space.2",
-    padding: { left: "$space.4", right: "$space.4", top: "$space.2", bottom: "$space.4" },
-  },
   /** A binding's label beside its inputs: its whole text first (up to half the row), the inputs the rest. */
   bindLabel: { flexGrow: 1, flexShrink: 0, maxSize: { width: "50%" } },
   /** A binding's Choice or Keybind: gives way to its label. */
   bindInput: { flexShrink: 1, minSize: { width: 0 } },
-  /** A row's input beside a button, in its Field's control: the room the button leaves (so the pair ends where the other
-   *  rows' controls do, and starts where theirs do). */
-  grow: { flexGrow: 1, minSize: { width: 0 } },
   muted: { color: "$muted" },
   danger: { color: "$danger" },
   meter: { size: { width: 540, height: 12 } },

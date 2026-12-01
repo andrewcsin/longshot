@@ -163,7 +163,6 @@
  "Discord status": "Discord-status",
  "Display Hz": "Scherm-Hz",
  "Docked": "Tv-modus",
- "Done": "Klaar",
  "Down": "Omlaag",
  "Dynamic resolution": "Dynamische resolutie",
  "Each frame is shown at once: the least delay, and it can tear. Where the driver cannot, as Auto.": "Elk frame wordt meteen getoond: de minste vertraging, en het beeld kan scheuren. Waar de driver dat niet kan, als Auto.",
@@ -589,8 +588,6 @@
  "Tree shadow smoothing bound": "Grens van boomschaduw-afvlakking",
  "Triangle": "Driehoek",
  "Tritan (blue-yellow)": "Tritan (blauw-geel)",
- "Tune": "Afstellen",
- "Tune it over the game: the menu closes, this row stays at the screen's bottom.": "Stel het af boven het spel: het menu sluit en deze regel blijft onderaan het scherm.",
  "Turns the motion aim's left and right around.": "Keert links en rechts om bij het richten met gyro.",
  "Turns the motion aim's up and down around.": "Keert omhoog en omlaag om bij het richten met gyro.",
  "Twice as fast.": "Twee keer zo snel.",
@@ -627,7 +624,7 @@
  "Whether the controller plays the game while another window has the focus.": "Of de controller het spel bestuurt terwijl een ander venster de focus heeft.",
  "Which face button is which. Binding one yourself on the Controls page makes it Custom.": "Welke frontknop welke is. Er zelf een toewijzen op de pagina Besturing maakt het Aangepast.",
  "Which graphics card the game runs on. Applies after a restart.": "Op welke videokaart het spel draait. Geldt na een herstart.",
- "Which key switches between the full menu and the compact bar (or opens directly to the compact bar when held with the menu shortcut).": "Welke toets wisselt tussen het volledige menu en de compacte balk (of meteen de compacte balk opent als je hem samen met de menusneltoets ingedrukt houdt).",
+ "Which key makes the menu compact, and full again. On a controller, Y does.": "Welke toets het menu compact maakt, en weer volledig. Op een controller doet Y dat.",
  "Which keys open and close this menu. F1 always does; F1 only leaves Insert free for an overlay. With Esc, Esc opens it too, as a PC game's pause menu (open, Esc still goes back a page or closes it).": "Welke toetsen dit menu openen en sluiten. F1 doet het altijd; Alleen F1 laat Insert vrij voor een overlay. Met Esc opent Esc het ook, zoals het pauzemenu van een pc-game (als het open is, gaat Esc nog steeds een pagina terug of sluit het).",
  "Which lines the FPS counter's Dev level shows, and whether the version and hardware show at every level.": "Welke regels het Dev-niveau van de FPS-teller toont, en of versie en hardware op elk niveau verschijnen.",
  "Which of NVIDIA's DLSS networks draws the picture.": "Welk DLSS-netwerk van NVIDIA het beeld tekent.",
@@ -646,5 +643,7 @@
  "Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.": "De eigen grootte van je scherm: HUD en tekst pixel voor pixel, niets naar het venster te schalen.",
  "Z-targeting": "Z-richten",
  "the game folder": "de spelmap",
- "your home folder": "je thuismap"
+ "your home folder": "je thuismap",
+ "Controller": "Controller",
+ "Cheats": "Cheats"
 }

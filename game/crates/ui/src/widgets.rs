@@ -36,8 +36,10 @@ pub enum Drag {
     Slider(Key),
     /// A Compare's divider.
     Compare(Key),
-    /// A Scroll's content by the pointer (touch-like), from its offset then.
+    /// A Scroll's or List's scrollbar thumb: from where the pointer took it (target px) and the offset then.
     Scroll(Key, f32, f32),
+    /// The open dropdown's scrollbar thumb, likewise.
+    PopupBar(f32, f32),
 }
 
 /// Every behaviour state.
@@ -49,6 +51,8 @@ pub struct Widgets {
     pub at_end: HashMap<Key, bool>,
     /// An uncontrolled Tabs' tab.
     pub tab: HashMap<Key, u32>,
+    /// A Tabs' titles' scroll when they pass their strip, virtual px (kept while its tab shows whole).
+    pub tab_off: HashMap<Key, f32>,
     /// A List's selection since the player moved it (until the mod's `selected` changes).
     pub list: HashMap<Key, (u32, Option<u32>)>,
     /// A List's items that show, as told to the mod.
@@ -65,6 +69,95 @@ pub struct Widgets {
     pub sizes: HashMap<Key, [f32; 2]>,
     /// A Slider's value while dragged with `commitOnRelease` (sent as the drag ends).
     pub pending: HashMap<Key, f64>,
+    /// Scroll and List offsets moving (y): a reveal's spring, a fling's glide, an end's pull back ([`crate::scroll`]).
+    pub easing: HashMap<Key, crate::scroll::ScrollMotion>,
+    /// The Choice open as a dropdown (the pointer's), and its list.
+    pub popup: Option<Popup>,
+}
+
+/// A Choice opened as a dropdown: its control, how far its list is scrolled (virtual px) and where that eases to, and
+/// its cursor (the keys' and the pad's row, the pointer's under it: one).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Popup {
+    /// The Choice.
+    pub key: Key,
+    /// The list's scroll, virtual px.
+    pub scroll: f32,
+    /// Its scroll's motion, the shared one ([`crate::scroll`]): the cursor revealed by its spring, the wheel's glide.
+    pub motion: crate::scroll::ScrollMotion,
+    /// The most it scrolls, virtual px.
+    pub most: f32,
+    /// The row the cursor is on.
+    pub cursor: usize,
+}
+
+impl Popup {
+    /// Its scroll `dt` seconds on, as every Scroll's ([`crate::scroll::ScrollMotion::step`]); whether it moved.
+    pub fn ease(&mut self, dt: f32) -> bool {
+        if self.motion == crate::scroll::ScrollMotion::default() {
+            return false;
+        }
+        let (x, done) = self.motion.step(self.scroll, dt, self.most);
+        self.scroll = x;
+        if done {
+            self.motion = crate::scroll::ScrollMotion::default();
+        }
+        true
+    }
+
+    /// Whether its scroll is moving.
+    #[must_use]
+    pub fn moving(&self) -> bool {
+        self.motion != crate::scroll::ScrollMotion::default()
+    }
+}
+/// The gap between a dropdown and its control, virtual px.
+pub const POPUP_GAP: f32 = 4.0;
+
+/// A dropdown's row height, virtual px.
+pub const POPUP_ROW: f32 = 48.0;
+/// The most rows a dropdown shows before it scrolls (as many as fit between its control and the screen's edge, up or
+/// down, at most these).
+pub const POPUP_ROWS: usize = 11;
+
+/// Where a dropdown of `n` options for a control at `at` (target px) goes on a screen `screen` (target px wide and
+/// high), `s` target px per virtual px: its box (under the control, or over it when there is more room above and too
+/// little below), kept inside the screen, and its row height (target px).
+#[must_use]
+pub fn popup_rect(at: [f32; 4], n: usize, screen: [f32; 2], s: f32) -> ([f32; 4], f32) {
+    let row = POPUP_ROW * s;
+    let margin = 8.0 * s;
+    #[allow(clippy::cast_precision_loss)]
+    let want = n.clamp(1, POPUP_ROWS) as f32 * row;
+    let gap = POPUP_GAP * s;
+    let below = screen[1] - margin - (at[3] + gap);
+    let above = at[1] - gap - margin;
+    let up = below < want.min(3.0 * row) && above > below;
+    let room = if up { above } else { below }.max(row);
+    let h = want.min(room);
+    let y0 = if up { at[1] - gap - h } else { at[3] + gap };
+    let w = (at[2] - at[0]).min(screen[0] - 2.0 * margin);
+    let x0 = at[0].clamp(margin, (screen[0] - margin - w).max(margin));
+    ([x0, y0, x0 + w, y0 + h], row)
+}
+
+/// Where a dropdown hangs from (target px): its control's box, or for a banner's menu (`banner`) a list 260 px wide
+/// under the button, its right edge at the button's.
+#[must_use]
+pub fn popup_anchor(at: [f32; 4], props: &crate::ops::NodeProps, s: f32) -> [f32; 4] {
+    if props.banner { [at[2] - 260.0 * s, at[1], at[2], at[3]] } else { at }
+}
+
+/// The option of a dropdown at `p` (target px), its box `r`, rows `row` high, scrolled `scroll` target px; none
+/// outside it.
+#[must_use]
+pub fn popup_row_at(r: [f32; 4], row: f32, scroll: f32, n: usize, p: [f32; 2]) -> Option<usize> {
+    if !(p[0] >= r[0] && p[0] < r[2] && p[1] >= r[1] && p[1] < r[3]) || row <= 0.0 {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let i = ((p[1] - r[1] + scroll) / row).floor() as usize;
+    (i < n).then_some(i)
 }
 
 impl Widgets {
@@ -90,12 +183,17 @@ impl Widgets {
         self.scroll.retain(|k, _| keep(k));
         self.at_end.retain(|k, _| keep(k));
         self.tab.retain(|k, _| keep(k));
+        self.tab_off.retain(|k, _| keep(k));
         self.list.retain(|k, _| keep(k));
         self.range.retain(|k, _| keep(k));
         self.places.retain(|k, _| keep(k));
         self.closed.retain(|k, _| keep(k));
         self.sizes.retain(|k, _| keep(k));
         self.pending.retain(|k, _| keep(k));
+        self.easing.retain(|k, _| keep(k));
+        if self.popup.is_some_and(|p| p.key.0 == serial) {
+            self.popup = None;
+        }
         if self.listening.is_some_and(|k| k.0 == serial) {
             self.listening = None;
         }
@@ -239,6 +337,25 @@ mod tests {
         assert_eq!(list_range(&short, 0.0, 200.0, 4), (0, 9));
         let empty = NodeProps { count: 0, ..short };
         assert_eq!(list_range(&empty, 0.0, 200.0, 4), (0, 9));
+    }
+
+    #[test]
+    fn a_dropdown_opens_under_its_control_or_over_it_near_the_bottom() {
+        let screen = [1920.0, 1080.0];
+        let (r, row) = popup_rect([100.0, 100.0, 640.0, 160.0], 3, screen, 1.0);
+        assert_eq!(row, POPUP_ROW);
+        assert!(r[1] >= 160.0 && (r[3] - r[1] - 3.0 * row).abs() < 1e-3, "under it, three rows: {r:?}");
+        let (r, _) = popup_rect([100.0, 1000.0, 640.0, 1060.0], 20, screen, 1.0);
+        assert!(r[3] <= 1000.0 && r[1] >= 0.0, "over it, near the bottom: {r:?}");
+        #[allow(clippy::cast_precision_loss)]
+        let most = POPUP_ROWS as f32 * POPUP_ROW;
+        assert!((r[3] - r[1] - most).abs() < 1e-3, "a long list scrolls: {r:?}");
+        // (kept inside the screen's edge)
+        let (r, _) = popup_rect([1700.0, 100.0, 2240.0, 160.0], 3, screen, 1.0);
+        assert!(r[2] <= 1920.0);
+        assert_eq!(popup_row_at([0.0, 0.0, 100.0, 96.0], 48.0, 0.0, 5, [10.0, 50.0]), Some(1));
+        assert_eq!(popup_row_at([0.0, 0.0, 100.0, 96.0], 48.0, 48.0, 5, [10.0, 50.0]), Some(2));
+        assert_eq!(popup_row_at([0.0, 0.0, 100.0, 96.0], 48.0, 0.0, 5, [10.0, 120.0]), None);
     }
 
     #[test]

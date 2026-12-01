@@ -46,5 +46,7 @@
  "Longshot's menu stopped": "Longshot 的選單已停止",
  "The menu's system mod (%s) stopped after %s faults, so this is the fallback. The last: %s": "選單的系統模組 (%s) 在 %s 次故障後停止，因此顯示的是備用選單。最後一次：%s",
  "Restart the menu": "重新啟動選單",
- "%ux%u (native)": "%ux%u (原生)"
+ "%ux%u (native)": "%ux%u (原生)",
+ "Compact": "精簡",
+ "Full size": "完整大小"
 }

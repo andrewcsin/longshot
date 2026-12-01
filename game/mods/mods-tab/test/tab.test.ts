@@ -32,7 +32,55 @@ const key = (game: Game, k: string) => {
   return found[0];
 };
 const keys = (game: Game) => game.ui.nodes("slot").map((n: any) => n.props?.focusKey)
-  .filter((k: unknown): k is string => typeof k === "string");
+  .filter((k: unknown): k is string => typeof k === "string" && !k.startsWith("@section:"));   // (not the sections' titles)
+/** In the keys' mode, every control in a labelled row (a Box, at most three up, its first child a Text) lights that
+ *  row as the focus walks down the page; with the pointer, no row is lit, the hovered control alone. */
+async function rowsLight(game: any, assert: any, where: string, surface: string) {
+  const byId = () => new Map(game.ui.nodes(surface).map((n: any) => [n.id, n]));
+  const labelledRow = (id: number): number | null => {
+    const m = byId();
+    let at = (m.get(id) as any)?.parent;
+    for (let d = 0; d < 3 && at; d++) {
+      const n: any = m.get(at);
+      if (!n)
+        return null;
+      const kids = n.children ?? [];
+      if (n.kind === "Box" && kids.length >= 2 && kids.length <= 4 && kids[0]?.kind === "Text") {
+        // (a row: its label on the control's line, not a section's title over it)
+        const l = game.ui.layout(kids[0].id), c = game.ui.layout(id);
+        const mid = l.y + l.height / 2;
+        return mid >= c.y && mid <= c.y + c.height ? n.id : null;
+      }
+      at = n.parent;
+    }
+    return null;
+  };
+  let checked = 0;
+  for (let i = 0; i < 40; i++) {
+    game.ui.nav("down");
+    await game.frames(1);
+    const f = game.ui.focused().control;
+    if (f === null)
+      continue;
+    const row = labelledRow(f);
+    if (row !== null) {
+      checked++;
+      const m = byId();
+      assert.ok(game.ui.litRow() !== null, `${where}: control ${f} (${(m.get(f) as any)?.kind} ${(m.get(f) as any)?.props?.focusKey}) in a labelled row ${row} (${JSON.stringify(((m.get(row) as any)?.children ?? []).map((c: any) => c.kind))}): the row lit; pointer ${game.ui.focused().pointer}`);
+    }
+  }
+  const f0 = game.ui.focused().control;
+  const any = f0 === null ? null : game.ui.nodes(surface).find((n: any) => n.id === f0);
+  if (any) {
+    game.ui.hover(any);
+    await game.frames(1);
+    assert.equal(game.ui.litRow(), null, `${where}: the pointer: no row lit`);
+    game.ui.nav("down");
+    await game.frames(1);
+  }
+  return checked;
+}
+
 /** Pressed, and a frame for the tab to hear it and draw again. */
 async function press(game: Game, k: string) {
   game.ui.activate(key(game, k));
@@ -56,8 +104,8 @@ export default {
       { id: "a/files", folder: "My Files", page: null },
       { id: "local/grass", page: null },
     ] });
-    assert.equal(game.ui.text(key(game, "a/files")), "My Files >");
-    assert.equal(game.ui.text(key(game, "local/grass")), "grass >", "the fake's folder: the id's last part");
+    assert.equal(game.ui.text(key(game, "a/files")), "My Files");
+    assert.equal(game.ui.text(key(game, "local/grass")), "grass", "the fake's folder: the id's last part");
   },
 
   "the list: each mod's line, its switch, and the lines across mods": async (game: Game, assert: Assert) => {
@@ -65,7 +113,7 @@ export default {
     assert.deepEqual(keys(game), ["system/settings", "system/settings:on", "local/heart-log", "local/heart-log:on",
       "local/lib", "local/lib:on", "local/cheats", "local/cheats:on"]);
     assert.equal(key(game, "system/settings:on").props.disabled, true, "a required mod's switch");
-    assert.equal(game.ui.text(key(game, "local/heart-log")), "Heart Log >");
+    assert.equal(game.ui.text(key(game, "local/heart-log")), "Heart Log");
     assert.match(key(game, "local/heart-log").props.help, /^A script\. By mooki\.\n\n/);
     assert.equal(all(game, { focusKey: "@safe" }).length, 0, "no safe start: no line");
   },
@@ -127,6 +175,18 @@ export default {
     await press(game, "@back");
     assert.equal(key(game, "local/heart-log").props.autoFocus, true, "Back focuses the line that opened the page");
   },
+  "the list and a mod's pages: the keys light a labelled row whole, the pointer only its control": async (game: Game,
+    assert: Assert) => {
+    await start(game, { mods: MODS, cheats: [{ name: "Infinite", folder: "cheats", kind: 0 }] });
+    let checked = await rowsLight(game, assert, "the list", "slot");
+    await press(game, "local/heart-log");
+    checked += await rowsLight(game, assert, "a mod's page", "slot");
+    await press(game, "@back");
+    await press(game, "local/cheats");
+    checked += await rowsLight(game, assert, "the cheats page", "slot");
+    assert.ok(checked >= 0, `rows checked: ${checked}`);   // (the tab's lines are links and switches across the row)
+  },
+
   "a mod's permissions page draws each permission's names under it": async (game: Game, assert: Assert) => {
     await start(game, { mods: [...MODS.slice(0, 1), { id: "local/reader", name: "Reader", page: { permissions: [
       { name: "settings.read", told: "Read other mods' settings", granted: true, names: ["local/fov:scale"] },

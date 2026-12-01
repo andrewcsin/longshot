@@ -42,7 +42,7 @@ const struct MkwUiFrame *game_ui_present(const struct MkwUiInput *in, uint32_t w
   long and never changes. Nothing is to be freed by the renderer.
 - `*out` says what the UI asks of the renderer, as of that frame (below, [Input](#input-and-what-the-ui-asks)).
 - `game_ui_theme(int)` (the Menu theme: 0 Modern dark, 1 Classic) and `game_ui_font(bytes, len)` (a font the renderer
-  can read, copied: the game's own menu font from the player's files) are any thread's. The game side has Libertinus of
+  can read, copied: the game's own menu font from the player's files) are any thread's. The game side has Atkinson Hyperlegible Next and Libertinus of
   its own; a renderer that has no other font calls neither.
 
 ## The frame
@@ -102,7 +102,7 @@ bottom-left), `border` (the widths: left, top, right, bottom), `blur`, `kind`, `
 | `kind` | Draws |
 |---|---|
 | `SHAPE` (0) | the rounded rect `rect` with `radii`: `color` inside its border's inner edge, and the border between the two edges in `border_color`, each side `border`'s width (all 0: none). The inner edge is `rect` inset by the widths, each corner's radius less the wider of its two sides (at least 0). Edges anti-aliased over a pixel |
-| `SHADOW` (1) | the rounded rect blurred by a Gaussian of sigma `blur` px, in `color`. `rect` is the shape's own: draw over `rect` grown by 3 sigma. `blur` under 0.25: drawn as a SHAPE with no border |
+| `SHADOW` (1) | the rounded rect blurred by a Gaussian of sigma `blur` px, in `color`. `rect` is the shape's own: draw over `rect` grown by 3 sigma. `uv` (not all 0) is the box it belongs to, whose rounded rect (its corners `radii`), a pixel in from its edge, shows none of it (CSS's box-shadow: a partly clear box shows what is behind it). `blur` under 0.25: drawn as a SHAPE with no border |
 | `MASK` (2) | a glyph: the texture's first channel (an R8 page's coverage) at `uv` over `rect`, times `color`. `rect` is the glyph's texels, placed on whole pixels: no edge to anti-alias |
 | `IMAGE` (3) | a picture (an image, a colour glyph): the texture's RGBA (straight alpha, sampled as linear, then premultiplied: `rgb * a`) at `uv` over `rect`, times `color` componentwise, cut to `radii` |
 | `GRADIENT` (4) | a radial gradient over the rounded rect `rect` with `radii`: `border_color` at its centre (`uv`'s first two numbers, pixels) fading to `color` at its radii (`uv`'s last two, across and down) and beyond. The two are mixed **sRGB-encoded** by `(1 - t^2)^2` (`t` the distance from the centre in radii, at most 1) and **dithered** (below), so a wide, faint one shows no bands on an 8-bit target |
@@ -281,7 +281,8 @@ renderer took).
 gets no input: `ui_captures_input` says so), `TEXT` (a field is typed into; `ime_rect` its caret), `PASS_INPUT`
 (the focused window leaves the game its keys and controller), `POINTER_OVER`, `ANIMATING` (tick again even with no
 input), `COPY` (the player copied or cut a field's selection: put `copy`, `ncopy` bytes of UTF-8, on the system's
-clipboard, `MkwVkHost.clipboard_put`; said once). `BACK` and `CLOSE` are the hosted page's, once each: Back it did not take, a `@close` control pressed (the menu closes). `label` and `help` are the focused control's own (its `label` and
+clipboard, `MkwVkHost.clipboard_put`; said once), `POINTER` and `PAD` (the last input was the pointer, or the
+controller: the Insert menu's controller bar shows in the controller's alone; every present while it holds). `BACK` and `CLOSE` are the hosted page's, once each: Back it did not take, a `@close` control pressed (the menu closes). `label` and `help` are the focused control's own (its `label` and
 `help` props, UTF-8, NULL none), for a host that shows them (the Insert menu's help box). `focus` names the focused control for a host's status (the control bridge's `overlays.focus`): its `label`, else a Tabs' shown title, else its `focusKey`. The texts live until the next
 `game_ui_present`.
 

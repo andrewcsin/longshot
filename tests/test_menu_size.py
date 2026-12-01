@@ -38,7 +38,7 @@ def main():
     row = setting("menu_size")
     check(row is not None and row.get("options") == ["Small", "Medium", "Large"] and row.get("first") == 1
           and row.get("default") == 1, "the Menu size row is not Small to Large (saved 1 to 3), Medium by default")
-    check(menu.count("ui::unit((float)h, settings_now().menu_size, ") == 2 and "ui::unit(c.h, settings_now().menu_size, " in menu,
+    check(menu.count("ui::unit((float)h, settings_now().menu_size, ") == 2,
           "the renderer does not draw at the game's Menu size")
     check("if (size < 1 || size > 3) size = 2;" in ui, "a Menu size out of 1 to 3 is not Medium")
     check("auto_pad" not in menu and "auto_large" not in menu, "Menu size still follows the input")

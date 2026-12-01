@@ -165,7 +165,8 @@ fn a_virtualised_list_asks_for_the_items_that_show() {
     for _ in 0..20 {
         u.tick(&Input { nav: navb::DOWN, ..Input::default() });
     }
-    u.tick(&Input::default());
+    // (its scroll eases to the row reached: there a moment later)
+    u.tick(&Input { dt: 1.0, ..Input::default() });
     let e = u.core.take_events();
     assert!(e.iter().any(|e| e.kind == Ev::Change && e.payload == Payload::Number(0.0)), "the first Down: row 0 {e:?}");
     assert!(e.iter().any(|e| e.kind == Ev::Change && e.payload == Payload::Number(19.0)), "{e:?}");
@@ -340,6 +341,30 @@ fn a_slot_is_filled_by_another_mods_root_and_the_focus_walks_into_it() {
     assert_eq!(slot[3], 30.0, "as tall as what fills it");
 }
 
+/// A slot's epoch moved on (its host chose it again: a tab chosen again) tells each root filling it, onOpen at its root.
+#[test]
+fn a_slots_epoch_moved_on_opens_its_filler_again() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}], ["create", 3, "Slot", {"name": "body", "epoch": 0}],
+        ["insert", 1, 3, 0], ["mount", 1, "window", {"focus": true}]]));
+    let hash = format!("{:x}", crate::ops::slot_hash("test", "body"));
+    let mut other = Shadow::default();
+    let b = json!([["create", 5, "Box", {"onOpen": true}], ["mount", 5, "slot", {"hash": hash}]]);
+    let changes = other.commit(&b, ALL, &|_| Ok(())).unwrap();
+    u.core.apply(Msg::Batch { mod_serial: 2, id: Arc::from("other"), name: Arc::from("Other"), changes });
+    for _ in 0..3 {
+        u.tick(&Input::default());
+    }
+    let opened =
+        |u: &mut Ui| u.core.take_events().iter().any(|e| e.mod_serial == 2 && e.node == 5 && e.kind == Ev::Open);
+    assert!(!opened(&mut u), "not at first");
+    u.commit(json!([["set", 3, {"epoch": 1}]]));
+    u.tick(&Input::default());
+    assert!(opened(&mut u), "its epoch moved on: opened again");
+    u.tick(&Input::default());
+    assert!(!opened(&mut u), "once");
+}
+
 #[test]
 fn the_hosted_page_takes_the_menus_input_and_says_back_it_did_not_take() {
     let mut u = Ui::new();
@@ -352,6 +377,9 @@ fn the_hosted_page_takes_the_menus_input_and_says_back_it_did_not_take() {
         bar: None,
         fallback: None,
         unhosted: None,
+        hint_bar: 0.0,
+        action: None,
+        density: 1.0,
     });
     let menu = |nav| Input { flags: flag::MENU_OPEN | flag::HOSTED, nav, host: host.clone(), ..Input::default() };
     let f = u.tick(&menu(0)).expect("a frame");
@@ -379,11 +407,14 @@ fn the_hosted_pages_top_tabs_are_drawn_in_its_hosts_banner_and_clicked_there() {
             bar,
             fallback: None,
             unhosted: None,
+            hint_bar: 0.0,
+            action: None,
+            density: 1.0,
         })
     };
     let menu = |bar, pressed, released| Input {
         flags: flag::MENU_OPEN | flag::HOSTED | flag::POINTER_IN,
-        pointer: [1100.0, 40.0],
+        pointer: [975.0, 40.0], // (B: the right one of the two titles centred in the banner)
         pressed,
         released,
         host: host(bar),
@@ -421,6 +452,9 @@ fn the_hosted_pages_banner_tabs_move_by_the_tab_keys() {
         bar: Some(bar),
         fallback: None,
         unhosted: None,
+        hint_bar: 0.0,
+        action: None,
+        density: 1.0,
     });
     let menu = |nav| Input { flags: flag::MENU_OPEN | flag::HOSTED, nav, host: host.clone(), ..Input::default() };
     u.tick(&menu(0));
@@ -490,7 +524,7 @@ fn down_on_a_scrolling_page_reaches_the_controls_past_its_view_and_reveals_them(
     assert!(past[3] <= past[1], "the fourth row starts wholly past the view");
     for row in 11..16 {
         u.tick(&Input { nav: navb::DOWN, ..Input::default() });
-        u.tick(&Input::default());
+        u.tick(&Input { dt: 1.0, ..Input::default() }); // (the scroll eased there)
         assert_eq!(u.core.focused().1, Some((1, row)), "Down reaches row {row}");
         let v = u.core.hit((1, row)).unwrap().visible;
         assert!(v[3] > v[1], "row {row} scrolled into the view");
@@ -554,6 +588,208 @@ fn a_windows_close_on_action_closes_it_only_while_it_has_the_focus() {
     assert_eq!(u.core.focused().0, None, "the game has the input back");
 }
 
+/// The host's hint bar ends the hosted page's room at its top while it shows (keys and pad), eased with its slide: a
+/// focused row and the next are kept above it, never under it; the pointer's mode gives the room back.
+#[test]
+fn the_hint_bar_shrinks_the_hosted_pages_room_and_the_focus_stays_clear_of_it() {
+    let mut u = Ui::new();
+    let mut b = vec![
+        json!(["style", 1, {"flexDirection": "column", "size": {"width": "100%", "height": "100%"}}]),
+        json!(["style", 2, {"flexGrow": 1, "minSize": {"height": 0}}]),
+        json!(["style", 3, {"size": {"height": 60}, "flexShrink": 0}]),
+        json!(["create", 1, "Box", {"style": 1}]),
+        json!(["create", 2, "Scroll", {"style": 2}]),
+        json!(["insert", 1, 2, 0]),
+    ];
+    for i in 0..20 {
+        b.push(json!(["create", 10 + i, "Pressable", {"onPress": true, "style": 3}]));
+        b.push(json!(["insert", 2, 10 + i, 0]));
+    }
+    b.push(json!(["mount", 1, "settings", null]));
+    u.commit(Value::Array(b));
+    let bar = 80.0;
+    let host = Some(Host {
+        rect: [100.0, 100.0, 900.0, 700.0],
+        mod_id: "test".into(),
+        surface: 1,
+        bar: None,
+        fallback: None,
+        unhosted: None,
+        hint_bar: bar,
+        action: None,
+        density: 1.0,
+    });
+    let menu = |nav, dt, pointer: [f32; 2]| Input {
+        flags: flag::MENU_OPEN | flag::HOSTED,
+        host: host.clone(),
+        nav,
+        dt,
+        pointer,
+        ..Input::default()
+    };
+    for _ in 0..4 {
+        u.tick(&menu(0, 0.0, [0.0; 2]));
+    }
+    // (nothing focused: the bar has nothing to say, the page keeps its room)
+    u.core.set_focus(None);
+    for _ in 0..10 {
+        u.tick(&menu(0, 0.05, [0.0; 2]));
+    }
+    assert!((u.core.layout_of(1, 2).unwrap()[3] - 600.0).abs() < 0.5, "no focus: no bar");
+    u.core.set_focus(Some((1, 10)));
+    // (the keys' mode, a control focused: the bar slides in over 0.18 s, the room easing with it)
+    u.tick(&menu(0, 0.05, [0.0; 2]));
+    let mid = u.core.layout_of(1, 2).unwrap()[3];
+    assert!(mid < 600.0 && mid > 520.0, "easing: {mid}");
+    for _ in 0..20 {
+        u.tick(&menu(0, 0.05, [0.0; 2]));
+    }
+    assert!((u.core.layout_of(1, 2).unwrap()[3] - 520.0).abs() < 0.5, "the room above the bar");
+    let bar_top = 700.0 - bar;
+    u.tick(&menu(0, 0.05, [0.0; 2]));
+    for i in 1..12 {
+        u.tick(&menu(navb::DOWN, 0.05, [0.0; 2]));
+        for _ in 0..20 {
+            u.tick(&menu(0, 0.05, [0.0; 2]));
+        }
+        assert_eq!(u.core.focused().1, Some((1, 10 + i)));
+        let r = u.core.hit((1, 10 + i)).unwrap().rect;
+        assert!(r[3] + 60.0 <= bar_top + 0.5, "row {i} and the next above the bar: {r:?}");
+    }
+    // (the pointer's mode: the bar slides out, the room grows back, the focused row still shown)
+    for _ in 0..20 {
+        u.tick(&menu(0, 0.05, [400.0, 400.0]));
+        u.tick(&menu(0, 0.05, [420.0, 420.0]));
+    }
+    assert!((u.core.layout_of(1, 2).unwrap()[3] - 600.0).abs() < 0.5, "the room back");
+    let r = u.core.hit((1, 21)).unwrap().rect;
+    assert!(r[1] >= 100.0 - 0.5 && r[3] <= 700.0 + 0.5, "the focused row in view: {r:?}");
+}
+
+/// A Scroll's scrollbar (the pointer's mode): its thumb dragged 1:1, held off the track, at its ends at most.
+#[test]
+fn a_scrollbars_thumb_drags_its_scroll_one_to_one() {
+    let mut u = Ui::new();
+    let mut b = vec![
+        json!(["create", 1, "Window", {"title": "W"}]),
+        json!(["style", 1, {"size": {"height": 60}, "flexShrink": 0}]),
+        json!(["style", 2, {"size": {"width": 400, "height": 300}}]),
+        json!(["create", 2, "Scroll", {"style": 2}]),
+        json!(["insert", 1, 2, 0]),
+    ];
+    for i in 0..20 {
+        b.push(json!(["create", 10 + i, "Pressable", {"onPress": true, "style": 1}]));
+        b.push(json!(["insert", 2, 10 + i, 0]));
+    }
+    b.push(json!(["mount", 1, "window", {"focus": true}]));
+    u.commit(Value::Array(b));
+    u.tick(&Input::default());
+    let move_to = |u: &mut Ui, p: [f32; 2], pressed: u32| {
+        u.tick(&Input { pointer: p, pressed, buttons: button::LEFT, flags: flag::POINTER_IN, ..Input::default() })
+    };
+    move_to(&mut u, [5.0, 5.0], 0);
+    move_to(&mut u, [9.0, 9.0], 0);
+    assert!(u.core.pointer_mode());
+    let (thumb, track) = u.core.scrollbar_of((1, 2)).expect("a scrollbar");
+    let most = u.core.scroll_most((1, 2));
+    // (its track inset from the scroll's top and bottom, the thumb inside it at both ends)
+    let view = u.core.hit((1, 2)).unwrap().visible;
+    assert!(track[1] >= view[1] + 6.0 && track[3] <= view[3] - 6.0, "inset: {track:?} in {view:?}");
+    let (vh, ch) = (view[3] - view[1], view[3] - view[1] + most);
+    let end = paint::scrollbar_thumb(view, vh, ch, most, 1.0).unwrap();
+    assert!(thumb[1] >= track[1] - 0.01 && (end[3] - track[3]).abs() < 0.01, "the thumb's travel is the track");
+    let travel = (track[3] - track[1]) - (thumb[3] - thumb[1]);
+    let at = [(thumb[0] + thumb[2]) * 0.5, thumb[1] + 5.0];
+    move_to(&mut u, at, button::LEFT);
+    for dy in [10.0, 50.0, 120.0] {
+        move_to(&mut u, [at[0] + 300.0, at[1] + dy], 0);
+        let (now, _) = u.core.scroll_of((1, 2));
+        assert!((now - dy / travel * most).abs() < 0.5, "{dy}: {now}");
+    }
+    move_to(&mut u, [at[0], at[1] + 5000.0], 0);
+    assert!((u.core.scroll_of((1, 2)).0 - most).abs() < 0.5, "at its end at most");
+}
+
+/// The row highlight is every page's by default: a control beside a label (a row-wise Box, its first child a Text) lights
+/// that row in the keys' mode with no focusRow, and none with the pointer.
+#[test]
+fn a_labelled_rows_control_lights_its_row_by_default() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}],
+        ["style", 1, {"flexDirection": "row", "size": {"width": 600, "height": 60}}],
+        ["create", 2, "Box", {"style": 1}], ["create", 3, "Text", null], ["text", 3, "Name"],
+        ["create", 4, "Pressable", {"onPress": true}],
+        ["insert", 2, 3, 0], ["insert", 2, 4, 0], ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    u.core.set_focus(Some((1, 4)));
+    u.tick(&Input { nav: navb::LEFT, ..Input::default() });
+    assert_eq!(u.core.lit_row(), Some((1, 2)), "the keys: its row");
+    u.tick(&Input { pointer: [300.0, 300.0], flags: flag::POINTER_IN, ..Input::default() });
+    u.tick(&Input { pointer: [320.0, 320.0], flags: flag::POINTER_IN, ..Input::default() });
+    assert_eq!(u.core.lit_row(), None, "the pointer: none");
+}
+
+/// W, A, S and D move the focus on a hosted page as the arrows do; in a text field they type.
+#[test]
+fn wasd_are_the_arrows_on_a_hosted_page_but_not_in_a_text_field() {
+    let mut u = Ui::new();
+    u.commit(json!([["style", 2, {"flexDirection": "column"}], ["create", 1, "Box", {"style": 2}],
+        ["style", 1, {"size": {"height": 60}}],
+        ["create", 2, "Pressable", {"onPress": true, "style": 1, "autoFocus": true}],
+        ["create", 3, "Pressable", {"onPress": true, "style": 1}],
+        ["create", 4, "TextInput", {"style": 1}],
+        ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["insert", 1, 4, 0], ["mount", 1, "settings", null]]));
+    let host = Some(Host { rect: [100.0, 100.0, 900.0, 700.0], mod_id: "test".into(), surface: 1, ..Host::default() });
+    let menu =
+        |keys: Vec<u16>| Input { flags: flag::MENU_OPEN | flag::HOSTED, host: host.clone(), keys, ..Input::default() };
+    u.tick(&menu(vec![]));
+    u.tick(&menu(vec![]));
+    u.core.set_focus(Some((1, 2)));
+    u.tick(&menu(vec![0x53]));
+    assert_eq!(u.core.focused().1, Some((1, 3)), "S: down");
+    u.tick(&menu(vec![0x57]));
+    assert_eq!(u.core.focused().1, Some((1, 2)), "W: up");
+    u.tick(&menu(vec![0x20]));
+    assert!(u.core.take_events().iter().any(|e| e.node == 2 && e.kind == Ev::Press), "Space: pressed, as Enter");
+    u.core.set_focus(Some((1, 4)));
+    u.tick(&Input { nav: navb::CONFIRM, ..menu(vec![]) });
+    assert!(u.core.editor.is_some(), "typing into it");
+    u.tick(&menu(vec![0x57]));
+    assert_eq!(u.core.focused().1, Some((1, 4)), "typing: W is a letter");
+}
+
+/// One highlight, by the input's mode: with the keys and the pad the focus lights its whole row (a focusRow Box);
+/// with the pointer only the control under it shows, never the row.
+#[test]
+fn the_keys_light_the_focused_controls_row_and_the_pointer_its_control() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}],
+        ["style", 1, {"flexDirection": "row", "size": {"width": 600, "height": 60}}],
+        ["style", 2, {"size": {"width": 100, "height": 40}}],
+        ["create", 2, "Box", {"style": 1, "focusRow": true}], ["create", 3, "Text", null], ["text", 3, "Name"],
+        ["create", 4, "Pressable", {"onPress": true, "style": 2}],
+        ["insert", 2, 3, 0], ["insert", 2, 4, 0], ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    let focus = u.core.color("$focus").unwrap();
+    let edged = |f: &crate::core::Frame, r: [f32; 4]| {
+        f.list.quads.iter().any(|q| {
+            q.border[0] > 0.0
+                && (0..3).all(|i| (q.border_color[i] - focus[i] * q.border_color[3] / focus[3].max(1e-3)).abs() < 0.02)
+                && (0..4).all(|i| (q.rect[i] - r[i]).abs() < 0.5)
+        })
+    };
+    let row = u.core.layout_of(1, 2).unwrap();
+    let row = [row[0], row[1], row[0] + row[2], row[1] + row[3]];
+    let ctl = u.core.hit((1, 4)).unwrap().rect;
+    u.core.set_focus(Some((1, 4)));
+    let f = u.tick(&Input { nav: navb::LEFT, ..Input::default() }).unwrap();
+    assert!(edged(&f, row) && !edged(&f, ctl), "keys: the row lit, not the control alone");
+    let at = [(ctl[0] + ctl[2]) * 0.5, (ctl[1] + ctl[3]) * 0.5];
+    let f = u.tick(&Input { pointer: at, flags: flag::POINTER_IN, ..Input::default() }).unwrap();
+    assert!(u.core.pointer_mode());
+    assert!(edged(&f, ctl) && !edged(&f, row), "pointer: the control under it, not its row");
+}
+
 #[test]
 fn the_fallback_page_is_hosted_in_the_mods_place_while_it_has_one() {
     let mut u = Ui::new();
@@ -570,6 +806,9 @@ fn the_fallback_page_is_hosted_in_the_mods_place_while_it_has_one() {
         bar: None,
         fallback: Some("engine:fb".into()),
         unhosted: None,
+        hint_bar: 0.0,
+        action: None,
+        density: 1.0,
     });
     let menu = Input { flags: flag::MENU_OPEN | flag::HOSTED, host, ..Input::default() };
     u.tick(&menu);
@@ -596,6 +835,9 @@ fn an_unhosted_screen_shows_only_in_a_tick_that_hosts_no_page() {
         bar: None,
         fallback: None,
         unhosted: Some("engine:line".into()),
+        hint_bar: 0.0,
+        action: None,
+        density: 1.0,
     });
     let menu = Input { flags: flag::MENU_OPEN | flag::HOSTED, host, ..Input::default() };
     u.tick(&menu);
@@ -788,6 +1030,49 @@ fn a_click_on_a_rows_name_focuses_its_control() {
     assert!(!u.core.take_events().iter().any(|e| e.node == 4 && e.kind == Ev::Change), "focused only, not changed");
 }
 
+/// A Slider's drag is exact: the thumb's centre under the pointer at every point, the ends too, and off the track
+/// the drag still holds (clamped); a press beside the thumb jumps it there.
+#[test]
+fn a_slider_drag_keeps_the_thumbs_centre_under_the_pointer() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}], ["style", 2, {"size": {"width": 600, "height": 60}}],
+        ["create", 4, "Slider", {"min": 0, "max": 1000, "step": 0.001, "value": 500, "onChange": true, "style": 2}],
+        ["insert", 1, 4, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    let r = u.core.hit((1, 4)).unwrap().rect;
+    let y = (r[1] + r[3]) * 0.5;
+    let props = u.core.mods.get(&1).and_then(|d| d.nodes.get(&4)).map(|n| Arc::clone(&n.props)).unwrap();
+    let thumb = |u: &Ui| {
+        let v = u.core.widgets.pending.get(&(1, 4)).copied().unwrap_or(props.value);
+        let t = paint::slider_track(r, paint::slider_text(&props, v).is_some(), false);
+        #[allow(clippy::cast_possible_truncation)]
+        let share = (v / 1000.0) as f32;
+        (t, t[0] + (t[1] - t[0]) * share)
+    };
+    let (t, _) = thumb(&u);
+    let x0 = t[0] + 40.0;
+    u.tick(&Input {
+        pointer: [x0, y],
+        pressed: button::LEFT,
+        buttons: button::LEFT,
+        flags: flag::POINTER_IN,
+        ..Input::default()
+    });
+    assert!((thumb(&u).1 - x0).abs() < 1.0, "a press beside it: the thumb jumps under the pointer");
+    for x in [t[0], t[0] + 1.0, (t[0] + t[1]) * 0.5, t[1] - 3.0, t[1], t[0] + 123.4] {
+        u.tick(&Input { pointer: [x, y], buttons: button::LEFT, flags: flag::POINTER_IN, ..Input::default() });
+        assert!((thumb(&u).1 - x).abs() < 1.0, "at {x}: the thumb at {}", thumb(&u).1);
+    }
+    // (off the track and off the control: held, at its end)
+    u.tick(&Input {
+        pointer: [r[2] + 200.0, y + 300.0],
+        buttons: button::LEFT,
+        flags: flag::POINTER_IN,
+        ..Input::default()
+    });
+    assert!((thumb(&u).1 - t[1]).abs() < 1.0, "past the end: at its end");
+}
+
 #[test]
 fn a_control_gone_from_an_open_window_gives_the_focus_to_its_autofocus_one() {
     // (the Insert menu's restart question: the page's rows swapped for its two buttons in the same hosted page)
@@ -886,4 +1171,710 @@ fn a_box_shadow_is_one_quad_of_the_blurred_shape() {
         assert!((edge - 0.5).abs() < 0.15, "half at the edge: {edge}");
         assert!(crate::reference::shadow(q.rect, [mid[0], q.rect[1] - 3.0 * q.blur - 1.0], q.blur, 8.0) < 0.01);
     }
+}
+
+/// Tabs with a control on each panel, in a window with the focus: (its Tabs is node 2, the panels' controls 10 and 20).
+fn tabbed(u: &mut Ui) {
+    u.commit(json!([["create", 1, "Window", {"title": "W"}],
+        ["create", 2, "Tabs", {"titles": ["A", "B"], "onChange": true}],
+        ["create", 3, "Box", null], ["create", 4, "Box", null],
+        ["style", 1, {"size": {"width": 200, "height": 60}}],
+        ["create", 10, "Pressable", {"onPress": true, "style": 1}], ["create", 20, "Pressable", {"onPress": true, "style": 1}],
+        ["create", 21, "Pressable", {"onPress": true, "style": 1}],
+        ["insert", 1, 2, 0], ["insert", 2, 3, 0], ["insert", 2, 4, 0], ["insert", 3, 10, 0], ["insert", 4, 20, 0],
+        ["insert", 4, 21, 0], ["mount", 1, "window", {"focus": true}]]));
+}
+
+#[test]
+fn a_tab_switched_to_gives_the_focus_to_its_first_control_not_the_tabs() {
+    let mut u = Ui::new();
+    tabbed(&mut u);
+    u.tick(&Input::default());
+    u.tick(&Input::default());
+    // (Right on the tab bar: the next tab, the focus staying on the bar; Down: that tab's first control)
+    u.core.set_focus(Some((1, 2)));
+    u.tick(&Input { nav: navb::RIGHT, ..Input::default() });
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().1, Some((1, 2)), "still the tab bar");
+    u.tick(&Input { nav: navb::DOWN, ..Input::default() });
+    assert_eq!(u.core.focused().1, Some((1, 20)), "B's first control");
+    u.tick(&Input { nav: navb::RIGHT, ..Input::default() });
+    assert_eq!(u.core.focused().1, Some((1, 21)));
+    u.tick(&Input { nav: navb::TAB_NEXT, ..Input::default() });
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().1, Some((1, 10)), "A's first control");
+}
+
+/// A click shows no focus ring, in the very frame it lands, as `:focus-visible`: the click is the pointer's mode at
+/// once, the ring the keys' and the pad's alone (the ring flashed on a clicked tab for a frame).
+#[test]
+fn a_click_in_the_keys_mode_draws_no_focus_ring_in_its_frame() {
+    let mut u = Ui::new();
+    tabbed(&mut u);
+    u.tick(&Input::default());
+    u.core.set_focus(Some((1, 2)));
+    let focus = u.core.color("$focus").unwrap();
+    let rings = |f: &crate::core::Frame| {
+        f.list
+            .quads
+            .iter()
+            .filter(|q| q.border[0] > 0.0 && (0..4).all(|i| (q.border_color[i] - focus[i]).abs() < 1e-3))
+            .count()
+    };
+    let f = u.tick(&Input { nav: navb::RIGHT, ..Input::default() }).unwrap();
+    assert!(!u.core.pointer_mode());
+    assert!(rings(&f) > 0, "the keys' mode: the tab bar's ring shows");
+    let r = u.core.hit((1, 2)).unwrap().rect;
+    let at = [r[0] + 12.0, r[1] + 6.0];
+    let f = u.tick(&Input { pointer: at, pressed: button::LEFT, flags: flag::POINTER_IN, ..Input::default() }).unwrap();
+    assert!(u.core.pointer_mode(), "the click: the pointer's mode");
+    assert_eq!(rings(&f), 0, "no ring in the click's frame");
+    if let Some(f) = u.tick(&Input { pointer: at, released: button::LEFT, flags: flag::POINTER_IN, ..Input::default() })
+    {
+        assert_eq!(rings(&f), 0, "nor after");
+    }
+}
+
+#[test]
+fn the_focus_scrolls_into_view_eased_and_a_held_pad_retargets() {
+    let mut u = Ui::new();
+    let mut b = vec![
+        json!(["create", 1, "Window", {"title": "W"}]),
+        json!(["style", 1, {"size": {"height": 60}, "flexShrink": 0}]),
+        json!(["style", 2, {"size": {"height": 130}}]),
+        json!(["create", 2, "Scroll", {"style": 2}]),
+        json!(["insert", 1, 2, 0]),
+    ];
+    for i in 0..8 {
+        b.push(json!(["create", 10 + i, "Pressable", {"onPress": true, "style": 1}]));
+        b.push(json!(["insert", 2, 10 + i, 0]));
+    }
+    b.push(json!(["mount", 1, "window", {"focus": true}]));
+    u.commit(Value::Array(b));
+    u.tick(&Input::default());
+    u.tick(&Input { nav: navb::DOWN, ..Input::default() });
+    u.tick(&Input { nav: navb::DOWN, ..Input::default() });
+    let (now, to) = u.core.scroll_of((1, 2));
+    assert!(to > now, "it eases to where the third row shows: {now} to {to}");
+    let first = to;
+    // (a held pad's next repeat, before it got there: the target moves on, from where it was going)
+    u.tick(&Input { nav: navb::DOWN, dt: 0.03, ..Input::default() });
+    let (mid, to) = u.core.scroll_of((1, 2));
+    assert!(to > first && mid > now && mid < to, "{now} {mid} {first} {to}");
+    let row = u.core.hit((1, 13)).unwrap().rect;
+    u.tick(&Input { dt: 1.0, ..Input::default() });
+    let (end, _) = u.core.scroll_of((1, 2));
+    assert!((end - to).abs() < 1e-3, "there: {end} {to}");
+    assert!(u.core.output().flags & out::ANIMATING == 0, "nothing eases now");
+    let v = u.core.hit((1, 13)).unwrap().visible;
+    assert!(v[3] > v[1] && (v[3] - v[1] - (row[3] - row[1])).abs() < 1.0, "the fourth row wholly in view");
+}
+
+#[test]
+fn the_pointer_hovers_a_control_and_leaves_it_and_the_focus_stays() {
+    let mut u = Ui::new();
+    window(&mut u);
+    u.tick(&Input::default());
+    let r = u.core.hit((1, 3)).unwrap().rect;
+    let over = [(r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5];
+    u.tick(&Input { pointer: over, flags: flag::POINTER_IN, ..Input::default() });
+    assert_eq!(u.core.hovered(), Some((1, 3)));
+    assert_eq!(u.core.focused().1, Some((1, 2)), "hover is not the focus (HOVER_FOCUSES off)");
+    assert!(u.core.pointer_mode());
+    u.tick(&Input { pointer: [1900.0, 1070.0], flags: flag::POINTER_IN, ..Input::default() });
+    assert_eq!(u.core.hovered(), None);
+    u.tick(&Input { pointer: [1900.0, 1070.0], nav: navb::DOWN, ..Input::default() });
+    assert!(!u.core.pointer_mode(), "a key: the keys' look again");
+}
+
+/// A dropdown shows up to POPUP_ROWS options at once where they fit, flipping up when there is more room above.
+#[test]
+fn a_dropdown_shows_up_to_eleven_rows_where_they_fit() {
+    let (r, row) = crate::widgets::popup_rect([100.0, 100.0, 500.0, 160.0], 30, [1920.0, 1080.0], 1.0);
+    assert!((r[3] - r[1] - 11.0 * row).abs() < 0.5, "eleven rows under it: {r:?}");
+    let (r, _) = crate::widgets::popup_rect([100.0, 900.0, 500.0, 960.0], 30, [1920.0, 1080.0], 1.0);
+    assert!(r[3] <= 900.0 && (r[3] - r[1] - 11.0 * row).abs() < 0.5, "near the bottom: above it, eleven rows: {r:?}");
+    let (r, _) = crate::widgets::popup_rect([100.0, 100.0, 500.0, 160.0], 4, [1920.0, 1080.0], 1.0);
+    assert!((r[3] - r[1] - 4.0 * row).abs() < 0.5, "a short list: as long as it is");
+}
+
+/// A long dropdown's list scrolls as every Scroll does: its scrollbar (the shared one) dragged 1:1, the wheel's glide.
+#[test]
+fn a_long_dropdowns_list_has_the_shared_scrollbar_dragged_one_to_one() {
+    let mut u = Ui::new();
+    let options: Vec<String> = (0..30).map(|i| format!("Option {i}")).collect();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}],
+        ["create", 2, "Choice", {"options": options, "value": 0, "onChange": true}],
+        ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    let r = u.core.hit((1, 2)).unwrap().rect;
+    let mid = [(r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5];
+    let at = |p: [f32; 2], pressed: u32| Input {
+        pointer: p,
+        pressed,
+        buttons: if pressed != 0 { button::LEFT } else { 0 },
+        flags: flag::POINTER_IN,
+        ..Input::default()
+    };
+    u.tick(&at(mid, button::LEFT));
+    u.tick(&Input { pointer: mid, released: button::LEFT, flags: flag::POINTER_IN, ..Input::default() });
+    let (_, list, _) = u.core.dropdown().expect("open");
+    let all = 30.0 * crate::widgets::POPUP_ROW;
+    let view = list[3] - list[1];
+    let thumb = paint::scrollbar_thumb(list, view, all, 0.0, 1.0).expect("its scrollbar");
+    let track = paint::scrollbar_track(list, 1.0);
+    let travel = (track[3] - track[1]) - (thumb[3] - thumb[1]);
+    let grab = [(thumb[0] + thumb[2]) * 0.5, thumb[1] + 4.0];
+    u.tick(&at(grab, button::LEFT));
+    assert!(u.core.dropdown().is_some(), "a press on its scrollbar keeps it open");
+    for dy in [20.0, 80.0] {
+        u.tick(&Input {
+            pointer: [grab[0], grab[1] + dy],
+            buttons: button::LEFT,
+            flags: flag::POINTER_IN,
+            ..Input::default()
+        });
+        let now = u.core.widgets.popup.unwrap().scroll;
+        assert!((now - dy / travel * (all - view)).abs() < 0.5, "{dy}: {now}");
+    }
+}
+
+#[test]
+fn a_click_opens_a_choice_as_a_dropdown_and_a_click_on_an_option_chooses_it() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}],
+        ["create", 2, "Choice", {"options": ["Low", "Medium", "High", "Ultra"], "value": 1, "onChange": true}],
+        ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    let r = u.core.hit((1, 2)).unwrap().rect;
+    let mid = [(r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5];
+    let click = |p: [f32; 2]| Input {
+        pointer: p,
+        pressed: button::LEFT,
+        buttons: button::LEFT,
+        flags: flag::POINTER_IN,
+        ..Input::default()
+    };
+    let up = |p: [f32; 2]| Input { pointer: p, released: button::LEFT, flags: flag::POINTER_IN, ..Input::default() };
+    u.tick(&click(mid));
+    u.tick(&up(mid));
+    let (k, list, row) = u.core.dropdown().expect("open");
+    assert_eq!(k, (1, 2));
+    assert!(list[1] >= r[3], "under its control");
+    assert!(!u.core.take_events().iter().any(|e| e.kind == Ev::Change), "opening it changes nothing");
+    // (the third option, High: index 2)
+    let p = [(list[0] + list[2]) * 0.5, list[1] + row * 2.5];
+    u.tick(&Input { pointer: p, flags: flag::POINTER_IN, ..Input::default() });
+    u.tick(&click(p));
+    u.tick(&up(p));
+    let evs = u.core.take_events();
+    assert!(evs.iter().any(|e| e.node == 2 && e.kind == Ev::Change && e.payload == Payload::Number(2.0)), "{evs:?}");
+    assert!(u.core.dropdown().is_none(), "closed");
+    // (a click outside it closes it, choosing nothing; so does Back)
+    u.tick(&click(mid));
+    u.tick(&up(mid));
+    assert!(u.core.dropdown().is_some());
+    u.tick(&click([1900.0, 1070.0]));
+    assert!(u.core.dropdown().is_none());
+    assert!(!u.core.take_events().iter().any(|e| e.kind == Ev::Change));
+    u.tick(&click(mid));
+    u.tick(&up(mid));
+    u.tick(&Input { pointer: mid, nav: navb::BACK, ..Input::default() });
+    assert!(u.core.dropdown().is_none());
+    assert_eq!(u.core.focused().0, Some((1, 1)), "Back closed the dropdown, not the window");
+}
+
+/// The hosted page has no title bar: a click on its first row, at its top, was taken as a drag of a window's title bar
+/// and the row never heard it (the Insert menu's top Choice could not be clicked).
+#[test]
+fn a_click_at_the_hosted_pages_top_is_its_rows_and_opens_its_dropdown() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Box", null],
+        ["create", 2, "Choice", {"options": ["A", "B", "C"], "value": 0, "onChange": true}],
+        ["insert", 1, 2, 0], ["mount", 1, "settings", null]]));
+    let host = Some(Host {
+        rect: [100.0, 100.0, 900.0, 700.0],
+        mod_id: "test".into(),
+        surface: 1,
+        bar: Some([0.0, 0.0, 1920.0, 80.0]),
+        fallback: None,
+        unhosted: None,
+        hint_bar: 0.0,
+        action: None,
+        density: 1.0,
+    });
+    let at = |p: [f32; 2], pressed, released| Input {
+        flags: flag::MENU_OPEN | flag::HOSTED | flag::POINTER_IN,
+        pointer: p,
+        pressed,
+        released,
+        host: host.clone(),
+        ..Input::default()
+    };
+    u.tick(&at([0.0, 0.0], 0, 0));
+    u.tick(&at([0.0, 0.0], 0, 0));
+    let r = u.core.hit((1, 2)).unwrap().rect;
+    assert!(r[1] - 100.0 < TITLE_BAR, "the row at the page's top");
+    let m = [(r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5];
+    u.tick(&at(m, 0, 0));
+    u.tick(&at(m, button::LEFT, 0));
+    u.tick(&at(m, 0, button::LEFT));
+    assert_eq!(u.core.dropdown().map(|d| d.0), Some((1, 2)), "open");
+    let p = u.core.dropdown_option_at(1).unwrap();
+    u.tick(&at(p, button::LEFT, 0));
+    u.tick(&at(p, 0, button::LEFT));
+    assert!(
+        u.core.take_events().iter().any(|e| e.node == 2 && e.kind == Ev::Change && e.payload == Payload::Number(1.0))
+    );
+    assert!(u.core.dropdown().is_none());
+}
+
+#[test]
+fn tab_titles_take_their_texts_width_and_scroll_to_the_selected_one_when_they_pass_the_strip() {
+    let mut f = crate::text::Fonts::new();
+    let titles: Vec<Arc<str>> = ["NFC", "A much longer title", "Mods"].into_iter().map(Arc::from).collect();
+    let (c, _) = paint::tab_cells(&mut f, &titles, 0, [0.0, 2000.0], 1.0, true, false, 0.0);
+    let w = |c: [f32; 2]| c[1] - c[0];
+    assert!(w(c[1]) > w(c[0]) * 2.0, "as wide as its text: {c:?}");
+    assert!((c[0][0] - (2000.0 - c[2][1])).abs() < 1.0, "the group centred: {c:?}");
+    // (a strip narrower than them: the last selected shows whole, the first scrolled out)
+    let (c, _) = paint::tab_cells(&mut f, &titles, 2, [0.0, 300.0], 1.0, true, false, 0.0);
+    assert!(c[2][0] >= 0.0 && c[2][1] <= 300.5, "the selected one in view: {c:?}");
+    assert!(c[0][0] < 0.0);
+}
+
+#[test]
+fn switching_tabs_moves_no_tab_title_whether_they_fit_tight_or_scroll() {
+    let mut f = crate::text::Fonts::new();
+    let titles: Vec<Arc<str>> =
+        ["General", "Graphics", "Audio", "Controls", "Mods"].into_iter().map(Arc::from).collect();
+    let (wide, _) = paint::tab_cells(&mut f, &titles, 0, [0.0, 4000.0], 1.0, true, false, 0.0);
+    let natural = wide[4][1] - wide[0][0];
+    // (they fit; they fit only with less room either side; they pass the strip and scroll)
+    for (case, room) in [4000.0, natural - 40.0, natural * 0.5].into_iter().enumerate() {
+        let (first, mut off) = paint::tab_cells(&mut f, &titles, 0, [0.0, room], 1.0, true, false, 0.0);
+        if case == 1 {
+            assert!(first[0][0] >= 0.0 && first[4][1] <= room + 0.5, "less room either side, no scroll: {first:?}");
+        }
+        let mut cells = first.clone();
+        for sel in 1..5 {
+            let (c, o) = paint::tab_cells(&mut f, &titles, sel, [0.0, room], 1.0, true, false, off);
+            let whole = cells[sel][0] >= -0.5 && cells[sel][1] <= room + 0.5;
+            if whole {
+                assert_eq!(c, cells, "tab {sel} was in view: nothing moves (room {room})");
+            } else {
+                assert!(c[sel][0] >= -0.5 && c[sel][1] <= room + 0.5, "tab {sel} brought into view: {c:?}");
+            }
+            (cells, off) = (c, o);
+        }
+        // (back to the first and on to the second: the second, whole in view, moves nothing)
+        let (c, o) = paint::tab_cells(&mut f, &titles, 0, [0.0, room], 1.0, true, false, off);
+        let (d, _) = paint::tab_cells(&mut f, &titles, 1, [0.0, room], 1.0, true, false, o);
+        if c[1][0] >= -0.5 && c[1][1] <= room + 0.5 {
+            assert_eq!(c, d, "room {room}");
+        }
+    }
+}
+
+/// A Choice with the focus, in a window: (its Choice is node 2, value 1 of 8).
+fn choice(u: &mut Ui) {
+    u.commit(json!([["create", 1, "Window", {"title": "W"}],
+        ["create", 2, "Choice", {"options": ["A", "B", "C", "D", "E", "F", "G", "H"], "value": 1, "onChange": true}],
+        ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    u.tick(&Input::default());
+    u.core.set_focus(Some((1, 2)));
+}
+
+fn changes(u: &mut Ui) -> Vec<Payload> {
+    u.core.take_events().into_iter().filter(|e| e.node == 2 && e.kind == Ev::Change).map(|e| e.payload).collect()
+}
+
+#[test]
+fn enter_opens_a_choice_on_its_value_down_moves_and_enter_picks_with_the_focus_staying() {
+    let mut u = Ui::new();
+    choice(&mut u);
+    u.tick(&Input { nav: navb::CONFIRM, ..Input::default() });
+    assert_eq!(u.core.dropdown().map(|d| d.0), Some((1, 2)), "open");
+    assert_eq!(u.core.dropdown_cursor(), Some(1), "on its value");
+    assert!(u.core.output().flags & out::DROPDOWN != 0);
+    assert!(changes(&mut u).is_empty(), "opening it changes nothing");
+    u.tick(&Input { nav: navb::DOWN, ..Input::default() });
+    u.tick(&Input { nav: navb::DOWN, ..Input::default() });
+    // (Left and Right are eaten while it is open)
+    u.tick(&Input { nav: navb::RIGHT, ..Input::default() });
+    assert_eq!(u.core.dropdown_cursor(), Some(3));
+    assert!(changes(&mut u).is_empty());
+    u.tick(&Input { nav: navb::CONFIRM, ..Input::default() });
+    assert_eq!(changes(&mut u), vec![Payload::Number(3.0)]);
+    assert!(u.core.dropdown().is_none(), "closed");
+    assert!(u.core.output().flags & out::DROPDOWN == 0);
+    assert_eq!(u.core.focused().1, Some((1, 2)), "the focus on the row");
+}
+
+#[test]
+fn the_cursor_stops_at_the_ends_and_the_list_eases_to_keep_it_in_view() {
+    let mut u = Ui::new();
+    choice(&mut u);
+    u.tick(&Input { nav: navb::CONFIRM, ..Input::default() });
+    u.tick(&Input { nav: navb::UP, ..Input::default() });
+    u.tick(&Input { nav: navb::UP, ..Input::default() });
+    assert_eq!(u.core.dropdown_cursor(), Some(0));
+    for _ in 0..12 {
+        u.tick(&Input { nav: navb::DOWN, dt: 0.016, ..Input::default() });
+    }
+    assert_eq!(u.core.dropdown_cursor(), Some(7));
+    u.tick(&Input { dt: 1.0, ..Input::default() });
+    assert!(u.core.dropdown_option_at(7).is_some(), "the last row in view");
+    // (eight options: all of them shown at once, up to eleven; nothing scrolls)
+    assert!(u.core.dropdown_option_at(0).is_some(), "the first in view too");
+}
+
+#[test]
+fn back_closes_an_open_choice_unchanged_and_left_right_on_the_closed_one_step() {
+    let mut u = Ui::new();
+    choice(&mut u);
+    u.tick(&Input { nav: navb::CONFIRM, ..Input::default() });
+    u.tick(&Input { nav: navb::DOWN, ..Input::default() });
+    u.tick(&Input { nav: navb::BACK, ..Input::default() });
+    assert!(u.core.dropdown().is_none());
+    assert!(changes(&mut u).is_empty(), "Back chooses nothing");
+    assert_eq!(u.core.focused(), (Some((1, 1)), Some((1, 2))), "Back closed the dropdown, not the window");
+    u.tick(&Input { nav: navb::RIGHT, ..Input::default() });
+    assert_eq!(changes(&mut u), vec![Payload::Number(2.0)]);
+    u.tick(&Input { nav: navb::LEFT, ..Input::default() });
+    assert_eq!(changes(&mut u), vec![Payload::Number(0.0)]);
+    assert!(u.core.dropdown().is_none(), "the closed row steps, it does not open");
+}
+
+#[test]
+fn up_from_a_panels_first_control_reaches_the_tabs_titles_and_down_comes_back_and_the_panel_is_no_stop() {
+    let mut u = Ui::new();
+    tabbed(&mut u);
+    u.tick(&Input::default());
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().1, Some((1, 10)));
+    let tabs = u.core.hit((1, 2)).unwrap().rect;
+    let row = u.core.hit((1, 10)).unwrap().rect;
+    assert!(tabs[3] <= row[1] + 0.5, "the Tabs' hit is its strip of titles, above its panel: {tabs:?} {row:?}");
+    u.tick(&Input { nav: navb::UP, ..Input::default() });
+    assert_eq!(u.core.focused().1, Some((1, 2)), "Up: the titles");
+    u.tick(&Input { nav: navb::DOWN, ..Input::default() });
+    assert_eq!(u.core.focused().1, Some((1, 10)), "Down: the first control again");
+    // (a click on the panel's ground, under the titles and beside the control, is no stop)
+    let p = [row[2] + 5.0, row[1] + 5.0];
+    u.tick(&Input {
+        pointer: p,
+        pressed: button::LEFT,
+        buttons: button::LEFT,
+        flags: flag::POINTER_IN,
+        ..Input::default()
+    });
+    assert_ne!(u.core.focused().1, Some((1, 2)), "the panel never takes the focus");
+}
+
+/// The Insert menu's page shows its tab bar alone for a frame or two ("Loading…"): the titles take the focus then, and
+/// hand it to the first row once the rows show.
+#[test]
+fn a_page_whose_tab_bar_shows_first_gives_the_focus_to_its_first_row_when_it_comes() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}],
+        ["create", 2, "Tabs", {"titles": ["A", "B"], "onChange": true}], ["create", 3, "Box", null],
+        ["insert", 1, 2, 0], ["insert", 2, 3, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().1, Some((1, 2)), "the titles, all it has");
+    u.commit(json!([["style", 1, {"size": {"width": 200, "height": 60}}],
+        ["create", 10, "Pressable", {"onPress": true, "style": 1}], ["insert", 3, 10, 0]]));
+    u.tick(&Input::default());
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().1, Some((1, 10)), "its first row");
+}
+
+#[test]
+fn a_reveal_keeps_the_next_row_in_view_too() {
+    let mut u = Ui::new();
+    let mut b = vec![
+        json!(["create", 1, "Window", {"title": "W"}]),
+        json!(["style", 1, {"size": {"height": 60}, "flexShrink": 0}]),
+        json!(["style", 2, {"size": {"height": 400}}]),
+        json!(["create", 2, "Scroll", {"style": 2}]),
+        json!(["insert", 1, 2, 0]),
+    ];
+    for i in 0..12 {
+        b.push(json!(["create", 10 + i, "Pressable", {"onPress": true, "style": 1}]));
+        b.push(json!(["insert", 2, 10 + i, 0]));
+    }
+    b.push(json!(["mount", 1, "window", {"focus": true}]));
+    u.commit(Value::Array(b));
+    u.tick(&Input::default());
+    for _ in 0..7 {
+        u.tick(&Input { nav: navb::DOWN, ..Input::default() });
+        u.tick(&Input { dt: 1.0, ..Input::default() });
+    }
+    assert_eq!(u.core.focused().1, Some((1, 17)));
+    // (the row after the focused one shows whole: a reveal keeps REVEAL_MARGIN past it)
+    let next = u.core.hit((1, 18)).unwrap();
+    assert!(next.visible[3] - next.visible[1] >= 59.0, "the next row in view: {:?}", next.visible);
+    // (at the last row the offset is the end's: nothing past it)
+    for _ in 0..6 {
+        u.tick(&Input { nav: navb::DOWN, ..Input::default() });
+        u.tick(&Input { dt: 1.0, ..Input::default() });
+    }
+    assert_eq!(u.core.focused().1, Some((1, 21)));
+    let last = u.core.hit((1, 21)).unwrap();
+    assert!(last.visible[3] - last.visible[1] >= 59.0);
+}
+
+/// The Insert menu's host on a 1920 x 1080 target, full size or compact (`menu_layout`).
+fn menu_of(compact: bool) -> Host {
+    let m = crate::menu_layout::Screen { w: 1920.0, h: 1080.0, unit: 1.35, safe: 27.0, compact, bar: false };
+    Host {
+        rect: m.page(),
+        mod_id: "test".into(),
+        surface: 1,
+        bar: Some(m.tabs()),
+        action: Some(m.action()),
+        hint_bar: m.hint_bar(),
+        density: m.density(),
+        ..Host::default()
+    }
+}
+
+fn menu_input(compact: bool, nav: u32) -> Input {
+    Input {
+        flags: flag::MENU_OPEN | flag::HOSTED,
+        nav,
+        dt: 1.0 / 60.0,
+        host: Some(menu_of(compact)),
+        ..Input::default()
+    }
+}
+
+fn is_compact(u: &mut Ui) -> bool {
+    u.core.output().flags & out::COMPACT != 0
+}
+
+#[test]
+fn the_compact_key_toggles_the_hosted_menu_but_not_while_typing_or_binding() {
+    let mut u = Ui::new();
+    u.commit(json!([["style", 1, {"flexDirection": "column"}], ["create", 1, "Box", {"style": 1}],
+        ["create", 2, "TextInput", {"onChange": true}], ["create", 3, "Keybind", {"onChange": true}], ["insert", 1, 2, 0], ["insert", 1, 3, 0],
+        ["mount", 1, "settings", null]]));
+    u.tick(&Input { nav: navb::COMPACT, ..Input::default() });
+    assert!(!is_compact(&mut u), "no menu: nothing");
+    u.tick(&menu_input(false, 0));
+    u.tick(&menu_input(false, 0));
+    assert_eq!(u.core.focused().1, Some((1, 2)));
+    u.tick(&menu_input(false, navb::COMPACT));
+    assert!(is_compact(&mut u));
+    assert_eq!(u.core.focused().1, Some((1, 2)), "the focus stays");
+    u.tick(&menu_input(true, navb::COMPACT));
+    assert!(!is_compact(&mut u), "and back");
+    u.tick(&menu_input(false, navb::CONFIRM));
+    assert_ne!(u.core.output().flags & out::TEXT, 0, "typing");
+    u.tick(&menu_input(false, navb::COMPACT));
+    assert!(!is_compact(&mut u), "not while a text is typed");
+    assert_ne!(u.core.output().flags & out::TEXT, 0, "still typing");
+    u.tick(&menu_input(false, navb::BACK));
+    u.tick(&menu_input(false, navb::DOWN));
+    assert_eq!(u.core.focused().1, Some((1, 3)));
+    u.tick(&menu_input(false, navb::CONFIRM));
+    u.tick(&menu_input(false, navb::COMPACT));
+    assert!(!is_compact(&mut u), "not while a Keybind listens");
+    u.tick(&menu_input(false, navb::BACK));
+    u.tick(&menu_input(false, navb::COMPACT));
+    assert!(is_compact(&mut u), "once it has its key");
+    // (the menu closed: kept)
+    u.tick(&Input::default());
+    assert!(is_compact(&mut u), "kept for the run");
+}
+
+#[test]
+fn a_hosted_pages_density_scales_it_eased_with_one_layout() {
+    let mut u = Ui::new();
+    u.commit(json!([["style", 1, {"size": {"height": 60, "width": 400}, "flexShrink": 0}], ["create", 1, "Box", null],
+        ["create", 2, "Pressable", {"style": 1, "onPress": true}], ["insert", 1, 2, 0], ["mount", 1, "settings", null]]));
+    for _ in 0..3 {
+        u.tick(&menu_input(false, 0));
+    }
+    let full = u.core.layout_of(1, 2).unwrap();
+    u.tick(&menu_input(true, 0));
+    let small = u.core.layout_of(1, 2).unwrap();
+    assert!(
+        (small[2] - full[2] * 0.625).abs() < 0.01 && (small[3] - full[3] * 0.625).abs() < 0.01,
+        "{full:?} {small:?}"
+    );
+    let h = u.core.hit((1, 2)).unwrap().rect;
+    assert!((h[2] - h[0] - 250.0).abs() < 0.5, "the pointer's and the focus's box too: {h:?}");
+    // (its picture eases from the full size: frames, no more layouts)
+    let (layouts, frames) = (u.core.work.layouts, u.core.work.frames);
+    for _ in 0..30 {
+        u.tick(&menu_input(true, 0));
+    }
+    assert!(u.core.work.frames > frames + 5, "it moved");
+    assert_eq!(u.core.work.layouts, layouts, "laid out once");
+    let frames = u.core.work.frames;
+    u.tick(&menu_input(true, 0));
+    assert_eq!(u.core.work.frames, frames, "and still");
+    // (toggled back on its way: its picture goes on from where it shows, no jump)
+    let shown = |f: &Frame| f.list.quads[0].rect[2] - f.list.quads[0].rect[0];
+    u.tick(&menu_input(false, 0));
+    let mut was = shown(&u.tick(&menu_input(false, 0)).unwrap());
+    for _ in 0..3 {
+        was = shown(&u.tick(&menu_input(false, 0)).unwrap());
+    }
+    let turned = shown(&u.tick(&menu_input(true, 0)).unwrap());
+    assert!((turned - was).abs() < 60.0, "no jump: {was} to {turned}");
+}
+
+#[test]
+fn compact_is_not_toggled_while_the_pointer_holds_a_slider() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Box", null], ["style", 1, {"size": {"width": 400}}],
+        ["create", 2, "Slider", {"style": 1, "min": 0, "max": 10, "value": 5, "onChange": true}], ["insert", 1, 2, 0],
+        ["mount", 1, "settings", null]]));
+    u.tick(&menu_input(false, 0));
+    u.tick(&menu_input(false, 0));
+    let p = u.core.middle_of((1, 2)).unwrap();
+    let held = |nav, pressed| Input {
+        flags: flag::MENU_OPEN | flag::HOSTED | flag::POINTER_IN,
+        pointer: p,
+        pressed,
+        buttons: button::LEFT,
+        ..menu_input(false, nav)
+    };
+    u.tick(&held(0, button::LEFT));
+    u.tick(&held(navb::COMPACT, 0));
+    assert!(!is_compact(&mut u), "the thumb held: not now");
+}
+
+#[test]
+fn a_windows_density_scales_its_box_and_its_controls() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W", "width": 600, "x": 100, "y": 100, "density": 0.5}],
+        ["create", 2, "Pressable", {"onPress": true}], ["insert", 1, 2, 0], ["mount", 1, "window", null]]));
+    u.tick(&Input::default());
+    let w = u.core.windows();
+    assert_eq!(w[0]["width"].as_f64(), Some(300.0), "{w}");
+    assert_eq!(w[0]["x"].as_f64(), Some(100.0), "where it was put");
+    let h = u.core.hit((1, 2)).unwrap().rect;
+    assert!(h[0] >= 100.0 && h[2] <= 400.0, "inside it: {h:?}");
+}
+
+#[test]
+fn an_inert_boxs_controls_take_no_focus_and_no_pointer() {
+    let mut u = Ui::new();
+    u.commit(json!([["style", 1, {"size": {"width": 200, "height": 60}}], ["create", 1, "Window", {"title": "W"}],
+        ["create", 2, "Pressable", {"style": 1, "onPress": true}], ["create", 3, "Box", {"inert": true}],
+        ["create", 4, "Pressable", {"style": 1, "onPress": true}],
+        ["create", 5, "Pressable", {"style": 1, "onPress": true}], ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["insert", 3, 4, 0],
+        ["insert", 1, 5, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    assert!(u.core.hit((1, 4)).is_none(), "no place to hit");
+    u.tick(&Input { nav: navb::DOWN, ..Input::default() });
+    assert_eq!(u.core.focused().1, Some((1, 5)), "walked past");
+    u.commit(json!([["set", 3, {"inert": null}]]));
+    u.tick(&Input::default());
+    assert!(u.core.hit((1, 4)).is_some());
+}
+
+#[test]
+fn a_pages_focus_starts_at_its_first_row_not_its_sections_title() {
+    let mut u = Ui::new();
+    u.commit(json!([["style", 1, {"flexDirection": "column"}], ["style", 2, {"size": {"width": 200, "height": 60}}],
+        ["create", 1, "Box", {"style": 1}],
+        ["create", 2, "Pressable", {"style": 2, "onPress": true, "focusKey": "@section:A"}],
+        ["create", 3, "Pressable", {"style": 2, "onPress": true}], ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["mount", 1, "settings", null]]));
+    u.tick(&menu_input(false, 0));
+    u.tick(&menu_input(false, 0));
+    assert_eq!(u.core.focused().1, Some((1, 3)));
+    u.tick(&menu_input(false, navb::UP));
+    assert_eq!(u.core.focused().1, Some((1, 2)), "Up reaches the title");
+}
+
+#[test]
+fn a_header_tabs_button_is_lower_than_the_bar_and_as_the_launchers() {
+    let theme = crate::style::Theme::default();
+    for (bar, s) in [(76.0, 1.0), (57.0, 0.625), (50.0, 0.667), (102.0, 1.333)] {
+        let b = crate::paint::tab_button(&theme, [100.0, 220.0], [0.0, bar], s);
+        assert!(b[3] - b[1] < bar && b[1] > 0.0 && b[3] < bar, "in {bar}: {b:?}");
+        assert!(b[0] > 100.0 && b[2] < 220.0, "a gap between two");
+    }
+    let b = crate::paint::tab_button(&theme, [0.0, 100.0], [0.0, 94.5], 1.0);
+    assert_eq!(b[3] - b[1], 57.0, "42 of the launcher's px in its 70 high header");
+}
+
+#[test]
+fn a_cards_tokens_are_the_launchers_black_at_80_and_70_percent() {
+    let u = Ui::new();
+    let is = |t: &str, hex: &str| assert_eq!(u.core.color(t), u.core.color(hex), "{t}");
+    is("$card", "#0d0a08cc");
+    is("$cardCompact", "#0d0a08b3");
+    for n in 0..3 {
+        let t = crate::style::Theme::by_number(n, 1);
+        let a = |k| t.color(crate::style::Color::Token(k))[3];
+        assert!((a(crate::style::ColorToken::Card) - 0.8).abs() < 0.005, "theme {n}");
+        assert!((a(crate::style::ColorToken::CardCompact) - 0.7).abs() < 0.005, "theme {n}");
+        assert_eq!(t.size(crate::style::SizeToken::RadiusCard), 19.0, "the same shape in every theme");
+    }
+}
+
+#[test]
+fn a_shadow_is_cut_out_under_its_box() {
+    let mut u = Ui::new();
+    u.commit(json!([["style", 1, {"size": {"width": 300, "height": 200}, "background": "$card",
+        "boxShadow": {"x": 0, "y": 6, "blur": 24, "color": "#000000"}}], ["create", 1, "Box", {"style": 1}],
+        ["mount", 1, "hud", {"region": "center"}]]));
+    let f = u.tick(&Input::default()).unwrap();
+    let q = f.list.quads.iter().find(|q| q.kind == crate::draw::quad::SHADOW).expect("its shadow");
+    let b = f.list.quads.iter().find(|q| q.kind == crate::draw::quad::SHAPE).expect("its fill");
+    assert_eq!(q.uv, b.rect, "none of it under the box");
+    // (on the screen: the card's own opacity in its middle and near its edge, the shadow as before outside it)
+    let at = |f: &Frame, x: f32, y: f32| {
+        let p = crate::reference::render(f, &crate::reference::Textures::default());
+        p.px[(y as usize) * p.width as usize + x as usize]
+    };
+    let [x0, y0, x1, y1] = b.rect;
+    for (x, y) in [((x0 + x1) * 0.5, (y0 + y1) * 0.5), (x0 + 4.0, (y0 + y1) * 0.5), ((x0 + x1) * 0.5, y1 - 4.0)] {
+        let a = at(&f, x, y)[3];
+        assert!((a - 0.8).abs() < 0.005, "80% at {x},{y}: {a}");
+    }
+    let mut whole = f.clone();
+    whole.list.quads.iter_mut().filter(|q| q.kind == crate::draw::quad::SHADOW).for_each(|q| q.uv = [0.0; 4]);
+    for (x, y) in [(x0 - 2.0, y0 + 50.0), (x1 + 8.0, y1 + 5.0), ((x0 + x1) * 0.5, y1 + 12.0), (x0 + 20.0, y0 - 6.0)] {
+        assert_eq!(at(&f, x, y), at(&whole, x, y), "the same outside, at {x},{y}");
+    }
+    u.commit(json!([["style", 2, {"size": {"width": 300, "height": 200}, "background": "$cardCompact",
+        "boxShadow": {"x": 0, "y": 6, "blur": 24, "color": "#000000"}}], ["set", 1, {"style": 2}]]));
+    let f = u.tick(&Input::default()).unwrap();
+    let a = at(&f, (x0 + x1) * 0.5, (y0 + y1) * 0.5)[3];
+    assert!((a - 0.7).abs() < 0.005, "70% compact: {a}");
+}
+
+/// The host's input as the renderer sends it (vk_ui.cpp: a pad's D-pad as nav bits with MKW_UI_IN_PAD, a key as its VK
+/// in `keys` and nav bits): the output's mode, which the Insert menu's controller bar follows (out::POINTER clear: the
+/// keys' or the pad's hints; out::PAD: the pad's).
+#[test]
+fn the_output_says_the_last_inputs_mode_keys_pad_or_pointer() {
+    let mut u = Ui::new();
+    window(&mut u);
+    u.tick(&Input::default());
+    assert_eq!(u.core.output().flags & out::POINTER, 0, "the keys' mode at the start (a key opened it)");
+    u.tick(&Input { pointer: [300.0, 300.0], flags: flag::POINTER_IN, ..Input::default() });
+    assert_ne!(u.core.output().flags & out::POINTER, 0, "the pointer moved");
+    // (a key the renderer took from the window: its VK, Down as a nav bit)
+    u.tick(&Input { pointer: [300.0, 300.0], keys: vec![0x28], nav: navb::DOWN, ..Input::default() });
+    let f = u.core.output().flags;
+    assert_eq!(f & out::POINTER, 0, "a key: the keys' mode");
+    assert_eq!(f & out::PAD, 0, "not the pad's");
+    u.tick(&Input { pointer: [400.0, 300.0], flags: flag::POINTER_IN, ..Input::default() });
+    // (the pad's D-pad: nav bits, MKW_UI_IN_PAD)
+    u.tick(&Input { pointer: [400.0, 300.0], nav: navb::UP, flags: flag::PAD, ..Input::default() });
+    let f = u.core.output().flags;
+    assert_eq!(f & out::POINTER, 0, "the pad: no pointer");
+    assert_ne!(f & out::PAD, 0, "the pad's mode");
+    // (a key that is no move (a letter): still the keys')
+    u.tick(&Input { pointer: [500.0, 300.0], flags: flag::POINTER_IN, ..Input::default() });
+    u.tick(&Input { pointer: [500.0, 300.0], keys: vec![u16::from(b'Q')], ..Input::default() });
+    assert_eq!(u.core.output().flags & out::POINTER, 0);
 }

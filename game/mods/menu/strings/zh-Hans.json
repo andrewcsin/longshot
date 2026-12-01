@@ -165,7 +165,6 @@
  "Discord status": "Discord 状态",
  "Display Hz": "显示器刷新率",
  "Docked": "电视模式",
- "Done": "完成",
  "Down": "下",
  "Dynamic resolution": "动态分辨率",
  "Each frame is shown at once: the least delay, and it can tear. Where the driver cannot, as Auto.": "每帧立即显示：延迟最低，但可能出现画面撕裂。驱动程序不支持时，与“Auto”相同。",
@@ -603,8 +602,6 @@
  "Tree shadow smoothing bound": "树木阴影平滑范围",
  "Triangle": "△按钮",
  "Tritan (blue-yellow)": "T 型（蓝黄）",
- "Tune": "微调",
- "Tune it over the game: the menu closes, this row stays at the screen's bottom.": "在游戏画面上微调：菜单关闭，此行留在屏幕底部。",
  "Turns the motion aim's left and right around.": "反转体感瞄准的左右方向。",
  "Turns the motion aim's up and down around.": "反转体感瞄准的上下方向。",
  "Twice as fast.": "速度为2倍。",
@@ -643,7 +640,7 @@
  "Whether the controller plays the game while another window has the focus.": "其他窗口处于焦点时，手柄是否仍可操作游戏。",
  "Which face button is which. Binding one yourself on the Controls page makes it Custom.": "各正面按键的对应方式。在“按键设置”页面自行绑定后会变为“自定义”。",
  "Which graphics card the game runs on. Applies after a restart.": "游戏所用的显卡。重启后生效。",
- "Which key switches between the full menu and the compact bar (or opens directly to the compact bar when held with the menu shortcut).": "在完整菜单和精简栏之间切换的键（与菜单快捷键一起按住时，直接打开精简栏）。",
+ "Which key makes the menu compact, and full again. On a controller, Y does.": "切换精简菜单和完整菜单的键。手柄上为 Y。",
  "Which keys open and close this menu. F1 always does; F1 only leaves Insert free for an overlay. With Esc, Esc opens it too, as a PC game's pause menu (open, Esc still goes back a page or closes it).": "打开和关闭此菜单的按键。F1始终可用；选择“仅F1”可将Insert留给叠加层使用。选择包含Esc的选项时，Esc也可像PC游戏的暂停菜单一样打开此菜单（打开时，Esc仍用于返回上一页或关闭菜单）。",
  "Which lines the FPS counter's Dev level shows, and whether the version and hardware show at every level.": "FPS计数器的Dev级别显示哪些行，以及是否在每个级别都显示版本和硬件。",
  "Which of NVIDIA's DLSS networks draws the picture.": "由NVIDIA DLSS的哪个模型绘制画面。",
@@ -662,5 +659,7 @@
  "Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.": "屏幕本身的尺寸：HUD和文字逐像素显示，无需缩放到窗口。",
  "Z-targeting": "Z注目",
  "the game folder": "游戏文件夹",
- "your home folder": "用户主文件夹"
+ "your home folder": "用户主文件夹",
+ "Controller": "手柄",
+ "Cheats": "作弊"
 }

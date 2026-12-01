@@ -93,6 +93,8 @@ const UNTRANSLATED: Record<string, string> = {
 /** Keys some files leave out: the same word in those languages. */
 const SAME_IN_SOME: Record<string, string[]> = {
   "Audio": ["de", "es", "es-419", "fr", "it", "nl"],
+  "Cheats": ["de", "nl"],
+  "Controller": ["de", "it", "nl"],
   "Debug": ["de", "it", "nl", "pl", "pt-BR"],
   "Microphone": ["fr"],
   "Minus": ["de", "pl"],

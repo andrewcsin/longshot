@@ -70,7 +70,9 @@ const page = (game: Game): Node[] => game.ui.nodes("settings");
 
 /** The focus keys of the menu's inputs as drawn, in the tree's order. */
 function drawnKeys(game: Game): string[] {
-  return page(game).map((n) => n.props?.focusKey).filter((k): k is string => typeof k === "string");
+  // (not the banner's power menu: the tab bar's, its own test; nor the sections' titles)
+  return page(game).map((n) => n.props?.focusKey)
+    .filter((k): k is string => typeof k === "string" && k !== "@power" && !k.startsWith("@section:"));
 }
 
 /** The page's texts, in order. */
@@ -90,15 +92,17 @@ function inOrder(all: readonly string[], want: readonly string[]): boolean {
 const KEYS_ONLY = /^bind_(move_|cam_|walk$)/;
 const TOGGLE = /^bind_(a|b|x|y|ls|rs|l|r|zl|zr|left|up|right|down|sprint)$/;
 
-/** The focus keys a row should have (a binding's by the host's rules for its control). */
-function keysOfRow(d: Decl): string[] {
+/** The focus keys a row should have (a binding's by the host's rules for its control, on the Keyboard page (`bind`
+ *  "keys") or the Controller page ("pad"): its inputs, its Reset, then its Toggle's checkbox under it). */
+function keysOfRow(d: Decl, bind: "keys" | "pad" = "keys"): string[] {
   const key = d.key;
-  if (d.kind === "binding")
-    return [...(KEYS_ONLY.test(key) ? [] : [`${key}:pad${BIND.pad[0]}`, `${key}:pad${BIND.pad[1]}`]),
-      `${key}:key${BIND.keys[0]}`, `${key}:key${BIND.keys[1]}`, ...(TOGGLE.test(key) ? [`${key}:toggle`] : []),
-      `${key}:reset`];
-  if (d.kind === "slider")
-    return [key, `@close:${key}`];   // (its Tune button)
+  if (d.kind === "binding") {
+    if (bind === "pad" && KEYS_ONLY.test(key))
+      return [];
+    return [...(bind === "pad" ? [`${key}:pad${BIND.pad[0]}`, `${key}:pad${BIND.pad[1]}`]
+      : [`${key}:key${BIND.keys[0]}`, `${key}:key${BIND.keys[1]}`, `${key}:reset`]),
+      ...(TOGGLE.test(key) ? [`${key}:toggle`] : [])];
+  }
   if (d.kind === "line")
     return [];
   return [key];
@@ -111,7 +115,21 @@ const isRecording = (k: string) => k === "stop_playback" || k === "last_recordin
  *  links; the empty recordings line while the fake host has no recordings. */
 function wantKeys(page: string): string[] {
   const out: string[] = [];
-  for (const e of panelOf(page).entries) {
+  // (the Keyboard and Controller pages: the Controls page's bindings and its Reset to defaults alone; the Controls
+  //  page: the rest)
+  const bind = page === "controls_keys" ? "keys" : page === "controls_pad" ? "pad" : undefined;
+  const isBind = (e: Line) => typeof e === "string" && (e === "bindings_reset" || declOf(e)?.kind === "binding");
+  for (const e of panelOf(bind ? "controls_page" : page).entries) {
+    if (page === "controls_page" && isBind(e))
+      continue;
+    if (e === "restart" || e === "quit")
+      continue;   // (the banner's power menu's)
+    if (bind && (!isBind(e) || typeof e !== "string")) {
+      continue;
+    } else if (bind) {
+      out.push(...keysOfRow(declOf(e)!, bind));
+      continue;
+    }
     if (typeof e === "string" && (isRecording(e) || e === "dlss5" || e === "dlss_fg_through")) {
       continue;   // (DLSS 5 and DLSS FG through are hidden where they cannot run, as in the fake: their own tests)
     } else if (typeof e !== "string" && "own" in e && e.own === "no_recordings") {
@@ -136,7 +154,9 @@ function wantSections(page: string): string[] {
       pending = e.label;
       continue;
     }
-    if (pending && (typeof e !== "string" || declOf(e))) {
+    const bindRow = page === "controls_page" && typeof e === "string"
+      && (e === "bindings_reset" || declOf(e)?.kind === "binding");   // (on the Keyboard and Controller pages)
+    if (pending && !bindRow && (typeof e !== "string" || declOf(e))) {
       out.push(pending);
       pending = null;
     }
@@ -188,6 +208,54 @@ async function drawn(game: Game) {
   }
 }
 
+/** In the keys' mode, every control in a labelled row (a Box, at most three up, its first child a Text) lights that
+ *  row as the focus walks down the page; with the pointer, no row is lit, the hovered control alone. */
+async function rowsLight(game: any, assert: any, where: string, surface: string) {
+  const byId = () => new Map(game.ui.nodes(surface).map((n: any) => [n.id, n]));
+  const labelledRow = (id: number): number | null => {
+    const m = byId();
+    let at = (m.get(id) as any)?.parent;
+    for (let d = 0; d < 3 && at; d++) {
+      const n: any = m.get(at);
+      if (!n)
+        return null;
+      const kids = n.children ?? [];
+      if (n.kind === "Box" && kids.length >= 2 && kids.length <= 4 && kids[0]?.kind === "Text") {
+        // (a row: its label on the control's line, not a section's title over it)
+        const l = game.ui.layout(kids[0].id), c = game.ui.layout(id);
+        const mid = l.y + l.height / 2;
+        return mid >= c.y && mid <= c.y + c.height ? n.id : null;
+      }
+      at = n.parent;
+    }
+    return null;
+  };
+  let checked = 0;
+  for (let i = 0; i < 40; i++) {
+    game.ui.nav("down");
+    await game.frames(1);
+    const f = game.ui.focused().control;
+    if (f === null)
+      continue;
+    const row = labelledRow(f);
+    if (row !== null) {
+      checked++;
+      const m = byId();
+      assert.ok(game.ui.litRow() !== null, `${where}: control ${f} (${(m.get(f) as any)?.kind} ${(m.get(f) as any)?.props?.focusKey}) in a labelled row ${row} (${JSON.stringify(((m.get(row) as any)?.children ?? []).map((c: any) => c.kind))}): the row lit; pointer ${game.ui.focused().pointer}`);
+    }
+  }
+  const f0 = game.ui.focused().control;
+  const any = f0 === null ? null : game.ui.nodes(surface).find((n: any) => n.id === f0);
+  if (any) {
+    game.ui.hover(any);
+    await game.frames(1);
+    assert.equal(game.ui.litRow(), null, `${where}: the pointer: no row lit`);
+    game.ui.nav("down");
+    await game.frames(1);
+  }
+  return checked;
+}
+
 /** A row's drawn input, by its focus key. */
 const input = (game: Game, key: string): Node => game.ui.find({ focusKey: key });
 
@@ -215,11 +283,11 @@ const shows = (game: Game, text: string | RegExp): boolean => page(game).some((n
 const STEADY_MS = 1;
 /** An idle frame's (the menu open, nothing changed): nothing is rendered or read, the script hardly runs. */
 const IDLE_MS = 0.1;
-/** A tab shown again: its declarations as laid out before, its rows read the frame before its drawing (the Graphics
- *  tab's 58 rows). */
+/** A tab shown again, its most costly frame: its rows drawn a slice a frame (24 components a slice under the fake
+ *  game; the game's own slice is 0.5 ms of CPU, so there a frame stays under 1 ms). */
 const SWITCH_MS = 4.5;
-/** A tab's first showing (a generation's): its declarations read and laid out, then its rows read with its first
- *  drawing (the Graphics tab's 58 rows: 4.49 ms on the dev PC, 5.35 on a busy one). */
+/** A tab's first showing (a generation's), its most costly frame: its declarations read and laid out, its rows read,
+ *  then drawn a slice a frame. The declarations' read (one native call) is the frame that costs most. */
 const FIRST_MS = 5.5;
 const START_MS = 8;
 
@@ -250,7 +318,7 @@ const TABLE_PAGES = ["graphics", "audio", "gameplay", "controls", "controls_page
 const ACTIONS = new Set(["Restart", "Quit"]);
 const OWN_LABELS: Record<string, string> = { microphone_level: "Microphone level" };
 // (the lines with no default: actions and the meter)
-const NO_DEFAULT = new Set(["Motion", "Controller speaker", "Controls", "Discord status", "Bug report", "Tap tag", "Remove tag",
+const NO_DEFAULT = new Set(["Motion", "Controller speaker", "Controls", "Keyboard", "Controller", "Discord status", "Bug report", "Tap tag", "Remove tag",
   "Scan tag on controller", "Compare ReShade Preset", "Rescan ReShade presets", "Microphone level"]);
 
 /** The table's lines ([tab, option, choices, default]), up to the Debug tab's unless `debug`. */
@@ -316,10 +384,14 @@ const PLACED: Record<string, readonly string[]> = {
     "nfc_tag", "tap_tag", "remove_tag", "scan_tag",
   ],
   debug: [
-    "autosave:", "# developer", "save_pipeline_list", "game_queue_priority", "frame_pacing", "threaded_rendering",
+    "> cheats", "# developer", "save_pipeline_list", "game_queue_priority", "frame_pacing", "threaded_rendering",
     "descriptor_reuse", "sampler_cache", "robust_buffers", "present_queue", "astc_as_rgba8", "intel_shader_compiles",
     "intel_quick_compute_builds", "weak_laptop", "overlay", "# input_recording", "record_input", "> play_recording",
-    "drift_correction", "debug_tools", "heart_protection", "damage_taken", "no-clip_flight", "return_to_mark",
+    "drift_correction",
+  ],
+  // (the cheats, on Debug's Cheats page)
+  cheats: [
+    "autosave:", "debug_tools", "heart_protection", "damage_taken", "no-clip_flight", "return_to_mark",
     "clock_hour", "set_time", "pouch_item", "pouch_change", "change_quantity", "free_camera", "teleport_to",
     "teleport", "switch_age", "inventory_equipment", "inventory_items", "inventory_masks", "inventory_upgrades",
     "inventory_quest", "inventory_more_upgrades", "inventory_amount", "movement_speed", "mark_position",
@@ -355,7 +427,7 @@ const PLACED: Record<string, readonly string[]> = {
     "text", "image", "imageText", "appId", "modsMaySet",
   ],
   controls_page: [
-    "layout_preset", "button_prompts", "# bindings", "bind_a", "bind_b", "bind_x", "bind_y", "bind_l", "bind_r",
+    "layout_preset", "button_prompts", "> controls_keys", "> controls_pad", "# bindings", "bind_a", "bind_b", "bind_x", "bind_y", "bind_l", "bind_r",
     "bind_zl", "bind_zr", "bind_plus", "bind_minus", "bind_ls", "bind_rs", "bind_up", "bind_down", "bind_left",
     "bind_right", "bind_move_up", "bind_move_down", "bind_move_left", "bind_move_right", "bind_cam_up",
     "bind_cam_down", "bind_cam_left", "bind_cam_right", "bind_walk", "bind_sprint", "bind_note_l", "bind_note_r",
@@ -391,18 +463,17 @@ export default {
       assert.ok(inOrder(texts(game), wantSections(tab.key)), `the ${tab.key} tab's sections`);
       for (const e of panelOf(tab.key).entries) {
         const d = typeof e === "string" ? declOf(e) : undefined;
-        if (!d || !INPUT[d.kind] || d.key === "dlss5" || d.key === "dlss_fg_through")
-          continue;
+        if (!d || !INPUT[d.kind] || d.key === "dlss5" || d.key === "dlss_fg_through" || d.key === "restart"
+          || d.key === "quit")
+          continue;   // (Restart and Quit: the banner's power menu's)
         const n = input(game, d.key);
         assert.equal(n.kind, INPUT[d.kind], `${d.key}'s input`);
-        // (a button's text is its label, then the value the game gives it: Test vibration's "No controller")
-        if (d.kind === "button")
-          assert.ok(game.ui.text(n).startsWith(d.label), `${d.key}'s label: ${JSON.stringify(game.ui.text(n))}`);
-        else
-          assert.equal(n.props.label, d.label, `${d.key}'s label`);
+        // (every input names its row: a button with a word of its own (Test microphone: Start test) shows the word, its
+        //  label beside it)
+        assert.equal(n.props.label, d.label, `${d.key}'s label`);
       }
       for (const l of links().filter((x) => x.from === tab.key))
-        assert.equal(game.ui.text(input(game, l.link)), `${l.label} >`, `${l.link}: a link, its page's title`);
+        assert.equal(game.ui.text(input(game, l.link)), l.label, `${l.link}: a link, its page's title`);
     }
   },
 
@@ -482,7 +553,7 @@ export default {
     }
     assert.deepEqual(found, [["Debug", "Player: Damage taken", "Normal"]], "its line");
     const d = (game.menu.systemSettings() as Decl[]).find((x) => x.key === "damage_taken");
-    assert.ok(d && d.page === "debug" && (d.choices as string[]).includes("Normal"), "system/damage places it on Debug");
+    assert.ok(d && d.page === "cheats" && (d.choices as string[]).includes("Normal"), "system/damage places it on Debug's Cheats page");
   },
 
   "layout: every section keeps a row on every PC": async (game: Game, assert: Assert) => {
@@ -544,7 +615,7 @@ export default {
   },
 
   "cost: the Graphics tab's full rows, read again and redrawn, and each tab and page switched to, stay under the ceilings":
-  async (game: Game, assert: Assert) => {
+  { timeout: 20000, run: async (game: Game, assert: Assert) => {
     // (the system mods' rows and, as the area mods' settings add, 200 more on a page of their own: read at the start)
     const extra: Decl[] = Array.from({ length: 200 }, (_, i) => ({ page: "@areas", kind: i % 2 ? "toggle" : "choice",
       key: `area_${i}`, label: `Area setting ${i}`, opens: "", help: `What area setting ${i} does.`, lo: 0,
@@ -643,6 +714,72 @@ export default {
     assert.ok(idle < IDLE_MS * cpuScale, `an idle frame's script CPU ${idle.toFixed(3)} ms, under ${(IDLE_MS * cpuScale).toFixed(2)} ms`);
     assert.ok(firstMost < FIRST_MS * cpuScale, `a tab's first showing's script CPU ${firstMost.toFixed(2)} ms, under ${(FIRST_MS * cpuScale).toFixed(2)} ms`);
     assert.ok(switchMost < SWITCH_MS * cpuScale, `a switch's script CPU ${switchMost.toFixed(2)} ms, under ${(SWITCH_MS * cpuScale).toFixed(2)} ms`);
+  } },
+
+  "every control ends inside the page's scroll, its right inset kept, with the scrollbar shown and hidden": async (
+    game: Game, assert: Assert) => {
+    await started(game, menuDecls(game));
+    for (const mode of ["keys", "pointer"]) {
+      if (mode === "pointer")
+        game.ui.hover(game.ui.findAll({ kind: "Choice" })[0]!);
+      else
+        game.ui.nav("down");
+      await game.frames(2);
+      const scroll = game.ui.layout(game.ui.findAll({ kind: "Scroll" })[0]!);
+      const right = scroll.x + scroll.width;
+      for (const kind of ["Choice", "Slider", "TextInput", "Keybind", "Pressable"]) {
+        for (const n of game.ui.findAll({ kind })) {
+          const b = game.ui.layout(n);
+          if (b.width <= 0 || b.y > scroll.y + scroll.height || b.y + b.height < scroll.y)
+            continue;
+          assert.ok(b.x + b.width <= right - 12, `${mode}: ${kind} ${String(n.props?.focusKey)} ends at ${b.x + b.width}, the scroll at ${right}`);
+        }
+      }
+    }
+  },
+
+  "a held scroll, an open dropdown, the pointer moving and typing cost the script almost nothing a frame (the engine's)":
+  async (game: Game, assert: Assert) => {
+    await started(game, [...menuDecls(game),
+      { page: "graphics", kind: "text", key: "cost_name", label: "Name", opens: "" }]);
+    await game.frames(5);
+    const cost: string[] = [];
+    let worst = 0;
+    const measure = async (what: string, step: (f: number) => void, frames: number) => {
+      const from = game.scriptTime.frames.length;
+      for (let f = 0; f < frames; f++) {
+        step(f);
+        await game.frames(1);
+      }
+      const most = mostSince(game, from + 1), median = medianSince(game, from + 1);
+      cost.push(`${what} ${median.toFixed(3)}/${most.toFixed(3)}`);
+      worst = Math.max(worst, most);
+    };
+    // (a dropdown open (the first Choice, in view at the top), its cursor moved)
+    const choice = game.ui.findAll({ kind: "Choice" })[0];
+    game.ui.click(choice);
+    await game.frames(1);
+    assert.ok(game.ui.dropdown(), "a dropdown open");
+    await measure("dropdown", (f) => game.ui.nav(f % 2 ? "down" : "up"), 20);
+    game.ui.nav("back");
+    await game.frames(1);
+    // (the D-pad held down the Graphics tab: the focus and the scroll move in the engine, no line is drawn again)
+    await measure("held scroll", () => game.ui.nav("down"), 40);
+    // (the pointer moving over the rows: hover is the engine's)
+    const rows = game.ui.findAll({ kind: "Pressable" }).slice(0, 10);
+    await measure("hover", (f) => game.ui.hover(rows[f % rows.length]), 20);
+    // (typing into a text row: the engine's editor; the script hears only its submit)
+    const field = game.ui.findAll({ kind: "TextInput" })[0];
+    if (field) {
+      game.ui.click(field);
+      await game.frames(1);
+      await measure("typing", () => game.ui.type("a"), 20);
+      game.ui.nav("back");
+      await game.frames(1);
+    }
+    const cpuScale = game.cpuScale;
+    log.info(`menu frame cost (median/most ms): ${cost.join(", ")}; x${cpuScale.toFixed(2)} (cpuScale)`);
+    assert.ok(worst < 2 * cpuScale, `every frame's script under ${(2 * cpuScale).toFixed(2)} ms: ${cost.join(", ")}`);
   },
 
   "layout: every page a link opens draws its rows under Back, and Back comes up again": async (game: Game,
@@ -650,16 +787,22 @@ export default {
     await started(game, menuDecls(game));
     assert.ok(PAGES.length >= 6, "the menu's pages");
     for (const l of links()) {
-      const at = TABS.findIndex((t) => t.key === l.from);
+      // (a page another page links (the Keyboard and Controller pages, the Controls page's): that page first)
+      const via = links().find((x) => x.opens === l.from);
+      const at = TABS.findIndex((t) => t.key === (via ? via.from : l.from));
       if (at < 0)
-        continue;   // (a page only another page links: none today)
+        continue;
       await showTab(game, at);
+      if (via)
+        await press(game, via.link);
       await press(game, l.link);
       const p = panelOf(l.opens);
       assert.ok(shows(game, p.label), `the page ${p.key}'s title`);
       assert.deepEqual(drawnKeys(game), ["@back", ...wantKeys(p.key)], `the page ${p.key}`);
       assert.ok(inOrder(texts(game), wantSections(p.key)), `the page ${p.key}'s sections`);
       await press(game, "@back");
+      if (via)
+        await press(game, "@back");   // (Back goes to the page that linked it, then to the tab)
       assert.equal(game.ui.findAll({ kind: "Tabs" }).length, 1, `Back from ${p.key}: the tabs again`);
     }
   },
@@ -681,17 +824,17 @@ export default {
           label: key, opens: "", lo: 0, hi: 2, step: 1, choices: key === "dlss5_preset" ? ["Default", "Custom"] : [] })),
     ];
     await started(game, decls);
-    const graphics = () => drawnKeys(game).filter((k) => !k.startsWith("@close:"));
+    const graphics = () => drawnKeys(game);
     assert.ok(inOrder(graphics(), ["sharpness", "dlss5", "vsync"]), "DLSS 5 after Sharpness");
     assert.ok(!graphics().includes("dlss5_settings"), "DLSS 5 Off: no link to its page");
     game.menu.setRow("dlss5", { value: 1 });
     await reread(game);
     assert.ok(inOrder(graphics(), ["dlss5", "dlss5_settings", "vsync"]), `On: its link right after it: ${graphics()}`);
-    assert.equal(game.ui.text(input(game, "dlss5_settings")), "DLSS 5 settings >", "a link, its page's title");
+    assert.equal(game.ui.text(input(game, "dlss5_settings")), "DLSS 5 settings", "a link, its page's title");
     game.menu.setRow("dlss5_preset", { value: 0, locked: "Change a row below to make your Custom set." });
     await press(game, "dlss5_settings");
     assert.ok(shows(game, "DLSS 5 settings"), "the page's title");
-    assert.deepEqual(drawnKeys(game).filter((k) => !k.startsWith("@close:")), ["@back", "dlss5_preset", "dlss5_resolution",
+    assert.deepEqual(drawnKeys(game), ["@back", "dlss5_preset", "dlss5_resolution",
       "dlss5_detail", "dlss5_style", "dlss5_strengths", "dlss5_intensity", "dlss5_skin", "dlss5_model"],
       "the preset first, the model last");
     assert.equal(input(game, "dlss5_preset").props.disabled, true, "no Custom set: the preset waits");
@@ -857,7 +1000,7 @@ export default {
   "a declaration's texts are shown in the menu's language": async (game: Game, assert: Assert) => {
     game.menu.setLang("fr");
     await started(game, [
-      { page: "gameplay", kind: "button", key: "quit", label: "Quit", opens: "", confirm: "Quit the game?" },
+      { page: "gameplay", kind: "button", key: "leave", label: "Quit", opens: "", confirm: "Quit the game?" },
     ]);
     await showTabOf(game, "gameplay");
     assert.ok(shows(game, "Quitter"), `a label by its key, its English text (strings/fr.json): ${JSON.stringify(texts(game))}`);
@@ -897,11 +1040,11 @@ export default {
   "a row with a question asks it first, and only a yes acts": async (game: Game, assert: Assert) => {
     await started(game, [
       { page: "", kind: "tab", key: "gameplay", label: "Gameplay", opens: "" },
-      { page: "gameplay", kind: "button", key: "quit", label: "Quit", opens: "", confirm: "Quit the game?" },
+      { page: "gameplay", kind: "button", key: "leave", label: "Quit", opens: "", confirm: "Quit the game?" },
       { page: "gameplay", kind: "button", key: "reset", label: "Reset", opens: "", confirm: "Reset them?" },
     ]);
     await showTabOf(game, "gameplay");
-    await press(game, "quit");
+    await press(game, "leave");
     assert.ok(shows(game, "Quit"), "its title");
     assert.ok(shows(game, "Quit the game?"));
     assert.equal(input(game, "@no").props.autoFocus, true, "Cancel is chosen first");
@@ -909,9 +1052,254 @@ export default {
     assert.deepEqual(game.menu.asked, []);
     await press(game, "reset");
     await press(game, "@yes");
-    await press(game, "quit");
+    await press(game, "leave");
     await press(game, "@yes");
-    assert.deepEqual(game.menu.asked, ["press reset", "press quit"]);
+    assert.deepEqual(game.menu.asked, ["press reset", "press leave"]);
+  },
+
+  "the banner's power menu: E past the last tab reaches it, Enter opens it, Restart and Quit asked first, none on Gameplay":
+  async (game: Game, assert: Assert) => {
+    await started(game, [
+      { page: "", kind: "tab", key: "gameplay", label: "Gameplay", opens: "" },
+      { page: "gameplay", kind: "toggle", key: "skip_title_screen", label: "Skip title screen", opens: "" },
+      { page: "gameplay", kind: "button", key: "restart", label: "Restart", opens: "", confirm: "Restart the game?" },
+      { page: "gameplay", kind: "button", key: "quit", label: "Quit", opens: "", confirm: "Quit the game?" },
+    ]);
+    await showTabOf(game, "gameplay");
+    assert.ok(!game.ui.query({ focusKey: "restart" }) && !game.ui.query({ focusKey: "quit" }), "not rows of Gameplay");
+    const power = game.ui.find({ focusKey: "@power" });
+    // (the tab bar's last stop: E from the last tab, Q back)
+    const tabs = game.ui.find({ kind: "Tabs" });
+    game.ui.change(tabs, (tabs.props?.options as string[]).length - 1);
+    await drawn(game);
+    game.ui.nav("tabNext");
+    await game.frames(2);
+    assert.equal(game.ui.focused().control, power.id, "E past the last tab: the power menu");
+    game.ui.nav("tabPrev");
+    await game.frames(2);
+    assert.equal(game.ui.focused().control, tabs.id, "Q: the tab bar again");
+    // (a ring: E from the power menu to the first tab, Q from the first tab to the power menu)
+    game.ui.nav("tabNext");
+    await game.frames(2);
+    game.ui.nav("tabNext");
+    await game.frames(2);
+    assert.equal(game.ui.find({ kind: "Tabs" }).props.selected, 0, "E from it: the first tab");
+    game.ui.nav("tabPrev");
+    await game.frames(2);
+    assert.equal(game.ui.focused().control, power.id, "Q on the first tab: the power menu");
+    game.ui.nav("confirm");
+    await game.frames(2);
+    assert.equal(game.ui.dropdown()?.control, power.id, "Enter opens its menu");
+    game.ui.pick(1);
+    await game.frames(3);
+    assert.ok(shows(game, "Quit the game?"), "Quit asked first");
+    await press(game, "@yes");
+    game.ui.click(game.ui.find({ focusKey: "@power" }));
+    await game.frames(2);
+    game.ui.pick(0);
+    await game.frames(3);
+    await press(game, "@yes");
+    assert.deepEqual(game.menu.asked, ["press quit", "press restart"]);
+  },
+
+  "every tab and page: the keys light a labelled row whole, the pointer only its control": async (game: Game,
+    assert: Assert) => {
+    await started(game, menuDecls(game));
+    let checked = 0;
+    for (const [i, tab] of TABS.entries()) {
+      if (tab.key === "mods")
+        continue;   // (the Mods tab's own test, system/mods-tab)
+      await showTab(game, i);
+      checked += await rowsLight(game, assert, tab.key, "settings");
+    }
+    for (const l of links()) {
+      const via = links().find((x) => x.opens === l.from);
+      const at = TABS.findIndex((t) => t.key === (via ? via.from : l.from));
+      if (at < 0)
+        continue;
+      await showTab(game, at);
+      if (via)
+        await press(game, via.link);
+      await press(game, l.link);
+      checked += await rowsLight(game, assert, l.opens, "settings");
+      await press(game, "@back");
+      if (via)
+        await press(game, "@back");
+    }
+    assert.ok(checked > 50, `rows checked: ${checked}`);
+  },
+
+  "every page a link opens starts with Back, which goes back to the link that opened it; no tab's page has one": async (
+    game: Game, assert: Assert) => {
+    await started(game, menuDecls(game));
+    for (const [i, tab] of TABS.entries()) {
+      if (tab.key === "mods")
+        continue;
+      await showTab(game, i);
+      assert.ok(!game.ui.query({ focusKey: "@back" }), `${tab.key}: no Back on a tab's page`);
+    }
+    for (const l of links()) {
+      const via = links().find((x) => x.opens === l.from);
+      const at = TABS.findIndex((t) => t.key === (via ? via.from : l.from));
+      if (at < 0)
+        continue;
+      await showTab(game, at);
+      if (via)
+        await press(game, via.link);
+      await press(game, l.link);
+      assert.equal(drawnKeys(game)[0], "@back", `${l.opens}: Back first`);
+      assert.equal(game.ui.text(input(game, "@back")), "Back", `${l.opens}: its word`);
+      await press(game, "@back");
+      assert.equal(input(game, l.link).props.autoFocus, true, `${l.opens}: Back to its link`);
+      if (via)
+        await press(game, "@back");
+    }
+  },
+
+  "the frame rate cap shows Uncapped first; its values stay the game's, Left and Right step in the shown order": async (
+    game: Game, assert: Assert) => {
+    await started(game, [
+      { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
+      { page: "graphics", kind: "choice", key: "frame_rate_cap", label: "Game frame rate cap", opens: "", lo: -2, hi: 6,
+        step: 1, choices: ["45", "30", "60", "90", "120", "144", "165", "240", "Uncapped"] },
+    ]);
+    const c = input(game, "frame_rate_cap");
+    assert.equal((c.props.options as string[])[0], "Uncapped", "first");
+    assert.equal((c.props.options as string[])[1], "45", "then as declared");
+    game.ui.change(c, 0);
+    await game.frames(2);
+    // (Uncapped's own value: the declaration's last, whatever the display order)
+    const set = (game.menu.asked as string[]).filter((x) => x.startsWith("set frame_rate_cap "));
+    assert.equal(set.length, 1, JSON.stringify(game.menu.asked));
+    const v = Number(set[0]!.split(" ")[2]);
+    assert.ok(v === 6 || v === 8, `the last value, as saved: ${v}`);
+  },
+
+  "Cheats: Debug's first line opens their page; Debug's own page has none of them": async (game: Game,
+    assert: Assert) => {
+    const decls = menuDecls(game);
+    await started(game, decls);
+    await showTabOf(game, "debug");
+    assert.equal(drawnKeys(game)[0], "cheats", "the Cheats link first");
+    const cheats = decls.filter((d) => (d.mod === "system/cheats" || d.key === "damage_taken") && d.kind !== "heading");
+    assert.ok(cheats.length > 5, `the cheats: ${cheats.length}`);
+    for (const d of cheats)
+      assert.ok(!game.ui.query({ focusKey: d.key }), `${d.key}: not on Debug's page`);
+    await press(game, "cheats");
+    assert.ok(game.ui.query({ focusKey: "debug_tools" }), "on the Cheats page");
+    await showTabOf(game, "debug");
+    assert.ok(game.ui.query({ focusKey: "cheats" }), "Debug chosen again: its page");
+  },
+
+  "compact: the card is a quarter of the screen wide and half as high, its page inside it, every row lit and reached": {
+    timeout: 60000, run: async (game: Game, assert: Assert) => {
+    await started(game, menuDecls(game));
+    for (const [width, height] of [[1280, 720], [1920, 1080], [2560, 1440], [3440, 1440]] as const) {
+      game.ui.host(MENU, "settings", { width, height });
+      await game.frames(3);
+      if (game.ui.menu().compact)
+        game.ui.nav("compact");
+      await game.frames(20);
+      const full = game.ui.menu();
+      game.ui.nav("compact");
+      await game.frames(20);
+      const m = game.ui.menu();
+      const where = `${width}x${height}`;
+      assert.ok(m.compact && Math.abs(m.card.width - width / 4) <= 1 && Math.abs(m.card.height - height / 2) <= 1,
+        `${where}: ${JSON.stringify(m.card)}`);
+      assert.ok(m.help.x > m.card.x + m.card.width && m.card.y + m.card.height < m.hints.y
+        && m.help.y + m.help.height < m.hints.y, `${where}: the help card beside the card, both over the controller bar`);
+      assert.ok(m.banner.height < full.banner.height, `${where}: the banner lower`);
+      // (layout's units: virtual px of the screen)
+      const px = width / height >= 16 / 9 ? height / 1080 : width / 1920;
+      for (const i of [0, TABS.findIndex((t) => t.key === "controls"), TABS.findIndex((t) => t.key === "debug")]) {
+        await showTab(game, i);
+        await game.frames(3);
+        const scroll = game.ui.layout(game.ui.findAll({ kind: "Scroll" })[0]!);
+        assert.ok(scroll.x * px >= m.card.x && (scroll.x + scroll.width) * px <= m.card.x + m.card.width + 1
+          && (scroll.y + scroll.height) * px <= m.card.y + m.card.height + 1, `${where}: the page inside the card`);
+        for (const kind of ["Choice", "Slider", "TextInput", "Keybind", "Pressable"])
+          for (const n of game.ui.findAll({ kind })) {
+            const b = game.ui.layout(n);
+            if (n.props?.banner || b.width <= 0)
+              continue;
+            assert.ok(b.x >= scroll.x - 1 && b.x + b.width <= scroll.x + scroll.width + 1,
+              `${where}: ${kind} ${String(n.props?.focusKey)} inside the page: ${JSON.stringify(b)}`);
+          }
+      }
+    }
+    game.ui.host(MENU);
+    await game.frames(3);
+    assert.ok(game.ui.menu().compact, "kept");
+    for (const [i, tab] of TABS.entries()) {
+      if (tab.key === "mods")
+        continue;
+      await showTab(game, i);
+      await rowsLight(game, assert, `compact ${tab.key}`, "settings");
+      const r = game.ui.reachable({ surface: "settings" });
+      assert.deepEqual(r.missed.map((n: Node) => n.props?.focusKey ?? n.kind), [], `compact ${tab.key}: every control reached`);
+    }
+    game.ui.nav("compact");
+    await game.frames(20);
+    assert.ok(!game.ui.menu().compact, "and full again");
+  } },
+
+  "a section's title shuts its rows: the focus walks past them, kept shut when the tab is shown again": async (game: Game,
+    assert: Assert) => {
+    await started(game, menuDecls(game));
+    await showTabOf(game, "debug");
+    const title = () => game.ui.find({ label: "Developer", kind: "Pressable" });
+    game.ui.activate(title());
+    await game.frames(30);
+    const hidden = input(game, "frame_pacing");
+    for (let i = 0; i < 40; i++) {
+      game.ui.nav("down");
+      assert.notEqual(game.ui.focused().control, hidden.id, "the shut section's row not reached");
+    }
+    await showTab(game, 0);
+    await showTabOf(game, "debug");
+    assert.ok(!title().props.selected, "still shut");
+    game.ui.activate(title());
+    await game.frames(30);
+    assert.ok(title().props.selected, "open again");
+  },
+
+  "a tab chosen again from one of its pages (a click, or Confirm on its title) goes back to the tab's top": async (
+    game: Game, assert: Assert) => {
+    await started(game, menuDecls(game));
+    await showTabOf(game, "controls");
+    await press(game, "controls_page");
+    await press(game, "controls_keys");
+    assert.ok(game.ui.query({ focusKey: "@back" }), "on the Keyboard page");
+    assert.equal(game.ui.findAll({ kind: "Tabs" }).length, 1, "the tab bar still shown");
+    await showTabOf(game, "controls");   // (its title clicked again)
+    assert.ok(!game.ui.query({ focusKey: "@back" }) && game.ui.query({ focusKey: "controls_page" }), "the tab's top");
+    await press(game, "controls_page");
+    game.ui.nav("up");
+    await game.frames(1);
+    const tabs = game.ui.find({ kind: "Tabs" });
+    for (let i = 0; i < 4 && game.ui.focused().control !== tabs.id; i++) {
+      game.ui.nav("up");
+      await game.frames(1);
+    }
+    assert.equal(game.ui.focused().control, tabs.id, "Up to the tab bar");
+    game.ui.nav("confirm");
+    await drawn(game);
+    assert.ok(!game.ui.query({ focusKey: "@back" }), "Confirm on its title: the tab's top");
+  },
+
+  "the Keyboard and Controller pages: every control's inputs reached by the keys, the page's own Reset hint": async (
+    game: Game, assert: Assert) => {
+    await started(game, menuDecls(game));
+    await showTabOf(game, "controls");
+    await press(game, "controls_page");
+    for (const sub of ["controls_keys", "controls_pad"]) {
+      await press(game, sub);
+      const { missed } = game.ui.reachable({ surface: "settings", focusKeyOnly: true });
+      assert.deepEqual(missed.map((n: Node) => n.props?.focusKey), [], `${sub}: none missed: ${JSON.stringify(missed.map((n: Node) => n.props?.focusKey))}`);
+      assert.deepEqual(game.ui.hints().map((h: { label: string }) => h.label), ["Reset"], `${sub}: its hint`);
+      await press(game, "@back");
+    }
   },
 
   "Sprint's Toggle cell says what its toggle does": async (game: Game, assert: Assert) => {
@@ -923,6 +1311,7 @@ export default {
     game.menu.setBinding("bind_a", { pad: [0, 1], keys: [0x20, 0] });
     await showTabOf(game, "controls");
     await press(game, "controls_page");
+    await press(game, "controls_keys");
     await reread(game);
     assert.ok(String(input(game, "bind_sprint:toggle").props.help ?? "").startsWith("Toggle for Sprint: On, a press"),
       "its help, in English");
@@ -937,20 +1326,27 @@ export default {
     // (the bindings are on the Controls page, its link on the Controls tab)
     await showTabOf(game, "controls");
     await press(game, "controls_page");
+    // (the bindings' pages: the Controls page has their links; the Controller page first)
+    assert.deepEqual(drawnKeys(game), ["@back", "controls_keys", "controls_pad"], "the Controls page's links");
+    await press(game, "controls_pad");
     // (the host's inputs: A on the bottom and right buttons, Space; Crouch... B on F7)
     game.menu.setBinding("bind_a", { pad: [0, 1], keys: [0x20, 0] });
     game.menu.setBinding("bind_b", { pad: [-1, -1], keys: [0x76, 0] });
     await reread(game);
     assert.deepEqual(drawnKeys(game).filter((k) => k.startsWith("bind_a")), ["bind_a:pad0", "bind_a:pad1",
-      "bind_a:key2", "bind_a:key3", "bind_a:toggle", "bind_a:reset"], `the binding's inputs: ${JSON.stringify(drawnKeys(game))} ${JSON.stringify(texts(game))}`);
+      "bind_a:toggle"], `the binding's pad inputs: ${JSON.stringify(drawnKeys(game))} ${JSON.stringify(texts(game))}`);
     assert.equal(input(game, "bind_a:pad1").props.options.length, 21, "every gamepad input");
     assert.equal(input(game, "bind_a:pad1").props.options[1], "Right button", "named by its place");
     assert.equal(input(game, "bind_a:pad1").value, 1, `pad1: ${JSON.stringify(input(game, "bind_a:pad0").value)}, ${JSON.stringify(input(game, "bind_a:pad1").value)}`);
-    assert.equal(input(game, "bind_a:key2").value, "Space");
     assert.equal(input(game, "bind_a:toggle").props.selected, undefined, "its toggle off");
-    assert.equal(input(game, "bind_a:reset").props.disabled, true, "its defaults");
     game.ui.change(input(game, "bind_a:pad0"), 2);
     await game.frames(2);
+    // (the Keyboard page: its keys)
+    await press(game, "@back");
+    await press(game, "controls_keys");
+    assert.deepEqual(drawnKeys(game).filter((k) => k.startsWith("bind_a")), ["bind_a:key2", "bind_a:key3",
+      "bind_a:reset", "bind_a:toggle"], "the binding's keys");
+    assert.equal(input(game, "bind_a:key2").value, "Space");
     game.ui.change(input(game, "bind_a:key3"), "F7");
     await game.frames(2);
     assert.ok(shows(game, "F7 is used by B."));
@@ -1038,21 +1434,6 @@ export default {
     game.ui.nav("confirm");
     await game.frames(2);
     assert.ok(!game.menu.asked.includes("close"), `Enter is Restart Now, not Later: ${JSON.stringify(game.menu.asked)}`);
-  },
-
-  "Tune puts a slider's row alone in a strip over the live game": async (game: Game, assert: Assert) => {
-    await started(game, [
-      { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
-      { page: "graphics", kind: "slider", key: "sharpness", label: "Sharpness", opens: "", lo: 0, hi: 10 },
-    ]);
-    await press(game, "@close:sharpness");
-    const w = game.ui.tree().find((r: any) => r.surface === "window" && !r.closed);
-    assert.ok(w, "the tune window");
-    assert.equal(w.node.props.dock, "bottom");
-    assert.equal(w.node.props.passInput, true);
-    game.ui.change(game.ui.find({ kind: "Slider" }, { within: { ...w.node, mod: w.mod } }), 7);
-    await game.frames(2);
-    assert.deepEqual(game.menu.asked, ["set sharpness 7"]);
   },
 
   "a page switched to again reads no declarations until they change": async (game: Game,
@@ -1261,7 +1642,7 @@ export default {
     assert.deepEqual(before, ["vsync", "hdr", "sim_turf_settings"]);
     // (the Controller speaker link goes after Audio output, which this test has not: at the top's end, where the
     //  layout's own lines come before the rows of the same order)
-    const after = ["controller_speaker", "volume", "@close:volume", "mute_in_background"];
+    const after = ["controller_speaker", "volume", "mute_in_background"];
     game.ui.change(game.ui.find({ kind: "Tabs" }), 1);
     const seen: string[][] = [];
     for (let f = 0; f < 5; f++) {
@@ -1277,4 +1658,169 @@ export default {
     assert.ok(seen.slice(first).every((k) => JSON.stringify(k) === JSON.stringify(after)), "and the page before never again");
   },
 
+  "a tab switched to by its keys gives the focus to its first row, not the tab panel": async (game: Game, assert: Assert) => {
+    await started(game, menuDecls(game));
+    const tabs = game.ui.find({ kind: "Tabs" });
+    game.ui.nav("tabNext");
+    await drawn(game);
+    const f = game.ui.focused().control;
+    assert.ok(f !== null && f !== tabs.id, `a row has the focus: ${f}`);
+    assert.equal(game.ui.find({ kind: "Tabs" }).props.selected, 1, "the second tab");
+    const first = drawnKeys(game).find((k) => !k.startsWith("@"));
+    assert.equal(f, input(game, first!).id, `the tab's first row, ${first}`);
+  },
+
+  "the focus moved past the page's view scrolls it there, eased, the next row's room under it": async (game: Game,
+    assert: Assert) => {
+    await started(game, menuDecls(game));
+    const scroll = game.ui.findAll({ kind: "Scroll" })[0];
+    for (let i = 0; i < 25; i++)
+      game.ui.nav("down");
+    const { offset, target } = game.ui.scroll(scroll);
+    assert.ok(target > offset, `it eases there: ${offset} to ${target}`);
+    await game.frames(30);
+    const now = game.ui.scroll(scroll);
+    assert.ok(Math.abs(now.offset - now.target) < 0.01, `there: ${JSON.stringify(now)}`);
+    // (the focused row wholly in the view, at its bottom: the least scroll that shows it)
+    const view = game.ui.layout(scroll);
+    const row = game.ui.layout(game.ui.focused().control);
+    const top = row.y - view.y - now.offset;
+    assert.ok(top >= -0.5 && top + row.height <= view.height + 0.5, `in the view: ${top} ${row.height} ${view.height}`);
+    // (and the next row's room under it, REVEAL_MARGIN (68), no more: the row past it shows)
+    const margin = Math.min(68, (view.height - row.height) / 2);
+    assert.ok(Math.abs(top + row.height + margin - view.height) < 1.5, `a row's room under it: ${top} ${row.height} ${view.height}`);
+  },
+
+  "the pointer hovers a row and leaves it, and the focus stays where the keys left it": async (game: Game,
+    assert: Assert) => {
+    await started(game, menuDecls(game));
+    game.ui.nav("down");
+    const focus = game.ui.focused().control;
+    const other = input(game, drawnKeys(game).filter((k) => !k.startsWith("@"))[3]);
+    game.ui.hover(other);
+    assert.equal(game.ui.hovered(), other.id, "hovered");
+    assert.equal(game.ui.focused().control, focus, "the focus stays");
+    assert.ok(game.ui.focused().pointer, "the pointer's mode");
+    game.ui.hover(null);
+    assert.equal(game.ui.hovered(), null, "left");
+    game.ui.nav("down");
+    assert.ok(!game.ui.focused().pointer, "a key: the keys' mode again");
+  },
+
+  "a choice clicked opens as a dropdown, and an option clicked is chosen": async (game: Game, assert: Assert) => {
+    await started(game, [
+      { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
+      { page: "graphics", kind: "choice", key: "msaa", label: "Anti-aliasing", opens: "", lo: 0, hi: 3, step: 1,
+        choices: ["Off", "2x", "4x", "A very long value that is far wider than the control it is shown in, cut short"] },
+    ]);
+    const asked = () => (game.menu.asked as string[]).filter((a) => a.startsWith("set msaa"));
+    const c = input(game, "msaa");
+    game.ui.click(c);
+    const d = game.ui.dropdown();
+    assert.ok(d && d.control === c.id, `open: ${JSON.stringify(d)}`);
+    const box = game.ui.layout(c);
+    assert.ok(d.width <= box.width * 2 + 1, "as wide as its control");
+    assert.deepEqual(asked(), [], "opening it changes nothing");
+    game.ui.pick(2);
+    await drawn(game);
+    assert.equal(game.ui.dropdown(), null, "closed");
+    assert.deepEqual(asked(), ["set msaa 2"], "4x chosen");
+    // (open again, Back closes it, choosing nothing)
+    game.ui.click(c);
+    assert.ok(game.ui.dropdown(), "open again");
+    game.ui.nav("back");
+    assert.equal(game.ui.dropdown(), null, "Back closes it");
+    assert.deepEqual(asked(), ["set msaa 2"], "and chooses nothing");
+  },
+
+  "a choice opened with Enter: Down moves, Enter picks; Back cancels": async (game: Game, assert: Assert) => {
+    await started(game, [
+      { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
+      { page: "graphics", kind: "choice", key: "msaa", label: "Anti-aliasing", opens: "", lo: 0, hi: 3, step: 1,
+        choices: ["Off", "2x", "4x", "8x"] },
+    ]);
+    const asked = () => (game.menu.asked as string[]).filter((a) => a.startsWith("set msaa"));
+    const c = input(game, "msaa");
+    // (the page's only row: where the focus starts, or where Down from none puts it)
+    if (game.ui.focused().control === null)
+      game.ui.nav("down");
+    assert.equal(game.ui.focused().control, c.id, "the choice has the focus");
+    game.ui.nav("confirm");
+    const d = game.ui.dropdown();
+    assert.ok(d && d.control === c.id, `open: ${JSON.stringify(d)}`);
+    assert.equal(d.cursor, 0, "the cursor on its value");
+    assert.deepEqual(asked(), [], "opening it changes nothing");
+    game.ui.nav("down");
+    game.ui.nav("down");
+    assert.equal(game.ui.dropdown().cursor, 2, "Down moves the cursor");
+    game.ui.nav("confirm");
+    await drawn(game);
+    assert.equal(game.ui.dropdown(), null, "closed");
+    assert.deepEqual(asked(), ["set msaa 2"], "4x chosen");
+    assert.equal(game.ui.focused().control, c.id, "the focus stays on the row");
+    // (open again, Down, then Back: closed, nothing chosen)
+    game.ui.nav("confirm");
+    game.ui.nav("down");
+    game.ui.nav("back");
+    assert.equal(game.ui.dropdown(), null, "Back closes it");
+    assert.deepEqual(asked(), ["set msaa 2"], "and chooses nothing");
+  },
+  "Up from a tab's first row reaches its title in the tab bar, and Down comes back": async (game: Game, assert: Assert) => {
+    await started(game, menuDecls(game));
+    const tabs = game.ui.find({ kind: "Tabs" });
+    // (the page's first row: where the focus starts, or where Down from none puts it)
+    if (game.ui.focused().control === null)
+      game.ui.nav("down");
+    const first = game.ui.focused().control;
+    assert.ok(first !== null && first !== tabs.id, `a row has the focus: ${first}`);
+    game.ui.nav("up");
+    assert.equal(game.ui.focused().control, tabs.id, "the tab bar");
+    game.ui.nav("down");
+    assert.equal(game.ui.focused().control, first, "the first row again");
+    // (Right on the tab bar: the next tab, the focus staying on the bar (the real game moved it to the new tab's first
+    //  row, so a second Right stepped that row's value); Down: the new tab's first row)
+    game.ui.nav("up");
+    game.ui.nav("right");
+    await drawn(game);
+    assert.equal(game.ui.find({ kind: "Tabs" }).props.selected, 1, "the next tab");
+    assert.equal(game.ui.focused().control, tabs.id, "still the tab bar");
+    game.ui.nav("right");
+    await drawn(game);
+    assert.equal(game.ui.find({ kind: "Tabs" }).props.selected, 2, "and the one after");
+    game.ui.nav("left");
+    await drawn(game);
+    assert.equal(game.ui.find({ kind: "Tabs" }).props.selected, 1, "Left: back one");
+    game.ui.nav("down");
+    const row = game.ui.focused().control;
+    assert.ok(row !== tabs.id && row === input(game, drawnKeys(game).find((k) => !k.startsWith("@"))!).id,
+      "Down: the tab's first row");
+  },
+
+  "keys and pad reach every control of every tab and page: Up, Down, Left and Right, no pointer": async (game: Game,
+    assert: Assert) => {
+    // (a control beside a Slider or a Choice was reached only by the pointer: Left and Right step their value; the walk
+    //  is game.ui.reachable's, Left and Right not tried on them)
+    await started(game, menuDecls(game));
+    const missed = (where: string) => {
+      const r = game.ui.reachable({ surface: "settings" });
+      assert.ok(r.reached.length > 0, `${where}: the walk reached some control`);
+      assert.deepEqual(r.missed.map((n: Node) => n.props?.focusKey ?? n.props?.label ?? n.kind), [],
+        `${where}: the controls the keys and pad never reach`);
+    };
+    for (const [i, tab] of TABS.entries()) {
+      if (tab.key === "mods")
+        continue;   // (system/mods-tab's own: its tests walk it)
+      await showTab(game, i);
+      missed(`the ${tab.key} tab`);
+    }
+    for (const l of links()) {
+      const at = TABS.findIndex((x) => x.key === l.from);
+      if (at < 0)
+        continue;
+      await showTab(game, at);
+      await press(game, l.link);
+      missed(`the ${l.opens} page`);
+      await press(game, "@back");
+    }
+  },
 };

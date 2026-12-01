@@ -306,6 +306,29 @@ void List::AddShadow(const Vec2* pts, int n, Vec2 centre, Vec2 half_size, const 
     gradient_ = -1;
 }
 
+void List::AddShadowAround(const Vec2* hole, const Vec2* outer, int n, Vec2 centre, Vec2 half_size, const float radii[4],
+                           float sigma, const float colour[4]) {
+    if (n < 3 || !(half_size.x >= 0) || !(half_size.y >= 0) || !(colour[3] > 0)) return;
+    Gradient g;
+    for (int k = 0; k < 4; k++) g.centre[k] = colour[k];
+    g.outer[0] = half_size.x, g.outer[1] = half_size.y, g.outer[2] = std::max(sigma, 0.0f), g.outer[3] = 0;
+    for (int k = 0; k < 4; k++) g.radii[k] = std::max(radii[k], 0.0f);
+    g.shadow = true;
+    gradient_ = Gradients.Size;
+    Gradients.push_back(g);
+    PrimReserve(n * 6, n * 2);
+    const uint32_t base = (uint32_t)_VtxCurrentIdx;
+    const Col white = rgba(255, 255, 255);
+    for (int i = 0; i < n; i++)   // (each vertex's uv: the place from the rect's middle, px, as AddShadow's)
+        for (const Vec2& p : {hole[i], outer[i]}) PrimWriteVtx(p, Vec2(p.x - centre.x, p.y - centre.y), white);
+    for (int i = 0; i < n; i++) {
+        const uint32_t a = base + (uint32_t)i * 2, b = base + (uint32_t)((i + 1) % n) * 2;
+        PrimWriteIdx(a), PrimWriteIdx(b), PrimWriteIdx(b + 1);
+        PrimWriteIdx(a), PrimWriteIdx(b + 1), PrimWriteIdx(a + 1);
+    }
+    gradient_ = -1;
+}
+
 void List::AddGradient(const Vec2* pts, int n, Vec2 centre, Vec2 radius, const Gradient& g) {
     if (n < 3 || !(radius.x > 0) || !(radius.y > 0)) return;
     gradient_ = Gradients.Size;

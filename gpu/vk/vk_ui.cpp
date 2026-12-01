@@ -373,14 +373,34 @@ void draw_quad(paint::List* dl, const MkwUiFrame& f, const MkwUiQuad& q, paint::
             break;
         }
         const float r[4] = {q.rect[0] - g, q.rect[1] - g, q.rect[2] + g, q.rect[3] + g};
-        box_poly(r, nullptr, poly);
-        if (const Poly* c = rounded_clip(f, q.clip, r)) clip_poly(poly, *c);
-        if (poly.size() < 3) break;
-        static std::vector<Vec2> pts;
-        pts.clear();
-        for (const Pt& p : poly) pts.push_back(iv(p));
         float colour[4];
         encoded(q.color, colour);
+        static std::vector<Vec2> pts;
+        pts.clear();
+        const Poly* rounded = rounded_clip(f, q.clip, r);
+        // (its box cut out of it, a pixel in from its edge: a partly clear box shows the game through it, not its own
+        //  shadow; not where a rounded clip cuts the shadow too)
+        const float hole[4] = {q.uv[0] + 1, q.uv[1] + 1, q.uv[2] - 1, q.uv[3] - 1};
+        if (!rounded && hole[2] > hole[0] && hole[3] > hole[1]) {
+            // (the ring from the box to the whole of what the shadow covers: its corners' points all at that rect's corner)
+            static std::vector<Vec2> ring_outer;
+            const float none[4] = {0, 0, 0, 0};
+            const float all[4] = {std::min(r[0], hole[0]), std::min(r[1], hole[1]), std::max(r[2], hole[2]), std::max(r[3], hole[3])};
+            const int seg = std::max(arc_segments(std::max(std::max(q.radii[0], q.radii[1]), std::max(q.radii[2], q.radii[3]))), 1);
+            round_rect(hole, q.radii, seg, poly);
+            for (const Pt& p : poly) pts.push_back(iv(p));
+            round_rect(all, none, seg, poly);
+            ring_outer.clear();
+            for (const Pt& p : poly) ring_outer.push_back(iv(p));
+            dl->AddShadowAround(pts.data(), ring_outer.data(), (int)pts.size(), Vec2((q.rect[0] + q.rect[2]) * 0.5f, (q.rect[1] + q.rect[3]) * 0.5f),
+                                Vec2(std::max(q.rect[2] - q.rect[0], 0.0f) * 0.5f, std::max(q.rect[3] - q.rect[1], 0.0f) * 0.5f),
+                                q.radii, sigma, colour);
+            break;
+        }
+        box_poly(r, nullptr, poly);
+        if (rounded) clip_poly(poly, *rounded);
+        if (poly.size() < 3) break;
+        for (const Pt& p : poly) pts.push_back(iv(p));
         dl->AddShadow(pts.data(), (int)pts.size(), Vec2((q.rect[0] + q.rect[2]) * 0.5f, (q.rect[1] + q.rect[3]) * 0.5f),
                       Vec2(std::max(q.rect[2] - q.rect[0], 0.0f) * 0.5f, std::max(q.rect[3] - q.rect[1], 0.0f) * 0.5f),
                       q.radii, sigma, colour);
@@ -514,6 +534,7 @@ bool ui_owns_text() { return (asked.load(std::memory_order_relaxed) & MKW_UI_OUT
 /// but F1 and Insert, the menu's own, and the modifiers), into keys and as in's moves. A headless run's too: the control
 /// bridge's menu_key presses come through the same queue (l8: its headless walks never left their first tab)
 static void take_keys(MkwUiInput& in, std::vector<uint16_t>& keys, bool hosting) {
+    (void)hosting;   // (the menu's letters and Space are UI's own now: Core::wasd)
     for (int vk = 0x08; vk <= 0xFE; vk++) {
         if (vk == 0x70 || vk == 0x2D || (vk >= 0x10 && vk <= 0x12) || (vk >= 0xA0 && vk <= 0xA5)) continue;
         if (!menu_is_open() && ui_debug_vk[vk].load(std::memory_order_relaxed)) continue;   // (mods_debug_keys': it toggles the page)
@@ -530,8 +551,8 @@ static void take_keys(MkwUiInput& in, std::vector<uint16_t>& keys, bool hosting)
         case VK_PRIOR: in.nav |= MKW_UI_NAV_TAB_PREV; break;
         case VK_NEXT: in.nav |= MKW_UI_NAV_TAB_NEXT; break;
         case VK_DELETE: in.nav |= MKW_UI_NAV_RESET; break;
-        case 'Q': if (hosting) in.nav |= MKW_UI_NAV_TAB_PREV; break;   // (the menu's tab keys)
-        case 'E': if (hosting) in.nav |= MKW_UI_NAV_TAB_NEXT; break;
+        // (Q and E, the menu's tab keys, and W, A, S and D: UI's own (Core::letter_nav), not while a text field is
+        //  typed into or a Keybind listens)
         default: break;
         }
     }
@@ -551,6 +572,7 @@ void ui_tick() {
     std::string typed;
     char compose[256];
     int compose_caret = -1, ncompose = 0;
+    static menu_keys::HeldAlone compact_key;   // (the compact menu's key: below)
     const auto glyphs = [] {
         if (!pad_last) return 0u;
         switch (host->prompt_face ? host->prompt_face() : -1) {
@@ -571,7 +593,7 @@ void ui_tick() {
     const uint32_t tw = dev.offscreen ? shot_size[0] : dev.swap_extent.width, th = dev.offscreen ? shot_size[1] : dev.swap_extent.height;
     // (the menu open and its draw not asked yet: its page asked for here, at the rects the draw asks, so it is laid out from
     // this tick; headless the menu is drawn only into a shot, and a page asked by the draw alone came after the first one)
-    if (menu_is_open() && host_ask.mod.empty()) menu_host_ask(tw, th);
+    if (menu_is_open() && host_ask.mod.empty()) menu_host_ask();
     const bool asked_host = (menu_is_open() && host_ask.surface && !host_ask.mod.empty()) || !debug_now.empty();
     const bool hosting = asked_host && ui_hosted();
     if (asked_host && !debug_now.empty()) {
@@ -597,6 +619,7 @@ void ui_tick() {
             logf("vk: UI: the menu script's keys 0x%x not handed over: no hosted page (asked %d)", lost, asked_host ? 1 : 0);
     } else if (menu_is_open() && !hosting) {   // (the menu has every input: the UI hears that alone, and gives up its field's keyboard)
         in.flags = MKW_UI_IN_MENU_OPEN;
+        compact_key = {};
         if (text_on && host->take_text) {
             uint32_t drop[64];
             host->take_text(HOS_TEXT_OFF, drop, 64), text_on = false;
@@ -651,6 +674,10 @@ void ui_tick() {
             if (press >> back & 1) in.nav |= MKW_UI_NAV_BACK;
             if (press >> HOS_PAD_LSHOULDER & 1) in.nav |= MKW_UI_NAV_TAB_PREV;
             if (press >> HOS_PAD_RSHOULDER & 1) in.nav |= MKW_UI_NAV_TAB_NEXT;
+            if (hosting && menu_is_open()) {   // (the button its Y is printed on)
+                const bool nintendo = host->prompt_face && host->prompt_face() == HOS_PROMPT_SWITCH;
+                if (press >> menu_keys::compact(nintendo, confirm, back) & 1) in.nav |= MKW_UI_NAV_COMPACT;
+            }
             if (press) pad_last = true;
             if (last & MKW_UI_OUT_TEXT) {
                 // a field is typed into: its characters and editing keys from the window's text input (Ctrl+V pastes)
@@ -672,6 +699,16 @@ void ui_tick() {
                 take_keys(in, keys, hosting);
             }
         }
+        // (the Insert menu's compact key, Right Shift or Right Ctrl (the Compact menu key row), never the left ones, when it
+        //  is let go and nothing else was pressed meanwhile; UI leaves it alone while a text field is typed into or a
+        //  Keybind listens: Core::toggle_compact)
+        const int compact_vk = settings_now().compact_menu_key == 1 ? VK_RCONTROL : VK_RSHIFT;
+        const auto down = [&](int vk) { return front && (GetAsyncKeyState(vk) & 0x8000) != 0; };
+        bool other = !keys.empty() || !typed.empty();
+        for (const int vk : {VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU}) other |= vk != compact_vk && down(vk);
+        const bool can = front && hosting && menu_is_open() && !(last & MKW_UI_OUT_TEXT) &&
+                         (host->version < 81 || !host->keyboard_counts || host->keyboard_counts(compact_vk));
+        if (compact_key.tick(down(compact_vk), can, other)) in.nav |= MKW_UI_NAV_COMPACT;
         if (text_on && !(ours && (last & MKW_UI_OUT_TEXT)) && host->take_text) {   // (the field ended: no input method open)
             uint32_t drop[64];
             host->take_text(HOS_TEXT_OFF, drop, 64), text_on = false;
@@ -934,13 +971,23 @@ void ui_draw(paint::List* dl) {
     if (world || !occlusion.empty()) occlusion_tick(f, scene);
     float pic[4];
     picture_rect((float)f->width, (float)f->height, host->aspect_ratio ? host->aspect_ratio() : 0.0f, pic);
+    // (the menu open on a picture narrower than the window: its left bar filled with the settings column's own colour,
+    //  opaque, so the column (its surface 80% opaque, the game through it) shows no black strip over the bar; the
+    //  menu's theme's surface: style.rs's Modern dark, Classic and Modern blue)
+    if (menu_is_open() && pic[0] > 0) {
+        const int th = settings_now().menu_theme;
+        const paint::Col under = th == 1 ? paint::rgba(36, 28, 19) : th == 2 ? paint::rgba(21, 23, 30) : paint::rgba(33, 23, 16);
+        dl->AddRectFilled(paint::Vec2(0, 0), paint::Vec2(pic[0], (float)f->height), under, 0.0f);
+    }
     if (!f->nroots || !f->roots) {
         draw_batches(dl, f, 0, f->nbatches);
     } else {
         for (uint32_t i = 0; i < f->nroots; i++) {
             const MkwUiRoot& g = f->roots[i];
             // (the host draws them, ui_draw_hosted; but the debug page in play, the menu closed, is drawn here)
-            if (g.kind == MKW_UI_ROOT_HOSTED_BAR || (g.kind == MKW_UI_ROOT_HOSTED && menu_is_open())) continue;
+            if (g.kind == MKW_UI_ROOT_HOSTED_BAR
+                || ((g.kind == MKW_UI_ROOT_HOSTED || g.kind == MKW_UI_ROOT_OVER_HOSTED) && menu_is_open()))
+                continue;
             if (g.kind != MKW_UI_ROOT_WORLD) {
                 draw_batches(dl, f, g.first, g.count);
                 continue;
@@ -993,6 +1040,12 @@ void ui_draw_hosted(paint::List* dl) {
     const MkwUiFrame* f = usable() && dl ? frame : nullptr;
     for (uint32_t i = 0; f && f->roots && i < f->nroots; i++)
         if (f->roots[i].kind == MKW_UI_ROOT_HOSTED) draw_batches(dl, f, f->roots[i].first, f->roots[i].count);
+}
+
+void ui_draw_over_hosted(paint::List* dl) {
+    const MkwUiFrame* f = usable() && dl ? frame : nullptr;
+    for (uint32_t i = 0; f && f->roots && i < f->nroots; i++)
+        if (f->roots[i].kind == MKW_UI_ROOT_OVER_HOSTED) draw_batches(dl, f, f->roots[i].first, f->roots[i].count);
 }
 
 std::atomic<bool> ui_debug_vk[256];

@@ -165,7 +165,6 @@
  "Discord status": "Status Discord",
  "Display Hz": "Hz ekranu",
  "Docked": "Tryb TV",
- "Done": "Gotowe",
  "Down": "Dół",
  "Dynamic resolution": "Rozdzielczość dynamiczna",
  "Each frame is shown at once: the least delay, and it can tear. Where the driver cannot, as Auto.": "Każda klatka jest wyświetlana od razu: najmniejsze opóźnienie, ale możliwe rozrywanie obrazu. Gdy sterownik tego nie potrafi, jak Auto.",
@@ -595,8 +594,6 @@
  "Tree shadow smoothing bound": "Granica wygładzania cieni drzew",
  "Triangle": "Trójkąt",
  "Tritan (blue-yellow)": "Tritan (niebieski-żółty)",
- "Tune": "Dostrój",
- "Tune it over the game: the menu closes, this row stays at the screen's bottom.": "Dostrój na tle gry: menu się zamyka, a ten wiersz zostaje na dole ekranu.",
  "Turns the motion aim's left and right around.": "Odwraca lewo i prawo przy celowaniu ruchem.",
  "Turns the motion aim's up and down around.": "Odwraca górę i dół przy celowaniu ruchem.",
  "Twice as fast.": "Dwa razy szybciej.",
@@ -634,7 +631,7 @@
  "Whether the controller plays the game while another window has the focus.": "Czy kontroler steruje grą, gdy aktywne jest inne okno.",
  "Which face button is which. Binding one yourself on the Controls page makes it Custom.": "Który przycisk akcji jest którym. Własne przypisanie na stronie Sterowanie zmienia to na Własne.",
  "Which graphics card the game runs on. Applies after a restart.": "Na której karcie graficznej działa gra. Obowiązuje po restarcie.",
- "Which key switches between the full menu and the compact bar (or opens directly to the compact bar when held with the menu shortcut).": "Który klawisz przełącza między pełnym menu a paskiem kompaktowym (lub, przytrzymany razem ze skrótem menu, od razu otwiera pasek kompaktowy).",
+ "Which key makes the menu compact, and full again. On a controller, Y does.": "Który klawisz zmienia menu na kompaktowe i z powrotem na pełne. Na kontrolerze jest to Y.",
  "Which keys open and close this menu. F1 always does; F1 only leaves Insert free for an overlay. With Esc, Esc opens it too, as a PC game's pause menu (open, Esc still goes back a page or closes it).": "Które klawisze otwierają i zamykają to menu. F1 działa zawsze; Tylko F1 zostawia Insert wolny dla nakładki. Z Esc menu otwiera także Esc, jak menu pauzy w grze na PC (gdy menu jest otwarte, Esc nadal cofa o stronę lub je zamyka).",
  "Which lines the FPS counter's Dev level shows, and whether the version and hardware show at every level.": "Które wiersze pokazuje poziom Dev licznika FPS i czy wersja i sprzęt są widoczne na każdym poziomie.",
  "Which of NVIDIA's DLSS networks draws the picture.": "Która z sieci DLSS firmy NVIDIA rysuje obraz.",
@@ -653,5 +650,7 @@
  "Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.": "Własny rozmiar ekranu: HUD i tekst piksel w piksel, nic do skalowania do okna.",
  "Z-targeting": "Namierzanie Z",
  "the game folder": "folderze gry",
- "your home folder": "folderze domowym"
+ "your home folder": "folderze domowym",
+ "Controller": "Kontroler",
+ "Cheats": "Kody"
 }

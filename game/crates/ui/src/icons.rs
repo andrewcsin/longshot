@@ -1,4 +1,4 @@
-//! The built-in icons (`Icon`'s `name`): the old renderer UI's 30 shapes, ported, in the same 24 x 24 box (y down)
+//! The built-in icons (`Icon`'s `name`): the old renderer UI's 30 shapes, ported, then four chevrons and power, in the same 24 x 24 box (y down)
 //! and the same order as the old channel's names (its `ICON_NAMES`, now gone). Each is a few filled
 //! polygons, lines and circles in one colour, drawn through [`crate::canvas`]'s fills and strokes with their fringes.
 
@@ -8,7 +8,7 @@ use crate::canvas::{Mesh, circle_points, fill_polygon, stroke_polyline};
 use crate::draw::DrawList;
 
 /// The icons' names, by their number.
-pub const NAMES: [&str; 30] = [
+pub const NAMES: [&str; 35] = [
     "heart",
     "heart-empty",
     "rupee",
@@ -39,6 +39,11 @@ pub const NAMES: [&str; 30] = [
     "dot",
     "circle",
     "square",
+    "chevron-left",
+    "chevron-right",
+    "chevron-up",
+    "chevron-down",
+    "power",
 ];
 
 /// The side of the box the shapes are in.
@@ -260,6 +265,18 @@ fn shapes(index: usize, s: &mut Sink<'_>) -> bool {
         27 => s.disc(12.0, 12.0, 4.5),
         28 => s.ring(12.0, 12.0, 9.0, 2.0),
         29 => s.stroke(&[4.0, 4.0, 20.0, 4.0, 20.0, 20.0, 4.0, 20.0], true, 2.0),
+        // (the chevrons: a Choice's arrows, a dropdown's mark, a link's "more")
+        30 => s.stroke(&[15.0, 5.0, 8.0, 12.0, 15.0, 19.0], false, 2.5),
+        31 => s.stroke(&[9.0, 5.0, 16.0, 12.0, 9.0, 19.0], false, 2.5),
+        32 => s.stroke(&[5.0, 15.5, 12.0, 8.5, 19.0, 15.5], false, 2.5),
+        33 => s.stroke(&[5.0, 8.5, 12.0, 15.5, 19.0, 8.5], false, 2.5),
+        // (power: a ring open at the top, a bar through its gap, as the chevrons' stroke)
+        34 => {
+            let mut p = Vec::new();
+            arc(&mut p, 12.0, 13.0, 7.5, -PI / 2.0 + 0.75, PI * 1.5 - 0.75, 24);
+            s.stroke(&p, false, 2.5);
+            s.line(12.0, 3.0, 12.0, 12.0, 2.5);
+        }
         _ => return false,
     }
     true
@@ -299,7 +316,7 @@ mod tests {
             }
         }
         let mut none = DrawList::new();
-        paint(30, [0.0, 0.0, 24.0, 24.0], [1.0; 4], 0, &mut none);
+        paint(NAMES.len(), [0.0, 0.0, 24.0, 24.0], [1.0; 4], 0, &mut none);
         assert!(none.is_empty());
     }
 }

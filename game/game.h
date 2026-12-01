@@ -1457,7 +1457,7 @@ const struct MkwUiFrame *game_ui_present(const struct MkwUiInput *input,
                                          uint32_t height,
                                          struct MkwUiOutput *out);
 
-// The Menu theme the tokens resolve against (0 Modern dark, 1 Classic). Any thread.
+// The Menu theme the tokens resolve against (0 Modern dark, 1 Classic, 2 Modern blue). Any thread.
 void game_ui_theme(int theme);
 
 // A font the renderer has, for the UI's fallbacks; the bytes copied. Any thread.

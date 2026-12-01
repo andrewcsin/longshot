@@ -76,7 +76,7 @@ int main() {
     for (const Win& win : wins) {
         const Column col = column_of((float)win.w, (float)win.h);
         CHECK(win.name, col.w > 0 && col.w <= (float)win.w && col.ox >= 0 && col.ox + col.w <= (float)win.w);
-        CHECK(win.name, ((long long)win.w * 9 > (long long)win.h * 16 + 8) == (col.ox > 0));   // (moved over only when wider than 16:9)
+        CHECK(win.name, col.ox == 0 && col.w == (float)win.w);   // (the whole window: the settings column its left third)
         // (controls in the column's pixels, as laid out: a grid of small ones over the whole column, as the hosted page's
         // tabs, rows and value halves cover it)
         Map page;

@@ -420,44 +420,46 @@ stable release predates that layout, Settings explains the limitation and direct
 
 ## Pull requests' and main's builds
 
-A pull request's head, or main's or mod-api's newest commit, has no release. CI builds its own `longshot-builder`
-instead, so the launcher's version of a pull request is always built by that commit's own plan, compile steps and
-third-party list, never the nightly's ([`.forgejo/workflows/pr-builder.yml`](../../../.forgejo/workflows/pr-builder.yml),
-"Builders for the launcher": a Linux builder and a Windows builder job side by side on `ubuntu-latest`, then Publish):
+A pull request's head, or main's or mod-api's newest commit, has no release, and no CI builds one for it: the Longshot
+Launcher builds it on the player's PC, by that commit's own builder, so the version is always made by that commit's own
+plan, compile steps and third-party list, never the nightly's (a nightly's `from-source` knows the nightly's plan: a
+pull request that adds or drops a third-party library, mod-api's no imgui, failed with `No such file or directory`).
+The launcher (its `src/game/local_builder/`, its docs/pull-requests.md) goes:
 
-1. **When:** every pull request that is not a draft (opened, pushed to, reopened, or edited: Forgejo marks one ready by an
-   edit of its title) and every push to main or mod-api. A newer push cancels the run before it.
-2. **Built by the base's steps:** a pull request runs as `pull_request_target`, so Forgejo takes the workflow from the
-   base branch and ignores the pull request's copy. The job checks out the base's scripts (`base/`), fetches the head
-   commit's tree as data (`src/`) and builds both platforms' program with the base's `scripts/longshot_builder.py
-   program` (`LONGSHOT_SOURCE_TREE=src`): the release's steps (the packager, the builder, the tools, the third-party
-   objects, the game's Rust, RenHDrum, the pack, attached and checked), every third-party object compiled from the
-   tree. The pins those steps take (Rust's version) are the base's until the pull request merges. The downloads and
-   cargo's target folder are cached: every run restores them, and only a push to main or mod-api saves them, so a pull
-   request never writes what another run reads; the target folder's unchanged files are dated back
-   (`scripts/ci_source_times.py`), so cargo compiles only what changed. glslang (mise.toml's pin) compiles the system
-   mods' screen effects.
-3. **The pull request's code runs unprivileged:** compiling runs it (build.rs, proc macros, the packager, which is the
-   pull request's own code), so that step runs as a user of its own with an empty environment: no token, no secret.
-   Every process of that user is killed after it, and each program is read back with its rights. The job's token (a
-   write token: pull_request_target's) reaches only Publish, which runs base code alone.
-4. **Published:** `describe` writes `builder-<platform>.json` (commit, version `pr-<number>-<first 8>`, `main-<first 8>`
-   or `mod-api-<first 8>`, platform, the program name to install it as, protocol, SHA-256, size, pull request, ref, run,
-   and `built_by`: the base's workflow commit and its scripts' SHA-256). `scripts/pr_builders.py` checks each json
-   against the commit, splits each program into parts of at most 90 MiB (the forge's tunnel takes 100 MB a request),
-   lists them in the json, and publishes the pre-release `builder-<commit>` here, named the version: never latest, and
-   never a channel's (those are `nightly-*` and `vX.Y.Z` only). It then prunes: the newest builder of each open pull
-   request and of each branch is kept, a closed pull request's go 7 days after it closed.
-5. **Downloaded and checked:** the Longshot Launcher fetches `builder-<head commit>` anonymously, checks each part's and
-   the whole program's size and SHA-256 and the json's commit, protocol and platform, and puts the program in the
-   version folder. With none yet, it says why from the commit's "Builders for the launcher" statuses (building, failed, not built: a
-   draft, or CI not run; or being published) with a link and Try again. It never builds a builder itself.
+1. **The source:** the commit's archive from the forge's API (`from-source`'s `--url` default), or one it was given (a
+   merge of several pull requests: `--archive`), unpacked as `from-source` unpacks one (plain files and folders, the
+   top folder taken off, the pax `comment` naming the commit). A commit without `builder/crates/longshot-builder` is
+   refused.
+2. **The toolchain the source pins:** its Rust (`scripts/renhdrum.py`'s `RUST_VERSION` and each part's SHA-256:
+   rustc, cargo and this system's standard library from static.rust-lang.org), its build tools (`tools.lock`, from
+   Longshot's store: Linux's `llvm` and `sysroot`, Windows' `llvm-mingw`, and the rest the game's build takes), each
+   checked by SHA-256, unpacked by the launcher itself (no zstd, xz or tar program), into the builder's own cache where
+   `from-source` looks for them (`<cache>/rust/<version>-<key>/`, `<cache>/from-source/tools/<name>-<hash>/`), so it
+   finds them installed. What no source pins is the launcher's, in `local_builder/toolchain.rs`: **CMake** and **Ninja**
+   (the builder's glslang is built from source by CMake, `shaderc-sys`), **Python** (that build, and `scripts/shaders.py`,
+   run it) and **glslang** (`scripts/shaders.py`'s `PINNED`): a commit carries none of `gen/shaders/`, which the builder
+   refuses to build without, so the launcher compiles them with the source's own script before `from-source` runs.
+3. **That source's own builder, compiled:** `cargo fetch --locked`, then `cargo build --release --locked --offline -p
+   longshot-builder --target <this system's>`, with the release's flags (Linux: linked by `tools.lock`'s clang against
+   its sysroot with lld, so glibc 2.35 and GCC 13's libstdc++ and no gcc on the PC; Windows: llvm-mingw, the C runtime
+   and libc++ linked in). Kept by the commit. Its `info` must say `protocol` 2 (`info.rs`'s `PROTOCOL`, read from the
+   source before any of this).
+4. **Its `from-source --archive`:** that builder makes the version folder (the pack with the source's own third-party
+   objects, the builder compiled again in `dist`).
 
-Nothing is signed: the SHA-256s say the files are the ones CI published (integrity), not that anyone reviewed the code.
-The launcher shows its warnings and asks for the pull request's number before it builds one. `longshot-builder
-from-source` ([a builder from source](build.md#a-builder-from-source)) stays a developer's command, which the launcher
-no longer runs. A follow-up, not a requirement: the release's own jobs (MagicBeanAdmin/Release's `longshot.yml`) could
-call the same `scripts/longshot_builder.py program` for their programs, so the two can't drift.
+The PC needs `ar` on Linux (binutils: no build tool carries one) and, on Windows, `git` (cargo fetches oxc's formatter from
+GitHub with it, as `from-source` does). Nothing else: the C and C++ compilers, the linker, CMake, Ninja and Python are the
+launcher's, put first on the PATH of the compile and of `from-source` (Linux: `cc` and `c++` as small scripts running
+`tools.lock`'s clang with its sysroot). A source whose builder has no `from-source` (older than it) is built by the
+newest nightly's, as before the launcher built each commit's own; one that speaks another protocol is refused.
+
+The first build on a PC downloads about 0.5 GB (Rust, the tools, CMake, the crates) and compiles the builder twice (here,
+in `release`, to run `from-source`; `from-source` then compiles the version's own program in `dist`). Another commit
+of the same pull request keeps all but the compile.
+
+Nothing is signed: this compiles and runs code nobody reviewed with the player's rights (its `build.rs` files and proc
+macros run while it compiles), so the launcher says so and asks for the pull request's number before it builds one.
+Every pin it takes (Rust, the tools, the crates) is the source's own; only CMake and Ninja are the launcher's.
 
 ## RecompLauncher
 

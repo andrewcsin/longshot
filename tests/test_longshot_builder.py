@@ -15,7 +15,6 @@ import io
 import os
 from pathlib import Path
 import shutil
-import sys
 import subprocess
 import tempfile
 import unittest
@@ -186,35 +185,6 @@ class Program(unittest.TestCase):
             pack = dict((w, a) for w, a, _ in steps)["the pack"]
             self.assertEqual(pack[pack.index("--reuse") + 1], os.path.join(d, "sources.pack"))
 
-    def test_describe_names_what_the_launcher_checks(self):
-        with tempfile.TemporaryDirectory() as d:
-            f = Path(d, "longshot-builder-linux-x64")
-            f.write_bytes(b"program")
-            c = "0123456789abcdef0123456789abcdef01234567"
-            j = lb.describe(str(f), "linux", "pr-7-01234567", c, "refs/pull/7/head", lb.builder_protocol(), 7, 99)
-            import hashlib
-            self.assertEqual(j["sha256"], hashlib.sha256(b"program").hexdigest())
-            self.assertEqual((j["commit"], j["platform"], j["program"], j["size"], j["pr"]),
-                             (c, "linux-x64", lb.PROGRAMS["linux"], 7, 7))
-            self.assertEqual(j["protocol"], 2)
-            self.assertEqual(j["built_by"]["scripts_sha256"], lb.scripts_sha256())
-            self.assertEqual(len(lb.scripts_sha256()), 64)
-            with self.assertRaises(SystemExit):
-                lb.describe(str(f), "linux", "v", "abc", "r", 2)
-
-
-class SourceTree(unittest.TestCase):
-    """LONGSHOT_SOURCE_TREE: the scripts build another checkout as data (pr-builder.yml: main's scripts, a pull
-    request's tree), every path of the tree read from it"""
-
-    def test_the_tree_is_the_one_named(self):
-        with tempfile.TemporaryDirectory() as d:
-            code = "import re, sys; sys.path.append(%r); import longshot_builder as lb; print(lb.ROOT); print(lb.RUST_DIR)" % str(ROOT / "scripts")
-            out = subprocess.run([sys.executable, "-I", "-c", code], env=dict(os.environ, LONGSHOT_SOURCE_TREE=d),
-                                 capture_output=True, text=True, check=True).stdout.split()
-            self.assertEqual(out, [d, os.path.join(d, "builder")])
-            steps = dict((w, a) for w, a, _ in lb.program_steps("linux", "v", "/t", "/o", 1))
-            self.assertIn(str(ROOT), steps["the build tools"], "without it, the scripts' own checkout")
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,6 +10,7 @@ import hashlib
 import io
 import os
 import subprocess
+import sys
 import tarfile
 import urllib.request
 import zipfile
@@ -93,15 +94,41 @@ def archive_files(source, lead=""):
                     if m.isfile() and m.name.startswith(lead)}
 
 
+def inside_filter(member, dest):
+    """tarfile's "data" filter, but a link's target resolved from the member's own folder: Python 3.10's and 3.11's
+    backports resolved a relative link from the destination instead (gh-107845), refusing llvm-mingw's
+    `<arch>/include -> ../generic-w64-mingw32/include`. Nothing written or linked outside dest"""
+    dest = os.path.realpath(dest)
+    if os.path.isabs(member.name) or ".." in member.name.split("/"):
+        raise tarfile.OutsideDestinationError(member, member.name)
+    if member.issym() or member.islnk():
+        base = os.path.dirname(member.name) if member.issym() else ""
+        target = os.path.normpath(os.path.join(dest, base, member.linkname))
+        if os.path.isabs(member.linkname) or os.path.commonpath([dest, target]) != dest:
+            raise tarfile.LinkOutsideDestinationError(member, target)
+        return member.replace(mode=None if member.issym() else member.mode & 0o755, uid=None, gid=None,
+                              uname=None, gname=None, deep=False)
+    if not (member.isfile() or member.isdir()):
+        raise tarfile.SpecialFileError(member)
+    return member.replace(mode=member.mode & 0o755 | (0o600 if member.isfile() else 0o700), uid=None, gid=None,
+                          uname=None, gname=None, deep=False)
+
+
 def extract(archive, folder):
-    """A zip's or a tar's members into folder. A tar goes through the "data" filter where Python has it (3.12): nothing
-    written outside folder, its links inside it kept"""
+    """A zip's or a tar's members into folder. A tar goes through the "data" filter on Python 3.12 and later, else
+    inside_filter (the same rules, with the backports' link bug fixed): nothing written outside folder, its links inside
+    it kept"""
     if zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as z:
             z.extractall(folder)
         return
     with tarfile.open(archive) as t:
-        t.extractall(folder, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+        if sys.version_info >= (3, 12):
+            t.extractall(folder, filter="data")
+        elif hasattr(tarfile, "data_filter"):
+            t.extractall(folder, filter=inside_filter)
+        else:
+            t.extractall(folder)
 
 
 def write_text(path, text):

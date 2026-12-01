@@ -63,22 +63,37 @@ enum class OpKind : uint8_t {
 };
 /// The opcodes the table answers: rx_nvn.h's NOP_COUNT_ must not pass it (vk_replay.cpp asserts it); an op at or past it is Stop
 constexpr uint32_t kOpTable = 256;
+/// Merged scan action per opcode so the fast scanner checks pass/barrier/end/draw/stop in one load.
+enum ScanAct : uint8_t { kActPass = 0, kActStop = 1, kActEnd = 2, kActBarrier = 3, kActDraw = 4 };
 /// opcodes: rx_nvn.h's NOP_* (passed in so that the header needs no NVN types; vk_replay.cpp and the test give the real ones),
 /// and each op's kind by opcode. The scan asks for every op of a frame (~1,200 scans a frame), so the kind is one load, not a
 /// walk of the list of Pass ops. Made by make_ops only
 struct Ops {
     uint32_t end, barrier, draw_mesh;
     OpKind kind[kOpTable];
+    uint8_t scan_act[kOpTable];
 };
 /// The table from the list of the ops that are Pass (vk_replay.cpp's, the one place they are named): draw_mesh is Draw, every
 /// other op Stop. constexpr, so the replay's is made at compile time. A listed op at or past kOpTable stays Stop (the safe side:
 /// a rescan, never a draw converted before a write)
 constexpr Ops make_ops(uint32_t end, uint32_t barrier, uint32_t draw_mesh, const uint32_t* pass, size_t npass) {
-    Ops o{end, barrier, draw_mesh, {}};
-    for (OpKind& k : o.kind) k = OpKind::Stop;
-    for (size_t i = 0; i < npass; i++)
-        if (pass[i] < kOpTable) o.kind[pass[i]] = OpKind::Pass;
-    if (draw_mesh < kOpTable) o.kind[draw_mesh] = OpKind::Draw;   // (after the list: Draw wins, as the walk asked it first)
+    Ops o{end, barrier, draw_mesh, {}, {}};
+    for (uint32_t i = 0; i < kOpTable; i++) {
+        o.kind[i] = OpKind::Stop;
+        o.scan_act[i] = kActStop;
+    }
+    for (size_t i = 0; i < npass; i++) {
+        if (pass[i] < kOpTable) {
+            o.kind[pass[i]] = OpKind::Pass;
+            o.scan_act[pass[i]] = kActPass;
+        }
+    }
+    if (draw_mesh < kOpTable) {
+        o.kind[draw_mesh] = OpKind::Draw;   // (after the list: Draw wins, as the walk asked it first)
+        o.scan_act[draw_mesh] = kActDraw;
+    }
+    if (barrier < kOpTable) o.scan_act[barrier] = kActBarrier;
+    if (end < kOpTable) o.scan_act[end] = kActEnd;   // (end wins over barrier if equal, matching scan_baseline)
     return o;
 }
 inline OpKind kind_of(const Ops& ops, uint32_t op) { return op < kOpTable ? ops.kind[op] : OpKind::Stop; }
@@ -86,13 +101,9 @@ inline OpKind kind_of(const Ops& ops, uint32_t op) { return op < kOpTable ? ops.
 /// Why a scan ended (the replay's counts of them, a log line every 120 frames)
 enum Stop { kStopEnd, kStopBarrier, kStopOp, kStopFull, kStops };
 
-/// The stream from p (the op after a barrier of the game's) on: the indirect mesh draws before the next barrier, the first op
-/// that may write buffer memory, the stream's (or the segment's) end at `end` (null: its NOP_END), or the batch's limit
-/// (most_bytes of ring slots, most draws). Records are {u32 op, u32 size (header included)} + payload, as in rx_nvn.h;
-/// a NOP_DRAW_MESH's payload is {x, y, z, max, stride, kind; u64 indirect, count_addr}. *stop_op: the op it stopped at
-/// (kStopOp); *at: where it stopped
-inline Stop scan(const Ops& ops, const uint8_t* p, const uint8_t* end, std::vector<Item>& out, uint64_t most_bytes,
-                 size_t most, uint32_t* stop_op, const uint8_t** at = nullptr) {
+/// Baseline scanner kept for RX_VK_REPLAY_FAST=0 and RX_VK_REPLAY_FAST=check parity verification.
+inline Stop scan_baseline(const Ops& ops, const uint8_t* p, const uint8_t* end, std::vector<Item>& out, uint64_t most_bytes,
+                          size_t most, uint32_t* stop_op, const uint8_t** at = nullptr) {
     out.clear();
     uint64_t bytes = 0;
     for (;;) {
@@ -124,6 +135,102 @@ inline Stop scan(const Ops& ops, const uint8_t* p, const uint8_t* end, std::vect
         }
         p += h[1];
     }
+}
+
+/// The stream from p (the op after a barrier of the game's) on: the indirect mesh draws before the next barrier, the first op
+/// that may write buffer memory, the stream's (or the segment's) end at `end` (null: its NOP_END), or the batch's limit
+/// (most_bytes of ring slots, most draws). Records are {u32 op, u32 size (header included)} + payload, as in rx_nvn.h;
+/// a NOP_DRAW_MESH's payload is {x, y, z, max, stride, kind; u64 indirect, count_addr}. *stop_op: the op it stopped at
+/// (kStopOp); *at: where it stopped
+inline Stop scan(const Ops& ops, const uint8_t* p, const uint8_t* end, std::vector<Item>& out, uint64_t most_bytes,
+                 size_t most, uint32_t* stop_op, const uint8_t** at = nullptr) {
+    out.clear();
+    uint64_t bytes = 0;
+    while (p != end) {
+        uint64_t hw;
+        std::memcpy(&hw, p, sizeof hw);
+        const uint32_t op = (uint32_t)hw;
+        const uint32_t sz = (uint32_t)(hw >> 32);
+        if (op < kOpTable) [[likely]] {
+            const uint8_t act = ops.scan_act[op];
+            if (act == kActPass) [[likely]] {
+                if (sz < 8) [[unlikely]] {
+                    if (at) *at = p;
+                    return kStopEnd;
+                }
+                p += sz;
+#if defined(__GNUC__) || defined(__clang__)
+                __builtin_prefetch(p, 0, 1);
+#endif
+                continue;
+            }
+            if (act == kActBarrier) {
+                if (at) *at = p;
+                return kStopBarrier;
+            }
+            if (act == kActEnd) {
+                if (at) *at = p;
+                return kStopEnd;
+            }
+            if (sz < 8) [[unlikely]] {
+                if (at) *at = p;
+                return kStopEnd;
+            }
+            if (act == kActStop) {
+                if (stop_op) *stop_op = op;
+                if (at) *at = p;
+                return kStopOp;
+            }
+            // kActDraw
+            uint64_t indirect = 0;
+            int32_t max_val = 0, stride_val = 0;
+            if (sz >= 40) [[likely]] {
+                std::memcpy(&indirect, p + 32, sizeof indirect);
+                if (indirect) {
+                    std::memcpy(&max_val, p + 20, sizeof max_val);
+                    std::memcpy(&stride_val, p + 24, sizeof stride_val);
+                }
+            } else {
+                struct {
+                    int32_t x, y, z, max, stride, kind;
+                    uint64_t indirect, count_addr;
+                } d{};
+                std::memcpy(&d, p + 8, sz - 8);
+                indirect = d.indirect;
+                max_val = d.max;
+                stride_val = d.stride;
+            }
+            if (indirect) {
+                const uint32_t n = (uint32_t)(max_val < 1 ? 1 : max_val > (int32_t)kMaxRecords ? kMaxRecords : max_val);
+                const uint64_t sb = slot_bytes(n);
+                if (out.size() >= most || bytes + sb > most_bytes) {
+                    if (at) *at = p;
+                    return kStopFull;
+                }
+                bytes += sb;
+                out.push_back({p, indirect, max_val, stride_val});
+            }
+            p += sz;
+            continue;
+        }
+        if (op == ops.end) {
+            if (at) *at = p;
+            return kStopEnd;
+        }
+        if (op == ops.barrier) {
+            if (at) *at = p;
+            return kStopBarrier;
+        }
+        if (sz < 8) {
+            if (at) *at = p;
+            return kStopEnd;
+        }
+        if (stop_op) *stop_op = op;
+        if (at) *at = p;
+        return kStopOp;
+    }
+    if (at) *at = p;
+    return kStopEnd;
 }
 
 /// The converted draws of the last batch, on the recording thread: taken by draw() in stream order

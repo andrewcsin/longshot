@@ -68,6 +68,8 @@ struct DrawArgs {
 
 /// A recording starts (its slot's descriptor pool and upload stream are reset); value: the timeline value it signals
 void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value);
+/// Teardown telemetry log for RX_VK_REPLAY_FAST=check (vk_replay.cpp -> vk_main.cpp mkwvk_close_asked)
+void replay_fast_close();
 /// Publish CPU writes from this slot's used streams before its commands reach the GPU.
 void draw_flush_recording(int slot);
 /// The recording's stream still holds [at, at + n) in the mapping at base (a reset starts used over)

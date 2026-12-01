@@ -387,6 +387,9 @@ WIRED = {
     # (read at each recording's start: when on, hot vkCmd* commands encode compact POD packets with exact-size ring reservation;
     # when off, the legacy closure encoder runs; the consumer decodes both packet kinds from the ring regardless)
     "RX_VK_RECORDER_FAST": "gpu/vk/vk_replay.cpp",
+    # (read at each recording's start in vk_replay.cpp begin_recording(): =0 baseline, =1 fast dispatch/scan/epoch resets;
+    # every recording runs one way whole and leaves identical GPU/NvnState results)
+    "RX_VK_REPLAY_FAST": "gpu/vk/vk_replay.cpp",
     # (read at each recording's start: when off, sampled texture descriptors resolve directly through handle_hits and
     # sampler_for; when on, per-thread 2-way memo skips duplicate lookups only within unchanged registration/destroy/sampler
     # generations)

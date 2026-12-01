@@ -55,6 +55,7 @@
 #include "flat_map.h"
 #include "settings/options.h"          // (opts.anisotropy: the Anisotropic filtering row; resolution_scale)
 #include "settings/settings.h"         // (settings_now().game_aa: the Anti-aliasing row)
+#include "replay_fast.h"
 #include "vk_program_hooks.h"   // (longshot: the mods' program hooks, gfx.programs)
 #include "upscaler_rows.h"    // (upscale_lod_bias: which upscalers draw the 3D smaller)
 #include "dlss_actor.h"
@@ -784,7 +785,8 @@ struct RecordingRes {
     uint64_t before = 0;           // (what the recording used of the streams before this one)
     uint32_t idle = 0;             // (recordings of the slot that stayed in the first stream)
     // (flat (flat_map.h): an unordered_map put a malloc into every c1 upload kept, and a free into the next recording's clear)
-    FlatMap<uintptr_t, std::pair<VkBuffer, uint64_t>> c1_at;   // (c1 of a stage, by the stage's address: uploaded once a recording)
+    replay_fast::EpochMap<uintptr_t, std::pair<VkBuffer, uint64_t>> c1_at;   // (c1 of a stage, by the stage's address: uploaded once a recording)
+    replay_fast::EpochMap<uintptr_t, std::pair<VkBuffer, uint64_t>> c1_at_check;   // (populated only in RX_VK_REPLAY_FAST=check)
     uint64_t ub_snap_epoch = 0;   // (this recording's number among all: its uniform copies in ub_snaps)
     VkBuffer sim_turf_readback = VK_NULL_HANDLE;
     VmaAllocation sim_turf_readback_mem = nullptr;
@@ -4866,10 +4868,13 @@ struct BankCache {
     uint64_t at = 0;
     VkBuffer buf = VK_NULL_HANDLE;   // (the stream it is in: a recording may have moved to a bigger one since)
     uint64_t bind_gen = ~0ull;   // (the bindings it was made for: the same and no new grid, the same bank)
+    uint64_t epoch = 0;          // (recording epoch for O(1) invalidation preserving bytes capacity)
     uint32_t grid[3]{};
     std::vector<uint8_t> bytes;
 };
 TLS_OBJECT(bank_cache, std::array<std::array<BankCache, kNvnStages>, 2>)   // [c0 or c2][NVN stage]: the last upload (draws in a row share most of it)
+TLS_OBJECT(bank_cache_check, std::array<std::array<BankCache, kNvnStages>, 2>)   // (populated only in RX_VK_REPLAY_FAST=check)
+thread_local uint64_t bank_cache_epoch = 1;
 // An indirect dispatch's grid as its program reads it from c0+0..0xc. dispatch() fills it from guest
 // memory as the recording saw it, but the game's foliage culling chains write the next pass's group counts on the GPU in the same
 // frame: the program read stale counts (its own work bounds) and culled plants or kept last frame's. grid_patch_want: c0 gets an
@@ -5126,22 +5131,36 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         FINE_SCOPE(FT_BANK);
         FINE_N(FC_BANK_CALLS, 1);
         const uint32_t n = std::clamp<uint32_t>((used + 15) & ~15u, 16, 0xA00);
-        BankCache& c = bank_cache()[index == 2][std::clamp(st.nvn_stage, 0, kNvnStages - 1)];
+        const int rf_mode = replay_fast::mode();
+        const int bank_stage = std::clamp(st.nvn_stage, 0, kNvnStages - 1);
+        BankCache& c = bank_cache()[index == 2][bank_stage];
+        BankCache* cc = rf_mode == 2 ? &bank_cache_check()[index == 2][bank_stage] : nullptr;
         if (index == 0 && st.nvn_stage == 5 && grid_patch_want) {   // an upload of its own, patched on the GPU
             const uint64_t at = stream_alloc(n, align);
             if (at == UINT64_MAX) return bi;
             driver_bank_fill(s, 0, 5, cur->mapped + at, n);
             grid_patch_at = at, grid_patch_buf = cur->stream;
             c.at = UINT64_MAX;   // (not shared: its first words change on the GPU)
+            if (cc) cc->at = UINT64_MAX;
             return {cur->stream, at, n};
         }
         const bool grid_same = st.nvn_stage != 5 || !std::memcmp(c.grid, s.grid, sizeof c.grid);
         static const bool no_bank_cache = desc_reuse_level() == 0;   // (RX_VK_DESC_REUSE=never: filled every time)
         // (longshot) a graphics stage's c2 is made from its textures, samplers and images, its c0 from its storage buffers: it stands while
         // those do, whatever else was bound (a uniform buffer for each draw))
-        const int bank_stage = std::clamp(st.nvn_stage, 0, kNvnStages - 1);
         const uint64_t gen = bank_stage > 4 ? s.bind_gen : index == 2 ? s.tex_gen[bank_stage] : s.ssbo_gen[bank_stage];
-        if (!no_bank_cache && c.at != UINT64_MAX && c.bind_gen == gen && grid_same && c.size >= n) {
+        const bool valid = (rf_mode == 0 || c.epoch == bank_cache_epoch) && c.at != UINT64_MAX;
+        const bool gen_hit = !no_bank_cache && valid && c.bind_gen == gen && grid_same && c.size >= n;
+        if (cc) {
+            const bool cc_grid_same = st.nvn_stage != 5 || !std::memcmp(cc->grid, s.grid, sizeof cc->grid);
+            const bool chk_gen_hit = !no_bank_cache && cc->at != UINT64_MAX && cc->bind_gen == gen && cc_grid_same && cc->size >= n;
+            const bool ok = gen_hit == chk_gen_hit && (!gen_hit || (c.buf == cc->buf && c.at == cc->at));
+            replay_fast::record_check(ok);
+            if (!ok && replay_fast::g_mismatches.load(std::memory_order_relaxed) <= 20)
+                logf("vk: [replay_fast] bank_cache gen hit mismatch c%u stage %d (fast=%d chk=%d)", index, bank_stage,
+                     (int)gen_hit, (int)chk_gen_hit);
+        }
+        if (gen_hit) {
             FINE_N(FC_BANK_GEN, 1);
             return {c.buf, c.at, n};
         }
@@ -5159,10 +5178,21 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
                     logf("vk: bank c%u stage %d word %#x: fill %#x, word path %#x", index, st.nvn_stage, off,
                          *(const uint32_t*)(tmp.data() + off), w);
             }
-        if (c.at != UINT64_MAX && c.size >= n && c.bytes.size() >= n && !std::memcmp(c.bytes.data(), tmp.data(), n) &&
-            c.prog != nullptr) {
+        const bool same_hit = valid && c.size >= n && c.bytes.size() >= n && !std::memcmp(c.bytes.data(), tmp.data(), n) &&
+                              c.prog != nullptr;
+        if (cc) {
+            const bool chk_same_hit = cc->at != UINT64_MAX && cc->size >= n && cc->bytes.size() >= n &&
+                                      !std::memcmp(cc->bytes.data(), tmp.data(), n) && cc->prog != nullptr;
+            const bool ok = same_hit == chk_same_hit && (!same_hit || (c.buf == cc->buf && c.at == cc->at));
+            replay_fast::record_check(ok);
+            if (!ok && replay_fast::g_mismatches.load(std::memory_order_relaxed) <= 20)
+                logf("vk: [replay_fast] bank_cache same hit mismatch c%u stage %d (fast=%d chk=%d)", index, bank_stage,
+                     (int)same_hit, (int)chk_same_hit);
+        }
+        if (same_hit) {
             c.bind_gen = gen;
             std::memcpy(c.grid, s.grid, sizeof c.grid);
+            if (cc) cc->bind_gen = gen, std::memcpy(cc->grid, s.grid, sizeof cc->grid);
             FINE_N(FC_BANK_SAME, 1);
             return {c.buf, c.at, n};
         }
@@ -5173,7 +5203,20 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         std::memcpy(cur->mapped + at, tmp.data(), n);
         c.bind_gen = gen;
         std::memcpy(c.grid, s.grid, sizeof c.grid);
-        c.prog = (const Program*)1, c.at = at, c.buf = cur->stream, c.size = n, c.bytes = tmp;
+        c.prog = (const Program*)1, c.at = at, c.buf = cur->stream, c.size = n;
+        if (rf_mode != 0) {
+            c.epoch = bank_cache_epoch;
+            c.bytes.resize(n);
+            std::memcpy(c.bytes.data(), tmp.data(), n);
+        } else {
+            c.epoch = 0;
+            c.bytes = tmp;
+        }
+        if (cc) {
+            cc->bind_gen = gen;
+            std::memcpy(cc->grid, s.grid, sizeof cc->grid);
+            cc->prog = (const Program*)1, cc->at = at, cc->buf = cur->stream, cc->size = n, cc->bytes = tmp;
+        }
         return {cur->stream, at, n};
     }
     if (index == 1) {
@@ -5182,12 +5225,21 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         const uintptr_t key = (uintptr_t)&st;
         auto it = cur->c1_at.find(key);
         const uint64_t n = std::max<uint64_t>((st.c1.size() + 15) & ~15ull, 16);
+        if (replay_fast::checking()) {
+            auto cit = cur->c1_at_check.find(key);
+            const bool eq = (it != cur->c1_at.end()) == (cit != cur->c1_at_check.end()) &&
+                            (it == cur->c1_at.end() || it->second == cit->second);
+            replay_fast::record_check(eq);
+            if (!eq && replay_fast::g_mismatches.load(std::memory_order_relaxed) <= 20)
+                logf("vk: [replay_fast] c1_at lookup mismatch for key=%#llx", (unsigned long long)key);
+        }
         if (it != cur->c1_at.end()) return {it->second.first, it->second.second, n};
         const uint64_t at = stream_alloc(n, align);
         if (at == UINT64_MAX) return bi;
         std::memset(cur->mapped + at, 0, n);
         std::memcpy(cur->mapped + at, st.c1.data(), st.c1.size());
         cur->c1_at[key] = {cur->stream, at};
+        if (replay_fast::checking()) cur->c1_at_check[key] = {cur->stream, at};
         return {cur->stream, at, n};
     }
     if (index >= 3 && index < 3 + 16) {
@@ -7243,6 +7295,17 @@ struct Pass {
     uint16_t sampled_targets = 0;          // (colour i bit i, depth bit 8: targets earlier draws sampled)
     uint16_t written = 0;                  // (its targets written so far: colour i bit i, depth bit 8)
     uint64_t rt_serial = ~0ull;
+    void reset() {
+        const size_t cap = sampled.capacity();
+        sampled.clear();
+        if (cap == 0) {
+            *this = Pass{};
+            return;
+        }
+        std::vector<const Texture*> kept = std::move(sampled);
+        *this = Pass{};
+        sampled = std::move(kept);
+    }
 };
 TLS_OBJECT(pass, Pass)
 /// (vk_replay.cpp maybe_split) whether this thread's command buffer is inside a render pass: a part that ends with none open
@@ -8484,12 +8547,22 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
              c1_peak.load(std::memory_order_relaxed), (unsigned long long)pools_extra.load(std::memory_order_relaxed),
              (unsigned long long)pools_grown.load(std::memory_order_relaxed), sets_peak.load(), descs_peak[0].load(), descs_peak[1].load(), descs_peak[2].load(), descs_peak[3].load(),
              descs_peak[4].load(), descs_peak[5].load());
+    const int rf_mode = replay_fast::mode();
     r.used = 0, r.before = 0;
-    r.c1_at.reset();   // (its array kept: emptied at every recording's start, it fills again to about the same size)
+    if (rf_mode == 0) {
+        r.c1_at.reset();
+    } else {
+        r.c1_at.reset_epoch();   // (O(1) epoch invalidation: capacity kept with zero slot walk or heap free)
+        if (rf_mode == 2) {
+            r.c1_at_check.reset();
+            replay_fast::record_check(r.c1_at.size() == 0);
+        }
+    }
     static std::atomic<uint64_t> ub_snap_epochs{0};   // (every recording a number of its own: ub_snap_slot gives out only its copies)
     r.ub_snap_epoch = ++ub_snap_epochs;   // (the uniform copies of the slot's last recording are no longer given out)
     cur = &r;
-    pass() = Pass{};
+    if (rf_mode != 0) pass().reset();
+    else pass() = Pass{};
     work_since_barrier = false;
     bound().reset();
     descriptors_disturbed();
@@ -8499,8 +8572,28 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
         targets_serial = ~0ull;
         if (handle_hits().size() > 65536) handle_hits().clear();
     }
-    for (auto& row : bank_cache())
-        for (BankCache& c : row) c = BankCache{}, c.at = UINT64_MAX;
+    if (rf_mode == 0) {
+        for (auto& row : bank_cache())
+            for (BankCache& c : row) c = BankCache{}, c.at = UINT64_MAX;
+    } else {
+        if (++bank_cache_epoch == 0) {
+            for (auto& row : bank_cache())
+                for (BankCache& c : row) c.epoch = 0, c.at = UINT64_MAX;
+            bank_cache_epoch = 1;
+        }
+        if (rf_mode == 2) {
+            for (auto& row : bank_cache_check())
+                for (BankCache& c : row) c = BankCache{}, c.at = UINT64_MAX;
+            for (const auto& row : bank_cache())
+                for (const BankCache& c : row) {
+                    const bool stale_invalid = c.epoch != bank_cache_epoch || c.at == UINT64_MAX;
+                    replay_fast::record_check(stale_invalid);
+                    if (!stale_invalid && replay_fast::g_mismatches.load(std::memory_order_relaxed) <= 20)
+                        logf("vk: [replay_fast] bank_cache epoch not invalidated (epoch=%llu cur=%llu)",
+                             (unsigned long long)c.epoch, (unsigned long long)bank_cache_epoch);
+                }
+        }
+    }
     if (!zero_buffer) {
         void* mapped = nullptr;
         create_buffer(65536, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |

@@ -44,6 +44,7 @@
 #include "vk_antilag.h"
 #include "vk_draw.h"
 #include "mesh_conv.h"   // (RX_VK_MESH_CONV=2: the indirect mesh draws after a barrier of the game's, scanned there)
+#include "replay_fast.h"
 #include "vk_dump.h"
 #include "vk_paths.h"   // (log_path: the frame trace in the game folder's logs/)
 #include "vk_gprof.h"
@@ -1128,8 +1129,18 @@ void occ_take(NvnState& s, DrawArgs& da) {
     if (occ_host) occ_part_lo = std::min(occ_part_lo, q), occ_part_hi = std::max(occ_part_hi, q + 1);
 }
 
+thread_local bool mesh_batch_maybe_live = false;
+
 /// The next recording slot, begun, for the submission that will signal value
 Recording& begin_recording(uint64_t value) {
+    static const int rf_env = replay_fast::parse_env(getenv("RX_VK_REPLAY_FAST"));
+    // (HOS_AB=RX_VK_REPLAY_FAST=<v>: latched per recording so each recording runs one way whole)
+    const int rf_mode = std::clamp(host && host->ab_value ? host->ab_value("RX_VK_REPLAY_FAST", rf_env) : rf_env, 0, 2);
+    replay_fast::begin_recording(rf_mode, [](uint64_t checks, uint64_t mismatches) {
+        logf("vk: [replay_fast] checks=%llu mismatches=%llu", (unsigned long long)checks,
+             (unsigned long long)mismatches);
+    });
+    mesh_batch_maybe_live = false;
     occ_collect();
     Recording& r = recordings[recording_index];
     recording_index = (recording_index + 1) % kRecordings;
@@ -1991,7 +2002,14 @@ thread_local const uint8_t* mesh_rescan_at = nullptr;   // (the op the last scan
 /// game's)
 void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_t* end, bool after_op = false) {
     mesh_rescan_at = nullptr;
-    if (!mesh_conv_batching()) return mesh_conv_batch(cmd, nullptr, 0);
+    const int rf_mode = replay_fast::mode();
+    if (!mesh_conv_batching()) {
+        if (rf_mode == 0 || mesh_batch_maybe_live) {
+            mesh_conv_batch(cmd, nullptr, 0);
+            mesh_batch_maybe_live = false;
+        }
+        return;
+    }
     // (records no GPU write to buffer memory in stream order: state, binds, draws (one whose program writes memory drops the
     // batch as it is drawn: vk_draw.cpp), attachment clears (images), uniform updates (kept in the replay's list, written to
     // memory at the recording's end), counters' resets, render conditions (read on the CPU))
@@ -2008,17 +2026,38 @@ void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_
     static constexpr mesh_conv::Ops ops =
         mesh_conv::make_ops(NOP_END, NOP_BARRIER, NOP_DRAW_MESH, pass_ops, sizeof pass_ops / sizeof pass_ops[0]);
     thread_local std::vector<mesh_conv::Item> items;
+    thread_local std::vector<mesh_conv::Item> check_items;
     thread_local uint32_t cut_by = 0;   // (the op the scan before this one ended at, for the log)
     uint32_t stop_op = 0;
     const uint8_t* at = nullptr;
     // (at most 1 MB of slots and 256 draws a batch: a quarter of the ring, so the batch never comes round onto itself)
-    const mesh_conv::Stop why = mesh_conv::scan(ops, next, end, items, 1ull << 20, 256, &stop_op, &at);
+    const mesh_conv::Stop why =
+        rf_mode == 0 ? mesh_conv::scan_baseline(ops, next, end, items, 1ull << 20, 256, &stop_op, &at)
+                     : mesh_conv::scan(ops, next, end, items, 1ull << 20, 256, &stop_op, &at);
+    if (rf_mode == 2) {
+        uint32_t b_stop_op = 0;
+        const uint8_t* b_at = nullptr;
+        const mesh_conv::Stop b_why =
+            mesh_conv::scan_baseline(ops, next, end, check_items, 1ull << 20, 256, &b_stop_op, &b_at);
+        bool eq = why == b_why && at == b_at && (why != mesh_conv::kStopOp || stop_op == b_stop_op) &&
+                  items.size() == check_items.size();
+        for (size_t i = 0; eq && i < items.size(); i++) {
+            eq = items[i].op == check_items[i].op && items[i].indirect == check_items[i].indirect &&
+                 items[i].max == check_items[i].max && items[i].stride == check_items[i].stride;
+        }
+        replay_fast::record_check(eq);
+        if (!eq && replay_fast::g_mismatches.load(std::memory_order_relaxed) <= 20)
+            logf("vk: [replay_fast] mesh_conv::scan mismatch why=(%d,%d) items=(%zu,%zu)", (int)why, (int)b_why,
+                 items.size(), check_items.size());
+    }
     st_mc_stops[why].fetch_add(1, std::memory_order_relaxed);
     if (after_op && !items.empty()) st_mc_stop_ops[cut_by & 63].fetch_add((int64_t)items.size(), std::memory_order_relaxed);
     // (an op that may write memory ended it: scanned again once the op is recorded, from the op after it. Each op of the
     // stretch is walked once, however many such ops it has: the occlusion pass's counter reports, ~200 a frame)
     if (why == mesh_conv::kStopOp) mesh_rescan_at = at, cut_by = stop_op;
+    if (rf_mode != 0 && items.empty() && !mesh_batch_maybe_live) return;
     mesh_conv_batch(cmd, items.data(), items.size());
+    mesh_batch_maybe_live = !items.empty();
 }
 
 /// A draw or a dispatch: what a part is a count of (maybe_split)
@@ -2029,19 +2068,33 @@ bool op_is_work(uint32_t op) {
 
 void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActorSnapshot& turf_actor,
             const uint8_t* end = nullptr) {
+    const int rf_mode = replay_fast::mode();
     // (RX_VK_LOG_RB_WRITERS, RX_VK_READBACK_EARLY: each op said, as the writer of what it writes)
     static const bool rb_writers = rb_writers_on(), early = readback_early_on(), note_ops = rb_writers || early;
+    static const bool log_deferred = env_on("RX_VK_LOG_DEFERRED");
+    static const bool log_mesh_binds = env_on("RX_VK_LOG_MESH_BINDS");
+    const bool cold_flags = note_ops || dump_on() || log_deferred || log_mesh_binds;
     for (;;) {
         if (p == end) return;
         nvn_op_hdr h;
         std::memcpy(&h, p, sizeof h);
-        if (note_ops) memory_writer_note(h.op, 0);
+        if (rf_mode != 0 && h.op != NOP_END && h.size >= sizeof h) {
+            const uint8_t* next_p = p + h.size;
+            if (next_p != end) replay_fast::prefetch_op(next_p);
+        }
+        if (rf_mode == 0) {
+            if (note_ops) memory_writer_note(h.op, 0);
+        } else if (cold_flags) [[unlikely]] {
+            if (note_ops) memory_writer_note(h.op, 0);
+        }
         bool split_after = false;   // (RX_VK_READBACK_EARLY: an update of uniforms the CPU reads back: its part ends after it)
+        bool did_work = false;
         const uint8_t* a = p + 8;
         const uint32_t avail = h.size - 8;
         // (the part's end maybe_split asked for: here, right before a draw with a vertex stage that will be recorded, so that
         // the next part begins with it and not with a mesh draw or a dispatch)
-        if (part_end_wanted && (h.op == NOP_DRAW || h.op == NOP_DRAW_IDX || h.op == NOP_DRAW_INDIRECT) &&
+        if (rf_mode == 0 && part_end_wanted &&
+            (h.op == NOP_DRAW || h.op == NOP_DRAW_IDX || h.op == NOP_DRAW_INDIRECT) &&
             s.render_enabled && !s.raster_discard)
             split_part(cmd);
         switch (h.op) {
@@ -2243,6 +2296,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         // ---- state ----
         case NOP_SET_RT: s.rt = payload<nvn_p_set_rt>(a, avail), s.rt_serial++; break;
         case NOP_VIEWPORTS: {
+            if (rf_mode != 0 && replay_fast::apply_viewports_fast(s.viewport, a, avail)) break;
             const auto v = payload<nvn_p_viewports>(a, avail);
             for (int i = 0; i < v.n && v.first + i < 16; i++) std::memcpy(s.viewport[v.first + i], v.v[i], 16);
             break;
@@ -2261,9 +2315,15 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             const auto b = payload<nvn_p_bind_program>(a, avail);
             // (the same program bound again: its descriptors already stand)
             const bool same = b.prog && s.has_prog ? std::memcmp(&s.prog, b.prog, sizeof s.prog) == 0 : !b.prog && !s.has_prog;
-            if (!same) s.bind_gen++;
-            if (b.prog) s.prog = *b.prog;
-            s.has_prog = b.prog != nullptr && b.prog->nstage > 0;
+            if (rf_mode == 0) {
+                if (!same) s.bind_gen++;
+                if (b.prog) s.prog = *b.prog;
+                s.has_prog = b.prog != nullptr && b.prog->nstage > 0;
+            } else if (!same) {
+                s.bind_gen++;
+                if (b.prog) s.prog = *b.prog;
+                s.has_prog = b.prog != nullptr && b.prog->nstage > 0;
+            }
             break;
         }
         case NOP_BIND_STATE: {
@@ -2285,6 +2345,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             break;
         }
         case NOP_BIND_VATTR: {
+            if (rf_mode != 0 && replay_fast::apply_bind_vattr_fast(s.vattr, s.nvattr, a, avail)) break;
             const auto v = payload<nvn_p_bind_vattr>(a, avail);
             std::memset(s.vattr, 0, sizeof s.vattr);
             for (int i = 0; i < v.n && i < 16; i++) s.vattr[i] = v.st[i];
@@ -2292,25 +2353,67 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             break;
         }
         case NOP_BIND_VSTREAM: {
+            if (rf_mode != 0 && replay_fast::apply_bind_vstream_fast(s.vstream, a, avail)) break;
             const auto v = payload<nvn_p_bind_vstream>(a, avail);
             for (int i = 0; i < v.n && i < 16; i++) s.vstream[i] = v.st[i];
             break;
         }
         case NOP_BIND_VBUF: {
+            if (rf_mode != 0 && replay_fast::apply_bind_vbuf_fast(s.vbuf, a, avail)) break;
             const auto v = payload<nvn_p_bind_vbuf>(a, avail);
             for (int i = 0; i < v.n && v.first + i < 16; i++) s.vbuf[v.first + i] = v.r[i];
             break;
         }
         case NOP_BIND_BUFS: {
+            static_assert(offsetof(nvn_p_bind_bufs, r) == 24);
+            static_assert(sizeof(NVNbufferRange) == 16);
+            static_assert(offsetof(NVNbufferRange, address) == 0 && offsetof(NVNbufferRange, size) == 8);
+            if (rf_mode != 0 && !cold_flags && avail >= 24) {
+                replay_fast::BindBufsHdr bh;
+                std::memcpy(&bh, a, sizeof bh);
+                const int cnt = bh.n < 0 ? 0 : bh.n > 16 ? 16 : bh.n;
+                if (avail >= 24 + (size_t)cnt * 16) {
+                    if ((unsigned)bh.stage >= (unsigned)kNvnStages) break;
+                    nvn_p_bind_buf chk_row[16]{};
+                    uint64_t chk_bind_gen = 0, chk_stage_gen = 0;
+                    if (rf_mode == 2) {
+                        std::memcpy(chk_row, (bh.ssbo ? s.ssbo : s.ubo)[bh.stage], sizeof chk_row);
+                        chk_bind_gen = s.bind_gen;
+                        chk_stage_gen = bh.ssbo ? s.ssbo_gen[bh.stage] : ubo_gen_for(s)[bh.stage];
+                        const auto b = payload<nvn_p_bind_bufs>(a, avail);
+                        for (int i = 0; i < b.n && i < 16; i++) {
+                            const int index = b.first + i;
+                            if (index < 0 || index >= 16) continue;
+                            nvn_p_bind_buf& u = chk_row[index];
+                            if (!buf_unchanged(u.stage, u.index, u.addr, u.size, b.stage, index, b.r[i].address, b.r[i].size)) {
+                                chk_bind_gen++;
+                                chk_stage_gen = chk_bind_gen;
+                            }
+                            u.stage = b.stage, u.index = index, u.addr = b.r[i].address, u.size = b.r[i].size;
+                        }
+                    }
+                    replay_fast::apply_bind_bufs_fast(s.ubo, s.ssbo, ubo_gen_for(s), s.ssbo_gen, s.bind_gen, kNvnStages,
+                                                       a, avail);
+                    if (rf_mode == 2) {
+                        const uint64_t got_stage_gen = bh.ssbo ? s.ssbo_gen[bh.stage] : ubo_gen_for(s)[bh.stage];
+                        const bool eq = chk_bind_gen == s.bind_gen && chk_stage_gen == got_stage_gen &&
+                                        std::memcmp(chk_row, (bh.ssbo ? s.ssbo : s.ubo)[bh.stage], sizeof chk_row) == 0;
+                        replay_fast::record_check(eq);
+                        if (!eq && replay_fast::g_mismatches.load(std::memory_order_relaxed) <= 20)
+                            logf("vk: [replay_fast] NOP_BIND_BUFS mismatch stage=%d first=%d n=%d", bh.stage, bh.first, bh.n);
+                    }
+                    break;
+                }
+            }
             auto b = payload<nvn_p_bind_bufs>(a, avail);
             // (deferred binds: the ranges as the game's array held them at the submit, which the host copied into
             // the recording then (nvn_native.c resolve_deferred). Read again here, at the replay, the array was
             // often the next frame's already (MKW refills it as soon as the submit returns): the terrain patches
             // took other patches' placements (holes in the far terrain, the minimap's triangles).)
-            {   // (EvilOOT, RX_VK_LOG_DEFERRED=1: compute's deferred binds, as at the submit and as the array holds them now)
-                static const bool on = env_on("RX_VK_LOG_DEFERRED");
+            if (log_deferred && b.src && b.stage == 5) {
+                // (EvilOOT, RX_VK_LOG_DEFERRED=1: compute's deferred binds, as at the submit and as the array holds them now)
                 static std::atomic<int> told{0};
-                if (on && b.src && b.stage == 5 && told < 400) {
+                if (told < 400) {
                     NVNbufferRange now[16]{};
                     const int n = std::clamp(b.n, 0, 16);
                     host->gpu_read(b.src, now, (uint64_t)n * sizeof(NVNbufferRange));
@@ -2324,10 +2427,9 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             for (int i = 0; i < b.n && i < 16; i++) {
                 const int index = b.first + i;
                 if (b.stage < 0 || b.stage >= kNvnStages || index < 0 || index >= 16) continue;
-                {
-                    static const bool on = env_on("RX_VK_LOG_MESH_BINDS");
+                if (log_mesh_binds && b.stage >= 6 && b.r[i].size != 0x100) {
                     static std::atomic<int> told{0};
-                    if (on && b.stage >= 6 && b.r[i].size != 0x100 && told++ < 300)
+                    if (told++ < 300)
                         logf("vk: bind (many) %s stage %d index %d addr %#llx size %#llx", b.ssbo ? "ssbo" : "ubo", b.stage, index,
                              (unsigned long long)b.r[i].address, (unsigned long long)b.r[i].size);
                 }
@@ -2344,25 +2446,76 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         case NOP_BIND_UBO: case NOP_BIND_SSBO: {
             const auto b = payload<nvn_p_bind_buf>(a, avail);
             if (b.stage >= kNvnStages) log_stage_bind(h.op, b.stage);
-            {   // (longshot) RX_VK_LOG_MESH_BINDS=1: what the game binds to the task and mesh stages, 80 lines
-                static const bool on = env_on("RX_VK_LOG_MESH_BINDS");
+            if (cold_flags && log_mesh_binds) [[unlikely]] {
+                // (longshot) RX_VK_LOG_MESH_BINDS=1: what the game binds to the task and mesh stages, 80 lines
                 static std::atomic<int> told{0};
-                if (on && b.stage >= 6 && b.size != 0x100 && told++ < 300)
+                if (b.stage >= 6 && b.size != 0x100 && told++ < 300)
                     logf("vk: bind %s stage %d index %d addr %#llx size %#llx", h.op == NOP_BIND_UBO ? "ubo" : "ssbo", b.stage, b.index,
                          (unsigned long long)b.addr, (unsigned long long)b.size);
             }
-            if (b.stage >= 0 && b.stage < kNvnStages && b.index >= 0 && b.index < 16) {
+            if ((unsigned)b.stage < (unsigned)kNvnStages && (unsigned)b.index < 16u) {
                 nvn_p_bind_buf& u = (h.op == NOP_BIND_UBO ? s.ubo : s.ssbo)[b.stage][b.index];
-                if (!buf_unchanged(u.stage, u.index, u.addr, u.size, b.stage, b.index, b.addr, b.size)) {
+                const bool unchanged = rf_mode == 0
+                                           ? buf_unchanged(u.stage, u.index, u.addr, u.size, b.stage, b.index, b.addr, b.size)
+                                           : replay_fast::buf_unchanged(u.stage, u.index, u.addr, u.size, b.stage, b.index, b.addr, b.size);
+                if (rf_mode == 2) {
+                    const bool bu = buf_unchanged(u.stage, u.index, u.addr, u.size, b.stage, b.index, b.addr, b.size);
+                    replay_fast::record_check(unchanged == bu);
+                    if (unchanged != bu && replay_fast::g_mismatches.load(std::memory_order_relaxed) <= 20)
+                        logf("vk: [replay_fast] buf_unchanged mismatch stage=%d index=%d", b.stage, b.index);
+                }
+                if (!unchanged) {
                     s.bind_gen++;
                     if (h.op == NOP_BIND_SSBO) s.ssbo_gen[b.stage] = s.bind_gen;
                     else ubo_gen_for(s)[b.stage] = s.bind_gen;
+                    u = b;
+                } else if (rf_mode == 0) {
+                    u = b;
                 }
-                u = b;
             }
             break;
         }
         case NOP_BIND_TEX: case NOP_BIND_SAMP: case NOP_BIND_IMG: {
+            static_assert(offsetof(nvn_p_bind_handles, h) == 24);
+            if (rf_mode != 0 && avail >= 24) {
+                replay_fast::BindHandlesHdr bh;
+                std::memcpy(&bh, a, sizeof bh);
+                if (bh.stage >= kNvnStages) log_stage_bind(h.op, bh.stage);
+                if (bh.stage < 0 || bh.stage >= kNvnStages || bh.first < 0) break;
+                const int kind = h.op == NOP_BIND_TEX ? 0 : h.op == NOP_BIND_SAMP ? 1 : 2;
+                uint64_t* to = kind == 0 ? s.tex[bh.stage] : kind == 1 ? s.samp[bh.stage] : s.img[bh.stage];
+                const int lim = kind == 2 ? 32 : 128;
+                const int n = bh.first < lim && bh.n > 0 ? std::min(bh.n, lim - bh.first) : 0;
+                if (bh.n <= 32 && avail >= 24 + (size_t)n * 8) {
+                    uint64_t chk_to[128]{};
+                    uint64_t chk_bind_gen = 0, chk_tex_gen = 0;
+                    if (rf_mode == 2) {
+                        std::memcpy(chk_to, to, (size_t)lim * 8);
+                        chk_bind_gen = s.bind_gen, chk_tex_gen = s.tex_gen[bh.stage];
+                        nvn_p_bind_handles b;
+                        std::memset(&b, 0, sizeof b);
+                        std::memcpy(&b, a, std::min<size_t>(sizeof b, avail));
+                        int bn = 0;
+                        while (bn < b.n && b.first + bn < lim) bn++;
+                        if (!handles_unchanged(chk_to + b.first, b.h, bn)) {
+                            chk_bind_gen++;
+                            chk_tex_gen = chk_bind_gen;
+                        }
+                        for (int k = 0; k < bn; k++) chk_to[b.first + k] = b.h[k];
+                    }
+                    replay_fast::apply_bind_handles_fast(s.tex, s.samp, s.img, s.tex_gen, s.bind_gen, kNvnStages, kind,
+                                                          a, avail);
+                    if (rf_mode == 2) {
+                        const bool eq = chk_bind_gen == s.bind_gen && chk_tex_gen == s.tex_gen[bh.stage] &&
+                                        std::memcmp(chk_to, to, (size_t)lim * 8) == 0;
+                        replay_fast::record_check(eq);
+                        if (!eq && replay_fast::g_mismatches.load(std::memory_order_relaxed) <= 20)
+                            logf("vk: [replay_fast] NOP_BIND_HANDLES mismatch op=%u stage=%d first=%d n=%d", h.op, bh.stage,
+                                 bh.first, bh.n);
+                    }
+                    break;
+                }
+            }
             nvn_p_bind_handles b;
             std::memset(&b, 0, sizeof b);
             std::memcpy(&b, a, std::min<size_t>(sizeof b, h.size - 8));
@@ -2469,6 +2622,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             }
             break;
         case NOP_DRAW: {
+            if (rf_mode != 0 && part_end_wanted && s.render_enabled && !s.raster_discard) split_part(cmd);
             const auto d = payload<nvn_p_draw>(a, avail);
             DrawArgs da;
             occ_take(s, da);   // (longshot: RX_VK_OCC_QUERIES)
@@ -2478,9 +2632,11 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
                 draw(cmd, s, da);
             }
             s.samples_passed += 16;
+            did_work = true;
             break;
         }
         case NOP_DRAW_IDX: {
+            if (rf_mode != 0 && part_end_wanted && s.render_enabled && !s.raster_discard) split_part(cmd);
             const auto d = payload<nvn_p_draw_idx>(a, avail);
             DrawArgs da;
             occ_take(s, da);   // (longshot: RX_VK_OCC_QUERIES)
@@ -2491,9 +2647,11 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
                 draw(cmd, s, da);
             }
             s.samples_passed += 16;
+            did_work = true;
             break;
         }
         case NOP_DRAW_INDIRECT: {
+            if (rf_mode != 0 && part_end_wanted && s.render_enabled && !s.raster_discard) split_part(cmd);
             const auto d = payload<nvn_p_draw_indirect>(a, avail);
             DrawArgs da;
             occ_take(s, da);   // (longshot: RX_VK_OCC_QUERIES)
@@ -2504,6 +2662,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
                 draw(cmd, s, da);
             }
             s.samples_passed += 16;
+            did_work = true;
             break;
         }
         case NOP_DRAW_MESH: {
@@ -2525,6 +2684,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
                 draw(cmd, s, da);
             }
             s.samples_passed += 16;
+            did_work = true;
             break;
         }
         case NOP_DISPATCH: {
@@ -2533,6 +2693,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
                 skip_tail_before_dispatch(cmd, s);
                 dispatch(cmd, s, (uint32_t)d.x, (uint32_t)d.y, (uint32_t)d.z, 0, turf_actor);
             }
+            did_work = true;
             break;
         }
         case NOP_DISPATCH_INDIRECT: {
@@ -2541,18 +2702,19 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
                 skip_tail_before_dispatch(cmd, s);
                 dispatch(cmd, s, 1, 1, 1, d.addr, turf_actor);
             }
+            did_work = true;
             break;
         }
         default: break;
         }
-        if (op_is_work(h.op)) {
-            if (rb_writers) memory_count_work();
+        if (rf_mode == 0 ? op_is_work(h.op) : did_work) {
+            if (rf_mode == 0 ? rb_writers : (cold_flags && rb_writers)) memory_count_work();
             maybe_split(cmd);
         }
         // (RX_VK_READBACK_EARLY: this op wrote a page the CPU reads back and has waited for: its part ends here, so the read
         // waits for the GPU's work up to its writer, not for the draws a part runs on to. At least early_gap draws into
         // a part: writers in a row (four dispatches within ten draws) end one part, not four, each end a submit and barriers)
-        if (early) {
+        if (rf_mode == 0 ? early : (cold_flags && early)) [[unlikely]] {
             // (readback_early_gap, RX_VK_READBACK_EARLY_GAP: 0 Auto, else n + 1)
             static const int64_t early_gap = settings_start().readback_early_gap > 0 ? settings_start().readback_early_gap - 1 : 16;
             if (split_after || memory_split_wanted()) early_split_pending = true;
@@ -7769,6 +7931,14 @@ static void acquire_ahead(VkSwapchainKHR sc, uint64_t generation) {
 
 /// (vk_internal.h) RX_VK_PRESENT_PROBE's file written out and closed, at the window's close (mkwvk_close_asked)
 void present_probe_close() { probe_close(); }
+
+/// (vk_draw.h) RX_VK_REPLAY_FAST=check: parity telemetry summary on close (mkwvk_close_asked)
+void replay_fast_close() {
+    replay_fast::teardown_log([](uint64_t checks, uint64_t mismatches) {
+        logf("vk: [replay_fast] checks=%llu mismatches=%llu (close)", (unsigned long long)checks,
+             (unsigned long long)mismatches);
+    });
+}
 
 bool present_probe_has_resources() { return probe.pool || probe.cmd_pool; }
 

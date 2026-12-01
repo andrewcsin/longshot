@@ -356,7 +356,8 @@ fn open_in(
     link_ok: bool,
 ) -> Result<(OwnedHandle, usize), u32> {
     // (the check after the open reads the handle's attributes, which Windows refuses a handle without the right: a
-    // write-only open or a folder made would fail closed as a link; the game is given only what it asked, `give`)
+    // write-only open or a folder made would fail closed as a link; the game is given what it asked, `give`, with the
+    // attributes' read CreateFileW's own handle carries)
     let access = access | FILE_READ_ATTRIBUTES;
     let (h, info) = if windows::under(r.path, norm) && !r.access.is_file() {
         if disp != FILE_OPEN && disp != FILE_OPEN_IF {
@@ -533,7 +534,10 @@ impl Service {
                     Ok(o) => o,
                     Err(e) => return failed(e),
                 };
-                let mut give_access = d.access;
+                // (CreateFileW gives its handle FILE_READ_ATTRIBUTES and SYNCHRONIZE beside what was asked: Rust's
+                // std::fs::metadata opens with access 0 and reads the attributes by the handle. A STAT tells them of
+                // any path the rules let the game open, so the handle reads nothing more)
+                let mut give_access = d.access | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
                 if is_dir(&h) {
                     give_access &= DIR_SET | if root.access == Access::Write { ACCESS_DELETE } else { 0 };
                 }

@@ -100,10 +100,10 @@ int main() {
         CHECK(step_by(0, +1, true, false) == 1 && step_by(1, +1, true, false) == 2 && step_by(2, +1, true, false) == 0,
               "DLSS only forward");
         CHECK(step_by(0, -1, true, false) == 2, "DLSS only backward wrap");
-        // FSR 4 only (no DLSS): 0 -> 1 -> 3 -> 0 (skips duplicate 2)
-        CHECK(step_by(0, +1, false, true) == 1 && step_by(1, +1, false, true) == 3 && step_by(3, +1, false, true) == 0,
+        // FSR 4 only (no DLSS): 0 (FSR 4 FG) -> 1 (Built-in) -> 2 (FSR 3.1) -> 0 (mirrors DLSS-only on NVIDIA)
+        CHECK(step_by(0, +1, false, true) == 1 && step_by(1, +1, false, true) == 2 && step_by(2, +1, false, true) == 0,
               "FSR 4 only forward");
-        CHECK(step_by(0, -1, false, true) == 3 && step_by(2, +1, false, true) == 1, "FSR 4 only backward/norm");
+        CHECK(step_by(0, -1, false, true) == 2 && step_by(3, +1, false, true) == 1, "FSR 4 only backward/norm");
         // Both DLSS and FSR 4: 0 -> 1 -> 2 -> 3 -> 0
         CHECK(step_by(0, +1, true, true) == 1 && step_by(1, +1, true, true) == 2 &&
               step_by(2, +1, true, true) == 3 && step_by(3, +1, true, true) == 0, "both forward");
@@ -153,11 +153,13 @@ def check_sources():
     i_disp = fn.index("FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION;")
     if not (i_cfg < i_prep < i_disp):
         raise SystemExit("FAIL: vk_fsr4_fg.cpp: wrong call order (must be Configure -> PrepareV2 -> FrameGeneration)")
-    # Verify Auto mode FSR 4 FG + Anti-Lag 2 auto-enable wiring
+    # Verify Auto mode FSR 4 FG label is present and menu does not auto-select FSR 4 FG or Anti-Lag 2
     menu_fg = (VK / "menu" / "framegen.cpp").read_text(encoding="utf-8")
-    for token in ('"Auto (FSR 4 FG)"', "opts.framegen_by = 3", "opts.antilag = 1"):
-        if token not in menu_fg:
-            raise SystemExit("FAIL: gpu/vk/menu/framegen.cpp missing Auto FSR 4 FG / Anti-Lag 2 token: " + token)
+    if '"Auto (FSR 4 FG)"' not in menu_fg:
+        raise SystemExit('FAIL: gpu/vk/menu/framegen.cpp missing "Auto (FSR 4 FG)"')
+    for forbidden in ("opts.framegen_by = 3", "opts.antilag = 1"):
+        if forbidden in menu_fg:
+            raise SystemExit("FAIL: gpu/vk/menu/framegen.cpp must not auto-select FSR 4 FG or Anti-Lag 2: " + forbidden)
     # Verify 10-bit PQ Native HDR format propagation in vk_fsr4_fg.cpp and vk_framegen.cpp
     if "ffxApiGetSurfaceFormatVK(color_format)" not in src or "s.context->format != color_format" not in src:
         raise SystemExit("FAIL: vk_fsr4_fg.cpp must pass dynamic color_format (10-bit PQ / 8-bit SDR) to FFX context")

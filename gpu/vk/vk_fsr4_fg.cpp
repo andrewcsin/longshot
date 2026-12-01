@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdlib>
 
+#include "vk_dlss.h"
 #include "vk_internal.h"
 #include "settings/options.h"
 
@@ -65,7 +66,7 @@ bool fg_asked() {
     if (!fg_possible()) return false;
     static const int env = env_switch("RX_VK_FSR4_FG");
     if (env > 0) return true;
-    return opts.framegen_by == 3;
+    return opts.framegen_by == 3 || (opts.framegen_by == 0 && dlss_fg_unavailable() != FG_SKIP_NONE && !dlss_fg_forced());
 }
 }  // namespace
 
@@ -393,7 +394,7 @@ int skip(int why) {
 
 bool fsr4_fg_built() { return true; }
 
-bool fsr4_fg_wanted() { return opts.framegen >= 1 && fg_asked(); }
+bool fsr4_fg_wanted() { return opts.framegen >= 1 && fg_asked() && fsr4_fg_unavailable() == FSR4_FG_SKIP_NONE; }
 
 bool fsr4_fg_forced() {
     static const bool forced = env_switch("RX_VK_FSR4_FG") > 0;

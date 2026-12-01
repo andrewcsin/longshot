@@ -1198,9 +1198,11 @@ pub(crate) mod tests {
             "a .zs of the game kept zstd"
         );
         assert_eq!(std::fs::read(out.join("romfs/System/Resource/empty.txt")).unwrap().len(), 0);
-        // again: everything is there whole, nothing written
+        // again: everything is there whole, nothing written. Where the file system folds case (Windows', macOS's),
+        // Case/Same.txt and Case/same.txt are one file, holding the second's bytes: those two are written again
+        let folds = std::fs::read(out.join("romfs/Case/Same.txt")).unwrap() == b"the other one";
         let again = extract(&nup, &t, &out, None, &mut |_| {}).unwrap();
-        assert_eq!((again.files, again.damaged.len()), (0, 1));
+        assert_eq!((again.files, again.damaged.len()), (if folds { 2 } else { 0 }, 1));
         // the update's rtld is no module: taken from the base
         assert_eq!(heal(&nup, &t, &out).unwrap(), [("rtld".to_string(), 0)]);
         assert_eq!(std::fs::read(out.join("exefs/rtld")).unwrap(), b"NSO0rtld");

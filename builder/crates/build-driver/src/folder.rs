@@ -153,6 +153,19 @@ pub(crate) fn stat_matches(noted: (u64, u128, u64), now: Option<(u64, u128, u64)
     now.is_some_and(|n| n.0 == noted.0 && n.1 == noted.1 && (noted.2 == 0 || n.2 == noted.2))
 }
 
+/// The stat ([`stat_of`]) of the file at `path` when it is the one the note's entry `noted` names, to note; `None`
+/// when it is not. [`stat_matches`] decides, but for an entry written before Windows' file ids were recorded (id 0, the
+/// file now has one): size and time alone would take another file of the same size and time (Windows' copy keeps the
+/// time) for it, so its bytes must be the entry's SHA-256 too, read once; the install that keeps it notes its id.
+pub(crate) fn still_noted(noted: &Installed, path: &Path) -> Option<(u64, u128, u64)> {
+    let now = stat_of(path)?;
+    if !stat_matches(noted.stat, Some(now)) {
+        return None;
+    }
+    let unproven = noted.stat.2 == 0 && now.2 != 0;
+    (!unproven || noted.sha256 != TREE && sha256_file(path).as_deref() == Some(noted.sha256.as_str())).then_some(now)
+}
+
 fn rel_name(out: &Path, dst: &Path) -> String {
     dst.strip_prefix(out).unwrap_or(dst).to_string_lossy().replace('\\', "/")
 }
@@ -329,7 +342,7 @@ pub fn ours(out: &Path, dst: &Path) -> bool {
 }
 
 fn owned(note: &BTreeMap<String, Installed>, out: &Path, dst: &Path) -> bool {
-    note.get(&rel_name(out, dst)).is_some_and(|h| stat_matches(h.stat, stat_of(dst)))
+    note.get(&rel_name(out, dst)).is_some_and(|h| still_noted(h, dst).is_some())
 }
 
 /// [`ours`] of each of `dsts`, the note read once.
@@ -520,21 +533,25 @@ pub fn install(
     for (src, dst) in files {
         // (SHA-256, which the CPU's own instructions make faster than sha1_smol's SHA-1: `verify` checks by it)
         let sha = sha256_of(src)?;
-        let had = note.get(&rel_name(out, dst));
-        // (the destination itself is never read: on a cold cache that read took longer than the copy)
-        if had.is_some_and(|h| h.sha256 == sha && stat_matches(h.stat, stat_of(dst))) {
+        let rel = rel_name(out, dst);
+        // (the destination itself is never read, but for a note from before file ids, once: on a cold cache that read
+        // took longer than the copy)
+        let had = note.get(&rel).filter(|h| h.sha256 == sha);
+        if let Some(now) = had.and_then(|h| still_noted(h, dst)) {
+            if had.is_some_and(|h| h.stat != now) {
+                note.insert(rel, Installed { sha256: sha, stat: now }); // (its id noted)
+            }
             count.kept += 1;
             continue;
         }
         let new = with_suffix(dst, ".new");
-        let rel = rel_name(out, dst);
         // (a link of the base's file only while it is still the file its note lists, inode and all, checked on the link
         // itself: one the base's own build swapped out meanwhile is copied instead)
-        let noted = base.and_then(|b| base_note.get(&rel).filter(|h| h.sha256 == sha).map(|h| (b.join(&rel), h.stat)));
-        let linked = noted.is_some_and(|(at, stat)| {
+        let noted = base.and_then(|b| base_note.get(&rel).filter(|h| h.sha256 == sha).map(|h| (b.join(&rel), h)));
+        let linked = noted.is_some_and(|(at, h)| {
             let made =
                 new.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::hard_link(&at, &new));
-            if made.is_ok() && !stat_matches(stat, stat_of(&new)) {
+            if made.is_ok() && still_noted(h, &new).is_none() {
                 let _ = std::fs::remove_file(&new);
                 return false;
             }

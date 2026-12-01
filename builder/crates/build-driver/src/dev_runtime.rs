@@ -646,9 +646,7 @@ fn wanted(base: &Path) -> Result<(BTreeMap<String, How>, String)> {
         if skip {
             continue;
         }
-        let noted = note
-            .get(&name)
-            .is_some_and(|i| i.sha256 != folder::TREE && folder::stat_matches(i.stat, folder::stat_of(&src)));
+        let noted = note.get(&name).is_some_and(|i| i.sha256 != folder::TREE && folder::still_noted(i, &src).is_some());
         let how = if the_games(&name, &settings) {
             How::Missing
         } else if name != settings && (noted || trees.iter().any(|t| name.starts_with(t.as_str()))) {

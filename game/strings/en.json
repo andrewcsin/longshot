@@ -31,6 +31,8 @@
  "Paste": "Paste",
  "Longshot's menu could not start": "Longshot's menu could not start",
  "The menu's system mod (%s) did not start, so this is the fallback. The log says why.": "The menu's system mod (%s) did not start, so this is the fallback. The log says why.",
+ "Longshot's menu is starting": "Longshot's menu is starting",
+ "The menu's system mod (%s) is starting: it shows in a moment.": "The menu's system mod (%s) is starting: it shows in a moment.",
  "Resume": "Resume",
  "Output resolution": "Output resolution",
  "Turn mods off": "Turn mods off",

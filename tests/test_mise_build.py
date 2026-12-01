@@ -76,9 +76,13 @@ class MiseBuildTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "scripts").mkdir()
-            # (TOML's basic strings take JSON's escapes)
+            # (TOML's basic strings take JSON's escapes. The repository's Python too, as its mise.toml pins it: the task's
+            # python3 is then mise's, never the PATH's, which on Windows can be the Microsoft Store's, no Python)
+            with (ROOT / "mise.toml").open("rb") as f:
+                python = tomllib.load(f)["tools"]["python"]
             (root / "mise.toml").write_text(
-                '[tasks.build]\ndescription = "argv recorder"\nshell = "bash -c"\nrun = %s\n' % json.dumps(tasks()["build"]["run"]),
+                '[tools]\npython = %s\n[tasks.build]\ndescription = "argv recorder"\nshell = "bash -c"\nrun = %s\n'
+                % (json.dumps(python), json.dumps(tasks()["build"]["run"])),
                 encoding="utf-8")
             (root / "scripts" / "dev.py").write_text(
                 "import json, sys\nassert sys.argv[1:3] == ['builder', '--'], sys.argv\nprint(json.dumps(sys.argv[3:]))\n",

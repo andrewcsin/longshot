@@ -345,8 +345,14 @@ fn the_hosted_page_takes_the_menus_input_and_says_back_it_did_not_take() {
     let mut u = Ui::new();
     u.commit(json!([["create", 1, "Box", null], ["create", 2, "Pressable", {"onPress": true}],
         ["insert", 1, 2, 0], ["mount", 1, "settings", null]]));
-    let host =
-        Some(Host { rect: [100.0, 100.0, 900.0, 700.0], mod_id: "test".into(), surface: 1, bar: None, fallback: None });
+    let host = Some(Host {
+        rect: [100.0, 100.0, 900.0, 700.0],
+        mod_id: "test".into(),
+        surface: 1,
+        bar: None,
+        fallback: None,
+        unhosted: None,
+    });
     let menu = |nav| Input { flags: flag::MENU_OPEN | flag::HOSTED, nav, host: host.clone(), ..Input::default() };
     let f = u.tick(&menu(0)).expect("a frame");
     assert!(f.roots.iter().any(|g| g.kind == root::HOSTED));
@@ -365,8 +371,16 @@ fn the_hosted_pages_top_tabs_are_drawn_in_its_hosts_banner_and_clicked_there() {
         ["create", 3, "Pressable", {"onPress": true}], ["insert", 1, 2, 0], ["insert", 2, 3, 0],
         ["mount", 1, "settings", null]]));
     let bar = [0.0, 0.0, 1920.0, 80.0];
-    let host =
-        |bar| Some(Host { rect: [100.0, 100.0, 900.0, 700.0], mod_id: "test".into(), surface: 1, bar, fallback: None });
+    let host = |bar| {
+        Some(Host {
+            rect: [100.0, 100.0, 900.0, 700.0],
+            mod_id: "test".into(),
+            surface: 1,
+            bar,
+            fallback: None,
+            unhosted: None,
+        })
+    };
     let menu = |bar, pressed, released| Input {
         flags: flag::MENU_OPEN | flag::HOSTED | flag::POINTER_IN,
         pointer: [1100.0, 40.0],
@@ -406,6 +420,7 @@ fn the_hosted_pages_banner_tabs_move_by_the_tab_keys() {
         surface: 1,
         bar: Some(bar),
         fallback: None,
+        unhosted: None,
     });
     let menu = |nav| Input { flags: flag::MENU_OPEN | flag::HOSTED, nav, host: host.clone(), ..Input::default() };
     u.tick(&menu(0));
@@ -554,6 +569,7 @@ fn the_fallback_page_is_hosted_in_the_mods_place_while_it_has_one() {
         surface: 1,
         bar: None,
         fallback: Some("engine:fb".into()),
+        unhosted: None,
     });
     let menu = Input { flags: flag::MENU_OPEN | flag::HOSTED, host, ..Input::default() };
     u.tick(&menu);
@@ -564,6 +580,33 @@ fn the_fallback_page_is_hosted_in_the_mods_place_while_it_has_one() {
     u.core.apply(fallback(json!([["reset"]])));
     u.tick(&menu);
     assert_eq!(u.core.hosted.map(|h| h.0), Some((1, 1)), "taken down: the mod's again");
+}
+
+#[test]
+fn an_unhosted_screen_shows_only_in_a_tick_that_hosts_no_page() {
+    let mut u = Ui::new();
+    let mut sh = Shadow::default();
+    let mut changes = sh.commit(&json!([["create", 4, "Box", null]]), ALL, &|_| Ok(())).expect("kept");
+    changes.push(Change::Mount(4, Surface::Screen));
+    u.core.apply(Msg::Batch { mod_serial: 3, id: Arc::from("engine:line"), name: Arc::from("line"), changes });
+    let host = Some(Host {
+        rect: [100.0, 100.0, 900.0, 700.0],
+        mod_id: "test".into(),
+        surface: 1,
+        bar: None,
+        fallback: None,
+        unhosted: Some("engine:line".into()),
+    });
+    let menu = Input { flags: flag::MENU_OPEN | flag::HOSTED, host, ..Input::default() };
+    u.tick(&menu);
+    assert!(u.core.hosted.is_none() && u.core.roots.contains_key(&(3, 4)), "no page: the screen shows");
+    u.commit(json!([["create", 1, "Box", null], ["mount", 1, "settings", null]]));
+    u.tick(&menu);
+    assert_eq!(u.core.hosted.map(|h| h.0), Some((1, 1)));
+    assert!(!u.core.roots.contains_key(&(3, 4)), "the page hosted in this tick: the screen is not drawn over it");
+    u.commit(json!([["reset"]]));
+    u.tick(&menu);
+    assert!(u.core.hosted.is_none() && u.core.roots.contains_key(&(3, 4)), "the page gone: the screen again");
 }
 
 // ---- animation (crate::anim): stepped by the presents' dt, no batch a frame ----

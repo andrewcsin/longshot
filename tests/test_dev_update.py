@@ -247,7 +247,7 @@ class Update(unittest.TestCase):
                 f.write('{"format":1,"builder":"v1","game":{"folder":{"romfs":"/d/romfs","exefs":"/d/exefs"}},"upscalers":[]}')
             e, cmd = update.build_cmd(tree, self.game, "L")   # (the folder's own record, a dump's)
             self.assertEqual(cmd[:len(run) + 8],
-                             run + ["dev", "build", "--game", "/d", "--out", self.game, "--upscaler", "none"])
+                             run + ["dev", "build", "--game", os.path.normpath("/d"), "--out", self.game, "--upscaler", "none"])
             self.assertNotIn("--language", cmd, "the folder's language kept")
         self.assertEqual(cmd[cmd.index("--work") + 1], update.part("work"))
         self.assertEqual(cmd[cmd.index("--log") + 1], "L")

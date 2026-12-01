@@ -327,9 +327,9 @@ def cmd_build(a):
         mingw_bin = os.path.dirname(linker)
         cxx = {"CC_" + under: linker, "CXX_" + under: os.path.join(mingw_bin, "x86_64-w64-mingw32-clang++" + exe),
                "AR_" + under: os.path.join(mingw_bin, "llvm-ar" + exe)}
-        flags += " -C link-arg=-l:libc++.a -C link-arg=-l:libc++abi.a"
+        flags += ["-C", "link-arg=-l:libc++.a", "-C", "link-arg=-l:libc++abi.a"]
     else:
-        flags += " -C link-arg=-l:libstdc++.a"
+        flags += ["-C", "link-arg=-l:libstdc++.a"]
         if sysroot and "clang" in os.path.basename(linker):
             # (the bundle's llvm has clang alone: clang++ is clang under that name, which links C++ as C++)
             clangxx = os.path.join(work, "bin", "clang++")

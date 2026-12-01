@@ -518,6 +518,93 @@ fn rows_follow_the_switch(disk: &Arc<MemDisk>, cfg: LoaderConfig, id: &str, fail
     assert_eq!(glow_of(&services, id), Some(SettingValue::Bool(false)), "{id}: the value kept while it was off");
 }
 
+/// Two player's mods `profile.json` lists on, running; one switched off while the game runs: that one stops, and the
+/// other runs on. (Their rows are made off and the list turns them on: the live switch they start
+/// with is the list's, or the first switch's pass would stop every mod the start turned on.)
+#[test]
+fn a_mod_switched_off_while_the_game_runs_stops_alone() {
+    let disk = Arc::new(MemDisk::new());
+    for id in ["a/one", "a/two"] {
+        disk.put(format!("/p/mods/{id}/mod.toml"), script_mod(id, ""));
+        disk.put(format!("/p/mods/{id}/main.js"), "");
+    }
+    disk.put("/p/profile.json", r#"{"v":1,"mods":[{"id":"a/one","on":true},{"id":"a/two","on":true}]}"#);
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    let (one, two) = (l.row("a/one").expect("its row"), l.row("a/two").expect("its row"));
+    assert_eq!(l.rows()[one].state, State::Running, "{}", l.rows()[one].why);
+    assert_eq!(l.rows()[two].state, State::Running, "{}", l.rows()[two].why);
+    l.tab().edit(Edit::Switch { id: "a/two".into(), on: false });
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    assert_ne!(l.rows()[two].state, State::Running, "a/two: switched off");
+    assert_eq!(l.rows()[one].state, State::Running, "a/one runs on: {}", l.rows()[one].why);
+}
+
+/// A switch's pass while the game runs starts nothing the start held back: a mod the list turns on whose permission
+/// is not granted still waits, unstarted, when another mod is switched off (its live switch is on now, and the pass
+/// starts a switched-on mod only through `can_start`'s grants and the confinement's check).
+#[test]
+fn a_switch_while_the_game_runs_never_starts_a_mod_that_waits_for_its_permissions() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/a/one/mod.toml", script_mod("a/one", "\"state.read\""));
+    disk.put("/p/mods/a/one/main.js", "");
+    disk.put("/p/mods/a/two/mod.toml", script_mod("a/two", ""));
+    disk.put("/p/mods/a/two/main.js", "");
+    disk.put("/p/profile.json", r#"{"v":1,"mods":[{"id":"a/one","on":true},{"id":"a/two","on":true}]}"#);
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    let (one, two) = (l.row("a/one").expect("its row"), l.row("a/two").expect("its row"));
+    assert_eq!(l.rows()[one].state, State::Waits, "a/one waits for state.read: {}", l.rows()[one].why);
+    assert_eq!(l.rows()[two].state, State::Running, "{}", l.rows()[two].why);
+    l.tab().edit(Edit::Switch { id: "a/two".into(), on: false });
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    assert_ne!(l.rows()[two].state, State::Running, "a/two: switched off");
+    assert_eq!(l.rows()[one].state, State::Waits, "a/one still waits, unstarted: {}", l.rows()[one].why);
+    assert!(
+        !s.calls.iter().any(|c| c.contains("a/one") && c.starts_with("start")),
+        "a/one never started: {:?}",
+        s.calls
+    );
+}
+
+/// In a game the sandbox did not confine, a switch's pass starts no player's script: two listed mods held by the
+/// sandbox (`Cannot`), one switched off while the game runs; the other stays held, never started.
+#[test]
+fn a_switch_in_a_game_not_confined_never_starts_a_held_script() {
+    let disk = Arc::new(MemDisk::new());
+    for id in ["a/one", "a/two"] {
+        disk.put(format!("/p/mods/{id}/mod.toml"), script_mod(id, ""));
+        disk.put(format!("/p/mods/{id}/main.js"), "");
+    }
+    disk.put("/p/profile.json", r#"{"v":1,"mods":[{"id":"a/one","on":true},{"id":"a/two","on":true}]}"#);
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(LoaderConfig { confined: || false, ..config(&disk, &[]) });
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    let one = l.row("a/one").expect("its row");
+    assert_eq!(l.rows()[one].state, State::Cannot, "held by the sandbox: {}", l.rows()[one].why);
+    l.tab().edit(Edit::Switch { id: "a/two".into(), on: false });
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(l.rows()[one].state, State::Cannot, "a/one still held: {}", l.rows()[one].why);
+    assert!(s.started.is_empty() && !s.calls.iter().any(|c| c.starts_with("start")), "nothing started: {:?}", s.calls);
+}
+
 #[test]
 fn a_native_built_in_mod_switched_off_hides_its_rows_and_keeps_their_values() {
     let disk = Arc::new(MemDisk::new());
@@ -1501,6 +1588,18 @@ fn a_size_table_that_cannot_be_checked_holds_every_changed_file() {
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     l.start(&main, &mut services);
     assert_eq!(l.hot_layers(&mut services, &[PathBuf::from("/p/mods/a")]), Some(0), "held, not served anew");
+}
+
+/// Windows: a mod's folder is one path whichever separators and letter case name it. The watch hands the changed
+/// folders over with `/` between their names (`watch.rs`'s `slashes`); a row's path is the profile's, joined with `\`.
+#[cfg(windows)]
+#[test]
+fn a_folder_is_the_same_path_with_either_separator_on_windows() {
+    let row = Path::new(r"C:\Users\p\Longshot\profile\mods\mooki\boots");
+    assert!(same_path(row, Path::new("C:/Users/p/Longshot/profile/mods/mooki/boots")), "the watch's form");
+    assert!(same_path(row, Path::new(r"c:\users\p\longshot\Profile\MODS\mooki\boots")), "another case");
+    assert!(same_path(Path::new("/p/mods\\mooki\\boots"), Path::new("/p/mods/mooki/boots")), "the tests' form");
+    assert!(!same_path(row, Path::new("C:/Users/p/Longshot/profile/mods/mooki/boot")), "another folder");
 }
 
 #[test]

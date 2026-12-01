@@ -563,9 +563,15 @@ fn waits_for_build(r: &Row) -> bool {
             || r.modules.iter().any(|m| m.state == ModuleBuilt::Waits))
 }
 
-/// Whether two host paths name the same file, as the C compared them (any case on Windows).
+/// Whether two host paths name the same file, as the C compared them (any case and either separator on Windows).
 fn same_path(a: &Path, b: &Path) -> bool {
-    if cfg!(windows) { a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()) } else { a == b }
+    if cfg!(windows) {
+        // (the watch names a folder with `/` between its names, a row with `\`: watch.rs's slashes)
+        let (a, b) = (a.to_string_lossy().replace('\\', "/"), b.to_string_lossy().replace('\\', "/"));
+        a.eq_ignore_ascii_case(&b)
+    } else {
+        a == b
+    }
 }
 
 /// How long a built-in mod stopped by its faults waits before it starts again by itself (once a session).
@@ -855,6 +861,9 @@ impl Loader {
         self.exefs_status();
         for r in &mut self.rows {
             r.start_enabled = r.enabled;
+            // (the live switch too: a player's and a development mod's row is made off and the list or the run turns
+            // it on, so its switch_on was still the made row's, and the first switch's pass stopped it)
+            r.switch_on = r.enabled;
         }
         self.start_key = self.state_key();
         self.publish_rows(None);

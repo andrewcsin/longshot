@@ -30,7 +30,7 @@ no arguments and its own defaults.
                                                                           # the others, one at a time
 
 {name} in an argument is a tool or folder find_tools looks for (cc, cxx, clang, vulkan_headers, spirv_headers, spirv_val,
-glslang, dav1d, cargo, windres, llvm_mc, cmake; clang is a C compiler that is clang on every OS, $CLANG else PATH's, for the checks
+glslang, dav1d, cargo, windres, llvm_mc, llvm_nm, cmake; clang is a C compiler that is clang on every OS, $CLANG else PATH's, for the checks
 that link an object clang made); a check whose tool, compiler (the word after --cc or --cxx) or module is missing here is skipped, or fails
 with --strict. A check skipped on both OSes (a GPU, the game) names both. A declaration that is not a plain literal of
 that shape, names an unknown placeholder or OS, or any other RUN_ALL_ name, stops the run with the file and line; so
@@ -179,6 +179,7 @@ def find_tools():
         "cargo": which("cargo"),
         "windres": which("windres"),
         "llvm_mc": os.environ.get("LLVM_MC") or which("llvm-mc"),
+        "llvm_nm": os.environ.get("LLVM_NM") or which("llvm-nm"),
         "cmake": which("cmake"),
     }
 

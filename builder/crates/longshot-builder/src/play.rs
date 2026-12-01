@@ -967,9 +967,13 @@ mod tests {
 
     /// A folder of the test's own, under the target folder.
     fn scratch(name: &str) -> PathBuf {
-        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../target/test-scratch")
-            .join(format!("play-{name}-{}", std::process::id()));
+        // (whole, as the code under test makes a path: Windows' resolves the `..`, Unix's keeps it)
+        let d = std::path::absolute(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../target/test-scratch")
+                .join(format!("play-{name}-{}", std::process::id())),
+        )
+        .unwrap();
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

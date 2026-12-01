@@ -290,7 +290,7 @@ fn idx(s: Scope) -> usize {
 }
 
 /// Whether a file name is one of Windows' device names before its first `.`: such a name opens the device.
-fn device_name(name: &str) -> bool {
+pub(crate) fn device_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").to_ascii_lowercase();
     ["con", "prn", "aux", "nul"].contains(&stem.as_str())
         || (stem.len() == 4

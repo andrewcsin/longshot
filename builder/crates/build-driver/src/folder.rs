@@ -131,15 +131,39 @@ fn is_sha256(h: &str) -> bool {
 }
 
 /// What says a file in the game folder is still the one the finish put there: nothing but a write that keeps its size
-/// and time, in place, changes all three.
+/// and time, in place, changes all three. The id: the inode on Unix, Windows' file id ([`build_core::fsx::file_key`],
+/// 0 where the file system gives none), so another file with the same size and time (a copy keeps the time on
+/// Windows) is not taken for it.
 pub(crate) fn stat_of(path: &Path) -> Option<(u64, u128, u64)> {
     let m = std::fs::metadata(path).ok()?;
     let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
     #[cfg(unix)]
     let id = std::os::unix::fs::MetadataExt::ino(&m);
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let id = build_core::fsx::file_key(path).unwrap_or(0);
+    #[cfg(not(any(unix, windows)))]
     let id = 0;
     Some((m.len(), t, id))
+}
+
+/// Whether `now` ([`stat_of`]) is the file a note's `noted` stat names: its size and time, and its id where the note
+/// has one. A note written before Windows' file ids were recorded has 0 there and is compared without it, as then: no
+/// game folder copies its files again for it.
+pub(crate) fn stat_matches(noted: (u64, u128, u64), now: Option<(u64, u128, u64)>) -> bool {
+    now.is_some_and(|n| n.0 == noted.0 && n.1 == noted.1 && (noted.2 == 0 || n.2 == noted.2))
+}
+
+/// The stat ([`stat_of`]) of the file at `path` when it is the one the note's entry `noted` names, to note; `None`
+/// when it is not. [`stat_matches`] decides, but for an entry written before Windows' file ids were recorded (id 0, the
+/// file now has one): size and time alone would take another file of the same size and time (Windows' copy keeps the
+/// time) for it, so its bytes must be the entry's SHA-256 too, read once; the install that keeps it notes its id.
+pub(crate) fn still_noted(noted: &Installed, path: &Path) -> Option<(u64, u128, u64)> {
+    let now = stat_of(path)?;
+    if !stat_matches(noted.stat, Some(now)) {
+        return None;
+    }
+    let unproven = noted.stat.2 == 0 && now.2 != 0;
+    (!unproven || noted.sha256 != TREE && sha256_file(path).as_deref() == Some(noted.sha256.as_str())).then_some(now)
 }
 
 fn rel_name(out: &Path, dst: &Path) -> String {
@@ -318,7 +342,7 @@ pub fn ours(out: &Path, dst: &Path) -> bool {
 }
 
 fn owned(note: &BTreeMap<String, Installed>, out: &Path, dst: &Path) -> bool {
-    note.get(&rel_name(out, dst)).is_some_and(|h| Some(h.stat) == stat_of(dst))
+    note.get(&rel_name(out, dst)).is_some_and(|h| still_noted(h, dst).is_some())
 }
 
 /// [`ours`] of each of `dsts`, the note read once.
@@ -509,21 +533,25 @@ pub fn install(
     for (src, dst) in files {
         // (SHA-256, which the CPU's own instructions make faster than sha1_smol's SHA-1: `verify` checks by it)
         let sha = sha256_of(src)?;
-        let had = note.get(&rel_name(out, dst));
-        // (the destination itself is never read: on a cold cache that read took longer than the copy)
-        if had.is_some_and(|h| h.sha256 == sha && Some(h.stat) == stat_of(dst)) {
+        let rel = rel_name(out, dst);
+        // (the destination itself is never read, but for a note from before file ids, once: on a cold cache that read
+        // took longer than the copy)
+        let had = note.get(&rel).filter(|h| h.sha256 == sha);
+        if let Some(now) = had.and_then(|h| still_noted(h, dst)) {
+            if had.is_some_and(|h| h.stat != now) {
+                note.insert(rel, Installed { sha256: sha, stat: now }); // (its id noted)
+            }
             count.kept += 1;
             continue;
         }
         let new = with_suffix(dst, ".new");
-        let rel = rel_name(out, dst);
         // (a link of the base's file only while it is still the file its note lists, inode and all, checked on the link
         // itself: one the base's own build swapped out meanwhile is copied instead)
-        let noted = base.and_then(|b| base_note.get(&rel).filter(|h| h.sha256 == sha).map(|h| (b.join(&rel), h.stat)));
-        let linked = noted.is_some_and(|(at, stat)| {
+        let noted = base.and_then(|b| base_note.get(&rel).filter(|h| h.sha256 == sha).map(|h| (b.join(&rel), h)));
+        let linked = noted.is_some_and(|(at, h)| {
             let made =
                 new.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::hard_link(&at, &new));
-            if made.is_ok() && stat_of(&new) != Some(stat) {
+            if made.is_ok() && still_noted(h, &new).is_none() {
                 let _ = std::fs::remove_file(&new);
                 return false;
             }
@@ -1083,6 +1111,57 @@ mod tests {
         assert_eq!(install(&out, &files, &[], &[], None).unwrap().copied, 1);
         assert_eq!(std::fs::read(out.join("bin/b")).unwrap(), b"two");
         assert!(!out.join("a.new").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_noted_stat_names_its_file_and_a_note_with_no_id_is_compared_without() {
+        let now = Some((3, 7, 42));
+        assert!(stat_matches((3, 7, 42), now));
+        assert!(!stat_matches((3, 7, 41), now), "another file of the same size and time");
+        assert!(stat_matches((3, 7, 0), now), "a note from before Windows' file ids: by size and time, as then");
+        assert!(!stat_matches((3, 8, 0), now) && !stat_matches((4, 7, 0), now) && !stat_matches((3, 7, 42), None));
+        // (this system's id is recorded: two files of the same size and time are told apart)
+        let d = scratch("stat-ids");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a"), b"same").unwrap();
+        std::fs::copy(d.join("a"), d.join("b")).unwrap();
+        let (a, b) = (stat_of(&d.join("a")).unwrap(), stat_of(&d.join("b")).unwrap());
+        assert_ne!(a.2, 0, "a file id recorded");
+        assert_ne!(a.2, b.2, "a copy is another file");
+        assert!(!stat_matches(a, Some(b)), "{a:?} {b:?}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A note written before Windows' file ids were recorded (id 0): a file it names is taken for the noted one only
+    /// when its bytes are the noted ones too, and then the note is given its id. Another file of the same size and time
+    /// put there (Windows' copy keeps the time) is not the builder's, is copied over, and is not linked into a runtime.
+    #[test]
+    fn a_note_from_before_file_ids_is_checked_by_its_bytes_and_given_the_id() {
+        let d = scratch("zero-id");
+        let (src, out, rt) = (d.join("src"), d.join("out"), d.join("rt"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a"), b"one").unwrap();
+        std::fs::write(src.join("b"), b"two").unwrap();
+        let into = |o: &Path| vec![(src.join("a"), o.join("a")), (src.join("b"), o.join("b"))];
+        install(&out, &into(&out), &[], &[], None).unwrap();
+        // (the note as a builder from before wrote it: no file ids)
+        let mut note = read_note(&out);
+        note.values_mut().for_each(|i| i.stat.2 = 0);
+        write_note(&out, &note).unwrap();
+        // (b swapped for another file of the same size and time)
+        let t = std::fs::metadata(out.join("b")).unwrap().modified().unwrap();
+        std::fs::remove_file(out.join("b")).unwrap();
+        std::fs::write(out.join("b"), b"TWO").unwrap();
+        std::fs::File::options().write(true).open(out.join("b")).unwrap().set_modified(t).unwrap();
+        assert!(ours(&out, &out.join("a")) && !ours(&out, &out.join("b")), "only the noted bytes are the builder's");
+        let c = install(&rt, &into(&rt), &[], &[], Some(&out)).unwrap();
+        assert_eq!((c.linked, c.copied), (1, 2), "the swapped file not linked into the runtime (both staged)");
+        assert_eq!(std::fs::read(rt.join("b")).unwrap(), b"two");
+        let c = install(&out, &into(&out), &[], &[], None).unwrap();
+        assert_eq!((c.copied, c.kept), (1, 1), "the swapped file copied over, the other kept");
+        assert_eq!(std::fs::read(out.join("b")).unwrap(), b"two");
+        assert!(read_note(&out).values().all(|i| i.stat.2 != 0), "each entry given its id");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

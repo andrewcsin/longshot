@@ -49,7 +49,10 @@ class Disk(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("LONGSHOT_", "XDG_"))}
         env.update(LONGSHOT_DEV_HOME=os.path.join(self.tmp, "home"), XDG_CACHE_HOME=os.path.join(self.tmp, "xdg"),
-                   LONGSHOT_QUEUE_DIR=os.path.join(self.tmp, "queue"))
+                   LOCALAPPDATA=os.path.join(self.tmp, "local"), LONGSHOT_QUEUE_DIR=os.path.join(self.tmp, "queue"))
+        # (an older dev.py's compiled objects, outside the development folder, where this system's kept them)
+        self.old_objects = (os.path.join(self.tmp, "local", "Longshot", "objects") if common.WINDOWS
+                            else os.path.join(self.tmp, "xdg", "longshot-objects"))
         e = mock.patch.dict(os.environ, env, clear=True)
         e.start()
         self.addCleanup(e.stop)
@@ -206,7 +209,7 @@ class Disk(unittest.TestCase):
         rt = os.path.join(self.other, "build-linux", "rt-b")
         write(os.path.join(rt, "x"))
         age(rt, 30)
-        outside = os.path.join(self.tmp, "xdg", "longshot-objects")
+        outside = self.old_objects
         write(os.path.join(outside, "o"))
         age(outside, 30)
         out, stores = self.run_prune(False)

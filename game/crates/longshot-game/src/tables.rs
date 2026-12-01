@@ -9,6 +9,7 @@ use core::ffi::c_void;
 
 use game_core::actors::{LightTable, WriteTable};
 use game_core::attach::BindTable;
+use game_core::pose::{HoldTable, PoseTable};
 use game_core::queries::AnswerTable;
 use game_core::rewards::{BottleTable, GiftTable, PriceTable, RewardTable};
 use game_core::rules::{LifeTable, ScaleTable, SpawnTable};
@@ -184,6 +185,32 @@ pub unsafe extern "C" fn hos_actor_binds(c: *mut Ctx, t: *const c_void, actor: u
     // SAFETY: the site hands the published actors.binds table, and its own live context.
     let (Some(t), Some(mut g)) = (unsafe { table::<BindTable>(t) }, unsafe { GuestCtx::from_raw(c) }) else { return };
     game_core::attach::site_binds(&mut g, t, actor);
+}
+
+/// `actors.hold`: a held actor's update skipped this frame, right after the game rebuilt its frame flags.
+///
+/// # Safety
+///
+/// `t` is null or the [`HoldTable`] `game-core` published for this site, kept alive while the site can hold it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hos_actor_hold(_c: *mut Ctx, t: *const c_void, actor: u64) {
+    // SAFETY: the site hands the published actors.holds table.
+    if let Some(t) = unsafe { table::<HoldTable>(t) } {
+        game_core::pose::site_hold(t, actor);
+    }
+}
+
+/// `actors.pose`: the mods' poses written in a skeleton's local transforms, before it makes its world matrices.
+///
+/// # Safety
+///
+/// `t` is null or the [`PoseTable`] `game-core` published for this site, kept alive while the site can hold it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hos_actor_pose(_c: *mut Ctx, t: *const c_void, skeleton: u64) {
+    // SAFETY: the site hands the published actors.poses table.
+    if let Some(t) = unsafe { table::<PoseTable>(t) } {
+        game_core::pose::site_pose(t, skeleton);
+    }
 }
 
 /// `actors.light`: a lit bomb's answer to QueryShootableGetState.

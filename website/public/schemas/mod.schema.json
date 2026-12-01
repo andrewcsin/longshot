@@ -694,6 +694,10 @@
             "description": "Can change the characters, enemies and things around you: their health, where they are, which way they face, how they move, whether they are seen, what they hold on to and what their behaviour is told"
           },
           {
+            "const": "actors.pose",
+            "description": "Can change how characters stand: turn, move and scale the bones of their bodies"
+          },
+          {
             "const": "actors.spawn",
             "description": "Can make characters, enemies and things appear in your game, and take away the ones it made"
           },
@@ -902,6 +906,10 @@
           {
             "const": "actors.write",
             "description": "Can change the characters, enemies and things around you: their health, where they are, which way they face, how they move, whether they are seen, what they hold on to and what their behaviour is told"
+          },
+          {
+            "const": "actors.pose",
+            "description": "Can change how characters stand: turn, move and scale the bones of their bodies"
           },
           {
             "const": "actors.spawn",

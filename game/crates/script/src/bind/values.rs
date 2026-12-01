@@ -333,6 +333,35 @@ pub(crate) fn to_fields(m: &ModState, v: &Val) -> JsResult<Arg> {
     fields_at(m, v, 0)
 }
 
+/// A record argument given as an array (a `list<R>` parameter's): each item a record as [`to_fields`] makes it, at
+/// most `RECORD_LIST` of them, no holes; a proxy goes as any argument does, and the thunk refuses it.
+pub(crate) fn to_record_list(m: &ModState, v: &Val) -> JsResult<Arg> {
+    let cx = &m.cx;
+    if !cx.is_array(v) || cx.is_proxy(v) {
+        return to_fields(m, v);
+    }
+    let n = usize::try_from(cx.length(v)?).unwrap_or(usize::MAX);
+    if n > RECORD_LIST {
+        return Ok(Arg::Refused(format!("is a list of more than {RECORD_LIST} items")));
+    }
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let a = cx.atom_index(u32::try_from(i).unwrap_or(u32::MAX))?;
+        if !cx.has_atom(v, &a)? {
+            return Ok(Arg::Refused(format!("has a hole at {i}")));
+        }
+        let e = cx.get_atom(v, &a)?;
+        match fields_at(m, &e, 0)? {
+            Arg::Ok(val) => out.push(val),
+            Arg::Refused(why) => return Ok(Arg::Refused(format!("[{i}] {why}"))),
+        }
+    }
+    Ok(Arg::Ok(Value::List(out)))
+}
+
+/// The most items a list-of-records argument holds.
+const RECORD_LIST: usize = 256;
+
 fn fields_at(m: &ModState, v: &Val, depth: usize) -> JsResult<Arg> {
     let cx = &m.cx;
     if !is_fields(cx, v) {

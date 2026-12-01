@@ -34,6 +34,7 @@ pub mod output;
 pub mod pad;
 pub mod pause;
 pub mod player;
+pub mod pose;
 pub mod prompts;
 pub mod queries;
 pub mod rays;

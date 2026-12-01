@@ -492,6 +492,30 @@ fn the_repositorys_schema_loads_and_makes_every_output() {
     assert!(emit::dts(&s).unwrap().contains("declare module \"longshot/game\" {"));
 }
 
+/// A list-of-options-records parameter (`actors.setPose`'s bones): the service gets a slice, the thunk reads the whole
+/// list as records, and the script side is told to convert it as records (its bit in `record_args`); the declaration
+/// takes a readonly array. A list of anything else is refused.
+#[test]
+fn a_list_of_records_parameter_reaches_the_service_whole() {
+    let s = Schema::load(&repository()).unwrap();
+    let r = emit::rust(&s);
+    assert!(r.contains("bones: &[BonePose]) -> crate::error::ApiResult<bool>;"));
+    let thunk = r.split("fn call_actors_set_pose(").nth(1).unwrap().split("\n}\n").next().unwrap();
+    assert!(thunk.contains("<Vec<BonePose> as crate::value::FromValue>::from_value(&args[1]"), "{thunk}");
+    assert!(thunk.contains("set_pose(cx, a0, &a1)"), "{thunk}");
+    let spec = r.split("path: \"actors.setPose\"").nth(1).unwrap().split('}').next().unwrap();
+    assert!(spec.contains("record_args: 0x2,"), "{spec}");
+    assert!(emit::dts(&s).unwrap().contains("setPose(actor: Actor, bones: readonly BonePose[]): boolean;"));
+
+    let repo = Repo::new("refusals-list");
+    repo.edit("game.toml", "{ name = \"name\", type = \"string\"", "{ name = \"name\", type = \"list<int>\"");
+    assert!(
+        repo.refused().contains("list<int> parameters are not supported by the bindings yet"),
+        "{}",
+        repo.refused()
+    );
+}
+
 /// A handle whose release is one of its own methods (a camera override, a sound, a model...) has that method as its
 /// `[Symbol.dispose]` too, so `using h = ...` ends it at the block's end: none is left with a release `using` can't call.
 #[test]

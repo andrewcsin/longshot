@@ -795,6 +795,45 @@ fields = [
 ]
 
 [[record]]
+name = "BoneState"
+since = "0.1"
+doc = """One bone of an actor's model as `pose` reads it: its name, where it is in the skeleton, and its local \
+transform this frame, in its parent bone's space (a root's: in the model's)."""
+fields = [
+  { name = "name", type = "string", doc = "Its name in the game's model (\"\" when the model's record could not be read)." },
+  { name = "alias", type = "string?", doc = "For Link's main bones, the API's stable name for it (`head`, `handR`, `weapon`: docs/modding/actors.md#links-bones), which `poseBone` and `setPose` take too; null for any other." },
+  { name = "index", type = "int", doc = "Its index in the skeleton, from 0." },
+  { name = "parent", type = "int", doc = "Its parent's index; -1 for a root." },
+  { name = "rotation", type = "Rotation", doc = "Its rotation in its parent's space: `yaw` about the parent's y axis, `pitch` up about its x, `roll` about its z (as `Rotation` makes a 3x3 from the three)." },
+  { name = "translation", type = "Vec3", doc = "Its place in its parent's space, in the model's units (metres for the game's models)." },
+  { name = "scale", type = "Vec3", doc = "Its scale along its own axes (1, 1, 1: none)." },
+]
+
+[[enum]]
+name = "PoseMode"
+since = "0.1"
+doc = "How a bone's pose meets the game's own animation for the frame (`BonePose.mode`)."
+values = [
+  { name = "add", doc = "On top of it: turned by `rotation` in the bone's own axes, moved by `translation`, its scale multiplied by `scale`." },
+  { name = "set", doc = "In its place: `rotation`, `translation` and `scale` as given, in the parent's space; each one left out stays the game's." },
+]
+
+[[record]]
+name = "BonePose"
+since = "0.1"
+options = true
+doc = """One bone's pose (`poseBone`): which bone, by name or index (one of the two), and what to do to it; a field \
+left out leaves that part of the bone as the game has it."""
+fields = [
+  { name = "bone", type = "string", doc = "The bone's name, 1 to 63 bytes of printable ASCII, as `pose` names it; for Link one of his aliases too (`head`)." },
+  { name = "index", type = "int", doc = "Or the bone's index, as `pose` gives it." },
+  { name = "rotation", type = "ActorAngles", doc = "A turn, in degrees: in the bone's own axes for `add`, in the parent's for `set`." },
+  { name = "translation", type = "ActorPoint", doc = "A move in the parent's space, in the model's units: added for `add`, the place for `set`." },
+  { name = "scale", type = "ActorPoint", doc = "A scale along the bone's axes: multiplied for `add`, the scale for `set`; each 0.01 to 100." },
+  { name = "mode", type = "PoseMode", doc = "How it meets the game's animation; left out, `add`." },
+]
+
+[[record]]
 name = "DespawnOptions"
 since = "0.1"
 options = true

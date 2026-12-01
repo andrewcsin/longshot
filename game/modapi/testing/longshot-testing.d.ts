@@ -815,6 +815,14 @@ declare module "longshot/testing" {
         state: "asked" | "made" }[];
       ended: { child: string; parent: string; bone: string; why: "detached" | "gone" | "died" | "parent" | "busy" | "stopped" }[];
     };
+    /** An actor's bones as the game has them now, by name: every actor of the fake game has three, `Root`, `Spine_2` (its
+     *  child) and `Head` (the spine's), with no rotation or translation and a scale of 1 until a mod poses them
+     *  (actors.poseBone, from the frame after the call); and `held`, whether its last update was skipped
+     *  (actors.freeze). */
+    bones(key: string): {
+      bones: Record<string, { rotation: Rotation; translation: Vec3; scale: Vec3 }>;
+      held: boolean;
+    };
     /** The game holds this actor bound itself (carried, equipped): attach() and despawn() of it return false, an asked
      *  attachment ends busy. */
     holdActor(key: string): this;

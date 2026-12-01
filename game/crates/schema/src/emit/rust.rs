@@ -103,6 +103,9 @@ fn param_type(p: &Param) -> String {
     if p.structured {
         return "&crate::value::Json".into();
     }
+    if let Some(r) = &p.list_of {
+        return format!("&[{r}]");
+    }
     match p.ty.base() {
         Type::Bool => "bool".into(),
         Type::Int => "i64".into(),
@@ -258,7 +261,7 @@ fn method_doc(o: &mut String, f: &Function, indent: &str) {
 fn arg_records(s: &Schema) -> BTreeSet<String> {
     let mut wanted: BTreeSet<String> = s
         .all_functions()
-        .flat_map(|(_, f)| f.params.iter().filter_map(|p| p.record.clone()))
+        .flat_map(|(_, f)| f.params.iter().filter_map(|p| p.record.clone().or_else(|| p.list_of.clone())))
         .chain(s.namespaces.iter().flat_map(|n| n.events.iter().filter_map(|e| e.filter.clone())))
         .chain(s.records.iter().filter(|r| r.options).map(|r| r.name.clone()))
         // (a filter's draft, which the engine reads back from the script and checks)
@@ -1228,7 +1231,9 @@ fn thunk(o: &mut String, s: &Schema, ns: Option<&Namespace>, f: &Function) {
         let what = lit(&format!("argument {} ({}) of {path}", i + 1, p.name));
         let a = format!("a{i}");
         let arg = format!("&args[{i}]");
-        let line = if let Some(rec) = &p.record {
+        let line = if let Some(rec) = &p.list_of {
+            format!("    let {a} = <Vec<{rec}> as crate::value::FromValue>::from_value({arg}, {what})?;")
+        } else if let Some(rec) = &p.record {
             if p.optional {
                 format!(
                     "    let {a}: {rec} = if args.len() > {i} {{ <{rec} as crate::value::FromValue>::from_value({arg}, {what})? }} else {{ {rec}::default() }};"
@@ -1269,7 +1274,7 @@ fn thunk(o: &mut String, s: &Schema, ns: Option<&Namespace>, f: &Function) {
             }
         };
         let _ = writeln!(o, "{line}");
-        call.push(if p.record.is_some() { format!("&{a}") } else { a });
+        call.push(if p.record.is_some() || p.list_of.is_some() { format!("&{a}") } else { a });
     }
     if variadic {
         let _ = writeln!(
@@ -1351,8 +1356,13 @@ fn tables(o: &mut String, s: &Schema) {
         writeln!(o, "/// Every function, by `FunctionId`.\npub static FUNCTIONS: [FunctionSpec; {}] = [", fns.len());
     for (ns, f) in &fns {
         let json_args: u32 = f.params.iter().enumerate().filter(|(_, p)| p.structured).map(|(i, _)| 1u32 << i).sum();
-        let record_args: u32 =
-            f.params.iter().enumerate().filter(|(_, p)| p.record.is_some()).map(|(i, _)| 1u32 << i).sum();
+        let record_args: u32 = f
+            .params
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.record.is_some() || p.list_of.is_some())
+            .map(|(i, _)| 1u32 << i)
+            .sum();
         let ctx_bits: u32 =
             f.contexts.iter().filter_map(|c| s.contexts.iter().position(|x| &x.name == c)).map(|i| 1u32 << i).sum();
         let result_handle = f.returns.as_ref().and_then(|r| match &r.ty {

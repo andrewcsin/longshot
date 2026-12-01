@@ -7,7 +7,9 @@
 # for an actor of the game's. The liftables' events are the liftable component's state,
 # read at the poll. Attaching (attach, detach) is the game's model bind, made at the child's own update (the site
 # actors.bind; game_core::attach, api::services::actors); answer() fills the tables the sites actors.query.* read where a
-# behaviour tree's query stores its answer (game_core::queries).
+# behaviour tree's query stores its answer (game_core::queries). Posing (pose, poseBone, setPose, clearPose) writes the bones'
+# local transforms as a skeleton is about to make its matrices (the site actors.pose), freeze sets the flag that skips
+# an actor's update (the site actors.hold): game_core::pose.
 
 [namespace]
 name = "actors"
@@ -267,6 +269,93 @@ gone or dead, the game binding the child itself, the attachment refused when it 
 game's binds are not told."""
 params = [{ name = "child", type = "Actor", doc = "The actor." }]
 returns = { type = "bool", doc = "True while this mod's attachment of it is asked for or made." }
+
+[[function]]
+name = "pose"
+since = "0.1"
+permission = "actors.read"
+contexts = ["mod"]
+method = true
+doc = """The actor's bones as its model has them this frame: each bone's name, its parent and its local transform (its \
+rotation, translation and scale in its parent bone's space), as the game's skeleton holds them when it is called: the \
+game writes them on its own threads, so an animated bone reads as its animation left it (a pose is written only for \
+the frame's matrices), and a bone no animation moves reads as posed. The first \
+call for an actor looks for its skeleton at the actor's next frame, and returns null until then (and for an actor with \
+no skeleton, or one gone). A bone's names are the game's own (`Head`, `Weapon_R`): the docs list none. **Preview**: \
+how sure each part is, docs/dev/reference/actors.md#posing."""
+params = [{ name = "actor", type = "Actor", doc = "The actor, Link too." }]
+returns = { type = "list<BoneState>?", doc = "Its bones in the skeleton's order (a parent before its children), or null until found." }
+
+[[function]]
+name = "poseBone"
+since = "0.1"
+permission = "actors.pose"
+contexts = ["mod"]
+method = true
+doc = """Poses one of the actor's bones from its next frame on: the bone, named by its name or index, turned, moved and \
+scaled in its local transform, on top of the game's own animation (`mode` `add`) or in its place (`set`), every frame \
+until `clearPose`, the actor going, or the mod stopping. Posing the same bone again replaces its pose; each other bone \
+keeps its own. Only the picture changes: what the game makes of the bones (where the actor is, its collision, what it \
+holds through its own binds) follows the posed bones only where it reads them after this frame's pose. A bone the \
+model lacks is left out (said once in the log); a bone the game's own code turns after the pose (a look-at) is the \
+game's. A held actor (`freeze`) makes no new pose: pose it, then freeze it. Any actor, Link too; one mod poses an \
+actor at once (another's is ArgumentError naming it). At most 64 bones an actor; a mod poses at most 16 actors at \
+once, all mods together 64 (LimitError; also past 64 actors posed, held or read by all mods). In play only: outside play, or for an actor \
+gone, false. **Preview**: docs/dev/reference/actors.md#posing."""
+params = [
+  { name = "actor", type = "Actor", doc = "The actor to pose." },
+  { name = "pose", type = "BonePose", doc = "The bone, by `bone` (its name) or `index`, and what to do to it." },
+]
+returns = { type = "bool", doc = "True when the pose is taken (from the actor's next frame); false when it cannot be now." }
+throws = ["ArgumentError", "LimitError"]
+
+[[function]]
+name = "setPose"
+since = "0.1"
+permission = "actors.pose"
+contexts = ["mod"]
+method = true
+doc = """Poses many of the actor's bones at once: the whole pose, in place of every bone this mod posed on it before \
+(`poseBone`'s and `setPose`'s), taken by the game in one frame, so no frame shows half of it. Each entry as \
+`poseBone`'s; a bone named twice takes its last entry. An empty list is `clearPose` (its answer too). The rules are `poseBone`'s: \
+at most 64 bones, one mod an actor, 16 actors a mod (LimitError past a limit), false outside play or for an actor \
+gone. **Preview**: docs/dev/reference/actors.md#posing."""
+params = [
+  { name = "actor", type = "Actor", doc = "The actor to pose." },
+  { name = "bones", type = "list<BonePose>", doc = "The pose: an entry a bone, each by `bone` (its name) or `index`." },
+]
+returns = { type = "bool", doc = "True when the pose is taken (from the actor's next frame); false when it cannot be now." }
+throws = ["ArgumentError", "LimitError"]
+
+[[function]]
+name = "clearPose"
+since = "0.1"
+permission = "actors.pose"
+contexts = ["mod"]
+method = true
+doc = """Ends this mod's pose of the actor (`poseBone`), every bone of it: its bones are the game's own again from its next frame, a bone \
+no animation moves put back as it was."""
+params = [{ name = "actor", type = "Actor", doc = "The posed actor." }]
+returns = { type = "bool", doc = "True when the actor was this mod's to clear; false otherwise." }
+
+[[function]]
+name = "freeze"
+since = "0.1"
+permission = "actors.write"
+contexts = ["mod"]
+method = true
+doc = """Holds the actor still, or lets it go: from its next frame, the game skips its whole update (its behaviour, \
+its movement and its animation) while it is still drawn in its last pose, until `freeze(actor, false)`, the actor \
+going, or the mod stopping. It is all of the update or none of it: the game offers no smaller switch found yet (its \
+brain alone, its physics alone). Not Link (ArgumentError): his update is the game's and the player's. Several mods \
+may hold the same actor: it moves again when none holds it. A mod holds at most 64 actors at once. In play only: \
+outside play, or for an actor gone, false. **Preview**: docs/dev/reference/actors.md#holding-an-actor-still."""
+params = [
+  { name = "actor", type = "Actor", doc = "The actor: one the mod may write, not Link." },
+  { name = "frozen", type = "bool", doc = "True to hold it, false to let it go." },
+]
+returns = { type = "bool", doc = "True when it is held (or let go) from its next frame; false when it cannot be now." }
+throws = ["ArgumentError", "LimitError"]
 
 [[function]]
 name = "answer"

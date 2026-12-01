@@ -51,4 +51,10 @@ unchanged, so the published image is kept and no new capture replaces it.
 `scripts/screenshots/menu.cpp`. `scripts/check_guide_screenshots.py --review-sources` reports no `REVIEW REQUIRED` input
 for this image at this head.
 
+## Rebased onto main 4908cc6d
+
+#2929 (4908cc6d) changes `gpu/vk/grass_distance.h`, `gpu/vk/vk_draw.cpp`, a test and two docs pages, none of them one of
+the 149 inputs, so every recorded fingerprint still matches and `--review-sources` reports no `REVIEW REQUIRED` input for
+this image on the rebased head. The record stays at `833ef79b`, where the renders were made.
+
 No game run, live GPU check or official-binary capture is claimed.

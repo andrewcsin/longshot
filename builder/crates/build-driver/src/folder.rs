@@ -1116,6 +1116,38 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// A note written before Windows' file ids were recorded (id 0): a file it names is taken for the noted one only
+    /// when its bytes are the noted ones too, and then the note is given its id. Another file of the same size and time
+    /// put there (Windows' copy keeps the time) is not the builder's, is copied over, and is not linked into a runtime.
+    #[test]
+    fn a_note_from_before_file_ids_is_checked_by_its_bytes_and_given_the_id() {
+        let d = scratch("zero-id");
+        let (src, out, rt) = (d.join("src"), d.join("out"), d.join("rt"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a"), b"one").unwrap();
+        std::fs::write(src.join("b"), b"two").unwrap();
+        let into = |o: &Path| vec![(src.join("a"), o.join("a")), (src.join("b"), o.join("b"))];
+        install(&out, &into(&out), &[], &[], None).unwrap();
+        // (the note as a builder from before wrote it: no file ids)
+        let mut note = read_note(&out);
+        note.values_mut().for_each(|i| i.stat.2 = 0);
+        write_note(&out, &note).unwrap();
+        // (b swapped for another file of the same size and time)
+        let t = std::fs::metadata(out.join("b")).unwrap().modified().unwrap();
+        std::fs::remove_file(out.join("b")).unwrap();
+        std::fs::write(out.join("b"), b"TWO").unwrap();
+        std::fs::File::options().write(true).open(out.join("b")).unwrap().set_modified(t).unwrap();
+        assert!(ours(&out, &out.join("a")) && !ours(&out, &out.join("b")), "only the noted bytes are the builder's");
+        let c = install(&rt, &into(&rt), &[], &[], Some(&out)).unwrap();
+        assert_eq!((c.linked, c.copied), (1, 2), "the swapped file not linked into the runtime (both staged)");
+        assert_eq!(std::fs::read(rt.join("b")).unwrap(), b"two");
+        let c = install(&out, &into(&out), &[], &[], None).unwrap();
+        assert_eq!((c.copied, c.kept), (1, 1), "the swapped file copied over, the other kept");
+        assert_eq!(std::fs::read(out.join("b")).unwrap(), b"two");
+        assert!(read_note(&out).values().all(|i| i.stat.2 != 0), "each entry given its id");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn an_install_with_a_base_links_the_files_that_are_the_bases() {
         let d = scratch("install-base");

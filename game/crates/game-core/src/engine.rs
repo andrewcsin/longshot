@@ -86,6 +86,7 @@ pub fn callbacks() -> Vec<EngineCallback> {
         // (the gameplay angle scaled by the mods' field-of-view factors; the mods' cameras' field of view)
         rust("camera.lens", on_camera_lens),
         // (heart protection, the Debug tab's, whichever mod set it: the Damage taken mod's handler scales before it)
+        rust("actors.animPlay", crate::anim::on_play),
         rust("player.lifeHit", on_life_hit),
         rust("player.lifeWrite", on_life_write),
         rust("jitter.viewRows", on_jitter_view_rows),

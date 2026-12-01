@@ -1021,6 +1021,16 @@
       get attached() { return call("attached"); },
       /** The actor's bones (Root, Spine, Head) as the game has them now, and whether its last update was skipped */
       bones(key) { return call("bones", key); },
+      /** The actor's animation controller: its nine slots (state name, speed, cross-fade, time played) and the variables set */
+      animation(key) { return call("animation", key); },
+      /** The actor's animation graph also has these states (its face animations begin with `Face`) */
+      setFaces(key, names) {
+        call("setFaces", { key, names });
+        return this;
+      },
+      /** The game asks the actor's controller to play a state, as its own animation nodes do (mods' rules and the
+       *  animated event apply): whether it played */
+      playAnimation(key, slot, name, options) { return call("playAnimation", { key, slot, name, blend: options && options.blend }); },
       /** The game holds this actor bound itself: attach() of it returns false */
       holdActor(key) {
         call("holdActor", key);

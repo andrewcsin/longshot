@@ -63,6 +63,20 @@ locations! {
     // ---- the actors (crate::actors) and Link (crate::player) ----
     /// The GameActor method the game calls once per actor each frame (the actors.update site's function).
     actors_update = "actors.update",
+    /// The request that plays an animation state on an actor (a record: actor, name, slot, speed, cross-fade).
+    anim_request = "anim.request",
+    /// A slot's animation removed with a cross-fade.
+    anim_remove = "anim.remove",
+    /// An animation variable set by name: a whole number.
+    anim_setInt = "anim.setInt",
+    /// The same, a float.
+    anim_setFloat = "anim.setFloat",
+    /// The same, a boolean.
+    anim_setBool = "anim.setBool",
+    /// A simple state graph's class.
+    anim_graph = "anim.graph",
+    /// A composite state graph's class.
+    anim_graphParts = "anim.graphParts",
     /// GameActor's vtable: an actor is a GameActor when its first word is this.
     actors_vtable = "actors.vtable",
     /// The character controller's position change.

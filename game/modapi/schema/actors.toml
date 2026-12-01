@@ -357,6 +357,180 @@ params = [
 returns = { type = "bool", doc = "True when it is held (or let go) from its next frame; false when it cannot be now." }
 throws = ["ArgumentError", "LimitError"]
 
+[[constant]]
+name = "animSlots"
+type = "AnimSlots"
+since = "0.1"
+doc = """The animation slots' stable names and their indices (Link's): `animSlots.face` is 4. A slot is an index, the \
+name's or any other; `animation` lists the slots an actor has."""
+
+[[function]]
+name = "animation"
+since = "0.1"
+permission = "actors.read"
+contexts = ["mod"]
+method = true
+doc = """The animations an actor plays now: one entry for each slot of its animation controller, with the animation state \
+(by the game's own name, which `animation` shows) playing in it, or null. Read from the controller when it is called \
+(the game's job threads write it as they update the actor, so the names are those of the frame's update so far). Null \
+for an actor gone or without an animation controller. **Preview**: docs/dev/reference/actors.md#animations."""
+params = [{ name = "actor", type = "Actor", doc = "The actor, Link too." }]
+returns = { type = "list<AnimationSlot>?", doc = "Each slot, in order; null for an actor with none or gone." }
+
+[[function]]
+name = "faceNames"
+since = "0.1"
+permission = "actors.read"
+contexts = ["mod"]
+method = true
+doc = """The face animations the actor's animation set has: the animation states it can play in its face slot, as the \
+game's data names them, read from the game's data when called, the actor's own set, \
+so a list differs from one kind of actor to the next. Empty for an actor with no face slot; null for an actor gone or \
+whose controller cannot be read. **Preview**: docs/dev/reference/actors.md#animations."""
+params = [{ name = "actor", type = "Actor", doc = "The actor, Link too." }]
+returns = { type = "list<string>?", doc = "The names, in the game's order; null when they cannot be read." }
+
+[[function]]
+name = "play"
+since = "0.1"
+permission = "actors.animate"
+contexts = ["mod"]
+method = true
+doc = """Plays an animation state on one slot of the actor's animation controller, as the game's own animation \
+nodes ask for one: the actor's next update makes the request (the game's own, so it cross-fades from what played \
+before, and its animation events fire). `name` is a state the actor's animation set has (`faceNames` lists the face \
+ones); a name it has not is ArgumentError where the set is known (read from the game's data, it may miss a state no record names), and the game's choice where it is not. The name is \
+kept by the engine for the session, so it outlives the animation in the slot; at most 1024 different names are kept in \
+all (LimitError past that). The game's own behaviour may play over it at any time, or wait for the animation it \
+expected: the changes are the actor's own to take, and **the game's behaviour plays its own state again at \
+the next update** (a waiting actor plays its waiting state at each update it is not playing it): to keep an animation, cancel the game's own \
+plays of that slot with `setAnimationRules` (a mod's own `play` and `expression` are never ruled). In play only: \
+outside play, or for an actor gone or with no animation controller, false. **Preview**: docs/dev/reference/actors.md#animations."""
+params = [
+  { name = "actor", type = "Actor", doc = "The actor, Link too." },
+  { name = "slot", type = "int", doc = "The slot (`animSlots.body`, or an index)." },
+  { name = "name", type = "string", doc = "The animation state, 1 to 63 bytes of printable ASCII, no space." },
+  { name = "options", type = "AnimPlayOptions", optional = true, doc = "The cross-fade and the speed it starts at." },
+]
+returns = { type = "bool", doc = "True when the request is taken (made at the actor's next update); false when it cannot be now." }
+throws = ["ArgumentError", "LimitError"]
+
+[[function]]
+name = "stopAnimation"
+since = "0.1"
+permission = "actors.animate"
+contexts = ["mod"]
+method = true
+doc = """Removes the animation playing in one slot of the actor's animation controller, with a cross-fade, as the \
+game's own animation nodes do: the slot is empty from the actor's next update, until the game or a mod plays \
+another in it. The game's behaviour plays one again at once (as for `play`): cancel its plays of the slot with \
+`setAnimationRules` to keep it empty. The slot's state then reads as the game's empty one. A slot the game locks refuses. In play only: false \
+outside it. **Preview**: docs/dev/reference/actors.md#animations."""
+params = [
+  { name = "actor", type = "Actor", doc = "The actor, Link too." },
+  { name = "slot", type = "int", doc = "The slot (`animSlots.body`, or an index)." },
+  { name = "options", type = "AnimPlayOptions", optional = true, doc = "The cross-fade (`blend`); its `rate` is not used." },
+]
+returns = { type = "bool", doc = "True when the request is taken; false when it cannot be now." }
+throws = ["ArgumentError"]
+
+[[function]]
+name = "expression"
+since = "0.1"
+permission = "actors.animate"
+contexts = ["mod"]
+method = true
+doc = """Plays a face animation on the actor's face slot: `play(actor, animSlots.face, name)` for a `name` the actor's \
+animation set has as a face animation (`faceNames`), read from the game's data when called: any other name is \
+ArgumentError, listing the ones it has. The game's own face code (lock-on, movement) plays its own face animations \
+as it goes, and plays its own state again at once: cancel its plays of the face slot (`setAnimationRules` with \
+`{ slot: animSlots.face, cancel: true }`; a mod's own `expression` is never ruled) to keep a face. The face's emotion numbers and eye patterns are not offered: \
+none is confirmed. In play only: false outside it. **Preview**: docs/dev/reference/actors.md#animations."""
+params = [
+  { name = "actor", type = "Actor", doc = "The actor, Link too." },
+  { name = "name", type = "string", doc = "A face animation of the actor (`faceNames`)." },
+  { name = "options", type = "AnimPlayOptions", optional = true, doc = "The cross-fade and the speed it starts at." },
+]
+returns = { type = "bool", doc = "True when the request is taken; false when it cannot be now." }
+throws = ["ArgumentError", "LimitError"]
+
+[[function]]
+name = "setAnimRate"
+since = "0.1"
+permission = "actors.animate"
+contexts = ["mod"]
+method = true
+doc = """Holds the speed of one slot of the actor's animations: `rate` times the animation's own speed (1 normal, 0.5 \
+half, 0 stopped, 2 double), set again every frame until `clearAnimRate`, the actor going, or the mod stopping. The \
+game puts Link's first five slots' speeds back to 1 at the start of each of his updates (a speed below 0.1 it leaves, \
+and no other actor's it touches); this one is set after that and before the controller advances the animations, on the game's own thread, so no frame plays at the \
+game's. 0 to 16. One mod holds a slot's speed at once (another's is ArgumentError naming it); a mod holds at most 64 \
+speeds. In play only: false outside it. **Preview**: docs/dev/reference/actors.md#animations."""
+params = [
+  { name = "actor", type = "Actor", doc = "The actor, Link too." },
+  { name = "slot", type = "int", doc = "The slot (`animSlots.body`, or an index)." },
+  { name = "rate", type = "number", doc = "The speed factor, 0 to 16." },
+]
+returns = { type = "bool", doc = "True when the speed is held from the actor's next update; false when it cannot be now." }
+throws = ["ArgumentError", "LimitError"]
+
+[[function]]
+name = "clearAnimRate"
+since = "0.1"
+permission = "actors.animate"
+contexts = ["mod"]
+method = true
+doc = "Ends this mod's held speed of one slot of the actor (`options.slot`), or of every slot it held on it: what the slot held before is written back from the actor's next update (the game puts back only Link's first slots' speeds itself)."
+params = [
+  { name = "actor", type = "Actor", doc = "The actor." },
+  { name = "options", type = "AnimRateOptions", optional = true, doc = "Which slot; left out, all of them." },
+]
+returns = { type = "bool", doc = "True when this mod held one to end." }
+
+[[function]]
+name = "setAnimVar"
+since = "0.1"
+permission = "actors.animate"
+contexts = ["mod"]
+method = true
+doc = """Sets one named variable of the actor's animation controller (the graph's own blackboard: the variables its \
+face and body animations read, such as the face's emotion), at the actor's next update: a whole number \
+(an integer variable, or else a float one), another number (a float variable) or a true or false, by the variable's \
+name as the game's data has it (1 to 63 bytes of printable ASCII, no space). Only the value is set, once: the game sets many variables again every frame, so a variable it owns may be \
+set back at once. A name the controller has no variable of is ignored by the game. In play only: false outside it. \
+**Preview**: not confirmed by a run, docs/dev/reference/actors.md#animations."""
+params = [
+  { name = "actor", type = "Actor", doc = "The actor, Link too." },
+  { name = "name", type = "string", doc = "The variable's name." },
+  { name = "value", type = "value", doc = "A number or a boolean." },
+]
+returns = { type = "bool", doc = "True when the value is taken (made at the actor's next update); false when it cannot be now." }
+throws = ["ArgumentError", "LimitError"]
+
+[[function]]
+name = "setAnimationRules"
+since = "0.1"
+permission = "actors.animate"
+contexts = ["mod"]
+doc = """Sets this mod's rules over the game's animation plays, in place of the ones it set before: each rule says which \
+plays it is for (the actors, the slot, the animation state) and what it does to them (cancel, another animation, a \
+cross-fade, a speed). The rules run on the game's own threads, as the play is asked, in the order given across all mods \
+(the first rule that matches a play is the one that applies to it, a mod's before the next mod's); the `animated` event \
+tells what was asked and what was done. A rule for an actor type or file knows the actor from the frame after it \
+appeared. At most 16 rules a mod, 64 in all. An empty list is `clearAnimationRules`. **Preview**: \
+docs/dev/reference/actors.md#animations."""
+params = [{ name = "rules", type = "list<AnimationRule>", doc = "The rules." }]
+returns = { type = "bool", doc = "True when the rules are in place; false when the game has no hook for them." }
+throws = ["ArgumentError", "LimitError"]
+
+[[function]]
+name = "clearAnimationRules"
+since = "0.1"
+permission = "actors.animate"
+contexts = ["mod"]
+doc = "Ends every rule this mod set (`setAnimationRules`)."
+returns = { type = "bool", doc = "True when it had any." }
+
 [[function]]
 name = "answer"
 since = "0.1"
@@ -461,3 +635,18 @@ order = 10
 payload = "ActorLiftEvent"
 filter = "ActorFilter"
 doc = """Something held left the hand without being thrown since the last frame: put down or away (`how` "put"), or dropped by the game (`how` "fell": a bomb going off while held drops it so)."""
+
+[[event]]
+name = "animated"
+since = "0.1"
+permission = "actors.read"
+phase = "acquire"
+order = 30
+payload = "ActorAnimation"
+filter = "ActorFilter"
+doc = """The game asked an actor's animation controller to play an animation state: once for each ask since the last \
+frame (at most 256 between two takes, the oldest dropped), with the slot, the state's name, the cross-fade and the speed, as \
+the game asked, and what the mods' rules (`setAnimationRules`) did to it. Noted on the game's own threads and told at \
+the next frame, after `damaged`: an actor the list does not have yet is left out. A mod that only reads (`actors.read`) \
+hears every ask, including the ones the game makes every few frames (a face's, a walk's); filter by `type`, `key` or \
+`file`, and by what the payload says, as the cost of each call is the mod's. **Preview**: docs/dev/reference/actors.md#animations."""

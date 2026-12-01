@@ -1,6 +1,7 @@
 //! `longshot/actors` (actors.c, attach.c, spawn.c): the game's live actors through game-core's actor list, their events,
 //! the writes made at each actor's next update, lighting bombs, attaching one actor to another's bone, the mods'
-//! answers to the game's behaviour queries, spawning and despawning; posing and holding actors (poses.rs).
+//! answers to the game's behaviour queries, spawning and despawning; posing and holding actors (poses.rs); animations
+//! and faces (animations.rs).
 //!
 //! While a running mod holds `actors.read` (or the service needs the list: a spawn waiting for its key, an attachment,
 //! an answer hook), the list is watched and polled after the items' events: `removed`, `spawned`, `died`, then
@@ -19,9 +20,10 @@ use std::rc::Rc;
 use game_sites::MainThread;
 
 use crate::bindings::{
-    ActorDamage, ActorEvent, ActorInfo, ActorLiftEvent, ActorQuery, ActorSpawn, ActorsApi, AnswerFilter, AttachMode,
-    AttachOptions, BehaviourQuery, BonePose, BoneState, DamageSourceKind, DespawnOptions, DropKind, EventId, GameMode,
-    HandleType, LiftState, Permission, Rotation, Vec3,
+    ActorDamage, ActorEvent, ActorInfo, ActorLiftEvent, ActorQuery, ActorSpawn, ActorsApi, AnimPlayOptions,
+    AnimRateOptions, AnimSlots, AnimationRule, AnimationSlot, AnswerFilter, AttachMode, AttachOptions, BehaviourQuery,
+    BonePose, BoneState, DamageSourceKind, DespawnOptions, DropKind, EventId, GameMode, HandleType, LiftState,
+    Permission, Rotation, Vec3,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -64,7 +66,7 @@ pub const SPAWN_LIST_FRAMES: i64 = 120;
 const TOLD_MAX: u32 = 32;
 const TEXT_CAP: usize = 64;
 
-fn handle_of(a: &Actor) -> Handle {
+pub(crate) fn handle_of(a: &Actor) -> Handle {
     Handle { ty: HandleType::Actor as u16, id: a.handle.id, generation: a.handle.generation }
 }
 
@@ -73,7 +75,7 @@ fn game_handle(h: Handle) -> game_core::actors::Handle {
 }
 
 /// An actor's key: its handle as text.
-fn key_of(a: &Actor) -> String {
+pub(crate) fn key_of(a: &Actor) -> String {
     format!("{}.{}", a.handle.id, a.handle.generation)
 }
 
@@ -158,6 +160,7 @@ pub(crate) struct ActorsService {
     told_despawn: bool,
     pub(crate) posings: Vec<super::poses::Posing>,
     pub(crate) holdings: Vec<super::poses::Holding>,
+    pub(crate) anims: super::animations::Anims,
 }
 
 /// What a poll saw, gathered so the events fire with no borrow held.
@@ -354,6 +357,7 @@ impl Services {
             read |= s.spawned.iter().any(|x| x.owner.is_some() && x.key.is_none() && !x.removing);
             read |= !s.attachments.is_empty() || !s.hooks.is_empty();
             read |= !s.posings.is_empty() || !s.holdings.is_empty();
+            read |= !s.anims.is_empty();
         }
         let f = game_core::actors::features();
         let watch = read && f.contains(game_core::actors::Features::LIST);
@@ -370,6 +374,10 @@ impl Services {
         if damage != game_core::rules::damage_watching() {
             let _ = game_core::rules::damage_watch(main, damage);
         }
+        let noting = watch && game_core::anim::features().hook && self.animated_listened(scripts);
+        if noting != game_core::anim::watching() {
+            game_core::anim::watch(main, noting);
+        }
         if watch {
             let mut seen = Seen::default();
             game_core::actors::poll(main, &mut seen, self.frame_no());
@@ -379,6 +387,7 @@ impl Services {
                     EventId::ActorsRemoved => {
                         self.attach_actor_gone(main, handle_of(&a), false);
                         self.poses_actor_gone(main, handle_of(&a));
+                        self.anims_actor_gone(main, handle_of(&a));
                     }
                     EventId::ActorsDied => self.attach_actor_gone(main, handle_of(&a), true),
                     _ => {}
@@ -406,11 +415,15 @@ impl Services {
             if game_core::rules::damage_watching() {
                 self.fire_damage(main, scripts);
             }
+            if game_core::anim::watching() {
+                self.fire_animated(main, scripts);
+            }
         }
         self.spawn_step(main);
         self.answers_step(main, scripts);
         game_core::attach::frame(main);
         game_core::pose::frame(main);
+        self.anims_frame(main);
     }
 
     fn fire_damage(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
@@ -1233,6 +1246,63 @@ impl ActorsApi for Services {
 
     fn freeze(&self, cx: &mut CallCx<'_>, actor: Handle, frozen: bool) -> ApiResult<bool> {
         self.pose_freeze(cx, actor, frozen)
+    }
+
+    fn anim_slots(&self, _cx: &mut CallCx<'_>) -> ApiResult<AnimSlots> {
+        Ok(Self::anim_slots_value())
+    }
+
+    fn animation(&self, cx: &mut CallCx<'_>, actor: Handle) -> ApiResult<Option<Vec<AnimationSlot>>> {
+        self.animation_read(cx, actor)
+    }
+
+    fn face_names(&self, cx: &mut CallCx<'_>, actor: Handle) -> ApiResult<Option<Vec<String>>> {
+        self.anim_face_names(cx, actor)
+    }
+
+    fn play(
+        &self,
+        cx: &mut CallCx<'_>,
+        actor: Handle,
+        slot: i64,
+        name: &str,
+        options: &AnimPlayOptions,
+    ) -> ApiResult<bool> {
+        self.anim_play(cx, actor, slot, name, options)
+    }
+
+    fn stop_animation(
+        &self,
+        cx: &mut CallCx<'_>,
+        actor: Handle,
+        slot: i64,
+        options: &AnimPlayOptions,
+    ) -> ApiResult<bool> {
+        self.anim_stop(cx, actor, slot, options)
+    }
+
+    fn expression(&self, cx: &mut CallCx<'_>, actor: Handle, name: &str, options: &AnimPlayOptions) -> ApiResult<bool> {
+        self.anim_expression(cx, actor, name, options)
+    }
+
+    fn set_anim_rate(&self, cx: &mut CallCx<'_>, actor: Handle, slot: i64, rate: f64) -> ApiResult<bool> {
+        self.anim_set_rate(cx, actor, slot, rate)
+    }
+
+    fn clear_anim_rate(&self, cx: &mut CallCx<'_>, actor: Handle, options: &AnimRateOptions) -> ApiResult<bool> {
+        self.anim_clear_rate(cx, actor, options)
+    }
+
+    fn set_anim_var(&self, cx: &mut CallCx<'_>, actor: Handle, name: &str, value: &Json) -> ApiResult<bool> {
+        self.anim_set_var(cx, actor, name, value)
+    }
+
+    fn set_animation_rules(&self, cx: &mut CallCx<'_>, rules: &[AnimationRule]) -> ApiResult<bool> {
+        self.anim_set_rules(cx, rules)
+    }
+
+    fn clear_animation_rules(&self, cx: &mut CallCx<'_>) -> ApiResult<bool> {
+        self.anim_clear_rules(cx)
     }
 
     fn answer(

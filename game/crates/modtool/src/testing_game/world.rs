@@ -10,6 +10,8 @@
 //! Every address here is the fake game's own; nothing comes from the game.
 
 use std::collections::HashMap;
+
+use host_sys::call::CallResult;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use game_core::flags::{FlagKind, hash};
@@ -174,6 +176,8 @@ pub struct World {
     /// Link's skeleton, and whether his last update was skipped.
     link_skeleton: u64,
     link_held: bool,
+    /// Link's animation controller.
+    link_controller: u64,
     /// The actor links' ids handed out.
     link_ids: u32,
     /// The actors' ids handed out (the engine's, in their handles).
@@ -221,6 +225,8 @@ pub struct Actor {
     skeleton: u64,
     /// Its last update was skipped: a mod held it (`actors.freeze`).
     held: bool,
+    /// Its animation controller.
+    controller: u64,
 }
 
 /// What a test gives of an actor (`setActor`'s spec): each field left out is kept (or its default, for a new one).
@@ -266,6 +272,11 @@ thread_local! {
     /// the offset's translation, as the request named them; and the components a clear emptied, in order.
     static BINDS: std::cell::RefCell<HashMap<u64, Bind>> = std::cell::RefCell::new(HashMap::new());
     static UNBOUND: std::cell::RefCell<Vec<(u64, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The animation controllers' time in each slot (the sum of its speeds over the updates that played it), by
+    /// controller and slot; the variables the game was asked to set, by controller; and the pool of names' texts.
+    static PHASE: std::cell::RefCell<HashMap<(u64, u32), f32>> = std::cell::RefCell::new(HashMap::new());
+    static VARS: std::cell::RefCell<HashMap<u64, Vec<(String, serde_json::Value)>>> = std::cell::RefCell::new(HashMap::new());
+    static ANIM_POOL: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
     /// The pouch's counts by item name (this thread's fake game).
     static POUCH: std::cell::RefCell<HashMap<String, i32>> = std::cell::RefCell::new(HashMap::new());
 }
@@ -360,6 +371,7 @@ impl World {
             cell: 0,
             link_life: 0,
             link_skeleton: 0,
+            link_controller: 0,
             link_held: false,
             link_ids: 0,
             actor_ids: 1000,
@@ -479,6 +491,9 @@ impl World {
     }
 
     fn make_link(&mut self) {
+        // (the animations' memory: a region of its own, mapped with the world's first record)
+        host_sys::fake::map(ANIM_BASE, 0x40_0000);
+        ANIM_MEM.set(ANIM_BASE);
         // (his class's vtable, his components, his movement pointing back at him: game_core::player::is_link; GameActor's
         // update, which the actors' list is made from, and the life apply, by which an actor's life is read)
         let vtable = self.alloc(VTABLE);
@@ -538,6 +553,7 @@ impl World {
         self.link_skeleton = self.make_skeleton(components);
         let components = read_u64(link + lp::COMPONENTS.offset());
         host_sys::fake::write_u64(components + la::LIFE_COMPONENT.offset(), lc);
+        self.link_controller = self.make_controller(components);
     }
 
     /// A hit as the game deals it where it writes a life (the site rules.lifeHit, played): the hit the game would
@@ -700,6 +716,7 @@ impl World {
         self.make_spawn();
         self.make_pause();
         self.make_attach();
+        self.make_anim();
     }
 
     /// The game's model bind (`actors.attach`): the ModelBind class, the link setter, the bind's set and clear, as
@@ -1587,7 +1604,8 @@ impl World {
             host_sys::fake::write_u64(vtable + slot, loc.addr());
         }
         let skeleton = self.make_skeleton(components);
-        Actor { address, components, life, max, here: true, skeleton, held: false }
+        let controller = self.make_controller(components);
+        Actor { address, components, life, max, here: true, skeleton, held: false, controller }
     }
 
     /// An actor's model and its skeleton, as the pose site finds them (game_core::layout::pose): the components'
@@ -1806,6 +1824,7 @@ impl World {
                 if !self.link_held {
                     game_core::pose::fake_pose(self.link_skeleton);
                 }
+                self.anim_update(self.link, self.link_controller, true);
             }
             let actors: Vec<(String, Actor)> = self.actors.iter().filter(|(_, a)| a.here).cloned().collect();
             for (key, a) in actors {
@@ -1827,6 +1846,9 @@ impl World {
                 let held = game_core::pose::fake_hold(a.address);
                 if !held {
                     game_core::pose::fake_pose(a.skeleton);
+                }
+                if !held {
+                    self.anim_update(a.address, a.controller, false);
                 }
                 if let Some((_, x)) = self.actors.iter_mut().find(|(k, _)| *k == key) {
                     x.held = held;
@@ -1862,6 +1884,281 @@ impl World {
                 if a.here {
                     game_core::actors::fake_update(a.address);
                 }
+            }
+        }
+    }
+}
+
+// ---- animations: every actor has a controller of nine slots (the face the fifth) and a graph of states ----
+
+/// The animation slots of a fake actor's controller.
+const ANIM_SLOTS: u64 = 9;
+/// The states every fake actor's graph has before a test gives it faces.
+const BASE_STATES: [&str; 3] = ["Idle", "Walk", "Roll"];
+
+/// Where the animation controllers and their texts live: a region of their own, so that no other fake address moves.
+const ANIM_BASE: u64 = 0x20_0000_0000;
+
+thread_local! {
+    static ANIM_MEM: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// `len` bytes of the animation region, 16 aligned, with a gap after.
+fn anim_alloc(len: u64) -> u64 {
+    let at = ANIM_MEM.get();
+    ANIM_MEM.set(at + len.max(8).next_multiple_of(16) + 16);
+    assert!(at + len < ANIM_BASE + 0x40_0000, "the fake game's animation region is used up");
+    at
+}
+
+fn f32_at(at: u64) -> f32 {
+    f32::from_le_bytes(host_sys::fake::read(at, 4).try_into().unwrap_or_default())
+}
+
+fn put_f32(at: u64, v: f32) {
+    host_sys::fake::write(at, &v.to_le_bytes());
+}
+
+/// A text kept in the animation pool: its address.
+fn anim_text(s: &str) -> u64 {
+    let (at, end) = ANIM_POOL.get();
+    let n = (s.len() as u64 + 8) & !7;
+    assert!(at + n <= end, "the fake game's animation names are used up");
+    host_sys::fake::write(at, s.as_bytes());
+    host_sys::fake::write(at + s.len() as u64, &[0]);
+    ANIM_POOL.set((at + n, end));
+    at
+}
+
+/// The slot object of a controller's slot.
+fn anim_slot(controller: u64, slot: u64) -> u64 {
+    use game_core::layout::anim as la_;
+    read_u64(read_u64(controller + la_::CONTROLLER_SLOTS.offset()) + slot * la_::SLOT_STRIDE)
+}
+
+/// The game's own play, as its central function runs it: the mods' rules and noting at the site, then the slot's state
+/// (the name at the holder), its speed, its cross-fade. Whether it played.
+fn central_play(actor: u64, controller: u64, holder: u64, slot: u32, blend: Option<f32>, rate: Option<f32>) -> bool {
+    use game_core::layout::anim as la_;
+    if u64::from(slot) >= ANIM_SLOTS {
+        return false;
+    }
+    let Some((holder, blend)) = game_core::anim::fake_play(controller, holder, slot, blend, 0) else { return false };
+    let text = read_u64(holder);
+    let name = mem_text(text);
+    let found = game_core::anim::names(actor).is_some_and(|n| n.contains(&name));
+    let object = anim_slot(controller, u64::from(slot));
+    if !found {
+        // (the direct path: the slot's state and name cleared)
+        host_sys::fake::write_u64(object + la_::SLOT_NAME.offset(), 0);
+        return false;
+    }
+    host_sys::fake::write_u64(object + la_::SLOT_NAME.offset(), text);
+    if let Some(r) = rate {
+        put_f32(object + la_::SLOT_RATE.offset(), r);
+    }
+    put_f32(object + la_::SLOT_BLEND.offset(), blend.unwrap_or(-1.0));
+    PHASE.with_borrow_mut(|p| p.insert((controller, slot), 0.0));
+    true
+}
+
+impl World {
+    /// The game's animation functions, as fake functions at game-core's call boundary: the request that plays a state
+    /// (as the game's own request record names it), the removal, and the variable setters (recorded).
+    fn make_anim(&mut self) {
+        use game_core::layout::anim as la_;
+        PHASE.with_borrow_mut(HashMap::clear);
+        VARS.with_borrow_mut(HashMap::clear);
+        let pool = anim_alloc(0x1_0000);
+        ANIM_POOL.set((pool, pool + 0x1_0000));
+        for loc in [Location::anim_graph, Location::anim_graphParts] {
+            locations::set(loc, anim_alloc(8));
+        }
+        let request = anim_alloc(8);
+        host_sys::fake::add_function(request, |a| {
+            let r = a[0];
+            let (actor, text) = (read_u64(r), read_u64(r + 8));
+            let slot = u32::from_le_bytes(host_sys::fake::read(r + 16, 4).try_into().unwrap_or_default());
+            let (rate, blend) = (f32_at(r + 20), f32_at(r + 28));
+            let skip = host_sys::fake::read(r + 32, 1)[0] != 0;
+            let Some(controller) = game_core::anim::controller(actor) else { return CallResult::default() };
+            let object = anim_slot(controller, u64::from(slot));
+            if skip
+                && read_u64(object + la_::SLOT_NAME.offset()) != 0
+                && mem_text(read_u64(object + la_::SLOT_NAME.offset())) == mem_text(text)
+            {
+                return CallResult { x0: 1, ..Default::default() };
+            }
+            let ok = central_play(actor, controller, r + 8, slot, (blend >= 0.0).then_some(blend), Some(rate));
+            CallResult { x0: u64::from(ok), ..Default::default() }
+        });
+        locations::set(Location::anim_request, request);
+        let remove = anim_alloc(8);
+        host_sys::fake::add_function(remove, |a| {
+            let (controller, slot) = (a[0], a[1]);
+            if slot >= ANIM_SLOTS {
+                return CallResult::default();
+            }
+            host_sys::fake::write_u64(anim_slot(controller, slot) + la_::SLOT_NAME.offset(), 0);
+            CallResult { x0: 1, ..Default::default() }
+        });
+        locations::set(Location::anim_remove, remove);
+        for (loc, kind) in [(Location::anim_setInt, 0), (Location::anim_setFloat, 1), (Location::anim_setBool, 2)] {
+            let at = anim_alloc(8);
+            host_sys::fake::add_function(at, move |a| {
+                // (the variables' record: x0 the variables, which hold their controller's address at +0)
+                let (vars, name) = (a[0], mem_text(read_u64(a[1])));
+                let controller = read_u64(vars);
+                let value = match kind {
+                    0 => serde_json::json!(a[2] as u32 as i32),
+                    1 => serde_json::json!(0.0),
+                    _ => serde_json::json!(a[2] & 1 != 0),
+                };
+                // (a variable the controller has: a name beginning "Var", of the kind the setter sets)
+                let has = name.starts_with("Var")
+                    && (kind != 1 || name.starts_with("VarF"))
+                    && (kind != 0 || name.starts_with("VarI"));
+                if has {
+                    VARS.with_borrow_mut(|v| {
+                        let list = v.entry(controller).or_default();
+                        list.retain(|(n, _)| *n != name);
+                        list.push((name, value));
+                    });
+                }
+                CallResult { x0: u64::from(has), ..Default::default() }
+            });
+            locations::set(loc, at);
+        }
+    }
+
+    /// A controller as the game keeps one (game_core::layout::anim): nine slots, a graph of the base states.
+    fn make_controller(&mut self, components: u64) -> u64 {
+        use game_core::layout::anim as la_;
+        let (sequence, info, w) = (anim_alloc(0x100), anim_alloc(0x100), anim_alloc(0x400));
+        let (records, list) = (anim_alloc(ANIM_SLOTS * la_::SLOT_STRIDE), anim_alloc(0x100));
+        host_sys::fake::write_u64(components + la_::COMPONENTS_ANIMATION.offset(), sequence);
+        host_sys::fake::write_u64(sequence + la_::COMPONENT_INFO.offset(), info);
+        host_sys::fake::write_u64(info + la_::INFO_CONTROLLER.offset(), w);
+        host_sys::fake::write_u32(info + la_::INFO_COUNT.offset(), 1);
+        host_sys::fake::write_u64(info + la_::INFO_CONTROLLERS.offset(), list);
+        host_sys::fake::write_u64(list, w);
+        host_sys::fake::write_u32(w + la_::CONTROLLER_SLOT_COUNT.offset(), ANIM_SLOTS as u32);
+        host_sys::fake::write_u64(w + la_::CONTROLLER_SLOTS.offset(), records);
+        // (the variables record names its controller first: the fake setters read it)
+        let vars = anim_alloc(0x100);
+        host_sys::fake::write_u64(vars, w);
+        host_sys::fake::write_u64(w + la_::CONTROLLER_VARIABLES.offset(), vars);
+        for i in 0..ANIM_SLOTS {
+            let object = anim_alloc(0x100);
+            host_sys::fake::write_u64(records + i * la_::SLOT_STRIDE, object);
+            put_f32(object + la_::SLOT_RATE.offset(), 1.0);
+            put_f32(object + la_::SLOT_BLEND.offset(), -1.0);
+        }
+        self.anim_graph(w, &[]);
+        w
+    }
+
+    /// A controller's graph: the base states and `more`, sorted as the game keeps them.
+    fn anim_graph(&mut self, w: u64, more: &[String]) {
+        use game_core::layout::anim as la_;
+        let mut names: Vec<String> = BASE_STATES.iter().map(|s| (*s).to_owned()).chain(more.iter().cloned()).collect();
+        names.sort();
+        names.dedup();
+        let (graph, blob, header, states) = (
+            anim_alloc(0x100),
+            anim_alloc(0x100),
+            anim_alloc(0x100 + 0x40 * names.len() as u64),
+            anim_alloc(192 * (names.len() as u64 + 1)),
+        );
+        host_sys::fake::write_u64(graph, Location::anim_graph.addr());
+        host_sys::fake::write_u64(graph + la_::GRAPH_BLOB.offset(), blob);
+        host_sys::fake::write_u64(blob + la_::BLOB_HEADER.offset(), header);
+        host_sys::fake::write_u64(blob + la_::BLOB_STATES.offset(), states);
+        host_sys::fake::write_u32(header + la_::HEADER_COUNT.offset(), names.len() as u32);
+        host_sys::fake::write_u32(header + la_::HEADER_POOL.offset(), 0x100);
+        let mut at = 0u32;
+        for (i, n) in names.iter().enumerate() {
+            host_sys::fake::write_u32(states + i as u64 * la_::STATE_STRIDE, at);
+            host_sys::fake::write(header + 0x100 + u64::from(at), n.as_bytes());
+            host_sys::fake::write(header + 0x100 + u64::from(at) + n.len() as u64, &[0]);
+            at += n.len() as u32 + 1;
+        }
+        host_sys::fake::write_u64(w + la_::CONTROLLER_GRAPH.offset(), graph);
+    }
+
+    /// The controller of the actor of that key (Link's too: `Player` or an actor of that type).
+    fn controller_of(&self, key: &str) -> Option<(u64, u64)> {
+        let player = |a: &Actor| {
+            let lc = self.life_of(a);
+            lc != 0 && mem_text(read_u64(lc + la::LIFE_RESOURCE.offset()) + la::RESOURCE_NAME) == "Player"
+        };
+        match self.actor(key) {
+            Some(a) if player(a) => Some((self.link, self.link_controller)),
+            Some(a) => Some((a.address, a.controller)),
+            None if key == "Player" => Some((self.link, self.link_controller)),
+            None => None,
+        }
+    }
+
+    /// `game.setFaces(key, names)`: the actor's graph gets these states too (the face animations among them).
+    pub fn set_faces(&mut self, key: &str, names: &[String]) -> bool {
+        let Some((_, w)) = self.controller_of(key) else { return false };
+        self.anim_graph(w, names);
+        true
+    }
+
+    /// `game.playAnimation(key, slot, name, blend)`: the game asks the actor's controller to play a state, as its own
+    /// animation nodes do (the central play: the mods' rules and the `animated` event, then the slot's state).
+    pub fn play_animation(&mut self, key: &str, slot: u32, name: &str, blend: Option<f32>) -> Option<bool> {
+        let (actor, w) = self.controller_of(key)?;
+        let holder = anim_text(name);
+        let cell = anim_text("........");
+        host_sys::fake::write_u64(cell, holder);
+        Some(central_play(actor, w, cell, slot, blend, None))
+    }
+
+    /// `game.animation(key)`: each slot's state, speed, cross-fade and the time it has played (the sum of its speeds).
+    pub fn animation(&self, key: &str) -> Option<J> {
+        use game_core::layout::anim as la_;
+        let (_, w) = self.controller_of(key)?;
+        let slots: Vec<J> = (0..ANIM_SLOTS)
+            .map(|i| {
+                let object = anim_slot(w, i);
+                let name = read_u64(object + la_::SLOT_NAME.offset());
+                serde_json::json!({
+                    "slot": i,
+                    "name": (name != 0).then(|| mem_text(name)),
+                    "rate": f32_at(object + la_::SLOT_RATE.offset()),
+                    "blend": f32_at(object + la_::SLOT_BLEND.offset()),
+                    "time": PHASE.with_borrow(|p| p.get(&(w, i as u32)).copied().unwrap_or(0.0)),
+                })
+            })
+            .collect();
+        let vars: serde_json::Map<String, J> =
+            VARS.with_borrow(|v| v.get(&w).cloned().unwrap_or_default()).into_iter().collect();
+        Some(serde_json::json!({ "slots": slots, "variables": vars }))
+    }
+
+    /// One actor's update of its animations, in the game's order: the asks made at its entry, the player's reset of its
+    /// first slots' speeds, the controller's advance (the site `actors.animAdvance`, then the time stepped by each
+    /// slot's speed).
+    fn anim_update(&self, actor: u64, controller: u64, player: bool) {
+        use game_core::layout::anim as la_;
+        game_core::anim::fake_animate(actor, self.link_sp);
+        if player {
+            for i in 0..5 {
+                let rate = anim_slot(controller, i) + la_::SLOT_RATE.offset();
+                if f32_at(rate) >= 0.1 {
+                    put_f32(rate, 1.0);
+                }
+            }
+        }
+        game_core::anim::fake_advance(controller);
+        for i in 0..ANIM_SLOTS {
+            let object = anim_slot(controller, i);
+            if read_u64(object + la_::SLOT_NAME.offset()) != 0 {
+                let r = f32_at(object + la_::SLOT_RATE.offset());
+                PHASE.with_borrow_mut(|p| *p.entry((controller, i as u32)).or_insert(0.0) += r);
             }
         }
     }

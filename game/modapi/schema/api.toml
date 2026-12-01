@@ -487,6 +487,18 @@ since = "0.1"
 # already see; a photo mod asks it without asking actors.write's health and position writes.
 
 [[permission]]
+name = "actors.animate"
+risk = "medium"
+told = "Can change how characters move: play their animations and faces, change how fast they play and cancel the game's own"
+since = "0.1"
+# (longshot/actors' play, expression, setAnimRate, setAnimVar and setAnimationRules: an animation played on an actor's
+# controller by the game's own request, a slot's speed set every frame, the animation graph's named variables set, and
+# the game's own plays changed or cancelled as they are asked, game_core::anim.) Medium, apart from actors.pose's low:
+# the game's behaviours wait for their animations (an attack's hit is in its animation, a wait ends with one), so an
+# animation cancelled or sped up changes what an actor does, not only its picture; nothing is written to the save.
+# Reading them (`animation`, `faceNames`, the `animated` event) is actors.read's.
+
+[[permission]]
 name = "actors.spawn"
 risk = "high"
 told = "Can make characters, enemies and things appear in your game, and take away the ones it made"

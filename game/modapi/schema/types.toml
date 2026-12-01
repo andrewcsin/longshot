@@ -834,6 +834,68 @@ fields = [
 ]
 
 [[record]]
+name = "AnimSlots"
+since = "0.1"
+doc = """The animation slots' stable names, each its index (`animSlots`): an actor's animations play in layers, each layer \
+a slot of its animation controller, the body's in one, its face's in another. These are Link's (another actor has \
+fewer slots, its body's the first: `animation` lists the slots an actor has); any other index is taken as it is."""
+fields = [
+  { name = "body", type = "int", doc = "The body: what the actor does (wait, walk, jump, roll). Slot 0, every actor's first." },
+  { name = "face", type = "int", doc = "The face: the expression layer: the face's animations, which the game changes with what the actor does. Slot 4 on Link." },
+  { name = "voice", type = "int", doc = "The voice layer: the animations of the actor's own effort sounds. Slot 6 on Link." },
+  { name = "mask", type = "int", doc = "The mask layer. Slot 8 on Link." },
+]
+
+[[record]]
+name = "AnimationSlot"
+since = "0.1"
+doc = "One slot of an actor's animation controller as `animation` reads it."
+fields = [
+  { name = "slot", type = "int", doc = "Its index, from 0." },
+  { name = "label", type = "string?", doc = "Its stable name (`body`, `face`, `voice`, `mask`, as `animSlots` has them) on Link; null on another actor's slots." },
+  { name = "name", type = "string?", doc = "The animation state playing in it now, by the game's own name; null while it has none." },
+  { name = "rate", type = "number?", doc = "Its speed now (1 normal) as the controller holds it when `animation` reads it; null when it could not be read." },
+]
+
+[[record]]
+name = "AnimPlayOptions"
+since = "0.1"
+options = true
+doc = "How `play` and `expression` start an animation: a field left out is the game's own default."
+fields = [
+  { name = "blend", type = "number", doc = "The cross-fade from what played before, in **game frames** (the game's own unit: its frame step is 1 at full speed and more in a slow run, so it has no fixed length in seconds); 0 to 600." },
+  { name = "rate", type = "number", doc = "The speed the slot starts at (1 normal), 0 to 16. The game puts Link's first five slots' back to 1 at his next update unless it is below 0.1, and leaves other actors': `setAnimRate` holds one." },
+]
+
+[[record]]
+name = "AnimRateOptions"
+since = "0.1"
+options = true
+doc = "Which slot `clearAnimRate` ends the speed of."
+fields = [
+  { name = "slot", type = "int", doc = "The slot; left out, every slot this mod set a speed for on the actor." },
+]
+
+[[record]]
+name = "AnimationRule"
+since = "0.1"
+options = true
+doc = """One rule of `setAnimationRules`: which of the game's animation plays it applies to (every field given must \
+match; one left out matches every play) and what it does to them: `cancel` the play, or change its animation \
+(`replace`), its `blend` or its `rate`. A cancel wins over the changes."""
+fields = [
+  { name = "type", type = "string", doc = "Only the actors of that type, by the game's own name, as `ActorFilter.type`." },
+  { name = "file", type = "string", doc = "Only the actors of that file, as `ActorFilter.file`." },
+  { name = "key", type = "string", doc = "Only that one actor, by its key (`ActorInfo.key`)." },
+  { name = "slot", type = "int", doc = "Only plays in that slot." },
+  { name = "name", type = "string", doc = "Only plays of that animation state, by the game's own name (exact)." },
+  { name = "cancel", type = "bool", doc = "True: the play is not made (the slot keeps what it was playing)." },
+  { name = "replace", type = "string", doc = "Play this animation state instead: a name the actor has (1 to 63 bytes of printable ASCII, no space)." },
+  { name = "blend", type = "number", doc = "The play's cross-fade in game frames, 0 to 600." },
+  { name = "rate", type = "number", doc = "The slot's speed as the play starts it, 0 to 16: written once as the play starts; the game puts it back at Link's next update (his first five slots, unless below 0.1) and leaves it for other actors; `setAnimRate` holds one." },
+]
+
+[[record]]
 name = "DespawnOptions"
 since = "0.1"
 options = true
@@ -939,6 +1001,36 @@ fields = [
   { name = "sourceType", type = "string?", doc = "That actor's type, by the game's own name; null with it." },
   { name = "ownerKey", type = "string?", doc = "The key of who threw or shot it, where the game links the projectile to its creator; the attacker itself for a blow; null when unknown." },
   { name = "ownerType", type = "string?", doc = "The owner's type; null with it." },
+  { name = "frame", type = "int", doc = "The game frame it was seen at." },
+]
+
+[[enum]]
+name = "AnimationResult"
+since = "0.1"
+doc = "What the rules of `setAnimationRules` did to an animation play (`ActorAnimation.result`)."
+values = [
+  { name = "played", doc = "Nothing: the game's play was made as it asked." },
+  { name = "changed", doc = "A rule changed its animation, blend or rate; the change is what the game made." },
+  { name = "cancelled", doc = "A rule cancelled it: it was not made." },
+]
+
+[[record]]
+name = "ActorAnimation"
+since = "0.1"
+doc = """What `actors.animated` carries: one animation play the game asked of an actor's controller, as it was asked \
+(before `setAnimationRules` changed it) and what the rules did to it."""
+fields = [
+  { name = "actor", type = "Actor", doc = "The actor." },
+  { name = "key", type = "string", doc = "The actor's key, as its snapshots (`ActorInfo.key`) have it." },
+  { name = "type", type = "string", doc = "Its type, by the game's own name; empty when it could not be read." },
+  { name = "file", type = "string", doc = "Its actor file's name (`ActorInfo.file`); empty when it could not be read." },
+  { name = "slot", type = "int", doc = "The slot the animation is played in." },
+  { name = "label", type = "string?", doc = "The slot's stable name (`body`, `face`, `voice`, `mask`) on Link; null on another actor." },
+  { name = "name", type = "string", doc = "The animation state asked for, by the game's own name; empty when it could not be read." },
+  { name = "blend", type = "number?", doc = "The cross-fade asked for in game frames; null when the game left it to the default." },
+  { name = "rate", type = "number", doc = "The slot's speed when the play was asked (the game's own requests set it as they ask)." },
+  { name = "flags", type = "int", doc = "The play's flags as the game gave them: bit 0, 1 and 2 are its three flag arguments, in order (their meaning is not known beyond that). **Preview**." },
+  { name = "result", type = "AnimationResult", doc = "What the mods' rules did to it." },
   { name = "frame", type = "int", doc = "The game frame it was seen at." },
 ]
 

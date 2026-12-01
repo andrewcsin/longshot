@@ -2233,7 +2233,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             break;
         }
         case NOP_BARRIER:
-            {
+            if (!mesh_fast_on() || call_count_on()) {
                 const int32_t bits = payload<int32_t>(a, avail);
                 std::lock_guard lk(st_barrier_flags_mu);
                 st_barrier_flags[bits]++;
@@ -4915,14 +4915,16 @@ void log_frame_stats() {
                  (relaxed - l_relaxed) / 120.0);
             l_made = made, l_left = left, l_relaxed = relaxed;
             std::string fl;   // (NVN's barrier bits: ORDER_PRIMITIVES 1, ORDER_FRAGMENTS 2, ORDER_FRAGMENTS_TILED 4, ORDER_INDIRECT_DATA 8, INVALIDATE_TEXTURE 0x10, _SHADER 0x20, _TEXTURE_DESCRIPTOR 0x40, _ZCULL 0x80)
-            std::lock_guard lk(st_barrier_flags_mu);
-            for (const auto& [bits, n] : st_barrier_flags) {
-                char b[48];
-                snprintf(b, sizeof b, " %#x: %.1f;", (unsigned)bits, n / 120.0);
-                fl += b;
+            {
+                std::lock_guard lk(st_barrier_flags_mu);
+                for (const auto& [bits, n] : st_barrier_flags) {
+                    char b[48];
+                    snprintf(b, sizeof b, " %#x: %.1f;", (unsigned)bits, n / 120.0);
+                    fl += b;
+                }
+                st_barrier_flags.clear();
             }
-            logf("vk: a frame: the game's barriers by their NVN flags:%s", fl.c_str());
-            st_barrier_flags.clear();
+            if (!fl.empty()) logf("vk: a frame: the game's barriers by their NVN flags:%s", fl.c_str());
         }
         {   // (longshot, RX_VK_MESH_CONV: the indirect mesh draws' arguments, vk_draw.cpp mesh_indirect_convert and mesh_conv_batch)
             int64_t mc[7];

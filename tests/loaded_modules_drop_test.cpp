@@ -135,6 +135,7 @@ void disk_init() {}
 void programs_load_wait(uint64_t) {}
 void module_id_learned(uint64_t, uint64_t, VkShaderModule) {}
 void descriptor_arrays_note(const Program&) {}   // (the census of indexed descriptor arrays, vk_programs.cpp: none here)
+void program_cache_flags(Program&) {}
 bool env_on(const char*) { return false; }
 #define PROF_EXACT() ((void)0)
 

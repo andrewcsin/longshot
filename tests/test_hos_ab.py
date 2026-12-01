@@ -354,6 +354,10 @@ WIRED = {
     # ring's y and z words are 1 for every value (filled once, slots at 48 bytes): tests/test_mesh_conv.py flips it between
     # recordings)
     "RX_VK_MESH_CONV": "gpu/vk/vk_draw.cpp",
+    # (read at each recording's start: toggles TLS prog_fast/picks for mesh programs, Task/Mesh BankCache gen rules,
+    # precomputed Program flags with widened ubo_delta_safe, has_null_sampler loop skip, and NOP_BARRIER flags lock skip;
+    # every recording runs one way whole and keeps no stale cross-recording state)
+    "RX_VK_MESH_FAST": "gpu/vk/vk_draw.cpp",
     # (read at each recording's start: when off, sampled texture descriptors resolve directly through handle_hits and
     # sampler_for; when on, per-thread 2-way memo skips duplicate lookups only within unchanged registration/destroy/sampler
     # generations)

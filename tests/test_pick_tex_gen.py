@@ -24,7 +24,8 @@ def block(text, marker):
 def main():
     shader = (ROOT / "gpu" / "vk" / "vk_shader.cpp").read_text(encoding="utf-8")
     mask = block(shader, "uint32_t answer_stage_mask(")
-    for needle in ("handle_program == ~0U", "cbuf_index == 2", "secondary_cbuf_index == 2", "nvn_stage > 4) return ~0u"):
+    for needle in ("handle_program == ~0U", "cbuf_index == 2", "secondary_cbuf_index == 2",
+                   "nvn_stage == 5 || st.nvn_stage >= kNvnStages) return ~0u"):
         if needle not in mask:
             raise SystemExit(f"an answer may come from somewhere tex_gen does not cover: {needle} missing")
     if mask.count("return ~0u") != 2 or "image_descriptors" not in mask or "texture_descriptors" not in mask:

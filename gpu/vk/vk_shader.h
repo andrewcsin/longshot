@@ -111,7 +111,69 @@ struct Program {
     // SPIR-V is in longshot_programs.bin, and how many words; 0 words: it has its module (program_cache_complete makes it)
     int64_t code_at = 0;
     uint64_t code_words = 0;
+    // (longshot, RX_VK_MESH_FAST) Cached stage bitmask and descriptor flags computed once at creation/load before ready=true.
+    uint8_t stage_mask = 0;
+    mutable std::atomic<uint8_t> cached_flags{0};
 };
+
+enum ProgramFastFlags : uint8_t {
+    kProgFlagsReady = 1u << 0,
+    kProgUboDeltaSafe = 1u << 1,
+    kProgUboDeltaSafeGlobal = 1u << 2,
+    kProgWritesSsbo = 1u << 3,
+};
+
+inline uint8_t program_compute_stage_mask(const Program& p) {
+    uint8_t mask = 0;
+    for (const Stage& st : p.stages)
+        if (st.nvn_stage >= 0 && st.nvn_stage < kNvnStages) mask |= (uint8_t)(1u << st.nvn_stage);
+    return mask;
+}
+
+inline uint8_t program_compute_flags(const Program& p) {
+    bool writes_ssbo = false;
+    bool bad_stage_or_desc = p.stages.size() > 8;
+    bool any_native_global = false;
+    bool all_ssbos_c0 = true;
+    bool all_tex_c2 = true;
+    for (const Stage& st : p.stages) {
+        const Shader::Info& info = st.info;
+        for (const auto& d : info.storage_buffers_descriptors) {
+            if (d.is_written) writes_ssbo = true;
+            if (d.cbuf_index != 0) all_ssbos_c0 = false;
+            if (d.is_written || d.cbuf_index >= 3 || (d.cbuf_index == 0 && d.cbuf_offset == 0xff0) ||
+                Shader::IsSimTurfStorage(d))
+                bad_stage_or_desc = true;
+        }
+        if (st.nvn_stage == 5 || st.nvn_stage < 0 || st.nvn_stage >= kNvnStages) bad_stage_or_desc = true;
+        if (info.native_global_bounds) any_native_global = true;
+        if (!info.image_descriptors.empty()) bad_stage_or_desc = true;
+        auto check_tex = [&](const auto& list) {
+            for (const auto& d : list) {
+                if (d.cbuf_index >= 3 || d.handle_program != ~0U) bad_stage_or_desc = true;
+                if (d.cbuf_index != 2) all_tex_c2 = false;
+                if constexpr (requires { d.has_secondary; })
+                    if (d.has_secondary) {
+                        if (d.secondary_cbuf_index >= 3) bad_stage_or_desc = true;
+                        if (d.secondary_cbuf_index != 2) all_tex_c2 = false;
+                    }
+            }
+        };
+        check_tex(info.texture_buffer_descriptors);
+        check_tex(info.image_buffer_descriptors);
+        check_tex(info.texture_descriptors);
+    }
+    uint8_t flags = kProgFlagsReady;
+    if (!bad_stage_or_desc && !any_native_global) flags |= kProgUboDeltaSafe;
+    if (!bad_stage_or_desc && (!any_native_global || (all_ssbos_c0 && all_tex_c2))) flags |= kProgUboDeltaSafeGlobal;
+    if (writes_ssbo) flags |= kProgWritesSsbo;
+    return flags;
+}
+
+inline void program_cache_flags(Program& p) {
+    p.stage_mask = program_compute_stage_mask(p);
+    p.cached_flags.store(program_compute_flags(p), std::memory_order_relaxed);
+}
 
 enum class ProgramKind { Graphics, Compute, Mesh };
 

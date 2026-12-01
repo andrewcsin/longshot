@@ -221,17 +221,25 @@ inline void desc_counts_unpack(uint64_t packed, size_t* nbuf, size_t* nimg, size
 
 /// A write's words appended to out (the words of the pushed state, a write after another): its type and binding, then its descriptors
 inline void words_append(const VkWriteDescriptorSet& w, std::vector<uint64_t>& out) {
-    out.push_back((uint64_t)w.descriptorType << 32 | w.dstBinding);
-    for (uint32_t k = 0; k < w.descriptorCount; k++) {
-        if (w.pBufferInfo) {
+    const size_t per = w.pBufferInfo ? 3 : w.pImageInfo ? 2 : w.pTexelBufferView ? 1 : 0;
+    const size_t base = out.size();
+    out.resize(base + 1 + (size_t)w.descriptorCount * per);
+    uint64_t* dst = out.data() + base;
+    *dst++ = (uint64_t)w.descriptorType << 32 | w.dstBinding;
+    if (w.pBufferInfo) {
+        for (uint32_t k = 0; k < w.descriptorCount; k++) {
             const VkDescriptorBufferInfo& b = w.pBufferInfo[k];
-            out.push_back((uint64_t)b.buffer), out.push_back(b.offset), out.push_back(b.range);
-        } else if (w.pImageInfo) {
-            const VkDescriptorImageInfo& i = w.pImageInfo[k];
-            out.push_back((uint64_t)i.sampler), out.push_back((uint64_t)i.imageView);
-        } else if (w.pTexelBufferView) {
-            out.push_back((uint64_t)w.pTexelBufferView[k]);
+            dst[0] = (uint64_t)b.buffer, dst[1] = b.offset, dst[2] = b.range;
+            dst += 3;
         }
+    } else if (w.pImageInfo) {
+        for (uint32_t k = 0; k < w.descriptorCount; k++) {
+            const VkDescriptorImageInfo& i = w.pImageInfo[k];
+            dst[0] = (uint64_t)i.sampler, dst[1] = (uint64_t)i.imageView;
+            dst += 2;
+        }
+    } else if (w.pTexelBufferView) {
+        for (uint32_t k = 0; k < w.descriptorCount; k++) *dst++ = (uint64_t)w.pTexelBufferView[k];
     }
 }
 /// Whether the words in [o, end) are words_append's of w (1), or not (0: they are after the call). -1: w is not the write they were made for
@@ -240,20 +248,39 @@ inline int words_same_store(const VkWriteDescriptorSet& w, uint64_t* o, const ui
     const size_t per = w.pBufferInfo ? 3 : w.pImageInfo ? 2 : w.pTexelBufferView ? 1 : 0;
     if ((size_t)(end - o) != 1 + (size_t)w.descriptorCount * per) return -1;
     bool same = true;
-    auto put = [&](uint64_t v) {
-        same &= *o == v;
-        *o++ = v;
-    };
-    put((uint64_t)w.descriptorType << 32 | w.dstBinding);
-    for (uint32_t k = 0; k < w.descriptorCount; k++) {
-        if (w.pBufferInfo) {
+    const uint64_t hdr = (uint64_t)w.descriptorType << 32 | w.dstBinding;
+    if (*o != hdr) {
+        *o = hdr;
+        same = false;
+    }
+    o++;
+    if (w.pBufferInfo) {
+        for (uint32_t k = 0; k < w.descriptorCount; k++) {
             const VkDescriptorBufferInfo& b = w.pBufferInfo[k];
-            put((uint64_t)b.buffer), put(b.offset), put(b.range);
-        } else if (w.pImageInfo) {
+            const uint64_t v0 = (uint64_t)b.buffer, v1 = b.offset, v2 = b.range;
+            if (o[0] != v0 || o[1] != v1 || o[2] != v2) {
+                o[0] = v0, o[1] = v1, o[2] = v2;
+                same = false;
+            }
+            o += 3;
+        }
+    } else if (w.pImageInfo) {
+        for (uint32_t k = 0; k < w.descriptorCount; k++) {
             const VkDescriptorImageInfo& i = w.pImageInfo[k];
-            put((uint64_t)i.sampler), put((uint64_t)i.imageView);
-        } else if (w.pTexelBufferView) {
-            put((uint64_t)w.pTexelBufferView[k]);
+            const uint64_t v0 = (uint64_t)i.sampler, v1 = (uint64_t)i.imageView;
+            if (o[0] != v0 || o[1] != v1) {
+                o[0] = v0, o[1] = v1;
+                same = false;
+            }
+            o += 2;
+        }
+    } else if (w.pTexelBufferView) {
+        for (uint32_t k = 0; k < w.descriptorCount; k++) {
+            const uint64_t v0 = (uint64_t)w.pTexelBufferView[k];
+            if (o[k] != v0) {
+                o[k] = v0;
+                same = false;
+            }
         }
     }
     return same ? 1 : 0;

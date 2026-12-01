@@ -49,8 +49,9 @@ def main():
         if stores:
             raise SystemExit(f"{name} is stored to outside the bind handlers' arrays")
     uniform = block(draw, "VkDescriptorBufferInfo uniform_range(")
-    if "bank_stage > 4 ? s.bind_gen" not in uniform:
-        raise SystemExit("compute, task and mesh banks are not kept by bind_gen")
+    if "bank_stage > 4 ? s.bind_gen" not in uniform or "bank_stage == 5 ? s.bind_gen" not in uniform or \
+            "(bank_stage > 4 && n > 0x880) ? s.bind_gen : s.ssbo_gen[bank_stage]" not in uniform:
+        raise SystemExit("compute and Task/Mesh c0 > 0x880 banks are not kept by bind_gen")
     if "c.bind_gen = gen;" not in uniform or "c.bind_gen == gen" not in uniform:
         raise SystemExit("the bank cache is not kept and checked by the same generation")
     print("PASS: a graphics stage's banks are kept by the generation of the bindings they are made from")

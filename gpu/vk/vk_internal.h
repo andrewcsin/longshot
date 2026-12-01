@@ -705,6 +705,8 @@ void fill_replay_table(MkwVkRenderer& t);     // vk_replay.cpp
 struct NvnState;
 /// Per-stage uniform-buffer binding generation sidecar for NvnState (vk_replay.cpp), kept out of vk_state.h so NvnState layout stays unchanged.
 const uint64_t* state_ubo_gen(const NvnState& s);
+/// (longshot, RX_VK_MESH_FAST) Whether the recording's mesh/descriptor fast path is enabled (vk_draw.cpp).
+bool mesh_fast_on();
 
 } // namespace mkwvk
 

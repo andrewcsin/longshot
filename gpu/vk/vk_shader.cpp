@@ -1829,6 +1829,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
         } else if (!trial && st_not_translated++ < kFailNamed) logf("vk: program %016llx not translated: %s", (unsigned long long)p.key, e.what());
     }
     st_translate_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    program_cache_flags(p);
     p.ready.store(true, std::memory_order_release);
 }
 
@@ -2068,6 +2069,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
         if (st_mesh_not_translated++ < kFailNamed) logf("vk: mesh program %016llx not translated: %s", (unsigned long long)p.key, e.what());
     }
     st_translate_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    program_cache_flags(p);
     p.ready.store(true, std::memory_order_release);
 }
 
@@ -2237,7 +2239,7 @@ uint32_t answer_stage_mask(const Program& p) {
     uint32_t mask = 0;
     for (const Program::Answer& a : p.answers) {
         const Stage& st = p.stages[a.stage];
-        if (st.nvn_stage < 0 || st.nvn_stage > 4) return ~0u;
+        if (st.nvn_stage < 0 || st.nvn_stage == 5 || st.nvn_stage >= kNvnStages) return ~0u;
         bool c2;
         if (a.image) {
             const auto& d = st.info.image_descriptors[a.desc];
@@ -2267,7 +2269,7 @@ thread_local ProgFast prog_fast[2];
 
 const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t color_types[8], bool actor_turf) {
     if (!s.has_prog) return nullptr;
-    if (kind == ProgramKind::Mesh) return mesh_program_for(s, color_types, actor_turf);
+    if (kind == ProgramKind::Mesh && !mesh_fast_on()) return mesh_program_for(s, color_types, actor_turf);
     {   // (the HDR tone mapper changed: the picks before it name the other variant of the scene mapping programs)
         static thread_local int tonemap_seen = -1;
         const int tonemap_now = scene_tonemap_on() ? 1 : 0;
@@ -2349,6 +2351,7 @@ const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t co
 
 const Program* program_pick(const NvnState& s, ProgramKind kind, const uint8_t color_types[8], bool actor_turf) {
     PROF_EXACT();   // (the picks' slow path: a translation, a cache read; PROF_PROGRAM samples the rest)
+    if (kind == ProgramKind::Mesh) return mesh_program_for(s, color_types, actor_turf);
     const bool compute = kind == ProgramKind::Compute;
     std::lock_guard lk(shader_mu);
     const auto& cs = codes_of(s);

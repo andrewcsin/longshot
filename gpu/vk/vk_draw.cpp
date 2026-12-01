@@ -4399,6 +4399,12 @@ float grass_reach() {
     const int v = menu_grass_distance();
     return v >= 0 && v < 4 ? times[v] : 1.0f;
 }
+thread_local bool mesh_fast_mode = env_on_or("RX_VK_MESH_FAST", 1);
+void mesh_fast_begin_recording() {
+    static const int env = env_on_or("RX_VK_MESH_FAST", 1) ? 1 : 0;
+    const int v = host && host->ab_value ? host->ab_value("RX_VK_MESH_FAST", env) : env;
+    mesh_fast_mode = v != 0;
+}
 VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_t index) {
     VkDescriptorBufferInfo bi{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
     const uint64_t align = std::max<uint64_t>(dev.props.limits.minUniformBufferOffsetAlignment, 16);
@@ -4425,7 +4431,14 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         // (longshot) a graphics stage's c2 is made from its textures, samplers and images, its c0 from its storage buffers: it stands while
         // those do, whatever else was bound (a uniform buffer for each draw))
         const int bank_stage = std::clamp(st.nvn_stage, 0, kNvnStages - 1);
-        const uint64_t gen = bank_stage > 4 ? s.bind_gen : index == 2 ? s.tex_gen[bank_stage] : s.ssbo_gen[bank_stage];
+        // (longshot, RX_VK_MESH_FAST) Task (6) and Mesh (7) stages: c2 depends only on tex_gen, and c0 with n <= 0x880
+        // (before kPointerTable in vk_bank.cpp) depends only on ssbo_gen; c0 > 0x880 and compute (5) stay on bind_gen.
+        const uint64_t gen =
+            mesh_fast_mode
+                ? (bank_stage == 5 ? s.bind_gen
+                   : index == 2 ? s.tex_gen[bank_stage]
+                   : (bank_stage > 4 && n > 0x880) ? s.bind_gen : s.ssbo_gen[bank_stage])
+                : (bank_stage > 4 ? s.bind_gen : index == 2 ? s.tex_gen[bank_stage] : s.ssbo_gen[bank_stage]);
         if (!no_bank_cache && c.at != UINT64_MAX && c.bind_gen == gen && grid_same && c.size >= n) {
             FINE_N(FC_BANK_GEN, 1);
             return {c.buf, c.at, n};
@@ -4447,6 +4460,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         if (c.at != UINT64_MAX && c.size >= n && c.bytes.size() >= n && !std::memcmp(c.bytes.data(), tmp.data(), n) &&
             c.prog != nullptr) {
             c.bind_gen = gen;
+            c.size = n;
             std::memcpy(c.grid, s.grid, sizeof c.grid);
             FINE_N(FC_BANK_SAME, 1);
             return {c.buf, c.at, n};
@@ -4588,11 +4602,13 @@ struct DescWriter {
     const Program* prog = nullptr;   // (the program they were built for: a dispatch builds its own over a draw's)
     uint64_t build_id = 0;
     bool ubo_delta_safe = false;
+    bool has_null_sampler = false;
     void reset() {
         writes.clear(), bufs.clear(), imgs.clear(), views.clear(), depth_samples.clear();
         ubo_entries.clear();
         build_id = 0;
         ubo_delta_safe = false;
+        has_null_sampler = false;
     }
 };
 TLS_OBJECT(dw, DescWriter)
@@ -4869,31 +4885,19 @@ void tex_desc_memo_begin_recording() {
 
 VkSampler tex_desc_zero_sampler(bool is_depth) { return sampler_for(0, is_depth, false); }
 
+uint8_t program_flags_of(const Program& p) {
+    const uint8_t f = p.cached_flags.load(std::memory_order_acquire);
+    return (f & kProgFlagsReady) ? f : program_compute_flags(p);
+}
+
+uint8_t program_stage_mask_of(const Program& p) {
+    const uint8_t f = p.cached_flags.load(std::memory_order_acquire);
+    return (f & kProgFlagsReady) ? p.stage_mask : program_compute_stage_mask(p);
+}
+
 bool program_ubo_delta_safe(const Program& p) {
-    if (p.stages.size() > 8) return false;
-    auto bad_tex = [](const auto& list) {
-        for (const auto& d : list) {
-            if (d.cbuf_index >= 3 || d.handle_program != ~0U) return true;
-            if constexpr (requires { d.has_secondary; })
-                if (d.has_secondary && d.secondary_cbuf_index >= 3) return true;
-        }
-        return false;
-    };
-    for (const Stage& st : p.stages) {
-        if (st.nvn_stage == 5 || st.nvn_stage < 0 || st.nvn_stage >= 8) return false;
-        const Shader::Info& info = st.info;
-        if (info.native_global_bounds) return false;
-        for (const auto& d : info.storage_buffers_descriptors) {
-            if (d.is_written || d.cbuf_index >= 3 || (d.cbuf_index == 0 && d.cbuf_offset == 0xff0) ||
-                Shader::IsSimTurfStorage(d))
-                return false;
-        }
-        if (bad_tex(info.texture_buffer_descriptors) || bad_tex(info.image_buffer_descriptors) ||
-            bad_tex(info.texture_descriptors))
-            return false;
-        if (!info.image_descriptors.empty()) return false;
-    }
-    return true;
+    if (mesh_fast_mode) return (program_flags_of(p) & kProgUboDeltaSafeGlobal) != 0;
+    return (program_compute_flags(p) & kProgUboDeltaSafe) != 0;
 }
 
 void build_descriptors(const NvnState& s, const Program& p) {
@@ -5383,6 +5387,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                         if (hr.sampled_tex) tm_sampled->push_back(hr.sampled_tex);
                         if (hr.depth_tex) out.depth_samples.push_back({hr.depth_tex, out.imgs.size()});
                         if (hr.nonzero_dummy) st_dummy_textures++;
+                        if (!hr.img.sampler) out.has_null_sampler = true;
                         out.imgs.push_back(hr.img);
                         continue;
                     }
@@ -5398,6 +5403,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     if (depth_img) out.depth_samples.push_back({tex, out.imgs.size()});
                     const VkImageView view = raw_view ? raw_view : (st_dummy_textures += handle != 0, dummies.view[(int)vt]);
                     const VkSampler samp = sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1);
+                    if (!samp) out.has_null_sampler = true;
                     out.imgs.push_back(
                         {samp, view, depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL});
                     const uint64_t r_now = registrations_generation();
@@ -5520,6 +5526,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 if (!view) view = dummies.view[(int)vt], st_dummy_textures += handle != 0;
                 // (an image of one level: no anisotropy of the row's, sampler_make)
                 const VkSampler samp = sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1);
+                if (!samp) out.has_null_sampler = true;
                 const VkDescriptorImageInfo actual_img{samp, view,
                     depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
                 out.imgs.push_back(actual_img);
@@ -5642,6 +5649,7 @@ bool uniform_snapshot_on() {   // (vk_internal.h: ub_snapshot_wanted's answer fo
     static const bool on = ub_snapshot_wanted();
     return on;
 }
+bool mesh_fast_on() { return mesh_fast_mode; }
 /// (longshot) A compute pipeline of the back end's own, made elsewhere (vk_fsr3.cpp), through the pipeline cache the game's are kept
 /// in across runs (longshot_vk_pipelines.bin), as theirs are: in play through the play caches (create_cached), so that it does not grow
 /// the start's cache; before the cache is loaded, with none. (Outside the unnamed namespace: vk_fsr3.cpp links to it)
@@ -5799,10 +5807,12 @@ bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program
     if (wr.writes.empty()) return true;
     // A failed sampler is retryable, but cannot be published to either descriptor path.
     // Check the entire array before updating the pushed-state cache or allocating a set.
-    for (const auto& w : wr.writes)
-        if (w.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-            for (uint32_t k = 0; k < w.descriptorCount; k++)
-                if (!w.pImageInfo[k].sampler) return false;
+    if (!mesh_fast_mode || wr.has_null_sampler) {
+        for (const auto& w : wr.writes)
+            if (w.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                for (uint32_t k = 0; k < w.descriptorCount; k++)
+                    if (!w.pImageInfo[k].sampler) return false;
+    }
     Pushed& ps = pushed()[bp == VK_PIPELINE_BIND_POINT_COMPUTE];
     if (p.push) {
         static const bool whole = env_on("RX_VK_PUSH_ALL");   // (A/B: every binding every time)
@@ -6491,10 +6501,14 @@ bool desc_slots_kept(const DescBound& k, uint64_t reg_gen) {
     return true;
 }
 void desc_stages_record(DescBound& k, const NvnState& s, const Program& p) {
-    uint8_t mask = 0;
-    for (const Stage& st : p.stages)
-        if (st.nvn_stage >= 0 && st.nvn_stage < 8) mask |= (uint8_t)(1u << st.nvn_stage);
-    k.stage_mask = mask;
+    if (mesh_fast_mode) {
+        k.stage_mask = program_stage_mask_of(p);
+    } else {
+        uint8_t mask = 0;
+        for (const Stage& st : p.stages)
+            if (st.nvn_stage >= 0 && st.nvn_stage < 8) mask |= (uint8_t)(1u << st.nvn_stage);
+        k.stage_mask = mask;
+    }
     k.build_id = dw().build_id;
     const uint64_t* ug = state_ubo_gen(s);
     for (int i = 0; i < 8; i++) {
@@ -7207,6 +7221,7 @@ static void sim_turf_prepare_readback(RecordingRes& r) {
 
 void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     rec_cmd = cmd;
+    mesh_fast_begin_recording();   // (RX_VK_MESH_FAST read for the recording; HOS_AB flips between recordings)
     mesh_conv_begin_recording();   // (RX_VK_MESH_CONV read for the recording; the last batch let go)
     tex_desc_memo_begin_recording();   // (RX_VK_TEX_DESC_MEMO read for the recording; HOS_AB flips between recordings)
     rec_value = value;
@@ -10204,12 +10219,13 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // with the part it is recorded in (vk_memory.cpp early_in_place_write); a draw that kept the set before noted nothing, and a
     // read could have gone on after an earlier writer's part)
     static const bool early = readback_early_on();
-    const bool early_rebind = early && memory_readback_early_active() && [&] {
-        for (const Stage& st : p.stages)
-            for (const auto& d : st.info.storage_buffers_descriptors)
-                if (d.is_written) return true;
-        return false;
-    }();
+    const bool early_rebind = early && memory_readback_early_active() &&
+                              (mesh_fast_mode ? (program_flags_of(p) & kProgWritesSsbo) != 0 : [&] {
+                                  for (const Stage& st : p.stages)
+                                      for (const auto& d : st.info.storage_buffers_descriptors)
+                                          if (d.is_written) return true;
+                                  return false;
+                              }());
     const bool depth_w = depth_writes_enabled(s, at);
     const bool prev_depth_fb = cb.desc.valid && cb.desc.depth_feedback;
     const bool may_depth_fb = depth_w && at.depth &&

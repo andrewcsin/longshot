@@ -205,6 +205,11 @@ fn from_store(
     let copied = rust_store::sync(&inputs, &src)?;
     let target_dir = shared.join("target");
     rust_store::mark(&shared);
+    let mut cc = cc.to_vec();
+    if cfg!(windows) {
+        cc.extend(windows_cmake(target, &cc, &shared)?);
+    }
+    let cc = cc.as_slice();
     let dropped = drop_stale_sys(&target_dir, target, cc);
     if dropped > 0 {
         r.log(format!(
@@ -371,6 +376,30 @@ fn compilers_env(
     env
 }
 
+/// On a Windows PC, the CMake of a `-sys` crate built for the Windows game (shaderc-sys) given the toolchain's
+/// compilers and archiver (`cc`'s `CC_`, `CXX_` and `AR_` of the target) in a CMake toolchain file written in `dir`,
+/// which the cmake crate hands CMake (`CMAKE_TOOLCHAIN_FILE_<target>`). On a Windows host the cmake crate names no
+/// compiler for a GNU target, so CMake took the first `gcc` on the PATH (a MinGW's, which refuses clang's `--target`)
+/// and its `ar`, which cannot open an object past 260 characters: shaderc's, under the store's work folder, reach
+/// about 300. `llvm-ar` opens them and writes the archive's index itself (no ranlib run). Nothing for Linux, or
+/// without both compilers.
+fn windows_cmake(target: Target, cc: &[(String, OsString)], dir: &Path) -> Result<Vec<(String, OsString)>> {
+    let t = target.triple().replace('-', "_");
+    let get = |k: &str| {
+        cc.iter().find(|(n, _)| *n == format!("{k}_{t}")).map(|(_, v)| v.to_string_lossy().replace('\\', "/"))
+    };
+    let (Target::WindowsGnu, Some(c), Some(cxx)) = (target, get("CC"), get("CXX")) else { return Ok(Vec::new()) };
+    let mut text = format!("set(CMAKE_C_COMPILER \"{c}\")\nset(CMAKE_CXX_COMPILER \"{cxx}\")\n");
+    if let Some(ar) = get("AR") {
+        text +=
+            &format!("set(CMAKE_AR \"{ar}\")\nset(CMAKE_C_ARCHIVE_FINISH \"\")\nset(CMAKE_CXX_ARCHIVE_FINISH \"\")\n");
+    }
+    let file = dir.join("windows-toolchain.cmake");
+    std::fs::create_dir_all(dir).at(dir)?;
+    std::fs::write(&file, text).at(&file)?;
+    Ok(vec![(format!("CMAKE_TOOLCHAIN_FILE_{t}"), file.into_os_string())])
+}
+
 /// Tells `cc` (and the cmake crate, through it) to read `*FLAGS` as shell words, not split at each space.
 const SHELL_ESCAPED: &str = "CC_SHELL_ESCAPED_FLAGS";
 
@@ -531,6 +560,36 @@ mod tests {
         );
         assert!(cc_env(Target::Linux, &linux_toolchain(Vec::new()), &s).is_empty());
         assert_eq!(env["CC_SHELL_ESCAPED_FLAGS"], OsString::from("1"));
+    }
+
+    /// The Windows game's CMake is told the toolchain's clang, clang++ and llvm-ar (not the PATH's gcc and ar, no
+    /// ranlib after llvm-ar), in a toolchain file the cmake crate is handed; without an archiver, the compilers alone;
+    /// nothing for Linux.
+    #[test]
+    fn windows_cmake_takes_the_toolchain_s_compilers_and_archiver() {
+        let d = crate::testdir("rust-windows-cmake");
+        let t = "x86_64_pc_windows_gnullvm";
+        let mut cc = vec![
+            (format!("CC_{t}"), OsString::from("C:\\tools\\llvm-mingw\\bin\\clang.exe")),
+            (format!("CXX_{t}"), OsString::from("C:\\tools\\llvm-mingw\\bin\\clang++.exe")),
+            (format!("AR_{t}"), OsString::from("C:\\llvm\\bin\\llvm-ar.exe")),
+        ];
+        let env = windows_cmake(Target::WindowsGnu, &cc, &d).unwrap();
+        assert_eq!(
+            env,
+            vec![(format!("CMAKE_TOOLCHAIN_FILE_{t}"), d.join("windows-toolchain.cmake").into_os_string())]
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.join("windows-toolchain.cmake")).unwrap(),
+            "set(CMAKE_C_COMPILER \"C:/tools/llvm-mingw/bin/clang.exe\")\n\
+             set(CMAKE_CXX_COMPILER \"C:/tools/llvm-mingw/bin/clang++.exe\")\n\
+             set(CMAKE_AR \"C:/llvm/bin/llvm-ar.exe\")\nset(CMAKE_C_ARCHIVE_FINISH \"\")\nset(CMAKE_CXX_ARCHIVE_FINISH \"\")\n"
+        );
+        cc.pop();
+        windows_cmake(Target::WindowsGnu, &cc, &d).unwrap();
+        assert!(!std::fs::read_to_string(d.join("windows-toolchain.cmake")).unwrap().contains("CMAKE_AR"));
+        assert!(windows_cmake(Target::Linux, &cc, &d.join("linux")).unwrap().is_empty());
+        assert!(!d.join("linux").exists());
     }
 
     /// A flag with a space (a sysroot under a folder with one) or a Windows path stays one flag.

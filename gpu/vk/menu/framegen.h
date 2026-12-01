@@ -10,4 +10,7 @@ bool framegen_by_fixed();
 /// stop at a restart, the Upscaler keeps it out) and Frame generation's change waiting for a restart where the replay's
 /// queue's priority follows it (menu_row_takes_restart)
 unsigned framegen_status_bits();
+/// What the DLSS FG through row shows (LsRendererStatus.fg_through): vk_dlssg.h dlssg_through_row, a dlssg_rules.h
+/// ThroughRow
+unsigned framegen_through_row();
 } // namespace mkwvk

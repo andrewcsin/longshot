@@ -2025,6 +2025,7 @@ dependencies = [
  "game-sites",
  "guest",
  "host-sys",
+ "occ-raster",
  "thiserror 2.0.21",
 ]
 
@@ -3329,6 +3330,7 @@ dependencies = [
  "guest",
  "host-sys",
  "libc",
+ "occ-raster",
  "profile-mods",
  "schema",
  "script",
@@ -4248,6 +4250,15 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-core-location",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "occ-raster"
+version = "0.1.0"
+dependencies = [
+ "game-sites",
+ "guest",
+ "host-sys",
 ]
 
 [[package]]

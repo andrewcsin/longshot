@@ -2073,6 +2073,7 @@ int menu_renderer_status(LsRendererStatus* out) {
         // (NVIDIA Streamline and the Frame generation rows' restarts: menu/framegen.cpp framegen_status_bits)
         out->fg_bits = (uint8_t)framegen_status_bits();
         out->fg_running = (uint8_t)std::clamp(framegen_running(), 0, 8);
+        out->fg_through = (uint8_t)framegen_through_row();   // (the DLSS FG through row's state: menu/framegen.cpp)
     }
     // (what Auto (this PC) measured in play, for the game's tuning: menu_auto_tune)
     out->auto_load = auto_load.load(std::memory_order_relaxed);

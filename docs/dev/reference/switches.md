@@ -240,6 +240,7 @@ Each, and the setting it sets:
 | `HOS_MOUSE_MIN_DECAY` | `system/host-settings:mouse_min_decay_pct` |
 | `HOS_MOUSE_NATIVE` | `system/controls:mouse_camera` |
 | `HOS_NVN_REC_SHIFT` | `system/host-settings:nvn_rec_shift` |
+| `HOS_OCB_PRELOAD` | `system/host-settings:ocb_preload` |
 | `HOS_PAD_SPEAKER_BUFFER_MS` | `system/host-settings:pad_speaker_buffer_ms` |
 | `HOS_PAD_SPEAKER_GAIN` | `system/host-settings:pad_speaker_gain` |
 | `HOS_PAD_SPEAKER_HEADPHONE_MODE` | `system/audio:pad_speaker_headphones` |
@@ -358,6 +359,7 @@ Each, and the setting it sets:
 | `RX_VK_SPLIT_UBFLUSH` | `system/renderer-settings:split_ub_flush` |
 | `RX_VK_STAGING_IDLE_S` | `system/memory-settings:staging_idle_seconds` |
 | `RX_VK_STAGING_KEEP_MB` | `system/memory-settings:staging_keep_mb` |
+| `RX_VK_TARGET_POOL_HOLD` | `system/memory-settings:target_pool_hold` |
 | `RX_VK_TARGET_POOL_MB` | `system/memory-settings:target_pool_mb` |
 | `RX_VK_TARGET_REUSE_MEMORY` | `system/memory-settings:target_reuse_memory` |
 | `RX_VK_TASK_CAP` | `system/renderer-settings:task_mesh_cap` |
@@ -563,7 +565,6 @@ above): the device line (`vk: <GPU>, Vulkan ...; mesh shaders ...`) says `used`,
 | `RX_VK_TEX_SKIP_MB=<MB>` | Size as RGBA8 from which such a texture loses top levels (64; 8 under the low-VRAM rule, 6 GB cards included) |
 | `RX_VK_TEX_MAX_MB=<MB>` | Size down to which any texture leaves out top levels, whatever its width (1536) |
 | `RX_VK_TARGET_REUSE_MEMORY=0/1/2` | A render target whose create info is not in the render target pool (the game's shadow maps, their side new every frame) takes the memory of the smallest pooled image it fits in that has waited there a present: of a memory type it can use, aligned, up to 1.5 times its size (or its size class, which under 1 MB may be more), only a share of the targets' blocks (`RX_VK_TARGET_REUSE_MEMORY=1`, the default on a discrete GPU; `gpu/vk/target_pool.h` `verdict`, `takeable_by_size`; the log's `reused by size`, and `missed after their image was taken by size` for the shapes it took from). While it is on, on an integrated GPU, a pooled image may wait unused 64 presents, not 8, before the pool lets it go (`idle_presents`, `RX_VK_POOL_IDLE`): there each new allocation was a kernel call that compacts and swaps on a Steam Deck, and the waiting images are the next shapes' memory; the pool's byte cap and its pressure rules bound it. `=2`, the default on an integrated GPU (measured on a Steam Deck OLED, Minimum, Render 50%; `=1` with the longer wait there is less measured, not shown worse), also makes a target of the pooled kind, while the pool is not pressed, on an allocation of its size class (`class_bytes`: 64 KiB multiples in steps of a quarter, a block at most, no fewer to a block where fewer than 8 fit), so one a few percent larger takes it: at most a quarter over the requirement rounded to 64 KiB, 6-9% on average, counted in the budget and the pool's bound. A second status line every 600 presents says why the rest missed (`render targets not reused by size:`). `RX_VK_TARGET_REUSE_MEMORY=0` turns the take, the longer wait and the classes off: a new allocation of the image's size, as before; what stays on is the check that the targets' pool's memory type suits an image (VMA does not make it for a pool), which sends one that cannot use it to an allocation of its own |
-| `RX_VK_TARGET_POOL_HOLD=<presents>` | A render target's create info asked for in 3 of the last 128 presents (`=<presents>` sets the window; `1`: 128) keeps as many pooled images as one present of that window asked for at most: they do not wait out `RX_VK_POOL_IDLE`, and no take by size gets them (`gpu/vk/target_pool.h` `Demand`, `vk_texture.cpp` `pool_held`; the log's `held for its own shape`). They stay within `RX_VK_TARGET_POOL_MB`, and VRAM pressure halves or empties the pool as before. Independent of `RX_VK_TARGET_REUSE_MEMORY`: its `=0` leaves this on. `=0` turns it off: the pool lets those images go after `RX_VK_POOL_IDLE` presents unused, and a take by size may get them, as before |
 
 **Written bindings** (`gpu/vk/wb_learn.h`): the game writes tens of MB of culling lists and per-frame buffers through
 the GPU that the CPU never reads. A binding over `RX_VK_WB_MAX_KB` is written back whole for its first

@@ -112,8 +112,8 @@ const isRecording = (k: string) => k === "stop_playback" || k === "last_recordin
 function wantKeys(page: string): string[] {
   const out: string[] = [];
   for (const e of panelOf(page).entries) {
-    if (typeof e === "string" && (isRecording(e) || e === "dlss5")) {
-      continue;   // (DLSS 5 is hidden where it cannot run, as in the fake: its own test)
+    if (typeof e === "string" && (isRecording(e) || e === "dlss5" || e === "dlss_fg_through")) {
+      continue;   // (DLSS 5 and DLSS FG through are hidden where they cannot run, as in the fake: their own tests)
     } else if (typeof e !== "string" && "own" in e && e.own === "no_recordings") {
       out.push(e.own);
     } else if (typeof e === "string") {
@@ -286,7 +286,7 @@ const PLACED: Record<string, readonly string[]> = {
     "quality_preset", "# resolution", "ultrawide", "output_res", "custom_output_size", "handheld_profile", "dlss",
     "dlss_model", "fsr4_model", "dlss_pre_bloom", "dynamic_resolution", "resolution", "sharpness", "dlss5",
     "> dlss5_settings", "# framegen", "frame_generation", "frame_generation_multiplier", "frame_generation_target",
-    "frame_generation_by", "frame_rate_cap", "nvidia_reflex", "amd_anti-lag_2", "# screen", "fullscreen",
+    "frame_generation_by", "dlss_fg_through", "frame_rate_cap", "nvidia_reflex", "amd_anti-lag_2", "# screen", "fullscreen",
     "fullscreen_monitor", "crt_filter", "crt_lines", "ultrawide_menus", "hud_layout", "hud_health_x", "hud_health_y",
     "hud_health_scale", "hud_buttons_x", "hud_buttons_y", "hud_buttons_scale", "hud_minimap_x", "hud_minimap_y",
     "hud_minimap_scale", "reset_hud_placement", "vsync", "upscaling", "# hdr", "hdr", "hdr_paper_white",
@@ -391,7 +391,7 @@ export default {
       assert.ok(inOrder(texts(game), wantSections(tab.key)), `the ${tab.key} tab's sections`);
       for (const e of panelOf(tab.key).entries) {
         const d = typeof e === "string" ? declOf(e) : undefined;
-        if (!d || !INPUT[d.kind] || d.key === "dlss5")
+        if (!d || !INPUT[d.kind] || d.key === "dlss5" || d.key === "dlss_fg_through")
           continue;
         const n = input(game, d.key);
         assert.equal(n.kind, INPUT[d.kind], `${d.key}'s input`);

@@ -78,6 +78,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "fps_counter_size": "&opts.fps_size",
     "frame_generation": "&opts.framegen",
     "frame_generation_by": "&opts.framegen_by",
+    "dlss_fg_through": "&opts.dlss_fg_through",   # (main #2926: who runs DLSS FG, NVIDIA Streamline or NGX)
     "frame_generation_multiplier": "&fg_mult_ui",
     "frame_generation_target": "&opts.framegen_target",
     "frame_pacing": "&opts.pace",
@@ -252,6 +253,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "guest_memfd": "&env:HOS_GUEST_MEMFD",
     "ws_floor_mb": "&env:HOS_WS_FLOOR_MB",
     "nvn_rec_shift": "&env:HOS_NVN_REC_SHIFT",
+    "ocb_preload": "&env:HOS_OCB_PRELOAD",   # (main's #2900, a hidden setting from the start, 2026-11-30)
     "shadow_bucket": "&env:HOS_SHADOW_BUCKET",
     "pad_speaker_buffer_ms": "&env:HOS_PAD_SPEAKER_BUFFER_MS",
     "pad_speaker_gain": "&env:HOS_PAD_SPEAKER_GAIN",
@@ -323,6 +325,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "retire_seconds": "&env:RX_VK_RETIRE_SECS",   # (a switch that became a hidden setting, 2026-11-30)
     "sparse_spare_mb": "&env:RX_VK_SPARSE_SPARE_MB",   # (a switch that became a hidden setting, 2026-11-30)
     "target_pool_idle_presents": "&env:RX_VK_POOL_IDLE",   # (a switch that became a hidden setting, 2026-11-30)
+    "target_pool_hold": "&env:RX_VK_TARGET_POOL_HOLD",   # (main's #2843, a hidden setting from the start, 2026-11-30)
     "target_pool_mb": "&env:RX_VK_TARGET_POOL_MB",   # (a switch that became a hidden setting, 2026-11-30)
     "target_reuse_memory": "&env:RX_VK_TARGET_REUSE_MEMORY",   # (a switch that became a hidden setting, 2026-11-30)
     "task_mesh_cap": "&env:RX_VK_TASK_CAP",   # (a switch that became a hidden setting, 2026-11-30)

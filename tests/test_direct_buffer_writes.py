@@ -56,9 +56,18 @@ def main():
     # (wb_ever, the marks wb_pages_note sets for invalidate_quick: gpu/vk/page_marks.h)
     marks = '#include "%s"\nusing mkwvk::PageMarks;' % (ROOT / "gpu/vk/page_marks.h").as_posix()
     wb_ever_fn = block(source, "bool memory_writeback_ever(") if "bool memory_writeback_ever(" in source else ""
+    if "struct SpanMemoTable {" in source:
+        span_memo_blocks = [block(source, "struct SpanMemo {", True), block(source, "struct SpanMemoTable {", True),
+                            "thread_local SpanMemoTable span_memo_tbl;",
+                            block(source, "bool span_memo_hit("), block(source, "void span_memo_store(")]
+    elif "struct SpanMemo {" in source:
+        span_memo_blocks = [block(source, "struct SpanMemo {", True), "thread_local SpanMemo span_memo[8];",
+                            block(source, "bool span_memo_hit("), block(source, "void span_memo_store(")]
+    else:
+        span_memo_blocks = []
     actual = "\n\n".join([marks, pages, block(source, "void wb_pages_note("), wb_ever_fn, block(source, "uint64_t memory_writeback_value("),
         block(source, "uint64_t gpu_bind_stamp("), block(source, "uint32_t bind_slot("), block(source, "bool bind_memo_hit("),
-        block(source, "struct BindMemo {", True), "thread_local BindMemo bind_memo[256];", direct_note,
+        block(source, "struct BindMemo {", True), "thread_local BindMemo bind_memo[256];", *span_memo_blocks, direct_note,
         block(source, "void shadow_forget(Pool& p, uint64_t at, uint64_t len) {"),
         # (a sparse mirror's blocks, which gpu_buffer_bind asks: none here, the pools' mirrors are whole)
         '#include "%s"' % (ROOT / "gpu/vk/sparse_mirror.h").as_posix(),

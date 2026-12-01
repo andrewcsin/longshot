@@ -28,6 +28,13 @@ fn main() {
     }
     // (`char` unsigned: GCC and Clang spell it -funsigned-char, MSVC /J)
     build.flag_if_supported("-funsigned-char").flag_if_supported("/J");
+    // (MSVC's cl, a developer's longshot-builder on Windows' MSVC host: QuickJS-ng's <stdatomic.h> is C11's, which cl
+    // gives only as asked, as upstream's CMake asks it; and longshot_quickjs.c's relaxed stores, shim/msvc_atomic.h)
+    if build.get_compiler().is_like_msvc() {
+        let atomic = manifest.join("shim/msvc_atomic.h");
+        println!("cargo::rerun-if-changed={}", atomic.display());
+        build.std("c11").flag("/experimental:c11atomics").flag(format!("/FI{}", atomic.display()));
+    }
     build.flag_if_supported("-Wno-everything");
     for file in ["longshot_quickjs.c", "libregexp.c", "libunicode.c", "dtoa.c"] {
         build.file(qjs.join(file));

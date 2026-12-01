@@ -3,6 +3,7 @@
 Run with python -I -B tests/test_shifted_texture_handle.py --cxx clang++.
 """
 import argparse
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -189,7 +190,7 @@ def fixture(source):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cxx", default=shutil.which("clang++") or "g++")
+    parser.add_argument("--cxx", default=os.environ.get("CXX") or shutil.which("clang++") or "g++")
     parser.add_argument("--source", type=Path, default=ROOT)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="shifted-texture-handle-") as tmp:

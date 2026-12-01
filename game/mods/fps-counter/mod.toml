@@ -190,3 +190,12 @@ help = "Whether the FPS counter's footer shows the resolution the 3D is drawn at
 store = "options"
 presetExempt = true
 place = { tab = "fps_details" }
+
+[[settings]]
+id = "fps_graph_slowmo"
+type = "toggle"
+label = "FPS graph slow motion"
+help = "A developer's check of the graph's ends: a column every ten slots (625 ms), the strip's and the clip box's bounds outlined, and their x logged once a second. LONGSHOT_SET=system/fps-counter:fps_graph_slowmo=1."
+hidden = true
+store = "options"
+presetExempt = true

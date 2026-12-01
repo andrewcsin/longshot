@@ -76,6 +76,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "fps_counter": "&opts.show_fps",
     "fps_counter_position": "&opts.fps_corner",
     "fps_counter_size": "&opts.fps_size",
+    "fps_graph_slowmo": "game:FPS_COUNTER",   # (new: the graph's hidden slow motion, a developer's check)
     "frame_generation": "&opts.framegen",
     "frame_generation_by": "&opts.framegen_by",
     "dlss_fg_through": "&opts.dlss_fg_through",   # (main #2926: who runs DLSS FG, NVIDIA Streamline or NGX)

@@ -74,6 +74,7 @@ fn menu_host(mod_id: &str, size: [u32; 2], compact: bool) -> Host {
         surface: 1,
         bar: Some(m.tabs()),
         hint_bar: m.hint_bar(),
+        lift: compact,
         action: Some(m.action()),
         density: m.density(),
         ..Host::default()
@@ -419,10 +420,11 @@ impl FakeUi {
             }
             // (the hosted page now: its root's mod and id, null none)
             "hosted" => Ok(with(|g| g.core.hosted()).map_or(J::Null, |k| json!({ "mod": k.0, "root": k.1 }))),
-            // (the menu round the hosted settings page: compact or not, and where its parts are, pixels)
+            // (the menu round the hosted settings page: compact or not, and where its parts are, pixels, the controller
+            //  bar shown (the keys' mode, as the menu opens): compact's card and help card pushed up above it)
             "menu" => Ok(with(|g| {
                 let compact = g.compact;
-                let m = menu_screen(g.size, compact);
+                let m = Screen { bar: true, ..menu_screen(g.size, compact) };
                 let r = |r: [f32; 4]| json!({ "x": r[0], "y": r[1], "width": r[2], "height": r[3] });
                 let [x0, y0, x1, y1] = m.tabs();
                 json!({ "compact": compact, "density": m.density(), "card": r(m.card()), "help": r(m.help()),

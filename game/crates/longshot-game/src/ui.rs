@@ -127,6 +127,7 @@ unsafe fn input_of(c: &InputC) -> Input {
             // (the Insert menu's page's rects, the frame's: game_ui_present)
             action: None,
             hint_bar: 0.0,
+            lift: false,
             density: 1.0,
         }
     });
@@ -178,7 +179,10 @@ pub unsafe extern "C" fn game_ui_present(
     let mut p = presents().lock().unwrap_or_else(PoisonError::into_inner);
     let p = &mut *p;
     let mut g = t.lock().unwrap_or_else(PoisonError::into_inner);
-    p.startup.tick(startup.as_ref(), &mut |m| g.send(m));
+    // (the engine's screens' messages of this present, handed over with its input at once (UiThread::present_with): the
+    //  thread never applies the menu's frame's Gone with an older input that still hosts its page)
+    let mut msgs = Vec::new();
+    p.startup.tick(startup.as_ref(), &mut |m| msgs.push(m));
     // (where the menu's page goes: in the frame's card, its tabs and its power menu in the banner, the page's room
     //  ending at the hint bar's top; compact, when the player's is)
     let mut inp = inp;
@@ -191,6 +195,8 @@ pub unsafe extern "C" fn game_ui_present(
         h.bar = Some(m.tabs());
         h.action = Some(m.action());
         h.hint_bar = m.hint_bar();
+        // (compact: the bar pushes the page up with its card, the frame's, instead of ending it)
+        h.lift = compact;
         h.density = m.density();
     }
     // (the Insert menu's frame while the menu hosts its page: its help from the last tick's asks)
@@ -232,8 +238,8 @@ pub unsafe extern "C" fn game_ui_present(
                 .collect(),
         }
     });
-    p.menu_frame.tick(menu, &mut |x| g.send(x));
-    let (frame, o) = g.present(inp, width, height);
+    p.menu_frame.tick(menu, &mut |x| msgs.push(x));
+    let (frame, o) = g.present_with(msgs, inp, width, height);
     let hosted = frame.is_some_and(|f| f.roots.iter().any(|r| r.kind == game_ui::draw::root::HOSTED));
     p.hosted = hosted;
     let view = frame.map(|f| View(f.view()));

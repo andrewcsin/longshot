@@ -91,13 +91,6 @@ pub fn zip(entries: &[(String, Vec<u8>)]) -> std::io::Result<Vec<u8>> {
     Ok(out)
 }
 
-/// A line as the bundle keeps it: the game's own redaction ([`Who::redact`]), then the build report's, which also knows
-/// Windows' 8.3 short names (`ANASMI~1`) and a home folder written in other forms ([`crate::build_report::scrub`]): the
-/// bundle is attached to public issues.
-fn scrub(who: &Who, line: &str) -> String {
-    crate::build_report::scrub(&who.redact(line), &who.home, &[who.user.as_str()])
-}
-
 /// The bundle written to `out`: each file redacted, under a name of its own, and `system.txt` (this PC).
 pub fn write(b: &Bundle, out: &Path, who: &Who) -> std::io::Result<()> {
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
@@ -111,12 +104,12 @@ pub fn write(b: &Bundle, out: &Path, who: &Who) -> std::io::Result<()> {
             }
             name = format!("{n}-{base}");
         }
-        let clean: String = text.split_inclusive('\n').map(|l| scrub(who, l)).collect();
+        let clean: String = text.split_inclusive('\n').map(|l| who.redact(l)).collect();
         entries.push((name, clean.into_bytes()));
     }
     let system =
         format!("{}\nbuilder: {} {}\n", crate::report::system_text(), std::env::consts::OS, std::env::consts::ARCH);
-    entries.push(("system.txt".into(), scrub(who, &system).into_bytes()));
+    entries.push(("system.txt".into(), who.redact(&system).into_bytes()));
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir)?;
     }

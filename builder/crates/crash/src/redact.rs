@@ -98,9 +98,12 @@ impl Who {
         }
     }
 
-    /// `s` with this one's home and name out.
+    /// `s` with this one's home and name out: the game's rule ([`line`]), then the build report's, which also knows
+    /// Windows' 8.3 short names (`ANASMI~1`), a home folder written in other forms (a file URL's `%20`, `\\?\`) and the
+    /// home's own name as any path's folder ([`crate::build_report::scrub`]). Every report's lines come through here:
+    /// they reach the team, and the bundle and the manual report public issues.
     pub fn redact(&self, s: &str) -> String {
-        line(s, &self.home, &self.user, self.windows)
+        crate::build_report::scrub(&line(s, &self.home, &self.user, self.windows), &self.home, &[self.user.as_str()])
     }
 }
 

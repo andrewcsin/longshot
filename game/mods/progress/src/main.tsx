@@ -44,8 +44,6 @@ const s = styles({
   segOn: { borderColor: "$accent", border: 2 },
   segText: { fontSize: 19, color: "$muted" },
   segTextOn: { fontSize: 19, color: "$accent", fontWeight: "bold" },
-  glyph: { size: { width: 30, height: 30 }, borderRadius: 15, background: "#e9e4d8", justifyContent: "center", alignItems: "center" },
-  glyphText: { fontSize: 17, fontWeight: "bold", color: "#16130e" },
   rewards: { flexDirection: "row", flexWrap: "wrap", gap: 8, flexShrink: 0, padding: { left: 22, right: 22, top: 6, bottom: 6 },
     background: "$surfaceRaised" },
   big: { flexDirection: "row", alignItems: "center", gap: 14, flexShrink: 0, margin: { left: 22, right: 22, top: 10 } },
@@ -131,16 +129,6 @@ function loadKept(): Kept {
   }
 }
 
-// (Y and X, or F3 and F4, while the window is open: the next choice of what is shown, and the rewards row)
-let onShowKey: (() => void) | null = null;
-let onRewardKey: (() => void) | null = null;
-action("progress_show").pressed.on(() => onShowKey?.());
-action("progress_rewards").pressed.on(() => onRewardKey?.());
-
-function Glyph({ label }: { label: string }): UiNode {
-  return <Box style={s.glyph}><Text style={s.glyphText}>{label}</Text></Box>;
-}
-
 function Stat({ icon, tone, done, total, of }: { icon: string; tone: unknown; done: number; total: number; of?: string }): UiNode {
   return (
     <Box style={s.stat}>
@@ -195,12 +183,6 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
   const grouped = useMemo(() => states ? groups(c, states, chosen, kept.show, off) : [], [states, chosen, kept, off]);
   const rows = useMemo(() => grouped.flatMap((g) => [{ group: g.kind, done: g.done, total: g.total },
     ...g.lines.map((line) => ({ line }))]), [grouped]);
-  onShowKey = () => keep({ ...kept, show: SHOWS[(SHOWS.indexOf(kept.show) + 1) % SHOWS.length] });
-  onRewardKey = () => setRewardsOpen((o) => !o);
-  useEffect(() => () => {
-    onShowKey = null;
-    onRewardKey = null;
-  }, []);
   if (!states)
     return <Text style={s.muted}>{t("Load a save: this window shows what it has done and what is left.")}</Text>;
   const all = list.reduce((k, z) => ({ done: k.done + z.done, feasible: k.feasible + z.feasible, total: k.total + z.total }),
@@ -230,11 +212,9 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
             </Pressable>
           ))}
         </Box>
-        <Glyph label="Y" />
         <Pressable style={[s.segItem, rewardsOpen ? s.segOn : null]} onPress={() => setRewardsOpen(!rewardsOpen)} label={t("Rewards")}>
           <Text style={off.size ? s.segTextOn : s.segText}>{t("Rewards {n}/{total}", { n: REWARDS.length - off.size, total: REWARDS.length })}</Text>
         </Pressable>
-        <Glyph label="X" />
       </Box>
       {rewardsOpen ? (
         <Box style={s.rewards}>
@@ -338,8 +318,6 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
       <Box style={s.help}>
         <Box style={s.helpItem}><ButtonPrompt action="updown" /><Text style={s.helpText}>{t("line")}</Text></Box>
         <Box style={s.helpItem}><ButtonPrompt action="leftright" /><Text style={s.helpText}>{t("areas and lines")}</Text></Box>
-        <Box style={s.helpItem}><Glyph label="Y" /><Text style={s.helpText}>{t("show")}</Text></Box>
-        <Box style={s.helpItem}><Glyph label="X" /><Text style={s.helpText}>{t("rewards")}</Text></Box>
         <Box style={s.helpItem}><ButtonPrompt action="back" /><Text style={s.helpText}>{t("close")}</Text></Box>
       </Box>
     </>

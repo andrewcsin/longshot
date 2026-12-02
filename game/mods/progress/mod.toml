@@ -23,22 +23,6 @@ pad = "plus+b"
 help = "Opens what the save being played has done and what is left, area by area; Esc, B or its close box closes it."
 
 [[settings]]
-id = "progress_show"
-type = "keybind"
-label = "Progress: what is shown"
-default = "F3"
-pad = "y"
-help = "In the Progress window: feasible now, what is left, or all of the game."
-
-[[settings]]
-id = "progress_rewards"
-type = "keybind"
-label = "Progress: rewards shown"
-default = "F4"
-pad = "x"
-help = "In the Progress window: opens the row that switches each kind of reward on or off."
-
-[[settings]]
 id = "progress_corner"
 type = "choice"
 label = "Progress: corner panel"
@@ -53,4 +37,4 @@ type = "toggle"
 label = "Progress: marks in the world"
 place = { tab = "gameplay", order = 521, before = "bug_report" }
 default = true
-help = "A mark over the chests, Pieces of Heart and Gold Skulltulas you can get now, near you, hidden behind walls."
+help = "A mark over the chests, Pieces of Heart and Gold Skulltulas you can get now, near you, dimmed behind walls."

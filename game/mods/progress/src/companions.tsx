@@ -2,7 +2,8 @@
 // - the corner panel (HUD, at the right, under the game's own, never takes input): on entering an area, for CORNER_SECONDS, what is feasible
 //   there and the story's next step; or always shown, kept up to date;
 // - the marks in the world: over the chests, Pieces of Heart and Gold Skulltulas feasible now in the map Link is in,
-//   the nearest MARKS_MAX, hidden behind walls. Their places are the map's placements (content.read), read once a map.
+//   the nearest MARKS_MAX, dimmed behind walls (not hidden: a Gold Skulltula is in a wall, a tree or a pipe, so its
+//   own place is behind the scene's depth). Their places are the map's placements (content.read), read once a map.
 // Both read the game every COMPANION_EVERY seconds while they show something, nothing otherwise.
 
 import { Box, Icon, Text, World, mount, styles } from "longshot/ui";
@@ -129,7 +130,7 @@ function showMarks(c: Catalogue, states: State[]): void {
   for (const m of want)
     if (!pins.has(m.line))
       pins.set(m.line, mount(
-        <World at={{ x: m.at[0], y: m.at[1], z: m.at[2] }} offset={{ x: 0, y: 1.2, z: 0 }} maxDistance={40} occlude="hide">
+        <World at={{ x: m.at[0], y: m.at[1], z: m.at[2] }} offset={{ x: 0, y: 1.2, z: 0 }} maxDistance={40} occlude="fade">
           <Pin c={c} line={m.line} />
         </World>));
 }

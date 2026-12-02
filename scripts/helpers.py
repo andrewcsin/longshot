@@ -97,12 +97,21 @@ def inside_filter(member, dest):
     backports resolved a relative link from the destination instead (gh-107845), refusing llvm-mingw's
     `<arch>/include -> ../generic-w64-mingw32/include`. Nothing written or linked outside dest"""
     dest = os.path.realpath(dest)
-    if os.path.isabs(member.name) or ".." in member.name.split("/"):
+
+    def plain(name):
+        # (Windows reads a \ as a separator and a : as a drive's or a stream's; build-tools' paths.rs refuses both too)
+        return not (name.startswith("/") or "\\" in name or ":" in name)
+
+    def inside(path):
+        return os.path.commonpath([dest, path]) == dest
+
+    # (where the member lands, the links already unpacked followed: what a relative link is resolved from)
+    folder = os.path.realpath(os.path.join(dest, os.path.dirname(member.name)))
+    if not plain(member.name) or ".." in member.name.split("/") or not inside(folder):
         raise tarfile.OutsideDestinationError(member, member.name)
     if member.issym() or member.islnk():
-        base = os.path.dirname(member.name) if member.issym() else ""
-        target = os.path.normpath(os.path.join(dest, base, member.linkname))
-        if os.path.isabs(member.linkname) or os.path.commonpath([dest, target]) != dest:
+        target = os.path.join(folder if member.issym() else dest, member.linkname)
+        if not plain(member.linkname) or not inside(os.path.realpath(target)):
             raise tarfile.LinkOutsideDestinationError(member, target)
         return member.replace(mode=None if member.issym() else member.mode & 0o755, uid=None, gid=None,
                               uname=None, gname=None, deep=False)

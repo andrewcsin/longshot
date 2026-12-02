@@ -293,3 +293,24 @@ fn the_limits_are_the_guides() {
     let Value::Record(l) = Services::ipc_limits() else { panic!("a record") };
     assert_eq!(l[3], ("connectsPer10s".into(), Value::Int(40)));
 }
+
+/// B10: the game sends a running mod's grants within its manifest's required network (`ModManifest::network`, the
+/// rule the builder bounds it by), so an optional origin granted in the game is not sent and never costs the
+/// required ones there.
+#[test]
+fn an_optional_origin_granted_is_not_sent_and_the_required_ones_are() {
+    let main = MainThread::for_tests();
+    host_sys::fake::reset();
+    let mut s = Services::for_tests(Arc::new(MemDisk::new()));
+    let m = manifest(
+        r#"{"id":"app/net","name":"Net","version":"1.0.0","api":"0.3","runtime":"js","entry":"main.js","net":["wss://a.org","wss://b.org"],
+            "optionalPermissions":["net:wss://b.org"]}"#,
+        Reader::Player,
+    );
+    assert_eq!(m.network(), ["net:wss://a.org"]);
+    let id = ModId::new("app/net");
+    s.mod_starting(&main, &id, &m, &Grants::from_names(["net:wss://a.org", "net:wss://b.org"]), false);
+    let g = s.grant_of(&id);
+    assert_eq!(g.origins, ["wss://a.org"], "{g:?}");
+    assert!(!g.any && !g.lan);
+}

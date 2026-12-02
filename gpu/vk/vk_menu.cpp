@@ -342,70 +342,9 @@ namespace {   // (#1633: the anonymous namespace again, after what the modules a
 /// took the rows off the API: never told since, so the microphone test stopped at once)
 std::mutex page_read_mu;
 std::string page_read;
-/// A Keybind's name of a virtual key ("A", "F5", "Num3", "LShift", ...), nullptr for one it does not name
-const char* keybind_name(int vk) {
-    static char one[2];
-    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) return one[0] = (char)vk, one[1] = 0, one;
-    if (vk >= 0x70 && vk <= 0x87) {
-        static char f[4];
-        snprintf(f, sizeof f, "F%d", vk - 0x6F);
-        return f;
-    }
-    if (vk >= 0x60 && vk <= 0x69) {
-        static char nk[5];
-        snprintf(nk, sizeof nk, "Num%d", vk - 0x60);
-        return nk;
-    }
-    switch (vk) {
-    case 0x08: return "Backspace";
-    case 0x09: return "Tab";
-    case 0x0D: return "Enter";
-    case 0x10: return "Shift";
-    case 0x11: return "Ctrl";
-    case 0x12: return "Alt";
-    case 0x20: return "Space";
-    case 0x21: return "PageUp";
-    case 0x22: return "PageDown";
-    case 0x23: return "End";
-    case 0x24: return "Home";
-    case 0x25: return "Left";
-    case 0x26: return "Up";
-    case 0x27: return "Right";
-    case 0x28: return "Down";
-    case 0x2E: return "Delete";
-    case 0x6A: return "Num*";
-    case 0x6B: return "Num+";
-    case 0x6D: return "Num-";
-    case 0x6E: return "Num.";
-    case 0x6F: return "Num/";
-    case 0xA0: return "LShift";
-    case 0xA1: return "RShift";
-    case 0xA2: return "LCtrl";
-    case 0xA3: return "RCtrl";
-    case 0xA4: return "LAlt";
-    case 0xA5: return "RAlt";
-    case 0xBA: return ";";
-    case 0xBB: return "=";
-    case 0xBC: return ",";
-    case 0xBD: return "-";
-    case 0xBE: return ".";
-    case 0xBF: return "/";
-    case 0xC0: return "`";
-    case 0xDB: return "[";
-    case 0xDC: return "\\";
-    case 0xDD: return "]";
-    case 0xDE: return "'";
-    default: return nullptr;
-    }
-}
-/// A key's virtual-key code by the name a Keybind gives it (keybind_name), 0 none
-int mod_key_code(const char* name) {
-    for (int vk = 0x08; name && *name && vk <= 0xFE; vk++)
-        if (const char* n = keybind_name(vk); n && !strcmp(n, name)) return vk;
-    return 0;
-}
-/// The mods' keys as the game side lists them (game_mod_keys): a line a mod with a page, its UI id, its debug page's key
-/// ("" none), then its keybind settings' keys, tab-separated
+/// The mods' keys as the game side lists them (game_mod_keys): a line a mod with a page, its UI id, its debug page's key's
+/// virtual-key code ("" none: the game names keys, key_names, and sends the renderer codes), then its keybind settings'
+/// keys' codes, tab-separated
 std::vector<std::vector<std::string>> mod_key_lines() {
     std::vector<std::vector<std::string>> out;
     if (!host || !host->mod_keys) return out;
@@ -440,7 +379,7 @@ void mods_debug_keys() {
         for (std::atomic<bool>& b : ui_debug_vk) b.store(false, std::memory_order_relaxed);
         for (const std::vector<std::string>& l : mod_key_lines())
             if (l.size() >= 2)
-                if (const int vk = mod_key_code(l[1].c_str())) {
+                if (const int vk = atoi(l[1].c_str())) {
                     keys.push_back({l[0], vk});
                     if (vk > 0 && vk < 256) ui_debug_vk[vk].store(true, std::memory_order_relaxed);
                 }

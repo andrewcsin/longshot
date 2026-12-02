@@ -112,6 +112,7 @@ checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
 name = "api"
 version = "0.1.0"
 dependencies = [
+ "code-mods",
  "content",
  "game-core",
  "game-files",
@@ -121,6 +122,7 @@ dependencies = [
  "guest",
  "host-sys",
  "jsonschema",
+ "key-names",
  "lewton",
  "mod-manifest",
  "mod-store",
@@ -607,6 +609,7 @@ dependencies = [
  "build-compile",
  "build-core",
  "build-tools",
+ "code-mods",
  "crash",
  "game-files",
  "image 0.1.0",
@@ -899,6 +902,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
 dependencies = [
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "code-mods"
+version = "0.1.0"
+dependencies = [
+ "content",
+ "mod-manifest",
+ "mod-store",
+ "profile-mods",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -1992,6 +2007,7 @@ name = "game-files"
 version = "0.1.0"
 dependencies = [
  "build-core",
+ "code-mods",
  "libc",
  "lz4_flex",
  "mod-manifest",
@@ -2020,6 +2036,7 @@ name = "game-ui"
 version = "0.1.0"
 dependencies = [
  "game-ui",
+ "key-names",
  "lyon_tessellation",
  "named-enum",
  "parley 0.13.0",
@@ -2348,6 +2365,9 @@ checksum = "5286b48a73829e3541cd9f533359c01150f7879e2716796eda0631ad5fe7e668"
 [[package]]
 name = "host-sys"
 version = "0.1.0"
+dependencies = [
+ "key-names",
+]
 
 [[package]]
 name = "htmlparser"
@@ -3062,6 +3082,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "key-names"
+version = "0.1.0"
+
+[[package]]
 name = "keyboard-types"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3529,6 +3553,7 @@ dependencies = [
  "base64 0.23.1",
  "build-assets",
  "build-core",
+ "code-mods",
  "content",
  "ed25519-dalek",
  "effect-compiler",

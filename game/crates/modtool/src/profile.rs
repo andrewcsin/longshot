@@ -740,11 +740,16 @@ pub fn manifest_of(files: &Files) -> Result<ModManifest> {
         .map_err(|e| ProfileError::Unreadable { path: PathBuf::from(name), why: e.to_string() })
 }
 
-/// A mod's code files, by the loader's rule (`api::loader::is_code_file`), in the order of their paths' bytes: its
-/// `sites.toml`, and when its manifest lists `exefs` its ExeFS patches and code modules (a package's never: the loader
-/// does not read them from one).
+/// A mod's code files, by the loader's and the builder's rule (`code_mods`), in the order of their paths' bytes: its
+/// `sites.toml`, and when its manifest lists `exefs` its ExeFS patches and code modules (a package's never:
+/// `code_mods::exefs_read`).
 pub fn code_of(files: &Files, manifest: &ModManifest) -> Result<Vec<(String, Vec<u8>)>> {
-    let exefs = !matches!(files, Files::Package(_)) && manifest.lists(api::bindings::Permission::Exefs);
+    let place = match files {
+        Files::Store(_) => code_mods::Place::Pin,
+        Files::Folder(_) => code_mods::Place::Folder,
+        Files::Package(_) => code_mods::Place::Package,
+    };
+    let exefs = code_mods::exefs_read(place) && manifest.lists(api::bindings::Permission::Exefs);
     let mut out = Vec::new();
     for f in files.files().files() {
         if api::loader::is_code_file(&f.path, exefs) {

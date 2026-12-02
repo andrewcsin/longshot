@@ -10,7 +10,7 @@
 //! reads, the game's functions called by address, the system calls the host has.
 //!
 //! A module is taken from a mod that is on, and for a manifest mod only under the permission `exefs` with its code
-//! accepted (its modules are in its code's hash: [`crate::code_mods::code_files`]). It is **left out**, with why, and
+//! accepted (its modules are in its code's hash: `code_mods::code_files`). It is **left out**, with why, and
 //! never stops the build, when it is not an NSO the loader reads, is larger than any module, or holds a system call
 //! that makes or maps code memory: such a module (exlaunch and the like) writes branches into the game's code at its
 //! start-up, and translated code has no instructions to write into. (Running that start-up once at build time in a

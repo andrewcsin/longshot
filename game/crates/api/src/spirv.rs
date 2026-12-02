@@ -19,7 +19,8 @@
 //! - loops: each a counted loop as glslang makes `for (int i = A; i < B; i += C)`, at most [`LOOP_TURNS`] turns each,
 //!   and as many in all through nested loops and calls; its counter is changed only by the loop's own step.
 //!
-//! The messages are the C's, word for word: mods' authors and the tests read them.
+//! The messages are the C's, word for word: mods' authors and the tests read them. Both checks run the same cases
+//! (`tests/data/spirv_cases.json`, made by `tests/spirv_cases.py`) and must say the same of each.
 
 use crate::services::host::{ShaderInfo, ShaderParam};
 
@@ -157,6 +158,8 @@ struct Id {
     set: u32,
     builtin: u32,
     is_block: bool,
+    /// A value's result type (a variable's: its pointer type).
+    ty: u32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -204,6 +207,21 @@ fn string_at(words: &[u32], w: usize, end: usize) -> Option<String> {
 impl Fxs<'_> {
     fn id(&self, id: u32) -> Option<&Id> {
         (id != 0).then(|| self.ids.get(id as usize)).flatten()
+    }
+
+    /// Whether `id` names a type made before (`OpTypeVoid` to `OpTypeFunction`).
+    fn is_type(&self, id: u32) -> bool {
+        self.id(id).is_some_and(|t| (op::TYPE_VOID..=op::TYPE_FUNCTION).contains(&t.op))
+    }
+
+    /// The storage class of the memory a pointer value points into (a variable's own, else its pointer type's), `None`
+    /// when it is no pointer.
+    fn pointer_sc(&self, id: u32) -> Option<u8> {
+        let p = self.id(id)?;
+        if p.op == op::VARIABLE {
+            return Some(p.sc);
+        }
+        self.id(p.ty).filter(|t| t.op == op::TYPE_POINTER).map(|t| t.sc)
     }
 
     fn opw(&self, w: usize) -> u32 {
@@ -335,7 +353,7 @@ impl Fxs<'_> {
                 }
                 if o == op::STORE && w[q + 1] == var {
                     last_store = w[q + 2];
-                    if b > h && b < m && b != c {
+                    if b >= h && b < m && b != c {
                         return Err(format!("{SHAPE} (its counter is changed inside it)"));
                     }
                     if b == c {
@@ -550,6 +568,13 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
                 return Err("a damaged result id".into());
             }
             s.ids[id].op = o;
+            // (a value's result type, before it: a type)
+            if at == 2 {
+                if !s.is_type(words[w + 1]) {
+                    return Err("an instruction's result type is not a type".into());
+                }
+                s.ids[id].ty = words[w + 1];
+            }
             Ok(id)
         };
         match o {
@@ -667,8 +692,15 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
                     );
                 }
             }
-            op::TYPE_VOID | op::TYPE_BOOL | op::TYPE_FUNCTION => {
+            op::TYPE_VOID | op::TYPE_BOOL => {
                 result(&mut s, 1)?;
+            }
+            op::TYPE_FUNCTION => {
+                result(&mut s, 1)?;
+                need(3)?;
+                if !(2..len).all(|k| s.is_type(words[w + k])) {
+                    return Err("a damaged type".into());
+                }
             }
             op::TYPE_INT | op::TYPE_FLOAT => {
                 let id = result(&mut s, 1)?;
@@ -682,6 +714,9 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
             op::TYPE_VECTOR | op::TYPE_MATRIX | op::TYPE_ARRAY => {
                 let id = result(&mut s, 1)?;
                 need(4)?;
+                if !s.is_type(words[w + 2]) {
+                    return Err("a damaged type".into());
+                }
                 s.ids[id].a = words[w + 2];
                 s.ids[id].b = words[w + 3];
             }
@@ -709,6 +744,9 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
             }
             op::TYPE_STRUCT => {
                 let id = result(&mut s, 1)?;
+                if !(2..len).all(|k| s.is_type(words[w + k])) {
+                    return Err("a damaged type".into());
+                }
                 // (its word offset: its members)
                 s.ids[id].a = u32::try_from(w).unwrap_or(0);
             }
@@ -728,6 +766,9 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
                     return Err(format!(
                         "the shader declares memory of a kind the template does not have (storage class {c}): no buffers, storage images or shared memory"
                     ));
+                }
+                if !s.is_type(words[w + 3]) {
+                    return Err("a damaged type".into());
                 }
                 s.ids[id].sc = c8;
                 s.ids[id].a = words[w + 3];
@@ -836,14 +877,25 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
                 }
                 if o == op::STORE {
                     need(3)?;
-                    // (a store into the push block, the picture or an input: not writable)
-                    if s.id(words[w + 1]).is_some_and(|v| {
-                        v.op == op::VARIABLE && matches!(v.sc, sc::PUSH_CONSTANT | sc::UNIFORM_CONSTANT | sc::INPUT)
-                    }) {
-                        return Err("the shader writes to its params, its picture or its input".into());
+                    // (a store into the push block, the picture or an input, through a variable or a pointer into one:
+                    // not writable)
+                    match s.pointer_sc(words[w + 1]) {
+                        Some(sc::PUSH_CONSTANT | sc::UNIFORM_CONSTANT | sc::INPUT) => {
+                            return Err("the shader writes to its params, its picture or its input".into());
+                        }
+                        None => return Err("a damaged store".into()),
+                        Some(_) => {}
                     }
                 } else {
                     result(&mut s, 2)?;
+                    if o == op::ACCESS_CHAIN || o == op::IN_BOUNDS_ACCESS_CHAIN {
+                        // (a chain into the memory its base points into, as its type says)
+                        need(4)?;
+                        let t = s.id(words[w + 1]).filter(|t| t.op == op::TYPE_POINTER).map(|t| t.sc);
+                        if t.is_none() || s.pointer_sc(words[w + 3]) != t {
+                            return Err("a damaged access chain".into());
+                        }
+                    }
                 }
             }
             _ => {
@@ -873,6 +925,13 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
                     result(&mut s, 2)?;
                     if o != op::UNDEF && in_block.is_none() {
                         return Err("an instruction outside a block".into());
+                    }
+                    // (a pointer is made by a variable, an access chain or a parameter alone: one copied or chosen
+                    // would carry a write past the checks of the memory it points into)
+                    if s.id(words[w + 1]).is_some_and(|t| t.op == op::TYPE_POINTER) {
+                        return Err(format!(
+                            "the shader copies or chooses a pointer (opcode {o}): not in the template"
+                        ));
                     }
                 }
             }
@@ -1123,6 +1182,26 @@ mod tests {
         let mut m = least(0);
         m[25] = u32::MAX;
         assert!(check(&m).is_err());
+    }
+
+    /// The cases both checks share (tests/spirv_cases.py writes them; tests/test_gfx_effects.py runs the renderer's C on
+    /// the same file): each taken, or refused in the same words.
+    #[test]
+    fn the_shared_cases_are_judged_as_the_renderers_check_judges_them() {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../tests/data/spirv_cases.json")).expect("the cases");
+        let cases = cases.as_array().expect("a list");
+        assert!(cases.len() >= 10);
+        for c in cases {
+            let name = c["name"].as_str().unwrap();
+            let want = c["expect"].as_str().unwrap();
+            let words: Vec<u32> =
+                c["words"].as_array().unwrap().iter().map(|w| u32::try_from(w.as_u64().unwrap()).unwrap()).collect();
+            match check(&words) {
+                Ok(_) => assert_eq!(want, "ok", "{name}: taken"),
+                Err(why) => assert_eq!(why, want, "{name}"),
+            }
+        }
     }
 
     #[test]

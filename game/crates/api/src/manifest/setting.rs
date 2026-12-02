@@ -219,71 +219,17 @@ impl SettingSpec {
     }
 }
 
-/// The names a keybind's key may have (the menu's keybind rows' and `longshot/ui`'s Keybind's): A to Z, 0 to 9, F1 to
-/// F24, Num0 to Num9, and the named ones.
+/// The names a keybind's key may have (the menu's keybind rows' and `longshot/ui`'s Keybind's): `key_names`', the one
+/// table (A to Z, 0 to 9, F1 to F24, Num0 to Num9, and the named ones, the mouse's buttons too).
 #[must_use]
 pub fn key_ok(k: &str) -> bool {
-    let b = k.as_bytes();
-    if b.len() == 1 && (b[0].is_ascii_uppercase() || b[0].is_ascii_digit()) {
-        return true;
-    }
-    if b.len() == 4 && k.starts_with("Num") && b[3].is_ascii_digit() {
-        return true;
-    }
-    if (b.len() == 2 || b.len() == 3) && b[0] == b'F' && b[1].is_ascii_digit() && b[1] != b'0' {
-        let f = if b.len() == 2 {
-            u32::from(b[1] - b'0')
-        } else if b[2].is_ascii_digit() {
-            u32::from(b[1] - b'0') * 10 + u32::from(b[2] - b'0')
-        } else {
-            0
-        };
-        return (1..=24).contains(&f);
-    }
-    KEY_NAMES.contains(&k)
+    key_names::is_name(k)
 }
 
 /// The keys a keybind names by a word or a sign (beside A to Z, 0 to 9, F1 to F24 and Num0 to Num9).
-pub(crate) const KEY_NAMES: [&str; 38] = [
-    "Backspace",
-    "Tab",
-    "Enter",
-    "Shift",
-    "Ctrl",
-    "Alt",
-    "Space",
-    "PageUp",
-    "PageDown",
-    "End",
-    "Home",
-    "Left",
-    "Up",
-    "Right",
-    "Down",
-    "Delete",
-    "Num*",
-    "Num+",
-    "Num-",
-    "Num.",
-    "Num/",
-    "LShift",
-    "RShift",
-    "LCtrl",
-    "RCtrl",
-    "LAlt",
-    "RAlt",
-    ";",
-    "=",
-    ",",
-    "-",
-    ".",
-    "/",
-    "`",
-    "[",
-    "\\",
-    "]",
-    "'",
-];
+pub(crate) fn key_names() -> Vec<&'static str> {
+    key_names::NAMED.iter().map(|n| n.name).collect()
+}
 
 /// The names a controller button may have, by the Switch's own labels.
 #[must_use]

@@ -23,6 +23,7 @@ getrandom.workspace = true
 #  the .zs files with the game's zstd dictionaries)
 build-assets.workspace = true
 game-files.workspace = true
+code-mods.workspace = true
 mod-format.workspace = true
 # (mod shaders: a screen effect's GLSL compiled to the SPIR-V the game checks)
 effect-compiler.workspace = true

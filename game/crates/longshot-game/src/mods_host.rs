@@ -44,14 +44,16 @@ pub fn queue(e: Edit) {
     }
 }
 
-/// A keybind setting's key name from its JSON value (`{"key":"F2","pad":null}`), `None` for none.
+/// A keybind setting's key from its JSON value (`{"key":"F2","pad":null}`), as its virtual-key code's decimal text
+/// (`key_names`, the one table: the renderer has none), `None` for none.
 fn key_of(json: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    v.get("key")?.as_str().filter(|k| !k.is_empty()).map(str::to_owned)
+    let name = v.get("key")?.as_str().filter(|k| !k.is_empty())?;
+    host_sys::input::key_vk(name).map(|vk| vk.to_string())
 }
 
-/// The keys each mod with a page binds, a line a mod: its UI id, its debug page's key (`""` none), then each keybind
-/// setting's key, tab-separated. What the renderer needs in play: a debug page's key opens it, and a mod's keys close
+/// The keys each mod with a page binds, a line a mod: its UI id, its debug page's key's code (`""` none), then each
+/// keybind setting's key's code, tab-separated. What the renderer needs in play: a debug page's key opens it, and a mod's keys close
 /// its focused window.
 #[must_use]
 pub fn mod_keys(snap: &TabSnapshot) -> String {
@@ -236,6 +238,6 @@ mod tests {
         };
         let snap =
             TabSnapshot { rows: vec![row("a/hud", Some(page)), row("local/fps", None)], ..TabSnapshot::default() };
-        assert_eq!(mod_keys(&snap), "a/hud\tF9\tF2\n", "no page: no line; a keybind with no key: none");
+        assert_eq!(mod_keys(&snap), "a/hud\t120\t113\n", "no page: no line; a keybind with no key: none; codes");
     }
 }

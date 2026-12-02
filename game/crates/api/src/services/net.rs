@@ -197,22 +197,33 @@ fn conn_no(v: &Value) -> u32 {
 }
 
 impl Services {
-    /// What mod `id` may reach, as the engine is told it.
+    /// What mod `id` may reach, as the engine is told it: its running grants within its manifest's network
+    /// (`ModManifest::network`, the rule the builder's engine bounds it by too: an optional origin granted in the game
+    /// is not sent, so it never costs the required ones).
     fn grant_of(&self, id: &ModId) -> Grant {
         let g = self.perms.borrow().running_grants(id.as_str());
+        let network = self.manifest(id.as_str()).map(|m| m.network()).unwrap_or_default();
+        let within = |p: &str| network.iter().any(|n| n == p);
         let origins = g
             .iter()
             .filter_map(|p| match p {
                 ManifestPermission::Net(origin) => Some(origin.clone()),
                 ManifestPermission::Plain(_) => None,
             })
+            .filter(|o| within(&format!("net:{o}")))
             .collect();
         let ipc = if g.holds(Permission::Ipc) {
             self.manifest(id.as_str()).map(|m| m.ipc.clone()).unwrap_or_default()
         } else {
             Vec::new()
         };
-        Grant { id: id.to_string(), any: g.holds(Permission::NetAny), lan: g.holds(Permission::NetLan), origins, ipc }
+        Grant {
+            id: id.to_string(),
+            any: g.holds(Permission::NetAny) && within("net:*"),
+            lan: g.holds(Permission::NetLan) && within("net.lan"),
+            origins,
+            ipc,
+        }
     }
 
     /// The engine linked and `id`'s grant sent: `false` when there is no engine (or it went less than 10 s ago).

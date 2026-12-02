@@ -22,7 +22,9 @@ optionalPermissions = ["net:https://api.example.org"]
   requests there are refused until it is granted). In a confined game (every game, unless
   `HOS_SANDBOX=0`) the network is the builder's, which takes only the required ones: an optional origin is
   refused there even when granted, as the builder cannot tell the player's yes from one a game taken over made up. A
-  server the mod cannot work without is a required one.
+  server the mod cannot work without is a required one. The game sends the builder only the required ones it holds, and the builder judges each apart: one it refuses (not
+  confirmed yet, or not required) costs the others nothing, and one refused before the player's yes in its window holds from
+  the next connection after it.
 - `"*"` declares any server, the permission `net:*`. It is for clients where the player types the server's address, and
   the player is told "Can talk to any server on the internet".
 - `net.lan` lets the mod reach addresses on the player's own network (loopback, `10.x`, `192.168.x`, link-local and the

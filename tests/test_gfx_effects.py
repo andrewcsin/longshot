@@ -20,6 +20,7 @@ python -I -B tests/test_gfx_effects.py [--cc gcc] [--cxx g++] [--glslang glslang
 """
 import argparse
 import hashlib
+import json
 import re
 import shutil
 import struct
@@ -170,6 +171,8 @@ def check_template(cc, glslang, tmp, c):
         r = subprocess.run([str(exe), *map(str, files)], capture_output=True, text=True, timeout=60)
         return dict(line.split(": ", 1) for line in r.stdout.splitlines() if ": " in line)
 
+    check_shared_cases(exe, tmp, c)
+
     # (the example ships no .spv: the game compiles its .glsl; compiled here as the game's compiler does, -g kept)
     if not glslang:
         print("SKIP: no glslang (--glslang): the example's shader was not compiled, the template's cases did not run")
@@ -219,6 +222,28 @@ def check_template(cc, glslang, tmp, c):
                    got.startswith("ok ") and (" cost %s " % want.split()[-1]) in got, got)
         else:
             c.true("template: %s is refused, saying why" % name, got.startswith("no ") and want in got, got)
+
+
+def check_shared_cases(exe, tmp, c):
+    """The cases the game side's Rust check shares (tests/data/spirv_cases.json, tests/spirv_cases.py): the renderer's C
+    says the same of each, word for word"""
+    made = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tests/spirv_cases.py"), "--check"],
+                          capture_output=True, text=True, timeout=60)
+    c.true("shared cases: tests/data/spirv_cases.json is tests/spirv_cases.py's", made.returncode == 0, made.stdout)
+    cases = json.loads((ROOT / "tests/data/spirv_cases.json").read_text(encoding="utf-8"))
+    files = {}
+    for k, case in enumerate(cases):
+        f = tmp / ("case-%d.spv" % k)
+        write_words(f, case["words"])
+        files[str(f)] = case
+    r = subprocess.run([str(exe), *files], capture_output=True, text=True, timeout=60)
+    said = dict(line.split(": ", 1) for line in r.stdout.splitlines() if ": " in line)
+    for f, case in files.items():
+        got = said.get(f, "")
+        if case["expect"] == "ok":
+            c.true("shared case: %s is taken" % case["name"], got.startswith("ok "), got)
+        else:
+            c.eq("shared case: %s is refused" % case["name"], got, "no " + case["expect"])
 
 
 LIST_FIXTURE = r"""

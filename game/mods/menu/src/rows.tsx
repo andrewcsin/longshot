@@ -64,7 +64,8 @@ function ChoiceRow({ d, s, style }: RowProps) {
 }
 
 /** A binding's row on the Keyboard or the Controller page (`bind`): its name, then in the one control width its two
- *  keys (Keybinds: a press listens for the next key, Delete puts its default back) or its gamepad's two inputs (choices
+ *  keys (Keybinds: a press listens for the next key or mouse button, Delete there clears it; Delete on a key not
+ *  listening puts its default back) or its gamepad's two inputs (choices
  *  of the renderer's inputs), and Reset (its defaults back, asked first), off while they are its defaults; a binding
  *  with a toggle has it as a checkbox row under it. An input another control uses is asked first (Rebind or Cancel). */
 function BindingRow({ d, s, go, bind }: RowProps) {

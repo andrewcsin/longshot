@@ -1790,7 +1790,7 @@ fn the_mods_stamp_is_the_builders() {
         l.scan();
         l.mods_stamp()
     };
-    let builder = || game_files::code_mods::current_stamp(&d, Some(&d));
+    let builder = || game_files::code_mods::current_stamp(&d, Some(&d), None);
     let s = game();
     assert_eq!(s, builder(), "the game's stamp and the builder's");
     let ids: Vec<&str> = s.mods.iter().map(|e| e.id.as_str()).collect();
@@ -1800,6 +1800,96 @@ fn the_mods_stamp_is_the_builders() {
     let off = game();
     assert_eq!(off, builder());
     assert_eq!(mods_stamp::compare(&s, &off), [mods_stamp::Change::Changed("a/code".into())], "its patches left out");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// The scratch folder of [`the_mods_stamp_is_the_builders_for_a_package_and_a_store_pin`]: a profile and a mod store
+/// (the loader's switch is a plain fn, so the store's place is a static).
+fn code_store() -> &'static PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| scratch("stamp-sources"))
+}
+
+fn code_store_switch(name: &str) -> Option<String> {
+    (name == crate::store_disk::SWITCH).then(|| code_store().join("store").to_string_lossy().into_owned())
+}
+
+/// B9: a packaged mod and a store pin with their own sites are the game's mods with code, so the builder must find
+/// them too: both stamps hold them, and agree.
+#[test]
+fn the_mods_stamp_is_the_builders_for_a_package_and_a_store_pin() {
+    let d = code_store().clone();
+    let put = |rel: &str, bytes: &[u8]| {
+        let p = d.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    };
+    let packed = script_mod("a/packed", "\"hooks.unsafe\"");
+    let zip = code_mods::testkit::zip_stored(&[
+        ("mod.toml", packed.as_bytes()),
+        ("main.js", b""),
+        ("sites.toml", b"format = 1\n# packed\n"),
+    ]);
+    put("mods/packed.lsmod", &zip);
+    let store = d.join("store");
+    let stored = script_mod("a/stored", "\"hooks.unsafe\",\"exefs\"");
+    let input = |p: &str, b: &[u8]| mod_store::Input { path: p.into(), data: mod_store::Data::Bytes(b.to_vec()) };
+    let meta = mod_store::Meta {
+        id: "a/stored".into(),
+        version: "1.0.0".into(),
+        source: mod_store::Source::default(),
+        expected: None,
+    };
+    let rec = mod_store::Store::at(&store)
+        .put(
+            &meta,
+            vec![
+                input("mod.toml", stored.as_bytes()),
+                input("main.js", b""),
+                input("sites.toml", b"format = 1\n# stored\n"),
+                input("exefs/S0.ips", b"PATCHEOF"),
+            ],
+            std::time::SystemTime::UNIX_EPOCH,
+        )
+        .unwrap();
+    put(
+        "profile.json",
+        format!(r#"{{"v":1,"mods":[{{"id":"a/stored","version":"1.0.0","hash":"{}","on":true}}]}}"#, rec.hash)
+            .as_bytes(),
+    );
+    let hash = |files: &[(&str, &[u8])]| {
+        code_hash(&files.iter().map(|(n, b)| ((*n).to_owned(), b.to_vec())).collect::<Vec<_>>())
+    };
+    let p = hash(&[("sites.toml", b"format = 1\n# packed\n")]);
+    let st = hash(&[("exefs/S0.ips", b"PATCHEOF"), ("sites.toml", b"format = 1\n# stored\n")]);
+    put(
+        "trust.json",
+        format!(r#"{{"mods":[{{"id":"a/packed","accepted":"{p}"}},{{"id":"a/stored","accepted":"{st}"}}]}}"#)
+            .as_bytes(),
+    );
+    let mut l = Loader::new(LoaderConfig {
+        disk: Arc::new(crate::store_disk::StoreDisk::new(Arc::new(crate::disk::OsDisk), &store)),
+        packages: Arc::new(crate::loader::ArchivePackages),
+        game_dir: d.clone(),
+        profile: Some(d.clone()),
+        cache_dir: d.join("modcache"),
+        switch: code_store_switch,
+        ..config(&Arc::new(MemDisk::new()), &[])
+    });
+    l.scan();
+    let game = l.mods_stamp();
+    let builder = game_files::code_mods::current_stamp(&d, Some(&d), Some(&store));
+    let ids: Vec<&str> = game.mods.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["a/stored", "a/packed"], "{game:?}");
+    assert_eq!(game, builder, "the game's stamp and the builder's");
+    // (and the build takes both mods' sites)
+    let sites: Vec<String> =
+        game_files::code_mods::ordered(Some(&d), Some(&store), &game_files::code_mods::Choices::read(Some(&d)))
+            .into_iter()
+            .filter(|m| m.files.iter().any(|(n, _)| n == "sites.toml"))
+            .map(|m| m.id)
+            .collect();
+    assert_eq!(sites, ["a/stored", "a/packed"]);
     std::fs::remove_dir_all(&d).unwrap();
 }
 

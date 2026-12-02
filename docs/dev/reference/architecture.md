@@ -764,11 +764,12 @@ them (`gpu/vk/fx_list.h`), checks them against the template (`gpu/vk/fx_spirv.h`
    or input; `upscale_picture` is looked for only with FSR 3.1 interpolation, ReShade, an effect on or a world layer to
    draw. `RX_VK_FX=0` keeps every effect off for an A/B.
 2. **Nothing but checked SPIR-V reaches a driver.** The game side checks a shader against the template when the mod makes
-   the effect (`longshot-game::spirv`, the Rust port of `fx_spirv.h`, so the mod gets the reason), and the renderer
-   checks the same words again before `vkCreateShaderModule`. The template allows one fragment entry point, the picture
+   the effect (`api::spirv`, the Rust port of `fx_spirv.h`, so the mod gets the reason), and the renderer
+   checks the same words again before `vkCreateShaderModule`. The two share one set of cases
+   (`tests/data/spirv_cases.json`, made by `tests/spirv_cases.py`) and must judge each alike. The template allows one fragment entry point, the picture
    at set 0 binding 0, uv at location 0, one vec4 output, a push constant block of float vectors (the params, read by
    name from the module), and nothing else: no buffer, storage image, specialization constant, discard, atomic, barrier
-   or pointer cast; every loop a counted one (constant start, bound and step, the counter left alone by the body), at
+   or pointer cast or copy (a store is judged by the memory its pointer points into); every loop a counted one (constant start, bound and step, the counter left alone by the body), at
    most 1,024 turns through loops inside each other and calls; back edges only from a loop's continue block; no
    recursion. The renderer never compiles GLSL: the mod's author does, with the pinned glslang (docs/modding/tools.md), and `-g` keeps the
    source, which the game side compares with the mod's `.glsl`. The renderer copies a shader's words and params out of

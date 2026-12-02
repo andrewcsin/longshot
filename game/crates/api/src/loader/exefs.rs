@@ -8,13 +8,9 @@ use std::sync::Arc;
 use super::{EXEFS_LIST, Loader, NOTE_MAX, RowKind, log};
 use crate::bindings::Permission;
 use crate::disk::{Disk, EntryKind};
-use crate::system;
-
-/// A mod's `sites.toml`'s most bytes read to hash it.
-pub(super) const SITES_MAX: usize = 1 << 20;
 
 /// An ExeFS patch file's most bytes read to hash it (larger: not counted, as the build would not take it either).
-const EXEFS_FILE_MAX: usize = 64 << 20;
+const EXEFS_FILE_MAX: usize = code_mods::CODE_FILE_MAX as usize;
 
 /// A mod's ExeFS patch files (`exefs/*.ips`, `*.pchtxt`) against the build's list: how many of each state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -37,8 +33,7 @@ pub struct Exefs {
 pub const MODULES_LIST: &str = "exefs_modules.txt";
 
 /// A mod's code module file names.
-const MODULE_NAMES: [&str; 10] =
-    ["subsdk0", "subsdk1", "subsdk2", "subsdk3", "subsdk4", "subsdk5", "subsdk6", "subsdk7", "subsdk8", "subsdk9"];
+use code_mods::MODULE_NAMES;
 
 /// One code module of a mod (`exefs/subsdk*`, the spec's 8.5) against the build's list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,91 +136,45 @@ pub fn fnv32(data: &[u8]) -> u32 {
     data.iter().fold(0x811C_9DC5_u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
 }
 
-/// The hash of a manifest mod's code files (`files`: name from its folder and bytes, in the order of the names'
-/// bytes), the one its acceptance keeps: with its `sites.toml` alone, `sha256:` and the hex of that file's SHA-256;
-/// with ExeFS patch files, of the SHA-256 over each file as its name's bytes, a 0 byte, its size (8 bytes,
-/// little-endian) and its bytes (the builder's `game_files::code_mods::code_hash`).
-#[must_use]
-pub fn code_hash(files: &[(String, Vec<u8>)]) -> String {
-    let digest = match files {
-        [(name, bytes)] if name == "sites.toml" => system::sha256(bytes),
-        _ => {
-            let mut all = Vec::new();
-            for (name, bytes) in files {
-                all.extend_from_slice(name.as_bytes());
-                all.push(0);
-                all.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-                all.extend_from_slice(bytes);
-            }
-            system::sha256(&all)
-        }
-    };
-    format!("sha256:{}", system::hex(&digest))
+/// The hash of a manifest mod's code files, the one its acceptance keeps (`code_mods::code_hash`: the builder's
+/// too).
+pub use code_mods::code_hash;
+/// Whether a file of a mod is one of its code files (`code_mods::is_code_file`), for a reader with a file list.
+pub use code_mods::is_code_file;
+pub(super) use code_mods::patch_name;
+
+/// The game's [`Disk`] as the files `code_mods` reads (a link is neither file nor folder, as the disk says).
+pub(crate) struct DiskTree<'a>(pub &'a dyn Disk);
+
+impl code_mods::Tree for DiskTree<'_> {
+    fn kind(&self, path: &Path) -> Option<code_mods::Kind> {
+        self.0.kind(path).map(kind)
+    }
+
+    fn list(&self, dir: &Path) -> Vec<(String, code_mods::Kind)> {
+        self.0.list(dir).unwrap_or_default().into_iter().filter_map(|e| Some((e.name?, kind(e.kind)))).collect()
+    }
+
+    fn read_inside(&self, root: &Path, rel: &str, max: u64) -> Option<Vec<u8>> {
+        self.0.read_inside(root, rel, usize::try_from(max).unwrap_or(usize::MAX)).ok()
+    }
 }
 
-/// The patch files (`.ips`, `.pchtxt`) of an `exefs` folder, by name.
-fn exefs_names(disk: &dyn Disk, dir: &Path) -> Vec<String> {
-    let mut files: Vec<String> = disk
-        .list(dir)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|e| e.kind == EntryKind::File)
-        .filter_map(|e| e.name)
-        .filter(|n| patch_name(n))
-        .collect();
-    files.sort();
-    files
+fn kind(k: EntryKind) -> code_mods::Kind {
+    match k {
+        EntryKind::File => code_mods::Kind::File,
+        EntryKind::Dir => code_mods::Kind::Dir,
+        _ => code_mods::Kind::Other,
+    }
 }
 
-/// A folder mod's code files, by name from its folder in the order of their bytes: its `sites.toml`, and when its
-/// `mod.toml` asks for `exefs` (`exefs` true) its `exefs/*.ips` and `*.pchtxt` and its code modules (`subsdk0` to
-/// `subsdk9`) (the builder's `game_files::code_mods::code_files`). [`code_hash`] of them is what the player's
-/// acceptance (the trust file's `"accepted"`) is of: the loader and `Longshot.exe mod` both read them here. A file
-/// that cannot be read is left out, so the hash differs from any the player accepted.
+/// A folder mod's code files (`code_mods::code_files` of its folder on `disk`: its `sites.toml`, and with `exefs`
+/// its ExeFS patches and code modules), by name in the order of their bytes. [`code_hash`] of them is what the
+/// player's acceptance (the trust file's `"accepted"`) is of: the loader, `Longshot.exe mod` and the builder read them
+/// by the same rule.
 #[must_use]
 pub fn folder_code_files(disk: &dyn Disk, dir: &Path, exefs: bool) -> Vec<(String, Vec<u8>)> {
-    let mut out = Vec::new();
-    if disk.kind(&dir.join("sites.toml")) == Some(EntryKind::File)
-        && let Ok(bytes) = disk.read_inside(dir, "sites.toml", SITES_MAX)
-    {
-        out.push(("sites.toml".to_owned(), bytes));
-    }
-    if exefs {
-        let exefs_dir = dir.join("exefs");
-        let mut names = exefs_names(disk, &exefs_dir);
-        names.extend(
-            MODULE_NAMES
-                .iter()
-                .filter(|n| disk.kind(&exefs_dir.join(n)) == Some(EntryKind::File))
-                .map(|n| (*n).to_owned()),
-        );
-        for name in names {
-            if let Ok(bytes) = disk.read(&exefs_dir.join(&name), EXEFS_FILE_MAX) {
-                out.push((format!("exefs/{name}"), bytes));
-            }
-        }
-    }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
-}
-
-/// Whether the file at `rel` (a path in a mod, `/` between parts) is one of its code files, by
-/// [`folder_code_files`]' rule: `sites.toml`, and when its `mod.toml` asks for `exefs` (`exefs` true) a patch file
-/// (`.ips`, `.pchtxt`) or a code module (`subsdk0` to `subsdk9`) directly in `exefs/`. For a reader that has a mod's
-/// file list rather than a folder (the mod store's records).
-#[must_use]
-pub fn is_code_file(rel: &str, exefs: bool) -> bool {
-    rel == "sites.toml"
-        || (exefs
-            && rel
-                .strip_prefix("exefs/")
-                .is_some_and(|n| !n.contains('/') && (patch_name(n) || MODULE_NAMES.contains(&n))))
-}
-
-/// A patch file's name: `.ips` or `.pchtxt`, in any case.
-pub(super) fn patch_name(name: &str) -> bool {
-    let l = name.to_ascii_lowercase();
-    (l.len() > 4 && l.ends_with(".ips")) || (l.len() > 7 && l.ends_with(".pchtxt"))
+    code_mods::code_files(&code_mods::InTree { tree: &DiskTree(disk), dir }, exefs)
 }
 
 impl Loader {

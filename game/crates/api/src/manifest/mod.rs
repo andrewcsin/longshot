@@ -218,6 +218,23 @@ pub struct ModManifest {
 }
 
 impl ModManifest {
+    /// The network its grant may hold (`net:*`, `net.lan`, `net:<origin>`, as texts, each once): its **required**
+    /// network permissions alone. One rule for what the game sends the network engine (a running mod's grants within
+    /// these: an optional origin granted in the game is not sent) and how the builder's engine bounds it (these, as far
+    /// as the player confirmed them in the builder's window, each part judged apart: build_driver::net).
+    #[must_use]
+    pub fn network(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for p in &self.permissions {
+            let t = p.to_string();
+            let net = t == "net.lan" || t.strip_prefix("net:").is_some_and(|o| !o.is_empty());
+            if net && !out.contains(&t) {
+                out.push(t);
+            }
+        }
+        out
+    }
+
     /// Whether it lists `perm` among its required permissions.
     #[must_use]
     pub fn lists(&self, perm: Permission) -> bool {

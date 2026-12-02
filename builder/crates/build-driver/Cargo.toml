@@ -25,6 +25,7 @@ mod-store.workspace = true
 modtool.workspace = true
 # (the record's "mods": the stamp the game checks its build against)
 mods-stamp.workspace = true
+code-mods.workspace = true
 # (net.rs: mods' network for the game, the builder's engine)
 net-broker.workspace = true
 # (net.rs: a packaged mod's manifest read out of its package)

@@ -900,6 +900,14 @@ fn dungeon_change(d: Dungeon, name: &str, delta: i32, tag: u32) -> Result<i32, G
     Ok(given)
 }
 
+/// Whether the pouch's add is under way on this thread (its entry seen, not its return): a listener of
+/// items.pouchAdd (a mod's, in place) that gives or takes. The game's add would then run inside itself, and the outer
+/// add's tag be the inner one's, so a pouch content is not given or taken there (not now: the next frame can); a song
+/// or a dungeon item, which are flags, still is.
+fn adding_here() -> bool {
+    ADDS.with_borrow(|a| a.depth > 0)
+}
+
 /// Gives Link `count` of the item named (`game_items_give`; the acquire phase, [`ready`]): a pouch content through
 /// the event action OneShotAddOrRemovePouchContent with the reason Script (as the Debug tab's Inventory page has
 /// always added one), a song by its `IsGet` flag, a dungeon item by its flags. The add is reported to the next poll's
@@ -929,6 +937,9 @@ fn give_of(main: &MainThread, songs: &Songs, name: &str, count: i32, tag: u32) -
         mgr.set_bool_queued(&mut OwnThread, songs.flags[i], true).map_err(|_| GiveError::NotNow)?;
         p.song_tag[i] = if tag == 0 { 1 } else { tag };
         return Ok(Given::Taken(1));
+    }
+    if adding_here() {
+        return Err(GiveError::NotNow);
     }
     if !features().give {
         return Err(GiveError::Refused);
@@ -989,6 +1000,9 @@ fn take_of(main: &MainThread, songs: &Songs, name: &str, count: i32) -> Result<i
             return Err(GiveError::NotNow);
         }
         return Ok(1);
+    }
+    if adding_here() {
+        return Err(GiveError::NotNow);
     }
     if !features().give {
         return Err(GiveError::Refused);
@@ -1093,6 +1107,23 @@ mod tests {
         s.pass(0x9000, &container(&none), "", &mut |_| n += 1);
         assert_eq!(s.pass(0x9000, &container(&all), "", &mut |_| n += 1), ScanOutcome::Reloaded);
         assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn a_give_or_take_inside_the_pouchs_own_add_is_not_now() {
+        // (Q5: a mod's listener of items.pouchAdd calling items.remove or items.give: the game's add would run inside
+        // itself and the outer add's tag be lost; it is refused before the game is called)
+        let main = MainThread::for_tests();
+        let none = Songs { names: Vec::new(), flags: Vec::new() };
+        let mut raw = guest::Ctx::zeroed();
+        let mut g = GuestCtx::new(&mut raw);
+        site_add(&mut g);
+        assert_eq!(take_of(&main, &none, "Item_Bomb", 1), Err(GiveError::NotNow));
+        assert!(matches!(give_of(&main, &none, "Item_Bomb", 1, 3), Err(GiveError::NotNow)));
+        assert_eq!(ADDS.with_borrow(|a| (a.depth, a.tag)), (1, 0), "the add under way untouched");
+        site_added(&mut g);
+        assert!(!adding_here(), "its return seen: gives and takes go to the game again");
+        ADDS.with_borrow_mut(|a| *a = Adds::default());
     }
 
     #[test]

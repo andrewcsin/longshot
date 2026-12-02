@@ -38,7 +38,21 @@ pub const NAMES: [&str; 2] = ["Longshot.exe", "Longshot"];
 /// The profile's file in a profile folder.
 pub const PROFILE_FILE: &str = launcher_profile::FILE;
 // (the code mods' stamp and the game folder it names: game_files::code_mods, the one rule the tools take too)
-pub use game_files::code_mods::{BUILDS, DEFAULT_BUILD, mods_stamp};
+pub use game_files::code_mods::{BUILDS, DEFAULT_BUILD};
+
+/// The mod store the builder installs into and gives the game ([`MOD_STORE_VAR`]): `<cache>/mods` of the per-user
+/// cache ([`crate::layout::cache_root`]).
+#[must_use]
+pub fn mod_store() -> PathBuf {
+    crate::layout::cache_root(crate::env_os).join("mods")
+}
+
+/// The code mods' stamp of the profile at `profile` (`game_files::code_mods::mods_stamp`, its pins read from
+/// [`mod_store`]): it names the game folder.
+#[must_use]
+pub fn mods_stamp(profile: &Path) -> Option<String> {
+    game_files::code_mods::mods_stamp(profile, Some(&mod_store()))
+}
 /// The default profile's folder in a version folder.
 pub const PROFILE: &str = "profile";
 /// The profile's saves folder, save/ and save-work/ alone (host/longshot_profile.h's `longshot_profile_saves`).
@@ -51,7 +65,7 @@ pub const MODS: &str = launcher_profile::MODS;
 pub const PROFILE_VAR: &str = launcher_profile::SWITCH;
 /// The game's switch naming the mod store (`<cache>/mods`, docs/dev/reference/mod-store.md): the loader reads a
 /// profile's mods from sources through their records there, the sandbox reads its `blobs/` and `versions/`.
-pub const MOD_STORE_VAR: &str = "LONGSHOT_MOD_STORE";
+pub const MOD_STORE_VAR: &str = code_mods::STORE_SWITCH;
 /// The variable a dev run gives the game its extra mod folders in (`longshot-builder mod run`, [`crate::modhook`]): the
 /// folders joined by the OS's path separator (`:`, `;` on Windows), each a mod's folder to link in beside the profile's
 /// mods. The Mod API's game side reads it (host/longshot_profile.h's `LONGSHOT_DEV_MODS`).
@@ -1172,9 +1186,7 @@ mod tests {
         assert_eq!(mods_stamp(&prof), None, "a mods folder with no code");
         std::fs::write(m.join("exefs/E0.ips"), b"PATCHEOF").unwrap();
         assert_eq!(mods_stamp(&prof), None, "its code not accepted: not taken");
-        let (id, permissions) = game_files::code_mods::manifest(&m).unwrap();
-        let mm = game_files::code_mods::ManifestMod { rel: "code".into(), path: m.clone(), id, permissions };
-        let hash = game_files::code_mods::code_hash(&m, &game_files::code_mods::code_files(&mm)).unwrap();
+        let hash = game_files::code_mods::code_hash(&[("exefs/E0.ips".to_owned(), b"PATCHEOF".to_vec())]);
         let trust = format!(r#"{{"mods": [{{"id": "x/code", "accepted": "{hash}"}}]}}"#);
         std::fs::write(prof.join("trust.json"), trust).unwrap();
         let on = mods_stamp(&prof).expect("an accepted manifest mod's patch: a build of its own");

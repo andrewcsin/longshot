@@ -60,7 +60,8 @@ pub(crate) struct Places {
 impl Places {
     /// The places of the builder's context, for the profile at `profile` (`None`: no profile, the system mods alone).
     pub(crate) fn of(cx: &BuilderCx<'_>, profile: Option<PathBuf>) -> Self {
-        let stamp = profile.as_deref().and_then(code_mods::mods_stamp);
+        let store = crate::profile::store(cx);
+        let stamp = profile.as_deref().and_then(|p| code_mods::mods_stamp(p, Some(store.root())));
         let (game_dir, built) = match &cx.version_dir {
             Some(v) => {
                 let want = code_mods::game_folder(v, stamp.as_deref());

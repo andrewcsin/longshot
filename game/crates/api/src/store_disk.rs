@@ -17,40 +17,11 @@ use mod_store::{ModFiles as _, PinState, RecordFiles, Store};
 use crate::disk::{Disk, DiskError, Entry, EntryKind, rel_ok};
 
 /// The environment switch naming the store's folder (`<cache>/mods`), set by the builder that starts the game.
-pub const SWITCH: &str = "LONGSHOT_MOD_STORE";
+pub const SWITCH: &str = code_mods::STORE_SWITCH;
 
-/// The folder of the store's virtual pins: never a real one (the store's are `blobs/` and `versions/`).
-const PINS: &str = "@pin";
-
-/// The folder a profile's pin of `id` at `version` with content hash `hash` is read at, under the store `store`.
-#[must_use]
-pub fn pin_dir(store: &Path, id: &str, version: &str, hash: &str) -> PathBuf {
-    store.join(PINS).join(hex(id)).join(hex(version)).join(hash.to_ascii_lowercase())
-}
-
-/// Whether `path` is a pin's folder, or in one, under the store `store`: a mod read through its record, which never
-/// changes (the loader's watch leaves it out).
-#[must_use]
-pub fn is_pin(store: &Path, path: &Path) -> bool {
-    path.starts_with(store.join(PINS))
-}
-
-fn hex(s: &str) -> String {
-    use std::fmt::Write as _;
-    s.bytes().fold(String::with_capacity(s.len() * 2), |mut o, b| {
-        let _ = write!(o, "{b:02x}");
-        o
-    })
-}
-
-fn unhex(s: &str) -> Option<String> {
-    if !s.len().is_multiple_of(2) {
-        return None;
-    }
-    let bytes: Option<Vec<u8>> =
-        (0..s.len()).step_by(2).map(|i| s.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok())).collect();
-    String::from_utf8(bytes?).ok()
-}
+/// The folder a profile's pin is read at under the store, and whether a path is in one (`code_mods`: the builder's
+/// reading of the same pins).
+pub use code_mods::{is_pin, pin_dir};
 
 /// A pin's key: id, version, content hash.
 type Pin = (String, String, String);
@@ -59,7 +30,7 @@ type Pin = (String, String, String);
 pub struct StoreDisk {
     inner: Arc<dyn Disk>,
     store: Store,
-    pins: PathBuf,
+    root: PathBuf,
     open: Mutex<HashMap<Pin, Option<Arc<RecordFiles>>>>,
 }
 
@@ -72,7 +43,7 @@ struct At {
 impl StoreDisk {
     /// `inner` with the store at `store` (`<cache>/mods`) laid over it.
     pub fn new(inner: Arc<dyn Disk>, store: &Path) -> Self {
-        Self { inner, store: Store::at(store), pins: store.join(PINS), open: Mutex::new(HashMap::new()) }
+        Self { inner, store: Store::at(store), root: store.to_path_buf(), open: Mutex::new(HashMap::new()) }
     }
 
     /// The pin's files, opened once: `None` when the store has no whole record of it with that content hash.
@@ -105,15 +76,12 @@ impl StoreDisk {
 
     /// `path` under the pins' folder: `Some(Err)` for a path there that names no file or folder of a pin.
     fn at(&self, path: &Path) -> Option<Result<At, DiskError>> {
-        let rest = path.strip_prefix(&self.pins).ok()?;
-        let parts: Vec<&str> = rest.iter().map(|p| p.to_str().unwrap_or("\u{0}")).collect();
-        let pin = match parts.as_slice() {
-            [id, version, hash, ..] => unhex(id).zip(unhex(version)).map(|(i, v)| (i, v, (*hash).to_owned())),
-            _ => None,
-        };
-        let Some(pin) = pin else { return Some(Err(DiskError::Missing)) };
+        if !is_pin(&self.root, path) {
+            return None;
+        }
+        let Some((pin, rest)) = code_mods::pin_of(&self.root, path) else { return Some(Err(DiskError::Missing)) };
         let Some(files) = self.files(&pin) else { return Some(Err(DiskError::Missing)) };
-        Some(Ok(At { files, rel: parts[3..].join("/") }))
+        Some(Ok(At { files, rel: rest.join("/") }))
     }
 }
 

@@ -26,7 +26,9 @@ mod sock;
 pub mod wire;
 mod ws;
 
-pub use engine::{Bound, Config, Engine, Env, FrameLink, GrantBounds, PutFrame, Resolve, Sink, SystemResolver};
+pub use engine::{
+    Bound, Clipped, Config, Engine, Env, FrameLink, GrantBounds, PutFrame, Resolve, Sink, SystemResolver,
+};
 pub use wire::{EngineMsg, GameMsg, Grant, Kind, NetResult, Open};
 
 /// Open sockets and requests in flight of one mod, together.

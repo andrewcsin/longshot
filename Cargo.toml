@@ -48,6 +48,8 @@ members = [
     "game/crates/named-enum",
     "game/crates/strict-json",
     "game/crates/mods-stamp",
+    "game/crates/code-mods",
+    "game/crates/key-names",
     "game/crates/ts-transform",
     "game/crates/profile-mods",
     "game/crates/mod-archive",
@@ -127,6 +129,8 @@ mod-archive = { path = "game/crates/mod-archive" }
 named-enum = { path = "game/crates/named-enum" }
 strict-json = { path = "game/crates/strict-json" }
 mods-stamp = { path = "game/crates/mods-stamp" }
+code-mods = { path = "game/crates/code-mods" }
+key-names = { path = "game/crates/key-names" }
 ts-transform = { path = "game/crates/ts-transform" }
 profile-mods = { path = "game/crates/profile-mods" }
 mod-store = { path = "game/crates/mod-store" }

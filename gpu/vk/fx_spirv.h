@@ -2,8 +2,12 @@
    spec's 10.3; docs/modding/gfx.md is the template for authors, docs/dev/reference/architecture.md#screen-effects the renderer's
    rules). Plain C with no Vulkan. The game side checks a shader when gfx.effect() is called with its Rust port of this
    file (game/crates/api/src/spirv.rs), so the mod gets the reason as an ArgumentError, and the renderer checks the
-   same bytes again with this one before it makes a pipeline (gpu/vk/vk_effects.cpp). tests/test_gfx_effects.py feeds it
-   glslang's output and hand-made modules.
+   same bytes again with this one before it makes a pipeline (gpu/vk/vk_effects.cpp). Both are kept and both must judge
+   alike: they share the cases of tests/data/spirv_cases.json (tests/spirv_cases.py makes them), which each runs, and a
+   rule changed in one is changed in the other. tests/test_gfx_effects.py also feeds this one glslang's output.
+
+   Pointers: made by a variable, an access chain or a parameter alone (never copied or chosen), and a store is refused
+   by the memory its pointer points into, whatever chain it came through; every type and result type names a type.
 
    The template, as SPIR-V (what `glslangValidator -V -g -S frag --target-env vulkan1.0` makes of the GLSL in gfx.md):
 
@@ -119,6 +123,7 @@ typedef struct {
     int32_t func;         /* a function's index; for a variable or a label, the function it is in */
     uint32_t location, binding, set, builtin;   /* +1 each: 0 not decorated */
     uint8_t is_block;
+    uint32_t ty;          /* a value's result type (a variable's: its pointer type) */
 } FxsId;
 
 typedef struct {
@@ -168,6 +173,22 @@ static inline const char *fxs_string(const Fxs *s, size_t w, size_t end) {
 }
 
 static inline FxsId *fxs_id(Fxs *s, uint32_t id) { return id && id < s->bound ? &s->ids[id] : NULL; }
+
+/* Whether id names a type made before (OpTypeVoid to OpTypeFunction) */
+static inline int fxs_is_type(Fxs *s, uint32_t id) {
+    FxsId *t = fxs_id(s, id);
+    return t && t->op >= FXS_OP_TYPE_VOID && t->op <= FXS_OP_TYPE_FUNCTION;
+}
+
+/* The storage class of the memory a pointer value points into (a variable's own, else its pointer type's), -1 when it
+   is no pointer */
+static inline int fxs_pointer_sc(Fxs *s, uint32_t id) {
+    FxsId *p = fxs_id(s, id);
+    if (!p) return -1;
+    if (p->op == FXS_OP_VARIABLE) return p->sc;
+    FxsId *t = fxs_id(s, p->ty);
+    return t && t->op == FXS_OP_TYPE_POINTER ? t->sc : -1;
+}
 
 /* An int constant's value as a signed 64-bit number: 1, or 0 when id is not a 32-bit int constant */
 static inline int fxs_int_const(Fxs *s, uint32_t id, long long *v, int *is_signed) {
@@ -253,7 +274,7 @@ static inline uint32_t fxs_loop_turns(Fxs *s, FxsFunc *f, int h) {
                     if (s->w[w + k] == var) return fxs_no(s, "%s (its counter is passed to a function)", shape, 0);
             if (op != FXS_OP_STORE || s->w[w + 1] != var) continue;
             last_store = s->w[w + 2];
-            if (b > h && b < m && b != c) return fxs_no(s, "%s (its counter is changed inside it)", shape, 0);
+            if (b >= h && b < m && b != c) return fxs_no(s, "%s (its counter is changed inside it)", shape, 0);
             if (b == c) {
                 if (have_step) return fxs_no(s, "%s (its counter is stepped twice)", shape, 0);
                 /* the step: a load of the counter in C, plus or minus a constant */
@@ -385,7 +406,10 @@ static inline int fx_spirv_check(const uint32_t *words, size_t nwords, FxShaderI
         const size_t end = w + len;
 #define NEED(k) do { if (len < (k)) { fxs_no(s, "a damaged instruction (opcode %s%lld)", "", (long long)op); goto done; } } while (0)
 #define RESULT(at) do { NEED((at) + 1); if (!fxs_id(s, words[w + (at)]) || s->ids[words[w + (at)]].op) { \
-            fxs_no(s, "a damaged result id%s", "", 0); goto done; } s->ids[words[w + (at)]].op = (uint16_t)op; } while (0)
+            fxs_no(s, "a damaged result id%s", "", 0); goto done; } s->ids[words[w + (at)]].op = (uint16_t)op; \
+            if ((at) == 2) { if (!fxs_is_type(s, words[w + 1])) { \
+                fxs_no(s, "an instruction's result type is not a type%s", "", 0); goto done; } \
+                s->ids[words[w + 2]].ty = words[w + 1]; } } while (0)
         switch (op) {
         case FXS_OP_CAPABILITY:
             NEED(2);
@@ -466,6 +490,12 @@ static inline int fx_spirv_check(const uint32_t *words, size_t nwords, FxShaderI
             FxsId *t = fxs_id(s, words[w + 1]);
             const uint32_t d = words[w + 2];
             if (!t) { fxs_no(s, "a decoration of no id%s", "", 0); goto done; }
+            /* (kept +1, 0 for none: 0xFFFFFFFF has no such number, and is refused, as the game side refuses it) */
+            if ((d == FXS_DEC_LOCATION || d == FXS_DEC_BINDING || d == FXS_DEC_SET || d == FXS_DEC_BUILTIN) && len >= 4 &&
+                words[w + 3] == 0xFFFFFFFFu) {
+                fxs_no(s, "a decoration's value is too large (%s%lld)", "", (long long)words[w + 3]);
+                goto done;
+            }
             if (d == FXS_DEC_BLOCK) t->is_block = 1;
             else if (d == FXS_DEC_LOCATION && len >= 4) t->location = words[w + 3] + 1;
             else if (d == FXS_DEC_BINDING && len >= 4) t->binding = words[w + 3] + 1;
@@ -506,6 +536,7 @@ static inline int fx_spirv_check(const uint32_t *words, size_t nwords, FxShaderI
         case FXS_OP_TYPE_VECTOR: case FXS_OP_TYPE_MATRIX: case FXS_OP_TYPE_ARRAY:
             RESULT(1);
             NEED(4);
+            if (!fxs_is_type(s, words[w + 2])) { fxs_no(s, "a damaged type%s", "", 0); goto done; }
             s->ids[words[w + 1]].a = words[w + 2], s->ids[words[w + 1]].b = words[w + 3];
             break;
         case FXS_OP_TYPE_IMAGE: {
@@ -528,6 +559,8 @@ static inline int fx_spirv_check(const uint32_t *words, size_t nwords, FxShaderI
         }
         case FXS_OP_TYPE_STRUCT:
             RESULT(1);
+            for (uint32_t k = 2; k < len; k++)
+                if (!fxs_is_type(s, words[w + k])) { fxs_no(s, "a damaged type%s", "", 0); goto done; }
             s->ids[words[w + 1]].a = (uint32_t)w;   /* (its word offset: its members) */
             break;
         case FXS_OP_TYPE_POINTER: {
@@ -540,11 +573,15 @@ static inline int fx_spirv_check(const uint32_t *words, size_t nwords, FxShaderI
                        "buffers, storage images or shared memory", "", (long long)sc);
                 goto done;
             }
+            if (!fxs_is_type(s, words[w + 3])) { fxs_no(s, "a damaged type%s", "", 0); goto done; }
             s->ids[words[w + 1]].sc = (uint8_t)sc, s->ids[words[w + 1]].a = words[w + 3];
             break;
         }
         case FXS_OP_TYPE_FUNCTION:
             RESULT(1);
+            NEED(3);
+            for (uint32_t k = 2; k < len; k++)
+                if (!fxs_is_type(s, words[w + k])) { fxs_no(s, "a damaged type%s", "", 0); goto done; }
             break;
         case FXS_OP_CONSTANT_TRUE: case FXS_OP_CONSTANT_FALSE: case FXS_OP_CONSTANT_NULL:
             RESULT(2);
@@ -629,11 +666,20 @@ static inline int fx_spirv_check(const uint32_t *words, size_t nwords, FxShaderI
             if (op != FXS_OP_STORE) RESULT(2);
             if (op == FXS_OP_STORE) {
                 NEED(3);
-                FxsId *v = fxs_id(s, words[w + 1]);
-                /* (a store into the push block or the picture: not writable, refused here as well as by the driver) */
-                if (v && v->op == FXS_OP_VARIABLE && (v->sc == FXS_SC_PUSH_CONSTANT || v->sc == FXS_SC_UNIFORM_CONSTANT ||
-                                                    v->sc == FXS_SC_INPUT)) {
+                /* (a store into the push block, the picture or an input, through a variable or a pointer into one: not
+                   writable, refused here as well as by the driver) */
+                const int psc = fxs_pointer_sc(s, words[w + 1]);
+                if (psc == FXS_SC_PUSH_CONSTANT || psc == FXS_SC_UNIFORM_CONSTANT || psc == FXS_SC_INPUT) {
                     fxs_no(s, "the shader writes to its params, its picture or its input%s", "", 0);
+                    goto done;
+                }
+                if (psc < 0) { fxs_no(s, "a damaged store%s", "", 0); goto done; }
+            } else if (op == FXS_OP_ACCESS_CHAIN || op == FXS_OP_IN_BOUNDS_ACCESS_CHAIN) {
+                /* (a chain into the memory its base points into, as its type says) */
+                NEED(4);
+                FxsId *t = fxs_id(s, words[w + 1]);
+                if (!t || t->op != FXS_OP_TYPE_POINTER || fxs_pointer_sc(s, words[w + 3]) != (int)t->sc) {
+                    fxs_no(s, "a damaged access chain%s", "", 0);
                     goto done;
                 }
             }
@@ -651,6 +697,12 @@ static inline int fx_spirv_check(const uint32_t *words, size_t nwords, FxShaderI
                 op != FXS_OP_SELECTION_MERGE && op != FXS_OP_RETURN && op != FXS_OP_RETURN_VALUE && op != FXS_OP_UNREACHABLE) {
                 RESULT(2);
                 if (op != FXS_OP_UNDEF && in_block < 0) { fxs_no(s, "an instruction outside a block%s", "", 0); goto done; }
+                /* (a pointer is made by a variable, an access chain or a parameter alone: one copied or chosen, by
+                   OpCopyObject, OpSelect or OpPhi, would carry a write past the checks of the memory it points into) */
+                if (fxs_id(s, words[w + 1])->op == FXS_OP_TYPE_POINTER) {
+                    fxs_no(s, "the shader copies or chooses a pointer (opcode %s%lld): not in the template", "", (long long)op);
+                    goto done;
+                }
             }
             break;
         }
@@ -733,7 +785,8 @@ static inline int fx_spirv_check(const uint32_t *words, size_t nwords, FxShaderI
                 }
             for (int q = 0; q < info->nparams; q++)
                 if (!strcmp(info->params[q].name, name)) { fxs_no(s, "two params are named %s", name, 0); goto done; }
-            if (!member_has_offset[m] || member_offset[m] % 4 || member_offset[m] + 4 * n > FX_PARAM_BYTES) {
+            /* (in 64 bits: a mod's offset is any 32-bit number, and offset + 4n must not wrap past the check) */
+            if (!member_has_offset[m] || member_offset[m] % 4 || (uint64_t)member_offset[m] + 4u * n > FX_PARAM_BYTES) {
                 fxs_no(s, "the params block passes 128 bytes, or a member has no offset (%s)", name, 0);
                 goto done;
             }

@@ -199,10 +199,12 @@ fn conn_no(v: &Value) -> u32 {
 impl Services {
     /// What mod `id` may reach, as the engine is told it: its running grants within its manifest's network
     /// (`ModManifest::network`, the rule the builder's engine bounds it by too: an optional origin granted in the game
-    /// is not sent, so it never costs the required ones).
+    /// is not sent, so it never costs the required ones). A mod's tests ("tests:<id>") are their mod here: its grants,
+    /// which they hold, within its manifest, told by its id. (The builder bounds both by that manifest as it reads it.)
     fn grant_of(&self, id: &ModId) -> Grant {
         let g = self.perms.borrow().running_grants(id.as_str());
-        let network = self.manifest(id.as_str()).map(|m| m.network()).unwrap_or_default();
+        let of = id.as_str().strip_prefix("tests:").unwrap_or(id.as_str());
+        let network = self.manifest(of).map(|m| m.network()).unwrap_or_default();
         let within = |p: &str| network.iter().any(|n| n == p);
         let origins = g
             .iter()
@@ -218,7 +220,7 @@ impl Services {
             Vec::new()
         };
         Grant {
-            id: id.to_string(),
+            id: of.to_owned(),
             any: g.holds(Permission::NetAny) && within("net:*"),
             lan: g.holds(Permission::NetLan) && within("net.lan"),
             origins,

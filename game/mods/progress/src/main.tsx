@@ -140,10 +140,15 @@ function loadKept(): Kept {
   }
 }
 
+// (the heart and the star nudged to the circle's middle by eye: the heart's lobes put its weight high, the star's points low)
+const NUDGE: Record<string, number> = { heart: 1, star: -0.5 };
+
 function Stat({ icon, tone, done, total, of }: { icon: string; tone: unknown; done: number; total: number; of?: string }): UiNode {
   return (
     <Box style={s.stat}>
-      <Box style={s.statIcon}><Icon name={icon} style={[s.statIconGlyph, tone as never]} /></Box>
+      <Box style={s.statIcon}>
+        <Icon name={icon} style={[s.statIconGlyph, tone as never, { translate: { x: 0, y: NUDGE[icon] ?? 0 } }]} />
+      </Box>
       <Text style={s.statNum}>{String(done)}</Text>
       <Text style={s.statOf}>{`/${total}${of ? " " + of : ""}`}</Text>
     </Box>

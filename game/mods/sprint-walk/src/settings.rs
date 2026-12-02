@@ -59,9 +59,9 @@ mod tests {
         assert_eq!(
             keys,
             [
-                ("walk_mode".to_owned(), Some(49), 220),
-                ("walk_speed".to_owned(), Some(50), 230),
-                ("sprint".to_owned(), Some(97), 240),
+                ("walk_mode".to_owned(), Some(49), 60),
+                ("walk_speed".to_owned(), Some(50), 70),
+                ("sprint".to_owned(), Some(97), 30),
             ]
         );
     }
@@ -73,7 +73,7 @@ mod tests {
             assert!(s.preset_exempt, "{}", s.key);
             assert!(!s.restart, "{}", s.key);
             assert_eq!(s.section.tab, "controls");
-            assert_eq!(s.section.before.as_deref(), Some("controls_page"));
+            assert_eq!(s.section.heading, if s.key == SPRINT { "general" } else { "keyboard_mouse" }, "{}", s.key);
         }
     }
 

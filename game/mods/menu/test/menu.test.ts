@@ -374,11 +374,11 @@ const PLACED: Record<string, readonly string[]> = {
     "quit",
   ],
   controls: [
-    "controller_in_background", "keyboard", "mouse_camera", "disable_camera_centering", "mouse_sensitivity",
-    "invert_mouse_vertical", "invert_mouse_horizontal", "invert_camera_x", "invert_camera_y", "camera_speed",
-    "stick_dead_zone", "stick_range", "vibration", "rumble_strength", "test_vibration", "dualsense_hd_haptics",
-    "> motion", "walk_mode", "walk_speed", "sprint", "> controls_page", "menu_shortcut", "controller_menu_button",
-    "compact_menu_key", "command_palette_key",
+    "# general", "> controls_page", "camera_speed", "disable_camera_centering", "sprint", "# controller",
+    "controller_in_background", "stick_dead_zone", "stick_range", "invert_camera_x", "invert_camera_y", "vibration",
+    "rumble_strength", "test_vibration", "dualsense_hd_haptics", "> motion", "controller_menu_button",
+    "# keyboard_mouse", "keyboard", "mouse_camera", "mouse_sensitivity", "invert_mouse_vertical",
+    "invert_mouse_horizontal", "walk_mode", "walk_speed", "menu_shortcut", "compact_menu_key", "command_palette_key",
   ],
   nfc: [
     "nfc_tag", "tap_tag", "remove_tag", "scan_tag",
@@ -601,8 +601,9 @@ export default {
       row("nowhere", "lost"),
     ], (x) => x);
     const keys = (page: string) => out.filter((d) => d.page === page).map((d) => d.key);
-    assert.deepEqual(keys("controls"), ["motion", "walk_mode", "sprint", "controls_page", "menu_shortcut",
-      "invert_camera_y", "loop_a", "loop_b"], "before and after a link, each in its order; a loop at the top's end");
+    assert.deepEqual(keys("controls"), ["invert_camera_y", "loop_a", "loop_b", "general", "walk_mode", "sprint",
+      "controls_page", "menu_shortcut", "controller", "motion", "keyboard_mouse"],
+      "before and after a link, each in its order; a loop at the top's end");
     assert.deepEqual(keys("graphics"), ["quality_preset", "resolution", "dlss5_settings", "framegen", "screen", "vsync",
       "crt_filter", "crt_lines", "hdr", "hdr", "accessibility", "post_processing", "detail", "sim_turf_settings", "gpu",
       "late"], "the page's top, its sections' ends in order (the headings are the layout's), a row after a row");

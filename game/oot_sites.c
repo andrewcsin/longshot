@@ -3,6 +3,7 @@
    with the answer the site's form reads (docs/dev/reference/hooks.md). */
 #include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include "sites.h"
+#include "oot_cheat_items.h"   /* (OOT_CHEAT_TITLE_ID) */
 #include <string.h>
 
 /* ---- build e0f3ccfa's addresses the callbacks read (docs/dev/reference/hooks.md: a callback naming an address belongs to that build) */
@@ -30,10 +31,11 @@ int hos_oot_autoload_watching(void);   /* (game/oot_autoload.c: Skip title scree
 void hos_oot_autoload_wait(const char *screen);
 
 /* menu.buttonWait and menu.buttonWaitNoDecideAnim (entry): a sequence node starts waiting for a press of a screen's button
-   (x0 the node). While Skip title screen waits for the title, the screen's name is read as the function reads it next, and
-   told; otherwise nothing is read. The function goes on */
+   (x0 the node). The screen's name is read as the function reads it next. The title screen's (Title_00) tells the menu that
+   no save is loaded, so the Debug tab's Inventory edits that wait for Link's next update (made with the game paused) don't
+   reach the next save loaded (#2980); while Skip title screen waits for the title, the name is told it too. The function
+   goes on */
 int hos_site_menu_button_wait(Ctx *A64_NOESC c) {
-    if (!hos_oot_autoload_watching()) return 0;
     char name[48];
     size_t n = 0;
     const uint64_t input = recomp_load64(c, c->x[0] + OOT_BUTTON_WAIT_SCREEN) & ~3ULL;
@@ -41,7 +43,8 @@ int hos_site_menu_button_wait(Ctx *A64_NOESC c) {
     for (; text && n + 1 < sizeof name; n++)
         if (!(name[n] = (char)recomp_load8(c, text + n))) break;
     name[n] = 0;
-    hos_oot_autoload_wait(name);
+    if (!strcmp(name, "Title_00")) rx_option_set(OOT_CHEAT_TITLE_ID, 1);
+    if (hos_oot_autoload_watching()) hos_oot_autoload_wait(name);
     return 0;
 }
 

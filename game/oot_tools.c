@@ -195,19 +195,20 @@ static int oot_pouch_count(Ctx *c, const char *name) {
    add past it, so with no bag an add does nothing (the Debug tab's amounts stayed 0: #871, #2335). Seen in the game: a
    Bomb Bag given comes with 20 bombs (the bigger ones 30, 40; Bombchus need one too), a Bullet Bag with 30 seeds, a Quiver
    with 30 arrows (40, 50); the smallest Deku Stick or Nut Bag comes empty (it holds 10 sticks, 20 nuts), the bigger
-   ones filled (20 sticks, 30 nuts). */
-static const struct { const char *ammo; const char *bags[3]; } oot_ammo_bags[] = {
-    {"Item_DekuStick", {"Item_StickBag_Small", "Item_StickBag_Medium", "Item_StickBag_Large"}},
-    {"Item_DekuNut", {"Item_NutBag_Small", "Item_NutBag_Medium", "Item_NutBag_Large"}},
-    {"Item_Bomb", {"Item_BombBag_Small", "Item_BombBag_Medium", "Item_BombBag_Large"}},
-    {"Item_Bombchu", {"Item_BombBag_Small", "Item_BombBag_Medium", "Item_BombBag_Large"}},
-    {"Item_DekuSeed", {"Item_BulletBag_Small", "Item_BulletBag_Medium", "Item_BulletBag_Large"}},
-    {"Item_Arrow_Normal", {"Item_Quiver_Small", "Item_Quiver_Medium", "Item_Quiver_Large"}},
+   ones filled (20 sticks, 30 nuts). The Fairy Slingshot and the Fairy Bow come with their bag too, as the game's chest
+   gives them: unlocked alone, every Deku Seed and arrow picked up after stayed 0 (#2416). */
+static const struct { const char *ammo, *weapon; const char *bags[3]; } oot_ammo_bags[] = {
+    {"Item_DekuStick", NULL, {"Item_StickBag_Small", "Item_StickBag_Medium", "Item_StickBag_Large"}},
+    {"Item_DekuNut", NULL, {"Item_NutBag_Small", "Item_NutBag_Medium", "Item_NutBag_Large"}},
+    {"Item_Bomb", NULL, {"Item_BombBag_Small", "Item_BombBag_Medium", "Item_BombBag_Large"}},
+    {"Item_Bombchu", NULL, {"Item_BombBag_Small", "Item_BombBag_Medium", "Item_BombBag_Large"}},
+    {"Item_DekuSeed", "Weapon_Range_SlingShot", {"Item_BulletBag_Small", "Item_BulletBag_Medium", "Item_BulletBag_Large"}},
+    {"Item_Arrow_Normal", "Weapon_Range_Bow", {"Item_Quiver_Small", "Item_Quiver_Medium", "Item_Quiver_Large"}},
 };
 
 /* Adds or removes ammunition or any other pouch content; returns the event status (-1: nothing sent). An add of
-   ammunition with none of its bags held gives the smallest bag first (the add alone would be clamped to nothing), then
-   the add, which the game applies after it. A removal is cut to what Link holds: the game refuses one of more, whole
+   ammunition, or of the weapon that shoots it, with none of its bags held gives the smallest bag first (the add alone
+   would be clamped to nothing), then the add, which the game applies after it. A removal is cut to what Link holds: the game refuses one of more, whole
    (status 3: Bombchus -3 with 2 held stayed 2), as it did to the Debug tab's -10 on a smaller count. */
 static int oot_pouch_add(Ctx *c, const char *name, int delta) {
     if (delta < 0) {
@@ -216,7 +217,7 @@ static int oot_pouch_add(Ctx *c, const char *name, int delta) {
         if (!delta) return -1;
     }
     for (unsigned i = 0; delta > 0 && i < sizeof oot_ammo_bags / sizeof oot_ammo_bags[0]; i++) {
-        if (strcmp(name, oot_ammo_bags[i].ammo)) continue;
+        if (strcmp(name, oot_ammo_bags[i].ammo) && (!oot_ammo_bags[i].weapon || strcmp(name, oot_ammo_bags[i].weapon))) continue;
         int held = 0, known = 0;
         for (unsigned k = 0; k < 3; k++) {
             const int n = oot_pouch_count(c, oot_ammo_bags[i].bags[k]);

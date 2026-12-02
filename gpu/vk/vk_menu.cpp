@@ -759,6 +759,51 @@ void choose_inventory_filter(int filter) {
     inventory_amount = false;
     inventory_reveal();
 }
+// (#2980) The Inventory page's edits waiting for the game: an item's own, Unlock or Relock (kItemToggle: a second press takes
+// it back) or the sum of its amount's changes. The game takes the Debug tab's actions as Link updates (game/oot_tools.c's
+// oot_update_player_cheats), which he does not while the game's own pause menu is open: there the page's one action slot kept
+// only the last edit, so the card answered nothing and every edit before the last was lost when play went on.
+constexpr int kItemToggle = 1 << 16;
+std::atomic<int> item_pending[kItems];
+// (when each item's edit was last changed, from inventory_press: the game takes them in that order, as entered. A mask's Unlock
+// returns the mask held, so with Mask of Truth and then Keaton Mask unlocked, the one held after is Keaton's, not the table's last)
+std::atomic<unsigned> item_pressed[kItems];
+std::atomic<unsigned> inventory_press{0};
+std::atomic<int64_t> cheat_asked{0};   // (prof_now() when the game last asked for an action)
+/// The menu's thread: Enter or A on an item (delta 0: Unlock or Relock), Left or Right on its amount (-1, 1)
+void inventory_edit(int item, int delta) {
+    if (item < 0 || item >= kItems) return;
+    item_pressed[item].store(inventory_press.fetch_add(1, std::memory_order_relaxed) + 1, std::memory_order_relaxed);   // (its place)
+    const int held = std::max(0, item_counts[item].load(std::memory_order_relaxed));   // (a removal goes no lower: the game's cut)
+    int was = item_pending[item].load(std::memory_order_relaxed);
+    int now;
+    do now = delta ? std::clamp((was == kItemToggle ? 0 : was) + delta, -held, 999) : was == kItemToggle ? 0 : kItemToggle;
+    while (!item_pending[item].compare_exchange_weak(was, now, std::memory_order_relaxed));
+}
+/// The game's thread: the edit entered first of those waiting, as its action (OOT_CHEAT_ITEM_ACTION + item * 256 + op; an
+/// amount in steps the op holds, -64 to 63), taken from the wait; 0 none
+int inventory_take() {
+    for (;;) {
+        int first = -1;
+        unsigned at = 0;
+        for (int i = 0; i < kItems; ++i) {
+            const unsigned pressed = item_pressed[i].load(std::memory_order_relaxed);
+            if (item_pending[i].load(std::memory_order_relaxed) && (first < 0 || pressed - at > 0x80000000u)) first = i, at = pressed;
+        }
+        if (first < 0) return 0;
+        int was = item_pending[first].load(std::memory_order_relaxed);
+        if (!was) continue;   // (taken back meanwhile: look again)
+        const int part = was == kItemToggle ? was : std::clamp(was, -64, 63);
+        if (item_pending[first].compare_exchange_strong(was, was - part, std::memory_order_relaxed))
+            return OOT_CHEAT_ITEM_ACTION + first * 256 + (part == kItemToggle ? 200 : 64 + part);
+    }
+}
+/// Edits wait and the game has not asked for an action for a quarter of a second: its pause menu is open (or a load)
+bool inventory_waiting() {
+    bool any = false;
+    for (const auto& p : item_pending) any |= p.load(std::memory_order_relaxed) != 0;
+    return any && prof_now() - cheat_asked.load(std::memory_order_relaxed) > 250000000LL;
+}
 constexpr int kCheatRows = 12;   // (the debug tools' rows: Row::cheat 0 to 11)
 /// A debug tool's value as its row shows it ("" an action: confirm does it)
 std::string cheat_value(int i) {
@@ -3151,7 +3196,9 @@ void draw_inventory(ui::Ctx& c) {
     snprintf(count_text, sizeof count_text, "%d items", end - begin);
     const float hh = title_banner(c, "Inventory", count_text);
     const int have = item_counts[item_choice].load(std::memory_order_relaxed);
-    const char* edit = item_kinds[item_choice] ? (inventory_amount ? "Done" : "Edit amount") : (have ? "Relock" : "Unlock");
+    const bool toggling = item_pending[item_choice].load(std::memory_order_relaxed) == kItemToggle;   // (waiting: #2980)
+    const char* edit = item_kinds[item_choice] ? (inventory_amount ? "Done" : "Edit amount") :
+                       toggling ? "Undo" : have ? "Relock" : "Unlock";
     ui::Prompt prompts[5] = {{ui::kUpDown, "Move"}, {ui::kLeftRight, inventory_amount ? "Amount" : "Move"}, {ui::kTabs, "Section"}};
     int prompts_n = 3;
     if (have >= 0) prompts[prompts_n++] = {ui::kConfirm, edit};
@@ -3198,8 +3245,9 @@ void draw_inventory(ui::Ctx& c) {
         top += 30 * s;
     }
     const float strip = 58 * s, detail = bar - 14 * s - strip, grid_bottom = std::max(top, detail - 8 * s);
-    const char* help = have < 0 ? "Load a save to edit this item." : item_kinds[item_choice] ?
-        "Choose Edit amount, then use Left and Right to change the quantity." : "Unlock or relock this item.";
+    const char* help = have < 0 ? "Load a save to edit this item." :
+        inventory_waiting() ? "The game is paused: your changes are kept and apply when its menu closes." :
+        item_kinds[item_choice] ? "Choose Edit amount, then use Left and Right to change the quantity." : "Unlock or relock this item.";
     if (!narrow)
         help_box(c, hx0, hx1, std::max(hh + 26 * s, c.h * .30f), item_names[item_choice], help, nullptr, nullptr, 0, false,
                  hh + 18 * s, bar - 12 * s);
@@ -3228,8 +3276,10 @@ void draw_inventory(ui::Ctx& c) {
         c.d->PushClipRect(a + ImVec2(8 * s, 0), b - ImVec2(8 * s, 0), true);
         ui::text_mid(c, c.f.strong, 15.5f * s, a.x + 13 * s, loaded ? a.y + 17 * s : (a.y + b.y) * 0.5f, count < 0 ? ui::kDim : ui::kInkBright, item_names[i]);
         char amount[40];
+        const int pending = item_pending[i].load(std::memory_order_relaxed);   // (an edit the game has not taken yet)
         if (count < 0) snprintf(amount, sizeof amount, "%s", loaded ? "Unavailable" : "");
-        else if (item_kinds[i]) snprintf(amount, sizeof amount, "Quantity %d", count);
+        else if (item_kinds[i]) snprintf(amount, sizeof amount, pending ? "Quantity %d %+d" : "Quantity %d", count, pending);
+        else if (pending == kItemToggle) snprintf(amount, sizeof amount, "%s", count ? "Relock waiting" : "Unlock waiting");
         else snprintf(amount, sizeof amount, "%s", count ? "Unlocked" : "Locked");
         const float ly = a.y + 37 * s;
         if (editing) {   // (the amount being changed: its arrows, gold)
@@ -4663,7 +4713,11 @@ int menu_shadow_res() {
 }
 int menu_transition_autosave() { return transition_autosave_enabled.load(std::memory_order_relaxed); }
 int menu_damage_taken() { return cheats_on() ? opts.damage_taken : 1; }   // (Normal while the tools are off; the choice is kept)
-int menu_take_cheat_action() { return cheat_action.exchange(0, std::memory_order_relaxed); }
+int menu_take_cheat_action() {   // (the game's thread, each update of Link's: the tools' action, else an inventory edit)
+    cheat_asked.store(prof_now(), std::memory_order_relaxed);
+    const int action = cheat_action.exchange(0, std::memory_order_relaxed);
+    return action ? action : inventory_take();
+}
 // (longshot) what plays the controller used last, as the host wrote it back (menu_option_set)
 int menu_vibration_status_option() { return vibration_status_cache.load(std::memory_order_relaxed); }
 
@@ -4819,6 +4873,11 @@ static void menu_output_rebuilt(uint32_t width, uint32_t height) {
 }
 
 void menu_option_set(int id, int value) {
+    if (id == OOT_CHEAT_TITLE_ID) {   // (#2980: the title screen, no save loaded: the Inventory's waiting edits and counts go)
+        for (int i = 0; i < kItems; ++i) item_pending[i].store(0, std::memory_order_relaxed), item_counts[i].store(-1, std::memory_order_relaxed);
+        if (page == 4) menu_refresh = true;
+        return;
+    }
     if (id == OOT_CHEAT_AGE_ID) {   // (Link's age: the Switch age row shows it)
         if (link_age.exchange(value, std::memory_order_relaxed) != value && page == 0 && cur_tab == TAB_DEBUG) menu_refresh = true;
         return;
@@ -4826,6 +4885,7 @@ void menu_option_set(int id, int value) {
     if (id >= OOT_CHEAT_ITEM_BASE && id < OOT_CHEAT_ITEM_BASE + kItems) {   // (the game side's inventory counts)
         if (item_counts[id - OOT_CHEAT_ITEM_BASE].exchange(value, std::memory_order_relaxed) != value && page == 4)
             menu_refresh = true;
+        if (value < 0) item_pending[id - OOT_CHEAT_ITEM_BASE].store(0, std::memory_order_relaxed);   // (no save: its edits go)
         return;
     }
     if (id == HOS_OPT_CHEAT_FLIGHT) {
@@ -5704,7 +5764,7 @@ void menu_tick() {
             changed = true;
         } else if (inventory_amount) {
             if (press[7]) inventory_amount = false, changed = true;
-            else if (press[3] || press[4]) cheat_action.store(OOT_CHEAT_ITEM_ACTION + item_choice * 256 + 64 + (press[4] ? 1 : -1));
+            else if (press[3] || press[4]) inventory_edit(item_choice, press[4] ? 1 : -1), changed = true;
         } else {
             // (the cards as drawn, inventory_columns to a row: the arrows move, Page Up and Down a page, Home and End the ends)
             const int begin = inventory_begin(), end = inventory_end();
@@ -5715,7 +5775,7 @@ void menu_tick() {
                 changed = true;
             } else if (press[7] && item_counts[item_choice].load(std::memory_order_relaxed) >= 0) {
                 if (item_kinds[item_choice]) inventory_amount = true, changed = true;   // (an amount: Left and Right change it)
-                else cheat_action.store(OOT_CHEAT_ITEM_ACTION + item_choice * 256 + 200);   // (unlock or relock)
+                else inventory_edit(item_choice, 0), changed = true;   // (unlock or relock, or that taken back)
             }
             if (item_choice != chosen) inventory_reveal();   // (a click on a card: its page)
         }

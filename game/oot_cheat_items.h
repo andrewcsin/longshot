@@ -114,5 +114,7 @@
 
 #define OOT_CHEAT_ITEM_BASE 4096   /* rx_option_set(OOT_CHEAT_ITEM_BASE + i, count) from the game side; -1 unknown */
 #define OOT_CHEAT_AGE_ID 4090      /* rx_option_set(OOT_CHEAT_AGE_ID, age) from the game side: 0 child, 1 adult, -1 unknown */
+#define OOT_CHEAT_TITLE_ID 4091    /* rx_option_set(OOT_CHEAT_TITLE_ID, 1) from the game side: the title screen waits for a
+                                      button, so no save is loaded (game/oot_sites.c): the Inventory page's waiting edits go */
 #define OOT_CHEAT_ITEM_ACTION 3000 /* + item * 256 + op: op 0..127 adds op - 64; op 200 unlocks (1) or relocks (all).
                                       Item indices are recorded: append new rows, never reorder existing ones. */

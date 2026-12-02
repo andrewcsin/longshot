@@ -410,6 +410,16 @@ class Copy(Case):
                 self.assertFalse(self.backups.exists())
                 self.assertEqual(tree(self.hs), before)
 
+    def test_the_copy_is_on_the_disk_before_the_swap(self):
+        # (renames reach the disk within seconds, a copy's data much later on ext4: a power cut in between left the
+        # target's slots and its backup empty, and the old save gone)
+        order, real_swap = [], oot.swap_in
+        with mock.patch.object(oot.os, "sync", create=True, side_effect=lambda: order.append("sync")), \
+                mock.patch.object(oot, "swap_in", side_effect=lambda *a: (order.append("swap"), real_swap(*a))[1]):
+            code, out, err = self.run_main("export", "lichii")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(order, ["sync", "swap"])
+
     def test_keep_settings(self):
         code, out, err = self.run_main("export", "lichii", "--keep-settings")
         self.assertEqual(code, 0, err)

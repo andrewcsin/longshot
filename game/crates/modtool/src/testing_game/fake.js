@@ -1051,6 +1051,7 @@
        *  { frames: [ms, ...] (oldest first), maxMs } */
       get scriptTime() { return call("scriptTime"); },
       get cpuScale() { return call("cpuScale"); },
+      get optimized() { return call("optimized"); },
       allowTextShown() { call("allowTextShown"); return self(); },
       setGamePaused(on) { call("setGamePaused", !!on); return self(); },
       setGameHudShown(on) { call("setGameHudShown", !!on); return self(); },

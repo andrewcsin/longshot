@@ -926,6 +926,10 @@ declare module "longshot/testing" {
      *  least thread CPU time of several runs, once a run): a cost test's ceiling times it holds on a busy PC (a CI
      *  runner, a build beside) and still fails a real 2x slowdown. */
     readonly cpuScale: number;
+    /** Whether the fake game, its script engine with it, is an optimised build. A debug build's engine runs a script
+     *  several times slower than the release's, which cpuScale does not measure: a cost test's ceiling holds only here
+     *  (its numbers still logged in a debug build). */
+    readonly optimized: boolean;
     /** The renderer's frame statistics as longshot/stats' frame() reads them from now on (null: none, as with no
      *  renderer). Left out: 0, "" or none; `render` given: the render lines asked for are these. */
     frameStats(stats: FakeStats | null): this;

@@ -93,8 +93,10 @@ export const PAGES: readonly Panel[] = [
   // (the bindings on two pages of their own, the keyboard's and the controller's (the grid of every input on one line
   //  did not fit); the Controls page keeps the general rows, and Reset to defaults and the toggles at its end)
   { key: "controls_page", label: "Controls", entries: [
-    { link: "controls_keys", opens: "controls_keys", label: "Keyboard", after: "button_prompts" },
-    { link: "controls_pad", opens: "controls_pad", label: "Controller", after: "controls_keys" },
+    { link: "controls_keys", opens: "controls_keys", label: "Keyboard", after: "button_prompts",
+      help: "Which two keys press each of the Switch's buttons, and each control's Toggle." },
+    { link: "controls_pad", opens: "controls_pad", label: "Controller", after: "controls_keys",
+      help: "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle." },
     { heading: "bindings", label: "Controls" },
   ] },
   { key: "cheats", label: "Cheats", entries: [] },

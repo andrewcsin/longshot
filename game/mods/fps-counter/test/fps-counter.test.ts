@@ -324,6 +324,9 @@ export default {
     const cpuScale = game.cpuScale;
     log.info(`fps-counter cost: the worst frame ${worst.toFixed(2)} ms (the least of ${SAMPLES}; ceiling 2), the median `
       + `frame ${steady.toFixed(2)} ms; x${cpuScale.toFixed(2)} (cpuScale)`);
-    assert.ok(worst < 2 * cpuScale, `a frame at ${worst} ms (x${cpuScale.toFixed(2)})`);
+    // (a debug build's script engine is several times slower than the release's: the ceiling is the release's cost,
+    //  so it holds only in an optimised build; the numbers are logged either way)
+    if (game.optimized)
+      assert.ok(worst < 2 * cpuScale, `a frame at ${worst} ms (x${cpuScale.toFixed(2)})`);
   },
 } satisfies Tests;

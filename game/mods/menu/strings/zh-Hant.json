@@ -536,7 +536,6 @@
  "Test microphone": "測試麥克風",
  "Test stopped": "測試已停止",
  "Test vibration": "測試震動",
- "Testing tools: no-clip flight, a free camera, teleport, Link's age, the inventory, the clock, heart protection and movement speed. Off puts flight, the free camera and heart protection away and Link back to his own speed and damage.": "測試工具：穿牆飛行、自由視角、傳送、林克的年齡、物品欄、時鐘、紅心保護和移動速度。關閉後會停用飛行、自由視角和紅心保護，林克恢復原本的速度和所受傷害。",
  "Testing: %d%% -> %d%%": "測試中：%d%% -> %d%%",
  "Text size": "文字大小",
  "Text speed": "文字速度",
@@ -643,7 +642,6 @@
  "Whether the controller plays the game while another window has the focus.": "其他視窗為作用中時，控制器是否仍可操作遊戲。",
  "Which face button is which. Binding one yourself on the Controls page makes it Custom.": "各正面按鍵的對應方式。在「按鍵設定」頁面自行綁定後會變為「自訂」。",
  "Which graphics card the game runs on. Applies after a restart.": "遊戲所使用的顯示卡。重新啟動後生效。",
- "A smaller, clearer menu at the bottom right, so more of the game shows. The Compact menu key, or Y on a controller, switches it too.": "右下角更小、更透明的選單，可看到更多遊戲畫面。精簡選單鍵或手把上的 Y 也可切換。",
  "Which key makes the menu compact, and full again. On a controller, Y does.": "切換精簡選單和完整選單的鍵。手把上為 Y。",
  "Which keys open and close this menu. F1 always does; F1 only leaves Insert free for an overlay. With Esc, Esc opens it too, as a PC game's pause menu (open, Esc still goes back a page or closes it).": "開啟和關閉此選單的按鍵。F1一律可用；選擇「僅F1」可將Insert留給疊加層使用。選擇包含Esc的選項時，Esc也可像PC遊戲的暫停選單一樣開啟此選單（開啟時，Esc仍用於返回上一頁或關閉選單）。",
  "Which lines the FPS counter's Dev level shows, and whether the version and hardware show at every level.": "FPS計數器的Dev等級顯示哪些行，以及是否在每個等級都顯示版本和硬體。",
@@ -665,5 +663,7 @@
  "the game folder": "遊戲資料夾",
  "your home folder": "使用者主資料夾",
  "Controller": "手把",
- "Cheats": "作弊"
+ "Cheats": "作弊",
+ "Which two keys press each of the Switch's buttons, and each control's Toggle.": "哪兩個鍵按下 Switch 的每個按鈕，以及每個操作的切換。",
+ "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "哪兩個手把按鈕按下 Switch 的每個按鈕，以及每個操作的切換。"
 }

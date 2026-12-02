@@ -7,8 +7,6 @@
 //! longshot-packager release sources | unpack | attach | dry-run | last-objects | fetch-bases | deltas | files |
 //!                           recomplauncher ...               (release_cmd.rs)
 //! longshot-packager compile --work <dir> (--third-party-objects <dir> | --dry-run) ...   (compile.rs)
-//!                      the key of the tree's Rust sources (default: the current folder), written beside the prebuilt
-//!                      `liblongshot_rs.a` the release built (build-compile's `rust`)
 //! ```
 //!
 //! `--output json` (anywhere before a `--`) makes every command speak as `longshot-builder dev` does: JSON Lines events

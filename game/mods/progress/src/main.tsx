@@ -80,7 +80,11 @@ const s = styles({
   title: { flexDirection: "row", alignItems: "flexEnd", gap: 14, flexShrink: 0 },
   titleText: { fontSize: 30, fontWeight: "bold" },
   titleNote: { fontSize: 18, color: "$muted" },
-  group: { flexDirection: "row", alignItems: "flexEnd", size: { height: ROW }, padding: { left: 10, right: 10, bottom: 6 } },
+  // (a kind's heading: its name and count over a thin rule, the lines' width)
+  group: { flexDirection: "column", justifyContent: "flexEnd", gap: 4, size: { height: ROW }, maxSize: { width: 980 },
+    padding: { left: 10, right: 10, bottom: 4 } },
+  groupTop: { flexDirection: "row", alignItems: "flexEnd" },
+  rule: { size: { height: 1 }, flexShrink: 0, alignSelf: "stretch", background: "$border" },
   groupText: { fontSize: 16, color: "$muted", fontWeight: "bold", letterSpacing: 1, flexGrow: 1 },
   line: { flexDirection: "row", alignItems: "center", gap: 10, size: { height: ROW }, maxSize: { width: 980 }, padding: { left: 8, right: 8 },
     borderRadius: "$radius", border: 2, borderColor: "#00000000" },
@@ -95,7 +99,9 @@ const s = styles({
   lineName: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, fontSize: TEXT },
   chip: { flexShrink: 0, maxSize: { width: 380 }, padding: { left: 12, right: 12, top: 2, bottom: 2 }, borderRadius: "$radius.pill",
     background: "$surfaceSunken", fontSize: SMALL },
-  detail: { flexDirection: "row", gap: 16, flexShrink: 0, margin: { top: 6 }, padding: { left: 16, right: 16, top: 12, bottom: 12 }, background: "$surfaceSunken",
+  // (the line chosen, under a rule across the column)
+  detailRule: { margin: { top: 4 } },
+  detail: { flexDirection: "row", gap: 16, flexShrink: 0, margin: { top: 2 }, padding: { left: 16, right: 16, top: 12, bottom: 12 }, background: "$surfaceSunken",
     borderRadius: "$radius" },
   detailIcon: { size: { width: 64, height: 64 }, flexShrink: 0, borderRadius: 10, background: "$surfaceRaised", justifyContent: "center", alignItems: "center" },
   detailGlyph: { fontSize: 34 },
@@ -317,8 +323,11 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
                 if (!("line" in r))
                   return (
                     <Box style={s.group}>
-                      <Text style={s.groupText}>{t(KIND_NAMES[r.group] ?? r.group).toUpperCase()}</Text>
-                      <Text style={s.zoneCount}>{`${r.done}/${r.total}`}</Text>
+                      <Box style={s.groupTop}>
+                        <Text style={s.groupText}>{t(KIND_NAMES[r.group] ?? r.group).toUpperCase()}</Text>
+                        <Text style={s.zoneCount}>{`${r.done}/${r.total}`}</Text>
+                      </Box>
+                      <Box style={s.rule} />
                     </Box>
                   );
                 const line = c.lines[r.line], st = states[r.line];
@@ -340,14 +349,17 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
             const line = c.lines[pick];
             const [gives, needs, how] = parts(line, l);
             return (
-              <Box style={s.detail}>
-                <Box style={s.detailIcon}><Icon name={KIND_ICONS[line.kind] ?? "dot"} style={s.detailGlyph} /></Box>
-                <Box style={s.detailText}>
-                  <Text style={s.detailName} maxLines={1}>{text(line.name, l)}</Text>
-                  {gives || needs ? <Text style={[s.helpText, s.accent]} maxLines={1}>{[gives, needs].filter((x) => x).join(" · ")}</Text> : null}
-                  {how ? <Text style={s.detailHow} maxLines={3}>{how}</Text> : null}
+              <>
+                <Box style={[s.rule, s.detailRule]} />
+                <Box style={s.detail}>
+                  <Box style={s.detailIcon}><Icon name={KIND_ICONS[line.kind] ?? "dot"} style={s.detailGlyph} /></Box>
+                  <Box style={s.detailText}>
+                    <Text style={s.detailName} maxLines={1}>{text(line.name, l)}</Text>
+                    {gives || needs ? <Text style={[s.helpText, s.accent]} maxLines={1}>{[gives, needs].filter((x) => x).join(" · ")}</Text> : null}
+                    {how ? <Text style={s.detailHow} maxLines={3}>{how}</Text> : null}
+                  </Box>
                 </Box>
-              </Box>
+              </>
             );
           })()}
         </Box>

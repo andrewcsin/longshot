@@ -431,7 +431,29 @@ export function text(pair: [string, string], lang: 0 | 1): string {
 /** Reward, needs, detail (a note without ║ is all detail) */
 export function parts(l: Line, lang: 0 | 1): [string, string, string] {
   const p = text(l.note, lang).split("║");
-  return p.length >= 3 ? [p[0], p[1], p.slice(2).join("║")] : ["", "", p[0] ?? ""];
+  return p.length >= 3 ? [p[0], ageless(p[1]), p.slice(2).join("║")] : ["", "", p[0] ?? ""];
+}
+
+/** The items only one age uses, by that age's word at the end of a line's needs (French, English) */
+const ONE_AGE: [RegExp, RegExp][] = [
+  [/^ · (adulte|adult|as an adult)$/, new RegExp("^(arc|arc des fées|fairy bow|grappin|super grappin|grappin long|hookshot|longshot|" +
+    "masse des titans|marteau|megaton hammer|bottes de plomb|iron boots|bottes des airs|hover boots|gantelets d'argent|" +
+    "silver gauntlets|gantelets d'or|golden gauntlets|tunique goron|goron tunic|tunique zora|zora tunic|bouclier miroir|" +
+    "mirror shield|flèches de feu|fire arrows|flèches de lumière|light arrows|épona|epona)$")],
+  [/^ · (enfant|child|as a child)$/, /^(boomerang|lance-pierre|lance-pierre des fées|slingshot|fairy slingshot)$/],
+];
+
+/** A line's needs without its age when an item it needs is that age's alone ("Fairy Bow · as an adult": "Fairy Bow");
+ *  an item that is one way of several (in "or" or in brackets) does not tell the age */
+export function ageless(needs: string): string {
+  const at = needs.lastIndexOf(" · ");
+  if (at < 0)
+    return needs;
+  const items = needs.slice(0, at), age = needs.slice(at);
+  for (const [word, only] of ONE_AGE)
+    if (word.test(age) && items.split(", ").some((x) => only.test(x.trim().toLowerCase())))
+      return items;
+  return needs;
 }
 
 /** What a value cell says, and how it reads */

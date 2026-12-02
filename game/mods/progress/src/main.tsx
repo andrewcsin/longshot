@@ -40,8 +40,10 @@ const s = styles({
   statOf: { fontSize: 18, color: "$muted" },
   grow: { flexGrow: 1 },
   seg: { flexDirection: "row", gap: 3, padding: 3, background: "$surfaceSunken", borderRadius: "$radius" },
-  segItem: { padding: { left: 14, right: 14, top: 5, bottom: 5 }, borderRadius: "$radius", focus: { borderColor: "$accent", border: 1 } },
-  segOn: { borderColor: "$accent", border: 2 },
+  // (every item and row keeps a 2 px border, clear when it is not chosen: choosing one moves nothing in it)
+  segItem: { flexShrink: 0, padding: { left: 12, right: 12, top: 3, bottom: 3 }, borderRadius: "$radius", border: 2,
+    borderColor: "#00000000", focus: { borderColor: "$focus" } },
+  segOn: { borderColor: "$accent" },
   segText: { fontSize: 19, color: "$muted" },
   segTextOn: { fontSize: 19, color: "$accent", fontWeight: "bold" },
   rewards: { flexDirection: "row", flexWrap: "wrap", gap: 8, flexShrink: 0, padding: { left: 22, right: 22, top: 6, bottom: 6 },
@@ -54,15 +56,16 @@ const s = styles({
   bigText: { fontSize: 18, color: "$muted" },
   body: { flexDirection: "row", flexGrow: 1, flexShrink: 1, flexBasis: 0, minSize: { height: 0 }, margin: { top: 10 } },
   left: { flexDirection: "column", size: { width: 470 }, flexShrink: 0, padding: { left: 12, right: 12, top: 10, bottom: 10 },
-    gap: 4, border: { right: 1 }, borderColor: "$border" },
+    gap: 4 },
+  divider: { size: { width: 1 }, flexShrink: 0, alignSelf: "stretch", background: "$border" },
   story: { flexDirection: "column", gap: 2, padding: { left: 14, right: 14, top: 10, bottom: 10 }, background: "$surfaceSunken",
     borderRadius: "$radius", flexShrink: 0, margin: { bottom: 6 } },
   eyebrow: { fontSize: 16, color: "$accent", fontWeight: "bold", letterSpacing: 1 },
   storyLine: { flexDirection: "row", alignItems: "center", gap: 10 },
   list: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minSize: { height: 0 } },
-  zone: { flexDirection: "column", justifyContent: "center", gap: 4, size: { height: ZONE_ROW }, padding: { left: 10, right: 10 },
-    borderRadius: "$radius" },
-  zoneOn: { background: "$surfaceRaised", borderColor: "$accent", border: 2 },
+  zone: { flexDirection: "column", justifyContent: "center", gap: 4, size: { height: ZONE_ROW }, padding: { left: 8, right: 8 },
+    borderRadius: "$radius", border: 2, borderColor: "#00000000" },
+  zoneOn: { background: "$surfaceRaised", borderColor: "$accent" },
   zoneTop: { flexDirection: "row", alignItems: "center", gap: 10 },
   zoneMark: { size: { width: 30 }, flexShrink: 0, fontSize: 20, color: "$accent", alignItems: "center" },
   zoneName: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, fontSize: TEXT, fontWeight: "bold" },
@@ -72,19 +75,19 @@ const s = styles({
   title: { flexDirection: "row", alignItems: "flexEnd", gap: 14, flexShrink: 0 },
   titleText: { fontSize: 30, fontWeight: "bold" },
   titleNote: { fontSize: 18, color: "$muted" },
-  group: { flexDirection: "row", alignItems: "flexEnd", size: { height: ROW }, padding: { left: 10, right: 10, bottom: 4 } },
+  group: { flexDirection: "row", alignItems: "flexEnd", size: { height: ROW }, padding: { left: 10, right: 10, bottom: 6 } },
   groupText: { fontSize: 16, color: "$muted", fontWeight: "bold", letterSpacing: 1, flexGrow: 1 },
-  line: { flexDirection: "row", alignItems: "center", gap: 10, size: { height: ROW }, maxSize: { width: 980 }, padding: { left: 10, right: 10 },
-    borderRadius: "$radius" },
+  line: { flexDirection: "row", alignItems: "center", gap: 10, size: { height: ROW }, maxSize: { width: 980 }, padding: { left: 8, right: 8 },
+    borderRadius: "$radius", border: 2, borderColor: "#00000000" },
   lineAlt: { background: "#ffffff08" },
-  lineOn: { background: "$surfaceRaised", borderColor: "$accent", border: 2 },
+  lineOn: { background: "$surfaceRaised", borderColor: "$accent" },
   state: { size: { width: 26 }, flexShrink: 0, fontSize: 20, fontWeight: "bold", textAlign: "center" },
   obj: { size: { width: 34, height: 34 }, flexShrink: 0, borderRadius: 6, background: "$surfaceSunken", justifyContent: "center", alignItems: "center" },
   objIcon: { fontSize: 20 },
   lineName: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, fontSize: TEXT },
   chip: { flexShrink: 0, maxSize: { width: 380 }, padding: { left: 12, right: 12, top: 2, bottom: 2 }, borderRadius: "$radius.pill",
     background: "$surfaceSunken", fontSize: SMALL },
-  detail: { flexDirection: "row", gap: 16, flexShrink: 0, padding: { left: 16, right: 16, top: 12, bottom: 12 }, background: "$surfaceSunken",
+  detail: { flexDirection: "row", gap: 16, flexShrink: 0, margin: { top: 6 }, padding: { left: 16, right: 16, top: 12, bottom: 12 }, background: "$surfaceSunken",
     borderRadius: "$radius" },
   detailIcon: { size: { width: 64, height: 64 }, flexShrink: 0, borderRadius: 10, background: "$surfaceRaised", justifyContent: "center", alignItems: "center" },
   detailGlyph: { fontSize: 34 },
@@ -213,7 +216,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
           ))}
         </Box>
         <Pressable style={[s.segItem, rewardsOpen ? s.segOn : null]} onPress={() => setRewardsOpen(!rewardsOpen)} label={t("Rewards")}>
-          <Text style={off.size ? s.segTextOn : s.segText}>{t("Rewards {n}/{total}", { n: REWARDS.length - off.size, total: REWARDS.length })}</Text>
+          <Text style={off.size ? s.segTextOn : s.segText} maxLines={1}>{t("Rewards {n}/{total}", { n: REWARDS.length - off.size, total: REWARDS.length })}</Text>
         </Pressable>
       </Box>
       {rewardsOpen ? (
@@ -266,6 +269,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
               </Box>
             )} />
         </Box>
+        <Box style={s.divider} />
         <Box style={s.right}>
           <Box style={s.title}>
             <Text style={s.titleText} maxLines={1}>{placeName(chosen)}</Text>

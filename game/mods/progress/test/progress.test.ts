@@ -3,7 +3,7 @@
 // from the fake game's flags and placements through flags.getMany and flags.placements.
 
 import type { FakeGame, Tests } from "longshot/testing";
-import { areaOf, catalogueSteps, cell, check, groups, hash, kindCount, marks, placementIds, readCatalogue, stateOf, zones } from "../src/view";
+import { ageless, areaOf, catalogueSteps, cell, check, groups, hash, kindCount, marks, placementIds, readCatalogue, stateOf, zones } from "../src/view";
 import type { Show, Values } from "../src/view";
 
 const TITLE = "Done and left";
@@ -131,6 +131,17 @@ export default {
     assert.deepEqual(kindCount(c, states, "chest"), { done: 1, total: 3 });
   },
 
+  "a line's needs leave out the age an item it needs already says": async (_game, assert) => {
+    assert.equal(ageless("arc des fées · adulte"), "arc des fées");
+    assert.equal(ageless("Iron Boots, Zora Tunic · as an adult"), "Iron Boots, Zora Tunic");
+    assert.equal(ageless("Gerudo Pass, Hookshot · as an adult"), "Gerudo Pass, Hookshot");
+    assert.equal(ageless("boomerang · enfant"), "boomerang");
+    assert.equal(ageless("lunettes de vérité · adulte"), "lunettes de vérité · adulte", "no item of one age");
+    assert.equal(ageless("bombes (ou masse des titans) · adulte"), "bombes (ou masse des titans) · adulte", "one way of two");
+    assert.equal(ageless("Fairy Bow or Din's Fire · as an adult"), "Fairy Bow or Din's Fire · as an adult", "one way of two");
+    assert.equal(ageless("grappin · enfant"), "grappin · enfant", "the other age's item");
+    assert.equal(ageless("adulte"), "adulte");
+  },
   "a line's placements are its keys, its Gold Skulltula's and its chest's; the marks are the feasible ones, nearest first": async (_game, assert) => {
     const c = readCatalogue("#chapter\t0\tUn\tOne\n"
       + "0\tA\tChest\t\tbool IsTreasureBoxOpen.255 0\t\n"

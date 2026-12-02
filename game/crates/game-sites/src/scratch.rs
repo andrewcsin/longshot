@@ -47,6 +47,7 @@ mod tests {
 
     #[test]
     fn each_thread_keeps_its_own_and_a_new_claim_starts_at_zero() {
+        let _turn = crate::turn();
         let id = snapshot::claim(1).expect("a free cell");
         with(id, |s| s.unwrap()[0] = 5);
         assert_eq!(with(id, |s| s.unwrap()[0]), 5);

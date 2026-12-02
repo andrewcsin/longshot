@@ -116,6 +116,7 @@ mod tests {
 
     #[test]
     fn a_snapshot_is_published_whole_and_retired_after_its_readers() {
+        let _turn = crate::turn();
         let id = claim(4).expect("a free cell");
         assert_eq!(read(id, |s| s.map(<[u64]>::len)), Some(4), "zeros at the claim");
         publish(id, vec![7, 8, 9, 10].into_boxed_slice());

@@ -262,6 +262,7 @@ mod tests {
 
     #[test]
     fn callbacks_run_by_order_then_by_when_added_and_stop_after_removal() {
+        let _turn = crate::turn();
         let seen = Arc::new(StdMutex::new(Vec::new()));
         let mk = |tag: &'static str| {
             let s = Arc::clone(&seen);
@@ -282,6 +283,7 @@ mod tests {
 
     #[test]
     fn a_callback_removed_by_another_during_the_run_is_not_called() {
+        let _turn = crate::turn();
         static LATER: std::sync::OnceLock<PhaseHandle> = std::sync::OnceLock::new();
         let seen = Arc::new(StdMutex::new(Vec::new()));
         let s = Arc::clone(&seen);
@@ -313,6 +315,7 @@ mod tests {
 
     #[test]
     fn a_run_with_nothing_added_or_removed_makes_no_new_list() {
+        let _turn = crate::turn();
         let h = add(Phase::Acquire, 95, Arc::new(|_: &MainThread, _| {}));
         let snap = || lock().0[Phase::Acquire as usize].snap.clone();
         // (another test may add or remove between the two runs: try again then)
@@ -329,8 +332,7 @@ mod tests {
 
     #[test]
     fn in_place_lends_the_token_on_the_phases_thread_alone_and_never_twice() {
-        let other = std::thread::spawn(|| in_place(|_| ()).is_none()).join().unwrap();
-        assert!(other, "a thread that never ran the phase");
+        let _turn = crate::turn();
         let inside = Arc::new(StdMutex::new(Vec::new()));
         let seen = Arc::clone(&inside);
         let h = add(
@@ -338,11 +340,11 @@ mod tests {
             90,
             Arc::new(move |_: &MainThread, _| seen.lock().unwrap().push(in_place(|_| ()).is_some())),
         );
-        // (another test may run the phase on its own thread between the run and the look: try again then)
-        let lent = (0..100).any(|_| {
-            run(Phase::Acquire, 1);
-            in_place(|_| in_place(|_| ()).is_none()) == Some(true)
-        });
+        run(Phase::Acquire, 1);
+        // (asked once the phase has run here: a thread that ran it and ended may leave its number to a new one)
+        let other = std::thread::spawn(|| in_place(|_| ()).is_none()).join().unwrap();
+        assert!(other, "a thread that never ran the phase");
+        let lent = in_place(|_| in_place(|_| ()).is_none()) == Some(true);
         remove(h);
         assert!(lent, "between two runs on the phase's thread, once and not nested");
         assert!(!inside.lock().unwrap().iter().any(|lent| *lent), "never inside the phase's run");
@@ -350,6 +352,7 @@ mod tests {
 
     #[test]
     fn a_main_cell_lends_its_value_to_the_token() {
+        let _turn = crate::turn();
         let cell = MainCell::new(5);
         let main = MainThread::for_tests();
         *cell.borrow(&main) += 1;

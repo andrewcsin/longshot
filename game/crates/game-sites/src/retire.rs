@@ -224,6 +224,7 @@ mod tests {
 
     #[test]
     fn kept_while_read_then_let_go() {
+        let _turn = crate::turn();
         static READERS: AtomicU32 = AtomicU32::new(1);
         static DONE: AtomicUsize = AtomicUsize::new(0);
         retire(
@@ -244,6 +245,7 @@ mod tests {
 
     #[test]
     fn a_site_that_is_never_idle_still_lets_its_retired_chains_go() {
+        let _turn = crate::turn();
         static SITE: SiteReaders = SiteReaders::new();
         static DONE: AtomicUsize = AtomicUsize::new(0);
         // (a reader in from before the retirement, then readers that overlap so that one is always in)
@@ -270,6 +272,7 @@ mod tests {
 
     #[test]
     fn a_site_reader_of_the_old_chain_holds_it() {
+        let _turn = crate::turn();
         static SITE: SiteReaders = SiteReaders::new();
         static DONE: AtomicUsize = AtomicUsize::new(0);
         let old = SITE.enter();
@@ -306,6 +309,7 @@ mod tests {
 
     #[test]
     fn many_site_readers_and_retirements_at_once_free_nothing_in_use() {
+        let _turn = crate::turn();
         use std::sync::atomic::AtomicPtr;
         static SITE: SiteReaders = SiteReaders::new();
         static CUR: AtomicPtr<u64> = AtomicPtr::new(core::ptr::null_mut());

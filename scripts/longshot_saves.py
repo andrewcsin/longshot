@@ -475,6 +475,7 @@ def copy_saves(src, dst, backup, keep_settings, dry_run):
             shutil.copy2(os.path.join(src, f), os.path.join(incoming, f), follow_symlinks=False)
         if not had:
             os.makedirs(dst)
+        on_disk(incoming, *([backup] if had else []))
         aside = swap_in(dst, incoming, names + files, slots(dst) + [f for f in files if os.path.lexists(os.path.join(dst, f))],
                         backup if had else None)
     except BaseException:
@@ -486,6 +487,23 @@ def copy_saves(src, dst, backup, keep_settings, dry_run):
         # (a leftover folder in a save makes save_problems refuse it as a Hookshot save to import)
         print("Copied, but could not delete %s: delete %s by hand." % (" and ".join(left), "them" if len(left) > 1 else "it"))
     print("Done." + (" Backup of the old %s in %s" % (dst, backup) if had else ""))
+
+
+def on_disk(*trees):
+    """every file of trees on the disk, before the old save is swapped out for them: a power cut after the swap would
+    find copies the disk never got (ext4 writes renames within seconds, data much later), the old save gone. POSIX:
+    os.sync, every file at once; Windows: each file's fsync (a read-only one is left to the system)"""
+    if hasattr(os, "sync"):
+        os.sync()
+        return
+    for tree in trees:
+        for folder, _, names in os.walk(tree):
+            for name in names:
+                try:
+                    with open(os.path.join(folder, name), "rb+") as f:
+                        os.fsync(f.fileno())
+                except OSError:
+                    pass
 
 
 def remove_tree(path):

@@ -1,92 +1,81 @@
-//! OptiScaler's shortcut keys: the profile's `optiscaler_keys` (the player's, chosen in the launcher) and the four lines
-//! of OptiScaler's settings (`OptiScaler.ini` beside the game, crate::runtimes::OPTISCALER_INI_NAME) each play sets to
-//! them, every other line kept as it is (OptiScaler saves its own settings there).
+//! OptiScaler, as the game turns it on and the builder keeps its keys clear of Longshot's.
 //!
-//! OptiScaler's own defaults (Insert, Page Up, Page Down, End) are all keys Longshot uses (Insert opens Longshot's
-//! menu), so a game folder with OptiScaler never keeps them: its keys are the profile's, else F7, F8, F6 and F5.
+//! The player turns OptiScaler on in the game's own menu (Graphics: the settings line `optiscaler=1`, [`SETTING`], in
+//! the profile's `settings.ini`); its DLL loads at the game's start, so the builder reads that line before each play
+//! and build and places or takes out OptiScaler's files (crate::runtimes::fetch_optiscaler) for the next start.
+//!
+//! OptiScaler's own shortcut keys (Insert, Page Up, Page Down, End) are all keys Longshot uses (Insert opens Longshot's
+//! menu). So the four shortcut lines of its settings (`OptiScaler.ini` beside the game,
+//! crate::runtimes::OPTISCALER_INI_NAME) are set when the builder places it, and checked before each play: a line
+//! missing, `auto`, unreadable or one of Longshot's keys ([`LONGSHOT_KEYS`]) becomes its default ([`KEYS`]: F5 opens
+//! OptiScaler's menu, F6 turns its frame generation on or off, its frame rate overlay keys none); any other key is the
+//! player's (the game's Controls rows set the menu and frame generation keys) and stays. Every other line is kept as it
+//! is: OptiScaler saves its own settings there.
 
 use std::path::Path;
+
+/// The game's settings line that turns OptiScaler on (`optiscaler=1`; `0` or none: off), the Graphics row's key.
+pub const SETTING: &str = "optiscaler";
 
 /// No shortcut: OptiScaler's `-1`.
 pub const NONE: i32 = -1;
 
-/// OptiScaler's four shortcut keys, each a Windows virtual-key code (`1..=254`) or [`NONE`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Keys {
-    /// Opens OptiScaler's menu (`ShortcutKey`). Default F7 (0x76).
-    pub menu: i32,
-    /// Shows its frame rate overlay (`FpsShortcutKey`). Default F8 (0x77).
-    pub fps: i32,
-    /// Cycles the overlay's kind (`FpsCycleShortcutKey`). Default F6 (0x75).
-    pub fps_cycle: i32,
-    /// Turns its frame generation on or off (`FGShortcutKey`). Default F5 (0x74).
-    pub frame_generation: i32,
-}
-
-impl Default for Keys {
-    fn default() -> Keys {
-        Keys { menu: 0x76, fps: 0x77, fps_cycle: 0x75, frame_generation: 0x74 }
-    }
-}
-
-/// The profile's names of the keys (`optiscaler_keys`' members) and OptiScaler's (its lines in `[Menu]`), in order.
-pub const NAMES: [(&str, &str); 4] = [
-    ("menu", "ShortcutKey"),
-    ("fps", "FpsShortcutKey"),
-    ("fps_cycle", "FpsCycleShortcutKey"),
-    ("frame_generation", "FGShortcutKey"),
+/// OptiScaler's four shortcut lines of `[Menu]` and the key each gets when it has none of its own a player may keep.
+pub const KEYS: [(&str, i32); 4] = [
+    // (F5: its menu)
+    ("ShortcutKey", 0x74),
+    // (F6: its frame generation on or off)
+    ("FGShortcutKey", 0x75),
+    // (none: Longshot has its own frame rate counter, and OptiScaler's defaults, Page Up and Page Down, are Longshot's)
+    ("FpsShortcutKey", NONE),
+    ("FpsCycleShortcutKey", NONE),
 ];
 
-impl Keys {
-    /// The key of profile name `name` ([`NAMES`]).
-    fn get(&self, name: &str) -> i32 {
-        match name {
-            "menu" => self.menu,
-            "fps" => self.fps,
-            "fps_cycle" => self.fps_cycle,
-            _ => self.frame_generation,
-        }
-    }
+/// The Windows virtual-key codes Longshot uses that OptiScaler's keys must not be: Insert, F1 and Esc (Longshot's menu),
+/// Home (its Debug tab), Page Up, Page Down and End (the menu's), F10 and F11. The game's Controls rows refuse them too
+/// (gpu/vk/foreign_dlls.h's key_clashes).
+pub const LONGSHOT_KEYS: [i32; 9] = [0x2D, 0x70, 0x1B, 0x24, 0x21, 0x22, 0x23, 0x79, 0x7A];
 
-    fn set(&mut self, name: &str, key: i32) {
-        match name {
-            "menu" => self.menu = key,
-            "fps" => self.fps = key,
-            "fps_cycle" => self.fps_cycle = key,
-            _ => self.frame_generation = key,
+/// Whether the settings file at `settings` turns OptiScaler on: its `optiscaler=` line ([`SETTING`]) is `1` (the last
+/// one, as the game reads them). No file, no line, or another value: off.
+pub fn chosen(settings: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(settings) else { return false };
+    let mut on = false;
+    for line in text.lines() {
+        if let Some((k, v)) = line.split_once('=')
+            && k.trim() == SETTING
+        {
+            on = v.trim() == "1";
         }
     }
-
-    /// The profile's `optiscaler_keys` (its JSON text, `None` when it has none): an object of the four names
-    /// ([`NAMES`]), each a virtual-key code or `-1`; a name missing (or the key, or `null`) is its default, a name
-    /// this builder does not know is left as it is. Else why not.
-    pub fn parse(raw: Option<&str>) -> std::result::Result<Keys, String> {
-        let mut keys = Keys::default();
-        let Some(raw) = raw.filter(|r| r.trim() != "null") else { return Ok(keys) };
-        let value: serde_json::Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
-        let Some(object) = value.as_object() else { return Err(format!("{raw} is not an object")) };
-        for (name, _) in NAMES {
-            match object.get(name) {
-                None | Some(serde_json::Value::Null) => {}
-                Some(v) => match v.as_i64() {
-                    Some(k) if k == i64::from(NONE) || (1..=254).contains(&k) => keys.set(name, k as i32),
-                    _ => return Err(format!("its {name:?} is {v}, not a virtual-key code (1 to 254) or -1")),
-                },
-            }
-        }
-        Ok(keys)
-    }
+    on
 }
 
-/// A key as OptiScaler's settings write it: `0x76`, or `-1`.
+/// A key as OptiScaler's settings write it: `0x74`, or `-1`.
 pub fn ini_value(key: i32) -> String {
     if key < 0 { NONE.to_string() } else { format!("0x{key:02X}") }
 }
 
-/// OptiScaler's settings `text` with its four shortcut lines in `[Menu]` set to `keys` (each line there of those
-/// names; one it lacks put right under the section's name; no `[Menu]`: one added at the end), every other line as it
-/// was, each line's ending (LF or CRLF) kept.
-pub fn set_keys(text: &str, keys: &Keys) -> String {
+/// A shortcut line's value as a key OptiScaler reads (`0x74`, `116` or `-1`), `None` when it is not one (`auto`,
+/// empty, out of range).
+fn key_of(value: &str) -> Option<i32> {
+    let v = value.trim();
+    let k = match v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
+        Some(hex) => i64::from_str_radix(hex, 16).ok()?,
+        None => v.parse::<i64>().ok()?,
+    };
+    (k == i64::from(NONE) || (1..=254).contains(&k)).then_some(k as i32)
+}
+
+/// The key a shortcut line keeps: its own when it is one and not Longshot's, else `default`.
+fn settled(value: &str, default: i32) -> i32 {
+    key_of(value).filter(|k| !LONGSHOT_KEYS.contains(k)).unwrap_or(default)
+}
+
+/// OptiScaler's settings `text` with its four shortcut lines in `[Menu]` settled ([`KEYS`]: a player's key kept, any
+/// other the default; one it lacks put right under the section's name; no `[Menu]`: one added at the end), every other
+/// line as it was, each line's ending (LF or CRLF) kept.
+pub fn settle_keys(text: &str) -> String {
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut out = String::with_capacity(text.len() + 128);
     let mut in_menu = false;
@@ -110,21 +99,27 @@ pub fn set_keys(text: &str, keys: &Keys) -> String {
         if in_menu
             && !t.starts_with(';')
             && !t.starts_with('#')
-            && let Some((name, _)) = t.split_once('=')
-            && let Some(i) = NAMES.iter().position(|(_, ini)| name.trim().eq_ignore_ascii_case(ini))
+            && let Some((name, value)) = t.split_once('=')
+            && let Some(i) = KEYS.iter().position(|(ini, _)| name.trim().eq_ignore_ascii_case(ini))
         {
-            let (profile, ini) = NAMES[i];
+            let (ini, default) = KEYS[i];
             seen[i] = true;
-            out.push_str(&format!("{ini}={}{ending}", ini_value(keys.get(profile))));
+            let key = settled(value, default);
+            // (a line already as it would be written stays byte for byte)
+            if key_of(value) == Some(key) {
+                out.push_str(line);
+            } else {
+                out.push_str(&format!("{ini}={}{ending}", ini_value(key)));
+            }
             continue;
         }
         out.push_str(line);
     }
-    let missing: String = NAMES
+    let missing: String = KEYS
         .iter()
         .zip(seen)
         .filter(|(_, s)| !s)
-        .map(|((profile, ini), _)| format!("{ini}={}{eol}", ini_value(keys.get(profile))))
+        .map(|((ini, default), _)| format!("{ini}={}{eol}", ini_value(*default)))
         .collect();
     if missing.is_empty() {
         return out;
@@ -141,10 +136,10 @@ pub fn set_keys(text: &str, keys: &Keys) -> String {
     out
 }
 
-/// Game folder `out`'s OptiScaler settings ([`crate::runtimes::OPTISCALER_INI_NAME`]) with its shortcut lines set to
-/// `keys` ([`set_keys`]), written whole (never half) and only when they change: whether it was written. None there:
+/// Game folder `out`'s OptiScaler settings ([`crate::runtimes::OPTISCALER_INI_NAME`]) with its shortcut lines settled
+/// ([`settle_keys`]), written whole (never half) and only when they change: whether it was written. None there:
 /// nothing (`Ok(false)`).
-pub fn apply(out: &Path, keys: &Keys) -> std::result::Result<bool, String> {
+pub fn apply(out: &Path) -> std::result::Result<bool, String> {
     let path = out.join(crate::runtimes::OPTISCALER_INI_NAME);
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
@@ -160,7 +155,7 @@ pub fn apply(out: &Path, keys: &Keys) -> std::result::Result<bool, String> {
     let Ok(text) = std::str::from_utf8(rest) else {
         return Err(format!("{} is not UTF-8 text: its shortcut keys are left as they are", path.display()));
     };
-    let new = set_keys(text, keys);
+    let new = settle_keys(text);
     if new == text {
         return Ok(false);
     }
@@ -181,74 +176,86 @@ mod tests {
                            ShortcutKey=0x2D\n";
 
     #[test]
-    fn the_profile_s_keys_are_read_with_their_defaults_never_longshot_s() {
-        let d = Keys::default();
-        assert_eq!((d.menu, d.fps, d.fps_cycle, d.frame_generation), (0x76, 0x77, 0x75, 0x74), "F7 F8 F6 F5");
-        // (OptiScaler's own: Insert, Page Up, Page Down, End: Longshot's menu and its navigation)
-        for longshot in [0x2D, 0x21, 0x22, 0x23, 0x70, 0x1B] {
-            assert!(![d.menu, d.fps, d.fps_cycle, d.frame_generation].contains(&longshot), "{longshot:#x}");
-        }
-        assert_eq!(Keys::parse(None), Ok(d), "no key: the defaults");
-        assert_eq!(Keys::parse(Some("null")), Ok(d));
-        assert_eq!(Keys::parse(Some("{}")), Ok(d), "each missing: its default");
-        let k = Keys::parse(Some(r#"{"menu": 121, "fps": -1, "frame_generation": null, "later": 3}"#)).unwrap();
-        assert_eq!(k, Keys { menu: 0x79, fps: NONE, ..d }, "F10 menu, no fps key, the rest default, unknown left");
-        for bad in [r#"{"menu": 0}"#, r#"{"menu": 255}"#, r#"{"menu": -2}"#, r#"{"menu": "F7"}"#, r#"[118]"#, "x"] {
-            assert!(Keys::parse(Some(bad)).is_err(), "{bad}");
+    fn the_keys_placed_are_f5_and_f6_never_longshot_s_and_the_overlay_s_none() {
+        let got = settle_keys(SHIPPED);
+        let want = SHIPPED
+            .replace("ShortcutKey=auto\n\nExtended", "ShortcutKey=0x74\n\nExtended")
+            .replace("FpsShortcutKey=auto", "FpsShortcutKey=-1")
+            .replace("FpsCycleShortcutKey=auto", "FpsCycleShortcutKey=-1")
+            .replace("FGShortcutKey=auto", "FGShortcutKey=0x75");
+        assert_eq!(got, want, "comments, other lines and another section's ShortcutKey kept");
+        assert_eq!(settle_keys(&got), got, "again: the same");
+        for (_, default) in KEYS {
+            assert!(!LONGSHOT_KEYS.contains(&default), "{default:#x}");
         }
     }
 
     #[test]
-    fn each_play_sets_only_the_four_shortcut_lines_of_menu() {
-        let keys = Keys { menu: 0x76, fps: 0x77, fps_cycle: NONE, frame_generation: 0x74 };
-        let got = set_keys(SHIPPED, &keys);
-        let want = SHIPPED
-            .replace("ShortcutKey=auto\n\nExtended", "ShortcutKey=0x76\n\nExtended")
-            .replace("FpsShortcutKey=auto", "FpsShortcutKey=0x77")
-            .replace("FpsCycleShortcutKey=auto", "FpsCycleShortcutKey=-1")
-            .replace("FGShortcutKey=auto", "FGShortcutKey=0x74");
-        assert_eq!(got, want, "comments, other lines and another section's ShortcutKey kept");
-        assert_eq!(set_keys(&got, &keys), got, "again: the same");
-        // (OptiScaler's own save may write CRLF, a key's case, spaces: each line's ending kept)
-        let saved = SHIPPED.replace("ShortcutKey=auto\n\nExt", "shortcutkey = 0x2D\r\n\r\nExt");
-        let got = set_keys(&saved, &keys);
-        assert!(got.contains("[Menu]\n; Shortcut key for opening menu\n; -1 -> No shortcut key\nShortcutKey=0x76\r\n"));
-        assert!(got.ends_with("[Spoofing]\nShortcutKey=0x2D\n"), "not [Menu]'s: kept");
+    fn a_player_s_key_is_kept_and_one_of_longshot_s_or_unreadable_goes_back_to_its_default() {
+        let ini = |menu: &str, fg: &str, fps: &str| {
+            format!(
+                "[Menu]\r\nShortcutKey={menu}\r\nFGShortcutKey={fg}\r\nFpsShortcutKey={fps}\r\nFpsCycleShortcutKey=-1\r\n"
+            )
+        };
+        // (the game's Controls rows: F2 and Pause, as hex or decimal, kept byte for byte; -1, none, kept)
+        for (menu, fg, fps) in
+            [("0x71", "0x13", "-1"), ("113", "19", "-1"), ("-1", "-1", "-1"), ("0x72", "0x75", "0x77")]
+        {
+            assert_eq!(settle_keys(&ini(menu, fg, fps)), ini(menu, fg, fps), "{menu} {fg} {fps}");
+        }
+        // (Insert, Home, End, Page Up and Page Down, F10, F11; auto; nothing; another word: their defaults, CRLF kept)
+        for (menu, fg, fps) in
+            [("0x2D", "0x24", "0x21"), ("auto", "", "0x22"), ("F7", "0x7A", "0x23"), ("0", "300", "45")]
+        {
+            assert_eq!(settle_keys(&ini(menu, fg, fps)), ini("0x74", "0x75", "-1"), "{menu} {fg} {fps}");
+        }
+        assert_eq!(
+            settle_keys("[menu]\nshortcutkey = 0x79\n"),
+            "[menu]\nFGShortcutKey=0x75\nFpsShortcutKey=-1\nFpsCycleShortcutKey=-1\nShortcutKey=0x74\n",
+            "names in any case; F10 is Longshot's"
+        );
     }
 
     #[test]
     fn a_shortcut_line_missing_is_put_in_menu_and_a_file_with_no_menu_gets_one() {
-        let keys = Keys::default();
-        let got = set_keys("[Menu]\r\nFpsShortcutKey=auto\r\n[Log]\r\nLogLevel=2", &keys);
         assert_eq!(
-            got,
-            "[Menu]\r\nShortcutKey=0x76\r\nFpsCycleShortcutKey=0x75\r\nFGShortcutKey=0x74\r\nFpsShortcutKey=0x77\r\n\
+            settle_keys("[Menu]\r\nFpsShortcutKey=auto\r\n[Log]\r\nLogLevel=2"),
+            "[Menu]\r\nShortcutKey=0x74\r\nFGShortcutKey=0x75\r\nFpsCycleShortcutKey=-1\r\nFpsShortcutKey=-1\r\n\
              [Log]\r\nLogLevel=2"
         );
-        let got = set_keys("[Log]\nLogLevel=2", &keys);
         assert_eq!(
-            got,
-            "[Log]\nLogLevel=2\n[Menu]\nShortcutKey=0x76\nFpsShortcutKey=0x77\nFpsCycleShortcutKey=0x75\n\
-             FGShortcutKey=0x74\n"
+            settle_keys("[Log]\nLogLevel=2"),
+            "[Log]\nLogLevel=2\n[Menu]\nShortcutKey=0x74\nFGShortcutKey=0x75\nFpsShortcutKey=-1\nFpsCycleShortcutKey=-1\n"
         );
-        assert_eq!(set_keys("[Menu]", &keys).lines().count(), 5, "a header with no line end");
+        assert_eq!(settle_keys("[Menu]").lines().count(), 5, "a header with no line end");
     }
 
     #[test]
-    fn the_game_folder_s_settings_are_written_only_when_they_change_and_kept_whole() {
+    fn the_game_s_setting_turns_it_on_and_the_folder_s_settings_are_written_only_when_they_change() {
         let d = crate::scratch("optiscaler-keys");
-        let keys = Keys::default();
-        assert_eq!(apply(&d, &keys), Ok(false), "no settings there: nothing made");
+        let settings = d.join("settings.ini");
+        assert!(!chosen(&settings), "no file: off");
+        for (text, on) in [
+            ("ultrawide=1\noptiscaler=1\n", true),
+            ("optiscaler=0\n", false),
+            ("optiscaler = 1\r\n", true),
+            ("optiscaler=1\noptiscaler=0\n", false),
+            ("optiscaler_x=1\n", false),
+            ("", false),
+        ] {
+            std::fs::write(&settings, text).unwrap();
+            assert_eq!(chosen(&settings), on, "{text:?}");
+        }
+        assert_eq!(apply(&d), Ok(false), "no OptiScaler settings there: nothing made");
         let ini = d.join(crate::runtimes::OPTISCALER_INI_NAME);
-        let with_bom = [&b"\xEF\xBB\xBF"[..], SHIPPED.as_bytes()].concat();
-        std::fs::write(&ini, &with_bom).unwrap();
-        assert_eq!(apply(&d, &keys), Ok(true));
+        std::fs::write(&ini, [&b"\xEF\xBB\xBF"[..], SHIPPED.as_bytes()].concat()).unwrap();
+        assert_eq!(apply(&d), Ok(true));
         let written = std::fs::read(&ini).unwrap();
         assert!(written.starts_with(b"\xEF\xBB\xBF[Libraries]"), "its byte order mark kept");
-        assert!(String::from_utf8_lossy(&written).contains("\nShortcutKey=0x76\n"));
-        assert_eq!(apply(&d, &keys), Ok(false), "the same keys: not written again");
+        assert!(String::from_utf8_lossy(&written).contains("\nShortcutKey=0x74\n"));
+        assert_eq!(apply(&d), Ok(false), "settled: not written again");
         std::fs::write(&ini, b"[Menu]\nShortcutKey=\xff\n").unwrap();
-        assert!(apply(&d, &keys).is_err(), "not UTF-8: left alone");
+        assert!(apply(&d).is_err(), "not UTF-8: left alone");
         assert_eq!(std::fs::read(&ini).unwrap(), b"[Menu]\nShortcutKey=\xff\n");
         let _ = std::fs::remove_dir_all(&d);
     }

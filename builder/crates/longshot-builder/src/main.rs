@@ -61,7 +61,7 @@ const USAGE: &str =
                             arguments in a version folder, it plays)
        longshot-builder build --profile <id | dir> [--builds-dir <dir>] [--game <file.nup | dump folder>] [--upscaler dlss,fsr4,xess|none]
                             [--language <code>] [--accept-licenses nvidia,amd,intel] [--prepare-shaders on|off]
-                            [--streamline on|off] [--optiscaler on|off] [--compile-shaders most|all] [--jobs N]
+                            [--streamline on|off] [--compile-shaders most|all] [--jobs N]
                             (the settings given written into the profile's profile.json, then its game folder made
                             current: built, built again, its shaders prepared, or nothing when it is)
        longshot-builder check --game <file.nup | dump folder>
@@ -140,8 +140,6 @@ struct Args {
     prepare_shaders: Option<bool>,
     /// `build --streamline on|off`: the profile's choice of NVIDIA Streamline, written.
     streamline: Option<bool>,
-    /// `build --optiscaler on|off`: the profile's choice of OptiScaler, written.
-    optiscaler: Option<bool>,
     /// `--accept-licenses`: the vendors whose licenses the player accepted (build_driver::runtimes).
     licenses: Option<Vec<build_driver::runtimes::Vendor>>,
     /// `compile --only renderer|game`: the renderer alone (no lift needed), or the game without the renderer.
@@ -249,7 +247,6 @@ fn parse(args: &[String], dev: bool) -> std::result::Result<Args, Usage> {
             "--no-prepare-shaders" if dev && building => a.no_prepare = true,
             "--prepare-shaders" if !dev && building => a.prepare_shaders = Some(on_off(value()?)?),
             "--streamline" if !dev && building => a.streamline = Some(on_off(value()?)?),
-            "--optiscaler" if !dev && building => a.optiscaler = Some(on_off(value()?)?),
             "--accept-licenses" if building => {
                 let more = build_driver::runtimes::Vendor::parse_list(&value()?).map_err(player)?;
                 let all = a.licenses.get_or_insert_with(Vec::new);
@@ -458,7 +455,6 @@ fn settings(a: &Args) -> play::Settings {
         licenses: a.licenses.clone(),
         prepare_shaders: a.prepare_shaders,
         streamline: a.streamline,
-        optiscaler: a.optiscaler,
     }
 }
 
@@ -1328,10 +1324,6 @@ mod tests {
         assert_eq!(args("build --profile /p --streamline on").ok().unwrap().streamline, Some(true));
         assert_eq!(args("build --profile /p --streamline off").ok().unwrap().streamline, Some(false));
         assert!(args("build --profile /p --streamline maybe").is_err());
-        assert_eq!(args("build --profile /p --optiscaler on").ok().unwrap().optiscaler, Some(true));
-        assert_eq!(args("build --profile /p --optiscaler off").ok().unwrap().optiscaler, Some(false));
-        assert!(args("build --profile /p --optiscaler maybe").is_err());
-        assert!(args("dev build --game g --out o --optiscaler on").is_err(), "the profile's setting");
         assert!(
             args("dev build --game g --out o --streamline on").is_err(),
             "the profile's setting: not a developer's"
@@ -1599,22 +1591,6 @@ mod tests {
         }
         assert!(!profile_of(&line("build --profile default --streamline off"), &exe).unwrap().2.streamline);
         assert!(on_disk().get("streamline").is_none(), "off: the key taken out");
-        // (OptiScaler's choice the same way; its keys are the launcher's, kept as it wrote them)
-        let mut file = on_disk();
-        file["optiscaler_keys"] = serde_json::json!({"menu": 121});
-        std::fs::write(prof.join("profile.json"), file.to_string()).unwrap();
-        let p = profile_of(&line(&format!("build --profile {folder} --optiscaler on")), &exe).unwrap().2;
-        assert!(p.optiscaler && p.optiscaler_keys.menu == 0x79);
-        assert_eq!(
-            (on_disk()["optiscaler"].clone(), on_disk()["optiscaler_keys"]["menu"].clone()),
-            (true.into(), 121.into())
-        );
-        assert!(
-            profile_of(&line("build --profile default"), &exe).unwrap().2.optiscaler,
-            "a Rebuild by id: the choice"
-        );
-        assert!(!profile_of(&line("build --profile default --optiscaler off"), &exe).unwrap().2.optiscaler);
-        assert!(on_disk().get("optiscaler").is_none() && on_disk().get("optiscaler_keys").is_some());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

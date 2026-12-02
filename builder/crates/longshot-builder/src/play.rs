@@ -274,8 +274,6 @@ pub struct Settings {
     pub prepare_shaders: Option<bool>,
     /// Whether the player chose NVIDIA Streamline (its runtime also needs the licenses' receipt, a launcher's).
     pub streamline: Option<bool>,
-    /// Whether the player chose OptiScaler (Windows: its files beside the game).
-    pub optiscaler: Option<bool>,
 }
 
 /// The profile at `dir`'s profile.json for this run: read; written first when `set` gives a setting (the rest kept; a
@@ -327,9 +325,6 @@ pub fn profile_for(dir: &Path, set: &Settings, pick: &dyn Fn() -> Option<PathBuf
     }
     if let Some(on) = set.streamline {
         p.streamline = on;
-    }
-    if let Some(on) = set.optiscaler {
-        p.optiscaler = on;
     }
     if had.as_ref() != Some(&p) {
         std::fs::create_dir_all(dir).map_err(|e| failed(build_core::Error::io(dir, e)))?;

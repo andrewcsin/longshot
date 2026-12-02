@@ -1,7 +1,7 @@
 # OptiScaler
 
-The licenses of the OptiScaler files a Windows game folder gets when its profile chooses OptiScaler (`profile.json`'s
-`"optiscaler": true`, `longshot-builder build --profile <id | dir> --optiscaler on`). OptiScaler is a separate
+The licenses of the OptiScaler files a Windows game folder gets when the player turns OptiScaler on in the game's menu
+(Graphics: the settings line `optiscaler=1`). OptiScaler is a separate
 open-source project, not made by Longshot: <https://github.com/optiscaler/OptiScaler>.
 
 None of OptiScaler's files is in this repository or in a Longshot release. On the player's PC, longshot-builder downloads

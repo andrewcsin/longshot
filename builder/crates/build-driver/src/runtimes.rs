@@ -398,7 +398,7 @@ const OPTISCALER_FILES: &[File] = &[
 
 /// OptiScaler's settings, out of the same archive: put beside the game once ([`Fetched::seeds`]), then OptiScaler's
 /// (it saves its settings there) and the player's, never checked against the pin, but for the four shortcut lines
-/// each play sets ([`optiscaler_keys`]).
+/// each play settles (crate::optiscaler).
 const OPTISCALER_INI: &[File] =
     &[f("OptiScaler.ini", "4f3314dc1fc4ecad800b2ce99c2adf972eda3954504dc3a273487ddaab75924d", OPTISCALER_INI_NAME)];
 
@@ -500,7 +500,7 @@ fn tried(a: &Archived, dir: &Path, why: Option<&str>) {
 }
 
 /// Whether a play now (`now`) tries Streamline's runtime again after a build that left it out, by the mark in `cache`
-/// (`<cache>/runtimes/`, [`sl_tried_name`]): no mark (an earlier builder's, the cache's prune), or one of a download
+/// (`<cache>/runtimes/`, [`tried_name`]): no mark (an earlier builder's, the cache's prune), or one of a download
 /// that failed, or of a first tar that failed, at least [`SL_RETRY_AFTER`] ago (or dated later than now: a clock set
 /// back); not for files that are not the pinned ones, no tar, or a tar that failed twice.
 pub fn sl_retry_due(cache: &Path, now: std::time::SystemTime) -> bool {

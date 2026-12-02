@@ -324,16 +324,10 @@ fn finished_files(
 }
 
 /// OptiScaler's settings in game folder `out` after the swap: put there once ([`runtimes::Fetched::seeds`]: none
-/// there) and its shortcut keys set to the profile's `keys` (crate::optiscaler) when this build placed OptiScaler; taken
+/// there) and its shortcut keys settled clear of Longshot's (crate::optiscaler) when this build placed OptiScaler; taken
 /// out with OptiScaler's files when the last build had placed them (`was`, its record's `optiscaler`) and this one
 /// did not. Best effort, said: the game runs as it is either way.
-fn optiscaler_settings(
-    out: &Path,
-    fetched: &runtimes::Fetched,
-    was: Option<&str>,
-    keys: &crate::optiscaler::Keys,
-    r: &Reporter,
-) {
+fn optiscaler_settings(out: &Path, fetched: &runtimes::Fetched, was: Option<&str>, r: &Reporter) {
     let ini = out.join(runtimes::OPTISCALER_INI_NAME);
     if fetched.optiscaler == Some(runtimes::SL_PLACED) {
         for (src, dst) in &fetched.seeds {
@@ -345,7 +339,7 @@ fn optiscaler_settings(
                 }
             }
         }
-        if let Err(why) = crate::optiscaler::apply(out, keys) {
+        if let Err(why) = crate::optiscaler::apply(out) {
             r.log(format!("OptiScaler's shortcut keys could not be set ({why})"));
         }
     } else if was == Some(runtimes::SL_PLACED) && !runtimes::streamline_stays(fetched.optiscaler) {
@@ -735,7 +729,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         std::fs::create_dir_all(&dir).at(&dir)?;
     }
     let n = folder::install(&p.out, &files, &fetched.pins, &remove)?;
-    optiscaler_settings(&p.out, &fetched, optiscaler_was.as_deref(), &o.optiscaler_keys, r);
+    optiscaler_settings(&p.out, &fetched, optiscaler_was.as_deref(), r);
     // (the swap went in: what the game folder has of the builder's that this build is not, out now, never before)
     let gone = folder::after_swap(&p.out, &romfs.remove, romfs.romfs_dir);
     if !gone.is_empty() {

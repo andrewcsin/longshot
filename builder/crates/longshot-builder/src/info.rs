@@ -34,9 +34,8 @@ pub const PROTOCOL: u32 = 2;
 /// What this builder can do that a launcher may ask of it, a name a capability (never reused for something else).
 /// `streamline`: `build --streamline on|off` writes the profile's choice of NVIDIA Streamline, and a build of a profile
 /// that takes it (its licenses' receipt at this builder's pin, DLSS, Windows) puts Streamline's runtime beside the game.
-/// `optiscaler`: `build --optiscaler on|off` writes the profile's choice of OptiScaler, a Windows build of a profile that
-/// takes it puts OptiScaler's files beside the game, and each play sets its shortcut keys to the profile's
-/// `optiscaler_keys`.
+/// `optiscaler`: a Windows build of a profile whose game settings turn OptiScaler on (`optiscaler=1`, the game's Graphics
+/// row) puts OptiScaler's files beside the game, and each play keeps its shortcut keys clear of Longshot's.
 pub const BUILDER_CAPABILITIES: [&str; 12] = [
     "play",
     "profiles",

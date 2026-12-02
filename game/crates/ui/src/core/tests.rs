@@ -2061,6 +2061,83 @@ fn a_drift_moves_by_the_present_clock_whatever_the_frame_rate() {
     assert!(u.core.output().flags & out::ANIMATING != 0, "drifting: animating, painted again each present");
 }
 
+/// The cursor's shape is what a click under the pointer would do, a node's own `cursor` over its kind's; the arrow
+/// with the keys, with the pointer away and over nothing.
+#[test]
+fn the_cursor_shows_what_a_click_under_the_pointer_does() {
+    use crate::input::cursor as c;
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}],
+        ["style", 1, {"size": {"width": 300, "height": 60}, "flexShrink": 0}],
+        ["create", 2, "Pressable", {"onPress": true, "style": 1}],
+        ["create", 3, "TextInput", {"value": "x", "onChange": true, "style": 1}],
+        ["create", 4, "Slider", {"min": 0, "max": 10, "step": 1, "value": 5, "onChange": true, "style": 1}],
+        ["create", 5, "Pressable", {"onPress": true, "disabled": true, "style": 1}],
+        ["create", 6, "Canvas", {"style": 1}],
+        ["create", 7, "Canvas", {"style": 1, "cursor": "crosshair"}],
+        ["create", 8, "Pressable", {"onPress": true, "style": 1, "cursor": "not-allowed"}],
+        ["create", 9, "Compare", {"value": 0.5, "style": 1}],
+        ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["insert", 1, 4, 0], ["insert", 1, 5, 0], ["insert", 1, 6, 0],
+        ["insert", 1, 7, 0], ["insert", 1, 8, 0], ["insert", 1, 9, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    let mid = |u: &Ui, id: u32| {
+        let r = u.core.hit((1, id)).unwrap().visible;
+        [(r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5]
+    };
+    let over = |u: &mut Ui, p: [f32; 2]| {
+        u.tick(&Input { pointer: p, flags: flag::POINTER_IN, ..Input::default() });
+        u.core.output().cursor
+    };
+    for (id, want) in [
+        (2, c::POINTER),
+        (3, c::TEXT),
+        (4, c::POINTER),
+        (5, c::DEFAULT),
+        (6, c::DEFAULT),
+        (7, c::CROSSHAIR),
+        (8, c::NOT_ALLOWED),
+        (9, c::EW_RESIZE),
+    ] {
+        let p = mid(&u, id);
+        assert_eq!(over(&mut u, p), want, "over {id}");
+        assert_eq!(u.core.output().c().cursor, want, "its C view");
+    }
+    // (a Window's own: the close box a hand, the title bar the arrow; outside every window the arrow)
+    let w = u.core.window_frame((1, 1)).unwrap();
+    assert_eq!(over(&mut u, [w[2] - 4.0, w[1] + 4.0]), c::POINTER, "the close box");
+    assert_eq!(over(&mut u, [w[0] + 40.0, w[1] + 4.0]), c::DEFAULT, "the title bar");
+    assert_eq!(over(&mut u, [w[2] + 200.0, w[3] + 200.0]), c::DEFAULT, "outside");
+    // (the pointer gone, and the keys' mode, give the arrow back over a button)
+    let p = mid(&u, 2);
+    assert_eq!(over(&mut u, p), c::POINTER);
+    u.tick(&Input { pointer: p, ..Input::default() });
+    assert_eq!(u.core.output().cursor, c::DEFAULT, "the pointer left the window");
+    assert_eq!(over(&mut u, [p[0] + 10.0, p[1]]), c::POINTER);
+    u.tick(&Input { pointer: [p[0] + 10.0, p[1]], flags: flag::POINTER_IN, nav: navb::DOWN, ..Input::default() });
+    assert_eq!(u.core.output().cursor, c::DEFAULT, "the keys' mode");
+    // (a Slider's thumb dragged: left and right, wherever the pointer goes)
+    let s = mid(&u, 4);
+    let press =
+        Input { pointer: s, pressed: button::LEFT, buttons: button::LEFT, flags: flag::POINTER_IN, ..Input::default() };
+    u.tick(&press);
+    let away = [s[0], s[1] + 400.0];
+    u.tick(&Input { pointer: away, buttons: button::LEFT, flags: flag::POINTER_IN, ..Input::default() });
+    assert_eq!(u.core.output().cursor, c::EW_RESIZE, "dragging the slider");
+    u.tick(&Input { pointer: away, released: button::LEFT, flags: flag::POINTER_IN, ..Input::default() });
+    assert_ne!(u.core.output().cursor, c::EW_RESIZE, "let go");
+    // (a row's name beside a checkbox: a click there presses it, so a hand)
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}],
+        ["style", 1, {"flexDirection": "row", "size": {"width": 500}}],
+        ["style", 2, {"size": {"width": 200, "height": 40}}], ["style", 3, {"size": {"width": 40, "height": 40}}],
+        ["create", 2, "Box", {"style": 1}], ["create", 3, "Text", {"style": 2}], ["text", 3, "Fullscreen"],
+        ["create", 4, "Pressable", {"onPress": true, "style": 3}],
+        ["insert", 2, 3, 0], ["insert", 2, 4, 0], ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    let r = u.core.hit((1, 4)).unwrap().visible;
+    assert_eq!(over(&mut u, [r[0] - 100.0, (r[1] + r[3]) * 0.5]), c::POINTER, "its row's name");
+}
+
 /// A drift with no `since` starts where the node first drifts, and keeps that start while it drifts on.
 #[test]
 fn a_drift_with_no_since_starts_when_the_node_first_drifts() {

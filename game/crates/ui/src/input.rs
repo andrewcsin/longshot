@@ -78,6 +78,43 @@ pub mod out {
     pub const DROPDOWN: u32 = 1024;
 }
 
+/// `MKW_UI_CURSOR_*`: the system cursor's shape the UI asks for ([`Output::cursor`]): what a click on what is under the
+/// pointer would do. The host shows it while the pointer is over its window and shown, and the arrow otherwise.
+pub mod cursor {
+    /// The arrow: nothing under the pointer does anything on a click; also the keys' and the controller's mode, the
+    /// pointer outside every window of the UI, and a disabled control.
+    pub const DEFAULT: u32 = 0;
+    /// A hand: a click does something (a Pressable, a Choice, a Slider, a Keybind, a Tabs' title, a List's item, a
+    /// dropdown's option, a Window's close box).
+    pub const POINTER: u32 = 1;
+    /// An I-beam: a TextInput.
+    pub const TEXT: u32 = 2;
+    /// A circle struck through.
+    pub const NOT_ALLOWED: u32 = 3;
+    /// Left and right: a Compare's divider, a Slider's thumb while dragged.
+    pub const EW_RESIZE: u32 = 4;
+    /// Up and down.
+    pub const NS_RESIZE: u32 = 5;
+    /// Corner to corner: a resizable Window's grip.
+    pub const NWSE_RESIZE: u32 = 6;
+    /// Four ways: a Window dragged by its title bar.
+    pub const MOVE: u32 = 7;
+    /// A cross: aiming, drawing (a Canvas's).
+    pub const CROSSHAIR: u32 = 8;
+    /// Each shape by its name in a `cursor` prop (CSS's names).
+    pub const NAMES: [(&str, u32); 9] = [
+        ("default", DEFAULT),
+        ("pointer", POINTER),
+        ("text", TEXT),
+        ("not-allowed", NOT_ALLOWED),
+        ("ew-resize", EW_RESIZE),
+        ("ns-resize", NS_RESIZE),
+        ("nwse-resize", NWSE_RESIZE),
+        ("move", MOVE),
+        ("crosshair", CROSSHAIR),
+    ];
+}
+
 /// `MKW_UI_BUTTON_*`: the mouse's buttons.
 pub mod button {
     /// The left one.
@@ -174,8 +211,8 @@ pub struct OutputC {
     pub focus: *const u8,
     /// `focus`'s bytes.
     pub nfocus: u32,
-    /// (zero)
-    pub pad: u32,
+    /// The system cursor's shape ([`cursor`]), every present.
+    pub cursor: u32,
 }
 
 impl Default for OutputC {
@@ -191,7 +228,7 @@ impl Default for OutputC {
             nhelp: 0,
             focus: std::ptr::null(),
             nfocus: 0,
-            pad: 0,
+            cursor: cursor::DEFAULT,
         }
     }
 }
@@ -217,6 +254,8 @@ pub struct Output {
     pub focus: Option<Arc<str>>,
     /// A control has the focus (in the window with it): the host's hint bar shows only then.
     pub focused: bool,
+    /// The system cursor's shape for what is under the pointer ([`cursor`]).
+    pub cursor: u32,
     /// How many times the player asked for the compact menu, or the full one ([`nav::COMPACT`]), since the start: its
     /// host toggles it once for each more (a count, so an output read twice asks once).
     pub compacts: u32,
@@ -234,7 +273,19 @@ impl Output {
         let (help, nhelp) = view(&self.help);
         let (focus, nfocus) = view(&self.focus);
         let flags = if self.copy.is_some() { self.flags | out::COPY } else { self.flags & !out::COPY };
-        OutputC { flags, ncopy, ime_rect: self.ime_rect, copy, label, help, nlabel, nhelp, focus, nfocus, pad: 0 }
+        OutputC {
+            flags,
+            ncopy,
+            ime_rect: self.ime_rect,
+            copy,
+            label,
+            help,
+            nlabel,
+            nhelp,
+            focus,
+            nfocus,
+            cursor: self.cursor,
+        }
     }
 }
 

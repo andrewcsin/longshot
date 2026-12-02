@@ -76,6 +76,23 @@ index) in view, and a `Scroll` or a `List` with `follow: "end"` stays at its end
 The game does the behaviour of each in Rust: hovering and pressing, dragging a slider or a window, typing into a text
 field (with the IME's composition), scrolling, the focus. The mod hears what the player did as events, and the values shown are the mod's.
 
+### The mouse cursor
+
+The game sets the mouse cursor's shape by what a click under it would do, with no work from the mod: a hand over a
+`Pressable` (so every kit `Button`, `Link`, `Checkbox` and section title), a `Choice`, a `Slider`, a `Keybind`, a
+`List`'s rows, a `Tabs`' titles, a dropdown's options and a window's close box, and over a row's name whose click
+presses the checkbox beside it; an I-beam over a `TextInput`; left and right over a `Compare` and while a slider is
+dragged; four ways while a window is dragged and corner to corner on its grip; the arrow over a disabled control,
+a `Canvas`, a `Scroll` and anything else. In the keys' and the controller's mode, and with the cursor hidden or away
+from the game's window, it is the arrow. A node the pointer finds (an input, `Tabs`, `Compare`, `Canvas`, `Scroll`)
+takes `cursor` to set its own shape over its kind's, by CSS's names: `"default"`, `"pointer"`, `"text"`,
+`"not-allowed"`, `"ew-resize"`, `"ns-resize"`, `"nwse-resize"`, `"move"`, `"crosshair"`:
+
+```tsx
+<Canvas cursor="crosshair" onPointer={aim} onDraw={drawMap} style={s.map} />
+<Pressable cursor="not-allowed" onPress={explainLocked}><Text>Locked</Text></Pressable>
+```
+
 ## Styles
 
 `styles({...})` makes styles once and gives their ids; a node's `style` names one, or a list (later ones win), or

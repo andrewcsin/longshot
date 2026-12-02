@@ -72,6 +72,7 @@ int64_t rep_since[4], rep_next[4];   // (the D-pad held: repeated after 0.35 s, 
 bool told_version = false, told_room = false;
 uint32_t shot_size[2] = {1280, 720};   // (headless: the size the shots are drawn at: the replay's RX_VK_SHOT_W/H, told once they are read)
 float ime_told[4] = {-1, -1, -1, -1};   // (the caret's box last given to the host: text_area once it moves)
+uint32_t cursor_told = MKW_UI_CURSOR_DEFAULT;   // (the cursor's shape last given to the host: cursor once it changes)
 // (the page the Insert menu hosts, as its last draw asked: ui_host; and what the page asked back since the menu read it)
 struct HostAsk {
     float rect[4] = {0, 0, 0, 0};
@@ -737,6 +738,8 @@ void ui_tick() {
         }
         if ((out.flags & MKW_UI_OUT_COPY) && out.copy && out.ncopy) host->clipboard_put((const char*)out.copy, out.ncopy);
     }
+    // (the cursor's shape for what is under the pointer (version 88), when it changed: the window's thread sets it)
+    if (out.cursor != cursor_told && host->version >= 88 && host->cursor) host->cursor(cursor_told = out.cursor);
     if (frame && frame->version != MKW_UI_VERSION) {
         if (!told_version) told_version = true, logf("vk: UI: the game side's frames are version %u, this renderer's %u: not drawn", frame->version, MKW_UI_VERSION);
         frame = nullptr;

@@ -433,6 +433,8 @@ pub struct NodeProps {
     pub density: Option<f32>,
     /// A Box's `inert`: its controls take no focus and no pointer.
     pub inert: bool,
+    /// Its `cursor` (`input::cursor`): the system cursor's shape over it, over the one its kind gives.
+    pub cursor: Option<u32>,
     /// A Box's or a Scroll's `page`: the Scroll it is in (or is) keeps an offset for it by this name, and it the
     /// control focused last, while the game runs.
     pub page: Option<Arc<str>>,
@@ -675,6 +677,28 @@ impl NodeProps {
                 "page" => {
                     only(&[K::Box, K::Scroll])?;
                     self.page = if off { None } else { Some(text(v, k, 128)?) };
+                }
+                "cursor" => {
+                    // (what the pointer finds: the inputs, Tabs, Canvas, Scroll; the rest take no pointer)
+                    only(&[
+                        K::Pressable,
+                        K::Slider,
+                        K::Choice,
+                        K::Keybind,
+                        K::TextInput,
+                        K::List,
+                        K::Compare,
+                        K::Tabs,
+                        K::Canvas,
+                        K::Scroll,
+                    ])?;
+                    self.cursor = if off {
+                        None
+                    } else {
+                        let names = crate::input::cursor::NAMES;
+                        let w = word(v, k, &names.map(|(n, _)| n))?;
+                        names.iter().find(|(n, _)| *n == w).map(|(_, c)| *c)
+                    };
                 }
                 "inert" => {
                     only(&[K::Box])?;
@@ -1354,5 +1378,19 @@ mod tests {
         assert!(!p.disabled);
         let mut s = NodeProps::default();
         assert!(s.apply(Kind::Slider, json!({"min": 5, "max": 1}).as_object().unwrap(), &no_src).is_err());
+    }
+
+    #[test]
+    fn a_cursor_is_one_of_its_names_on_what_the_pointer_finds() {
+        use crate::input::cursor;
+        let mut p = NodeProps::default();
+        p.apply(Kind::Canvas, json!({"cursor": "crosshair"}).as_object().unwrap(), &no_src).unwrap();
+        assert_eq!(p.cursor, Some(cursor::CROSSHAIR));
+        p.apply(Kind::Canvas, json!({"cursor": null}).as_object().unwrap(), &no_src).unwrap();
+        assert_eq!(p.cursor, None, "taken off: its kind's again");
+        let e = p.apply(Kind::Canvas, json!({"cursor": "hand"}).as_object().unwrap(), &no_src).unwrap_err();
+        assert!(e.contains("\"pointer\""), "{e}");
+        let e = p.apply(Kind::Box, json!({"cursor": "pointer"}).as_object().unwrap(), &no_src).unwrap_err();
+        assert!(e.contains("a Box takes no \"cursor\""), "{e}");
     }
 }

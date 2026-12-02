@@ -360,6 +360,31 @@ static void gm_cursor_off(HWND w) {
     RECT rc;
     if (GetCursorPos(&p) && ScreenToClient(w, &p) && GetClientRect(w, &rc) && PtInRect(&rc, p)) SetCursor(NULL);
 }
+
+/* (longshot, MkwVkHost.cursor, version 88) the cursor's shape UI asks for over what is under the pointer (gpu/vk/ui_draw.h's
+   MKW_UI_CURSOR_*: the arrow, a hand over what a click works, an I-beam over a text field...): kept here, set by
+   WM_SETCURSOR over the client area while the cursor shows; a change is set at once by WM_APP + 16. The system's cursors,
+   each loaded once. The presenting thread asks, only when the shape changed; the window's thread sets it */
+static volatile LONG cursor_shape;
+void hos_display_cursor(uint32_t shape) {
+    if (InterlockedExchange(&cursor_shape, (LONG)shape) != (LONG)shape && hwnd) PostMessageA(hwnd, WM_APP + 16, 0, 0);
+}
+static HCURSOR cursor_of(LONG shape) {
+    static const LPCTSTR ids[] = {IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEWE, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEALL,
+                                  IDC_CROSS};   /* (in MKW_UI_CURSOR_*'s order) */
+    static HCURSOR loaded[sizeof ids / sizeof ids[0]];
+    if (shape < 0 || shape >= (LONG)(sizeof ids / sizeof ids[0])) shape = 0;
+    if (!loaded[shape]) loaded[shape] = LoadCursor(NULL, ids[shape]);
+    return loaded[shape];
+}
+/* the shape set now while the cursor shows over the client area (not at the next move's WM_SETCURSOR) */
+static void cursor_shape_now(HWND w) {
+    POINT p;
+    RECT rc;
+    if (mouse_captured || (!menu_open && !gm_cursor_shown()) || GetForegroundWindow() != w) return;
+    if (GetCursorPos(&p) && ScreenToClient(w, &p) && GetClientRect(w, &rc) && PtInRect(&rc, p))
+        SetCursor(cursor_of(cursor_shape));
+}
 /* a menu opened (the Insert menu or the game's): the mouse let go (its capture kept for later); both closed: the capture
    back, if the window still has the focus */
 static void menus_mouse(HWND w, int insert_open, int game_open) {
@@ -775,6 +800,9 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP + 15:   /* (longshot: UI's copy, MkwVkHost.clipboard_put) */
         clipboard_write(w);
         return 0;
+    case WM_APP + 16:   /* (longshot: UI's cursor's shape changed, MkwVkHost.cursor) */
+        cursor_shape_now(w);
+        return 0;
     case WM_IME_SETCONTEXT:   /* (longshot: a field shows the composition itself, so the input method's own window is not drawn) */
         if (hos_text_focus()) lp &= ~(LPARAM)ISC_SHOWUICOMPOSITIONWINDOW;
         break;
@@ -814,6 +842,10 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SETCURSOR:
         if ((mouse_captured || (!menu_open && !gm_cursor_shown())) && LOWORD(lp) == HTCLIENT) {
             SetCursor(NULL);
+            return TRUE;
+        }
+        if (LOWORD(lp) == HTCLIENT) {   /* (UI's shape: the class's arrow when it asks for none) */
+            SetCursor(cursor_of(cursor_shape));
             return TRUE;
         }
         break;

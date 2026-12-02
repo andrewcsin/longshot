@@ -11,7 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MKW_UI_VERSION 9u
+#define MKW_UI_VERSION 10u
 
 /* a quad's kind */
 #define MKW_UI_QUAD_SHAPE 0u    /* a rounded rect: its fill, and its border inside its edge (a width a side) */
@@ -70,6 +70,16 @@
 #define MKW_UI_OUT_POINTER 256u      /* the last input was the pointer, not the keys or the pad: the pointer's look */
 #define MKW_UI_OUT_PAD 512u          /* the last input was the controller: the controller's look (the menu's controller bar) */
 #define MKW_UI_OUT_DROPDOWN 1024u    /* a Choice is open as a dropdown: Up/Down move, Confirm picks, Back closes */
+/* the cursor's shape the UI asks for (MkwUiOutput.cursor; input.rs's cursor): what a click under the pointer does */
+#define MKW_UI_CURSOR_DEFAULT 0u      /* the arrow: nothing to click, the keys' or the pad's mode, a disabled control */
+#define MKW_UI_CURSOR_POINTER 1u      /* a hand: a click works (a button, a checkbox, a choice, a slider, a tab...) */
+#define MKW_UI_CURSOR_TEXT 2u         /* an I-beam: a text field */
+#define MKW_UI_CURSOR_NOT_ALLOWED 3u
+#define MKW_UI_CURSOR_EW_RESIZE 4u    /* a slider dragged, a Compare's divider */
+#define MKW_UI_CURSOR_NS_RESIZE 5u
+#define MKW_UI_CURSOR_NWSE_RESIZE 6u  /* a window's grip */
+#define MKW_UI_CURSOR_MOVE 7u         /* a window dragged */
+#define MKW_UI_CURSOR_CROSSHAIR 8u
 /* the mouse's buttons */
 #define MKW_UI_BUTTON_LEFT 1u
 #define MKW_UI_BUTTON_RIGHT 2u
@@ -211,7 +221,8 @@ typedef struct MkwUiOutput {
     uint32_t nlabel, nhelp;
     const uint8_t *focus;     /* the focused control's name for a host's status: its label, else a Tabs' shown title, else
                                  its focusKey (NULL none): the control bridge's overlays.focus */
-    uint32_t nfocus, pad;
+    uint32_t nfocus;
+    uint32_t cursor;          /* MKW_UI_CURSOR_*: the system cursor's shape for what is under the pointer */
 } MkwUiOutput;
 
 /* the Rust twins' layout (game/crates/ui/src/draw.rs and input.rs test the same numbers) */
@@ -237,7 +248,8 @@ MKW_UI_ASSERT(sizeof(MkwUiInput) == 160 && offsetof(MkwUiInput, now_ns) == 152 &
                offsetof(MkwUiInput, bar_rect) == 120 && offsetof(MkwUiInput, taken) == 136,
                "MkwUiInput: input.rs's InputC");
 MKW_UI_ASSERT(sizeof(MkwUiOutput) == 72 && offsetof(MkwUiOutput, ime_rect) == 8 && offsetof(MkwUiOutput, copy) == 24 &&
-               offsetof(MkwUiOutput, nlabel) == 48 && offsetof(MkwUiOutput, focus) == 56, "MkwUiOutput: input.rs's OutputC");
+               offsetof(MkwUiOutput, nlabel) == 48 && offsetof(MkwUiOutput, focus) == 56 &&
+               offsetof(MkwUiOutput, cursor) == 68, "MkwUiOutput: input.rs's OutputC");
 #undef MKW_UI_ASSERT
 #endif
 

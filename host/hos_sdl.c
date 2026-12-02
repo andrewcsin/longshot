@@ -36,6 +36,7 @@ static struct {
     void *SetTextInputArea, *SetClipboardText;   /* (longshot: UI's input method and copy; optional) */
     void *PushEvent;   /* (longshot: the control bridge's keys, hos_sdl_push_key; optional) */
     void *ShowCursor, *HideCursor;   /* (longshot: the cursor hidden while the pads or keys are used, host/posix/display_sdl.c; optional) */
+    void *CreateSystemCursor, *SetCursor;   /* (longshot: UI's cursor shapes, hos_sdl_cursor_shape; optional) */
     void *GetDisplays, *GetNumVideoDisplays, *GetDisplayName, *GetCurrentVideoDriver, *GetWindowPosition, *GetWindowFlags, *SyncWindow;
     /* sound */
     void *OpenAudioDevice, *PauseAudioDevice, *OpenAudioDeviceStream, *ResumeAudioStreamDevice, *PutAudioStreamData;
@@ -120,6 +121,8 @@ static int get_all(HMODULE m, int three) {
     *(FARPROC *)&f.StopTextInput = GetProcAddress(m, "SDL_StopTextInput");
     *(FARPROC *)&f.ShowCursor = GetProcAddress(m, "SDL_ShowCursor");   /* (SDL2: SDL_ShowCursor(0) hides it) */
     if (three) *(FARPROC *)&f.HideCursor = GetProcAddress(m, "SDL_HideCursor");
+    *(FARPROC *)&f.CreateSystemCursor = GetProcAddress(m, "SDL_CreateSystemCursor");
+    *(FARPROC *)&f.SetCursor = GetProcAddress(m, "SDL_SetCursor");
     *(FARPROC *)&f.GetClipboardText = GetProcAddress(m, "SDL_GetClipboardText");
     *(FARPROC *)&f.SetTextInputArea = GetProcAddress(m, three ? "SDL_SetTextInputArea" : "SDL_SetTextInputRect");
     *(FARPROC *)&f.SetClipboardText = GetProcAddress(m, "SDL_SetClipboardText");
@@ -409,6 +412,19 @@ void hos_sdl_cursor(int shown) {
         void *fn = shown ? f.ShowCursor : f.HideCursor;
         if (fn) ((_Bool (*)(void))fn)();
     } else if (version == 2 && f.ShowCursor) CALL(int (*)(int), ShowCursor)(shown ? 1 : 0);
+}
+/* MKW_UI_CURSOR_*'s system cursors: SDL3's SDL_SystemCursor and SDL2's number them alike (DEFAULT/ARROW 0, TEXT/IBEAM 1,
+   CROSSHAIR 3, NWSE_RESIZE/SIZENWSE 5, EW_RESIZE/SIZEWE 7, NS_RESIZE/SIZENS 8, MOVE/SIZEALL 9, NOT_ALLOWED/NO 10,
+   POINTER/HAND 11). Each made once and kept for the run (SDL_SetCursor keeps no reference of its own to free) */
+void hos_sdl_cursor_shape(int shape) {
+    static const int sdl_of[] = {0, 11, 1, 10, 7, 8, 5, 9, 3};   /* (in MKW_UI_CURSOR_*'s order) */
+    static void *made[sizeof sdl_of / sizeof sdl_of[0]];
+    if (!version || !f.CreateSystemCursor || !f.SetCursor) return;
+    if (shape < 0 || shape >= (int)(sizeof sdl_of / sizeof sdl_of[0])) shape = 0;
+    if (!made[shape]) made[shape] = CALL(void *(*)(int), CreateSystemCursor)(sdl_of[shape]);
+    if (!made[shape]) return;
+    if (version == 3) CALL(_Bool (*)(void *), SetCursor)(made[shape]);
+    else CALL(void (*)(void *), SetCursor)(made[shape]);
 }
 char *hos_sdl_clipboard(void) { return f.GetClipboardText ? CALL(char *(*)(void), GetClipboardText)() : NULL; }
 void hos_sdl_text_area(void *window, const float frac[4]) {

@@ -295,7 +295,7 @@ double hos_mouse_sensitivity(void) {
     return s < 0.1 ? 0.1 : s > 5 ? 5 : s;
 }
 
-/* (game/oot_menu.c) The item carousel, shown while L or R is held in play (Q or R on the keyboard), ran a frame: for 100 ms
+/* (game-core's menus.rs) The item carousel, shown while L or R is held in play (Q or R on the keyboard), ran a frame: for 100 ms
    on (its frames come each one) the mouse's motion steers nothing (read_input), since a pointing stick held over runs its
    choice to the row's end; the wheel turns it. Windows tells the host so; Linux has no carousel wheel yet, so there the
    mouse still steers as before (Longshot #2672) */
@@ -1755,6 +1755,7 @@ static void npad_states(Ctx *c) {
         hos_input_movie_end(&pad);   /* (recording: the frame's pad) */
     }
     if (connected) oc_track(word);   /* (the note buttons of the try, for the songs: game-core's ocarina) */
+    game_menu_input(word);
     int64_t s = ++sampling;
     for (int i = 0; i < count; i++) {
         uint64_t e = out + (uint64_t)i * STATE_SIZE;

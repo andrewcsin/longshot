@@ -340,7 +340,7 @@ HANDLE CreateThread(void *attr, SIZE_T stack, LPTHREAD_START_ROUTINE fn, void *a
     t->fn = fn, t->arg = arg, t->refs = 2;   /* (the handle's and the thread's own) */
     pthread_attr_t a;
     pthread_attr_init(&a);
-    /* (Windows' default is the executable's: 8 MB here, as longshot.exe's /stack; guest threads ask 64 MB) */
+    /* (Windows' default is the executable's: 8 MB here, as longshot-game.exe's /stack; guest threads ask 64 MB) */
     SIZE_T want = stack_want(stack);
     if (!want) {
         pthread_attr_destroy(&a);

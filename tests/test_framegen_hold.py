@@ -72,6 +72,8 @@ int auto_settle(AutoSettle& s, int, long long) { return s.value; }
 }
 int display_refresh_mhz() { return 60000; }
 int menu_fps_cap() { return 60; }
+int menu_framegen_target() { return 0; }
+namespace framegen_auto { int target_fps_of(int) { return 0; } }   /* (Display Hz) */
 long long now_ns() { return 0; }
 void logf(const char*, ...) {}
 int ROW_RESTART(int v);     /* (the row's restart_value in the game's build, gpu/vk/menu/framegen.cpp) */

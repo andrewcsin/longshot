@@ -1180,6 +1180,9 @@ void framegen_auto_dlss_update() {
     int refresh = 0, cap = 0;   // (read at Auto alone: display_refresh_mhz asks Windows once a second)
     if (framegen_running() == 1) {   // (Streamline makes its own frames, framegen_now: none of this file's then)
         refresh = display_refresh_mhz(), cap = menu_fps_cap();
+        // (the Visual FPS target, where it is below the display's refresh: the frames a second Auto aims for)
+        if (const int target = framegen_auto::target_fps_of(menu_framegen_target()) * 1000)
+            refresh = std::min(refresh > 0 ? refresh : 60000, target);
         rule = off || dlssg_active() ? 0 : framegen_rows::auto_dlss_multiplier(refresh, cap, dlss_fg_most());
     }
     const int64_t ms = now_ns() / 1000000;
@@ -1209,7 +1212,14 @@ bool framegen_auto_dlss_keeps() {
 }
 int framegen_now() {
     if (dlssg_active()) return 0;   // (NVIDIA Streamline makes the frames and shows them, vk_dlssg.cpp: none are this file's)
-    return headset::on() ? 0 : framegen_capped(framegen_running(), dlss_fg_most());
+    if (headset::on()) return 0;
+    // (Auto, where DLSS FG's 2x fits the display at the game's frame rate cap: DLSS-G's multiplier, as the rule settled it,
+    // while DLSS-G makes the frames; else the renderer's own Auto, 1)
+    if (framegen_running() == 1) {
+        const int m = auto_dlss_settled.load(std::memory_order_relaxed);
+        if (m >= 2 && dlss_fg_most() > 0) return m;
+    }
+    return framegen_capped(framegen_running(), dlss_fg_most());
 }
 
 FgMaker framegen_maker() {

@@ -307,7 +307,15 @@ impl Ui {
         }
         let map_page =
             n.class.map_layout && (n.map_mode == MapMode::Page || (n.map_mode == MapMode::Unscoped && n.as_menu));
-        if parent == 0 && (!n.class.hud || map_page) && !whole && n.class.lkind != LayoutKind::Held && shape.fit != 1.0
+        // (the dungeon's map on the map page: fitted again it was drawn r / (16:9) smaller than the markers the game
+        // places over it, off their rooms on 16:10 and narrower, Longshot #2069)
+        let fitted_inside = map_page && n.class.fitted_inside;
+        if parent == 0
+            && (!n.class.hud || map_page)
+            && !fitted_inside
+            && !whole
+            && n.class.lkind != LayoutKind::Held
+            && shape.fit != 1.0
         {
             // (a menu's root on a narrower screen: smaller to fit its width, about the canvas's middle; what is in it
             // is made from it)
@@ -673,6 +681,26 @@ mod tests {
         ui.placed(&mut mem, 0x5_0000, 0, Scope::default());
         assert_eq!(mem.get(0x5_0000).xx, fit);
         assert_eq!(mem.get(0x5_0000).x, 100.0 * fit);
+    }
+
+    #[test]
+    fn the_map_pages_dungeon_map_is_not_fitted_a_second_time() {
+        // (a root of its own, drawn in the page's root, whose fit it takes there: Longshot #2069)
+        for ratio in [16.0 / 10.0, 4.0 / 3.0] {
+            let mut ui = Ui::new();
+            let mut mem = FakeMem::default();
+            mem.add(ROOT, HUD, ("MapMenu_00", "RootPane"), [0.0, 0.0, 3840.0, 2160.0]);
+            mem.add(MAP, HUD, ("MapMenu_00", "N_DungeonMap_00"), [100.0, 0.0, 60.0, 80.0]);
+            tick(&mut ui, &mem, ratio, 0);
+            let fit = ui.shape().fit;
+            assert!(fit < 1.0);
+            let page = Scope { map: MapMode::Page, ..Scope::default() };
+            ui.placed(&mut mem, ROOT, 0, page);
+            ui.placed(&mut mem, MAP, 0, page);
+            assert_eq!(mem.get(ROOT).xx, fit, "the map page fitted with the menus");
+            assert_eq!(mem.get(MAP).xx, 1.0, "its dungeon's map by the page's root alone");
+            assert_eq!(mem.get(MAP).x, 100.0);
+        }
     }
 
     #[test]

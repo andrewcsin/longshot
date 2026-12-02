@@ -107,7 +107,8 @@ static int pause_now_wanted(int *minimized) {
     static int was_front;
     *minimized = hos_window_minimized();
     const int front = game_window_in_front() && !*minimized;
-    const int wanted = pause_wanted(HOS_SETTING(pause_in_background, 0), was_front, front, *minimized);
+    const int wanted = !__atomic_load_n(&pause_closing, __ATOMIC_ACQUIRE) &&
+                       pause_wanted(HOS_SETTING(pause_in_background, 0), was_front, front, *minimized);
     was_front |= front;
     return wanted;
 }

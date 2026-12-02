@@ -156,7 +156,7 @@ void binds_load(void) {
 int hos_mouse_native(void) { return controls_case ? (mouse_let_go ? 0 : native_free ? 1 : -1) : -1; }
 /* (host/display.c: one of the game's menus has the mouse, the Insert menu closed) */
 int hos_mouse_in_game_menu(void) { return game_menu_mouse; }
-/* (host/nn_hid.c, told by game/oot_menu.c: the item carousel, L or R held, shown in the last moment) */
+/* (host/nn_hid.c, told by game-core's menus.rs: the item carousel, L or R held, shown in the last moment) */
 static int item_choice_now;
 int hos_mouse_item_choice(void) { return item_choice_now; }
 void hos_mouse_native_free(int free) { native_free = free; }
@@ -470,7 +470,7 @@ static void deck_motion_case(void) {
 /* The item carousel (Q, L held, or R: a row of items, turned by the right stick too) is shown: the mouse's motion steers
    nothing there, Mouse camera As the stick or Native (the game takes the stick while L or R is held), while the pointer
    is still taken in. Held over, the mouse's pointing stick ran the choice to the row's end (Longshot #2672); the wheel
-   turns it (game/oot_menu.c). Through the real read_input. */
+   turns it (game-core's menus.rs). Through the real read_input. */
 static void item_choice_motion_case(void) {
     const uint64_t l = 1ULL << B_L;
     front = controls_case = 1;

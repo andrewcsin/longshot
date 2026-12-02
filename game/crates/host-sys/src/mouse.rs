@@ -132,6 +132,16 @@ pub fn game_menu() {
     }
 }
 
+/// The item carousel ran a frame: the captured mouse's motion steers nothing meanwhile (host/nn_hid.c), as a pointing
+/// right stick held over it ran its choice to the row's end.
+pub fn item_choice_shown() {
+    #[cfg(all(windows, not(feature = "fake")))]
+    // SAFETY: a value call.
+    unsafe {
+        crate::ffi::hos_mouse_item_choice_shown();
+    }
+}
+
 /// The frames go on with none of the game's menus open: the mouse goes back.
 pub fn game_menu_gone() {
     #[cfg(all(windows, not(feature = "fake")))]

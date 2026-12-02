@@ -152,7 +152,7 @@ Keys whose numbers are not obvious from the row:
 
 | Key | Values |
 |---|---|
-| `grass_distance` | The short decorative blades' reach: 0 Game's (default; radius 22 m, blades thinned from 12 m to about 20 m), 1 2x, 2 3x, 3 4x. The radius and both fades extend by that factor at once. The grass system mod's setting (`game/mods/grass`, through `gfx.programs.scaleConstant`); `LONGSHOT_SET=system/grass:grass_distance=<0 to 3>` sets it for one run. It does not change the large-scale simulated turf, whose **Simulated turf** page is the same mod's (each area's preset in `sim_turf_settings.ini`) |
+| `grass_distance` | The short decorative blades' reach: 0 Game's (default; radius 22 m, 30 m in Zora's Domain, blades thinned from 12 m to about 20 m), 1 2x, 2 3x, 3 4x. The radius (in both programs that read it: the patch picker and, where that doesn't run, the game's GPU culling) and both fades extend by that factor at once. The grass system mod's setting (`game/mods/grass`, through `gfx.programs.scaleConstant`); `LONGSHOT_SET=system/grass:grass_distance=<0 to 3>` sets it for one run. It does not change the large-scale simulated turf, whose **Simulated turf** page is the same mod's (each area's preset in `sim_turf_settings.ini`) |
 | `hud_layout` | HUD layout. 0 Screen's edges (default), 1 Middle 16:9, 2 Custom. The widescreen system mod's setting (`game/mods/widescreen`) |
 | `hud_health_x/y/scale`, `hud_buttons_x/y/scale`, `hud_minimap_x/y/scale` | Custom HUD placement, with horizontal and vertical offsets in percent of the picture and scale in percent of the usual size |
 | `key_toggle_hud`, `pad_toggle_hud` | Session HUD shortcut, unbound by default. Uses the Controls page's normal binding format |

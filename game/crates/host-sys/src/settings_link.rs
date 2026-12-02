@@ -399,6 +399,12 @@ pub const FG_UPSCALER_KEEPS_OUT: u8 = 1 << 2;
 pub const FG_WAITS_RESTART: u8 = 1 << 3;
 /// The DLSS FG through row alone takes a restart (its own, which `FG_STREAMLINE_RESTART` then leaves out).
 pub const FG_THROUGH_RESTART: u8 = 1 << 4;
+/// Frame generation's Auto runs DLSS FG at a fixed multiplier.
+pub const FG_AUTO_DLSS: u8 = 1 << 5;
+/// Auto is the renderer's own: DLSS FG's 2x is past the display at the game's frame rate cap.
+pub const FG_AUTO_NO_FIT: u8 = 1 << 6;
+/// Auto is the renderer's own: `RX_VK_FG_AUTO_DLSS=0`.
+pub const FG_AUTO_SWITCH: u8 = 1 << 7;
 
 /// A NUL-ended field's text.
 #[must_use]

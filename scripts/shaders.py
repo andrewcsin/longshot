@@ -153,19 +153,23 @@ def stamp_current(out):
 # ---- host: gpu/vk/host_shaders/*_comp_spv.h ----
 
 HOST_DIR = VK / "host_shaders"
-HOST_SHADERS = ("astc_decoder", "bc7_encoder", "bc_encoder", "block_linear_unswizzle_2d", "turf_population")
+HOST_SHADERS = ("astc_decoder", "bc3_from_texels", "bc7_encoder", "bc_encoder", "block_linear_unswizzle_2d", "turf_population")
+# (longshot) A header built from another shader's source with a define: (its name, the source's name, the define). The texel
+# route's decoder (vk_texture.cpp, RX_VK_ASTC_BC_TEXELS): astc_decoder.comp storing into a buffer
+HOST_BUILT_AGAIN = (("astc_texels", "astc_decoder", "-DASTC_TO_TEXELS"),)
 HOST_TARGET_ENV = "vulkan1.1"   # (as Eden builds them)
 
 
 def host(glslang, o):
-    for name in HOST_SHADERS:
-        comp, notice = HOST_DIR / (name + ".comp"), HOST_DIR / (name + ".notice")
+    sets = [(name, name, None) for name in HOST_SHADERS] + list(HOST_BUILT_AGAIN)
+    for name, source, define in sets:
+        comp, notice = HOST_DIR / (source + ".comp"), HOST_DIR / (name + ".notice")
         o.read(comp, notice)
         out = o.tmp / (name + "_comp_spv.h")
-        run_glslang([glslang, "-V", "--quiet", "--target-env", HOST_TARGET_ENV, "--vn", name.upper() + "_COMP_SPV",
-                     "-o", str(out), str(comp)], comp.name)
+        run_glslang([glslang, "-V", "--quiet", "--target-env", HOST_TARGET_ENV, *([define] if define else []), "--vn",
+                     name.upper() + "_COMP_SPV", "-o", str(out), str(comp)], comp.name)
         o.put(f"gpu/vk/host_shaders/{name}_comp_spv.h", notice.read_text(encoding="utf-8") + out.read_text(encoding="utf-8"))
-    return len(HOST_SHADERS)
+    return len(sets)
 
 
 # ---- builtin: gpu/vk/shaders/*_spv.h, the renderer's own passes ----

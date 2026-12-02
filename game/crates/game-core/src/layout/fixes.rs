@@ -156,6 +156,12 @@ pub mod high_fps {
     /// f_80706be0's object (the value `frame.stepObject`): the game clock in 60ths, a double.
     pub const STEP_CLOCK: Field<f64> = Field::new(0xd58);
 
+    /// A sound module's vtable: its first word.
+    pub const MODULE_VTABLE: Field<u64> = Field::new(0);
+    /// The music manager's vtable (game::Bgm: its vt+0x28 is f_83373400).
+    pub const MUSIC_VTABLE: u64 = 0x84bf_67c8;
+    /// The song playbacks' note module's (its vt+0x30 is f_806aa3b0, which writes the note flag).
+    pub const SONG_NOTE_VTABLE: u64 = 0x84bf_6df0;
     /// The music manager's change flags byte (x26 + 0x898; [[0x84c9dda0]]+0x4898 as the battle manager writes it).
     pub const BGM_FLAGS: u64 = 0x898;
     /// music.time: the time object's step beside the loaded seconds (x8 + 16).
@@ -198,6 +204,8 @@ pub mod high_fps {
     pub const SOUND_PHASE_REG: usize = 2;
     /// sound.jobStep: the step handed to the sound engine (s0).
     pub const SOUND_STEP_VREG: usize = 0;
+    /// sound.moduleUpdate*: the module (x0).
+    pub const SOUND_MODULE_REG: usize = 0;
     /// music.time: the step (s8).
     pub const MUSIC_STEP_VREG: usize = 8;
     /// ... the seconds (s9).

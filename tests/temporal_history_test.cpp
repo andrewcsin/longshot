@@ -174,6 +174,27 @@ int main() {
     s.last_format=97;s.last_rgba=true;
     check(!fsr_format(s,camera,100,97,true).reset,"FSR reset a stable RGBA16F scene");
     check(fsr_format(s,camera,100,97,false).reset,"FSR kept history when the scene left RGBA16F");
+    // (longshot) a camera cut: the chain's engines (DLSS, FSR 4, XeSS: and through f.reset DLSS 5 and NGX's frame
+    // generation; through the motion Streamline's) and FSR 3.1's own inputs all start again in the same frame, with no
+    // motion; a fast turn or a run is no cut; RX_VK_DLSS_CUT=0 (cut_switch false) keeps the history across it, as before
+    s.last_format = 122; s.last_rgba = false; s.last_frame = 99;
+    const float turned = 0.3f + 0.5236f, back = 0.3f + 3.1416f;
+    for (const auto& [yaw, x, z, cut, why] :
+         {std::tuple{0.3f, 1.0f, 2.0f, false, "the same camera"}, std::tuple{turned, 1.0f, 2.0f, false, "a 30-degree turn"},
+          std::tuple{0.3f, 0.94f, 1.81f, false, "a run of 0.2 forward"}, std::tuple{back, 1.0f, 2.0f, true, "the reverse shot"},
+          std::tuple{-1.2f, 31.0f, -10.0f, true, "another place"}}) {
+        game_camera(0.3f, 1.0f, 2.0f, s.last_vp);
+        game_camera(yaw, x, z, camera.current);
+        for (bool on : {true, false}) {
+            cut_switch = on;
+            for (auto call : {dlss, fsr4, xess, fsr}) {
+                const Decision d = call(s, camera, 100);
+                const bool expect = cut && on;
+                check(d.reset == expect && d.motion == !expect, why);
+            }
+        }
+        cut_switch = true;
+    }
     std::cout << checks << " checks, " << failures << " failures\n";
     return failures ? 1 : 0;
 }

@@ -374,6 +374,8 @@ unsafe extern "C" {
     pub fn hos_mouse_game_menu();
     /// Frames go on with none of the game's menus open.
     pub fn hos_mouse_game_menu_gone();
+    /// The item carousel ran a frame (host/nn_hid.c): the mouse's motion steers nothing meanwhile.
+    pub fn hos_mouse_item_choice_shown();
     /// The wheel's notches since the last call, for a screen that takes only the wheel.
     pub fn hos_mouse_wheel_take() -> c_int;
     /// The free mouse over the game's menus: 1 shown, 2 hidden (the wheel only), 0 not the game's (and nothing).

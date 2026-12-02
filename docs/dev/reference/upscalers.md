@@ -278,8 +278,8 @@ a fixed multiplier: `framegen_now` gives it, so the sets, the pacing (`fixed_due
 V-Sync Auto's FIFO (`swapchain_dlssg`) are a fixed multiplier's.
 
 - **The rule** (`framegen_rows.h` `auto_dlss_multiplier`): the highest M from 2 to the runtime's most + 1 with
-  cap × M ≤ refresh × 1.005, the refresh from `display_refresh_mhz` (60 Hz when not known) and the cap from
-  `menu_fps_cap`. The slack takes a /1.001 mode (119.88 Hz) as its round rate. Uncapped takes 2x from 120 Hz. Where 2x
+  cap × M ≤ refresh × 1.005, the refresh from `display_refresh_mhz` (60 Hz when not known; the Visual FPS target,
+  `menu_framegen_target`, where that is lower) and the cap from `menu_fps_cap`. The slack takes a /1.001 mode (119.88 Hz) as its round rate. Uncapped takes 2x from 120 Hz. Where 2x
   does not fit (the rule's 1), Auto stays the renderer's own: a frame for each refresh, by FSR 3.1 or the built-in one.
 - **When it is taken** (`auto_settle`, in `framegen_auto_dlss_update`, once a present on the replay's thread before
   `framegen_record`): the rule's value once it has held for 2 s, so a refresh that comes and goes does not make the sets
@@ -296,7 +296,7 @@ V-Sync Auto's FIFO (`swapchain_dlssg`) are a fixed multiplier's.
 - `RX_VK_FG_AUTO_DLSS=0` keeps Auto the renderer's own. Under NVIDIA Streamline (`dlssg_active`) none of this runs: its
   own rows decide.
 - The Frame generation row reads `Auto (DLSS FG)`; the Frame generation by row says why DLSS FG does not make Auto's
-  frames (`framegen_auto_dlss_why`: 2x past the display, or the switch).
+  frames (`framegen_auto_dlss_why`: 2x past the display, not said with a Visual FPS target set, or the switch).
 
 The shared frame-generation history and output images use `RGB10A2` for Native HDR (PQ) and `RGBA8` for SDR input.
 The format follows the frames through generation and presentation. A format change drains the pending sets and restarts

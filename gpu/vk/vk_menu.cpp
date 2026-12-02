@@ -288,16 +288,6 @@ int fps_cap_now() {
     static const int env_max = getenv("HOS_FPS_MAX") ? std::max(1, atoi(getenv("HOS_FPS_MAX"))) : 0;
     return fps_stats::cap_rate(settings_now().frame_rate_cap, env_max);
 }
-/// (longshot) The frame rate cap in effect (fps_cap_now) for the threads that read it without menu_mu (menu_fps_cap): the
-/// replay's, once a present (vk_framegen.cpp framegen_auto_dlss_update), and the performance summary. The row is written
-/// under menu_mu by menu_tick (the display thread's present with frame generation on) and by the control bridge; taking
-/// menu_mu on the replay's thread would wait for a whole menu_tick. Published under it at menu_init, so the first present
-/// has the options file's cap, at every menu_tick, after its input and the bridge's settings, as fps_level_now is, and at
-/// the bridge's own setting (menu_setting_set), for a run with no menu_tick (HOS_HEADLESS)
-std::atomic<int> fps_cap_published{60};
-void publish_fps_cap() {
-    fps_cap_published.store(fps_cap_now(), std::memory_order_relaxed);
-}
 double fps_target_ms() {
     const int cap = fps_cap_now();
     const bool fifo = menu_vsync() == 1 && framegen_running() == 0;
@@ -1003,7 +993,7 @@ void menu_set_gpu_count(int count) {
 
 bool menu_is_open() { return open_now.load(std::memory_order_relaxed); }
 double menu_target_ms() { return fps_target_ms(); }   // (the performance summary's: perf_report.cpp)
-int menu_fps_cap() { return fps_cap_now(); }          // (likewise: its fps_cap label)
+int menu_fps_cap() { return fps_cap_now(); }          // (likewise: its fps_cap label; the game's snapshot, any thread)
 bool scene_rgba16f() { return host && host->scene_rgba16f && host->scene_rgba16f() != 0; }
 int menu_memory_tier() {
     const LsSettings& s = settings_now();

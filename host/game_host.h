@@ -441,6 +441,8 @@ uint32_t hos_prompts_font_entry(uint32_t entry);
 void hos_mouse_game_menu(void);
 /* Frames go on with none of the game's menus open. */
 void hos_mouse_game_menu_gone(void);
+/* The item carousel ran a frame (host/nn_hid.c): the mouse's motion steers nothing meanwhile. */
+void hos_mouse_item_choice_shown(void);
 /* The wheel's notches since the last call, for a screen that takes only the wheel. */
 int hos_mouse_wheel_take(void);
 /* The free mouse over the game's menus: 1 shown, 2 hidden (the wheel only), 0 not the game's (and nothing). */

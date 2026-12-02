@@ -16,8 +16,9 @@ It is kept in `longshot_options.ini` under the key the renderer's row had. No ke
 
 ## API and permissions
 
-A Rust system mod. Grass distance holds five `gfx.programs.scaleConstant` hooks (**`gfx.constants`**), word 75 of the
-compute program `383a566958350efe`'s `c3` (the radius) and words 46 and 47 of `43ec86f35fd937b9`'s and
+A Rust system mod. Grass distance holds six `gfx.programs.scaleConstant` hooks (**`gfx.constants`**), word 75 of the
+compute programs `383a566958350efe`'s and `b612216258832b9c`'s `c3` (the radius: the patch picker's 22 m and, where that
+one doesn't run, the game's GPU culling's 30 m) and words 46 and 47 of `43ec86f35fd937b9`'s and
 `8a8304edb7bdf4bf`'s (the fades, each a reciprocal: `reciprocal`), on the copy the GPU reads; at Game's it holds none,
 so the renderer copies nothing. A change sets their factor (`setFactor`).
 

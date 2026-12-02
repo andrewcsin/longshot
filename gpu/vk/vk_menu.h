@@ -120,6 +120,9 @@ int menu_control_state(char* out, size_t cap);
 /// hos_scene_rgba16f, the hook site render.sceneFormat; MkwVkHost.scene_rgba16f, version 73). The upscalers take it then
 bool scene_rgba16f();
 int menu_framegen_target();   // (the Visual FPS target: the game's frame_generation_target, 0 to 4)
+/// (longshot) The game's frame rate cap in effect, frames a second (the Game frame rate cap setting, HOS_FPS_MAX over it): 30 to
+/// 240, 0 Uncapped. Frame generation's Auto by DLSS FG reads it (vk_framegen.cpp), and the performance summary. Any thread
+int menu_fps_cap();
 bool resolution_auto();       // (the game's dynamic resolution: Resolution Auto)
 int resolution_scale();       // (the fixed path's scale in 1/10000: the Resolution row's, as a twelfth of the output)
 bool effective_resolution_auto();   // (runtime resolution Auto after host DRS)

@@ -477,6 +477,28 @@ fn focus_button(c: &mut impl Caller, screen: u64, button: u64) -> i32 {
 
 // ---- the mouse ----
 
+/// How far apart the panel's page turns are: a press while a page slides in is lost.
+const PANEL_TURN_NS: i64 = 300_000_000;
+
+/// The press of a panel page turn (`dir` above 0: the page before).
+fn panel_tap(dir: i32) -> &'static str {
+    if dir > 0 { "0.00:L/75" } else { "0.00:R/75" }
+}
+
+/// The panel's waiting page turn is to be dropped: the panel closes or is not in front.
+static PANEL_CANCEL: AtomicBool = AtomicBool::new(false);
+
+/// Each controller read's buttons (`game_menu_input`): Back, Plus or Minus pressed now can close the panel before its
+/// screen drops out of the ownership window, so a turn that waits is dropped at once. The input thread.
+pub fn buttons(held: u64) {
+    /// The close presses of the read before.
+    static WAS: AtomicU64 = AtomicU64::new(0);
+    let close = held & (1 << 1 | 1 << 10 | 1 << 11);
+    if close & !WAS.swap(close, Ordering::Relaxed) != 0 {
+        PANEL_CANCEL.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Key Items' page as the mouse sees it.
 #[derive(Debug, Clone, Copy)]
 struct Keys {
@@ -524,6 +546,11 @@ struct Mouse {
     keys: Keys,
     /// When the last press the item choice queued has been let go.
     dpad_free_ns: i64,
+    /// The panel's wheel turn waiting (its direction, 0 none): the current turn and one waiting are the most that can
+    /// be outstanding, and the next press waits for the page to settle.
+    panel_pending: i32,
+    /// When the panel's next turn may be pressed.
+    panel_next_ns: i64,
 }
 
 impl Mouse {
@@ -554,6 +581,47 @@ impl Mouse {
             arrive_ns: 0,
             keys: Keys { adult: false, keys_ns: 0, click_ns: 0, click_item: -1 },
             dpad_free_ns: 0,
+            panel_pending: 0,
+            panel_next_ns: 0,
+        }
+    }
+
+    /// No turn of the panel's pages waits.
+    fn panel_clear(&mut self) {
+        self.panel_pending = 0;
+        self.panel_next_ns = 0;
+    }
+
+    /// The panel's page turns: the waiting one pressed once the page before has settled, all dropped when the panel is
+    /// not the screen in front or a press that closes it came ([`buttons`]).
+    fn panel_turns(&mut self, screen: u64) {
+        let panel = panel_page(screen) >= 0;
+        if PANEL_CANCEL.swap(false, Ordering::Relaxed) || !panel {
+            self.panel_clear();
+        }
+        if panel && self.panel_pending != 0 && host_sys::time::now_ns() >= self.panel_next_ns {
+            host_sys::input::tap(panel_tap(self.panel_pending));
+            self.panel_pending = 0;
+            self.panel_next_ns = host_sys::time::now_ns() + PANEL_TURN_NS;
+        }
+    }
+
+    /// The wheel over the panel, turning its pages: L or R (75 ms, as its tab clicks), 0.3 s apart (a press while a page
+    /// slides in is lost), at most its other two pages.
+    fn panel_wheel(&mut self, page: i32, wheel: i32, now: i64) {
+        let dir = wheel.signum();
+        if now >= self.panel_next_ns && self.panel_pending == 0 {
+            host_sys::input::tap(panel_tap(dir));
+            self.panel_next_ns = now + PANEL_TURN_NS;
+            if wheel.unsigned_abs() > 1 {
+                self.panel_pending = dir;
+            }
+        } else if self.panel_pending == 0 {
+            self.panel_pending = dir;
+        }
+        if trace() {
+            let way = if wheel > 0 { "L" } else { "R" };
+            host_sys::log::info(&format!("menu: panel page {page} wheel {wheel}: the pages ({way})"));
         }
     }
 
@@ -607,7 +675,9 @@ impl Mouse {
     }
 
     /// The R button's item choice (a carousel of the items in a row, shown while R is held in play, turned by the
-    /// D-pad's left and right, not wrapping). The mouse stays the camera's; the wheel turns it: the D-pad's right (the
+    /// D-pad's left and right, not wrapping; none of its buttons is focused as it opens, so it is the mouse's screen
+    /// whenever it runs, and each of its frames tells the host it is shown, whose mouse motion then steers nothing:
+    /// host/nn_hid.c). The mouse stays the camera's; the wheel turns it: the D-pad's right (the
     /// wheel down) or left, a notch each. Each press after the last one queued has been let go (60 ms down, 60 up), at
     /// most 0.72 s ahead, so the row stops soon after the wheel.
     fn item_choice(&mut self) {
@@ -641,6 +711,7 @@ impl Mouse {
     #[allow(clippy::too_many_lines, reason = "the C's one pass over the mouse, kept in its order")]
     #[allow(clippy::cast_precision_loss, reason = "pixels and the layout's units")]
     fn tick(&mut self, c: &mut impl Caller, screen: u64) {
+        self.panel_turns(screen);
         if peek64(screen) == layout::ITEM_CHOICE_VTABLE {
             self.ldown = false;
             self.ldrag = false;
@@ -750,19 +821,27 @@ impl Mouse {
                 moved = false;
             }
         }
-        // The wheel: the pause menu's pages (L, R). Elsewhere it scrolls a list: the focus to the row shown last that
+        // The wheel: the pause menu's pages (L, R), and the panel's on Key Items (nothing else takes the wheel there) or
+        // over its tab bar (y 900 up, on every page). Elsewhere it scrolls a list: the focus to the row shown last that
         // way (the lowest for down), then the pad's down (up) a notch each, which moves the list on by a row as at its
         // end; then the focus back to the row the mouse is over.
         let now = host_sys::time::now_ns();
         if wheel != 0 {
             let mut taps = String::new();
             let k = wheel.unsigned_abs();
-            // (the wheel scrolls a list, or turns the pages; nothing on Key Items)
-            let (mut list, pan_off) = (!keys, keys);
+            // (the wheel scrolls a list, or turns the pages)
+            let (mut list, mut pan_off) = (!keys, keys);
+            let on_tabs = !hidden && self.hit.y > 900.0 && self.hit.y < 1080.0;
+            let panel_turn = page >= 0 && (keys || on_tabs);
+            if panel_turn {
+                self.panel_wheel(page, wheel, now);
+                list = false;
+                pan_off = true;
+            }
             // The Map page, anywhere: a dungeon's floors (the pad's up and down, a notch each) and the world map's
             // zoom (the right stick, below): each view takes its own and lets the other be. The view shown is not
             // known.
-            if map {
+            if map && !panel_turn {
                 let dir = if wheel > 0 { "UP" } else { "DOWN" };
                 for i in 0..k.min(4) {
                     let comma = if taps.is_empty() { "" } else { "," };
@@ -1270,8 +1349,9 @@ impl Screens {
         free
     }
 
-    /// Tracks the screen's update; whether the mouse is for it, and whether the menus have closed.
-    fn update(&mut self, screen: u64, now: i64) -> (bool, bool) {
+    /// Tracks the screen's update; whether the mouse is for it, whether the menus have closed, and whether the panel is
+    /// in front.
+    fn update(&mut self, screen: u64, now: i64) -> (bool, bool, bool) {
         let me = self.place(screen, now);
         if !self.seen[me].running {
             self.seen[me].running = true;
@@ -1324,11 +1404,14 @@ impl Screens {
             host_sys::log::info(&format!("menu: the panel's Map page {}", if map { "shown" } else { "gone" }));
         }
         // The mouse is for the one in front: of those that ran in the last 100 ms with a focused button shown (or one
-        // gone for under 0.5 s: the map's list loses it for 6 to 24 frames as it moves), the one that came last (a
-        // dialog over the menu that opened it).
+        // gone for under 0.5 s: the map's list loses it for 6 to 24 frames as it moves; the panel's pages and the item
+        // carousel, which show none, whenever they run), the one that came last (a dialog over the menu that opened it).
         let mut front: Option<usize> = None;
         for (i, s) in self.seen.iter().enumerate() {
-            let takes = s.focus || now - s.lost_ns < 500_000_000 || panel_page_vt(s.vt) >= 0;
+            let takes = s.focus
+                || now - s.lost_ns < 500_000_000
+                || panel_page_vt(s.vt) >= 0
+                || s.vt == layout::ITEM_CHOICE_VTABLE;
             if s.screen != 0
                 && takes
                 && s.running
@@ -1353,7 +1436,7 @@ impl Screens {
         } else {
             now
         };
-        (front == Some(me), gone)
+        (front == Some(me), gone, front.is_some_and(|f| panel_page_vt(self.seen[f].vt) >= 0))
     }
 }
 
@@ -1369,8 +1452,15 @@ pub fn tick(c: &mut impl Caller, screen: u64) {
     if !MOUSE_MENUS {
         return;
     }
+    if peek64(screen) == layout::ITEM_CHOICE_VTABLE {
+        host_sys::mouse::item_choice_shown();
+    }
     let now = host_sys::time::now_ns();
-    let (mine, gone) = lock(&SCREENS).update(screen, now);
+    let (mine, gone, panel) = lock(&SCREENS).update(screen, now);
+    // (a turn dropped even when no screen owns the mouse, so it cannot survive closing and reopening the panel)
+    if !panel || host_sys::movie::playing() {
+        PANEL_CANCEL.store(true, Ordering::Relaxed);
+    }
     if gone {
         host_sys::mouse::game_menu_gone();
     }
@@ -1498,6 +1588,104 @@ mod tests {
         assert_eq!(button_rect(button), Some(rect(80.0, -55.0, 120.0, -45.0)));
         host_sys::fake::write_u32(bx + 0x28, 0);
         assert_eq!(button_rect(button), None, "hidden: its matrix is 0");
+    }
+
+    /// The tests that read or write the process's menu state ([`MAP_PAGE`]) run one at a time.
+    static MENU_STATE: Mutex<()> = Mutex::new(());
+
+    /// A menu screen of that vtable, with nothing in it.
+    fn screen(at: u64, vtable: u64) -> u64 {
+        host_sys::fake::write_u64(at, vtable);
+        at
+    }
+
+    /// The mouse at a place of the layout, with the wheel's notches.
+    fn wheel_at(x: i32, y: i32, wheel: i32) {
+        // (a window of 3840 x 2160: a pixel is a unit of the layout's)
+        let pointer = host_sys::mouse::Pointer {
+            x: 1920 + x,
+            y: 1080 - y,
+            width: 3840,
+            height: 2160,
+            pressed: 0,
+            wheel,
+            hidden: false,
+        };
+        host_sys::fake::set_mouse(host_sys::fake::MouseState { pointer: Some(pointer), ..Default::default() });
+    }
+
+    #[test]
+    fn the_wheel_turns_the_panels_pages_on_key_items_and_over_its_tab_bar() {
+        let _alone = lock(&MENU_STATE);
+        host_sys::fake::reset();
+        host_sys::fake::map(0x8000_0000, 0x1000);
+        host_sys::fake::set_now(1_000_000_000_000);
+        let keys = screen(0x8000_0000, layout::KEY_ITEMS_VTABLE);
+        let panel = screen(0x8000_0200, layout::PANEL_FRAME_VTABLE);
+        let threads = screen(0x8000_0400, layout::THREADS_VTABLE);
+        let mut m = Mouse::new();
+        let run = |m: &mut Mouse, screen: u64, at: (i32, i32), wheel: i32, after_ns: i64| {
+            host_sys::fake::advance(after_ns);
+            wheel_at(at.0, at.1, wheel);
+            m.tick(&mut crate::call::OwnThread, screen);
+        };
+        let taps = host_sys::fake::taps;
+        // (successive notches: one turn now, one waiting, the third dropped, the waiting one 0.3 s on)
+        run(&mut m, keys, (0, 0), -1, 0);
+        assert_eq!(taps(), ["0.00:R/75"], "Key Items, anywhere: down is the next page");
+        run(&mut m, keys, (0, 0), -1, 0);
+        run(&mut m, keys, (0, 0), -1, 0);
+        run(&mut m, keys, (0, 0), 0, 200_000_000);
+        assert_eq!(taps().len(), 1, "not while the page slides in");
+        run(&mut m, keys, (0, 0), 0, 100_000_000);
+        assert_eq!(taps(), ["0.00:R/75", "0.00:R/75"]);
+        run(&mut m, keys, (-800, -500), 1, 300_000_000);
+        assert_eq!(taps()[2], "0.00:L/75", "up: the page before");
+        // (a spin: one now, one waiting)
+        run(&mut m, keys, (0, 0), -5, 300_000_000);
+        run(&mut m, keys, (0, 0), 0, 300_000_000);
+        assert_eq!(taps()[3..], ["0.00:R/75", "0.00:R/75"]);
+        // (the Map page: the tab bar turns the page, with no floor and no zoom; its middle keeps both)
+        MAP_PAGE.store(true, Ordering::Relaxed);
+        run(&mut m, panel, (0, 1000), -1, 300_000_000);
+        assert_eq!(taps()[5..], ["0.00:R/75"]);
+        run(&mut m, panel, (0, 0), -1, 300_000_000);
+        assert_eq!(taps()[6..], ["0.00:DOWN/75"]);
+        MAP_PAGE.store(false, Ordering::Relaxed);
+        run(&mut m, threads, (300, 1000), 1, 300_000_000);
+        assert_eq!(taps()[7..], ["0.00:L/75"], "Threads of Time, over the tab bar");
+        // (closing before the second turn discards it: B, read before the screen leaves the front)
+        run(&mut m, threads, (300, 1000), -2, 300_000_000);
+        assert_eq!(taps()[8..], ["0.00:R/75"]);
+        buttons(1 << 1);
+        buttons(0);
+        run(&mut m, threads, (300, 1000), 0, 300_000_000);
+        assert_eq!(taps().len(), 9, "no turn survives the panel's close");
+        // (a press held across reads is one press)
+        buttons(1 << 10);
+        assert!(PANEL_CANCEL.swap(false, Ordering::Relaxed));
+        buttons(1 << 10);
+        assert!(!PANEL_CANCEL.load(Ordering::Relaxed));
+        buttons(0);
+        // (another screen takes the mouse: the waiting turn is dropped)
+        run(&mut m, threads, (300, 1000), -2, 300_000_000);
+        m.panel_turns(0x8000_0600);
+        run(&mut m, threads, (300, 1000), 0, 300_000_000);
+        assert_eq!(taps().len(), 10);
+    }
+
+    #[test]
+    fn the_item_carousel_has_the_mouse_with_none_of_its_buttons_focused() {
+        // (as it opens, showing its choice: Longshot #2672)
+        let _alone = lock(&MENU_STATE);
+        host_sys::fake::reset();
+        host_sys::fake::map(0x8000_0000, 0x1000);
+        let choice = screen(0x8000_0000, layout::ITEM_CHOICE_VTABLE);
+        let mut s = Screens { seen: [Seen::EMPTY; 24], front_was: 0, none_since: 0 };
+        // (past the half second in which any screen's focus gone counts)
+        assert_eq!(s.update(choice, 10_000_000_000), (true, false, false));
+        let other = screen(0x8000_0200, 0x8400_0000);
+        assert!(!s.update(other, 10_000_000_000).0, "a screen with no focused button");
     }
 
     #[test]

@@ -79,7 +79,11 @@ place = { tab = "graphics", after = "fullscreen_monitor", order = 90 }
 
 [[settings]]
 id = "frame_generation"
+hintWhen = [
+  { when = "value == 1 && fg.running == 1 && bit(status.fgBits, 32)", text = "NVIDIA DLSS Frame Generation at the highest fixed multiplier the display shows at the game's frame rate cap, each frame at its own time." },
+]
 textWhen = [
+  { when = "value == 1 && fg.running == 1 && status.fgMaker == 2", text = "Auto (DLSS FG)" },
   { when = "value == 1 && fg.running == 1 && status.fgMaker == 3", text = "Auto (FSR 3.1 FG)" },
   { when = "value == 1 && fg.running == 1 && status.fgMaker == 1", text = "Auto (Built-in FG)" },
 ]
@@ -170,7 +174,6 @@ hintWhen = [
   { when = "status.fgUnavailable % 128 == 5", text = "DLSS FG cannot run: %s", vars = [{ text = "No picture from a temporal Upscaler to make them from: NVIDIA DLSS or DLAA, or AMD FSR, on the Upscaler row. The game's own menus have none." }] },
   { when = "status.fgUnavailable % 128 == 6", text = "DLSS FG cannot run: %s", vars = [{ text = "NGX refused its frames." }] },
   { when = "status.fgUnavailable % 128 == 7", text = "DLSS FG cannot run: %s", vars = [{ text = "This build has no NVIDIA DLSS (the builder's NVIDIA DLSS tick)." }] },
-  { when = "status.fgUnavailable % 128 == 8", text = "DLSS FG cannot run: %s", vars = [{ text = "DLSS Frame Generation makes a fixed 2x and up, not Frame generation's Auto." }] },
   { when = "status.fgUnavailable % 128 != 0" },
   { when = "bit(status.fgUnavailable, 128)", text = "%s is set: it chooses for this run.", vars = ["'RX_VK_DLSS_FG=1'"] },
   { when = "value != 0" },
@@ -178,7 +181,8 @@ hintWhen = [
   { when = "fg.running >= 1 && status.fgMaker == 2 && bit(status.fgBits, 1)", text = "NVIDIA DLSS Frame Generation through NVIDIA Streamline: made from the Upscaler's depth and motion, and shown at even times." },
   { when = "fg.running >= 1 && status.fgMaker == 2 && bit(status.fgBits, 4)", text = "With this Upscaler NVIDIA's NGX makes these frames, without NVIDIA Streamline's even pacing: choose NVIDIA DLSS or DLAA for it." },
   { when = "!(fg.running >= 1 && status.fgMaker == 1 || fg.running >= 1 && status.fgMaker == 3)" },
-  { when = "fg.running == 1", text = "Not DLSS FG now: %s", vars = [{ text = "DLSS Frame Generation makes a fixed 2x and up, not Frame generation's Auto." }] },
+  { when = "fg.running == 1 && bit(status.fgBits, 64)", text = "Not DLSS FG now: %s", vars = [{ text = "Its 2x is more frames than this display shows at the game's frame rate cap, so Auto makes them without it." }] },
+  { when = "fg.running == 1 && bit(status.fgBits, 128)", text = "Not DLSS FG now: %s", vars = [{ text = "Frame generation's Auto makes its frames without it for this run (RX_VK_FG_AUTO_DLSS=0)." }] },
   { when = "status.fgSkip == 1", text = "Not DLSS FG now: %s", vars = [{ text = "DLSS Frame Generation is turned off for this run (RX_VK_DLSS_FG=0)." }] },
   { when = "status.fgSkip == 2", text = "Not DLSS FG now: %s", vars = [{ text = "NVIDIA DLSS does not run on this GPU." }] },
   { when = "status.fgSkip == 3", text = "Not DLSS FG now: %s", vars = [{ text = "NVIDIA's runtime did not start DLSS Frame Generation: it needs an RTX 40 or newer, and nvngx_dlssg.dll in the game's ngx folder (the builder's NVIDIA DLSS tick)." }] },
@@ -186,7 +190,6 @@ hintWhen = [
   { when = "status.fgSkip == 5", text = "Not DLSS FG now: %s", vars = [{ text = "No picture from a temporal Upscaler to make them from: NVIDIA DLSS or DLAA, or AMD FSR, on the Upscaler row. The game's own menus have none." }] },
   { when = "status.fgSkip == 6", text = "Not DLSS FG now: %s", vars = [{ text = "NGX refused its frames." }] },
   { when = "status.fgSkip == 7", text = "Not DLSS FG now: %s", vars = [{ text = "This build has no NVIDIA DLSS (the builder's NVIDIA DLSS tick)." }] },
-  { when = "status.fgSkip == 8", text = "Not DLSS FG now: %s", vars = [{ text = "DLSS Frame Generation makes a fixed 2x and up, not Frame generation's Auto." }] },
 ]
 restartWhen = "bit(status.fgBits, 2)"
 restartLabel = "Frame generation (Streamline)"

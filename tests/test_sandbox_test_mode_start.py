@@ -2,7 +2,7 @@
 sandbox only once the broker's file layer is in.
 
 The test mode's start (game_start_args, game/crates/longshot-game/src/mod_tests.rs) looks at the folder it is given (has
-it mod.json? else the mods in it) and sets LONGSHOT_DEV_MODS from what it found. On Windows the sandboxed game is the
+it mod.toml? else the mods in it) and sets LONGSHOT_DEV_MODS from what it found. On Windows the sandboxed game is the
 same program started again inside an AppContainer (host/sandbox_windows.c), and that confined process reaches the
 player's folders through the broker, whose file layer hos_sandbox_start installs. A start that runs before it sees a
 folder outside the game's own grants as empty, and sets LONGSHOT_DEV_MODS empty over the outer process's: the run
@@ -17,7 +17,7 @@ cut out of the real source, with stand-ins that record the order, and checks eac
 - the sandbox off (HOS_SANDBOX=0): it comes before, once;
 - a start that ends the run (2: a path too long) ends it, inside the container too.
 
-It does not check the file layer itself (tests/test_broker_files_wine.py) nor the test mode's plan
+It does not check the file layer itself (tests/test_builder_files_wine.py) nor the test mode's plan
 (mod_tests.rs' own tests), nor Linux, whose sandbox confines the same process after the start.
 
     python -I tests/test_sandbox_test_mode_start.py [--cc clang]

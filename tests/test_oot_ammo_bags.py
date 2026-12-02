@@ -148,6 +148,28 @@ int main() {
         oot_edit_pouch(&c, 200 + k * 32 - 10 + 10);   // (-10 on 3)
         if (pouch[row[k]] != 0) { std::fprintf(stderr, "FAIL: Change quantity %s -10: still %d\n", row[k], pouch[row[k]]); return 1; }
     }
+    // Unlock on the Fairy Bow or the Fairy Slingshot, on a save with no Quiver or Bullet Bag (#2416): the bag too, as the
+    // game's chest gives them, with its ammunition; a bag already held is kept as it is, and Relock takes the weapon alone
+    static const struct { const char *weapon, *ammo; } shooters[] = {
+        {"Weapon_Range_Bow", "Item_Arrow_Normal"}, {"Weapon_Range_SlingShot", "Item_DekuSeed"}};
+    for (const auto& w : shooters) {
+        const Ammo* a = nullptr;
+        for (const Ammo& r : rules) if (!std::strcmp(r.name, w.ammo)) a = &r;
+        CHECK(a && item(w.weapon) >= 0);
+        pouch.clear(), changes.clear();
+        oot_inventory_edit(&c, OOT_CHEAT_ITEM_ACTION + item(w.weapon) * 256 + 200);
+        if (pouch[w.weapon] != 1 || held_bags(*a) != 1 || pouch[a->bags[0]] != 1 || pouch[w.ammo] <= 0) {
+            std::fprintf(stderr, "FAIL: Unlock %s with no bag: %d held, %d bags, %d %s\n", w.weapon, pouch[w.weapon],
+                         held_bags(*a), pouch[w.ammo], w.ammo);
+            return 1;
+        }
+        oot_inventory_edit(&c, OOT_CHEAT_ITEM_ACTION + item(w.weapon) * 256 + 200);   // (Relock)
+        CHECK(pouch[w.weapon] == 0 && held_bags(*a) == 1);
+        pouch.clear(), changes.clear();
+        pouch[a->bags[1]] = 1;
+        oot_inventory_edit(&c, OOT_CHEAT_ITEM_ACTION + item(w.weapon) * 256 + 200);
+        CHECK(pouch[w.weapon] == 1 && held_bags(*a) == 1 && changes.size() == 1);
+    }
     // a count with no bag (Magic Beans) is added as it was
     pouch.clear(), changes.clear();
     oot_inventory_edit(&c, OOT_CHEAT_ITEM_ACTION + item("Item_MagicBean") * 256 + 65);

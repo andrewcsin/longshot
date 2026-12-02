@@ -327,7 +327,8 @@ BUILD = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"
 SITES = (("menu.buttonWait", "f_832e8ad0"), ("menu.buttonWaitNoDecideAnim", "f_832e8d70"))
 
 # The sites' callback (game/oot_sites.c), cut out and run over a made-up guest memory: the node's ScreenName input at +0xe8 (a
-# tagged pointer to the name's pointer), read only while Skip title waits for the title
+# tagged pointer to the name's pointer). The name is told to Skip title only while it waits for the title; the title screen's
+# (Title_00) is told the menu too, whose Debug Inventory then drops the edits still waiting for Link's update (#2980)
 CALLBACK = r"""
 #include <stdint.h>
 #include <stdio.h>
@@ -342,6 +343,11 @@ static uint64_t recomp_load8(Ctx *c, uint64_t a) { (void)c; reads++; return mem[
 static void put64(uint64_t a, uint64_t v) { memcpy(mem + a, &v, 8); }
 int hos_oot_autoload_watching(void) { return watching; }
 void hos_oot_autoload_wait(const char *screen) { snprintf(told, sizeof told, "%s", screen); }
+static int titled;   /* (the menu told: OOT_CHEAT_TITLE_ID) */
+void rx_option_set(int id, int value) { if (id == 4091 && value == 1) titled++; }
+#ifndef OOT_CHEAT_TITLE_ID
+#define OOT_CHEAT_TITLE_ID 4091
+#endif
 #define OOT_BUTTON_WAIT_SCREEN 0xe8
 /* FUNCTION */
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); return 1; } } while (0)
@@ -353,9 +359,14 @@ int main(void) {
     put64(0x400, 0x600);
     memcpy(mem + 0x600, "SystemLoadList_00", 18);
     watching = 0;
-    CHECK(hos_site_menu_button_wait(&c) == 0 && reads == 0 && !told[0]);
+    CHECK(hos_site_menu_button_wait(&c) == 0 && reads > 0 && !told[0] && !titled);   /* (read, as the title is looked for) */
+    memcpy(mem + 0x600, "Title_00", 9);
+    CHECK(hos_site_menu_button_wait(&c) == 0 && !told[0] && titled == 1);   /* (the title: the menu is told, Skip title not) */
+    memcpy(mem + 0x600, "SystemLoadList_00", 18);
     watching = 1;
-    CHECK(hos_site_menu_button_wait(&c) == 0 && !strcmp(told, "SystemLoadList_00"));
+    CHECK(hos_site_menu_button_wait(&c) == 0 && !strcmp(told, "SystemLoadList_00") && titled == 1);
+    memcpy(mem + 0x600, "Title_00", 9);
+    CHECK(hos_site_menu_button_wait(&c) == 0 && !strcmp(told, "Title_00") && titled == 2);
     memset(mem + 0x600, 'x', 200);   /* (a name too long is cut, not overrun) */
     CHECK(hos_site_menu_button_wait(&c) == 0 && strlen(told) == 47);
     put64(0x100 + 0xe8, 0);   /* (no input: told an empty name) */

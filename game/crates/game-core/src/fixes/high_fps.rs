@@ -49,6 +49,10 @@
 //! - **A song's notes** (f_832b2af0, f_832b2dc0): the playback goes on a note when the sound engine's note flag is set,
 //!   which it writes once a sound job's run. Above 60 fps the playback read it set two or three times a run and the
 //!   notes came two or three at a time; a set flag read again before the job has run again is the same note.
+//! - **Navi's turn** (f_808b5ff0): each frame her level heading is turned by the step's part, then projected onto the
+//!   plane of her up vector, banked while she turns, which swings it a fixed angle a frame. At 144 fps (not yet at 120) the swing
+//!   outweighs the turn: she never comes within the 5 degrees that end it, and events that wait for her (a small chest's
+//!   award) run to their 6-second limit. The swing is scaled by the step.
 //! - **The saved steering rate** (steer.rate*): the game's multiply, or a divide while the step is under 1.
 //!
 //! `HOS_FPS_LOG` (off unless set on, the switches' rule): what they do, every 600 calls.
@@ -371,6 +375,41 @@ pub fn takeoff_rest_speed(vy: f32, vy0: f32, step0: f32, step: f32) -> f32 {
         return vy;
     }
     vy + vy0 * (1.0 - step0) / step
+}
+
+/// The heading Navi turns by (f_808b5ff0), before the game projects it onto the plane of her up vector: `heading` her
+/// level heading, already turned by this frame's part, `up` her up vector, banked while she turns. The projection of a
+/// level heading onto a banked plane swings it to the side (2.4 degrees in the orientation she was seen stuck in), and
+/// the game makes it once a frame whatever the step: at 60 fps the turn outweighs it, at 144 (not yet at 120) the turn,
+/// scaled by the step, no longer does, and she hangs banked short of her target until the event's 360-frame limit. On a
+/// frame under a 60 fps one the heading returned is in up's plane already (the game's projection keeps it) and has swung
+/// by the step's part only; `None` when the game's own is to be used.
+#[must_use]
+pub fn navi_heading_rule(heading: [f32; 3], up: [f32; 3], step: f32, timed: bool) -> Option<[f32; 3]> {
+    if !timed || !(step > 0.0 && step < 1.0) || !heading.iter().chain(&up).all(|v| v.is_finite()) {
+        return None;
+    }
+    // (a plane near the vertical has no heading of its own; Navi's up is a bank from straight up)
+    if up[1] < 0.1 {
+        return None;
+    }
+    let dot: f32 = heading.iter().zip(&up).map(|(h, u)| h * u).sum();
+    let swung = [heading[0] - up[0] * dot, heading[2] - up[2] * dot];
+    if heading[0].hypot(heading[2]) < 1e-3 || swung[0].hypot(swung[1]) < 1e-3 {
+        return None;
+    }
+    let from = heading[0].atan2(heading[2]);
+    let mut swing = swung[0].atan2(swung[1]) - from;
+    if swing > std::f32::consts::PI {
+        swing -= std::f32::consts::TAU;
+    } else if swing < -std::f32::consts::PI {
+        swing += std::f32::consts::TAU;
+    }
+    let (sin, cos) = (from + swing * step).sin_cos();
+    // (the direction of that heading that lies in up's plane)
+    let rise = -(up[0] * sin + up[2] * cos) / up[1];
+    let level = 1.0 / rise.hypot(1.0);
+    Some([sin * level, rise * level, cos * level])
 }
 
 /// A driven body's last target given, the game's then, its body and Link's update count then.
@@ -1162,6 +1201,27 @@ pub(crate) fn on_jump_takeoff_velocity(cx: &mut SiteCx<'_, '_>) -> i32 {
     0
 }
 
+/// navi.turnHeading (after `ldurb w8, [x29, #-0x6c]`): the turned heading, before it is projected onto her up vector's
+/// plane.
+fn navi_turn_heading_site(g: &mut GuestCtx<'_>) {
+    if !timed() {
+        return;
+    }
+    let step = frame_step_bits().map_or(0.0, float);
+    let heading = layout::NAVI_HEADING_VREGS.map(|v| float(low32(g, v)));
+    let up = layout::NAVI_UP_VREGS.map(|v| float(low32(g, v)));
+    if let Some(h) = navi_heading_rule(heading, up, step, true) {
+        for (v, x) in layout::NAVI_HEADING_VREGS.into_iter().zip(h) {
+            set_low32(g, v, bits(x));
+        }
+    }
+}
+
+pub(crate) fn on_navi_turn_heading(cx: &mut SiteCx<'_, '_>) -> i32 {
+    navi_turn_heading_site(cx.guest());
+    0
+}
+
 /// This module's engine callbacks, by site (for `engine::install`).
 pub(crate) const ENGINE_CALLBACKS: &[(&str, SiteFn)] = &[
     ("cloth.solve", on_cloth_solve),
@@ -1188,6 +1248,7 @@ pub(crate) const ENGINE_CALLBACKS: &[(&str, SiteFn)] = &[
     ("steer.rateUpper", on_steer_rate_upper),
     ("jump.takeoffSpeed", on_jump_takeoff_speed),
     ("jump.takeoffVelocity", on_jump_takeoff_velocity),
+    ("navi.turnHeading", on_navi_turn_heading),
 ];
 
 #[cfg(test)]
@@ -1364,6 +1425,58 @@ mod tests {
         assert!(!steer_divides(bits(1.0)));
         assert!(!steer_divides(0));
         assert!(!steer_divides(bits(-0.5)), "a negative step's bits are above 1.0's");
+    }
+
+    /// One of f_808b5ff0's updates over a level heading at `yaw` with a held bank `up`: the turn toward `target` by the
+    /// game's rate (0.14 of the angle a 60 fps frame), then the projection onto up's plane.
+    fn navi_turn(yaw: f32, target: f32, up: [f32; 3], step: f32, timed: bool) -> f32 {
+        let turned = yaw + 0.14 * step * (target - yaw);
+        let level = [turned.sin(), 0.0, turned.cos()];
+        let h = navi_heading_rule(level, up, step, timed).unwrap_or(level);
+        let dot = h[0] * up[0] + h[1] * up[1] + h[2] * up[2];
+        (h[0] - up[0] * dot).atan2(h[2] - up[2] * dot)
+    }
+
+    /// Navi's up vector banked as she was seen stuck: the heading at `yaw` swings 2.4 degrees a frame.
+    fn navi_bank(yaw: f32) -> [f32; 3] {
+        let (pitch, roll) = ((-9.76f32).to_radians(), (-14.54f32).to_radians());
+        let (x, y, z) = (-roll.sin(), pitch.cos() * roll.cos(), pitch.sin() * roll.cos());
+        [x * yaw.cos() + z * yaw.sin(), y, z * yaw.cos() - x * yaw.sin()]
+    }
+
+    #[test]
+    fn navi_turns_as_far_in_a_second_at_144_fps_as_at_60() {
+        // (her bank held as she was seen stuck, the target 34 degrees off)
+        let start = 111.94f32.to_radians();
+        let second = |fps: u16, timed: bool| {
+            let step = 60.0 / f32::from(fps);
+            (0..fps).fold(start, |yaw, _| navi_turn(yaw, start - 0.6, navi_bank(start), step, timed)).to_degrees()
+        };
+        let at_60 = second(60, false);
+        for fps in [90, 120, 144, 165, 240] {
+            let d = (second(fps, true) - at_60).abs();
+            assert!(d < 1.0, "{fps} fps: {d} degrees from 60 fps's heading, {at_60}");
+        }
+        let game = second(144, false);
+        assert!((game - at_60).abs() > 5.0, "the game's own at 144 fps ({game}) is off 60's ({at_60})");
+    }
+
+    #[test]
+    fn navis_heading_is_the_games_at_a_whole_step_and_at_a_cap_of_60() {
+        let (h, up) = ([0.6f32, 0.0, 0.8], [0.2f32, 0.96, 0.196]);
+        assert_eq!(navi_heading_rule(h, up, 0.5, false), None, "a cap of 60");
+        assert_eq!(navi_heading_rule(h, up, 1.0, true), None, "a 60 fps frame");
+        assert_eq!(navi_heading_rule(h, up, 1.4, true), None, "a longer one");
+        assert_eq!(navi_heading_rule(h, up, 0.0, true), None, "no step");
+        assert_eq!(navi_heading_rule(h, up, f32::NAN, true), None);
+        assert_eq!(navi_heading_rule([f32::NAN, 0.0, 1.0], up, 0.5, true), None);
+        assert_eq!(navi_heading_rule([0.0; 3], up, 0.5, true), None, "no heading");
+        assert_eq!(navi_heading_rule(h, [1.0, 0.0, 0.0], 0.5, true), None, "an up vector on its side");
+        let got = navi_heading_rule(h, up, 0.5, true).expect("a short frame's");
+        let dot = got[0] * up[0] + got[1] * up[1] + got[2] * up[2];
+        assert!(dot.abs() < 1e-5, "in up's plane: {got:?}");
+        let same = navi_heading_rule(h, [0.0, 1.0, 0.0], 0.5, true).expect("a short frame's");
+        assert!(same.iter().zip(&h).all(|(a, b)| (a - b).abs() < 1e-5), "no bank: {same:?}");
     }
 
     #[test]

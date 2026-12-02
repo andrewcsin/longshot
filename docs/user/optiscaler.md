@@ -62,6 +62,9 @@ game folder of its own: put them there too, or use the switch above.
   menu waits for your answer: **Later** opens it, **Restart now** doesn't. On the Controls page the key does nothing,
   and no control can be bound to it.
 - **Controls → OptiScaler menu key** changes its key (it takes effect when the game starts again).
+- OptiScaler keeps its settings in `OptiScaler.ini` beside `longshot.exe`, and turning it **Off** keeps that file for
+  the next time you turn it **On**. To have OptiScaler's defaults back, delete `OptiScaler.ini`: the next start puts a
+  fresh one there.
 - For frame generation, use Longshot's own **Graphics → Frame generation**, not OptiScaler's.
 
 ## When something goes wrong

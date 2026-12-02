@@ -792,7 +792,7 @@ and the archive deleted. The official files go in unchanged:
 | `winmm.dll` | `OptiScaler.dll` (GPL-3.0, signed by SignPath Foundation). longshot.exe imports winmm, so Windows loads it from beside the exe at the start; OptiScaler's own setup says winmm.dll for Vulkan |
 | `fakenvapi.dll`, `fakenvapi.ini` | fakenvapi 1.4.1 (MIT) |
 | `data/licenses/optiscaler/` | their licenses and where their source is, from the tree (`third_party/optiscaler/`, its PROVENANCE.md; the GPL's text is Longshot's own `LICENSE`, OptiScaler's byte for byte) |
-| `OptiScaler.ini` | OptiScaler's settings, put there once when the folder has none: from then on OptiScaler's (it saves its settings there), the game's Controls rows' and the player's, never in the note, so `verify` neither checks nor repairs it |
+| `OptiScaler.ini` | OptiScaler's settings, put there once when the folder has none: from then on OptiScaler's (it saves its settings there), the game's Controls rows' and the player's, never in the note, so `verify` neither checks nor repairs it. Turning OptiScaler off leaves it, so its settings are there again when it is turned on; deleted, the next start puts a fresh one there |
 
 Every DLL is at the folder's top, as mod-api's sandbox grants them. None of AMD's, Intel's or Microsoft's files in the
 archive is taken, and no name the builder puts there itself (`amd_fidelityfx_loader_vk.dll`,
@@ -826,8 +826,8 @@ builder's own OptiScaler files go, so two never load. Files that can't be had le
 (`optiscaler_skipped`, a warning), never the build; a play tries again when the cache's mark says it is time
 (`<cache>/runtimes/optiscaler-<the pin's first 12 characters>.tried`, the same rules). The profile's key names
 OptiScaler's pin only while the setting is on, so turning it on or off is an update; a build without it takes out what
-the builder put there, and with it `OptiScaler.ini` when the builder put that file there itself (the record's
-`optiscaler_ini`); one that was there before OptiScaler was placed is the player's and stays.
+the builder put there; `OptiScaler.ini` stays, with OptiScaler's settings and the player's key, for the next time it
+is turned on (its settled lines set again then).
 
 Off means off for a player's own OptiScaler too. Before the fast check of each play, Rebuild and Restart now, outside
 the game's sandbox (`build_driver::play::own_optiscaler`), a DLL the builder did not put there under a name the game

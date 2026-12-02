@@ -136,12 +136,15 @@ export default {
       + "0\tA\tChest\t\tbool IsTreasureBoxOpen.255 0\t\n"
       + "0\tA\tHeart\t\tkey 16\t\n"
       + "0\tA\tLocked\t\tkey 17\tbool Never 0\n"
-      + "0\tA\tFlag\t\tbool Step_X 0\t\n");
-    assert.deepEqual(c.lines.map(placementIds), [["00000000000000ff"], ["0000000000000010"], ["0000000000000011"], []]);
+      + "0\tA\tFlag\t\tbool Step_X 0\t\n"
+      + "0\tA\tSkulltula\t\tgs 32\t\n");
+    assert.deepEqual(c.lines.map(placementIds), [["00000000000000ff"], ["0000000000000010"], ["0000000000000011"], [],
+      ["0000000000000020", "0000000000000022"]]);
     const states = c.lines.map((l) => stateOf(l, none()));
+    // a Gold Skulltula's placement in the map is its id + 2 (Lake Hylia's pipe: 8655370827943125875)
     const at = new Map<string, [number, number, number]>([["00000000000000ff", [10, 0, 0]], ["0000000000000010", [2, 0, 0]],
-      ["0000000000000011", [1, 0, 0]]]);
-    assert.deepEqual(marks(c, states, at, [0, 0, 0], 5).map((m) => m.line), [1, 0], "the locked one has no mark");
+      ["0000000000000011", [1, 0, 0]], ["0000000000000022", [5, 0, 0]]]);
+    assert.deepEqual(marks(c, states, at, [0, 0, 0], 5).map((m) => m.line), [1, 4, 0], "the locked one has no mark");
     assert.deepEqual(marks(c, states, at, [0, 0, 0], 1).map((m) => m.line), [1]);
   },
 

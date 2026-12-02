@@ -265,7 +265,7 @@ export function placementIds(l: Line): string[] {
   const out: string[] = [];
   const walk = (t: Test): void => {
     if (t.k === "key")
-      out.push(t.ids[0]);
+      out.push(...t.ids); // a Gold Skulltula's placement is its second id (+2), not the first
     else if (t.k === "any")
       t.tests.forEach(walk);
     else if (t.k === "bool") {

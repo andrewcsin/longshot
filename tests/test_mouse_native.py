@@ -11,7 +11,6 @@ stick for (hos_mouse_native_free), the motion is the right stick's (hos_mouse_na
 python -I -B tests/test_mouse_native.py [--cc clang] [--cargo cargo]   (Linux: host/posix's windows.h)
 """
 import argparse
-import os
 import shutil
 import subprocess
 import sys

@@ -375,7 +375,7 @@ mod tests {
             .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
             .collect();
         let under = TRIPLE.replace('-', "_");
-        let is = |k: &str, v: &Path| assert_eq!(env[k].as_deref(), Some(&*v.display().to_string()), "{k}");
+        let is = |k: &str, v: &Path| assert_eq!(env[k].as_deref().map(Path::new), Some(v), "{k}");
         is(&format!("CARGO_TARGET_{}_LINKER", under.to_uppercase()), &t.cc);
         is(&format!("AR_{under}"), &t.ar);
         is(&format!("CXX_{under}"), &t.cxx);

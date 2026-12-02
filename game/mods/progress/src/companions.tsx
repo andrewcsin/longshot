@@ -157,8 +157,20 @@ let cornerWasAlways = false;
 const CORNER_AFTER = 3;
 /** The states the corner panel shows */
 let cornerStates: State[] | null = null;
+/** The language the panel and the marks are in */
+let shownLang = "";
 
 function tick(c: Catalogue): void {
+  // (the language changed in the menu: the panel shown again and the marks mounted again, in it)
+  if (lang() !== shownLang) {
+    shownLang = lang();
+    clearMarks();
+    if (corner?.isMounted) {
+      corner.unmount();
+      corner = null;
+      cornerArea = "";
+    }
+  }
   const cornerMode = Number(settings.get("progress_corner"));
   const marksOn = settings.get("progress_marks") === true;
   const g = state();

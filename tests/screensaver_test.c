@@ -98,6 +98,9 @@ static BOOL SetWindowPos(HWND w, HWND after, int x, int y, int width, int height
     (void)w; (void)after; (void)x; (void)y; (void)width; (void)height; (void)flags; unexpected(); return FALSE;
 }
 static void *SetCursor(void *cursor) { (void)cursor; unexpected(); return NULL; }
+static LONG cursor_shape;   /* (host/display.c: the cursor's shape UI asks for) */
+static void *cursor_of(LONG shape) { (void)shape; unexpected(); return NULL; }
+static void cursor_shape_now(HWND w) { (void)w; unexpected(); }
 static void rx_resize(unsigned width, unsigned height) { (void)width; (void)height; unexpected(); }
 static BOOL ValidateRect(HWND w, const RECT *rect) { (void)w; (void)rect; unexpected(); return FALSE; }
 static void hos_restart_ask(void) { unexpected(); }         /* (host/hos_close.c: WM_APP + 9 and WM_CLOSE end the process) */

@@ -37,6 +37,9 @@ impl ModDir {
     /// checkout's `game/mods/`).
     pub fn open_as(dir: &Path, reader: Reader) -> Result<Self> {
         if !file::has(dir) {
+            if dir.join(file::OLD_NAME).is_file() {
+                return Err(Error::Failed(format!("{}: {}", dir.display(), file::OLD_FORMAT)));
+            }
             return Err(Error::Failed(format!(
                 "{}: no mod.toml: the folder is not a mod's (mod init makes one)",
                 dir.display()

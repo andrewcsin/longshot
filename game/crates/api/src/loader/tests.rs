@@ -104,6 +104,7 @@ pub(super) fn config(disk: &Arc<MemDisk>, native: &'static [NativeMod]) -> Loade
         held_why: String::new,
         sandboxed: not_sandboxed,
         trust_request: None,
+        systems_off: Vec::new(),
     }
 }
 
@@ -638,6 +639,27 @@ fn a_script_built_in_mod_switched_off_hides_its_rows_and_keeps_their_values() {
     let disk = Arc::new(MemDisk::new());
     let cfg = system_glow(&disk, "glow");
     rows_follow_the_switch(&disk, cfg, "system/glow", false);
+}
+
+#[test]
+fn a_built_in_mod_an_old_option_turned_off_stays_off_until_the_mods_tab_says_otherwise() {
+    for (listed, on) in [(None, false), (Some(true), true)] {
+        let disk = Arc::new(MemDisk::new());
+        let mut cfg = system_glow(&disk, "glow");
+        cfg.systems_off = vec!["system/glow".to_owned()];
+        if let Some(e) = listed {
+            disk.put("/p/profile.json", format!("{{\"v\":1,\"mods\":[{{\"id\":\"system/glow\",\"on\":{e}}}]}}"));
+        }
+        let main = MainThread::for_tests();
+        let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+        let mut l = Loader::new(cfg);
+        let mut s = Scripts::default();
+        l.start(&main, &mut services);
+        l.frame(&main, &mut services, &mut s);
+        l.frame(&main, &mut services, &mut s);
+        let i = l.row("system/glow").expect("its row");
+        assert_eq!(l.rows()[i].enabled, on, "listed {listed:?}");
+    }
 }
 
 #[test]

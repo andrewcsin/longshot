@@ -656,5 +656,6 @@
  "Controller": "Controller",
  "Cheats": "Trucchi",
  "Which two keys press each of the Switch's buttons, and each control's Toggle.": "Quali due tasti premono ciascun pulsante della Switch, e l'alternanza di ogni comando.",
- "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "Quali due pulsanti del controller premono ciascun pulsante della Switch, e l'alternanza di ogni comando."
+ "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "Quali due pulsanti del controller premono ciascun pulsante della Switch, e l'alternanza di ogni comando.",
+ "Cheats can change your progress. Use a backup save. Turning cheats on turns off autosave; you can turn it back on in the Debug tab.": "I trucchi possono modificare i tuoi progressi. Usa una copia di backup del salvataggio. Attivare i trucchi disattiva il salvataggio automatico; puoi riattivarlo nella scheda Debug."
 }

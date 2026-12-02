@@ -984,6 +984,8 @@ fn install_step(env: &Env<'_, '_>, dir: &Path, s: &Step) -> Result<bool, OpError
     env.check()?;
     let code = into_store(env, &s.id, &s.source, &s.release)?;
     let pin = Pin::Source { version: s.release.version.clone(), hash: s.release.sha256.clone() };
+    // (new to the profile: no grant left by an earlier mod of that id)
+    forget_trust(dir, &s.id)?;
     profile::edit(dir, |prof| prof.add(&s.id, &pin, true))?;
     Ok(code)
 }
@@ -1079,6 +1081,10 @@ fn install(caller: Caller, p: &Pick, env: &Env<'_, '_>, update: bool) -> Result<
     env.check()?;
     let code = into_store(env, &p.id, &o.source, release)?;
     let pin = Pin::Source { version: release.version.clone(), hash: release.sha256.clone() };
+    if !update {
+        // (new to the profile: no grant left by an earlier mod of that id)
+        forget_trust(&dir, &p.id)?;
+    }
     profile::edit(
         &dir,
         |prof| {
@@ -1166,6 +1172,8 @@ fn remove(a: &RemoveArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
             _ => None,
         };
         profile::edit(&d, |p| p.remove(&a.id).map(|_| ()))?;
+        // (what the player granted it goes with it: a mod installed later under the same id asks again)
+        forget_trust(&d, &a.id)?;
         if let Some(rel) = manual.filter(|_| !a.keep_files) {
             delete_own(&d, &rel)?;
             deleted.push(d.join(&rel).to_string_lossy().into_owned());
@@ -1191,6 +1199,11 @@ fn remove_unlisted(a: &RemoveArgs, env: &Env<'_, '_>) -> Result<Value, OpError> 
     let mods = dir.join("mods");
     let given = Path::new(&a.id);
     let name = if given.is_absolute() {
+        // (by its text first: a network or device path the game names is never resolved, which would reach another
+        // computer from the unconfined builder)
+        if !local_path(given) {
+            return Err(OpError::refused(format!("{}: not a path of the profile's mods/", a.id)));
+        }
         let canon = |p: &Path| std::fs::canonicalize(p).ok();
         let parent = given.parent().and_then(canon);
         (parent.is_some() && parent == canon(&mods)).then(|| given.file_name()).flatten()
@@ -1215,6 +1228,19 @@ fn remove_unlisted(a: &RemoveArgs, env: &Env<'_, '_>) -> Result<Value, OpError> 
     }
     delete_own(&dir, &rel)?;
     Ok(json!({"id": Value::Null, "path": rel, "profiles": [], "deleted": [dir.join(&rel).to_string_lossy()]}))
+}
+
+/// Whether an absolute path is a plain local one by its text: no `\\server\share`, `\\?\` or `\\.\` form (a `..` is
+/// let be: the path is then resolved on this computer, and its folder compared with the profile's mods/).
+pub(crate) fn local_path(p: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let text = p.to_string_lossy();
+    !text.starts_with("\\\\")
+        && !text.starts_with("//")
+        && p.components().all(|c| match c {
+            Component::Prefix(x) => matches!(x.kind(), Prefix::Disk(_)),
+            _ => true,
+        })
 }
 
 /// A mod of the profile's own folder deleted: `rel` (`mods/<name>`, a folder or a file), never anything outside the
@@ -1271,8 +1297,12 @@ fn write_files(files: &[(String, Vec<u8>)], to: &Path) -> Result<(), OpError> {
     Ok(())
 }
 
-/// A manual mod into the profile: added, or its path changed when the profile has it.
+/// A manual mod into the profile: added, or its path changed when the profile has it. Added (no entry of that id),
+/// the trust file's grants left of an earlier mod of that id go first: the new one asks again.
 fn add_manual(dir: &Path, id: &str, rel: &str) -> Result<(), OpError> {
+    if Profile::read(dir)?.entry(id).is_none() {
+        forget_trust(dir, id)?;
+    }
     let pin = Pin::Manual { path: rel.to_owned() };
     Ok(profile::edit(dir, |p| {
         if p.entry(id).is_some() { p.move_pin(id, &pin).map(|_| ()) } else { p.add(id, &pin, true) }
@@ -1353,6 +1383,15 @@ fn add_file(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
               "code": m.code, "restart": m.code}))
 }
 
+/// The trust file's acceptance, unsafe grants and confirmed origins of `id` dropped (its profile entry is gone or new).
+fn forget_trust(dir: &Path, id: &str) -> Result<(), OpError> {
+    let _lock = profile::edit_lock(dir)?;
+    let mut t = profile::Trust::read(dir)?;
+    t.forget(id);
+    t.write()?;
+    Ok(())
+}
+
 /// A mod's grants dropped: its entry's `granted`, and its trust file's acceptance and unsafe grants.
 fn forget_grants(dir: &Path, id: &str) -> Result<(), OpError> {
     let _lock = profile::edit_lock(dir)?;
@@ -1415,9 +1454,14 @@ fn import_found(
         env.check()?;
         let made = crate::import::convert(src, name_of(src).as_deref())?;
         let to = mods.join(&made.folder);
+        let before = present_hash(env, &dir, &made.id);
         write_files(&made.files, &to)?;
         let sha256 = crate::hash::of_dir(&to).map_err(|e| OpError::new("failed", e.to_string()))?;
         add_manual(&dir, &made.id, &format!("mods/{}", made.folder))?;
+        // (imported over a mod of that id with other files: what was granted it is not the new one's)
+        if before.is_some_and(|h| h.as_deref() != Some(sha256.as_str())) {
+            forget_grants(&dir, &made.id)?;
+        }
         code |= made.exefs;
         // (code: ExeFS patches, which the next start builds in; restart: the game running must restart for it)
         out.push(json!({"id": made.id, "sha256": sha256, "left_out": made.left_out, "code": made.exefs,

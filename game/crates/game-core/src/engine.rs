@@ -35,9 +35,20 @@ const fn rust(site: &'static str, f: game_sites::SiteFn) -> EngineCallback {
     EngineCallback { site, handler: Handler::Fn(f) }
 }
 
+/// What the core calls out to, beside its sites: handed in whole at [`install`], so none can be left unset (a field
+/// forgotten does not compile, where a setter nothing called left the save moments unheard).
+#[derive(Clone, Copy)]
+pub struct Wiring {
+    /// Told of each save request the save trace lets through (the script mods' storage and undo journal). Any
+    /// thread; cheap.
+    pub save_request: fn(),
+}
+
 /// Installs every core engine callback whose site this build has (a site of another build's tables is skipped: the
-/// lift places only this build's). Called once at start, before the game's first frame.
-pub fn install() {
+/// lift places only this build's), with what the core calls out to. Called once at start, before the game's first
+/// frame.
+pub fn install(wiring: Wiring) {
+    crate::session::wire(wiring);
     for cb in callbacks() {
         if let Some(site) = SiteId::by_name(cb.site) {
             chain::install_engine(site, cb.handler);

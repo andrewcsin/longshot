@@ -665,5 +665,6 @@
  "Controller": "手柄",
  "Cheats": "作弊",
  "Which two keys press each of the Switch's buttons, and each control's Toggle.": "哪两个键按下 Switch 的每个按钮，以及每个操作的切换。",
- "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "哪两个手柄按钮按下 Switch 的每个按钮，以及每个操作的切换。"
+ "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "哪两个手柄按钮按下 Switch 的每个按钮，以及每个操作的切换。",
+ "Cheats can change your progress. Use a backup save. Turning cheats on turns off autosave; you can turn it back on in the Debug tab.": "作弊可能会改变你的进度。请使用存档的备份。启用作弊会关闭自动存档；你可以在“调试”标签页中重新开启。"
 }

@@ -656,5 +656,6 @@
  "Controller": "Controle",
  "Cheats": "Trapaças",
  "Which two keys press each of the Switch's buttons, and each control's Toggle.": "Quais duas teclas apertam cada botão do Switch, e a alternância de cada controle.",
- "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "Quais dois botões do controle apertam cada botão do Switch, e a alternância de cada controle."
+ "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "Quais dois botões do controle apertam cada botão do Switch, e a alternância de cada controle.",
+ "Cheats can change your progress. Use a backup save. Turning cheats on turns off autosave; you can turn it back on in the Debug tab.": "As trapaças podem alterar seu progresso. Use uma cópia de segurança do seu jogo salvo. Ativar as trapaças desativa o salvamento automático; você pode reativá-lo na aba Depuração."
 }

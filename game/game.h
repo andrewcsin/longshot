@@ -1364,6 +1364,15 @@ int hos_mods_dir_extras(const char *rel, int all, GameDirVisit visit, void *arg_
 // `guest` null or NUL-terminated; `path` NUL-terminated and writable for `cap` bytes.
 int hos_stand_in_damaged(const char *guest, char *path, size_t cap);
 
+// game/game.h `game_save_note`: the host's file system saw the game do `kind` ([`READ`], [`WRITTEN`], [`CREATED`],
+// [`DELETED`], [`COMMITTED`]) to `rel`, a path under the save mount (`slot_03/progress.sav`; ignored for a Commit).
+// Any thread; cheap (queued, acted on at the next frame). Paths that are no slot's are ignored.
+//
+// # Safety
+//
+// `rel` is null or a NUL-terminated string.
+void game_save_note(int kind, const char *rel);
+
 // The game's settings as the host reads them: the latest snapshot, NULL before `game_init`. A snapshot handed out stays
 // valid for the run (never freed); read the pointer again for the values now. Any thread.
 const LsSettings *game_settings(void);

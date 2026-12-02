@@ -172,6 +172,54 @@ pub fn path_allowed(real: &Path, is_dir: bool, roots: &[PathBuf]) -> bool {
             }))
 }
 
+/// Whether `p`, a path the game named, is under one of `roots` by its text alone: absolute, no `.` or `..`, and on
+/// Windows a plain drive path (no `\\server\share`, `\\?\` or `\\.\` device form), compared without case there.
+/// Checked before the path touches the file system: resolving a UNC path would have the unconfined builder reach
+/// another computer (its files, and the player's credentials offered to it).
+#[must_use]
+pub fn lexically_under(p: &Path, roots: &[PathBuf]) -> bool {
+    use std::path::{Component, Prefix};
+    let text = p.to_string_lossy();
+    if !p.is_absolute() || text.starts_with("\\\\") || text.starts_with("//") || text.contains('\0') {
+        return false;
+    }
+    for c in p.components() {
+        match c {
+            Component::Prefix(x) if !matches!(x.kind(), Prefix::Disk(_)) => return false,
+            Component::ParentDir | Component::CurDir => return false,
+            _ => {}
+        }
+    }
+    let words = |q: &Path| -> Vec<String> {
+        q.components()
+            .filter_map(|c| match c {
+                Component::Prefix(x) => match x.kind() {
+                    Prefix::Disk(d) | Prefix::VerbatimDisk(d) => Some(format!("{}:", char::from(d))),
+                    _ => Some(x.as_os_str().to_string_lossy().into_owned()),
+                },
+                Component::RootDir => None,
+                c => Some(c.as_os_str().to_string_lossy().into_owned()),
+            })
+            .map(|w| if cfg!(windows) { w.to_lowercase() } else { w })
+            .collect()
+    };
+    let have = words(p);
+    roots.iter().any(|r| {
+        let root = words(r);
+        !root.is_empty() && have.len() >= root.len() && have[..root.len()] == root[..]
+    })
+}
+
+/// The folders `open` allows as the game folder names them, before anything is resolved: [`open_roots`] made whole,
+/// and the same folders as the game folder's path spells them (a game folder reached through a link).
+#[must_use]
+pub fn open_roots_named(game: &Path) -> Vec<PathBuf> {
+    let base = if game.join("data").join("image.bin").exists() { game.join("diagnostics") } else { game.to_path_buf() };
+    let mut roots = open_roots(game);
+    roots.extend(["logs", "bug-reports"].iter().map(|leaf| base.join(leaf)));
+    roots
+}
+
 /// The game folder's folders `open` allows, made whole: its `logs/` and `bug-reports/` (an organized folder's under
 /// `diagnostics/`, `data/image.bin` being there), each made when it is not there.
 #[must_use]
@@ -264,8 +312,11 @@ impl GameOps {
         if self.opened_at.lock().unwrap_or_else(|p| p.into_inner()).is_some_and(|t| t.elapsed() < OPEN_EVERY) {
             return Err(OpError::new("busy", "one open a second"));
         }
+        // (a refusal counts too: the game cannot have the builder try paths as fast as it asks)
+        self.mark();
         #[cfg(unix)]
         let mut held: Option<(PathBuf, std::os::fd::OwnedFd)> = None;
+        let mut folder = false;
         let target = if what.starts_with("https://") {
             let issue = issue_prefix(game);
             let mut prefixes = vec![LONGSHOT_PAGES];
@@ -276,12 +327,16 @@ impl GameOps {
             what.to_owned()
         } else {
             let p = Path::new(what);
+            if !lexically_under(p, &open_roots_named(game)) {
+                return refused("only the game's logs and bug reports are opened");
+            }
             let Ok(real) = std::fs::canonicalize(p) else { return refused("no such file or folder") };
             let Ok(meta) = std::fs::metadata(&real) else { return refused("no such file or folder") };
             if !path_allowed(&real, meta.is_dir(), &open_roots(game)) || !(meta.is_dir() || meta.is_file()) {
                 return refused("only the game's logs and bug reports are opened");
             }
             self.mark();
+            folder = meta.is_dir();
             if meta.is_dir() {
                 // (Windows: a folder's own name has no '.', so one swapped for a .lnk or .url after the check is a
                 // name no program is bound to)
@@ -317,11 +372,8 @@ impl GameOps {
         {
             return refused("the folder changed while it was checked");
         }
-        if crash::desk::open(&target) {
-            Ok(json!({}))
-        } else {
-            Err(OpError::new("failed", "the system did not open it"))
-        }
+        let opened = if folder { crash::desk::open_folder(&target) } else { crash::desk::open(&target) };
+        if opened { Ok(json!({})) } else { Err(OpError::new("failed", "the system did not open it")) }
     }
 
     /// `perf_send`'s check (see the module's text): the summary's bytes and the address, or why not. Takes a send's
@@ -340,9 +392,14 @@ impl GameOps {
         };
         let base =
             if game.join("data").join("image.bin").exists() { game.join("diagnostics") } else { game.to_path_buf() };
-        let Ok(pending) = std::fs::canonicalize(base.join("perf_pending")) else {
+        // (by its text first: nothing outside the folder is resolved, see [`lexically_under`])
+        let pending_named = base.join("perf_pending");
+        let Ok(pending) = std::fs::canonicalize(&pending_named) else {
             return refused("no perf_pending folder");
         };
+        if !lexically_under(Path::new(path), &[pending_named, pending.clone()]) {
+            return refused("only a summary of the game's perf_pending folder is sent");
+        }
         let Ok(real) = std::fs::canonicalize(path) else { return refused("no such file") };
         let is_json = real.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("json"));
         if real.parent() != Some(pending.as_path()) || !is_json {
@@ -457,7 +514,7 @@ impl GameOps {
         }
         if show {
             // (the folder it went into: a folder, so the file manager, never a program)
-            let _ = crash::desk::open(&shown(&dir));
+            let _ = crash::desk::open_folder(&shown(&dir));
         }
         let where_ = u8::from(home.is_some_and(|h| h == dir));
         Ok(json!({ "where": where_, "dir": shown(&dir) }))
@@ -515,7 +572,7 @@ impl GameOps {
         let dir = crate::bug_report::write(game, &asked, picture.as_mut(), &here)
             .map_err(|why| OpError::new("failed", format!("the bug report was not written: {why}")))?;
         // (the folder it went into: a folder, so the file manager, never a program)
-        let _ = crash::desk::open(&shown(&dir));
+        let _ = crash::desk::open_folder(&shown(&dir));
         let rel = dir
             .strip_prefix(build_core::game_layout::diagnostics(game))
             .map_or_else(|_| shown(&dir), |r| r.to_string_lossy().replace('\\', "/"));
@@ -748,6 +805,29 @@ fn dir_same(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_is_checked_by_its_text_before_it_is_resolved() {
+        let roots = [PathBuf::from("/g/logs")];
+        assert!(lexically_under(Path::new("/g/logs/x.log"), &roots));
+        assert!(lexically_under(Path::new("/g/logs"), &roots));
+        assert!(!lexically_under(Path::new("/g/logs/../../etc/passwd"), &roots), "no ..");
+        assert!(!lexically_under(Path::new("/g/logsx/a"), &roots), "a name that starts the same");
+        assert!(!lexically_under(Path::new("/elsewhere/x"), &roots));
+        assert!(!lexically_under(Path::new("logs/x"), &roots), "relative");
+        assert!(!lexically_under(Path::new("//host/share/g/logs/x"), &roots), "a network path's form");
+        assert!(!lexically_under(Path::new(r"\\host\share\x"), &roots));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_network_and_device_paths_are_never_resolved() {
+        let roots = [PathBuf::from(r"\\?\C:\Games\Longshot\logs")];
+        assert!(lexically_under(Path::new(r"c:\games\longshot\LOGS\x.log"), &roots), "a drive path, any case");
+        for bad in [r"\\host\share\x", r"\\?\UNC\host\share\x", r"\\.\pipe\x", r"\\?\C:\Games\Longshot\logs\x"] {
+            assert!(!lexically_under(Path::new(bad), &roots), "{bad}");
+        }
+    }
 
     /// A folder `open` names is walked by fd with no link followed, shown by its real path (never a `/proc/<pid>/fd/<n>`
     /// a late viewer resolves to something else), and checked against the held fd again just before the viewer starts:

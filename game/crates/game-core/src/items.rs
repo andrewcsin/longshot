@@ -226,8 +226,9 @@ impl GiveError {
 /// What a give did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Given {
-    /// The game took it.
-    Taken,
+    /// The game took it: how many it added (0 when he had it already: a song known, a dungeon item held, a small
+    /// key count at its most). What the undo journal keeps, so that a stop takes back only what the grant added.
+    Taken(i32),
     /// The action ran and nothing was added: the pouch has no room for it (seen only while the service watches, its
     /// add site on).
     Full,
@@ -848,17 +849,33 @@ fn held_of(songs: &Songs, name: &str) -> Option<i32> {
     pouch_count(&mut OwnThread, name)
 }
 
-/// A dungeon item given (by the game's flag setters) or taken.
-fn dungeon_change(d: Dungeon, name: &str, delta: i32, tag: u32) -> Result<(), GiveError> {
+/// A small key count `n` moved by `delta`, clamped to what the game holds: the new count and how many changed.
+fn small_keys_moved(n: i64, delta: i32) -> (i64, i32) {
+    let now = (n + i64::from(delta)).clamp(0, layout::SMALL_KEYS_MAX);
+    (now, (now - n).unsigned_abs().min(i32::MAX as u64) as i32)
+}
+
+/// How many a pouch change moved, from the counts held before and after (`None`: not known). Unknown, a give counts
+/// what it asked for when the game reported an add (`asked`), and a take counts none: an undo then gives nothing back
+/// rather than items the player never had.
+fn pouch_moved(before: Option<i32>, after: Option<i32>, asked: i32) -> i32 {
+    match (before, after) {
+        (Some(b), Some(a)) => (a - b).abs(),
+        _ => asked,
+    }
+}
+
+/// A dungeon item given (by the game's flag setters) or taken: how many changed.
+fn dungeon_change(d: Dungeon, name: &str, delta: i32, tag: u32) -> Result<i32, GiveError> {
     let mgr = GameData::current().ok_or(GiveError::NotNow)?;
-    let mut given = 1;
+    let given;
     let ok = if d.kind == DungeonKind::SmallKey {
         // (the count held, never below 0; a give adds to the count ever got too, as OneShotDungeonGetSmallKey)
         let n = mgr.number(FlagKind::Int, d.flag).ok_or(GiveError::NotNow)?;
-        let now = (n + i64::from(delta)).clamp(0, layout::SMALL_KEYS_MAX);
+        let now;
+        (now, given) = small_keys_moved(n, delta);
         let ok = mgr.set_int(d.flag, now as i32).is_ok();
         // (what the clamp let in: the count ever got, and the grant reported, count only that)
-        given = (now - n).max(0) as i32;
         if ok
             && given > 0
             && let Some(t) = mgr.number(FlagKind::Int, d.total)
@@ -867,8 +884,9 @@ fn dungeon_change(d: Dungeon, name: &str, delta: i32, tag: u32) -> Result<(), Gi
         }
         ok
     } else {
-        mgr.bool(d.flag).ok_or(GiveError::NotNow)?;
-        mgr.set_bool_queued(&mut OwnThread, d.flag, delta > 0).is_ok()
+        let had = mgr.bool(d.flag).ok_or(GiveError::NotNow)?;
+        given = i32::from(had != (delta > 0));
+        given == 0 || mgr.set_bool_queued(&mut OwnThread, d.flag, delta > 0).is_ok()
     };
     if !ok {
         return Err(GiveError::NotNow);
@@ -879,7 +897,7 @@ fn dungeon_change(d: Dungeon, name: &str, delta: i32, tag: u32) -> Result<(), Gi
             record(Grant { item: name.to_owned(), count: given, reason: Reason::Script, tag });
         }
     }
-    Ok(())
+    Ok(given)
 }
 
 /// Gives Link `count` of the item named (`game_items_give`; the acquire phase, [`ready`]): a pouch content through
@@ -895,7 +913,7 @@ fn give_of(main: &MainThread, songs: &Songs, name: &str, count: i32, tag: u32) -
         return Err(GiveError::Refused);
     }
     if let Some(d) = dungeon(name) {
-        return dungeon_change(d, name, count, tag).map(|()| Given::Taken);
+        return dungeon_change(d, name, count, tag).map(Given::Taken);
     }
     if let Some(i) = songs.of(name) {
         let mgr = GameData::current().ok_or(GiveError::NotNow)?;
@@ -903,14 +921,14 @@ fn give_of(main: &MainThread, songs: &Songs, name: &str, count: i32, tag: u32) -
         let mut p = POLL.borrow(main);
         // (known already, or given and not applied yet: nothing more is reported)
         if known || p.song_tag[i] != 0 {
-            return Ok(Given::Taken);
+            return Ok(Given::Taken(0));
         }
         // the game's own Bool setter, which queues the live value and the save's copy for its next update (writing
         // the live byte alone would be lost at the next load: the save's copy would not have it). The poll reports it
         // with the tag when it sees the flag set
         mgr.set_bool_queued(&mut OwnThread, songs.flags[i], true).map_err(|_| GiveError::NotNow)?;
         p.song_tag[i] = if tag == 0 { 1 } else { tag };
-        return Ok(Given::Taken);
+        return Ok(Given::Taken(1));
     }
     if !features().give {
         return Err(GiveError::Refused);
@@ -919,6 +937,7 @@ fn give_of(main: &MainThread, songs: &Songs, name: &str, count: i32, tag: u32) -
     if own.stack_pointer().is_none() {
         return Err(GiveError::NotNow);
     }
+    let before = pouch_count(&mut own, name);
     // (the add the action makes on this thread is reported with the tag)
     ADDS.with_borrow_mut(|a| {
         a.tag = tag;
@@ -934,7 +953,9 @@ fn give_of(main: &MainThread, songs: &Songs, name: &str, count: i32, tag: u32) -
     // ready. With the add site on (the service watched) a finish with no add of its tag is a full pouch
     match status {
         None => Err(GiveError::NotNow),
-        Some(layout::STATUS_DONE) if added || !WATCHING.load(Ordering::Relaxed) => Ok(Given::Taken),
+        Some(layout::STATUS_DONE) if added || !WATCHING.load(Ordering::Relaxed) => {
+            Ok(Given::Taken(pouch_moved(before, pouch_count(&mut own, name), count)))
+        }
         Some(layout::STATUS_DONE) => Ok(Given::Full),
         Some(_) => Err(GiveError::Refused),
     }
@@ -942,12 +963,12 @@ fn give_of(main: &MainThread, songs: &Songs, name: &str, count: i32, tag: u32) -
 
 /// Takes `count` of the item from Link (`game_items_take`; the acquire phase, [`ready`]): a pouch content through the
 /// same action with a negative count (it takes what he has, down to none), a song by clearing its `IsGet` flag
-/// (marked, so the poll does not read it as a load). `Ok` also when there was nothing to take.
-pub fn take(main: &MainThread, name: &str, count: i32) -> Result<(), GiveError> {
+/// (marked, so the poll does not read it as a load). `Ok` with how many were taken: 0 when there was nothing to take.
+pub fn take(main: &MainThread, name: &str, count: i32) -> Result<i32, GiveError> {
     take_of(main, songs(), name, count)
 }
 
-fn take_of(main: &MainThread, songs: &Songs, name: &str, count: i32) -> Result<(), GiveError> {
+fn take_of(main: &MainThread, songs: &Songs, name: &str, count: i32) -> Result<i32, GiveError> {
     if !name_ok(name) || !(1..=layout::COUNT_MAX).contains(&count) {
         return Err(GiveError::Refused);
     }
@@ -958,7 +979,7 @@ fn take_of(main: &MainThread, songs: &Songs, name: &str, count: i32) -> Result<(
         let mgr = GameData::current().ok_or(GiveError::NotNow)?;
         // (he does not know it: nothing to take)
         if !mgr.bool(songs.flags[i]).ok_or(GiveError::NotNow)? {
-            return Ok(());
+            return Ok(0);
         }
         // the game's own Bool setter, as a grant's (the save's copy follows); the poll sees the flag go to 0 as this
         let mut p = POLL.borrow(main);
@@ -967,14 +988,15 @@ fn take_of(main: &MainThread, songs: &Songs, name: &str, count: i32) -> Result<(
             p.song_taken[i] = false;
             return Err(GiveError::NotNow);
         }
-        return Ok(());
+        return Ok(1);
     }
     if !features().give {
         return Err(GiveError::Refused);
     }
+    let before = pouch_count(&mut OwnThread, name);
     match pouch_change(&mut OwnThread, name, -count) {
         None => Err(GiveError::NotNow),
-        Some(layout::STATUS_DONE) => Ok(()),
+        Some(layout::STATUS_DONE) => Ok(pouch_moved(before, pouch_count(&mut OwnThread, name), 0)),
         Some(_) => Err(GiveError::Refused),
     }
 }
@@ -1139,6 +1161,18 @@ mod tests {
         assert_eq!(give_of(&main, &none, "Item_Bomb", 1, 0), Err(GiveError::Refused), "this build cannot");
         assert_eq!(take_of(&main, &none, "Item_Bomb", 1), Err(GiveError::Refused));
         assert_eq!(held_of(&none, "Item Bomb"), None);
+    }
+
+    #[test]
+    fn what_a_give_or_take_moved_is_what_changed_not_what_was_asked() {
+        assert_eq!(small_keys_moved(0, -999), (0, 0), "nothing to take");
+        assert_eq!(small_keys_moved(2, -999), (0, 2));
+        assert_eq!(small_keys_moved(layout::SMALL_KEYS_MAX - 1, 5), (layout::SMALL_KEYS_MAX, 1), "the clamp");
+        assert_eq!(pouch_moved(Some(0), Some(0), 0), 0, "a take with none held");
+        assert_eq!(pouch_moved(Some(7), Some(10), 5), 3, "a pouch with room for 3");
+        assert_eq!(pouch_moved(Some(30), Some(0), 0), 30);
+        assert_eq!(pouch_moved(None, Some(3), 0), 0, "a take not known counts none");
+        assert_eq!(pouch_moved(None, None, 5), 5, "a give reported added counts what it asked");
     }
 
     #[test]

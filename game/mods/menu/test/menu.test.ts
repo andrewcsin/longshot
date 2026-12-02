@@ -1717,11 +1717,12 @@ export default {
     await reread(game);
     assert.deepEqual(drawnKeys(game).filter((k) => k.startsWith("bind_a")), ["bind_a:pad0", "bind_a:pad1",
       "bind_a:toggle"], `the binding's pad inputs: ${JSON.stringify(drawnKeys(game))} ${JSON.stringify(texts(game))}`);
-    assert.equal(input(game, "bind_a:pad1").props.options.length, 21, "every gamepad input");
-    assert.equal(input(game, "bind_a:pad1").props.options[1], "Right button", "named by its place");
-    assert.equal(input(game, "bind_a:pad1").value, 1, `pad1: ${JSON.stringify(input(game, "bind_a:pad0").value)}, ${JSON.stringify(input(game, "bind_a:pad1").value)}`);
+    assert.equal(input(game, "bind_a:pad1").props.options.length, 22, "None, then every gamepad input");
+    assert.equal(input(game, "bind_a:pad1").props.options[0], "None", "None first: a slot can be left unbound");
+    assert.equal(input(game, "bind_a:pad1").props.options[2], "Right button", "named by its place");
+    assert.equal(input(game, "bind_a:pad1").value, 2, `pad1: ${JSON.stringify(input(game, "bind_a:pad0").value)}, ${JSON.stringify(input(game, "bind_a:pad1").value)}`);
     assert.equal(input(game, "bind_a:toggle").props.selected, undefined, "its toggle off");
-    game.ui.change(input(game, "bind_a:pad0"), 2);
+    game.ui.change(input(game, "bind_a:pad0"), 3);
     await game.frames(2);
     // (the Keyboard page: its keys)
     await press(game, "@back");

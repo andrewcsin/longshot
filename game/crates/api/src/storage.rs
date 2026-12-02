@@ -981,6 +981,9 @@ impl Inner {
                 if self.cur_slot.is_none_or(|c| c == slot) {
                     return;
                 }
+                if let Some(j) = journal {
+                    j.playthrough_gone();
+                }
                 self.slot_changed(SlotChange::New(slot));
                 for k in 0..self.stores.len() {
                     self.work_empty(k);
@@ -1181,6 +1184,7 @@ impl Storage {
         let mut inner = self.lock();
         if let Some(title) = on_title {
             if title && !inner.title_was {
+                journal.playthrough_gone();
                 for k in 0..inner.stores.len() {
                     inner.work_empty(k);
                 }

@@ -669,5 +669,6 @@
  "Controller": "Контроллер",
  "Cheats": "Читы",
  "Which two keys press each of the Switch's buttons, and each control's Toggle.": "Какие две клавиши нажимают каждую кнопку Switch, и переключение каждого управления.",
- "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "Какие две кнопки геймпада нажимают каждую кнопку Switch, и переключение каждого управления."
+ "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "Какие две кнопки геймпада нажимают каждую кнопку Switch, и переключение каждого управления.",
+ "Cheats can change your progress. Use a backup save. Turning cheats on turns off autosave; you can turn it back on in the Debug tab.": "Читы могут изменить ваш прогресс. Используйте резервную копию сохранения. Включение читов отключает автосохранение; его можно снова включить на вкладке «Отладка»."
 }

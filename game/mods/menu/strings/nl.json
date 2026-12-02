@@ -649,5 +649,6 @@
  "Controller": "Controller",
  "Cheats": "Cheats",
  "Which two keys press each of the Switch's buttons, and each control's Toggle.": "Welke twee toetsen elke knop van de Switch indrukken, en de schakelaar van elke besturing.",
- "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "Welke twee gamepadknoppen elke knop van de Switch indrukken, en de schakelaar van elke besturing."
+ "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "Welke twee gamepadknoppen elke knop van de Switch indrukken, en de schakelaar van elke besturing.",
+ "Cheats can change your progress. Use a backup save. Turning cheats on turns off autosave; you can turn it back on in the Debug tab.": "Cheats kunnen je voortgang veranderen. Gebruik een reservekopie van je opgeslagen spel. Als je cheats inschakelt, wordt automatisch opslaan uitgeschakeld; je kunt het weer inschakelen op het tabblad Debug."
 }

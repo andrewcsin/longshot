@@ -51,6 +51,7 @@ namespace mkwvk {
 namespace {
 
 constexpr int kRing = 4;              // (timestamp pairs an effect has in flight)
+constexpr int kSpikes = 3;            // (samples in a row far over the budget that stop an effect)
 constexpr int kSamples = 8;           // (GPU times measured before the average is judged)
 
 struct Img {
@@ -86,6 +87,7 @@ struct Effect {
     int ring_at = 0;
     double avg_us = 0;
     int samples = 0;
+    int spikes = 0;                   // (samples in a row over 8 times the budget)
     uint64_t ran = 0;                 // (the texture frame it last drew in, 0 never)
     int told_state = -1;
     uint32_t told_us = 0;
@@ -494,6 +496,10 @@ void tell_on(const State& s) {
     any_depth.store(depth && !kill_switch(), std::memory_order_relaxed);
 }
 
+/// Whether a mod's effects are kept whatever their GPU time: Longshot's own system mods' ("system/<name>", an id no
+/// installed mod can have)
+bool fx_budget_exempt(const char* mod) { return mod && std::strncmp(mod, "system/", 7) == 0; }
+
 /// What the renderer says of the effect now (MKWVK_FX_*), and why (null: no reason to give)
 int state_of(const State& s, const Effect& ef, uint64_t now, const char** why) {
     *why = ef.why.empty() ? nullptr : ef.why.c_str();
@@ -523,7 +529,12 @@ void read_times(State& s) {
             const double us = (double)((q[2] - q[0]) & s.ts_mask) * period / 1000.0;
             ef.avg_us = ef.samples ? ef.avg_us * 0.9 + us * 0.1 : us;
             ef.samples++;
-            if (!ef.failed && ((ef.samples >= kSamples && ef.avg_us > s.budget_us) || us > 8.0 * s.budget_us)) {
+            ef.spikes = us > 8.0 * s.budget_us ? ef.spikes + 1 : 0;
+            // (Longshot's own effects, the CRT and colour-vision filters, are never stopped: a setting the menu shows
+            // on stays on. Another mod's is stopped over its average, or after 3 samples in a row far over: one slow
+            // frame, a shader compile or a hitch, does not stop it for the session)
+            if (!ef.failed && !fx_budget_exempt(ef.e.mod) &&
+                ((ef.samples >= kSamples && ef.avg_us > s.budget_us) || ef.spikes >= kSpikes)) {
                 char why[160];
                 snprintf(why, sizeof why, "over its GPU time budget: %.2f ms a frame, more than %.2f ms",
                          (ef.samples >= kSamples ? ef.avg_us : us) / 1000.0, s.budget_us / 1000.0);
@@ -776,8 +787,8 @@ bool run_effects(State& s, VkCommandBuffer cmd, int point, const std::vector<Eff
         if (kept.empty()) return false;
         if (kept.size() != run.size()) return run_effects(s, cmd, point, kept, target, view_format);
     }
-    struct Disturbed {   // (the draw path's pushes and bindings are gone: they are made again)
-        ~Disturbed() { descriptors_disturbed(); }
+    struct Disturbed {   // (the draw path's pushes and bindings, pipeline and layout too, are gone: they are made again)
+        ~Disturbed() { draw_state_disturbed(); }
     } disturbed;
     const bool root = point == MKWVK_FX_BEFORE_UPSCALE;   // (the gameplay upscale's input: square-root encoded)
     full_barrier(cmd);

@@ -665,5 +665,6 @@
  "Controller": "コントローラー",
  "Cheats": "チート",
  "Which two keys press each of the Switch's buttons, and each control's Toggle.": "Switchの各ボタンを押す2つのキーと、各操作の切り替え。",
- "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "Switchの各ボタンを押す2つのゲームパッドのボタンと、各操作の切り替え。"
+ "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "Switchの各ボタンを押す2つのゲームパッドのボタンと、各操作の切り替え。",
+ "Cheats can change your progress. Use a backup save. Turning cheats on turns off autosave; you can turn it back on in the Debug tab.": "チートは進行状況を変更することがあります。セーブデータのバックアップを使ってください。チートを有効にするとオートセーブがオフになります。デバッグタブで再びオンにできます。"
 }

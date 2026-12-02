@@ -658,5 +658,6 @@
  "Controller": "Manette",
  "Cheats": "Codes",
  "Which two keys press each of the Switch's buttons, and each control's Toggle.": "Les deux touches qui appuient sur chaque bouton de la Switch, et la bascule de chaque commande.",
- "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "Les deux boutons de manette qui appuient sur chaque bouton de la Switch, et la bascule de chaque commande."
+ "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "Les deux boutons de manette qui appuient sur chaque bouton de la Switch, et la bascule de chaque commande.",
+ "Cheats can change your progress. Use a backup save. Turning cheats on turns off autosave; you can turn it back on in the Debug tab.": "Les codes peuvent modifier votre progression. Utilisez une copie de sauvegarde. Activer les codes désactive la sauvegarde automatique ; vous pouvez la réactiver dans l'onglet Débogage."
 }

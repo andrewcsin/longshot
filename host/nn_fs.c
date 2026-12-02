@@ -1176,6 +1176,7 @@ HLE(_ZN2nn2fs6CommitEPKc) {
     const int away = s ? hos_vcore_away() : 0;
     if (s) AcquireSRWLockExclusive(&save_lock);
     int ok = !s || save_publish(s);
+    if (s && ok) game_save_note(5, NULL);   /* (what was staged is the slot's save now) */
     if (!s && fs_trace()) hos_log("fs: Commit(%s): in place, 0 staged files, result 0", gstr(ARG(0)));
     if (s) ReleaseSRWLockExclusive(&save_lock);
     if (away) hos_vcore_back();
@@ -1310,6 +1311,7 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     snprintf(fh->path, sizeof fh->path, "%s", g);
     G64(ARG(0)) = new_handle(fh);
     if (save) { ReleaseSRWLockExclusive(&save_lock); if (away) hos_vcore_back(); }
+    if (save && !want_write) game_save_note(1, relative);   /* (a slot's progress.sav read: the mods' storage loads it) */
     if (hos_trace || fs_trace()) hos_log("fs: OpenFile(%s)", g);
     RET(0);
 }
@@ -1488,6 +1490,7 @@ static void fs_close_file(Ctx *c, Handle *fh) {
                 int restored = save_restore(s, n);
                 hos_log("fs: save: failed write to %s; %s", fh->relative, restored ? "restored committed file" : "restore pending");
             }
+            if (!n->failed) game_save_note(2, fh->relative);   /* (staged for the mods' storage: its Commit to come) */
         }
     }
     if (fh->writable && fs_trace()) hos_log("fs: close %s, written %d, result %d", fh->path, fh->written, closed);
@@ -1566,6 +1569,7 @@ static void fs_create_directory(Ctx *c, const char *path, Save *save, const char
     else make_dirs(path);
     int made = CreateDirectoryA(path, NULL);
     if (made) save_changed(save, save ? relative : path, 'D', "create directory");
+    if (made && save) game_save_note(3, relative);
     RET(made ? 0 : GetLastError() == ERROR_ALREADY_EXISTS ? R_PATH_EXISTS : R_PATH_NOT_FOUND);
 }
 HLE(_ZN2nn2fs15CreateDirectoryEPKc) { save_path_call(c, fs_create_directory); }
@@ -1599,6 +1603,7 @@ static void fs_delete_directory_recursively(Ctx *c, const char *path, Save *save
         /* (a failed recursive removal may already have removed children) */
         save_keep_deleted(save, deleted);
         if (ok) save_changed(save, relative, 'T', "delete tree");
+        if (ok) game_save_note(4, relative);
         RET(ok ? 0 : R_PATH_NOT_FOUND); return;
     }
     /* (longshot) the folder named itself a link: the link goes, never what it points to (as for the links inside) */

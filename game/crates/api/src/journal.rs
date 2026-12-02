@@ -222,7 +222,11 @@ impl Journal {
 
     /// A write a mod's call made, as it was made. A write that changed nothing is not kept; a memory write past
     /// [`WRITE_BYTES`] is counted as forgotten.
-    pub fn write(&mut self, _main: &MainThread, id: &ModId, write: Write) {
+    pub fn write(&mut self, _main: &MainThread, id: &ModId, mut write: Write) {
+        // (the mod started again, a hot reload, before its old instance's undo was made: what the new instance writes
+        // stands. The old entries of the place it writes are no undo any more; the new entry keeps their first
+        // "before", so stopping the new instance puts back what the game had before either)
+        self.supersede(id, &mut write);
         let nothing = match &write {
             Write::Flag { before, after, .. } => before == after,
             Write::ItemGiven { count, .. } | Write::ItemTaken { count, .. } => *count == 0,
@@ -297,6 +301,36 @@ impl Journal {
         self.publish();
     }
 
+    /// The mod's entries waiting for their undo (its old instance's) of the place `write` writes, taken out: `write`'s
+    /// "before" becomes the oldest of theirs for the same flag or bytes.
+    fn supersede(&mut self, id: &ModId, write: &mut Write) {
+        let mut i = 0;
+        let mut gone = false;
+        while i < self.writes.len() {
+            let e = &self.writes[i];
+            if e.id != *id || !e.undoing || e.state == SaveState::Saved || !overlaps(&e.write, write) {
+                i += 1;
+                continue;
+            }
+            let Some(old) = self.writes.remove(i) else { break };
+            match (old.write, &mut *write) {
+                (Write::Flag { hash: a, before: first, .. }, Write::Flag { hash: b, before, .. }) if a == *b => {
+                    *before = first;
+                }
+                (Write::Memory { addr: a, was: first, .. }, Write::Memory { addr: b, was, .. })
+                    if a == *b && first.len() == was.len() =>
+                {
+                    *was = first;
+                }
+                _ => {}
+            }
+            gone = true;
+        }
+        if gone {
+            self.recount();
+        }
+    }
+
     /// A live effect a mod's call set up: its key, for [`Journal::live_done`].
     pub fn live(&mut self, _main: &MainThread, id: &ModId, live: Live) -> LiveKey {
         self.next_live += 1;
@@ -317,10 +351,12 @@ impl Journal {
         keys.into_iter().filter_map(|k| self.live.remove(&k).map(|(_, l)| l)).collect()
     }
 
-    /// A save was asked: what was made so far is marked.
+    /// A save was asked: what was made so far is marked. Not a memory write: the game's memory is not its save, so a
+    /// save does not make a mod's raw bytes lasting; they stay undoable until the mod stops (or a load or a new
+    /// playthrough drops them, when their addresses can no longer be trusted).
     pub fn save_asked(&mut self) {
         for e in &mut self.writes {
-            if e.state == SaveState::Made {
+            if e.state == SaveState::Made && !matches!(e.write, Write::Memory { .. }) {
                 e.state = SaveState::Asked;
             }
         }
@@ -343,6 +379,17 @@ impl Journal {
     /// every write saved to another slot (that slot's state is not the game's now).
     pub fn loaded(&mut self, slot: i32) {
         self.writes.retain(|e| e.state == SaveState::Saved && e.slot == Some(slot));
+        self.undo_asked.clear();
+        self.lost.clear();
+        self.stops.clear();
+        self.recount();
+    }
+
+    /// The game's playthrough is gone without a load (a new game made, or back to the title screen): no write
+    /// describes the state now, saved or not, so all are dropped and none will be undone (an item's reversal would
+    /// otherwise apply to the next game played).
+    pub fn playthrough_gone(&mut self) {
+        self.writes.clear();
         self.undo_asked.clear();
         self.lost.clear();
         self.stops.clear();
@@ -651,6 +698,51 @@ mod tests {
         j.write(&main, &a, flag(1, 1, 2));
         assert_eq!(j.count(&a), Counts { unsaved: 1, saved: 1, partial: false, ..Counts::default() });
         assert_eq!(j.counts().lock().unwrap()[&a].unsaved, 1, "published");
+    }
+
+    #[test]
+    fn a_hot_reloads_new_write_stands_over_the_old_instances_waiting_undo() {
+        let main = MainThread::for_tests();
+        let a = ModId::new("a/mod");
+        let mut j = Journal::new();
+        let mut g = Game::default();
+        j.write(&main, &a, flag(1, 0, 4));
+        g.flags.insert(1, 4);
+        assert!(j.undo(&a), "the old instance stopped");
+        // (the new instance writes the same value before the undo is made)
+        j.write(&main, &a, flag(1, 4, 4));
+        j.frame(&main, 1, &mut g);
+        assert_eq!(g.flags[&1], 4, "the new write stands");
+        assert_eq!(j.count(&a).unsaved, 1, "and is the new instance's to undo");
+        assert!(j.undo(&a));
+        j.frame(&main, 2, &mut g);
+        assert_eq!(g.flags[&1], 0, "stopping it puts back what the game had before either");
+    }
+
+    #[test]
+    fn memory_writes_are_not_made_lasting_by_a_save() {
+        let main = MainThread::for_tests();
+        let a = ModId::new("a/mod");
+        let mut j = Journal::new();
+        j.write(&main, &a, Write::Memory { addr: 0x1000, was: vec![0], now: vec![1] });
+        j.write(&main, &a, flag(1, 0, 1));
+        j.save_asked();
+        j.saved(0);
+        assert_eq!(j.count(&a), Counts { unsaved: 1, saved: 1, ..Counts::default() }, "the bytes stay undoable");
+        j.loaded(0);
+        assert_eq!(j.count(&a), Counts { unsaved: 0, saved: 1, ..Counts::default() }, "a load drops them");
+    }
+
+    #[test]
+    fn a_new_game_or_the_title_drops_every_write() {
+        let main = MainThread::for_tests();
+        let a = ModId::new("a/mod");
+        let mut j = Journal::new();
+        j.write(&main, &a, Write::ItemGiven { item: "Bomb".into(), count: 2 });
+        j.write(&main, &a, flag(1, 0, 1));
+        j.playthrough_gone();
+        assert_eq!(j.count(&a), Counts::default());
+        assert!(!j.undo(&a), "nothing of the old playthrough is undone in the next");
     }
 
     #[test]

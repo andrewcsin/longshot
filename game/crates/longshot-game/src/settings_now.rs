@@ -692,10 +692,11 @@ impl DocOptions {
             at
         };
         NOW.store(at.cast_mut(), Ordering::Release);
+        // SAFETY: `at` points into a box RING holds for the rest of the run, never freed nor moved.
+        let s = unsafe { &*at };
         // (after the snapshot is the host's: a reader that sees this revision sees the settings it stands for)
         REVISION.fetch_add(1, Ordering::Release);
-        // SAFETY: `at` points into a box RING holds for the rest of the run, never freed nor moved.
-        unsafe { &*at }
+        s
     }
 }
 

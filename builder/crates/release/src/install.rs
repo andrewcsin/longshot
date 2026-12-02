@@ -521,10 +521,16 @@ fn place(manifest: &Manifest, made: &Path, program: &Path, platform: &str) -> Re
     }
     let name = program.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let dir = program.parent().unwrap_or(Path::new("."));
-    // (the record says what it is only once it is there: no record while the program moves; then the new one)
+    // (the record says what it is only once it is there: no record while the program moves; then the new one. A move
+    // that fails leaves the program before in place, and its record goes back)
+    let before = std::fs::read(dir.join(RECORD)).ok();
     let _ = std::fs::remove_file(dir.join(RECORD));
-    crate::swap::while_held(|| std::fs::rename(made, program), &std::thread::sleep)
-        .map_err(|e| FetchError::io(program, &e))?;
+    if let Err(e) = crate::swap::while_held(|| std::fs::rename(made, program), &std::thread::sleep) {
+        if let Some(bytes) = before {
+            let _ = std::fs::write(dir.join(RECORD), bytes);
+        }
+        return Err(FetchError::io(program, &e));
+    }
     let text = serde_json::to_string_pretty(&Record::of(manifest, &name)).unwrap_or_default() + "\n";
     let part = dir.join(format!("{RECORD}.part"));
     std::fs::write(&part, text)

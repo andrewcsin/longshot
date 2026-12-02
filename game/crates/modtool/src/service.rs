@@ -103,7 +103,7 @@ pub fn perform(caller: Caller, op: Op, env: &Env<'_, '_>) -> Result<Value, OpErr
             installed(&a, env)
         }
         Op::CheckUpdates(a) => check_updates(&a, env),
-        Op::Install(p) => install(caller, &p, env, false),
+        Op::Install(p) => install_fresh(caller, &p, env, false),
         Op::Update(p) => {
             if let Some(v) = pinned_at(env, &p.id) {
                 return Err(OpError::refused(format!(
@@ -111,7 +111,7 @@ pub fn perform(caller: Caller, op: Op, env: &Env<'_, '_>) -> Result<Value, OpErr
                     p.id, p.id
                 )));
             }
-            install(caller, &p, env, true)
+            install_fresh(caller, &p, env, true)
         }
         Op::Pin(a) => {
             not_game("pin a mod")?;
@@ -986,6 +986,19 @@ fn install_step(env: &Env<'_, '_>, dir: &Path, s: &Step) -> Result<bool, OpError
     let pin = Pin::Source { version: s.release.version.clone(), hash: s.release.sha256.clone() };
     profile::edit(dir, |prof| prof.add(&s.id, &pin, true))?;
     Ok(code)
+}
+
+/// [`install`], once more after the sources are fetched again when what was downloaded doesn't have the hash the kept
+/// listing names: a repository republished since it was last fetched. The game names the hash it wants, so it isn't
+/// retried for the game.
+fn install_fresh(caller: Caller, p: &Pick, env: &Env<'_, '_>, update: bool) -> Result<Value, OpError> {
+    match install(caller, p, env, update) {
+        Err(e) if e.code == "hash_mismatch" && caller != Caller::Game && p.sha256.is_none() => {
+            refresh_all(env)?;
+            install(caller, p, env, update)
+        }
+        other => other,
+    }
 }
 
 fn install(caller: Caller, p: &Pick, env: &Env<'_, '_>, update: bool) -> Result<Value, OpError> {

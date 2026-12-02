@@ -72,14 +72,14 @@ again with `accept_key`. The repo format is in the modding spec's chapter 15.
 | `check_updates` | *`refresh`* (bool) | `[{id, from, to: {version, sha256}, source}]` | yes |
 | `resolve` | `mods`: `[{id, version?}]` | `{order: [id], missing: [{id, needs, range}], conflicts: [{a, b, why}], api: [{id, wants}]}`: the load order and what keeps a set from loading (the loader's own rules) | yes |
 
-`Summary`: `{id, name, summary, tags, categories, icon, source, from_repo, latest: {version, api, sha256}, installed,
+`Summary`: `{id, name, summary, description, source_code, tags, categories, icon, source, from_repo, latest: {version, api, sha256}, installed,
 clash, risk, unsafe, replaces_game_files, fits, licence}`. `icon` is a local file (below) or null; `from_repo` false for
 a single-mod source ("not from a repo"); `clash` lists the other sources offering the same id (the player's source order
 decides which one is used). The tier (`risk`: `low`, `medium`, `high` or `unsafe`, the riskiest permission's, one the
 schema lacks counting as `unsafe`; `unsafe`; `replaces_game_files`, a `romfs/`), `fits` (this game's API takes it, by
 the loader's rule; null when a 0.x release gives no minor) and `licence` are the newest release's.
 
-`Details`: `{id, name, summary, manifest, readme, icon, screenshots, source, from_repo, licences, vendored, versions,
+`Details`: `{id, name, summary, description, source_code, manifest, readme, icon, screenshots, source, from_repo, licences, vendored, versions,
 clash, categories, game_api, risk, unsafe, replaces_game_files, fits}`: `readme` the text, `screenshots` local files,
 `licences` the mod's, its newest release's and its vendored packages', `vendored` each `{name, version, licence,
 sha256}`, `versions` each `{version, api, api_minor, sha256, size, permissions, git, files, prerelease, dependencies,

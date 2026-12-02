@@ -577,8 +577,15 @@ fn properties() -> J {
             "description",
             bounded(
                 1024,
-                "What the mod does, a sentence or two (1 to 1024 bytes). Longshot's built-in mods each have one",
+                "What the mod does, a sentence or two (1 to 1024 bytes): the launcher shows it when the mod is \
+                 selected, and a repo's index carries it. Longshot's built-in mods each have one",
             ),
+        ),
+        (
+            "sourceCode",
+            json!({"type": "string", "pattern": "^https://[^/\\s][^\\s]*$", "maxLength": 1024, "description":
+                "Where the mod's source can be read, an https:// web address (its folder in a repository, or its own \
+                 repository): the launcher links to it, and a repo's index carries it"}),
         ),
         (
             "runtime",

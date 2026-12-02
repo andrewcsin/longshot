@@ -3,7 +3,8 @@
 //!
 //! ```json
 //! {"v": 1, "name": "…", "key": "<Ed25519 public key, base64>",
-//!  "mods": [{"id": "owner/name", "name": "…", "summary": "…", "tags": ["…"], "icon": "https://…",
+//!  "mods": [{"id": "owner/name", "name": "…", "summary": "…", "description": "…", "source_code": "https://…",
+//!            "tags": ["…"], "icon": "https://…",
 //!            "screenshots": ["https://…"], "updated": "2026-11-24T10:00:00Z",
 //!            "releases": [
 //!    {"version": "1.2.0", "api": 55, "sha256": "<the mod's content hash>", "size": 12345, "permissions": [...],
@@ -14,7 +15,7 @@
 //! Read strictly: an unknown key anywhere is refused (a newer format is a new `v`), as are a release with neither
 //! `git` nor `files`, a URL that is not HTTPS (git's also `ssh://` and `user@host:path`), a hash that is not 64
 //! lowercase hex digits, an id or a version the manifest reader would refuse, and an id or a version twice. A mod's
-//! `name`, `summary`, `tags`, `icon`, `screenshots` and `updated` are optional: what a list of mods shows before one
+//! `name`, `summary`, `description`, `source_code`, `tags`, `icon`, `screenshots` and `updated` are optional: what a list of mods shows before one
 //! is installed.
 //!
 //! `sha256` is our content hash over the mod's shipped files ([`crate::hash`]), never git's SHA-1 or a package's
@@ -72,6 +73,12 @@ pub struct RepoMod {
     /// A line saying what it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// What it does, a sentence or two: its manifest's `description` (at most 1024 bytes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Where its source can be read, an https:// web page: its manifest's `sourceCode`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_code: Option<String>,
     /// Words it is found by.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
@@ -230,6 +237,12 @@ fn check_mod(m: &RepoMod) -> Result<(), String> {
             return Err(format!("{u}: not an https:// URL"));
         }
     }
+    if let Some(u) = m.source_code.as_deref().filter(|u| !api::manifest::source_url_ok(u)) {
+        return Err(format!("source_code {u}: not an https:// URL"));
+    }
+    if m.description.as_deref().is_some_and(|d| d.is_empty() || d.len() > 1024 || d.chars().any(char::is_control)) {
+        return Err("description: empty, longer than 1024 bytes, or with a control character".into());
+    }
     if m.releases.len() > RELEASES_MAX {
         return Err(format!("more than {RELEASES_MAX} releases"));
     }
@@ -385,6 +398,17 @@ pub(crate) mod tests {
         assert!(parse(git.as_bytes()).is_err(), "a commit's full id only");
         let up = index(&pk, "").replace(&"0".repeat(64), &"A".repeat(64));
         assert!(parse(up.as_bytes()).is_err());
+        let with =
+            |extra: &str| index(&pk, "").replacen(r#""name": "HUD","#, &format!(r#""name": "HUD", {extra},"#), 1);
+        let good = with(r#""description": "Hearts.", "source_code": "https://git.example/a/hud""#);
+        let m = &parse(good.as_bytes()).unwrap().mods[0];
+        assert_eq!(
+            (m.description.as_deref(), m.source_code.as_deref()),
+            (Some("Hearts."), Some("https://git.example/a/hud"))
+        );
+        assert!(parse(with(r#""source_code": "http://git.example/a/hud""#).as_bytes()).is_err());
+        assert!(parse(with(r#""source_code": "https://git.example/a b""#).as_bytes()).is_err());
+        assert!(parse(with(r#""description": """#).as_bytes()).is_err());
     }
 
     #[test]

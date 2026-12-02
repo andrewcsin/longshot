@@ -3051,6 +3051,14 @@
      }
     ]
    }
-  }
+  },
+  { "name": "a description and a source link", "valid": true, "manifest": { "id": "mooki/hud", "name": "HUD", "version": "1.0.0",
+    "description": "Shows Link's hearts.", "sourceCode": "https://git.example.org/mooki/hud" } },
+  { "name": "a source link that is not https", "valid": false, "field": "sourceCode", "manifest": { "id": "mooki/hud",
+    "name": "HUD", "version": "1.0.0", "sourceCode": "http://git.example.org/mooki/hud" } },
+  { "name": "a source link with a space", "valid": false, "field": "sourceCode", "manifest": { "id": "mooki/hud",
+    "name": "HUD", "version": "1.0.0", "sourceCode": "https://git.example.org/mooki/my hud" } },
+  { "name": "an empty description", "valid": false, "field": "description", "manifest": { "id": "mooki/hud",
+    "name": "HUD", "version": "1.0.0", "description": "" } }
  ]
 }

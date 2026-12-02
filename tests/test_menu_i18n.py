@@ -224,7 +224,7 @@ class MenuI18nTests(unittest.TestCase):
             "none. Docked only. Applies after a restart.",
             "Type the width, an x, then the height: 3440x1440.",
             "Not a size the game can draw: at least 640x360, at most 7680x2160's pixels, from 5:4 to 48:9 in shape.",
-            "None", "Done", "Cancel",   # (the field's own words, the menu mod's)
+            "None", "Cancel",   # (the field's empty word and the questions' Cancel, the menu mod's; the field has no Done)
         )
         self.assertEqual(len(self.tables), 13)
         for text in texts:

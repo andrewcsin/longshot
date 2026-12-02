@@ -522,7 +522,6 @@
  "Test microphone": "Microfoon testen",
  "Test stopped": "Test gestopt",
  "Test vibration": "Trillen testen",
- "Testing tools: no-clip flight, a free camera, teleport, Link's age, the inventory, the clock, heart protection and movement speed. Off puts flight, the free camera and heart protection away and Link back to his own speed and damage.": "Testtools: no-clip-vlucht, een vrije camera, teleport, de leeftijd van Link, de inventaris, de klok, hartbescherming en bewegingssnelheid. Uit zet de vlucht, de vrije camera en de hartbescherming uit en geeft Link zijn eigen snelheid en schade terug.",
  "Testing: %d%% -> %d%%": "Testen: %d%% -> %d%%",
  "Text size": "Tekstgrootte",
  "Text speed": "Tekstsnelheid",
@@ -627,7 +626,6 @@
  "Whether the controller plays the game while another window has the focus.": "Of de controller het spel bestuurt terwijl een ander venster de focus heeft.",
  "Which face button is which. Binding one yourself on the Controls page makes it Custom.": "Welke frontknop welke is. Er zelf een toewijzen op de pagina Besturing maakt het Aangepast.",
  "Which graphics card the game runs on. Applies after a restart.": "Op welke videokaart het spel draait. Geldt na een herstart.",
- "A smaller, clearer menu at the bottom right, so more of the game shows. The Compact menu key, or Y on a controller, switches it too.": "Een kleiner, doorzichtiger menu rechtsonder, zodat je meer van de game ziet. De toets voor het compacte menu, of Y op een controller, wisselt het ook.",
  "Which key makes the menu compact, and full again. On a controller, Y does.": "Welke toets het menu compact maakt, en weer volledig. Op een controller doet Y dat.",
  "Which keys open and close this menu. F1 always does; F1 only leaves Insert free for an overlay. With Esc, Esc opens it too, as a PC game's pause menu (open, Esc still goes back a page or closes it).": "Welke toetsen dit menu openen en sluiten. F1 doet het altijd; Alleen F1 laat Insert vrij voor een overlay. Met Esc opent Esc het ook, zoals het pauzemenu van een pc-game (als het open is, gaat Esc nog steeds een pagina terug of sluit het).",
  "Which lines the FPS counter's Dev level shows, and whether the version and hardware show at every level.": "Welke regels het Dev-niveau van de FPS-teller toont, en of versie en hardware op elk niveau verschijnen.",
@@ -649,5 +647,7 @@
  "the game folder": "de spelmap",
  "your home folder": "je thuismap",
  "Controller": "Controller",
- "Cheats": "Cheats"
+ "Cheats": "Cheats",
+ "Which two keys press each of the Switch's buttons, and each control's Toggle.": "Welke twee toetsen elke knop van de Switch indrukken, en de schakelaar van elke besturing.",
+ "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "Welke twee gamepadknoppen elke knop van de Switch indrukken, en de schakelaar van elke besturing."
 }

@@ -528,7 +528,6 @@
  "Test microphone": "Test mikrofonu",
  "Test stopped": "Test zatrzymany",
  "Test vibration": "Testuj wibracje",
- "Testing tools: no-clip flight, a free camera, teleport, Link's age, the inventory, the clock, heart protection and movement speed. Off puts flight, the free camera and heart protection away and Link back to his own speed and damage.": "Narzędzia testowe: lot no-clip, wolna kamera, teleport, wiek Linka, ekwipunek, zegar, ochrona serc i szybkość ruchu. Wył. wyłącza lot, wolną kamerę i ochronę serc oraz przywraca Linkowi jego własną szybkość i obrażenia.",
  "Testing: %d%% -> %d%%": "Testowanie: %d%% -> %d%%",
  "Text size": "Rozmiar tekstu",
  "Text speed": "Szybkość tekstu",
@@ -634,7 +633,6 @@
  "Whether the controller plays the game while another window has the focus.": "Czy kontroler steruje grą, gdy aktywne jest inne okno.",
  "Which face button is which. Binding one yourself on the Controls page makes it Custom.": "Który przycisk akcji jest którym. Własne przypisanie na stronie Sterowanie zmienia to na Własne.",
  "Which graphics card the game runs on. Applies after a restart.": "Na której karcie graficznej działa gra. Obowiązuje po restarcie.",
- "A smaller, clearer menu at the bottom right, so more of the game shows. The Compact menu key, or Y on a controller, switches it too.": "Mniejsze, bardziej przezroczyste menu w prawym dolnym rogu, by widzieć więcej gry. Zmienia je też klawisz menu kompaktowego lub Y na kontrolerze.",
  "Which key makes the menu compact, and full again. On a controller, Y does.": "Który klawisz zmienia menu na kompaktowe i z powrotem na pełne. Na kontrolerze jest to Y.",
  "Which keys open and close this menu. F1 always does; F1 only leaves Insert free for an overlay. With Esc, Esc opens it too, as a PC game's pause menu (open, Esc still goes back a page or closes it).": "Które klawisze otwierają i zamykają to menu. F1 działa zawsze; Tylko F1 zostawia Insert wolny dla nakładki. Z Esc menu otwiera także Esc, jak menu pauzy w grze na PC (gdy menu jest otwarte, Esc nadal cofa o stronę lub je zamyka).",
  "Which lines the FPS counter's Dev level shows, and whether the version and hardware show at every level.": "Które wiersze pokazuje poziom Dev licznika FPS i czy wersja i sprzęt są widoczne na każdym poziomie.",
@@ -656,5 +654,7 @@
  "the game folder": "folderze gry",
  "your home folder": "folderze domowym",
  "Controller": "Kontroler",
- "Cheats": "Kody"
+ "Cheats": "Kody",
+ "Which two keys press each of the Switch's buttons, and each control's Toggle.": "Które dwa klawisze naciskają każdy przycisk Switcha, oraz przełączanie każdego sterowania.",
+ "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "Które dwa przyciski pada naciskają każdy przycisk Switcha, oraz przełączanie każdego sterowania."
 }

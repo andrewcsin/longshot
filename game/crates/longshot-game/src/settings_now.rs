@@ -490,7 +490,7 @@ impl DocOptions {
         // (a new install's Output resolution: the size the host started at, the game's 2560x1440 or the screen's where
         // smaller, kept from now on so the two never part; the start's, not a change for the restart question. Not
         // handheld, nor with a size the run sets; HOS_HANDHELD sets the Handheld profile for a run)
-        let handheld = AT_START.get().is_some_and(|s| s.handheld_profile != 0);
+        let handheld = started_handheld();
         let chosen = self.output_chosen || self.set_by_run("output_res");
         if !chosen && !handheld && caps.boot_output_w > 0 && caps.boot_output_h > 0 {
             let (w, h) = (caps.boot_output_w, caps.boot_output_h);
@@ -946,6 +946,24 @@ static REVISION: AtomicU64 = AtomicU64::new(0);
 #[allow(clippy::vec_box, reason = "each snapshot boxed: its address handed out stays put as the list grows")]
 static RING: Mutex<Vec<Box<LsSettings>>> = Mutex::new(Vec::new());
 static AT_START: OnceLock<LsSettings> = OnceLock::new();
+
+/// Whether the run started with the Handheld profile.
+fn started_handheld() -> bool {
+    // (one start for the whole process: a test that hangs on it has its own)
+    #[cfg(test)]
+    if let Some(handheld) = TEST_HANDHELD.get() {
+        return handheld;
+    }
+    AT_START.get().is_some_and(|s| s.handheld_profile != 0)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The start [`started_handheld`] says on this thread, a test's own: the process's is the first test's that
+    /// changed a setting.
+    static TEST_HANDHELD: core::cell::Cell<Option<bool>> = const { core::cell::Cell::new(None) };
+}
+
 /// Auto (this PC)'s sets this run ([`api::services::host::SettingsAtStart::auto_count`]).
 static AUTO_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The options file's lines as the run started with them (a mod's setting that is no field of the snapshot: Skip title
@@ -1060,7 +1078,7 @@ impl api::services::host::SettingsAtStart for AtStart {
     }
 
     fn preview_held(&self) -> bool {
-        let handheld = AT_START.get().is_some_and(|s| s.handheld_profile != 0);
+        let handheld = started_handheld();
         let env = opened().is_some_and(|d| lock(&d.overrides).contains_key("output_res"));
         handheld || env
     }
@@ -1173,6 +1191,7 @@ mod tests {
     #[test]
     fn a_new_installs_output_resolution_is_the_size_the_run_started_at() {
         let _one = lock(&FAKE_LINK);
+        TEST_HANDHELD.set(Some(false));
         use host_sys::settings_link::{LsCapabilities, fake_set};
         let caps = LsCapabilities {
             vendor: 0x10de,
@@ -1189,6 +1208,11 @@ mod tests {
         let chosen = doc("output_res=1920x1080\n", &[]);
         chosen.take_facts();
         assert!(has_line(&chosen, "output_res=1920x1080"), "a size chosen is kept: {}", chosen.text());
+        TEST_HANDHELD.set(Some(true));
+        let handheld = doc("", &[]);
+        handheld.take_facts();
+        assert!(!has_line(&handheld, "output_res=2560x1440"), "a handheld start's is left: {}", handheld.text());
+        TEST_HANDHELD.set(None);
         fake_set(None, None);
     }
 

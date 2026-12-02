@@ -85,6 +85,7 @@ export function readMenuRows(manifests) {
   return laidOut(declarations(manifests), english => english)
     .filter(line => TAB_NAMES[line.page] && line.kind !== 'binding')
     .map(line => ({ tab: TAB_NAMES[line.page], key: line.key, name: line.label, help: line.help, restart: line.restart === true,
+      link: line.kind === 'link',
       heading: line.kind === 'heading', section: line.section, shown: line.shown !== false && !SHOWN_WITH.has(line.key) }));
 }
 
@@ -108,18 +109,25 @@ export function readGraphicsSettings(page, manifests) {
     if (tab !== 'Graphics') {
       if (tab === 'Debug' || !name) continue;
       if (!otherTabs.has(tab)) otherTabs.set(tab, []);
-      otherTabs.get(tab).push({ name, choices, defaultValue: defaultValue || '—', id: `setting-${slug(tab)}-${slug(name)}` });
+      // (a page's link and a row may share a name (the Controls tab's Keyboard): the link's card its own id)
+      otherTabs.get(tab).push({ name, choices, defaultValue: defaultValue || '—', opens: /^Opens /.test(choices),
+        id: `setting-${slug(tab)}-${slug(name)}` });
       continue;
     }
     if (!name || !choices || !defaultValue) throw new Error('Incomplete graphics setting');
     settings.push({ name, choices, defaultValue });
   }
+  for (const tabSettings of otherTabs.values())
+    for (const setting of tabSettings)
+      if (setting.opens && tabSettings.some(other => other !== setting && other.name === setting.name)) setting.id += '-page';
   if (!settings.length) throw new Error('No Graphics settings in the table');
   if ([...otherTabs.keys()].some(name => !Object.values(TAB_NAMES).includes(name))) throw new Error('The settings table has an unknown tab');
 
   const rows = readMenuRows(manifests);
   const withSource = (setting, tabName) => {
-    const row = rows.find(row => !row.heading && row.tab === tabName && row.name === setting.name);
+    const named = rows.filter(row => !row.heading && row.tab === tabName && row.name === setting.name);
+    // (of a link and a row of one name, the one the table's line is: "Opens ..." a link's)
+    const row = named.length > 1 ? named.find(row => row.link === (setting.opens === true)) : named[0];
     if (!row) throw new Error(`table/menu ${tabName} coverage mismatch at ${setting.name}`);
     // (the table says "after a restart" exactly where the menu's row takes one)
     if (/after a restart/i.test(setting.choices) !== row.restart) throw new Error(`table/menu restart mismatch at ${setting.name}`);
@@ -161,7 +169,10 @@ export function readGraphicsSettings(page, manifests) {
   return [
     ...groups.map(({ section: _section, ...group }) => ({ ...group, tab: 'Graphics', id: `settings-${slug(group.name)}` })),
     ...[...otherTabs].map(([name, tabSettings]) => ({ name, tab: name, id: `settings-${slug(name)}`,
-      settings: tabSettings.map(setting => withSource(setting, name)) })),
+      settings: tabSettings.map(setting => {
+        const { opens: _opens, ...card } = withSource(setting, name);
+        return card;
+      }) })),
   ];
 }
 

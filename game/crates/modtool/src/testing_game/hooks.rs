@@ -777,6 +777,9 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         //  samples. cpuScale is cpu_ref's: the reference work's least thread CPU time now over QUIET_NS, at least 1, so
         //  it only ever loosens a ceiling, by as much as this PC is slower now than the dev PC was quiet)
         "cpuScale" => Ok(json!(super::cpu_ref::scale())),
+        // (an unoptimised build's script engine: its times are not the mod's cost, a ceiling set for the release's
+        //  engine means nothing there)
+        "optimized" => Ok(J::Bool(!cfg!(debug_assertions))),
         "scriptTime" => {
             // (the tested mod's script time each frame, ms, oldest first, and the most of them: the runtime's own count
             //  on the OS's thread CPU clock (Session::script_ns), so a thread switched out is not counted; no scaling)

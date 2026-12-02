@@ -529,7 +529,6 @@
  "Test microphone": "Prova microfono",
  "Test stopped": "Prova arrestata",
  "Test vibration": "Prova la vibrazione",
- "Testing tools: no-clip flight, a free camera, teleport, Link's age, the inventory, the clock, heart protection and movement speed. Off puts flight, the free camera and heart protection away and Link back to his own speed and damage.": "Strumenti di test: volo no-clip, telecamera libera, teletrasporto, età di Link, inventario, orologio, protezione cuori e velocità di movimento. Disattivo toglie volo, telecamera libera e protezione cuori e riporta Link alla sua velocità e ai suoi danni normali.",
  "Testing: %d%% -> %d%%": "Prova in corso: %d%% -> %d%%",
  "Text size": "Dimensione testo",
  "Text speed": "Velocità del testo",
@@ -634,7 +633,6 @@
  "Whether the controller plays the game while another window has the focus.": "Se il controller comanda il gioco mentre un'altra finestra ha il focus.",
  "Which face button is which. Binding one yourself on the Controls page makes it Custom.": "Quale pulsante frontale è quale. Assegnarne uno tu stesso nella pagina Comandi lo rende Personalizzato.",
  "Which graphics card the game runs on. Applies after a restart.": "Su quale scheda video gira il gioco. Si applica dopo un riavvio.",
- "A smaller, clearer menu at the bottom right, so more of the game shows. The Compact menu key, or Y on a controller, switches it too.": "Un menu più piccolo e trasparente in basso a destra, per vedere meglio il gioco. Anche il tasto del menu compatto, o Y su un controller, lo cambia.",
  "Which key makes the menu compact, and full again. On a controller, Y does.": "Quale tasto rende il menu compatto e di nuovo completo. Su un controller, Y.",
  "Which keys open and close this menu. F1 always does; F1 only leaves Insert free for an overlay. With Esc, Esc opens it too, as a PC game's pause menu (open, Esc still goes back a page or closes it).": "Quali tasti aprono e chiudono questo menu. F1 lo fa sempre; Solo F1 lascia Insert libero per un overlay. Con Esc, anche Esc lo apre, come il menu di pausa di un gioco per PC (a menu aperto, Esc torna comunque indietro di una pagina o lo chiude).",
  "Which lines the FPS counter's Dev level shows, and whether the version and hardware show at every level.": "Quali righe mostra il livello Dev del contatore FPS, e se versione e hardware compaiono a ogni livello.",
@@ -656,5 +654,7 @@
  "the game folder": "del gioco",
  "your home folder": "home",
  "Controller": "Controller",
- "Cheats": "Trucchi"
+ "Cheats": "Trucchi",
+ "Which two keys press each of the Switch's buttons, and each control's Toggle.": "Quali due tasti premono ciascun pulsante della Switch, e l'alternanza di ogni comando.",
+ "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "Quali due pulsanti del controller premono ciascun pulsante della Switch, e l'alternanza di ogni comando."
 }

@@ -238,7 +238,6 @@ textWhen = [
   { when = "status.vibration % 16 == 9", text = "Motors: no RenHDrum" },
   { when = "status.vibration % 16 == 10", text = "Motors (Bluetooth)" },
   { when = "status.vibration % 16 == 11", text = "Grips (RenHDrum)" },
-  { when = "status.vibration % 16 == 12", text = "Motors: sandbox" },
   { text = "Motors" },
 ]
 hintWhen = [
@@ -254,7 +253,6 @@ hintWhen = [
   { when = "status.vibration % 16 == 9", text = "Its fine haptics need RenHDrum beside the game (renhdrum.dll, or renhdrum.so on Linux), which is not there: its motors play." },
   { when = "status.vibration % 16 == 10", text = "Its Bluetooth connection can't be written to here, so its motors play; on a USB cable, its voice coils play the game's fine vibration." },
   { when = "status.vibration % 16 == 11", text = "Its grips play the game's fine vibration. Experimental: made from one person's measurements of the controller." },
-  { when = "status.vibration % 16 == 12", text = "The Windows sandbox supports ordinary motor vibration only." },
   { text = "" },
 ]
 type = "button"

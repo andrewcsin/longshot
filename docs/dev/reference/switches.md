@@ -9,9 +9,6 @@ Build switches (read by `longshot-builder`, not the game) are in [the build](bui
 switches are in [profiling](profiling.md). When to add a switch and how to choose its default is in
 [standards](../standards.md#switches).
 
-In confined Windows play, `HOS_HD_RUMBLE` and `HOS_RUMBLE_BACKEND` cannot enable HD rumble or RenHDrum:
-the controller broker supports ordinary motors only. This also excludes wired DualSense fine haptics and trigger motors.
-
 ## How the game gets them
 
 The game reads its switches from its environment alone. The builder, which starts every run of it, finishes that

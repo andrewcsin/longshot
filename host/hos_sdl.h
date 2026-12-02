@@ -142,6 +142,10 @@ int hos_sdl_pad_wireless(void *pad);
 int hos_sdl_pad_rumble_triggers(void *pad, uint16_t left, uint16_t right, uint32_t ms);
 const char *hos_sdl_pad_path(void *pad);
 int hos_sdl_hid_can(void);
+/* (a pad's HID device for vibration's reports: whether it can be written, and a handle to it; with the builder's pads
+   the handle is the pad's own, its reports written by the builder) */
+int hos_sdl_pad_hid_can(void *pad);
+void *hos_sdl_pad_hid_open(void *pad);
 void *hos_sdl_hid_open(const char *path);
 int hos_sdl_hid_write(void *hid, const void *data, int size);   /* the bytes written, -1 on failure */
 void hos_sdl_hid_close(void *hid);

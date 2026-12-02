@@ -62,7 +62,7 @@ def rows():
 def texts():
     """the game's cell and line for Test vibration: one for each VIB_SAY_* the host reports"""
     says = re.findall(r"^\s*(VIB_SAY_\w+)", read("host", "vibration.h"), re.M)
-    check(says[:1] == ["VIB_SAY_NO_PAD"] and len(says) >= 13, "host/vibration.h: VIB_SAY_* not as this check reads them")
+    check(says[:1] == ["VIB_SAY_NO_PAD"] and len(says) >= 12, "host/vibration.h: VIB_SAY_* not as this check reads them")
     test = setting("test_vibration")
     for field in ("textWhen", "hintWhen"):
         rules = test.get(field, [])

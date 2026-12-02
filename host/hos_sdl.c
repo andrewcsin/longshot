@@ -751,24 +751,30 @@ int hos_sdl_pad_audio_endpoint(void *pad) {
     static const PROPERTYKEY label = {{0xa45c254e,0xdf1c,0x4efd,{0x80,0x20,0x67,0xd1,0x46,0xa8,0x50,0xe0}},14};
     static const GUID clsid = {0xbcde0395,0xe52f,0x467c,{0x8e,0x3d,0xc4,0x57,0x92,0x91,0x69,0x2e}};
     static const GUID iid = {0xa95664d2,0x9614,0x4f35,{0xa7,0x46,0xde,0x8d,0xb6,0x36,0x17,0xe6}};
-    const char *path = hos_sdl_pad_path(pad);
-    WCHAR wide[1024];
-    if (!*path || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, 1024)) return -1;
-    HDEVINFO set = SetupDiCreateDeviceInfoList(NULL, NULL);
-    if (set == INVALID_HANDLE_VALUE) return -1;
-    SP_DEVICE_INTERFACE_DATA iface = {.cbSize = sizeof iface};
-    SP_DEVINFO_DATA dev = {.cbSize = sizeof dev};
     GUID pad_container;
     static const GUID no_container = {0};
-    DEVPROPTYPE type = 0;
-    union { SP_DEVICE_INTERFACE_DETAIL_DATA_W d; WCHAR room[2048]; } detail;
-    detail.d.cbSize = sizeof detail.d;
-    int ok = SetupDiOpenDeviceInterfaceW(set, wide, 0, &iface) &&
-             SetupDiGetDeviceInterfaceDetailW(set, &iface, &detail.d, sizeof detail, NULL, &dev) &&
-             SetupDiGetDevicePropertyW(set, &dev, &container, &type, (BYTE *)&pad_container, sizeof pad_container, NULL, 0) &&
-             type == DEVPROP_TYPE_GUID && memcmp(&pad_container, &no_container, sizeof pad_container);
-    SetupDiDestroyDeviceInfoList(set);
-    if (!ok) return -1;
+    if (game_builder_pads_remote()) {   /* (the builder looks the pad's container up: no path is handed out) */
+        if (!pad || !game_builder_pad_container(pad, (uint8_t *)&pad_container) ||
+            !memcmp(&pad_container, &no_container, sizeof pad_container))
+            return -1;
+    } else {
+        const char *path = hos_sdl_pad_path(pad);
+        WCHAR wide[1024];
+        if (!*path || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, 1024)) return -1;
+        HDEVINFO set = SetupDiCreateDeviceInfoList(NULL, NULL);
+        if (set == INVALID_HANDLE_VALUE) return -1;
+        SP_DEVICE_INTERFACE_DATA iface = {.cbSize = sizeof iface};
+        SP_DEVINFO_DATA dev = {.cbSize = sizeof dev};
+        DEVPROPTYPE type = 0;
+        union { SP_DEVICE_INTERFACE_DETAIL_DATA_W d; WCHAR room[2048]; } detail;
+        detail.d.cbSize = sizeof detail.d;
+        int ok = SetupDiOpenDeviceInterfaceW(set, wide, 0, &iface) &&
+                 SetupDiGetDeviceInterfaceDetailW(set, &iface, &detail.d, sizeof detail, NULL, &dev) &&
+                 SetupDiGetDevicePropertyW(set, &dev, &container, &type, (BYTE *)&pad_container, sizeof pad_container, NULL, 0) &&
+                 type == DEVPROP_TYPE_GUID && memcmp(&pad_container, &no_container, sizeof pad_container);
+        SetupDiDestroyDeviceInfoList(set);
+        if (!ok) return -1;
+    }
     HRESULT com = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     IMMDeviceEnumerator *e = NULL;
     IMMDeviceCollection *list = NULL;
@@ -1262,9 +1268,11 @@ int hos_sdl_pad_virtual(int32_t id, int open_index) {
     if (version == 3) return CALL(_Bool (*)(uint32_t), JoystickVirtual)((uint32_t)id);
     return CALL(int (*)(int), JoystickVirtual)(open_index) != 0;
 }
-int hos_sdl_pad_has_effect(void) { PAD_REMOTE(0); return f.PadEffect != NULL; }
+/* (the builder's pads: its SDL3 has the effect call, and checks each effect against the pad's kind,
+   build_core::pads Out) */
+int hos_sdl_pad_has_effect(void) { PAD_REMOTE(1); return f.PadEffect != NULL; }
 int hos_sdl_pad_effect(void *pad, const void *data, int size) {
-    PAD_REMOTE(0);
+    PAD_REMOTE(game_builder_pad_effect(pad, data, size));
     if (!f.PadEffect) return 0;
     if (version == 3) return CALL(_Bool (*)(void *, const void *, int), PadEffect)(pad, data, size);
     return CALL(int (*)(void *, const void *, int), PadEffect)(pad, data, size) == 0;
@@ -1311,13 +1319,15 @@ int hos_sdl_pad_wireless(void *pad) {
 }
 /* an Xbox One or Series pad's trigger motors; 1 when sent */
 int hos_sdl_pad_rumble_triggers(void *pad, uint16_t left, uint16_t right, uint32_t ms) {
-    PAD_REMOTE(0);
+    PAD_REMOTE(game_builder_pad_rumble_triggers(pad, left, right, ms));
     if (!f.PadTriggers) return 0;
     if (version == 3) return CALL(_Bool (*)(void *, uint16_t, uint16_t, uint32_t), PadTriggers)(pad, left, right, ms);
     return CALL(int (*)(void *, uint16_t, uint16_t, uint32_t), PadTriggers)(pad, left, right, ms) == 0;
 }
-/* a pad's device path ("" when the SDL cannot say), and a second handle on it, written beside SDL's own (a DualSense's
-   Bluetooth haptics, report 0x32). hos_sdl_hid_write: the bytes written, -1 on failure */
+/* a pad's device path ("" when the SDL cannot say, and with the builder's pads, which never hand one out), and a second
+   handle on it, written beside SDL's own (a DualSense's Bluetooth haptics, report 0x32). hos_sdl_hid_write: the bytes
+   written, -1 on failure. With the builder's pads the handle is the pad's own: the builder opens the device and writes
+   each report the pad's kind takes (game_builder_pad_hid_write) */
 const char *hos_sdl_pad_path(void *pad) {
     PAD_REMOTE("");
     /* (looked up here, on first use, not with the rest at load: the connection diagnostics read no path or serial
@@ -1333,15 +1343,19 @@ const char *hos_sdl_pad_path(void *pad) {
     return p ? p : "";
 }
 int hos_sdl_hid_can(void) { return f.HidOpenPath && f.HidWrite && f.HidClose; }
+int hos_sdl_pad_hid_can(void *pad) { PAD_REMOTE(pad != NULL); return hos_sdl_hid_can() && *hos_sdl_pad_path(pad); }
+void *hos_sdl_pad_hid_open(void *pad) { PAD_REMOTE(pad); return hos_sdl_hid_open(hos_sdl_pad_path(pad)); }
 void *hos_sdl_hid_open(const char *path) {
     if (!hos_sdl_hid_can() || !path || !*path) return NULL;
     if (version == 3) return CALL(void *(*)(const char *), HidOpenPath)(path);
     return CALL(void *(*)(const char *, int), HidOpenPath)(path, 0);   /* (SDL2's: not exclusive) */
 }
 int hos_sdl_hid_write(void *hid, const void *data, int size) {
+    PAD_REMOTE(hid ? game_builder_pad_hid_write(hid, data, size) : -1);
     return hid && f.HidWrite ? CALL(int (*)(void *, const unsigned char *, size_t), HidWrite)(hid, data, (size_t)size) : -1;
 }
 void hos_sdl_hid_close(void *hid) {
+    PAD_REMOTE_VOID(if (hid) game_builder_pad_hid_close(hid));
     if (hid && f.HidClose) CALL(int (*)(void *), HidClose)(hid);
 }
 /* (longshot) Headphones in a DualSense's jack (host/pad_speaker.c, once a second): 1 in, 0 out, -1 when it cannot be read
@@ -1357,7 +1371,7 @@ static void pad_headphones_forget(void *pad) {   /* (the pad closed: its handle 
     hp_dev = NULL, hp_pad = NULL, hp_failed = 0, hp_last = -2;
 }
 int hos_sdl_pad_headphones(void *pad) {
-    PAD_REMOTE(-1);
+    PAD_REMOTE(pad ? game_builder_pad_headphones(pad) : -1);   /* (the builder reads the jack: build_core::pads) */
     if (!f.HidReadTimeout || !f.HidOpenPath || !f.HidClose || !pad) return -1;
     if (pad != hp_pad) {
         if (hp_dev) hos_sdl_hid_close(hp_dev);

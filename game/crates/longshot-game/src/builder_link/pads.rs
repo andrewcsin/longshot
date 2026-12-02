@@ -11,16 +11,24 @@
 //! ([`STATE_BYTES`]): `u32 id, buttons`, six `i32` axes, `u32 type, vendor, product`, `i32 wireless`, the Steam
 //! handle's two `u32`, `u32 sensors, valid, enabled, virtual`, six `f32` (accelerometer, gyroscope), a 128-byte
 //! NUL-ended name; then the Deck's ([`DECK_BYTES`]): `u32` 1 when they were read, their six `f32` (build_core::deck_imu
-//! reads the Deck's controller in the builder, so the game opens no hidraw node). No paths, device handles, raw
-//! reports, keyboard or mouse input cross it.
+//! reads the Deck's controller in the builder, so the game opens no hidraw node).
 //!
-//! Snapshots, handles and commands belong to pad_sdl.c's one poll thread (the lock below is never contended); the
-//! haptics worker cannot touch them: raw effects are not served. Nothing here allocates: the snapshot and the
-//! connection's buffers are the client's own. A lost connection gives neutral input and a reconnect at most once a
-//! second.
+//! A pad's other outputs are messages of their own ([`PAD_OUT`], build_core::pads `Out`), sent at once and answered
+//! at once: `u32 version` (1), the pad's id, the op, three `u32` arguments, then at most [`OUT_DATA_MAX`] bytes. SDL's
+//! effect call (a Switch pad's HD rumble packet, a DualSense's effects block), an Xbox pad's trigger motors, a
+//! DualSense's Bluetooth haptics reports and a Steam Controller (2026)'s grip reports (the builder writes them on its
+//! own handle, off its connection's thread: the reply comes before the write), a DualSense's headphone jack and its
+//! device container. The builder checks each against the pad's kind. No paths, device handles, report reads, keyboard
+//! or mouse input cross it.
+//!
+//! Snapshots, handles and commands belong to pad_sdl.c's one poll thread; the vibration's writer threads
+//! (host/rumble_renhdrum.c) send outputs too, one message under the lock at a time. Nothing here allocates: the
+//! snapshot and the connection's buffers are the client's own. A lost connection gives neutral input and a reconnect
+//! after a second, then two, four, up to thirty while it keeps failing.
 
 use super::slots::{
-    self, Conn, GAME_BUILDER_E_BUSY, GAME_BUILDER_E_FAILED, GAME_BUILDER_OK, GAME_BUILDER_PADS_SLOT, PADS, SWITCH2,
+    self, Conn, GAME_BUILDER_E_BUSY, GAME_BUILDER_E_FAILED, GAME_BUILDER_OK, GAME_BUILDER_PADS_SLOT, PAD_OUT, PADS,
+    SWITCH2,
 };
 use core::ffi::{c_char, c_int, c_void};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -39,6 +47,27 @@ pub const VERSION: u32 = 2;
 pub const DECK_BYTES: usize = 28;
 /// The name's bytes, its NUL included.
 pub const NAME_BYTES: usize = 128;
+/// A pad output's header (build_core::pads `OUT_HEADER`).
+pub const OUT_HEADER: usize = 24;
+/// The pad output's version.
+pub const OUT_VERSION: u32 = 1;
+/// The most bytes of a pad output's data.
+pub const OUT_DATA_MAX: usize = 398;
+/// A pad output's ops (build_core::pads `op`).
+pub mod op {
+    /// SDL's effect call.
+    pub const EFFECT: u32 = 1;
+    /// An Xbox pad's trigger motors.
+    pub const TRIGGERS: u32 = 2;
+    /// One output report to the pad's HID device.
+    pub const HID_WRITE: u32 = 3;
+    /// The pad's HID handle closed.
+    pub const HID_CLOSE: u32 = 4;
+    /// A DualSense's headphone jack.
+    pub const HEADPHONES: u32 = 5;
+    /// A DualSense's device container.
+    pub const CONTAINER: u32 = 6;
+}
 
 /// One pad's state (the wire's).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -228,6 +257,9 @@ pub trait Exchange {
     /// `req` sent and the snapshot it answered read into `out`: `false` when there was none (no connection, no
     /// answer, or one that broke the rules).
     fn exchange(&mut self, req: &Request, out: &mut Snapshot) -> bool;
+    /// One pad output's bytes sent: its result, and its data in `back` (their count, at most `back`'s); `None` when
+    /// there was no answer.
+    fn out(&mut self, payload: &[u8], back: &mut [u8]) -> Option<(i32, usize)>;
 }
 
 /// The game's side of the pads: pad_remote.c's, the C client that came before.
@@ -379,6 +411,21 @@ impl<X: Exchange> Client<X> {
         true
     }
 
+    /// One output to the pad in `slot` (build_core::pads `Out`), sent now: its result and its data's count in `back`.
+    /// `None` with no pad there, data past [`OUT_DATA_MAX`], or no answer.
+    pub fn out(&mut self, slot: usize, op: u32, args: [u32; 3], data: &[u8], back: &mut [u8]) -> Option<(i32, usize)> {
+        let id = self.pad(slot).map(|h| h.id).filter(|&id| id != 0)?;
+        if data.len() > OUT_DATA_MAX {
+            return None;
+        }
+        let mut msg = [0u8; OUT_HEADER + OUT_DATA_MAX];
+        for (k, v) in [OUT_VERSION, id, op, args[0], args[1], args[2]].into_iter().enumerate() {
+            msg[k * 4..k * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        msg[OUT_HEADER..OUT_HEADER + data.len()].copy_from_slice(data);
+        self.x.out(&msg[..OUT_HEADER + data.len()], back)
+    }
+
     /// The motors of the pad in `slot` set for `ms` (at most 1000), sent with the next poll.
     pub fn rumble(&mut self, slot: usize, low: u16, high: u16, ms: u32) {
         let Some(id) = self.pad(slot).map(|h| h.id).filter(|&id| id != 0) else { return };
@@ -395,25 +442,86 @@ pub struct Builder {
     conn: Conn,
     retry: Option<Instant>,
     warned: bool,
+    /// How many times in a row the connection has failed (its next try waits longer each time).
+    fails: u32,
+}
+
+/// What a greeting on the pads' connection found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Greeting {
+    /// The builder serves the pads.
+    Served,
+    /// It answered, and serves none (no SDL3 of its own): the game reads its own.
+    NotServed,
+    /// No pads slot: no builder gave one.
+    NoSlot,
+    /// The slot was there, but the greeting got no answer (a builder busy for three seconds): its end closed, a new
+    /// one asked of the builder at the next try.
+    NoAnswer,
+}
+
+impl Greeting {
+    /// Whether the pads are the builder's (game_builder_pads_remote). A builder that gave the slot serves the pads on
+    /// every start it makes, unless it says it has no SDL3, which it says at once: a greeting that got no answer
+    /// still makes them the builder's, so the game's own SDL never opens a pad the builder may hold, and the
+    /// connection is made again (a new end from the builder) as for any lost one.
+    #[must_use]
+    pub fn remote(self) -> bool {
+        matches!(self, Greeting::Served | Greeting::NoAnswer)
+    }
+}
+
+/// How long after `fails` failures in a row the connection is tried again: a second, then twice as long each time,
+/// thirty at most (the builder hands out a new end each time, a bounded number a run).
+#[must_use]
+pub fn backoff(fails: u32) -> Duration {
+    Duration::from_secs((1u64 << fails.saturating_sub(1).min(5)).min(30))
 }
 
 impl Builder {
     const fn new() -> Self {
-        Self { conn: Conn::new(), retry: None, warned: false }
+        Self { conn: Conn::new(), retry: None, warned: false, fails: 0 }
     }
 
-    /// The connection made and greeted: whether it is. Its greeting must say the builder serves the pads.
-    fn connect(&mut self) -> bool {
+    /// The connection made and greeted: what the greeting found.
+    fn greet(&mut self) -> Greeting {
         if self.conn.is_open() {
-            return true;
+            return Greeting::Served;
         }
-        let Some(raw) = slots::slot_end(GAME_BUILDER_PADS_SLOT) else { return false };
+        let Some(raw) = slots::slot_end(GAME_BUILDER_PADS_SLOT) else { return Greeting::NoSlot };
         self.conn.adopt(raw);
-        let served = self.conn.hello(true, 3000).is_some_and(|caps| caps & 1 << PADS != 0);
-        if !served {
+        let g = match self.conn.hello(true, 3000) {
+            Some(caps) if caps & 1 << PADS != 0 => Greeting::Served,
+            Some(_) => Greeting::NotServed,
+            None => Greeting::NoAnswer,
+        };
+        if g != Greeting::Served {
             self.conn.close();
         }
-        served
+        g
+    }
+
+    /// The connection made and greeted: whether the builder serves the pads on it.
+    fn connect(&mut self) -> bool {
+        self.greet() == Greeting::Served
+    }
+
+    /// Whether the connection waits before its next try.
+    fn waiting(&self) -> bool {
+        self.retry.is_some_and(|t| Instant::now() < t)
+    }
+
+    /// The connection lost or not made: closed, and tried again after [`backoff`].
+    fn failed(&mut self) {
+        self.conn.close();
+        self.fails = self.fails.saturating_add(1);
+        self.retry = Some(Instant::now() + backoff(self.fails));
+    }
+
+    /// The connection worked.
+    fn worked(&mut self) {
+        self.fails = 0;
+        self.retry = None;
     }
 }
 
@@ -423,11 +531,11 @@ impl Builder {
     /// asked), -3 the answer still worked out (or the last command), -1 refused, or the connection lost (then not
     /// made again for a second).
     fn switch2(&mut self, payload: &[u8], into: &mut [u8]) -> i32 {
-        if self.retry.is_some_and(|t| Instant::now() < t) {
+        if self.waiting() {
             return -1;
         }
         if !self.connect() {
-            self.retry = Some(Instant::now() + Duration::from_secs(1));
+            self.failed();
             return -1;
         }
         let Some(to) = self.conn.payload_mut().get_mut(..payload.len()) else { return -1 };
@@ -446,8 +554,7 @@ impl Builder {
             Some((r, d)) if r == GAME_BUILDER_E_FAILED && matches!(d.first(), Some(1 | 3)) => -2,
             Some(_) => -1,
             None => {
-                self.conn.close();
-                self.retry = Some(Instant::now() + Duration::from_secs(1));
+                self.failed();
                 -1
             }
         }
@@ -481,8 +588,32 @@ fn switch2_command(mut ask: impl FnMut(&[u8], &mut [u8]) -> i32, cmd: &[u8], int
 }
 
 impl Exchange for Builder {
+    fn out(&mut self, payload: &[u8], back: &mut [u8]) -> Option<(i32, usize)> {
+        if self.waiting() {
+            return None;
+        }
+        if !self.connect() {
+            self.failed();
+            return None;
+        }
+        self.conn.payload_mut().get_mut(..payload.len())?.copy_from_slice(payload);
+        #[cfg(windows)]
+        let reply = self.conn.transact(PAD_OUT, payload.len());
+        #[cfg(not(windows))]
+        let reply = self.conn.ask(PAD_OUT, payload.len(), 3000);
+        let Some((r, d)) = reply else {
+            // (made again after the backoff, as the poll's: the vibration's writers send many a second, and the
+            // builder hands out a bounded number of new ends a run)
+            self.failed();
+            return None;
+        };
+        let n = d.len().min(back.len());
+        back[..n].copy_from_slice(&d[..n]);
+        Some((r, n))
+    }
+
     fn exchange(&mut self, req: &Request, out: &mut Snapshot) -> bool {
-        if self.retry.is_some_and(|t| Instant::now() < t) {
+        if self.waiting() {
             return false;
         }
         // (opening Bluetooth devices can take several 100 ms exchanges, and the builder's device scan as long: a new
@@ -500,8 +631,7 @@ impl Exchange for Builder {
             reply.is_some_and(|(r, d)| r == GAME_BUILDER_OK && out.read(d))
         };
         if !ok {
-            self.conn.close();
-            self.retry = Some(Instant::now() + Duration::from_secs(1));
+            self.failed();
             if !self.warned {
                 host_sys::log::info("hid: the builder's controller request failed; retrying");
                 self.warned = true;
@@ -512,7 +642,7 @@ impl Exchange for Builder {
             host_sys::log::info("hid: the builder's controllers recovered");
             self.warned = false;
         }
-        self.retry = None;
+        self.worked();
         true
     }
 }
@@ -529,16 +659,22 @@ fn slot_of(pad: *mut c_void) -> Option<usize> {
 }
 
 /// game/game.h `game_builder_pads_remote`: whether the pads are the builder's: its pads slot is there and the
-/// connection's greeting says the builder serves them, confined or not (the builder gives every start it makes the
-/// slot, build_core::sandbox_linux pads_slot, sandbox_windows pipes_unconfined). Then the game's own SDL opens no
-/// controller, so none is read twice. Decided at the first ask and kept. Any thread.
+/// builder does not say it serves none, confined or not (the builder gives every start it makes the slot,
+/// build_core::sandbox_linux pads_slot, sandbox_windows pipes_unconfined). Then the game's own SDL opens no
+/// controller, so none is read twice. A greeting that got no answer does not make them the game's: the connection is
+/// made again with a new end, after [`backoff`] ([`Greeting::remote`]). Decided at the first ask and kept. Any thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_builder_pads_remote() -> c_int {
     static REMOTE: AtomicU8 = AtomicU8::new(0); // (0 not decided, 1 no, 2 yes)
     let mut s = REMOTE.load(Ordering::Acquire);
     if s == 0 {
-        let serves = client().x.connect();
-        s = if serves { 2 } else { 1 };
+        let mut c = client();
+        let g = c.x.greet();
+        if g == Greeting::NoAnswer {
+            c.x.failed();
+            host_sys::log::info("hid: the builder's controllers did not answer; retrying");
+        }
+        s = if g.remote() { 2 } else { 1 };
         REMOTE.store(s, Ordering::Release);
     }
     c_int::from(s == 2)
@@ -673,6 +809,99 @@ pub extern "C" fn game_builder_pad_rumble(pad: *mut c_void, low: u16, high: u16,
     }
 }
 
+/// One output to the pad behind `pad`: its result and the reply's data in `back` (`None` with no answer).
+fn pad_out(pad: *mut c_void, op: u32, args: [u32; 3], data: &[u8], back: &mut [u8]) -> Option<(i32, usize)> {
+    client().out(slot_of(pad)?, op, args, data, back)
+}
+
+/// `size` bytes at `data` (an empty slice for a null or a size past [`OUT_DATA_MAX`]: refused there).
+///
+/// # Safety
+/// `data` holds `size` bytes, or is null.
+unsafe fn bytes<'a>(data: *const c_void, size: c_int) -> Option<&'a [u8]> {
+    let n = usize::try_from(size).ok().filter(|&n| n > 0 && n <= OUT_DATA_MAX)?;
+    if data.is_null() {
+        return None;
+    }
+    // SAFETY: the caller's contract.
+    Some(unsafe { core::slice::from_raw_parts(data.cast::<u8>(), n) })
+}
+
+/// game/game.h `game_builder_pad_effect`: SDL's effect call on the builder's side (a Switch pad's HD rumble packet, a
+/// DualSense's effects block): 1 when its driver took it, 0 when refused (or not that kind of pad), or no answer.
+///
+/// # Safety
+/// `data` holds `size` bytes, or is null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_builder_pad_effect(pad: *mut c_void, data: *const c_void, size: c_int) -> c_int {
+    // SAFETY: the caller's contract.
+    let Some(d) = (unsafe { bytes(data, size) }) else { return 0 };
+    c_int::from(pad_out(pad, op::EFFECT, [0; 3], d, &mut []).is_some_and(|(r, _)| r == GAME_BUILDER_OK))
+}
+
+/// game/game.h `game_builder_pad_rumble_triggers`: an Xbox One or Series pad's trigger motors for `ms` (at most
+/// 1000): 1 when sent.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_builder_pad_rumble_triggers(pad: *mut c_void, left: u16, right: u16, ms: u32) -> c_int {
+    let args = [u32::from(left), u32::from(right), ms.min(1000)];
+    c_int::from(pad_out(pad, op::TRIGGERS, args, &[], &mut []).is_some_and(|(r, _)| r == GAME_BUILDER_OK))
+}
+
+/// game/game.h `game_builder_pad_hid_write`: one output report to the pad's HID device, written by the builder off
+/// its connection's thread: `size` when queued and the pad's writes before it went through, -1 when one of them
+/// failed (a failure is heard of one write late), the queue was full, or the report is not one the pad takes.
+///
+/// # Safety
+/// `data` holds `size` bytes, or is null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_builder_pad_hid_write(pad: *mut c_void, data: *const c_void, size: c_int) -> c_int {
+    // SAFETY: the caller's contract.
+    let Some(d) = (unsafe { bytes(data, size) }) else { return -1 };
+    let mut back = [0u8; 4];
+    match pad_out(pad, op::HID_WRITE, [0; 3], d, &mut back) {
+        Some((r, 4)) if r == GAME_BUILDER_OK && u32::from_le_bytes(back) == 0 => size,
+        _ => -1,
+    }
+}
+
+/// game/game.h `game_builder_pad_hid_close`: the builder's HID handle to the pad closed, after the writes before.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_builder_pad_hid_close(pad: *mut c_void) {
+    let _ = pad_out(pad, op::HID_CLOSE, [0; 3], &[], &mut []);
+}
+
+/// game/game.h `game_builder_pad_headphones`: a DualSense's headphone jack, read by the builder: 1 in, 0 out, -1 not
+/// known.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_builder_pad_headphones(pad: *mut c_void) -> c_int {
+    let mut back = [0u8; 4];
+    match pad_out(pad, op::HEADPHONES, [0; 3], &[], &mut back) {
+        Some((r, 4)) if r == GAME_BUILDER_OK => i32::from_le_bytes(back).clamp(-1, 1),
+        _ => -1,
+    }
+}
+
+/// game/game.h `game_builder_pad_container`: a DualSense's device container (Windows), to find its sound card: 1 with
+/// its 16 bytes in `out`, else 0.
+///
+/// # Safety
+/// `out` has room for 16 bytes, or is null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_builder_pad_container(pad: *mut c_void, out: *mut u8) -> c_int {
+    if out.is_null() {
+        return 0;
+    }
+    let mut back = [0u8; 16];
+    match pad_out(pad, op::CONTAINER, [0; 3], &[], &mut back) {
+        Some((r, 16)) if r == GAME_BUILDER_OK => {
+            // SAFETY: the caller's contract: room for 16 bytes.
+            unsafe { core::ptr::copy_nonoverlapping(back.as_ptr(), out, 16) };
+            1
+        }
+        _ => 0,
+    }
+}
+
 /// One field of the pad behind a handle (`f` of [`Pad::NONE`] for none).
 fn field<T>(pad: *mut c_void, f: impl FnOnce(&Pad) -> T) -> T {
     match slot_of(pad) {
@@ -765,9 +994,21 @@ mod tests {
         enable_fails: bool,
         motors: usize,
         asked: Request,
+        /// The outputs sent, and the result and data to answer them with.
+        outs: Vec<Vec<u8>>,
+        answer: (i32, Vec<u8>),
     }
 
     impl Exchange for Script {
+        fn out(&mut self, payload: &[u8], back: &mut [u8]) -> Option<(i32, usize)> {
+            self.outs.push(payload.to_vec());
+            if self.down {
+                return None;
+            }
+            let n = self.answer.1.len().min(back.len());
+            back[..n].copy_from_slice(&self.answer.1[..n]);
+            Some((self.answer.0, n))
+        }
         fn exchange(&mut self, req: &Request, out: &mut Snapshot) -> bool {
             self.asked = *req;
             assert_eq!(req.version, VERSION);
@@ -982,6 +1223,46 @@ mod tests {
         assert!(c.x.asked.pads.iter().all(|p| p.flags == 0));
     }
 
+    /// A pad's output: its pad's id, op, arguments and bytes in build_core::pads' form, sent at once; the answer's
+    /// data back; no pad, too much data or no answer, none.
+    #[test]
+    fn a_pad_output_is_sent_in_the_builder_s_form() {
+        let mut c = Client::new(Script { shown: Some(pads_of(2)), answer: (0, vec![1, 0, 0, 0]), ..Script::default() });
+        c.update();
+        let b = c.open(2).unwrap();
+        let mut back = [0u8; 16];
+        assert_eq!(c.out(b, op::TRIGGERS, [1000, 2000, 200], &[], &mut back), Some((0, 4)));
+        assert_eq!(back[..4], [1, 0, 0, 0]);
+        let sent = &c.x.outs[0];
+        let u = |i: usize| u32::from_le_bytes(sent[i..i + 4].try_into().unwrap());
+        assert_eq!((sent.len(), u(0), u(4), u(8)), (OUT_HEADER, OUT_VERSION, 2, op::TRIGGERS));
+        assert_eq!((u(12), u(16), u(20)), (1000, 2000, 200));
+        let report = [0x36u8; OUT_DATA_MAX];
+        assert!(c.out(b, op::HID_WRITE, [0; 3], &report, &mut back).is_some());
+        assert_eq!(c.x.outs[1][OUT_HEADER..], report);
+        assert_eq!(c.out(b, op::HID_WRITE, [0; 3], &[0; OUT_DATA_MAX + 1], &mut back), None, "too much");
+        assert_eq!(c.out(7, op::HEADPHONES, [0; 3], &[], &mut back), None, "no pad there");
+        assert_eq!(c.x.outs.len(), 2, "neither sent");
+        c.x.down = true;
+        assert_eq!(c.out(b, op::HEADPHONES, [0; 3], &[], &mut back), None, "no answer");
+    }
+
+    /// Q8: a greeting that got no answer does not hand the pads to the game's own SDL, and the connection is tried
+    /// again later and later, not once a second for the whole run nor never.
+    #[test]
+    fn a_greeting_without_an_answer_keeps_the_pads_the_builder_s_and_backs_off() {
+        assert!(Greeting::Served.remote() && Greeting::NoAnswer.remote());
+        assert!(!Greeting::NotServed.remote() && !Greeting::NoSlot.remote());
+        let waits: Vec<u64> = (1..=8).map(|n| backoff(n).as_secs()).collect();
+        assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30, 30]);
+        let mut x = Builder::new();
+        x.failed();
+        x.failed();
+        assert!(x.waiting() && x.retry.unwrap() > Instant::now() + Duration::from_millis(1500), "two seconds");
+        x.worked();
+        assert!(!x.waiting() && x.fails == 0);
+    }
+
     #[test]
     #[allow(clippy::manual_dangling_ptr)]
     fn a_handle_is_its_slot_and_a_bad_one_is_none() {
@@ -996,7 +1277,7 @@ mod tests {
     #[test]
     fn the_connection_takes_a_whole_snapshot_and_drops_on_one_too_long() {
         let (conn, b) = super::super::slots::tests::pair();
-        let mut x = Builder { conn, retry: None, warned: false };
+        let mut x = Builder { conn, retry: None, warned: false, fails: 0 };
         let full = pads_of(8);
         let server = std::thread::spawn(move || {
             let mut buf = vec![0u8; super::super::frame::RECV_CAP];
@@ -1024,7 +1305,7 @@ mod tests {
         use super::super::slots::SWITCH2;
         // (the connection already greeted: an open one is taken as it is)
         let (conn, b) = super::super::slots::tests::pair();
-        let mut x = Builder { conn, retry: None, warned: false };
+        let mut x = Builder { conn, retry: None, warned: false, fails: 0 };
         let cmd = [0x01u8, 0x91, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00];
         let server = std::thread::spawn(move || {
             let mut buf = vec![0u8; super::super::frame::RECV_CAP];

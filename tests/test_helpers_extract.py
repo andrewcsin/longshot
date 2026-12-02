@@ -35,7 +35,7 @@ class InsideFilter(unittest.TestCase):
             out = Path(d, "out")
             with tarfile.open(Path(d, "a.tar")) as t:
                 t.extractall(out, filter=helpers.inside_filter)
-            return sorted(str(p.relative_to(out)) for p in out.rglob("*"))
+            return sorted(p.relative_to(out).as_posix() for p in out.rglob("*"))
 
     def test_a_relative_link_in_a_subfolder_is_kept(self):
         got = self.unpack([("m/generic/include/h.h", None), ("m/arch/include", "../generic/include")])
@@ -45,6 +45,29 @@ class InsideFilter(unittest.TestCase):
         for members in ([("m/a", "../../x")], [("m/a", "/etc/passwd")], [("../x", None)], [("/abs", None)]):
             with self.subTest(members=members), self.assertRaises(tarfile.FilterError):
                 self.unpack(members)
+
+    def test_no_name_as_windows_reads_it_leads_outside(self):
+        for name in (r"m\..\..\x", r"\abs", "C:x", r"C:\x", "m/C:x", "m/a:stream"):
+            with self.subTest(name=name), self.assertRaises(tarfile.FilterError):
+                helpers.inside_filter(tarfile.TarInfo(name), str(ROOT / "out"))
+            link = tarfile.TarInfo("m/l")
+            link.type, link.linkname = tarfile.SYMTYPE, name
+            with self.subTest(link=name), self.assertRaises(tarfile.FilterError):
+                helpers.inside_filter(link, str(ROOT / "out"))
+
+    def test_a_link_s_target_is_from_where_the_link_lands(self):
+        # (m/l/l2 lands beside m/l, the folder m/l leads to: ../../x is outside from there)
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d, "out")
+            (out / "m").mkdir(parents=True)
+            try:
+                (out / "m/l").symlink_to(".", target_is_directory=True)
+            except OSError:
+                self.skipTest("links need a privilege on this Windows")
+            link = tarfile.TarInfo("m/l/l2")
+            link.type, link.linkname = tarfile.SYMTYPE, "../../x"
+            with self.assertRaises(tarfile.FilterError):
+                helpers.inside_filter(link, str(out))
 
     def test_extract_unpacks_it(self):
         with tempfile.TemporaryDirectory() as d:

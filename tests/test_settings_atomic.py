@@ -17,8 +17,10 @@ Windows), and looks at the folder:
 - in place: a settings file that is a link, or sits in a folder nobody can make a file in (the file itself still writable), is
   written where it is, as before: the link stays a link, the setting is saved.
 - control: the old ways (fopen "w", a copy made at the final name) torn at some kill steps, so the checks can see a tear.
-- the sources: the writers of language.txt, mouse_sens.txt and saves-moved.txt, the options' one-time copy and the
-  saves' move go through the helper and not through fopen "w" or CopyFileA, and the start removes the stand-ins
+- the sources: the writers of language.txt, mouse_sens.txt, saves-moved.txt and mods.json, the options' one-time copy
+  and the saves' move go through the helper and not through fopen "w" or CopyFileA, the Insert menu's save of the
+  settings puts its .new on the disk before it moves it over them, through the helper's move, and the start removes
+  the stand-ins
   (tests/test_options_path.py kills the options' copy at each of its steps and runs the start's clean-up).
 
     python -I -B tests/test_settings_atomic.py [--cc gcc]
@@ -239,7 +241,16 @@ def sources():
         "host/hos_main.c": ("static int copy_tree(const char *from, const char *to) {", "hos_atomic_copy_file("),
         # (a leftover language.txt's language into the settings, whole: host/options_path.c)
         "host/options_path.c": ("void hos_language_move(void) {", "hos_atomic_write("),
+        # (the mods' order and switches, mods.json: game/mods.c)
+        "game/mods.c": ("static int write_file(const char *path, const char *text, size_t len) {", "hos_atomic_write("),
     }
+    # (the settings the Insert menu saves at every change: their .new on the disk before it replaces them, and the move
+    # through the helper's, tried again while another program holds the file, and the folder flushed on POSIX)
+    save = body(text("gpu/vk/vk_menu.cpp"), "void save() {")
+    need("fsync(fileno(f))" in save and "_commit(_fileno(f))" in save,
+         "gpu/vk/vk_menu.cpp: save() puts the settings' .new on the disk before it moves it over them")
+    need("hos_af_move(part.c_str(), path.c_str())" in save and "rename(part.c_str()" not in save,
+         "gpu/vk/vk_menu.cpp: save() moves the .new through the helper's hos_af_move")
     # (the game writes no language.txt now: desired_language only reads one a build from before left)
     need(not re.search(r'fopen\([^;]*"w[b+]?"\)|hos_atomic_write\(', body(text("host/nn_applet.c"), "static const char *desired_language(void) {")),
          "host/nn_applet.c: desired_language writes no file")

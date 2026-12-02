@@ -167,6 +167,9 @@ void remake() {   // (the swapchain made again)
     dev.swapchain_generation++, dev.swapchain++, next_image = 0, out_of_date = false;
 }
 bool create_swapchain(uint32_t, uint32_t) { remake(); return true; }
+bool present_thread_drain();
+bool swapchain_made_ready() { return present_thread_drain(); }   // (vk_replay.cpp's: drained first)
+void retire_swapchain() {}   // (#2727: let go before it is made again: create_swapchain's remake, here)
 void engine_lets_go() { for (auto& s : fences) if (s.at == kNever) s.at = now_ns; }
 void hide() {   // (the window hidden: what is out and not given back yet stays so, an image asked for ahead too)
     shown = false;

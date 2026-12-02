@@ -51,7 +51,9 @@ def main():
         raise SystemExit("texture_frame gives arenas back before it notes what the GPU completed: update this test's frame()")
     actual = block(tex, "struct Arena {") + ";\nstd::vector<Arena> arenas;\n" + arena + "\n"
     actual += block(tex, "struct Staging {") + ";\n" + block(tex, "Staging staging(")
-    actual += "\nuint64_t give_back(uint64_t completed, uint64_t keep) {\n    uint64_t kept = 0;\n    " + loop + "\n    return kept;\n}\n"
+    # (the loop and the clock it reads, once a frame with RX_VK_TEX_BTREE_FAST: the fixture's tex_btree_fast_cur_mode)
+    clock = frame[frame.index("const int arena_mode = tex_btree_fast_cur_mode();"):frame.index(loop)]
+    actual += "\nuint64_t give_back(uint64_t completed, uint64_t keep) {\n    uint64_t kept = 0;\n    " + clock + loop + "\n    return kept;\n}\n"
     actual = actual.replace("std::chrono::steady_clock", "Clock")
     fixture = (ROOT / "tests/staging_burst_test.cpp").read_text(encoding="utf-8").replace("/* ACTUAL */", actual)
     with tempfile.TemporaryDirectory(prefix="staging-burst-") as temp:
@@ -61,7 +63,8 @@ def main():
                         "-I" + str(a.headers), str(cpp), "-o", str(exe)], check=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith("RX_VK_STAGING_")}
         for case in ("consecutive", "settles", "cap", "big", "keep256", "pressure", "short"):
-            subprocess.run([str(exe), case], check=True, timeout=15, env=env)
+            for fast in ("0", "1"):
+                subprocess.run([str(exe), case], check=True, timeout=15, env={**env, "FAST": fast})
         for case in ("consecutive", "cap", "big"):   # (the switch back)
             subprocess.run([str(exe), case], check=True, timeout=15, env={**env, "RX_VK_STAGING_BURST_S": "0"})
     print("staging arenas kept through a load's burst: ok")

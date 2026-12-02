@@ -41,7 +41,10 @@ def block(text, marker):
 def excerpts(memory):
     """The types and bodies the fixture runs, and whether the source keeps the live imports' reach"""
     reach = ADD in memory
-    types = "\n".join(block(memory, marker) + ";" for marker in ("struct Pool {", "struct GuestPool {"))
+    # (a bound size's heat, which Pool::heat_of gives)
+    fast = (ROOT / "gpu/vk/ubo_ssbo_fast.h").read_text(encoding="utf-8")
+    types = "\n".join(block(fast, marker) for marker in ("inline uint64_t read_span_heat_cap()", "inline uint64_t read_span_heat_of(")) + "\n"
+    types += "\n".join(block(memory, marker) + ";" for marker in ("struct Pool {", "struct GuestPool {"))
     code = ""
     if reach:
         start = memory.index("import_reach::Reach live_reach;")

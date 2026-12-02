@@ -1763,6 +1763,26 @@ mod tests {
         s.frame_no.set(s.frame_no.get() + SHOT_WAIT_FRAMES as u64);
         s.shots_step();
         assert!(matches!(to.take(&main).as_slice(), [(7, Settled::Whole(Ok(_)))]), "settled (null) after its wait");
+        // (one its tests ask for, "tests:<id>", waits as the mod's own does, and is answered with its path)
+        let tests = ModId::new("tests:some/photo");
+        let mut cx = CallCx::on_main(&main, &tests, &mut h);
+        let o = ScreenshotOptions { name: Some("from-tests".into()) };
+        GfxApi::screenshot(&s, &mut cx, &o, to.promise(8)).unwrap();
+        s.shots_step();
+        assert!(to.take(&main).is_empty(), "the tests' mod runs: not answered before the renderer wrote it");
+        host_sys::fake::with_render(|r| r.shot_state = 1);
+        s.shots_step();
+        let want = dir.join("tests~some").join("photo").join("from-tests.png").to_string_lossy().into_owned();
+        let want = Json::from_value(&serde_json::Value::String(want)).unwrap();
+        assert_eq!(to.take(&main), [(8, Settled::Whole(Ok(crate::value::Value::Json(want))))]);
+        // (and once the mod stops, null at once, as before)
+        host_sys::fake::with_render(|r| r.shot_state = 0);
+        let o = ScreenshotOptions { name: Some("late-tests".into()) };
+        let mut cx = CallCx::on_main(&main, &tests, &mut h);
+        GfxApi::screenshot(&s, &mut cx, &o, to.promise(9)).unwrap();
+        s.mod_stopped(&main, &id);
+        s.shots_step();
+        assert!(matches!(to.take(&main).as_slice(), [(9, Settled::Whole(Ok(_)))]), "settled (null): its mod stopped");
     }
 
     #[test]

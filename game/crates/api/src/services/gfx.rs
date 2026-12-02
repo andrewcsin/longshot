@@ -1101,7 +1101,9 @@ impl Services {
         let running = self.running.get_mut();
         for (id, ticket, file, promise, asked) in std::mem::take(&mut g.shots) {
             let state = host_sys::render::screenshot_state(ticket);
-            if state == host_sys::render::Shot::Waiting && running.contains_key(&id) && now - asked < SHOT_WAIT_FRAMES {
+            // (a mod's tests ask as "tests:<id>": it is their mod that runs)
+            let runs = running.contains_key(id.as_str().strip_prefix("tests:").unwrap_or(id.as_str()));
+            if state == host_sys::render::Shot::Waiting && runs && now - asked < SHOT_WAIT_FRAMES {
                 g.shots.push((id, ticket, file, promise, asked));
                 continue;
             }

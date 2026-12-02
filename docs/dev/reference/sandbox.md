@@ -623,7 +623,7 @@ How a request is checked, against a confined game that may have been taken over:
 - **No link followed**: the path is reached from its root one folder at a time, each opened relative to the one before
   with `FILE_OPEN_REPARSE_POINT` (`NtCreateFile`), and a junction or a symbolic link among them refused; the leaf is
   opened the same way (a link there is refused, but by a delete or a rename, which take the link itself); a rename is done
-  by handle, its target's folder reached the same way. What was opened is checked again: its final path
+  by handle (`NtSetInformationFile`), its target's folder reached the same way and named by its handle, never by a path. What was opened is checked again: its final path
   (`GetFinalPathNameByHandleW`) under its root's real one. A root itself may be a junction (a game folder moved to another
   drive): its real path is taken when the builder adds it.
 - **Limits**: a request of at most 16 KiB, paths of at most 4096 bytes; 4096 requests at once and 2000 a second more for

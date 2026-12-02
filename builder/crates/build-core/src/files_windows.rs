@@ -13,8 +13,8 @@
 //!   and a link or a junction among them is refused; the parent's final path is checked again;
 //! - the leaf is opened relative to that parent the same way: a junction or a symbolic link swapped in after the check
 //!   is opened as itself, never followed, and refused (only a delete or a rename takes the link itself, which is in the
-//!   root); a rename's target is reached the same way, the rename done by handle (`FileRenameInfo`, its
-//!   `RootDirectory` the target's parent);
+//!   root); a rename's target is reached the same way, the rename done by handle (`NtSetInformationFile`,
+//!   `FileRenameInformation`, its `RootDirectory` the target's parent);
 //! - what was opened is checked again (its final path under its root's real one) before its handle is given;
 //! - the handle given carries no more than the decided access (a folder's only what listing it takes); never
 //!   `WRITE_DAC`, `WRITE_OWNER` or `FILE_EXECUTE` ([`windows::access_map`] refuses them).
@@ -35,8 +35,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OVERLAPPED, FILE_FLAG_RANDOM_ACCESS, FILE_FLAG_SEQUENTIAL_SCAN, FILE_FLAG_WRITE_THROUGH,
     FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_DELETE,
     FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE, FileAttributeTagInfo, FileBasicInfo,
-    FileDispositionInfo, FileRenameInfo, FileStandardInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-    OPEN_EXISTING, SYNCHRONIZE, SetFileInformationByHandle, VOLUME_NAME_DOS,
+    FileDispositionInfo, FileStandardInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW, OPEN_EXISTING,
+    SYNCHRONIZE, SetFileInformationByHandle, VOLUME_NAME_DOS,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -67,6 +67,8 @@ const FILE_OPEN: u32 = 1;
 const FILE_CREATE: u32 = 2;
 const FILE_OPEN_IF: u32 = 3;
 const FILE_CREATED: usize = 2;
+/// NtSetInformationFile's class for a rename (wdm.h's FileRenameInformation).
+const FILE_RENAME_INFORMATION: u32 = 10;
 const OBJ_CASE_INSENSITIVE: u32 = 0x40;
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
 
@@ -109,12 +111,14 @@ type NtCreateFile = unsafe extern "system" fn(
     *const core::ffi::c_void,
     u32,
 ) -> i32;
+type NtSetInformationFile =
+    unsafe extern "system" fn(HANDLE, *mut IoStatusBlock, *const core::ffi::c_void, u32, u32) -> i32;
 type StatusToError = unsafe extern "system" fn(i32) -> u32;
 
-/// ntdll's two calls, looked up once.
-fn nt() -> Option<(NtCreateFile, StatusToError)> {
-    static NT: std::sync::OnceLock<Option<(usize, usize)>> = std::sync::OnceLock::new();
-    let (a, b) = (*NT.get_or_init(|| {
+/// ntdll's three calls, looked up once.
+fn nt() -> Option<(NtCreateFile, NtSetInformationFile, StatusToError)> {
+    static NT: std::sync::OnceLock<Option<(usize, usize, usize)>> = std::sync::OnceLock::new();
+    let (a, b, c) = (*NT.get_or_init(|| {
         let name: Vec<u16> = "ntdll.dll".encode_utf16().chain([0]).collect();
         // SAFETY: a NUL-ended name; ntdll is in every process and never unloaded.
         let m = unsafe { GetModuleHandleW(name.as_ptr()) };
@@ -122,16 +126,23 @@ fn nt() -> Option<(NtCreateFile, StatusToError)> {
             return None;
         }
         // SAFETY: NUL-ended names of ntdll's exports.
-        let (c, e) = unsafe {
+        let (c, s, e) = unsafe {
             (
                 GetProcAddress(m, c"NtCreateFile".as_ptr().cast()),
+                GetProcAddress(m, c"NtSetInformationFile".as_ptr().cast()),
                 GetProcAddress(m, c"RtlNtStatusToDosError".as_ptr().cast()),
             )
         };
-        Some((c? as usize, e? as usize))
+        Some((c? as usize, s? as usize, e? as usize))
     }))?;
     // SAFETY: the exports' addresses, of these documented signatures.
-    Some(unsafe { (std::mem::transmute::<usize, NtCreateFile>(a), std::mem::transmute::<usize, StatusToError>(b)) })
+    Some(unsafe {
+        (
+            std::mem::transmute::<usize, NtCreateFile>(a),
+            std::mem::transmute::<usize, NtSetInformationFile>(b),
+            std::mem::transmute::<usize, StatusToError>(c),
+        )
+    })
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -228,7 +239,7 @@ fn nt_open_rel(
     attrs: u32,
 ) -> Result<(OwnedHandle, usize), u32> {
     let w: Vec<u16> = name.encode_utf16().collect();
-    let Some((create, to_error)) = nt() else { return Err(ERROR_INVALID_NAME) };
+    let Some((create, _, to_error)) = nt() else { return Err(ERROR_INVALID_NAME) };
     if w.is_empty() || w.len() * 2 > usize::from(u16::MAX) {
         return Err(ERROR_INVALID_NAME);
     }
@@ -426,8 +437,11 @@ fn give(game: HANDLE, h: OwnedHandle, access: u32) -> Result<u64, u32> {
     Ok(there as usize as u64)
 }
 
-/// A rename by handle (`FileRenameInfo`): the target `name`, relative to `dir` when given, else a whole NT path.
-fn rename(h: &OwnedHandle, dir: Option<&OwnedHandle>, name: &str, replace: bool) -> Result<(), u32> {
+/// A rename by handle (`FileRenameInformation`) to `name` in the folder `dir`, the checked folder's own handle: never by
+/// its path, which the game could make lead elsewhere after the check. (NtSetInformationFile: SetFileInformationByHandle
+/// makes `name` a whole path whatever `RootDirectory` says, and Windows refuses the two together)
+fn rename(h: &OwnedHandle, dir: &OwnedHandle, name: &str, replace: bool) -> Result<(), u32> {
+    let Some((_, set_information, to_error)) = nt() else { return Err(ERROR_INVALID_NAME) };
     let w: Vec<u16> = name.encode_utf16().collect();
     let off_root = std::mem::offset_of!(FILE_RENAME_INFO, RootDirectory);
     let off_len = std::mem::offset_of!(FILE_RENAME_INFO, FileNameLength);
@@ -439,13 +453,15 @@ fn rename(h: &OwnedHandle, dir: Option<&OwnedHandle>, name: &str, replace: bool)
     // SAFETY: every write is inside the buffer (bytes long), at the structure's own offsets.
     unsafe {
         *p = u8::from(replace); // (ReplaceIfExists; as Flags, FILE_RENAME_FLAG_REPLACE_IF_EXISTS is 1 too)
-        p.add(off_root).cast::<HANDLE>().write_unaligned(dir.map_or(std::ptr::null_mut(), raw));
+        p.add(off_root).cast::<HANDLE>().write_unaligned(raw(dir));
         p.add(off_len).cast::<u32>().write_unaligned((w.len() * 2) as u32);
         std::ptr::copy_nonoverlapping(w.as_ptr().cast::<u8>(), p.add(off_name), w.len() * 2);
     }
-    // SAFETY: the buffer is a FILE_RENAME_INFO with its name, of the size given.
-    let ok = unsafe { SetFileInformationByHandle(raw(h), FileRenameInfo, p.cast(), bytes as u32) } != 0;
-    if ok { Ok(()) } else { Err(last_error()) }
+    let mut io = IoStatusBlock { status: 0, information: 0 };
+    // SAFETY: the buffer is a FILE_RENAME_INFORMATION (FILE_RENAME_INFO's layout) with its name, of the size given.
+    let st = unsafe { set_information(raw(h), &raw mut io, p.cast(), bytes as u32, FILE_RENAME_INFORMATION) };
+    // SAFETY: plain conversion.
+    if st < 0 { Err(unsafe { to_error(st) }) } else { Ok(()) }
 }
 
 /// The service: its roots, set before it serves and never changed while it does, and the whole game's rate.
@@ -678,20 +694,8 @@ impl Service {
                 };
                 let leaf = leaf_of(n2);
                 let replace = access == 1;
-                match rename(&h, Some(&dir), leaf, replace) {
+                match rename(&h, &dir, leaf, replace) {
                     Ok(()) => (result::OK, 0),
-                    // (a system that takes no RootDirectory here, Wine: the checked folder's own path)
-                    Err(ERROR_INVALID_PARAMETER) => {
-                        let Some(fin) = final_of(&dir) else { return failed(ERROR_INVALID_PARAMETER) };
-                        let full = match fin.strip_prefix(r"\\") {
-                            Some(unc) => format!(r"\??\UNC\{unc}\{leaf}"),
-                            None => format!(r"\??\{fin}\{leaf}"),
-                        };
-                        match rename(&h, None, &full, replace) {
-                            Ok(()) => (result::OK, 0),
-                            Err(e) => failed(e),
-                        }
-                    }
                     Err(e) => failed(e),
                 }
             }
@@ -810,9 +814,9 @@ mod tests {
         std::fs::write(cache.join("b.bin"), "old").unwrap();
         let h = to_rename(&s, &d, r"game\cache\a.tmp");
         let folder = open_parent(&s.at(1), &p(&d, r"game\cache\b.bin")).unwrap();
-        assert_eq!(rename(&h, Some(&folder), "b.bin", false), Err(ERROR_ALREADY_EXISTS), "replaced only when asked");
+        assert_eq!(rename(&h, &folder, "b.bin", false), Err(ERROR_ALREADY_EXISTS), "replaced only when asked");
         assert_eq!(std::fs::read_to_string(cache.join("b.bin")).unwrap(), "old");
-        assert_eq!(rename(&h, Some(&folder), "b.bin", true), Ok(()));
+        assert_eq!(rename(&h, &folder, "b.bin", true), Ok(()));
         assert_eq!(std::fs::read_to_string(cache.join("b.bin")).unwrap(), "new");
         assert!(!cache.join("a.tmp").exists());
     }
@@ -837,7 +841,7 @@ mod tests {
         if !junction(&cache.join("sub"), &d.0.join("outside")) {
             return;
         }
-        assert_eq!(rename(&h, Some(&folder), "secret.txt", true), Ok(()));
+        assert_eq!(rename(&h, &folder, "secret.txt", true), Ok(()));
         assert_eq!(std::fs::read_to_string(d.0.join(r"outside\secret.txt")).unwrap(), "secret", "outside untouched");
         assert_eq!(std::fs::read_to_string(cache.join(r"moved\secret.txt")).unwrap(), "theirs");
         // (and through the service, the junction in place when it is asked)

@@ -50,8 +50,10 @@ void weak_laptop_apply();   // (Set up for a weak laptop: Minimum's rows and lig
 extern bool laptop_applied;   // (it was, this run)
 void bug_report_save();   // (the Bug report: gathered from the whole menu, written on a thread: vk_bug_report.h)
 void menu_restart_game();   // (the game started again: its window closes, host/hos_relaunch.c starts it; the menu saved first)
+bool menu_restarting();     // (Restart now chosen, here or by menu_restart_game: the game is about to start again)
 void menu_quit_game();      // (the game's window closed, as the player would; the menu saved first)
 void menu_close();   // (the menu closes at its next frame as Insert closes it: the restart question first, when a change waits)
+const char* menu_control_name(int button);   // (a control's name on the Controls page, HOS_SW_*/HOS_KEY_*: "Minus"; nullptr if none)
 const char* menu_version();   // (this build's version: builder/crates/build-compile gives it to gpu/vk/vk_version.cpp alone)
 void menu_save_options();
 void menu_redraw();   // (the menu drawn again at its next frame: a list it shows changed)

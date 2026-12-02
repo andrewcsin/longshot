@@ -73,7 +73,7 @@
 #include "menu/bindings.h"   // (the Controls page's module, still used here: the grid, the options file, menu_tick)
 #include "menu/sprint.h"   // (the Sprint module's, still used here: the Controls page's Reset lays Sprint out again)
 #include "menu/sim_turf.h"
-#include "menu/optiscaler.h"   // (Esc closes OptiScaler's menu: optiscaler_keys_tick)
+#include "menu/optiscaler.h"   // (Esc closes OptiScaler's menu, optiscaler_keys_tick; its key kept from the controls)
 #include "menu/pipeline_list.h"   // (Save my pipeline list's, still used here: its worker finished, its line measured)
 #include "menu/dlss5.h"   // (the DLSS 5 module's: the renderer told what its rows hold, at the start)
 #include "menu/nfc.h"   // (the NFC module's, still used here: its tags listed when the menu opens, a scan followed)
@@ -1774,6 +1774,7 @@ int next_control_selection(int selection, int col, int direction) {
 }
 int listening = 0;     // waiting for the new input: 1 a gamepad's, 2 a key
 bool listen_armed = false;   // (once what started it was let go)
+int listen_refused = 0;      // (a key pressed while listening that stays OptiScaler's menu key, menu/optiscaler.h; 0 none)
 int64_t listen_end = 0;
 std::string keys_text(int button) {
     const int a = host->binding(HOS_BIND_KEY, button, 0), b = host->binding(HOS_BIND_KEY, button, 1);
@@ -2994,7 +2995,14 @@ void draw_controls(ui::Ctx& c) {
                             host->binding(HOS_BIND_PAD, HOS_KEY_TOGGLE_HUD, 0) != HOS_PAD_LSTICK &&
                             host->binding(HOS_BIND_PAD, HOS_KEY_TOGGLE_HUD, 1) != HOS_PAD_LSTICK;
     const char* title = page_row ? page_row->name : sel_i < kControls ? controls[sel_i].name : "Reset to defaults";
-    const char* help = listening ? (listening == 1 ? "Press the gamepad button to use. Esc cancels." : "Press the key to use. Esc cancels.")
+    static std::string refused_help;   // (OptiScaler's menu key pressed: it stays OptiScaler's, menu/optiscaler.h)
+    if (listening == 2 && listen_refused)
+        refused_help = foreign_dlls::key_name(listen_refused) +
+                       " is OptiScaler's menu key and stays its own. To use it here, choose another in the Controls tab's "
+                       "OptiScaler menu key, then start the game again. Press another key, or Esc to cancel.";
+    const char* help = listening ? (listening == 1   ? "Press the gamepad button to use. Esc cancels."
+                                    : listen_refused ? refused_help.c_str()
+                                                     : "Press the key to use. Esc cancels.")
                        : page_row ? page_row->help
                        : sel_i < kControls && selected_col == kCtlReset
                            ? (blocked_reset_row == sel_i
@@ -4205,8 +4213,11 @@ void menu_save_options() {
 void menu_redraw() { menu_refresh = true; }
 const char* menu_version() { return LONGSHOT_VERSION; }
 /// (as the restart question's Restart now: the window closes, then the game starts again, host/hos_relaunch.c)
+static std::atomic<bool> restarting{false};   // (Restart now chosen: the window closes, the game starts again)
+bool menu_restarting() { return restarting.load(); }
 void menu_restart_game() {
     logf("menu: restart");
+    restarting = true;
     open_now = false;
     if (const HWND window = app_window()) PostMessageA(window, WM_APP + 9, 0, 0);
 }
@@ -4216,6 +4227,11 @@ void menu_quit_game() {
 /// (asked by a row: taken at the menu's next frame as an Insert, menu_tick)
 static std::atomic<bool> close_asked{false};
 void menu_close() { close_asked = true; }
+const char* menu_control_name(int button) {
+    for (const Control& c : controls)
+        if (c.button == button) return c.name;
+    return nullptr;
+}
 bool menu_on_tab(const char* tab) { return open_now.load() && page == 0 && !strcmp(kTabIds[cur_tab], tab); }
 const char* motion_gyro_text(int v) { return tx_gyro(v); }
 void menu_rumble_test() {
@@ -5320,6 +5336,8 @@ void menu_tick() {
     if (close_asked.exchange(false) && open_now.load()) press[0] = true;
     // (Esc held that never came as a press: OptiScaler's open menu took it, menu/optiscaler.h)
     optiscaler_keys_tick(held[5], press[5], keyboard_enabled[5] && host && host->take_key_press, mine);
+    // (OptiScaler's key kept from it while this menu is open; pressed here, it closes this menu, then OptiScaler's opens)
+    optiscaler_menu_tick(open_now.load(), page == 1, page == 5, mine);
     const bool tune_down = mine && (GetAsyncKeyState(tune_key) & 0x8000) != 0;
     if (host && host->take_key_press) {
         (void)host->take_key_press(tune_key);
@@ -5580,6 +5598,7 @@ void menu_tick() {
             later();
         } else if (press[7]) {   // (Restart now: everything saved, then the window closes as the player would close it)
             logf("menu: restart now, to apply %s", restart_list(", ").c_str());
+            restarting = true;
             save();
             pipeline_cache_save(true);
             open_now = false, page = 0, tune_mode = false, changed = true;
@@ -5648,7 +5667,9 @@ void menu_tick() {
                         break;
                     }
                 if (!listen_armed) listen_armed = !down;
-                else if (down) {
+                else if (down && optiscaler_key_reserved(down)) {   // (OptiScaler's menu key comes first: still listening)
+                    if (listen_refused != down) listen_refused = down, changed = true;
+                } else if (down) {
                     rebind_control(csel - top_rows(), HOS_BIND_KEY, 0, down);
                     listening = 0, changed = true;
                 }
@@ -5700,7 +5721,8 @@ void menu_tick() {
                         save();
                     }
                     else if (col == kCtlReset) control_confirmation = {ControlAction::ResetRow, i};
-                    else listening = col == kCtlKeyboard ? 2 : 1, listen_armed = false, listen_end = prof_now() + 6000000000LL;
+                    else listening = col == kCtlKeyboard ? 2 : 1, listen_armed = false, listen_refused = 0,
+                         listen_end = prof_now() + 6000000000LL;
                     changed = true;
                 }
                 if (!press[7] && (press[8] || press[9]) && i < kControls && col != kCtlReset) {

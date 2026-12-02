@@ -32,7 +32,6 @@
 #include <cstdio>
 #include <fstream>
 #include <sstream>
-#include <thread>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -89,11 +88,24 @@ std::string upscale_version(const std::string& v) {
     return n.empty() ? std::string("(version unknown)") : n;
 }
 std::string name_of(int vk) { return vk < 0 ? std::string("None") : foreign_dlls::key_name(vk); }
+/// The game's control that has vk in either keyboard slot (HOS_SW_*/HOS_KEY_*), or -1: one key press would work both
+/// that control and OptiScaler's
+int bound_control(int vk) {
+    if (vk > 0 && host && host->binding)
+        for (int b = 0; b < HOS_KEY_N; b++)
+            if (host->binding(HOS_BIND_KEY, b, 0) == vk || host->binding(HOS_BIND_KEY, b, 1) == vk) return b;
+    return -1;
+}
+/// (" which Minus uses too" for a key a control has, "" else: a line's warning)
+std::string bound_words(int vk) {
+    const int b = bound_control(vk);
+    if (b < 0) return std::string();
+    const char* name = menu_control_name(b);
+    return name ? std::string(", which the game's ") + name + " control uses too" : std::string(", which a game control uses too");
+}
 /// Whether vk is taken for which: one of the game's controls has it (either keyboard slot), or another of OptiScaler's keys
 bool taken(int vk, int which) {
-    if (host && host->binding)
-        for (int b = 0; b < HOS_KEY_N; b++)
-            if (host->binding(HOS_BIND_KEY, b, 0) == vk || host->binding(HOS_BIND_KEY, b, 1) == vk) return true;
+    if (bound_control(vk) >= 0) return true;
     for (int k = 0; k < foreign_dlls::kOptiScalerKeyCount; k++)
         if (k != which && key_of(k) == vk) return true;
     return false;
@@ -139,6 +151,12 @@ const char* open_locked() {
                ", which Longshot uses too: choose another in Controls, OptiScaler menu key, then start the game again.";
         return line.c_str();
     }
+    if (bound_control(key) >= 0) {   // (pressed here, it would work that control too)
+        static std::string line;
+        line = "OptiScaler's menu key is " + name_of(key) + bound_words(key) +
+               ": choose another in Controls, OptiScaler menu key, then start the game again.";
+        return line.c_str();
+    }
     return nullptr;
 }
 /// (its key, OptiScaler's version and signer, what it gets from the Upscaler row; Longshot's own upscalers first)
@@ -158,24 +176,6 @@ const char* about(int, int variant) {
     else line += "Turn the NVIDIA DLSS module on in the launcher: OptiScaler takes its inputs.";
     return line.c_str();
 }
-/// Press OptiScaler's menu key as the keyboard would, after wait ms: down, then up (OptiScaler toggles its menu on the key's
-/// release), a moment apart
-void press_menu_key(int key, int wait) {
-#ifdef _WIN32
-    std::thread([key, wait] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(wait));
-        INPUT in{};
-        in.type = INPUT_KEYBOARD;
-        in.ki.wVk = (WORD)key;
-        SendInput(1, &in, sizeof in);
-        std::this_thread::sleep_for(std::chrono::milliseconds(80));
-        in.ki.dwFlags = KEYEVENTF_KEYUP;
-        SendInput(1, &in, sizeof in);
-    }).detach();
-#else
-    (void)key, (void)wait;
-#endif
-}
 /// OptiScaler's menu key as its window hook sees it, posted to the game's window: down, then up (it toggles on the up).
 /// For closing its open menu, where SendInput would not do: OptiScaler 0.9.5 detours SendInput and drops the game's
 /// while its menu is open
@@ -190,11 +190,70 @@ void post_menu_key(int key) {
     (void)key;
 #endif
 }
-/// Close this menu, then press OptiScaler's key, once this menu has let go of the window
+#ifdef _WIN32
+// ---- OptiScaler's menu key kept from it while this menu is open (optiscaler_menu_tick) ----
+// OptiScaler 0.9.5 sees its key in the game window's messages (it subclasses the window: post_menu_key reaches it the same
+// way). A window procedure of ours, put above OptiScaler's the first time this menu opens, drops that key's messages while
+// the menu is open, and while OptiScaler's menu waits to be opened (open_pending): OptiScaler opens its menu only when this
+// one has closed, never over it or over the restart question. The menu reads keys by their state (GetAsyncKeyState), which
+// the messages do not change: it still sees the key. Left in place after, passing everything on
+std::atomic<int> kept_key{0}, kept_live{0};   // (the keys kept from OptiScaler now: its ini's, the one it runs with; 0 none)
+std::atomic<int> kept_down{0};                // (a key whose down was kept: its up is too, whenever it comes, or OptiScaler,
+                                              // which toggles its menu on the key's release, would open it then)
+WNDPROC next_proc = nullptr;
+LRESULT CALLBACK keep_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYUP) {
+        const int k = (int)wp;
+        const bool down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+        if (k > 0 && (k == kept_key.load() || k == kept_live.load())) {
+            if (down) kept_down = k;
+            else if (kept_down.load() == k) kept_down = 0;
+            return 0;
+        }
+        if (!down && k > 0 && kept_down.load() == k) {
+            kept_down = 0;
+            return 0;
+        }
+    }
+    return CallWindowProcW(next_proc, w, msg, wp, lp);
+}
+/// (a key to keep from OptiScaler: its own and not one of Longshot's (Insert, OptiScaler's "auto", stays the menu's))
+int keepable(int key) { return key > 0 && !foreign_dlls::key_clashes(key) ? key : 0; }
+/// OptiScaler's key kept from it (keep) or given back; our window procedure put in the first time it is kept
+void keep_key(bool keep) {
+    if (!keep || !loaded()) {
+        kept_key = 0, kept_live = 0;
+        return;
+    }
+    static bool placed = false;
+    if (!placed) {
+        const HWND w = app_window();
+        if (!w) return;
+        placed = true;
+        // (the procedure it calls on set first: a message may come on the window's thread as soon as it is in)
+        next_proc = (WNDPROC)GetWindowLongPtrW(w, GWLP_WNDPROC);
+        if (!next_proc || !SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)keep_proc)) {
+            logf("menu: OptiScaler's menu key could not be kept from it while this menu is open (error %lu)", GetLastError());
+            next_proc = nullptr;
+            return;
+        }
+        logf("menu: OptiScaler's menu key kept from it while this menu is open");
+    }
+    if (!next_proc) return;
+    kept_key = keepable(key_of(kMenu)), kept_live = keepable(live_key(kMenu));
+}
+#endif
+// ---- OptiScaler's menu opened once this menu has closed (Open OptiScaler, or its key pressed with this menu open) ----
+bool open_pending = false;   // (asked: this menu closes first, the restart question answered first when one comes)
+int open_frames = 0;         // (frames since it was asked: the close is taken a frame or two later, menu_tick)
+/// Close this menu, then open OptiScaler's once it has closed (optiscaler_menu_tick)
+void ask_open() {
+    open_pending = true, open_frames = 0;
+    menu_close();
+}
 void open() {
     if (open_locked()) return;
-    menu_close();
-    press_menu_key(live_key(kMenu), 150);
+    ask_open();
 }
 
 // ---- Controls → OptiScaler menu key ----
@@ -244,16 +303,18 @@ template <int W> const char* key_hint(int v, int variant) {
     if (variant > 0) return nullptr;
     if (const char* why = key_locked()) return why;
     if (write_refused)
-        return "OptiScaler.ini could not be changed from the game. Let the launcher put OptiScaler beside the game (it sets "
-               "F5), or change the line under [Menu] in OptiScaler.ini yourself, with the game closed.";
+        return "OptiScaler.ini could not be changed from the game. The launcher's builder sets the key (F5) when it starts the "
+               "game; or change the line under [Menu] in OptiScaler.ini yourself, with the game closed.";
     static std::string line;
     const int key = key_of(W);
     line.clear();
     if (v == 0 && foreign_dlls::key_clashes(key))
         line = "This key is " + name_of(key) + ", which Longshot uses too: choose another. ";
+    else if (bound_control(key) >= 0)   // (a key it already had, F5 the builder's, bound to a control since)
+        line = "This key is " + name_of(key) + bound_words(key) + ": choose another. ";
     line += std::string("Saved as ") + foreign_dlls::kOptiScalerKeys[W].name +
             " in OptiScaler's own OptiScaler.ini (that line only). Longshot's keys, keys bound to the game's controls and "
-            "OptiScaler's other key are not offered.";
+            "OptiScaler's other key are not offered, and the game's controls can't be bound to this one.";
     if (started_key[W] != INT_MIN && started_key[W] != key)
         line += " OptiScaler reads it when the game starts: start the game again to use it.";
     return line.c_str();
@@ -316,6 +377,41 @@ void optiscaler_keys_tick(bool esc_down, bool esc_pressed, bool esc_counts, bool
     if (key < 0 || foreign_dlls::key_clashes(key)) return;   // (its key is off, or Longshot's: pressing it would do more)
     logf("menu: Esc in OptiScaler's menu: its menu key (%s) given to its window hook to close it", name_of(key).c_str());
     post_menu_key(key);
+}
+bool optiscaler_key_reserved(int vk) {
+    if (vk <= 0 || !loaded()) return false;
+    return key_of(kMenu) == vk || live_key(kMenu) == vk;
+}
+void optiscaler_menu_tick(bool menu_open, bool controls_page, bool asking, bool focused) {
+#ifdef _WIN32
+    const int key = live_key(kMenu);
+    const bool usable = loaded() && key > 0 && !foreign_dlls::key_clashes(key);
+    const bool down = usable && (GetAsyncKeyState(key) & 0x8000) != 0;
+    // (its key pressed with this menu open, anywhere but the Controls page and the restart question: as Open OptiScaler)
+    static bool was_down = false;
+    if (focused && down && !was_down && menu_open && !controls_page && !asking && !open_pending) {
+        logf("menu: OptiScaler's menu key (%s) pressed: this menu closes, then OptiScaler's opens", name_of(key).c_str());
+        ask_open();
+    }
+    was_down = down;
+    if (open_pending) {
+        open_frames++;
+        if (menu_restarting() || !usable) {
+            open_pending = false;   // (Restart now: nor in the game that starts again, which has nothing of this)
+            logf("menu: OptiScaler's menu not opened: %s", usable ? "the game restarts" : "its key is off or Longshot's");
+        } else if (menu_open && !asking && open_frames > 3) {
+            open_pending = false;   // (this menu stayed open, or the question went back to it: not closed)
+        } else if (!menu_open && !down) {   // (closed, Later answered, and the key let go: its release was kept)
+            open_pending = false;
+            keep_key(false);
+            post_menu_key(key);
+            logf("menu: OptiScaler's menu opened (%s given to its window hook), this menu closed", name_of(key).c_str());
+        }
+    }
+    keep_key(menu_open || open_pending);
+#else
+    (void)menu_open, (void)controls_page, (void)asking, (void)focused;
+#endif
 }
 #endif
 

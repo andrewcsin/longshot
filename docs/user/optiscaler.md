@@ -57,6 +57,10 @@ game folder of its own: put them there too, or use the switch above.
 - **Graphics → Open OptiScaler** closes Longshot's menu and opens OptiScaler's. It shows only while OptiScaler is
   loaded, with its key, version and who signed it (OptiScaler's releases are signed by SignPath Foundation). In
   OptiScaler's menu, <kbd>Esc</kbd> closes it too.
+- **Its key** (<kbd>F5</kbd> by default) opens OptiScaler's menu in play. With Longshot's menu open, it closes Longshot's
+  menu and opens OptiScaler's, as Open OptiScaler does. When Longshot asks to restart for a change first, OptiScaler's
+  menu waits for your answer: **Later** opens it, **Restart now** doesn't. On the Controls page the key does nothing,
+  and no control can be bound to it.
 - **Controls → OptiScaler menu key** changes its key (it takes effect when the game starts again).
 - For frame generation, use Longshot's own **Graphics → Frame generation**, not OptiScaler's.
 

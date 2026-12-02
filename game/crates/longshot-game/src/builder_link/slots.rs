@@ -32,6 +32,8 @@ pub const FILE: u16 = 13;
 /// A Switch 2 Pro Controller NFC reader's command, on the pads' connection ([`super::pads`]
 /// `game_builder_switch2`; build_core::switch2).
 pub const SWITCH2: u16 = frame::SWITCH2;
+/// A pad's output beyond the poll's motors, on the pads' connection ([`super::pads`]; build_core::pads `Out`).
+pub const PAD_OUT: u16 = frame::PAD_OUT;
 
 /// A reply's result (build_core::files_rules::result): done.
 pub const GAME_BUILDER_OK: i32 = 0;

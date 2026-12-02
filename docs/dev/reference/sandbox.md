@@ -356,12 +356,22 @@ the builder then trusts: each op holds what it is given to its own rule.
   (type 12; the game's client `game/crates/longshot-game/src/builder_link/pads.rs`, which `host/hos_sdl.c`'s pad calls
   go to through `game_builder_pad*`): their buttons, six axes, motion readings and
   bounded names and kinds each poll, and the commands to turn the accelerometer and gyroscope on or off and run the
-  ordinary motors (16-bit levels, at most one second). No device path, raw HID report, keyboard or mouse request is
-  taken; a request that breaks the form is refused whole, before any device is touched. One connection owns the session,
-  and its end closes its devices. The game keeps its mappings, dead zones, motion filtering and input merge; a failed
-  exchange clears its input, and the connection is made again at most once a second (the channel's `reconnect`, 64 a
-  run). The request waits up to five seconds for SDL's device opening. Raw HD haptics are not served, so the game picks
-  ordinary motor vibration. The builder's SDL takes the `SDL_*` switches the game's environment has (the command's, with the
+  ordinary motors (16-bit levels, at most one second). A pad's other outputs are messages of their own (type 16,
+  `build_core::pads::Out`: a version, the pad, an op, three numbers, at most 398 bytes), each refused whole unless its
+  form and the pad's kind (SDL's type and USB ids, kept from when the builder opened it) allow it: SDL's effect call
+  with a Switch pad's rumble packet (10 bytes, report 0x10, which SDL's driver copies only the rumble of) or a
+  DualSense's effects block (47 bytes); an Xbox One or Series pad's trigger motors (16-bit, at most one second); output
+  reports written on the builder's own HID handle to a Sony DualSense (0x32 of 142 bytes, 0x36 of 398: its Bluetooth
+  haptics, speaker and trigger effects) or a Steam Controller (2026) (0x88 of 64, 0x86 of 4: its grips), queued to a
+  thread of the builder's (32 at most, `BUSY` past it; the reply carries how many of the pad's writes in a row have
+  failed); that handle closed; a Sony DualSense's headphone jack (the bit of its newest input report, nothing else of
+  it); and on Windows its device container, a GUID the game matches its sound card by. No device path, feature report,
+  report read, keyboard or mouse request is taken; a request that breaks the form is refused whole, before any device is
+  touched. One connection owns the session, and its end closes its devices and handles. The game keeps its mappings,
+  dead zones, motion filtering, input merge and vibration choice; a failed exchange clears its input, and the
+  connection is made again after a second, then two, four, up to thirty while it keeps failing (the channel's
+  `reconnect`, 64 a run). A greeting that gets no answer in three seconds leaves the pads the builder's (they are tried
+  again so), never the game's own SDL's. The request waits up to five seconds for SDL's device opening. The builder's SDL takes the `SDL_*` switches the game's environment has (the command's, with the
   file of switches' lines the builder put in it, `build_core::game_env`; never `SDL_DYNAMIC_API`, and from a player's
   file no path), and
   opens Valve's real pads beside Steam Input's stand-ins for their motion (`host/steam_pads.h`'s rule, ported). Linux:

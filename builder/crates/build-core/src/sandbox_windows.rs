@@ -1582,8 +1582,8 @@ mod os {
                     };
                     let Ok(f) = frame::parse(&buf[..n], n >= buf.len(), false) else { break };
                     let (ty, p) = (f.ty, f.payload.to_vec());
-                    // (the pads' connection: its requests and the Switch 2 reader's alone, nothing else)
-                    if dedicated != matches!(ty, T_PADS | crate::switch2::T_SWITCH2) {
+                    // (the pads' connection: its requests, its pads' outputs and the Switch 2 reader's alone)
+                    if dedicated != matches!(ty, T_PADS | crate::pads::T_PAD_OUT | crate::switch2::T_SWITCH2) {
                         reply(&mut pipe, ty, result::POLICY, &[]);
                         break;
                     }
@@ -1600,6 +1600,12 @@ mod os {
                             let ms = self.began.elapsed().as_millis() as u64;
                             let (r, data) =
                                 session.get_or_insert_with(|| crate::pads::Session::new(self.sdl())).serve(&p, ms);
+                            reply(&mut pipe, ty, r, &data)
+                        }
+                        // (a pad's output beyond the poll's motors, checked against the pad's kind: crate::pads::Out)
+                        crate::pads::T_PAD_OUT => {
+                            let (r, data) =
+                                session.get_or_insert_with(|| crate::pads::Session::new(self.sdl())).out(&p);
                             reply(&mut pipe, ty, r, &data)
                         }
                         // (the Switch 2 Pro Controller's NFC reader, its read-only commands, answered at once and

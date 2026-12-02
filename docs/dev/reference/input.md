@@ -36,9 +36,15 @@ The game sends a value per side: a low and a high band, an amplitude and a frequ
 | Basic | Every pad's motors |
 | Off | Nothing |
 
-In the sandbox (Windows and Linux) the builder reads the controllers and sends ordinary motor commands only ([sandbox](sandbox.md#what-the-builder-does-for-the-game)). HD rumble, trigger motors and
-fine haptics, including a wired DualSense's voice coils, are unavailable. `HOS_HD_RUMBLE` and
-`HOS_RUMBLE_BACKEND` cannot enable those backends there; the Vibration row can still turn motors off.
+The builder reads the controllers for every start it makes, confined or not
+([sandbox](sandbox.md#what-the-builder-does-for-the-game)), and carries every backend's output to them: the motors with
+each poll; HD rumble packets, a DualSense's effects block, an Xbox pad's trigger motors, a DualSense's Bluetooth
+haptics reports and a Steam Controller (2026)'s grip reports as pad outputs of their own (`build_core::pads::Out`, type
+16), each checked against the kind of pad it goes to. A wired DualSense's voice coils and its speaker play through its
+own sound card, which the game opens itself; the builder tells it which one (the pad's device container) and reads the
+pad's headphone jack. An output adds one round trip on the pads connection (tens of microseconds; a writer thread
+waits too while a poll is on it, at most the poll's own time); the builder writes HID reports on a thread of its own,
+so neither the game nor its polls wait for a Bluetooth write.
 
 DualSense HD Haptics (`dualsense_hd_haptics=`, on by default) is RenHDrum's for a DualSense
 it plays: its speaker taps (channel 1 of the cable's sound card, or Opus inside Bluetooth report `0x36`) and a held L2 or

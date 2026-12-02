@@ -80,6 +80,15 @@ def main():
     assert vib.count("rh.hd_haptics_speaker_block(") == 1, "the cable's speaker is opened in more than one place"
     sync = vib[vib.index("static int usb_speaker_sync("):vib.index("static void usb_hd_set(int on) {")]
     assert "rh.hd_haptics_speaker_block(" in sync
+    # (#2822 B12: with the builder's pads, the speaker's report and the pad's sound card are still found: the effect
+    # goes to the builder, which looks up the pad's device container for the game, never handing it a path)
+    sdl = (ROOT / "host/hos_sdl.c").read_text(encoding="utf-8")
+    endpoint = sdl[sdl.index("int hos_sdl_pad_audio_endpoint(void *pad) {"):]
+    endpoint = endpoint[:endpoint.index("\n}\n")]
+    assert "game_builder_pad_container(pad, " in endpoint, "the builder's DualSense: its sound card is never found"
+    effect = sdl[sdl.index("int hos_sdl_pad_effect(void *pad,"):]
+    assert "PAD_REMOTE(game_builder_pad_effect(pad, data, size));" in effect[:effect.index("\n}\n")], \
+        "the builder's DualSense: the speaker's effects report is dropped"
     print("PASS: the controller speaker's endpoint, ring, report and shutdown")
 
 

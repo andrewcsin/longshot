@@ -207,6 +207,9 @@ static void rumble_strength(unsigned heavy, unsigned light, int percent, uint16_
     out[1] = (uint16_t)l;
 }
 
+/* The SDL whose numbers a pad's type is in: the builder's SDL3 when it reads the pads, else the game's own */
+static int pad_types_sdl(void) { return game_builder_pads_remote() ? 3 : hos_sdl_load(); }
+
 /* A pad SDL just opened: HD rumble when it is a Switch Pro Controller or a Joy-Con and the SDL has the effect call
    (HOS_HD_RUMBLE=0: never); whether SDL's driver takes it shows with the first packet. */
 static void hd_open(int i, void *gc) {
@@ -215,7 +218,7 @@ static void hd_open(int i, void *gc) {
         const char *e = getenv("HOS_HD_RUMBLE");
         env_off = e && !strcmp(e, "0");
     }
-    pads[i].hd_kind = (uint8_t)hd_rumble_kind(hos_sdl_load(), hos_sdl_pad_type(gc));
+    pads[i].hd_kind = (uint8_t)hd_rumble_kind(pad_types_sdl(), hos_sdl_pad_type(gc));
     pads[i].hd = (uint8_t)hd_rumble_start(pads[i].hd_kind, hos_sdl_pad_has_effect(), env_off);
     pads[i].hd_ever = 0;
     pads[i].hd_ns = 0;
@@ -413,8 +416,6 @@ static void motion_only_used(int i, int64_t now) {
 static int vib_force = -1;   /* HOS_RUMBLE_BACKEND, read once */
 /* RenHDrum for a pad of this kind: loaded (once) only for a pad it would play */
 static int vib_rh_for(int kind) {
-    /* The builder's commands carry ordinary motors, not raw effects or device paths. */
-    if (game_builder_pads_remote()) return 0;
     if (vib_force == VIB_FORCE_HD || vib_force == VIB_FORCE_MOTORS || kind == VIB_PAD_OTHER) return 0;
     return rh_load();
 }
@@ -485,10 +486,10 @@ static void vib_choose(int i, int mode, int64_t now) {
             ds_usb = pads[i].usb_token >= 0;
         }
         owner = rh_bt_owner();
-        ds_hid = owner == gc || (!owner && hos_sdl_hid_can() && *hos_sdl_pad_path(gc));
+        ds_hid = owner == gc || (!owner && hos_sdl_pad_hid_can(gc));
     } else if (rh && kind == VIB_PAD_STEAM && mode == VIB_MODE_AUTO) {   /* (its grips: its HID device, one pad at a time) */
         void *owner = rh_steam_owner();
-        ds_hid = owner == gc || (!owner && hos_sdl_hid_can() && *hos_sdl_pad_path(gc));
+        ds_hid = owner == gc || (!owner && hos_sdl_pad_hid_can(gc));
     }
     int want = vibration_pick(mode, vib_force, kind, pads[i].wireless, hd, rh, ds_usb, ds_hid);
     if (want == pads[i].vib_failed && now < pads[i].vib_retry_ns) want = VIB_MOTORS;   /* (it would not open: not yet) */
@@ -496,8 +497,8 @@ static void vib_choose(int i, int mode, int64_t now) {
     vib_leave(i, now);
     int ok = 1;
     if (want == VIB_RH_DS_USB) ok = rh_usb_open(gc, pads[i].usb_token);
-    else if (want == VIB_RH_DS_BT) ok = rh_bt_open(gc, hos_sdl_pad_path(gc));
-    else if (want == VIB_RH_STEAM) ok = rh_steam_open(gc, hos_sdl_pad_path(gc), pads[i].product == VIB_STEAM_CABLE);
+    else if (want == VIB_RH_DS_BT) ok = rh_bt_open(gc);
+    else if (want == VIB_RH_STEAM) ok = rh_steam_open(gc, pads[i].product == VIB_STEAM_CABLE);
     else if (want == VIB_RH_XBOX || want == VIB_RH_SWITCH)
         ok = rh_pad_open(gc, want, pads[i].wireless == 1, pads[i].hd_kind == HD_RUMBLE_PRO);
     if (!ok) {
@@ -656,7 +657,7 @@ static void pads_poll(void) {
                 pads[slot].vib = -1, pads[slot].vib_failed = -1, pads[slot].vib_retry_ns = 0;
                 pads[slot].usb_token = -1, pads[slot].usb_next_look = 0;
                 pads[slot].product = hos_sdl_pad_product(gc);
-                pads[slot].vib_kind = (int8_t)vibration_pad_kind(hos_sdl_load(), hos_sdl_pad_type(gc), hos_sdl_pad_name(gc),
+                pads[slot].vib_kind = (int8_t)vibration_pad_kind(pad_types_sdl(), hos_sdl_pad_type(gc), hos_sdl_pad_name(gc),
                                                                  hos_sdl_pad_vendor(gc), pads[slot].product);
                 pads[slot].wireless = (int8_t)hos_sdl_pad_wireless(gc);
                 pads[slot].motion = hos_sdl_pad_has_sensor(gc, HOS_SDL_SENSOR_GYRO) && hos_sdl_pad_has_sensor(gc, HOS_SDL_SENSOR_ACCEL);
@@ -853,8 +854,6 @@ static void pads_poll(void) {
                 const int k = pads[status_pad].vib_kind;
                 st = vibration_status(k, vibration_say(pads[status_pad].vib, k, pads[status_pad].wireless, vib_rh_for(k),
                                                        mode));
-                if (game_builder_pads_remote() && mode == VIB_MODE_AUTO && pads[status_pad].vib == VIB_MOTORS)
-                    st = vibration_status(k, VIB_SAY_SANDBOX);
             }
             rx_option_set(HOS_OPT_VIBRATION_STATUS, st);
         }
@@ -877,7 +876,7 @@ static void pads_poll(void) {
                 const char *name = hos_sdl_pad_name(pads[i].gc);
                 snprintf(state_name, sizeof state_name, "%s", name ? name : "");
                 static int sdl;   /* (loaded already: a pad is open; the same SDL the whole run) */
-                if (!sdl) sdl = hos_sdl_load();
+                if (!sdl) sdl = pad_types_sdl();
                 /* (read each time, as the name: Steam Input's stand-in learns the pad behind it after it opens, and can
                    change to another. A stand-in for a Nintendo pad says no type: Steam can swap its buttons to the letters
                    printed on them, so its name's face, as before) */

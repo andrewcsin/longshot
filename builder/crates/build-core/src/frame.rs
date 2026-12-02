@@ -9,7 +9,8 @@
 //! u32 length  (the payload's, which must be exactly what follows)
 //! ```
 //!
-//! [`parse`] is the slots' rule, once `broker_frame_parse`'s (flags 0, a type 1 to [`TYPE_LAST`] or [`SWITCH2`]), and
+//! [`parse`] is the slots' rule, once `broker_frame_parse`'s (flags 0, a type 1 to [`TYPE_LAST`], [`SWITCH2`] or
+//! [`PAD_OUT`]), and
 //! is held to its test vectors (the old C test's, kept here). The builder's channel carries [`BUILDER_JSON`] frames alone
 //! ([`parse_builder`]): the game's are requests, the builder's (replies and events alike) have [`REPLY`] set. Its
 //! payload is one JSON message, the text of a line without its newline. A message longer than [`PAYLOAD_MAX`] goes as
@@ -32,6 +33,10 @@ pub const BUILDER_JSON: u16 = 14;
 /// A Switch 2 Pro Controller NFC reader's command, on the pads' connection (build_core::switch2): past
 /// [`BUILDER_JSON`], and taken by [`parse`] beside 1 to [`TYPE_LAST`].
 pub const SWITCH2: u16 = 15;
+/// A pad's output beyond the poll's motors, on the pads' connection (build_core::pads `Out`: HD rumble and effects,
+/// trigger motors, a DualSense's or Steam Controller's haptics reports, a DualSense's jack and sound card): taken by
+/// [`parse`] beside [`SWITCH2`].
+pub const PAD_OUT: u16 = 16;
 /// The flag of a [`BUILDER_JSON`] frame whose message goes on in the next frame (`BC_MORE`).
 pub const MORE: u16 = 0x0001;
 /// The most bytes of one message, all its frames' payloads (`build_driver::channel::LINE_MAX`, `BC_LINE_MAX`).
@@ -104,7 +109,7 @@ fn parse_with(
 /// One datagram as `broker_frame_parse` takes it: `truncated` when it was longer than the buffer, `replies` whether
 /// replies are what this side takes.
 pub fn parse(buf: &[u8], truncated: bool, replies: bool) -> Result<Frame<'_>, ParseError> {
-    parse_with(buf, truncated, |f| f == 0, |t| (1..=TYPE_LAST).contains(&t) || t == SWITCH2, replies)
+    parse_with(buf, truncated, |f| f == 0, |t| (1..=TYPE_LAST).contains(&t) || t == SWITCH2 || t == PAD_OUT, replies)
 }
 
 /// One frame of the builder's channel: a [`BUILDER_JSON`] (with [`REPLY`] when `replies`), its flags 0 or [`MORE`].
@@ -315,7 +320,8 @@ mod tests {
         let unknown = raw(TYPE_LAST + 1, 0, 0, 0);
         assert_eq!(parse(&unknown, false, false), Err(ParseError::Type), "type unknown");
         assert!(parse(&raw(SWITCH2, 0, 0, 0), false, false).is_ok(), "the Switch 2 reader's");
-        assert_eq!(parse(&raw(SWITCH2 + 1, 0, 0, 0), false, false), Err(ParseError::Type), "past it");
+        assert!(parse(&raw(PAD_OUT, 0, 0, 0), false, false).is_ok(), "a pad's output");
+        assert_eq!(parse(&raw(PAD_OUT + 1, 0, 0, 0), false, false), Err(ParseError::Type), "past it");
         let reply = raw(OPEN | REPLY, 0, 0, 0);
         assert_eq!(parse(&reply, false, false), Err(ParseError::Type), "a reply where a request is wanted");
         assert!(parse(&reply, false, true).is_ok(), "a reply where a reply is wanted");

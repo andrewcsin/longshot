@@ -734,9 +734,10 @@ int game_builder_file_fd(int op, uint32_t flags, uint32_t mode, const char *path
 #endif
 
 // game/game.h `game_builder_pads_remote`: whether the pads are the builder's: its pads slot is there and the
-// connection's greeting says the builder serves them, confined or not (the builder gives every start it makes the
-// slot, build_core::sandbox_linux pads_slot, sandbox_windows pipes_unconfined). Then the game's own SDL opens no
-// controller, so none is read twice. Decided at the first ask and kept. Any thread.
+// builder does not say it serves none, confined or not (the builder gives every start it makes the slot,
+// build_core::sandbox_linux pads_slot, sandbox_windows pipes_unconfined). Then the game's own SDL opens no
+// controller, so none is read twice. A greeting that got no answer does not make them the game's: the connection is
+// made again with a new end, after [`backoff`] ([`Greeting::remote`]). Decided at the first ask and kept. Any thread.
 int game_builder_pads_remote(void);
 
 // game/game.h `game_builder_switch2`: a command of the Switch 2 Pro Controller's NFC reader (host/nn_nfp.c), asked
@@ -792,6 +793,39 @@ int game_builder_pad_sensor(void *pad, int ty, float *data, int n);
 
 // game/game.h `game_builder_pad_rumble`.
 void game_builder_pad_rumble(void *pad, uint16_t low, uint16_t high, uint32_t ms);
+
+// game/game.h `game_builder_pad_effect`: SDL's effect call on the builder's side (a Switch pad's HD rumble packet, a
+// DualSense's effects block): 1 when its driver took it, 0 when refused (or not that kind of pad), or no answer.
+//
+// # Safety
+// `data` holds `size` bytes, or is null.
+int game_builder_pad_effect(void *pad, const void *data, int size);
+
+// game/game.h `game_builder_pad_rumble_triggers`: an Xbox One or Series pad's trigger motors for `ms` (at most
+// 1000): 1 when sent.
+int game_builder_pad_rumble_triggers(void *pad, uint16_t left, uint16_t right, uint32_t ms);
+
+// game/game.h `game_builder_pad_hid_write`: one output report to the pad's HID device, written by the builder off
+// its connection's thread: `size` when queued and the pad's writes before it went through, -1 when one of them
+// failed (a failure is heard of one write late), the queue was full, or the report is not one the pad takes.
+//
+// # Safety
+// `data` holds `size` bytes, or is null.
+int game_builder_pad_hid_write(void *pad, const void *data, int size);
+
+// game/game.h `game_builder_pad_hid_close`: the builder's HID handle to the pad closed, after the writes before.
+void game_builder_pad_hid_close(void *pad);
+
+// game/game.h `game_builder_pad_headphones`: a DualSense's headphone jack, read by the builder: 1 in, 0 out, -1 not
+// known.
+int game_builder_pad_headphones(void *pad);
+
+// game/game.h `game_builder_pad_container`: a DualSense's device container (Windows), to find its sound card: 1 with
+// its 16 bytes in `out`, else 0.
+//
+// # Safety
+// `out` has room for 16 bytes, or is null.
+int game_builder_pad_container(void *pad, uint8_t *out);
 
 // game/game.h `game_builder_pad_name`: its name, NUL-ended, valid while the pad is open (the next poll may change
 // it).

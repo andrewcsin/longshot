@@ -430,7 +430,7 @@ pub const SL_SKIPPED: &str = "skipped";
 /// online has it at their next play, one with no network (or behind a firewall that drops it, minutes a try) is not
 /// held up at every play.
 pub const SL_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-/// The last try's mark, [`sl_tried_name`]'s text: a download that failed, tried again after [`SL_RETRY_AFTER`].
+/// The last try's mark, [`tried_name`]'s text: a download that failed, tried again after [`SL_RETRY_AFTER`].
 const SL_TRIED_DOWNLOAD: &str = "download";
 /// The mark's text for the pinned zip this PC's tar failed on (a full disk, a file held): tried again after
 /// [`SL_RETRY_AFTER`] once; failing again, it is this PC's tar, and the mark says [`SL_TRIED_PINNED`].

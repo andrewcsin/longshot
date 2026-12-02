@@ -431,7 +431,8 @@ export function text(pair: [string, string], lang: 0 | 1): string {
 /** Reward, needs, detail (a note without ║ is all detail) */
 export function parts(l: Line, lang: 0 | 1): [string, string, string] {
   const p = text(l.note, lang).split("║");
-  return p.length >= 3 ? [p[0], ageless(p[1]), p.slice(2).join("║")] : ["", "", p[0] ?? ""];
+  // (each part shows on its own: it starts with a capital, "arc des fées" or not)
+  return p.length >= 3 ? [capital(p[0]), capital(ageless(p[1])), capital(p.slice(2).join("║"))] : ["", "", capital(p[0] ?? "")];
 }
 
 /** The items only one age uses, by that age's word at the end of a line's needs (French, English) */

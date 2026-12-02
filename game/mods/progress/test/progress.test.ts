@@ -3,7 +3,7 @@
 // from the fake game's flags and placements through flags.getMany and flags.placements.
 
 import type { FakeGame, Tests } from "longshot/testing";
-import { ageless, areaOf, catalogueSteps, cell, check, groups, hash, kindCount, marks, placementIds, readCatalogue, stateOf, zones } from "../src/view";
+import { ageless, areaOf, catalogueSteps, cell, check, groups, hash, kindCount, marks, parts, placementIds, readCatalogue, stateOf, zones } from "../src/view";
 import type { Show, Values } from "../src/view";
 
 const TITLE = "Done and left";
@@ -141,6 +141,8 @@ export default {
     assert.equal(ageless("Fairy Bow or Din's Fire · as an adult"), "Fairy Bow or Din's Fire · as an adult", "one way of two");
     assert.equal(ageless("grappin · enfant"), "grappin · enfant", "the other age's item");
     assert.equal(ageless("adulte"), "adulte");
+    assert.deepEqual(parts(one("bool A 0", "", "rubis rouge║arc des fées · adulte║au lever du soleil").lines[0], 0),
+      ["Rubis rouge", "Arc des fées", "Au lever du soleil"], "each part starts with a capital");
   },
   "a line's placements are its keys, its Gold Skulltula's and its chest's; the marks are the feasible ones, nearest first": async (_game, assert) => {
     const c = readCatalogue("#chapter\t0\tUn\tOne\n"

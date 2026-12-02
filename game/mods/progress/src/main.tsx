@@ -49,10 +49,14 @@ const s = styles({
   rewards: { flexDirection: "row", flexWrap: "wrap", gap: 8, flexShrink: 0, padding: { left: 22, right: 22, top: 6, bottom: 6 },
     background: "$surfaceRaised" },
   big: { flexDirection: "row", alignItems: "center", gap: 14, flexShrink: 0, margin: { left: 22, right: 22, top: 10 } },
-  track: { flexDirection: "row", flexGrow: 1, size: { height: 10 }, borderRadius: 5, background: "$surfaceSunken" },
-  trackThin: { flexDirection: "row", size: { height: 4 }, borderRadius: 2, background: "$surfaceSunken" },
-  fillDone: { background: "$good", borderRadius: 5 },
+  track: { flexGrow: 1, size: { height: 10 }, borderRadius: 5, background: "$surfaceSunken" },
+  trackThin: { size: { height: 4 }, borderRadius: 2, background: "$surfaceSunken" },
+  // (the fills lie on each other from the left, with the track's corners: done over done and feasible, so the
+  // feasible one goes on under the done one's rounded end and no gap shows between them)
+  fill: { position: "absolute", inset: { left: 0, top: 0 } },
+  fillDone: { background: "$good" },
   fillFeasible: { background: "$warn" },
+  counts: { flexDirection: "row", flexShrink: 0 },
   bigText: { fontSize: 18, color: "$muted" },
   body: { flexDirection: "row", flexGrow: 1, flexShrink: 1, flexBasis: 0, minSize: { height: 0 }, margin: { top: 10 } },
   left: { flexDirection: "column", size: { width: 470 }, flexShrink: 0, padding: { left: 12, right: 12, top: 10, bottom: 10 },
@@ -81,7 +85,9 @@ const s = styles({
     borderRadius: "$radius", border: 2, borderColor: "#00000000" },
   lineAlt: { background: "#ffffff08" },
   lineOn: { background: "$surfaceRaised", borderColor: "$accent" },
-  state: { size: { width: 26 }, flexShrink: 0, fontSize: 20, fontWeight: "bold", textAlign: "center" },
+  // (a line's state, its tick, diamond or padlock, centred in the same width)
+  state: { size: { width: 26 }, flexShrink: 0, flexDirection: "row", justifyContent: "center", alignItems: "center" },
+  stateGlyph: { fontSize: 20, fontWeight: "bold" },
   obj: { size: { width: 34, height: 34 }, flexShrink: 0, borderRadius: 6, background: "$surfaceSunken", justifyContent: "center", alignItems: "center" },
   objIcon: { fontSize: 20 },
   lineName: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, fontSize: TEXT },
@@ -142,6 +148,30 @@ function Stat({ icon, tone, done, total, of }: { icon: string; tone: unknown; do
   );
 }
 
+/** A bar: done (green), feasible (mustard), the rest the track's */
+function Bar({ done, feasible, total, thin }: { done: number; feasible: number; total: number; thin?: boolean }): UiNode {
+  const fill = (n: number): object => ({ size: { width: `${total ? (100 * n) / total : 0}%`, height: "100%" },
+    borderRadius: thin ? 2 : 5 });
+  return (
+    <Box style={thin ? [s.trackThin, s.zoneTrack] : s.track}>
+      {feasible ? <Box style={[s.fill, s.fillFeasible, fill(done + feasible)]} /> : null}
+      {done ? <Box style={[s.fill, s.fillDone, fill(done)]} /> : null}
+    </Box>
+  );
+}
+
+/** Done (green) / feasible (mustard) / all, as the bars show them */
+function Counts({ done, feasible, total, style }: { done: number; feasible: number; total: number; style: unknown }): UiNode {
+  return (
+    <Box style={s.counts}>
+      <Text style={[style as never, s.good]}>{String(done)}</Text>
+      <Text style={style as never}>/</Text>
+      <Text style={[style as never, s.warn]}>{String(feasible)}</Text>
+      <Text style={style as never}>{`/${total}`}</Text>
+    </Box>
+  );
+}
+
 function Progress({ onClose }: { onClose: () => void }): UiNode {
   const [c, setC] = useState(catalogueNow());
   useEffect(() => {
@@ -197,7 +227,6 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
   // (the line shown in full: the one chosen, or on a kind's heading the first line under it)
   const pickRow = rows.findIndex((r, i) => i >= at && "line" in r);
   const pick = pickRow < 0 ? -1 : (rows[pickRow] as { line: number }).line;
-  const pct = (n: number, of: number): string => (of ? `${(100 * n) / of}%` : "0%");
   const showNames: Record<Show, string> = { feasible: t("Feasible"), left: t("Left"), all: t("All") };
   const z = list.find((x) => x.key === chosen);
   return (
@@ -230,19 +259,16 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
         </Box>
       ) : null}
       <Box style={s.big}>
-        <Box style={s.track}>
-          <Box style={[s.fillDone, { size: { width: pct(all.done, all.total) } }]} />
-          <Box style={[s.fillFeasible, { size: { width: pct(all.feasible, all.total) } }]} />
-        </Box>
-        <Text style={s.bigText} maxLines={1}>{t("{done} done · {feasible} feasible · {later} later",
-          { done: all.done, feasible: all.feasible, later: all.total - all.done - all.feasible })}</Text>
+        <Bar done={all.done} feasible={all.feasible} total={all.total} />
+        <Counts done={all.done} feasible={all.feasible} total={all.total} style={s.bigText} />
       </Box>
       <Box style={s.body}>
         <Box style={s.left}>
           <Box style={s.story}>
             <Text style={s.eyebrow} maxLines={1}>{t("Story · chapter: {chapter}", { chapter })}</Text>
             <Box style={s.storyLine}>
-              {next < 0 ? null : <Text style={[s.state, states[next].feasible ? s.warn : s.muted]}>{states[next].feasible ? "◆" : "·"}</Text>}
+              {next < 0 ? null : <Box style={s.state}><Text style={[s.stateGlyph, states[next].feasible ? s.warn : s.muted]}>
+                {states[next].feasible ? "◆" : "·"}</Text></Box>}
               <Text maxLines={1}>{next < 0 ? t("All done") : text(c.lines[next].name, l)}</Text>
             </Box>
           </Box>
@@ -260,12 +286,9 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
                     : x.done === x.total ? <Box style={s.zoneMark}><Icon name="check" style={s.good} /></Box>
                       : <Box style={s.zoneMark} />}
                   <Text style={s.zoneName} maxLines={1}>{placeName(x.key)}</Text>
-                  <Text style={s.zoneCount}>{`${x.done}/${x.total}`}</Text>
+                  <Counts done={x.done} feasible={x.feasible} total={x.total} style={s.zoneCount} />
                 </Box>
-                <Box style={[s.trackThin, s.zoneTrack]}>
-                  <Box style={[s.fillDone, { size: { width: pct(x.done, x.total) } }]} />
-                  <Box style={[s.fillFeasible, { size: { width: pct(x.feasible, x.total) } }]} />
-                </Box>
+                <Bar done={x.done} feasible={x.feasible} total={x.total} thin />
               </Box>
             )} />
         </Box>
@@ -293,7 +316,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
                 return (
                   <Box style={[s.line, i % 2 ? s.lineAlt : null, i === pickRow ? s.lineOn : null]}>
                     {st.done ? <Box style={s.state}><Icon name="check" style={s.good} /></Box>
-                      : st.feasible ? <Text style={[s.state, s.warn]}>{"◆"}</Text>
+                      : st.feasible ? <Box style={s.state}><Text style={[s.stateGlyph, s.warn]}>{"◆"}</Text></Box>
                         : <Box style={s.state}><Icon name="lock" style={s.muted} /></Box>}
                     <Box style={s.obj}><Icon name={KIND_ICONS[line.kind] ?? "dot"} style={s.objIcon} /></Box>
                     <Text style={[s.lineName, st.done ? s.muted : null]} maxLines={1}>{text(line.name, l)}</Text>
@@ -320,9 +343,9 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
         </Box>
       </Box>
       <Box style={s.help}>
-        <Box style={s.helpItem}><ButtonPrompt action="updown" /><Text style={s.helpText}>{t("line")}</Text></Box>
-        <Box style={s.helpItem}><ButtonPrompt action="leftright" /><Text style={s.helpText}>{t("areas and lines")}</Text></Box>
-        <Box style={s.helpItem}><ButtonPrompt action="back" /><Text style={s.helpText}>{t("close")}</Text></Box>
+        <Box style={s.helpItem}><ButtonPrompt action="updown" /><Text style={s.helpText}>{t("Line")}</Text></Box>
+        <Box style={s.helpItem}><ButtonPrompt action="leftright" /><Text style={s.helpText}>{t("Areas and lines")}</Text></Box>
+        <Box style={s.helpItem}><ButtonPrompt action="back" /><Text style={s.helpText}>{t("Close")}</Text></Box>
       </Box>
     </>
   );

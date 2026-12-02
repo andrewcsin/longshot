@@ -31,13 +31,13 @@ VkImage framegen_hdr(VkCommandBuffer,VkImageView,uint32_t,uint32_t,const int*,ui
 VkImageView framegen_scaled_view() { return VK_NULL_HANDLE; }
 void full_barrier(VkCommandBuffer) {}
 void logf(const char*,...) {}
+void dlssg_backbuffer(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t) {} // Streamline's: covered by test_present_aspect.py.
 // @PRODUCTION_HELPERS@
 void record_actual(VkCommandBuffer command,VkImage src,uint32_t sw,uint32_t sh,const int* crop,VkImage dst) {
     struct { VkCommandBuffer cmd; } f{command};
     VkImageView view=VK_NULL_HANDLE;
     const bool allow_scale=true, source_srgb=false;
     [[maybe_unused]] const VkFormat framegen_format=VK_FORMAT_UNDEFINED;
-    const uint32_t index=0;
 // @PRODUCTION_PRESENT@
 }
 uint32_t memory_type(uint32_t bits,VkMemoryPropertyFlags flags) {

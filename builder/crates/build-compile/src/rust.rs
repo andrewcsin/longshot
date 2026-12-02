@@ -301,12 +301,17 @@ fn remap_flags(target: Target, src: &Path, cc: &[(String, OsString)]) -> Vec<(St
 /// And for every target, the game's CPU level (`-Ctarget-cpu`, the C's `-march`: [`target_cpu`]) in the target's
 /// RUSTFLAGS, so the game's Rust is built for the CPU its C and lifted code are. Being in these variables, it is in
 /// the Rust store's key.
+///
+/// And the mods' shader compiler's library ([`shaderc_dir`]).
 pub fn cc_env(
     target: Target,
     tc: &crate::toolchain::Toolchain,
     s: &crate::options::Settings,
 ) -> Vec<(String, OsString)> {
     let mut env = compilers_env(target, tc, s);
+    if let Some(dir) = shaderc_dir(target, s) {
+        env.push(("SHADERC_LIB_DIR".into(), dir));
+    }
     if let Some(cpu) = target_cpu(&tc.cpu) {
         let name = format!("CARGO_TARGET_{}_RUSTFLAGS", target.triple().replace('-', "_").to_ascii_uppercase());
         let flag = format!("-Ctarget-cpu={cpu}");
@@ -319,6 +324,16 @@ pub fn cc_env(
         }
     }
     env
+}
+
+/// The `SHADERC_LIB_DIR` the shaderc crate is given: the tool's library folder for this system. For another system's
+/// game none of it fits, nor the checkout's that .cargo/config.toml names, so an empty one, and the crate compiles the
+/// C++ itself (with CMake). `None` leaves the checkout's.
+fn shaderc_dir(target: Target, s: &crate::options::Settings) -> Option<OsString> {
+    if target != Target::this_system() {
+        return Some(OsString::new());
+    }
+    s.shaderc.as_ref().map(|d| d.join("lib").into_os_string())
 }
 
 /// The `-Ctarget-cpu` of the C's CPU flags (their last `-march=`): `x86-64-v3`, `native` or `RX_MARCH`'s level.
@@ -527,7 +542,13 @@ mod tests {
             env["CXXFLAGS_x86_64_unknown_linux_gnu"],
             OsString::from("--driver-mode=g++ --sysroot=/pinned/sysroot")
         );
-        assert!(cc_env(Target::Linux, &linux_toolchain(Vec::new()), &s).is_empty());
+        if Target::this_system() == Target::Linux {
+            assert!(cc_env(Target::Linux, &linux_toolchain(Vec::new()), &s).is_empty());
+            let mut own = s.clone();
+            own.shaderc = Some("/t/shaderc".into());
+            assert_eq!(shaderc_dir(Target::Linux, &own), Some(OsString::from("/t/shaderc/lib")));
+            assert_eq!(shaderc_dir(Target::WindowsGnu, &own), Some(OsString::new()), "never Linux's for Windows' game");
+        }
         assert_eq!(env["CC_SHELL_ESCAPED_FLAGS"], OsString::from("1"));
     }
 

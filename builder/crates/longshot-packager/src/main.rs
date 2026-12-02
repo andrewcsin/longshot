@@ -3,7 +3,7 @@
 //! shipped. Everything it does is the library crates' code, the one the builder it packages runs.
 //!
 //! ```text
-//! longshot-packager tools check | install | add | make ...   (tools.lock: build-driver's tools::cli)
+//! longshot-packager tools check | install | add ...   (tools.lock: build-driver's tools::cli)
 //! longshot-packager release sources | unpack | attach | dry-run | last-objects | fetch-bases | deltas | files |
 //!                           recomplauncher ...               (release_cmd.rs)
 //! longshot-packager compile --work <dir> (--third-party-objects <dir> | --dry-run) ...   (compile.rs)
@@ -26,7 +26,7 @@ mod release_cmd;
 mod release_deltas;
 mod release_objects;
 
-const USAGE: &str = "usage: longshot-packager tools [--lock <file>] check|install|add|make ...
+const USAGE: &str = "usage: longshot-packager tools [--lock <file>] check|install|add ...
        longshot-packager release sources|unpack|attach|dry-run|last-objects|fetch-bases|deltas|files|recomplauncher ...
                                                                                             (release --help)
        longshot-packager compile --work <dir> (--third-party-objects <dir> | --dry-run) [--root <tree>] [--store <dir>]

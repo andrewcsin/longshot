@@ -123,12 +123,15 @@ pub struct Settings {
     pub sysroot: Option<PathBuf>,
     /// `RX_MARCH`: the CPU level, else this PC's CPU.
     pub march: Option<String>,
-    /// `RX_CPM`: a CPM package cache, looked in first.
-    pub cpm: Option<PathBuf>,
+    /// `LONGSHOT_HEADERS`: the Vulkan, SPIR-V and VMA headers (tools.lock's `headers`), looked in first.
+    pub headers: Option<PathBuf>,
     /// `LONGSHOT_VULKAN_HEADERS`, `LONGSHOT_SPIRV_HEADERS`, `LONGSHOT_VMA_HEADERS`: a package root or its `include/`.
     pub header_dirs: [Option<PathBuf>; 3],
-    /// `LONGSHOT_FFMPEG`: a prefix with FFmpeg's static libraries (Linux; else pkg-config's).
+    /// `LONGSHOT_FFMPEG`: a prefix with FFmpeg's static libraries and dav1d's (tools.lock's `ffmpeg`; Linux: else pkg-config's).
     pub ffmpeg: Option<PathBuf>,
+    /// `LONGSHOT_SHADERC`: the folder of the mods' shader compiler's library (tools.lock's `shaderc`), for a game's Rust
+    /// cargo builds here, for this system.
+    pub shaderc: Option<PathBuf>,
     /// `LONGSHOT_CARGO`: the cargo that builds the game's Rust when the program carries none for the tree (else the
     /// PATH's; [`crate::rust`]).
     pub cargo: Option<PathBuf>,
@@ -219,13 +222,14 @@ impl Settings {
             emsdk,
             sysroot: path(get("LONGSHOT_SYSROOT")),
             march: get("RX_MARCH").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
-            cpm: path(get("RX_CPM")),
+            headers: path(get("LONGSHOT_HEADERS")),
             header_dirs: [
                 path(get("LONGSHOT_VULKAN_HEADERS")),
                 path(get("LONGSHOT_SPIRV_HEADERS")),
                 path(get("LONGSHOT_VMA_HEADERS")),
             ],
             ffmpeg: path(get("LONGSHOT_FFMPEG")),
+            shaderc: path(get("LONGSHOT_SHADERC")),
             cargo: path(get("LONGSHOT_CARGO")),
             rust_store_mb: get("LONGSHOT_RUST_STORE_MB").and_then(|v| v.trim().parse().ok()),
             sdl2: path(get("LONGSHOT_SDL2")).map(|p| if p.is_dir() { p.join("libSDL2-2.0.so.0") } else { p }),

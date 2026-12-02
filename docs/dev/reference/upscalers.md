@@ -15,7 +15,7 @@ so new engines are added at the end.
 |---|---|---|---|
 | 0 | The game's own network | — | Nothing. The TAAU stand-in replaces it where the network would run on software multiplies (`RX_VK_TAAU_KEYS`) |
 | 1, 2 | NVIDIA DLSS, DLAA | [`vk_dlss.cpp`](../../../gpu/vk/vk_dlss.cpp) | A build with NVIDIA's NGX SDK (`LONGSHOT_NGX`), an RTX GPU, NGX's runtime |
-| 3 | AMD FSR 3.1 | [`vk_fsr3.cpp`](../../../gpu/vk/vk_fsr3.cpp) | Nothing extra. AMD's shaders are compiled into every build (`scripts/shaders.py fsr3`) |
+| 3 | AMD FSR 3.1 | [`vk_fsr3.cpp`](../../../gpu/vk/vk_fsr3.cpp) | Nothing extra. AMD's shaders are compiled into every build (the `gen-shaders` crate) |
 | 4, 5 | AMD FSR 4, its native AA | [`vk_fsr4.cpp`](../../../gpu/vk/vk_fsr4.cpp) | A build with `--upscaler fsr4` and AMD's FSR 4 library on the player's PC |
 | 6 | Off | `temporal_off` in [`vk_temporal.cpp`](../../../gpu/vk/vk_temporal.cpp) | Nothing. The network is skipped and its input is stretched with a linear filter |
 | 7, 8 | Intel XeSS, its Native AA | [`vk_xess.cpp`](../../../gpu/vk/vk_xess.cpp) | Windows, and Intel's `libxess.dll` beside the game |
@@ -303,7 +303,7 @@ The format follows the frames through generation and presentation. A format chan
 interpolation history. If the device cannot use the 10-bit storage images, Longshot presents the original HDR frames.
 
 FSR 3.1 interpolation ([`vk_fsr3fi.cpp`](../../../gpu/vk/vk_fsr3fi.cpp)) is AMD's passes compiled from patched copies
-of the SDK headers (`FI_PATCHES` in `scripts/shaders.py`; `third_party/` is unchanged). The patches read each made
+of the SDK headers (`patches` in `gpu/vk/shaders/recipes.toml`; `third_party/` is unchanged). The patches read each made
 frame's place `t` from the constant block's padding word, so any multiplier works, not only the midpoint. Optical flow
 and the dilated inputs run once per game frame, the rest once per made frame. It is called every present, even with no
 frames to make, so its history is always the previous frame.
@@ -584,7 +584,7 @@ All switches are in [`switches.def`](../../../gpu/vk/switches.def) and [switches
 
 | File | What it is |
 |---|---|
-| `scripts/shaders.py fsr3` | Compiles FSR 3.1's upscaler and interpolation passes into `gpu/vk/shaders` (at every build: nothing compiled is checked in) |
+| `builder/crates/gen-shaders` | Compiles FSR 3.1's upscaler and interpolation passes into `gpu/vk/shaders` (at every build: nothing compiled is checked in) |
 | `scripts/fetch.py dlss\|fsr\|xess\|streamline` | Fetch NVIDIA's, AMD's and Intel's SDK files for a local build ([setup](../setup.md#upscaler-sdks-optional)) |
 | `tests/test_dlssg.py` | Streamline's seams in the renderer, the stubs of a build without it, Reflex's frame limit, the exit with a stand-in SDK |
 | `tests/test_dlssg_pace.py` | The start rules, the hold, the grid and the law reader on made-up presents; the switches' defaults |

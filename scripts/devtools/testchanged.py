@@ -143,6 +143,9 @@ def plan(a):
 
 def cmd_test_changed(a):
     cmds = plan(a)
+    if common.WINDOWS:   # (the crates are built for tools.lock's llvm-mingw there, never for MSVC)
+        dev = [sys.executable, "-I", os.path.join("scripts", "dev.py"), "cargo", "--"]
+        cmds = [dev + c[1:] if c[0] == "cargo" else c for c in cmds]
     for c in cmds:
         print("  " + " ".join(c))
     if a.dry_run or not cmds:

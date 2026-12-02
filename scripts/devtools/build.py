@@ -29,9 +29,9 @@ The environment:
   - longshot-builder: the checkout's own, compiled with cargo (mise.toml pins Rust) into the development folder's cargo/
     target folder (`dev.py builder`); LONGSHOT_BUILD names a program to use instead
   - the build tools a player's build uses: tools.lock's lines for this system, installed once per tools.lock into the
-    development folder's tools-store/ (`longshot-builder dev tools install`), shared by every checkout, and named to longshot-builder
+    development folder's tools-store/ (the build-tools program), shared by every checkout, and named to longshot-builder
     by their variables (TOOL_ENV) with LONGSHOT_OWN_TOOLS=1 (a checkout carries no tools/ of its own: build-driver's
-    tools.rs). A variable you set yourself wins (RX_CPM=<a CPM cache> ...)
+    tools.rs). A variable you set yourself wins (LONGSHOT_HEADERS=<folder> ...)
   - DLSS: when LONGSHOT_NGX_SDK is unset, the development folder's sdk/ngx-<linux|windows> (scripts/fetch.py dlss); with
     an SDK, the builds have DLSS (--upscaler dlss)
   - the development folder's config/dev_build.json: "env" (variables for every build), "game", "fsr" (always FSR 4). The
@@ -39,7 +39,6 @@ The environment:
     two down; a .nup or a dump folder with romfs/ and exefs/
   - the stores every build shares: the development folder's store/ (LONGSHOT_STORE moves it)
 """
-import contextlib
 import hashlib
 import os
 import re
@@ -53,11 +52,13 @@ from . import common, jobqueue, packs, vcs
 
 ROOT = common.ROOT
 WHO = "dev.py"
+system = packs.system
 HOT_QUICK = {"RX_HOT_OPT": "O1"}   # (docs/dev/developing.md, Build quickly: the hot units' level, in their objects' keys)
 # (each tool's variable, build-driver's tools/mod.rs TOOLS: the folder longshot-builder takes it from, with LONGSHOT_OWN_TOOLS=1)
-TOOL_ENV = {"windows-x64": {"llvm-mingw": "LONGSHOT_MINGW", "cpm": "RX_CPM", "sdl": "LONGSHOT_SDL_DIR"},
-            "linux-x64": {"llvm": "LONGSHOT_LLVM", "sysroot": "LONGSHOT_SYSROOT", "ffmpeg": "LONGSHOT_FFMPEG",
-                          "sdl2": "LONGSHOT_SDL2", "cpm": "RX_CPM"}}
+TOOL_ENV = {"windows-x64": {"llvm-mingw": "LONGSHOT_MINGW", "headers": "LONGSHOT_HEADERS", "ffmpeg": "LONGSHOT_FFMPEG",
+                            "sdl": "LONGSHOT_SDL_DIR"},
+            "linux-x64": {"llvm": "LONGSHOT_LLVM", "sysroot": "LONGSHOT_SYSROOT", "headers": "LONGSHOT_HEADERS",
+                          "ffmpeg": "LONGSHOT_FFMPEG", "sdl": "LONGSHOT_SDL2"}}
 # (what host/rx_backend.c asks the renderer's DLL for: without mkwvk_init the game draws nothing)
 RENDERER_EXPORTS = ("mkwvk_init",)
 CONFIG = "dev_build.json"   # (in the development folder's config/, beside the job queue's job_queue.json)
@@ -69,11 +70,6 @@ def die(text):
 
 def say(text):
     common.say(WHO, text)
-
-
-def system():
-    """tools.lock's name for this system"""
-    return "windows-x64" if common.WINDOWS else "linux-x64"
 
 
 def own_dir():
@@ -146,42 +142,19 @@ def distance(commit):
 
 # ---- the environment ----
 
-def tools_lock_key(tree=ROOT):
-    """tree's tools.lock, its lines for this system, as a short key: the install's folder name"""
-    with open(os.path.join(tree, "tools.lock"), encoding="utf-8") as f:
-        lines = [l for l in f if l.startswith("tool ") and " %s " % system() in l]
-    return hashlib.sha1("".join(lines).encode()).hexdigest()[:12]
-
-
-def builder_dir(tree=ROOT):
-    # (one install per tools.lock, shared by every checkout: two on other tools.lock never unpack over each other's tools)
-    return os.path.join(common.dev_path("tools-store"), tools_lock_key(tree))
-
-
 def tool_dirs(tree=ROOT):
-    """{tool: its folder}: this system's tools at their dest under the builder folder, tools/<name> (every line's, a rule
-    `longshot-builder dev tools check` and build-driver's tools/lock.rs test keep)"""
-    b = builder_dir(tree)
+    """{tool: its folder}: this system's tools of a game build at their dest under the tools-store's folder, tools/<name>
+    (every line's, a rule build-tools' lock.rs keeps)"""
+    b = packs.tools_dir(tree)
     return {name: os.path.join(b, "tools", name) for name in TOOL_ENV[system()]}
 
 
 def toolchain(tree=ROOT):
     """tree's tools.lock's tools for this system (this checkout's, or the tree `dev.py builder --tree` builds with),
-    installed once (`longshot-builder dev tools install`, by this checkout's own builder: downloaded on first use,
-    checked by size and SHA-256), as {variable: path}"""
-    b = builder_dir(tree)
-    with contextlib.redirect_stdout(sys.stderr):   # (on stderr: `env` prints the environment alone)
-        exe = packs.builder(ROOT, os.path.join(own_dir(), "longshot-builder-tools" + packs.EXE))
-    with common.Lock(b + ".lock"):   # (two checkouts at once: the second waits, then finds them there)
-        r = subprocess.run([exe, "dev", "tools", "--lock", os.path.join(tree, "tools.lock"), "install", b, "--system",
-                            system(), "--cache", os.path.join(common.dev_path("tools-store"), "downloads")],
-                           capture_output=True, text=True)
-        for line in (r.stdout + r.stderr).splitlines():
-            if not line.endswith("there already"):
-                common.say(WHO, "build tools: " + line, err=True)
-        if r.returncode:
-            die("the build tools could not be installed into %s" % b)
-    dirs, env = tool_dirs(tree), {"LONGSHOT_OWN_TOOLS": "1"}
+    installed once (packs.install_tools), as {variable: path}"""
+    b = packs.install_tools(tree)
+    dirs, env = tool_dirs(tree), {"LONGSHOT_OWN_TOOLS": "1", "LONGSHOT_SHADERC": os.path.join(b, "toolchain", "shaderc"),
+                                  "LONGSHOT_GLSLANG": packs.toolchain_env(tree)["LONGSHOT_GLSLANG"]}
     for name, var in TOOL_ENV[system()].items():
         if not os.path.isdir(dirs.get(name, "")):
             die("tools.lock has no %s for %s: its tool folder %s is not there" % (name, system(), dirs.get(name)))
@@ -593,7 +566,7 @@ def is_junction(p):
 
 # (where a checkout's longshot-builder takes tools.lock's tools with --root: <root>/tools/<name>, their stamps in
 # <root>/.tools/, build-driver's tools/mod.rs)
-TOOL_LINKS = ("tools", ".tools")
+TOOL_LINKS = ("tools", "toolchain", ".tools")
 
 
 def cmd_tools(a):
@@ -601,7 +574,7 @@ def cmd_tools(a):
     checkout's tools/ and .tools/ made links to them: `longshot-builder --root .` compiles with them as a player's build
     does, and no checkout downloads or unpacks its own copy"""
     toolchain(ROOT)
-    store = builder_dir(ROOT)
+    store = packs.tools_dir(ROOT)
     for name in TOOL_LINKS:
         link, target = os.path.join(ROOT, name), os.path.join(store, name)
         if not os.path.isdir(target):

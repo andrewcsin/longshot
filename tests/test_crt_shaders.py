@@ -4,7 +4,7 @@ Checks every imported byte against its pinned SHA-256, the complete adapted filt
 math against the upstream sections, defaults and the output effect's fragment ABI (the
 template's binding 0, the renderer's SourceSize and OutputSize, the mod's style), the
 area-box formula and its rational reference cases, and that each .glsl.spv the build compiles
-(gen/shaders, scripts/shaders.py mods) keeps its .glsl as the source it was compiled from
+(gen/shaders, gen-shaders) keeps its .glsl as the source it was compiled from
 (glslang's -g, as the game compares them).
 These are source checks, not GPU execution: tests/test_output_fx_parity.py runs them.
 
@@ -261,13 +261,13 @@ def spirv_source(data):
 
 
 def check_spirv():
-    # (nothing compiled is checked in: scripts/shaders.py mods compiles each into gen/shaders at every build, with the
+    # (nothing compiled is checked in: gen-shaders compiles each into gen/shaders at every build, with the
     # pinned glslang; the build installs it beside the .glsl)
     for name in NAMES:
         glsl = SHADERS / (name + ".glsl")
         require(not (SHADERS / (name + ".glsl.spv")).exists(), f"{name}.glsl.spv is checked in: the build compiles it")
         spv = COMPILED / (name + ".glsl.spv")
-        require(spv.is_file(), f"gen/shaders has no {spv.name}: mise run shaders (python -I -B scripts/shaders.py all)")
+        require(spv.is_file(), f"gen/shaders has no {spv.name}: mise run shaders (cargo run -q --locked -p gen-shaders -- all --pinned)")
         kept = spirv_source(spv.read_bytes())
         require(kept is not None and kept.replace("\r\n", "\n") == glsl.read_text(encoding="utf-8").replace("\r\n", "\n"),
                 f"gen/shaders' {spv.name}: not compiled from {glsl.name} as it is; mise run shaders")

@@ -3,7 +3,7 @@
 //!
 //! The files and the hash (`shipped`, `tree_hash`): the game trusts an installed system mod only when its files hash to
 //! what the build compiled in, so the build installs exactly [`shipped`]'s files, the compiled screen effects
-//! (`gen/shaders/mods`, `scripts/shaders.py`) among them.
+//! (`gen/shaders/mods`, the `gen-shaders` crate's) among them.
 
 use std::path::{Path, PathBuf};
 
@@ -39,7 +39,7 @@ pub struct Folder {
     /// The folder on the disk.
     pub path: PathBuf,
     /// Its compiled screen effects' folder ([`compiled_dir`]): each `.glsl` of the folder's `.glsl.spv`, made by
-    /// `scripts/shaders.py` (nothing compiled is checked in).
+    /// the `gen-shaders` crate (nothing compiled is checked in).
     pub compiled: PathBuf,
 }
 
@@ -63,9 +63,6 @@ impl Folder {
     }
 }
 
-/// The glslang `scripts/shaders.py` compiles Longshot's shaders with (mise.toml's test-deps).
-pub const PINNED_GLSLANG: &str = "16.6.0";
-
 /// Whether a build script's `OUT_DIR` is in cargo's `game` profile (`target/[<triple>/]game/build/...`): the game's
 /// Rust, which is never built with a system mod left out of the table.
 #[must_use]
@@ -74,10 +71,10 @@ pub fn game_profile(out_dir: &str) -> bool {
     parts.windows(2).any(|w| w[0] == "game" && w[1] == "build")
 }
 
-/// The generated shaders' folder of the built-in mods, in the repository (`scripts/shaders.py mods`).
+/// The generated shaders' folder of the built-in mods, in the repository (the `gen-shaders` crate's).
 pub const COMPILED_DIR: &str = "gen/shaders/mods";
 
-/// Where `scripts/shaders.py` compiles the screen effects of the system mod `name` of the repository at `root`.
+/// Where the `gen-shaders` crate compiles the screen effects of the system mod `name` of the repository at `root`.
 pub fn compiled_dir(root: &Path, name: &str) -> PathBuf {
     COMPILED_DIR.split('/').fold(root.to_path_buf(), |p, part| p.join(part)).join(name)
 }
@@ -247,7 +244,7 @@ pub fn shipped(f: &Folder) -> Result<Vec<(String, PathBuf)>, SchemaError> {
                     format!("{}/{rel}", f.rel),
                     format!(
                         "its compiled effect {} is missing: make the generated shaders with `mise run shaders` \
-                         (python -I -B scripts/shaders.py all)",
+                         (cargo run -q --locked -p gen-shaders -- all --pinned)",
                         spv.display()
                     ),
                 );

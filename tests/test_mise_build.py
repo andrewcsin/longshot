@@ -4,6 +4,7 @@ never the player's builder folder."""
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -49,13 +50,14 @@ class MiseBuildTest(unittest.TestCase):
                          "a new task is one more thing to learn: fold it into one of these, or hide a helper")
 
     def test_rust_is_pinned(self):
-        """mise.toml's Rust is the one docs/dev/reference/builder.md and scripts/renhdrum.py (the release's pinned Rust) name"""
+        """mise.toml's Rust is the one docs/dev/reference/builder.md names and tools.lock pins for the release and a source build"""
         with (ROOT / "mise.toml").open("rb") as f:
             rust = tomllib.load(f)["tools"]["rust"]
-        renhdrum = (ROOT / "scripts" / "renhdrum.py").read_text(encoding="utf-8")
-        self.assertIn('RUST_VERSION = "%s"' % rust["version"], renhdrum)
+        lock = (ROOT / "tools.lock").read_text(encoding="utf-8")
+        pinned = re.findall(r"^tool rust (\S+) (\S+) ", lock, re.M)
+        self.assertEqual(set(pinned), {(rust["version"], "linux-x64"), (rust["version"], "windows-x64")})
         builder = (ROOT / "docs" / "dev" / "reference" / "builder.md").read_text(encoding="utf-8")
-        self.assertIn("Rust %s, as `mise.toml` pins it (`scripts/renhdrum.py`'s `RUST_VERSION` pins the same" % rust["version"],
+        self.assertIn("Rust %s, as `mise.toml` pins it (`tools.lock` pins the same" % rust["version"],
                       builder)
         self.assertIn("clippy", rust["components"])
 

@@ -197,7 +197,7 @@ struct Constants {
     float min_max_luminance[2];
     float tan_half_fov;
     /// (longshot) AMD's _pad1: the made frame's place between the frame before (0) and this one (1), which the patched
-    /// passes read (scripts/shaders.py FI_PATCHES; AMD's own fix it at 0.5)
+    /// passes read (shaders/recipes.toml's patches; AMD's own fix it at 0.5)
     float interpolation_t;
     float jitter[2];
     float motion_vector_scale[2];
@@ -247,8 +247,8 @@ static_assert(sizeof(OfSpdConstants) == 32, "cbOF_SPD must match the SDK's layou
 // ---- state ----
 
 constexpr uint32_t kMaxMade = kFsr3fiMaxMade;   ///< made frames between two of the game's (vk_fsr3fi.h)
-/// (longshot) cbFI's dispatchFlags bit the patched interpolation reads: the HUD kept where it is (scripts/shaders.py
-/// FI_PATCHES, KeepStaticPixels). AMD's own bits are 0 to 2, its debug views, which this backend never sets
+/// (longshot) cbFI's dispatchFlags bit the patched interpolation reads: the HUD kept where it is (shaders/recipes.toml's
+/// patches, KeepStaticPixels). AMD's own bits are 0 to 2, its debug views, which this backend never sets
 constexpr uint32_t kKeepStatic = 1u << 16;
 /// (longshot) And the bit that says the colour's alpha marks the HUD (Inputs::hud_mask; HudMaskInAlpha in the patched
 /// passes): the HUD known, not guessed
@@ -1194,7 +1194,7 @@ uint32_t generate(VkCommandBuffer cmd, const Inputs& in, const float* times, uin
         record_pass(cmd, P_FI_RECONSTRUCT_AND_DILATE, res, 6, render_x, render_y);
     }
     // (longshot) The SDK makes one frame, the midpoint, from here on. This makes `count` of them, each at its own t
-    // (scripts/shaders.py FI_PATCHES: the patched passes read it from cbFI): everything above, the flow and the
+    // (shaders/recipes.toml's patches: the patched passes read it from cbFI): everything above, the flow and the
     // dilated inputs, is once a game frame and shared by them; the vector fields, the made frame's depth, the disocclusion
     // mask and the frame itself depend on t, so each made frame runs them again, from the setup that zeroes them.
     // A reset makes none (nothing to interpolate from), but its setup still runs once: it is what sets the frame counter

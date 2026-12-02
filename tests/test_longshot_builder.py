@@ -75,6 +75,7 @@ class Build(unittest.TestCase):
         with mock.patch.object(lb, "RUST_DIR", os.path.join(folder, "checkout", "builder")), \
                 mock.patch.object(lb.renhdrum, "toolchain", lambda cache, std: os.path.join(folder, "rust", "bin")), \
                 mock.patch.object(lb, "offline_cargo_home", lambda cache, work: os.path.join(work, "cargo-home")), \
+                mock.patch.object(lb, "shaderc_lib", lambda target, cache: os.path.join(cache, "shaderc", target)), \
                 mock.patch.object(lb, "problems", lambda data, target, this_pc=False: []), \
                 mock.patch.object(lb.subprocess, "run", run), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -83,6 +84,7 @@ class Build(unittest.TestCase):
                           "--out", os.path.join(folder, "out", lb.NAMES[target])])
         self.assertEqual(rc, 0)
         (cmd, env), = calls
+        self.assertEqual(env["SHADERC_LIB_DIR"], os.path.join(folder, "cache", "shaderc", target))
         return rustc_flags(env), os.path.join(folder, "checkout", "builder"), work, sysroot
 
     def check(self, target, folder):
@@ -121,19 +123,17 @@ class Build(unittest.TestCase):
 
 
 
-class CargoConfig(unittest.TestCase):
-    """offline_cargo_home's config: crates.io and each pinned git source replaced by the one directory of vendored crates,
-    so cargo checks nothing out"""
+class OfflineCargoHome(unittest.TestCase):
+    """offline_cargo_home: crates.io replaced by the one directory of vendored crates, so cargo downloads nothing"""
 
-    def test_each_source_is_the_directory(self):
-        c = "f799f174b5db10f1fa9e136594e53de82d4f4f83"
-        text = lb.cargo_config("/w/crates", [("git+https://github.com/oxc-project/oxc?rev=" + c,
-                                              "https://github.com/oxc-project/oxc", c)])
-        self.assertIn('[source.crates-io]\nreplace-with = "pinned"', text)
-        self.assertIn('[source.pinned]\ndirectory = "/w/crates"', text)
-        self.assertIn('[source."git+https://github.com/oxc-project/oxc?rev=%s"]\ngit = "https://github.com/oxc-project/oxc"'
-                      '\nrev = "%s"\nreplace-with = "pinned"' % (c, c), text)
-        self.assertEqual(lb.cargo_config("C:\\w\\crates", []).count("C:/w/crates"), 1)
+    def test_the_source_is_the_directory(self):
+        with tempfile.TemporaryDirectory() as work, \
+                mock.patch.object(lb.renhdrum, "vendor_crates", lambda cache, into, lock: os.makedirs(into)):
+            home = lb.offline_cargo_home(os.path.join(work, "cache"), work)
+            with open(os.path.join(home, "config.toml"), encoding="utf-8") as f:
+                text = f.read()
+        self.assertEqual(text, '[source.crates-io]\nreplace-with = "pinned"\n\n[source.pinned]\ndirectory = "%s"\n'
+                         % os.path.join(work, "crates").replace("\\", "/"))
 
 
 class Program(unittest.TestCase):

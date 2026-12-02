@@ -586,8 +586,8 @@ pub fn unpack(pack: &[u8], cache: &Path) -> Result<Unpacked> {
     Ok(Unpacked { dir, hash, files, tools, fresh })
 }
 
-/// The files of folder `from` placed at `to` (made when missing), each hard-linked where it can be, else copied, its
-/// relative symbolic links kept as links (a carried tool into the unpacked tree; `from-source`'s tools into its source).
+/// The files of folder `from` placed at `to` (made when missing), but its own notes ([`COMPLETE`], [`USED`]), each
+/// hard-linked where it can be, else copied, its relative symbolic links kept as links (a carried tool into the unpacked tree; `from-source`'s tools into its source).
 pub fn link_dir(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).at(to)?;
     for e in std::fs::read_dir(from).at(from)? {
@@ -603,7 +603,7 @@ pub fn link_dir(from: &Path, to: &Path) -> Result<()> {
             if e.file_name() != COMPLETE {
                 link_dir(&src, &dst)?;
             }
-        } else if e.file_name() != COMPLETE {
+        } else if e.file_name() != COMPLETE && e.file_name() != USED {
             fsx::link_or_copy(&src, &dst)?;
         }
     }
@@ -716,11 +716,13 @@ pub const TREE: [&str; 18] = [
     "tools.lock",
 ];
 /// What of [`TREE`] a player's build never reads: the third-party code only developers build (Tracy's client,
-/// FidelityFX SDK's shader sources) and RenHDrum's Rust sources (its built library comes as a file added: `--add`).
-pub const LEFT_OUT: [&str; 7] = [
+/// FidelityFX SDK's shader sources), oxc's formatter's two crates (the builder links them) and RenHDrum's Rust sources
+/// (its built library comes as a file added: `--add`).
+pub const LEFT_OUT: [&str; 8] = [
     "third_party/a64-kit/",
     "third_party/tracy/",
     "third_party/fidelityfx-sdk/",
+    "third_party/oxc-formatter/oxc_formatter",
     "third_party/renhdrum/src/",
     "third_party/renhdrum/vendor/",
     "third_party/renhdrum/Cargo.",
@@ -802,11 +804,11 @@ pub fn listed(root: &Path, paths: &[&str]) -> std::result::Result<Vec<String>, S
 
 /// Every file under `folder` (links to files followed, a link to a folder not walked): (relative path with `/`, path).
 fn files_under(folder: &Path) -> std::result::Result<Vec<(String, PathBuf)>, String> {
-    Ok(crate::tools::archive::entries(folder)?.into_iter().filter(|(_, p)| p.is_file()).collect())
+    Ok(crate::tools::pack::entries(folder)?.into_iter().filter(|(_, p)| p.is_file()).collect())
 }
 
 fn executable_file(p: &Path) -> bool {
-    std::fs::metadata(p).is_ok_and(|m| crate::tools::archive::executable(&m))
+    std::fs::metadata(p).is_ok_and(|m| crate::tools::pack::executable(&m))
 }
 
 /// The tree's files, sorted: `tracked` (the checkout's tracked files under [`TREE`], at `root`) but [`LEFT_OUT`],
@@ -824,7 +826,7 @@ pub fn tree_entries(
     tree_entries_leaving(root, tracked, version, "release", objects, add, &LEFT_OUT)
 }
 
-/// The compiled shaders' folder (`scripts/shaders.py all`): its `STAMP` and the built-in mods' effects.
+/// The compiled shaders' folder (the `gen-shaders` crate's): its `STAMP` and the built-in mods' effects.
 pub const GEN_SHADERS: &str = "gen/shaders";
 
 /// `root`'s compiled shaders as (path in the tree, file), untracked and in every pack, since a player's PC compiles
@@ -838,7 +840,7 @@ pub fn generated_shaders(root: &Path, tracked: &[String]) -> std::result::Result
             return Ok(Vec::new());
         }
         return Err(format!(
-            "{} has no STAMP: the tree's shaders are not compiled (mise run shaders: python -I -B scripts/shaders.py all)",
+            "{} has no STAMP: the tree's shaders are not compiled (mise run shaders: cargo run -q --locked -p gen-shaders -- all --pinned)",
             dir.display()
         ));
     };
@@ -850,7 +852,9 @@ pub fn generated_shaders(root: &Path, tracked: &[String]) -> std::result::Result
         }
         let full = rel.split('/').fold(root.to_path_buf(), |p, part| p.join(part));
         if !full.is_file() {
-            return Err(format!("{rel} is missing (mise run shaders: python -I -B scripts/shaders.py all)"));
+            return Err(format!(
+                "{rel} is missing (mise run shaders: cargo run -q --locked -p gen-shaders -- all --pinned)"
+            ));
         }
         out.push((rel.to_string(), full));
     }
@@ -913,7 +917,7 @@ pub fn tree_entries_leaving(
 /// leading out of the folder is refused.
 pub fn tool_entries(folder: &Path) -> std::result::Result<Vec<Entry>, String> {
     let mut out = Vec::new();
-    for (rel, full) in crate::tools::archive::entries(folder)? {
+    for (rel, full) in crate::tools::pack::entries(folder)? {
         let meta = std::fs::symlink_metadata(&full).map_err(|e| format!("{}: {e}", full.display()))?;
         if meta.file_type().is_symlink() {
             let target = std::fs::read_link(&full).map_err(|e| format!("{}: {e}", full.display()))?;
@@ -925,7 +929,7 @@ pub fn tool_entries(folder: &Path) -> std::result::Result<Vec<Entry>, String> {
         } else if meta.is_file() {
             out.push(Entry {
                 path: rel,
-                mode: u8::from(crate::tools::archive::executable(&meta)),
+                mode: u8::from(crate::tools::pack::executable(&meta)),
                 body: Body::File(full),
             });
         }
@@ -995,7 +999,7 @@ pub fn pack_bytes(members: &[(String, Vec<u8>)]) -> Vec<u8> {
 pub fn compress(raw: &[u8]) -> std::result::Result<Vec<u8>, String> {
     use std::process::Stdio;
     let mut child = build_core::child::spawn(
-        build_core::child::command(crate::tools::archive::zstd()?)
+        build_core::child::command(crate::tools::pack::zstd()?)
             .args(MEMBER_ZSTD)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1021,7 +1025,7 @@ pub fn compress(raw: &[u8]) -> std::result::Result<Vec<u8>, String> {
 /// program needed). A pack for this PC alone (`from-source`'s), never a release's: its bytes are not [`compress`]'s.
 pub fn compress_fast(raw: &[u8]) -> std::result::Result<Vec<u8>, String> {
     use std::process::Stdio;
-    let Ok(zstd) = crate::tools::archive::zstd() else {
+    let Ok(zstd) = crate::tools::pack::zstd() else {
         return Ok(ruzstd::encoding::compress_to_vec(raw, ruzstd::encoding::CompressionLevel::Fastest));
     };
     let mut child = build_core::child::spawn(
@@ -1091,7 +1095,7 @@ pub fn split_key(member: &[u8]) -> Option<(&[u8], [u8; 32])> {
 
 /// What compresses a release's members, for [`member_key`]: the zstd program's version (its `-V`) and [`MEMBER_ZSTD`].
 pub fn release_settings() -> std::result::Result<String, String> {
-    let out = build_core::child::command(crate::tools::archive::zstd()?)
+    let out = build_core::child::command(crate::tools::pack::zstd()?)
         .arg("-V")
         .output()
         .map_err(|e| format!("zstd -V: {e}"))?;
@@ -1681,7 +1685,7 @@ mod tests {
 
     #[test]
     fn the_zstd_program_gives_the_same_frame_each_time() {
-        if crate::tools::archive::zstd().is_err() {
+        if crate::tools::pack::zstd().is_err() {
             eprintln!("no zstd program: skipped");
             return;
         }

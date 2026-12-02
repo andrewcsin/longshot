@@ -11,6 +11,8 @@ This checkout on the PC's shared bases, every step through the queue (scripts/de
     dev.py bases                            the shared bases and their packs
     dev.py builder [--tree T] -- ARGS...    this checkout's longshot-builder, built from its builder/, with the tree,
                                             the PC's stores and its own work folder (`mise run build`)
+    dev.py cargo -- ARGS...                 cargo in the checkout, given tools.lock's glslang, shaderc and, on Windows,
+                                            llvm-mingw (there the crates are never built for MSVC: docs/dev/setup.md)
 Measure in the game, through the queue (scripts/devtools/ab.py):
     dev.py ab [--env NAME=VALUE | --a ... --b ...] [--scene NAME] [--runs 3] [--seconds 60] [--dry-run]
                                             a switch (set against unset), or this checkout's change against its base:
@@ -77,13 +79,13 @@ def parser():
 
 def main(argv):
     command = []
-    if "--" in argv:   # (`queue run`'s and `builder`'s command is everything after --, its own options too)
+    if "--" in argv:   # (`queue run`'s, `builder`'s and `cargo`'s command is everything after --, its own options too)
         i = argv.index("--")
         argv, command = argv[:i], argv[i + 1:]
     p = parser()
     a = p.parse_args(argv)
     if command and not getattr(a, "takes_command", False):
-        p.error("only `queue run` and `builder` take a command after --")
+        p.error("only `queue run`, `builder` and `cargo` take a command after --")
     a.command = command
     return a.func(a) or 0
 

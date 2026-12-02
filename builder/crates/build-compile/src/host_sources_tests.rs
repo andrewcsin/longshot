@@ -115,7 +115,7 @@ fn the_game_s_cpp_is_compiled_as_cpp_and_only_from_game() {
         let i =
             Inputs { options: &o, tc: &tc, layout: &l, version: "-DV".into(), shader_stamp: None, vk_pgo: Pgo::Off };
         let mut p = Plan::default();
-        plan_host(&i, &mut p, &host, &posix, &[], &[], &[]).unwrap();
+        plan_host(&i, &mut p, &host, &posix, &[], &[]).unwrap();
         let unit = |rel: &str| p.units.iter().find(|u| u.source == root.join(rel)).unwrap_or_else(|| panic!("{rel}"));
         let x = unit("game/x.cpp");
         assert_eq!((x.compiler.as_path(), x.object.clone()), (Path::new("cxx"), l.obj.join("game_x.o")));

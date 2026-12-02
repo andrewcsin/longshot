@@ -8,7 +8,6 @@
 //! runtimes   <cache>/runtimes/: the upscalers' vendor files (crate::runtimes)
 //! tools      <cache>/tools/<name>-<hash>/: the carried build tools, unpacked (crate::sources)
 //! sources    <cache>/sources/<hash>/: the carried trees, unpacked (crate::sources)
-//! rust       <cache>/rust/<version>-<key>/: the Rust toolchains `from-source` installs
 //! work       <cache>/work/<name>-<hash>/: the game folders' work folders (crate::layout)
 //! mods       <cache>/mods/: the Mod API's store, each folder in it an entry ([`register`] puts its own rule)
 //! ```
@@ -115,14 +114,13 @@ pub fn register(kind: Arc<dyn Kind>) {
 /// Every kind, in the report's order: the builder's own, each replaced by one registered of its name.
 pub fn kinds() -> Vec<Arc<dyn Kind>> {
     let registered = REGISTERED.lock().unwrap_or_else(|p| p.into_inner()).clone();
-    let own: [Arc<dyn Kind>; 9] = [
+    let own: [Arc<dyn Kind>; 8] = [
         Arc::new(Objects),
         Arc::new(Lifts),
         Arc::new(Shaders),
         Arc::new(Runtimes),
         Arc::new(Folders { name: "tools", dir: "tools" }),
         Arc::new(Folders { name: "sources", dir: "sources" }),
-        Arc::new(Folders { name: "rust", dir: "rust" }),
         Arc::new(Works),
         Arc::new(Mods),
     ];
@@ -767,8 +765,8 @@ mod tests {
         register(Arc::new(Theirs));
         let all = kinds();
         let names: Vec<&str> = all.iter().map(|k| k.name()).collect();
-        assert_eq!(names, ["objects", "lifts", "shaders", "runtimes", "tools", "sources", "rust", "work", "mods"]);
-        assert!(all[8].entries(&at())[0].held, "the Mod API's own answer");
+        assert_eq!(names, ["objects", "lifts", "shaders", "runtimes", "tools", "sources", "work", "mods"]);
+        assert!(all[7].entries(&at())[0].held, "the Mod API's own answer");
         REGISTERED.lock().unwrap().clear();
     }
 

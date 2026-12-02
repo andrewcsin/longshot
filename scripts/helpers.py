@@ -2,7 +2,7 @@
 (read and unpacked), atomic writes and subprocesses that stop with a clear message. Python's
 standard library only.
 
-fetch.py, renhdrum.py, check_third_party.py, longshot_builder.py and shaders.py import it. python -I leaves
+fetch.py, renhdrum.py, check_third_party.py and longshot_builder.py import it. python -I leaves
 scripts/ off sys.path, so each puts its own folder there first. (The release tool, release.py, lives in MagicBeanDev/Tooling
 and does not import it.)
 """
@@ -127,6 +127,21 @@ def extract(archive, folder):
             t.extractall(folder, filter=inside_filter)
         else:
             t.extractall(folder)
+
+
+def lock_lines(name, system):
+    """tools.lock's lines of the tool name for system (one an archive), each (version, sha256, size, prefix, urls): Rust's
+    rustc, cargo and standard library are three. For what must run before there is a build-tools program (builder/crates/
+    build-tools, the lock's reader); SystemExit when there is none"""
+    found = []
+    with open(os.path.join(ROOT, "tools.lock"), encoding="utf-8") as f:
+        for line in f:
+            w = line.split()
+            if len(w) >= 9 and w[0] == "tool" and (w[1], w[3]) == (name, system):
+                found.append((w[2], w[4], int(w[5]), w[7], w[8:]))
+    if not found:
+        raise SystemExit("tools.lock has no %s line for %s" % (name, system))
+    return found
 
 
 def write_text(path, text):

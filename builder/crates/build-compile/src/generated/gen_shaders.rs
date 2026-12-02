@@ -1,4 +1,4 @@
-//! The tree's compiled shaders (`scripts/shaders.py all`): the renderer's SPIR-V headers (`gpu/vk/shaders/*_spv.h`,
+//! The tree's compiled shaders (the `gen-shaders` crate's): the renderer's SPIR-V headers (`gpu/vk/shaders/*_spv.h`,
 //! `gpu/vk/host_shaders/*_spv.h`) and the built-in mods' screen effects (`gen/shaders/mods`). Nothing compiled is
 //! checked in, so a tree is built only with them made from its sources as they are now: `gen/shaders/STAMP` names each
 //! input with its SHA-256 and each output (`out  <path>`), after a first line naming glslang, and a tree whose `STAMP`
@@ -13,7 +13,7 @@ use std::path::Path;
 pub const DIR: &str = "gen/shaders";
 
 /// What makes them, said in the refusal.
-const MAKE: &str = "make them with `mise run shaders` (python -I -B scripts/shaders.py all)";
+const MAKE: &str = "make them with `mise run shaders` (cargo run -q --locked -p gen-shaders -- all --pinned)";
 
 /// `Ok` when `root`'s generated shaders are made from its sources as they are now (`STAMP`), else why not.
 pub fn check(root: &Path) -> Result<()> {
@@ -34,7 +34,7 @@ pub fn check(root: &Path) -> Result<()> {
 }
 
 /// The first input `stamp` names that no longer has its SHA-256 under `root` (or is gone), or `None`. A pack (its
-/// [`ORIGIN_FILE`](crate::toolchain::ORIGIN_FILE)) leaves out what only makes them, such as `scripts/shaders.py`, and was
+/// [`ORIGIN_FILE`](crate::toolchain::ORIGIN_FILE)) leaves out what only makes them, such as the `gen-shaders` crate, and was
 /// checked when it was made: an input it doesn't carry passes, one it carries is still checked.
 fn stale(root: &Path, stamp: &str) -> Option<String> {
     let pack = root.join(crate::toolchain::ORIGIN_FILE).is_file();
@@ -105,7 +105,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pack_without_the_scripts_that_made_its_shaders_passes_but_a_changed_source_does_not() {
+    fn a_pack_without_the_code_that_made_its_shaders_passes_but_a_changed_source_does_not() {
         let d = scratch("pack");
         std::fs::create_dir_all(d.join("gpu/vk/shaders")).unwrap();
         std::fs::write(d.join("gpu/vk/shaders/a.comp"), b"void main() {}\n").unwrap();
@@ -115,13 +115,13 @@ mod tests {
         std::fs::write(
             d.join(DIR).join("STAMP"),
             format!(
-                "glslang 16.6.0\n{script}  scripts/shaders.py\n{digest}  gpu/vk/shaders/a.comp\nout  gpu/vk/shaders/a_spv.h\n"
+                "glslang 16.6.0\n{script}  builder/crates/gen-shaders/src/lib.rs\n{digest}  gpu/vk/shaders/a.comp\nout  gpu/vk/shaders/a_spv.h\n"
             ),
         )
         .unwrap();
-        // (a tree, not a pack: the script that made them is gone, so they can't be trusted)
-        assert!(check(&d).unwrap_err().to_string().contains("scripts/shaders.py"));
-        // (a pack leaves scripts/ out)
+        // (a tree, not a pack: the code that made them is gone, so they can't be trusted)
+        assert!(check(&d).unwrap_err().to_string().contains("gen-shaders/src/lib.rs"));
+        // (a pack leaves builder/ out)
         std::fs::write(d.join(crate::toolchain::ORIGIN_FILE), b"source\n").unwrap();
         check(&d).unwrap();
         // (what a pack does carry is still checked)

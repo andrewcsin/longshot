@@ -9,5 +9,5 @@
 // that file's copyright and license notices above; see README.md, "License".
 // The block-linear unswizzle, with the Switch 2 tiling. The Vulkan back end runs it to turn big textures from the
 // console's block-linear layout into a linear image on the GPU (vk_texture.cpp).
-// Made by scripts/host_shaders.py (glslang 16.6.0, --target-env vulkan1.1, gives these bytes exactly): edit the .comp
+// Made by builder/crates/gen-shaders (glslang 16.6.0, --target-env vulkan1.1, gives these bytes exactly): edit the .comp
 // and run it again; don't edit this file.

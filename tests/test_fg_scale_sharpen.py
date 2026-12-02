@@ -3,7 +3,7 @@ window pixel (inside the same picture pixel when the window is the larger, so Sh
 per-pixel math, the shader's own sharpen() compiled as C++, is the picture unchanged at 0, never past the lightest or
 darkest pixel around it nor outside 0..1 (no halos, no clipping) at any setting, and steeper edges as the setting rises.
 With glslangValidator the shader compiles, as it is and with FG_SCALE_PQ (its destination RGB10A2, for the game's own HDR10
-picture: Native HDR), whose destination and dither this checks too (scripts/shaders.py builtin makes both headers at every
+picture: Native HDR), whose destination and dither this checks too (gen-shaders makes both headers at every
 build: nothing compiled is checked in). And the scaling filters, the shader's own kernel() compiled as C++
 over its tap range: shrinking (the picture larger than the window), each stretched by the shrink, so detail finer than the
 window can show stays out (it aliased, worse than the plain linear copy, at the picture's own spacing); at stretch 1 the

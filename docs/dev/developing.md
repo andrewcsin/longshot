@@ -251,7 +251,7 @@ your sandboxed game uses.
   `exefs/` works too. They build with the checkout's own `longshot-builder` (compiled into the development folder's
   `cargo/`; `LONGSHOT_CARGO` names the cargo, `LONGSHOT_BUILD` a ready-made `longshot-builder`), pass it `--root <tree>
   --store <dev folder>/store` (`LONGSHOT_STORE` moves it), and take `tools.lock`'s build tools; a variable you set
-  yourself, such as `RX_CPM`, wins. DLSS goes in when an NGX SDK is found, FSR 4 with `--fsr`. The queue's settings
+  yourself, such as `LONGSHOT_HEADERS`, wins. DLSS goes in when an NGX SDK is found, FSR 4 with `--fsr`. The queue's settings
   are `config/job_queue.json`.
 
 ### Spend less of the queue
@@ -858,7 +858,8 @@ The same steps for people and agents. Forge commands are Tooling's `forge.py`
 | `scripts/perf.py report\|threads\|renderer\|stacks\|chain\|cpu\|ab` | Read profiles, samples, recordings and A/B traces ([profiling](reference/profiling.md#tools)) |
 | `scripts/collect_bench.py [--cc clang] [--reps N]` | The write marks' walk (`collect_in`, `host/rx_backend.c`) timed game-free, as the word walk and as the vector walk (`HOS_COLLECT_VECTOR`), on mark arrays shaped like the game's: an indication only, warm caches on one thread |
 | `scripts/pipeline_tour.py` | The pipeline tour and the play profile's merge, its parts in `scripts/tours/` ([pipeline states](reference/pipeline-states.md)) |
-| `scripts/shaders.py all\|fsr3\|host\|builtin\|mods [--check]` (`mise run shaders`) | Compile Longshot's own shaders (the renderer's SPIR-V headers, the built-in mods' effects into `gen/shaders`; nothing compiled is checked in; dev.py's builder runs it itself), or check that they compile; `spirv-operands` regenerates `gpu/vk/spirv_operands.h` |
+| `cargo run -q --locked -p gen-shaders -- [all\|fsr3\|host\|builtin\|mods] [--check] [--pinned]` (`mise run shaders`) | Compile Longshot's own shaders (the renderer's SPIR-V headers, the built-in mods' effects into `gen/shaders`; nothing compiled is checked in; dev.py's builder runs it itself), or check that they compile; what is compiled is `gpu/vk/shaders/recipes.toml` |
+| `scripts/spirv_operands.py <spirv.core.grammar.json>` | Regenerates `gpu/vk/spirv_operands.h` |
 | `scripts/check_third_party.py` | `third_party/` against its provenance |
 | `scripts/check_pr_description.py --file F` / `--pr N` | The pull request description check |
 | `../Tooling/scripts/forge.py`, `team_chat.py` | The forge and the team chat ([setup](setup.md#2-get-the-teams-tooling)) |

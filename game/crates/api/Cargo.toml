@@ -51,6 +51,8 @@ runtime = [
 ]
 
 [build-dependencies]
+# (Longshot's compiled shaders made current: the system mods' table covers their effects)
+gen-shaders.workspace = true
 schema.workspace = true
 # (the script system mods' TypeScript compiled ahead, as the game compiles a mod's: build.rs, system::precompiled)
 ts-transform.workspace = true

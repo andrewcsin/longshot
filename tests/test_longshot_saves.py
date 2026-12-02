@@ -299,6 +299,44 @@ class Copy(Case):
         self.assertTrue(backup.name.startswith("import-orchid-"))
         self.assertEqual(tree(backup), before)
 
+    def profile_save(self, name="default"):
+        # (the launcher's builder plays a profile, its saves/save/<id>; the data folder keeps the save from before)
+        return self.data / "longshot" / "profiles" / name / "saves" / "save" / UID
+
+    def test_export_takes_the_profile_s_save(self):
+        played = self.profile_save()
+        make_save(played, b"PR")
+        code, out, err = self.run_main("export", "lichii")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(tree(self.li), tree(played), "the save the game plays, not the copy from before profiles")
+
+    def test_import_goes_into_the_profile_s_save(self):
+        played, frozen = self.profile_save(), tree(self.hs)
+        make_save(played, b"PR")
+        code, out, err = self.run_main("import", "lichii")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(tree(played), tree(self.li))
+        self.assertEqual(tree(self.hs), frozen, "the copy from before profiles left as it was")
+
+    def test_import_into_a_profile_without_a_save(self):
+        # (no save anywhere yet, a profile made: the save goes where that profile's game will look. With a save from
+        # before profiles, that one is the player's: the profile's first start copies it in, carry_saves)
+        shutil.rmtree(self.data / "longshot" / "save")
+        (self.data / "longshot" / "profiles" / "default").mkdir(parents=True)
+        code, out, err = self.run_main("import", "lichii")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(tree(self.profile_save().with_name(oot.USER_ID)), tree(self.li))
+
+    def test_saves_in_several_profiles_ask_which(self):
+        for name in ("default", "speedrun"):
+            make_save(self.profile_save(name), name.encode())
+        before = tree(self.li)
+        code, out, err = self.run_main("export", "lichii")
+        self.assertNotEqual(code, 0)
+        self.assertIn("--longshot", out + err)
+        self.assertIn(str(self.profile_save("speedrun").parent.parent), out + err)
+        self.assertEqual(tree(self.li), before, "nothing copied")
+
     def test_old_names_are_gone(self):
         # (to-lichii, to-longshot and --lichii were Hookshot-era spellings of export lichii, import lichii and --from/--to)
         for argv in (["to-lichii"], ["to-longshot"], ["import", "--lichii", str(self.data / "eden")]):

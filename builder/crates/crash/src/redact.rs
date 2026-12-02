@@ -120,6 +120,23 @@ mod tests {
     }
 
     #[test]
+    fn who_takes_the_name_out_in_the_forms_a_log_line_carries_it() {
+        // (lines the game's log has before its next start redacts them: drivers and the Vulkan loader write the home
+        // folder by its 8.3 short name, as %TEMP% often is, in a file URL, or with the \\?\ prefix; an account renamed
+        // after its folder was made has a user name that is not the folder's. Every report path takes lines through
+        // Who::redact: none of them may carry the name)
+        let who = Who { home: r"C:\Users\John Doe".into(), user: "jdoe".into(), windows: true };
+        for line in [
+            r"loader: C:\Users\JOHNDO~1\AppData\Local\Temp\vk_layer.json",
+            "file:///C:/Users/John%20Doe/AppData/Local/x.dll",
+            r"\\?\C:\Users\John Doe\AppData\Roaming\x",
+        ] {
+            let out = who.redact(line);
+            assert!(!out.contains("JOHNDO") && !out.contains("John") && !out.contains("Doe"), "{line:?} -> {out:?}");
+        }
+    }
+
+    #[test]
     fn a_line_redacted_again_comes_out_the_same() {
         for (input, home, user, windows, _) in C_SAID {
             let once = line(input, home, user, *windows);

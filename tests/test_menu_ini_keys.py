@@ -74,6 +74,8 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "drs_min_scale": "&opts.drs_min_scale",
     "dualsense_hd_haptics": "&opts.ds_hd_haptics",
     "dynamic_resolution": "&dyn_res_ui",
+    "fast_forward_speed": "game:GAMEPLAY",   # (new with #2800 fast-forward speed)
+    "fast_forward_trigger": "game:GAMEPLAY",   # (new with #2800 fast-forward trigger)
     "field_of_view": "&opts.fov",
     "fps_counter": "&opts.show_fps",
     "fps_counter_position": "&opts.fps_corner",

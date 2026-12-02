@@ -78,6 +78,11 @@ pub extern "C" fn game_movie_seen_ns() -> i64 {
 /// own `fps_refresh`): the real-time step's game part (`realtime_step`: the Camera and Game speed rows read, the
 /// limiter, the engine's rate and the frame's seconds). The present's thread.
 #[unsafe(no_mangle)]
+pub extern "C" fn game_set_fast_forward(percent: i32) {
+    game_core::video::set_fast_forward_percent(percent);
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn game_presented(now_ns: i64, cap: u32) {
     game_core::video::presented(now_ns, cap);
 }

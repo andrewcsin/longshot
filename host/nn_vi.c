@@ -401,6 +401,8 @@ static void realtime_step(int64_t now) {
     }
     /* (the game's part: the Camera and Game speed rows read, the engine's frame limiter, its nominal rate and the frame's
        seconds: game/game.h game_presented, at the cap this present runs at) */
+    int hos_fast_forward_percent(void);
+    game_set_fast_forward(hos_fast_forward_percent());
     game_presented(now, (uint32_t)fps_max());
 }
 /* HOS_PRESENT_TRACE=<csv>: native game present-call returns, not GPU completion or display times.

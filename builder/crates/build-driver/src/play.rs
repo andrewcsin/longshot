@@ -1474,8 +1474,12 @@ mod tests {
         rec.write(&folder).unwrap();
         assert!(optiscaler_keys(&folder).is_some_and(|t| t.contains("Longshot's")));
         let text = std::fs::read_to_string(&ini).unwrap();
-        assert!(text.contains("\nShortcutKey=0x74\nExtendedLimits=auto\nFGShortcutKey=0x13\n"), "Insert to F5: {text}");
-        assert!(text.contains("\nFpsShortcutKey=-1\n") && text.lines().count() == 6, "{text}");
+        assert!(text.contains("\nShortcutKey=0x74\nExtendedLimits=auto\nFGShortcutKey=-1\n"), "Insert to F5: {text}");
+        assert!(text.contains("\nFpsShortcutKey=-1\n"), "{text}");
+        assert!(
+            text.ends_with("[FrameGen]\nEnabled=false\nFGInput=nofg\nFGOutput=nofg\n"),
+            "frame generation off: {text}"
+        );
         assert_eq!(optiscaler_keys(&folder), None, "settled: nothing written");
         // (the player's own OptiScaler (kept): its settings are theirs)
         std::fs::write(&ini, "[Menu]\nShortcutKey=0x2D\n").unwrap();

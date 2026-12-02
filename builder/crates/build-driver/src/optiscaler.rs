@@ -1,16 +1,18 @@
-//! OptiScaler, as the game turns it on and the builder keeps its keys clear of Longshot's.
+//! OptiScaler, as the game turns it on and the builder keeps it clear of Longshot's keys and frame generation.
 //!
 //! The player turns OptiScaler on in the game's own menu (Graphics: the settings line `optiscaler=1`, [`SETTING`], in
 //! the profile's `settings.ini`); its DLL loads at the game's start, so the builder reads that line before each play
 //! and build and places or takes out OptiScaler's files (crate::runtimes::fetch_optiscaler) for the next start.
 //!
-//! OptiScaler's own shortcut keys (Insert, Page Up, Page Down, End) are all keys Longshot uses (Insert opens Longshot's
-//! menu). So the four shortcut lines of its settings (`OptiScaler.ini` beside the game,
-//! crate::runtimes::OPTISCALER_INI_NAME) are set when the builder places it, and checked before each play: a line
-//! missing, `auto`, unreadable or one of Longshot's keys ([`LONGSHOT_KEYS`]) becomes its default ([`KEYS`]: F5 opens
-//! OptiScaler's menu, F6 turns its frame generation on or off, its frame rate overlay keys none); any other key is the
-//! player's (the game's Controls rows set the menu and frame generation keys) and stays. Every other line is kept as it
-//! is: OptiScaler saves its own settings there.
+//! The lines of its settings (`OptiScaler.ini` beside the game, crate::runtimes::OPTISCALER_INI_NAME) that [`LINES`]
+//! names are settled when the builder places it and before each play; every other line is kept as it is (OptiScaler
+//! saves its own settings there):
+//! - its menu key: F5, or the player's own (the game's Controls row sets it) unless it is missing, `auto`, unreadable or
+//!   one of Longshot's ([`LONGSHOT_KEYS`]: OptiScaler's own defaults, Insert, Page Up, Page Down and End, all are);
+//! - its frame rate overlay keys: none, or the player's own on the same terms (Longshot has its own counter);
+//! - its frame generation: off, always, with no key to turn it on. On Vulkan its only frame generation is Nukem's
+//!   (which the builder does not ship), which gives a black picture over Longshot's DLSS Frame Generation; Longshot's
+//!   own FSR 3.1 and DLSS Frame Generation do that work.
 //!
 //! A player's own OptiScaler (one they put beside the game by hand) is set aside while the setting is off and put
 //! back when it is on ([`set_aside`]), so Off means off for every copy.
@@ -23,15 +25,28 @@ pub const SETTING: &str = "optiscaler";
 /// No shortcut: OptiScaler's `-1`.
 pub const NONE: i32 = -1;
 
-/// OptiScaler's four shortcut lines of `[Menu]` and the key each gets when it has none of its own a player may keep.
-pub const KEYS: [(&str, i32); 4] = [
+/// What a settled line of OptiScaler's settings holds ([`LINES`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rule {
+    /// A shortcut key: the player's own when it is one and not Longshot's, else this one.
+    Key(i32),
+    /// This value, whatever the line held.
+    Fixed(&'static str),
+}
+
+/// The lines of OptiScaler's settings the builder settles: (section, name, [`Rule`]).
+pub const LINES: [(&str, &str, Rule); 7] = [
     // (F5: its menu)
-    ("ShortcutKey", 0x74),
-    // (F6: its frame generation on or off)
-    ("FGShortcutKey", 0x75),
+    ("Menu", "ShortcutKey", Rule::Key(0x74)),
+    // (none: its frame generation stays off)
+    ("Menu", "FGShortcutKey", Rule::Fixed("-1")),
     // (none: Longshot has its own frame rate counter, and OptiScaler's defaults, Page Up and Page Down, are Longshot's)
-    ("FpsShortcutKey", NONE),
-    ("FpsCycleShortcutKey", NONE),
+    ("Menu", "FpsShortcutKey", Rule::Key(NONE)),
+    ("Menu", "FpsCycleShortcutKey", Rule::Key(NONE)),
+    // (its frame generation off: no input taken, none made)
+    ("FrameGen", "Enabled", Rule::Fixed("false")),
+    ("FrameGen", "FGInput", Rule::Fixed("nofg")),
+    ("FrameGen", "FGOutput", Rule::Fixed("nofg")),
 ];
 
 /// The Windows virtual-key codes Longshot uses that OptiScaler's keys must not be: Insert, F1 and Esc (Longshot's menu),
@@ -70,77 +85,102 @@ fn key_of(value: &str) -> Option<i32> {
     (k == i64::from(NONE) || (1..=254).contains(&k)).then_some(k as i32)
 }
 
-/// The key a shortcut line keeps: its own when it is one and not Longshot's, else `default`.
-fn settled(value: &str, default: i32) -> i32 {
-    key_of(value).filter(|k| !LONGSHOT_KEYS.contains(k)).unwrap_or(default)
+/// The value a line under `rule` holds after it held `value`: `None` when it stays byte for byte.
+fn settled(value: &str, rule: Rule) -> Option<String> {
+    match rule {
+        Rule::Key(default) => {
+            let key = key_of(value).filter(|k| !LONGSHOT_KEYS.contains(k)).unwrap_or(default);
+            (key_of(value) != Some(key)).then(|| ini_value(key))
+        }
+        Rule::Fixed(want) => (!value.trim().eq_ignore_ascii_case(want)).then(|| want.to_string()),
+    }
 }
 
-/// OptiScaler's settings `text` with its four shortcut lines in `[Menu]` settled ([`KEYS`]: a player's key kept, any
-/// other the default; one it lacks put right under the section's name; no `[Menu]`: one added at the end), every other
-/// line as it was, each line's ending (LF or CRLF) kept.
-pub fn settle_keys(text: &str) -> String {
+/// The value a line under `rule` gets when it is missing.
+fn written(rule: Rule) -> String {
+    match rule {
+        Rule::Key(default) => ini_value(default),
+        Rule::Fixed(want) => want.to_string(),
+    }
+}
+
+/// OptiScaler's settings `text` with the lines of [`LINES`] settled (a player's key kept where [`Rule::Key`] keeps it;
+/// a line it lacks put right under its section's name; a section it lacks added at the end), every other line as it
+/// was, each line's ending (LF or CRLF) kept.
+pub fn settle(text: &str) -> String {
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut out = String::with_capacity(text.len() + 128);
-    let mut in_menu = false;
-    let mut seen = [false; 4];
-    let mut menu_header: Option<usize> = None;
+    let mut out = String::with_capacity(text.len() + 256);
+    let mut section = String::new();
+    let mut seen = [false; LINES.len()];
+    // (where each section's lines it lacks go: right after its first header)
+    let mut headers: Vec<(String, usize)> = Vec::new();
     for line in text.split_inclusive('\n') {
         let body = line.trim_end_matches(['\n', '\r']);
         let ending = &line[body.len()..];
         let t = body.trim();
         if t.starts_with('[') && t.ends_with(']') {
-            in_menu = t[1..t.len() - 1].trim().eq_ignore_ascii_case("Menu");
+            section = t[1..t.len() - 1].trim().to_ascii_lowercase();
             out.push_str(line);
-            if in_menu && menu_header.is_none() {
+            if !headers.iter().any(|(s, _)| *s == section) {
                 if ending.is_empty() {
                     out.push_str(eol);
                 }
-                menu_header = Some(out.len());
+                headers.push((section.clone(), out.len()));
             }
             continue;
         }
-        if in_menu
-            && !t.starts_with(';')
+        if !t.starts_with(';')
             && !t.starts_with('#')
             && let Some((name, value)) = t.split_once('=')
-            && let Some(i) = KEYS.iter().position(|(ini, _)| name.trim().eq_ignore_ascii_case(ini))
+            && let Some(i) = LINES
+                .iter()
+                .position(|(s, n, _)| s.eq_ignore_ascii_case(&section) && name.trim().eq_ignore_ascii_case(n))
         {
-            let (ini, default) = KEYS[i];
+            let (_, name, rule) = LINES[i];
             seen[i] = true;
-            let key = settled(value, default);
-            // (a line already as it would be written stays byte for byte)
-            if key_of(value) == Some(key) {
-                out.push_str(line);
-            } else {
-                out.push_str(&format!("{ini}={}{ending}", ini_value(key)));
+            match settled(value, rule) {
+                None => out.push_str(line),
+                Some(v) => out.push_str(&format!("{name}={v}{ending}")),
             }
             continue;
         }
         out.push_str(line);
     }
-    let missing: String = KEYS
-        .iter()
-        .zip(seen)
-        .filter(|(_, s)| !s)
-        .map(|((ini, default), _)| format!("{ini}={}{eol}", ini_value(*default)))
-        .collect();
-    if missing.is_empty() {
-        return out;
-    }
-    match menu_header {
-        Some(at) => out.insert_str(at, &missing),
-        None => {
-            if !out.is_empty() && !out.ends_with('\n') {
-                out.push_str(eol);
-            }
-            out.push_str(&format!("[Menu]{eol}{missing}"));
+    // (the lines missing, by section in LINES' order; put in from the last place back, so the earlier places hold)
+    let mut inserts: Vec<(usize, String)> = Vec::new();
+    let mut appended = String::new();
+    let mut sections: Vec<&str> = LINES.iter().map(|(s, _, _)| *s).collect();
+    sections.dedup();
+    for s in sections {
+        let missing: String = LINES
+            .iter()
+            .zip(seen)
+            .filter(|((sec, _, _), seen)| *sec == s && !seen)
+            .map(|((_, name, rule), _)| format!("{name}={}{eol}", written(*rule)))
+            .collect();
+        if missing.is_empty() {
+            continue;
         }
+        match headers.iter().find(|(h, _)| h.eq_ignore_ascii_case(s)) {
+            Some(&(_, at)) => inserts.push((at, missing)),
+            None => appended.push_str(&format!("[{s}]{eol}{missing}")),
+        }
+    }
+    inserts.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    for (at, lines) in inserts {
+        out.insert_str(at, &lines);
+    }
+    if !appended.is_empty() {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push_str(eol);
+        }
+        out.push_str(&appended);
     }
     out
 }
 
 /// Game folder `out`'s OptiScaler settings ([`crate::runtimes::OPTISCALER_INI_NAME`]) with its shortcut lines settled
-/// ([`settle_keys`]), written whole (never half) and only when they change: whether it was written. None there:
+/// ([`settle`]), written whole (never half) and only when they change: whether it was written. None there:
 /// nothing (`Ok(false)`).
 pub fn apply(out: &Path) -> std::result::Result<bool, String> {
     let path = out.join(crate::runtimes::OPTISCALER_INI_NAME);
@@ -158,7 +198,7 @@ pub fn apply(out: &Path) -> std::result::Result<bool, String> {
     let Ok(text) = std::str::from_utf8(rest) else {
         return Err(format!("{} is not UTF-8 text: its shortcut keys are left as they are", path.display()));
     };
-    let new = settle_keys(text);
+    let new = settle(text);
     if new == text {
         return Ok(false);
     }
@@ -393,65 +433,75 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// OptiScaler v0.9.5's `[Menu]` as its OptiScaler.ini has it (comments shortened), between two other sections.
-    const SHIPPED: &str = "[Libraries]\nNukemsFgLibrary=auto\n\n[Menu]\n; Shortcut key for opening menu\n; -1 -> No \
+    /// OptiScaler v0.9.5's `[FrameGen]` and `[Menu]` as its OptiScaler.ini has them (comments and most lines left out),
+    /// between other sections.
+    const SHIPPED: &str = "[FrameGen]\n; nofg, dlssg, nukems ...\nEnabled=auto\nFGInput=auto\nFGOutput=auto\nFTInput=auto\n\n\
+                           [Libraries]\nNukemsFgLibrary=auto\n\n[Menu]\n; Shortcut key for opening menu\n; -1 -> No \
                            shortcut key\nShortcutKey=auto\n\nExtendedLimits=auto\n; Shortcut key for FPS overlay\n\
                            FpsShortcutKey=auto\nFpsCycleShortcutKey=auto\nFGShortcutKey=auto\n\n[Spoofing]\n\
-                           ShortcutKey=0x2D\n";
+                           ShortcutKey=0x2D\nEnabled=true\n";
 
     #[test]
-    fn the_keys_placed_are_f5_and_f6_never_longshot_s_and_the_overlay_s_none() {
-        let got = settle_keys(SHIPPED);
+    fn the_settings_placed_open_its_menu_on_f5_and_keep_its_frame_generation_off() {
+        let got = settle(SHIPPED);
         let want = SHIPPED
+            .replace("Enabled=auto\nFGInput=auto\nFGOutput=auto", "Enabled=false\nFGInput=nofg\nFGOutput=nofg")
             .replace("ShortcutKey=auto\n\nExtended", "ShortcutKey=0x74\n\nExtended")
             .replace("FpsShortcutKey=auto", "FpsShortcutKey=-1")
             .replace("FpsCycleShortcutKey=auto", "FpsCycleShortcutKey=-1")
-            .replace("FGShortcutKey=auto", "FGShortcutKey=0x75");
-        assert_eq!(got, want, "comments, other lines and another section's ShortcutKey kept");
-        assert_eq!(settle_keys(&got), got, "again: the same");
-        for (_, default) in KEYS {
-            assert!(!LONGSHOT_KEYS.contains(&default), "{default:#x}");
+            .replace("FGShortcutKey=auto", "FGShortcutKey=-1");
+        assert_eq!(got, want, "comments, other lines and other sections' ShortcutKey and Enabled kept");
+        assert_eq!(settle(&got), got, "again: the same");
+        for (_, _, rule) in LINES {
+            if let Rule::Key(default) = rule {
+                assert!(!LONGSHOT_KEYS.contains(&default), "{default:#x}");
+            }
         }
     }
 
     #[test]
-    fn a_player_s_key_is_kept_and_one_of_longshot_s_or_unreadable_goes_back_to_its_default() {
-        let ini = |menu: &str, fg: &str, fps: &str| {
+    fn a_player_s_menu_key_is_kept_but_never_longshot_s_and_frame_generation_never_comes_back() {
+        let ini = |menu: &str, fg: &str, fps: &str, on: &str, input: &str| {
             format!(
-                "[Menu]\r\nShortcutKey={menu}\r\nFGShortcutKey={fg}\r\nFpsShortcutKey={fps}\r\nFpsCycleShortcutKey=-1\r\n"
+                "[Menu]\r\nShortcutKey={menu}\r\nFGShortcutKey={fg}\r\nFpsShortcutKey={fps}\r\nFpsCycleShortcutKey=-1\r\n\
+                 [FrameGen]\r\nEnabled={on}\r\nFGInput={input}\r\nFGOutput=nofg\r\n"
             )
         };
-        // (the game's Controls rows: F2 and Pause, as hex or decimal, kept byte for byte; -1, none, kept)
-        for (menu, fg, fps) in
-            [("0x71", "0x13", "-1"), ("113", "19", "-1"), ("-1", "-1", "-1"), ("0x72", "0x75", "0x77")]
-        {
-            assert_eq!(settle_keys(&ini(menu, fg, fps)), ini(menu, fg, fps), "{menu} {fg} {fps}");
+        let settled = |menu: &str, fps: &str| ini(menu, "-1", fps, "false", "nofg");
+        // (the game's Controls row: F2 or Pause, as hex or decimal, kept byte for byte; -1, none, kept; an FPS key of
+        // the player's that is not Longshot's kept)
+        for (menu, fps) in [("0x71", "-1"), ("113", "-1"), ("-1", "-1"), ("0x13", "0x77")] {
+            assert_eq!(settle(&settled(menu, fps)), settled(menu, fps), "{menu} {fps}");
         }
-        // (Insert, Home, End, Page Up and Page Down, F10, F11; auto; nothing; another word: their defaults, CRLF kept)
-        for (menu, fg, fps) in
-            [("0x2D", "0x24", "0x21"), ("auto", "", "0x22"), ("F7", "0x7A", "0x23"), ("0", "300", "45")]
-        {
-            assert_eq!(settle_keys(&ini(menu, fg, fps)), ini("0x74", "0x75", "-1"), "{menu} {fg} {fps}");
+        // (Insert, Home, End, Page Up and Page Down, F10, F11; auto; nothing; another word: their defaults)
+        for (menu, fps) in [("0x2D", "0x21"), ("auto", "0x22"), ("F7", "0x23"), ("0", "45"), ("0x79", "0x7A")] {
+            assert_eq!(settle(&settled(menu, fps)), settled("0x74", "-1"), "{menu} {fps}");
+        }
+        // (frame generation: its key, any, and its lines, whatever OptiScaler's menu or the player saved, back off)
+        for (fg, on, input) in [("0x75", "true", "nukems"), ("0x13", "auto", "dlssg"), ("auto", "TRUE", "fsrfg")] {
+            assert_eq!(settle(&ini("0x74", fg, "-1", on, input)), settled("0x74", "-1"), "{fg} {on} {input}");
         }
         assert_eq!(
-            settle_keys("[menu]\nshortcutkey = 0x79\n"),
-            "[menu]\nFGShortcutKey=0x75\nFpsShortcutKey=-1\nFpsCycleShortcutKey=-1\nShortcutKey=0x74\n",
-            "names in any case; F10 is Longshot's"
+            settle(&ini("0x74", "-1", "-1", "False", "NoFG")),
+            ini("0x74", "-1", "-1", "False", "NoFG"),
+            "any case"
         );
     }
 
     #[test]
-    fn a_shortcut_line_missing_is_put_in_menu_and_a_file_with_no_menu_gets_one() {
+    fn lines_missing_are_put_in_their_sections_and_a_section_missing_is_added() {
         assert_eq!(
-            settle_keys("[Menu]\r\nFpsShortcutKey=auto\r\n[Log]\r\nLogLevel=2"),
-            "[Menu]\r\nShortcutKey=0x74\r\nFGShortcutKey=0x75\r\nFpsCycleShortcutKey=-1\r\nFpsShortcutKey=-1\r\n\
-             [Log]\r\nLogLevel=2"
+            settle("[Menu]\r\nFpsShortcutKey=auto\r\n[Log]\r\nLogLevel=2"),
+            "[Menu]\r\nShortcutKey=0x74\r\nFGShortcutKey=-1\r\nFpsCycleShortcutKey=-1\r\nFpsShortcutKey=-1\r\n\
+             [Log]\r\nLogLevel=2\r\n[FrameGen]\r\nEnabled=false\r\nFGInput=nofg\r\nFGOutput=nofg\r\n"
         );
         assert_eq!(
-            settle_keys("[Log]\nLogLevel=2"),
-            "[Log]\nLogLevel=2\n[Menu]\nShortcutKey=0x74\nFGShortcutKey=0x75\nFpsShortcutKey=-1\nFpsCycleShortcutKey=-1\n"
+            settle("[frameGen]\nFGOutput=nukems\n[Log]\nLogLevel=2"),
+            "[frameGen]\nEnabled=false\nFGInput=nofg\nFGOutput=nofg\n[Log]\nLogLevel=2\n[Menu]\nShortcutKey=0x74\n\
+             FGShortcutKey=-1\nFpsShortcutKey=-1\nFpsCycleShortcutKey=-1\n",
+            "a section's name in any case"
         );
-        assert_eq!(settle_keys("[Menu]").lines().count(), 5, "a header with no line end");
+        assert_eq!(settle("[Menu]").lines().count(), 9, "a header with no line end");
     }
 
     #[test]
@@ -475,7 +525,7 @@ mod tests {
         std::fs::write(&ini, [&b"\xEF\xBB\xBF"[..], SHIPPED.as_bytes()].concat()).unwrap();
         assert_eq!(apply(&d), Ok(true));
         let written = std::fs::read(&ini).unwrap();
-        assert!(written.starts_with(b"\xEF\xBB\xBF[Libraries]"), "its byte order mark kept");
+        assert!(written.starts_with(b"\xEF\xBB\xBF[FrameGen]"), "its byte order mark kept");
         assert!(String::from_utf8_lossy(&written).contains("\nShortcutKey=0x74\n"));
         assert_eq!(apply(&d), Ok(false), "settled: not written again");
         std::fs::write(&ini, b"[Menu]\nShortcutKey=\xff\n").unwrap();

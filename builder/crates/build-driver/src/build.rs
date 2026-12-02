@@ -715,6 +715,8 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     if !runtimes::streamline_stays(fetched.optiscaler) {
         remove.extend(runtimes::optiscaler_files(&p.out));
     }
+    // (what an earlier build of OptiScaler's put there and none does now: the builder's own copies out, always)
+    remove.extend(runtimes::OPTISCALER_RETIRED.iter().map(|r| p.out.join(r)));
     // Only the manifest can authorize removing a loose file from a previous build.
     for (_, dst) in &files {
         if let Ok(rel) = dst.strip_prefix(p.out.join("data")) {

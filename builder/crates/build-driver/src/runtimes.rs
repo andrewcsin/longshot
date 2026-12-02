@@ -382,23 +382,19 @@ pub const OPTISCALER_PIN: &str = "90d9568d576d93ebb2d6c1c207596d21e9900651";
 
 /// What of OptiScaler's archive goes beside longshot.exe, the official files unchanged: OptiScaler itself as
 /// `winmm.dll` (longshot.exe imports winmm, so Windows loads it from beside the exe at the start; OptiScaler's own
-/// setup says winmm.dll for Vulkan), Nukem's DLSS-FG-to-FSR3 (GPL-3.0) and fakenvapi with its settings (MIT). Never
-/// AMD's, Intel's or Microsoft's files of the archive, nor a name Longshot puts there itself (its FSR 4 and XeSS
-/// runtimes: OptiScaler uses those).
+/// setup says winmm.dll for Vulkan) and fakenvapi with its settings (MIT). Never AMD's, Intel's or Microsoft's files of
+/// the archive, nor a name Longshot puts there itself (its FSR 4 and XeSS runtimes: OptiScaler uses those), nor Nukem's
+/// dlssg-to-fsr3, OptiScaler's one frame generation on Vulkan, which stays off ([`OPTISCALER_RETIRED`],
+/// crate::optiscaler).
 const OPTISCALER_FILES: &[File] = &[
     f("OptiScaler.dll", "e2300905b2b7e6e14c8c4b02c0c555c4582fafc92a2e36e117ce027b7e259d59", "winmm.dll"),
-    f(
-        "dlssg_to_fsr3_amd_is_better.dll",
-        "806020c0444f7841a3a9f661295c16fc482e981e0666d0b9624bf6ccd19c4b5e",
-        "dlssg_to_fsr3_amd_is_better.dll",
-    ),
     f("fakenvapi.dll", "373e73dc06e2d66e90083fde3bc99ef5c1ed0bef98d1f7eda56c8b073269c3f1", "fakenvapi.dll"),
     f("fakenvapi.ini", "a4bfa3ec7b4badd93ae5e1ad74a582238082d871f54f38f68e7d9fb6384ce772", "fakenvapi.ini"),
 ];
 
 /// OptiScaler's settings, out of the same archive: put beside the game once ([`Fetched::seeds`]), then OptiScaler's
-/// (it saves its settings there) and the player's, never checked against the pin, but for the four shortcut lines
-/// each play settles (crate::optiscaler).
+/// (it saves its settings there) and the player's, never checked against the pin, but for the lines each play
+/// settles (crate::optiscaler::LINES: its keys, its frame generation off).
 const OPTISCALER_INI: &[File] =
     &[f("OptiScaler.ini", "4f3314dc1fc4ecad800b2ce99c2adf972eda3954504dc3a273487ddaab75924d", OPTISCALER_INI_NAME)];
 
@@ -409,12 +405,18 @@ pub const OPTISCALER_INI_NAME: &str = "OptiScaler.ini";
 /// where its source is (the GPL's source offer), as `data/licenses/optiscaler/<name>` (where the game folder keeps the
 /// other third-party licenses). `LICENSE` is the GPL-3.0's text: the tree's own `LICENSE`, byte for byte OptiScaler's
 /// at its tag (this module's tests check it).
-pub const OPTISCALER_TREE: [(&str, &str); 4] = [
+pub const OPTISCALER_TREE: [(&str, &str); 3] = [
     ("LICENSE", "LICENSE"),
-    ("third_party/optiscaler/LICENSE-dlssg-to-fsr3.md", "LICENSE-dlssg-to-fsr3.md"),
     ("third_party/optiscaler/LICENSE-fakenvapi.txt", "LICENSE-fakenvapi.txt"),
     ("third_party/optiscaler/PROVENANCE.md", "PROVENANCE.md"),
 ];
+
+/// What earlier builds of OptiScaler's put in the game folder and this one does not: Nukem's dlssg-to-fsr3 (its frame
+/// generation gives a black picture over Longshot's DLSS Frame Generation on Vulkan, and Longshot's own frame
+/// generation does its work) and its license. Every build takes the builder's own copies out (crate::folder::install:
+/// the builder's alone, by its note).
+pub const OPTISCALER_RETIRED: [&str; 2] =
+    ["dlssg_to_fsr3_amd_is_better.dll", "data/licenses/optiscaler/LICENSE-dlssg-to-fsr3.md"];
 
 /// A game folder record's `streamline` (crate::folder::Record::streamline), for a build that was asked for Streamline's
 /// runtime: put beside the game.
@@ -787,7 +789,8 @@ pub fn streamline_stays(state: Option<&str>) -> bool {
 /// crate::build takes it out with them).
 pub fn optiscaler_files(out: &Path) -> Vec<PathBuf> {
     let licenses = OPTISCALER_TREE.iter().map(|(_, name)| optiscaler_license(out, name));
-    OPTISCALER_FILES.iter().map(|f| out.join(f.dest)).chain(licenses).collect()
+    let retired = OPTISCALER_RETIRED.iter().map(|r| out.join(r));
+    OPTISCALER_FILES.iter().map(|f| out.join(f.dest)).chain(licenses).chain(retired).collect()
 }
 
 /// Where license `name` of OptiScaler's goes in game folder `out`.
@@ -1548,6 +1551,14 @@ mod tests {
         // (OptiScaler itself as winmm.dll: longshot.exe imports winmm, so Windows loads it from beside the exe)
         assert_eq!((OPTISCALER_FILES[0].path, OPTISCALER_FILES[0].dest), ("OptiScaler.dll", "winmm.dll"));
         assert_eq!(OPTISCALER_INI[0].dest, OPTISCALER_INI_NAME);
+        // (no frame generation of OptiScaler's: Nukem's dlssg-to-fsr3, its one on Vulkan, is never placed, and one an
+        // earlier build placed goes with its license)
+        assert!(OPTISCALER_FILES.iter().all(|f| !f.path.to_ascii_lowercase().contains("dlssg")));
+        assert!(OPTISCALER_TREE.iter().all(|(src, name)| !src.contains("dlssg") && !name.contains("dlssg")));
+        let gone = optiscaler_files(Path::new("game"));
+        for r in OPTISCALER_RETIRED {
+            assert!(gone.contains(&Path::new("game").join(r)), "{r}");
+        }
         let longshot: Vec<&str> = FSR_FILES
             .iter()
             .chain(XESS_FILES)

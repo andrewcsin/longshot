@@ -14,13 +14,14 @@ as `data/licenses/optiscaler/` in the game folder.
 |---|---|---|---|
 | `winmm.dll` | `OptiScaler.dll` (OptiScaler 0.9.5, signed by SignPath Foundation) | GPL-3.0 | `e2300905b2b7e6e14c8c4b02c0c555c4582fafc92a2e36e117ce027b7e259d59` |
 | `OptiScaler.ini` | `OptiScaler.ini` (put there once, then OptiScaler's and the player's) | GPL-3.0 | `4f3314dc1fc4ecad800b2ce99c2adf972eda3954504dc3a273487ddaab75924d` |
-| `dlssg_to_fsr3_amd_is_better.dll` | the same (Nukem9's dlssg-to-fsr3 0.130) | GPL-3.0 | `806020c0444f7841a3a9f661295c16fc482e981e0666d0b9624bf6ccd19c4b5e` |
 | `fakenvapi.dll` | the same (fakenvapi 1.4.1) | MIT | `373e73dc06e2d66e90083fde3bc99ef5c1ed0bef98d1f7eda56c8b073269c3f1` |
 | `fakenvapi.ini` | the same | MIT | `a4bfa3ec7b4badd93ae5e1ad74a582238082d871f54f38f68e7d9fb6384ce772` |
 
 The archive: <https://github.com/optiscaler/OptiScaler/releases/download/v0.9.5/Optiscaler_0.9.5-final.20261116.7z>,
 70,418,897 bytes, SHA-256 `77e3ed76bed04e1fb32bacb5a72799ff172f3da22ed5231c0cf3e84fe6761662` (GitHub's digest for it).
-Nothing else of it is taken: not AMD's FidelityFX, Intel's XeSS or XeLL, nor Microsoft's D3D12 files, its setup scripts
+Nothing else of it is taken: not AMD's FidelityFX, Intel's XeSS or XeLL, nor Microsoft's D3D12 files, nor Nukem9's
+dlssg-to-fsr3 (`dlssg_to_fsr3_amd_is_better.dll`, OptiScaler's one frame generation on Vulkan: the builder keeps
+OptiScaler's frame generation off, as Longshot's own FSR 3.1 and DLSS Frame Generation do that work), its setup scripts
 or its readme. OptiScaler uses Longshot's own FSR 4 and XeSS files beside the game, those the player chose.
 
 ## Source
@@ -29,17 +30,14 @@ The source of each, at the version the archive holds:
 
 - OptiScaler 0.9.5: <https://github.com/optiscaler/OptiScaler/tree/90d9568d576d93ebb2d6c1c207596d21e9900651> (tag
   `v0.9.5`; its `OptiScaler.dll` says "0.9.5-final (90d9568)").
-- dlssg-to-fsr3 0.130: <https://github.com/Nukem9/dlssg-to-fsr3/tree/0e253f63c3c66ee7582406bfa3dec698df7ab2c1> (tag
-  `0.130`).
 - fakenvapi 1.4.1: <https://github.com/optiscaler/fakenvapi/tree/c39271ab990fab3b80ebac93a593b963cdac0f0d> (tag
   `v1.4.1`).
 
 ## The licenses
 
 - `LICENSE` (the game folder's `data/licenses/optiscaler/LICENSE`): the GNU General Public License, version 3,
-  OptiScaler's and dlssg-to-fsr3's. It is Longshot's own top-level `LICENSE`, byte for byte OptiScaler's `LICENSE` at the
+  OptiScaler's. It is Longshot's own top-level `LICENSE`, byte for byte OptiScaler's `LICENSE` at the
   tag above (SHA-256 `3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986`), so it is not kept here twice.
-- `LICENSE-dlssg-to-fsr3.md`: dlssg-to-fsr3's own copy of the GPL-3.0, its `LICENSE.md` at the tag above, unmodified.
 - `LICENSE-fakenvapi.txt`: fakenvapi's MIT license, its `LICENSE` at the tag above, unmodified.
 
-tree-sha256: 710e27aa7d56138bac2ce6af2e34a306464372c08bdafbdd51cf91bc7795e0b9
+tree-sha256: b05f975c34544114356278868c3c747fbb580d4adb044bee0760f687d0e38b04

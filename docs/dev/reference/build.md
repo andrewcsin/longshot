@@ -790,7 +790,6 @@ and the archive deleted. The official files go in unchanged:
 | Beside `longshot.exe` | What it is |
 |---|---|
 | `winmm.dll` | `OptiScaler.dll` (GPL-3.0, signed by SignPath Foundation). longshot.exe imports winmm, so Windows loads it from beside the exe at the start; OptiScaler's own setup says winmm.dll for Vulkan |
-| `dlssg_to_fsr3_amd_is_better.dll` | Nukem9's dlssg-to-fsr3 0.130 (GPL-3.0) |
 | `fakenvapi.dll`, `fakenvapi.ini` | fakenvapi 1.4.1 (MIT) |
 | `data/licenses/optiscaler/` | their licenses and where their source is, from the tree (`third_party/optiscaler/`, its PROVENANCE.md; the GPL's text is Longshot's own `LICENSE`, OptiScaler's byte for byte) |
 | `OptiScaler.ini` | OptiScaler's settings, put there once when the folder has none: from then on OptiScaler's (it saves its settings there), the game's Controls rows' and the player's, never in the note, so `verify` neither checks nor repairs it |
@@ -798,15 +797,25 @@ and the archive deleted. The official files go in unchanged:
 Every DLL is at the folder's top, as mod-api's sandbox grants them. None of AMD's, Intel's or Microsoft's files in the
 archive is taken, and no name the builder puts there itself (`amd_fidelityfx_loader_vk.dll`,
 `amd_fidelityfx_upscaler_vk.dll`, `libxess.dll`): OptiScaler uses the FSR 4 and XeSS files of the upscalers the player
-chose. Linux and the Steam Deck's game can't load a Windows DLL: there the setting is ignored.
+chose. Nor is Nukem9's dlssg-to-fsr3 (`dlssg_to_fsr3_amd_is_better.dll`), OptiScaler's one frame generation on Vulkan:
+over Longshot's DLSS Frame Generation it gives a black picture, and Longshot's own FSR 3.1 and DLSS Frame Generation do
+that work. A build takes out one the builder put there before (`runtimes::OPTISCALER_RETIRED`, with its license).
+Linux and the Steam Deck's game can't load a Windows DLL: there the setting is ignored.
 
-OptiScaler's own shortcut keys (Insert, Page Up, Page Down, End) are all Longshot's (Insert opens Longshot's menu). The
-four lines of `OptiScaler.ini`'s `[Menu]` are settled when a build places OptiScaler and before each play
-(`build_driver::optiscaler`): `ShortcutKey` (its menu) F5 (`0x74`), `FGShortcutKey` (its frame generation) F6 (`0x75`),
-`FpsShortcutKey` and `FpsCycleShortcutKey` none (`-1`: Longshot has its own frame rate counter). A line keeps the
-player's key (the game's Controls rows set the menu and frame generation keys) unless it is missing, `auto`, not a key,
-or one of Longshot's (Insert, F1, Esc, Home, Page Up, Page Down, End, F10, F11): then it gets its default. A line it
-lacks is put under `[Menu]`; every other line stays as it is.
+OptiScaler's own shortcut keys (Insert, Page Up, Page Down, End) are all Longshot's (Insert opens Longshot's menu). Seven
+lines of `OptiScaler.ini` are settled when a build places OptiScaler and before each play, outside the game's sandbox
+(`build_driver::optiscaler::LINES`):
+
+| Line | Value |
+|---|---|
+| `[Menu] ShortcutKey` (its menu) | F5 (`0x74`), or the player's own key (the game's Controls row sets it) |
+| `[Menu] FpsShortcutKey`, `FpsCycleShortcutKey` | none (`-1`: Longshot has its own frame rate counter), or the player's own key |
+| `[Menu] FGShortcutKey` | none (`-1`), always |
+| `[FrameGen] Enabled`, `FGInput`, `FGOutput` | `false`, `nofg`, `nofg`, always: OptiScaler's frame generation stays off, whatever its menu saved |
+
+A player's own key stays unless it is missing, `auto`, not a key, or one of Longshot's (Insert, F1, Esc, Home, Page Up,
+Page Down, End, F10, F11): then it gets its default. A line it lacks is put under its section's name (a section it lacks
+is added); every other line stays as it is.
 
 The rest is Streamline's: the files are in the note (`verify` checks them, `--repair` puts them back), and in the
 record (`longshot_build.json`'s `optiscaler`: `placed`, `kept` or `skipped`). A file of them there that the builder did

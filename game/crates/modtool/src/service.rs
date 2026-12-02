@@ -462,7 +462,7 @@ fn search(a: &SearchArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
             });
             json!({
                 "id": o.m.id, "name": o.m.name.as_deref().unwrap_or(&o.m.id), "summary": o.m.summary,
-                "tags": o.m.tags, "icon": media(env, o.m.icon.as_deref()), "source": o.source.spec(),
+                "description": o.m.description, "source_code": o.m.source_code, "tags": o.m.tags, "icon": media(env, o.m.icon.as_deref()), "source": o.source.spec(),
                 "from_repo": o.source.kind == Kind::Repo,
                 "latest": latest.map(|r| json!({"version": r.version, "api": r.api, "sha256": r.sha256})),
                 "risk": latest.map(|r| crate::tier::of(r).0), "unsafe": latest.is_some_and(crate::tier::is_unsafe),
@@ -565,7 +565,7 @@ fn details(a: &DetailsArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     let newest = sources::newest(&o.m, &o.source);
     Ok(json!({
         "id": o.m.id, "name": o.m.name.as_deref().unwrap_or(&o.m.id), "summary": o.m.summary,
-        "manifest": manifest, "readme": readme, "icon": media(env, o.m.icon.as_deref()), "screenshots": screenshots,
+        "description": o.m.description, "source_code": o.m.source_code, "manifest": manifest, "readme": readme, "icon": media(env, o.m.icon.as_deref()), "screenshots": screenshots,
         "source": o.source.spec(), "from_repo": o.source.kind == Kind::Repo, "licences": licences,
         "vendored": vendored, "versions": versions, "clash": o.clash,
         "risk": newest.map(|r| crate::tier::of(r).0), "unsafe": newest.is_some_and(crate::tier::is_unsafe),

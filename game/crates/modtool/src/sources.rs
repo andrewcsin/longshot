@@ -385,6 +385,10 @@ pub struct ModBundle {
     pub dependencies: Vec<String>,
     /// Its licence.
     pub licence: Option<String>,
+    /// Its manifest's `description`.
+    pub description: Option<String>,
+    /// Its manifest's `sourceCode`.
+    pub source_code: Option<String>,
     /// Its shipped files.
     pub files: Vec<(String, Vec<u8>)>,
 }
@@ -426,6 +430,8 @@ impl ModBundle {
             size,
             dependencies,
             licence: m.license.clone(),
+            description: m.description.clone(),
+            source_code: m.source_code.clone(),
             files,
         })
     }
@@ -450,7 +456,14 @@ impl ModBundle {
     /// Its offer with these releases.
     #[must_use]
     pub fn offer(&self, releases: Vec<Release>) -> RepoMod {
-        RepoMod { id: self.id.clone(), name: Some(self.name.clone()), releases, ..RepoMod::default() }
+        RepoMod {
+            id: self.id.clone(),
+            name: Some(self.name.clone()),
+            description: self.description.clone(),
+            source_code: self.source_code.clone(),
+            releases,
+            ..RepoMod::default()
+        }
     }
 }
 

@@ -478,10 +478,10 @@ With `--output json` these are stable: keys are only ever added. `null` is a val
 - A release's **tier**: `risk` (`low`, `medium`, `high`, `unsafe`: its riskiest permission; one the schema does not
   have counts as `unsafe`), `unsafe` (bool), `replaces_game_files` (bool: it ships `romfs/`). Its **fit**: `fits`
   (bool, or `null` for a 0.x API release that gives no `api_minor`), by the loader's rule against `game_api`.
-- `search`: `{"mods": [{"id", "name", "summary", "tags", "categories", "icon", "source", "from_repo", "latest": {"version",
+- `search`: `{"mods": [{"id", "name", "summary", "description", "source_code", "tags", "categories", "icon", "source", "from_repo", "latest": {"version",
   "api", "sha256"}, "installed", "clash", "risk", "unsafe", "replaces_game_files", "fits", "licence"}], "total", ...}`, the
   tier, fit and licence the newest release's.
-- `details`: the mod's `id`, `name`, `summary`, `manifest`, `readme`, `icon`, `screenshots`, `source`, `from_repo`,
+- `details`: the mod's `id`, `name`, `summary`, `description`, `source_code`, `manifest`, `readme`, `icon`, `screenshots`, `source`, `from_repo`,
   `licences`, `vendored`, `clash`, `categories`, `game_api`, the newest release's `risk`, `unsafe`,
   `replaces_game_files`, `fits`; and `versions`: `[{"version", "api", "api_minor", "sha256", "size", "permissions",
   "git", "files", "prerelease", "dependencies", "licence", "withdrawn", "risk", "unsafe", "replaces_game_files",

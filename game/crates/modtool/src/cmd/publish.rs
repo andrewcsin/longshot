@@ -81,6 +81,8 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
     let offer = RepoMod {
         id: man.id.clone(),
         name: Some(man.name.clone()),
+        description: man.description.clone(),
+        source_code: man.source_code.clone(),
         releases: vec![release.clone()],
         ..RepoMod::default()
     };
@@ -259,7 +261,10 @@ fn add_release(file: &mut RepoFile, offer: &RepoMod, release: &Release) -> Resul
                 )));
             }
             m.releases.push(release.clone());
+            // (the newest release's manifest says what the mod is now)
             m.name.clone_from(&offer.name);
+            m.description.clone_from(&offer.description);
+            m.source_code.clone_from(&offer.source_code);
             m.updated = now;
         }
         None => file.mods.push(RepoMod { updated: now, ..offer.clone() }),
@@ -438,12 +443,23 @@ builds = ["*"]
         assert!(matches!(r, Err(Error::Failed(_))), "{text}");
         assert_eq!(std::fs::read(repo_dir.join(repo::INDEX)).expect("the index"), bytes);
         // (a new version: its URL from the repo's own, added beside the first)
-        s.write("mod.toml", MANIFEST.replace("1.2.0", "1.3.0"));
+        assert_eq!((file.mods[0].description.as_deref(), file.mods[0].source_code.as_deref()), (None, None));
+        // (its description and source link come from the newest release's manifest)
+        s.write(
+            "mod.toml",
+            MANIFEST.replace("1.2.0", "1.3.0").replace(
+                "permissions = []\n",
+                "permissions = []\ndescription = \"Shows the hearts.\"\nsourceCode = \"https://git.example/mooki/hud\"\n",
+            ),
+        );
         let (r, text) = b.run(&["publish", &dir, "--repo", &repo_s, "--key", &key_s]);
         assert!(r.is_ok(), "{text}");
         let bytes = std::fs::read(repo_dir.join(repo::INDEX)).expect("the index");
         repo::verify(&bytes, &std::fs::read(repo_dir.join(repo::SIG)).expect("sig"), &public).expect("signed again");
-        assert_eq!(repo::parse(&bytes).expect("a good index").mods[0].releases.len(), 2);
+        let file = repo::parse(&bytes).expect("a good index");
+        assert_eq!(file.mods[0].releases.len(), 2);
+        assert_eq!(file.mods[0].description.as_deref(), Some("Shows the hearts."));
+        assert_eq!(file.mods[0].source_code.as_deref(), Some("https://git.example/mooki/hud"));
         // (another key is not the repo's)
         s.write("mod.toml", MANIFEST.replace("1.2.0", "1.4.0"));
         let other = site.write("other.key", [7u8; 32]);

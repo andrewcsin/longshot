@@ -165,6 +165,10 @@ pub struct ModManifest {
     pub license: Option<String>,
     /// Who made it, `None` when not given.
     pub author: Option<String>,
+    /// What it does, a sentence or two, `None` when not given.
+    pub description: Option<String>,
+    /// Where its source can be read (`"sourceCode"`, an https:// address), `None` when not given.
+    pub source_code: Option<String>,
     /// Its runtime, `None` for a mod of files alone.
     pub runtime: Option<Runtime>,
     /// Its entry module, a path inside the mod.
@@ -371,6 +375,15 @@ fn opt_str<'a>(root: &'a serde_json::Map<String, J>, field: &'static str) -> Res
     }
 }
 
+/// Whether `s` is a `sourceCode` address: `https://` and a host, at most 1024 bytes, no space or control character.
+#[must_use]
+pub fn source_url_ok(s: &str) -> bool {
+    s.len() <= 1024
+        && s.strip_prefix("https://").is_some_and(|rest| {
+            !rest.is_empty() && !rest.starts_with('/') && s.chars().all(|c| !c.is_whitespace() && !c.is_control())
+        })
+}
+
 fn req_str<'a>(root: &'a serde_json::Map<String, J>, field: &'static str) -> Result<&'a str, ManifestError> {
     opt_str(root, field)?.map_or_else(|| bad(field, "missing"), Ok)
 }
@@ -447,6 +460,17 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
     };
     let license = text128("license")?;
     let author = text128("author")?;
+    let description = match opt_str(root, "description")? {
+        None => None,
+        Some(s) if setting::text_ok(s, 1024) => Some(s.to_owned()),
+        Some(_) => return bad("description", "empty, longer than 1024 bytes, or with a control character"),
+    };
+    // (where the mod's source can be read: a web page the launcher opens in a browser, so https alone)
+    let source_code = match opt_str(root, "sourceCode")? {
+        None => None,
+        Some(s) if source_url_ok(s) => Some(s.to_owned()),
+        Some(s) => return bad("sourceCode", format!("\"{}\" is not an https:// address", short(s, 80))),
+    };
     let runtime = match opt_str(root, "runtime")? {
         None => None,
         Some("js") => Some(Runtime::Js),
@@ -773,6 +797,8 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         version,
         license,
         author,
+        description,
+        source_code,
         runtime,
         entry,
         content,

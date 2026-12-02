@@ -145,6 +145,8 @@ pub fn to_json(m: &ModManifest) -> J {
         "name": m.name,
         "version": m.version.to_string(),
         "author": m.author,
+        "description": m.description,
+        "sourceCode": m.source_code,
         "licence": m.license,
         "runtime": m.runtime.map(|r| match r { Runtime::Js => "js" }),
         "entry": m.entry,

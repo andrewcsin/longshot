@@ -25,11 +25,13 @@ FIXTURE = r'''
 #include <cstdio>
 #include <cstdlib>
 typedef struct VmaAllocation_T* VmaAllocation;
-struct { VkDevice device = (VkDevice)1; bool null_descriptor = false; VkPhysicalDeviceFeatures features{}; } dev;
+struct { VkDevice device = (VkDevice)1; bool null_descriptor = false; VkPhysicalDevice physical = (VkPhysicalDevice)1; VkPhysicalDeviceFeatures features{}; } dev;
 struct Texture;
-struct Dummies { Texture* tex[7]{}; VkImageView view[7]{}; } dummies;
+struct Dummies { Texture* tex[7]{}; VkImageView view[7]{}, depth_view[7]{}; } dummies;
 thread_local VkCommandBuffer rec_cmd = VK_NULL_HANDLE;
-static int images = 0, fail_image = -1, views = 0, cleared = 0;
+static int images = 0, fail_image = -1, views = 0, cleared = 0, depth_clears = 0;
+static VkFormat last_depth_view = VK_FORMAT_UNDEFINED;
+static bool support_depth = false, support_d32 = true;
 bool create_image(const VkImageCreateInfo&, VkImage& image, VmaAllocation& mem) {
     if (images++ == fail_image) return false;
     image = (VkImage)(uintptr_t)(0x100 + images), mem = (VmaAllocation)(uintptr_t)(0x200 + images);
@@ -40,7 +42,19 @@ void destroy_image(VkImage, VmaAllocation) { destroyed++; }
 void logf(const char*, ...) {}
 void vkCmdPipelineBarrier2(VkCommandBuffer, const VkDependencyInfo*) {}
 void vkCmdClearColorImage(VkCommandBuffer, VkImage, VkImageLayout, const VkClearColorValue*, uint32_t, const VkImageSubresourceRange*) { cleared++; }
-VkResult vkCreateImageView(VkDevice, const VkImageViewCreateInfo*, const VkAllocationCallbacks*, VkImageView* v) {
+void vkGetPhysicalDeviceFormatProperties2(VkPhysicalDevice, VkFormat format, VkFormatProperties2* props) {
+    auto* features = static_cast<VkFormatProperties3*>(props->pNext);
+    if (support_depth && (format == VK_FORMAT_D16_UNORM || (format == VK_FORMAT_D32_SFLOAT && support_d32)))
+        features->optimalTilingFeatures = VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_DEPTH_COMPARISON_BIT |
+                                          VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT |
+                                          VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT;
+}
+void vkCmdClearDepthStencilImage(VkCommandBuffer, VkImage, VkImageLayout, const VkClearDepthStencilValue* clear,
+                                 uint32_t, const VkImageSubresourceRange* range) {
+    if (clear->depth == 0.0f && range->aspectMask == VK_IMAGE_ASPECT_DEPTH_BIT) depth_clears++;
+}
+VkResult vkCreateImageView(VkDevice, const VkImageViewCreateInfo* info, const VkAllocationCallbacks*, VkImageView* v) {
+    if (info->subresourceRange.aspectMask == VK_IMAGE_ASPECT_DEPTH_BIT) last_depth_view = info->format;
     *v = (VkImageView)(uintptr_t)(0x300 + ++views);
     return VK_SUCCESS;
 }
@@ -56,6 +70,19 @@ int main(int argc, char** argv) {
         require(images == 3 && cleared == 3, "three images made and cleared");
         make_dummies();
         require(images == 3, "made once");
+    } else if (!std::strcmp(c, "depth") || !std::strcmp(c, "depth-d16")) {
+        support_depth = true;
+        support_d32 = !std::strcmp(c, "depth");
+        dev.features.imageCubeArray = VK_TRUE;
+        make_dummies();
+        require(dummies.depth_view[VK_IMAGE_VIEW_TYPE_2D] != VK_NULL_HANDLE,
+                "comparison binding needs a depth view when nullDescriptor is unavailable");
+        require(dummies.depth_view[VK_IMAGE_VIEW_TYPE_CUBE_ARRAY] != VK_NULL_HANDLE,
+                "comparison fallback preserves the cube-array view type");
+        require(dummies.depth_view[VK_IMAGE_VIEW_TYPE_2D] != dummies.view[VK_IMAGE_VIEW_TYPE_2D],
+                "comparison fallback must not use the color view");
+        require(depth_clears == 1 && last_depth_view == (support_d32 ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_D16_UNORM),
+                "clear a supported depth format, falling back to D16");
     } else if (!std::strcmp(c, "no-cube-array")) {
         make_dummies();
         require(dummies.view[VK_IMAGE_VIEW_TYPE_CUBE_ARRAY] == VK_NULL_HANDLE, "no cube array view without imageCubeArray");
@@ -90,7 +117,7 @@ def main():
         cpp.write_text(fixture, encoding='utf-8')
         subprocess.run([a.cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers',
                         '-Wno-unused-parameter', '-I' + str(a.headers), str(cpp), '-o', str(exe)], check=True)
-        for case in ['made', 'no-cube-array', 'null-descriptor', 'image-fails']:
+        for case in ['depth', 'depth-d16', 'made', 'no-cube-array', 'null-descriptor', 'image-fails']:
             subprocess.run([str(exe), case], check=True, timeout=15)
 
 

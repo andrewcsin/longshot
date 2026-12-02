@@ -37,6 +37,7 @@
 
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/ir_opt/sim_turf_pool_pass.h"   // adaptive simulated-turf lists: sim_turf_private_binding
+#include "note_pack.h"
 #include "sim_turf_capacity.h"
 #include "sim_turf_population.h"
 #include "host_shaders/turf_population_comp_spv.h"
@@ -2499,6 +2500,8 @@ uint64_t program_wm_sig(const Program& p) {
 // RX_RELEASE=1 (builder/crates/build-compile) has it on. The notes are written in every build ----
 std::mutex note_mu;
 FILE* note_file = nullptr;
+bool note_file_packed = true;   // (note_mu: how note_file's records are, note_pack.h)
+bool notes_write_failed = false;   // (note_mu: a note was not written whole: none is added again this run)
 std::unordered_set<uint64_t> noted;   // (a pipeline once in the file, however many runs meet it)
 std::string pipe_notes_path() { return cache_path("longshot_pipelines.bin"); }
 /// (longshot) longshot_pipelines.bin.built: a precompile that got to its end built every note there was into the pipeline cache
@@ -2598,17 +2601,55 @@ void notes_restamp(const std::string& path, uint64_t had) {
     }
 }
 
+/// (longshot, note_mu) A notes file of whole records made packed (note_pack.h), before it is read or opened to add to: the
+/// preparation's state list adds notes (notes_open_locked) before anything reads the file. Not while this run adds to it
+static void notes_pack_locked() {
+    static_assert(sizeof(PipeNote) <= note_pack::kMostSize, "a run's counts are 16 bits (note_pack.h)");
+    if (note_file) return;
+    const std::string path = pipe_notes_path();
+    // (tried once a run: references already given out, and handles open on the file, are of the format it was read in)
+    static std::string tried;
+    if (tried == path) return;
+    uint64_t head[2] = {0, 0};
+    if (FILE* f = fopen(path.c_str(), "rb")) {
+        if (fread(head, 8, 2, f) != 2) head[0] = 0;
+        fclose(f);
+    }
+    if (!notes_stamp_ok(head[0]) || head[1] != sizeof(PipeNote)) return;
+    tried = path;
+    std::error_code ec;
+    const uintmax_t before = std::filesystem::file_size(path, ec);
+    if (!note_pack::convert(path, sizeof(PipeNote))) {
+        logf("vk: pipeline notes %s: not stored without their zeros (the new file was not written): kept as they are", path.c_str());
+        return;
+    }
+    const uintmax_t after = std::filesystem::file_size(path, ec);
+    logf("vk: pipeline notes %s: stored without their zeros, %llu MB made %llu MB", path.c_str(),
+         (unsigned long long)(before >> 20), (unsigned long long)(after >> 20));
+}
+static void notes_pack_file() {
+    std::lock_guard lk(note_mu);
+    notes_pack_locked();
+}
+
 std::vector<std::unique_ptr<PipeNote>> pipe_notes_read() {
+    notes_pack_file();
     std::vector<std::unique_ptr<PipeNote>> notes;
     uint64_t had = 0;
     if (FILE* f = fopen(pipe_notes_path().c_str(), "rb")) {
         uint64_t head[2] = {0, 0};
-        if (fread(head, 8, 2, f) == 2 && notes_stamp_ok(head[0]) && head[1] == sizeof(PipeNote)) {
+        bool packed = false;
+        if (fread(head, 8, 2, f) == 2 && notes_stamp_ok(head[0]) && note_pack::head_ok(head[1], sizeof(PipeNote), packed)) {
             had = head[0];
             std::unordered_map<uint64_t, size_t> seen;   // (a key noted again is the later note's: note_key_passed)
+            std::vector<uint8_t> scratch;
             for (;;) {
                 auto rec = std::make_unique<PipeNote>();
-                if (fread(rec.get(), sizeof(PipeNote), 1, f) != 1) break;
+                if (packed) {
+                    const int got = note_pack::read_record(f, (uint8_t*)rec.get(), sizeof(PipeNote), scratch);
+                    if (!got) break;
+                    if (got < 0) continue;
+                } else if (fread(rec.get(), sizeof(PipeNote), 1, f) != 1) break;
                 if (!note_sane(*rec)) continue;
                 const auto [slot, fresh] = seen.try_emplace(rec->key, notes.size());
                 if (fresh) notes.push_back(std::move(rec));
@@ -2678,6 +2719,7 @@ static void cut_part_record(const std::string& path, uint64_t head, uint64_t rec
 void notes_open_locked(const std::vector<std::unique_ptr<PipeNote>>* known) {
     static const uint64_t stamp = notes_stamp();
     const std::string path = pipe_notes_path();
+    if (!known) notes_pack_locked();   // (with known, pipe_notes_read or start_note_refs has just done it)
     uint64_t head[2] = {0, 0};
     if (FILE* f = fopen(path.c_str(), "rb")) {
         if (fread(head, 8, 2, f) != 2) head[0] = 0;
@@ -2685,22 +2727,38 @@ void notes_open_locked(const std::vector<std::unique_ptr<PipeNote>>* known) {
     }
     // (a head of the notes' own stamp, or of this translator's program cache under any format: the notes are kept, and stamped
     // as the notes' own)
-    const bool same = notes_stamp_ok(head[0]) && head[1] == sizeof(PipeNote);
+    bool packed = false;
+    const bool same = notes_stamp_ok(head[0]) && note_pack::head_ok(head[1], sizeof(PipeNote), packed);
     if (same) notes_restamp(path, head[0]);
-    if (same) cut_part_record(path, sizeof head, sizeof(PipeNote));
+    if (same && !packed) cut_part_record(path, sizeof head, sizeof(PipeNote));
+    if (same && packed) {
+        bool cut = false;
+        if (!note_pack::cut_tail(path, sizeof(PipeNote), cut)) {   // (not walked: nothing is added, nothing cut)
+            logf("vk: %s could not be read through: no note is added to it now", path.c_str());
+            return;
+        }
+        if (cut) logf("vk: %s ended in part of a record: cut back to its last whole one", path.c_str());
+    }
     if (same && known) {
         for (const auto& n : *known) noted.insert(n->key);
     } else if (same) {
         if (FILE* f = fopen(path.c_str(), "rb")) {
             auto rec = std::make_unique<PipeNote>();
-            if (_fseeki64(f, 16, SEEK_SET) == 0)
-                while (fread(rec.get(), sizeof(PipeNote), 1, f) == 1) noted.insert(rec->key);
+            if (_fseeki64(f, 16, SEEK_SET) == 0) {
+                if (packed) {
+                    std::vector<uint8_t> scratch;
+                    while (const int got = note_pack::read_record(f, (uint8_t*)rec.get(), sizeof(PipeNote), scratch))
+                        if (got > 0) noted.insert(rec->key);
+                } else
+                    while (fread(rec.get(), sizeof(PipeNote), 1, f) == 1) noted.insert(rec->key);
+            }
             fclose(f);
         }
     }
     note_file = fopen(path.c_str(), same ? "ab" : "wb");
+    note_file_packed = !same || packed;
     if (note_file && !same) {
-        const uint64_t h[2] = {stamp, sizeof(PipeNote)};
+        const uint64_t h[2] = {stamp, sizeof(PipeNote) | note_pack::kPacked};
         fwrite(h, 8, 2, note_file);
     }
 }
@@ -2716,10 +2774,14 @@ bool pipeline_note(uint64_t key, const Program& p, const NvnState& s, const Targ
     for (int i = 0; i < 8; i++) rec->color_format[i] = (uint32_t)at.color_format[i];
     rec->s = s;
     std::lock_guard lk(note_mu);
+    if (notes_write_failed) return false;
     if (!note_file) notes_open_locked(nullptr);
     if (!note_file || !note_new_locked(key)) return false;
-    fwrite(rec.get(), sizeof(PipeNote), 1, note_file), fflush(note_file);
-    return true;
+    if (note_pack::append(note_file, pipe_notes_path(), (const uint8_t*)rec.get(), sizeof(PipeNote), note_file_packed)) return true;
+    noted.erase(key);
+    notes_write_failed = true;
+    logf("vk: %s could not be written (a full disk?): no note is added to it this run", pipe_notes_path().c_str());
+    return false;
 }
 
 // ---- (longshot) The compute programs play dispatches, each key once, in longshot_computes.bin beside the executable. The precompile
@@ -13003,6 +13065,7 @@ static void notes_file_id(int64_t* size, int64_t* time) {
 }
 std::vector<NoteRef> start_note_refs(bool take) {
     StartNoteRefs& k = start_note_refs_kept;
+    notes_pack_file();   // (before the file's size is taken below: packing changes it)
     int64_t size = -1, time = 0;
     notes_file_id(&size, &time);
     if (!k.kept || k.size != size || k.time != time) {
@@ -13642,6 +13705,22 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
 // (longshot) The pipelines the notes predict for the programs no note names (vk_predict.cpp), after a prepare that prepared: each built
 // once for the driver's own cache and let go. Not into ours (longshot_vk_pipelines.bin, read whole at every start: ~40000 more pipelines made
 // it 1.7 GB), nor kept: each program is borrowed from longshot_programs.bin for its pipelines and let go
+/// How many notes the file at path (of size bytes) holds, whole records or packed
+static int64_t notes_count(const std::string& path, int64_t size) {
+    uint64_t head[2] = {0, 0};
+    int64_t count = std::max<int64_t>(0, size - 16) / (int64_t)sizeof(PipeNote);
+    if (FILE* f = fopen(path.c_str(), "rb")) {
+        bool packed = false;
+        if (fread(head, 8, 2, f) == 2 && note_pack::head_ok(head[1], sizeof(PipeNote), packed) && packed) {
+            size_t records = 0;
+            int64_t end = 0;
+            note_pack::walk(f, sizeof(PipeNote), records, end);
+            count = (int64_t)records;
+        }
+        fclose(f);
+    }
+    return count;
+}
 /// (longshot) The preparation's three parts as the files on disk count them before it runs: PrepareBar's guesses, so that the bar
 /// has every part in its total from the start. The seed's programs (its header); the pipelines the notes will predict, about one and
 /// a half a seed program (56,588 for 38,809 programs with the shipped list of 25,251 states); the pipelines the notes and state
@@ -13668,7 +13747,7 @@ void prepare_guess(size_t out[3]) {
     const int64_t notes = size_of(pipe_notes_path()), computes = size_of(computes_path());
     const int64_t lists = std::max<int64_t>(0, size_of(state_list_path("longshot_pipeline_states_shipped.bin")) - 12) +
                           std::max<int64_t>(0, size_of(state_list_path("longshot_pipeline_states.bin")) - 12);
-    out[2] = (size_t)(std::max<int64_t>(0, notes - 16) / (int64_t)sizeof(PipeNote) + lists / (int64_t)sizeof(StateRec) +
+    out[2] = (size_t)(notes_count(pipe_notes_path(), notes) + lists / (int64_t)sizeof(StateRec) +
                       std::max<int64_t>(0, computes - 8) / 8);
 }
 
@@ -14875,13 +14954,15 @@ bool precompile_covers_notes() {
 }
 std::string pipe_notes_file() { return pipe_notes_path(); }
 std::vector<NoteRef> pipe_notes_refs(bool* whole) {
+    notes_pack_file();
     std::vector<NoteRef> refs;
     if (whole) *whole = false;
     FILE* f = fopen(pipe_notes_path().c_str(), "rb");
     if (!f) return refs;
     uint64_t head[2] = {0, 0};
     bool taken = false;
-    if (fread(head, 8, 2, f) == 2 && notes_stamp_ok(head[0]) && head[1] == sizeof(PipeNote)) {
+    bool packed = false;
+    if (fread(head, 8, 2, f) == 2 && notes_stamp_ok(head[0]) && note_pack::head_ok(head[1], sizeof(PipeNote), packed)) {
         taken = true;
         // (what a reference needs lies in two places of a note: its first words, and the vertex formats inside its state)
         constexpr size_t kFront = offsetof(PipeNote, s);
@@ -14890,7 +14971,27 @@ std::vector<NoteRef> pipe_notes_refs(bool* whole) {
         std::unordered_map<uint64_t, size_t> seen;   // (a key noted again is the later note's: note_key_passed)
         uint8_t front[kFront];
         PipeNote probe{};   // (only its targets are filled in, for note_color_types)
-        for (int64_t at = 16;; at += (int64_t)sizeof(PipeNote)) {
+        // (packed records are read in order and whole: ~300 bytes each, and where one ends is where the next begins)
+        auto full = std::make_unique<PipeNote>();
+        std::vector<uint8_t> scratch;
+        for (int64_t at = 16; packed;) {
+            if (_fseeki64(f, at, SEEK_SET)) break;
+            const int got = note_pack::read_record(f, (uint8_t*)full.get(), sizeof(PipeNote), scratch);
+            if (!got) break;
+            const int64_t here = at;
+            at += 4 + (int64_t)scratch.size();
+            if (got < 0 || !targets_ok(full->n, full->samples, full->topo) ||
+                !formats_ok(full->n, full->color_format, full->has_depth, full->depth_format))
+                continue;
+            NoteRef r;
+            r.key = full->key, r.prog = full->prog, r.variant = full->variant, r.at = here | note_pack::kInPacked;
+            std::memcpy(r.vattr, full->s.vattr, sizeof r.vattr);
+            note_color_types(*full, r.color_types);
+            const auto [slot, fresh] = seen.try_emplace(r.key, refs.size());
+            if (fresh) refs.push_back(r);
+            else refs[slot->second] = r;
+        }
+        for (int64_t at = 16; !packed; at += (int64_t)sizeof(PipeNote)) {
             NoteRef r;
             if (_fseeki64(f, at, SEEK_SET) || fread(front, 1, kFront, f) != kFront) break;
             if (_fseeki64(f, at + (int64_t)kVattr, SEEK_SET) || fread(r.vattr, 4, 16, f) != 16) break;
@@ -14913,7 +15014,12 @@ std::vector<NoteRef> pipe_notes_refs(bool* whole) {
     return refs;
 }
 bool pipe_note_at(FILE* f, int64_t at, PipeNote* out) {
-    return f && _fseeki64(f, at, SEEK_SET) == 0 && fread((void*)out, sizeof(PipeNote), 1, f) == 1 && note_sane(*out);
+    if (!f || _fseeki64(f, at & ~note_pack::kInPacked, SEEK_SET)) return false;
+    if (at & note_pack::kInPacked) {
+        thread_local std::vector<uint8_t> scratch;
+        if (note_pack::read_record(f, (uint8_t*)out, sizeof(PipeNote), scratch) != 1) return false;
+    } else if (fread((void*)out, sizeof(PipeNote), 1, f) != 1) return false;
+    return note_sane(*out);
 }
 VkPipeline pipeline_from_caches(const Program& p, const PipeNote& n, bool* cold) {
     ask_start_first = true;

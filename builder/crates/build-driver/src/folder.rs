@@ -895,6 +895,10 @@ pub struct Record {
     /// `winmm.dll.off`: crate::optiscaler::set_aside), put back when it is on. Kept from build to build.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub optiscaler_aside: Vec<String>,
+    /// Whether the builder put the game folder's OptiScaler.ini there (crate::runtimes::Fetched::seeds): only then does
+    /// a build that takes OptiScaler out take that file out too; one that was there before is the player's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optiscaler_ini: bool,
 }
 
 /// The stamp of a game folder's last build for a profile (the record's `stamp`): each part a string compared whole.
@@ -927,6 +931,7 @@ impl Record {
             streamline: None,
             optiscaler: None,
             optiscaler_aside: Vec::new(),
+            optiscaler_ini: false,
         }
     }
 

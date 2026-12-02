@@ -17,7 +17,7 @@
 //! A player's own OptiScaler (one they put beside the game by hand) is set aside while the setting is off and put
 //! back when it is on ([`set_aside`]), so Off means off for every copy.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The game's settings line that turns OptiScaler on (`optiscaler=1`; `0` or none: off), the Graphics row's key.
 pub const SETTING: &str = "optiscaler";
@@ -273,8 +273,15 @@ pub fn says_optiscaler(bytes: &[u8]) -> bool {
 /// when its name is free (then the build keeps it as the player's: crate::runtimes::fetch_optiscaler's `kept`). A name
 /// in the way, or a rename refused (a file in use), leaves both as they are, said; never more than that.
 pub fn set_aside(out: &Path, on: bool, aside: &[String]) -> (Vec<String>, Vec<Said>) {
+    let (now, said, _) = set_aside_moving(out, on, aside);
+    (now, said)
+}
+
+/// [`set_aside`], and the renames it made, each (from, to), in order: what [`undo`] takes back.
+pub fn set_aside_moving(out: &Path, on: bool, aside: &[String]) -> (Vec<String>, Vec<Said>, Vec<(PathBuf, PathBuf)>) {
     let mut now: Vec<String> = Vec::new();
     let mut said = Vec::new();
+    let mut moved = Vec::new();
     let off_name = |name: &str| format!("{name}{ASIDE}");
     if on {
         for name in aside {
@@ -294,7 +301,10 @@ pub fn set_aside(out: &Path, on: bool, aside: &[String]) -> (Vec<String>, Vec<Sa
                 continue;
             }
             match std::fs::rename(&off, &dll) {
-                Ok(()) => said.push(Said::log(format!("your OptiScaler put back as {name} (OptiScaler is on)"))),
+                Ok(()) => {
+                    said.push(Said::log(format!("your OptiScaler put back as {name} (OptiScaler is on)")));
+                    moved.push((off, dll));
+                }
                 Err(e) => {
                     said.push(Said {
                         code: Some("optiscaler_aside_failed"),
@@ -304,7 +314,7 @@ pub fn set_aside(out: &Path, on: bool, aside: &[String]) -> (Vec<String>, Vec<Sa
                 }
             }
         }
-        return (now, said);
+        return (now, said, moved);
     }
     // (off: those set aside before stay so, and any other of the player's is set aside now)
     now.extend(aside.iter().filter(|n| out.join(off_name(n)).is_file()).cloned());
@@ -328,6 +338,7 @@ pub fn set_aside(out: &Path, on: bool, aside: &[String]) -> (Vec<String>, Vec<Sa
         }
         match std::fs::rename(&dll, &off) {
             Ok(()) => {
+                moved.push((dll.clone(), off.clone()));
                 said.push(Said::log(format!(
                     "your OptiScaler set aside as {} while OptiScaler is off (back when it is on)",
                     off_name(name)
@@ -340,7 +351,23 @@ pub fn set_aside(out: &Path, on: bool, aside: &[String]) -> (Vec<String>, Vec<Sa
             }),
         }
     }
-    (now, said)
+    (now, said, moved)
+}
+
+/// The renames [`set_aside_moving`] made (`moved`) taken back, the last first: for when what was set aside could not be
+/// recorded, so no copy of the player's is left aside with nothing to say where it is. What to say of one that could
+/// not be.
+pub fn undo(moved: &[(PathBuf, PathBuf)]) -> Vec<Said> {
+    let mut said = Vec::new();
+    for (from, to) in moved.iter().rev() {
+        if let Err(e) = std::fs::rename(to, from) {
+            said.push(Said {
+                code: Some("optiscaler_aside_failed"),
+                text: format!("{} could not be renamed back to {} ({e})", to.display(), from.display()),
+            });
+        }
+    }
+    said
 }
 
 /// [`Said`]s said through `r`: each warning with its code, the rest logged.
@@ -354,23 +381,28 @@ pub fn tell(said: &[Said], r: &build_core::report::Reporter) {
     }
 }
 
+/// A stand-in DLL whose version resource's `key` is `value` (tests: [`says_optiscaler`] reads it as a real one).
+#[cfg(test)]
+pub(crate) fn stand_in_dll(key: &str, value: &str) -> Vec<u8> {
+    let utf16 = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let mut b = b"MZ\x90\0 code and data ".to_vec();
+    b.extend(utf16("VS_VERSION_INFO"));
+    b.extend([0; 6]);
+    b.extend(utf16("StringFileInfo"));
+    b.extend([0; 2]);
+    b.extend(utf16(key));
+    b.extend([0; 4]);
+    b.extend(utf16(value));
+    b.extend([0; 2]);
+    b
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A stand-in DLL whose version resource's `key` is `value`.
     fn dll(key: &str, value: &str) -> Vec<u8> {
-        let utf16 = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
-        let mut b = b"MZ\x90\0 code and data ".to_vec();
-        b.extend(utf16("VS_VERSION_INFO"));
-        b.extend([0; 6]);
-        b.extend(utf16("StringFileInfo"));
-        b.extend([0; 2]);
-        b.extend(utf16(key));
-        b.extend([0; 4]);
-        b.extend(utf16(value));
-        b.extend([0; 2]);
-        b
+        stand_in_dll(key, value)
     }
 
     #[test]

@@ -324,31 +324,49 @@ fn finished_files(
 }
 
 /// OptiScaler's settings in game folder `out` after the swap: put there once ([`runtimes::Fetched::seeds`]: none
-/// there) and its shortcut keys settled clear of Longshot's (crate::optiscaler) when this build placed OptiScaler; taken
-/// out with OptiScaler's files when the last build had placed them (`was`, its record's `optiscaler`) and this one
-/// did not. Best effort, said: the game runs as it is either way.
-fn optiscaler_settings(out: &Path, fetched: &runtimes::Fetched, was: Option<&str>, r: &Reporter) {
+/// there) and its settled lines set (crate::optiscaler) when this build placed OptiScaler; taken out with OptiScaler's
+/// files when the last build had placed them (`was`, its record's `optiscaler`), this one did not, and the builder had
+/// put that file there (`seeded`, its record's `optiscaler_ini`: one that was there before is the player's, kept).
+/// Whether the builder's own OptiScaler.ini is there now, for the record. Best effort, said: the game runs as it is
+/// either way.
+fn optiscaler_settings(out: &Path, fetched: &runtimes::Fetched, was: Option<&str>, seeded: bool, r: &Reporter) -> bool {
     let ini = out.join(runtimes::OPTISCALER_INI_NAME);
     if fetched.optiscaler == Some(runtimes::SL_PLACED) {
+        // (the builder's from before while it is still there; a player's that was there before stays theirs)
+        let mut ours = seeded && ini.is_file();
         for (src, dst) in &fetched.seeds {
             if !dst.exists() {
                 // (a copy, never a link to the cache's: OptiScaler writes its settings in place)
                 let copied = std::fs::read(src).map_err(|e| e.to_string());
-                if let Err(e) = copied.and_then(|b| fsx::write_atomic(dst, &b).map_err(|e| e.to_string())) {
-                    r.log(format!("{} could not be put in the game folder ({e})", dst.display()));
+                match copied.and_then(|b| fsx::write_atomic(dst, &b).map_err(|e| e.to_string())) {
+                    Ok(()) => ours |= *dst == ini,
+                    Err(e) => r.log(format!("{} could not be put in the game folder ({e})", dst.display())),
                 }
             }
         }
         if let Err(why) = crate::optiscaler::apply(out) {
             r.log(format!("OptiScaler's shortcut keys could not be set ({why})"));
         }
-    } else if was == Some(runtimes::SL_PLACED) && !runtimes::streamline_stays(fetched.optiscaler) {
+        return ours;
+    }
+    if was == Some(runtimes::SL_PLACED) && !runtimes::streamline_stays(fetched.optiscaler) {
+        if !seeded {
+            if ini.is_file() {
+                r.log("the game folder: OptiScaler.ini kept (it was there before OptiScaler was placed)".to_string());
+            }
+            return false;
+        }
         match std::fs::remove_file(&ini) {
             Ok(()) => r.log("the game folder: OptiScaler's settings removed with its files".to_string()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => r.log(format!("{} could not be removed ({e})", ini.display())),
+            Err(e) => {
+                r.log(format!("{} could not be removed ({e})", ini.display()));
+                return true;
+            }
         }
+        return false;
     }
+    seeded
 }
 
 /// The early shader preparation stopped when the build ends before its shader step (any error on the way out of
@@ -711,8 +729,9 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     // once, below; the player's own OptiScaler (kept) stays)
     let was_record = Record::read(&p.out).ok();
     let optiscaler_was = was_record.as_ref().and_then(|r| r.optiscaler.clone());
+    let optiscaler_ini = was_record.as_ref().is_some_and(|r| r.optiscaler_ini);
     let optiscaler_aside = was_record.map(|r| r.optiscaler_aside).unwrap_or_default();
-    if !runtimes::streamline_stays(fetched.optiscaler) {
+    if !runtimes::streamline_stays(fetched.optiscaler) || fetched.optiscaler_out {
         remove.extend(runtimes::optiscaler_files(&p.out));
     }
     // (what an earlier build of OptiScaler's put there and none does now: the builder's own copies out, always)
@@ -733,7 +752,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         std::fs::create_dir_all(&dir).at(&dir)?;
     }
     let n = folder::install(&p.out, &files, &fetched.pins, &remove)?;
-    optiscaler_settings(&p.out, &fetched, optiscaler_was.as_deref(), r);
+    let optiscaler_ini = optiscaler_settings(&p.out, &fetched, optiscaler_was.as_deref(), optiscaler_ini, r);
     // (the swap went in: what the game folder has of the builder's that this build is not, out now, never before)
     let gone = folder::after_swap(&p.out, &romfs.remove, romfs.romfs_dir);
     if !gone.is_empty() {
@@ -854,6 +873,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     record.optiscaler = fetched.optiscaler.map(str::to_string);
     // (the player's own OptiScaler set aside: still theirs to have back, whatever this build did)
     record.optiscaler_aside = optiscaler_aside;
+    record.optiscaler_ini = optiscaler_ini;
     record.write(&p.out)?;
     clock.done("finish");
     let total = clock.t0.elapsed().as_secs_f64();
@@ -1131,6 +1151,47 @@ pub fn compile_only(
             after_failure(&f, p, r);
             Err(f.error())
         }
+    }
+}
+
+#[cfg(test)]
+mod optiscaler_settings_tests {
+    use super::*;
+
+    /// A build's [`runtimes::Fetched`] of OptiScaler's `state`, its settings' seed at `seed` (when placed).
+    fn fetched(state: Option<&'static str>, seed: &Path, out: &Path) -> runtimes::Fetched {
+        let mut f = runtimes::Fetched { optiscaler: state, ..Default::default() };
+        if state == Some(runtimes::SL_PLACED) {
+            f.seeds.push((seed.to_path_buf(), out.join(runtimes::OPTISCALER_INI_NAME)));
+        }
+        f
+    }
+
+    #[test]
+    fn an_off_build_takes_out_only_the_settings_the_builder_put_there() {
+        let d = crate::scratch("build-optiscaler-ini");
+        let (out, seed) = (d.join("game"), d.join("seed.ini"));
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(&seed, "[Menu]\nShortcutKey=auto\n").unwrap();
+        let ini = out.join(runtimes::OPTISCALER_INI_NAME);
+        let r = Reporter::to(Format::Text, Box::new(std::io::sink()));
+        let placed = Some(runtimes::SL_PLACED);
+        // (none there: the builder's, seeded; on again: still the builder's; off: taken out with OptiScaler's files)
+        assert!(optiscaler_settings(&out, &fetched(placed, &seed, &out), None, false, &r));
+        assert!(std::fs::read_to_string(&ini).unwrap().contains("ShortcutKey=0x74"));
+        assert!(optiscaler_settings(&out, &fetched(placed, &seed, &out), placed, true, &r));
+        assert!(!optiscaler_settings(&out, &fetched(None, &seed, &out), placed, true, &r));
+        assert!(!ini.exists(), "the builder's own: out with OptiScaler");
+        // (the player's settings there before OptiScaler was placed: not the builder's, settled but kept when off)
+        std::fs::write(&ini, "[Menu]\nShortcutKey=0x71\n; mine\n").unwrap();
+        assert!(!optiscaler_settings(&out, &fetched(placed, &seed, &out), None, false, &r), "not seeded: theirs");
+        assert!(!optiscaler_settings(&out, &fetched(None, &seed, &out), placed, false, &r));
+        let kept = std::fs::read_to_string(&ini).unwrap();
+        assert!(kept.contains("ShortcutKey=0x71") && kept.contains("; mine"), "{kept}");
+        // (kept: the player's own OptiScaler, nothing taken out, the flag as it was)
+        assert!(optiscaler_settings(&out, &fetched(Some(runtimes::SL_KEPT), &seed, &out), placed, true, &r));
+        assert!(ini.is_file());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
 

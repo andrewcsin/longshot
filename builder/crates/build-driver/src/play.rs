@@ -1052,16 +1052,29 @@ pub fn own_optiscaler(version: &Path, profile: &Path) -> Vec<crate::optiscaler::
 
 /// [`own_optiscaler`] in game folder `folder`, the setting `on` or off.
 fn own_optiscaler_in(folder: &Path, on: bool) -> Vec<crate::optiscaler::Said> {
+    own_optiscaler_recorded(folder, on, |rec| rec.write(folder).map_err(|e| e.to_string()))
+}
+
+/// [`own_optiscaler_in`], the record written by `write`. A record that can't be written takes the renames back (the
+/// player's copy where it was, nothing left aside that no record names), said.
+fn own_optiscaler_recorded(
+    folder: &Path,
+    on: bool,
+    write: impl FnOnce(&Record) -> std::result::Result<(), String>,
+) -> Vec<crate::optiscaler::Said> {
     let Ok(mut rec) = Record::read(folder) else { return Vec::new() };
-    let (aside, mut said) =
-        crate::optiscaler::set_aside(&crate::layout::game_folder(folder), on, &rec.optiscaler_aside);
+    let (aside, mut said, moved) =
+        crate::optiscaler::set_aside_moving(&crate::layout::game_folder(folder), on, &rec.optiscaler_aside);
     if aside != rec.optiscaler_aside {
         rec.optiscaler_aside = aside;
-        if let Err(e) = rec.write(folder) {
+        if let Err(e) = write(&rec) {
             said.push(crate::optiscaler::Said {
                 code: Some("optiscaler_aside_failed"),
-                text: format!("what was set aside could not be recorded in the game folder's record ({e})"),
+                text: format!(
+                    "the game folder's record could not be written ({e}): your OptiScaler is left where it was"
+                ),
             });
+            said.extend(crate::optiscaler::undo(&moved));
         }
     }
     said
@@ -1423,6 +1436,35 @@ mod tests {
                 (other, _) => panic!("{value}: {other:?}"),
             }
         }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_rename_aside_that_cannot_be_recorded_is_taken_back() {
+        let d = scratch("play-optiscaler-aside-record");
+        let (_prof, _p) = built(&d, "b1");
+        let folder = game_folder(&d, None);
+        let out = crate::layout::game_folder(&folder);
+        let (winmm, off) = (out.join("winmm.dll"), out.join("winmm.dll.off"));
+        let theirs = crate::optiscaler::stand_in_dll("ProductName", "OptiScaler");
+        std::fs::write(&winmm, &theirs).unwrap();
+        let full = |_: &Record| Err::<(), String>("no room".into());
+        // (off, the record not written: the player's copy where it was, nothing aside, said)
+        let said = own_optiscaler_recorded(&folder, false, full);
+        assert!(winmm.is_file() && !off.exists(), "{said:?}");
+        assert!(Record::read(&folder).unwrap().optiscaler_aside.is_empty());
+        assert!(said.iter().any(|s| s.code == Some("optiscaler_aside_failed")), "{said:?}");
+        // (written: aside and recorded)
+        own_optiscaler_in(&folder, false);
+        assert!(!winmm.exists() && off.is_file());
+        assert_eq!(Record::read(&folder).unwrap().optiscaler_aside, ["winmm.dll"]);
+        // (on, the record not written: still aside, still recorded, so the next start puts it back)
+        own_optiscaler_recorded(&folder, true, full);
+        assert!(!winmm.exists() && off.is_file());
+        assert_eq!(Record::read(&folder).unwrap().optiscaler_aside, ["winmm.dll"]);
+        own_optiscaler_in(&folder, true);
+        assert!(winmm.is_file() && !off.exists());
+        assert!(Record::read(&folder).unwrap().optiscaler_aside.is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

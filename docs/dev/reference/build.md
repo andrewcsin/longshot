@@ -820,11 +820,14 @@ is added); every other line stays as it is.
 The rest is Streamline's: the files are in the note (`verify` checks them, `--repair` puts them back), and in the
 record (`longshot_build.json`'s `optiscaler`: `placed`, `kept` or `skipped`). A file of them there that the builder did
 not put there (the player's own OptiScaler as `winmm.dll`) leaves all of them, and that folder's `OptiScaler.ini`, as
-they are (`kept`), and nothing is downloaded. Files that can't be had leave OptiScaler out of that build
+they are (`kept`), and nothing is downloaded. So does a player's OptiScaler under another name the game loads
+(`winhttp.dll`, `dbghelp.dll`: a DLL the builder did not put there whose version strings name OptiScaler), and then the
+builder's own OptiScaler files go, so two never load. Files that can't be had leave OptiScaler out of that build
 (`optiscaler_skipped`, a warning), never the build; a play tries again when the cache's mark says it is time
 (`<cache>/runtimes/optiscaler-<the pin's first 12 characters>.tried`, the same rules). The profile's key names
 OptiScaler's pin only while the setting is on, so turning it on or off is an update; a build without it takes out what
-the builder put there, and with it `OptiScaler.ini` when the last build had placed OptiScaler.
+the builder put there, and with it `OptiScaler.ini` when the builder put that file there itself (the record's
+`optiscaler_ini`); one that was there before OptiScaler was placed is the player's and stays.
 
 Off means off for a player's own OptiScaler too. Before the fast check of each play, Rebuild and Restart now, outside
 the game's sandbox (`build_driver::play::own_optiscaler`), a DLL the builder did not put there under a name the game
@@ -834,7 +837,8 @@ while the setting is off; its other files stay (nothing loads them). The record 
 (`longshot_build.json`'s `optiscaler_aside`), and with the setting on each is renamed back when its name is free, then
 kept as the player's (`kept`): the builder places none of its own over it. A name in the way
 (`optiscaler_aside_taken`) or a rename refused (`optiscaler_aside_failed`, a file in use) leaves both as they are,
-said; never the play. A DLL that is not OptiScaler is never renamed.
+said; never the play. A record that can't be written takes that start's renames back (`optiscaler_aside_failed`), so
+no copy is left aside with nothing to say where it is. A DLL that is not OptiScaler is never renamed.
 
 ## The compiler memory gate
 

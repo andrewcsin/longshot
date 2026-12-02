@@ -581,6 +581,9 @@ pub struct Fetched {
     /// note (crate::folder::install): from then on they are the program's that writes them and the player's
     /// (OptiScaler's settings, [`OPTISCALER_INI`]).
     pub seeds: Vec<(PathBuf, PathBuf)>,
+    /// OptiScaler is the player's own under another name than the builder's (winhttp.dll, dbghelp.dll:
+    /// [`players_optiscaler`]): the builder's OptiScaler files go even though the state is [`SL_KEPT`], so two never load.
+    pub optiscaler_out: bool,
 }
 
 /// A file's SHA-256, streamed (the DLSS runtime is 60 MB), as hex.
@@ -793,6 +796,23 @@ pub fn optiscaler_files(out: &Path) -> Vec<PathBuf> {
     OPTISCALER_FILES.iter().map(|f| out.join(f.dest)).chain(licenses).chain(retired).collect()
 }
 
+/// A player's own OptiScaler in game folder `out` under a name the game loads other than those the builder places
+/// (crate::optiscaler::PROXY_NAMES: winhttp.dll, dbghelp.dll; a winmm.dll of theirs is [`archived_runtime`]'s to see):
+/// a DLL the builder did not put there whose version strings name OptiScaler (crate::optiscaler::says_optiscaler).
+fn players_optiscaler(out: &Path) -> Vec<String> {
+    crate::optiscaler::PROXY_NAMES
+        .iter()
+        .filter(|name| !OPTISCALER_FILES.iter().any(|f| f.dest.eq_ignore_ascii_case(name)))
+        .filter(|name| {
+            let dll = out.join(name);
+            dll.is_file()
+                && !crate::folder::ours(out, &dll)
+                && std::fs::read(&dll).is_ok_and(|b| crate::optiscaler::says_optiscaler(&b))
+        })
+        .map(|name| name.to_string())
+        .collect()
+}
+
 /// Where license `name` of OptiScaler's goes in game folder `out`.
 fn optiscaler_license(out: &Path, name: &str) -> PathBuf {
     out.join("data").join("licenses").join("optiscaler").join(name)
@@ -815,6 +835,15 @@ pub fn fetch_optiscaler(
     r: &Reporter,
 ) {
     if !(windows && asked) {
+        return;
+    }
+    // (a player's own OptiScaler under any name the game loads, winhttp.dll or dbghelp.dll as well as winmm.dll: kept
+    // alone, none of the builder's placed beside it, so two never load)
+    let theirs = players_optiscaler(out);
+    if !theirs.is_empty() {
+        got.kept.extend(theirs);
+        got.optiscaler = Some(SL_KEPT);
+        got.optiscaler_out = true;
         return;
     }
     let dir = cache.join("runtimes");
@@ -1597,6 +1626,37 @@ mod tests {
         }
         assert!(provenance.contains(OPTISCALER_ARCHIVE.0) && provenance.contains(OPTISCALER_ARCHIVE.1));
         assert!(provenance.contains(OPTISCALER_PIN), "the source's commit");
+    }
+
+    #[test]
+    fn a_players_optiscaler_under_any_name_the_game_loads_is_kept_alone() {
+        let d = crate::scratch("runtimes-optiscaler-proxies");
+        let (out, cache) = (d.join("out"), d.join("cache"));
+        std::fs::create_dir_all(&out).unwrap();
+        let r = Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
+        let theirs = crate::optiscaler::stand_in_dll("ProductName", "OptiScaler");
+        // (not OptiScaler under those names: not theirs to keep for it)
+        std::fs::write(out.join("dbghelp.dll"), crate::optiscaler::stand_in_dll("ProductName", "ReShade")).unwrap();
+        assert!(players_optiscaler(&out).is_empty());
+        for name in ["winhttp.dll", "dbghelp.dll"] {
+            std::fs::write(out.join(name), &theirs).unwrap();
+            assert_eq!(players_optiscaler(&out), [name], "{name}");
+            // (kept: nothing downloaded, nothing placed, no winmm.dll beside theirs)
+            let mut got = Fetched::default();
+            fetch_optiscaler(true, true, &d, &cache, &out, &mut got, &r);
+            assert_eq!(got.optiscaler, Some(SL_KEPT), "{name}");
+            assert!(got.optiscaler_out, "the builder's own winmm.dll and the rest go: two never load");
+            assert_eq!(got.kept, [name]);
+            assert!(got.files.is_empty() && got.pins.is_empty() && got.seeds.is_empty());
+            assert!(!cache.exists(), "nothing downloaded");
+            std::fs::write(out.join(name), b"not a DLL of OptiScaler's").unwrap();
+        }
+        // (one the builder put there is its own, never the player's)
+        let src = d.join("src.dll");
+        std::fs::write(&src, &theirs).unwrap();
+        crate::folder::install(&out, &[(src, out.join("winhttp.dll"))], &[], &[]).unwrap();
+        assert!(players_optiscaler(&out).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

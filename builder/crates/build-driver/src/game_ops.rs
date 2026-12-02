@@ -815,12 +815,15 @@ mod tests {
 
     #[test]
     fn a_path_is_checked_by_its_text_before_it_is_resolved() {
-        let roots = [PathBuf::from("/g/logs")];
-        assert!(lexically_under(Path::new("/g/logs/x.log"), &roots));
-        assert!(lexically_under(Path::new("/g/logs"), &roots));
-        assert!(!lexically_under(Path::new("/g/logs/../../etc/passwd"), &roots), "no ..");
-        assert!(!lexically_under(Path::new("/g/logsx/a"), &roots), "a name that starts the same");
-        assert!(!lexically_under(Path::new("/elsewhere/x"), &roots));
+        // (a whole path has its drive on Windows: without one every path here is refused, whatever it says)
+        let at = |p: &str| PathBuf::from(if cfg!(windows) { format!("C:{p}") } else { p.to_owned() });
+        let roots = [at("/g/logs")];
+        assert!(lexically_under(&at("/g/logs/x.log"), &roots));
+        assert!(lexically_under(&at("/g/logs"), &roots));
+        assert!(!lexically_under(&at("/g/logs/../../etc/passwd"), &roots), "no ..");
+        assert!(!lexically_under(&at("/g/logsx/a"), &roots), "a name that starts the same");
+        assert!(!lexically_under(&at("/elsewhere/x"), &roots));
+        assert_eq!(lexically_under(Path::new("/g/logs/x.log"), &roots), cfg!(unix), "no drive");
         assert!(!lexically_under(Path::new("logs/x"), &roots), "relative");
         assert!(!lexically_under(Path::new("//host/share/g/logs/x"), &roots), "a network path's form");
         assert!(!lexically_under(Path::new(r"\\host\share\x"), &roots));

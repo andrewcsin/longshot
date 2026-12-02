@@ -364,7 +364,8 @@ fn every_hop_is_looked_up_once_and_connected_to_the_address_checked() {
     let mut h = H::new(Config { resolver: shifty.clone(), tls: Some(client_tls()), ..Config::default() });
     let origin = format!("https://a.test:{port}");
     h.grant(1, true, std::slice::from_ref(&origin));
-    h.open(1, 1, Kind::Fetch, &format!("{origin}/one"), "GET", "", b"", 1500);
+    // (Windows asks a closed port again for 2 s before it says so)
+    h.open(1, 1, Kind::Fetch, &format!("{origin}/one"), "GET", "", b"", 10_000);
     // (hop 2's lookup says 127.0.0.2, where nothing listens: it fails there rather than reach the server again)
     let msgs = h.all(1);
     assert_eq!(opened(&msgs[0]).0, NetResult::Failed, "{msgs:?}");

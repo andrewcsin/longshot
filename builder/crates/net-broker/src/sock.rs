@@ -166,3 +166,44 @@ impl Write for Sock {
         self.tcp.flush()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn none(_: Option<Socket>) {}
+
+    /// An address no host has (TEST-NET-1, RFC 5737): a connect there is under way until its deadline, or the system
+    /// says it has no way there. Never an error of the engine's own use of the socket.
+    const NOBODY: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1));
+
+    #[test]
+    fn a_connect_under_way_is_waited_for() {
+        // (Windows gives a socket its peer's address before it is connected: taken for connected, its options were set
+        // then, which Windows refuses as an invalid argument, and no host but this PC was ever reached)
+        let stop = AtomicBool::new(false);
+        let e = connect(NOBODY, 443, Instant::now() + Duration::from_millis(400), &stop, &none).unwrap_err();
+        assert_ne!(e.kind(), io::ErrorKind::InvalidInput, "{e:?}");
+        assert_ne!(e.kind(), io::ErrorKind::NotConnected, "{e:?}");
+    }
+
+    #[test]
+    fn a_stop_ends_a_connect_under_way() {
+        let stop = AtomicBool::new(true);
+        let e = connect(NOBODY, 443, Instant::now() + Duration::from_secs(20), &stop, &none).unwrap_err();
+        assert!(is_closing(&e) || e.kind() != io::ErrorKind::TimedOut, "{e:?}");
+    }
+
+    #[test]
+    fn a_listener_is_connected_to_and_a_closed_port_says_so() {
+        let stop = AtomicBool::new(false);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = l.local_addr().unwrap();
+        let until = || Instant::now() + Duration::from_secs(10);
+        let s = connect(at.ip(), at.port(), until(), &stop, &none).unwrap();
+        assert_eq!(s.peer_addr().unwrap(), at);
+        drop((s, l));
+        let e = connect(at.ip(), at.port(), until(), &stop, &none).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::ConnectionRefused, "{e:?}");
+    }
+}

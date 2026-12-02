@@ -51,6 +51,9 @@ static Pool* pool_of(uint64_t guest, uint64_t size) {
     ++lookups;
     return have_pool && guest >= pool.lo && guest <= pool.hi && size <= pool.hi - guest ? &pool : nullptr;
 }
+[[maybe_unused]] static Pool* span_memo_live_pool(uint64_t lo, const Pool* p) {
+    return (have_pool && pool.lo == lo && p == &pool) ? &pool : nullptr;
+}
 static bool mirror_make(Pool&) { ++made; return false; }
 static void mirror_sync(Pool& p) { ++synced; p.synced_epoch = mirror_epoch; }
 static void publish_cap_ranges() { throw std::runtime_error("unexpected mirror publication"); }

@@ -53,6 +53,19 @@ def source_checks():
     bind = block(mem, "BufferRef gpu_buffer_bind(")
     if "span_memo_hit(" not in bind or bind.index("bind_memo_hit(") > bind.index("span_memo_hit("):
         fail("gpu_buffer_bind does not check O(1) bind_memo_hit before span_memo_hit")
+    lock_pos = bind.index("std::lock_guard lk(pools_mu);")
+    if "span_memo_store(p, gpu_bind_stamp(), true)" not in bind[lock_pos:]:
+        fail("gpu_buffer_bind locked path must call span_memo_store(..., true) to avoid re-locking pools_mu")
+    begin_sub = block(mem, "void memory_begin_submission(")
+    if "span_memo_flush(true);" not in begin_sub:
+        fail("memory_begin_submission does not flush span_memo pending heat")
+    if begin_sub.index("span_memo_flush(true);") > begin_sub.index("mirror_epoch++;"):
+        fail("memory_begin_submission must flush span_memo pending heat before mirror_epoch++ / decay / mirrors_by_heat")
+    if "mirrors_by_heat();" not in begin_sub or begin_sub.index("span_memo_flush(true);") > begin_sub.index("mirrors_by_heat();"):
+        fail("memory_begin_submission must flush span_memo pending heat before mirrors_by_heat()")
+    end_sub = block(mem, "void memory_end_submission(")
+    if "span_memo_flush(true);" not in end_sub:
+        fail("memory_end_submission does not flush span_memo pending heat")
 
 
 VK_STATE_STUB = r"""#pragma once
@@ -225,6 +238,12 @@ static Pool* pool_of(uint64_t guest, uint64_t size) {
     }
     return nullptr;
 }
+static Pool* span_memo_live_pool(uint64_t lo, const Pool* p) {
+    for (Pool* q : g_pools) {
+        if (q && q == p && q->lo == lo) return q;
+    }
+    return nullptr;
+}
 static bool mirror_make(Pool&) { return false; }
 static void mirror_sync(Pool& p) { p.synced_epoch = mirror_epoch; }
 static void publish_cap_ranges() {}
@@ -249,9 +268,9 @@ static Host* host = &g_host_inst;
 @MEM_ACTUAL@
 
 static void reset_tls_caches() {
-    for (auto& m : bind_memo) m = {};
-    span_memo_tbl = {};
-    for (auto& t : tl_pools) t = {};
+    for (auto& m : bind_memo) m = BindMemo{};
+    span_memo_tbl = SpanMemoTable{};
+    for (auto& t : tl_pools) t = TlPool{};
 }
 
 static void run_tests() {
@@ -382,8 +401,13 @@ static void run_tests() {
     CHECK(gpu_buffer_bind(backing[8].lo + 128, 128, false).buffer == backing[8].mirror);
     CHECK(g_pool_of_calls == calls_before_p8);
 
-    // 4. Pool lifetime safety across stamp change: deleted Pool* with old stamp is never dereferenced!
+    // 4. Pool lifetime safety across stamp change: deleted Pool* with old stamp is never dereferenced,
+    // while live pools in the same SpanMemoTable still have their pending_heat flushed!
     reset_tls_caches();
+    backing[0].heat = 0;
+    CHECK(gpu_buffer_bind(backing[0].lo, 256, false).buffer == backing[0].mirror);
+    CHECK(gpu_buffer_bind(backing[0].lo + 64, 256, false).buffer == backing[0].mirror);
+    CHECK(backing[0].heat == 256); // 2nd hit is still in pending_heat
     Pool* heap_pool = new Pool{};
     heap_pool->lo = 0x50000000ull;
     heap_pool->hi = 0x50010000ull;
@@ -401,8 +425,10 @@ static void run_tests() {
     mirror_epoch++;
     for (size_t i = 0; i < 10; i++) backing[i].synced_epoch = mirror_epoch;
     delete heap_pool;
-    // Accessing old address must miss; inserting new pools overwrites stale slot without touching deleted Pool*
+    // Accessing old address must miss; inserting new pools overwrites stale slot without touching deleted Pool*,
+    // and live backing[0] pending_heat must have been flushed cleanly on the stamp change.
     CHECK(!gpu_buffer_bind(0x50000000ull, 256, false));
+    CHECK(backing[0].heat == 512);
     for (int i = 0; i < 8; i++) {
         CHECK(gpu_buffer_bind(backing[i].lo, 64, false).buffer == backing[i].mirror);
     }
@@ -436,6 +462,95 @@ static void run_tests() {
             }
         }
     }
+
+    // 6. Repeated short submissions (< 64 hits each) preserve pending_heat across stamp changes & mirror selection
+    // 6a. Stamp mismatch in span_memo_hit across 64 short submissions (10 distinct hits/submission < 64)
+    reset_tls_caches();
+    g_desc_span_fast = true;
+    backing[0].heat = 0;
+    mirror_epoch = 100;
+    for (int sub = 0; sub < 64; sub++) {
+        mirror_epoch++;
+        backing[0].synced_epoch = mirror_epoch;
+        for (int h = 0; h < 10; h++) {
+            CHECK(gpu_buffer_bind(backing[0].lo + (uint64_t)h * 64, 512, false).buffer == backing[0].mirror);
+        }
+    }
+    mirror_epoch++;
+    backing[0].synced_epoch = mirror_epoch;
+    // Next bind sees stamp mismatch in span_memo_hit and flushes the final submission's pending_heat
+    CHECK(gpu_buffer_bind(backing[1].lo, 256, false).buffer == backing[1].mirror);
+    CHECK(backing[0].heat == 64ull * 10ull * 512ull);
+
+    // 6b. Stamp mismatch inside span_memo_store (including mu_held == true locked path)
+    reset_tls_caches();
+    backing[1].heat = 0;
+    mirror_epoch = 200;
+    backing[1].synced_epoch = mirror_epoch;
+    backing[2].synced_epoch = mirror_epoch;
+    for (int h = 0; h < 5; h++) {
+        CHECK(gpu_buffer_bind(backing[1].lo + (uint64_t)h * 64, 512, false).buffer == backing[1].mirror);
+    }
+    CHECK(backing[1].heat == 512ull); // 4 hits batched in pending_heat
+    mirror_epoch++;
+    backing[2].synced_epoch = mirror_epoch;
+    {
+        std::lock_guard lk(pools_mu);
+        span_memo_store(&backing[2], gpu_bind_stamp(), true);
+    }
+    CHECK(backing[1].heat == 5ull * 512ull);
+
+    // 6c. Mirror freed (pools_gen++ while Pool stays alive) across stamp change preserves pending_heat
+    reset_tls_caches();
+    backing[3].heat = 0;
+    mirror_epoch = 300;
+    backing[3].synced_epoch = mirror_epoch;
+    for (int h = 0; h < 6; h++) {
+        CHECK(gpu_buffer_bind(backing[3].lo + (uint64_t)h * 64, 256, false).buffer == backing[3].mirror);
+    }
+    CHECK(backing[3].heat == 256ull);
+    backing[3].mstate = Pool::MIRROR_NONE;
+    pools_gen.fetch_add(1);
+    mirror_epoch++;
+    backing[4].synced_epoch = mirror_epoch;
+    CHECK(gpu_buffer_bind(backing[4].lo, 256, false).buffer == backing[4].mirror);
+    CHECK(backing[3].heat == 6ull * 256ull);
+    backing[3].mstate = Pool::MIRROR_ON;
+
+    // 6d. Submission-boundary span_memo_flush(true) before heat decay (epoch % 16) and mirrors_by_heat (epoch % 64)
+    reset_tls_caches();
+    backing[4].heat = 0;
+    backing[5].mstate = Pool::MIRROR_WANTED;
+    backing[5].heat = 100ull * 1024ull; // wanted pool heat; mirrors_by_heat only evicts if cold_heat < wh / 2 (50 KB)
+    mirror_epoch = 0;
+    uint64_t expected_decayed_heat = 0;
+    for (int sub = 1; sub <= 64; sub++) {
+        // Simulate memory_begin_submission(): flush any prior pending heat before mirror_epoch++ / decay / mirrors_by_heat
+        {
+            std::lock_guard lk(pools_mu);
+            span_memo_flush(true);
+        }
+        mirror_epoch++;
+        if (mirror_epoch % 16 == 0) {
+            backing[4].heat = backing[4].heat / 4 * 3;
+            expected_decayed_heat = expected_decayed_heat / 4 * 3;
+        }
+        if (mirror_epoch % 64 == 0) {
+            // At submission 64's mirrors_by_heat decision, backing[4] has ALL submissions 1..63 accounted for!
+            CHECK(backing[4].heat == expected_decayed_heat);
+            CHECK(backing[4].heat >= backing[5].heat / 2);
+        }
+        backing[4].synced_epoch = mirror_epoch;
+        for (int h = 0; h < 20; h++) {
+            CHECK(gpu_buffer_bind(backing[4].lo + (uint64_t)h * 64, 1024, false).buffer == backing[4].mirror);
+        }
+        expected_decayed_heat += 20ull * 1024ull;
+    }
+    {
+        std::lock_guard lk(pools_mu);
+        span_memo_flush(true);
+    }
+    CHECK(backing[4].heat == expected_decayed_heat);
 }
 } // namespace mem_test
 
@@ -470,7 +585,6 @@ static void touch_cb(tex_desc_memo::State&, tex_desc_memo::Entry& e, uint32_t ep
 
 static void run_tests() {
     auto memo = std::make_unique<tex_desc_memo::State>();
-    std::memset(memo.get(), 0, sizeof(*memo));
     for (int i = 0; i < 64; i++) {
         g_slot_vers[i] = 1;
         g_slot_ver_calls[i] = 0;
@@ -806,6 +920,7 @@ def build_and_run(cxx, tmp):
     replay_src = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     draw_src = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     internal_src = (ROOT / "gpu/vk/vk_internal.h").read_text(encoding="utf-8")
+    fast_src = (ROOT / "gpu/vk/ubo_ssbo_fast.h").read_text(encoding="utf-8")
 
     # Part A extractions
     import re
@@ -817,6 +932,8 @@ def build_and_run(cxx, tmp):
         dims.append(f"constexpr uint64_t {name} = {m[1]};")
     mem_consts = "\n".join(dims)
     mem_types = "\n".join([
+        block(fast_src, "inline uint64_t read_span_heat_cap("),
+        block(fast_src, "inline uint64_t read_span_heat_of("),
         block(mem_src, "struct Pool {") + ";",
         block(mem_src, "struct TlPool {") + ";",
         block(mem_src, "struct WriteBack {") + ";",
@@ -825,6 +942,7 @@ def build_and_run(cxx, tmp):
     mem_actual = "\n\n".join([
         pages,
         block(mem_src, "void wb_pages_note("),
+        block(mem_src, "inline uint64_t calc_bind_stamp("),
         block(mem_src, "uint64_t gpu_bind_stamp("),
         block(mem_src, "uint32_t bind_slot("),
         block(mem_src, "bool bind_memo_hit("),
@@ -833,6 +951,7 @@ def build_and_run(cxx, tmp):
         block(mem_src, "struct SpanMemo {") + ";",
         block(mem_src, "struct SpanMemoTable {") + ";",
         "thread_local SpanMemoTable span_memo_tbl;",
+        block(mem_src, "void span_memo_flush("),
         block(mem_src, "bool span_memo_hit("),
         block(mem_src, "void span_memo_store("),
         block(mem_src, "void note_direct_write("),

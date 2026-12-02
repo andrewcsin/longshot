@@ -43,13 +43,16 @@ def main():
         raise SystemExit("C++ compiler not found: " + args.cxx)
     source = args.source.read_text(encoding="utf-8")
     header = (ROOT / "gpu/vk/vk_internal.h").read_text(encoding="utf-8")
+    fast_src = (ROOT / "gpu/vk/ubo_ssbo_fast.h").read_text(encoding="utf-8")
     declarations = "\n".join(re.findall(r"^constexpr uint64_t [^;\n]+;", source, re.M))
     dimensions = []
     for name in ("kPageShift", "kChunkPages", "kPages"):
         value = re.search(r"\b" + name + r"\s*=\s*([^,;]+)[,;]", declarations)
         assert value, "Missing production page-table dimension: " + name
         dimensions.append("constexpr uint64_t %s = %s;" % (name, value[1]))
-    types = "\n".join(dimensions) + "\n\n" + "\n\n".join([block(header, "struct BufferRef {", True), block(source, "struct Pool {", True),
+    heat_helpers = [block(fast_src, "inline uint64_t read_span_heat_cap("),
+                    block(fast_src, "inline uint64_t read_span_heat_of(")] if "read_span_heat_of(" in block(source, "struct Pool {", True) else []
+    types = "\n".join(dimensions) + "\n\n" + "\n\n".join([*heat_helpers, block(header, "struct BufferRef {", True), block(source, "struct Pool {", True),
                              block(source, "struct TlPool {", True), block(source, "struct WriteBack {", True)])
     pages = source[source.index("std::mutex wb_pages_mu;"):source.index("void wb_pages_note(")]
     direct_note = block(source, "void note_direct_write(") if "void note_direct_write(" in source else ""
@@ -59,6 +62,7 @@ def main():
     if "struct SpanMemoTable {" in source:
         span_memo_blocks = [block(source, "struct SpanMemo {", True), block(source, "struct SpanMemoTable {", True),
                             "thread_local SpanMemoTable span_memo_tbl;",
+                            block(source, "void span_memo_flush(") if "void span_memo_flush(" in source else "",
                             block(source, "bool span_memo_hit("), block(source, "void span_memo_store(")]
     elif "struct SpanMemo {" in source:
         span_memo_blocks = [block(source, "struct SpanMemo {", True), "thread_local SpanMemo span_memo[8];",
@@ -66,6 +70,7 @@ def main():
     else:
         span_memo_blocks = []
     actual = "\n\n".join([marks, pages, block(source, "void wb_pages_note("), wb_ever_fn, block(source, "uint64_t memory_writeback_value("),
+        block(source, "inline uint64_t calc_bind_stamp(") if "inline uint64_t calc_bind_stamp(" in source else "",
         block(source, "uint64_t gpu_bind_stamp("), block(source, "uint32_t bind_slot("), block(source, "bool bind_memo_hit("),
         block(source, "struct BindMemo {", True), "thread_local BindMemo bind_memo[256];", *span_memo_blocks, direct_note,
         block(source, "void shadow_forget(Pool& p, uint64_t at, uint64_t len) {"),

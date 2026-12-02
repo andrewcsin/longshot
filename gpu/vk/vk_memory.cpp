@@ -5654,9 +5654,38 @@ struct SpanMemoTable {
 };
 thread_local SpanMemoTable span_memo_tbl;
 
+Pool* span_memo_live_pool(uint64_t lo, const Pool* p) {   // (pools_mu held)
+    const auto it = imported.find(lo);
+    return (it != imported.end() && &it->second == p) ? &it->second : nullptr;
+}
+
+void span_memo_flush(bool mu_held) {
+    const uint32_t n = std::min<uint32_t>(span_memo_tbl.count, 8u);
+    bool any = false;
+    for (uint32_t i = 0; i < n; i++) {
+        if (span_memo_tbl.entries[i].pending_heat) {
+            any = true;
+            break;
+        }
+    }
+    if (!any) return;
+    std::unique_lock lk(pools_mu, std::defer_lock);
+    if (!mu_held) lk.lock();
+    for (uint32_t i = 0; i < n; i++) {
+        SpanMemo& e = span_memo_tbl.entries[i];
+        if (!e.pending_heat) continue;
+        if (Pool* live = span_memo_live_pool(e.lo, e.p)) {
+            __atomic_fetch_add(&live->heat, e.pending_heat, __ATOMIC_RELAXED);
+        }
+        e.pending_heat = 0;
+        e.hits = 0;
+    }
+}
+
 bool span_memo_hit(uint64_t guest, uint64_t size, uint64_t stamp, BufferRef& out) {
     if (!size || guest + size < guest) return false;
     if (span_memo_tbl.stamp != stamp) {
+        span_memo_flush(false);
         span_memo_tbl.stamp = stamp;
         span_memo_tbl.count = 0;
         span_memo_tbl.evict_idx = 0;
@@ -5684,9 +5713,10 @@ bool span_memo_hit(uint64_t guest, uint64_t size, uint64_t stamp, BufferRef& out
     return false;
 }
 
-void span_memo_store(Pool* p, uint64_t stamp) {
+void span_memo_store(Pool* p, uint64_t stamp, bool mu_held = false) {
     if (!p || p->sparse || p->mstate != Pool::MIRROR_ON || p->mirror == VK_NULL_HANDLE || p->lo >= p->hi) return;
     if (span_memo_tbl.stamp != stamp) {
+        span_memo_flush(mu_held);
         span_memo_tbl.stamp = stamp;
         span_memo_tbl.count = 0;
         span_memo_tbl.evict_idx = 0;
@@ -5876,7 +5906,7 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
         }
     }
     if (!written) maybe_populate_read_span(*p, gpu, off, size, p->mirror, true);
-    if (!written && desc_span_fast_on() && !p->sparse) span_memo_store(p, gpu_bind_stamp());
+    if (!written && desc_span_fast_on() && !p->sparse) span_memo_store(p, gpu_bind_stamp(), true);
     return remember({p->mirror, off, size, 0});
 }
 
@@ -6583,6 +6613,7 @@ void mirrors_by_heat() {   // (pools_mu held)
 
 void memory_begin_submission() {
     std::lock_guard lk(pools_mu);
+    span_memo_flush(true);
     reap_mirrors();
     sparse_reap();   // (longshot, RX_VK_MIRROR_SPARSE: released blocks and freed sparse mirrors the GPU is past)
     retired_imports_give_back();
@@ -7627,6 +7658,7 @@ VkDeviceAddress wbd_observe_begin(WbdTable& t, uint64_t count) {
 
 void memory_end_submission(VkCommandBuffer cmd, uint64_t part) {
     std::lock_guard lk(pools_mu);
+    span_memo_flush(true);
     late_fix_shadows_freed();
     late_fix_reap();
     late_fix_emit();   // (the late pages' fix: the stamps' new blocks filled before this write-back stamps them)

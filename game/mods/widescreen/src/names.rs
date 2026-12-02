@@ -108,6 +108,9 @@ pub struct Class {
     pub custom_group: Option<Group>,
     /// It heads the minimap's visible group (the map, its markers and frame).
     pub minimap_group: bool,
+    /// It is the dungeon's map on the map page: made as a root of its own but drawn in the page's root pane, whose fit
+    /// it takes there.
+    pub fitted_inside: bool,
 }
 
 /// The names a pane is classed by: its layout's and its own.
@@ -300,6 +303,7 @@ impl Class {
             // (the visible map, its markers and frame, the visible map's scissor too; the capture roots are its
             // siblings)
             minimap_group: map_layout && (n.pane_is("N_InOut_00") || n.pane_is("Pa_KeySmall_00")),
+            fitted_inside: map_layout && n.pane_is("N_DungeonMap_00"),
         }
     }
 }
@@ -342,7 +346,9 @@ mod tests {
     #[test]
     fn the_map() {
         let c = of("MapMenu_00", "N_InOut_00");
-        assert!(c.map_layout && c.minimap_group && c.hud);
+        assert!(c.map_layout && c.minimap_group && c.hud && !c.fitted_inside);
+        assert!(of("MapMenu_00", "N_DungeonMap_00").fitted_inside);
+        assert!(!of("PauseMenu_00", "N_DungeonMap_00").fitted_inside, "another layout's pane of that name");
         assert_eq!(of("MapMenu_00", "N_MapIcon_00").rule, Rule::KeepOrigin);
         assert_eq!(of("PaItemMenu_00", "N_ItemAll_00").rule, Rule::Left, "by its layout too");
         assert_eq!(of("PaCollectMenu_00", "N_ItemAll_00").rule, Rule::Right);

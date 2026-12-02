@@ -197,6 +197,10 @@ enum {
                                            priority follows it (vk_main.cpp create_device, menu_row_takes_restart) */
     LS_FG_THROUGH_RESTART = 1u << 4,    /* the DLSS FG through row alone takes a restart (dlssg_through_restart): its own
                                            restart, which LS_FG_STREAMLINE_RESTART then leaves out */
+    LS_FG_AUTO_DLSS = 1u << 5,          /* Frame generation's Auto runs DLSS FG at a fixed multiplier (vk_framegen.cpp framegen_now) */
+    LS_FG_AUTO_NO_FIT = 1u << 6,        /* Auto is the renderer's own: DLSS FG's 2x is past the display at the game's frame rate
+                                           cap (framegen_auto_dlss_why 1) */
+    LS_FG_AUTO_SWITCH = 1u << 7,        /* ... or RX_VK_FG_AUTO_DLSS=0 (framegen_auto_dlss_why 2) */
 };
 /* (LsRendererStatus.row_bits) */
 enum {

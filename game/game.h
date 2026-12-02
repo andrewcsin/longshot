@@ -963,6 +963,11 @@ int game_note_kind(void);
 // game reads, and whether the game listens on the microphone now ([`game_core::ocarina::notes`]). The input thread.
 void game_ocarina_notes(uint64_t held, int mic);
 
+// The buttons the game reads, each controller read (`host/nn_hid.c` `npad_states`): the presses that close the panel of
+// Key Items, Threads of Time and the Map drop a page turn the mouse's wheel has waiting
+// ([`game_core::menus::buttons`]). The input thread.
+void game_menu_input(uint64_t buttons);
+
 // The host's `GetSystemTick` was called (`host/hos_thread.c`), returning to `lr` with `x19` as the caller left it:
 // the game side finds its graphics module at that module's frame-end clock read, for the real-time step. Any game
 // thread.

@@ -43,6 +43,14 @@ pub extern "C" fn game_ocarina_notes(held: u64, mic: c_int) {
     game_core::ocarina::notes(held, mic != 0);
 }
 
+/// The buttons the game reads, each controller read (`host/nn_hid.c` `npad_states`): the presses that close the panel of
+/// Key Items, Threads of Time and the Map drop a page turn the mouse's wheel has waiting
+/// ([`game_core::menus::buttons`]). The input thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_menu_input(buttons: u64) {
+    game_core::menus::buttons(buttons);
+}
+
 // ---- the frame (host/nn_vi.c, host/hos_thread.c) ----
 
 /// The host's `GetSystemTick` was called (`host/hos_thread.c`), returning to `lr` with `x19` as the caller left it:

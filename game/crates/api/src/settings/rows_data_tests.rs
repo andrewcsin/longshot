@@ -90,6 +90,9 @@ const STREAMLINE: u8 = 1;
 const STREAMLINE_RESTART: u8 = 2;
 const UPSCALER_KEEPS_OUT: u8 = 4;
 const WAITS_RESTART: u8 = 8;
+const AUTO_DLSS: u8 = 32;
+const AUTO_NO_FIT: u8 = 64;
+const AUTO_SWITCH: u8 = 128;
 const BUILT_IN: u8 = 1;
 const DLSS: u8 = 2;
 const FSR3: u8 = 3;
@@ -263,10 +266,24 @@ fn framegen_auto_names_its_maker_and_by_says_why_dlss_fg_cannot_run_or_is_paused
     assert_eq!(now["key"], "Not DLSS FG now: %s");
     assert_eq!(now["vars"][0]["vars"][0], json!(3));
     a.settings.insert("frame_generation", 1);
-    assert_eq!(
-        a.hint(&d, "frame_generation_by", 0).unwrap()["vars"][0],
-        t("DLSS Frame Generation makes a fixed 2x and up, not Frame generation's Auto.")
-    );
+    // (Auto is the renderer's own: its 2x past the display, or the switch; else why DLSS-G made none, as at a fixed one)
+    assert_eq!(a.hint(&d, "frame_generation", 1), None);
+    a.s.fg_bits = AUTO_NO_FIT;
+    let now = a.hint(&d, "frame_generation_by", 0).expect("not now");
+    assert!(now["vars"][0]["key"].as_str().unwrap().starts_with("Its 2x is more frames than this display shows"));
+    a.s.fg_bits = AUTO_SWITCH;
+    let now = a.hint(&d, "frame_generation_by", 0).expect("not now");
+    assert!(now["vars"][0]["key"].as_str().unwrap().ends_with("(RX_VK_FG_AUTO_DLSS=0)."));
+    a.s.fg_bits = AUTO_DLSS;
+    assert_eq!(a.hint(&d, "frame_generation_by", 0).expect("not now")["vars"][0]["vars"][0], json!(3));
+    // (Auto by DLSS FG)
+    a.s.fg_maker = DLSS;
+    assert_eq!(a.text(&d, "frame_generation", 1), Some(t("Auto (DLSS FG)")));
+    assert!(a.hint(&d, "frame_generation", 1).unwrap()["key"].as_str().unwrap().starts_with("NVIDIA DLSS Frame Gen"));
+    assert_eq!(a.hint(&d, "frame_generation", 0), None, "another choice than Auto");
+    assert_eq!(a.hint(&d, "frame_generation_by", 0), None, "DLSS FG makes them");
+    a.s.fg_maker = FSR3;
+    a.s.fg_bits = 0;
     a.settings.insert("frame_generation", 2);
     a.s.fg_unavailable = 2;
     a.s.dlss_why = 3;

@@ -12,6 +12,15 @@
 //!   60 fps steps of 0.98 and 1.02 alternate, and the 0.98 that did not run comes back as a whole step later). A step of
 //!   0 or less (or NaN), and every phase at a cap of 60, run as the game has them, and clear the remainder. (After
 //!   zortos293/Lichii PR #1289 by auz466, GPL-3.0: the same gate as a code patch for the emulator.)
+//!   On a frame the gate holds, phase 0 still runs, with a step of 0 ([`sound_job_step_rule`]), and phases 1 and 2 stay
+//!   held: a sound event the game queues for one frame is taken by phase 0's run of that frame, and held it was lost. At
+//!   144 fps the Lens of Truth's on and off sounds (xlink's GlassTruth_On and GlassTruth_Off, queued on the game thread)
+//!   were often missing; with phase 0 run on every frame none of about 20 toggles was. Phase 0's second half
+//!   (f_80435860) calls its modules in two loops (vt+0x28, then vt+0x30), then the sound system's update; an in-game run
+//!   that skipped both loops on held frames still lost the sounds, so they run. Two modules are skipped there
+//!   ([`sound_module_held_rule`], the sites sound.moduleUpdate and sound.moduleUpdateLate jumping past their calls): the
+//!   music manager (below), whose clock and change flags count the job's runs, and the song playbacks' note module
+//!   (f_806aa3b0, below), whose note flag the song cue counts by them. Both stay at 60 Hz, as with the job held.
 //! - **The music manager** (game::Bgm, its update f_83373400) runs inside that job, so at 60 Hz too, but reads the frame
 //!   step and seconds from the game's time object itself (+16 and +24): held to 60 Hz and handed the frame's own time,
 //!   its clock ran at 60 / fps of the real one. Its loads go through [`sound_step`] and [`sound_seconds`]: while the
@@ -302,6 +311,26 @@ pub fn sound_gate_step(g: &mut SoundGate, phase: u32, step: f32, timed: bool) ->
 #[must_use]
 pub fn sound_step_rule(step_bits: u32, timed: bool) -> u32 {
     if sound_partial(float(step_bits), timed) { bits(1.0) } else { step_bits }
+}
+
+/// Whether the job's phase runs, after the gate's choice: phase 0 on every frame, the others on the job's runs.
+#[must_use]
+pub fn sound_phase_runs(run: bool, phase: u32) -> bool {
+    phase == 0 || run
+}
+
+/// The step phase 0 hands to the sound engine (a float's bits): 0 on a frame the gate held, else
+/// [`sound_step_rule`]'s.
+#[must_use]
+pub fn sound_job_step_rule(step_bits: u32, held: bool, timed: bool) -> u32 {
+    if held { 0 } else { sound_step_rule(step_bits, timed) }
+}
+
+/// Whether phase 0 skips its call of a module: on a frame the gate held, the modules that count the job's runs
+/// (`counts_runs`: the music manager, the song playbacks' note module).
+#[must_use]
+pub fn sound_module_held_rule(counts_runs: bool, held: bool) -> bool {
+    held && counts_runs
 }
 
 /// The frame's seconds the music manager reads beside the step: a whole step's while the gate holds the job (the
@@ -614,16 +643,25 @@ mod sound {
 
 static SOUND: SpinCell<{ sound::WORDS }> = SpinCell::new();
 
+/// The gate held the job this frame: phase 0 runs for the sound system alone.
+static SOUND_HELD: AtomicBool = AtomicBool::new(false);
+
 /// The sound manager's job at its head (f_80435300, `hos_game_sound_gate`): `phase` its w2. `false`: the job returns at
-/// once.
+/// once (phases 1 and 2 on a frame the gate holds; phase 0 runs on every frame).
 pub fn sound_gate(phase: u32) -> bool {
     let t = timed();
     let step = if t && phase == 0 { frame_step_bits().map_or(1.0, float) } else { 1.0 };
+    sound_gate_at(phase, step, t)
+}
+
+/// [`sound_gate`] with the frame's step and whether its time is given.
+fn sound_gate_at(phase: u32, step: f32, t: bool) -> bool {
     let log = fps_log();
     let (run, ran) = SOUND.with(|w| {
         let mut g = SoundGate::from_word(w[sound::GATE]);
         let run = sound_gate_step(&mut g, phase, step, t);
         w[sound::GATE] = g.to_word();
+        SOUND_HELD.store(!g.run, Ordering::Relaxed);
         if !run && w[sound::BGM_AT] != 0 {
             // (what the update would have read now)
             let flags = mem::read::<u8>(w[sound::BGM_AT], 0).unwrap_or(0);
@@ -647,7 +685,7 @@ pub fn sound_gate(phase: u32) -> bool {
         let held = if sound_partial(step, t) { ", held to 60 Hz" } else { "" };
         host_sys::log::info(&format!("game: sound job ran {ran} of the last 600 frames (step {:.3}{held})", step));
     }
-    run
+    sound_phase_runs(run, phase)
 }
 
 /// After f_832b7b50 in a song's playback (`hos_game_song_cue`; `site` 0: f_832b2af0, the song just played; 1:
@@ -683,7 +721,20 @@ pub fn song_cue(site: usize, game: u64) -> u64 {
     if cue { game } else { game & !1 }
 }
 
-/// The step f_80435300's phase 0 hands to the sound engine, and the music manager's update reads (`hos_game_sound_step`).
+/// The step f_80435300's phase 0 hands to the sound engine: 0 on a frame the gate held.
+#[must_use]
+pub fn sound_job_step(step_bits: u32) -> u32 {
+    sound_job_step_rule(step_bits, SOUND_HELD.load(Ordering::Relaxed), timed())
+}
+
+/// Whether phase 0 skips its call of the module whose vtable is `vtable`.
+#[must_use]
+pub fn sound_module_held(vtable: u64) -> bool {
+    let counts_runs = vtable == layout::MUSIC_VTABLE || vtable == layout::SONG_NOTE_VTABLE;
+    sound_module_held_rule(counts_runs, SOUND_HELD.load(Ordering::Relaxed))
+}
+
+/// The step the music manager's update f_83373400 reads (`hos_game_sound_step`; it runs only on the job's runs).
 #[must_use]
 pub fn sound_step(step_bits: u32) -> u32 {
     sound_step_rule(step_bits, timed())
@@ -1077,12 +1128,20 @@ pub(crate) fn on_sound_job(cx: &mut SiteCx<'_, '_>) -> i32 {
     i32::from(!sound_gate(cx.guest().w(layout::SOUND_PHASE_REG)))
 }
 
-/// sound.jobStep (after `ldr s0, [x8, #0x10]`): the step the engine gets, a whole one while the gate holds the job.
+/// sound.jobStep (after `ldr s0, [x8, #0x10]`): the step the engine gets, a whole one while the gate holds the job to
+/// whole steps, 0 on a frame it held.
 pub(crate) fn on_sound_job_step(cx: &mut SiteCx<'_, '_>) -> i32 {
     let g = cx.guest();
-    let s = sound_step(low32(g, layout::SOUND_STEP_VREG));
+    let s = sound_job_step(low32(g, layout::SOUND_STEP_VREG));
     set_low32(g, layout::SOUND_STEP_VREG, s);
     0
+}
+
+/// sound.moduleUpdate and sound.moduleUpdateLate (jump, before phase 0's call of a module, x0 the module): non-zero
+/// skips the call of the music manager or the song playbacks' note module on a frame the gate held.
+pub(crate) fn on_sound_module(cx: &mut SiteCx<'_, '_>) -> i32 {
+    let module = cx.guest().x(layout::SOUND_MODULE_REG);
+    i32::from(sound_module_held(layout::MODULE_VTABLE.read(module).unwrap_or(0)))
 }
 
 /// music.update (entry): the change flags held back since its last run are this run's.
@@ -1230,6 +1289,8 @@ pub(crate) const ENGINE_CALLBACKS: &[(&str, SiteFn)] = &[
     ("physics.solverStepsOther", on_physics_solver_steps),
     ("sound.job", on_sound_job),
     ("sound.jobStep", on_sound_job_step),
+    ("sound.moduleUpdate", on_sound_module),
+    ("sound.moduleUpdateLate", on_sound_module),
     ("music.update", on_music_update),
     ("music.time", on_music_time),
     ("music.changeFlags", on_music_change_flags),
@@ -1299,6 +1360,42 @@ mod tests {
         assert_eq!(SoundGate::from_word(0), SoundGate::default());
         let held = SoundGate { part: 0.25, run: false };
         assert_eq!(SoundGate::from_word(held.to_word()), held);
+    }
+
+    #[test]
+    fn a_held_frame_runs_phase_0_with_no_step_and_skips_the_counting_modules() {
+        // (a sound event queued for one frame is taken by phase 0's run of that frame: at 144 fps the Lens of Truth's
+        // on and off sounds were lost on the held ones, Longshot #2721)
+        for fps in [120.0f32, 144.0, 165.0, 240.0] {
+            let step = 60.0 / fps;
+            let (mut g, mut runs, mut clock) = (SoundGate::default(), 0u32, 0.0f32);
+            for _ in 0..2400 {
+                let run = sound_gate_step(&mut g, 0, step, true);
+                let held = !g.run;
+                assert!(sound_phase_runs(run, 0), "phase 0 on every frame");
+                assert_eq!(sound_phase_runs(sound_gate_step(&mut g, 1, 1.0, true), 1), run);
+                assert_eq!(sound_phase_runs(sound_gate_step(&mut g, 2, 1.0, true), 2), run);
+                clock += float(sound_job_step_rule(bits(step), held, true));
+                assert_eq!(sound_module_held_rule(true, held), !run, "the modules that count the job's runs");
+                assert!(!sound_module_held_rule(false, held), "the rest on every frame");
+                runs += u32::from(run);
+            }
+            assert_eq!(clock, runs as f32, "the engine handed a whole step a run and none between");
+            let real = 2400.0 * step;
+            assert!((clock - real).abs() <= 0.01 * real, "its clock is the real one: {clock} of {real}");
+        }
+        let mut g = SoundGate::default();
+        assert!(!sound_gate_step(&mut g, 0, 0.5, true));
+        assert!(sound_gate_step(&mut g, 0, 0.5, false) && g.run, "a cap of 60 holds no frame");
+        // (the gate itself, at its head and at the sites after it: a half step holds the frame, the next one runs.
+        // The modules known by their vtables; no other test runs the gate)
+        assert!(sound_gate_at(0, 0.5, true), "phase 0 on a held frame");
+        assert!(!sound_gate_at(1, 1.0, true) && !sound_gate_at(2, 1.0, true));
+        assert!(sound_module_held(layout::MUSIC_VTABLE) && sound_module_held(layout::SONG_NOTE_VTABLE));
+        assert!(!sound_module_held(0x84bf_7000), "another module");
+        assert_eq!(sound_job_step(bits(0.5)), 0);
+        assert!(sound_gate_at(0, 0.5, true) && sound_gate_at(1, 1.0, true));
+        assert!(!sound_module_held(layout::MUSIC_VTABLE), "a frame the job runs");
     }
 
     #[test]

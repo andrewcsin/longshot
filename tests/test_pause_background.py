@@ -152,7 +152,8 @@ typedef int SRWLOCK;
 #define GWL_EXSTYLE (-20)
 #define WS_EX_TOOLWINDOW 0x00000080L
 #define WS_EX_NOACTIVATE 0x08000000L
-enum { HOS_OPT_PAUSE_BACKGROUND = 1, HOS_OPT_BACKGROUND_PAUSED = 2 };
+enum { HOS_OPT_BACKGROUND_PAUSED = 2 };
+#define HOS_SETTING(setting, otherwise) 1   /* (Pause in background on) */
 static void AcquireSRWLockExclusive(SRWLOCK *l) { (void)l; }
 static void ReleaseSRWLockExclusive(SRWLOCK *l) { (void)l; }
 static int64_t wall;
@@ -161,7 +162,6 @@ static void hos_log(const char *fmt, ...) { (void)fmt; }
 static void hos_log_flush(void) {}
 static int env_on(const char *name) { (void)name; return 0; }
 static int minimised, holds_ended;
-static int rx_option(int id, int otherwise) { return id == HOS_OPT_PAUSE_BACKGROUND ? 1 : otherwise; }
 static void rx_option_set(int id, int value) { if (id == HOS_OPT_BACKGROUND_PAUSED && value) holds_ended++; }
 int hos_window_minimized(void) { return minimised; }
 static int game_window;

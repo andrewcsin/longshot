@@ -54,6 +54,7 @@ NOTED_BY = {
 FIXTURE = r'''#include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -61,6 +62,7 @@ FIXTURE = r'''#include <algorithm>
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include "tex_btree_get_fast.h"
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 13
 // (texture_dirty's Texture::Run& last = runs.empty() ? runs.emplace_back(Run{...}) : runs.back(): GCC 13's
 // -Wdangling-reference can take it for a reference to the temporary Run. It is the vector's element)
@@ -101,6 +103,10 @@ std::map<TextureKey, std::unique_ptr<Texture>> textures;
 std::unordered_multimap<uint64_t, Texture*> by_gpu;
 uint64_t frame_no = 1, rec_value = 0, completed_value = 0;
 std::map<uint64_t, std::pair<uint64_t, uint64_t>> gpu_owned;
+mkwvk::GpuOwnedBTree gpu_owned_btree;
+// (RX_VK_TEX_BTREE_GET_FAST, the run's FAST: 0 the map, 1 the tree, 2 both, compared)
+int tex_btree_fast_cur_mode() { static const int m = std::getenv("FAST") ? std::atoi(std::getenv("FAST")) : 0; return m; }
+void sync_gpu_owned_mode(int) {}
 std::vector<Texture*> rendered_targets;
 Texture* present_source = nullptr;
 uint64_t vk_retirement_value() { return rec_value; }
@@ -498,16 +504,17 @@ def main():
         # (env_on from the renderer's own header, ahead of the code cut out; _CRT_SECURE_NO_WARNINGS: Windows' C runtime
         # marks getenv deprecated, an error with -Werror)
         built = subprocess.run([cxx, "-std=c++20", "-D_CRT_SECURE_NO_WARNINGS", "-include", str(ENV_ON_H), "-O0", "-Wall",
-                                "-Wextra", "-Werror", str(tmp / "f.cpp"), "-o", str(exe)])
+                                "-Wextra", "-Werror", "-I", str(ROOT / "gpu" / "vk"), str(tmp / "f.cpp"), "-o", str(exe)])
         if built.returncode:
             raise SystemExit("FAIL: the code cut out of %s does not build in this test's FIXTURE: if the error names a "
                              "Texture field, a global or a function that code uses, add it to FIXTURE" % a.source.name)
         env = {k: v for k, v in os.environ.items() if k != "RX_VK_LOG_REMAP"}
         env["PATH"] = str(Path(cxx).parent) + os.pathsep + env.get("PATH", "")   # (a compiler's runtime DLLs, llvm-mingw's)
-        r = subprocess.run([str(exe)], env=env, capture_output=True, text=True)
-        print((r.stdout + r.stderr).strip())
-        if r.returncode:
-            raise SystemExit("FAIL: the code cut out of %s" % a.source.name)
+        for mode in "012":
+            r = subprocess.run([str(exe)], env={**env, "FAST": mode}, capture_output=True, text=True)
+            print((r.stdout + r.stderr).strip())
+            if r.returncode:
+                raise SystemExit("FAIL: the code cut out of %s (FAST=%s)" % (a.source.name, mode))
 
 
 if __name__ == "__main__":

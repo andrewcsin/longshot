@@ -66,7 +66,7 @@ help = "How the captured mouse turns the camera."
 store = "options"
 presetExempt = true
 abi = ["host"]
-place = { tab = "controls", before = "controls_page", order = 110 }
+place = { tab = "controls", section = "keyboard_mouse", order = 20 }
 
 [[settings]]
 id = "mouse_sensitivity"
@@ -80,7 +80,7 @@ help = "How far the camera turns for a mouse movement, with either Mouse camera:
 store = "options"
 presetExempt = true
 abi = ["host"]
-place = { tab = "controls", before = "controls_page", order = 130 }
+place = { tab = "controls", section = "keyboard_mouse", order = 30 }
 
 [[settings]]
 id = "invert_mouse_vertical"
@@ -94,7 +94,7 @@ help = "Swaps up and down for the mouse."
 store = "options"
 presetExempt = true
 abi = ["host"]
-place = { tab = "controls", before = "controls_page", order = 140 }
+place = { tab = "controls", section = "keyboard_mouse", order = 40 }
 
 [[settings]]
 id = "invert_mouse_horizontal"
@@ -105,7 +105,7 @@ help = "Swaps left and right for the mouse."
 store = "options"
 presetExempt = true
 abi = ["host"]
-place = { tab = "controls", before = "controls_page", order = 150 }
+place = { tab = "controls", section = "keyboard_mouse", order = 50 }
 
 [[settings]]
 id = "invert_camera_x"
@@ -115,7 +115,7 @@ help = "Inverts horizontal look (left/right) on the right analog stick."
 store = "options"
 presetExempt = true
 abi = ["host"]
-place = { tab = "controls", before = "controls_page", order = 160 }
+place = { tab = "controls", section = "controller", order = 40 }
 
 [[settings]]
 id = "invert_camera_y"
@@ -125,7 +125,7 @@ help = "Inverts vertical look (up/down) on the right analog stick."
 store = "options"
 presetExempt = true
 abi = ["host"]
-place = { tab = "controls", before = "controls_page", order = 170 }
+place = { tab = "controls", section = "controller", order = 50 }
 
 [[settings]]
 id = "camera_speed"
@@ -140,7 +140,7 @@ help = "How fast the right stick turns the camera, in percent of the game's own 
 store = "options"
 presetExempt = true
 abi = ["host"]
-place = { tab = "controls", before = "controls_page", order = 180 }
+place = { tab = "controls", section = "general", order = 10 }
 
 [[settings]]
 id = "controller_in_background"
@@ -155,7 +155,7 @@ lockedBy = { setting = "system/gameplay:pause_in_background", value = false, why
 store = "options"
 presetExempt = true
 abi = ["host"]
-place = { tab = "controls", before = "controls_page", order = 100 }
+place = { tab = "controls", section = "controller", order = 10 }
 
 [[settings]]
 id = "keyboard"
@@ -167,7 +167,7 @@ help = "Whether the keyboard's controls count. On reads them beside a controller
 store = "options"
 presetExempt = true
 abi = ["host"]
-place = { tab = "controls", before = "controls_page", order = 101 }
+place = { tab = "controls", section = "keyboard_mouse", order = 10 }
 
 [[settings]]
 id = "stick_dead_zone"
@@ -178,7 +178,7 @@ help = "How far a stick moves from center in any direction before the game sees 
 store = "options"
 presetExempt = true
 abi = ["host"]
-place = { tab = "controls", before = "controls_page", order = 190 }
+place = { tab = "controls", section = "controller", order = 20 }
 
 [[settings]]
 id = "stick_range"
@@ -194,7 +194,7 @@ store = "options"
 presetExempt = true
 stopsAtEnds = true
 abi = ["host"]
-place = { tab = "controls", before = "controls_page", order = 191 }
+place = { tab = "controls", section = "controller", order = 30 }
 
 [[settings]]
 id = "vibration"
@@ -205,7 +205,7 @@ help = "How the controller vibrates. Auto plays the best it can: a DualSense its
 store = "options"
 presetExempt = true
 abi = ["renderer", "host"]
-place = { tab = "controls", before = "controls_page", order = 200 }
+place = { tab = "controls", section = "controller", order = 60 }
 
 [[settings]]
 id = "rumble_strength"
@@ -221,7 +221,7 @@ store = "options"
 presetExempt = true
 stopsAtEnds = true
 abi = ["host"]
-place = { tab = "controls", before = "controls_page", order = 201 }
+place = { tab = "controls", section = "controller", order = 70 }
 
 [[settings]]
 id = "test_vibration"
@@ -261,7 +261,7 @@ type = "button"
 label = "Test vibration"
 help = "A short buzz on the controller used last. The value says what plays its vibration now."
 verb = "Test"
-place = { tab = "controls", before = "controls_page", order = 202 }
+place = { tab = "controls", section = "controller", order = 80 }
 
 [[settings]]
 id = "dualsense_hd_haptics"
@@ -272,7 +272,7 @@ help = "A DualSense also taps its speaker and kicks back on L2 and R2 while you 
 store = "options"
 presetExempt = true
 abi = ["host"]
-place = { tab = "controls", before = "controls_page", order = 203 }
+place = { tab = "controls", section = "controller", order = 90 }
 
 [[settings]]
 id = "motion_controls"

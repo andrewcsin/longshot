@@ -56,11 +56,16 @@ export const TABS: readonly Panel[] = [
     { link: "discord_settings", opens: "discord_settings", label: "Discord status", after: "menu_language",
       help: "Opens the Discord status page: the status's text, its picture and the picture's text, the Discord application it shows as, and whether other mods may set it. The Discord status mod's switch is its line on the Mods tab." },
   ] },
+  // (a section for each input a row changes: General what every way of playing shares, its first line the page of
+  //  every binding; the keyboard's and the mouse's rows are one section, the menu's keys with them)
   { key: "controls", label: "Controls", entries: [
-    { link: "motion", opens: "motion", label: "Motion", before: "controls_page", order: 210,
-      help: "Motion controls: aiming with the controller's gyroscope, its sensitivity and its inverts." },
+    { heading: "general", label: "General" },
     { link: "controls_page", opens: "controls_page", label: "Controls",
       help: "The layout preset, the button prompts, and which gamepad button and which keys press each of the Switch's buttons." },
+    { heading: "controller", label: "Controller" },
+    { link: "motion", opens: "motion", label: "Motion", order: 100,
+      help: "Motion controls: aiming with the controller's gyroscope, its sensitivity and its inverts." },
+    { heading: "keyboard_mouse", label: "Keyboard + Mouse" },
   ] },
   { key: "nfc", label: "NFC", entries: [] },
   { key: "mods", label: "Mods", entries: [] },

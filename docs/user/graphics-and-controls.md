@@ -160,34 +160,34 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Area name banner | Off, On (the place's name at the top of the screen for a few seconds as you enter a new area) | Off |
 | | Skip opening | Off, On (skips the new-game opening: the story movie and Navi waking Link; later cutscenes and the title screen stay) | Off |
 | | Bug report | Saves a report into a new folder in `bug-reports` | |
-| Controls | Controller in background | Off, On; off, and locked, while Pause in background (Gameplay) is on | Off |
-| | Keyboard | On, Auto (ignores the keyboard while a controller is connected), Off; applies to gameplay and menu navigation; F1 and the enabled Insert shortcut remain available. A Steam Deck played in Desktop Mode outside Steam wants Auto or Off: Steam Input's Desktop layout sends its stick and buttons to the game as the arrow keys, Enter, Esc and Tab | On |
-| | Mouse camera | As the stick, Native, Off | Native |
-| | Disable camera centering | Off, On | Off |
-| | Mouse sensitivity | 0.10 to 5.00, in steps of 0.10 | 1.00 |
-| | Invert mouse vertical | Off, On | Off |
-| | Invert mouse horizontal | Off, On | Off |
-| | Invert camera X | Off, On | Off |
-| | Invert camera Y | Off, On | Off |
-| | Camera speed | 50% to 400%, in steps of 25 | 100% |
-| | Stick dead zone | Default (24%), 5%, 10%, 15%, 20%, 30% | Default (24%) |
-| | Stick range | 70% to 100%, in steps of 5 | 100% |
-| | Vibration | Auto, Basic, Off | Auto |
-| | Vibration strength | 25% to 200%, in steps of 25 | 100% |
-| | Test vibration | an action: Confirm buzzes the controller used last; the value says what plays it | Motors |
-| | DualSense HD Haptics | On, Off | On |
+| Controls | Controls | Opens the Controls page | |
 | | Layout preset | Nintendo (Def), Xbox / PC, Swap Face, Switch 2 Pro; Custom once you bind a button yourself (on the Controls page) | Nintendo (Def) |
 | | Button prompts | Auto, Switch, Xbox, PlayStation 4, PlayStation 5, Steam Deck, Keyboard (on the Controls page; changes at once where the game allows it, else after a restart) | Auto |
 | | Keyboard | Opens the Keyboard page (on the Controls page): each control's two keys (Confirm, then the key; Delete puts it back), its Reset, its Toggle where it has one, and Reset to defaults | |
 | | Controller | Opens the Controller page (on the Controls page): each control's two gamepad inputs, its Reset, its Toggle where it has one, and Reset to defaults | |
 | | Reset to defaults | an action, on the Keyboard and Controller pages: puts every binding back to its default, after asking first | — |
+| | Camera speed | 50% to 400%, in steps of 25 | 100% |
+| | Disable camera centering | Off, On | Off |
+| | Sprint | Off, On (a press of <kbd>Shift</kbd> or the left stick pressed in makes Link run, without rolling, until he stops or does something else; the Keyboard and Controller pages' Sprint: Toggle checkbox, on by default, turns off to sprint only while you hold it; turning Sprint on moves Shift and the left stick's press to Sprint) | Off |
+| | Controller in background | Off, On; off, and locked, while Pause in background (Gameplay) is on | Off |
+| | Stick dead zone | Default (24%), 5%, 10%, 15%, 20%, 30% | Default (24%) |
+| | Stick range | 70% to 100%, in steps of 5 | 100% |
+| | Invert camera X | Off, On | Off |
+| | Invert camera Y | Off, On | Off |
+| | Vibration | Auto, Basic, Off | Auto |
+| | Vibration strength | 25% to 200%, in steps of 25 | 100% |
+| | Test vibration | an action: Confirm buzzes the controller used last; the value says what plays it | Motors |
+| | DualSense HD Haptics | On, Off | On |
 | | Motion | Opens the Motion page: Motion controls (Off, On; On), Motion sensitivity X (10% to 600%) and Y (10% to 300%, in steps of 10; 100%), Invert motion X and Y (Off, On; Off), Motion deadzone (Low, Standard, High; Standard) | |
+| | Controller menu button | None, Home, Back left (GL), Back right (GR) | Home |
+| | Keyboard | On, Auto (ignores the keyboard while a controller is connected), Off; applies to gameplay and menu navigation; F1 and the enabled Insert shortcut remain available. A Steam Deck played in Desktop Mode outside Steam wants Auto or Off: Steam Input's Desktop layout sends its stick and buttons to the game as the arrow keys, Enter, Esc and Tab | On |
+| | Mouse camera | As the stick, Native, Off | Native |
+| | Mouse sensitivity | 0.10 to 5.00, in steps of 0.10 | 1.00 |
+| | Invert mouse vertical | Off, On | Off |
+| | Invert mouse horizontal | Off, On | Off |
 | | Walk mode | Hold, Toggle | Hold |
 | | Walk speed | 15% to 90%, in steps of 5 | 45% |
-| | Sprint | Off, On (a press of <kbd>Shift</kbd> or the left stick pressed in makes Link run, without rolling, until he stops or does something else; the Keyboard and Controller pages' Sprint: Toggle checkbox, on by default, turns off to sprint only while you hold it; turning Sprint on moves Shift and the left stick's press to Sprint) | Off |
-| | Controls | Opens the Controls page | |
 | | Menu shortcut | Insert or F1; F1 only; Insert, F1 or Esc | Insert, F1 or Esc |
-| | Controller menu button | None, Home, Back left (GL), Back right (GR) | Home |
 | | Compact menu key | Right Shift, Right Ctrl: makes the menu compact, and full again (a controller's Y does too) | Right Shift |
 | | Command palette key | None, F2 to F9 (not shown in the menu for now: it opened the old menu's Commands page, which the Mods tab does not open from play yet; the line is kept) | None |
 | NFC | NFC tag | The tag files of your NFC folder, by their names | The first |
@@ -432,6 +432,11 @@ picture and the time.
 Use a controller, or the keyboard and mouse. On the keyboard, <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> move
 (hold <kbd>Caps Lock</kbd> to walk), the arrow keys (or <kbd>I</kbd> <kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd>) turn the
 camera, and <kbd>E</kbd> is A (it selects **New Game** on the title screen).
+
+The Insert menu's **Controls** tab is in three sections. **General** applies to every way of playing: the **Controls**
+page of bindings, Camera speed, camera centering and Sprint. **Controller** changes a controller only, such as its sticks,
+vibration and Motion. **Keyboard + Mouse** changes those alone, such as Mouse camera and Walk speed, which is how far
+the movement keys tilt the stick while you walk.
 
 **Plus (the game's pause) is <kbd>Tab</kbd>**, and the pad's Start is Plus. <kbd>Enter</kbd> does not pause any more:
 Enter is the key Steam Input's Desktop layout sends for a pad's A when the game is started outside Steam, so it used to

@@ -93,12 +93,12 @@ def main():
             fail(f"{key}: \"first\" is for a choice")
         if s.get("type") == "button" and ("abi" in s or "store" in s):
             fail(f"{key}: a button has no value")
+    layout = (ROOT / "game/mods/menu/src/layout.ts").read_text(encoding="utf-8")
     for key in ("controls_page", "custom_output_size"):
-        places = [s.get("place", {}) for _, s in decls.values()]
         if key != "controls_page" and key not in decls:
             fail(f"{key}: the old label-built key's setting is missing")
-        if key == "controls_page" and not any(p.get("before") == key or p.get("after") == key for p in places):
-            fail("controls_page: no row is placed by it (the old \"@Controls\")")
+        if key == "controls_page" and f'link: "{key}"' not in layout:
+            fail("controls_page: the Controls tab has no link of that key (the old \"@Controls\")")
     bound = sorted(k[5:] for k, (_, s) in decls.items() if s.get("type") == "binding")
     if bound != sorted(BINDINGS):
         fail(f"the Controls page's bindings are not host/nn_hid.c's controls: {bound}")

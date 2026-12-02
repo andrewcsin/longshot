@@ -91,11 +91,12 @@ class MenuI18nTests(unittest.TestCase):
                     continue
                 self.menu.update(strings_in(s))   # (its label, help, choices, hints, a press's confirm and its other words)
         # (the lines settings-host words for the renderer's rows and state, #2434 f: game/crates/api/src/services and settings, the
-        # game's own rows' texts in game/crates/longshot-game/src)
+        # game's own rows' texts in game/crates/longshot-game/src, the Controls grid's key names in game/crates/key-names)
         for path in sorted((ROOT / "game" / "crates" / "api" / "src" / "services").glob("*.rs")) + \
                 sorted((ROOT / "game" / "crates" / "api" / "src" / "settings").glob("*.rs")) + \
                 sorted((ROOT / "game" / "crates" / "host-sys" / "src").glob("*.rs")) + \
                 sorted((ROOT / "game" / "crates" / "ui" / "src").glob("*.rs")) + \
+                sorted((ROOT / "game" / "crates" / "key-names" / "src").glob("*.rs")) + \
                 sorted((ROOT / "game" / "crates" / "longshot-game" / "src").glob("*.rs")):
             self.menu.update(c_strings(re.sub(r"\\\n\s*", "", path.read_text(encoding="utf-8"))))
         # (the menu system mod's own words, which it translates through the same tables: game/mods/menu/src)

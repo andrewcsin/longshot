@@ -505,7 +505,7 @@ args = ["w1:u32:steps", "s0:f32:scaled", "s1:f32:perFrame"]
 # what the game computed).
 [[site]]
 name = "sound.job"
-doc = "The sound manager's job is about to run a phase (w2); a callback that answers non-zero holds it (60 Hz above 60 fps)"
+doc = "The sound manager's job is about to run a phase (w2); a callback that answers non-zero holds it (phases 1 and 2 at 60 Hz above 60 fps)"
 can_return = true
 shape = "data"
 thread = "worker"
@@ -518,6 +518,22 @@ at = "after"
 shape = "data"
 thread = "worker"
 args = ["s0:f32:step"]
+
+[[site]]
+name = "sound.moduleUpdate"
+doc = "The sound job's phase 0 is about to call a module's first update (x0 the module); non-zero skips the call"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:module"]
+
+[[site]]
+name = "sound.moduleUpdateLate"
+doc = "The sound job's phase 0 is about to call a module's second update (x0 the module); non-zero skips the call"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:module"]
 
 [[site]]
 name = "music.update"
@@ -1413,3 +1429,34 @@ at = "after"
 shape = "data"
 thread = "worker"
 args = ["w8:u32:sceneFlags", "w9:u32:performanceFlags"]
+
+[[site]]
+name = "pool.descFlags"
+doc = "Set NVN memory pool flags (w1 = 0x22) for the unmapped descriptor pool: 0x21 marks it CPU_NO_ACCESS on PC"
+at = "replace"
+shape = "data"
+thread = "worker"
+args = ["w1:u32:flags"]
+
+[[site]]
+name = "pool.eventFlags"
+doc = "Set NVN memory pool flags (w1 = 0x12) for the 4 KB NVNevent pool: 0x11 marks it CPU_NO_ACCESS on PC"
+at = "replace"
+shape = "data"
+thread = "worker"
+args = ["w1:u32:flags"]
+
+[[site]]
+name = "occ.raster"
+doc = "Software occlusion heightfield rasterizer and Hi-Z pyramid (f_808226e0, x19 self, w8 pixel count): non-zero, host did the body"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:self"]
+
+[[site]]
+name = "occ.rasterEnd"
+doc = "Software occlusion rasterizer body and Hi-Z pyramid ended (its way out)"
+at = "before"
+shape = "event"
+thread = "worker"

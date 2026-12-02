@@ -185,6 +185,15 @@ The chain starts a new history (`reset`) in the same frame when any of these hol
 - it is the first frame, or more than two frames have passed since the last evaluation;
 - camera reprojection fails: a non-finite input or result, or a coefficient outside float range
   (`dlss_math::reprojection`). Without a valid reprojection, the old picture has no mapping to the new camera;
+- the camera cuts (`dlss_math::camera_cut`, through `temporal_camera_cut`): 75 points across the screen, at 2, 8 and 32
+  units from the camera, are taken back to the frame before, and fewer than 15 of them were on its screen at about the
+  same distance (within 1.25 times). In the game a cutscene's next shot leaves 0 to 5 seen, and the camera's quick swing
+  behind Link 25 to 36 a frame: the swing is not a cut, nor is a turn of 45 degrees in one frame; a turn of more than
+  about 65 degrees or a jump of about 8 metres along the view is. That frame has no motion either, so every user of
+  the motion starts again together: the engines and DLSS 5 (`f.reset`), DLSS Frame Generation through NGX (`f.reset`)
+  and through Streamline (the motion), and FSR 3.1's frame interpolation, whose own inputs (`vk_fsr3_inputs.cpp`) ask
+  the same test. The log says `vk: upscaler: a camera cut at frame N (K so far)` for the first 20 cuts of a run, then
+  for every 100th (a cut is counted every time, logged or not); `RX_VK_DLSS_CUT=0` turns the test off for an A/B;
 - a different engine draws (the previous engine is released);
 - the engine made its feature or context again (`prepare` returned 2);
 - the scene's format, the PsychoV35 route, or DLAA's before/after-bloom position changed. A change of position
@@ -192,7 +201,8 @@ The chain starts a new history (`reset`) in the same frame when any of these hol
   frame's motion is reprojected from the frame the engine drew at the other position (`moved`), not zeros;
 - the previous evaluation failed with `retry` set.
 
-Valid consecutive camera motion keeps history. There is no camera-cut heuristic beyond these.
+Valid consecutive camera motion keeps history: walking, riding, the hookshot's pull, the camera's swing behind Link and
+a fast turn of the camera are not cuts.
 
 After 120 frames with no engine evaluation (menus, Off), `temporal_idle` releases the engine's feature or context and the
 chain's images.
@@ -250,12 +260,39 @@ who makes the frames. `framegen_record` in [`vk_framegen.cpp`](../../../gpu/vk/v
 
 | Order | Maker | Inputs | When |
 |---|---|---|---|
-| 1 | NVIDIA DLSS Frame Generation (NGX) | The chain's depth, motion and camera, copied by `dlss_fg_inputs` after a successful evaluation | Fixed multiplier only, up to the runtime's most frames + 1 (`dlss_fg_most`). Needs a temporal upscaler drawing; without one the set is skipped with `FG_SKIP_INPUTS` |
+| 1 | NVIDIA DLSS Frame Generation (NGX) | The chain's depth, motion and camera, copied by `dlss_fg_inputs` after a successful evaluation; the picture from before the HUD ([below](#the-hud-for-dlss-fg-ngx)) | Fixed multiplier only, up to the runtime's most frames + 1 (`dlss_fg_most`); Auto runs as one where its 2x fits (below). Needs a temporal upscaler drawing; without one the set is skipped with `FG_SKIP_INPUTS` |
 | 2 | AMD FSR 3.1 interpolation | Its own scene depth and camera motion, replaced by the chain's motion when the chain makes one (`temporal_fg_inputs` makes it even with no engine drawing) | FSR 3.1 FG chosen, or DLSS FG where DLSS-G does not run (`fsr3fi::frames_wanted`). Fixed or Auto |
 | 3 | Built-in interpolation | Colour only: block-matched optical flow (`RX_VK_FRAMEGEN_RADIUS`) | Whatever the others did not make |
 
 With DLSS FG chosen and no upscaler picture (the game's menus, movies, loading screens), the set is shown as the game's
 frame alone (`dlss_fg_holds`, `FgMaker::DlssPaused`), not handed to another maker.
+
+### Auto by DLSS FG
+
+DLSS-G makes fixed multipliers only. With DLSS FG chosen and NGX's answer in (`dlss_fg_most` > 0), Auto runs DLSS-G at
+a fixed multiplier: `framegen_now` gives it, so the sets, the pacing (`fixed_dues`, `pace_lead`), `dlss_fg_inputs` and
+V-Sync Auto's FIFO (`swapchain_dlssg`) are a fixed multiplier's.
+
+- **The rule** (`framegen_rows.h` `auto_dlss_multiplier`): the highest M from 2 to the runtime's most + 1 with
+  cap × M ≤ refresh × 1.005, the refresh from `display_refresh_mhz` (60 Hz when not known) and the cap from
+  `menu_fps_cap`. The slack takes a /1.001 mode (119.88 Hz) as its round rate. Uncapped takes 2x from 120 Hz. Where 2x
+  does not fit (the rule's 1), Auto stays the renderer's own: a frame for each refresh, by FSR 3.1 or the built-in one.
+- **When it is taken** (`auto_settle`, in `framegen_auto_dlss_update`, once a present on the replay's thread before
+  `framegen_record`): the rule's value once it has held for 2 s, so a refresh that comes and goes does not make the sets
+  and the swapchain again each time. At once on choosing Auto, at NGX's first answer and when DLSS-G stops making
+  frames. The value is one atomic (`auto_dlss_settled`), written by that thread alone. The log says each change
+  (`vk: frame generation: Auto by DLSS FG at ...`).
+- **DLSS-G's feature** stays made while Auto is the renderer's own because 2x does not fit (`framegen_auto_dlss_keeps`,
+  in `do_present` before `dlss_fg_idle`): making it on the way back took 139 to 246 ms on the replay's thread, and
+  letting it go 39 to 69 ms (an RTX 4090), a long frame at each change of the cap. Its video memory stays taken
+  meanwhile (0.5 to 0.6 GB at 5120x1440). It is kept only once Auto has run DLSS-G since it was chosen: a feature a
+  Fixed multiplier made is let go when Auto comes at 1 (on a 60 Hz display, say, where the way back is cap 30 alone).
+  Off, a fixed multiplier and the rule's 0 (DLSS FG makes no frames) let it go, as before. The first time Auto reaches
+  DLSS-G in play still makes it. The display's refresh is read for Auto alone: Off and Fixed ask Windows nothing for it.
+- `RX_VK_FG_AUTO_DLSS=0` keeps Auto the renderer's own. Under NVIDIA Streamline (`dlssg_active`) none of this runs: its
+  own rows decide.
+- The Frame generation row reads `Auto (DLSS FG)`; the Frame generation by row says why DLSS FG does not make Auto's
+  frames (`framegen_auto_dlss_why`: 2x past the display, or the switch).
 
 The shared frame-generation history and output images use `RGB10A2` for Native HDR (PQ) and `RGBA8` for SDR input.
 The format follows the frames through generation and presentation. A format change drains the pending sets and restarts
@@ -293,18 +330,66 @@ The game draws its HUD into the same picture as the scene, after the gameplay up
    the HUD as pixels unchanged while the scene moves. `RX_VK_FSR_FG_HUD=0` runs AMD's passes unpatched, the HUD moving
    with the scene.
 
+The copies are made while `framegen_hud_wanted()` (`vk_draw.cpp`'s `upscale_picture` asks it too): FSR 3.1 asked
+(`fsr3fi::frames_wanted`, also true at DLSS FG, for the sets DLSS-G does not make), or DLSS FG through NGX making the
+frames (below).
+
+### The HUD for DLSS FG (NGX)
+
+Given the presented picture alone, DLSS-G can move the HUD (the hearts, the minimap and its arrow, the button prompts)
+with the scene's motion in the frames it makes (#1075). NGX takes a HUD-less colour for this (`HUDLess`: the scene
+before any UI, the back buffer itself wherever no UI is), which is exactly `hud.hudless` above.
+
+1. `framegen_record` gives `hud.hudless` to `dlss_fg_frames` (`DlssFgHud`) when `hud_source` made it this present, and
+   `dlss_fg_frames` gives it to NGX as `pHudless`, at the back buffer's size and format (`RGBA8`, `RGB10A2` in Native
+   HDR). Not on a present without a copy (a menu, a movie). `RX_VK_DLSS_FG_HUDLESS=0` gives the picture alone, as before.
+   It does not follow FSR 3.1's own `RX_VK_FSR_FG_HUDLESS`.
+2. Native HDR: the copies are the game's linear picture (`RGBA16F`) and the frame is the game's own HDR10 picture (PQ,
+   Rec. 2020), so `hudless_pq` (`shaders/fg_hudless_pq.comp`) writes the scene under the HUD again, encoded as HDR10
+   as the standards have it and as Longshot's own HDR10 output encodes a linear picture (`hdr_encode.comp`'s Expanded
+   mode with no highlight gain, `vk_imgui.cpp` `hdr10_of`): Rec. 709's primaries to Rec. 2020's (ITU-R BT.2087), 1 at
+   the paper white (`HOS_OPT_HDR_WHITE`, the white the game is given too), then per channel ST 2084's PQ (ITU-R
+   BT.2100) of the light over 10000 nits. Where no HUD is, the HUD-less picture is the presented frame itself.
+   The log says it once (`vk: DLSS Frame Gen (NGX): Native HDR: the HUD-less picture under the HUD encoded as ...`). If
+   its pipeline is not made, Native HDR gets no HUD-less picture.
+3. The copies are made for DLSS-G itself where FSR 3.1 does not ask for them (`RX_VK_FSR_FG=0`, a GPU FSR 3.1 does not
+   run on): `dlss_fg_takes_hud` (DLSS FG asked and running on a temporal upscaler, `dlss_fg_most() > 0`, at a
+   multiplier of 2 or more, `framegen_now() >= 2`: a Fixed one, or Auto's by DLSS FG). Without FSR 3.1 the HUD layer is
+   not made for it.
+4. `RX_VK_DLSS_FG_UIR=1` (off, for an A/B): NGX's UI recomposition is asked at the feature's creation
+   (`UserInterfaceRecompositionEnabled`), and each set is also given the HUD alone as `pUI` (`hud_ui`,
+   `shaders/fg_hud_ui.comp`, `RGBA8`): how opaque each HUD pixel is, `1 - T` where the HUD layer knows its
+   see-through amount, else 1, and its colour premultiplied so that `ui + (1 - a) × hudless` is this frame. DLSS-G then
+   makes its frames from the scene alone and lays the HUD back over them. The layer is made for it then. A feature with
+   UI recomposition wants the HUD alone with each HUD-less picture, so a set without it (its pass or image not made, no
+   copy this present, Native HDR, where no HUD alone is made) is made by a feature without UI recomposition, made again
+   so; after 6 such changes in a run UI recomposition stays off (`kFgUirChangesOff`, the log says it).
+5. NGX's 600-present line counts the sets DLSS-G made with the HUD-less picture (and with the HUD alone).
+
+What the copies cost at the output size: `hud.before` and `hud.after`, two of each at the picture's size and format
+(`B10G11R11`: 4 bytes a pixel; `RGBA16F`: 8), `hud.source` and `hud.hudless` (4 bytes), and with the layer `hud.fit`
+(8) and `hud.layer` (4, or 8 in HDR): 36 bytes a pixel in SDR, about 133 MB at 2560×1440 and 300 MB at 3840×2160. At DLSS
+FG on a GPU FSR 3.1 also runs on (`fsr3fi::capable`), all of them were made before the HUD-less picture was given, for
+FSR 3.1's fallback: giving it adds nothing. Without FSR 3.1, 24 bytes a pixel without the layer; `RX_VK_DLSS_FG_UIR=1`
+adds `hud.ui` (4) and the layer.
+
+DLSS FG through Streamline (below) gets no HUD-less tag yet: its frames are made at Streamline's present, not in
+`framegen_record`.
+
 ### DLSS FG through Streamline
 
 In a Windows build with NVIDIA Streamline's headers (every Windows build with DLSS), with Streamline's runtime beside
 `longshot.exe`, DLSS FG's frames are made and presented by Streamline's DLSS-G plugin
-([`vk_dlssg.cpp`](../../../gpu/vk/vk_dlssg.cpp)) instead of NGX's DLSS-G called from `framegen_record`. There is no row
-for it: the Frame generation rows choose it.
+([`vk_dlssg.cpp`](../../../gpu/vk/vk_dlssg.cpp)) instead of NGX's DLSS-G called from `framegen_record`. The Frame
+generation rows ask for it, and where both can run, the DLSS FG through row (`dlss_fg_through`, below) chooses
+Streamline or NGX.
 
 **When it starts.** Streamline hooks the instance, the device, the swapchain and the present (manual hooking), so
 `dlssg_load` runs before Vulkan is loaded (`load_global`) and decides from the rows as saved in `longshot_options.ini`
 ([`dlssg_rules.h`](../../../gpu/vk/dlssg_rules.h)): Frame generation Fixed, Frame generation by DLSS FG and the Upscaler
 DLSS or DLAA (`kStreamlineUpscalers`; `RX_VK_DLSS`, `RX_VK_FSR4`, `RX_VK_XESS` and `RX_VK_FSR` over the row, in
-`temporal_mode`'s order). With another Upscaler the frames are made as without Streamline: NGX's DLSS-G where that
+`temporal_mode`'s order), and DLSS FG through at Streamline (`dlss_fg_through=0`, the default; at NGX the log says
+`vk: Streamline: not started: the DLSS FG through row chooses NVIDIA's NGX`). With another Upscaler the frames are made as without Streamline: NGX's DLSS-G where that
 Upscaler's engine runs, else the renderer's own frame generation. FSR 3.1 and XeSS, which run on an NVIDIA GPU, so do
 without Streamline's pacing: a choice, to extend `kStreamlineUpscalers` if one of them should have it. Started with FSR 4
 on an NVIDIA GPU, Streamline gave up, and its DLSS-G plugin still presented every frame through a swapchain of
@@ -324,13 +409,30 @@ whole run.
 FG while it runs: no other frames can be made beside it), applies at the next start. The Frame generation by row
 carries it (`dlssg_restart_needed` is its restart value), so closing the menu asks, and its line says what the restart
 changes; the restart line and question call it Frame generation (Streamline) (the row's `restart_name`: Frame
-generation and the Upscaler change it too). Frame generation Off needs none. Once Streamline's loader is the
+generation and the Upscaler change it too). Frame generation Off needs none. A restart the DLSS FG through row alone
+takes (`dlssg_rules::through_restart`: with that row as the run started there would be none) is that row's own
+(`dlssg_through_restart` its restart value, which `dlssg_restart_needed` leaves out), so one row says After restart.
+The row only decides the start: changed while Streamline runs, Streamline goes on making the frames until the
+restart (`asked()` still holds). Once Streamline's loader is the
 renderer's (Running or Gave up), the Upscaler row's change to another Upscaler than DLSS or DLAA waits for the restart
 too: DLSS goes on until then
 (`dlssg_upscaler`, which `temporal_row` asks in place of the row for `temporal_mode`, `temporal_off`, `fsr3_chosen`,
 the preview and the report), and the row says After restart (`upscaler_waits` is its restart value). Changed to FSR 4
 at once, Streamline gave up and its DLSS-G plugin still presented every frame. A change between DLSS and DLAA, or any
 change without Streamline, is at once.
+
+**The DLSS FG through row** (`menu/framegen.cpp`, `dlssg_through_row`, `dlssg_rules::through_row`). Shown where DLSS
+FG's frames could be made both ways: `could_start` (Streamline's files beside `longshot.exe` with NVIDIA's signature,
+the same `verifyEmbeddedSignature` as `dlssg_load`'s: its answer where Streamline started, else made once at the start
+on a thread of its own, never on the menu's, as WinTrust can take long building the certificate chain; `signed_ok`
+reads it; an NVIDIA GPU; DLSS FG running here as far as NGX knows) and NGX's DLSS-G runtime in a folder NGX looks in
+(`dlss_fg_runtime_found`: under Streamline NGX's DLSS-G is never asked, so the file is what says NGX could make the
+frames), with Frame generation on by DLSS FG and a temporal Upscaler; the rows are asked first. Locked, its line saying
+why: `RX_VK_DLSSG=0` (NGX for the run, the row reads NGX), Frame generation's Auto, an Upscaler Streamline is not
+started with. A saved NGX needs NGX's DLSS-G runtime (`through_saved`): without it (the launcher's builds share one
+options file) the start and the rows take Streamline, and the log says so. A run started at NGX keeps the row where
+NGX's own DLSS-G says no (`through_offered`, `through_could`: Streamline's files and DLSS running are enough), so a
+player can choose Streamline again without editing the options file.
 
 **What the menu says.** Running, DLSS FG's name on the Frame generation by row is DLSS FG (Streamline)
 (`framegen_dlss_name`); the FPS counter says DLSS FG (`framegen_maker_name`: under the banner while the menu is open, a

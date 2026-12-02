@@ -9,6 +9,7 @@
 
 #ifndef MENU_LAYOUT_ONLY
 #include <atomic>
+#include "dlssg_rules.h"
 #include "menu/framegen.h"
 #include "vk_antilag.h"
 #include "vk_dlss.h"
@@ -36,10 +37,11 @@ int menu_antilag() { return live_antilag.load(std::memory_order_relaxed); }
 
 const char* tx_framegen(int v) {
     // (Auto, chosen: who makes its frames now (vk_framegen.cpp framegen_maker, as the FPS counter names it). NVIDIA DLSS FG
-    // makes fixed multipliers only, so they are AMD FSR 3.1's or the built-in one's; none made lately (the game keeps up with
-    // the display): Auto alone)
+    // makes them at a fixed multiplier where its 2x fits the display at the game's frame rate cap (framegen_now), else AMD
+    // FSR 3.1 or the built-in one; none made lately (the game keeps up with the display): Auto alone)
     if (v == 1 && framegen_running() == 1) {
         const FgMaker m = framegen_maker();
+        if (m == FgMaker::Dlss) return "Auto (DLSS FG)";
         if (m == FgMaker::Fsr3) return "Auto (FSR 3.1 FG)";
         if (m == FgMaker::BuiltIn) return "Auto (Built-in FG)";
     }
@@ -69,8 +71,12 @@ MODULE_HINTS(hn_pace, 0,
              "frame at its own time.")
 #ifndef MENU_LAYOUT_ONLY
 int fg_last_fixed = 2; // (remembered fixed multiplier across Off/Auto/Fixed mode switches)
-/// Frame generation mode: Off, Auto, or Fixed
+/// Frame generation mode: Off, Auto, or Fixed. Auto's second line (variant 1): Auto by NVIDIA DLSS FG at a fixed multiplier
+/// (vk_framegen.cpp framegen_now), where its 2x fits the display at the game's frame rate cap
 const char* hn_framegen(int v, int variant) {
+    static const char* const auto_dlss = "NVIDIA DLSS Frame Generation at the highest fixed multiplier the display shows at "
+                                         "the game's frame rate cap, each frame at its own time.";
+    if (v == 1 && (variant == 1 || (variant < 0 && framegen_running() == 1 && framegen_now() >= 2))) return auto_dlss;
     if (variant > 0) return nullptr;
     if (v <= 0) return "Only the game's own frames: no added delay.";
     if (v == 1) return "A frame for each of the display's refreshes: none made when the game keeps up. Frame pacing does not apply.";
@@ -100,8 +106,10 @@ const char* tx_framegen_by(int v) {
     if (framegen_by_dlss_offered() && (v == 0 || dlss_fg_forced())) return framegen_dlss_name();
     return v == 1 ? "Built-in FG" : "FSR 3.1 FG";
 }
-/// Why DLSS-G does not make the frames now (vk_dlss.h FgSkip, and the Auto multiplier's FG_SKIP_COUNT), the row's line after
-/// "Not DLSS FG now: ". most: its runtime's most made frames, for FG_SKIP_TOO_MANY
+/// Why DLSS-G does not make the frames now (vk_dlss.h FgSkip; at Frame generation's Auto, FG_SKIP_COUNT its switch and
+/// kAutoNoFit its 2x past the display: vk_framegen.h framegen_auto_dlss_why), the row's line after "Not DLSS FG now: ".
+/// most: its runtime's most made frames, for FG_SKIP_TOO_MANY
+constexpr int kAutoNoFit = FG_SKIP_COUNT + 1;   // (Auto: DLSS FG's 2x past the display at the game's cap)
 const char* framegen_skip_text(int why, unsigned most) {
     switch (why) {
     case FG_SKIP_OFF: return "DLSS Frame Generation is turned off for this run (RX_VK_DLSS_FG=0).";
@@ -120,7 +128,9 @@ const char* framegen_skip_text(int why, unsigned most) {
                "The game's own menus have none.";
     case FG_SKIP_REFUSED: return "NGX refused its frames.";
     case FG_SKIP_NOT_BUILT: return "This build has no NVIDIA DLSS (the builder's NVIDIA DLSS tick).";
-    case FG_SKIP_COUNT: return "DLSS Frame Generation makes a fixed 2x and up, not Frame generation's Auto.";
+    case FG_SKIP_COUNT: return "Frame generation's Auto makes its frames without it for this run (RX_VK_FG_AUTO_DLSS=0).";
+    case kAutoNoFit:
+        return "Its 2x is more frames than this display shows at the game's frame rate cap, so Auto makes them without it.";
     default: return nullptr;
     }
 }
@@ -162,10 +172,10 @@ const char* hn_framegen_by(int v, int variant) {
                                     {FG_SKIP_REFUSED, 0},
                                     {FG_SKIP_NOT_BUILT, 0}};
     constexpr int kCannot = (int)(sizeof cannot / sizeof cannot[0]);
-    // (at DLSS FG: 1 .. FG_SKIP_COUNT each reason, FG_SKIP_COUNT the Auto multiplier's; then the paused line)
-    const int nows = v == 0 ? (int)FG_SKIP_COUNT + 1 : 0;
+    // (at DLSS FG: 1 .. kAutoNoFit each reason, FG_SKIP_COUNT and kAutoNoFit Auto's; then the paused line)
+    const int nows = v == 0 ? kAutoNoFit + 1 : 0;
     const int forced_at = nows + 1;   // (the switch's line; the reasons it cannot run after it)
-    static char b[FG_SKIP_COUNT + kCannot + 4][400];
+    static char b[kAutoNoFit + kCannot + 4][400];
     int why = FG_SKIP_NONE, dlss = (int)DLSS_OK;
     unsigned most = 0;
     bool off = false;      // (DLSS FG cannot run: not offered)
@@ -200,9 +210,11 @@ const char* hn_framegen_by(int v, int variant) {
         if (m == FgMaker::Dlss && dlssg_active()) return sl_makes;
         if (m == FgMaker::Dlss && dlssg_upscaler_keeps_out()) return sl_upscaler;   // (NGX's: DLSS or DLAA brings Streamline)
         if (m != FgMaker::BuiltIn && m != FgMaker::Fsr3) return t[0];
-        why = running == 1 ? (int)FG_SKIP_COUNT : dlss_fg_skip(&most);
+        // (Auto the renderer's own: its 2x past the display, or the switch; else why DLSS-G made none, as at a fixed one)
+        const int auto_why = running == 1 ? framegen_auto_dlss_why() : 0;
+        why = auto_why == 1 ? kAutoNoFit : auto_why == 2 ? (int)FG_SKIP_COUNT : dlss_fg_skip(&most);
     }
-    char* out = b[variant >= 0 ? variant : FG_SKIP_COUNT + kCannot + 3];
+    char* out = b[variant >= 0 ? variant : kAutoNoFit + kCannot + 3];
     if (forced) {   // (as the V-Sync row's switches)
         snprintf(out, sizeof b[0], "%s is set: it chooses for this run.", "RX_VK_DLSS_FG=1");
         return out;
@@ -212,6 +224,61 @@ const char* hn_framegen_by(int v, int variant) {
     if (!text) return t[off || v == 2 ? 2 : v == 1 ? 1 : 0];
     snprintf(out, sizeof b[0], off ? "DLSS FG cannot run: %s" : "Not DLSS FG now: %s", text);
     return out;
+}
+/// DLSS FG through: who runs DLSS Frame Generation's frames, NVIDIA Streamline (0) or NVIDIA's NGX (1); with RX_VK_DLSSG=0,
+/// NGX for the run whatever is saved
+const char* tx_dlss_fg_through(int v) {
+    if (dlssg_through_row() == dlssg_rules::THROUGH_SWITCH) return "NGX";
+    return v == dlssg_rules::kThroughNgx ? "NGX" : "Streamline";
+}
+/// Its line (vk_dlssg.h dlssg_through_row): the choice's; while a restart waits (its own, dlssg_through_restart, or the
+/// Frame generation by row's, dlssg_restart_needed), who makes the frames until then and after it; where it has nothing to choose now (locked: its line says why), that
+/// RX_VK_DLSSG=0 chooses, that Streamline makes a Fixed multiplier's frames only, or that with this Upscaler NGX makes them
+/// (the Frame generation by row's own line for it). Variants (every one): the choice's, the two restart lines, the switch's,
+/// Auto's, the Upscaler's
+const char* hn_dlss_fg_through(int v, int variant) {
+    static const char* const t[] = {
+        "NVIDIA DLSS Frame Generation through NVIDIA Streamline: made from the Upscaler's depth and motion, and shown at even "
+        "times.",
+        "NVIDIA's NGX makes DLSS FG's frames, as in a game without NVIDIA Streamline.",
+    };
+    static const char* const to_ngx = "After a restart, NVIDIA's NGX makes DLSS FG's frames. Until then, NVIDIA Streamline "
+                                      "makes them.";
+    static const char* const to_sl = "After a restart, NVIDIA Streamline makes DLSS FG's frames and shows them at even "
+                                     "times. Until then, NVIDIA's NGX makes them.";
+    static const char* const at_auto = "NVIDIA Streamline makes a Fixed multiplier's frames only: choose Fixed on the Frame "
+                                       "generation row for it.";
+    static const char* const upscaler = "With this Upscaler NVIDIA's NGX makes these frames, without NVIDIA Streamline's "
+                                        "even pacing: choose NVIDIA DLSS or DLAA for it.";
+    static const char* const recovery = "DLSS FG is unavailable through NGX in this run. Try Streamline with Fixed and NVIDIA DLSS or DLAA after a restart.";
+    static char forced[96];
+    if (!forced[0]) snprintf(forced, sizeof forced, "%s is set: it chooses for this run.", "RX_VK_DLSSG=0");   // (as the V-Sync row's)
+    const char* const choice = t[std::clamp(v, 0, 1)];
+    if (variant >= 0) {
+        const char* const lines[] = {choice, to_ngx, to_sl, forced, at_auto, upscaler, recovery};
+        return variant < (int)(sizeof lines / sizeof lines[0]) ? lines[variant] : nullptr;
+    }
+    // (The recovery row stays visible when NGX refused DLSS FG; the preceding row names the fallback.)
+    const int row = dlssg_through_row();
+    if ((row == dlssg_rules::THROUGH_CHOICE || row == dlssg_rules::THROUGH_UPSCALER) &&
+        dlss_fg_unavailable() != FG_SKIP_NONE) return recovery;
+    switch (dlssg_through_row()) {
+    case dlssg_rules::THROUGH_SWITCH: return forced;
+    case dlssg_rules::THROUGH_AUTO: return at_auto;
+    case dlssg_rules::THROUGH_UPSCALER: return upscaler;
+    default: break;
+    }
+    // (a restart this row takes, or one the Frame generation by row takes while this row is a choice: Frame generation
+    // turned on with Streamline not started, say; who makes the frames until it and after it)
+    if (dlssg_through_restart() || dlssg_restart_needed()) return v == dlssg_rules::kThroughNgx ? to_ngx : to_sl;
+    return choice;
+}
+/// Shown where DLSS FG's frames could be made both ways and DLSS FG is chosen (dlssg_through_row); locked, its line saying
+/// why, where it has nothing to choose now: RX_VK_DLSSG=0, Frame generation's Auto, an Upscaler Streamline is not started
+/// with
+bool through_shown() { return dlssg_through_row() != dlssg_rules::THROUGH_HIDDEN; }
+const char* through_locked() {
+    return dlssg_through_row() == dlssg_rules::THROUGH_CHOICE ? nullptr : hn_dlss_fg_through(opts.dlss_fg_through, -1);
 }
 const char* tx_reflex(int v) {
     static const char* t[] = {"Off", "On", "On + Boost"};
@@ -339,6 +406,24 @@ MENU_MODULE(framegen) {
               .restart_value = MENU_HOOK([](int) { return dlssg_restart_needed(); }),
               // (the restart line and question name it so: the player may have changed Frame generation or the Upscaler)
               .restart_name = "Frame generation (Streamline)"})
+        // (who runs DLSS FG's frames where both can: NVIDIA Streamline starts before Vulkan from this line as saved
+        // (vk_dlssg.cpp saved_rows), so a change takes the restart, said here alone: dlssg_through_restart, which the Frame
+        // generation by row's leaves out. RX_VK_DLSSG=0 is NGX for the run over it)
+        .row({.key = "dlss_fg_through",
+              .label = "DLSS FG through",
+              .help = "Who runs NVIDIA DLSS Frame Generation: NVIDIA Streamline, which shows its frames at even times with its "
+                      "own Reflex, or NVIDIA's NGX, as in a game without Streamline. Streamline runs at a Fixed multiplier "
+                      "with NVIDIA DLSS or DLAA. Shown where both can run. Applies after a restart.",
+              .value = &opts.dlss_fg_through,
+              .lo = 0, .hi = 1,
+              .choices = {"Streamline", "NGX"},
+              .restart = true,
+              .preset_exempt = true,
+              .shown = MENU_HOOK(through_shown),
+              .locked = MENU_HOOK(through_locked),
+              .text = MENU_HOOK([](int v) { return std::string(tx_dlss_fg_through(v)); }),
+              .hint = MENU_HOOK(hn_dlss_fg_through),
+              .restart_value = MENU_HOOK([](int) { return dlssg_through_restart(); })})
         .row({.key = "frame_rate_cap",
               .label = "Game frame rate cap",
               .help = "Limits frames rendered by the game. Generated frames are additional. Changes at once. "

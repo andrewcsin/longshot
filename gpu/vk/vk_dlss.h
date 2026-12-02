@@ -24,6 +24,11 @@ bool dlss_built();
 int dlss_nr_scale();
 void dlss_nr_idle();
 bool dlss_nr_pending();   // (a check asked for (dlss_nr_retry) waits for the recording thread)
+/// Before the process exits (mkwvk_close_asked): DLSS 5 made no more, and what it made let go by the recording thread once
+/// the frames that used it are done on the GPU, waited for (2 s at most)
+void dlss_nr_close();
+/// dlss_nr_close was asked: each present lets DLSS 5's memory go (vk_temporal.cpp temporal_idle)
+bool dlss_nr_closing();
 /// The model over the upscaler's picture (vk_temporal.cpp draw_engine): true with result the picture to show instead of
 /// f.output; false, nothing done (off, not available, or failed: the upscaler's picture is shown)
 bool dlss_nr_chain(VkCommandBuffer cmd, TemporalFrame& f, bool native_hdr, TemporalImage& result);
@@ -103,6 +108,11 @@ int dlss_fg_skip(unsigned* most = nullptr);
 int dlss_fg_unavailable();
 /// (longshot) RX_VK_DLSS_FG=1 for the run: DLSS-G asked for whatever the Frame generation by row says (the row shows it so)
 bool dlss_fg_forced();
+/// (longshot) Whether NGX's DLSS Frame Generation runtime (nvngx_dlssg.dll; libnvidia-ngx-dlssg.so.* on Linux) is in one of
+/// the folders NGX looks for its runtimes in (RX_VK_DLSS_DIR, the game folder's ngx, the user's), looked for once a run.
+/// The DLSS FG through row (vk_dlssg.h dlssg_through_row) offers NGX only with it there: under NVIDIA Streamline NGX's
+/// DLSS-G is never asked, so this is what says NGX could make the frames after a restart
+bool dlss_fg_runtime_found();
 /// (longshot) NGX asked once a run whether DLSS-G runs here (its runtime, the GPU and the driver), before any present needs
 /// it, so the Frame generation by row knows its choices: at the start-up screen on a thread of its own (vk_menu.cpp
 /// probe_upscalers_soon), and when the menu opens on the present thread (menu_tick, present_image_mu held). The answer is
@@ -131,12 +141,33 @@ void dlss_fg_device_extensions(std::vector<const char*>& want, const std::vector
 /// next present. projection and view_projection: the scene's, jittered by clip_jitter; motion: the chain had the frame before's
 void dlss_fg_inputs(VkCommandBuffer cmd, const TemporalFrame& f, const float projection[16], const float view_projection[16],
                     const float clip_jitter[2], bool motion);
+/// (longshot) The HUD for DLSS-G's frames, this present's (vk_framegen.cpp hud_source, #1075). The game draws its HUD
+/// into the same picture as the scene: given that picture alone, DLSS-G can move the hearts, the minimap and the
+/// prompts with the scene in the frames it makes. hudless: the picture from before the game drew its HUD, cropped and
+/// encoded as the frame, and the frame itself to the bit wherever no HUD is (NGX's HUD-less colour), the back buffer's
+/// size and format. ui: the HUD alone, its colour premultiplied by how opaque it is (RGBA8, the same size), for NGX's
+/// UI recomposition (dlss_fg_uir); null without it
+struct DlssFgHud {
+    VkImage hudless = VK_NULL_HANDLE;
+    VkImageView hudless_view = VK_NULL_HANDLE;
+    VkImage ui = VK_NULL_HANDLE;
+    VkImageView ui_view = VK_NULL_HANDLE;
+};
+/// Whether DLSS-G is given the HUD-less picture (RX_VK_DLSS_FG_HUDLESS, read once: on; =0 the whole picture alone, as
+/// before), and the HUD copies are made for it where AMD FSR 3.1 does not ask for them (vk_framegen.cpp framegen_hud_wanted)
+bool dlss_fg_hudless_wanted();
+/// Whether NGX's UI recomposition is asked at its feature's creation, and the HUD alone given with the HUD-less picture
+/// (RX_VK_DLSS_FG_UIR=1, read once: off. DLSS-G then makes its frames from the scene alone and lays the HUD back over them)
+bool dlss_fg_uir();
 /// At the present (vk_framegen.cpp framegen_record): `count` frames between the last picture and this one (color, the
 /// window's, w x h RGBA8) into out[0..count). Returns count, or 0 when it did not make them (the renderer's own methods do).
-/// blend: there is a picture before this one; sequence: the present's count (one skipped makes a new history)
+/// blend: there is a picture before this one; sequence: the present's count (one skipped makes a new history); hud: this
+/// present's HUD-less picture (and the HUD alone), null when there is none this present (no gameplay upscale: a menu, a
+/// movie; in Native HDR, its encode not made; RX_VK_DLSS_FG_HUDLESS=0)
 int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, VkFormat color_format,
                    uint32_t w, uint32_t h, int count,
-                   const VkImage* out, const VkImageView* out_views, bool blend, uint64_t sequence);
+                   const VkImage* out, const VkImageView* out_views, bool blend, uint64_t sequence,
+                   const DlssFgHud* hud);
 /// Frame generation at Off or Auto (no fixed multiplier: dlss_fg_frames is not asked): its feature, if made, let go and its
 /// memory back, as when the Frame generation by row changes. Each such present (vk_replay.cpp); nothing to do is one load
 void dlss_fg_idle();

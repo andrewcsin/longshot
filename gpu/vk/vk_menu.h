@@ -18,7 +18,10 @@ struct Options {
                           // frame interpolation, vk_fsr3fi.cpp asked). At 0, FSR 3.1 makes what DLSS-G does not (Frame
                           // generation's Auto); where DLSS-G cannot run, 0 is FSR 3.1 FG and the row has it and Built-in FG.
                           // An options file's 0 from before was Auto, DLSS FG where it runs: the same default
-    int pace = 0;         // frames shown on an even line (vk_framegen.cpp)
+    int dlss_fg_through = 0;   // (longshot) who runs DLSS FG's frames (the DLSS FG through row, menu/framegen.cpp): 0 NVIDIA
+                          // Streamline where its files are there and it starts, 1 NVIDIA's NGX. Streamline starts before Vulkan
+                          // from the line as saved, so a change applies after a restart; RX_VK_DLSSG=0 over it
+    int pace = 0;        // frames shown on an even line (vk_framegen.cpp)
     int vsync = 0;        // (longshot) V-Sync, the swapchain's present mode (vk_main.cpp create_swapchain, made again at once): 0 Auto
                           // (mailbox where the driver has it), 1 On (FIFO), 2 Off (immediate). RX_VK_FIFO / RX_VK_IMMEDIATE over it
     int threaded_rendering = 0;   // (longshot) Threaded rendering (threaded_rendering.h): 0 Auto (by the CPU's cores: both threads
@@ -200,6 +203,11 @@ void menu_auto_tune(double gpu_ms, double draws, double fps);   // (the replay's
 /// (longshot) The V-Sync row as this run applies it: RX_VK_FIFO=1 is On and RX_VK_IMMEDIATE=1 Off, whatever the row says
 /// (for the run only: the row keeps the player's choice). 0 Auto, 1 On, 2 Off
 int menu_vsync();
+/// (longshot) The game's frame rate cap in effect, frames a second (the Game frame rate cap row, HOS_FPS_MAX over it): 30 to
+/// 240, 0 Uncapped. Frame generation's Auto by DLSS FG reads it (vk_framegen.cpp), and the performance summary. Any thread:
+/// the value the menu's side last published under menu_mu (vk_menu.cpp publish_fps_cap: at menu_init, every menu_tick
+/// and the control bridge's setting), not the row's
+int menu_fps_cap();
 /// The persisted colour correction mode, shared between menu edits and presentation.
 void menu_colour_vision_changed(int mode);
 int menu_colour_vision_mode();

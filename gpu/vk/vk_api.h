@@ -92,7 +92,7 @@ enum { HOS_OPT_DLSS_JITTER_W = 24, HOS_OPT_DLSS_JITTER_H, HOS_OPT_DLSS_JITTER_PH
    (host/vibration.h's VIB_PAD_*, VIB_SAY_*), which Test vibration's cell and help read; HOS_OPT_RESHADE_SPLIT, the ReShade preset's before/after line, the value
    ten-thousandths of the width from the left (0 to 10000; -1 none), for longshot/gfx's gfx.setReShadeSplit
    (reshade::set_split) */
-enum { HOS_OPT_BACKGROUND_PAUSED = 171, HOS_OPT_VIBRATION_STATUS = 64, 
+enum { HOS_OPT_BACKGROUND_PAUSED = 171, HOS_OPT_VIBRATION_STATUS = 64,
        HOS_OPT_RESHADE_SPLIT = 3996 };
 /* (longshot) LsRendererStatus.render_state, the renderer's state now, for longshot/gfx's gfx.renderer(): an HDR10
    swapchain (the Insert menu's HDR presenting), the game's own HDR10 picture presented (Native HDR: present_native_pq),

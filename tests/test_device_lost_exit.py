@@ -11,7 +11,6 @@ on Windows the report's lines are queued, and _Exit dropped them.
 python -I -B tests/test_device_lost_exit.py [--cxx g++]
 """
 import argparse
-import os
 from pathlib import Path
 import re
 import subprocess

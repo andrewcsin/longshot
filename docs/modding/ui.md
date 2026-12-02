@@ -429,4 +429,3 @@ open and the status. A new generation forgets the declarations and rows kept (th
   microphone test on Audio, by it.
 - A row's `useRow` reads it by itself when it was not read with its page (the tune bar's row); while a page's read is
   pending, a line draws the row it had.
-

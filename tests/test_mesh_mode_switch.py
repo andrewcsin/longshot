@@ -15,7 +15,6 @@ on the compute path (issue 2245), and "mesh shaders no" there was read as a driv
 import sys
 import os
 import argparse
-import re
 import subprocess
 import tempfile
 from pathlib import Path

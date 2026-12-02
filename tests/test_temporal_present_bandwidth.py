@@ -36,7 +36,7 @@ ENV_ON_H = str(VK / "compat" / "longshot_env.h")
 
 
 def compile_spv(glslang, comp, target, defines, var, out):
-    """One variant of a shader compiled as scripts/shaders.py builtin makes it at every build (nothing compiled is checked
+    """One variant of a shader compiled as gen-shaders makes it at every build (nothing compiled is checked
     in): glslang's C header"""
     r = subprocess.run([glslang, "-V", "--target-env", target, *defines, "--vn", var, "-o", str(out), str(comp)],
                        capture_output=True, text=True)

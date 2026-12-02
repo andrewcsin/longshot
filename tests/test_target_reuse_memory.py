@@ -505,11 +505,11 @@ int main() { return mkwvk::run(); }
 
 
 def vulkan_headers():
-    """Vulkan-Headers where the build would look: LONGSHOT_VULKAN_HEADERS, or the CPM cache in RX_CPM"""
+    """Vulkan-Headers where the build would look: LONGSHOT_VULKAN_HEADERS, or tools.lock's in LONGSHOT_HEADERS"""
     if os.environ.get("LONGSHOT_VULKAN_HEADERS"):
         return os.environ["LONGSHOT_VULKAN_HEADERS"]
-    cpm = os.environ.get("RX_CPM")
-    found = sorted(Path(cpm).glob("vulkanheaders/*/include/vulkan/vulkan.h")) if cpm else []
+    headers = os.environ.get("LONGSHOT_HEADERS")
+    found = sorted(Path(headers).glob("vulkanheaders/*/include/vulkan/vulkan.h")) if headers else []
     return str(found[-1].parents[1]) if found else None
 
 
@@ -539,7 +539,7 @@ class RuleTests(unittest.TestCase):
 class TakeTests(unittest.TestCase):
     def test_pool_take_memory_takes_from_the_pool_alone(self):
         headers = HEADERS or vulkan_headers()
-        self.assertTrue(headers, "no Vulkan headers: pass --headers, or set LONGSHOT_VULKAN_HEADERS or RX_CPM (run_all passes them)")
+        self.assertTrue(headers, "no Vulkan headers: pass --headers, or set LONGSHOT_VULKAN_HEADERS or LONGSHOT_HEADERS (run_all passes them)")
         inc = Path(headers) / "include" if (Path(headers) / "include").is_dir() else Path(headers)
         tex = (ROOT / "gpu" / "vk" / "vk_texture.cpp").read_text(encoding="utf-8")
         internal = (ROOT / "gpu" / "vk" / "vk_internal.h").read_text(encoding="utf-8")

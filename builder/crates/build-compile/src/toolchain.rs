@@ -602,8 +602,15 @@ mod tests {
         };
         let d = crate::testdir("toolchain-brepro");
         std::fs::write(d.join("m.c"), "int mainCRTStartup(void) { return 0; }\n").unwrap();
+        // (lld as lld-link through -B, as the MSVC route links: llvm-mingw has no lld-link, only ld.lld)
+        let mut b = Vec::new();
+        if let Some(lld) = which("lld").or_else(|| which("ld.lld")) {
+            place_lld_link(&lld, &d.join("tools")).unwrap();
+            b.push(format!("-B{}", d.join("tools").display()));
+        }
         let link = |out: &str, extra: &[String]| {
             let status = clang(&cc)
+                .args(&b)
                 .args(["--target=x86_64-pc-windows-msvc", "-fuse-ld=lld", "-nostdlib", "-O1", "-o"])
                 .arg(d.join(out))
                 .arg(d.join("m.c"))

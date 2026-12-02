@@ -100,11 +100,9 @@ implements, so `api` does not depend on the interpreter. A system mod depends on
   included), which a hand-written `build.rs` would get wrong.
 
 - `oxc_formatter` and `oxc_formatter_core` (`mod-format`): oxc's formatter, oxfmt's engine, so the builder's `mod format`
-  needs no Node. oxc does not
-  publish it, so it comes from oxc's repository at the commit of `crates_v0.157.0`, the compiler's release (`rev`,
-  never a tag), and the oxc crates it shares with the compiler are crates.io's (`[patch."https://github.com/oxc-project/oxc"]`):
-  one copy of each. A release vendors it from that commit (`scripts/renhdrum.py` `vendor_git`), so no build checks
-  oxc's repository out (its deep paths pass Windows' MAX_PATH).
+  needs no Node. oxc does not publish it, so the two crates are copied from oxc's repository at the commit of
+  `crates_v0.157.0`, the compiler's release (`third_party/oxc-formatter`, its `PROVENANCE.md`); the oxc crates they share
+  with the compiler are crates.io's: one copy of each.
 - `miniz_oxide` (`content`): inflate for mods' zip packages and PNGs, pure Rust.
 - `lewton` (`longshot-game`): the mods' Ogg Vorbis sounds, decoded whole and streamed a packet at a time, in place of
   a C decoder: pure, safe Rust, no C to vendor.
@@ -113,7 +111,7 @@ implements, so `api` does not depend on the interpreter. A system mod depends on
   `zeno` =0.3.3, `lyon_tessellation` =1.0.20 (`game-ui`): UI's layout, text, glyph outlines and rasteriser and Canvas
   tessellator (MIT or Apache-2.0, their data crates Unicode-3.0); `png` for the reference renderer's pictures only (`game-ui`'s `reference` feature, not the game's).
 
-Nothing else. The oxc crates come from crates.io, pinned by checksum in `Cargo.lock` as the builder's are, not from
+Nothing else. The other oxc crates come from crates.io, pinned by checksum in `Cargo.lock` as the builder's are, not from
 `third_party/oxc/vendor`: players no longer compile Rust (they link the `liblongshot_rs.a` their builder carries), so the offline
 vendor folder has no reader left.
 
@@ -395,7 +393,7 @@ const GamePassList *game_post_passes(void);
 
 The CRT and colour-vision system mods (`game/mods/crt`, `game/mods/colour-vision`) are output effects through the public
 `longshot/gfx` (`ModApi::gfx`, the code a script mod's `gfx.outputEffect` reaches), their shaders in their folders
-(`effects/*.glsl`; their `.glsl.spv` compiled when Longshot is built, `scripts/shaders.py mods`, into `gen/shaders/mods`,
+(`effects/*.glsl`; their `.glsl.spv` compiled when Longshot is built, the `gen-shaders` crate, into `gen/shaders/mods`,
 and installed beside them under the system mods' trust hash). They stay Rust mods only because
 their settings are Insert-menu rows with options-file lines (`crt_filter`, `crt_lines`, `colour_vision`, frozen in
 `tests/test_menu_ini_keys.py`), which a script mod's settings have not. The renderer has no CRT or colour-vision pass,

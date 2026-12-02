@@ -25,6 +25,7 @@ const KERNELS: [&str; 13] = [
 ];
 
 fn main() {
+    refuse_msvc();
     let mut b = cc::Build::new();
     b.cpp(true)
         .cpp_link_stdlib(None)
@@ -66,4 +67,14 @@ fn target_cpu() -> String {
         }
     }
     cpu.unwrap_or_else(|| "x86-64-v3".to_string())
+}
+
+/// No build for MSVC: the builder and the game are built for `x86_64-pc-windows-gnullvm` with llvm-mingw, on Windows too.
+fn refuse_msvc() {
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        panic!(
+            "the cloth's kernels need clang or GCC, not MSVC's compiler: Longshot is built for x86_64-pc-windows-gnullvm with tools.lock's \
+             llvm-mingw, which `python -I scripts/dev.py cargo -- ...` gives cargo (docs/dev/setup.md, \"Windows\")"
+        );
+    }
 }

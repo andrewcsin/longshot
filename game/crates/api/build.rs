@@ -4,8 +4,8 @@
 //! `DTS` for the mod tools (a mod's `types/`). The schema crate reads and checks both and writes them.
 //!
 //! The system mods' table covers their compiled screen effects (`gen/shaders/mods`), so this first makes Longshot's
-//! compiled shaders current with the pinned glslang (`scripts/shaders.py all --pinned`: nothing written when its
-//! STAMP says they are), and a plain `cargo build` after `mise install` just works. With no pinned glslang, a tools or
+//! compiled shaders current with the pinned glslang (the `gen-shaders` crate: nothing written when its STAMP says
+//! they are), and a plain `cargo build` after `mise install` just works. With no pinned glslang, a tools or
 //! tests build leaves the system mods whose effects are not compiled out of the table (the game trusts none of that
 //! name) and says so in one warning; a game build (`--profile game`, or `LONGSHOT_REQUIRE_SHADERS=1`) needs them and
 //! stops.
@@ -19,10 +19,10 @@ fn main() {
     println!("cargo::rerun-if-changed={}", dir.display());
     // (a system mod's files are in its tree hash: any change makes the table again)
     println!("cargo::rerun-if-changed={}", root.join("game/mods").display());
-    // (and their compiled screen effects, scripts/shaders.py's: in the hash too)
+    // (and their compiled screen effects, gen-shaders': in the hash too)
     println!("cargo::rerun-if-changed={}", root.join(schema::system_mods::COMPILED_DIR).display());
     // (what the compile reads and writes: it runs again only when one changes)
-    for rel in ["scripts/shaders.py", "gpu/vk/shaders", "gpu/vk/host_shaders", "gen/shaders/STAMP"] {
+    for rel in ["tools.lock", "gpu/vk/shaders", "gpu/vk/host_shaders", "gen/shaders/STAMP"] {
         println!("cargo::rerun-if-changed={}", root.join(rel).display());
     }
     println!("cargo::rerun-if-env-changed=LONGSHOT_GLSLANG");
@@ -47,8 +47,8 @@ fn main() {
     if !left.is_empty() {
         println!(
             "cargo::warning=no glslang {}: the system mods {} are left out of the table (not trusted) in this build; \
-             `mise install` then `mise run shaders` compiles their screen effects",
-            schema::system_mods::PINNED_GLSLANG,
+             `mise run tools` then `mise run shaders` compiles their screen effects",
+            gen_shaders::pinned_version(&root).unwrap_or_else(|| "pinned in tools.lock".into()),
             left.join(", ")
         );
     }
@@ -136,19 +136,13 @@ fn precompile_system_mods(schema: &schema::Schema, leave_uncompiled: bool, out: 
     Ok(o)
 }
 
-/// Longshot's compiled shaders made current (`scripts/shaders.py all --pinned`): `true` when they were (or already
-/// were), `false` when there is no pinned glslang or no Python. A shader that does not compile stops the build.
+/// Longshot's compiled shaders made current: `true` when they were (or already were), `false` when there is no pinned
+/// glslang. A shader that does not compile stops the build. Two profiles' build scripts may both be here: one compiles at
+/// a time (`gen_shaders::make`).
 fn compile_shaders(root: &Path) -> bool {
-    let python = if cfg!(windows) { "python" } else { "python3" };
-    let status = std::process::Command::new(python)
-        .args(["-I", "-B", "scripts/shaders.py", "all", "--pinned"])
-        .current_dir(root)
-        .stdout(std::process::Stdio::null())
-        .status();
-    match status {
-        Ok(s) if s.success() => true,
-        Ok(s) if s.code() == Some(3) => false,
-        Ok(s) => panic!("scripts/shaders.py all failed ({s}): Longshot's shaders do not compile"),
-        Err(_) => false,
+    let Some(glslang) = gen_shaders::pinned(root) else { return false };
+    if let Err(e) = gen_shaders::make(root, &glslang, &gen_shaders::Set::ALL) {
+        panic!("Longshot's shaders do not compile: {e}");
     }
+    true
 }

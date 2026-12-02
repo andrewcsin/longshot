@@ -20,6 +20,7 @@ export const CREDITS: readonly Credit[] = [
   { folder: "kenney_input_keyboard", name: "Kenney Input Prompts: Keyboard & Mouse", licence: "CC0", url: "https://kenney.nl/assets/input-prompts" },
   { folder: "openxr", name: "Khronos OpenXR headers", licence: "Apache-2.0 OR MIT", url: "https://github.com/KhronosGroup/OpenXR-SDK" },
   { folder: "opus", name: "libopus", licence: "BSD-3-Clause", url: "https://opus-codec.org" },
+  { folder: "oxc-formatter", name: "oxc formatter", licence: "MIT", url: "https://github.com/oxc-project/oxc" },
   { folder: "oxc-runtime", name: "@oxc-project/runtime", licence: "MIT", url: "https://github.com/oxc-project/oxc" },
   { folder: "quickjs-ng", name: "QuickJS-ng", licence: "MIT", url: "https://github.com/quickjs-ng/quickjs" },
   { folder: "renhdrum", name: "RenHDrum", licence: "MIT OR Apache-2.0", url: "https://github.com/trzz1214/RenHDrum" },

@@ -16,7 +16,7 @@
 //!
 //! On a miss, cargo builds from `src/`, the same folder for every checkout (`<tl>`: one for each toolchain and
 //! Cargo.lock): its files are copied in when their bytes changed, so an unchanged file keeps its time and cargo builds
-//! again only the crates that changed (and their dependents); the ~190 crates from crates.io and git compile once for
+//! again only the crates that changed (and their dependents); the ~190 crates from crates.io compile once for
 //! the PC. No other checkout's target folder holds a stale build script's output, as a target folder shared between
 //! checkouts did. `--remap-path-prefix` names `src/` `/longshot` in what it builds.
 //!
@@ -53,9 +53,9 @@ const EXTRA: &[&str] = &[
     "tests/mod_vectors",
     // (build-core's build script reads the switch table: a build dependency of the game's)
     "gpu/vk/switches.def",
-    // (api's build script runs it; it writes nothing when gen/shaders/STAMP is current: STAMP's files, [`stamp_files`])
-    "scripts/shaders.py",
-    "scripts/helpers.py",
+    // (api's build script makes the shaders current (gen-shaders, with the glslang tools.lock pins); it writes nothing
+    // when gen/shaders/STAMP is: STAMP's files, [`stamp_files`])
+    "tools.lock",
     "gen/shaders",
 ];
 

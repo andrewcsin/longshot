@@ -38,7 +38,7 @@ jobs:
         with:
           persist-credentials: false
       # (Longshot's own shaders compiled into gen/shaders/ with the pinned glslang: nothing compiled is checked in,
-      # scripts/shaders.py)
+      # builder/crates/gen-shaders)
       - name: The generated shaders
         run: scripts/ci_shaders.sh
       - name: Set up Python
@@ -63,21 +63,18 @@ jobs:
           path: |
             ${{ runner.temp }}/longshot-builder-rust/*.tar.xz
             ${{ runner.temp }}/longshot-builder-rust/crates
-          key: longshot-builder-rust-downloads-${{ hashFiles('scripts/renhdrum.py', 'Cargo.lock') }}
-      # (CMake and Ninja: shaderc-sys builds glslang, for modtool's `mod shaders`, from source with them)
-      - name: CMake and Ninja
-        run: scripts/ci_cmake.sh
+          key: longshot-builder-rust-downloads-${{ hashFiles('tools.lock', 'Cargo.lock') }}
       - name: longshot-builder for this runner
         run: >-
           python -I scripts/longshot_builder.py build --target linux --profile release
           --cache "$RUNNER_TEMP/longshot-builder-rust" --out "$RUNNER_TEMP/longshot-builder" --this-pc
-      # (tools.lock's windows-x64 CPM cache, what a player's Windows build compiles the back end with: the Vulkan, SPIR-V
-      # and VMA headers, at the pins it was made from, checked by its SHA-256 and installed by the builder above)
-      - name: tools.lock's cpm
+      # (tools.lock's headers, what a player's Windows build compiles the back end with: the Vulkan, SPIR-V and VMA
+      # headers, checked by their SHA-256 and installed by the builder above)
+      - name: tools.lock's headers
         run: |
-          "$RUNNER_TEMP/longshot-builder" dev tools install "$RUNNER_TEMP/win-tools" --system windows-x64 --only cpm \
+          "$RUNNER_TEMP/longshot-builder" dev tools install "$RUNNER_TEMP/win-tools" --system windows-x64 --only headers \
             --cache "$RUNNER_TEMP/tools-cache"
-          echo "RX_CPM=$RUNNER_TEMP/win-tools/tools/cpm" >> "$GITHUB_ENV"
+          echo "LONGSHOT_HEADERS=$RUNNER_TEMP/win-tools/tools/headers" >> "$GITHUB_ENV"
       - name: NVIDIA's DLSS SDK (headers and nvsdk_ngx_s.lib)
         run: python -I scripts/fetch.py dlss --platform windows --build-only --accept-nvidia-license "$RUNNER_TEMP/ngx-sdk"
       # (the back end alone (dev compile --only renderer), with both upscalers asked for: longshot-builder's compile says each in its notes)

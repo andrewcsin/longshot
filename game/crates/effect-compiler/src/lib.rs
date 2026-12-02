@@ -4,7 +4,7 @@
 //! `ShaderCompiler`), so a mod's package carries its GLSL alone; the mod tools compile with the same [`compile`]
 //! (`mod shaders`, `mod test`'s fake game).
 //!
-//! Longshot's own mods are not compiled here: their effects come prebuilt in the build (`scripts/shaders.py`), and the
+//! Longshot's own mods are not compiled here: their effects come prebuilt in the build (the `gen-shaders` crate), and the
 //! system mods' trust hash covers them.
 
 use std::path::PathBuf;

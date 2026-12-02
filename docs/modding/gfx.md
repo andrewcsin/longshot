@@ -84,7 +84,7 @@ compiler, so you see an error, or the template's reason for refusing a shader, b
 the `.glsl.spv` beside each, for a look at the SPIR-V; `--check` compiles without writing.
 
 Longshot's own mods (the CRT filter, Colour vision) are the exception: their effects are compiled when Longshot is
-built (`scripts/shaders.py`), and the system mods' trust hash covers them ([system mods](system-mods.md)).
+built (the `gen-shaders` crate), and the system mods' trust hash covers them ([system mods](system-mods.md)).
 
 ## Where it runs
 

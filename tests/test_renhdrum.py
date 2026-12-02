@@ -343,7 +343,7 @@ class Build(unittest.TestCase):
         with mock.patch.object(rh.helpers.urllib.request, "urlopen", lambda req, timeout=0: Body(b"not rust")), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
                 self.assertRaises(SystemExit):
-            rh.fetch("rustc-x", "0" * 64, self.cache)
+            rh.fetch(("rustc-x", "0" * 64, 8, ["https://static.rust-lang.org/dist/rustc-x.tar.xz"]), self.cache)
         self.assertEqual(os.listdir(self.cache), [])
 
     def test_the_locked_crates(self):
@@ -373,7 +373,7 @@ class Build(unittest.TestCase):
 
         def no_network(*a, **k):
             raise AssertionError("downloaded a crate the cache holds")
-        with mock.patch.object(rh, "locked_crates", lambda lock, git=None: [("x", "1.0.0", sha)]), \
+        with mock.patch.object(rh, "locked_crates", lambda lock: [("x", "1.0.0", sha)]), \
                 mock.patch.object(rh.helpers, "download", no_network):
             rh.vendor_crates(self.cache, into)
         self.assertTrue(os.path.isfile(os.path.join(into, "x-1.0.0", "Cargo.toml")))
@@ -381,12 +381,14 @@ class Build(unittest.TestCase):
             self.assertIn('"package":"%s"' % sha, f.read())
 
     def test_every_part_is_pinned(self):
+        triples = {"linux": "x86_64-unknown-linux-gnu", "windows": "x86_64-pc-windows-gnullvm"}
+        self.assertEqual(sorted(rh.RUST), sorted(triples))
         for system, parts in rh.RUST.items():
-            for name, sha in parts + list(rh.RUST_STD.values()):
-                self.assertIn(rh.RUST_VERSION, name)
+            self.assertEqual(sorted(parts), ["cargo", "rust-std", "rustc"])
+            for component, (name, sha, size, urls) in parts.items():
+                self.assertEqual(name, "%s-%s-%s" % (component, rh.RUST_VERSION, triples[system]))
                 self.assertRegex(sha, r"^[0-9a-f]{64}$", name)
-        self.assertEqual(rh.RUST_STD["windows"][0], "rust-std-%s-x86_64-pc-windows-gnullvm" % rh.RUST_VERSION)
-        self.assertEqual(rh.RUST_STD["linux"][0], "rust-std-%s-x86_64-unknown-linux-gnu" % rh.RUST_VERSION)
+                self.assertTrue(size > 0 and urls[0] == "https://static.rust-lang.org/dist/%s.tar.xz" % name)
 
 
 class Ships(unittest.TestCase):

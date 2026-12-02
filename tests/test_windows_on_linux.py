@@ -49,7 +49,7 @@ class WindowsOnLinuxTests(unittest.TestCase):
             self.assertIn("--host linux", line)
 
     def test_dav1d_is_the_bundles(self):
-        # (dav1d comes from tools.lock's cpm package, in the bundle; builder/tools/windows-x64/dav1d.sh makes it)
+        # (dav1d comes from tools.lock's ffmpeg, in the bundle; builder/tools/windows-x64/dav1d.sh makes it)
         self.assertTrue((ROOT / "builder" / "tools" / "windows-x64" / "dav1d.sh").is_file())
 
     def test_the_back_end_is_checked_in_ci_not_in_a_release(self):

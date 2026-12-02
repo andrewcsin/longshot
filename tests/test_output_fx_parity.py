@@ -3,7 +3,7 @@ without the game.
 
 The old passes are tests/fixtures/output_fx_parity (the renderer's crt_*.comp, colour_vision.frag and hdr_encode.comp with
 the correction fused in, as they were); the new ones are what ships: gen/shaders/mods/crt/effects/*.glsl.spv,
-gen/shaders/mods/colour-vision/effects/correct.glsl.spv (scripts/shaders.py mods), gpu/vk/shaders/fx.vert, hdr_encode.comp's HDR_NITS variant and
+gen/shaders/mods/colour-vision/effects/correct.glsl.spv (gen-shaders), gpu/vk/shaders/fx.vert, hdr_encode.comp's HDR_NITS variant and
 hdr_pq.comp, hdr_encode.comp's HDR_NITS32 variant. tests/output_fx_parity_gpu.cpp draws each case both ways, as the renderer records them, over synthetic
 pictures: every CRT filter at each lines setting at 720p and 1080p, a picture larger and one smaller than the window;
 each colour vision mode on the SDR picture (the same size, and scaled), in Expanded HDR at 100% and 150% contrast and in

@@ -47,7 +47,7 @@ The game never takes a mod's word that it is a system mod. A script system mod's
    crate's `system_mods_rust`) from the checkout's script system mods in `game/mods/`: each one's name, the hash of its
    shipped files, its `system` defaults, and the shipped files themselves (`SYSTEM_FILES`, `include_bytes!` of each).
    The shipped files are the folder's and, for each screen effect's `.glsl`, the `.glsl.spv` the build compiled from
-   it (`scripts/shaders.py mods`, into `gen/shaders/mods/<name>/`: nothing compiled is checked in;
+   it (the `gen-shaders` crate, into `gen/shaders/mods/<name>/`: nothing compiled is checked in;
    `system_mods::shipped`). The same build script compiles each one's TypeScript to JavaScript with the game's own
    compile (the `ts-transform` crate, as `script::ts` runs it for a player's mod: the same JavaScript and source map)
    and embeds that too (`api::system::precompiled`): the game loads a system mod's JavaScript, with no compile at the

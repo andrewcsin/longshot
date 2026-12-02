@@ -8,11 +8,13 @@ members = [
     "builder/crates/blobstore",
     "builder/crates/build-assets",
     "builder/crates/build-core",
+    "builder/crates/build-tools",
     "builder/crates/build-compile",
     "builder/crates/build-driver",
     "builder/crates/crash",
     "builder/crates/net-broker",
     "builder/crates/game-files",
+    "builder/crates/gen-shaders",
     "builder/crates/cfg",
     "builder/crates/image",
     "builder/crates/sites",
@@ -69,8 +71,9 @@ members = [
     "game/mods/voice-language",
     "game/mods/widescreen",
 ]
-# (third_party/renhdrum is a crate of its own, built apart: scripts/renhdrum.py)
-exclude = ["third_party"]
+# (third_party/'s crates are not members, so not linted or tested here: renhdrum is built apart (scripts/renhdrum.py), and
+# oxc-formatter's two are path dependencies by the manifests of game/crates/oxc-formatter and oxc-formatter-core)
+exclude = ["third_party", "game/crates/oxc-formatter", "game/crates/oxc-formatter-core"]
 
 [workspace.package]
 version = "0.1.0"
@@ -85,10 +88,12 @@ a64 = { path = "builder/crates/a64" }
 blobstore = { path = "builder/crates/blobstore" }
 build-assets = { path = "builder/crates/build-assets" }
 build-core = { path = "builder/crates/build-core" }
+build-tools = { path = "builder/crates/build-tools", default-features = false }
 build-compile = { path = "builder/crates/build-compile" }
 build-driver = { path = "builder/crates/build-driver" }
 crash = { path = "builder/crates/crash" }
 game-files = { path = "builder/crates/game-files" }
+gen-shaders = { path = "builder/crates/gen-shaders" }
 cfg = { path = "builder/crates/cfg" }
 image = { path = "builder/crates/image" }
 site-table = { path = "game/crates/site-table" }
@@ -143,9 +148,11 @@ serde_json = "1.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 miniz_oxide = "0.8"
-# (mod shaders: a screen effect's GLSL to SPIR-V with glslang inside the builder, built from source and linked
-#  statically, so no player or author installs it; naga's GLSL reader takes no combined sampler2D, the template's picture)
-shaderc = { version = "=0.10.1", features = ["build-from-source"] }
+# (mod shaders: a screen effect's GLSL to SPIR-V with glslang inside the builder, linked statically, so no player or
+#  author installs it; naga's GLSL reader takes no combined sampler2D, the template's picture. The library is tools.lock's
+#  `shaderc`, this crate's own C++ built once (builder/tools/<system>/shaderc.sh), named by SHADERC_LIB_DIR
+#  (.cargo/config.toml: the checkout's toolchain/shaderc); a checkout without it compiles the C++ with CMake)
+shaderc = { version = "=0.10.1", features = ["prefer-static-linking"] }
 thiserror = "2.0"
 sha1_smol = "1.0"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading"] }
@@ -200,12 +207,11 @@ oxc_transformer = { version = "=0.157.0", default-features = false }
 # the compiler above; any release builds against it, so the newest is pinned)
 oxc_resolver = { version = "=11.24.3", default-features = false }
 # (mod-format: oxc's formatter, the engine of oxfmt, for the builder's `mod format` (modtool). oxc does not publish it
-# (publish = false), so it comes from oxc's repository at the commit of the compiler's release (tag crates_v0.157.0),
-# pinned by that commit, never a tag or branch (tests/test_cargo_lock_sources.py); the oxc crates it shares with the
-# compiler are crates.io's (the patch below), so the binary holds one copy of each. A release vendors it from that
-# commit (scripts/renhdrum.py vendor_crates))
-oxc_formatter = { git = "https://github.com/oxc-project/oxc", rev = "f799f174b5db10f1fa9e136594e53de82d4f4f83", default-features = false }
-oxc_formatter_core = { git = "https://github.com/oxc-project/oxc", rev = "f799f174b5db10f1fa9e136594e53de82d4f4f83" }
+# (publish = false), so its two crates are copied from oxc's repository at the commit of the compiler's release (tag
+# crates_v0.157.0), third_party/oxc-formatter; the oxc crates they share with the compiler are crates.io's, so the
+# binary holds one copy of each)
+oxc_formatter = { path = "game/crates/oxc-formatter", default-features = false }
+oxc_formatter_core = { path = "game/crates/oxc-formatter-core" }
 # (script's and cloth's build dependency: QuickJS-ng's C and the cloth kernels' C++ compiled for each target,
 # game/DESIGN.md "Libraries")
 cc = "=1.11.3"
@@ -256,7 +262,7 @@ strip = "debuginfo"
 
 # (longshot-builder's build.rs compresses the game's Rust a release carries with ruzstd: optimised there too, where a
 # build script's dependencies are not by default)
-[profile.dist.package.ruzstd]
+[profile.dist.package."ruzstd@0.8.3"]
 opt-level = 3
 
 # What links into the game (longshot-rs's liblongshot_rs.a): the release build, a panic stopping the game at once
@@ -275,26 +281,3 @@ overflow-checks = false
 # settings, thin-local and 16 units)
 lto = "thin"
 codegen-units = 1
-
-# (the oxc crates the formatter, from oxc's repository, depends on: crates.io's 0.157.0, the compiler's, so one copy)
-[patch."https://github.com/oxc-project/oxc"]
-oxc_allocator = { version = "=0.157.0" }
-oxc_ast = { version = "=0.157.0" }
-oxc_ast_macros = { version = "=0.157.0" }
-oxc_ast_visit = { version = "=0.157.0" }
-oxc_codegen = { version = "=0.157.0" }
-oxc_compat = { version = "=0.157.0" }
-oxc_data_structures = { version = "=0.157.0" }
-oxc_diagnostics = { version = "=0.157.0" }
-oxc_ecmascript = { version = "=0.157.0" }
-oxc_estree = { version = "=0.157.0" }
-oxc_isolated_declarations = { version = "=0.157.0" }
-oxc_jsdoc = { version = "=0.157.0" }
-oxc_parser = { version = "=0.157.0" }
-oxc_regular_expression = { version = "=0.157.0" }
-oxc_semantic = { version = "=0.157.0" }
-oxc_span = { version = "=0.157.0" }
-oxc_str = { version = "=0.157.0" }
-oxc_syntax = { version = "=0.157.0" }
-oxc_transformer = { version = "=0.157.0" }
-oxc_traverse = { version = "=0.157.0" }

@@ -63,8 +63,8 @@ previous resolution. Other mode changes apply after a restart.
 - **DLSS and DLAA look softer** than the game's own upscaler: set **Sharpness** to around 80% with them.
 - **Ultrawide and 4:3:** leave **Aspect ratio** on your monitor's shape (the default). The 3D fills the screen while the
   HUD keeps its 16:9 size with its corners at the screen's edges (or in the middle, with **HUD layout**). Movies keep
-  their 16:9 shape, with bars at the sides on wider screens and above and below on narrower screens like 16:10 and 4:3.
-  **Ultrawide menus** at Extended does the same for the menus: they keep their own size, and what sits at
+  their 16:9 shape, with bars at the sides on wider screens and above and below on narrower screens like 16:10 and 4:3,
+  except the title screen's, which **Fill title screen** zooms to a wider screen's width. **Ultrawide menus** at Extended does the same for the menus: they keep their own size, and what sits at
   their sides (the pause menu's panels, its pages, the item and map screens' side panes) moves out to the screen's edges.
 - **HDR:** turn on **HDR** (Expanded or Native), then set **HDR peak brightness** to your monitor's.
 
@@ -108,6 +108,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | CRT filter | Off, Lottes aperture grille, Lottes consumer TV, Hyllian Fast, zfast CRT (changes at once; Native HDR bypasses it) | Off |
 | | CRT lines | 240, 480, 720 virtual lines (shown with a CRT filter on; changes at once; capped at half the destination height) | 240 |
 | | Ultrawide menus | Full width; Centred, blurred sides; Centred, black bars; Extended (with the Aspect ratio at the monitor's shape) | Centred, blurred sides |
+| | Fill title screen | Off, On: on a screen wider than 16:9, with the Aspect ratio at the monitor's shape, the title screen's movies are zoomed to the screen's width, a little of their top and bottom cut off; Off keeps them in the middle 16:9 like the story movies (changes at once) | On |
 | | HUD layout | Screen's edges, Middle 16:9 or Custom. `HOS_WIDE_UI`, when set, overrides the choice | Screen's edges |
 | | Hearts and magic horizontal | From −15% to +15% of the picture's width (shown with HUD layout set to Custom and no `HOS_WIDE_UI` override) | 0% |
 | | Hearts and magic vertical | From −15% to +15% of the picture's height (shown with HUD layout set to Custom and no `HOS_WIDE_UI` override) | 0% |

@@ -4,4 +4,3 @@
    128 system-random bits as 32 lowercase hex digits, or "unknown" on failure.
    Cached for this process; contains no pid, time, machine or user information. */
 const char *hos_report_run_id(void);
-

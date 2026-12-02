@@ -12,13 +12,18 @@ RUN_ALL_ARGS = ["--cxx", "g++"]
 
 ROOT=Path(__file__).resolve().parents[1]
 def block(text,marker):
-    start=text.index(marker);end=text.index('{',start)+1;depth=1
+    start=text.index(marker)
+    end=text.index('{',start)+1
+    depth=1
     while depth:
-        depth+=(text[end]=='{')-(text[end]=='}');end+=1
+        depth+=(text[end]=='{')-(text[end]=='}')
+        end+=1
     return text[start:end]
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--cxx',default='clang++');a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--cxx',default='clang++')
+    a=p.parse_args()
     source=(ROOT/'gpu/vk/vk_memory.cpp').read_text(encoding='utf-8')
     guard=source[source.index('bool import_pool(uint64_t lo, uint64_t hi, Pool& p) {'):source.index('    p.lo = lo;',source.index('bool import_pool('))]
     lookup=block(source,'Pool* pool_lookup(uint64_t guest, uint64_t size) {')
@@ -26,7 +31,8 @@ def main():
     cache=block(source,'Pool* pool_of(uint64_t guest, uint64_t size) {')
     prefetch=block(source,'void prefetch_chunks(uint64_t lo, uint64_t hi, uint64_t chunk) {')
     # (the table's only ways in and out, which keep the live imports' reach the scans stop at: gpu/vk/import_reach.h)
-    reach_at=source.index('import_reach::Reach live_reach;');reach=source[reach_at:source.index('\n',reach_at)]
+    reach_at=source.index('import_reach::Reach live_reach;')
+    reach=source[reach_at:source.index('\n',reach_at)]
     table=block(source,'std::map<uint64_t, Pool>::iterator imported_add(')+'\n'+block(source,'std::map<uint64_t, Pool>::node_type imported_take(')
     fixture='''#include <algorithm>
 #include <atomic>
@@ -144,12 +150,18 @@ int main(int argc,char **argv) {
     std::printf("PASS: request windows, reuse, overlap retirement, range/overflow guards, import limits (chunk %llu)\\n",(unsigned long long)chunk);
 }
 '''
-    work=ROOT/'work';work.mkdir(exist_ok=True)
+    work=ROOT/'work'
+    work.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='import-windows-',dir=work) as temp:
-        directory=Path(temp).resolve();directory.relative_to(work.resolve());cpp=directory/'fixture.cpp';exe=directory/'fixture.exe';cpp.write_text(fixture,encoding='utf-8')
+        directory=Path(temp).resolve()
+        directory.relative_to(work.resolve())
+        cpp=directory/'fixture.cpp'
+        exe=directory/'fixture.exe'
+        cpp.write_text(fixture,encoding='utf-8')
         subprocess.run([a.cxx,'-std=c++20','-O2','-D_CRT_SECURE_NO_WARNINGS','-I'+str(ROOT),str(cpp),'-o',str(exe)],check=True)
         for chunk in ('16','3','0'):
             subprocess.run([str(exe)],env=dict(os.environ,RX_VK_IMPORT_CHUNK_MB=chunk,RX_VK_PREFETCH_CHUNKS='0'),check=True)
         for mode in ('1','0','2'):
             subprocess.run([str(exe),mode],env=dict(os.environ,RX_VK_IMPORT_CHUNK_MB='16',RX_VK_PREFETCH_CHUNKS='0' if mode=='0' else '1'),check=True)
-if __name__=='__main__':main()
+if __name__=='__main__':
+    main()

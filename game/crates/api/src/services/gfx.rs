@@ -236,7 +236,7 @@ fn shot_folder(id: &ModId) -> std::path::PathBuf {
     id.as_str()
         .split('/')
         .filter(|p| !p.is_empty() && *p != "." && *p != "..")
-        .map(|p| if crate::storage::device_name(p) { format!("_{p}") } else { p.to_owned() })
+        .map(|p| if crate::storage::device_name(p) { format!("_{p}") } else { p.replace(':', "~") })
         .collect()
 }
 

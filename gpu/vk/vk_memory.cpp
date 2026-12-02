@@ -4523,6 +4523,9 @@ double st_sparse_bind_ms = 0;
 VkSemaphore sparse_tl = VK_NULL_HANDLE;
 std::atomic<uint64_t> sparse_tl_value{0};   // (the latest value a bind signals; written under dev.present_mu)
 std::deque<std::pair<uint64_t, std::vector<VmaAllocation>>> sparse_frees;   // (unbound memory, freed once the count passes)
+// (longshot, #1622) The sparse mirrors' block, the largest sparse_fill has seen (alignments are powers of two: every
+// mirror's block divides it): sparse_bind_infos cuts RADV's unbinds on its edges
+VkDeviceSize sparse_unbind_block = 0;
 uint64_t sparse_tl_done() {
     uint64_t v = 0;
     if (sparse_tl) vkGetSemaphoreCounterValue(dev.device, sparse_tl, &v);
@@ -4535,18 +4538,21 @@ bool sparse_bind_infos(std::vector<VkSparseBufferMemoryBindInfo> infos, uint64_t
     const auto t0 = std::chrono::steady_clock::now();
     // The driver accepts a contiguous range in one VkDeviceMemory. Keep the original
     // per-block lists for the caller's rollback and eventual independent unbinds.
-    // (longshot, #1622) An unbind goes in ranges of at most kUnbindMost. RADV over the kernel's GEM_VA2 (SteamOS 3.10's
+    // (longshot, #1622) On RADV an unbind goes in ranges of at most `most`. RADV over the kernel's GEM_VA2 (SteamOS 3.10's
     // Mesa 26.2.0-devel) maps a sparse-resident buffer's unbound blocks from its 8 MiB zeroed buffer in chunks, each
     // chunk's mapping as long as the whole unbind, and the kernel refuses one past that buffer's end (EINVAL): the device
     // was lost at the first mirror given back, a run of 20 MB. RADV also joins an info's consecutive binds that meet
-    // (radv_sparse_buffer_bind_memory), unbinds included, so each piece of a cut unbind goes in an info of its own. On every
-    // driver: a few more ranges and infos, the same blocks unbound
-    constexpr VkDeviceSize kUnbindMost = 8ull << 20;
+    // (radv_sparse_buffer_bind_memory), unbinds included, so each piece of a cut unbind goes in an info of its own. A cut
+    // falls on a block's edge: the whole blocks within 8 MiB, or one block when a block is larger. Another driver: most 0,
+    // its ranges as before
+    const VkDeviceSize unit = std::max<VkDeviceSize>(sparse_unbind_block, 1);
+    const VkDeviceSize most = dev.driver_id == VK_DRIVER_ID_MESA_RADV ? std::max<VkDeviceSize>(unit, (VkDeviceSize(8) << 20) / unit * unit) : 0;
+    const VkDeviceSize cap = most ? most : ~VkDeviceSize(0);
     size_t capacity = 0;
     for (const auto& info : infos)
         for (uint32_t i = 0; i < info.bindCount; ++i) {
             const auto& b = info.pBinds[i];
-            capacity += b.memory ? 1 : std::max<size_t>(1, (size_t)((b.size + kUnbindMost - 1) / kUnbindMost));
+            capacity += b.memory || !most ? 1 : std::max<size_t>(1, (size_t)((b.size + most - 1) / most));
         }
     std::vector<VkSparseMemoryBind> ranges;
     ranges.reserve(capacity);   // the pointers installed in the infos below must stay valid
@@ -4559,18 +4565,18 @@ bool sparse_bind_infos(std::vector<VkSparseBufferMemoryBindInfo> infos, uint64_t
                 auto& last = ranges.back();
                 if (last.resourceOffset + last.size == b.resourceOffset && last.memory == b.memory &&
                     last.flags == b.flags && (!b.memory || last.memoryOffset + last.size == b.memoryOffset)) {
-                    const VkDeviceSize take = b.memory ? b.size : std::min(b.size, kUnbindMost - std::min(last.size, kUnbindMost));
+                    const VkDeviceSize take = b.memory ? b.size : std::min(b.size, cap - std::min(last.size, cap));
                     last.size += take;
                     b.resourceOffset += take, b.size -= take;
                     if (!b.size) continue;
                 }
             }
-            for (; !b.memory && b.size > kUnbindMost; b.resourceOffset += kUnbindMost, b.size -= kUnbindMost)
-                ranges.push_back({b.resourceOffset, kUnbindMost, VK_NULL_HANDLE, 0, b.flags});
+            for (; !b.memory && b.size > cap; b.resourceOffset += cap, b.size -= cap)
+                ranges.push_back({b.resourceOffset, cap, VK_NULL_HANDLE, 0, b.flags});
             ranges.push_back(b);
         }
         for (size_t k = first; k < ranges.size(); ++k) {   // (a new info where an unbind meets the unbind before it)
-            const bool meets = k > first && !ranges[k].memory && !ranges[k - 1].memory &&
+            const bool meets = most && k > first && !ranges[k].memory && !ranges[k - 1].memory &&
                                ranges[k - 1].resourceOffset + ranges[k - 1].size == ranges[k].resourceOffset;
             if (k == first || meets) cut.push_back({info.buffer, 0, ranges.data() + k});
             cut.back().bindCount++;
@@ -4658,6 +4664,7 @@ bool sparse_fill(Pool& p, VkBuffer buffer, const VkMemoryRequirements& req, cons
     }
     p.sparse = true;
     p.sparse_block_bytes = req.alignment, p.sparse_size = req.size, p.sparse_types = req.memoryTypeBits;
+    sparse_unbind_block = std::max<VkDeviceSize>(sparse_unbind_block, req.alignment);
     p.has.assign(nb, 0);
     p.wanted.assign(nb, 0);
     p.block_dead_since.assign(nb, 0);

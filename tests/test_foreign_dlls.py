@@ -13,7 +13,7 @@ Checked without a game or a GPU, by compiling gpu/vk/foreign_dlls.cpp:
   Windows' own and not signed; the program's own folder is the game's, and a DLL elsewhere is not listed;
 - the crash report reads the line (builder/crates/crash: facts.rs "report: foreign", report.rs's section).
 
-python -I -B tests/test_foreign_dlls.py [--cxx clang++]
+python -I -B tests/test_foreign_dlls.py [--cc clang] [--cxx clang++]
 """
 import argparse
 import os
@@ -23,7 +23,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from compiler_command import parse_compiler  # noqa: E402
+
+RUN_ALL_ARGS = ["--cc", "{cc}", "--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / "gpu" / "vk"
@@ -159,6 +162,7 @@ int main(int argc, char** argv) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cc", default=os.environ.get("CC", "clang"))   # (the C compiler: the Windows check's DLLs)
     parser.add_argument("--cxx", default="clang++")
     args = parser.parse_args()
     failures = 0
@@ -177,9 +181,9 @@ def main():
             # (two empty DLLs: one named as Windows' version.dll beside the program, one in another folder)
             dll = t / "empty.c"
             dll.write_text("int longshot_foreign_dll_test(void) { return 1; }\n", encoding="utf-8")
-            cc = args.cxx.replace("clang++", "clang").replace("g++", "gcc")
+            cc = parse_compiler(args.cc)
             for out in (t / "game" / "version.dll", t / "other" / "elsewhere_winmm.dll"):
-                subprocess.run([cc, "-shared", "-x", "c", str(dll), "-o", str(out)], check=True)
+                subprocess.run(cc + ["-shared", "-x", "c", str(dll), "-o", str(out)], check=True)
             run += [str(t / "game" / "version.dll"), str(t / "other" / "elsewhere_winmm.dll")]
         r = subprocess.run(run, capture_output=True, text=True)
         print(r.stdout, end="")

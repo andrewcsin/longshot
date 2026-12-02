@@ -1,7 +1,8 @@
 """Check the actual sparse queue submission with a fake Vulkan queue and semaphore: sparse_bind_infos cut out of
 gpu/vk/vk_memory.cpp merges binds that meet, signals the binds' timeline, and (#1622) never hands the driver an unbind
 over 8 MiB, each piece of a cut one in a VkSparseBufferMemoryBindInfo of its own (RADV over the kernel's GEM_VA2 loses
-the device on a longer one, and joins an info's unbinds that meet).
+the device on a longer one, and joins an info's unbinds that meet). The cut is RADV's only, another driver gets main's
+ranges, and it falls on the mirrors' block edges: whole blocks within 8 MiB, or one block when a block is larger.
 
 python -I -B tests/test_sparse_bind_ranges.py --headers <Vulkan headers' include folder> [--cxx c++]
 """
@@ -28,7 +29,8 @@ PREFIX = r"""
 #include <mutex>
 #include <vector>
 
-struct { VkDevice device{}; VkQueue queue{}; std::mutex present_mu; } dev;
+struct { VkDevice device{}; VkQueue queue{}; std::mutex present_mu; VkDriverId driver_id = VK_DRIVER_ID_MESA_RADV; } dev;
+VkDeviceSize sparse_unbind_block = 65536;   // (the mirrors' block, as sparse_fill notes it)
 VkSemaphore sparse_tl{};
 std::atomic<uint64_t> sparse_tl_value{0};
 unsigned st_sparse_binds = 0, flushes = 0, calls = 0;
@@ -123,6 +125,26 @@ int main() {
     };
     assert(sparse_bind_infos(inputs, &signaled) && signaled == 4 && calls == 5);
     assert(inputs[0].pBinds == blocks.data() && inputs[0].bindCount == blocks.size() && run.front().size == 20 * mib);
+
+    // RADV's only: another driver gets main's ranges, the 160 blocks in one 10 MiB unbind and the 20 MiB run whole
+    dev.driver_id = VK_DRIVER_ID_NVIDIA_PROPRIETARY;
+    expected = {{{0, 10 * mib, {}, 0, 0}}, {run[0]}, {whole[0]}, {apart[0], apart[1]}};
+    expected_buffers = {1, 2, 3, 4};
+    assert(sparse_bind_infos(inputs, &signaled) && signaled == 5 && calls == 6);
+
+    // A cut falls on a block's edge: with blocks of 3 MiB RADV gets pieces of 6 MiB, with blocks of 16 MiB one block each
+    dev.driver_id = VK_DRIVER_ID_MESA_RADV;
+    sparse_unbind_block = 3 * mib;
+    std::vector<VkSparseMemoryBind> big = {{0, 15 * mib, {}, 0, 0}};
+    expected = {{{0, 6 * mib, {}, 0, 0}}, {{6 * mib, 6 * mib, {}, 0, 0}}, {{12 * mib, 3 * mib, {}, 0, 0}}};
+    expected_buffers = {5, 5, 5};
+    inputs = {{(VkBuffer)(uintptr_t)5, (uint32_t)big.size(), big.data()}};
+    assert(sparse_bind_infos(inputs, &signaled) && signaled == 6 && calls == 7);
+    sparse_unbind_block = 16 * mib;
+    std::vector<VkSparseMemoryBind> huge = {{0, 48 * mib, {}, 0, 0}};
+    expected = {{{0, 16 * mib, {}, 0, 0}}, {{16 * mib, 16 * mib, {}, 0, 0}}, {{32 * mib, 16 * mib, {}, 0, 0}}};
+    inputs = {{(VkBuffer)(uintptr_t)5, (uint32_t)huge.size(), huge.data()}};
+    assert(sparse_bind_infos(inputs, &signaled) && signaled == 7 && calls == 8);
 }
 """
 

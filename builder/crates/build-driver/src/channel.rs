@@ -901,8 +901,11 @@ fn net_channel(shared: &Arc<Shared>, id: u64) -> Result<(), OpError> {
     std::thread::Builder::new()
         .name("net-channel".into())
         .spawn(move || {
-            use std::io::Read;
-            crate::net::serve(cfg, |b| reader.read(b), put);
+            #[cfg(unix)]
+            let read = |b: &mut [u8]| std::io::Read::read(&mut reader, b);
+            #[cfg(windows)]
+            let read = |b: &mut [u8]| build_core::sandbox_windows::read_message(&mut reader, b);
+            crate::net::serve(cfg, read, put);
             serving.store(false, Ordering::SeqCst);
         })
         .map_err(|e| failed(e.to_string()))?;

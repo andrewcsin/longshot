@@ -303,7 +303,7 @@ pub fn wanted(cmd: &std::process::Command) -> bool {
 #[cfg(windows)]
 pub(crate) use os::dump;
 #[cfg(windows)]
-pub use os::{UnconfinedPipes, pipe_pair, pipes_unconfined, revoke_all, run};
+pub use os::{UnconfinedPipes, pipe_pair, pipes_unconfined, read_message, revoke_all, run};
 
 /// The game's `reconnect` of a pads or files connection that dropped (the channel's op, build_driver::channel): the new
 /// end's handle value in the game.
@@ -921,6 +921,71 @@ mod os {
             return Err(std::io::Error::other("the builder's pipe was taken by another process"));
         }
         Ok((server, client))
+    }
+
+    /// The next message of the builder's end of a [`pipe_pair`], into `buf`: its bytes, 0 at the end.
+    pub fn read_message(pipe: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::Read;
+        pipe.read(buf)
+    }
+
+    #[cfg(test)]
+    mod pipe_tests {
+        use std::io::{Read, Write};
+        use std::time::Duration;
+
+        fn pair() -> (std::fs::File, std::fs::File) {
+            let (server, client) = super::pipe_pair().unwrap();
+            (std::fs::File::from(server), std::fs::File::from(client))
+        }
+
+        #[test]
+        fn the_game_s_end_is_read_a_message_at_a_time() {
+            // (a frame is a message: two that wait together are still two, or the game takes the link for broken)
+            let (mut server, mut client) = pair();
+            server.write_all(b"first").unwrap();
+            server.write_all(b"2nd").unwrap();
+            let mut buf = [0u8; 64];
+            let n = client.read(&mut buf).unwrap();
+            assert_eq!(&buf[..n], b"first");
+            let n = client.read(&mut buf).unwrap();
+            assert_eq!(&buf[..n], b"2nd");
+        }
+
+        #[test]
+        fn a_message_goes_out_while_the_next_is_waited_for() {
+            // (one end is one file object: Windows runs its reads and writes one after the other, so a read that
+            // waits for the game holds back every answer to it)
+            let (server, mut client) = pair();
+            let (mut reader, mut writer) = (server.try_clone().unwrap(), server);
+            let reading = std::thread::spawn(move || {
+                let mut buf = [0u8; 64];
+                let n = super::read_message(&mut reader, &mut buf).unwrap();
+                buf[..n].to_vec()
+            });
+            std::thread::sleep(Duration::from_millis(200));
+            let (done, wait) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                writer.write_all(b"answer").unwrap();
+                done.send(()).unwrap();
+            });
+            let sent = wait.recv_timeout(Duration::from_secs(5));
+            client.write_all(b"ask").unwrap();
+            assert_eq!(reading.join().unwrap(), b"ask");
+            assert!(sent.is_ok(), "the answer waited for the game's next message");
+            let mut buf = [0u8; 64];
+            let n = client.read(&mut buf).unwrap();
+            assert_eq!(&buf[..n], b"answer");
+        }
+
+        #[test]
+        fn a_message_read_ends_with_the_game_s_end() {
+            let (mut server, client) = pair();
+            let reading = std::thread::spawn(move || super::read_message(&mut server, &mut [0u8; 64]).ok());
+            std::thread::sleep(Duration::from_millis(100));
+            drop(client);
+            assert_eq!(reading.join().unwrap().unwrap_or(0), 0);
+        }
     }
 
     /// The environment block: the builder's, the command's changes, then `set` (a value `None` removes).

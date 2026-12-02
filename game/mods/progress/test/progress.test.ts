@@ -192,4 +192,19 @@ export default {
     await drawn(game);
     assert.ok(game.ui.text().includes("Cliff Chest"), "All shows it again, done");
   },
+
+  // (a callback past 5 ms ends its every() for good: in play, the panel and the marks stopped for the session)
+  "in play, the corner panel always shown and the marks on, a second's work stays far under a callback's 5 ms": async (game, assert) => {
+    game.enterMap("GerudoValley");
+    game.setSetting("progress_corner", 2);
+    game.setSetting("progress_marks", true);
+    await game.frames(240);
+    const from = game.scriptTime.frames.length;
+    await game.frames(900);
+    // (the frames that did something: each second's tick and its marks; the middle one, a busy PC's slow frame left out)
+    const ticks = (game.scriptTime.frames as number[]).slice(from).filter((ms) => ms > 0.05).sort((a, b) => a - b);
+    const ms = ticks[ticks.length >> 1] ?? 0;
+    // (1.8 ms at a cpuScale of 1.5 when each tick worked every line's state out again; 0.5 since)
+    assert.ok(ms < 1 * game.cpuScale, `a tick ${ms.toFixed(2)} ms (ceiling ${game.cpuScale.toFixed(2)} ms)`);
+  },
 } satisfies Tests;

@@ -15,10 +15,10 @@ import { lang, t } from "longshot/i18n";
 import { action } from "longshot/input";
 import { every } from "longshot/time";
 import { global as store } from "longshot/storage";
-import { brokenWhy, catalogueNow, hereNow, loaded, readValues } from "./shared";
+import { brokenWhy, catalogueNow, hereNow, loaded, statesNow } from "./shared";
 import { KIND_ICONS, KIND_NAMES, REWARDS, REWARD_NAMES, SHOWS, STORY, cell, current, groups, kindCount, nextStep, parts,
-  stateOf, text, zones } from "./view";
-import type { Catalogue, Show, State, Values } from "./view";
+  text, zones } from "./view";
+import type { Catalogue, Show, State } from "./view";
 import "./companions";
 
 /** Seconds between two reads of the game while the window is open */
@@ -113,14 +113,14 @@ const s = styles({
   heart: { color: "#ef8e80" },
 });
 
-/** The game read every READ_EVERY seconds: a new object only when something changed */
-function useGame(c: Catalogue): { values: Values | null; here: string } {
-  const [now, setNow] = useState(() => ({ key: "", values: readValues(c), here: hereNow() }));
+/** The game read every READ_EVERY seconds: a new object only when something changed (the states are the same array
+ *  while no value changed) */
+function useGame(c: Catalogue): { states: State[] | null; here: string } {
+  const [now, setNow] = useState(() => ({ states: statesNow(c), here: hereNow() }));
   useEffect(() => {
     const sub = every(READ_EVERY, () => {
-      const values = readValues(c), h = hereNow();
-      const key = values ? [...values.flags.values(), ...values.ids.values()].join(",") : "";
-      setNow((was) => (was.key === key && was.here === h ? was : { key, values, here: h }));
+      const states = statesNow(c), here = hereNow();
+      setNow((was) => (was.states === states && was.here === here ? was : { states, here }));
     });
     return () => sub.off();
   }, []);
@@ -195,7 +195,7 @@ function Progress({ onClose }: { onClose: () => void }): UiNode {
 }
 
 function Atlas({ c }: { c: Catalogue }): UiNode {
-  const { values, here: link } = useGame(c);
+  const { states, here: link } = useGame(c);
   const [kept, setKept] = useState(loadKept);
   const keep = (k: Kept): void => {
     setKept(k);
@@ -209,7 +209,6 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
   const [at, setAt] = useState(0);
   const [rewardsOpen, setRewardsOpen] = useState(false);
   const l: 0 | 1 = lang().startsWith("fr") ? 0 : 1;
-  const states = useMemo<State[] | null>(() => values ? c.lines.map((x) => stateOf(x, values)) : null, [values]);
   const off = useMemo(() => new Set(kept.off), [kept]);
   // (the story, then Link's area, then the others in the story's order)
   const list = useMemo(() => {

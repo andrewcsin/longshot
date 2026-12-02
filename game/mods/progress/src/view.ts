@@ -204,17 +204,26 @@ export interface Values {
   ids: Map<string, boolean | null>;
 }
 
+// (check and stateOf run for every line at each change of the game's values: plain loops, no closures, which the
+// interpreter runs about twice as fast)
 export function check(t: Test, v: Values): boolean {
-  const of = (flag: string, dflt: number): number => v.flags.get(flag) ?? dflt;
   switch (t.k) {
-    case "bool": return of(t.flag, t.dflt) !== 0;
+    case "bool": return (v.flags.get(t.flag) ?? t.dflt) !== 0;
     // (an enum's value is the hash of its name, a whole number the game gives as such)
-    case "enum": return of(t.flag, t.dflt) >>> 0 === t.end;
-    case "min": return of(t.flag, t.dflt) >= t.n;
-    case "oneof": return t.values.includes(of(t.flag, t.dflt) >>> 0);
-    case "key": return t.ids.some((i) => v.ids.get(i) === true);
+    case "enum": return (v.flags.get(t.flag) ?? t.dflt) >>> 0 === t.end;
+    case "min": return (v.flags.get(t.flag) ?? t.dflt) >= t.n;
+    case "oneof": return t.values.includes((v.flags.get(t.flag) ?? t.dflt) >>> 0);
+    case "key":
+      for (const i of t.ids)
+        if (v.ids.get(i) === true)
+          return true;
+      return false;
     case "not": return !check(t.test, v);
-    case "any": return t.tests.some((x) => check(x, v));
+    case "any":
+      for (const x of t.tests)
+        if (check(x, v))
+          return true;
+      return false;
     default: return false;
   }
 }
@@ -227,10 +236,22 @@ export interface State {
 }
 
 export function stateOf(l: Line, v: Values): State {
-  return {
-    done: check(l.test, v),
-    feasible: l.needs.length === 0 || l.needs.some((path) => path.every((need) => need.some((t) => check(t, v)))),
-  };
+  return { done: check(l.test, v), feasible: l.needs.length === 0 || l.needs.some((path) => pathMet(path, v)) };
+}
+
+/** Every need of a path met: one of its tests passes */
+function pathMet(path: Test[][], v: Values): boolean {
+  for (const need of path) {
+    let met = false;
+    for (const t of need)
+      if (check(t, v)) {
+        met = true;
+        break;
+      }
+    if (!met)
+      return false;
+  }
+  return true;
 }
 
 /** The kinds of lines, in the order an area shows them (the catalogue's keys) */
@@ -283,19 +304,22 @@ export function placementIds(l: Line): string[] {
  *  `max`, the nearest to `from` first when it is known */
 export function marks(c: Catalogue, states: State[], positions: ReadonlyMap<string, [number, number, number]>,
   from: [number, number, number] | null, max: number): { line: number; at: [number, number, number] }[] {
-  const out: { line: number; at: [number, number, number] }[] = [];
-  c.lines.forEach((l, i) => {
+  // (each one's distance worked out once, not at every comparison of the sort)
+  const out: { line: number; at: [number, number, number]; d: number }[] = [];
+  for (let i = 0; i < c.lines.length; i++) {
     if (states[i].done || !states[i].feasible)
-      return;
-    const at = placementIds(l).map((id) => positions.get(id)).find((p) => p);
-    if (at)
-      out.push({ line: i, at });
-  });
-  if (from) {
-    const d = (p: [number, number, number]): number => (p[0] - from[0]) ** 2 + (p[1] - from[1]) ** 2 + (p[2] - from[2]) ** 2;
-    out.sort((a, b) => d(a.at) - d(b.at));
+      continue;
+    for (const id of placementIds(c.lines[i])) {
+      const at = positions.get(id);
+      if (at) {
+        out.push({ line: i, at, d: from ? (at[0] - from[0]) ** 2 + (at[1] - from[1]) ** 2 + (at[2] - from[2]) ** 2 : 0 });
+        break;
+      }
+    }
   }
-  return out.slice(0, max);
+  if (from)
+    out.sort((a, b) => a.d - b.d);
+  return out.slice(0, max).map(({ line, at }) => ({ line, at }));
 }
 
 /** The game's areas in the order the story reaches them (one unknown goes last) */
@@ -428,11 +452,20 @@ export function text(pair: [string, string], lang: 0 | 1): string {
   return lang === 1 && pair[1] ? pair[1] : pair[0];
 }
 
+/** Each line's parts by language, worked out once (each row the window draws asks for them, twice) */
+const partsCache: [WeakMap<Line, [string, string, string]>, WeakMap<Line, [string, string, string]>] = [new WeakMap(), new WeakMap()];
+
 /** Reward, needs, detail (a note without ║ is all detail) */
 export function parts(l: Line, lang: 0 | 1): [string, string, string] {
+  const kept = partsCache[lang].get(l);
+  if (kept)
+    return kept;
   const p = text(l.note, lang).split("║");
   // (each part shows on its own: it starts with a capital, "arc des fées" or not)
-  return p.length >= 3 ? [capital(p[0]), capital(ageless(p[1])), capital(p.slice(2).join("║"))] : ["", "", capital(p[0] ?? "")];
+  const got: [string, string, string] = p.length >= 3 ? [capital(p[0]), capital(ageless(p[1])), capital(p.slice(2).join("║"))]
+    : ["", "", capital(p[0] ?? "")];
+  partsCache[lang].set(l, got);
+  return got;
 }
 
 /** The items only one age uses, by that age's word at the end of a line's needs (French, English) */

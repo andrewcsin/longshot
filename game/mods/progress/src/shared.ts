@@ -58,10 +58,19 @@ export function readValues(c: Catalogue): Values | null {
   };
 }
 
-/** Every line's state now, or null with no save loaded */
-export function readStates(c: Catalogue): State[] | null {
+/** The lines' states and the game's values they were worked out from, shared by the window and the companions */
+let kept: { key: string; states: State[] } | null = null;
+
+/** Every line's state now, or null with no save loaded: the same array as long as none of the game's values changed
+ *  (the states are worked out again only then: about 0.6 ms) */
+export function statesNow(c: Catalogue): State[] | null {
   const v = readValues(c);
-  return v ? c.lines.map((l) => stateOf(l, v)) : null;
+  if (!v)
+    return null;
+  const key = [...v.flags.values(), ...v.ids.values()].join(",");
+  if (kept?.key !== key)
+    kept = { key, states: c.lines.map((l) => stateOf(l, v)) };
+  return kept.states;
 }
 
 /** The area Link is in now */

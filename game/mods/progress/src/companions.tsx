@@ -13,9 +13,9 @@ import { mapLoaded, state } from "longshot/game";
 import { state as playerState } from "longshot/player";
 import { read } from "longshot/content";
 import settings from "longshot/settings";
-import { every } from "longshot/time";
+import { after, every } from "longshot/time";
 import { lang, t } from "longshot/i18n";
-import { hereNow, loaded, readStates } from "./shared";
+import { hereNow, loaded, statesNow } from "./shared";
 import { KIND_ICONS, STORY, marks, nextStep, parts, placementIds, text } from "./view";
 import type { Catalogue, State } from "./view";
 
@@ -155,6 +155,8 @@ function clearMarks(): void {
 let inPlay = 0;
 let cornerWasAlways = false;
 const CORNER_AFTER = 3;
+/** The states the corner panel shows */
+let cornerStates: State[] | null = null;
 
 function tick(c: Catalogue): void {
   const cornerMode = Number(settings.get("progress_corner"));
@@ -171,13 +173,16 @@ function tick(c: Catalogue): void {
       clearMarks();
     return;
   }
-  const states = readStates(c);
-  if (!states)
+  const now = statesNow(c);
+  if (!now)
     return;
   const area = hereNow();
-  if (cornerMode !== CORNER_OFF && inPlay >= CORNER_AFTER && (area !== cornerArea || cornerMode === CORNER_ALWAYS)) {
-    showCorner(c, states, area, cornerMode === CORNER_ALWAYS);
+  // (always shown, it is drawn again only when a line's state changed)
+  if (cornerMode !== CORNER_OFF && inPlay >= CORNER_AFTER && (area !== cornerArea
+    || (cornerMode === CORNER_ALWAYS && (now !== cornerStates || !corner?.isMounted)))) {
+    showCorner(c, now, area, cornerMode === CORNER_ALWAYS);
     cornerArea = area;
+    cornerStates = now;
   }
   if (cornerMode === CORNER_OFF && corner?.isMounted) {
     corner.unmount();
@@ -188,9 +193,26 @@ function tick(c: Catalogue): void {
       readPositions(c, g.map).catch(() => {
         positions = new Map();
       });
-    showMarks(c, states, Number(settings.get("progress_marks_distance")) || 40);
+    // (on the next frame, with a callback's time of its own)
+    after(0, () => showMarks(c, now, Number(settings.get("progress_marks_distance")) || 40));
   } else
     clearMarks();
+}
+
+/** The loop, and when it last ran: a callback that runs out of its time ends its every() for good, so a map loaded
+ *  with the loop silent for LOOP_LOST_MS starts it again (a slow moment of the PC's no longer ends the panel and the
+ *  marks for the session) */
+let loop: { off(): void } | null = null;
+let lastTick = 0;
+const LOOP_LOST_MS = 5000;
+
+function startLoop(c: Catalogue): void {
+  loop?.off();
+  lastTick = Date.now();
+  loop = every(COMPANION_EVERY, () => {
+    lastTick = Date.now();
+    tick(c);
+  });
 }
 
 void loaded.then((c) => {
@@ -199,6 +221,8 @@ void loaded.then((c) => {
   mapLoaded.on(() => {
     clearMarks();
     marksMap = "";
+    if (Date.now() - lastTick > LOOP_LOST_MS)
+      startLoop(c);
   });
-  every(COMPANION_EVERY, () => tick(c));
+  startLoop(c);
 });

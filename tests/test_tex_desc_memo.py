@@ -99,6 +99,7 @@ struct TextureDescriptor {
     uint32_t secondary_shift_left = 0;
     bool is_depth = false;
     uint32_t count = 1;
+    bool shift_single_word = false;
 };
 } // namespace Shader
 
@@ -299,6 +300,15 @@ int main() {
         for (uint32_t k = 0; k < 4; k++) {
             CHECK(tex_desc_memo::c2_handle_of(s, ns, d_single, k) == handle_of(s, st, d_single, k));
             CHECK(tex_desc_memo::c2_handle_of(s, ns, d_sec, k) == handle_of(s, st, d_sec, k));
+            // (one word the program shifts itself; a tracker's guessed shift of one word is not applied)
+            Shader::TextureDescriptor d_shift = d_single;
+            d_shift.shift_left = 1 + (uint32_t)(k % 4);
+            CHECK(tex_desc_memo::c2_handle_of(s, ns, d_shift, k) == handle_of(s, st, d_shift, k));
+            d_shift.shift_single_word = true;
+            CHECK(tex_desc_memo::c2_handle_of(s, ns, d_shift, k) == handle_of(s, st, d_shift, k));
+            CHECK(tex_desc_memo::c2_can_read(ns, d_shift));
+            d_shift.shift_left = 32;   // (no shift C++ defines: left to handle_of)
+            CHECK(!tex_desc_memo::c2_can_read(ns, d_shift));
         }
         for (uint32_t off = 0; off <= 0x800; off += 4) {
             if (tex_desc_memo::c0_ssbo_can_read(ns, 0, off)) {

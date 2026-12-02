@@ -702,8 +702,9 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     if !runtimes::streamline_stays(fetched.streamline) {
         remove.extend(runtimes::streamline_files(&p.out));
     }
-    // (OptiScaler's the same: not placed by this build, the builder's go, and with them the settings it put there
-    // once, below; the player's own OptiScaler (kept) stays)
+    // (OptiScaler's the same: not placed by this build, the builder's files go; its OptiScaler.ini stays, OptiScaler's
+    // settings and the player's key for when it is on again (optiscaler_settings); the player's own OptiScaler (kept)
+    // stays)
     let was_record = Record::read(&p.out).ok();
     let optiscaler_aside = was_record.map(|r| r.optiscaler_aside).unwrap_or_default();
     if !runtimes::streamline_stays(fetched.optiscaler) || fetched.optiscaler_out {

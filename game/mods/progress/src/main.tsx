@@ -35,7 +35,8 @@ const s = styles({
   stat: { flexDirection: "row", alignItems: "center", gap: 8 },
   statIcon: { size: { width: 28, height: 28 }, borderRadius: 14, justifyContent: "center", alignItems: "center",
     background: "$surfaceSunken" },
-  statIconGlyph: { fontSize: SMALL },
+  // (18 in 28: 5 px each side, the icon on whole pixels, not 5.5)
+  statIconGlyph: { fontSize: 18 },
   statNum: { fontSize: 23, fontWeight: "bold" },
   statOf: { fontSize: 18, color: "$muted" },
   grow: { flexGrow: 1 },
@@ -71,7 +72,7 @@ const s = styles({
     borderRadius: "$radius", border: 2, borderColor: "#00000000" },
   zoneOn: { background: "$surfaceRaised", borderColor: "$accent" },
   zoneTop: { flexDirection: "row", alignItems: "center", gap: 10 },
-  zoneMark: { size: { width: 30 }, flexShrink: 0, fontSize: 20, color: "$accent", alignItems: "center" },
+  zoneMark: { size: { width: 30 }, flexShrink: 0, flexDirection: "row", justifyContent: "center", alignItems: "center", fontSize: 20, color: "$accent" },
   zoneName: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, fontSize: TEXT, fontWeight: "bold" },
   zoneCount: { fontSize: SMALL, color: "$muted" },
   zoneTrack: { margin: { left: 40 } },
@@ -83,7 +84,8 @@ const s = styles({
   groupText: { fontSize: 16, color: "$muted", fontWeight: "bold", letterSpacing: 1, flexGrow: 1 },
   line: { flexDirection: "row", alignItems: "center", gap: 10, size: { height: ROW }, maxSize: { width: 980 }, padding: { left: 8, right: 8 },
     borderRadius: "$radius", border: 2, borderColor: "#00000000" },
-  lineAlt: { background: "#ffffff08" },
+  // (every other row, areas and lines alike, a shade lighter)
+  lineAlt: { background: "#ffffff12" },
   lineOn: { background: "$surfaceRaised", borderColor: "$accent" },
   // (a line's state, its tick, diamond or padlock, centred in the same width)
   state: { size: { width: 26 }, flexShrink: 0, flexDirection: "row", justifyContent: "center", alignItems: "center" },
@@ -279,8 +281,8 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
               setZone(x.key);
               setAt(0);
             }}
-            render={(x) => (
-              <Box style={[s.zone, x.key === chosen ? s.zoneOn : null]}>
+            render={(x, i) => (
+              <Box style={[s.zone, i % 2 ? s.lineAlt : null, x.key === chosen ? s.zoneOn : null]}>
                 <Box style={s.zoneTop}>
                   {x.key === link ? <Box style={s.zoneMark}><Icon name="person" style={s.accent} /></Box>
                     : x.done === x.total ? <Box style={s.zoneMark}><Icon name="check" style={s.good} /></Box>

@@ -1209,6 +1209,9 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     if (!want_write) fs_overlay_path(g, path, sizeof path);
     { int hos_stand_in_damaged(const char *guest, char *path, size_t cap);   /* (oot_damaged_files.c: an incomplete dump) */
       if (!want_write) hos_stand_in_damaged(g, path, sizeof path); }
+    { void hos_movie_opened(const char *guest);   /* (oot_wide_sites.c: which movie the movie site draws) */
+      const size_t n = strlen(g);
+      if (!want_write && n > 5 && !_stricmp(g + n - 5, ".webm")) hos_movie_opened(g); }
     char relative[HOS_FS_PATH], checked[HOS_FS_PATH];
     Save *save = resolved == 2 ? save_for_path(path, relative) : NULL;
     if (save) AcquireSRWLockExclusive(&save_lock);

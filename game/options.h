@@ -40,5 +40,9 @@ enum { HOS_HUD_DEFAULT_PLACEMENT = 16 | (16 << 6) | (100 << 12) };
 /* (HOS_OPT_WIDE_MENUS, 102: Graphics' Ultrawide menus, game/hos_wide_ui.c reads it at each present by its number: 3 is Extended,
    the menus at their 16:9 size with their side panes at the screen's edges. The existing option callback: no new member.) */
 enum { HOS_OPT_WIDE_MENUS = 102, HOS_WIDE_MENUS_EXTENDED = 3 };
+/* (HOS_OPT_TITLE_FILL, 104: Graphics' Fill title screen, game/oot_wide_sites.c hos_site_wide_movie reads it at each draw of a
+   movie: 1, the title screen's movies zoomed to a wider picture's width; 0 kept in the middle 16:9 as the other movies. 103 is
+   taken by an open pull request.) */
+enum { HOS_OPT_TITLE_FILL = 104 };
 
 #endif

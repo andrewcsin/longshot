@@ -75,6 +75,7 @@ int hos_mods_romfs(const char *rel, char *out, size_t cap);
 int hos_mods_file(const char *rel, char *out, size_t cap);
 int hos_mods_dir_extras(const char *rel, int all, void (*fn)(void *, const char *, int, uint64_t), void *arg);
 int hos_stand_in_damaged(const char *guest, char *path, size_t cap);
+void hos_movie_opened(const char *guest);   /* (a movie file read open, host/nn_fs.c: game/oot_wide_sites.c's title movies) */
 
 /* ---- the Insert menu's rows of the game (game/menu/): plain data, which the renderer adds to its menu at the start, in
    place, as a module of gpu/vk/menu/ adds its own (gpu/vk/menu/game_rows.cpp, through MkwVkHost's game_menu_rows). A row is

@@ -69,6 +69,15 @@ static const GameMenuRow rows[] = {
      .tab = "graphics", .kind = GAME_MENU_CHOICE, .option = HOS_OPT_WIDE_MENUS,
      .lo = 0, .hi = 3, .step = 1, .default_value = 1, .choices = wide_menus, .hints = wide_menus_hints,
      .after = "fullscreen_monitor", .order = 50, .preset_exempt = 1},
+    {.key = "fill_title_screen",
+     .label = "Fill title screen",
+     .help = "With the Aspect ratio at a monitor's shape wider than 16:9: the title screen's movies (Link riding across "
+             "Hyrule Field and the scenes after it) zoomed to the screen's width, a little of their top and bottom left out. "
+             "Ultrawide menus at Centred still draws its sides over them. Off: in the middle 16:9, as the story movies "
+             "always are. Changes at once.",
+     .tab = "graphics", .kind = GAME_MENU_TOGGLE, .option = HOS_OPT_TITLE_FILL,   /* (game/oot_wide_sites.c) */
+     .lo = 0, .hi = 1, .step = 1, .default_value = 1,
+     .after = "fullscreen_monitor", .order = 51, .preset_exempt = 1},
 };
 
 const GameMenuRow *game_menu_rows(int *count) {

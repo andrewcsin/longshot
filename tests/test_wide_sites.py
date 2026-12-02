@@ -121,6 +121,10 @@ void hos_wide_ui_built(Ctx *c, uint64_t layout) { note(6, layout, c); }
 void hos_wide_ui_list_setup(Ctx *c, uint64_t engine) { note(8, engine, c); }
 int hos_camera_trace_enabled(void) { return 0; }
 void hos_log(const char *fmt, ...) { (void)fmt; note(7, 0, NULL); }
+/* (the Fill title screen row, read by the movie site only for a title movie, which no run here opens: tests/test_movie_shape.py
+   checks it) */
+enum { HOS_OPT_TITLE_FILL = 104 };
+static int rx_option(int id, int otherwise) { note(9, (uint64_t)id, NULL); return otherwise; }
 /* (the title card's sites, game/oot_wide_sites.c's too, are tests/test_title_card_sites.py's: here only what they link to) */
 typedef void (*A64Fn)(Ctx *);
 _Thread_local uint64_t hos_site_callee;

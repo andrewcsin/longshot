@@ -228,12 +228,40 @@ int hos_site_wide_bubble(Ctx *A64_NOESC c) {
     return 0;
 }
 
+/* (longshot) Whether the movie opened last is one of the title screen's (Event/Movie/Dm_Title_*.webm: Link riding across
+   Hyrule Field, 0005, and the scenes the title loops through after it, 0045 to 0095), told by host/nn_fs.c as the game opens
+   each movie file. They are scenery under the title's own layout (Title_00, placed as the menus are), so on a wider picture
+   the movie site zooms them to its width (the Fill title screen row, HOS_OPT_TITLE_FILL) instead of leaving black beside
+   them. The story movies keep their 16:9 */
+static volatile int title_movie;
+void hos_movie_opened(const char *guest) {
+    const int title = strstr(guest, "Event/Movie/Dm_Title_") != NULL;
+    if (title != title_movie) hos_log("wide: %s (%s)", title ? "the title screen's movies" : "a story movie", guest);
+    title_movie = title;
+}
+
 /* wide.movie (after the movie layer's draw loads ldp x9, x8, [x19, #0x18]): the movie kept at 16:9. Its viewport is at
    x29 - 40, its float bounds left, top, right, bottom at +8, +12, +16, +20. A wider picture: the left and right bounds
-   narrowed to the middle 16:9; a narrower one (by more than 1%): the top and bottom moved in by as much, bars above and
-   below */
+   narrowed to the middle 16:9, or for the title screen's movies with Fill title screen on (title_movie), the top and bottom
+   moved out by as much as the 16:9 picture at the full width is taller, the parts past the picture's edges cut off; a
+   narrower one (by more than 1%): the top and bottom moved in by as much, bars above and below */
 int hos_site_wide_movie(Ctx *A64_NOESC c) {
     const float m = hos_wide_margin;
+    if (m > 0.0f && m < 0.5f && title_movie && rx_option(HOS_OPT_TITLE_FILL, 1)) {
+        const uint64_t vp = c->x[29] - 40;
+        uint32_t ua = (uint32_t)recomp_load32(c, vp + 12), ub = (uint32_t)recomp_load32(c, vp + 20);
+        float a, b;
+        memcpy(&a, &ua, 4);
+        memcpy(&b, &ub, 4);
+        const float out = (b - a) * m / (1.0f - 2.0f * m);   /* (the middle's width is 1 - 2m of the picture's) */
+        a -= out;
+        b += out;
+        memcpy(&ua, &a, 4);
+        memcpy(&ub, &b, 4);
+        recomp_store32(c, vp + 12, ua);
+        recomp_store32(c, vp + 20, ub);
+        return 0;
+    }
     if (m > 0.0f) {
         const uint64_t vp = c->x[29] - 40;
         uint32_t ua = (uint32_t)recomp_load32(c, vp + 8), ub = (uint32_t)recomp_load32(c, vp + 16);

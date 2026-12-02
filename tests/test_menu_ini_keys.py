@@ -65,6 +65,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "dualsense_hd_haptics": "&opts.ds_hd_haptics",
     "dynamic_resolution": "&dyn_res_ui",
     "field_of_view": "&opts.fov",
+    "fill_title_screen": "menu_game_value(HOS_OPT_TITLE_FILL)",   # (new: the Fill title screen row)
     "fps_counter": "&opts.show_fps",
     "fps_counter_position": "&opts.fps_corner",
     "fps_counter_size": "&opts.fps_size",

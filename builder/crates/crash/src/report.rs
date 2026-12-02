@@ -349,6 +349,11 @@ impl Shown {
             if f.dlss.is_empty() { "NVIDIA DLSS: not named in the log" } else { &f.dlss },
             if f.fsr4.is_empty() { "AMD FSR 4: not named in the log" } else { &f.fsr4 }
         ));
+        if !f.foreign.is_empty() {
+            // (a mod loaded as a DLL beside the game, OptiScaler as winmm.dll: a backtrace through "winmm.dll" is the
+            // mod's, not Windows'. gpu/vk/foreign_dlls.h)
+            b.push_str(&format!("### DLLs beside the game that are not Longshot's\n\n{}\n\n", f.foreign));
+        }
         b.push_str("### Changes from the defaults\n\n");
         self.put_options(&mut b);
         b.push_str(&format!(

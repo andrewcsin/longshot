@@ -62,6 +62,8 @@ struct Options {
     // nvngx_dlssnr.dll found; vk_dlss.cpp dlss_nr_chain). Its values at first are the Default preset's (menu/dlss5.h);
     // a row that shows 0 to 2 holds hundredths
     int dlss5 = 0;                     // Off, On (RX_VK_DLSS_NR over it)
+    int optiscaler = 0;                // Off, On: OptiScaler beside the game from the next start (Windows; the builder reads
+                                       // the line, optiscaler=, before it starts the game: menu/optiscaler.cpp)
     int dlss5_resolution = 65;         // the model's working size: 25 to 100 % of the picture, in fives
     int dlss5_detail = 164;            // how far the picture moves to the model's, 0 to 200
     int dlss5_colour = 126;            // how much of the model's colour comes too, 0 to 200

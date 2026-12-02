@@ -111,4 +111,19 @@ inline void footer_lines(const Sample* s, int upscaler, int resolution, std::str
     if (ur::percent(resolution) == 0) out[1] += " (Auto)";
 }
 
+/// The footer's line under the upscaler's while OptiScaler is in the game (foreign_dlls.h): the upscaling goes through it,
+/// which may swap the engine the line above names for another; Longshot can't see which, so it names none. A line of its
+/// own, short, so the shortening of a long upscaler line never cuts it: "Through OptiScaler 0.9.5", the version from its
+/// ProductVersion ("0.9.5-final (90d9568)"), or none when it has none
+/// Whether OptiScaler is in the path of the frame as drawn: the gameplay frame was drawn by NVIDIA DLSS or DLAA, whose NGX
+/// calls OptiScaler takes as its inputs (the one way into it tested with Longshot). Outside gameplay (none drawn lately),
+/// or with the game's own upscaler, FSR 3.1, FSR 4 or XeSS, it is not: the footer says nothing of it then
+inline bool through_optiscaler(const Sample* s) {
+    return s && s->route == Route::Engine && upscaler_rows::is_dlss(s->engine);
+}
+inline std::string optiscaler_line(const std::string& version) {
+    const std::string v = version.substr(0, version.find_first_of(" -("));
+    return v.empty() ? std::string("Through OptiScaler") : "Through OptiScaler " + v;
+}
+
 }   // namespace mkwvk::upscale_route

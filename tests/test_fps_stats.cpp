@@ -179,6 +179,28 @@ int main() {
             smp.route = r, smp.engine = engine, smp.fxaa = fxaa, smp.in_w = iw, smp.in_h = ih, smp.out_w = ow, smp.out_h = oh;
             route::footer_lines(&smp, upscaler, resolution, l);
         };
+        CHECK("OptiScaler's line: its version, short of its build", route::optiscaler_line("0.9.5-final (90d9568)") ==
+                                                                        "Through OptiScaler 0.9.5");
+        CHECK("OptiScaler's line: no version, none named", route::optiscaler_line("") == "Through OptiScaler" &&
+                                                           route::optiscaler_line("1.0.0") == "Through OptiScaler 1.0.0");
+        CHECK("OptiScaler's line: a pre-release, short of its tag",
+              route::optiscaler_line("0.10.12-pre1 (abcdef0)") == "Through OptiScaler 0.10.12");
+        {   // (OptiScaler in the frame's path: drawn by DLSS or DLAA in gameplay; not outside it, nor by any other upscaler)
+            const auto through = [](route::Route r, int engine) {
+                route::Sample smp;
+                smp.route = r, smp.engine = engine;
+                return route::through_optiscaler(&smp);
+            };
+            CHECK("OptiScaler's line: not outside gameplay", !route::through_optiscaler(nullptr));
+            CHECK("OptiScaler's line: DLSS and DLAA drew", through(route::Route::Engine, ur::DLSS) &&
+                                                          through(route::Route::Engine, ur::DLAA));
+            CHECK("OptiScaler's line: not FSR 3.1, FSR 4, XeSS", !through(route::Route::Engine, ur::FSR3) &&
+                                                                !through(route::Route::Engine, ur::FSR4) &&
+                                                                !through(route::Route::Engine, ur::XESS));
+            CHECK("OptiScaler's line: not the game's own, a stand-in, a blit or a stretch",
+                  !through(route::Route::Network, ur::DLSS) && !through(route::Route::StandIn, ur::DLSS) &&
+                  !through(route::Route::Blit, ur::DLSS) && !through(route::Route::Stretch, ur::DLSS));
+        }
         route::footer_lines(nullptr, ur::GAME, 0, l);
         CHECK("none lately: not in gameplay", l[0] == "Resolution: not in gameplay" && l[1] == "Upscaling: Built-in (chosen)");
         lines(route::Route::Network, ur::GAME, 1920, 1080, 2560, 1440, ur::GAME, 2);

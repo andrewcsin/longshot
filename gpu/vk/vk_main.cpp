@@ -33,6 +33,7 @@
 #include "gpu_choice.h"
 #include "vk_menu.h"
 #include "vk_bug_report.h"
+#include "foreign_dlls.h"   // (report: foreign, the DLLs beside the game that are not Longshot's)
 #include "auto_settings.h"
 #include "vk_dlss.h"
 #include "vk_dlssg.h"
@@ -2400,6 +2401,8 @@ static const MkwVkRenderer* init_body(const MkwVkHost* h) {
     logf("report: gpu %s", device_report_text().c_str());
     logf("report: cpu %s", mkwvk::bug_report::cpu_text().c_str());
     logf("report: os %s", mkwvk::bug_report::os_text().c_str());
+    // (mods that went in as DLLs beside the game, OptiScaler's winmm.dll: foreign_dlls.h; the crash report's section of them)
+    foreign_dlls_start([](const std::string& foreign) { logf("report: foreign %s", foreign.c_str()); });
     if (!dev.mesh_shader && !dev.mesh_fallback) {
         // (the game draws its foliage, grass and many effects with mesh shaders: without them those draws are left out and the
         // picture is broken ("static"-like scenes). Said once, on its own thread, and the game goes on.)

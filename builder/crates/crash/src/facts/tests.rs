@@ -504,3 +504,12 @@ fn the_box_after_report_never_says_copied_when_nothing_took_it() {
     assert!(names::under_gamescope(Some("gamescope-0"), None) && names::under_gamescope(None, Some("KDE:Gamescope")));
     assert!(!names::under_gamescope(Some(""), Some("KDE")));
 }
+
+/// A mod beside the game (OptiScaler as winmm.dll): the renderer's `report: foreign` line, gpu/vk/foreign_dlls.h, read as it is
+/// (names, versions, signers: no folder), so the report says the DLL in a backtrace's "winmm.dll+0x..." is the mod's
+#[test]
+fn the_foreign_dlls_line_is_read() {
+    let line = "winmm.dll (OptiScaler 0.9.5-final (90d9568), signed by SignPath Foundation, in place of Windows' own)";
+    assert_eq!(facts(&[&format!("[hos host] report: foreign {line}")]).foreign, line);
+    assert_eq!(facts(&["[hos host] report: renderer Vulkan"]).foreign, "");
+}

@@ -91,6 +91,8 @@ pub struct LogFacts {
     pub cpu: String,
     /// `report: renderer`.
     pub renderer: String,
+    /// `report: foreign`: DLLs beside the game that are not Longshot's (OptiScaler as winmm.dll), names and versions.
+    pub foreign: String,
     /// The place: the last map, else the shaders' preparation or the title and intro.
     pub place: String,
     /// The crash in one line ([`summary`]).
@@ -285,6 +287,9 @@ impl LogFacts {
         }
         if let Some(v) = after("] report: renderer ") {
             self.renderer = take(v, 120);
+        }
+        if let Some(v) = after("] report: foreign ") {
+            self.foreign = take(v, 300);
         }
         if self.crash.is_empty()
             && let Some(i) = line.find("CRASH: exception 0x")

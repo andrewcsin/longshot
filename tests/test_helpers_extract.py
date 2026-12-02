@@ -69,6 +69,38 @@ class InsideFilter(unittest.TestCase):
             with self.assertRaises(tarfile.FilterError):
                 helpers.inside_filter(link, str(out))
 
+    def test_nothing_is_written_through_a_link_at_the_member_s_own_place(self):
+        # (a link that was there before: a file opened there, or a folder made, would be the one it leads to. A hard link too:
+        # tarfile writes its data there when it can't link)
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d, "out")
+            out.mkdir()
+            Path(d, "outside").mkdir()
+            Path(d, "kept").write_bytes(b"kept")
+            Path(out, "inside").write_bytes(b"x")
+            try:
+                (out / "file").symlink_to("../kept")
+                (out / "new").symlink_to("../made")   # (to nothing yet: a write would make it)
+                (out / "folder").symlink_to("../outside", target_is_directory=True)
+            except OSError:
+                self.skipTest("links need a privilege on this Windows")
+            for name, kind in (("file", tarfile.REGTYPE), ("new", tarfile.REGTYPE), ("folder", tarfile.DIRTYPE),
+                               ("file", tarfile.LNKTYPE)):
+                member = tarfile.TarInfo(name)
+                member.type, member.linkname = kind, "inside" if kind == tarfile.LNKTYPE else ""
+                with self.subTest(name=name, kind=kind), self.assertRaises(tarfile.FilterError):
+                    helpers.inside_filter(member, str(out))
+            # (through tarfile itself)
+            tar(Path(d, "a.tar"), [("file", None)])
+            with tarfile.open(Path(d, "a.tar")) as t, self.assertRaises(tarfile.FilterError):
+                t.extractall(out, filter=helpers.inside_filter)
+            self.assertEqual(Path(d, "kept").read_bytes(), b"kept")
+            self.assertFalse(Path(d, "made").exists())
+            # (a link member replaces the link that is there: tarfile removes it first)
+            link = tarfile.TarInfo("file")
+            link.type, link.linkname = tarfile.SYMTYPE, "inside"
+            self.assertEqual(helpers.inside_filter(link, str(out)).linkname, "inside")
+
     def test_extract_unpacks_it(self):
         with tempfile.TemporaryDirectory() as d:
             tar(Path(d, "a.tar"), [("m/generic/include/h.h", None), ("m/arch/include", "../generic/include")])

@@ -795,6 +795,86 @@ mod tests {
         assert_eq!(r, result::OK);
     }
 
+    /// `rel`'s file opened as RENAME opens it, in root 1 (the cache).
+    fn to_rename(s: &Service, d: &Dir, rel: &str) -> OwnedHandle {
+        let access = DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+        open_in(&s.at(1), &p(d, rel), access, SHARE_ALL, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT, 0, true).unwrap().0
+    }
+
+    #[test]
+    fn a_rename_reaches_its_target_by_the_folder_s_handle() {
+        let d = dir("rename");
+        let s = service(&d);
+        let cache = d.0.join(r"game\cache");
+        std::fs::write(cache.join("a.tmp"), "new").unwrap();
+        std::fs::write(cache.join("b.bin"), "old").unwrap();
+        let h = to_rename(&s, &d, r"game\cache\a.tmp");
+        let folder = open_parent(&s.at(1), &p(&d, r"game\cache\b.bin")).unwrap();
+        assert_eq!(rename(&h, Some(&folder), "b.bin", false), Err(ERROR_ALREADY_EXISTS), "replaced only when asked");
+        assert_eq!(std::fs::read_to_string(cache.join("b.bin")).unwrap(), "old");
+        assert_eq!(rename(&h, Some(&folder), "b.bin", true), Ok(()));
+        assert_eq!(std::fs::read_to_string(cache.join("b.bin")).unwrap(), "new");
+        assert!(!cache.join("a.tmp").exists());
+    }
+
+    /// A junction at `at` to `to`: none where there are none to make (Wine).
+    fn junction(at: &std::path::Path, to: &std::path::Path) -> bool {
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output();
+        made.is_ok_and(|o| o.status.success()) && std::fs::symlink_metadata(at).is_ok_and(|m| m.is_symlink())
+    }
+
+    #[test]
+    fn a_folder_swapped_for_a_junction_after_the_check_takes_no_rename_out() {
+        let d = dir("swap");
+        let s = service(&d);
+        let cache = d.0.join(r"game\cache");
+        std::fs::create_dir(cache.join("sub")).unwrap();
+        std::fs::write(cache.join("a.tmp"), "theirs").unwrap();
+        let h = to_rename(&s, &d, r"game\cache\a.tmp");
+        let folder = open_parent(&s.at(1), &p(&d, r"game\cache\sub\secret.txt")).unwrap();
+        // (what the game could do between the check and the rename)
+        std::fs::rename(cache.join("sub"), cache.join("moved")).unwrap();
+        if !junction(&cache.join("sub"), &d.0.join("outside")) {
+            return;
+        }
+        assert_eq!(rename(&h, Some(&folder), "secret.txt", true), Ok(()));
+        assert_eq!(std::fs::read_to_string(d.0.join(r"outside\secret.txt")).unwrap(), "secret", "outside untouched");
+        assert_eq!(std::fs::read_to_string(cache.join(r"moved\secret.txt")).unwrap(), "theirs");
+        // (and through the service, the junction in place when it is asked)
+        std::fs::write(cache.join("b.tmp"), "theirs").unwrap();
+        let to = p(&d, r"game\cache\sub\secret.txt");
+        let (r, _) = s.serve(me(), &req(6, 1, 0, 0, &p(&d, r"game\cache\b.tmp"), &to));
+        assert_ne!(r, result::OK, "a rename through a junction");
+        assert_eq!(std::fs::read_to_string(d.0.join(r"outside\secret.txt")).unwrap(), "secret");
+    }
+
+    #[test]
+    fn a_rename_to_a_name_that_is_no_plain_file_s_is_refused() {
+        // (the NT call takes a name as it is, where CreateFileW would rewrite it: the form must refuse each)
+        let d = dir("names");
+        let s = service(&d);
+        let cache = d.0.join(r"game\cache");
+        std::fs::write(cache.join("a.tmp"), "theirs").unwrap();
+        let from = p(&d, r"game\cache\a.tmp");
+        let base = p(&d, r"game\cache");
+        for leaf in
+            ["b.bin:s", "b.bin::$DATA", ":s", "b?", "b*", r"..\e.bin", r"..\..\outside\secret.txt", "NUL", "con.txt"]
+        {
+            let (r, _) = s.serve(me(), &req(6, 1, 0, 0, &from, &format!(r"{base}\{leaf}")));
+            assert_ne!(r, result::OK, "{leaf}");
+            assert_eq!(std::fs::read_to_string(cache.join("a.tmp")).unwrap(), "theirs", "{leaf}");
+        }
+        assert_eq!(std::fs::read_to_string(d.0.join(r"outside\secret.txt")).unwrap(), "secret");
+        assert_eq!(std::fs::read_to_string(d.0.join(r"game\image.bin")).unwrap(), "image bytes");
+        // (a name Windows would trim stays trimmed: never a file only the NT names can reach)
+        for leaf in ["c.bin.", "c.bin "] {
+            std::fs::write(cache.join("a.tmp"), "theirs").unwrap();
+            let _ = s.serve(me(), &req(6, 1, 0, 0, &from, &format!(r"{base}\{leaf}")));
+            let kept = |e: std::fs::DirEntry| !e.file_name().to_string_lossy().ends_with(['.', ' ']);
+            assert!(std::fs::read_dir(&cache).unwrap().all(|e| kept(e.unwrap())), "{leaf:?}");
+        }
+    }
+
     #[test]
     fn a_handle_given_reads_its_attributes_as_create_file_w_s_does() {
         // (CreateFileW's handle always carries FILE_READ_ATTRIBUTES: Rust's std::fs::metadata, is_dir and is_file open

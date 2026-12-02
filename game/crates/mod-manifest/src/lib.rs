@@ -18,6 +18,11 @@ use std::path::{Path, PathBuf};
 
 /// The manifest's file name.
 pub const NAME: &str = "mod.toml";
+/// The manifest's file name in the older format, which is no longer read.
+pub const OLD_NAME: &str = "mod.json";
+/// What a mod that has [`OLD_NAME`] and no [`NAME`] is told.
+pub const OLD_FORMAT: &str =
+    "This mod uses an older mod format (mod.json): its author needs to republish it for this version.";
 /// The manifest's JSON Schema, as published (`api::manifest::schema::URL` is the same).
 pub const SCHEMA_URL: &str = "https://longshot.magicbean.dev/schemas/mod.schema.json";
 /// The first line of a `mod.toml` that names the schema for taplo and Even Better TOML.
@@ -27,6 +32,12 @@ pub const SCHEMA_LINE: &str = "#:schema https://longshot.magicbean.dev/schemas/m
 #[must_use]
 pub fn is_name(name: &str) -> bool {
     name == NAME
+}
+
+/// Whether `name` is the older format's manifest file name (a `mod.json`, in any case of letters).
+#[must_use]
+pub fn is_old_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(OLD_NAME)
 }
 
 /// Whether the folder `dir` has a manifest file.
@@ -260,6 +271,7 @@ min = 0
         std::fs::write(d.join(NAME), "id = \"a/b\"\n").unwrap();
         assert_eq!(read(&d, 1 << 20).unwrap().unwrap().path, d.join(NAME));
         assert!(has(&d) && is_name("mod.toml") && !is_name("mod.json"));
+        assert!(is_old_name("mod.json") && !is_old_name("mod.toml"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

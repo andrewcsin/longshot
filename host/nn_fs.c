@@ -1209,9 +1209,6 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     if (!want_write) fs_overlay_path(g, path, sizeof path);
     { int hos_stand_in_damaged(const char *guest, char *path, size_t cap);   /* (oot_damaged_files.c: an incomplete dump) */
       if (!want_write) hos_stand_in_damaged(g, path, sizeof path); }
-    { void hos_movie_opened(const char *guest);   /* (oot_wide_sites.c: which movie the movie site draws) */
-      const size_t n = strlen(g);
-      if (!want_write && n > 5 && !_stricmp(g + n - 5, ".webm")) hos_movie_opened(g); }
     char relative[HOS_FS_PATH], checked[HOS_FS_PATH];
     Save *save = resolved == 2 ? save_for_path(path, relative) : NULL;
     if (save) AcquireSRWLockExclusive(&save_lock);
@@ -1262,6 +1259,10 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     G64(ARG(0)) = new_handle(fh);
     if (save) { ReleaseSRWLockExclusive(&save_lock); if (away) hos_vcore_back(); }
     if (hos_trace || fs_trace()) hos_log("fs: OpenFile(%s)", g);
+    { void hos_movie_opened(const char *guest);   /* (oot_wide_sites.c: which movie the movie site draws; told once the
+                                                      movie is open, so a movie that fails to open leaves it as it was) */
+      const size_t n = strlen(g);
+      if (!want_write && n > 5 && !_stricmp(g + n - 5, ".webm")) hos_movie_opened(g); }
     RET(0);
 }
 

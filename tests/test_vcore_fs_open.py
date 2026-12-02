@@ -11,7 +11,10 @@ that record whether the thread holds its core in host_path and in CreateFileA, t
 - a thread that holds no core when it calls OpenFile takes none;
 - a RomFS open never touches save_lock; a staged open resolves before locking and checks its path under the lock;
 - a RomFS that is the .nup's index opens its files through host/romfs.h's hos_romfs_open, without the core, and a file it
-  lacks is not found, the core back.
+  lacks is not found, the core back;
+- the movie the movie site draws (game/oot_wide_sites.c's hos_movie_opened, compiled in) is told by a movie that opened:
+  a title movie selects the title's, a story movie the story's; a movie that fails to open, is left out, or is not in the
+  .nup's index, and a write open, leave the selection as it was.
 
 python -I -B tests/test_vcore_fs_open.py [--cxx clang++]
 """
@@ -82,7 +85,7 @@ static int host_path(const char *g, char *out, size_t cap, int *writable) {
     return path_ok;
 }
 int hos_ultrawide_redirect(const char *guest, char *out, size_t cap) { (void)guest, (void)out, (void)cap; return 0; }
-void hos_movie_opened(const char *guest) { (void)guest; }
+@MOVIE_OPENED@
 int hos_stand_in_damaged(const char *guest, char *path, size_t cap) { (void)guest, (void)path, (void)cap; return 0; }
 static void fs_overlay_path(const char *guest, char *path, size_t cap) { (void)guest, (void)path, (void)cap; }
 static int hos_blank_cached_icon(const char *guest, const char *host) { (void)guest, (void)host; return blank; }
@@ -196,6 +199,31 @@ int main(void) {
     check(lock_touches == 2 && checked_locked == 1 && locked_in_create == 1 && locked == 0,
           "a staged read-only open checks and opens under save_lock, then releases it");
     check(held_at_lock == 0 && held == 1 && takes == 1, "a staged open waits without a core and returns with it");
+    /* the movie the movie site draws (game/oot_wide_sites.c): told by a read open that succeeded, and by no other */
+    path_ok = 1, path_writable = 0, create_ok = 1;
+    static const char TITLE[] = "rom:/Event/Movie/Dm_Title_0005.webm", STORY[] = "rom:/Event/Movie/Dm_Kokiri_0000.webm";
+    r = open_file(TITLE, 1, 1);
+    check(r == 0 && title_movie == 1, "a title movie that opens selects the title's movies");
+    create_ok = 0;
+    r = open_file(STORY, 1, 1);
+    check(r == R_PATH_NOT_FOUND && title_movie == 1, "a story movie that fails to open leaves the title's selected");
+    create_ok = 1;
+    set_env("HOS_NO_MOVIES", "1");
+    r = open_file(STORY, 1, 1);
+    check(r == R_PATH_NOT_FOUND && title_movie == 1, "a story movie left out (HOS_NO_MOVIES) leaves the title's selected");
+    set_env("HOS_NO_MOVIES", NULL);
+    hos_romfs_index = &index, hos_romfs_dir = "rom:", rom_found = 0;
+    r = open_file(STORY, 1, 1);
+    check(r == R_PATH_NOT_FOUND && title_movie == 1, "a story movie the .nup's index lacks leaves the title's selected");
+    hos_romfs_index = NULL, hos_romfs_dir = NULL;
+    path_writable = 1;
+    r = open_file(STORY, 2, 1);
+    check(r == 0 && title_movie == 1, "a movie opened to write leaves the title's selected");
+    path_writable = 0;
+    r = open_file(STORY, 1, 1);
+    check(r == 0 && title_movie == 0, "a story movie that opens selects the story's");
+    r = open_file(TITLE, 1, 1);
+    check(r == 0 && title_movie == 1, "a title movie after it selects the title's again");
     if (!bad) puts("ok");
     return bad;
 }
@@ -213,7 +241,12 @@ def main():
         actual = block(src, "static void fs_open_file(Ctx *c) {") + "\n" + actual
     # (romfs_rel: a path's part under the RomFS)
     actual = block(src, "static const char *romfs_rel(const char *path) {") + "\n" + actual
-    fixture = HARNESS.replace("@OPEN@", actual)
+    # (the movie site's selection, game/oot_wide_sites.c: the actual hos_movie_opened and its flag)
+    sites = (ROOT / "game" / "oot_wide_sites.c").read_text(encoding="utf-8")
+    if "\nstatic int title_movie;\n" not in sites:
+        raise SystemExit("FAIL: no title_movie in game/oot_wide_sites.c")
+    opened = "static int title_movie;\n" + block(sites, "void hos_movie_opened(const char *guest) {")
+    fixture = HARNESS.replace("@OPEN@", actual).replace("@MOVIE_OPENED@", opened)
     compiler = shutil.which(args.cxx)
     if not compiler:
         raise SystemExit("C++ compiler not found: " + args.cxx)
@@ -226,7 +259,7 @@ def main():
         result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
         print(result.stdout, end="")
         if result.returncode or "ok" not in result.stdout:
-            raise SystemExit("OpenFile holds its virtual core through host_path (issue 1929)")
+            raise SystemExit("OpenFile: the checks above failed (its virtual core, issue 1929, or the movie it tells the movie site)")
 
 
 if __name__ == "__main__":

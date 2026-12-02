@@ -125,7 +125,7 @@ def main():
     callback = re.search(r"^int hos_site_wide_movie\(Ctx \*A64_NOESC c\) \{.*?^\}", sites, re.M | re.S)
     if not callback:
         raise SystemExit("FAIL: no hos_site_wide_movie in %s" % args.sites)
-    opened = re.search(r"^static volatile int title_movie;\nvoid hos_movie_opened\(const char \*guest\) \{.*?^\}", sites,
+    opened = re.search(r"^static int title_movie;\nvoid hos_movie_opened\(const char \*guest\) \{.*?^\}", sites,
                        re.M | re.S)
     if not opened:
         raise SystemExit("FAIL: no title_movie and hos_movie_opened in %s" % args.sites)

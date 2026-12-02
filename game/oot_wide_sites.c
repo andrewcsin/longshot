@@ -232,12 +232,13 @@ int hos_site_wide_bubble(Ctx *A64_NOESC c) {
    Hyrule Field, 0005, and the scenes the title loops through after it, 0045 to 0095), told by host/nn_fs.c as the game opens
    each movie file. They are scenery under the title's own layout (Title_00, placed as the menus are), so on a wider picture
    the movie site zooms them to its width (the Fill title screen row, HOS_OPT_TITLE_FILL) instead of leaving black beside
-   them. The story movies keep their 16:9 */
-static volatile int title_movie;
+   them. The story movies keep their 16:9. The thread that opens the file writes it and the movie draw's reads it: atomic,
+   relaxed (it guards no other data) */
+static int title_movie;
 void hos_movie_opened(const char *guest) {
     const int title = strstr(guest, "Event/Movie/Dm_Title_") != NULL;
-    if (title != title_movie) hos_log("wide: %s (%s)", title ? "the title screen's movies" : "a story movie", guest);
-    title_movie = title;
+    if (__atomic_exchange_n(&title_movie, title, __ATOMIC_RELAXED) != title)
+        hos_log("wide: %s (%s)", title ? "the title screen's movies" : "a story movie", guest);
 }
 
 /* wide.movie (after the movie layer's draw loads ldp x9, x8, [x19, #0x18]): the movie kept at 16:9. Its viewport is at
@@ -247,7 +248,7 @@ void hos_movie_opened(const char *guest) {
    narrower one (by more than 1%): the top and bottom moved in by as much, bars above and below */
 int hos_site_wide_movie(Ctx *A64_NOESC c) {
     const float m = hos_wide_margin;
-    if (m > 0.0f && m < 0.5f && title_movie && rx_option(HOS_OPT_TITLE_FILL, 1)) {
+    if (m > 0.0f && m < 0.5f && __atomic_load_n(&title_movie, __ATOMIC_RELAXED) && rx_option(HOS_OPT_TITLE_FILL, 1)) {
         const uint64_t vp = c->x[29] - 40;
         uint32_t ua = (uint32_t)recomp_load32(c, vp + 12), ub = (uint32_t)recomp_load32(c, vp + 20);
         float a, b;

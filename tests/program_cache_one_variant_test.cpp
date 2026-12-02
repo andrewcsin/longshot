@@ -106,6 +106,7 @@ constexpr size_t kZstdHead = 20;
 constexpr uint32_t kCompressedKind = 16;
 // (the shader store, gpu/vk/spirv_pack.h, as vk_progcache.cpp has it: on when the runner names a folder for it, a second
 // argument. Each stage's SPIR-V is then a reference to it, and every read takes it from there)
+#define SPIRV_PACK_NO_ZSTD   // (the store keeps its blobs as they are here: tests/spirv_pack_test.cpp has zstd's)
 #include "../gpu/vk/spirv_pack.h"
 // (never destroyed, as vk_progcache.cpp's: destroyed at exit, after the main thread's read handle, it would close that handle
 // a second time)

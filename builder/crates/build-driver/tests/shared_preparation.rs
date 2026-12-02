@@ -56,7 +56,7 @@ fn a_second_instance_reuses_only_matching_successful_shader_preparation() {
     fs::create_dir_all(root.join("store")).unwrap();
     let header = |magic: &[u8; 4]| {
         let mut h = magic.to_vec();
-        h.extend(1u32.to_le_bytes());
+        h.extend(2u32.to_le_bytes());
         h.extend(7u32.to_le_bytes());
         h.extend([0; 4]);
         h
@@ -65,16 +65,16 @@ fn a_second_instance_reuses_only_matching_successful_shader_preparation() {
     let mut index = header(b"LSPI");
     for id in [1u64, 2u64] {
         let offset = pack.len() as u64 + 24;
-        for field in [id, id, 1] {
+        for field in [id, id, 1 | 4 << 32] {
             pack.extend(field.to_le_bytes());
         }
         pack.extend(1u32.to_le_bytes());
-        for field in [id, id, offset, 1] {
+        for field in [id, id, offset, 1 | 4 << 32] {
             index.extend(field.to_le_bytes());
         }
     }
-    fs::write(root.join("store/spirv.pack"), &pack).unwrap();
-    fs::write(root.join("store/spirv.idx"), &index).unwrap();
+    fs::write(root.join("store/spirv.zpack"), &pack).unwrap();
+    fs::write(root.join("store/spirv.zidx"), &index).unwrap();
     let mut programs = [0u8; 17];
     programs[..4].copy_from_slice(b"HSP1");
     programs[4..8].copy_from_slice(&7u32.to_le_bytes());
@@ -147,13 +147,13 @@ fn a_second_instance_reuses_only_matching_successful_shader_preparation() {
     assert!(!plan_reuses_shaders(), "a renderer change should restore the cold shader budget");
     fs::copy(first.join(shaders::key_files(cfg!(windows))[0]), &renderer).unwrap();
     assert!(!stale(&second), "restoring a previously prepared renderer reuses its receipt");
-    fs::write(root.join("store/spirv.idx"), b"incomplete index").unwrap();
+    fs::write(root.join("store/spirv.zidx"), b"incomplete index").unwrap();
     assert!(stale(&first), "a folder-local record cannot override a missing SPIR-V generation");
-    fs::write(root.join("store/spirv.idx"), &index[..48]).unwrap();
-    fs::write(root.join("store/spirv.pack"), &pack[..44]).unwrap();
+    fs::write(root.join("store/spirv.zidx"), &index[..48]).unwrap();
+    fs::write(root.join("store/spirv.zpack"), &pack[..44]).unwrap();
     assert!(stale(&first), "a valid, nonempty but truncated store needs preparation");
-    fs::write(root.join("store/spirv.idx"), &index).unwrap();
-    fs::write(root.join("store/spirv.pack"), &pack).unwrap();
+    fs::write(root.join("store/spirv.zidx"), &index).unwrap();
+    fs::write(root.join("store/spirv.zpack"), &pack).unwrap();
     assert!(!stale(&first));
     // Play grows both caches: the first start saves the pipeline cache with what the preparation left to it (the mesh
     // fallback's compute pipelines), a later start writes the play files into it, and each program translated in play is

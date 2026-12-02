@@ -216,8 +216,12 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
   }, [states, link]);
   const chosen = zone ?? (list.some((z) => z.key === link) ? link : list[0]?.key ?? STORY);
   const grouped = useMemo(() => states ? groups(c, states, chosen, kept.show, off) : [], [states, chosen, kept, off]);
-  const rows = useMemo(() => grouped.flatMap((g) => [{ group: g.kind, done: g.done, total: g.total },
-    ...g.lines.map((line) => ({ line }))]), [grouped]);
+  // (every other line shaded down the whole list, the kinds' headings left out of the count)
+  const rows = useMemo(() => {
+    let n = 0;
+    return grouped.flatMap((g) => [{ group: g.kind, done: g.done, total: g.total },
+      ...g.lines.map((line) => ({ line, alt: n++ % 2 === 1 }))]);
+  }, [grouped]);
   if (!states)
     return <Text style={s.muted}>{t("Load a save: this window shows what it has done and what is left.")}</Text>;
   const all = list.reduce((k, z) => ({ done: k.done + z.done, feasible: k.feasible + z.feasible, total: k.total + z.total }),
@@ -316,7 +320,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
                 const line = c.lines[r.line], st = states[r.line];
                 const v = cell(line, st, l, { done: t("Done"), later: t("Later in the story") });
                 return (
-                  <Box style={[s.line, i % 2 ? s.lineAlt : null, i === pickRow ? s.lineOn : null]}>
+                  <Box style={[s.line, r.alt ? s.lineAlt : null, i === pickRow ? s.lineOn : null]}>
                     {st.done ? <Box style={s.state}><Icon name="check" style={s.good} /></Box>
                       : st.feasible ? <Box style={s.state}><Text style={[s.stateGlyph, s.warn]}>{"◆"}</Text></Box>
                         : <Box style={s.state}><Icon name="lock" style={s.muted} /></Box>}

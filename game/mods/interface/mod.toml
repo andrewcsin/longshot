@@ -72,7 +72,7 @@ help = "Which keys open and close this menu. F1 always does; F1 only leaves Inse
 store = "options"
 presetExempt = true
 abi = ["renderer", "host"]
-place = { tab = "controls", after = "controls_page", order = 100 }
+place = { tab = "controls", section = "keyboard_mouse", order = 80 }
 
 [[settings]]
 id = "controller_menu_button"
@@ -84,7 +84,7 @@ help = "Which of the controller's buttons opens and closes this menu, so that no
 store = "options"
 presetExempt = true
 abi = ["renderer", "host"]
-place = { tab = "controls", after = "controls_page", order = 110 }
+place = { tab = "controls", section = "controller", order = 110 }
 
 [[settings]]
 id = "compact_menu_key"
@@ -95,7 +95,7 @@ help = "Which key makes the menu compact, and full again. On a controller, Y doe
 store = "options"
 presetExempt = true
 abi = ["renderer", "host"]
-place = { tab = "controls", after = "controls_page", order = 120 }
+place = { tab = "controls", section = "keyboard_mouse", order = 90 }
 
 [[settings]]
 id = "command_palette_key"
@@ -106,4 +106,4 @@ help = "A key that opens the command palette while you play: the commands your m
 store = "options"
 presetExempt = true
 abi = ["renderer", "host"]
-place = { tab = "controls", after = "controls_page", order = 130 }
+place = { tab = "controls", section = "keyboard_mouse", order = 100 }

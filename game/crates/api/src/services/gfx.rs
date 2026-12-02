@@ -1771,6 +1771,8 @@ mod tests {
         // first, as the mods' stores' files do, and no id's part begins with `_`)
         let p = |a: &str, b: &str| std::path::Path::new(a).join(b);
         assert_eq!(shot_folder(&ModId::new("nul/photo")), p("_nul", "photo"));
+        // (a mod's tests, named "tests:<id>": Windows takes no ':' in a folder's name)
+        assert_eq!(shot_folder(&ModId::new("tests:some/photo")), p("tests~some", "photo"));
         assert_eq!(shot_folder(&ModId::new("some/com1.x")), p("some", "_com1.x"));
         assert_eq!(shot_folder(&ModId::new("console/photo")), p("console", "photo"), "a name that only begins as one");
     }

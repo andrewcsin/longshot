@@ -1020,8 +1020,9 @@ def close_worker(libpath, root):
 
 
 def close_cases(libpath, tmp):
+    env = {k: v for k, v in os.environ.items() if k not in ("HOS_SAVE_DIR", "LONGSHOT_PROFILE")}
     subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--close-worker", str(libpath),
-                    str(tmp / "close")], check=True, timeout=120)
+                    str(tmp / "close")], env=env, check=True, timeout=120)
 
 
 def main():

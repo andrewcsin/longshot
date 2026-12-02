@@ -369,6 +369,53 @@ const SL_RUNTIME: &[File] = &[
 /// once the player accepted them, never by the builder), checked by crate::play::Profile::streamline_accepted.
 pub const SL_PIN: &str = SL_REPO.1;
 
+/// OptiScaler v0.9.5 (github.com/optiscaler/OptiScaler, GPL-3.0): its release's archive, the URL and SHA-256 GitHub
+/// gives for it (70,418,897 bytes), which its files come out of. Windows' own tar (libarchive) reads a .7z.
+const OPTISCALER_ARCHIVE: (&str, &str) = (
+    "https://github.com/optiscaler/OptiScaler/releases/download/v0.9.5/Optiscaler_0.9.5-final.20261116.7z",
+    "77e3ed76bed04e1fb32bacb5a72799ff172f3da22ed5231c0cf3e84fe6761662",
+);
+
+/// The commit of OptiScaler's v0.9.5 tag (its OptiScaler.dll's ProductVersion "0.9.5-final (90d9568)"): the profile's
+/// key names it when OptiScaler is wanted, so a builder with another pin updates the game folder.
+pub const OPTISCALER_PIN: &str = "90d9568d576d93ebb2d6c1c207596d21e9900651";
+
+/// What of OptiScaler's archive goes beside longshot.exe, the official files unchanged: OptiScaler itself as
+/// `winmm.dll` (longshot.exe imports winmm, so Windows loads it from beside the exe at the start; OptiScaler's own
+/// setup says winmm.dll for Vulkan), Nukem's DLSS-FG-to-FSR3 (GPL-3.0) and fakenvapi with its settings (MIT). Never
+/// AMD's, Intel's or Microsoft's files of the archive, nor a name Longshot puts there itself (its FSR 4 and XeSS
+/// runtimes: OptiScaler uses those).
+const OPTISCALER_FILES: &[File] = &[
+    f("OptiScaler.dll", "e2300905b2b7e6e14c8c4b02c0c555c4582fafc92a2e36e117ce027b7e259d59", "winmm.dll"),
+    f(
+        "dlssg_to_fsr3_amd_is_better.dll",
+        "806020c0444f7841a3a9f661295c16fc482e981e0666d0b9624bf6ccd19c4b5e",
+        "dlssg_to_fsr3_amd_is_better.dll",
+    ),
+    f("fakenvapi.dll", "373e73dc06e2d66e90083fde3bc99ef5c1ed0bef98d1f7eda56c8b073269c3f1", "fakenvapi.dll"),
+    f("fakenvapi.ini", "a4bfa3ec7b4badd93ae5e1ad74a582238082d871f54f38f68e7d9fb6384ce772", "fakenvapi.ini"),
+];
+
+/// OptiScaler's settings, out of the same archive: put beside the game once ([`Fetched::seeds`]), then OptiScaler's
+/// (it saves its settings there) and the player's, never checked against the pin, but for the four shortcut lines
+/// each play sets ([`optiscaler_keys`]).
+const OPTISCALER_INI: &[File] =
+    &[f("OptiScaler.ini", "4f3314dc1fc4ecad800b2ce99c2adf972eda3954504dc3a273487ddaab75924d", OPTISCALER_INI_NAME)];
+
+/// OptiScaler's settings file's name beside the game.
+pub const OPTISCALER_INI_NAME: &str = "OptiScaler.ini";
+
+/// The tree's files that go with OptiScaler's (`third_party/optiscaler/`, which a release carries): its licenses and
+/// where its source is (the GPL's source offer), as `data/licenses/optiscaler/<name>` (where the game folder keeps the
+/// other third-party licenses). `LICENSE` is the GPL-3.0's text: the tree's own `LICENSE`, byte for byte OptiScaler's
+/// at its tag (this module's tests check it).
+pub const OPTISCALER_TREE: [(&str, &str); 4] = [
+    ("LICENSE", "LICENSE"),
+    ("third_party/optiscaler/LICENSE-dlssg-to-fsr3.md", "LICENSE-dlssg-to-fsr3.md"),
+    ("third_party/optiscaler/LICENSE-fakenvapi.txt", "LICENSE-fakenvapi.txt"),
+    ("third_party/optiscaler/PROVENANCE.md", "PROVENANCE.md"),
+];
+
 /// A game folder record's `streamline` (crate::folder::Record::streamline), for a build that was asked for Streamline's
 /// runtime: put beside the game.
 pub const SL_PLACED: &str = "placed";
@@ -393,17 +440,55 @@ const SL_TRIED_UNPACK: &str = "unpack";
 /// build.
 const SL_TRIED_PINNED: &str = "pinned";
 
-/// The name of the mark, in `<cache>/runtimes/`, of the last build that left Streamline's runtime out for this pin
-/// (its time: when; its text: why, [`SL_TRIED_DOWNLOAD`], [`SL_TRIED_UNPACK`] or [`SL_TRIED_PINNED`]), taken away once
-/// the runtime is had.
-fn sl_tried_name() -> String {
-    format!("sl-runtime-{}.tried", &SL_PIN[..12])
+/// A runtime that comes out of one pinned archive, as the builder fetches it ([`archived_runtime`]): Streamline's
+/// ([`SL`]) and OptiScaler's ([`OPTISCALER`]).
+#[derive(Clone, Copy, Debug)]
+struct Archived {
+    /// The start of its last try's mark's name ([`tried_name`]) and of the folder it is unpacked into.
+    name: &'static str,
+    /// The pin its files are of: a mark is this pin's alone.
+    pin: &'static str,
+    /// The archive's size, said in the log as it is downloaded.
+    size: &'static str,
+    /// The warning's words when a build leaves it out (`Why: ...` follows; its code: [`archived_runtime`]'s).
+    left_out: &'static str,
 }
 
-/// The mark of a build that left Streamline's runtime out (`why`), or none once it is had. Best effort: a cache that
-/// can't be written leaves none, and a play tries again.
-fn sl_tried(dir: &Path, why: Option<&str>) {
-    let at = dir.join(sl_tried_name());
+/// Streamline's runtime, out of [`SL_ZIP`].
+const SL: Archived = Archived {
+    name: "sl-runtime",
+    pin: SL_PIN,
+    size: "276 MB",
+    left_out: "DLSS Frame Generation through NVIDIA Streamline is left out of this build, which has DLSS as without it; \
+               a later update of this game folder tries again.",
+};
+
+/// OptiScaler's files, out of [`OPTISCALER_ARCHIVE`].
+const OPTISCALER: Archived = Archived {
+    name: "optiscaler",
+    pin: OPTISCALER_PIN,
+    size: "70 MB",
+    left_out: "OptiScaler is left out of this build, which runs as without it; a later update of this game folder \
+               tries again.",
+};
+
+/// The name of the mark, in `<cache>/runtimes/`, of the last build that left `a`'s runtime out for its pin (its
+/// time: when; its text: why, [`SL_TRIED_DOWNLOAD`], [`SL_TRIED_UNPACK`] or [`SL_TRIED_PINNED`]), taken away once the
+/// runtime is had.
+fn tried_name(a: &Archived) -> String {
+    format!("{}-{}.tried", a.name, &a.pin[..12])
+}
+
+/// [`tried_name`] of Streamline's runtime.
+#[cfg(test)]
+fn sl_tried_name() -> String {
+    tried_name(&SL)
+}
+
+/// The mark of a build that left `a`'s runtime out (`why`), or none once it is had. Best effort: a cache that can't be
+/// written leaves none, and a play tries again.
+fn tried(a: &Archived, dir: &Path, why: Option<&str>) {
+    let at = dir.join(tried_name(a));
     match why {
         Some(w) => {
             let _ = fsx::write_atomic(&at, w.as_bytes());
@@ -419,7 +504,17 @@ fn sl_tried(dir: &Path, why: Option<&str>) {
 /// that failed, or of a first tar that failed, at least [`SL_RETRY_AFTER`] ago (or dated later than now: a clock set
 /// back); not for files that are not the pinned ones, no tar, or a tar that failed twice.
 pub fn sl_retry_due(cache: &Path, now: std::time::SystemTime) -> bool {
-    let at = cache.join("runtimes").join(sl_tried_name());
+    retry_due(&SL, cache, now)
+}
+
+/// [`sl_retry_due`] for OptiScaler's files (crate::play::RebuildReason::OptiScaler).
+pub fn optiscaler_retry_due(cache: &Path, now: std::time::SystemTime) -> bool {
+    retry_due(&OPTISCALER, cache, now)
+}
+
+/// [`sl_retry_due`] for `a`'s runtime.
+fn retry_due(a: &Archived, cache: &Path, now: std::time::SystemTime) -> bool {
+    let at = cache.join("runtimes").join(tried_name(a));
     let Ok(why) = std::fs::read_to_string(&at) else { return true };
     if why.trim() != SL_TRIED_DOWNLOAD && why.trim() != SL_TRIED_UNPACK {
         return false;
@@ -477,6 +572,13 @@ pub struct Fetched {
     /// Streamline's runtime, for a build asked for it ([`takes_streamline`]): [`SL_PLACED`], [`SL_KEPT`] or
     /// [`SL_SKIPPED`]; `None` for one not asked for it.
     pub streamline: Option<&'static str>,
+    /// OptiScaler's files, for a build asked for them ([`fetch_optiscaler`]): [`SL_PLACED`], [`SL_KEPT`] or
+    /// [`SL_SKIPPED`]; `None` for one not asked for them.
+    pub optiscaler: Option<&'static str>,
+    /// Files the game folder gets once, when it has none there: (cached file, where in the game folder). Never in the
+    /// note (crate::folder::install): from then on they are the program's that writes them and the player's
+    /// (OptiScaler's settings, [`OPTISCALER_INI`]).
+    pub seeds: Vec<(PathBuf, PathBuf)>,
 }
 
 /// A file's SHA-256, streamed (the DLSS runtime is 60 MB), as hex.
@@ -602,7 +704,12 @@ const EARLIER_PINS: &[(&str, &str)] = &[];
 /// Every vendor file this builder puts in the game folder: (its name there, its SHA-256).
 fn pinned_files() -> impl Iterator<Item = (String, &'static str)> {
     let dlss = DLSS_WINDOWS[1..].iter().chain(&DLSS_LINUX[1..]).map(|f| (dlss_dest(f), f.sha256));
-    let rest = FSR_FILES.iter().chain(XESS_FILES).chain(SL_RUNTIME).map(|f| (PathBuf::from(f.dest), f.sha256));
+    let rest = FSR_FILES
+        .iter()
+        .chain(XESS_FILES)
+        .chain(SL_RUNTIME)
+        .chain(OPTISCALER_FILES)
+        .map(|f| (PathBuf::from(f.dest), f.sha256));
     dlss.chain(rest).map(|(p, h)| (p.to_string_lossy().replace('\\', "/"), h))
 }
 
@@ -674,10 +781,68 @@ pub fn streamline_stays(state: Option<&str>) -> bool {
     matches!(state, Some(SL_PLACED | SL_KEPT))
 }
 
-/// Streamline's runtime for the game folder (`files`, [`SL_RUNTIME`], out of `zip`, [`SL_ZIP`]): in `got`'s files
-/// (with the SHA-256 each must have there) and its state returned. A file of it there that is the player's: all of it
-/// left as it is, nothing downloaded ([`SL_KEPT`]). Else from the cache ([`sl_runtime_cached`]), and when that can't be
-/// had the build goes on without it, said once (`streamline_skipped`, [`SL_SKIPPED`]).
+/// Every place in the game folder the builder puts OptiScaler's files and their licenses (the tree's,
+/// [`OPTISCALER_TREE`], under `data/licenses/optiscaler/`): a build that does not place them takes out the ones it put
+/// there before (crate::folder::install: the builder's own alone). Not its settings ([`OPTISCALER_INI_NAME`]: a seed,
+/// crate::build takes it out with them).
+pub fn optiscaler_files(out: &Path) -> Vec<PathBuf> {
+    let licenses = OPTISCALER_TREE.iter().map(|(_, name)| optiscaler_license(out, name));
+    OPTISCALER_FILES.iter().map(|f| out.join(f.dest)).chain(licenses).collect()
+}
+
+/// Where license `name` of OptiScaler's goes in game folder `out`.
+fn optiscaler_license(out: &Path, name: &str) -> PathBuf {
+    out.join("data").join("licenses").join("optiscaler").join(name)
+}
+
+/// OptiScaler's files for a Windows build `asked` for them (BuildOptions::optiscaler: the profile's choice,
+/// crate::play::Profile::optiscaler_wanted), in `got` ([`Fetched::optiscaler`] its state, [`Fetched::seeds`] its
+/// settings when the game folder has none): out of OptiScaler's release archive ([`OPTISCALER_ARCHIVE`], checked by
+/// its SHA-256, each file by its own) into `<cache>/runtimes/` once, then beside the game as Streamline's runtime is
+/// ([`archived_runtime`]), with their licenses and source from the tree `root` ([`OPTISCALER_TREE`]). A file of them
+/// there that is the player's (their own OptiScaler as `winmm.dll`): all left as they are, nothing downloaded. Not had
+/// (offline, a download that failed): the build goes on without them, said (`optiscaler_skipped`).
+pub fn fetch_optiscaler(
+    windows: bool,
+    asked: bool,
+    root: &Path,
+    cache: &Path,
+    out: &Path,
+    got: &mut Fetched,
+    r: &Reporter,
+) {
+    if !(windows && asked) {
+        return;
+    }
+    let dir = cache.join("runtimes");
+    let get = |to: &Path| download(OPTISCALER_ARCHIVE.0, to, &[out], r);
+    let state = archived_runtime(
+        &OPTISCALER,
+        &dir,
+        out,
+        got,
+        OPTISCALER_FILES,
+        OPTISCALER_INI,
+        OPTISCALER_ARCHIVE,
+        get,
+        |z, p, t| unzip(z, p, t, out),
+        r,
+    );
+    if state == SL_PLACED {
+        // (the licenses and the source's links, from the tree a release carries: no network)
+        for (src, name) in OPTISCALER_TREE {
+            let from = root.join(src);
+            if from.is_file() {
+                got.files.push((from, optiscaler_license(out, name)));
+            } else {
+                r.log(format!("{src} is not in the tree: OptiScaler's {name} is left out"));
+            }
+        }
+    }
+    got.optiscaler = Some(state);
+}
+
+/// Streamline's runtime for the game folder: [`archived_runtime`] of [`SL`], with no seeds.
 #[allow(clippy::too_many_arguments)]
 fn sl_runtime(
     dir: &Path,
@@ -689,8 +854,31 @@ fn sl_runtime(
     unzip: impl FnMut(&Path, &[&str], &Path) -> std::result::Result<(), String>,
     r: &Reporter,
 ) -> &'static str {
+    archived_runtime(&SL, dir, out, got, files, &[], zip, get_zip, unzip, r)
+}
+
+/// `a`'s runtime for the game folder (`files`, out of `zip`: [`SL_RUNTIME`] out of [`SL_ZIP`], [`OPTISCALER_FILES`]
+/// out of [`OPTISCALER_ARCHIVE`]): in `got`'s files (with the SHA-256 each must have there) and its state returned;
+/// `seeds` (out of the same archive) in `got`'s seeds, for the ones the game folder has none of. A file of it there
+/// that is the player's: all of it left as it is, nothing downloaded ([`SL_KEPT`]). Else from the cache
+/// ([`runtime_cached`]), and when that can't be had the build goes on without it, said once (`a`'s warning,
+/// [`SL_SKIPPED`]).
+#[allow(clippy::too_many_arguments)]
+fn archived_runtime(
+    a: &Archived,
+    dir: &Path,
+    out: &Path,
+    got: &mut Fetched,
+    files: &'static [File],
+    seeds: &'static [File],
+    zip: (&str, &str),
+    get_zip: impl FnMut(&Path) -> std::result::Result<(), String>,
+    unzip: impl FnMut(&Path, &[&str], &Path) -> std::result::Result<(), String>,
+    r: &Reporter,
+) -> &'static str {
     let dests: Vec<PathBuf> = files.iter().map(|f| out.join(f.dest)).collect();
-    // (a file there that is one of `files`, pinned, is not the player's either: SL_RUNTIME's are among pinned_files)
+    // (a file there that is one of `files`, pinned, is not the player's either: SL_RUNTIME's and OPTISCALER_FILES' are
+    // among pinned_files)
     let these: Vec<(&str, &str)> =
         files.iter().map(|f| (f.dest, f.sha256)).chain(EARLIER_PINS.iter().copied()).collect();
     let theirs = players_with(out, dests.iter().cloned(), &these);
@@ -698,49 +886,67 @@ fn sl_runtime(
         got.kept.extend(theirs);
         return SL_KEPT;
     }
+    // (a seed the game folder has already is the player's now: none taken)
+    let seeds: Vec<File> = seeds.iter().filter(|s| !out.join(s.dest).exists()).copied().collect();
     // (all of it there already, the pinned files: each taken from where it is, with no cache and no network (offline,
-    // the cache's prune). crate::folder::install keeps one its note lists as it is, and notes again one it doesn't (a
-    // note unwritten, a copy scripts/fetch.py put there), as take_or_keep takes a vendor's pinned file: the builder's,
-    // so a build that takes Streamline away later takes them out)
-    if files.iter().zip(&dests).all(|(f, d)| sha256_of(d).as_deref() == Some(f.sha256)) {
+    // the cache's prune), when the seeds the folder lacks are in the cache. crate::folder::install keeps one its note
+    // lists as it is, and notes again one it doesn't (a note unwritten, a copy scripts/fetch.py put there), as
+    // take_or_keep takes a vendor's pinned file: the builder's, so a build that takes it away later takes them out)
+    if files.iter().zip(&dests).all(|(f, d)| sha256_of(d).as_deref() == Some(f.sha256))
+        && seeds.iter().all(|s| sha256_of(&cache_place(dir, s)).as_deref() == Some(s.sha256))
+    {
         for (file, dst) in files.iter().zip(dests) {
             got.pins.push((dst.clone(), file.sha256));
             got.files.push((dst.clone(), dst));
         }
-        sl_tried(dir, None);
+        for s in &seeds {
+            got.seeds.push((cache_place(dir, s), out.join(s.dest)));
+        }
+        tried(a, dir, None);
         return SL_PLACED;
     }
-    match sl_runtime_cached(dir, files, zip, get_zip, unzip, r) {
+    let wanted: Vec<File> = files.iter().copied().chain(seeds.iter().copied()).collect();
+    match runtime_cached(a, dir, &wanted, zip, get_zip, unzip, r) {
         Ok(from) => {
-            for ((src, file), dst) in from.into_iter().zip(files).zip(dests) {
+            let mut from = from.into_iter();
+            for (file, dst) in files.iter().zip(dests) {
                 got.pins.push((dst.clone(), file.sha256));
-                got.files.push((src, dst));
+                got.files.push((from.next().expect("one each"), dst));
             }
-            sl_tried(dir, None);
+            for (s, src) in seeds.iter().zip(from) {
+                got.seeds.push((src, out.join(s.dest)));
+            }
+            tried(a, dir, None);
             SL_PLACED
         }
         Err((kind, why)) => {
-            // (a tar that failed on the pinned zip after one that did: this PC's tar, not a moment's)
-            let again = std::fs::read_to_string(dir.join(sl_tried_name())).is_ok_and(|w| w.trim() == SL_TRIED_UNPACK);
-            sl_tried(dir, Some(if kind == SL_TRIED_UNPACK && again { SL_TRIED_PINNED } else { kind }));
-            r.warn(
-                "streamline_skipped",
-                format!(
-                    "DLSS Frame Generation through NVIDIA Streamline is left out of this build, which has DLSS as \
-                     without it; a later update of this game folder tries again. Why: {why}"
-                ),
-            );
+            // (a tar that failed on the pinned archive after one that did: this PC's tar, not a moment's)
+            let again = std::fs::read_to_string(dir.join(tried_name(a))).is_ok_and(|w| w.trim() == SL_TRIED_UNPACK);
+            tried(a, dir, Some(if kind == SL_TRIED_UNPACK && again { SL_TRIED_PINNED } else { kind }));
+            // (each its own code, as a launcher keys its words by them: build-events.md)
+            let text = format!("{} Why: {why}", a.left_out);
+            if a.name == OPTISCALER.name {
+                r.warn("optiscaler_skipped", text);
+            } else {
+                r.warn("streamline_skipped", text);
+            }
             SL_SKIPPED
         }
     }
 }
 
-/// `files` in the cache, as [`cached`] keeps a file (`<dir>/<sha256>-<name>`), in their order. When one is not there,
-/// `zip` (its URL and SHA-256) is downloaded by `get_zip` and checked, the missing files taken out of it by `unzip`
-/// (the zip, their paths in it, the folder they go in) and checked, then the zip and that folder deleted. The zip and
-/// the folder have names of this call's own ([`fsx::temporary`]): two builds never write one file, and what a stopped
-/// one left goes with the cache's prune (crate::storage).
-fn sl_runtime_cached(
+/// Where the cache keeps file `f` of an archive: `<dir>/<sha256>-<name>`, as [`cached`] keeps a file.
+fn cache_place(dir: &Path, f: &File) -> PathBuf {
+    dir.join(format!("{}-{}", f.sha256, f.path.rsplit('/').next().unwrap_or(f.path)))
+}
+
+/// `files` in the cache ([`cache_place`]), in their order. When one is not there, `zip` (its URL and SHA-256) is
+/// downloaded by `get_zip` and checked, the missing files taken out of it by `unzip` (the archive, their paths in it,
+/// the folder they go in) and checked, then the archive and that folder deleted. The archive and the folder have names
+/// of this call's own ([`fsx::temporary`]): two builds never write one file, and what a stopped one left goes with the
+/// cache's prune (crate::storage).
+fn runtime_cached(
+    a: &Archived,
     dir: &Path,
     files: &[File],
     zip: (&str, &str),
@@ -748,15 +954,15 @@ fn sl_runtime_cached(
     mut unzip: impl FnMut(&Path, &[&str], &Path) -> std::result::Result<(), String>,
     r: &Reporter,
 ) -> std::result::Result<Vec<PathBuf>, (&'static str, String)> {
-    let at = |f: &File| dir.join(format!("{}-{}", f.sha256, f.path.rsplit('/').next().unwrap_or(f.path)));
+    let at = |f: &File| cache_place(dir, f);
     let missing: Vec<&File> = files.iter().filter(|f| sha256_of(&at(f)).as_deref() != Some(f.sha256)).collect();
     if !missing.is_empty() {
         std::fs::create_dir_all(dir).map_err(|e| (SL_TRIED_DOWNLOAD, format!("{}: {e}", dir.display())))?;
         let name = zip.0.rsplit('/').next().unwrap_or(zip.0);
         let archive = fsx::temporary(&dir.join(format!("{}-{name}", zip.1)));
-        let unpacked = fsx::temporary(&dir.join("sl-runtime"));
+        let unpacked = fsx::temporary(&dir.join(a.name));
         let done = (|| {
-            r.log(format!("downloading {} (276 MB)", zip.0));
+            r.log(format!("downloading {} ({})", zip.0, a.size));
             get_zip(&archive).map_err(|e| (SL_TRIED_DOWNLOAD, format!("{} could not be downloaded ({e})", zip.0)))?;
             match sha256_of(&archive) {
                 Some(s) if s == zip.1 => {}
@@ -766,8 +972,8 @@ fn sl_runtime_cached(
                 }
             }
             let paths: Vec<&str> = missing.iter().map(|f| f.path).collect();
-            // (the pinned zip that this PC's tar fails on (a full disk, a file held): tried again once; no tar at all:
-            // not tried again at a play, no different)
+            // (the pinned archive that this PC's tar fails on (a full disk, a file held): tried again once; no tar at
+            // all: not tried again at a play, no different)
             unzip(&archive, &paths, &unpacked).map_err(|e| {
                 (
                     if e == NO_TAR { SL_TRIED_PINNED } else { SL_TRIED_UNPACK },
@@ -1320,6 +1526,216 @@ mod tests {
             assert!(left.iter().all(|n| !n.to_string_lossy().ends_with(".tmp")), "case {case}: {left:?}");
             assert!(!cache.join(format!("{}-sl.interposer.dll", files[0].sha256)).exists(), "case {case}");
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn optiscaler_s_files_are_its_official_ones_pinned_and_never_a_name_longshot_puts_there() {
+        for f in OPTISCALER_FILES.iter().chain(OPTISCALER_INI) {
+            assert_eq!(f.sha256.len(), 64, "{}", f.path);
+            assert!(f.sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()), "{}", f.path);
+            assert!(
+                !f.path.contains('/') && !f.dest.contains('/'),
+                "the archive's top, beside longshot.exe: {}",
+                f.path
+            );
+            // (never AMD's, Intel's or Microsoft's files of the archive: Longshot's own FSR 4 and XeSS are used)
+            let p = f.path.to_ascii_lowercase();
+            assert!(!p.starts_with("amd_") && !p.starts_with("libxe") && !p.contains("d3d12"), "{}", f.path);
+        }
+        assert!(OPTISCALER_ARCHIVE.0.starts_with("https://github.com/optiscaler/OptiScaler/releases/download/v0.9.5/"));
+        assert_eq!((OPTISCALER_ARCHIVE.1.len(), OPTISCALER_PIN.len()), (64, 40));
+        // (OptiScaler itself as winmm.dll: longshot.exe imports winmm, so Windows loads it from beside the exe)
+        assert_eq!((OPTISCALER_FILES[0].path, OPTISCALER_FILES[0].dest), ("OptiScaler.dll", "winmm.dll"));
+        assert_eq!(OPTISCALER_INI[0].dest, OPTISCALER_INI_NAME);
+        let longshot: Vec<&str> = FSR_FILES
+            .iter()
+            .chain(XESS_FILES)
+            .chain(SL_RUNTIME)
+            .chain(&DLSS_WINDOWS)
+            .map(|f| f.dest.rsplit('/').next().unwrap())
+            .chain(["longshot.exe", "SDL2.dll", "SDL3.dll", "renhdrum.dll", build_compile::NR_FORWARDER])
+            .collect();
+        for f in OPTISCALER_FILES.iter().chain(OPTISCALER_INI) {
+            assert!(!longshot.iter().any(|l| l.eq_ignore_ascii_case(f.dest)), "{} is Longshot's own", f.dest);
+        }
+        // (the builder's once placed: a later build takes them out, its own alone; the settings are the player's)
+        for f in OPTISCALER_FILES {
+            assert!(pinned_files().any(|(n, h)| n == f.dest && h == f.sha256), "{}", f.dest);
+        }
+        assert!(!pinned_files().any(|(n, _)| n == OPTISCALER_INI_NAME));
+        assert!(crate::verify::is_user_data(OPTISCALER_INI_NAME) && crate::verify::is_user_data("OptiScaler.log"));
+        let out = Path::new("game");
+        let placed = optiscaler_files(out);
+        assert!(placed.iter().all(|p| p.parent() == Some(out) || p.starts_with("game/data/licenses/optiscaler")));
+        assert!(!placed.contains(&out.join(OPTISCALER_INI_NAME)));
+        // (their licenses and the source's links, in the tree a release carries; the GPL's text is Longshot's own
+        // LICENSE, byte for byte OptiScaler's at its tag)
+        let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        for (src, _) in OPTISCALER_TREE {
+            assert!(tree.join(src).is_file(), "{src}");
+        }
+        assert_eq!(
+            sha256_of(&tree.join("LICENSE")).as_deref(),
+            Some("3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"),
+            "OptiScaler's LICENSE at 90d9568"
+        );
+        let provenance = std::fs::read_to_string(tree.join("third_party/optiscaler/PROVENANCE.md")).unwrap();
+        for pin in OPTISCALER_FILES.iter().chain(OPTISCALER_INI).map(|f| f.sha256) {
+            assert!(provenance.contains(pin), "PROVENANCE.md names {pin}");
+        }
+        assert!(provenance.contains(OPTISCALER_ARCHIVE.0) && provenance.contains(OPTISCALER_ARCHIVE.1));
+        assert!(provenance.contains(OPTISCALER_PIN), "the source's commit");
+    }
+
+    #[test]
+    fn optiscaler_is_taken_only_when_asked_for_a_windows_build() {
+        let d = crate::scratch("runtimes-optiscaler-none");
+        let r = Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
+        for (windows, asked) in [(false, true), (true, false), (false, false)] {
+            let mut got = Fetched::default();
+            fetch_optiscaler(windows, asked, &d, &d.join("cache"), &d.join("out"), &mut got, &r);
+            assert_eq!((got.optiscaler, got.files.len(), got.seeds.len()), (None, 0, 0), "{windows} {asked}");
+        }
+        assert!(!d.join("cache").exists(), "nothing downloaded");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// [`stand_in_optiscaler`]'s: the files, the seeds, each path's bytes in the archive, its URL and SHA-256.
+    type StandIn = (&'static [File], &'static [File], Vec<(&'static str, &'static [u8])>, (&'static str, &'static str));
+
+    /// OptiScaler's stand-in: OptiScaler.dll and its settings in an archive, as [`stand_in_runtime`].
+    fn stand_in_optiscaler() -> StandIn {
+        use sha2::Digest;
+        let hex = |b: &[u8]| -> &'static str {
+            Box::leak(build_core::key::to_hex(&sha2::Sha256::digest(b)).into_boxed_str())
+        };
+        let bytes: Vec<(&'static str, &'static [u8])> =
+            vec![("OptiScaler.dll", &b"optiscaler"[..]), ("OptiScaler.ini", &b"[Menu]\nShortcutKey=auto\n"[..])];
+        let files = vec![f(bytes[0].0, hex(bytes[0].1), "winmm.dll")];
+        let seeds = vec![f(bytes[1].0, hex(bytes[1].1), OPTISCALER_INI_NAME)];
+        let archive = ("https://example.invalid/Optiscaler.7z", hex(b"the zip"));
+        (Box::leak(files.into_boxed_slice()), Box::leak(seeds.into_boxed_slice()), bytes, archive)
+    }
+
+    #[test]
+    fn optiscaler_comes_out_of_its_archive_once_and_its_settings_are_put_there_only_when_missing() {
+        let d = crate::scratch("runtimes-optiscaler");
+        let (cache, out) = (d.join("runtimes"), d.join("out"));
+        let (files, seeds, bytes, archive) = stand_in_optiscaler();
+        let (downloads, asked) = (std::cell::Cell::new(0), std::cell::RefCell::new(Vec::new()));
+        let get = |to: &Path| {
+            downloads.set(downloads.get() + 1);
+            std::fs::write(to, b"the zip").map_err(|e| e.to_string())
+        };
+        let said = Said::default();
+        let r = Reporter::to(build_core::report::Format::Json, Box::new(said.clone()));
+        let o = &OPTISCALER;
+        let mut got = Fetched::default();
+        let state =
+            archived_runtime(o, &cache, &out, &mut got, files, seeds, archive, get, stand_in_unzip(&bytes, &asked), &r);
+        assert_eq!((state, downloads.get()), (SL_PLACED, 1), "{}", said.text());
+        assert_eq!(got.files, [(cache.join(format!("{}-OptiScaler.dll", files[0].sha256)), out.join("winmm.dll"))]);
+        assert_eq!(got.pins, [(out.join("winmm.dll"), files[0].sha256)], "checked on the copy as it goes in");
+        let ini = cache.join(format!("{}-OptiScaler.ini", seeds[0].sha256));
+        assert_eq!(got.seeds, [(ini.clone(), out.join(OPTISCALER_INI_NAME))], "its settings, once, outside the note");
+        assert_eq!(*asked.borrow(), ["OptiScaler.dll", "OptiScaler.ini"], "the files named alone, out of the archive");
+        // (in place: OptiScaler.dll as winmm.dll, and settings of the player's own: none put over them, nothing
+        // downloaded, no cache needed for them)
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("winmm.dll"), b"optiscaler").unwrap();
+        std::fs::write(out.join(OPTISCALER_INI_NAME), b"[Menu]\nShortcutKey=0x76\n").unwrap();
+        std::fs::remove_file(&ini).unwrap();
+        let mut again = Fetched::default();
+        let state = archived_runtime(
+            o,
+            &cache,
+            &out,
+            &mut again,
+            files,
+            seeds,
+            archive,
+            get,
+            stand_in_unzip(&bytes, &asked),
+            &r,
+        );
+        assert_eq!((state, downloads.get()), (SL_PLACED, 1));
+        assert_eq!(again.files, [(out.join("winmm.dll"), out.join("winmm.dll"))]);
+        assert!(again.seeds.is_empty(), "the folder's settings are the player's");
+        // (the settings gone from the folder: back from the archive, the one file asked)
+        std::fs::remove_file(out.join(OPTISCALER_INI_NAME)).unwrap();
+        asked.borrow_mut().clear();
+        let mut back = Fetched::default();
+        let state = archived_runtime(
+            o,
+            &cache,
+            &out,
+            &mut back,
+            files,
+            seeds,
+            archive,
+            get,
+            stand_in_unzip(&bytes, &asked),
+            &r,
+        );
+        assert_eq!((state, downloads.get(), back.seeds.len()), (SL_PLACED, 2, 1));
+        assert_eq!(*asked.borrow(), ["OptiScaler.ini"]);
+        assert!(!said.text().contains("optiscaler_skipped"), "{}", said.text());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_players_own_optiscaler_is_kept_and_one_not_had_is_left_out_and_tried_again_minutes_later() {
+        let d = crate::scratch("runtimes-optiscaler-kept");
+        let (cache, out) = (d.join("cache"), d.join("out"));
+        let dir = cache.join("runtimes");
+        let (files, seeds, bytes, archive) = stand_in_optiscaler();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let said = Said::default();
+        let r = Reporter::to(build_core::report::Format::Json, Box::new(said.clone()));
+        let o = &OPTISCALER;
+        let offline = |_: &Path| Err::<(), String>("no network".into());
+        // (offline: left out, said with its own code, and a play tries again minutes later, not at once)
+        let mut got = Fetched::default();
+        let state = archived_runtime(
+            o,
+            &dir,
+            &out,
+            &mut got,
+            files,
+            seeds,
+            archive,
+            offline,
+            stand_in_unzip(&bytes, &asked),
+            &r,
+        );
+        assert_eq!(state, SL_SKIPPED);
+        assert!(got.files.is_empty() && got.seeds.is_empty() && got.pins.is_empty());
+        assert!(said.text().contains("\"optiscaler_skipped\"") && !said.text().contains("streamline_skipped"));
+        assert!(dir.join(format!("optiscaler-{}.tried", &OPTISCALER_PIN[..12])).is_file());
+        let now = std::time::SystemTime::now();
+        assert!(!optiscaler_retry_due(&cache, now) && optiscaler_retry_due(&cache, now + SL_RETRY_AFTER));
+        assert!(sl_retry_due(&cache, now), "Streamline's mark is its own");
+        // (the player's own OptiScaler as winmm.dll: all left as it is, nothing downloaded)
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("winmm.dll"), b"their own build").unwrap();
+        let never = |_: &Path| -> std::result::Result<(), String> { panic!("nothing downloaded") };
+        let mut kept = Fetched::default();
+        let state = archived_runtime(
+            o,
+            &dir,
+            &out,
+            &mut kept,
+            files,
+            seeds,
+            archive,
+            never,
+            stand_in_unzip(&bytes, &asked),
+            &r,
+        );
+        assert_eq!(state, SL_KEPT);
+        assert_eq!(kept.kept, ["winmm.dll"]);
+        assert!(kept.files.is_empty() && kept.seeds.is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -34,8 +34,23 @@ pub const PROTOCOL: u32 = 2;
 /// What this builder can do that a launcher may ask of it, a name a capability (never reused for something else).
 /// `streamline`: `build --streamline on|off` writes the profile's choice of NVIDIA Streamline, and a build of a profile
 /// that takes it (its licenses' receipt at this builder's pin, DLSS, Windows) puts Streamline's runtime beside the game.
-pub const BUILDER_CAPABILITIES: [&str; 11] =
-    ["play", "profiles", "fetch", "from_source", "info", "verify", "doctor", "mod", "channel", "storage", "streamline"];
+/// `optiscaler`: `build --optiscaler on|off` writes the profile's choice of OptiScaler, a Windows build of a profile that
+/// takes it puts OptiScaler's files beside the game, and each play sets its shortcut keys to the profile's
+/// `optiscaler_keys`.
+pub const BUILDER_CAPABILITIES: [&str; 12] = [
+    "play",
+    "profiles",
+    "fetch",
+    "from_source",
+    "info",
+    "verify",
+    "doctor",
+    "mod",
+    "channel",
+    "storage",
+    "streamline",
+    "optiscaler",
+];
 
 /// Who is asked: this program and what it carries.
 pub struct Me<'a> {
@@ -108,6 +123,7 @@ fn answer(
         "game": rec.as_ref().map(|r| serde_json::to_value(&r.game).unwrap_or(Value::Null)),
         "upscalers": rec.as_ref().map(|r| r.upscalers.iter().map(|u| u.name()).collect::<Vec<_>>()),
         "streamline": rec.as_ref().and_then(|r| r.streamline.clone()),
+        "optiscaler": rec.as_ref().and_then(|r| r.optiscaler.clone()),
     });
     let game = p.as_ref().and_then(|p| p.game_in(profile));
     let mut m = serde_json::Map::new();

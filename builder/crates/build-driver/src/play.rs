@@ -86,6 +86,12 @@ pub struct Profile {
     /// `"streamline"`: whether the player chose NVIDIA Streamline (default false; written as `true`, the key taken out
     /// when off). Its runtime comes with the licenses' receipt as well: [`Profile::streamline_wanted`].
     pub streamline: bool,
+    /// `"optiscaler"`: whether the player chose OptiScaler (default false; written as `true`, the key taken out when
+    /// off): its files beside the game on Windows ([`Profile::optiscaler_wanted`]).
+    pub optiscaler: bool,
+    /// `"optiscaler_keys"`: OptiScaler's four shortcut keys (crate::optiscaler::Keys::parse), which a launcher writes
+    /// and the builder only reads: each play sets them in OptiScaler's settings.
+    pub optiscaler_keys: crate::optiscaler::Keys,
 }
 
 impl Default for Profile {
@@ -97,6 +103,8 @@ impl Default for Profile {
             prepare_shaders: true,
             file: launcher_profile::Profile::default(),
             streamline: false,
+            optiscaler: false,
+            optiscaler_keys: crate::optiscaler::Keys::default(),
         }
     }
 }
@@ -109,6 +117,8 @@ impl PartialEq for Profile {
             && self.language == o.language
             && self.prepare_shaders == o.prepare_shaders
             && self.streamline == o.streamline
+            && self.optiscaler == o.optiscaler
+            && self.optiscaler_keys == o.optiscaler_keys
             && match (self.synced(), o.synced()) {
                 (Ok(a), Ok(b)) => a == b,
                 _ => self.file == o.file,
@@ -192,7 +202,14 @@ impl Profile {
             Some("true") => true,
             Some(other) => return Err(bad(format!("its \"streamline\" is {other}, not true or false"))),
         };
-        Ok(Some(Profile { game, upscalers, language, prepare_shaders, file, streamline }))
+        let optiscaler = match file.raw("optiscaler").map(|v| v.get()) {
+            None | Some("false") => false,
+            Some("true") => true,
+            Some(other) => return Err(bad(format!("its \"optiscaler\" is {other}, not true or false"))),
+        };
+        let optiscaler_keys = crate::optiscaler::Keys::parse(file.raw("optiscaler_keys").map(|v| v.get()))
+            .map_err(|why| bad(format!("its \"optiscaler_keys\" can't be read: {why}")))?;
+        Ok(Some(Profile { game, upscalers, language, prepare_shaders, file, streamline, optiscaler, optiscaler_keys }))
     }
 
     /// The file with the copy and the upscalers put in, each only when it changed (a value that did not keeps its
@@ -233,6 +250,12 @@ impl Profile {
             f.remove("streamline");
         } else if !had_streamline {
             f.put("streamline", serde_json::value::RawValue::from_string("true".into()).expect("JSON"));
+        }
+        let had_optiscaler = f.raw("optiscaler").is_some_and(|v| v.get() == "true");
+        if !self.optiscaler {
+            f.remove("optiscaler");
+        } else if !had_optiscaler {
+            f.put("optiscaler", serde_json::value::RawValue::from_string("true".into()).expect("JSON"));
         }
         Ok(f)
     }
@@ -281,6 +304,17 @@ impl Profile {
         windows && self.streamline && self.upscalers.contains(&Upscaler::Dlss) && self.streamline_accepted()
     }
 
+    /// Whether the build puts OptiScaler's files beside the game: chosen ([`Profile::optiscaler`]), on Windows (a
+    /// Windows DLL: the game on Linux, the Steam Deck's, can't load it).
+    pub fn optiscaler_wanted(&self) -> bool {
+        self.optiscaler_wanted_on(cfg!(windows))
+    }
+
+    /// [`Profile::optiscaler_wanted`] for a build for Windows (`windows`) or not.
+    fn optiscaler_wanted_on(&self, windows: bool) -> bool {
+        windows && self.optiscaler
+    }
+
     /// The player's copy, for profile folder `dir`.
     pub fn game_in(&self, dir: &Path) -> Option<PathBuf> {
         self.game.as_ref().map(|g| dir.join(g))
@@ -305,6 +339,10 @@ impl Profile {
         // (only when wanted: the key of every other profile is the one an earlier builder wrote)
         if self.streamline_wanted_on(windows) {
             k.text("streamline", crate::runtimes::SL_PIN);
+        }
+        // (the same: OptiScaler's pin only when wanted; its keys are each play's, never a build's)
+        if self.optiscaler_wanted_on(windows) {
+            k.text("optiscaler", crate::runtimes::OPTISCALER_PIN);
         }
         k.hex()
     }
@@ -678,6 +716,9 @@ pub enum RebuildReason {
     /// NVIDIA Streamline's runtime, wanted, was left out of the last build (offline, a download that failed: the
     /// record's `streamline` is `skipped`): tried again, when crate::runtimes::sl_retry_due says it is time.
     Streamline,
+    /// OptiScaler's files, wanted, were left out of the last build (the record's `optiscaler` is `skipped`): tried
+    /// again, when crate::runtimes::optiscaler_retry_due says it is time.
+    OptiScaler,
 }
 
 impl RebuildReason {
@@ -687,13 +728,14 @@ impl RebuildReason {
             RebuildReason::NotBuilt => "not built yet",
             RebuildReason::NoStamp => "built for no profile",
             RebuildReason::Builder => "another builder",
-            RebuildReason::Profile => "the profile's game files, upscalers or Streamline choice changed",
+            RebuildReason::Profile => "the profile's game files, upscalers, Streamline or OptiScaler choice changed",
             RebuildReason::Game => "the game files changed",
             RebuildReason::Mods => "the mods that need a build changed",
             RebuildReason::Shaders => "the shaders are to be prepared again",
             RebuildReason::GameRequested => "the game asked for a build",
             RebuildReason::Repair => "damaged files to put back",
             RebuildReason::Streamline => "NVIDIA Streamline's files were left out of the last build",
+            RebuildReason::OptiScaler => "OptiScaler's files were left out of the last build",
         }
     }
 }
@@ -718,7 +760,8 @@ pub fn check(
 ) -> Option<RebuildReason> {
     let now = stamp(version, profile, p, builder);
     let folder = game_folder(version, now.mods.as_deref());
-    rebuild_reason(&now, &folder, profile, p.prepare_shaders, retries_streamline(p, &get), get)
+    let retries = Retries { streamline: retries_streamline(p, &get), optiscaler: retries_optiscaler(p, &get) };
+    rebuild_reason(&now, &folder, profile, p.prepare_shaders, retries, get)
 }
 
 /// Whether a play of profile `p` tries Streamline's runtime again when the last build left it out: it wants it, and
@@ -730,15 +773,30 @@ fn retries_streamline(p: &Profile, get: &impl Fn(&str) -> Option<String>) -> boo
         && crate::runtimes::sl_retry_due(&crate::layout::cache_root(get), std::time::SystemTime::now())
 }
 
+/// Whether a play of profile `p` tries OptiScaler's files again when the last build left them out:
+/// [`retries_streamline`]'s rule, for OptiScaler's (crate::runtimes::optiscaler_retry_due).
+fn retries_optiscaler(p: &Profile, get: &impl Fn(&str) -> Option<String>) -> bool {
+    p.optiscaler_wanted()
+        && crate::runtimes::optiscaler_retry_due(&crate::layout::cache_root(get), std::time::SystemTime::now())
+}
+
+/// The runtimes a play tries again when the last build left them out and it is time: [`retries_streamline`],
+/// [`retries_optiscaler`].
+#[derive(Clone, Copy, Debug, Default)]
+struct Retries {
+    streamline: bool,
+    optiscaler: bool,
+}
+
 /// Why the game folder `folder` is not current for stamp `now`, or `None`. `prepare`: whether the profile has its
 /// builds prepare the shaders: when it does not, the shaders' state is never a reason (it was: a profile built with
-/// preparation off was built again at every start, its shaders never prepared). `streamline`: [`retries_streamline`].
+/// preparation off was built again at every start, its shaders never prepared). `retries`: [`Retries`].
 fn rebuild_reason(
     now: &Stamp,
     folder: &Path,
     profile: &Path,
     prepare: bool,
-    streamline: bool,
+    retries: Retries,
     get: impl Fn(&str) -> Option<String>,
 ) -> Option<RebuildReason> {
     let program = game_program(folder);
@@ -764,8 +822,11 @@ fn rebuild_reason(
     // quick, the game started after it either way; a developer's own Streamline SDK takes none, read as the build reads
     // it)
     let own_sl_sdk = get("LONGSHOT_SL_SDK").is_some_and(|s| !s.trim().is_empty());
-    if streamline && !own_sl_sdk && rec.streamline.as_deref() == Some(crate::runtimes::SL_SKIPPED) {
+    if retries.streamline && !own_sl_sdk && rec.streamline.as_deref() == Some(crate::runtimes::SL_SKIPPED) {
         return Some(RebuildReason::Streamline);
+    }
+    if retries.optiscaler && rec.optiscaler.as_deref() == Some(crate::runtimes::SL_SKIPPED) {
+        return Some(RebuildReason::OptiScaler);
     }
     let level = crate::folder::folder_compile_shaders(folder).unwrap_or(crate::CompileShaders::Most);
     let shaders_dir = program.parent().unwrap_or(folder);
@@ -807,8 +868,8 @@ pub fn ensure_built(
     let t = std::time::Instant::now();
     let current = stamp(version, profile, p, builder);
     let folder = game_folder(version, current.mods.as_deref());
-    let stale = force
-        .or_else(|| rebuild_reason(&current, &folder, profile, p.prepare_shaders, retries_streamline(p, &get), get));
+    let retries = Retries { streamline: retries_streamline(p, &get), optiscaler: retries_optiscaler(p, &get) };
+    let stale = force.or_else(|| rebuild_reason(&current, &folder, profile, p.prepare_shaders, retries, get));
     checked(stale, t.elapsed());
     if let Some(why) = stale {
         let mut o = options_for(profile, p, current, folder).map_err(|e| e.to_string())?;
@@ -836,6 +897,8 @@ fn options_for(profile: &Path, p: &Profile, stamp: Stamp, folder: PathBuf) -> Re
     o.upscalers = p.upscalers.clone();
     o.licenses = p.licenses();
     o.streamline = p.streamline_wanted();
+    o.optiscaler = p.optiscaler_wanted();
+    o.optiscaler_keys = p.optiscaler_keys;
     o.profile = Some(std::path::absolute(profile).unwrap_or_else(|_| profile.to_path_buf()));
     o.stamp = Some(stamp);
     Ok(o)
@@ -962,6 +1025,10 @@ pub fn play(
             }
         }
         let program = game_program(&folder);
+        // (OptiScaler's shortcut keys, the profile's, in its settings before each start: never one of Longshot's)
+        if let Some(text) = optiscaler_keys(&folder, p) {
+            host.log(&text);
+        }
         let Started { status, restart } = match host.start(&program, &game_args, &profile) {
             Ok(s) => s,
             Err(e) => return Played::StartFailed(format!("{}: {e}", program.display())),
@@ -985,10 +1052,30 @@ pub fn play(
     }
 }
 
+/// OptiScaler's shortcut keys set to profile `p`'s in game folder `folder`'s OptiScaler settings
+/// (crate::optiscaler::apply), when the builder put OptiScaler there (the record's `optiscaler` is `placed`; the
+/// player's own is theirs) and the profile wants it: what to say, when there is something.
+fn optiscaler_keys(folder: &Path, p: &Profile) -> Option<String> {
+    let placed = Record::read(folder).is_ok_and(|r| r.optiscaler.as_deref() == Some(crate::runtimes::SL_PLACED));
+    if !(placed && p.optiscaler) {
+        return None;
+    }
+    match crate::optiscaler::apply(&crate::layout::game_folder(folder), &p.optiscaler_keys) {
+        Ok(true) => Some("OptiScaler's shortcut keys set to the profile's".to_string()),
+        Ok(false) => None,
+        Err(why) => Some(format!("OptiScaler's shortcut keys could not be set ({why})")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::scratch;
+
+    /// [`Retries`] of Streamline's runtime alone.
+    fn sl(streamline: bool) -> Retries {
+        Retries { streamline, optiscaler: false }
+    }
 
     #[test]
     fn windows_launcher_uses_startup_then_current_then_default_and_standalone_stays_local() {
@@ -1325,6 +1412,112 @@ mod tests {
     }
 
     #[test]
+    fn the_profile_holds_its_optiscaler_choice_and_reads_the_launcher_s_keys_without_writing_them() {
+        use crate::optiscaler::{Keys, NONE};
+        let d = scratch("play-optiscaler-profile");
+        let (prof, p) = built(&d, "b1");
+        let path = prof.join(PROFILE_FILE);
+        let before = std::fs::read_to_string(&path).unwrap();
+        let read = Profile::read(&prof).unwrap().unwrap();
+        assert_eq!((read.optiscaler, read.optiscaler_keys), (false, Keys::default()), "none said: off, F7 F8 F6 F5");
+        let mut on = p.clone();
+        on.optiscaler = true;
+        assert_ne!(on, p, "the choice alone is a change to write");
+        on.write(&prof).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"optiscaler\": true") || text.contains("\"optiscaler\":true"), "{text}");
+        assert!(!text.contains("optiscaler_keys"), "the keys are the launcher's to write: {text}");
+        assert_eq!(Profile::read(&prof).unwrap().unwrap(), on);
+        let mut off = on.clone();
+        off.optiscaler = false;
+        off.write(&prof).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "set off: the file it was");
+        // (the launcher's keys: read, a key missing its default; written back as they were)
+        let theirs =
+            before.replacen('{', "{\"optiscaler\": true, \"optiscaler_keys\": {\"menu\": 121, \"fps\": -1},", 1);
+        std::fs::write(&path, &theirs).unwrap();
+        let q = Profile::read(&prof).unwrap().unwrap();
+        assert!(q.optiscaler);
+        assert_eq!(q.optiscaler_keys, Keys { menu: 0x79, fps: NONE, ..Keys::default() });
+        let mut again = q.clone();
+        again.upscalers = vec![Upscaler::Fsr4];
+        again.write(&prof).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"optiscaler_keys\": {\"menu\": 121, \"fps\": -1}"), "kept as written: {text}");
+        assert_eq!(Profile::read(&prof).unwrap().unwrap().optiscaler_keys, q.optiscaler_keys);
+        for (bad, key) in [
+            ("\"optiscaler\": \"yes\",", "\"optiscaler\""),
+            ("\"optiscaler_keys\": {\"menu\": 0},", "\"optiscaler_keys\""),
+            ("\"optiscaler_keys\": [118],", "\"optiscaler_keys\""),
+        ] {
+            std::fs::write(&path, before.replacen('{', &format!("{{{bad}"), 1)).unwrap();
+            let e = Profile::read(&prof).unwrap_err().to_string();
+            assert!(e.contains(key), "{bad}: {e}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn optiscaler_changes_the_key_only_when_wanted_and_its_keys_are_set_before_each_play() {
+        use crate::optiscaler::Keys;
+        let d = scratch("play-optiscaler");
+        let (prof, p) = built(&d, "b1");
+        let before = p.key_on(&prof, true);
+        let mut q = p.clone();
+        q.optiscaler = true;
+        q.optiscaler_keys = Keys { menu: 0x79, ..Keys::default() };
+        // (Windows alone: a Linux profile that says it takes it keeps its key, and gets no update for it)
+        assert!(q.optiscaler_wanted_on(true) && !q.optiscaler_wanted_on(false));
+        assert_ne!(q.key_on(&prof, true), before, "chosen: an update, as an upscaler's");
+        assert_eq!(q.key_on(&prof, false), before);
+        let mut other_keys = q.clone();
+        other_keys.optiscaler_keys = Keys::default();
+        assert_eq!(other_keys.key_on(&prof, true), q.key_on(&prof, true), "the keys are each play's, no update");
+        let o = options(&d, &prof, &q, "b1").unwrap();
+        assert_eq!((o.optiscaler, o.optiscaler_keys), (cfg!(windows), q.optiscaler_keys));
+        // (left out of the last build: tried again when it is time; placed, kept or not asked: nothing to do)
+        let folder = game_folder(&d, None);
+        let now = stamp(&d, &prof, &q, "b1");
+        let mut rec = Record::read(&folder).unwrap();
+        rec.stamp = Some(now.clone());
+        let due = Retries { streamline: false, optiscaler: true };
+        for (state, retried) in [
+            (Some(crate::runtimes::SL_SKIPPED), true),
+            (Some(crate::runtimes::SL_PLACED), false),
+            (Some(crate::runtimes::SL_KEPT), false),
+            (None, false),
+        ] {
+            rec.optiscaler = state.map(str::to_string);
+            rec.write(&folder).unwrap();
+            let want = retried.then_some(RebuildReason::OptiScaler);
+            assert_eq!(rebuild_reason(&now, &folder, &prof, true, due, no_prepare), want, "{state:?}");
+            assert_eq!(rebuild_reason(&now, &folder, &prof, true, sl(false), no_prepare), None, "{state:?}: not due");
+        }
+        let cache = d.join("cache");
+        let env = |k: &str| (k == "LONGSHOT_CACHE").then(|| cache.to_string_lossy().into_owned());
+        assert_eq!(retries_optiscaler(&q, &env), cfg!(windows), "no mark");
+        assert!(!retries_optiscaler(&p, &env), "not chosen");
+        // (each play: the profile's keys in OptiScaler's settings the builder put there, before the game starts)
+        let ini = crate::layout::game_folder(&folder).join(crate::runtimes::OPTISCALER_INI_NAME);
+        std::fs::write(&ini, "[Menu]\nShortcutKey=auto\nExtendedLimits=auto\n").unwrap();
+        rec.optiscaler = Some(crate::runtimes::SL_PLACED.to_string());
+        rec.write(&folder).unwrap();
+        assert!(optiscaler_keys(&folder, &q).is_some_and(|t| t.contains("set")));
+        let text = std::fs::read_to_string(&ini).unwrap();
+        assert!(text.starts_with("[Menu]\n") && text.contains("\nShortcutKey=0x79\nExtendedLimits=auto\n"), "{text}");
+        assert!(text.contains("\nFGShortcutKey=0x74\n") && text.lines().count() == 6, "{text}");
+        assert_eq!(optiscaler_keys(&folder, &q), None, "the same keys: nothing written");
+        assert_eq!(optiscaler_keys(&folder, &p), None, "not chosen: left as it is");
+        // (the player's own OptiScaler (kept): its settings are theirs)
+        std::fs::write(&ini, "[Menu]\nShortcutKey=0x2D\n").unwrap();
+        rec.optiscaler = Some(crate::runtimes::SL_KEPT.to_string());
+        rec.write(&folder).unwrap();
+        assert_eq!(optiscaler_keys(&folder, &q), None);
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), "[Menu]\nShortcutKey=0x2D\n");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn the_profile_s_streamline_changes_the_key_only_when_wanted_and_one_left_out_is_tried_again() {
         let d = scratch("play-streamline");
         let (prof, mut p) = built(&d, "b1");
@@ -1381,10 +1574,14 @@ mod tests {
             rec.streamline = state.map(str::to_string);
             rec.write(&folder).unwrap();
             let want = retried.then_some(RebuildReason::Streamline);
-            assert_eq!(rebuild_reason(&now, &folder, &prof, true, true, no_prepare), want, "{state:?}");
-            assert_eq!(rebuild_reason(&now, &folder, &prof, true, false, no_prepare), None, "{state:?}: not wanted");
+            assert_eq!(rebuild_reason(&now, &folder, &prof, true, sl(true), no_prepare), want, "{state:?}");
             assert_eq!(
-                rebuild_reason(&now, &folder, &prof, true, true, own),
+                rebuild_reason(&now, &folder, &prof, true, sl(false), no_prepare),
+                None,
+                "{state:?}: not wanted"
+            );
+            assert_eq!(
+                rebuild_reason(&now, &folder, &prof, true, sl(true), own),
                 None,
                 "{state:?}: the developer's own SDK"
             );
@@ -1431,22 +1628,26 @@ mod tests {
         crate::shaders::remember(&dir, Some(&prof), windows, level, none);
         let now = stamp(&d, &prof, &p, "b1");
         assert_eq!(
-            rebuild_reason(&now, &folder, &prof, true, false, none),
+            rebuild_reason(&now, &folder, &prof, true, sl(false), none),
             None,
             "prepared for the profile's settings"
         );
         // (the played profile's settings now prepare the RGBX16F pipelines too: the key the profile's, not the folder's)
         std::fs::write(settings(&prof), "hdr=2\nhdr_tone_mapper=1\n").unwrap();
-        assert_eq!(rebuild_reason(&now, &folder, &prof, true, false, none), Some(RebuildReason::Shaders));
+        assert_eq!(rebuild_reason(&now, &folder, &prof, true, sl(false), none), Some(RebuildReason::Shaders));
         let mut rec = Record::read(&folder).unwrap();
         rec.streamline = Some(crate::runtimes::SL_SKIPPED.to_string());
         rec.write(&folder).unwrap();
         assert_eq!(
-            rebuild_reason(&now, &folder, &prof, true, true, none),
+            rebuild_reason(&now, &folder, &prof, true, sl(true), none),
             Some(RebuildReason::Streamline),
             "the runtime to try again first"
         );
-        assert_eq!(rebuild_reason(&now, &folder, &prof, true, false, none), Some(RebuildReason::Shaders), "not due");
+        assert_eq!(
+            rebuild_reason(&now, &folder, &prof, true, sl(false), none),
+            Some(RebuildReason::Shaders),
+            "not due"
+        );
         // (the routine a play runs: a whole update, with the runtime and the profile the preparation reads; Windows
         // alone wants Streamline)
         if cfg!(windows) {

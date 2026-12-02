@@ -26,6 +26,7 @@ pub mod layout;
 pub mod log;
 pub mod modhook;
 pub mod options;
+pub mod optiscaler;
 pub mod perf;
 pub mod play;
 pub mod read;

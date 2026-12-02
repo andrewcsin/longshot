@@ -885,6 +885,12 @@ pub struct Record {
     /// build not asked for it. A launcher offers DLSS Frame Generation through Streamline on `placed` alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub streamline: Option<String>,
+    /// OptiScaler's files, for a build asked for them (crate::runtimes::fetch_optiscaler): `placed` beside the game,
+    /// `kept` (a file of them is the player's: all left as they were) or `skipped` (left out: a later play tries again
+    /// when it is time, crate::runtimes::optiscaler_retry_due and crate::play::RebuildReason::OptiScaler). None for a
+    /// build not asked for them. A play sets the profile's shortcut keys in OptiScaler's settings on `placed` alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optiscaler: Option<String>,
 }
 
 /// The stamp of a game folder's last build for a profile (the record's `stamp`): each part a string compared whole.
@@ -915,6 +921,7 @@ impl Record {
             stamp: None,
             features: Vec::new(),
             streamline: None,
+            optiscaler: None,
         }
     }
 

@@ -323,6 +323,40 @@ fn finished_files(
     Ok((files, game_dir.join(exe_name)))
 }
 
+/// OptiScaler's settings in game folder `out` after the swap: put there once ([`runtimes::Fetched::seeds`]: none
+/// there) and its shortcut keys set to the profile's `keys` (crate::optiscaler) when this build placed OptiScaler; taken
+/// out with OptiScaler's files when the last build had placed them (`was`, its record's `optiscaler`) and this one
+/// did not. Best effort, said: the game runs as it is either way.
+fn optiscaler_settings(
+    out: &Path,
+    fetched: &runtimes::Fetched,
+    was: Option<&str>,
+    keys: &crate::optiscaler::Keys,
+    r: &Reporter,
+) {
+    let ini = out.join(runtimes::OPTISCALER_INI_NAME);
+    if fetched.optiscaler == Some(runtimes::SL_PLACED) {
+        for (src, dst) in &fetched.seeds {
+            if !dst.exists() {
+                // (a copy, never a link to the cache's: OptiScaler writes its settings in place)
+                let copied = std::fs::read(src).map_err(|e| e.to_string());
+                if let Err(e) = copied.and_then(|b| fsx::write_atomic(dst, &b).map_err(|e| e.to_string())) {
+                    r.log(format!("{} could not be put in the game folder ({e})", dst.display()));
+                }
+            }
+        }
+        if let Err(why) = crate::optiscaler::apply(out, keys) {
+            r.log(format!("OptiScaler's shortcut keys could not be set ({why})"));
+        }
+    } else if was == Some(runtimes::SL_PLACED) && !runtimes::streamline_stays(fetched.optiscaler) {
+        match std::fs::remove_file(&ini) {
+            Ok(()) => r.log("the game folder: OptiScaler's settings removed with its files".to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => r.log(format!("{} could not be removed ({e})", ini.display())),
+        }
+    }
+}
+
 /// The early shader preparation stopped when the build ends before its shader step (any error on the way out of
 /// [`build`]): its game killed and its thread joined, not left running beside a build that is over.
 struct StopEarly(Option<std::sync::Arc<shaders::Early>>);
@@ -489,7 +523,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
 
     // ---- read
     r.stage(Stage::Read, "Reading your game files");
-    let fetched = runtimes::fetch(
+    let mut fetched = runtimes::fetch(
         &o.upscalers,
         env_settings.windows,
         env_settings.ngx_sdk.as_deref(),
@@ -499,6 +533,10 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         &p.out,
         r,
     )?;
+    // (OptiScaler's files, for a profile that chose it: never the build, when they can't be had)
+    let cache = layout::cache_root(crate::env_os);
+    runtimes::fetch_optiscaler(env_settings.windows, o.optiscaler, &p.root, &cache, &p.out, &mut fetched, r);
+    let fetched = fetched;
     let _read = st.game.read_exefs(&o.game, &p.work.exefs, &p.work.finish(), r)?;
     r.progress(0.3);
     let mut compile_opts = compile_options(p, &o.upscalers, fetched.ngx_sdk.as_deref())?;
@@ -675,6 +713,12 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     if !runtimes::streamline_stays(fetched.streamline) {
         remove.extend(runtimes::streamline_files(&p.out));
     }
+    // (OptiScaler's the same: not placed by this build, the builder's go, and with them the settings it put there
+    // once, below; the player's own OptiScaler (kept) stays)
+    let optiscaler_was = Record::read(&p.out).ok().and_then(|r| r.optiscaler);
+    if !runtimes::streamline_stays(fetched.optiscaler) {
+        remove.extend(runtimes::optiscaler_files(&p.out));
+    }
     // Only the manifest can authorize removing a loose file from a previous build.
     for (_, dst) in &files {
         if let Ok(rel) = dst.strip_prefix(p.out.join("data")) {
@@ -691,6 +735,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         std::fs::create_dir_all(&dir).at(&dir)?;
     }
     let n = folder::install(&p.out, &files, &fetched.pins, &remove)?;
+    optiscaler_settings(&p.out, &fetched, optiscaler_was.as_deref(), &o.optiscaler_keys, r);
     // (the swap went in: what the game folder has of the builder's that this build is not, out now, never before)
     let gone = folder::after_swap(&p.out, &romfs.remove, romfs.romfs_dir);
     if !gone.is_empty() {
@@ -808,6 +853,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     record.stamp = o.stamp.clone();
     record.features = folder::features(&features);
     record.streamline = fetched.streamline.map(str::to_string);
+    record.optiscaler = fetched.optiscaler.map(str::to_string);
     record.write(&p.out)?;
     clock.done("finish");
     let total = clock.t0.elapsed().as_secs_f64();

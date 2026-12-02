@@ -246,6 +246,11 @@ pub struct BuildOptions {
     /// the profile accepted NVIDIA's licenses for it (crate::play::Profile::streamline_wanted). Never on the command
     /// line.
     pub streamline: bool,
+    /// OptiScaler's files beside the game (crate::runtimes::fetch_optiscaler, Windows): the profile chose it
+    /// (crate::play::Profile::optiscaler_wanted). Never on the command line.
+    pub optiscaler: bool,
+    /// OptiScaler's shortcut keys, the profile's (crate::optiscaler): set in its settings when the build puts them in.
+    pub optiscaler_keys: crate::optiscaler::Keys,
     /// What the shader preparation builds (`None`: the folder's choice, else most).
     pub compile_shaders: Option<CompileShaders>,
     /// Prepare the shaders after the build (the built game, `--prepare-shaders`).
@@ -283,6 +288,8 @@ impl BuildOptions {
             upscalers: Vec::new(),
             licenses: Vec::new(),
             streamline: false,
+            optiscaler: false,
+            optiscaler_keys: crate::optiscaler::Keys::default(),
             compile_shaders: None,
             prepare_shaders: true,
             profile: None,

@@ -19,8 +19,9 @@ use std::path::{Path, PathBuf};
 /// What the game and the player write in a game folder, by its name there (a file, or a folder and all in it):
 /// `verify` never checks, repairs nor counts it as extra. The saves (`user/`), the mods (`mods/`, `mods.json`, the
 /// mods' own cache), the settings (`longshot_options.ini`, `longshot_env.txt`, the mouse's), the
-/// caches and logs the game makes (`cache/`, `logs/`, its bug reports), the performance statistics.
-pub const USER_DATA: [&str; 16] = [
+/// caches and logs the game makes (`cache/`, `logs/`, its bug reports), the performance statistics, and OptiScaler's
+/// settings and log (OptiScaler writes them; the builder puts its settings there once, crate::runtimes).
+pub const USER_DATA: [&str; 18] = [
     "config",
     "diagnostics",
     "user",
@@ -37,6 +38,8 @@ pub const USER_DATA: [&str; 16] = [
     "longshot_env.txt",
     "mouse_sens.txt",
     "saves-moved.txt",
+    crate::runtimes::OPTISCALER_INI_NAME,
+    "OptiScaler.log",
 ];
 
 /// The builder's own files that no hash covers: the note itself, the folder's lock, the record `update` reads (by any of

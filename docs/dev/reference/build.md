@@ -60,9 +60,10 @@ from (`not_the_same_nup` otherwise: build again). See [the romfs, read in place]
 
 | Option | What it does |
 |---|---|
-| `--profile <id \| dir>` | (`build`) The [profile](#play-the-version-folder-and-the-profile): the settings given (`--game`, `--language`, `--accept-licenses`, `--prepare-shaders`, `--streamline`, and `--upscaler` for standalone builds) written into its `profile.json` (each kept from the file when not given; a new one needs `--game`), then its game folder beside the program (`builds/default/`) made current as play makes it (`build_driver::play::ensure_built`: [play](#play)): built, built again, its shaders alone prepared, or nothing (a `done` event, `seconds` 0), with its mods (its manifest mods; one in an emulator's layout in its `mods/` said, `mod_needs_import`, and left out), the stamp the fast check compares recorded. It holds the profile as play does ([one copy per profile](#one-copy-per-profile)) |
+| `--profile <id \| dir>` | (`build`) The [profile](#play-the-version-folder-and-the-profile): the settings given (`--game`, `--language`, `--accept-licenses`, `--prepare-shaders`, `--streamline`, `--optiscaler`, and `--upscaler` for standalone builds) written into its `profile.json` (each kept from the file when not given; a new one needs `--game`), then its game folder beside the program (`builds/default/`) made current as play makes it (`build_driver::play::ensure_built`: [play](#play)): built, built again, its shaders alone prepared, or nothing (a `done` event, `seconds` 0), with its mods (its manifest mods; one in an emulator's layout in its `mods/` said, `mod_needs_import`, and left out), the stamp the fast check compares recorded. It holds the profile as play does ([one copy per profile](#one-copy-per-profile)) |
 | `--prepare-shaders on\|off` | (`build`) The profile's `prepare_shaders`: `off` leaves the shader preparation to the game's first start |
 | `--streamline on\|off` | (`build`) The profile's `streamline`: `on`, its Windows builds with `dlss` take NVIDIA Streamline's runtime once the profile holds the receipt of NVIDIA's licenses for it ([the upscalers' runtimes](#the-upscalers-runtimes)) |
+| `--optiscaler on\|off` | (`build`) The profile's `optiscaler`: `on`, its Windows builds put OptiScaler's files beside `longshot.exe` ([OptiScaler](#optiscaler)) |
 | `--send-build-statistics` | (`build`, play) The player's yes, which a launcher passes: each build's end sent, with no log |
 | `--work <dir>` | (`dev`) The work folder. Default: one per game folder in the per-user cache ([where things are](#where-things-are)) |
 | `--store <dir>` | (`dev`) The stores' folder (the object store and the lifts' store), shared by every work folder. Default: `LONGSHOT_STORE`, else the cache's `store/` |
@@ -95,8 +96,8 @@ the folder is written, not even its lock. Exit status 0 when every file is as th
 - **Excluded**: what the game and the player write there, never read nor touched: the saves (`user/`), the mods
   (`mods/`, `mods.json`, `modcache/`), the settings (`longshot_options.ini`, `longshot_env.txt`,
   `mouse_sens.txt`), the caches and logs the game makes (`cache/`, `logs/`, `bug-reports/`, `saves-moved.txt`), the
-  performance statistics (`longshot_perf.ini`, `perf_pending/`, `perf_sent/`), and any `<name>.hosnew`
-  (`build_driver::verify::USER_DATA`).
+  performance statistics (`longshot_perf.ini`, `perf_pending/`, `perf_sent/`), OptiScaler's settings and log
+  (`OptiScaler.ini`, `OptiScaler.log`), and any `<name>.hosnew` (`build_driver::verify::USER_DATA`).
 - **Not checked**: a folder an older builder made noted SHA-1s, not SHA-256s (`game_files_unchecked`): the next update
   notes them (and copies each file in once more), and `verify` checks them from then on. The record
   (`longshot_build.json`, the note in it), an earlier builder's separate note and the lock are the builder's own and not hashed; a dump's `romfs/`,
@@ -190,8 +191,8 @@ in the name, so a launcher's paths (RecompLauncher's `done`, its logs) stay the 
 folder in place rather than leaving a new one of gigabytes beside it.
 
 `profile.json` is the profile's file ([profiles](profiles.md), read and written by
-`builder/crates/launcher-profile` alone). The builder reads and writes five keys of it (`build --profile` writes them),
-and keeps every other key as it was written, in its place:
+`builder/crates/launcher-profile` alone). The builder reads the keys below and writes all but `optiscaler_keys`
+(`build --profile` writes them), and keeps every other key as it was written, in its place:
 
 | Key | What it is |
 |---|---|
@@ -200,6 +201,8 @@ and keeps every other key as it was written, in its place:
 | `language` | The game's language (`--language`'s codes); none: the system's |
 | `prepare_shaders` | `false`: the shader preparation left to the game's first start. Default `true`, and written only when `false` |
 | `streamline` | `true`: the player chose NVIDIA Streamline (`--streamline on`). Default `false`, and written only when `true` |
+| `optiscaler` | `true`: the player chose OptiScaler (`--optiscaler on`): its files beside the game on Windows ([OptiScaler](#optiscaler)). Default `false`, and written only when `true` |
+| `optiscaler_keys` | OptiScaler's four shortcut keys, `{"menu": 118, "fps": 119, "fps_cycle": 117, "frame_generation": 116}`: Windows virtual-key codes (1 to 254), `-1` for none, a key missing its default (F7, F8, F6, F5). The launcher writes it (its player chooses them, never one of Longshot's keys); the builder only reads it, and each play sets them in OptiScaler's settings ([OptiScaler](#optiscaler)). Another value: `profile_unreadable` |
 | `licenses` | The vendors' licenses the player accepted, each for the pin of the files it covers: `{"nvidia": "<pin>"}` (`--accept-licenses` on `build --profile` writes it). A rebuild downloads a vendor's files only when the profile accepted them at the builder's pin: a pin that moves asks again, and without it the upscaler is left out of the update (`upscaler_dropped`) |
 
 A new profile the builder writes is `{"v":1,"name":"Default","game":...}`. A `v` above 1 is refused
@@ -227,13 +230,13 @@ command first, the builder plays:
 2. **The fast check** (`build_driver::play::check`): the game folder's record keeps a stamp that each build or update
    for a profile writes (`stamp`: the builder's release and sources' hash, or a developer's build's version, size and
    time; the key of the profile's copy (by its canonical path), upscalers and language, and of Streamline's runtime
-   when the profile takes it; the copy's size and time; the code mods' stamp when the Mod API gives one), and it
+   and OptiScaler's pin when the profile takes them; the copy's size and time; the code mods' stamp when the Mod API gives one), and it
    is compared with now, then the shaders' key with this PC's drivers and GPUs (`shaders::would_prepare`, no Vulkan
    call; with `prepare_shaders` off, never a reason). A few stats and small reads (the fast check's line on stderr
    gives its time from the program's start).
 3. `build_driver::play::ensure_built` acts only when the check says so (not built, built for no profile, another
-   builder, the profile's copy, upscalers, language or Streamline choice changed, the copy itself changed, Streamline's
-   runtime left out of the last build and its retry due): a rebuild; for the shaders to prepare again alone ("shaders
+   builder, the profile's copy, upscalers, language, Streamline or OptiScaler choice changed, the copy itself changed,
+   Streamline's runtime or OptiScaler's files left out of the last build and its retry due): a rebuild; for the shaders to prepare again alone ("shaders
    only"), the shader preparation alone (`BuildOptions::shaders_only`), not a build. A
    preparation that failed is noted in the game folder's `cache/longshot_prepare_failed_key.txt` by its inputs' key and
    not tried again until those inputs (the driver, the renderer, the shader list, the level) change. Shown to a person
@@ -243,7 +246,9 @@ command first, the builder plays:
    `settings.ini` goes, `mods/`, and `saves/save` and `saves/save-work`). One that can't be used is said by the builder
    (`profile_unwritable`: an `error` event, and a message box with `--output user`; exit status 121), and the game is
    not started.
-5. The game, in its folder, with the player's arguments (all after a `--`), `LONGSHOT_PROFILE=<profile>` (absolute),
+5. With OptiScaler placed by the builder (the record's `optiscaler` is `placed`) and chosen, its four shortcut keys
+   set to the profile's `optiscaler_keys` in the game folder's `OptiScaler.ini`, those lines alone ([OptiScaler](#optiscaler)).
+6. The game, in its folder, with the player's arguments (all after a `--`), `LONGSHOT_PROFILE=<profile>` (absolute),
    `LONGSHOT_BUILDER_CHANNEL` ([the channel](#the-games-channel-to-its-builder)) and `LONGSHOT_SHADER_CACHE=<the shader
    cache folder>` ([where things are](#where-things-are)) in its environment; nothing else. The builder waits for it (on Linux SIGTERM
    and SIGINT another program sends the builder are passed on) and exits with its status.
@@ -367,9 +372,9 @@ it reads none, in one `info` event; a few file reads, no hashing, no network:
 | `version` | `tag` (the release carried, `null` for a developer's build), `channel`, `source` (the sources' hash), `stamp` (the builder stamp play's fast check compares) |
 | `protocol` | `2` (`PROTOCOL`, `longshot-builder/src/info.rs`): the command line and events' version; a launcher refuses a builder of another protocol, in one place |
 | `program`, `platform` | this program, and `linux-x64` or `windows-x64` |
-| `capabilities` | `builder`: what this builder can do (`play`, `profiles`, `fetch`, `from_source`, `info`, `verify`, `doctor`, `mod` (the `mod` command is dispatched; whether the Mod API's tools are behind it, `mod` itself says), `channel` ([the game's channel to its builder](#the-games-channel-to-its-builder)), `storage` ([the cache's budget](#the-caches-budget)), `streamline` (`build --streamline on\|off` writes the profile's choice, and a build of a profile that takes it puts Streamline's runtime in its game folder, [the upscalers' runtimes](#the-upscalers-runtimes))); `game`: what the game in the profile's game folder can do, from the sources it was built from (the build record's `features`, `game/features.txt`'s names: `profile`; for a folder built before the record kept them, `longshot_version.txt`'s `features=` line). A launcher asks for a name, never a version |
+| `capabilities` | `builder`: what this builder can do (`play`, `profiles`, `fetch`, `from_source`, `info`, `verify`, `doctor`, `mod` (the `mod` command is dispatched; whether the Mod API's tools are behind it, `mod` itself says), `channel` ([the game's channel to its builder](#the-games-channel-to-its-builder)), `storage` ([the cache's budget](#the-caches-budget)), `streamline` (`build --streamline on\|off` writes the profile's choice, and a build of a profile that takes it puts Streamline's runtime in its game folder, [the upscalers' runtimes](#the-upscalers-runtimes)), `optiscaler` (`build --optiscaler on\|off` writes the profile's choice, a Windows build of a profile that takes it puts OptiScaler's files in its game folder, and each play sets the profile's `optiscaler_keys`, [OptiScaler](#optiscaler))); `game`: what the game in the profile's game folder can do, from the sources it was built from (the build record's `features`, `game/features.txt`'s names: `profile`; for a folder built before the record kept them, `longshot_version.txt`'s `features=` line). A launcher asks for a name, never a version |
 | `profile` | `dir`, `exists`, `readable`, the keys the builder knows (`name`, `color`, `version`, `game`, `last_played`, `copy_of`, `start_slot` as a number, `upscalers`) and `keys`, every key in the file |
-| `build` | the profile's game folder: `folder`, `present`, `up_to_date` (the fast check's answer, as play's: with the installed version's upscalers, and for a launcher's id its installation's cache), `stale` (why not, in its words), the record's `builder`, `stamp`, `game`, `upscalers` and `streamline` (`placed`, `kept`, `skipped`, or null: [the upscalers' runtimes](#the-upscalers-runtimes)) |
+| `build` | the profile's game folder: `folder`, `present`, `up_to_date` (the fast check's answer, as play's: with the installed version's upscalers, and for a launcher's id its installation's cache), `stale` (why not, in its words), the record's `builder`, `stamp`, `game`, `upscalers` and `streamline` (`placed`, `kept`, `skipped`, or null: [the upscalers' runtimes](#the-upscalers-runtimes)) and `optiscaler` (the same: [OptiScaler](#optiscaler)) |
 | `features` | the game's capabilities again (`capabilities.game`), for a launcher that read `features=` |
 | `game` | the profile's copy, resolved (`path`), and whether it is there (`exists`) |
 | `upscalers` | the effective build choices from the installed version or standalone profile |
@@ -768,6 +773,46 @@ launcher's id or a folder.
 | `xess` | Intel, XeSS 2.0.2.68 | Windows only: `libxess.dll` and Intel's licence and notices beside the game (XeSS is in every Windows build) |
 
 A vendor DLL in the game folder that is not the pinned one (the player's own, newer) is left alone.
+
+### OptiScaler
+
+[OptiScaler](https://github.com/optiscaler/OptiScaler) (GPL-3.0) is a separate open-source mod, not Longshot's: it
+hooks the game's upscalers and frame generation and has its own overlay. A Windows build of a profile that chose it
+(`profile.json`'s `"optiscaler": true`, `build --profile <id | dir> --optiscaler on`, which the launcher writes) puts its
+files beside `longshot.exe` as the builder's own, as Streamline's runtime (`builder/crates/build-driver/src/runtimes.rs`,
+`fetch_optiscaler`): OptiScaler v0.9.5's release archive (`Optiscaler_0.9.5-final.20261116.7z`, 70 MB, GitHub's
+SHA-256 for it checked) is downloaded once into `<cache>/runtimes/`, its files taken out with Windows' own `tar` (which
+reads a .7z), each checked against its SHA-256, and the archive deleted. Nothing is accepted first: the GPL and MIT ask
+none to run them. The official files go in unchanged:
+
+| Beside `longshot.exe` | What it is |
+|---|---|
+| `winmm.dll` | `OptiScaler.dll` (GPL-3.0, signed by SignPath Foundation). longshot.exe imports winmm, so Windows loads it from beside the exe at the start; OptiScaler's own setup says winmm.dll for Vulkan |
+| `dlssg_to_fsr3_amd_is_better.dll` | Nukem9's dlssg-to-fsr3 0.130 (GPL-3.0) |
+| `fakenvapi.dll`, `fakenvapi.ini` | fakenvapi 1.4.1 (MIT) |
+| `data/licenses/optiscaler/` | their licenses and where their source is, from the tree (`third_party/optiscaler/`, its PROVENANCE.md; the GPL's text is Longshot's own `LICENSE`, OptiScaler's byte for byte) |
+| `OptiScaler.ini` | OptiScaler's settings, put there once when the folder has none: from then on OptiScaler's (it saves its settings there) and the player's, never in the note, so `verify` neither checks nor repairs it |
+
+None of AMD's, Intel's or Microsoft's files in the archive is taken, and no name the builder puts there itself
+(`amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll`, `libxess.dll`): OptiScaler uses the FSR 4 and XeSS
+files of the upscalers the player chose. Linux and the Steam Deck's game can't load a Windows DLL: there the choice is
+ignored.
+
+OptiScaler's own shortcut keys (Insert, Page Up, Page Down, End) are all Longshot's (Insert opens Longshot's menu). The
+builder sets the four lines `ShortcutKey`, `FpsShortcutKey`, `FpsCycleShortcutKey` and `FGShortcutKey` of `[Menu]` in
+`OptiScaler.ini` to the profile's `optiscaler_keys` (as `0x76`, or `-1`), every other line kept, when a build places
+OptiScaler and before each play (`build_driver::optiscaler`); a line it lacks is put under `[Menu]`. The defaults are F7
+(its menu), F8 (its frame rate overlay), F6 (the overlay's kind) and F5 (its frame generation); the launcher lets the
+player choose others and refuses Longshot's keys.
+
+The rest is Streamline's: the files are in the note (`verify` checks them, `--repair` puts them back), and in the
+record (`longshot_build.json`'s `optiscaler`: `placed`, `kept` or `skipped`). A file of them there that the builder did
+not put there (the player's own OptiScaler as `winmm.dll`) leaves all of them, and that folder's `OptiScaler.ini`, as
+they are (`kept`), and nothing is downloaded. Files that can't be had leave OptiScaler out of that build
+(`optiscaler_skipped`, a warning), never the build; a play tries again when the cache's mark says it is time
+(`<cache>/runtimes/optiscaler-<the pin's first 12 characters>.tried`, the same rules). The choice is in the profile's
+key only when it is wanted (OptiScaler's pin), so turning it on or off is an update; a build not asked for it takes out
+what the builder put there, and with it `OptiScaler.ini` when the last build had placed OptiScaler.
 
 ## The compiler memory gate
 

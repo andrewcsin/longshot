@@ -26,7 +26,8 @@ exactly its inputs.
 ## Used by / uses
 
 Used by `build-driver`, `modtool` and `longshot-builder` (`share`). Uses `build-core`, `game-files`, ab_glyph_rasterizer, crc32fast, flate2,
-lzma-rs, png, ruzstd, serde, serde_json, sha1_smol, ttf-parser and zune-jpeg (all pure Rust).
+lzma-rs, matroska-demuxer, png, re_rav1d, ruzstd, serde, serde_json, sha1_smol, ttf-parser and zune-jpeg (all pure Rust:
+re_rav1d, the AV1 decoder, is built without its assembly).
 
 ## Rules it keeps
 

@@ -39,7 +39,8 @@ and writes the game folder and its assets.
 
 The dependencies are few and pinned by checksum in `Cargo.lock`: serde, serde_json, thiserror, toml, sha1_smol, sha2,
 miniz_oxide, ruzstd, lz4_flex, libc and windows-sys, and for build-assets' fonts, pictures and xz the pure-Rust
-ab_glyph_rasterizer, ttf-parser, png, zune-jpeg, flate2, crc32fast and lzma-rs, and for the release key's signature
+ab_glyph_rasterizer, ttf-parser, png, zune-jpeg, flate2, crc32fast and lzma-rs, for the Steam banner's one movie frame
+matroska-demuxer and re_rav1d (AV1, built without its assembly), and for the release key's signature
 RustCrypto's p256 (with its ecdsa, elliptic-curve and their own few). A new one is named in its pull request.
 
 ## A build

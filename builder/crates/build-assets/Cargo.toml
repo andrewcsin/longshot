@@ -7,7 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-rav1d-safe.workspace = true
+re_rav1d.workspace = true
 matroska-demuxer.workspace = true
 ab_glyph_rasterizer.workspace = true
 build-core.workspace = true

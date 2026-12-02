@@ -1017,6 +1017,20 @@ mod os {
             drop(client);
             assert_eq!(reading.join().unwrap().unwrap_or(0), 0);
         }
+
+        #[test]
+        fn an_empty_message_ends_the_read() {
+            // (the game's frames have a header each, but what it writes is not trusted: a message of no bytes must
+            // not hold the thread here, nor one that stays behind when the game is gone)
+            for gone in [false, true] {
+                let (mut server, mut client) = pair();
+                let (done, wait) = std::sync::mpsc::channel();
+                std::thread::spawn(move || done.send(super::read_message(&mut server, &mut [0u8; 64]).unwrap_or(0)));
+                assert_eq!(client.write(b"").unwrap(), 0);
+                let _kept = (!gone).then_some(client);
+                assert_eq!(wait.recv_timeout(Duration::from_secs(5)), Ok(0), "held (the game gone: {gone})");
+            }
+        }
     }
 
     /// The environment block: the builder's, the command's changes, then `set` (a value `None` removes).

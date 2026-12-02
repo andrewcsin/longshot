@@ -60,7 +60,7 @@ pub fn connect(
         Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.raw_os_error() == Some(libc_einprogress()) => {}
         Err(e) => return Err(e),
     }
-    // (a non-blocking connect looked at every 10 ms: connected once it has a peer, failed once it has an error)
+    // (a non-blocking connect looked at every 10 ms: connected once it says so, failed once it has an error)
     loop {
         if stop.load(Ordering::Acquire) {
             return Err(closing());
@@ -68,7 +68,7 @@ pub fn connect(
         if let Some(e) = s.take_error()? {
             return Err(e);
         }
-        if s.peer_addr().is_ok() {
+        if connected(&s)? {
             break;
         }
         if Instant::now() >= deadline {
@@ -81,6 +81,35 @@ pub fn connect(
     s.set_read_timeout(Some(SLICE))?;
     s.set_write_timeout(Some(SLICE))?;
     Ok(s.into())
+}
+
+/// Whether the connect under way on `s` is done: it has a peer.
+#[cfg(unix)]
+fn connected(s: &Socket) -> io::Result<bool> {
+    Ok(s.peer_addr().is_ok())
+}
+
+/// Whether the connect under way on `s` is done (`Err`: it failed): the socket can be written to. Not whether it has a
+/// peer's address: Windows gives it one while it still connects.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn connected(s: &Socket) -> io::Result<bool> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{FD_SET, SOCKET, SOCKET_ERROR, TIMEVAL, select};
+    let mut fd_array = [0; 64];
+    fd_array[0] = s.as_raw_socket() as SOCKET;
+    let one = FD_SET { fd_count: 1, fd_array };
+    let (mut done, mut failed) = (one, one);
+    let now = TIMEVAL { tv_sec: 0, tv_usec: 0 };
+    // SAFETY: sets of one open socket each, written back; the time lives across the call, which does not wait.
+    let n = unsafe { select(0, std::ptr::null_mut(), &mut done, &mut failed, &now) };
+    if n == SOCKET_ERROR {
+        return Err(io::Error::last_os_error());
+    }
+    if failed.fd_count > 0 {
+        return Err(s.take_error()?.unwrap_or_else(|| io::ErrorKind::ConnectionRefused.into()));
+    }
+    Ok(done.fd_count > 0)
 }
 
 /// EINPROGRESS where the platform says it (Unix); a value no error has elsewhere.

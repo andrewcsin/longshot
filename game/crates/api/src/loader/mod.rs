@@ -1520,6 +1520,9 @@ impl Loader {
                 Err(why) => f.why = format!("the package cannot be read: {why}"),
                 Ok(p) => match p.manifest() {
                     Ok(false) if zip => return String::new(),
+                    Ok(false) if p.read(manifest::file::OLD_NAME, MANIFEST_MAX).is_ok() => {
+                        f.why = manifest::file::OLD_FORMAT.into();
+                    }
                     Ok(false) => f.why = "the package has no mod.toml at its root".into(),
                     Err(why) => f.why = why.to_string(),
                     Ok(true) => match p.read(NAME, MANIFEST_MAX) {
@@ -1534,6 +1537,8 @@ impl Loader {
                     Ok(t) => f.text = t,
                     Err(e) => f.why = format!("{NAME}: {e}"),
                 }
+            } else if self.cfg.disk.read_inside(path, manifest::file::OLD_NAME, MANIFEST_MAX).is_ok() {
+                f.why = manifest::file::OLD_FORMAT.into();
             } else {
                 f.why = "no mod.toml".into();
             }

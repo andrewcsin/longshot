@@ -7481,65 +7481,104 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
 }
 #undef DYN_CHANGED
 
-// A color dummy cannot stand in for a depth comparison. Match the view type for the 2D and cube families.
-void make_depth_dummies() {
-    static VkImage image = VK_NULL_HANDLE;
-    static VmaAllocation allocation = nullptr;
-    constexpr VkFormat formats[] = {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM};
-    constexpr VkFormatFeatureFlags2 features = VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_DEPTH_COMPARISON_BIT |
-                                               VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT |
-                                               VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT;
+// Comparison fallbacks require depth images with the same dimensionality as their view.
+struct DepthDummyFamily {
+    VkImage image = VK_NULL_HANDLE;
+    VmaAllocation allocation = nullptr;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    bool unsupported = false;
+};
+
+void make_depth_family(DepthDummyFamily& state, VkImageType type,
+                       std::initializer_list<VkImageViewType> kinds) {
+    if (state.unsupported) return;
+    const bool cube = type == VK_IMAGE_TYPE_2D;
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ci.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
-    ci.imageType = VK_IMAGE_TYPE_2D;
+    ci.flags = cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
+    ci.imageType = type;
     ci.extent = {1, 1, 1};
     ci.mipLevels = 1;
-    ci.arrayLayers = 6;
+    ci.arrayLayers = cube ? 6 : 1;
     ci.samples = VK_SAMPLE_COUNT_1_BIT;
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
     ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    for (VkFormat format : formats) {
-        if ((depth_compare_features(format) & features) != features) continue;
-        ci.format = format;
-        if (create_image(ci, image, allocation)) break;
+    if (!state.image) {
+        constexpr VkFormat formats[] = {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM};
+        constexpr VkFormatFeatureFlags2 required = VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_DEPTH_COMPARISON_BIT |
+                                                   VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT |
+                                                   VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT;
+        bool retry = false;
+        for (VkFormat format : formats) {
+            if ((depth_compare_features(format) & required) != required) continue;
+            VkImageFormatProperties properties{};
+            const VkResult supported = vkGetPhysicalDeviceImageFormatProperties(
+                dev.physical, format, ci.imageType, ci.tiling, ci.usage, ci.flags, &properties);
+            if (supported == VK_ERROR_FORMAT_NOT_SUPPORTED) continue;
+            if (supported != VK_SUCCESS) {
+                retry = true;
+                continue;
+            }
+            if (properties.maxArrayLayers < ci.arrayLayers) continue;
+            ci.format = format;
+            VkImage image = VK_NULL_HANDLE;
+            VmaAllocation allocation = nullptr;
+            if (create_image(ci, image, allocation)) {
+                state.image = image;
+                state.allocation = allocation;
+                state.format = format;
+                break;
+            }
+            retry = true;
+        }
+        if (!state.image) {
+            state.unsupported = !retry;
+            return;
+        }
+        const VkImageSubresourceRange range{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, ci.arrayLayers};
+        VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = state.image;
+        barrier.subresourceRange = range;
+        VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dependency.imageMemoryBarrierCount = 1;
+        dependency.pImageMemoryBarriers = &barrier;
+        vkCmdPipelineBarrier2(rec_cmd, &dependency);
+        const VkClearDepthStencilValue zero{};
+        vkCmdClearDepthStencilImage(rec_cmd, state.image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
+        barrier.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+        barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        barrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+        vkCmdPipelineBarrier2(rec_cmd, &dependency);
+
     }
-    if (!image) return;
 
-    const VkImageSubresourceRange range{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 6};
-    VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-    barrier.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
-    barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.image = image;
-    barrier.subresourceRange = range;
-    VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    dependency.imageMemoryBarrierCount = 1;
-    dependency.pImageMemoryBarriers = &barrier;
-    vkCmdPipelineBarrier2(rec_cmd, &dependency);
-    const VkClearDepthStencilValue zero{};
-    vkCmdClearDepthStencilImage(rec_cmd, image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
-    barrier.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
-    barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    barrier.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-    vkCmdPipelineBarrier2(rec_cmd, &dependency);
-
-    constexpr VkImageViewType kinds[] = {VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_IMAGE_VIEW_TYPE_CUBE,
-                                         VK_IMAGE_VIEW_TYPE_CUBE_ARRAY};
     for (VkImageViewType kind : kinds) {
         if (kind == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY && !dev.features.imageCubeArray) continue;
-        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-        vi.image = image;
-        vi.viewType = kind;
-        vi.format = ci.format;
-        vi.subresourceRange = range;
-        if (kind == VK_IMAGE_VIEW_TYPE_2D) vi.subresourceRange.layerCount = 1;
         VkImageView& view = dummies.depth_view[static_cast<int>(kind)];
-        if (vkCreateImageView(dev.device, &vi, nullptr, &view) != VK_SUCCESS) view = VK_NULL_HANDLE;
+        if (view) continue;
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = state.image;
+        vi.viewType = kind;
+        vi.format = state.format;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, kind == VK_IMAGE_VIEW_TYPE_2D ? 1u : ci.arrayLayers};
+        VkImageView created = VK_NULL_HANDLE;
+        if (vkCreateImageView(dev.device, &vi, nullptr, &created) == VK_SUCCESS) view = created;
     }
+}
+
+void make_depth_dummies() {
+    if (dev.null_descriptor || !rec_cmd) return;
+    // The replay thread owns recording starts and descriptor construction. Recorder packets carry the resulting handles.
+    static DepthDummyFamily line, plane;
+    make_depth_family(line, VK_IMAGE_TYPE_1D, {VK_IMAGE_VIEW_TYPE_1D, VK_IMAGE_VIEW_TYPE_1D_ARRAY});
+    make_depth_family(plane, VK_IMAGE_TYPE_2D, {VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D_ARRAY,
+                                               VK_IMAGE_VIEW_TYPE_CUBE, VK_IMAGE_VIEW_TYPE_CUBE_ARRAY});
 }
 
 /// Without robustness2's nullDescriptor a descriptor's image view must not be VK_NULL_HANDLE
@@ -7609,7 +7648,6 @@ void make_dummies() {
         vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, view_layers[v]};
         if (vkCreateImageView(dev.device, &vi, nullptr, &dummies.view[v]) != VK_SUCCESS) dummies.view[v] = VK_NULL_HANDLE;
     }
-    make_depth_dummies();
 }
 
 
@@ -8108,6 +8146,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
         if (mapped) std::memset(mapped, 0, 65536);
         make_dummies();
     }
+    make_depth_dummies();
 }
 
 // ---- RX_VK_PASS_TRACE=1: the passes and dispatches of the last frames in stream order, logged around a flash (the

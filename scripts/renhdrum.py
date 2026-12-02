@@ -325,6 +325,16 @@ def locked_crates(lock, git=None):
     return out
 
 
+def own_workspace(manifest):
+    """Make a throwaway Cargo.toml a workspace of its own. A cache inside another Cargo project (a launcher's data under
+    its checkout's target/, say) would otherwise make cargo walk up, take that project's workspace and refuse."""
+    with open(manifest, encoding="utf-8") as f:
+        text = f.read()
+    if not re.search(r"^\[workspace\]", text, re.M):
+        with open(manifest, "a", encoding="utf-8") as f:
+            f.write("\n[workspace]\n")
+
+
 def patch_section(manifest_text, url):
     """The [patch."<url>"] table of a Cargo.toml's text, as it is (its header and lines), or \"\" """
     m = re.search(r'^\[patch\."%s"\]\n(?:(?!\[).*\n?)*' % re.escape(url), manifest_text, re.M)
@@ -359,7 +369,7 @@ def vendor_git(cache, into, packages, manifest, bin_dir):
             if os.path.isfile(lock):
                 shutil.copyfile(lock, os.path.join(work, "p", "Cargo.lock"))
             with open(os.path.join(work, "p", "Cargo.toml"), "w", encoding="utf-8") as f:
-                f.write('[package]\nname = "git-vendor"\nversion = "0.0.0"\nedition = "2021"\n\n[dependencies]\n%s\n%s'
+                f.write('[package]\nname = "git-vendor"\nversion = "0.0.0"\nedition = "2021"\n\n[workspace]\n\n[dependencies]\n%s\n%s'
                         % (deps, patch_section(root_toml, url)))
             print("vendoring %s at %s: %s" % (url, commit[:12], ", ".join(n for n, _ in pkgs)), flush=True)
             # (git, which fetches, and libgit2, which checks the whole repository out, told core.longpaths: a Windows
@@ -469,6 +479,7 @@ def cmd_build(a):
         os.makedirs(crate)
         for f in ("Cargo.toml", "Cargo.lock", "build.rs"):
             shutil.copy2(os.path.join(SRC, f), crate)
+        own_workspace(os.path.join(crate, "Cargo.toml"))
         shutil.copytree(os.path.join(SRC, "src"), os.path.join(crate, "src"))
         copy_opus(os.path.join(crate, "vendor", "opus"))
         # (cargo reads crates.io from the downloaded crates only: a cargo directory source, set in its home's config)

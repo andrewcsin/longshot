@@ -1423,7 +1423,10 @@ void program_cache_borrow_all(uint64_t key, const std::function<void(std::vector
     for (auto& p : variants) {
         for (Stage& st : p->stages)
             if (st.module) vkDestroyShaderModule(dev.device, st.module, nullptr);
-        if (p->layout) vkDestroyPipelineLayout(dev.device, p->layout, nullptr);
+        if (p->layout) {
+            db_layout_evict(p->layout);
+            vkDestroyPipelineLayout(dev.device, p->layout, nullptr);
+        }
         if (p->set_layout) vkDestroyDescriptorSetLayout(dev.device, p->set_layout, nullptr);
     }
 }
@@ -1435,7 +1438,10 @@ void program_cache_borrow(uint64_t key, const std::function<void(Program&)>& fn)
         fn(*p);
         for (Stage& st : p->stages)
             if (st.module) vkDestroyShaderModule(dev.device, st.module, nullptr);
-        if (p->layout) vkDestroyPipelineLayout(dev.device, p->layout, nullptr);
+        if (p->layout) {
+            db_layout_evict(p->layout);
+            vkDestroyPipelineLayout(dev.device, p->layout, nullptr);
+        }
         if (p->set_layout) vkDestroyDescriptorSetLayout(dev.device, p->set_layout, nullptr);
     }
 }

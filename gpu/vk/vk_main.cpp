@@ -412,6 +412,24 @@ static bool native_fadd_wanted(const char* env, VkDriverId driver, uint32_t devi
     return policy_rule::native_fadd_listed(driver, device, version, windows);   // (device_policy.h: the one list of drivers and families)
 }
 
+/// Whether VK_EXT_descriptor_buffer can serve game shaders (requires imageLayoutIgnored and combinedImageSamplerDescriptorSingleArray).
+static bool desc_buffer_supported(bool wanted, const VkPhysicalDeviceDescriptorBufferFeaturesEXT& features,
+                                  const VkPhysicalDeviceDescriptorBufferPropertiesEXT& props, bool bda, bool fns_ok) {
+    const bool align_pow2 = props.descriptorBufferOffsetAlignment > 0 &&
+                            (props.descriptorBufferOffsetAlignment & (props.descriptorBufferOffsetAlignment - 1)) == 0;
+    const bool sizes_ok = props.uniformBufferDescriptorSize > 0 && props.uniformBufferDescriptorSize <= 64 &&
+                          props.storageBufferDescriptorSize > 0 && props.storageBufferDescriptorSize <= 64 &&
+                          props.combinedImageSamplerDescriptorSize > 0 && props.combinedImageSamplerDescriptorSize <= 64 &&
+                          props.storageImageDescriptorSize > 0 && props.storageImageDescriptorSize <= 64 &&
+                          props.uniformTexelBufferDescriptorSize > 0 && props.uniformTexelBufferDescriptorSize <= 64 &&
+                          props.storageTexelBufferDescriptorSize > 0 && props.storageTexelBufferDescriptorSize <= 64;
+    return wanted && features.descriptorBuffer == VK_TRUE && bda &&
+           features.descriptorBufferImageLayoutIgnored == VK_TRUE &&
+           props.combinedImageSamplerDescriptorSingleArray == VK_TRUE &&
+           props.maxResourceDescriptorBufferBindings >= 1 && props.maxSamplerDescriptorBufferBindings >= 1 &&
+           align_pow2 && sizes_ok && fns_ok;
+}
+
 bool create_device() {
     dlssg_device(dev.physical);   // (longshot: Streamline asked whether DLSS FG runs on the GPU chosen; no: it gives up, vk_dlssg.cpp)
     uint32_t n = 0;
@@ -530,8 +548,7 @@ bool create_device() {
     dlss_device_extensions(want, exts);   // (longshot: NVIDIA DLSS's, vk_dlss.cpp)
     dlss_fg_device_extensions(want, exts);   // (longshot: NVIDIA DLSS Frame Generation's through NGX, asked of NGX)
     bool fsr_descriptor_buffer = false;   // (longshot, linux: only with a Vulkan FSR 4 library beside the game, vk_fsr4.cpp)
-    const char* const db_env = getenv("RX_VK_DESC_BUFFER");
-    const bool db_wanted = !(db_env && env_value_off(db_env));
+    const bool db_wanted = env_on("RX_VK_DESC_BUFFER");
     bool has_descriptor_buffer = false;
     if (fsr4_wants_descriptor_buffer() || db_wanted)
         optional(VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME, has_descriptor_buffer);
@@ -1121,19 +1138,9 @@ bool create_device() {
         VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
         p2.pNext = &dbp;
         vkGetPhysicalDeviceProperties2(dev.physical, &p2);
-        const bool align_pow2 = dbp.descriptorBufferOffsetAlignment > 0 &&
-                                (dbp.descriptorBufferOffsetAlignment & (dbp.descriptorBufferOffsetAlignment - 1)) == 0;
-        const bool sizes_ok = dbp.uniformBufferDescriptorSize > 0 && dbp.uniformBufferDescriptorSize <= 64 &&
-                              dbp.storageBufferDescriptorSize > 0 && dbp.storageBufferDescriptorSize <= 64 &&
-                              dbp.combinedImageSamplerDescriptorSize > 0 && dbp.combinedImageSamplerDescriptorSize <= 64 &&
-                              dbp.storageImageDescriptorSize > 0 && dbp.storageImageDescriptorSize <= 64 &&
-                              dbp.uniformTexelBufferDescriptorSize > 0 && dbp.uniformTexelBufferDescriptorSize <= 64 &&
-                              dbp.storageTexelBufferDescriptorSize > 0 && dbp.storageTexelBufferDescriptorSize <= 64;
         const bool fns_ok = vkx::vkGetDescriptorSetLayoutSizeEXT && vkx::vkGetDescriptorSetLayoutBindingOffsetEXT &&
                             vkx::vkGetDescriptorEXT && vkx::vkCmdBindDescriptorBuffersEXT && vkx::vkCmdSetDescriptorBufferOffsetsEXT;
-        if (db_wanted && descriptor_buffer.descriptorBuffer && dev.vk12.bufferDeviceAddress &&
-            descriptor_buffer.descriptorBufferImageLayoutIgnored == VK_TRUE && dbp.maxResourceDescriptorBufferBindings >= 1 &&
-            dbp.maxSamplerDescriptorBufferBindings >= 1 && align_pow2 && sizes_ok && fns_ok) {
+        if (desc_buffer_supported(db_wanted, descriptor_buffer, dbp, dev.vk12.bufferDeviceAddress == VK_TRUE, fns_ok)) {
             dev.descriptor_buffer = true;
             dev.db_offset_align = dbp.descriptorBufferOffsetAlignment;
             dev.db_ub_size = dbp.uniformBufferDescriptorSize;
@@ -1143,14 +1150,17 @@ bool create_device() {
             dev.db_utb_size = dbp.uniformTexelBufferDescriptorSize;
             dev.db_stb_size = dbp.storageTexelBufferDescriptorSize;
         }
+        const char* const db_reason = dev.descriptor_buffer ? "on"
+            : !db_wanted ? "off (RX_VK_DESC_BUFFER=1 to enable)"
+            : !descriptor_buffer.descriptorBufferImageLayoutIgnored ? "off (no imageLayoutIgnored)"
+            : dbp.combinedImageSamplerDescriptorSingleArray != VK_TRUE ? "off (no singleArray)"
+            : "off (unsupported)";
         logf("vk: descriptor buffers %s (align %#llx, ub %zu sb %zu cis %zu si %zu utb %zu stb %zu)",
-             dev.descriptor_buffer ? "on" : !db_wanted ? "off (RX_VK_DESC_BUFFER=0)"
-                 : !descriptor_buffer.descriptorBufferImageLayoutIgnored ? "off (no imageLayoutIgnored)" : "off (unsupported)",
-             (unsigned long long)dbp.descriptorBufferOffsetAlignment, dbp.uniformBufferDescriptorSize,
+             db_reason, (unsigned long long)dbp.descriptorBufferOffsetAlignment, dbp.uniformBufferDescriptorSize,
              dbp.storageBufferDescriptorSize, dbp.combinedImageSamplerDescriptorSize, dbp.storageImageDescriptorSize,
              dbp.uniformTexelBufferDescriptorSize, dbp.storageTexelBufferDescriptorSize);
     } else {
-        logf("vk: descriptor buffers off (%s)", db_wanted ? "no VK_EXT_descriptor_buffer" : "RX_VK_DESC_BUFFER=0");
+        logf("vk: descriptor buffers off (%s)", db_wanted ? "no VK_EXT_descriptor_buffer" : "RX_VK_DESC_BUFFER=1 to enable");
     }
     return true;
 }

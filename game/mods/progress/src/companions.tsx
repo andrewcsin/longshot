@@ -2,8 +2,9 @@
 // - the corner panel (HUD, at the right, under the game's own, never takes input): on entering an area, for CORNER_SECONDS, what is feasible
 //   there and the story's next step; or always shown, kept up to date;
 // - the marks in the world: over the chests, Pieces of Heart and Gold Skulltulas feasible now in the map Link is in,
-//   the nearest MARKS_MAX, dimmed behind walls (not hidden: a Gold Skulltula is in a wall, a tree or a pipe, so its
-//   own place is behind the scene's depth). Their places are the map's placements (content.read), read once a map.
+//   the nearest MARKS_MAX within the progress_marks_distance setting, dimmed behind walls (not hidden: a Gold Skulltula
+//   is in a wall, a tree or a pipe, so its own place is behind the scene's depth). Their places are the map's
+//   placements (content.read), read once a map.
 // Both read the game every COMPANION_EVERY seconds while they show something, nothing otherwise.
 
 import { Box, Icon, Text, World, mount, styles } from "longshot/ui";
@@ -95,6 +96,8 @@ function showCorner(c: Catalogue, states: State[], area: string, always: boolean
 let marksMap = "";
 let positions = new Map<string, [number, number, number]>();
 const pins = new Map<number, Mounted>();
+/** The distance the pins mounted show within (metres): another one mounts them again */
+let pinsReach = 0;
 
 async function readPositions(c: Catalogue, map: string): Promise<void> {
   marksMap = map;
@@ -118,7 +121,11 @@ function Pin({ c, line }: { c: Catalogue; line: number }): UiNode {
   );
 }
 
-function showMarks(c: Catalogue, states: State[]): void {
+function showMarks(c: Catalogue, states: State[], reach: number): void {
+  if (reach !== pinsReach) {
+    clearMarks();
+    pinsReach = reach;
+  }
   const me = playerState()?.position;
   const want = marks(c, states, positions, me ? [me.x, me.y, me.z] : null, MARKS_MAX);
   const keep = new Set(want.map((m) => m.line));
@@ -130,7 +137,7 @@ function showMarks(c: Catalogue, states: State[]): void {
   for (const m of want)
     if (!pins.has(m.line))
       pins.set(m.line, mount(
-        <World at={{ x: m.at[0], y: m.at[1], z: m.at[2] }} offset={{ x: 0, y: 1.2, z: 0 }} maxDistance={40} occlude="fade">
+        <World at={{ x: m.at[0], y: m.at[1], z: m.at[2] }} offset={{ x: 0, y: 1.2, z: 0 }} maxDistance={reach} occlude="fade">
           <Pin c={c} line={m.line} />
         </World>));
 }
@@ -181,7 +188,7 @@ function tick(c: Catalogue): void {
       readPositions(c, g.map).catch(() => {
         positions = new Map();
       });
-    showMarks(c, states);
+    showMarks(c, states, Number(settings.get("progress_marks_distance")) || 40);
   } else
     clearMarks();
 }

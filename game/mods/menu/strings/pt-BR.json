@@ -904,5 +904,14 @@
  "More Upgrades": "Mais melhorias",
  "An item of the inventory's More Upgrades: the Deku Stick and Deku Nut bags. Amount below shows and sets the item chosen last, here or in another section. Load a save first.": "Um item de Mais melhorias do inventário: as bolsas de gravetos Deku e de nozes Deku. Quantidade abaixo mostra e define o último item escolhido, aqui ou em outra seção. Carregue um jogo salvo antes.",
  "How many Link has of the inventory item chosen last. For an item he has or not: 0 takes it away, 1 or more gives it.": "Quantos Link tem do último item do inventário escolhido. Para um item que ele tem ou não: 0 o tira, 1 ou mais o dá.",
- "Applied": "Aplicadas"
+ "Applied": "Aplicadas",
+ "Progress: side panel": "Progresso: painel lateral",
+ "A panel at the right of the screen while you play: what you can get now in the area you are in, and the story's next step.": "Um painel à direita da tela enquanto você joga: o que você pode conseguir agora na área em que está e o próximo passo da história.",
+ "On entering an area": "Ao entrar em uma área",
+ "Progress: labels over chests and Skulltulas": "Progresso: etiquetas sobre baús e Skulltulas",
+ "A label floating over each chest, Piece of Heart and Gold Skulltula you can get now, near you; paler when a wall is in front of it.": "Uma etiqueta flutuando sobre cada baú, pedaço de coração e Skulltula Dourada que você pode conseguir agora, perto de você; mais clara quando há uma parede na frente.",
+ "Progress: label distance": "Progresso: distância das etiquetas",
+ "How far from the camera the labels over chests and Skulltulas show.": "Até que distância da câmera aparecem as etiquetas sobre baús e Skulltulas.",
+ "Open the Progress window": "Abrir a janela de progresso",
+ "Opens what the save being played has done and what is left, area by area; Esc, B or its close box closes it.": "Mostra o que o jogo salvo atual já fez e o que falta, área por área; Esc, B ou o botão de fechar a fecha."
 }

@@ -913,5 +913,14 @@
  "More Upgrades": "その他の強化",
  "An item of the inventory's More Upgrades: the Deku Stick and Deku Nut bags. Amount below shows and sets the item chosen last, here or in another section. Load a save first.": "持ち物の「その他の強化」のアイテム: デクの棒とデクの実の袋。下の「数」は、ここか他の区分で最後に選んだアイテムを表示・設定します。先にセーブデータを読み込んでください。",
  "How many Link has of the inventory item chosen last. For an item he has or not: 0 takes it away, 1 or more gives it.": "最後に選んだ持ち物アイテムをリンクがいくつ持っているか。持っているかどうかだけのアイテムでは、0で取り上げ、1以上で与えます。",
- "Applied": "適用"
+ "Applied": "適用",
+ "Progress: side panel": "進行状況：サイドパネル",
+ "A panel at the right of the screen while you play: what you can get now in the area you are in, and the story's next step.": "プレイ中に画面右に表示されるパネル：今いるエリアで今取れるものと、ストーリーの次の目標。",
+ "On entering an area": "エリアに入ったとき",
+ "Progress: labels over chests and Skulltulas": "進行状況：宝箱と黄金のスタルチュラのラベル",
+ "A label floating over each chest, Piece of Heart and Gold Skulltula you can get now, near you; paler when a wall is in front of it.": "今取れる宝箱、ハートのかけら、黄金のスタルチュラの上に浮かぶラベル（近くのもの）。壁の向こうでは薄く表示されます。",
+ "Progress: label distance": "進行状況：ラベルの表示距離",
+ "How far from the camera the labels over chests and Skulltulas show.": "宝箱と黄金のスタルチュラのラベルがカメラからどの距離まで表示されるか。",
+ "Open the Progress window": "進行状況ウィンドウを開く",
+ "Opens what the save being played has done and what is left, area by area; Esc, B or its close box closes it.": "プレイ中のセーブで済んだことと残りをエリアごとに表示します。Esc、B、または閉じるボタンで閉じます。"
 }

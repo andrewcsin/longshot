@@ -897,5 +897,14 @@
  "More Upgrades": "Meer upgrades",
  "An item of the inventory's More Upgrades: the Deku Stick and Deku Nut bags. Amount below shows and sets the item chosen last, here or in another section. Load a save first.": "Een voorwerp van Meer upgrades in de inventaris: de Deku-stokken- en Deku-nootbuidels. Aantal hieronder toont en zet het laatst gekozen voorwerp, hier of in een andere sectie. Laad eerst een opslag.",
  "How many Link has of the inventory item chosen last. For an item he has or not: 0 takes it away, 1 or more gives it.": "Hoeveel Link heeft van het laatst gekozen inventarisvoorwerp. Voor een voorwerp dat hij heeft of niet: 0 neemt het af, 1 of meer geeft het.",
- "Applied": "Toegepast"
+ "Applied": "Toegepast",
+ "Progress: side panel": "Voortgang: zijpaneel",
+ "A panel at the right of the screen while you play: what you can get now in the area you are in, and the story's next step.": "Een paneel rechts in beeld tijdens het spelen: wat je nu kunt halen in het gebied waar je bent, en de volgende stap van het verhaal.",
+ "On entering an area": "Bij het betreden van een gebied",
+ "Progress: labels over chests and Skulltulas": "Voortgang: labels boven kisten en Skulltula's",
+ "A label floating over each chest, Piece of Heart and Gold Skulltula you can get now, near you; paler when a wall is in front of it.": "Een zwevend label boven elke kist, elk hartstukje en elke Gouden Skulltula die je nu kunt halen, bij je in de buurt; vager als er een muur voor staat.",
+ "Progress: label distance": "Voortgang: afstand van de labels",
+ "How far from the camera the labels over chests and Skulltulas show.": "Tot welke afstand van de camera de labels boven kisten en Skulltula's te zien zijn.",
+ "Open the Progress window": "Voortgangsvenster openen",
+ "Opens what the save being played has done and what is left, area by area; Esc, B or its close box closes it.": "Toont wat het huidige spel heeft gedaan en wat er nog over is, gebied per gebied; Esc, B of de sluitknop sluit het."
 }

@@ -25,16 +25,29 @@ help = "Opens what the save being played has done and what is left, area by area
 [[settings]]
 id = "progress_corner"
 type = "choice"
-label = "Progress: corner panel"
+label = "Progress: side panel"
 options = ["Off", "On entering an area", "Always"]
 place = { tab = "gameplay", order = 520, before = "bug_report" }
 default = 1
-help = "A panel at the right while you play: what is feasible in the area you are in, and the story's next step."
+help = "A panel at the right of the screen while you play: what you can get now in the area you are in, and the story's next step."
 
 [[settings]]
 id = "progress_marks"
 type = "toggle"
-label = "Progress: marks in the world"
+label = "Progress: labels over chests and Skulltulas"
 place = { tab = "gameplay", order = 521, before = "bug_report" }
 default = true
-help = "A mark over the chests, Pieces of Heart and Gold Skulltulas you can get now, near you, dimmed behind walls."
+help = "A label floating over each chest, Piece of Heart and Gold Skulltula you can get now, near you; paler when a wall is in front of it."
+
+[[settings]]
+id = "progress_marks_distance"
+type = "slider"
+label = "Progress: label distance"
+min = 10
+max = 100
+step = 5
+default = 40
+unit = "m"
+shownIf = "progress_marks"
+place = { tab = "gameplay", order = 522, before = "bug_report" }
+help = "How far from the camera the labels over chests and Skulltulas show."

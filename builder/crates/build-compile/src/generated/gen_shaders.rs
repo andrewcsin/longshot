@@ -33,8 +33,11 @@ pub fn check(root: &Path) -> Result<()> {
     }
 }
 
-/// The first input `stamp` names that no longer has its SHA-256 under `root` (or is gone), or `None`.
+/// The first input `stamp` names that no longer has its SHA-256 under `root` (or is gone), or `None`. A pack (its
+/// [`ORIGIN_FILE`](crate::toolchain::ORIGIN_FILE)) leaves out what only makes them, such as `scripts/shaders.py`, and was
+/// checked when it was made: an input it doesn't carry passes, one it carries is still checked.
 fn stale(root: &Path, stamp: &str) -> Option<String> {
+    let pack = root.join(crate::toolchain::ORIGIN_FILE).is_file();
     for line in stamp.lines().skip(1) {
         let Some((digest, rel)) = line.split_once("  ") else {
             return Some(format!("STAMP's line {line:.80}"));
@@ -44,6 +47,9 @@ fn stale(root: &Path, stamp: &str) -> Option<String> {
             if !file.is_file() {
                 return Some(rel.to_string());
             }
+            continue;
+        }
+        if pack && !file.exists() {
             continue;
         }
         let now = std::fs::read(file).map(|b| hex(&sha2::Sha256::digest(&b)));
@@ -95,6 +101,32 @@ mod tests {
         assert!(e.contains("gpu/vk/shaders/a.comp") && e.contains("mise run shaders"), "{e}");
         std::fs::remove_file(d.join("gpu/vk/shaders/a.comp")).unwrap();
         assert!(check(&d).is_err(), "an input gone");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_pack_without_the_scripts_that_made_its_shaders_passes_but_a_changed_source_does_not() {
+        let d = scratch("pack");
+        std::fs::create_dir_all(d.join("gpu/vk/shaders")).unwrap();
+        std::fs::write(d.join("gpu/vk/shaders/a.comp"), b"void main() {}\n").unwrap();
+        std::fs::write(d.join("gpu/vk/shaders/a_spv.h"), b"x").unwrap();
+        let digest = hex(&sha2::Sha256::digest(b"void main() {}\n"));
+        let script = hex(&sha2::Sha256::digest(b"print()\n"));
+        std::fs::write(
+            d.join(DIR).join("STAMP"),
+            format!(
+                "glslang 16.6.0\n{script}  scripts/shaders.py\n{digest}  gpu/vk/shaders/a.comp\nout  gpu/vk/shaders/a_spv.h\n"
+            ),
+        )
+        .unwrap();
+        // (a tree, not a pack: the script that made them is gone, so they can't be trusted)
+        assert!(check(&d).unwrap_err().to_string().contains("scripts/shaders.py"));
+        // (a pack leaves scripts/ out)
+        std::fs::write(d.join(crate::toolchain::ORIGIN_FILE), b"source\n").unwrap();
+        check(&d).unwrap();
+        // (what a pack does carry is still checked)
+        std::fs::write(d.join("gpu/vk/shaders/a.comp"), b"void main() { }\n").unwrap();
+        assert!(check(&d).unwrap_err().to_string().contains("gpu/vk/shaders/a.comp"));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -184,6 +184,7 @@ void hos_sdl_vibration_shutdown(void) {}
 void hos_ab_end(void) {}
 void game_close_log(void) {}
 void game_shutdown(void) {}
+void game_save_note(int kind, const char *rel) { (void)kind; (void)rel; }   /* (game/game.h: the mods' storage told of a save; none here) */
 void hos_net_finish(void) {}
 void hos_crash_clean_end(void) {}
 /* HOS_CLOSE_FINISH */

@@ -116,7 +116,9 @@ pub(crate) fn shader_store(windows: bool, get: impl Fn(&str) -> Option<std::ffi:
                 .or_else(|| absolute("HOME").map(|p| p.join(".cache")))
                 .map(|p| p.join("longshot/shaders"))
         };
-        if let Some(previous) = old.filter(|p| p.join("spirv.pack").is_file() || p.join("spirv.idx").is_file()) {
+        if let Some(previous) =
+            old.filter(|p| ["spirv.zpack", "spirv.zidx", "spirv.pack", "spirv.idx"].iter().any(|n| p.join(n).is_file()))
+        {
             return previous;
         }
     }

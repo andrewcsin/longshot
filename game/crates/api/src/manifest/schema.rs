@@ -13,7 +13,7 @@ use serde_json::{Value as J, json};
 
 use super::permission::{IPC_ENDPOINT_MAX, NATIVE_GONE};
 use super::setting::{
-    HELP_MAX, ID_MAX, KEY_MAX, KEY_NAMES, LABEL_MAX, OPTIONS_MAX, SETTINGS_MAX, TEXT_DEFAULT, TEXT_MAX, UNIT_MAX,
+    HELP_MAX, ID_MAX, KEY_MAX, LABEL_MAX, OPTIONS_MAX, SETTINGS_MAX, TEXT_DEFAULT, TEXT_MAX, UNIT_MAX, key_names,
 };
 use super::{EXPORTS_MAX, IPC_MAX, NET_MAX, READS_MAX, SAVE_FLAG_ID, SAVE_FLAGS_MAX};
 use crate::bindings::Permission;
@@ -98,7 +98,7 @@ fn permission() -> J {
 /// One entry of `"settings"`.
 #[allow(clippy::too_many_lines)]
 fn setting() -> J {
-    let named: Vec<&str> = KEY_NAMES.to_vec();
+    let named: Vec<&str> = key_names();
     let key = json!({"anyOf": [
         {"type": "string", "pattern": "^(?:[A-Z0-9]|Num[0-9]|F(?:[1-9]|1[0-9]|2[0-4]))$"},
         {"enum": named}

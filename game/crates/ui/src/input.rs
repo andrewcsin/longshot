@@ -76,6 +76,9 @@ pub mod out {
     /// A Choice is open as a dropdown: Up and Down move its cursor, Confirm chooses, Back closes it (a host's hints say
     /// so). Every present while it holds.
     pub const DROPDOWN: u32 = 1024;
+    /// A Keybind listens for its key: the host sends every key (Shift, Ctrl, Alt and Caps Lock too, which it keeps for
+    /// itself otherwise). Every present while it holds.
+    pub const LISTENS: u32 = 2048;
 }
 
 /// `MKW_UI_CURSOR_*`: the system cursor's shape the UI asks for ([`Output::cursor`]): what a click on what is under the

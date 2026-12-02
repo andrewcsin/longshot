@@ -27,52 +27,45 @@ pub struct Found {
     pub why: String,
 }
 
-/// The manifest mods of the profile at `profile` with a `sites.toml`, in its list's order, each taken or not with
-/// why (none without a profile). Every line said goes to `log`.
-pub fn collect(profile: Option<&Path>, log: &mut dyn FnMut(String)) -> Vec<Found> {
+/// The manifest mods of the profile at `profile` with a `sites.toml` (its folders, its packages and its pins in the
+/// mod store at `store`: `code_mods::find`, the game's own set), in its list's order, each taken or not with why
+/// (none without a profile). Every line said goes to `log`.
+pub fn collect(profile: Option<&Path>, store: Option<&Path>, log: &mut dyn FnMut(String)) -> Vec<Found> {
     let choices = Choices::read(profile);
     let mut out = Vec::new();
-    for m in code_mods::ordered(profile, &choices) {
-        if !m.path.join(SITES).is_file() {
+    for m in code_mods::ordered(profile, store, &choices) {
+        let Some(sites) = m.files.iter().find(|(n, _)| n == SITES).map(|(_, b)| b.clone()) else {
             continue;
-        }
-        let files = code_mods::code_files(&m);
-        let hash = code_mods::code_hash(&m.path, &files).unwrap_or_default();
+        };
+        let hash = code_mods::code_hash(&m.files);
+        let text = String::from_utf8(sites).ok();
         // (the tier its rows need: hooks.unsafe for a site of its own, hooks.observe when every row names one of the
         // game's sites; a table the reader refuses needs the highest, and the lift says what is wrong with it)
-        let tier = std::fs::read_to_string(m.path.join(SITES))
-            .ok()
-            .and_then(|t| modsites::parse_mod_table(&t, SITES).ok())
+        let tier = text
+            .as_deref()
+            .and_then(|t| modsites::parse_mod_table(t, SITES).ok())
             .map_or(HOOKS_UNSAFE, |rows| modsites::table_tier(&rows));
         let why = if !choices.broken.is_empty() {
             choices.broken.clone()
-        } else if !m.holds(tier) {
+        } else if !code_mods::holds(&m.permissions, tier) {
             if tier == HOOKS_UNSAFE {
                 "its manifest does not ask for hooks.unsafe, which a mod's own sites need".to_string()
             } else {
                 format!("its manifest asks for no hooks permission ({tier} at least), which its sites.toml needs")
             }
-        } else if hash.is_empty() {
-            format!("its code cannot be read, or its {SITES} is over {} KB", code_mods::SITES_MAX >> 10)
-        } else if !code_mods::observe_only(&m, &files) && !choices.is_accepted(&m.id, &hash) {
+        } else if !code_mods::observe_only(&m) && !choices.is_accepted(&m.id, &hash) {
             let before = choices.accepted.iter().any(|(id, _)| id == &m.id);
             if before {
                 "not accepted yet: its code changed since it was accepted, and the Mods tab asks again".to_string()
             } else {
                 "not accepted yet: the Mods tab asks first".to_string()
             }
+        } else if text.is_none() {
+            format!("its {SITES} is not UTF-8 text")
         } else {
             String::new()
         };
-        let text = if why.is_empty() {
-            match std::fs::read(m.path.join(SITES)).map(String::from_utf8) {
-                Ok(Ok(t)) => Some(t),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        let why = if why.is_empty() && text.is_none() { format!("its {SITES} is not UTF-8 text") } else { why };
+        let text = if why.is_empty() { text } else { None };
         log(match &text {
             Some(_) => format!("mod sites: {}: taken ({hash})", m.id),
             None => format!("mod sites: {}: left out: {why}", m.id),
@@ -142,7 +135,7 @@ mod tests {
             format!(r#"{{"mods":[{{"id":"x/a","accepted":"{hash}"}},{{"id":"x/c","accepted":"sha256:0"}}]}}"#)
                 .as_bytes(),
         );
-        let found = collect(Some(&d), &mut |_| {});
+        let found = collect(Some(&d), None, &mut |_| {});
         let got: Vec<(&str, bool, &str)> =
             found.iter().map(|f| (f.id.as_str(), f.text.is_some(), f.why.as_str())).collect();
         assert_eq!(got[0], ("x/a", true, ""));
@@ -175,7 +168,7 @@ mod tests {
         put("mods/b/sites.toml", table);
         let hash = format!("sha256:{}", build_core::key::to_hex(&sha2::Sha256::digest(table)));
         put("trust.json", format!(r#"{{"mods":[{{"id":"x/a","accepted":"{hash}"}}]}}"#).as_bytes());
-        let found = collect(Some(&d), &mut |_| {});
+        let found = collect(Some(&d), None, &mut |_| {});
         assert!(found[0].text.is_some(), "hooks.observe is enough: {found:?}");
         assert!(found[1].text.is_none() && found[1].why.contains("hooks.observe"), "{found:?}");
         std::fs::remove_dir_all(&d).unwrap();
@@ -197,13 +190,13 @@ mod tests {
         put("mods/c/mod.toml", b"id = \"x/c\"\npermissions = [\"hooks.observe\", \"exefs\"]\n");
         put("mods/c/sites.toml", table);
         // (no trust file at all: nothing accepted)
-        let found = collect(Some(&d), &mut |_| {});
+        let found = collect(Some(&d), None, &mut |_| {});
         assert!(found[0].id == "x/a" && found[0].text.is_some() && found[0].why.is_empty(), "observe-only: {found:?}");
         assert!(found[1].id == "x/b" && found[1].why.contains("not accepted yet"), "hooks.change asks: {found:?}");
         assert!(found[2].id == "x/c" && found[2].why.contains("not accepted yet"), "exefs asks: {found:?}");
         // (an observe-only mod with a site of its own is left out for want of hooks.unsafe, as before)
         put("mods/a/sites.toml", b"format = 1\n[[site]]\nname = \"mine\"\nsignature = \"00 00\"\n");
-        let found = collect(Some(&d), &mut |_| {});
+        let found = collect(Some(&d), None, &mut |_| {});
         assert!(found[0].text.is_none() && found[0].why.contains("hooks.unsafe"), "{found:?}");
         std::fs::remove_dir_all(&d).unwrap();
     }

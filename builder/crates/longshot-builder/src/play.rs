@@ -480,7 +480,7 @@ impl Host for Player<'_> {
             .current_dir(program.parent().unwrap_or(Path::new(".")))
             .env(play::PROFILE_VAR, profile)
             // (the mod store: the profile's mods from sources, read through their records; the sandbox reads it)
-            .env(play::MOD_STORE_VAR, build_driver::layout::cache_root(build_driver::env_os).join("mods"))
+            .env(play::MOD_STORE_VAR, play::mod_store())
             .envs(self.env.iter().map(|(k, v)| (k, v)));
         // (a restart the game asked for: not a Safe start again, nor --set's settings, which were the first start's)
         if again {

@@ -52,22 +52,59 @@ pub struct Bound {
     pub ipc: Vec<String>,
 }
 
+/// A grant held to a [`Bound`] ([`Bound::clip`]): the part within it, and why each part outside was left out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Clipped {
+    /// `net:*` kept.
+    pub any: bool,
+    /// `net.lan` kept.
+    pub lan: bool,
+    /// The origins kept.
+    pub origins: Vec<String>,
+    /// The local endpoints' patterns kept.
+    pub ipc: Vec<String>,
+    /// Each part left out: (what, why).
+    pub left: Vec<(String, String)>,
+}
+
 impl Bound {
-    /// Whether a grant is within it (`bgr_within`): `Err` says why not.
-    pub fn within(&self, any: bool, lan: bool, origins: &[String], ipc: &[String]) -> Result<(), String> {
+    /// A grant held to it, each part judged apart: what is within it stays, what is not is left out with why (an
+    /// origin outside never costs the others; the game sends its required ones alone, `ModManifest::network`).
+    #[must_use]
+    pub fn clip(&self, any: bool, lan: bool, origins: &[String], ipc: &[String]) -> Clipped {
+        let mut c = Clipped::default();
+        let not_required = |p: &str| (p.to_owned(), format!("{p} is not among its manifest's required permissions"));
         if any && !self.any {
-            return Err("net:* is not among its manifest's required permissions".into());
+            c.left.push(not_required("net:*"));
         }
+        c.any = any && self.any;
         if lan && !self.lan {
-            return Err("net.lan is not among its manifest's required permissions".into());
+            c.left.push(not_required("net.lan"));
         }
-        if let Some(o) = origins.iter().find(|o| !self.any && !self.origins.contains(o)) {
-            return Err(format!("net:{o} is not among its manifest's required permissions"));
+        c.lan = lan && self.lan;
+        for o in origins {
+            if self.any || self.origins.contains(o) {
+                c.origins.push(o.clone());
+            } else {
+                c.left.push(not_required(&format!("net:{o}")));
+            }
         }
-        if let Some(p) = ipc.iter().find(|p| !self.ipc.contains(p)) {
-            return Err(format!("the local endpoint {p} is not in its manifest's \"ipc\""));
+        for p in ipc {
+            if self.ipc.contains(p) {
+                c.ipc.push(p.clone());
+            } else {
+                c.left.push((p.clone(), format!("the local endpoint {p} is not in its manifest's \"ipc\"")));
+            }
         }
-        Ok(())
+        c
+    }
+
+    /// Whether a grant is within it whole: `Err` says why the first part outside is not.
+    pub fn within(&self, any: bool, lan: bool, origins: &[String], ipc: &[String]) -> Result<(), String> {
+        match self.clip(any, lan, origins, ipc).left.into_iter().next() {
+            Some((_, why)) => Err(why),
+            None => Ok(()),
+        }
     }
 }
 
@@ -76,6 +113,11 @@ impl Bound {
 pub trait GrantBounds: Send + Sync {
     /// The bound of `id` (`owner/name`, `system/<name>`).
     fn bound_of(&self, id: &str) -> Option<Bound>;
+    /// A number that changes whenever a bound may have (the mods read again, a confirmation written): a grant judged
+    /// at another is judged again, as the game asked it, before its next open.
+    fn generation(&self) -> u64 {
+        0
+    }
 }
 
 /// An environment's variables, by name.
@@ -126,6 +168,12 @@ struct GrantState {
     meter: Arc<Mutex<Meter>>,
     /// (why the broker refused it, "" it was not: it holds nothing then, and opens say why)
     refused: String,
+    /// The parts the broker left out of it, (what, why): an open there says why.
+    left: Vec<(String, String)>,
+    /// The grant as the game asked it, judged again when the bounds' generation moves.
+    asked: Grant,
+    /// The bounds' generation it was judged at.
+    judged: u64,
 }
 
 pub(crate) struct ConnState {
@@ -383,41 +431,64 @@ impl Inner {
     }
 
     fn grant(&self, m: Grant) {
+        let g = self.judge(&m);
+        self.keep_grant(m, g);
+    }
+
+    /// `m` held to its mod's bound now ([`Bound::clip`]: each part apart), as the engine keeps it.
+    fn judge(&self, m: &Grant) -> GrantState {
         let mut g = GrantState {
             any: m.any,
             lan: m.lan,
             // (an origin that is not one is left out: it grants nothing; likewise a pattern)
             origins: m.origins.iter().filter_map(|o| policy::grant_origin(o)).collect(),
-            ipc: m.ipc.into_iter().filter(|p| ipc::pattern_ok(p)).collect(),
+            ipc: m.ipc.iter().filter(|p| ipc::pattern_ok(p)).cloned().collect(),
             meter: Arc::default(),
             refused: String::new(),
+            left: Vec::new(),
+            asked: m.clone(),
+            judged: self.cfg.bounds.as_ref().map_or(0, |b| b.generation()),
         };
         let asks = g.any || g.lan || !g.origins.is_empty() || !g.ipc.is_empty();
         if let Some(bounds) = self.cfg.bounds.as_ref().filter(|_| asks) {
-            {
-                // (the broker: no wider than the mod's own manifest says, read now, never the game's word; a grant that
-                // takes everything back needs no look)
-                let verdict = if m.id.is_empty() {
-                    Err(format!("no manifest of the mods folder or system_mods/ declares the id \"{}\"", m.id))
-                } else {
-                    match bounds.bound_of(&m.id) {
-                        Some(b) => b.within(g.any, g.lan, &g.origins, &g.ipc),
-                        None => Err(format!(
-                            "no manifest of the mods folder or system_mods/ declares the id \"{}\"",
-                            m.id.chars().take(100).collect::<String>()
-                        )),
+            // (the broker: no wider than the mod's own manifest says, read now, never the game's word; a grant that
+            // takes everything back needs no look)
+            let bound = if m.id.is_empty() { None } else { bounds.bound_of(&m.id) };
+            match bound {
+                Some(b) => {
+                    let c = b.clip(g.any, g.lan, &g.origins, &g.ipc);
+                    for (what, why) in &c.left {
+                        tracing::warn!(
+                            "broker: left {what} out of mod {}'s network grant ({}): {why}",
+                            m.mod_num,
+                            m.id
+                        );
                     }
-                };
-                if let Err(why) = verdict {
+                    (g.any, g.lan, g.origins, g.ipc, g.left) = (c.any, c.lan, c.origins, c.ipc, c.left);
+                }
+                None => {
+                    let why = format!(
+                        "no manifest of the mods folder or system_mods/ declares the id \"{}\"",
+                        m.id.chars().take(100).collect::<String>()
+                    );
                     tracing::warn!("broker: refused mod {}'s network grant ({}): {why}", m.mod_num, m.id);
-                    g.any = false;
-                    g.lan = false;
+                    (g.any, g.lan) = (false, false);
                     g.origins.clear();
                     g.ipc.clear();
                     g.refused = why.chars().take(239).collect();
                 }
             }
+            if g.refused.is_empty() && !g.any && g.origins.is_empty() && g.ipc.is_empty() && !g.left.is_empty() {
+                // (nothing of it within: an open says why)
+                g.refused =
+                    g.left.iter().map(|(_, w)| w.as_str()).collect::<Vec<_>>().join("; ").chars().take(239).collect();
+            }
         }
+        g
+    }
+
+    /// The judged grant `g` of `m` kept (replacing the mod's grant), and what it no longer covers closed.
+    fn keep_grant(&self, m: Grant, mut g: GrantState) {
         let mut keep = g.any || !g.origins.is_empty() || !g.ipc.is_empty() || !g.refused.is_empty();
         let mut st = self.lock();
         let replaces = st.grants.contains_key(&m.mod_num);
@@ -463,6 +534,15 @@ impl Inner {
     }
 
     fn open(this: &Arc<Self>, conn: u32, o: Open) {
+        // (a grant judged at another generation of the bounds: judged again as the game asked it, so a yes written
+        // after it was refused, or a mod read again, counts from this open)
+        if let Some(generation) = this.cfg.bounds.as_ref().map(|b| b.generation()) {
+            let stale = this.lock().grants.get(&o.mod_num).filter(|g| g.judged != generation).map(|g| g.asked.clone());
+            if let Some(asked) = stale {
+                let g = this.judge(&asked);
+                this.keep_grant(asked, g);
+            }
+        }
         let ipc_kind = o.kind == Kind::Ipc;
         let now = now_ms(this);
         let mut st = this.lock();
@@ -470,9 +550,15 @@ impl Inner {
         let all = st.conns.len();
         let count = st.conns.values().filter(|c| c.mod_num == o.mod_num && (c.kind == Kind::Ipc) == ipc_kind).count();
         let mut attempts = 0;
+        // (an origin the broker left out of the grant: the open says why)
+        let wanted = if ipc_kind { None } else { policy::origin_of(&o.url).map(|(w, _)| format!("net:{}", w.text())) };
+        let left_why = |g: &GrantState| {
+            wanted.as_ref().and_then(|w| g.left.iter().find(|(what, _)| what == w)).map(|(_, why)| why.clone())
+        };
         let (granted, refused) = match st.grants.get_mut(&o.mod_num) {
             None => (false, String::new()),
             Some(g) if !g.refused.is_empty() => (false, g.refused.clone()),
+            Some(g) if left_why(g).is_some() => (false, left_why(g).unwrap_or_default()),
             Some(g) => {
                 let mut granted = true;
                 if ipc_kind {

@@ -13,6 +13,8 @@ lz4_flex.workspace = true
 mod-manifest.workspace = true
 # (the mods' stamp in the game folder's record: one compute, the game's and the build's)
 mods-stamp.workspace = true
+# (code_mods: which of a profile's mods bring code, the game's rule)
+code-mods.workspace = true
 # (code_mods: a launcher profile's mods list and trust file)
 profile-mods.workspace = true
 ruzstd.workspace = true

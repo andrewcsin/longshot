@@ -360,12 +360,7 @@ mod tests {
         }
         put("mods/old/exefs/E0.ips", b"PATCHEOF");
         put("profile.json", br#"{"v":1,"mods":[{"id":"x/two","on":true},{"id":"x/one","on":false}]}"#);
-        let hash = |m: &str| {
-            let (id, permissions) = game_files::code_mods::manifest(&d.join("mods").join(m)).unwrap();
-            let mm =
-                game_files::code_mods::ManifestMod { rel: m.into(), path: d.join("mods").join(m), id, permissions };
-            game_files::code_mods::code_hash(&mm.path, &game_files::code_mods::code_files(&mm)).unwrap()
-        };
+        let hash = |_: &str| game_files::code_mods::code_hash(&[("exefs/E0.ips".to_owned(), b"PATCHEOF".to_vec())]);
         put(
             "trust.json",
             format!(

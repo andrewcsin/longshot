@@ -63,10 +63,8 @@ pub use exefs::{
     Exefs, MODULES_LIST, ModuleBuilt, ModuleState, code_hash, exefs_note, fnv32, folder_code_files, is_code_file,
     modules_note,
 };
-use exefs::{SITES_MAX, patch_name};
 pub use hot::LayersHost;
 use list::ModsList;
-use package::package_name;
 pub use package::{ArchivePackages, NoPackages, Package, PackageError, Packages};
 use resolve::{ListEntry, OffReason, Resolution};
 pub use tab::{ControlRow, Edit, Page, PageStatus, TabHandle, TabRow, TabSnapshot};
@@ -74,7 +72,7 @@ pub use tab::{ControlRow, Edit, Page, PageStatus, TabHandle, TabRow, TabSnapshot
 /// The most bytes of a `mod.toml` (`MODRT_MANIFEST_MAX`).
 pub const MANIFEST_MAX: usize = strict_json::MAX;
 /// How deep a mod may sit in the mods folder (`<mods>/contents/<title id>/<name>/romfs`).
-pub const FIND_DEPTH: usize = 4;
+pub const FIND_DEPTH: usize = code_mods::FIND_DEPTH;
 /// The ExeFS list's most bytes read, and the modules list's.
 const NOTE_MAX: usize = 16 << 20;
 /// The build's list of the ExeFS patch files it applied, in the game folder (the builder's `game-files` `write_list`).
@@ -955,31 +953,22 @@ impl Loader {
         })
     }
 
-    /// A manifest mod's code files: a folder mod's [`folder_code_files`]; a package's its `sites.toml` alone (its
-    /// ExeFS patches are never read from a package).
+    /// A manifest mod's code files (`code_mods::code_files`, the builder's rule too): its `sites.toml`, and when its
+    /// manifest asks for `exefs` a folder's or a pin's ExeFS patches and code modules (never a package's:
+    /// `code_mods::exefs_read`).
     fn code_files(&self, i: usize) -> Vec<(String, Vec<u8>)> {
         let r = &self.rows[i];
-        if r.kind == (RowKind::Manifest { package: false }) {
-            let exefs = self.manifest(&r.id).is_some_and(|m| m.lists(Permission::Exefs));
+        let place = match r.kind {
+            RowKind::Manifest { package: true } => code_mods::Place::Package,
+            _ if self.pinned(&r.path) => code_mods::Place::Pin,
+            _ => code_mods::Place::Folder,
+        };
+        let exefs = code_mods::exefs_read(place) && self.manifest(&r.id).is_some_and(|m| m.lists(Permission::Exefs));
+        if place != code_mods::Place::Package {
             return folder_code_files(&*self.cfg.disk, &r.path, exefs);
         }
-        self.sites_toml(i).map(|b| vec![("sites.toml".to_owned(), b)]).unwrap_or_default()
-    }
-
-    /// A manifest mod's `sites.toml`, from its folder or its package; `None` when it has none.
-    fn sites_toml(&self, i: usize) -> Option<Vec<u8>> {
-        let r = &self.rows[i];
-        match r.kind {
-            RowKind::Manifest { package: false } => (self.cfg.disk.kind(&r.path.join("sites.toml"))
-                == Some(EntryKind::File))
-            .then(|| self.cfg.disk.read_inside(&r.path, "sites.toml", SITES_MAX).ok())
-            .flatten(),
-            RowKind::Manifest { package: true } => {
-                let p = self.cfg.packages.open(&r.path).ok()?;
-                p.names().iter().any(|n| n == "sites.toml").then(|| p.read("sites.toml", SITES_MAX).ok()).flatten()
-            }
-            _ => None,
-        }
+        let Ok(p) = self.cfg.packages.open(&r.path) else { return Vec::new() };
+        code_mods::code_files(&PackageRead(&*p), exefs)
     }
 
     /// The player accepted a mod's code warning (the Mods tab, op 4): its hash kept in the trust file (a confined
@@ -1364,79 +1353,69 @@ impl Loader {
         }
     }
 
+    /// The mods under `dir` (`code_mods::walk`, the builder's walk too): a folder with a manifest or of the
+    /// emulators' layout is a row, a package with a manifest too, a name starting with `-` or `_` is left out and said.
     fn find_mods(&mut self, dir: &Path, rel: &str, depth: usize) {
         let disk = Arc::clone(&self.cfg.disk);
-        let is_dir = |p: PathBuf| disk.kind(&p) == Some(EntryKind::Dir);
-        let has_manifest = depth > 0 && has_manifest_file(&*disk, dir);
-        let (romfs, exefs, cheats) = (is_dir(dir.join("romfs")), is_dir(dir.join("exefs")), is_dir(dir.join("cheats")));
-        let patch_set = depth > 0 && !romfs && !exefs && !cheats && !has_manifest && self.patch_set(dir);
-        if depth > 0 && (has_manifest || romfs || exefs || cheats || patch_set) {
-            let mut id = if has_manifest { Some(self.read_found(dir, rel, false)) } else { None };
-            if let Some(found_id) = &id {
-                // (a folder with a manifest brings no code by the emulator path: a manifest mod's code is the unsafe
-                // tier's, behind its own grant)
-                if exefs || cheats {
-                    log(&format!(
-                        "mods: {rel}: a folder with a manifest: its cheats are not run, and its exefs patches are its own code, \
-                         built in only when its manifest asks for exefs and the player accepted its warning"
-                    ));
+        let spots = code_mods::walk(&exefs::DiskTree(&*disk), dir, rel, depth);
+        for s in spots {
+            let (rel, dir) = (s.rel.as_str(), s.path.as_path());
+            match s.what {
+                code_mods::What::Off => {
+                    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let parent = dir.parent().unwrap_or(dir);
+                    log(&format!("mods: {}/{name} is off (its name starts with {})", parent.display(), &name[..1]));
+                    self.skipped.push((s.rel.clone(), format!("its name starts with {}: left out", &name[..1])));
                 }
-                let broken =
-                    self.found.iter().rev().find(|f| &f.id == found_id).is_some_and(|f| !f.ok() && !f.misplaced);
-                if broken && romfs {
-                    log(&format!(
-                        "mods: {rel}: its mod.toml cannot be read: its romfs folder is served as an emulator mod's"
-                    ));
-                    id = None;
+                code_mods::What::Package => {
+                    // (a package: a manifest mod when it holds mod.toml at its root; a plain .zip without one is no row)
+                    let id = self.read_found(dir, rel, true);
+                    if !id.is_empty() {
+                        self.rows.push(Row::new(id, s.path.clone(), RowKind::Manifest { package: true }, false));
+                    }
+                }
+                code_mods::What::Folder { manifest: has_manifest, romfs, exefs, cheats, patch_set } => {
+                    let mut id = if has_manifest { Some(self.read_found(dir, rel, false)) } else { None };
+                    if let Some(found_id) = &id {
+                        // (a folder with a manifest brings no code by the emulator path: a manifest mod's code is the
+                        // unsafe tier's, behind its own grant)
+                        if exefs || cheats {
+                            log(&format!(
+                                "mods: {rel}: a folder with a manifest: its cheats are not run, and its exefs patches are its own code, \
+                                 built in only when its manifest asks for exefs and the player accepted its warning"
+                            ));
+                        }
+                        let broken = self
+                            .found
+                            .iter()
+                            .rev()
+                            .find(|f| &f.id == found_id)
+                            .is_some_and(|f| !f.ok() && !f.misplaced);
+                        if broken && romfs {
+                            log(&format!(
+                                "mods: {rel}: its mod.toml cannot be read: its romfs folder is served as an emulator mod's"
+                            ));
+                            id = None;
+                        }
+                    }
+                    if disk.kind(&dir.join("native")) == Some(EntryKind::Dir) && id.is_some() {
+                        warn(&format!(
+                            "mods: {rel}: its native/ folder is not built: {}",
+                            manifest::permission::NATIVE_GONE
+                        ));
+                    }
+                    let row = match id {
+                        Some(id) => Row::new(id, s.path.clone(), RowKind::Manifest { package: false }, false),
+                        None => Row::new(
+                            format!("local/{rel}"),
+                            s.path.clone(),
+                            RowKind::Files { romfs, exefs: exefs || patch_set, cheats },
+                            true,
+                        ),
+                    };
+                    self.rows.push(row);
                 }
             }
-            if disk.kind(&dir.join("native")) == Some(EntryKind::Dir) && id.is_some() {
-                warn(&format!("mods: {rel}: its native/ folder is not built: {}", manifest::permission::NATIVE_GONE));
-            }
-            let row = match id {
-                Some(id) => Row::new(id, dir.to_path_buf(), RowKind::Manifest { package: false }, false),
-                None => Row::new(
-                    format!("local/{rel}"),
-                    dir.to_path_buf(),
-                    RowKind::Files { romfs, exefs: exefs || patch_set, cheats },
-                    true,
-                ),
-            };
-            self.rows.push(row);
-            return;
-        }
-        if depth >= FIND_DEPTH {
-            return;
-        }
-        let Some(mut entries) = disk.list(dir) else { return };
-        entries.sort_by(|a, b| a.name.cmp(&b.name));
-        for e in entries {
-            let Some(name) = e.name else { continue };
-            if name.starts_with('.') {
-                continue;
-            }
-            let folder = e.kind == EntryKind::Dir;
-            if !folder && !(e.kind == EntryKind::File && package_name(&name)) {
-                continue;
-            }
-            if name.starts_with(['-', '_']) {
-                log(&format!("mods: {}/{name} is off (its name starts with {})", dir.display(), &name[..1]));
-                let at = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-                self.skipped.push((at, format!("its name starts with {}: left out", &name[..1])));
-                continue;
-            }
-            let sub = dir.join(&name);
-            let sub_rel = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            if folder {
-                self.find_mods(&sub, &sub_rel, depth + 1);
-                continue;
-            }
-            // (a package: a manifest mod when it holds mod.toml at its root; a plain .zip without one is no row)
-            let id = self.read_found(&sub, &sub_rel, true);
-            if id.is_empty() {
-                continue;
-            }
-            self.rows.push(Row::new(id, sub, RowKind::Manifest { package: true }, false));
         }
     }
 
@@ -1463,11 +1442,17 @@ impl Loader {
         let store = PathBuf::from(store);
         let mut n = 0usize;
         for e in &list.mods {
-            let (Some(Some(version)), Some(Some(hash))) = (e.string("version"), e.string("hash")) else { continue };
-            if e.raw("path").is_some() || self.rows.iter().any(|r| r.id == e.id) {
+            let Some((version, hash)) = code_mods::pin_wanted(
+                e.raw("path").is_some(),
+                e.string("version").flatten().as_deref(),
+                e.string("hash").flatten().as_deref(),
+            ) else {
+                continue;
+            };
+            if self.rows.iter().any(|r| r.id == e.id) {
                 continue;
             }
-            let dir = crate::store_disk::pin_dir(&store, &e.id, &version, &hash);
+            let dir = code_mods::pin_dir(&store, &e.id, &version, &hash);
             if !has_manifest_file(&*self.cfg.disk, &dir) {
                 log(&format!("mods: {} {version}: not in the mod store as the profile pins it: left out", e.id));
                 continue;
@@ -1483,20 +1468,6 @@ impl Loader {
         if n > 0 {
             log(&format!("mods: {n} mods from the mod store {}", store.display()));
         }
-    }
-
-    /// A folder in an `exefs_patches` folder (any case) holding `.ips` or `.pchtxt` files: Atmosphere's patch sets.
-    fn patch_set(&self, dir: &Path) -> bool {
-        let parent = dir.parent().and_then(Path::file_name).and_then(|n| n.to_str());
-        if !parent.is_some_and(|p| p.eq_ignore_ascii_case("exefs_patches")) {
-            return false;
-        }
-        self.cfg
-            .disk
-            .list(dir)
-            .unwrap_or_default()
-            .iter()
-            .any(|e| e.kind == EntryKind::File && e.name.as_deref().is_some_and(patch_name))
     }
 
     /// A manifest's copy read (a folder's `mod.toml`, or a package's): its row's id (`local/<rel>` when it cannot be
@@ -1585,9 +1556,12 @@ impl Loader {
             match dup {
                 None => out.push(r),
                 Some(d) => {
-                    if matches!(out[d].kind, RowKind::Manifest { package: true })
-                        && matches!(r.kind, RowKind::Manifest { package: false })
-                    {
+                    // (one rule with the builder's: a folder replaces a package, else the first stays)
+                    let place = |k: &RowKind| match k {
+                        RowKind::Manifest { package: true } => code_mods::Place::Package,
+                        _ => code_mods::Place::Folder,
+                    };
+                    if code_mods::replaces(place(&out[d].kind), place(&r.kind)) {
                         out[d] = r;
                     }
                 }
@@ -3249,3 +3223,37 @@ fn native_manifest(m: &crate::mods::Manifest) -> Result<ModManifest, String> {
 
 #[cfg(test)]
 mod tests;
+
+/// A package as the files `code_mods` reads of a mod.
+struct PackageRead<'a>(&'a dyn package::Package);
+
+impl code_mods::ModRead for PackageRead<'_> {
+    fn kind(&self, rel: &str) -> Option<code_mods::Kind> {
+        let names = self.0.names();
+        if names.iter().any(|n| n == rel) {
+            return Some(code_mods::Kind::File);
+        }
+        let dir = format!("{rel}/");
+        names.iter().any(|n| n.starts_with(&dir)).then_some(code_mods::Kind::Dir)
+    }
+
+    fn list(&self, rel: &str) -> Vec<(String, code_mods::Kind)> {
+        let dir = format!("{rel}/");
+        let mut out: Vec<(String, code_mods::Kind)> = Vec::new();
+        for n in self.0.names() {
+            let Some(rest) = n.strip_prefix(&dir) else { continue };
+            let e = match rest.split_once('/') {
+                Some((d, _)) => (d.to_owned(), code_mods::Kind::Dir),
+                None => (rest.to_owned(), code_mods::Kind::File),
+            };
+            if !out.contains(&e) {
+                out.push(e);
+            }
+        }
+        out
+    }
+
+    fn read(&self, rel: &str, max: u64) -> Option<Vec<u8>> {
+        self.0.read(rel, usize::try_from(max).unwrap_or(usize::MAX)).ok()
+    }
+}

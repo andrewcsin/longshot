@@ -213,8 +213,10 @@ A native (Rust) system mod does the same with `cx.settings().set_locked(key, why
 
 **Keys** are named as the menu names them: `A` to `Z`, `0` to `9`, `F1` to `F24`, `Num0` to `Num9`, and `Space`,
 `Enter`, `Tab`, `Backspace`, `Delete`, `Home`, `End`, `PageUp`, `PageDown`, `Left`, `Up`, `Right`, `Down`, `Shift`,
-`Ctrl`, `Alt`, `LShift`, `RShift`, `LCtrl`, `RCtrl`, `LAlt`, `RAlt`, `Num*`, `Num+`, `Num-`, `Num.`, `Num/` and
-`; = , - . / ` [ \ ] '`. **Buttons**: `A`, `B`, `X`, `Y`, `L`, `R`, `ZL`, `ZR`, `Plus`, `Minus`, `Up`, `Down`, `Left`,
+`Ctrl`, `Alt`, `CapsLock`, `LShift`, `RShift`, `LCtrl`, `RCtrl`, `LAlt`, `RAlt`, `Num*`, `Num+`, `Num-`, `Num.`, `Num/`,
+`; = , - . / ` [ \ ] '`, and the mouse's buttons `MouseLeft`, `MouseRight`, `MouseMiddle`, `Mouse4`, `Mouse5` (one
+table, the `key-names` crate). A `Keybind` listening takes the next key or mouse button pressed (Shift, Ctrl, Alt and
+Caps Lock too); Esc or Back stops it, Delete clears it (its value `""`: no key). **Buttons**: `A`, `B`, `X`, `Y`, `L`, `R`, `ZL`, `ZR`, `Plus`, `Minus`, `Up`, `Down`, `Left`,
 `Right`, `LStick`, `RStick`. The game does not act on a keybind by itself: the mod reads it, or turns it into an action
 with `input.action(id)` of `longshot/input`, which is held while its key or its buttons are down ([Input](input.md)).
 

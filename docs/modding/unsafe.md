@@ -242,10 +242,11 @@ whole while the game's build of them is not the `sites.toml` as it is now. The b
 `mod.toml` asks for the tier its rows need (`hooks.unsafe` for a site of its own) and the player accepted it, or with no
 acceptance when the mod is observe-only (its `sites.toml` alone, every row one of the game's sites, `hooks.observe` and
 no higher hooks tier nor `exefs`: `mods_stamp::observe_only`, the builder's and the game's one rule); it takes every such mod, on or off, so switching it
-needs no build (a site nobody listens to costs one byte load). A packaged mod (`.lsmod`, `.zip`) with a `sites.toml` at
-its root is read from the copy the game unpacked into `modcache/packages/` (start the game once after adding it, then
-Restart to apply); its hash is the folder's, so a mod accepted as a folder stays accepted packed (a folder of the same
-id wins over its package). The lift's key holds the taken mods' ids, hashes and tables, so a mod accepted, edited or
+needs no build (a site nobody listens to costs one byte load). The build reads the same mods as the game (one rule, the
+`code-mods` crate): folders in the profile's `mods/`, packages there (`.lsmod`, `.zip`, its `sites.toml` read from the
+package itself) and mods installed from a source (read from the mod store). A package's code is its `sites.toml` alone
+(its ExeFS patches are never read); its hash is the folder's, so a mod accepted as a folder stays accepted packed (a
+folder of the same id wins over its package). The lift's key holds the taken mods' ids, hashes and tables, so a mod accepted, edited or
 moved lifts again. The licence: a mod built into the game carries a GPL-compatible one (the spec's 15.4).
 
 A site several mods need is a candidate to become a named hook: open an issue with yours.

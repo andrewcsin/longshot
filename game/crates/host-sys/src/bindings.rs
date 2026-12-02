@@ -517,62 +517,10 @@ pub fn pad_name(code: i32, face: i32) -> &'static str {
 }
 
 /// A key's name as the Controls grid shows it (`"F7"`, `"Page Up"`, `"Left click"`), `None` for a key with no name of
-/// its own (shown `Key %d`, its number).
+/// its own (shown `Key %d`, its number): `key_names::shown`, the one table.
 #[must_use]
 pub fn key_name(vk: i32) -> Option<String> {
-    let c = u8::try_from(vk).ok()?;
-    if c.is_ascii_uppercase() || c.is_ascii_digit() {
-        return Some(char::from(c).to_string());
-    }
-    if (0x70..=0x7B).contains(&c) {
-        return Some(format!("F{}", c - 0x6F));
-    }
-    if (0x60..=0x69).contains(&c) {
-        return Some(format!("Num {}", c - 0x60));
-    }
-    Some(
-        match c {
-            0x20 => "Space",
-            0x10 => "Shift",
-            0x11 => "Ctrl",
-            0x12 => "Alt",
-            0x09 => "Tab",
-            0x0D => "Enter",
-            0x08 => "Backspace",
-            0x14 => "Caps Lock",
-            0x26 => "Up",
-            0x28 => "Down",
-            0x25 => "Left",
-            0x27 => "Right",
-            0x24 => "Home",
-            0x23 => "End",
-            0x21 => "Page Up",
-            0x22 => "Page Down",
-            0x6B => "Num +",
-            0x6D => "Num -",
-            0x6A => "Num *",
-            0x6F => "Num /",
-            0x6E => "Num .",
-            0xBA => ";",
-            0xBB => "=",
-            0xBC => ",",
-            0xBD => "-",
-            0xBE => ".",
-            0xBF => "/",
-            0xC0 => "`",
-            0xDB => "[",
-            0xDC => "\\",
-            0xDD => "]",
-            0xDE => "'",
-            0x01 => "Left click",
-            0x02 => "Right click",
-            0x04 => "Middle click",
-            0x05 => "Mouse 4",
-            0x06 => "Mouse 5",
-            _ => return None,
-        }
-        .to_owned(),
-    )
+    key_names::shown(u16::try_from(vk).ok()?)
 }
 
 #[cfg(not(feature = "fake"))]

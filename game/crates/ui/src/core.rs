@@ -2128,6 +2128,9 @@ impl Core {
         if self.widgets.popup.is_some() {
             f |= out::DROPDOWN;
         }
+        if self.widgets.listening.is_some() {
+            f |= out::LISTENS;
+        }
         #[allow(clippy::float_cmp)]
         if self.widgets.popup.is_some_and(|pp| pp.moving()) {
             f |= out::ANIMATING;
@@ -2984,6 +2987,17 @@ impl Core {
             }
         }
         self.pointer_at = p;
+        // (a Keybind that listened before this tick takes a mouse button pressed now as its key, and the click does
+        //  nothing else; the click that started it is never its key: it began in an earlier tick's pointer)
+        if let Some(k) = self.widgets.listening
+            && let Some(name) =
+                key_names::MOUSE.iter().find(|(b, _)| inp.pressed & b != 0).and_then(|(_, code)| key_name(*code))
+        {
+            self.widgets.listening = None;
+            self.post_if(k, want::CHANGE, Ev::Change, Payload::Text(name));
+            self.dirty_root_of(k);
+            return;
+        }
         let (took_press, took_wheel, took_back) = self.popup_input(inp);
         // (the pointer: hover, drags, presses)
         let over_window = self.window_at(p);
@@ -3521,14 +3535,17 @@ impl Core {
         }
     }
 
-    /// A Keybind waiting (`k`) takes the first key; Back stops it.
+    /// A Keybind waiting (`k`) takes the first key (the modifiers too: the renderer sends them while it listens,
+    /// [`out::LISTENS`]); Back stops it, Delete clears it (its value `""`: no key).
     fn listen_key(&mut self, k: Key, inp: &Input) {
         if inp.nav & navb::BACK != 0 {
             self.widgets.listening = None;
             self.dirty_root_of(k);
             return;
         }
-        if let Some(name) = inp.keys.iter().filter(|v| **v != vk::ESCAPE).find_map(|v| key_name(*v)) {
+        let first =
+            inp.keys.iter().copied().filter(|v| *v != vk::ESCAPE).find(|v| *v == vk::DELETE || key_name(*v).is_some());
+        if let Some(name) = first.and_then(|v| if v == vk::DELETE { Some(String::new()) } else { key_name(v) }) {
             self.widgets.listening = None;
             self.post_if(k, want::CHANGE, Ev::Change, Payload::Text(name));
             self.dirty_root_of(k);

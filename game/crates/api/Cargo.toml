@@ -16,6 +16,8 @@ game-core = { workspace = true, optional = true }
 game-sites = { workspace = true, optional = true }
 content = { workspace = true, optional = true }
 mods-stamp = { workspace = true, optional = true }
+# (which mods bring code and which files: the builder's rule too)
+code-mods = { workspace = true, optional = true }
 # (a profile's mods from sources, read through the store's records: store_disk.rs)
 mod-store = { workspace = true, optional = true }
 profile-mods = { workspace = true, optional = true }
@@ -25,6 +27,8 @@ lewton = { workspace = true, optional = true }
 game-ui = { workspace = true, optional = true }
 # (a mod folder's manifest file, mod.toml: manifest::file)
 mod-manifest.workspace = true
+# (the keys' names, one table: a keybind's key)
+key-names.workspace = true
 serde_json.workspace = true
 # (the strict reader of the manifest (as JSON), profile.json, trust.json, the stores and a UI batch)
 strict-json.workspace = true
@@ -43,6 +47,7 @@ runtime = [
     "dep:game-sites",
     "dep:content",
     "dep:mods-stamp",
+    "dep:code-mods",
     "dep:mod-store",
     "dep:profile-mods",
     "dep:serde",

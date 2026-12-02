@@ -2215,3 +2215,32 @@ fn a_drift_with_no_since_starts_when_the_node_first_drifts() {
     assert!((first.since - 5000.0).abs() < 1e-9);
     assert!((d.settle(Some(first), 9000.0).since - 5000.0).abs() < 1e-9);
 }
+
+/// B13: a Keybind listening says so to the host (which then sends the modifiers too), takes Shift, Caps Lock and a mouse
+/// button pressed after it began as its key, and Delete clears it.
+#[test]
+fn a_listening_keybind_takes_modifiers_and_mouse_buttons_and_delete_clears_it() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}], ["create", 2, "Keybind", {"onChange": true}],
+        ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    let listen = |u: &mut Ui| {
+        u.tick(&Input { nav: navb::CONFIRM, ..Input::default() });
+        assert_ne!(u.core.output().flags & out::LISTENS, 0, "listening, said to the host");
+    };
+    let changes = |u: &mut Ui| -> Vec<Payload> {
+        u.core.take_events().into_iter().filter(|e| e.node == 2 && e.kind == Ev::Change).map(|e| e.payload).collect()
+    };
+    for (code, name) in [(0x10u16, "Shift"), (0x14, "CapsLock"), (0xA2, "LCtrl")] {
+        listen(&mut u);
+        u.tick(&Input { keys: vec![code], ..Input::default() });
+        assert_eq!(changes(&mut u), [Payload::Text(name.into())]);
+        assert_eq!(u.core.output().flags & out::LISTENS, 0, "it has its key");
+    }
+    listen(&mut u);
+    u.tick(&Input { pressed: button::RIGHT, buttons: button::RIGHT, ..Input::default() });
+    assert_eq!(changes(&mut u), [Payload::Text("MouseRight".into())]);
+    listen(&mut u);
+    u.tick(&Input { keys: vec![vk::DELETE], ..Input::default() });
+    assert_eq!(changes(&mut u), [Payload::Text(String::new())], "Delete clears it");
+}

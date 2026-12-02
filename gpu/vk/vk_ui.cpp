@@ -539,12 +539,15 @@ bool ui_window_focused() { return ui_captures_input(); }
 bool ui_owns_text() { return (asked.load(std::memory_order_relaxed) & MKW_UI_OUT_TEXT) != 0; }
 
 /// The keys pressed since the last present, taken from the window's queue (so neither the menu nor the game sees them;
-/// but F1 and Insert, the menu's own, and the modifiers), into keys and as in's moves. A headless run's too: the control
-/// bridge's menu_key presses come through the same queue (l8: its headless walks never left their first tab)
+/// but F1 and Insert, the menu's own, and the modifiers unless a Keybind listens: MKW_UI_OUT_LISTENS, which takes them
+/// as its key), into keys and as in's moves. A headless run's too: the control bridge's menu_key presses come through the
+/// same queue (l8: its headless walks never left their first tab)
 static void take_keys(MkwUiInput& in, std::vector<uint16_t>& keys, bool hosting) {
     (void)hosting;   // (the menu's letters and Space are UI's own now: Core::wasd)
+    const bool listens = (asked.load(std::memory_order_relaxed) & MKW_UI_OUT_LISTENS) != 0;
     for (int vk = 0x08; vk <= 0xFE; vk++) {
-        if (vk == 0x70 || vk == 0x2D || (vk >= 0x10 && vk <= 0x12) || (vk >= 0xA0 && vk <= 0xA5)) continue;
+        if (vk == 0x70 || vk == 0x2D) continue;
+        if (!listens && ((vk >= 0x10 && vk <= 0x12) || (vk >= 0xA0 && vk <= 0xA5))) continue;
         if (!menu_is_open() && ui_debug_vk[vk].load(std::memory_order_relaxed)) continue;   // (mods_debug_keys': it toggles the page)
         if (!host->take_key_press(vk)) continue;
         keys.push_back((uint16_t)vk);

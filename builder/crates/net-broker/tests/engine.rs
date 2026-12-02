@@ -706,14 +706,19 @@ fn the_broker_holds_each_grant_to_its_manifest() {
         tls: Some(client_tls()),
         ..Config::default()
     });
+    // (each part judged apart, B10: net.lan outside the bound is left out, the origin within it kept; a.test is a
+    // local name here, so without net.lan its address is refused)
     h.grant(1, true, &["https://a.test".into()]);
     h.get(1, 1, "https://a.test/");
-    let (r, _, why) = h.closed(1);
-    assert_eq!(r, NetResult::Refused);
-    assert!(why.contains("the broker refused the mod's grant: net.lan"), "{why}");
+    assert_eq!(h.closed(1).0, NetResult::Address);
+    // (an origin outside the bound costs the one within it nothing, and an open there says why)
     h.grant(1, false, &["https://a.test".into(), "https://b.test".into()]);
     h.get(2, 1, "https://a.test/");
-    assert!(h.closed(2).2.contains("net:https://b.test"));
+    assert_eq!(h.closed(2).0, NetResult::Address, "a.test still granted");
+    h.get(5, 1, "https://b.test/");
+    let (r, _, why) = h.closed(5);
+    assert_eq!(r, NetResult::Refused);
+    assert!(why.contains("net:https://b.test is not among"), "{why}");
     let g = Grant {
         mod_num: 2,
         any: false,
@@ -729,6 +734,39 @@ fn the_broker_holds_each_grant_to_its_manifest() {
     h.grant(1, false, &["https://a.test".into()]);
     h.get(4, 1, "https://a.test/");
     assert_eq!(h.closed(4).0, NetResult::Address);
+}
+
+/// Bounds the player widens while the game runs (a yes in the builder's window), moving the generation as
+/// `build_driver::net::Bounds::stale` does.
+struct Widened(std::sync::atomic::AtomicU64);
+impl GrantBounds for Widened {
+    fn bound_of(&self, id: &str) -> Option<Bound> {
+        let yes = self.0.load(std::sync::atomic::Ordering::SeqCst) > 0;
+        let origins = if yes { vec!["https://a.test".into()] } else { vec![] };
+        (id == "o/n").then(|| Bound { any: false, lan: false, origins, ipc: vec![] })
+    }
+    fn generation(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[test]
+fn a_grant_refused_before_the_players_yes_is_judged_again_after_it() {
+    let bounds = Arc::new(Widened(std::sync::atomic::AtomicU64::new(0)));
+    let mut h = H::new(Config {
+        bounds: Some(bounds.clone()),
+        resolver: local_names(),
+        tls: Some(client_tls()),
+        ..Config::default()
+    });
+    h.grant(1, false, &["https://a.test".into()]);
+    h.get(1, 1, "https://a.test/");
+    let (r, _, why) = h.closed(1);
+    assert_eq!(r, NetResult::Refused, "not confirmed yet: {why}");
+    // (the yes written: the bounds move, and the same grant, never sent again, now holds)
+    bounds.0.store(1, std::sync::atomic::Ordering::SeqCst);
+    h.get(2, 1, "https://a.test/");
+    assert_eq!(h.closed(2).0, NetResult::Address, "granted now; the address rule still applies");
 }
 
 /// A WebSocket server: `f` gets each upgraded connection.

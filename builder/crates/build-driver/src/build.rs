@@ -604,7 +604,8 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
             clock.done("read");
 
             // (the mods' own hook sites: the accepted ones, placed by the lift)
-            let mod_sites = crate::modsites::collect(o.profile.as_deref(), &mut |l| r.log(l));
+            let mod_sites =
+                crate::modsites::collect(o.profile.as_deref(), Some(&crate::play::mod_store()), &mut |l| r.log(l));
 
             // ---- lift
             let ask = LiftAsk {
@@ -866,7 +867,8 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     record.stamp = o.stamp.clone();
     record.features = folder::features(&features);
     // (the mods whose code is in this build, as the game will compare them at its start)
-    record.mods = Some(game_files::code_mods::stamp(o.profile.as_deref(), &patches.switches));
+    record.mods =
+        Some(game_files::code_mods::stamp(o.profile.as_deref(), Some(&crate::play::mod_store()), &patches.switches));
     record.streamline = fetched.streamline.map(str::to_string);
     record.write(&p.out)?;
     clock.done("finish");

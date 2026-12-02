@@ -44,6 +44,8 @@ pub struct Bounds {
     pub system: bool,
     /// The network permissions the player confirmed for a mod (the trust file's `"net"`).
     confirmed: Box<Confirmed>,
+    /// Moved by each [`Bounds::stale`]: the engine judges a kept grant again before its next open.
+    generation: std::sync::atomic::AtomicU64,
 }
 
 /// `text` (a manifest as JSON) for `id`: what its required permissions bound (and a system mod's `"ipc"`).
@@ -93,6 +95,10 @@ fn take_manifest(
 }
 
 impl GrantBounds for Bounds {
+    fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn bound_of(&self, id: &str) -> Option<Bound> {
         let mut b = Bound::default();
         if let Some(name) = id.strip_prefix("system/") {
@@ -127,17 +133,11 @@ impl GrantBounds for Bounds {
     }
 }
 
-/// The network permissions (`net:*`, `net.lan`, `net:<origin>`) `m` requires.
+/// The network permissions (`net:*`, `net.lan`, `net:<origin>`) `m` requires: `ModManifest::network`, the game's rule
+/// for what it sends too.
 #[must_use]
 pub fn net_permissions(m: &api::manifest::ModManifest) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for p in &m.permissions {
-        let t = p.to_string();
-        if api::loader::trust::is_net(&t) && !out.contains(&t) {
-            out.push(t);
-        }
-    }
-    out
+    m.network()
 }
 
 impl Bounds {
@@ -209,6 +209,7 @@ impl Bounds {
             dev_said: std::sync::Mutex::new(Vec::new()),
             system,
             confirmed: Box::new(confirmed),
+            generation: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -220,9 +221,12 @@ impl Bounds {
         self
     }
 
-    /// The profile's mods changed (a `mods_changed` event): the next grant reads them again.
+    /// The profile's mods changed (a `mods_changed` event) or a confirmation was written: the next grant reads them
+    /// again, and a grant the engine keeps is judged again before its next open (one refused before the player's yes
+    /// holds from then on).
     pub fn stale(&self) {
         *self.cached.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The `"ipc"` patterns the build's system mods declare: the only local endpoints the engine opens.

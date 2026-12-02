@@ -80,8 +80,3 @@ impl Packages for NoPackages {
         Err(PackageError::Unsupported)
     }
 }
-
-pub(super) fn package_name(name: &str) -> bool {
-    let l = name.to_ascii_lowercase();
-    (l.len() > 6 && l.ends_with(".lsmod")) || (l.len() > 4 && l.ends_with(".zip"))
-}

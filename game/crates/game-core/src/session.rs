@@ -20,7 +20,7 @@
 //! Link updates with no event playing.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use game_sites::SiteCx;
 use guest::GuestCtx;
@@ -30,21 +30,14 @@ use crate::flags::GameData;
 use crate::layout::session as layout;
 use crate::mem;
 
-// ---- the knobs longshot-game sets from the game's settings ----
+// ---- the game's settings read here ----
 
-/// Gameplay's Transition autosave (its old option number 59). On by default: the game's own
-/// autosave as Link crosses between maps, as shipped.
-static TRANSITION_AUTOSAVE: AtomicBool = AtomicBool::new(true);
-
-/// Sets Transition autosave (default on). Off, the save manager's requests of the Transition autosave are dropped.
-pub fn set_transition_autosave(on: bool) {
-    TRANSITION_AUTOSAVE.store(on, Ordering::Relaxed);
-}
-
-/// Whether Transition autosave is on.
+/// Whether Transition autosave is on: the Debug tab's Autosave (`autosave:`, its old option number 59), read from the
+/// game's settings snapshot at each save request, so no knob can be left unset; on with no snapshot yet (the game's
+/// own autosave as Link crosses between maps, as shipped). Off, the save manager's requests of it are dropped.
 #[must_use]
 pub fn transition_autosave() -> bool {
-    TRANSITION_AUTOSAVE.load(Ordering::Relaxed)
+    host_sys::settings_link::now().is_none_or(|s| s.autosave != 0)
 }
 
 // ---- the opening sites ----
@@ -93,12 +86,12 @@ pub fn is_transition_autosave(caller: u64, parent: u64, reason: u32, mode: u32) 
 }
 
 /// Who is told of a save request that goes on, beside the item service and the game watch: the script mods'
-/// storage (`modstore_note(MODSTORE_REQUEST, -1)`), set once by the API. Any thread; it must be cheap.
+/// storage, from [`crate::engine::Wiring`] at the start. Any thread; it must be cheap.
 static SAVE_LISTENER: OnceLock<fn()> = OnceLock::new();
 
-/// Sets who is told of each save request that goes on (the API's storage); `false` when one was set already.
-pub fn set_save_listener(f: fn()) -> bool {
-    SAVE_LISTENER.set(f).is_ok()
+/// The start's wiring taken ([`crate::engine::install`]).
+pub(crate) fn wire(w: crate::engine::Wiring) {
+    let _ = SAVE_LISTENER.set(w.save_request);
 }
 
 /// save.request (`hos_game_trace_save`): a save request before the save manager queues it, traced, and dropped when it
@@ -200,6 +193,19 @@ mod tests {
         assert!(!is_transition_autosave(0x80bc_7764, 0x80bc_7710, 2, 0), "another reason from that site");
         assert!(!is_transition_autosave(0x80bc_7764, 0x80bc_7710, 6, 1), "a mode other than 0");
         assert!(!is_transition_autosave(0x8000_0000, 0x80bc_7710, 6, 0), "through another caller");
+    }
+
+    #[test]
+    fn autosave_off_in_the_settings_drops_the_transition_autosave() {
+        use host_sys::settings_abi::LsSettings;
+        use host_sys::settings_link::apply;
+        let with = |autosave: i32| -> &'static LsSettings {
+            Box::leak(Box::new(LsSettings { autosave, ..LsSettings::new(1) }))
+        };
+        apply(with(0), with(0));
+        assert!(!transition_autosave(), "Autosave: Off");
+        apply(with(1), with(1));
+        assert!(transition_autosave());
     }
 
     #[test]

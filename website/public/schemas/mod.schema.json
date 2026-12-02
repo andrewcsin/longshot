@@ -1846,7 +1846,7 @@
             "type": "boolean"
           },
           "confirm": {
-            "description": "(Longshot's own area mods only; button) the question asked before it acts",
+            "description": "(Longshot's own area mods only; button, choice with a press, or toggle) the question asked before it acts (a toggle: before it turns on)",
             "maxLength": 1024,
             "minLength": 1,
             "pattern": "^[^\\x00-\\x1f\\x7f]*$",

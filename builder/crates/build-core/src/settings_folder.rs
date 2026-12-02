@@ -4,8 +4,9 @@
 //! and copies nothing itself (host/options_path.c); the sandbox's plan takes the same file from the Start.
 //!
 //! - A profile's (`LONGSHOT_PROFILE`): `<profile>/settings/settings.toml`, the folder made; an older Longshot's
-//!   `settings.ini` at the profile's top moved into `settings/` once, when neither `settings.toml` nor
-//!   `settings/settings.ini` is there (moved, else copied and the old one kept).
+//!   `settings.ini` at the profile's top copied into `settings/` once, when neither `settings.toml` nor
+//!   `settings/settings.ini` is there; the old one is kept where it was, for the launchers that still read it and an
+//!   older build started again (#2822 review, B17: which file a launcher writes is still to be decided).
 //! - None (a developer's game folder, a test): the game folder's `settings/settings.toml` (`config/` organized), the
 //!   folder made; a `settings.toml` or `settings.ini` beside the game, from before the folder, moved in once.
 //!
@@ -41,8 +42,12 @@ pub fn choose(profile: Option<&Path>, game: &Path, organized: bool, cwd: &Path) 
         let file = dir.join("settings.toml");
         if !file.exists() {
             let ini = dir.join("settings.ini");
-            if !ini.exists() {
-                move_in(&profile.join("settings.ini"), &ini);
+            let old = profile.join("settings.ini");
+            if !ini.exists() && old.exists() {
+                // (copied: the old file stays for the launchers and an older build)
+                if let Ok(bytes) = std::fs::read(&old) {
+                    let _ = crate::fsx::write_atomic(&ini, &bytes);
+                }
             }
         }
         return file;
@@ -149,14 +154,14 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_s_old_file_moves_into_its_folder_once() {
+    fn a_profile_s_old_file_is_copied_into_its_folder_once_and_kept() {
         let d = scratch("profile");
         let profile = d.join("p");
         std::fs::create_dir_all(&profile).unwrap();
         std::fs::write(profile.join("settings.ini"), "vsync=1\n").unwrap();
         let file = choose(Some(&profile), &d.join("game"), false, &d);
         assert_eq!(file, profile.join("settings/settings.toml"));
-        assert!(!profile.join("settings.ini").exists());
+        assert_eq!(std::fs::read_to_string(profile.join("settings.ini")).unwrap(), "vsync=1\n", "kept for launchers");
         assert_eq!(std::fs::read_to_string(profile.join("settings/settings.ini")).unwrap(), "vsync=1\n");
         // (a second old file is never moved over the first)
         std::fs::write(profile.join("settings.ini"), "vsync=0\n").unwrap();

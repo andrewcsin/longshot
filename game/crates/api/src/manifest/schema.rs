@@ -337,7 +337,13 @@ fn setting() -> J {
                                    when not every one but 0"}),
         ),
         ("verb", bounded(LABEL_MAX, "(Longshot's own area mods only; button) what its press does, for a prompt")),
-        ("confirm", bounded(HELP_MAX, "(Longshot's own area mods only; button) the question asked before it acts")),
+        (
+            "confirm",
+            bounded(
+                HELP_MAX,
+                "(Longshot's own area mods only; button, choice with a press, or toggle) the question asked before it acts (a toggle: before it turns on)",
+            ),
+        ),
         (
             "stopsAtEnds",
             json!({"type": "boolean", "description": "(Longshot's own area mods only) a choice held at its ends"}),

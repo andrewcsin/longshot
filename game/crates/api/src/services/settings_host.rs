@@ -567,8 +567,11 @@ fn binding_json(r: Option<&MenuRow>, button: i32, face: i32) -> J {
     let keys = [0, 1].map(|slot| key_text(hb::binding(hb::Set::Key, button, slot)));
     let on = r.map_or(button == hb::SPRINT, |r| r.value == SettingValue::Bool(true));
     let default = r.map_or(button == hb::SPRINT, |r| r.default == SettingValue::Bool(true));
+    // (None first, its code null: a gamepad slot can be left unbound, and one that is shows None, not the first button)
     let inputs: Vec<J> = if pad {
-        (0..hb::PAD_N).map(|c| json!({ "code": c, "name": lit(hb::pad_name(c, face)) })).collect()
+        std::iter::once(json!({ "code": null, "name": lit("None") }))
+            .chain((0..hb::PAD_N).map(|c| json!({ "code": c, "name": lit(hb::pad_name(c, face)) })))
+            .collect()
     } else {
         Vec::new()
     };
@@ -1838,7 +1841,9 @@ mod tests {
         assert_eq!(j["keys"][1], json!({ "key": "None", "vars": [] }));
         assert_eq!(j["toggle"], json!({ "key": "On", "vars": [] }));
         assert_eq!(j["isDefault"], false, "its toggle is not its default");
-        assert_eq!(j["inputs"].as_array().map(Vec::len), Some(21));
+        assert_eq!(j["inputs"].as_array().map(Vec::len), Some(22), "None, then the gamepad's 21");
+        assert_eq!(j["inputs"][0], json!({ "code": null, "name": { "key": "None", "vars": [] } }), "None unbinds");
+        assert_eq!(j["inputs"][0]["name"], j["pad"][1], "an unbound slot shows None, not the first button");
         let q = binding_question(a, bind::KEY[1], Some(0x20), 0);
         assert_eq!(
             q,

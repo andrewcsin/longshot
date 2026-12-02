@@ -13,6 +13,7 @@ system = { enabled = "always" }
 id = "debug_tools"
 type = "toggle"
 label = "Enable cheats"
+confirm = "Cheats can change your progress. Use a backup save. Turning cheats on turns off autosave; you can turn it back on in the Debug tab."
 help = "Shows the cheats below: no-clip flight, a free camera, teleport, Link's age, the inventory, the clock, heart protection, damage taken and movement speed. Off puts flight, the free camera and heart protection away and Link back to his own speed and damage."
 default = false
 place = { tab = "cheats", order = 10 }

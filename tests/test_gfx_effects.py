@@ -337,6 +337,16 @@ def check_wiring(c):
     c.true("renderer: fx_run returns at once with no effect on", run.split("\n")[1].strip() ==
            "if (!any_on.load(std::memory_order_relaxed)) return false;", run[:300])
     c.true("renderer: fx_run draws only an effect both switches leave on", "if (ef.e.point == p && runs(s, ef))" in run)
+    times_src = block(fx, "void read_times(State& s) {")
+    c.true("renderer: Longshot's own effects are never stopped by the budget, and one slow sample stops none",
+           "!fx_budget_exempt(ef.e.mod)" in times_src and "ef.spikes >= kSpikes" in times_src
+           and "|| us > 8.0 * s.budget_us)) {" not in times_src, times_src[:1500])
+    draw = (vk / "vk_draw.cpp").read_text(encoding="utf-8")
+    runner = block(fx, "                 VkFormat view_format) {")
+    c.true("renderer: an effect that ran makes every caller's next draw bind its own pipeline and push all again",
+           "~Disturbed() { draw_state_disturbed(); }" in runner, runner[:400])
+    c.true("renderer: draw_state_disturbed forgets the bound pipeline as well as the pushes",
+           "void draw_state_disturbed() {\n    descriptors_disturbed();\n    bound().reset();\n}" in draw)
     make = block(fx, "bool make_effect(")
     c.true("renderer: the effects' shaders are checked again before a driver sees them",
            make.index("fx_spirv_check") < make.index("extern_guarded_shader_module"))

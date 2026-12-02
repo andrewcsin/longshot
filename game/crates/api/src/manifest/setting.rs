@@ -1099,8 +1099,9 @@ fn native_of(f: &Fields, system: bool, spec: &SettingSpec) -> Result<NativeUse, 
     n.confirm = f.short("confirm", HELP_MAX)?;
     if (n.verb.is_some() || n.confirm.is_some())
         && !matches!(spec.kind, SettingType::Button | SettingType::Choice { .. })
+        && !(n.verb.is_none() && matches!(spec.kind, SettingType::Toggle))
     {
-        return Err("\"verb\" and \"confirm\" are for a button (or a choice with a press)".into());
+        return Err("\"verb\" is for a button (or a choice with a press), \"confirm\" for those or a toggle (asked before it turns on)".into());
     }
     n.stops_at_ends = f.flag("stopsAtEnds")?;
     n.wraps = f.flag("wraps")?;

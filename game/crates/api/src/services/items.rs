@@ -677,10 +677,12 @@ impl Services {
                     ));
                 }
             }
-            Ok(game_core::items::Given::Taken) => {
+            Ok(game_core::items::Given::Taken(added)) => {
                 g.state = GrantState::Given;
                 g.given_at = frames;
-                let (owner, item, count) = (ModId::new(g.owner.as_str()), g.item.clone(), g.count.unsigned_abs());
+                // (what the game added, not what the grant asked: a song known already adds none, so a stop takes
+                // back none of what the player earned)
+                let (owner, item, count) = (ModId::new(g.owner.as_str()), g.item.clone(), added.unsigned_abs());
                 it.dirty = true;
                 self.journal.get_mut().write(main, &owner, Write::ItemGiven { item, count });
             }
@@ -834,12 +836,13 @@ impl ItemsApi for Services {
         }
         let n = i32::try_from(count).unwrap_or(1);
         match game_core::items::take(main, &name, n) {
-            Ok(()) => {
-                host_sys::log::info(&format!("items: {} took {count} {name}", cx.mod_id));
+            Ok(taken) => {
+                host_sys::log::info(&format!("items: {} took {taken} {name} (asked {count})", cx.mod_id));
+                // (what was taken, not what was asked: a stop gives back only that; none taken, nothing kept)
                 self.journal.borrow_mut().write(
                     main,
                     cx.mod_id,
-                    Write::ItemTaken { item: name, count: n.unsigned_abs() },
+                    Write::ItemTaken { item: name, count: taken.unsigned_abs() },
                 );
                 Ok(true)
             }

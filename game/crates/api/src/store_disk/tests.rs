@@ -142,6 +142,7 @@ fn the_loader_reads_a_pinned_mod_from_the_store_and_a_manual_one_by_path() {
         held_why: String::new,
         sandboxed: || false,
         trust_request: None,
+        systems_off: Vec::new(),
     };
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk));

@@ -220,6 +220,7 @@ fn read_dev(
         // (the launcher's own prompt accepts a mod's code: the warning is the one the Mods tab shows when it can)
         sandboxed: || false,
         trust_request: None,
+        systems_off: Vec::new(),
     };
     let store = places.store.to_string_lossy().into_owned();
     SWITCHES.with(|s| *s.borrow_mut() = vec![(api::store_disk::SWITCH.to_owned(), store)]);

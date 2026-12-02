@@ -7173,6 +7173,12 @@ void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, ui
         cb.push_valid = false;
     }
 }
+}  // namespace
+void draw_state_disturbed() {
+    descriptors_disturbed();
+    bound().reset();
+}
+namespace {
 /// (Descriptor reuse) Whether every slot the last build resolved still holds what it did: no registration since touched a
 /// slot this draw samples, so its descriptors stand through the streaming's churn. A build that sampled an unregistered slot
 /// keeps the old check: a registration is the only thing that could make such a handle resolve, and no slot version moved.
@@ -10982,7 +10988,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         uint64_t key = 0;
         Texture* tex = nullptr;
-        ~AfterGuard() { if (cmd) fx_run_after(cmd, key, tex); }
+        ~AfterGuard() { if (cmd) fx_run_after(cmd, key, tex); }   // (the runner forgets the draw path's bindings itself)
     } after_guard;
     if (at.n > 0 && at.color[0] && at.color_level[0] == 0 && at.color_layer[0] == 0 && fx_after_any(p.key))
         after_guard.cmd = cmd, after_guard.key = p.key, after_guard.tex = at.color[0];

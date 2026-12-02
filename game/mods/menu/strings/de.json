@@ -655,5 +655,6 @@
  "Controller": "Controller",
  "Cheats": "Cheats",
  "Which two keys press each of the Switch's buttons, and each control's Toggle.": "Welche zwei Tasten die einzelnen Switch-Tasten drücken, und der Umschalter jeder Steuerung.",
- "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "Welche zwei Gamepad-Tasten die einzelnen Switch-Tasten drücken, und der Umschalter jeder Steuerung."
+ "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "Welche zwei Gamepad-Tasten die einzelnen Switch-Tasten drücken, und der Umschalter jeder Steuerung.",
+ "Cheats can change your progress. Use a backup save. Turning cheats on turns off autosave; you can turn it back on in the Debug tab.": "Cheats können deinen Fortschritt verändern. Verwende eine Sicherungskopie deines Spielstands. Wenn du Cheats einschaltest, wird das automatische Speichern ausgeschaltet; du kannst es im Debug-Tab wieder einschalten."
 }

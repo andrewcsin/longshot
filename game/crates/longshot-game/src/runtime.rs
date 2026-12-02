@@ -268,6 +268,16 @@ pub fn loader_config(game_dir: &Path, hosts: &Hosts) -> LoaderConfig {
         held_why: crate::host::held_why,
         sandboxed: crate::host::confined,
         trust_request: None,
+        systems_off: systems_off(crate::settings_now::open().file_line("discord_status").as_deref()),
+    }
+}
+
+/// The built-in mods an older build's options turned off: `discord_status=0` (the Discord status, before it was the
+/// mod `system/discord`), so a player who opted out is not published again.
+fn systems_off(discord_status: Option<&str>) -> Vec<String> {
+    match discord_status.map(str::trim) {
+        Some("0") => vec!["system/discord".to_owned()],
+        _ => Vec::new(),
     }
 }
 
@@ -401,6 +411,8 @@ fn make(main: &MainThread, start: Start) -> Option<Runtime> {
     services.set_dev_mode(dev_mode());
     crate::menu::set_handle(services.settings.borrow().menu());
     let _ = FLUSH.set(services.storage.borrow().flush_handle());
+    // (the game's save moments: the save trace's requests and the file system's slot notes)
+    crate::save_notes::set(services.storage.borrow().notes());
     let loader = start.loader;
     // (the mods' last lines: one set of rings, fed by the main thread's log, the workers' and the engine's faults)
     let rings = api::services::inspect::LogRings::new(switch_on("HOS_MOD_TESTS"));
@@ -589,6 +601,13 @@ pub fn test_hooks() -> Rc<dyn script::testing::TestHooks> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_old_discord_opt_out_keeps_the_discord_mod_off() {
+        assert_eq!(super::systems_off(Some("0")), ["system/discord"]);
+        assert!(super::systems_off(Some("1")).is_empty());
+        assert!(super::systems_off(None).is_empty());
+    }
+
     use super::*;
 
     /// `p` as a whole path here: as it is on Unix, under a drive on Windows, where `/u` is only rooted and the

@@ -656,5 +656,6 @@
  "Controller": "Kontroler",
  "Cheats": "Kody",
  "Which two keys press each of the Switch's buttons, and each control's Toggle.": "Które dwa klawisze naciskają każdy przycisk Switcha, oraz przełączanie każdego sterowania.",
- "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "Które dwa przyciski pada naciskają każdy przycisk Switcha, oraz przełączanie każdego sterowania."
+ "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle.": "Które dwa przyciski pada naciskają każdy przycisk Switcha, oraz przełączanie każdego sterowania.",
+ "Cheats can change your progress. Use a backup save. Turning cheats on turns off autosave; you can turn it back on in the Debug tab.": "Kody mogą zmienić twój postęp. Użyj kopii zapasowej zapisu. Włączenie kodów wyłącza autozapis; możesz go ponownie włączyć w karcie Debugowanie."
 }

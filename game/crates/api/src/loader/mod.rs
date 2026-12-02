@@ -131,6 +131,9 @@ pub struct LoaderConfig {
     /// The builder channel's `request_trust` (the player accepts in a window the builder owns), when the game has one:
     /// `(id, key, value)`, `true` when it was asked. `None` in this build (the modtool's game side fills it).
     pub trust_request: Option<fn(&str, &str, &str) -> bool>,
+    /// Built-in mods the player turned off before they were mods (an older build's option, `discord_status=0`): off
+    /// until the Mods tab says otherwise.
+    pub systems_off: Vec<String>,
 }
 
 impl LoaderConfig {
@@ -1664,6 +1667,9 @@ impl Loader {
             let listed = self.list.entry(&row.id).map(|e| e.enabled);
             if let Some(on) = listed.filter(|_| !row.required) {
                 row.enabled = on;
+            } else if listed.is_none() && self.cfg.systems_off.iter().any(|id| *id == row.id.as_str()) {
+                // (an opt-out from before the mod existed: kept, never published again unasked)
+                row.enabled = false;
             }
             if row.required {
                 row.enabled = true;

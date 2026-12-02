@@ -103,8 +103,8 @@ export interface SettingsHostBinding {
   readonly keys: readonly [string, string];
   readonly toggle: string | null;
   readonly isDefault: boolean;
-  /** The gamepad's inputs it can take. */
-  readonly inputs: readonly { readonly code: number; readonly name: string }[];
+  /** The gamepad's inputs it can take: None first (its code null: the slot left unbound), then each input. */
+  readonly inputs: readonly { readonly code: number | null; readonly name: string }[];
 }
 """
 

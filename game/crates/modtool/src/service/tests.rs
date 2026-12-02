@@ -832,6 +832,48 @@ fn adding_over_a_mod_asks_first_and_a_new_one_loses_the_old_grants() {
 }
 
 #[test]
+fn a_removed_mods_grants_go_with_it_and_a_new_one_of_its_id_asks_again() {
+    let w = World::new("remove-grants");
+    let dir = w.b.profile_dir.clone().unwrap();
+    let src = Scratch::new("remove-grants-src");
+    let one = mod_files("me/held", "0.1.0", "first");
+    let f1 = src.write("one.lsmod", lsmod(&borrowed(&one)));
+    let add = |f: &std::path::Path| {
+        w.op(Caller::Cli, Op::AddFile(PathArgs { path: f.to_string_lossy().into_owned(), ..PathArgs::default() }))
+    };
+    let grant = || {
+        let mut t = crate::profile::Trust::read(&dir).unwrap();
+        t.set("me/held", "granted", r#"["memory.write"]"#).unwrap();
+        t.write().unwrap();
+    };
+    add(&f1).unwrap();
+    grant();
+    w.cli(Op::Remove(RemoveArgs { id: "me/held".into(), all_profiles: false, keep_files: false }));
+    assert!(crate::profile::Trust::read(&dir).unwrap().granted("me/held").is_empty(), "removed: its grants go");
+    // (a grant left in the trust file with no entry, as a remove before this fix left it: a new add asks again)
+    grant();
+    let other = mod_files("me/held", "9.0.0", "someone else's");
+    add(&src.write("other.lsmod", lsmod(&borrowed(&other)))).unwrap();
+    assert!(crate::profile::Trust::read(&dir).unwrap().granted("me/held").is_empty(), "a new mod of that id");
+}
+
+#[test]
+fn remove_never_resolves_a_network_or_device_path() {
+    assert!(super::local_path(std::path::Path::new("/home/p/mods/x")));
+    assert!(!super::local_path(std::path::Path::new("//host/share/mods/x")));
+    #[cfg(windows)]
+    for bad in [r"\\host\share\x", r"\\?\UNC\host\x", r"\\.\pipe\x"] {
+        assert!(!super::local_path(std::path::Path::new(bad)), "{bad}");
+    }
+    let w = World::new("remove-unc");
+    let e = w.op(
+        Caller::Cli,
+        Op::Remove(RemoveArgs { id: "//host/share/mods/x".into(), all_profiles: false, keep_files: false }),
+    );
+    assert_eq!(e.unwrap_err().code, "refused");
+}
+
+#[test]
 fn a_zip_is_added_or_imported_through_the_archive_readers_rules() {
     let w = World::new("zips");
     let dir = w.b.profile_dir.clone().unwrap();

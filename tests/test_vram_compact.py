@@ -51,7 +51,7 @@ def check_source():
           # it does not stop at the first texture past the excess, which kept it from the dead targets, the youngest)
           "const bool by_hold = evict_to != 0 && !sweep;",
           "if (shifted || drawn_over(tex)) hold_dead += tex->bytes + tex->pad;",
-          "if ((!sweep && !by_hold && (pending_bytes >= total_bytes || total_bytes - pending_bytes <= budget / 8 * 7)) ||",
+          "if (!sweep && !by_hold && (pending_bytes >= total_bytes || total_bytes - pending_bytes <= budget / 8 * 7))\n            break;",
           "const uint64_t to = vram_compact::hold_target(frame_no - last, need_unused, rule_to, hold_to, evict_to);",
           # (and what the other rules ask on their own is kept from before the hold's lines, the 97% rule's with it, for the
           # pass's third tier: a texture unused for the eviction's own time goes for that part)
@@ -78,7 +78,7 @@ def check_source():
           "t != present_source", "image_compact_ignore(i);", "gone_note(t->id);"])
     need("vk_vma.cpp: create_image()", block(vma, "bool create_image(const VkImageCreateInfo& ci"),
          ["textures && textures_pool() ? textures_pool_for(ci)"])
-    need("vk_vma.cpp: image_compact_begin()", block(vma, "bool image_compact_begin("), ["di.pool = texture_pool;"])
+    need("vk_vma.cpp: image_compact_begin()", block(vma, "bool image_compact_begin("), ["VmaPool target_pool = texture_pool;", "di.pool = target_pool;"])
 
 
 def main():

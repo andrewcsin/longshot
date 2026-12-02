@@ -253,9 +253,13 @@ def harness():
     for name, text in (("vk_draw.cpp", draw), ("vk_shader.cpp", shader)):
         if '#include "flat_map.h"' not in text:
             raise SystemExit(f"{name} does not include flat_map.h")
-    for decl in ("TLS_OBJECT(handle_hits, FlatMap<", "static thread_local FlatMap<uint64_t, PipeEntry*> mine;"):
-        if decl not in draw:
-            raise SystemExit(f"vk_draw.cpp: {decl} is gone")
+    # (the thread's pipelines by key: pipe_fast.h's state, made for PipeEntry in vk_draw.cpp)
+    pipe = (VK / "pipe_fast.h").read_text(encoding="utf-8")
+    for name, text, decl in (("vk_draw.cpp", draw, "TLS_OBJECT(handle_hits, FlatMap<"),
+                             ("vk_draw.cpp", draw, "TLS_OBJECT(pipe_fast_tls, pipe_fast::StateT<PipeEntry>)"),
+                             ("pipe_fast.h", pipe, "FlatMap<uint64_t, PipeEntryT*> mine;")):
+        if decl not in text:
+            raise SystemExit(f"{name}: {decl} is gone")
     if "thread_local FlatMap<uint64_t, Pick> picks;" not in shader:
         raise SystemExit("vk_shader.cpp: picks is no longer a FlatMap")
     if "r.c1_at.reset();" not in draw or "r.c1_at.clear();" in draw:

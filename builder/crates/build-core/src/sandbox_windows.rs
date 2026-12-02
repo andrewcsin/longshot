@@ -322,9 +322,10 @@ mod os {
     use std::io::{Read, Write};
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+    use windows_sys::Wdk::Storage::FileSystem::{FILE_PIPE_PEEK_BUFFER, FSCTL_PIPE_PEEK, NtFsControlFile};
     use windows_sys::Win32::Foundation::{
         ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HANDLE,
-        HANDLE_FLAG_INHERIT, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation,
+        HANDLE_FLAG_INHERIT, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, STATUS_BUFFER_OVERFLOW, SetHandleInformation,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo,
@@ -343,6 +344,7 @@ mod os {
         GetVolumeInformationW, GetVolumePathNameW, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
         SECURITY_SQOS_PRESENT,
     };
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_MESSAGE,
         PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_WAIT, PeekNamedPipe, SetNamedPipeHandleState,
@@ -953,11 +955,34 @@ mod os {
             if ok == 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            if whole > 0 || left > 0 {
+            if whole > 0 || left > 0 || empty_message(pipe) {
                 return pipe.read(buf);
             }
             std::thread::sleep(std::time::Duration::from_millis(4));
         }
+    }
+
+    /// Whether a message waits at `pipe` that PeekNamedPipe shows no bytes of: one of no bytes, read as the end. (The
+    /// game's frames have a header each, but what it writes is not trusted.)
+    fn empty_message(pipe: &std::fs::File) -> bool {
+        // SAFETY: plain counts, zero a valid state of each.
+        let (mut peek, mut io): (FILE_PIPE_PEEK_BUFFER, IO_STATUS_BLOCK) = unsafe { std::mem::zeroed() };
+        // SAFETY: the pipe's end, open, its calls synchronous; the buffer and the status block live across the call.
+        let status = unsafe {
+            NtFsControlFile(
+                pipe.as_raw_handle() as HANDLE,
+                std::ptr::null_mut(),
+                None,
+                std::ptr::null(),
+                &mut io,
+                FSCTL_PIPE_PEEK,
+                std::ptr::null(),
+                0,
+                (&raw mut peek).cast(),
+                size_of::<FILE_PIPE_PEEK_BUFFER>() as u32,
+            )
+        };
+        (status >= 0 || status == STATUS_BUFFER_OVERFLOW) && peek.NumberOfMessages > 0
     }
 
     #[cfg(test)]

@@ -2116,9 +2116,9 @@ static int folder_private(const char *path) {
     if (!slash) snprintf(dir, sizeof dir, ".");
     else if (slash == dir) dir[1] = 0;   /* ("/x.sock": the root) */
     else *slash = 0;
-    struct stat st;
-    if (stat(dir, &st) || !S_ISDIR(st.st_mode))
-        return ctl_log("control: %s: the socket's folder %s is not there", path, dir), 0;
+    struct stat st;   /* (lstat: a link is not a folder of this user's, whoever made it can point it elsewhere) */
+    if (lstat(dir, &st) || !S_ISDIR(st.st_mode))
+        return ctl_log("control: %s: the socket's folder %s is not there, or is a link", path, dir), 0;
     if (st.st_uid != getuid() || (st.st_mode & (S_IWGRP | S_IWOTH)))
         return ctl_log("control: %s: the socket's folder %s must be this user's and writable by no one else (mode %03o): "
                        "use a folder of your own, as longshot_ctl.py launch makes (0700, in $XDG_RUNTIME_DIR)",

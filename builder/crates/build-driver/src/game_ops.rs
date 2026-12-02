@@ -11,7 +11,7 @@
 //!   `/proc/<pid>/fd/<n>`, which a late viewer could resolve to whatever the builder opened since): the roots' parent
 //!   is the game folder, which the game cannot write, so it cannot rename `logs/` or `bug-reports/`; a folder in them it
 //!   swaps after that last check is its own to show (Windows: a folder's name holds no '.', so a swapped-in file is one
-//!   no program is bound to). One a second (`busy` sooner); a refusal is `refused` and does not count.
+//!   no program is bound to). One a second (`busy` sooner), a refused path or link counting too (`refused`).
 //! - `trust` `{"id": "<mod>", "key": "accepted" | "granted", "value": "<text>"}`: a change of the profile's
 //!   `trust.json` kept only when it narrows what the file holds, a grant taken back (`api::loader::trust::record`,
 //!   the game's own rule), written in place under the profile's edit lock. Code accepted and an unsafe grant added are
@@ -335,7 +335,6 @@ impl GameOps {
             if !path_allowed(&real, meta.is_dir(), &open_roots(game)) || !(meta.is_dir() || meta.is_file()) {
                 return refused("only the game's logs and bug reports are opened");
             }
-            self.mark();
             folder = meta.is_dir();
             if meta.is_dir() {
                 // (Windows: a folder's own name has no '.', so one swapped for a .lnk or .url after the check is a
@@ -971,14 +970,18 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn open_refuses_what_the_rule_does_not_allow_and_counts_no_refusal() {
+    fn open_refuses_what_the_rule_does_not_allow_and_counts_each_try() {
         let d = std::env::temp_dir().join(format!("longshot-game-ops-open-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("logs")).unwrap();
         std::fs::write(d.join("secret.txt"), "x").unwrap();
         std::os::unix::fs::symlink(d.join("secret.txt"), d.join("logs/link.txt")).unwrap();
         let b = GameOps::default();
-        let open = |what: &str| b.open(Some(&d), &json!({ "what": what })).map_err(|e| e.code);
+        // (each try a second after the last: a refusal counts toward the one a second)
+        let open = |what: &str| {
+            *b.opened_at.lock().unwrap() = None;
+            b.open(Some(&d), &json!({ "what": what })).map_err(|e| e.code)
+        };
         assert_eq!(open("https://example.org/").unwrap_err(), "refused");
         assert_eq!(open(d.join("secret.txt").to_str().unwrap()).unwrap_err(), "refused");
         assert_eq!(open(d.join("logs/link.txt").to_str().unwrap()).unwrap_err(), "refused", "a link out of logs/");
@@ -986,7 +989,10 @@ mod tests {
         assert_eq!(b.open(Some(&d), &json!({})).unwrap_err().code, "bad_args");
         assert_eq!(b.open(Some(&d), &json!({"what": "x", "and": 1})).unwrap_err().code, "bad_args");
         assert_eq!(b.open(None, &json!({"what": "https://x/"})).unwrap_err().code, "refused");
-        assert!(b.opened_at.lock().unwrap().is_none(), "no refusal counts");
+        *b.opened_at.lock().unwrap() = None;
+        assert_eq!(b.open(Some(&d), &json!({"what": "relative.txt"})).unwrap_err().code, "refused");
+        let again = b.open(Some(&d), &json!({"what": "relative.txt"})).unwrap_err().code;
+        assert_eq!(again, "busy", "a refusal counts: paths are not tried as fast as the game asks");
         // (a file under logs/: copied into the builder's own folder, the same bytes; the second within the second busy)
         std::fs::write(d.join("logs/longshot.txt"), "log text").unwrap();
         let copy =
@@ -994,7 +1000,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), "log text");
         assert!(!copy.starts_with(&d));
         b.mark();
-        assert_eq!(open(d.join("logs/longshot.txt").to_str().unwrap()).unwrap_err(), "busy");
+        let soon = b.open(Some(&d), &json!({ "what": d.join("logs/longshot.txt") })).map_err(|e| e.code);
+        assert_eq!(soon.unwrap_err(), "busy");
         drop(b);
         assert!(!copy.exists(), "the copies go with the run");
         let _ = std::fs::remove_dir_all(&d);

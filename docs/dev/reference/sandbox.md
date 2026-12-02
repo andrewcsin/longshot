@@ -286,7 +286,7 @@ the builder then trusts: each op holds what it is given to its own rule.
   opener (`xdg-open`, `ShellExecuteW`) is handed, so a link swapped in after the check is never opened; that folder keeps
   the last 4 copies and is removed when the run ends. A folder is walked again with no part a link (Windows: and its
   own name has no `.`), but the file manager opens it by its path later: a link swapped in that window can show the
-  game another folder, never run a program. One a second; a refusal does not count.
+  game another folder, never run a program. One a second, a refused try counting too.
 - **Mods' network and local IPC** (`longshot/net`, `longshot/ipc`, spec 9.4; [net-engine.md](net-engine.md)): the game
   asks for a channel of its own (`net_channel`), one at a time, and the builder runs mods' network engine on it
   (`builder/crates/net-broker`, `build_driver::net`), on a thread of its own: every grant, origin, address rule, pin and

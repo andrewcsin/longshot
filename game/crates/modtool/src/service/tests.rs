@@ -349,6 +349,36 @@ fn installs_from_git_and_from_files_are_checked_by_their_hash() {
 }
 
 #[test]
+fn a_repository_republished_since_it_was_fetched_is_fetched_again_and_the_install_goes_through() {
+    let w = World::new("republished");
+    let url = "https://cdn.example/hl.lsmod";
+    let index = "https://site.example/longshot-repo.json";
+    let old = mod_files("o/hl", "0.1.0", "old");
+    w.net.serve(url, lsmod(&borrowed(&old)));
+    w.serve_repo(index, 1, &json!([{"id": "o/hl", "releases": [release("0.1.0", &hash(&old), url)]}]));
+    w.add(index);
+    // (the repository republishes 0.1.0 with other content; this PC's listing is still the old one)
+    let new = mod_files("o/hl", "0.1.0", "new");
+    w.net.serve(url, lsmod(&borrowed(&new)));
+    w.serve_repo(index, 1, &json!([{"id": "o/hl", "releases": [release("0.1.0", &hash(&new), url)]}]));
+    let r = w.cli(Op::Install(Pick { id: "o/hl".into(), source: None, version: None, sha256: None, plan: false }));
+    assert_eq!(r["sha256"], hash(&new), "{r}");
+    assert_eq!(w.pin("o/hl"), Some(Pin::Source { version: "0.1.0".into(), hash: hash(&new) }));
+    // (the game names the hash it wants: no refetch for it, and still nothing installed on a mismatch)
+    let e = w.op(
+        Caller::Game,
+        Op::Install(Pick {
+            id: "o/hl".into(),
+            source: Some(index.into()),
+            version: Some("0.1.0".into()),
+            sha256: Some(hash(&old)),
+            plan: false,
+        }),
+    );
+    assert!(e.is_err());
+}
+
+#[test]
 fn update_and_remove() {
     let w = World::new("update");
     let (one, two) = (mod_files("a/hud", "1.0.0", ""), mod_files("a/hud", "1.1.0", ""));

@@ -107,7 +107,9 @@ def inside_filter(member, dest):
 
     # (where the member lands, the links already unpacked followed: what a relative link is resolved from)
     folder = os.path.realpath(os.path.join(dest, os.path.dirname(member.name)))
-    if not plain(member.name) or ".." in member.name.split("/") or not inside(folder):
+    # (and what is written there: through a link at its own place too. A link member replaces what is there)
+    place = folder if member.issym() else os.path.realpath(os.path.join(dest, member.name))
+    if not plain(member.name) or ".." in member.name.split("/") or not inside(folder) or not inside(place):
         raise tarfile.OutsideDestinationError(member, member.name)
     if member.issym() or member.islnk():
         target = os.path.join(folder if member.issym() else dest, member.linkname)

@@ -424,5 +424,38 @@ class Ships(unittest.TestCase):
         self.assertIn('root.join("third_party/renhdrum/renhdrum.so")', build)
 
 
+class OwnWorkspace(unittest.TestCase):
+    """A throwaway manifest inside another Cargo project (a launcher's data under its checkout's target/) is a workspace
+    of its own, so cargo doesn't take the outer project's workspace and refuse."""
+
+    def test_a_crate_inside_another_workspace_is_its_own(self):
+        import shutil
+        import subprocess
+        import tempfile
+        cargo = shutil.which("cargo")
+        if not cargo:
+            self.skipTest("no cargo")
+        with tempfile.TemporaryDirectory() as tmp:
+            outer = Path(tmp)
+            (outer / "Cargo.toml").write_text('[workspace]\nmembers = []\n', encoding="utf-8")
+            crate = outer / "target" / "work" / "renhdrum"
+            (crate / "src").mkdir(parents=True)
+            (crate / "src" / "lib.rs").write_text("", encoding="utf-8")
+            manifest = crate / "Cargo.toml"
+            manifest.write_text('[package]\nname = "throwaway"\nversion = "0.0.0"\nedition = "2021"\n', encoding="utf-8")
+
+            def metadata():
+                return subprocess.run([cargo, "metadata", "--no-deps", "--offline", "--format-version", "1",
+                                       "--manifest-path", str(manifest)], capture_output=True, text=True)
+
+            # (as the bug: cargo walks up to the outer workspace and refuses)
+            self.assertNotEqual(metadata().returncode, 0)
+            rh.own_workspace(str(manifest))
+            rh.own_workspace(str(manifest))  # (twice adds it once)
+            self.assertEqual(manifest.read_text(encoding="utf-8").count("[workspace]"), 1)
+            result = metadata()
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

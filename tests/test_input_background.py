@@ -46,7 +46,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CASES = ("foreground", "script-background", "script-background-switch", "headless", "noactivate", "live-background",
          "no-script-background", "exclusive-foreground", "exclusive-background", "pads-env", "pads-menu", "pads-off",
          "frame-hold", "live-frame", "reuse-frame", "wall", "zero", "empty", "hold-toggle", "hold-mouse", "hold-background", "walk-toggle",
-         "hold-taps", "menu-side-buttons", "deck-mouse", "deck-motion", "held-input", "sprint-toggle", "stick-directions")
+         "hold-taps", "menu-side-buttons", "deck-mouse", "deck-motion", "item-choice-motion", "held-input", "sprint-toggle",
+         "stick-directions")
 
 
 def main():
@@ -66,24 +67,28 @@ def main():
     if "key(" in behind or "mouse" in behind:
         raise SystemExit("behind another window the keyboard or mouse would reach the game")
     option = replay[replay.index("t.option = "):]
-    option = option[:option.index("};") + 2]
+    option = option[:option.index("\n    };") + 7]   # (the lambda's own end: a table inside it closes with "};" too)
     if "id == 4 ? opts.pad_background" not in option:
         raise SystemExit("the host cannot see the menu's row (option 4)")
     if '"Controller in background", &opts.pad_background' not in menu:
         raise SystemExit("the Insert menu has no row for it")
 
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
+    options = (ROOT / "game/options.h").read_text(encoding="utf-8")   # (the game's option ids: the cheats')
     constants = block(hid, "enum { B_A") + ";\n" + block(api, "enum { HOS_SW_A") + ";\n"
     constants += block(hid, "enum { B_SPRINT") + ";\n"   # (a script's SPRINT: Sprint's key)
-    constants += block(hid, "enum { SPRINT_BLOCKED") + ";\n"   # (why Sprint takes no press: host/oot_sprint.c's)
+    constants += block(hid, "enum { SPRINT_BLOCKED") + ";\n"   # (why Sprint takes no press: game/oot_sprint.c's)
     constants += block(api, "enum { HOS_PAD_SOUTH") + ";\n"   # (Sprint's gamepad input)
     constants += block(api, "enum { HOS_KEY_MOVE_UP") + ";\n"   # (the keys-only controls, and Sprint)
-    constants += block(api, "enum { HOS_OPT_CHEAT_HEARTS") + ";\n"
+    constants += block(options, "enum { HOS_OPT_CHEAT_HEARTS") + ";\n"
     constants += block(api, "enum { HOS_OPT_HOLD_TOGGLE") + ";\n"
     constants += block(api, "enum { HOS_OPT_SPRINT = ") + ";\n"   # (the Controls tab's Sprint row: the fixture's rx_option says on)
     constants += block(api, "enum { HOS_OPT_SPRINT_TOGGLE") + ";\n"   # (Sprint's Toggle: the fixture's rx_option says off)
+    constants += block(api, "enum { HOS_OPT_KEYBOARD") + ";\n"
+    constants += "static volatile long pad_count_now;\n"
     constants += block(api, "enum { HOS_BIND_PAD") + ";\n"   # (the live input's !bind)
     constants += block(api, "enum { HOS_OPT_WALK_MODE") + ";\n"   # (the Walk key's rows: read_input asks for them)
+    constants += block(api, "enum { HOS_OPT_STICK_RANGE") + ";\n"   # (the Stick range row: stick_witness says it)
     for name in ("STATE_SIZE", "NPAD_NO1", "ATTR_CONNECTED"):
         matches = re.findall(r"^#define " + name + r"\s+[^\n]+", hid, re.M)
         assert len(matches) == 1, name
@@ -97,7 +102,7 @@ def main():
     cheat_state += "static uint64_t hud_pad_mask(void);\n" + block(hid, "static int pad_sprint_down(")
     # (Sprint on for the input, as the row's layout publishes it: the fixture's rx_option says the row is on)
     cheat_state += "\nstatic volatile LONG sprint_on = 1, sprint_toggle_mode;\n"
-    # (npad_states hands Sprint's input to host/oot_sprint.c hos_sprint_input, which the game's buttons pass through:
+    # (npad_states hands Sprint's input to game/oot_sprint.c hos_sprint_input, which the game's buttons pass through:
     # tests/test_sprint.py runs it against a fake game; here a spy notes what it is handed)
     cheat_state += """
 static int spy_sprint_on, spy_sprint_down, spy_sprint_l3, spy_sprint_toggle, spy_sprint_reset, spy_sprint_blocked;
@@ -108,20 +113,20 @@ uint64_t hos_sprint_input(uint64_t buttons, int on, int down, int l3, int toggle
 }
 """
     cheat_spies = """
-volatile int hos_oot_live_action;
-int hos_oot_flight_shortcut_ready(void) { CHECK(!"unexpected cheat readiness query"); return 0; }
+volatile int game_live_action;
+int game_flight_shortcut_ready(void) { CHECK(!"unexpected cheat readiness query"); return 0; }
 void rx_option_set(int id, int value) { (void)id; (void)value; CHECK(!"unexpected cheat option change"); }
-void hos_oot_autoload_input(void) {}
+void game_autoload_input(void) {}
 void hos_gameplay_hud_toggle(void) { CHECK(!"unexpected HUD toggle with the shortcut unbound"); }
 """
-    # (the host's own stick, for the game's menus' mouse (host/oot_menu.c): none here; the player's input time it hides
+    # (the host's own stick, for the game's menus' mouse (game/oot_menu.c): none here; the player's input time it hides
     # the mouse by: not looked at. Its presses, hos_hid_tap and host_taps, are production's, below)
     host_spies = """
 static void host_stick_read(int32_t stick[4]) { (void)stick; }
 static void host_drag_read(int32_t stick[4]) { (void)stick; }
 static void player_used(void) { player_stamps++; }
 """
-    actual = "\n".join(("static HoldToggle toggles;", cheat_state, cheat_spies, host_spies, block(hid, "static int key("), block(hid, "static int kmap_down("),
+    actual = "\n".join(("static HoldToggle toggles;", cheat_state, cheat_spies, host_spies, block(hid, "static int keyboard_counts("), block(hid, "static int key("), block(hid, "static int kmap_down("),
         block(hid, "static int game_in_front("), hid[start:end],
         re.search(r"^static SRWLOCK tap_lock = SRWLOCK_INIT;\nstatic char tap_text\[256\];", hid, re.M).group(0),
         block(hid, "void hos_hid_tap("), block(hid, "static void host_taps(void) {"), block(hid, "static void stick_max("),
@@ -135,13 +140,16 @@ static void player_used(void) { player_stamps++; }
         block(hid, "static int walk_held("), block(hid, "enum { WALK_SPEED_DEFAULT") + ";",
         block(hid, "static int walk_percent("), block(hid, "static void move_keys_stick("),
         block(hid, "static int flight_jump_shortcut("), read,
+        # (HOS_STICK_LOG's line for each press of Action with the stick held: off here, npad_states calls it)
+        "#include <math.h>\nstatic volatile LONG pad_left_raw[2];", block(hid, "static void stick_witness("),
         block(hid, "static void npad_states(")))
     glue = (ROOT / "host/mkw_glue.c").read_text(encoding="utf-8")
     actual += "\n" + "\n".join(block(glue, "uint64_t " + name + "(")
                                   for name in ("hos_title_input", "hos_frame_step_buttons"))
     env = os.environ.copy()
     for name in list(env):
-        if name.startswith("HOS_INPUT_") or name in ("HOS_HEADLESS", "HOS_WINDOW_NOACTIVATE"):
+        # (HOS_MOUSE_* as well: read_input reads HOS_MOUSE_NATIVE itself, overriding the fixture's mouse_mode)
+        if name.startswith(("HOS_INPUT_", "HOS_MOUSE_")) or name in ("HOS_HEADLESS", "HOS_WINDOW_NOACTIVATE"):
             del env[name]
     flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
     def run(command, environment=None):
@@ -162,10 +170,11 @@ static void player_used(void) { player_stamps++; }
             raise SystemExit("missing C compiler (set CC or install gcc or clang)")
         run(cc + ["-std=c11", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
              "-D_CRT_SECURE_NO_WARNINGS",
-             "-I" + str(folder), str(ROOT / "tests/input_background_test.c"), "-o", str(exe)])
+             "-I" + str(folder), str(ROOT / "tests/input_background_test.c"), "-o", str(exe)]
+            + ([] if os.name == "nt" else ["-lm"]))   # (sqrt, the stick's length: libm is its own library on Linux)
         for case in ((a.case,) if a.case else CASES):
             case_env = dict(env)
-            if case not in ("live-background", "no-script-background", "live-frame", "reuse-frame", "hold-toggle", "hold-mouse", "hold-background", "walk-toggle", "hold-taps", "menu-side-buttons", "deck-mouse", "deck-motion", "held-input", "sprint-toggle", "stick-directions"):
+            if case not in ("live-background", "no-script-background", "live-frame", "reuse-frame", "hold-toggle", "hold-mouse", "hold-background", "walk-toggle", "hold-taps", "menu-side-buttons", "deck-mouse", "deck-motion", "item-choice-motion", "held-input", "sprint-toggle", "stick-directions"):
                 case_env["HOS_INPUT_SCRIPT"] = "0:A+LUP/200"
             if case in ("frame-hold", "live-frame", "reuse-frame"):
                 case_env["HOS_INPUT_FRAME_CLOCK"] = "1"

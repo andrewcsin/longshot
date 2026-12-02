@@ -2,6 +2,7 @@
 /* All APIs are mocks: no window, screen saver, security or power setting is accessed. */
 #include <stdint.h>
 static void hos_input_clear_toggles(void) {}
+static void hos_background_focus_changed(void) {}   /* (host/background_pause.c: Pause in background) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,8 +25,9 @@ enum {
     WM_TIMER = 0x113, WM_SYSCOMMAND = 0x112, WM_INPUT = 0xff, WM_LBUTTONDOWN = 0x201,
     WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104, WM_SYSCHAR = 0x106, WM_APP = 0x8000,
     WM_DPICHANGED = 0x2e0, WM_SETFOCUS = 7, WM_KILLFOCUS = 8, WM_CANCELMODE = 0x1f, WM_SETCURSOR = 0x20,
-    WM_MOVE = 3, WM_SIZE = 5, WM_PAINT = 0xf, WM_ERASEBKGND = 0x14, WM_CLOSE = 0x10,
-    VK_ESCAPE = 0x1b, VK_F10 = 0x79, VK_F11 = 0x7a, VK_RETURN = 0xd, HTCLIENT = 1,
+    WM_MOVE = 3, WM_SIZE = 5, WM_PAINT = 0xf, WM_ERASEBKGND = 0x14, WM_CLOSE = 0x10, WM_ACTIVATEAPP = 0x1c,
+    SIZE_RESTORED = 0, SIZE_MINIMIZED = 1, SIZE_MAXIMIZED = 2,
+    VK_ESCAPE = 0x1b, VK_F1 = 0x70, VK_F10 = 0x79, VK_F11 = 0x7a, VK_RETURN = 0xd, HTCLIENT = 1,
     VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12,
     SC_SCREENSAVE = 0xf140, SCF_ISSECURE = 1, SPI_GETSCREENSAVESECURE = 0x76,
     SC_CLOSE = 0xf060, SC_MONITORPOWER = 0xf170, SC_MAXIMIZE = 0xf030,
@@ -102,11 +104,14 @@ static void hos_relaunch_ask(void) { unexpected(); }         /* (host/hos_relaun
 static void hos_window_closed_exit(void) { unexpected(); }
 static void rx_close_asked(void) { unexpected(); }   /* (host/rx_backend.c: WM_CLOSE, not one of the checked messages) */
 void hos_vk_note_key_press(unsigned key) { (void)key; }   /* (host/rx_backend.c: the menu notes key presses; nothing here) */
+void hos_keyboard_note_dropped(void) {}   /* (nn_hid.c: Auto's once-a-run note; no policy here) */
 /* (the Insert menu's text fields, host/rx_backend.c MkwVkHost.take_text: none has the keyboard here, nothing is typed) */
 enum { WM_CHAR = 0x102, VK_BACK = 8, VK_END = 0x23, VK_HOME = 0x24, VK_LEFT = 0x25, VK_RIGHT = 0x27, VK_INSERT = 0x2d,
        VK_DELETE = 0x2e, HOS_TEXT_KEY = 0x40000000 };
 typedef unsigned char BYTE;
 static int hos_text_focus(void) { return 0; }
+/* (#1563: the focused-key paste branch asks the keyboard policy first; no field has focus here, but the call must link) */
+static int hos_keyboard_counts(int vk) { (void)vk; return 1; }
 static void hos_text_put(uint32_t c) { (void)c; unexpected(); }
 static void paste_clipboard(HWND w) { (void)w; unexpected(); }
 static BOOL IsDBCSLeadByte(BYTE c) { (void)c; unexpected(); return FALSE; }
@@ -133,7 +138,7 @@ static HWND GetCapture(void) { unexpected(); return NULL; }
 static BOOL ReleaseCapture(void) { unexpected(); return FALSE; }
 static void menu_press(HWND w, LPARAM lp, LONG bit) { (void)w; (void)lp; (void)bit; unexpected(); }
 static void menu_mouse(HWND w, int open, int opened_by_escape) { (void)w; (void)open; (void)opened_by_escape; unexpected(); }
-/* (the game's own menus take the mouse while one of them is shown (host/oot_menu.c); never here either) */
+/* (the game's own menus take the mouse while one of them is shown (game/oot_menu.c); never here either) */
 typedef int64_t LONG64;
 typedef struct { LONG x, y; } POINT;
 static int game_menu_open;
@@ -153,6 +158,19 @@ static int gm_cursor_shown(void) { return cursor_shown; }
 static void game_menu_press(LPARAM lp, LONG bit) { (void)lp; (void)bit; unexpected(); }
 static void menus_mouse(HWND w, int insert_open, int game_open) { (void)w; (void)insert_open; (void)game_open; unexpected(); }
 static void gm_cursor_off(HWND w) { CHECK("the cursor is turned off over the game's window", w == game); cursor_offs++; }
+
+/* (HOS_FULLSCREEN_FRAMED, host/fullscreen_style.h: unset here, so the window procedure's two uses of it answer nothing
+   and ask nothing of the window; tests/test_fullscreen_monitor_platform.py runs the rules) */
+#ifndef WM_NCCALCSIZE
+#define WM_NCCALCSIZE 0x0083
+#endif
+static int framed_fullscreen;
+static int hos_fullscreen_no_frame_area(int in_fullscreen, int framed, int minimized) {
+    (void)in_fullscreen; (void)framed; (void)minimized; unexpected(); return 0;
+}
+static int hos_fullscreen_refuses_command(int in_fullscreen, int framed, int minimized, unsigned long command) {
+    (void)in_fullscreen; (void)framed; (void)minimized; (void)command; unexpected(); return 0;
+}
 
 /* ACTUAL_WNDPROC */
 

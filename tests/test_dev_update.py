@@ -5,7 +5,7 @@ stopped and an interrupted build put the folder back; --rollback; the settings r
 pull requests onto the folder's commit, a pick that needs one left out refused and named, every one picked = the newest);
 the window's JSON list; --with (open pull requests' heads merged on top, with --pick too; one that conflicts refused and
 named; an update without it leaves them out); the window's search; the forge's API from the remote's URL; --logs (logs and
-crash records zipped, the minidumps and profiles left out); make_game.py's command for a
+crash records zipped, the minidumps and profiles left out); longshot-builder's command for a
 folder that keeps its game files and for one that doesn't; the build handed to a newer tree's own dev.py; a dirty worktree
 refused; a running game refused.
 
@@ -224,19 +224,35 @@ class Update(unittest.TestCase):
         self.assertEqual(self.read(EXE), "old game")
 
     def test_build_command(self):
+        """The tree's own longshot-builder (`dev.py packs run`): a `dev build` from dev.py's game into a folder it did not
+        build, and of one it did from the game and upscalers its record names (longshot_build.json, or an earlier
+        builder's name for it); the work folder and the log update's own"""
         tree = os.path.join(self.tmp, "tree")
-        env = mock.patch.object(build, "environment", lambda: ("py", {}))
-        files = mock.patch.object(build, "game_files", lambda c: ("R", "E"))
-        pre = mock.patch.object(build, "windows_prebuilt", lambda t: None)
-        with env, files, pre:
-            py, e, cmd = update.build_cmd(tree, self.game, "L")   # (no game files in the folder: dev.py's)
-            self.assertEqual(cmd[:9], ["py", "-I", "nx2/make_game.py", "--romfs", "R", "--exefs", "E", "--out", self.game])
-            self.assertEqual(e["LONGSHOT_KEEP_BUILD_FILES"], "1")
-            os.makedirs(os.path.join(self.game, "romfs"))
-            os.makedirs(os.path.join(self.game, ".longshot_exefs"))
-            py, e, cmd = update.build_cmd(tree, self.game, "L")   # (the folder's own)
-            self.assertEqual(cmd[:5], ["py", "-I", "nx2/make_game.py", "--update", self.game])
+        env = mock.patch.object(build, "environment", lambda: {})
+        game = mock.patch.object(build, "game_source", lambda c: "G.nup")
+        ups = mock.patch.object(build, "upscalers", lambda e: "none")
+        run = [sys.executable, "-I", os.path.join(tree, "scripts", "dev.py"), "packs", "run", "--tree", tree, "--"]
+        with env, game, ups:
+            e, cmd = update.build_cmd(tree, self.game, "L")   # (not longshot-builder's folder: dev.py's game)
+            self.assertEqual(cmd[:len(run) + 6], run + ["dev", "build", "--game", "G.nup", "--out", self.game])
+            rec = '{"format":1,"builder":"v1","game":{"nup":"/g/R.nup"},"upscalers":["fsr4"]}'
+            for old in ("longshot_builder.json", "longshot.json"):
+                with open(os.path.join(self.game, old), "w") as f:
+                    f.write(rec)
+                e, cmd = update.build_cmd(tree, self.game, "L")   # (an earlier builder's record, of an old name)
+                self.assertEqual(cmd[:len(run) + 8],
+                                 run + ["dev", "build", "--game", "/g/R.nup", "--out", self.game, "--upscaler", "fsr4"])
+                os.remove(os.path.join(self.game, old))
+            with open(os.path.join(self.game, "longshot_build.json"), "w") as f:
+                f.write('{"format":1,"builder":"v1","game":{"folder":{"romfs":"/d/romfs","exefs":"/d/exefs"}},"upscalers":[]}')
+            e, cmd = update.build_cmd(tree, self.game, "L")   # (the folder's own record, a dump's)
+            self.assertEqual(cmd[:len(run) + 8],
+                             run + ["dev", "build", "--game", "/d", "--out", self.game, "--upscaler", "none"])
+            self.assertNotIn("--language", cmd, "the folder's language kept")
         self.assertEqual(cmd[cmd.index("--work") + 1], update.part("work"))
+        self.assertEqual(cmd[cmd.index("--log") + 1], "L")
+        for note in (".longshot_installed.json", "longshot_build.json", "longshot_builder.json", "longshot.json"):
+            self.assertIn(note, update.BACKED_UP)   # (a rollback puts the install note back with the files)
 
     def test_newer_tree_builds_with_its_own_dev_py(self):
         tree = os.path.join(self.tmp, "tree")
@@ -325,6 +341,41 @@ class Update(unittest.TestCase):
             self.assertIn(want, names)
         self.assertFalse([n for n in names if "local-only" in n or "profile-" in n], names)
         self.assertIn("game folder built from", summary)
+
+    def test_logs_organized(self):
+        # (a folder longshot-builder organized, data/image.bin: the game writes its logs and crash records in diagnostics/,
+        # game/game_layout.c and host/mkw_glue.c)
+        for rel, text in (("data/image.bin", "image"), ("diagnostics/logs/longshot_log.txt", "line"),
+                          ("diagnostics/logs/longshot_frames.csv", "f"), ("diagnostics/logs/profile-1/all.txt", "big"),
+                          ("diagnostics/bug-reports/pending/crash-1.txt", "crash"),
+                          ("diagnostics/bug-reports/local-only/x.dmp", "private")):
+            os.makedirs(os.path.dirname(os.path.join(self.game, rel)), exist_ok=True)
+            self.write(rel, text)
+        z = update.gather_logs(self.game)
+        import zipfile
+        with zipfile.ZipFile(z) as zf:
+            names = [n.replace("\\", "/") for n in zf.namelist()]
+        for want in ("game/diagnostics/logs/longshot_log.txt", "game/diagnostics/logs/longshot_frames.csv",
+                     "game/diagnostics/bug-reports/pending/crash-1.txt"):
+            self.assertIn(want, names)
+        self.assertFalse([n for n in names if "local-only" in n or "profile-" in n or "image.bin" in n], names)
+
+    def test_logs_both_layouts(self):
+        # (a folder built flat, then organized by a later build: its old logs and crash records stay in logs/ and
+        # bug-reports/ beside the new ones in diagnostics/, and both are what --logs took before)
+        for rel, text in (("data/image.bin", "image"), ("logs/longshot_log.1.txt", "older"),
+                          ("bug-reports/pending/crash-old.txt", "old crash"), ("bug-reports/local-only/old.dmp", "private"),
+                          ("diagnostics/logs/longshot_log.txt", "line"), ("diagnostics/bug-reports/pending/crash-1.txt", "crash")):
+            os.makedirs(os.path.dirname(os.path.join(self.game, rel)), exist_ok=True)
+            self.write(rel, text)
+        z = update.gather_logs(self.game)
+        import zipfile
+        with zipfile.ZipFile(z) as zf:
+            names = [n.replace("\\", "/") for n in zf.namelist()]
+        for want in ("game/logs/longshot_log.1.txt", "game/bug-reports/pending/crash-old.txt",
+                     "game/diagnostics/logs/longshot_log.txt", "game/diagnostics/bug-reports/pending/crash-1.txt"):
+            self.assertIn(want, names)
+        self.assertFalse([n for n in names if "local-only" in n], names)
 
     def test_with_open_pull_requests(self):
         no_forge = mock.patch.object(update, "open_prs", lambda s: ([{"pr": 51, "title": "feat: fifty-one", "author": "a",

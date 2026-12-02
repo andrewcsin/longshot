@@ -9,7 +9,7 @@ the `busy` sent to a client over the limit).
 
 | Tool | What it is |
 |---|---|
-| [`host/control.c`](../../../host/control.c) | The bridge, in the game. Its hooks live in `host/nn_hid.c` (controller read), `gpu/vk/vk_replay.cpp` (shots), `gpu/vk/vk_menu.cpp` (settings), `host/hos_main.c` (start, map, teleport, age), `host/oot_state_tap.c` (game snapshots and flags), `host/hos_mem.c` (guest memory bounds), `host/nn_fs.c` (save folder), `host/hos_relaunch.c` (relaunch) and `host/rx_backend.c` (renderer) |
+| [`host/control.c`](../../../host/control.c) | The bridge, in the game. Its hooks live in `host/nn_hid.c` (controller read), `gpu/vk/vk_replay.cpp` (shots), `gpu/vk/vk_menu.cpp` (settings), `host/hos_main.c` (start), `game/oot_tools.c` (map, teleport, age), `game/oot_state_tap.c` (game snapshots and flags), `host/hos_mem.c` (guest memory bounds), `host/nn_fs.c` (save folder), `host/hos_relaunch.c` (relaunch) and `host/rx_backend.c` (renderer) |
 | [`scripts/longshot_ctl.py`](../../../scripts/longshot_ctl.py) | The command line: starts a game with the bridge on, sends commands, manages run folders |
 | [`scripts/longshot_bridge.py`](../../../scripts/longshot_bridge.py) | The client library the command line, the tours and the tests import: the connection, run folders and their supervisor. Standard library only |
 | [`scripts/memtour.py`](../../../scripts/memtour.py) | A memory tour built on the client (Linux): loads a save, teleports through areas and samples RAM, swap and the renderer's `vk: budget:` line |
@@ -249,7 +249,17 @@ written under another name and renamed, so the reply's path is complete.
 A `name` is the row's key in `longshot_options.ini` (`text_speed`) or its displayed name (`"Text speed"`), any case,
 with space or `-` read as `_`. The rows are those the menu shows on this PC with a value: no headings, no Debug tab
 tools. Each row is `{key, name, tab, value, min, max, step, restart, fixed, text}`; `restart` means it applies at the
-next start, `fixed` means there is nothing to choose on this PC.
+next start, `fixed` means there is nothing to choose on this PC. Frame generation's `restart` is true where the replay's
+queue's global priority follows it at the start: the Debug tab's Game queue priority row at Low (`game_queue_priority=1`;
+Off, the default, never), NVIDIA's driver on Windows, whose queue family lists the levels, with
+`RX_VK_QUEUE_PRIORITY` unset and frame generation not kept off by `RX_VK_FRAMEGEN=0`, in a window (never with
+`--headless`, where frame generation does not run), and with a restart slot left in the menu (`menu_restart.h` kMax; the
+log says `no room for one more row that takes a restart` when there is none). Turned on or off (Off or Auto against 2x
+and up) it then runs as it was until the next start, while Off to Auto or one multiplier to another applies at once. Not
+while NVIDIA Streamline makes DLSS FG's frames (a Windows game built with it, `vk_dlssg.h` `dlssg_active`): they follow
+the row as it is, so each change applies at once and the row asks for no restart for the queue (Fixed to Off takes none,
+as Streamline's own restart has it); the replay's queue keeps its level until the next start. `restart` stays true there:
+should Streamline give up during the run, the row holds again from the value it ran at (`vk_framegen.h` `framegen_hold`).
 
 `option_set` goes through the menu's own setter, as Left and Right do: clamped to the range, Quality preset turned to
 Custom where the menu would, a restart noted, saved to `longshot_options.ini`. Rows with their own step list (Upscaler,
@@ -341,8 +351,10 @@ mounted in place. Other programs reading the save folder can observe intermediat
   for a file the game is still writing), and exits with code 0. It never restarts and does not ask the game to save: a
   save the game has not started writing is lost. Watch the process exit separately.
 - `relaunch` replies, releases the socket and restarts the game with its original command and environment, as the
-  Insert menu's Restart now does. Linux: same process (`execve`). Windows: a new process that waits for the old one.
-  The new game serves the same `HOS_CONTROL`. If restarting fails, the game stays exited.
+  Insert menu's Restart now does. Linux: same process (`execve`). Windows: a new process that waits for the old one;
+  for a game `longshot-builder play` started, the game exits with status 75 and that builder starts it again
+  ([build](build.md#building-again-for-the-game)). The new game serves the same `HOS_CONTROL`. If restarting fails,
+  the game stays exited.
 
 ### Guest memory
 
@@ -422,18 +434,25 @@ top-level launcher; a folder with no `bin/` at all (a source build) runs its top
 | Option | Effect |
 |---|---|
 | `--exe FILE` | A development executable instead |
-| `--image FILE`, `--romfs DIR`, `--user DIR` | Passed to the game as its own arguments |
+| `--image FILE`, `--romfs DIR`, `--user DIR` | Passed to the game as its own arguments (`--user`: its recordings and the mouse's sensitivity, never its saves or settings, which are its profile's) |
 | `--cwd DIR` | Working and cache folder; needs `--image` |
-| `--data DIR` | `XDG_DATA_HOME` for the run, so it has its own saves |
+| `--data DIR` | `XDG_DATA_HOME` for the run, so it has its own user folder (Linux) |
+| `--options FILE` | The run's settings (`longshot_options.ini`'s lines), copied as its profile's `settings.ini` |
 | `--headless` | `HOS_HEADLESS=1` |
 | `--env NAME=VALUE` | Any extra switch (repeatable) |
-| `--save FOLDER [--slot NN]` | Copies a save folder (or one slot, `03` or `slot_03`) into the run's data before start. The source is only read; a destination that already has saves is refused. On Windows, use with `--profile test` or `--user` |
-| `--repo-save NAME [--repo DIR]` | Copies `assets/saves/NAME/slot_00` from the repository ([assets/saves](../../../assets/saves/README.md)) as slot 00; the game creates `account.sav` and `option.sav` itself |
+| `--save FOLDER [--slot NN]` | Copies a save folder (or one slot, `03` or `slot_03`) into the run's profile before start. The source is only read; a destination that already has saves is refused |
+| `--repo-save NAME [--repo DIR]` | Copies `assets/saves/NAME/slot_00` from the repository ([assets/saves](../../../assets/saves/README.md)) into the run's profile as slot 00; the game creates `account.sav` and `option.sav` itself |
 | `--profile test` | `HOS_HEADLESS=1`, `HOS_AUDIO=0`, `--user <run>/user`, and `HOS_ENV_FILE` pointing to an empty file so `longshot_env.txt` is not read. Overrides conflicting `--env`; refuses `--data` and `--user`. Inputs sent through the run default to `exclusive` |
 | `--ready bridge\|present\|play` | Wait for a `status` reply (default), a first present, or `play` with `stalled`, `game.event` and `game.loading` false. `play` does not press through the title for you |
 | `--timeout SECS` | Readiness timeout (default 600). On failure the game is stopped and the run marked failed |
 | `--run DIR`, `--root DIR` | A new or empty run folder, or the parent for a unique one (default `runs/control` in the [development folder](build.md#where-dev-data-lives)) |
 | `--wrapper JSON` | An argv prefix around the lifetime supervisor (for admission, such as a job queue). It must run the rest of the argv unchanged and wait for it |
+
+Every run plays a [profile](profiles.md), the one place the game takes its settings, saves and start slot from: the
+run folder's own `profile/` (`longshot_bridge.make_profile`: a `profile.json`, `settings.ini` from `--options`, and
+`saves/` with the save copied in), given to the game as `LONGSHOT_PROFILE`. A `--env LONGSHOT_PROFILE=<folder>` (a
+whole path) plays that one instead; a save copied into it needs its saves empty, and `--options` never writes over its
+`settings.ini`. The run's manifest names it (`game_profile`).
 
 On Linux the socket lives in a short private folder (`hctl-*` under `$XDG_RUNTIME_DIR`, else the temporary folder, or
 `/tmp` when that path is over 48 bytes); on Windows the pipe is named

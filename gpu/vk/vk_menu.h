@@ -1,9 +1,12 @@
 // The Insert menu (vk_menu.cpp): options that apply while the game runs, kept in longshot_options.ini in the user folder
 // (vk_paths.h options_path, host/options_path.c).
 #pragma once
+#include <atomic>
 #include "auto_settings.h"
 
 #include "vk_internal.h"
+
+struct GameMenuRow;   // (game/game.h)
 
 namespace mkwvk {
 
@@ -15,7 +18,10 @@ struct Options {
                           // frame interpolation, vk_fsr3fi.cpp asked). At 0, FSR 3.1 makes what DLSS-G does not (Frame
                           // generation's Auto); where DLSS-G cannot run, 0 is FSR 3.1 FG and the row has it and Built-in FG.
                           // An options file's 0 from before was Auto, DLSS FG where it runs: the same default
-    int pace = 0;         // frames shown on an even line (vk_framegen.cpp)
+    int dlss_fg_through = 0;   // (longshot) who runs DLSS FG's frames (the DLSS FG through row, menu/framegen.cpp): 0 NVIDIA
+                          // Streamline where its files are there and it starts, 1 NVIDIA's NGX. Streamline starts before Vulkan
+                          // from the line as saved, so a change applies after a restart; RX_VK_DLSSG=0 over it
+    int pace = 0;        // frames shown on an even line (vk_framegen.cpp)
     int vsync = 0;        // (longshot) V-Sync, the swapchain's present mode (vk_main.cpp create_swapchain, made again at once): 0 Auto
                           // (mailbox where the driver has it), 1 On (FIFO), 2 Off (immediate). RX_VK_FIFO / RX_VK_IMMEDIATE over it
     int threaded_rendering = 0;   // (longshot) Threaded rendering (threaded_rendering.h): 0 Auto (by the CPU's cores: both threads
@@ -30,9 +36,9 @@ struct Options {
     int hdr_contrast = 100;   // HDR contrast in percent around mid grey, as RenoDX grades it; 100 none (vk_framegen.cpp framegen_hdr)
     int hdr_tonemap = 0;  // (longshot) the scene's tone mapper with Native HDR: 0 the game's (Vanilla), 1 PsychoV35, as RenoDX's zelda-oot-oz
                           // (ir_opt/scene_tonemap_pass.h; vk_shader.cpp scene_tonemap_for)
-    int fps_cap = 0;      // (longshot) Frame rate cap: 0 60 (the console's), 90, 120, 144, 165, 240, 6 Uncapped (host/nn_vi.c: frame_rate_cap= at the start, then HOS_OPT_FPS_CAP in play)
+    int fps_cap = 0;      // Game frame rate cap: -2 45, -1 30, 0 60, 1–5 90–240, 6 Uncapped (host/nn_vi.c)
     int resolution = 0;   // the 3D's (Render resolution): 0 Auto (the game's dynamic resolution), else a share of the output,
-                          // 1..6 = 100%, 75%, 67%, 50%, 58%, 33% (upscaler_rows.h; nx2/oot_patches.py)
+                          // 1..6 = 100%, 75%, 67%, 50%, 58%, 33% (upscaler_rows.h; the hook sites dynres.*, render.fixedScale*)
     int output_res = 0;   // the game's whole frame, docked: 0 its 2048x1152, then the sizes the screen offers (vk_menu.cpp outputs,
                           // display_modes.h), then the player's own (custom_output); saved as the size (output_res=3840x2160) and read
                           // once, at the start (host/nn_applet.c)
@@ -52,11 +58,28 @@ struct Options {
     int dlss_pre_bloom = 0;   // (longshot) DLAA before the bloom: 0 off (DLAA after the game's bloom and tone map), 1 on
                               // (vk_temporal.cpp pre_bloom_wanted; DLAA only). Saved as dlss_pre_bloom; RX_VK_DLSS_PRE_BLOOM over it
     int sharpness = 0;    // 0 to 100
+    // (longshot) DLSS 5, NVIDIA's neural rendering after the upscaler (gpu/vk/menu/dlss5.cpp: its rows, shown only with NVIDIA's
+    // nvngx_dlssnr.dll found; vk_dlss.cpp dlss_nr_chain). Its values at first are the Default preset's (menu/dlss5.h);
+    // a row that shows 0 to 2 holds hundredths
+    int dlss5 = 0;                     // Off, On (RX_VK_DLSS_NR over it)
+    int dlss5_resolution = 65;         // the model's working size: 25 to 100 % of the picture, in fives
+    int dlss5_detail = 164;            // how far the picture moves to the model's, 0 to 200
+    int dlss5_colour = 126;            // how much of the model's colour comes too, 0 to 200
+    int dlss5_style = 2;               // 0 Standard, 1 Natural, 2 Cinematic
+    int dlss5_strengths = 2;           // 0 as in OptiScaler, 1 the model's defaults, 2 applied (the four below reach it)
+    int dlss5_intensity = 162;         // the model's own strength, 0 to 200
+    int dlss5_local_structure = 122;   // 0 to 200
+    int dlss5_local_tone = 114;        // 0 to 200
+    int dlss5_skin = 74;               // -100 follows the local structure, else 0 to 200
+    int dlss5_auto_mask = 1;           // the model's automatic skin mask: Off, On
+    int dlss5_highlight = 17;          // the most the model may brighten or darken a pixel: 10 to 80 tenths (1.7x)
+    int dlss5_model = 0;               // the file that runs it on an RTX 50 with both (dlss_nr_model.h): 0 Auto (NVIDIA's),
+                                       // 1 NVIDIA's, 2 the community FP16 one; after a restart (RX_VK_DLSS_NR_MODEL over it)
     int anisotropy = 4;   // (longshot) Anisotropic filtering: 0 the game's own (1x or 2x), 1 2x, 2 4x, 3 8x, 4 16x (the
                           // device's limit at most; gpu/vk/vk_draw.cpp aniso_override, RX_VK_ANISO over it)
     int grass_distance = 0;   // short blades: 0 the game's, 1 2x, 2 3x, 3 4x (RX_VK_GRASS_DISTANCE over it)
     int shadow_res = 0;   // (longshot) Shadow resolution, the sun's cascades: 0 Auto (the size for the card's memory,
-                          // menu_shadow_res), 1 the game's (1600), 2 2200, 3 3072 (host/oot_shadow.c: HOS_OPT_SHADOW_RES, 56).
+                          // menu_shadow_res), 1 the game's (1600), 2 2200, 3 3072 (game/oot_shadow.c: HOS_OPT_SHADOW_RES, 56).
                           // The Quality presets set it back to Auto (apply_preset)
     int realtime = 1;     // game time follows the clock (host/nn_vi.c); 0: per frame (slower frames, slower game)
     int handheld = 0;     // the game's handheld profile: ~4 fps, softer; read once, at the start (host/nn_applet.c)
@@ -69,9 +92,6 @@ struct Options {
     int hud_health_x = 0, hud_health_y = 0, hud_health_scale = 100;
     int hud_buttons_x = 0, hud_buttons_y = 0, hud_buttons_scale = 100;
     int hud_minimap_x = 0, hud_minimap_y = 0, hud_minimap_scale = 100;
-    int wide_menus = 1;   // ultrawide: the pause, item and map menus 0 at full width (stretched), 1 in the middle 16:9 with the sides
-                          // blurred, 2 with black bars (nx2/oot_wide.py, vk_framegen.cpp), 3 Extended: at their
-                          // 16:9 size with their side panes at the screen's edges (host/hos_wide_ui.c)
     int show_fps = 0;     // (longshot) the FPS counter: 0 Off, 1 FPS, 2 Frame time, 3 Graph, 4 Breakdown (fps_stats.h; saved as fps_counter=, an old On is 1)
     int fps_corner = 0;   // (longshot) its corner: 0 top right, 1 top left, 2 bottom right, 3 bottom left
     int fps_size = 0;     // (longshot) its size: 0 Auto (the window's height and Menu size), 1 Small, 2 Medium, 3 Large (fixed)
@@ -88,7 +108,7 @@ struct Options {
     int pad_background = 0;   // the controllers count while another window has the focus (host/nn_hid.c; HOS_INPUT_BACKGROUND)
     int mouse_native = 0; // the mouse turns the camera's own angles (host/mouse_native.c); 0: as the right stick; 2: off (never captured)
     int disable_camera_centering = 0; // 0: stock movement-follow turning; 1: keep the player's horizontal direction
-    int sprint = 0; // 1: Sprint's key and button run (host/oot_sprint.c, HOS_OPT_SPRINT), and turning it on gave them
+    int sprint = 0; // 1: Sprint's key and button run (game/oot_sprint.c, HOS_OPT_SPRINT), and turning it on gave them
                     // Shift and the left stick's press (vk_menu.cpp apply_sprint_layout); 0, the default: they do nothing
     int sprint_toggle = 1; // the Controls page's Toggle for Sprint (toggle_sprint=, HOS_OPT_SPRINT_TOGGLE): 1, the default, a
                            // press turns it on and the next or Link's state off; 0: Sprint while its key or button is held
@@ -99,20 +119,18 @@ struct Options {
                           // runs again (host/nn_hid.c walk_held: HOS_OPT_WALK_MODE, 49)
     int walk_speed = 45;  // (longshot) how far the movement keys tilt the left stick while Link walks, percent, 15 to 90
                           // (host/nn_hid.c: HOS_OPT_WALK_SPEED, 50)
-    int text_speed = 0;   // how fast dialogue prints: 0 the game's, 1 2x, 2 4x, 3 instant (host/nn_vi.c, nx2/oot_patches.py; HOS_TEXT_SPEED)
     int transition_autosave = 1;
-    int damage_taken = 1; // 0 Half, 1 Normal, 2 Double, 3 Quadruple (host/oot_damage.c)
+    int damage_taken = 1; // 0 Half, 1 Normal, 2 Double, 3 Quadruple (game/oot_damage.c)
     int input_replay_sync = 1;   // Drift correction (menu/input_recording.cpp): 0 Off, 1 every update, 2 every second, 3 every 5 s
-    int fov = 100;        // vertical gameplay field of view, 50..150% of the game's current angle (host/oot_fov.c)
-    int text_size = 0;    // dialogue and signs' text size: 0 the game's, 1 110%, 2 125%, 3 150%, 4 175% (host/oot_text_size.c,
-                          // nx2/oot_patches.py; HOS_TEXT_SIZE)
-    int camera_speed = 100;   // (longshot) the right stick's camera turn in percent of the game's, 50 to 400 (host/nn_vi.c, nx2/oot_patches.py: HOS_OPT_CAMERA_SPEED, 48)
+    int camera_speed = 100;   // (longshot) the right stick's camera turn in percent of the game's, 50 to 400 (host/nn_vi.c, the hook sites camera.*Speed*: HOS_OPT_CAMERA_SPEED, 48)
     int invert_cam_x = 0; // right-stick camera horizontal inversion: 0 normal, 1 inverted
     int invert_cam_y = 0; // right-stick camera vertical inversion: 0 normal, 1 inverted
     int rumble = 100;     // Vibration strength: percent of what the game asks for, 25 to 200 (host/pad_sdl.c; rumble_strength=)
     int vibration = 0;    // (longshot) Vibration: 0 Auto, 1 Basic (the motors), 2 Off (host/vibration.h)
     int ds_hd_haptics = 1;   // (longshot) DualSense HD Haptics: its speaker and triggers too, 1 on (HOS_OPT_DS_HD_HAPTICS)
     int stick_dead_zone = 0;  // circular stick cutoff: 0 XInput's 7849 (~24%), 1..5 5% to 30% (host/nn_hid.c)
+    int stick_range = 100;    // a pad's stick counts as fully tilted at this percent of its own range, 70 to 100 (100: as the
+                              // pad reports it; host/nn_hid.c hos_stick_range: HOS_OPT_STICK_RANGE, 77)
     int hold_toggle = 0;  // enabled Switch buttons (1 << HOS_SW_*); persisted as toggle_<button>, not one mask entry
     int pad_layout = 0;   // 0 Nintendo (default), 1 Xbox / PC, 2 Swap Face Buttons, 3 Switch 2 Pro (every button the pad's own), 4 Custom
     int pad_menu = 1;     // the controller's button that opens and closes the Insert menu: 0 none, 1 Home, 2 GL, 3 GR (the back buttons)
@@ -134,6 +152,10 @@ struct Options {
     int robust = 0;       // bounds-checked buffer access: 0 Auto (on), 1 Off, 2 On (gpu/vk/vk_main.cpp; RX_VK_ROBUST)
     int present_queue = 0;   // (longshot) Present queue (Debug tab): 0 Off, 1 On, the presents on a compute family's queue of
                              // their own (gpu/vk/vk_main.cpp create_device; RX_VK_PRESENT_QUEUE over it). Read once, at the start
+    int game_queue_priority = 0;   // (longshot) Game queue priority (Debug tab): 0 Off, none asked; 1 Low, the replay's queue at
+                                   // global priority low with NVIDIA's driver on Windows and a fixed frame generation multiplier
+                                   // at the start (device_policy.h replay_queue_priority; RX_VK_QUEUE_PRIORITY over it). Read
+                                   // once, at the start (vk_main.cpp create_device)
     int descriptor_reuse = 1;  // (on by default since options_version 4) a draw keeps its descriptors through other slots' registrations (gpu/vk/vk_draw.cpp; RX_VK_DESC_REUSE)
     int sampler_cache = 0;     // sampler ids answer their parameters without the registrations' lock (gpu/vk/vk_draw.cpp; RX_VK_SAMPLER_CACHE)
     int astc_rgba8 = 0;   // (longshot) big ASTC textures kept as decoded RGBA8, not re-encoded to BC3 (gpu/vk/vk_texture.cpp bc_ready;
@@ -150,20 +172,29 @@ struct Options {
                           // 0: none, and Custom goes by Auto (this PC)'s tier (menu_memory_tier). No preset or row sets the
                           // VRAM budgets: one rule by the card (texture_budget.h, mirror_budget.h)
     int audio_output = 0; // (longshot) the speakers the game mixes for: 0 Auto (the default output's), 1 Stereo, 2 5.1, 3 Mono; layout read at the start (host/nn_audio.c; HOS_AUDIO_CHANNELS)
-    int discord = 1;   // (longshot) the Discord status (host/discord_rpc.c): 1 on, shown while a Discord client runs on this PC
     int debug_tools = 0;   // (longshot) the Debug tab's tools (flight, free camera, teleport, inventory): 0 off; HOS_OOT_CHEATS=1 also turns them on
     int volume = 100;     // (longshot) the game's sound in percent, 0 to 100 (host/nn_audio.c: HOS_OPT_VOLUME, 27)
     int mute_background = 0;   // (longshot) no sound while another window has the focus (host/nn_audio.c: HOS_OPT_MUTE_BACKGROUND, 28)
-    int skip_opening = 0;   // (longshot) skip the new-game opening (host/hos_main.c hos_oot_opening: HOS_OPT_SKIP_OPENING, 52). Off
-    int game_lang = 0;    // the game's language (vk_menu_i18n.h game_lang_code): language.txt's, not kept in the options file
-    int menu_lang = 0;    // this menu's language: 0 Auto (the game's own, language.txt), else menu_i18n::kLangs[menu_lang - 1]
+    int pause_background = 0;  // (longshot) the game held while another window has the focus or it is minimised; mute_background
+                               // on and pad_background off while it is on (host/background_pause.c: HOS_OPT_PAUSE_BACKGROUND, 170)
+    int game_lang = 0;    // the game's language (vk_menu_i18n.h game_lang_code): game_language= in the options file, written apart (save)
+    int menu_lang = 0;    // this menu's language: 0 Auto (the game's own), else menu_i18n::kLangs[menu_lang - 1]
                           // (vk_menu_i18n.cpp). Saved as menu_language
+    int keyboard = 1;   // 1 On, 0 Auto (only while no controller is connected), 2 Off; persisted by the Keyboard row
     int mic = 1;          // (longshot) the ocarina's microphone: 0 Off, 1 the system's default, 2.. a device as host->mic_name lists it (host/nn_audio_in.c)
     int microphone_gain = 100; // software capture gain, 0..400%; leaves the system's input volume alone
-    int skip_title = 0;   // (longshot) start with the most recent save, pressing through the title and its file list (host/oot_autoload.c); read at the start
     int reshade = 0;      // (longshot) the ReShade preset: 0 Off, 1 Warm, 2 Cool, 3 User (its file in reshade/selected.txt), 4.. the others (reshade/fx_builtin.h)
 };
 extern Options opts;
+// (longshot, issue #1563) the Keyboard row published for the window thread's reads (vk_replay.cpp's option callback): the
+// menu writes opts.keyboard on its own thread, so its value crosses to the reader through this atomic, never bare
+extern std::atomic<int> keyboard_policy;
+extern int pause_background_now;   // (published to the game and audio threads; accessed atomically)
+// (the game's rows of the menu keep their values apart, by option id: Field of view, Text speed and size, Skip title screen,
+// Skip opening, Discord status, Ultrawide menus. game/menu/, gpu/vk/menu/game_rows.cpp)
+int* menu_game_value(int id);   // (the value of the game's row with this option id, game/options.h; nullptr: no such row)
+bool menu_game_option(int id, int* out);   // (the option callback's answer for it, a Toggle's 0 or 1; false: not a game row's)
+const ::GameMenuRow* menu_game_row(const int* value);   // (the game's row whose value this is, nullptr for another)
 constexpr int kAutoPreset = 6;   // (the Quality preset Auto (this PC): menu_auto_for_gpu, auto_settings.h)
 
 void menu_init();             // (the options from the file, once)
@@ -172,9 +203,17 @@ void menu_auto_tune(double gpu_ms, double draws, double fps);   // (the replay's
 /// (longshot) The V-Sync row as this run applies it: RX_VK_FIFO=1 is On and RX_VK_IMMEDIATE=1 Off, whatever the row says
 /// (for the run only: the row keeps the player's choice). 0 Auto, 1 On, 2 Off
 int menu_vsync();
+/// (longshot) The game's frame rate cap in effect, frames a second (the Game frame rate cap row, HOS_FPS_MAX over it): 30 to
+/// 240, 0 Uncapped. Frame generation's Auto by DLSS FG reads it (vk_framegen.cpp), and the performance summary. Any thread:
+/// the value the menu's side last published under menu_mu (vk_menu.cpp publish_fps_cap: at menu_init, every menu_tick
+/// and the control bridge's setting), not the row's
+int menu_fps_cap();
 /// The persisted colour correction mode, shared between menu edits and presentation.
 void menu_colour_vision_changed(int mode);
 int menu_colour_vision_mode();
+/// The live AMD Anti-Lag 2 row, shared atomically between menu edits and presentation threads.
+void menu_antilag_changed(int on);
+int menu_antilag();
 /// (longshot) The Threaded rendering row as this run resolved it, once, at the start (threaded_rendering.h's rule: On, or what
 /// Auto picks for this PC), in its two halves: menu_render_thread, the render thread (On; Auto from 4 cores when buffer pools
 /// are mirrored), and menu_recorder_thread, the recorder thread (On; Auto from 4 cores with mirrors, or alone with serial
@@ -184,6 +223,11 @@ int menu_colour_vision_mode();
 bool menu_render_thread();
 bool menu_recorder_thread();
 void menu_set_gpu_count(int count);
+/// (longshot) The row with this value takes a restart from now on, its start value (as its row_restart_value compares it) what
+/// the game runs with: Frame generation's where the replay's queue's global priority follows it (vk_main.cpp create_device,
+/// once the device is made). True when a row with that value has its slot (false: none, or no room left for it, menu_restart.h
+/// kMax: nothing follows its value, and a change runs at once)
+bool menu_row_takes_restart(const int* value);
 std::string driver_text();   // (vk_main.cpp: the driver as it names itself, for the log and Save my pipeline list)
 std::string device_name_text();   // (vk_main.cpp: the GPU the game runs on, as its driver names it)
 bool output_preview_request(uint32_t width, uint32_t height);

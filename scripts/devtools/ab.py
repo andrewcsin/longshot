@@ -64,7 +64,9 @@ DEFAULT_SCENE = "hyrule-field"
 # the window behind the one in front)
 COMMON_ENV = {"HOS_FPS_MAX": "1000", "RX_VK_FRAME_TRACE": "1", "HOS_AUDIO_MUTE": "1", "HOS_DISCORD": "0",
               "HOS_WINDOW_NOACTIVATE": "1"}
-# (the pinned options file's rows set for every run: the title skipped (host/oot_autoload.c), V-Sync Off, frame generation Off)
+# (the pinned options file's rows set for every run: the title skipped (game/oot_autoload.c: A as the game waits on the title,
+# its file list and its check, the sites menu.buttonWait; by the clock on a build without them), V-Sync Off, frame
+# generation Off)
 SKIP_TITLE, VSYNC_OFF, FRAMEGEN_OFF = ("skip_title_screen", 1), ("vsync", 2), ("frame_generation", 0)
 # (and the Render resolution at 67 %, DLSS's and FSR's Quality share (gpu/vk/upscaler_rows.h kPercent[3]), where the options
 # file leaves it at Auto: the game's dynamic resolution sizes the 3D to the GPU's load, so a change that saves GPU time comes
@@ -85,11 +87,19 @@ SLOW_MS = 50.0   # (a frame this long or longer is a hitch a player sees)
 SWITCHES_LINE = re.compile(r"vk: switches set(?: \(\d+\))?: (.*)$")
 # (the settings a Setup line names, by their options-file keys)
 SETUP_KEYS = ("quality_preset", "upscaler", "resolution", "output_res", "frame_generation", "vsync")
-RUN_ONLY = re.compile(r"LONGSHOT_BUILD_NAME$|LONGSHOT_JOB")   # (set by the queue and the build for each run: never compared)
+# (set by the queue and the build for each run: never compared)
+RUN_ONLY = re.compile(r"LONGSHOT_BUILD_NAME$|LONGSHOT_JOB")
+# (compared as on or off, not by value: HOS_CONTROL is the control bridge's socket, a name of its own each run.
+#  HOS_CONTROL_MEM and HOS_CONTROL_PEER_SID change what a run can do and are compared as they are)
+ON_OR_OFF = ("HOS_CONTROL",)
+TRACE_AFTER_S = 10   # (longest wait for the trace's first frame from after the menu's read: it is written every 60 frames)
+CLOCK_APART_S = 3600   # (the trace's last frame this far from perf_counter_ns at the menu's read: not the same clock)
+UNREADY_ROW_TEXT = "Load an area"   # (gpu/vk/menu/sim_turf_settings.h decimal: shown while a per-area row is locked)
 # (a switch's menu row, as its switches.def row names its options-file key: "the options file's fullscreen=",
 # "(frame_rate_cap in the options file)")
 MENU_KEY = re.compile(r"options file's (\w+)=|\((\w+) in the options file\)")
-TRACE = os.path.join("logs", "longshot_frames.csv")   # (a runtime's frame trace: gpu/vk/vk_paths.h log_path)
+# (a runtime's frame trace, in its logs folder: diagnostics/logs/ in one longshot-builder organized, common.game_diagnostics)
+TRACE = "longshot_frames.csv"
 
 
 def die(text):
@@ -119,9 +129,10 @@ def differing(a, b):
 
 
 def wired_switches(root=common.ROOT):
-    """The switches HOS_AB can flip within a run: those whose reader calls hos_ab_value("NAME", ...) (host/hos_ab.c)"""
+    """The switches HOS_AB can flip within a run: those whose reader calls hos_ab_value("NAME", ...) (host/hos_ab.c), in
+    host/, gpu/ or the game's code (game/)"""
     names = set()
-    for top in ("host", "gpu"):
+    for top in ("host", "game", "gpu"):
         for d, _, files in os.walk(os.path.join(root, top)):
             for f in files:
                 if f.endswith((".c", ".cpp", ".h")):
@@ -311,7 +322,10 @@ def what_ran(status, options, facts, skip=()):
     """What a run is compared on: the renderer, the window, every menu row's text, the switches set (less skip)"""
     return {"renderer": status.get("renderer"), "window": status.get("window"),
             "options": {r["key"]: r.get("text", r.get("value")) for r in options if r.get("key") not in skip},
-            "switches": {k: v for k, v in facts["switches"].items() if k not in skip and not RUN_ONLY.match(k)}}
+            "unready": sorted(r["key"] for r in options
+                              if r.get("fixed") and r.get("text") == UNREADY_ROW_TEXT and r.get("key") not in skip),
+            "switches": {k: "on" if k in ON_OR_OFF and v else v for k, v in facts["switches"].items()
+                         if k not in skip and not RUN_ONLY.match(k)}}
 
 
 def differences(ran, version_counts=False):
@@ -319,13 +333,27 @@ def differences(ran, version_counts=False):
     they agree"""
     keys = sorted(ran)
     out = []
+    if len(keys) < 2:
+        return out
+    ref0 = ran[keys[0]]
     for key in keys[1:]:
-        r, ref = ran[key], ran[keys[0]]
-        pairs = [(part, r.get(part), ref.get(part)) for part in ("renderer", "window") + (("version",) if version_counts else ())]
-        pairs += [("%s %s" % (part, k), r[part].get(k), ref[part].get(k))
-                  for part in ("options", "switches") for k in sorted(set(r[part]) | set(ref[part]))]
+        r = ran[key]
+        pairs = [(part, r.get(part), ref0.get(part)) for part in ("renderer", "window") + (("version",) if version_counts else ())]
+        pairs += [("switches %s" % k, r["switches"].get(k), ref0["switches"].get(k))
+                  for k in sorted(set(r["switches"]) | set(ref0["switches"]))]
         out += ["%s: %s%d has %r, %s%d %r" % (what, key[0], key[1], mine, keys[0][0], keys[0][1], theirs)
                 for what, mine, theirs in pairs if mine != theirs]
+    opt_keys = sorted({k for r in ran.values() for k in r["options"]})
+    for k in opt_keys:
+        ready = [key for key in keys if k not in (ran[key].get("unready") or ())]
+        if len(ready) < 2:
+            continue
+        ref_key = ready[0]
+        theirs = ran[ref_key]["options"].get(k)
+        for key in ready[1:]:
+            mine = ran[key]["options"].get(k)
+            if mine != theirs:
+                out.append("options %s: %s%d has %r, %s%d %r" % (k, key[0], key[1], mine, ref_key[0], ref_key[1], theirs))
     return out
 
 
@@ -641,7 +669,7 @@ def run_one(plan, side, k, pinned):
     s, scene = plan["sides"][side], plan["scene"]
     d = os.path.join(plan["folder"], "%s%d" % (side, k))
     os.makedirs(d)
-    trace = os.path.join(s["runtime"], TRACE)
+    trace = common.game_diagnostics(s["runtime"], "logs/" + TRACE)
     if os.path.exists(trace):
         os.remove(trace)
     opts, no_env, live = os.path.join(d, "options.ini"), os.path.join(d, "empty-env.txt"), os.path.join(d, "live.txt")
@@ -649,7 +677,7 @@ def run_one(plan, side, k, pinned):
     open(no_env, "w").close()
     env = dict(plan["common_env"])
     env.update(s["env"])
-    env.update(HOS_OPTIONS_FILE=opts, HOS_ENV_FILE=no_env)
+    env.update(HOS_ENV_FILE=no_env)
     if scene["hour"] is not None:   # (the Debug tab's clock: a live input line, with the Debug tab's tools on)
         open(live, "w").close()
         env.update(HOS_INPUT_LIVE=live, HOS_OOT_CHEATS="1")
@@ -665,13 +693,14 @@ def run_one(plan, side, k, pinned):
     try:
         say("%s%d: queued (timing); %s" % (side, k, desc))
         session = longshot_bridge.start_session(
-            s["runtime"], romfs=packs.runtime_romfs(s["runtime"]),   # (a --romfs-in-place base's runtime has none)
+            s["runtime"],
             run=os.path.join(d, "game"), user=os.path.join(d, "user"), save=scene["folder"], slot=scene["slot"],
-            repo_save=scene["save"], env=env, ready="present", timeout=1800, wrapper=wrapper)
+            repo_save=scene["save"], options=opts, env=env, ready="present", timeout=1800, wrapper=wrapper)
         lap(clock, "start")   # (the queue's wait, the boot, to the first frame)
         phase = "title and load"
         g = drive.Game(session.connect(30), d, "", live=live)
-        end = time.monotonic() + 300   # (the title skipped by the game: its presses start 20 s after the first controller read)
+        end = time.monotonic() + 300   # (the title skipped by the game: its presses come as the game waits on each screen,
+        # or from 20 s after the first controller read on a build without the sites; kept at 300 s for a cold start's shaders)
         while True:
             st = g.status()
             if st["map"] and st["fresh"] and st["event"] is False and st["loading"] is False:
@@ -687,8 +716,6 @@ def run_one(plan, side, k, pinned):
             drive.teleport(g, scene["dest"][0], scene["dest"][1], scene["age"])
         if scene["hour"] is not None:
             g.cheat(route.TIME_ACTION + scene["hour"])
-        status = g.must("status")
-        options = g.must("option_get", timeout=30).get("options") or []
         lap(clock, "teleport")
         phase = "warm-up"
         t0 = time.monotonic()
@@ -697,12 +724,28 @@ def run_one(plan, side, k, pinned):
             if time.monotonic() - t0 >= plan["warmup"] and settled(read_trace(trace)):
                 r["warm"] = True
                 break
+        status = g.must("status")
+        options = g.must("option_get", timeout=30).get("options") or []
+        # (the measured stretch starts at the menu's read, on the trace's own clock: at_ns is hos_now_ns, the host's
+        # QueryPerformanceCounter on Windows and CLOCK_MONOTONIC elsewhere, which perf_counter_ns reads too. Where a row is
+        # in the file says nothing of when it was: the trace is written every 60 frames, each frame stamped before it is
+        # written, so frames from before the read can still come in after it)
+        boundary = time.perf_counter_ns()
         lap(clock, "warm-up")
         phase = "measured"
         rows = read_trace(trace)
         if not rows:
             raise drive.Failed("no frame trace at %s (RX_VK_FRAME_TRACE)" % trace)
-        start = num(rows[-1], "at_ns")
+        if abs(num(rows[-1], "at_ns") - boundary) > CLOCK_APART_S * 1e9:
+            raise drive.Failed("the frame trace is not on this PC's clock: its last frame at %.0f s, the menu read at %.0f s"
+                               % (num(rows[-1], "at_ns") / 1e9, boundary / 1e9))
+        end = time.monotonic() + TRACE_AFTER_S
+        while num(rows[-1], "at_ns") < boundary:
+            if time.monotonic() > end:
+                raise drive.Failed("the frame trace had no frame from after the menu's read %d s after it" % TRACE_AFTER_S)
+            time.sleep(0.25)
+            rows = read_trace(trace) or rows
+        start = boundary
         measured_from = time.time()
         if scene.get("route"):   # (the route played from where the save loaded Link: measured while it plays)
             g.must("play", timeout=30, path=scene["route"]["path"], sync=scene["route"]["sync"])
@@ -854,7 +897,7 @@ def cmd_ab(a):
             say("would build: dev.py base (when missing), dev.py pack, and each runtime when stale")
         else:
             hashes = {"B": checkout_commit(a.dirty)}
-            build.cmd_base(argparse.Namespace(rev=None, romfs_in_place=False))
+            build.cmd_base(argparse.Namespace(rev=None))
             build.cmd_pack(argparse.Namespace())
             rts = {"B": fresh_runtime(False), "A": fresh_runtime(True)}
             hashes["A"] = packs.read_base(build.base_for())["commit"]

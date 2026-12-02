@@ -140,6 +140,8 @@ void hos_control_log(const char *line) { (void)line; }
 void hos_log_flush(void) {}
 static void hos_ab_end(void) {}   /* (host/hos_ab.c: no A/B here) */
 void hos_pad_speaker_shutdown(void) {}
+void hos_sdl_vibration_shutdown(void) {}
+static void game_close_log(void) {}   /* (game/game.h: no game here) */
 static void log_flush(void) {}
 void hos_backtrace(void) {}
 void hos_hostcall_stats(void) {}
@@ -153,7 +155,7 @@ void hos_input_movie_close(void) {}   /* (host/input_movie.c: no recording here)
 /* CLOSE_FINISH */
 /* CONTROL_QUIT */
 static int relaunch_asked = 1;
-static void relaunch(void) { assert(marker == NO_FILE && !ready); }
+static int relaunch(void) { assert(marker == NO_FILE && !ready); return 0; }
 /* WINDOW_EXIT */
 static int game_argc;
 static char **game_argv;

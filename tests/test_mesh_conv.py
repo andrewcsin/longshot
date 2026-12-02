@@ -98,7 +98,7 @@ def source_checks(src):
     if "mesh_conv_begin_recording();" not in block(draw, "void draw_begin_recording(int slot, VkCommandBuffer cmd"):
         fail("vk_draw.cpp: the switch is not read (and the batch let go) at each recording's start")
     begin = block(draw, "void mesh_conv_begin_recording() {")
-    if 'host->version >= 36 && host->ab_value ? host->ab_value("RX_VK_MESH_CONV", env) : env' not in begin or \
+    if 'host && host->ab_value ? host->ab_value("RX_VK_MESH_CONV", env) : env' not in begin or \
             "mesh_batch.clear();" not in begin:
         fail("vk_draw.cpp mesh_conv_begin_recording: not the A/B's value, or the batch kept")
     make = block(draw, "bool mesh_ring_make() {")
@@ -114,7 +114,7 @@ def source_checks(src):
     if not 0 <= barrier.index('full_barrier(cmd, "barrier (the game\'s nvnCommandBufferBarrier)");') < \
             barrier.index("mesh_conv_at_barrier(cmd, p + h.size, end);"):
         fail("vk_replay.cpp: the batch is not scanned right after the game's full barrier")
-    loop = block(replay, "void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* end")
+    loop = block(replay, "void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActorSnapshot& turf_actor")
     rescan = "if (p == mesh_rescan_at) mesh_conv_at_barrier(cmd, p + h.size, end, true);"
     if rescan not in loop or loop.index(rescan) < loop.index("switch (h.op) {") or             loop.index(rescan) < loop.index("early_split(cmd);"):
         fail("vk_replay.cpp: the scan after the op that ended the last one is not made once the op (and a part's end) is recorded")

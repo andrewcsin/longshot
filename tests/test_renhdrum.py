@@ -15,11 +15,9 @@ out); libopus is compiled by the same C compiler that links it, its paths relati
 crates Cargo.lock names, unpacked from the cache (each checked by its Cargo.lock SHA-256, one that is not refused); what
 fails the check is not copied out. A Rust download whose SHA-256 is not the pinned one is refused and not kept.
 
-The Builder's release builds the DLL (.forgejo/workflows/build-windows.yml) and scripts/builder_package.py --renhdrum puts
-it where nx2/build.py looks in a player's tools (tools/third_party/renhdrum/renhdrum.dll), refusing one that fails the
-check or is not a Windows DLL; the step builds it for Windows, on the Linux runner the release is made on (without
---target it built a Linux library there); scripts/check_windows_files.py wants it in the zip. The AppImage's workflow builds the .so and scripts/linux/
-appimage.sh carries it. third_party/renhdrum holds the source, with its upstream archive named.
+The release builds the DLL and the .so (MagicBeanAdmin/Release's longshot.yml; the DLL for Windows on Linux,
+--target windows) and longshot-builder carries them at third_party/renhdrum/ in its tree (longshot-packager release
+sources --add), where a player's build takes them. third_party/renhdrum holds the source, with its upstream archive named.
 
     python -I -B tests/test_renhdrum.py
 """
@@ -30,6 +28,7 @@ import io
 import os
 import re
 from pathlib import Path
+import shlex
 import shutil
 import struct
 import subprocess
@@ -50,6 +49,25 @@ def load(name, path):
 rh = load("renhdrum_under_test", ROOT / "scripts" / "renhdrum.py")
 EXPORTS = rh.EXPORTS
 GOOD_IMPORTS = ("kernel32.dll", "ntdll.dll", "api-ms-win-core-synch-l1-2-0.dll", "api-ms-win-crt-heap-l1-1-0.dll")
+
+
+def rustc_flags(env):
+    """rustc's flags for the target, as cargo reads them from env: CARGO_ENCODED_RUSTFLAGS, each flag whole between
+    \\x1f; else RUSTFLAGS, split at every space (cargo reads no quotes there)"""
+    if "CARGO_ENCODED_RUSTFLAGS" in env:
+        return env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f") if env["CARGO_ENCODED_RUSTFLAGS"] else []
+    return env.get("RUSTFLAGS", "").split()
+
+
+def c_flags(env, under):
+    """The C compiler's flags, as the cc crate reads CFLAGS_<under>: split as a shell would when CC_SHELL_ESCAPED_FLAGS
+    is set (not empty, 0 or false), else at every space"""
+    value = env.get("CFLAGS_" + under, "")
+    return shlex.split(value) if env.get("CC_SHELL_ESCAPED_FLAGS", "") not in ("", "0", "false") else value.split()
+
+
+def pairs(flags):
+    return [flags[i:i + 2] for i in range(len(flags) - 1)]
 
 
 def elf(needed=("libc.so.6", "libgcc_s.so.1", "libm.so.6"), exports=EXPORTS, machine=62):
@@ -206,9 +224,10 @@ class Build(unittest.TestCase):
         self.cc = os.path.join(self.dir, "cc" + exe)   # (linux: the C compiler that links it)
         open(self.cc, "wb").close()
         os.chmod(self.cc, 0o755)
-        self.bin = os.path.join(self.cache, "rust", "bin")
+        self.bin = os.path.join(self.cache, "builder", "bin")
 
-    def build(self, dll, target="windows"):
+    def build(self, dll, target="windows", cache=None):
+        cache = cache or self.cache
         calls = []
 
         def run(cmd, cwd=None, env=None, **kw):
@@ -230,7 +249,7 @@ class Build(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             try:
                 rc = rh.main(["build", "--target", target, "--llvm-mingw", self.mingw, "--linker", self.cc, "--cache",
-                              self.cache, "--out", out])
+                              cache, "--out", out])
             except SystemExit as e:
                 rc = e.code
         return rc, out, calls
@@ -246,14 +265,16 @@ class Build(unittest.TestCase):
         self.assertTrue(cmd[0].startswith(self.bin))
         self.assertFalse(cwd.startswith(str(ROOT)), "the build writes into the checkout")
         self.assertEqual(env["CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER"], self.linker)
-        flags = env["RUSTFLAGS"]
-        for want in ("-C target-feature=+crt-static", "--no-insert-timestamp", "--remap-path-prefix=%s=renhdrum" % cwd):
-            self.assertIn(want, flags)
-        self.assertTrue(env["CARGO_HOME"].startswith(self.cache))
+        flags = rustc_flags(env)
+        self.assertIn("--remap-path-prefix=%s=renhdrum" % cwd, flags)
+        for want in (["-C", "target-feature=+crt-static"], ["-C", "link-arg=-Wl,--no-insert-timestamp"]):
+            self.assertIn(want, pairs(flags))
+        self.assertTrue(env["CARGO_HOME"].startswith(self.cache + "-renhdrum-work"), "the build is made beside the cache, never in it")
         self.assertEqual(env["CC_x86_64_pc_windows_gnullvm"], self.linker)   # (libopus: the compiler that links it)
         self.assertEqual(env["AR_x86_64_pc_windows_gnullvm"], os.path.join(self.mingw, "bin", "llvm-ar" + (".exe" if os.name == "nt" else "")))
-        self.assertIn("-ffile-prefix-map=", env["CFLAGS_x86_64_pc_windows_gnullvm"])
-        self.assertFalse(os.path.exists(os.path.join(self.cache, "work")), "the work folder is left behind")
+        self.assertIn("-ffile-prefix-map=%s=renhdrum" % (self.cache + "-renhdrum-work"),
+                      c_flags(env, "x86_64_pc_windows_gnullvm"))
+        self.assertFalse(os.path.exists(self.cache + "-renhdrum-work"), "the work folder is left behind")
 
     def test_the_linux_build(self):
         rc, out, calls = self.build(elf(), "linux")
@@ -266,9 +287,40 @@ class Build(unittest.TestCase):
         self.assertIn("--offline", cmd)
         self.assertEqual(os.path.normcase(env["CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER"]), os.path.normcase(self.cc))
         self.assertEqual(os.path.normcase(env["CC_x86_64_unknown_linux_gnu"]), os.path.normcase(self.cc))
-        self.assertIn("--build-id=none", env["RUSTFLAGS"])
-        self.assertNotIn("crt-static", env["RUSTFLAGS"])   # (a glibc shared library: the C library stays the system's)
+        flags = rustc_flags(env)
+        self.assertIn(["-C", "link-arg=-Wl,--build-id=none"], pairs(flags))
+        # (a glibc shared library: the C library stays the system's)
+        self.assertFalse([f for f in flags if "crt-static" in f], flags)
         self.assertEqual(rh.NAMES["linux"], "renhdrum.so")   # (host/rumble_renhdrum.c's name for it)
+
+    def test_a_folder_with_a_space(self):
+        # (a developer's cache, and so the work folder beside it, in a folder with a space, a quote and a shell's
+        # characters in its name: rustc and libopus's C compiler each get the work folder's path whole)
+        cache = os.path.join(self.dir, "Portable Programs & (Jane's) x", "cache")
+        for target, built in (("windows", pe()), ("linux", elf())):
+            with self.subTest(target):
+                rc, out, calls = self.build(built, target, cache)
+                self.assertEqual(rc, 0)
+                (cmd, cwd, env), = calls
+                self.assertIn("--remap-path-prefix=%s=renhdrum" % cwd, rustc_flags(env))
+                self.assertIn("-ffile-prefix-map=%s=renhdrum" % (cache + "-renhdrum-work"),
+                              c_flags(env, rh.TARGETS[target].replace("-", "_")))
+
+    def test_the_pcs_own_flags_are_not_read(self):
+        # (rustc's and cc's settings of the PC's own: none reach the build, nor change how its flags are read; a folder
+        # with a quote but no space)
+        cache = os.path.join(self.dir, "Jane's", "cache")
+        with mock.patch.dict(os.environ, {"RUSTFLAGS": "--cfg pc", "CARGO_ENCODED_RUSTFLAGS": "--cfg=pc",
+                                          "CC_SHELL_ESCAPED_FLAGS": "1"}):
+            rc, out, calls = self.build(pe(), cache=cache)
+        self.assertEqual(rc, 0)
+        (cmd, cwd, env), = calls
+        flags = rustc_flags(env)
+        self.assertNotIn("pc", flags)
+        self.assertNotIn("--cfg=pc", flags)
+        self.assertIn("--remap-path-prefix=%s=renhdrum" % cwd, flags)
+        self.assertEqual(["-ffile-prefix-map=%s=renhdrum" % (cache + "-renhdrum-work")],
+                         c_flags(env, "x86_64_pc_windows_gnullvm"))
 
     def test_a_bad_build_is_not_copied(self):
         rc, out, _ = self.build(pe(imports=GOOD_IMPORTS + ("libunwind.dll",)))
@@ -365,36 +417,11 @@ class Ships(unittest.TestCase):
         for name in bound:
             self.assertIn(name + "(", header)
 
-    def test_the_release_builds_and_packs_it(self):
-        wf = (ROOT / ".forgejo" / "workflows" / "build-windows.yml").read_text(encoding="utf-8")
-        step = wf[wf.index("- name: renhdrum.dll"):wf.index("- name: Package folder")]
-        self.assertIn('scripts/renhdrum.py build --target windows --llvm-mingw "$LLVM_MINGW"', step)
-        package = wf[wf.index("- name: Package folder"):]
-        self.assertIn('--renhdrum "$RUNNER_TEMP/renhdrum/renhdrum.dll"', package[:package.index("- name: The zip")])
-        checker = load("check_windows_files_under_test", ROOT / "scripts" / "check_windows_files.py")
-        self.assertIn("tools/third_party/renhdrum/renhdrum.dll", checker.BUILDER)
-
-    def test_the_package(self):
-        bp = load("builder_package_under_test", ROOT / "scripts" / "builder_package.py")
-        with tempfile.TemporaryDirectory() as d:
-            publish, setup = os.path.join(d, "publish"), os.path.join(d, "setup.exe")
-            os.makedirs(publish)
-            open(setup, "wb").close()
-            for name, data, want in (("good.dll", pe(), 0), ("bad.dll", pe(exports=()), 1), ("elf.dll", elf(), 1)):
-                dll, out = os.path.join(d, name), os.path.join(d, "out-" + name)
-                with open(dll, "wb") as f:
-                    f.write(data)
-                a = mock.MagicMock(out=out, publish=publish, setup=setup, third_party_objects=None, renhdrum=dll)
-                with mock.patch.object(bp, "tracked", lambda *p: []), mock.patch.object(bp, "state_list", lambda t: 0), \
-                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                    self.assertEqual(bp.package(a), want, name)
-                shipped = os.path.join(out, "tools", "third_party", "renhdrum", "renhdrum.dll")
-                self.assertEqual(os.path.isfile(shipped), want == 0, name)
-        # (a player's build takes it from there: the tools' copy of the checkout's layout)
-        build = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8")
-        self.assertIn('rh = os.path.join(kit.HERE, "..", "third_party", "renhdrum", name)', build)
-        self.assertIn('copy_renhdrum(out, "renhdrum.dll")', build)
-        self.assertIn('copy_renhdrum(out, "renhdrum.so")', build)
+    def test_a_players_build_takes_it(self):
+        # (a player's build takes it from there: the tree longshot-builder carries, its compile)
+        build = (ROOT / "builder" / "crates" / "build-compile" / "src" / "lib.rs").read_text(encoding="utf-8")
+        self.assertIn('root.join("third_party/renhdrum/renhdrum.dll")', build)
+        self.assertIn('root.join("third_party/renhdrum/renhdrum.so")', build)
 
 
 if __name__ == "__main__":

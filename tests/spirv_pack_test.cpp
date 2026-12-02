@@ -3,6 +3,8 @@
 // as another process would).
 #include "spirv_pack.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -28,11 +30,56 @@ static bool reads(const spirv_pack::Store& s, int64_t at, const std::vector<uint
     return s.read(at, want.size(), hash(want), got.data()) && got == want;
 }
 
+template <class Store>
+static bool open_for_compaction(Store& store, const std::string& folder) {
+    if constexpr (requires { store.open(folder, 7500, 5000); }) {
+        return store.open(folder, 7500, 5000);
+    }
+    return store.open(folder);
+}
+
+static void test_compaction(const std::string& dir) {
+    namespace fs = std::filesystem;
+    const auto a = words(101, 1000), b = words(102, 1000), c = words(103, 17);
+    spirv_pack::Store old, busy;
+    CHECK(old.open(dir));
+    const uint32_t id = old.id();
+    const auto at_a = old.put(a.data(), a.size());
+    const auto at_b = old.put(b.data(), b.size());
+    const auto at_c = old.put(c.data(), c.size());
+    const auto pack = dir + "/spirv.pack", idx = dir + "/spirv.idx";
+    const auto original_size = fs::file_size(pack);
+    CHECK(open_for_compaction(busy, dir));
+    CHECK(fs::file_size(pack) == original_size);
+    busy.close();
+    old.close();
+    fs::copy_file(idx, dir + "/old-index");
+
+    spirv_pack::Store compacted;
+    CHECK(open_for_compaction(compacted, dir));
+    CHECK(compacted.id() == id);
+    CHECK(fs::file_size(pack) <= 5000);
+    CHECK(!reads(compacted, at_a, a));
+    CHECK(reads(compacted, at_b, b) && reads(compacted, at_c, c));
+    CHECK(compacted.put(b.data(), b.size()) != at_b);
+    compacted.close();
+
+    // A stop between the two renames leaves the index staged next to the new pack.
+    fs::rename(idx, idx + ".compact");
+    fs::rename(dir + "/old-index", idx);
+    spirv_pack::Store restarted;
+    CHECK(restarted.open(dir));
+    CHECK(restarted.id() == id);
+    CHECK(reads(restarted, at_b, b) && reads(restarted, at_c, c));
+    CHECK(!fs::exists(idx + ".compact"));
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
     const std::string dir = argv[1];
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
+    test_compaction(dir + "/bounded");
     const auto a = words(1, 1000), b = words(2, 1000), c = words(3, 7);
 
     // (one Longshot: the same words are one blob, read back by their place)
@@ -302,6 +349,57 @@ int main(int argc, char** argv) {
         later.close();
     }
 #endif
+
+    // (with_lock: another Longshot's f waits for this one's to end, so the program cache's copy beside the store and its
+    // index are read and written as one: vk_progcache.cpp)
+    {
+        spirv_pack::Store first, second;
+        CHECK(first.open(dir) && second.open(dir));
+        std::atomic<int> step{0};
+        std::thread holder([&] {
+            first.with_lock([&] {
+                step = 1;
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                step = 2;
+            });
+        });
+        while (step == 0) std::this_thread::yield();
+        int seen = -1;
+        CHECK(second.with_lock([&] { seen = step; }));
+        holder.join();
+        CHECK(seen == 2);
+    }
+
+    // (the program caches' copies beside the store: this translator's and the two newest others kept, older pairs removed,
+    // whatever else is there left)
+    {
+        const std::string seeds = dir + "/seeds";
+        std::filesystem::create_directories(seeds, ec);
+        auto put = [&](const std::string& name, int age) {
+            const std::string p = seeds + "/" + name;
+            if (FILE* f = std::fopen(p.c_str(), "wb")) std::fputs("x", f), std::fclose(f);
+            std::filesystem::last_write_time(p, std::filesystem::file_time_type::clock::now() - std::chrono::hours(age), ec);
+        };
+        const char* stamps[] = {"00000000000000a1", "00000000000000a2", "00000000000000a3", "00000000000000a4", "00000000000000a5"};
+        for (int i = 0; i < 5; i++) {
+            put(std::string("spirv.pack.programs-") + stamps[i], 10 * (i + 1));   // (a1 newest, a5 oldest)
+            put(std::string("spirv.idx.programs-") + stamps[i], 10 * (i + 1));
+        }
+        put("spirv.idx.programs-00000000000000b0", 1);   // (an index whose pack is gone: oldest)
+        put("spirv.pack", 1000);
+        put("spirv.pack.programs-00000000000000a9.new", 1000);   // (a copy a stopped Longshot left: removed)
+        put("spirv.idx.programs-00000000000000a5.new-123", 2);    // (another left a day ago)
+        put("spirv.pack.programs-00000000000000a5.new-456", 0);   // (one being written now: kept, not a pair's)
+        auto there = [&](const std::string& name) { return std::filesystem::exists(seeds + "/" + name); };
+        CHECK(spirv_pack::prune_program_copies(seeds, 0xa5, 2) == 3);   // (a5 is this one: a1, a2 kept; a3, a4, b0 removed)
+        CHECK(there("spirv.pack.programs-00000000000000a5") && there("spirv.idx.programs-00000000000000a5"));
+        CHECK(there("spirv.pack.programs-00000000000000a1") && there("spirv.idx.programs-00000000000000a2"));
+        CHECK(!there("spirv.pack.programs-00000000000000a3") && !there("spirv.idx.programs-00000000000000a3"));
+        CHECK(!there("spirv.pack.programs-00000000000000a4") && !there("spirv.idx.programs-00000000000000b0"));
+        CHECK(there("spirv.pack") && there("spirv.pack.programs-00000000000000a5.new-456"));
+        CHECK(!there("spirv.pack.programs-00000000000000a9.new") && !there("spirv.idx.programs-00000000000000a5.new-123"));
+        CHECK(spirv_pack::prune_program_copies(seeds, 0xa5, 2) == 0);
+    }
 
     // (no folder: none)
     spirv_pack::Store none;

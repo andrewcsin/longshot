@@ -125,10 +125,12 @@ static int npresses;
 static int64_t script_end_ms;
 static int64_t script_elapsed_ms(int64_t now) { (void)now; return 0; }
 static void scripted_input(uint64_t *b, uint64_t *taps, int32_t s[4]) { (void)b; (void)taps; (void)s; }
-void hos_oot_autoload_input(void) {}   /* (host/oot_autoload.c: Skip title screen off) */
+void game_autoload_input(void) {}   /* (game/oot_autoload.c: Skip title screen off) */
 int hos_control_input(uint64_t *buttons, int32_t stick[4]) { (void)buttons; (void)stick; return 0; }   /* (host/control.c: off) */
 static int game_in_front(void) { return front; }
 static volatile LONG pad_raw_now;
+/* (#1563) key() now asks the host policy whether the keyboard counts; this fixture's cases are all keyboard-on */
+static int keyboard_counts(int vk) { (void)vk; return 1; }
 static uint64_t pad_after_menu, pad_raw_game;   /* (main shares this state with the ocarina note word) */
 static void player_used(void) {}
 void hos_gameplay_hud_toggle(void) {}
@@ -147,6 +149,7 @@ static int mouse_captured;
 static void pads_read(uint64_t *b, int32_t s[4], int *deck_builtin_input) { (void)deck_builtin_input; (void)b; stick_max(s, pad_stick); }
 int hos_mouse_native(void) { return -1; }
 int hos_mouse_in_game_menu(void) { return 0; }
+int hos_mouse_item_choice(void) { return 0; }   /* (the item carousel not shown) */
 void hos_mouse_native_free(int free) { (void)free; }
 void hos_mouse_native_stick(int held) { (void)held; }
 static void mouse_setup(void) {}

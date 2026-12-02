@@ -7,8 +7,8 @@ a saved row has no entry (a row added, or renamed without its entry following), 
 rows share a key, when one of FROZEN's keys is gone or changed, when a key is new (add it to FROZEN on purpose), and when one of
 ini_key's own cases by value gives another key than the table. FROZEN holds each key with the value its row saves: a key
 that moves to another row (two rows' keys swapped) fails too, and so does an ini_key that stops giving a module row's own
-key first. A row a module describes (gpu/vk/menu/*.cpp, #1633) gives
-its key itself, .key: those count with the table's. No game, no compiler.
+key first. A row a module describes (gpu/vk/menu/*.cpp, #1633) or the game does (game/menu/*.c) gives
+its key itself, .key: those count with the table's; a row moved to the game keeps its key and its value (MOVED). No game, no compiler.
 
     python -I -B tests/test_menu_ini_keys.py
 """
@@ -39,10 +39,25 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "debug_tools": "&opts.debug_tools",
     "drift_correction": "&opts.input_replay_sync",
     "descriptor_reuse": "&opts.descriptor_reuse",
+    "keyboard": "&opts.keyboard",   # (issue #1563: the Controls Keyboard row, Auto/On/Off)
     "disable_camera_centering": "&opts.disable_camera_centering",
     "discord_status": "&opts.discord",
     "dispatches_line": "&opts.fps_dev_show[3]",
     "dlss": "&opts.dlss",
+    "dlss5": "&opts.dlss5",
+    "dlss5_preset": "&preset_ui",
+    "dlss5_resolution": "&opts.dlss5_resolution",
+    "dlss5_detail": "&opts.dlss5_detail",
+    "dlss5_colour": "&opts.dlss5_colour",
+    "dlss5_style": "&opts.dlss5_style",
+    "dlss5_strengths": "&opts.dlss5_strengths",
+    "dlss5_intensity": "&opts.dlss5_intensity",
+    "dlss5_local_structure": "&opts.dlss5_local_structure",
+    "dlss5_local_tone": "&opts.dlss5_local_tone",
+    "dlss5_skin": "&opts.dlss5_skin",
+    "dlss5_auto_mask": "&opts.dlss5_auto_mask",
+    "dlss5_highlight": "&opts.dlss5_highlight",
+    "dlss5_model": "&opts.dlss5_model",
     "dlss_model": "&opts.dlss_model",
     "dlss_pre_bloom": "&opts.dlss_pre_bloom",
     "draws_line": "&opts.fps_dev_show[2]",
@@ -55,6 +70,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "fps_counter_size": "&opts.fps_size",
     "frame_generation": "&opts.framegen",
     "frame_generation_by": "&opts.framegen_by",
+    "dlss_fg_through": "&opts.dlss_fg_through",   # (who runs DLSS FG: NVIDIA Streamline or NGX)
     "frame_generation_multiplier": "&fg_mult_ui",
     "frame_pacing": "&opts.pace",
     "frame_rate_cap": "&opts.fps_cap",
@@ -62,20 +78,16 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "fullscreen": "&opts.fullscreen",
     "fullscreen_monitor": "&monitor_pick",
     "game_language": "&opts.game_lang",
+    "game_queue_priority": "&opts.game_queue_priority",
     "game_speed": "&opts.realtime",
     "grass_distance": "&opts.grass_distance",
-    "sim_turf_density": "&values[1]",
-    "sim_turf_density_multiplier": "&multipliers[1]",
-    "sim_turf_fade_start": "&values[0]",
-    "sim_turf_fade_start_multiplier": "&multipliers[0]",
-    "sim_turf_far_power": "&values[3]",
-    "sim_turf_far_power_multiplier": "&multipliers[3]",
-    "sim_turf_global_multipliers": "&global",
-    "sim_turf_minimum_blades": "&values[2]",
-    "sim_turf_minimum_blades_multiplier": "&multipliers[2]",
+    "sim_turf_actor_blades": "&turf_density",
+    "sim_turf_actor_fade_start": "&turf_fade_start",
+    "sim_turf_actor_preset": "&turf_preset",
+    "sim_turf_actor_reach": "&turf_reach",
+    "sim_turf_actor_renderer": "&turf_renderer",
     "gpu_device": "&opts.gpu_device",
     "gpu_slot_waits_line": "&opts.fps_dev_show[8]",
-    "grass_distance": "&opts.grass_distance",
     "handheld_profile": "&opts.handheld",
     "hdr": "&opts.hdr",
     "hdr_contrast": "&opts.hdr_contrast",
@@ -134,6 +146,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "nvidia_reflex": "&opts.reflex",
     "output_device": "&output_pick",
     "output_res": "&opts.output_res",
+    "pause_in_background": "&opts.pause_background",   # (2026-11-28)
     "pipelines_built_line": "&opts.fps_dev_show[7]",
     "present_queue": "&opts.present_queue",
     "quality_preset": "&opts.preset",
@@ -151,6 +164,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "skip_title_screen": "&opts.skip_title",
     "sprint": "&opts.sprint",
     "stick_dead_zone": "&opts.stick_dead_zone",
+    "stick_range": "&opts.stick_range",   # (#1349: new, the Stick range row)
     "text_size": "&opts.text_size",
     "text_speed": "&opts.text_speed",
     "texture_uploads_line": "&opts.fps_dev_show[6]",
@@ -167,6 +181,18 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "walk_mode": "&opts.walk_mode",
     "walk_speed": "&opts.walk_speed",
     "write-backs_line": "&opts.fps_dev_show[10]",
+}
+
+# (the rows that moved to the game, game/menu/: the value FROZEN names is kept now by the game row's option id, the same
+# int under the same key, gpu/vk/menu/game_rows.cpp menu_game_value)
+MOVED = {
+    "&opts.discord": "menu_game_value(HOS_OPT_DISCORD)",
+    "&opts.fov": "menu_game_value(HOS_OPT_FOV)",
+    "&opts.skip_opening": "menu_game_value(HOS_OPT_SKIP_OPENING)",
+    "&opts.skip_title": "menu_game_value(HOS_OPT_SKIP_TITLE)",
+    "&opts.text_size": "menu_game_value(HOS_OPT_TEXT_SIZE)",
+    "&opts.text_speed": "menu_game_value(HOS_OPT_TEXT_SPEED)",
+    "&opts.wide_menus": "menu_game_value(HOS_OPT_WIDE_MENUS)",
 }
 
 
@@ -209,6 +235,11 @@ def main():
     if stale:
         fail("ini_key's table names labels no row has: %s" % stale)
     keys = [key for _, key in entries] + module_keys()
+    renderer_api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
+    key_capacity = int(re.search(r"char key\[(\d+)\], name\[", renderer_api)[1])
+    truncated = sorted(key for key in keys if key.startswith("sim_turf_actor_") and len(key.encode("utf-8")) >= key_capacity)
+    if truncated:
+        fail("keys truncated by the control bridge: %s" % truncated)
     doubled = sorted({key for key in keys if keys.count(key) > 1})
     if doubled:
         fail("two rows share a key: %s" % doubled)
@@ -221,7 +252,8 @@ def main():
     # (#1774's review: a key stays with its row's value, so a swap of two rows' keys moves no player's setting; ini_key
     # gives a module row's own key before anything made from its label; its cases by value agree with the modules)
     for key, value in module_saved():
-        if FROZEN.get(key, value) != value:
+        held = FROZEN.get(key, value)
+        if MOVED.get(held, held) != value:
             fail("%s: its row saves %s, where players' files hold %s under it" % (key, value, FROZEN[key]))
     body = fn[fn.index("{") + 1:].lstrip()
     if not body.startswith("if (r.setting && r.setting->key) return r.setting->key;"):

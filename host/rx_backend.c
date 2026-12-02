@@ -3,6 +3,7 @@
    Vulkan device leaves the wgr_* stand-ins in place (host/rx_nowgpu.c, host/posix/linux_stubs.c: once the WebGPU
    renderer's functions, gpu/render, which is built no more), and nothing is drawn (logged). */
 #include "hos.h"
+#include "romfs.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -16,6 +17,7 @@
 #include "control.h"
 #include "../gpu/vk/compat/longshot_env.h"   /* (env_value_off: the switches' one rule) */
 #include "audio_output_devices.h"
+#include "../game/game.h"   /* (the game's hooks this file calls) */
 int hos_monitor_count(void);
 int hos_monitor_info(int index, MkwVkMonitor *out);
 void hos_monitor_select(const char *id);
@@ -81,8 +83,6 @@ int hos_binding_is_default(int button);
 int hos_rebind_control(int set, int button, int slot, int code, uint64_t approved, uint64_t *conflicts);
 int hos_prompts_face(void);         /* prompts.c */
 int hos_prompts_live_parts(void);   /* prompts.c */
-const char *hos_perf_info(char *map, int cap, int64_t movie[5], float pose[5], int *has_pose);   /* hos_main.c */
-void hos_perf_tracking(int enabled);   /* hos_main.c: read Link's pose only for the opt-in performance summary */
 #if defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
 void hos_mark_written(const void *p, size_t n);
 #endif
@@ -366,14 +366,14 @@ static float host_wide_menus(uint32_t keep_mask) {   /* (MkwVkHost.wide_menus) *
     extern volatile float hos_wide_ratio;   /* (narrower than 16:9: the menus fit its width whatever the Ultrawide menus row says,
                                                never stretched up and down; the row is about wider screens) */
     if (!forced && hos_wide_ratio > 0.0f && hos_wide_ratio < 16.0f / 9.0f * 0.999f) hos_wide_keep_mask &= ~2u;
-    void hos_wide_ui_tick(void);   /* (hos_wide_ui.c: the HUD's layout for the picture's shape, each present) */
     hos_wide_ui_tick();
     return hos_wide_margin;
 }
 int hos_mouse_pointer(MkwVkPointer *out);   /* display.c, posix/display_sdl.c */
 int hos_sdl_gyro_status(void);   /* pad_sdl.c */
-extern const char *hos_romfs_dir;   /* nn_fs.c, set by hos_main.c */
-static const char *host_romfs_dir(void) { return hos_romfs_dir; }
+int hos_keyboard_counts(int key);   /* nn_hid.c: shared menu/gameplay keyboard policy */
+static uint8_t *host_romfs_read(const char *rel, size_t *n, size_t limit) { return hos_romfs_read(rel, n, limit); }
+static void host_romfs_free(void *p) { free(p); }
 const char *hos_options_file(void);   /* options_path.c */
 
 #ifdef _WIN32
@@ -414,6 +414,9 @@ static int host_ab_value(const char *name, int normal) { return hos_ab_value(nam
    (SDL's text input stopped: no input method's window over the game) */
 void hos_display_paste(void);   /* display.c, posix/display_sdl.c: the clipboard's first line put in, on the window's thread */
 enum { TEXT_QUEUE = 256 };
+/* Private queue tag, stripped before take_text returns. Clipboard delivery is
+   asynchronous: a controller's explicit paste must survive Keyboard Auto/Off. */
+#define TEXT_PASTED 0x80000000u
 static SRWLOCK text_lock = SRWLOCK_INIT;
 static uint32_t text_queue[TEXT_QUEUE];
 static unsigned text_first, text_n;
@@ -421,13 +424,21 @@ static volatile LONG text_focus;
 /* whether a field has the keyboard (the window's thread: whether to take text and editing keys) */
 int hos_text_focus(void) { return InterlockedCompareExchange(&text_focus, 0, 0); }
 /* a character typed (a Unicode code point) or HOS_TEXT_KEY | an editing key; dropped while no field has the keyboard, or when
-   the menu has not taken the last TEXT_QUEUE (it takes them at every frame) */
+   the menu has not taken the last TEXT_QUEUE (it takes them at every frame), or when the keyboard policy refused it AT THIS
+   EVENT. The refusal belongs at the event, not at the drain: the policy flips when a controller hot-plugs or unplugs, and
+   judging at the drain lost input the player was allowed (text typed before a pad connected, dropped mid-frame) while a
+   later unplug replayed presses that had been dropped (an old Enter or Escape). Pasted characters keep their source and
+   survive the row whatever it says: the controller's Paste asked for them, not the keyboard. */
 void hos_text_put(uint32_t c) {
     if (!hos_text_focus()) return;
+    if (!(c & TEXT_PASTED) && !hos_keyboard_counts(0)) return;
     AcquireSRWLockExclusive(&text_lock);
     if (text_n < TEXT_QUEUE) text_queue[(text_first + text_n++) % TEXT_QUEUE] = c;
     ReleaseSRWLockExclusive(&text_lock);
 }
+/* Clipboard characters keep their source until dequeue; keyboard paste shortcuts
+   check the policy before asking for the clipboard, controller paste does not. */
+void hos_text_paste(uint32_t c) { hos_text_put(c | TEXT_PASTED); }
 /* UTF-8 typed (SDL's text input) or pasted (first_line: up to its first line break), a character at a time; a broken
    sequence is left out */
 void hos_text_put_utf8(const char *s, int first_line) {
@@ -439,7 +450,7 @@ void hos_text_put_utf8(const char *s, int first_line) {
         while (more > 0 && got < more && ((unsigned char)*s & 0xc0) == 0x80) c = c << 6 | ((unsigned char)*s++ & 0x3fu), got++;
         if (more < 0 || got < more) continue;
         if (first_line && (c == '\n' || c == '\r')) break;
-        hos_text_put(c);
+        if (first_line) hos_text_paste(c); else hos_text_put(c);
     }
 }
 static int host_take_text(int focus, uint32_t *out, int max) {
@@ -448,17 +459,16 @@ static int host_take_text(int focus, uint32_t *out, int max) {
     int n = 0;
     AcquireSRWLockExclusive(&text_lock);
     if (focus == HOS_TEXT_OFF) text_n = 0;
-    for (; n < max && text_n; n++, text_n--, text_first = (text_first + 1) % TEXT_QUEUE) out[n] = text_queue[text_first];
+    /* (no policy filter here: what reached the queue was allowed at its own event, and a later flip of the row or a
+       controller hot-plug must neither lose it nor replay one that was refused at its event. Pasted characters carry
+       TEXT_PASTED through to the menu, which tells keyboard typing from the controller's Paste) */
+    for (; n < max && text_n; n++, text_n--, text_first = (text_first + 1) % TEXT_QUEUE)
+        out[n] = text_queue[text_first] & ~TEXT_PASTED;
     ReleaseSRWLockExclusive(&text_lock);
     return n;
 }
 
-/* (hookshot) the Mods tab: host/mods.c, host/cheats.c */
-int hos_mod_info(int i, const char **name, const char **detail, const char **note, int *enabled);
-void hos_mod_edit(int i, int op);
-uint64_t hos_mods_changed(void);
-int hos_cheat_info(int i, const char **name, const char **mod, const char **note, int *kind, int *on);
-void hos_cheat_set(int i, int on);
+/* (hookshot) the Mods tab: game/mods.c, game/cheats.c */
 
 int nvn_output_preview_request(uint32_t width, uint32_t height);
 /* (longshot, issue 1113) MkwVkHost's input recordings (version 42): host/input_movie.c's start, stop and status, for the
@@ -506,7 +516,7 @@ static const MkwVkHost vk_host = {
     hos_gpu_maps_generation, nvn_vmap_generation, hos_reserved_cpus, host_collect_in, host_guest_alloc,
     host_watch_guest_writes, hos_pad_raw, hos_binding, hos_bind, host_aspect_ratio, host_take_key_press,
     hos_mouse_pointer, hos_mic_count, hos_mic_name, hos_mic_select, hos_sdl_gyro_status, hos_log_flush, hos_prompts_face,
-    host_romfs_dir, host_wide_menus, host_slept_ns, host_fps_timing, hos_prompts_live_parts, host_screen_size,
+    host_wide_menus, host_slept_ns, host_fps_timing, hos_prompts_live_parts, host_screen_size,
     host_take_text, hos_options_file,
     hos_audio_output_count, hos_audio_output_info, hos_audio_output_select, hos_audio_output_state,
     hos_mic_test, hos_perf_info, host_main_thread_times, host_out_of_memory,
@@ -527,6 +537,10 @@ static const MkwVkHost vk_host = {
 #else
     NULL,
 #endif
+    host_romfs_read, host_romfs_free,   /* (version 46, longshot: the RomFS through host/romfs.h; 47: its only way) */
+    game_menu_rows,   /* (version 48, longshot: the game's Insert menu rows, game/menu/) */
+    hos_keyboard_counts,   /* (version 49, longshot: the Keyboard Auto/On/Off policy, host/nn_hid.c, issue #1563) */
+    game_turf_actor_position,
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
@@ -637,7 +651,7 @@ int rx_start(void *hwnd) {
     /* (longshot: Vulkan, the only renderer; RX_BACKEND, which once picked the WebGPU one, is not read) */
     const char *dll = "longshot_vk.dll";
     const MkwVkRenderer *r = load_vulkan(dll);
-    /* (the crash report's renderer: host/hos_crash_dialog.h. Before start(), which prepares the shaders: a crash in there
+    /* (the crash report's renderer: builder/crates/crash/src/facts.rs reads it. Before start(), which prepares the shaders: a crash in there
        is a crash of this renderer too) */
     if (r) hos_log("report: renderer Vulkan");
     if (r && r->start(hwnd)) {
@@ -677,9 +691,12 @@ void rx_close_asked(void) {
     }
 #endif
     /* (first, before anything that takes time: the player asked to quit, so however the process ends from here (a second
-       close of a window that stopped answering) the crash window says nothing; a crash still counts: host/hos_crash_dialog.h) */
+       close of a window that stopped answering) the crash window says nothing; a crash still counts: builder/crates/crash/src/facts.rs) */
     void hos_crash_quit_asked(void);
     hos_crash_quit_asked();
+    /* (then a game held by Pause in background goes on, before the renderer's close waits for frames presented) */
+    void hos_background_close_asked(void);
+    hos_background_close_asked();
     if (!vk_module) return;
     void (*close_asked)(void) = (void (*)(void))(void *)GetProcAddress(vk_module, "mkwvk_close_asked");
     if (close_asked) close_asked();
@@ -731,6 +748,10 @@ static void nvn_present_with_generation(const nvn_tex *t, const int crop[4], uin
     hos_slow_frame_present();   /* (HOS_SLOW_FRAMES: a late frame's samples written out, host/slow_frames.c) */
     hos_ab_present();   /* (longshot) HOS_AB: the frame counted for its side (host/hos_ab.c) */
     if (hos_control_on) control_picture_note(t, crop);
+    if (t) {
+        void hos_display_first_frame(void);
+        hos_display_first_frame();
+    }
     if (vk && generation && vk->nvn_present_trial) vk->nvn_present_trial(t, crop, generation);
     else if (vk) vk->nvn_present(t, crop);
     else wgr_nvn_present(t, crop);
@@ -740,7 +761,7 @@ void rx_nvn_present(const nvn_tex *t, const int crop[4]) { nvn_present_with_gene
 void rx_nvn_present_trial(const nvn_tex *t, const int crop[4], uint64_t generation) {
     nvn_present_with_generation(t, crop, generation);
 }
-/* (longshot, nx2/oot_jitter.py) the temporal upscaler's camera jitter (NVIDIA DLSS, AMD FSR 4: gpu/vk/vk_temporal.cpp): this frame's sub-pixel offset of the scene's projection, in clip
+/* (longshot, the hook sites jitter.view*) the temporal upscaler's camera jitter (NVIDIA DLSS, AMD FSR 4: gpu/vk/vk_temporal.cpp): this frame's sub-pixel offset of the scene's projection, in clip
    space (what P[0][2] and P[1][2] get), into out, for the projection matrix at guest address projection (row major, as the
    game fills its views' uniform buffers from it); 0 when there is none: DLSS and FSR off (or a renderer without them: rx_option
    HOS_OPT_DLSS_JITTER_W and _H, the scene's size in pixels, are 0), or a projection that is not one of the picture's
@@ -944,6 +965,9 @@ int rx_control_setting_set(const char *key, int value, HosControlSetting *out) {
     const int r = vk && vk->setting_set ? vk->setting_set(key, value, &s) : 0;
     if (r) control_setting_copy(out, &s);
     return r;
+}
+int rx_control_turf_stats(MkwVkTurfStats *out) {
+    return vk && vk->turf_stats && vk->turf_stats(out);
 }
 void rx_nvn_event_signal(uint64_t gpu, uint32_t value) {
     if (vk && vk->nvn_event_signal) vk->nvn_event_signal(gpu, value);

@@ -38,6 +38,8 @@
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/ir_opt/sim_turf_pool_pass.h"   // adaptive simulated-turf lists: sim_turf_private_binding
 #include "sim_turf_capacity.h"
+#include "sim_turf_population.h"
+#include "host_shaders/turf_population_comp_spv.h"
 
 #include "vk_paths.h"
 #include "vk_progress.h"   // (PrepareWork: prepare_run's count of the programs, each at its cost)
@@ -113,6 +115,9 @@ extern std::atomic<uint32_t> g_table_check_unchecked;
 #include "intel_compiles.h"   // (intel_prepare_workers: the preparation's threads where Intel's compiler takes them side by side)
 #include "compute_pin.h"
 #include "mesh_conv.h"   // (RX_VK_MESH_CONV: the indirect mesh draws' ring slots and the batch at the game's barriers)
+#include "tex_desc_memo.h"   // (RX_VK_TEX_DESC_MEMO: per-thread 2-way memo for sampled texture descriptors)
+#include "pipe_fast.h"       // (RX_VK_PIPE_FAST: EDS3-aware 256x2 L1 pipeline cache & direct key computation)
+#include "ubo_ssbo_fast.h"   // (RX_VK_UBO_SSBO_FAST: g_ub_active bypass and 64x2-way L1 ReadSpanTable)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -445,26 +450,31 @@ void gp_table_check_log(bool final) {
 // guest address the list is at (the game alternates two of each), found by the address the program's descriptor names.
 // A program that makes one (Shader::kSimTurfStorageCreator) gets it made; one that reads it gets it if it is there, else
 // nothing and the game's own buffer (vk_draw.cpp's storage loop: the same reads as before). The headers stay in the game's
-// buffers. Each begins at the game's cap, samples the raw reservation counter and grows with headroom only when needed.
+// buffers. Each begins at the game's cap and grows with headroom based on the actor pass's measured blade demand.
 // Old buffers survive until the GPU timeline passes every command that could still name them.
 struct SimTurfPrivate {
     uint64_t addr = 0, used = 0;
     VkBuffer buf = VK_NULL_HANDLE;
     VmaAllocation mem = nullptr;
     uint64_t size = 0;   // the exact descriptor range: address prefix, header, then capacity() records
-    uint32_t demand_peak = 0;   // raw reservations since the last periodic tally (including clipped records)
+    uint64_t rings = 0;
+    uint64_t retry_growth_at_frame = 0;
+    bool actor_contents = false;   // the last recorded writer of a mesh pool used the private records
     sim_turf_capacity::Policy policy;
-    // (the floor is the game's own size: a list shrunk below it in an area without turf, Market, came back to Hyrule Field
-    // empty and grew list by list, and each growth's first copy into the game's records was a new write-back that a
-    // capture waited 250 ms for, with seconds-long submissions. Lists grow above stock for dense settings; below it they
-    // saved only about 28 MB)
+    // Keep at least the game's capacity ready for the first frame in an area with turf.
     SimTurfPrivate(bool pool, uint32_t maximum)
         : policy(pool ? Shader::Optimization::kSimTurfPoolCap : Shader::Optimization::kSimTurfBladeCap,
-                 pool ? 32u : 64u, maximum,
-                 pool ? Shader::Optimization::kSimTurfPoolCap : Shader::Optimization::kSimTurfBladeCap) {}
+                 maximum) {}
 };
 struct SimTurfRetired { VkBuffer buf; VmaAllocation mem; uint64_t after; };
-struct SimTurfSample { uint64_t addr, frame; bool pool; };
+struct SimTurfSample {
+    uint64_t addr, frame;
+    bool pool;
+    uint32_t actor_budget;
+    uint32_t auto_fade_key, fade_power, mesh_trigger_groups;
+};
+constexpr size_t kSimTurfHeaderWords = 4;   // indirect grid and the record counter
+constexpr size_t kSimTurfSampleWords = kSimTurfHeaderWords + 1;   // plus blade demand
 struct SimTurfBound {
     uint64_t addr;
     uint32_t orig, capacity;
@@ -473,29 +483,28 @@ struct SimTurfBound {
 };
 constexpr size_t kSimTurfPrivateMax = 8, kSimTurfSamplesPerRecording = 256;
 std::mutex sim_turf_mu;
+struct SimTurfWorkload {
+    MkwVkTurfStats counters{};
+    uint64_t frame = 0;
+    std::chrono::steady_clock::time_point observed;
+};
+std::mutex sim_turf_workload_mu;
+SimTurfWorkload sim_turf_workload;
+sim_turf_population::AutoFade sim_turf_auto_fade;
 std::vector<SimTurfPrivate> sim_turf_private[2];   // [0] the blade lists, [1] the pools
+std::unordered_map<uint64_t, TurfActorSnapshot> sim_turf_blade_writers;
+std::atomic<bool> sim_turf_actor_seen{false};
 std::vector<SimTurfRetired> sim_turf_retired;
 TLS_OBJECT(sim_turf_bound, std::vector<SimTurfBound>)   // private creators bound for the dispatch being recorded
-thread_local bool sim_turf_monitor_ready = false;   // this recording can observe demand; otherwise private lists fail closed
-bool sim_turf_adaptive() {
-    static const bool on = env_on_or("RX_VK_SIM_TURF_ADAPTIVE", 1);
-    return on;
+uint32_t sim_turf_group_limit(bool pool) {
+    return pool && !dev.uses_mesh_fallback(false) ? dev.max_mesh_groups : dev.props.limits.maxComputeWorkGroupCount[0];
 }
-// (what the bindings found, whole run: a line every 600 frames when it changed. "lost" is a reader that found nothing for an
-// address that had a private one before, taken since for another: it reads the game's buffer, records nobody wrote)
-struct SimTurfTally {
-    uint64_t found[2]{}, absent[2]{}, lost[2]{}, made[2]{}, retaken[2]{}, sum = 0, logged_sum = 0, logged_frame = 0;
-    std::unordered_set<uint64_t> ever[2];
-};
-SimTurfTally sim_turf_tally;
 uint32_t sim_turf_max_records(bool pool, uint64_t salign) {
     const uint64_t stride = pool ? 48 : 8, group = pool ? 32 : 64;
     const uint64_t room = dev.props.limits.maxStorageBufferRange > salign + Shader::Optimization::kSimTurfListHeader
                               ? dev.props.limits.maxStorageBufferRange - salign - Shader::Optimization::kSimTurfListHeader : 0;
-    // (a list's reader runs a workgroup for every `group` records, in one indirect command the game's program writes from the
-    // list's length: a pool's mesh draw (its compute fallback's dispatch), a blade list's dispatch. Past what the device takes in
-    // one the command is invalid: AMD's 65535 groups are 2,097,120 pool records, and a longer pool's turf flickered all over)
-    const uint64_t groups = pool && !dev.uses_mesh_fallback(false) ? dev.max_mesh_groups : dev.props.limits.maxComputeWorkGroupCount[0];
+    // The blade list drives a compute dispatch. The two mesh pool buffers can hold more than their draws submit.
+    const uint64_t groups = pool ? UINT32_MAX : sim_turf_group_limit(false);
     return (uint32_t)std::min<uint64_t>({UINT32_MAX, room / stride / group * group, groups * group});
 }
 void sim_turf_reap() {
@@ -514,64 +523,54 @@ bool sim_turf_resize(SimTurfPrivate& g, bool pool, uint64_t salign) {
     const uint64_t stride = pool ? 48 : 8;
     const uint64_t prefix = g.addr & (salign - 1);
     const uint64_t size = prefix + Shader::Optimization::kSimTurfListHeader + (uint64_t)g.policy.target() * stride;
+    const uint64_t tail = (size + salign - 1) & ~(salign - 1);
+    const uint64_t rings = pool ? 0 : tail;
+    const uint64_t bytes = rings ? rings + sim_turf_population::ring_bytes : size;
     VkBuffer buf = VK_NULL_HANDLE;
     VmaAllocation mem = nullptr;
     if (!size || size > dev.props.limits.maxStorageBufferRange ||
-        !create_device_buffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, buf, mem)) {
+        !create_device_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                         (rings ? VK_BUFFER_USAGE_TRANSFER_DST_BIT : 0), buf, mem)) {
         g.policy.install_failed();
+        // Keep the existing allocation and retry persistent demand after a cooldown.
+        g.retry_growth_at_frame = texture_frame_no() + 1 + 120;
         return false;
     }
     sim_turf_retire(g);
     g.buf = buf, g.mem = mem, g.size = size;
+    g.rings = rings;
     g.policy.installed();
     return true;
-}
-void sim_turf_observe(uint64_t addr, bool pool, uint32_t requested, uint64_t frame) {
-    std::lock_guard lk(sim_turf_mu);
-    for (SimTurfPrivate& g : sim_turf_private[pool]) {
-        if (g.addr != addr) continue;
-        g.demand_peak = std::max(g.demand_peak, requested);
-        if (g.policy.observe(requested, frame))
-            logf("vk: simulated turf: %s at %#llx requested %u of %u records: target %u", pool ? "pool" : "blade list",
-                 (unsigned long long)addr, requested, g.policy.capacity(), g.policy.target());
-        return;
-    }
-}
-void sim_turf_tally_log(uint64_t frame) {
-    SimTurfTally& t = sim_turf_tally;
-    if (frame < t.logged_frame + 600 || t.sum == t.logged_sum) return;
-    t.logged_frame = frame, t.logged_sum = t.sum;
-    uint32_t demand[2]{}, capacity[2]{};
-    for (int kind = 0; kind < 2; kind++)
-        for (SimTurfPrivate& g : sim_turf_private[kind]) {
-            if (g.demand_peak >= demand[kind]) demand[kind] = g.demand_peak, capacity[kind] = g.policy.capacity();
-            g.demand_peak = 0;
-        }
-    logf("vk: simulated turf: frame %llu: blade lists %llu found, %llu made, %llu retaken, %llu absent, %llu lost; pools %llu found, %llu made,"
-         " %llu retaken, %llu absent, %llu lost; peak demand blade %u/%u, pool %u/%u records", (unsigned long long)frame,
-         (unsigned long long)t.found[0], (unsigned long long)t.made[0],
-         (unsigned long long)t.retaken[0], (unsigned long long)t.absent[0], (unsigned long long)t.lost[0], (unsigned long long)t.found[1],
-         (unsigned long long)t.made[1], (unsigned long long)t.retaken[1], (unsigned long long)t.absent[1], (unsigned long long)t.lost[1],
-         demand[0], capacity[0], demand[1], capacity[1]);
 }
 VkDescriptorBufferInfo sim_turf_bound_result(SimTurfPrivate& g, uint64_t addr, uint32_t enc, bool pool, bool creator) {
     if (creator && g.buf)
         sim_turf_bound().push_back({addr, enc & 0xffffu, g.policy.capacity(), pool, g.buf});
     return {g.buf, 0, g.size};
 }
+void sim_turf_grow_actor(const SimTurfSample* samples, uint32_t demand) {
+    constexpr uint64_t step = 65536;
+    const uint32_t target = static_cast<uint32_t>(std::min<uint64_t>(
+        UINT32_MAX, (demand + uint64_t(demand) / 8 + step - 1) & ~(step - 1)));
+    std::lock_guard lock(sim_turf_mu);
+    const uint64_t frame = texture_frame_no() + 1;
+    for (size_t i = 0; i < 3; ++i) {
+        for (auto& list : sim_turf_private[samples[i].pool]) {
+            if (list.addr != samples[i].addr || demand <= list.policy.target() || frame < list.retry_growth_at_frame) continue;
+            list.policy.reserve(target);
+        }
+    }
+}
 VkDescriptorBufferInfo sim_turf_private_binding(uint64_t addr, uint32_t enc, uint64_t salign) {
     const VkDescriptorBufferInfo none{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
-    if (!addr || (sim_turf_adaptive() && !sim_turf_monitor_ready)) return none;
+    if (!addr) return none;
     const bool pool = (enc & Shader::kSimTurfStoragePool) != 0, creator = (enc & Shader::kSimTurfStorageCreator) != 0;
     std::lock_guard lk(sim_turf_mu);
     sim_turf_reap();
     std::vector<SimTurfPrivate>& v = sim_turf_private[pool];
     const uint64_t frame = texture_frame_no() + 1;
-    sim_turf_tally.sum++;
-    sim_turf_tally_log(frame);
     for (SimTurfPrivate& g : v)
         if (g.addr == addr) {
-            sim_turf_tally.found[pool]++, g.used = frame;
+            g.used = frame;
             if (creator && (!g.buf || g.policy.target() != g.policy.capacity())) {
                 const uint32_t before = g.policy.capacity(), target = g.policy.target();
                 if (sim_turf_resize(g, pool, salign))
@@ -583,10 +582,7 @@ VkDescriptorBufferInfo sim_turf_private_binding(uint64_t addr, uint32_t enc, uin
             }
             return sim_turf_bound_result(g, addr, enc, pool, creator);
         }
-    if (!creator) {
-        (sim_turf_tally.ever[pool].count(addr) ? sim_turf_tally.lost : sim_turf_tally.absent)[pool]++;
-        return none;
-    }
+    if (!creator) return none;
     SimTurfPrivate* g = nullptr;
     if (v.size() < kSimTurfPrivateMax) {
         v.emplace_back(pool, sim_turf_max_records(pool, salign));
@@ -600,7 +596,6 @@ VkDescriptorBufferInfo sim_turf_private_binding(uint64_t addr, uint32_t enc, uin
             return none;
         }
         g = &v.back();
-        sim_turf_tally.made[pool]++;
         logf("vk: simulated turf: a private %s for %#llx (%u records, %.1f MB, %zu of them)", pool ? "pool" : "blade list",
              (unsigned long long)addr, g->policy.capacity(), g->size / 1048576.0, v.size());
     } else {
@@ -617,13 +612,11 @@ VkDescriptorBufferInfo sim_turf_private_binding(uint64_t addr, uint32_t enc, uin
             return none;
         }
         g = &replacement;
-        sim_turf_tally.retaken[pool]++;
         static std::atomic<int> told{0};
         if (told++ < 8) logf("vk: simulated turf: the private %s of %#llx taken for %#llx", pool ? "pool" : "blade list",
                              (unsigned long long)old_addr, (unsigned long long)addr);
     }
     g->addr = addr, g->used = frame;
-    sim_turf_tally.ever[pool].insert(addr);
     return sim_turf_bound_result(*g, addr, enc, pool, creator);
 }
 /// (RX_VK_DRAW_STATS_PROGS) a stage's uniform and storage buffers as recorded, hex (first 1 KB each), once per program
@@ -1387,7 +1380,7 @@ bool pcache_load_off() {
 /// the file not read (pcache_load_off) they are judged too: a start that reads it would judge them the same
 bool pcache_drop_stale() {
     static const bool dropped = [] {
-        const std::string dir = cache_path("");   // (where pcache_init keeps them: the game folder's cache/, vk_paths.h)
+        const std::string dir = cache_path("");   // (where pcache_init keeps them: the shader cache folder, vk_paths.h)
         const pcache_stamp::Dropped gone = pcache_stamp::check(dir, program_cache_stamp(), pipelines_stamp_ok);
         if (gone.carried && gone.base)
             logf("vk: pipeline cache: another translator's (%llu MB, %llu MB when a precompile last finished alone) carried: most of "
@@ -1402,9 +1395,175 @@ bool pcache_drop_stale() {
     }();
     return dropped;
 }
+static bool movie_upscale_prewarm();
+
+static VkPipeline movie_upscale_pipe = VK_NULL_HANDLE;
+static VkPipelineLayout movie_upscale_layout = VK_NULL_HANDLE;
+static VkSampler movie_upscale_linear = VK_NULL_HANDLE;
+static bool movie_upscale_tried = false;
+static bool movie_upscale_made = false;
+
+static bool movie_upscale_init() {
+    if (movie_upscale_tried) return movie_upscale_made;
+    movie_upscale_tried = true;
+    VkDescriptorSetLayoutBinding bind[2] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                                            {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+    li.bindingCount = 2, li.pBindings = bind;
+    VkDescriptorSetLayout set{};
+    vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &set);
+    const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 8};
+    VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pi.setLayoutCount = 1, pi.pSetLayouts = &set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
+    vkCreatePipelineLayout(dev.device, &pi, nullptr, &movie_upscale_layout);
+    VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    const auto spv = BUILTIN_SPV(MOVIE_UPSCALE_COMP_SPV);
+    mi.codeSize = spv.size, mi.pCode = spv.code;
+    VkShaderModule m{};
+    {
+        IntelDriverGate gate;   // (the module's only: texture_compute_pipeline takes the same lock)
+        if (extern_guarded_shader_module(&mi, &m) != VK_SUCCESS) m = VK_NULL_HANDLE;
+    }
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
+    ci.layout = movie_upscale_layout;
+    // (vk_texture.cpp: through the pipeline cache, and without the optimizer where the driver refuses it. Asked once,
+    // optimized, here: an Arc A580 on 101.9175 refused the typed upscale helper's, a network's output a blit, #1874)
+    if (!m || texture_compute_pipeline(ci, movie_upscale_pipe) != VK_SUCCESS) movie_upscale_pipe = VK_NULL_HANDLE;
+    vkDestroyShaderModule(dev.device, m, nullptr);
+    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    si.maxLod = 0.25f;
+    vkCreateSampler(dev.device, &si, nullptr, &movie_upscale_linear);
+    movie_upscale_made = movie_upscale_pipe != VK_NULL_HANDLE;
+    return movie_upscale_made;
+}
+
+static bool movie_upscale_prewarm() {
+    static bool logged = false;
+    if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR) return false;
+    const bool ok = movie_upscale_init();
+    if (!logged) {
+        logged = true;
+        logf("vk: movie upscale pipeline prewarmed: %s", ok ? "yes" : "no");
+    }
+    return ok;
+}
+
+
+
+// One tiny dispatch of the movie upscale shader at startup: the first real dispatch otherwise
+// pays the driver's shader compile (213.9 ms in the v3.2.0 log) while the movie clock runs.
+static void movie_upscale_prewarm_dispatch() {
+    if (!movie_upscale_made) return;
+    const VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM;
+    VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = fmt;
+    ici.extent = {8, 8, 1};
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+    ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImage img[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkDeviceMemory mem[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkImageView view[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkCommandPool pool = VK_NULL_HANDLE;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    bool ok = true;
+    for (int i = 0; i < 2 && ok; i++) {
+        if (vkCreateImage(dev.device, &ici, nullptr, &img[i]) != VK_SUCCESS) { ok = false; break; }
+        VkMemoryRequirements req{};
+        vkGetImageMemoryRequirements(dev.device, img[i], &req);
+        uint32_t type = UINT32_MAX;
+        for (uint32_t k = 0; k < dev.memory.memoryTypeCount; k++)
+            if ((req.memoryTypeBits & (1u << k)) && (dev.memory.memoryTypes[k].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) { type = k; break; }
+        if (type == UINT32_MAX) { ok = false; break; }
+        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex = type;
+        if (vkAllocateMemory(dev.device, &ai, nullptr, &mem[i]) != VK_SUCCESS) { ok = false; break; }
+        if (vkBindImageMemory(dev.device, img[i], mem[i], 0) != VK_SUCCESS) { ok = false; break; }
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = img[i];
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = fmt;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (vkCreateImageView(dev.device, &vi, nullptr, &view[i]) != VK_SUCCESS) { ok = false; break; }
+    }
+    if (ok) {
+        VkCommandPoolCreateInfo cpci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        cpci.queueFamilyIndex = dev.queue_family;
+        if (vkCreateCommandPool(dev.device, &cpci, nullptr, &pool) != VK_SUCCESS) ok = false;
+        if (ok) {
+            VkCommandBufferAllocateInfo cba{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+            cba.commandPool = pool;
+            cba.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            cba.commandBufferCount = 1;
+            if (vkAllocateCommandBuffers(dev.device, &cba, &cmd) != VK_SUCCESS) ok = false;
+        }
+        if (ok) {
+            VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            if (vkBeginCommandBuffer(cmd, &bi) != VK_SUCCESS) ok = false;
+            if (ok) {
+                VkImageMemoryBarrier2 ib[2]{};
+                for (int i = 0; i < 2; i++) {
+                    ib[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+                    ib[i].srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
+                    ib[i].dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                    ib[i].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                    ib[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+                    ib[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    ib[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    ib[i].image = img[i];
+                    ib[i].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                    ib[i].dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
+                }
+                VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                di.imageMemoryBarrierCount = 2, di.pImageMemoryBarriers = ib;
+                vkCmdPipelineBarrier2(cmd, &di);
+                VkDescriptorImageInfo in_info{movie_upscale_linear, view[0], VK_IMAGE_LAYOUT_GENERAL};
+                VkDescriptorImageInfo out_info{VK_NULL_HANDLE, view[1], VK_IMAGE_LAYOUT_GENERAL};
+                VkWriteDescriptorSet w[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+                w[0].dstBinding = 0, w[0].descriptorCount = 1, w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w[0].pImageInfo = &in_info;
+                w[1].dstBinding = 1, w[1].descriptorCount = 1, w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, w[1].pImageInfo = &out_info;
+                const uint32_t size[2] = {8, 8};
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, movie_upscale_pipe);
+                vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, movie_upscale_layout, 0, 2, w);
+                vkCmdPushConstants(cmd, movie_upscale_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, size);
+                vkCmdDispatch(cmd, 1, 1, 1);
+                if (vkEndCommandBuffer(cmd) != VK_SUCCESS) ok = false;
+            }
+        }
+        if (ok) {
+            VkCommandBufferSubmitInfo csi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+            csi.commandBuffer = cmd;
+            VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+            si.commandBufferInfoCount = 1;
+            si.pCommandBufferInfos = &csi;
+            if (vkQueueSubmit2(dev.queue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS) ok = false;
+            else if (vkQueueWaitIdle(dev.queue) != VK_SUCCESS) ok = false;
+        }
+    }
+    if (pool) vkDestroyCommandPool(dev.device, pool, nullptr);
+    for (int i = 0; i < 2; i++) {
+        if (view[i]) vkDestroyImageView(dev.device, view[i], nullptr);
+        if (img[i]) vkDestroyImage(dev.device, img[i], nullptr);
+        if (mem[i]) vkFreeMemory(dev.device, mem[i], nullptr);
+    }
+    logf("vk: movie upscale dispatch prewarmed: %s", ok ? "yes" : "no");
+}
+
+
 void pcache_init() {
     if (pcache) return;
-    const std::string dir = pcache_dir = cache_path("");   // (the game folder's cache/, with its separator: vk_paths.h)
+    const std::string dir = pcache_dir = cache_path("");   // (the shader cache folder, with its separator: vk_paths.h)
     if (const size_t removed = PipelineCacheFile::cleanup_temporaries(dir))
         logf("vk: pipeline cache: %zu old temporary files removed", removed);
     pcache_path = dir + "longshot_vk_pipelines.bin";
@@ -1438,6 +1597,8 @@ void pcache_init() {
     size_t held = 0;
     PcacheFetch fetch(-1);
     if (pcache && vkGetPipelineCacheData(dev.device, pcache, &held, nullptr) == VK_SUCCESS) pcache_saved_size = held;
+    movie_upscale_prewarm();
+    movie_upscale_prewarm_dispatch();
 }
 
 struct Targets {
@@ -1450,6 +1611,7 @@ struct Targets {
     Texture* depth = nullptr;
     VkImageView depth_view = VK_NULL_HANDLE;
     VkFormat depth_format = VK_FORMAT_UNDEFINED;
+    VkImageLayout depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     int n = 0;
     bool has_block_images = false;
     uint32_t width = 0, height = 0;
@@ -1743,7 +1905,7 @@ VkResult note_out_of_memory(VkResult r) {
 }
 // ---- (longshot) The preparation's journal (prepare_journal.h; docs/dev/reference/shader-preparation.md) ----
 // A --prepare-shaders run that was given a file (--prepare-journal) writes a line before and after each driver compile call
-// it makes, so that the Builder's supervisor (nx2/prepare_supervisor.py) can tell which shader a run died or hung in, leave
+// it makes, so that the builder's supervisor (build-driver supervisor.rs) can tell which shader a run died or hung in, leave
 // that one out and start again. Here and not in the guards above: they are compiled alone by the checks, and a begin must
 // be written outside the armed window. The calls covered are the three the preparation makes: a program's shader modules
 // (vk_shader.cpp make_module, through extern_guarded_shader_module) and the pipelines built with a cache
@@ -2218,7 +2380,7 @@ uint64_t program_wm_sig(const Program& p) {
 // pipeline the game asks for is noted in longshot_pipelines.bin, by what built it; a release build, before the game starts,
 // makes every kept program ready and builds every noted pipeline on all the CPUs (the driver's own cache, longshot_vk_pipelines.bin,
 // makes that quick), so that nothing is built during play. RX_VK_PRECOMPILE=1: in any build; =0: off. A build with
-// RX_RELEASE=1 (nx2/build.py) has it on. The notes are written in every build ----
+// RX_RELEASE=1 (builder/crates/build-compile) has it on. The notes are written in every build ----
 std::mutex note_mu;
 FILE* note_file = nullptr;
 std::unordered_set<uint64_t> noted;   // (a pipeline once in the file, however many runs meet it)
@@ -2523,7 +2685,7 @@ void compute_variant_note(uint64_t key, uint64_t variant) {
 // longshot_pipeline_states.bin beside the executable. Unlike longshot_pipelines.bin it is good for any build of the back end: when
 // the shaders are prepared for a new one (prepare_run), every pipeline in it is noted for the precompile, its program translated
 // first when the seed's are not that one, so that a new release, or a new install with a list from someone else's play
-// (longshot_pipeline_states_shipped.bin, nx2/make_game.py: merged from assets/pipeline_states/), builds them before the game and not in
+// (longshot_pipeline_states_shipped.bin, longshot-builder: merged from assets/pipeline_states/), builds them before the game and not in
 // play. Only hashes, formats and state: the stages themselves come from the player's own game (longshot_shaders.bin).
 // Version 2 (HKSTATE2) holds what the game asked for, not what this GPU made of it: the targets' NVN formats (version 1 had the
 // Vulkan formats this device chose: decoded ASTC, widened formats), the draw's own topology and whether it was a mesh draw (not the
@@ -2583,7 +2745,7 @@ struct StateRec2 {
 static_assert(sizeof(StateRec2) == 552 && std::is_trivially_copyable_v<StateRec2>, "the state list's record is a file format");
 std::string state_list_path(const char* name) {
     // (the shipped list is the build's, beside the game; the ones play adds to are this PC's, in the game folder's cache/)
-    return strstr(name, "_shipped") ? game_folder_path() + name : cache_path(name);
+    return strstr(name, "_shipped") ? data_file(name) : cache_path(name);
 }
 template <class R>
 uint64_t state_hash(const R& r) {
@@ -2642,6 +2804,13 @@ bool state_v2_resolve(const StateRec2& v, StateRec& r) {
     std::memcpy(r.answers, v.answers, sizeof r.answers), std::memcpy(r.questions, v.questions, sizeof r.questions);
     return formats_ok(r.n, r.color_format, r.has_depth, r.depth_format);
 }
+/// Whether play makes the game's R11G11B10F render targets RGBX16F (host/scene_format.h, nvn_native.c made_desc): HDR Native with
+/// the PsychoV35 tone mapper, unless HOS_SCENE_RGBA16F=0. The shader preparation then builds a list's pipelines for both formats
+bool scene_targets_rgba16f() {
+    // (the rows, not scene_tonemap_on: the Builder's preparation has no swapchain to say the display is HDR; on an SDR display the
+    // extra pipelines are only unused)
+    return env_on_or("HOS_SCENE_RGBA16F", 1) && opts.hdr == 2 && opts.hdr_tonemap == 1;
+}
 /// The records of a state list of either version, each resolved for this device (none when it is not one). *version: the file's
 /// (0: not a list). Only its pipelines: the compute programs it names (StateRec2::kCompute) have nothing to resolve and are read by
 /// state_list_computes; a kind this build does not know is left out
@@ -2667,8 +2836,19 @@ std::vector<StateRec> state_list_read(const std::string& path, int* version = nu
             if (version) *version = 2;
             StateRec2 v;
             StateRec r;
-            while (fread(&v, sizeof v, 1, f) == 1)
-                if (!v.kind && state_v2_resolve(v, r)) out.push_back(r);
+            const bool scene = scene_targets_rgba16f();
+            while (fread(&v, sizeof v, 1, f) == 1) {
+                if (v.kind) continue;
+                if (state_v2_resolve(v, r)) out.push_back(r);
+                // (the same draw into the scene's light made RGBX16F with PsychoV35, host/scene_format.h: the lists were
+                // recorded with it R11G11B10F, so without this each such pipeline is made when it is first drawn)
+                StateRec2 w = v;
+                bool any = false;
+                for (uint32_t k = 0; scene && w.samples == 1 && k < std::min(w.n, 8u); k++)
+                    if (w.color_nvn[k] == NVN_FORMAT_R11G11B10F && w.view_nvn[k] == NVN_FORMAT_R11G11B10F)
+                        w.color_nvn[k] = NVN_FORMAT_RGBX16F, any = true;
+                if (any && state_v2_resolve(w, r)) out.push_back(r);
+            }
         }
     }
     fclose(f);
@@ -2693,7 +2873,7 @@ std::vector<uint64_t> state_list_computes(const std::string& path) {
 }
 /// The compute programs the precompile keeps ready before play (precompile_run). which: RX_VK_PRECOMPILE_COMPUTES, null when not set.
 /// keys, each once: those this install's play dispatched (longshot_computes.bin: learned) and those the shipped state list names
-/// (every one of them: a list is bounded where it is made, nx2/pipeline_states.py check and read_sent, never cut short here, where
+/// (every one of them: a list is bounded where it is made, scripts/pipeline_states.py check and read_sent, never cut short here, where
 /// a program left out would only show as a stall in play; not when state_lists is false or which is "learned").
 /// all: every kept compute program instead:
 ///  - a first start, with nothing learned yet (and whenever nothing names any, or which is "all"). The shipped list names what
@@ -3136,6 +3316,107 @@ struct PipeFast {
 };
 thread_local PipeFast pipe_fast[2];
 
+static_assert(VK_SHADER_STAGE_VERTEX_BIT == pipe_fast::kVkStageVertexBit &&
+              VK_SHADER_STAGE_FRAGMENT_BIT == pipe_fast::kVkStageFragmentBit);
+TLS_OBJECT(pipe_fast_tls, pipe_fast::StateT<PipeEntry>)
+thread_local int pipe_fast_mode = 1;
+thread_local pipe_fast::Stats pipe_fast_flushed{};
+thread_local uint64_t pipe_fast_recordings = 0;
+std::atomic<uint64_t> st_pf_calls{0}, st_pf_l1_hits{0}, st_pf_l1_misses{0}, st_pf_mine_hits{0},
+    st_pf_loads_hits{0}, st_pf_loads_misses{0}, st_pf_checks{0}, st_pf_key_mismatches{0}, st_pf_mismatches{0};
+
+int parse_pipe_fast_env() {
+    const char* e = getenv("RX_VK_PIPE_FAST");
+    if (!e || !*e) return 1;
+    if (std::strcmp(e, "check") == 0 || std::strcmp(e, "2") == 0) return 2;
+    return env_value_off(e) ? 0 : 1;
+}
+
+void pipe_fast_flush_stats() {
+    if (!pipe_fast_tls_tls) return;
+    const pipe_fast::Stats& cur = pipe_fast_tls_tls->stats;
+    pipe_fast::Stats& prev = pipe_fast_flushed;
+    auto flush = [](std::atomic<uint64_t>& dst, uint64_t now, uint64_t& was) {
+        const uint64_t d = now - was;
+        if (d) {
+            dst.fetch_add(d, std::memory_order_relaxed);
+            was = now;
+        }
+    };
+    flush(st_pf_calls, cur.calls, prev.calls);
+    flush(st_pf_l1_hits, cur.l1_hits, prev.l1_hits);
+    flush(st_pf_l1_misses, cur.l1_misses, prev.l1_misses);
+    flush(st_pf_mine_hits, cur.mine_hits, prev.mine_hits);
+    flush(st_pf_loads_hits, cur.loads_hits, prev.loads_hits);
+    flush(st_pf_loads_misses, cur.loads_misses, prev.loads_misses);
+    flush(st_pf_checks, cur.checks, prev.checks);
+    flush(st_pf_key_mismatches, cur.key_mismatches, prev.key_mismatches);
+    flush(st_pf_mismatches, cur.mismatches, prev.mismatches);
+}
+
+void pipe_fast_log(const char* why) {
+    pipe_fast_flush_stats();
+    const uint64_t calls = st_pf_calls.load(std::memory_order_relaxed);
+    const uint64_t hits = st_pf_l1_hits.load(std::memory_order_relaxed);
+    const uint64_t misses = st_pf_l1_misses.load(std::memory_order_relaxed);
+    const uint64_t mine_hits = st_pf_mine_hits.load(std::memory_order_relaxed);
+    const uint64_t loads_hits = st_pf_loads_hits.load(std::memory_order_relaxed);
+    const uint64_t loads_misses = st_pf_loads_misses.load(std::memory_order_relaxed);
+    const uint64_t checks = st_pf_checks.load(std::memory_order_relaxed);
+    const uint64_t key_mm = st_pf_key_mismatches.load(std::memory_order_relaxed);
+    const uint64_t pe_mm = st_pf_mismatches.load(std::memory_order_relaxed);
+    if (!calls && !checks && !key_mm && !pe_mm) return;
+    const double hit_pct = calls ? (100.0 * (double)hits / (double)calls) : 0.0;
+    logf("vk: [pipe_fast] %s: mode=%d calls=%llu l1_hits=%llu (%.1f%%) l1_misses=%llu mine_hits=%llu "
+         "loads_hits=%llu loads_misses=%llu checks=%llu key_mismatches=%llu mismatches=%llu",
+         why, pipe_fast_mode, (unsigned long long)calls, (unsigned long long)hits, hit_pct,
+         (unsigned long long)misses, (unsigned long long)mine_hits, (unsigned long long)loads_hits,
+         (unsigned long long)loads_misses, (unsigned long long)checks, (unsigned long long)key_mm,
+         (unsigned long long)pe_mm);
+}
+
+void pipe_fast_begin_recording() {
+    static const int env = parse_pipe_fast_env();
+    // (HOS_AB=RX_VK_PIPE_FAST=<v>: each recording runs one way whole; fast L1 and baseline share mine)
+    const int v = host && host->ab_value ? host->ab_value("RX_VK_PIPE_FAST", env) : env;
+    pipe_fast_mode = std::clamp(v, 0, 2);
+    if (pipe_fast_mode != 0) (void)pipe_fast_tls();
+    pipe_fast_flush_stats();
+    if (++pipe_fast_recordings % 60 == 0 && (pipe_fast_mode == 2 || st_pf_checks.load(std::memory_order_relaxed))) {
+        pipe_fast_log("periodic");
+    }
+}
+
+[[gnu::noinline]] void pipe_fast_check_record(pipe_fast::StateT<PipeEntry>& st, const Program& p, const Targets& at,
+                                              uint8_t eds_mask, uint64_t fast_key, uint64_t base_key,
+                                              PipeEntry* fast_pe, PipeEntry* base_pe, bool l1_hit) {
+    st.stats.checks++;
+    if (fast_key != base_key) {
+        st.stats.key_mismatches++;
+        const uint64_t n = st_pf_key_mismatches.fetch_add(1, std::memory_order_relaxed) + 1;
+        pipe_fast_flushed.key_mismatches = st.stats.key_mismatches;
+        if (n <= 20) {
+            logf("vk: [pipe_fast] key mismatch: prog=%016llx var=%016llx fast=%016llx base=%016llx "
+                 "(mesh=%d fb=%d n=%d eds=%#x)",
+                 (unsigned long long)p.key, (unsigned long long)p.variant,
+                 (unsigned long long)fast_key, (unsigned long long)base_key,
+                 p.mesh ? 1 : 0, p.fallback ? 1 : 0, at.n, (unsigned)eds_mask);
+        }
+    }
+    if (fast_pe != base_pe) {
+        st.stats.mismatches++;
+        const uint64_t n = st_pf_mismatches.fetch_add(1, std::memory_order_relaxed) + 1;
+        pipe_fast_flushed.mismatches = st.stats.mismatches;
+        if (n <= 20) {
+            logf("vk: [pipe_fast] pe mismatch: prog=%016llx var=%016llx fast_pe=%p base_pe=%p "
+                 "(l1_hit=%d fast_key=%016llx base_key=%016llx)",
+                 (unsigned long long)p.key, (unsigned long long)p.variant,
+                 (void*)fast_pe, (void*)base_pe, l1_hit ? 1 : 0,
+                 (unsigned long long)fast_key, (unsigned long long)base_key);
+        }
+    }
+}
+
 /// (longshot) the stage a graphics pipeline's vertex input comes from (a fallback program's first stage is a compute one)
 const Shader::Info* vertex_info(const Program& p) {
     for (const Stage& st : p.stages)
@@ -3183,40 +3464,125 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     // the key: what is baked into it (the rest is dynamic state)
     // (longshot: and which variant: p.key is the same for all the variants of a program by its textures' types, and a draw of
     // one ran another's shaders under its own descriptors)
-    uint32_t formats[8]{};
-    uint32_t vattr[16]{}, divs[16]{};
-    uint64_t blend[8]{};
-    for (int i = 0; i < 8 && i < at.n; i++) formats[i] = (uint32_t)at.color_format[i];
-    for (int i = 0; i < 16; i++) vattr[i] = s.vattr[i], divs[i] = s.vstream[i].divisor;
-    for (int i = 0; i < 8; i++) std::memcpy(&blend[i], &s.blend[i], 8);
+    const int mode = pipe_fast_mode;
     const int topo_c = topology_class(topo);
-    const uint32_t blend_en = (uint32_t)s.color.blend_en, chmask = s.chmask.mask, poly = (uint32_t)s.poly.mode;
-    const uint32_t clamp = s.depth_clamp ? 1u : 0u, a2c = s.ms.a2c ? 1u : 0u;
-    for (const PipeFast& f : pipe_fast)
-        if (f.on && f.pe &&
-            pipe_same((uint64_t)(uintptr_t)&p, p.variant, topo_c, (uint32_t)at.samples, at.n, (uint32_t)at.depth_format,
-                      formats, s.nvattr, vattr, divs, blend_en, blend, chmask, poly, clamp, a2c, f.prog, f.variant, f.topo,
-                      f.samples, f.n, f.depth, f.formats, f.nvattr, f.vattr, f.div, f.blend_en, f.blend, f.chmask, f.poly,
-                      f.clamp, f.a2c)) {
-            FINE_N(FC_PIPE_FAST, 1);
-            return f.pe;
-        }
-    auto remember = [&](PipeEntry* e) {
-        if (!e) return e;
+    uint8_t eds_mask = 0;
+    uint16_t vloads_mask = 0;
+    uint32_t fs_write_mask = 0;
+    uint64_t key = 0;
+    mkwvk::pipe_fast::StateT<PipeEntry>* pf_st_ptr = nullptr;
+    auto remember_base = [&](PipeEntry* e, const uint32_t formats[8], const uint32_t vattr[16], const uint32_t divs[16],
+                             uint32_t blend_en, const uint64_t blend[8], uint32_t chmask, uint32_t poly, uint32_t clamp, uint32_t a2c) {
+        if (!e) return;
         if (!(pipe_fast[0].on && pipe_fast[0].pe == e)) pipe_fast[1] = pipe_fast[0];
         PipeFast& f = pipe_fast[0];
         f.on = true, f.pe = e, f.prog = (uint64_t)(uintptr_t)&p, f.variant = p.variant, f.topo = topo_c;
         f.samples = (uint32_t)at.samples, f.n = at.n, f.depth = (uint32_t)at.depth_format, f.nvattr = s.nvattr;
         f.blend_en = blend_en, f.chmask = chmask, f.poly = poly, f.clamp = clamp, f.a2c = a2c;
-        std::memcpy(f.formats, formats, sizeof formats);
-        std::memcpy(f.vattr, vattr, sizeof vattr);
-        std::memcpy(f.div, divs, sizeof divs);
-        std::memcpy(f.blend, blend, sizeof blend);
+        std::memcpy(f.formats, formats, sizeof f.formats);
+        std::memcpy(f.vattr, vattr, sizeof f.vattr);
+        std::memcpy(f.div, divs, sizeof f.div);
+        std::memcpy(f.blend, blend, sizeof f.blend);
+    };
+    if (mode == 0) {
+        uint32_t formats[8]{};
+        uint32_t vattr[16]{}, divs[16]{};
+        uint64_t blend[8]{};
+        for (int i = 0; i < 8 && i < at.n; i++) formats[i] = (uint32_t)at.color_format[i];
+        for (int i = 0; i < 16; i++) vattr[i] = s.vattr[i], divs[i] = s.vstream[i].divisor;
+        for (int i = 0; i < 8; i++) std::memcpy(&blend[i], &s.blend[i], 8);
+        const uint32_t blend_en = (uint32_t)s.color.blend_en, chmask = s.chmask.mask, poly = (uint32_t)s.poly.mode;
+        const uint32_t clamp = s.depth_clamp ? 1u : 0u, a2c = s.ms.a2c ? 1u : 0u;
+        for (const PipeFast& f : pipe_fast)
+            if (f.on && f.pe &&
+                pipe_same((uint64_t)(uintptr_t)&p, p.variant, topo_c, (uint32_t)at.samples, at.n, (uint32_t)at.depth_format,
+                          formats, s.nvattr, vattr, divs, blend_en, blend, chmask, poly, clamp, a2c, f.prog, f.variant, f.topo,
+                          f.samples, f.n, f.depth, f.formats, f.nvattr, f.vattr, f.div, f.blend_en, f.blend, f.chmask, f.poly,
+                          f.clamp, f.a2c)) {
+                FINE_N(FC_PIPE_FAST, 1);
+                return f.pe;
+            }
+        key = pipeline_key(p, s, at, topo);
+        pf_st_ptr = &pipe_fast_tls();
+    } else {
+        pf_st_ptr = &pipe_fast_tls();
+        mkwvk::pipe_fast::StateT<PipeEntry>& pf_st = *pf_st_ptr;
+        auto& mine = pf_st.mine;
+        eds_mask = mkwvk::pipe_fast::make_eds_mask(dev.eds3_blend, dev.eds3_polygon, dev.eds3_clamp, dev.eds3_a2c);
+        pf_st.stats.calls++;
+        PipeEntry* fast_l1_pe = mkwvk::pipe_fast::lookup(pf_st, p, s, at, topo_c, eds_mask);
+        if (fast_l1_pe) {
+            pf_st.stats.l1_hits++;
+            if (mode == 1) {
+                FINE_N(FC_PIPE_FAST, 1);
+                return fast_l1_pe;
+            }
+        } else {
+            pf_st.stats.l1_misses++;
+        }
+        key = mkwvk::pipe_fast::compute_pipeline_key(pf_st, p, s, at, topo_c, eds_mask, &vloads_mask, &fs_write_mask);
+        if (mode == 2) {
+            uint32_t formats[8]{};
+            uint32_t vattr[16]{}, divs[16]{};
+            uint64_t blend[8]{};
+            for (int i = 0; i < 8 && i < at.n; i++) formats[i] = (uint32_t)at.color_format[i];
+            for (int i = 0; i < 16; i++) vattr[i] = s.vattr[i], divs[i] = s.vstream[i].divisor;
+            for (int i = 0; i < 8; i++) std::memcpy(&blend[i], &s.blend[i], 8);
+            const uint32_t blend_en = (uint32_t)s.color.blend_en, chmask = s.chmask.mask, poly = (uint32_t)s.poly.mode;
+            const uint32_t clamp = s.depth_clamp ? 1u : 0u, a2c = s.ms.a2c ? 1u : 0u;
+            PipeEntry* base_l1_pe = nullptr;
+            for (const PipeFast& f : pipe_fast)
+                if (f.on && f.pe &&
+                    pipe_same((uint64_t)(uintptr_t)&p, p.variant, topo_c, (uint32_t)at.samples, at.n, (uint32_t)at.depth_format,
+                              formats, s.nvattr, vattr, divs, blend_en, blend, chmask, poly, clamp, a2c, f.prog, f.variant, f.topo,
+                              f.samples, f.n, f.depth, f.formats, f.nvattr, f.vattr, f.div, f.blend_en, f.blend, f.chmask, f.poly,
+                              f.clamp, f.a2c)) {
+                    base_l1_pe = f.pe;
+                    break;
+                }
+            const uint64_t base_key = pipeline_key(p, s, at, topo);
+            PipeEntry* fast_pe = fast_l1_pe;
+            if (!fast_pe) {
+                if (auto m = mine.find(key); m != mine.end()) fast_pe = m->second;
+                else if (auto it = pipelines.find(key); it != pipelines.end()) fast_pe = it->second.get();
+            }
+            PipeEntry* base_pe = base_l1_pe;
+            if (!base_pe) {
+                if (auto m = mine.find(base_key); m != mine.end()) base_pe = m->second;
+                else if (auto it = pipelines.find(base_key); it != pipelines.end()) base_pe = (mine[base_key] = it->second.get());
+            }
+            pipe_fast_check_record(pf_st, p, at, eds_mask, key, base_key, fast_pe, base_pe, fast_l1_pe != nullptr);
+            key = base_key;
+            if (base_pe) {
+                if (!fast_l1_pe) mkwvk::pipe_fast::store(pf_st, base_pe, p, s, at, topo_c, eds_mask, vloads_mask, fs_write_mask);
+                if (!base_l1_pe) remember_base(base_pe, formats, vattr, divs, blend_en, blend, chmask, poly, clamp, a2c);
+                if (fast_l1_pe) FINE_N(FC_PIPE_FAST, 1);
+                else FINE_X(FC_PIPE_MAP, 1);
+                return base_pe;
+            }
+        }
+    }
+    mkwvk::pipe_fast::StateT<PipeEntry>& pf_st = *pf_st_ptr;
+    auto& mine = pf_st.mine;
+    auto remember = [&](PipeEntry* e) {
+        if (!e) return e;
+        if (mode != 0) mkwvk::pipe_fast::store(pf_st, e, p, s, at, topo_c, eds_mask, vloads_mask, fs_write_mask);
+        if (mode != 1) {
+            uint32_t formats[8]{};
+            uint32_t vattr[16]{}, divs[16]{};
+            uint64_t blend[8]{};
+            for (int i = 0; i < 8 && i < at.n; i++) formats[i] = (uint32_t)at.color_format[i];
+            for (int i = 0; i < 16; i++) vattr[i] = s.vattr[i], divs[i] = s.vstream[i].divisor;
+            for (int i = 0; i < 8; i++) std::memcpy(&blend[i], &s.blend[i], 8);
+            remember_base(e, formats, vattr, divs, (uint32_t)s.color.blend_en, blend, s.chmask.mask,
+                          (uint32_t)s.poly.mode, s.depth_clamp ? 1u : 0u, s.ms.a2c ? 1u : 0u);
+        }
         return e;
     };
-    const uint64_t key = pipeline_key(p, s, at, topo);
-    static thread_local FlatMap<uint64_t, PipeEntry*> mine;   // (entries live as long as the cache)
-    if (auto m = mine.find(key); m != mine.end()) return FINE_X(FC_PIPE_MAP, 1), remember(m->second);
+    if (auto m = mine.find(key); m != mine.end()) {
+        if (mode == 1) pf_st.stats.mine_hits++;
+        return FINE_X(FC_PIPE_MAP, 1), remember(m->second);
+    }
     PROF_EXACT();   // (new to this thread, or new: rare, and a pipeline made can take milliseconds)
     auto it = pipelines.find(key);
     if (it != pipelines.end()) return remember(mine[key] = it->second.get());
@@ -3845,10 +4211,11 @@ uint32_t aniso_override() {
 }
 // (longshot) The upscalers' texture LOD bias. OoT draws its 3D at 3/4 of the output and gives its world's materials a LOD bias of
 // -0.5 for that (sampler_make's log line). An upscaler that draws from another share adds to the samplers the game biases below 0
-// (upscaler_rows.h upscale_lod_bias_for): DLSS and DLAA NVIDIA's log2(render / output) - 1 in all (Quality -1.17 more, DLAA -0.58,
-// Auto -1), FSR 3.1 and FSR 4 log2(share / 0.75) below 75 %; 0 with the game's own upscale, Off and FSR 4's native AA.
-// RX_VK_UPSCALE_LOD_BIAS=0: off. RX_VK_DLSS_LOD_OFFSET=<steps>: DLSS's -1 for a run (0: the render size's own detail, as
-// before). Part of every sampler's key; the menu's Upscaler, Render resolution and Quality preset rows move the samplers' generation
+// (upscaler_rows.h upscale_lod_bias_for): DLSS, DLAA, FSR 3.1, FSR 4 and FSR 4's native AA use log2(render / output) - 1 in all
+// (Quality -1.17 more, Native AA / 100% -0.58, Auto -1), XeSS uses log2(share / 0.75) below 75 %; 0 with the game's own upscale,
+// Off and XeSS's native AA. RX_VK_UPSCALE_LOD_BIAS=0: off. RX_VK_DLSS_LOD_OFFSET=<steps>: the -1 offset for a run (0: the render
+// size's own detail, as before). Part of every sampler's key; the menu's Upscaler, Render resolution and Quality preset rows move
+// the samplers' generation
 float upscale_lod_bias() {
     static const bool off = getenv("RX_VK_UPSCALE_LOD_BIAS") && atoi(getenv("RX_VK_UPSCALE_LOD_BIAS")) == 0;
     if (off) return 0.0f;
@@ -4096,6 +4463,8 @@ uint32_t handle_of(const NvnState& s, const Stage& st, const D& d, uint32_t k) {
             const uint32_t b = stage_cbuf_word(s, st, d.secondary_cbuf_index, d.secondary_cbuf_offset + k * step)
                                << d.secondary_shift_left;
             h = a | b;
+        } else if (d.shift_single_word) {
+            h <<= d.shift_left;
         }
     }
     return h;
@@ -4368,13 +4737,74 @@ void ub_snap_check(UbSnap* memo, bool hit, uint64_t addr, uint8_t* dst, uint64_t
 }
 // (longshot) The Grass distance row (opts.grass_distance): how far the short decorative blades reach (Kokiri Forest's
 // tufts, the moss on its stones). The game draws them from patches that a compute program picks around Link (383a566958350efe), its
-// scene buffer's word 75 the radius (22 m), and each blade goes through a random cut by its distance in the task stage of
+// scene buffer's word 75 the radius (22 m); where 383a doesn't run (Zora's Domain) the game's GPU culling, b612216258832b9c,
+// hands them out within the same word 75 (30 m there), so both programs' copy is scaled: with b612's left alone, the fades
+// moved past its radius and whole patches popped in at its edge. Each blade goes through a random cut by its distance in the task stage of
 // both programs that draw it: 43ec86f35fd937b9 (the colour) and 8a8304edb7bdf4bf (a pass over the same blades), words 46 and
 // 47 of their scene buffer (the shaders' c3) giving a fade from 12 to 22 m. At n times the reach the radius is n times as
 // large and both fades n times as far: the copy the GPU reads is changed, never the game's memory. Only a positive value of
 // those words is changed (the same buffer slot has other numbers in other stages). Large-scale flowing simulated turf is
 // controlled separately by Simulated turf; its demand is served by the adaptive private lists above.
 // RX_VK_GRASS_DISTANCE=<n> (1 to 8) over the row for a run
+thread_local int ubo_ssbo_fast_mode = 1;
+thread_local float rec_grass_reach = 1.0f;
+thread_local ReadSpanTable tl_read_span_table{};
+thread_local uint64_t ubo_ssbo_fast_checks = 0, ubo_ssbo_fast_hits = 0, ubo_ssbo_fast_misses = 0,
+                      ubo_ssbo_fast_ub_bypasses = 0, ubo_ssbo_fast_mismatches = 0;
+
+int parse_ubo_ssbo_fast_env() {
+    const char* e = getenv("RX_VK_UBO_SSBO_FAST");
+    if (!e || !*e) return 1;
+    if (std::strcmp(e, "check") == 0) return 2;
+    return env_value_off(e) ? 0 : 1;
+}
+
+inline void ubo_ssbo_fast_log_summary_if_due() {
+    if (ubo_ssbo_fast_checks && ubo_ssbo_fast_checks % 100000 == 0) {
+        logf("vk: ubo_ssbo_fast check: %llu checks, %llu hits (%.1f%%), %llu misses, %llu ub_bypasses, %llu mismatches",
+             (unsigned long long)ubo_ssbo_fast_checks, (unsigned long long)ubo_ssbo_fast_hits,
+             100.0 * (double)ubo_ssbo_fast_hits / (double)ubo_ssbo_fast_checks,
+             (unsigned long long)ubo_ssbo_fast_misses, (unsigned long long)ubo_ssbo_fast_ub_bypasses,
+             (unsigned long long)ubo_ssbo_fast_mismatches);
+    }
+}
+
+/// Resolves a read-only UBO/SSBO GPU range through the per-thread 64x2-way L1 ReadSpanTable when
+/// RX_VK_UBO_SSBO_FAST is on, validating 1:1 parity against gpu_buffer_bind in =check mode.
+[[gnu::always_inline]] inline BufferRef fast_read_bind(uint64_t addr, uint64_t size) {
+    if (ubo_ssbo_fast_mode == 0) return gpu_buffer_bind(addr, size, false);
+    const uint64_t stamp = g_bind_stamp_fast.load(std::memory_order_relaxed);
+    if (ubo_ssbo_fast_mode == 1) {
+        BufferRef b;
+        if (tl_read_span_table.lookup(addr, size, stamp, b)) return b;
+        ReadSpan span{};
+        b = gpu_buffer_bind_with_span(addr, size, &span);
+        if (span.buf != VK_NULL_HANDLE) tl_read_span_table.insert(addr, span);
+        return b;
+    }
+    BufferRef cached;
+    const bool hit = tl_read_span_table.lookup(addr, size, stamp, cached, false);
+    ReadSpan span{};
+    BufferRef actual = hit ? gpu_buffer_bind(addr, size, false) : gpu_buffer_bind_with_span(addr, size, &span);
+    ubo_ssbo_fast_checks++;
+    if (hit) {
+        ubo_ssbo_fast_hits++;
+        if (cached.buffer != actual.buffer || cached.offset != actual.offset) {
+            ubo_ssbo_fast_mismatches++;
+            if (ubo_ssbo_fast_mismatches <= 20)
+                logf("vk: ubo_ssbo_fast span mismatch (addr=%#llx size=%#llx stamp=%#llx): cached=(%p,%#llx) actual=(%p,%#llx)",
+                     (unsigned long long)addr, (unsigned long long)size, (unsigned long long)stamp,
+                     (void*)cached.buffer, (unsigned long long)cached.offset,
+                     (void*)actual.buffer, (unsigned long long)actual.offset);
+        }
+    } else {
+        ubo_ssbo_fast_misses++;
+        if (span.buf != VK_NULL_HANDLE) tl_read_span_table.insert(addr, span);
+    }
+    ubo_ssbo_fast_log_summary_if_due();
+    return actual;
+}
+
 thread_local uint64_t ub_prog_key = 0;   // (the program whose descriptors build_descriptors is making: draw and dispatch set it)
 float grass_reach() {
     static const char* const env = getenv("RX_VK_GRASS_DISTANCE");
@@ -4383,6 +4813,13 @@ float grass_reach() {
     static const float times[] = {1.0f, 2.0f, 3.0f, 4.0f};
     const int v = menu_grass_distance();
     return v >= 0 && v < 4 ? times[v] : 1.0f;
+}
+void ubo_ssbo_fast_begin_recording() {
+    static const int env = parse_ubo_ssbo_fast_env();
+    // (HOS_AB=RX_VK_UBO_SSBO_FAST=<v>: each recording runs one way whole)
+    const int v = host && host->ab_value ? host->ab_value("RX_VK_UBO_SSBO_FAST", env) : env;
+    ubo_ssbo_fast_mode = std::clamp(v, 0, 2);
+    rec_grass_reach = grass_reach();
 }
 VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_t index) {
     VkDescriptorBufferInfo bi{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
@@ -4468,11 +4905,22 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         const uint64_t want = used ? std::max<uint64_t>(used, 16) : std::max<uint64_t>(u.size, 16);
         const uint64_t n = std::min<uint64_t>(std::min<uint64_t>(want, u.size ? std::max<uint64_t>(u.size, 16) : want),
                                               dev.props.limits.maxUniformBufferRange);
-        {   // (the Grass distance row: grass_reach)
+        if (index == 3 && ub_prog_key && (ubo_ssbo_fast_mode != 1 || rec_grass_reach != 1.0f)) {   // (the Grass distance row: grass_reach)
             uint16_t words[2];
             int power[2];
-            const int nw = index == 3 && ub_prog_key ? grass_words(ub_prog_key, words, power) : 0;
-            const float reach = nw ? grass_reach() : 1.0f;
+            const int nw = grass_words(ub_prog_key, words, power);
+            const float live_reach = (nw && ubo_ssbo_fast_mode != 1) ? grass_reach() : rec_grass_reach;
+            if (ubo_ssbo_fast_mode == 2 && nw) {
+                ubo_ssbo_fast_checks++;
+                if (live_reach != rec_grass_reach) {
+                    ubo_ssbo_fast_mismatches++;
+                    if (ubo_ssbo_fast_mismatches <= 20)
+                        logf("vk: ubo_ssbo_fast grass_reach mismatch (prog=%016llx): cached=%g live=%g",
+                             (unsigned long long)ub_prog_key, (double)rec_grass_reach, (double)live_reach);
+                }
+                ubo_ssbo_fast_log_summary_if_due();
+            }
+            const float reach = nw ? live_reach : 1.0f;
             if (nw && reach != 1.0f && stream_reserve(n, align)) {
                 uint64_t at = ub_overlay(u.addr, n, cur->mapped, stream_alloc, align);
                 if (at == UINT64_MAX) {
@@ -4493,11 +4941,31 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         }
         // (updates the stream made to this range in this submission or ones still in flight: a copy with them in)
         // (room first: the overlay copies into the stream's mapping, which a move to a bigger stream in the middle would change)
-        if (stream_reserve(n, align))
-            if (const uint64_t at = ub_overlay(u.addr, n, cur->mapped, stream_alloc, align); at != UINT64_MAX) {
-                FINE_N(FC_UBO_OVERLAY, 1);
-                return {cur->stream, at, n};
+        const bool ub_may_overlap = ubo_ssbo_fast_mode == 0 || ub_active_may_overlap(u.addr, n);
+        if (ubo_ssbo_fast_mode != 1 || ub_may_overlap) {
+            if (stream_reserve(n, align))
+                if (const uint64_t at = ub_overlay(u.addr, n, cur->mapped, stream_alloc, align); at != UINT64_MAX) {
+                    if (ubo_ssbo_fast_mode == 2 && !ub_may_overlap) {
+                        ubo_ssbo_fast_checks++;
+                        ubo_ssbo_fast_ub_bypasses++;
+                        ubo_ssbo_fast_mismatches++;
+                        if (ubo_ssbo_fast_mismatches <= 20)
+                            logf("vk: ubo_ssbo_fast ub_active mismatch (addr=%#llx n=%#llx): may_overlap=0 but ub_overlay=%#llx (count=%u lo=%#llx hi=%#llx)",
+                                 (unsigned long long)u.addr, (unsigned long long)n, (unsigned long long)at,
+                                 (unsigned)g_ub_active.count.load(std::memory_order_relaxed),
+                                 (unsigned long long)g_ub_active.lo.load(std::memory_order_relaxed),
+                                 (unsigned long long)g_ub_active.hi.load(std::memory_order_relaxed));
+                        ubo_ssbo_fast_log_summary_if_due();
+                    }
+                    FINE_N(FC_UBO_OVERLAY, 1);
+                    return {cur->stream, at, n};
+                }
+            if (ubo_ssbo_fast_mode == 2 && !ub_may_overlap) {
+                ubo_ssbo_fast_checks++;
+                ubo_ssbo_fast_ub_bypasses++;
+                ubo_ssbo_fast_log_summary_if_due();
             }
+        }
         // (RX_VK_UB_SNAPSHOT=1: the contents as they are now, in the stream, not the pool the GPU reads later)
         // (on by default on Intel: when the GPU reads the game's memory itself as it runs the frame, the game has by then
         // written the next frame's uniforms over the ones submitted (the per-object matrices are in memory it reuses frame
@@ -4515,7 +4983,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         // the copy is made from, do not have the GPU's bytes yet: memory_gpu_written)
         const int gpu_written = snapshot && memory_gpu_writes_any()
                                     ? memory_gpu_written(u.addr < (1ull << 40) ? u.addr : host->gpu_guest(u.addr), n) : 0;
-        BufferRef b = snapshot && !gpu_written ? BufferRef{} : gpu_buffer_bind(u.addr, n, false);
+        BufferRef b = snapshot && !gpu_written ? BufferRef{} : fast_read_bind(u.addr, n);
         // (the guard's: after a write in this submission, then in an earlier one; bound in place, copied all the same)
         static std::atomic<int64_t> after_gpu[2][2];
         if (gpu_written) after_gpu[gpu_written - 1][b && !(b.offset & (align - 1)) ? 0 : 1].fetch_add(1, std::memory_order_relaxed);
@@ -4556,18 +5024,37 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
 }
 
 struct DescWriter {
+    struct DepthSample {
+        Texture* tex;
+        size_t img_index;
+    };
+    struct UboEntry {
+        uint32_t write_idx, buf_idx;
+        uint8_t nvn_stage, slot, st_index;
+        uint64_t addr, size, ub_gen, bind_stamp, cap_view;
+        VkDescriptorBufferInfo cached;
+    };
     std::vector<VkWriteDescriptorSet> writes;
     std::vector<VkDescriptorBufferInfo> bufs;
     std::vector<VkDescriptorImageInfo> imgs;
     std::vector<VkBufferView> views;
+    std::vector<DepthSample> depth_samples;   // (all sampled depth/stencil textures and their imgs[] slot)
+    std::vector<UboEntry> ubo_entries;
     const Program* prog = nullptr;   // (the program they were built for: a dispatch builds its own over a draw's)
+    uint64_t build_id = 0;
+    bool ubo_delta_safe = false;
     void reset() {
-        writes.clear(), bufs.clear(), imgs.clear(), views.clear();
+        writes.clear(), bufs.clear(), imgs.clear(), views.clear(), depth_samples.clear();
+        ubo_entries.clear();
+        prog = nullptr;
+        build_id = 0;
+        ubo_delta_safe = false;
     }
 };
 TLS_OBJECT(dw, DescWriter)
 TLS_OBJECT(draw_sampled, std::vector<const Texture*>)   // (the textures the descriptors being built sample or store)
 TLS_OBJECT(gfx_sampled, std::vector<const Texture*>)    // (the last draw's: kept while its descriptors are reused)
+TLS_OBJECT(gfx_depth_sampled, std::vector<Texture*>)    // (the last graphics draw's sampled depth/stencil textures)
 
 /// Fills dw with the program's descriptors for the bound state (bindings in Eden's order). Storage the program
 /// writes is noted: textures it stores into are GPU-written, buffers it stores into are stamped (vk_memory.cpp).
@@ -4677,6 +5164,10 @@ int desc_reuse_level() {
     return level;
 }
 bool desc_slotgen_on() { return desc_reuse_level() == 2; }
+bool desc_delta_on() {
+    static const bool on = env_on_or("RX_VK_DESC_DELTA", 1);
+    return on;
+}
 /// (longshot) the Sampler cache row / RX_VK_SAMPLER_CACHE=1: what a sampler id holds is kept next to its version on the replay
 /// thread, so resolving an id that was not registered anew takes no lock (the registrations' mutex contends with the texture streaming)
 /// The row applies in play (menu_debug_rows): what is kept is checked by the slot's version, so entries from before it was
@@ -4776,6 +5267,99 @@ void dump_ssbos(VkCommandBuffer cmd, const Program& p, const char* when) {
     }
 }
 
+TLS_OBJECT(tex_desc_memo_tls, tex_desc_memo::State)
+thread_local int tex_desc_memo_mode = 1;
+thread_local bool desc_span_fast_mode = true;
+thread_local bool tex_desc_exact_stale = true;
+thread_local uint64_t tex_desc_checks = 0, tex_desc_hits = 0, tex_desc_misses = 0, tex_desc_mismatches = 0;
+
+void desc_span_fast_begin_recording() {
+    static const int env = env_on_or("RX_VK_DESC_SPAN_FAST", 1) ? 1 : 0;
+    // (HOS_AB=RX_VK_DESC_SPAN_FAST=<v>: each recording runs one way whole)
+    const int v = host && host->ab_value ? host->ab_value("RX_VK_DESC_SPAN_FAST", env) : env;
+    desc_span_fast_mode = v != 0;
+}
+
+int parse_tex_desc_memo_env() {
+    const char* e = getenv("RX_VK_TEX_DESC_MEMO");
+    if (!e || !*e) return 1;
+    if (std::strcmp(e, "check") == 0) return 2;
+    return env_value_off(e) ? 0 : 1;
+}
+
+void tex_desc_memo_begin_recording() {
+    static const int env = parse_tex_desc_memo_env();
+    static const bool exact_stale = [] {
+        const char* e = getenv("RX_VK_EXACT_STALE");
+        return !(e && env_value_off(e));
+    }();
+    static const bool diag_active = (getenv("RX_VK_TRACE_TEX") && *getenv("RX_VK_TRACE_TEX")) ||
+                                    (getenv("RX_VK_LOG_IMG") && *getenv("RX_VK_LOG_IMG")) ||
+                                    env_on("RX_VK_LOG_HITS") || env_on("RX_VK_SSBO_STRETCH") ||
+                                    (getenv("RX_VK_SSBO_WIDE") && *getenv("RX_VK_SSBO_WIDE")) ||
+                                    env_on("RX_VK_SLOW_DESC") ||
+                                    (getenv("RX_VK_DRAW_STATS") && *getenv("RX_VK_DRAW_STATS")) ||
+                                    env_on("RX_VK_LOG_TABLE") ||
+                                    (getenv("RX_VK_PEEK_PROG") && *getenv("RX_VK_PEEK_PROG")) ||
+                                    env_on("RX_VK_LOG_WRITTEN") ||
+                                    (getenv("RX_VK_GP_TABLE") && *getenv("RX_VK_GP_TABLE"));
+    // (HOS_AB=RX_VK_TEX_DESC_MEMO=<v>: each recording runs one way whole)
+    const int v = host && host->ab_value ? host->ab_value("RX_VK_TEX_DESC_MEMO", env) : env;
+    tex_desc_memo_mode = diag_active ? 0 : std::clamp(v, 0, 2);
+    tex_desc_exact_stale = exact_stale;
+    if (tex_desc_memo_mode != 0) (void)tex_desc_memo_tls();
+}
+
+[[gnu::noinline]] void tex_desc_touch_slow(tex_desc_memo::State& st, tex_desc_memo::Entry& e, uint32_t build_epoch,
+                                           bool defer_ok, uint64_t* destroy_gen_io) {
+    upload_defer_ok = defer_ok;
+    if (!texture_touch_quick(e.tex, true)) {
+        const uint64_t dg0 = texture_destroy_generation();
+        texture_touch(e.tex, true);
+        const uint64_t dg1 = texture_destroy_generation();
+        if (dg1 != dg0) {
+            *destroy_gen_io = dg1;
+            e.destroy_gen = dg1;
+        }
+        const uint64_t r_now = registrations_generation();
+        const uint64_t s_now = sampler_registrations_generation();
+        if (r_now != st.reg_gen || s_now != st.samp_gen) {
+            tex_desc_memo::sync_generations_slow(st, r_now, s_now, texture_slot_version, desc_span_fast_on());
+        }
+    }
+    upload_defer_ok = false;
+    e.tex_epoch = build_epoch;
+}
+
+VkSampler tex_desc_zero_sampler(bool is_depth) { return sampler_for(0, is_depth, false); }
+
+bool program_ubo_delta_safe(const Program& p) {
+    if (p.stages.size() > 8) return false;
+    auto bad_tex = [](const auto& list) {
+        for (const auto& d : list) {
+            if (d.cbuf_index >= 3 || d.handle_program != ~0U) return true;
+            if constexpr (requires { d.has_secondary; })
+                if (d.has_secondary && d.secondary_cbuf_index >= 3) return true;
+        }
+        return false;
+    };
+    for (const Stage& st : p.stages) {
+        if (st.nvn_stage == 5 || st.nvn_stage < 0 || st.nvn_stage >= 8) return false;
+        const Shader::Info& info = st.info;
+        if (info.native_global_bounds) return false;
+        for (const auto& d : info.storage_buffers_descriptors) {
+            if (d.is_written || d.cbuf_index >= 3 || (d.cbuf_index == 0 && d.cbuf_offset == 0xff0) ||
+                Shader::IsSimTurfStorage(d))
+                return false;
+        }
+        if (bad_tex(info.texture_buffer_descriptors) || bad_tex(info.image_buffer_descriptors) ||
+            bad_tex(info.texture_descriptors))
+            return false;
+        if (!info.image_descriptors.empty()) return false;
+    }
+    return true;
+}
+
 void build_descriptors(const NvnState& s, const Program& p) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("build_descriptors");
@@ -4786,6 +5370,9 @@ void build_descriptors(const NvnState& s, const Program& p) {
     DescWriter& out = dw();
     out.reset();
     out.prog = &p;
+    static thread_local uint64_t build_seq = 0;
+    out.build_id = ++build_seq;
+    out.ubo_delta_safe = program_ubo_delta_safe(p);
     desc_fp().clear(), desc_fp_dummy = false;   // (Descriptor reuse: the samplers' generation is read before the first handle,
     desc_fp_on = desc_slotgen_on();             // (the row read once for the whole build: it changes in play)
     desc_samp_seen = sampler_registrations_generation();   // (so one registered during the build still forces the next rebuild)
@@ -4825,20 +5412,40 @@ void build_descriptors(const NvnState& s, const Program& p) {
         return w;
     };
     const uint64_t salign = storage_binding_align();   // (the translator's: vk_internal.h)
-    for (const Stage& st : p.stages) {
+    const uint64_t bd_ub_gen = out.ubo_delta_safe ? ub_generation() : 0;
+    const uint64_t bd_cap_view = out.ubo_delta_safe ? memory_capture_view() : 0;
+    for (size_t si = 0; si < p.stages.size(); si++) {
+        const Stage& st = p.stages[si];
         const Shader::Info& info = st.info;
         const int ns = st.nvn_stage;
         for (const auto& d : info.constant_buffer_descriptors) {
+            const uint32_t write_idx = (uint32_t)out.writes.size();
             VkWriteDescriptorSet w = write(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, d.count);
             const size_t first = out.bufs.size();
             for (uint32_t k = 0; k < d.count; k++) {
                 const auto t0 = slow_desc_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-                out.bufs.push_back(uniform_range(s, st, d.index + k));
+                const uint32_t buf_idx = (uint32_t)out.bufs.size();
+                const VkDescriptorBufferInfo bi = uniform_range(s, st, d.index + k);
+                out.bufs.push_back(bi);
+                if (out.ubo_delta_safe && d.index + k >= 3 && d.index + k < 3 + 16) {
+                    const nvn_p_bind_buf& u = s.ubo[ns][d.index + k - 3];
+                    out.ubo_entries.push_back({write_idx, buf_idx, (uint8_t)ns, (uint8_t)(d.index + k), (uint8_t)si,
+                                               u.addr, u.size, bd_ub_gen, gpu_bind_stamp(), bd_cap_view, bi});
+                }
                 if (slow_desc_timing()) slow_descriptor(t0, "uniform buffer", d.index + k, out.bufs.back().range);
             }
             w.pBufferInfo = &out.bufs[first];
             out.writes.push_back(w);
         }
+        const int sm_mode = (!info.storage_buffers_descriptors.empty() && tex_desc_memo_mode != 0 && !dump_on() &&
+                             !watch_prog() && !stats_frame_now())
+                                ? tex_desc_memo_mode
+                                : 0;
+        tex_desc_memo::State* sm_st = sm_mode != 0 ? &tex_desc_memo_tls() : nullptr;
+        uint64_t sm_stamp = sm_mode != 0 ? gpu_bind_stamp() : 0;
+        const VkDescriptorBufferInfo sm_null =
+            dev.null_descriptor ? VkDescriptorBufferInfo{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE}
+                                : VkDescriptorBufferInfo{zero_buffer, 0, 16};
         for (const auto& d : info.storage_buffers_descriptors) {
             FINE_SCOPE(FT_STORAGE);
             FINE_N(FC_SSBO_DESCS, d.count);
@@ -4849,6 +5456,39 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 if (d.count == 1 && d.cbuf_index == 0 && d.cbuf_offset == 0xff0) {   // (EvilOOT, RX_VK_MISS_LOG)
                     out.bufs.push_back(miss_binding(p.key));
                     continue;
+                }
+                const bool sm_eligible =
+                    sm_st && !d.is_written && !Shader::IsSimTurfStorage(d) &&
+                    !(d.cbuf_index == 0 && d.cbuf_offset == 0x880 && d.count == 3);
+                uint64_t cached_addr = 0, cached_size = 0;
+                bool have_cached_addr_size = false;
+                if (sm_mode == 1 && sm_eligible) {
+                    uint64_t addr = 0, size = 0;
+                    if (tex_desc_memo::c0_ssbo_can_read(ns, d.cbuf_index, off)) {
+                        tex_desc_memo::c0_ssbo_read(s, ns, off, &addr, &size);
+                    } else {
+                        addr = stage_cbuf_word(s, st, d.cbuf_index, off) |
+                               (uint64_t)stage_cbuf_word(s, st, d.cbuf_index, off + 4) << 32;
+                        size = stage_cbuf_word(s, st, d.cbuf_index, off + 8);
+                    }
+                    if (!addr) {
+                        out.bufs.push_back(sm_null);
+                        continue;
+                    }
+                    if (size != 0 && size <= (256ull << 20) &&
+                        (!info.native_global_bounds || d.count > 1 || d.cbuf_index == 0)) {
+                        const uint64_t base = addr & ~(salign - 1);
+                        const uint64_t n = std::max<uint64_t>(((size + (addr - base)) + 3) & ~3ull, 16);
+                        BufferRef cached_ref;
+                        if (tex_desc_memo::ssbo_lookup(*sm_st, base, n, sm_stamp, cached_ref)) {
+                            if (page_table_cover_wanted(base, false)) gp_table_cover(p.key, st, base, n, cached_ref);
+                            out.bufs.push_back({cached_ref.buffer, cached_ref.offset, n});
+                            continue;
+                        }
+                    }
+                    cached_addr = addr;
+                    cached_size = size;
+                    have_cached_addr_size = true;
                 }
                 if (Shader::IsSimTurfStorage(d)) {   // adaptive simulated-turf records (sim_turf_private_binding)
                     const uint64_t a = stage_cbuf_word(s, st, 0, off) | (uint64_t)stage_cbuf_word(s, st, 0, off + 4) << 32;
@@ -4871,9 +5511,26 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 // (as EvilOOT, for OoT's culling tables in c4) through the stage's banks as
                 // its program reads them (c1 from the program, c3+ from the bound uniform buffer with the stream's inline updates):
                 // a storage buffer named there read 0 from the driver banks and was bound to nothing
-                const uint64_t addr = stage_cbuf_word(s, st, d.cbuf_index, off) |
-                                      (uint64_t)stage_cbuf_word(s, st, d.cbuf_index, off + 4) << 32;
-                uint64_t size = stage_cbuf_word(s, st, d.cbuf_index, off + 8);
+                const bool reuse_cached_ssbo = ubo_ssbo_fast_mode == 1 && have_cached_addr_size;
+                const uint64_t addr = reuse_cached_ssbo
+                                          ? cached_addr
+                                          : (stage_cbuf_word(s, st, d.cbuf_index, off) |
+                                             (uint64_t)stage_cbuf_word(s, st, d.cbuf_index, off + 4) << 32);
+                uint64_t size = reuse_cached_ssbo
+                                    ? cached_size
+                                    : stage_cbuf_word(s, st, d.cbuf_index, off + 8);
+                if (ubo_ssbo_fast_mode == 2 && have_cached_addr_size) {
+                    ubo_ssbo_fast_checks++;
+                    if (cached_addr != addr || cached_size != size) {
+                        ubo_ssbo_fast_mismatches++;
+                        if (ubo_ssbo_fast_mismatches <= 20)
+                            logf("vk: ubo_ssbo_fast ssbo addr/size mismatch (c%u+%#x): cached=(%#llx,%#llx) actual=(%#llx,%#llx)",
+                                 (unsigned)d.cbuf_index, off, (unsigned long long)cached_addr,
+                                 (unsigned long long)cached_size, (unsigned long long)addr,
+                                 (unsigned long long)size);
+                    }
+                    ubo_ssbo_fast_log_summary_if_due();
+                }
                 // (EvilOOT) a table entry that is a bare pointer (its size word 0, as OoT's culling setup keeps them): bound up to
                 // 1 MB of its pool, as the mesh pointer table's regions are; the shader takes the binding's length as its end.
                 // Not marked written: the 1 MB is a guess past the real buffer, and its copy back to guest memory overwrote
@@ -4931,7 +5588,11 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 // (longshot) a storage buffer table's entries (count > 1, Info::global_tables): the ones past the table's
                 // end are whatever the constant buffer holds there, bound only when they look like a buffer
                 const bool plausible = d.count == 1 || (size && size <= (256ull << 20) && host->gpu_guest(base));
-                BufferRef b = addr && plausible ? gpu_buffer_bind(base, n, d.is_written && !bare) : BufferRef{};
+                BufferRef b = addr && plausible
+                                  ? (ubo_ssbo_fast_mode != 0 && !d.is_written && !bare && !wide_n
+                                         ? fast_read_bind(base, n)
+                                         : gpu_buffer_bind(base, n, d.is_written && !bare))
+                                  : BufferRef{};
                 // a table entry's region that does not fit its pool this moment is bound smaller, down to 1 MB, rather than to
                 // nothing: bound to nothing, then bound again the next frame, its reads flip between the data and 0 and the picture
                 // between bright and dark (past what is bound the shaders' search goes on to the page table)
@@ -5068,9 +5729,56 @@ void build_descriptors(const NvnState& s, const Program& p) {
                              "%#llx%s", (unsigned long long)p.key, ns, (unsigned)d.cbuf_index, off,
                              (unsigned long long)addr, (unsigned long long)size, d.is_written ? " (written)" : "");
                 }
-                out.bufs.push_back(b ? VkDescriptorBufferInfo{b.buffer, b.offset, n}
-                                    : VkDescriptorBufferInfo{dev.null_descriptor ? VK_NULL_HANDLE : zero_buffer, 0,
-                                                             dev.null_descriptor ? VK_WHOLE_SIZE : 16});
+                const VkDescriptorBufferInfo actual_buf =
+                    b ? VkDescriptorBufferInfo{b.buffer, b.offset, n}
+                      : VkDescriptorBufferInfo{dev.null_descriptor ? VK_NULL_HANDLE : zero_buffer, 0,
+                                               dev.null_descriptor ? VK_WHOLE_SIZE : 16};
+                out.bufs.push_back(actual_buf);
+                if (sm_mode != 0 && !d.is_written && !Shader::IsSimTurfStorage(d) &&
+                    !(d.cbuf_index == 0 && d.cbuf_offset == 0x880 && d.count == 3) && !bare && !wide_n) {
+                    if (sm_mode == 2) {
+                        if (tex_desc_memo::c0_ssbo_can_read(ns, d.cbuf_index, off)) {
+                            uint64_t ca = 0, cs = 0;
+                            tex_desc_memo::c0_ssbo_read(s, ns, off, &ca, &cs);
+                            tex_desc_checks++;
+                            if (ca != addr || cs != size) {
+                                tex_desc_mismatches++;
+                                if (tex_desc_mismatches <= 20)
+                                    logf("vk: tex_desc_memo ssbo c0 mismatch (off=%#x): read=(%#llx,%#llx) actual=(%#llx,%#llx)",
+                                         off, (unsigned long long)ca, (unsigned long long)cs,
+                                         (unsigned long long)addr, (unsigned long long)size);
+                            } else {
+                                tex_desc_hits++;
+                            }
+                        }
+                        if (size != 0 && size <= (256ull << 20) &&
+                            (!info.native_global_bounds || d.count > 1 || d.cbuf_index == 0)) {
+                            BufferRef check_ref;
+                            if (tex_desc_memo::ssbo_lookup(*sm_st, base, n, sm_stamp, check_ref)) {
+                                tex_desc_checks++;
+                                if (check_ref.buffer != actual_buf.buffer || check_ref.offset != actual_buf.offset) {
+                                    tex_desc_mismatches++;
+                                    if (tex_desc_mismatches <= 20)
+                                        logf("vk: tex_desc_memo ssbo lookup mismatch (base=%#llx n=%#llx): memo=(%p,%#llx) actual=(%p,%#llx)",
+                                             (unsigned long long)base, (unsigned long long)n, (void*)check_ref.buffer,
+                                             (unsigned long long)check_ref.offset, (void*)actual_buf.buffer,
+                                             (unsigned long long)actual_buf.offset);
+                                } else {
+                                    tex_desc_hits++;
+                                }
+                            } else {
+                                tex_desc_checks++;
+                                tex_desc_misses++;
+                            }
+                        }
+                    }
+                    const uint64_t stamp_now = gpu_bind_stamp();
+                    if (stamp_now != sm_stamp) sm_stamp = stamp_now;
+                    if (b.buffer && size != 0 && size <= (256ull << 20) &&
+                        (!info.native_global_bounds || d.count > 1 || d.cbuf_index == 0)) {
+                        tex_desc_memo::ssbo_store(*sm_st, base, n, sm_stamp, b);
+                    }
+                }
                 {   // (RX_VK_LOG_WRITTEN=1: every storage buffer range a program writes, once, 300 of them)
                     static const bool on = env_on("RX_VK_LOG_WRITTEN");
                     if (on && d.is_written) {
@@ -5114,6 +5822,31 @@ void build_descriptors(const NvnState& s, const Program& p) {
         };
         texel_views(info.texture_buffer_descriptors, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, false);
         texel_views(info.image_buffer_descriptors, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, true);
+        const int tm_mode = (!info.texture_descriptors.empty() && tex_desc_memo_mode != 0 && !dump_on() && !watch_prog() &&
+                             !sampler_book.watching.load(std::memory_order_relaxed))
+                                ? tex_desc_memo_mode
+                                : 0;
+        tex_desc_memo::State* tm_st = nullptr;
+        uint64_t tm_reg = 0, tm_dgen = 0, tm_sgen = 0;
+        uint32_t tm_epoch = 0;
+        std::vector<uint64_t>* tm_fp = nullptr;
+        std::vector<const Texture*>* tm_sampled = nullptr;
+        const bool tm_defer = st.vk_stage != VK_SHADER_STAGE_COMPUTE_BIT;
+        const bool tm_frag_has_sb =
+            (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) && !info.storage_buffers_descriptors.empty();
+        if (tm_mode != 0) {
+            tm_st = &tex_desc_memo_tls();
+            tm_reg = registrations_generation();
+            tm_dgen = texture_destroy_generation();
+            tm_sgen = sampler_registrations_generation();
+            tex_desc_memo::sync_generations(*tm_st, tm_reg, tm_sgen, texture_slot_version, desc_span_fast_on());
+            tm_epoch = texture_epoch();
+            tm_fp = desc_fp_on ? &desc_fp() : nullptr;
+            tm_sampled = &draw_sampled();
+        }
+        auto tm_touch_cb = [&](tex_desc_memo::State& st_ref, tex_desc_memo::Entry& e_ref, uint32_t ep, bool def) {
+            tex_desc_touch_slow(st_ref, e_ref, ep, def, &tm_dgen);
+        };
         for (const auto& d : info.texture_descriptors) {
             FINE_SCOPE(FT_TEX);
             VkWriteDescriptorSet w = write(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, d.count);
@@ -5126,6 +5859,62 @@ void build_descriptors(const NvnState& s, const Program& p) {
             static thread_local std::vector<uint32_t> table;
             const bool is_table = d.handle_program != ~0U && d.count > 1;
             if (is_table) table.resize(d.count), stage_handles(s, st, d.handle_program, d.count, table.data(), p.key);
+            if (tm_mode == 1 && !is_table) {
+                for (uint32_t k = 0; k < d.count; k++) {
+                    const bool is_ptr =
+                        (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) &&
+                        (d.handle_is_pointer_word || (tm_frag_has_sb && handle_is_storage_pointer(info, d, k)));
+                    const uint32_t handle = is_ptr ? 0u
+                                                   : (tex_desc_memo::c2_can_read(ns, d)
+                                                          ? tex_desc_memo::c2_handle_of(s, ns, d, k)
+                                                          : handle_of(s, st, d, k));
+                    tex_desc_memo::HitResult hr;
+                    if (tex_desc_memo::lookup(*tm_st, handle, vt, d.is_depth, tm_defer, tm_epoch, tm_dgen,
+                                              tex_desc_exact_stale, dummies.view[(int)vt], hr, texture_still_resolved,
+                                              tex_desc_zero_sampler, tm_touch_cb, texture_slot_version)) {
+                        if (tm_fp) {
+                            tm_fp->push_back(hr.fp_word);
+                            if (hr.fp_dummy) desc_fp_dummy = true;
+                        }
+                        if (hr.sampled_tex) tm_sampled->push_back(hr.sampled_tex);
+                        if (hr.depth_tex) out.depth_samples.push_back({hr.depth_tex, out.imgs.size()});
+                        if (hr.nonzero_dummy) st_dummy_textures++;
+                        out.imgs.push_back(hr.img);
+                        continue;
+                    }
+                    const uint32_t pre_slot_ver = texture_slot_version((int)(handle & 0xFFFFF));
+                    desc_fp_note(handle);
+                    Texture* tex = nullptr;
+                    upload_defer_ok = tm_defer;
+                    const VkImageView raw_view =
+                        handle ? texture_view_of(handle, vt, ViewUse::Sample, VK_FORMAT_UNDEFINED, &tex)
+                               : VK_NULL_HANDLE;
+                    upload_defer_ok = false;
+                    const bool depth_img = raw_view && is_depth_texture(tex);
+                    if (raw_view && tex && tex->gpu_written) tm_sampled->push_back(tex);
+                    if (depth_img) out.depth_samples.push_back({tex, out.imgs.size()});
+                    const VkImageView view = raw_view ? raw_view : (st_dummy_textures += handle != 0, dummies.view[(int)vt]);
+                    const VkSampler samp = sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1);
+                    out.imgs.push_back(
+                        {samp, view, depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL});
+                    const uint64_t r_now = registrations_generation();
+                    const uint64_t d_now = texture_destroy_generation();
+                    const uint64_t s_now = sampler_registrations_generation();
+                    if (d_now != tm_dgen) tm_dgen = d_now;
+                    if (r_now != tm_reg || s_now != tm_sgen) {
+                        tm_reg = r_now, tm_sgen = s_now;
+                        tex_desc_memo::sync_generations(*tm_st, tm_reg, tm_sgen, texture_slot_version, desc_span_fast_on());
+                    }
+                    if (handle != 0 && samp != VK_NULL_HANDLE && (raw_view != VK_NULL_HANDLE || tex == nullptr) &&
+                        texture_slot_version((int)(handle & 0xFFFFF)) == pre_slot_ver) {
+                        tex_desc_memo::store(*tm_st, handle, vt, d.is_depth, tm_defer, samp, raw_view, tex, depth_img,
+                                             tm_dgen, pre_slot_ver, tm_epoch);
+                    }
+                }
+                w.pImageInfo = &out.imgs[first];
+                out.writes.push_back(w);
+                continue;
+            }
             uint32_t prev_handle = 0;
             VkImageView prev_view = VK_NULL_HANDLE;
             Texture* prev_tex = nullptr;
@@ -5143,6 +5932,34 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 const uint32_t handle = is_table ? table[k]
                                         : (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT && handle_is_storage_pointer(info, d, k))
                                             ? 0u : handle_of(s, st, d, k);
+                const bool check_ptr = st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT &&
+                    (d.handle_is_pointer_word || (tm_frag_has_sb && handle_is_storage_pointer(info, d, k)));
+                const uint32_t fast_handle = tm_mode == 2 && !is_table
+                    ? (check_ptr ? 0u : (tex_desc_memo::c2_can_read(ns, d)
+                                             ? tex_desc_memo::c2_handle_of(s, ns, d, k)
+                                             : handle_of(s, st, d, k)))
+                    : handle;
+                const tex_desc_memo::PeekResult peek_res =
+                    (tm_mode == 2 && !is_table)
+                        ? tex_desc_memo::peek(*tm_st, fast_handle, vt, d.is_depth, tm_defer, tm_dgen, tex_desc_exact_stale,
+                                              dummies.view[(int)vt], texture_still_resolved, texture_slot_version)
+                        : tex_desc_memo::PeekResult{};
+                tex_desc_memo::HitResult check_hit{};
+                bool check_touched = false;
+                bool check_lookup = false;
+                if (tm_mode == 2 && !is_table) {
+                    auto check_touch = [&](tex_desc_memo::State& state, tex_desc_memo::Entry& entry, uint32_t epoch, bool defer) {
+                        check_touched = true;
+                        tm_touch_cb(state, entry, epoch, defer);
+                    };
+                    check_lookup = tex_desc_memo::lookup(*tm_st, fast_handle, vt, d.is_depth, tm_defer, tm_epoch, tm_dgen,
+                                                        tex_desc_exact_stale, dummies.view[(int)vt], check_hit,
+                                                        texture_still_resolved, tex_desc_zero_sampler, check_touch,
+                                                        texture_slot_version);
+                }
+                const uint32_t pre_slot_ver = (tm_mode == 2 && !is_table) ? texture_slot_version((int)(handle & 0xFFFFF)) : 0;
+                const bool prev_fp_dummy = desc_fp_dummy;
+                const size_t prev_fp_n = tm_fp ? tm_fp->size() : 0;
                 desc_fp_note(handle);   // (Descriptor reuse)
                 Texture* tex = nullptr;
                 VkImageView view = VK_NULL_HANDLE;
@@ -5196,11 +6013,59 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                (unsigned long long)p.key, k, handle, tex ? tex->id : 0, (unsigned long long)(tex ? tex->gpu : 0),
                                tex ? tex->width : 0, tex ? tex->height : 0, tex ? tex->layers : 0, tex ? (void*)tex->image : nullptr,
                                (void*)view, view ? "" : " (dummy)");
+                const VkImageView raw_view = view;
+                const bool depth_img = view && is_depth_texture(tex);
                 if (view && tex && tex->gpu_written) draw_sampled().push_back(tex);
+                if (depth_img) out.depth_samples.push_back({tex, out.imgs.size()});
                 if (!view) view = dummies.view[(int)vt], st_dummy_textures += handle != 0;
                 // (an image of one level: no anisotropy of the row's, sampler_make)
-                out.imgs.push_back({sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1), view,
-                                    VK_IMAGE_LAYOUT_GENERAL});
+                const VkSampler samp = sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1);
+                const VkDescriptorImageInfo actual_img{samp, view,
+                    depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
+                out.imgs.push_back(actual_img);
+                if (tm_mode == 2 && !is_table) {
+                    tex_desc_checks++;
+                    const bool touch_expected = peek_res.hit && peek_res.tex && peek_res.tex_epoch != tm_epoch;
+                    bool ok = fast_handle == handle && check_touched == touch_expected && (!peek_res.hit || check_lookup);
+                    if (check_lookup) {
+                        tex_desc_hits++;
+                        const bool fp_word_ok = !tm_fp || (tm_fp->size() > prev_fp_n && check_hit.fp_word == (*tm_fp)[prev_fp_n]);
+                        const bool fp_dummy_ok = !tm_fp || ((prev_fp_dummy || check_hit.fp_dummy) == desc_fp_dummy);
+                        ok = ok && check_hit.img.sampler == actual_img.sampler &&
+                             check_hit.img.imageView == actual_img.imageView &&
+                             check_hit.img.imageLayout == actual_img.imageLayout &&
+                             check_hit.sampled_tex == (raw_view && tex && tex->gpu_written ? tex : nullptr) &&
+                             check_hit.depth_tex == (depth_img ? tex : nullptr) &&
+                             check_hit.nonzero_dummy == (!raw_view && handle != 0) && fp_word_ok && fp_dummy_ok;
+                    } else {
+                        tex_desc_misses++;
+                    }
+                    if (!ok && tex_desc_mismatches++ < 20)
+                        logf("vk: tex_desc_memo mismatch (handle=%#x fast=%#x vt=%d depth=%d hit=%d touch=%d expected=%d)",
+                             handle, fast_handle, (int)vt, (int)d.is_depth, (int)check_lookup,
+                             (int)check_touched, (int)touch_expected);
+                    if (tex_desc_checks % 100000 == 0) {
+                        logf("vk: tex_desc_memo check: %llu checks, %llu hits (%.1f%%), %llu misses, %llu mismatches",
+                             (unsigned long long)tex_desc_checks, (unsigned long long)tex_desc_hits,
+                             100.0 * (double)tex_desc_hits / (double)tex_desc_checks,
+                             (unsigned long long)tex_desc_misses, (unsigned long long)tex_desc_mismatches);
+                    }
+                    const uint64_t r_now = registrations_generation();
+                    const uint64_t d_now = texture_destroy_generation();
+                    const uint64_t s_now = sampler_registrations_generation();
+                    if (d_now != tm_dgen) tm_dgen = d_now;
+                    if (r_now != tm_reg || s_now != tm_sgen) {
+                        tm_reg = r_now, tm_sgen = s_now;
+                        tex_desc_memo::sync_generations(*tm_st, tm_reg, tm_sgen, texture_slot_version, desc_span_fast_on());
+                    }
+                    if (handle == 0 && samp != VK_NULL_HANDLE) {
+                        tm_st->zero_sampler[d.is_depth ? 1 : 0] = samp;
+                    } else if (handle != 0 && samp != VK_NULL_HANDLE && (raw_view != VK_NULL_HANDLE || tex == nullptr) &&
+                               texture_slot_version((int)(handle & 0xFFFFF)) == pre_slot_ver) {
+                        tex_desc_memo::store(*tm_st, handle, vt, d.is_depth, tm_defer, samp, raw_view, tex, depth_img,
+                                             tm_dgen, pre_slot_ver, tm_epoch);
+                    }
+                }
             }
             w.pImageInfo = &out.imgs[first];
             out.writes.push_back(w);
@@ -5244,6 +6109,43 @@ void build_descriptors(const NvnState& s, const Program& p) {
     }
 }
 
+void update_ubo_descriptors(const NvnState& s, const Program& p, std::vector<uint32_t>& dirty_writes) {
+    DescWriter& wr = dw();
+    static const bool snap_uncached = ub_snapshot_wanted() && ub_snap_dedup_mode() != 1;
+    const bool fast = desc_span_fast_on() && !slow_desc_timing() && !snap_uncached;
+    const uint64_t cur_ub_gen = fast ? ub_generation() : 0;
+    const uint64_t cur_cap_view = fast ? memory_capture_view() : 0;
+    uint64_t cur_bind_stamp = fast ? gpu_bind_stamp() : 0;
+    for (DescWriter::UboEntry& e : wr.ubo_entries) {
+        // Slot 3 can depend on the live Grass distance when the recording cache is off.
+        if (fast && !(e.slot == 3 && ubo_ssbo_fast_mode != 1) && e.slot >= 3 && e.slot < 3 + 16) {
+            const nvn_p_bind_buf& u = s.ubo[e.nvn_stage][e.slot - 3];
+            if (e.addr == u.addr && e.size == u.size && e.ub_gen == cur_ub_gen &&
+                e.bind_stamp == cur_bind_stamp && e.cap_view == cur_cap_view) {
+                continue;
+            }
+        }
+        const auto t0 = slow_desc_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+        const VkDescriptorBufferInfo bi = uniform_range(s, p.stages[e.st_index], e.slot);
+        if (slow_desc_timing()) slow_descriptor(t0, "uniform buffer", e.slot, bi.range);
+        if (fast && e.slot >= 3 && e.slot < 3 + 16) {
+            const nvn_p_bind_buf& u = s.ubo[e.nvn_stage][e.slot - 3];
+            cur_bind_stamp = gpu_bind_stamp();
+            e.addr = u.addr;
+            e.size = u.size;
+            e.ub_gen = cur_ub_gen;
+            e.bind_stamp = cur_bind_stamp;
+            e.cap_view = cur_cap_view;
+            e.cached = bi;
+        }
+        VkDescriptorBufferInfo& cur_bi = wr.bufs[e.buf_idx];
+        if (bi.buffer != cur_bi.buffer || bi.offset != cur_bi.offset || bi.range != cur_bi.range) {
+            cur_bi = bi;
+            if (dirty_writes.empty() || dirty_writes.back() != e.write_idx) dirty_writes.push_back(e.write_idx);
+        }
+    }
+}
+
 /// Binds the descriptors built: pushed, or a set from the recording's pool
 // (push descriptors keep what is not pushed again: a program drawn again pushes only the bindings that changed,
 // while nothing else was bound at its bind point in this command buffer)
@@ -5259,6 +6161,7 @@ struct Pushed {
 };
 TLS_OBJECT(pushed, std::array<Pushed, 2>)   // [graphics, compute]
 } // namespace
+bool desc_span_fast_on() { return desc_span_fast_mode; }
 std::string state_list_snapshot(bool* present) { return state_list_bytes(present); }   // (vk_draw.h: the menu's)
 bool uniform_snapshot_on() {   // (vk_internal.h: ub_snapshot_wanted's answer for vk_memory.cpp's guard)
     static const bool on = ub_snapshot_wanted();
@@ -5403,6 +6306,7 @@ std::atomic<bool> st_left_workers{false};
 void prepare_left_workers_note() { st_left_workers.store(true); }
 bool prepare_left_workers() { return st_left_workers.load(); }
 void draw_skip_report(double frames) { skip_report_impl(frames), fine_report(frames); }
+void pipe_fast_close() { pipe_fast_log("close"); }
 void descriptors_disturbed() {
     pushed()[0].cmd = pushed()[1].cmd = VK_NULL_HANDLE;
 }
@@ -5517,6 +6421,59 @@ bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program
     }
     vkUpdateDescriptorSets(dev.device, (uint32_t)wr.writes.size(), wr.writes.data(), 0, nullptr);
     vkCmdBindDescriptorSets(cmd, bp, p.layout, 0, 1, &set, 0, nullptr);
+    return true;
+}
+
+bool bind_descriptors_ubo_delta(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program& p,
+                                const std::vector<uint32_t>& dirty_writes) {
+#ifdef TRACY_ENABLE
+    HT_SCOPE_DRAW("bind_descriptors");
+#endif
+    DescWriter& wr = dw();
+    if (wr.writes.empty()) return true;
+    Pushed& ps = pushed()[bp == VK_PIPELINE_BIND_POINT_COMPUTE];
+    static const bool whole = env_on("RX_VK_PUSH_ALL");
+    if (whole || !p.push || ps.cmd != cmd || ps.layout != p.layout || ps.n != wr.writes.size() || p.fallback)
+        return bind_descriptors(cmd, bp, p);
+    if (dirty_writes.empty()) {
+        FINE_N(FC_PUSH_NONE, 1);
+        return true;
+    }
+    static thread_local std::vector<VkWriteDescriptorSet> changed;
+    changed.clear();
+    for (const uint32_t wi : dirty_writes) {
+        const uint64_t* end = ps.words.data() + (wi + 1 < ps.at.size() ? ps.at[wi + 1] : ps.words.size());
+        const int same = words_same_store(wr.writes[wi], ps.words.data() + ps.at[wi], end);
+        if (same < 0) {
+            ps.cmd = VK_NULL_HANDLE;
+            return bind_descriptors(cmd, bp, p);
+        }
+        if (!same) changed.push_back(wr.writes[wi]);
+    }
+    static const bool ub_every = ub_snapshot_wanted() && ub_snap_dedup_mode() == 1;
+    if (ub_every && !changed.empty()) {
+        changed.clear();
+        for (size_t i = 0; i < wr.writes.size(); i++) {
+            if (wr.writes[i].descriptorType != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) continue;
+            const uint64_t* end = ps.words.data() + (i + 1 < ps.at.size() ? ps.at[i + 1] : ps.words.size());
+            const int same = words_same_store(wr.writes[i], ps.words.data() + ps.at[i], end);
+            if (same < 0) {
+                ps.cmd = VK_NULL_HANDLE;
+                return bind_descriptors(cmd, bp, p);
+            }
+            changed.push_back(wr.writes[i]);
+        }
+    }
+    if (!changed.empty()) {
+        if (g_fine) {
+            fine_n[FC_PUSH_DELTA]++, fine_n[FC_PUSH_WRITES] += (int64_t)changed.size();
+            for (const VkWriteDescriptorSet& w : changed) fine_n[FC_PUSH_DESCS] += w.descriptorCount;
+        }
+        FINE_SCOPE(FT_PUSHCALL);
+        vkCmdPushDescriptorSetKHR(cmd, bp, p.layout, 0, (uint32_t)changed.size(), changed.data());
+    } else {
+        FINE_N(FC_PUSH_NONE, 1);
+    }
     return true;
 }
 
@@ -5777,6 +6734,7 @@ struct Pass {
     uint32_t depth_level = 0, depth_layer = 0;
     uint64_t prog = 0;
     VkImageView depth = VK_NULL_HANDLE;
+    VkImageLayout depth_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     int n = 0;
     uint32_t width = 0, height = 0;
     int draws = 0;           // (RX_VK_GPU_PROFILE: its draws, and its label's targets)
@@ -5801,12 +6759,16 @@ struct DescBound {
     bool valid = false;
     const Program* prog = nullptr;
     uint64_t bind = 0, reg = 0, ub = 0, dgen = 0;
+    uint64_t build_id = 0;
+    uint64_t tex_gen[8]{}, ssbo_gen[8]{}, ubo_gen[8]{};
+    uint8_t stage_mask = 0;
     // (Descriptor reuse: the versions of the slots the last build resolved, the samplers' generation it saw, and whether it
     // sampled an unregistered slot; the same draw keeps its descriptors while none of those moved)
     std::vector<uint64_t> fp;
     bool fp_dummy = false;
     bool fp_on = false;   // (the last build recorded its handles: one made with the row off has none to check)
     uint64_t samp = 0, destroy = 0;
+    bool depth_feedback = false;
 };
 int64_t st_desc_slotgen_saves;   // (reuses the global registrations' generation check would have rebuilt for)
 struct LastVb { VkBuffer b[16]; VkDeviceSize o[16], z[16], s[16]; };
@@ -5902,10 +6864,17 @@ bool targets_persistent(const Targets& at) {
     return at.depth && at.depth->first_render_frame && at.depth->first_render_frame < now;
 }
 
-void begin_pass(VkCommandBuffer cmd, const Targets& at) {
+VkImageLayout depth_attachment_layout(bool samples_depth, bool writes_depth, bool open_read_only) {
+    if (samples_depth && writes_depth) return VK_IMAGE_LAYOUT_GENERAL;
+    if (samples_depth || (!writes_depth && open_read_only)) return VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    return VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+}
+
+void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth_clear_aspect = 0,
+                VkClearDepthStencilValue depth_clear_val = VkClearDepthStencilValue()) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
-    bool same = ps.open && ps.depth == at.depth_view && ps.n == at.n && ps.width == at.width &&
-                ps.height == at.height;
+    bool same = ps.open && ps.depth == at.depth_view && (!at.depth || ps.depth_layout == at.depth_layout) &&
+                ps.n == at.n && ps.width == at.width && ps.height == at.height && !depth_clear_aspect;
     for (int i = 0; i < at.n && same; i++) same = ps.color[i] == at.color_view[i];
     if (same) return;
     end_pass(cmd);
@@ -5917,6 +6886,11 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at) {
         full_barrier(cmd, "barrier (after BC slice loads)");
     } else {
         pass_start_barrier(cmd);   // (what the pass before wrote, and the transfers before it: vk_texture.cpp)
+    }
+    if (at.depth) {
+        const bool discard = depth_clear_aspect == at.depth->aspect && at.depth->levels == 1 && at.depth->layers == 1 &&
+                             at.width == at.depth->width && at.height == at.depth->height;
+        texture_transition_layout(cmd, at.depth, at.depth_layout, discard);
     }
     work_since_barrier = true;
     VkRenderingAttachmentInfo ca[8]{};
@@ -5934,15 +6908,21 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at) {
     }
     for (int i = at.n; i < 8; i++) ps.color[i] = VK_NULL_HANDLE;
     VkRenderingAttachmentInfo da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    VkRenderingAttachmentInfo sa{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     if (at.depth) {
+        const bool ro = at.depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
         da.imageView = at.depth_view;
-        da.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-        da.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-        da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        texture_written(at.depth, "a pass's depth target");
+        da.imageLayout = at.depth_layout;
+        da.loadOp = (depth_clear_aspect & VK_IMAGE_ASPECT_DEPTH_BIT) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        da.storeOp = ro ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
+        da.clearValue.depthStencil = depth_clear_val;
+        sa = da;
+        sa.loadOp = (depth_clear_aspect & VK_IMAGE_ASPECT_STENCIL_BIT) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        if (!ro) texture_written(at.depth, "a pass's depth target");
         texture_rendered(at.depth);
     }
     ps.depth = at.depth_view;
+    ps.depth_layout = at.depth ? at.depth_layout : VK_IMAGE_LAYOUT_UNDEFINED;
     ps.has_block_images = at.has_block_images;
     ps.depth_tex = at.depth, ps.depth_level = at.depth_level, ps.depth_layer = at.depth_layer;
     ps.n = at.n, ps.width = at.width, ps.height = at.height;
@@ -5952,7 +6932,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at) {
     ri.colorAttachmentCount = (uint32_t)at.n;
     ri.pColorAttachments = ca;
     if (at.depth && depth_aspect(at.depth_format)) ri.pDepthAttachment = &da;
-    if (at.depth && has_stencil(at.depth_format)) ri.pStencilAttachment = &da;
+    if (at.depth && has_stencil(at.depth_format)) ri.pStencilAttachment = &sa;
     gprof_begin(cmd);
     ps.draws = 0, ps.format0 = at.n ? at.color_format[0] : at.depth_format;
     ps.wm_or = 0, ps.wm_n = 0;
@@ -6034,6 +7014,31 @@ bool desc_slots_kept(const DescBound& k, uint64_t reg_gen) {
     if (k.fp_dummy && k.reg != reg_gen) return false;      // (views without bumping any slot, so they alone stay silent)
     for (const uint64_t e : k.fp)
         if (texture_slot_version((int)(e & 0xFFFFF)) != (uint32_t)(e >> 20)) return false;
+    return true;
+}
+void desc_stages_record(DescBound& k, const NvnState& s, const Program& p) {
+    uint8_t mask = 0;
+    for (const Stage& st : p.stages)
+        if (st.nvn_stage >= 0 && st.nvn_stage < 8) mask |= (uint8_t)(1u << st.nvn_stage);
+    k.stage_mask = mask;
+    k.build_id = dw().build_id;
+    const uint64_t* ug = state_ubo_gen(s);
+    for (int i = 0; i < 8; i++) {
+        k.tex_gen[i] = s.tex_gen[i];
+        k.ssbo_gen[i] = s.ssbo_gen[i];
+        k.ubo_gen[i] = ug ? ug[i] : 0;
+    }
+}
+bool desc_stages_match(const DescBound& k, const NvnState& s, const Program& p, bool allow_ubo_diff) {
+    (void)p;
+    const uint64_t* ug = allow_ubo_diff ? nullptr : state_ubo_gen(s);
+    if (!allow_ubo_diff && !ug) return false;
+    for (int ns = 0; ns < 8; ns++) {
+        if (!(k.stage_mask & (1u << ns))) continue;
+        if (ns == 5) return false;
+        if (k.tex_gen[ns] != s.tex_gen[ns] || k.ssbo_gen[ns] != s.ssbo_gen[ns]) return false;
+        if (!allow_ubo_diff && k.ubo_gen[ns] != ug[ns]) return false;
+    }
     return true;
 }
 /// wm_sig: what the draw's program makes of the write masks (program_wm_sig)
@@ -6533,6 +7538,14 @@ void reactive_scene_draw(VkCommandBuffer cmd, const Program& p, const NvnState& 
     end_pass(cmd);   // (a copy cannot be made in a pass)
     reactive::copy_scene(cmd, at.color[0], at.color_level[0], at.color_layer[0], at.width, at.height);
 }
+bool depth_writes_enabled(const NvnState& s, const Targets& at) {
+    if (!at.depth) return false;
+    const bool depth_w = !sw().no_depth && depth_aspect(at.depth_format) && s.ds.dw;
+    const bool stencil_w = has_stencil(at.depth_format) && s.ds.st &&
+                           ((s.stencil_mask[0] & 0xFF) != 0 || (s.stencil_mask[1] & 0xFF) != 0);
+    return depth_w || stencil_w;
+}
+
 // doc: docs/dev/reference/architecture.md#rules-from-mkw (rule 5: a draw that samples what its pass wrote gets a pass of its own)
 /// A draw that samples a target this pass already wrote, or writes a target an earlier draw of this pass sampled: in
 /// a pass of its own, after a full barrier (begin_pass makes it), as for the clears above: in one pass the GPU orders
@@ -6543,7 +7556,7 @@ uint16_t draw_hazards(VkCommandBuffer cmd, const Program& p, const NvnState& s, 
     uint16_t writes = 0;
     for (int i = 0; i < at.n; i++)
         if (at.color[i] && target_write_mask(p, s, i)) writes |= (uint16_t)(1u << i);
-    if (at.depth && s.ds.dw) writes |= 1u << 8;
+    if (depth_writes_enabled(s, at)) writes |= 1u << 8;
     samples = 0;
     for (const Texture* t : gfx_sampled()) {
         if (!t) continue;
@@ -6551,6 +7564,9 @@ uint16_t draw_hazards(VkCommandBuffer cmd, const Program& p, const NvnState& s, 
             if (at.color[i] == t) samples |= (uint16_t)(1u << i);
         if (at.depth == t) samples |= 1u << 8;
     }
+    if (at.depth && !(samples & (1u << 8)))
+        for (const Texture* t : gfx_depth_sampled())
+            if (at.depth == t) { samples |= 1u << 8; break; }
     const uint16_t feedback = samples & writes;
     static std::atomic<int> self_logged{0};
     if (feedback && self_logged.load(std::memory_order_relaxed) < 12 &&
@@ -6617,7 +7633,7 @@ void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float
 
 void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool depth_mask, uint32_t stencil,
                          uint32_t stencil_mask) {
-    const Targets at = targets(s);
+    Targets at = targets(s);
     if (!at.depth) return;
     VkImageAspectFlags aspect = 0;
     if (depth_mask && depth_aspect(at.depth_format)) aspect |= VK_IMAGE_ASPECT_DEPTH_BIT;
@@ -6628,14 +7644,27 @@ void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool dep
         if (logged++ < 4) logf("vk: stencil clear with write mask %#x: cleared whole", stencil_mask);
     }
     clear_after_draws(cmd);
-    begin_pass(cmd, at);
     const VkRect2D rect = clear_rect(s, at.width, at.height);
     if (!rect.extent.width || !rect.extent.height) return;
-    VkClearAttachment ca{};
-    ca.aspectMask = aspect;
-    ca.clearValue.depthStencil = {std::clamp(depth, 0.0f, 1.0f), stencil & 0xFF};
-    const VkClearRect cr{rect, 0, 1};
-    vkCmdClearAttachments(cmd, 1, &ca, 1, &cr);
+    at.depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    const VkClearDepthStencilValue val{std::clamp(depth, 0.0f, 1.0f), stencil & 0xFF};
+    Pass& ps = pass();
+    bool same_open = ps.open && ps.depth == at.depth_view &&
+                     ps.depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL &&
+                     ps.n == at.n && ps.width == at.width && ps.height == at.height;
+    for (int i = 0; i < at.n && same_open; i++) same_open = ps.color[i] == at.color_view[i];
+    const bool full_rect = rect.offset.x == 0 && rect.offset.y == 0 &&
+                           rect.extent.width == at.width && rect.extent.height == at.height;
+    if (!same_open && full_rect) {
+        begin_pass(cmd, at, aspect, val);
+    } else {
+        begin_pass(cmd, at);
+        VkClearAttachment ca{};
+        ca.aspectMask = aspect;
+        ca.clearValue.depthStencil = val;
+        const VkClearRect cr{rect, 0, 1};
+        vkCmdClearAttachments(cmd, 1, &ca, 1, &cr);
+    }
     pass().written |= 1u << 8;
     st_clears++, pass().clears++;
 }
@@ -6659,38 +7688,61 @@ void draw_flush_recording(int slot) {
 
 namespace {
 void mesh_conv_begin_recording();   // (below, with the indirect mesh draws' conversion)
+void tex_desc_memo_begin_recording();
+void ubo_ssbo_fast_begin_recording();
 } // namespace
+static void sim_turf_begin_recording(RecordingRes& r) {
+    // This slot's previous recording is complete (the recorder waited before reusing it), so its sampled raw reservation
+    // counters can drive the next safe resize without ever stalling this recording for a GPU readback.
+    if (r.sim_turf_readback_mem && r.sim_turf_readback_map && !r.sim_turf_samples.empty()) {
+        invalidate_mapped(r.sim_turf_readback_mem, r.sim_turf_samples.size() * kSimTurfSampleWords * sizeof(uint32_t));
+        for (size_t i = 0; i < r.sim_turf_samples.size(); i++) {
+            const SimTurfSample& sample = r.sim_turf_samples[i];
+            const uint32_t* words = r.sim_turf_readback_map + i * kSimTurfSampleWords;
+            if (sample.actor_budget && i + 2 < r.sim_turf_samples.size()) {
+                const uint32_t mesh_groups = std::max(words[kSimTurfSampleWords], words[2 * kSimTurfSampleWords]);
+                const uint32_t mesh_limit = sim_turf_group_limit(true);
+                const uint32_t demand = words[kSimTurfHeaderWords];
+                if (demand) sim_turf_grow_actor(&sample, demand);
+                const MkwVkTurfStats counters{words[3], sample.actor_budget, words[0], sim_turf_group_limit(false),
+                                             mesh_groups, mesh_limit, demand, std::min(mesh_groups, mesh_limit),
+                                             sample.fade_power, sample.mesh_trigger_groups};
+                std::lock_guard lock(sim_turf_workload_mu);
+                sim_turf_auto_fade.observe(sample.auto_fade_key, sample.fade_power, sample.frame, mesh_groups, mesh_limit);
+                if (sample.frame > sim_turf_workload.frame ||
+                    (sample.frame == sim_turf_workload.frame && counters.blades >= sim_turf_workload.counters.blades))
+                    sim_turf_workload = {counters, sample.frame, std::chrono::steady_clock::now()};
+            }
+        }
+        r.sim_turf_samples.clear();
+    }
+}
+
+static void sim_turf_prepare_readback(RecordingRes& r) {
+    if (!r.sim_turf_readback) {
+        void* mapped = nullptr;
+        if (create_buffer(kSimTurfSamplesPerRecording * kSimTurfSampleWords * sizeof(uint32_t), VK_BUFFER_USAGE_TRANSFER_DST_BIT, true,
+                          r.sim_turf_readback, r.sim_turf_readback_mem, &mapped))
+            r.sim_turf_readback_map = static_cast<uint32_t*>(mapped);
+        else {
+            static std::atomic<int> failed{0};
+            if (failed++ < 8)
+                logf("vk: simulated turf: demand readback allocation failed");
+        }
+    }
+}
+
 void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     rec_cmd = cmd;
     mesh_conv_begin_recording();   // (RX_VK_MESH_CONV read for the recording; the last batch let go)
+    desc_span_fast_begin_recording();  // (RX_VK_DESC_SPAN_FAST read for the recording; HOS_AB flips between recordings)
+    tex_desc_memo_begin_recording();   // (RX_VK_TEX_DESC_MEMO read for the recording; HOS_AB flips between recordings)
+    pipe_fast_begin_recording();       // (RX_VK_PIPE_FAST read for the recording; HOS_AB flips between recordings)
+    ubo_ssbo_fast_begin_recording();   // (RX_VK_UBO_SSBO_FAST read for the recording; HOS_AB flips between recordings)
     rec_value = value;
     if ((size_t)slot >= res.size()) res.resize((size_t)slot + 1);
     RecordingRes& r = res[slot];
-    // This slot's previous recording is complete (the recorder waited before reusing it), so its sampled raw reservation
-    // counters can drive the next safe resize without ever stalling this recording for a GPU readback.
-    sim_turf_monitor_ready = !sim_turf_adaptive();
-    if (sim_turf_adaptive()) {
-        if (r.sim_turf_readback_mem && r.sim_turf_readback_map && !r.sim_turf_samples.empty()) {
-            invalidate_mapped(r.sim_turf_readback_mem, r.sim_turf_samples.size() * sizeof(uint32_t));
-            for (size_t i = 0; i < r.sim_turf_samples.size(); i++) {
-                const SimTurfSample& sample = r.sim_turf_samples[i];
-                sim_turf_observe(sample.addr, sample.pool, r.sim_turf_readback_map[i], sample.frame);
-            }
-            r.sim_turf_samples.clear();
-        }
-        if (!r.sim_turf_readback) {
-            void* mapped = nullptr;
-            if (create_buffer(kSimTurfSamplesPerRecording * sizeof(uint32_t), VK_BUFFER_USAGE_TRANSFER_DST_BIT, true,
-                              r.sim_turf_readback, r.sim_turf_readback_mem, &mapped))
-                r.sim_turf_readback_map = static_cast<uint32_t*>(mapped);
-            else {
-                static std::atomic<int> failed{0};
-                if (failed++ < 8)
-                    logf("vk: simulated turf: demand readback allocation failed; private lists use the game's stock buffers for this recording");
-            }
-        }
-        sim_turf_monitor_ready = r.sim_turf_readback && r.sim_turf_readback_mem && r.sim_turf_readback_map;
-    }
+    sim_turf_begin_recording(r);
     if (!r.pool) {
         r.pool_shift = pool_shift_first();
         r.pool = make_pool(r.pool_shift);
@@ -7005,6 +8057,7 @@ void end_pass(VkCommandBuffer cmd) {
     if (!ps.open) return;
     vkCmdEndRendering(cmd);
     ps.open = false;
+    ps.depth_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (ps.has_block_images) {
         full_barrier(cmd, "barrier (before BC slice stores)");
         for (int i = 0; i < ps.n; i++)
@@ -7073,7 +8126,9 @@ void end_pass(VkCommandBuffer cmd) {
 // the raw reservation count (incremented even when a record is clipped). The copies share one pair of barriers. A reverse
 // list aligns its occupied end; a forward list starts at record zero. draw_begin_recording consumes demand only when this
 // recording slot is reused.
-void sim_turf_sample_demand(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
+void sim_turf_sample_demand(VkCommandBuffer cmd, const NvnState& s, const Program& p, uint32_t actor_budget,
+                            const BufferRef& blade_demand, uint32_t auto_fade_key, uint32_t fade_power,
+                            uint32_t mesh_trigger_groups) {
     if (!cur) return;
     struct DemandCopy { BufferRef source; uint64_t addr; bool pool; };
     struct MirrorCopy { VkBuffer source; BufferRef destination; VkBufferCopy region; };
@@ -7126,18 +8181,313 @@ void sim_turf_sample_demand(VkCommandBuffer cmd, const NvnState& s, const Progra
     vkCmdPipelineBarrier2(cmd, &dependency);
     for (const MirrorCopy& copy : mirrors)
         vkCmdCopyBuffer(cmd, copy.source, copy.destination.buffer, 1, &copy.region);
-    for (const DemandCopy& copy : demand) {
-        const VkDeviceSize dst = cur->sim_turf_samples.size() * sizeof(uint32_t);
+    // The actor pass has a blade header followed by two pool headers. Report
+    // them together only when all three were sampled from the same dispatch.
+    const bool actor_sample = actor_budget && blade_demand && demand.size() == 3 && !demand[0].pool && demand[1].pool && demand[2].pool;
+    for (size_t i = 0; i < demand.size(); ++i) {
+        const DemandCopy& copy = demand[i];
+        const VkDeviceSize bytes = kSimTurfSampleWords * sizeof(uint32_t);
+        const VkDeviceSize dst = cur->sim_turf_samples.size() * bytes;
         const uint64_t base = copy.addr & ~(salign - 1), prefix = copy.addr - base;
-        const VkBufferCopy region{copy.source.offset + prefix + 12, dst, sizeof(uint32_t)};
+        const VkBufferCopy region{copy.source.offset + prefix, dst, kSimTurfHeaderWords * sizeof(uint32_t)};
         vkCmdCopyBuffer(cmd, copy.source.buffer, cur->sim_turf_readback, 1, &region);
-        cur->sim_turf_samples.push_back({copy.addr, texture_frame_no() + 1, copy.pool});
+        const bool head = actor_sample && i == 0;
+        if (head) {
+            const VkBufferCopy raw{blade_demand.offset, dst + region.size, blade_demand.size};
+            vkCmdCopyBuffer(cmd, blade_demand.buffer, cur->sim_turf_readback, 1, &raw);
+        }
+        cur->sim_turf_samples.push_back({copy.addr, texture_frame_no() + 1, copy.pool, head ? actor_budget : 0,
+                                        head ? auto_fade_key : 0, fade_power, mesh_trigger_groups});
     }
     barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
     barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
     barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_2_HOST_BIT;
     barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_HOST_READ_BIT;
     vkCmdPipelineBarrier2(cmd, &dependency);
+}
+
+// Populate the native blade list before the mesh pool pass reads it.
+struct TurfPopulationPipeline {
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+};
+
+struct TurfPopulationControls {
+    float actor[2], pitch, reach, fade_start_fraction;
+    float patch_radius_min, patch_radius_step, inverse_reference_radius;
+    uint32_t tiles, terrain_base, quota, budget, list_base, dispatch_base, mode;
+    float fade_power = 1.0f;
+};
+static_assert(sizeof(TurfPopulationControls) == 64);
+
+struct TurfPopulation {
+    BufferRef demand;
+    VkDescriptorBufferInfo pool_headers[2]{};
+    uint32_t pool_bases[2]{};
+    uint32_t auto_fade_key = 0;
+    uint32_t fade_power = 1;
+    uint32_t mesh_trigger_groups = 0;
+};
+
+const TurfPopulationPipeline& turf_population_pipeline() {
+    static const TurfPopulationPipeline made = [] {
+        TurfPopulationPipeline result;
+        if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR) return result;
+        VkDescriptorSetLayoutBinding bindings[4]{};
+        for (uint32_t i = 0; i < std::size(bindings); ++i)
+            bindings[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+        VkDescriptorSetLayoutCreateInfo si{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        si.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+        si.bindingCount = std::size(bindings);
+        si.pBindings = bindings;
+        VkDescriptorSetLayout set = VK_NULL_HANDLE;
+        if (vkCreateDescriptorSetLayout(dev.device, &si, nullptr, &set) != VK_SUCCESS) return result;
+        const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(TurfPopulationControls)};
+        VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        li.setLayoutCount = 1;
+        li.pSetLayouts = &set;
+        li.pushConstantRangeCount = 1;
+        li.pPushConstantRanges = &push;
+        const VkResult layout_result = vkCreatePipelineLayout(dev.device, &li, nullptr, &result.layout);
+        vkDestroyDescriptorSetLayout(dev.device, set, nullptr);
+        if (layout_result != VK_SUCCESS) return TurfPopulationPipeline{};
+
+        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        const auto spv = BUILTIN_SPV(TURF_POPULATION_COMP_SPV);
+        mi.codeSize = spv.size;
+        mi.pCode = spv.code;
+        VkShaderModule module = VK_NULL_HANDLE;
+        {
+            IntelDriverGate gate;
+            guarded_shader_module(&mi, &module);
+        }
+        if (module) {
+            VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+            ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT,
+                        module, "main", nullptr};
+            ci.layout = result.layout;
+            texture_compute_pipeline(ci, result.pipeline);
+            vkDestroyShaderModule(dev.device, module, nullptr);
+        }
+        if (!result.pipeline) {
+            vkDestroyPipelineLayout(dev.device, result.layout, nullptr);
+            result.layout = VK_NULL_HANDLE;
+        }
+        logf("vk: actor turf population pipeline %s", result.pipeline ? "ready" : "unavailable");
+        return result;
+    }();
+    return made;
+}
+
+uint64_t turf_list_address(const NvnState& s, const Stage& st, uint32_t offset) {
+    return stage_cbuf_word(s, st, 0, offset) | (uint64_t)stage_cbuf_word(s, st, 0, offset + 4) << 32;
+}
+
+// Choose one blade producer at the start of the update. An indirect pool dispatch can be submitted separately
+// and must use the selection and actor position of the producer that owns its input list.
+bool turf_select_blade_writer(uint64_t list, const TurfActorSnapshot& snapshot) {
+    if (!list || (!snapshot.actor_turf && !sim_turf_actor_seen.load(std::memory_order_acquire))) return false;
+    std::lock_guard lock(sim_turf_mu);
+    if (!snapshot.actor_turf) {
+        sim_turf_blade_writers.erase(list);
+        return false;
+    }
+    sim_turf_blade_writers.insert_or_assign(list, snapshot);
+    sim_turf_actor_seen.store(true, std::memory_order_release);
+    return true;
+}
+
+TurfActorSnapshot turf_blade_writer(uint64_t indirect) {
+    if (!indirect || !sim_turf_actor_seen.load(std::memory_order_acquire)) return {};
+    std::lock_guard lock(sim_turf_mu);
+    const auto found = sim_turf_blade_writers.find(indirect);
+    return found == sim_turf_blade_writers.end() ? TurfActorSnapshot{} : found->second;
+}
+
+// Indirect mesh draws use the layout of the dispatch that wrote their pool, even if the menu changed since.
+bool turf_mesh_uses_actor(uint64_t indirect) {
+    if (!indirect || !sim_turf_actor_seen.load(std::memory_order_acquire)) return false;
+    std::lock_guard lock(sim_turf_mu);
+    return std::any_of(sim_turf_private[1].begin(), sim_turf_private[1].end(), [indirect](const auto& pool) {
+        return pool.addr == indirect && pool.actor_contents;
+    });
+}
+
+void turf_note_pool_writer(const NvnState& s, const Stage& st, bool actor) {
+    const uint64_t first = turf_list_address(s, st, 0x60);
+    const uint64_t second = turf_list_address(s, st, 0x70);
+    std::lock_guard lock(sim_turf_mu);
+    for (auto& pool : sim_turf_private[1])
+        if (pool.addr == first || pool.addr == second) pool.actor_contents = actor;
+    static bool last_actor = false;
+    if (last_actor != actor) {
+        last_actor = actor;
+        logf("vk: simulated turf: recorded %s pool layout", actor ? "Longshot" : "Game's");
+    }
+}
+
+// The native pool programs read their atlas pointer through c0+0x40.
+VkDescriptorBufferInfo turf_terrain(const NvnState& s, const Stage& stage, TurfPopulationControls& controls) {
+    constexpr VkDescriptorBufferInfo empty{VK_NULL_HANDLE, 0, 16};
+    const uint64_t table = turf_list_address(s, stage, 0x40);
+    uint64_t addr = 0;
+    if (!table || !memory_read_as_submitted(table, &addr, sizeof addr) || (addr & 3)) return empty;
+    const uint64_t end = gpu_pool_end(addr);
+    uint32_t header[2]{};
+    if (end <= addr || end - addr < sizeof header || !memory_read_as_submitted(addr, header, sizeof header)) return empty;
+    const uint32_t tiles = header[1];
+    if (header[0] != 4 || !tiles || tiles > dev.props.limits.maxComputeWorkGroupCount[0]) return empty;
+
+    // Eight header words, one packed origin per tile, then the cumulative offsets
+    // of the three-word patch records. The last offset is the atlas's record count.
+    const uint64_t tables = (9 + 2ull * tiles) * sizeof(uint32_t);
+    uint32_t records = 0;
+    if (tables > end - addr ||
+        !memory_read_as_submitted(addr + tables - sizeof records, &records, sizeof records) ||
+        records > 256ull * tiles || records > UINT32_MAX / sim_turf_population::max_blades_per_patch) return empty;
+    const uint64_t bytes = tables + 12ull * records;
+    if (bytes > end - addr) return empty;
+    const uint64_t align = storage_binding_align();
+    const uint64_t prefix = addr & (align - 1);
+    if (prefix + bytes > dev.props.limits.maxStorageBufferRange) return empty;
+    const BufferRef terrain = gpu_buffer_bind(addr - prefix, prefix + bytes, false);
+    if (!terrain || terrain.offset % dev.props.limits.minStorageBufferOffsetAlignment) return empty;
+    controls.tiles = tiles;
+    controls.terrain_base = static_cast<uint32_t>(prefix / sizeof(uint32_t));
+    return {terrain.buffer, terrain.offset, prefix + bytes};
+}
+
+void turf_push_buffers(VkCommandBuffer cmd, const TurfPopulationPipeline& pipeline,
+                       const VkDescriptorBufferInfo (&buffers)[4]) {
+    VkWriteDescriptorSet writes[4]{};
+    for (uint32_t i = 0; i < std::size(buffers); ++i) {
+        writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        writes[i].dstBinding = i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[i].pBufferInfo = &buffers[i];
+    }
+    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.layout, 0, std::size(writes), writes);
+    descriptors_disturbed();
+}
+
+void turf_clip_mesh(VkCommandBuffer cmd, const TurfPopulation& population) {
+    const auto& pipeline = turf_population_pipeline();
+    const VkDescriptorBufferInfo zero{zero_buffer, 0, 16};
+    TurfPopulationControls controls{};
+    controls.mode = 3;
+    controls.budget = sim_turf_group_limit(true);
+    full_barrier(cmd, "barrier (before turf mesh limit)");
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.pipeline);
+    for (size_t i = 0; i < std::size(population.pool_headers); ++i) {
+        const VkDescriptorBufferInfo buffers[]{zero, zero, zero, population.pool_headers[i]};
+        turf_push_buffers(cmd, pipeline, buffers);
+        controls.dispatch_base = population.pool_bases[i];
+        vkCmdPushConstants(cmd, pipeline.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof controls, &controls);
+        vkCmdDispatch(cmd, 1, 1, 1);
+    }
+    full_barrier(cmd, "barrier (after turf mesh limit)");
+}
+
+bool turf_populate(VkCommandBuffer cmd, const NvnState& s, const Stage& stage, uint64_t indirect,
+                   const TurfActorSnapshot& turf_actor, uint32_t& budget, TurfPopulation& population) {
+    const auto& descriptors = stage.info.storage_buffers_descriptors;
+    const auto input = std::find_if(descriptors.begin(), descriptors.end(), [](const auto& d) {
+        return Shader::IsSimTurfStorage(d) && !(d.cbuf_offset & Shader::kSimTurfStoragePool);
+    });
+    if (input == descriptors.end()) return false;
+    const uint64_t addr = turf_list_address(s, stage, Shader::SimTurfStorageOrig(*input));
+    if (addr != indirect) return false;
+    const auto& pipeline = turf_population_pipeline();
+    if (!pipeline.pipeline) return false;
+    const uint64_t align = storage_binding_align();
+    const uint64_t prefix = indirect & (align - 1);
+    const BufferRef header = gpu_buffer_bind(indirect - prefix, prefix + Shader::Optimization::kSimTurfListHeader, true);
+    if (!header || header.offset % dev.props.limits.minStorageBufferOffsetAlignment) return false;
+    const auto& actor = turf_actor.position;
+    const bool actor_valid = turf_actor.valid;
+    SimTurfPrivate list{false, Shader::Optimization::kSimTurfBladeCap};
+    {
+        std::lock_guard lock(sim_turf_mu);
+        const auto found = std::find_if(sim_turf_private[0].begin(), sim_turf_private[0].end(), [indirect](const auto& g) {
+            return g.addr == indirect && g.rings;
+        });
+        if (found == sim_turf_private[0].end()) return false;
+        list = *found;
+    }
+    const float pitch = std::bit_cast<float>(stage_cbuf_word(s, stage, 3, 152)) / 32.0f;
+    using namespace sim_turf_population;
+    const auto& bound = sim_turf_bound();
+    uint32_t pool_capacities[2]{};
+    for (uint32_t i = 0; i < std::size(population.pool_headers); ++i) {
+        const uint32_t orig = 0x60 + 16 * i;
+        const auto pool_binding = std::find_if(bound.begin(), bound.end(), [orig](const auto& b) { return b.pool && b.orig == orig; });
+        if (pool_binding == bound.end()) return false;
+        pool_capacities[i] = pool_binding->capacity;
+        const uint64_t pool = pool_binding->addr;
+        const uint64_t offset = pool & (align - 1);
+        const BufferRef args = pool && !(pool & 3) ? gpu_buffer_bind(pool - offset, offset + 16, true) : BufferRef{};
+        if (!args || args.offset % dev.props.limits.minStorageBufferOffsetAlignment) return false;
+        population.pool_headers[i] = {args.buffer, args.offset, offset + 16};
+        population.pool_bases[i] = static_cast<uint32_t>(offset / 4);
+    }
+    const Limits limits{std::min(list.policy.capacity(), sim_turf_max_records(false, align)),
+                        pool_capacities[0], pool_capacities[1]};
+    budget = limits.capacity();
+    population.auto_fade_key = settings_key.load(std::memory_order_relaxed);
+    const auto [quota_value, reach_value, fade_start] = unpack_settings(population.auto_fade_key);
+    const float radius = static_cast<float>(reach_value);
+    const float fade_start_fraction = static_cast<float>(fade_start) / 100.0f;
+    {
+        std::lock_guard lock(sim_turf_workload_mu);
+        population.fade_power = sim_turf_auto_fade.begin(population.auto_fade_key, texture_frame_no() + 1);
+        population.mesh_trigger_groups = sim_turf_auto_fade.trigger_groups;
+    }
+    const bool valid_pitch = std::isfinite(pitch) && pitch >= 0.01f;
+    const float min_patch_radius = std::bit_cast<float>(stage_cbuf_word(s, stage, 3, 312));
+    const float max_patch_radius = std::bit_cast<float>(stage_cbuf_word(s, stage, 3, 316));
+    const bool valid_footprint = std::isfinite(min_patch_radius) && std::isfinite(max_patch_radius) &&
+                                 min_patch_radius >= 0.0f && max_patch_radius > 0.0f && min_patch_radius <= max_patch_radius;
+    // Normalize against the middle of this atlas's authored radius range.
+    const float reference = valid_footprint ? 2.0f / (min_patch_radius + max_patch_radius) : 1.0f;
+    TurfPopulationControls controls{{actor[0], actor[2]}, valid_pitch ? pitch : 1.0f, radius, fade_start_fraction,
+                                    valid_footprint ? min_patch_radius : 1.0f,
+                                    valid_footprint ? (max_patch_radius - min_patch_radius) / 255.0f : 0.0f, reference, 0, 0,
+                                    actor_valid ? static_cast<uint32_t>(quota_value) : 0u,
+                                    budget, static_cast<uint32_t>(prefix / 4 + 4),
+                                    static_cast<uint32_t>(prefix / 4), 0};
+    controls.fade_power = applied_fade_power(population.fade_power);
+    const VkDescriptorBufferInfo terrain = actor_valid && valid_pitch ? turf_terrain(s, stage, controls)
+                                                                     : VkDescriptorBufferInfo{};
+    if (actor_valid && !terrain.buffer) {
+        static std::atomic<bool> reported{false};
+        if (!reported.exchange(true)) logf("vk: actor turf could not bind the resident terrain atlas");
+    }
+    const VkDescriptorBufferInfo zero{zero_buffer, 0, 16};
+    const VkDescriptorBufferInfo buffers[] = {
+        terrain.buffer ? terrain : VkDescriptorBufferInfo{zero_buffer, 0, 16},
+        {list.buf, list.rings, ring_bytes},
+        {list.buf, 0, list.size},
+        {header.buffer, header.offset, prefix + Shader::Optimization::kSimTurfListHeader},
+    };
+    vkCmdUpdateBuffer(cmd, list.buf, 0, sizeof actor, actor);
+    vkCmdFillBuffer(cmd, list.buf, list.rings, ring_bytes, 0);
+    full_barrier(cmd, "barrier (prepare turf population)");
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.pipeline);
+    turf_push_buffers(cmd, pipeline, buffers);
+    for (uint32_t mode = 0; mode != 3; ++mode) {
+        if (mode != 1 && (!controls.tiles || !controls.quota)) continue;
+        controls.mode = mode;
+        vkCmdPushConstants(cmd, pipeline.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof controls, &controls);
+        vkCmdDispatch(cmd, mode == 1 ? 1 : controls.tiles, 1, 1);
+        full_barrier(cmd, "barrier (turf population)");
+    }
+    population.demand = {list.buf, list.rings + ring_bytes - sizeof(uint32_t), sizeof(uint32_t)};
+    static std::atomic<bool> reported{false};
+    if (controls.tiles && !reported.exchange(true))
+        logf("vk: actor turf population: %u resident tiles, %.3f-unit patch pitch, %u blade records available",
+             controls.tiles, pitch, budget);
+    return true;
 }
 
 const std::vector<uint64_t>& record_progs();
@@ -8088,8 +9438,8 @@ void mesh_batch_drop() {
 }
 void mesh_conv_begin_recording() {
     static const int env = std::clamp(env_int("RX_VK_MESH_CONV", 2), 0, 2);
-    // (HOS_AB=RX_VK_MESH_CONV=<v>: each recording converts one way whole; a host before version 36 has no ab_value)
-    const int v = host && host->version >= 36 && host->ab_value ? host->ab_value("RX_VK_MESH_CONV", env) : env;
+    // (HOS_AB=RX_VK_MESH_CONV=<v>: each recording converts one way whole)
+    const int v = host && host->ab_value ? host->ab_value("RX_VK_MESH_CONV", env) : env;
     mesh_mode = std::clamp(v, 0, 2);
     mesh_batch.clear();
 }
@@ -9067,7 +10417,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         static int logged;
         if (logged++ < 5) logf("vk: a draw with patches");
     }
-    const Targets at = bare_targets(s, targets(s));
+    Targets at = bare_targets(s, targets(s));
     if (!at.width || !at.height) SKIP_HERE();
     // (longshot) the scene's camera and depth for the temporal upscalers: NVIDIA DLSS and AMD FSR 4 (vk_temporal.cpp) and AMD
     // FSR 3.1 (vk_fsr3_inputs.cpp). The vertex stage's uniform buffer 3 (NVN's binding 0)
@@ -9079,6 +10429,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     uint8_t types[8];
     color_types_of(at, types);
+    const bool actor_turf = d.mesh && turf_mesh_uses_actor(d.indirect);
     const Program* cp;
     ProgramUse use(s.prog, s.has_prog, false);   // (the program's first draw, for the census: vk_programs.h)
     {
@@ -9086,7 +10437,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
 #ifdef TRACY_ENABLE
         HT_SCOPE_DRAW("program_for");   // (here, not in vk_shader.cpp: that file is part of the shader caches' stamp)
 #endif
-        cp = program_for(s, d.mesh ? ProgramKind::Mesh : ProgramKind::Graphics, types);
+        cp = program_for(s, d.mesh ? ProgramKind::Mesh : ProgramKind::Graphics, types, actor_turf);
     }
     if (use.on) use.program(cp, cp && cp->ready.load(std::memory_order_acquire));
     {   // (longshot, a test) RX_VK_NO_MESH=1: task / mesh draws left out, to see what they draw; =2: the others left out
@@ -9103,6 +10454,13 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // draw out below: the world is drawn, it is no menu. vk_framegen.cpp wide_sides)
     if (cp->key == 0x1a7482c0ec9991eaULL) world_drawn_at.store(presents_now, std::memory_order_relaxed);
     if (cp->key == 0x02ff9920c2571cc2ULL) wheel_drawn_at.store(presents_now, std::memory_order_relaxed);
+    if (dev.policy.maxwell_bc4_pass_split && cp->key == 0xdc5db6b9f2ab0da3ull) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true, std::memory_order_relaxed))
+            logf("vk: Quadro M2000M: ending the pass before Deku Tree BC4 web draw %016llx",
+                 (unsigned long long)cp->key);
+        end_pass(cmd);
+    }
     if (skip_live(cp->key)) return;   // (EvilOOT, RX_VK_SKIP_FILE)
     {   // (longshot, RX_VK_SKIP_PROG=<key prefix,...>: draws too, their native code keys logged once; =-: none)
         // (OoT's 53509044401d78d2, by default only while its targets have no view: 128 draws, once while an area loads, that render
@@ -9214,8 +10572,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         return ms;
     }();
     if (!cp->ready.load(std::memory_order_acquire)) {
-        if (legacy_translation_skip && targets_persistent(at)) return use.skipped(), void(st_pending_skips++);
-        if (!always_wait && translate_wait_ms >= 0 && targets_persistent(at)) {
+        if (!actor_turf && legacy_translation_skip && targets_persistent(at)) return use.skipped(), void(st_pending_skips++);
+        if (!actor_turf && !always_wait && translate_wait_ms >= 0 && targets_persistent(at)) {
             static thread_local uint64_t budget_frame = ~0ull;
             static thread_local double budget_left = 0;
             const uint64_t frame = texture_frame_no();
@@ -9269,7 +10627,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (use.on) use.pipeline(pe->ready.load(std::memory_order_acquire), use_counters.pipes_new != pipes_new);
     }
     if (!pe->ready.load(std::memory_order_acquire)) {
-        const bool may_skip = !always_wait && targets_persistent(at) && !writes_memory(p);
+        const bool may_skip = !actor_turf && !always_wait && targets_persistent(at) && !writes_memory(p);
         // (longshot, from Mako) one to draw with until the full build is done: from the caches, or quick (quick_pipeline). Else a
         // draw that may be left out first waits briefly for its build, moved to the queue's front (RX_VK_PIPE_WAIT_MS, off unless
         // set), and one that may not waits for it, running it here if no worker has (jobs_wait). RX_VK_PIPE_SKIP=0 waits for
@@ -9382,16 +10740,38 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 if (d.is_written) return true;
         return false;
     }();
-    const bool same_desc = !no_reuse && !early_rebind && cb.desc.valid && cb.desc.prog == &p && cb.desc.bind == s.bind_gen &&
+    const bool depth_w = depth_writes_enabled(s, at);
+    const bool prev_depth_fb = cb.desc.valid && cb.desc.depth_feedback;
+    const bool may_depth_fb = depth_w && at.depth &&
+                              std::find(gfx_depth_sampled().begin(), gfx_depth_sampled().end(), at.depth) !=
+                                  gfx_depth_sampled().end();
+    const bool same_desc = !no_reuse && !early_rebind && !prev_depth_fb && !may_depth_fb &&
+                           cb.desc.valid && cb.desc.prog == &p &&
+                           (cb.desc.bind == s.bind_gen || (desc_delta_on() && desc_stages_match(cb.desc, s, p, false))) &&
                            cb.desc.ub == ub_gen && cb.desc.dgen == dgen &&
                            (slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen) &&
                            (!p.fallback || dw().prog == &p);
+    const bool ubo_delta = !same_desc && desc_delta_on() && !no_reuse && !early_rebind &&
+                           !prev_depth_fb && !may_depth_fb && cb.desc.valid && cb.desc.prog == &p &&
+                           cb.desc.dgen == dgen &&
+                           (slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen) &&
+                           dw().prog == &p && dw().build_id == cb.desc.build_id &&
+                           dw().ubo_delta_safe && !dw().ubo_entries.empty() &&
+                           desc_stages_match(cb.desc, s, p, true) && !dump_on() && !watched(p.key);
     if (p.fallback && !same_desc && dw().prog != &p && cb.desc.valid && cb.desc.prog == &p) {
         static std::atomic<int> told{0};
         if (told++ < 3) logf("vk: fallback: %016llx's descriptors built again after a dispatch", (unsigned long long)p.key);
     }
     if (same_desc && slotgen && cb.desc.reg != reg_gen) st_desc_slotgen_saves++;   // (the global check would have rebuilt)
-    if (!same_desc) {
+    static thread_local std::vector<uint32_t> dirty_ubo_writes;
+    if (ubo_delta) {
+        PROF_HOT(PROF_DESC);
+        dirty_ubo_writes.clear();
+        const UbReadsScope ub_reads;
+        ub_prog_key = p.key;
+        update_ubo_descriptors(s, p, dirty_ubo_writes);
+        ub_prog_key = 0;
+    } else if (!same_desc) {
         PROF_HOT(PROF_DESC);
         FINE_N(FC_BUILDS, 1);
         trace_tex_hit = nullptr, trace_tex_mask = 0;
@@ -9417,6 +10797,13 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     PROF_HOT(PROF_CMDS);
     texture_watch_prog(p.key);
     if (!same_desc) gfx_sampled() = draw_sampled();
+    if (!same_desc) {
+        cb.desc.valid = false;
+        if (!ubo_delta) {
+            gfx_depth_sampled().clear();
+            for (const auto& ds : dw().depth_samples) gfx_depth_sampled().push_back(ds.tex);
+        }
+    }
     // (longshot) NVIDIA DLAA before the game's bloom and tone map: the frame's draws into the scene and those that read it, and
     // at the bloom's first draw DLAA on the scene, before this draw reads it (vk_temporal.cpp, pre_bloom.h). Its passes and
     // its actor motion's draws bound a pipeline, a viewport, vertex streams and descriptors of their own: this draw sets
@@ -9432,6 +10819,25 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     {
         FINE_SCOPE(FT_HAZARD);
         writes = draw_hazards(cmd, p, s, at, samples);
+    }
+    bool depth_fb = false;
+    if (at.depth) {
+        const bool open_ro = ps.open && ps.depth == at.depth_view &&
+                             ps.depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        at.depth_layout = depth_attachment_layout((samples & (1u << 8)) != 0, (writes & (1u << 8)) != 0, open_ro);
+        depth_fb = at.depth_layout == VK_IMAGE_LAYOUT_GENERAL;
+        if (depth_fb) {
+            for (const auto& ds : dw().depth_samples)
+                if (ds.tex == at.depth) dw().imgs[ds.img_index].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        }
+    }
+    if (depth_fb || prev_depth_fb) descriptors_disturbed();
+    for (Texture* t : gfx_depth_sampled()) {
+        if (!is_depth_texture(t)) continue;
+        const VkImageLayout want = (depth_fb && t == at.depth) ? VK_IMAGE_LAYOUT_GENERAL
+                                                               : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        if (t->layout != want) end_pass(cmd);
+        texture_transition_layout(cmd, t, want);
     }
     BufferRef mesh_args{};
     uint32_t mesh_args_at = 0;
@@ -9537,13 +10943,19 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     if (!same_desc || pre_recorded) {   // (longshot: after DLAA's commands, its pushes are gone: temporal_pre_bloom)
         FINE_SCOPE(FT_BINDDESC);
-        if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p)) SKIP_HERE();
+        if (ubo_delta && !pre_recorded) {
+            if (!bind_descriptors_ubo_delta(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p, dirty_ubo_writes)) SKIP_HERE();
+        } else {
+            if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p)) SKIP_HERE();
+        }
         cb.desc.valid = true, cb.desc.prog = &p, cb.desc.bind = s.bind_gen, cb.desc.reg = reg_gen;
         cb.desc.ub = ub_gen, cb.desc.dgen = dgen;
+        cb.desc.depth_feedback = depth_fb;
         cb.desc.fp_on = desc_fp_on;
         if (desc_fp_on)   // (Descriptor reuse: what its handles resolved; the next such draw may keep it through other slots' churn)
             cb.desc.fp = desc_fp(), cb.desc.fp_dummy = desc_fp_dummy, cb.desc.samp = desc_samp_seen,
             cb.desc.destroy = desc_destroy_seen;
+        desc_stages_record(cb.desc, s, p);
     } else {
         st_desc_reused++;
     }
@@ -9926,44 +11338,10 @@ bool movie_upscale(VkCommandBuffer cmd, uint32_t in_handle, uint32_t out_handle,
     const VkImageView in = texture_view_of(in_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, VK_FORMAT_UNDEFINED, &a, &la);
     const VkImageView to = texture_view_of(out_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, VK_FORMAT_R8G8B8A8_UNORM, &b, &lb);
     if (!in || !to || !b) return false;
-    static VkPipeline pipe = VK_NULL_HANDLE;
-    static VkPipelineLayout layout = VK_NULL_HANDLE;
-    static VkSampler linear = VK_NULL_HANDLE;
-    static const bool made = [] {
-        VkDescriptorSetLayoutBinding bind[2] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-                                                {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
-        VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-        li.bindingCount = 2, li.pBindings = bind;
-        VkDescriptorSetLayout set{};
-        vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &set);
-        const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 8};
-        VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        pi.setLayoutCount = 1, pi.pSetLayouts = &set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
-        vkCreatePipelineLayout(dev.device, &pi, nullptr, &layout);
-        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        const auto spv = BUILTIN_SPV(MOVIE_UPSCALE_COMP_SPV);
-        mi.codeSize = spv.size, mi.pCode = spv.code;
-        VkShaderModule m{};
-        {
-            IntelDriverGate gate;   // (the module's only: texture_compute_pipeline takes the same lock)
-            if (guarded_shader_module(&mi, &m) != VK_SUCCESS) m = VK_NULL_HANDLE;
-        }
-        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
-        ci.layout = layout;
-        // (vk_texture.cpp: through the pipeline cache, and without the optimizer where the driver refuses it. Asked once,
-        // optimized, here: an Arc A580 on 101.9175 refused the typed upscale helper's, a network's output a blit, #1874)
-        if (!m || texture_compute_pipeline(ci, pipe) != VK_SUCCESS) pipe = VK_NULL_HANDLE;
-        vkDestroyShaderModule(dev.device, m, nullptr);
-        VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-        si.magFilter = si.minFilter = VK_FILTER_LINEAR;
-        si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        si.maxLod = 0.25f;
-        vkCreateSampler(dev.device, &si, nullptr, &linear);
-        return pipe != VK_NULL_HANDLE;
-    }();
-    if (!made) return false;
+    if (!movie_upscale_init()) return false;
+    const VkPipeline pipe = movie_upscale_pipe;
+    const VkPipelineLayout layout = movie_upscale_layout;
+    const VkSampler linear = movie_upscale_linear;
     const VkDescriptorImageInfo in_info{linear, in, VK_IMAGE_LAYOUT_GENERAL};
     const VkDescriptorImageInfo out_info{VK_NULL_HANDLE, to, VK_IMAGE_LAYOUT_GENERAL};
     VkWriteDescriptorSet w[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
@@ -10420,11 +11798,15 @@ bool temporal_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p)
     bound().reset();
     return done;
 }
+/// (vk_framegen.cpp, #1075) Whether frame generation wants the HUD copies: for AMD FSR 3.1's interpolation where it is
+/// asked, and for NVIDIA DLSS Frame Generation through NGX's HUD-less picture while it makes the frames
+bool framegen_hud_wanted();
 /// (longshot) The picture a gameplay upscale writes (its output, found as temporal_stand_in finds it), for frame generation's
-/// HUD mark (vk_framegen.h framegen_hud_before: copied once the upscale wrote it, whichever drew it). Null unless AMD FSR
-/// 3.1's frame interpolation is asked for, or for any other dispatch
+/// HUD mark (vk_framegen.h framegen_hud_before: copied once the upscale wrote it, whichever drew it). Null unless frame
+/// generation wants the HUD copies (framegen_hud_wanted: AMD FSR 3.1's interpolation, NVIDIA DLSS Frame Generation's
+/// HUD-less picture) or ReShade is on, or for any other dispatch
 static Texture* upscale_picture(const NvnState& s, const Program& p, uint32_t* level) {
-    if (p.stages.empty() || (!fsr3fi::frames_wanted() && !reshade::enabled.load(std::memory_order_relaxed))) return nullptr;
+    if (p.stages.empty() || (!framegen_hud_wanted() && !reshade::enabled.load(std::memory_order_relaxed))) return nullptr;
     const Stage& st = p.stages[0];
     const bool known = gameplay_network(p.key);
     if (!known && !(st.info.uses_cooperative_matrix && st.info.texture_descriptors.size() == 1 &&
@@ -11181,7 +12563,7 @@ void prepare_background() {
 /// vertex formats) looked like a hang (Discord 2026-11-10, "stuck on preparing shaders"); the Builder's bar moved, the log did not
 /// (longshot) The pipeline cache written while a warm builds, every kWarmSaveEvery, not only at its end. A preparation on a cold
 /// driver cache is hours of compiles (AMD: nightly-622's, 80 minutes in and going, with no longshot_vk_pipelines.bin written yet),
-/// and one killed, crashed, or stopped before its end (make_game's silence timeout, the player closing it) kept none of them: the
+/// and one killed, crashed, or stopped before its end (longshot-builder's silence timeout, the player closing it) kept none of them: the
 /// file was written once, after the last build. Now what was built up to the last save is in the file, and the next start's warm
 /// finds it in the cache. warm_save_due: whether a save is due at `now` (the first call only sets the next one); warm_save_tick: a
 /// background save when one is (pipeline_cache_save(false): its own thread, the builds go on, nothing written when nothing new)
@@ -11930,8 +13312,8 @@ bool predict_pending() {
     fclose(f);
     return true;
 }
-// (longshot) Compile shaders, the Builder's, make_game.py's and the launcher's choice (compile_shaders= in the game folder's
-// longshot_options.ini, where make_game.py writes it: the build's, not the player's settings in the user folder, vk_paths.h
+// (longshot) Compile shaders, longshot-builder's and the launcher's choice (compile_shaders= in the game folder's
+// longshot_options.ini, where longshot-builder writes it: the build's, not the player's settings in the user folder, vk_paths.h
 // options_path; 0 Most, the default; 1 All; any other number is Most). All builds the predicted pipelines too: about 50,000 for the driver's own cache, over 40 % more time (a full preparation on an RTX
 // 3090 with 24 threads: 415 and 413 s against 292 s without them), for pipelines play almost never draws ("vk: predicted
 // pipelines met in play"). RX_VK_COMPILE_SHADERS=all or most over the file (the game's --compile-shaders sets it, host/hos_main.c).
@@ -11945,16 +13327,14 @@ bool compile_level_all() {
             v = !strcmp(e, "all") || !strcmp(e, "1") ? 1 : 0;
             why = "RX_VK_COMPILE_SHADERS";
         } else {
-            char exe[MAX_PATH];
-            const DWORD n = game_module_path(exe, MAX_PATH);
-            std::string ini(exe, n);
-            ini = ini.substr(0, ini.find_last_of("\\/") + 1) + "longshot_options.ini";
+            std::string ini = game_module_string();
+            ini = ini.substr(0, ini.find_last_of("\\/") + 1) + (organized_game() ? "config/build.ini" : "longshot_options.ini");
             if (FILE* f = fopen(ini.c_str(), "r")) {
                 char line[80];
                 while (fgets(line, sizeof line, f))
                     if (!strncmp(line, "compile_shaders=", 16)) {
                         v = atoi(line + 16) == 1 ? 1 : 0;
-                        why = "compile_shaders in longshot_options.ini";
+                        why = "compile_shaders in the build settings";
                         break;
                     }
                 fclose(f);
@@ -12473,7 +13853,8 @@ void compute_optimize(Program& q) {
         logf("vk: compute pipeline of %016llx: optimized in %lld ms, bound from now on", (unsigned long long)q.key, (long long)ms);
 }
 
-void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
+void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect,
+              const TurfActorSnapshot& turf_actor) {
     PROF(PROF_DISPATCH);
     mesh_batch_drop();   // (RX_VK_MESH_CONV=2: it may write the counts of the draws after it)
     DispatchClock dclock;
@@ -12484,7 +13865,9 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     }
     const uint8_t types[8]{};
     ProgramUse use(s.prog, s.has_prog, true);   // (the program's first dispatch, for the census: vk_programs.h)
-    const Program* cp = program_for(s, ProgramKind::Compute, types);
+    const TurfActorSnapshot blade_writer = turf_blade_writer(indirect);
+    const bool want_actor_turf = blade_writer.actor_turf;
+    const Program* cp = program_for(s, ProgramKind::Compute, types, want_actor_turf);
     if (use.on) use.program(cp, cp && cp->ready.load(std::memory_order_acquire));
     dclock.t_prog = slow_dispatch_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     // (a program still being translated is waited for, as a draw's is: a dispatch left out is work never done again.
@@ -12582,6 +13965,16 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         }
     }
     Program& p = const_cast<Program&>(*cp);
+    const bool track_turf = turf_actor.actor_turf || sim_turf_actor_seen.load(std::memory_order_acquire);
+    const uint32_t blade_offset = track_turf ? Shader::Optimization::SimTurfBladeHeaderOffset(p.codes[0]) : 0;
+    if (blade_offset && !p.stages.empty()) {
+        const Stage& stage = p.stages[0];
+        const uint64_t list = turf_list_address(s, stage, blade_offset);
+        if (turf_select_blade_writer(list, turf_actor)) return;
+    }
+    const Stage* const turf_pool = track_turf && !p.stages.empty() && Shader::Optimization::IsSimTurfPoolProducer(p.codes[0])
+                                       ? &p.stages[0] : nullptr;
+    const bool actor_pool = want_actor_turf && turf_pool;
     if (!p.layout) {
         ensure_layout(p);
     }
@@ -12726,6 +14119,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     ub_prog_key = p.key;   // (the Grass distance row: uniform_range)
     build_descriptors(s, p);
     ub_prog_key = 0;
+    for (const auto& ds : dw().depth_samples)
+        texture_transition_layout(cmd, ds.tex, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     grid_patch_want = false;
     dclock.t_desc = slow_dispatch_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (dump_on())
@@ -12759,6 +14154,13 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     // wgpu's own tracking, and MKW's compute chains read what the one before wrote)
     if (work_since_barrier) full_barrier(cmd, "barrier (dispatch)");
     work_since_barrier = true;
+    uint32_t actor_budget = 0;
+    TurfPopulation population;
+    if (actor_pool && !turf_populate(cmd, s, *turf_pool, indirect, blade_writer, actor_budget, population)) {
+        static std::atomic<bool> reported{false};
+        if (!reported.exchange(true)) logf("vk: actor turf population did not receive a matching terrain list");
+        SKIP_HERE();
+    }
     if (!p.stages.empty() && p.stages[0].info.uses_cooperative_matrix) {   // (the game's networks, once each: what they read and write)
         static std::mutex mu;
         static std::unordered_map<uint64_t, int> seen;
@@ -12863,7 +14265,13 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             vkCmdDispatch(cmd, x, y, z);
         }
     }
-    sim_turf_sample_demand(cmd, s, p);
+    if (population.demand) {
+        if (cur) sim_turf_prepare_readback(*cur);
+        sim_turf_sample_demand(cmd, s, p, actor_budget, population.demand, population.auto_fade_key, population.fade_power,
+                               population.mesh_trigger_groups);
+        turf_clip_mesh(cmd, population);
+    }
+    if (turf_pool) turf_note_pool_writer(s, *turf_pool, actor_pool);
     route_network_drawn(s, p);
     if (dump_on() && dump_ssbo_wanted(p.key)) dump_ssbos(cmd, p, "after");
     if (gprof_on()) {
@@ -12883,6 +14291,15 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             snprintf(what, sizeof what, "dispatch %ux%ux%u prog %016llx img%zu", x, y, z, (unsigned long long)p.key, i);
             dump_image(cmd, dump_written()[i].tex, dump_written()[i].level, 0, what);
         }
+}
+
+int turf_stats(MkwVkTurfStats* out) {
+    if (!sim_turf_pools_on()) return 0;
+    std::lock_guard lock(sim_turf_workload_mu);
+    if (!sim_turf_workload.frame || std::chrono::steady_clock::now() - sim_turf_workload.observed > std::chrono::seconds(2))
+        return 0;
+    *out = sim_turf_workload.counters;
+    return 1;
 }
 
 void draw_stats(int64_t* draws, int64_t* skipped, int64_t* dispatches, int64_t* pipes) {

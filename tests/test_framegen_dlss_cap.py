@@ -13,8 +13,8 @@ dlss_fg_most gives the runtime's most only while DLSS-G is asked for and can run
 build without it);
 multiplier(), swapchain_framegen(), swapchain_dlssg(), create_swapchain's set_too_big and present_image's swapchain key
 take framegen_now(); the row shows the capped value and its arrows step from it, up to the top (past it round to Off, as
-past 8x); the control bridge's value is set as asked. At Auto the row names who makes its frames (FSR 3.1 FG or Built-in
-FG: DLSS FG makes fixed multipliers only). The real hn_framegen is compiled and run too: its 2x hint names AMD FSR 3.1
+past 8x); the control bridge's value is set as asked. At Auto the row names who makes its frames (FSR 3.1 FG, Built-in
+FG, or DLSS FG at Auto by DLSS FG). The real hn_framegen is compiled and run too: its 2x hint names AMD FSR 3.1
 only where FSR 3.1 makes the frame, not while DLSS FG makes it (an RTX 40 with DLSS FG at a fixed multiplier, on a
 temporal Upscaler, runs at 2x).
 
@@ -100,7 +100,8 @@ def check_sources(framegen, main_cpp, dlss, menu, replay):
     assert "framegen_now()" in mult and "opts.framegen" not in mult, \
         "multiplier: frame generation runs at framegen_now(), the row's capped by DLSS FG's runtime"
     now = block(framegen, "int framegen_now() {", where="gpu/vk/vk_framegen.cpp")
-    assert "framegen_capped(opts.framegen, dlss_fg_most())" in now, "framegen_now: the row's value, capped while DLSS FG makes them"
+    assert "framegen_capped(framegen_running(), dlss_fg_most())" in now, \
+        "framegen_now: the row's value as it runs (framegen_running), capped while DLSS FG makes them"
     sf = block(main_cpp, "int swapchain_framegen() {", where="gpu/vk/vk_main.cpp")
     assert "framegen_now()" in sf and "opts.framegen" not in sf, "swapchain_framegen: the images for the capped multiplier"
     sd = block(main_cpp, "bool swapchain_dlssg() {", where="gpu/vk/vk_main.cpp")
@@ -112,8 +113,10 @@ def check_sources(framegen, main_cpp, dlss, menu, replay):
         "present_image: the swapchain is made again when the multiplier as it runs changes past 4x"
     most = [b for b in dlss.split("int dlss_fg_most() {")[1:]]
     assert len(most) == 2, "vk_dlss.cpp: dlss_fg_most with NVIDIA's SDK and without it"
-    real = block(dlss, "int dlss_fg_most() {\n    if (!fg_asked()", where="gpu/vk/vk_dlss.cpp")
-    for part in ("fg_asked()", "dlss_why() != DLSS_OK", "!temporal_wanted()", "start_failed", "most_known"):
+    real = block(dlss, "int dlss_fg_most() {\n    //", where="gpu/vk/vk_dlss.cpp")
+    # (through NVIDIA Streamline, vk_dlssg.cpp: its DLSS-G's most, which the multiplier's row stops at as at NGX's)
+    for part in ("if (dlssg_active()) return fg_chosen() && temporal_wanted() ? dlssg_frames_most() : 0;",
+                 "fg_asked()", "dlss_why() != DLSS_OK", "!temporal_wanted()", "start_failed", "most_known"):
         assert part in real, "dlss_fg_most: " + part
     assert "int dlss_fg_most() { return 0; }" in dlss, "vk_dlss.cpp: 0 in a build without NVIDIA's SDK"
     frames = block(dlss, "int dlss_fg_frames(VkCommandBuffer cmd,", where="gpu/vk/vk_dlss.cpp")
@@ -124,8 +127,8 @@ def check_sources(framegen, main_cpp, dlss, menu, replay):
     tx = block(menu, "const char* tx_framegen(int v) {", where="gpu/vk/vk_menu.cpp")
     tx_mult = block(menu, "const char* tx_framegen_mult(int v) {", where="gpu/vk/menu/framegen.cpp")
     assert "framegen_capped(" in tx_mult and "dlss_fg_most()" in tx_mult, "tx_framegen_mult: a saved value past the top shows as the top"
-    assert "framegen_maker()" in tx and '"Auto (FSR 3.1 FG)"' in tx and '"Auto (Built-in FG)"' in tx, \
-        "tx_framegen: Auto names who makes its frames (DLSS FG makes fixed multipliers only)"
+    assert "framegen_maker()" in tx and '"Auto (FSR 3.1 FG)"' in tx and '"Auto (Built-in FG)"' in tx \
+        and '"Auto (DLSS FG)"' in tx, "tx_framegen: Auto names who makes its frames (FSR 3.1 FG, Built-in FG or DLSS FG)"
     # (the mode row wraps Off / Auto / Fixed; the multiplier slider stops at DLSS FG's top)
     step = block(menu, "int framegen_step(int now, int dir) {", where="gpu/vk/menu/framegen.cpp")
     mult_step = block(menu, "int framegen_mult_step(int now, int dir) {", where="gpu/vk/menu/framegen.cpp")
@@ -135,7 +138,8 @@ def check_sources(framegen, main_cpp, dlss, menu, replay):
         ".step_fn = MENU_HOOK(framegen_mult_step)" in menu, \
         "Frame generation multiplier's arrows step up to DLSS FG's top"
     bridge = block(menu, "int menu_setting_set(", where="gpu/vk/vk_menu.cpp")
-    assert "r.value == &opts.framegen ? 0 :" in bridge, "menu_setting_set: Frame generation's value as asked, not an arrow's step"
+    assert "const bool absolute = r.value == &opts.framegen || r.value == &opts.fps_cap;" in bridge and \
+        "set_row(r, want, absolute ? 0 :" in bridge, "menu_setting_set: Frame generation's value as asked, not an arrow's step"
 
 
 def main():

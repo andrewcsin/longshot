@@ -32,6 +32,9 @@ import tempfile
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 
 ROOT = Path(__file__).resolve().parents[1]
+# (a headers folder the compiler searches anyway, /usr/include: no -isystem for it, which would put it before the C++
+# library's own and break <cstdlib>'s #include_next <stdlib.h>)
+SYSTEM_INCLUDES = (Path("/usr/include"), Path("/usr/local/include"))
 REPLAY = ROOT / "gpu" / "vk" / "vk_replay.cpp"
 DRAW = ROOT / "gpu" / "vk" / "vk_draw.cpp"
 
@@ -793,8 +796,8 @@ def check_wiring(replay, draw):
     assert "occ_value" not in replay, "a global value every begin_recording overwrites"
     # one numbering: set before the replay, written back however the replay returns
     handle = block(replay, "const uint8_t* replay_handle(")
-    assert handle.index("occ_begin_buffer(state, rec_cur_value, occ_open_oldest(&state));") < handle.index("replay(cmd, state, h);")
-    assert handle.index("~OccEnd() { occ_end_buffer(s); }") < handle.index("replay(cmd, state, h);")
+    assert handle.index("occ_begin_buffer(state, rec_cur_value, occ_open_oldest(&state));") < handle.index("replay(cmd, state, h, turf_actor);")
+    assert handle.index("~OccEnd() { occ_end_buffer(s); }") < handle.index("replay(cmd, state, h, turf_actor);")
     assert "occ_begin_buffer(*cur_state" in block(replay, "void bench_replay(")
     assert "occ_state_copied(it->second);" in block(replay, "void use_queue_state(uint64_t queue) {")
     # work held back at an event wait: its reports visible until replayed
@@ -870,7 +873,7 @@ def main():
                 sys.exit("occ_queries_on() with %s: %d, want %d" % (extra, got, want))
         print("PASS: occ_queries_on(): RX_VK_OCC_FIXED wins over RX_VK_OCC_QUERIES; on with RX_VK_ASYNC=1 (the render thread)")
         # (-isystem: the renderer's headers are not this check's to warn about)
-        policy_headers = ["-isystem", str(REPLAY.parent)] + (["-isystem", str(args.headers)] if args.headers else [])
+        policy_headers = ["-isystem", str(REPLAY.parent)] + (["-isystem", str(args.headers)] if args.headers and args.headers.resolve() not in SYSTEM_INCLUDES else [])
         exe = compile_and_run(args.cxx, tmp, "copy", COPY_SWITCH.replace("%COPY%", block(replay, "bool occ_copy_wanted()")),
                               includes=policy_headers)
         for extra, want in COPY_CASES:

@@ -68,7 +68,7 @@ static char last_log[256];
 static int origin_logs, script_logs;
 static long long logged_origin;
 volatile int64_t hos_hid_last_read;
-volatile uint64_t hos_hid_buttons;   /* (host/cheats.c reads it) */
+volatile uint64_t hos_hid_buttons;   /* (game/cheats.c reads it) */
 volatile int hos_nvn_sync_log_on;
 static int32_t bridge_stick[4];   /* (the bridge's sticks: the stick-directions case) */
 int hos_control_input(uint64_t *buttons, int32_t stick[4]) {
@@ -154,6 +154,9 @@ void binds_load(void) {
 int hos_mouse_native(void) { return controls_case ? (mouse_let_go ? 0 : native_free ? 1 : -1) : -1; }
 /* (host/display.c: one of the game's menus has the mouse, the Insert menu closed) */
 int hos_mouse_in_game_menu(void) { return game_menu_mouse; }
+/* (host/nn_hid.c, told by game/oot_menu.c: the item carousel, L or R held, shown in the last moment) */
+static int item_choice_now;
+int hos_mouse_item_choice(void) { return item_choice_now; }
 void hos_mouse_native_free(int free) { native_free = free; }
 void hos_mouse_native_stick(int held) { (void)held; }
 static void mouse_setup(void) {}
@@ -257,7 +260,7 @@ static void hold_toggle_case(void) {
     bridge_buttons = 0; packet(0, 0, 0, 0);
 }
 
-/* Sprint's input as npad_states hands it to host/oot_sprint.c (a spy here): Sprint never presses A, so the game's buttons
+/* Sprint's input as npad_states hands it to game/oot_sprint.c (a spy here): Sprint never presses A, so the game's buttons
    are the player's own; held, toggled, a toggled sprint held (never ended) by Insert, Plus and the focus lost, a bridge's
    exclusive input keeping the player's Sprint out, and a bridge's SPRINT counted as its key, behind other windows too */
 #define SPY(on, down, toggle, reset, blocked) \
@@ -305,7 +308,7 @@ static void sprint_toggle_case(void) {
 }
 #undef SPY
 
-/* The game's menus' mouse clicks (host/oot_menu.c), through the real hos_hid_tap and host_taps: a click is a short
+/* The game's menus' mouse clicks (game/oot_menu.c), through the real hos_hid_tap and host_taps: a click is a short
    press of the host's own, which a Toggle on that button must not latch; the player's presses of it still do. */
 static void hold_taps_case(void) {
     front = controls_case = 1;
@@ -460,6 +463,31 @@ static void deck_motion_case(void) {
     physical_deck_builtin = 0; mouse_mode = 0;
     packet(0, 0, 0, 20000);   /* (the controls go: the mouse's motion is the camera's again) */
     mouse_motion[0] = mouse_motion[1] = 0; physical_rstick = 0;
+}
+
+/* The item carousel (Q, L held, or R: a row of items, turned by the right stick too) is shown: the mouse's motion steers
+   nothing there, Mouse camera As the stick or Native (the game takes the stick while L or R is held), while the pointer
+   is still taken in. Held over, the mouse's pointing stick ran the choice to the row's end (Longshot #2672); the wheel
+   turns it (game/oot_menu.c). Through the real read_input. */
+static void item_choice_motion_case(void) {
+    const uint64_t l = 1ULL << B_L;
+    front = controls_case = 1;
+    mouse_mode = 0;   /* (As the stick) */
+    mouse_motion[0] = 20000;
+    packet(0, 0, 0, 20000);   /* in play: the mouse's motion is the right stick */
+    physical_buttons = l;
+    packet(l, 0, 0, 20000);   /* L held, the carousel not shown yet: still the stick's */
+    item_choice_now = 1;
+    int before = mouse_queries;
+    packet(l, 0, 0, 0);       /* the carousel shown: the motion steers nothing */
+    CHECK(mouse_queries > before);   /* (the pointer still taken in: captured and held at the center) */
+    mouse_mode = 1;           /* (Native: L held takes the stick from the camera hook, the same path) */
+    before = mouse_queries;
+    packet(l, 0, 0, 0);
+    CHECK(mouse_queries > before);
+    item_choice_now = 0; physical_buttons = 0; mouse_mode = 0;
+    packet(0, 0, 0, 20000);   /* (the carousel gone: the motion is the camera's again) */
+    mouse_motion[0] = 0;
 }
 
 /* The player's input hides the game menus' cursor until the mouse moves (host/display.c gm_cursor_shown), so an input
@@ -634,6 +662,11 @@ int main(int argc, char **argv) {
     if (!strcmp(name, "deck-mouse")) {
         deck_mouse_case();
         puts("PASS: the Deck's built-in controls give their actions once, not twice through the mouse interface they also expose");
+        free(memory); return 0;
+    }
+    if (!strcmp(name, "item-choice-motion")) {
+        item_choice_motion_case();
+        puts("PASS: the item carousel shown, the mouse's motion steers nothing (Native or As the stick); the pointer is still taken in");
         free(memory); return 0;
     }
     if (!strcmp(name, "deck-motion")) {

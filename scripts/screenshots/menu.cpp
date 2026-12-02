@@ -23,7 +23,14 @@ namespace mkwvk {
 // No host: no callback is set, so no row has a tag, a mod, a monitor or a microphone to list. The NFC Scan row asks the host
 // whether a scan is under way until its text says no more, so the host's scan is idle.
 static int idle_scan(int) { return 0; }
-static MkwVkHost empty_host = [] { MkwVkHost h{}; h.nfc_scan = idle_scan; return h; }();
+static MkwVkHost empty_host = [] {
+    MkwVkHost h{};
+    h.nfc_scan = idle_scan;
+#ifdef LONGSHOT_CAPTURE_GAME_ROWS
+    h.game_menu_rows = game_menu_rows;
+#endif
+    return h;
+}();
 const MkwVkHost* host = &empty_host;
 Device dev{}; // No physical device: hide hardware-specific Debug actions in this UI-only fixture.
 std::atomic<bool> present_native_pq{false}; // Synthetic SDR presentation, never a live HDR surface.
@@ -38,7 +45,24 @@ int dlss_fg_skip(unsigned* most) { if (most) *most = 0; return FG_SKIP_NOT_BUILT
 int dlss_fg_unavailable() { return FG_SKIP_NOT_BUILT; }
 bool dlss_fg_forced() { return false; }
 int dlss_fg_most() { return 0; }   // (no DLSS FG top: the Frame generation row's own values)
+// No DLSS 5 (gpu/vk/menu/dlss5.cpp): no nvngx_dlssnr.dll, so its rows stay hidden; nothing runs, nothing to show
+bool dlss_nr_offered() { return false; }
+bool dlss_nr_model_offered() { return false; }   // (nor the DLSS 5 model row)
+DlssNrStatus dlss_nr_status() { return NR_WAITING; }
+dlss_nr::Issue dlss_nr_issue() { return dlss_nr::Issue::not_built; }
+void dlss_nr_retry() {}
+void dlss_nr_publish(const DlssNrControls&) {}
+dlss_nr::MetricsView dlss_nr_metrics() { return {}; }
+// No NVIDIA Streamline (the Frame generation by row's restart and its lines, NVIDIA Reflex's, the DLSS FG through row): it
+// makes no frames, no row waits for a restart for it, no Upscaler keeps it out, and the DLSS FG through row is hidden
+bool dlssg_active() { return false; }
+int dlssg_restart_needed() { return 0; }
+bool dlssg_upscaler_keeps_out() { return false; }
+int dlssg_through_row() { return 0; }
+int dlssg_through_restart() { return 0; }
 int framegen_capped(int framegen, int) { return framegen; }
+// (the Frame generation row's restart in the game, vk_framegen.cpp: with no Streamline making frames, the row's own value)
+int framegen_restart_now(int v) { return framegen_restart_value(v); }
 // No FSR 4 (the FSR 4 model row): no switch over it, no Lite, nothing to set
 int fsr4_model_env() { return -1; }
 bool fsr4_lite_available() { return false; }
@@ -65,7 +89,11 @@ bool reflex_available() { return false; }
 bool antilag_available() { return false; }
 int temporal_mode() { return 0; }
 bool temporal_off() { return false; }
+int temporal_row() { return opts.dlss; }   // (no Streamline: the Upscaler row runs as set, nothing waits for the restart)
 FgMaker framegen_maker() { return static_cast<FgMaker>(0); }
+int framegen_running() { return opts.framegen; }   // (no device: the row waits for no restart, so its value is what runs)
+int framegen_now() { return opts.framegen; }       // (no DLSS-G: Auto is the renderer's own)
+int framegen_auto_dlss_why() { return 0; }
 namespace bug_report {
 State state() { return kIdle; }
 std::string shown() { return {}; }
@@ -78,6 +106,10 @@ std::string device_report_text() { return {}; }
 std::string state_list_snapshot(bool* present) { if (present) *present = false; return {}; }
 void samplers_changed() {}
 void menu_debug_rows(int, int) {}
+// No physical device, so no push descriptors for the simulated turf's pools (vk_shader.cpp): its Graphics row and page are
+// hidden, as on a GPU without them, and the Simulated turf page has no workgroup usage to measure (vk_draw.cpp).
+bool sim_turf_pools_available() { return false; }
+int turf_stats(MkwVkTurfStats*) { return 0; }
 }
 
 // The banner's logo, as vk_imgui.cpp makes it for the renderer: assets/longshot.png's straight RGBA pixels in a colour texture
@@ -208,12 +240,20 @@ int main(int argc, char** argv) {
         mkwvk::cur_tab = tab == "audio" ? mkwvk::TAB_AUDIO : tab == "controls" ? mkwvk::TAB_CONTROLS : mkwvk::TAB_GRAPHICS;
         mkwvk::opts.ultrawide = 0; // Explicit 16:9, independent of any real monitor.
         mkwvk::outputs_sync();
+#ifdef LONGSHOT_CAPTURE_GAME_ROWS
+        for (const char* key : {"field_of_view", "ultrawide_menus"}) {
+            const auto missing = std::none_of(mkwvk::rows.begin(), mkwvk::rows.end(), [key](const mkwvk::Row& row) {
+                return row.value && std::string_view(mkwvk::ini_key(row)) == key;
+            });
+            check(!missing, key);
+        }
+#endif
         // Snapshot these fixture values as the starting state, without restart_init's language-file read.
         for (int i = 0; i < (int)std::size(mkwvk::rows); ++i) {
             auto& row = mkwvk::rows[i];
             int slot = row.restart && row.value ? mkwvk::restart_state.add(mkwvk::row_restart_value(row)) : -1;
             mkwvk::restart_slot[i] = slot;
-            if (slot >= 0) mkwvk::restart_names[slot] = row.name;
+            if (slot >= 0) mkwvk::restart_names[slot] = mkwvk::restart_name_of(row);
         }
         while (mkwvk::rows[mkwvk::tab_row_to_global(mkwvk::cur_tab, mkwvk::tab_selected[mkwvk::cur_tab])].heading)
             ++mkwvk::tab_selected[mkwvk::cur_tab];

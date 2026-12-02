@@ -2,12 +2,14 @@
 
 A Windows build's symbols are its linker maps (longshot.map, longshot_vk.map; lld-link's format), a Linux build's are the
 binaries' own (longshot, longshot_vk.so; binutils' nm). A folder of either is the "maps" every subcommand of
-scripts/perf.py takes (--maps; by default RX_MAPS, else work/sa/build).
+scripts/perf.py takes (--maps; by default RX_MAPS, else build-linux/dev-work/build: `dev.py game`'s work folder).
+A profile folder (HOS_PROFILE=1) also holds `symbols`, the renderer module's own symbols (host/profiling.c: never the game
+module's), so a tester's folder names the renderer's frames anywhere; the game's frames stay module+offset without the build.
 """
 import bisect, glob, os, re, shutil, subprocess
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-BUILD = os.path.join(ROOT, "work", "sa", "build")
+BUILD = os.path.join(ROOT, "build-windows" if os.name == "nt" else "build-linux", "dev-work", "build")   # (dev.py game's)
 
 # The modules whose frames are Longshot's own code (the game and the runtime, the renderer): Windows, then Linux
 GAME_MODS = ("longshot.exe", "longshot")
@@ -59,10 +61,10 @@ def demangler():
     dirs = [os.environ.get("LONGSHOT_MINGW", "")]
     local = os.environ.get("LOCALAPPDATA")
     if local:
-        dirs += sorted(glob.glob(os.path.join(local, "Longshot", "dev", "builder", "*", "LongshotBuilder", "tools",
-                                              "llvm-mingw")), key=os.path.getmtime, reverse=True)
-        dirs += sorted(glob.glob(os.path.join(local, "LongshotLauncher", "toolchains", "*", "LongshotBuilder", "tools",
-                                              "llvm-mingw")), key=os.path.getmtime, reverse=True)
+        # (a release's longshot-builder's tools, unpacked into its cache: build-driver's sources.rs)
+        cache = os.environ.get("LONGSHOT_CACHE") or os.path.join(local, "Longshot", "Builder")
+        dirs += sorted(glob.glob(os.path.join(cache, "sources", "*", "tools", "llvm-mingw")),
+                       key=os.path.getmtime, reverse=True)
     for d in dirs:
         for exe in ("llvm-cxxfilt.exe", "llvm-cxxfilt"):
             p = os.path.join(d, "bin", exe) if d else ""
@@ -131,6 +133,42 @@ def load_elf(path):
     return [a for a, _ in syms], [n for _, n in syms]
 
 
+SYMBOLS_FILE = "symbols"   # (a profile folder's: host/profiling.c)
+
+
+def has_symbols_file(path):
+    """whether a `symbols` file is there with symbols in it (not the one-line "# no symbols: <why>" note)"""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return any(not l.startswith("#") for l in f)
+    except OSError:
+        return False
+
+
+def load_symbols_file(path):
+    """(module, (addresses, names)) from a profile folder's `symbols` file: "# module <name>" then "<hex offset> <name>"
+    lines, names demangled here. None: no such file, or one that holds none ("# no symbols: <why>")"""
+    mod, syms = None, []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("#"):
+                    if line.startswith("# module "):
+                        mod = line[9:].strip()
+                    continue
+                off, _, name = line.rstrip("\n").partition(" ")
+                try:
+                    syms.append((int(off, 16), name))
+                except ValueError:
+                    continue   # (a line cut by a run that ended abruptly)
+    except OSError:
+        return None
+    if mod not in VK_MODS or not syms:
+        return None
+    syms.sort()
+    return mod, ([a for a, _ in syms], demangle_all([n for _, n in syms]))
+
+
 def load_symbols(folder=None):
     """{module: (addresses, names)} for the modules found in folder (when None: RX_MAPS, else the build's): the linker maps
     of the Windows build, the binaries of the Linux one"""
@@ -147,6 +185,10 @@ def load_symbols(folder=None):
                 maps[mod] = load_elf(b)
             except OSError:   # (no nm: frames stay module+offset)
                 pass
+    if not any(m in maps for m in VK_MODS):   # (a profile folder's own: the renderer's symbols)
+        got = load_symbols_file(os.path.join(folder, SYMBOLS_FILE))
+        if got:
+            maps[got[0]] = got[1]
     return maps
 
 

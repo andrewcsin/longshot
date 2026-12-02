@@ -8,9 +8,12 @@
 // <channel> is stable or nightly (rc, the channel there was, goes to stable: old pages link it); <os> is windows (the setup), windows-portable (the zip) or linux (the AppImage).
 // The channels follow the launcher's rules (Core/ReleaseManifest.cs, Newest; scripts/release.py, newest): drafts never;
 // stable the newest vX.Y.Z that is not a pre-release; nightly the newest nightly-<count>-<8 hex> by its count.
-// An old vX.Y.Z-rc.N is on no channel. The release list is read from git.magicbean.dev and kept 60 seconds.
+// An old vX.Y.Z-rc.N is on no channel. The release list is read through git-cdn.magicbean.dev and kept 60 seconds.
 
 const FORGE = "https://git.magicbean.dev";
+// The release list is read through git-cdn.magicbean.dev (the same API path), which keeps it at Cloudflare's edge: each
+// location of this Worker asking git.magicbean.dev itself every minute was ~40 requests a minute to Forgejo (2026-11-30).
+const FORGE_API = "https://git-cdn.magicbean.dev";
 const REPO = "MagicBeanDev/LongshotLauncher";
 const FIRST_MAJOR = 1;
 const CACHE_SECONDS = 60;
@@ -65,8 +68,18 @@ export function newest(releases, channel) {
 
 /** The release asset of a kind (windows, windows-portable, linux), or null */
 export function assetOf(release, kind) {
-  const suffix = FILES[kind].suffix;
+  if (kind === "windows-portable" && portableBuiltIn(release)) return null;
+  return fileOf(release, FILES[kind].suffix);
+}
+
+function fileOf(release, suffix) {
   return (release.assets || []).find((a) => a.name.startsWith("LongshotLauncher-") && a.name.endsWith(suffix)) || null;
+}
+
+// A release with one Windows program (…-windows-x64.exe) asks on first start to install or run portably. Its zip stays
+// attached for older launchers' updates, but isn't offered.
+function portableBuiltIn(release) {
+  return !!fileOf(release, "-windows-x64.exe");
 }
 
 /** The best channel there is: stable, else nightly; [channel, release] or [null, null] */
@@ -109,7 +122,7 @@ async function fetchReleases(ctx) {
   if (hit) return hit.json();
   const all = [];
   for (let page = 1; page <= 5; page++) {
-    const r = await fetch(`${FORGE}/api/v1/repos/${REPO}/releases?limit=50&page=${page}`, {
+    const r = await fetch(`${FORGE_API}/api/v1/repos/${REPO}/releases?limit=50&page=${page}`, {
       // (Cloudflare refuses requests with no browser or tool User-Agent)
       headers: { "User-Agent": "longshot-website (+https://longshot.magicbean.dev)", Accept: "application/json" },
     });
@@ -261,7 +274,7 @@ function channelTable(releases) {
 }
 
 const NOT_THE_BUILDER = `<p class="lead">The launcher installs the builder and builds the game on your PC, from your own copy.</p>
-    <p>The <em>LongshotBuilder</em> files on Longshot's releases are for the launcher, not for you to run.</p>
+    <p>The <em>longshot-builder</em> files on Longshot's releases are for the launcher, not for you to run.</p>
     <p>The versions on this page are the launcher's. The game it builds has Longshot's own version numbers, separate from them.</p>`;
 
 const NEXT_STEPS = `<h2>Then</h2>
@@ -351,7 +364,8 @@ async function download(request, ctx, parts) {
   const r = newest(releases, channel);
   if (!r) return notFound(releases, `No ${channel} launcher yet`, kind);
   if (kind === undefined) return redirect(r.html_url);
-  const a = assetOf(r, kind);
+  // (release pages and bookmarks still link windows-portable: the Windows program does that now)
+  const a = assetOf(r, kind === "windows-portable" && portableBuiltIn(r) ? "windows" : kind);
   if (!a) return notFound(releases, `${r.tag_name} has no ${FILES[kind].label} file`, kind);
   return redirect(a.browser_download_url);
 }

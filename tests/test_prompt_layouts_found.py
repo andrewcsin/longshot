@@ -36,7 +36,7 @@ HARNESS = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#define MAX_PATH 260
+#include "prompts_base.h"
 static char said[256];
 static void hos_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vsnprintf(said, sizeof said, fmt, ap); va_end(ap); }
 enum { WINDOW = 1 << 22 };
@@ -306,6 +306,29 @@ int main(void) {
 '''
 
 
+STREAMED_TAIL = r'''
+#include "prompts_base.h"
+#include <assert.h>
+typedef HosPatchRun Run;
+static uint8_t lay_head[32], lay_tail[64];
+%(in_runs)s
+%(read_tail)s
+int main(void) {
+    uint8_t record[8 + sizeof lay_tail] = {192, 0, 0, 0, 64};
+    HosPromptsBase base = {.size = 256, .nruns = 1, .runs = record};
+    const Run overlaps = {.off = 203, .len = 4};
+    assert(read_layout_tail(&base, NULL, 0, lay_tail) == 0);  /* padding */
+    record[9] = 1;
+    assert(read_layout_tail(&base, NULL, 0, lay_tail) == sizeof lay_tail && lay_tail[1] == 1);
+    assert(read_layout_tail(&base, &overlaps, 1, lay_tail) == 0);
+    base.nruns = 0;  /* old base without the tail signature */
+    assert(read_layout_tail(&base, NULL, 0, lay_tail) == 0);
+    puts("ok");
+    return 0;
+}
+'''
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc")
@@ -314,33 +337,38 @@ def main():
     if not cc or not cc[0]:
         raise SystemExit("missing C compiler (set CC or install gcc or clang)")
     src = (ROOT / "host" / "prompts.c").read_text(encoding="utf-8")
-    run = next(line for line in src.splitlines() if line.startswith("typedef struct { uint32_t off, len, idx;"))
-    live = src[src.index("typedef struct {\n    char path[MAX_PATH];"):src.index("} Live;") + len("} Live;")]
+    run = next(line for line in src.splitlines() if line.startswith("typedef HosPatchRun Run;"))
+    live = src[src.rindex("typedef struct {", 0, src.index("} Live;")):src.index("} Live;") + len("} Live;")]
     layout = src[src.index("typedef struct {\n    Run *runs;"):src.index("} Layout;") + len("} Layout;")]
     parts = {
         "run": run, "live": live, "layout": layout,
         "keep": block(src, "static void keep_ranges("),
         "free": block(src, "static void layout_free("),
         "as_served": block(src, "static int run_as_served("),
-        "run_here": block(src, "static int run_here("),
-        "runs_as_served": block(src, "static size_t runs_as_served("),
-        "unpacked": block(src, "static int unpacked("),
+        "run_here": block(src, "static int run_here(") if "static int run_here(" in src else "",
+        "runs_as_served": block(src, "static size_t runs_as_served(") if "static size_t runs_as_served(" in src else "",
+        "unpacked": block(src, "static int unpacked(") if "static int unpacked(" in src else "",
         "find": block(src, "static void find_layouts("),
         "parts_live": block(src, "int hos_prompts_live_parts(void) {"),
         "live_update": block(src, "void hos_prompts_live(void) {"),
     }
-    check("unpacked(a, kept, nbytes)" in parts["find"], "find_layouts does not ask whether a copy is unpacked")
     first = HARNESS % parts
     head = first[:first.index("int main(void) {")]
     cases = (("found", first), ("later", head + LATER), ("changed", head + CHANGED), ("none", head + NONE), ("tries", head + LAST),
              ("missed look", head + MISSED_LOOK), ("moved", head + MOVED),
              ("no tail", head + NOTAIL), ("no tail, runs", head + NOTAIL_RUNS),
              ("layouts only", LIVE_ONLY % parts))
+    if "static size_t read_layout_tail(" in src:
+        cases += (("streamed tail", STREAMED_TAIL % {
+            "in_runs": block(src, "static int in_runs("),
+            "read_tail": block(src, "static size_t read_layout_tail("),
+        }),)
     with tempfile.TemporaryDirectory() as tmp:
         for name, text in cases:
             c, exe = Path(tmp) / (name.replace(" ", "_").replace(",", "") + ".c"), Path(tmp) / name.replace(" ", "_").replace(",", "")
             c.write_text(text, encoding="utf-8")
-            subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(c), "-o", str(exe)],
+            extra = [str(ROOT / "host" / "prompts_base.c")] if name == "streamed tail" else []
+            subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I", str(ROOT / "host"), str(c), *extra, "-o", str(exe)],
                            check=True)
             out = subprocess.run([str(exe)], capture_output=True, text=True)
             check(out.returncode == 0 and out.stdout.strip() == "ok", "%s: %s" % (name, (out.stderr or out.stdout).strip()))

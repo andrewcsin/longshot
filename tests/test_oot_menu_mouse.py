@@ -1,11 +1,11 @@
-"""The mouse in the game's own menus (host/oot_menu.c): where it points, what it asks of the game.
+"""The mouse in the game's own menus (game/oot_menu.c): where it points, what it asks of the game.
 
 The file is compiled on its own against a fake guest memory holding menu screens as the game lays them out: a screen's
 list of entries (+136 the head, +144 the first node, +156 the entry's offset from its node; entry+24 the button), a
 button's focus at +56 and its hit box at *(button+0x58) (its matrix at +0x28: the scale at +0x28 and +0x38, the
 translation at +0x4c and +0x50; its rectangle at +0x84, about the origin; a second box's scale at +0xd8 and centre at
 +0xfc). hos_oot_menu_tick is what a menu screen's update calls each frame (f_802f1380), hos_oot_menu_focus what the pause
-menu's focus handler calls (f_802ed660; nx2/oot_patches.py). The game's focus setter (f_8088ffc0) is a fake that records
+menu's focus handler calls (f_802ed660; the hook site menu.focus). The game's focus setter (f_8088ffc0) is a fake that records
 its button; the pad's presses (hos_hid_tap) are recorded as their script.
 
 In the pause menu the mouse moved onto a button gives it the focus through the setter, a click on the focused button is
@@ -16,13 +16,16 @@ lock, and is the mouse's at its next tick. On a
 list of the title's 60 x 60 marks a row is hit across the line and in the gaps between rows, and the wheel moves the
 focus down a row with the setter, without the pad. On the R button's item choice (a carousel) the wheel presses the
 D-pad's right (down) and left (up), a notch each, one after another, and the mouse is not freed (it stays the
-camera's). With the cursor hidden (R held counts as the pad in use) the wheel still moves a list, and moving the mouse
+camera's); it does so with none of its buttons focused too (as it opens: a carousel shows its choice so), and each of its
+frames tells the host it is shown (its mouse's motion then steers nothing: host/nn_hid.c). With the cursor hidden (R held counts as the pad in use) the wheel still moves a list, and moving the mouse
 points at nothing. A left press on a panel page is a click at its release, and none when the button was let go
-while the pointer was away (another window in front). Once frames go on with no menu holding the mouse, the window is
+while the pointer was away (another window in front). On the panel (Key Items, Threads of Time, Map) the wheel turns
+the pages (L, R) on Key Items anywhere and over the tab bar on every page; elsewhere on the Map page it keeps the
+floors and the zoom. Once frames go on with no menu holding the mouse, the window is
 told at once. A replay (HOS_INPUT_PLAY) gives the recording's menu choices, not the mouse's: a focus only to a button
 in the screen's list (a guest address from a file: never handed to the game's setter otherwise), an item key only to
 one of Key Items' items and the page's setter; any other is counted as not met.
-python -I -B tests/test_oot_menu_mouse.py   (Windows: the feature's; elsewhere it is skipped)
+python -I -B tests/test_oot_menu_mouse.py   (the compiled part is Windows' alone; the source check runs everywhere)
 """
 import shutil
 import subprocess
@@ -54,6 +57,27 @@ void hos_log(const char *fmt, ...);
 int64_t hos_now_ns(void);
 """
 
+# (host/game_call.h for the stand-in Ctx: the fixture's game_call and game_call_more call through a64_lookup as
+# host/game_call.c does, the context put back, and mark the callee as reached through them)
+GAME_H = r"""
+#pragma once
+#include <stdint.h>
+typedef struct { int set_x8; uint64_t x8; int set_lr; uint64_t lr; float *s0, *s1; } GameCallMore;
+int game_has(uint64_t fn);
+int game_call(Ctx *c, uint64_t fn, uint64_t sp, int nargs, const uint64_t *args, uint64_t *ret);
+int game_call_more(Ctx *c, uint64_t fn, uint64_t sp, int nargs, const uint64_t *args, uint64_t *ret, const GameCallMore *more);
+"""
+
+# (game/oot_menu.c includes host/game_host.h alone: what it uses of it is in these)
+GAME_HOST_H = r"""
+#pragma once
+#include "hos.h"
+#include "game_call.h"
+#include "input_movie.h"
+#include "../gpu/vk/vk_api.h"
+#include "../gpu/vk/compat/longshot_env.h"
+"""
+
 VK_API_H = r"""
 #pragma once
 enum { HOS_MOUSE_LEFT = 1, HOS_MOUSE_RIGHT = 2, HOS_MOUSE_MIDDLE = 4 };
@@ -69,6 +93,7 @@ SHORT fake_key_state(int vk);
 
 FIXTURE = r"""
 #include "hos.h"
+#include "game_call.h"
 #include "../gpu/vk/vk_api.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -83,6 +108,7 @@ int64_t hos_now_ns(void) { return clock_ns; }
 void hos_oot_menu_focus(Ctx *c, uint64_t screen, uint64_t pane, uint64_t lr);
 void hos_oot_menu_tick(Ctx *c, uint64_t screen);
 int hos_oot_menu_sprint_active(void);
+void game_menu_input(uint64_t buttons);
 
 /* the window: 3840 x 2160, so a pixel is a unit of the layout's (x right of the centre, y up) */
 static int ptr_x = 1920, ptr_y = 1080, wheel_next;
@@ -96,6 +122,8 @@ static int menu_frees, menu_gone;   /* (the game's menus' mouse: freed for a men
 void hos_mouse_game_menu(void) { menu_frees++; }
 void hos_mouse_game_menu_gone(void) { menu_gone++; }
 int hos_mouse_wheel_take(void) { const int w = wheel_next; wheel_next = 0; return w; }   /* (the wheel only, mouse kept) */
+static int choice_shown;   /* (host/nn_hid.c: the item carousel's frames, told) */
+void hos_mouse_item_choice_shown(void) { choice_shown++; }
 int hos_mouse_game_pointer(int *x, int *y, int *w, int *h, uint32_t *pressed, int *wheel) {
     *x = ptr_x, *y = ptr_y, *w = 3840, *h = 2160, *pressed = pressed_next, *wheel = wheel_next;
     pressed_next = 0, wheel_next = 0;
@@ -104,7 +132,8 @@ int hos_mouse_game_pointer(int *x, int *y, int *w, int *h, uint32_t *pressed, in
 }
 static char taps[1024];
 void hos_hid_tap(const char *press) { strncat(taps, press, sizeof taps - strlen(taps) - 2), strcat(taps, ";"); }
-void hos_hid_stick(int lx, int ly, int rx, int ry, int hold_ms) { (void)lx, (void)ly, (void)rx, (void)ry, (void)hold_ms; }
+static int sticks;   /* (the stick held: the map's zoom) */
+void hos_hid_stick(int lx, int ly, int rx, int ry, int hold_ms) { (void)lx, (void)ly, (void)rx, (void)ry, (void)hold_ms, sticks++; }
 void hos_hid_drag(int dx, int dy, int right) { (void)dx, (void)dy, (void)right; }
 /* (host/input_movie.c: what the mouse asked of the game is offered to a recording; a replay's choices are movie_q's,
    given to their screen while movie_playing, each said met or not) */
@@ -132,6 +161,30 @@ int hos_input_movie_menu_take(uint64_t screen, MovieMenu *out) {
 }
 void hos_input_movie_menu_done(int met) { if (met) movie_met++; else movie_missed++; }
 int hos_input_movie_playing(void) { return movie_playing; }
+/* (host/game_call.c's call, over the stand-in context: x0.. the arguments, LR 0 unless given, the context put back; in_call
+   while the callee runs, so a setter reached any other way is counted in outside) */
+static int in_call, outside;
+int game_has(uint64_t fn) { return fn && a64_lookup(fn) != NULL; }
+int game_call_more(Ctx *c, uint64_t fn, uint64_t sp, int nargs, const uint64_t *args, uint64_t *ret, const GameCallMore *more) {
+    const A64Fn f = fn ? a64_lookup(fn) : NULL;
+    if (!f || nargs < 0 || nargs > 8 || (nargs && !args)) return 0;
+    const Ctx saved = *c;
+    if (sp) c->x[31] = sp & ~0xfULL;
+    for (int i = 0; i < nargs; i++) c->x[i] = args[i];
+    if (more && more->set_x8) c->x[8] = more->x8;
+    c->x[30] = more && more->set_lr ? more->lr : 0;
+    in_call++;
+    f(c);
+    in_call--;
+    if (ret) *ret = c->x[0];
+    if (more && more->s0) memcpy(more->s0, &c->vreg[0][0], 4);
+    if (more && more->s1) memcpy(more->s1, &c->vreg[1][0], 4);
+    *c = saved;
+    return 1;
+}
+int game_call(Ctx *c, uint64_t fn, uint64_t sp, int nargs, const uint64_t *args, uint64_t *ret) {
+    return game_call_more(c, fn, sp, nargs, args, ret, NULL);
+}
 static uint64_t focus_asked, focus_screen;
 static int focus_calls;
 /* (a focus change reported from another of the game's threads while the setter runs: the hook there must not wait for
@@ -145,6 +198,7 @@ static DWORD WINAPI other_thread(LPVOID arg) {
     return 0;
 }
 static void focus_setter(Ctx *c) {
+    if (!in_call || c->x[2] != 0 || c->x[30] != 0) outside++;   /* (through game_call: x2 0, LR 0) */
     focus_screen = c->x[0], focus_asked = c->x[1], focus_calls++, c->x[0] = 1;
     if (other_pane) {
         HANDLE t = CreateThread(NULL, 0, other_thread, NULL, 0, NULL);
@@ -154,7 +208,11 @@ static void focus_setter(Ctx *c) {
     }
 }
 static int item_calls;   /* (Key Items' setter, f_833fda00: the page's refresh from its key buffer) */
-static void item_setter(Ctx *c) { (void)c, item_calls++; }
+static uint64_t item_screen, item_buffer;
+static void item_setter(Ctx *c) {
+    if (!in_call || c->x[30] != 0) outside++;   /* (through game_call, LR 0) */
+    item_screen = c->x[0], item_buffer = c->x[1], item_calls++;
+}
 A64Fn a64_lookup(uint64_t addr) { return addr == 0x8088ffc0ULL ? focus_setter : addr == 0x833fda00ULL ? item_setter : NULL; }
 
 static uint64_t alloc(size_t n) { const uint64_t a = heap_top; heap_top += (n + 15) & ~(size_t)15; return a; }
@@ -336,6 +394,20 @@ int main(void) {
     wheel_next = -1;
     frame(choice, -300, 0);
     CHECK(!strcmp(taps, "0.000:RIGHT/60;"));
+    CHECK(choice_shown > 0);   /* (its frames told the host) */
+    /* The carousel opened again (Q, L held, or R) with none of its buttons focused, as it shows its choice on opening:
+       still the mouse's screen, the wheel turns it, and its frames tell the host (Longshot #2672) */
+    clock_ns += 2000000000LL;
+    const uint64_t choice2 = screen_new(0x84c0d430ULL);
+    button_new(choice2, -300, 0, 200, 200), button_new(choice2, 300, 0, 200, 200);
+    choice_shown = 0;
+    frame(choice2, -300, 0);
+    CHECK(choice_shown == 1);
+    reset();
+    wheel_next = -1;
+    frame(choice2, -300, 0);
+    CHECK(!strcmp(taps, "0.000:RIGHT/60;") && focus_calls == 0);   /* down: right, a press */
+    wheel_next = 0;
 
     /* A panel page's click is at the release. Key Items: the left button pressed on the R sign and let go there is R */
     const uint64_t key_items = screen_new(0x84c07798ULL);
@@ -357,6 +429,87 @@ int main(void) {
     frame(key_items, 950, 1000);
     frame(key_items, 950, 1000);
     CHECK(taps[0] == 0);
+
+    /* The panel's wheel: separate events wait for the preceding page to settle, and at most two
+       turns (including the one in progress) are outstanding. */
+    reset();
+    wheel_next = -1;
+    frame(key_items, 0, 0);
+    CHECK(!strcmp(taps, "0.00:R/75;"));
+    wheel_next = -1;
+    frame(key_items, 0, 0);
+    wheel_next = -1;
+    frame(key_items, 0, 0);
+    CHECK(!strcmp(taps, "0.00:R/75;"));   /* successive frames: one waiting, the third dropped */
+    clock_ns += 200000000LL;
+    frame(key_items, 0, 0);
+    CHECK(!strcmp(taps, "0.00:R/75;"));
+    clock_ns += 100000000LL;
+    frame(key_items, 0, 0);
+    CHECK(!strcmp(taps, "0.00:R/75;0.00:R/75;"));
+    clock_ns += 300000000LL;
+    reset();
+    wheel_next = 1;
+    frame(key_items, -800, -500);
+    CHECK(!strcmp(taps, "0.00:L/75;"));   /* up: the page before */
+    clock_ns += 300000000LL;
+    reset();
+    wheel_next = -5;
+    frame(key_items, 0, 0);
+    CHECK(!strcmp(taps, "0.00:R/75;"));   /* a spin: one now, one waiting */
+    clock_ns += 300000000LL;
+    frame(key_items, 0, 0);
+    CHECK(!strcmp(taps, "0.00:R/75;0.00:R/75;"));
+    clock_ns += 300000000LL;   /* (Key Items stopped: the Map page, the panel's frame alone) */
+    const uint64_t panel = screen_new(0x84c08aa0ULL);
+    frame(panel, 0, 0);
+    reset();
+    sticks = 0;
+    wheel_next = -1;
+    frame(panel, 0, 1000);
+    CHECK(!strcmp(taps, "0.00:R/75;") && sticks == 0);   /* the Map, over the tab bar: the next page, no floor, no zoom */
+    reset();
+    sticks = 0;
+    wheel_next = -1;
+    frame(panel, 0, 0);
+    CHECK(!strcmp(taps, "0.00:DOWN/75;") && sticks == 1);   /* the Map's middle: the floors and the zoom, as before */
+    clock_ns += 300000000LL;
+    const uint64_t threads = screen_new(0x84c04a18ULL);
+    frame(threads, 0, 0);
+    reset();
+    sticks = 0;
+    wheel_next = 1;
+    frame(threads, 300, 1000);
+    CHECK(!strcmp(taps, "0.00:L/75;") && sticks == 0);   /* Threads of Time, over the tab bar: the page before */
+
+    /* Closing before the second turn discards it, including if the panel is opened again. */
+    clock_ns += 300000000LL;
+    reset();
+    wheel_next = -2;
+    frame(threads, 300, 1000);
+    CHECK(!strcmp(taps, "0.00:R/75;"));
+    clock_ns += 150000000LL;
+    const uint64_t close_hud = screen_new(0x84c08300ULL);
+    frame(close_hud, 0, 0);
+    clock_ns += 200000000LL;
+    frame(close_hud, 0, 0);
+    frame(threads, 300, 1000);
+    CHECK(!strcmp(taps, "0.00:R/75;"));
+
+    /* Back closes and Minus reopens within the ownership window: the old screen is still front. */
+    clock_ns += 300000000LL;
+    reset();
+    wheel_next = -2;
+    frame(threads, 300, 1000);
+    game_menu_input(1ULL << 1);   /* B */
+    frame(close_hud, 0, 0);
+    game_menu_input(0);
+    game_menu_input(1ULL << 11);   /* Minus */
+    frame(threads, 300, 1000);
+    game_menu_input(0);
+    clock_ns += 300000000LL;
+    frame(threads, 300, 1000);
+    CHECK(!strcmp(taps, "0.00:R/75;"));
 
     /* Back in play (R let go): only the HUD's screen runs, no menu's. The window is told the menus have closed once
        50 ms of frames have had none: the camera gets its mouse back then, not 300 ms on */
@@ -395,6 +548,8 @@ int main(void) {
     CHECK(item_calls == 1 && !strcmp((const char *)GP(get64(replay + 760)), "Item_Medal_Light"));
     CHECK(movie_met == 2 && movie_missed == 3);
     movie_playing = 0;
+    CHECK(focus_calls > 0 && item_calls > 0 && !outside);   /* (every setter call made through game_call) */
+    CHECK(item_buffer == item_screen + 760);                /* (Key Items' refresh: the screen and its key buffer) */
     if (!fails) printf("PASS\n");
     return fails != 0;
 }
@@ -404,7 +559,7 @@ int main(void) {
 class OotMenuMouseTests(unittest.TestCase):
     def test_points_and_clicks_the_menus(self):
         if sys.platform != "win32":
-            self.skipTest("the game's menus' mouse is Windows' (host/oot_menu.c: _WIN32)")
+            self.skipTest("the game's menus' mouse is Windows' (game/oot_menu.c: _WIN32)")
         compiler = shutil.which("gcc") or shutil.which("clang")
         if not compiler:
             self.skipTest("no C compiler")
@@ -418,18 +573,33 @@ class OotMenuMouseTests(unittest.TestCase):
             # (and the real "../gpu/vk/compat/longshot_env.h": env_on, the switches' rule)
             (tmp / "gpu" / "vk" / "compat").mkdir()
             shutil.copy(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h", tmp / "gpu" / "vk" / "compat" / "longshot_env.h")
-            shutil.copy(ROOT / "host" / "oot_menu.c", tmp / "host" / "oot_menu.c")
+            (tmp / "host" / "game_call.h").write_text(GAME_H, encoding="utf-8")
+            # (host/game_host.h, all the game takes of the host: here the stand-ins above and the real headers copied)
+            (tmp / "host" / "game_host.h").write_text(GAME_HOST_H, encoding="utf-8")
+            (tmp / "game").mkdir()   # (game/oot_menu.c finds the stand-in hos.h through -I host, as a build does)
+            shutil.copy(ROOT / "game" / "oot_menu.c", tmp / "game" / "oot_menu.c")
             shutil.copy(ROOT / "host" / "input_movie.h", tmp / "host" / "input_movie.h")
             (tmp / "host" / "keys.h").write_text(KEYS_H, encoding="utf-8")
             (tmp / "host" / "t.c").write_text(FIXTURE, encoding="utf-8")
             binary = tmp / "t.exe"
             build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-O1", "-g", "-D_WIN32_WINNT=0x0601",
-                                    "-include", str(tmp / "host" / "keys.h"),
-                                    str(tmp / "host" / "t.c"), str(tmp / "host" / "oot_menu.c"), "-o", str(binary)],
+                                    "-include", str(tmp / "host" / "keys.h"), "-I", str(tmp / "host"),
+                                    str(tmp / "host" / "t.c"), str(tmp / "game" / "oot_menu.c"), "-o", str(binary)],
                                    text=True, capture_output=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             run = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_the_linux_tick_does_not_tell_the_host(self):
+        """(L1) Linux has no carousel wheel, so its tick must not count the carousel: the host would zero the mouse's
+        stick there and leave it no way to steer (game/oot_menu.c only has the wheel under _WIN32)."""
+        menu = (ROOT / "game" / "oot_menu.c").read_text(encoding="utf-8")
+        before_windows = menu[:menu.index("#if defined(_WIN32)")]
+        linux = menu[menu.rindex("#else"):menu.rindex("#endif")]
+        self.assertNotIn("item_choice_seen", linux)            # (its frames are not told the host there)
+        self.assertNotIn("hos_mouse_item_choice_shown", linux)
+        self.assertNotIn("item_choice_seen", before_windows)   # (nor a static the Linux build leaves unused)
+        self.assertIn("sprint_menu_tick(screen)", linux)       # (main's menu signal still runs on Linux)
 
 
 if __name__ == "__main__":

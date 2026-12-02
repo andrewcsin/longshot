@@ -11,6 +11,11 @@
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
+#include <errno.h>
+#include <stdint.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -87,9 +92,10 @@ void hos_thread_adopt_guest(HosThread *t) {
 int hos_thread_prio(HosThread *t) { return t->priority; }
 
 int hos_trace;
-extern const uint64_t hos_thread_start_hook, hos_thread_exit_hook;   /* gen/hos_image.c */
+extern const uint64_t hos_thread_start_hook, hos_thread_exit_hook;   /* gen/image.c */
 static _Thread_local HosThread *cur;
 static SRWLOCK threads_lock = SRWLOCK_INIT;
+static SRWLOCK thread_name_lock = SRWLOCK_INIT;
 static HosThread *threads[1024];
 static int nthreads;
 static volatile LONG64 next_id = 0x50;
@@ -99,6 +105,11 @@ Ctx *hos_ctx(void) { return cur ? (cur->run_ctx ? cur->run_ctx : &cur->ctx) : NU
 uint64_t hos_thread_guest(HosThread *t) { return t->guest_tt; }
 uint64_t hos_thread_id(HosThread *t) { return t->id; }
 const char *hos_thread_name(HosThread *t) { return t->name; }
+void hos_thread_name_copy(HosThread *t, char *out, size_t cap) {
+    AcquireSRWLockShared(&thread_name_lock);
+    snprintf(out, cap, "%s", t->name);
+    ReleaseSRWLockShared(&thread_name_lock);
+}
 uint64_t *hos_tls_slots(HosThread *t) { return t->tls_slots; }
 /* The core a thread runs on. Most of TOTK's threads have no ideal core (-2, "use default") and a one-core affinity
    mask, so the mask decides; the engine keys per-core resources (its command memory arenas, for one) on
@@ -118,6 +129,7 @@ static void pin_by_core(HosThread *t) {
 }
 #if !defined(__EMSCRIPTEN__)
 static void vc_set_affinity(HosThread *t, int ideal, uint64_t mask);
+static int vc_thread_priority(HosThread *t, int set, int value);
 static void vc_note_mask_change_locked(HosThread *t);
 static int vc_mask_changed(uint64_t old_mask, uint64_t new_mask);
 #endif
@@ -157,7 +169,13 @@ int hos_cores(void) {
     static int n;
     if (!n) {
         const char *e = getenv("HOS_CORES");
-        n = e && atoi(e) >= 1 && atoi(e) <= 8 ? atoi(e) : 6;   /* (mkw-recomp: a Switch 2 application's six) */
+        int def_cores = 6;
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+        if (GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) >= 8) def_cores = 8;
+#elif defined(_SC_NPROCESSORS_ONLN)
+        if (sysconf(_SC_NPROCESSORS_ONLN) >= 8) def_cores = 8;
+#endif
+        n = e && atoi(e) >= 1 && atoi(e) <= 8 ? atoi(e) : def_cores;   /* (8 on >=8-core PCs, else Switch 2's 6) */
         if (!e && hos_game_cores()) n = hos_game_cores();   /* (totk_cores.c: the game set up for more cores) */
     }
     return n;
@@ -174,9 +192,43 @@ int hos_thread_core(HosThread *t) {
 void hos_thread_stack(HosThread *t, uint64_t *addr, uint64_t *size) { *addr = t->stack; *size = t->stack_size; }
 
 int hos_thread_priority(HosThread *t, int set, int value) {
+#if !defined(__EMSCRIPTEN__)
+    return vc_thread_priority(t, set, value);
+#else
     int old = t->priority;
     if (set) t->priority = value;
     return old;
+#endif
+}
+
+/* (longshot) The game's log is always its own longshot_log.txt (host/log_gate.h); the stderr it was started with, if it was
+   given one (a terminal, longshot-builder's relay, the launcher's file, a pipe or file a player chose), gets a copy of each
+   line as well, so what read the game's output before still does. Set by hos_main.c once the log is open: a handle (Windows)
+   or a descriptor (Linux), duplicated before the log took stderr's place (host/hos_relaunch.c, hos_relaunch_start_stderr).
+   A write that fails leaves it off for the rest of the run: a reader that went away costs the game nothing */
+#ifdef _WIN32
+static HANDLE log_tee_h;
+#else
+static int log_tee_fd = -1;
+#endif
+void hos_log_tee_set(intptr_t h) {
+#ifdef _WIN32
+    log_tee_h = (HANDLE)h;
+#else
+    log_tee_fd = (int)h;
+#endif
+}
+static void log_tee_write(const char *s, size_t n) {
+#ifdef _WIN32
+    const HANDLE h = log_tee_h;
+    DWORD written;
+    if (!h || h == INVALID_HANDLE_VALUE || !n) return;
+    if (!WriteFile(h, s, (DWORD)n, &written, NULL)) log_tee_h = NULL;
+#else
+    const int fd = log_tee_fd;
+    if (fd < 0 || !n) return;
+    if (write(fd, s, n) < 0 && errno != EINTR && errno != EAGAIN) log_tee_fd = -1;
+#endif
 }
 
 #if defined(_WIN32) && !defined(__EMSCRIPTEN__)
@@ -214,10 +266,12 @@ static void log_write(char **lines, int n) {
             free(lines[i]);
         }
         fwrite(all, 1, total, stderr);
+        log_tee_write(all, total);
         free(all);
     } else {   /* (one line, or no memory for the batch: line by line) */
         for (int i = 0; i < n; i++) {
             fputs(lines[i], stderr);
+            log_tee_write(lines[i], strlen(lines[i]));
             free(lines[i]);
         }
     }
@@ -267,6 +321,7 @@ static void log_drain_raw(void) {
         const char *line = log_q[log_head];
         DWORD written;
         WriteFile(err, line, (DWORD)strlen(line), &written, NULL);
+        log_tee_write(line, strlen(line));
         log_head = (log_head + 1) % 2048;
         log_count--;
     }
@@ -371,6 +426,7 @@ static void hos_vlog(int level, const char *fmt, va_list ap) {
     if (log_queue(line)) return;
     fputs(line, stderr);
     fflush(stderr);
+    log_tee_write(line, strlen(line));
 }
 
 void hos_log(const char *fmt, ...) {
@@ -398,10 +454,14 @@ void hos_fatal(Ctx *c, const char *fmt, ...) {
     log_flush();
     char clean[2200];   /* (longshot) without the player's user name, as every other line (host/log_redact.h) */
     hos_log_redact(clean, sizeof clean, buf);
-    fprintf(stderr, "[hos %s] FATAL: %s", cur ? cur->name : "host", clean);
-    if (c) fprintf(stderr, " (lr %#llx sp %#llx)", (unsigned long long)c->x[30], (unsigned long long)c->x[31]);
-    fprintf(stderr, "\n");
+    char fatal[2400];
+    int fn = snprintf(fatal, sizeof fatal, "[hos %s] FATAL: %s", cur ? cur->name : "host", clean);
+    if (fn < 0 || fn >= (int)sizeof fatal - 64) fn = (int)sizeof fatal - 64;
+    if (c) fn += snprintf(fatal + fn, sizeof fatal - fn, " (lr %#llx sp %#llx)", (unsigned long long)c->x[30], (unsigned long long)c->x[31]);
+    fn += snprintf(fatal + fn, sizeof fatal - fn, "\n");
+    fputs(fatal, stderr);
     fflush(stderr);
+    log_tee_write(fatal, strlen(fatal));
     void hos_backtrace(void), hos_hostcall_stats(void);
     hos_backtrace();
     hos_hostcall_stats();
@@ -553,6 +613,13 @@ Ctx *hos_boot_main_thread(uint64_t stack_size) {
     __atomic_store_n(&t->serial, 1, __ATOMIC_RELAXED);
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &t->handle, 0, FALSE,
                     DUPLICATE_SAME_ACCESS);   /* a real handle, for the profiler */
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    {
+        const char *e = getenv("HOS_PROCESS_PRIORITY");
+        if (!env_on("HOS_NO_PRIORITIES") && !(e && env_value_off(e)))
+            SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+    }
+#endif
     SetThreadDescription(GetCurrentThread(), L"MainThread");   /* (HOS_SAMPLE finds threads by it) */
 #ifdef TRACY_ENABLE
     HT_THREAD_NAME("MainThread");
@@ -685,6 +752,7 @@ void hos_thread_destroy(HosThread *t) {
     ReleaseSRWLockExclusive(&threads_lock);
     if (t->handle) CloseHandle(t->handle);
     if (t->wake) CloseHandle(t->wake);
+    hos_setjmp_forget(&t->ctx);
     free(t);
 }
 
@@ -735,16 +803,20 @@ int64_t hos_spin_ns(void) {
 }
 
 void hos_thread_set_name(HosThread *t, const char *name) {
-    snprintf(t->name, sizeof t->name, "%s", name);
-    __atomic_store_n(&t->serial, serial_name(t->name), __ATOMIC_RELAXED);   /* (atomic: SetThreadName may name another thread) */
+    char copy[sizeof t->name];
+    snprintf(copy, sizeof copy, "%s", name);
+    AcquireSRWLockExclusive(&thread_name_lock);
+    snprintf(t->name, sizeof t->name, "%s", copy);
+    __atomic_store_n(&t->serial, serial_name(copy), __ATOMIC_RELAXED);   /* (atomic: SetThreadName may name another thread) */
+    ReleaseSRWLockExclusive(&thread_name_lock);
 #ifdef TRACY_ENABLE
-    if (t == cur) HT_THREAD_NAME(t->name);   /* (another thread's: Tracy shows the system's name, set below) */
+    if (t == cur) HT_THREAD_NAME(copy);   /* (another thread's: Tracy shows the system's name, set below) */
 #endif
     if (t->handle) {
         wchar_t w[48];
-        MultiByteToWideChar(CP_UTF8, 0, t->name, -1, w, 48);
+        MultiByteToWideChar(CP_UTF8, 0, copy, -1, w, 48);
         SetThreadDescription(t->handle, w);
-        hos_thread_pin(t->handle, t->name);
+        hos_thread_pin(t->handle, copy);
     }
 }
 
@@ -1252,12 +1324,21 @@ static void sleep_away(int64_t ns, int guest) {
     HOS_CHAIN(HOS_CHAIN_AWAKE, (uint64_t)ns);
 }
 void hos_sleep_ns(int64_t ns) { sleep_away(ns, 0); }
+/* (longshot) A thread's high-resolution sleep timer. It is created on the thread's first sleep that needs one; a worker
+   thread that ends must close it, or its handle (and on POSIX the timer object behind it) outlives the thread. */
+static _Thread_local HANDLE sleep_timer_handle;
+static _Thread_local int sleep_timer_tried;
+void hos_sleep_thread_cleanup(void) {
+    if (sleep_timer_handle) {
+        CloseHandle(sleep_timer_handle);
+        sleep_timer_handle = NULL;
+    }
+    sleep_timer_tried = 0;
+}
 static void sleep_ns(int64_t ns, int guest) {
     /* A high-resolution waitable timer (one per thread) sleeps to within ~0.5 ms without spinning; Sleep() rounds to
        the timer resolution, so without one the last millisecond is spun (threads that sleep in short steps, the
        vibration thread for one, used 15% of a core spinning). */
-    static _Thread_local HANDLE timer;
-    static _Thread_local int tried;
     int64_t until = hos_now_ns() + ns;
 #ifdef __EMSCRIPTEN__
     /* The web has no high-resolution timer, and its clock is a call into JavaScript: spinning to the deadline below
@@ -1323,15 +1404,15 @@ static void sleep_ns(int64_t ns, int guest) {
         }
         InterlockedDecrement(&short_pollers);   /* (enough of them poll already: the timer, below) */
     }
-    if (!tried) {
-        tried = 1;
-        timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!sleep_timer_tried) {
+        sleep_timer_tried = 1;
+        sleep_timer_handle = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     }
-    if (timer) {
+    if (sleep_timer_handle) {
         LARGE_INTEGER due;
         due.QuadPart = -(ns / 100 > 0 ? ns / 100 : 1);   /* relative, 100 ns units */
-        if (SetWaitableTimerEx(timer, &due, 0, NULL, NULL, NULL, 0)) {
-            WaitForSingleObject(timer, INFINITE);
+        if (SetWaitableTimerEx(sleep_timer_handle, &due, 0, NULL, NULL, NULL, 0)) {
+            WaitForSingleObject(sleep_timer_handle, INFINITE);
             return;
         }
     }
@@ -1722,13 +1803,6 @@ static void fiber_switch(Ctx *from, HosFiber *to) {
 #ifdef TRACY_ENABLE
     /* (the zones from here on are the fiber's, or the thread's own again: a fiber's open zones follow it to the thread
        that runs it next, and Tracy checks each one's begins and ends by itself) */
-    {
-        extern _Thread_local int hos_tracy_calls_open;
-        static volatile LONG told;
-        if (hos_tracy_calls_open && InterlockedIncrement(&told) <= 5)
-            hos_log("tracy: a fiber switch (to %s) with %d game call zones open on %s", to ? to->tracy_name : "the thread's own",
-                    hos_tracy_calls_open, t->name);
-    }
     if (to) HT_FIBER_ENTER(to->tracy_name);
     else HT_FIBER_LEAVE();
 #endif
@@ -1751,6 +1825,7 @@ HLE(_ZN2nn2os15InitializeFiberEPNS0_9FiberTypeEPFS2_PvES3_S3_mi) {
     } else if (f->host) {
         DeleteFiber(f->host);
     }
+    hos_setjmp_forget(&f->ctx);   /* (a fiber set up again: its setjmp slots were the old one's) */
     memset(&f->ctx, 0, sizeof f->ctx);
     f->fn = ARG(1), f->arg = ARG(2), f->stack = ARG(3), f->size = ARG(4);
     f->started = f->done = 0;
@@ -1765,7 +1840,7 @@ HLE(_ZN2nn2os15InitializeFiberEPNS0_9FiberTypeEPFS2_PvES3_S3_mi) {
 
 HLE(_ZN2nn2os13FinalizeFiberEPNS0_9FiberTypeE) {
     HosFiber *f = fiber_of_ft(ARG(0));
-    if (f && f->host && &f->ctx != c) { DeleteFiber(f->host); f->host = NULL; f->done = 1; }
+    if (f && f->host && &f->ctx != c) { DeleteFiber(f->host); f->host = NULL; f->done = 1; hos_setjmp_forget(&f->ctx); }
 }
 
 HLE(_ZN2nn2os15GetCurrentFiberEv) {
@@ -1820,6 +1895,18 @@ static HosThread *vc_owner[8];
 static HosThread *vc_queue[1024];
 static int vc_nq;
 static struct { int64_t takes, waits, wait_ns, max_ns, escapes, kicks, yields, boosts, long_waits, since; } vc_st;
+
+/* Priority changes can affect every waiter's choice of holder and the order of grants. */
+static int vc_thread_priority(HosThread *t, int set, int value) {
+    AcquireSRWLockExclusive(&vc_lock);
+    const int old = t->priority;
+    if (set && old != value) {
+        t->priority = value;
+        for (int i = 0; i < vc_nq; i++) WakeConditionVariable(&vc_queue[i]->vc_cv);
+    }
+    ReleaseSRWLockExclusive(&vc_lock);
+    return old;
+}
 
 int hos_vcores_on(void) {
     static int on = -1;
@@ -1942,6 +2029,7 @@ static void vc_set_affinity(HosThread *t, int ideal, uint64_t mask) {
     t->mask_set = 1;
     pin_by_core(t);
     if (!was_set || vc_mask_changed(old_mask, mask)) vc_note_mask_change_locked(t);
+    if (t->vc_queued) WakeConditionVariable(&t->vc_cv);
     ReleaseSRWLockExclusive(&vc_lock);
 }
 static void vc_take(HosThread *t, int c) {
@@ -2068,7 +2156,8 @@ static void vc_acquire(HosThread *t) {
     t->vc_by[0] = 0;
     int how = 1;   /* (vc_long_wait: 0 a grant, 1 found free, 2 an escape) */
     t->vc_queued = 1;
-    if (vc_nq < 1024) {
+    const int registered = vc_nq < 1024;
+    if (registered) {
         vc_queue[vc_nq] = t;
         __atomic_store_n(&vc_nq, vc_nq + 1, __ATOMIC_RELEASE);
     }
@@ -2080,28 +2169,34 @@ static void vc_acquire(HosThread *t) {
            t is starved (HOS_VCORE_STARVE_US), the worst holder there is, whatever its priority. The holder sees the
            request at its next nn::os call or SVC, or at a loop header (the interrupt polls) */
         const unsigned m = vc_allowed(t);
-        HosThread *worst = NULL;
-        for (int k = 0; k < vc_cores(); k++) {
+        const int64_t now = hos_now_ns();
+        const int64_t waited_now = now - t0;
+        HosThread *worst = NULL, *eq = NULL, *worst_any = NULL;
+        for (unsigned mask = m; mask; mask &= mask - 1) {
+            const int k = __builtin_ctz(mask);
             HosThread *h = vc_owner[k];
-            if ((m >> k & 1) && h && h->priority > t->priority && (!worst || h->priority > worst->priority)) worst = h;
+            if (!h) continue;
+            if (h->priority > t->priority && (!worst || h->priority > worst->priority)) worst = h;
+            if (!eq && h->priority == t->priority) eq = h;
+            if (!worst_any || h->priority > worst_any->priority) worst_any = h;
         }
-        if (!worst && hos_now_ns() - t0 > slice)
-            for (int k = 0; k < vc_cores() && !worst; k++)
-                if ((m >> k & 1) && vc_owner[k] && vc_owner[k]->priority == t->priority) worst = vc_owner[k];
-        if (!worst && t->vc_starved)
-            for (int k = 0; k < vc_cores(); k++) {
-                HosThread *h = vc_owner[k];
-                if ((m >> k & 1) && h && (!worst || h->priority > worst->priority)) worst = h;
-            }
+        if (!worst && waited_now > slice) worst = eq;
+        if (!worst && t->vc_starved) worst = worst_any;
         if (worst) {
             if (!worst->vc_kick) {
                 __atomic_store_n(&worst->vc_kick, worst->priority > t->priority ? 1 : 2, __ATOMIC_RELAXED);
-                worst->vc_kick_at = hos_now_ns();
+                worst->vc_kick_at = now;
                 vc_st.kicks++;
             }
             vc_wake_holder(worst);   /* (also repairs a request whose interrupt was already taken) */
         }
-        SleepConditionVariableSRW(&t->vc_cv, &vc_lock, 1, 0);
+        const int64_t esc_limit = worst ? esc_better : esc_eq;
+        const int64_t next_ns = waited_now <= slice ? slice : (starve > 0 && waited_now <= starve ? starve : esc_limit);
+        const int64_t cap_ns = next_ns < esc_limit ? next_ns : esc_limit;
+        const int64_t rem_ns = cap_ns - waited_now;
+        const int64_t wait_ms_raw = rem_ns / 1000000 + 1;
+        const DWORD wait_ms = (DWORD)(!registered ? 1 : wait_ms_raw > 1000 ? 1000 : wait_ms_raw < 1 ? 1 : wait_ms_raw);
+        const BOOL woken = SleepConditionVariableSRW(&t->vc_cv, &vc_lock, wait_ms, 0);
         if (t->vc_held) {   /* granted by a release */
             how = 0;
             break;
@@ -2113,6 +2208,7 @@ static void vc_acquire(HosThread *t) {
         }
         const int64_t waited = hos_now_ns() - t0;
         if (starve > 0 && waited > starve) t->vc_starved = 1;
+        if (woken) continue;   /* affinity or priority may have changed: reconsider before escaping */
         if (waited > (worst ? esc_better : esc_eq)) {
             vc_dequeue(t);
             t->vc_starved = 0;
@@ -2219,6 +2315,19 @@ void hos_vcore_back(void) {
     if (t->away_at) t->blocked_total += hos_now_ns() - t->away_at, t->away_at = 0;
     if (!t->vc_held) vc_acquire(t);
 }
+/* (host/game_call.c game_call) 1 when the calling thread may run guest code as it stands: virtual cores off, not a guest
+   thread, it holds a core, or it runs without one since an escape (until its next block); 0 when it gave its core up
+   (from hos_vcore_away to hos_vcore_back) and is to take one back before any guest code */
+int hos_vcore_held(void) {
+    HosThread *t = cur;
+    return !hos_vcores_on() || !t || t->vc_held || t->vc_escaped;
+}
+/* (host/game_call.c game_call) 1 while another thread asks the calling one to give its core up (vc_acquire's kick, which
+   also sets the context's poll): a call that puts the context back keeps the poll set while the ask stands */
+int hos_vcore_kicked(void) {
+    HosThread *t = cur;
+    return t && __atomic_load_n(&t->vc_kick, __ATOMIC_RELAXED) != 0;
+}
 /* Lifted code calls this from its interrupt polls with the loop's guest registers still in host registers (a64_poll_cur,
    mkw_glue.c: the poll hands over no context, so the compiler need not spill them). It, and everything it calls, must never
    read or write the thread's guest context (Ctx) or run guest code: what it would see there may be older than the loop. A
@@ -2255,6 +2364,8 @@ int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
 int hos_vcores_on(void) { return 0; }
 int hos_vcore_away(void) { return 0; }
 void hos_vcore_back(void) {}
+int hos_vcore_held(void) { return 1; }
+int hos_vcore_kicked(void) { return 0; }
 void hos_vcore_checkpoint(void) {}
 void hos_vcore_yield(void) {}
 int hos_cv_sleep(void *cv, void *lk, unsigned ms) {

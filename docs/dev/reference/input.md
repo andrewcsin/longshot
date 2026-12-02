@@ -144,14 +144,14 @@ the switches, the controls and the file). It holds:
 - the mouse in the game's menus (`game_core::menus`, `game/crates/game-core`, Windows): the focus changes and Items page choices it makes by
   calling the game (its clicks and scrolls are the controller's). A replay hands a focus only to one of the screen's
   buttons then, and an item only when it is one of Key Items'; any other is counted as not met;
-- the Debug tools' actions where the game takes them (`game_core::debug`, `game/crates/game-core`, over the cheats system mod's settings): teleports, the age
+- the cheats' actions where the game takes them (`game_core::debug`, `game/crates/game-core`, over the cheats system mod's settings): teleports, the age
   switch, items, Mark and Return, the hour, from the Insert menu, `HOS_INPUT_LIVE`'s `!cheat` or the control bridge;
-- the Debug tools' rows that change what the game does (heart protection, flight, the free camera, Link's speed, damage
+- the cheats' rows that change what the game does (heart protection, flight, the free camera, Link's speed, damage
   taken), at the start and at each change;
 - the loads (anchors), Link's positions and the camera's state (the fingerprints, below).
 
 While a recording plays, the game gets it all in place of the player's devices, the script, the bridge, the mouse and the
-Debug tools' own actions and rows until it ends; then the input is the player's again. The player's menu changes nothing
+the cheats' own actions and rows until it ends; then the input is the player's again. The player's menu changes nothing
 in the replay (the game side answers those rows with the recording's), nor the replay the player's menu.
 
 ### Starting and stopping
@@ -164,7 +164,7 @@ in the replay (the game side answers those rows with the recording's), nor the r
   switch and teleport, each asked again after 12 s, up to three times) and put at its start; only a map no teleport goes
   to is refused. Link and the camera are held to the recording for its first 30 updates (`MOVIE_SETTLE`: the game's move
   of Link lands an update late), not counted as corrections. While it plays the menu closes; Stop playback (the Debug tab) stops it. **Drift correction** is its `HOS_INPUT_SYNC` (Off, every
-  update, every second, every 5 s). The rows work with the Debug tools on or off.
+  update, every second, every 5 s). The rows work with Enable cheats on or off.
 - **Over the control bridge:** `record` and `play` ([the bridge](control-bridge.md)), and `status`'s `recorder`: an
   agent's or a test's way ([replay a recording](../developing.md#replay-a-recording)).
 - **From the start, with the switches:**

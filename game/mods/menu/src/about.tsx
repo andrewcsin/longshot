@@ -1,11 +1,9 @@
 // The About page, a page of the menu mod's own (the Debug tab's last line opens it).
 
-import { Text } from "longshot/ui";
-import { Section } from "longshot/ui/kit";
+import { Note, Section } from "longshot/ui/kit";
 import type { SettingsHostUpscaler } from "longshot/settings-host";
 import { t } from "longshot/i18n";
 import { CREDITS, MARKS } from "./credits.ts";
-import { st } from "./shared.ts";
 
 /** The About page's id. */
 export const ABOUT = "@about";
@@ -17,13 +15,13 @@ export function AboutPage({ upscaler }: { upscaler: SettingsHostUpscaler | null 
     <>
       {MARKS.filter((m) => m.upscaler === upscaler).map((m) => (
         <Section key={m.upscaler} title={t("Upscaler")}>
-          <Text>{m.line}</Text>
+          <Note>{m.line}</Note>
         </Section>
       ))}
       <Section title={t("Credits")}>
-        <Text style={st.muted}>{t("Longshot is built with these, each under its own licence:")}</Text>
+        <Note tone="muted">{t("Longshot is built with these, each under its own licence:")}</Note>
         {CREDITS.map((c) => (
-          <Text key={c.folder}>{`${c.name}: ${c.licence}. ${c.url}`}</Text>
+          <Note key={c.folder}>{`${c.name}: ${c.licence}. ${c.url}`}</Note>
         ))}
       </Section>
     </>

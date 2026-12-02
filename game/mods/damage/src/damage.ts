@@ -5,7 +5,7 @@
 export const NORMAL = 1;
 
 /** Damage taken's choice (0 Half, 1 Normal, 2 Double, 3 Quadruple; anything else Normal) as the hit's scale, while
- *  the Debug tools are `tools` (off: Normal, as the native mod had it). */
+ *  the cheats are `tools` (off: Normal, as the native mod had it). */
 export function damageScale(choice: number, tools: boolean): number {
   if (!tools) return 1;
   if (choice === 0) return 0.5;

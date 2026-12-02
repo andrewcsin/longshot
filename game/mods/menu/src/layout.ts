@@ -51,8 +51,6 @@ export const TABS: readonly Panel[] = [
     { own: "microphone_level", after: "test_microphone" },
   ] },
   { key: "gameplay", label: "Gameplay", entries: [
-    { link: "fps_details", opens: "fps_details", label: "FPS counter details", after: "fps_counter_size",
-      help: "Which lines the FPS counter's Dev level shows, and whether the version and hardware show at every level." },
     { link: "discord_settings", opens: "discord_settings", label: "Discord status", after: "menu_language",
       help: "Opens the Discord status page: the status's text, its picture and the picture's text, the Discord application it shows as, and whether other mods may set it. The Discord status mod's switch is its line on the Mods tab." },
   ] },
@@ -72,6 +70,9 @@ export const TABS: readonly Panel[] = [
   { key: "debug", label: "Debug", entries: [
     // (the cheats on a page of their own, Debug's first line)
     { link: "cheats", opens: "cheats", label: "Cheats" },
+    // (the FPS counter's rows after it (their mod's place), then its details' page)
+    { link: "fps_details", opens: "fps_details", label: "FPS counter details", after: "fps_counter_size",
+      help: "Which lines the FPS counter's Dev level shows, and whether the version and hardware show at every level." },
     { heading: "developer", label: "Developer" },
     { heading: "input_recording", label: "Input recording" },
     { link: "play_recording", opens: "recordings", label: "Play recording", after: "record_input" },

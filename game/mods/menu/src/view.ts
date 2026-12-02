@@ -231,8 +231,6 @@ export interface View {
   readonly asking: Asking | null;
   /** How many times the tab was chosen again while shown (the Mods tab's slot's epoch: its filler back to its top). */
   readonly again?: number;
-  /** The page Back left (its link takes the focus again), null none. */
-  readonly came?: string | null;
 }
 
 export const START: View = { tab: 0, page: null, asking: null };
@@ -258,8 +256,16 @@ export function valuesOf(d: SettingsHostDecl, most: number, now?: number): numbe
 /** The limits whose "no limit" (their last value: Uncapped) is shown first; their values and ids stay as they are. */
 export const NO_LIMIT_FIRST: ReadonlySet<string> = new Set(["frame_rate_cap"]);
 
-/** A choice's values in the order shown: a limit's "no limit" first (NO_LIMIT_FIRST), the rest as declared. */
+/** The choices with a value shown last (its place among the declaration's): Menu theme's Classic. Their values and ids
+ *  stay as they are. */
+const SHOWN_LAST: ReadonlyMap<string, number> = new Map([["menu_theme", 1]]);
+
+/** A choice's values in the order shown: a limit's "no limit" first (NO_LIMIT_FIRST), a value shown last (SHOWN_LAST),
+ *  the rest as declared. */
 export function shownOrder<T>(d: SettingsHostDecl, values: readonly T[]): T[] {
+  const last = SHOWN_LAST.get(d.key);
+  if (last !== undefined && last < values.length)
+    return [...values.slice(0, last), ...values.slice(last + 1), values[last]!];
   if (!NO_LIMIT_FIRST.has(d.key) || values.length < 2)
     return [...values];
   return [values[values.length - 1]!, ...values.slice(0, -1)];

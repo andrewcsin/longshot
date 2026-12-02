@@ -651,7 +651,7 @@ fn status_of(name: &str) -> PageStatus {
 /// `game.modsTab.put(tab)`: the tab from now on. Each mod `{ id, name?, enabled?, system?, required?, live?, detail?,
 /// note?, listNoted?, folder? (the id's last part by default), warning?, asks?, build?, dependents?, cheatsFolder?, page?: { state?, status?, version?, author?, canRestart?,
 /// changes? } }` (a mod with a page by default); and `changed`, `rebuild`, `listBad`, `builder`, `safeStart`, `reload: { paths,
-/// busy, why }`, `cheats: [{ name, folder, note?, kind, on }]`.
+/// busy, why }`, `cheats: [{ name, folder, note?, kind, on }]`, `keybinds: [{ modId, action, label, key?, pad?, setting? }]`.
 pub fn put(a: &J) -> Result<J, String> {
     bump();
     let b = |v: &J, k: &str| v.get(k).and_then(J::as_bool);
@@ -739,6 +739,24 @@ pub fn put(a: &J) -> Result<J, String> {
             paths: reload.get("paths").and_then(J::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
             busy: b(&reload, "busy").unwrap_or(false),
             why: text(&reload, "why"),
+        },
+        shared: api::services::shared::SharedView {
+            keybinds: a
+                .get("keybinds")
+                .and_then(J::as_array)
+                .into_iter()
+                .flatten()
+                .map(|k| api::services::shared::KeyBinding {
+                    mod_id: text(k, "modId"),
+                    action: text(k, "action"),
+                    label: text(k, "label"),
+                    key: k.get("key").and_then(J::as_str).map(str::to_owned),
+                    pad: k.get("pad").and_then(J::as_str).map(str::to_owned),
+                    setting: b(k, "setting").unwrap_or(false),
+                    clashes: Vec::new(),
+                })
+                .collect(),
+            ..Default::default()
         },
         ..TabSnapshot::default()
     };

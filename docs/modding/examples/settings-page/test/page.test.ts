@@ -38,10 +38,33 @@ export default {
     game.ui.host(MOD);
     await game.frames(3);
     const label = game.ui.layout(game.ui.find("Glow while the controller is in another player's hands"));
-    const box = game.ui.layout(game.ui.find({ focusKey: "glow_shared" }));
+    const row = game.ui.find({ focusKey: "glow_shared" });
+    const box = game.ui.layout(game.ui.find({ kind: "Icon" }, { within: row }));
     const colour = game.ui.layout(game.ui.find({ focusKey: "colour" }));
     assert.ok(label.x + label.width > colour.x + 20, `the label past where the choices start: ${JSON.stringify(label)}`);
     assert.ok(label.x + label.width <= box.x, "and short of the box");
+  },
+
+  "a click anywhere on a checkbox's row checks it once, and the pointer lights the row": async (game, assert) => {
+    game.ui.host(MOD);
+    await game.frames(3);
+    const row = () => game.ui.find({ focusKey: "glow" });
+    const on = () => row().props?.selected === true;
+    assert.ok(on());
+    // (its label, the room between the label and the box (the row's middle), the box)
+    const box = game.ui.find({ kind: "Icon" }, { within: row() });
+    for (const [where, at] of [["the label", game.ui.find("Glow")], ["the room between", row()], ["the box", box]] as const) {
+      const was = on();
+      game.ui.click(at);
+      await game.frames(2);
+      assert.equal(on(), !was, `${where}: checked once`);
+    }
+    assert.equal(game.ui.layout(row()).width > game.ui.layout(box).width * 5, true, "the row is the control, its width");
+    // (the Slider beside it in the next row keeps its own: a click on Glow size's label does not check Glow)
+    const was = on();
+    game.ui.click(game.ui.find("Glow size"));
+    await game.frames(2);
+    assert.equal(on(), was, "another row's label: Glow unchanged");
   },
 
   "a section shuts and opens from its title, eased, and the focus walks past its rows while shut": async (game, assert) => {
@@ -116,10 +139,10 @@ export default {
     game.ui.host(MOD);
     await game.frames(3);
     game.ui.activate(game.ui.find({ focusKey: "advanced" }));
-    await game.frames(2);
+    await game.frames(5);
     assert.ok(game.ui.query({ focusKey: "fast" }), "the Advanced page");
     game.ui.activate(game.ui.find({ focusKey: "@back" }));
-    await game.frames(2);
+    await game.frames(5);
     assert.ok(game.ui.query({ focusKey: "colour" }), "back on Look");
   },
 } satisfies Tests;

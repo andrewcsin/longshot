@@ -19,16 +19,13 @@ export type Page =
 
 export const LIST: Page = { kind: "list" };
 
-/** The page Back goes up to, and the line there that opened it (its focus key); null from the list (the menu closes). */
-export function up(p: Page): { page: Page; focus: string } | null {
+/** The page Back goes up to; null from the list (the menu closes). */
+export function up(p: Page): Page | null {
   switch (p.kind) {
     case "list": return null;
-    case "permissions": return { page: { kind: "mod", id: p.id }, focus: "@permissions" };
-    case "mod": return { page: LIST, focus: p.id };
-    case "keybinds": return { page: LIST, focus: "@keybinds" };
-    case "commands": return { page: LIST, focus: "@commands" };
-    case "command": return { page: { kind: "commands" }, focus: `@command:${p.index}` };
-    case "hud": return { page: LIST, focus: "@hud" };
+    case "permissions": return { kind: "mod", id: p.id };
+    case "command": return { kind: "commands" };
+    default: return LIST;
   }
 }
 
@@ -69,11 +66,11 @@ export function modHelp(listBad: boolean, r: ModsHostMod, offAsked: string | nul
   if (onPage)
     hint += r.live ? t("On and Off take effect at once, while you play.") : t("Its switch takes effect at the next start.");
   else if (r.system)
-    hint += t("A mod of Longshot's own: it stays first. Its name opens its page.");
+    hint += t("A mod of Longshot's own: it stays first.");
   else if (r.cheatsFolder)
-    hint += t("Its switch turns it on or off; its name opens its page: its switch and its cheats.");
+    hint += t("Opens its page: its switch and its cheats.");
   else
-    hint += t("Its switch turns it on or off; its name opens its page: its switch, permissions and settings.");
+    hint += t("Opens its page: its switch, permissions and settings.");
   if (listBad && !r.listNoted)
     hint = `${t("profile.json is not a list of mods, so every mod is on (the log says why).")} ${hint}`;
   return join(help, hint);
@@ -132,18 +129,51 @@ export function safeLine(safe: number): { label: string; value: string; help: st
 }
 
 /** A mod's state on the list: a fault, or an unsafe permission it holds or needs. */
-export function danger(r: ModsHostMod): boolean {
+/** A mod's state as its line in the list says it, in a word or two; `act`: the player has something to do (or to know:
+ *  it runs code that is not sandboxed), drawn in the warning colour, the rest muted. */
+export function listStatus(r: ModsHostMod): { text: string; act: boolean } {
+  if (!r.enabled)
+    return { text: t("Off"), act: false };
+  if (r.asks && r.warning)
+    return { text: t("Needs your OK"), act: true };
+  if (r.build)
+    return { text: t("Waits for a build"), act: false };
   const p = r.page;
-  if (!p)
-    return false;
-  return p.canRestart || p.status === "stopped" || p.status === "failed"
-    || p.permissions.some((q) => q.risk === "unsafe" && (q.granted || !q.optional));
+  switch (p?.status) {
+    case "starting": return { text: t("Starting"), act: false };
+    case "waiting": return { text: t("Waits for permissions"), act: true };
+    case "stopped": return { text: t("Stopped"), act: true };
+    case "failed": return { text: t("Failed"), act: true };
+    case "notLoaded": return { text: t("Not loaded"), act: true };
+    case "cannot": return { text: t("Cannot run"), act: true };
+    default: break;
+  }
+  if (p?.permissions.some((q) => q.risk === "unsafe" && (q.granted || !q.optional)))
+    return { text: t("On, unsafe"), act: true };
+  return { text: t("On"), act: false };
 }
 
-/** The page's About lines: label and text, each said only when it has something. */
+/** What a mod is, from the loader's line about it ("Unsafe: ... Has: a script. Permissions: ..."): its parts, without
+ *  the label the page says beside them (its permissions are a page of their own), and its warning. */
+function hasOf(detail: string): { has: string; unsafe: string } {
+  const m = /^(?:Unsafe: (.*?)\. )?Has: (.*?)\.(?: Permissions: .*)?$/.exec(detail);
+  const upper = (x: string) => x.charAt(0).toUpperCase() + x.slice(1);
+  return m ? { has: `${upper(m[2] ?? "")}.`, unsafe: m[1] ? `${upper(m[1])}.` : "" } : { has: detail, unsafe: "" };
+}
+
+/** The loader's note about a mod, without the state it starts with when the page says that. */
+function noteOf(r: ModsHostMod): string {
+  const state = r.page?.state.trim() ?? "";
+  const note = r.note.trim();
+  return state && note.startsWith(state) ? note.slice(state.length).trim() : note;
+}
+
+/** The page's About lines: label and text, each said only when it has something, and once. */
 export function about(r: ModsHostMod): [string, string][] {
   const out: [string, string][] = [];
   const p = r.page;
+  if (modName(r) !== r.id)
+    out.push([t("ID"), r.id]);
   if (p) {
     if (p.version)
       out.push([t("Version"), p.author ? t("{version}, by {author}", { version: p.version, author: p.author }) : p.version]);
@@ -152,11 +182,15 @@ export function about(r: ModsHostMod): [string, string][] {
     if (p.changes)
       out.push([t("Changes"), p.changes]);
   }
-  out.push([t("Has"), r.detail || t("Nothing Longshot uses.")]);
+  const { has, unsafe } = hasOf(r.detail);
+  out.push([t("Has"), has || t("Nothing Longshot uses.")]);
+  if (unsafe)
+    out.push([t("Unsafe"), unsafe]);
   if (r.modules)
     out.push([t("Code modules"), r.modules]);
-  if (r.note)
-    out.push([t("Notes"), r.note]);
+  const note = noteOf(r);
+  if (note)
+    out.push([t("Notes"), note]);
   return out;
 }
 
@@ -166,6 +200,15 @@ export function placeLabel(place: string): string {
 }
 
 /** A permission's risk, as its line's help says it. */
+/** A permission's risk as a short mark beside it ("" for a low one). */
+export function riskMark(risk: string): string {
+  switch (risk) {
+    case "unsafe": return t("Unsafe");
+    case "high": return t("High risk");
+    default: return "";
+  }
+}
+
 export function riskWords(risk: string): string {
   switch (risk) {
     case "unsafe": return `: ${t("unsafe, only for mods you trust")}`;

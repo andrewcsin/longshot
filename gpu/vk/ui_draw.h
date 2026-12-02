@@ -69,7 +69,6 @@
 #define MKW_UI_OUT_CLOSE 128u        /* a hosted page's "@close" control was pressed: the host closes (once) */
 #define MKW_UI_OUT_POINTER 256u      /* the last input was the pointer, not the keys or the pad: the pointer's look */
 #define MKW_UI_OUT_PAD 512u          /* the last input was the controller: the controller's look (the menu's controller bar) */
-#define MKW_UI_OUT_COMPACT 2048u     /* the player's Insert menu is compact (kept for the run) */
 #define MKW_UI_OUT_DROPDOWN 1024u    /* a Choice is open as a dropdown: Up/Down move, Confirm picks, Back closes */
 /* the mouse's buttons */
 #define MKW_UI_BUTTON_LEFT 1u

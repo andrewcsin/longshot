@@ -78,6 +78,8 @@ struct Presents {
     menu_frame: MenuFrame,
     /// Whether the last frame had the hosted page.
     hosted: bool,
+    /// The player's asks for the compact menu or the full one, as last acted on (`Output::compacts`).
+    compacts: u32,
 }
 
 /// The one [`Presents`], locked for a whole present.
@@ -180,7 +182,8 @@ pub unsafe extern "C" fn game_ui_present(
     // (where the menu's page goes: in the frame's card, its tabs and its power menu in the banner, the page's room
     //  ending at the hint bar's top; compact, when the player's is)
     let mut inp = inp;
-    let compact = p.asked.flags & game_ui::input::out::COMPACT != 0;
+    let settings = host_sys::settings_link::now();
+    let compact = settings.as_ref().is_some_and(|s| s.compact_menu != 0);
     if let Some(h) = inp.host.as_mut().filter(|h| h.surface == 1 && unit > 0.0) {
         #[allow(clippy::cast_precision_loss, reason = "a window's size")]
         let m = game_ui::menu_layout::Screen { w: width as f32, h: height as f32, unit, safe, compact, bar: false };
@@ -214,7 +217,8 @@ pub unsafe extern "C" fn game_ui_present(
             lang: text(startup.as_ref().map(|v| &v.menu_lang[..])),
             keys,
             compact,
-            compact_ctrl: host_sys::settings_link::now().is_some_and(|s| s.compact_menu_key == 1),
+            theme: settings.as_ref().map_or(0, |s| s.menu_theme),
+            compact_ctrl: settings.as_ref().is_some_and(|s| s.compact_menu_key == 1),
             dropdown: p.asked.flags & game_ui::input::out::DROPDOWN != 0,
             hints: p
                 .asked
@@ -234,6 +238,11 @@ pub unsafe extern "C" fn game_ui_present(
     p.hosted = hosted;
     let view = frame.map(|f| View(f.view()));
     drop(g);
+    // (the compact key or button: the Compact menu row flipped, once for each ask)
+    if o.compacts.wrapping_sub(p.compacts) % 2 == 1 {
+        crate::menu::set("compact_menu", i32::from(!compact));
+    }
+    p.compacts = o.compacts;
     p.asked = o;
     let c = p.asked.c();
     if !out.is_null() {

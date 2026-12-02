@@ -260,7 +260,7 @@ drawn with a white texel or skipped; say so in the log once.
 the Insert menu open, the pointer in the window, the last input the controller's, Shift, Ctrl, the hosted page's
 input), `pointer` (the target's pixels), `buttons`, `pressed`, `released` (`MKW_UI_BUTTON_*`), `nav` (the menu's
 actions this present, `MKW_UI_NAV_*`: the arrows and the D-pad, confirm and back as the player's A and B are bound,
-the shoulders and PageUp/PageDown, Delete; a held one repeated as the menu repeats it), `wheel`, `dt`, `glyphs` (the
+the shoulders, Delete (the keyboard's tab and page keys are `keys`: `Core::menu_keys`, `page_keys`); a held one repeated as the menu repeats it), `wheel`, `dt`, `glyphs` (the
 controller's face for prompts), `keys` (Windows key codes pressed), `text` (typed UTF-8), `compose` and
 `host_rect`, `host_mod` and `host_surface` (the page the renderer hosts this present: a mod's settings page, 1, or debug
 page, 2, laid into that rect; `bar_rect` its banner, all 0 none: `MKW_UI_ROOT_HOSTED_BAR`), `compose_caret` (an input method's composition, UTF-8, its caret in bytes: the Vulkan renderer's from

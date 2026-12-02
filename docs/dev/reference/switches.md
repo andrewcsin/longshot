@@ -191,7 +191,7 @@ Upscaler switches are in [upscalers](upscalers.md#switches).
 | `HOS_AUDIO=0` | Open no sound device (the mixer still runs). `HOS_AUDIO_MUTE=1` opens it at volume 0 |
 | `HOS_CONTROL=<socket>` | Start the [control bridge](control-bridge.md) |
 | `HOS_ENV_FILE=<path>` | A test's own switches file (its settings: its own profile's `settings/settings.ini`) |
-| `LONGSHOT_SET=<mod id>:<key>=<value>[,...]` | Any mod's settings for this run, never written: `system/skip-title:skip_opening=1` skips the new-game opening, `system/cheats:debug_tools=1` turns the Debug tools on, `system/cheats:heart_protection=1` protects the hearts. `longshot-builder play --set` passes it ([system mods](../../modding/system-mods.md#a-setting-for-one-run-longshot_set)) |
+| `LONGSHOT_SET=<mod id>:<key>=<value>[,...]` | Any mod's settings for this run, never written: `system/skip-title:skip_opening=1` skips the new-game opening, `system/cheats:debug_tools=1` turns Enable cheats on, `system/cheats:heart_protection=1` protects the hearts. `longshot-builder play --set` passes it ([system mods](../../modding/system-mods.md#a-setting-for-one-run-longshot_set)) |
 | `LONGSHOT_BUILDER_CHANNEL=<fd>` (Windows: `<read>,<write>`) | Set by longshot-builder's play: the descriptor of the game's SOCK_SEQPACKET socket (Windows: the handle values of the two pipes) to the builder that started the game, which only that process has. The game opens it (host/builder_channel.c), makes its ends non-inheritable and takes the variable out of its environment ([the game's channel to its builder](build.md#the-games-channel-to-its-builder)). Environment only: `longshot_env.txt` cannot set it |
 | `LONGSHOT_DEV_MODS=<folders>` | Set by `longshot-builder mod run`: mod folders linked in for this run beside the profile's mods, joined by the OS's path separator (`:` on Linux, `;` on Windows). The builder only passes it on; the Mod API's game side reads it ([the mod command](build.md#the-mod-command)). Environment only |
 | `LONGSHOT_GAME_MODULE=<path>` | The game module (`game.so`, `game.dll`: the lifted game linked apart from the runtime) to load at the start; the builder's play sets it. Unset: the game linked into the executable, else `game.so` / `game.dll` beside it. Environment only |
@@ -427,7 +427,7 @@ value.
 | `HOS_OCB_HOLD_MS` | nothing: the preload hold is 2 s |
 | `HOS_OOT_BARRIER_WAIT`, `HOS_OOT_FIRST_NIGHT_FIX`, `HOS_OOT_TRACE_SAVES` | renamed `HOS_GAME_BARRIER_WAIT`, `HOS_GAME_FIRST_NIGHT_FIX`, `HOS_GAME_TRACE_SAVES` |
 | `HOS_OOT_CHEATS` | `LONGSHOT_SET=system/cheats:debug_tools=1` |
-| `HOS_OOT_PROTECT_HEARTS` | `LONGSHOT_SET=system/cheats:heart_protection=1` (with the Debug tools on) |
+| `HOS_OOT_PROTECT_HEARTS` | `LONGSHOT_SET=system/cheats:heart_protection=1` (with Enable cheats on) |
 | `HOS_OOT_TELEPORT_EVENT`, `HOS_OOT_TELEPORT_STARTER` | nothing: the Debug tab's teleport runs `Dm_SY_BancChangeGo`, with its starter |
 | `HOS_OUTPUT_RES` | `LONGSHOT_SET=system/graphics:output_res=<width>x<height>` |
 | `HOS_PAD_SPEAKER_AGONY`, `_BOTTLE`, `_FAIRY`, `_FISHING`, `_ITEM`, `_LOW_HEALTH`, `_NAVI_SOUND`, `_NAVI_VOICE`, `_OCARINA`, `_PICKUP`, `_TARGET`, `_UI` | the controller-speaker system mod's settings, `LONGSHOT_SET=system/controller-speaker:pad_speaker_<kind>=<0 to 2>` |

@@ -5,23 +5,24 @@
 // not change keeping its objects, so a mod's line (ModLine, memo's) is drawn again only when its own row changed.
 // Its texts are the old drawing's (gpu/vk/vk_menu.cpp draw_mods) and the loader's (src/view.ts).
 //
-// Pages: the list (Reload the map, Restart now, each mod a line: its name opens its page, a Toggle its switch; a mod
-// picked up to move shows Move up, Move down and Put down; the cheats of no mod's; Across mods: Keybinds, Commands, HUD
+// Pages: the list (Reload the map, Restart now, Keybinds, the player's mods, then Longshot's own in a Built-in section
+// shut by default, each a link to its page with its state as its value; a mod
+// picked up to move shows Move up, Move down and Put down; the cheats of no mod's; Across mods: Commands, HUD
 // layout; in a safe start, "Started without mods (safe start)" last, nothing to press); a mod's page (its switch, its code's warning and Accept, Permissions, its
 // settings as inputs, its cheats, About, Start again, Move in the list); Permissions; Keybinds (a mod's keybind setting
 // rebound in place); Commands (a command with arguments opens its page of them, then Run); HUD layout; and the permission
-// prompt over all of them while one waits. Each page but the list has a Back button (focusKey "@back", focused first);
+// prompt over all of them while one waits. Each page but the list has a Back button (focusKey "@back"; the focus starts at the first row);
 // Back up a page focuses the line that opened it. Read-only (a Safe start): the tab says why and changes nothing.
 // TSX, compiled by the game as it loads it.
 
-import { Box, Choice, Keybind, ModPage, Slider, Text, TextInput, memo, mount, styles, useFrame, useHost, useState } from "longshot/ui";
+import { Box, Choice, Keybind, ModPage, Slider, Text, TextInput, memo, mount, styles, useHost, useRef, useState } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
-import { Button, Column, Field, Link, Row, Section, SubPage, Toggle } from "longshot/ui/kit";
+import { Button, Checkbox, Column, Fact, Field, Link, Note, Pages, Row, Section, SubPage, Toggle } from "longshot/ui/kit";
 import * as host from "longshot/mods-host";
-import type { ModsHostArg, ModsHostMod, ModsHostSetting, ModsHostTab } from "longshot/mods-host";
+import type { ModsHostArg, ModsHostMod, ModsHostPermission, ModsHostSetting, ModsHostTab } from "longshot/mods-host";
 import log from "longshot/log";
 import { lang as langNow, t } from "longshot/i18n";
-import { LIST, about, danger, join, modHelp, modName, nameOf, placeLabel, reloadLine, restartLine, riskWords, rowIdOf,
+import { LIST, about, join, listStatus, modHelp, modName, nameOf, placeLabel, reloadLine, restartLine, riskMark, riskWords, rowIdOf,
   safeLine, statusText, up } from "./view.ts";
 import type { Page } from "./view.ts";
 
@@ -32,10 +33,6 @@ const OFF_ASKED_MS = 5000;
 /** The most options a Choice takes (the UI channel's cap). */
 const CHOICES = 64;
 
-/** The mods a part of the list's first drawing holds (List: a part a frame, so the first open stays under the 2 ms
- *  frame warning). */
-const MODS_A_PART = 12;
-
 const look = styles({
   grow: { flexGrow: 1 },
   /** A keybind row's label beside its two key boxes: its whole text first (up to half the row), the boxes the rest. */
@@ -44,23 +41,16 @@ const look = styles({
   keyBox: { flexShrink: 1, minSize: { width: 0 } },
   muted: { color: "$muted" },
   danger: { color: "$danger" },
-  small: { fontSize: "$text.small" },
-  aboutLabel: { size: { width: 260 }, color: "$muted" },
+  attention: { color: "$warn" },
+  /** A permission's risk, beside what it lets the mod do. */
+  risk: { color: "$warn", fontSize: "$text.small", padding: { left: 14, right: 14 } },
+  /** A row of a page's own, from where the rows' labels start to where their controls end. */
+  line: { padding: { left: 14, right: 14 } },
   /** A permission's names, under it. */
   names: { flexDirection: "column", padding: { left: "$space.5" } },
+  page: { flexDirection: "column", size: { width: "100%" } },
   tab: { flexDirection: "column", gap: "$space.3", size: { width: "100%" }, padding: "$space.4" },
 });
-
-/** A line that opens a page: its name, what it holds (muted) and a chevron: the kit's Link, in a row of its own. */
-function LinkLine(p: { focusKey: string; autoFocus?: boolean; help?: string; label: string; value?: string;
-  mark?: UiNode; grow?: boolean; disabled?: boolean; onPress: () => void }) {
-  return (
-    <Link inline style={p.grow ? look.grow : undefined} focusKey={p.focusKey} autoFocus={p.autoFocus} help={p.help}
-      label={p.label} value={p.value} disabled={p.disabled} onPress={p.onPress}>
-      {p.mark ?? null}
-    </Link>
-  );
-}
 
 /** Where a screen effect runs, as its line says it. */
 const EFFECT_POINT = { beforeUpscale: "before upscaling", afterUpscale: "after upscaling", beforeHud: "before the HUD" } as const;
@@ -86,11 +76,15 @@ interface State {
   readonly grab: string | null;
   /** A mod whose Off was asked once, and when. */
   readonly offAsked: { readonly id: string; readonly at: number } | null;
-  /** The line focused first on the page shown: the one a Back came up to. */
+  /** The line focused first on the page shown: a mod picked up, its Move up; put down, its name. (The line a Back comes
+   *  up to has the focus again by its page's place.) */
   readonly focus: string | null;
 }
 
 const START: State = { page: LIST, grab: null, offAsked: null, focus: null };
+
+/** A page's name: what its place (its scroll, its focus) is kept by. */
+const keyOf = (p: Page): string => "id" in p ? `${p.kind}:${p.id}` : p.kind === "command" ? `command:${p.index}` : p.kind;
 
 interface Cx {
   readonly tab: ModsHostTab;
@@ -117,7 +111,7 @@ function open(_cx: Cx | null, page: Page) {
 function ActionLine({ cx, focus, name, value, help, onPress }: { cx: Cx; focus: string; name: string; value: string;
   help: string; onPress: (() => void) | null }) {
   return (
-    <Row align="center">
+    <Row align="center" style={look.line}>
       <Text style={look.grow}>{name}</Text>
       {onPress ? <Button {...focusOf(cx, focus, help)} onPress={onPress}><Text>{value}</Text></Button>
         : <Text style={look.muted}>{value}</Text>}
@@ -127,7 +121,7 @@ function ActionLine({ cx, focus, name, value, help, onPress }: { cx: Cx; focus: 
 
 function OpenLine({ cx, focus, name, value, page }: { cx: Cx; focus: string; name: string; value: string; page: Page }) {
   return (
-    <LinkLine {...focusOf(cx, focus)} label={name} value={value} onPress={() => open(cx, page)} />
+    <Link {...focusOf(cx, focus)} label={name} value={value} onPress={() => open(cx, page)} />
   );
 }
 
@@ -155,9 +149,9 @@ function CheatLines({ cx, folder }: { cx: Cx; folder: string }) {
       {lines.map((c) => c.kind === "data"
         ? <Toggle key={`cheat${c.index}`} label={c.name} {...focusOf(cx, `@cheat:${c.index}`, c.note)} value={c.on}
             disabled={!cx.writable} onChange={(on) => edit("cheat", { index: c.index, on })} />
-        : <Text key={`cheat${c.index}`} style={c.kind === "heading" ? undefined : look.muted}>
+        : <Note key={`cheat${c.index}`} tone={c.kind === "heading" ? "plain" : "muted"}>
             {c.kind === "heading" ? c.name : `${c.name}${c.note ? `: ${c.note}` : ""}`}
-          </Text>)}
+          </Note>)}
     </>
   );
 }
@@ -166,13 +160,11 @@ function CheatLines({ cx, folder }: { cx: Cx; folder: string }) {
 function Names({ names }: { names: readonly string[] }) {
   if (!names.length)
     return null;
-  return <Column gap={0} style={look.names}>{names.map((n) => <Text key={n} style={[look.muted, look.small]}>{n}</Text>)}</Column>;
+  return <Column gap={0} style={look.names}>{names.map((n) => <Note key={n} tone="muted" small>{n}</Note>)}</Column>;
 }
 
 interface ModLineProps {
   readonly r: ModsHostMod;
-  /** Its Off asked first, others needing it (its help says who). */
-  readonly offAsked: boolean;
   /** The profile's list is bad (its help says so, unless the loader's note does). */
   readonly listBad: boolean;
   /** Picked up to move. */
@@ -180,20 +172,19 @@ interface ModLineProps {
   /** Right under a system mod (or first): Move up is off. Last: Move down is off. */
   readonly aboveSystem: boolean;
   readonly last: boolean;
-  readonly writable: boolean;
   /** The focus key focused first, when it is one of this line's (else null: another line's is no change of this one). */
   readonly focus: string | null;
   /** The menu's language: its words drawn again in another. */
   readonly lang: string;
 }
 
-/** One mod's line: its name opens its page, its switch; picked up, its moves. */
-function ModLineOf({ r, offAsked, listBad, grabbed, aboveSystem, last, writable, focus }: ModLineProps) {
+/** One mod's line: a link to its page (off, it says so); picked up, its moves. */
+function ModLineOf({ r, listBad, grabbed, aboveSystem, last, focus }: ModLineProps) {
   const fk = (key: string, h?: string) => ({ focusKey: key, autoFocus: focus === key || undefined, help: h || undefined });
   if (grabbed) {
     // (picked up: Up and Down buttons move it, Put down ends (Back too); never above a system mod)
     return (
-      <Row align="center">
+      <Row align="center" style={look.line}>
         <Text style={look.grow}>{modName(r)}</Text>
         <Button {...fk(`${r.id}:up`)} disabled={aboveSystem}
           onPress={() => edit("move", { id: r.id, up: true })}><Text>{t("Move up")}</Text></Button>
@@ -204,86 +195,70 @@ function ModLineOf({ r, offAsked, listBad, grabbed, aboveSystem, last, writable,
       </Row>
     );
   }
-  const help = modHelp(listBad, r, offAsked ? r.id : null, false);
+  const state = listStatus(r);
   return (
-    <Row align="center">
-      <LinkLine {...fk(r.id, help)} label={modName(r)} grow onPress={() => open(null, { kind: "mod", id: r.id })}
-        mark={danger(r) ? <Text style={look.danger}>!</Text> : undefined} />
-      {/* (its name once: the line's button says it, the switch draws none) */}
-      <Toggle {...fk(`${r.id}:on`, help)} value={r.enabled}
-        disabled={(r.required && r.enabled) || !writable} onChange={(on) => switchMod(r, on)} />
-    </Row>
+    <Link {...fk(r.id, modHelp(listBad, r, null, false))} label={modName(r)}
+      onPress={() => open(null, { kind: "mod", id: r.id })}>
+      <Text style={state.act ? look.attention : look.muted}>{state.text}</Text>
+    </Link>
   );
 }
 /** A mod's line, drawn again only when its props changed (useHost keeps an unchanged row's object). */
 const ModLine = memo(ModLineOf);
 
-/** Draws nothing: `step` each frame while it is mounted (the list's growth). */
-function Grow({ step }: { step: () => void }) {
-  useFrame(step);
-  return null;
-}
-
-/** The list; the mods drawn MODS_A_PART a frame as they come, then the loose cheats, the lines across mods and the
- *  safe start a frame each. */
+/** The list: Keybinds, the mods, the loose cheats, the other lines across mods and the safe start. */
 function List({ cx }: { cx: Cx }) {
   const { tab, st: s } = cx;
-  // (drawn: the mods drawn so far, then the parts below them, one more a frame: the tab's data is made at the menu's
-  // first open, so the list grows from none then; mods it gains later come a part a frame too)
-  const [drawn, setDrawn] = useState({ mods: 0, below: 0 });
-  // (a frame's step only while the list grows: drawn whole, the Grow below is gone and the tab costs nothing a frame)
-  const grow = () => {
-    const n = tab.mods.length;
-    if (drawn.mods > n)
-      setDrawn({ mods: n, below: drawn.below });
-    else if (drawn.mods < n)
-      setDrawn({ mods: Math.min(n, drawn.mods + MODS_A_PART), below: drawn.below });
-    else if (drawn.below < 3)
-      setDrawn({ mods: n, below: drawn.below + 1 });
-  };
-  const growing = drawn.mods !== tab.mods.length || drawn.below < 3;
-  const below = (part: number) => part < drawn.below;
   const reload = reloadLine(tab);
   const restart = tab.changed !== 0 ? restartLine(tab) : null;
-  const offAsked = s.offAsked && Date.now() - s.offAsked.at < OFF_ASKED_MS ? s.offAsked.id : null;
   const folders = new Set(tab.mods.map((m) => m.cheatsFolder).filter((f) => f !== ""));
   const loose = [...new Set(tab.cheats.map((c) => c.folder))].filter((f) => !folders.has(f));
   const safe = safeLine(tab.safeStart);
-  const across = tab.keybinds.length > 0 || tab.commands.length > 0 || tab.hud.length > 0;
+  const across = tab.commands.length > 0 || tab.hud.length > 0;
   const clashes = tab.keybinds.filter((k) => k.clashes.length > 0).length;
+  const line = (r: ModsHostMod) => {
+    const i = tab.mods.indexOf(r);
+    return (
+      <ModLine key={r.id} r={r} listBad={tab.listBad} grabbed={s.grab === r.id}
+        aboveSystem={i === 0 || tab.mods[i - 1]?.system === true} last={i + 1 === tab.mods.length} lang={cx.lang}
+        focus={s.focus !== null && s.focus.startsWith(r.id) ? s.focus : null} />
+    );
+  };
+  const mine = tab.mods.filter((r) => !r.system), builtIn = tab.mods.filter((r) => r.system);
+  const waiting = builtIn.filter((r) => listStatus(r).act).length;
   return (
     <Column>
-      {growing ? <Grow step={grow} /> : null}
       {/* (the sandbox off or partial, in the host's words: turned off, not confined and why, files left unprotected) */}
-      {tab.sandbox ? <Text style={look.danger}>{tab.sandbox}</Text> : null}
+      {tab.sandbox ? <Note tone="danger">{tab.sandbox}</Note> : null}
       {reload ? <ActionLine cx={cx} focus="@reload" name={t("Reload the map to see the change")} value={reload.value}
         help={reload.help} onPress={reload.offered && cx.writable ? () => edit("reloadMap", {}) : null} /> : null}
       {restart ? <ActionLine cx={cx} focus="@restart" name={t("Restart now")} value={restart.value} help={restart.help}
         onPress={() => settle("restart", host.restartToApply())} /> : null}
-      <Section title={t("Mods")}>
-        {tab.mods.map((r, i) => i < drawn.mods ? (
-          <ModLine key={r.id} r={r} offAsked={offAsked === r.id} listBad={tab.listBad} grabbed={s.grab === r.id}
-                aboveSystem={i === 0 || tab.mods[i - 1]?.system === true} last={i + 1 === tab.mods.length}
-                writable={cx.writable} lang={cx.lang}
-                focus={s.focus !== null && s.focus.startsWith(r.id) ? s.focus : null} />
-        ) : null)}
-      </Section>
-      {below(0) ? loose.map((f) => (
+      {tab.keybinds.length ? <OpenLine cx={cx} focus="@keybinds" name={t("Keybinds")} page={{ kind: "keybinds" }}
+        value={clashes > 0 ? t("{n} share a key", { n: clashes }) : t("{n} keys", { n: tab.keybinds.length })} /> : null}
+      {/* (the player's own mods, then Longshot's own in a section shut until the player opens it; what one of those
+          needs is said on its title) */}
+      {mine.length ? mine.map(line) : <Note tone="muted">{t("No mods of your own yet.")}</Note>}
+      {builtIn.length ? (
+        <Section id="@builtin" title={t("Built-in")} shut value={waiting > 0 ? t("{n} need you", { n: waiting }) : undefined}
+          valueStyle={look.attention}>
+          {builtIn.map(line)}
+        </Section>
+      ) : null}
+      {loose.map((f) => (
         <Section key={`cheats:${f}`} title={t("Cheats: {folder}", { folder: f })}><CheatLines cx={cx} folder={f} /></Section>
-      )) : null}
-      {below(1) && across ? (
+      ))}
+      {across ? (
         <Section title={t("Across mods")}>
-          {tab.keybinds.length ? <OpenLine cx={cx} focus="@keybinds" name={t("Keybinds")} page={{ kind: "keybinds" }}
-            value={clashes > 0 ? t("{n} share a key", { n: clashes }) : t("{n} keys", { n: tab.keybinds.length })} /> : null}
           {tab.commands.length ? <OpenLine cx={cx} focus="@commands" name={t("Commands")} page={{ kind: "commands" }}
             value={tab.commands.length === 1 ? t("1 command") : t("{n} commands", { n: tab.commands.length })} /> : null}
           {tab.hud.length ? <OpenLine cx={cx} focus="@hud" name={t("HUD layout")} page={{ kind: "hud" }}
             value={tab.hud.length === 1 ? t("1 root") : t("{n} roots", { n: tab.hud.length })} /> : null}
         </Section>
       ) : null}
-      {below(2) && tab.safeStart !== 0 ? (
+      {tab.safeStart !== 0 ? (
         // (a safe start is the builder's (LONGSHOT_SAFE_START) or the game's: nothing to press, a line for its help)
-        <Row align="center">
+        <Row align="center" style={look.line}>
           <Text style={look.grow}>{safe.label}</Text>
           <Button focusKey="@safe" help={safe.help} disabled><Text style={look.muted}>{safe.value}</Text></Button>
         </Row>
@@ -292,12 +267,12 @@ function List({ cx }: { cx: Cx }) {
   );
 }
 
-/** A page's Back button (focused first) and its title's section. */
+/** A page's header (its Back button, its title) and its first rows. */
 function Head({ cx, title, children }: { cx: Cx; title: string; children?: UiNode }) {
   const back = () => {
     const u = up(cx.st.page);
     if (u)
-      cx.set({ ...cx.st, page: u.page, focus: u.focus });
+      cx.set({ ...cx.st, page: u, focus: null });
   };
   return (
     <SubPage back={t("Back")} title={title} onBack={back}>{children}</SubPage>
@@ -346,7 +321,7 @@ function SettingInput({ cx, modId, s }: { cx: Cx; modId: string; s: ModsHostSett
       const v = s.value as { key?: string | null; pad?: string | null } | null;
       // (its key, and its gamepad button: a pad Keybind takes the next button pressed)
       return (
-        <Row>
+        <Row style={look.line}>
           <Text style={look.keyLabel}>{s.label}</Text>
           <Keybind {...props} style={look.keyBox} value={v?.key ?? ""} onChange={(key) => set({ key: key === "" ? null : key, pad: v?.pad ?? null })} />
           <Keybind label={s.label} focusKey={`@setting:${s.id}:pad`} style={look.keyBox} pad disabled={props.disabled} value={v?.pad ?? ""}
@@ -369,16 +344,15 @@ function ModView({ cx, r }: { cx: Cx; r: ModsHostMod }) {
   return (
     <Column>
       <Head cx={cx} title={modName(r)}>
-        {modName(r) !== r.id ? <Text style={[look.muted, look.small]}>{r.id}</Text> : null}
         <Toggle label={statusText(r)} {...focusOf(cx, "@switch", help)} value={r.enabled}
           disabled={(r.required && r.enabled) || !cx.writable} onChange={(on) => switchMod(r, on)} />
-        {r.asks && r.warning ? <Text style={look.danger}>{r.warning}</Text> : null}
+        {r.asks && r.warning ? <Note tone="danger">{r.warning}</Note> : null}
         {r.asks && r.warning && !r.acceptElsewhere ? (
           <Button {...focusOf(cx, "@accept", r.warning)} disabled={!cx.writable}
             onPress={() => edit("accept", { id: r.id })}><Text>{t("Accept")}</Text></Button>
         ) : null}
         {p && p.permissions.length ? (
-          <LinkLine {...focusOf(cx, "@permissions", join(t("What {name} may do: what it needs, granted when it was turned "
+          <Link {...focusOf(cx, "@permissions", join(t("What {name} may do: what it needs, granted when it was turned "
             + "on, and what it may ask for while it runs ({n} optional).", { name: modName(r), n: optional }),
             t("Enter shows them, with their risks; the optional ones are switched there.")))}
             label={t("Permissions")} value={t("{n} of {all} granted", { n: granted, all: p.permissions.length })}
@@ -417,7 +391,7 @@ function ModView({ cx, r }: { cx: Cx; r: ModsHostMod }) {
         ? <Section title={t("Cheats")}><CheatLines cx={cx} folder={r.cheatsFolder} /></Section> : null}
       <Section title={t("About")}>
         {about(r).map(([label, text]) => (
-          <Row key={label}><Text style={look.aboutLabel}>{label}</Text><Text style={look.grow}>{text}</Text></Row>
+          <Fact key={label} label={label} value={text} />
         ))}
       </Section>
       {p && p.canRestart ? (
@@ -439,30 +413,33 @@ function ModView({ cx, r }: { cx: Cx; r: ModsHostMod }) {
   );
 }
 
+/** A mod's permissions: what each lets it do, in plain words, a checkbox each (granted or not; one the player cannot
+ *  switch is shown, not changed), the risky ones marked under it; the needed ones, then those it may ask for. The help
+ *  card says the rest: the risk, whether it can be changed and how, its name for mods. */
 function PermissionsPage({ cx, r }: { cx: Cx; r: ModsHostMod }) {
+  const all = r.page?.permissions ?? [];
+  const one = (p: ModsHostPermission) => {
+    const k = all.indexOf(p);
+    const mark = riskMark(p.risk);
+    const how = p.switchable ? (cx.writable ? t("Enter grants it or takes it back.") : "")
+      : p.optional ? t("The mod asks for it while it runs.") : t("The mod needs it: it is granted as the mod is turned on.");
+    const help = join(p.told || p.name, mark ? `${mark}${riskWords(p.risk)}.` : "", how, t("Its name for mods: {id}", { id: p.name }));
+    return (
+      <Column key={p.name} gap={0}>
+        <Checkbox label={p.told || p.name} {...focusOf(cx, `@perm:${k}`, help)} value={p.granted}
+          disabled={!p.switchable || !cx.writable}
+          onChange={(on) => edit("permission", { id: r.id, name: p.name, on })} />
+        {mark ? <Text style={look.risk}>{mark}</Text> : null}
+        <Names names={p.names} />
+      </Column>
+    );
+  };
+  const needed = all.filter((p) => !p.optional), asked = all.filter((p) => p.optional);
   return (
     <Column>
       <Head cx={cx} title={t("{name}: Permissions", { name: modName(r) })}>
-        {(r.page?.permissions ?? []).map((p, k) => {
-          const told = p.told || p.name;
-          const risk = riskWords(p.risk);
-          if (p.switchable)
-            return (
-              <Column key={p.name} gap="$space.1">
-                <Toggle label={told} {...focusOf(cx, `@perm:${k}`, `${p.name}${risk}`)} value={p.granted}
-                  disabled={!cx.writable} onChange={(on) => edit("permission", { id: r.id, name: p.name, on })} />
-                <Names names={p.names} />
-              </Column>
-            );
-          const v = p.optional ? (p.granted ? t("Granted") : t("Not granted"))
-            : p.granted ? t("Required, granted") : t("Required, not granted");
-          return (
-        <Column key={p.name} gap="$space.1">
-          <Row><Text style={look.grow}>{told}</Text><Text style={risk ? look.danger : look.muted}>{v}</Text></Row>
-          <Names names={p.names} />
-        </Column>
-      );
-        })}
+        {needed.length ? <Section title={t("Needs")} collapsible={false}>{needed.map(one)}</Section> : null}
+        {asked.length ? <Section title={t("May ask for")} collapsible={false}>{asked.map(one)}</Section> : null}
       </Head>
     </Column>
   );
@@ -479,7 +456,7 @@ function KeybindsPage({ cx }: { cx: Cx }) {
           if (k.setting) {
             // (a mod's keybind setting: rebound here, its key and its gamepad button)
             return (
-              <Row key={`${k.modId}:${k.action}`}>
+              <Row key={`${k.modId}:${k.action}`} style={look.line}>
                 <Text style={k.clashes.length ? [look.keyLabel, look.danger] : look.keyLabel}>{label}</Text>
                 <Keybind label={label} style={look.keyBox} {...focusOf(cx, `@keybind:${i}`, k.clashes.length ? t("It shares a key.") : "")}
                   value={k.key ?? ""} disabled={!cx.writable}
@@ -492,7 +469,7 @@ function KeybindsPage({ cx }: { cx: Cx }) {
             );
           }
           const keys = [k.key, k.pad].filter((x): x is string => !!x).join(", ");
-          return <Row key={`${k.modId}:${k.action}`}><Text style={look.grow}>{label}</Text><Text style={color}>{keys || t("None")}</Text></Row>;
+          return <Row key={`${k.modId}:${k.action}`} style={look.line}><Text style={look.grow}>{label}</Text><Text style={color}>{keys || t("None")}</Text></Row>;
         })}
       </Head>
     </Column>
@@ -505,7 +482,7 @@ function CommandsPage({ cx }: { cx: Cx }) {
       <Head cx={cx} title={t("Commands")}>
         {cx.tab.commands.map((c, k) => c.args.length ? (
           // (a command with arguments opens their page: a link; one with none runs: a button)
-          <LinkLine key={`${c.modId}:${c.id}`} {...focusOf(cx, `@command:${k}`, c.help)} disabled={!cx.writable}
+          <Link key={`${c.modId}:${c.id}`} {...focusOf(cx, `@command:${k}`, c.help)} disabled={!cx.writable}
             label={c.label} onPress={() => open(cx, { kind: "command", index: k })} />
         ) : (
           <Button key={`${c.modId}:${c.id}`} {...focusOf(cx, `@command:${k}`, c.help)} disabled={!cx.writable}
@@ -554,7 +531,7 @@ function CommandPage({ cx, index }: { cx: Cx; index: number }) {
   return (
     <Column>
       <Head cx={cx} title={c.label}>
-        {c.help ? <Text style={look.muted}>{c.help}</Text> : null}
+        {c.help ? <Note tone="muted">{c.help}</Note> : null}
         {c.args.map((a) => <ArgInput key={a.name} a={a} value={args[a.name]}
           set={(v) => setArgs({ ...args, [a.name]: v })} />)}
         <Button focusKey="@run" disabled={!cx.writable}
@@ -591,15 +568,15 @@ function Prompt({ tab }: { tab: ModsHostTab }) {
     <Column>
       {/* (its id beside its name: a name is the mod's own to choose, and may be another's, "Longshot" even) */}
       <Section title={`${p.modName} ${p.version}`}>
-        <Text>{t(says, { name: `${p.modName} (${p.modId})` })}</Text>
+        <Note>{t(says, { name: `${p.modName} (${p.modId})` })}</Note>
         {p.asked.map((a) => (
           <Column key={a.name} gap="$space.1">
-            <Row><Text style={look.grow}>{a.told || a.name}</Text><Text style={a.risk === "low" ? look.muted : look.danger}>
+            <Row style={look.line}><Text style={look.grow}>{a.told || a.name}</Text><Text style={a.risk === "low" ? look.muted : look.danger}>
               {a.risk}</Text></Row>
             <Names names={a.names} />
           </Column>
         ))}
-        <Row>
+        <Row style={look.line}>
           <Button focusKey="@yes" onPress={() => edit("answer", { serial: p.serial, allow: true })}><Text>{t("Allow")}</Text></Button>
           <Button focusKey="@no" autoFocus onPress={() => edit("answer", { serial: p.serial, allow: false })}>
             <Text>{t("Deny")}</Text>
@@ -610,8 +587,23 @@ function Prompt({ tab }: { tab: ModsHostTab }) {
   );
 }
 
+/** A page's body. */
+function Body({ cx, p }: { cx: Cx; p: Page }) {
+  const r = "id" in p ? cx.tab.mods.find((m) => m.id === p.id) : undefined;
+  switch (p.kind) {
+    case "mod": return r ? <ModView cx={cx} r={r} /> : <List cx={cx} />;
+    case "permissions": return r ? <PermissionsPage cx={cx} r={r} /> : <List cx={cx} />;
+    case "keybinds": return <KeybindsPage cx={cx} />;
+    case "commands": return <CommandsPage cx={cx} />;
+    case "command": return <CommandPage cx={cx} index={p.index} />;
+    case "hud": return <HudPage cx={cx} />;
+    default: return <List cx={cx} />;
+  }
+}
+
 function ModsTab() {
   const [st, set] = useState<State>(START);
+  const pages = useRef(new Map<string, Page>());
   const tab = useHost(host.tab, [host.stateChanged, host.profileChanged]);
   const state = useHost(host.state, [host.stateChanged, host.profileChanged]);
   cur.st = st;
@@ -619,27 +611,19 @@ function ModsTab() {
   const cx: Cx = { tab, st, set, writable: state.channel, lang: langNow() };
   if (tab.prompt)
     return <Prompt tab={tab} />;
-  const p = st.page;
-  const row = (id: string) => tab.mods.find((m) => m.id === id);
-  let body: UiNode;
-  switch (p.kind) {
-    case "mod": { const r = row(p.id); body = r ? <ModView cx={cx} r={r} /> : <List cx={cx} />; break; }
-    case "permissions": { const r = row(p.id); body = r ? <PermissionsPage cx={cx} r={r} /> : <List cx={cx} />; break; }
-    case "keybinds": body = <KeybindsPage cx={cx} />; break;
-    case "commands": body = <CommandsPage cx={cx} />; break;
-    case "command": body = <CommandPage key={`command:${p.index}`} cx={cx} index={p.index} />; break;
-    case "hud": body = <HudPage cx={cx} />; break;
-    default: body = <List cx={cx} />;
-  }
+  const at = keyOf(st.page);
+  pages.current.set(at, st.page);
   // (the menu's Mods tab chosen again (its slot's epoch moved on): back to the list, as a tab chosen again does)
   return (
     <Box style={look.tab} onOpen={() => set({ ...START })}>
-      {!state.channel && state.why && tab.safeStart === 0 ? <Text style={look.muted}>{state.why}</Text> : null}
-      {body}
+      {!state.channel && state.why && tab.safeStart === 0 ? <Note tone="muted">{state.why}</Note> : null}
+      <Pages at={at} keep={[LIST.kind]} page={(key, _, end) => (
+        <Box page={key} style={look.page}><Body cx={cx} p={pages.current.get(key) ?? LIST} />{end}</Box>
+      )} />
     </Box>
   );
 }
 
 // (the strings files read at the start, under its longer budget, not in the menu's first open)
-t("Mods");
+t("Keybinds");
 mount(<ModsTab />, { surface: "slot", mod: SLOT.mod, name: SLOT.name });

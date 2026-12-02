@@ -19,7 +19,7 @@ action when pressed. The cheats' own switches are kept in the mod's storage, by 
 ## API and permissions
 
 A Rust system mod.
-- **`memory.read`** and **`memory.write`**: the cheat VM and the Debug tools read and write the game's memory.
+- **`memory.read`** and **`memory.write`**: the cheat VM and the cheats read and write the game's memory.
 - **`input.read`**: cheats conditioned on the buttons held.
 - **`storage`**: each cheat's switch.
 

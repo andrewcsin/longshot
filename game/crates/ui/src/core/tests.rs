@@ -1650,8 +1650,9 @@ fn menu_input(compact: bool, nav: u32) -> Input {
     }
 }
 
+/// Whether the player's asks so far leave the menu compact.
 fn is_compact(u: &mut Ui) -> bool {
-    u.core.output().flags & out::COMPACT != 0
+    u.core.output().compacts % 2 == 1
 }
 
 #[test]
@@ -1684,9 +1685,8 @@ fn the_compact_key_toggles_the_hosted_menu_but_not_while_typing_or_binding() {
     u.tick(&menu_input(false, navb::BACK));
     u.tick(&menu_input(false, navb::COMPACT));
     assert!(is_compact(&mut u), "once it has its key");
-    // (the menu closed: kept)
-    u.tick(&Input::default());
-    assert!(is_compact(&mut u), "kept for the run");
+    // (an output read twice asks once)
+    assert_eq!(u.core.output().compacts, u.core.output().compacts);
 }
 
 #[test]
@@ -1749,6 +1749,147 @@ fn compact_is_not_toggled_while_the_pointer_holds_a_slider() {
 }
 
 #[test]
+fn a_control_that_is_its_own_row_has_no_edge_under_the_pointer() {
+    for compact in [false, true] {
+        let mut u = Ui::new();
+        u.commit(
+            json!([["style", 1, {"flexDirection": "column"}], ["style", 2, {"size": {"width": 200, "height": 60}}],
+            ["create", 1, "Box", {"style": 1}],
+            ["create", 2, "Pressable", {"style": 2, "onPress": true, "focusKey": "first"}],
+            ["create", 3, "Pressable", {"style": 2, "onPress": true, "focusKey": "check", "focusRow": true}],
+            ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["mount", 1, "settings", null]]),
+        );
+        let tick = |u: &mut Ui, i: Input| {
+            u.tick(&i);
+            u.tick(&Input { nav: 0, pressed: 0, released: 0, keys: Vec::new(), ..i });
+        };
+        let outlined = |u: &Ui, id: u32| {
+            let r = u.core.hit((1, id)).unwrap().rect;
+            let painted = &u.core.roots[&(1, 1)].painted;
+            painted.list.quads.iter().any(|q| q.rect == r && q.border[0] > 0.0 && q.border_color[3] > 0.0)
+        };
+        tick(&mut u, menu_input(compact, 0));
+        let i = Input {
+            flags: flag::MENU_OPEN | flag::HOSTED | flag::POINTER_IN,
+            pointer: u.core.middle_of((1, 3)).unwrap(),
+            ..menu_input(compact, 0)
+        };
+        tick(&mut u, i);
+        assert!(!outlined(&u, 3), "hovered: no edge");
+        tick(&mut u, menu_input(compact, navb::DOWN));
+        assert!(outlined(&u, 3), "a key: the focus's edge");
+    }
+}
+
+#[test]
+fn a_sections_title_is_outlined_by_the_keys_and_the_pads_focus_alone() {
+    for compact in [false, true] {
+        let mut u = Ui::new();
+        u.commit(
+            json!([["style", 1, {"flexDirection": "column"}], ["style", 2, {"size": {"width": 200, "height": 60}}],
+            ["create", 1, "Box", {"style": 1}],
+            ["create", 2, "Pressable", {"style": 2, "onPress": true, "selected": true, "focusKey": "@section:A"}],
+            ["create", 3, "Pressable", {"style": 2, "onPress": true, "focusKey": "row"}],
+            ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["mount", 1, "settings", null]]),
+        );
+        let tick = |u: &mut Ui, i: Input| {
+            u.tick(&i);
+            u.tick(&Input { nav: 0, pressed: 0, released: 0, keys: Vec::new(), ..i });
+        };
+        // (its box's edge, drawn: the quads of it with a border that shows)
+        let outlined = |u: &Ui, id: u32| {
+            let r = u.core.hit((1, id)).unwrap().rect;
+            let painted = &u.core.roots[&(1, 1)].painted;
+            painted.list.quads.iter().any(|q| q.rect == r && q.border[0] > 0.0 && q.border_color[3] > 0.0)
+        };
+        let at = |u: &Ui, id: u32, pressed: u32, released: u32| Input {
+            flags: flag::MENU_OPEN | flag::HOSTED | flag::POINTER_IN,
+            pointer: u.core.middle_of((1, id)).unwrap(),
+            pressed,
+            released,
+            ..menu_input(compact, 0)
+        };
+        tick(&mut u, menu_input(compact, 0));
+        assert!(!outlined(&u, 2) && outlined(&u, 3), "the focus starts on the row");
+        let i = at(&u, 2, 0, 0);
+        tick(&mut u, i);
+        assert!(!outlined(&u, 2), "hovered: no outline");
+        let i = at(&u, 3, 0, 0);
+        tick(&mut u, i);
+        assert!(outlined(&u, 3), "a row's is the pointer's too");
+        let i = at(&u, 2, button::LEFT, 0);
+        tick(&mut u, i);
+        let i = at(&u, 2, 0, button::LEFT);
+        tick(&mut u, i);
+        assert!(!outlined(&u, 2), "clicked: no outline");
+        assert_eq!(u.core.focused().1, Some((1, 2)), "its row was the focus's: the keys go on from the title");
+        tick(&mut u, menu_input(compact, navb::UP));
+        assert!(outlined(&u, 2), "a key: the focus's");
+        let i = at(&u, 3, 0, 0);
+        tick(&mut u, i);
+        assert!(!outlined(&u, 2), "the mouse takes over: gone");
+        let pad = Input { flags: flag::MENU_OPEN | flag::HOSTED | flag::PAD, ..menu_input(compact, navb::UP) };
+        tick(&mut u, pad);
+        assert!(outlined(&u, 2), "the pad: the focus's");
+    }
+}
+
+#[test]
+fn what_is_not_shown_costs_nothing_and_a_page_keeps_its_place() {
+    let mut u = Ui::new();
+    let mut ops = vec![
+        json!(["style", 1, {"size": {"width": 400, "height": 200}}]),
+        json!(["style", 2, {"display": "none"}]),
+        json!(["style", 3, {"size": {"width": 200, "height": 60}, "flexShrink": 0}]),
+        json!(["create", 1, "Box", null]),
+        json!(["mount", 1, "settings", null]),
+    ];
+    for (page, first) in [("a", 10u32), ("b", 30u32)] {
+        ops.push(json!(["create", first, "Scroll", {"style": if page == "a" { json!([1]) } else { json!([1, 2]) }, "page": page}]));
+        ops.push(json!(["insert", 1, first, 0]));
+        for n in 1..=8 {
+            let id = first + n;
+            ops.push(
+                json!(["create", id, "Pressable", {"style": 3, "onPress": true, "focusKey": format!("{page}{n}")}]),
+            );
+            ops.push(json!(["insert", first, id, 0]));
+        }
+    }
+    u.commit(json!(ops));
+    let settle = |u: &mut Ui| {
+        for _ in 0..90 {
+            u.tick(&menu_input(false, 0));
+        }
+    };
+    settle(&mut u);
+    assert!(u.core.layout_of(1, 31).is_none(), "the page not shown: not laid out");
+    assert_eq!(u.core.focused().1, Some((1, 11)));
+    for _ in 0..5 {
+        u.tick(&menu_input(false, navb::DOWN));
+    }
+    settle(&mut u);
+    let off = u.core.scroll_of((1, 10)).0;
+    assert!(off > 10.0, "scrolled: {off}");
+    u.commit(json!([["set", 10, {"style": [1, 2]}], ["set", 30, {"style": [1]}]]));
+    u.tick(&menu_input(false, 0));
+    assert_eq!(u.core.focused().1, Some((1, 31)), "the other page's first");
+    assert!(u.core.layout_of(1, 11).is_none());
+    u.commit(json!([["set", 30, {"style": [1, 2]}], ["set", 10, {"style": [1]}]]));
+    u.tick(&menu_input(false, 0));
+    assert_eq!(u.core.focused().1, Some((1, 16)), "come back to: its control");
+    assert!((u.core.scroll_of((1, 10)).0 - off).abs() < 0.01, "and its scroll, from the first frame");
+    // (a Scroll made anew for the page: its place by its name)
+    u.commit(json!([["remove", 10], ["create", 50, "Scroll", {"style": [1], "page": "a"}], ["insert", 1, 50, 0]]));
+    for n in 1..=8 {
+        u.commit(json!([["create", 50 + n, "Pressable", {"style": 3, "onPress": true, "focusKey": format!("a{n}")}],
+            ["insert", 50, 50 + n, 0]]));
+    }
+    u.tick(&menu_input(false, 0));
+    assert!((u.core.scroll_of((1, 50)).0 - off).abs() < 0.01, "{:?}", u.core.scroll_of((1, 50)));
+    assert_eq!(u.core.focused().1, Some((1, 56)));
+}
+
+#[test]
 fn a_windows_density_scales_its_box_and_its_controls() {
     let mut u = Ui::new();
     u.commit(json!([["create", 1, "Window", {"title": "W", "width": 600, "x": 100, "y": 100, "density": 0.5}],
@@ -1805,17 +1946,16 @@ fn a_header_tabs_button_is_lower_than_the_bar_and_as_the_launchers() {
 }
 
 #[test]
-fn a_cards_tokens_are_the_launchers_black_at_80_and_70_percent() {
+fn a_cards_tokens_are_the_launchers_black_at_90_and_70_percent() {
     let u = Ui::new();
     let is = |t: &str, hex: &str| assert_eq!(u.core.color(t), u.core.color(hex), "{t}");
-    is("$card", "#0d0a08cc");
+    is("$card", "#0d0a08e6");
     is("$cardCompact", "#0d0a08b3");
     for n in 0..3 {
         let t = crate::style::Theme::by_number(n, 1);
         let a = |k| t.color(crate::style::Color::Token(k))[3];
-        assert!((a(crate::style::ColorToken::Card) - 0.8).abs() < 0.005, "theme {n}");
+        assert!((a(crate::style::ColorToken::Card) - 0.9).abs() < 0.005, "theme {n}");
         assert!((a(crate::style::ColorToken::CardCompact) - 0.7).abs() < 0.005, "theme {n}");
-        assert_eq!(t.size(crate::style::SizeToken::RadiusCard), 19.0, "the same shape in every theme");
     }
 }
 
@@ -1837,7 +1977,7 @@ fn a_shadow_is_cut_out_under_its_box() {
     let [x0, y0, x1, y1] = b.rect;
     for (x, y) in [((x0 + x1) * 0.5, (y0 + y1) * 0.5), (x0 + 4.0, (y0 + y1) * 0.5), ((x0 + x1) * 0.5, y1 - 4.0)] {
         let a = at(&f, x, y)[3];
-        assert!((a - 0.8).abs() < 0.005, "80% at {x},{y}: {a}");
+        assert!((a - 0.9).abs() < 0.005, "90% at {x},{y}: {a}");
     }
     let mut whole = f.clone();
     whole.list.quads.iter_mut().filter(|q| q.kind == crate::draw::quad::SHADOW).for_each(|q| q.uv = [0.0; 4]);

@@ -5,7 +5,7 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0x3e80571d29121b98;
+pub const LAYOUT: u64 = 0xc881e74f6a3bc9e1;
 /// The bytes of a device's id field, its NUL included.
 pub const ID_BYTES: usize = 512;
 
@@ -139,6 +139,7 @@ pub struct LsSettings {
     pub game_language: i32,
     pub menu_language: i32,
     pub menu_size: i32,
+    pub compact_menu: i32,
     pub menu_theme: i32,
     pub menu_shortcut: i32,
     pub controller_menu_button: i32,
@@ -284,7 +285,7 @@ pub struct LsSettings {
 }
 
 /// Each setting the snapshot holds: (its key, its codec, its readers, restart).
-pub const SETTINGS: [(&str, &str, &[&str], bool); 258] = [
+pub const SETTINGS: [(&str, &str, &[&str], bool); 259] = [
     ("output_device", "device", &["host"], false),
     ("audio_output", "int", &["host"], true),
     ("microphone", "mic", &["host"], false),
@@ -401,6 +402,7 @@ pub const SETTINGS: [(&str, &str, &[&str], bool); 258] = [
     ("game_language", "language", &["renderer", "host"], true),
     ("menu_language", "int", &["renderer"], false),
     ("menu_size", "int", &["renderer"], false),
+    ("compact_menu", "int", &["renderer"], false),
     ("menu_theme", "int", &["renderer"], false),
     ("menu_shortcut", "int", &["renderer", "host"], false),
     ("controller_menu_button", "int", &["renderer", "host"], false),
@@ -675,6 +677,7 @@ impl LsSettings {
             game_language: 0,
             menu_language: 0,
             menu_size: 0,
+            compact_menu: 0,
             menu_theme: 0,
             menu_shortcut: 0,
             controller_menu_button: 0,
@@ -939,6 +942,7 @@ impl LsSettings {
             "game_language" => self.game_language = v,
             "menu_language" => self.menu_language = v,
             "menu_size" => self.menu_size = v,
+            "compact_menu" => self.compact_menu = v,
             "menu_theme" => self.menu_theme = v,
             "menu_shortcut" => self.menu_shortcut = v,
             "controller_menu_button" => self.controller_menu_button = v,
@@ -1205,6 +1209,7 @@ impl LsSettings {
             "game_language" => self.game_language,
             "menu_language" => self.menu_language,
             "menu_size" => self.menu_size,
+            "compact_menu" => self.compact_menu,
             "menu_theme" => self.menu_theme,
             "menu_shortcut" => self.menu_shortcut,
             "controller_menu_button" => self.controller_menu_button,

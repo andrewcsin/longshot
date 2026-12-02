@@ -8,7 +8,7 @@
 //! number replays them: whoever replays the movie, the Debug tab's buttons and the control bridge's `!cheat <n>` call
 //! [`run`].
 //!
-//! It works while the Cheats mod runs with the Debug tools on (a test run's `LONGSHOT_SET=system/cheats:debug_tools=1`), as the
+//! It works while the Cheats mod runs with Enable cheats on (a test run's `LONGSHOT_SET=system/cheats:debug_tools=1`), as the
 //! menu's buttons did, which are shown only then; the mod says when ([`set_open`]).
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,10 +47,10 @@ pub enum Origin {
     Live,
 }
 
-/// The actions are taken: the mod runs with the Debug tools on.
+/// The actions are taken: the mod runs with Enable cheats on.
 static OPEN: AtomicBool = AtomicBool::new(false);
 
-/// The mod says whether actions are taken (it runs with the Debug tools on); any thread reads it.
+/// The mod says whether actions are taken (it runs with Enable cheats on); any thread reads it.
 pub fn set_open(open: bool) {
     OPEN.store(open, Ordering::Release);
 }

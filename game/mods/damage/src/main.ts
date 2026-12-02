@@ -4,7 +4,7 @@
 // quarter-heart hit still hurts; healing is never changed; heart protection (the Cheats mod's) comes after it. Its
 // parity with the native mod it replaced, on written hits, was game_core::rules' test in the commit before its crate went.
 //
-// It works while the Debug tools are on (the Cheats mod's debug_tools, read through mod.toml's "reads"): Normal
+// It works while Enable cheats is on (the Cheats mod's debug_tools, read through mod.toml's "reads"): Normal
 // otherwise, or while the Cheats mod is off. Its setting keeps the Insert menu's key, damage_taken ("store": "options")
 // and its row's place. Turning the mod off takes its rule away.
 
@@ -12,7 +12,7 @@ import { damageTaken } from "longshot/rules";
 import settings, { changed, readChanged } from "longshot/settings";
 import { damageScale } from "./damage.ts";
 
-/** The Cheats mod's Debug tools row, read only (null while that mod does not run). */
+/** The Cheats mod's Enable cheats row, read only (null while that mod does not run). */
 const TOOLS = "system/cheats:debug_tools";
 
 let rule: { remove(): boolean } | null = null;

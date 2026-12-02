@@ -4,7 +4,7 @@
 
 import { Text } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
-import { Button, Page, PageBody, Row, Section } from "longshot/ui/kit";
+import { Button, Note, Page, PageBody, Row, Section } from "longshot/ui/kit";
 import * as host from "longshot/settings-host";
 import type { SettingsHostStatus } from "longshot/settings-host";
 import { t } from "longshot/i18n";
@@ -19,9 +19,9 @@ function Question({ title, text, hint, children }: { title: string; text: string
     <Page>
       <PageBody>
         <Section title={title} collapsible={false}>
-          <Text>{text}</Text>
-          {hint ? <Text style={st.muted}>{hint}</Text> : null}
-          <Row>{children}</Row>
+          <Note>{text}</Note>
+          {hint ? <Note tone="muted">{hint}</Note> : null}
+          <Row style={st.line}>{children}</Row>
         </Section>
       </PageBody>
     </Page>

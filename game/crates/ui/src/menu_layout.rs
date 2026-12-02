@@ -75,18 +75,17 @@ impl Screen {
     }
 
     /// The card the page is in, `[left, top, width, height]`: under the banner at the left, to the controller bar or
-    /// the screen's bottom; compact: half the screen high.
+    /// the screen's bottom; compact: half the screen high, at the bottom left, over the controller bar's room whether
+    /// it shows or not (the card stays where it is as the bar comes and goes).
     #[must_use]
     pub fn card(&self) -> [f32; 4] {
+        let w = self.card_w();
+        if self.compact {
+            let tall = (self.h * 0.5).floor();
+            return [self.edge(), self.h - bar_h(self.unit) - self.edge() - tall, w, tall];
+        }
         let top = self.banner_h() + (24.0 * dp(self.unit)).floor();
-        let tall = if self.compact { (self.h * 0.5).floor() } else { self.h - self.bar_now() - self.edge() - top };
-        [self.edge(), top, self.card_w(), tall.max(0.0)]
-    }
-
-    /// The card's corners (the theme's `$radius.card`, of the density), pixels.
-    #[must_use]
-    pub fn radius(&self) -> f32 {
-        crate::style::RADIUS_CARD * dp(self.unit) * self.density()
+        [self.edge(), top, w, (self.h - self.bar_now() - self.edge() - top).max(0.0)]
     }
 
     /// The hosted page's rect in the card (left, top, right, bottom), the controller bar not shown (the UI ends the
@@ -99,13 +98,14 @@ impl Screen {
         [x + px, y + py, x + w - px, y + h - py]
     }
 
-    /// The help card's room `[left, top, width, height]`: beside the card, their bottoms level; its height is its
-    /// text's, up to this one, drawn from its bottom.
+    /// The help card's room `[left, top, width, height]`: at the card's right, their bottoms level;
+    /// its height is its text's, up to this one, drawn from its bottom.
     #[must_use]
     pub fn help(&self) -> [f32; 4] {
         let (d, k) = (dp(self.unit), self.density());
         let [x, y, w, h] = self.card();
-        let left = x + w + (16.0 * d).floor();
+        let gap = (16.0 * d).floor();
+        let left = x + w + gap;
         let width = (720.0 * d * k).min(self.w - self.edge() - left).max(0.0);
         let bottom = y + h;
         let tall = (self.h * 0.4).min(bottom - y).max(0.0);
@@ -178,8 +178,9 @@ mod tests {
             let [cx, cy, cw, ch] = m.card();
             assert!(cx >= m.edge() && cy > m.banner_h() && cw > 0.0 && ch > 0.0, "{at}");
             let [hx, hy, hw, hh] = m.help();
-            assert!(hx > cx + cw && hx - (cx + cw) <= 24.0 * dp(m.unit), "the help card right beside the card: {at}");
-            assert!(hw > 150.0 * dp(m.unit) && hx + hw <= m.w - m.edge() + 0.5, "{at}");
+            let gap = hx - (cx + cw);
+            assert!(gap > 0.0 && gap <= 24.0 * dp(m.unit), "the help card right beside the card: {at}");
+            assert!(hw > 150.0 * dp(m.unit) && hx >= m.edge() - 0.5 && hx + hw <= m.w - m.edge() + 0.5, "{at}");
             assert!((hy + hh - (cy + ch)).abs() < 0.5, "their bottoms level: {at}");
             assert!(hy >= m.banner_h(), "{at}");
             let by = m.h - if m.bar { bar_h(m.unit) } else { 0.0 };
@@ -198,6 +199,10 @@ mod tests {
         for m in screens().filter(|m| m.compact) {
             let [_, _, w, h] = m.card();
             assert!((w - m.w * 0.25).abs() < 1.0 && (h - m.h * 0.5).abs() < 1.0, "{m:?}");
+            let [x, y, w2, h2] = m.card();
+            assert!((x - m.edge()).abs() < 0.5 && x + w2 < m.w, "at the left, its margin kept: {m:?}");
+            assert!((y + h2 + m.edge() + bar_h(m.unit) - m.h).abs() < 0.5, "over the controller bar's room: {m:?}");
+            assert_eq!(m.card(), Screen { bar: !m.bar, ..m }.card(), "the bar shown or not");
             let full = Screen { compact: false, ..m };
             assert!(m.banner_h() < full.banner_h() && m.help()[2] < full.help()[2] + 0.5, "{m:?}");
         }

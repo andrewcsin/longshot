@@ -1,8 +1,8 @@
-//! The Debug tab's rows as settings, declared in the mod's `mod.toml`: the Debug tools switch and the cheat rows under
-//! it, Heart protection, No-clip flight, Free camera and Movement speed, shown while Debug tools is on (the tools that
+//! The Debug tab's rows as settings, declared in the mod's `mod.toml`: the Enable cheats switch and the cheat rows under
+//! it, Heart protection, No-clip flight, Free camera and Movement speed, shown while Enable cheats is on (the tools that
 //! act, Mark position to the inventory, are [`crate::debug_tab`]'s). Their labels and help are the old menu's.
 //!
-//! **Debug tools** keeps its key (`debug_tools`, in `tests/test_menu_ini_keys.py`'s FROZEN): the menu saved it, so it
+//! **Enable cheats** keeps its key (`debug_tools`, in `tests/test_menu_ini_keys.py`'s FROZEN): the menu saved it, so it
 //! is still kept in the options file. It had no option number.
 //!
 //! **The cheat rows** were never saved: the menu's table gave them no value to write (`Row::value` null), so each run
@@ -15,7 +15,7 @@
 //! return, set the clock, a pouch change, an age switch, a teleport, an inventory edit). It is the command
 //! [`crate::command::CHEAT_ACTION`].
 
-/// The Debug tools row's key: the cheat rows are shown, and work, while it is on.
+/// The Enable cheats row's key: the cheat rows are shown, and work, while it is on.
 pub const DEBUG_TOOLS: &str = "debug_tools";
 
 /// Heart protection's key.
@@ -100,7 +100,7 @@ mod tests {
             assert_eq!(s.store, Store::Run, "never saved, as the menu never saved them");
             assert_eq!(s.shown_if.as_deref(), Some(DEBUG_TOOLS));
         }
-        assert!(!per_run(DEBUG_TOOLS), "Debug tools was saved by the menu: it is kept");
+        assert!(!per_run(DEBUG_TOOLS), "Enable cheats was saved by the menu: it is kept");
     }
 
     #[test]

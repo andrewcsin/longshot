@@ -19,13 +19,13 @@ pub mod nav {
     pub const CONFIRM: u32 = 16;
     /// Back (Esc, B's button, a right click).
     pub const BACK: u32 = 32;
-    /// The tab before (PageUp, the left shoulder).
+    /// The tab before (the left shoulder; Q and Home by the keys: `Core::menu_keys`).
     pub const TAB_PREV: u32 = 64;
-    /// The tab after (PageDown, the right shoulder).
+    /// The tab after (the right shoulder; E and End).
     pub const TAB_NEXT: u32 = 128;
     /// Delete: an input's default asked for (`onReset`).
     pub const RESET: u32 = 256;
-    /// Right Shift, the pad's Y: the hosted settings page's compact toggled (the Insert menu's).
+    /// Right Shift, the pad's Y: the hosted settings page's compact toggled (the Insert menu's: [`Output::compacts`]).
     pub const COMPACT: u32 = 512;
 }
 
@@ -76,9 +76,6 @@ pub mod out {
     /// A Choice is open as a dropdown: Up and Down move its cursor, Confirm chooses, Back closes it (a host's hints say
     /// so). Every present while it holds.
     pub const DROPDOWN: u32 = 1024;
-    /// The player's Insert menu is compact: its host lays its page out so (`Host::density`). Every present while it
-    /// holds, the menu closed too (kept for the run).
-    pub const COMPACT: u32 = 2048;
 }
 
 /// `MKW_UI_BUTTON_*`: the mouse's buttons.
@@ -208,9 +205,10 @@ pub struct Output {
     pub ime_rect: [f32; 4],
     /// [`out::COPY`]'s text: given once.
     pub copy: Option<Arc<str>>,
-    /// The focused control's `label`.
+    /// The `label` of the control whose help a host shows: the focused one's, or the one's under the pointer (its row's)
+    /// while the pointer is the player's last input.
     pub label: Option<Arc<str>>,
-    /// The focused control's `help`.
+    /// Its `help`.
     pub help: Option<Arc<str>>,
     /// The hints a mod gives the host's controller bar: the nearest `hints` from the focused control up to its root
     /// (the hosted page's root's when nothing is focused).
@@ -219,6 +217,9 @@ pub struct Output {
     pub focus: Option<Arc<str>>,
     /// A control has the focus (in the window with it): the host's hint bar shows only then.
     pub focused: bool,
+    /// How many times the player asked for the compact menu, or the full one ([`nav::COMPACT`]), since the start: its
+    /// host toggles it once for each more (a count, so an output read twice asks once).
+    pub compacts: u32,
 }
 
 impl Output {
@@ -331,6 +332,10 @@ pub mod vk {
     pub const RETURN: u16 = 0x0D;
     /// Esc.
     pub const ESCAPE: u16 = 0x1B;
+    /// Page Up.
+    pub const PRIOR: u16 = 0x21;
+    /// Page Down.
+    pub const NEXT: u16 = 0x22;
     /// End.
     pub const END: u16 = 0x23;
     /// Home.

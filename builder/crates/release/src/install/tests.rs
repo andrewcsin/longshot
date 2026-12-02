@@ -331,6 +331,23 @@ fn the_look_back_window_bounds_the_chain() {
 }
 
 #[test]
+fn a_program_that_cannot_be_replaced_keeps_its_record() {
+    // (the rename over the program fails: Windows, the program running or an antivirus holding it past the retries;
+    // here a folder in its place. The folder still holds the program before, so its record stays)
+    let d = scratch("kept-record");
+    let mut f = FakeForge::default();
+    f.release(&nightly(2), &full(2), &[]);
+    let out = installed(&d.join("v"), &nightly(1), &full(1));
+    std::fs::remove_file(out.join("Longshot.x86_64")).unwrap();
+    std::fs::create_dir_all(out.join("Longshot.x86_64/held")).unwrap();
+    let before = std::fs::read(out.join(RECORD)).unwrap();
+    let r = run(&f, &nightly(2), &out, &[], &fake_patch);
+    assert_eq!(r.result.unwrap_err().code, "io");
+    assert_eq!(std::fs::read(out.join(RECORD)).ok(), Some(before), "the record of what the folder holds");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
 fn a_stable_into_a_nightly() {
     let d = scratch("stable");
     let mut f = FakeForge::default();

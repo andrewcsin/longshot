@@ -181,6 +181,8 @@ pub fn run(asked: &Asked, r: &Reporter) -> Result<()> {
 
     // ---- what the builder carries ----
     say(Stage::Pack, "Making what the builder carries");
+    // (first: the third-party objects read gen/shaders/STAMP, and the game's Rust (the api crate) its shaders)
+    gen_shaders(&src)?;
     let jobs = build_core::jobs::chosen(asked.jobs, build_driver::env("LONGSHOT_JOBS").as_deref())?;
     let cargo_jobs = build_core::memory::Gate::from_env().expected(jobs, COMPILER_MB);
     r.log(format!("jobs: {jobs}, {cargo_jobs} for cargo (as many compilers as the memory free holds)"));
@@ -221,7 +223,10 @@ pub fn run(asked: &Asked, r: &Reporter) -> Result<()> {
         &["--profile", "dist", "-p", "longshot-builder", "--bin", "longshot-builder"],
         &cargo::release_flags(&src, &tc.home),
         // (a source from before the pack was appended after the link embeds it as it compiles; a newer one ignores it)
-        &[("LONGSHOT_SOURCES".into(), pack.display().to_string())],
+        &[("LONGSHOT_SOURCES".into(), pack.display().to_string())]
+            .into_iter()
+            .chain(cargo::release_env())
+            .collect::<Vec<_>>(),
         cargo_jobs,
         &target,
         &artifact,
@@ -645,12 +650,13 @@ fn build_game_rust(
         return Ok(None);
     }
     let archive = cargo::out_dir(target, "game").join(rust::Target::this_system().library());
+    let env = game_rust_cc(src, target)?;
     let built = cargo::build(
         tc,
         src,
         &["--profile", "game", "-p", "longshot-rs", "--lib"],
         &[cargo::remap(src, "longshot")],
-        &[],
+        &env,
         jobs,
         target,
         &archive,
@@ -663,8 +669,32 @@ fn build_game_rust(
     Ok(Some(built.file))
 }
 
+/// Windows: the C compilers and archiver of the game's Rust (the source's llvm-mingw clang and clang++, [`archiver`]),
+/// and the CMake toolchain file that hands them to shaderc's CMake, as a developer's build gives them
+/// (build_compile::rust::windows_cmake): without it CMake takes the PATH's first `ar`, or none, and a MinGW ar cannot
+/// open shaderc's objects past 260 characters. The -sys crates' builds of other compilers are dropped first. None
+/// elsewhere.
+fn game_rust_cc(src: &Path, target: &Path) -> Result<Vec<(String, String)>> {
+    use build_compile::rust::{Target, drop_stale_sys, windows_cmake};
+    if !cfg!(windows) {
+        return Ok(Vec::new());
+    }
+    let bin = src.join("tools").join("llvm-mingw").join("bin");
+    let t = Target::WindowsGnu.triple().replace('-', "_");
+    let mut cc: Vec<(String, std::ffi::OsString)> =
+        vec![(format!("CC_{t}"), bin.join("clang.exe").into()), (format!("CXX_{t}"), bin.join("clang++.exe").into())];
+    if let Some(ar) = archiver(src) {
+        cc.push((format!("AR_{t}"), ar.into()));
+    }
+    drop_stale_sys(target, Target::WindowsGnu, &cc);
+    let cmake = windows_cmake(Target::WindowsGnu, &cc, &target.join("cmake")).map_err(|e| {
+        Error::player("builder_compile_failed", format!("The CMake toolchain file could not be written: {e}"))
+    })?;
+    Ok(cc.into_iter().chain(cmake).map(|(k, v)| (k, v.to_string_lossy().into_owned())).collect())
+}
+
 /// The source's generated shaders (`scripts/shaders.py all`, with Python and glslang from the PATH): a commit's archive
-/// has none (they are untracked), and its pack needs them. A source that has them, or still checks its headers in
+/// has none (they are untracked), and its third-party objects, its game's Rust and its pack need them. A source that has them, or still checks its headers in
 /// (`build_driver::sources::generated_shaders`), is left as it is.
 fn gen_shaders(src: &Path) -> Result<()> {
     if src.join("gen/shaders/STAMP").is_file() || !src.join("scripts/shaders.py").is_file() {
@@ -704,7 +734,6 @@ fn make_pack(
     pack: &Path,
 ) -> Result<build_driver::sources::Written> {
     use build_driver::sources;
-    gen_shaders(src)?;
     let theirs = std::fs::read_to_string(src.join("builder/crates/build-driver/src/sources.rs")).unwrap_or_default();
     let tree = pins::str_list(&theirs, "TREE").unwrap_or_else(|| sources::TREE.map(String::from).to_vec());
     let left = pins::str_list(&theirs, "LEFT_OUT").unwrap_or_else(|| sources::LEFT_OUT.map(String::from).to_vec());

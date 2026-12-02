@@ -87,7 +87,22 @@ pub fn release_flags(src: &Path, home: &Path) -> Vec<String> {
         remap(&home.join("registry").join("src"), "crates"),
     ];
     f.extend(target_flags());
+    if cfg!(windows) {
+        // (glslang's C++, shaderc-sys's, linked in as the release links it: llvm-mingw's libc++ is a DLL a player's
+        // PC has not, and the program would not start, nor answer `--version` for its pack's check)
+        f.extend(["-C", "link-arg=-l:libc++.a", "-C", "link-arg=-l:libc++abi.a"].map(String::from));
+    }
     f
+}
+
+/// The environment of the release's build of a program ([`release_flags`]'): Windows, no C++ library named by the cc
+/// crate (`CXXSTDLIB_<target>` empty), which would be llvm-mingw's DLL; the static one is in the flags.
+pub fn release_env() -> Vec<(String, String)> {
+    if cfg!(windows) {
+        vec![(format!("CXXSTDLIB_{}", triple(true).replace('-', "_")), String::new())]
+    } else {
+        Vec::new()
+    }
 }
 
 /// `--remap-path-prefix=<from>=<to>`: one flag, whatever `from` holds.
@@ -277,7 +292,10 @@ mod tests {
         assert!(has(&format!("--remap-path-prefix={}=crates", home.join("registry").join("src").display())), "{f:?}");
         if cfg!(windows) {
             assert!(has("target-feature=+crt-static") && has("link-arg=-Wl,--no-insert-timestamp"), "{f:?}");
+            assert!(has("link-arg=-l:libc++.a") && has("link-arg=-l:libc++abi.a"), "{f:?}");
+            assert_eq!(release_env(), [("CXXSTDLIB_x86_64_pc_windows_gnullvm".to_string(), String::new())]);
         } else {
+            assert!(release_env().is_empty());
             assert_eq!(f[f.len() - 2..], ["-C", "link-arg=-Wl,--build-id=none"]);
         }
         // (C: a folder with a space quoted for cc's shell-escaped CFLAGS, a quote in it kept; any other as it is)

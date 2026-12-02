@@ -383,7 +383,7 @@ fn compilers_env(
 /// and its `ar`, which cannot open an object past 260 characters: shaderc's, under the store's work folder, reach
 /// about 300. `llvm-ar` opens them and writes the archive's index itself (no ranlib run). Nothing for Linux, or
 /// without both compilers.
-fn windows_cmake(target: Target, cc: &[(String, OsString)], dir: &Path) -> Result<Vec<(String, OsString)>> {
+pub fn windows_cmake(target: Target, cc: &[(String, OsString)], dir: &Path) -> Result<Vec<(String, OsString)>> {
     let t = target.triple().replace('-', "_");
     let get = |k: &str| {
         cc.iter().find(|(n, _)| *n == format!("{k}_{t}")).map(|(_, v)| v.to_string_lossy().replace('\\', "/"))
@@ -427,7 +427,7 @@ fn cc_text(cc: &[(String, OsString)]) -> String {
 /// crate configured by CMake (shaderc-sys) keeps its compiler in its CMakeCache.txt and refuses another ("You have
 /// changed variables that require your cache to be deleted"). A target folder without the record (from before it)
 /// counts as changed when it holds any build. The record is then written. Returns how many folders went.
-fn drop_stale_sys(target_dir: &Path, target: Target, cc: &[(String, OsString)]) -> usize {
+pub fn drop_stale_sys(target_dir: &Path, target: Target, cc: &[(String, OsString)]) -> usize {
     let stamp = target_dir.join(format!("{CC_STAMP}.{}", target.triple()));
     let want = cc_text(cc);
     if std::fs::read_to_string(&stamp).is_ok_and(|had| had == want) {

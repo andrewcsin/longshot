@@ -372,6 +372,9 @@ WIRED = {
     "RX_VK_DRAW_OVERHEAD_LEAN": "gpu/vk/vk_draw.cpp",
     # (read at each recording's start: both ways remember the same words of a full push; =check compares them)
     "RX_VK_PUSH_WORDS_BULK": "gpu/vk/vk_draw.cpp",
+    # (read at each recording's start: when off, build_descriptors walks each stage dynamically; when on, precompiled
+    # per-program DescPlans run the exact same descriptor resolution in the exact same order)
+    "RX_VK_DESC_PLAN_FAST": "gpu/vk/vk_draw.cpp",
     # (the renderer's, through MkwVkHost.ab_value: read at each recording's start; each recording converts one way whole, the
     # ring's y and z words are 1 for every value (filled once, slots at 48 bytes): tests/test_mesh_conv.py flips it between
     # recordings)

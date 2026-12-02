@@ -107,6 +107,7 @@ void draw_stats3(int64_t* pending_skips, int64_t* waits, double* wait_ms);
 bool draw_stats4(int64_t* links, double* link_ms, int64_t* lib_hits, int64_t* lib_cold, int64_t* lib_built, double* lib_build_ms);
 void draw_skip_report(double frames);   // (longshot) skips by the line that made them
 void pipe_fast_close();   // (longshot, RX_VK_PIPE_FAST: summary/check counts at shutdown)
+void desc_plan_fast_close();           // (RX_VK_DESC_PLAN_FAST: parity & reuse telemetry at close)
 int64_t draw_desc_reused();
 /// (Descriptor reuse) Of those, the reuses the global registrations' generation check would have rebuilt for
 int64_t draw_slotgen_saves();

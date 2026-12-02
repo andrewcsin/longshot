@@ -336,6 +336,8 @@ UniformUpload uniform_upload(uint64_t size);   // empty: no recording or no room
 uint64_t gpu_bind_stamp();
 /// RX_VK_DESC_SPAN_FAST: per-recording toggle for 8-entry pool-span cache, non-wiping tex_desc_memo, and unchanged-UBO skip.
 bool desc_span_fast_on();
+/// True when two buffer bindings resolve to the exact same guest address range across pool/mirror transitions.
+bool gpu_binding_same_guest_range(const VkDescriptorBufferInfo& a, const VkDescriptorBufferInfo& b);
 /// Around each submission's recording: mirrors wanted since the last one are made (begin), what the GPU wrote into
 /// mirrors goes back to guest memory (end, outside any pass, before the closing barrier)
 void memory_begin_submission();

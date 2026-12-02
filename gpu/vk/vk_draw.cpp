@@ -131,6 +131,7 @@ extern std::atomic<uint32_t> g_table_check_unchecked;
 #include "vk_dlssg.h"        // (dlssg_loaded for temporal scene gating)
 #include "xess_rules.h"      // (xess_rules::env_mode for temporal scene gating)
 #include "draw_overhead_lean.h"   // (RX_VK_DRAW_OVERHEAD_LEAN: inline draw/descriptor/pass lean guards)
+#include "desc_plan_fast.h"   // (RX_VK_DESC_PLAN_FAST: precompiled per-program descriptor plans)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -5307,12 +5308,7 @@ struct DescWriter {
         Texture* tex;
         size_t img_index;
     };
-    struct UboEntry {
-        uint32_t write_idx, buf_idx;
-        uint8_t nvn_stage, slot, st_index;
-        uint64_t addr, size, ub_gen, bind_stamp, cap_view;
-        VkDescriptorBufferInfo cached;
-    };
+    using UboEntry = desc_plan_fast::UboEntry;
     std::vector<VkWriteDescriptorSet> writes;
     std::vector<VkDescriptorBufferInfo> bufs;
     std::vector<VkDescriptorImageInfo> imgs;
@@ -5639,6 +5635,530 @@ bool program_ubo_delta_safe(const Program& p) {
     return true;
 }
 
+struct DescPlanCheckScratch {
+    DescWriter dw;
+    std::vector<uint64_t> fp;
+    std::vector<const Texture*> sampled;
+    std::vector<DumpWritten> written;
+};
+TLS_OBJECT(desc_plan_tls, desc_plan_fast::State)
+TLS_OBJECT(desc_plan_check_scratch, DescPlanCheckScratch)
+thread_local int desc_plan_fast_mode = 1;
+thread_local uint64_t desc_build_seq = 0;
+std::atomic<uint64_t> desc_plan_checks{0}, desc_plan_hits{0}, desc_plan_tpl_reuses{0}, desc_plan_mismatches{0},
+    desc_plan_rec_seq{0};
+std::atomic<bool> desc_plan_check_seen{false};
+
+int parse_desc_plan_fast_env() {
+    const char* e = getenv("RX_VK_DESC_PLAN_FAST");
+    if (!e || !*e) return 1;
+    if (std::strcmp(e, "check") == 0) return 2;
+    return env_value_off(e) ? 0 : 1;
+}
+
+void desc_plan_fast_begin_recording() {
+    static const int env = parse_desc_plan_fast_env();
+    static const bool diag_active = (getenv("RX_VK_TRACE_TEX") && *getenv("RX_VK_TRACE_TEX")) ||
+                                    (getenv("RX_VK_LOG_IMG") && *getenv("RX_VK_LOG_IMG")) ||
+                                    env_on("RX_VK_LOG_HITS") || env_on("RX_VK_SSBO_STRETCH") ||
+                                    (getenv("RX_VK_SSBO_WIDE") && *getenv("RX_VK_SSBO_WIDE")) ||
+                                    env_on("RX_VK_SLOW_DESC") ||
+                                    (getenv("RX_VK_DRAW_STATS") && *getenv("RX_VK_DRAW_STATS")) ||
+                                    env_on("RX_VK_LOG_TABLE") ||
+                                    (getenv("RX_VK_PEEK_PROG") && *getenv("RX_VK_PEEK_PROG")) ||
+                                    env_on("RX_VK_LOG_WRITTEN") ||
+                                    env_on("RX_VK_LOG_WRITEBACK") ||
+                                    (getenv("RX_VK_GP_TABLE") && *getenv("RX_VK_GP_TABLE"));
+    // (HOS_AB=RX_VK_DESC_PLAN_FAST=<v>: each recording runs one way whole; check mode compares against baseline)
+    const int v = host && host->ab_value ? host->ab_value("RX_VK_DESC_PLAN_FAST", env) : env;
+    desc_plan_fast_mode = diag_active ? 0 : std::clamp(v, 0, 2);
+    if (desc_plan_fast_mode == 2) desc_plan_check_seen.store(true, std::memory_order_relaxed);
+    if (desc_plan_fast_mode != 0) {
+        desc_plan_fast::State& st = desc_plan_tls();
+        if (st.local_hits) {
+            desc_plan_hits.fetch_add(st.local_hits, std::memory_order_relaxed);
+            st.local_hits = 0;
+        }
+        if (st.local_tpl_reuses) {
+            desc_plan_tpl_reuses.fetch_add(st.local_tpl_reuses, std::memory_order_relaxed);
+            st.local_tpl_reuses = 0;
+        }
+    }
+    if (desc_plan_fast_mode == 2) {
+        const uint64_t rec = desc_plan_rec_seq.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (rec % 60 == 0) {
+            logf("[desc_plan_fast] checks=%llu plan_hits=%llu tpl_reuses=%llu mismatches=%llu",
+                 (unsigned long long)desc_plan_checks.load(std::memory_order_relaxed),
+                 (unsigned long long)desc_plan_hits.load(std::memory_order_relaxed),
+                 (unsigned long long)desc_plan_tpl_reuses.load(std::memory_order_relaxed),
+                 (unsigned long long)desc_plan_mismatches.load(std::memory_order_relaxed));
+        }
+    }
+}
+
+uint64_t ssbo_bare_read_limit() {
+    static const uint64_t bare_read = [] {
+        const uint64_t reach = std::min<uint64_t>(dev.props.limits.maxStorageBufferRange, 1ull << 30);
+        const uint64_t cap = settings_start().bare_read_mb > 0 ? (uint64_t)settings_start().bare_read_mb << 20 : reach;   // (0 Auto)
+        return std::max<uint64_t>(1ull << 20, std::min(cap, reach - std::min<uint64_t>(reach, 64ull << 10)));
+    }();
+    return bare_read;
+}
+
+VkDescriptorBufferInfo execute_ssbo_slow(const NvnState& s, const Program& p, const desc_plan_fast::PlanOp& op,
+                                           uint64_t addr, uint64_t size, uint64_t salign, int sm_mode,
+                                           tex_desc_memo::State* sm_st, uint64_t& sm_stamp,
+                                           const VkDescriptorBufferInfo& sm_null, bool count_stats) {
+    const Stage& st = p.stages[op.st_index];
+    const uint32_t off = op.cbuf_off;
+    const uint8_t f = op.flags;
+    const bool is_written = (f & desc_plan_fast::kSsboWritten) != 0;
+    const bool is_table_entry = (f & desc_plan_fast::kSsboTableEntry) != 0;
+    const bool is_ptr_table_0x880 = (f & desc_plan_fast::kSsboPtrTable0x880) != 0;
+    const bool native_gb = (f & desc_plan_fast::kSsboNativeGlobalBounds) != 0;
+    const bool sm_eligible = (f & desc_plan_fast::kSsboMemoEligible) != 0;
+    const bool can_memo = (f & desc_plan_fast::kSsboCanMemo) != 0;
+
+    bool bare = false;
+    if (is_table_entry && !size && addr && !(addr & 3) && host->gpu_guest(addr))
+        if (const uint64_t end = gpu_pool_end(addr); end > addr)
+            size = std::min<uint64_t>(end - addr, is_written ? (1ull << 20) : ssbo_bare_read_limit()) & ~3ull, bare = true;
+    if (is_ptr_table_0x880) bare = true;
+    if (native_gb && !is_table_entry && op.cbuf_index != 0 && addr && !(addr & 3) && host->gpu_guest(addr)) {
+        const uint64_t end = gpu_pool_end(addr);
+        const bool sized = size && !stage_cbuf_word(s, st, op.cbuf_index, off + 12) && end > addr && size <= end - addr;
+        if (!sized && end > addr)
+            size = std::min<uint64_t>(end - addr, is_written ? (1ull << 20) : (8ull << 20)) & ~3ull, bare = true;
+    }
+    if (is_written) memory_writer_key(p.key);
+    const uint64_t base = addr & ~(salign - 1);
+    uint64_t n = std::max<uint64_t>(((size + (addr - base)) + 3) & ~3ull, 16);
+    const bool plausible = !is_table_entry || (size && size <= (256ull << 20) && host->gpu_guest(base));
+    BufferRef b = addr && plausible ? (ubo_ssbo_fast_mode != 0 && !is_written && !bare ? fast_read_bind(base, n)
+                                                                                      : gpu_buffer_bind(base, n, is_written && !bare))
+                                    : BufferRef{};
+    if (!b.buffer && is_table_entry && addr && plausible) {
+        uint64_t m = n;
+        if (const uint64_t end = gpu_pool_end(base); end > base) m = std::min<uint64_t>(m, end - base);
+        for (; !b.buffer && m >= (1ull << 20); m = (m / 2) & ~3ull) {
+            b = gpu_buffer_bind(base, m, is_written && !bare);
+            if (b.buffer) {
+                n = m;
+                break;
+            }
+        }
+    }
+    if (b && bare && is_written && op.slot_or_prog != 0x880) {
+        const uint64_t head = std::min<uint64_t>(n, (addr - base) + 0x40);
+        (void)gpu_buffer_bind(base, (head + 3) & ~3ull, true);
+    }
+    if (b && bare && is_written)
+        if (const uint64_t guest = host->gpu_guest(base)) memory_protect_gpu(guest, n);
+    if (b && is_written && bare) memory_note_gpu_write(base, n);
+    if (b) gp_table_cover(p.key, st, base, n, b);
+    if (addr && plausible && !b && count_stats) {
+        static std::atomic<int> unbound{0};
+        if (unbound++ < 40)
+            logf("vk: storage buffer NOT bound (reads zeros): program %016llx stage %d c%u+%#x addr %#llx size "
+                 "%#llx%s",
+                 (unsigned long long)p.key, st.nvn_stage, (unsigned)op.cbuf_index, off, (unsigned long long)addr,
+                 (unsigned long long)size, is_written ? " (written)" : "");
+    }
+    const VkDescriptorBufferInfo actual_buf = b ? VkDescriptorBufferInfo{b.buffer, b.offset, n} : sm_null;
+    if (sm_mode != 0 && sm_eligible && !bare) {
+        const uint64_t stamp_now = gpu_bind_stamp();
+        if (stamp_now != sm_stamp) sm_stamp = stamp_now;
+        if (b.buffer && size != 0 && size <= (256ull << 20) && can_memo) {
+            tex_desc_memo::ssbo_store(*sm_st, base, n, sm_stamp, b);
+        }
+    }
+    if (b && is_written) {
+        const uint64_t guest = host->gpu_guest(base);
+        if (count_stats) memory_check_writer(1, p.key);
+        if (guest) memory_stamp_gpu(guest, n);
+    }
+    return actual_buf;
+}
+
+struct DescPlanExecOps {
+    using TexturePtr = Texture*;
+    uint64_t salign;
+    int sm_mode;
+    tex_desc_memo::State* sm_st;
+    uint64_t sm_stamp;
+    VkDescriptorBufferInfo sm_null;
+    tex_desc_memo::State* tm_st;
+    bool count_stats;
+    uint64_t tm_reg = 0, tm_dgen = 0, tm_sgen = 0;
+    uint32_t tm_epoch = 0;
+    uint16_t tex_stage = UINT16_MAX;
+    uint16_t ssbo_stage = UINT16_MAX;
+    uint64_t ub_gen = 0, cap_view = 0;
+
+    uint32_t texture_slot_version(int slot) const { return mkwvk::texture_slot_version(slot); }
+    void begin_ubo_entries() {   // (as build_descriptors' bd_ub_gen and bd_cap_view)
+        ub_gen = ub_generation();
+        cap_view = memory_capture_view();
+    }
+    void stamp_ubo_entry(const NvnState& st_nvn, desc_plan_fast::UboEntry& e, const VkDescriptorBufferInfo& bi) const {
+        const nvn_p_bind_buf& u = st_nvn.ubo[e.nvn_stage][e.slot - 3];
+        e.addr = u.addr;
+        e.size = u.size;
+        e.ub_gen = ub_gen;
+        e.bind_stamp = gpu_bind_stamp();
+        e.cap_view = cap_view;
+        e.cached = bi;
+    }
+    void ssbo_sync_stage(uint16_t st_index) {   // (as build_descriptors: the bind stamp read again at each stage's storage buffers)
+        if (sm_st && st_index != ssbo_stage) {
+            ssbo_stage = st_index;
+            sm_stamp = gpu_bind_stamp();
+        }
+    }
+    VkDescriptorBufferInfo uniform_range(const NvnState& st_nvn, const Stage& st, uint32_t index) const {
+        return mkwvk::uniform_range(st_nvn, st, index);
+    }
+    VkDescriptorBufferInfo miss_binding(uint64_t prog) const { return mkwvk::miss_binding(prog); }
+    uint32_t stage_cbuf_word(const NvnState& st_nvn, const Stage& st, uint32_t index, uint32_t off) const {
+        return mkwvk::stage_cbuf_word(st_nvn, st, index, off);
+    }
+    VkDescriptorBufferInfo sim_turf_binding(const Program& prog, const Stage& st,
+                                            const desc_plan_fast::PlanOp& op, uint64_t a) const {
+        const VkDescriptorBufferInfo g = mkwvk::sim_turf_private_binding(a, op.slot_or_prog, salign);
+        if (count_stats) {
+            static std::mutex lm;
+            static std::unordered_set<uint64_t> told;
+            std::lock_guard lk(lm);
+            if (told.size() < 64 &&
+                told.insert(prog.key ^ ((uint64_t)op.cbuf_off << 48) ^
+                            (uint64_t)(g.buffer != VK_NULL_HANDLE) << 47)
+                    .second) {
+                logf("vk: simulated turf: prog %016llx stage %d c0+%#x (%s%s) at %#llx: %s",
+                     (unsigned long long)prog.key, st.nvn_stage, op.cbuf_off,
+                     (op.slot_or_prog & Shader::kSimTurfStoragePool) ? "pool" : "blade list",
+                     (op.flags & desc_plan_fast::kSsboWritten) ? ", writes" : "", (unsigned long long)a,
+                     g.buffer ? "the private one" : "the game's own");
+            }
+        }
+        return g;
+    }
+    bool try_ssbo_memo(const Program& prog, const desc_plan_fast::PlanOp& op, uint64_t addr, uint64_t size,
+                       VkDescriptorBufferInfo& out_buf) const {
+        if (sm_mode != 1 || !(op.flags & desc_plan_fast::kSsboMemoEligible)) return false;
+        if (!addr) {
+            out_buf = sm_null;
+            return true;
+        }
+        if (size != 0 && size <= (256ull << 20) && (op.flags & desc_plan_fast::kSsboCanMemo)) {
+            const uint64_t base = addr & ~(salign - 1);
+            const uint64_t n = std::max<uint64_t>(((size + (addr - base)) + 3) & ~3ull, 16);
+            BufferRef cached_ref;
+            if (tex_desc_memo::ssbo_lookup(*sm_st, base, n, sm_stamp, cached_ref)) {
+                if (page_table_cover_wanted(base, false))
+                    gp_table_cover(prog.key, prog.stages[op.st_index], base, n, cached_ref);
+                out_buf = {cached_ref.buffer, cached_ref.offset, n};
+                return true;
+            }
+        }
+        return false;
+    }
+    VkDescriptorBufferInfo ssbo_slow(const NvnState& st_nvn, const Program& prog,
+                                     const desc_plan_fast::PlanOp& op, uint64_t addr, uint64_t size) {
+        return execute_ssbo_slow(st_nvn, prog, op, addr, size, salign, sm_mode, sm_st, sm_stamp, sm_null,
+                                 count_stats);
+    }
+    template <typename D>
+    uint32_t handle_of(const NvnState& st_nvn, const Stage& st, const D& d, uint32_t k) const {
+        return mkwvk::handle_of(st_nvn, st, d, k);
+    }
+    VkBufferView texel_view(uint32_t handle, bool storage) const {
+        nvn_tex t;
+        nvn_view v;
+        bool has_view = false;
+        VkBufferView bv = VK_NULL_HANDLE;
+        if (handle && texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view))
+            bv = texel_buffer_view(&t, has_view ? &v : nullptr, storage);
+        return bv;
+    }
+    void tex_sync_stage(uint16_t st_index) {
+        if (tm_st && st_index != tex_stage) {
+            tex_stage = st_index;
+            tm_reg = registrations_generation();
+            tm_dgen = texture_destroy_generation();
+            tm_sgen = sampler_registrations_generation();
+            tex_desc_memo::sync_generations(*tm_st, tm_reg, tm_sgen, mkwvk::texture_slot_version, desc_span_fast_on());
+            tm_epoch = texture_epoch();
+        }
+    }
+    bool try_tex_memo(uint32_t handle, VkImageViewType vt, bool is_depth, bool defer_ok, VkImageView dummy, bool fp_on,
+                      std::vector<uint64_t>& fp_out, bool& fp_dummy_out, std::vector<const Texture*>& sampled_out,
+                      std::vector<DescWriter::DepthSample>& depth_samples, size_t img_index,
+                      VkDescriptorImageInfo& img_out) {
+        if (!tm_st) return false;
+        auto tm_touch_cb = [&](tex_desc_memo::State& state_ref, tex_desc_memo::Entry& e_ref, uint32_t ep,
+                               bool def) { tex_desc_touch_slow(state_ref, e_ref, ep, def, &tm_dgen); };
+        tex_desc_memo::HitResult hr;
+        if (!tex_desc_memo::lookup(*tm_st, handle, vt, is_depth, defer_ok, tm_epoch, tm_dgen, tex_desc_exact_stale,
+                                   dummy, hr, texture_still_resolved, tex_desc_zero_sampler, tm_touch_cb,
+                                   mkwvk::texture_slot_version)) {
+            return false;
+        }
+        if (fp_on) {
+            fp_out.push_back(hr.fp_word);
+            if (hr.fp_dummy) fp_dummy_out = true;
+        }
+        if (hr.sampled_tex) sampled_out.push_back(hr.sampled_tex);
+        if (hr.depth_tex) depth_samples.push_back({hr.depth_tex, img_index});
+        if (hr.nonzero_dummy && count_stats) st_dummy_textures++;
+        img_out = hr.img;
+        return true;
+    }
+    VkImageView sample_tex_view(uint32_t handle, VkImageViewType vt, bool defer_ok, Texture** tex_out) const {
+        upload_defer_ok = defer_ok;
+        const VkImageView view =
+            handle ? texture_view_of(handle, vt, ViewUse::Sample, VK_FORMAT_UNDEFINED, tex_out) : VK_NULL_HANDLE;
+        upload_defer_ok = false;
+        return view;
+    }
+    bool is_depth_tex(const Texture* tex) const { return is_depth_texture(tex); }
+    bool tex_gpu_written(const Texture* tex) const { return tex->gpu_written; }
+    bool tex_one_level(const Texture* tex) const { return tex && tex->levels <= 1; }
+    void guard_depth_comparison(VkImageView& view, Texture*& tex, bool comparison, bool table, uint64_t program,
+                                uint32_t element) const {
+        mkwvk::guard_depth_comparison(view, tex, last_view_format, comparison, table, program, element);
+    }
+    VkImageView dummy_view(VkImageViewType vt, bool depth) const {
+        return depth ? dummies.depth_view[(int)vt] : dummies.view[(int)vt];
+    }
+    void note_dummy_tex() const {
+        if (count_stats) st_dummy_textures++;
+    }
+    VkSampler sampler_for(int id, bool compare, bool one_level) const {
+        return mkwvk::sampler_for(id, compare, one_level);
+    }
+    void store_tex_memo(uint32_t handle, VkImageViewType vt, bool is_depth, bool defer_ok, VkSampler samp,
+                        VkImageView raw_view, Texture* tex, bool depth_img, uint32_t pre_slot_ver) {
+        if (!tm_st) return;
+        const uint64_t r_now = registrations_generation();
+        const uint64_t d_now = texture_destroy_generation();
+        const uint64_t s_now = sampler_registrations_generation();
+        if (d_now != tm_dgen) tm_dgen = d_now;
+        if (r_now != tm_reg || s_now != tm_sgen) {
+            tm_reg = r_now, tm_sgen = s_now;
+            tex_desc_memo::sync_generations(*tm_st, tm_reg, tm_sgen, mkwvk::texture_slot_version, desc_span_fast_on());
+        }
+        // (not stored when the slot was registered again while it was resolved: the entry would name the old texture)
+        if (handle != 0 && samp != VK_NULL_HANDLE && (raw_view != VK_NULL_HANDLE || tex == nullptr) &&
+            mkwvk::texture_slot_version((int)(handle & 0xFFFFF)) == pre_slot_ver) {
+            tex_desc_memo::store(*tm_st, handle, vt, is_depth, defer_ok, samp, raw_view, tex, depth_img, tm_dgen,
+                                 pre_slot_ver, tm_epoch);
+        }
+    }
+    void stage_handles(const NvnState& st_nvn, const Stage& st, uint32_t prog, uint32_t count, uint32_t* out_h,
+                       uint64_t key) const {
+        mkwvk::stage_handles(st_nvn, st, prog, count, out_h, key);
+    }
+    void note_table_last(const Program& prog, uint32_t k, const Texture* tex) const {
+        if (count_stats) {
+            static std::atomic<bool> told{false};
+            if (!told.exchange(true))
+                logf("vk: handle table: last element %u of program %016llx names texture #%u: the table may have "
+                     "more entries than the array, and those take this texture (said once)",
+                     k, (unsigned long long)prog.key, tex ? tex->id : 0);
+        }
+    }
+    VkImageView storage_img_view(uint32_t handle, VkImageViewType vt, VkFormat fmt, Texture** tex_out,
+                                 uint32_t* level_out) const {
+        return handle ? texture_view_of(handle, vt, ViewUse::Storage, fmt, tex_out, level_out) : VK_NULL_HANDLE;
+    }
+    void on_storage_image(const Program& prog, uint32_t handle, VkFormat fmt, bool is_written, Texture* tex,
+                          uint32_t level, VkImageView view, std::vector<DumpWritten>& w_out) const {
+        if (view && tex && is_written) texture_written(tex, "a storage image of a draw");
+        if (tex && tex->sparse && is_written && count_stats) {
+            static int logged;
+            if (logged++ < 20)
+                logf("vk: program %016llx stores into sparse texture %#llx (handle %#x, view format %d, %s)",
+                     (unsigned long long)prog.key, (unsigned long long)tex->gpu, handle, (int)fmt,
+                     view ? "view made" : "NO view");
+        }
+        if (view && tex && is_written && probe_on()) w_out.push_back({tex, level});
+    }
+    bool need_dummy_storage_img() const { return !dev.null_descriptor; }
+};
+
+void execute_desc_plan(const NvnState& s, const Program& p, desc_plan_fast::State& st_state,
+                       const desc_plan_fast::DescPlan& plan, DescWriter& out, std::vector<uint64_t>& fp_out,
+                       bool& fp_dummy_out, std::vector<const Texture*>& sampled_out,
+                       std::vector<DumpWritten>& written_out, bool count_stats) {
+    out.prog = &p;
+    out.build_id = ++desc_build_seq;
+    if (count_stats) {
+        desc_fp_on = desc_slotgen_on();
+        desc_samp_seen = sampler_registrations_generation();
+        desc_destroy_seen = texture_destroy_generation();
+        dump_inputs().clear();
+        FINE_N(FC_DESCS, (int64_t)(plan.nbuf + plan.nimg + plan.nview));
+        FINE_N(FC_SSBO_DESCS, (int64_t)plan.nssbo);
+    }
+
+    const int sm_mode = (plan.nssbo != 0 && tex_desc_memo_mode != 0) ? tex_desc_memo_mode : 0;
+    const int tm_mode =
+        (plan.has_tex && tex_desc_memo_mode != 0 && !sampler_book.watching.load(std::memory_order_relaxed))
+            ? tex_desc_memo_mode
+            : 0;
+    const VkDescriptorBufferInfo sm_null =
+        dev.null_descriptor ? VkDescriptorBufferInfo{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE}
+                            : VkDescriptorBufferInfo{zero_buffer, 0, 16};
+    DescPlanExecOps ops{
+        storage_binding_align(),
+        sm_mode,
+        sm_mode != 0 ? &tex_desc_memo_tls() : nullptr,
+        sm_mode != 0 ? gpu_bind_stamp() : 0,
+        sm_null,
+        tm_mode != 0 ? &tex_desc_memo_tls() : nullptr,
+        count_stats,
+    };
+    desc_plan_fast::execute_plan(s, p, st_state, plan, out, fp_out, fp_dummy_out, sampled_out, written_out,
+                                 desc_fp_on, ops);
+}
+
+void check_desc_plan_parity(const NvnState& s, const Program& p, const DescWriter& base, uint64_t bind_stamp_before) {
+    desc_plan_fast::State& st = desc_plan_tls();
+    DescPlanCheckScratch& cs = desc_plan_check_scratch();
+    const desc_plan_fast::DescPlan& plan =
+        desc_plan_fast::get_plan(st, p, view_type, image_format, program_ubo_delta_safe, handle_is_storage_pointer);
+
+    const int64_t saved_dummy_textures = st_dummy_textures;
+    const size_t saved_sim_turf_n = sim_turf_bound().size();
+    const uint64_t saved_grid_at = grid_patch_at;
+    const VkBuffer saved_grid_buf = grid_patch_buf;
+    const VkBuffer stream_before = cur ? cur->stream : VK_NULL_HANDLE;
+    const uint8_t* const mapped_before = cur ? cur->mapped : nullptr;
+    const uint64_t used_before = cur ? cur->used : 0;
+    bool scratch_fp_dummy = false;
+
+    execute_desc_plan(s, p, st, plan, cs.dw, cs.fp, scratch_fp_dummy, cs.sampled, cs.written, false);
+    const bool pool_changed = (gpu_bind_stamp() != bind_stamp_before);
+
+    st_dummy_textures = saved_dummy_textures;
+    sim_turf_bound().resize(saved_sim_turf_n);
+    grid_patch_at = saved_grid_at;
+    grid_patch_buf = saved_grid_buf;
+
+    const char* reason = nullptr;
+    if (base.ubo_delta_safe != cs.dw.ubo_delta_safe) reason = "ubo_delta_safe";
+    if (!reason && base.ubo_entries.size() != cs.dw.ubo_entries.size()) reason = "ubo_entries.size";
+    for (size_t i = 0; !reason && i < base.ubo_entries.size(); i++) {
+        const auto& a = base.ubo_entries[i];
+        const auto& b = cs.dw.ubo_entries[i];
+        if (a.write_idx != b.write_idx || a.buf_idx != b.buf_idx || a.nvn_stage != b.nvn_stage || a.slot != b.slot ||
+            a.st_index != b.st_index || a.addr != b.addr || a.size != b.size)
+            reason = "ubo_entries";
+    }
+    if (!reason && base.depth_samples.size() != cs.dw.depth_samples.size()) reason = "depth_samples.size";
+    for (size_t i = 0; !reason && i < base.depth_samples.size(); i++) {
+        if (base.depth_samples[i].tex != cs.dw.depth_samples[i].tex ||
+            base.depth_samples[i].img_index != cs.dw.depth_samples[i].img_index)
+            reason = "depth_samples";
+    }
+    if (!reason && (desc_fp() != cs.fp || desc_fp_dummy != scratch_fp_dummy)) reason = "desc_fp";
+    if (!reason && draw_sampled() != cs.sampled) reason = "draw_sampled";
+    if (!reason && base.writes.size() != cs.dw.writes.size()) reason = "writes.size";
+    size_t mm_wi = 0;
+    uint32_t mm_type = 0;
+    VkDescriptorBufferInfo mm_b1{}, mm_b2{};
+    for (size_t wi = 0; !reason && wi < base.writes.size(); wi++) {
+        const VkWriteDescriptorSet& w1 = base.writes[wi];
+        const VkWriteDescriptorSet& w2 = cs.dw.writes[wi];
+        if (w1.dstBinding != w2.dstBinding || w1.descriptorType != w2.descriptorType ||
+            w1.descriptorCount != w2.descriptorCount || w1.dstSet != w2.dstSet ||
+            w1.dstArrayElement != w2.dstArrayElement) {
+            reason = "write_header";
+            break;
+        }
+        if ((w1.pBufferInfo != nullptr) != (w2.pBufferInfo != nullptr) ||
+            (w1.pImageInfo != nullptr) != (w2.pImageInfo != nullptr) ||
+            (w1.pTexelBufferView != nullptr) != (w2.pTexelBufferView != nullptr)) {
+            reason = "write_ptr_kind";
+            break;
+        }
+        if (w1.pBufferInfo) {
+            if ((w1.pBufferInfo - base.bufs.data()) != (w2.pBufferInfo - cs.dw.bufs.data())) {
+                reason = "buf_offset";
+                break;
+            }
+            for (uint32_t k = 0; k < w1.descriptorCount; k++) {
+                const VkDescriptorBufferInfo& b1 = w1.pBufferInfo[k];
+                const VkDescriptorBufferInfo& b2 = w2.pBufferInfo[k];
+                if (b1.buffer != b2.buffer || b1.offset != b2.offset || b1.range != b2.range) {
+                    if (w1.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && b1.range == b2.range && b1.range) {
+                        auto resolve_stream = [&](const VkDescriptorBufferInfo& bi) -> const uint8_t* {
+                            if (stream_before != VK_NULL_HANDLE && mapped_before && bi.buffer == stream_before &&
+                                bi.offset + bi.range >= bi.offset && bi.offset + bi.range <= used_before)
+                                return mapped_before + bi.offset;
+                            if (cur && cur->mapped && bi.buffer == cur->stream &&
+                                bi.offset + bi.range >= bi.offset && bi.offset + bi.range <= cur->used)
+                                return cur->mapped + bi.offset;
+                            return nullptr;
+                        };
+                        const uint8_t* const p1 = resolve_stream(b1);
+                        const uint8_t* const p2 = resolve_stream(b2);
+                        if (p1 && p2) {
+                            ub_reads_flush();
+                            if (std::memcmp(p1, p2, (size_t)b1.range) == 0) continue;
+                        }
+                    }
+                    if (pool_changed && gpu_binding_same_guest_range(b1, b2))
+                        continue;
+                    reason = "buffer_info";
+                    mm_wi = wi;
+                    mm_type = (uint32_t)w1.descriptorType;
+                    mm_b1 = b1;
+                    mm_b2 = b2;
+                    break;
+                }
+            }
+        } else if (w1.pImageInfo) {
+            if ((w1.pImageInfo - base.imgs.data()) != (w2.pImageInfo - cs.dw.imgs.data())) {
+                reason = "img_offset";
+                break;
+            }
+            for (uint32_t k = 0; k < w1.descriptorCount; k++) {
+                const VkDescriptorImageInfo& i1 = w1.pImageInfo[k];
+                const VkDescriptorImageInfo& i2 = w2.pImageInfo[k];
+                if (i1.sampler != i2.sampler || i1.imageView != i2.imageView || i1.imageLayout != i2.imageLayout) {
+                    reason = "image_info";
+                    break;
+                }
+            }
+        } else if (w1.pTexelBufferView) {
+            if ((w1.pTexelBufferView - base.views.data()) != (w2.pTexelBufferView - cs.dw.views.data())) {
+                reason = "view_offset";
+                break;
+            }
+            for (uint32_t k = 0; k < w1.descriptorCount; k++) {
+                if (w1.pTexelBufferView[k] != w2.pTexelBufferView[k]) {
+                    reason = "texel_view";
+                    break;
+                }
+            }
+        }
+    }
+
+    desc_plan_checks.fetch_add(1, std::memory_order_relaxed);
+    if (reason) {
+        const uint64_t mm = desc_plan_mismatches.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (mm <= 20) {
+            logf("vk: desc_plan_fast mismatch (%s): prog %016llx variant %016llx writes %zu/%zu wi=%zu type=%u "
+                 "b1=(%p+%llu,%llu) b2=(%p+%llu,%llu)",
+                 reason, (unsigned long long)p.key, (unsigned long long)p.variant, base.writes.size(),
+                 cs.dw.writes.size(), mm_wi, mm_type, (void*)mm_b1.buffer, (unsigned long long)mm_b1.offset,
+                 (unsigned long long)mm_b1.range, (void*)mm_b2.buffer, (unsigned long long)mm_b2.offset,
+                 (unsigned long long)mm_b2.range);
+        }
+    }
+}
+
 void build_descriptors(const NvnState& s, const Program& p) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("build_descriptors");
@@ -5647,10 +6167,23 @@ void build_descriptors(const NvnState& s, const Program& p) {
     // build made dozens of them
     const UbReadsScope ub_reads;   // (the uniform copies' reads made together when the build is over: ub_read_batch_mode)
     DescWriter& out = dw();
+    const bool plan_eligible = desc_plan_fast_mode != 0 && !dump_on() && !watch_prog() && !stats_frame_now() &&
+                               !slow_desc_timing() && tex_desc_memo_mode != 2 && !p.stages.empty() &&
+                               p.ready.load(std::memory_order_acquire);
+    const uint64_t dp_stamp_before = (desc_plan_fast_mode == 2 && plan_eligible) ? gpu_bind_stamp() : 0;
+    if (desc_plan_fast_mode == 1 && plan_eligible) {
+        desc_plan_fast::State& st = desc_plan_tls();
+        const desc_plan_fast::DescPlan& plan =
+            desc_plan_fast::get_plan(st, p, view_type, image_format, program_ubo_delta_safe, handle_is_storage_pointer);
+        execute_desc_plan(s, p, st, plan, out, desc_fp(), desc_fp_dummy, draw_sampled(), dump_written(), true);
+        return;
+    }
+    if (desc_plan_fast_mode != 2 && desc_plan_tls_tls) {
+        desc_plan_tls_tls->last_plan_id = 0;
+    }
     out.reset();
     out.prog = &p;
-    static thread_local uint64_t build_seq = 0;
-    out.build_id = ++build_seq;
+    out.build_id = ++desc_build_seq;
     out.ubo_delta_safe = program_ubo_delta_safe(p);
     desc_fp().clear(), desc_fp_dummy = false;   // (Descriptor reuse: the samplers' generation is read before the first handle,
     if (draw_overhead_lean_mode != 0 && desc_fp().capacity() < 32) desc_fp().reserve(32);
@@ -6384,6 +6917,9 @@ void build_descriptors(const NvnState& s, const Program& p) {
             out.writes.push_back(w);
         }
     }
+    if (desc_plan_fast_mode == 2 && plan_eligible) {
+        check_desc_plan_parity(s, p, out, dp_stamp_before);
+    }
 }
 
 void update_ubo_descriptors(const NvnState& s, const Program& p, std::vector<uint32_t>& dirty_writes) {
@@ -6455,6 +6991,26 @@ std::string state_list_flush() {   // (vk_draw.h: Save my pipeline list's)
     std::lock_guard lk(state_mu);
     if (state_file) fflush(state_file);
     return state_list_path("longshot_pipeline_states.bin");
+}
+void desc_plan_fast_close() {
+    if (desc_plan_tls_tls) {
+        if (desc_plan_tls_tls->local_hits) {
+            desc_plan_hits.fetch_add(desc_plan_tls_tls->local_hits, std::memory_order_relaxed);
+            desc_plan_tls_tls->local_hits = 0;
+        }
+        if (desc_plan_tls_tls->local_tpl_reuses) {
+            desc_plan_tpl_reuses.fetch_add(desc_plan_tls_tls->local_tpl_reuses, std::memory_order_relaxed);
+            desc_plan_tls_tls->local_tpl_reuses = 0;
+        }
+    }
+    const uint64_t c = desc_plan_checks.load(std::memory_order_relaxed);
+    const uint64_t h = desc_plan_hits.load(std::memory_order_relaxed);
+    const uint64_t r = desc_plan_tpl_reuses.load(std::memory_order_relaxed);
+    const uint64_t m = desc_plan_mismatches.load(std::memory_order_relaxed);
+    if (c > 0 || desc_plan_check_seen.load(std::memory_order_relaxed)) {
+        logf("[desc_plan_fast] checks=%llu plan_hits=%llu tpl_reuses=%llu mismatches=%llu",
+             (unsigned long long)c, (unsigned long long)h, (unsigned long long)r, (unsigned long long)m);
+    }
 }
 bool uniform_snapshot_on() {   // (vk_internal.h: ub_snapshot_wanted's answer for vk_memory.cpp's guard)
     static const bool on = ub_snapshot_wanted();
@@ -8369,6 +8925,7 @@ void cmd_fast_begin_recording() {
     const int v = host && host->ab_value ? host->ab_value("RX_VK_CMD_FAST", env) : env;
     g_cmd_fast = v != 0;
 }
+void desc_plan_fast_begin_recording();
 } // namespace
 bool cmd_fast_on() { return g_cmd_fast; }
 static void sim_turf_begin_recording(RecordingRes& r) {
@@ -8423,6 +8980,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     span_heat_plain_begin_recording();   // (RX_VK_SPAN_HEAT_PLAIN read for the recording; HOS_AB flips between recordings)
     draw_overhead_lean_begin_recording();   // (RX_VK_DRAW_OVERHEAD_LEAN read for the recording; HOS_AB flips between recordings)
     push_words_bulk_begin_recording();   // (RX_VK_PUSH_WORDS_BULK read for the recording; HOS_AB flips between recordings)
+    desc_plan_fast_begin_recording();   // (RX_VK_DESC_PLAN_FAST read for the recording; HOS_AB flips between recordings)
     rec_value = value;
     if ((size_t)slot >= res.size()) res.resize((size_t)slot + 1);
     RecordingRes& r = res[slot];

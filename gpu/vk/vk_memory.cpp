@@ -6113,6 +6113,36 @@ uint64_t gpu_bind_stamp() {
     return calc_bind_stamp();
 }
 
+bool gpu_binding_same_guest_range(const VkDescriptorBufferInfo& a, const VkDescriptorBufferInfo& b) {
+    if (a.buffer == VK_NULL_HANDLE || b.buffer == VK_NULL_HANDLE || a.range != b.range || a.range == 0 ||
+        a.range == VK_WHOLE_SIZE) {
+        return false;
+    }
+    auto guest_of = [](const Pool& p, const VkDescriptorBufferInfo& bi, uint64_t& guest_out) -> bool {
+        if (bi.buffer != p.buffer && bi.buffer != p.mirror) return false;
+        const uint64_t span = p.hi - p.lo;
+        if (bi.offset > span || bi.range > span - bi.offset) return false;
+        guest_out = p.lo + bi.offset;
+        return true;
+    };
+    std::lock_guard lk(pools_mu);
+    uint64_t ga = 0, gb = 0;
+    bool have_a = false, have_b = false;
+    for (const auto& [lo, p] : imported) {
+        (void)lo;
+        if (!have_a && guest_of(p, a, ga)) have_a = true;
+        if (!have_b && guest_of(p, b, gb)) have_b = true;
+        if (have_a && have_b) return ga == gb;
+    }
+    for (const auto& node : retired_pools) {
+        const Pool& p = node.mapped();
+        if (!have_a && guest_of(p, a, ga)) have_a = true;
+        if (!have_b && guest_of(p, b, gb)) have_b = true;
+        if (have_a && have_b) return ga == gb;
+    }
+    return false;
+}
+
 uint32_t bind_slot(uint64_t guest, uint64_t size) {
     // (a page-aligned range's low bits are zero: fold the rest in, or every one of them lands in one slot)
     uint64_t h = guest ^ (size * 0x9E3779B97F4A7C15ull);

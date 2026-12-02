@@ -43,6 +43,9 @@ void hos_sdl_text_input(void *window, int on);
 /* (longshot) the cursor over the game's window shown or hidden (SDL3's SDL_ShowCursor and SDL_HideCursor, SDL2's
    SDL_ShowCursor(1 or 0); nothing in an SDL without them). Main thread */
 void hos_sdl_cursor(int shown);
+/* (longshot) the cursor's shape over the game's window: a gpu/vk/ui_draw.h MKW_UI_CURSOR_* (0 the arrow), one of SDL's system
+   cursors, each made once; nothing in an SDL without them. Main thread, only when the shape changes */
+void hos_sdl_cursor_shape(int shape);
 char *hos_sdl_clipboard(void);
 /* (longshot) the input method's windows placed by a field's caret (left, top, right, bottom as fractions of the window), and
    the clipboard's text set (UTF-8); nothing on an SDL without them */

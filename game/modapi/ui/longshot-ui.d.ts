@@ -270,8 +270,16 @@ declare module "longshot/ui" {
   export interface ChildrenProps {
     children?: UiNode;
   }
+  /** The mouse cursor's shape over a node (CSS's names): "pointer" a hand, "text" an I-beam, "default" the arrow. */
+  export type Cursor = "default" | "pointer" | "text" | "not-allowed" | "ew-resize" | "ns-resize" | "nwse-resize" |
+    "move" | "crosshair";
+  /** What the pointer finds (the inputs, Tabs, Compare, Canvas, Scroll): cursor, its shape there over its kind's (a hand
+   *  over what a click works, an I-beam over a TextInput, the arrow over a disabled one, a Canvas or a Scroll). */
+  export interface CursorProps {
+    cursor?: Cursor;
+  }
   /** What every input takes. */
-  export interface InputProps extends NodeProps {
+  export interface InputProps extends NodeProps, CursorProps {
     disabled?: boolean;
     /** Its name (256 bytes): the help box's title while it has the focus (the Insert menu's), and a screen reader's. */
     label?: string;
@@ -349,14 +357,14 @@ declare module "longshot/ui" {
     multiline?: boolean; onChange?: (text: string) => void; onSubmit?: (text: string) => void }): UiNode;
   /** What scrolls. follow "end": kept at its end while it is there (a log); selected: a child kept in view, by its
    *  index, scrolled to each time it changes. page: as a Box's. */
-  export function Scroll(props: NodeProps & ChildrenProps & { axis?: "block" | "inline" | "both";
+  export function Scroll(props: NodeProps & ChildrenProps & CursorProps & { axis?: "block" | "inline" | "both";
     follow?: "none" | "end"; selected?: number; page?: string }): UiNode;
   /** A before and after split: its two children over each other, each shown on its side of a divider the player drags
    *  (the mouse, or Left and Right while it has the focus): value 0 (all after) to 1 (all before). */
-  export function Compare(props: NodeProps & ChildrenProps & { value: number; onChange?: (value: number) => void;
+  export function Compare(props: NodeProps & ChildrenProps & CursorProps & { value: number; onChange?: (value: number) => void;
     disabled?: boolean; help?: string; label?: string; focusKey?: string }): UiNode;
   /** Free drawing: onDraw(d) as longshot/ui's Canvas (colours "#rrggbb", "#rrggbbaa" or tokens), its size its style's. */
-  export function Canvas(props: NodeProps & { onDraw?: (d: Draw) => void; onPointer?: (e: PointerEvent) => void;
+  export function Canvas(props: NodeProps & CursorProps & { onDraw?: (d: Draw) => void; onPointer?: (e: PointerEvent) => void;
     /** useCanvas()'s handle: its redraw(fn) draws this Canvas at once, without rendering. */
     canvas?: CanvasHandle }): UiNode;
   /** A Canvas drawn without rendering: `<Canvas canvas={c} />`, then `c.redraw(d => ...)` when its data changes. */
@@ -407,7 +415,7 @@ declare module "longshot/ui" {
   /** Another mod's settings page (its "settings" root), drawn here with its own events (ui.settings): the Mods tab's. */
   export function ModPage(props: { of: string; style?: StyleRef }): UiNode;
   /** Tabs: their titles, their panels as children (the selected one shown); without selected it keeps its own. */
-  export function Tabs(props: NodeProps & ChildrenProps & { titles: readonly string[]; selected?: number;
+  export function Tabs(props: NodeProps & ChildrenProps & CursorProps & { titles: readonly string[]; selected?: number;
     onChange?: (index: number) => void }): UiNode;
 
   // ---- making elements, mounting them ----

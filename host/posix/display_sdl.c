@@ -155,11 +155,17 @@ static void gm_mouse_moved(float x, float y) {
     gm_mx = x, gm_my = y;
     gm_mouse_used();
 }
+/* (longshot, MkwVkHost.cursor, version 88) the cursor's shape UI asks for over what is under the pointer (gpu/vk/ui_draw.h's
+   MKW_UI_CURSOR_*): the presenting thread keeps it here when it changes, this thread sets it at its next turn; the arrow while
+   the cursor is hidden or the mouse captured, the shape back with the cursor */
+static volatile int cursor_wanted;
+static int cursor_shape_set;
+void hos_display_cursor(uint32_t shape) { __atomic_store_n(&cursor_wanted, (int)shape, __ATOMIC_RELEASE); }
 static void cursor_apply(void) {
     const int hide = !menu_open && hos_posix_window[0] && !gm_cursor_shown();
-    if (hide == cursor_hidden) return;
-    cursor_hidden = hide;
-    hos_sdl_cursor(!hide);
+    if (hide != cursor_hidden) cursor_hidden = hide, hos_sdl_cursor(!hide);
+    const int shape = hide || mouse_captured ? 0 : __atomic_load_n(&cursor_wanted, __ATOMIC_ACQUIRE);
+    if (shape != cursor_shape_set) cursor_shape_set = shape, hos_sdl_cursor_shape(shape);
 }
 
 /* ---- keys: SDL's scancodes (USB HID usages) as Windows' virtual keys ---- */

@@ -2034,6 +2034,66 @@ impl Core {
         self.caret_on_at(self.caret_t)
     }
 
+    /// The system cursor's shape for the pointer at `p` (`input::cursor`): what a press there would do, as
+    /// [`Self::left_press`] decides it; a node's own `cursor` over its kind's. The arrow in the keys' and the
+    /// controller's mode and with the pointer away.
+    fn cursor_at(&self, input: &Input) -> u32 {
+        use crate::input::cursor as c;
+        if self.ring || !input.has(flag::POINTER_IN) {
+            return c::DEFAULT;
+        }
+        let own = |k: Key| self.hit(k).and_then(|h| h.props.cursor);
+        match self.widgets.drag {
+            Some(Drag::Move(..)) => return c::MOVE,
+            Some(Drag::Resize(..)) => return c::NWSE_RESIZE,
+            Some(Drag::Slider(k) | Drag::Compare(k)) => return own(k).unwrap_or(c::EW_RESIZE),
+            Some(Drag::Scroll(..) | Drag::PopupBar(..)) => return c::DEFAULT,
+            None => {}
+        }
+        let p = input.pointer;
+        if self.popup_at().is_some_and(|(r, _)| inside(r, p)) {
+            return c::POINTER; // (an open dropdown's options)
+        }
+        let Some(w) = self.window_at(p) else { return c::DEFAULT };
+        if !self.hosted.is_some_and(|h| h.0 == w) {
+            let s = self.scale_of(w);
+            let frame = self.window_frame(w).unwrap_or_default();
+            let node = self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1));
+            if inside([frame[2] - TITLE_BAR * s, frame[1], frame[2], frame[1] + TITLE_BAR * s], p) {
+                return c::POINTER; // (its close box)
+            }
+            if inside([frame[0], frame[1], frame[2], frame[1] + TITLE_BAR * s], p) {
+                return c::DEFAULT;
+            }
+            if node.is_some_and(|n| n.props.resizable)
+                && inside([frame[2] - 28.0 * s, frame[3] - 28.0 * s, frame[2], frame[3]], p)
+            {
+                return c::NWSE_RESIZE;
+            }
+        }
+        if self.scrollbar_at(w, p).is_some() {
+            return c::DEFAULT;
+        }
+        let pressed = |h: &Hit| h.kind.focusable() || matches!(h.kind, Kind::Canvas | Kind::List);
+        if let Some(h) = self.top_hit(w, p, &|h| pressed(h) || h.props.cursor.is_some()) {
+            if let Some(own) = h.props.cursor {
+                return own;
+            }
+            return match h.kind {
+                _ if h.props.disabled => c::DEFAULT,
+                Kind::TextInput => c::TEXT,
+                Kind::Compare => c::EW_RESIZE,
+                Kind::Canvas | Kind::Scroll => c::DEFAULT,
+                _ => c::POINTER,
+            };
+        }
+        // (a row's name: a click there presses a checkbox beside it, as its label)
+        match self.labelled_at(w, p).and_then(|k| self.hit(k)) {
+            Some(h) if h.kind == Kind::Pressable => h.props.cursor.unwrap_or(c::POINTER),
+            _ => c::DEFAULT,
+        }
+    }
+
     fn finish_output(&mut self, input: &Input) {
         let mut f = 0;
         let over = self.window_at(input.pointer).is_some();
@@ -2087,6 +2147,7 @@ impl Core {
         self.out = Output {
             flags: f,
             ime_rect: ime,
+            cursor: self.cursor_at(input),
             copy,
             label: helped.as_ref().and_then(|p| p.label.clone()),
             help: helped.as_ref().and_then(|p| p.help.clone()),

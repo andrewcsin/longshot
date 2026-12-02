@@ -107,6 +107,7 @@ int64_t hos_now_ns(void) { return clock_ns; }
 void hos_oot_menu_focus(Ctx *c, uint64_t screen, uint64_t pane, uint64_t lr);
 void hos_oot_menu_tick(Ctx *c, uint64_t screen);
 int hos_oot_menu_sprint_active(void);
+void game_menu_input(uint64_t buttons);
 
 /* the window: 3840 x 2160, so a pixel is a unit of the layout's (x right of the centre, y up) */
 static int ptr_x = 1920, ptr_y = 1080, wheel_next;
@@ -412,20 +413,36 @@ int main(void) {
     frame(key_items, 950, 1000);
     CHECK(taps[0] == 0);
 
-    /* The panel's wheel: Key Items has nothing else on it, so anywhere it turns the pages, a notch each (down R, up L);
-       over the tab bar so does every page (the Map's zoom and floors, Threads of Time's list are elsewhere) */
+    /* The panel's wheel: separate events wait for the preceding page to settle, and at most two
+       turns (including the one in progress) are outstanding. */
     reset();
     wheel_next = -1;
     frame(key_items, 0, 0);
-    CHECK(!strcmp(taps, "0.00:R/75;"));   /* Key Items, the wheel down: the next page */
+    CHECK(!strcmp(taps, "0.00:R/75;"));
+    wheel_next = -1;
+    frame(key_items, 0, 0);
+    wheel_next = -1;
+    frame(key_items, 0, 0);
+    CHECK(!strcmp(taps, "0.00:R/75;"));   /* successive frames: one waiting, the third dropped */
+    clock_ns += 200000000LL;
+    frame(key_items, 0, 0);
+    CHECK(!strcmp(taps, "0.00:R/75;"));
+    clock_ns += 100000000LL;
+    frame(key_items, 0, 0);
+    CHECK(!strcmp(taps, "0.00:R/75;0.00:R/75;"));
+    clock_ns += 300000000LL;
     reset();
     wheel_next = 1;
     frame(key_items, -800, -500);
     CHECK(!strcmp(taps, "0.00:L/75;"));   /* up: the page before */
+    clock_ns += 300000000LL;
     reset();
     wheel_next = -5;
     frame(key_items, 0, 0);
-    CHECK(!strcmp(taps, "0.00:R/75,0.30:R/75;"));   /* a spin: no more than the panel's other two pages */
+    CHECK(!strcmp(taps, "0.00:R/75;"));   /* a spin: one now, one waiting */
+    clock_ns += 300000000LL;
+    frame(key_items, 0, 0);
+    CHECK(!strcmp(taps, "0.00:R/75;0.00:R/75;"));
     clock_ns += 300000000LL;   /* (Key Items stopped: the Map page, the panel's frame alone) */
     const uint64_t panel = screen_new(0x84c08aa0ULL);
     frame(panel, 0, 0);
@@ -447,6 +464,35 @@ int main(void) {
     wheel_next = 1;
     frame(threads, 300, 1000);
     CHECK(!strcmp(taps, "0.00:L/75;") && sticks == 0);   /* Threads of Time, over the tab bar: the page before */
+
+    /* Closing before the second turn discards it, including if the panel is opened again. */
+    clock_ns += 300000000LL;
+    reset();
+    wheel_next = -2;
+    frame(threads, 300, 1000);
+    CHECK(!strcmp(taps, "0.00:R/75;"));
+    clock_ns += 150000000LL;
+    const uint64_t close_hud = screen_new(0x84c08300ULL);
+    frame(close_hud, 0, 0);
+    clock_ns += 200000000LL;
+    frame(close_hud, 0, 0);
+    frame(threads, 300, 1000);
+    CHECK(!strcmp(taps, "0.00:R/75;"));
+
+    /* Back closes and Minus reopens within the ownership window: the old screen is still front. */
+    clock_ns += 300000000LL;
+    reset();
+    wheel_next = -2;
+    frame(threads, 300, 1000);
+    game_menu_input(1ULL << 1);   /* B */
+    frame(close_hud, 0, 0);
+    game_menu_input(0);
+    game_menu_input(1ULL << 11);   /* Minus */
+    frame(threads, 300, 1000);
+    game_menu_input(0);
+    clock_ns += 300000000LL;
+    frame(threads, 300, 1000);
+    CHECK(!strcmp(taps, "0.00:R/75;"));
 
     /* Back in play (R let go): only the HUD's screen runs, no menu's. The window is told the menus have closed once
        50 ms of frames have had none: the camera gets its mouse back then, not 300 ms on */

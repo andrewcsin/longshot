@@ -90,6 +90,13 @@ std::mutex state_mu;
 std::string state_hosted, state_focus;
 bool state_window = false;
 std::string debug_mod;
+/// The debug page is hosted in play this tick (ui_tick: the menu closed, a mod's debug page asked for): the one case a
+/// hosted root is drawn with the menu closed (ui_draw)
+std::atomic<bool> debug_hosted{false};
+/// Presents in a row whose frame had a hosted root while the menu was closed and no debug page asked (dropped,
+/// ui_draw), and whether that was logged this run
+uint32_t stray_hosted = 0;
+bool stray_logged = false;
 
 // ---- the textures: a page's or an image's, by its id ----
 
@@ -583,19 +590,23 @@ void ui_tick() {
         default: return 0u;
         }
     };
+    // (whether the menu is open, read once: it may close on another thread meanwhile, and a tick that saw it open and then
+    //  closed asked for its page and cleared the ask it points into, or told UI the menu was open with no page hosted)
+    const bool menu_open = menu_is_open();
     // (the menu open over a page of the UI's it hosts: the menu's input is the page's)
     // (or, the menu closed, the debug page open in play: in the middle of the picture, its input the page's)
     std::string debug_now;
-    if (!menu_is_open()) {
+    if (!menu_open) {
         std::lock_guard lk(debug_mu);
         debug_now = debug_mod;
     }
     const uint32_t tw = dev.offscreen ? shot_size[0] : dev.swap_extent.width, th = dev.offscreen ? shot_size[1] : dev.swap_extent.height;
     // (the menu open and its draw not asked yet: its page asked for here, at the rects the draw asks, so it is laid out from
     // this tick; headless the menu is drawn only into a shot, and a page asked by the draw alone came after the first one)
-    if (menu_is_open() && host_ask.mod.empty()) menu_host_ask();
-    const bool asked_host = (menu_is_open() && host_ask.surface && !host_ask.mod.empty()) || !debug_now.empty();
+    if (menu_open && host_ask.mod.empty()) menu_host_ask();
+    const bool asked_host = (menu_open && host_ask.surface && !host_ask.mod.empty()) || !debug_now.empty();
     const bool hosting = asked_host && ui_hosted();
+    debug_hosted.store(asked_host && !debug_now.empty(), std::memory_order_relaxed);
     if (asked_host && !debug_now.empty()) {
         const float w = (float)tw, h = (float)th;   // (headless: the shots' size, as the rest of the frame)
         const float debug_rect[4] = {w * 0.15f, h * 0.1f, w * 0.85f, h * 0.9f};
@@ -609,15 +620,15 @@ void ui_tick() {
         in.host_surface = host_ask.surface;
         menu_unit_now(th, &in.menu_unit, &in.menu_safe);   // (the game side draws the menu's frame at the menu's unit)
     }
-    if (!menu_is_open()) host_ask = HostAsk{};   // (asked again at the menu's next open: menu_host_ask, then its draws)
+    if (!menu_open) host_ask = HostAsk{};   // (asked again at the menu's next open: menu_host_ask, then its draws)
     if (dev.offscreen) {
         // (headless: no window, no input; the UI laid out at the shots' size, drawn into each by menu_record_image)
-        if (menu_is_open()) in.flags = MKW_UI_IN_MENU_OPEN | (hosting ? MKW_UI_IN_HOSTED : 0u);
+        if (menu_open) in.flags = MKW_UI_IN_MENU_OPEN | (hosting ? MKW_UI_IN_HOSTED : 0u);
         if (hosting) in.nav = host_nav.exchange(0);   // (the menu's script's)
         if (hosting && host->take_key_press) take_keys(in, keys, hosting);   // (and the control bridge's menu_key presses)
         else if (const uint32_t lost = host_nav.exchange(0))
             logf("vk: UI: the menu script's keys 0x%x not handed over: no hosted page (asked %d)", lost, asked_host ? 1 : 0);
-    } else if (menu_is_open() && !hosting) {   // (the menu has every input: the UI hears that alone, and gives up its field's keyboard)
+    } else if (menu_open && !hosting) {   // (the menu has every input: the UI hears that alone, and gives up its field's keyboard)
         in.flags = MKW_UI_IN_MENU_OPEN;
         compact_key = {};
         if (text_on && host->take_text) {
@@ -633,7 +644,7 @@ void ui_tick() {
             // (the menu's page is laid out in the menu's column and drawn moved over with it, draw_menu: the cursor goes
             // back by the same offset, or a click on a window wider than 16:9 lands right of the cursor; the rest of UI is
             // drawn where it is laid out)
-            if (hosting && menu_is_open())
+            if (hosting && menu_open)
                 menu_hit::to_column(ptr.x, ptr.y, ptr.width, ptr.height, (int)dev.swap_extent.width, (int)dev.swap_extent.height, &mx, &my);
             else
                 menu_hit::to_image(ptr.x, ptr.y, ptr.width, ptr.height, (int)dev.swap_extent.width, (int)dev.swap_extent.height, &mx, &my);
@@ -674,7 +685,7 @@ void ui_tick() {
             if (press >> back & 1) in.nav |= MKW_UI_NAV_BACK;
             if (press >> HOS_PAD_LSHOULDER & 1) in.nav |= MKW_UI_NAV_TAB_PREV;
             if (press >> HOS_PAD_RSHOULDER & 1) in.nav |= MKW_UI_NAV_TAB_NEXT;
-            if (hosting && menu_is_open()) {   // (the button its Y is printed on)
+            if (hosting && menu_open) {   // (the button its Y is printed on)
                 const bool nintendo = host->prompt_face && host->prompt_face() == HOS_PROMPT_SWITCH;
                 if (press >> menu_keys::compact(nintendo, confirm, back) & 1) in.nav |= MKW_UI_NAV_COMPACT;
             }
@@ -706,7 +717,7 @@ void ui_tick() {
         const auto down = [&](int vk) { return front && (GetAsyncKeyState(vk) & 0x8000) != 0; };
         bool other = !keys.empty() || !typed.empty();
         for (const int vk : {VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU}) other |= vk != compact_vk && down(vk);
-        const bool can = front && hosting && menu_is_open() && !(last & MKW_UI_OUT_TEXT) &&
+        const bool can = front && hosting && menu_open && !(last & MKW_UI_OUT_TEXT) &&
                          (host->version < 81 || !host->keyboard_counts || host->keyboard_counts(compact_vk));
         if (compact_key.tick(down(compact_vk), can, other)) in.nav |= MKW_UI_NAV_COMPACT;
         if (text_on && !(ours && (last & MKW_UI_OUT_TEXT)) && host->take_text) {   // (the field ended: no input method open)
@@ -973,13 +984,26 @@ void ui_draw(paint::List* dl) {
     if (world || !occlusion.empty()) occlusion_tick(f, scene);
     float pic[4];
     picture_rect((float)f->width, (float)f->height, host->aspect_ratio ? host->aspect_ratio() : 0.0f, pic);
-    // (the menu open on a picture narrower than the window: its left bar filled with the settings column's own colour,
-    //  opaque, so the column (its surface 80% opaque, the game through it) shows no black strip over the bar; the
-    //  menu's theme's surface: style.rs's Modern dark, Classic and Modern blue)
-    if (menu_is_open() && pic[0] > 0) {
-        const int th = settings_now().menu_theme;
-        const paint::Col under = th == 1 ? paint::rgba(36, 28, 19) : th == 2 ? paint::rgba(21, 23, 30) : paint::rgba(33, 23, 16);
-        dl->AddRectFilled(paint::Vec2(0, 0), paint::Vec2(pic[0], (float)f->height), under, 0.0f);
+    // (nothing of its own: the frame's lists alone, so the menu paints nothing outside its cards and banner, whatever
+    //  the bars round a picture not of the window's shape)
+    // (a hosted root, or one the host draws over it, with the menu closed: drawn only for the debug page in play; the
+    //  menu's page, its tabs and its prompts never, so a frame of the menu's left from before its close (a frame the
+    //  UI made from an older input) cannot leave the page drawn over the game. Dropped for more than two presents in a
+    //  row: said once, with what names its path)
+    const bool closed = !menu_is_open(), debug = debug_hosted.load(std::memory_order_relaxed);
+    bool stray = false;
+    for (uint32_t i = 0; closed && !debug && f->roots && i < f->nroots; i++)
+        stray |= f->roots[i].kind == MKW_UI_ROOT_HOSTED || f->roots[i].kind == MKW_UI_ROOT_OVER_HOSTED;
+    stray_hosted = stray ? stray_hosted + 1 : 0;
+    if (stray_hosted > 2 && !stray_logged) {
+        stray_logged = true;
+        uint64_t key = 0;
+        for (uint32_t i = 0; f->roots && i < f->nroots; i++)
+            if (f->roots[i].kind == MKW_UI_ROOT_HOSTED) key = f->roots[i].key;
+        logf("vk: UI: a hosted root (mod serial %u, node %u) in %u frames in a row with the menu closed, not drawn: frame "
+             "%llu (same %d, taken %llu), ask '%s' surface %u, debug page %d, menu open %d",
+             (unsigned)(key >> 32), (unsigned)key, stray_hosted, (unsigned long long)f->serial, f->same ? 1 : 0,
+             (unsigned long long)serial_taken, host_ask.mod.c_str(), host_ask.surface, debug ? 1 : 0, closed ? 0 : 1);
     }
     if (!f->nroots || !f->roots) {
         draw_batches(dl, f, 0, f->nbatches);
@@ -988,7 +1012,7 @@ void ui_draw(paint::List* dl) {
             const MkwUiRoot& g = f->roots[i];
             // (the host draws them, ui_draw_hosted; but the debug page in play, the menu closed, is drawn here)
             if (g.kind == MKW_UI_ROOT_HOSTED_BAR
-                || ((g.kind == MKW_UI_ROOT_HOSTED || g.kind == MKW_UI_ROOT_OVER_HOSTED) && menu_is_open()))
+                || ((g.kind == MKW_UI_ROOT_HOSTED || g.kind == MKW_UI_ROOT_OVER_HOSTED) && (!closed || !debug)))
                 continue;
             if (g.kind != MKW_UI_ROOT_WORLD) {
                 draw_batches(dl, f, g.first, g.count);

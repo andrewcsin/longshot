@@ -72,6 +72,18 @@ def check_wiring(c):
     draw = block(ui, "void ui_draw(paint::List* dl) {")
     c.true("vk_ui.cpp: a frame with the same lists takes no texture change again",
            "if (!f->same || f->serial != serial_taken)" in draw)
+    c.true("vk_ui.cpp: with the menu closed, ui_draw draws a hosted root (and what goes over it) only for the debug page "
+           "in play, and says once when it drops one for more than two presents",
+           "&& (!closed || !debug)))" in draw and "debug_hosted.load(" in draw and "stray_hosted > 2 && !stray_logged" in draw,
+           draw[:600])
+    tick = block(ui, "void ui_tick() {")
+    c.true("vk_ui.cpp: ui_tick says whether this tick hosts the debug page in play (ui_draw's one hosted root with the "
+           "menu closed)", "debug_hosted.store(asked_host && !debug_now.empty()" in tick)
+    c.true("vk_ui.cpp: ui_tick reads whether the menu is open once (a close on another thread mid-tick left its page "
+           "asked for with the ask cleared under it)", tick.count("menu_is_open()") == 1, tick[:300])
+    c.true("vk_ui.cpp: ui_draw paints nothing of its own (no fill of a bar beside a picture not the window's shape: "
+           "nothing outside the menu's cards and banner)",
+           "AddRect" not in draw and "PathFill" not in draw, draw[:400])
     c.true("vk_ui.cpp: no pipeline of its own (the painter's lists, vk_paint.cpp)",
            "vkCmd" not in ui and "VkPipeline" not in ui)
     menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")

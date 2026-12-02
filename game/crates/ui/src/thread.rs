@@ -70,16 +70,18 @@ impl UiThread {
     /// renderer says it took it (`input.taken`, the frame's serial): the held frame keeps it, and a newer frame that
     /// replaces it carries it forward. A new frame's serial is always above the last one's, so `taken` names one frame.
     pub fn present(&mut self, input: Input, width: u32, height: u32) -> (Option<&Frame>, Output) {
+        self.present_with(Vec::new(), input, width, height)
+    }
+
+    /// [`Self::present`], with this present's own messages (the engine's screens made from its input: the menu's
+    /// frame) handed over with its input at once, so the thread never applies them with an older present's input (the
+    /// menu's frame gone while its page is still hosted: the page drawn alone, without its card and banner).
+    pub fn present_with(&mut self, msgs: Vec<Msg>, input: Input, width: u32, height: u32) -> (Option<&Frame>, Output) {
         let taken = input.taken;
         let (mx, cv) = &*self.shared;
         let (fresh, out) = {
             let mut g = lock(mx);
-            // (a present the UI's thread has not taken yet: its presses and moves kept in this one, not dropped)
-            let mut input = input;
-            if let Some((earlier, _, _)) = g.input.take() {
-                input.absorb(earlier);
-            }
-            g.input = Some((input, width, height));
+            hand_in(&mut g, msgs, input, width, height);
             let mut out = g.out.clone();
             out.copy = g.out.copy.take(); // (a copy asked for once)
             (g.done.take(), out)
@@ -110,6 +112,22 @@ impl Drop for UiThread {
     }
 }
 
+/// A present's messages and input given to the thread, under one lock: a present the thread has not taken yet keeps
+/// its presses and moves in this one, not dropped.
+fn hand_in(g: &mut Shared, msgs: Vec<Msg>, input: Input, width: u32, height: u32) {
+    g.msgs.extend(msgs);
+    let mut input = input;
+    if let Some((earlier, _, _)) = g.input.take() {
+        input.absorb(earlier);
+    }
+    g.input = Some((input, width, height));
+}
+
+/// What the thread ticks next: the messages so far and the newest input, taken together.
+fn take_work(g: &mut Shared) -> (Vec<Msg>, Option<(Input, u32, u32)>) {
+    (std::mem::take(&mut g.msgs), g.input.take())
+}
+
 fn run(shared: &Arc<(Mutex<Shared>, Condvar)>) {
     let mut core = Core::new();
     let (mx, cv) = &**shared;
@@ -122,7 +140,7 @@ fn run(shared: &Arc<(Mutex<Shared>, Condvar)>) {
             if g.stop {
                 return;
             }
-            (std::mem::take(&mut g.msgs), g.input.take())
+            take_work(&mut g)
         };
         for m in msgs {
             core.apply(m);
@@ -246,7 +264,7 @@ fn merge(old: Frame, mut new: Frame, whole: &dyn Fn(u32) -> Option<Vec<u8>>) -> 
 mod tests {
     use std::sync::Arc;
 
-    use super::hand_over;
+    use super::{Shared, hand_in, hand_over, take_work};
     use crate::draw::{Frame, ImageInfo, PageInfo};
 
     fn page(id: u32, fresh: bool, dirty: [u32; 4], fill: u8) -> PageInfo {
@@ -345,5 +363,27 @@ mod tests {
         assert_eq!(later.pressed, 1);
         assert_eq!((later.keys.as_slice(), later.text.as_str()), (&[1u16, 2][..], "ab"), "in their order");
         assert_eq!((later.wheel, later.dt, later.pointer), ([0.0, 1.0], 0.75, [5.0, 6.0]), "the pointer the newest");
+    }
+
+    /// The menu closed while the thread is behind: the frame's Gone, sent with the present that closes it, is applied
+    /// with that present's input (no page hosted), never with the earlier one that still hosts the page (which drew the
+    /// page alone, without its card, banner and help).
+    #[test]
+    fn a_presents_messages_go_with_its_own_input() {
+        use crate::core::{Host, Msg};
+        use crate::input::Input;
+        let hosting = Input {
+            host: Some(Host { surface: 1, mod_id: "system/menu".into(), ..Host::default() }),
+            ..Input::default()
+        };
+        let mut g = Shared::default();
+        // (a present still hosting, not taken yet by the thread)
+        hand_in(&mut g, Vec::new(), hosting, 1920, 1080);
+        // (the next closes the menu: its frame gone with it)
+        hand_in(&mut g, vec![Msg::Gone(7)], Input::default(), 1920, 1080);
+        let (msgs, input) = take_work(&mut g);
+        assert!(matches!(msgs[..], [Msg::Gone(7)]));
+        assert!(input.is_some_and(|i| i.0.host.is_none()), "the Gone with the input that hosts no page");
+        assert!(take_work(&mut g).1.is_none() && g.msgs.is_empty(), "taken together, once");
     }
 }

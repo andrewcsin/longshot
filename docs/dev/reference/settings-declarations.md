@@ -200,7 +200,7 @@ the renderer gives, in design px (virtual px of a 1080-line screen at the Medium
 - **The help card**: the same look, right beside the card (16 design px), its bottom level with the card's, up to 720
   wide, as tall as its text up to 40% of the screen.
 - **Compact** (Right Shift or Right Ctrl by the Compact menu key row, a pad's Y: `MKW_UI_NAV_COMPACT`; the key as it is let go, nothing else pressed meanwhile: `menu_keys::HeldAlone`): the card a
-  quarter of the window wide and half of it high, at the bottom left over the controller bar's room (shown or not), `$cardCompact` (70%), the help card at its right; the page, the banner, its tabs and the help card
+  quarter of the window wide and half of it high, at the bottom left, its bottom margin the left one's; while the controller bar shows, the bar pushes it (and the help card, their bottoms level) up above it, eased as the bar slides (`Host::lift`), `$cardCompact` (70%), the help card at its right; the page, the banner, its tabs and the help card
   at 0.625 (`COMPACT_DENSITY`, `Host::density`), their text no smaller than 11 px. It is the Compact menu row's setting
   (`compact_menu`): UI counts the key's asks (`Output::compacts`), the present flips the setting once for each. It ignores the key while a text field is typed into or a Keybind listens, and
   eases the change in 0.18 s: the page is laid out once at its new density and its picture scaled from the old. The banner

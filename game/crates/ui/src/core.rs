@@ -142,8 +142,12 @@ pub struct Host {
     /// starting.", `engine:menu-starting`): decided with the page, so it is never drawn over one.
     pub unhosted: Option<String>,
     /// The height of the host's hint bar along the page's bottom while it shows (pixels; the keys' and the pad's mode):
-    /// the page's room ends at its top, eased with its slide, so no row is under it.
+    /// the page's room ends at its top, eased with its slide, so no row is under it (or, [`Host::lift`], the page
+    /// moves up by it).
     pub hint_bar: f32,
+    /// The hint bar pushes the page up instead of ending it (the Insert menu's compact: its card, the page's height
+    /// fixed, moves up above the bar while the bar shows, eased with the bar's slide).
+    pub lift: bool,
     /// The banner's action's place, pixels (left, top, right, bottom): a `banner` Choice of the hosted page is drawn
     /// and clicked there (the Insert menu's power menu).
     pub action: Option<[f32; 4]>,
@@ -1375,9 +1379,11 @@ impl Core {
             };
             let (s, r) = h.fallback.as_deref().and_then(root_of).or_else(|| root_of(&h.mod_id))?;
             let v = |i: usize| h.rect[i] / self.scale.max(1e-3);
-            // (its bottom at the hint bar's top while the bar shows: the rows scroll above it, never under it)
-            let bottom = v(3) - self.bar_in / self.scale.max(1e-3);
-            Some(((s, r), [v(0), v(1), (v(2) - v(0)).max(0.0), (bottom - v(1)).max(0.0)]))
+            // (its bottom at the hint bar's top while the bar shows: the rows scroll above it, never under it; or the
+            //  whole page moved up by it, its card with it)
+            let bar = self.bar_in / self.scale.max(1e-3);
+            let (top, bottom) = if h.lift { (v(1) - bar, v(3) - bar) } else { (v(1), v(3) - bar) };
+            Some(((s, r), [v(0), top, (v(2) - v(0)).max(0.0), (bottom - top).max(0.0)]))
         });
         let hosted = self.hosted.map(|h| h.0);
         self.host_density(input, was_hosted);

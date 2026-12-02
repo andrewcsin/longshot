@@ -378,6 +378,7 @@ fn the_hosted_page_takes_the_menus_input_and_says_back_it_did_not_take() {
         fallback: None,
         unhosted: None,
         hint_bar: 0.0,
+        lift: false,
         action: None,
         density: 1.0,
     });
@@ -408,6 +409,7 @@ fn the_hosted_pages_top_tabs_are_drawn_in_its_hosts_banner_and_clicked_there() {
             fallback: None,
             unhosted: None,
             hint_bar: 0.0,
+            lift: false,
             action: None,
             density: 1.0,
         })
@@ -453,6 +455,7 @@ fn the_hosted_pages_banner_tabs_move_by_the_tab_keys() {
         fallback: None,
         unhosted: None,
         hint_bar: 0.0,
+        lift: false,
         action: None,
         density: 1.0,
     });
@@ -616,6 +619,7 @@ fn the_hint_bar_shrinks_the_hosted_pages_room_and_the_focus_stays_clear_of_it() 
         fallback: None,
         unhosted: None,
         hint_bar: bar,
+        lift: false,
         action: None,
         density: 1.0,
     });
@@ -664,6 +668,67 @@ fn the_hint_bar_shrinks_the_hosted_pages_room_and_the_focus_stays_clear_of_it() 
     assert!((u.core.layout_of(1, 2).unwrap()[3] - 600.0).abs() < 0.5, "the room back");
     let r = u.core.hit((1, 21)).unwrap().rect;
     assert!(r[1] >= 100.0 - 0.5 && r[3] <= 700.0 + 0.5, "the focused row in view: {r:?}");
+}
+
+/// Compact (`Host::lift`): the hint bar pushes the whole page up as it slides in, eased with it, its room kept; the
+/// pointer's mode brings it back down.
+#[test]
+fn the_hint_bar_pushes_a_lifted_page_up_and_keeps_its_room() {
+    let mut u = Ui::new();
+    let mut b = vec![
+        json!(["style", 1, {"flexDirection": "column", "size": {"width": "100%", "height": "100%"}}]),
+        json!(["style", 2, {"flexGrow": 1, "minSize": {"height": 0}}]),
+        json!(["style", 3, {"size": {"height": 60}, "flexShrink": 0}]),
+        json!(["create", 1, "Box", {"style": 1}]),
+        json!(["create", 2, "Scroll", {"style": 2}]),
+        json!(["insert", 1, 2, 0]),
+    ];
+    for i in 0..20 {
+        b.push(json!(["create", 10 + i, "Pressable", {"onPress": true, "style": 3}]));
+        b.push(json!(["insert", 2, 10 + i, 0]));
+    }
+    b.push(json!(["mount", 1, "settings", null]));
+    u.commit(Value::Array(b));
+    let bar = 80.0;
+    let host = Some(Host {
+        rect: [100.0, 100.0, 900.0, 700.0],
+        mod_id: "test".into(),
+        surface: 1,
+        hint_bar: bar,
+        lift: true,
+        density: 1.0,
+        ..Host::default()
+    });
+    let menu = |dt, pointer: [f32; 2]| Input {
+        flags: flag::MENU_OPEN | flag::HOSTED,
+        host: host.clone(),
+        dt,
+        pointer,
+        ..Input::default()
+    };
+    for _ in 0..4 {
+        u.tick(&menu(0.0, [0.0; 2]));
+    }
+    u.core.set_focus(None);
+    for _ in 0..10 {
+        u.tick(&menu(0.05, [0.0; 2]));
+    }
+    let top = |u: &mut Ui| u.core.hit((1, 10)).unwrap().rect[1];
+    assert!((top(&mut u) - 100.0).abs() < 0.5, "no bar: at its rect");
+    u.core.set_focus(Some((1, 10)));
+    u.tick(&menu(0.05, [0.0; 2]));
+    let mid = top(&mut u);
+    assert!(mid < 100.0 && mid > 100.0 - bar, "easing up: {mid}");
+    for _ in 0..20 {
+        u.tick(&menu(0.05, [0.0; 2]));
+    }
+    assert!((top(&mut u) - (100.0 - bar)).abs() < 0.5, "pushed up by the bar");
+    assert!((u.core.layout_of(1, 2).unwrap()[3] - 600.0).abs() < 0.5, "its room kept");
+    for _ in 0..20 {
+        u.tick(&menu(0.05, [400.0, 400.0]));
+        u.tick(&menu(0.05, [420.0, 420.0]));
+    }
+    assert!((top(&mut u) - 100.0).abs() < 0.5, "back down");
 }
 
 /// A Scroll's scrollbar (the pointer's mode): its thumb dragged 1:1, held off the track, at its ends at most.
@@ -807,6 +872,7 @@ fn the_fallback_page_is_hosted_in_the_mods_place_while_it_has_one() {
         fallback: Some("engine:fb".into()),
         unhosted: None,
         hint_bar: 0.0,
+        lift: false,
         action: None,
         density: 1.0,
     });
@@ -836,6 +902,7 @@ fn an_unhosted_screen_shows_only_in_a_tick_that_hosts_no_page() {
         fallback: None,
         unhosted: Some("engine:line".into()),
         hint_bar: 0.0,
+        lift: false,
         action: None,
         density: 1.0,
     });
@@ -1400,6 +1467,7 @@ fn a_click_at_the_hosted_pages_top_is_its_rows_and_opens_its_dropdown() {
         fallback: None,
         unhosted: None,
         hint_bar: 0.0,
+        lift: false,
         action: None,
         density: 1.0,
     });
@@ -1635,6 +1703,7 @@ fn menu_of(compact: bool) -> Host {
         bar: Some(m.tabs()),
         action: Some(m.action()),
         hint_bar: m.hint_bar(),
+        lift: compact,
         density: m.density(),
         ..Host::default()
     }

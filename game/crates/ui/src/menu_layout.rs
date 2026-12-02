@@ -75,21 +75,22 @@ impl Screen {
     }
 
     /// The card the page is in, `[left, top, width, height]`: under the banner at the left, to the controller bar or
-    /// the screen's bottom; compact: half the screen high, at the bottom left, over the controller bar's room whether
-    /// it shows or not (the card stays where it is as the bar comes and goes).
+    /// the screen's bottom; compact: half the screen high, at the bottom left, its bottom margin the left one's, pushed
+    /// up above the controller bar while the bar shows (the frame eases it there and back).
     #[must_use]
     pub fn card(&self) -> [f32; 4] {
         let w = self.card_w();
         if self.compact {
             let tall = (self.h * 0.5).floor();
-            return [self.edge(), self.h - bar_h(self.unit) - self.edge() - tall, w, tall];
+            return [self.edge(), self.h - self.bar_now() - self.edge() - tall, w, tall];
         }
         let top = self.banner_h() + (24.0 * dp(self.unit)).floor();
         [self.edge(), top, w, (self.h - self.bar_now() - self.edge() - top).max(0.0)]
     }
 
-    /// The hosted page's rect in the card (left, top, right, bottom), the controller bar not shown (the UI ends the
-    /// page at the bar's top itself: `Host::hint_bar`).
+    /// The hosted page's rect in the card (left, top, right, bottom), the controller bar not shown (the UI makes room
+    /// for the bar itself, eased with its slide: `Host::hint_bar`; compact, by moving the page up with its card,
+    /// `Host::lift`).
     #[must_use]
     pub fn page(&self) -> [f32; 4] {
         let [x, y, w, h] = Screen { bar: false, ..*self }.card();
@@ -122,11 +123,11 @@ impl Screen {
         [0.0, self.h - self.bar_now(), self.w, self.bar_now()]
     }
 
-    /// The page's hint bar's height as it takes room from the page (`Host::hint_bar`): none in compact, whose card ends
-    /// above it.
+    /// The page's hint bar's height as it takes room from the page (`Host::hint_bar`): the full size's page ends at its
+    /// top; compact's moves up by it, with its card (`Host::lift`).
     #[must_use]
     pub fn hint_bar(&self) -> f32 {
-        if self.compact { 0.0 } else { bar_h(self.unit) }
+        bar_h(self.unit)
     }
 
     /// The banner's room for the page's top Tabs' titles and their keys' caps (left, top, right, bottom): its middle
@@ -187,8 +188,10 @@ mod tests {
             assert!(cy + ch < by && hy + hh < by, "the controller bar over neither: {at}");
             let p = m.page();
             assert!(p[0] > cx && p[2] < cx + cw && p[1] >= cy, "the page inside the card: {at}");
+            // (compact: the page moved up with its card by the bar; the full size's ends at the bar's top)
+            let lift = if m.bar && m.compact { m.hint_bar() } else { 0.0 };
             let bottom = p[3] - if m.bar { m.hint_bar() } else { 0.0 };
-            assert!(bottom <= cy + ch, "the page above the card's bottom: {at}");
+            assert!(p[1] - lift >= cy && bottom <= cy + ch, "the page inside the card: {at}");
             let t = m.action();
             assert!(t[3] <= m.banner_h() && t[2] <= m.w, "{at}");
         }
@@ -201,8 +204,11 @@ mod tests {
             assert!((w - m.w * 0.25).abs() < 1.0 && (h - m.h * 0.5).abs() < 1.0, "{m:?}");
             let [x, y, w2, h2] = m.card();
             assert!((x - m.edge()).abs() < 0.5 && x + w2 < m.w, "at the left, its margin kept: {m:?}");
-            assert!((y + h2 + m.edge() + bar_h(m.unit) - m.h).abs() < 0.5, "over the controller bar's room: {m:?}");
-            assert_eq!(m.card(), Screen { bar: !m.bar, ..m }.card(), "the bar shown or not");
+            let bar = if m.bar { bar_h(m.unit) } else { 0.0 };
+            assert!((y + h2 + m.edge() + bar - m.h).abs() < 0.5, "at the bottom margin, or above the bar: {m:?}");
+            let other = Screen { bar: !m.bar, ..m }.card();
+            assert!(((other[1] - y).abs() - bar_h(m.unit)).abs() < 0.5, "the bar pushes it up: {m:?}");
+            assert!(other[0] == x && other[2] == w2 && other[3] == h2, "only its place moves: {m:?}");
             let full = Screen { compact: false, ..m };
             assert!(m.banner_h() < full.banner_h() && m.help()[2] < full.help()[2] + 0.5, "{m:?}");
         }

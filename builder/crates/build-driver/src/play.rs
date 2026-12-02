@@ -1575,6 +1575,26 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_with_only_a_language_line_still_gets_the_earlier_settings() {
+        // (a build, or the launcher's Game language, writes the profile's settings.ini with game_language= alone before
+        // the game ever starts: the player's earlier settings still come, the chosen language kept after them, as the
+        // game's own copy does it (host/options_path.c hos_options_carry))
+        let d = scratch("play-saves-language");
+        let (old, profile) = (d.join("old"), d.join("profile"));
+        std::fs::create_dir_all(old.join("save/0000")).unwrap();
+        std::fs::write(old.join("save/0000/file"), b"slot").unwrap();
+        std::fs::write(old.join("longshot_options.ini"), b"dlss=1\ngame_language=en-US\n").unwrap();
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(settings(&profile), b"compile_shaders=most\ngame_language=fr-FR\n").unwrap();
+        assert_eq!(carry_saves(&profile, std::slice::from_ref(&old)).unwrap(), Some(old.clone()));
+        assert_eq!(
+            std::fs::read(settings(&profile)).unwrap(),
+            b"dlss=1\ngame_language=en-US\ngame_language=fr-FR\n",
+            "the earlier settings, then the language chosen before the first start"
+        );
+    }
+
+    #[test]
     fn earlier_saves_are_copied_into_an_empty_profile_once_and_kept() {
         let d = scratch("play-saves");
         let (old, appdata, profile) = (d.join("game/user"), d.join("appdata/Longshot"), d.join("profile"));

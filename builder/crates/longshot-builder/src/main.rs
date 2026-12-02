@@ -529,6 +529,8 @@ fn build_cmd(a: &Args, exe: &Path, release: Option<&str>, builder: &str) -> Exit
         after::build_ended(&done, release, builder);
         done
     };
+    // (a player's own OptiScaler aside while the game's setting is off, back when on, as a play does)
+    build_driver::optiscaler::tell(&build_driver::play::own_optiscaler(&version, &dir), &r);
     let done = build_driver::play::ensure_built(&version, &dir, &p, builder, None, &env, &mut checked, &mut build);
     after::wait_sent();
     match done {

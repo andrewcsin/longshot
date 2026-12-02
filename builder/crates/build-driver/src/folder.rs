@@ -891,6 +891,10 @@ pub struct Record {
     /// build not asked for them. A play sets the profile's shortcut keys in OptiScaler's settings on `placed` alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optiscaler: Option<String>,
+    /// The player's own OptiScaler DLLs the builder set aside while the game's setting is off (`winmm.dll`, now
+    /// `winmm.dll.off`: crate::optiscaler::set_aside), put back when it is on. Kept from build to build.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub optiscaler_aside: Vec<String>,
 }
 
 /// The stamp of a game folder's last build for a profile (the record's `stamp`): each part a string compared whole.
@@ -922,6 +926,7 @@ impl Record {
             features: Vec::new(),
             streamline: None,
             optiscaler: None,
+            optiscaler_aside: Vec::new(),
         }
     }
 

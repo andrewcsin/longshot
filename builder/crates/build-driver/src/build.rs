@@ -709,7 +709,9 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     }
     // (OptiScaler's the same: not placed by this build, the builder's go, and with them the settings it put there
     // once, below; the player's own OptiScaler (kept) stays)
-    let optiscaler_was = Record::read(&p.out).ok().and_then(|r| r.optiscaler);
+    let was_record = Record::read(&p.out).ok();
+    let optiscaler_was = was_record.as_ref().and_then(|r| r.optiscaler.clone());
+    let optiscaler_aside = was_record.map(|r| r.optiscaler_aside).unwrap_or_default();
     if !runtimes::streamline_stays(fetched.optiscaler) {
         remove.extend(runtimes::optiscaler_files(&p.out));
     }
@@ -848,6 +850,8 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     record.features = folder::features(&features);
     record.streamline = fetched.streamline.map(str::to_string);
     record.optiscaler = fetched.optiscaler.map(str::to_string);
+    // (the player's own OptiScaler set aside: still theirs to have back, whatever this build did)
+    record.optiscaler_aside = optiscaler_aside;
     record.write(&p.out)?;
     clock.done("finish");
     let total = clock.t0.elapsed().as_secs_f64();

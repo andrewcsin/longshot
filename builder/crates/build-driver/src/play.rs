@@ -992,6 +992,14 @@ pub fn play(
         // (the profile's game folder, as the Mod API's stamp names it now)
         let folder = game_folder(version, mods_stamp(&profile, version).as_deref());
         let force = asked.then_some(RebuildReason::GameRequested);
+        // (a player's own OptiScaler aside while the setting is off, back when on: before the check, so the build
+        // that follows keeps it as theirs)
+        for s in own_optiscaler(version, &profile) {
+            host.log(&match s.code {
+                Some(code) => format!("warning {code}: {}", s.text),
+                None => s.text,
+            });
+        }
         let done = ensure_built(version, &profile, p, builder, force, get, checked, &mut |o, why| host.update(o, why));
         if let Err(text) = done {
             // (an update that failed leaves the folder's game as it was, whole (the swap puts in all or nothing):
@@ -1027,6 +1035,36 @@ pub fn play(
         restarts += 1;
         asked = true;
     }
+}
+
+/// A player's own OptiScaler beside the game of profile `profile` in the version folder at `version` set aside while
+/// the game's setting is off and put back when it is on (crate::optiscaler::set_aside), the names set aside kept in
+/// the game folder's record: before the fast check of each play, Rebuild (`build --profile`) and Restart now, outside
+/// the game's sandbox, so a copy put back is the player's (`kept`) to the build that follows. Windows alone; a folder
+/// not built yet has nothing to set aside. What to say (crate::optiscaler::tell); never an error.
+pub fn own_optiscaler(version: &Path, profile: &Path) -> Vec<crate::optiscaler::Said> {
+    let folder = game_folder(version, mods_stamp(profile, version).as_deref());
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    own_optiscaler_in(&folder, Profile::optiscaler_wanted(profile))
+}
+
+/// [`own_optiscaler`] in game folder `folder`, the setting `on` or off.
+fn own_optiscaler_in(folder: &Path, on: bool) -> Vec<crate::optiscaler::Said> {
+    let Ok(mut rec) = Record::read(folder) else { return Vec::new() };
+    let (aside, mut said) =
+        crate::optiscaler::set_aside(&crate::layout::game_folder(folder), on, &rec.optiscaler_aside);
+    if aside != rec.optiscaler_aside {
+        rec.optiscaler_aside = aside;
+        if let Err(e) = rec.write(folder) {
+            said.push(crate::optiscaler::Said {
+                code: Some("optiscaler_aside_failed"),
+                text: format!("what was set aside could not be recorded in the game folder's record ({e})"),
+            });
+        }
+    }
+    said
 }
 
 /// OptiScaler's shortcut keys settled in game folder `folder`'s OptiScaler settings (crate::optiscaler::apply: a key

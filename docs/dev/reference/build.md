@@ -817,6 +817,16 @@ they are (`kept`), and nothing is downloaded. Files that can't be had leave Opti
 OptiScaler's pin only while the setting is on, so turning it on or off is an update; a build without it takes out what
 the builder put there, and with it `OptiScaler.ini` when the last build had placed OptiScaler.
 
+Off means off for a player's own OptiScaler too. Before the fast check of each play, Rebuild and Restart now, outside
+the game's sandbox (`build_driver::play::own_optiscaler`), a DLL the builder did not put there under a name the game
+loads (`winmm.dll`, `winhttp.dll`, `dbghelp.dll`: longshot.exe imports them) whose version resource's ProductName or
+FileDescription names OptiScaler (as the game's `is_optiscaler` judges) is renamed to `<name>.off`, in one rename,
+while the setting is off; its other files stay (nothing loads them). The record keeps the names
+(`longshot_build.json`'s `optiscaler_aside`), and with the setting on each is renamed back when its name is free, then
+kept as the player's (`kept`): the builder places none of its own over it. A name in the way
+(`optiscaler_aside_taken`) or a rename refused (`optiscaler_aside_failed`, a file in use) leaves both as they are,
+said; never the play. A DLL that is not OptiScaler is never renamed.
+
 ## The compiler memory gate
 
 `build_core::memory::Gate` starts each compiler by the memory there is, not only by `--jobs`:

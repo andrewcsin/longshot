@@ -11,6 +11,9 @@
 //! OptiScaler's menu, F6 turns its frame generation on or off, its frame rate overlay keys none); any other key is the
 //! player's (the game's Controls rows set the menu and frame generation keys) and stays. Every other line is kept as it
 //! is: OptiScaler saves its own settings there.
+//!
+//! A player's own OptiScaler (one they put beside the game by hand) is set aside while the setting is off and put
+//! back when it is on ([`set_aside`]), so Off means off for every copy.
 
 use std::path::Path;
 
@@ -165,9 +168,230 @@ pub fn apply(out: &Path) -> std::result::Result<bool, String> {
     Ok(true)
 }
 
+// ---- a player's own OptiScaler, set aside while the game's setting is off
+
+/// The names a player's own OptiScaler goes beside longshot.exe under that the game loads at its start: the DLLs
+/// longshot.exe imports (build-compile's link: winmm, winhttp, dbghelp).
+pub const PROXY_NAMES: [&str; 3] = ["winmm.dll", "winhttp.dll", "dbghelp.dll"];
+
+/// What a player's own OptiScaler is renamed to while the setting is off: `<name>.off` (`winmm.dll.off`).
+pub const ASIDE: &str = ".off";
+
+/// One thing [`set_aside`] did or could not do, to say: a warning's code (`optiscaler_aside_taken`: a name is in the way;
+/// `optiscaler_aside_failed`: a rename was refused, a file in use) or none for a plain log line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    /// The warning's code, or `None` for a log line.
+    pub code: Option<&'static str>,
+    /// Its words.
+    pub text: String,
+}
+
+impl Said {
+    fn log(text: String) -> Said {
+        Said { code: None, text }
+    }
+}
+
+/// Whether a DLL's bytes say they are OptiScaler: a version resource (`VS_VERSION_INFO`) whose ProductName or
+/// FileDescription names it, any case (as the game's gpu/vk/foreign_dlls.cpp is_optiscaler judges a loaded DLL).
+pub fn says_optiscaler(bytes: &[u8]) -> bool {
+    let utf16 = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
+    let Some(at) = find(bytes, &utf16("VS_VERSION_INFO")) else { return false };
+    // (the strings follow the fixed part within the resource: 64 KB is a version resource's most)
+    let info = &bytes[at..bytes.len().min(at + 0x10000)];
+    for key in ["ProductName", "FileDescription"] {
+        let mut name = utf16(key);
+        name.extend([0, 0]);
+        let Some(k) = find(info, &name) else { continue };
+        // (the value after its key's padding, UTF-16 up to its NUL)
+        let mut i = k + name.len();
+        while i + 1 < info.len() && info[i] == 0 && info[i + 1] == 0 {
+            i += 2;
+        }
+        let units: Vec<u16> = info[i..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .take_while(|&u| u != 0)
+            .take(260)
+            .collect();
+        if String::from_utf16_lossy(&units).to_lowercase().contains("optiscaler") {
+            return true;
+        }
+    }
+    false
+}
+
+/// A player's own OptiScaler in game folder `out` set aside while the game's setting is off (`on` false), put back when
+/// it is on, `aside` the names the builder set aside before (the record's `optiscaler_aside`); the names set aside now
+/// and what to say. Off: each [`PROXY_NAMES`] file there that the builder did not put there (crate::folder::ours) and
+/// that says it is OptiScaler ([`says_optiscaler`]) is renamed to `<name>.off`, in one rename, and nothing else of it
+/// (its settings, fakenvapi: with its DLL aside nothing loads them). On: each one the builder set aside is renamed back
+/// when its name is free (then the build keeps it as the player's: crate::runtimes::fetch_optiscaler's `kept`). A name
+/// in the way, or a rename refused (a file in use), leaves both as they are, said; never more than that.
+pub fn set_aside(out: &Path, on: bool, aside: &[String]) -> (Vec<String>, Vec<Said>) {
+    let mut now: Vec<String> = Vec::new();
+    let mut said = Vec::new();
+    let off_name = |name: &str| format!("{name}{ASIDE}");
+    if on {
+        for name in aside {
+            let (dll, off) = (out.join(name), out.join(off_name(name)));
+            if !off.is_file() {
+                continue; // (gone: the player's to have removed)
+            }
+            if dll.exists() {
+                said.push(Said {
+                    code: Some("optiscaler_aside_taken"),
+                    text: format!(
+                        "your OptiScaler is still set aside as {}: {name} is there already, so both are left as they are",
+                        off_name(name)
+                    ),
+                });
+                now.push(name.clone());
+                continue;
+            }
+            match std::fs::rename(&off, &dll) {
+                Ok(()) => said.push(Said::log(format!("your OptiScaler put back as {name} (OptiScaler is on)"))),
+                Err(e) => {
+                    said.push(Said {
+                        code: Some("optiscaler_aside_failed"),
+                        text: format!("{} could not be put back as {name} ({e}): left as it is", off_name(name)),
+                    });
+                    now.push(name.clone());
+                }
+            }
+        }
+        return (now, said);
+    }
+    // (off: those set aside before stay so, and any other of the player's is set aside now)
+    now.extend(aside.iter().filter(|n| out.join(off_name(n)).is_file()).cloned());
+    for name in PROXY_NAMES {
+        let (dll, off) = (out.join(name), out.join(off_name(name)));
+        if !dll.is_file() || crate::folder::ours(out, &dll) || now.iter().any(|n| n == name) {
+            continue;
+        }
+        if !std::fs::read(&dll).is_ok_and(|b| says_optiscaler(&b)) {
+            continue; // (never a DLL that is not OptiScaler)
+        }
+        if off.exists() {
+            said.push(Said {
+                code: Some("optiscaler_aside_taken"),
+                text: format!(
+                    "your OptiScaler ({name}) stays in the game although OptiScaler is off: {} is there already",
+                    off_name(name)
+                ),
+            });
+            continue;
+        }
+        match std::fs::rename(&dll, &off) {
+            Ok(()) => {
+                said.push(Said::log(format!(
+                    "your OptiScaler set aside as {} while OptiScaler is off (back when it is on)",
+                    off_name(name)
+                )));
+                now.push(name.to_string());
+            }
+            Err(e) => said.push(Said {
+                code: Some("optiscaler_aside_failed"),
+                text: format!("your OptiScaler ({name}) could not be set aside ({e}): it stays in the game"),
+            }),
+        }
+    }
+    (now, said)
+}
+
+/// [`Said`]s said through `r`: each warning with its code, the rest logged.
+pub fn tell(said: &[Said], r: &build_core::report::Reporter) {
+    for s in said {
+        match s.code {
+            Some("optiscaler_aside_taken") => r.warn("optiscaler_aside_taken", s.text.clone()),
+            Some(_) => r.warn("optiscaler_aside_failed", s.text.clone()),
+            None => r.log(s.text.clone()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stand-in DLL whose version resource's `key` is `value`.
+    fn dll(key: &str, value: &str) -> Vec<u8> {
+        let utf16 = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let mut b = b"MZ\x90\0 code and data ".to_vec();
+        b.extend(utf16("VS_VERSION_INFO"));
+        b.extend([0; 6]);
+        b.extend(utf16("StringFileInfo"));
+        b.extend([0; 2]);
+        b.extend(utf16(key));
+        b.extend([0; 4]);
+        b.extend(utf16(value));
+        b.extend([0; 2]);
+        b
+    }
+
+    #[test]
+    fn a_dll_is_optiscaler_by_its_version_strings_alone() {
+        assert!(says_optiscaler(&dll("ProductName", "OptiScaler")));
+        assert!(says_optiscaler(&dll("FileDescription", "optiscaler 0.9.5")));
+        assert!(!says_optiscaler(&dll("ProductName", "Microsoft Windows Operating System")));
+        assert!(!says_optiscaler(&dll("Comments", "made for OptiScaler")), "another string");
+        assert!(!says_optiscaler(b"OptiScaler as plain bytes, no version resource"));
+    }
+
+    #[test]
+    fn a_player_s_own_optiscaler_is_set_aside_while_off_and_put_back_when_on() {
+        let d = crate::scratch("optiscaler-aside");
+        let (winmm, off) = (d.join("winmm.dll"), d.join("winmm.dll.off"));
+        let theirs = dll("ProductName", "OptiScaler");
+        std::fs::write(&winmm, &theirs).unwrap();
+        std::fs::write(d.join("dbghelp.dll"), dll("ProductName", "ReShade")).unwrap();
+        std::fs::write(d.join("OptiScaler.ini"), "[Menu]\n").unwrap();
+        // (off: theirs set aside in one rename, recorded; another DLL, and OptiScaler's other files, left)
+        let (aside, said) = set_aside(&d, false, &[]);
+        assert_eq!(aside, ["winmm.dll"]);
+        assert!(!winmm.exists() && std::fs::read(&off).unwrap() == theirs);
+        assert!(d.join("dbghelp.dll").is_file() && d.join("OptiScaler.ini").is_file());
+        assert_eq!(said.len(), 1);
+        assert_eq!(said[0].code, None, "{said:?}");
+        // (off again: nothing to do, still recorded)
+        assert_eq!(set_aside(&d, false, &aside), (aside.clone(), Vec::new()));
+        // (on: put back, no longer recorded)
+        let (back, said) = set_aside(&d, true, &aside);
+        assert!(back.is_empty() && winmm.is_file() && !off.exists(), "{said:?}");
+        // (on with its name taken: both left, said with a code, still recorded)
+        std::fs::rename(&winmm, &off).unwrap();
+        std::fs::write(&winmm, b"something else").unwrap();
+        let (kept, said) = set_aside(&d, true, &aside);
+        assert_eq!(kept, ["winmm.dll"]);
+        assert_eq!(said[0].code, Some("optiscaler_aside_taken"));
+        assert_eq!(std::fs::read(&winmm).unwrap(), b"something else");
+        // (off with `.off` taken by another file: theirs stays in the game, said)
+        std::fs::write(&winmm, &theirs).unwrap();
+        let (none, said) = set_aside(&d, false, &[]);
+        assert!(none.is_empty() && winmm.is_file());
+        assert_eq!(said[0].code, Some("optiscaler_aside_taken"));
+        // (on with the `.off` gone, the player's own doing: forgotten)
+        std::fs::remove_file(&off).unwrap();
+        assert_eq!(set_aside(&d, true, &aside), (Vec::new(), Vec::new()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_builder_s_own_optiscaler_is_never_set_aside() {
+        let d = crate::scratch("optiscaler-aside-ours");
+        let theirs = dll("ProductName", "OptiScaler");
+        let src = d.join("src.dll");
+        std::fs::write(&src, &theirs).unwrap();
+        crate::folder::install(&d, &[(src, d.join("winmm.dll"))], &[], &[]).unwrap();
+        assert!(crate::folder::ours(&d, &d.join("winmm.dll")));
+        assert_eq!(set_aside(&d, false, &[]), (Vec::new(), Vec::new()), "the build takes its own out");
+        assert!(d.join("winmm.dll").is_file());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// OptiScaler v0.9.5's `[Menu]` as its OptiScaler.ini has it (comments shortened), between two other sections.
     const SHIPPED: &str = "[Libraries]\nNukemsFgLibrary=auto\n\n[Menu]\n; Shortcut key for opening menu\n; -1 -> No \

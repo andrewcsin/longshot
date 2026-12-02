@@ -522,9 +522,12 @@ static int game_main(int argc, char **argv) {
     hos_start_mark("channel");
     hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there: longshot-game's layout.rs) */
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: the environment the builder gave, its file's lines in it) */
-    {   /* (longshot) the game's test mode's switches (--mod-tests <folder>, or HOS_MOD_TESTS) and --mod-dev, before the
-           options file, the sandbox and the mods are looked at (game/game.h game_start_args): -1 goes on, else the run
-           did not start and this is its exit code */
+    /* (longshot) the game's test mode's switches (--mod-tests <folder>, or HOS_MOD_TESTS) and --mod-dev, before the
+       options file, the sandbox and the mods are looked at (game/game.h game_start_args): -1 goes on, else the run did not
+       start and this is its exit code. Inside the sandbox's container it runs after hos_sandbox_start below: the test mode
+       reads the folder it is given (its mod.toml, or the mods in it), which the container reaches only through the
+       builder's file layer, and a start before it set LONGSHOT_DEV_MODS empty */
+    if (!hos_sandbox_in_container()) {
         const int code = game_start_args(argc, argv);
         if (code >= 0) return code;
     }
@@ -544,6 +547,10 @@ static int game_main(int argc, char **argv) {
         (void)hos_save_dir_choose();   /* (the save folder: the builder's, its hello's; game_main refuses a refused one) */
         const int sandbox = hos_sandbox_start(argc, argv);
         if (sandbox < 0) return 1;
+        if (hos_sandbox_in_container()) {   /* (the test mode's start, its folder reached through the file layer now) */
+            const int code = game_start_args(argc, argv);
+            if (code >= 0) return code;
+        }
     }
     {   // (the whole process, not only the window's thread: the renderer asks the window's size from its own, and on a 4K screen at 150%
         // Windows answered such a thread 2560 x 1440: the picture was that size, in the corner of the window. Longshot issues 15, 18, 20)

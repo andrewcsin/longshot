@@ -702,6 +702,9 @@ declare module "longshot/testing" {
     litRow(): number | null;
     /** The control under the pointer (its hover state), by its id, or null. */
     hovered(): number | null;
+    /** What the help card beside the menu shows: the focused control's label and help, or, while the pointer is the last
+     *  input, those of the row under it. */
+    help(): { label: string | null; help: string | null };
     /** The Choice open as a dropdown (a click, or Confirm on it): its id, its list's box and row height (target px)
      *  and its cursor's row (Up and Down move it, the pointer over a row puts it there), or null. */
     dropdown(): {

@@ -383,7 +383,7 @@
     const uiNodes = (surface) => {
       const out = [];
       const walk = (n, r, parent) => {
-        if (!n)
+        if (!n || n.hidden)   // (a tab's panel not shown, a Box of display "none": what is in it)
           return;
         const node = { ...n, mod: r.mod, root: r.root, surface: r.surface, parent };
         out.push(node);
@@ -398,6 +398,8 @@
     const uiText = (n) => {
       const parts = [];
       const walk = (x) => {
+        if (x.hidden)
+          return;
         if (x.kind === "Text" && x.text)
           parts.push(x.text);
         for (const c of x.children ?? [])
@@ -598,6 +600,8 @@
       /** The pointer moved onto a node's middle (null: off every window); hovered() is the control it hovers, or null. */
       hover: (target) => { call("ui.hover", target === null ? null : uiTarget(target)); },
       hovered: () => call("ui.hovered"),
+      /** What the help card beside the menu shows now: the focused control's label and help, or the hovered row's. */
+      help: () => call("ui.help"),
       /** The row the focus lights now (the keys' and the pad's mode: a labelled row's whole box), by its id, or null. */
       litRow: () => call("ui.litRow"),
       /** The hints the page gives the controller bar now (its `hints`, the focus's nearest): [{ action, label, keyName }]. */

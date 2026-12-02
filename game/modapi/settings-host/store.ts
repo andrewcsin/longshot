@@ -11,7 +11,7 @@
 import * as host from "longshot/settings-host";
 import type { SettingsHostDecl, SettingsHostRow, SettingsHostStatus } from "longshot/settings-host";
 import { frame } from "longshot/game";
-import { useMemo, useRef, useSyncExternalStore } from "longshot/ui";
+import { share, useMemo, useRef, useSyncExternalStore } from "longshot/ui";
 
 type Row = SettingsHostRow | null;
 type Listener = () => void;
@@ -37,19 +37,21 @@ const everyone = new Set<Listener>();
 let menu: MenuState | null = null;
 let status: SettingsHostStatus | null = null;
 
-/** A page's declarations, for one generation: read (`laid` set), then its rows read (`ready`), a frame each. */
+/** A page's declarations, for one generation: read (`laid` set), then its rows read (`ready`), a frame each; `before`
+ *  those of the generation before (what did not change keeps its objects, so its lines are not drawn again). */
 interface Page {
   readonly page: string;
   readonly lay: Lay | null;
   readonly keysOf: KeysOf;
+  before: SettingsHostDecl[] | null;
   laid: SettingsHostDecl[] | null;
   ready: boolean;
 }
 /** By page, then by layout function (null: the game's declarations as they are). */
 const pages = new Map<string, Map<Lay | null, Page>>();
-/** The page wanted last and not ready yet (one wanted before and left is read only once wanted again): one step a frame
- *  (its declarations, then its rows), so no frame holds both reads and a drawing. */
-let loading: Page | null = null;
+/** The pages wanted and not ready yet, the one shown first: one step a frame (the first's declarations, then its
+ *  rows), so no frame holds both reads and a drawing. */
+const loading: Page[] = [];
 let ticking: { off(): void } | null = null;
 
 const tellAll = () => everyone.forEach((fn) => fn());
@@ -80,8 +82,10 @@ host.changed.on((e) => {
     shown = null;
   if (moved) {
     fresh.clear();
-    pages.clear();
-    loading = null;
+    for (const byLay of pages.values())
+      for (const p of byLay.values())
+        Object.assign(p, { before: p.laid ?? p.before, laid: null, ready: false });
+    loading.length = 0;
   }
   if (e.generation !== was.generation || e.menuOpen !== was.menuOpen)
     menu = { generation: e.generation, menuOpen: e.menuOpen };
@@ -104,20 +108,25 @@ const rowKeys: KeysOf = (laid, page) => laid.filter((d) => d.page === page && d.
   && d.kind !== "heading" && d.kind !== "question").map((d) => d.key);
 
 function step() {
-  const p = loading;
+  const p = loading[0];
   if (p) {
     if (!p.laid) {
       const got = host.decls([], [p.page]).decls;
-      p.laid = p.lay ? p.lay(got, p.page) : got;
+      p.laid = share<SettingsHostDecl[] | null>(p.before, p.lay ? p.lay(got, p.page) : got);
     } else {
-      read(p.keysOf(p.laid, p.page));
+      // (a page made ready while another is shown: the shown one's first row ahead, the page the renderer is told)
+      const keys = p.keysOf(p.laid, p.page);
+      read(p === wanted || shown === null || keys[0] === shown ? keys : [shown, ...keys]);
       p.ready = true;
-      loading = null;
+      loading.shift();
       tellAll();
-      tellRows();   // (a row a line shows off the pages read: read now)
+      if (loading.length)
+        keys.forEach((k) => rowListeners.get(k)?.forEach((fn) => fn()));
+      else
+        tellRows();   // (a row a line shows off the pages read: read now)
     }
   }
-  if (!loading && ticking) {
+  if (!loading.length && ticking) {
     ticking.off();
     ticking = null;
   }
@@ -130,7 +139,7 @@ function read(keys: readonly string[]) {
   const got = host.rows(keys);
   told = keys[0] ?? told;
   keys.forEach((k, i) => {
-    rows.set(k, got[i] ?? null);
+    rows.set(k, share<Row | undefined>(rows.get(k), got[i] ?? null) ?? null);
     fresh.add(k);
   });
 }
@@ -145,9 +154,9 @@ export function row(key: string): Row {
 }
 
 /** A row for a line: as kept while a page's declarations and rows are being read (its line drawn as before until its
- *  page's one read), else `row`. */
+ *  page's one read), and while the menu is closed (nothing is read then), else `row`. */
 function lineRow(key: string): Row {
-  return !fresh.has(key) && loading ? keptRow(key) : row(key);
+  return !fresh.has(key) && (loading.length > 0 || !menuNow().menuOpen) ? keptRow(key) : row(key);
 }
 
 /** The page shown is the one whose rows `keys` are: the game is told by a read of its first row (`rows` tells the
@@ -159,19 +168,31 @@ export function showing(keys: readonly string[]) {
     read([first]);
 }
 
+/** The page shown while it is read: `decls`' last asked with `shown`. */
+let wanted: Page | null = null;
+
 /** A page's declarations laid out by `lay`, when they are read for this generation; undefined until then (read over the
- *  next two frames, then everyone told). */
-export function decls(page: string, lay?: Lay, keysOf?: KeysOf): SettingsHostDecl[] | undefined {
+ *  next two frames, after the pages asked for before it, or first of all when `first`: the page shown; then everyone
+ *  told). */
+export function decls(page: string, lay?: Lay, keysOf?: KeysOf, first = true): SettingsHostDecl[] | undefined {
   let byLay = pages.get(page);
   if (!byLay)
     pages.set(page, byLay = new Map());
   let p = byLay.get(lay ?? null);
   if (!p) {
-    p = { page, lay: lay ?? null, keysOf: keysOf ?? rowKeys, laid: null, ready: false };
+    p = { page, lay: lay ?? null, keysOf: keysOf ?? rowKeys, before: null, laid: null, ready: false };
     byLay.set(lay ?? null, p);
   }
-  if (!p.ready && loading !== p) {
-    loading = p;
+  if (first)
+    wanted = p;
+  if (!p.ready) {
+    const at = loading.indexOf(p);
+    if (at > 0 && first)
+      loading.splice(at, 1);
+    if (first && at !== 0)
+      loading.unshift(p);
+    else if (at < 0)
+      loading.push(p);
     ticking ??= frame.on(step);
   }
   return p.ready ? p.laid ?? undefined : undefined;
@@ -213,9 +234,10 @@ export function useRow(key: string): Row {
 
 /** A page's declarations laid out by `lay` (with `keysOf` the keys of its rows, read with it in one call): read once a
  *  generation a page, a frame for the declarations and the next for the rows; undefined until then. `page` null: none
- *  wanted (nothing read). Keep `lay` and `keysOf` the same functions from render to render. */
-export function useDecls(page: string | null, lay?: Lay, keysOf?: KeysOf): SettingsHostDecl[] | undefined {
-  return useSyncExternalStore(subscribeAll, () => (page === null ? undefined : decls(page, lay, keysOf)));
+ *  wanted (nothing read). `first` false: a page made ready while another is shown, read after those asked for before.
+ *  Keep `lay` and `keysOf` the same functions from render to render. */
+export function useDecls(page: string | null, lay?: Lay, keysOf?: KeysOf, first = true): SettingsHostDecl[] | undefined {
+  return useSyncExternalStore(subscribeAll, () => (page === null ? undefined : decls(page, lay, keysOf, first)));
 }
 
 /** The menu's generation and whether it is open, drawn again when either changes. */
@@ -226,6 +248,11 @@ export function useMenu(): MenuState {
 /** The game's status (its question, the preview's seconds, the restart list, the microphone, the upscaler). */
 export function useStatus(): SettingsHostStatus {
   return useSyncExternalStore(subscribeAll, currentStatus);
+}
+
+/** What `select` takes of the status, drawn again only when that changes (a number, a text, true or false). */
+export function useStatusOf<T>(select: (status: SettingsHostStatus) => T): T {
+  return useSyncExternalStore(subscribeAll, () => select(currentStatus()));
 }
 
 function shallowEqual(a: unknown, b: unknown): boolean {

@@ -433,6 +433,9 @@ pub struct NodeProps {
     pub density: Option<f32>,
     /// A Box's `inert`: its controls take no focus and no pointer.
     pub inert: bool,
+    /// A Box's or a Scroll's `page`: the Scroll it is in (or is) keeps an offset for it by this name, and it the
+    /// control focused last, while the game runs.
+    pub page: Option<Arc<str>>,
     /// A Window's `closeOn`: one of its mod's declared actions, let through the window while it has the focus only to
     /// close it.
     pub close_on: Option<Arc<str>>,
@@ -669,12 +672,17 @@ impl NodeProps {
                     let n = if off { None } else { Some(number(v, k, 0.5, 1.0)? as f32) };
                     self.density = n;
                 }
+                "page" => {
+                    only(&[K::Box, K::Scroll])?;
+                    self.page = if off { None } else { Some(text(v, k, 128)?) };
+                }
                 "inert" => {
                     only(&[K::Box])?;
                     self.inert = !off && boolean(v, k)?;
                 }
                 "focusRow" => {
-                    only(&[K::Box])?;
+                    // (a Pressable that is its own row: no edge under the pointer)
+                    only(&[K::Box, K::Pressable])?;
                     self.focus_row = !off && boolean(v, k)?;
                 }
                 "selected" => {
@@ -988,6 +996,7 @@ impl NodeProps {
         let s = |o: &Option<Arc<str>>| o.as_ref().map_or(0, |s| s.len() + 16);
         s(&self.help)
             + s(&self.focus_key)
+            + s(&self.page)
             + s(&self.src)
             + s(&self.text)
             + s(&self.placeholder)

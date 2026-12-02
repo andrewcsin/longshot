@@ -41,8 +41,18 @@ impl Hit {
     /// row, not at the title over it.
     #[must_use]
     pub fn is_section_title(&self) -> bool {
-        self.props.focus_key.as_deref().is_some_and(|k| k.starts_with("@section:"))
+        is_section_title(&self.props)
     }
+
+    /// Over a page's rows, not one of them: a Section's title, a page's Back ("@back").
+    #[must_use]
+    pub fn is_heading(&self) -> bool {
+        self.is_section_title() || self.props.focus_key.as_deref() == Some("@back")
+    }
+}
+
+fn is_section_title(p: &NodeProps) -> bool {
+    p.focus_key.as_deref().is_some_and(|k| k.starts_with("@section:"))
 }
 
 /// A Slot as painted: its id, its box and what of it shows (pixels), the Scrolls it is in, and whether it is inert.
@@ -63,6 +73,8 @@ pub struct Painted {
     pub extents: Vec<(u32, [f32; 2], [f32; 2])>,
     /// Each Slot: its id, its box and what of it shows (pixels), and the Scrolls it is in.
     pub slots: Vec<SlotPlace>,
+    /// Each `page` shown, and the Scroll it is in (or is; none: none of this root's).
+    pub pages: Vec<(Arc<str>, Option<Key>)>,
     /// The top Tabs' titles drawn in the host's banner (`PaintCx::bar`; empty: none), a list of their own.
     pub bar: DrawList,
     /// Each Tabs' titles' scroll as painted (its id, virtual px), kept for the next paint ([`tab_cells`]).
@@ -410,6 +422,10 @@ impl P<'_, '_> {
         if props.want & want::LAYOUT != 0 {
             self.out.sizes.push((id, [v[2], v[3]]));
         }
+        if let Some(p) = &props.page {
+            let scroll = if kind == Kind::Scroll { Some(key) } else { scrollers.first().copied() };
+            self.out.pages.push((Arc::clone(p), scroll));
+        }
         // (its shadow, then its fill and border)
         if let Some((sh, col)) = c.visual.shadow {
             let dx = sh.x * s;
@@ -464,7 +480,13 @@ impl P<'_, '_> {
         let focused = self.cx.focus.is_some_and(|(f, ring)| {
             f == id && (ring && (self.cx.focus_row.is_none() || self.cx.row_multi) || kind == Kind::TextInput && !ring)
         }) || row_lit;
-        let hovered = self.cx.pointer && self.cx.hover.is_some_and(|(h, _)| h == id) && !props.disabled;
+        // (a Section's title, and a control that is its own row (`focusRow` on it: a checkbox's whole row), show the
+        //  pointer by their fill alone: their outline is the keys' and the pad's)
+        let hovered = self.cx.pointer
+            && self.cx.hover.is_some_and(|(h, _)| h == id)
+            && !props.disabled
+            && !is_section_title(&props)
+            && !props.focus_row;
         // (one highlight for the focus and the pointer, on the control's own box: the focus's colour, strong with the
         //  focus, faint under the pointer; the focus wins where they meet)
         let highlight = fade(theme.color(Color::Token(ColorToken::Focus)), a * if focused { 1.0 } else { 0.45 });

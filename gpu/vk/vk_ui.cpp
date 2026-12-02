@@ -548,11 +548,9 @@ static void take_keys(MkwUiInput& in, std::vector<uint16_t>& keys, bool hosting)
         case VK_RIGHT: in.nav |= MKW_UI_NAV_RIGHT; break;
         case VK_RETURN: in.nav |= MKW_UI_NAV_CONFIRM; break;
         case VK_ESCAPE: in.nav |= MKW_UI_NAV_BACK; break;
-        case VK_PRIOR: in.nav |= MKW_UI_NAV_TAB_PREV; break;
-        case VK_NEXT: in.nav |= MKW_UI_NAV_TAB_NEXT; break;
         case VK_DELETE: in.nav |= MKW_UI_NAV_RESET; break;
-        // (Q and E, the menu's tab keys, and W, A, S and D: UI's own (Core::letter_nav), not while a text field is
-        //  typed into or a Keybind listens)
+        // (Q and E, Home and End, the menu's tab keys, W, A, S and D (Core::menu_keys), Page Up and Page Down
+        //  (Core::page_keys): UI's own, not while a text field is typed into or a Keybind listens)
         default: break;
         }
     }

@@ -14,11 +14,11 @@ id = "autosave:"
 type = "toggle"
 default = true
 label = "Autosave"
-help = "Works with Debug tools off. Turning it off skips supported autosaves. You can still save manually."
+help = "Turning it off skips supported autosaves. You can still save manually. Turning Enable cheats on turns it off."
 store = "options"
 presetExempt = true
 abi = ["renderer", "host"]
-place = { tab = "cheats" }
+place = { tab = "debug", after = "cheats", order = 50 }
 
 [[settings]]
 id = "frame_pacing"
@@ -48,7 +48,7 @@ place = { tab = "debug", after = "save_pipeline_list", order = 70 }
 id = "record_input"
 type = "button"
 label = "Record input"
-help = "Records everything your input does to the game from Link's next update until you stop it: the controller, motion, the mouse camera and the Debug tools' teleports and switches. For tests and bug reports: Play recording gives it back. The file goes in your folder, recordings."
+help = "Records everything your input does to the game from Link's next update until you stop it: the controller, motion, the mouse camera and the cheats' teleports and switches. For tests and bug reports: Play recording gives it back. The file goes in your folder, recordings."
 verb = "Record"
 place = { tab = "debug", section = "input_recording" }
 

@@ -407,7 +407,9 @@ impl Build<'_, '_, '_, '_> {
             state,
             props: Arc::clone(&n.props),
         });
-        if n.kind.has_children() && depth < crate::caps::DEPTH {
+        // (what is not shown costs nothing: no node under it is resolved, shaped or laid out)
+        let hidden = placed == Placed::Hidden || computed.layout.display == Display::None;
+        if n.kind.has_children() && depth < crate::caps::DEPTH && !hidden {
             let shown = if n.kind == Kind::Tabs { Some((self.cx.tab)(id, p)) } else { None };
             let mut kids = Vec::with_capacity(n.children.len());
             for (k, c) in n.children.iter().enumerate() {

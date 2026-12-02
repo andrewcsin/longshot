@@ -12,8 +12,8 @@ system = { enabled = "always" }
 [[settings]]
 id = "debug_tools"
 type = "toggle"
-label = "Debug tools"
-help = "Testing tools: no-clip flight, a free camera, teleport, Link's age, the inventory, the clock, heart protection and movement speed. Off puts flight, the free camera and heart protection away and Link back to his own speed and damage."
+label = "Enable cheats"
+help = "Shows the cheats below: no-clip flight, a free camera, teleport, Link's age, the inventory, the clock, heart protection, damage taken and movement speed. Off puts flight, the free camera and heart protection away and Link back to his own speed and damage."
 default = false
 place = { tab = "cheats", order = 10 }
 store = "options"

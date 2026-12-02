@@ -32,6 +32,9 @@ struct Inner {
     picture: Option<Picture>,
     /// The page the test hosts as the Insert menu hosts one (`game.ui.host`): its input is the menu's.
     host: Option<Host>,
+    /// The Compact menu setting, which the compact key or button flips, and its asks acted on.
+    compact: bool,
+    compacts: u32,
     /// Each mod's batches kept (by its id): how many, and the last one's changes as `Change::summary` gives them.
     batches: std::collections::HashMap<String, (u64, J)>,
     /// Each World root's place as the main thread last told it (none: not shown), by its mod's serial and its id.
@@ -47,6 +50,8 @@ impl Default for Inner {
             textures: Textures::default(),
             picture: None,
             host: None,
+            compact: false,
+            compacts: 0,
             batches: std::collections::HashMap::new(),
             worlds: std::collections::HashMap::new(),
         }
@@ -124,8 +129,13 @@ impl FakeUi {
             if let Some(f) = g.core.tick(&input, g.size[0], g.size[1]) {
                 draw(g, &f);
             }
-            // (compact: the menu lays its page out so from the next present, as the game's)
-            let compact = g.core.output().flags & game_ui::input::out::COMPACT != 0;
+            // (compact: the setting flipped, the menu's page laid out so from the next present, as the game's)
+            let asks = g.core.output().compacts;
+            if asks.wrapping_sub(g.compacts) % 2 == 1 {
+                g.compact = !g.compact;
+            }
+            g.compacts = asks;
+            let compact = g.compact;
             if let Some(h) = g.host.as_mut().filter(|h| h.surface == 1) {
                 *h = menu_host(&h.mod_id, g.size, compact);
             }
@@ -173,7 +183,7 @@ impl FakeUi {
                         let size = [side("width", SIZE[0])?, side("height", SIZE[1])?];
                         let compact = with(|g| {
                             g.size = size;
-                            g.core.output().flags & game_ui::input::out::COMPACT != 0
+                            g.compact
                         });
                         Some(if surface == 1 {
                             menu_host(mod_id, size, compact)
@@ -310,6 +320,11 @@ impl FakeUi {
             "hovered" => Ok(json!(with(|g| g.core.hovered()).map(|k| k.1))),
             // (the row the focus lights in the keys' and the pad's mode, by its id; null none)
             "litRow" => Ok(json!(with(|g| g.core.lit_row()).map(|k| k.1))),
+            // (what the help card shows: { label, help }, null none)
+            "help" => Ok(with(|g| {
+                let o = g.core.output();
+                json!({ "label": o.label.as_deref(), "help": o.help.as_deref() })
+            })),
             // (the hints the page gives the controller bar now: [{ action, label, keyName? }])
             "hints" => {
                 let h = with(|g| g.core.hints());
@@ -406,7 +421,7 @@ impl FakeUi {
             "hosted" => Ok(with(|g| g.core.hosted()).map_or(J::Null, |k| json!({ "mod": k.0, "root": k.1 }))),
             // (the menu round the hosted settings page: compact or not, and where its parts are, pixels)
             "menu" => Ok(with(|g| {
-                let compact = g.core.output().flags & game_ui::input::out::COMPACT != 0;
+                let compact = g.compact;
                 let m = menu_screen(g.size, compact);
                 let r = |r: [f32; 4]| json!({ "x": r[0], "y": r[1], "width": r[2], "height": r[3] });
                 let [x0, y0, x1, y1] = m.tabs();

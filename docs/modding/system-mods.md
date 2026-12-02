@@ -256,7 +256,7 @@ permission of the caller's (`guard`), keys what it keeps by `caller()`, and limi
 its page of the Mods tab. Shift+F8 is the game's, not the inspector's: it reloads every folder mod
 ([hot reload](dev.md)), and holds no action on F8. It is a [fullscreen window](ui.md#windows-and-the-games-input) that takes the
 input as it opens: the player opened it on purpose to read it, so the game gets no input while it is open, the arrows or
-the D-pad move between its controls, the shoulder buttons (PageUp and PageDown) between its tabs, Enter or A presses, and
+the D-pad move between its controls, the shoulder buttons (Home and End) between its tabs, Enter or A presses, and
 Esc, B or its close box closes it ([the player closing a window](ui.md#windows-and-the-games-input)); its key's action
 does not fire while the window has the input. It fills the screen, an ultrawide's too: the game lays its table, graphs
 and lists out in the room there is (UI's layout), and each graph is drawn at the size its Canvas was laid out at.

@@ -7,7 +7,8 @@
 // a mod restyles a control by giving its own style after the kit's (style={[mine]} is added after the kit's own).
 
 import {
-  Box, Choice, Icon, Keybind, Pressable, Scroll, Slider, Text, TextInput, settingSpec, styles, useSetting, useState,
+  Box, Choice, Icon, Keybind, Pressable, Scroll, Slider, Text, TextInput, settingSpec, styles, useEffect, useRef, useSetting,
+  useState,
 } from "longshot/ui";
 import type { Hint, StyleRef, UiNode } from "longshot/ui";
 
@@ -38,14 +39,17 @@ const s = styles({
     color: "$accent", fontSize: "$text.small", fontWeight: "bold", letterSpacing: 1.5,
     padding: { left: 14, bottom: "$space.1" },
   },
-  // (a collapsible section's title row: its title, its chevron floated to the row's end; lit as every row)
+  // (a collapsible section's title row: its title, its chevron floated to the row's end, both in the row's middle; lit
+  //  as every row with the keys and the pad, its fill alone under the pointer)
   sectionHead: {
     flexDirection: "row", alignItems: "center", justifyContent: "spaceBetween", border: 2, borderColor: "#00000000",
-    borderRadius: "$radius", padding: { right: 12 },
+    borderRadius: "$radius", minSize: { height: 40 }, padding: { right: 12 },
     hover: { background: "$hover" },
     focus: { background: "$hover" },
   },
-  sectionTitleIn: { padding: { left: 12, bottom: 0, top: "$space.1" } },
+  sectionTitleIn: { padding: { left: 12, bottom: 0 }, flexGrow: 1 },
+  // (what a section holds, said on its title row: seen while it is shut)
+  sectionValue: { color: "$muted", fontSize: "$text.small", flexShrink: 1, minSize: { width: 0 }, margin: { right: "$space.3" } },
   sectionChevron: { color: "$muted", fontSize: 22, flexShrink: 0, transition: { rotate: { duration: 0.18, easing: "ease-out" } } },
   sectionChevronShut: { rotate: -90 },
   // (its rows: down, at their own height inside the part that eases open and shut)
@@ -72,18 +76,40 @@ const s = styles({
   },
   linkName: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
   linkValue: { color: "$muted", textWrapMode: "noWrap" },
-  // (Back: a link mirrored, its chevron at the start with a link's chevron's inset)
-  back: { padding: { left: 16, right: "$space.4" } },
+  // (a sub-page's header: its Back button, where the links' wells start, then its title, on one line)
+  pageHead: {
+    flexDirection: "row", alignItems: "center", gap: "$space.5", padding: { left: 14, right: 14 },
+    margin: { bottom: "$space.2" },
+  },
+  pageBack: {
+    alignItems: "center", justifyContent: "center", size: { width: 44, height: 44 }, flexShrink: 0,
+    background: "$surfaceSunken", border: 2, borderColor: "$border", borderRadius: "$radius", color: "$ink",
+    hover: { background: "$hover" },
+    focus: { background: "$hover" },
+    press: { background: "$hover" },
+  },
+  pageTitle: { flexShrink: 1, minSize: { width: 0 }, color: "$inkBright", fontSize: "$text.large", fontWeight: "bold" },
+  // (a page of Pages: as tall as the room left; one not shown: not laid out)
+  pagesPage: { flexGrow: 1, flexDirection: "column", size: { width: "100%" }, minSize: { height: 0 } },
+  gone: { display: "none" },
+  // (plain text and a label with its value: from where the rows' labels start to where their controls end)
+  note: { padding: { left: 14, right: 14 } },
+  noteMuted: { color: "$muted" },
+  noteDanger: { color: "$danger" },
+  noteSmall: { fontSize: "$text.small" },
+  fact: { flexDirection: "row", alignItems: "start", gap: "$space.4", padding: { left: 14, right: 14 } },
+  factLabel: { size: { width: "34%" }, flexShrink: 0, color: "$muted" },
+  factValue: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
   chevron: { color: "$muted", fontSize: 24, flexShrink: 0 },
   badge: {
-    flexDirection: "row", alignItems: "center", borderRadius: 999, background: "$surfaceSunken",
+    flexDirection: "row", alignItems: "center", borderRadius: "$radius.pill", background: "$surfaceSunken",
     padding: { left: "$space.2", right: "$space.2", top: "$space.1", bottom: "$space.1" },
   },
   badgeAccent: { background: "$accent", color: "$accentInk" },
   badgeDanger: { background: "$danger", color: "$inkBright" },
   badgeText: { fontSize: "$text.small", textWrapMode: "noWrap" },
-  track: { size: { width: 240, height: 12 }, background: "$surfaceSunken", borderRadius: 6, overflow: "clip" },
-  fill: { size: { height: "100%" }, background: "$accent", borderRadius: 6 },
+  track: { size: { width: 240, height: 12 }, background: "$surfaceSunken", borderRadius: "$radius.pill", overflow: "clip" },
+  fill: { size: { height: "100%" }, background: "$accent", borderRadius: "$radius.pill" },
   fillDanger: { background: "$danger" },
   fillWarn: { background: "$warn" },
   fillGood: { background: "$good" },
@@ -110,7 +136,7 @@ const s = styles({
   //  with a dark check when on)
   check: {
     alignItems: "center", justifyContent: "center", alignSelf: "end", size: { width: 28, height: 28 }, flexShrink: 0,
-    borderRadius: 7,
+    borderRadius: "$radius.small",
     border: 2, borderColor: "$border", background: "$surfaceSunken",
     hover: { borderColor: "$muted", background: "$selected" },
     selected: { borderColor: "$good", background: "$good" },
@@ -123,6 +149,8 @@ const s = styles({
     flexDirection: "row", alignItems: "center", gap: "$space.4", minSize: { height: "$row" },
     padding: { left: "$space.3", right: "$space.3" }, border: 2, borderColor: "#00000000", borderRadius: "$radius",
   },
+  // (a row that is itself the control (a labelled checkbox): the pointer shows by its fill, no edge (focusRow on it))
+  fieldPress: { hover: { background: "$hover" } },
   // (a Field's: its text in the room its control leaves (wrapping a word a line past it))
   fieldLabel: { flexShrink: 1, flexGrow: 1, minSize: { width: 0 }, color: "$ink" },
   // (the row's end: one width for every control, 55% of the row and at least 280, so every row's control starts and
@@ -226,41 +254,72 @@ export function Divider(p: { vertical?: boolean; style?: StyleRef }): UiNode {
   return <Box style={withStyle(p.vertical ? s.dividerAcross : s.divider, p.style)} />;
 }
 
+/** Told (`on`) once everything before it on its page has been drawn: a big page is drawn over a few frames, its parts in
+ *  order, and this is the last of them */
+function Whole(p: { on: () => void }): UiNode {
+  useEffect(() => { p.on(); }, []);
+  return null;
+}
+
 /** A heading's rows: its title small in the accent colour, starting where the rows' labels do, then them (`rule`: a
  *  line under the title) */
-export function Section(p: FlexProps & { title: string; rule?: boolean; collapsible?: boolean; id?: string }): UiNode {
+export function Section(p: FlexProps & { title: string; rule?: boolean; collapsible?: boolean; id?: string;
+  shut?: boolean; value?: string; valueStyle?: StyleRef }): UiNode {
+  if (p.collapsible !== false)
+    return <ShutSection {...p} />;
+  return (
+    <Box style={[s.section, flex(p), p.style]} onLayout={p.onLayout}>
+      <Text style={s.sectionTitle}>{p.title}</Text>
+      {p.rule ? <Divider /> : null}
+      {p.children}
+    </Box>
+  );
+}
+
+/** A Section the player shuts and opens. Shut, its rows are not there: they cost nothing until it is opened, then they
+ *  are drawn whole before they are eased in */
+function ShutSection(p: FlexProps & { title: string; rule?: boolean; id?: string; shut?: boolean; value?: string;
+  valueStyle?: StyleRef }): UiNode {
   const key = p.id ?? p.title;
-  const can = p.collapsible !== false;
-  const [shut, setShut] = useState(can && shutSections.get(key) === true);
+  const [shut, setShut] = useState(shutSections.get(key) ?? p.shut === true);
+  const [opened] = useState(!shut);                  // (open as it was made: its rows at their own height at once)
+  const [rows, setRows] = useState(!shut);           // (its rows are there: while it is open, and while it eases shut)
+  const [whole, setWhole] = useState(!shut);         // (drawn whole: they may be eased in)
   const [tall, setTall] = useState<number | null>(null);
-  if (!can) {
-    return (
-      <Box style={[s.section, flex(p), p.style]} onLayout={p.onLayout}>
-        <Text style={s.sectionTitle}>{p.title}</Text>
-        {p.rule ? <Divider /> : null}
-        {p.children}
-      </Box>
-    );
-  }
   const toggle = () => {
     shutSections.set(key, !shut);
     setShut(!shut);
+    if (shut)
+      setRows(true);
   };
-  // (its rows eased open and shut by their height, the chevron by its turn (the engine's transitions); shut, they are
-  //  inert: cut away whole, and neither the focus nor the pointer takes them)
+  // (eased by its rows' height, the chevron by its turn (the engine's transitions); shut, its rows are inert: cut away
+  //  whole, and neither the focus nor the pointer takes them)
+  const height = shut || !whole ? 0 : tall ?? (opened ? null : 0);
   const ease = once({
-    flexDirection: "column", overflow: "clip", flexShrink: 0, ...(shut || tall !== null ? { size: { height: shut ? 0 : tall } } : {}),
+    flexDirection: "column", overflow: "clip", flexShrink: 0, ...(height !== null ? { size: { height } } : {}),
     ...(tall !== null ? { transition: { size: { duration: 0.18, easing: "ease-out" } } } : {}),
   });
+  const eased = (z: { height: number }) => {
+    if (shut && rows && z.height < 1) {
+      setRows(false);
+      setWhole(false);
+    }
+  };
   return (
     <Box style={[s.section, flex(p), p.style]} onLayout={p.onLayout}>
       <Pressable style={s.sectionHead} label={p.title} focusKey={`@section:${key}`} selected={!shut} onPress={toggle}>
         <Text style={[s.sectionTitle, s.sectionTitleIn]}>{p.title}</Text>
+        {p.value ? <Text style={[s.sectionValue, p.valueStyle]} maxLines={1}>{p.value}</Text> : null}
         <Icon name="chevron-down" style={[s.sectionChevron, shut ? s.sectionChevronShut : null]} />
       </Pressable>
       {p.rule ? <Divider /> : null}
-      <Box style={ease} inert={shut}>
-        <Box style={s.sectionRows} onLayout={(z) => { if (z.height !== tall) setTall(z.height); }}>{p.children}</Box>
+      <Box style={ease} inert={shut || !whole} onLayout={eased}>
+        {rows ? (
+          <Box style={s.sectionRows} onLayout={(z) => { if (z.height !== tall) setTall(z.height); }}>
+            {p.children}
+            {whole ? null : <Whole on={() => setWhole(true)} />}
+          </Box>
+        ) : null}
       </Box>
     </Box>
   );
@@ -268,6 +327,37 @@ export function Section(p: FlexProps & { title: string; rule?: boolean; collapsi
 
 /** The sections shut this session, by their id (or title): a Section shut stays shut while the game runs */
 const shutSections = new Map<string, boolean>();
+
+/**
+ * Pages shown one at a time, each whole from its first frame: `at` is the one wanted, drawn by `page(key, shown, end)`
+ * (`end` goes last in it, left out while it has nothing to show yet). It is drawn out of sight until it is whole, the
+ * page before staying, then shown at once; the pages `keep` names stay drawn out of sight once left, so going back to
+ * them costs nothing. `onWhole` hears each page the first time it is whole
+ */
+export function Pages(p: { at: string; keep?: readonly string[]; style?: StyleRef; onWhole?: (key: string) => void;
+  page: (key: string, shown: boolean, end: UiNode) => UiNode }): UiNode {
+  const [whole, setWhole] = useState<readonly string[]>([]);
+  const last = useRef<string | null>(null);
+  if (whole.includes(p.at))
+    last.current = p.at;
+  const shown = last.current;
+  // (those it draws now; one let go of is no longer whole: drawn anew when it is wanted again)
+  const kept = whole.filter((k) => k === p.at || k === shown || p.keep?.includes(k));
+  const keys = kept.includes(p.at) ? kept : [...kept, p.at];
+  const done = (key: string) => {
+    setWhole((was) => [...was.filter((k) => k !== key && (p.keep ?? []).includes(k)), key]);
+    p.onWhole?.(key);
+  };
+  return (
+    <>
+      {keys.map((k) => (
+        <Box key={k} style={[s.pagesPage, p.style, k === shown ? null : s.gone]}>
+          {p.page(k, k === shown, kept.includes(k) ? null : <Whole key="@whole" on={() => done(k)} />)}
+        </Box>
+      ))}
+    </>
+  );
+}
 
 /** A page: the room its surface gives it, whole, its children down (a `Tabs` filling it, or a `PageBody`); `hints`:
  *  what the controller bar shows while the focus is in it */
@@ -277,45 +367,66 @@ export function Page(p: { style?: StyleRef; hints?: readonly Hint[]; children?: 
 
 /** A page's rows, down, scrolling in the room left: the focus scrolled into view with a row to spare, the wheel and
  *  the touchpad gliding (the engine's Scroll); hosted, its room is the column from the header's edge to the
- *  controller bar's top, growing as the bar slides out */
-export function PageBody(p: { style?: StyleRef; children?: UiNode }): UiNode {
-  return <Scroll style={s.pageFill}><Box style={withStyle(s.pageRows, p.style)}>{p.children}</Box></Scroll>;
+ *  controller bar's top, growing as the bar slides out. `page`: its name, by which where it was scrolled and the control
+ *  focused last are kept while the game runs */
+export function PageBody(p: { page?: string; style?: StyleRef; children?: UiNode }): UiNode {
+  return <Scroll style={s.pageFill} page={p.page}><Box style={withStyle(s.pageRows, p.style)}>{p.children}</Box></Scroll>;
 }
 
-/** A page a link opened, its first row "‹ Back" (`back`: the word, in the mod's language; focused first, Back's
- *  press `onBack`), then its title's section and its rows: every sub-page's shape, so each starts with Back */
-export function SubPage(p: { back: string; title: string; onBack: () => void; autoFocus?: boolean; children?: UiNode }):
-  UiNode {
+/** A page a link opened: its header, a small Back button (`back`: its word, in the mod's language; Back presses it) with
+ *  the page's title after it, then its rows. Every sub-page's shape; the focus starts at its first row, Up from it
+ *  reaches Back */
+export function SubPage(p: { back: string; title: string; onBack: () => void; children?: UiNode }): UiNode {
   return (
     <>
-      <Link back label={p.back} focusKey="@back" autoFocus={p.autoFocus ?? true} onPress={p.onBack} />
-      <Section title={p.title} collapsible={false}>{p.children}</Section>
+      <Box style={s.pageHead}>
+        <Pressable style={s.pageBack} label={p.back} focusKey="@back" onPress={p.onBack}>
+          <Icon name="chevron-left" style={s.chevron} />
+        </Pressable>
+        <Text style={s.pageTitle} maxLines={1}>{p.title}</Text>
+      </Box>
+      {p.children}
     </>
+  );
+}
+
+/** A line of plain text among a page's rows, starting where their labels do (a description, a notice, "none yet") */
+export function Note(p: { tone?: "plain" | "muted" | "danger"; small?: boolean; style?: StyleRef; children?: UiNode }):
+  UiNode {
+  const tone = p.tone === "muted" ? s.noteMuted : p.tone === "danger" ? s.noteDanger : null;
+  return <Text style={[s.note, tone, p.small ? s.noteSmall : null, p.style]}>{p.children}</Text>;
+}
+
+/** A label and its value among a page's rows, read only (About's) */
+export function Fact(p: { label: string; value?: string; style?: StyleRef; children?: UiNode }): UiNode {
+  return (
+    <Box style={withStyle(s.fact, p.style)}>
+      <Text style={s.factLabel}>{p.label}</Text>
+      {p.children ?? <Text style={s.factValue}>{p.value ?? ""}</Text>}
+    </Box>
   );
 }
 
 /** A link to another page (or any action of its own row): across the row from the labels' start to the controls'
  *  end, drawn as the inputs' wells are, its label at the start and a chevron at the end, `value` (muted) and any
- *  children before the chevron; `back`: the chevron first, pointing back; `inline`: the well alone, not in a Field's
- *  row (for a row a mod lays out itself) */
+ *  children before the chevron; `inline`: the well alone, not in a Field's row (for a row a mod lays out itself) */
 export function Link(p: {
-  label: string; onPress?: () => void; back?: boolean; inline?: boolean; value?: string; help?: string;
+  label: string; onPress?: () => void; inline?: boolean; value?: string; help?: string;
   focusKey?: string; autoFocus?: boolean; disabled?: boolean; style?: StyleRef; children?: UiNode;
 }): UiNode {
-  const name = <Text style={s.linkName} maxLines={1}>{p.label}</Text>;
   const well = (
-    <Pressable style={withStyle(p.back ? [s.link, s.back] : s.link, p.style)} label={p.label} help={p.help}
+    <Pressable style={withStyle(s.link, p.style)} label={p.label} help={p.help}
       focusKey={p.focusKey} autoFocus={p.autoFocus} disabled={p.disabled} onPress={p.onPress}>
-      {p.back ? <Icon name="chevron-left" style={s.chevron} /> : name}
-      {p.back ? name : p.children ?? null}
-      {!p.back && p.value ? <Text style={s.linkValue}>{p.value}</Text> : null}
-      {p.back ? null : <Icon name="chevron-right" style={s.chevron} />}
+      <Text style={s.linkName} maxLines={1}>{p.label}</Text>
+      {p.children ?? null}
+      {p.value ? <Text style={s.linkValue}>{p.value}</Text> : null}
+      <Icon name="chevron-right" style={s.chevron} />
     </Pressable>
   );
   return p.inline ? well : <Field>{well}</Field>;
 }
 
-/** A raised panel with a soft shadow; `over`: the Insert menu's card, over the live game, 80% opaque (`compact`: 70%) */
+/** A raised panel with a soft shadow; `over`: the Insert menu's card, over the live game, 90% opaque (`compact`: 70%) */
 export function Card(p: FlexProps & { over?: boolean; compact?: boolean }): UiNode {
   return (
     <Box style={[s.card, p.over ? s.cardOver : null, p.over && p.compact ? s.cardOverCompact : null, flex(p), p.style]}
@@ -371,16 +482,26 @@ export function Button(p: {
  *  too); onChange(!value) when pressed */
 export function Checkbox(p: {
   label?: string; value: boolean; onChange?: (value: boolean) => void; disabled?: boolean; help?: string;
-  focusKey?: string; autoFocus?: boolean; onReset?: () => void; style?: StyleRef;
+  focusKey?: string; autoFocus?: boolean; onReset?: () => void; style?: StyleRef; labelled?: boolean;
 }): UiNode {
-  const box = (
-    <Pressable style={withStyle(s.check, p.label === undefined ? p.style : undefined)} selected={p.value}
-      disabled={p.disabled} label={p.label} help={p.help} focusKey={p.focusKey} autoFocus={p.autoFocus}
-      onReset={p.onReset} onPress={p.onChange ? () => p.onChange?.(!p.value) : undefined}>
-      <Icon name="check" style={s.checkMark} />
+  const press = p.onChange ? () => p.onChange?.(!p.value) : undefined;
+  if (p.label === undefined || p.labelled === false) {
+    return (
+      <Pressable style={withStyle(s.check, p.style)} selected={p.value} disabled={p.disabled} label={p.label} help={p.help}
+        focusKey={p.focusKey} autoFocus={p.autoFocus} onReset={p.onReset} onPress={press}>
+        <Icon name="check" style={s.checkMark} />
+      </Pressable>
+    );
+  }
+  // (labelled: the whole row is the control, so a click anywhere on it (its label, the room between, the box) checks
+  //  it once, and the pointer's highlight is the row's, a fill with no edge; the box inside takes the row's states)
+  return (
+    <Pressable style={withStyle([s.field, s.fieldPress], p.style)} focusRow selected={p.value} disabled={p.disabled} label={p.label}
+      help={p.help} focusKey={p.focusKey} autoFocus={p.autoFocus} onReset={p.onReset} onPress={press}>
+      <Text style={s.fieldLabel} maxLines={1}>{p.label}</Text>
+      <Box style={s.fieldCompact}><Box style={s.check}><Icon name="check" style={s.checkMark} /></Box></Box>
     </Pressable>
   );
-  return p.label === undefined ? box : <Field label={p.label} style={p.style} compact>{box}</Field>;
 }
 
 /** The same as Checkbox (its old name: the kit's on and off is a checkbox now) */

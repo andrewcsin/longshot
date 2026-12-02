@@ -37,8 +37,8 @@ pub enum CheatError {
         /// What it is ("a heading", "a master cheat", "not supported").
         kind: &'static str,
     },
-    /// A cheat action while the Debug tools are off, or the Cheats mod is not running.
-    #[error("the cheat action {0} is refused: the Debug tools are off")]
+    /// A cheat action while Enable cheats is off, or the Cheats mod is not running.
+    #[error("the cheat action {0} is refused: Enable cheats is off")]
     ActionsOff(i64),
     /// A cheat action's number that names no action.
     #[error("{0} is no cheat action")]

@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0x3e80571d29121b98ull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0xc881e74f6a3bc9e1ull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 512
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -135,6 +135,7 @@ typedef struct LsSettings {
     int32_t game_language;                   /* game_language (interface: renderer, host, at the next start) */
     int32_t menu_language;                   /* menu_language (interface: renderer) */
     int32_t menu_size;                       /* menu_size (interface: renderer) */
+    int32_t compact_menu;                    /* compact_menu (interface: renderer) */
     int32_t menu_theme;                      /* menu_theme (interface: renderer) */
     int32_t menu_shortcut;                   /* menu_shortcut (interface: renderer, host) */
     int32_t controller_menu_button;          /* controller_menu_button (interface: renderer, host) */
@@ -376,6 +377,7 @@ typedef struct LsSettings {
     X(mirror_heat, "mirror_heat") \
     X(menu_language, "menu_language") \
     X(menu_size, "menu_size") \
+    X(compact_menu, "compact_menu") \
     X(menu_theme, "menu_theme") \
     X(menu_shortcut, "menu_shortcut") \
     X(controller_menu_button, "controller_menu_button") \

@@ -84,6 +84,7 @@ fn main() {
             lang: "en".into(),
             keys: true,
             compact,
+            theme: 0,
             compact_ctrl: false,
             dropdown: false,
             hints: Vec::new(),

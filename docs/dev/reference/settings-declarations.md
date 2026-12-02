@@ -151,8 +151,9 @@ lines (`src/layout.ts`). Every row goes where its declaration's place says, as a
 `laidOut`). A link may show only with a row (`shownWith`). It keeps each page's declarations, laid out, until the
 generation moves on (`longshot/settings-host/store` `decls`): the generation covers every field a declaration gives the menu
 (`generation_of`), so a mod started, stopped or declared again, the language or the renderer's lists moving lays the
-pages out again. A page shown again has its rows read in the frame that takes its kept declarations, the one before it
-is drawn; a page's first showing reads its declarations in one frame and its rows with its first drawing. It reads its
+pages out again. A page is read over two
+frames (its declarations, its rows) and drawn out of sight until it is whole (`Pages`); the tabs not yet visited are made
+ready so one at a time after the one shown, and stay drawn, the menu closed too, so a tab chosen is whole in the next frame. It reads its
 rows in one `rows` call through `longshot/settings-host/store` (`useDecls`) and keeps them for the generation: the game
 pushes a row it read when it changes (`rowsChanged`) and the status with `changed`, so an open menu nothing changes
 costs nothing a frame. Each line draws its own row (`useRow`), so only a changed row's line is drawn again. It draws `Tabs` of the tabs, a
@@ -170,8 +171,11 @@ question, the bindings and the menu's CPU cost (`menu cost:` in the log).
 
 `system/mods-tab` (`game/mods/mods-tab`) draws the Mods tab in the menu's `mods` slot, from `longshot/mods-host`:
 
-- **The list**: Reload the map, Restart now, each mod a line (its name opens its page, a `Toggle` its switch), the
-  cheats of no mod, Keybinds, Commands and HUD layout, and in a safe start a line saying so.
+- **The list**: Reload the map, Restart now, Keybinds, the player's mods (none: a line says so), then the system mods in
+  a `Section` "Built-in" shut until the player opens it (its title counts those that need the player), each mod a link
+  to its page with its state as its value (`listStatus`: On, Off, Needs your OK, Waits for a build, Starting, Waits for
+  permissions, Stopped, Failed, Not loaded, Cannot run, "On, unsafe"; those the player acts on in `$warn`), the
+  cheats of no mod, Commands and HUD layout, and in a safe start a line saying so.
 - **A mod's page**: its switch, its code's warning and Accept, its permissions, settings and cheats, its own settings
   page in place (`ModPage`), its screen effects (each a `Toggle` of the player's switch, from `renderer_effects`), Open
   debug page, About, Start again and Move.
@@ -191,16 +195,16 @@ the renderer gives, in design px (virtual px of a 1080-line screen at the Medium
 
 - **The card** (`game_ui::menu_layout`, which the frame, the page's rects (`longshot-game` `ui.rs`) and the fake game
   share): two fifths of the window wide, at least 640 design px and at most 60% of the width, 24 design px in from the
-  left edge, the banner and the bottom edge (or the controller bar while it shows); `$card` (80% opaque), corners
-  `$radius.card`. The page is inside it, 16 design px in. Its shadow is cut out under it (ui-draw-list.md, SHADOW).
+  left edge, the banner and the bottom edge (or the controller bar while it shows); `$card` (90% opaque), corners
+  `$radius.card` (Classic's smaller). The page is inside it, 16 design px in. Its shadow is cut out under it (ui-draw-list.md, SHADOW).
 - **The help card**: the same look, right beside the card (16 design px), its bottom level with the card's, up to 720
   wide, as tall as its text up to 40% of the screen.
 - **Compact** (Right Shift or Right Ctrl by the Compact menu key row, a pad's Y: `MKW_UI_NAV_COMPACT`; the key as it is let go, nothing else pressed meanwhile: `menu_keys::HeldAlone`): the card a
-  quarter of the window wide and half of it high, `$cardCompact` (70%); the page, the banner, its tabs and the help card
-  at 0.625 (`COMPACT_DENSITY`, `Host::density`), their text no smaller than 11 px. UI keeps it for the run
-  (`MKW_UI_OUT_COMPACT`; it is not saved), ignores the key while a text field is typed into or a Keybind listens, and
-  eases the change in 0.18 s: the page is laid out once at its new density and its picture scaled from the old. The card
-  then ends above the controller bar, which takes no room from it.
+  quarter of the window wide and half of it high, at the bottom left over the controller bar's room (shown or not), `$cardCompact` (70%), the help card at its right; the page, the banner, its tabs and the help card
+  at 0.625 (`COMPACT_DENSITY`, `Host::density`), their text no smaller than 11 px. It is the Compact menu row's setting
+  (`compact_menu`): UI counts the key's asks (`Output::compacts`), the present flips the setting once for each. It ignores the key while a text field is typed into or a Keybind listens, and
+  eases the change in 0.18 s: the page is laid out once at its new density and its picture scaled from the old. The banner
+  stays at the top, at its density.
 - **The controller bar**: the whole width at the bottom, solid black, 48 design px; it shows with the keys and the pad
   (the last input not the pointer's: `MKW_UI_OUT_POINTER` clear; the keys' caps or the pad's glyphs) and slides in and
   out (0.18 s ease-out); none with the pointer. The menu opens in the keys' mode (a key or a button opened it), the bar

@@ -78,7 +78,7 @@ pub enum ColorToken {
     BackdropGlow,
     /// The Longshot wordmark's.
     Wordmark,
-    /// A card over the live game (the Insert menu's, its help card): the theme's card colour at 80%.
+    /// A card over the live game (the Insert menu's, its help card): the theme's card colour at 90%.
     Card,
     /// The same at 70%, for a compact one.
     CardCompact,
@@ -144,9 +144,11 @@ pub enum SizeToken {
     Space(u8),
     /// A box's corners.
     Radius,
-    /// A bar's ends: round all the way, or the theme's square corners.
+    /// A small control's (a checkbox's).
+    RadiusSmall,
+    /// A bar's ends, a badge's: round all the way, or the theme's small corners.
     RadiusPill,
-    /// A card's over the live game: the launcher's, in every theme.
+    /// A card's over the live game.
     RadiusCard,
     /// A tab's.
     RadiusTab,
@@ -166,6 +168,7 @@ impl SizeToken {
             "text.large" => SizeToken::TextLarge,
             "text.title" => SizeToken::TextTitle,
             "radius" => SizeToken::Radius,
+            "radius.small" => SizeToken::RadiusSmall,
             "radius.pill" => SizeToken::RadiusPill,
             "radius.card" => SizeToken::RadiusCard,
             "radius.tab" => SizeToken::RadiusTab,
@@ -850,11 +853,24 @@ pub struct Theme {
     /// One more each time it changes.
     pub generation: u64,
     colors: [[f32; 4]; 24],
-    radius: f32,
+    corners: Corners,
 }
 
-/// A card's corners over the live game, virtual px: the launcher's side card's (14 of its px).
-pub const RADIUS_CARD: f32 = 19.0;
+/// A theme's corners, virtual px: the `$radius` tokens' values.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Corners {
+    small: f32,
+    radius: f32,
+    tab: f32,
+    card: f32,
+    pill: f32,
+}
+
+/// The Modern themes' (the card's the launcher's side card's, 14 of its px).
+const MODERN: Corners = Corners { small: 7.0, radius: 10.0, tab: 11.0, card: 19.0, pill: 999.0 };
+
+/// Classic's: a bit rounded, less than the Modern themes' at every step.
+const CLASSIC: Corners = Corners { small: 3.0, radius: 4.0, tab: 5.0, card: 8.0, pill: 6.0 };
 
 /// The spacing scale, virtual px.
 pub const SPACE: [f32; 9] = [0.0, 4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 64.0];
@@ -887,13 +903,13 @@ impl Theme {
                 rgba8(13, 10, 8, 255),     // backdrop: its black
                 rgba8(45, 29, 18, 255),    // backdropGlow
                 rgba8(242, 227, 198, 255), // wordmark
-                rgba8(13, 10, 8, 204),     // card: the launcher's side card (its black), at 80%
+                rgba8(13, 10, 8, 230),     // card: the launcher's side card (its black), at 90%
                 rgba8(13, 10, 8, 179),     // cardCompact: at 70%
                 rgba8(216, 188, 140, 255), // sand
                 rgba8(33, 23, 16, 255),    // tab: the launcher's page
                 rgba8(22, 16, 11, 255),    // tabHover: its well
             ],
-            radius: 10.0,
+            corners: MODERN,
         }
     }
 
@@ -923,13 +939,13 @@ impl Theme {
                 rgba8(8, 9, 12, 255),      // backdrop
                 rgba8(14, 18, 29, 255),    // backdropGlow
                 rgba8(236, 240, 248, 255), // wordmark
-                rgba8(14, 16, 21, 204),    // card: its dark slate, at 80%
+                rgba8(14, 16, 21, 230),    // card: its dark slate, at 90%
                 rgba8(14, 16, 21, 179),    // cardCompact: at 70%
                 rgba8(190, 197, 210, 255), // sand
                 rgba8(38, 42, 54, 255),    // tab
                 rgba8(24, 27, 35, 255),    // tabHover
             ],
-            radius: 6.0,
+            corners: MODERN,
         }
     }
 
@@ -958,13 +974,13 @@ impl Theme {
                 rgba8(14, 10, 6, 255),
                 rgba8(25, 18, 10, 255),
                 rgba8(246, 232, 204, 255),
-                rgba8(26, 20, 13, 204),    // card
+                rgba8(26, 20, 13, 230),    // card
                 rgba8(26, 20, 13, 179),    // cardCompact
                 rgba8(214, 204, 184, 255), // sand
                 rgba8(60, 47, 32, 255),    // tab
                 rgba8(36, 28, 19, 255),    // tabHover
             ],
-            radius: 0.0,
+            corners: CLASSIC,
         }
     }
 
@@ -998,17 +1014,11 @@ impl Theme {
             SizeToken::TextLarge => 32.0,
             SizeToken::TextTitle => 36.0,
             SizeToken::Space(n) => SPACE.get(usize::from(n)).copied().unwrap_or(0.0),
-            SizeToken::Radius => self.radius,
-            // (Classic's cells are square)
-            SizeToken::RadiusPill => {
-                if self.radius > 0.0 {
-                    999.0
-                } else {
-                    0.0
-                }
-            }
-            SizeToken::RadiusCard => RADIUS_CARD,
-            SizeToken::RadiusTab => 11.0,
+            SizeToken::Radius => self.corners.radius,
+            SizeToken::RadiusSmall => self.corners.small,
+            SizeToken::RadiusPill => self.corners.pill,
+            SizeToken::RadiusCard => self.corners.card,
+            SizeToken::RadiusTab => self.corners.tab,
             SizeToken::Tab => 57.0,
             SizeToken::Row => 60.0,
         }
@@ -1403,6 +1413,17 @@ impl Resolver {
         self.defs.is_empty()
     }
 
+    /// Whether `ids` say `display: "none"`, whatever the state (the last of them that says).
+    #[must_use]
+    pub fn gone(&self, ids: &[u32]) -> bool {
+        let of = |id: &u32| self.defs.get(id).into_iter().flat_map(|d| d.base.iter());
+        let mut display = ids.iter().flat_map(of).filter_map(|p| match p {
+            Prop::Display(d) => Some(*d),
+            _ => None,
+        });
+        display.next_back() == Some(Display::None)
+    }
+
     /// `ids` in `state` under `theme`: the base properties of each in order, then each state's that applies (hover,
     /// focus, press, selected, disabled), the tokens made values; cached until the theme changes.
     pub fn resolve(&mut self, ids: &Arc<[u32]>, state: u8, theme: &Theme) -> Rc<Computed> {
@@ -1520,6 +1541,22 @@ mod tests {
         // (Modern blue: the slate surface and the soft blue focus of the menu before the launcher's palette)
         assert_eq!(all[2].color(Color::Token(ColorToken::Surface)), rgba8(21, 23, 30, 250));
         assert_eq!(all[2].color(Color::Token(ColorToken::Focus)), rgba8(110, 148, 250, 255));
+    }
+
+    #[test]
+    fn the_themes_corners_the_moderns_the_same_classics_smaller_at_every_step() {
+        let [dark, classic, blue] = [Theme::modern_dark(), Theme::classic(), Theme::modern_blue()];
+        for t in [
+            SizeToken::RadiusSmall,
+            SizeToken::Radius,
+            SizeToken::RadiusTab,
+            SizeToken::RadiusCard,
+            SizeToken::RadiusPill,
+        ] {
+            let (d, c, b) = (dark.size(t), classic.size(t), blue.size(t));
+            assert!((d - b).abs() < f32::EPSILON, "{t:?}: Modern blue's {b}, Modern dark's {d}");
+            assert!(c > 0.0 && c < d, "{t:?}: Classic a bit rounded, less than the others: {c}, {d}");
+        }
     }
 
     #[test]

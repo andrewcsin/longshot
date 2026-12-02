@@ -142,12 +142,9 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Microphone gain | Software input level, 0–400%; applies to new samples without changing system volume | 100% |
 | | Test microphone | Start/stop capture; the Microphone level line under it shows the level while it runs | Stopped |
 | | Microphone level | A live bar, shown while Test microphone runs: the level after the gain | |
-| Gameplay | FPS counter | Off, FPS, Frame time, Graph, Breakdown, Dev | Off |
-| | FPS counter position | Top right, Top left, Bottom right, Bottom left | Top right |
-| | FPS counter size | Auto, Small, Medium, Large | Auto |
-| | FPS counter details | Opens the FPS counter details page: Version and hardware at every level (Off, On; Off), then a line each of the Dev level (VRAM, Textures, Draws, Dispatches, Render passes, Draws skipped, Texture uploads, Pipelines built, GPU slot waits, Queue submits, Write-backs) and the footer's CPU and GPU lines and its render lines: the resolution the 3D is drawn at and what upscales it (Off, On; On each) | Version and hardware off, every line on |
-| | Menu size | Small, Medium, Large | Medium |
-| | Menu theme | Modern dark (the launcher's browns), Classic (the game's own tan and gold), Modern blue (slate greys and blue, the menu's earlier look); the menu, the FPS counter and the start-up screen | Modern dark |
+| Gameplay | Menu size | Small, Medium, Large | Medium |
+| | Compact menu | Off, On: the menu small at the bottom left, so more of the game shows (the Compact menu key, or a controller's Y, switches it too) | Off |
+| | Menu theme | Modern dark (the launcher's browns), Modern blue (slate greys and blue), Classic (the game's own tan and gold); the menu, the FPS counter and the start-up screen | Modern dark |
 | | Game speed | Per frame, Real time | Real time |
 | | Game language | The game's 16 languages, each by its own name (after a restart) | The language your version was built in, else English (US) |
 | | Menu language | Auto (the game's language), or English, Português (Brasil), Español (Latinoamérica), Español (España), Français, Deutsch, Italiano, Nederlands, Polski, Русский, 日本語, 한국어, 简体中文, 繁體中文 | Auto |
@@ -194,9 +191,13 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Tap tag | Holds the chosen tag to the game's reader | |
 | | Remove tag | Takes it off the reader | |
 | | Scan tag on controller | Reads a tag you own with a Switch 2 Pro Controller (USB) and saves it in your NFC folder | |
-| Debug | Debug tools | On Debug's **Cheats** page, its first line, as the rows below it to Movement speed: Off, On (while on, the tools below it: Heart protection, No-clip flight, Mark position, Return to mark, Time of day and Set time, Pouch item, Change by and Change quantity, Free camera, Teleport to and Teleport, Switch age, an item of each inventory section (Equipment, Items, Masks, Upgrades, Quest) and its Amount, Movement speed) | Off |
-| | Autosave | On the Cheats page, with Debug tools. On or Off, available with Debug tools off. Enabling Debug tools switches Autosave to Off. Off skips supported autosaves, including the verified map transitions. You can still save manually. | On |
-| | Player: Damage taken | Half, Normal, Double, Quadruple (live, while Debug tools is on; Half rounds damage up to a quarter heart; Heart protection wins) | Normal |
+| Debug | Enable cheats | The only row of Debug's **Cheats** page while it is off: Off, On (while on, the cheats below it: Damage taken, Heart protection, No-clip flight, Mark position, Return to mark, Time of day and Set time, Pouch item, Change by and Change quantity, Free camera, Teleport to and Teleport, Switch age, an item of each inventory section (Equipment, Items, Masks, Upgrades, Quest) and its Amount, Movement speed) | Off |
+| | FPS counter | Off, FPS, Frame time, Graph, Breakdown, Dev | Off |
+| | FPS counter position | Top right, Top left, Bottom right, Bottom left | Top right |
+| | FPS counter size | Auto, Small, Medium, Large | Auto |
+| | FPS counter details | Opens the FPS counter details page: Version and hardware at every level (Off, On; Off), then a line each of the Dev level (VRAM, Textures, Draws, Dispatches, Render passes, Draws skipped, Texture uploads, Pipelines built, GPU slot waits, Queue submits, Write-backs) and the footer's CPU and GPU lines and its render lines: the resolution the 3D is drawn at and what upscales it (Off, On; On each) | Version and hardware off, every line on |
+| | Autosave | On or Off. Turning Enable cheats on turns it off; turn it on again if you want it. Off skips supported autosaves, including the verified map transitions. You can still save manually. | On |
+| | Player: Damage taken | Half, Normal, Double, Quadruple (on the Cheats page, live, while Enable cheats is on; Half rounds damage up to a quarter heart; Heart protection wins) | Normal |
 | | Developer: Save my pipeline list | Saves a zip of the pipelines your play built into Downloads ([send your pipeline list](reporting-and-contributing.md#send-your-pipeline-list)) | |
 | | Developer: Frame pacing | Off, On | Off; a quality preset turns it on |
 | | Developer: Threaded rendering | Auto, On, Off (after a restart). Auto is On with 4 or more processor cores for the game, Off with fewer or where it is not safe (recorder thread alone with 6 or more when buffer pools have no mirrors) | Auto |
@@ -210,17 +211,20 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Developer: Intel quick compute builds | Off, On (changes at once; Intel graphics on Windows only) | On |
 | | Developer: Set up for a weak laptop | Sets the rows for integrated graphics with 4 CPU threads or fewer (shown on integrated graphics only) | |
 | | Developer: Mod inspector corner line | Off, On: a line in the screen's corner, always shown: the mods' script time and their faults (the mod inspector, <kbd>F8</kbd>, is the Mods tab's) | Off |
-| | Input recording: Record input | Records your input from Link's next update until you press it again: the controller, motion, the mouse camera, and the Debug tools' teleports and switches. The file goes in your folder, `recordings/`. For tests and bug reports | |
+| | Input recording: Record input | Records your input from Link's next update until you press it again: the controller, motion, the mouse camera, and the cheats' teleports and switches. The file goes in your folder, `recordings/`. For tests and bug reports | |
 | | Input recording: Play recording | Opens a page: Stop playback while one plays, Last recording, then your recordings, newest first. Link is taken to a recording's age and map and put where it started; your controller does nothing for the game until it ends or you stop it, and the menu turns compact so you can watch | |
 | | Input recording: Drift correction | Off, Every update, Every second, Every 5 s: how often a replay puts Link and the camera back on the recording while they are within 1 m of it | Every update |
 
 For a live preview while adjusting Custom HUD placement, use the compact menu: the menu's card a quarter of the screen
 wide and half as high, smaller text, and more of the game through it. Right Shift (or Y on a controller; △ on
-PlayStation's) switches to it and back (as you let the key go, with no other key pressed meanwhile); the menu stays so until you quit the game. A section's title shuts and opens the
-section (Enter, A or a click).
+PlayStation's) switches to it and back (as you let the key go, with no other key pressed meanwhile), and so does **Gameplay → Compact
+menu**; the menu stays so the next time you play. A section's title shuts and opens the section (Enter, A or a click).
+On the keyboard, Page Up and Page Down go to the previous and the next section, Home and End to the previous and the
+next tab.
 
-The **Debug** tab is for testing. Its first line opens the **Cheats** page. There, **Debug tools** (or `LONGSHOT_SET=system/cheats:debug_tools=1` in `longshot_env.txt`) add flight, a free
-camera, teleport, the inventory and the other tools below the row. Its **Developer** rows are workarounds to try when a
+The **Debug** tab is for testing. Its first line opens the **Cheats** page. There, **Enable cheats** (or `LONGSHOT_SET=system/cheats:debug_tools=1` in `longshot_env.txt`) shows the cheats:
+flight, a free camera, teleport, the inventory and the others. The cheats that mods bring are on their pages of the
+Mods tab, whatever this row says. Its **Developer** rows are workarounds to try when a
 helper asks you to. Each ammunition's amount fits in its bag, as in the game: adding ammunition Link has no bag for
 gives the smallest bag first, filled. The Inventory's Upgrades and More Upgrades hold the bags. Empty Bottle counts the
 empty bottles Link carries, and Left takes one away; a bottle with something in it stays.
@@ -337,7 +341,7 @@ empty bottles Link carries, and Left takes one away; a bottle with something in 
   **Intel shader compiles** (Intel graphics on Windows): One at a time is the safe choice; Side by side builds faster
   on many cores but can crash in Intel's driver. Auto is side by side on the Arc B-series with driver 101.9154 or newer,
   and for the shader preparation's graphics pipelines on every Intel GPU with driver 101.9175 or newer.
-- **FPS counter** has five levels: **FPS**; **Frame time** (with the 1% low, green at the cap's rate, amber under it,
+- **FPS counter** (Debug, after Cheats) has five levels: **FPS**; **Frame time** (with the 1% low, green at the cap's rate, amber under it,
   red under two thirds of it); **Graph** (the last 4 seconds, red marks over frames that took twice the cap's time);
   **Breakdown** (where each frame's time went: the game, the renderer, the waits); **Dev** (the renderer's own numbers,
   for bug reports). Its footer shows the version, CPU, GPU and driver, then the resolution the 3D was drawn at and what

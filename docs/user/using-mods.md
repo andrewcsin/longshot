@@ -93,8 +93,12 @@ need an update of its own.
 ## Turn a mod off
 
 Open Longshot's menu in the game (<kbd>F1</kbd>) and go to the **Mods** tab (it is there when you have mods). It
-lists your mods, each On or Off: Left and Right switch the selected one. The change applies at the next start: the
-list's first lines then include **Restart now**, and closing the menu offers the restart too.
+lists your mods first, each with its state at the end of its line (On, Off, or what it needs: Needs your OK, Waits for
+permissions, Stopped, Failed, Not loaded, Cannot run, On, unsafe), and Longshot's own mods under **Built-in**, shut until
+you open it (its title says how many of them need you). Enter on a mod opens its page, whose first row switches it. The
+change applies at the next start: the list's first lines then include **Restart now**, and closing the menu offers the
+restart too. A mod's **Permissions** page lists what it may do in plain words, the ones it needs first, then the ones
+it may ask for (a checkbox each, which you can switch), the risky ones marked; the help card says more about each.
 
 **Safe start** starts the game once with none of your mods (only Longshot's own): for a mod that keeps the game from
 playing. Ask for it from your launcher (its Safe start) or with `Longshot.exe play --safe-start`; the Mods tab's last line

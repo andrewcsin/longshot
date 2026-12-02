@@ -53,7 +53,7 @@ use crate::{command, debug_tab, tab};
 /// The mod's id.
 pub const ID: &str = "system/cheats";
 
-/// The developer area's Autosave setting (the Debug tab's), turned off as the Debug tools are turned on.
+/// The developer area's Autosave setting (the Debug tab's), turned off as the cheats are turned on.
 const AUTOSAVE_ROW: &str = "autosave:";
 /// The mod that declares it.
 const AUTOSAVE_MOD: &str = "system/developer";
@@ -63,7 +63,7 @@ const AUTOSAVE_MOD: &str = "system/developer";
 /// What the rows say, read once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rows {
-    /// Debug tools.
+    /// Enable cheats.
     pub tools: bool,
     /// Heart protection's row.
     pub hearts: bool,
@@ -359,7 +359,7 @@ impl CheatsMod {
         }
     }
 
-    /// One of the Debug tools' actions, taken at Link's next update (refused, and logged, while the tools are off).
+    /// One of the cheats' actions, taken at Link's next update (refused, and logged, while the tools are off).
     fn act(code: i32) {
         if let Err(e) = command::run(i64::from(code), command::Origin::Menu) {
             host_sys::log::warn(&format!("cheats: the action {code} is refused: {e}"));
@@ -414,7 +414,7 @@ impl Mod for CheatsMod {
         self.reset_rows(cx);
         // (the knobs, the action and the list back to the game as shipped whenever the mod stops, a fault included)
         cx.journal().live(Live {
-            what: "the Debug tools' knobs and the cheats' list".into(),
+            what: "the cheats' knobs and the cheats' list".into(),
             undo: Box::new(|_, _| {
                 Knobs::OFF.apply();
                 tab::clear();
@@ -461,7 +461,7 @@ impl Mod for CheatsMod {
                 if cx.settings().get_bool(DEBUG_TOOLS).unwrap_or(false)
                     && cx.settings().set_of(AUTOSAVE_MOD, AUTOSAVE_ROW, &SettingValue::Bool(false)).is_err() =>
             {
-                host_sys::log::warn("cheats: the Autosave row could not be turned off with the Debug tools");
+                host_sys::log::warn("cheats: the Autosave row could not be turned off with the cheats");
             }
             _ => {}
         }

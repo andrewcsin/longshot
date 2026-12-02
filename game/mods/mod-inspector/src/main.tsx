@@ -1,7 +1,7 @@
 // The mod inspector: Longshot's built-in mod debugger and profiler (a system mod, docs/modding/system-mods.md). Its key (F8
 // until the player binds another in its page of the Mods tab) opens it over the whole screen (a fullscreen Window), with
 // the focus: the game gets no input while it is open, the arrows or the D-pad move between its controls, the shoulder
-// buttons (PageUp, PageDown) between its tabs, Esc, B or its close box closes it. It is a tool the player opened on purpose
+// buttons (Home, End) between its tabs, Esc, B or its close box closes it. It is a tool the player opened on purpose
 // to read, so it takes the input as it opens; its action does not fire while it has the input (a mod's actions only fire
 // while the game has the input).
 //

@@ -14,6 +14,7 @@ use game_ui::core::Msg;
 use game_ui::menu_layout::{Screen, dp, text_px};
 use game_ui::ops::{Change, Surface};
 use game_ui::shadow::{Grants, Shadow};
+use game_ui::style::{SizeToken, Theme};
 
 /// The engine tree's id.
 pub const ID: &str = "engine:menu-frame";
@@ -56,8 +57,10 @@ pub struct FrameIn {
     /// The last input was the keys or the pad, not the pointer (`out::POINTER` clear): the controller bar shows its
     /// hints (the keys' caps or the pad's glyphs, as the renderer's glyphs say) and slides in; the pointer's hides it.
     pub keys: bool,
-    /// The player's menu is compact (`out::COMPACT`).
+    /// The player's menu is compact (the Compact menu row).
     pub compact: bool,
+    /// The Menu theme, for its cards' corners (drawn at the menu's size).
+    pub theme: i32,
     /// The compact key is Right Ctrl, not Right Shift (the Compact menu key row).
     pub compact_ctrl: bool,
     /// A dropdown of the page is open (`out::DROPDOWN`): its hints.
@@ -177,13 +180,13 @@ fn place(r: [f32; 4]) -> String {
 /// How the parts ease from one place to another: the page's own easing (`game_ui::core::DENSITY_EASE`).
 const EASE: &str = "{\"duration\":0.18,\"easing\":\"ease-out\"}";
 
-/// A card's style (the page's, the help's): the theme's card colour over the game, its corners and its soft shadow.
+/// A card's style (the page's, the help's): the theme's card colour over the game, the theme's corners and its soft shadow.
 fn card_style(f: &FrameIn, v: &dyn Fn(f32) -> f32) -> String {
     let d = dp(f.unit);
     format!(
         "\"background\":\"{}\",\"borderRadius\":{:.1},\"boxShadow\":{{\"x\":0,\"y\":{:.1},\"blur\":{:.1},\"color\":\"$shade\"}}",
         if f.compact { "$cardCompact" } else { "$card" },
-        v(f.screen().radius()),
+        v(Theme::by_number(f.theme, 0).size(SizeToken::RadiusCard) * d * f.screen().density()),
         v(6.0 * d),
         v(24.0 * d),
     )
@@ -402,9 +405,8 @@ fn build(f: &FrameIn) -> Built {
             p,
             "ButtonPrompt",
             &format!(
-                "\"fontSize\":{:.1},\"fontWeight\":\"bold\",\"color\":\"#000000\",\"background\":\"$sand\",\"borderRadius\":{:.1},\"size\":{{\"height\":{h:.1}}},\"minSize\":{{\"width\":{h:.1}}},\"padding\":{{\"left\":{:.1},\"right\":{:.1}}},\"alignItems\":\"center\",\"justifyContent\":\"center\"",
+                "\"fontSize\":{:.1},\"fontWeight\":\"bold\",\"color\":\"#000000\",\"background\":\"$sand\",\"borderRadius\":\"$radius\",\"size\":{{\"height\":{h:.1}}},\"minSize\":{{\"width\":{h:.1}}},\"padding\":{{\"left\":{:.1},\"right\":{:.1}}},\"alignItems\":\"center\",\"justifyContent\":\"center\"",
                 v(16.0 * d),
-                v(9.0 * d),
                 v(6.0 * d),
                 v(6.0 * d),
                 h = v(30.0 * d)
@@ -579,6 +581,7 @@ mod tests {
             lang: "en".into(),
             keys: false,
             compact: false,
+            theme: 0,
             compact_ctrl: false,
             dropdown: false,
             hints: Vec::new(),
@@ -644,7 +647,10 @@ mod tests {
         let (full, compact) = (ops(false), ops(true));
         assert_eq!(full.matches("\"background\":\"$card\"").count(), 2, "the page's card and the help's");
         assert_eq!(compact.matches("\"background\":\"$cardCompact\"").count(), 2);
-        assert_eq!(full.matches("\"borderRadius\":19.0").count(), 2, "the launcher's corners");
+        for (theme, r) in [(0, "19.0"), (1, "8.0"), (2, "19.0")] {
+            let ops = build(&FrameIn { theme, ..input(true, false, 1920.0) }).tree.ops();
+            assert_eq!(ops.matches(&format!("\"borderRadius\":{r}")).count(), 2, "theme {theme}: its corners");
+        }
         assert!(full.contains("\"width\":768.0"), "two fifths: {full}");
         assert!(compact.contains("\"width\":480.0,\"height\":540.0"), "a quarter, half the height: {compact}");
         assert!(full.contains("\"fontSize\":21.0") && compact.contains("\"fontSize\":13.1"), "the help's text smaller");

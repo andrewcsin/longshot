@@ -30,6 +30,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "camera_speed": "&opts.camera_speed",
     "colour_vision": "&opts.colour_vision",
     "command_palette_key": "&opts.palette_key",   # (new with the command palette's key, 2026-11-24)
+    "compact_menu": "&opts.compact_menu",   # (new with the compact menu's row, 2026-12-02)
     "compact_menu_key": "&opts.compact_menu_key",
     "controller_in_background": "&opts.pad_background",
     "controller_menu_button": "&opts.pad_menu",

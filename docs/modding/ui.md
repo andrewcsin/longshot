@@ -107,11 +107,11 @@ const s = styles({
   style each frame, which costs a definition sent and resolved each time.
 - **Tokens.** A colour is `"#rrggbb"`, `"#rrggbbaa"` or a theme token: `$ink`, `$inkBright`, `$muted`, `$accent`,
   `$accentInk`, `$danger`, `$warn`, `$good`, `$surface`, `$surfaceRaised`, `$surfaceSunken`, `$border`, `$focus`, `$shade`, `$selected`,
-  `$hover`, `$card` and `$cardCompact` (a card over the live game, 80% and 70% opaque: the Insert menu's), `$sand` (soft ink: a tab's title, a key cap), `$tab` and `$tabHover` (the selected tab's fill and one under the pointer), `$backdrop`,
+  `$hover`, `$card` and `$cardCompact` (a card over the live game, 90% and 70% opaque: the Insert menu's), `$sand` (soft ink: a tab's title, a key cap), `$tab` and `$tabHover` (the selected tab's fill and one under the pointer), `$backdrop`,
   `$backdropGlow`, `$wordmark` (the last three the start-up screen's). A length is virtual px of
   the 1920 x 1080 screen, `"n%"`, `"auto"` or a size token: `$text.small`, `$text.body`, `$text.large`, `$text.title`,
-  `$space.0` to `$space.8`, `$radius`, `$radius.pill` (round ends in Modern dark, square in Classic), `$radius.card` and `$radius.tab` (a card's over the game and a tab's, the same in every theme), `$row`, `$tab` (a header tab's height). Tokens are
-  sent as tokens and resolved by the game against the theme the player chose (the Menu theme: Modern dark or Classic),
+  `$space.0` to `$space.8`, `$radius`, `$radius.small` (a checkbox's corners), `$radius.pill` (round ends; small corners in Classic), `$radius.card` and `$radius.tab` (a card's over the game and a tab's; every radius is the same in Modern dark and Modern blue, and smaller in Classic), `$row`, `$tab` (a header tab's height). Tokens are
+  sent as tokens and resolved by the game against the theme the player chose (the Menu theme: Modern dark, Modern blue or Classic),
   so a mod styled by tokens follows it, and a theme change costs the mod nothing.
 - **The keys are the libraries' own.** A resolved style is taffy's `Style` (the layout), parley's text properties and a
   small visual of UI's (fill, border colour, corners, shadow, opacity); each key is one of those fields by its own name,
@@ -214,12 +214,12 @@ read only while a mod asks. `longshot/time`'s `now()` is the present clock both 
 
 `longshot/ui/kit` is TypeScript Longshot ships, each control a composition of the primitives and `styles()` a mod
 could write itself: `Row`, `Column`, `Stack` (its first child in the flow, the rest over it), `Grid` (`columns`),
-`Spacer`, `Divider`, `Section` (`title`: a heading's rows, its title small in the accent; `rule`: a line under it; its title a row that shuts and opens it, a chevron at its end, that turns, its rows eased by their height and `inert` while shut (the focus walks past them), shut for the session by `id` or title; `collapsible={false}` for a fixed one; a page's focus starts at its first row, the title over it reached by Up),
-`Card` (`over`: the Insert menu's card over the live game, `compact` for its clearer one), `Badge` (`tone`), `Progress`, `Button` (`variant`: `"secondary"`, a settings row's action drawn as the inputs' well across its room; `"primary"`, an important action in the accent), `Checkbox` (on or off, the launcher's checkbox; `Toggle` is the same), `Field` (a label and a control in the menu's row: every
+`Spacer`, `Divider`, `Section` (`title`: a heading's rows, its title small in the accent; `rule`: a line under it; its title a row that shuts and opens it, a chevron at its end, that turns, its rows eased by their height and not there while it is shut (they cost nothing; they are drawn whole before they are eased in), shut for the session by `id` or title; `shut`: shut until the player opens it; `value`: a muted text on its title row, seen while it is shut; a click on the title leaves the focus where it was; `collapsible={false}` for a fixed one; a page's focus starts at its first row, the title over it reached by Up),
+`Card` (`over`: the Insert menu's card over the live game, `compact` for its clearer one), `Badge` (`tone`), `Progress`, `Button` (`variant`: `"secondary"`, a settings row's action drawn as the inputs' well across its room; `"primary"`, an important action in the accent), `Checkbox` (on or off, the launcher's checkbox, with a `label` a whole row that a click anywhere checks; `Toggle` is the same), `Field` (a label and a control in the menu's row: every
 Field's control one width, 55% of the row and at least 280, its label the rest on one line; `compact`: the control as wide as it is, the label taking all the rest (a labelled `Checkbox` is such a row); with no label, the control
 across the row, from the labels' start to the controls' end), `Link` (a link to another page or a row's own action: a
-well across the row, its label, an optional muted `value` and a chevron; `back` for a page's Back; `inline` for a row
-the mod lays out itself), `Page` and `PageBody` (a page whole, and its rows scrolling in the room left), `SubPage` (a page a link opened: its first row "‹ Back", then its title's section) and
+well across the row, its label, an optional muted `value` and a chevron; `inline` for a row
+the mod lays out itself), `Page` and `PageBody` (a page whole, and its rows scrolling in the room left; `page`: its name, its place kept by it), `Pages` (pages shown one at a time, each whole from its first frame), `SubPage` (a page a link opened: a small Back button before its title, then its rows), `Note` (a line of plain text: `tone` muted or danger, `small`) and `Fact` (a label and its value), both from where the rows' labels start, and
 `SettingRow` (one of the mod's [declared settings](settings.md) as its standard row, bound to its value). The Insert
 menu is built from these same parts, as any mod would use them ([A settings page](#a-settings-page)). The containers take `gap`, `padding`, `align`, `justify`, `wrap` and `grow` as props; every control
 takes a `style` given after its own, so a mod restyles one without copying it. The game compiles the kit the first time a
@@ -262,10 +262,35 @@ function Look({ onOpen }: { onOpen: () => void }) {
 What each part gives, and where it lives:
 
 - **Rows** (kit): `Field` puts a label at the start and the control in one width at the end, so every row's control
-  lines up; `Checkbox` with a label is such a row, its box where the controls start (a click on the label checks
-  it too); `Link` is a row that opens a page (`back` for its Back), and the place for a
+  lines up; `Checkbox` with a label is such a row, its box where the controls start, the whole row its control (a
+  click anywhere on it, its label too, checks it once; the pointer lights the row); `Link` is a row that opens a page, and the place for a
   row's second action, under it (never beside a Slider or a Choice, whose Left and Right change the value).
-- **Headings** (kit): `Section`, its title where the rows' labels start.
+- **Headings** (kit): `Section`, its title where the rows' labels start. Text of a page's own goes in a `Note` or a
+  `Fact`, which start there too.
+- **Sub-pages** (kit): `Pages` shows one of a page and its sub-pages at a time, and `SubPage` is a sub-page's header: a
+  Back button (focus key `@back`, which Back presses), then the title on the same line. The focus starts on the
+  sub-page's first row; Up from it reaches the button.
+
+  ```tsx
+  <Pages at={open ? "advanced" : "look"} keep={["look"]} page={(key, shown, end) => key === "advanced"
+    ? (
+      <PageBody page="advanced">
+        <SubPage back="Back" title="Advanced" onBack={() => setOpen(false)}>
+          <Checkbox label="Fast fade" value={fast} onChange={setFast} />
+        </SubPage>
+        {end}
+      </PageBody>
+    ) : <Look onOpen={() => setOpen(true)} end={end} />} />
+  ```
+
+  A page is drawn out of sight, over as many frames as it takes ([below](#a-big-tree-over-a-few-frames)), then shown at
+  once, so no row appears after another; `end`, last in it, is how `Pages` knows. A page `keep` names stays drawn once
+  left: going back to it costs nothing. What is out of sight (a panel of `Tabs` not shown, a `display: "none"` box) is not
+  laid out at all. The Insert menu keeps its tabs so, and makes those not yet visited ready one at a time.
+- **A page's place** (engine): a `Scroll` (or a `Box` in one) with `page` is a page by that name: where it was scrolled
+  and the control focused last in it (by its `focusKey`) are kept while the game runs, and are there again when the page
+  is, each page its own, two pages in one `Scroll` too. A page never shown starts at its top. Give every page's `PageBody`
+  its `page`.
 - **Scrolling** (engine): a `Scroll` (`PageBody`'s) scrolls the focus into view with a row to spare, eased by a
   critically damped spring that keeps its speed when the focus moves on (a held D-pad scrolls steadily); a wheel notch
   glides about 100 px and stops within 0.3 s; a touchpad moves the content 1:1 and glides gently after; an end is a
@@ -279,18 +304,23 @@ What each part gives, and where it lives:
 - **The highlight** (engine): one look for every control, a 2 px edge in `$focus`. With the keys and the pad the
   focus lights its whole row (a Box with `focusRow`, as every labelled `Field` is: label and control together), or
   the control when it has no row; with the pointer only the control under it shows a faint edge (and its own `hover`
-  style), never the row. Hover never moves the focus. The focus shows as `:focus-visible` does on the web: in the keys' and the
+  style), never the row (a `Section`'s title, and a control that is its own row (`focusRow` on a `Pressable`, as a labelled
+  `Checkbox` is), show the pointer by their fill alone). Hover never moves the focus, and the focus's `focus` style is the keys' and the pad's too. The focus shows as `:focus-visible` does on the web: in the keys' and the
   pad's mode, never after a click (a TextInput's always, while it is typed into). The last input decides the mode: a
   key or the pad, the keys' mode; the pointer moved, a click or the wheel, the pointer's.
 - **A banner menu** (engine): a `Choice` with `banner` and an icon (`name`) is drawn in the host's banner, at its
   right end (the Insert menu's power menu: `<Choice banner name="power" options={["Restart", "Quit"]} value={-1}
   onChange={...} />`). It is the tab bar's last stop: E past the last tab or Right on it reaches it, Q or Left goes
   back; Confirm or a click opens its options as a dropdown under it, right-aligned; value -1 chooses none.
+- **Page Up and Page Down** (engine): the previous and the next `Section`: its title comes to the top of the view (as far
+  as the page scrolls) and has the focus, so the arrows go on from it. A shut section counts, and stays shut; the rows
+  before the first title are one too. A page with no sections scrolls by a view. **Home and End** are the previous and
+  the next tab, as Q and E. Not while a text field is typed into, a `Keybind` listens or a dropdown is open.
 - **Keys on a hosted page** (engine): W, A, S and D are the arrows, Q and E the tab keys, Space is Enter, by the
   keys' places (AZERTY's Z, Q, S, D and A, E), except while a text field is typed into or a Keybind listens.
 - **The frame** (host): a page hosted in the Insert menu (`surface: "settings"`; a mod's page in the Mods tab is a
   `ModPage` of it) sits in the menu's card (`$card` over the live game, two fifths of the screen wide), with a help card
-  beside it showing the focused control's `label` and `help`, and a controller bar of hints in the keys'
+  beside it showing the focused control's `label` and `help` (while the pointer is the last input, those of the row under it, a disabled one's too; hovering moves no focus), and a controller bar of hints in the keys'
   and the pad's mode. The page's room starts at the header's bottom edge (its rows scroll up under it) and ends at
   the bar's top while the bar shows, growing back as it slides out, the focus kept in view all the while (`PageBody`'s
   scroll takes that room). These are the host's, drawn by the engine around whatever page it hosts: a mod gets them by
@@ -298,8 +328,8 @@ What each part gives, and where it lives:
   `hints` on any node (`Page` takes it too): `[{ action: "confirm", label: "Change" }, { action: "key", keyName: "R",
   label: "Reset all" }]`, the focused control's nearest `hints` winning. They show first, with the right glyphs or
   key caps for the input's mode; the bar's own hints of other actions follow. `game.ui.hints()` reads them in a test. A floating `Window` has no card, help card or bar.
-  Right Shift (or Right Ctrl, the player's Compact menu key) or a pad's Y makes the menu **compact**: the page in a card a
-  quarter of the screen wide and half as high, everything in it at a density of 0.625. A page needs nothing for it: on a
+  Right Shift (or Right Ctrl, the player's Compact menu key) or a pad's Y makes the menu **compact** (a setting, the Gameplay tab's Compact menu; it stays so the next time): the page in a card a
+  quarter of the screen wide and half as high at the bottom left, everything in it at a density of 0.625. A page needs nothing for it: on a
   16:9 screen at the Small and Medium Menu sizes its layout is the full size's, scaled (at Large it is narrower) (`game.ui.nav("compact")` toggles it in a test, `game.ui.menu()` says
   where the cards are, and `game.ui.host(mod, "settings", { width, height })` hosts the page in a window of that size).
 
@@ -327,8 +357,8 @@ The reconciler renders until the mod's script has run 0.5 ms of CPU in the frame
 the 2 ms warning counts them). A component still to render past that (one made, or one given new
 props) renders at the next frame, what it showed staying till then: a page of a few hundred nodes built whole, or a
 big tree drawn again, takes a few frames, and the frame stays under the 2 ms warning (the batch is committed after
-the render). Each frame renders at least one component, so it always gets there. To show the top of a
-page first, put it first: components render in the order they appear. Under `mod test`'s fake game a frame renders 24
+the render). Each frame renders at least one component, so it always gets there. Components render in the order they
+appear; a page that must appear whole is the kit's `Pages`. Under `mod test`'s fake game a frame renders 24
 components at most instead, the same on every PC: a test waits for a page drawn whole until `game.ui.pending` is false
 (testing.md), not a count of frames.
 
@@ -364,7 +394,7 @@ measure.
 
 There is one focus model, the Insert menu's: the arrows and the D-pad move the focus to the nearest control that way on
 the screen (a `List` row by row), Enter and A press, Left and Right change a `Slider` or a `Choice`, the shoulders and
-PageUp and PageDown switch a window's `Tabs`, Back closes what is open inside before the window. A tab the player
+Home and End switch a window's `Tabs`, Page Up and Page Down go by its page's sections, Back closes what is open inside before the window. A tab the player
 switches to gives the focus to its panel's first control (not the `Tabs`) once the mod shows that panel. The mouse
 hovers and clicks; typing goes to the text field with the focus. A mod hints with `focusKey` and `autoFocus`; it cannot
 break the order, which is the layout's.
@@ -417,7 +447,7 @@ break the order, which is the layout's.
 | `worlds()` | each World root and where the game placed it this frame (`visible`, `x`, `y`, `depth`, `alpha`, `point`), through the fake camera |
 | `canvas(target?)` | a Canvas's draw list as the game keeps it, a command an object (`{ op: "circle", x, y, r, fill, ... }`), its colours as `color()` gives them |
 | `image(target?)` | an image as the game has it: `{ src, state, width, height, bytes, why }` (`"ready"`, `"failed"` with the game's reason, `"loading"`) |
-| `host(mod, surface?, window?)`, `menu()`, `openDebug(mod?)`, `closeDebug()`, `debugPage()`, `setDebugKey(key)`, `pressDebugKey()` | a page hosted as the Insert menu hosts one (a settings page, its top Tabs' titles on the banner; in a window of a size of its own), the Insert menu round it (`{ compact, density, card, help, banner, tabs, hints }`, pixels), the player opening and closing the debug page, and the debug page mounted (`{ root, title, open }`) |
+| `host(mod, surface?, window?)`, `menu()`, `help()`, `openDebug(mod?)`, `closeDebug()`, `debugPage()`, `setDebugKey(key)`, `pressDebugKey()` | a page hosted as the Insert menu hosts one (a settings page, its top Tabs' titles on the banner; in a window of a size of its own), the Insert menu round it (`{ compact, density, card, help, banner, tabs, hints }`, pixels), the player opening and closing the debug page, and the debug page mounted (`{ root, title, open }`) |
 | `commits`, `lastBatch` | the batches the mod's UI sent, and the last one's changes (`["text", id, text]`, `["draw", id]`, ...): an idle frame sends none |
 | `snapshot()` | the screen drawn by the reference renderer, as PNG bytes: compare against a file of the mod's |
 
@@ -536,8 +566,8 @@ mount(<Tracker />, { surface: "hud", id: "tracker", title: "Item tracker", regio
 
 A window open on the screen does not take the game's input. It **has the focus** only when the player clicks it, or its
 mod mounted it with `focus: true` (keep that for a window the player asked for that moment). While it has the focus the
-game gets none of the player's input: the arrows and the D-pad move between its controls, Enter and A press, PageUp,
-PageDown and the shoulders switch its `Tabs`, Esc and B close it (what is open inside first: a field being typed into, a
+game gets none of the player's input: the arrows and the D-pad move between its controls, Enter and A press, Home,
+End and the shoulders switch its `Tabs`, Esc and B close it (what is open inside first: a field being typed into, a
 `Keybind` waiting). `passInput` leaves the game its keys and controller (a strip over the live game). `closeOn` names one of the mod's own [actions](input.md) (a keybind setting's id; the host refuses any other): pressed while the window has the focus, it closes the window and does nothing else, so the key that opens a window closes it too. The player drags a
 window by its title bar and, when `resizable`, resizes it; `onMove` and `onResize` tell the mod, and its `x`, `y`,
 `width` and `height` props win again when they change. A `fullscreen` window fills the screen and is never dragged.
@@ -607,10 +637,13 @@ open and the status. A new generation forgets the declarations and rows kept (th
 - `useRow(key)`: a row, drawn again only when that row changes.
 - `useDecls(page, lay?, keysOf?)`: a page's declarations, laid out by `lay` (kept with them), read once a generation a
   page: the declarations in one frame, the page's rows (`keysOf`, by default its rows' keys) in one `rows` call the
-  next, then drawn; `undefined` until then. `page` null reads nothing.
+  next, then drawn; `undefined` until then. `page` null reads nothing. `first` false: a page made ready while another is shown, read
+  after it. A declaration or a row that reads the same as in the generation before keeps its object, so its line is not
+  drawn again.
 - `useRows(keys, select)`: `select` of those rows as kept, drawn again only when its result changes (shallowly). After
   a new generation it gives the rows kept from before until the page is read again (a row never read is read then).
-- `useStatus()`, `useMenu()`: the status, and `{ generation, menuOpen }`.
+- `useStatus()`, `useStatusOf(select)`, `useMenu()`: the status, what `select` takes of it (drawn again only when that
+  changes), and `{ generation, menuOpen }`.
 - `row(key)`, `decls(...)`, `currentStatus()`: the same outside a component; `keptRow(key)` a row as kept, from the
   generation before too (read only when never read); `showing(keys)` tells the game the page shown is the one of those
   rows (a read of its first, unless the last read told it already): the renderer runs page-bound work, such as the

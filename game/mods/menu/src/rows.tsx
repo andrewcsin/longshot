@@ -3,10 +3,10 @@
 
 import { Choice, Keybind, Slider, Text, TextInput, memo } from "longshot/ui";
 import type { StyleRef, UiNode } from "longshot/ui";
-import { Button, Checkbox, Column, Field, Link, Progress, Row, Section, Toggle } from "longshot/ui/kit";
+import { Button, Checkbox, Column, Field, Link, Note, Progress, Row, Section, Toggle } from "longshot/ui/kit";
 import * as host from "longshot/settings-host";
-import type { SettingsHostDecl, SettingsHostRow, SettingsHostStatus } from "longshot/settings-host";
-import { keptRow, useRow } from "longshot/settings-host/store";
+import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
+import { keptRow, useRow, useStatus, useStatusOf } from "longshot/settings-host/store";
 import { t } from "longshot/i18n";
 import { BIND, CHOICES, RECORDING_ROWS, askingOf, shownOrder, bindValue, helpOf, micTexts, pageLines, rowState, swapOf,
   valuesOf } from "./view.ts";
@@ -24,8 +24,6 @@ interface RowProps {
   readonly d: SettingsHostDecl;
   readonly s: SettingsHostRow;
   readonly go: Go;
-  /** A link's: the page Back left, its link focused again (autoFocus). */
-  readonly came?: string | null;
   /** Its Field's style. */
   readonly style?: StyleRef;
   /** A binding's page: its keys' row (the Keyboard page) or its gamepad's (the Controller page). */
@@ -112,9 +110,13 @@ function BindingRow({ d, s, go, bind }: RowProps) {
         </Row>
       </Field>
       {b.toggle !== null ? (
-        <Checkbox label={`${d.label}: ${t("Toggle")}`} focusKey={`${d.key}:toggle`} disabled={disabled}
-          value={b.toggle === onText} help={TOGGLE_HELP[d.key] ? t(TOGGLE_HELP[d.key]) : undefined}
-          onChange={(on) => set(BIND.toggle, on ? 1 : 0)} />
+        // (its box alone the control, under the inputs' end: Up from it reaches the gamepad's second input, which
+        //  Left and Right cannot (they change it); a click on the label still checks it, the engine's label click)
+        <Field label={`${d.label}: ${t("Toggle")}`} compact>
+          <Checkbox label={`${d.label}: ${t("Toggle")}`} labelled={false} focusKey={`${d.key}:toggle`} disabled={disabled}
+            value={b.toggle === onText} help={TOGGLE_HELP[d.key] ? t(TOGGLE_HELP[d.key]) : undefined}
+            onChange={(on) => set(BIND.toggle, on ? 1 : 0)} />
+        </Field>
       ) : null}
     </>
   );
@@ -166,7 +168,6 @@ function SettingLineOf(props: RowProps): UiNode {
     case "link":
       return (
         <Link label={d.label} focusKey={d.key} help={help || undefined} disabled={s.locked !== ""}
-          autoFocus={!!props.came && d.opens === props.came}
           onPress={() => go({ kind: "open", id: d.opens, label: d.label })} />
       );
     case "button":
@@ -199,11 +200,11 @@ function SettingLineOf(props: RowProps): UiNode {
       );
     case "line":   // (a line with a range is a meter: its text, then its level as the kit's bar, lo to hi; the Microphone level's)
       return d.hi > d.lo ? (
-        <Column gap="$space.1">
+        <Column gap="$space.1" style={st.line}>
           <Text>{s.text || d.label}</Text>
           <Progress value={Math.max(0, s.value - d.lo)} max={d.hi - d.lo} style={st.meter} />
         </Column>
-      ) : <Text>{d.label}</Text>;
+      ) : <Note>{d.label}</Note>;
     case "binding":
       return <BindingRow {...props} />;
     default:
@@ -221,12 +222,13 @@ const BINDINGS_RESET = "bindings_reset";
 const SettingLine = memo(SettingLineOf);
 
 /** The Microphone level line: the test's levels and what it hears, in the menu's words, and the adjusted level's bar. */
-function MicLine({ d, status }: { d: SettingsHostDecl; status: SettingsHostStatus }) {
+function MicLine({ d }: { d: SettingsHostDecl }) {
+  const status = useStatus();
   const m = micTexts(status.mic.state, status.mic.levels);
   const said = (x: { key: string; vars: readonly (number | string)[] }) => t(x.key, [...x.vars]);
   const what = m.status.map(said).join("");
   return (
-    <Column gap="$space.1">
+    <Column gap="$space.1" style={st.line}>
       <Text>{`${d.label}: ${said(m.label)}`}</Text>
       <Progress value={Math.min(Math.max(status.mic.levels[1], 0), 1000)} max={1000} style={st.meter} />
       {what ? <Text style={st.muted}>{what}</Text> : null}
@@ -246,17 +248,17 @@ function NoRecordings({ d }: { d: SettingsHostDecl }) {
 }
 
 /** A row's line: its row (useRow), drawn again only when that row changed or its declaration did. */
-function RowLineOf({ d, go, came, bind }: { d: SettingsHostDecl; go: Go; came?: string | null; bind?: "keys" | "pad" }):
-  UiNode {
+function RowLineOf({ d, go, bind }: { d: SettingsHostDecl; go: Go; bind?: "keys" | "pad" }): UiNode {
   const s = rowState(d, useRow(d.key));
-  return s ? <SettingLine d={d} s={s} go={go} came={came} bind={bind} /> : null;
+  return s ? <SettingLine d={d} s={s} go={go} bind={bind} /> : null;
 }
 const RowLine = memo(RowLineOf);
 
 /** A page's rows, its headings made sections; a section with no row shown is left out. Laid out again only when
- *  `layout` (what of the rows is shown: the menu's useRows) or the status changed; each line reads its own row. */
-function PageRowsOf({ decls, status, page, go, came, bind }: { decls: readonly SettingsHostDecl[]; layout: string;
-  status: SettingsHostStatus; page: string; go: Go; came?: string | null; bind?: "keys" | "pad" }) {
+ *  `layout` (what of the rows is shown: the menu's useRows) or the microphone test changed; each line reads its own
+ *  row. */
+function PageRowsOf({ decls, page, go, bind }: { decls: readonly SettingsHostDecl[]; layout: string; page: string; go: Go;
+  bind?: "keys" | "pad" }) {
   const out: UiNode[] = [];
   let section: UiNode[] | null = null;
   let title = "";
@@ -267,7 +269,7 @@ function PageRowsOf({ decls, status, page, go, came, bind }: { decls: readonly S
   };
   // (the Play recording page's empty line: only while nothing else on it is shown; its rows are that page's, read with it)
   const recordings = () => RECORDING_ROWS.some((k) => keptRow(k)?.shown);
-  const testing = (status.mic.state & 1) !== 0;
+  const testing = useStatusOf((s) => (s.mic.state & 1) !== 0);
   for (const l of pageLines(decls, page, keptRow)) {
     if ("heading" in l) {
       if (bind)
@@ -286,9 +288,9 @@ function PageRowsOf({ decls, status, page, go, came, bind }: { decls: readonly S
     const binds = l.row.kind === "binding" || key === BINDINGS_RESET;
     if (binds !== (bind !== undefined))
       continue;
-    const line = key === "microphone_level" ? <MicLine key={key} d={l.row} status={status} />
+    const line = key === "microphone_level" ? <MicLine key={key} d={l.row} />
       : key === "no_recordings" ? <NoRecordings key={key} d={l.row} />
-      : <RowLine key={key} d={l.row} go={go} came={l.row.kind === "link" ? came : undefined} bind={bind} />;
+      : <RowLine key={key} d={l.row} go={go} bind={bind} />;
     (section ?? out).push(line);
   }
   flush();

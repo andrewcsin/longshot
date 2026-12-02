@@ -104,7 +104,7 @@ declare module "longshot/ui" {
    *  $wordmark, $card, $cardCompact, $sand, $tab, $tabHover. */
   export type Color = `#${string}` | Token;
   /** Virtual px of the 1920 x 1080 screen, "n%", "auto", or a size token: $text.small ... $text.title, $space.0 ...
-   *  $space.8, $radius, $radius.pill, $radius.card, $radius.tab, $row, $tab. */
+   *  $space.8, $radius, $radius.small, $radius.pill, $radius.card, $radius.tab, $row, $tab. */
   export type Length = number | `${number}%` | "auto" | Token;
   export interface Shadow {
     x?: number;
@@ -291,9 +291,11 @@ declare module "longshot/ui" {
   /** onOpen: at a slot filler's root, the slot it fills chosen again by its host (its `epoch` moved on: the Insert
    *  menu's Mods tab chosen again), to go back to its top. */
   /** density: at a HUD root, everything in it at this scale, 0.5 to 1 (as a Window's density). inert: the controls in it
-   *  are drawn, and take no focus and no pointer (a Section's shut rows). */
+   *  are drawn, and take no focus and no pointer (a Section's shut rows). page: its name (128 bytes) as a page: the Scroll
+   *  it is in keeps where it was scrolled on it, and it the control focused last in it (by its focusKey), while the game
+   *  runs; another page in the same Scroll starts at its own place. */
   export function Box(props: NodeProps & ChildrenProps & {
-    focusRow?: boolean; onOpen?: () => void; density?: number; inert?: boolean;
+    focusRow?: boolean; onOpen?: () => void; density?: number; inert?: boolean; page?: string;
   }): UiNode;
   /** Text: its children, strings and numbers. maxLines cuts it with an ellipsis. */
   export function Text(props: NodeProps & { maxLines?: number; children?: string | number | boolean | null | undefined |
@@ -305,8 +307,11 @@ declare module "longshot/ui" {
   export function Icon(props: NodeProps & ({ name: IconName; item?: never } | { item: string; name?: never }) &
     { tint?: Color }): UiNode;
   /** What the focus reaches and the player presses: any children. Its states (hover, focus, press, selected, disabled)
-   *  are its styles' and its children's. */
-  export function Pressable(props: InputProps & ChildrenProps & { selected?: boolean; onPress?: () => void }): UiNode;
+   *  are its styles' and its children's. focusRow: it is a row of its own (a labelled Checkbox's): the pointer shows by
+   *  its `hover` style alone, with no edge; the edge is the keys' and the pad's. */
+  export function Pressable(props: InputProps & ChildrenProps & {
+    selected?: boolean; onPress?: () => void; focusRow?: boolean;
+  }): UiNode;
   export interface ListProps<T> extends InputProps {
     /** The rows' items, or count alone (render then gets the index as its item). */
     items?: readonly T[];
@@ -343,9 +348,9 @@ declare module "longshot/ui" {
   export function TextInput(props: InputProps & { value: string; placeholder?: string; maxLength?: number;
     multiline?: boolean; onChange?: (text: string) => void; onSubmit?: (text: string) => void }): UiNode;
   /** What scrolls. follow "end": kept at its end while it is there (a log); selected: a child kept in view, by its
-   *  index, scrolled to each time it changes. */
+   *  index, scrolled to each time it changes. page: as a Box's. */
   export function Scroll(props: NodeProps & ChildrenProps & { axis?: "block" | "inline" | "both";
-    follow?: "none" | "end"; selected?: number }): UiNode;
+    follow?: "none" | "end"; selected?: number; page?: string }): UiNode;
   /** A before and after split: its two children over each other, each shown on its side of a divider the player drags
    *  (the mouse, or Left and Right while it has the focus): value 0 (all after) to 1 (all before). */
   export function Compare(props: NodeProps & ChildrenProps & { value: number; onChange?: (value: number) => void;
@@ -526,25 +531,38 @@ declare module "longshot/ui/kit" {
   export function Spacer(props: { size?: number }): UiNode;
   export function Divider(props: { vertical?: boolean; style?: StyleRef }): UiNode;
   /** A heading's rows: its title small in the accent, where the rows' labels start (`rule`: a line under it). */
-  /** collapsible (default true): its title a row that shuts and opens it (Enter, A or a click), a chevron at its end,
-   *  its rows eased shut and not drawn (the focus walks past them); shut stays shut for the session, by `id` or title. */
-  export function Section(props: FlexProps & { title: string; rule?: boolean; collapsible?: boolean; id?: string }): UiNode;
+  /** collapsible (default true): its title a row that shuts and opens it (Enter, A or a click, which leaves the focus
+   *  where it was), a chevron at its end; its rows eased shut, and not there while it is (they cost nothing); shut stays
+   *  shut for the session, by `id` or title. shut: shut at first, until the player opens it (this session). value: a
+   *  muted text on its title row, seen while it is shut (what it holds, what needs the player). */
+  export function Section(props: FlexProps & { title: string; rule?: boolean; collapsible?: boolean; id?: string;
+    shut?: boolean; value?: string; valueStyle?: StyleRef }): UiNode;
   /** A page: the room its surface gives it, whole, its children down (a Tabs filling it, or a PageBody). */
   export function Page(props: { style?: StyleRef; hints?: readonly Hint[]; children?: UiNode }): UiNode;
   /** A page's rows, down, scrolling in the room left (the focus kept in view with a row to spare, momentum for the
-   *  wheel and the touchpad); hosted, its room ends at the controller bar's top while the bar shows. */
-  export function PageBody(props: { style?: StyleRef; children?: UiNode }): UiNode;
-  /** A page a link opened: its first row "‹ Back" (`back`, the word in the mod's language; focus key "@back",
-   *  focused first unless autoFocus is false), then its title's section and the children. */
-  export function SubPage(props: { back: string; title: string; onBack: () => void; autoFocus?: boolean;
+   *  wheel and the touchpad); hosted, its room ends at the controller bar's top while the bar shows. page: its name, by
+   *  which its place (its scroll, the control focused last) is kept while the game runs. */
+  export function PageBody(props: { page?: string; style?: StyleRef; children?: UiNode }): UiNode;
+  /** Pages shown one at a time, each whole from its first frame: `at` the one wanted, each drawn by page(key, shown, end)
+   *  (`end` last in it, left out while it has nothing to show yet). One is drawn out of sight until it is whole, the page
+   *  before staying; those `keep` names stay drawn once left. onWhole hears each the first time it is whole. */
+  export function Pages(props: { at: string; keep?: readonly string[]; style?: StyleRef; onWhole?: (key: string) => void;
+    page: (key: string, shown: boolean, end: UiNode) => UiNode }): UiNode;
+  /** A page a link opened: its header, a small Back button (`back`, its word in the mod's language; focus key "@back")
+   *  before its title, then the children. The focus starts at its first row; Up from it reaches Back. */
+  export function SubPage(props: { back: string; title: string; onBack: () => void; children?: UiNode }): UiNode;
+  /** A line of plain text among a page's rows, starting where their labels do. */
+  export function Note(props: { tone?: "plain" | "muted" | "danger"; small?: boolean; style?: StyleRef;
     children?: UiNode }): UiNode;
+  /** A label and its value among a page's rows, read only. */
+  export function Fact(props: { label: string; value?: string; style?: StyleRef; children?: UiNode }): UiNode;
   /** A link to a page (or a row's own action): across the row as a well, its label, `value` (muted) and children,
-   *  and a chevron at the end; `back`: the chevron first, pointing back; `inline`: the well alone, not in a Field. */
+   *  and a chevron at the end; `inline`: the well alone, not in a Field. */
   export function Link(props: {
-    label: string; onPress?: () => void; back?: boolean; inline?: boolean; value?: string; help?: string;
+    label: string; onPress?: () => void; inline?: boolean; value?: string; help?: string;
     focusKey?: string; autoFocus?: boolean; disabled?: boolean; style?: StyleRef; children?: UiNode;
   }): UiNode;
-  /** A raised panel with a soft shadow; over: the Insert menu's card, over the live game, 80% opaque (compact: 70%). */
+  /** A raised panel with a soft shadow; over: the Insert menu's card, over the live game, 90% opaque (compact: 70%). */
   export function Card(props: FlexProps & { over?: boolean; compact?: boolean }): UiNode;
   export function Badge(props: { tone?: "plain" | "accent" | "danger"; style?: StyleRef; children?: UiNode }): UiNode;
   /** A bar filled value / max of the way, in the accent (or tone "danger"). */
@@ -557,10 +575,12 @@ declare module "longshot/ui/kit" {
      *  important action, the accent's fill. */
     variant?: "default" | "secondary" | "primary";
   }): UiNode;
-  /** On or off as a checkbox; with a label, a settings row (the label checks it too). */
+  /** On or off as a checkbox; with a label, a settings row that is the control whole: a click anywhere on it (its
+   *  label, the room between, the box) checks it once, and the pointer lights the row. labelled false: the box alone,
+   *  `label` only its name for the help card (in a row the mod lays out, such as a Field's). */
   export function Checkbox(props: {
     label?: string; value: boolean; onChange?: (value: boolean) => void; disabled?: boolean; help?: string;
-    focusKey?: string; autoFocus?: boolean; onReset?: () => void; style?: StyleRef;
+    focusKey?: string; autoFocus?: boolean; onReset?: () => void; style?: StyleRef; labelled?: boolean;
   }): UiNode;
   /** The same as Checkbox (its old name). */
   export function Toggle(props: {
@@ -590,7 +610,7 @@ declare module "longshot/settings-host/store" {
   /** A row as kept, even from a generation before: read now only when never read. */
   export function keptRow(key: string): SettingsHostRow | null;
   /** A page's declarations laid out, once read for this generation; undefined until then (read over the next frames). */
-  export function decls(page: string, lay?: Lay, keysOf?: KeysOf): SettingsHostDecl[] | undefined;
+  export function decls(page: string, lay?: Lay, keysOf?: KeysOf, first?: boolean): SettingsHostDecl[] | undefined;
   /** The page shown is the one whose rows are `keys`: the renderer told by a read of its first row, unless told already. */
   export function showing(keys: readonly string[]): void;
   /** The status the game last gave. */
@@ -598,12 +618,16 @@ declare module "longshot/settings-host/store" {
   /** A row, drawn again only when that row changes. */
   export function useRow(key: string): SettingsHostRow | null;
   /** A page's declarations laid out by `lay`, read once a generation a page (its rows read with it, one `rows` call):
-   *  undefined until read; `page` null reads nothing. */
-  export function useDecls(page: string | null, lay?: Lay, keysOf?: KeysOf): SettingsHostDecl[] | undefined;
+   *  undefined until read; `page` null reads nothing. first (default true) false: a page made ready while another is
+   *  shown, read after it. */
+  export function useDecls(page: string | null, lay?: Lay, keysOf?: KeysOf, first?: boolean):
+    SettingsHostDecl[] | undefined;
   /** The menu's generation and whether it is open. */
   export function useMenu(): MenuState;
   /** The game's status, pushed with `changed`. */
   export function useStatus(): SettingsHostStatus;
+  /** What select takes of the status (a number, a text, true or false), drawn again only when that changes. */
+  export function useStatusOf<T>(select: (status: SettingsHostStatus) => T): T;
   /** select(the rows of `keys`), drawn again only when its result changes (shallowly). */
   export function useRows<T>(keys: readonly string[], select: (rows: readonly (SettingsHostRow | null)[]) => T): T;
 }

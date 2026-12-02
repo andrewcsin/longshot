@@ -674,14 +674,14 @@ main's newest commit, which have no release: the player's PC compiles, not CI; w
 is a version folder like a release's, so play, profiles, Steam and the rest work as they do for one. The Longshot
 Launcher runs it with the commit's **own** builder, which it compiles first from that source with the toolchain the
 source pins ([pull requests' and main's builds](releases.md#pull-requests-and-mains-builds)): a builder of another
-commit (the nightly) knows its own plan, compile steps and third-party list, not the source's. The program it runs
-`cargo`, CMake (shaderc's glslang) and a C and C++ compiler through finds them on the PATH: the launcher puts its own
-first, so the PC need not have them.
+commit (the nightly) knows its own plan, compile steps and third-party list, not the source's. It takes
+every tool from the source's tools.lock: the PC needs none of its own.
 
 ```sh
 longshot-builder from-source --commit <40 hex> [--url <repository's API>] --out <version folder> [--name <version>]
                              [--jobs N] [--output json|text|user]
 longshot-builder from-source --archive <file.tar.gz> [--commit <40 hex>] --out <version folder> [the same]
+longshot-builder from-source --self --archive <file.tar.gz> ...                  the launcher's: this program is the commit's
 ```
 
 | Option | What it does |
@@ -689,6 +689,7 @@ longshot-builder from-source --archive <file.tar.gz> [--commit <40 hex>] --out <
 | `--commit <40 hex>` | The commit, by its full hash: its archive is downloaded from `<--url>/archive/<commit>.tar.gz`. With `--archive`, the commit the archive must name |
 | `--url <base>` | The repository, as Forgejo's API names it (https only). Default `https://git.magicbean.dev/api/v1/repos/MagicBeanDev/Longshot` (the web page's own `/archive/` is not served for a commit) |
 | `--archive <file>` | The commit's archive (git archive's `.tar.gz`, the commit in its pax header), given instead |
+| `--self` | This program is that commit's own builder, just compiled (by the launcher, or by a `from-source` without it): the version is made of it, and nothing compiles it again. Refused by a builder that carries a pack already |
 | `--out <folder>` | The version folder: its `Longshot` (Linux) or `Longshot.exe` (Windows, a windowed program) and `source.json`; anything else in it (`builds/`, `profile/`, `cache/`) is kept |
 | `--name <version>` | The version's name the program carries (`--version`, the game's version line, the fast check's stamp): 1 to 64 of `[A-Za-z0-9._-]`. Default `source-<commit's first 8>`; the launcher passes its own (`pr-<number>-<commit's first 8>`) |
 | `--jobs N`, `--output` | As for a build. The cache (`LONGSHOT_CACHE`) holds everything it keeps ([below](#what-it-keeps)) |
@@ -702,43 +703,40 @@ It goes as the release's builds do (MagicBeanAdmin/Release's `longshot.yml`,
    relative and inside the folder; no path twice, and at most 2 GB unpacked. It is unpacked into the cache through a
    `.part` folder. A commit without `builder/crates/longshot-builder` (older than the Rust builder)
    is refused, `no_builder_in_source`.
-2. **Rust** (`rust`): the version `scripts/renhdrum.py` pins (`RUST_VERSION`, mise.toml's `rust` said in the log when it
-   differs), and its parts for this system (rustc, cargo and this system's standard library: `x86_64-unknown-linux-gnu`,
-   or `x86_64-pc-windows-gnullvm`, the release's Windows target), each downloaded from `static.rust-lang.org` and
-   checked by the SHA-256 the source pins, then installed once into `<cache>/rust/<version>-<key>/` (`<key>`: of
-   the parts' SHA-256s).
-3. **The build tools** (`source_tools`): tools.lock's tools for this system, at their dests in the source's tree. A
-   tool the running builder carries with the same SHA-256 is linked from its own unpacked copy (nothing downloaded);
-   another is downloaded by `dev tools install`'s code (its size and SHA-256 checked) into
-   `<cache>/from-source/tools/<name>-<sha256>/`, which needs the zstd program on the PATH (or `ZSTD`): tools.lock's
-   archives use a window ruzstd does not read.
-4. **The crates** (`crates`): `cargo fetch --locked --target <this system's>` against crates.io, into the cargo home
-   `<cache>/cargo/` (cargo checks each crate against Cargo.lock's SHA-256). Every later cargo run is `--offline
+2. **Rust and the build tools** (`rust`, `source_tools`): the source's tools.lock's for this system
+   ([tools.lock](releases.md#toolslock)), each downloaded, checked by its size and SHA-256, and unpacked once into
+   `<cache>/from-source/tools/<name>-<hash>/` by the builder itself (no zstd, xz or tar program); the game's are linked
+   into the source's tree. A source whose tools.lock does not name them all (older than it) is refused,
+   `no_builder_in_source`.
+3. **The crates** (`crates`): `cargo fetch --locked --target <this system's>` against crates.io, into the cargo home
+   `<cache>/from-source/cargo/` (cargo checks each crate against Cargo.lock's SHA-256). Every later cargo run is `--offline
    --locked`.
-5. **What the builder carries** (`pack`): RenHDrum's library compiled from `third_party/renhdrum` and libopus as
-   `scripts/renhdrum.py` builds it (kept by the hash of what it is made from); the third-party objects
-   (`dev compile --third-party-objects`, by the running builder, from the source's tree and its tools, into an object
-   store kept in the cache: a player's build takes each object by its key, so one the source's own compile would key
-   otherwise is compiled at that build). The pack writer (`sources::write`) puts these with the source's `TREE` and
-   `LEFT_OUT` file selection, `VERSION` and the tools; each member is compressed quickly (zstd `-3`, else ruzstd's
-   fastest). Sources with Rust game code also get a `liblongshot_rs.a` for this system, built with the pinned
-   toolchain (`--profile game`), which the builder carries beside the pack.
-6. **The builder** (`builder`): `cargo build --profile dist -p longshot-builder --target <triple> --locked --offline`
-   with the release's flags (no path of this PC in it; Linux: linked by the tools' clang against their sysroot, glibc 2.35, with lld; Windows: by their llvm-mingw, the C runtime linked in).
-   Then the pack, the game's Rust built from the source in its tree, is appended to it (`sources::attach`, as a release's; a source from before the pack was appended
-   embeds it as it compiles, `LONGSHOT_SOURCES`, and is taken as it is). Its `--version` must name the pack (`pack_failed` otherwise: a source whose pack format changed needs a newer
-   builder). Then `<out>/Longshot` (`Longshot.exe`) through a `.new` file, and `source.json`.
+4. **The commit's own builder** (`builder`), without `--self`: `cargo build --profile dist -p longshot-builder --target
+   <triple> --locked --offline` with the release's flags (no path of this PC in it; Linux: linked by the tools' clang
+   against their sysroot, glibc 2.35, with lld, libstdc++ linked in; Windows: by their llvm-mingw, the C runtime and
+   libc++ linked in). A program that imports a C++ runtime (`libc++.dll`) or another library a PC need not have is
+   refused. It is kept by the commit (`<cache>/from-source/builders/`), and runs the rest, `from-source --self`: its plan,
+   its compile steps, its third-party list.
+5. **What the builder carries** (`pack`): the source's shaders compiled (`gen/shaders/`, first: the third-party objects
+   and the game's Rust read them; [gen-shaders](../../../builder/crates/gen-shaders/README.md), with the pinned glslang);
+   RenHDrum's library compiled from `third_party/renhdrum` and libopus as `scripts/renhdrum.py` builds it (kept by the
+   hash of what it is made from); the third-party objects (`dev compile --third-party-objects`, from the source's tree and
+   its tools, into an object store kept in the cache); and `liblongshot_rs.a`, the game's Rust (`--profile game`), which
+   the builder carries beside the pack. The pack writer (`sources::write`) puts these with the source's files, `VERSION`
+   and the carried tools; each member is compressed quickly (by a zstd program when there is one, else the builder).
+6. **The version folder** (`builder`): the program with the pack appended (`sources::attach`, as a release's). Its
+   `--version` must name the pack (`pack_failed` otherwise). Then `<out>/Longshot` (`Longshot.exe`) through a `.new` file,
+   and `source.json`.
 
 Cargo and every compiler run at a low priority (nice 10; Windows' below-normal class), with as many cargo jobs as the
 memory free holds at about 1 GB each (`--jobs` the most: [the memory gate](#the-compiler-memory-gate)). None of the
-environment's Rust settings reach them (`RUSTFLAGS`, `CARGO_*`, `RUSTUP_TOOLCHAIN`, `CC`, `AR`, ...; a wrapper is set
+environment's Rust or C settings reach them (`RUSTFLAGS`, `CARGO_*`, `RUSTUP_TOOLCHAIN`, `CC`, `AR`, ...; a wrapper is set
 to none), though cargo still reads a `.cargo/config.toml` above the cache (`~/.cargo/config.toml` when the cache is
 under the home folder): the environment variables win over what it sets, but not every key. The release's flags reach
 rustc one by one (`CARGO_ENCODED_RUSTFLAGS`; `RUSTFLAGS` is split at every space), and RenHDrum's
 `-ffile-prefix-map` goes shell-quoted to the cc crate (`CC_SHELL_ESCAPED_FLAGS`) when its folder has a space, so a
-cache in a path with a space builds. RenHDrum's C is archived
-by the tools' `llvm-ar` when they have one, else this PC's `llvm-ar` or `ar`; with none (a Steam Deck, Windows), the
-running builder's own library goes in (`renhdrum_not_built`, a warning), or none.
+cache in a path with a space builds. C is compiled and archived by the tools' clang and `llvm-ar`, which opens Windows
+paths of more than 260 characters (a MinGW `ar` does not).
 
 `source.json` in the version folder:
 
@@ -756,16 +754,20 @@ last two events. The events: `stage` (`source`, `rust`, `source_tools`, `crates`
 ### What it keeps
 
 ```
-<cache>/rust/<version>-<key>/              the pinned Rust (bin/rustc, bin/cargo, lib/rustlib/), kept by last use (two, and any used within a week)
-<cache>/cargo/                             the cargo home: crates.io's index and the crates
-<cache>/from-source/archives/<commit>.tar.gz   each commit's archive
+<cache>/from-source/tools/<name>-<hash>/   tools.lock's tools, Rust among them
+<cache>/from-source/cargo/                 the cargo home: crates.io's index and the crates
+<cache>/from-source/archives/<commit>...   each commit's archive
 <cache>/from-source/src/                   the last commit's tree (one at a time: a fixed path, so the compiled crates are reused)
-<cache>/from-source/tools/<name>-<hash>/   the tools the running builder does not carry
 <cache>/from-source/target/                cargo's target folder (the dependencies compiled once in the dist profile)
+<cache>/from-source/builders/<commit>/     each commit's compiled builder
 <cache>/from-source/store/                 the third-party objects' object store
 <cache>/from-source/renhdrum/<hash>/       RenHDrum's library, by what it is made from
-<cache>/from-source/longshot-builder.lock  one from-source at a time per cache (work_folder_busy)
+<cache>/from-source/longshot-builder.lock  one build at a time per cache (work_folder_busy)
 ```
+
+Together at most 8 GB (build-tools' `cache.rs`): over it, the least recently used goes first, never what the build
+running uses, checked at its start and at its end. The folders builders and launchers kept before (`<cache>/rust/`,
+`<cache>/cargo/`, `<cache>/lb/`) go at the first build, when they are plainly theirs and no older launcher is using them.
 
 A run stopped anywhere (the launcher's Cancel kills the builder, and its children go with it: [the
 build](#when-a-build-stops)) leaves only `.part` names and cargo's own folder, and the next run starts again from what
@@ -791,9 +793,10 @@ carries them), cargo's target folder 2 GB, the tree 0.6 GB. The program is about
 | Host | For |
 |---|---|
 | `git.magicbean.dev` | the commit's archive (Forgejo's API) |
-| `static.rust-lang.org` | Rust's parts |
+| `static.rust-lang.org` | Rust |
+| `github.com` (its release storage, redirected to) | glslang |
 | `index.crates.io`, `static.crates.io` | the crates (cargo's sparse index, then the downloads) |
-| `git-cdn.magicbean.dev`, then `git.magicbean.dev` | a build tool the running builder does not carry (tools.lock's URLs) |
+| `git-cdn.magicbean.dev`, then `git.magicbean.dev` | the other tools (tools.lock's URLs) |
 
 ### Its trust
 
@@ -801,10 +804,11 @@ This compiles code nobody reviewed and runs it with the player's rights: the bui
 own (its `build.rs` files and proc macros run while it compiles, and the program is what the player then starts), so a
 pull request can do anything the player can. The Longshot Launcher says so before it starts one. What
 `from-source` checks is that it builds what was asked: the archive is fetched by the commit's full hash over https and
-must name that commit; Rust's parts and the tools are checked by SHA-256, and the crates by Cargo.lock's, **but every
-one of those pins is the source's own**: a pull request that changes `scripts/renhdrum.py`, `tools.lock` or
-`Cargo.lock` gets what it pins (from the same hosts: the URLs are built, not read, for Rust and the archive; tools.lock's
-first two URLs must be Longshot's store). The result is not signed (`source.json`'s `signed: false`); nothing in it is
+must name that commit; the tools, Rust among them, are checked by their size and SHA-256, and the crates by Cargo.lock's,
+**but every one of those pins is the source's own**: a pull request that changes `tools.lock` or `Cargo.lock` gets what
+it pins. Where it may come from is not the source's: a tool's URL must be Longshot's package store's, or for Rust and
+glslang their project's releases ([tools.lock](releases.md#toolslock)), which the builder (or launcher) that reads the
+list decides. The result is not signed (`source.json`'s `signed: false`); nothing in it is
 checked against a release.
 
 ## What builds again
@@ -845,7 +849,7 @@ development folder's `store/`):
   a test's too, read from their Cargo.toml: no cargo runs), the workspace's Cargo.toml (trimmed to those crates)
   and Cargo.lock, what their build scripts and `include_*!` read (`game/`, `third_party/quickjs-ng`,
   `third_party/fonts`, `third_party/oxc-runtime`, `docs/modding/template`, `assets/longshot.png`,
-  `tests/mod_vectors`, `scripts/shaders.py` and `scripts/helpers.py`, `gen/shaders/` and every file its `STAMP` names), the toolchain
+  `tests/mod_vectors`, `tools.lock`, `gen/shaders/` and every file its `STAMP` names), the toolchain
   (`rustc -vV`, `cargo -V`), the target, the C compilers cargo is given, and the variables that change a Rust build
   (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_PROFILE_*`, `CARGO_TARGET_*` but `CARGO_TARGET_DIR`, `LONGSHOT_GLSLANG`,
   `LONGSHOT_REQUIRE_SHADERS`). It names no folder: any checkout, any commit, whose Rust is the same links the stored
@@ -854,7 +858,7 @@ development folder's `store/`):
   whose bytes changed (an unchanged file keeps its time), removes what an earlier copy put there that the tree no
   longer has, and runs `cargo build --profile game -p longshot-rs` there under the lock, with
   `--remap-path-prefix=<src>=/longshot`. Every checkout then looks the same to cargo: the ~190 crates from crates.io
-  and git compile once for the PC, and a change builds only its crate and those that depend on it. Builds of two
+  compile once for the PC, and a change builds only its crate and those that depend on it. Builds of two
   checkouts never share a stale build script's output, as one target folder shared between checkouts did. A second
   build that waits on the lock finds the first's library when their keys are the same. A file of the inputs the list
   misses is not in `src/`, so cargo's build fails; it never links a wrong library.
@@ -934,8 +938,8 @@ winning over its variable. Every other variable here is a developer's or a test'
 
 <a id="the-build-tools"></a>The build tools are the builder's own: `tools.lock`'s compiler, sysroot and libraries, in
 its tree at `tools/<name>` (a release's `longshot-builder` carries them in its pack and unpacks them at its first use; a
-checkout's come from `mise run tools` (the PC's shared tools-store, linked as the checkout's `tools/`), or `longshot-builder dev tools install . --system <s>`; [releases.md](releases.md#toolslock)). Each is named to the compile by its variable below, over whatever the PC
-sets: a player's own `RX_CPM` or `LONGSHOT_MINGW` never stands in for them. The variables count only where the tree has
+checkout's come from `mise run tools` (the PC's shared tools-store, linked as the checkout's `tools/`), or `build-tools install .`; [releases.md](releases.md#toolslock)). Each is named to the compile by its variable below, over whatever the PC
+sets: a player's own `LONGSHOT_HEADERS` or `LONGSHOT_MINGW` never stands in for them. The variables count only where the tree has
 no such tool (a checkout without `tools/`), or for a developer who sets `LONGSHOT_OWN_TOOLS=1` (dev.py does, with its
 `tools-store/`). The compile runs the builder's llvm without aliases: `bin/clang` (C++ with `--driver-mode=g++`) and
 `bin/ld.lld`.
@@ -947,10 +951,11 @@ no such tool (a checkout without `tools/`), or for a developer who sets `LONGSHO
 | `EMSDK=<dir>` | An emsdk checkout: clang and lld in `upstream/bin` when `LONGSHOT_LLVM` names none, else the PATH (`~/emsdk`, `C:\emsdk`) |
 | `RX_TARGET=windows`, `LONGSHOT_MINGW=<dir>` | The Windows game, with llvm-mingw's clang, headers and libraries (`tools/llvm-mingw` on Windows; on Linux: the Windows game built there with llvm-mingw's Linux build, which this names; its shaders are prepared on the PC that plays it) |
 | `LONGSHOT_SYSROOT=<dir>` | The root a Linux build compiles and links against (`tools/sysroot`) |
-| `RX_CPM=<dir>` | A CPM package cache, looked in first for the Vulkan, SPIR-V and VMA headers and FFmpeg (`tools/cpm`) |
+| `LONGSHOT_HEADERS=<dir>` | The Vulkan, SPIR-V and VMA headers, each `<package>/<version>/include`, looked in first (`tools/headers`) |
 | `LONGSHOT_VULKAN_HEADERS`, `LONGSHOT_SPIRV_HEADERS`, `LONGSHOT_VMA_HEADERS` | Each a package root or its `include/` |
-| `LONGSHOT_FFMPEG=<prefix>` | FFmpeg's static libraries (Linux, `tools/ffmpeg`; else `pkg-config`'s) |
-| `LONGSHOT_SDL2=<file or dir>` | `libSDL2-2.0.so.0`, or its folder, to put beside a Linux game (`tools/sdl2`) |
+| `LONGSHOT_FFMPEG=<prefix>` | FFmpeg's static libraries, with dav1d's (`tools/ffmpeg`; else, on Linux, `pkg-config`'s) |
+| `LONGSHOT_SHADERC=<dir>` | `lib/libshaderc_combined.a` for the game's Rust (`toolchain/shaderc`), else CMake and Ninja build it |
+| `LONGSHOT_SDL2=<file or dir>` | `libSDL2-2.0.so.0`, or its folder, to put beside a Linux game (`tools/sdl`) |
 | `LONGSHOT_SDL_DIR=<dir>` | `SDL2.dll` and `SDL3.dll` to put beside a Windows game (`tools/sdl`; else the tree's `third_party/sdl2`) |
 | `LONGSHOT_BUILDER_EXE=<path>` (`dev`: `--builder-exe`) | Given by a launcher: `longshot_version.txt` names the builder that made the folder |
 
@@ -1105,7 +1110,6 @@ cache, its shader caches among it, with room for a second (a version switched ba
 | `shaders` | a shader cache folder (`<cache>/shaders/<translator stamp>/<driver>/`) | its `.used`, at each play and preparation |
 | `runtimes` | a vendor's file or SDK folder (`<cache>/runtimes/`) | its time, made new by each build that uses it |
 | `tools`, `sources` | an unpacked tool or tree (`<cache>/tools/`, `<cache>/sources/`) | its `.used`, at each build |
-| `rust` | a Rust toolchain `from-source` installed (`<cache>/rust/`) | its `.used`, at each use |
 | `work` | a work folder (`<cache>/work/<name>/`) | its `build.log`, `build_times.json` or `game_folder.txt` |
 | `mods` | a folder or file of the Mod API's store (`<cache>/mods/`) | its `.used`, else its time; the Mod API registers its own rule (`storage::register`) |
 
@@ -1131,7 +1135,7 @@ cache can change what the next build compiles: it is the player's own folder (or
 nothing else should be given write access to it. The environment it runs in is trusted the same way. `LONGSHOT_ROOT`
 (`dev`'s `--root`) builds from another tree, and `LONGSHOT_OWN_TOOLS=1` from the environment's compiler. The tools'
 variables (`LONGSHOT_LLVM`, `LONGSHOT_SYSROOT`, `LONGSHOT_FFMPEG`, `LONGSHOT_SDL2`, `LONGSHOT_SDL_DIR`,
-`LONGSHOT_MINGW`, `RX_CPM`, the `LONGSHOT_*_HEADERS`) name the compiler and libraries when the tree carries none. The
+`LONGSHOT_MINGW`, `LONGSHOT_HEADERS`, the `LONGSHOT_*_HEADERS`) name the compiler and libraries when the tree carries none. The
 stores and the cache are `LONGSHOT_CACHE`, `LONGSHOT_STORE`, `LONGSHOT_SHADER_STORE`, `LONGSHOT_OBJ_STORE` and `LONGSHOT_THIRD_PARTY_OBJECTS`;
 `LONGSHOT_NGX_SDK` names the DLSS SDK; `LONGSHOT_PERF_URL` is where `perf-report` sends. The build switches (`RX_*`,
 `A64_*`, `LONGSHOT_KEEP_IR`, `LONGSHOT_IR_LEVEL`, `LONGSHOT_TRACY`, `LONGSHOT_FSR`, ...: [build switches](#build-switches))

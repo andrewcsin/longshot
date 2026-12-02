@@ -305,7 +305,6 @@ pub fn plan(i: &Inputs) -> Result<Plan> {
     }
 
     // ---- the runtime (host/), and what only it uses
-    let dirs = packages::cpm_dirs(st, &l.root, &l.work);
     let host = l.r("host");
     let posix = host.join("posix");
     let tracy_public = l.r("third_party/tracy/public");
@@ -334,19 +333,19 @@ pub fn plan(i: &Inputs) -> Result<Plan> {
                 Ok((c, libs)) => {
                     p.ffmpeg_linux_libs = libs;
                     p.notes.push(format!("FFmpeg: {}", c.join(" ")));
-                    plan_host(i, &mut p, &host, &posix, &tracy_flags, &c, &dirs)?;
+                    plan_host(i, &mut p, &host, &posix, &tracy_flags, &c)?;
                 }
                 Err(missing) => {
                     if matches!(o.mode, Mode::ThirdPartySet(_)) {
-                        plan_host(i, &mut p, &host, &posix, &tracy_flags, &[], &dirs)?;
+                        plan_host(i, &mut p, &host, &posix, &tracy_flags, &[])?;
                     } else {
                         return Err(Error::player("ffmpeg_missing", missing.join(" ")));
                     }
                 }
             }
         } else {
-            p.ffmpeg_windows = packages::ffmpeg_windows(&dirs);
-            plan_host(i, &mut p, &host, &posix, &tracy_flags, &[], &dirs)?;
+            p.ffmpeg_windows = packages::ffmpeg_windows(st);
+            plan_host(i, &mut p, &host, &posix, &tracy_flags, &[])?;
         }
         let cc = &tc.cc;
         if st.tracy {
@@ -407,7 +406,7 @@ pub fn plan(i: &Inputs) -> Result<Plan> {
         let found: Vec<Option<PathBuf>> = packages::VK_HEADERS
             .iter()
             .zip(&st.header_dirs)
-            .map(|(pkg, env)| packages::header_package(pkg, env.as_deref(), &dirs))
+            .map(|(pkg, env)| packages::header_package(pkg, env.as_deref(), st.headers.as_deref()))
             .collect();
         if found.iter().any(Option::is_none) {
             // (was silent once: the exe linked, the renderer fell through to a stub, a black window)
@@ -416,7 +415,7 @@ pub fn plan(i: &Inputs) -> Result<Plan> {
             return Err(Error::player(
                 "vulkan_headers_missing",
                 format!(
-                    "no headers for {} (missing {}). Set RX_CPM to a CPM cache, or LONGSHOT_VULKAN_HEADERS / \
+                    "no headers for {} (missing {}). Set LONGSHOT_HEADERS to tools.lock's headers, or LONGSHOT_VULKAN_HEADERS / \
                      LONGSHOT_SPIRV_HEADERS / LONGSHOT_VMA_HEADERS (package root or its include/ folder), or install \
                      distro packages vulkan-headers + spirv-headers + vulkan-memory-allocator.",
                     if linux { "longshot_vk.so" } else { "longshot_vk.dll" },
@@ -436,7 +435,7 @@ pub fn plan(i: &Inputs) -> Result<Plan> {
             vma.display()
         ));
         p.vk_headers = Some([vkh, spv, vma]);
-        plan_renderer(i, &mut p, &tracy_flags, &dirs)?;
+        plan_renderer(i, &mut p, &tracy_flags)?;
     }
     if matches!(o.mode, Mode::DryRun | Mode::ThirdPartySet(_)) {
         // (the lift's files: there is no game here)
@@ -524,12 +523,11 @@ fn plan_host(
     posix: &Path,
     tracy_flags: &[String],
     ffmpeg_cflags: &[String],
-    dirs: &[PathBuf],
 ) -> Result<()> {
     let (o, tc, l) = (i.options, i.tc, i.layout);
     let st = &o.settings;
     let linux = !tc.windows;
-    let dav1d = packages::dav1d_windows(st, dirs);
+    let dav1d = packages::dav1d_windows(st);
     if let Some(d) = &dav1d {
         p.notes.push(format!("AV1 movies: dav1d ({})", d.display()));
     }
@@ -634,7 +632,7 @@ pub fn vk_sources(gpu: &Path) -> Vec<PathBuf> {
 /// llvm-mingw: what NVIDIA's static library asks of Microsoft's C++ runtime.
 const NGX_MSVC_RT: &str = "vk_ngx_msvc_rt.cpp";
 
-fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String], _dirs: &[PathBuf]) -> Result<()> {
+fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String]) -> Result<()> {
     let (o, tc, l) = (i.options, i.tc, i.layout);
     let st = &o.settings;
     let linux = !tc.windows;

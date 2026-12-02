@@ -895,7 +895,7 @@ uint64_t chain_memory() { return fsr3::memory(); }   // (its internal images, fo
 // The vendored passes are already compiled with HDR_COLOR_INPUT=1. Only the RGBA16F scene (a mod's, vk_menu.h
 // scene_rgba16f) opts into the chain's linear HDR preparation/output; the game's own scene keeps its perceptual path.
 bool chain_hdr() { return scene_rgba16f(); }
-// (fsr_depth: its passes are built with FFX_FSR3UPSCALER_OPTION_INVERTED_DEPTH, scripts/shaders.py fsr3; retry: an
+// (fsr_depth: its passes are built with FFX_FSR3UPSCALER_OPTION_INVERTED_DEPTH, shaders/recipes.toml; retry: an
 // evaluation that fails (no room for its constants in the frame's stream) leaves that frame to the network, and the next one
 // tries again. Named, so a field added to TemporalEngine cannot shift these into another)
 const TemporalEngine kChainEngine{.name = "AMD FSR 3.1", .short_name = "FSR 3.1", .start = chain_start,

@@ -11,6 +11,7 @@
 use std::path::PathBuf;
 
 fn main() {
+    refuse_msvc();
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
     let qjs = manifest.join("../../../third_party/quickjs-ng");
     let shim = manifest.join("shim/qjs_shim.c");
@@ -34,4 +35,14 @@ fn main() {
     }
     build.file(&shim);
     build.compile("longshot_quickjs");
+}
+
+/// No build for MSVC: the builder and the game are built for `x86_64-pc-windows-gnullvm` with llvm-mingw, on Windows too.
+fn refuse_msvc() {
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        panic!(
+            "QuickJS-ng is compiled with clang or GCC, not MSVC's compiler: Longshot is built for x86_64-pc-windows-gnullvm with tools.lock's \
+             llvm-mingw, which `python -I scripts/dev.py cargo -- ...` gives cargo (docs/dev/setup.md, \"Windows\")"
+        );
+    }
 }

@@ -1,8 +1,8 @@
 /* The synthetic game's host: what the builder's end-to-end test (builder/crates/synthetic-game/tests/end_to_end.rs) links
    the lifted synthetic program with, in place of the game's host (host/, which boots the game itself: its OS, its
    renderer, its sites). It is built by the builder's compile as host/ is (every host/*.c of the tree, against the
-   lift's gen/rt/a64.h), beside the real runtime (gen/rt/a64_rt.c, a64_fp.c, a64_module.c) and the real host/romfs.c and
-   host/romfs_index.c, which the test copies in.
+   lift's gen/rt/a64.h), beside the real runtime (gen/rt/a64_rt.c, a64_fp.c, a64_module.c) and the real host/romfs.c,
+   host/romfs_index.c and host/hos_file_linux.c, which the test copies in.
 
    It maps guest memory where the lift's a64_config.h says, loads data/image.bin at the image's base,
    opens data/longshot_romfs.idx (the RomFS read in place from the .nup), calls nnMain with a
@@ -33,6 +33,13 @@ void a64_poll_cur(void) {}
 /* the guest's stack: below the image, apart from the trampolines' addresses */
 #define STACK_BASE 0x40000000ULL
 #define STACK_SIZE 0x100000ULL
+
+/* what host/hos_file_linux.c asks of the game's Rust (game/game.h), which is not linked here: nothing is served, so a
+   file call that Landlock refuses fails as it did */
+int game_builder_file_fd(int op, uint32_t flags, uint32_t mode, const char *path, const char *path2, int *err, int *fd) {
+    (void)op, (void)flags, (void)mode, (void)path, (void)path2, (void)err, (void)fd;
+    return -1;
+}
 
 static int svc_calls, romfs_reads;
 

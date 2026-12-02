@@ -19,7 +19,7 @@ before. Both functions, compiled as C++, are run over pictures of a HUD pixel th
   - a slow pan (changes behind the HUD near the picture's rounding) and then a turn: no T from the rounding;
   - a scene brighter than the frame's 1 behind the HUD: the presented pixel (the frame clamps it, the made frame too);
   - a fit that is not one (the image's memory before it was written, NaN): started again.
-And with glslangValidator both shaders compile (scripts/shaders.py builtin makes fg_hud_layer_comp_spv.h and
+And with glslangValidator both shaders compile (gen-shaders makes fg_hud_layer_comp_spv.h and
 fg_hud_composite_comp_spv.h at every build: nothing compiled is checked in).
 
 python -I -B tests/test_fsr3fi_hud_layer.py [--cxx g++] [--glslang glslangValidator]

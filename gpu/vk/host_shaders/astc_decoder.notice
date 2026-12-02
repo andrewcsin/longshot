@@ -12,5 +12,5 @@
 // "License".
 // Eden's ASTC decoder, with the Switch 2 block-linear tiling. The Vulkan back end runs it to decode ASTC textures on
 // the GPU, for cards without native ASTC (vk_texture.cpp).
-// Made by scripts/host_shaders.py (glslang 16.6.0, --target-env vulkan1.1, gives these bytes exactly): edit the .comp
+// Made by builder/crates/gen-shaders (glslang 16.6.0, --target-env vulkan1.1, gives these bytes exactly): edit the .comp
 // and run it again; don't edit this file.

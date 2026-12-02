@@ -125,7 +125,7 @@ run there by hand with its tag and **publish** on:
   SHA-256 of its raw bytes and of what compressed them (the zstd program's `-V` and its arguments, `MEMBER_ZSTD`), and
   one is taken only when that key is this member's and its frame, decompressed, is this member's raw bytes, compared
   whole. Those are the bytes compressing it again would give, so the pack is the same either way; the tools (llvm,
-  the sysroot, cpm, ffmpeg, SDL2), most of its bytes, change only with `tools.lock`. The rest are compressed several at
+  the sysroot, headers, ffmpeg, SDL), most of its bytes, change only with `tools.lock`. The rest are compressed several at
   once, one single-threaded zstd each, as many as the runner's threads, and put in the pack in their order, so the
   bytes are those of one after another. The first release after the key frames came has none to take from (its last
   release's members carry no key) and compresses all of them, about 8 minutes on the release runner; after it, a
@@ -255,31 +255,51 @@ README), as are the [CI images](ci.md#the-ci-images) and the [tools' archives](#
 
 ## tools.lock
 
-`longshot-builder` carries its build tools: [tools.lock](../../../tools.lock) names each one, a line each. No player
-downloads a tool.
+[tools.lock](../../../tools.lock) is the one list of what builds the game and the builder: the compilers, the libraries,
+Rust, glslang and shaderc. The [build-tools](../../../builder/crates/build-tools/README.md) crate reads and installs it, for
+`longshot-builder`, the Longshot Launcher (a copy of the crate) and developers (`mise run tools`, `dev.py`). mise keeps
+developers' own tools and tasks; its Rust is this list's version (`tests/test_mise_build.py`).
 
 ```text
 tool <name> <version> <system> <sha256> <size> <dest> <prefix> <url> [<url> ...]
 ```
 
-`system` is `windows-x64` or `linux-x64`; `dest` is where the tool is unpacked under the builder's tree (`tools/<name>`);
-`prefix` the archive's folder that is the tool (`-`: the whole archive); the URLs are Longshot's store, a file
-`<sha256>-<name>.tar.zst` of the organization's generic package `<name>-<system>`, version `<version>`, from
-`git-cdn.magicbean.dev` (Cloudflare's edge), then `git.magicbean.dev`. A package version's files never change and are
-never pruned.
+A line is one archive, `.tar.zst`, `.tar.xz`, `.tar.gz` or `.zip` by its URL; a tool of several archives (Rust's rustc,
+cargo and standard library) has a line for each, one after another. `system` is `windows-x64` or `linux-x64`; `prefix`
+is the archive's folder that is the tool (`-`: the whole archive); `dest` is where it goes:
 
-| System | Tools | Download (zstd), unpacked |
-|---|---|---|
-| Linux | `llvm` (clang and lld for x86-64, clang's headers, the builtins and profile runtimes), `sysroot` (glibc 2.35, GCC 13's runtime), `ffmpeg` (static, with dav1d), `sdl2`, `cpm` (Vulkan, SPIR-V and VMA headers) | 113.5 MB, 520 MB (`llvm` 96.3 MB, 407 MB) |
-| Windows | `llvm-mingw` (clang and lld for x86_64-w64-mingw32: its MinGW-w64 headers and libraries, clang's headers and runtimes), `cpm` (the headers, dav1d, FFmpeg built with llvm-mingw), `sdl` (`SDL2.dll`, `SDL3.dll`) | 58.0 MB, 410 MB (`llvm-mingw` 49.8 MB, 314 MB; upstream's zip is 191 MB, 750 MB) |
+- `tools/<name>`: the game's build. A release's `longshot-builder` carries these; a player downloads none of them.
+- `toolchain/<name>`: compiles a builder from a commit's source, or a checkout's. Never in a release.
+
+**What each may be downloaded from** (build-tools' `lock.rs` `hosts`; another URL is refused when the list is read):
+Longshot's package store (`git-cdn.magicbean.dev`, Cloudflare's edge, then `git.magicbean.dev`) for every tool, the
+project's own releases for two: `rust` from `https://static.rust-lang.org/dist/`, `glslang` from
+`https://github.com/KhronosGroup/glslang/releases/download/`. The first URL that gives the line's bytes is taken, so a
+copy in the store can follow an upstream URL. https only; GitHub redirects a release's file to its storage host, which
+is followed over https. **What this changes about trust:** nothing a host sends is used unless it is the line's size and
+SHA-256, so an upstream host can make a download fail but cannot change a tool; it does see the address of a PC that
+builds from source, and a file it removes is a build that stops until the line has another URL.
+
+| System | Carried (`tools/`) | Download (zstd), unpacked | Only to build a builder (`toolchain/`) |
+|---|---|---|---|
+| Linux | `llvm` (clang and lld for x86-64, clang's headers, the builtins and profile runtimes), `sysroot` (glibc 2.35, GCC 13's runtime), `ffmpeg` (static, with dav1d), `sdl`, `headers` (Vulkan, SPIR-V and VMA) | 113.5 MB, 520 MB (`llvm` 96.3 MB, 407 MB) | `rust`, `glslang`, `shaderc`, `llvm-ar` |
+| Windows | `llvm-mingw` (clang and lld for x86_64-w64-mingw32, its llvm-ar, its MinGW-w64 headers and libraries, clang's headers and runtimes), `ffmpeg` (with dav1d, built with llvm-mingw), `headers` (the same archive), `sdl` (`SDL2.dll`, `SDL3.dll`) | 58 MB, 410 MB (upstream's llvm-mingw zip is 191 MB, 750 MB) | `rust`, `glslang`, `shaderc` |
+
+Our own archives are in the store as a file `<sha256>-<name>.tar.zst` of the organization's generic package
+`<name>-<system>`, version `<version>` (`headers` and Linux's `sdl` keep the packages they were first uploaded as,
+`cpm-linux-x64` and `sdl2-linux-x64`: the same bytes). A package version's files never change and are never pruned.
+
+**shaderc** (the mods' shader compiler, linked into the builder and the game) is a static library made once, from the C++
+of the very `shaderc-sys` Cargo.lock pins, by the compiler the builder is linked with. Building it on each PC was what
+needed CMake, Ninja and Python. The alternatives each change the compiler the mods' effects go through (glslang built
+by `cc`, naga, whose GLSL has no combined samplers), and no upstream ships a static build for these targets.
 
 Each archive is made from pinned sources and releases, and comes out the same every time. Everything that makes them
 is in [builder/tools/](../../../builder/tools/make.sh), apart from what uses them: `pins.sh` holds every upstream pin (a
 version and its SHA-256), one recipe per tool makes its folder (`linux-x64/llvm.sh`: LLVM 23.1.5's release trimmed by
-its `trim_llvm`; `linux-x64/ffmpeg.sh`, `sdl2.sh`, `cpm.sh`, `sysroot.sh`; `windows-x64/llvm-mingw.sh`:
-llvm-mingw's release trimmed by `trim_llvm_mingw`; `windows-x64/cpm.sh` with `dav1d.sh`, `sdl.sh`), and
-`make.sh` runs them and packs
-each with `longshot-builder dev tools make`: sorted, every time and owner fixed, zstd 1.5.7 at `-19 --long=27`. `lib.sh`
+its `trim_llvm`; `linux-x64/ffmpeg.sh`, `sdl.sh`, `headers.sh`, `sysroot.sh`, `shaderc.sh`, `llvm-ar.sh`; `windows-x64/llvm-mingw.sh`:
+llvm-mingw's release trimmed by `trim_llvm_mingw`; `windows-x64/ffmpeg.sh` with `dav1d.sh`, `sdl.sh`, `shaderc.sh`), and
+`make.sh` runs them and packs each with `build-tools make`: sorted, every time and owner fixed, zstd 1.5.7 at `-19 --long=27`. `lib.sh`
 builds that zstd and the nasm FFmpeg and dav1d are assembled with (2.16.03) from their pins, so a PC's own changes
 nothing. `docker.sh` runs `make.sh` in `builder/tools/Dockerfile`'s Ubuntu 22.04 on any distribution.
 The sysroot is the build system's files of the day: its version carries the date, and it comes out the same twice only
@@ -293,21 +313,21 @@ as a recipe of `builder/tools/` that builds it the same
 every time, made and uploaded like the other tools, `tools.lock` then naming
 it. Its cost: an LLVM build of 1.5 to 3 hours in CI on each LLVM bump. Not done yet.
 
-The release puts every tool in its `longshot-builder` (`longshot-packager tools install <bundle> --system <s>` unpacks each at its dest,
+The release puts every carried tool in its `longshot-builder` (`longshot-packager tools install <bundle> --system <s>` unpacks each at its dest,
 `tools/<name>`; `longshot-packager release sources --tools <bundle>/tools` packs them in), each a member of the pack of
 its own. At the first use each is unpacked once into `<cache>/tools/<name>-<hash>/` and linked into the unpacked tree as
 `tools/<name>` (build-driver's `sources.rs`), so a release with the same tool unpacks nothing of it, and its delta
 carries nothing of it. The compile takes them from there (build-driver's `tools/`; [build.md](build.md#the-build-tools)):
-nothing of the player's PC stands in for them, not even its own `RX_CPM` or `LONGSHOT_MINGW`. A developer installs them
+nothing of the player's PC stands in for them, not even its own `LONGSHOT_HEADERS` or `LONGSHOT_MINGW`. A developer installs them
 once per PC into `dev.py`'s `tools-store/`, shared by every checkout: `mise run tools` (`dev.py tools`) links a
-checkout's `tools/` to them (git-ignored), and `dev.py`'s builds name them with `LONGSHOT_OWN_TOOLS=1`. `longshot-builder dev stamps
-[--output json]` prints the compiler's stamp (of the compiler, sysroot and `cpm` lines) and the shader translator's, which a
+checkout's `tools/` and `toolchain/` to them (git-ignored), and `dev.py`'s builds name them with `LONGSHOT_OWN_TOOLS=1`. `longshot-builder dev stamps
+[--output json]` prints the compiler's stamp (of the compiler, sysroot and headers lines) and the shader translator's, which a
 launcher keys shader caches by (the [`stamps` event](build-events.md#the-events)); a build writes both into the game
 folder's `longshot_version.txt`.
 
 ### Bumping a tool
 
-Using the tools needs none of this: `tools.lock` and `longshot-builder dev tools install` (`mise run tools`) are all CI
+Using the tools needs none of this: `tools.lock` and `build-tools install` (`mise run tools`, `dev.py`) are all CI
 and developers run. Making them is for whoever bumps a pin. A bump is two pull requests:
 
 1. **The pin.** Change it (the version and its SHA-256) in `builder/tools/pins.sh`, and its recipe if what it keeps
@@ -333,12 +353,12 @@ and developers run. Making them is for whoever bumps a pin. A bump is two pull r
 
 A package version's files never change, and are never pruned: an archive whose version `tools.lock` names already must
 be that line's bytes (`make.sh` and Release's upload refuse another), so a recipe that keeps other files takes a
-new version (its `*_TRIM`). Every line's first two URLs must be the store's (`dev tools check` refuses any other), and
-each of the release's build jobs checks before it builds the program it ships that every line's archive is there with
+new version (its `*_TRIM`). Each of our own archives has the store's two URLs first, and
+each of the release's build jobs checks before it builds the program it ships that every one of those is there with
 its size and SHA-256 (`longshot-packager tools check --require`): a release only downloads tools. A line whose archive
 is not there stops it with "a tools.lock line's archive is not in Longshot's store": run Release's *Longshot tools*
-workflow for it. Every one of these is build-driver's `tools/`, the one reader of `tools.lock`, run as
-`longshot-builder dev tools` (developers, CI) or `longshot-packager tools` (the release); each job that runs one builds
+workflow for it. Installing is the build-tools crate's; adding, uploading and checking build-driver's `tools/`, over it, run as
+`longshot-builder dev tools` (developers) or `longshot-packager tools` (the release); each job that runs one builds
 its program first, which needs none of the tools to be built. In an emergency an archive can be
 uploaded by hand: `dev tools add` without `--no-upload`, with `RELEASE_TOKEN` (`write:package`) and, past 100 MB,
 `FORGEJO_UPLOAD_API`. Play profiles are not tools: they are committed in `assets/profiles/`.
@@ -346,8 +366,11 @@ uploaded by hand: `dev tools add` without `--no-upload`, with `RELEASE_TOKEN` (`
 RenHDrum isn't a tool either. The release builds `renhdrum.dll` and `renhdrum.so` from `third_party/renhdrum`
 (`scripts/renhdrum.py build` in Release's `longshot.yml`, with a pinned Rust, its build crate by its
 `Cargo.lock` SHA-256 and libopus from `third_party/opus`) and packs them into `longshot-builder`'s tree
-(`longshot-packager release sources --add`), where a player's build finds them. A newer RenHDrum: its `PROVENANCE.md` says how. A newer Rust:
-`RUST_VERSION` and the parts' SHA-256 in `scripts/renhdrum.py`.
+(`longshot-packager release sources --add`), where a player's build finds them. A newer RenHDrum: its `PROVENANCE.md` says how. **A newer Rust, or glslang:**
+their lines in `tools.lock` (no archive to make), and `mise.toml`'s Rust, the same version. **A newer shaderc:** the crate
+in `Cargo.toml` and `Cargo.lock`, `SHADERC_SYS_VER` and its SHA-256 in `pins.sh` (`tests/test_tools_pins.py` holds them
+to Cargo.lock's), then the two archives as any other. cargo does not notice another archive of the same crate version: `cargo clean -p
+shaderc-sys` in a target folder kept from before.
 
 ## Update channels
 
@@ -424,42 +447,25 @@ A pull request's head, or main's or mod-api's newest commit, has no release, and
 Launcher builds it on the player's PC, by that commit's own builder, so the version is always made by that commit's own
 plan, compile steps and third-party list, never the nightly's (a nightly's `from-source` knows the nightly's plan: a
 pull request that adds or drops a third-party library, mod-api's no imgui, failed with `No such file or directory`).
-The launcher (its `src/game/local_builder/`, its docs/pull-requests.md) goes:
+The launcher (its `src/game/local_builder/`, its docs/pull-requests.md) does the one part no builder can, getting the
+first copy of it, with the `build-tools` crate `longshot-builder from-source` uses too (a copy of it in the launcher's
+repository, checked against this one: a git dependency would clone all of Longshot at a commit mod-api rewrites):
 
-1. **The source:** the commit's archive from the forge's API (`from-source`'s `--url` default), or one it was given (a
-   merge of several pull requests: `--archive`), unpacked as `from-source` unpacks one (plain files and folders, the
-   top folder taken off, the pax `comment` naming the commit). A commit without `builder/crates/longshot-builder` is
-   refused.
-2. **The toolchain the source pins:** its Rust (`scripts/renhdrum.py`'s `RUST_VERSION` and each part's SHA-256:
-   rustc, cargo and this system's standard library from static.rust-lang.org), its build tools (`tools.lock`, from
-   Longshot's store: Linux's `llvm` and `sysroot`, Windows' `llvm-mingw`, and the rest the game's build takes), each
-   checked by SHA-256, unpacked by the launcher itself (no zstd, xz or tar program), into the builder's own cache where
-   `from-source` looks for them (`<cache>/rust/<version>-<key>/`, `<cache>/from-source/tools/<name>-<hash>/`), so it
-   finds them installed. What no source pins is the launcher's, in `local_builder/toolchain.rs`: **CMake** and **Ninja**
-   (the builder's glslang is built from source by CMake, `shaderc-sys`), **Python** (that build, and `scripts/shaders.py`,
-   run it) and **glslang** (`scripts/shaders.py`'s `PINNED`): a commit carries none of `gen/shaders/`, which the builder
-   refuses to build without, so the launcher compiles them with the source's own script before `from-source` runs.
-3. **That source's own builder, compiled:** `cargo fetch --locked`, then `cargo build --release --locked --offline -p
-   longshot-builder --target <this system's>`, with the release's flags (Linux: linked by `tools.lock`'s clang against
-   its sysroot with lld, so glibc 2.35 and GCC 13's libstdc++ and no gcc on the PC; Windows: llvm-mingw, the C runtime
-   and libc++ linked in). Kept by the commit. Its `info` must say `protocol` 2 (`info.rs`'s `PROTOCOL`, read from the
-   source before any of this).
-4. **Its `from-source --archive`:** that builder makes the version folder (the pack with the source's own third-party
-   objects, the builder compiled again in `dist`).
+1. **The source:** the commit's archive from the forge's API, or one it was given (a merge of several pull requests),
+   checked and unpacked. A commit too old to build is refused, saying why: no Rust builder, or a `tools.lock` that does
+   not name every tool (`source::too_old`). So is one whose `PROTOCOL` (`info.rs`) is not 2.
+2. **The tools its tools.lock names** for this system, Rust among them, each checked by its size and SHA-256.
+3. **That source's own builder, compiled once**, as the release compiles one (profile `dist`, its flags; Linux: glibc 2.35
+   and GCC 13's libstdc++ linked in; Windows: the C runtime and libc++ linked in). A builder that imports a C++ runtime
+   a player's PC need not have is refused. It is kept by the commit.
+4. **That builder's `from-source --self --archive`:** it makes the version folder of itself.
 
-The PC needs `ar` on Linux (binutils: no build tool carries one) and, on Windows, `git` (cargo fetches oxc's formatter from
-GitHub with it, as `from-source` does). Nothing else: the C and C++ compilers, the linker, CMake, Ninja and Python are the
-launcher's, put first on the PATH of the compile and of `from-source` (Linux: `cc` and `c++` as small scripts running
-`tools.lock`'s clang with its sysroot). A source whose builder has no `from-source` (older than it) is built by the
-newest nightly's, as before the launcher built each commit's own; one that speaks another protocol is refused.
-
-The first build on a PC downloads about 0.5 GB (Rust, the tools, CMake, the crates) and compiles the builder twice (here,
-in `release`, to run `from-source`; `from-source` then compiles the version's own program in `dist`). Another commit
-of the same pull request keeps all but the compile.
+The PC needs nothing else: no compiler, CMake, Ninja, Python, git, zstd, xz or archiver. The first build downloads about
+0.3 GB. Everything is kept in `<cache>/from-source/` ([what it keeps](build.md#what-it-keeps)), 8 GB at most.
 
 Nothing is signed: this compiles and runs code nobody reviewed with the player's rights (its `build.rs` files and proc
 macros run while it compiles), so the launcher says so and asks for the pull request's number before it builds one.
-Every pin it takes (Rust, the tools, the crates) is the source's own; only CMake and Ninja are the launcher's.
+Every pin it takes (Rust, the tools, the crates) is the source's own; where a tool may come from is the launcher's.
 
 ## RecompLauncher
 

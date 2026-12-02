@@ -90,15 +90,109 @@ def cargo():
     return c
 
 
+def system():
+    """tools.lock's name for this system"""
+    return "windows-x64" if common.WINDOWS else "linux-x64"
+
+
+def tools_lock_key(tree):
+    """tree's tools.lock, its lines for this system, as a short key: the install's folder name"""
+    with open(os.path.join(tree, "tools.lock"), encoding="utf-8") as f:
+        lines = [l for l in f if l.startswith("tool ") and " %s " % system() in l]
+    return hashlib.sha1("".join(lines).encode()).hexdigest()[:12]
+
+
+def tools_dir(tree):
+    # (one install per tools.lock, shared by every checkout: two on other tools.lock never unpack over each other's tools)
+    return os.path.join(common.dev_path("tools-store"), tools_lock_key(tree))
+
+
+# (mise.toml's, of the same version, is a developer's: tests/test_mise_build.py)
+NOT_INSTALLED = ("rust",)
+
+
+def install_tools(tree):
+    """tree's tools.lock's tools for this system but Rust, installed once into the PC's tools-store (the build-tools
+    program of the checkout, downloaded on first use, each archive checked by its size and SHA-256): the folder, whose
+    tools/ a build of the game takes and toolchain/ a build of longshot-builder"""
+    b = tools_dir(tree)
+    with open(os.path.join(tree, "tools.lock"), encoding="utf-8") as f:
+        names = sorted({l.split()[1] for l in f if l.startswith("tool ") and " %s " % system() in l} - set(NOT_INSTALLED))
+    if not {"glslang", "shaderc"} <= set(names):
+        sys.exit("%s is from before tools.lock named everything a build takes: build it with its own scripts/dev.py" % tree)
+    env = dict(os.environ, CARGO_TARGET_DIR=builder_target(ROOT), **rust_cache_env())
+    with common.Lock(b + ".lock"):   # (two checkouts at once: the second waits, then finds them there)
+        r = subprocess.run([cargo(), "run", "-q", "--release", "--locked", "-p", "build-tools", "--", "install", b,
+                            "--lock", os.path.join(tree, "tools.lock"), "--system", system(),
+                            "--cache", os.path.join(common.dev_path("tools-store"), "downloads"), "--only"] + names,
+                           cwd=ROOT, env=env, capture_output=True, text=True)
+        for line in (r.stdout + r.stderr).splitlines():
+            if not line.endswith("there already"):
+                print("dev.py: build tools: " + line, file=sys.stderr, flush=True)
+        if r.returncode:
+            sys.exit("the build tools could not be installed into %s" % b)
+    return b
+
+
+GNULLVM = "x86_64-pc-windows-gnullvm"
+
+
+def windows_cargo_env(root):
+    """The variables that have cargo build for GNULLVM with the llvm-mingw of the install root, on a Windows PC, where
+    rustup's Rust builds for MSVC: its compilers, archiver and linker, and libc++ linked in (its DLL is on no PC). Build
+    scripts and macros are still the host's. A target's flags only, so the PC's own RUSTFLAGS stay off them"""
+    mingw = os.path.join(root, "tools", "llvm-mingw", "bin")
+    under, flags = GNULLVM.replace("-", "_"), ("target-feature=+crt-static", "link-arg=-l:libc++.a", "link-arg=-l:libc++abi.a")
+    return {"CARGO_BUILD_TARGET": GNULLVM, "CC_" + under: os.path.join(mingw, "clang.exe"),
+            "CXX_" + under: os.path.join(mingw, "clang++.exe"), "AR_" + under: os.path.join(mingw, "llvm-ar.exe"),
+            "CXXSTDLIB_" + under: "",
+            "CARGO_TARGET_%s_LINKER" % under.upper(): os.path.join(mingw, "x86_64-w64-mingw32-clang.exe"),
+            "CARGO_TARGET_%s_RUSTFLAGS" % under.upper(): " ".join("-C " + f for f in flags)}
+
+
+def toolchain_env(tree):
+    """The variables a cargo of longshot-builder's takes tools.lock's glslang and shaderc by, and on Windows its llvm-mingw
+    (windows_cargo_env). A variable set already wins; with both of the first two set, nothing is installed but on Windows"""
+    named = {k: os.environ.get(k) for k in ("LONGSHOT_GLSLANG", "SHADERC_LIB_DIR")}
+    if all(named.values()) and not common.WINDOWS:
+        return named
+    root = install_tools(tree)
+    chain = os.path.join(root, "toolchain")
+    env = {"LONGSHOT_GLSLANG": os.path.join(chain, "glslang", "bin", "glslangValidator" + EXE),
+           "SHADERC_LIB_DIR": os.path.join(chain, "shaderc", "lib")}
+    if common.WINDOWS:
+        env.update(windows_cargo_env(root))
+    return {k: os.environ.get(k) or v for k, v in env.items()}
+
+
+def release_dir(target, env):
+    """Where a cargo given env puts a release build's programs in the target folder"""
+    return os.path.join(target, env["CARGO_BUILD_TARGET"], "release") if env.get("CARGO_BUILD_TARGET") else \
+        os.path.join(target, "release")
+
+
+def cmd_cargo(a):
+    """`dev.py cargo -- ARGS`: the PATH's cargo in the checkout, given toolchain_env"""
+    return subprocess.call([cargo()] + a.command, env=cargo_env(ROOT))
+
+
+def cargo_env(tree, **more):
+    """The environment of a cargo of tree's crates: this one's, with toolchain_env's and more. On Windows without the PC's
+    RUSTFLAGS, which cargo would take instead of the target's own (windows_cargo_env)"""
+    env = dict(os.environ, **more, **toolchain_env(tree))
+    if common.WINDOWS:
+        for k in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"):
+            env.pop(k, None)
+    return env
+
+
 def gen_shaders(tree):
-    """The tree's generated shaders made current (scripts/shaders.py all: nothing when its STAMP says they are; the builder
-    refuses a tree without them), with the development folder's pinned glslang (mise run test-deps) when there is one"""
-    pinned = os.path.join(common.dev_path("tools"), "glslang-16.6.0", "bin", "glslangValidator")
-    cmd = [sys.executable, "-I", "-B", os.path.join(tree, "scripts", "shaders.py"), "all"]
-    if os.path.isfile(pinned):
-        cmd += ["--glslang", pinned]
-    if subprocess.run(cmd, cwd=tree, stdout=sys.stderr if JSON else None).returncode:
-        sys.exit("scripts/shaders.py all failed for %s: the builder needs its gen/shaders" % tree)
+    """The tree's generated shaders made current (its gen-shaders crate: nothing when their STAMP says they are; the builder
+    refuses a tree without them), with tools.lock's glslang"""
+    cmd = [cargo(), "run", "-q", "--locked", "-p", "gen-shaders", "--", "all", "--pinned"]
+    env = cargo_env(tree, CARGO_TARGET_DIR=builder_target(tree), **rust_cache_env())
+    if subprocess.run(cmd, cwd=tree, env=env, stdout=sys.stderr if JSON else None).returncode:
+        sys.exit("gen-shaders failed for %s: the builder needs its gen/shaders" % tree)
 
 
 def builder(tree, keep):
@@ -108,8 +202,10 @@ def builder(tree, keep):
     it runs (`dev.py packs builder`), or runs directly when why_direct says so: the lock is never held while a slot is
     waited for (a running job that wants the lock, a build inside a job, would wait for it while this waited for that job's
     slot: neither ever went on)"""
-    gen_shaders(tree)
     named = os.environ.get("LONGSHOT_BUILD")
+    # (a ready builder needs no Rust here: a tree whose gen/shaders is made, as a tester's is, is built as it is)
+    if not named or os.environ.get("LONGSHOT_CARGO") or shutil.which("cargo"):
+        gen_shaders(tree)
     if named:
         if not os.path.isfile(named):
             sys.exit("LONGSHOT_BUILD names %s, which is not there" % named)
@@ -165,12 +261,12 @@ def compile_builder(tree, keep):
     with common.Lock(target + ".lock", waiting="dev.py: this checkout's longshot-builder is compiled by another job: waiting for it"):
         cmd = [cargo(), "build", "--release", "--locked", "-p", "longshot-builder"]
         say("+ " + " ".join(cmd), flush=True)
-        rc = subprocess.call(cmd, cwd=os.path.join(tree, "builder"),
-                             env=dict(os.environ, CARGO_TARGET_DIR=target, LONGSHOT_HEAVY="cargo", **rust_cache_env()),
+        env = cargo_env(tree, CARGO_TARGET_DIR=target, LONGSHOT_HEAVY="cargo", **rust_cache_env())
+        rc = subprocess.call(cmd, cwd=os.path.join(tree, "builder"), env=env,
                              stdout=sys.stderr if JSON else None)   # (cargo's lines: never on longshot-builder's JSON stdout)
         if rc:
             sys.exit("cargo build -p longshot-builder failed (exit status %d)" % rc)
-        built = os.path.join(target, "release", BUILDER_NAME)
+        built = os.path.join(release_dir(target, env), BUILDER_NAME)
         os.makedirs(os.path.dirname(keep), exist_ok=True)
         shutil.copy2(built, keep + ".new")
         replace_program(keep + ".new", keep)
@@ -588,7 +684,9 @@ class Busy:
 
 
 def add_commands(sub):
-    """`dev.py packs`' subcommands"""
+    """`dev.py cargo` and `dev.py packs`' subcommands"""
+    c = sub.add_parser("cargo", help="cargo, given tools.lock's glslang, shaderc and (Windows) llvm-mingw")
+    c.set_defaults(func=cmd_cargo, takes_command=True)
     ap = sub.add_parser("packs", help="a base folder you name and its packs (the Test Farm's: its builds run directly there)",
                         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--json", action="store_true",

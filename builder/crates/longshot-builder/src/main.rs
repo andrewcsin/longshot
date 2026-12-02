@@ -81,9 +81,10 @@ const USAGE: &str =
                             (Windows: the grants the game's sandbox recorded taken back from its AppContainer, and the
                             container's profile deleted: at uninstall, or when the player turns the sandbox off)
        longshot-builder from-source (--archive <file> | --commit <40 hex> [--url <base>]) --out <version folder>
-                            [--name <version>] [--jobs N]
-                            (a version folder made from a commit's source: the source's Rust, crates and tools
-                            downloaded and checked, its builder compiled with what a release's carries)
+                            [--name <version>] [--jobs N] [--self]
+                            (a version folder made from a commit's source: the source's tools and crates downloaded
+                            and checked, its builder compiled with what a release's carries; --self: this program is
+                            that builder, compiled already)
        longshot-builder fetch <tag | stable | nightly> --out <version folder> [--from <version folder> ...]
                             [--platform linux-x64|windows-x64]
                             (a release's builder installed into a version folder, its signature checked)
@@ -193,6 +194,8 @@ struct Args {
     name: Option<String>,
     /// `doctor --vulkan-probe`: the process doctor asks Vulkan in (doctor.rs).
     vulkan_probe: bool,
+    /// `from-source --self`: this program is the commit's builder.
+    this: bool,
     /// `from-source --archive <file>`: the commit's archive, given.
     archive: Option<PathBuf>,
     /// `from-source --commit <40 hex>`: the commit.
@@ -325,17 +328,18 @@ fn parse(args: &[String], dev: bool) -> std::result::Result<Args, Usage> {
                 }
                 a.name = Some(n)
             }
+            "--self" if cmd == "from-source" => a.this = true,
             "--archive" if cmd == "from-source" => a.archive = Some(value()?.into()),
             "--commit" if cmd == "from-source" => {
                 let c = value()?;
-                if !from_source::source::is_commit(&c) {
+                if !build_tools::source::is_commit(&c) {
                     return Err(Usage(format!("--commit {c:?}: a commit's full hash, 40 hex digits")));
                 }
                 a.commit = Some(c.to_ascii_lowercase())
             }
             "--url" if cmd == "from-source" => {
                 let u = value()?;
-                from_source::source::archive_url(&u, &"0".repeat(40)).map_err(Usage)?;
+                build_tools::source::archive_url(&u, &"0".repeat(40)).map_err(|e| Usage(format!("--url {e}")))?;
                 a.url = Some(u)
             }
             "--guest-profile" if dev && building => a.guest_profile = Some(GuestProfile::parse(&value()?)),
@@ -849,8 +853,10 @@ fn from_source_cmd(a: &Args) -> ExitCode {
         commit: a.commit.clone(),
         url: a.url.clone(),
         out: a.out.clone().unwrap_or_default(),
+        this: a.this,
         name: a.name.clone(),
         jobs: a.jobs,
+        json: format(a) == Format::Json,
     };
     match from_source::run(&asked, &r) {
         Ok(()) => ExitCode::SUCCESS,

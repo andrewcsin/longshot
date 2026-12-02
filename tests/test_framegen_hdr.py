@@ -176,7 +176,7 @@ def storage_formats(shader):
 
 
 def check_shaders(glslang):
-    """Each variant compiled here (scripts/shaders.py builtin makes the headers at every build: nothing compiled is checked
+    """Each variant compiled here (gen-shaders makes the headers at every build: nothing compiled is checked
     in), its storage images in the format it is for"""
     if not glslang:
         print("PASS (no glslangValidator: the shaders' storage formats not checked)")

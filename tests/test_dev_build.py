@@ -33,20 +33,22 @@ def load(name, path):
 
 
 TOOLS_RS = os.path.join(ROOT, "builder", "crates", "build-driver", "src", "tools", "mod.rs")
-LOCK_RS = os.path.join(ROOT, "builder", "crates", "build-driver", "src", "tools", "lock.rs")
 
 
 def installed(test, tree=None):
-    """db.toolchain() with its builder and `dev tools install` stood in for: (its env, the install's command line)"""
+    """db.toolchain() with the build-tools program stood in for: (its env, the install's command line)"""
     ran = []
 
     def run(cmd, **kw):
         ran.append(cmd)
         return subprocess.CompletedProcess(cmd, 0, "", "")
-    with mock.patch.object(packs, "builder", return_value="/b/longshot-builder"), mock.patch.object(db.subprocess, "run", run):
+    with mock.patch.object(packs, "cargo", return_value="cargo"), mock.patch.object(packs.subprocess, "run", run), \
+            mock.patch.dict(os.environ):
+        for name in ("LONGSHOT_GLSLANG", "SHADERC_LIB_DIR"):
+            os.environ.pop(name, None)
         env = db.toolchain() if tree is None else db.toolchain(tree)
-    test.assertEqual(len(ran), 1)
-    return env, ran[0]
+    test.assertEqual(ran[0][:7], ["cargo", "run", "-q", "--release", "--locked", "-p", "build-tools"])
+    return env, ran[0][8:]
 
 
 def lock_key(system):
@@ -105,8 +107,8 @@ class Linux(OnSystem):
 
     def test_tools_lock_linux_lines(self):
         self.assertEqual(db.system(), "linux-x64")
-        self.assertEqual(db.tools_lock_key(), lock_key("linux-x64"))
-        self.assertEqual(db.builder_dir(), os.path.join(common.dev_home(), "tools-store", lock_key("linux-x64")))
+        self.assertEqual(packs.tools_lock_key(db.ROOT), lock_key("linux-x64"))
+        self.assertEqual(packs.tools_dir(db.ROOT), os.path.join(common.dev_home(), "tools-store", lock_key("linux-x64")))
 
     def test_another_tree_s_tools_lock(self):
         """`dev.py builder --tree OTHER`: the tools of OTHER's tools.lock, in their own folder, not this checkout's"""
@@ -117,11 +119,11 @@ class Linux(OnSystem):
         lines[0] = lines[0].replace(lines[0].split()[2], lines[0].split()[2] + "-other", 1)
         with open(os.path.join(other, "tools.lock"), "w", encoding="utf-8") as f:
             f.write("".join(lines))
-        self.assertNotEqual(db.tools_lock_key(other), db.tools_lock_key())
+        self.assertNotEqual(packs.tools_lock_key(other), packs.tools_lock_key(db.ROOT))
         for d in db.tool_dirs(other).values():
             os.makedirs(d)
         env, cmd = installed(self, other)
-        self.assertEqual((cmd[4], cmd[6]), (os.path.join(other, "tools.lock"), db.builder_dir(other)))
+        self.assertEqual((cmd[1], cmd[3]), (packs.tools_dir(other), os.path.join(other, "tools.lock")))
         self.assertEqual(env["LONGSHOT_LLVM"], db.tool_dirs(other)["llvm"])
         with open(SCRIPT, encoding="utf-8") as f:
             self.assertIn("env = environment(quiet=True, tree=tree)", f.read())
@@ -133,11 +135,16 @@ class Linux(OnSystem):
         for d in dirs.values():
             os.makedirs(d)
         env, cmd = installed(self)
-        self.assertEqual(cmd[:3] + cmd[5:9], ["/b/longshot-builder", "dev", "tools", "install", db.builder_dir(), "--system",
-                                              "linux-x64"])
+        self.assertEqual(cmd[:6], ["install", packs.tools_dir(db.ROOT), "--lock", os.path.join(db.ROOT, "tools.lock"), "--system",
+                                   "linux-x64"])
+        # (but Rust, which is mise's here)
+        self.assertEqual(cmd[cmd.index("--only") + 1:], ["ffmpeg", "glslang", "headers", "llvm", "llvm-ar", "sdl", "shaderc",
+                                                         "sysroot"])
+        chain = os.path.join(packs.tools_dir(db.ROOT), "toolchain")
         self.assertEqual(env, {"LONGSHOT_OWN_TOOLS": "1", "LONGSHOT_LLVM": dirs["llvm"], "LONGSHOT_SYSROOT": dirs["sysroot"],
-                               "LONGSHOT_FFMPEG": dirs["ffmpeg"], "LONGSHOT_SDL2": dirs["sdl2"], "RX_CPM": dirs["cpm"]})
-        self.assertEqual(cmd[4], os.path.join(db.ROOT, "tools.lock"))
+                               "LONGSHOT_FFMPEG": dirs["ffmpeg"], "LONGSHOT_SDL2": dirs["sdl"],
+                               "LONGSHOT_HEADERS": dirs["headers"], "LONGSHOT_SHADERC": os.path.join(chain, "shaderc"),
+                               "LONGSHOT_GLSLANG": os.path.join(chain, "glslang", "bin", "glslangValidator" + packs.EXE)})
         with open(TOOLS_RS, encoding="utf-8") as f:
             rs = f.read()
         for name, var in db.TOOL_ENV["linux-x64"].items():
@@ -328,18 +335,16 @@ class Windows(OnSystem):
 
     def test_tools_lock_windows_lines(self):
         self.assertEqual(db.system(), "windows-x64")
-        self.assertEqual(db.tools_lock_key(), lock_key("windows-x64"))
-        self.assertNotEqual(db.tools_lock_key(), lock_key("linux-x64"))
+        self.assertEqual(packs.tools_lock_key(db.ROOT), lock_key("windows-x64"))
+        self.assertNotEqual(packs.tools_lock_key(db.ROOT), lock_key("linux-x64"))
         dirs = db.tool_dirs()
         with open(os.path.join(ROOT, "tools.lock"), encoding="utf-8") as f:
-            names = [l.split()[1] for l in f if l.startswith("tool ") and l.split()[3] == "windows-x64"]
-        for name in names:   # (each line's dest is tools/<name>: build-driver's tools/lock.rs test)
-            self.assertEqual(dirs[name], os.path.join(db.builder_dir(), "tools", name))
-        # (every tool the Windows builder carries has its variable, as build-driver's tools/mod.rs names it, and is one
-        # tools/lock.rs's REQUIRED names)
+            names = [l.split()[1] for l in f if l.startswith("tool ") and l.split()[3] == "windows-x64"
+                     and l.split()[6].startswith("tools/")]
+        for name in names:   # (each line's dest is tools/<name> or toolchain/<name>: build-tools' lock.rs)
+            self.assertEqual(dirs[name], os.path.join(packs.tools_dir(db.ROOT), "tools", name))
+        # (every tool the Windows builder carries has its variable, as build-driver's tools/mod.rs names it)
         self.assertEqual(sorted(db.TOOL_ENV["windows-x64"]), sorted(names))
-        with open(LOCK_RS, encoding="utf-8") as f:
-            self.assertIn('("windows-x64", &["llvm-mingw", "cpm", "sdl"])', f.read())
         with open(TOOLS_RS, encoding="utf-8") as f:
             rs = f.read()
         for name, var in db.TOOL_ENV["windows-x64"].items():
@@ -351,8 +356,9 @@ class Windows(OnSystem):
             os.makedirs(d)
         env, cmd = installed(self)
         self.assertIn("windows-x64", cmd)
-        self.assertEqual(env, {"LONGSHOT_OWN_TOOLS": "1", "LONGSHOT_MINGW": dirs["llvm-mingw"], "RX_CPM": dirs["cpm"],
-                               "LONGSHOT_SDL_DIR": dirs["sdl"]})
+        self.assertEqual({k: env[k] for k in ("LONGSHOT_OWN_TOOLS", *db.TOOL_ENV["windows-x64"].values())},
+                         {"LONGSHOT_OWN_TOOLS": "1", "LONGSHOT_MINGW": dirs["llvm-mingw"], "LONGSHOT_HEADERS": dirs["headers"],
+                          "LONGSHOT_FFMPEG": dirs["ffmpeg"], "LONGSHOT_SDL_DIR": dirs["sdl"]})
 
     def test_ngx_and_shell(self):
         ngx, lib = db.ngx_sdk()
@@ -462,7 +468,7 @@ class Tools(unittest.TestCase):
             os.symlink(d, os.path.join(root, ".tools"))   # (an earlier link, elsewhere)
             out = io.StringIO()
             with mock.patch.object(db, "ROOT", root), mock.patch.object(db, "toolchain", lambda tree: {}), \
-                    mock.patch.object(db, "builder_dir", lambda tree: store), contextlib.redirect_stderr(out), \
+                    mock.patch.object(db.packs, "tools_dir", lambda tree: store), contextlib.redirect_stderr(out), \
                     contextlib.redirect_stdout(out):
                 self.assertEqual(db.cmd_tools(None), 0)
             self.assertTrue(os.path.isdir(os.path.join(root, "tools")) and not os.path.islink(os.path.join(root, "tools")))
@@ -470,7 +476,7 @@ class Tools(unittest.TestCase):
             self.assertEqual(os.readlink(os.path.join(root, ".tools")), os.path.join(store, ".tools"))
             shutil.rmtree(os.path.join(root, "tools"))
             with mock.patch.object(db, "ROOT", root), mock.patch.object(db, "toolchain", lambda tree: {}), \
-                    mock.patch.object(db, "builder_dir", lambda tree: store), contextlib.redirect_stderr(io.StringIO()), \
+                    mock.patch.object(db.packs, "tools_dir", lambda tree: store), contextlib.redirect_stderr(io.StringIO()), \
                     contextlib.redirect_stdout(io.StringIO()):
                 db.cmd_tools(None)
             self.assertEqual(os.readlink(os.path.join(root, "tools")), os.path.join(store, "tools"))

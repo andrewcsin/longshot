@@ -132,7 +132,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("\n  vulkan-fixtures:\n", workflow)
         job = workflow.split("\n  vulkan-fixtures:\n", 1)[1]
         self.assertIn("runs-on: ubuntu-24.04", job)
-        self.assertIn("timeout-minutes: 5", job)
+        self.assertIn("timeout-minutes: 10", job)
         self.assertNotIn("self-hosted", job)
         self.assertNotIn("continue-on-error", job)
         self.assertNotIn("secrets.", job)

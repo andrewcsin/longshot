@@ -111,14 +111,14 @@ def which(*names):
     return None
 
 
-def header_dir(env, cpm_name, probe, deps_name=None):
-    """A headers folder: the environment variable, else the CPM cache the build reads (RX_CPM, else the checkout's
-    tools/cpm: mise run tools), else the pinned copy `mise run test-deps` fetches into the checkout's _deps/"""
+def header_dir(env, name, probe, deps_name=None):
+    """A headers folder: the environment variable, else tools.lock's headers (LONGSHOT_HEADERS, else the checkout's
+    tools/headers: mise run tools), else the pinned copy `mise run test-deps` fetches into the checkout's _deps/"""
     if os.environ.get(env):
         return os.environ[env]
-    for cpm in (os.environ.get("RX_CPM"), os.path.join(ROOT, "tools", "cpm")):
-        d = os.path.join(cpm or "", cpm_name)
-        if cpm and os.path.isdir(d) and os.listdir(d):
+    for headers in (os.environ.get("LONGSHOT_HEADERS"), os.path.join(ROOT, "tools", "headers")):
+        d = os.path.join(headers or "", name)
+        if headers and os.path.isdir(d) and os.listdir(d):
             inc = os.path.join(d, sorted(os.listdir(d))[-1], "include")
             if os.path.exists(os.path.join(inc, probe)):
                 return inc
@@ -131,13 +131,9 @@ def header_dir(env, cpm_name, probe, deps_name=None):
 
 def dav1d_prefix():
     """A dav1d to build against (its include/dav1d/dav1d.h, and lib/libdav1d.a or the system's -ldav1d): LONGSHOT_DAV1D, else
-    the CPM cache's (RX_CPM, else the checkout's tools/cpm), the checkout's tools/ffmpeg (mise run tools), the system's"""
-    roots = [os.environ.get("LONGSHOT_DAV1D")]
-    for cpm in (os.environ.get("RX_CPM"), os.path.join(ROOT, "tools", "cpm")):
-        d = os.path.join(cpm or "", "dav1d")
-        if cpm and os.path.isdir(d) and os.listdir(d):
-            roots.append(os.path.join(d, sorted(os.listdir(d))[-1]))
-    roots += [os.path.join(ROOT, "tools", "ffmpeg"), "/usr"]
+    tools.lock's ffmpeg's (LONGSHOT_FFMPEG, else the checkout's tools/ffmpeg: mise run tools), the system's"""
+    roots = [os.environ.get("LONGSHOT_DAV1D"), os.environ.get("LONGSHOT_FFMPEG"), os.path.join(ROOT, "tools", "ffmpeg"),
+             "/usr"]
     for r in roots:
         if r and os.path.exists(os.path.join(r, "include", "dav1d", "dav1d.h")) and native_static(os.path.join(r, "lib", "libdav1d.a")):
             return r
@@ -172,7 +168,8 @@ def find_tools():
         "spirv_headers": header_dir("LONGSHOT_SPIRV_HEADERS", "spirv-headers", os.path.join("spirv", "unified1", "spirv.h"), "spirv-headers"),
         "vulkan_headers": header_dir("LONGSHOT_VULKAN_HEADERS", "vulkanheaders", os.path.join("vulkan", "vulkan.h"), "vulkan-headers"),
         "spirv_val": which("spirv-val"),
-        "glslang": which("glslangValidator", "glslang"),
+        # (tools.lock's, mise run tools, else the PATH's)
+        "glslang": which(os.path.join(ROOT, "toolchain", "glslang", "bin", "glslangValidator"), "glslangValidator", "glslang"),
         "cc": os.environ.get("CC") or which("gcc", "clang"),
         "cxx": which(os.environ.get("CXX", ""), "clang++", "g++", "c++"),
         "clang": which(os.environ.get("CLANG", ""), "clang", "clang-23"),
@@ -759,17 +756,17 @@ def main():
     bundled_mingw()
     tools = find_tools()
     # (the checks read Longshot's compiled shaders, which nothing checks in: made here first, a no-op when
-    # gen/shaders/STAMP says they are current; scripts/shaders.py)
-    shaders = os.path.join(ROOT, "scripts", "shaders.py")
-    if tools["glslang"] and os.path.isfile(shaders):   # (a tree of a test's own, made up, has none)
+    # gen/shaders/STAMP says they are current; builder/crates/gen-shaders)
+    shaders = os.path.join(ROOT, "builder", "crates", "gen-shaders", "Cargo.toml")
+    if tools["glslang"] and tools["cargo"] and os.path.isfile(shaders):   # (a tree of a test's own, made up, has none)
         try:   # (a test that runs main() with its stderr a string buffer: no file to hand the child)
             to = sys.stderr if sys.stderr.fileno() >= 0 else None
         except (AttributeError, OSError, ValueError):
             to = None
-        subprocess.run([sys.executable, "-I", "-B", shaders, "all", "--glslang", tools["glslang"]], check=True,
-                       stdout=to)   # (run_all's own output stays its own: --list, junit)
+        subprocess.run([tools["cargo"], "run", "-q", "--locked", "-p", "gen-shaders", "--", "all", "--glslang",
+                        tools["glslang"]], cwd=ROOT, check=True, stdout=to)   # (run_all's own output stays its own: --list, junit)
     elif not os.path.isfile(os.path.join(ROOT, "gen", "shaders", "STAMP")):
-        print("run_all: no glslang and no gen/shaders: the shader headers are missing (mise run shaders)", file=sys.stderr)
+        print("run_all: no glslang or no cargo, and no gen/shaders: the shader headers are missing (mise run shaders)", file=sys.stderr)
 
     checks = []
     tests = sorted("tests/" + f for f in os.listdir(os.path.join(ROOT, "tests"))

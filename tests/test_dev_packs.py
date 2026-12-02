@@ -65,13 +65,16 @@ class Packs(unittest.TestCase):
         self.fake = self.d / "longshot-builder"
         self.fake.write_text('#!/bin/sh\nexec "%s" -I "%s" "$@"\n' % (sys.executable, script), encoding="utf-8")
         self.fake.chmod(0o755)
-        # (a tree: its scripts/shaders.py has nothing to make, the generated shaders being no part of this)
+        # (a tree: its gen-shaders has nothing to make, the generated shaders being no part of this)
         self.tree = self.d / "tree"
-        (self.tree / "scripts").mkdir(parents=True)
-        (self.tree / "scripts" / "shaders.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+        self.tree.mkdir()
+        cargo = self.d / "cargo"
+        cargo.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        cargo.chmod(0o755)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("LONGSHOT_", "FAKE_"))}
         env.update(LONGSHOT_BUILD=str(self.fake), LONGSHOT_STORE=str(self.d / "store"), FAKE_LOG=str(self.log),
-                   LONGSHOT_DEV_HOME=str(self.d / "home"))
+                   LONGSHOT_DEV_HOME=str(self.d / "home"), LONGSHOT_CARGO=str(cargo),
+                   LONGSHOT_GLSLANG="glslang", SHADERC_LIB_DIR="shaderc")
         e = mock.patch.dict(os.environ, env, clear=True)
         e.start()
         self.addCleanup(e.stop)
@@ -364,6 +367,41 @@ class Packs(unittest.TestCase):
         self.assertNotIn('"type"', off.stdout)
 
 
+class WindowsCargo(unittest.TestCase):
+    """On Windows a cargo of the checkout builds for tools.lock's llvm-mingw (a rustup Rust there builds for MSVC, which
+    cannot compile the cloth's kernels): its compilers, archiver and linker, and libc++ linked in"""
+
+    def test_the_variables(self):
+        env = packs.windows_cargo_env("R")
+        t = "x86_64_pc_windows_gnullvm"
+        bin_ = os.path.join("R", "tools", "llvm-mingw", "bin")
+        self.assertEqual(env["CARGO_BUILD_TARGET"], "x86_64-pc-windows-gnullvm")
+        self.assertEqual((env["CC_" + t], env["CXX_" + t], env["AR_" + t]),
+                         tuple(os.path.join(bin_, n) for n in ("clang.exe", "clang++.exe", "llvm-ar.exe")))
+        self.assertEqual(env["CXXSTDLIB_" + t], "")
+        flags = env["CARGO_TARGET_%s_RUSTFLAGS" % t.upper()]
+        for flag in ("link-arg=-l:libc++.a", "link-arg=-l:libc++abi.a", "target-feature=+crt-static"):
+            self.assertIn("-C " + flag, flags)
+        self.assertEqual(packs.release_dir("T", env), os.path.join("T", "x86_64-pc-windows-gnullvm", "release"))
+        self.assertEqual(packs.release_dir("T", {}), os.path.join("T", "release"))
+
+    def test_only_on_windows(self):
+        with mock.patch.dict(os.environ), mock.patch.object(packs, "install_tools", lambda tree: "R"):
+            for name in ("LONGSHOT_GLSLANG", "SHADERC_LIB_DIR"):
+                os.environ.pop(name, None)
+            for windows in (False, True):
+                with self.subTest(windows=windows), mock.patch.object(packs.common, "WINDOWS", windows):
+                    env = packs.toolchain_env("tree")
+                    self.assertEqual("CARGO_BUILD_TARGET" in env, windows)
+                    self.assertEqual(env["SHADERC_LIB_DIR"], os.path.join("R", "toolchain", "shaderc", "lib"))
+                    # (set already: they win, are still given, and Windows' llvm-mingw with them)
+                    with mock.patch.dict(os.environ, LONGSHOT_GLSLANG="g", SHADERC_LIB_DIR="s", RUSTFLAGS="-C x"):
+                        env = packs.toolchain_env("tree")
+                        self.assertEqual((env["LONGSHOT_GLSLANG"], env["SHADERC_LIB_DIR"]), ("g", "s"))
+                        self.assertEqual("CARGO_BUILD_TARGET" in env, windows)
+                        self.assertEqual("RUSTFLAGS" in packs.cargo_env("tree"), not windows)
+
+
 @unittest.skipIf(os.name == "nt", "the fake longshot-builder is a shell script")
 class Builder(unittest.TestCase):
     """`dev.py builder [--tree T] -- ARGS` and the compile of a checkout's longshot-builder"""
@@ -372,10 +410,9 @@ class Builder(unittest.TestCase):
         t = tempfile.TemporaryDirectory(prefix="dev-builder-")
         self.addCleanup(t.cleanup)
         self.d = Path(t.name)
-        (self.d / "scripts").mkdir()
-        (self.d / "scripts" / "shaders.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if not k.startswith("LONGSHOT_")}
         env["LONGSHOT_DEV_HOME"] = str(self.d / "home")
+        env.update(LONGSHOT_GLSLANG="glslang", SHADERC_LIB_DIR="shaderc")
         e = mock.patch.dict(os.environ, env, clear=True)
         e.start()
         self.addCleanup(e.stop)
@@ -472,6 +509,9 @@ class Builder(unittest.TestCase):
         sh.write_text("#!/bin/sh\nexec %s %s \"$@\"\n" % (sys.executable, cargo), encoding="utf-8")
         sh.chmod(0o755)
         os.environ["LONGSHOT_CARGO"] = str(sh)
+        g = mock.patch.object(packs, "gen_shaders", lambda tree: None)
+        g.start()
+        self.addCleanup(g.stop)
         with mock.patch.object(packs, "why_direct", lambda environ: None), mock.patch.object(jobqueue, "run", fake_run):
             self.assertEqual(packs.builder(str(tree), str(keep)), str(keep))
         self.assertEqual(len(asked), 1)

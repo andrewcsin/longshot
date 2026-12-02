@@ -5,7 +5,7 @@ with, built from its source in third_party/renhdrum.
                                         [--cache <folder>] [--out <file>]
     python -I scripts/renhdrum.py check <file>
 
-`build` compiles third_party/renhdrum (RenHDrum v0.5.0, MIT OR Apache-2.0) with a pinned Rust (RUST below: each part's
+`build` compiles third_party/renhdrum (RenHDrum v0.5.0, MIT OR Apache-2.0) with the pinned Rust (tools.lock's: each part's
 SHA-256 checked, kept in --cache). Its one build dependency, the cc crate (and the two crates cc needs), is downloaded from
 crates.io and checked by the SHA-256 its Cargo.lock records; nothing else is asked of the network. Its build.rs compiles
 libopus 1.5.2 into the library, from third_party/opus (the same release as RenHDrum's own vendor/opus, which
@@ -44,29 +44,19 @@ SRC = os.path.join(ROOT, "third_party", "renhdrum")
 TARGETS = {"windows": "x86_64-pc-windows-gnullvm", "linux": "x86_64-unknown-linux-gnu"}
 BUILT = {"windows": "renhdrum.dll", "linux": "librenhdrum.so"}   # (cargo's names)
 NAMES = {"windows": "renhdrum.dll", "linux": "renhdrum.so"}      # (the game's)
-RUST_VERSION = "1.99.1"
-DIST = "https://static.rust-lang.org/dist/"
-# (the parts of a Rust that compiles the crate: rustc and cargo for this system, the target's standard library, and this
-# system's own when it is not the target's, for build.rs, which runs here)
-RUST = {
-    "linux": [
-        ("rustc-%s-x86_64-unknown-linux-gnu" % RUST_VERSION, "2ff05ff9c08a90861e7f6e4065b40a8b87463b4576186fd613871c3e37f2091f"),
-        ("cargo-%s-x86_64-unknown-linux-gnu" % RUST_VERSION, "53f3521949404d595efb06a55c12c5658d4ed1c75566f33d3d514eaebe70bd8a"),
-    ],
-    "windows": [
-        ("rustc-%s-x86_64-pc-windows-gnullvm" % RUST_VERSION, "00eb55f0c1fd330a0f7b82d288b32648b867bd523e55039d69c5914804dd7ad5"),
-        ("cargo-%s-x86_64-pc-windows-gnullvm" % RUST_VERSION, "44753601667a1b201c9e2e4233d8311e2e7d3321273d6041a07e3d4e7966025b"),
-    ],
-}
-RUST_STD = {
-    "windows": ("rust-std-%s-x86_64-pc-windows-gnullvm" % RUST_VERSION,
-                "8ddc26705e13c46530c898524b0d2657b7d416a25e8d9ffe369a97b23a619bf6"),
-    "linux": ("rust-std-%s-x86_64-unknown-linux-gnu" % RUST_VERSION,
-              "109b074225bf5b9ea3820890876bfdf4ed161adbfaf94b2b4b5984c85ee5d958"),
-    # (longshot-builder's Linux binary, static: scripts/longshot_builder.py)
-    "linux-musl": ("rust-std-%s-x86_64-unknown-linux-musl" % RUST_VERSION,
-                   "1dd241eaeb19ff3b5180461c77bdee93d6cafc669eda9de834e7c06b0ec3ca95"),
-}
+def _rust():
+    """(version, {system: {component: (archive's name, SHA-256, size, URLs)}}) of tools.lock's rust, the one pin"""
+    version, parts = None, {}
+    for target, system in (("linux", "linux-x64"), ("windows", "windows-x64")):
+        parts[target] = {}
+        for v, sha256, size, prefix, urls in helpers.lock_lines("rust", system):
+            name = prefix.split("/")[0]   # (rustc-1.99.1-x86_64-unknown-linux-gnu/rustc)
+            parts[target][name.split("-%s-" % v)[0]] = (name, sha256, size, urls)
+            version = v
+    return version, parts
+
+
+RUST_VERSION, RUST = _rust()
 # (host/rumble_renhdrum.c's RH_FUNCS, each with the renhdrum_ prefix)
 EXPORTS = tuple("renhdrum_" + n for n in (
     "version", "set_nx2_mode", "dualsense_dsp_create", "dualsense_dsp_destroy", "dualsense_dsp_set_half_target",
@@ -234,13 +224,15 @@ def host():
     return "windows" if os.name == "nt" else "linux"
 
 
-def fetch(name, want, cache):
-    """<cache>/<name>.tar.xz, downloaded when missing or not the pinned bytes; SystemExit when the download is not them"""
+def fetch(part, cache):
+    """<cache>/<name>.tar.xz of a Rust part, downloaded when missing or not the pinned bytes; SystemExit when the download
+    is not them"""
+    name, want, size, urls = part
     path = os.path.join(cache, name + ".tar.xz")
     if not (os.path.isfile(path) and helpers.sha256_file(path) == want):
         print("renhdrum: downloading %s.tar.xz" % name, flush=True)
         try:
-            helpers.download(DIST + name + ".tar.xz", path, want, timeout=300)
+            helpers.download(urls, path, want, size=size, timeout=300)
         except (OSError, ValueError) as e:
             fail(str(e))
     return path
@@ -267,15 +259,18 @@ def unpack_component(archive, name, prefix):
 
 
 def toolchain(cache, target):
-    """The pinned Rust for target (a RUST_STD key), unpacked once under cache (a folder named by the parts' hashes): its
+    """The pinned Rust (tools.lock's) for target (linux, windows), unpacked once under cache (a folder named by the parts' hashes): its
     bin/ folder. Its .complete note names every part's SHA-256 and is written last, so a folder another pin or a stopped
     unpack left is made again. An unpacked folder is trusted as this machine made it: CI keeps only the downloads, which
     fetch() checks by their SHA-256 each time, never an unpacked Rust (a restored one would run unchecked)"""
-    parts = RUST[host()] + [RUST_STD[target]] + ([RUST_STD[host()]] if host() != target else [])
-    key = hashlib.sha256("".join(h for _, h in parts).encode()).hexdigest()[:16]
+    # (rustc and cargo for this system, the target's standard library, and this system's own when it is not the target's,
+    # for build scripts, which run here)
+    here = RUST[host()]
+    parts = [here["rustc"], here["cargo"]] + [RUST[t]["rust-std"] for t in dict.fromkeys((target, host()))]
+    key = hashlib.sha256("".join(p[1] for p in parts).encode()).hexdigest()[:16]
     prefix = os.path.join(cache, "rust-%s-%s" % (RUST_VERSION, key))
     done = os.path.join(prefix, ".complete")
-    note = "".join("%s %s\n" % (n, h) for n, h in parts)
+    note = "".join("%s %s\n" % p[:2] for p in parts)
     try:
         with open(done, encoding="utf-8") as f:
             complete = f.read() == note
@@ -284,31 +279,16 @@ def toolchain(cache, target):
     if not complete:
         shutil.rmtree(prefix, ignore_errors=True)
         os.makedirs(prefix)
-        for name, want in parts:
-            unpack_component(fetch(name, want, cache), name, prefix)
+        for part in parts:
+            unpack_component(fetch(part, cache), part[0], prefix)
         with open(done, "w", encoding="utf-8") as f:
             f.write(note)
     return os.path.join(prefix, "bin")
 
 
-# (the hosts a Cargo.lock may take a git dependency from, pinned to a full commit: tests/test_cargo_lock_sources.py)
-GIT_HOSTS = ("github.com", "git.magicbean.dev")
-GIT_SOURCE = re.compile(r"^git\+https://(?P<host>[^/?#]+)/(?P<path>[^?#]+)\?rev=(?P<rev>[0-9a-f]{40})#(?P<commit>[0-9a-f]{40})$")
-
-
-def git_source(source):
-    """(url, commit) of a Cargo.lock git source pinned by `rev = "<full commit>"` on an allowlisted host, else None
-    (a tag, a branch, a short hash or another host)"""
-    m = GIT_SOURCE.match(source or "")
-    if not m or m.group("rev") != m.group("commit") or m.group("host") not in GIT_HOSTS:
-        return None
-    return "https://%s/%s" % (m.group("host"), m.group("path")), m.group("rev")
-
-
-def locked_crates(lock, git=None):
-    """[(name, version, sha256)] of Cargo.lock's crates.io packages (the build's dependencies; the crate itself has
-    none). Its git packages are put in git, [(name, version, url, commit)], when given; refused otherwise, and always
-    when not pinned to a full commit on an allowlisted host"""
+def locked_crates(lock):
+    """[(name, version, sha256)] of Cargo.lock's crates.io packages (the build's dependencies; a path's are the tree's
+    own). Any other source is refused"""
     out = []
     for block in lock.split("[[package]]")[1:]:
         f = dict(re.findall(r'^(name|version|source|checksum) = "([^"]*)"', block, re.M))
@@ -317,11 +297,7 @@ def locked_crates(lock, git=None):
                 fail("Cargo.lock's %s %s has no checksum" % (f.get("name"), f.get("version")))
             out.append((f["name"], f["version"], f["checksum"]))
         elif "source" in f:
-            pinned = git_source(f["source"])
-            if pinned is None or git is None:
-                fail("Cargo.lock's %s comes from %s: a release vendors crates.io's crates, and git ones pinned by "
-                     "`rev = \"<full commit>\"` from %s only" % (f.get("name"), f["source"], " or ".join(GIT_HOSTS)))
-            git.append((f["name"], f["version"]) + pinned)
+            fail("Cargo.lock's %s comes from %s, not crates.io" % (f.get("name"), f["source"]))
     return out
 
 
@@ -335,86 +311,12 @@ def own_workspace(manifest):
             f.write("\n[workspace]\n")
 
 
-def patch_section(manifest_text, url):
-    """The [patch."<url>"] table of a Cargo.toml's text, as it is (its header and lines), or \"\" """
-    m = re.search(r'^\[patch\."%s"\]\n(?:(?!\[).*\n?)*' % re.escape(url), manifest_text, re.M)
-    return m.group(0) if m else ""
-
-
-def vendor_git(cache, into, packages, manifest, bin_dir):
-    """Cargo.lock's git packages ([(name, version, url, commit)]) as a cargo directory source in into/: cargo vendor's
-    (each manifest normalized as a published one's), made once per commit and kept in cache (the commit pins every
-    byte), from a manifest of their own that takes the workspace's [patch] of their repository. The source entries
-    for a cargo config: [(lock's source, url, commit)]"""
-    entries = []
-    with open(manifest, encoding="utf-8") as f:
-        root_toml = f.read()
-    by_repo = {}
-    for name, version, url, commit in packages:
-        by_repo.setdefault((url, commit), []).append((name, version))
-    exe = ".exe" if os.name == "nt" else ""
-    for (url, commit), pkgs in sorted(by_repo.items()):
-        key = hashlib.sha256(("%s\0%s\0%s\0%s" % (url, commit, sorted(pkgs), patch_section(root_toml, url)))
-                             .encode()).hexdigest()[:16]
-        kept = os.path.join(cache, "git-vendor", key)
-        if not os.path.isfile(os.path.join(kept, ".done")):
-            work = kept + ".part"
-            shutil.rmtree(work, ignore_errors=True)
-            os.makedirs(os.path.join(work, "p", "src"))
-            with open(os.path.join(work, "p", "src", "lib.rs"), "w", encoding="utf-8") as f:
-                f.write("")
-            deps = "".join('%s = { git = "%s", rev = "%s" }\n' % (n, url, commit) for n, _ in sorted(set(pkgs)))
-            # (the workspace's lock, so the manifest resolves as the workspace does: cargo keeps its entries that apply)
-            lock = os.path.join(os.path.dirname(manifest), "Cargo.lock")
-            if os.path.isfile(lock):
-                shutil.copyfile(lock, os.path.join(work, "p", "Cargo.lock"))
-            with open(os.path.join(work, "p", "Cargo.toml"), "w", encoding="utf-8") as f:
-                f.write('[package]\nname = "git-vendor"\nversion = "0.0.0"\nedition = "2021"\n\n[workspace]\n\n[dependencies]\n%s\n%s'
-                        % (deps, patch_section(root_toml, url)))
-            print("vendoring %s at %s: %s" % (url, commit[:12], ", ".join(n for n, _ in pkgs)), flush=True)
-            # (git, which fetches, and libgit2, which checks the whole repository out, told core.longpaths: a Windows
-            # host passes MAX_PATH on oxc's test snapshots otherwise; from_source/cargo.rs long_git_paths does the same)
-            git_home = os.path.join(cache, "git-vendor-home", "git-home")
-            os.makedirs(git_home, exist_ok=True)
-            with open(os.path.join(git_home, ".gitconfig"), "w", encoding="utf-8") as f:
-                f.write("[core]\n\tlongpaths = true\n")
-            env = dict(os.environ, CARGO_HOME=os.path.join(cache, "git-vendor-home"), HOME=git_home,
-                       CARGO_NET_GIT_FETCH_WITH_CLI="true", GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.longpaths",
-                       GIT_CONFIG_VALUE_0="true")
-            for k in ("RUSTUP_TOOLCHAIN", "CARGO_TARGET_DIR"):
-                env.pop(k, None)
-            out = os.path.join(work, "v")
-            if subprocess.run([os.path.join(bin_dir, "cargo" + exe), "vendor", "--quiet", out],
-                              cwd=os.path.join(work, "p"), env=env).returncode:
-                fail("cargo vendor of %s at %s failed" % (url, commit))
-            os.makedirs(os.path.join(work, "keep"))
-            for name, version in pkgs:
-                d = os.path.join(out, name)
-                with open(os.path.join(d, "Cargo.toml"), encoding="utf-8") as f:
-                    got = re.search(r'^version = "([^"]*)"', f.read(), re.M)
-                if not got or got.group(1) != version:
-                    fail("%s from %s at %s is version %s, Cargo.lock says %s"
-                         % (name, url, commit[:12], got and got.group(1), version))
-                shutil.copytree(d, os.path.join(work, "keep", "%s-%s" % (name, version)))
-            shutil.rmtree(kept, ignore_errors=True)
-            os.replace(os.path.join(work, "keep"), kept)
-            shutil.rmtree(work, ignore_errors=True)
-            with open(os.path.join(kept, ".done"), "w", encoding="utf-8") as f:
-                f.write("%s %s\n" % (url, commit))
-        for d in sorted(os.listdir(kept)):
-            if d != ".done":
-                shutil.copytree(os.path.join(kept, d), os.path.join(into, d))
-        entries.append(("git+%s?rev=%s" % (url, commit), url, commit))
-    return entries
-
-
-def vendor_crates(cache, into, lock=None, git=None):
+def vendor_crates(cache, into, lock=None):
     """Cargo.lock's crates (third_party/renhdrum's, or lock), each downloaded once into cache and checked by its SHA-256,
     unpacked into into/ as a cargo directory source (the .cargo-checksum.json cargo asks for, with the package's checksum,
-    which --locked compares). Its git packages, pinned by commit, are put in git ([(name, version, url, commit)]) for
-    vendor_git when given, else refused"""
+    which --locked compares)"""
     with open(lock or os.path.join(SRC, "Cargo.lock"), encoding="utf-8") as f:
-        crates = locked_crates(f.read(), git)
+        crates = locked_crates(f.read())
     os.makedirs(into)
     for name, version, want in crates:
         archive = os.path.join(cache, "crates", "%s-%s.crate" % (name, version))

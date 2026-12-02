@@ -3,7 +3,7 @@ commands a player's build gives it, so the other system's branches of host code 
 for Windows with llvm-mingw on its Linux runner (.forgejo/workflows/ci.yml, host-windows); nothing is linked and no game
 file is read. Python's standard library only.
 
-    RX_TARGET=windows LONGSHOT_MINGW=<llvm-mingw> RX_CPM=<CPM cache> \\
+    RX_TARGET=windows LONGSHOT_MINGW=<llvm-mingw> LONGSHOT_HEADERS=<folder> LONGSHOT_FFMPEG=<folder> \\
         python -I scripts/check_host_compile.py --work <scratch folder> [--cargo cargo] [--jobs N]
 
 The commands are build-compile's (its `plan` example, `--mode dry-run --commands`: every unit, its flags, nothing

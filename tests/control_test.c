@@ -736,6 +736,17 @@ int main(int argc, char **argv) {
         CHECK(chmod(shared, 0730) == 0);   /* (group-writable: refused too) */
         CHECK(!hos_control_serve(sock_path, &game));
         puts("PASS: a socket folder others can write to is refused");
+        /* a link to a folder of this user's: refused too. In a shared /tmp another user makes the link, so the
+           folder it names can change under the bridge; followed, its check sees the private folder and takes it */
+        char own[1100], link[1100], inside[1200];
+        snprintf(own, sizeof own, "%s/own", argv[1]);
+        snprintf(link, sizeof link, "%s/link", argv[1]);
+        CHECK(mkdir(own, 0700) == 0 && symlink(own, link) == 0);
+        snprintf(sock_path, sizeof sock_path, "%s/control.sock", link);
+        CHECK(!hos_control_serve(sock_path, &game));
+        snprintf(inside, sizeof inside, "%s/control.sock", own);
+        CHECK(lstat(inside, &st) != 0);   /* (nothing made through the link) */
+        puts("PASS: a socket folder that is a link is refused");
     }
 #endif
 

@@ -13,7 +13,9 @@ import copies into Longshot, export copies out of it. <name> is hookshot or one 
 orchid, pokedinner, eden, eglantine or nx2navi. --from/--to name the other side's folder instead of where it is looked
 for: the save folder itself (the one with account.sav and slot_*), or a folder above it (an emulator's data folder, a
 portable user folder, a game folder), which is searched for the game's saves. --longshot DIR does the same for
-Longshot's side, --hookshot DIR for Hookshot's. Longshot's and Hookshot's saves are in their data folder on Linux
+Longshot's side, --hookshot DIR for Hookshot's. Longshot plays a launcher profile's saves, <profile>/saves, looked in
+first (several profiles with saves: --longshot names one). Before profiles, Longshot's and Hookshot's saves were in
+their data folder on Linux
 ($XDG_DATA_HOME/longshot or /hookshot, default ~/.local/share/...). On Windows Longshot's are in the launcher's folder,
 %APPDATA%\\Longshot\\save (the old game folder %USERPROFILE%\\Games\\Longshot\\user\\save is still found, and said), and
 Hookshot's in the game folder's user\\save (default %USERPROFILE%\\Games\\Hookshot). The side being overwritten is copied first to
@@ -48,6 +50,10 @@ WINDOWS = os.name == "nt"
 # its save\<id>), then the game folder of before the launcher, the builder's and a build started on its own (saves in its
 # user\save\<id>)
 LONGSHOT_FOLDERS = {"linux": ["{data}/longshot"], "windows": ["{appdata}/Longshot", "{home}/Games/Longshot"]}
+# The launcher's profiles (longshot-builder's play): Longshot plays one, its saves in <profile>/saves (save/<id> there,
+# as in a data folder). Looked in first: the data folders keep the saves from before profiles as they were, and a
+# profile's first start copies them in while its saves are empty (build-driver's carry_saves)
+PROFILE_FOLDERS = {"linux": "{data}/longshot/profiles", "windows": "{localappdata}/Longshot/data/profiles"}
 HOOKSHOT_FOLDERS = {"linux": ["{data}/hookshot"], "windows": ["{home}/Games/Hookshot", "{home}/Games/Hookshot/*"]}
 EDEN_FOLDERS = {"linux": ["{data}/eden"], "windows": ["{appdata}/eden"]}
 # (Lichii has a data folder of its own since its build 150, 2026-11-10; a build from before keeps its saves in Eden's)
@@ -124,6 +130,22 @@ def folders(program):
     return out
 
 
+def profile_saves(with_saves=True):
+    """The launcher's profiles' saves folders (<profile>/saves), by name: those holding a save, or every profile's"""
+    root = expand(this_os(PROFILE_FOLDERS))
+    names = sorted(os.listdir(root)) if os.path.isdir(root) else []
+    out = [os.path.join(root, n, "saves") for n in names if os.path.isdir(os.path.join(root, n))]
+    return [p for p in out if os.path.isdir(p) and find_saves(p)] if with_saves else out
+
+
+def one_profile(found, flag, what):
+    """The one of found (None for none); several: Fail, naming them"""
+    if len(found) > 1:
+        raise Fail("Longshot has %s %d profiles, so pick one with %s:%s"
+                   % (what, len(found), flag, "".join("\n  " + p for p in found)))
+    return found[0] if found else None
+
+
 def subdirs(path):
     try:
         return sorted(n for n in os.listdir(path) if os.path.isdir(os.path.join(path, n)))
@@ -196,6 +218,10 @@ def locate(program, override, flag):
             raise Fail("no save of the game under %s (a folder with account.sav and slot_*, or %s under an "
                        "emulator's nand\\user\\save): start the game there once and save" % (override, TITLE))
         return override, found
+    if program is LONGSHOT:
+        played = one_profile(profile_saves(), flag, "saves in")
+        if played:
+            return played, find_saves(played)
     tried = folders(program)
     for d in tried:
         found = find_saves(d) if os.path.isdir(d) else {}
@@ -208,7 +234,7 @@ def locate(program, override, flag):
 def old_folder_note(program, override, used):
     """What to say about Windows' two default folders for Longshot (the launcher's and the old game folder), when the save is
     in the old one or both have one; None otherwise (and for any other program or folder)."""
-    if not WINDOWS or program is not LONGSHOT or override is not None:
+    if not WINDOWS or program is not LONGSHOT or override is not None or used in profile_saves(with_saves=False):
         return None
     launcher, old = folders(program)[:2]
     where = os.path.join(launcher, SAVE_DIR)
@@ -229,6 +255,10 @@ def new_save_folder(program, override):
     save folder and no user folder (save/USER_ID). None for the others: their profile ids are their own."""
     if program not in (LONGSHOT, HOOKSHOT):
         return None
+    if program is LONGSHOT and override is None:
+        played = one_profile(profile_saves(with_saves=False), "--longshot", "no save yet, and")
+        if played:
+            return os.path.join(played, SAVE_DIR, USER_ID)
     root = override if override is not None else folders(program)[0]
     if not WINDOWS or program is LONGSHOT and override is None:
         return os.path.join(root, SAVE_DIR, USER_ID)
@@ -1227,7 +1257,8 @@ def main(argv=None):
     p.add_argument("name", nargs="?", help="where from or to: %s" % ", ".join(e.name for e in OTHERS))
     p.add_argument("--from", dest="from_dir", metavar="DIR", help="import from this folder (a save, or one to search)")
     p.add_argument("--to", dest="to_dir", metavar="DIR", help="export to this folder (a save, or one to search)")
-    p.add_argument("--longshot", metavar="DIR", help="Longshot's data folder (Windows: the launcher's %%APPDATA%%\\Longshot, "
+    p.add_argument("--longshot", metavar="DIR", help="Longshot's saves: a launcher profile's saves folder "
+                   "(<profile>/saves), or its data folder (Windows: the launcher's %%APPDATA%%\\Longshot, "
                    "a portable launcher's user folder, or a game folder)")
     p.add_argument("--hookshot", metavar="DIR", help="Hookshot's data folder (Windows: the game folder)")
     p.add_argument("--profile", metavar="ID", help="the emulator's profile, when several have saves")

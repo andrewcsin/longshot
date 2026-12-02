@@ -25,8 +25,11 @@ const KERNELS: [&str; 13] = [
 ];
 
 fn main() {
+    // (the compiler that would build the kernels is the C++ one, CXX: it is the one judged, not CC)
     let mut b = cc::Build::new();
+    b.cpp(true);
     println!("cargo:rerun-if-env-changed=LONGSHOT_GAME_RUST");
+    println!("cargo::rustc-check-cfg=cfg(cloth_stand_ins)");
     if b.get_compiler().is_like_msvc() {
         // (the game's own Rust, which build-compile's rust.rs marks: the game runs the kernels, so never stand-ins there)
         if std::env::var_os("LONGSHOT_GAME_RUST").is_some() {
@@ -35,10 +38,9 @@ fn main() {
                  (LONGSHOT_MINGW, or the checkout's tools/llvm-mingw: mise run tools)"
             );
         }
-        return msvc_stand_ins(b);
+        return msvc_stand_ins();
     }
-    b.cpp(true)
-        .cpp_link_stdlib(None)
+    b.cpp_link_stdlib(None)
         .std("c++17")
         .flag("-fno-exceptions")
         .flag("-fno-rtti")
@@ -64,9 +66,11 @@ fn main() {
 /// Rust for its MSVC host (scripts/devtools/packs.py), has `game-core` and this crate inside but never runs the game's
 /// cloth (the game is another program, whose Rust build-compile's rust.rs marks with `LONGSHOT_GAME_RUST`: refused
 /// above). In place of the kernels, one function for each that `src/ffi.rs` declares, which says so and stops the
-/// program, so the link finds them all and none is ever wrong. The crate's tests need the kernels (`cloth_layout`
-/// among them): they run where clang or GCC compiles them.
-fn msvc_stand_ins(mut b: cc::Build) {
+/// program, so the link finds them all and none is ever wrong. The crate's tests that need the kernels
+/// (`cloth_layout` among them) are left out of such a build (`cfg(cloth_stand_ins)`): they run where clang or GCC compiles
+/// them. The stand-ins are C, built by the C compiler (CC), whichever it is.
+fn msvc_stand_ins() {
+    println!("cargo::rustc-cfg=cloth_stand_ins");
     println!("cargo:rerun-if-changed=src/ffi.rs");
     println!("cargo:warning=cloth: built by an MSVC-like compiler, with stand-ins for its kernels (never run here)");
     let ffi = std::fs::read_to_string("src/ffi.rs").expect("src/ffi.rs");
@@ -81,7 +85,7 @@ fn msvc_stand_ins(mut b: cc::Build) {
     }
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("cloth_msvc_stand_ins.c");
     std::fs::write(&out, c).expect("the stand-ins' C");
-    b.file(out).compile("cloth_kernels");
+    cc::Build::new().file(out).compile("cloth_kernels");
 }
 
 /// The CPU level the Rust of the game is built for (its `-Ctarget-cpu`, which build-compile takes from the C's

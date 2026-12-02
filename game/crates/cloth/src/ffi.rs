@@ -396,16 +396,16 @@ unsafe extern "C" {
     pub fn cloth_sphere_records(a: *const SphereArgs, r: *mut SphereResult);
     pub fn cloth_skin_81db9a40(p: *const SkinParams, b: *const SkinBlock, last: *mut SkinLast) -> u32;
     pub fn cloth_bones_81ce6500(a: *const BonesArgs) -> u32;
-    #[cfg(test)]
+    #[cfg(all(test, not(cloth_stand_ins)))]
     /// `kernels/layout.cpp`: (size, offset of the struct's last field) of each interface struct, in [`LAYOUT`]'s order.
     static cloth_layout: [u32; 2 * LAYOUT_N];
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(cloth_stand_ins)))]
 const LAYOUT_N: usize = 23;
 
 /// The structs [`cloth_layout`] measures, as Rust has them: (name, size, offset of the last field).
-#[cfg(test)]
+#[cfg(all(test, not(cloth_stand_ins)))]
 fn rust_layout() -> [(&'static str, usize, usize); LAYOUT_N] {
     use core::mem::{offset_of, size_of};
     [
@@ -436,13 +436,13 @@ fn rust_layout() -> [(&'static str, usize, usize); LAYOUT_N] {
 }
 
 /// The C++ compiler's layout of the structs, as `kernels/layout.cpp` measured it.
-#[cfg(test)]
+#[cfg(all(test, not(cloth_stand_ins)))]
 fn c_layout() -> [u32; 2 * LAYOUT_N] {
     // SAFETY: a constant array the kernels' object defines.
     unsafe { cloth_layout }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(cloth_stand_ins)))]
 mod tests {
     use super::*;
 

@@ -57,6 +57,8 @@
 //! The log: an `cloth` line at most every 10 s while calls come ([`stats`]), and the first mismatch's detail.
 //! `HOS_CLOTH_DECLINES=1` and `HOS_CLOTH_CAPTURE=<folder>` say why records run lifted ([`declines`]).
 #![allow(unsafe_code)]
+// (an MSVC build has stand-ins and leaves out the tests that need the kernels: their helpers go unused there)
+#![cfg_attr(all(test, cloth_stand_ins), allow(dead_code))]
 
 mod check;
 mod collide;
@@ -305,5 +307,6 @@ pub(crate) fn test_start(m: Mode) -> std::sync::MutexGuard<'static, ()> {
     g
 }
 
-#[cfg(test)]
+// (they need the kernels: none in an MSVC build, which has stand-ins: build.rs)
+#[cfg(all(test, not(cloth_stand_ins)))]
 mod tests;

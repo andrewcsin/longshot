@@ -284,7 +284,9 @@ The profile and its `saves/` are made when missing. The first play of a profile 
 player's earlier saves into it, once, and keeps them where they were: `save/` of the first that has a save of an
 earlier game folder's `user/` in the version folder (`Longshot/`, `game/`, `builds/default/`), then of the per-user
 place the game moved them to on its own (`%APPDATA%\Longshot`, `~/.local/share/longshot`), and its
-`longshot_options.ini` as the profile's `settings.ini` when the profile has none. A game started without a profile (a
+`longshot_options.ini` as the profile's `settings.ini` when the profile has none of the player's (a `game_language=`
+alone, which a build or the launcher's Game language writes before the first start, is kept after them, as the game's
+own copy does). A game started without a profile (a
 developer's game folder) keeps its saves as before, moved once to the per-user place; the development tools and the
 Test Farm start it with a profile of their own.
 

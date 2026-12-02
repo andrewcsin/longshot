@@ -515,14 +515,38 @@ fn nonempty_dir(dir: &Path) -> std::io::Result<bool> {
     }
 }
 
-/// A user folder's settings file ([`carry_saves`]: the profile's [`settings`] when it has none).
+/// A user folder's settings file ([`carry_saves`]: the profile's [`settings`] when it has none of the player's).
 const OPTIONS_FILE: &str = "longshot_options.ini";
+
+/// The last `game_language=` line of settings file `path` ("" with none, or no file) when the file holds no setting of
+/// the player's: only what a build or the launcher's Game language writes before the game ever starts, `game_language=`
+/// and `compile_shaders=` (host/options_path.c `has_settings`, the game's own rule). None when it has one, or can't be
+/// read: never taken for a file with none.
+fn language_only(path: &Path) -> Option<String> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(String::new()),
+        Err(_) => return None,
+    };
+    let mut chosen = String::new();
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        let line = line.trim_end_matches('\r');
+        match line.find('=') {
+            None | Some(0) => {}
+            Some(_) if line.starts_with("game_language=") => chosen = line.to_string(),
+            Some(_) if line.starts_with("compile_shaders=") => {}
+            Some(_) => return None,
+        }
+    }
+    Some(chosen)
+}
 
 /// Copies a player's earlier saves into profile `profile`'s empty `saves/`, once, keeping them where they were: from
 /// the first of `from` that has a save (a game folder's `user/` an earlier play made, the per-user place a game moved
 /// them to). Its `save/` into `saves/save/`, and its settings (`longshot_options.ini`) as the profile's `settings.ini`
-/// when the profile has none; never `save-work/` (a write cut halfway, which the game in the old place finishes), nor
-/// anything else. Where they came from, when they did.
+/// when the profile has none of the player's ([`language_only`]: a language chosen before the first start is kept after
+/// them); never `save-work/` (a write cut halfway, which the game in the old place finishes), nor anything else. Where
+/// they came from, when they did.
 pub fn carry_saves(profile: &Path, from: &[PathBuf]) -> std::io::Result<Option<PathBuf>> {
     let to = saves(profile);
     if nonempty_dir(&to)? {
@@ -560,8 +584,17 @@ pub fn carry_saves(profile: &Path, from: &[PathBuf]) -> std::io::Result<Option<P
     let done = copy_tree(&old.join("save"), &part.join("save")).and_then(|_| {
         // (the settings first, whole: the saves' folder renamed in is what says the copy was done)
         let (from, to) = (old.join(OPTIONS_FILE), settings(profile));
-        if from.is_file() && !to.exists() {
-            let bytes = std::fs::read(&from)?;
+        if from.is_file()
+            && let Some(chosen) = language_only(&to)
+        {
+            let mut bytes = std::fs::read(&from)?;
+            if !chosen.is_empty() {
+                if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+                    bytes.push(b'\n');
+                }
+                bytes.extend_from_slice(chosen.as_bytes());
+                bytes.push(b'\n');
+            }
             build_core::fsx::write_atomic(&to, &bytes).map_err(|e| std::io::Error::other(e.to_string()))?;
         }
         Ok(())

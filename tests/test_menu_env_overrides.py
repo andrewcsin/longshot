@@ -60,6 +60,12 @@ FIXTURE = r"""
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+#include "hos_atomic_file.h"   // (save(): the settings moved over the old by hos_af_move)
+#ifndef _WIN32   // (what hos_af_move asks of host/posix's layer: a rename, its error, a wait)
+BOOL MoveFileExA(LPCSTR from, LPCSTR to, DWORD flags) { (void)flags; return rename(from, to) == 0; }
+DWORD GetLastError(void) { return (DWORD)errno; }
+void Sleep(DWORD ms) { usleep(ms * 1000); }
+#endif
 #include <string>
 #include "longshot_env.h"   // (gpu/vk/compat: env_value_off, the switches' rule)
 #include "hos_wide_size.h"   // (host/: the output sizes the menu accepts, hos_output_size_valid)
@@ -324,6 +330,7 @@ def main():
         else:
             command = [args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-I", str(args.source / "host"),
                        "-I", str(args.source / "gpu" / "vk" / "compat"), "-I", str(args.source / "gpu" / "vk"),
+                       "-I", str(args.source / "host" / "posix"),   # (hos_atomic_file.h's <windows.h>, POSIX)
                        str(src), "-o", str(exe)]
         subprocess.run(command, cwd=tmp, check=True)
         subprocess.run([str(exe), str(Path(tmp) / "longshot_options.ini")], check=True)

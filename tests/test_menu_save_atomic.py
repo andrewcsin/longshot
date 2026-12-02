@@ -63,6 +63,14 @@ FIXTURE = r'''#include <cerrno>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
+// (save()'s move, host/hos_atomic_file.h's hos_af_move: here the plain move save() made before it)
+static bool hos_af_move(const char* from, const char* to) {
+#ifdef _WIN32
+    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return std::rename(from, to) == 0;
+#endif
+}
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 enum { HOS_SW_N = 16, HOS_KEY_OC_NOTE_L = 24, HOS_KEY_OC_NOTE_X = 28, HOS_KEY_TOGGLE_HUD = 30, HOS_KEY_SPRINT = 31, HOS_KEY_N = 32 };
 enum { HOS_BIND_PAD, HOS_BIND_KEY, HOS_BIND_SPRINT_AUTO };

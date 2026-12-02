@@ -97,6 +97,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 extern char** environ;
+#else
+#include <io.h>   // (save: _commit, the settings on the disk before they replace the old)
 #endif
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 const char* mkwvk_version();   // (vk_version.cpp: the one renderer file builder/crates/build-compile gives the version to)
@@ -1211,7 +1213,12 @@ void save() {
             if (exists) (void)fchmod(fileno(f), st.st_mode & 07777);   // (its permissions, not the umask's)
 #endif
             write_lines(f);
-            const bool whole = fflush(f) == 0 && !ferror(f);
+            // (on the disk before it replaces the old: a power cut after the move finds the new file whole)
+#ifdef _WIN32
+            const bool whole = fflush(f) == 0 && !ferror(f) && _commit(_fileno(f)) == 0;
+#else
+            const bool whole = fflush(f) == 0 && !ferror(f) && fsync(fileno(f)) == 0;
+#endif
             std::string failed = whole ? std::string() : why();
             if (fclose(f) != 0 && failed.empty()) failed = why();
             if (!failed.empty()) {   // (not whole: the old file stays as it was)
@@ -1219,11 +1226,8 @@ void save() {
                 say_once(2, part + " could not be written whole (" + failed + "): " + path + " is kept as it was");
                 return;
             }
-#ifdef _WIN32
-            if (MoveFileExA(part.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) return;
-#else
-            if (rename(part.c_str(), path.c_str()) == 0) return;
-#endif
+            // (the helper's move: tried again for a second while another program holds the file, the folder flushed)
+            if (hos_af_move(part.c_str(), path.c_str())) return;
             const std::string moved = why();
             remove(part.c_str());
             say_once(3, part + " could not be moved over it (" + moved + "): " + path + " is written in place");

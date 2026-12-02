@@ -68,6 +68,14 @@ FIXTURE = r'''
 using namespace mkwvk;
 namespace ur = mkwvk::upscaler_rows;
 int failures = 0, checks = 0;
+// (save()'s move, host/hos_atomic_file.h's hos_af_move: here the plain move save() made before it)
+static bool hos_af_move(const char* from, const char* to) {
+#ifdef _WIN32
+    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return std::rename(from, to) == 0;
+#endif
+}
 #define CHECK(x) do { ++checks; if (!(x)) { ++failures; std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); } } while (0)
 // set_row also dispatches Debug-row neighbours in the same product function.
 // None is among this fixture's four rows: reaching the renderer hook is a failure.

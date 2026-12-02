@@ -75,6 +75,14 @@ FIXTURE = r'''
 #include <string>
 #include <vector>
 
+// (save()'s move, host/hos_atomic_file.h's hos_af_move: here the plain move save() made before it)
+static bool hos_af_move(const char* from, const char* to) {
+#ifdef _WIN32
+    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return std::rename(from, to) == 0;
+#endif
+}
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
 /* MODULE_HINTS */
 namespace mkwvk {

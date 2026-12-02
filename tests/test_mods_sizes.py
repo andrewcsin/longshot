@@ -171,18 +171,36 @@ def main():
         block(posix, "DWORD GetFileAttributesA(LPCSTR name) {"),
         block(posix, "BOOL CreateDirectoryA(LPCSTR name, void *attr) {"),
         block(posix, "BOOL MoveFileExA(LPCSTR from, LPCSTR to, DWORD flags) {"),
+        # (mods.c's write_file is host/hos_atomic_file.h's: the error a step leaves, a file's handle as host/posix has it,
+        # its writes and its close; CloseHandle's other kinds, threads and events, are not here)
+        block(posix, "DWORD GetLastError(void) {"),
+        "void SetLastError(DWORD e) { last_error = e; }",
+        block(posix, "BOOL DeleteFileA(LPCSTR name) {"),
+        "typedef struct { HObj h; int fd; } HFile;",
+        block(posix, "HANDLE CreateFileA(LPCSTR name, DWORD access, DWORD share, void *attr, DWORD disposition, DWORD flags, "
+                     "HANDLE tmpl) {"),
+        block(posix, "BOOL WriteFile(HANDLE h, const void *buf, DWORD n, DWORD *put, OVERLAPPED *ov) {"),
+        block(posix, "BOOL FlushFileBuffers(HANDLE h) {"),
+        "BOOL CloseHandle(HANDLE h) {\n"
+        "    if (!is(h, H_FILE)) { last_error = ERROR_INVALID_HANDLE; return FALSE; }\n"
+        "    const int r = close(((HFile *)h)->fd);\n"
+        "    ((HObj *)h)->type = 0, free(h);\n"
+        "    return r == 0 ? TRUE : fail_errno();\n"
+        "}",
         "typedef struct { HObj h; DIR *d; char dir[PATH_MAX], pat[256]; } HFind;",
         block(posix, "static BOOL find_next(HFind *f, WIN32_FIND_DATAA *fd) {"),
         block(posix, "HANDLE FindFirstFileA(LPCSTR pattern, WIN32_FIND_DATAA *fd) {"),
         block(posix, "BOOL FindNextFileA(HANDLE h, WIN32_FIND_DATAA *fd) {"),
         block(posix, "BOOL FindClose(HANDLE h) {"),
         zs[zs.index("typedef struct { unsigned id; ZSTD_DDict *dict; char name[48]; } Dict;"):],
+        '#include "hos_atomic_file.h"',   # (mods.c's own include, above the part cut from it)
         mods[mods.index("typedef struct { char *key; char *host; char *rel;"):],
     ]
     fixture = r'''#define _GNU_SOURCE
 #include <windows.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>   /* (CreateFileA's open) */
 #include <fnmatch.h>
 #include <limits.h>
 #include <stdarg.h>

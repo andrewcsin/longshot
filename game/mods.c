@@ -29,6 +29,7 @@
    Dzerakh; the notice is in restbl.h). */
 #include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include "mods_list.h"
+#include "../host/hos_atomic_file.h"   /* (write_file: the settings' one helper) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -293,20 +294,10 @@ static int same_path(const char *a, const char *b) {
     return !strcmp(a, b);
 #endif
 }
-/* text as the file at path, whole or not at all: written beside it and moved over it. Another program that has the file open
-   (a launcher reading it, a scanner) stops the move on Windows for a moment: tried again for about a tenth of a second */
+/* text as the file at path, whole or not at all, and on the disk (host/hos_atomic_file.h: written beside it, flushed
+   and moved over it; another program that has it open, a launcher reading it, a scanner, is waited for a second) */
 static int write_file(const char *path, const char *text, size_t len) {
-    char tmp[HOS_PATH_CAP + 8];
-    snprintf(tmp, sizeof tmp, "%s.new", path);
-    FILE *f = fopen(tmp, "wb");
-    if (!f) return 0;
-    const int written = fwrite(text, 1, len, f) == len, closed = fclose(f) == 0;
-    for (int i = 0; written && closed && i < 8; i++) {
-        if (i) Sleep(15);
-        if (MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) return 1;
-    }
-    remove(tmp);
-    return 0;
+    return hos_atomic_write(path, text, len);
 }
 
 /* Where mods.json is: beside the player's settings file (host/options_path.c chose it: the profile's, the same for every

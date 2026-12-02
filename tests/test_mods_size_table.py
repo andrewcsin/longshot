@@ -192,7 +192,12 @@ POSIX_PIECES = ["static DWORD error_of(int e) {", "static void slashes(char *dst
                 "HANDLE FindFirstFileA(LPCSTR pattern, WIN32_FIND_DATAA *fd) {",
                 "BOOL FindNextFileA(HANDLE h, WIN32_FIND_DATAA *fd) {", "BOOL FindClose(HANDLE h) {",
                 "BOOL CreateDirectoryA(LPCSTR name, void *attr) {",   # (prompts.c makes cache/prompts)
-                "BOOL DeleteFileA(LPCSTR name) {", "BOOL MoveFileExA(LPCSTR from, LPCSTR to, DWORD flags) {"]   # (and moves its files in)
+                "BOOL DeleteFileA(LPCSTR name) {", "BOOL MoveFileExA(LPCSTR from, LPCSTR to, DWORD flags) {",   # (and moves its files in)
+                "DWORD GetLastError(void) {",   # (mods.c's writes, through host/hos_atomic_file.h: these, a file's own)
+                "HANDLE CreateFileA(LPCSTR name, DWORD access, DWORD share, void *attr, DWORD disposition, "
+                "DWORD flags, HANDLE tmpl) {",
+                "BOOL WriteFile(HANDLE h, const void *buf, DWORD n, DWORD *put, OVERLAPPED *ov) {",
+                "BOOL FlushFileBuffers(HANDLE h) {"]
 
 
 def documented_example_checks(exe, tmp):
@@ -285,9 +290,18 @@ def build_fixture(cc, tmp, host):
                      "static int is(HANDLE h, int type) { return h && h != INVALID_HANDLE_VALUE && (uintptr_t)h > 0x10000 && "
                      "((HObj *)h)->type == type; }")
     pieces.insert(4, "typedef struct { HObj h; DIR *d; char dir[PATH_MAX], pat[256]; } HFind;")
+    # (a file's handle, as host/posix has it, and its close: CloseHandle's other kinds, threads and events, not here)
+    pieces.insert(5, "typedef struct { HObj h; int fd; } HFile;\n"
+                     "BOOL CloseHandle(HANDLE h) {\n"
+                     "    if (!is(h, H_FILE)) { last_error = ERROR_INVALID_HANDLE; return FALSE; }\n"
+                     "    const int r = close(((HFile *)h)->fd);\n"
+                     "    ((HObj *)h)->type = 0, free(h);\n"
+                     "    return r == 0 ? TRUE : fail_errno();\n"
+                     "}")
     (tmp / "posix.c").write_text(r'''#include <windows.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>   /* (CreateFileA's open) */
 #include <fnmatch.h>
 #include <limits.h>
 #include <stdint.h>

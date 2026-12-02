@@ -394,10 +394,14 @@ impl ModBundle {
     /// player's mod), the content hash computed.
     pub fn of(files: Vec<(String, Vec<u8>)>) -> Result<Self, OpError> {
         use api::manifest::file;
-        let manifest = files
-            .iter()
-            .find(|(r, _)| r == file::NAME)
-            .ok_or_else(|| OpError::new("failed", "no mod.toml at the mod's root"))?;
+        let manifest = files.iter().find(|(r, _)| r == file::NAME).ok_or_else(|| {
+            // (a mod of the older format says so, rather than that its manifest is missing)
+            if files.iter().any(|(r, _)| api::manifest::file::is_old_name(r)) {
+                OpError::new("failed", api::manifest::file::OLD_FORMAT)
+            } else {
+                OpError::new("failed", "no mod.toml at the mod's root")
+            }
+        })?;
         let m = api::manifest::parse_toml(&manifest.1, api::manifest::Reader::Player)
             .map_err(|e| OpError::new("failed", crate::moddir::refusal(&e)))?;
         let sha256 = crate::hash::of_files(files.iter().map(|(r, b)| (r.as_str(), b.as_slice())));
@@ -676,6 +680,15 @@ mod tests {
         assert!(origin("file:///x", None).is_err());
         assert!(origin("https://h/o/r?path=../x", None).is_err());
         assert!(origin("https://h/o/r?path=a", Some("b")).is_err());
+    }
+
+    #[test]
+    fn a_mod_of_the_older_format_is_told_so() {
+        let files = |names: &[&str]| names.iter().map(|n| ((*n).to_owned(), b"{}".to_vec())).collect::<Vec<_>>();
+        let e = ModBundle::of(files(&["mod.json", "src/main.ts"])).expect_err("refused");
+        assert_eq!(e.text, api::manifest::file::OLD_FORMAT);
+        let e = ModBundle::of(files(&["src/main.ts"])).expect_err("refused");
+        assert!(e.text.contains("no mod.toml at the mod's root"), "{}", e.text);
     }
 
     #[test]

@@ -39,6 +39,8 @@ builtin = [
     { name = "fg_hud_composite_rgba8_comp", source = "fg_hud_composite.comp", target = "vulkan1.3", defines = ["FG_HUD_LAYER_RGBA8"] },
     { name = "fg_hud_layer_comp", source = "fg_hud_layer.comp", target = "vulkan1.3" },
     { name = "fg_hud_layer_rgba8_comp", source = "fg_hud_layer.comp", target = "vulkan1.3", defines = ["FG_HUD_LAYER_RGBA8"] },
+    { name = "fg_hud_ui_comp", source = "fg_hud_ui.comp", target = "vulkan1.3" },
+    { name = "fg_hudless_pq_comp", source = "fg_hudless_pq.comp", target = "vulkan1.3" },
     { name = "fg_luma_comp", source = "fg_luma.comp", target = "vulkan1.3" },
     { name = "fg_median_comp", source = "fg_median.comp", target = "vulkan1.3" },
     { name = "fg_scale_comp", source = "fg_scale.comp", target = "vulkan1.2" },

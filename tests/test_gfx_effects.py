@@ -386,7 +386,7 @@ def check_wiring(c):
     pic = block(draw, "static Texture* upscale_picture(")
     c.true("renderer: the upscale's picture is looked for only with frame interpolation, an effect on, a world layer or ReShade",
            " ".join(pic[pic.index(") {") + 3:].split()).startswith(
-               "if (p.stages.empty() || (!fsr3fi::frames_wanted() && !fx_any() && !world_layer_any() && "
+               "if (p.stages.empty() || (!framegen_hud_wanted() && !fx_any() && !world_layer_any() && "
                "!reshade::enabled.load(std::memory_order_relaxed))) return nullptr;"), pic[:400])
     written = block(draw, "static void finish_upscale_picture(VkCommandBuffer cmd, Texture* picture, uint32_t level, bool mods = true) {")
     c.true("renderer: the effects after the upscale run before ReShade's and frame generation's HUD-less copy",

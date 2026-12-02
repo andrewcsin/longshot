@@ -95,7 +95,7 @@ def check_wiring(c):
            written)
     picture = block(draw, "static Texture* upscale_picture(")
     c.true("renderer: the upscale's picture is looked for with a world layer to draw",
-           "!fsr3fi::frames_wanted() && !fx_any() && !world_layer_any()" in picture, picture[:400])
+           "!framegen_hud_wanted() && !fx_any() && !world_layer_any()" in picture, picture[:400])
     c.true("renderer: the stub's path too (the mods' parts where its format takes them)",
            "finish_upscale_picture(cmd, stub_picture, 0, temporal_colour_pair(stub_picture->format, stub_picture->format))" in draw)
     layer = (vk / "vk_world_layer.cpp").read_text(encoding="utf-8")

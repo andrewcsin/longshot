@@ -345,7 +345,7 @@ mod os {
     };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_MESSAGE,
-        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_WAIT,
+        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_WAIT, PeekNamedPipe, SetNamedPipeHandleState,
     };
     use windows_sys::Win32::System::Threading::{
         CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
@@ -846,8 +846,8 @@ mod os {
         }
     }
 
-    /// A message-mode pipe pair, the first end the server's: a name no one knows, one instance, a DACL of its
-    /// owner's alone, connected here at once (and checked to be: the client is this process).
+    /// A message-mode pipe pair, the first end the server's, both read a message at a time: a name no one knows, one
+    /// instance, a DACL of its owner's alone, connected here at once (and checked to be: the client is this process).
     pub fn pipe_pair() -> std::io::Result<(OwnedHandle, OwnedHandle)> {
         use std::hash::{BuildHasher, Hasher};
         static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -920,13 +920,44 @@ mod os {
         if unsafe { GetNamedPipeClientProcessId(server.as_raw_handle() as HANDLE, &mut by) } == 0 || by != pid {
             return Err(std::io::Error::other("the builder's pipe was taken by another process"));
         }
+        // (an opened end reads bytes until told: two messages that wait would come as one)
+        let mode = PIPE_READMODE_MESSAGE;
+        // SAFETY: the client end, open; the mode lives across the call.
+        let set = unsafe {
+            SetNamedPipeHandleState(client.as_raw_handle() as HANDLE, &mode, std::ptr::null(), std::ptr::null())
+        };
+        if set == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
         Ok((server, client))
     }
 
-    /// The next message of the builder's end of a [`pipe_pair`], into `buf`: its bytes, 0 at the end.
+    /// The next message of the builder's end of a [`pipe_pair`], into `buf`: its bytes, 0 at the end. Looked for every
+    /// 4 ms (as the game's end does), not waited for in the read: Windows runs one handle's reads and writes one after
+    /// the other, so a read that waits for the game holds back what other threads write to it.
     pub fn read_message(pipe: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
         use std::io::Read;
-        pipe.read(buf)
+        loop {
+            let (mut whole, mut left) = (0u32, 0u32);
+            // SAFETY: the pipe's end, open; the two counts are written.
+            let ok = unsafe {
+                PeekNamedPipe(
+                    pipe.as_raw_handle() as HANDLE,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    &mut whole,
+                    &mut left,
+                )
+            };
+            if ok == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if whole > 0 || left > 0 {
+                return pipe.read(buf);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
     }
 
     #[cfg(test)]

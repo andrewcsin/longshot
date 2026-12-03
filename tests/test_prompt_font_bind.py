@@ -199,8 +199,29 @@ def main():
         "#define PAD_BASE 0xF700", "#define FACE_CODES %d" % P.FACE_CODES,
         "#define STATIC_AT %d" % P.STATIC_AT, *defines(src),
         "_Static_assert(HOS_PAD_ART_N == %d, \"vk_api.h HOS_PAD_ART_N is not build-assets PADS\");" % len(P.PADS),
-        "static int move_key[4][2];",
+        "static int move_key[4][2], rebound;",
+        "static uint8_t st[65536], resident[65536];",
+        "static size_t input_size;",
+        "static struct { uint32_t n; uint64_t at; } font;",
+        "static int slot_lock, text_face, text_bind[BINDS], text_font_ready;",
+        "static const char *faces[HOS_PROMPT_N];",
+        "#define MAX_PATH 260",
+        re.search(r"#define MAGIC .*", src).group(0),
+        "static void AcquireSRWLockExclusive(int *lock) { (void)lock; }",
+        "static void ReleaseSRWLockExclusive(int *lock) { (void)lock; }",
+        "static void slots_point(uint8_t *otf, size_t n) { (void)otf; (void)n; }",
+        "static void hos_log(const char *fmt, ...) { (void)fmt; }",
+        "static void *hos_guest_range(uint64_t at, uint64_t n) { (void)at; (void)n; return resident; }",
+        "static uint8_t *read_all(const char *path, const char *magic, long *n) {",
+        "    (void)path; (void)magic;",
+        "    rebound = 1;  /* the menu commits a different binding while the font is being read */",
+        "    uint8_t *copy = malloc(input_size);",
+        "    if (copy) memcpy(copy, st, input_size);",
+        "    *n = (long)input_size;",
+        "    return copy;",
+        "}",
         "static int hos_binding(int set, int button, int slot) {",
+        "    if (rebound) return set == HOS_BIND_PAD ? 0 : 0x49;",
         "    if (set == HOS_BIND_KEY) {",
         "        if (button >= HOS_KEY_MOVE_UP && button <= HOS_KEY_MOVE_RIGHT) return move_key[button - HOS_KEY_MOVE_UP][slot];",
         *("        if (button == %d) return slot ? %d : %d;" % (b, k[1], k[0]) for b, k in KEYS.items()),
@@ -224,6 +245,10 @@ def main():
         block(src, "static int cmap4_point("),
         block(src, "static int cmap4_bind("),
         block(src, "static int bind_font("),
+        re.search(r"static uint32_t rd32le\(.*", src).group(0),
+        re.search(r"static void wr32le\(.*", src).group(0),
+        block(src, "static uint8_t *font_bound("),
+        block(src, "static int live_font("),
         "int main(int argc, char **argv) {",
         "    const char *m = getenv(\"MOVE_KEYS\");",
         "    if (m && sscanf(m, \"%d %d %d %d %d %d %d %d\", &move_key[0][0], &move_key[0][1], &move_key[1][0], &move_key[1][1],",
@@ -235,11 +260,22 @@ def main():
         "        return 0;",
         "    }",
         "    FILE *f = fopen(argv[1], \"rb\");",
-        "    static unsigned char st[65536];",
         "    const size_t n = fread(st, 1, sizeof st, f);",
         "    fclose(f);",
-        "    if (argc > 2 && !strcmp(argv[2], \"font\")) { printf(\"%d\\n\", bind_font(st, n, 0)); return 0; }",
-        "    printf(\"%d\\n\", cmap4_bind(st, n, atoi(argv[2])));",
+        "    int bind[BINDS];",
+        "    current_binds(bind);",
+        "    if (argc > 2 && !strcmp(argv[2], \"font\")) { printf(\"%d\\n\", bind_font(st, n, 0, bind)); return 0; }",
+        "    if (!strcmp(argv[2], \"live\")) {",
+        "        const int face = atoi(argv[3]);",
+        "        font.n = (uint32_t)(input_size = n);",
+        "        memcpy(resident, st + 8, n - 8);",
+        "        if (!live_font(\"\", face, bind) || !rebound || !text_font_ready || text_face != face ||",
+        "            memcmp(text_bind, bind, sizeof text_bind)) return 3;",
+        "        for (int i = 4; i < argc; i++)",
+        "            printf(\"%u\\n\", cmap4_glyph(resident + 48, n - 56, (unsigned)strtoul(argv[i], NULL, 0)));",
+        "        return 0;",
+        "    }",
+        "    printf(\"%d\\n\", cmap4_bind(st, n, atoi(argv[2]), bind));",
         "    for (int i = 3; i < argc; i++) printf(\"%u\\n\", cmap4_glyph(st, n, (unsigned)strtoul(argv[i], NULL, 0)));",
         "    return 0;",
         "}", ""])
@@ -253,6 +289,14 @@ def main():
                                   text=True, env=move_env(move)).stdout.split()
 
         outs = [run(f, WASD) for f in range(nfaces)]
+        live = Path(tmp) / "live.bfotf"
+        otf = (bytes(4) + b"\x00\x01" + bytes(6) + b"cmap" + bytes(4) + (28).to_bytes(4, "big") +
+               len(cmap).to_bytes(4, "big") + cmap)
+        live.write_bytes((0x18029A7F).to_bytes(4, "little") + bytes(4) + otf + bytes(-len(otf) % 4))
+        for face in (0, KEYBOARD):
+            result = subprocess.run([str(exe), str(live), "live", str(face)] + [str(x) for x in codes], check=True,
+                                    capture_output=True, text=True, env=move_env(WASD)).stdout.split()
+            check(result == outs[face][1:], "live font reread bindings after capture on face %d" % face)
         moved = {name: [run(f, move) for f in (0, KEYBOARD)] for name, move in MOVES.items()}
         binds = {name: subprocess.run([str(exe), "binds"], check=True, capture_output=True, text=True,
                                       env=move_env(move)).stdout.split() for name, move in MOVES.items()}

@@ -275,20 +275,20 @@ static int cmap4_point(uint8_t *st, unsigned segs, unsigned code, unsigned gid, 
 /* the face's icons: each Switch button's segment pointed at the face's icon of its pad input (unbound: of its default's; the
    keyboard face: the icon of its first key, if it has one), the d-pad's at the face's, and the sticks' at the keyboard's for
    the movement keys now (stick_shows; a key without an icon: the game's own) or the game's own; how many buttons bound */
-static int cmap4_bind(uint8_t *st, size_t n, int face) {
+static int cmap4_bind(uint8_t *st, size_t n, int face, const int *bind) {
     const unsigned segs = rd16(st + 6) / 2;
     if (14 + 8 * (size_t)segs + 2 > n) return 0;   /* (as cmap4_glyph: the ranges' last entry too) */
     const unsigned base = PAD_BASE + FACE_CODES * (unsigned)face;
     const int keys = face == HOS_PROMPT_KEYBOARD;
     int done = 0;
     for (int b = 0; b < HOS_SW_N; b++) {
-        const int k = keys ? first_key(b) : 0;
+        const int k = keys ? bind[HOS_SW_N + b] : 0;
         const unsigned kid = k ? cmap4_glyph(st, n, KEY_BASE + (unsigned)k) : 0;
         if (kid && cmap4_point(st, segs, switch_code[b], kid, 1)) {
             done++;
             continue;
         }
-        const int pad = hos_binding(HOS_BIND_PAD, b, 0), bound = pad >= 0 && pad < HOS_PAD_ART_N;   /* (a paddle: the default's icon) */
+        const int pad = bind[b], bound = pad >= 0 && pad < HOS_PAD_ART_N;   /* (a paddle: the default's icon) */
         const unsigned gid = cmap4_glyph(st, n, base + (unsigned)(bound ? pad : switch_pad[b]));
         if (gid && cmap4_point(st, segs, switch_code[b], gid, 1)) done += bound && !keys;
     }
@@ -296,10 +296,8 @@ static int cmap4_bind(uint8_t *st, size_t n, int face) {
         const unsigned gid = cmap4_glyph(st, n, base + STATIC_AT + (unsigned)k);
         if (gid) cmap4_point(st, segs, static_code[k], gid, 1);
     }
-    int move[4];
-    for (int m = 0; m < 4; m++) move[m] = keys ? first_key(HOS_KEY_MOVE_UP + m) : 0;
     for (int i = 0; i < 15; i++) {   /* (a font built without the keyboard face has none of these: nothing changes) */
-        unsigned gid = keys ? cmap4_glyph(st, n, stick_shows(i, move)) : 0;
+        unsigned gid = keys ? cmap4_glyph(st, n, stick_shows(i, bind + BUTTON_BINDS)) : 0;
         if (!gid) gid = cmap4_glyph(st, n, STICK_GAME + (unsigned)i);
         if (gid) cmap4_point(st, segs, stick_code[i], gid, 1);
     }
@@ -307,7 +305,7 @@ static int cmap4_bind(uint8_t *st, size_t n, int face) {
 }
 
 /* the face and the controls into the decrypted font's format 4 subtables; how many buttons */
-static int bind_font(uint8_t *otf, size_t n, int face) {
+static int bind_font(uint8_t *otf, size_t n, int face, const int *bind) {
     if (n < 12) return 0;
     const unsigned tables = rd16(otf + 4);
     for (unsigned t = 0; t < tables && 12 + 16 * (size_t)(t + 1) <= n; t++) {
@@ -327,7 +325,7 @@ static int bind_font(uint8_t *otf, size_t n, int face) {
             if (dup) continue;
             if (nseen < 8) seen[nseen++] = so;
             const unsigned sl = rd16(cmap + so + 2);
-            done = cmap4_bind(cmap + so, sl <= len - so ? sl : len - so, face);
+            done = cmap4_bind(cmap + so, sl <= len - so ? sl : len - so, face, bind);
         }
         return done;
     }
@@ -1044,9 +1042,9 @@ static int live_layouts(const char *dir, int face, const int *bind) {
     return 1;
 }
 
-/* the font with the face's icons on these controls (prompts/External.bfotf, cmap4_bind: hos_binding's), decrypted behind
+/* the font with the face's icons on these controls (prompts/External.bfotf, cmap4_bind), decrypted behind
    its header (key: the XOR key); bound: how many buttons. NULL none */
-static uint8_t *font_bound(const char *dir, int face, long *n, uint32_t *key, int *bound) {
+static uint8_t *font_bound(const char *dir, int face, const int *bind, long *n, uint32_t *key, int *bound) {
     char path[MAX_PATH];
     snprintf(path, sizeof path, "%sprompts/External.bfotf", dir);
     uint8_t *b = read_all(path, NULL, n);
@@ -1057,7 +1055,7 @@ static uint8_t *font_bound(const char *dir, int face, long *n, uint32_t *key, in
     }
     *key = rd32le(b) ^ MAGIC;
     for (long i = 8; i < *n; i += 4) wr32le(b + i, rd32le(b + i) ^ *key);
-    *bound = bind_font(b + 8, (size_t)*n - 8, face);
+    *bound = bind_font(b + 8, (size_t)*n - 8, face, bind);
     return b;
 }
 
@@ -1260,7 +1258,7 @@ static int live_font(const char *dir, int face, const int *bind) {
     long n;
     uint32_t key;
     int bound;
-    uint8_t *b = font_bound(dir, face, &n, &key, &bound);
+    uint8_t *b = font_bound(dir, face, bind, &n, &key, &bound);
     uint8_t *q = b && (uint32_t)n == font.n ? (uint8_t *)hos_guest_range(font.at, (uint64_t)n - 8) : NULL;
     const int ok = q && !memcmp(q, b + 8, 64);   /* (still the font: its tables' directory, which a binding leaves as is) */
     if (ok) {
@@ -1514,7 +1512,9 @@ static int build(char *out, size_t cap) {
     long n;
     uint32_t key;
     int bound;
-    uint8_t *b = font_bound(dir, face, &n, &key, &bound);
+    int bind[BINDS];
+    current_binds(bind);
+    uint8_t *b = font_bound(dir, face, bind, &n, &key, &bound);
     if (!b) return 0;
     if (n >= 8 + 64) memcpy(font.head, b + 8, sizeof font.head);
     for (long i = 8; i < n; i += 4) wr32le(b + i, rd32le(b + i) ^ key);
@@ -1523,8 +1523,6 @@ static int build(char *out, size_t cap) {
     snprintf(out, cap, "%sExternal.bfotf.zs", made);
     const int ok = have && hos_zs_write(out, b, (size_t)n);
     if (ok) {
-        int bind[BINDS];
-        current_binds(bind);
         part_served(PART_FONT, face, bind);
         font.n = n >= 8 + 64 ? (uint32_t)n : 0;
     }

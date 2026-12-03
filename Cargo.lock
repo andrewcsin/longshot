@@ -3308,6 +3308,7 @@ dependencies = [
  "game-ui",
  "guest",
  "host-sys",
+ "key-names",
  "libc",
  "occ-raster",
  "profile-mods",

@@ -61,8 +61,11 @@ pub struct FrameIn {
     pub compact: bool,
     /// The Menu theme, for its cards' corners (drawn at the menu's size).
     pub theme: i32,
-    /// The compact key is Right Ctrl, not Right Shift (the Compact menu key row).
-    pub compact_ctrl: bool,
+    /// The compact key as its cap shows it (the Compact menu key row's: `"Right Shift"`, `"F3"`): `None` with no key
+    /// bound, its hint then the pad's alone (`pad`).
+    pub compact_key: Option<String>,
+    /// The controller's look (`out::PAD`): its hints are its buttons', the compact one its Y whatever key is bound.
+    pub pad: bool,
     /// A dropdown of the page is open (`out::DROPDOWN`): its hints.
     pub dropdown: bool,
     /// The page's own hints (`hints` on its nodes, the focus's nearest): action ("confirm", "back", "updown",
@@ -365,22 +368,30 @@ fn build(f: &FrameIn) -> Built {
     // (the controller bar, a root of its own the host draws over its page (Surface::ScreenOverHost). With the keys and
     //  the pad (their caps or glyphs, the renderer's glyphs), as the Launcher's hints; none with the pointer. Each hint
     //  its key cap, then its label)
-    let compact = ("compact", tr(if f.compact { "Full size" } else { "Compact" }));
+    // (the compact hint with the key bound, or the pad's Y; none with the keys' look and no key bound)
+    let compact = (f.pad || f.compact_key.is_some())
+        .then(|| ("compact", tr(if f.compact { "Full size" } else { "Compact" })));
     let builtin: Vec<(&str, String)> = if !f.hosted {
         vec![("back", tr("Close"))]
     } else if f.typing {
         vec![("confirm", tr("Set")), ("back", tr("Put back"))]
     } else if f.dropdown {
-        vec![("updown", tr("Choose")), ("confirm", tr("Select")), ("back", tr("Back")), compact]
+        [Some(("updown", tr("Choose"))), Some(("confirm", tr("Select"))), Some(("back", tr("Back"))), compact]
+            .into_iter()
+            .flatten()
+            .collect()
     } else {
-        vec![
-            ("updown", tr("Choose")),
-            ("leftright", tr("Change")),
-            ("confirm", tr("Select")),
-            ("tabs", tr("Tabs")),
-            ("back", tr("Back")),
+        [
+            Some(("updown", tr("Choose"))),
+            Some(("leftright", tr("Change"))),
+            Some(("confirm", tr("Select"))),
+            Some(("tabs", tr("Tabs"))),
+            Some(("back", tr("Back"))),
             compact,
         ]
+        .into_iter()
+        .flatten()
+        .collect()
     };
     // (the page's own first (not while a text field is typed into or a dropdown is open: theirs are the engine's), then
     //  the built-in ones of the other actions)
@@ -388,8 +399,8 @@ fn build(f: &FrameIn) -> Built {
     let mut prompts: Vec<(String, String, String)> = own.to_vec();
     for (a, l) in builtin {
         if !own.iter().any(|h| h.0 == a) {
-            let key = if a == "compact" && f.compact_ctrl { "Right Ctrl" } else { "" };
-            prompts.push((a.to_owned(), l, key.to_owned()));
+            let key = if a == "compact" { f.compact_key.clone().unwrap_or_default() } else { String::new() };
+            prompts.push((a.to_owned(), l, key));
         }
     }
     let over = t.node(0, "Box", r#""size":{"width":"100%","height":"100%"}"#, "");
@@ -582,7 +593,8 @@ mod tests {
             keys: false,
             compact: false,
             theme: 0,
-            compact_ctrl: false,
+            compact_key: Some("Right Shift".into()),
+            pad: false,
             dropdown: false,
             hints: Vec::new(),
         }
@@ -661,6 +673,17 @@ mod tests {
         let ops = |compact| build(&FrameIn { keys: true, compact, ..input(true, false, 1920.0) }).tree.ops();
         assert!(ops(false).contains("\"action\":\"compact\"") && ops(false).contains("\"Compact\""));
         assert!(ops(true).contains("\"Full size\""));
+    }
+
+    #[test]
+    fn the_compact_hint_shows_the_key_bound_and_the_pads_y_with_none() {
+        let ops = |compact_key: Option<&str>, pad| {
+            let f = FrameIn { keys: true, compact_key: compact_key.map(str::to_owned), pad, ..input(true, false, 1920.0) };
+            build(&f).tree.ops()
+        };
+        assert!(ops(Some("F3"), false).contains("\"action\":\"compact\",\"keyName\":\"F3\""), "the key bound");
+        assert!(!ops(None, false).contains("\"action\":\"compact\""), "no key bound: no compact hint for the keys");
+        assert!(ops(None, true).contains("\"action\":\"compact\""), "the pad's Y still makes it compact");
     }
 
     #[test]

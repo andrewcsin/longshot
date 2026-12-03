@@ -718,16 +718,22 @@ void ui_tick() {
                 take_keys(in, keys, hosting);
             }
         }
-        // (the Insert menu's compact key, Right Shift or Right Ctrl (the Compact menu key row), never the left ones, when it
-        //  is let go and nothing else was pressed meanwhile; UI leaves it alone while a text field is typed into or a
-        //  Keybind listens: Core::toggle_compact)
-        const int compact_vk = settings_now().compact_menu_key == 1 ? VK_RCONTROL : VK_RSHIFT;
+        // (the Insert menu's compact key, the Compact menu key row's (any key a keybind takes; 0 none), when it is let go
+        //  and nothing else was pressed meanwhile; UI leaves it alone while a text field is typed into or a Keybind
+        //  listens: Core::toggle_compact. A key the menu already uses keeps its job there and makes nothing compact
+        //  (menu_keys::menu_uses). A key that is no modifier comes through take_keys: taken out of the keys here, so the
+        //  page never hears it and it is not another key pressed with itself; not while a field or a Keybind takes keys)
+        const int bound = settings_now().compact_menu_key;
+        const int compact_vk = bound > 0 && bound < 0xFF && !menu_keys::menu_uses(bound) ? bound : 0;
         const auto down = [&](int vk) { return front && (GetAsyncKeyState(vk) & 0x8000) != 0; };
+        if (compact_vk && !(last & (MKW_UI_OUT_TEXT | MKW_UI_OUT_LISTENS)))
+            keys.erase(std::remove(keys.begin(), keys.end(), (uint16_t)compact_vk), keys.end());
         bool other = !keys.empty() || !typed.empty();
-        for (const int vk : {VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU}) other |= vk != compact_vk && down(vk);
-        const bool can = front && hosting && menu_open && !(last & MKW_UI_OUT_TEXT) &&
+        for (const int vk : {VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU})
+            other |= !menu_keys::same_key(vk, compact_vk) && down(vk);
+        const bool can = compact_vk && front && hosting && menu_open && !(last & MKW_UI_OUT_TEXT) &&
                          (host->version < 81 || !host->keyboard_counts || host->keyboard_counts(compact_vk));
-        if (compact_key.tick(down(compact_vk), can, other)) in.nav |= MKW_UI_NAV_COMPACT;
+        if (compact_key.tick(compact_vk && down(compact_vk), can, other)) in.nav |= MKW_UI_NAV_COMPACT;
         if (text_on && !(ours && (last & MKW_UI_OUT_TEXT)) && host->take_text) {   // (the field ended: no input method open)
             uint32_t drop[64];
             host->take_text(HOS_TEXT_OFF, drop, 64), text_on = false;

@@ -199,6 +199,16 @@ function SettingLineOf(props: RowProps): UiNode {
             onSubmit={(t) => settle(d.key, host.putText(d.key, t))} />
         </Field>
       );
+    case "keybind":
+      // (a key the engine reads (the Compact menu key): a press listens for the next key or mouse button, Delete
+      //  there clears it; Delete on it not listening puts its default back)
+      return (
+        <Field label={d.label}>
+          <Keybind label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.text}
+            onReset={() => set(d, d.default)}
+            onChange={(name) => settle(d.key, host.putText(d.key, name))} />
+        </Field>
+      );
     case "line":   // (a line with a range is a meter: its text, then its level as the kit's bar, lo to hi; the Microphone level's)
       return d.hi > d.lo ? (
         <Column gap="$space.1" style={st.line}>

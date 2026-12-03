@@ -642,7 +642,6 @@
  "Whether the controller plays the game while another window has the focus.": "ほかのウィンドウがアクティブなときも、コントローラーでゲームを操作するかどうかです。",
  "Which face button is which. Binding one yourself on the Controls page makes it Custom.": "各ボタンの配置です。「操作設定」ページで自分で割り当てると、カスタムになります。",
  "Which graphics card the game runs on. Applies after a restart.": "ゲームを動かすGPUです。再起動後に反映されます。",
- "Which key makes the menu compact, and full again. On a controller, Y does.": "メニューをコンパクトにし、また通常サイズに戻すキーです。コントローラーではYです。",
  "Which keys open and close this menu. F1 always does; F1 only leaves Insert free for an overlay. With Esc, Esc opens it too, as a PC game's pause menu (open, Esc still goes back a page or closes it).": "このメニューを開閉するキーです。F1は常に使えます。「F1のみ」にすると、Insertをオーバーレイ用に空けておけます。「Insert、F1またはEsc」では、PCゲームのポーズメニューのようにEscでも開きます（開いている間は、Escで前のページに戻るか、メニューを閉じます）。",
  "Which lines the FPS counter's Dev level shows, and whether the version and hardware show at every level.": "FPS表示のDevレベルでどの行を表示するか、またバージョンとハードウェアをすべてのレベルで表示するかです。",
  "Which of NVIDIA's DLSS networks draws the picture.": "映像を描くNVIDIA DLSSのモデルを選びます。",

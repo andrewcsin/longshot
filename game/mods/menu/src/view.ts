@@ -347,7 +347,7 @@ export function tabsOf(decls: readonly SettingsHostDecl[]): SettingsHostDecl[] {
 /** The focus keys a row's inputs have, in order (a test's parity with the old menu). */
 export function focusKeys(d: SettingsHostDecl, s: SettingsHostRow, padSlots: boolean, toggle: boolean): string[] {
   switch (d.kind) {
-    case "toggle": case "slider": case "text": case "button": case "link":
+    case "toggle": case "slider": case "text": case "keybind": case "button": case "link":
       return [d.key];
     case "choice":
       return d.verb ? [d.key, `${d.key}:press`] : [d.key];

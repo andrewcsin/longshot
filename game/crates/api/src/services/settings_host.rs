@@ -121,7 +121,11 @@ impl RowIndex {
             let i = std::rc::Rc::new(Self {
                 rows: Arc::clone(rows),
                 placed: placed_at,
-                text: rows.iter().filter(|r| kind_name_of(&r.kind) == "text").map(|r| r.key.clone()).collect(),
+                text: rows
+                    .iter()
+                    .filter(|r| matches!(kind_name_of(&r.kind), "text" | "keybind"))
+                    .map(|r| r.key.clone())
+                    .collect(),
                 restart: rows.iter().filter(|r| r.restart && placed(r)).map(|r| r.key.clone()).collect(),
                 restart_when: (0..rows.len())
                     .filter(|&i| placed(&rows[i]) && rows[i].native.restart_when.is_some())
@@ -197,7 +201,8 @@ fn kind_name_of(k: &SettingKind) -> &'static str {
         SettingKind::Toggle => "toggle",
         SettingKind::Choice { .. } => "choice",
         SettingKind::Slider { .. } | SettingKind::Number { .. } => "slider",
-        SettingKind::Text { .. } | SettingKind::Color | SettingKind::Keybind => "text",
+        SettingKind::Text { .. } | SettingKind::Color => "text",
+        SettingKind::Keybind => "keybind",
         SettingKind::Button => "button",
         SettingKind::Binding { .. } => "binding",
     }
@@ -662,6 +667,9 @@ fn service_state_json(r: &MenuRow, caps: Option<&LsCapabilities>, pending: bool)
             .ok()
             .and_then(|i| choices_of(r, caps).get(i).cloned())
             .unwrap_or_else(|| text_json(&r.text))
+    } else if let SettingValue::Keybind { key, .. } = &r.value {
+        // (a keybind's key's name as its Keybind takes it, `""` none)
+        text_json(key.as_deref().unwrap_or(""))
     } else {
         text_json(&r.text)
     };
@@ -688,6 +696,8 @@ fn service_value(r: &MenuRow, v: i64) -> Option<SettingValue> {
         #[allow(clippy::cast_precision_loss, reason = "a whole number the menu set, far within f64's")]
         SettingKind::Number { .. } => SettingValue::Number(v as f64),
         SettingKind::Button => SettingValue::None,
+        // (a keybind's key is put by its name, `put_text`; a set puts its default back, its Delete)
+        SettingKind::Keybind => r.default.clone(),
         _ => return None,
     })
 }
@@ -1069,12 +1079,18 @@ impl Services {
         true
     }
 
-    /// The settings service's text row of `key` set to `text`: true when it is one.
+    /// The settings service's text row of `key` set to `text`, or its keybind row to the key `text` names (`""`: none):
+    /// true when it is one and takes it.
     fn put_service(&self, key: &str, text: &str) -> bool {
-        let Some(row) = self.service_row(key).filter(|r| matches!(r.kind, SettingKind::Text { .. })) else {
-            return false;
+        let Some(row) = self.service_row(key) else { return false };
+        let value = match (&row.kind, &row.value) {
+            (SettingKind::Text { .. }, _) => SettingValue::Text(text.to_owned()),
+            (SettingKind::Keybind, SettingValue::Keybind { pad, .. }) if text.is_empty() || key_names::is_name(text) => {
+                SettingValue::Keybind { key: (!text.is_empty()).then(|| text.to_owned()), pad: pad.clone() }
+            }
+            _ => return false,
         };
-        self.settings.borrow().menu().set(&row.mod_id, &row.key, SettingValue::Text(text.to_owned()));
+        self.settings.borrow().menu().set(&row.mod_id, &row.key, value);
         true
     }
 

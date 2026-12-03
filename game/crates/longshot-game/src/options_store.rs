@@ -169,6 +169,9 @@ pub enum Saved {
     /// with none) and its id (`audio_output_device_id=`, `fullscreen_monitor_id=`, `microphone_device=`,
     /// `gpu_device_id=`), empty for none.
     Device(i64, String),
+    /// A keybind's key (the Compact menu key), its line the key's name (`compact_menu_key=RShift`, `key_names`; empty:
+    /// none, 0), its field the key's code.
+    Key(u16),
 }
 
 /// The game's languages in the Game language row's order after its Auto (`gpu/vk/vk_menu_i18n.cpp` `kGameLangs`,
@@ -215,6 +218,9 @@ fn range(d: &SettingDecl) -> (Option<i64>, Option<i64>) {
 
 /// The value a setting starts with, as the file holds it.
 fn default_saved(d: &SettingDecl) -> Saved {
+    if let api::settings::SettingValue::Keybind { key, .. } = &d.default {
+        return Saved::Key(key.as_deref().and_then(key_names::vk).unwrap_or(0));
+    }
     let v = match d.default {
         api::settings::SettingValue::Bool(b) => i64::from(b),
         api::settings::SettingValue::Int(i) => d.native.saved(i),
@@ -280,6 +286,12 @@ pub fn read_values(doc: &OptionsDoc, decls: &[SettingDecl]) -> BTreeMap<String, 
                     *n = held(d, atoi(t));
                 }
             }
+            (Saved::Key(vk), _) => {
+                // (its key's name, before a controller part's `+`; a name that is none: no key)
+                if let Some(t) = doc.value_text(line) {
+                    *vk = key_names::vk(t.split_once('+').map_or(t, |(k, _)| k).trim()).unwrap_or(0);
+                }
+            }
         }
         out.insert(key.to_owned(), v);
     }
@@ -315,6 +327,7 @@ pub fn write_values(doc: &mut OptionsDoc, decls: &[SettingDecl], values: &BTreeM
             Saved::Int(n) => Some(n.to_string()),
             Saved::Size(w, h) => Some(format!("{w}x{h}")),
             Saved::Device(n, _) => d.native.codec.has_line().then(|| n.to_string()),
+            Saved::Key(vk) => Some(key_names::name(*vk).unwrap_or_default()),
         };
         if let Some(line) = line
             && doc.value_text(key) != Some(line.as_str())
@@ -463,6 +476,9 @@ pub fn snapshot(values: &BTreeMap<String, Saved>, generation: u64) -> LsSettings
             Saved::Device(n, id) => {
                 s.set_int(key, i32::try_from(*n).unwrap_or(0));
                 s.set_id(key, id);
+            }
+            Saved::Key(vk) => {
+                s.set_int(key, i32::from(*vk));
             }
         }
     }

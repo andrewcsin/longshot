@@ -20,7 +20,7 @@ asynchronous call's Promise carries its `call` number and settles at the next ac
 ts_types = """
 /** What a declaration is (docs/dev/reference/settings-declarations.md). */
 export type SettingsHostKind = "tab" | "page" | "heading" | "toggle" | "choice" | "slider" | "button" | "link" | "text"
-  | "line" | "binding" | "question";
+  | "keybind" | "line" | "binding" | "question";
 /** One setting's declaration: a row, by its options-file key (a mod's setting's id), every text in the menu's
  *  language. */
 export interface SettingsHostDecl {
@@ -170,8 +170,8 @@ name = "set"
 since = "0.1"
 permission = "settings.host"
 contexts = ["mod"]
-doc = """A row set to a value as the menu's arrows set it (the Quality preset made Custom, a restart noted, saved). \
-Settles true; rejects with SettingsHostError `unknown_row` (no such row), `fixed` (fixed on this PC), `locked` (its \
+doc = """A row set to a value as the menu's arrows set it (the Quality preset made Custom, a restart noted, saved); a \
+keybind row's default key back, whatever the value (its key is put with `putText`). Settles true; rejects with SettingsHostError `unknown_row` (no such row), `fixed` (fixed on this PC), `locked` (its \
 mod locked it: `text` says why), `off_step` (no step reaches the value) or `closed` (no renderer)."""
 params = [
   { name = "key", type = "string", doc = "The row's key." },
@@ -197,11 +197,12 @@ name = "putText"
 since = "0.1"
 permission = "settings.host"
 contexts = ["mod"]
-doc = """A text row's text, applied at the menu's next tick as its Enter applies it. Rejects with `unknown_row` when \
-the renderer took none, `closed` with no renderer."""
+doc = """A text row's text, applied at the menu's next tick as its Enter applies it; or a keybind row's key, by its \
+name (`"RShift"`, `"F3"`; `""` none), as its row's text gives it. Rejects with `unknown_row` when the renderer took \
+none, `closed` with no renderer."""
 params = [
   { name = "key", type = "string", doc = "The row's key." },
-  { name = "text", type = "string", doc = "Its text (at most 4096 bytes)." },
+  { name = "text", type = "string", doc = "Its text (at most 4096 bytes), or a keybind's key's name." },
 ]
 returns = { type = "bool", async = true, doc = "True once taken." }
 ts = "putText(key: string, text: string): Promise<boolean> & { readonly call: number }"

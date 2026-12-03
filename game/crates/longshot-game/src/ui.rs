@@ -224,7 +224,13 @@ pub unsafe extern "C" fn game_ui_present(
             keys,
             compact,
             theme: settings.as_ref().map_or(0, |s| s.menu_theme),
-            compact_ctrl: settings.as_ref().is_some_and(|s| s.compact_menu_key == 1),
+            // (the key bound as the Controls grid names it; a code with no name of its own as its name; none: 0)
+            compact_key: settings
+                .as_ref()
+                .and_then(|s| u16::try_from(s.compact_menu_key).ok())
+                .filter(|vk| *vk != 0)
+                .and_then(|vk| key_names::shown(vk).or_else(|| key_names::name(vk))),
+            pad: p.asked.flags & game_ui::input::out::PAD != 0,
             dropdown: p.asked.flags & game_ui::input::out::DROPDOWN != 0,
             hints: p
                 .asked

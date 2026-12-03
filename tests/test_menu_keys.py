@@ -93,6 +93,12 @@ int main(int argc, char** argv) {
         CHECK(!k.tick(true, true, false) && !k.tick(false, false, false));  // (the menu closed, or the window left, meanwhile)
         CHECK(!k.tick(true, true, false) && k.tick(false, true, false));    // (and again alone)
     }
+    // (the Compact menu key bound to a key the menu uses keeps the menu's job; any other makes it compact)
+    for (const int vk : {0x0D, 0x1B, 0x25, 0x28, 0x09, 0x20, int('Q'), int('E'), int('W'), int('A'), int('S'), int('D'), 0x2E, 0x70, 0x2D, 0x01})
+        CHECK(menu_uses(vk));
+    for (const int vk : {0xA1, 0xA3, 0x10, 0x72, int('F'), int('R'), 0x02, 0xC0})
+        CHECK(!menu_uses(vk));
+    CHECK(same_key(0xA1, 0x10) && same_key(0xA0, 0x10) && same_key(0xA1, 0xA1) && !same_key(0xA0, 0xA1) && !same_key(0xA3, 0x10));
     CHECK(compact(true, kEast, kSouth) == kWest);      // (a Nintendo pad's Y: its left button)
     CHECK(compact(false, kNorth, kEast) == kWest && compact(true, kWest, kEast) == kNorth);   // (A or B there: a spare one)
     CHECK(dot(kSouth) == 3 && dot(kEast) == 1 && dot(kWest) == 2 && dot(kNorth) == 0);

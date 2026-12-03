@@ -185,7 +185,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Walk mode | Hold, Toggle | Hold |
 | | Walk speed | 15% to 90%, in steps of 5 | 45% |
 | | Menu shortcut | Insert or F1; F1 only; Insert, F1 or Esc | Insert, F1 or Esc |
-| | Compact menu key | Right Shift, Right Ctrl: makes the menu compact, and full again (a controller's Y does too) | Right Shift |
+| | Compact menu key | Any key: select it, press the key (Delete there clears it: no key). Makes the menu compact, and full again (a controller's Y does too). A key the menu already uses (Enter, Esc, Backspace, Tab, Space, Delete, the arrows, W, A, S, D, Q, E, Home, End, Page Up, Page Down, a left click) keeps its job in the menu and makes nothing compact | Right Shift |
 | | Command palette key | None, F2 to F9 (not shown in the menu for now: it opened the old menu's Commands page, which the Mods tab does not open from play yet; the line is kept) | None |
 | NFC | NFC tag | The tag files of your NFC folder, by their names | The first |
 | | Tap tag | Holds the chosen tag to the game's reader | |
@@ -216,7 +216,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Input recording: Drift correction | Off, Every update, Every second, Every 5 s: how often a replay puts Link and the camera back on the recording while they are within 1 m of it | Every update |
 
 For a live preview while adjusting Custom HUD placement, use the compact menu: the menu's card a quarter of the screen
-wide and half as high, smaller text, and more of the game through it. Right Shift (or Y on a controller; △ on
+wide and half as high, smaller text, and more of the game through it. Right Shift, or the key you bound in **Controls → Compact menu key** (or Y on a controller; △ on
 PlayStation's) switches to it and back (as you let the key go, with no other key pressed meanwhile), and so does **Gameplay → Compact
 menu**; the menu stays so the next time you play. A section's title shuts and opens the section (Enter, A or a click).
 On the keyboard, Page Up and Page Down go to the previous and the next section, Home and End to the previous and the

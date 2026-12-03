@@ -496,10 +496,28 @@ pub fn apply(now: &'static LsSettings, at_start: &'static LsSettings) -> bool {
 pub fn capabilities() -> Option<LsCapabilities> {
     #[cfg(not(feature = "fake"))]
     {
+        // (`menu_capabilities` locks `menu_mu`, probes upscalers, enumerates devices/lists and hashes the struct;
+        //  cache a non-empty snapshot on this thread for 250 ms, matching `settings_host::caps_generation`. None yet
+        //  is never cached so startup picks up the card as soon as it is ready.)
+        thread_local! {
+            static KEPT: std::cell::RefCell<Option<(i64, LsCapabilities)>> = const { std::cell::RefCell::new(None) };
+        }
+        const CAPS_KEPT_NS: i64 = 250_000_000;
+        let now = crate::time::now_ns();
+        let kept = KEPT.with(|k| {
+            k.borrow().as_ref().filter(|(made, _)| now.saturating_sub(*made) < CAPS_KEPT_NS).map(|(_, c)| c.clone())
+        });
+        if let Some(c) = kept {
+            return Some(c);
+        }
         let mut out = LsCapabilities::default();
         // SAFETY: out is a whole LsCapabilities the renderer fills.
         let ok = unsafe { crate::ffi::rx_capabilities(&raw mut out) } == 1;
-        (ok && out.layout == CAPS_LAYOUT).then_some(out)
+        let c = (ok && out.layout == CAPS_LAYOUT).then_some(out);
+        if let Some(ref got) = c {
+            KEPT.with(|k| *k.borrow_mut() = Some((now, got.clone())));
+        }
+        c
     }
     #[cfg(feature = "fake")]
     {

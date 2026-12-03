@@ -344,6 +344,12 @@ fn plain_text(t: &J) -> String {
 
 /// A row's choices, its own then its list's, then the chosen device while it is not connected (its last entry).
 fn choices_of(r: &MenuRow, caps: Option<&LsCapabilities>) -> Vec<J> {
+    let status = r.native.choices_from.as_ref().and_then(|_| link::status());
+    choices_of_in(r, caps, status.as_ref())
+}
+
+/// [`choices_of`] from a status already read.
+fn choices_of_in(r: &MenuRow, caps: Option<&LsCapabilities>, status: Option<&link::LsRendererStatus>) -> Vec<J> {
     let SettingKind::Choice { choices, .. } = &r.kind else { return Vec::new() };
     let mut out: Vec<J> = choices.iter().map(|c| text_json(c)).collect();
     if r.key == "frame_generation_target"
@@ -354,7 +360,7 @@ fn choices_of(r: &MenuRow, caps: Option<&LsCapabilities>) -> Vec<J> {
     }
     if let Some(list) = &r.native.choices_from {
         out.extend(list_choices(list, caps));
-        if let Some(missing) = link::status().as_ref().and_then(|s| missing_choice(list, s)) {
+        if let Some(missing) = status.and_then(|s| missing_choice(list, s)) {
             out.push(missing);
         }
     }
@@ -657,7 +663,19 @@ fn binding_question(button: i32, slot: u16, code: Option<u16>, face: i32) -> J {
 /// A settings service's row's state as the mod reads it: its value as the options file holds it (a choice's `first`
 /// plus its index), shown as its `shownIf` and its capability (`needs`) say, its value's text, a choice's hint (and
 /// "Takes effect after a restart" when `pending` says so), and why it is locked: its mod's reason, else this PC's.
+#[cfg(test)]
 fn service_state_json(r: &MenuRow, caps: Option<&LsCapabilities>, pending: bool) -> J {
+    let status = r.native.choices_from.as_ref().and_then(|_| link::status());
+    service_state_json_in(r, caps, status.as_ref(), pending)
+}
+
+/// [`service_state_json`] from a status already read.
+fn service_state_json_in(
+    r: &MenuRow,
+    caps: Option<&LsCapabilities>,
+    status: Option<&link::LsRendererStatus>,
+    pending: bool,
+) -> J {
     let index = int_of_value(&r.value);
     let choice = matches!(r.kind, SettingKind::Choice { .. });
     let value = if choice { index.saturating_add(r.native.first) } else { index };
@@ -689,10 +707,16 @@ fn service_state_json(r: &MenuRow, caps: Option<&LsCapabilities>, pending: bool)
             json!({ "key": "%s\n\n%s", "vars": [hint, text_json("Takes effect after a restart")] })
         };
     }
-    let text = if choice {
+    let text = if let SettingKind::Choice { choices, .. } = &r.kind {
         usize::try_from(index)
             .ok()
-            .and_then(|i| choices_of(r, caps).get(i).cloned())
+            .and_then(|i| {
+                if r.native.choices_from.is_none() && r.key != "frame_generation_target" {
+                    choices.get(i).map(|c| text_json(c))
+                } else {
+                    choices_of_in(r, caps, status).get(i).cloned()
+                }
+            })
             .unwrap_or_else(|| text_json(&r.text))
     } else if let SettingValue::Keybind { key, .. } = &r.value {
         // (a keybind's key's name as its Keybind takes it, `""` none)
@@ -730,13 +754,20 @@ fn service_value(r: &MenuRow, v: i64) -> Option<SettingValue> {
 }
 
 /// The text of a settings service's row's value `v` (as the options file holds it), as its row shows it before its
-/// `textWhen` (`Services::rules_text`).
+/// `textWhen`.
+#[cfg(test)]
 fn service_text(r: &MenuRow, v: i64, caps: Option<&LsCapabilities>) -> J {
+    let choices = matches!(r.kind, SettingKind::Choice { .. }).then(|| choices_of(r, caps));
+    service_text_with_choices(r, v, choices.as_deref())
+}
+
+/// [`service_text`] with a `Choice` row's choices pre-built once across a `texts()` call.
+fn service_text_with_choices(r: &MenuRow, v: i64, choices: Option<&[J]>) -> J {
     match &r.kind {
         SettingKind::Toggle | SettingKind::Binding { .. } => text_json(if v != 0 { "On" } else { "Off" }),
         SettingKind::Choice { .. } => usize::try_from(v.saturating_sub(r.native.first))
             .ok()
-            .and_then(|i| choices_of(r, caps).get(i).cloned())
+            .and_then(|i| choices.and_then(|c| c.get(i)).cloned())
             .unwrap_or_else(|| text_json("")),
         #[allow(clippy::cast_precision_loss, reason = "a whole number the menu set, far within f64's")]
         SettingKind::Slider { .. } | SettingKind::Number { .. } => {
@@ -875,10 +906,13 @@ impl Services {
         let index = RowIndex::of(&rows);
         let status = link::status();
         let caps = link::capabilities();
+        let gyro = host_sys::input::gyro_status();
         for r in index.restart_when.iter().filter_map(|&i| index.rows.get(i)) {
             let value = int_of_value(&r.value) + r.native.first;
             let holds = r.native.restart_when.as_ref().is_some_and(|e| {
-                self.with_facts(value, J::Null, false, status.as_ref(), caps.as_ref(), |n| e.eval(n).truth())
+                self.with_facts_in(&rows, &index, value, J::Null, false, status.as_ref(), caps.as_ref(), gyro, |n| {
+                    e.eval(n).truth()
+                })
             });
             if holds && !out.contains(&r.key) {
                 out.push(r.key.clone());
@@ -979,6 +1013,7 @@ impl Services {
 
     /// The facts of a row at `value` ([`crate::settings::facts`]) handed to `f`: `hint` its own line, `missing` its
     /// chosen device not connected.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments, reason = "each fact's source, as the caller has it")]
     fn with_facts<R>(
         &self,
@@ -991,6 +1026,23 @@ impl Services {
     ) -> R {
         let rows = self.menu_rows();
         let index = RowIndex::of(&rows);
+        self.with_facts_in(&rows, &index, value, hint, missing, status, caps, host_sys::input::gyro_status(), f)
+    }
+
+    /// [`Self::with_facts`] reusing `rows`, `index` and `gyro` already read for the call.
+    #[allow(clippy::too_many_arguments, reason = "each fact's source, as the caller has it")]
+    fn with_facts_in<R>(
+        &self,
+        rows: &[MenuRow],
+        index: &RowIndex,
+        value: i64,
+        hint: J,
+        missing: bool,
+        status: Option<&link::LsRendererStatus>,
+        caps: Option<&LsCapabilities>,
+        gyro: i32,
+        f: impl FnOnce(&mut crate::settings::facts::Ctx<'_>) -> R,
+    ) -> R {
         let setting = |k: &str| index.placed(k).map(|r| int_of_value(&r.value) + r.native.first);
         let setting_text = |k: &str| {
             rows.iter().find(|r| r.key == k).and_then(|r| match &r.value {
@@ -1004,7 +1056,7 @@ impl Services {
             status,
             caps,
             dynamic_resolution: at.as_ref().and_then(|a| a.dynamic_resolution()),
-            gyro: host_sys::input::gyro_status(),
+            gyro,
             missing,
             hint,
             setting: &setting,
@@ -1015,12 +1067,16 @@ impl Services {
 
     /// What the game makes of a row's state beyond its setting's: a binding's inputs, a device row's missing device,
     /// and its declaration's data (`valueFrom`, `textWhen`, `hintWhen`, `lockedWhen`, `hideWhen`) over the facts now.
+    #[allow(clippy::too_many_arguments, reason = "each fact's source, as the caller has it")]
     fn rules_state(
         &self,
+        rows: &[MenuRow],
+        index: &RowIndex,
         r: &MenuRow,
         j: &mut J,
         status: Option<&link::LsRendererStatus>,
         caps: Option<&LsCapabilities>,
+        gyro: i32,
     ) {
         use crate::settings::when::{Names, Rule, Val};
         if matches!(r.kind, SettingKind::Binding { .. })
@@ -1041,7 +1097,7 @@ impl Services {
             return;
         }
         let value = int_of(&j["value"]).map_or(0, i64::from);
-        self.with_facts(value, j["hint"].clone(), missing, status, caps, |ctx| {
+        self.with_facts_in(rows, index, value, j["hint"].clone(), missing, status, caps, gyro, |ctx| {
             if let Some(v) = n.value_from.as_deref().and_then(|f| ctx.get(f)) {
                 let v = match v {
                     Val::Int(i) => i,
@@ -1065,7 +1121,7 @@ impl Services {
             if !n.note_when.is_empty() {
                 // (each value's note: its rules with `value` that value)
                 let now = ctx.value;
-                let count = i64::try_from(choices_of(r, caps).len()).unwrap_or(0);
+                let count = i64::try_from(choices_of_in(r, caps, status).len()).unwrap_or(0);
                 let notes: Vec<J> = (n.first..n.first.saturating_add(count))
                     .map(|v| {
                         ctx.value = v;
@@ -1076,17 +1132,6 @@ impl Services {
                 j["notes"] = J::Array(notes);
             }
         });
-    }
-
-    /// Row `r`'s value `v`'s text by its `textWhen` (a slider whose values are words), `None` for none.
-    fn rules_text(&self, r: &MenuRow, v: i64) -> Option<J> {
-        if r.native.text_when.is_empty() {
-            return None;
-        }
-        let (status, caps) = (link::status(), link::capabilities());
-        self.with_facts(v, J::Null, false, status.as_ref(), caps.as_ref(), |ctx| {
-            crate::settings::when::Rule::first(&r.native.text_when, &*ctx)
-        })
     }
 
     /// A device row on its chosen device while that is not connected (its last entry, [`missing_choice`]): its value
@@ -1202,9 +1247,10 @@ impl Services {
         }
         let facts = self.row_facts();
         let pending = self.restart_pending();
+        let index = RowIndex::of(&rows);
         // (taken out while the rows are built: a recording row's state is the service's too)
         let mut push = std::mem::take(&mut self.settings_host.borrow_mut().push);
-        let pushed = push.step(generation, &holders, &rows, facts, &pending, |keys| self.rows_raw(keys));
+        let pushed = push.step(generation, &holders, &rows, facts, &pending, |keys| self.rows_raw(&rows, &index, keys));
         self.settings_host.borrow_mut().push = push;
         let generation = i64::try_from(generation).unwrap_or(i64::MAX);
         for id in tell {
@@ -1217,7 +1263,6 @@ impl Services {
         if pushed.is_empty() {
             return;
         }
-        let index = RowIndex::of(&rows);
         for (id, list) in pushed {
             let Some(n) = super::event_number("settingsHost.rowsChanged") else { break };
             let said: serde_json::Map<String, J> =
@@ -1260,11 +1305,11 @@ impl Services {
     }
 
     /// The rows of `keys` now, before their words are looked up (null for a key with none).
-    fn rows_raw<K: AsRef<str>>(&self, keys: &[K]) -> Vec<J> {
-        let index = RowIndex::of(&self.menu_rows());
+    fn rows_raw<K: AsRef<str>>(&self, rows: &[MenuRow], index: &RowIndex, keys: &[K]) -> Vec<J> {
         let caps = link::capabilities();
         let status = link::status();
         let pending = self.restart_pending();
+        let gyro = host_sys::input::gyro_status();
         keys.iter()
             .map(|k| {
                 let k = k.as_ref();
@@ -1272,8 +1317,8 @@ impl Services {
                     return self.settings_host.borrow_mut().recordings.state(k).unwrap_or(J::Null);
                 }
                 let Some(r) = index.placed(k) else { return J::Null };
-                let mut j = service_state_json(r, caps.as_ref(), pending.iter().any(|p| p == k));
-                self.rules_state(r, &mut j, status.as_ref(), caps.as_ref());
+                let mut j = service_state_json_in(r, caps.as_ref(), status.as_ref(), pending.iter().any(|p| p == k));
+                self.rules_state(rows, index, r, &mut j, status.as_ref(), caps.as_ref(), gyro);
                 j
             })
             .collect()
@@ -1367,10 +1412,10 @@ impl SettingsHostApi for Services {
         tell_page(&mut self.settings_host.borrow_mut().page_told, &rows, &keys, &|a| {
             let _ = link::action(a);
         });
-        let now = self.rows_raw(&keys);
+        let index = RowIndex::of(&rows);
+        let now = self.rows_raw(&rows, &index, &keys);
         // (what it read is watched: `rowsChanged` when one of them really changes)
         self.settings_host.borrow_mut().push.watch(cx.mod_id, generation_of(&rows), &keys, &now);
-        let index = RowIndex::of(&rows);
         let typed = |k: &str| index.text.contains(k);
         let out = keys.iter().zip(now).map(|(k, j)| self.said_row(cx.mod_id, typed(k), j)).collect();
         Json::from_value(&J::Array(out))
@@ -1379,15 +1424,39 @@ impl SettingsHostApi for Services {
     fn texts(&self, cx: &mut CallCx<'_>, key: &str, values: &Json) -> ApiResult<Json> {
         let values = list_of(values, "values")?;
         read_count(2, values.len());
-        let mut out = Vec::with_capacity(values.len());
-        for v in &values {
-            let v = int_of(v).ok_or_else(|| ApiError::argument("values: each a whole number"))?;
-            let caps = link::capabilities();
-            let t = self.service_row(key).map_or_else(
-                || text_json(""),
-                |r| self.rules_text(&r, i64::from(v)).unwrap_or_else(|| service_text(&r, i64::from(v), caps.as_ref())),
-            );
-            out.push(J::String(self.say(cx.mod_id, &t)));
+        let vals = values
+            .iter()
+            .map(|v| int_of(v).ok_or_else(|| ApiError::argument("values: each a whole number")))
+            .collect::<ApiResult<Vec<i32>>>()?;
+        let rows = self.menu_rows();
+        let index = RowIndex::of(&rows);
+        let Some(r) = index.placed(key) else {
+            let empty = self.say(cx.mod_id, &text_json(""));
+            return Json::from_value(&J::Array(vec![J::String(empty); vals.len()]));
+        };
+        let has_rules = !r.native.text_when.is_empty();
+        let is_choice = matches!(r.kind, SettingKind::Choice { .. });
+        let needs_caps =
+            has_rules || (is_choice && (r.native.choices_from.is_some() || r.key == "frame_generation_target"));
+        let caps = needs_caps.then(link::capabilities).flatten();
+        let status = (has_rules || (is_choice && r.native.choices_from.is_some())).then(link::status).flatten();
+        let choices = is_choice.then(|| choices_of_in(r, caps.as_ref(), status.as_ref()));
+        let mut out = Vec::with_capacity(vals.len());
+        if has_rules {
+            let gyro = host_sys::input::gyro_status();
+            self.with_facts_in(&rows, &index, 0, J::Null, false, status.as_ref(), caps.as_ref(), gyro, |ctx| {
+                for v in vals {
+                    ctx.value = i64::from(v);
+                    let t = crate::settings::when::Rule::first(&r.native.text_when, &*ctx)
+                        .unwrap_or_else(|| service_text_with_choices(r, i64::from(v), choices.as_deref()));
+                    out.push(J::String(self.say(cx.mod_id, &t)));
+                }
+            });
+        } else {
+            for v in vals {
+                let t = service_text_with_choices(r, i64::from(v), choices.as_deref());
+                out.push(J::String(self.say(cx.mod_id, &t)));
+            }
         }
         Json::from_value(&J::Array(out))
     }
@@ -2103,8 +2172,7 @@ mod tests {
         services.settings.borrow_mut().declare_native("system/graphics", Version::new(1, 0, 0), &gfx_decls);
         services.settings.borrow_mut().fire(&main, &mut services.storage.borrow_mut(), &[]);
 
-        let mut caps = LsCapabilities::default();
-        caps.n_sizes = 3;
+        let mut caps = LsCapabilities { n_sizes: 3, ..LsCapabilities::default() };
         caps.sizes[0] = link::LsSize { w: 1280, h: 720, picture_w: 1280, picture_h: 720, ..link::LsSize::default() };
         caps.sizes[1] =
             link::LsSize { w: 1920, h: 1080, picture_w: 1920, picture_h: 1080, native: 1, ..link::LsSize::default() };

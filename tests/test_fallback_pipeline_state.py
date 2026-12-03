@@ -59,7 +59,10 @@ struct Program {
     bool mesh = false, fallback = false;
     std::vector<Stage> stages;
     VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkShaderStageFlags push_stages = 0;
 };
+constexpr uint32_t kPushSize = 128;   // (vk_draw.cpp's is the SPIR-V back end's: no push is made here)
+bool cmd_fast_on() { return true; }   // (RX_VK_CMD_FAST, as shipped)
 bool program_modules_dropped(const Program&) { return false; }
 // Plain fields model the state consumed below; NVN's packed command ABI is not under test.
 struct nvn_va_st { uint32_t fmt = 0, stream = 0, offset = 0; };

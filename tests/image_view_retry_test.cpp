@@ -44,7 +44,7 @@ struct nvn_view {
     uint32_t base_level=0, nlevels=0, min_layer=0, nlayers=0; unsigned swz[4]{0,1,2,3};
 };
 enum class ViewUse { Sample, Attachment, Storage };
-struct { VkDevice device{}; bool view_2d_of_3d=true; struct { bool bc_array_no_cube = false; } policy; } dev;   // (policy: device_policy.h's, #2821's cube rule)
+struct { VkDevice device{}; bool view_2d_of_3d=true, maintenance5=false; struct { bool bc_array_no_cube = false; } policy; } dev;   // (policy: device_policy.h's, #2821's cube rule)
 uint64_t frame_no=1;
 uint64_t mix(uint64_t a, uint64_t b) { return (a ^ (b + 0x9e3779b97f4a7c15ull + (a << 6) + (a >> 2))); }
 int view_nvn_format(const nvn_tex* t, const nvn_view*) { return t->d.format; }

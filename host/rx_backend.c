@@ -29,7 +29,6 @@ void hos_monitor_select(const char *id);
 int wgr_start(void *hwnd);
 void wgr_resize(int width, int height);
 const char *wgr_describe(void);
-void wgr_stats(int64_t *draws, int64_t *skipped, int64_t *pipelines);
 void wgr_nvn_submit(const uint64_t *handles, int n);
 uint64_t wgr_nvn_fence(void);
 uint64_t wgr_nvn_pushed(void);
@@ -40,7 +39,6 @@ void wgr_nvn_finish(void);
 void wgr_nvn_present(const nvn_tex *t, const int crop[4]);
 void wgr_nvn_register_texture(int id, const nvn_tex *t, const nvn_view *v);
 void wgr_nvn_register_sampler(int id, const nvn_samp_par *p);
-void wgr_nvn_set_texture_pool_size(int n);
 void wgr_nvn_texture_released(const nvn_tex *t);
 void wgr_nvn_program_released(const nvn_prog *p);
 void wgr_nvn_read_texels(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, uint8_t *dst,
@@ -636,7 +634,6 @@ static const MkwVkHost vk_host = {
     .audio_output_count = hos_audio_output_count,
     .audio_output_info = hos_audio_output_info,
     .audio_output_select = hos_audio_output_select,
-    .audio_output_state = hos_audio_output_state,
     .mic_test = hos_mic_test,
     .perf_info = hos_perf_info,
     .main_thread_times = host_main_thread_times,
@@ -721,7 +718,7 @@ static void *startup_renderer;
    4x4 white placeholder is one: bound in place of the ground fog's depth, it read 0 and hid the ground fog at some camera
    angles. That happened when the window's thread started the renderer after the game had begun (windowed, not headless). */
 typedef struct {
-    int kind;   /* 0 texture registration, 1 sampler registration, 2 texture pool size, 3 texture finalized, 4 texture
+    int kind;   /* 0 texture registration, 1 sampler registration, 2 none (once the texture pool's size), 3 texture finalized, 4 texture
                    made, 5 texels written */
     int id;
     nvn_tex t;
@@ -883,9 +880,6 @@ int hos_texture_decode(uint32_t format, uint32_t width, uint32_t height, uint32_
 }
 void rx_resize(int width, int height) { vk ? vk->resize(width, height) : wgr_resize(width, height); }
 const char *rx_describe(void) { return vk ? vk->describe() : wgr_describe(); }
-void rx_stats(int64_t *draws, int64_t *skipped, int64_t *pipelines) {
-    vk ? vk->stats(draws, skipped, pipelines) : wgr_stats(draws, skipped, pipelines);
-}
 void rx_nvn_submit(const uint64_t *handles, int n) { vk ? vk->nvn_submit(handles, n) : wgr_nvn_submit(handles, n); }
 void rx_nvn_submit_q(const uint64_t *handles, int n, uint64_t queue) {
     if (vk && vk->nvn_submit_q) vk->nvn_submit_q(handles, n, queue);
@@ -1028,7 +1022,6 @@ static void forward(const early_call *c) {
         break;
     }
     case 1: vk ? vk->nvn_register_sampler(c->id, &c->p) : wgr_nvn_register_sampler(c->id, &c->p); break;
-    case 2: vk ? vk->nvn_set_texture_pool_size(c->id) : wgr_nvn_set_texture_pool_size(c->id); break;
     case 3: vk ? vk->nvn_texture_released(&c->t) : wgr_nvn_texture_released(&c->t); break;
     case 4: if (vk && vk->nvn_texture_created) vk->nvn_texture_created(&c->t); break;
     case 5:
@@ -1053,13 +1046,6 @@ void rx_nvn_register_sampler(int id, const nvn_samp_par *p) {
         if (keep_early(&c)) return;
     }
     vk ? vk->nvn_register_sampler(id, p) : wgr_nvn_register_sampler(id, p);
-}
-void rx_nvn_set_texture_pool_size(int n) {
-    if (!started) {
-        early_call c = {2, n};
-        if (keep_early(&c)) return;
-    }
-    vk ? vk->nvn_set_texture_pool_size(n) : wgr_nvn_set_texture_pool_size(n);
 }
 void rx_nvn_texture_released(const nvn_tex *t) {
     if (!started && t) {

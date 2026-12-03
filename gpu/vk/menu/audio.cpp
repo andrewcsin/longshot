@@ -29,7 +29,7 @@ std::vector<OutputChoice> output_devices;
 std::string output_want, output_saved_name;
 bool output_missing = false;
 bool can_outputs() {
-    return host && host->audio_output_count && host->audio_output_info && host->audio_output_select && host->audio_output_state;
+    return host && host->audio_output_count && host->audio_output_info && host->audio_output_select;
 }
 bool output_forced() { const char* e = getenv("HOS_AUDIO_DEVICE"); return e && *e; }
 std::string output_id_key(const char* text) {

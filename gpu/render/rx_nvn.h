@@ -256,7 +256,6 @@ void rx_nvn_present(const nvn_tex *t, const int crop[4]);
 /* texture / sampler descriptor registrations (copies are taken) */
 void rx_nvn_register_texture(int id, const nvn_tex *t, const nvn_view *v);
 void rx_nvn_register_sampler(int id, const nvn_samp_par *p);
-void rx_nvn_set_texture_pool_size(int n);
 /* objects that went away: what the replay made for them can go */
 void rx_nvn_texture_released(const nvn_tex *t);
 void rx_nvn_texture_created(const nvn_tex *t);

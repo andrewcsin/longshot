@@ -25,7 +25,7 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
 #ifdef __cplusplus
 #endif
 
-#define MKWVK_API_VERSION 89   /* (89, game_settings and game_settings_at_start last on MkwVkHost: the settings before mkwvk_init reads any) (88, cursor last on MkwVkHost: UI's cursor shapes, the system cursor over what is under the pointer) (87, frame_samples last on MkwVkRenderer: longshot/stats history's raw frames, on the host's clock) (86, shot_full last on MkwVkRenderer: a mod's gfx.screenshot at the picture's own size) (85, builder_bug_report last on MkwVkHost: the Bug report is the builder's) (84, #2434: main_thread_times' [3], the acquire phase's CPU time) (83, #2434 area 2: no game_options_load, _key, _value or _has: the renderer reads the settings from the snapshots settings_apply hands it, valid for the run, and writes none back; game_language last on MkwVkHost: the language the game plays in, as the host chose it) (82: the old menu's members gone from MkwVkHost: tex_layout, guest_alloc, gyro_status, nfc_dir, reset_binding, rebind_control, binding_is_default, game_settings_generation, game_setting_text, game_setting_hint) (81, #2434: main's keyboard_counts (#152) and turf_actor_position (#2772) last on MkwVkHost, turf_stats last on MkwVkRenderer) (80, #2434: builder_perf_send, builder_save_download, builder_open, once broker_*: the names alone) (79, #2434: frame_stats, last: the FPS counter is the system mod fps-counter, on longshot/stats) (78, #2434: startup_view: the game side draws the start-up screen) (77, #2434: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 90   /* (90, the interface closed for the renderer's own process: no stats or nvn_set_texture_pool_size on MkwVkRenderer, no audio_output_state on MkwVkHost, which nothing used) (89, game_settings and game_settings_at_start last on MkwVkHost: the settings before mkwvk_init reads any) (88, cursor last on MkwVkHost: UI's cursor shapes, the system cursor over what is under the pointer) (87, frame_samples last on MkwVkRenderer: longshot/stats history's raw frames, on the host's clock) (86, shot_full last on MkwVkRenderer: a mod's gfx.screenshot at the picture's own size) (85, builder_bug_report last on MkwVkHost: the Bug report is the builder's) (84, #2434: main_thread_times' [3], the acquire phase's CPU time) (83, #2434 area 2: no game_options_load, _key, _value or _has: the renderer reads the settings from the snapshots settings_apply hands it, valid for the run, and writes none back; game_language last on MkwVkHost: the language the game plays in, as the host chose it) (82: the old menu's members gone from MkwVkHost: tex_layout, guest_alloc, gyro_status, nfc_dir, reset_binding, rebind_control, binding_is_default, game_settings_generation, game_setting_text, game_setting_hint) (81, #2434: main's keyboard_counts (#152) and turf_actor_position (#2772) last on MkwVkHost, turf_stats last on MkwVkRenderer) (80, #2434: builder_perf_send, builder_save_download, builder_open, once broker_*: the names alone) (79, #2434: frame_stats, last: the FPS counter is the system mod fps-counter, on longshot/stats) (78, #2434: startup_view: the game side draws the start-up screen) (77, #2434: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -266,11 +266,10 @@ typedef struct MkwVkHost {
     const char *(*options_path)(void);
     /* Version 24: playback metadata and requests, appended after version 23's settings path.
        Only the audio thread changes playback handles.
-       info copies an opaque ID and UTF-8 name. State: 1 default fallback, 2 environment override, 4 no output. */
+       info copies an opaque ID and UTF-8 name. (version 90: no audio_output_state, which nothing read) */
     int (*audio_output_count)(void);
     int (*audio_output_info)(int index, char *id, int id_capacity, char *name, int name_capacity);
     void (*audio_output_select)(const char *id);
-    int (*audio_output_state)(void);
     /* Version 25: explicit microphone test; gain 0..400 percent, levels[2] pre/post gain peak permille.
        Call every menu tick (enabled=0 releases only the test reference). Does not play or save capture.
        Result: 1 testing, 2 capture open, 4 default fallback, 8 fresh samples, 16 clipping, 32 mic Off. */
@@ -486,7 +485,6 @@ typedef struct MkwVkRenderer {
     int (*start)(void *hwnd);
     void (*resize)(int width, int height);
     const char *(*describe)(void);
-    void (*stats)(int64_t *draws, int64_t *skipped, int64_t *pipelines);
     void (*nvn_submit)(const uint64_t *handles, int n);
     uint64_t (*nvn_fence)(void);
     uint64_t (*nvn_pushed)(void);
@@ -497,7 +495,6 @@ typedef struct MkwVkRenderer {
     void (*nvn_present)(const nvn_tex *t, const int crop[4]);
     void (*nvn_register_texture)(int id, const nvn_tex *t, const nvn_view *v);
     void (*nvn_register_sampler)(int id, const nvn_samp_par *p);
-    void (*nvn_set_texture_pool_size)(int n);
     void (*nvn_texture_released)(const nvn_tex *t);
     void (*nvn_program_released)(const nvn_prog *p);
     void (*nvn_read_texels)(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, uint8_t *dst,

@@ -13,7 +13,6 @@ inline void guard_renderer(MkwVkRenderer& t) {
     MKWVK_GUARD(start);
     MKWVK_GUARD(resize);
     MKWVK_GUARD(describe);
-    MKWVK_GUARD(stats);
     MKWVK_GUARD(nvn_submit);
     MKWVK_GUARD(nvn_fence);
     MKWVK_GUARD(nvn_pushed);
@@ -24,7 +23,6 @@ inline void guard_renderer(MkwVkRenderer& t) {
     MKWVK_GUARD(nvn_present);
     MKWVK_GUARD(nvn_register_texture);
     MKWVK_GUARD(nvn_register_sampler);
-    MKWVK_GUARD(nvn_set_texture_pool_size);
     MKWVK_GUARD(nvn_texture_released);
     MKWVK_GUARD(nvn_program_released);
     MKWVK_GUARD(nvn_read_texels);

@@ -13,11 +13,6 @@ int wgr_start(void *hwnd) {
 }
 void wgr_resize(int width, int height) { (void)width, (void)height; }
 const char *wgr_describe(void) { return "none"; }
-void wgr_stats(int64_t *draws, int64_t *skipped, int64_t *pipelines) {
-    if (draws) *draws = 0;
-    if (skipped) *skipped = 0;
-    if (pipelines) *pipelines = 0;
-}
 void wgr_nvn_submit(const uint64_t *handles, int n) { (void)handles, (void)n; }
 uint64_t wgr_nvn_fence(void) { return 0; }
 uint64_t wgr_nvn_pushed(void) { return 0; }
@@ -28,7 +23,6 @@ void wgr_nvn_finish(void) {}
 void wgr_nvn_present(const void *t, const int crop[4]) { (void)t, (void)crop; }
 void wgr_nvn_register_texture(int id, const void *t, const void *v) { (void)id, (void)t, (void)v; }
 void wgr_nvn_register_sampler(int id, const void *p) { (void)id, (void)p; }
-void wgr_nvn_set_texture_pool_size(int n) { (void)n; }
 void wgr_nvn_texture_released(const void *t) { (void)t; }
 void wgr_nvn_program_released(const void *p) { (void)p; }
 void wgr_nvn_read_texels(const void *t, unsigned level, unsigned layer0, const void *r, uint8_t *dst, uint64_t row,

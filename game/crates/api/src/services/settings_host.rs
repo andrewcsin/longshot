@@ -71,6 +71,10 @@ pub(crate) struct SettingsHostService {
     pending_kept: Option<(PendingKey, Vec<String>)>,
     /// `prompt_face`'s answer kept for its frame.
     face_kept: Option<(u64, i32)>,
+    /// `decls()` answers cached for the current `generation` (cleared whenever `generation` moves on), keyed by
+    /// `(mod_id, keys, pages)`. Since `Json::tree` wraps an `Arc<serde_json::Value>`, cache hits are an `Arc::clone`.
+    decls_gen: u64,
+    decls_cache: BTreeMap<(ModId, Vec<String>, Vec<String>), Json>,
 }
 
 /// What `restart_pending`'s kept answer was worked out at: the frame, the settings' revision, the menu's questions.
@@ -498,22 +502,80 @@ fn pickable(r: &MenuRow, v: i64) -> bool {
     !not_pickable(r, link::capabilities().as_ref()).contains(&v) && top_of(r).is_none_or(|t| v <= t)
 }
 
+/// A settings service's row as the mod reads its declaration, already translated into `id`'s words (`say_lit` for a
+/// plain key, `say_j` for a `{ key, vars }` object) — avoids building ~500 intermediate `{ key, vars }` JSON maps
+/// only to immediately replace them in `Services::said`.
+fn service_decl_said(
+    r: &MenuRow,
+    caps: Option<&LsCapabilities>,
+    status: Option<&link::LsRendererStatus>,
+    say_lit: &impl Fn(&str) -> String,
+    say_j: &impl Fn(&J) -> String,
+) -> J {
+    let choices: Vec<J> = match &r.kind {
+        SettingKind::Choice { choices, .. }
+            if r.native.choices_from.is_none() && r.key != "frame_generation_target" =>
+        {
+            choices.iter().map(|c| J::String(say_lit(c))).collect()
+        }
+        SettingKind::Choice { .. } => choices_of_in(r, caps, status).iter().map(|t| J::String(say_j(t))).collect(),
+        _ => Vec::new(),
+    };
+    let (lo, hi, step, default) = numbers_of(r, choices.len());
+    let hi = top_in(r, caps).map_or(hi, |t| hi.min(t).max(lo));
+    let unit = match &r.kind {
+        SettingKind::Slider { .. } if !r.native.text_when.is_empty() => None,
+        SettingKind::Slider { .. } | SettingKind::Number { .. } => Some(r.format.unit.to_string()),
+        _ => None,
+    };
+    let label = say_lit(&r.label);
+    let help = say_lit(&r.help);
+    let verb = r.native.verb.as_deref().map_or_else(String::new, say_lit);
+    let confirm = r.native.confirm.as_deref().map_or_else(String::new, say_lit);
+    let hints = matches!(&r.kind, SettingKind::Choice { hints, .. } if !hints.is_empty()) || r.restart;
+    json!({
+        "key": r.key, "page": r.section.tab, "section": r.section.heading, "kind": kind_name_of(&r.kind),
+        "label": label, "help": help, "lo": lo, "hi": hi, "step": step, "default": default,
+        "choices": choices, "opens": "", "verb": verb, "confirm": confirm, "unit": unit,
+        "displayScale": r.format.scale,
+        "mod": r.mod_id, "after": r.section.after, "before": r.section.before, "order": r.section.order,
+        "notPickable": not_pickable(r, caps),
+        "shownOrder": r.native.shown_order.iter().map(|i| i.saturating_add(r.native.first)).collect::<Vec<_>>(),
+        "flags": {
+            "restart": r.restart, "presetExempt": r.preset_exempt, "stopsAtEnds": r.native.stops_at_ends,
+            "wraps": r.native.wraps, "commitOnRelease": r.native.commit_on_release, "hints": hints,
+            "game": !AREA_MODS.contains(&r.mod_id.as_str()),
+        },
+    })
+}
+
 /// The declarations `decls` answers: the settings service's placed rows, then the Play recording page's, each whose key
-/// is one of `keys` or whose page is one of `pages`, in that order, every field given.
-fn read_decls(rows: &[MenuRow], keys: &[String], pages: &[String]) -> J {
+/// is one of `keys` or whose page is one of `pages`, in that order, every field already worded for `id`.
+fn read_decls_said(
+    rows: &[MenuRow],
+    keys: &[String],
+    pages: &[String],
+    say_lit: impl Fn(&str) -> String,
+    say_j: impl Fn(&J) -> String,
+    said_rec: impl Fn(J) -> J,
+) -> Vec<J> {
     let wanted = |key: &str, page: &str| keys.iter().any(|k| k == key) || pages.iter().any(|p| p == page);
     let caps = link::capabilities();
+    let status = link::status();
     let mut list: Vec<J> = rows
         .iter()
         .filter(|r| placed(r) && wanted(&r.key, &r.section.tab))
-        .map(|r| service_decl_json(r, caps.as_ref()))
+        .map(|r| service_decl_said(r, caps.as_ref(), status.as_ref(), &say_lit, &say_j))
         .collect();
-    list.extend(
-        super::recordings::decls()
-            .into_iter()
-            .filter(|d| wanted(d["key"].as_str().unwrap_or(""), d["page"].as_str().unwrap_or(""))),
-    );
-    J::Array(list)
+    if pages.iter().any(|p| p == "recordings") || keys.iter().any(|k| super::recordings::owns(k)) {
+        list.extend(
+            super::recordings::decls()
+                .into_iter()
+                .filter(|d| wanted(d["key"].as_str().unwrap_or(""), d["page"].as_str().unwrap_or("")))
+                .map(said_rec),
+        );
+    }
+    list
 }
 
 /// A list argument of strings, at most [`KEYS_MAX`].
@@ -1393,12 +1455,32 @@ impl SettingsHostApi for Services {
         let pages = strings_of(pages, "pages")?;
         let rows = self.menu_rows();
         read_count(0, 1);
-        let J::Array(list) = read_decls(&rows, &keys, &pages) else { return Err(ApiError::argument("decls")) };
-        let decls: Vec<J> = list
-            .into_iter()
-            .map(|d| self.said(cx.mod_id, d, &["label", "help", "verb", "confirm", "choices"]))
-            .collect();
-        Json::tree(json!({ "generation": generation_of(&rows), "decls": decls }))
+        let generation = generation_of(&rows);
+        let cache_key = (cx.mod_id.clone(), keys.clone(), pages.clone());
+        {
+            let sv = self.settings_host.borrow();
+            if sv.decls_gen == generation
+                && let Some(cached) = sv.decls_cache.get(&cache_key)
+            {
+                return Ok(cached.clone());
+            }
+        }
+        let decls = read_decls_said(
+            &rows,
+            &keys,
+            &pages,
+            |s| self.text_for(cx.mod_id, s, None),
+            |j| self.say(cx.mod_id, j),
+            |d| self.said(cx.mod_id, d, &["label", "help", "verb", "confirm", "choices"]),
+        );
+        let out = Json::tree(json!({ "generation": generation, "decls": decls }))?;
+        let mut sv = self.settings_host.borrow_mut();
+        if sv.decls_gen != generation {
+            sv.decls_cache.clear();
+            sv.decls_gen = generation;
+        }
+        sv.decls_cache.insert(cache_key, out.clone());
+        Ok(out)
     }
 
     fn rows(&self, cx: &mut CallCx<'_>, keys: &Json) -> ApiResult<Json> {
@@ -2228,5 +2310,30 @@ mod tests {
         assert_eq!(list[2], "1920x1080 (native)");
         assert_eq!(list[3], "2560x1440");
         assert!(asked_res <= 1, "expected <= 1 capabilities() call for 4 choicesFrom values, got {asked_res}");
+
+        // decls() caches per (mod_id, generation, keys, pages) and invalidates when generation moves on.
+        let empty_keys = Json::from_value(&json!([])).expect("keys");
+        let gfx_pages = Json::from_value(&json!(["graphics"])).expect("pages");
+        let d1 = SettingsHostApi::decls(&services, &mut cx, &empty_keys, &gfx_pages)
+            .expect("decls 1")
+            .to_value()
+            .expect("v1");
+        link::fake_capabilities_reset_asked();
+        let d2 = SettingsHostApi::decls(&services, &mut cx, &empty_keys, &gfx_pages)
+            .expect("decls 2")
+            .to_value()
+            .expect("v2");
+        assert_eq!(d1, d2, "cached decls match");
+        assert_eq!(link::fake_capabilities_asked(), 1, "cache hit only checks generation, does not rebuild decls");
+
+        let mut caps2 = LsCapabilities { generation: 99, ..LsCapabilities::default() };
+        caps2.n_sizes = 1;
+        caps2.sizes[0] = link::LsSize { w: 3840, h: 2160, picture_w: 3840, picture_h: 2160, ..link::LsSize::default() };
+        link::fake_set(Some(caps2), Some(link::LsRendererStatus::default()));
+        let d3 = SettingsHostApi::decls(&services, &mut cx, &empty_keys, &gfx_pages)
+            .expect("decls 3")
+            .to_value()
+            .expect("v3");
+        assert_ne!(d3["generation"], d1["generation"], "new capabilities generation invalidates decls cache");
     }
 }

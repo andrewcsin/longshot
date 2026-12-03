@@ -129,7 +129,8 @@ function step() {
   if (p) {
     if (!p.laid) {
       const got = host.decls([], [p.page]).decls;
-      p.laid = share<SettingsHostDecl[] | null>(p.before, p.lay ? p.lay(got, p.page) : got);
+      const laid = p.lay ? p.lay(got, p.page) : got;
+      p.laid = p.before ? share<SettingsHostDecl[] | null>(p.before, laid) : laid;
     } else {
       // (a page made ready while another is shown: the shown one's first row ahead, the page the renderer is told)
       const keys = p.keysOf(p.laid, p.page);

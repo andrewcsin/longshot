@@ -277,6 +277,24 @@ fields = [
   { name = "flag", type = "string", doc = "The flag's name, as `flags.get` takes it, such as `PlayerStatus.Life`, or one of your mod's content flags by its id (`\":Seen\"`)." },
 ]
 
+[[record]]
+name = "FlagsChange"
+since = "0.1"
+doc = "What `flagsChanged` carries: the flags of the listener's list that changed since the frame before."
+fields = [
+  { name = "frame", type = "int", doc = "The game frame they were seen at (`Frame.frame`)." },
+  { name = "changes", type = "list<FlagChange>", doc = "Each flag of the list that changed, once, in the list's order: what `flagChanged` carries for it (its `frame` the same)." },
+]
+
+[[record]]
+name = "FlagsFilter"
+since = "0.1"
+options = true
+doc = """Which flags `flagsChanged` tells a listener of. Its one field must be given."""
+fields = [
+  { name = "flags", type = "list<string>", doc = "The flags' names, each as `flags.get` takes it (a game name, or one of your mod's content flags by its id, `\":Seen\"`): 1 to 1,024 of them; a name given twice is told once." },
+]
+
 [[enum]]
 name = "Song"
 since = "0.1"

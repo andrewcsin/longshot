@@ -193,6 +193,15 @@ impl ScriptHost for Beside<'_> {
     fn fire_handle(&mut self, main: &MainThread, services: &mut Services, event: u16, handle: Handle, payload: &Value) {
         self.inner.fire_handle(main, services, event, handle, payload);
     }
+    fn fire_each(
+        &mut self,
+        main: &MainThread,
+        services: &mut Services,
+        event: u16,
+        payload: &mut dyn FnMut(Option<&Value>) -> Option<Value>,
+    ) {
+        self.inner.fire_each(main, services, event, payload);
+    }
     fn filter(&mut self, main: &MainThread, services: &mut Services, filter: u16, draft: Value) -> Option<Value> {
         self.inner.filter(main, services, filter, draft)
     }

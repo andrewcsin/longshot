@@ -365,6 +365,49 @@ update.on(() => {
 }
 
 #[test]
+fn a_list_of_flags_is_told_its_changes_once_a_frame() {
+    let s = a_mod(
+        "flags-list",
+        r#"import { flagChanged, flagsChanged } from "longshot/game";
+import log from "longshot/log";
+const told = (e) => e.changes.map((c) => `${c.flag} ${c.previous}->${c.value}`).join(", ");
+flagsChanged.on((e) => log.info(`list ${told(e)} ${e.changes.every((c) => c.frame === e.frame)}`),
+  { flags: ["Test.B", ":Seen", "Test.A", "Test.B"] });
+flagsChanged.on((e) => log.info(`other ${told(e)}`), { flags: ["Test.C"] });
+flagChanged.on((e) => log.info(`one ${e.flag}`), { flag: "Test.C" });
+for (const bad of [[], ["Test.A", ""], ["Nope.Flag"], [3], "Test.A", undefined]) {
+  try { flagsChanged.on(() => {}, bad === undefined ? undefined : { flags: bad }); log.info("refused none"); }
+  catch (e) { log.info(`refused ${e.name}`); }
+}"#,
+        r#"// (the content flag's game name: "M", the FNV-1a of the mod's id, "." and its id, as content.flag makes it)
+let h = 0x811c9dc5;
+for (const c of "local/t") h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0;
+const SEEN = "M" + h.toString(16).padStart(8, "0") + ".Seen";
+export default {
+  "a list's changes in one call": async (game, assert) => {
+    game.enterMap("test-field").setFlag("Test.A", 0).setFlag("Test.B", 0).setFlag("Test.C", 0).setFlag(":Seen", false);
+    await game.frames(2);
+    game.setFlag("Test.A", 5).setFlag("Test.B", 1).setFlag(":Seen", true);
+    await game.frames(1);
+    game.setFlag("Test.C", 2);
+    await game.frames(1);
+    game.setFlag("Test.A", 6);
+    await game.frames(2);
+    const said = (p) => game.logs.map((l) => l.text).filter((t) => t.startsWith(p));
+    const all = game.logs.map((l) => l.text).join("\n");
+    assert.deepEqual(said("list "), [`list Test.B 0->1, ${SEEN} 0->1, Test.A 0->5 true`, "list Test.A 5->6 true"], all);
+    assert.deepEqual(said("other "), ["other Test.C 0->2"], all);
+    assert.deepEqual(said("one "), ["one Test.C"], "flagChanged beside it, for its own flag alone");
+    assert.deepEqual(said("refused "), ["refused ArgumentError", "refused ArgumentError", "refused UnknownNameError",
+      "refused ArgumentError", "refused ArgumentError", "refused ArgumentError"], all);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "a list's changes in one call").status, Status::Passed, "{r:#?}");
+}
+
+#[test]
 fn songs_played_their_filter_and_a_flag_bound_to_how() {
     let s = a_mod(
         "songs",

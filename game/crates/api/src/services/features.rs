@@ -175,6 +175,7 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         | "game.flags.getMany"
         | "game.flags.placements"
         | "game.flagChanged"
+        | "game.flagsChanged"
         | "game.paused"
         | "game.songPlayed" => true,
         "game.state" | "game.after" | "game.saveWriting" => state_has(st::MODE),

@@ -1,20 +1,22 @@
 //! The services that read the game (services_game.c): `game.state`, `game.flags.get`/`has`/`placement`, `player.state`
 //! and the numbers mods give it (`player.provideStat`); and the
 //! game's moments (game_events.c, text_shown.c): `game.mapLoading`, `mapLoaded`, `saveWriting`, `flagChanged`,
-//! `paused`, `songPlayed` and the filter `game.textShown`, polled once a frame while a mod listens; and the content
-//! flags bound to the songs (`content.flag`'s `bind: "ocarina.sung"`), handed to the game side as they change.
+//! `paused`, `songPlayed`, `flagsChanged` and the filter `game.textShown`, polled once a frame while a mod listens; and
+//! the content flags bound to the songs (`content.flag`'s `bind: "ocarina.sung"`), handed to the game side as they change.
 //!
 //! Every read is bounded (game-core's), made on the main thread at the acquire phase, and carries the frame it was made in.
 //! With no listener every watch is off and nothing of the game is read.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use game_sites::MainThread;
 
 use crate::bindings::{
-    Age, EventId, FilterId, FlagChange, GameApi, GameFlagsApi, GameMode, GamePaused, GameState, MapLoaded, MapLoading,
-    PlayerApi, PlayerChanges, PlayerStat, PlayerState, SaveWriting, Song, SongPlayed, SongSource, TextShown, Vec3,
+    Age, EventId, FilterId, FlagChange, FlagsChange, GameApi, GameFlagsApi, GameMode, GamePaused, GameState, MapLoaded,
+    MapLoading, PlayerApi, PlayerChanges, PlayerStat, PlayerState, SaveWriting, Song, SongPlayed, SongSource,
+    TextShown, Vec3,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -27,11 +29,18 @@ use super::Services;
 /// A watched flag's name, at most this many bytes (`FLAG_NAME`).
 pub const FLAG_NAME: usize = 256;
 
+/// The names a `flagsChanged` list holds at most: as many as the game watches, all mods together.
+pub const FLAGS_LIST: usize = game_core::watch::FLAGS_MAX;
+
 /// The game's moments' state between frames.
 #[derive(Default)]
 pub(crate) struct GameEvents {
-    /// The flags watched, by name and hash, in the order the listeners named them.
-    names: Vec<(String, u32)>,
+    /// The flags watched, by name and hash, in the order the listeners named them, and whether a `flagChanged` listener
+    /// names it (one told by `flagsChanged` alone is not fired one by one).
+    names: Rc<Vec<(String, u32, bool)>>,
+    /// The watched events' subscriptions `names` was made from (`flagChanged`'s, then `flagsChanged`'s): made again
+    /// only when they change, not each frame (a list of a thousand names).
+    watch_subs: Vec<(ModId, Option<Value>)>,
     told_full: bool,
     /// The pause as the last frame saw it: `None` with no baseline (nothing listened).
     paused_seen: Option<(bool, bool)>,
@@ -89,6 +98,67 @@ fn no_flag(name: &str) -> ApiError {
     )
 }
 
+/// A flag a watched event's listener names (`on()` of `event`), checked: 1 to [`FLAG_NAME`] bytes, as given and as its
+/// game name ([`flag_name`]), and one this build has once the game's flags exist (`UnknownNameError` otherwise). Its game
+/// name and hash.
+fn watched_name<'a>(id: &ModId, given: &'a str, event: &str) -> ApiResult<(Cow<'a, str>, u32)> {
+    let long = |n: &str| {
+        ApiError::argument(format!(
+            "longshot/game {event}.on(): a flag's name is 1 to {FLAG_NAME} bytes (this one is {})",
+            n.len()
+        ))
+    };
+    if given.is_empty() || given.len() > FLAG_NAME {
+        return Err(long(given));
+    }
+    let Some(name) = flag_name(id, given) else {
+        return Err(ApiError::unknown_name("flags", given));
+    };
+    if name.is_empty() || name.len() > FLAG_NAME {
+        return Err(long(&name));
+    }
+    let h = flag_hash(&name);
+    // (the game's flags not made yet: not known, taken)
+    if let Ok(None) = flag_value(h) {
+        return Err(ApiError::unknown_name("flags", &name));
+    }
+    Ok((name, h))
+}
+
+/// A filter record with its field `name` set to `v`, its other fields as they are.
+fn with_field(filter: &Value, name: &str, v: Value) -> Value {
+    match filter {
+        Value::Record(f) => {
+            Value::Record(f.iter().map(|(k, x)| (k.clone(), if k == name { v.clone() } else { x.clone() })).collect())
+        }
+        _ => Value::Record(vec![(name.to_owned(), v)]),
+    }
+}
+
+/// The flags a watched event's filter names, by game name: `flagChanged`'s `flag`, or `flagsChanged`'s `flags` (a list
+/// as `on()` reads it, JSON as the service keeps it).
+fn filter_names(f: &Value) -> Vec<&str> {
+    if let Some(Value::String(n)) = f.field("flag") {
+        return vec![n.as_str()];
+    }
+    match f.field("flags") {
+        Some(Value::List(l)) => {
+            l.iter().filter_map(|v| if let Value::String(s) = v { Some(s.as_str()) } else { None }).collect()
+        }
+        Some(Value::Json(j)) => j
+            .as_tree()
+            .and_then(serde_json::Value::as_array)
+            .map(|a| a.iter().filter_map(serde_json::Value::as_str).collect())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+/// The distinct flags the watched events' listeners name, by hash, all mods and both events together.
+fn watched_hashes(watched: &[(ModId, Option<Value>)]) -> HashSet<u32> {
+    watched.iter().filter_map(|(_, f)| f.as_ref()).flat_map(filter_names).map(flag_hash).collect()
+}
+
 /// A number flag of that name: `Ok(Some)` its value, `Ok(None)` none, `Err` the game's flags are not made yet.
 /// The hash of the save caption's place, `game.state().savedPlace`'s flag.
 static CAPTION_PLACE: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| flag_hash("CaptionData.LocationName"));
@@ -133,54 +203,69 @@ impl Services {
         watched: &[(ModId, Option<Value>)],
     ) -> ApiResult<Option<Value>> {
         let Some(Value::String(given)) = filter.field("flag") else { return Ok(None) };
-        if given.is_empty() || given.len() > FLAG_NAME {
-            return Err(ApiError::argument(format!(
-                "longshot/game flagChanged.on(): a flag's name is 1 to {FLAG_NAME} bytes (this one is {})",
-                given.len()
-            )));
-        }
-        let Some(name) = flag_name(id, given) else {
-            return Err(ApiError::unknown_name("flags", given));
-        };
+        let (name, h) = watched_name(id, given, "flagChanged")?;
         let kept = match &name {
             Cow::Borrowed(_) => None,
-            Cow::Owned(n) => match filter {
-                Value::Record(f) => Some(Value::Record(
-                    f.iter()
-                        .map(|(k, v)| (k.clone(), if k == "flag" { Value::String(n.clone()) } else { v.clone() }))
-                        .collect(),
-                )),
-                _ => None,
-            },
+            Cow::Owned(n) => Some(with_field(filter, "flag", Value::String(n.clone()))),
         };
-        let name: &str = &name;
-        if name.is_empty() || name.len() > FLAG_NAME {
-            return Err(ApiError::argument(format!(
-                "longshot/game flagChanged.on(): a flag's name is 1 to {FLAG_NAME} bytes (this one is {})",
-                name.len()
-            )));
-        }
-        let h = flag_hash(name);
-        // (the game's flags not made yet: not known, taken)
-        if let Ok(None) = flag_value(h) {
-            return Err(ApiError::unknown_name("flags", name));
-        }
-        let mut distinct = BTreeSet::new();
-        let mut found = false;
-        for (_, f) in watched {
-            if let Some(Value::String(n)) = f.as_ref().and_then(|f| f.field("flag")) {
-                let g = flag_hash(n);
-                found |= g == h;
-                distinct.insert(g);
-            }
-        }
-        if !found && distinct.len() >= game_core::watch::FLAGS_MAX {
+        let distinct = watched_hashes(watched);
+        if !distinct.contains(&h) && distinct.len() >= game_core::watch::FLAGS_MAX {
             return Err(ApiError::limit(format!(
                 "longshot/game flagChanged.on(): {} flags are watched already, all mods together",
                 game_core::watch::FLAGS_MAX
             )));
         }
         Ok(kept)
+    }
+
+    /// `on()` of `game.flagsChanged` checked by the service, as [`Self::flag_watch_refused`] checks `flagChanged`'s:
+    /// a list of 1 to [`FLAGS_LIST`] names, each as `flagChanged`'s is, and the flags it adds within the game's watch,
+    /// all mods and both events together. `Some` always: the filter kept in place of the one given, its list by game
+    /// names, each once, in the order given, as one JSON value (a subscription's filter is read each frame: one copy
+    /// of a reference, not of a thousand names).
+    pub fn flags_watch_refused(
+        &self,
+        id: &ModId,
+        filter: &Value,
+        watched: &[(ModId, Option<Value>)],
+    ) -> ApiResult<Option<Value>> {
+        let Some(given) = filter.field("flags") else { return Ok(None) };
+        let Value::List(given) = given else {
+            return Err(ApiError::argument("longshot/game flagsChanged.on(): its flags are a list of flags' names"));
+        };
+        if given.is_empty() || given.len() > FLAGS_LIST {
+            return Err(ApiError::argument(format!(
+                "longshot/game flagsChanged.on(): a list names 1 to {FLAGS_LIST} flags (this one {})",
+                given.len()
+            )));
+        }
+        let mut names: Vec<serde_json::Value> = Vec::with_capacity(given.len());
+        let mut seen = HashSet::new();
+        let mut hashes = HashSet::new();
+        for g in given {
+            let Value::String(g) = g else {
+                return Err(ApiError::argument(
+                    "longshot/game flagsChanged.on(): its flags are a list of flags' names",
+                ));
+            };
+            let (name, h) = watched_name(id, g, "flagsChanged")?;
+            if seen.insert(name.clone().into_owned()) {
+                hashes.insert(h);
+                names.push(serde_json::Value::String(name.into_owned()));
+            }
+        }
+        let distinct = watched_hashes(watched);
+        let added = hashes.iter().filter(|h| !distinct.contains(h)).count();
+        if distinct.len() + added > game_core::watch::FLAGS_MAX {
+            return Err(ApiError::limit(format!(
+                "longshot/game flagsChanged.on(): {} flags are watched already, all mods together, and the list adds \
+                 {added}: {} at most",
+                distinct.len(),
+                game_core::watch::FLAGS_MAX
+            )));
+        }
+        let list = Json::tree(serde_json::Value::Array(names))?;
+        Ok(Some(with_field(filter, "flags", Value::Json(list))))
     }
 
     /// The game's moments of this frame (after `dev.reloading` and `stopping`): the watches set from the
@@ -209,31 +294,54 @@ impl Services {
             game_core::ocarina::binds(&binds);
             self.game_events.borrow_mut().song_binds = binds;
         }
-        let mut names: Vec<(String, u32)> = Vec::new();
-        let mut full = false;
-        for (_, f) in listens(self, EventId::GameFlagChanged) {
-            let Some(Value::String(n)) = f.as_ref().and_then(|f| f.field("flag")) else { continue };
-            if names.iter().any(|(m, _)| m == n) {
-                continue;
+        // (the flags watched: those flagChanged's listeners name, then flagsChanged's lists'; made again only when the
+        // subscriptions change, a list's filter being one reference to its names)
+        let singles = listens(self, EventId::GameFlagChanged);
+        let n_singles = singles.len();
+        let mut subs = singles;
+        subs.extend(listens(self, EventId::GameFlagsChanged));
+        let lists = subs.len() > n_singles;
+        let remade = self.game_events.borrow().watch_subs != subs;
+        if remade {
+            let mut names: Vec<(String, u32, bool)> = Vec::new();
+            let mut at: HashMap<&str, usize> = HashMap::new();
+            let mut full = false;
+            for (i, (_, f)) in subs.iter().enumerate() {
+                let one = i < n_singles;
+                for n in f.as_ref().map(filter_names).unwrap_or_default() {
+                    if let Some(&k) = at.get(n) {
+                        names[k].2 |= one;
+                        continue;
+                    }
+                    if names.len() == game_core::watch::FLAGS_MAX || n.len() > FLAG_NAME {
+                        full = true;
+                        continue;
+                    }
+                    at.insert(n, names.len());
+                    names.push((n.to_owned(), flag_hash(n), one));
+                }
             }
-            if names.len() == game_core::watch::FLAGS_MAX || n.len() > FLAG_NAME {
-                full = true;
-                continue;
-            }
-            names.push((n.clone(), flag_hash(n)));
-        }
-        {
+            let hashes: Vec<u32> = {
+                let mut seen = HashSet::new();
+                names.iter().map(|&(_, h, _)| h).filter(|h| seen.insert(*h)).collect()
+            };
+            game_core::watch::flags_set(main, &hashes);
             let mut ev = self.game_events.borrow_mut();
             if full && !ev.told_full {
                 ev.told_full = true;
                 host_sys::log::warn(&format!(
-                    "script runtime: more than {} flags named by flagChanged listeners: the first {} are watched",
+                    "script runtime: more than {} flags named by flagChanged and flagsChanged listeners: the first {} \
+                     are watched",
                     game_core::watch::FLAGS_MAX,
                     game_core::watch::FLAGS_MAX
                 ));
             }
-            ev.names.clone_from(&names);
+            ev.names = Rc::new(names);
+            ev.watch_subs = subs;
+        } else if subs.is_empty() && game_core::watch::flags_count(main) > 0 {
+            game_core::watch::flags_set(main, &[]);
         }
+        let names = Rc::clone(&self.game_events.borrow().names);
         // (the reload of the map follows the loads too, with no listener: `reload`)
         let maps = maps || super::reload::RELOAD.watching();
         if maps != game_core::watch::maps_on(main) {
@@ -241,13 +349,6 @@ impl Services {
         }
         if saves != game_core::watch::saves_on() {
             game_core::watch::saves(saves);
-        }
-        let hashes: Vec<u32> = {
-            let mut seen = BTreeSet::new();
-            names.iter().map(|(_, h)| *h).filter(|h| seen.insert(*h)).collect()
-        };
-        if !hashes.is_empty() || game_core::watch::flags_count(main) > 0 {
-            game_core::watch::flags_set(main, &hashes);
         }
         let frame = self.frame_no();
         if maps {
@@ -277,13 +378,12 @@ impl Services {
                 scripts.fire(main, self, EventId::GameSaveWriting as u16, &SaveWriting { frame }.to_value(), None);
             }
         }
-        if !hashes.is_empty() {
-            for c in game_core::watch::flags_poll(main) {
-                // (a payload names the flag as its listener did: two names of one hash are each told)
-                for (name, _) in names.iter().filter(|(_, h)| *h == c.hash) {
-                    let p = FlagChange { frame, flag: name.clone(), value: c.value, previous: c.previous };
-                    scripts.fire(main, self, EventId::GameFlagChanged as u16, &p.to_value(), None);
-                }
+        let changes = if names.is_empty() { Vec::new() } else { game_core::watch::flags_poll(main) };
+        for c in changes.iter().filter(|_| n_singles > 0) {
+            // (a payload names the flag as its listener did: two names of one hash are each told)
+            for (name, _, _) in names.iter().filter(|&&(_, h, one)| one && h == c.hash) {
+                let p = FlagChange { frame, flag: name.clone(), value: c.value, previous: c.previous };
+                scripts.fire(main, self, EventId::GameFlagChanged as u16, &p.to_value(), None);
             }
         }
         if pauses {
@@ -309,6 +409,21 @@ impl Services {
                 let p = SongPlayed { frame, song, source };
                 scripts.fire(main, self, EventId::GameSongPlayed as u16, &p.to_value(), None);
             }
+        }
+        if lists && !changes.is_empty() {
+            // (each listener its own payload: the changes of its list, in its order, by the names it kept)
+            let by_hash: HashMap<u32, (i64, i64)> = changes.iter().map(|c| (c.hash, (c.value, c.previous))).collect();
+            let mut each = |f: Option<&Value>| -> Option<Value> {
+                let changes: Vec<FlagChange> = filter_names(f?)
+                    .into_iter()
+                    .filter_map(|n| {
+                        let &(value, previous) = by_hash.get(&flag_hash(n))?;
+                        Some(FlagChange { frame, flag: n.to_owned(), value, previous })
+                    })
+                    .collect();
+                (!changes.is_empty()).then(|| FlagsChange { frame, changes }.to_value())
+            };
+            scripts.fire_each(main, self, EventId::GameFlagsChanged as u16, &mut each);
         }
     }
 

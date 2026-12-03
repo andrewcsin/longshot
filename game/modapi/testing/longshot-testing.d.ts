@@ -973,6 +973,9 @@ declare module "longshot/testing" {
      *  map change no load was seen for (mapLoading and mapLoaded together). */
     enterMap(map: string, options?: { age?: Age; timeOfDay?: number }): this;
     toTitle(): this;
+    /** A flag of the game's set (made when new, of `kind` or of the value's type): `flagChanged` tells it at the next
+     *  frame to a listener that named it, and `flagsChanged` to a listener whose list names it, the flags set in one
+     *  frame in one call. */
     setFlag(name: string | number, value: number, options?: { kind?: FlagKind }): this;
     /** A flag's value now (after the mod's writes), or undefined when the fake game has no such flag. */
     flag(name: string | number): number | undefined;

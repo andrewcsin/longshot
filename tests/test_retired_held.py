@@ -29,6 +29,7 @@ import tempfile
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from compiler_command import compiler_command, parse_compiler   # noqa: E402
+from area_settings import SETTINGS_CXX   # noqa: E402
 from srccut import block, between   # noqa: E402
 import srccut   # noqa: E402
 
@@ -216,7 +217,7 @@ static retired_give_back::Mode g_mode;
 static uint64_t g_used, g_budget;
 static bool g_heap_ok;
 static int64_t g_now;
-static int env_int(const char*, int d) { return d; }
+static void update_bind_stamp_fast() {}   // (the read spans' stamp: tests/test_ubo_ssbo_fast.py)
 static int64_t import_now_ms() { return g_now; }
 static bool system_heap_usage(uint64_t* used, uint64_t* budget) { *used = g_used, *budget = g_budget; return g_heap_ok; }
 static retired_give_back::Mode retired_mode() { return g_mode; }
@@ -428,7 +429,7 @@ def main():
                .replace("@SIDE@", SIDE))
     with tempfile.TemporaryDirectory(prefix="retired-held-") as tmp:
         src = Path(tmp) / "retired_held.cpp"
-        src.write_text(fixture, encoding="utf-8")
+        src.write_text(SETTINGS_CXX + fixture, encoding="utf-8")
         exe = Path(tmp) / "retired-held.exe"
         subprocess.run([*cxx, "-std=c++20", "-O1", "-Wall", "-I", str(ROOT), str(src), "-o", str(exe)], check=True)
         part("random run", lambda: subprocess.run([str(exe)], check=True))

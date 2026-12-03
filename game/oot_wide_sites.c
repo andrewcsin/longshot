@@ -47,6 +47,7 @@ extern volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;
 extern volatile uint32_t hos_wide_keep_mask;
 extern volatile float hos_ui_qx, hos_ui_qy;   /* (game/hos_wide_ui.c) */
 extern volatile uint32_t hos_wide_ui_force;
+uint32_t hos_hud_prompt_dirty(Ctx *c);
 void hos_wide_ui_parent(uint64_t parent);
 void hos_wide_ui_placed(Ctx *c, uint64_t pane);
 void hos_wide_ui_size(Ctx *c, uint64_t pane);
@@ -302,8 +303,9 @@ int hos_site_wide_save_picture(Ctx *A64_NOESC c) {
    for a pane with no dirty bits, so a pane that never changes would never remake its transform. While forced its bit 6
    is set where the pass reads the bits, so it reaches f_8154caa0 */
 int hos_site_ui_calc_dirty(Ctx *A64_NOESC c) {
-    if (hos_wide_ui_force) {
-        c->x[8] |= 0x40;
+    const uint32_t bits = hos_hud_prompt_dirty(c) | (hos_wide_ui_force ? 0x40u : 0);
+    if (bits) {
+        c->x[8] |= bits;
         recomp_store32(c, c->x[0], (uint32_t)c->x[8]);
     }
     return 0;

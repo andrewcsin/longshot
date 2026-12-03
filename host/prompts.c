@@ -262,11 +262,11 @@ static unsigned cmap4_glyph(const uint8_t *st, size_t n, unsigned code) {
 }
 
 /* a code point's own segment (one code, by idDelta alone) pointed at glyph gid; 0 when it has none */
-static int cmap4_point(uint8_t *st, unsigned segs, unsigned code, unsigned gid) {
+static int cmap4_point(uint8_t *st, unsigned segs, unsigned code, unsigned gid, int apply) {
     uint8_t *ends = st + 14, *starts = ends + 2 * segs + 2, *deltas = starts + 2 * segs, *ranges = deltas + 2 * segs;
     for (unsigned i = 0; i < segs; i++)
         if (rd16(starts + 2 * i) == code && rd16(ends + 2 * i) == code && !rd16(ranges + 2 * i)) {
-            wr16(deltas + 2 * i, (gid - code) & 0xFFFF);
+            if (apply) wr16(deltas + 2 * i, (gid - code) & 0xFFFF);
             return 1;
         }
     return 0;
@@ -284,24 +284,24 @@ static int cmap4_bind(uint8_t *st, size_t n, int face) {
     for (int b = 0; b < HOS_SW_N; b++) {
         const int k = keys ? first_key(b) : 0;
         const unsigned kid = k ? cmap4_glyph(st, n, KEY_BASE + (unsigned)k) : 0;
-        if (kid && cmap4_point(st, segs, switch_code[b], kid)) {
+        if (kid && cmap4_point(st, segs, switch_code[b], kid, 1)) {
             done++;
             continue;
         }
         const int pad = hos_binding(HOS_BIND_PAD, b, 0), bound = pad >= 0 && pad < HOS_PAD_ART_N;   /* (a paddle: the default's icon) */
         const unsigned gid = cmap4_glyph(st, n, base + (unsigned)(bound ? pad : switch_pad[b]));
-        if (gid && cmap4_point(st, segs, switch_code[b], gid)) done += bound && !keys;
+        if (gid && cmap4_point(st, segs, switch_code[b], gid, 1)) done += bound && !keys;
     }
     for (int k = 0; k < 3; k++) {
         const unsigned gid = cmap4_glyph(st, n, base + STATIC_AT + (unsigned)k);
-        if (gid) cmap4_point(st, segs, static_code[k], gid);
+        if (gid) cmap4_point(st, segs, static_code[k], gid, 1);
     }
     int move[4];
     for (int m = 0; m < 4; m++) move[m] = keys ? first_key(HOS_KEY_MOVE_UP + m) : 0;
     for (int i = 0; i < 15; i++) {   /* (a font built without the keyboard face has none of these: nothing changes) */
         unsigned gid = keys ? cmap4_glyph(st, n, stick_shows(i, move)) : 0;
         if (!gid) gid = cmap4_glyph(st, n, STICK_GAME + (unsigned)i);
-        if (gid) cmap4_point(st, segs, stick_code[i], gid);
+        if (gid) cmap4_point(st, segs, stick_code[i], gid, 1);
     }
     return done;
 }
@@ -1069,11 +1069,13 @@ static uint8_t *font_bound(const char *dir, int face, long *n, uint32_t *key, in
    out, 0x100000 drawn, as the word after it allows). Until a change, the texts as the game has them: the font served for
    this start's face and controls */
 #define BIND_BASE 0xF000
-static volatile LONG font_changes;
+/* Published under slot_lock with the font whose codes these bindings describe. */
+static volatile LONG text_font_ready;
+static int text_face, text_bind[BINDS];
 
 /* each format 4 subtable of the decrypted font (otf, n bytes): code's own segment pointed at the glyph of code to; 0 when it has
    no glyph there (or code no segment of its own) */
-static int font_point(uint8_t *otf, size_t n, unsigned code, unsigned to) {
+static int font_point(uint8_t *otf, size_t n, unsigned code, unsigned to, int apply) {
     if (n < 12) return 0;
     const unsigned tables = rd16(otf + 4);
     int done = 0;
@@ -1088,7 +1090,7 @@ static int font_point(uint8_t *otf, size_t n, unsigned code, unsigned to) {
             if (so > len || len - so < 14 || rd16(cmap + so) != 4) continue;
             const unsigned sl = rd16(cmap + so + 2), sn = sl <= len - so ? sl : len - so, segs = rd16(cmap + so + 6) / 2;
             const unsigned gid = 14 + 8 * (size_t)segs + 2 <= sn ? cmap4_glyph(cmap + so, sn, to) : 0;
-            if (gid) done |= cmap4_point(cmap + so, segs, code, gid);   /* (platforms 0 and 3 share one: the same written twice) */
+            if (gid) done |= cmap4_point(cmap + so, segs, code, gid, apply);   /* (platforms 0 and 3 share one: the same written twice) */
         }
         return done;
     }
@@ -1101,36 +1103,36 @@ static int font_point(uint8_t *otf, size_t n, unsigned code, unsigned to) {
    button HOS_SW_N + its place in stick_code) */
 static SRWLOCK slot_lock = SRWLOCK_INIT;
 static uint8_t slot_button[SLOTS], slot_key[SLOTS];
-static volatile int nslots;
+static int nslots;
 
 static void slots_point(uint8_t *otf, size_t n) {   /* (slot_lock held) */
-    for (int s = 0; s < nslots; s++) font_point(otf, n, SLOT_BASE + (unsigned)s, KEY_BASE + slot_key[s]);
+    for (int s = 0; s < nslots; s++) font_point(otf, n, SLOT_BASE + (unsigned)s, KEY_BASE + slot_key[s], 1);
 }
 
 /* the code of Switch button b (or stick icon b - HOS_SW_N) on key k in a text; -1 when the key has no icon, the font is not
    found, or all are given out */
-static int key_slot(int b, int k) {
-    AcquireSRWLockExclusive(&slot_lock);
+/* With slot_lock held. A lookup may predict a new slot without writing the font. */
+static int key_slot(int b, int k, int apply) {
     int s = 0;
     while (s < nslots && !(slot_button[s] == b && slot_key[s] == k)) s++;
     if (s == nslots) {
         uint8_t *q = s < SLOTS && font.at ? (uint8_t *)hos_guest_range(font.at, font.n - 8) : NULL;
-        if (q && font_point(q, font.n - 8, SLOT_BASE + (unsigned)s, KEY_BASE + (unsigned)k)) {
+        if (q && font_point(q, font.n - 8, SLOT_BASE + (unsigned)s, KEY_BASE + (unsigned)k, apply)) {
+            if (!apply) return SLOT_BASE + s;
             slot_button[s] = (uint8_t)b, slot_key[s] = (uint8_t)k;
             nslots = s + 1;
         } else {
             static int full_said;   /* (said once: every text after asks again) */
-            if (s == SLOTS && !full_said++)
+            if (apply && s == SLOTS && !full_said++)
                 hos_log("prompts: the %d codes for buttons on keys are all given out: a key bound from now on shows the Switch's "
                         "icon in texts until the next start", SLOTS);
             s = -1;
         }
     }
-    ReleaseSRWLockExclusive(&slot_lock);
     return s < 0 ? -1 : SLOT_BASE + s;
 }
 
-static int text_code(unsigned c, int face, const int *bind) {   /* the code that shows c's button now, else -1 */
+static int text_code(unsigned c, int face, const int *bind, int apply) {   /* the code that shows c's button now, else -1 */
     int b = -1, k = -1, stick = -1;
     for (int i = 0; i < 15 && keyboard_built && stick < 0; i++)
         if (c == stick_code[i] || c == STICK_KEYS + (unsigned)i || c == STICK_GAME + (unsigned)i) stick = i;
@@ -1142,7 +1144,7 @@ static int text_code(unsigned c, int face, const int *bind) {   /* the code that
         const unsigned shows = face == HOS_PROMPT_KEYBOARD ? stick_shows(stick, bind + BUTTON_BINDS) : STICK_GAME + (unsigned)stick;
         if (shows < KEY_BASE || shows >= KEY_BASE + 256) return (int)shows;
         /* (a key's icon: the code the game drew for this stick before may show another key, so one of its own) */
-        const int s = key_slot(HOS_SW_N + stick, (int)(shows - KEY_BASE));
+        const int s = key_slot(HOS_SW_N + stick, (int)(shows - KEY_BASE), apply);
         return s >= 0 ? s : STICK_GAME + stick;
     }
     for (int i = 0; i < 3 && k < 0; i++)
@@ -1154,37 +1156,52 @@ static int text_code(unsigned c, int face, const int *bind) {   /* the code that
     if (k >= 0) return PAD_BASE + FACE_CODES * face + STATIC_AT + k;
     if (b < 0) return -1;
     if (face == HOS_PROMPT_KEYBOARD && bind[HOS_SW_N + b]) {   /* (its key's code; none: the Switch's icon, as unbound) */
-        const int s = key_slot(b, bind[HOS_SW_N + b]);
+        const int s = key_slot(b, bind[HOS_SW_N + b], apply);
         if (s >= 0) return s;
     }
     const int pad = bind[b] >= 0 && bind[b] < HOS_PAD_ART_N ? bind[b] : switch_pad[b];   /* (a paddle: the default's icon) */
     return BIND_BASE + (face * HOS_SW_N + b) * HOS_PAD_ART_N + pad;
 }
 
-/* the box's codes for the buttons as they are now; 1 when it changed them */
-static int text_rewrite(uint64_t box) {
-    if (!font_changes) return 0;
-    const int face = live_face_now;
-    if (face < 0 || face >= HOS_PROMPT_N) return 0;
-    int bind[BINDS];
-    memcpy(bind, live_bind_now, sizeof bind);
-    const uint64_t *text = (const uint64_t *)hos_guest_range(box + 0xf0, 8);
-    const uint32_t *len = (const uint32_t *)hos_guest_range(box + 0x124, 4);
-    if (!text || !len || !*text || *len < 3 || *len > 65536) return 0;
-    uint8_t *s = (uint8_t *)hos_guest_range(*text, *len);
-    if (!s) return 0;
+/* slot_lock also keeps slot prediction and the published bindings consistent. */
+static int text_codes(uint8_t *s, uint32_t len, int apply) {
     int changed = 0;
-    for (uint32_t i = 0; i + 2 < *len; i++) {   /* (UTF-8: the codes here are 3 bytes, 1110xxxx 10xxxxxx 10xxxxxx) */
+    for (uint32_t i = 0; i + 2 < len; i++) {   /* (UTF-8: the codes here are 3 bytes, 1110xxxx 10xxxxxx 10xxxxxx) */
         if ((s[i] != 0xEE && s[i] != 0xEF) || (s[i + 1] & 0xC0) != 0x80 || (s[i + 2] & 0xC0) != 0x80) continue;
         const unsigned code = (unsigned)(s[i] & 0x0F) << 12 | (unsigned)(s[i + 1] & 0x3F) << 6 | (s[i + 2] & 0x3F);
-        const int c = text_code(code, face, bind);
+        const int c = text_code(code, text_face, text_bind, apply);
         if (c >= 0 && (unsigned)c != code) {
-            s[i] = (uint8_t)(0xE0 | c >> 12), s[i + 1] = (uint8_t)(0x80 | (c >> 6 & 0x3F)), s[i + 2] = (uint8_t)(0x80 | (c & 0x3F));
             changed = 1;
+            if (!apply) break;
+            s[i] = (uint8_t)(0xE0 | c >> 12), s[i + 1] = (uint8_t)(0x80 | (c >> 6 & 0x3F)), s[i + 2] = (uint8_t)(0x80 | (c & 0x3F));
         }
         i += 2;
     }
     return changed;
+}
+
+/* The owning callback supplies the current box. Most boxes need only a shared lookup.
+   A rewrite recomputes against the published font after taking the exclusive lock. */
+static int text_update(uint64_t box, int apply) {
+    if (!__atomic_load_n(&text_font_ready, __ATOMIC_ACQUIRE)) return 0;
+    const uint64_t *text = (const uint64_t *)hos_guest_range(box + 0xf0, 8);
+    const uint32_t *length = (const uint32_t *)hos_guest_range(box + 0x124, 4);
+    if (!text || !length || !*text || *length < 3 || *length > 65536) return 0;
+    const uint32_t len = *length;
+    uint8_t *bytes = (uint8_t *)hos_guest_range(*text, len);
+    if (!bytes) return 0;
+    AcquireSRWLockShared(&slot_lock);
+    const int stale = text_codes(bytes, len, 0);
+    ReleaseSRWLockShared(&slot_lock);
+    if (!stale || !apply) return stale;
+    AcquireSRWLockExclusive(&slot_lock);
+    const int written = text_codes(bytes, len, 1);
+    ReleaseSRWLockExclusive(&slot_lock);
+    return written;
+}
+
+int hos_prompts_text_needs_refresh(uint64_t box) {
+    return text_update(box, 0);
 }
 
 /* the box's status bits set (as the word after them allows) */
@@ -1196,13 +1213,13 @@ static void mark_box(uint64_t box, uint32_t bits) {
 
 /* The site text.boxLayout, as the game lays a text box out (f_8152aec0, before it looks at the box's status: laid out now) */
 void hos_prompts_text_layout(uint64_t box) {
-    if (text_rewrite(box)) mark_box(box, 0x20000);
+    if (text_update(box, 1)) mark_box(box, 0x20000);
 }
 
 /* The site text.boxDraw, as the game draws a text box (f_8152b670, each time it shows it): a box rewritten is laid out again at
    the next update (its status) */
 void hos_prompts_text_draw(uint64_t box) {
-    if (text_rewrite(box)) mark_box(box, 0x20000 | 0x100000);
+    if (text_update(box, 1)) mark_box(box, 0x20000 | 0x100000);
 }
 
 /* The site font.glyphRender, as FreeType draws a glyph (ft_smooth_render, f_81680c60; slot: its FT_GlyphSlot): the font the glyph
@@ -1239,7 +1256,7 @@ void hos_prompts_glyph(uint64_t slot) {
     hos_log("prompts: the font at %#llx: the icons in texts follow at once", (unsigned long long)font.at);
 }
 
-static int live_font(const char *dir, int face) {
+static int live_font(const char *dir, int face, const int *bind) {
     long n;
     uint32_t key;
     int bound;
@@ -1250,8 +1267,10 @@ static int live_font(const char *dir, int face) {
         AcquireSRWLockExclusive(&slot_lock);   /* (the keys' codes given out stay on their keys) */
         slots_point(b + 8, (size_t)n - 8);
         memcpy(q, b + 8, (size_t)n - 8);
+        text_face = face;
+        memcpy(text_bind, bind, sizeof text_bind);
+        __atomic_store_n(&text_font_ready, 1, __ATOMIC_RELEASE);
         ReleaseSRWLockExclusive(&slot_lock);
-        InterlockedIncrement(&font_changes);
         hos_log("prompts: now the %s icons in texts, %d buttons on these controls", faces[face], bound);
     } else if (q) {
         hos_log("prompts: the font is no longer where FreeType read it: the icons in texts at the next start");
@@ -1309,7 +1328,7 @@ void hos_prompts_live(void) {
                 if (ready < 0) ready = setup(dir, sizeof dir, &start);
                 if (ready && p == PART_TEXTURES) live_textures(dir, face, bind);
                 if (ready && p == PART_LAYOUTS) live_layouts(dir, face, bind);
-                if (ready && p == PART_FONT) live_font(dir, face);
+                if (ready && p == PART_FONT) live_font(dir, face, bind);
                 part_face[p] = face;   /* (also when it failed: not tried again until the next change) */
                 memcpy(part_bind[p], bind, sizeof part_bind[p]);
             }

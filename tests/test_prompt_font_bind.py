@@ -344,7 +344,8 @@ def check_text_code(cc, src, nfaces):
         # the font has no icon for gets none)
         "static unsigned char slot_button[SLOTS], slot_key[SLOTS];",
         "static int nslots;",
-        "static int key_slot(int b, int k) {",
+        "static int key_slot(int b, int k, int apply) {",
+        "    (void)apply;",
         "    int s = 0;",
         "    if (%s) return -1;" % " && ".join("k != %d" % k for k in KEY_ICONS),
         "    while (s < nslots && !(slot_button[s] == b && slot_key[s] == k)) s++;",
@@ -367,7 +368,7 @@ def check_text_code(cc, src, nfaces):
         "    for (int i = 1; i < argc; i++) {",
         "        if (!strcmp(argv[i], \"face\")) face = atoi(argv[++i]);",
         "        else if (!strcmp(argv[i], \"move\")) for (int m = 0; m < 4; m++) bind[2 * HOS_SW_N + m] = atoi(argv[++i]);",
-        "        else printf(\"%d\\n\", text_code((unsigned)strtoul(argv[i], NULL, 0), face, bind));",
+        "        else printf(\"%d\\n\", text_code((unsigned)strtoul(argv[i], NULL, 0), face, bind, 1));",
         "    }",
         "    return 0;",
         "}", ""])

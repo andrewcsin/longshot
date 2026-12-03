@@ -45,7 +45,7 @@ enum {
     LIST_OWNER = 0x10, LIST_PANE = 0x28, OWNER_LAYOUT = 0x60,   /* (a list's engine: its owner, its pane's index; the owner's layout) */
     PANE_LAYOUT = 0x18, PANE_XX = 0x28, PANE_YY = 0x38, PANE_X = 0x4c, PANE_Y = 0x50, PANE_W = 0x58, PANE_H = 0x5c,
     PANE_FLAGS = 0xa8,
-    PANE_TYPE_NULL = 0, PANE_TYPE_SCISSOR = 4, PANE_TYPE_CAPTURE = 5, PANE_TYPE_PART = 6, PANE_TYPE_HOST = 7,   /* (7: holds other layouts, a list) */
+    PANE_TYPE_NULL = 0, PANE_TYPE_TEXT = 2, PANE_TYPE_SCISSOR = 4, PANE_TYPE_CAPTURE = 5, PANE_TYPE_PART = 6, PANE_TYPE_HOST = 7,   /* (7: holds other layouts, a list) */
     PANE_DIRTY_RECT = 4,
 };
 static const float CANVAS_HALF = 1920.0f;   /* (every layout's canvas is 3840 x 2160) */
@@ -73,6 +73,7 @@ typedef struct { float scale, x, y; } HudTransform;
 static const HudTransform identity = {1.0f, 0.0f, 0.0f};
 enum { MAP_UNSCOPED, MAP_MINIMAP, MAP_PAGE };
 static _Thread_local uint8_t map_scope;
+static _Thread_local int player_status_scope;
 static _Thread_local HudTransform minimap_transform;
 static HudTransform group_plan[HUD_GROUPS];
 static atomic_flag group_plan_lock = ATOMIC_FLAG_INIT;
@@ -322,6 +323,35 @@ static int guest_is(uint64_t g, const char *s) {
         if (!ch) return 1;
     }
     return 0;
+}
+
+/* ui.calcDirty runs inside the owning calculation. Follow the current attachment in both
+   directions, then let the native text layout pass handle the rewrite and glyph rebuild. */
+uint32_t hos_hud_prompt_dirty(Ctx *c) {
+    const uint32_t dirty = 0x120000u;
+    if (!player_status_scope || (c->x[8] & dirty) == dirty) return 0;
+    const uint64_t pane = c->x[0];
+    if (!pane || ((recomp_load32(c, pane + PANE_FLAGS) >> 22) & 15) != PANE_TYPE_TEXT) return 0;
+    if ((recomp_load32(c, pane + 4) & dirty) != dirty) return 0;
+    const uint64_t layout = recomp_load64(c, pane + PANE_LAYOUT);
+    if (!layout) return 0;
+    const uint64_t res = recomp_load64(c, layout + LAYOUT_RES);
+    if (!res) return 0;
+    const uint64_t layout_name = recomp_load64(c, res + RES_NAME);
+    const char *assignment;
+    if (guest_is(layout_name, "PaItemBtn_00")) assignment = "T_Assign_00";
+    else if (guest_is(layout_name, "PlayerStatus_00")) assignment = "T_ShortCut_00";
+    else return 0;
+    const uint64_t base = recomp_load64(c, layout + LAYOUT_PANES);
+    const uint64_t delta = pane - base;
+    const uint32_t count = (uint32_t)recomp_load32(c, layout + LAYOUT_COUNT) & 0xffff;
+    if (!base || pane < base || delta % PANE_SIZE || delta / PANE_SIZE >= count) return 0;
+    const uint64_t names = recomp_load64(c, res + RES_PANE_NAMES);
+    if (!names || !guest_is(recomp_load64(c, names + 8 * (delta / PANE_SIZE)), assignment)) return 0;
+    const uint64_t link = recomp_load64(c, pane + 8);
+    const uint64_t box = link ? recomp_load64(c, link + 8) : 0;
+    if (!box || recomp_load64(c, box + 8) != pane) return 0;
+    return hos_prompts_text_needs_refresh(box) ? dirty : 0;
 }
 
 static int guest_in(uint64_t g, const char *const *list, int n) {
@@ -1487,14 +1517,18 @@ void hos_gameplay_hud_screen(Ctx *c, A64Fn update) {
     const int hidden = __atomic_load_n(&hos_gameplay_hud_hidden, __ATOMIC_RELAXED) != 0;
     const int packed = __atomic_load_n(&hud_minimap_placement, __ATOMIC_RELAXED);
     const uint64_t screen = c->x[0];
+    const uint64_t vtable = screen ? recomp_load64(c, screen) : 0;
+    const int previous_player_status = player_status_scope;
+    player_status_scope = vtable == 0x84c0b710ULL;
     if (!screen) {
         update(c);
+        player_status_scope = previous_player_status;
         return;
     }
-    const uint64_t vtable = recomp_load64(c, screen);
     if (vtable != 0x84c08300ULL) {
         if (hidden && gameplay_hud_screen(vtable)) draw_hidden_hud(c, update, screen);
         else update(c);
+        player_status_scope = previous_player_status;
         return;
     }
     const int mini = recomp_load8(c, screen + 0x2350) == 1;
@@ -1516,6 +1550,7 @@ void hos_gameplay_hud_screen(Ctx *c, A64Fn update) {
     else update(c);
     minimap_transform = previous;
     map_scope = previous_scope;
+    player_status_scope = previous_player_status;
 }
 
 /* The drawn size of a pane, its width in the low lane of v0 and its height in v1's (f_8154ac30: ldp s0, s1) */

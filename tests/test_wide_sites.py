@@ -104,6 +104,7 @@ volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;
 volatile uint32_t hos_wide_keep_mask;
 volatile float hos_ui_qx, hos_ui_qy;
 volatile uint32_t hos_wide_ui_force;
+uint32_t hos_hud_prompt_dirty(Ctx *c) { (void)c; return 0; }
 /* (the host functions the sites call: each logged with its arguments and leaving a mark in the context, so a call missed,
    doubled, moved or with another argument shows) */
 static uint64_t calls[64];

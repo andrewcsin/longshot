@@ -70,6 +70,7 @@ static int game_call(Ctx *c, uint64_t fn, uint64_t sp, int nargs, const uint64_t
     return game_call_more(c, fn, sp, nargs, args, ret, NULL);
 }
 static void hos_log(const char *f, ...) { (void)f; }
+static int hos_prompts_text_needs_refresh(uint64_t box) { (void)box; return 0; }
 #define HOS_LOG_TRACE 0
 static void hos_log_at(int level, const char *f, ...) { (void)level; (void)f; }
 static int64_t hos_now_ns(void) { return 0; }

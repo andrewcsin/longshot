@@ -34,7 +34,7 @@ struct Push {
     float model[4];
     float jitter[2];
     int32_t size[2];
-    float amount, far;
+    float amount, sky;
     int32_t deep;
 };
 static_assert(sizeof(Push) == 44);
@@ -195,7 +195,7 @@ VkImageView scene_depth(VkCommandBuffer cmd, const Texture* in, Push& pc) {
     if (!view) return VK_NULL_HANDLE;
     // (where nothing was drawn the depth holds its far end: one of its two ends is the farthest, or past every distance)
     const double ends[2] = {world_depth::view_distance(m, 0.0), world_depth::view_distance(m, 1.0)};
-    pc.far = (float)std::min(1e9, std::max(ends[0], ends[1]));
+    pc.sky = (float)std::min(1e9, std::max(ends[0], ends[1]));
     pc.model[0] = (float)m.a, pc.model[1] = (float)m.b;
     pc.model[2] = (float)std::min(sc.width, sc.depth->width), pc.model[3] = (float)std::min(sc.height, sc.depth->height);
     // (the jitter in clip space, +y up; the picture's y goes down)
@@ -268,7 +268,7 @@ bool sharpen_run(VkCommandBuffer cmd, Texture* picture, const Texture* in) {
     if (s.told_how != how) {
         s.told_how = how;
         char by[64] = "no scene depth";
-        if (depth) snprintf(by, sizeof by, "by the scene's depth (sky at %.0f m)", pc.far);
+        if (depth) snprintf(by, sizeof by, "by the scene's depth (sky at %.0f m)", pc.sky);
         logf("vk: sharpness: %d%% on the 3D scene before the HUD, %ux%u, %s, %s", row, w, h, rgba ? "RGBA16F" : "B10G11R11", by);
     }
     return true;

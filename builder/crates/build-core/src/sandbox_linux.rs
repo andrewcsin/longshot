@@ -2479,7 +2479,7 @@ mod tests {
         std::fs::write(home.join(".config/mako-render/conf.toml"), "[global]\n").unwrap();
         std::fs::write(
             layers.join("VkLayer_MAKO_render.json"),
-            r#"{"layer":{"name":"VK_LAYER_MAKO_render","library_path":"/usr/lib/libmako-render.so","enable_environment":{"ENABLE_MAKO":"1"}}}"#,
+            r#"{"layer":{"name":"VK_LAYER_MAKO_render","library_path":"/usr/lib/libmako-render.so","enable_environment":{"ENABLE_MAKO":"1"},"disable_environment":{"DISABLE_MAKO":"1"}}}"#,
         )
         .unwrap();
         std::fs::write(game.join("image.bin"), "x").unwrap();
@@ -2515,7 +2515,7 @@ mod tests {
         assert!(home.join(".cache/mako_pipeline_cache.bin").is_file(), "the individual cache is created");
         assert!(i.addon_write_files.contains(&home.join(".cache/mako_pipeline_cache.bin")));
         // MangoHud's output folder must not reach a protected directory through a link.
-        std::fs::write(layers.join("mango.json"), r#"{"layer":{"name":"VK_LAYER_MANGOHUD_overlay"}}"#).unwrap();
+        std::fs::write(layers.join("mango.json"), r#"{"layer":{"name":"VK_LAYER_MANGOHUD_overlay","disable_environment":{"DISABLE_MANGOHUD":"1"}}}"#).unwrap();
         let config = home.join("mango.conf");
         env.insert("MANGOHUD_CONFIGFILE".into(), config.clone().into());
         for target in [&home, &game] {

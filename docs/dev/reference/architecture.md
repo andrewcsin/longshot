@@ -235,6 +235,23 @@ retranslate evicted ones as needed. Normal launches don't perform the compaction
 - The interface between the host and the renderer is `MkwVkHost` / `MkwVkRenderer` in
   [`gpu/vk/vk_api.h`](../../../gpu/vk/vk_api.h). Any change to it bumps `MKWVK_API_VERSION`, and both binaries are rebuilt
   together: the renderer takes a host of its own version only, so its code never checks a host's version.
+- **The renderer reaches the executable only through that table.** It looks up no host symbol by name and links none
+  (the game's memory file, the game's path and the builder's brokers are members too): `dev.py vk` fails when
+  `longshot_vk.so` has an undefined symbol only the executable gives. The NVN texture layout is compiled into both
+  (`host/nvn_layout.c`, `gpu/vk/nvn_layout.cpp`). Every member is a row of
+  [`gpu/vk/rp_calls.def`](../../../gpu/vk/rp_calls.def), with its blocking and its thread, which
+  `tests/test_rp_calls.py` holds to `vk_api.h`: the list a renderer in a process of its own will be called through.
+  The window's code still finds a few `hos_posix_*` functions by name until the window moves with it.
+- **The op stream is the game's, so the renderer checks it** ([`gpu/vk/stream_check.h`](../../../gpu/vk/stream_check.h)):
+  a submitted recording is replayed only when its copy's length and every op's size check out (`vk: a submitted
+  recording refused` in the log otherwise); indexed binds stay inside their arrays; a record's program must lie in the
+  guest window and its textures in the render arena; registrations are copied only from those two. In-process this
+  guards against a broken recording; with the renderer in its own process the renderer must first copy what it checks.
+- **The render arena** (`gpu/render/render_arena.h`, `host/render_arena.c`): 64 GB reserved at a fixed address 4 GB past
+  the guest window's end (the gap faults), holding what the host hands the renderer by pointer: the recording copies and
+  command buffer segments (power-of-two classes, 64 MB of each kept warm), the texture copies, the registrations made
+  before the renderer started, and the virtual pools' table, which the renderer reads without the host's lock (a
+  generation, then sorted entries, checked; a reader retries while a writer changes it).
 - The overlays over the window's image (the mods' UI, the Insert menu's frame and page, the FPS counter) are drawn by the renderer's own painter (`gpu/vk/vk_paint.h`): a pipeline (`shaders/paint.vert`,
   `paint.frag`; another with `paint_gradient.frag` once a radial gradient is drawn) a target format, anti-aliased convex
   shapes and stb_truetype glyphs on its lists, its textures copied in on the present's own command buffer as only the

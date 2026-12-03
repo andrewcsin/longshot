@@ -292,6 +292,9 @@ pub fn reset() {
 mod tests {
     use super::*;
 
+    /// The skip is one for the process and the tests run side by side: held by each test that asks for or resets it.
+    static SKIP_TESTS: Mutex<()> = Mutex::new(());
+
     fn saves(name: &str, slots: &[(&str, bool)]) -> PathBuf {
         let root = std::env::temp_dir().join(format!("longshot-title-skip-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -328,6 +331,7 @@ mod tests {
 
     #[test]
     fn another_build_or_no_save_is_refused_and_a_later_ask_keeps_the_first() {
+        let _skip = SKIP_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
         let root = saves("none", &[]);
         assert!(choose(&root, None).is_err());
         let _ = std::fs::remove_dir_all(&root);
@@ -351,6 +355,7 @@ mod tests {
     /// for every run, and a player with the row off sees the title screen.
     #[test]
     fn a_launcher_slot_with_the_toggle_off_arms_no_skip() {
+        let _skip = SKIP_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
         reset();
         host_sys::fake::reset();
         host_sys::fake::set_build("test", game_core::layout::title::BUILD);

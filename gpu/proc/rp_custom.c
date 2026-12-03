@@ -91,7 +91,9 @@ int rpg_nvn_wait(uint64_t fence, uint64_t timeout_ns) {
 }
 
 /* ---- function pointers: a ticket crosses, the function stays here ---- */
-typedef struct { void (*done)(void *ctx, int64_t present, int ok); void *ctx; uint64_t ticket; } shot_ticket;
+/* (a shot's picture is written by the renderer in a folder of its own and comes back with done, which writes it at the
+   path asked here: the game's sandbox decides where a picture may go, as in one process; the plan's C6) */
+typedef struct { void (*done)(void *ctx, int64_t present, int ok); void *ctx; uint64_t ticket; char *path; } shot_ticket;
 #define SHOT_TICKETS 64
 static shot_ticket tickets[SHOT_TICKETS];
 static uint64_t ticket_serial;
@@ -105,17 +107,20 @@ static pthread_mutex_t ticket_lock = PTHREAD_MUTEX_INITIALIZER;
 #define TICKET_UNLOCK() pthread_mutex_unlock(&ticket_lock)
 #endif
 
-static uint64_t ticket_take(void (*done)(void *, int64_t, int), void *ctx) {
+static uint64_t ticket_take(void (*done)(void *, int64_t, int), void *ctx, const char *path) {
     if (!done) return 0;
+    char *copy = path ? strdup(path) : NULL;
+    if (path && !copy) return 0;
     uint64_t t = 0;
     TICKET_LOCK();
     for (int i = 0; i < SHOT_TICKETS; i++)
         if (!tickets[i].ticket) {
             t = (++ticket_serial << 6) | (uint64_t)i;
-            tickets[i] = (shot_ticket){done, ctx, t};
+            tickets[i] = (shot_ticket){done, ctx, t, copy};
             break;
         }
     TICKET_UNLOCK();
+    if (!t) free(copy);
     return t;
 }
 static int ticket_give(uint64_t t, shot_ticket *out) {
@@ -130,7 +135,7 @@ static int ticket_give(uint64_t t, shot_ticket *out) {
 static int shot_call(uint32_t op, const char *what, const char *path, int64_t after,
                      void (*done)(void *, int64_t, int), void *ctx) {
     rp_game_before_call();
-    const uint64_t t = ticket_take(done, ctx);
+    const uint64_t t = ticket_take(done, ctx, path);
     if (done && !t) return 0;   /* (64 screenshots in flight: refused, as a busy renderer refuses) */
     rp_wr w;
     rp_wr_init(&w);
@@ -142,7 +147,7 @@ static int shot_call(uint32_t op, const char *what, const char *path, int64_t af
     rp_wr_free(&w);
     const int r = st ? 0 : (int)rp_rd_u64(&a);
     shot_ticket gone;
-    if (!r && t) ticket_give(t, &gone);   /* (refused: done is never called) */
+    if (!r && t && ticket_give(t, &gone)) free(gone.path);   /* (refused: done is never called) */
     if (st) rpx_failed(what, st);
     return r;
 }
@@ -155,12 +160,20 @@ int rpg_shot_full(const char *path, void (*done)(void *ctx, int64_t present, int
 
 static int dec_shot_done(void *user, rp_rd *in, rp_wr *out, int run) {
     (void)user, (void)out;
-    const uint64_t t = rp_rd_u64(in), present = rp_rd_u64(in), ok = rp_rd_u64(in);
+    const uint64_t t = rp_rd_u64(in), present = rp_rd_u64(in);
+    uint64_t ok = rp_rd_u64(in), n = 0;
+    const void *png = rp_rd_bytes(in, &n, RP_BIG_MAX);
     if (rp_rd_done(in)) return RP_E_CHECK;
     if (!run) return 0;
     shot_ticket e;
     if (!ticket_give(t, &e)) return RP_E_CHECK;   /* (a ticket never issued, or used once already) */
+    if (png && ok) {   /* (the picture, written where it was asked) */
+        FILE *f = e.path ? fopen(e.path, "wb") : NULL;
+        ok = f && fwrite(png, 1, (size_t)n, f) == n;
+        if (f && fclose(f)) ok = 0;
+    }
     e.done(e.ctx, (int64_t)present, (int)ok);
+    free(e.path);
     return 0;
 }
 int rpc_shot_done(void *user, const rp_msg *in, rp_msg *out) { return rpx_serve(user, in, out, dec_shot_done); }
@@ -364,6 +377,31 @@ const MkwVkRenderer *rp_game_open(void *arena, size_t size, const MkwVkHost *hos
     }
     rp_gen_game_renderer(&g_proxy);
     return &g_proxy;
+}
+
+#define DECODE_SIDE 16384u   /* (vk_api.h: the decoder takes no side past it) */
+
+int rp_game_texture_decode(uint32_t format, uint32_t width, uint32_t height, uint32_t block_height_log2,
+                           const void *data, uint64_t size, uint8_t *rgba) {
+    if (!rp_g_ep) return -3;
+    if (!data || !rgba || width > DECODE_SIDE || height > DECODE_SIDE || size > RP_BIG_MAX - 4096) return -1;
+    rp_wr w;
+    rp_wr_init(&w);
+    rp_wr_u64(&w, format), rp_wr_u64(&w, width), rp_wr_u64(&w, height), rp_wr_u64(&w, block_height_log2);
+    rp_wr_bytes(&w, data, size);
+    rp_rd a;
+    const int st = rpx_call(rp_g_ep, RP_OP_TEXTURE_DECODE, NULL, &w, &a);
+    rp_wr_free(&w);
+    if (st) {
+        rpx_failed("mkwvk_texture_decode", st);
+        return -3;
+    }
+    const int r = (int)(int64_t)rp_rd_u64(&a);
+    const uint64_t n = rpb_mul(rpb_mul(width, height), 4);
+    const void *px = rp_rd_exact(&a, r == 1 ? n : 0);
+    if (rp_rd_done(&a) || (r == 1 && !px)) return -1;
+    if (r == 1) memcpy(rgba, px, (size_t)n);
+    return r;
 }
 
 void rp_game_close_asked(void) {
@@ -588,12 +626,40 @@ int rpd_nvn_wait(void *user, rp_rd *in, rp_wr *out, int run) {
     return 0;
 }
 
+/* where the renderer writes a shot's picture: its own folder, the ticket's name (none: the path asked, as in one process) */
+static int spool_path(uint64_t ticket, char *out, size_t cap) {
+    const char *dir = r_start ? r_start->spool_dir : NULL;
+    if (!dir || !*dir || !ticket) return 0;
+    return (size_t)snprintf(out, cap, "%s/rp-shot-%016llx.png", dir, (unsigned long long)ticket) < cap;
+}
+static uint8_t *read_spool(const char *path, uint64_t *n) {
+    FILE *f = fopen(path, "rb");
+    uint8_t *p = NULL;
+    *n = 0;
+    if (f && !fseek(f, 0, SEEK_END)) {
+        const long len = ftell(f);
+        if (len > 0 && (uint64_t)len < RP_BIG_MAX - 4096 && !fseek(f, 0, SEEK_SET) && (p = (uint8_t *)malloc((size_t)len)) &&
+            fread(p, 1, (size_t)len, f) == (size_t)len)
+            *n = (uint64_t)len;
+        else
+            free(p), p = NULL;
+    }
+    if (f) fclose(f);
+    remove(path);
+    return p;
+}
 static void shot_done_tramp(void *ctx, int64_t present, int ok) {
+    char spool[4200];
+    uint64_t n = 0;
+    uint8_t *png = ok && spool_path((uint64_t)(uintptr_t)ctx, spool, sizeof spool) ? read_spool(spool, &n) : NULL;
+    if (ok && spool_path((uint64_t)(uintptr_t)ctx, spool, sizeof spool) && !png) ok = 0;
     rp_wr w;
     rp_wr_init(&w);
     rp_wr_u64(&w, (uint64_t)(uintptr_t)ctx);
     rp_wr_u64(&w, (uint64_t)present);
     rp_wr_u64(&w, (uint64_t)(int64_t)ok);
+    rp_wr_bytes(&w, png, n);
+    free(png);
     rp_rd a;
     const int st = rpx_call(rp_r_ep, RP_CB_SHOT_DONE, NULL, &w, &a);
     rp_wr_free(&w);
@@ -606,6 +672,8 @@ static int shot_serve(rp_rd *in, rp_wr *out, int run, int full) {
     if (!run) return 0;
     void (*done)(void *, int64_t, int) = ticket ? shot_done_tramp : NULL;
     void *ctx = (void *)(uintptr_t)ticket;
+    char spool[4200];
+    if (spool_path(ticket, spool, sizeof spool)) path = spool;
     int r;
     if (full) r = rp_r_vk && rp_r_vk->shot_full ? rp_r_vk->shot_full(path, done, ctx) : 0;
     else r = rp_r_vk && rp_r_vk->shot ? rp_r_vk->shot(path, (int64_t)after, done, ctx) : 0;
@@ -690,6 +758,13 @@ int rpd_nvn_read_texels(void *user, rp_rd *in, rp_wr *out, int run) { (void)user
 int rpd_nvn_write_texels(void *user, rp_rd *in, rp_wr *out, int run) { (void)user; return texels_serve(in, out, run, 1); }
 
 /* ---- the start: mkwvk_init with this process's proxy host, run on the twin of the game's thread that asked ---- */
+/* The game never reads a fence lower than in one process: the values nvn_fence and nvn_pushed answer only move inside a
+   call of the game's (gpu/vk/vk_replay.cpp: q_values is handed out when a submit or a present is taken from the caller,
+   enqueue's ++q_values and the synchronous paths', and an async present reuses its job's value; pushed, read only with
+   the render thread and the sync waits off, moves in run_submit on the submitting thread), and this is run after each
+   call this process serves, before its answer is posted (rpx_serve). A value the game reads is then at least what its
+   own calls made, as in one process; the publisher only adds what moved since. replayed may lag (by up to its tick),
+   which only makes the game wait or keep a recording a little longer: nvn_wait asks when the published value is short */
 static void publish(void) {
     if (!r_state || !r_inited || !rp_r_vk) return;
     if (rp_r_vk->nvn_fence) atomic_max(&r_state->fence, rp_r_vk->nvn_fence());
@@ -723,6 +798,35 @@ static int dec_init(void *user, rp_rd *in, rp_wr *out, int run) {
 }
 int rps_init(void *user, const rp_msg *in, rp_msg *out) { return rpx_serve(user, in, out, dec_init); }
 int rpk_init(const rp_msg *in) { return rpx_check(in, dec_init); }
+static int dec_texture_decode(void *user, rp_rd *in, rp_wr *out, int run) {
+    (void)user;
+    const uint64_t format = rp_rd_u64(in), w = rp_rd_u64(in), h = rp_rd_u64(in), bhl2 = rp_rd_u64(in);
+    uint64_t size = 0;
+    const void *data = rp_rd_bytes(in, &size, RP_BIG_MAX);
+    if (rp_rd_done(in) || !data || w > 16384 || h > 16384 || bhl2 > 5 || format > 0xFFFFFFFFu) return RP_E_CHECK;
+    if (!run) return 0;
+    if (!r_start || !r_start->texture_decode) {
+        rp_wr_u64(out, (uint64_t)(int64_t)-3);
+        rp_wr_bytes(out, NULL, 0);
+        return 0;
+    }
+    const uint64_t n = w * h * 4;
+    const size_t at_r = rp_wr_alloc(out, 8, 8);
+    const size_t at_px = rp_wr_bytes_at(out, NULL, n);
+    if (out->bad) return RP_E_TOO_BIG;
+    const int r = r_start->texture_decode((uint32_t)format, (uint32_t)w, (uint32_t)h, (uint32_t)bhl2, data, size,
+                                          out->p + at_px);
+    const uint64_t rw = (uint64_t)(int64_t)r;
+    memcpy(out->p + at_r, &rw, 8);
+    if (r != 1) {   /* (no picture: the answer is the result alone, its bytes dropped) */
+        out->len = at_r + 8;
+        rp_wr_bytes(out, NULL, 0);
+    }
+    return 0;
+}
+int rps_texture_decode(void *user, const rp_msg *in, rp_msg *out) { return rpx_serve(user, in, out, dec_texture_decode); }
+int rpk_texture_decode(const rp_msg *in) { return rpx_check(in, dec_texture_decode); }
+
 int rps_close_asked(void *user, const rp_msg *in, rp_msg *out) {
     (void)user, (void)in, (void)out;
     if (r_start && r_start->close_asked) r_start->close_asked();

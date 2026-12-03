@@ -862,13 +862,18 @@ static const MkwVkRenderer *load_vulkan(const char *dll) {
 const MkwVkRenderer *rp_game_renderer(const MkwVkHost *host, void *hwnd);
 void rp_game_close(void);
 int rp_game_split(void);
+void *rp_game_texture_decoder(void);
 
 int rx_start(void *hwnd) {
     /* (longshot: Vulkan, the only renderer; RX_BACKEND, which once picked the WebGPU one, is not read) */
     const char *dll = "longshot_vk.dll";
     const MkwVkRenderer *r = rp_game_renderer(&vk_host, hwnd);
-    if (r) dll = "its own process";
-    else r = load_vulkan(dll);
+    if (r) {   /* (its CPU texture decoder there too, by a call) */
+        dll = "its own process";
+        (void)InterlockedExchangePointer((PVOID *)&texture_decoder, rp_game_texture_decoder());
+    } else {
+        r = load_vulkan(dll);
+    }
     /* (the crash report's renderer: builder/crates/crash/src/facts.rs reads it. Before start(), which prepares the shaders: a crash in there
        is a crash of this renderer too) */
     if (r) hos_log("report: renderer Vulkan");

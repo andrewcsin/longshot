@@ -45,6 +45,8 @@ static const MkwVkRenderer *load_vulkan(const char *dll);
 int rx_startup_view(LsStartupView *out);
 static const int vk_host = 0;   /* (the renderer in its own process: none here, host/rp_game.c) */
 static const MkwVkRenderer *rp_game_renderer(const int *host, void *hwnd) { (void)host, (void)hwnd; return NULL; }
+static void *rp_game_texture_decoder(void) { return NULL; }
+static void *texture_decoder;
 """
 
 AFTER = r"""

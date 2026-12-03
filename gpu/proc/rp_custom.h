@@ -34,6 +34,9 @@ typedef struct rp_game_start {
    in-process). guest: the guest window [guest, guest + guest_size) both map */
 const MkwVkRenderer *rp_game_open(void *arena, size_t size, const MkwVkHost *host, const rp_game_start *st);
 void rp_game_close_asked(void);   /* mkwvk_close_asked, in the renderer's process */
+/* mkwvk_texture_decode in the renderer's process (its answers; -3 when the renderer has none or is gone) */
+int rp_game_texture_decode(uint32_t format, uint32_t width, uint32_t height, uint32_t block_height_log2,
+                           const void *data, uint64_t size, uint8_t *rgba);
 
 int rpc_shot_done(void *user, const rp_msg *in, rp_msg *out);
 int rpc_shot_done_check(const rp_msg *in);
@@ -52,6 +55,8 @@ typedef struct rp_render_start {
     int guest_fd;             /* MkwVkHost.guest_memfd */
     mkwvk_init_fn init;       /* longshot_vk's */
     void (*close_asked)(void);/* its mkwvk_close_asked, or NULL */
+    mkwvk_texture_decode_fn texture_decode;   /* its mkwvk_texture_decode, or NULL */
+    const char *spool_dir;    /* a folder this process writes: shots are written there, then sent to the game */
     int (*should_end)(void);  /* nonzero: stop serving (the builder said gone or quit) */
 } rp_render_start;
 /* Serve the game's calls on the control arena until the game is gone (or should_end). The exit code */
@@ -60,6 +65,8 @@ int rp_render_run(void *arena, size_t size, intptr_t peer, const rp_render_start
 int rps_init(void *user, const rp_msg *in, rp_msg *out);
 int rpk_init(const rp_msg *in);
 int rps_close_asked(void *user, const rp_msg *in, rp_msg *out);
+int rps_texture_decode(void *user, const rp_msg *in, rp_msg *out);
+int rpk_texture_decode(const rp_msg *in);
 void rp_gen_render_host(MkwVkHost *t);
 extern const rp_op rp_gen_render_ops[RP_OPS];
 

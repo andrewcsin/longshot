@@ -51,7 +51,11 @@ int rp_render_serve(const rp_render_ctx *ctx) {
     st.guest_fd = (int)ctx->h->guest_fd;
     st.init = (mkwvk_init_fn)dlsym(m, "mkwvk_init");
     st.close_asked = (void (*)(void))dlsym(m, "mkwvk_close_asked");
+    st.texture_decode = (mkwvk_texture_decode_fn)dlsym(m, "mkwvk_texture_decode");
     st.should_end = ctx->builder_said_end;
+    /* (its shots: in its own cache folder, which its sandbox lets it write; the game writes them where asked) */
+    st.spool_dir = ctx->start && ctx->start->cache_dir && *ctx->start->cache_dir ? ctx->start->cache_dir
+                   : ctx->start && ctx->start->log_dir ? ctx->start->log_dir : NULL;
     if (!st.init) {
         fprintf(stderr, "rp: %s has no mkwvk_init\n", path);
         return 3;

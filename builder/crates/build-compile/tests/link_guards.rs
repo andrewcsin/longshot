@@ -220,9 +220,9 @@ fn the_render_process_library_s_symbols() {
         let ok = std::process::Command::new("cc")
             .args(["-std=gnu11", "-O2", "-D_GNU_SOURCE", "-fPIC", "-shared", "-fvisibility=hidden", "-o"])
             .arg(&so)
-            .args(["gpu/proc/rp_main.c", "host/hos_crash_record.c", "host/hos_report_run.c"].map(|s| root.join(s)))
+            .args(build_compile::RENDER_PROCESS_SOURCES.map(|s| root.join(s)))
             .args(extra)
-            .arg("-ldl")
+            .args(["-ldl", "-pthread"])
             .status()
             .is_ok_and(|s| s.success());
         ok.then(|| std::fs::read(so).unwrap())

@@ -16,6 +16,7 @@
 #include <stdarg.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 #ifndef SYS_pidfd_open
@@ -257,6 +258,7 @@ static int h_texture_replacement(int i, struct GameTextureReplacement *out) {
 }
 
 static int shot_done_called;
+static char spool_dir[300];   /* (the driver's: the renderer's own folder, and asked/ the game's) */
 static void shot_done(void *ctx, int64_t present, int okk) {
     if (ctx != (void *)&shot_done || present != 42 || okk != 1) fail("shot: done's arguments");
     __atomic_store_n(&shot_done_called, 1, __ATOMIC_RELEASE);
@@ -369,9 +371,14 @@ static int game_main(void *arena) {
 
     /* function pointers as tickets */
     shot_done_called = 0;
-    CHECK(vk->shot("/tmp/x.png", 3, shot_done, (void *)&shot_done) == 1, "shot");
+    char want[400], got[16] = "";
+    snprintf(want, sizeof want, "%s/asked/x.png", spool_dir);
+    CHECK(vk->shot(want, 3, shot_done, (void *)&shot_done) == 1, "shot");
     for (int i = 0; i < 1000 && !__atomic_load_n(&shot_done_called, __ATOMIC_ACQUIRE); i++) usleep(1000);
     CHECK(shot_done_called, "shot's done never came");
+    FILE *sf = fopen(want, "rb");
+    CHECK(sf && fread(got, 1, 9, sf) == 9 && !memcmp(got, "PNG-BYTES", 9), "the shot's picture written where asked");
+    if (sf) fclose(sf);
     t_in_call = 1;
     CHECK(vk->output_trial_publish(5, trial_apply, &applied) == 5, "output_trial_publish");
     t_in_call = 0;
@@ -400,6 +407,16 @@ static int game_main(void *arena) {
     LsRendererAction act = {.size = sizeof act, .kind = 3, .value = -4, .key = "dlss"};
     CHECK(vk->renderer_action(&act) == 1, "renderer_action");
     ok("renderer_action's key rebuilt");
+
+    /* the CPU texture decoder, in the renderer's process: 300 KB in, 256 KB out */
+    uint8_t *tdata = (uint8_t *)malloc(300000), *rgba = (uint8_t *)malloc(256 * 256 * 4);
+    conf_fill(tdata, 300000, 13);
+    CHECK(rp_game_texture_decode(0x0b01, 256, 256, 4, tdata, 300000, rgba) == 1 && conf_same(rgba, 256 * 256 * 4, 14),
+          "texture_decode's picture");
+    CHECK(rp_game_texture_decode(0x0b01, 16, 16, 4, tdata, 3, rgba) == -1, "texture_decode's refusal");
+    CHECK(rp_game_texture_decode(0x0b01, 20000, 16, 4, tdata, 3, rgba) == -1, "a side past 16384");
+    free(tdata), free(rgba);
+    ok("mkwvk_texture_decode by a call, its pixels back");
 
     /* ---- hostile payloads: refused before any renderer code runs ---- */
     rp_wr w;
@@ -581,7 +598,11 @@ static void f_present(const nvn_tex *t, const int crop[4]) {
           out.nlabel == 3 && !memcmp(out.label, "Lbl", 3) && !out.help && out.cursor == 2, "ui_present's output");
 }
 static int f_shot(const char *path, int64_t after, void (*done)(void *, int64_t, int), void *ctx) {
-    if (strcmp(path, "/tmp/x.png") || after != 3 || !done) return 0;
+    if (strncmp(path, spool_dir, strlen(spool_dir)) || after != 3 || !done) return 0;   /* (the renderer's own folder) */
+    FILE *f = fopen(path, "wb");
+    if (!f) return 0;
+    fwrite("PNG-BYTES", 1, 9, f);
+    fclose(f);
     done(ctx, 42, 1);   /* (from this thread, the twin: back to the game's host twin, not nested) */
     return 1;
 }
@@ -621,10 +642,17 @@ static const MkwVkRenderer *f_init(const MkwVkHost *h) {
     return &rvk;
 }
 
+static int f_decode(uint32_t format, uint32_t width, uint32_t height, uint32_t bhl2, const void *data, uint64_t size,
+                    uint8_t *rgba) {
+    if (format != 0x0b01 || bhl2 != 4) return 0;
+    if (size < 300000 || !conf_same(data, 300000, 13)) return -1;
+    conf_fill(rgba, (size_t)width * height * 4, 14);
+    return 1;
+}
 static int render_main(void *arena, int game_pidfd) {
     who = "renderer";
     guest_next = 48ull << 20;
-    rp_render_start st = {GUEST, GUEST_SIZE, -1, f_init, NULL, NULL};
+    rp_render_start st = {GUEST, GUEST_SIZE, -1, f_init, NULL, f_decode, spool_dir, NULL};
     const int r = rp_render_run(arena, RP_ARENA_SIZE, game_pidfd, &st);
     CHECK(r == 0, "rp_render_run: %d", r);
     if (seen_total < CONF_NCALLS) fail("only %d calls reached the fake renderer, of %d", seen_total, CONF_NCALLS);
@@ -647,6 +675,11 @@ int main(void) {
     alarm(240);
     setvbuf(stdout, NULL, _IOLBF, 0);
     map_at(GUEST, GUEST_SIZE);
+    snprintf(spool_dir, sizeof spool_dir, "%s/rp-marshal-XXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
+    if (!mkdtemp(spool_dir)) return 1;
+    char asked[340];
+    snprintf(asked, sizeof asked, "%s/asked", spool_dir);
+    mkdir(asked, 0700);
     /* the render arena, its head and one virtual pool of four pages: two contiguous, one unmapped, one apart */
     map_at((void *)(uintptr_t)RENDER_ARENA_BASE, ARENA_MAP);
     RENDER_ARENA->magic = RENDER_ARENA_MAGIC;

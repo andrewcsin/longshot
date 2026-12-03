@@ -5552,6 +5552,7 @@ const rp_op rp_gen_render_ops[RP_OPS] = {
     [RP_OP_GET] = {rpx_op_get, NULL, 0},
     [RP_OP_INIT] = {rps_init, rpk_init, RP_SLOT_PAYLOAD},
     [RP_OP_CLOSE_ASKED] = {rps_close_asked, NULL, 0},
+    [RP_OP_TEXTURE_DECODE] = {rps_texture_decode, rpk_texture_decode, RP_SLOT_PAYLOAD},
     [RP_OP_START] = {rps_start, rpk_start, RP_SLOT_PAYLOAD},
     [RP_OP_RESIZE] = {rps_resize, rpk_resize, RP_SLOT_PAYLOAD},
     [RP_OP_DESCRIBE] = {rps_describe, rpk_describe, RP_SLOT_PAYLOAD},

@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEF = ROOT / "gpu" / "vk" / "rp_calls.def"
 OUT_H = ROOT / "gpu" / "proc" / "rp_calls_gen.h"
 OUT_C = ROOT / "gpu" / "proc" / "rp_calls_gen.c"
-GEN_VERSION = 1
+GEN_VERSION = 2
 ROW = re.compile(r'^(RP_CALL|RP_CALLBACK)\((\w+), "([^"]*)", "([^"]*)", (BLOCKS|PROMPT), ([TSLIR]), "([^"]+)"\)$')
 
 WORDS = {"int", "unsigned", "uint32_t", "int32_t", "uint64_t", "int64_t", "size_t", "float", "uintptr_t"}
@@ -607,7 +607,8 @@ def generate(text):
          "#define RP_CALLS_HASH 0x%016xull" % h, "",
          "/* the ops the renderer serves: the game's calls (RP_OP_INIT: mkwvk_init with the start information; then the"
          " members of MkwVkRenderer, in its order) */",
-         "enum {", "    RP_OP_INIT_ = RP_OP_GET,", "    RP_OP_INIT,", "    RP_OP_CLOSE_ASKED,"]
+         "enum {", "    RP_OP_INIT_ = RP_OP_GET,", "    RP_OP_INIT,", "    RP_OP_CLOSE_ASKED,",
+         "    RP_OP_TEXTURE_DECODE,   /* mkwvk_texture_decode, the game side's upscale recipes' CPU decoder */"]
     H += ["    %s," % m.op for m in calls]
     H += ["    RP_OPS", "};", "",
           "/* the ops the game serves: the renderer's callbacks (and the completions of the calls that took a function)"
@@ -686,6 +687,7 @@ def generate(text):
     C.append("    [RP_OP_GET] = {rpx_op_get, NULL, 0},")
     C.append("    [RP_OP_INIT] = {rps_init, rpk_init, RP_SLOT_PAYLOAD},")
     C.append("    [RP_OP_CLOSE_ASKED] = {rps_close_asked, NULL, 0},")
+    C.append("    [RP_OP_TEXTURE_DECODE] = {rps_texture_decode, rpk_texture_decode, RP_SLOT_PAYLOAD},")
     for m in calls:
         if m.crossing == "T":
             C.append("    [%s] = {rps_%s, rpk_%s, RP_SLOT_PAYLOAD}," % (m.op, m.name, m.name))

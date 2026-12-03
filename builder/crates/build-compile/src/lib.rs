@@ -1469,10 +1469,15 @@ fn link_renderer(
 
 /// (longshot) The renderer's process's library, beside the renderer (Linux; Windows is phase 6): `gpu/proc/rp_main.c`
 /// (the role's entry, its seccomp filter, the import self-test) with the crash record's half
-/// (`host/hos_crash_record.c`, `host/hos_report_run.c`), built and linked in one command at the renderer's level
+/// (`host/hos_crash_record.c`, `host/hos_report_run.c`) and the stub that serves the game's calls (`gpu/proc/rp_stub.c`:
+/// the transport, the marshalling generated from `gpu/vk/rp_calls.def`, `rp_render_serve`), built and linked in one
+/// command at the renderer's level
 /// (build_core::render_proc loads it when `LONGSHOT_RENDER_PROCESS` asks). Its exports are held to
 /// `longshot_render_main` alone, and no import of it may be unresolved (a symbol no library names).
 pub const RENDER_PROCESS_LIB: &str = "longshot_render.so";
+/// Its sources, one command (`rp_stub.c` includes the transport's and the marshalling's C whole).
+pub const RENDER_PROCESS_SOURCES: [&str; 4] =
+    ["gpu/proc/rp_main.c", "gpu/proc/rp_stub.c", "host/hos_crash_record.c", "host/hos_report_run.c"];
 
 fn link_render_process(
     r: &Reporter,
@@ -1505,10 +1510,10 @@ fn link_render_process(
     );
     cmd.push(format!("-I{}", vkh.join("include").display()));
     cmd.extend(["-o".into(), dst.display().to_string()]);
-    for src in ["gpu/proc/rp_main.c", "host/hos_crash_record.c", "host/hos_report_run.c"] {
+    for src in RENDER_PROCESS_SOURCES {
         cmd.push(l.root.join(src).display().to_string());
     }
-    cmd.extend(["-Wl,--gc-sections", "-ldl"].map(String::from));
+    cmd.extend(["-Wl,--gc-sections", "-ldl", "-pthread"].map(String::from));
     // (built every time, about a second: its headers, gpu/proc's and host/'s, are not in the link's key)
     let _ = std::fs::remove_file(format!("{}.linkkey", dst.display()));
     let t = Instant::now();

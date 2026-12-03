@@ -14,8 +14,9 @@
    pages kept are code the game ran, which it would fault in again. Where all of the text stays cached (the Steam Deck,
    ext4, 750 MB kept) a pass that copied each page took 311-348 ms in play, 13-16 % of a core; it now touches runs of
    cached pages with one madvise each (touch_runs): 47-58 ms (HOS_CODE_WARM_COPY=1: the copy, as before). A page let go
-   between the look and the touch is read back by this thread, with the kernel's readahead around it: the only disk
-   reads it makes. On a PC with memory to spare nothing changes: those pages stay
+   between the look and the touch is read back by this thread, with the kernel's readahead around it. (Where the player
+   can neither write the program file nor owns it, mincore counts every page cached and both ways read the whole text in:
+   so before the runs too.) On a PC with memory to spare nothing changes: those pages stay
    cached either way. HOS_CODE_WARM=0: no thread, as before. */
 #if defined(__linux__)
 #define _GNU_SOURCE
@@ -34,6 +35,7 @@
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/uio.h>
+#include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -118,6 +120,7 @@ static uint64_t copy_pages(uint64_t at, const unsigned char *vec, uint64_t pages
    (an unmap or mprotect between mincore and the call: ENOMEM, EINVAL; EFAULT, EINTR) copies that run a page at a time,
    which counts and skips page by page as before; the kernel's support is asked once (populate_supported) */
 enum { kRun = 16 };
+static uint64_t populate_calls;   /* (the calls made, for tests/code_warm_pass_test.c) */
 static uint64_t touch_runs(uint64_t at, const unsigned char *vec, uint64_t pages, long page, int memfd) {
     uint64_t kept = 0;
     for (uint64_t k = 0; k < pages;) {
@@ -128,6 +131,7 @@ static uint64_t touch_runs(uint64_t at, const unsigned char *vec, uint64_t pages
         uint64_t e = k;
         while (e < pages && (vec[e] & 1) && e - k < kRun) e++;
         const uint64_t start = at + k * (uint64_t)page;
+        populate_calls++;
         if (!madvise((void *)(uintptr_t)start, (e - k) * (uint64_t)page, MADV_POPULATE_READ)) kept += e - k;
         else kept += copy_pages(start, vec + k, e - k, page, memfd);
         k = e;
@@ -135,9 +139,13 @@ static uint64_t touch_runs(uint64_t at, const unsigned char *vec, uint64_t pages
     return kept;
 }
 
-/* Whether this kernel knows MADV_POPULATE_READ (5.14): an empty range is accepted by a kernel that knows the advice and
-   refused (EINVAL) by one that does not, whatever is mapped */
+/* Whether the runs are used: Linux 6.9 or later (before 6.9 a page whose read back from the disk keeps failing made
+   MADV_POPULATE_READ retry for ever, fixed by the kernel's 631426ba1d45; the copy returns an error there), and the advice
+   known: an empty range is accepted by a kernel that knows it and refused (EINVAL) by one that does not */
 static int populate_supported(void) {
+    struct utsname u;
+    unsigned major = 0, minor = 0;
+    if (uname(&u) || sscanf(u.release, "%u.%u", &major, &minor) != 2 || major < 6 || (major == 6 && minor < 9)) return 0;
     return !madvise(NULL, 0, MADV_POPULATE_READ);
 }
 
@@ -174,7 +182,7 @@ static void *warm_thread(void *arg) {
     unsigned char *vec = (unsigned char *)malloc((kChunk + (size_t)page - 1) / (size_t)page);
     if (!vec) return NULL;
     int memfd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
-    /* (HOS_CODE_WARM_COPY=1, or a kernel before 5.14: every page copied, as before the runs) */
+    /* (HOS_CODE_WARM_COPY=1, or a kernel before 6.9: every page copied, as before the runs) */
     const int populate = !env_on_or("HOS_CODE_WARM_COPY", 0) && populate_supported();
     Range r[kMaxRanges];
     int n = 0;
@@ -191,10 +199,12 @@ static void *warm_thread(void *arg) {
         if (t0 - said_at > 60000000000LL) {
             said_at = t0;
             hos_log("code: %llu MB of the game's code kept in memory, of %llu MB in %d mappings; a pass %.1f ms "
-                    "every 2 s, %s (HOS_CODE_WARM=0: none)", (unsigned long long)(kept * (uint64_t)page >> 20),
+                    "every 2 s, %s, %llu calls a pass (HOS_CODE_WARM=0: none)", (unsigned long long)(kept * (uint64_t)page >> 20),
                     (unsigned long long)(mapped >> 20), n, passes ? pass_ns / 1e6 / (double)passes : 0.0,
-                    populate ? "by runs" : "a page at a time");
+                    populate ? "by runs" : "a page at a time",
+                    (unsigned long long)(populate_calls / (uint64_t)(passes ? passes : 1)));
             pass_ns = passes = 0;
+            populate_calls = 0;
         }
         struct timespec ts = {2, 0};
         nanosleep(&ts, NULL);

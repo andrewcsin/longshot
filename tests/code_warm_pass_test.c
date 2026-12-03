@@ -62,17 +62,26 @@ int main(void) {
     unsigned char runs_vec[kPages];
     for (int populate = populate_supported(); populate >= 0; populate--) {
         CHECK(!madvise(map, (size_t)page * kPages, MADV_DONTNEED));
+        populate_calls = 0;
         CHECK(warm_range((uintptr_t)map, (uintptr_t)map + (uint64_t)page * kPages, page, runs_vec, -1, populate) ==
               kPages - 2);
+        CHECK(populate_calls == (populate ? 4u : 0u));   /* runs 0-4, 6-21 (kRun), 22-29, 31-39 */
         for (int i = 0; i < kPages; i++) CHECK(present(pagemap, map + (size_t)i * page, page) == (i != 5 && i != 30));
     }
-    /* a page of a run made unreadable between mincore and the touch: the call fails, the run is copied, the pages around
-       it still touched and counted */
-    CHECK(!madvise(map, (size_t)page * kPages, MADV_DONTNEED));
-    CHECK(!mincore(map, (size_t)page * kPages, runs_vec));
-    CHECK(!mprotect(map + 2 * (size_t)page, (size_t)page, PROT_NONE));
-    CHECK(touch_runs((uintptr_t)map, runs_vec, 5, page, -1) == 4);
-    CHECK(present(pagemap, map, page) == 1 && present(pagemap, map + 4 * (size_t)page, page) == 1);
+    /* a page of a run made unreadable (EINVAL) or unmapped (ENOMEM) between mincore and the touch: the call fails, the
+       run is copied, the pages around it still touched and counted */
+    if (populate_supported()) {
+        CHECK(!madvise(map, (size_t)page * kPages, MADV_DONTNEED));
+        CHECK(!mincore(map, (size_t)page * kPages, runs_vec));
+        CHECK(!mprotect(map + 2 * (size_t)page, (size_t)page, PROT_NONE));
+        CHECK(touch_runs((uintptr_t)map, runs_vec, 5, page, -1) == 4);
+        CHECK(present(pagemap, map, page) == 1 && present(pagemap, map + 4 * (size_t)page, page) == 1);
+        CHECK(!madvise(map + 8 * (size_t)page, (size_t)page * 8, MADV_DONTNEED));
+        CHECK(!mincore(map + 8 * (size_t)page, (size_t)page * 8, runs_vec));
+        CHECK(!munmap(map + 10 * (size_t)page, (size_t)page));
+        CHECK(touch_runs((uintptr_t)(map + 8 * (size_t)page), runs_vec, 5, page, -1) == 4);
+        CHECK(present(pagemap, map + 8 * (size_t)page, page) == 1 && present(pagemap, map + 12 * (size_t)page, page) == 1);
+    }
     close(pagemap);
     munmap(map, (size_t)page * kPages);
     close(file);

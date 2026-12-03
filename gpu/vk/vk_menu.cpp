@@ -827,7 +827,7 @@ int resolution_scale() {
 namespace {
 bool drs_enabled() {
     static const bool on = [] {
-        if (!env_on_or("RX_VK_DRS", 0)) return false;
+        if (!env_on_or("RX_VK_DRS", 1)) return false;
         const char* s = getenv("HOS_RES_SCALE");
         return !(s && *s);
     }();

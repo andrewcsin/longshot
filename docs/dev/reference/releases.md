@@ -19,10 +19,11 @@ One Forgejo release of MagicBeanDev/Longshot: a tag, a page with the notes, and 
 
 | File | What it is |
 |---|---|
-| `longshot-builder-<v>-linux-x64`, `longshot-builder-<v>-windows-x64.exe` | the builder, one self-contained program per platform (about 162 MB and 99 MB): the sources it builds the game from (`host/`, `gpu/`, the `third_party/` and assets the build reads, `VERSION`), the prebuilt third-party objects and the build tools, in one pack appended to the program after it is linked ([what it carries](builder.md#what-a-release-carries)) |
+| `longshot-builder-<v>-linux-x64`, `longshot-builder-<v>-windows-x64.exe` | the builder, one self-contained program per platform (about 225 MB and 155 MB): the sources it builds the game from (`host/`, `gpu/`, the `third_party/` and assets the build reads, `VERSION`), the prebuilt third-party objects and the build tools, in one pack appended to the program after it is linked ([what it carries](builder.md#what-a-release-carries)) |
 | `longshot-builder-<from>-to-<v>-<platform>.zst-patch` | a delta to it from each of the channel's last 5 releases, and a nightly's from the latest stable with the platform's file too (a player on a stable who switches to nightlies): `zstd --patch-from=<that release's file> --long=30`, about 760 KB for a one-file change |
 | `longshot-builder-<v>-<platform>.json` | the manifest: the full file's name, size and SHA-256, and each delta's, with the file it applies to |
 | `longshot-builder-<v>-<platform>-recomplauncher.zip` | for [RecompLauncher](#recomplauncher): the same program, as `Longshot.exe` (made a windowed program) or `Longshot`, and `recomplauncher.json`, stored |
+| `longshot-builder-<v>-<platform>-symbols.tar.xz` | for developers: [the symbols](#symbols) of what ships without them (about 30 MB). No launcher downloads it |
 | `SHA256SUMS`, `SHA256SUMS.sig` | each file's SHA-256 (`sha256sum` format), and its signature by the release key |
 
 A release carries no game and no Vulkan back end: the player's own build compiles the back end from the sources for
@@ -131,10 +132,50 @@ run there by hand with its tag and **publish** on:
   release's members carry no key) and compresses all of them, about 8 minutes on the release runner; after it, a
   release that changes no tool compresses its source members alone. Nothing to be had (no pack kept, one that can't be
   read) is said, and every member is compressed.
-- **The program ships without debug info.** The dist profile (`Cargo.toml`: thin LTO, 16 codegen units) generates
-  none (`debug = false`) and strips what the standard library brings (`strip = "debuginfo"`); the symbols stay, so a
-  panic's backtrace names its functions, without files or lines.
+- **The program ships without debug info or symbols, the game's Rust without debug info** ([symbols](#symbols)). The
+  dist profile (`Cargo.toml`: thin LTO, 16 codegen units) generates no debug info (`debug = false`) and strips what
+  the standard library brings (`strip = "debuginfo"`).
 - **The build jobs' artifacts are zipped stored** (`compression-level: 0`): what `dist/` holds is compressed already.
+
+## Symbols
+
+Players download less because two things a release ships are stripped, each by `scripts/longshot_builder.py` when given
+`--symbols <file>`, which keeps what it takes out:
+
+| What ships | What is taken out | What the symbols file holds |
+|---|---|---|
+| the program (`build --symbols`) | its symbol table (16 MB on Linux, 18 MB on Windows) | `longshot-builder.debug` (`longshot-builder.exe.debug`): the symbols and section headers, no code. There is no file or line information: the dist profile makes none |
+| the carried `liblongshot_rs.a` (`game-rust --symbols`) | its debug info (files and lines); its symbols stay | `liblongshot_rs.a` as it was built, with its debug info |
+
+Both are Longshot's own code and its libraries, compiled by CI from the source alone: no game is on the release
+runners, so nothing in them is made from one. They are made from the tree and toolchain of that build only; use the
+symbols of the version the report names.
+
+What stays without them:
+
+- A panic, of the builder or of the game's Rust, still says its message, file and line. A backtrace of the game
+  (`RUST_BACKTRACE=1`) still names its Rust functions, now without files and lines.
+- A player's build links the same code, and `HOS_PROFILE`, `perf.py` and the crash report's `module+offset` lines work
+  as before. A developer's own build keeps everything.
+- A native crash of the builder (a coredump, Windows' event log), or a profiler on it, shows addresses and no names.
+
+To name an address in a release's program, `<offset>` being what the report gives after the module's name:
+
+```sh
+tar -xJf longshot-builder-<v>-linux-x64-symbols.tar.xz
+llvm-symbolizer --obj=longshot-builder.debug 0x<offset>                          # Linux
+llvm-symbolizer --relative-address --obj=longshot-builder.exe.debug 0x<offset>   # Windows
+```
+
+A crash report's `longshot-game+0x<offset>` is a place in the game that player's PC linked, which no release file
+holds: name the function from a build of the same version of your own (`nm -n` on Linux, the `.map` beside
+`longshot-game.exe` on Windows), then, for a function of the game's Rust, get its file and line from the library, with
+the offset into that function and GNU `addr2line` (the member that holds the symbol: `nm -A liblongshot_rs.a`):
+
+```sh
+ar x liblongshot_rs.a <member>
+addr2line -f -C -e <member> -j .text.<symbol> 0x<offset into the function>        # Windows' library: -j '.text$<symbol>'
+```
 
 ## Making a release
 

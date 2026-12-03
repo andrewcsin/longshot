@@ -178,7 +178,7 @@ static std::vector<std::array<uint64_t, 2>> pools_by_address(int n, uint64_t max
         }
         if (below(30) == 0) lo += 1ull << 40;   // (past 1 TB: left out, a native pool's address)
         l[(size_t)i] = {lo, size};
-        a = std::max(a, lo & ((1ull << 40) - 1)) + (below(3) ? size : 0);
+        a = std::max<uint64_t>(a, lo & ((1ull << 40) - 1)) + (below(3) ? size : 0);   // (uint64_t is unsigned long on Linux)
     }
     std::stable_sort(l.begin(), l.end(), [](const auto& x, const auto& y) { return x[0] < y[0]; });   // (as the host's)
     return l;

@@ -279,33 +279,42 @@ int main() {
     assert(write_revalidate_hook == nullptr);
     assert(writes > 0);
 
-    // A completed scan always schedules another, even after finding a palette and after three seconds.
-    const auto scan = [](int64_t now) {
-        discovered.clear();
-        scan_cursor = resource_start;
-        while (scan_cursor) scan_step(now);
+    const auto scan_on_tick = [](int64_t now) {
+        clock_ns = now;
+        tick(now);
+        while (scan_cursor) tick(now);
     };
-    scan(1'000'000'000);
-    assert(scan_at == 1'250'000'000);
+    set_options(0, clear_ground_preset, {defaults, defaults});
+    scan_on_tick(1'000'000'000);
+    scan_on_tick(1'000'000'001);
+    assert(get<uint8_t>(root + 0x24a) == 0);
+
+    // Let several former rescan intervals pass with a new palette in the same area.
     constexpr uint64_t late_root = resource_start + 0x50000;
     constexpr uint64_t late_child = resource_start + 0x60000;
     commit(late_root, 0x20000);
-    palette_data(late_root, 0, 0);
-    scan(5'000'000'000);
-    assert(scan_at == 5'250'000'000 && targets.size() == 4);
     child_data(late_child, 0.5f);
-    put(late_root + 0x40, late_child);
-    scan(6'000'000'000);
+    palette_data(late_root, late_child, 0);
+    scan_on_tick(5'000'000'000);
+    assert(get<uint8_t>(late_root + 0x24a) == 1 && "a completed scan must stay idle while the area and settings agree");
+
+    Profiles double_density{defaults, defaults};
+    double_density[ground][near_density] = 200;
+    set_options(0, custom_preset, double_density);
+    scan_on_tick(6'000'000'000);
+    scan_on_tick(6'000'000'001);
     assert(targets.size() == 5);
-    selected_preset = clear_ground_preset;
-    master = 0;
-    apply();
-    assert(get<uint8_t>(late_root + 0x24a) == 0);
-    selected_preset = custom_preset;
-    profiles = Profiles{defaults, defaults};
-    profiles[ground][near_density] = 200;
-    apply();
     assert(get<float>(late_child + fields[near_density].offset) == 1.0f);
+
+    constexpr uint64_t next_root = resource_start + 0x80000;
+    constexpr uint64_t next_child = resource_start + 0x90000;
+    commit(next_root, 0x20000);
+    child_data(next_child, 0.75f);
+    palette_data(next_root, next_child, 0);
+    test_area = "Market_Child";
+    scan_on_tick(6'300'000'000);
+    scan_on_tick(6'300'000'001);
+    assert(get<float>(next_child + fields[near_density].offset) == 1.5f);
 
     // A completed time-sliced scan can transiently miss a live palette. Keep every still-matching target so its active
     // override is not restored for one scan interval, but drop a child as soon as its palette link no longer identifies it.

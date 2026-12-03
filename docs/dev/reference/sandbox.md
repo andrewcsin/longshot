@@ -604,7 +604,11 @@ The layer is Windows' file functions in the import tables of the game's modules 
 `FindClose`; the exe, the renderer's DLL, the CRT's `ucrtbase.dll`, and each module loaded later, through `LoadLibrary*`):
 the host's C, the renderer's C++ (`fopen`, libc++'s streams), the game side's Rust `std::fs` and every later caller go
 through it with no list of call sites to keep. It is installed inside the container once the builder's pipes are
-reached, before the log or anything else opens a file.
+reached, before the log or anything else opens a file. What the start reads of the player's folders before then is read
+again after it: the test mode's start (`game_start_args`: `--mod-tests <folder>`, `HOS_MOD_TESTS`), which looks at the
+folder it tests and sets `LONGSHOT_DEV_MODS` from it, runs in the container after `hos_sandbox_start` (`host/hos_main.c`;
+`tests/test_sandbox_test_mode_start.py`). Run before it, it found no mod in a folder the container could not read by
+itself and set `LONGSHOT_DEV_MODS` empty over the one the game was started with: "no mod to test was found".
 
 What the builder serves is [the roots' table](#files), the same list as Linux's (`build_core::sandbox_windows::plan`),
 in Windows' form, the written folders made first. Your `.nup` is also inherited as a handle (below).
@@ -623,7 +627,7 @@ How a request is checked, against a confined game that may have been taken over:
 - **No link followed**: the path is reached from its root one folder at a time, each opened relative to the one before
   with `FILE_OPEN_REPARSE_POINT` (`NtCreateFile`), and a junction or a symbolic link among them refused; the leaf is
   opened the same way (a link there is refused, but by a delete or a rename, which take the link itself); a rename is done
-  by handle, its target's folder reached the same way. What was opened is checked again: its final path
+  by handle (`NtSetInformationFile`), its target's folder reached the same way and named by its handle, never by a path. What was opened is checked again: its final path
   (`GetFinalPathNameByHandleW`) under its root's real one. A root itself may be a junction (a game folder moved to another
   drive): its real path is taken when the builder adds it.
 - **Limits**: a request of at most 16 KiB, paths of at most 4096 bytes; 4096 requests at once and 2000 a second more for

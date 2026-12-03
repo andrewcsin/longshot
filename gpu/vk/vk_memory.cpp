@@ -71,8 +71,8 @@
 #include "longshot_env.h"
 #endif
 #include "vk_draw.h"   // (extern_guarded_shader_module, extern_guarded_compute)
-#include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 #include "ubo_ssbo_fast.h"
+#include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
 namespace {

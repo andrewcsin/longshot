@@ -32,5 +32,9 @@ windows-sys = { workspace = true, features = ["Win32_Security", "Win32_Storage_F
 # (the tests' synthetic .nup builder, `testkit`, for another crate's tests: builder/crates/synthetic-game)
 testkit = []
 
+[dev-dependencies]
+# (a dependency reaches the host's functions, which a test has not: the stand-in, as the game's own crates' tests take)
+host-sys = { workspace = true, features = ["fake"] }
+
 [lints]
 workspace = true

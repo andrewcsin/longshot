@@ -136,3 +136,8 @@ about play (positions, flags, item names) may go to a granted server; raw game d
 
 The fake game has a fake server per origin, `game.net.server(origin)`: see the
 [echo-client example](examples/echo-client) and its tests.
+
+In the real game (`Longshot.exe mod test --game`, `--live`, `dev.py game-tests`) your tests reach what your mod may, and
+no more. A mod tested there is asked about in the builder's window as any mod is: until a yes its requests are refused,
+so a run with no window to ask in has no network. A development mod (`LONGSHOT_DEV_MODS`, as `mod run` sets it for
+`--live`) is not asked about.

@@ -236,7 +236,7 @@ fn shot_folder(id: &ModId) -> std::path::PathBuf {
     id.as_str()
         .split('/')
         .filter(|p| !p.is_empty() && *p != "." && *p != "..")
-        .map(|p| if crate::storage::device_name(p) { format!("_{p}") } else { p.to_owned() })
+        .map(|p| if crate::storage::device_name(p) { format!("_{p}") } else { p.replace(':', "~") })
         .collect()
 }
 
@@ -1101,7 +1101,9 @@ impl Services {
         let running = self.running.get_mut();
         for (id, ticket, file, promise, asked) in std::mem::take(&mut g.shots) {
             let state = host_sys::render::screenshot_state(ticket);
-            if state == host_sys::render::Shot::Waiting && running.contains_key(&id) && now - asked < SHOT_WAIT_FRAMES {
+            // (a mod's tests ask as "tests:<id>": it is their mod that runs)
+            let runs = running.contains_key(id.as_str().strip_prefix("tests:").unwrap_or(id.as_str()));
+            if state == host_sys::render::Shot::Waiting && runs && now - asked < SHOT_WAIT_FRAMES {
                 g.shots.push((id, ticket, file, promise, asked));
                 continue;
             }
@@ -1763,6 +1765,26 @@ mod tests {
         s.frame_no.set(s.frame_no.get() + SHOT_WAIT_FRAMES as u64);
         s.shots_step();
         assert!(matches!(to.take(&main).as_slice(), [(7, Settled::Whole(Ok(_)))]), "settled (null) after its wait");
+        // (one its tests ask for, "tests:<id>", waits as the mod's own does, and is answered with its path)
+        let tests = ModId::new("tests:some/photo");
+        let mut cx = CallCx::on_main(&main, &tests, &mut h);
+        let o = ScreenshotOptions { name: Some("from-tests".into()) };
+        GfxApi::screenshot(&s, &mut cx, &o, to.promise(8)).unwrap();
+        s.shots_step();
+        assert!(to.take(&main).is_empty(), "the tests' mod runs: not answered before the renderer wrote it");
+        host_sys::fake::with_render(|r| r.shot_state = 1);
+        s.shots_step();
+        let want = dir.join("tests~some").join("photo").join("from-tests.png").to_string_lossy().into_owned();
+        let want = Json::from_value(&serde_json::Value::String(want)).unwrap();
+        assert_eq!(to.take(&main), [(8, Settled::Whole(Ok(crate::value::Value::Json(want))))]);
+        // (and once the mod stops, null at once, as before)
+        host_sys::fake::with_render(|r| r.shot_state = 0);
+        let o = ScreenshotOptions { name: Some("late-tests".into()) };
+        let mut cx = CallCx::on_main(&main, &tests, &mut h);
+        GfxApi::screenshot(&s, &mut cx, &o, to.promise(9)).unwrap();
+        s.mod_stopped(&main, &id);
+        s.shots_step();
+        assert!(matches!(to.take(&main).as_slice(), [(9, Settled::Whole(Ok(_)))]), "settled (null): its mod stopped");
     }
 
     #[test]
@@ -1771,6 +1793,8 @@ mod tests {
         // first, as the mods' stores' files do, and no id's part begins with `_`)
         let p = |a: &str, b: &str| std::path::Path::new(a).join(b);
         assert_eq!(shot_folder(&ModId::new("nul/photo")), p("_nul", "photo"));
+        // (a mod's tests, named "tests:<id>": Windows takes no ':' in a folder's name)
+        assert_eq!(shot_folder(&ModId::new("tests:some/photo")), p("tests~some", "photo"));
         assert_eq!(shot_folder(&ModId::new("some/com1.x")), p("some", "_com1.x"));
         assert_eq!(shot_folder(&ModId::new("console/photo")), p("console", "photo"), "a name that only begins as one");
     }

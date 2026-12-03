@@ -12,7 +12,8 @@
 //! `api::loader::trust::net_confirmed`, which the game cannot write). A grant for a mod whose network is not confirmed
 //! yet has the builder ask ([`Bounds::on_unconfirmed`]), however it was switched on (the game's Mods tab, the
 //! launcher, `longshot-builder mods enable`, an older profile). A development mod (`LONGSHOT_DEV_MODS`, the real
-//! environment's: the developer chose it) has its network taken as confirmed, said once in the log. An id two copies claim is refused, never added
+//! environment's: the developer chose it) has its network taken as confirmed, said once in the log. A mod the test mode
+//! tests ([`tested_mods`]) is known too, and asked about as a player's mod is. An id two copies claim is refused, never added
 //! together; a disabled or untrusted mod's manifest bounds nothing. The mods are read once a run and again after the
 //! profile's mods change (the `mods_watch` events, [`Bounds::stale`]), never at each grant. A system mod's (`system/<name>`, its `"ipc"` too) is the one the build
 //! embeds in the program ([`api::system_manifests`]), as the loader reads it: the game folder holds none.
@@ -142,18 +143,51 @@ pub fn net_permissions(m: &api::manifest::ModManifest) -> Vec<String> {
     m.network()
 }
 
+/// The folders of the mods the game's test mode tests, by its switches as it was started: `HOS_MOD_TESTS`' folder when it
+/// is a mod, else each mod in it, as the game reads it (mod_tests.rs). The game names them `LONGSHOT_DEV_MODS` only once
+/// started. A player's file of switches sets neither (build_core::env_own).
+#[must_use]
+pub fn tested_mods(switches: &[(String, String)]) -> Vec<PathBuf> {
+    let Some(dir) = switches.iter().find(|(k, _)| k == "HOS_MOD_TESTS").map(|(_, v)| PathBuf::from(v)) else {
+        return Vec::new();
+    };
+    if !dir.is_absolute() {
+        return Vec::new();
+    }
+    if api::manifest::file::has(&dir) {
+        return vec![dir];
+    }
+    let off = |p: &Path| p.file_name().and_then(|n| n.to_str()).is_none_or(|n| n.starts_with(['.', '-', '_']));
+    let mut inside: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| !off(p) && api::manifest::file::has(p))
+        .collect();
+    inside.sort();
+    inside
+}
+
 impl Bounds {
-    /// The bounds of the profile `profile` (the mods its next start loads, the development mods and the build's system
-    /// mods), the game's version folder `version` and the builder's cache `cache`.
+    /// The bounds of the profile `profile` (the mods its next start loads, the development mods, the mods under test
+    /// `tested` and the build's system mods), the game's version folder `version` and the builder's cache `cache`.
     #[must_use]
-    pub fn of(profile: &Path, version: &Path, cache: &Path, list: Arc<std::sync::Mutex<Option<Vec<u8>>>>) -> Bounds {
+    pub fn of(
+        profile: &Path,
+        version: &Path,
+        cache: &Path,
+        list: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+        tested: Vec<PathBuf>,
+    ) -> Bounds {
         let dev: Vec<PathBuf> = std::env::var_os("LONGSHOT_DEV_MODS")
             .map(|v| std::env::split_paths(&v).filter(|p| p.is_absolute()).collect())
             .unwrap_or_default();
-        Bounds::of_with_dev(profile, version, cache, list, dev)
+        Bounds::of_with_dev(profile, version, cache, list, dev, tested)
     }
 
-    /// [`Bounds::of`] with the development mods `dev` (the folders `LONGSHOT_DEV_MODS` names).
+    /// [`Bounds::of`] with the development mods `dev` (the folders `LONGSHOT_DEV_MODS` names) and the mods under test
+    /// `tested` ([`tested_mods`]), which load as development mods do but are asked about.
     #[must_use]
     pub fn of_with_dev(
         profile: &Path,
@@ -161,6 +195,7 @@ impl Bounds {
         cache: &Path,
         list: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
         dev: Vec<PathBuf>,
+        tested: Vec<PathBuf>,
     ) -> Bounds {
         let trust = api::loader::trust::path(profile);
         let (profile, version, cache) = (profile.to_path_buf(), version.to_path_buf(), cache.to_path_buf());
@@ -182,14 +217,16 @@ impl Bounds {
                     confirm: &confirm,
                 };
                 let list = list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-                let with = modtool::loading_mods(&cx, dev.clone(), list.clone());
+                let all = dev.iter().chain(tested.iter().filter(|t| !dev.contains(t))).cloned().collect();
+                let with = modtool::loading_mods(&cx, all, list.clone());
                 // (the development mods: the ids the profile alone does not load)
                 let devs = if dev.is_empty() {
                     Vec::new()
                 } else {
                     let own: Vec<String> =
-                        modtool::loading_mods(&cx, Vec::new(), list).into_iter().map(|l| l.id).collect();
-                    with.iter().map(|l| l.id.clone()).filter(|i| !own.contains(i)).collect()
+                        modtool::loading_mods(&cx, Vec::new(), list.clone()).into_iter().map(|l| l.id).collect();
+                    let named = modtool::loading_mods(&cx, dev.clone(), list).into_iter().map(|l| l.id);
+                    named.filter(|i| !own.contains(i)).collect()
                 };
                 (with, devs)
             },
@@ -331,7 +368,7 @@ mod tests {
         // (the builder's copy of the list: what the bounds read, never the file the game may have written since)
         let snapshot = || Arc::new(std::sync::Mutex::new(std::fs::read(d.join("profile/profile.json")).ok()));
         let copy = snapshot();
-        let b = Bounds::of(&d.join("profile"), &d.join("version"), &d.join("cache"), copy.clone());
+        let b = Bounds::of(&d.join("profile"), &d.join("version"), &d.join("cache"), copy.clone(), Vec::new());
         let chat = b.bound_of("mooki/chat").expect("an enabled mod's manifest");
         assert!(chat.lan && !chat.any && chat.origins == vec!["https://chat.example.org".to_owned()], "{chat:?}");
         assert!(b.bound_of("mooki/off").is_none(), "a disabled mod bounds nothing");
@@ -397,12 +434,83 @@ mod tests {
             &d.join("cache"),
             list,
             vec![d.join("dev/hud")],
+            Vec::new(),
         )
         .on_unconfirmed(move |id| t2.lock().unwrap().push(id.to_owned()));
         assert!(b.bound_of("mooki/on").is_some_and(|x| !x.any), "not confirmed: no network yet");
         assert_eq!(*told.lock().unwrap(), ["mooki/on"], "the builder asked at the grant");
         assert!(b.bound_of("mooki/hud").is_some_and(|x| x.any), "a development mod: confirmed by the developer");
         assert_eq!(*told.lock().unwrap(), ["mooki/on"], "a development mod is never asked about");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A mod the test mode tests (`HOS_MOD_TESTS`) is known by its manifest and asked about, as a player's mod is: no
+    /// network before the player's yes, which choosing to test it is not.
+    #[test]
+    fn a_mod_under_test_is_asked_about_as_any_other() {
+        let d = std::env::temp_dir().join(format!("build-driver-net-tested-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let api = api::bindings::API_VERSION;
+        let put = |dir: &Path, id: &str| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("main.js"), "1").unwrap();
+            std::fs::write(
+                dir.join("mod.toml"),
+                format!("id = \"{id}\"\nname = \"X\"\nversion = \"1.0.0\"\napi = \"{api}\"\nruntime = \"js\"\nentry = \"main.js\"\npermissions = [\"net:*\"]\n"),
+            )
+            .unwrap();
+        };
+        put(&d.join("tested/one"), "mooki/one");
+        put(&d.join("tested/two"), "mooki/two");
+        put(&d.join("tested/_off"), "mooki/off");
+        std::fs::create_dir_all(d.join("profile")).unwrap();
+        std::fs::write(d.join("profile/profile.json"), r#"{"v":1,"mods":[]}"#).unwrap();
+        let tests = |v: &str| tested_mods(&[("HOS_MOD_TESTS".to_owned(), v.to_owned())]);
+        let at = |rel: &str| d.join(rel).to_str().unwrap().to_owned();
+        assert_eq!(tests(&at("tested/one")), [d.join("tested/one")], "one mod");
+        assert_eq!(
+            tests(&at("tested")),
+            [d.join("tested").join("one"), d.join("tested").join("two")],
+            "a folder of them"
+        );
+        for none in ["", "0", "tested", "../tested"] {
+            assert!(tests(none).is_empty(), "{none:?}");
+        }
+        assert!(tested_mods(&[]).is_empty());
+
+        let list = Arc::new(std::sync::Mutex::new(std::fs::read(d.join("profile/profile.json")).ok()));
+        let told = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let t2 = told.clone();
+        let b = Bounds::of_with_dev(
+            &d.join("profile"),
+            &d.join("version"),
+            &d.join("cache"),
+            list,
+            vec![d.join("tested").join("two")],
+            tests(&at("tested")),
+        )
+        .on_unconfirmed(move |id| t2.lock().unwrap().push(id.to_owned()));
+        let any = |id: &str| b.bound_of(id).map(|x| x.any);
+        assert_eq!(any("mooki/one"), Some(false), "known, and no network before a yes");
+        assert_eq!(*told.lock().unwrap(), ["mooki/one"], "asked about");
+        assert_eq!(any("mooki/two"), Some(true), "named by the developer too: a development mod");
+        assert_eq!(*told.lock().unwrap(), ["mooki/one"], "which is not asked about");
+        assert!(any("mooki/off").is_none() && any("tests:mooki/one").is_none());
+        // (the player's yes, kept as any mod's is)
+        let trust = api::loader::trust::path(&d.join("profile"));
+        let from = {
+            let mut g = b.cached.lock().unwrap();
+            let (loading, _) = g.get_or_insert_with(|| (b.read)());
+            loading.iter().find(|l| l.id == "mooki/one").and_then(|l| l.from.clone()).expect("its copy's")
+        };
+        let yes = api::loader::trust::edit(None, "mooki/one", &from, "net", r#"["net:*"]"#).unwrap();
+        std::fs::write(&trust, yes).unwrap();
+        b.stale();
+        assert_eq!(any("mooki/one"), Some(true), "confirmed");
+        // (changed since: another copy, asked about again)
+        std::fs::write(d.join("tested/one/main.js"), "2").unwrap();
+        b.stale();
+        assert_eq!(any("mooki/one"), Some(false), "a yes is the copy's it was given to");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -7,7 +7,7 @@ import log from "longshot/log";
 
 const stone = item({
   id: "ShockStone",
-  from: "Weapon_Bomb",
+  from: "Obj_Bomb",
   name: { en: "Shock Stone", fr: "Pierre de choc" },
   description: { en: "Lift it: what stands near is thrown back.", fr: "Soulevez-la : ce qui est près est repoussé." },
   scripts: ["magic-item.Shockwave"],

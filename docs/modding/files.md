@@ -52,7 +52,7 @@ Ship the one file instead, in a folder named as the archive, at its path inside 
 
 ```
 mods/
-  03-tougher-octorok/romfs/Pack/Actor/Enemy_Octorok.pack.zs/Component/EnemyParam/Octorok.game__component__EnemyParam.bgyml
+  03-tougher-octorok/romfs/Pack/Actor/Enemy_Octorok.pack.zs/Life/LifeParameters/Enemy_Octorok.game__life__LifeParameters.bgyml
 ```
 
 - The folder `romfs/<archive's path>/` is a folder whose name ends in `.zs`, named as the archive's file is in the RomFS.
@@ -86,21 +86,24 @@ Put patch files in a `patches` folder beside your mod's `romfs` folder, at any p
 mods/
   03-tougher-octorok/
     romfs/                                    (a mod is a folder with romfs, exefs or cheats: it may be empty)
-    patches/Component/EnemyParam/Octorok.json
+    patches/Life/LifeParameters/Enemy_Octorok.json
 ```
 
 ```json
 {
-  "target": "Component/EnemyParam/Octorok.game__component__EnemyParam.bgyml",
+  "target": "Life/LifeParameters/Enemy_Octorok.game__life__LifeParameters.bgyml",
   "description": "Octoroks take three hits",
   "ops": [
-    { "op": "set", "path": "Life", "value": 12 },
+    { "op": "set", "path": "MaxLife", "value": 12 },
     { "op": "set", "path": "Speed", "value": 1.5, "type": "float" },
     { "op": "add", "path": "Drops/-", "value": { "Name": "Rupee", "Count": 1 } },
     { "op": "remove", "path": "Unused" }
   ]
 }
 ```
+
+(`MaxLife` is the file's own key. The other three show the forms only: the file has no such keys, so the log would name
+them as left out.)
 
 - `target` is the file's path inside the RomFS, `/` between its parts (no leading `/`, no `.` or `..` part, no `\` or
   `:`). When it is a file of the RomFS (the game's own, or one a mod serves) that file is

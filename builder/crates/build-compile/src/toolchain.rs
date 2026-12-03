@@ -604,12 +604,17 @@ mod tests {
         std::fs::write(d.join("m.c"), "int mainCRTStartup(void) { return 0; }\n").unwrap();
         // (lld as lld-link through -B, as the MSVC route links: llvm-mingw has no lld-link, only ld.lld)
         let mut b = Vec::new();
+        let mut path = std::env::var_os("PATH").unwrap_or_default();
         if let Some(lld) = which("lld").or_else(|| which("ld.lld")) {
             place_lld_link(&lld, &d.join("tools")).unwrap();
             b.push(format!("-B{}", d.join("tools").display()));
+            // (llvm-mingw's lld needs the DLLs beside it, which are not beside its new name: found on the PATH)
+            let beside = lld.parent().map(Path::to_path_buf).into_iter();
+            path = std::env::join_paths(beside.chain(std::env::split_paths(&path))).unwrap();
         }
         let link = |out: &str, extra: &[String]| {
             let status = clang(&cc)
+                .env("PATH", &path)
                 .args(&b)
                 .args(["--target=x86_64-pc-windows-msvc", "-fuse-ld=lld", "-nostdlib", "-O1", "-o"])
                 .arg(d.join(out))

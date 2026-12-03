@@ -60,7 +60,7 @@ pub fn connect(
         Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.raw_os_error() == Some(libc_einprogress()) => {}
         Err(e) => return Err(e),
     }
-    // (a non-blocking connect looked at every 10 ms: connected once it has a peer, failed once it has an error)
+    // (a non-blocking connect looked at every 10 ms: connected once it says so, failed once it has an error)
     loop {
         if stop.load(Ordering::Acquire) {
             return Err(closing());
@@ -68,7 +68,7 @@ pub fn connect(
         if let Some(e) = s.take_error()? {
             return Err(e);
         }
-        if s.peer_addr().is_ok() {
+        if connected(&s)? {
             break;
         }
         if Instant::now() >= deadline {
@@ -81,6 +81,35 @@ pub fn connect(
     s.set_read_timeout(Some(SLICE))?;
     s.set_write_timeout(Some(SLICE))?;
     Ok(s.into())
+}
+
+/// Whether the connect under way on `s` is done: it has a peer.
+#[cfg(unix)]
+fn connected(s: &Socket) -> io::Result<bool> {
+    Ok(s.peer_addr().is_ok())
+}
+
+/// Whether the connect under way on `s` is done (`Err`: it failed): the socket can be written to. Not whether it has a
+/// peer's address: Windows gives it one while it still connects.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn connected(s: &Socket) -> io::Result<bool> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{FD_SET, SOCKET, SOCKET_ERROR, TIMEVAL, select};
+    let mut fd_array = [0; 64];
+    fd_array[0] = s.as_raw_socket() as SOCKET;
+    let one = FD_SET { fd_count: 1, fd_array };
+    let (mut done, mut failed) = (one, one);
+    let now = TIMEVAL { tv_sec: 0, tv_usec: 0 };
+    // SAFETY: sets of one open socket each, written back; the time lives across the call, which does not wait.
+    let n = unsafe { select(0, std::ptr::null_mut(), &mut done, &mut failed, &now) };
+    if n == SOCKET_ERROR {
+        return Err(io::Error::last_os_error());
+    }
+    if failed.fd_count > 0 {
+        return Err(s.take_error()?.unwrap_or_else(|| io::ErrorKind::ConnectionRefused.into()));
+    }
+    Ok(done.fd_count > 0)
 }
 
 /// EINPROGRESS where the platform says it (Unix); a value no error has elsewhere.
@@ -164,5 +193,46 @@ impl Write for Sock {
     }
     fn flush(&mut self) -> io::Result<()> {
         self.tcp.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn none(_: Option<Socket>) {}
+
+    /// An address no host has (TEST-NET-1, RFC 5737): a connect there is under way until its deadline, or the system
+    /// says it has no way there. Never an error of the engine's own use of the socket.
+    const NOBODY: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1));
+
+    #[test]
+    fn a_connect_under_way_is_waited_for() {
+        // (Windows gives a socket its peer's address before it is connected: taken for connected, its options were set
+        // then, which Windows refuses as an invalid argument, and no host but this PC was ever reached)
+        let stop = AtomicBool::new(false);
+        let e = connect(NOBODY, 443, Instant::now() + Duration::from_millis(400), &stop, &none).unwrap_err();
+        assert_ne!(e.kind(), io::ErrorKind::InvalidInput, "{e:?}");
+        assert_ne!(e.kind(), io::ErrorKind::NotConnected, "{e:?}");
+    }
+
+    #[test]
+    fn a_stop_ends_a_connect_under_way() {
+        let stop = AtomicBool::new(true);
+        let e = connect(NOBODY, 443, Instant::now() + Duration::from_secs(20), &stop, &none).unwrap_err();
+        assert!(is_closing(&e) || e.kind() != io::ErrorKind::TimedOut, "{e:?}");
+    }
+
+    #[test]
+    fn a_listener_is_connected_to_and_a_closed_port_says_so() {
+        let stop = AtomicBool::new(false);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = l.local_addr().unwrap();
+        let until = || Instant::now() + Duration::from_secs(10);
+        let s = connect(at.ip(), at.port(), until(), &stop, &none).unwrap();
+        assert_eq!(s.peer_addr().unwrap(), at);
+        drop((s, l));
+        let e = connect(at.ip(), at.port(), until(), &stop, &none).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::ConnectionRefused, "{e:?}");
     }
 }

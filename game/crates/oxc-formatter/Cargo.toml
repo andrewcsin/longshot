@@ -42,3 +42,6 @@ phf = { version = "0.14.0", features = ["macros"] }
 rustc-hash = "2"
 smallvec = { version = "1.15.2", features = ["union", "serde"] }
 unicode-width = "0.2"
+
+# (its own root: cargo looks above this checkout for one otherwise, and takes a checkout it is nested in, as a worktree is, for it)
+[workspace]

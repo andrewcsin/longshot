@@ -161,3 +161,11 @@ impl SiteError {
         }
     }
 }
+
+/// A test's turn, held to its end: the tests that run the phase or retire share one phase and one list of what is
+/// retired. Another's reclaim, half done, has what a test waits for; another's run moves the phase to its thread.
+#[cfg(test)]
+pub(crate) fn turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}

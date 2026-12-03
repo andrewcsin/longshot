@@ -88,7 +88,7 @@ so only what the change touches is made: the patched file of that path, the pack
 module's outputs when its scripts changed (it runs again). The log says each path served anew:
 
 ```text
-mods: hot reload: Component/EnemyParam/Octorok.game__component__EnemyParam.bgyml changed: served anew from its next load
+mods: hot reload: Life/LifeParameters/Enemy_Octorok.game__life__LifeParameters.bgyml changed: served anew from its next load
 mods: hot reload: local/tougher-octoroks: rebuilt while the game runs, 1 paths served anew from their next load, 0 held to the next start, 12 ms
 ```
 

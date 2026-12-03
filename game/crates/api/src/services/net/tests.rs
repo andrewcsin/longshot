@@ -314,3 +314,29 @@ fn an_optional_origin_granted_is_not_sent_and_the_required_ones_are() {
     assert_eq!(g.origins, ["wss://a.org"], "{g:?}");
     assert!(!g.any && !g.lan);
 }
+
+/// A mod's tests, "tests:<id>", reach what their mod may, as its tests in the game do everything else: its grants, its
+/// manifest, and its id, the only one the builder knows a manifest by. No more than the mod, and nothing of another's.
+#[test]
+fn a_mods_tests_reach_what_the_mod_may_and_no_more() {
+    let main = MainThread::for_tests();
+    host_sys::fake::reset();
+    let mut s = Services::for_tests(Arc::new(MemDisk::new()));
+    let m = manifest(
+        r#"{"id":"app/net","name":"Net","version":"1.0.0","api":"0.3","runtime":"js","entry":"main.js","net":["wss://a.org","wss://b.org"],
+            "optionalPermissions":["net:wss://b.org"]}"#,
+        Reader::Player,
+    );
+    let id = ModId::new("app/net");
+    s.mod_starting(&main, &id, &m, &Grants::from_names(["net:wss://a.org", "net:wss://b.org"]), false);
+    let tests = ModId::new("tests:app/net");
+    let g = s.grant_of(&tests);
+    assert!(g.origins.is_empty() && !g.any && !g.lan, "no runner: no grant ({g:?})");
+    s.perms.get_mut().runner_of("tests:app/net", "app/net", Grants::from_names(["state.write"]));
+    let g = s.grant_of(&tests);
+    assert_eq!((g.id.as_str(), &g.origins[..]), ("app/net", &["wss://a.org".to_owned()][..]), "{g:?}");
+    assert!(!g.any && !g.lan && g.ipc.is_empty());
+    assert_eq!(g.origins, s.grant_of(&id).origins, "as the mod");
+    // (another mod's tests: nothing of this one's)
+    assert!(s.grant_of(&ModId::new("tests:app/other")).origins.is_empty());
+}

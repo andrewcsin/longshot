@@ -390,7 +390,7 @@ const char *hos_version(void) { return "test-1"; }
 /* (the map Link is in: FAKEMAP at the start, unknown without it; the Debug tab's teleports: destination 0 Field (the
    adult's Field_A), 1 Market; one asked is taken at the frame after, and its load keeps Link from his updates 15 frames) */
 static char cur_map[64];
-static int tp_pending = -1, tp_until = -1, child_now = 1, tp_cancels;
+static int tp_pending = -1, tp_until = -1, child_now = 1;
 int game_current_map(char *out, size_t cap) {
     if (!cur_map[0]) return 0;
     snprintf(out, cap, "%s", cur_map);
@@ -409,7 +409,7 @@ int game_destination(int index, const char **child, const char **adult) {
 }
 int game_teleport_ask(int index) { tp_pending = index; return 1; }
 int game_age_ask(int adult) { child_now = !adult; return 1; }
-void game_teleport_cancel(int ticket) { (void)ticket; tp_cancels++; }
+void game_teleport_cancel(int ticket) { (void)ticket; }
 int64_t hos_now_ns(void) { return (int64_t)game_fr * 16666667; }
 const char *hos_user_dir = ".";
 #ifndef _WIN32

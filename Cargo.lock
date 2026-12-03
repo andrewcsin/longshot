@@ -557,6 +557,7 @@ dependencies = [
  "crc32fast",
  "flate2",
  "game-files",
+ "host-sys",
  "lzma-rs",
  "matroska-demuxer",
  "png",
@@ -798,6 +799,7 @@ name = "cfg"
 version = "0.1.0"
 dependencies = [
  "a64",
+ "host-sys",
  "image 0.1.0",
  "thiserror 2.0.21",
 ]
@@ -909,6 +911,7 @@ name = "code-mods"
 version = "0.1.0"
 dependencies = [
  "content",
+ "host-sys",
  "mod-manifest",
  "mod-store",
  "profile-mods",
@@ -1484,6 +1487,7 @@ version = "0.1.0"
 dependencies = [
  "a64",
  "cfg",
+ "host-sys",
  "image 0.1.0",
  "mir",
  "sha1_smol",
@@ -2008,6 +2012,7 @@ version = "0.1.0"
 dependencies = [
  "build-core",
  "code-mods",
+ "host-sys",
  "libc",
  "lz4_flex",
  "mod-manifest",
@@ -2882,6 +2887,7 @@ version = "0.1.0"
 dependencies = [
  "build-core",
  "game-files",
+ "host-sys",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3181,6 +3187,7 @@ dependencies = [
  "build-core",
  "cfg",
  "edits",
+ "host-sys",
  "image 0.1.0",
  "llvm",
  "mir",
@@ -3531,6 +3538,7 @@ dependencies = [
  "blobstore",
  "build-core",
  "content",
+ "host-sys",
  "mods-stamp",
  "serde",
  "serde_json",
@@ -6057,6 +6065,7 @@ version = "0.1.0"
 dependencies = [
  "a64",
  "cfg",
+ "host-sys",
  "image 0.1.0",
  "serde_json",
  "site-table",

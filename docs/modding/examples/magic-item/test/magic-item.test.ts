@@ -4,7 +4,7 @@
 import type { FakeContent, FakeGame, Tests } from "longshot/testing";
 
 const WORD = "Mf4405914";   // (the FNV-1a 32 of "local/magic-item")
-const STONE = `Weapon_${WORD}_ShockStone`;
+const STONE = `Obj_${WORD}_ShockStone`;
 
 function content(game: FakeGame): FakeContent {
   if (!game.content)

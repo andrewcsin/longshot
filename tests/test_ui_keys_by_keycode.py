@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 RUN_ALL_ARGS = ["--cc", "{cc}"]
+RUN_ALL_SKIP = {"windows": "built over host/posix (Linux)"}
 
 ROOT = Path(__file__).resolve().parents[1]
 

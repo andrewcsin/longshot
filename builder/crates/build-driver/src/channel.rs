@@ -857,13 +857,16 @@ fn net_channel(shared: &Arc<Shared>, id: u64) -> Result<(), OpError> {
     let bounds = shared.net_bounds.get_or_init(|| {
         // (a loaded mod whose network the player has not confirmed, however it was switched on: asked about)
         let weak = Arc::downgrade(shared);
-        Arc::new(crate::net::Bounds::of(&c.profile, &c.version, &c.cache, shared.mods_list.clone()).on_unconfirmed(
-            move |id| {
-                if let Some(s) = weak.upgrade() {
-                    net_ask_for(&s, id);
-                }
-            },
-        ))
+        let tested = crate::net::tested_mods(&c.switches);
+        Arc::new(
+            crate::net::Bounds::of(&c.profile, &c.version, &c.cache, shared.mods_list.clone(), tested).on_unconfirmed(
+                move |id| {
+                    if let Some(s) = weak.upgrade() {
+                        net_ask_for(&s, id);
+                    }
+                },
+            ),
+        )
     });
     let cfg = net_broker::Config {
         system_ipc: bounds.system_ipc(),
@@ -887,22 +890,31 @@ fn net_channel(shared: &Arc<Shared>, id: u64) -> Result<(), OpError> {
         (std::fs::File::from(pair.0), std::fs::File::from(pair.1))
     };
     #[cfg(windows)]
-    let (ours, theirs) = match build_core::sandbox_windows::pipe_pair() {
-        Ok((a, b)) => (std::fs::File::from(a), std::fs::File::from(b)),
+    let (ours, theirs) = match build_core::sandbox_windows::message_pair() {
+        Ok((a, b)) => (a, std::fs::File::from(b)),
         Err(e) => return Err(failed(e.to_string())),
     };
     let writer = Mutex::new(ours.try_clone().map_err(|e| failed(e.to_string()))?);
     let put: net_broker::PutFrame = Arc::new(move |f: &[u8]| {
-        use std::io::Write;
-        writer.lock().unwrap_or_else(|p| p.into_inner()).write_all(f).is_ok()
+        #[cfg_attr(windows, allow(unused_mut))]
+        let mut w = writer.lock().unwrap_or_else(|p| p.into_inner());
+        #[cfg(unix)]
+        let r = std::io::Write::write_all(&mut *w, f);
+        #[cfg(windows)]
+        let r = w.write(f);
+        r.is_ok()
     });
     let serving = shared.net_serving.clone();
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut reader = ours;
     std::thread::Builder::new()
         .name("net-channel".into())
         .spawn(move || {
-            use std::io::Read;
-            crate::net::serve(cfg, |b| reader.read(b), put);
+            #[cfg(unix)]
+            let read = |b: &mut [u8]| std::io::Read::read(&mut reader, b);
+            #[cfg(windows)]
+            let read = |b: &mut [u8]| reader.read(b);
+            crate::net::serve(cfg, read, put);
             serving.store(false, Ordering::SeqCst);
         })
         .map_err(|e| failed(e.to_string()))?;
@@ -1070,7 +1082,9 @@ fn net_ask_one(s: &Arc<Shared>, id: &str) -> crate::net_ask::Answer {
     let c = &s.cfg;
     let trust = api::loader::trust::path(&c.profile);
     let list = s.mods_list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-    let loading = mods_reading(c, |cx| modtool::loading_mods(cx, Vec::new(), list));
+    // (the mods under test too, as the bounds know them)
+    let tested = crate::net::tested_mods(&c.switches);
+    let loading = mods_reading(c, |cx| modtool::loading_mods(cx, tested, list));
     // (the yes is bound to the copy the builder read itself: its "from")
     let Some((m, from)) = loading.into_iter().find(|l| l.id == id).and_then(|l| Some((l.manifest?, l.from?))) else {
         return Answer::Nothing;

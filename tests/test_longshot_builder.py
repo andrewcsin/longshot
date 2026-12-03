@@ -151,14 +151,14 @@ class Program(unittest.TestCase):
                                                  "longshot-builder, before its pack"])
         self.assertEqual(self.whats(steps)[-3:], ["the pack", "the program with its pack", "its headers"])
         build = dict((w, a) for w, a, _ in steps)["longshot-builder, before its pack"]
-        self.assertIn("/t/link-tools/sysroot", build)
+        self.assertIn(os.path.join("/t", "link-tools", "sysroot"), build)
         self.assertEqual(build[build.index("--profile") + 1], "dist")
         third = [e for w, _, e in steps if w == "the third-party objects"][0]
         self.assertEqual(third["LONGSHOT_THIRD_PARTY_OBJECTS"], "0", "no last release: everything compiled")
         pack = dict((w, a) for w, a, _ in steps)["the pack"]
         self.assertNotIn("--reuse", pack)
         self.assertIn("pr-1-0123abcd", pack)
-        self.assertIn("third_party/renhdrum/renhdrum.so=/t/renhdrum/renhdrum.so", pack)
+        self.assertIn("third_party/renhdrum/renhdrum.so=" + os.path.join("/t", "renhdrum", "renhdrum.so"), pack)
         renhdrum = dict((w, a) for w, a, _ in steps)["RenHDrum"]
         self.assertEqual(renhdrum[2], os.path.join(ROOT, "scripts", "renhdrum.py"), "the scripts' own, never the tree's")
 

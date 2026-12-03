@@ -633,8 +633,8 @@ run has shown the game reading a new one yet.
 ```ts
 import { patch } from "longshot/content";
 
-patch({ target: "Component/EnemyParam/Octorok.game__component__EnemyParam.bgyml",
-        ops: [{ op: "set", path: "Life", value: 12 }] });
+patch({ target: "Life/LifeParameters/Enemy_Octorok.game__life__LifeParameters.bgyml",
+        ops: [{ op: "set", path: "MaxLife", value: 12 }] });
 ```
 
 Any [patch file](files.md#typed-patches-changing-keys-not-whole-files) a mod's `patches/` folder can hold, as a call: keys of a parameter file

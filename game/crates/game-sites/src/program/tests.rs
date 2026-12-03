@@ -47,6 +47,7 @@ fn publish(id: SnapshotId, speed: f32, size: f32) {
 
 #[test]
 fn the_text_rules_scale_the_step_and_keep_the_panes_size() {
+    let _turn = crate::turn();
     setup();
     let id = snapshot::claim(2).unwrap();
     let p = program("system/text", TEXT_RULES, Some(id)).unwrap();
@@ -88,6 +89,7 @@ fn the_text_rules_scale_the_step_and_keep_the_panes_size() {
 
 #[test]
 fn a_field_never_scaled_is_left_alone_at_a_factor_of_one() {
+    let _turn = crate::turn();
     const ANIM: u64 = 0x9200_0000;
     const WRAPPER: u64 = ANIM + 0x100;
     setup_at(ANIM);
@@ -110,6 +112,7 @@ fn a_field_never_scaled_is_left_alone_at_a_factor_of_one() {
 
 #[test]
 fn a_rule_is_checked_against_its_site_and_its_tier_is_what_it_reaches() {
+    let _turn = crate::turn();
     let id = snapshot::claim(2).unwrap();
     let one = |owner: &str, body: &str| {
         let rules = parse(&format!("format = 1\n[[rule]]\n{body}\n")).unwrap();
@@ -142,6 +145,7 @@ fn a_rule_is_checked_against_its_site_and_its_tier_is_what_it_reaches() {
 
 #[test]
 fn captures_take_arguments_fields_and_bounded_text() {
+    let _turn = crate::turn();
     fake::reset();
     fake::map(0x9100_0000, 0x1000);
     let name = "Kokiri Forest";
@@ -172,6 +176,7 @@ fn captures_take_arguments_fields_and_bounded_text() {
 
 #[test]
 fn changes_work_at_the_places_width_and_answers_come_from_serial_sites_only() {
+    let _turn = crate::turn();
     let id = snapshot::claim(2).unwrap();
     let rules = parse(
         "format = 1\n\
@@ -196,6 +201,7 @@ fn changes_work_at_the_places_width_and_answers_come_from_serial_sites_only() {
 
 #[test]
 fn a_string_through_a_tagged_pointer_is_captured() {
+    let _turn = crate::turn();
     // (a name behind a tagged pointer: [[node + 0xe8] & ~3], at most 47 bytes, as the menus' screen names are kept)
     fake::reset();
     let node = 0x9300_0000;

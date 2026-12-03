@@ -738,6 +738,7 @@ mod tests {
 
     #[test]
     fn an_owner_alone_is_called_through_the_plain_trampoline() {
+        let _turn = crate::turn();
         let s = site("camera.view");
         set_owner(s, Some(Handler::Fn(at_camera_view))).unwrap();
         assert_eq!(SITES[s.0].slot.load(Ordering::Acquire), SITES[s.0].plain as *mut ());
@@ -748,6 +749,7 @@ mod tests {
 
     #[test]
     fn a_lone_function_handler_around_no_core_is_plain_too() {
+        let _turn = crate::turn();
         fn wrap(cx: &mut SiteCx<'_, '_>) -> i32 {
             cx.next() + 7
         }
@@ -772,6 +774,7 @@ mod tests {
 
     #[test]
     fn handlers_wrap_the_core_lowest_priority_first() {
+        let _turn = crate::turn();
         static LOG: Mutex<Vec<&str>> = Mutex::new(Vec::new());
         fn outer(cx: &mut SiteCx<'_, '_>) -> i32 {
             LOG.lock().unwrap().push("outer in");
@@ -801,6 +804,7 @@ mod tests {
 
     #[test]
     fn one_answerer_and_the_outranked_are_told_or_left_out() {
+        let _turn = crate::turn();
         static READS: AtomicI32 = AtomicI32::new(0);
         fn reader(cx: &mut SiteCx<'_, '_>) -> i32 {
             assert!(!cx.answers());
@@ -831,6 +835,7 @@ mod tests {
 
     #[test]
     fn outcome_sites_take_nothing_at_run_time() {
+        let _turn = crate::turn();
         let s = site("barrier.sleepClaim");
         assert_eq!(set_owner(s, Some(Handler::Fn(answer_one))), Err(SiteError::Outcome("barrier.sleepClaim")));
         assert!(matches!(add(s, 0, Handler::Fn(answer_one)), Err(SiteError::Outcome(_))));
@@ -845,6 +850,7 @@ mod tests {
 
     #[test]
     fn the_callee_is_put_back_before_each_handler() {
+        let _turn = crate::turn();
         fn clobber(cx: &mut SiteCx<'_, '_>) -> i32 {
             host_sys::call::set_site_callee(0xbad);
             cx.next()
@@ -871,6 +877,7 @@ mod tests {
 
     #[test]
     fn a_site_of_another_form_leaves_the_callee_alone() {
+        let _turn = crate::turn();
         // (no hook of it stores one: its hit reads none and puts none back, so an outer replace site's survives)
         fn clobber(cx: &mut SiteCx<'_, '_>) -> i32 {
             host_sys::call::set_site_callee(0xbad);
@@ -892,6 +899,7 @@ mod tests {
 
     #[test]
     fn a_removed_handlers_guard_passes_after_the_grace() {
+        let _turn = crate::turn();
         let s = site("menu.update");
         let h = add(s, 0, Handler::Fn(answer_one)).unwrap();
         // (a hook counted in before the removal, as one that loaded the old chain: counted in after it, another test's
@@ -909,6 +917,7 @@ mod tests {
 
     #[test]
     fn a_lone_function_handler_removed_while_running_waits_for_it() {
+        let _turn = crate::turn();
         static GUARD: Mutex<Option<Retired>> = Mutex::new(None);
         static HANDLE: Mutex<Option<HandlerHandle>> = Mutex::new(None);
         fn removes_itself(_: &mut SiteCx<'_, '_>) -> i32 {
@@ -933,6 +942,7 @@ mod tests {
 
     #[test]
     fn a_clash_reported_at_run_time_is_told_once() {
+        let _turn = crate::turn();
         static TOLD: AtomicI32 = AtomicI32::new(0);
         fn told(site: SiteId, holder: &str, refused: &str) {
             if site.name() == "text.boxLayout" && holder == "b/mod" && refused == "a/mod" {
@@ -948,16 +958,18 @@ mod tests {
 
     #[test]
     fn a_removed_handler_is_let_go_after_the_grace() {
+        let _turn = crate::turn();
         static GONE: AtomicI32 = AtomicI32::new(0);
         let s = site("menu.focus");
         let h = add(s, 0, Handler::Fn(answer_one)).unwrap();
+        // (a hook counted in before the removal, as one that loaded the old chain: a later one holds nothing back)
+        let e = READERS[s.0].enter();
         assert!(remove_then(
             h,
             Box::new(|| {
                 GONE.fetch_add(1, Ordering::SeqCst);
             })
         ));
-        let e = READERS[s.0].enter();
         retire::reclaim();
         assert_eq!(GONE.load(Ordering::SeqCst), 0, "a hook is still in the chain");
         READERS[s.0].leave(e);

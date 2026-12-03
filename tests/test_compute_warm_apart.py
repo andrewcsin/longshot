@@ -46,6 +46,7 @@ struct Program {
     std::vector<Stage> stages{Stage{}};
     std::atomic<bool> alive{true};
 };
+static void desc_template_destroy(const Program&) {}   // (RX_VK_CMD_FAST's: none made here)
 static int fails = 0;
 #define CHECK(c, what) do { if (!(c)) { std::printf("FAIL: %s\n", what); fails++; } } while (0)
 static std::atomic<bool> stop{false};

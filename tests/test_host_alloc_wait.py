@@ -66,12 +66,13 @@ def check_sites():
     nvn = (ROOT / "host/nvn_native.c").read_text(encoding="utf-8")
     for head, helper in (("static cmd_rec *cmd_adopt(", "hos_xcalloc("), ("static void cmd_release(", "hos_xrealloc("),
                          ("static void live_handle_add(", "hos_xcalloc("), ("static void pins_grow(", "hos_xcalloc("),
-                         ("static void *pool_get(", "hos_xmalloc(")):
+                         ("static void *pool_get(", "render_arena_get(")):
         body = block(nvn, head)
         if helper not in body or re.search(r"\b(malloc|calloc|realloc)\(", body):
             raise SystemExit("FAIL: %s allocates without %s" % (head, helper))
-    if nvn.count("hos_xmalloc(") != 3 or "hos_xmalloc(" not in block(nvn, "static void live_handle_add("):
-        raise SystemExit("FAIL: pool_get's two mallocs and live_handle_add's published table are not all hos_xmalloc")
+    if nvn.count("hos_xmalloc(") != 1 or "hos_xmalloc(" not in block(nvn, "static void live_handle_add("):
+        raise SystemExit("FAIL: live_handle_add's published table is not hos_xmalloc (pool_get's blocks are the render "
+                         "arena's, which never answers NULL)")
     for head in ("static void cmd_reserve_rec(", "static uint8_t *flatten("):
         body = block(nvn, head)
         if "pool_get(" not in body or re.search(r"if \(!\w+\) die\(", body):

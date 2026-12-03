@@ -5,6 +5,7 @@ layer built with a builder that refuses everything, every native open refused as
 - the program's own refusal is never said; an add-on's DLL's is, with the path and the DLL, once a path;
 - Windows' shell (windows.storage.dll, which asks for folders for whoever calls it) is looked past: the program's own
   call through it is not said, an add-on's is said as the add-on's;
+- past 256 paths none is said again and again;
 - a module in the Windows folder (a driver's, Windows' own) is said as usual, never as an add-on's;
 - a DLL that could not be loaded is said for each of LoadLibraryW, LoadLibraryExW, LoadLibraryA and LoadLibraryExA (here
   a folder by a DLL's name, which Windows answers with ERROR_ACCESS_DENIED); one that is not there is not.
@@ -120,6 +121,14 @@ int main(int argc, char **argv) {
         CHECK(name, e == ERROR_ACCESS_DENIED && said_n == before + 1 && strstr(last, "refused loading") &&
                         strstr(last, "denied") && strstr(last, "addon.dll"));
     }
+    for (int i = 0; i < 400; i++) {
+        wchar_t many[64];
+        swprintf(many, 64, L"C:\\nowhere\\many%d.ini", i);
+        addon_open(many);
+    }
+    const int full = said_n;
+    for (int i = 0; i < 50; i++) addon_open(L"C:\\nowhere\\many399.ini");
+    CHECK("past 256 paths: none said again at every open", full <= 256 && said_n == full);
     const int before = said_n, e = addon_load(2, "not-there-at-all.dll", NULL);
     CHECK("a DLL that is not there is not said, its error kept", e == ERROR_MOD_NOT_FOUND && said_n == before);
     printf("checks %d\n", checks);

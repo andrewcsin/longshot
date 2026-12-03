@@ -156,6 +156,7 @@ static void note_refused(const char *what, const char *path) {
         int seen = 0;
         for (int i = 0; i < said_count && !seen; i++) seen = said_paths[i] == h;
         if (!seen && said_count < 256) said_paths[said_count++] = h;
+        else seen = 1;   /* (said before, or the table is full: not said at every open) */
         ReleaseSRWLockExclusive(&said_lock);
         if (!seen)
             log_fn("sandbox: refused %s %s to %ls: a place the sandbox gives no one (%s "

@@ -121,7 +121,8 @@ static uint64_t copy_pages(uint64_t at, const unsigned char *vec, uint64_t pages
    page where pages are 64 KB). Any failure
    (an unmap or mprotect between mincore and the call: ENOMEM, EINVAL; EFAULT, EINTR) copies that run a page at a time,
    which counts and skips page by page as before; the kernel's support is asked once (populate_supported) */
-static uint64_t populate_calls, populate_failed;   /* (the calls made and those that failed: the log line, the tests) */
+static uint64_t populate_calls, populate_failed, populate_most;   /* (the calls made, those that failed and the most pages
+                                                                       one call held: the log line, the tests) */
 static uint64_t run_pages(long page) {
     const uint64_t n = (64u << 10) / (uint64_t)page;
     return n ? n : 1;
@@ -138,6 +139,7 @@ static uint64_t touch_runs(uint64_t at, const unsigned char *vec, uint64_t pages
         while (e < pages && (vec[e] & 1) && e - k < most) e++;
         const uint64_t start = at + k * (uint64_t)page;
         populate_calls++;
+        if (e - k > populate_most) populate_most = e - k;
         if (!madvise((void *)(uintptr_t)start, (e - k) * (uint64_t)page, MADV_POPULATE_READ)) kept += e - k;
         else populate_failed++, kept += copy_pages(start, vec + k, e - k, page, memfd);
         k = e;
@@ -149,11 +151,18 @@ static uint64_t touch_runs(uint64_t at, const unsigned char *vec, uint64_t pages
    MADV_POPULATE_READ retry for ever, fixed by the kernel's 631426ba1d45 during 6.9's release candidates, so 6.9 is left
    out whole; the copy returns an error there), and the advice
    known: an empty range is accepted by a kernel that knows it and refused (EINVAL) by one that does not */
+static int populate_release_ok(const char *release) {
+    unsigned major = 0, minor = 0;
+    return sscanf(release, "%u.%u", &major, &minor) == 2 && (major > 6 || (major == 6 && minor >= 10));
+}
 static int populate_supported(void) {
     struct utsname u;
-    unsigned major = 0, minor = 0;
-    if (uname(&u) || sscanf(u.release, "%u.%u", &major, &minor) != 2 || major < 6 || (major == 6 && minor < 10)) return 0;
-    return !madvise(NULL, 0, MADV_POPULATE_READ);
+    return !uname(&u) && populate_release_ok(u.release) && !madvise(NULL, 0, MADV_POPULATE_READ);
+}
+
+/* The way this run touches: by runs unless HOS_CODE_WARM_COPY=1 or the kernel is not for them */
+static int populate_chosen(void) {
+    return !env_on_or("HOS_CODE_WARM_COPY", 0) && populate_supported();
 }
 
 /* The resident pages of [lo, hi) touched, 2 MB at a time (mincore just before the touch): by runs (touch_runs) when
@@ -190,7 +199,7 @@ static void *warm_thread(void *arg) {
     if (!vec) return NULL;
     int memfd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
     /* (HOS_CODE_WARM_COPY=1, or a kernel before 6.10: every page copied, as before the runs) */
-    const int populate = !env_on_or("HOS_CODE_WARM_COPY", 0) && populate_supported();
+    const int populate = populate_chosen();
     Range r[kMaxRanges];
     int n = 0;
     int64_t ranges_at = 0, said_at = 0, pass_ns = 0, passes = 0;

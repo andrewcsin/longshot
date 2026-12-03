@@ -2,7 +2,12 @@
 #define _GNU_SOURCE
 #include "../host/code_warm.c"
 #include <fcntl.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <stdarg.h>
+#include <stddef.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
 
 void hos_log(const char *fmt, ...) { (void)fmt; }
 
@@ -23,6 +28,39 @@ static void *unload(void *arg) {
         mmap(m->address, m->size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
     }
     return NULL;
+}
+
+/* Under a sandbox that refuses process_vm_readv (as the game's does), a run whose call fails is copied through
+   /proc/self/mem: a child process installs such a filter, unmaps a page of a 5-page run after mincore, and must still
+   count the other 4. Exit 0: it held; 77: no filter could be installed here (skipped); else failed. */
+static int sandboxed_copy(long page) {
+    pid_t child = fork();
+    if (child < 0) return 1;
+    if (!child) {
+        struct sock_filter f[] = {
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_process_vm_readv, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA)),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        };
+        struct sock_fprog prog = {(unsigned short)(sizeof f / sizeof f[0]), f};
+        if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog)) _exit(77);
+        int file = memfd_create("code-warm-sandbox", 0);
+        if (file < 0 || ftruncate(file, page * 5)) _exit(2);
+        for (int i = 0; i < 5; i++)
+            if (pwrite(file, "x", 1, (off_t)i * page) != 1) _exit(3);
+        char *map = mmap(NULL, (size_t)page * 5, PROT_READ, MAP_SHARED, file, 0);
+        unsigned char vec[5], byte;
+        struct iovec local = {&byte, 1}, remote = {map, 1};
+        if (map == MAP_FAILED || process_vm_readv(getpid(), &local, 1, &remote, 1, 0) != -1 || errno != EPERM) _exit(4);
+        if (mincore(map, (size_t)page * 5, vec) || munmap(map + 2 * (size_t)page, (size_t)page)) _exit(5);
+        int memfd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
+        populate_failed = 0;
+        _exit(memfd >= 0 && touch_runs((uintptr_t)map, vec, 5, page, memfd) == 4 && populate_failed >= 1 ? 0 : 6);
+    }
+    int status = 0;
+    if (waitpid(child, &status, 0) != child || !WIFEXITED(status)) return 1;
+    return WEXITSTATUS(status);
 }
 
 int main(void) {
@@ -67,16 +105,25 @@ int main(void) {
     unsigned major = 0, minor = 0;
     CHECK(!uname(&u) && sscanf(u.release, "%u.%u", &major, &minor) == 2);
     if (major > 6 || (major == 6 && minor >= 10)) CHECK(populate_supported() == !madvise(NULL, 0, MADV_POPULATE_READ));
+    /* the gate: 6.10 and later, never 6.9 (its release candidates came before the kernel's retry fix) */
+    CHECK(populate_release_ok("6.10.0") && populate_release_ok("6.12.9-arch1-1") && populate_release_ok("7.2.7-valve2-2"));
+    CHECK(!populate_release_ok("6.9.0-rc4") && !populate_release_ok("6.9.12") && !populate_release_ok("6.8.0-45-generic"));
+    CHECK(!populate_release_ok("5.15.0-1") && !populate_release_ok("5.14") && !populate_release_ok("x"));
+    /* HOS_CODE_WARM_COPY=1 turns the runs off; unset or 0 leaves them to the kernel */
+    CHECK(!setenv("HOS_CODE_WARM_COPY", "1", 1) && !populate_chosen());
+    CHECK(!setenv("HOS_CODE_WARM_COPY", "0", 1) && populate_chosen() == populate_supported());
+    CHECK(!unsetenv("HOS_CODE_WARM_COPY") && populate_chosen() == populate_supported());
     if (populate_supported()) fprintf(stderr, "code_warm_pass: the runs tested (Linux %s)\n", u.release);
     else fprintf(stderr, "code_warm_pass: the runs not tested: Linux %s has them off\n", u.release);
     for (int populate = populate_supported(); populate >= 0; populate--) {
         CHECK(!madvise(map, (size_t)page * kPages, MADV_DONTNEED));
-        populate_calls = populate_failed = 0;
+        populate_calls = populate_failed = populate_most = 0;
         CHECK(warm_range((uintptr_t)map, (uintptr_t)map + (uint64_t)page * kPages, page, runs_vec, -1, populate) ==
               kPages - 2);
         const uint64_t most = (64u << 10) / (uint64_t)page ? (64u << 10) / (uint64_t)page : 1;   /* (64 KB a call) */
         const uint64_t calls = (5 + most - 1) / most + (20 + most - 1) / most + (5 + most - 1) / most;
         CHECK(populate_calls == (populate ? calls : 0u));
+        CHECK(populate_most == (populate ? most : 0u));   /* (no call over 64 KB, and the 20-page run cut at it) */
         CHECK(populate_failed == 0);   /* (each call took its run: a kernel that refused them all would pass by the copy) */
         for (int i = 0; i < kPages; i++) CHECK(present(pagemap, map + (size_t)i * page, page) == (i != 5 && i != 26));
     }
@@ -98,6 +145,9 @@ int main(void) {
         CHECK(touch_runs((uintptr_t)(map + 8 * (size_t)page), runs_vec, 5, page, -1) == 4);
         CHECK(populate_failed == 1);
         CHECK(present(pagemap, map + 8 * (size_t)page, page) == 1 && present(pagemap, map + 12 * (size_t)page, page) == 1);
+        const int sandbox = sandboxed_copy(page);
+        if (sandbox == 77) fprintf(stderr, "code_warm_pass: the sandboxed copy not tested (no seccomp filter here)\n");
+        else CHECK(sandbox == 0);
     }
     close(pagemap);
     munmap(map, (size_t)page * kPages);

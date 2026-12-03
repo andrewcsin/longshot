@@ -38,6 +38,7 @@ void hos_tracy_start(void) {
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
 #include "../gpu/vk/vk_api.h"
 #include "longshot_profile.h"
+#include "hos_core_filter.h"   /* (no 512 GB shared window in a core dump) */
 #include <errno.h>
 #include <math.h>
 #include <stdio.h>
@@ -197,6 +198,7 @@ static int reserve_guest(void) {
             if (p == (void *)A64_HOST_BASE) {
                 fcntl((int)fd, F_SETFD, FD_CLOEXEC);
                 hos_guest_memfd = (int)fd;
+                hos_core_without_shared();
                 hos_log("mem: the guest window is the builder's memfd (%ld), shared with the renderer process", fd);
                 return 1;
             }
@@ -248,6 +250,7 @@ static int reserve_guest(void) {
                                MAP_SHARED | MAP_FIXED_NOREPLACE | MAP_NORESERVE, fd, 0);
                 if (p == (void *)A64_HOST_BASE) {
                     hos_guest_memfd = fd;
+                    hos_core_without_shared();
                     hos_log("mem: the guest window is a memfd's (%d), shared with the GPU as dma-bufs", fd);
                     return 1;
                 }

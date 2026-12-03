@@ -1,4 +1,4 @@
-//! Stops OoT's native fluid manager at acquire. The ground mist setting is read by the renderer's draw filter.
+//! Stops the game's native fluid manager at acquire. The ground mist setting is read by the renderer's draw filter.
 
 use api::mods::{Mod, ModCx, ModError};
 use api::services::ModApi;
@@ -6,7 +6,7 @@ use api::services::ModApi;
 const FLUID_SIMULATION_OFF: &str = "fluid_simulation_off";
 
 mod layout {
-    // OoT's Effects root and fluid manager, in the supported image.
+    // the game's Effects root and fluid manager, in the supported image.
     pub const EFFECT_ROOT: u64 = 0x84e5_e258;
     pub const EFFECTS: u64 = 0x1e8;
     pub const MANAGER: u64 = 0xb68;

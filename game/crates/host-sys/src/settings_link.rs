@@ -496,32 +496,14 @@ pub fn apply(now: &'static LsSettings, at_start: &'static LsSettings) -> bool {
 pub fn capabilities() -> Option<LsCapabilities> {
     #[cfg(not(feature = "fake"))]
     {
-        // (`menu_capabilities` locks `menu_mu`, probes upscalers, enumerates devices/lists and hashes the struct;
-        //  cache a non-empty snapshot on this thread for 250 ms, matching `settings_host::caps_generation`. None yet
-        //  is never cached so startup picks up the card as soon as it is ready.)
-        thread_local! {
-            static KEPT: std::cell::RefCell<Option<(i64, LsCapabilities)>> = const { std::cell::RefCell::new(None) };
-        }
-        const CAPS_KEPT_NS: i64 = 250_000_000;
-        let now = crate::time::now_ns();
-        let kept = KEPT.with(|k| {
-            k.borrow().as_ref().filter(|(made, _)| now.saturating_sub(*made) < CAPS_KEPT_NS).map(|(_, c)| c.clone())
-        });
-        if let Some(c) = kept {
-            return Some(c);
-        }
         let mut out = LsCapabilities::default();
         // SAFETY: out is a whole LsCapabilities the renderer fills.
         let ok = unsafe { crate::ffi::rx_capabilities(&raw mut out) } == 1;
-        let c = (ok && out.layout == CAPS_LAYOUT).then_some(out);
-        if let Some(ref got) = c {
-            KEPT.with(|k| *k.borrow_mut() = Some((now, got.clone())));
-        }
-        c
+        (ok && out.layout == CAPS_LAYOUT).then_some(out)
     }
     #[cfg(feature = "fake")]
     {
-        *fake::lock(&fake::CAPS_ASKED) += 1;
+        fake::CAPS_ASKED.with(|n| n.set(n.get() + 1));
         fake::lock(&fake::CAPS).clone()
     }
 }
@@ -1064,17 +1046,17 @@ pub fn fake_set(caps: Option<LsCapabilities>, status: Option<LsRendererStatus>) 
     *fake::lock(&fake::STATUS) = status;
 }
 
-/// (the stand-in renderer) How many times [`capabilities`] was asked since the last [`fake_capabilities_reset_asked`].
+/// (the stand-in renderer) Calls to [`capabilities`] on this thread since [`fake_capabilities_reset_asked`].
 #[cfg(feature = "fake")]
 #[must_use]
 pub fn fake_capabilities_asked() -> u64 {
-    *fake::lock(&fake::CAPS_ASKED)
+    fake::CAPS_ASKED.with(std::cell::Cell::get)
 }
 
 /// (the stand-in renderer) Reset [`fake_capabilities_asked`] to zero.
 #[cfg(feature = "fake")]
 pub fn fake_capabilities_reset_asked() {
-    *fake::lock(&fake::CAPS_ASKED) = 0;
+    fake::CAPS_ASKED.with(|n| n.set(0));
 }
 
 /// (the stand-in renderer) The last snapshot [`apply`] handed over.
@@ -1094,7 +1076,9 @@ mod fake {
 
     pub(super) static APPLIED: Mutex<Option<LsSettings>> = Mutex::new(None);
     pub(super) static CAPS: Mutex<Option<LsCapabilities>> = Mutex::new(None);
-    pub(super) static CAPS_ASKED: Mutex<u64> = Mutex::new(0);
+    thread_local! {
+        pub(super) static CAPS_ASKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
     pub(super) static STATUS: Mutex<Option<LsRendererStatus>> = Mutex::new(None);
     pub(super) static STARTUP: Mutex<Option<LsStartupView>> = Mutex::new(None);
     pub(super) static STATS: Mutex<Option<LsFrameStats>> = Mutex::new(None);

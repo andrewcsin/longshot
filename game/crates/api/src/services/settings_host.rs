@@ -77,6 +77,12 @@ pub(crate) struct SettingsHostService {
     decls_cache: BTreeMap<(ModId, Vec<String>, Vec<String>), Json>,
 }
 
+impl SettingsHostService {
+    pub(crate) fn gone(&mut self, id: &ModId) {
+        self.decls_cache.retain(|(owner, _, _), _| owner != id);
+    }
+}
+
 /// What `restart_pending`'s kept answer was worked out at: the frame, the settings' revision, the menu's questions.
 type PendingKey = (u64, Option<u64>, super::menu_flow::MenuFlow);
 
@@ -148,7 +154,7 @@ impl RowIndex {
 
 /// The declarations' generation: the settings service's declarations' (a mod that started or stopped), moved on by the
 /// renderer's capabilities' (a list that grew, a card chosen) and by the menu's language (the menu's texts made again
-/// in it), so the mod reads them again when any changes.
+/// in it), and by missing devices and their saved names, so the mod reads them again when any changes.
 fn generation_of(rows: &[MenuRow]) -> u64 {
     use std::hash::{Hash, Hasher};
     // (the rows' list is swapped whole when one changes: its hash kept by its address and length, worked out again only
@@ -172,7 +178,8 @@ fn generation_of(rows: &[MenuRow]) -> u64 {
     drop(kept);
     let caps = caps_generation();
     // (none said, or no status yet: 0, so a status that comes or goes with no language moves nothing)
-    let lang = link::status().map(|s| s.menu_lang()).filter(|l| !l.is_empty()).map_or(0, |l| {
+    let status = link::status();
+    let lang = status.as_ref().map(|s| s.menu_lang()).filter(|l| !l.is_empty()).map_or(0, |l| {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         l.hash(&mut h);
         h.finish()
@@ -181,6 +188,17 @@ fn generation_of(rows: &[MenuRow]) -> u64 {
     // change in the high bits, where the renderer's generation holds the later capabilities, DLSS 5's among them)
     let mut all = std::collections::hash_map::DefaultHasher::new();
     (caps, h, lang).hash(&mut all);
+    for (bit, name) in [
+        (link::ROW_OUTPUT_MISSING, "audio_output_device_name"),
+        (link::ROW_MONITOR_MISSING, "fullscreen_monitor_name"),
+        (link::ROW_MIC_MISSING, "microphone_device"),
+    ] {
+        let missing = status.as_ref().is_some_and(|s| s.row_bits & bit != 0);
+        missing.hash(&mut all);
+        if missing {
+            crate::settings::service::options_line(name).unwrap_or_default().trim_end().hash(&mut all);
+        }
+    }
     all.finish() & ((1 << 53) - 1) | 1
 }
 
@@ -1456,10 +1474,14 @@ impl SettingsHostApi for Services {
         let rows = self.menu_rows();
         read_count(0, 1);
         let generation = generation_of(&rows);
+        // Keep only small menu requests, with a fixed entry limit: scripts can supply arbitrary strings and lists.
+        let cacheable = cx.mod_id.as_str() == "system/menu"
+            && keys.iter().chain(&pages).map(String::len).sum::<usize>() <= 4096
+            && keys.len() + pages.len() <= 128;
         let cache_key = (cx.mod_id.clone(), keys.clone(), pages.clone());
         {
             let sv = self.settings_host.borrow();
-            if sv.decls_gen == generation
+            if cacheable && sv.decls_gen == generation
                 && let Some(cached) = sv.decls_cache.get(&cache_key)
             {
                 return Ok(cached.clone());
@@ -1479,7 +1501,12 @@ impl SettingsHostApi for Services {
             sv.decls_cache.clear();
             sv.decls_gen = generation;
         }
-        sv.decls_cache.insert(cache_key, out.clone());
+        if cacheable {
+            if sv.decls_cache.len() >= 16 {
+                sv.decls_cache.clear();
+            }
+            sv.decls_cache.insert(cache_key, out.clone());
+        }
         Ok(out)
     }
 
@@ -2335,5 +2362,26 @@ mod tests {
             .to_value()
             .expect("v3");
         assert_ne!(d3["generation"], d1["generation"], "new capabilities generation invalidates decls cache");
+
+        // Selecting Default clears the missing bit without changing the device list.
+        let device_keys = Json::from_value(&json!(["output_device"])).expect("device key");
+        let empty_pages = Json::from_value(&json!([])).expect("pages");
+        let caps = LsCapabilities::default();
+        let missing = link::LsRendererStatus { row_bits: link::ROW_OUTPUT_MISSING, ..Default::default() };
+        link::fake_set(Some(caps.clone()), Some(missing));
+        let before = SettingsHostApi::decls(&services, &mut cx, &device_keys, &empty_pages)
+            .expect("missing decl")
+            .to_value()
+            .expect("value");
+        link::fake_set(Some(caps), Some(link::LsRendererStatus::default()));
+        let after = SettingsHostApi::decls(&services, &mut cx, &device_keys, &empty_pages)
+            .expect("available decl")
+            .to_value()
+            .expect("value");
+        assert_ne!(before["generation"], after["generation"], "changed notifies subscribers");
+        assert_eq!(before["decls"][0]["choices"].as_array().unwrap().len(), 2);
+        assert_eq!(after["decls"][0]["choices"].as_array().unwrap().len(), 1);
+        assert_eq!(before["decls"][0]["hi"], 1);
+        assert_eq!(after["decls"][0]["hi"], 0);
     }
 }

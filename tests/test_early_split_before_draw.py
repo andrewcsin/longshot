@@ -4,9 +4,10 @@ at the next plain draw, never right after the writer, so no part begins with a m
 right after the writer, as on the Steam Deck where the early reads were measured. The writer's part ends no earlier than
 the writer either way, so a read that waits for that part still waits for its writer.
 
-The replay loop's steps (the end maybe_split asked for, before the op; the op; maybe_split's count; the early end, after
-the op) run on streams of draws, mesh draws and dispatches, with part_ends_before_draw, maybe_split, split_part and
-early_split cut from gpu/vk/vk_replay.cpp and compiled with stubs.
+The replay loop's steps (the end maybe_split asked for, before the op or, RX_VK_REPLAY_FAST on, in the plain draw's case; the
+op; maybe_split's count; the early end, after the op) run on streams of draws, mesh draws and dispatches, with
+part_ends_before_draw, maybe_split, split_part and early_split cut from gpu/vk/vk_replay.cpp and compiled with stubs, the
+replay's two ways each.
 
 python -I -B tests/test_early_split_before_draw.py [--cxx g++]
 """
@@ -34,6 +35,7 @@ FIXTURE = r"""
 #include <string>
 #include <vector>
 #include "part_adaptive_fast.h"
+#include "replay_fast.h"
 namespace part_adaptive_fast = mkwvk::part_adaptive_fast;
 struct {
     std::atomic<uint64_t> parts{0}, lazy_skips{0}, mismatches{0};
@@ -122,6 +124,10 @@ static int replay_stream(const std::string& stream) {
     int writer_part = -1;
     struct { bool render_enabled = true, raster_discard = false; } s;
     const bool early = early_on;
+    // (RX_VK_REPLAY_FAST: 0 ends the part before the switch on the op, else inside the plain draws' cases; its rarely-on
+    // flags hold the early end's switch, as replay()'s cold_flags do)
+    const int rf_mode = mkwvk::replay_fast::parse_env(getenv("RX_VK_REPLAY_FAST"));
+    const bool cold_flags = early;
     for (char c : stream) {
         struct { uint32_t op; } h = {c == 'd' ? (uint32_t)NOP_DRAW : c == 'm' ? (uint32_t)NOP_DRAW_MESH : (uint32_t)NOP_DISPATCH};
         bool split_after = false;
@@ -193,7 +199,12 @@ def main():
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     loop = block(replay, "void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActorSnapshot& turf_actor")
     before = between(loop, "// (the part's end maybe_split asked for", "switch (h.op) {")
-    after = block(loop, "if (early) {")
+    # (RX_VK_REPLAY_FAST on: the end asked for is made in each plain draw's case instead, the same line in the three)
+    in_case = [l.strip() for l in block(loop, "case NOP_DRAW: {").splitlines() if "part_end_wanted" in l]
+    if len(in_case) != 1:
+        raise SystemExit("FAIL: replay()'s NOP_DRAW case no longer makes the part's end asked for, RX_VK_REPLAY_FAST on")
+    before += "\nif (h.op == NOP_DRAW) {" + in_case[0] + "}\n"
+    after = block(loop, "if (rf_mode == 0 ? early : (cold_flags && early)) [[unlikely]] {")
     if "early_split(cmd);" not in after:
         raise SystemExit("FAIL: replay() no longer ends a writer's part through early_split")
     src = (FIXTURE.replace("/* COUNTERS */", between(replay, "std::atomic<int64_t> st_early_splits{0};", "/// The recording's part ends here"))
@@ -213,6 +224,8 @@ def main():
     # (a pass is always open here, so a part ends at the ceiling whichever threshold asked: the same with the adaptive ones off,
     # on and checked)
     runs = tuple((mode, dict(env, RX_VK_PART_ADAPTIVE=adaptive)) for adaptive in ("0", "1", "2") for mode, env in runs)
+    # (and the replay's two ways, RX_VK_REPLAY_FAST off and on)
+    runs = tuple((mode, dict(env, RX_VK_REPLAY_FAST=fast)) for fast in ("0", "1") for mode, env in runs)
     with tempfile.TemporaryDirectory(prefix="early-split-") as tmp:
         tmp = Path(tmp)
         c, exe = tmp / "split.cpp", tmp / ("split.exe" if os.name == "nt" else "split")

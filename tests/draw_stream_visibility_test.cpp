@@ -1,6 +1,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include <vulkan/vulkan.h>
 #include "part_adaptive_fast.h"
+#include "replay_fast.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -21,6 +22,7 @@
 #include <utility>
 #include <vector>
 namespace part_adaptive_fast = mkwvk::part_adaptive_fast;
+namespace replay_fast = mkwvk::replay_fast;
 static void require(bool ok,const char* why) { if(!ok) { std::fprintf(stderr,"FAIL: %s\n",why); std::exit(1); } }
 struct Allocation { std::vector<uint8_t> cpu,visible; };
 using VmaAllocation=Allocation*;
@@ -71,14 +73,16 @@ uint32_t pool_shift_first() { return 1; }   // (vk_draw.cpp: a slot's pool start
 std::atomic<uint64_t> pools_grown{0};
 VKAPI_ATTR VkResult VKAPI_CALL vkResetDescriptorPool(VkDevice,VkDescriptorPool,VkDescriptorPoolResetFlags) { return VK_SUCCESS; }
 VKAPI_ATTR void VKAPI_CALL vkDestroyDescriptorPool(VkDevice,VkDescriptorPool,const VkAllocationCallbacks*) {}
-struct Pass {}; Pass& pass() { static Pass p;return p; }
+struct Pass { void reset() {} }; Pass& pass() { static Pass p;return p; }   // (reset: RX_VK_REPLAY_FAST's)
 bool work_since_barrier=false;
 struct CmdBound { void reset() {} };   // (vk_draw.cpp's: what the command buffer has bound, forgotten by a new recording)
 CmdBound& bound() { static CmdBound b; return b; }
 void descriptors_disturbed() {}
 std::unordered_map<int,int>& handle_hits() { static std::unordered_map<int,int> h;return h; }
-struct BankCache { uint64_t at=0; };
+struct BankCache { uint64_t at=0, epoch=0; };
 std::array<std::array<BankCache,2>,2>& bank_cache() { static std::array<std::array<BankCache,2>,2> b;return b; }
+std::array<std::array<BankCache,2>,2>& bank_cache_check() { static std::array<std::array<BankCache,2>,2> b;return b; }   // (RX_VK_REPLAY_FAST=check's)
+uint64_t bank_cache_epoch=1;   // (RX_VK_REPLAY_FAST: the recording's bank cache resets by epoch)
 void make_dummies() {}
 void make_depth_dummies() {}
 void tex_desc_memo_begin_recording() {}   // (vk_draw.cpp: the memos a recording begins afresh, none kept here)

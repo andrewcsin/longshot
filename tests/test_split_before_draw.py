@@ -63,13 +63,23 @@ def main():
                               "rec_parts++;"])
 
     # replay(): before the switch on the op, for the three plain draws only, and only one that will be recorded
+    # (RX_VK_REPLAY_FAST off; on, the same end is made first thing in those three draws' cases, and in no other)
     loop = block(replay, "void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActorSnapshot& turf_actor")
-    order("replay", loop, ["if (part_end_wanted &&", "h.op == NOP_DRAW || h.op == NOP_DRAW_IDX || h.op == NOP_DRAW_INDIRECT",
+    order("replay", loop, ["if (rf_mode == 0 && part_end_wanted &&", "h.op == NOP_DRAW || h.op == NOP_DRAW_IDX || h.op == NOP_DRAW_INDIRECT",
                            "s.render_enabled && !s.raster_discard)", "split_part(cmd);", "switch (h.op) {"])
     head = loop[: loop.index("switch (h.op) {")]
     for op in ("NOP_DRAW_MESH", "NOP_DISPATCH"):
         if op in head[head.index("part_end_wanted") :]:
             raise SystemExit("replay() ends a part before a " + op + ": a part would begin with it")
+    body = loop[loop.index("switch (h.op) {") :]
+    first = "if (rf_mode != 0 && part_end_wanted && s.render_enabled && !s.raster_discard) split_part(cmd);"
+    for op in ("NOP_DRAW", "NOP_DRAW_IDX", "NOP_DRAW_INDIRECT"):
+        case = block(body, "case " + op + ": {")
+        if not case[case.index("{") + 1 :].lstrip().startswith(first):
+            raise SystemExit("replay(), RX_VK_REPLAY_FAST on, no longer ends the part asked for first in " + op + "'s case")
+    if body.count("part_end_wanted") != 3:
+        raise SystemExit("replay(), RX_VK_REPLAY_FAST on, ends a part in a case other than the three plain draws': a part "
+                         "could begin with a mesh draw or a dispatch")
 
     # the frame limiter's part before the upscale (HOS_FRAME_SKIP_TAIL) ends before a dispatch: the switch is off wherever a
     # part may end only before a plain draw

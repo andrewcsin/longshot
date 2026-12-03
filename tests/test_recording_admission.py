@@ -43,11 +43,13 @@ def main():
         pool = 'std::atomic<uint64_t> pools_grown{0};\n' + block(draw, 'uint32_t pool_shift_first() {') + '\n' + pool
     fixture = fixture.replace('/* POOL */', pool)
     fixture = fixture.replace('/* BEGIN */', block(draw, 'void draw_begin_recording(')).replace('/* DESCRIPTORS */', draw[start:end])
-    # (RX_VK_REPLAY_FAST, where the source has it: the recording's resets by epoch, and the bank cache's check copy)
+    # (RX_VK_REPLAY_FAST, where the source has it: the recording's resets by epoch, and the bank cache's check copy; the
+    # header is included first, its namespace named before the recording's resources use it)
     replay_fast_h = a.source / 'gpu' / 'vk' / 'replay_fast.h'
-    replay_fast = ('namespace replay_fast = mkwvk::replay_fast;\nthread_local uint64_t bank_cache_epoch = 1;\n'
+    has_replay_fast = replay_fast_h.is_file()
+    replay_fast = ('thread_local uint64_t bank_cache_epoch = 1;\n'
                    'std::array<std::array<BankCache, kNvnStages>, 2>& bank_cache_check() { static thread_local '
-                   'std::array<std::array<BankCache, kNvnStages>, 2> b; return b; }\n') if replay_fast_h.is_file() else ''
+                   'std::array<std::array<BankCache, kNvnStages>, 2> b; return b; }\n') if has_replay_fast else ''
     fixture = fixture.replace('/* BANK_CACHE */', block(draw, 'struct BankCache {') + ';\n' + replay_fast)
     fixture = fixture.replace('/* BANK_BRANCH */', block(block(draw, 'VkDescriptorBufferInfo uniform_range('), 'if (index == 0 || index == 2)'))
     cases = ['healthy', 'no-recording', 'initial-buffer', 'initial-map', 'initial-commit', 'pool-retry', 'parallel',
@@ -58,9 +60,10 @@ def main():
         cases = [a.case]
     with tempfile.TemporaryDirectory(prefix='recording-admission-') as tmp:
         cpp, exe = Path(tmp) / 'fixture.cpp', Path(tmp) / 'fixture.exe'
-        cpp.write_text(SETTINGS_CXX + fixture, encoding='utf-8')
+        alias = 'namespace replay_fast = mkwvk::replay_fast;\n' if has_replay_fast else ''
+        cpp.write_text(SETTINGS_CXX + alias + fixture, encoding='utf-8')
         flags = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all'] if a.sanitize else []
-        include = ['-include', str(replay_fast_h)] if replay_fast else []
+        include = ['-include', str(replay_fast_h)] if has_replay_fast else []
         subprocess.run([a.cxx, '-std=c++20', '-include', ENV_ON_H, '-include', str(ROOT / 'gpu' / 'vk' / 'flat_map.h'), *include, '-O1', '-pthread', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers', *flags,
                         '-I' + str(a.headers), str(cpp), '-o', str(exe)], check=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith('RX_VK_')}

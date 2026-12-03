@@ -1,6 +1,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include <vulkan/vulkan.h>
 #include "part_adaptive_fast.h"
+#include "replay_fast.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -24,6 +25,7 @@
 static void require(bool ok,const char* why) { if(!ok) { std::fprintf(stderr,"FAIL: %s\n",why); std::exit(1); } }
 struct Allocation { std::vector<uint8_t> cpu,visible; };
 namespace part_adaptive_fast = mkwvk::part_adaptive_fast;
+namespace replay_fast = mkwvk::replay_fast;
 using VmaAllocation=Allocation*;
 struct { VkDevice device{}; VkQueue queue{}; VkPhysicalDeviceProperties props{}; std::mutex present_mu; } dev;
 std::map<VkBuffer,Allocation> buffers;
@@ -93,14 +95,16 @@ void push_words_bulk_begin_recording() {}
 void mesh_conv_begin_recording() {}   // (vk_draw.cpp: RX_VK_MESH_CONV read for the recording)
 VKAPI_ATTR VkResult VKAPI_CALL vkResetDescriptorPool(VkDevice,VkDescriptorPool,VkDescriptorPoolResetFlags) { return VK_SUCCESS; }
 VKAPI_ATTR void VKAPI_CALL vkDestroyDescriptorPool(VkDevice,VkDescriptorPool,const VkAllocationCallbacks*) {}
-struct Pass {}; Pass& pass() { static Pass p;return p; }
+struct Pass { void reset() {} }; Pass& pass() { static Pass p;return p; }   // (reset: RX_VK_REPLAY_FAST's)
 bool work_since_barrier=false;
 struct CmdBound { void reset() {} };   // (vk_draw.cpp's: what the command buffer has bound, forgotten by a new recording)
 CmdBound& bound() { static CmdBound b; return b; }
 void descriptors_disturbed() {}
 std::unordered_map<int,int>& handle_hits() { static std::unordered_map<int,int> h;return h; }
-struct BankCache { uint64_t at=0; };
+struct BankCache { uint64_t at=0, epoch=0; };
 std::array<std::array<BankCache,2>,2>& bank_cache() { static std::array<std::array<BankCache,2>,2> b;return b; }
+std::array<std::array<BankCache,2>,2>& bank_cache_check() { static std::array<std::array<BankCache,2>,2> b;return b; }   // (RX_VK_REPLAY_FAST=check's)
+uint64_t bank_cache_epoch=1;   // (RX_VK_REPLAY_FAST: the recording's bank cache resets by epoch)
 void make_dummies() {}
 void make_depth_dummies() {}
 /* BEGIN */
@@ -120,6 +124,7 @@ bool fo_tracking() { return false; }   // (vk_replay.cpp: the GPU profiler, the 
 constexpr int kRecordings=2;
 Recording recordings[kRecordings];int recording_index=0;
 uint64_t rec_part_next=0;   // (the readback's part numbers: gpu/vk/vk_replay.cpp's begin_recording)
+bool mesh_batch_maybe_live=false;   // (vk_replay.cpp's: begin_recording forgets the last mesh batch, RX_VK_REPLAY_FAST)
 VkSemaphore batch_tl{};uint64_t batch_flushed=0;int flush_reason=0;constexpr int FR_SLOT=1;
 int64_t st_wait_ns=0;
 #define PROF(x) ((void)0)

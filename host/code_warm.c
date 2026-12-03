@@ -12,9 +12,10 @@
 
    The cost (that run): a pass 4 ms every 2 s at nice 19, 0.2 % of one core, keeping ~450 MB of the 840 MB mapped; the
    pages kept are code the game ran, which it would fault in again. Where all of the text stays cached (the Steam Deck,
-   ext4, 700+ MB kept) a pass that copied each page took 250-330 ms in play, 13-16 % of a core; it now touches each run of
-   cached pages with one madvise (touch_runs), a third of that (HOS_CODE_WARM_COPY=1: the copy, as before). A page let go between the look and the read is read
-   back by this thread, the only disk read it makes. On a PC with memory to spare nothing changes: those pages stay
+   ext4, 750 MB kept) a pass that copied each page took 311-348 ms in play, 13-16 % of a core; it now touches runs of
+   cached pages with one madvise each (touch_runs): 47-58 ms (HOS_CODE_WARM_COPY=1: the copy, as before). A page let go
+   between the look and the touch is read back by this thread, with the kernel's readahead around it: the only disk
+   reads it makes. On a PC with memory to spare nothing changes: those pages stay
    cached either way. HOS_CODE_WARM=0: no thread, as before. */
 #if defined(__linux__)
 #define _GNU_SOURCE
@@ -110,12 +111,14 @@ static uint64_t copy_pages(uint64_t at, const unsigned char *vec, uint64_t pages
 
 /* (longshot) The same pages touched a run at a time: madvise(MADV_POPULATE_READ) over each run of pages mincore found
    cached walks them in the kernel as a read of each would (GUP with FOLL_TOUCH: each page marked accessed, as the copy
-   does), with one call per run, not one copy per page. On the Steam Deck (15 W) a pass over the game's 926 MB of text took
-   47 ms this way and 156 ms by the copy (in play, with the game's threads beside it, the copy's pass was 250-330 ms every
-   2 s: 13-16 % of a core); after either, smaps counts every page Referenced. An unmap between mincore and the call makes it
-   fail (ENOMEM), not fault the process; a page let go between the two is read back, as by the copy. EINVAL (a kernel before
-   5.14, or a mapping it refuses): that run copied and the copy kept from then on (*populate = 0) */
-static uint64_t touch_runs(uint64_t at, const unsigned char *vec, uint64_t pages, long page, int memfd, int *populate) {
+   does), with one call per run of up to kRun pages, not one copy per page. On the Steam Deck (15 W) a pass over the game's
+   750 MB of text took 47-58 ms in play this way and 311-348 ms by the copy (13-16 % of a core); after either, smaps counts
+   every page Referenced. The call holds the mmap lock for reading over its run, so a run is at most 64 KB: a game thread's
+   mmap or munmap waits for no more than that (16 pages: 48 ms a pass against 42 ms uncapped, out of play). Any failure
+   (an unmap or mprotect between mincore and the call: ENOMEM, EINVAL; EFAULT, EINTR) copies that run a page at a time,
+   which counts and skips page by page as before; the kernel's support is asked once (populate_supported) */
+enum { kRun = 16 };
+static uint64_t touch_runs(uint64_t at, const unsigned char *vec, uint64_t pages, long page, int memfd) {
     uint64_t kept = 0;
     for (uint64_t k = 0; k < pages;) {
         if (!(vec[k] & 1)) {
@@ -123,29 +126,31 @@ static uint64_t touch_runs(uint64_t at, const unsigned char *vec, uint64_t pages
             continue;
         }
         uint64_t e = k;
-        while (e < pages && (vec[e] & 1)) e++;
+        while (e < pages && (vec[e] & 1) && e - k < kRun) e++;
         const uint64_t start = at + k * (uint64_t)page;
-        if (*populate && !madvise((void *)(uintptr_t)start, (e - k) * (uint64_t)page, MADV_POPULATE_READ)) {
-            kept += e - k;
-        } else if (!*populate || errno == EINVAL) {
-            *populate = 0;
-            kept += copy_pages(start, vec + k, e - k, page, memfd);
-        }
+        if (!madvise((void *)(uintptr_t)start, (e - k) * (uint64_t)page, MADV_POPULATE_READ)) kept += e - k;
+        else kept += copy_pages(start, vec + k, e - k, page, memfd);
         k = e;
     }
     return kept;
 }
 
-/* The resident pages of [lo, hi) touched, 2 MB at a time (mincore just before the touch): by runs (touch_runs) while
-   *populate holds, else by the copy */
-static uint64_t warm_range(uint64_t lo, uint64_t hi, long page, unsigned char *vec, int memfd, int *populate) {
+/* Whether this kernel knows MADV_POPULATE_READ (5.14): an empty range is accepted by a kernel that knows the advice and
+   refused (EINVAL) by one that does not, whatever is mapped */
+static int populate_supported(void) {
+    return !madvise(NULL, 0, MADV_POPULATE_READ);
+}
+
+/* The resident pages of [lo, hi) touched, 2 MB at a time (mincore just before the touch): by runs (touch_runs) when
+   populate, else by the copy */
+static uint64_t warm_range(uint64_t lo, uint64_t hi, long page, unsigned char *vec, int memfd, int populate) {
     enum { kChunk = 2 << 20 };
     uint64_t kept = 0;
     for (uint64_t at = lo; at < hi; at += kChunk) {
         const uint64_t len = hi - at < kChunk ? hi - at : kChunk;
         if (mincore((void *)(uintptr_t)at, len, vec)) continue;
         const uint64_t pages = (len + (uint64_t)page - 1) / (uint64_t)page;
-        kept += *populate ? touch_runs(at, vec, pages, page, memfd, populate) : copy_pages(at, vec, pages, page, memfd);
+        kept += populate ? touch_runs(at, vec, pages, page, memfd) : copy_pages(at, vec, pages, page, memfd);
     }
     return kept;
 }
@@ -162,15 +167,15 @@ static void *warm_thread(void *arg) {
     pthread_setname_np(pthread_self(), "code warm");
     const long page = sysconf(_SC_PAGESIZE);
     /* (mincore a chunk of the mapping at a time, just before its pages are read: a page the kernel lets go between the two
-       is faulted back from the disk by the read, the only disk read this thread makes. With a chunk of 64 MB, 23 such
+       is faulted back from the disk by the read (with readahead), the only disk reads this thread makes. With a chunk of 64 MB, 23 such
        faults (40 MB read) in a 16-minute run on a 16 GB PC; the smaller the chunk, the shorter that window) */
     enum { kChunk = 2 << 20 };
     if (page <= 0) return NULL;
     unsigned char *vec = (unsigned char *)malloc((kChunk + (size_t)page - 1) / (size_t)page);
     if (!vec) return NULL;
     int memfd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
-    /* (HOS_CODE_WARM_COPY=1: every page copied, as before the runs; else by runs until the kernel refuses them) */
-    int populate = !env_on_or("HOS_CODE_WARM_COPY", 0);
+    /* (HOS_CODE_WARM_COPY=1, or a kernel before 5.14: every page copied, as before the runs) */
+    const int populate = !env_on_or("HOS_CODE_WARM_COPY", 0) && populate_supported();
     Range r[kMaxRanges];
     int n = 0;
     int64_t ranges_at = 0, said_at = 0, pass_ns = 0, passes = 0;
@@ -180,7 +185,7 @@ static void *warm_thread(void *arg) {
         uint64_t kept = 0, mapped = 0;
         for (int i = 0; i < n; i++) {
             mapped += r[i].hi - r[i].lo;
-            kept += warm_range(r[i].lo, r[i].hi, page, vec, memfd, &populate);
+            kept += warm_range(r[i].lo, r[i].hi, page, vec, memfd, populate);
         }
         pass_ns += now_ns() - t0, passes++;
         if (t0 - said_at > 60000000000LL) {

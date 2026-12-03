@@ -39,17 +39,42 @@ int main(void) {
     CHECK(!mincore(map, (size_t)page * 2, vec));
     CHECK((vec[0] & 1) && !(vec[1] & 1));
     CHECK(present(pagemap, map, page) == 0 && present(pagemap, map + page, page) == 0);
-    for (int populate = 1; populate >= 0; populate--) {   /* by runs, then by the copy */
+    /* by runs (where this kernel has MADV_POPULATE_READ), then by the copy: the cached page touched, the other not read in */
+    for (int populate = populate_supported(); populate >= 0; populate--) {
         CHECK(!madvise(map, (size_t)page * 2, MADV_DONTNEED));
         CHECK(present(pagemap, map, page) == 0 && present(pagemap, map + page, page) == 0);
-        int p = populate;
-        CHECK(warm_range((uintptr_t)map, (uintptr_t)map + (uint64_t)page * 2, page, vec, -1, &p) == 1);
-        CHECK(p == populate);   /* (the kernel took the runs: this test needs Linux 5.14) */
+        CHECK(warm_range((uintptr_t)map, (uintptr_t)map + (uint64_t)page * 2, page, vec, -1, populate) == 1);
         CHECK(present(pagemap, map, page) == 1 && present(pagemap, map + page, page) == 0);
-        CHECK(!mincore(map, (size_t)page * 2, vec) && !(vec[1] & 1));   /* the page not cached was not read in */
+        CHECK(!mincore(map, (size_t)page * 2, vec) && !(vec[1] & 1));
     }
-    close(pagemap);
     munmap(map, (size_t)page * 2);
+    close(file);
+
+    /* 40 pages, all cached but 5 and 30: runs of 5, 24 (over kRun, so split) and 9 pages, each page touched, none of the
+       two read in, by either way */
+    enum { kPages = 40 };
+    file = memfd_create("code-warm-runs", 0);
+    CHECK(file >= 0 && !ftruncate(file, page * kPages));
+    for (int i = 0; i < kPages; i++)
+        if (i != 5 && i != 30) CHECK(pwrite(file, "x", 1, (off_t)i * page) == 1);
+    map = mmap(NULL, (size_t)page * kPages, PROT_READ, MAP_SHARED, file, 0);
+    CHECK(map != MAP_FAILED);
+    unsigned char runs_vec[kPages];
+    for (int populate = populate_supported(); populate >= 0; populate--) {
+        CHECK(!madvise(map, (size_t)page * kPages, MADV_DONTNEED));
+        CHECK(warm_range((uintptr_t)map, (uintptr_t)map + (uint64_t)page * kPages, page, runs_vec, -1, populate) ==
+              kPages - 2);
+        for (int i = 0; i < kPages; i++) CHECK(present(pagemap, map + (size_t)i * page, page) == (i != 5 && i != 30));
+    }
+    /* a page of a run made unreadable between mincore and the touch: the call fails, the run is copied, the pages around
+       it still touched and counted */
+    CHECK(!madvise(map, (size_t)page * kPages, MADV_DONTNEED));
+    CHECK(!mincore(map, (size_t)page * kPages, runs_vec));
+    CHECK(!mprotect(map + 2 * (size_t)page, (size_t)page, PROT_NONE));
+    CHECK(touch_runs((uintptr_t)map, runs_vec, 5, page, -1) == 4);
+    CHECK(present(pagemap, map, page) == 1 && present(pagemap, map + 4 * (size_t)page, page) == 1);
+    close(pagemap);
+    munmap(map, (size_t)page * kPages);
     close(file);
 
     Mapping m = {mmap(NULL, (size_t)page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0), (size_t)page};
@@ -57,10 +82,8 @@ int main(void) {
     *(volatile char *)m.address = 1;
     pthread_t thread;
     CHECK(!pthread_create(&thread, NULL, unload, &m));
-    for (int i = 0; i < 10000; i++) {
-        int p = i & 1;   /* (both ways: an unmap between mincore and the touch faults neither) */
-        warm_range((uintptr_t)m.address, (uintptr_t)m.address + m.size, page, vec, -1, &p);
-    }
+    for (int i = 0; i < 10000; i++)   /* (both ways: an unmap between mincore and the touch faults neither) */
+        warm_range((uintptr_t)m.address, (uintptr_t)m.address + m.size, page, vec, -1, (i & 1) && populate_supported());
     CHECK(!pthread_join(thread, NULL));
     munmap(m.address, m.size);
     return 0;

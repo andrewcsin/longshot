@@ -30,11 +30,13 @@ of 1 and 32:
 - with every block still read, a table bigger than a block (the next block free or not), or a block that can't be made
   (no memory, not mapped, no address; nothing kept of it), the sync goes as its copies; a block is taken again, from
   its start, once the submission that read it last is done (a later submission's table in it too).
-Then, from the text (with comments, // and /* */, left out of mirror_sync and sparse_grow_all): every
-capture buffer is made with cap_usage(), which gives them storage and an address when the pass is on (it reads them by
-address); the runs the pass takes still go into the write-back shadow (shadow_sync_copy, as the copies' do: else the
-diff writes a capture's older words over the CPU's newer ones), and their chunks are flushed right after mirror_sync's
-loop over the capture buffers, which has no return; a sparse mirror's fill
+Then, from the text (with comments, // and /* */, left out of mirror_sync, emit_mirror_sync_copies and sparse_grow_all):
+every capture buffer is made with cap_usage(), which gives them storage and an address when the pass is on (it reads
+them by address); mirror_sync hands the pass no run itself (its runs go through emit_mirror_sync_copies); there, the runs
+the pass takes (emit_cap) still go into the write-back shadow (shadow_sync_copy, as the copies' do: else the diff writes
+a capture's older words over the CPU's newer ones), and their chunks are flushed right after the loop (or the if
+constexpr's two loops) over the capture buffers, which call emit_cap and nothing else and have no return; a sparse
+mirror's fill
 (sparse_grow_all) ends with a full barrier when the pass is on: every vkCmdCopyBuffer (or vkCmdCopyBuffer2) it records
 is in the loop over the pools and inside the if (!fill.empty()) whose first statement sets a flag declared false and
 assigned nowhere else, and the barrier on that flag is the first statement after the loop, which has no return (the fill
@@ -524,17 +526,23 @@ def text_checks(text, shader):
     if capture_like:
         errors.append(f"a buffer made with {capture_like[0]} alone: if it is a capture's, make it with cap_usage()")
     sync = code(block(text, 'void mirror_sync(Pool& p)'))
-    taken = re.search(r'if \(msync_pass_on\(\) && msync_pass_add\([^)]*\)\) \{(.*?)\bcontinue;', sync, re.S)
+    if re.search(r'\bmsync_pass_add\(', sync):
+        errors.append("mirror_sync hands the pass runs itself: they go through emit_mirror_sync_copies, which flushes them")
+    emit = code(block(text, 'void emit_mirror_sync_copies(Pool& p, const CapRunsT& cap_runs, '))
+    lam = 'const auto emit_cap = [&]('   # (the runs of one capture buffer: the pass's, or copies)
+    at = emit.find(lam)
+    end = at + len(block(emit[at:], lam, unique=False)) if at >= 0 else -1
+    taken = at >= 0 and re.search(r'if \(msync_pass_on\(\) && msync_pass_add\([^)]*\)\) \{(.*?)\breturn;', emit[at:end], re.S)
     if not taken or 'shadow_sync_copy(' not in taken.group(1):
-        errors.append("mirror_sync: the runs the pass takes are not copied into the write-back shadow (shadow_sync_copy), "
-                      "as the copies' are")
-    loop = 'for (const auto& [buf, rs] : cap_runs) {'   # (the runs the pass takes: their chunks flushed right after it)
-    at = sync.find(loop)
-    end = at + len(block(sync[at:], loop, unique=False)) if at >= 0 else -1
-    if (not taken or not at < taken.start() < end or re.search(r'\breturn\b', sync[at:end])
-            or not re.match(r'\s*msync_pass_flush\(\);', sync[end:])):
-        errors.append("mirror_sync: the chunks of the runs the pass takes are not flushed right after its loop over the "
-                      "capture buffers, which has no return (msync_pass_flush();): they would not reach the mirror")
+        errors.append("emit_mirror_sync_copies: the runs the pass takes (emit_cap) are not copied into the write-back shadow "
+                      "(shadow_sync_copy), as the copies' are")
+    each = r'for \(const auto& [^:;)]+ : cap_runs\)\s*(?:emit_cap\([^;{}]*\);|\{\s*emit_cap\([^;{}]*\);\s*\})'
+    loops = re.match(rf'\s*;\s*(?:{each}|if constexpr \((?:[^(){{}}]|\{{[^{{}}]*\}}|\([^()]*\))*\)\s*\{{\s*{each}\s*\}}'
+                     rf'\s*else\s*\{{\s*{each}\s*\}})\s*msync_pass_flush\(\);', emit[end:]) if taken else None
+    if not loops or emit.count('emit_cap(') != loops.group(0).count('emit_cap('):   # (emit_cap called nowhere else)
+        errors.append("emit_mirror_sync_copies: the chunks of the runs the pass takes are not flushed right after its loop "
+                      "over the capture buffers, which calls emit_cap only and has no return (msync_pass_flush();): they "
+                      "would not reach the mirror")
     grow = code(block(text, 'void sparse_grow_all(const std::vector<Pool*>& pools) {'))   # (a barrier in a comment records nothing)
     copies = [m.start() for m in re.finditer(r'\bvkCmdCopyBuffer(?:2(?:KHR)?)?\s*\(', grow)]   # (every copy it records)
     loop, branch = 'for (Got& g : gots) {', 'if (!fill.empty()) {'

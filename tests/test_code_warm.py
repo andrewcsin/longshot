@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def check_source():
     needles = {
         "host/code_warm.c": ('#include "code_warm.h"', "hos_maps_exec_line(line,", 'env_on_or("HOS_CODE_WARM", 1)',
-                             "mincore(", "PRIO_PROCESS"),
+                             "mincore(", "PRIO_PROCESS", 'env_on_or("HOS_CODE_WARM_COPY", 0)',
+                             "populate_chosen(arg != NULL)"),
         "host/hos_main.c": ("hos_code_warm_start();",),
         "gpu/vk/switches.def": ("SW(HOS_CODE_WARM,",),
     }

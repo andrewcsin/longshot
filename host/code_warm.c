@@ -161,9 +161,10 @@ static int populate_supported(void) {
     return !uname(&u) && populate_supported_for(u.release);
 }
 
-/* The way this run touches: by runs unless HOS_CODE_WARM_COPY=1 or the kernel is not for them */
-static int populate_chosen(void) {
-    return !env_on_or("HOS_CODE_WARM_COPY", 0) && populate_supported();
+/* The way this run touches: by runs unless copy (HOS_CODE_WARM_COPY=1) or the kernel is not for them. (copy is read by
+   hos_code_warm_start on the starting thread: a getenv on the warm thread could race a setenv of the start-up) */
+static int populate_chosen(int copy) {
+    return !copy && populate_supported();
 }
 
 /* The resident pages of [lo, hi) touched, 2 MB at a time (mincore just before the touch): by runs (touch_runs) when
@@ -186,8 +187,7 @@ static int64_t now_ns(void) {
     return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
-static void *warm_thread(void *arg) {
-    (void)arg;
+static void *warm_thread(void *arg) {   /* (arg: non-null for HOS_CODE_WARM_COPY=1) */
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 19);
     pthread_setname_np(pthread_self(), "code warm");
     const long page = sysconf(_SC_PAGESIZE);
@@ -200,7 +200,7 @@ static void *warm_thread(void *arg) {
     if (!vec) return NULL;
     int memfd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
     /* (HOS_CODE_WARM_COPY=1, or a kernel before 6.10: every page copied, as before the runs) */
-    const int populate = populate_chosen();
+    const int populate = populate_chosen(arg != NULL);
     Range r[kMaxRanges];
     int n = 0;
     int64_t ranges_at = 0, said_at = 0, pass_ns = 0, passes = 0;
@@ -244,7 +244,8 @@ void hos_code_warm_start(void) {
     pthread_attr_init(&a);
     pthread_attr_setstacksize(&a, 256 << 10);
     pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
-    if (pthread_create(&t, &a, warm_thread, NULL)) hos_log("code: no thread to keep the game's code in memory");
+    void *copy = env_on_or("HOS_CODE_WARM_COPY", 0) ? (void *)1 : NULL;   /* (read here, not on the thread) */
+    if (pthread_create(&t, &a, warm_thread, copy)) hos_log("code: no thread to keep the game's code in memory");
     pthread_attr_destroy(&a);
 }
 #else

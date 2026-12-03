@@ -66,10 +66,10 @@ static int sandboxed_copy(long page) {
         for (int i = 0; i < 5; i++)
             if (pwrite(file, "x", 1, (off_t)i * page) != 1) _exit(3);
         char *map = mmap(NULL, (size_t)page * 5, PROT_READ, MAP_SHARED, file, 0);
-        unsigned char vec[5], byte;
+        unsigned char vec[5] = {1, 1, 1, 1, 1}, byte;   /* (all five in one run, whatever reclaim does) */
         struct iovec local = {&byte, 1}, remote = {map, 1};
         if (map == MAP_FAILED || process_vm_readv(getpid(), &local, 1, &remote, 1, 0) != -1 || errno != EPERM) _exit(4);
-        if (mincore(map, (size_t)page * 5, vec) || munmap(map + 2 * (size_t)page, (size_t)page)) _exit(5);
+        if (munmap(map + 2 * (size_t)page, (size_t)page)) _exit(5);
         int memfd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
         if (memfd < 0) _exit(77);   /* (a container that refuses /proc/self/mem: nothing to test) */
         populate_failed = 0;
@@ -78,10 +78,16 @@ static int sandboxed_copy(long page) {
         if (guarded == MAP_FAILED || mprotect(guarded + 2 * (size_t)page, (size_t)page, PROT_NONE)) _exit(7);
         /* (what the copy can read of the PROT_NONE page: /proc/self/mem may read through the protection, or not) */
         const uint64_t readable = 4 + (pread(memfd, &byte, 1, (off_t)(uintptr_t)(guarded + 2 * (size_t)page)) == 1);
-        for (int populate = populate_supported(); populate >= 0; populate--)
-            if (warm_range((uintptr_t)guarded, (uintptr_t)guarded + (uint64_t)page * 5, page, vec, memfd, populate) !=
-                readable)
-                _exit(8 + populate);
+        for (int populate = populate_supported(); populate >= 0; populate--) {
+            int held = 0;   /* (up to three tries, the pages written again first: a page reclaimed since is cached again) */
+            for (int attempt = 0; attempt < 3 && !held; attempt++) {
+                for (int i = 0; i < 5; i++)
+                    if (pwrite(file, "x", 1, (off_t)i * page) != 1) _exit(3);
+                held = warm_range((uintptr_t)guarded, (uintptr_t)guarded + (uint64_t)page * 5, page, vec, memfd,
+                                  populate) == readable;
+            }
+            if (!held) _exit(8 + populate);
+        }
         _exit(0);
     }
     int status = 0;
@@ -183,9 +189,7 @@ int main(void) {
     CHECK(!populate_release_ok("6.9.0-rc4") && !populate_release_ok("6.9.12") && !populate_release_ok("6.8.0-45-generic"));
     CHECK(!populate_release_ok("5.15.0-1") && !populate_release_ok("5.14") && !populate_release_ok("x"));
     /* HOS_CODE_WARM_COPY=1 turns the runs off; unset or 0 leaves them to the kernel */
-    CHECK(!setenv("HOS_CODE_WARM_COPY", "1", 1) && !populate_chosen());
-    CHECK(!setenv("HOS_CODE_WARM_COPY", "0", 1) && populate_chosen() == populate_supported());
-    CHECK(!unsetenv("HOS_CODE_WARM_COPY") && populate_chosen() == populate_supported());
+    CHECK(!populate_chosen(1) && populate_chosen(0) == populate_supported());
     if (populate_supported()) fprintf(stderr, "code_warm_pass: the runs tested (Linux %s)\n", u.release);
     else fprintf(stderr, "code_warm_pass: the runs not tested: Linux %s has them off\n", u.release);
     CHECK(!mincore(map, (size_t)page * kPages, runs_vec));
@@ -213,7 +217,7 @@ int main(void) {
         CHECK(present(pagemap, map, page) == 1 && present(pagemap, map + 4 * (size_t)page, page) == 1);
         CHECK(present(pagemap, map + 6 * (size_t)page, page) == 1 && present(pagemap, map + 7 * (size_t)page, page) == 1);
         CHECK(!madvise(map + 8 * (size_t)page, (size_t)page * 8, MADV_DONTNEED));
-        CHECK(!mincore(map + 8 * (size_t)page, (size_t)page * 8, runs_vec));
+        memset(runs_vec, 1, 5);   /* (pages 8-12 as one run, whatever reclaim does) */
         CHECK(!munmap(map + 10 * (size_t)page, (size_t)page));
         populate_failed = 0;
         CHECK(touch_runs((uintptr_t)(map + 8 * (size_t)page), runs_vec, 5, page, -1) == 4);

@@ -10,7 +10,8 @@ compiles with both clang++ and g++, and verifies:
 - Zero heap allocations (operator new count == 0) for inline builds and steady-state TLS OverflowScratch reuse
 - Integer/byte-size overflow guards (compute_plan / count_fits / prepare_slow) with safe legacy fallback
 - HOS_AB mode 0/1/2 flipping across recordings + =check mismatch detection and 100k summary logging
-- 14 MUST_FAIL mutants covering both desc_writer_inline.h and vk_draw.cpp wiring
+- 18 MUST_FAIL mutants covering both desc_writer_inline.h and vk_draw.cpp wiring, three of them a wrong Mode-1
+  write pointer that check mode alone (no mode-1 build compared) must report
 
 python -X utf8 -I tests/test_vk_desc_writer_inline.py [--cxx clang++]
 """
@@ -42,8 +43,12 @@ MUST_FAIL = (
     "commit_skip_depth",
     "commit_skip_sampled",
     "verify_skip_write_ptr",
+    "verify_skip_staged_base",
     "verify_skip_ubo_entry",
     "build_wrong_buf_ptr",
+    "check_wrong_staged_buf_ptr",
+    "check_wrong_staged_img_ptr",
+    "check_wrong_staged_view_ptr",
 )
 
 
@@ -382,7 +387,10 @@ static void logf(const char* fmt, ...) {
 
 struct { bool null_descriptor = true; struct { struct { uint64_t maxStorageBufferRange = 1ull << 30; } limits; } props; } dev;
 static VkBuffer zero_buffer = 999;
-static struct { VkImageView view[7]{10001, 10002, 10003, 10004, 10005, 10006, 10007}; } dummies;
+static struct {
+    VkImageView view[7]{10001, 10002, 10003, 10004, 10005, 10006, 10007};
+    VkImageView depth_view[7]{10101, 10102, 10103, 10104, 10105, 10106, 10107};
+} dummies;
 static struct { std::atomic<bool> watching{false}; } sampler_book;
 static int64_t st_dummy_textures = 0;
 [[maybe_unused]] static thread_local bool upload_defer_ok = false;
@@ -547,6 +555,9 @@ static VkSampler sampler_for(int id, bool depth, bool single_lvl) {
 }
 static VkFormat image_format(uint32_t f) { return static_cast<VkFormat>(f); }
 static void texture_written(Texture*, const char*) {}
+static void guard_depth_comparison(VkImageView&, Texture*&, VkFormat, bool, bool, uint64_t, uint32_t) {}
+struct LsSettings { int bare_read_mb = 0; };
+static const LsSettings& settings_start() { static const LsSettings s{}; return s; }
 
 @PARSE_ENV_FN@
 @BEGIN_REC_FN@
@@ -694,6 +705,18 @@ static void run_tests() {
         for (int i = 0; i < 16; i++) s.ubo[st][i] = {0x10000000ull + (uint64_t)st * 0x100000ull + i * 0x100u, 256};
     }
 
+#ifdef DWI_CHECK_MODE_ONLY
+    // Check mode alone, no mode-1 build compared with it: a wrong Mode-1 write pointer must be a check mismatch
+    {
+        Program cp = make_program(700, 2, 2, 1, 1, 4, 2);
+        const uint64_t prev_mm = desc_writer_inline_mismatches;
+        desc_writer_inline_mode = 2;
+        build_descriptors(s, cp);
+        CHECK(desc_writer_inline_mismatches == prev_mm);
+        return;
+    }
+#endif
+
     // 1. Empty program & zero-count descriptors
     {
         Program empty_p = make_program(1, 0, 0, 0, 0, 0, 0);
@@ -812,6 +835,16 @@ static void run_tests() {
         g_dw.writes[0].pBufferInfo = nullptr;
         CHECK(!stg.verify_parity(g_dw, &g_desc_fp, g_draw_sampled, msg, sizeof msg));
         g_dw.writes[0].pBufferInfo = w.pBufferInfo;
+
+        // A staged base that is not the writer's array (a wrong Mode-1 backing pointer) -> must catch mismatch
+        stg.out_imgs_base = g_dw.imgs.data() + 1;
+        CHECK(!stg.verify_parity(g_dw, &g_desc_fp, g_draw_sampled, msg, sizeof msg));
+        stg.out_imgs_base = g_dw.imgs.data();
+        // A staged write pointer at another index than the legacy write's -> must catch mismatch
+        stg.writes.data()[0].pBufferInfo = g_dw.bufs.data() + 1;
+        CHECK(!stg.verify_parity(g_dw, &g_desc_fp, g_draw_sampled, msg, sizeof msg));
+        stg.writes.data()[0].pBufferInfo = g_dw.bufs.data();
+        CHECK(stg.verify_parity(g_dw, &g_desc_fp, g_draw_sampled, msg, sizeof msg));
 
         // Corrupt UboEntry -> must catch mismatch
         DescWriter::UboEntry ue{0, 0, 4, 3, 0, 0x1000, 256, 1, 1, 1, {1, 0, 64}};
@@ -933,10 +966,12 @@ def mutate_sources(header, build_fn, variant):
     elif variant == "commit_skip_sampled":
         header = replace_once(header, "sampled.commit(sampled_out);", "(void)sampled_out;", variant)
     elif variant == "verify_skip_write_ptr":
+        header = replace_once(header, "if (a.pBufferInfo != b.pBufferInfo)", "if (false)", variant)
+    elif variant == "verify_skip_staged_base":
         header = replace_once(
             header,
-            "a.pImageInfo != b.pImageInfo ||\n                a.pBufferInfo != b.pBufferInfo || a.pTexelBufferView != b.pTexelBufferView",
-            "false",
+            'return fail_msg("staged base differs',
+            'if (false) return fail_msg("staged base differs',
             variant,
         )
     elif variant == "verify_skip_ubo_entry":
@@ -944,10 +979,18 @@ def mutate_sources(header, build_fn, variant):
     elif variant == "build_wrong_buf_ptr":
         build_fn = replace_once(
             build_fn,
-            "if constexpr (Mode == 1) return stage.out_bufs_base + first;",
-            "if constexpr (Mode == 1) return stage.bufs.data() + first;",
+            "w.pBufferInfo = stage.out_bufs_base + first;",
+            "w.pBufferInfo = stage.bufs.data() + first;",
             variant,
         )
+    elif variant in ("check_wrong_staged_buf_ptr", "check_wrong_staged_img_ptr", "check_wrong_staged_view_ptr"):
+        line = {
+            "check_wrong_staged_buf_ptr": "w.pBufferInfo = stage.out_bufs_base + first",
+            "check_wrong_staged_img_ptr": "w.pImageInfo = stage.out_imgs_base + first",
+            "check_wrong_staged_view_ptr": "w.pTexelBufferView = stage.out_views_base + first",
+        }[variant]
+        build_fn = replace_once(build_fn, line + ";", line + " + 1;", variant)
+        flags.append("-DDWI_CHECK_MODE_ONLY")
     else:
         raise ValueError("Unknown variant: " + variant)
     return header, build_fn, flags

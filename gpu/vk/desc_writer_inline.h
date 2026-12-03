@@ -243,6 +243,13 @@ struct Stage {
         sampled.commit(sampled_out);
     }
 
+    // (an array pointer's index from its base, for mismatch messages: SIZE_MAX for null)
+    template <typename T>
+    static size_t index_in(const T* ptr, const T* base) noexcept {
+        if (!ptr) return std::numeric_limits<size_t>::max();
+        return static_cast<size_t>(reinterpret_cast<uintptr_t>(ptr) - reinterpret_cast<uintptr_t>(base)) / sizeof(T);
+    }
+
     template <typename WriterT>
     inline bool verify_parity(const WriterT& legacy, const std::vector<uint64_t>* legacy_fp,
                               const std::vector<const TextureT*>& legacy_sampled, char* msg_buf,
@@ -251,6 +258,13 @@ struct Stage {
             if (msg_buf && msg_cap) std::snprintf(msg_buf, msg_cap, fmt, idx, a, b);
             return false;
         };
+        // (a staged write's array pointer is the Mode-1 one, stage.out_*_base + index: the base must be the writer's
+        // vector that commit fills in place, and the index the legacy write's)
+        if (out_bufs_base != legacy.bufs.data() || out_imgs_base != legacy.imgs.data() ||
+            out_views_base != legacy.views.data())
+            return fail_msg("staged base differs from the writer's arrays (bufs %zu, imgs %zu, views %zu)",
+                            out_bufs_base != legacy.bufs.data(), out_imgs_base != legacy.imgs.data(),
+                            out_views_base != legacy.views.data());
         if (writes.size() != legacy.writes.size())
             return fail_msg("writes size mismatch at %zu: fast=%zu legacy=%zu", 0, writes.size(), legacy.writes.size());
         for (size_t i = 0; i < writes.size(); i++) {
@@ -258,11 +272,19 @@ struct Stage {
             const VkWriteDescriptorSet& b = legacy.writes[i];
             if (a.sType != b.sType || a.pNext != b.pNext || a.dstSet != b.dstSet || a.dstBinding != b.dstBinding ||
                 a.dstArrayElement != b.dstArrayElement || a.descriptorCount != b.descriptorCount ||
-                a.descriptorType != b.descriptorType || a.pImageInfo != b.pImageInfo ||
-                a.pBufferInfo != b.pBufferInfo || a.pTexelBufferView != b.pTexelBufferView) {
-                return fail_msg("write[%zu] mismatch (type=%u vs %u)", i, static_cast<size_t>(a.descriptorType),
+                a.descriptorType != b.descriptorType) {
+                return fail_msg("write[%zu] mismatch (type=%zu vs %zu)", i, static_cast<size_t>(a.descriptorType),
                                 static_cast<size_t>(b.descriptorType));
             }
+            if (a.pBufferInfo != b.pBufferInfo)
+                return fail_msg("write[%zu] buffer info at %zu vs %zu", i, index_in(a.pBufferInfo, out_bufs_base),
+                                index_in(b.pBufferInfo, legacy.bufs.data()));
+            if (a.pImageInfo != b.pImageInfo)
+                return fail_msg("write[%zu] image info at %zu vs %zu", i, index_in(a.pImageInfo, out_imgs_base),
+                                index_in(b.pImageInfo, legacy.imgs.data()));
+            if (a.pTexelBufferView != b.pTexelBufferView)
+                return fail_msg("write[%zu] texel view at %zu vs %zu", i, index_in(a.pTexelBufferView, out_views_base),
+                                index_in(b.pTexelBufferView, legacy.views.data()));
         }
         if (bufs.size() != legacy.bufs.size())
             return fail_msg("bufs size mismatch at %zu: fast=%zu legacy=%zu", 0, bufs.size(), legacy.bufs.size());

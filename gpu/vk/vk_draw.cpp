@@ -5791,12 +5791,6 @@ void build_descriptors(const NvnState& s, const Program& p) {
             }
             if constexpr (Mode != 1) out.depth_samples.push_back({tex, img_index});
         };
-        auto emit_write = [&](const VkWriteDescriptorSet& w) {
-            if constexpr (Mode != 0) {
-                if (Mode == 1 || stage_ready) stage.writes.push(w);
-            }
-            if constexpr (Mode != 1) out.writes.push_back(w);
-        };
         auto emit_fp = [&](uint64_t word) {
             if constexpr (Mode != 0) {
                 if (Mode == 1 || stage_ready) stage.fp.push(word);
@@ -5815,17 +5809,44 @@ void build_descriptors(const NvnState& s, const Program& p) {
             }
             if constexpr (Mode != 1) draw_sampled().push_back(tex);
         };
-        auto buf_ptr_at = [&](size_t first) -> const VkDescriptorBufferInfo* {
-            if constexpr (Mode == 1) return stage.out_bufs_base + first;
-            else return out.bufs.data() + first;
+        // (a write's pointer into its array: the staged write's is the Mode-1 one, the writer's backing reserved above
+        // (stage.out_*_base), which commit's assign keeps; the legacy write's is the writer's vector. Check mode makes
+        // both, so verify_parity compares the Mode-1 pointer with the legacy one)
+        auto emit_buf_write = [&](VkWriteDescriptorSet w, size_t first) {
+            if constexpr (Mode != 0) {
+                if (Mode == 1 || stage_ready) {
+                    w.pBufferInfo = stage.out_bufs_base + first;
+                    stage.writes.push(w);
+                }
+            }
+            if constexpr (Mode != 1) {
+                w.pBufferInfo = out.bufs.data() + first;
+                out.writes.push_back(w);
+            }
         };
-        auto img_ptr_at = [&](size_t first) -> const VkDescriptorImageInfo* {
-            if constexpr (Mode == 1) return stage.out_imgs_base + first;
-            else return out.imgs.data() + first;
+        auto emit_img_write = [&](VkWriteDescriptorSet w, size_t first) {
+            if constexpr (Mode != 0) {
+                if (Mode == 1 || stage_ready) {
+                    w.pImageInfo = stage.out_imgs_base + first;
+                    stage.writes.push(w);
+                }
+            }
+            if constexpr (Mode != 1) {
+                w.pImageInfo = out.imgs.data() + first;
+                out.writes.push_back(w);
+            }
         };
-        auto view_ptr_at = [&](size_t first) -> const VkBufferView* {
-            if constexpr (Mode == 1) return stage.out_views_base + first;
-            else return out.views.data() + first;
+        auto emit_view_write = [&](VkWriteDescriptorSet w, size_t first) {
+            if constexpr (Mode != 0) {
+                if (Mode == 1 || stage_ready) {
+                    w.pTexelBufferView = stage.out_views_base + first;
+                    stage.writes.push(w);
+                }
+            }
+            if constexpr (Mode != 1) {
+                w.pTexelBufferView = out.views.data() + first;
+                out.writes.push_back(w);
+            }
         };
     uint32_t binding = 0;
     auto write = [&](VkDescriptorType type, uint32_t count) {
@@ -5858,8 +5879,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 }
                 if (slow_desc_timing()) slow_descriptor(t0, "uniform buffer", d.index + k, bi.range);
             }
-            w.pBufferInfo = buf_ptr_at(first);
-            emit_write(w);
+            emit_buf_write(w, first);
         }
         const int sm_mode = (!info.storage_buffers_descriptors.empty() && tex_desc_memo_mode != 0 && !dump_on() &&
                              !watch_prog() && !stats_frame_now())
@@ -6222,8 +6242,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     if (slow_desc_timing()) slow_descriptor(t1, "stamp", base, n);
                 }
             }
-            w.pBufferInfo = buf_ptr_at(first);
-            emit_write(w);
+            emit_buf_write(w, first);
         }
         auto texel_views = [&](const auto& list, VkDescriptorType type, bool storage) {
             for (const auto& d : list) {
@@ -6240,8 +6259,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                         bv = texel_buffer_view(&t, has_view ? &v : nullptr, storage);
                     emit_view(bv);
                 }
-                w.pTexelBufferView = view_ptr_at(first);
-                emit_write(w);
+                emit_view_write(w, first);
             }
         };
         texel_views(info.texture_buffer_descriptors, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, false);
@@ -6347,8 +6365,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                              tm_dgen, pre_slot_ver, tm_epoch);
                     }
                 }
-                w.pImageInfo = img_ptr_at(first);
-                emit_write(w);
+                emit_img_write(w, first);
                 continue;
             }
             uint32_t prev_handle = 0;
@@ -6496,8 +6513,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     }
                 }
             }
-            w.pImageInfo = img_ptr_at(first);
-            emit_write(w);
+            emit_img_write(w, first);
         }
         for (const auto& d : info.image_descriptors) {
             VkWriteDescriptorSet w = write(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, d.count);
@@ -6532,8 +6548,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 if (!view && !dev.null_descriptor) view = dummies.view[(int)vt];
                 emit_img({VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL});
             }
-            w.pImageInfo = img_ptr_at(first);
-            emit_write(w);
+            emit_img_write(w, first);
         }
     }
     if constexpr (Mode == 1) {

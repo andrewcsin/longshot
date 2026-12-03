@@ -369,8 +369,8 @@ fn build(f: &FrameIn) -> Built {
     //  the pad (their caps or glyphs, the renderer's glyphs), as the Launcher's hints; none with the pointer. Each hint
     //  its key cap, then its label)
     // (the compact hint with the key bound, or the pad's Y; none with the keys' look and no key bound)
-    let compact = (f.pad || f.compact_key.is_some())
-        .then(|| ("compact", tr(if f.compact { "Full size" } else { "Compact" })));
+    let compact =
+        (f.pad || f.compact_key.is_some()).then(|| ("compact", tr(if f.compact { "Full size" } else { "Compact" })));
     let builtin: Vec<(&str, String)> = if !f.hosted {
         vec![("back", tr("Close"))]
     } else if f.typing {
@@ -678,7 +678,8 @@ mod tests {
     #[test]
     fn the_compact_hint_shows_the_key_bound_and_the_pads_y_with_none() {
         let ops = |compact_key: Option<&str>, pad| {
-            let f = FrameIn { keys: true, compact_key: compact_key.map(str::to_owned), pad, ..input(true, false, 1920.0) };
+            let f =
+                FrameIn { keys: true, compact_key: compact_key.map(str::to_owned), pad, ..input(true, false, 1920.0) };
             build(&f).tree.ops()
         };
         assert!(ops(Some("F3"), false).contains("\"action\":\"compact\",\"keyName\":\"F3\""), "the key bound");

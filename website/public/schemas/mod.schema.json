@@ -1785,7 +1785,7 @@
             "uniqueItems": true
           },
           "choiceNeeds": {
-            "description": "(Longshot's own area mods only; choice) a capability per option, \"\" always offered: an option whose capability is missing is greyed",
+            "description": "(Longshot's own area mods only; choice) a capability per option, \"\" always offered: an option whose capability is missing is listed only while it is the value",
             "items": {
               "enum": [
                 "",
@@ -2093,6 +2093,45 @@
             "minItems": 1,
             "type": "array"
           },
+          "noteWhen": {
+            "description": "(Longshot's own area mods only) (a choice) a note beside each of its values, `value` that value: the first rule that holds (a list of { when, text, vars } or { when, from })",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "from": {
+                  "description": "a text fact, in place of text",
+                  "type": "string"
+                },
+                "text": {
+                  "description": "the English text, letter-exact: the menu's strings are keyed by it",
+                  "type": "string"
+                },
+                "vars": {
+                  "description": "its values: expressions, or texts of their own",
+                  "items": {
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "object"
+                      }
+                    ]
+                  },
+                  "type": "array"
+                },
+                "when": {
+                  "description": "an expression over the facts (docs/dev/reference/settings-declarations.md); left out, always",
+                  "maxLength": 512,
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "type": "array"
+          },
           "options": {
             "description": "(choice) 1 to 64 labels, none twice; the value is an option's index",
             "items": {
@@ -2235,6 +2274,15 @@
             "maxItems": 64,
             "minItems": 1,
             "type": "array"
+          },
+          "shownOrder": {
+            "description": "(Longshot's own area mods only; choice) its options' indexes, each once, in the order its list shows them: the values and the saved settings keep their numbers",
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array",
+            "uniqueItems": true
           },
           "step": {
             "description": "(slider, number) More than 0 (a slider's 1 when not given, at most 10000 steps); the value is on a step from min (or 0)",

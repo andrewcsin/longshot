@@ -1117,7 +1117,9 @@ impl Services {
         let Some(row) = self.service_row(key) else { return false };
         let value = match (&row.kind, &row.value) {
             (SettingKind::Text { .. }, _) => SettingValue::Text(text.to_owned()),
-            (SettingKind::Keybind, SettingValue::Keybind { pad, .. }) if text.is_empty() || key_names::is_name(text) => {
+            (SettingKind::Keybind, SettingValue::Keybind { pad, .. })
+                if text.is_empty() || key_names::is_name(text) =>
+            {
                 SettingValue::Keybind { key: (!text.is_empty()).then(|| text.to_owned()), pad: pad.clone() }
             }
             _ => return false,

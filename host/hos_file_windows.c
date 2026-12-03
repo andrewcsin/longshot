@@ -656,11 +656,10 @@ static void note_load(LPCWSTR p, void *ret) {
 static void note_load_ansi(LPCSTR p, void *ret) {
     if (GetLastError() != ERROR_ACCESS_DENIED || !p) return;
     const DWORD e = GetLastError();
-    wchar_t wide[SBXW_PATH_MAX];
-    if (MultiByteToWideChar(CP_ACP, 0, p, -1, wide, SBXW_PATH_MAX)) {
-        SetLastError(e);
-        note_load(wide, ret);
-    }
+    wchar_t *w = wide_utf8(p);
+    SetLastError(e);
+    if (w) note_load(w, ret);
+    free(w);
     SetLastError(e);
 }
 static HMODULE WINAPI my_LoadLibraryExW(LPCWSTR p, HANDLE f, DWORD fl) {

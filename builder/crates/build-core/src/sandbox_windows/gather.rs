@@ -505,14 +505,17 @@ fn addons(env: &Env) -> (Vec<AddonPlace>, Vec<String>, Vec<String>) {
         .filter_map(|v| env.get(v))
         .filter_map(path_norm)
         .collect();
+    let mut notes = found.notes;
     let mut libraries = Vec::new();
     let mut manifests_read = Vec::new();
     for l in &layers {
         if let Some(m) = l.manifest.to_str() {
             manifests_read.push((m.to_owned(), super::Access::FileRead, "an implicit Vulkan layer's manifest"));
         }
-        if let Some(lib) = l.library.as_deref().and_then(Path::to_str).and_then(|p| layer_library(p, &readable)) {
-            libraries.push(lib);
+        match l.library.as_deref().and_then(Path::to_str).map(|p| (p, layer_library(p, &readable))) {
+            Some((_, Ok(Some(lib)))) => libraries.push(lib),
+            Some((p, Err(why))) => notes.push(format!("sandbox: not granted: {p} ({why}): {}'s library", l.name)),
+            Some((_, Ok(None))) | None => {}
         }
     }
     // (a folder VK_ADD_IMPLICIT_LAYER_PATH names is listed by the loader before it reads a manifest there)
@@ -534,14 +537,19 @@ fn addons(env: &Env) -> (Vec<AddonPlace>, Vec<String>, Vec<String>) {
         })
         .chain(manifests_read)
         .collect();
-    (places, libraries, found.notes)
+    (places, libraries, notes)
 }
 
 /// A layer's library that needs an ACE of its own to load in the container: in the plan's form, not under a folder
-/// every AppContainer reads already (`readable`: Windows', Program Files').
-fn layer_library(path: &str, readable: &[String]) -> Option<String> {
-    let p = path_norm(path)?;
-    (!readable.iter().any(|r| super::under(&p, r))).then_some(p)
+/// every AppContainer reads already (`readable`: Windows', Program Files'; `None`). A DLL that is there alone, `Err`
+/// why not: a manifest may name any file, and the container is not given another of the player's by it.
+fn layer_library(path: &str, readable: &[String]) -> Result<Option<String>, &'static str> {
+    let p = path_norm(path).ok_or("not a drive's whole path")?;
+    if readable.iter().any(|r| super::under(&p, r)) {
+        return Ok(None);
+    }
+    let dll = Path::new(&p).extension().is_some_and(|e| e.eq_ignore_ascii_case("dll"));
+    if dll && Path::new(&p).is_file() { Ok(Some(p)) } else { Err("not a DLL that is there") }
 }
 
 /// The image named on the command line, made whole (the index beside it names the .nup).
@@ -686,6 +694,29 @@ mod tests {
         assert_eq!(has(&on.join("x.json")), Some(super::super::Access::FileRead), "the manifest, read");
         assert_eq!(has(&on), Some(super::super::Access::FileRead), "its folder, listed");
         assert_eq!(has(&off), None, "no layer on there: not listed");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A layer's library gets its ACE only as a DLL that is there: a manifest may name any file, and the container must not
+    /// be given one of the player's by it. Nor one under Windows' or Program Files' folders, a share, a stream or a '..'.
+    #[test]
+    fn a_layer_s_library_is_a_dll_alone() {
+        let root = std::env::temp_dir().join(format!("l-sbx-layerdll-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("folder.dll")).unwrap();
+        for f in ["layer64.DLL", "diary.txt", "id_rsa"] {
+            std::fs::write(root.join(f), "x").unwrap();
+        }
+        let at = |f: &str| root.join(f).to_str().unwrap().to_owned();
+        let of = |p: &str| layer_library(p, &[r"C:\Program Files".to_owned()]);
+        assert!(of(&at("layer64.DLL")).is_ok_and(|p| p.is_some()), "a DLL");
+        for bad in
+            ["diary.txt", "id_rsa", "folder.dll", "not-there.dll", "diary.txt:x.dll", r"folder.dll\..\layer64.DLL"]
+        {
+            assert!(of(&at(bad)).is_err(), "{bad}");
+        }
+        assert!(of(r"\\server\share\layer.dll").is_err(), "a share");
+        assert_eq!(of(r"C:\Program Files\x\layer.dll"), Ok(None), "read by every AppContainer already");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

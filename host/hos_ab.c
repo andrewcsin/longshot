@@ -165,6 +165,15 @@ int hos_ab_value_at(const char *name, int normal, int side) {
     }
     return (e & 1) && side == 1 ? ab.value : normal;
 }
+/* (MkwVkHost.ab_value, version 90) the same by the name's text alone: the renderer's names may come from a buffer that
+   holds one name now and another later (a copy made for each call, in another process), so its address says nothing.
+   Outside an A/B one load, as hos_ab_value; inside one a strcmp on every call, on both sides alike */
+int hos_ab_value_text(const char *name, int normal) {
+    const int side = hos_ab_side();
+    if (side < 0 || !name || strcmp(name, ab.name)) return normal;
+    __atomic_store_n(&ab_read, 1, __ATOMIC_RELAXED);
+    return side == 1 ? ab.value : normal;
+}
 int hos_ab(void) { return hos_ab_side() == 1; }   /* (TOTKPort's hos_prof.c name, which mkw_glue.c stood in for: side 1 runs) */
 
 /* ---- the host's sums: every present's interval by its side (rx_nvn_present, the thread that presents) */

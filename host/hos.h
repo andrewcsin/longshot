@@ -176,6 +176,7 @@ void hos_slow_sweep_done(void);
 extern int hos_ab_side_now;
 static inline int hos_ab_side(void) { return __atomic_load_n(&hos_ab_side_now, __ATOMIC_RELAXED); }
 int hos_ab_value_at(const char *name, int normal, int side);
+int hos_ab_value_text(const char *name, int normal);   /* (by the name's text, never its address: MkwVkHost.ab_value) */
 static inline int hos_ab_value(const char *name, int normal) {
     const int side = hos_ab_side();
     return side < 0 ? normal : hos_ab_value_at(name, normal, side);

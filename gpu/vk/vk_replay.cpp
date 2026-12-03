@@ -9282,12 +9282,18 @@ int skip_tail_wait(uint64_t f, uint64_t timeout_ns) {
         }
     }
     uint64_t part = 0;   // (2: the part before f's upscale; none once f's present is replayed, or a later value recorded, without it)
+    uint64_t before = 0;   // (the frame before's part)
     for (;;) {
         std::unique_lock mk(rec_map_mu);
         {   // (under rec_map_mu: a note or a present after this look takes it before its notify, so this wait hears of it)
             std::lock_guard lk(skip_tail_mu);
-            for (auto it = skip_tail_parts.rbegin(); it != skip_tail_parts.rend() && it->first >= f; ++it)
+            for (auto it = skip_tail_parts.rbegin(); it != skip_tail_parts.rend(); ++it) {
                 if (it->first == f) part = it->second;
+                else if (it->first < f) {
+                    before = it->second;
+                    break;
+                }
+            }
         }
         if (part) break;
         if (skip_tail_presented.load(std::memory_order_acquire) >= f || (!value_rec.empty() && value_rec.rbegin()->first > f))
@@ -9298,6 +9304,11 @@ int skip_tail_wait(uint64_t f, uint64_t timeout_ns) {
         rec_map_cv.wait_until(mk, std::min(end, t + std::chrono::milliseconds(1)));
     }
     if (memory_in_place_part() > part) return in_place++, -1;
+    // (a submission stopped at an event wait (blocked_n): the rest of its recording, the frame's tail among it, is not made yet,
+    // and what it reads of guest memory in place is not in memory_in_place_part. Where a part since the frame before's read
+    // guest memory in place, that rest may too: the old wait. Measured: ~1 % of frames, Castle Town, the render thread on and
+    // off)
+    if (blocked_n.load() && memory_in_place_part() > before) return in_place++, -1;
     const int done = vk_part_or_next_wait(part, timeout_ns ? left() : 0);   // (3)
     if (done < 0) return -1;
     if (done == 0) return timeout_ns ? (out_of_time++, -1) : 0;

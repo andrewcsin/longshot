@@ -5334,6 +5334,7 @@ struct ShotAsk {
 };
 std::mutex shot_ask_mu;
 std::deque<ShotAsk> shot_asks;   // (shot_ask_mu)
+size_t shot_outstanding = 0;   // (shot_ask_mu: queued, in readback, or with a PNG writer)
 struct { bool on; uint64_t value; int64_t present; ShotAsk ask; } shot_asked{};   // (replay_mu: the one being read back)
 uint32_t ask_w = 0, ask_h = 0;   // (replay_mu: the size ask_image and ask_buf were made at)
 VkImage ask_image = VK_NULL_HANDLE;
@@ -5344,8 +5345,9 @@ void* ask_map = nullptr;
 int shot_ask_of(const char* path, int64_t after, void (*done)(void*, int64_t, int), void* ctx, bool full) {
     if (!path || !*path || !done) return 0;
     std::lock_guard lk(shot_ask_mu);
-    if (shot_asks.size() >= 16) return 0;
+    if (shot_outstanding >= 16) return 0;
     shot_asks.push_back({path, after, done, ctx, full});
+    ++shot_outstanding;
     return 1;
 }
 int shot_ask(const char* path, int64_t after, void (*done)(void*, int64_t, int), void* ctx) {
@@ -5354,6 +5356,13 @@ int shot_ask(const char* path, int64_t after, void (*done)(void*, int64_t, int),
 /// (version 86) a PNG of the next present at the picture's own size (the game's output, after the output effects, without
 /// Longshot's overlays): a mod's gfx.screenshot
 int shot_full(const char* path, void (*done)(void*, int64_t, int), void* ctx) { return shot_ask_of(path, -1, done, ctx, true); }
+void shot_ask_finish(const ShotAsk& ask, int64_t present, bool ok) {
+    {
+        std::lock_guard lk(shot_ask_mu);
+        --shot_outstanding;
+    }
+    ask.done(ask.ctx, present, ok ? 1 : 0);
+}
 /// (replay_mu) the shots' image and buffer at w x h: made again at another size. Only between shots (none being read
 /// back: the GPU is past the last one's copy), so the old ones are freed at once
 bool shot_ask_init(uint32_t w, uint32_t h) {
@@ -5398,7 +5407,7 @@ void shot_ask_record(VkCommandBuffer cmd, VkImage src, uint32_t sw, uint32_t sh,
     const PresentSourceRect source = present_source_rect(sw, sh, crop);
     const uint32_t w = a.full ? source.w : kShotW, h = a.full ? source.h : kShotH;
     if ((!a.full && !shot_dimensions_ready()) || !shot_ask_init(w, h)) {   // (RX_VK_SHOT_W/H out of bounds: no bridge shots)
-        a.done(a.ctx, presents, 0);
+        shot_ask_finish(a, presents, false);
         return;
     }
     image_barrier(cmd, ask_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -5418,7 +5427,7 @@ void shot_ask_take() {
     ShotAsk a = std::move(shot_asked.ask);
     const int64_t at = shot_asked.present;
     shot_asked.on = false;
-    std::thread([px, a, at, w, h] {
+    std::thread([px = std::move(px), a, at, w, h]() mutable {
         // (through a file of its own and a rename: whoever is told the path never reads half a picture)
         // (and a .part of its own: two shots to one path never write one file at once)
         const std::string part = a.path + "." + std::to_string(at) + ".part";
@@ -5430,7 +5439,8 @@ void shot_ask_take() {
         if (!ok) std::remove(part.c_str());
         logf("vk: present %lld %s %s (%s)", (long long)at, ok ? "written to" : "could not be written to", a.path.c_str(),
              a.full ? "a mod's screenshot" : "the control bridge");
-        a.done(a.ctx, at, ok ? 1 : 0);
+        px.reset();
+        shot_ask_finish(a, at, ok);
     }).detach();
 }
 void frame_info(int64_t* replayed, int64_t* draws, int* width, int* height) {

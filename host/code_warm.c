@@ -207,7 +207,7 @@ static void *warm_thread(void *arg) {
             said_at = t0;
             char how[160];
             if (populate)
-                snprintf(how, sizeof how, "by runs: %llu calls a pass, %llu of them failed and copied since the last line",
+                snprintf(how, sizeof how, "by runs: %llu calls a pass, %llu failed since the last line (those runs copied page by page)",
                          (unsigned long long)(populate_calls / (uint64_t)(passes ? passes : 1)),
                          (unsigned long long)populate_failed);
             else

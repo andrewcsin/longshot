@@ -61,19 +61,28 @@ int main(void) {
     map = mmap(NULL, (size_t)page * kPages, PROT_READ, MAP_SHARED, file, 0);
     CHECK(map != MAP_FAILED);
     unsigned char runs_vec[kPages];
+    /* (the runs must be on where the kernel is 6.10 or later and knows the advice: else the runs' checks below would be
+       skipped without a word) */
+    struct utsname u;
+    unsigned major = 0, minor = 0;
+    CHECK(!uname(&u) && sscanf(u.release, "%u.%u", &major, &minor) == 2);
+    if (major > 6 || (major == 6 && minor >= 10)) CHECK(populate_supported() == !madvise(NULL, 0, MADV_POPULATE_READ));
+    if (populate_supported()) fprintf(stderr, "code_warm_pass: the runs tested (Linux %s)\n", u.release);
+    else fprintf(stderr, "code_warm_pass: the runs not tested: Linux %s has them off\n", u.release);
     for (int populate = populate_supported(); populate >= 0; populate--) {
         CHECK(!madvise(map, (size_t)page * kPages, MADV_DONTNEED));
         populate_calls = populate_failed = 0;
         CHECK(warm_range((uintptr_t)map, (uintptr_t)map + (uint64_t)page * kPages, page, runs_vec, -1, populate) ==
               kPages - 2);
-        const uint64_t most = run_pages(page);
+        const uint64_t most = (64u << 10) / (uint64_t)page ? (64u << 10) / (uint64_t)page : 1;   /* (64 KB a call) */
         const uint64_t calls = (5 + most - 1) / most + (20 + most - 1) / most + (5 + most - 1) / most;
         CHECK(populate_calls == (populate ? calls : 0u));
         CHECK(populate_failed == 0);   /* (each call took its run: a kernel that refused them all would pass by the copy) */
         for (int i = 0; i < kPages; i++) CHECK(present(pagemap, map + (size_t)i * page, page) == (i != 5 && i != 26));
     }
     /* a page of a run made unreadable (EINVAL) or unmapped (ENOMEM) between mincore and the touch: the call fails, the
-       run is copied, the pages around it still touched and counted */
+       run is copied, the pages around it still touched and counted. (With 64 KB pages a call is one page, so the failed
+       call holds only the bad page and the copy has nothing to add: these prove the copy with smaller pages) */
     if (populate_supported()) {
         CHECK(!madvise(map, (size_t)page * kPages, MADV_DONTNEED));
         CHECK(!mincore(map, (size_t)page * kPages, runs_vec));

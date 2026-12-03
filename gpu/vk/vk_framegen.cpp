@@ -1,8 +1,8 @@
 // Frame interpolation (RX_VK_FRAMEGEN=1; off by default): frames made between the game's, from its last two, shown in
-// between by a display thread, so a game at 60 fps is shown at 120 (RX_VK_FRAMEGEN_MULT=3: 180). The WebGPU
+// between by a display thread, so a game at 60 fps is shown at 120 (a Fixed multiplier of 3: 180). The WebGPU
 // renderer's (gpu/render/rx_framegen.cpp, whose comments explain it), on Vulkan:
 //   1. each frame is copied (it may be drawn over next frame) and reduced to quarter-size luma;
-//   2. block matching: a vector per 16x16 pixels within +-32 pixels (RX_VK_FRAMEGEN_RADIUS quarter texels, default
+//   2. block matching: a vector per 16x16 pixels within +-32 pixels (the framegen_radius setting's quarter texels, default
 //      8), then a 3x3 median of them;
 //   3. each in-between frame at time t blends the last frame moved back along t and the new one forward along 1 - t.
 // Recorded into the present's own recording, after the game's work; the display thread shows the made frames and
@@ -24,16 +24,18 @@
 #ifdef TRACY_ENABLE
 #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
 #endif
+#include "framegen_auto.h"   // (longshot: Auto Visual FPS target, overload guard, single-frame hitch suppression)
 #include "framegen_idle.h"   // (longshot: when its images are let go, framegen_idle)
+#include "framegen_rows.h"   // (longshot: Auto's multiplier by DLSS FG, auto_dlss_multiplier / auto_settle)
 #include "vk_antilag.h"   // (AMD Anti-Lag 2: which game frame a set shows, antilag_frame / antilag_present_frame)
 #include "vk_dlss.h"   // (NVIDIA DLSS Frame Generation through NGX: dlss_fg_frames)
 #include "vk_reflex.h"   // (NVIDIA Reflex: which game frame a set shows, reflex_frame / reflex_present_frame)
 #include "vk_dlssg.h"   // (NVIDIA DLSS Frame Generation through Streamline: this file's frame generation is off while it runs)
 #include "vk_fsr3_inputs.h"   // (AMD FSR 3.1 frame interpolation's depth and motion)
 #include "vk_fsr3fi.h"
+#include "vk_headset.h"
 #include "vk_menu.h"
 #include "vk_present_rect.h"
-#include "crt_policy.h"
 #include "vk_gprof.h"
 #include "vk_texture.h"
 
@@ -47,6 +49,8 @@
 #include "shaders/fg_hud_composite_rgba8_comp_spv.h"
 #include "shaders/fg_hud_layer_comp_spv.h"   // (how see-through the HUD is: hud_source)
 #include "shaders/fg_hud_layer_rgba8_comp_spv.h"
+#include "shaders/fg_hud_ui_comp_spv.h"   // (the HUD alone, for DLSS-G's UI recomposition: hud_source)
+#include "shaders/fg_hudless_pq_comp_spv.h"   // (DLSS-G's HUD-less colour in Native HDR: hudless_pq)
 #include "shaders/fg_luma_comp_spv.h"
 #include "shaders/fg_median_comp_spv.h"
 #include "shaders/fg_scale_comp_spv.h"
@@ -54,10 +58,10 @@
 #include "shaders/fg_synth_comp_spv.h"
 #include "shaders/fg_synth_pq_comp_spv.h"
 #include "shaders/hdr_encode_comp_spv.h"
-#include "shaders/crt_downsample_comp_spv.h"
-#include "shaders/crt_lottes_comp_spv.h"
-#include "shaders/crt_hyllian_comp_spv.h"
-#include "shaders/crt_zfast_comp_spv.h"
+#include "shaders/hdr_nits_comp_spv.h"   // (the HDR pass to linear nits, for the output effects that take them)
+#include "shaders/hdr_nits32_comp_spv.h"   // (the same in full floats, for those that ask for them: nitsFormat)
+#include "shaders/hdr_pq_comp_spv.h"     // (and their nits to HDR10 after them)
+#include "vk_effects.h"   // (the mods' output effects: fx_output_any, fx_output_run)
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
 #endif
@@ -70,6 +74,7 @@
 
 namespace mkwvk {
 int display_refresh_mhz();   // (vk_main.cpp: the window's display, mHz; outside the unnamed namespace, where it is defined)
+int64_t gpu_time_ns();       // (vk_replay.cpp: the GPU's time in the timed recordings so far)
 extern std::atomic<uint32_t> present_kind;   // (vk_replay.cpp: the frame log's)
 extern std::mutex present_image_mu;   // (vk_replay.cpp: one present, or remake of the chain from it, at a time)
 namespace {
@@ -169,7 +174,7 @@ struct ScaleState {
     Img cropped, scaled, small;   // (small: the picture at 1/8, for ultrawide's blurred menu sides)
     uint32_t cropped_w = 0, cropped_h = 0, scaled_w = 0, scaled_h = 0, small_w = 0, small_h = 0;
     bool pq = false;        // (the images above are RGB10A2, for pq, else RGBA8)
-    VkImageView output_view = VK_NULL_HANDLE;   // the final scale/CRT image, also read by HDR expansion
+    VkImageView output_view = VK_NULL_HANDLE;   // the final scaled image or the output effects', also read by HDR expansion
 } scale;
 
 struct HdrState {   // (longshot) the HDR10 pass (framegen_hdr)
@@ -177,6 +182,12 @@ struct HdrState {   // (longshot) the HDR10 pass (framegen_hdr)
     Pipe pipe;
     Img out;
     uint32_t w = 0, h = 0;
+    // (the output effects that take nits: the picture graded into linear nits first, then their image encoded to HDR10)
+    bool nits_tried = false;
+    Pipe nits_pipe, nits32_pipe, pq_pipe;
+    Img nits;
+    uint32_t nits_w = 0, nits_h = 0;
+    VkFormat nits_format = VK_FORMAT_UNDEFINED;
 } hdr;
 
 int64_t now_ns() {
@@ -191,8 +202,7 @@ int64_t now_ns() {
 // game frame time later, each at its refresh's time. The sets' frames are made once for the most a game frame may be
 // given (the refresh over 30 fps, 2 to 4). An unknown refresh counts as 60 Hz.
 int auto_cap() {
-    const int hz = (display_refresh_mhz() + 500) / 1000;
-    return std::clamp(hz > 0 ? (hz + 29) / 30 : 2, 2, 4);
+    return mkwvk::framegen_auto::target_cap(display_refresh_mhz(), 0);
 }
 int multiplier() {   // (the Insert menu's, as it runs: framegen_now; 1 Auto (its most); the game's frames alone at 0)
     const int framegen = framegen_now();
@@ -447,7 +457,7 @@ bool init() {
     const auto undo = [] { drop_setup(); return false; };
     if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR) return false;
     const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    const int radius = getenv("RX_VK_FRAMEGEN_RADIUS") ? std::clamp(atoi(getenv("RX_VK_FRAMEGEN_RADIUS")), 1, 16) : 8;
+    const int radius = settings_start().framegen_radius > 0 ? std::min(settings_start().framegen_radius, 16) : 8;   // (0 Auto)
     const VkSpecializationMapEntry me{0, 0, 4};
     const VkSpecializationInfo spec{1, &me, 4, &radius};
     if (!make_pipe(fg.copy, BUILTIN_SPV_ARGS(FG_COPY_COMP_SPV), {S, I}, 16) ||
@@ -469,7 +479,7 @@ bool init() {
         return undo();
     }
     fg.failed = false;
-    if (opts.framegen == 1)
+    if (framegen_now() == 1)
         logf("vk: frame interpolation ready: Auto, a frame for each of the display's refreshes (%d Hz; up to %d a game frame)",
              (display_refresh_mhz() + 500) / 1000, multiplier());
     else
@@ -644,105 +654,6 @@ void pass(VkCommandBuffer cmd, const Pipe& p, std::initializer_list<std::pair<Vk
     full_barrier(cmd);
 }
 
-// The fixed CRT profiles need no history or LUTs. Only the selected pipeline is made, and no CRT
-// resource is touched while Off (including the normal direct-present path).
-struct CrtState {
-    bool init = false, failed = false;
-    bool tried[3] = {};
-    Pipe downsample, filter[3];
-    VkSampler nearest = VK_NULL_HANDLE, linear = VK_NULL_HANDLE;
-    Img raster, output;
-    uint32_t rw = 0, rh = 0, w = 0, h = 0;
-} crt;
-
-bool init_crt(int filter) {
-    const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    if (!crt.init) {
-        crt.init = crt.failed = true;
-        VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-        si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
-        si.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
-        si.maxLod = 0.0f;
-        if (dev.push_descriptor && vkCmdPushDescriptorSetKHR &&
-            make_pipe(crt.downsample, BUILTIN_SPV_ARGS(CRT_DOWNSAMPLE_COMP_SPV), {S, I}, 0)) {
-            if (vkCreateSampler(dev.device, &si, nullptr, &crt.nearest) != VK_SUCCESS) {
-                crt.nearest = VK_NULL_HANDLE;
-            } else {
-                si.magFilter = si.minFilter = VK_FILTER_LINEAR;
-                if (vkCreateSampler(dev.device, &si, nullptr, &crt.linear) == VK_SUCCESS) crt.failed = false;
-                else crt.linear = VK_NULL_HANDLE;
-            }
-        }
-        if (crt.failed) {
-            drop_pipe(crt.downsample);
-            if (crt.nearest) vkDestroySampler(dev.device, crt.nearest, nullptr);
-            if (crt.linear) vkDestroySampler(dev.device, crt.linear, nullptr);
-            crt.nearest = crt.linear = VK_NULL_HANDLE;
-            logf("vk: CRT filter unavailable: its pipeline or samplers could not be made; the unfiltered picture is kept");
-        }
-    }
-    if (crt.failed) return false;
-    if (!crt.tried[filter]) {
-        crt.tried[filter] = true;
-        // (each filter's shader through builtin_spv, RX_VK_SHADER_DIR: only the one asked for is looked up)
-        const bool made = filter == 0   ? make_pipe(crt.filter[filter], BUILTIN_SPV_ARGS(CRT_LOTTES_COMP_SPV), {S, I}, 36)
-                          : filter == 1 ? make_pipe(crt.filter[filter], BUILTIN_SPV_ARGS(CRT_HYLLIAN_COMP_SPV), {S, I}, 36)
-                                        : make_pipe(crt.filter[filter], BUILTIN_SPV_ARGS(CRT_ZFAST_COMP_SPV), {S, I}, 36);
-        if (!made)
-            logf("vk: CRT filter unavailable: shader %d could not be made; the unfiltered picture is kept", filter);
-    }
-    return crt.filter[filter].pipe != VK_NULL_HANDLE;
-}
-
-VkImage record_crt(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t sh, uint32_t dw, uint32_t dh,
-                   VkImageView& output_view) {
-    const int mode = opts.crt_filter;
-    const auto raster = crt_policy::raster(dw, dh, opts.crt_lines);
-    const int filter = mode <= 2 ? 0 : mode - 2;
-    if (!src || !sw || !sh || !raster.w || !raster.h || !init_crt(filter)) return VK_NULL_HANDLE;
-    if (crt.rw != raster.w || crt.rh != raster.h || crt.w != dw || crt.h != dh) {
-        {
-            std::lock_guard qk(dev.present_mu);
-            device_wait_idle_locked();
-        }
-        drop_img(crt.raster);
-        drop_img(crt.output);
-        crt.rw = crt.rh = crt.w = crt.h = 0;
-        const VkImageUsageFlags sampled = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-        if (!make_img(crt.raster, raster.w, raster.h, VK_FORMAT_R8G8B8A8_UNORM, sampled) ||
-            !make_img(crt.output, dw, dh, VK_FORMAT_R8G8B8A8_UNORM, sampled | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) {
-            drop_img(crt.raster);
-            drop_img(crt.output);
-            crt.failed = true;
-            logf("vk: CRT filter unavailable: its images could not be made; the unfiltered picture is kept");
-            return VK_NULL_HANDLE;
-        }
-        crt.rw = raster.w, crt.rh = raster.h, crt.w = dw, crt.h = dh;
-        to_general(cmd, crt.raster.image);
-        to_general(cmd, crt.output.image);
-    }
-    const char* labels[] = {"", "crt-lottes-aperture", "crt-lottes-tv", "crt-hyllian", "crt-zfast"};
-    GprofSpan timing(cmd, labels[mode]);   // existing opt-in GPU counters; no timestamp queries unless requested
-    // Reduce the finished picture, not the 3D before its temporal upscaler. Area weights avoid aliasing
-    // high-resolution detail into the deliberately low-resolution tube raster.
-    pass(cmd, crt.downsample, {{src, crt.nearest}, {crt.raster.view, VK_NULL_HANDLE}}, raster.w, raster.h);
-    const struct { float source[4], output[4]; uint32_t style; } pc{
-        {(float)raster.w, (float)raster.h, 1.0f / raster.w, 1.0f / raster.h},
-        {(float)dw, (float)dh, 1.0f / dw, 1.0f / dh}, (uint32_t)mode};
-    static_assert(sizeof pc == 36);
-    pass(cmd, crt.filter[filter], {{crt.raster.view, mode == 4 ? crt.linear : crt.nearest},
-                                  {crt.output.view, VK_NULL_HANDLE}}, dw, dh, &pc, sizeof pc);
-    static int last_mode = 0;
-    static uint32_t last_w = 0, last_h = 0, last_lines = 0;
-    if (last_mode != mode || last_w != dw || last_h != dh || last_lines != raster.h) {
-        logf("vk: CRT %s: %ux%u virtual raster, %ux%u output; after scaling, before Longshot overlays",
-             labels[mode], raster.w, raster.h, dw, dh);
-        last_mode = mode, last_w = dw, last_h = dh, last_lines = raster.h;
-    }
-    output_view = crt.output.view;
-    return crt.output.image;
-}
-
 // (longshot) The display thread's wait for a frame's time, on a high-resolution timer. sleep_for rests on the system timer,
 // whose 1 ms (timeBeginPeriod) Windows 11 does not keep for a process whose window it takes as unseen: with the presents
 // no longer blocking (a present queue of their own) the thread slept before most frames and woke up to 20 ms after their time.
@@ -864,6 +775,25 @@ static bool present_ahead_wanted(bool pace, int shown, uint32_t spare) {
     return pace && shown >= 2 && spare >= (uint32_t)shown;
 }
 
+// (Auto overload guard + Visual FPS target state, framegen_auto.h: display_main reports bunched/severely late Auto
+// presents via pace_bad; framegen_record updates guard and publishes 5-second log counters via atomics)
+struct AutoGuardState {
+    framegen_auto::AutoGuard auto_guard;
+    int64_t last_gpu_ns = 0;   // replay thread only (framegen_record)
+    bool was_auto = false;     // replay thread only (framegen_record / framegen_idle)
+    std::atomic<uint32_t> pace_bad{0};
+    std::atomic<int> log_max_made{-1}, log_cap_made{-1}, log_target_fps{0};
+    std::atomic<uint32_t> log_downs{0}, log_ups{0}, log_hitches{0};
+} fg_auto;
+
+bool auto_guard_enabled() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_FG_AUTO_GUARD");
+        return !(e && env_value_off(e));
+    }();
+    return on;
+}
+
 void display_main() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk display");
 #ifdef TRACY_ENABLE
@@ -959,6 +889,20 @@ void display_main() {
                      stat.by_time, stat.early, stat.waited, stat.slotted, stat.caught,
                      stat.ready ? stat.ready_ns / 1e6 / stat.ready : 0.0,
                      fg.late_ns.load(std::memory_order_relaxed) / 1e6);
+            const int cap_m = fg_auto.log_cap_made.exchange(-1, std::memory_order_acquire);
+            if (cap_m >= 0) {
+                const int cur_m = fg_auto.log_max_made.load(std::memory_order_relaxed);
+                const int tfps = fg_auto.log_target_fps.load(std::memory_order_relaxed);
+                const uint32_t downs = fg_auto.log_downs.exchange(0, std::memory_order_relaxed);
+                const uint32_t ups = fg_auto.log_ups.exchange(0, std::memory_order_relaxed);
+                const uint32_t hitches = fg_auto.log_hitches.exchange(0, std::memory_order_relaxed);
+                char target_buf[32];
+                if (tfps > 0) snprintf(target_buf, sizeof target_buf, "%d FPS", tfps);
+                else snprintf(target_buf, sizeof target_buf, "Display Hz");
+                logf("vk: frame interpolation: Auto target %s, cap %d/%d made frames/game frame (step-downs %u, step-ups %u, "
+                     "hitches capped %u; RX_VK_FG_AUTO_GUARD=%d)",
+                     target_buf, cur_m, cap_m, downs, ups, hitches, auto_guard_enabled() ? 1 : 0);
+            }
             if (stat.by_time && !stat.clocked)
                 logf("vk: frame interpolation: none of the sets on the game's timeline placed on the game's presents, all "
                      "at their hand-over (%d with the game below its cap; RX_VK_FG_GAME_CLOCK=0, or no present's time known: "
@@ -975,8 +919,8 @@ void display_main() {
         // (longshot) The pacer. The game hands over frames 12 to 28 ms apart around a mean of 19, and shown as they came that
         // was the stutter, whatever the frame rate. Every frame now has its place on an even line, the recent frame time
         // apart, a frame early waiting for it: never more than one game frame behind what the game handed over, and a line
-        // that has fallen behind what came starts again from now. RX_VK_PACE=0: as they come.
-        const bool pace = opts.pace != 0;
+        // that has fallen behind what came starts again from now. Frame pacing off: as they come.
+        const bool pace = settings_now().frame_pacing != 0;
         s.auto_timed = j.set->shown >= 0;   // (Auto: each frame at its own refresh's time)
         s.shown = s.auto_timed ? j.set->shown : j.set->made + 1;
         // (longshot) FIFO's catch-up: a set whose game frame would come over a refresh late leaves made frames out, spread
@@ -1050,7 +994,7 @@ void display_main() {
         }
         Taken& s = taken[0];
         const Job& j = s.j;
-        const bool pace = opts.pace != 0;
+        const bool pace = settings_now().frame_pacing != 0;
         // (taken early: its copies that the set before left no images for)
         copy_up_to(s, (int)dev.swap_spare.load(std::memory_order_relaxed));
         const bool first = s.ahead && s.pending[0].used;   // (its first copy made ahead)
@@ -1138,10 +1082,16 @@ void display_main() {
                             s.ahead ? s.pending[k].swapchain : VK_NULL_HANDLE, s.ahead ? s.pending[k].swapchain_generation : 0);   // (RX_VK_FG_LATENCY_LOG)
             menu_note_frame(!s.auto_timed && f == j.set->made);
             if (timed ? j.set->game[f] : f == j.set->made) stat.games++, stat.game_ns += t - j.at;   // (the set's game frame)
+            const int64_t bunch_ns = std::min<int64_t>(2000000LL, std::max<int64_t>(500000LL, s.step / 2));
             if (shown_at) {
                 const int64_t d = t - shown_at;
                 hist[d < 2000000 ? 0 : d < 7000000 ? 1 : d < 9000000 ? 2 : d < 12000000 ? 3 : d < 17000000 ? 4
                      : d < 25000000 ? 5 : 6]++;
+                if (s.auto_timed && auto_guard_enabled() &&
+                    (d < bunch_ns || (own > 0 && t - own > std::max<int64_t>(8000000LL, s.step))))
+                    fg_auto.pace_bad.fetch_add(1, std::memory_order_relaxed);
+            } else if (s.auto_timed && auto_guard_enabled() && own > 0 && t - own > std::max<int64_t>(8000000LL, s.step)) {
+                fg_auto.pace_bad.fetch_add(1, std::memory_order_relaxed);
             }
             shown_at = t;
             next_show = t + s.step;
@@ -1184,9 +1134,94 @@ bool fsr_given = false;
 int framegen_capped(int framegen, int dlss_most) {
     return framegen >= 2 && dlss_most > 0 ? std::min(framegen, dlss_most + 1) : framegen;
 }
+namespace {
+// (longshot) Frame generation as it runs where its row takes a restart (framegen_hold): the kind the game started with
+// (framegen_restart_value; -1 while the row takes none, and each change runs at once), and the row's last value of that kind
+// a reader saw. Read where the setting is read, on any thread: the menu, the bridge, a preset or the options file change
+// the setting, and the next reader moves on with it while it stays of that kind
+std::atomic<int> held_kind{-1}, held_last{0};
+} // namespace
+void framegen_hold() {
+    held_last.store(opts.framegen);
+    held_kind.store(framegen_restart_value(opts.framegen));
+}
+int framegen_running() {
+    const int v = opts.framegen, kind = held_kind.load(std::memory_order_relaxed);
+    if (kind < 0) return v;
+    // (NVIDIA Streamline makes the frames, from the row as it is: vk_dlssg.cpp rows_now. No hold then: each change runs at
+    // once, and the last value seen is what ran, should Streamline give up during the run and the hold come back)
+    if (framegen_restart_value(v) != kind && !dlssg_active()) return held_last.load(std::memory_order_relaxed);   // (waits)
+    if (held_last.load(std::memory_order_relaxed) != v) held_last.store(v, std::memory_order_relaxed);
+    return v;
+}
+int framegen_restart_now(int v) {
+    const int kind = held_kind.load(std::memory_order_relaxed);
+    return kind >= 0 && dlssg_active() ? kind : framegen_restart_value(v);   // (Streamline's: as the start's, nothing pending)
+}
+namespace {
+// (longshot) Frame generation's Auto by NVIDIA DLSS Frame Generation: the multiplier the rule settled on (framegen_rows.h
+// auto_dlss_multiplier, auto_settle), -1 none (not Auto), 0 not DLSS FG's, 1 its 2x does not fit the display at the game's
+// frame rate cap, else DLSS-G's multiplier. Written by do_present's thread alone (the replay's; the game's under
+// RX_VK_ASYNC=0), once a present (framegen_auto_dlss_update, before framegen_record); read anywhere
+std::atomic<int> auto_dlss_settled{-1};
+// (longshot) Whether Auto has run DLSS-G (its 2x and up) since it was chosen: DLSS-G's feature is kept at Auto's 1 for
+// Auto's own way back only, not for one a Fixed multiplier made before Auto came at 1 (framegen_auto_dlss_keeps). Written
+// with auto_dlss_settled
+std::atomic<bool> auto_dlss_back{false};
+bool auto_dlss_off() {   // (RX_VK_FG_AUTO_DLSS=0: Auto the renderer's own, as before)
+    static const char* env = getenv("RX_VK_FG_AUTO_DLSS");
+    static const bool off = env && env_value_off(env);
+    return off;
+}
+} // namespace
+void framegen_auto_dlss_update() {
+    const bool off = auto_dlss_off();
+    static framegen_rows::AutoSettle settle;
+    const int before = settle.value;
+    int rule = -1;   // (not Auto: none)
+    int refresh = 0, cap = 0;   // (read at Auto alone: display_refresh_mhz asks Windows once a second)
+    if (framegen_running() == 1) {   // (Streamline makes its own frames, framegen_now: none of this file's then)
+        refresh = display_refresh_mhz(), cap = menu_fps_cap();
+        // (the Visual FPS target, where it is below the display's refresh: the frames a second Auto aims for)
+        if (const int target = framegen_auto::target_fps_of(menu_framegen_target()) * 1000)
+            refresh = std::min(refresh > 0 ? refresh : 60000, target);
+        rule = off || dlssg_active() ? 0 : framegen_rows::auto_dlss_multiplier(refresh, cap, dlss_fg_most());
+    }
+    const int64_t ms = now_ns() / 1000000;
+    const int now = framegen_rows::auto_settle(settle, rule, ms);
+    if (now >= 2) auto_dlss_back.store(true, std::memory_order_relaxed);
+    else if (now <= 0) auto_dlss_back.store(false, std::memory_order_relaxed);
+    auto_dlss_settled.store(now, std::memory_order_relaxed);
+    if (now == before || (now <= 0 && before <= 0)) return;
+    char at[32], hz[48];
+    if (cap > 0) snprintf(at, sizeof at, "cap %d", cap);
+    else snprintf(at, sizeof at, "Uncapped");
+    if (refresh > 0) snprintf(hz, sizeof hz, "%.2f Hz", refresh / 1000.0);
+    else snprintf(hz, sizeof hz, "60 Hz, the display's rate unknown");   // (as the rule counts it)
+    if (now >= 2)
+        logf("vk: frame generation: Auto by DLSS FG at %dx (%s, %s)", now, hz, at);
+    else if (now == 1)
+        logf("vk: frame generation: Auto by the renderer's own (DLSS FG's 2x does not fit %s at %s)", hz, at);
+    else if (framegen_running() == 1)
+        logf("vk: frame generation: Auto by the renderer's own (DLSS FG does not make frames now)");
+}
+int framegen_auto_dlss_why() {
+    const int now = auto_dlss_settled.load(std::memory_order_relaxed);
+    return now == 1 ? 1 : now == 0 && auto_dlss_off() ? 2 : 0;
+}
+bool framegen_auto_dlss_keeps() {
+    return auto_dlss_settled.load(std::memory_order_relaxed) == 1 && auto_dlss_back.load(std::memory_order_relaxed);
+}
 int framegen_now() {
     if (dlssg_active()) return 0;   // (NVIDIA Streamline makes the frames and shows them, vk_dlssg.cpp: none are this file's)
-    return framegen_capped(opts.framegen, dlss_fg_most());
+    if (headset::on()) return 0;
+    // (Auto, where DLSS FG's 2x fits the display at the game's frame rate cap: DLSS-G's multiplier, as the rule settled it,
+    // while DLSS-G makes the frames; else the renderer's own Auto, 1)
+    if (framegen_running() == 1) {
+        const int m = auto_dlss_settled.load(std::memory_order_relaxed);
+        if (m >= 2 && dlss_fg_most() > 0) return m;
+    }
+    return framegen_capped(framegen_running(), dlss_fg_most());
 }
 
 FgMaker framegen_maker() {
@@ -1214,14 +1249,15 @@ bool framegen_wanted(int menu_value, int allow) {
 
 bool framegen_on() {
     static const int allow = !getenv("RX_VK_FRAMEGEN") || atoi(getenv("RX_VK_FRAMEGEN")) != 0;
-    // (longshot: off while NVIDIA Streamline makes DLSS FG's frames, vk_dlssg.cpp)
-    return framegen_wanted(opts.framegen, allow) && !dev.offscreen && !fg.failed && !dlssg_active();
+    // (longshot: off while NVIDIA Streamline makes DLSS FG's frames, vk_dlssg.cpp, and with the headset)
+    return framegen_wanted(framegen_running(), allow) && !dev.offscreen && !fg.failed && !dlssg_active() && !headset::on();
 }
 
 void framegen_idle(bool recorded) {
     using namespace framegen_idle_rule;
     static Counts counts;
     const bool on = framegen_on();
+    if (!on || opts.framegen != 1) fg_auto.was_auto = false;
     // (FSR's own images by this present's own use of them, not by `recorded`: a set the built-in or DLSS-G made leaves them unused)
     const bool fsr_used = std::exchange(fsr_given, false);
     const Release due = step(counts, {on, on && fsr3fi::frames_wanted(), recorded, fsr_used, fg.w != 0});
@@ -1240,44 +1276,37 @@ void framegen_idle(bool recorded) {
     drop_size();
 }
 
-// Ultrawide's menus (the Insert menu's Ultrawide menus): which of game/oot_wide_sites.c's kept screens keep the whole picture, told
-// to the game's side each present, and, while a menu shows, the sides of the middle 16:9 to show out of focus (1)
-// or black (2), as fractions of the width. A menu's layout is set up once, when it is first opened: what tells one is
-// that the frame draws no world (vk_draw.cpp world_drawn_at), as a pause, the map, a loading screen or a movie
-// does not (3 presents' grace for a frame the world skips). The middle is centred: its right edge is 1 - x0. One 8-byte atomic: the
-// frame generation's display thread reads it (framegen_scale) while the replay thread writes it (wide_sides_tick)
+// Ultrawide's menu sides: while a menu shows, the sides of the middle 16:9 to show out of focus (1) or black (2), as
+// fractions of the width, and whether the frame drew the game's world (the output effects' worldDrawn and when). The game
+// side decides both (the widescreen system mod, from the programs it watches: MkwVkHost.wide_sides); the renderer only
+// draws them. The middle is centred: its right edge is 1 - x0. One 8-byte atomic: frame generation's display thread reads
+// it (framegen_scale) while the replay thread writes it (wide_sides_tick)
 struct WideSides { float x0 = 0.0f; int side = 0; };
-std::atomic<bool> wide_possible{false};   // (a margin and the setting on: vk_replay.cpp takes the scale pass's path for the sides)
-WideSides wide_sides() {
-    WideSides w;
-    if (!host || !host->wide_menus) return w;
-    // (KEEP_VTABLES 1 and 3: the pause / system menus and the loading fade, whose layout game/hos_wide_ui.c then places as the
-    // HUD's. 0, the item wheel's background, and 2, the event fade, keep covering the whole picture)
-    constexpr uint32_t kMenus = 0xa;
-    const int* wide_menus_row = menu_game_value(HOS_OPT_WIDE_MENUS);   // (the game's Ultrawide menus row, game/menu/rows.c)
-    const int wide_menus = wide_menus_row ? *wide_menus_row : 1;
-    const float margin = host->wide_menus(wide_menus ? 0x1fu & ~kMenus : 0x1fu);
-    extern std::atomic<int64_t> world_drawn_at;
-    extern int64_t presents_now;
-    extern std::atomic<int64_t> wheel_drawn_at;
-    // (no world: a menu. But not the item wheel, whose background is the last frame of play over the whole picture, as on the
-    // console: its sides are left as the game draws them)
-    const bool no_world = presents_now - world_drawn_at.load(std::memory_order_relaxed) > 3 &&
-                          presents_now - wheel_drawn_at.load(std::memory_order_relaxed) > 3;
-    // (3, Extended: the menus at their own size with their side panes at the screen's edges, game/hos_wide_ui.c: no sides of their own)
-    const bool centred = wide_menus == 1 || wide_menus == 2;
-    wide_possible.store(centred && margin > 0.0f, std::memory_order_relaxed);
-    if (centred && margin > 0.0f && no_world) w.x0 = margin, w.side = wide_menus;
-    static int told = 0;
-    if (w.side != told) {   // (each change logged: a report of blurred sides in play says when they came and went)
-        logf("vk: ultrawide menu sides %s at present %lld (the world last drawn at present %lld)", w.side ? "on" : "off",
-             (long long)presents_now, (long long)world_drawn_at.load(std::memory_order_relaxed));
-        told = w.side;
-    }
-    return w;
-}
-std::atomic<WideSides> wide_now;   // (wide_sides_tick's, each present)
+std::atomic<WideSides> wide_now;          // (wide_sides_tick's, each present)
+std::atomic<bool> wide_possible{false};   // (the sides may show: vk_replay.cpp takes the scale pass's path for them)
+std::atomic<bool> world_now{true};        // (the frame drew the world: frame generation's display thread reads it too)
 bool wide_sides_possible() { return wide_possible.load(std::memory_order_relaxed); }
+
+/// How the game presents, for the output effects (mod_gfx.h MKWVK_FX_PRESENT_*)
+int fx_present(bool pq) { return pq ? MKWVK_FX_PRESENT_NATIVE : dev.hdr ? MKWVK_FX_PRESENT_EXPANDED : MKWVK_FX_PRESENT_SDR; }
+
+FxOutputFrame fx_frame(int stage, bool pq) {
+    FxOutputFrame f;
+    f.stage = stage, f.present = fx_present(pq);
+    const LsSettings& s = settings_now();
+    f.paper_white = (float)std::clamp(s.hdr_paper_white, 80, 500), f.peak = (float)std::clamp(s.hdr_peak_brightness, 400, 10000);
+    f.world = world_now.load(std::memory_order_relaxed);
+    return f;
+}
+
+/// The picture's last step at dw x dh: the mods' output effects of the SDR picture (vk_effects.cpp fx_output_run; the CRT
+/// filter is one, game/mods/crt). Null when none ran (the caller keeps its own picture)
+VkImage output_stage(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t sh, uint32_t dw, uint32_t dh, bool pq) {
+    FxOutputImage o;
+    if (!fx_output_run(cmd, fx_frame(MKWVK_FX_STAGE_SDR, pq), src, sw, sh, dw, dh, &o)) return VK_NULL_HANDLE;
+    scale.output_view = o.view;
+    return o.image;
+}
 
 VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint32_t sw, uint32_t sh, const int crop[4], uint32_t dw, uint32_t dh,
                        bool pq) {
@@ -1288,9 +1317,11 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
     // (a picture larger than the window takes the pass even with the filter Off: the blit's linear filter reads 2 x 2 of the
     // picture whatever the shrink, and fine detail shimmered)
     const bool shrink = source.w > dw || source.h > dh;
-    const bool scaling = opts.upscale || opts.sharpness || wide.side || shrink;
-    const bool tube = crt_policy::enabled(opts.crt_filter, pq);
-    if (!scaling && !tube) return VK_NULL_HANDLE;
+    const bool scaling = opts.upscale || settings_now().sharpness || wide.side || shrink;
+    // (the mods' output effects of the SDR picture, the CRT filter's among them; asked while the game presents Native HDR,
+    // those that take only the SDR picture are marked bypassed: never applied to PQ codes)
+    const bool outfx = fx_output_any(MKWVK_FX_STAGE_SDR, fx_present(pq));
+    if (!scaling && !outfx) return VK_NULL_HANDLE;
     if (scaling && !init_scale()) return VK_NULL_HANDLE;
     // (pq: the game's own HDR10 picture (Native HDR), PQ codes in RGB10A2. Scaled into RGB10A2 images by fg_scale_pq: through
     // the RGBA8 ones its codes lost two bits, banding in the dark. Without that pass it is shown unscaled. The images made for
@@ -1308,8 +1339,8 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
     }
     const VkFormat format = pq ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_R8G8B8A8_UNORM;
     const Pipe& pipe = pq ? scale.pipe_pq : scale.pipe;
-    // With no window effect, the CRT itself maps the finished game image to the output pixel grid.
-    // CRT downsample has no crop UVs, so materialize scale.cropped only on this CRT-only cropped route.
+    // With no window effect, the output effects themselves map the finished game image to the output pixel grid.
+    // They take no crop UVs, so materialize scale.cropped only on this effects-only cropped route.
     if (!scaling) {
         if (source.x || source.y || source.w != sw || source.h != sh) {
             const uint32_t cw = source.w, ch = source.h;
@@ -1344,7 +1375,7 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
             full_barrier(cmd);
             src = scale.cropped.view;
         }
-        return record_crt(cmd, src, source.w, source.h, dw, dh, scale.output_view);
+        return output_stage(cmd, src, source.w, source.h, dw, dh, pq);
     }
     if (scale.scaled_w != dw || scale.scaled_h != dh) {
         {
@@ -1364,7 +1395,7 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
         to_general(cmd, scale.scaled.image);
     }
     struct { int mode; float sharp; float x0, x1; int side; int crop[4]; } pc{
-        opts.upscale, opts.sharpness / 100.0f, wide.x0, 1.0f - wide.x0, wide.side,
+        opts.upscale, settings_now().sharpness / 100.0f, wide.x0, 1.0f - wide.x0, wide.side,
         {(int)source.x, (int)source.y, (int)source.w, (int)source.h}};
     if (wide.side == 1) {   // (the blurred sides: first the picture at 1/8, each pixel the mean of its 8 x 8, which they blur)
         // (the checked source rectangle, as the crop above: the picture src now holds)
@@ -1396,11 +1427,11 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
         reported = true;
         logf("vk: upscale dispatched: mode %d, sharpness %d%% (of RCAS's strongest, neighbours one source pixel apart), source %ux%u, "
              "crop request %d,%d %dx%d, destination %ux%u",
-             opts.upscale, opts.sharpness, sw, sh, crop ? crop[0] : 0, crop ? crop[1] : 0,
+             opts.upscale, settings_now().sharpness, sw, sh, crop ? crop[0] : 0, crop ? crop[1] : 0,
              crop ? crop[2] : (int)sw, crop ? crop[3] : (int)sh, dw, dh);
     }
-    if (tube)
-        if (const VkImage filtered = record_crt(cmd, scale.scaled.view, dw, dh, dw, dh, scale.output_view)) return filtered;
+    if (outfx)
+        if (const VkImage filtered = output_stage(cmd, scale.scaled.view, dw, dh, dw, dh, pq)) return filtered;
     scale.output_view = scale.scaled.view;
     return scale.scaled.image;
 }
@@ -1412,7 +1443,7 @@ VkImageView framegen_scaled_view() { return scale.output_view; }
 /// Native's scaled picture, else black).
 /// src is the SDR picture, expanded, or with pq the game's own HDR10 picture (Native); either graded by the HDR contrast row
 VkImage framegen_hdr(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t sh, const int crop[4], uint32_t dw, uint32_t dh,
-                     bool pq, int colour_vision) {
+                     bool pq) {
     if (!src || !sw || !sh || !dw || !dh) return VK_NULL_HANDLE;
     const PresentSourceRect source = present_source_rect(sw, sh, crop);
     if (!source.w || !source.h) return VK_NULL_HANDLE;
@@ -1444,10 +1475,48 @@ VkImage framegen_hdr(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     }
     const float x0 = source.x / (float)sw, y0 = source.y / (float)sh;
     const float x1 = (source.x + source.w) / (float)sw, y1 = (source.y + source.h) / (float)sh;
-    // (hdr_encode.comp's push constants: the crop, paper white, peak, knee, mode, contrast, exposure (1: none), colour vision mode, pad)
-    const struct { float uv[4]; float white, peak, knee, mode, contrast, exposure, colour_vision, pad1; } pc{
-        {x0, y0, x1, y1}, (float)std::clamp(opts.hdr_white, 80, 500), (float)std::clamp(opts.hdr_peak, 400, 10000), 0.6f,
-        pq ? 1.0f : 0.0f, std::clamp(opts.hdr_contrast, 50, 200) / 100.0f, 1.0f, (float)colour_vision, 0.0f};
+    // (hdr_encode.comp's push constants: the crop, paper white, peak, knee, mode, contrast, exposure (1: none), pad)
+    const LsSettings& s = settings_now();
+    const struct { float uv[4]; float white, peak, knee, mode, contrast, exposure, pad0, pad1; } pc{
+        {x0, y0, x1, y1}, (float)std::clamp(s.hdr_paper_white, 80, 500), (float)std::clamp(s.hdr_peak_brightness, 400, 10000), 0.6f,
+        pq ? 1.0f : 0.0f, std::clamp(s.hdr_contrast, 50, 200) / 100.0f, 1.0f, 0.0f, 0.0f};
+    // (the mods' output effects that take nits: the picture graded into linear nits (hdr_nits.comp, hdr_encode.comp's light
+    // before PQ), their passes over it, then PQ (hdr_pq.comp). Without one, the one pass as before)
+    if (fx_output_any(MKWVK_FX_STAGE_NITS, fx_present(pq))) {
+        if (!hdr.nits_tried) {
+            hdr.nits_tried = true;
+            const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            if (!make_pipe(hdr.nits_pipe, BUILTIN_SPV_ARGS(HDR_NITS_COMP_SPV), {S, I}, 48) ||
+                !make_pipe(hdr.nits32_pipe, BUILTIN_SPV_ARGS(HDR_NITS32_COMP_SPV), {S, I}, 48) ||
+                !make_pipe(hdr.pq_pipe, BUILTIN_SPV_ARGS(HDR_PQ_COMP_SPV), {S, I}, 0))
+                logf("vk: HDR: the passes in nits could not be made: the output effects that take nits are not drawn");
+        }
+        // (half floats, or full ones while an effect asks for them on a GPU that is not small: only then this image's size doubles)
+        const VkFormat nf = fx_output_nits_format(fx_present(pq));
+        if (hdr.nits_pipe.pipe && hdr.pq_pipe.pipe && (hdr.nits_w != dw || hdr.nits_h != dh || hdr.nits_format != nf)) {
+            {
+                std::lock_guard qk(dev.present_mu);
+                device_wait_idle_locked();
+            }
+            drop_img(hdr.nits);
+            hdr.nits_w = hdr.nits_h = 0;
+            if (make_img(hdr.nits, dw, dh, nf, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) {
+                hdr.nits_w = dw, hdr.nits_h = dh, hdr.nits_format = nf;
+                to_general(cmd, hdr.nits.image);
+            } else {
+                drop_img(hdr.nits);
+            }
+        }
+        if (hdr.nits_w == dw && hdr.nits_h == dh && hdr.nits.view) {
+            const Pipe& np = hdr.nits_format == VK_FORMAT_R32G32B32A32_SFLOAT ? hdr.nits32_pipe : hdr.nits_pipe;
+            pass(cmd, np, {{src, scale.linear}, {hdr.nits.view, VK_NULL_HANDLE}}, dw, dh, &pc, sizeof pc);
+            FxOutputImage o;
+            const VkImageView light = fx_output_run(cmd, fx_frame(MKWVK_FX_STAGE_NITS, pq), hdr.nits.view, dw, dh, dw, dh, &o)
+                                          ? o.view : hdr.nits.view;
+            pass(cmd, hdr.pq_pipe, {{light, scale.linear}, {hdr.out.view, VK_NULL_HANDLE}}, dw, dh);
+            return hdr.out.image;
+        }
+    }
     pass(cmd, hdr.pipe, {{src, scale.linear}, {hdr.out.view, VK_NULL_HANDLE}}, dw, dh, &pc, sizeof pc);
     return hdr.out.image;
 }
@@ -1462,6 +1531,21 @@ VkImage framegen_made_image(uint32_t* w, uint32_t* h, int* index) {
     if (index) *index = all ? k : -1;
     return fg.recorded->frame[k].image;
 }
+
+namespace {
+/// (longshot, #1075) Whether NVIDIA DLSS Frame Generation through NGX makes this present's frames, so it is given the
+/// picture from before the HUD (vk_dlss.h DlssFgHud): its switch on (dlss_fg_hudless_wanted), DLSS FG asked and running on
+/// a temporal Upscaler (dlss_fg_most: 0 otherwise, and before NGX's answer), at a multiplier of 2 or more, a Fixed one or
+/// Auto's by DLSS FG (framegen_now: 1 at the renderer's own Auto, 0 while
+/// NVIDIA Streamline makes them, which this file's sets do not)
+bool dlss_fg_takes_hud() { return dlss_fg_hudless_wanted() && dlss_fg_most() > 0 && framegen_now() >= 2; }
+} // namespace
+
+/// (longshot, #1075; declared where it is used, vk_draw.cpp upscale_picture) Whether the HUD copies are made
+/// (framegen_hud_before, hud_source): for AMD FSR 3.1's frame interpolation where it is asked (vk_fsr3fi.h frames_wanted:
+/// FSR 3.1 FG, and DLSS FG's fallback), and for NVIDIA DLSS Frame Generation through NGX's HUD-less picture while it makes
+/// the frames (dlss_fg_takes_hud, vk_dlss.h DlssFgHud)
+bool framegen_hud_wanted() { return fsr3fi::frames_wanted() || dlss_fg_takes_hud(); }
 
 // (longshot) The HUD for AMD FSR 3.1's frame interpolation. The game draws its HUD (hearts, minimap, button
 // prompts) into the same picture as the scene, after its gameplay upscale, and has no HUD-less colour. Guessing the HUD
@@ -1486,6 +1570,14 @@ VkImage framegen_made_image(uint32_t* w, uint32_t* h, int* index) {
 // and T); FSR 3.1 is given the HUD-less colour as its present too, so it lays nothing over its made frames, and the HUD goes
 // over each made frame's own scene (shaders/fg_hud_composite.comp); where T is not known, the presented pixel
 // (RX_VK_FSR_FG_HUD_LAYER=0: everywhere, for an A/B).
+// NVIDIA DLSS Frame Generation through NGX can have the same trouble, the HUD moved with the scene in the frames it
+// makes (#1075), and takes the same remedy: the HUD-less copy is its HUDLess, the back buffer itself wherever no HUD is
+// (framegen_record: vk_dlss.h DlssFgHud; RX_VK_DLSS_FG_HUDLESS=0: the frame alone, as before). The copies are made for it
+// too where FSR 3.1 does not ask for them (framegen_hud_wanted). With its UI recomposition (RX_VK_DLSS_FG_UIR=1) it is
+// given the HUD alone as well (hud_ui, shaders/fg_hud_ui.comp: from the mask, and from the layer where T is known), and lays
+// it back over its made frames itself. In Native HDR the copies are the game's linear picture and the frame is its own
+// HDR10 picture: the scene under the HUD is encoded as HDR10 too, as Longshot's own HDR10 output encodes a linear
+// picture (hudless_pq, shaders/fg_hudless_pq.comp: PQ of Rec. 2020 at the paper white, as hdr_encode.comp).
 namespace {
 struct HudState {
     std::mutex mu;   // (framegen_hud_before is called from the replay's workers)
@@ -1507,7 +1599,15 @@ struct HudState {
     bool layered = false;   // (this present's layer made: fsr3fi_frames lays the HUD over the made frames with it)
     uint64_t layers = 0;    // (presents with it: the 600-present line)
     Img source;          // (the interpolation source: the frame's crop in fg.color_format, the HUD's alpha 0)
-    Img hudless;         // (the same crop of the picture before the HUD, FSR 3.1's HUD-less colour)
+    Img hudless;         // (the same crop of the picture before the HUD, FSR 3.1's HUD-less colour, DLSS-G's HUDLess)
+    Pipe ui_pipe;        // (DLSS-G's UI recomposition, RX_VK_DLSS_FG_UIR=1: hud_ui)
+    bool ui_failed = false;
+    Img ui;              // (the HUD alone, the crop's size, RGBA8: its colour premultiplied, how opaque it is)
+    bool ui_ready = false;   // (this present's made: framegen_record gives it to DLSS-G)
+    // (Native HDR, DLSS-G's HUD-less colour: hudless_pq, shaders/fg_hudless_pq.comp; pq_made: this present's encoded so)
+    Pipe pq_pipe;
+    bool pq_failed = false, pq_told = false;
+    bool pq_made = false;
     VkFormat format = VK_FORMAT_UNDEFINED;
     uint32_t pw = 0, ph = 0, sw = 0, sh = 0;
     VkImage picture = VK_NULL_HANDLE;   // (the picture copied: framegen_hud_before's, its image)
@@ -1617,17 +1717,78 @@ bool hud_layer(VkCommandBuffer cmd, int x0, int y0, uint32_t w, uint32_t h, bool
     return true;
 }
 
+/// (#1075, RX_VK_DLSS_FG_UIR=1) The HUD alone for NVIDIA DLSS Frame Generation's UI recomposition (hud.ui,
+/// shaders/fg_hud_ui.comp), from this present's frame, its HUD-less copy and mask (hud_source's) and, when it was made
+/// this present (layered), the HUD layer: how opaque each HUD pixel is where its see-through amount is known, else 1.
+/// False: none (DLSS-G given the HUD-less picture alone)
+bool hud_ui(VkCommandBuffer cmd, int cur, uint32_t w, uint32_t h, bool layered) {
+    if (hud.ui_failed) return false;
+    const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    if (!hud.ui_pipe.pipe && !make_pipe(hud.ui_pipe, BUILTIN_SPV_ARGS(FG_HUD_UI_COMP_SPV), {S, S, S, S, I}, 12)) {
+        hud.ui_failed = true;
+        logf("vk: DLSS Frame Gen (NGX): the HUD's UI pipeline was not made: the HUD-less picture alone");
+        return false;
+    }
+    if (!hud_image(cmd, hud.ui, w, h, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) {
+        hud.ui_failed = true;
+        logf("vk: DLSS Frame Gen (NGX): the HUD's UI image (%ux%u) was not made: the HUD-less picture alone", w, h);
+        return false;
+    }
+    // (the layer's kind: 0 none this present (its binding the mask's, not read), 1 RGBA16F, 2 SDR's packed RGBA8)
+    const int32_t pc[3] = {(int32_t)w, (int32_t)h, layered ? (hud.layer_hdr ? 1 : 2) : 0};
+    pass(cmd, hud.ui_pipe,
+         {{fg.frames[cur].view, fg.nearest},
+          {hud.hudless.view, fg.nearest},
+          {hud.source.view, fg.nearest},
+          {layered ? hud.layer.view : hud.source.view, fg.nearest},
+          {hud.ui.view, VK_NULL_HANDLE}},
+         w, h, pc, sizeof pc);
+    return true;
+}
+
+/// (#1075, Native HDR) DLSS-G's HUD-less colour encoded as HDR10, as the frame is
+/// (shaders/fg_hudless_pq.comp: under the HUD, hud.hudless written again from the linear scene, PQ of Rec. 2020 at the
+/// paper white the game is given). True: this present's HUD-less colour is encoded so (pq_made)
+bool hudless_pq(VkCommandBuffer cmd, int x0, int y0, uint32_t w, uint32_t h) {
+    if (hud.pq_failed) return false;
+    const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    if (!hud.pq_pipe.pipe && !make_pipe(hud.pq_pipe, BUILTIN_SPV_ARGS(FG_HUDLESS_PQ_COMP_SPV), {S, S, I}, 20)) {
+        hud.pq_failed = true;
+        logf("vk: DLSS Frame Gen (NGX): Native HDR: the HUD-less colour's pipeline was not made: no HUD-less picture there");
+        return false;
+    }
+    const float white = (float)std::clamp(settings_now().hdr_paper_white, 80, 500);   // (as the game is given it: hdr_paper_white)
+    struct {
+        int32_t x0, y0, w, h;
+        float white;
+    } pc{x0, y0, (int32_t)w, (int32_t)h, white};
+    const int k = hud.k;
+    pass(cmd, hud.pq_pipe,
+         {{hud.before[k].view, fg.nearest}, {hud.after[k].view, fg.nearest}, {hud.hudless.view, VK_NULL_HANDLE}}, w, h, &pc,
+         sizeof pc);
+    if (!hud.pq_told) {
+        hud.pq_told = true;
+        logf("vk: DLSS Frame Gen (NGX): Native HDR: the HUD-less picture under the HUD encoded as HDR10 (PQ of Rec. 2020 "
+             "at paper white %.0f nits)", white);
+    }
+    return true;
+}
+
 /// This present's interpolation source with the HUD marked (hud.source), from the game's frame cropped into fg.frames[cur]
-/// (at x0, y0 of the presented picture, sw x sh): when the picture was copied after its upscale this frame and is the
-/// presented picture's size. False: the frame as it is, the HUD guessed. And its HUD layer (hud_layer: hud.layered)
+/// (at x0, y0 of the presented picture, sw x sh): when this frame's upscale filled the presented texture, or for FSR 3.1
+/// its zero-origin crop. False: the frame as it is, the HUD guessed. And its HUD layer (hud_layer: hud.layered)
 bool hud_source(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, int y0, uint32_t w, uint32_t h, bool pq) {
     std::lock_guard lk(hud.mu);
     hud_free_dead();
-    hud.ready = hud.layered = false;
+    hud.ready = hud.layered = hud.ui_ready = hud.pq_made = false;
     const bool fresh = hud.fresh;
     hud.fresh = false;
     const int k = hud.k;
-    if (!fresh || hud.failed || !hud.picture || hud.pw != sw || hud.ph != sh || !fsr3fi::frames_wanted() ||
+    // FSR 3.1 can use a compact capture that covers a zero-origin crop of the presented texture.
+    const bool covers_present = hud.pw == sw && hud.ph == sh;
+    const bool covers_crop = x0 == 0 && y0 == 0 && hud.pw == w && hud.ph == h;
+    if (!fresh || hud.failed || !hud.picture ||
+        !(covers_present ? framegen_hud_wanted() : covers_crop && fsr3fi::frames_wanted()) ||
         !texture_alive(hud.gpu, hud.tex, hud.picture))   // (the picture destroyed since, or moved: nothing to copy from)
         return hud.prev = false;
     if (!hud.init) {
@@ -1649,11 +1810,11 @@ bool hud_source(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, 
         }
     }
     if (hud.sw != w || hud.sh != h || hud.source_format != fg.color_format) {   // (the layer's fit is the crop's: started again)
-        hud_retire(hud.source), hud_retire(hud.hudless), hud_retire(hud.fit), hud_retire(hud.layer);
+        hud_retire(hud.source), hud_retire(hud.hudless), hud_retire(hud.fit), hud_retire(hud.layer), hud_retire(hud.ui);
         hud.sw = w, hud.sh = h, hud.source_format = fg.color_format, hud.prev = false;
     }
     const VkImageUsageFlags rw = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    if (!hud_image(cmd, hud.after[k], sw, sh, hud.format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+    if (!hud_image(cmd, hud.after[k], hud.pw, hud.ph, hud.format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
         !hud_image(cmd, hud.source, w, h, fg.color_format, rw | VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
         !hud_image(cmd, hud.hudless, w, h, fg.color_format, rw | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) {
         hud.failed = true;
@@ -1662,7 +1823,7 @@ bool hud_source(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, 
     }
     full_barrier(cmd);   // (the picture's last writes and reads, and the last readers of this source)
     const VkImageCopy c{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
-                        {sw, sh, 1}};
+                        {hud.pw, hud.ph, 1}};
     vkCmdCopyImage(cmd, hud.picture, VK_IMAGE_LAYOUT_GENERAL, hud.after[k].image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     full_barrier(cmd);
     // (pq: the native HDR picture, already encoded as the frame is; else linear, sRGB-encoded under the HUD: fg_hud.comp)
@@ -1677,22 +1838,41 @@ bool hud_source(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, 
     if (!hud.told) {
         hud.told = true;
         logf("vk: fsr3fi: the HUD marked for it: what the game drew over its picture after the upscale (%ux%u, format %d)",
-             sw, sh, (int)hud.format);
+             hud.pw, hud.ph, (int)hud.format);
     }
-    hud.layered = hudless_wanted(pq) && hud_layer(cmd, x0, y0, w, h, pq || dev.hdr || opts.hdr != 0);
+    // (the HUD layer: FSR 3.1's, and DLSS-G's UI recomposition's. Not for DLSS-G's HUD-less picture alone, which needs
+    // no more than the mask pass made; in Native HDR that encoded as the game's frame is, hudless_pq)
+    const bool dlss = dlss_fg_takes_hud(), uir = !pq && dlss && dlss_fg_uir();
+    hud.layered = ((hudless_wanted(pq) && fsr3fi::frames_wanted()) || uir) &&
+                  hud_layer(cmd, x0, y0, w, h, pq || dev.hdr || opts.hdr != 0);
+    hud.ui_ready = uir && hud_ui(cmd, cur, w, h, hud.layered);
+    hud.pq_made = pq && dlss && hudless_pq(cmd, x0, y0, w, h);
     // (a fit uses the preceding pair only if its layer ran; a Native HDR capture must not feed the next sRGB fit)
     hud.prev = hud.layered;
     hud.k ^= 1;
     hud.marked++;
     return hud.ready = true;
 }
+
+/// (#1075) This present's HUD for NVIDIA DLSS Frame Generation (vk_dlss.h DlssFgHud), into out: the picture from before
+/// the HUD when hud_source made it this present, so DLSS-G moves the scene and not the HUD; with its UI recomposition the
+/// HUD alone too. In Native HDR once it was encoded as HDR10, as the frame is (hudless_pq: the copy is the game's
+/// linear picture). Null: none (no copy this present: a menu, a movie; RX_VK_DLSS_FG_HUDLESS=0)
+const DlssFgHud* hud_for_dlss_fg(bool native_pq, DlssFgHud& out) {
+    if (!hud.ready || !dlss_fg_hudless_wanted() || (native_pq && !hud.pq_made)) return nullptr;
+    out = DlssFgHud{};
+    out.hudless = hud.hudless.image, out.hudless_view = hud.hudless.view;
+    if (hud.ui_ready) out.ui = hud.ui.image, out.ui_view = hud.ui.view;
+    return &out;
+}
 } // namespace
 
+// (#1075) The copy is made while framegen_hud_wanted: for FSR 3.1's HUD mark, and for DLSS-G's HUD-less picture
 void framegen_hud_before(VkCommandBuffer cmd, Texture* picture, uint32_t level) {
     if (!picture || level || !picture->image || picture->samples != VK_SAMPLE_COUNT_1_BIT || picture->levels != 1 ||
         picture->layers != 1 || picture->type != VK_IMAGE_TYPE_2D ||
         (picture->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && picture->format != VK_FORMAT_R16G16B16A16_SFLOAT) ||
-        !framegen_on() || !fsr3fi::frames_wanted())
+        !framegen_on() || !framegen_hud_wanted())
         return;
     std::lock_guard lk(hud.mu);
     if (hud.failed) return;
@@ -1755,7 +1935,7 @@ int fsr3fi_frames(VkCommandBuffer cmd, OutSet& set, int cur, uint32_t uw, uint32
     }
     in.color_format = fg.color_format;
     in.native_pq = native_pq;
-    in.max_luminance = native_pq ? (float)std::clamp(opts.hdr_peak, 400, 10000) : 1.0f;
+    in.max_luminance = native_pq ? (float)std::clamp(settings_now().hdr_peak_brightness, 400, 10000) : 1.0f;
     in.width = uw, in.height = uh;
     in.depth = f.depth, in.motion = f.motion;
     in.render_width = f.width, in.render_height = f.height;
@@ -1834,7 +2014,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     // (the multiplier the sets were made for, ensure_size above: the row read again here could be one step up by now, the
     // menu runs on the display thread, and the set's last image would be one that was never made)
     const int cur = fg.cur, prev = cur ^ 1, m = fg.mult;
-    const bool auto_rate = opts.framegen == 1;   // (read once, for the same reason)
+    const bool auto_rate = framegen_now() == 1;   // (read once, for the same reason; not Auto at DLSS FG's)
     const bool blend = fg.have_prev && !gap;
     set->reflex_id = reflex_frame();   // (NVIDIA Reflex: the game frame this set shows, vk_reflex.cpp)
     set->antilag_id = antilag_frame();   // (AMD Anti-Lag 2: the same, vk_antilag.cpp)
@@ -1851,16 +2031,51 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     set->made = 0;
     set->shown = -1;
     set->by_time = false;   // (a reused set: only a fixed multiplier's below sets it)
-    if (auto_rate) {   // (Auto: a frame for each of the display's refreshes, at its own time)
+    if (auto_rate) {   // (Auto: a frame for each of the display's refreshes or Visual FPS target, with overload guard)
         const int mhz = display_refresh_mhz();
-        const int64_t period = (int64_t)(1e12 / (mhz > 0 ? mhz : 60000));
+        const int target_choice = menu_framegen_target();
+        const int64_t base_period = framegen_auto::target_period_ns(mhz, target_choice);
+        const int eff_cap = std::min({fg.mult, kMaxMult, framegen_auto::target_cap(mhz, target_choice)});
+        const int cap_made = std::max(0, eff_cap - 1);
+        const bool guard_on = auto_guard_enabled();
+        const bool heavy_maker = fsr3fi::frames_wanted() != 0;
+        if (!fg_auto.was_auto) {
+            fg_auto.was_auto = true;
+            fg_auto.auto_guard.reset(cap_made, target_choice, heavy_maker);
+            fg_auto.last_gpu_ns = 0;
+            fg_auto.pace_bad.store(0, std::memory_order_relaxed);
+        }
+        const int64_t gpu_now = gpu_time_ns();
+        const bool have_gpu_delta = !gap && fg_auto.last_gpu_ns > 0 && gpu_now >= fg_auto.last_gpu_ns;
+        const int64_t gpu_delta = have_gpu_delta ? gpu_now - fg_auto.last_gpu_ns : 0;
+        fg_auto.last_gpu_ns = gpu_now;
+        const bool pace_bad = fg_auto.pace_bad.exchange(0, std::memory_order_relaxed) != 0;
         float t[kMaxMult];
         int64_t at[kMaxMult];
         int n;
         if (blend) {
-            n = auto_slots(before, now, period, fg.slot_next, t, at, std::min(fg.mult, kMaxMult));
+            const uint32_t d0 = fg_auto.auto_guard.step_downs, u0 = fg_auto.auto_guard.step_ups, h0 = fg_auto.auto_guard.hitches_capped;
+            const auto dec = fg_auto.auto_guard.step({now - before, gpu_delta, have_gpu_delta, pace_bad, cap_made,
+                                                      base_period, guard_on, target_choice, heavy_maker});
+            if (fg_auto.auto_guard.step_downs > d0) fg_auto.log_downs.fetch_add(fg_auto.auto_guard.step_downs - d0, std::memory_order_relaxed);
+            if (fg_auto.auto_guard.step_ups > u0) fg_auto.log_ups.fetch_add(fg_auto.auto_guard.step_ups - u0, std::memory_order_relaxed);
+            if (fg_auto.auto_guard.hitches_capped > h0) fg_auto.log_hitches.fetch_add(fg_auto.auto_guard.hitches_capped - h0, std::memory_order_relaxed);
+            fg_auto.log_max_made.store(guard_on ? fg_auto.auto_guard.max_made : cap_made, std::memory_order_relaxed);
+            fg_auto.log_target_fps.store(framegen_auto::target_fps_of(target_choice), std::memory_order_relaxed);
+            fg_auto.log_cap_made.store(cap_made, std::memory_order_release);
+            if (guard_on && (dec.max_made <= 0 || dec.max_made < cap_made)) {
+                if (dec.max_made <= 0) {
+                    n = framegen_auto::clamp_auto_made(0, 0, now, dec.period_ns, fg.slot_next, t, at);
+                } else {
+                    const int most = std::min({fg.mult, kMaxMult, dec.max_made + 1});
+                    n = auto_slots(before, now, dec.period_ns, fg.slot_next, t, at, most);
+                    n = framegen_auto::clamp_auto_made(n, dec.max_made, now, dec.period_ns, fg.slot_next, t, at);
+                }
+            } else {
+                n = auto_slots(before, now, base_period, fg.slot_next, t, at, eff_cap);
+            }
         } else {   // (nothing to blend from: the game's frame, and the timeline starts at it)
-            n = 1, t[0] = 1.0f, at[0] = now, fg.slot_next = now + period;
+            n = 1, t[0] = 1.0f, at[0] = now, fg.slot_next = now + base_period;
         }
         // (longshot) AMD FSR 3.1's frame interpolation where it is asked (vk_fsr3fi.h): each made frame at its refresh's
         // place, from the scene's depth and motion. Given every present, with none to make too, so the next set has its
@@ -1905,6 +2120,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         fg.recorded_at = now;
         return true;
     }
+    fg_auto.was_auto = false;
     // (longshot) NVIDIA DLSS Frame Generation through NGX where it runs and the Frame generation by row asks for it (vk_dlss.cpp):
     // every made frame of the set, from the scene's own depth, motion and camera. A set it does not make goes on below as before
     // (asked every present: turned off, it lets its feature go)
@@ -1912,8 +2128,9 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         VkImage outs[kMaxMult];
         VkImageView views[kMaxMult];
         for (int k = 0; k < m - 1; k++) outs[k] = set->frame[k].image, views[k] = set->frame[k].view;
+        DlssFgHud dh;   // (#1075: the picture from before the HUD, when hud_source made it: hud_for_dlss_fg)
         set->made = dlss_fg_frames(cmd, fg.frames[cur].image, fg.frames[cur].view, color_format,
-                                   uw, uh, m - 1, outs, views, blend, sequence);
+                                   uw, uh, m - 1, outs, views, blend, sequence, hud_for_dlss_fg(native_pq, dh));
     }
     FgMaker maker = set->made ? FgMaker::Dlss : FgMaker::None;
     // (longshot) DLSS FG chosen, on a temporal Upscaler, and no picture from it for this set (the game's own menus, movies and
@@ -1985,8 +2202,16 @@ void framegen_queue(uint64_t value) {
     fg.cv.notify_all();
 }
 
-/// Each present (vk_replay.cpp): ultrawide's menu setting to the game's side, and the sides to treat now
-void wide_sides_tick() { wide_now = wide_sides(); }
+/// Each present (vk_replay.cpp): the game side's tick, and the menu sides and world it tells
+void wide_sides_tick() {
+    MkwVkWideSides g{0.0f, 0, 0, 1};
+    if (host && host->wide_sides) host->wide_sides(&g);
+    WideSides w;
+    if (g.side == 1 || g.side == 2) w.x0 = std::clamp(g.x0, 0.0f, 0.5f), w.side = g.side;
+    wide_now = w;
+    wide_possible.store(g.possible != 0, std::memory_order_relaxed);
+    world_now.store(g.world != 0, std::memory_order_relaxed);
+}
 
 
 /// (RX_VK_FG_LATENCY_LOG) Before the swapchain is destroyed: the log's waits for its presents end first. Every time, also

@@ -1,5 +1,5 @@
 """scripts/sl_sdk.py: NVIDIA Streamline's file table, the release zip's and each file's SHA-256 checks, the runtime beside
-longshot.exe and NVIDIA's license gate, without the network (a small zip of the same layout stands in for NVIDIA's).
+longshot-game.exe and NVIDIA's license gate, without the network (a small zip of the same layout stands in for NVIDIA's).
 
 Run with: python -I tests/test_sl_sdk.py
 """
@@ -10,6 +10,7 @@ import io
 import os
 from pathlib import Path
 import re
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -88,7 +89,7 @@ class TableTests(unittest.TestCase):
                                                 "sl.pcl.dll", "nvngx_dlssg.dll", "NvLowLatencyVk.dll"]))
         source = (ROOT / "gpu" / "vk" / "vk_dlssg.cpp").read_text(encoding="utf-8")
         for name in names:
-            self.assertIn(name, source)   # (its own comment lists what it loads from beside longshot.exe)
+            self.assertIn(name, source)   # (its own comment lists what it loads from beside longshot-game.exe)
         # (only the plugins it loads: not DLSS Super Resolution's, which is NGX's own runtime in the game's ngx folder)
         self.assertNotIn("nvngx_dlss.dll", names)
         self.assertNotIn("sl.dlss.dll", names)
@@ -158,15 +159,12 @@ class FetchTests(unittest.TestCase):
     def test_runtime_beside_the_exe(self):
         sl_sdk.fetch(self.sdk, Opener(self.zip), say=lambda *_: None)
         game = Path(self.temp.name, "game")
-        (game / "bin").mkdir(parents=True)
-        self.assertEqual(Path(sl_sdk.beside_exe(str(game))), game / "bin")
+        (game / "bin").mkdir(parents=True)   # (an old builder's bin/: never where the runtime goes)
+        self.assertEqual(Path(sl_sdk.beside_exe(str(game))), game)
         placed = sl_sdk.install_runtime(self.sdk, sl_sdk.beside_exe(str(game)))
         self.assertEqual(sorted(Path(p).name for p in placed), ["nvngx_dlssg.dll", "sl.interposer.dll"])
-        self.assertEqual((game / "bin" / "sl.interposer.dll").read_bytes(), b"interposer")
-        self.assertEqual(os.listdir(game), ["bin"])   # (beside longshot.exe only)
-        flat = Path(self.temp.name, "flat")   # (a development build: longshot.exe in the folder itself)
-        flat.mkdir()
-        self.assertEqual(Path(sl_sdk.beside_exe(str(flat))), flat)
+        self.assertEqual((game / "sl.interposer.dll").read_bytes(), b"interposer")
+        self.assertEqual(os.listdir(game / "bin"), [])   # (beside longshot-game.exe only)
 
     def test_a_runtime_file_of_another_release_there_is_left_alone(self):
         # (a player's own nvngx_dlssg.dll, or another release's: neither replaced nor joined by this release's files, since
@@ -212,6 +210,110 @@ class LicenseTests(unittest.TestCase):
                 mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()) as err:
             self.assertEqual(sl_sdk.main(["x"]), 2)
         self.assertIn("not accepted", err.getvalue())
+
+
+class TreeTests(unittest.TestCase):
+    """third_party/streamline: the MIT-licensed headers of this script's release that every Windows build with DLSS
+    compiles DLSS Frame Generation through Streamline with (build_compile::packages::sl_sdk), so a player's build and a
+    developer's LONGSHOT_SL_SDK compile the same layer; nothing else of NVIDIA's"""
+
+    TREE = ROOT / "third_party" / "streamline"
+    # (what vk_dlssg.cpp includes, with what those include in turn: the build's closure, read from the headers of the
+    # release; sl_nvperf.h, under NVIDIA's Nsight Perf SDK license, is not in it)
+    CLOSURE = {"sl.h", "sl_appidentity.h", "sl_consts.h", "sl_core_api.h", "sl_core_types.h", "sl_device_wrappers.h",
+               "sl_dlss_g.h", "sl_pcl.h", "sl_reflex.h", "sl_result.h", "sl_security.h", "sl_struct.h", "sl_version.h"}
+    # (the two headers with no notice of their own, upstream as here: under the repository's license.txt)
+    NO_NOTICE = {"sl_appidentity.h", "sl_device_wrappers.h"}
+    MIT = "Permission is hereby granted, free of charge, to any person obtaining a copy"
+    INCLUDE = r'#\s*include\s*[<"](sl(?:_[a-z_]+)?\.h)[>"]'
+
+    def taken(self):
+        return sorted(p.relative_to(self.TREE).as_posix() for p in self.TREE.rglob("*") if p.is_file())
+
+    def test_only_streamline_s_mit_license_and_the_headers_the_build_reads(self):
+        self.assertEqual(set(self.taken()), {"PROVENANCE.md", "license.txt"} | {"include/" + h for h in self.CLOSURE})
+        # (no runtime and none of NVIDIA's own licenses: those come only with the player's receipt, from the zip)
+        self.assertFalse([p for p in self.taken() if p.endswith(".dll") or p.startswith("bin/")])
+
+    def test_they_are_this_release_s_files_with_lf(self):
+        # (upstream's CRLF put back: the bytes of release VERSION's, the SHA-256 this script checks in the zip)
+        build = dict(sl_sdk.BUILD)
+        for path in self.taken():
+            if path == "PROVENANCE.md":
+                continue
+            data = (self.TREE / path).read_bytes()
+            self.assertNotIn(b"\r", data, path)
+            self.assertEqual(digest(data.replace(b"\n", b"\r\n")), build.get(path),
+                             "%s: not release %s's" % (path, sl_sdk.VERSION))
+
+    def test_every_one_is_under_streamline_s_mit_license(self):
+        license = (self.TREE / "license.txt").read_text(encoding="utf-8")
+        self.assertIn("Copyright (c) 2023 NVIDIA CORPORATION", license)
+        self.assertIn(self.MIT, license)
+        # (its one exception, NVIDIA's Nsight Perf SDK license, names files that are not here)
+        exception = license[license.index("NSight Perf SDK License"):]
+        self.assertEqual(re.findall(r"^\*\s+(sl_\w+\.\w+)\s*$", exception, re.M), ["sl_nvperf.h", "sl_nvperf.dll"])
+        for h in self.CLOSURE:
+            text = (self.TREE / "include" / h).read_text(encoding="utf-8")
+            self.assertNotIn("sl_nvperf.h", text, h)
+            self.assertEqual(self.MIT in text, h not in self.NO_NOTICE, h)
+
+    def test_the_headers_the_renderer_includes_are_all_there(self):
+        # (every Streamline header any renderer or host file includes, not vk_dlssg.cpp's alone, and every one those
+        # include: one more anywhere would fail every Windows build with DLSS)
+        included = {}
+        for path in sorted((ROOT / "gpu").rglob("*")) + sorted((ROOT / "host").rglob("*")):
+            if path.suffix in (".c", ".cc", ".cpp", ".h", ".hpp", ".inc"):
+                text = path.read_text(encoding="utf-8", errors="replace")
+                for h in re.findall(self.INCLUDE, text):
+                    included.setdefault(h, path.relative_to(ROOT).as_posix())
+        self.assertIn("sl.h", included, "vk_dlssg.cpp includes sl.h")
+        self.assertEqual({h: p for h, p in included.items() if h not in self.CLOSURE}, {})
+        closure, todo = set(), list(included)
+        while todo:
+            h = todo.pop()
+            if h not in closure:
+                closure.add(h)
+                todo += re.findall(self.INCLUDE, (self.TREE / "include" / h).read_text(encoding="utf-8"))
+        self.assertEqual(closure, self.CLOSURE)
+
+    def test_its_note_names_the_release_s_commit_the_builder_takes_its_runtime_at(self):
+        sys.path.insert(0, str(ROOT / "tests"))
+        from vendor_pins import RUNTIMES
+        pin = re.search(r'const SL_REPO: \(&str, &str\) = \("([^"]+)", "([0-9a-f]{40})"\);',
+                        RUNTIMES.read_text(encoding="utf-8"))
+        self.assertIsNotNone(pin, "runtimes.rs has no SL_REPO")
+        repo, commit = pin.groups()
+        self.assertEqual(repo, "NVIDIA-RTX/Streamline")
+        note = " ".join((self.TREE / "PROVENANCE.md").read_text(encoding="utf-8").split())
+        self.assertIn("<https://github.com/%s>" % repo, note)
+        self.assertIn("commit `%s` (the `v%s` tag's)" % (commit, sl_sdk.VERSION), note)
+        self.assertIn("Streamline %s" % sl_sdk.VERSION, note)
+
+
+class BuilderTests(unittest.TestCase):
+    """longshot-builder puts this release's runtime beside the game for a player who accepted NVIDIA's licenses
+    (runtimes.rs SL_ZIP and SL_RUNTIME, from the zip this script takes)"""
+
+    def test_the_builder_takes_this_release_s_runtime_out_of_its_zip(self):
+        # (runtimes.rs SL_ZIP and SL_RUNTIME, for a player who accepted NVIDIA's licenses: this script's zip, its
+        # runtime and the three licenses it is under, the same SHA-256)
+        sys.path.insert(0, str(ROOT / "tests"))
+        from vendor_pins import RUNTIMES, builder_pins
+        text = RUNTIMES.read_text(encoding="utf-8")
+        zip_pin = re.search(r'const SL_ZIP: \(&str, &str\) = \(\s*"([^"]+)",\s*"([0-9a-f]{64})",?\s*\);', text)
+        self.assertIsNotNone(zip_pin, "runtimes.rs has no SL_ZIP")
+        self.assertEqual(zip_pin.groups(), (sl_sdk.URL, sl_sdk.ZIP_SHA256))
+        _, _, files = builder_pins("SL", "RUNTIME")
+        licenses = [(p, sha) for p, sha in sl_sdk.BUILD if p.endswith("license.txt")]
+        self.assertEqual(len(licenses), 3)
+        self.assertEqual(sorted((p, sha) for p, sha, _ in files), sorted(sl_sdk.RUNTIME + licenses))
+        # (the runtime under its own name beside longshot-game.exe, as --game puts it; NVIDIA's licenses named as NVIDIA's)
+        dests = {p: d for p, _, d in files}
+        for p, _ in sl_sdk.RUNTIME:
+            self.assertEqual(dests[p], p.rsplit("/", 1)[1])
+        for p, _ in licenses:
+            self.assertRegex(dests[p], r"^LICENSE-NVIDIA-[A-Z-]+\.txt$")
 
 
 class FolderTests(unittest.TestCase):

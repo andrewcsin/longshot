@@ -45,6 +45,7 @@ pub mod pads;
 pub mod portable;
 #[cfg(target_os = "linux")]
 pub mod private_folders;
+pub mod render_proc;
 pub mod report;
 pub mod res;
 #[cfg(target_os = "linux")]

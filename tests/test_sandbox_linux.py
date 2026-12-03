@@ -704,6 +704,29 @@ def test_source():
     check(not (ROOT / "host/sandbox_private.h").exists(), "host/sandbox_private.h is gone (build_core::private_folders)")
     table = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
     check("SW(HOS_SANDBOX, kill, enum," in table, "HOS_SANDBOX has its row")
+    test_renderer_profile(src, own)
+
+
+def test_renderer_profile(src, own):
+    """The renderer's process (LONGSHOT_RENDER_PROCESS): its second profile, from the same rules(), applied by the builder
+    before its exec (build_core::sandbox_linux confine_renderer, whose Rust tests check its rules); the game's seccomp
+    filter, from host/sandbox_plan.h, installed by longshot_render itself (gpu/proc/rp_main.c); its handles refused from a file"""
+    sb = (src / "sandbox_linux.rs").read_text(encoding="utf-8")
+    rp = (src / "render_proc.rs").read_text(encoding="utf-8")
+    main = (ROOT / "gpu/proc/rp_main.c").read_text(encoding="utf-8")
+    check("pub fn rules(input: &Input, handled: u64) -> (Vec<Rule>, usize) {\n    rules_for(input, handled, Profile::Game)" in sb,
+          "the game's rules are rules_for(Profile::Game): one rules() for both profiles")
+    check("rules_for(&input, plan.fs, Profile::Renderer)" in sb, "the renderer is confined by Profile::Renderer")
+    for gone in ("i.user_dirs.clear();", "i.save_dir = None;", "i.nup = None;", "i.writable.clear();"):
+        check(gone in sb, "the renderer's input holds nothing of the player's (%s)" % gone)
+    check("fn the_renderer_s_rules_have_no_sound_and_write_its_own_folders()" in sb, "the renderer's rules are tested")
+    check("crate::sandbox_linux::confine_renderer(&mut cmd, spec, &exe)" in rp, "the builder confines the renderer")
+    check('#include "../../host/sandbox_plan.h"' in main and "sbx_seccomp_build_for(SBX_ARCH_NATIVE" in main,
+          "longshot_render installs the game's seccomp filter, host/sandbox_plan.h's")
+    check(main.index("apply_seccomp();") < main.index('send_msg("hello"'), "the filter before the renderer says hello")
+    check('setenv("SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR", "0", 1);' in main, "no libdecor in the renderer (#3106)")
+    for name in ("ENV_CHANNEL", "ENV_GUEST", "ENV_ARENA", "ENV_CONTROL", "ENV_LIB"):
+        check("crate::render_proc::%s," % name in own, "the renderer's %s is refused from longshot_env.txt" % name)
 
 
 def main():

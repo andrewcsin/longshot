@@ -576,6 +576,22 @@ impl Host for Player<'_> {
             }
         };
         let restart = channel.map_or(build_driver::channel::Restart::No, GameChannel::end);
+        // (LONGSHOT_RENDER_PROCESS: the renderer's process ended first, or not cleanly: its own crash record, from its
+        // block, before the game's; build_core::render_proc)
+        let renderer = build_core::render_proc::take_end();
+        if let Some(r) = &renderer
+            && let Some(rs) = r.status
+            && (r.first || !rs.success())
+        {
+            crate::output::log(format!(
+                "render: the renderer process {} ended {}({rs}){}",
+                r.pid,
+                if r.first { "before the game " } else { "" },
+                r.fatal.as_deref().map(|f| format!(": {f}")).unwrap_or_default()
+            ));
+            let paths = crate::after::paths(&crate::after::folder_of(program), profile);
+            crate::after::after_game(&paths, r.pid, r.started, rs, false, r.crash.clone().unwrap_or_default());
+        }
         if let Some((pid, watch)) = run {
             let paths = crate::after::paths(&crate::after::folder_of(program), profile);
             let end = block.as_ref().map(build_core::crash_block::Block::end).unwrap_or_default();

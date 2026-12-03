@@ -97,6 +97,21 @@ def test_linux():
     return len(found)
 
 
+def test_renderer():
+    """The renderer's process (LONGSHOT_RENDER_PROCESS) is given nothing of the profile: its input drops every player
+    folder (build_core::sandbox_linux renderer_input), no folder is served to it, and its unit test holds that"""
+    src = (ROOT / "builder/crates/build-core/src/sandbox_linux.rs").read_text(encoding="utf-8")
+    body = src[src.index("pub fn renderer_input("):]
+    body = body[:body.index("\n}\n")]
+    for want in ("i.user_dirs.clear();", "i.save_dir = None;", "i.nup = None;", "i.writable.clear();",
+                 "i.writable_files.clear();", "i.read_only.clear();"):
+        check(want in body, "the renderer's input keeps a player's folder (%s missing)" % want)
+    check("serve_files_for" not in src[src.index("fn prepare_renderer("):src.index("/// The builder's roots for `input` opened")],
+          "the renderer is served no player folder")
+    check("fn the_renderer_s_input_holds_nothing_of_the_player_s()" in src, "the builder's test of it")
+    return 1
+
+
 def test_windows():
     """The Windows plan's table of a profile's grants: the builder's unit test, read (its rules are run by cargo test)"""
     src = (ROOT / "builder/crates/build-core/src/sandbox_windows/plan.rs").read_text(encoding="utf-8")
@@ -115,6 +130,7 @@ def main():
     parser.parse_args()
     test_sources()
     n = test_linux() + test_windows()
+    test_renderer()
     print("PASS: a launcher profile's folder: %d grants on Linux and Windows, exactly the profile's; the parts the "
           "loader reads are the ones the sandbox grants" % n)
 

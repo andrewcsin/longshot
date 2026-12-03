@@ -23,7 +23,8 @@ name = "text.paneSize"
 function = "f_80b1e140"
 in = "text.letterStep"
 offset = 0x38
-guards = [{ offset = 0x38, signature = "37180008/fff8001f" }]
+# Check the branch target as well: this is the short skip past the letter update.
+guards = [{ offset = 0x38, signature = "371800a8" }]
 
 # Skip opening (host/hos_main.c hos_oot_opening, through game/oot_sites.c): the request of a sequence's one-shot event, the
 # start of an event's timeline and the skip query of the latest event.

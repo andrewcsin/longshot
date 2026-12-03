@@ -445,9 +445,9 @@ operations](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs
 | Command | What it does |
 |---|---|
 | `source add <url> [--path DIR] [--follow-branch] [--accept-key KEY] [--yes]` | Shows what the URL is (a repo or a single mod, its name, its key, its mods); with `--yes` adds it. `--path`: a single mod in a sub-folder of a git repository. `--follow-branch`: a single git mod's default branch offered too, as a pre-release. `--accept-key`: a repo's new key accepted |
-| `source list [--refresh]` | The sources in your order (refreshed: fetched again) |
+| `source list [--refresh]` | The sources in your order (refreshed: fetched again), the [default repo](publishing.md#the-default-repo) among them unless you removed it; a source never fetched yet is fetched first |
 | `source refresh [url]` | One source fetched again, or every one: the sources list (only the one named) |
-| `source remove <url>` | A source removed (its installed mods stay) |
+| `source remove <url>` | A source removed (its installed mods stay); the default repo, once removed, stays removed until added again |
 | `source order <url>...` | Your order of the sources, every one once: the first that offers an id is the one used |
 | `search [words] [--tag T]... [--sort relevance\|name\|updated] [--page N] [--per-page N] [--source URL] [--unsafe] [--fits]` | The mods the sources offer. Mods of the unsafe tier are left out unless `--unsafe`; `--fits`: only those whose newest release fits this game's API |
 | `tags [--source URL]` | The tags and categories the sources' mods have, each with how many mods |

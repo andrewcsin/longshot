@@ -22,6 +22,15 @@
 //!   (its mods as a repo index lists them, [`Listing`]); a single git mod's releases by commit are kept there too,
 //!   so a refresh fetches only new tags.
 //!
+//! - `<cache>/mods/defaults.json`: `{"v": 1, "added": [URL...]}`, the default repos ([`repo::DEFAULT_REPOS`]) added
+//!   already.
+//!
+//! A default repo is added once, at the end of the list, the first time the sources are read without it and it was
+//! never added before: its key is the built-in one (never asked for), and its listing is fetched the first time the
+//! sources or their mods are listed. The player may remove it like any source; `defaults.json` remembers it was
+//! added, so it does not come back, and `source add` with its URL adds it again (still with its built-in key). Only
+//! its key is special: what it offers is installed through the same review and permissions as any source's.
+//!
 //! Two sources may offer the same mod id: the player's source order decides which one is used, and the clash is shown
 //! ([`Offered::clash`]); releases of two sources are never mixed.
 
@@ -87,6 +96,41 @@ pub struct Source {
     /// Why the last fetch failed, when it did (the listing before it is still used).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// The default repos: [`repo::DEFAULT_REPOS`] (in this crate's tests, the test's own, set with `set_test_defaults`:
+/// none unless it does).
+#[must_use]
+pub fn defaults() -> Vec<repo::DefaultRepo> {
+    #[cfg(test)]
+    return TEST_DEFAULTS.with(|d| d.borrow().clone());
+    #[cfg(not(test))]
+    repo::DEFAULT_REPOS.to_vec()
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_DEFAULTS: std::cell::RefCell<Vec<repo::DefaultRepo>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// This test thread's default repos.
+#[cfg(test)]
+pub(crate) fn set_test_defaults(d: Vec<repo::DefaultRepo>) {
+    TEST_DEFAULTS.with(|t| *t.borrow_mut() = d);
+}
+
+/// The key built in for a source: a default repo's.
+#[must_use]
+pub fn built_in_key(url: &str, path: Option<&str>) -> Option<String> {
+    defaults().into_iter().find(|d| path.is_none() && d.url == url).map(|d| d.key.to_owned())
+}
+
+/// `defaults.json`: the default repos added already (a removed one stays removed).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DefaultsFile {
+    v: u32,
+    added: Vec<String>,
 }
 
 /// `sources.json`.
@@ -562,27 +606,78 @@ impl Place {
         build_core::fsx::temporary(&self.root.join("tmp").join("fetch"))
     }
 
-    /// The sources, in the player's order (none when the file is not there yet).
+    fn defaults_file(&self) -> PathBuf {
+        self.root.join("defaults.json")
+    }
+
+    /// The sources, in the player's order (none when the file is not there yet), with each default repo never added
+    /// before at the end, not fetched yet.
     pub fn read(&self) -> Result<SourcesFile, OpError> {
-        match std::fs::read(self.file()) {
+        let mut f = match std::fs::read(self.file()) {
             Ok(b) => {
                 let f: SourcesFile = serde_json::from_slice(&b)
                     .map_err(|e| OpError::new("failed", format!("{}: {e}", self.file().display())))?;
                 if f.v != 1 {
                     return Err(OpError::new("failed", format!("{}: format {}, not 1", self.file().display(), f.v)));
                 }
-                Ok(f)
+                f
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SourcesFile { v: 1, sources: Vec::new() }),
-            Err(e) => Err(OpError::new("failed", format!("{}: {e}", self.file().display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => SourcesFile { v: 1, sources: Vec::new() },
+            Err(e) => return Err(OpError::new("failed", format!("{}: {e}", self.file().display()))),
+        };
+        let added = self.defaults_added()?;
+        for d in defaults() {
+            if added.iter().any(|u| u == d.url) || f.sources.iter().any(|s| s.url == d.url && s.path.is_none()) {
+                continue;
+            }
+            f.sources.push(Source {
+                url: d.url.to_owned(),
+                path: None,
+                kind: Kind::Repo,
+                name: d.name.to_owned(),
+                key: Some(d.key.to_owned()),
+                follow_branch: false,
+                fetched: None,
+                error: None,
+            });
+        }
+        Ok(f)
+    }
+
+    /// The default repos added already.
+    fn defaults_added(&self) -> Result<Vec<String>, OpError> {
+        let file = self.defaults_file();
+        match std::fs::read(&file) {
+            Ok(b) => {
+                serde_json::from_slice::<DefaultsFile>(&b).ok().filter(|d| d.v == 1).map(|d| d.added).ok_or_else(|| {
+                    OpError::new("failed", format!("{}: not a defaults file of format 1", file.display()))
+                })
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(OpError::new("failed", format!("{}: {e}", file.display()))),
         }
     }
 
-    /// The sources written whole.
+    /// The sources written whole, and every default repo remembered as added: [`Self::read`] added the ones it
+    /// lacked, so a default the player removes after stays removed.
     pub fn write(&self, f: &SourcesFile) -> Result<(), OpError> {
         let mut text = serde_json::to_vec_pretty(f).map_err(|e| OpError::new("failed", e.to_string()))?;
         text.push(b'\n');
-        build_core::fsx::write_atomic(&self.file(), &text).map_err(|e| OpError::new("failed", e.to_string()))
+        build_core::fsx::write_atomic(&self.file(), &text).map_err(|e| OpError::new("failed", e.to_string()))?;
+        let mut added = self.defaults_added()?;
+        let before = added.len();
+        for d in defaults() {
+            if !added.iter().any(|u| u == d.url) {
+                added.push(d.url.to_owned());
+            }
+        }
+        if added.len() == before {
+            return Ok(());
+        }
+        let mut text = serde_json::to_vec_pretty(&DefaultsFile { v: 1, added })
+            .map_err(|e| OpError::new("failed", e.to_string()))?;
+        text.push(b'\n');
+        build_core::fsx::write_atomic(&self.defaults_file(), &text).map_err(|e| OpError::new("failed", e.to_string()))
     }
 
     /// A source's last listing (an empty one when it has none).

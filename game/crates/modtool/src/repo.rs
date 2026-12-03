@@ -43,9 +43,23 @@ pub const DEPENDENCIES_MAX: usize = 64;
 /// The most releases a mod lists.
 pub const RELEASES_MAX: usize = 1_000;
 
-/// Our own repo's address and key, built in: added for every player, its key never asked for. None yet: there is no
-/// real key for it (and no repo) until the portal publishes one; until then every repo is the player's own.
-pub const OUR_REPO: Option<(&str, &str)> = None;
+/// A repo Longshot adds for every player ([`crate::sources::Place::read`] adds it once), its key built in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DefaultRepo {
+    /// Its URL, as a source's.
+    pub url: &'static str,
+    /// Its name until its index is first fetched.
+    pub name: &'static str,
+    /// Its Ed25519 public key (base64): the only key accepted for it, never asked for.
+    pub key: &'static str,
+}
+
+/// The default repos: MagicBeanDev's own, `MagicBeanDev/LongshotMods` (its private key is the maintainers').
+pub const DEFAULT_REPOS: &[DefaultRepo] = &[DefaultRepo {
+    url: "https://git.magicbean.dev/MagicBeanDev/LongshotMods/raw/branch/main/longshot-repo.json",
+    name: "Longshot mods",
+    key: "/2K8LBF+S7sVughrFqXczP4V4mjrL0HWrbEm++dKliU=",
+}];
 
 /// A repo's index.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -423,5 +437,20 @@ pub(crate) mod tests {
         assert!(verify(text.as_bytes(), b"not base64!", &pk).is_err());
         let file = parse(index(&pk2, "").as_bytes()).unwrap();
         assert!(matches!(check_key(&file, &pk), Err(RepoError::KeyChanged { .. })));
+    }
+
+    #[test]
+    fn each_default_repo_is_a_git_source_with_a_key() {
+        assert!(!DEFAULT_REPOS.is_empty());
+        for d in DEFAULT_REPOS {
+            assert!(key_ok(d.key), "{}: {}", d.url, d.key);
+            assert_eq!(
+                crate::sources::origin(d.url, None).unwrap(),
+                crate::sources::Origin::RepoFile(d.url.to_owned()),
+                "{}: as added, so a removal and an add again name it the same",
+                d.url
+            );
+            assert!(!d.name.is_empty());
+        }
     }
 }

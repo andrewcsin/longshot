@@ -1,6 +1,7 @@
 # Publishing a mod: repos, sources and trust
 
-Players get mods from **sources** they add, in the launcher or with `Longshot.exe mod source add`. There is no central
+Players get mods from **sources** they add, in the launcher or with `Longshot.exe mod source add`, and from
+MagicBeanDev's own repo, which every player has from the start ([below](#the-default-repo)). There is no central
 store: anyone can host a source, and a player can add as many as they like. This page is how a source works, for an
 author publishing one and for anyone reading what the builder checks. The commands are in [the tools](tools.md#publish);
 the store a player's mods are installed into is in [the mod
@@ -106,8 +107,22 @@ A repo's key is accepted **when the player adds the repo**: `source add` shows t
 
 When a repo's index names another key, or its signature does not verify, the fetch is refused (`key_changed`,
 `signature`) and the source keeps what it listed before. The player accepts a new key only on purpose: `source add <url>
---accept-key <key> --yes` again, after checking with the repo's author that the key changed. Longshot's own repo, when
-it has one, has its key built into the builder, and no other key is accepted for it.
+--accept-key <key> --yes` again, after checking with the repo's author that the key changed. The default repo's key is
+built into the builder: it is never asked for, and no other key is accepted for it.
+
+## The default repo
+
+[MagicBeanDev/LongshotMods](https://git.magicbean.dev/MagicBeanDev/LongshotMods) is in every player's sources without
+being added: the builder's mod tools add it, so the launcher's Repositories and the game's Mods tab both have it. It is
+added once, at the end of the sources, and fetched the first time the sources or their mods are listed. Its key,
+`/2K8LBF+S7sVughrFqXczP4V4mjrL0HWrbEm++dKliU=`, is built in. Only the key is special: its mods are installed through
+the same review and permission prompts as any source's.
+
+The player may remove it like any source (`source remove`, the launcher's Remove); the builder remembers that it was
+added (`<cache>/mods/defaults.json`), so it does not come back. `source add
+https://git.magicbean.dev/MagicBeanDev/LongshotMods.git --yes` adds it again, with its built-in key. A builder older
+than the default repo does not add it; one that shares a cache with a newer builder lists it as an ordinary repo whose
+key was accepted.
 
 ## The content hash
 
@@ -123,3 +138,4 @@ A mod ships no `node_modules/` and installs never contact npm. A mod that uses n
 ([`mod vendor`](packages.md#npm-packages-in-a-mod)), recorded in `vendor/longshot-vendor.json`: each package's name,
 version, licence and content hash. A mod's details (`Longshot.exe mod details <id>`, the launcher's page) list them,
 with the mod's own licence, so a player sees what code it carries.
+

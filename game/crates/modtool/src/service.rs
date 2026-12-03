@@ -191,8 +191,10 @@ fn refresh_one(s: &mut Source, env: &Env<'_, '_>) -> Result<Option<String>, OpEr
     let place = env.place();
     let before = place.listing(s);
     let origin = sources::origin(&s.url, s.path.as_deref())?;
+    // (a default repo's key is the built-in one, whatever the file says)
+    let key = sources::built_in_key(&s.url, s.path.as_deref()).or_else(|| s.key.clone());
     let got = env.with_fetcher(&format!("fetching {}", s.spec()), |f| {
-        f.fetch(&origin, s.key.as_deref(), s.follow_branch, Some(&before))
+        f.fetch(&origin, key.as_deref(), s.follow_branch, Some(&before))
     });
     let found = match got {
         Ok(found) if found.kind != s.kind => Err(OpError::new(
@@ -233,9 +235,26 @@ fn refresh_all(env: &Env<'_, '_>) -> Result<Vec<String>, OpError> {
     Ok(notes)
 }
 
+/// Fetches the sources never fetched (a default repo, added without a fetch), once: a failure is kept in its
+/// `error`, as a refresh's.
+fn fetch_new(env: &Env<'_, '_>) -> Result<(), OpError> {
+    let place = env.place();
+    let mut list = place.read()?;
+    if !list.sources.iter().any(|s| s.fetched.is_none() && s.error.is_none()) {
+        return Ok(());
+    }
+    for s in list.sources.iter_mut().filter(|s| s.fetched.is_none() && s.error.is_none()) {
+        env.check()?;
+        refresh_one(s, env)?;
+    }
+    place.write(&list)
+}
+
 fn sources_op(a: &SourcesArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     if a.refresh {
         refresh_all(env)?;
+    } else {
+        fetch_new(env)?;
     }
     sources_list(env)
 }
@@ -257,15 +276,15 @@ fn source_add(a: &SourceAdd, env: &Env<'_, '_>) -> Result<Value, OpError> {
     if at.is_none() && list.sources.len() >= sources::SOURCES_MAX {
         return Err(OpError::new("failed", format!("{} sources at most", sources::SOURCES_MAX)));
     }
-    // (the key it is checked with: ours, built in; the one the player accepts now; or, adding, the index's own,
-    // shown for the player to accept)
-    let ours = repo::OUR_REPO.filter(|(u, _)| *u == url).map(|(_, k)| k.to_owned());
-    if let (Some(our), Some(k)) = (&ours, &a.accept_key)
+    // (the key it is checked with: a default repo's, built in; the one the player accepts now; or, adding, the
+    // index's own, shown for the player to accept)
+    let built_in = sources::built_in_key(&url, path.as_deref());
+    if let (Some(our), Some(k)) = (&built_in, &a.accept_key)
         && our != k
     {
-        return Err(OpError::refused("our repo's key is built in"));
+        return Err(OpError::refused(format!("{url}: its key is built in")));
     }
-    let key = ours.or_else(|| a.accept_key.clone());
+    let key = built_in.or_else(|| a.accept_key.clone());
     let follow = a.follow_branch;
     let found = env.with_fetcher(&format!("fetching {}", a.url), |f| f.fetch(&origin, key.as_deref(), follow, None))?;
     let mods: Vec<&str> = found.listing.mods.iter().map(|m| m.id.as_str()).collect();
@@ -422,6 +441,7 @@ fn source_refresh(a: &RefreshArgs, env: &Env<'_, '_>) -> Result<Value, OpError> 
 }
 
 fn search(a: &SearchArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    fetch_new(env)?;
     let place = env.place();
     let list = place.read()?;
     let only = a.source.as_deref().map(|s| configured(&list.sources, s).map(Source::spec)).transpose()?;

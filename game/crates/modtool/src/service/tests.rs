@@ -10,7 +10,7 @@ use super::{Env, perform};
 use crate::net::{FakeNet, FakeRepo};
 use crate::ops::{
     Caller, DetailsArgs, GcArgs, InstalledArgs, Op, OpError, PathArgs, Pick, RemoveArgs, SearchArgs, SourceAdd,
-    SourceOrder, SourcesArgs,
+    SourceOrder, SourceUrl, SourcesArgs,
 };
 use crate::profile::{Pin, Profile};
 use crate::repo::tests::{keys, sign};
@@ -1016,4 +1016,73 @@ fn remove_deletes_a_folder_of_mods_that_no_entry_names() {
     assert_eq!(r["path"], "mods/stray");
     assert!(!dir.join("mods/stray").exists());
     assert!(dir.join("mods/local~a/romfs/x.bin").is_file());
+}
+
+#[test]
+fn a_default_repo_is_there_unasked_its_key_built_in_and_a_removal_is_remembered() {
+    let w = World::new("defaults");
+    let url = "https://forge.example/official/mods.git";
+    let (sk, pk) = keys(4);
+    let timer = mod_files("official/timer", "1.0.0", "");
+    w.net.serve("https://forge.example/timer.lsmod", lsmod(&borrowed(&timer)));
+    let index = |sk: &ed25519_dalek::SigningKey, pk: &str| {
+        let mods = json!([{"id": "official/timer", "releases": [{"version": "1.0.0", "api": 1,
+            "sha256": hash(&timer), "size": 1, "permissions": ["state.read"],
+            "files": [{"url": "https://forge.example/timer.lsmod"}]}]}]);
+        let text = serde_json::to_vec(&json!({"v": 1, "name": "Official", "key": pk, "mods": mods})).unwrap();
+        let sig = sign(sk, &text);
+        let mut g = FakeRepo { branch: "main".into(), ..FakeRepo::default() };
+        g.commit(&[("longshot-repo.json", text.as_slice()), ("longshot-repo.json.sig", sig.as_slice())]);
+        g
+    };
+    w.net.serve_git(url, index(&sk, &pk));
+    let key: &'static str = Box::leak(pk.clone().into_boxed_str());
+    crate::sources::set_test_defaults(vec![crate::repo::DefaultRepo { url, name: "Default", key }]);
+    // (there without being added, fetched the first time the sources are listed, its key the built-in one)
+    let list = w.cli(Op::Sources(SourcesArgs::default()));
+    assert_eq!(list.as_array().map(Vec::len), Some(1), "{list}");
+    assert_eq!(
+        (list[0]["url"].as_str(), list[0]["key"].as_str(), list[0]["name"].as_str(), list[0]["mods"].as_u64()),
+        (Some(url), Some(key), Some("Official"), Some(1))
+    );
+    // (the game's Mods tab sees its mods too)
+    let found = w.op(Caller::Game, Op::Search(SearchArgs::default())).unwrap();
+    assert_eq!(found["mods"][0]["id"], "official/timer", "{found}");
+    // (another key is never accepted for it, and a repo signed by another key is refused)
+    let e = w.op(
+        Caller::Cli,
+        Op::SourceAdd(SourceAdd { url: url.into(), accept_key: Some(keys(5).1), yes: true, ..SourceAdd::default() }),
+    );
+    assert_eq!(e.unwrap_err().code, "refused");
+    let (sk2, pk2) = keys(6);
+    w.net.serve_git(url, index(&sk2, &pk2));
+    let list = w.cli(Op::Sources(SourcesArgs { refresh: true }));
+    assert!(list[0]["error"].as_str().unwrap().starts_with("key_changed"), "{list}");
+    assert_eq!((list[0]["key"].as_str(), list[0]["mods"].as_u64()), (Some(key), Some(1)));
+    w.net.serve_git(url, index(&sk, &pk));
+    // (installing from it is an install as from any source: nothing granted)
+    let r = w.cli(Op::Install(Pick {
+        id: "official/timer".into(),
+        source: None,
+        version: None,
+        sha256: None,
+        plan: false,
+    }));
+    assert_eq!(r["version"], "1.0.0");
+    let dir = w.b.profile_dir.clone().unwrap();
+    assert!(w.profile().entry("official/timer").unwrap().granted().is_empty(), "no permission granted");
+    let trust = std::fs::read_to_string(dir.join(crate::profile::TRUST_FILE)).unwrap_or_default();
+    assert!(!trust.contains("official/timer"), "nothing accepted for it: {trust}");
+    // (removed: it stays removed, through another source's add)
+    w.cli(Op::SourceRemove(SourceUrl { url: url.into() }));
+    assert_eq!(w.cli(Op::Sources(SourcesArgs::default())), json!([]));
+    w.serve_repo("https://site.example/longshot-repo.json", 7, &json!([]));
+    w.add("https://site.example/longshot-repo.json");
+    let list = w.cli(Op::Sources(SourcesArgs::default()));
+    assert_eq!(list.as_array().map(Vec::len), Some(1), "{list}");
+    // (added again: its key still the built-in one, never asked for)
+    let r = w.add(url);
+    assert_eq!((r["added"].as_bool(), r["key"].as_str()), (Some(true), Some(key)));
+    let list = w.cli(Op::Sources(SourcesArgs::default()));
+    assert_eq!(list[1]["url"], url, "{list}");
 }

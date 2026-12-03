@@ -917,5 +917,13 @@
  "The world's clock now, to the hour. Open it and choose an hour to set the clock to it.": "Текущий час в игровом мире. Откройте и выберите час, чтобы перевести на него часы.",
  "The hour Time of day sets the world's clock to; while a save is loaded it follows the clock.": "Час, на который «Время суток» переводит часы мира; при загруженном сохранении следует за часами.",
  "Overworld": "Внешний мир",
- "Dungeons": "Подземелья"
+ "Dungeons": "Подземелья",
+ "More graphics settings": "Другие настройки графики",
+ "Interface": "Интерфейс",
+ "HDR: on or off, paper white, peak brightness, contrast and the tone mapper.": "HDR: вкл/выкл, белый цвет бумаги, пиковая яркость, контраст и тональное отображение.",
+ "Post-processing: the ReShade presets.": "Постобработка: пресеты ReShade.",
+ "Detail: texture filtering, grass, shadows and the simulated turf.": "Детализация: фильтрация текстур, трава, тени и симулируемый газон.",
+ "Accessibility: colour vision correction.": "Специальные возможности: коррекция цветового зрения.",
+ "GPU and memory: the graphics card and the headset.": "GPU и память: видеокарта и шлем.",
+ "Workarounds to try when a helper asks you to.": "Обходные решения — пробуйте, когда об этом просит помогающий вам."
 }

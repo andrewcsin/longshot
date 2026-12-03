@@ -904,5 +904,13 @@
  "The world's clock now, to the hour. Open it and choose an hour to set the clock to it.": "Obecna godzina w świecie. Otwórz i wybierz godzinę, aby ustawić na nią zegar.",
  "The hour Time of day sets the world's clock to; while a save is loaded it follows the clock.": "Godzina, na którą Pora dnia ustawia zegar świata; przy wczytanym zapisie podąża za zegarem.",
  "Overworld": "Świat zewnętrzny",
- "Dungeons": "Lochy"
+ "Dungeons": "Lochy",
+ "More graphics settings": "Więcej ustawień grafiki",
+ "Interface": "Interfejs",
+ "HDR: on or off, paper white, peak brightness, contrast and the tone mapper.": "HDR: włączenie, biel papieru, jasność szczytowa, kontrast i mapowanie tonów.",
+ "Post-processing: the ReShade presets.": "Przetwarzanie końcowe: presety ReShade.",
+ "Detail: texture filtering, grass, shadows and the simulated turf.": "Szczegóły: filtrowanie tekstur, trawa, cienie i symulowana murawa.",
+ "Accessibility: colour vision correction.": "Dostępność: korekcja widzenia barw.",
+ "GPU and memory: the graphics card and the headset.": "GPU i pamięć: karta graficzna i gogle.",
+ "Workarounds to try when a helper asks you to.": "Obejścia do wypróbowania, gdy poprosi o to osoba pomagająca."
 }

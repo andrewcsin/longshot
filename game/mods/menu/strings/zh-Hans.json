@@ -913,5 +913,13 @@
  "The world's clock now, to the hour. Open it and choose an hour to set the clock to it.": "世界当前的时间（整点）。打开后选择一个钟点，将时钟调到该时间。",
  "The hour Time of day sets the world's clock to; while a save is loaded it follows the clock.": "“时间”将世界时钟调到的钟点；读取存档时跟随时钟。",
  "Overworld": "地表世界",
- "Dungeons": "迷宫"
+ "Dungeons": "迷宫",
+ "More graphics settings": "更多画面设置",
+ "Interface": "界面",
+ "HDR: on or off, paper white, peak brightness, contrast and the tone mapper.": "HDR：开关、纸白亮度、峰值亮度、对比度和色调映射。",
+ "Post-processing: the ReShade presets.": "后期处理：ReShade 预设。",
+ "Detail: texture filtering, grass, shadows and the simulated turf.": "细节：纹理过滤、草、阴影和模拟草皮。",
+ "Accessibility: colour vision correction.": "辅助功能：色觉校正。",
+ "GPU and memory: the graphics card and the headset.": "GPU 与内存：显卡和头显。",
+ "Workarounds to try when a helper asks you to.": "当帮助你的人要求时可尝试的变通办法。"
 }

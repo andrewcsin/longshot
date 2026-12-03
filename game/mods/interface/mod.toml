@@ -21,7 +21,7 @@ store = "options"
 restart = true
 presetExempt = true
 abi = ["renderer", "host"]
-place = { tab = "gameplay", before = "bug_report", order = 301 }
+place = { tab = "gameplay", section = "interface", order = 301 }
 
 [[settings]]
 id = "menu_language"
@@ -34,7 +34,7 @@ help = "The language of this menu."
 store = "options"
 presetExempt = true
 abi = ["renderer"]
-place = { tab = "gameplay", before = "bug_report", order = 302 }
+place = { tab = "gameplay", section = "interface", order = 302 }
 
 [[settings]]
 id = "menu_size"
@@ -48,7 +48,7 @@ help = "How large this menu, the FPS counter and the start-up screen are drawn."
 store = "options"
 presetExempt = true
 abi = ["renderer"]
-place = { tab = "gameplay", before = "bug_report", order = 200 }
+place = { tab = "gameplay", section = "interface", order = 200 }
 
 [[settings]]
 id = "compact_menu"
@@ -74,7 +74,7 @@ help = "How this menu looks: Modern dark, the launcher's browns; Modern blue, sl
 store = "options"
 presetExempt = true
 abi = ["renderer"]
-place = { tab = "gameplay", before = "bug_report", order = 201 }
+place = { tab = "gameplay", section = "interface", order = 201 }
 
 [[settings]]
 id = "menu_shortcut"

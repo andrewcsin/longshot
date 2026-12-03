@@ -286,7 +286,7 @@ the window opens. Three tabs:
 
 It remembers its tab, sort, the mod chosen and the filters, in its own `storage.global` (the key `view`).
 
-Its setting **Mod inspector corner line** (the Debug tab's Developer rows, and its page on the Mods tab) shows `mods: 1.2 ms, 0 faults` in the screen's top right corner, always.
+Its setting **Mod inspector corner line** (the Debug tab's Developer page, and its page on the Mods tab) shows `mods: 1.2 ms, 0 faults` in the screen's top right corner, always.
 
 **What it costs.** With the window closed it costs next to nothing: it is unmounted, nothing of it is fetched or sent,
 and only its key's action runs. While it is open it reads `inspect()` four times a second (the corner line twice a

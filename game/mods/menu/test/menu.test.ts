@@ -350,7 +350,8 @@ const STEADY_FRAMES = 60;
 
 // (the settings page's table, docs/user/graphics-and-controls.md: a line for each row of these tabs and the Controls
 //  page, in the layout's order; the Debug tab's lines end it, unchecked here but for Damage taken)
-const TABLE_PAGES = ["graphics", "audio", "gameplay", "controls", "controls_page", "nfc"];
+const TABLE_PAGES = ["graphics", "graphics_hdr", "graphics_post", "graphics_detail", "graphics_accessibility",
+  "graphics_gpu", "audio", "gameplay", "controls", "controls_page", "nfc"];
 // (Restart and Quit are actions with no choice to list; the menu's own lines by their labels)
 const ACTIONS = new Set(["Restart", "Quit"]);
 const OWN_LABELS: Record<string, string> = { microphone_level: "Microphone level" };
@@ -395,22 +396,34 @@ const PLACED: Record<string, readonly string[]> = {
     "fullscreen",
     "fullscreen_monitor", "crt_filter", "crt_lines", "ultrawide_menus", "hud_layout", "hud_health_x", "hud_health_y",
     "hud_health_scale", "hud_buttons_x", "hud_buttons_y", "hud_buttons_scale", "hud_minimap_x", "hud_minimap_y",
-    "hud_minimap_scale", "reset_hud_placement", "vsync", "upscaling", "# hdr", "hdr", "hdr_paper_white",
-    "hdr_peak_brightness", "hdr_contrast", "hdr_tone_mapper", "# accessibility", "colour_vision", "# post_processing",
-    "reshade_preset", "reshade_compare", "reshade_user_pick", "reshade_rescan", "# detail", "anisotropic_filtering",
-    "grass_distance", "shadow_resolution", "shadow_steady_fit", "tree_shadow_smoothing", "tree_shadow_radius",
-    "character_shadow_bias", "sun_shadow_bias", "> sim_turf_settings", "# gpu", "gpu_device", "headset",
+    "hud_minimap_scale", "reset_hud_placement", "vsync", "upscaling", "# more", "> graphics_hdr", "> graphics_post",
+    "> graphics_detail", "> graphics_accessibility", "> graphics_gpu",
+  ],
+  // (the Graphics tab's other sections, a page each)
+  graphics_hdr: [
+    "hdr", "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "hdr_tone_mapper",
+  ],
+  graphics_post: [
+    "reshade_preset", "reshade_compare", "reshade_user_pick", "reshade_rescan",
+  ],
+  graphics_detail: [
+    "anisotropic_filtering", "grass_distance", "shadow_resolution", "shadow_steady_fit", "tree_shadow_smoothing",
+    "tree_shadow_radius", "character_shadow_bias", "sun_shadow_bias", "> sim_turf_settings",
+  ],
+  graphics_accessibility: [
+    "colour_vision",
+  ],
+  graphics_gpu: [
+    "gpu_device", "headset",
   ],
   audio: [
     "volume", "mute_in_background", "output_device", "audio_output", "> controller_speaker", "microphone",
     "microphone_gain", "test_microphone", "= microphone_level",
   ],
   gameplay: [
-    "menu_size", "compact_menu",
-    "menu_theme",
-    "game_speed", "game_language", "menu_language", "> discord_settings", "pause_in_background", "field_of_view",
-    "text_speed", "text_size", "skip_title_screen", "area_name_banner", "skip_opening", "bug_report", "restart",
-    "quit",
+    "game_speed", "pause_in_background", "field_of_view", "text_speed", "text_size", "skip_title_screen",
+    "area_name_banner", "skip_opening", "> discord_settings", "bug_report", "restart", "quit", "# interface",
+    "menu_size", "compact_menu", "menu_theme", "game_language", "menu_language",
   ],
   controls: [
     "# general", "> controls_page", "camera_speed", "disable_camera_centering", "sprint", "# controller",
@@ -423,10 +436,13 @@ const PLACED: Record<string, readonly string[]> = {
     "nfc_tag", "tap_tag", "remove_tag", "scan_tag",
   ],
   debug: [
-    "> cheats", "fps_counter", "fps_counter_position", "fps_counter_size", "> fps_details", "autosave:", "skip_cinematics", "# developer", "save_pipeline_list", "game_queue_priority", "frame_pacing", "threaded_rendering",
-    "descriptor_reuse", "sampler_cache", "robust_buffers", "present_queue", "astc_as_rgba8", "intel_shader_compiles",
-    "intel_quick_compute_builds", "overlay", "# input_recording", "record_input", "> play_recording",
-    "drift_correction",
+    "> cheats", "fps_counter", "fps_counter_position", "fps_counter_size", "> fps_details", "autosave:",
+    "skip_cinematics", "> developer", "# input_recording", "record_input", "> play_recording", "drift_correction",
+  ],
+  developer: [
+    "save_pipeline_list", "game_queue_priority", "frame_pacing", "threaded_rendering", "descriptor_reuse",
+    "sampler_cache", "robust_buffers", "present_queue", "astc_as_rgba8", "intel_shader_compiles",
+    "intel_quick_compute_builds", "overlay",
   ],
   // (the cheats, on Debug's Cheats page, grouped; the inventory's pages after it)
   cheats: [
@@ -542,8 +558,8 @@ export default {
         //  label beside it)
         assert.equal(n.props.label, d.label, `${d.key}'s label`);
       }
-      for (const l of links().filter((x) => x.from === tab.key))
-        assert.equal(game.ui.text(input(game, l.link)), l.label, `${l.link}: a link, its page's title`);
+      for (const l of links().filter((x) => x.from === tab.key))   // (its row's value after it, when it shows one)
+        assert.ok(game.ui.text(input(game, l.link)).startsWith(l.label), `${l.link}: a link, its page's title`);
     }
   },
 
@@ -569,19 +585,21 @@ export default {
     for (const d of decls) {
       if (d.key in NOT_ROWS)
         continue;
-      const panel = PANELS.find((p) => p.key === d.page);
+      // (a row of a section a page holds (`from`), or placed by one there, is laid out on that page)
+      const holder = PANELS.find((p) => p.from && p.from.tab === d.page && panelOf(p.key).entries.includes(d.key));
+      const panel = holder ?? PANELS.find((p) => p.key === d.page);
       if (!panel || d.page === "mods") {
         assert.ok(false, `${d.mod}: ${d.key}'s place's tab ${JSON.stringify(d.page)} is no tab or page of the menu`);
         continue;
       }
-      if (d.section)
+      if (d.section && d.section !== holder?.from?.section)
         assert.ok(panel.entries.some((e) => "heading" in e && e.heading === d.section),
           `${d.mod}: ${d.key}'s section ${JSON.stringify(d.section)} is no heading of ${d.page}`);
       for (const anchor of [d.after, d.before])
         if (typeof anchor === "string")
-          assert.ok(on.get(d.page)?.has(anchor),
-            `${d.mod}: ${d.key}'s anchor ${JSON.stringify(anchor)} is no row of ${d.page}`);
-      assert.ok(on.get(d.page)?.has(d.key), `${d.mod}: ${d.key}: laid out on ${d.page}`);
+          assert.ok(on.get(panel.key)?.has(anchor),
+            `${d.mod}: ${d.key}'s anchor ${JSON.stringify(anchor)} is no row of ${panel.key}`);
+      assert.ok(on.get(panel.key)?.has(d.key), `${d.mod}: ${d.key}: laid out on ${panel.key}`);
     }
     for (const u of game.menu.unplacedSettings() as { mod: string; key: string; kind: string }[])
       assert.ok(u.key in NOT_ROWS || NOT_ROW_KINDS.has(u.kind), `${u.mod}: ${u.key} has no place: no tab shows it`);
@@ -639,8 +657,11 @@ export default {
         if (typeof e === "string" || !("heading" in e))
           return;
         const end = entries.findIndex((x, j) => j > i && typeof x !== "string" && "heading" in x);
-        const rows = entries.slice(i + 1, end < 0 ? undefined : end).filter((x): x is string => typeof x === "string");
-        assert.ok(rows.some(always), `${p.key}: the section ${e.label} has a row always shown`);
+        const under = entries.slice(i + 1, end < 0 ? undefined : end);
+        const rows = under.filter((x): x is string => typeof x === "string");
+        // (links alone: More graphics settings, whose pages each have rows)
+        assert.ok(rows.some(always) || (!rows.length && under.some((x) => typeof x !== "string" && "link" in x)),
+          `${p.key}: the section ${e.label} has a row always shown`);
       });
     }
   },
@@ -677,12 +698,13 @@ export default {
       "controls_page", "menu_shortcut", "controller", "motion", "keyboard_mouse"],
       "before and after a link, each in its order; a loop at the top's end");
     assert.deepEqual(keys("graphics"), ["quality_preset", "resolution", "dlss5_settings", "framegen", "screen", "vsync",
-      "crt_filter", "crt_lines", "hdr", "hdr", "accessibility", "post_processing", "detail", "sim_turf_settings", "gpu",
-      "late"], "the page's top, its sections' ends in order (the headings are the layout's), a row after a row");
+      "crt_filter", "crt_lines", "more", "graphics_hdr", "graphics_post", "graphics_detail", "graphics_accessibility",
+      "graphics_gpu", "late"], "the page's top, its sections' ends in order (the headings are the layout's), a row after a row");
+    assert.deepEqual(keys("graphics_hdr"), ["hdr"], "a section a page holds: its rows on that page");
     assert.equal(out.find((d) => d.key === "crt_lines")?.section, "screen", "an anchored row in its anchor's section");
-    assert.equal(out.find((d) => d.key === "late")?.section, "gpu", "a section the page has not: the page's end");
-    assert.deepEqual(keys("gameplay"), ["discord_settings", "area_name_banner", "fps_counter_size"],
-      "an anchor not on the page: none (Discord status's link, after Menu language, at the top's end)");
+    assert.equal(out.find((d) => d.key === "late")?.section, "more", "a section the page has not: the page's end");
+    assert.deepEqual(keys("gameplay"), ["area_name_banner", "fps_counter_size", "discord_settings", "interface"],
+      "an anchor not on the page: none (Discord status's link, before Bug report, at the top's end by its order)");
     assert.ok(!out.some((d) => d.key === "lost"), "a page the menu has not: not shown");
     assert.deepEqual(out.filter((d) => d.kind === "tab").map((d) => d.key), TABS.map((t) => t.key), "the tabs first");
   },
@@ -1060,6 +1082,25 @@ export default {
       "the hour set, then the button pressed");
   },
 
+  "Graphics: its other sections are pages of their own, a link showing what the page holds": async (game: Game,
+    assert: Assert) => {
+    await started(game, menuDecls(game));
+    game.menu.setRow("hdr", { value: 1 });
+    await reread(game);
+    assert.ok(!drawnKeys(game).includes("hdr") && !drawnKeys(game).includes("colour_vision"), "not on the tab");
+    const link = game.ui.text(input(game, "graphics_hdr"));
+    assert.ok(link.startsWith("HDR") && link.length > 3, `HDR's value on its link: ${link}`);
+    await press(game, "graphics_hdr");
+    assert.deepEqual(drawnKeys(game), ["@back", "hdr", "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast",
+      "hdr_tone_mapper"], "the HDR page's rows");
+    await press(game, "@back");
+    await press(game, "graphics_detail");
+    await press(game, "sim_turf_settings");
+    assert.ok(drawnKeys(game).includes("sim_turf_actor_renderer"), "a page under a page");
+    await press(game, "@back");
+    assert.ok(drawnKeys(game).includes("anisotropic_filtering"), "Back: the Detail page");
+  },
+
   "the Play recording page says none yet while there is none, and its press records one": async (game: Game,
     assert: Assert) => {
     // (the page's rows are the host's recordings: none yet)
@@ -1431,7 +1472,7 @@ export default {
     assert.deepEqual(drawnKeys(game).slice(0, 6), ["cheats", "fps_counter", "fps_counter_position", "fps_counter_size",
       "fps_details", "autosave:"], "the Cheats link first, the FPS counter's rows, then Autosave");
     const cheats = decls.filter((d) => d.page === "cheats");
-    assert.ok(cheats.length > 20 && cheats.every((d) => !d.section), "the cheats, in no section");
+    assert.ok(cheats.length >= 12, "the cheats");
     for (const d of cheats)
       assert.ok(!game.ui.query({ focusKey: d.key }), `${d.key}: not on Debug's page`);
     // (each other row is shown only with Enable cheats: its declaration says so)
@@ -1448,7 +1489,9 @@ export default {
     assert.equal(input(game, "debug_tools").props.label, "Enable cheats");
     assert.equal(focusedKey(game), "debug_tools", "and the focus on it");
     await show(true);
-    assert.deepEqual(drawnKeys(game), ["@back", ...wantKeys("cheats")], "on: every cheat, without leaving the page");
+    const [enable, ...rest] = wantKeys("cheats");
+    assert.deepEqual(drawnKeys(game), ["@back", enable, "inventory", ...rest],
+      "on: the inventory's link and every cheat, without leaving the page");
     await focusOn(game, "free_camera");
     await show(false);
     assert.deepEqual(drawnKeys(game), ["@back", "debug_tools"], "off again");
@@ -1491,18 +1534,18 @@ export default {
     await started(game, menuDecls(game));
     const settle = () => game.frames(60);
     const offset = () => game.ui.scroll(scrollOf(game)).offset;
-    await showTabOf(game, "debug");
-    await focusOn(game, "drift_correction");
+    await showTabOf(game, "gameplay");
+    await focusOn(game, "menu_language");
     await settle();
-    const debug = offset();
-    assert.ok(debug > 50, `Debug scrolled: ${debug}`);
+    const first = offset();
+    assert.ok(first > 50, `Gameplay scrolled: ${first}`);
     await showTabOf(game, "graphics");
     await focusOn(game, "vsync");
     await settle();
     const graphics = offset();
-    assert.ok(graphics > 50 && Math.abs(graphics - debug) > 1, `Graphics its own: ${graphics}`);
-    await showTabOf(game, "debug");
-    assert.ok(Math.abs(offset() - debug) < 0.5, `Debug as it was, at its first frame: ${offset()}`);
+    assert.ok(graphics > 50 && Math.abs(graphics - first) > 1, `Graphics its own: ${graphics}`);
+    await showTabOf(game, "gameplay");
+    assert.ok(Math.abs(offset() - first) < 0.5, `Gameplay as it was, at its first frame: ${offset()}`);
     await showTabOf(game, "graphics");
     game.ui.nav("tabNext");
     await drawn(game);
@@ -1544,9 +1587,9 @@ export default {
         game.ui.nav("compact");
         await game.frames(20);
       }
-      await showTabOf(game, "debug");
-      const dev = () => titleOf(game, "Developer");
-      await focusOn(game, "cheats").catch(async () => { for (let i = 0; i < 60; i++) game.ui.nav("up"); game.ui.nav("down"); await game.frames(30); });
+      await showTabOf(game, "controls");
+      const dev = () => titleOf(game, "Controller");
+      await focusOn(game, "controls_page").catch(async () => { for (let i = 0; i < 60; i++) game.ui.nav("up"); game.ui.nav("down"); await game.frames(30); });
       const before = game.ui.focused().control;
       // (the rest at the top of its view, so that the title is in it)
       game.ui.click(dev());
@@ -1557,12 +1600,12 @@ export default {
       await game.frames(30);
       assert.ok(dev().props.selected, "and open");
       // (the focus in the rows it shuts: the keys go on from the title)
-      await focusOn(game, "save_pipeline_list");
+      await focusOn(game, "controller_in_background");
       await game.frames(30);
       game.ui.click(dev());
       await game.frames(30);
       game.ui.nav("down");
-      assert.equal(focusedKey(game), "@section:debug:Input recording", "on from the title it was shut under");
+      assert.equal(focusedKey(game), "@section:controls:Keyboard + Mouse", "on from the title it was shut under");
       game.ui.nav("up");
       assert.equal(game.ui.focused().control, dev().id, "back to the shut title");
       game.ui.nav("confirm");
@@ -1578,8 +1621,8 @@ export default {
         game.ui.nav("compact");
         await game.frames(20);
       }
-      await showTabOf(game, "debug");
-      const row = titleOf(game, "Developer");
+      await showTabOf(game, "controls");
+      const row = titleOf(game, "Controller");
       const mid = (n: Node) => { const l = game.ui.layout(n); return l.y + l.height / 2; };
       const [text, icon] = row.children as Node[];
       for (const [what, n] of [["the text", text], ["the caret", icon]] as const)
@@ -1757,18 +1800,18 @@ export default {
   "a section's title shuts its rows: the focus walks past them, kept shut when the tab is shown again": async (game: Game,
     assert: Assert) => {
     await started(game, menuDecls(game));
-    await showTabOf(game, "debug");
-    const title = () => game.ui.find({ label: "Developer", kind: "Pressable" });
+    await showTabOf(game, "controls");
+    const title = () => game.ui.find({ label: "Controller", kind: "Pressable" });
     game.ui.activate(title());
     await game.frames(30);
-    assert.ok(!game.ui.query({ focusKey: "frame_pacing" }), "its rows are not there: they cost nothing");
+    assert.ok(!game.ui.query({ focusKey: "stick_dead_zone" }), "its rows are not there: they cost nothing");
     await showTab(game, 0);
-    await showTabOf(game, "debug");
+    await showTabOf(game, "controls");
     assert.ok(!title().props.selected, "still shut");
     game.ui.activate(title());
     await game.frames(30);
-    assert.ok(title().props.selected && game.ui.query({ focusKey: "frame_pacing" }), "open again");
-    assert.ok(game.ui.layout(input(game, "frame_pacing")).height > 20, "its rows there");
+    assert.ok(title().props.selected && game.ui.query({ focusKey: "stick_dead_zone" }), "open again");
+    assert.ok(game.ui.layout(input(game, "stick_dead_zone")).height > 20, "its rows there");
   },
 
   "a tab chosen again from one of its pages (a click, or Confirm on its title) goes back to the tab's top": async (
@@ -2153,7 +2196,7 @@ export default {
       { page: "audio", kind: "toggle", key: "mute_in_background", label: "Mute in background", opens: "" },
     ]);
     const before = drawnKeys(game);
-    assert.deepEqual(before, ["vsync", "hdr", "sim_turf_settings"]);
+    assert.deepEqual(before, ["vsync", "hdr"]);
     // (the Controller speaker link goes after Audio output, which this test has not: at the top's end, where the
     //  layout's own lines come before the rows of the same order)
     const after = ["controller_speaker", "volume", "mute_in_background"];

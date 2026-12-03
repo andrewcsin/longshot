@@ -913,5 +913,13 @@
  "The world's clock now, to the hour. Open it and choose an hour to set the clock to it.": "現在の世界の時刻（時単位）。開いて時刻を選ぶと、時計をその時刻にします。",
  "The hour Time of day sets the world's clock to; while a save is loaded it follows the clock.": "「時刻」が世界の時計を合わせる時刻。セーブデータの読み込み中は時計に追従します。",
  "Overworld": "フィールド",
- "Dungeons": "ダンジョン"
+ "Dungeons": "ダンジョン",
+ "More graphics settings": "その他のグラフィック設定",
+ "Interface": "インターフェース",
+ "HDR: on or off, paper white, peak brightness, contrast and the tone mapper.": "HDR：オン・オフ、ペーパーホワイト、ピーク輝度、コントラスト、トーンマッパー。",
+ "Post-processing: the ReShade presets.": "ポストプロセス：ReShadeのプリセット。",
+ "Detail: texture filtering, grass, shadows and the simulated turf.": "ディテール：テクスチャフィルタリング、草、影、シミュレーション芝。",
+ "Accessibility: colour vision correction.": "アクセシビリティ：色覚補正。",
+ "GPU and memory: the graphics card and the headset.": "GPUとメモリ：グラフィックカードとヘッドセット。",
+ "Workarounds to try when a helper asks you to.": "サポートしてくれる人に頼まれたときに試す回避策。"
 }

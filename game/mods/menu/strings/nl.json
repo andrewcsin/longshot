@@ -897,5 +897,13 @@
  "The world's clock now, to the hour. Open it and choose an hour to set the clock to it.": "De tijd in de wereld nu, op het uur. Open en kies een uur om de klok daarop te zetten.",
  "The hour Time of day sets the world's clock to; while a save is loaded it follows the clock.": "Het uur waarop Tijd van de dag de wereldklok zet; met een geladen spel volgt het de klok.",
  "Overworld": "Bovenwereld",
- "Dungeons": "Kerkers"
+ "Dungeons": "Kerkers",
+ "More graphics settings": "Meer grafische instellingen",
+ "Interface": "Interface",
+ "HDR: on or off, paper white, peak brightness, contrast and the tone mapper.": "HDR: aan of uit, papierwit, piekhelderheid, contrast en tonemapper.",
+ "Post-processing: the ReShade presets.": "Nabewerking: de ReShade-presets.",
+ "Detail: texture filtering, grass, shadows and the simulated turf.": "Detail: textuurfiltering, gras, schaduwen en gesimuleerd gras.",
+ "Accessibility: colour vision correction.": "Toegankelijkheid: correctie van kleurenzien.",
+ "GPU and memory: the graphics card and the headset.": "GPU en geheugen: de grafische kaart en de headset.",
+ "Workarounds to try when a helper asks you to.": "Noodoplossingen om te proberen als een helper erom vraagt."
 }

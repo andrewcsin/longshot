@@ -21,7 +21,7 @@ import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import { showing, useDecls, useMenu, useRows, useStatus, useStatusOf } from "longshot/settings-host/store";
 import { t } from "longshot/i18n";
 import log from "longshot/log";
-import { MODS_SLOT, MODS_TAB, SHOWN_WITH_ROWS, START, isChecklist, pageKeys, pickOf, tabShown } from "./view.ts";
+import { MODS_SLOT, MODS_TAB, SHOWN_WITH_ROWS, START, isChecklist, pageKeys, pickOf, sourceOf, tabShown } from "./view.ts";
 import type { View } from "./view.ts";
 import { TABS } from "./layout.ts";
 import { lay, st } from "./shared.ts";
@@ -44,7 +44,7 @@ function step(v: View, a: Act): View {
 const BIND_PAGES: Readonly<Record<string, "keys" | "pad">> = { controls_keys: "keys", controls_pad: "pad" };
 
 /** The page whose declarations a page shows (the Keyboard and Controller pages: the Controls page's). */
-const readOf = (page: string) => (BIND_PAGES[page] ? "controls_page" : pickOf(page)?.page ?? page);
+const readOf = (page: string) => (BIND_PAGES[page] ? "controls_page" : sourceOf(pickOf(page)?.page ?? page));
 
 /** What of the rows the page's layout depends on, one character a key: whether it is read and shown, and for a row a
  *  link shows with, whether it is on. A row's value changing elsewhere leaves it the same, so the page is not laid out
@@ -102,7 +102,7 @@ function SettingsPageOf({ page, tab, label, shown, open, go, end }: { page: stri
   const rows = page === ABOUT ? <About />
     : pick ? <PickRows decls={decls} button={pick.button} go={go} />
     : isChecklist(page) ? <ChecklistRows decls={decls} page={page} />
-    : <PageRows decls={decls} layout={layout} page={read} go={go} bind={BIND_PAGES[page]} />;
+    : <PageRows decls={decls} layout={layout} page={BIND_PAGES[page] ? read : page} go={go} bind={BIND_PAGES[page]} />;
   return (
     <PageBody page={page}>
       {tab ? rows : (

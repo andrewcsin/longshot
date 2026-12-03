@@ -153,6 +153,48 @@ function panelLines(panel: Panel, onPage: readonly SettingsHostDecl[], tr: (engl
   return out;
 }
 
+/** The pages that hold a tab's section (layout.ts `from`), by page. */
+const FROM = new Map(PAGES.flatMap((p) => (p.from ? [[p.key, p.from] as const] : [])));
+
+/** The tab or page whose declarations hold a page's rows: its tab's for a page of a tab's section, else its own. */
+export const sourceOf = (page: string): string => FROM.get(page)?.tab ?? page;
+
+/** The declarations with each row on the page it is laid out on: a row of a section a page holds (`from`), and a row
+ *  placed after or before one that is there (or a link of that page), on that page; every other where its place says.
+ *  The row's section is the page's top when it named the section the page holds. */
+function moved(decls: readonly SettingsHostDecl[]): SettingsHostDecl[] {
+  const tabs = new Set([...FROM.values()].map((f) => f.tab));
+  const byKey = new Map(decls.filter((d) => tabs.has(d.page) && d.mod !== MENU_OWN).map((d) => [d.key, d]));
+  // (the layout's own links of those pages, which a row may be placed after or before)
+  const linkAt = new Map([...FROM.keys()].flatMap((key) => PAGES.find((p) => p.key === key)!.entries
+    .flatMap((e) => ("link" in e ? [[e.link, key] as const] : []))));
+  const pageOf = (d: SettingsHostDecl, seen: Set<string>): string => {
+    seen.add(d.key);
+    const anchor = d.after ?? d.before;
+    if (anchor && !seen.has(anchor)) {
+      const row = byKey.get(anchor);
+      if (row && row.page === d.page)
+        return pageOf(row, seen);
+      const link = linkAt.get(anchor);
+      if (link && sourceOf(link) === d.page)
+        return link;
+      // (a link of the tab's own: the row stays with it)
+      if (!row && TABS.find((t) => t.key === d.page)?.entries.some((e) => "link" in e && e.link === anchor))
+        return d.page;
+    }
+    for (const [key, from] of FROM)
+      if (from.tab === d.page && from.section === d.section)
+        return key;
+    return d.page;
+  };
+  return decls.map((d) => {
+    if (!tabs.has(d.page) || d.mod === MENU_OWN)
+      return d;
+    const page = pageOf(d, new Set());
+    return page === d.page ? d : { ...d, page, section: d.section === FROM.get(page)!.section ? "" : d.section };
+  });
+}
+
 /** The menu as it lays it out: its tabs and pages first, then each one's lines in order (`panelLines`), from the
  *  settings' declarations (`decls`, keyed by .ini key, each on the page its place names) and the menu's own layout
  *  (layout.ts). `tr` puts the layout's English in the menu's language. */
@@ -166,19 +208,24 @@ export function laidOut(decls: readonly SettingsHostDecl[], tr: (english: string
   if (only !== undefined) {
     if (only === null)
       return out;
-    const panel = TABS.find((p) => p.key === only) ?? PAGES.find((p) => p.key === only);
-    if (!panel)
-      return out;
-    const onPage: SettingsHostDecl[] = [];
-    for (const d of decls)
-      if (d.page === only)
-        onPage.push(d);
-    for (const d of panelLines(panel, onPage, tr))
-      out.push(d);
+    // (a tab's declarations hold its sections' pages' rows too: those pages are laid out with it, the rows moved to
+    //  them first; every other page's rows are where their places say)
+    const shared = FROM.has(only) || [...FROM.values()].some((f) => f.tab === only);
+    const rows = shared ? moved(decls) : decls;
+    for (const panel of [...TABS, ...PAGES]) {
+      if (panel.key !== only && panel.from?.tab !== only)
+        continue;
+      const onPage: SettingsHostDecl[] = [];
+      for (const d of rows)
+        if (d.page === panel.key)
+          onPage.push(d);
+      for (const d of panelLines(panel, onPage, tr))
+        out.push(d);
+    }
     return out;
   }
   const byPage = new Map<string, SettingsHostDecl[]>();
-  for (const d of decls) {
+  for (const d of moved(decls)) {
     const list = byPage.get(d.page);
     if (list)
       list.push(d);
@@ -612,6 +659,10 @@ export function pageLines(decls: readonly SettingsHostDecl[], page: string,
     const s = rowState(d, stateOf(d.key));
     if (!s || !s.shown)
       continue;
+    // (a link to a page of the tab's section: only while that page has a row to show)
+    if (d.kind === "link" && FROM.has(d.opens) && !decls.some((x) => x.page === d.opens && x.mod !== MENU_OWN
+      && rowState(x, stateOf(x.key))?.shown))
+      continue;
     const withKey = d.kind === "link" ? SHOWN_WITH.get(d.key) : undefined;
     if (withKey !== undefined) {
       const w = stateOf(withKey);
@@ -627,9 +678,10 @@ export function pageLines(decls: readonly SettingsHostDecl[], page: string,
   return out;
 }
 
-/** The keys of a page's rows (the ones the game answers a state for: not the menu's own lines and links). */
+/** The keys of a page's rows (the ones the game answers a state for: not the menu's own lines and links), a tab's with
+ *  its sections' pages' (its links to them show while they have a row to show). */
 export function pageKeys(decls: readonly SettingsHostDecl[], page: string): string[] {
-  return decls.filter((d) => d.page === page && d.mod !== MENU_OWN && d.kind !== "heading" && d.kind !== "tab"
+  return decls.filter((d) => sourceOf(d.page) === page && d.mod !== MENU_OWN && d.kind !== "heading" && d.kind !== "tab"
     && d.kind !== "page" && d.kind !== "question").map((d) => d.key);
 }
 

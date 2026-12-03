@@ -172,6 +172,11 @@ binding is a line of `Choice`s, `Keybind`s, a `Checkbox` and a Reset button. A r
 dialogs' titles and buttons are the mod's (`view.ts` `DIALOG_WORDS`, `SWAP_WORDS`). The Mods tab's body is a `Slot`
 named `mods`.
 
+A page of `layout.ts` may hold a section of a tab (`from`): the rows whose place names that tab and section are laid out
+on it, with the rows placed after or before one of them, and the tab's link to it shows while it has a row to show.
+Graphics' HDR, Post-processing, Detail, Accessibility and GPU and memory pages and Debug's Developer page are such: the
+mods' `place`s name the tab and section as before, a player's mod's too.
+
 A link or a button's row may show what its page holds: the value of a row (`value` in `layout.ts`; `PICK_VALUES` for a
 picking button, whose page then has that value checked: Time of day shows the hour), or how many of a page's rows are on
 (`count`: the inventory's categories). Neither shows while a row it reads is locked. A page marked `checklist` (the

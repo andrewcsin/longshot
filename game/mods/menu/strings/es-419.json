@@ -910,5 +910,13 @@
  "The world's clock now, to the hour. Open it and choose an hour to set the clock to it.": "La hora actual del mundo, sin minutos. Ábrelo y elige una hora para poner el reloj en ella.",
  "The hour Time of day sets the world's clock to; while a save is loaded it follows the clock.": "La hora a la que Hora del día pone el reloj del mundo; con una partida cargada sigue al reloj.",
  "Overworld": "Mundo exterior",
- "Dungeons": "Mazmorras"
+ "Dungeons": "Mazmorras",
+ "More graphics settings": "Más ajustes gráficos",
+ "Interface": "Interfaz",
+ "HDR: on or off, paper white, peak brightness, contrast and the tone mapper.": "HDR: activado o no, blanco de papel, brillo máximo, contraste y mapeador de tonos.",
+ "Post-processing: the ReShade presets.": "Posprocesado: los ajustes de ReShade.",
+ "Detail: texture filtering, grass, shadows and the simulated turf.": "Detalle: filtrado de texturas, pasto, sombras y césped simulado.",
+ "Accessibility: colour vision correction.": "Accesibilidad: corrección de la visión del color.",
+ "GPU and memory: the graphics card and the headset.": "GPU y memoria: la tarjeta gráfica y el visor.",
+ "Workarounds to try when a helper asks you to.": "Soluciones temporales para probar cuando alguien que te ayuda te lo pida."
 }

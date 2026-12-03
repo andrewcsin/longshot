@@ -916,5 +916,13 @@
  "The world's clock now, to the hour. Open it and choose an hour to set the clock to it.": "지금 세계의 시각(시 단위). 열어서 시각을 고르면 시계를 그 시각으로 맞춥니다.",
  "The hour Time of day sets the world's clock to; while a save is loaded it follows the clock.": "'시간대'가 세계 시계를 맞추는 시각입니다. 저장 데이터를 불러온 동안에는 시계를 따라갑니다.",
  "Overworld": "필드",
- "Dungeons": "던전"
+ "Dungeons": "던전",
+ "More graphics settings": "기타 그래픽 설정",
+ "Interface": "인터페이스",
+ "HDR: on or off, paper white, peak brightness, contrast and the tone mapper.": "HDR: 켜기/끄기, 페이퍼 화이트, 최대 밝기, 대비, 톤 매퍼.",
+ "Post-processing: the ReShade presets.": "후처리: ReShade 프리셋.",
+ "Detail: texture filtering, grass, shadows and the simulated turf.": "디테일: 텍스처 필터링, 풀, 그림자, 시뮬레이션 잔디.",
+ "Accessibility: colour vision correction.": "접근성: 색각 보정.",
+ "GPU and memory: the graphics card and the headset.": "GPU와 메모리: 그래픽 카드와 헤드셋.",
+ "Workarounds to try when a helper asks you to.": "도와주는 사람이 요청할 때 시도하는 임시 해결책."
 }

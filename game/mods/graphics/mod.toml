@@ -752,6 +752,8 @@ hintWhen = [
   { when = "dlss == 1 && (resolution == 4 || resolution == 6 || resolution == 7)", text = "A good start with this upscaler: around 50%." },
   { when = "dlss == 1 || dlss == 2", text = "A good start with this upscaler: around 40%." },
   { when = "dlss == 3", text = "A good start with this upscaler: around 50%." },
+  { when = "dlss == 4 || dlss == 5 || dlss == 7 || dlss == 8", text = "A good start with this upscaler: around 40%." },
+  { when = "dlss == 0", text = "A good start with this upscaler: around 30%." },
   { when = "value == 0", text = "Off: the picture as it is." },
 ]
 type = "slider"

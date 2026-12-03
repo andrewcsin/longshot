@@ -160,6 +160,7 @@
  "DLSS FG through": "DLSS FG via",
  "DLSS Frame Generation is turned off for this run (RX_VK_DLSS_FG=0).": "DLSS Frame Generation est désactivée pour cette session (RX_VK_DLSS_FG=0).",
  "DLSS Frame Generation runs at 2x on this GPU.": "DLSS Frame Generation fonctionne en 2x sur ce GPU.",
+ "A good start with this upscaler: around 30%.": "Bon point de départ avec cet upscaler : environ 30 %.",
  "A good start with this upscaler: around 40%.": "Bon point de départ avec cet upscaler : environ 40 %.",
  "A good start with this upscaler: around 50%.": "Bon point de départ avec cet upscaler : environ 50 %.",
  "This DLSS model is already sharp: around 30% is a good start.": "Ce modèle DLSS est déjà net : environ 30 % est un bon point de départ.",

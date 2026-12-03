@@ -159,6 +159,7 @@
  "DLSS FG through": "DLSS FG 실행 방식",
  "DLSS Frame Generation is turned off for this run (RX_VK_DLSS_FG=0).": "이번 실행에서는 DLSS Frame Generation이 꺼져 있습니다(RX_VK_DLSS_FG=0).",
  "DLSS Frame Generation runs at 2x on this GPU.": "이 GPU에서는 DLSS Frame Generation이 2x로 동작합니다.",
+ "A good start with this upscaler: around 30%.": "이 업스케일러에서는 약 30%부터 시작하는 것이 좋습니다.",
  "A good start with this upscaler: around 40%.": "이 업스케일러에서는 약 40%부터 시작하는 것이 좋습니다.",
  "A good start with this upscaler: around 50%.": "이 업스케일러에서는 약 50%부터 시작하는 것이 좋습니다.",
  "This DLSS model is already sharp: around 30% is a good start.": "이 DLSS 모델은 이미 선명합니다. 약 30%부터 시작하는 것이 좋습니다.",

@@ -537,6 +537,13 @@ export function reward(l: Line, lang: 0 | 1): string {
 }
 
 const capital = (s: string): string => s ? s[0].toUpperCase() + s.slice(1) : s;
+/** Needs as they show: each condition with a capital ("Grappin, Bombes · Adulte"), the first and each after ", " or
+ *  " · ", its word after an "ou" / "or" that starts it ("Bombes · ou Adulte"); what is in brackets as it is written */
+export function conditions(needs: string): string {
+  return needs.split(/(\([^)]*\))/).map((p, i) => i % 2 ? p
+    : p.replace(i === 0 ? /(^|, | · )((?:ou |or )?)(\p{Ll})/gu : /(, | · )((?:ou |or )?)(\p{Ll})/gu,
+      (_, at: string, or: string, c: string) => at + or + c.toUpperCase())).join("");
+}
 const join = (p: string[]): string => p.filter((x) => x).join(" · ");
 /** The first of two ways ("A · ou B", "A or B") */
 const firstWay = (s: string): string => s.split(/ · ou | ou | · or | or /)[0];
@@ -560,9 +567,9 @@ export function brief(needs: string): string {
   const way = firstWay(needs.replace(/\s*\([^)]*\)/g, "")).trim();
   const at = way.lastIndexOf(" · "), age = at < 0 ? "" : way.slice(at);
   if (!/^ · (adulte|adult|as an adult)$/.test(age))
-    return capital(fit(way));
+    return conditions(fit(way));
   const items = way.slice(0, at).split(", ").filter((x) => !ADULT_HAS.test(x.trim().toLowerCase()));
-  return capital(fit(items.length ? ageless(items.join(", ") + age) : age.slice(3)));
+  return conditions(fit(items.length ? ageless(items.join(", ") + age) : age.slice(3)));
 }
 
 /** What the value cell holds on one line (560 px at 17 px): past it, the first items and how many more */

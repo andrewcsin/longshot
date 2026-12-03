@@ -4,7 +4,7 @@
 
 import type { FakeGame, Tests } from "longshot/testing";
 import log from "longshot/log";
-import { ageless, areaOf, catalogueSteps, brief, cell, check, groups, hash, kindCount, marks, nearestArea, parts, placementIds, readCatalogue, stateOf, zones } from "../src/view";
+import { ageless, areaOf, catalogueSteps, brief, cell, check, conditions, groups, hash, kindCount, marks, nearestArea, parts, placementIds, readCatalogue, stateOf, zones } from "../src/view";
 import type { Show, Values } from "../src/view";
 
 const TITLE = "Done and left";
@@ -103,13 +103,23 @@ export default {
     assert.equal(brief("ocarina · adulte (pour apprendre le chant des tempêtes)"), "Adulte");
     assert.equal(brief("Song of Time, Iron Boots, Zora Tunic, Gerudo Pass · adult"), "Iron Boots, Zora Tunic, Gerudo Pass",
       "the boots tell the age");
-    assert.equal(brief("Zelda's Lullaby (on the boat), bombs, Lenses of Truth · as an adult"), "Bombs, Lenses of Truth · as an adult");
+    assert.equal(brief("Zelda's Lullaby (on the boat), bombs, Lenses of Truth · as an adult"), "Bombs, Lenses of Truth · As an adult");
     assert.equal(brief("Goron Bracelet (or Gauntlets) · as an adult"), "As an adult");
     assert.equal(brief("bombs (or Bombchus, or Megaton Hammer), Zelda's Lullaby"), "Bombs, Zelda's Lullaby",
       "a child needs the lullaby said");
     assert.equal(brief("Boomerang (as a child) or Hookshot (as an adult)"), "Boomerang");
     assert.equal(brief("Zelda's Lullaby, Saria's Song, Epona's Song, Sun's Song, Song of Time, Song of Storms"),
       "Zelda's Lullaby, Saria's Song, Epona's Song, Sun's Song +2", "one line, and how many more");
+  },
+
+  "each condition of a line's needs starts with a capital, what is in brackets as written": async (_game, assert) => {
+    assert.equal(conditions("nocturne de l'ombre, lunettes de vérité, feu de Din, grappin"),
+      "Nocturne de l'ombre, Lunettes de vérité, Feu de Din, Grappin");
+    assert.equal(conditions("chant d'Épona · adulte"), "Chant d'Épona · Adulte");
+    assert.equal(conditions("bombes (ou masse des Titans, ou missiles teigneux), berceuse de Zelda · ou adulte"),
+      "Bombes (ou masse des Titans, ou missiles teigneux), Berceuse de Zelda · ou Adulte");
+    assert.equal(conditions("Hookshot (or bombs) · as an adult"), "Hookshot (or bombs) · As an adult");
+    assert.equal(conditions(""), "");
   },
 
   "inside Hyrule Field, Link's area is the one of the line nearest him, else the lake or the ranch the save last named": async (_game, assert) => {

@@ -15,7 +15,7 @@ import settings from "longshot/settings";
 import { after, every } from "longshot/time";
 import { lang, t } from "longshot/i18n";
 import { gameName, hereNow, loaded, onCheck, positionsNow, statesNow } from "./shared";
-import { KIND_ICONS, STORY, marks, nextStep, parts, text } from "./view";
+import { KIND_ICONS, STORY, conditions, marks, nextStep, parts, text } from "./view";
 import type { Catalogue, State } from "./view";
 
 const CORNER_SECONDS = 8;
@@ -67,7 +67,7 @@ function Corner({ c, states, area }: { c: Catalogue; states: State[]; area: stri
         <Box key={i} style={s.line}>
           <Text style={s.mark}>{"◆"}</Text>
           <Text style={s.name} maxLines={1}>{text(c.lines[i].name, l)}</Text>
-          <Text style={s.need} maxLines={1}>{parts(c.lines[i], l)[1]}</Text>
+          <Text style={s.need} maxLines={1}>{conditions(parts(c.lines[i], l)[1])}</Text>
         </Box>
       ))}
       {next >= 0 ? <Box style={s.rule} /> : null}

@@ -47,18 +47,13 @@ int render_arena_reserve(void) {
         else hos_log("mem: the render arena could not be reserved at %#llx (error %lu)",
                      (unsigned long long)RENDER_ARENA_BASE, GetLastError());
 #else
-        /* (the renderer process split: the builder's memfd, shared, which the renderer process maps read-only at the
-           same address, gpu/proc/rp_role.h LONGSHOT_RP_ARENA; else private memory) */
-        const char *v = getenv("LONGSHOT_RP_ARENA");
-        char *end = NULL;
-        const long fd = v && *v ? strtol(v, &end, 10) : -1;
-        const int shared = fd >= 0 && end && !*end;
-        void *p = mmap((void *)(uintptr_t)RENDER_ARENA_BASE, RENDER_ARENA_SIZE, PROT_READ | PROT_WRITE,
-                       (shared ? MAP_SHARED : MAP_PRIVATE | MAP_ANONYMOUS) | MAP_FIXED_NOREPLACE | MAP_NORESERVE,
-                       shared ? (int)fd : -1, 0);
-        if (shared && p == MAP_FAILED)
-            hos_log("mem: the builder's render arena (%ld) could not be mapped (errno %d)", fd, errno);
-        if (shared && p != MAP_FAILED) close((int)fd);   /* (the mapping holds it) */
+        /* (the renderer in its own process: the builder's memfd, which it maps read-only at the same address;
+           host/rp_game.c) */
+        int rp_game_map_arena(void *at, uint64_t size);
+        void *p = rp_game_map_arena((void *)(uintptr_t)RENDER_ARENA_BASE, RENDER_ARENA_SIZE) >= 0
+                      ? (void *)(uintptr_t)RENDER_ARENA_BASE
+                      : mmap((void *)(uintptr_t)RENDER_ARENA_BASE, RENDER_ARENA_SIZE, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_NORESERVE, -1, 0);
         ok = p == (void *)(uintptr_t)RENDER_ARENA_BASE;
         if (!ok) {
             const int err = errno;

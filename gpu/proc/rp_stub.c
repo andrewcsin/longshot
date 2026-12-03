@@ -1,0 +1,69 @@
+/* The renderer process split, the renderer's side (phase 3: headless, Linux): rp_render_serve, which longshot_render's
+   rp_main.c calls once the builder said the game started (gpu/proc/rp_role.h). It loads longshot_vk from the game's folder
+   with its normal mkwvk_init, handing it the proxy MkwVkHost (gpu/proc/rp_calls_gen.c: each callback crosses to the
+   game, or is answered here: rp_custom.c), and serves the game's calls on the control arena until the game is gone.
+   mkwvk_init itself runs when the game asks (RP_OP_INIT), on the twin of the game's thread that asked, as it ran on that
+   thread in one process.
+
+   One translation unit: the transport's and the marshalling's code is included whole. longshot_render compiles this
+   file alone of gpu/proc/ (with -I gpu/proc). */
+#define RP_GEN_RENDER
+#include "rp_transport.c"
+#include "rp_marshal.c"
+#include "rp_calls_gen.c"
+#include "rp_custom.c"
+#include "rp_role.h"
+
+#ifdef __linux__
+#include <dlfcn.h>
+#include <limits.h>
+
+/* longshot_vk.so: in the game's folder (the start message's game_dir), else beside this library */
+static void *load_vk(const rp_render_ctx *ctx, char *path, size_t cap) {
+    const char *dir = ctx->start && ctx->start->game_dir && ctx->start->game_dir[0] ? ctx->start->game_dir : NULL;
+    char here[PATH_MAX];
+    if (!dir) {
+        Dl_info info;
+        if (dladdr((void *)load_vk, &info) && info.dli_fname && strlen(info.dli_fname) < sizeof here) {
+            strcpy(here, info.dli_fname);
+            char *slash = strrchr(here, '/');
+            if (slash) *slash = 0, dir = here;
+        }
+    }
+    if (!dir || (size_t)snprintf(path, cap, "%s/longshot_vk.so", dir) >= cap) return NULL;
+    return dlopen(path, RTLD_NOW | RTLD_LOCAL);
+}
+
+int rp_render_serve(const rp_render_ctx *ctx) {
+    if (!ctx || !ctx->h || ctx->h->size < sizeof(rp_role_handles) || !ctx->h->control || !ctx->h->guest) return 3;
+    char path[PATH_MAX];
+    void *m = load_vk(ctx, path, sizeof path);
+    if (!m) {
+        const char *why = dlerror();
+        fprintf(stderr, "rp: %s did not load (%s): nothing to serve\n", path, why ? why : "no folder");
+        if (ctx->fatal) ctx->fatal("the renderer library did not load", 3);
+        return 3;
+    }
+    rp_render_start st;
+    memset(&st, 0, sizeof st);
+    st.guest = ctx->h->guest;
+    st.guest_size = ctx->h->guest_size;
+    st.guest_fd = (int)ctx->h->guest_fd;
+    st.init = (mkwvk_init_fn)dlsym(m, "mkwvk_init");
+    st.close_asked = (void (*)(void))dlsym(m, "mkwvk_close_asked");
+    st.should_end = ctx->builder_said_end;
+    if (!st.init) {
+        fprintf(stderr, "rp: %s has no mkwvk_init\n", path);
+        return 3;
+    }
+    return rp_render_run(ctx->h->control, (size_t)ctx->h->control_size, ctx->game, &st);
+}
+
+#else /* (Windows: phase 6) */
+
+int rp_render_serve(const rp_render_ctx *ctx) {
+    (void)ctx;
+    return 3;
+}
+
+#endif

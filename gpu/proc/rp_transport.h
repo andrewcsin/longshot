@@ -107,6 +107,8 @@ int rp_call(rp_endpoint *ep, const rp_msg *req, rp_msg *rep);
 void rp_thread_end(rp_endpoint *ep);
 /* Nonzero once calls can only fail: the peer gone, broken, or this endpoint closing. */
 int rp_peer_gone(rp_endpoint *ep);
+/* The arena's shared-state page (rp_shared.h rp_state): read and written with atomics, every value hostile. */
+rp_state *rp_endpoint_state(rp_endpoint *ep);
 /* The slot the calling thread holds or serves (twins), or -1. */
 int rp_thread_slot(rp_endpoint *ep);
 

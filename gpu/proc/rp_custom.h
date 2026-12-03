@@ -1,0 +1,70 @@
+/* The renderer process split, phase 3: what the generated marshalling (rp_calls_gen.c) leaves to hand-written code
+   (rp_custom.c), and each side's way in. One translation unit a side includes rp_transport.c, rp_marshal.c,
+   rp_calls_gen.c and rp_custom.c, with RP_GEN_GAME (host/rp_game.c, the game executable), RP_GEN_RENDER
+   (gpu/proc/rp_stub.c, longshot_render) or both (the checks' one program). */
+#ifndef RP_CUSTOM_H
+#define RP_CUSTOM_H
+
+#ifndef RP_GEN_DECLS
+#define RP_GEN_DECLS
+#endif
+#include "rp_calls_gen.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* where a failed call is said, once a member (the game: hos_log; the renderer: its stderr, which the builder tees) */
+extern void (*rpx_log_fn)(const char *line);
+void rpx_failed(const char *what, int status);
+
+/* ---- the game's side ---- */
+extern rp_endpoint *rp_g_ep;
+extern const MkwVkHost *rp_g_host;   /* the real host, whose callbacks the game serves */
+void rp_game_before_call(void);      /* (each call) the game's shared state published: the maps generation */
+/* (the copy of texels from a buffer outside the guest window: their bytes, the host's layout maths) */
+extern uint64_t (*rp_game_texels_size)(const nvn_tex *t, const NVNcopyRegion *r, uint64_t row, uint64_t img);
+
+typedef struct rp_game_start {
+    int ab_planned;   /* an A/B of a switch is planned (HOS_AB): ab_value crosses; else the renderer answers `normal` */
+    uint64_t tick_hz; /* MkwVkHost.ticks' rate (HOS_TICK_HZ) */
+} rp_game_start;
+/* The split's renderer for the game: the transport opened on the control arena, mkwvk_init run in the renderer's
+   process (RP_OP_INIT) with the host's start information; the proxy table, or NULL (the caller then loads the renderer
+   in-process). guest: the guest window [guest, guest + guest_size) both map */
+const MkwVkRenderer *rp_game_open(void *arena, size_t size, const MkwVkHost *host, const rp_game_start *st);
+void rp_game_close_asked(void);   /* mkwvk_close_asked, in the renderer's process */
+
+int rpc_shot_done(void *user, const rp_msg *in, rp_msg *out);
+int rpc_shot_done_check(const rp_msg *in);
+int rpc_trial_apply(void *user, const rp_msg *in, rp_msg *out);
+int rpc_trial_apply_check(const rp_msg *in);
+void rp_gen_game_renderer(MkwVkRenderer *t);
+extern const rp_op rp_gen_game_ops[RP_CBS];
+
+/* ---- the renderer's side ---- */
+extern rp_endpoint *rp_r_ep;
+extern const MkwVkRenderer *rp_r_vk;   /* the real renderer, whose calls the renderer's process serves */
+
+typedef struct rp_render_start {
+    void *guest;              /* the guest window as this process mapped it (must be where the game has it) */
+    uint64_t guest_size;
+    int guest_fd;             /* MkwVkHost.guest_memfd */
+    mkwvk_init_fn init;       /* longshot_vk's */
+    void (*close_asked)(void);/* its mkwvk_close_asked, or NULL */
+    int (*should_end)(void);  /* nonzero: stop serving (the builder said gone or quit) */
+} rp_render_start;
+/* Serve the game's calls on the control arena until the game is gone (or should_end). The exit code */
+int rp_render_run(void *arena, size_t size, intptr_t peer, const rp_render_start *st);
+
+int rps_init(void *user, const rp_msg *in, rp_msg *out);
+int rpk_init(const rp_msg *in);
+int rps_close_asked(void *user, const rp_msg *in, rp_msg *out);
+void rp_gen_render_host(MkwVkHost *t);
+extern const rp_op rp_gen_render_ops[RP_OPS];
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

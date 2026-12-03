@@ -239,8 +239,8 @@ retranslate evicted ones as needed. Normal launches don't perform the compaction
   (the game's memory file, the game's path and the builder's brokers are members too): `dev.py vk` fails when
   `longshot_vk.so` has an undefined symbol only the executable gives. The NVN texture layout is compiled into both
   (`host/nvn_layout.c`, `gpu/vk/nvn_layout.cpp`). Every member is a row of
-  [`gpu/vk/rp_calls.def`](../../../gpu/vk/rp_calls.def), with its blocking and its thread, which
-  `tests/test_rp_calls.py` holds to `vk_api.h`: the list a renderer in a process of its own will be called through.
+  [`gpu/vk/rp_calls.def`](../../../gpu/vk/rp_calls.def), with its blocking, its crossing and its thread, which
+  `tests/test_rp_calls.py` holds to `vk_api.h`: the list a renderer in a process of its own is called through.
   The window's code still finds a few `hos_posix_*` functions by name until the window moves with it.
 - **The op stream is the game's, so the renderer checks it** ([`gpu/vk/stream_check.h`](../../../gpu/vk/stream_check.h)):
   a submitted recording is replayed only when its copy's length and every op's size check out (`vk: a submitted
@@ -251,7 +251,22 @@ retranslate evicted ones as needed. Normal launches don't perform the compaction
   the guest window's end (the gap faults), holding what the host hands the renderer by pointer: the recording copies and
   command buffer segments (power-of-two classes, 64 MB of each kept warm), the texture copies, the registrations made
   before the renderer started, and the virtual pools' table, which the renderer reads without the host's lock (a
-  generation, then sorted entries, checked; a reader retries while a writer changes it).
+  generation, then sorted entries, checked; a reader retries while a writer changes it). Both readers, the host's and
+  the renderer process's, are `gpu/render/render_arena_lookup.h`.
+- **The renderer in its own process** (switch off, headless Linux only so far). When the builder gives the game the
+  split's memory (`gpu/proc/rp_role.h`: the guest window's, the render arena's and the control arena's memfds),
+  `host/hos_main.c` and `host/render_arena.c` map the first two from it and `rx_start` takes its renderer from
+  `host/rp_game.c` instead of loading `longshot_vk` here. The calls cross over the control arena on twin threads
+  (`gpu/proc/rp_transport.h`: a callback made inside a call runs back on the calling thread), marshalled by
+  `gpu/proc/rp_calls_gen.c`, which `scripts/gen_rp_calls.py` writes from `rp_calls.def` and checks in
+  (`tests/test_rp_marshal.py` fails when it is not current). Each row's crossing says how: T a call, S a value the other
+  side publishes in the control arena's state page (the fence, replayed, the maps generation), L or R answered on the
+  caller's side (`gpu/proc/rp_custom.c`: the GPU address lookups over the render arena, the clocks), I sent once with
+  the start. Arguments are copied, then checked, then used: a pointer into the guest window or the render arena passes
+  as its address and is range-checked where it arrives, anything else is copied, and the game side's lists (UI frames,
+  the world layer, effects, settings rows) cross as blobs rebuilt and bounded on arrival. `gpu/proc/rp_stub.c`
+  (`rp_render_serve`) is the renderer process's side: it loads `longshot_vk` and runs its `mkwvk_init` with the proxy
+  host when the game asks. Anything refused leaves the run to the renderer in the game's process.
 - The overlays over the window's image (the mods' UI, the Insert menu's frame and page, the FPS counter, the ReShade
   comparison bar) are drawn by the renderer's own painter (`gpu/vk/vk_paint.h`): a pipeline (`shaders/paint.vert`,
   `paint.frag`; another with `paint_gradient.frag` once a radial gradient is drawn) a target format, anti-aliased convex

@@ -174,7 +174,9 @@ int hos_ab_value_text(const char *name, int normal) {
     __atomic_store_n(&ab_read, 1, __ATOMIC_RELAXED);
     return side == 1 ? ab.value : normal;
 }
-int hos_ab(void) { return hos_ab_side() == 1; }   /* (TOTKPort's hos_prof.c name, which mkw_glue.c stood in for: side 1 runs) */
+int hos_ab(void) { return hos_ab_side() == 1; }
+/* (the renderer's own process: whether ab_value must cross, host/rp_game.c; set before the game's threads) */
+int hos_ab_planned(void) { return __atomic_load_n(&ab.on, __ATOMIC_ACQUIRE); }   /* (TOTKPort's hos_prof.c name, which mkw_glue.c stood in for: side 1 runs) */
 
 /* ---- the host's sums: every present's interval by its side (rx_nvn_present, the thread that presents) */
 void hos_ab_present(void) {

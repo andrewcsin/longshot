@@ -10,8 +10,9 @@ layer built with a builder that refuses everything, every native open refused as
 - a DLL that could not be loaded is said for each of LoadLibraryW, LoadLibraryExW, LoadLibraryA and LoadLibraryExA (here
   a folder by a DLL's name, which Windows answers with ERROR_ACCESS_DENIED); one that is not there is not.
 
-    python -I -B tests/test_sandbox_refusals_windows.py     (needs LONGSHOT_MINGW, llvm-mingw's folder)
+    python -I -B tests/test_sandbox_refusals_windows.py [--cc clang]     (llvm-mingw's clang, as Longshot builds with)
 """
+import argparse
 import os
 import shutil
 import subprocess
@@ -19,6 +20,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+RUN_ALL_ARGS = ["--cc", "{clang}"]
 RUN_ALL_SKIP = {"linux": "runs the Windows file layer on Windows itself; Linux' is tests/test_builder_files_linux.py's"}
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -138,11 +140,10 @@ int main(int argc, char **argv) {
 
 
 def main():
-    mingw = os.environ.get("LONGSHOT_MINGW")
-    clang = Path(mingw, "bin", "x86_64-w64-mingw32-clang.exe") if mingw else None
-    if not clang or not clang.exists():
-        print("SKIP: needs LONGSHOT_MINGW (llvm-mingw's folder, with bin/x86_64-w64-mingw32-clang.exe)")
-        return 0
+    ap = argparse.ArgumentParser(description="the Windows file layer's refusals, on Windows")
+    ap.add_argument("--cc", default=os.environ.get("CC", "clang"))
+    cc = ap.parse_args().cc
+    cc = shutil.which(cc) or cc
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         (tmp / "addon").mkdir()   # (not in the program's folder: what is there is the game's own)
@@ -152,7 +153,7 @@ def main():
         for i in range(4):
             (tmp / "addon" / ("denied%d.dll" % i)).mkdir()   # (a folder: Windows answers a load with ERROR_ACCESS_DENIED)
         # (no sibling calls: each caller keeps its frame, as who asked is read off the stack)
-        flags = [str(clang), "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-fno-optimize-sibling-calls"]
+        flags = [cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-fno-optimize-sibling-calls"]
         subprocess.run([*flags, "-shared", "addon/shell.c", "-o", "addon/windows.storage.dll"],
                        cwd=tmp, check=True, timeout=120)
         subprocess.run([*flags, "-shared", "addon/addon.c", "-o", "addon/addon.dll",
@@ -160,11 +161,8 @@ def main():
         subprocess.run([*flags, "-I", str(ROOT / "host"), "-I", str(ROOT / "game"), "-I", str(ROOT / "builder/rt"),
                         "child.c", str(ROOT / "host/hos_file_windows.c"), "libaddon.a", "-o", "child.exe",
                         "-lshell32", "-lole32", "-luuid"], cwd=tmp, check=True, timeout=120)
-        for dll in ("libunwind.dll", "libc++.dll", "libwinpthread-1.dll"):
-            there = Path(mingw, "x86_64-w64-mingw32", "bin", dll)
-            if there.exists():
-                shutil.copy2(there, tmp / dll)
-        env = dict(os.environ, PATH=os.pathsep.join([str(tmp / "addon"), os.environ["PATH"]]))
+        # (the compiler's own folder: its runtime's DLLs, should the program need one)
+        env = dict(os.environ, PATH=os.pathsep.join([str(tmp / "addon"), os.environ["PATH"], str(Path(cc).parent)]))
         r = subprocess.run([str(tmp / "child.exe"), str(tmp / "addon")], cwd=tmp, env=env, capture_output=True, text=True,
                            errors="replace", timeout=120)
         bad = [line for line in r.stdout.splitlines() if line.startswith("FAIL")]

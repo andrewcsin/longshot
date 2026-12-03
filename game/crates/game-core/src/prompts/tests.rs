@@ -375,6 +375,24 @@ fn the_engine_callbacks_find_the_font_and_rewrite_the_texts() {
     assert!(text_needs_refresh(box_), "the new installed mapping invalidates the old text");
     assert_eq!(fake::read(text, t.len()), t, "the refresh probe leaves the original text alone");
     assert_eq!(fake::read(font_at, keyboard.len()), keyboard, "the probe does not allocate a keyboard slot");
+
+    // (the already requested layout runs after another face and bindings have been installed)
+    let mut newest = f.clone();
+    let newest_face = 3;
+    assert!(bind_font(&mut newest, newest_face, &keys) > 0);
+    assert_eq!(font_write(&mut newest, newest_face, &keys), FontWrite::Written);
+    text_layout(box_);
+    let now = fake::read(text, t.len());
+    let newest_a = text_code(SWITCH_CODE[0], newest_face, &keys, true, &[], |_, _| None).unwrap();
+    assert_ne!(newest_a, a, "the latest controller mapping differs from the earlier one");
+    assert_ne!(newest_a, SLOT_BASE, "the probe's anticipated keyboard code was superseded");
+    assert_eq!(&now[3..6], &utf8(newest_a), "native layout uses the most recently installed font");
+    assert!(lock(&LIVE_FONT).slots.is_empty(), "the superseded keyboard slot remains unused");
+    assert!(!text_needs_refresh(box_), "native layout clears the pending refresh");
+    assert_eq!(fake::read(font_at, newest.len()), newest);
+
+    // (a later keyboard install can still use the first slot)
+    assert_eq!(font_write(&mut keyboard, KEYBOARD, &keys), FontWrite::Written);
     text_layout(box_);
     let now = fake::read(text, t.len());
     assert_eq!(&now[3..6], &utf8(SLOT_BASE), "A on E: the first slot");

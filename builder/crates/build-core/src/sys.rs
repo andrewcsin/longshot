@@ -822,11 +822,20 @@ mod imp {
     }
 
     pub(super) fn clip_cursor_to_front(pid: u32) -> Result<[i32; 4], String> {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{ClipCursor, GetForegroundWindow, GetWindowInfo, WINDOWINFO};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            ClipCursor, GetForegroundWindow, GetWindowInfo, GetWindowThreadProcessId, WINDOWINFO,
+        };
         let _aware = PerMonitor::new();
+        // (one window throughout: its owner checked, its client area read, and still the one in front just before the
+        // clip, so focus moving meanwhile never clips the cursor to another program's window)
         // SAFETY: no argument; a null window when none is in front.
         let window = unsafe { GetForegroundWindow() };
-        if pid == 0 || window.is_null() || front_window_pid() != pid {
+        let mut owner = 0u32;
+        if !window.is_null() {
+            // SAFETY: a window handle Windows just gave; one closed since leaves `owner` 0.
+            unsafe { GetWindowThreadProcessId(window, &mut owner) };
+        }
+        if pid == 0 || window.is_null() || owner != pid {
             return Err("the game's window is not in front".into());
         }
         // SAFETY: a zeroed WINDOWINFO with its size set, as GetWindowInfo asks; the window as above.
@@ -839,6 +848,10 @@ mod imp {
         let r = info.rcClient;
         if r.right <= r.left || r.bottom <= r.top {
             return Err("the game's window has no area".into());
+        }
+        // SAFETY: no argument.
+        if unsafe { GetForegroundWindow() } != window {
+            return Err("the game's window is not in front".into());
         }
         // SAFETY: a rectangle on the stack, read during the call.
         if unsafe { ClipCursor(&r) } == 0 {

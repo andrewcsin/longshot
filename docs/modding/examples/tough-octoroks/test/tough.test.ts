@@ -15,7 +15,7 @@ export default {
     const p = content(game).outputs["patches/patch-0.json"];
     if (typeof p !== "object")
       throw new Error("no patch file");
-    assert.equal(p.target, "Component/EnemyParam/Octorok.game__component__EnemyParam.bgyml");
-    assert.deepEqual(p.ops, [{ op: "set", path: "Life", value: 12 }]);
+    assert.equal(p.target, "Life/LifeParameters/Enemy_Octorok.game__life__LifeParameters.bgyml");
+    assert.deepEqual(p.ops, [{ op: "set", path: "MaxLife", value: 12 }]);
   },
 } satisfies Tests;

@@ -5,6 +5,6 @@
 import { patch } from "longshot/content";
 
 patch({
-  target: "Component/EnemyParam/Octorok.game__component__EnemyParam.bgyml",
-  ops: [{ op: "set", path: "Life", value: 12 }],
+  target: "Life/LifeParameters/Enemy_Octorok.game__life__LifeParameters.bgyml",
+  ops: [{ op: "set", path: "MaxLife", value: 12 }],
 });

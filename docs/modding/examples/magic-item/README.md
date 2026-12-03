@@ -3,7 +3,7 @@
 An example of a new item with a behaviour of its own ([docs/modding/content.md](../../content.md) and
 [docs/modding/behaviour.md](../../behaviour.md)).
 
-- [src/content.ts](src/content.ts) declares the **Shock Stone**, `Weapon_Mf4405914_ShockStone`: a copy of the game's
+- [src/content.ts](src/content.ts) declares the **Shock Stone**, `Obj_Mf4405914_ShockStone`: a copy of the game's
   bomb, with its name and description, placed in Kokiri Forest (as a child), and the scripted component
   `magic-item.Shockwave` on every one (`scripts`).
 - [src/shockwave.ts](src/shockwave.ts) is that component: when Link lifts a stone (`onLifted`, the liftable's state),

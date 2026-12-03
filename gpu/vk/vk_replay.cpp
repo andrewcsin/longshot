@@ -7313,7 +7313,6 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
         sample.kind = src ? std::min(present_kind.load(), 1u) : 2;
         sample.route = trace_route;
         sample.filter = opts.upscale;
-        sample.sharpness = settings_now().sharpness;
         sample.framegen = framegen_running();
         const PresentTraceDecision decision = trace.note(sample);
         if (decision == PresentTraceDecision::Emit) {
@@ -7321,11 +7320,11 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
             const char* routes[] = {"direct", "scaled", "clear", "hdr", "colour vision"};
             const char* aspects[] = {"unavailable", "invalid", "valid"};
             logf("vk: present geometry: kind=%s source=%ux%u crop=%s:%d,%d %dx%d content=%ux%u output=%ux%u "
-                 "destination=%u,%u %ux%u host-aspect=%s:%.9g route=%s view=%d filter-request=%d sharpness-request=%d framegen-request=%d",
+                 "destination=%u,%u %ux%u host-aspect=%s:%.9g route=%s view=%d filter-request=%d framegen-request=%d",
                  kinds[sample.kind], sw, sh, crop ? "supplied" : "none", sample.crop[0], sample.crop[1], sample.crop[2], sample.crop[3],
                  content.w, content.h, sample.output[0], sample.output[1], rect.x, rect.y, rect.w, rect.h,
                  aspects[sample.aspect_state], sample.aspect, routes[sample.route], int(sample.sampled_view), sample.filter,
-                 sample.sharpness, sample.framegen);
+                 sample.framegen);
         } else if (decision == PresentTraceDecision::Limit) {
             logf("vk: present geometry: limit of %u changes reached; further geometry messages suppressed", PresentGeometryTrace::kLimit);
         }

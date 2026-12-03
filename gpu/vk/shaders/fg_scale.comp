@@ -17,7 +17,7 @@ const float kSteps = 255.0;
 // (side 1) or black (side 2), with a short soft edge; vk_framegen.cpp wide_sides. Side 3: this dispatch makes the picture at
 // 1/8 for side 1's blur instead, into dst; side 1 then reads it as small)
 layout(binding = 2) uniform sampler2D small;
-layout(push_constant) uniform P { int mode; float unused; float x0; float x1; int side; int crop_x; int crop_y; int crop_w; int crop_h; } pc;
+layout(push_constant) uniform P { int mode; float x0; float x1; int side; int crop_x; int crop_y; int crop_w; int crop_h; } pc;
 // Map crop-normalized UVs [0, 1] into full-texture UVs clamped strictly to the crop's texel centers so
 // bilinear sampling never bleeds across padding outside the crop rectangle.
 vec2 crop_uv(vec2 uv) {

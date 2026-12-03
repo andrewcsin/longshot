@@ -9,7 +9,7 @@
 // questions asked first (the renderer's restart question and the Output resolution preview's countdown, from its
 // status), the Microphone level line, the bindings and what goes back to the game.
 
-import { BIND, MENU_OWN, RESOLUTION_PERCENT, UPSCALER, askingOf, fitHelp, isFullScaleUpscaler, laidOut,
+import { BIND, MENU_OWN, RESOLUTION_PERCENT, UPSCALER, askingOf, fitHelp, isFullScaleUpscaler, laidOut, pageLines,
   resolutionChoices, snapRenderResolution, swapOf, tabShown, upscalerEngines, upscalerLabels, valuesOf } from "../src/view.ts";
 import { textsOf } from "../src/shared.ts";
 import { PAGES, TABS } from "../src/layout.ts";
@@ -682,8 +682,10 @@ export default {
     const decls = new Map(menuDecls(game).map((d) => [d.key, d]));
     const always = (k: string) => { const d = decls.get(k); return !!d && !d.needs && !d.shownIf && !d.choiceNeeds; };
     // (the Cheats page's and the inventory's rows all show with Enable cheats: a section of theirs with none shown is
-    //  left out, as any is)
-    for (const p of PANELS.filter((x) => x.key !== "cheats" && !x.key.startsWith("inv_"))) {
+    //  left out, as are the fog sections outside the Custom preset)
+    for (const p of PANELS) {
+      if (p.key === "cheats" || p.key.startsWith("inv_") || p.key === "fog_settings")
+        continue;
       const entries = panelOf(p.key).entries;
       entries.forEach((e, i) => {
         if (typeof e === "string" || !("heading" in e))
@@ -696,6 +698,22 @@ export default {
           `${p.key}: the section ${e.label} has a row always shown`);
       });
     }
+  },
+
+  "layout: Volumetric Fog shows its layer rows and headings only in Custom": async (game: Game, assert: Assert) => {
+    const decls = menuDecls(game);
+    const page = "fog_settings";
+    const placed = laidOut(decls as any, (x) => x, page);
+    const visible = (custom: boolean) => pageLines(placed, page, (key) => ({
+      value: key === "fog_preset" && custom ? 5 : 0,
+      shown: custom || !declOf(key)?.shownIf,
+      fixed: false, text: "", hint: "", locked: "",
+    })).map((line) => "heading" in line ? `# ${line.heading.key}` : line.row.key);
+
+    for (const key of PLACED.fog_settings.slice(2).filter((key) => !key.startsWith("#")))
+      assert.equal(declOf(key)?.shownIf, "fog_preset", `${key} is conditional on the fog preset`);
+    assert.deepEqual(visible(false), ["fog_volumetric_off", "fog_preset"]);
+    assert.deepEqual(visible(true), PLACED.fog_settings);
   },
 
   "layout: a row goes where its place says": async (game: Game, assert: Assert) => {

@@ -410,7 +410,7 @@ mod tests {
         thread_local! {
             static ALL: HashMap<String, crate::settings::NativeUse> = {
                 let mut all = HashMap::new();
-                for m in ["graphics", "audio", "controls", "developer", "gameplay", "hdr"] {
+                for m in ["graphics", "audio", "controls", "developer", "fog", "gameplay", "hdr"] {
                     let path = format!("{}/../../mods/{m}/mod.toml", env!("CARGO_MANIFEST_DIR"));
                     let man = parse_toml(&std::fs::read(path).expect("mod.toml"), Reader::System).expect(m);
                     all.extend(man.settings.into_iter().map(|s| (s.id, s.native)));

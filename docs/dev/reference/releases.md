@@ -123,7 +123,8 @@ run there by hand with its tag and **publish** on:
 - **The pack's members that did not change come from the last release too.** `last-objects` keeps that release's whole
   pack (`<out>/sources.pack`), read from the file its signed sums named, and `release sources --reuse` takes from it
   each member whose key is this build's: every member of a release's pack ends with a zstd skippable frame holding the
-  SHA-256 of its raw bytes and of what compressed them (the zstd program's `-V` and its arguments, `MEMBER_ZSTD`), and
+  SHA-256 of its raw bytes and of what compressed them (the zstd program's `-V` and the member's arguments,
+  `MEMBER_ZSTD`, with `--rsyncable` for the game's Rust's), and
   one is taken only when that key is this member's and its frame, decompressed, is this member's raw bytes, compared
   whole. Those are the bytes compressing it again would give, so the pack is the same either way; the tools (llvm,
   the sysroot, headers, ffmpeg, SDL), most of its bytes, change only with `tools.lock`. The rest are compressed several at

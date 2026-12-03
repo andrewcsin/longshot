@@ -467,7 +467,8 @@ store](build.md#the-games-rust-in-the-store)), on a thread of its own beside the
 
 The pack is made of members, each a zstd frame of its own (`tree/<part>`, `tools/<name>`), so that a release whose tools
 or most of whose sources did not change has the same bytes there, and a delta from the last release is small (about
-760 KB for a one-file change). At the first use the tree is unpacked into `<cache>/sources/<the members' hash>/`, each
+760 KB for a one-file change). The game's Rust is one library in a member of its own, `tree/longshot-rs`, which most
+changes rewrite in places: it alone is compressed with `zstd --rsyncable`, so a delta resends part of it, not all. At the first use the tree is unpacked into `<cache>/sources/<the members' hash>/`, each
 file checked against its SHA-256 and the folder renamed into place once whole; each tool once into
 `<cache>/tools/<name>-<hash>/`, linked from there, so a release with the same tool unpacks nothing of it. That takes
 about 2 s. `longshot-builder dev sources` unpacks it now and prints the folders (a launcher can do it ahead of the first

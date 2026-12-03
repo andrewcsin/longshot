@@ -2129,7 +2129,9 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         case NOP_SET_RT: s.rt = payload<nvn_p_set_rt>(a, avail), s.rt_serial++; break;
         case NOP_VIEWPORTS: {
             const auto v = payload<nvn_p_viewports>(a, avail);
-            for (int i = 0; i < v.n && v.first + i < 16; i++) std::memcpy(s.viewport[v.first + i], v.v[i], 16);
+            // (the recording is the game's: a negative first or a count past the payload's 16 is refused, never indexed)
+            if (v.first < 0) break;
+            for (int i = 0; i < v.n && i < 16 && v.first + i < 16; i++) std::memcpy(s.viewport[v.first + i], v.v[i], 16);
             break;
         }
         case NOP_SCISSOR: {
@@ -2183,7 +2185,8 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         }
         case NOP_BIND_VBUF: {
             const auto v = payload<nvn_p_bind_vbuf>(a, avail);
-            for (int i = 0; i < v.n && v.first + i < 16; i++) s.vbuf[v.first + i] = v.r[i];
+            if (v.first < 0) break;   // (as NOP_VIEWPORTS)
+            for (int i = 0; i < v.n && i < 16 && v.first + i < 16; i++) s.vbuf[v.first + i] = v.r[i];
             break;
         }
         case NOP_BIND_BUFS: {
@@ -2257,7 +2260,8 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             uint64_t* to = h.op == NOP_BIND_TEX ? s.tex[b.stage] : h.op == NOP_BIND_SAMP ? s.samp[b.stage] : s.img[b.stage];
             const int lim = h.op == NOP_BIND_IMG ? 32 : 128;
             int n = 0;
-            while (n < b.n && b.first + n < lim) n++;
+            // (no more handles than the payload holds: a count past its 32 read past b, this copy of it on the stack)
+            while (n < b.n && n < (int)(sizeof b.h / sizeof *b.h) && b.first + n < lim) n++;
             if (!handles_unchanged(to + b.first, b.h, n)) {   // (the same handles: the draw keeps its descriptors)
                 s.bind_gen++;
                 s.tex_gen[b.stage] = s.bind_gen;

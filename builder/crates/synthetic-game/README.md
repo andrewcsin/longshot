@@ -15,6 +15,10 @@ on it.
 - [`src/lib.rs`](src/lib.rs): `nso_from_elf` (the linked module as an NSO), `npdm`, `romfs_files`, `expected_result`
   (what `nnMain` returns, computed here), `BUILD_ID` and `TITLE_ID` (its own, not the game's).
 - [`tests/end_to_end.rs`](tests/end_to_end.rs): the build, the run and the rebuild.
+- [`src/bin/rp_stand_in.rs`](src/bin/rp_stand_in.rs), [`tests/render_process.rs`](tests/render_process.rs): the
+  renderer's process (`LONGSHOT_RENDER_PROCESS`, `build_core::render_proc`) with a stand-in game and the real role,
+  `gpu/proc/rp_main.c` built with its test hooks: ready, the fallback on a refusal, a death or silence, and each death
+  of the plan's 8.5. `-- --ignored` runs the import self-test on the PC's GPU.
 
 ## Used by / uses
 

@@ -587,6 +587,20 @@ pub struct Input {
     pub addon_write: Vec<PathBuf>,
     /// The files an add-on writes in place (a pipeline cache directly in the cache folder): rules, never served.
     pub addon_write_files: Vec<PathBuf>,
+    /// The renderer's profile only ([`Profile::Renderer`]): the folders it writes (the shader store and cache, the
+    /// game folder's `cache/` and `logs/`).
+    pub render_write: Vec<PathBuf>,
+}
+
+/// Whose rules: the game's (today's, and the in-process renderer's with it), or the renderer process's
+/// (`LONGSHOT_RENDER_PROCESS`, crate::render_proc: the renderer-process plan's 8.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Profile {
+    /// The game.
+    Game,
+    /// The renderer process: the game's rules from the same input but sound (no `/dev/snd`, no PulseAudio, PipeWire
+    /// or ALSA), plus `/dev/udmabuf` and [`Input::render_write`]. No player folder is served to it.
+    Renderer,
 }
 
 /// A rule: a whole path and the rights given beneath it.
@@ -653,7 +667,14 @@ impl Rules {
 /// the applier refuses the whole set then).
 #[must_use]
 pub fn rules(input: &Input, handled: u64) -> (Vec<Rule>, usize) {
+    rules_for(input, handled, Profile::Game)
+}
+
+/// [`rules`] for `profile`.
+#[must_use]
+pub fn rules_for(input: &Input, handled: u64, profile: Profile) -> (Vec<Rule>, usize) {
     let i = input;
+    let sound = profile == Profile::Game;
     let mut r = Rules { list: Vec::new(), handled, dropped: 0 };
 
     for p in [
@@ -688,7 +709,16 @@ pub fn rules(input: &Input, handled: u64) -> (Vec<Rule>, usize) {
         r.add(Some(f.as_bytes()), FS_READ_FILE | FS_WRITE_FILE, "a device file of no ioctl");
     }
     for d in DEV_DIRS {
+        if d == "/dev/snd" && !sound {
+            continue;
+        }
         r.add(Some(d.as_bytes()), DEV, "devices of a class the game uses, with their ioctls");
+    }
+    if profile == Profile::Renderer {
+        r.add(Some(b"/dev/udmabuf"), DEV & FILE_RIGHTS, "udmabuf: the guest memory's pages handed to the GPU");
+        for p in &i.render_write {
+            r.add_p(Some(p), RW, "written by the renderer (its shader caches, its logs)");
+        }
     }
     for n in &i.dev_nodes {
         let b = n.as_os_str().as_bytes();
@@ -761,9 +791,11 @@ pub fn rules(input: &Input, handled: u64) -> (Vec<Rule>, usize) {
     r.add_list(i.ld_preload.as_deref(), b": ", RX, "LD_PRELOAD");
     r.add_p(i.xauthority.as_deref(), RO, "X11's cookie (XAUTHORITY)");
     r.add_in(i.home.as_deref(), b".Xauthority", RO, "X11's cookie");
-    r.add_in(i.xdg_config_home.as_deref(), b"pulse", RO, "PulseAudio's cookie");
-    r.add_in(i.xdg_config_home.as_deref(), b"pipewire", RO, "PipeWire's client settings");
-    r.add_in(i.home.as_deref(), b".asoundrc", RO, "ALSA's settings");
+    if sound {
+        r.add_in(i.xdg_config_home.as_deref(), b"pulse", RO, "PulseAudio's cookie");
+        r.add_in(i.xdg_config_home.as_deref(), b"pipewire", RO, "PipeWire's client settings");
+        r.add_in(i.home.as_deref(), b".asoundrc", RO, "ALSA's settings");
+    }
     r.add_in(i.home.as_deref(), b".drirc", RO, "Mesa's settings");
     r.add(Some(b"/tmp/.X11-unix"), RESOLVE, "X11's socket");
     r.add(Some(b"/dev/log"), RESOLVE, "the system log");
@@ -773,10 +805,11 @@ pub fn rules(input: &Input, handled: u64) -> (Vec<Rule>, usize) {
     if wayland.first() == Some(&b'/') {
         r.add(Some(wayland), RESOLVE, "the Wayland socket");
     }
-    if pipewire.first() == Some(&b'/') {
+    if sound && pipewire.first() == Some(&b'/') {
         r.add(Some(pipewire), RESOLVE, "PipeWire's socket");
     }
-    if let Some(rest) = i.pulse_server.as_deref().map(OsStr::as_bytes).and_then(|p| p.strip_prefix(b"unix:"))
+    if sound
+        && let Some(rest) = i.pulse_server.as_deref().map(OsStr::as_bytes).and_then(|p| p.strip_prefix(b"unix:"))
         && rest.first() == Some(&b'/')
     {
         let end = rest.iter().position(|&c| c == b' ').unwrap_or(rest.len());
@@ -791,9 +824,9 @@ pub fn rules(input: &Input, handled: u64) -> (Vec<Rule>, usize) {
         for e in i.runtime_entries.iter().take(64).map(|e| e.as_bytes()) {
             if (e.starts_with(b"wayland-") || e.starts_with(b"gamescope-")) && !lock(e) {
                 r.add_in(Some(rt), e, RESOLVE, "a Wayland socket");
-            } else if e == pw {
+            } else if sound && e == pw {
                 r.add_in(Some(rt), e, RESOLVE, "PipeWire's socket");
-            } else if e == b"pulse" {
+            } else if sound && e == b"pulse" {
                 r.add_in(Some(rt), e, RO | RESOLVE, "PulseAudio's socket");
             }
         }
@@ -1695,8 +1728,7 @@ fn prepare(
     abi: i32,
     settings: Option<&Path>,
 ) -> Result<Confinement, String> {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     let program = PathBuf::from(cmd.get_program());
     let cwd = cmd.get_current_dir().map_or_else(|| std::env::current_dir().unwrap_or_default(), Path::to_path_buf);
@@ -1713,64 +1745,8 @@ fn prepare(
     if dropped > 0 {
         return Err(format!("{dropped} rules had too long a path"));
     }
-    #[repr(C)]
-    struct Attr {
-        fs: u64,
-        net: u64,
-        scoped: u64,
-    }
-    #[repr(C, packed)]
-    struct Beneath {
-        access: u64,
-        fd: i32,
-    }
-    let attr = Attr { fs: plan.fs, net: plan.net, scoped: plan.scoped };
-    // SAFETY: the attribute is a live repr(C) value of the size passed; the kernel only reads it.
-    let rs =
-        unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, &raw const attr, std::mem::size_of::<Attr>(), 0u32) };
-    let rs = i32::try_from(rs).ok().filter(|r| *r >= 0).ok_or_else(|| std::io::Error::last_os_error().to_string())?;
-    // SAFETY: a new file descriptor the kernel just returned, owned by nothing else.
-    let ruleset = unsafe { OwnedFd::from_raw_fd(rs) };
-    let (mut added, mut missing) = (0, 0);
-    for r in &list {
-        let Ok(f) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_CLOEXEC).open(&r.path)
-        else {
-            missing += 1;
-            continue;
-        };
-        let mut access = r.access;
-        if f.metadata().is_ok_and(|m| !m.is_dir()) {
-            access &= FILE_RIGHTS;
-        }
-        if access == 0 {
-            continue;
-        }
-        let add = |access: u64| {
-            let b = Beneath { access, fd: f.as_raw_fd() };
-            // SAFETY: the rule is a live packed value as the kernel's landlock_path_beneath_attr; read only.
-            unsafe { libc::syscall(libc::SYS_landlock_add_rule, rs, 1i32, &raw const b, 0u32) }
-        };
-        let mut done = add(access);
-        if done != 0 && access & FS_RESOLVE_UNIX != 0 {
-            access &= !FS_RESOLVE_UNIX;
-            notes.push(format!(
-                "sandbox: the socket right for {} was refused: that socket is not reachable",
-                r.path.display()
-            ));
-            done = if access == 0 { 0 } else { add(access) };
-            if access == 0 {
-                continue;
-            }
-        }
-        if done != 0 {
-            return Err(format!(
-                "Landlock refused the rule for {} ({})",
-                r.path.display(),
-                std::io::Error::last_os_error()
-            ));
-        }
-        added += 1;
-    }
+    let (ruleset, added, missing) = ruleset(&list, &plan, &mut notes)?;
+    let rs = ruleset.as_raw_fd();
     notes.push(format!(
         "sandbox: the game confined by the builder: Landlock ABI {abi}, {added} rules ({missing} paths not there)"
     ));
@@ -1823,6 +1799,189 @@ fn prepare(
         });
     }
     Ok(Confinement { _ruleset: ruleset, on, abi, private: private_said, notes, vars, changed, files_game })
+}
+
+/// A Landlock ruleset for `plan` with `list`'s rules added: it, how many were added and how many paths were not there.
+#[allow(unsafe_code)]
+fn ruleset(
+    list: &[Rule],
+    plan: &AbiPlan,
+    notes: &mut Vec<String>,
+) -> Result<(std::os::fd::OwnedFd, usize, usize), String> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::fs::OpenOptionsExt;
+    #[repr(C)]
+    struct Attr {
+        fs: u64,
+        net: u64,
+        scoped: u64,
+    }
+    #[repr(C, packed)]
+    struct Beneath {
+        access: u64,
+        fd: i32,
+    }
+    let attr = Attr { fs: plan.fs, net: plan.net, scoped: plan.scoped };
+    // SAFETY: the attribute is a live repr(C) value of the size passed; the kernel only reads it.
+    let rs =
+        unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, &raw const attr, std::mem::size_of::<Attr>(), 0u32) };
+    let rs = i32::try_from(rs).ok().filter(|r| *r >= 0).ok_or_else(|| std::io::Error::last_os_error().to_string())?;
+    // SAFETY: a new file descriptor the kernel just returned, owned by nothing else.
+    let ruleset = unsafe { OwnedFd::from_raw_fd(rs) };
+    let (mut added, mut missing) = (0, 0);
+    for r in list {
+        let Ok(f) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_CLOEXEC).open(&r.path)
+        else {
+            missing += 1;
+            continue;
+        };
+        let mut access = r.access;
+        if f.metadata().is_ok_and(|m| !m.is_dir()) {
+            access &= FILE_RIGHTS;
+        }
+        if access == 0 {
+            continue;
+        }
+        let add = |access: u64| {
+            let b = Beneath { access, fd: f.as_raw_fd() };
+            // SAFETY: the rule is a live packed value as the kernel's landlock_path_beneath_attr; read only.
+            unsafe { libc::syscall(libc::SYS_landlock_add_rule, rs, 1i32, &raw const b, 0u32) }
+        };
+        let mut done = add(access);
+        if done != 0 && access & FS_RESOLVE_UNIX != 0 {
+            access &= !FS_RESOLVE_UNIX;
+            notes.push(format!(
+                "sandbox: the socket right for {} was refused: that socket is not reachable",
+                r.path.display()
+            ));
+            done = if access == 0 { 0 } else { add(access) };
+            if access == 0 {
+                continue;
+            }
+        }
+        if done != 0 {
+            return Err(format!(
+                "Landlock refused the rule for {} ({})",
+                r.path.display(),
+                std::io::Error::last_os_error()
+            ));
+        }
+        added += 1;
+    }
+    Ok((ruleset, added, missing))
+}
+
+/// The renderer process's confinement (crate::render_proc): its Landlock ruleset, held until it has restricted
+/// itself. No player folder is served to it, no private folders are made (below ABI 9 its pathname sockets stay
+/// reachable: the session bus among them).
+pub struct RendererConfinement {
+    _ruleset: std::os::fd::OwnedFd,
+    /// The ABI applied.
+    pub abi: i32,
+    /// What was done, for the builder's log.
+    pub notes: Vec<String>,
+}
+
+/// The renderer's input: the game's, gathered as for the game started from `spec`'s folder, with the role's program
+/// files (`exe`, `longshot_render`) and the renderer's written folders.
+#[must_use]
+pub fn renderer_input(env: &Env, spec: &crate::render_proc::Spec, exe: &Path) -> (Input, Vec<String>) {
+    let program = spec.game_dir.join(crate::render_proc::LIB_NAME);
+    let (mut i, notes) = gather(env, &program, &[], &spec.game_dir, None);
+    for p in [exe.to_path_buf(), spec.lib.clone()] {
+        let p = p.canonicalize().unwrap_or(p);
+        if !i.program_files.contains(&p) {
+            i.program_files.push(p);
+        }
+    }
+    // (none of the game's: its user folder, saves, mods, the .nup are not the renderer's)
+    i.user_dirs.clear();
+    i.save_dir = None;
+    i.nup = None;
+    i.writable.clear();
+    i.writable_files.clear();
+    i.read_only.clear();
+    for sub in ["cache", "logs"] {
+        i.render_write.push(spec.game_dir.join(game_subdir(sub, i.organized)));
+    }
+    i.render_write.push(spec.log_dir.clone());
+    i.render_write.extend(spec.cache_dir.iter().cloned());
+    i.render_write.extend(i.shader_store.iter().cloned());
+    i.dev_nodes.push(PathBuf::from("/dev/udmabuf"));
+    (i, notes)
+}
+
+/// The renderer process started by `cmd` confined by the renderer's profile ([`Profile::Renderer`]); `None`: not
+/// confined (no Landlock, or a failure), the reason in the log (it adds its seccomp filter all the same).
+#[must_use]
+pub fn confine_renderer(
+    cmd: &mut std::process::Command,
+    spec: &crate::render_proc::Spec,
+    exe: &Path,
+) -> Option<RendererConfinement> {
+    let env = env_of(cmd);
+    let abi = landlock_abi().min(ABI_KNOWN);
+    if abi < 1 {
+        tracing::warn!("sandbox: no Landlock in this kernel: the renderer's files are not confined");
+        return None;
+    }
+    match prepare_renderer(cmd, &env, spec, exe, abi) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            tracing::warn!("sandbox: the builder could not confine the renderer ({e}): its files stay open");
+            None
+        }
+    }
+}
+
+#[allow(unsafe_code)]
+fn prepare_renderer(
+    cmd: &mut std::process::Command,
+    env: &Env,
+    spec: &crate::render_proc::Spec,
+    exe: &Path,
+    abi: i32,
+) -> Result<RendererConfinement, String> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let (mut input, mut notes) = renderer_input(env, spec, exe);
+    let tmp = private_tmp();
+    input.tmp.clone_from(&tmp);
+    let plan = AbiPlan::new(abi, false);
+    let (list, dropped) = rules_for(&input, plan.fs, Profile::Renderer);
+    if dropped > 0 {
+        return Err(format!("{dropped} rules had too long a path"));
+    }
+    let (ruleset, added, missing) = ruleset(&list, &plan, &mut notes)?;
+    let rs = ruleset.as_raw_fd();
+    notes.push(format!(
+        "sandbox: the renderer confined by the builder: Landlock ABI {abi}, {added} rules ({missing} paths not there)"
+    ));
+    if plan.scoped & SCOPE_ABSTRACT_UNIX != 0
+        && let Some(d) = var(env, "DISPLAY").and_then(|d| x11_path_display(d.as_bytes()))
+    {
+        let d = OsString::from_vec(d);
+        if Path::new(&d).exists() {
+            cmd.env("DISPLAY", d);
+        }
+    }
+    if let Some(t) = &tmp {
+        cmd.env("TMPDIR", t);
+    }
+    // SAFETY: the closure runs in the child between fork and exec and makes only async-signal-safe system calls
+    // (prctl, landlock_restrict_self) on a copied integer.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::syscall(libc::SYS_landlock_restrict_self, rs, 0u32) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(RendererConfinement { _ruleset: ruleset, abi, notes })
 }
 
 /// The builder's roots for `input` opened ([`served_roots`], [`crate::files_linux::Service`]) and served on a
@@ -2119,6 +2278,71 @@ mod tests {
             openxr_sockets: if headset { vec![p("/run/user/1000/wivrn/comp_ipc")] } else { vec![] },
             ..Input::default()
         }
+    }
+
+    #[test]
+    fn the_renderer_s_rules_have_no_sound_and_write_its_own_folders() {
+        let mut i = input(true, true, false, false);
+        i.render_write =
+            vec![PathBuf::from("/home/p/Games/Longshot/cache"), PathBuf::from("/home/p/.cache/longshot/shaders")];
+        let (game, _) = rules_for(&i, u64::MAX, Profile::Game);
+        // (as renderer_input leaves it: nothing of the player's)
+        let mut ri = i.clone();
+        (ri.user_dirs, ri.writable_files, ri.writable, ri.read_only, ri.nup) = (vec![], vec![], vec![], vec![], None);
+        let (render, dropped) = rules_for(&ri, u64::MAX, Profile::Renderer);
+        assert_eq!(dropped, 0);
+        let has = |l: &[Rule], p: &str| l.iter().find(|r| r.path == Path::new(p)).map(|r| r.access);
+        assert!(has(&game, "/dev/snd").is_some() && has(&render, "/dev/snd").is_none());
+        for sound in [
+            "/home/p/.config/pulse",
+            "/home/p/.config/pipewire",
+            "/home/p/.asoundrc",
+            "/run/user/1000/pipewire-0",
+            "/run/user/1000/pulse",
+            "/run/pressure-vessel/pulse/native",
+        ] {
+            assert!(has(&render, sound).is_none(), "{sound}");
+        }
+        assert!(has(&game, "/home/p/.config/pulse").is_some(), "the game's sound stays");
+        assert_eq!(has(&render, "/dev/udmabuf"), Some(DEV & FILE_RIGHTS));
+        assert!(has(&game, "/dev/udmabuf").is_none());
+        for w in ["/home/p/Games/Longshot/cache", "/home/p/.cache/longshot/shaders"] {
+            assert_eq!(has(&render, w), Some(RW), "{w}");
+            assert!(has(&game, w).is_none(), "{w}: no rule of the game's");
+        }
+        // (the display, the GPU and the drivers' caches stay)
+        for kept in ["/dev/dri", "/dev/nvidia0", "/run/user/1000/wayland-0", "/home/p/.cache/nvidia", "/tmp/.X11-unix"]
+        {
+            assert!(has(&render, kept).is_some(), "{kept}");
+        }
+        // (no player folder: no rule in one but DLSS's runtime, and the renderer is served none)
+        assert!(
+            !render.iter().any(|r| r.path.starts_with("/home/p/.local/share/longshot") && !r.path.ends_with("ngx"))
+        );
+    }
+
+    #[test]
+    fn the_renderer_s_input_holds_nothing_of_the_player_s() {
+        let dir = std::env::temp_dir().join(format!("rp-input-{}", std::process::id()));
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        let spec = crate::render_proc::Spec {
+            lib: game.join(crate::render_proc::LIB_NAME),
+            game_dir: game.clone(),
+            cache_dir: Some(dir.join("shader-cache")),
+            log_dir: game.join("logs"),
+            env: Vec::new(),
+            confine: true,
+        };
+        let env: Env =
+            [("HOME", dir.join("home"))].into_iter().map(|(k, v)| (OsString::from(k), v.into_os_string())).collect();
+        let (i, _) = renderer_input(&env, &spec, Path::new("/usr/bin/true"));
+        assert!(i.user_dirs.is_empty() && i.save_dir.is_none() && i.nup.is_none());
+        assert!(i.writable.is_empty() && i.writable_files.is_empty() && i.read_only.is_empty());
+        assert!(i.program_files.contains(&PathBuf::from("/usr/bin/true")));
+        assert!(i.render_write.contains(&game.join("cache")) && i.render_write.contains(&dir.join("shader-cache")));
+        assert!(i.dev_nodes.contains(&PathBuf::from("/dev/udmabuf")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     const W: u64 = FS_WRITE_FILE;

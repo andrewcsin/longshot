@@ -6491,6 +6491,7 @@ dependencies = [
  "build-core",
  "build-driver",
  "game-files",
+ "libc",
  "serde_json",
 ]
 

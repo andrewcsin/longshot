@@ -197,11 +197,15 @@ mod imp {
                 let game = GAME.load(Ordering::SeqCst);
                 if game > 0 && !info.is_null() && (*info).si_code <= 0 {
                     libc::kill(game, sig);
+                    crate::render_proc::Split::forward(sig);
                 }
             }
         }
         // (the game dies with the builder: PR_SET_PDEATHSIG, child.rs's tie; the builder is the game)
         tie(cmd);
+        // (LONGSHOT_RENDER_PROCESS: the renderer's process started first and its import self-tested; refused, the
+        // game runs in-process as always, crate::render_proc)
+        let mut split = split_for(cmd);
         // (the game confined by the builder: crate::sandbox_linux, the private folders below Landlock ABI 9; a start
         // that fails with it is tried once more without, its files then open and the game's seccomp alone)
         // (its settings file the channel's choice, made ready once: crate::settings_folder)
@@ -251,6 +255,9 @@ mod imp {
             p.started();
         }
         GAME.store(child.id() as i32, Ordering::SeqCst);
+        if let Some(s) = &mut split {
+            s.game_started(child.id());
+        }
         started(child.id());
         let sigs = [libc::SIGTERM, libc::SIGINT];
         // SAFETY: zeroed sigaction structures are valid empty ones; each is filled before use and outlives its call.
@@ -271,9 +278,39 @@ mod imp {
             unsafe { libc::sigaction(sig, &old[k], std::ptr::null_mut()) };
         }
         GAME.store(0, Ordering::SeqCst);
+        // (the game ended: the renderer ends with it, crate::render_proc's rules)
+        if let Some(end) = split.take().and_then(crate::render_proc::Split::game_ended) {
+            crate::render_proc::set_end(end);
+        }
         drop(sandbox); // (the sandbox ended, its filter's folder removed)
         drop(pads); // (no reconnect of the pads after the run)
         status
+    }
+
+    /// The renderer's process for the game `cmd` starts, when `LONGSHOT_RENDER_PROCESS` asks for it (the game's
+    /// environment, else the builder's) and it answers ready: `cmd` given its handles. Else None, and why in the log.
+    #[cfg(target_os = "linux")]
+    fn split_for(cmd: &mut std::process::Command) -> Option<crate::render_proc::Split> {
+        use crate::render_proc::{SWITCH, Spec, Split, asked, set_fallback};
+        let set = cmd.get_envs().find(|(k, _)| *k == SWITCH).map(|(_, v)| v.map(std::ffi::OsStr::to_owned));
+        let v = match set {
+            Some(v) => v,
+            None => std::env::var_os(SWITCH),
+        };
+        if !asked(v.as_deref()) || crate::sandbox_linux::prepare_run(&cmd.get_args().collect::<Vec<_>>()) {
+            return None;
+        }
+        match Split::start(&Spec::of(cmd)) {
+            Ok(s) => {
+                s.pass(cmd);
+                Some(s)
+            }
+            Err(why) => {
+                tracing::warn!("render: the renderer process is off for this run ({why}): the game renders in-process");
+                set_fallback(why);
+                None
+            }
+        }
     }
 
     /// The game waited for until it ends, its stops seen: a crash's (its crash block filled, host/hos_crash_record.c)

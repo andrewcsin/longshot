@@ -1361,6 +1361,11 @@ fn game_channel(cmd: &mut std::process::Command) -> Result<play::GameChannel, St
 }
 
 fn main() -> ExitCode {
+    // (the renderer's process, LONGSHOT_RENDER_PROCESS: dispatched before anything else, so its fixed addresses are
+    // free and the carried pack is never mapped into it; build_core::render_proc, gpu/proc/rp_role.h)
+    if std::env::args_os().nth(1).is_some_and(|a| a == build_core::render_proc::ROLE_ARG) {
+        return ExitCode::from(u8::try_from(build_core::render_proc::role_main()).unwrap_or(1));
+    }
     build_core::report::console::init("longshot", "longshot_builder");
     // (Windows: the version folder's Longshot.exe is a windowed program, release::swap::windowed: what it starts opens
     // no window; started from a terminal, it says what it does there)

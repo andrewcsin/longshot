@@ -593,6 +593,25 @@ CI). The lifted game is linked apart, as `game.so` beside the executable:
   (`RTLD_NOW`).
 - **Not yet**: Windows (the executable's import library for `game.dll`), and play from the store.
 
+## The renderer's process
+
+`LONGSHOT_RENDER_PROCESS=1` (off by default while it is built; Linux only so far) splits the renderer from the game
+(`build_core::render_proc`, `gpu/proc/rp_role.h`). The builder makes the guest window's memfd (512 GB, sealed), the
+render arena's (the game maps it read-write, the renderer read-only) and the control arena's (`gpu/proc/rp_shared.h`,
+its header written), a control channel and a second crash block, then starts `<builder> renderer-role`. That role is
+dispatched first thing in `main`, maps the memory at its fixed addresses and calls `longshot_render.so`'s
+`longshot_render_main` (`gpu/proc/rp_main.c`), which says `hello`, takes `start` (game, cache and log folders, version,
+clock base, language), tries the import of a 64 KB guest page into Vulkan (host pointer, then udmabuf; a GPU copy
+compared) and answers `ready` or `refuse`. Only on `ready` is the game started with the split's handles
+(`LONGSHOT_RP_GUEST`, `_ARENA`, `_CONTROL`: `host/hos_main.c` and `host/render_arena.c` map them); a refusal, 10 s of
+silence or the role's end starts it in-process with the reason logged (`render:` lines).
+
+The two children are supervised together: the game's end sends the renderer `gone` and kills it after 2 s; the
+renderer's end (its `fatal` notice, a crash, an exit) marks it gone in the control arena and ends the game after 5 s
+(SIGTERM, then SIGKILL), and its crash record is written from its own block; SIGTERM and SIGINT reach both. The renderer's
+stderr is the builder's, so its lines go into `longshot_log.txt`. Tests: `cargo test -p synthetic-game --test
+render_process` (the stand-ins, every death; `-- --ignored` runs the import self-test on this PC's GPU).
+
 ## The guest profile
 
 How often each function, block and conditional branch ran in play, for the lifter to place and optimise the code by.

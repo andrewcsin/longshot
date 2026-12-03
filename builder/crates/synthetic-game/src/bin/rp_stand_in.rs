@@ -1,0 +1,64 @@
+//! The renderer process's stand-ins (tests/render_process.rs), no game in either:
+//!
+//! - `rp-stand-in renderer-role`: the role, dispatched as the builder's `main` dispatches it
+//!   (build_core::render_proc::role_main), loading the tests' `longshot_render.so`;
+//! - `rp-stand-in game <what>`: the game. It writes what it was given to `RP_STANDIN_OUT` (`split=1` with the split's
+//!   handles, each mapped and written), then `exit`s, `wait`s (up to 30 s, for the builder to end it) or `crash`es.
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == build_core::render_proc::ROLE_ARG) {
+        std::process::exit(build_core::render_proc::role_main());
+    }
+    #[cfg(target_os = "linux")]
+    game(args.get(1).map_or("exit", String::as_str));
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn game(what: &str) {
+    use build_core::render_proc::{ENV_ARENA, ENV_CONTROL, ENV_GUEST};
+    let fd = |n: &str| std::env::var(n).ok().and_then(|v| v.parse::<i32>().ok());
+    // (each handle mapped shared and written: the game's are read-write)
+    let mapped = |f: Option<i32>| {
+        f.is_some_and(|f| {
+            // SAFETY: a new shared mapping of the descriptor given, unmapped at once.
+            unsafe {
+                let p = libc::mmap(
+                    std::ptr::null_mut(),
+                    1 << 16,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED,
+                    f,
+                    0,
+                );
+                if p == libc::MAP_FAILED {
+                    return false;
+                }
+                *p.cast::<u8>() = 1;
+                libc::munmap(p, 1 << 16);
+                true
+            }
+        })
+    };
+    let (g, a, c) = (fd(ENV_GUEST), fd(ENV_CONTROL), fd(ENV_ARENA));
+    let report = format!(
+        "split={}\nguest={}\ncontrol={}\narena={}\n",
+        u8::from(g.is_some() && a.is_some() && c.is_some()),
+        u8::from(mapped(g)),
+        u8::from(mapped(a)),
+        u8::from(mapped(c)),
+    );
+    if let Some(out) = std::env::var_os("RP_STANDIN_OUT") {
+        let _ = std::fs::write(out, report);
+    }
+    match what {
+        "wait" => std::thread::sleep(std::time::Duration::from_secs(30)),
+        // SAFETY: the stand-in ends itself as a crash would.
+        "crash" => unsafe {
+            libc::signal(libc::SIGSEGV, libc::SIG_DFL);
+            libc::raise(libc::SIGSEGV);
+        },
+        _ => {}
+    }
+}

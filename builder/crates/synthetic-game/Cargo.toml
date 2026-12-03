@@ -7,12 +7,23 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+# (the renderer process's stand-ins, src/bin/rp_stand_in.rs: the role as the builder dispatches it, and a game)
+[dependencies]
+build-core.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 build-compile.workspace = true
-build-core.workspace = true
 build-driver.workspace = true
 game-files = { workspace = true, features = ["testkit"] }
 serde_json.workspace = true
+
+[[bin]]
+name = "rp-stand-in"
+path = "src/bin/rp_stand_in.rs"
+test = false
 
 [lints]
 workspace = true

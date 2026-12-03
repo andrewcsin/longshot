@@ -1,7 +1,7 @@
 /* The game's window (Windows): the renderer's surface (the Vulkan back end, gpu/vk). The native NVN layer (nvn_native.c)
    presents the game's window textures into it (rx_nvn_present). The title bar carries live numbers.
-   TOTKPort's hos/display.c, without its emulated-GPU fallback (the window buffer read from guest memory): MKW has
-   no emulated GPU, so the renderer is the only way to a picture.
+   TOTKPort's hos/display.c, without its emulated-GPU fallback (the window buffer read from guest memory): the upstream
+   game has no emulated GPU, so the renderer is the only way to a picture.
    HOS_HEADLESS=1: no window (scripted runs; the renderer draws offscreen). Closing the window ends the run.
    HOS_WINDOW_NOACTIVATE=1: the window opens behind the one in front (test runs do not take the keyboard).
    HOS_WINDOW_SIZE=<w>x<h>: the client area (default 1280x720 at 96 dpi). F11 or Alt+Enter: fullscreen.
@@ -34,7 +34,7 @@ void rx_close_asked(void);   /* host/rx_backend.c */
 
 void hos_restart_ask(void);        /* (host/hos_close.c) */
 void hos_window_closed_exit(void);
-int hos_text_focus(void);          /* (host/rx_backend.c: the Insert menu's text fields, MkwVkHost.take_text) */
+int hos_text_focus(void);          /* (host/rx_backend.c: the Insert menu's text fields, LsVkHost.take_text) */
 void hos_text_put(uint32_t c);
 #ifndef WM_DPICHANGED
 #define WM_DPICHANGED 0x02E0
@@ -69,7 +69,7 @@ void hos_mouse_give_back(int32_t dx, int32_t dy) {
     InterlockedExchangeAdd(&mouse_dy, dy);
 }
 
-/* the free mouse, for the Insert menu (gpu/vk/vk_api.h MkwVkPointer): set on the window's thread, read on the renderer's */
+/* the free mouse, for the Insert menu (gpu/vk/vk_api.h LsVkPointer): set on the window's thread, read on the renderer's */
 static HosPointer pointer = HOS_POINTER_INIT;
 static int menu_open, captured_before_menu;
 static int pointer_tracking;
@@ -130,7 +130,7 @@ static int gm_move_counts(int shown, LONG x, LONG y, LONG ax, LONG ay, LONG slac
     return shown ? dx || dy : dx > slack || dy > slack;
 }
 
-int hos_mouse_pointer(MkwVkPointer *out) { return hos_pointer_take(&pointer, out); }
+int hos_mouse_pointer(LsVkPointer *out) { return hos_pointer_take(&pointer, out); }
 
 /* Publish client coordinates on the DPI-aware window thread, including the exact button event point. */
 static void pointer_publish_at(HWND w, POINT at, uint32_t pressed, int wheel) {
@@ -139,7 +139,7 @@ static void pointer_publish_at(HWND w, POINT at, uint32_t pressed, int wheel) {
     POINT screen = at;
     const int valid = GetClientRect(w, &rc) && ClientToScreen(w, &screen);
     const int over = valid && WindowFromPoint(screen) == w;
-    MkwVkPointer sample = {0};
+    LsVkPointer sample = {0};
     sample.x = at.x, sample.y = at.y, sample.width = rc.right, sample.height = rc.bottom;
     sample.held = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? HOS_MOUSE_LEFT : 0) |
                   ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) ? HOS_MOUSE_RIGHT : 0) |
@@ -168,7 +168,7 @@ static void pointer_update(HWND w, uint32_t pressed, int wheel) {
 static HANDLE renderer_up;
 static int fullscreen;
 static WINDOWPLACEMENT windowed_place;
-static MkwVkMonitor window_monitors[HOS_MONITOR_MAX];
+static LsVkMonitor window_monitors[HOS_MONITOR_MAX];
 static HMONITOR window_monitor_handles[HOS_MONITOR_MAX];
 static int window_monitor_count;
 static void
@@ -212,7 +212,7 @@ static BOOL CALLBACK collect_monitor(HMONITOR mon,HDC dc,LPRECT rect,LPARAM data
     if (!GetMonitorInfoW(mon,(MONITORINFO *)&mi)) return TRUE;
     /* EDD_GET_DEVICE_INTERFACE_NAME returns a monitor interface path, not DISPLAY1's current ordinal. */
     if (!EnumDisplayDevicesW(mi.szDevice,0,&device,1) || !device.DeviceID[0]) return TRUE;
-    MkwVkMonitor item={0};
+    LsVkMonitor item={0};
     if (!WideCharToMultiByte(CP_UTF8,0,device.DeviceID,-1,item.id,sizeof item.id,NULL,NULL)) return TRUE;
     if (!monitor_friendly_name(device.DeviceID,item.name,sizeof item.name) &&
         !WideCharToMultiByte(CP_UTF8,0,device.DeviceString,-1,item.name,sizeof item.name,NULL,NULL)) return TRUE;
@@ -405,8 +405,8 @@ static void gm_cursor_off(HWND w) {
     if (GetCursorPos(&p) && ScreenToClient(w, &p) && GetClientRect(w, &rc) && PtInRect(&rc, p)) SetCursor(NULL);
 }
 
-/* (longshot, MkwVkHost.cursor, version 88) the cursor's shape UI asks for over what is under the pointer (gpu/vk/ui_draw.h's
-   MKW_UI_CURSOR_*: the arrow, a hand over what a click works, an I-beam over a text field...): kept here, set by
+/* (longshot, LsVkHost.cursor, version 88) the cursor's shape UI asks for over what is under the pointer (gpu/vk/ui_draw.h's
+   LS_UI_CURSOR_*: the arrow, a hand over what a click works, an I-beam over a text field...): kept here, set by
    WM_SETCURSOR over the client area while the cursor shows; a change is set at once by WM_APP + 16. The system's cursors,
    each loaded once. The presenting thread asks, only when the shape changed; the window's thread sets it */
 static volatile LONG cursor_shape;
@@ -415,7 +415,7 @@ void hos_display_cursor(uint32_t shape) {
 }
 static HCURSOR cursor_of(LONG shape) {
     static const LPCTSTR ids[] = {IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEWE, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEALL,
-                                  IDC_CROSS};   /* (in MKW_UI_CURSOR_*'s order) */
+                                  IDC_CROSS};   /* (in LS_UI_CURSOR_*'s order) */
     static HCURSOR loaded[sizeof ids / sizeof ids[0]];
     if (shape < 0 || shape >= (LONG)(sizeof ids / sizeof ids[0])) shape = 0;
     if (!loaded[shape]) loaded[shape] = LoadCursor(NULL, ids[shape]);
@@ -495,7 +495,7 @@ int hos_mouse_left_held(void) { return (GetAsyncKeyState(VK_LBUTTON) & 0x8000) !
    2 while the cursor is hidden: the wheel only (no presses; the position is not one to point with) */
 int hos_mouse_game_pointer(int *x, int *y, int *w, int *h, uint32_t *pressed, int *wheel) {
     *pressed = 0, *wheel = 0;
-    MkwVkPointer sample = {0};
+    LsVkPointer sample = {0};
     const int active = hos_pointer_take(&game_pointer, &sample);
     *x = sample.x, *y = sample.y, *w = sample.width, *h = sample.height;
     if (!active) return 0;
@@ -851,16 +851,16 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         refresh_monitors();
         set_fullscreen(w, (int)wp);
         return 0;
-    case WM_APP + 12:   /* (longshot: the Insert menu's Paste, MkwVkHost.take_text) */
+    case WM_APP + 12:   /* (longshot: the Insert menu's Paste, LsVkHost.take_text) */
         paste_clipboard(w);
         return 0;
-    case WM_APP + 14:   /* (longshot: UI's field's caret moved, MkwVkHost.text_area) */
+    case WM_APP + 14:   /* (longshot: UI's field's caret moved, LsVkHost.text_area) */
         ime_place(w);
         return 0;
-    case WM_APP + 15:   /* (longshot: UI's copy, MkwVkHost.clipboard_put) */
+    case WM_APP + 15:   /* (longshot: UI's copy, LsVkHost.clipboard_put) */
         clipboard_write(w);
         return 0;
-    case WM_APP + 16:   /* (longshot: UI's cursor's shape changed, MkwVkHost.cursor) */
+    case WM_APP + 16:   /* (longshot: UI's cursor's shape changed, LsVkHost.cursor) */
         cursor_shape_now(w);
         return 0;
     case WM_IME_SETCONTEXT:   /* (longshot: a field shows the composition itself, so the input method's own window is not drawn) */

@@ -60,7 +60,7 @@ PREFIX = r'''
 
 @@NVN@@
 
-namespace mkwvk {
+namespace lsvk {
 enum { NOP_CLEAR_BUF = 1 };
 @@BUFFERREF@@;
 
@@ -463,8 +463,8 @@ int run() {
     else std::puts("PASS: the replay's own writes keep command order, unaligned and across game pools; only bytes outside every pool go on the CPU");
     return failed ? 1 : 0;
 }
-} // namespace mkwvk
-int main() { return mkwvk::run(); }
+} // namespace lsvk
+int main() { return lsvk::run(); }
 '''
 
 

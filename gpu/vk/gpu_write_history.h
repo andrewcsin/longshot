@@ -8,7 +8,7 @@
 #include <map>
 #include <tuple>
 
-namespace mkwvk {
+namespace lsvk {
 class GpuWriteHistory {
     struct Span {
         uint64_t end, value;
@@ -187,4 +187,4 @@ public:
         return newest;
     }
 };
-}  // namespace mkwvk
+}  // namespace lsvk

@@ -49,7 +49,7 @@ def fixture():
 #include <thread>
 #include <vector>
 
-namespace pr = mkwvk::perf_report;
+namespace pr = lsvk::perf_report;
 namespace fsys = std::filesystem;
 
 /* stand-ins for what perf_report.cpp gives these functions */
@@ -63,14 +63,14 @@ static int post_status = 429, posts = 0;
 static void logf(const char*, ...) {}
 static bool organized_game() { return false; }
 
-/* the host's table as far as send_summary reads it (vk_api.h MkwVkHost, version 51's builder_perf_send): the builder
+/* the host's table as far as send_summary reads it (vk_api.h LsVkHost, version 51's builder_perf_send): the builder
    posts every summary; the game starts no curl of its own */
 struct StubHost { std::uint32_t version; int (*builder_perf_send)(const char* path); };
 static int stub_send(const char*) { posts++; return post_status; }
 static const StubHost served{80, stub_send};
-namespace mkwvk { static const StubHost* host = &served; }
+namespace lsvk { static const StubHost* host = &served; }
 
-''' + "namespace mkwvk {\n" + cut + "\n}\nusing mkwvk::send_summary;\nusing mkwvk::send_pending;\nusing mkwvk::write_summary;\n" + r'''
+''' + "namespace lsvk {\n" + cut + "\n}\nusing lsvk::send_summary;\nusing lsvk::send_pending;\nusing lsvk::write_summary;\n" + r'''
 
 static void queue(const char* name) {
     fsys::create_directory(folder / "perf_pending");
@@ -91,14 +91,14 @@ int main(int argc, char** argv) {
     folder = argv[1];
     for (const char* n : {"100.json", "200.json", "300.json"}) queue(n);
     /* no builder serves the game: nothing is posted (no curl of its own), every summary waits */
-    mkwvk::host = nullptr;
+    lsvk::host = nullptr;
     post_status = 200, posts = 0;
     send_pending();
     if (posts != 0 || left() != 3) {
         std::fprintf(stderr, "FAIL: no builder: %d POSTs, %d summaries left (want 0, 3)\n", posts, left());
         return 1;
     }
-    mkwvk::host = &served;
+    lsvk::host = &served;
 
     post_status = 429, posts = 0;
     send_pending();

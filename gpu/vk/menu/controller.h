@@ -4,6 +4,6 @@
 
 #include <atomic>
 
-namespace mkwvk {
+namespace lsvk {
 extern std::atomic<int> vibration_status_cache;   // (the host's report: its kind times 16, plus what it says)
-} // namespace mkwvk
+} // namespace lsvk

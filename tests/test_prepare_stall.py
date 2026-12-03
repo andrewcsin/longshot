@@ -218,11 +218,11 @@ WATCH_HEAD = r'''
 #else
 static void Sleep(unsigned ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 #endif
-struct MkwVkHost { void (*log)(const char*); void (*log_flush)(void); };
+struct LsVkHost { void (*log)(const char*); void (*log_flush)(void); };
 static void host_log(const char* s) { std::printf("[log] %s\n", s); std::fflush(stdout); }
 static void host_flush() { std::fflush(stdout); }
-static const MkwVkHost host_v{host_log, host_flush};
-const MkwVkHost* host = &host_v;
+static const LsVkHost host_v{host_log, host_flush};
+const LsVkHost* host = &host_v;
 static int faults;
 static bool left, compiling, long_compiles, ends_when_asked;
 int driver_faults() { return faults; }

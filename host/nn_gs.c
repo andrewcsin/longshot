@@ -21,8 +21,9 @@ HLE(_ZN2nv21GetGraphicsMemoryInfoEPNS_10MemoryInfoE) { memset(GP(ARG(0)), 0, 0x4
 
 /* Native syncs (GPU fences between the graphics server, the video decoders and the game): the native NVN layer and
    nn_video.c complete their work in order, so every one is reached, except the one nn_video.c gives a buffer an idle
-   video decoder will never fill (hos_video_sync_reached). MKW's movie library asserts TryWaitNativeSync on each
-   decoded frame before it takes it. WaitNativeSync does not block even on that one: nothing would ever reach it. */
+   video decoder will never fill (hos_video_sync_reached). The upstream game's movie library asserts TryWaitNativeSync
+   on each decoded frame before it takes it. WaitNativeSync does not block even on that one: nothing would ever reach
+   it. */
 int hos_video_sync_reached(uint64_t handle);
 HLE(_ZN2nn2gs14WaitNativeSyncERKNS0_16NativeSyncHandleE) { RET(0); }
 HLE(_ZN2nn2gs17TryWaitNativeSyncERKNS0_16NativeSyncHandleE) { RET(hos_video_sync_reached(G64(ARG(0)))); }

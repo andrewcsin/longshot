@@ -1,6 +1,6 @@
-"""The mods' program hooks (gfx.programs; MkwVkHost version 72, the CURVE and HISTORY hooks 73): the renderer's matching and patch
+"""The mods' program hooks (gfx.programs; LsVkHost version 72, the CURVE and HISTORY hooks 73): the renderer's matching and patch
 logic (gpu/vk/program_hooks.h) run game-free by tests/program_hooks_test.cpp, and the ABI wired in order: game/game.h's
-list, the MkwVkHost members last (after version 66's), host/rx_backend.c's table filling them, and the draw path asking
+list, the LsVkHost members last (after version 66's), host/rx_backend.c's table filling them, and the draw path asking
 the table. And the renderer game-free: no program key in the hooks' code, and nothing of a game's tone map in gpu/vk (the
 fit's constants and PsychoV35 are the hdr system mod's, game/mods/hdr).
 
@@ -70,7 +70,7 @@ class ProgramHooks(unittest.TestCase):
         self.assertIn("history_blend(cmd, tex, level, layer, hk)", draw)
         self.assertIn("cb.dyn_fast.hooks_gen == hooks_gen", draw, "the fast path follows the hooks' generation")
         self.assertIn("program_hooks_poll();", read(VK / "vk_replay.cpp"))
-        self.assertIn("case GAME_PASS_AFTER_DRAW: return MKWVK_FX_AFTER_DRAW;", read(VK / "fx_list.h"))
+        self.assertIn("case GAME_PASS_AFTER_DRAW: return LSVK_FX_AFTER_DRAW;", read(VK / "fx_list.h"))
 
     def test_renderer_knows_no_program(self):
         # (game-free: no program key written into the hooks' own code)

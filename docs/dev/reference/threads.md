@@ -19,9 +19,9 @@ in [switches.md](switches.md).
 | Thread | Named | Its job |
 |---|---|---|
 | The game's threads | the game's own (main thread, Presentation Thread, job threads) | Record NVN command streams into guest memory. At each submit the host takes the capture of the pages written since the last one and hands the render thread a job (`submit_q`); a present is a job too, handed over after the main thread's CPU signal for its frame |
-| Render thread | `mkw_vk replay` (`replay_thread_main`) | Runs the jobs in hand-over order: the memory work (mirror syncs, write-backs), the replay of each command buffer into recordings, every queue submit (with the recorder thread, each part's submit decided here and made there), the frame's copy into the window. Off (Threaded rendering Off, or Auto under 4 cores): the replay runs on the game's submitting thread instead |
-| Recorder thread | `mkw_vk recorder` (`vk_recorder.h` `Recorder::loop`) | Makes the driver's `vkCmd*` calls the replay thread packed into its ring, in order, then each part's two `vkEndCommandBuffer` and its `vkQueueSubmit2`, while the replay goes on into the next part ([the hand-off by part](#the-hand-off-by-part)). Threaded rendering On, Auto from 4 cores where its mode is safe, or Auto alone with serial replay at 4 or more cores when only buffer-pool mirrors are absent (`RX_VK_RECORDER`) |
-| Presenter | `mkw_vk presenter` (`presenter_loop`) | Waits for the copy's fence, then makes the present. On every PC |
+| Render thread | `ls_vk replay` (`replay_thread_main`) | Runs the jobs in hand-over order: the memory work (mirror syncs, write-backs), the replay of each command buffer into recordings, every queue submit (with the recorder thread, each part's submit decided here and made there), the frame's copy into the window. Off (Threaded rendering Off, or Auto under 4 cores): the replay runs on the game's submitting thread instead |
+| Recorder thread | `ls_vk recorder` (`vk_recorder.h` `Recorder::loop`) | Makes the driver's `vkCmd*` calls the replay thread packed into its ring, in order, then each part's two `vkEndCommandBuffer` and its `vkQueueSubmit2`, while the replay goes on into the next part ([the hand-off by part](#the-hand-off-by-part)). Threaded rendering On, Auto from 4 cores where its mode is safe, or Auto alone with serial replay at 4 or more cores when only buffer-pool mirrors are absent (`RX_VK_RECORDER`) |
+| Presenter | `ls_vk presenter` (`presenter_loop`) | Waits for the copy's fence, then makes the present. On every PC |
 
 Not covered here: frame interpolation's display thread (`gpu/vk/vk_framegen.cpp` `display_main`, which makes its own
 presents), the background workers that translate shaders and build pipelines (`vk_jobs.cpp`), the capture helpers and
@@ -208,8 +208,8 @@ Nothing above the renderer catches a C++ exception: the host is C, and a thread'
 got out ended the game with exception `0x20474343` (llvm-mingw's code for a C++ exception nothing caught) and "An
 unexpected error", with no word of what was thrown (#1280, #947). Now (`gpu/vk/cxx_escape.h`):
 
-- **Every function the renderer gives the host** (`MkwVkRenderer`, wrapped by `gpu/vk/renderer_guard.h` when
-  `mkwvk_init` returns the table) and `mkwvk_init` itself catch a `std::exception`.
+- **Every function the renderer gives the host** (`LsVkRenderer`, wrapped by `gpu/vk/renderer_guard.h` when
+  `lsvk_init` returns the table) and `lsvk_init` itself catch a `std::exception`.
 - **The render thread, the presenter and the order watch** (`sync_watch`) are started with `spawn_needed`: their bodies
   catch one, and a thread that cannot be started stops the game as out of memory.
 - **The texture decode's helper threads** (the gather of a big texture's pages, the check for holes, the unswizzle) go
@@ -259,5 +259,5 @@ starts with a full barrier), `RX_VK_READBACK_LATE=0` (every readback waits), `RX
 index buffer bound at the draw's own offset, a bind for nearly every draw). `RX_VK_CALL_COUNT=1` logs the replay's
 Vulkan calls by kind, a frame and a draw. `RX_VK_GPU_TIMELINE=1` writes each recording's submit and GPU start and end,
 the jobs, the game's fence waits and the presents to `longshot_gpu_timeline.csv`. In a Tracy capture
-([profiling.md](profiling.md#tracy)) the render thread is `mkw_vk replay` and the presenter is `mkw_vk presenter`. Runs
+([profiling.md](profiling.md#tracy)) the render thread is `ls_vk replay` and the presenter is `ls_vk presenter`. Runs
 and their write-up follow the measure skill (`.claude/skills/measure/SKILL.md`).

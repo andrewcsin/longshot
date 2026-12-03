@@ -99,10 +99,10 @@ def main():
     sys.path.insert(0, str(SCRIPTS))
     from profiling import symbols as profiling_symbols
     symbols = [
-        "mkwvk::(anonymous namespace)::build_descriptors(int)",
-        "mkwvk::(anonymous namespace)::texture_view_of(unsigned int)",
-        "mkwvk::Recorder::operator()(int)",
-        "mkwvk::Recorder::operator()(float)",
+        "lsvk::(anonymous namespace)::build_descriptors(int)",
+        "lsvk::(anonymous namespace)::texture_view_of(unsigned int)",
+        "lsvk::Recorder::operator()(int)",
+        "lsvk::Recorder::operator()(float)",
     ]
     output = "\n".join("%016x t %s" % (0x1000 + i * 16, name)
                        for i, name in enumerate(symbols))

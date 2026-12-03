@@ -47,7 +47,7 @@ def main():
 #include <vector>
 #include "gpu/vk/import_hold.h"
 #include "gpu/vk/import_reach.h"
-using mkwvk::ImportHolds;   // (pool_lookup's held log names its kGapMs)
+using lsvk::ImportHolds;   // (pool_lookup's held log names its kGapMs)
 // (import_chunk_mb as the game sets it from RX_VK_IMPORT_CHUNK_MB: the MB plus one; import_span_mb Auto)
 struct { int import_chunk_mb=0, import_span_mb=0; } fixture_settings;
 static const auto& settings_start() {

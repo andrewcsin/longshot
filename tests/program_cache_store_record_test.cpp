@@ -31,7 +31,7 @@
 #define SPIRV_PACK_NO_ZSTD   // (the store keeps its blobs as they are here: tests/spirv_pack_test.cpp has zstd's)
 #include "spirv_pack.h"
 
-namespace mkwvk {
+namespace lsvk {
 struct DiskRecord { int64_t at; size_t size; uint32_t kind; };
 std::string test_cache_dir;
 std::string test_log;
@@ -51,7 +51,7 @@ void logf(const char* fmt, ...) {
 }
 uint64_t program_cache_stamp() { return 0x5354414d50303031ull; }   // (the test's own: test_program_cache_store_record.py STAMP)
 #include "progcache_cut.inc"   // (the cut, in the test's folder: -I there)
-}   // namespace mkwvk
+}   // namespace lsvk
 
 int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "make-store") == 0) {
@@ -63,15 +63,15 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (argc == 3 && std::strcmp(argv[1], "start") == 0) {
-        mkwvk::test_cache_dir = argv[2];
-        if (mkwvk::test_cache_dir.back() != '/' && mkwvk::test_cache_dir.back() != '\\') mkwvk::test_cache_dir += '/';
-        mkwvk::disk_init();
-        std::printf("disk_on %d\nstore_on %d\nstore_id %08x\nstore_folder %s\nkeys %zu\n", mkwvk::disk_on ? 1 : 0,
-                    mkwvk::store_on ? 1 : 0, mkwvk::store_on ? mkwvk::store->id() : 0u,
-                    mkwvk::store_on ? mkwvk::store->folder().c_str() : "", mkwvk::disk_records.size());
-        std::printf("log-begin\n%slog-end\n", mkwvk::test_log.c_str());
+        lsvk::test_cache_dir = argv[2];
+        if (lsvk::test_cache_dir.back() != '/' && lsvk::test_cache_dir.back() != '\\') lsvk::test_cache_dir += '/';
+        lsvk::disk_init();
+        std::printf("disk_on %d\nstore_on %d\nstore_id %08x\nstore_folder %s\nkeys %zu\n", lsvk::disk_on ? 1 : 0,
+                    lsvk::store_on ? 1 : 0, lsvk::store_on ? lsvk::store->id() : 0u,
+                    lsvk::store_on ? lsvk::store->folder().c_str() : "", lsvk::disk_records.size());
+        std::printf("log-begin\n%slog-end\n", lsvk::test_log.c_str());
         // (whether another Longshot could take the cache's lock now: a start that goes without the cache gives it back)
-        const std::string lock = mkwvk::test_cache_dir + "longshot_programs.bin.lock";
+        const std::string lock = lsvk::test_cache_dir + "longshot_programs.bin.lock";
 #ifdef _WIN32
         const HANDLE h = CreateFileA(lock.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                                      OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -86,9 +86,9 @@ int main(int argc, char** argv) {
 #endif
         std::printf("lock_free %d\n", free ? 1 : 0);
         // (the files closed before the test reads them: Windows holds them otherwise)
-        for (FILE** f : {&mkwvk::disk_out, &mkwvk::disk_in, &mkwvk::disk_idx})
+        for (FILE** f : {&lsvk::disk_out, &lsvk::disk_in, &lsvk::disk_idx})
             if (*f) std::fclose(*f), *f = nullptr;
-        mkwvk::store->close();
+        lsvk::store->close();
         return 0;
     }
     std::puts("usage: make-store <folder> | start <cache folder>");

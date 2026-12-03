@@ -1,7 +1,7 @@
 """Linux's thread sampler (host/posix/prof.c: HOS_SAMPLE, HOS_SAMPLE_ALL, so HOS_PROFILE=1 and HOS_SLOW_FRAMES) walks a
 thread's stack from a signal sent to it, with libgcc's unwinder, from whatever instruction the thread was stopped on. Where
 the unwind data does not hold there (a driver's code, a prologue), the unwinder reads through a bad frame: on an RX 580
-(Mesa RADV) that faulted in _Unwind_Backtrace on mkw_vk recorder, and inside libgcc on BaseProcExecutor5, and took the game
+(Mesa RADV) that faulted in _Unwind_Backtrace on ls_vk recorder, and inside libgcc on BaseProcExecutor5, and took the game
 down mid-profile, twice in one evening. A fault in a walk now goes back to the sample that started it (walk_fault), and the
 run goes on.
 

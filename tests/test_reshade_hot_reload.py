@@ -24,7 +24,7 @@ VK = ROOT / "gpu" / "vk"
 STAND_IN = """#pragma once
 #include <cstdint>
 %s
-namespace mkwvk {
+namespace lsvk {
 struct Host {
     const GameReshadeList* (*game_reshade_presets)(void);
     void (*game_reshade_release)(const GameReshadeList*);
@@ -96,11 +96,11 @@ void publish(std::vector<std::pair<std::string, std::string>> next) {
     now = std::move(next);
     ++generation;
 }
-const mkwvk::Host stand_in{hand, release, current};
+const lsvk::Host stand_in{hand, release, current};
 }  // namespace
-namespace mkwvk { const Host* host = &stand_in; }
+namespace lsvk { const Host* host = &stand_in; }
 
-using namespace mkwvk::reshade;
+using namespace lsvk::reshade;
 
 static std::string read(const Packs& list, int choice, const char* name) {
     const auto packed = list.packed(choice);
@@ -113,9 +113,9 @@ static std::string read(const Packs& list, int choice, const char* name) {
 
 // ---- the effect runtime's choice and display rules, as they are, over a stand-in compile
 namespace runtime {
-using mkwvk::reshade::Packs;
-using mkwvk::reshade::packs;
-using mkwvk::reshade::user_preset;
+using lsvk::reshade::Packs;
+using lsvk::reshade::packs;
+using lsvk::reshade::user_preset;
 struct Scene {};
 struct Program { bool depth = false; std::string of; };
 std::atomic<bool> enabled{false}, needs_tick{false}, depth_requested{false};
@@ -144,7 +144,7 @@ void list_changed() { follow_list(state()); }
 // ---- the menu's settings, as they are
 namespace menu {
 namespace reshade {
-using namespace mkwvk::reshade;
+using namespace lsvk::reshade;
 using runtime::select;
 }  // namespace reshade
 struct { int reshade = 0; } opts;

@@ -1,4 +1,4 @@
-"""Anchors from code to the docs that hold its rules (`// doc: docs/dev/reference/architecture.md#rules-from-mkw`): every
+"""Anchors from code to the docs that hold its rules (`// doc: docs/dev/reference/architecture.md#replay-rules`): every
 anchor in our own code (host/, gpu/, scripts/; not eden, sirit or third_party) names a file under docs/ (the
 developer docs, or the modding docs in docs/modding/) that exists and, after #, a heading in it (GitHub's anchor for it). The functions that enforce a documented rule keep
 theirs: an agent reading one sees where its rule is written before it "simplifies" a capture or a wait away.
@@ -19,7 +19,7 @@ ANCHOR = re.compile(r"(?://|#)\s*doc: (\S+?)(?:#([^\s)]+))?(?=[\s)]|$)")
 
 # (the functions behind architecture.md's rules, each with the anchor kept just above it: file, the line the function's comment
 # or definition starts with, the anchor's target)
-RULES = "docs/dev/reference/architecture.md#rules-from-mkw"
+RULES = "docs/dev/reference/architecture.md#replay-rules"
 FG_RULES = "docs/dev/reference/architecture.md#frame-generations-presents"
 REQUIRED = [
     ("gpu/vk/vk_replay.cpp", "/// A submit on the replay thread: replayed as far", RULES),
@@ -85,15 +85,15 @@ def check(anchors):
 
 def main():
     # the anchor rule itself
-    assert slug("Rules from MKW") == "rules-from-mkw"
+    assert slug("Replay rules") == "replay-rules"
     assert slug("Frame generation's presents") == "frame-generations-presents"
-    assert slug("4. The lessons from MKW, as rules here") == "4-the-lessons-from-mkw-as-rules-here"
+    assert slug("4. The lessons from upstream, as rules here") == "4-the-lessons-from-upstream-as-rules-here"
     assert slug("Graphics pipeline `state` (A/B)") == "graphics-pipeline-state-ab"
     assert slug("rx_vk_occ_queries and RX_VK_PACE") == "rx_vk_occ_queries-and-rx_vk_pace"
     assert ANCHOR.search("// doc: docs/a.md#b-c (rule 1)").groups() == ("docs/a.md", "b-c")
     assert ANCHOR.search("# doc: docs/a.md").groups() == ("docs/a.md", None)
     assert check([("x", "docs/dev/reference/architecture.md", "no-such-heading")]) and check([("x", "docs/none.md", None)])
-    assert not check([("x", "docs/dev/reference/architecture.md", "rules-from-mkw")])
+    assert not check([("x", "docs/dev/reference/architecture.md", "replay-rules")])
     assert check([("x", "assets/none.md", None)]) and not check([("x", "docs/modding/ui.md", "free-drawing-canvas")])
     assert check([("x", "assets/modding/docs/ui-channel.md", "canvas")]), "the modding docs' old place"
 

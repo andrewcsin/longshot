@@ -29,7 +29,7 @@
 #include "../gpu/vk/tex_btree_get_fast.h"
 #include "../gpu/vk/vram_compact.h"
 
-namespace mkwvk {
+namespace lsvk {
 struct Texture {   // (the fields the pass and finalized_obsolete read)
     uint64_t gpu = 0, guest = 0, guest_size = 0, last_frame = 0, last_written = 0, first_written = 0, first_render_frame = 0, last_value = 0;
     uint64_t bytes = 0, pad = 0;
@@ -75,9 +75,9 @@ std::vector<Texture*> choose(uint64_t completed, bool sweep, uint64_t budget) {
     for (const Evict& e : evict) out.push_back(e.tex);
     return out;
 }
-}  // namespace mkwvk
+}  // namespace lsvk
 
-using namespace mkwvk;
+using namespace lsvk;
 
 static int fails;
 #define CHECK(name, cond) do { if (!(cond)) { std::printf("FAIL: %s (line %d)\n", name, __LINE__); fails++; } } while (0)

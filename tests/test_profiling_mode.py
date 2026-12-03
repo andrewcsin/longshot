@@ -185,7 +185,7 @@ def sources():
         need('set_default("%s"' % name in env, "the mode does not set " + name)
     need("if (getenv(name)) return;" in block(prof, "static void set_default(const char *name, const char *value)"),
          "the mode replaces a switch already set")
-    for path in ("host/posix/prof.c", "host/mkw_glue.c"):
+    for path in ("host/posix/prof.c", "host/hos_glue.c"):
         src = (ROOT / path).read_text(encoding="utf-8")
         need("hos_profiling_start();" in block(src, "void hos_prof_start(void) {"), path + ": the mode's thread is not started")
         need("else hos_sample_write(out, line);" in block(src, "static DWORD WINAPI sample_all_thread(void *p)"),

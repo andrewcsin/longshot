@@ -11,7 +11,7 @@
 
 #include "fsr4_models.h"
 
-using namespace mkwvk::fsr4_models;
+using namespace lsvk::fsr4_models;
 
 #ifdef FSR4_MODELS_TEST
 static int fail_protect = -1, protect_calls = 0;

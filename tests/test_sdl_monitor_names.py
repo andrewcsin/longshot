@@ -22,7 +22,7 @@ STUBS = r'''
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"FAIL %d: %s\n",__LINE__,#x);exit(1);}}while(0)
 #define HOS_MONITOR_CURRENT 1
 #define HOS_MONITOR_PRIMARY 2
-typedef struct {char id[512],name[256];int width,height,flags;} MkwVkMonitor;
+typedef struct {char id[512],name[256];int width,height,flags;} LsVkMonitor;
 static int version=3,duplicates,frees;
 static const char *backend="wayland";
 static uint32_t ids[]={7,9};
@@ -46,7 +46,7 @@ int main(void){
     f.GetDisplays=(void *)get_displays;f.GetNumVideoDisplays=(void *)get_count;
     f.GetCurrentVideoDriver=(void *)get_backend;f.GetPrimaryDisplay=(void *)get_primary;
     f.GetDisplayName=(void *)get_name;f.GetDesktopDisplayMode=(void *)get_mode3;
-    MkwVkMonitor out[2];uint32_t tokens[2];
+    LsVkMonitor out[2];uint32_t tokens[2];
     CHECK(hos_sdl_monitor_list((void *)1,out,tokens,2)==2);
     CHECK(!strcmp(out[0].name,"Display \xc3\xa9 model"));
     CHECK(!strcmp(out[0].id,"sdl3:wayland:Display \xc3\xa9 model"));

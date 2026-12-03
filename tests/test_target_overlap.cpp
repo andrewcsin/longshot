@@ -9,7 +9,7 @@
 
 #define CHECK(name, condition) do { if (!(condition)) { std::fprintf(stderr, "FAIL %s at line %d\n", name, __LINE__); failed = 1; } } while (0)
 
-namespace mkwvk {
+namespace lsvk {
 
 struct Texture {   // (the real one is larger; drawn_over_shifted reads these)
     uint64_t gpu = 0, guest_size = 0, last_frame = 0, last_written = 0, first_render_frame = 1;
@@ -37,10 +37,10 @@ static bool dead(uint64_t lo, uint64_t hi, const std::vector<Span>& newer) {
     return drawn_over_shifted(&all[0]);
 }
 
-} // namespace mkwvk
+} // namespace lsvk
 
 int main() {
-    using mkwvk::dead;
+    using lsvk::dead;
     int failed = 0;
     // (the game's 768 x 432 RGBA16F transient targets: 2.6 MB each, made ~1.2 MB apart in a scratch heap)
     const uint64_t size = 768ull * 432 * 8, step = 0x128200;

@@ -25,7 +25,7 @@ constexpr int THREAD_PRIORITY_BELOW_NORMAL = -1;
 inline HANDLE GetCurrentThread() { return nullptr; }
 inline int SetThreadPriority(HANDLE, int) { return 1; }
 inline long SetThreadDescription(HANDLE, const wchar_t*) { return 0; }
-namespace mkwvk {
+namespace lsvk {
 inline void logf(const char*, ...) {}
 // (dev.policy.workers, which start() reads: gpu/vk/device_policy.h makes it of the PC's threads, 2 to 6, and of
 // RX_VK_WORKERS, and tests/test_device_policy.py checks both. No device here: 4, or the run's RX_VK_WORKERS)
@@ -35,7 +35,7 @@ inline StandInDevice dev{{std::getenv("RX_VK_WORKERS") ? (unsigned)std::atoi(std
 """
 
 STUB_DRAW = """#pragma once
-namespace mkwvk {
+namespace lsvk {
 inline void ub_thread_off() {}
 inline void pipeline_cache_between_builds() {}
 }

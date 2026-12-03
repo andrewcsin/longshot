@@ -17,7 +17,7 @@
 #include "vk_internal.h"
 #include "vk_draw.h"   // (ub_thread_off)
 
-namespace mkwvk {
+namespace lsvk {
 namespace {
 
 std::mutex mu;
@@ -60,9 +60,9 @@ std::function<void()> with_failure(std::function<void()> fn, std::function<void(
 
 void worker() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    SetThreadDescription(GetCurrentThread(), L"mkw_vk worker");
+    SetThreadDescription(GetCurrentThread(), L"ls_vk worker");
 #ifdef TRACY_ENABLE
-    HT_THREAD_NAME("mkw_vk worker");
+    HT_THREAD_NAME("ls_vk worker");
 #endif
     ub_thread_off();
     for (;;) {
@@ -117,9 +117,9 @@ void jobs_push_serial(std::function<void()> fn, std::function<void()> on_failure
         sstarted = true;
         std::thread([] {
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-            SetThreadDescription(GetCurrentThread(), L"mkw_vk serial builds");
+            SetThreadDescription(GetCurrentThread(), L"ls_vk serial builds");
 #ifdef TRACY_ENABLE
-            HT_THREAD_NAME("mkw_vk serial builds");
+            HT_THREAD_NAME("ls_vk serial builds");
 #endif
             ub_thread_off();
             for (;;) {
@@ -197,4 +197,4 @@ int jobs_pending() {
     return pending.load();
 }
 
-} // namespace mkwvk
+} // namespace lsvk

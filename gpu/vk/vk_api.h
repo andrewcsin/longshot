@@ -14,24 +14,24 @@
 extern "C" {
 #endif
 
-/* (longshot) what MkwVkHost.take_key_press gives: a press of the window's own keyboard, or one the control bridge sent
+/* (longshot) what LsVkHost.take_key_press gives: a press of the window's own keyboard, or one the control bridge sent
    (host/control.c's key command). A bridge press is the game's whatever has the desktop's focus: a windowed test run
    is seldom focused; a real press counts only while the game's window has the focus. */
-enum { MKW_VK_KEY_PRESS_OWN = 1, MKW_VK_KEY_PRESS_BRIDGE = 2 };
-static inline int mkw_vk_key_press_counts(int taken, int focused) {
-    return taken == MKW_VK_KEY_PRESS_BRIDGE || (taken != 0 && focused);
+enum { LS_VK_KEY_PRESS_OWN = 1, LS_VK_KEY_PRESS_BRIDGE = 2 };
+static inline int ls_vk_key_press_counts(int taken, int focused) {
+    return taken == LS_VK_KEY_PRESS_BRIDGE || (taken != 0 && focused);
 }
 
 #ifdef __cplusplus
 #endif
 
-#define MKWVK_API_VERSION 95   /* (95, game_fog_palette_next last on MkwVkHost: fog palette load notifications) (94, popouts_able, popouts and popout_show last on MkwVkHost: a mod window popped out into a system window of its own, drawn by the renderer, shown by the host) (93, game_texture_replacements_generation last on MkwVkHost, an id on GameTextureReplacement and game_texture_replacement_image takes it: texture packs change while the game runs) (92, nvn_skip_tail_wait last on MkwVkRenderer: the frame limiter's wait up to the frame before's upscale, Skip Upscaler Wait) (91, no bind on MkwVkHost: the game owns the controls' bindings) (90, game_reshade_presets, _release and _generation last on MkwVkHost: the ReShade presets installed, every mod's) (89, game_settings and game_settings_at_start last on MkwVkHost: the settings before mkwvk_init reads any) (88, cursor last on MkwVkHost: UI's cursor shapes, the system cursor over what is under the pointer) (87, frame_samples last on MkwVkRenderer: longshot/stats history's raw frames, on the host's clock) (86, shot_full last on MkwVkRenderer: a mod's gfx.screenshot at the picture's own size) (85, builder_bug_report last on MkwVkHost: the Bug report is the builder's) (84, #2434: main_thread_times' [3], the acquire phase's CPU time) (83, #2434 area 2: no game_options_load, _key, _value or _has: the renderer reads the settings from the snapshots settings_apply hands it, valid for the run, and writes none back; game_language last on MkwVkHost: the language the game plays in, as the host chose it) (82: the old menu's members gone from MkwVkHost: tex_layout, guest_alloc, gyro_status, nfc_dir, reset_binding, rebind_control, binding_is_default, game_settings_generation, game_setting_text, game_setting_hint) (81, #2434: main's keyboard_counts (#152) and turf_actor_position (#2772) last on MkwVkHost, turf_stats last on MkwVkRenderer) (80, #2434: builder_perf_send, builder_save_download, builder_open, once broker_*: the names alone) (79, #2434: frame_stats, last: the FPS counter is the system mod fps-counter, on longshot/stats) (78, #2434: startup_view: the game side draws the start-up screen) (77, #2434: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define LSVK_API_VERSION 95   /* (95, game_fog_palette_next last on LsVkHost: fog palette load notifications) (94, popouts_able, popouts and popout_show last on LsVkHost: a mod window popped out into a system window of its own, drawn by the renderer, shown by the host) (93, game_texture_replacements_generation last on LsVkHost, an id on GameTextureReplacement and game_texture_replacement_image takes it: texture packs change while the game runs) (92, nvn_skip_tail_wait last on LsVkRenderer: the frame limiter's wait up to the frame before's upscale, Skip Upscaler Wait) (91, no bind on LsVkHost: the game owns the controls' bindings) (90, game_reshade_presets, _release and _generation last on LsVkHost: the ReShade presets installed, every mod's) (89, game_settings and game_settings_at_start last on LsVkHost: the settings before lsvk_init reads any) (88, cursor last on LsVkHost: UI's cursor shapes, the system cursor over what is under the pointer) (87, frame_samples last on LsVkRenderer: longshot/stats history's raw frames, on the host's clock) (86, shot_full last on LsVkRenderer: a mod's gfx.screenshot at the picture's own size) (85, builder_bug_report last on LsVkHost: the Bug report is the builder's) (84, #2434: main_thread_times' [3], the acquire phase's CPU time) (83, #2434 area 2: no game_options_load, _key, _value or _has: the renderer reads the settings from the snapshots settings_apply hands it, valid for the run, and writes none back; game_language last on LsVkHost: the language the game plays in, as the host chose it) (82: the old menu's members gone from LsVkHost: tex_layout, guest_alloc, gyro_status, nfc_dir, reset_binding, rebind_control, binding_is_default, game_settings_generation, game_setting_text, game_setting_hint) (81, #2434: main's keyboard_counts (#152) and turf_actor_position (#2772) last on LsVkHost, turf_stats last on LsVkRenderer) (80, #2434: builder_perf_send, builder_save_download, builder_open, once broker_*: the names alone) (79, #2434: frame_stats, last: the FPS counter is the system mod fps-counter, on longshot/stats) (78, #2434: startup_view: the game side draws the start-up screen) (77, #2434: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
                                   the game side's game_texture_replacement*; 55: the mods' screen effects' reports and the
                                   world layer, game_post_report and game_world_draws; 56: the world layer's models,
-                                  game_world_models; 57: the Insert menu's settings as declarations, MkwVkRenderer's
+                                  game_world_models; 57: the Insert menu's settings as declarations, LsVkRenderer's
                                   renderer_setting_*; 58: output effects,
                                   GamePass's step/steps/hdr/out and GAME_PASS_OUTPUT_FX at GAME_PASS_PRESENT; 59: the world
                                   drawn for them, GamePass.when and GAME_FILL_WORLD_DRAWN; 60: no CRT or colour-vision
@@ -43,7 +43,7 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
                                   text_compose, text_area and clipboard_put; 67: renderer_setting_states, a page's
                                   rows in one call, last; 68: the old mods' UI gone, no ui_snapshot or ui_post; 69: control_state, what
                                   is up for the control bridge's status, last; 70: the settings declarations' texts as
-                                  keys and values, MKWVK_TEXT_SEP; 71: the game's settings as a typed snapshot,
+                                  keys and values, LSVK_TEXT_SEP; 71: the game's settings as a typed snapshot,
                                   settings_apply, and what the renderer alone knows, capabilities and renderer_status,
                                   last: game/settings_abi.h, game/settings_caps.h; 72: the mods' program hooks,
                                   game_program_hooks and game_programs_seen, last, GamePass.program and
@@ -59,33 +59,33 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
-/* (version 73) ultrawide's menu sides at a present (MkwVkHost.wide_sides; game/game.h's GameWideSides) */
-typedef struct MkwVkWideSides {
+/* (version 73) ultrawide's menu sides at a present (LsVkHost.wide_sides; game/game.h's GameWideSides) */
+typedef struct LsVkWideSides {
     float x0;        /* the middle 16:9's left edge, a share of the width; 0 with no sides */
     int32_t side;    /* 0 no sides, 1 out of focus, 2 black */
     int32_t possible;/* 1 when the sides may show: the scale pass kept ready */
     int32_t world;   /* 1 when the frame drew the game's world (the output effects' worldDrawn and when) */
-} MkwVkWideSides;
-/* (version 42) what an input recording does now (MkwVkHost.input_status; host/input_movie.h's HosInputMovieStatus) */
-typedef struct MkwVkInputStatus {
+} LsVkWideSides;
+/* (version 42) what an input recording does now (LsVkHost.input_status; host/input_movie.h's HosInputMovieStatus) */
+typedef struct LsVkInputStatus {
     int mode;   /* 0 nothing, 1 recording, 2 playing */
     int started, held, diverged;
     uint32_t frame, end, link_apart, syncs;
     float largest;   /* metres: Link's largest correction */
     char path[512];  /* the file recorded or played; with nothing, the last recording made ("" none) */
     char why[128];   /* why the last playback was given up before its start ("" none) */
-} MkwVkInputStatus;
-typedef struct MkwVkMonitor {
+} LsVkInputStatus;
+typedef struct LsVkMonitor {
     char id[512];             /* opaque persistent preference; never a runtime handle or list index */
     char name[256];           /* UTF-8 label, may collide: the UI also shows dimensions */
     int width, height;        /* desktop pixels, not DPI-scaled window coordinates */
     int flags;                /* HOS_MONITOR_* */
-} MkwVkMonitor;
+} LsVkMonitor;
 #include "../../game/game.h"   /* (GameSettingRow, GamePassList, LsSettings: the game's side of the line) */
 /* (longshot) NVIDIA DLSS's camera jitter (host/rx_backend.c, gpu/vk/vk_dlss.cpp): the scene's width and height while DLSS
    draws, 0 when there is to be no jitter, and the jitter sequence's length (vk_replay.cpp jitter_option) */
 enum { HOS_OPT_DLSS_JITTER_W = 24, HOS_OPT_DLSS_JITTER_H, HOS_OPT_DLSS_JITTER_PHASES };
-/* (longshot) the host's notices to the renderer, rx_option_set(id, value) (MkwVkRenderer.option_set; no setting is
+/* (longshot) the host's notices to the renderer, rx_option_set(id, value) (LsVkRenderer.option_set; no setting is
    answered or set by number, the game owns them): HOS_OPT_BACKGROUND_PAUSED, the game held by Pause in background goes
    on, so the present after it ends no frame (host/background_pause.c, gpu/vk/vk_fps.cpp); HOS_OPT_VIBRATION_STATUS,
    what plays the controller used last, written back each poll (host/pad_sdl.c): its kind times 16 plus what it says
@@ -117,7 +117,7 @@ enum { HOS_PAD_ART_N = HOS_PAD_RTRIGGER + 1 };
 /* (longshot) a DualShock 4's or DualSense's touchpad click, which opens the Insert menu as F1 does (host/pad_sdl.c,
    gpu/vk/vk_menu.cpp): its own bit past HOS_PAD_N, so it is not one of the inputs the Controls page binds */
 enum { HOS_PAD_TOUCHPAD = 31 };
-/* The sets of the controls' inputs (MkwVkHost.binding; game.h game_binding, game_bind, game_rebind_control):
+/* The sets of the controls' inputs (LsVkHost.binding; game.h game_binding, game_bind, game_rebind_control):
    HOS_BIND_SPRINT_AUTO reads what Sprint's layout moved (button and slot unused; game/crates/binds). */
 enum { HOS_BIND_PAD, HOS_BIND_KEY, HOS_BIND_SPRINT_AUTO };
 /* game_rebind_control's approved flags, above every row's bit: a rebind applies only if the conflicting rows match
@@ -132,7 +132,7 @@ enum { HOS_BIND_PAD, HOS_BIND_KEY, HOS_BIND_SPRINT_AUTO };
    then the keyboard's (builder/crates/build-assets/src/prompts/keys.rs: the keys bound, not the pad inputs); the Button prompts row's value is one more (0
    Auto) */
 enum { HOS_PROMPT_SWITCH, HOS_PROMPT_XBOX, HOS_PROMPT_PS4, HOS_PROMPT_PS5, HOS_PROMPT_STEAMDECK, HOS_PROMPT_KEYBOARD, HOS_PROMPT_N };
-/* (longshot) what of the button prompts follows a new face or new controls at once (MkwVkHost.prompts_live, a bit each):
+/* (longshot) what of the button prompts follows a new face or new controls at once (LsVkHost.prompts_live, a bit each):
    the textures (the ocarina's notes, the Talk ring's letters, the System page's controller), the layouts (the Talk ring's
    places, the ocarina hint's spacing), the icons in texts; the rest at the next start */
 enum { HOS_PROMPTS_LIVE_TEXTURES = 1, HOS_PROMPTS_LIVE_LAYOUTS = 2, HOS_PROMPTS_LIVE_TEXTS = 4, HOS_PROMPTS_LIVE_ALL = 7 };
@@ -150,14 +150,14 @@ enum { HOS_KEY_MOVE_UP = HOS_SW_N, HOS_KEY_MOVE_DOWN, HOS_KEY_MOVE_LEFT, HOS_KEY
    swapchain's, as a rule); held: the buttons down now, pressed: those pressed since the last read (1 left, 2 right,
    4 middle); wheel: the wheel's notches since then, away from the player positive */
 enum { HOS_MOUSE_LEFT = 1, HOS_MOUSE_RIGHT = 2, HOS_MOUSE_MIDDLE = 4 };
-typedef struct MkwVkPointer {
+typedef struct LsVkPointer {
     int32_t x, y, width, height;
     uint32_t held, pressed;
     int32_t wheel;
-} MkwVkPointer;
+} LsVkPointer;
 
 
-/* (longshot, version 22) typed text for the Insert menu's text fields (MkwVkHost.take_text, host/rx_backend.c): a character
+/* (longshot, version 22) typed text for the Insert menu's text fields (LsVkHost.take_text, host/rx_backend.c): a character
    comes as its Unicode code point, an editing key as HOS_TEXT_KEY | its Windows key code (VK_LEFT, VK_RIGHT, VK_HOME, VK_END,
    VK_BACK, VK_DELETE, VK_RETURN, VK_ESCAPE). The focus take_text is given: none, a field has the keyboard, or that and a paste
    asked (the clipboard's first line comes as typed) */
@@ -186,8 +186,8 @@ typedef struct MkwVkPopout {
 } MkwVkPopout;
 
 /* what the executable gives the back end */
-typedef struct MkwVkHost {
-    uint32_t version;   /* MKWVK_API_VERSION */
+typedef struct LsVkHost {
+    uint32_t version;   /* LSVK_API_VERSION */
     void (*log)(const char *line);
     /* guest memory: the window, and GPU addresses (pools, below 1 TB the guest address itself) */
     uint8_t *(*guest_base)(void);
@@ -232,13 +232,13 @@ typedef struct MkwVkHost {
     /// Display aspect of the presented picture, after crop: the camera aspect applied at startup.
     /// Zero means no override; the renderer then fits the cropped texture's pixel aspect.
     float (*aspect_ratio)(void);
-    /* One press of `key` (a Windows virtual key) taken from the window's queue: 0 none, MKW_VK_KEY_PRESS_OWN a press in
-       the window, MKW_VK_KEY_PRESS_BRIDGE one the control bridge's key command sent (a test's keyboard). */
+    /* One press of `key` (a Windows virtual key) taken from the window's queue: 0 none, LS_VK_KEY_PRESS_OWN a press in
+       the window, LS_VK_KEY_PRESS_BRIDGE one the control bridge's key command sent (a test's keyboard). */
     int (*take_key_press)(int key);
-    /* (longshot) the free mouse (MkwVkPointer), read and its presses and wheel cleared: 1 when the cursor is over the
+    /* (longshot) the free mouse (LsVkPointer), read and its presses and wheel cleared: 1 when the cursor is over the
        window and the window has the focus. The Insert menu releases the mouse while it is open: WM_APP + 8 to the
        window, wParam 1 open, 0 closed (the capture it had then comes back) */
-    int (*pointer)(MkwVkPointer *out);
+    int (*pointer)(LsVkPointer *out);
     /* (longshot) the microphones for the game's input streams (host/nn_audio_in.c), for the Insert menu's Microphone row:
        how many there are (listing them again), one's name, and the row's choice: mode 0 off, 1 the system's default, 2 the
        microphone of that name (index: its place in the list, -1 while it is not plugged in) */
@@ -252,8 +252,8 @@ typedef struct MkwVkHost {
        -1 none (the game's own icons), or not chosen yet */
     int (*prompt_face)(void);
     /* (version 73, longshot) each present: the sides of the middle 16:9 to show out of focus or black, and whether the
-       frame drew the game's world, as the game side's widescreen system mod decides them (MkwVkWideSides) */
-    void (*wide_sides)(MkwVkWideSides *out);
+       frame drew the game's world, as the game side's widescreen system mod decides them (LsVkWideSides) */
+    void (*wide_sides)(LsVkWideSides *out);
     /* (version 15, longshot) the FPS counter's Breakdown (gpu/vk/vk_fps.cpp): time asleep so far, in ns (host/hos_thread.c):
        [0] the game's present poll, waiting for its frame's GPU work; [1] the window's acquire pacing the frames (both whichever
        thread they are on), and the calling thread's other guest sleeps. Asked by the thread that presents, at its present */
@@ -308,13 +308,13 @@ typedef struct MkwVkHost {
     int (*main_thread_times)(int64_t out[4]);
     /* Version 28 (longshot): a C++ allocation of the renderer's refused for 5 s (its new_handler, gpu/vk/vk_main.cpp
        new_refused, tried again meanwhile): the host's out-of-memory line and notice, waited for, then the game stops, as for the
-       host's own allocations (host/mkw_glue.c hos_alloc_gave_up). what names it in the log. Does not return */
+       host's own allocations (host/hos_glue.c hos_alloc_gave_up). what names it in the log. Does not return */
     void (*out_of_memory)(const char *what);
     /* Version 29: named fullscreen output selection. Snapshot metadata is copied; empty ID means the
        current window's screen. select queues work to the window thread, never moves it here.
        The saved preference may be unavailable; flags describe the actual current/primary screen. */
     int (*monitor_count)(void);
-    int (*monitor_info)(int index, struct MkwVkMonitor *out);
+    int (*monitor_info)(int index, struct LsVkMonitor *out);
     void (*monitor_select)(const char *id);
     /* Version 30: the opt-in performance sample is being collected (1, at the first frame with the tick on) or not (0: the
        tick undone, the exit); the host reads Link's pose only while enabled, and forgets it at 0. */
@@ -363,7 +363,7 @@ typedef struct MkwVkHost {
        input_recording: the i-th newest of the recordings folder (its path), 0 past the last */
     int (*input_record)(int start);
     int (*input_play)(int start, int sync, const char *path);
-    void (*input_status)(MkwVkInputStatus *out);
+    void (*input_status)(LsVkInputStatus *out);
     int (*input_recording)(int i, char *out, size_t cap);
     /* (version 45) Resolve vkGetInstanceProcAddr through the executable on Windows. */
     uintptr_t (*vulkan_loader_proc)(void);
@@ -376,7 +376,7 @@ typedef struct MkwVkHost {
        reaches only through this table. The game's settings, every system mod's (GameSettingRow), which the renderer reads by
        key (gpu/vk/vk_menu.cpp menu_game_setting, menu_game_set): their rows (each valid until the rows have changed twice), a value
        by key as an int, a set as the player's (version 83: no options-file lines: the settings come as
-       MkwVkRenderer.settings_apply's snapshots, and nothing is written back). (Version 63: no Debug tab action:
+       LsVkRenderer.settings_apply's snapshots, and nothing is written back). (Version 63: no Debug tab action:
        those are the cheats mod's rows.) The post-process passes to draw this frame (the mods' screen and output effects:
        game_post_passes).
        Any thread. Version 48's game_menu_rows (game/menu/rows.c) is gone: those rows are system mods' settings */
@@ -423,8 +423,8 @@ typedef struct MkwVkHost {
        (NULL: nothing to draw), its asks in *out; called by one present at a time, from whichever thread makes it
        (gpu/vk/vk_ui.cpp). ui_theme: the
        Menu theme its tokens resolve against; ui_font: a font's bytes (copied) for its fallbacks. Any thread */
-    const struct MkwUiFrame *(*ui_present)(const struct MkwUiInput *in, uint32_t width, uint32_t height,
-                                             struct MkwUiOutput *out);
+    const struct LsUiFrame *(*ui_present)(const struct LsUiInput *in, uint32_t width, uint32_t height,
+                                             struct LsUiOutput *out);
     void (*ui_theme)(int theme);
     void (*ui_font)(const unsigned char *data, size_t len);
     /* (version 65, longshot) the engine's own texts in a language (game/strings/<lang>.json, longshot-game engine_text.rs):
@@ -469,12 +469,12 @@ typedef struct MkwVkHost {
        PNG, 0 none): 1 written, the folder in dir (cap bytes); 0 not, why in dir; -1 no builder. Any thread but a frame's */
     int (*builder_bug_report)(const char *version, const char *gpu, const char *options, const void *picture, size_t size,
                               char *dir, size_t cap);
-    /* (version 88, longshot) the cursor's shape UI asks for over what is under the pointer (gpu/vk/ui_draw.h's MKW_UI_CURSOR_*:
+    /* (version 88, longshot) the cursor's shape UI asks for over what is under the pointer (gpu/vk/ui_draw.h's LS_UI_CURSOR_*:
        0 the arrow, 1 a hand over what a click works, 2 an I-beam over a text field...): the window's thread sets it while the
        cursor shows over the window, the arrow otherwise. The thread that presents, only when it changed */
     void (*cursor)(uint32_t shape);
     /* (version 89, #2434) the game's settings as they are and as the run started (game/game.h game_settings,
-       game_settings_at_start): asked by mkwvk_init before anything there reads one (Streamline's start, the device). NULL
+       game_settings_at_start): asked by lsvk_init before anything there reads one (Streamline's start, the device). NULL
        before the game has them. Any thread */
     const LsSettings *(*game_settings)(void);
     const LsSettings *(*game_settings_at_start)(void);
@@ -489,35 +489,35 @@ typedef struct MkwVkHost {
        in this run, else another number each time the replacements change (game_texture_replacement lists the ones on
        now). Any thread */
     uint64_t (*game_texture_replacements_generation)(void);
-    /* (version 94, longshot) the pop-out windows (gpu/vk/ui_draw.h's MKW_UI_IN_POPOUTS): 1 when the host can show a window
+    /* (version 94, longshot) the pop-out windows (gpu/vk/ui_draw.h's LS_UI_IN_POPOUTS): 1 when the host can show a window
        in a system window of its own (a desktop: not headless, not under gamescope's one window). Any thread */
     int (*popouts_able)(void);
-    /* the system windows wanted (want: UI's MkwUiPopoutAsk, virtual px; nwant of them): a new key opened, a key no longer
+    /* the system windows wanted (want: UI's LsUiPopoutAsk, virtual px; nwant of them): a new key opened, a key no longer
        asked closed, a size changed applied, by the window's thread; what each shown one did since the last call written to
        got (at most max): how many. The thread that presents, once a present */
-    int (*popouts)(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVkPopout *got, uint32_t max);
+    int (*popouts)(const struct LsUiPopoutAsk *want, uint32_t nwant, LsVkPopout *got, uint32_t max);
     /* a shown window's picture: w x h pixels, BGRA8 premultiplied, stride bytes a row; copied, then painted by the window's
        thread (a key not shown: ignored). The thread that presents */
     void (*popout_show)(uint64_t key, const void *bgra, uint32_t w, uint32_t h, uint32_t stride);
     /* (version 95) Take a fog palette load address, 0 when empty, UINT64_MAX when the queue overflowed. */
     uint64_t (*game_fog_palette_next)(void);
-} MkwVkHost;
+} LsVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */
-typedef struct MkwVkJitter {
+typedef struct LsVkJitter {
     uint32_t width, height, phases;
-} MkwVkJitter;
+} LsVkJitter;
 
 /* what the back end gives the executable: the rx_* functions (gpu/render/rx_nvn.h, rx_core) */
-typedef struct MkwVkTurfStats {
+typedef struct LsVkTurfStats {
     uint32_t blades, blade_budget;
     uint32_t compute_groups, compute_limit;
     uint32_t mesh_groups, mesh_limit;   /* busiest pool and hardware limit, native mesh or compute fallback */
     uint32_t blade_demand, mesh_submitted, fade_power;
     uint32_t mesh_trigger_groups;   /* workgroups that first activated automatic fade for these settings */
-} MkwVkTurfStats;
+} LsVkTurfStats;
 
-typedef struct MkwVkRenderer {
+typedef struct LsVkRenderer {
     uint32_t version;
     int (*start)(void *hwnd);
     void (*resize)(int width, int height);
@@ -558,7 +558,7 @@ typedef struct MkwVkRenderer {
     /* (longshot) the host's notices (HOS_OPT_BACKGROUND_PAUSED, _VIBRATION_STATUS, _OPTIONS_SAVE, _RESHADE_SPLIT) */
     void (*option_set)(int id, int value);
     /* (version 14) one coherent camera-jitter sample, without per-axis queries */
-    void (*jitter_sample)(MkwVkJitter *out);
+    void (*jitter_sample)(LsVkJitter *out);
     /* (version 16, longshot) the control bridge (host/control.c, docs/dev/reference/control-bridge.md) */
     /* the presents replayed so far, the draws recorded since the start, and the picture's size (the window's swapchain, or
        the offscreen image's) */
@@ -613,9 +613,9 @@ typedef struct MkwVkRenderer {
     /* (version 79) the frame statistics a mod reads (game/settings_caps.h LsFrameStats, longshot/stats): detail (LS_STATS_*)
        is what the reader needs, measured from now while one asks within a second; 1 filled. Any thread: the stats' lock */
     int (*frame_stats)(LsFrameStats *out, int detail);
-    /* (version 81) the simulated turf around Link's statistics (#2772, MkwVkTurfStats): 1 filled. The control bridge's
+    /* (version 81) the simulated turf around Link's statistics (#2772, LsVkTurfStats): 1 filled. The control bridge's
        turf_stats. Any thread */
-    int (*turf_stats)(MkwVkTurfStats *out);
+    int (*turf_stats)(LsVkTurfStats *out);
     /* (version 86) a PNG of the next present at the picture's own size (the game's output after the output effects,
        without Longshot's overlays), written to path on a thread of its own, which then calls done(ctx, the present, 1
        when the file was written): a mod's gfx.screenshot. 0: not taken (too many waiting). Any thread */
@@ -628,35 +628,35 @@ typedef struct MkwVkRenderer {
        poll, timeout_ns 0): 0; not for this frame, or out of time: -1, the caller waits as before. The game's frame limiter's wait
        (frame.limiterWait, host/nvn_native.c) */
     int (*nvn_skip_tail_wait)(uint64_t fence, uint64_t timeout_ns);
-} MkwVkRenderer;
+} LsVkRenderer;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */
-typedef const MkwVkRenderer *(*mkwvk_init_fn)(const MkwVkHost *host);
+typedef const LsVkRenderer *(*lsvk_init_fn)(const LsVkHost *host);
 
-/* (longshot) mkwvk_texture_decode, looked up by name as mkwvk_close_asked is (gpu/vk/texture_decode.cpp): level 0 of a texture
+/* (longshot) lsvk_texture_decode, looked up by name as lsvk_close_asked is (gpu/vk/texture_decode.cpp): level 0 of a texture
    of the game's BNTX files, as stored there, made RGBA8 on the CPU for an upscale recipe's job (the game side's
    game/crates/longshot-game textures.rs, through host/rx_backend.c's hos_texture_decode; docs/modding/textures.md#upscale-recipes).
    format: the BRTI's (nn::gfx's, channels << 8 | type); width x height pixels; the Switch 2's block-linear layout with
    2^block_height_log2 GOBs a block; size bytes at data. rgba: width * height * 4 bytes, the values as stored (no colour space
    conversion: an sRGB texture's bytes), one channel as grey with alpha 255, two as red and green. 1 done, 0 a format it does
    not take (float, signed, 16-bit), -1 data shorter than the level or a size past 16384. Any thread; no Vulkan and no
-   mkwvk_init needed */
-typedef int (*mkwvk_texture_decode_fn)(uint32_t format, uint32_t width, uint32_t height, uint32_t block_height_log2,
-                                       const void *data, uint64_t size, uint8_t *rgba);
-#ifdef MKWVK_BUILDING
+   lsvk_init needed */
+typedef int (*lsvk_texture_decode_fn)(uint32_t format, uint32_t width, uint32_t height, uint32_t block_height_log2,
+                                      const void *data, uint64_t size, uint8_t *rgba);
+#ifdef LSVK_BUILDING
 #ifdef _WIN32
-__declspec(dllexport) const MkwVkRenderer *mkwvk_init(const MkwVkHost *host);
+__declspec(dllexport) const LsVkRenderer *lsvk_init(const LsVkHost *host);
 #else
-__attribute__((visibility("default"))) const MkwVkRenderer *mkwvk_init(const MkwVkHost *host);
+__attribute__((visibility("default"))) const LsVkRenderer *lsvk_init(const LsVkHost *host);
 #endif
 #endif
 
 #ifndef _WIN32
 /* (linux) what start() is given in place of a window handle (host/posix/display_sdl.c): the window makes the
    surface (SDL_Vulkan_CreateSurface: X11 or Wayland) and says its size in pixels */
-#define MKWVK_WINDOW_VERSION 3
-typedef struct MkwVkWindow {
-    uint32_t version;   /* MKWVK_WINDOW_VERSION */
+#define LSVK_WINDOW_VERSION 3
+typedef struct LsVkWindow {
+    uint32_t version;   /* LSVK_WINDOW_VERSION */
     int (*create_surface)(void *window, void *instance, void *surface_out);   /* (VkInstance, VkSurfaceKHR *): 1 if made */
     void (*drawable_size)(void *window, int *width, int *height);
     void *window;
@@ -664,7 +664,7 @@ typedef struct MkwVkWindow {
     int (*refresh_mhz)(void *window);
     /* (version 3) the desktop's size in pixels, 0 x 0 when not known (the Quality preset Auto (this PC)) */
     void (*desktop_size)(void *window, int *width, int *height);
-} MkwVkWindow;
+} LsVkWindow;
 #endif
 
 #ifdef __cplusplus

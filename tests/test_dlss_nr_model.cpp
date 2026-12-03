@@ -4,7 +4,7 @@
 #include <cassert>
 #include <cstdio>
 #include <string>
-using namespace mkwvk::dlss_nr;
+using namespace lsvk::dlss_nr;
 
 static std::string sha(const std::string& s) {
     Sha256 h;

@@ -75,7 +75,7 @@ namespace fallback_lanes {
 inline bool spirv_lane_free(const uint32_t*, size_t) { return false; }
 }
 
-namespace mkwvk {
+namespace lsvk {
 
 struct Dev {
     uintptr_t device = 1;
@@ -170,12 +170,12 @@ VkShaderModule make_module(const std::vector<uint32_t>& spirv, uint64_t program 
 
 #include "cache_functions.inc"
 
-} // namespace mkwvk
+} // namespace lsvk
 
 namespace {
 
 void test_drop_loaded(const std::string& dir) {
-    using namespace mkwvk;
+    using namespace lsvk;
     const std::string path = dir + "/longshot_programs.bin";
     disk_out = std::fopen(path.c_str(), "wb");
     CHECK(disk_out != nullptr);
@@ -266,15 +266,15 @@ int main(int argc, char** argv) {
     CHECK(argc == 2 || argc == 3);
     const std::string arg = argv[1];
     if (arg == "--switch") {   // (RX_VK_DROP_LOADED_MODULES as the process has it: 1 on, 0 off)
-        std::printf("%d\n", (int)mkwvk::drop_loaded_modules_on());
+        std::printf("%d\n", (int)lsvk::drop_loaded_modules_on());
         return 0;
     }
     if (argc == 3) {   // (a shader store folder: the SPIR-V kept there, the records naming it)
-        CHECK(mkwvk::store->open(argv[2]));
-        mkwvk::store_on = true;
+        CHECK(lsvk::store->open(argv[2]));
+        lsvk::store_on = true;
     }
     test_drop_loaded(arg);
-    if (mkwvk::store_on) mkwvk::store->close();
+    if (lsvk::store_on) lsvk::store->close();
     std::printf("PASS: a loaded program's shader modules let go once its noted pipelines are built, and remade from the file\n");
     return 0;
 }

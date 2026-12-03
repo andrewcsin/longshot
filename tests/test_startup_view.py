@@ -1,7 +1,7 @@
 """The start-up screen's view reaches the game side while the renderer starts (host/rx_backend.c, #2434).
 
 The renderer prepares its shaders inside its start, and presents the start-up screen from there; the game side draws it,
-asking the host for what it shows (rx_startup_view, MkwVkRenderer.startup_view). The host knew the renderer only once
+asking the host for what it shows (rx_startup_view, LsVkRenderer.startup_view). The host knew the renderer only once
 its start had returned, so every ask got none and the window stayed black for the whole preparation.
 
 Compiles the real rx_start and rx_startup_view, cut out of host/rx_backend.c, with a stand-in renderer whose start asks
@@ -37,11 +37,11 @@ typedef struct {
     unsigned version;
     int (*start)(void *hwnd);
     int (*startup_view)(LsStartupView *out);
-} MkwVkRenderer;
+} LsVkRenderer;
 static void hos_log(const char *fmt, ...) { (void)fmt; }
 static int wgr_start(void *hwnd) { (void)hwnd; return 0; }
 static void flush_early(void) {}
-static const MkwVkRenderer *load_vulkan(const char *dll);
+static const LsVkRenderer *load_vulkan(const char *dll);
 int rx_startup_view(LsStartupView *out);
 """
 
@@ -54,8 +54,8 @@ static int start(void *hwnd) {
     during = rx_startup_view(&v), during_on = v.on;
     return starts;
 }
-static MkwVkRenderer fake = {79, start, view};
-static const MkwVkRenderer *load_vulkan(const char *dll) { (void)dll; return &fake; }
+static LsVkRenderer fake = {79, start, view};
+static const LsVkRenderer *load_vulkan(const char *dll) { (void)dll; return &fake; }
 int main(void) {
     for (starts = 1; starts >= 0; starts--) {
         LsStartupView v = {0};
@@ -73,7 +73,7 @@ def main():
     a = p.parse_args()
     rx = (ROOT / "host" / "rx_backend.c").read_text(encoding="utf-8")
     cut = "\n".join([
-        between(rx, "static const MkwVkRenderer *vk;", "/* The game registers its first textures"),
+        between(rx, "static const LsVkRenderer *vk;", "/* The game registers its first textures"),
         block(rx, "int rx_start(void *hwnd) {"),
         block(rx, "int rx_startup_view(LsStartupView *out) {"),
     ])

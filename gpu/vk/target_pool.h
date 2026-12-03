@@ -12,7 +12,7 @@
 #include <deque>
 #include <utility>
 
-namespace mkwvk::target_pool {
+namespace lsvk::target_pool {
 
 inline constexpr uint64_t kMinMB = 256, kMaxMB = 768;
 // How long an image waits in the pool for the next target of its shape, in presents (RX_VK_POOL_IDLE). The dead targets come
@@ -183,4 +183,4 @@ inline Fit verdict(uint64_t pooled_bytes, uint64_t pooled_offset, uint32_t poole
     return pooled_bytes * 2 <= need_bytes * 3 || pooled_bytes <= class_bytes(need_bytes, UINT64_MAX) ? Fit::fits : Fit::too_big;
 }
 
-}  // namespace mkwvk::target_pool
+}  // namespace lsvk::target_pool

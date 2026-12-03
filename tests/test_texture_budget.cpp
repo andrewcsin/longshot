@@ -9,16 +9,16 @@
 // Falls back to the 2-argument overload on main so Commit 1 compiles and fails at runtime on the 8 GB ASTC cap.
 template <class B = bool>
 static uint64_t call_integrated_bytes(uint64_t allowed, uint64_t vram, B astc_on_cpu) {
-    if constexpr (requires(B cpu) { mkwvk::texture_rule::integrated_bytes(allowed, vram, cpu); }) {
-        return mkwvk::texture_rule::integrated_bytes(allowed, vram, astc_on_cpu);
+    if constexpr (requires(B cpu) { lsvk::texture_rule::integrated_bytes(allowed, vram, cpu); }) {
+        return lsvk::texture_rule::integrated_bytes(allowed, vram, astc_on_cpu);
     } else {
         (void)astc_on_cpu;
-        return mkwvk::texture_rule::integrated_bytes(allowed, vram);
+        return lsvk::texture_rule::integrated_bytes(allowed, vram);
     }
 }
 
 int main() {
-    using namespace mkwvk::texture_rule;
+    using namespace lsvk::texture_rule;
     const uint64_t MB = 1ull << 20, GB = 1ull << 30, RAM = 32 * GB;
     // a dedicated card: the size its preset gave it, by the card (7/12, or all but 5 GB), at most 11 GB, 2.2 GB on a small card,
     // at most 75% of what the driver allows

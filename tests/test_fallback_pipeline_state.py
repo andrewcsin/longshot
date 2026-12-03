@@ -324,7 +324,7 @@ def main():
     in_header = [m for m in ("bool vertex_bind_reuse(", "bool vertex_set_same(", "void vertex_bind_range(") if m not in source]
     if in_header and '#include "draw_key.h"' not in source:
         raise SystemExit("the source neither defines " + in_header[0] + " nor includes draw_key.h")
-    cache = CACHE.replace("/* DRAW_KEY */", '#include "draw_key.h"\n' + "".join("using mkwvk::%s;\n" % m.split()[1][:-1] for m in in_header))
+    cache = CACHE.replace("/* DRAW_KEY */", '#include "draw_key.h"\n' + "".join("using lsvk::%s;\n" % m.split()[1][:-1] for m in in_header))
     # (the bound-state structs; DynFast's sizes are the line before it)
     at = source.index("constexpr int kDynF")
     cache = cache.replace("/* DYN_CONSTS */", source[at:source.index("\n", at)])

@@ -7,7 +7,7 @@
 
 #include "vk_internal.h"
 
-namespace mkwvk::headset {
+namespace lsvk::headset {
 
 /// The copies' format, and the most pixels one has: before on()
 void picture_setup(VkFormat format, uint32_t max_w, uint32_t max_h);
@@ -38,4 +38,4 @@ inline VkImageMemoryBarrier2 layout_change(VkImage image, VkImageLayout from, Vk
     return b;
 }
 
-}  // namespace mkwvk::headset
+}  // namespace lsvk::headset

@@ -53,7 +53,7 @@ FIXTURE = r"""
 #include "descriptor_array_census.h"
 #include <cstdio>
 #include <vector>
-using namespace mkwvk;
+using namespace lsvk;
 struct D { unsigned count; };
 struct Info {   // (Shader::Info's four lists; each descriptor has a count)
     std::vector<D> texture_descriptors, texture_buffer_descriptors, image_descriptors, image_buffer_descriptors;
@@ -196,8 +196,8 @@ def source_checks(tree, vk):
     prepared, logged = prepare.find('logf("vk: prepared %zu shader programs'), prepare.find("descriptor_arrays_log(")
     if prepared < 0 or logged < prepared or "the preparation" not in prepare[logged:logged + 120]:
         fails.append("vk_draw.cpp prepare_run: the census is not logged after the preparation's line")
-    if 'descriptor_arrays_log("close");' not in block((vk / "vk_main.cpp").read_text(encoding="utf-8"), "void mkwvk_close_asked(void)"):
-        fails.append("vk_main.cpp mkwvk_close_asked: the census is not logged when the window closes")
+    if 'descriptor_arrays_log("close");' not in block((vk / "vk_main.cpp").read_text(encoding="utf-8"), "void lsvk_close_asked(void)"):
+        fails.append("vk_main.cpp lsvk_close_asked: the census is not logged when the window closes")
     # (none of it in the translator's stamp: the builder's shader_stamp.rs hashes eden/, sirit/, compat/ and three files
     # of gpu/vk)
     listing = tree / "builder" / "crates" / "build-compile" / "src" / "generated" / "shader_stamp.rs"

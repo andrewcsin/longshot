@@ -2,7 +2,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
-using namespace mkwvk::dlss_nr;
+using namespace lsvk::dlss_nr;
 int main() {
     Requirements r;
     assert(prerequisite(r) == Issue::none);

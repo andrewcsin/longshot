@@ -118,7 +118,7 @@ pub struct PaintCx<'a> {
     pub editor: Option<(u32, &'a mut Editor)>,
     /// The caret shows this present.
     pub caret_on: bool,
-    /// The controller's glyphs (`MkwUiInput.glyphs`).
+    /// The controller's glyphs (`LsUiInput.glyphs`).
     pub glyphs: u32,
     /// The window's title (its mod's name with the window's), when the root is a window.
     pub title: Option<String>,

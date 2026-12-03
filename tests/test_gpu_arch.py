@@ -24,7 +24,7 @@ FIXTURE = r"""
 #include <cstring>
 #include "gpu_arch.h"
 
-using namespace mkwvk;
+using namespace lsvk;
 
 struct Case {
     const char* label;

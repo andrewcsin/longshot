@@ -1,4 +1,4 @@
-"""The renderer's CPU texture decoder for the game side's upscale recipes (gpu/vk/texture_decode.cpp mkwvk_texture_decode,
+"""The renderer's CPU texture decoder for the game side's upscale recipes (gpu/vk/texture_decode.cpp lsvk_texture_decode,
 gpu/vk/vk_api.h): hand-built plain, BC1 to BC5, BC7 and ASTC blocks, stored block-linear, decoded and compared
 (tests/test_texture_decode.cpp). Then host/rx_backend.c's hos_texture_decode by its text: the decoder looked up when the
 back end loads, -2 before then and -3 when there will be none. No game, no GPU.
@@ -23,8 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def check_source():
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
-    load = block(backend, "static const MkwVkRenderer *load_vulkan(const char *dll) {")
-    if 'GetProcAddress(m, "mkwvk_texture_decode")' not in load or load.index("mkwvk_texture_decode") > load.index("init(&vk_host)"):
+    load = block(backend, "static const LsVkRenderer *load_vulkan(const char *dll) {")
+    if 'GetProcAddress(m, "lsvk_texture_decode")' not in load or load.index("lsvk_texture_decode") > load.index("init(&vk_host)"):
         raise SystemExit("FAIL: host/rx_backend.c: load_vulkan must take the decoder when the back end loads, before its start")
     decode = block(backend, "int hos_texture_decode(")
     if "? -3 : -2" not in decode:

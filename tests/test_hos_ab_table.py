@@ -1,7 +1,7 @@
-"""The vk_host table wires the keyboard policy (version 81, #2434: MkwVkHost's keyboard_counts, right after
+"""The vk_host table wires the keyboard policy (version 81, #2434: LsVkHost's keyboard_counts, right after
 game_settings_changed, version 77's), and tolerates a later append.
 
-Reads the real `static const MkwVkHost vk_host` initializer and `MkwVkHost` declaration. No compiler or game required.
+Reads the real `static const LsVkHost vk_host` initializer and `LsVkHost` declaration. No compiler or game required.
     python -I -B tests/test_hos_ab_table.py
 """
 import re
@@ -28,16 +28,16 @@ def check(api, backend, when=""):
     if list(table.values()).count("hos_keyboard_counts") != 1 or table.get("keyboard_counts") != "hos_keyboard_counts":
         raise AssertionError("vk_host must set keyboard_counts, and it alone, to hos_keyboard_counts" + when)
     if "int (*keyboard_counts)(int key);" not in api:
-        raise AssertionError("MkwVkHost must declare keyboard_counts" + when)
+        raise AssertionError("LsVkHost must declare keyboard_counts" + when)
     if "keyboard_counts" not in host_members(api):
-        raise AssertionError("vk_host sets keyboard_counts, which MkwVkHost lacks" + when)
-    version = int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1))
+        raise AssertionError("vk_host sets keyboard_counts, which LsVkHost lacks" + when)
+    version = int(re.search(r"#define LSVK_API_VERSION (\d+)", api).group(1))
     if version < 81:
-        raise AssertionError("keyboard_counts requires MKWVK_API_VERSION 81 or later" + when)
+        raise AssertionError("keyboard_counts requires LSVK_API_VERSION 81 or later" + when)
     # (the struct keeps the version's members together, after the versions before them: tests/vk_host_members.py)
-    host = re.sub(r"/\*.*?\*/", "", block(api, "typedef struct MkwVkHost {"), flags=re.S)
+    host = re.sub(r"/\*.*?\*/", "", block(api, "typedef struct LsVkHost {"), flags=re.S)
     if not re.search(r"\(\*game_settings_changed\)\(char \*out, size_t cap\);\s*int \(\*keyboard_counts\)\(int key\);", host):
-        raise AssertionError("keyboard_counts must immediately follow game_settings_changed in MkwVkHost" + when)
+        raise AssertionError("keyboard_counts must immediately follow game_settings_changed in LsVkHost" + when)
     return table
 
 
@@ -47,10 +47,10 @@ def main():
     check(api, backend)
 
     # a callback appended after the row (a later version) is allowed: the row is not required to stay last
-    table = block(backend, "static const MkwVkHost vk_host = {")
+    table = block(backend, "static const LsVkHost vk_host = {")
     later = backend.replace(table, table[:-1] + "    .later_callback = host_later_callback,\n}")
-    later_api = api.replace("} MkwVkHost;", "    void (*later_callback)(void);\n} MkwVkHost;")
-    later_api = re.sub(r"(#define MKWVK_API_VERSION )(\d+)", lambda m: m[1] + str(int(m[2]) + 1), later_api)
+    later_api = api.replace("} LsVkHost;", "    void (*later_callback)(void);\n} LsVkHost;")
+    later_api = re.sub(r"(#define LSVK_API_VERSION )(\d+)", lambda m: m[1] + str(int(m[2]) + 1), later_api)
     names = check(later_api, later, " (a later callback)")
     if names.get("later_callback") != "host_later_callback":
         raise AssertionError("the appended callback was not read")

@@ -130,7 +130,7 @@ BACK_ENDS = r'''
 #include <cstring>
 #include <string>
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL: %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
-namespace mkwvk {
+namespace lsvk {
 namespace dlss_nr { enum class Model { none, nvidia, fp16 }; enum class Issue { none }; }
 namespace rec { enum { B_DIRECT }; inline void boundary(int) {} }
 using VkCommandBuffer = void*;
@@ -169,8 +169,8 @@ __attribute__((noinline)) int __cdecl fake_release(void* h) { model += std::stri
 }
 @@DIRECT@@
 @@BACK_ENDS@@
-} // namespace mkwvk
-using namespace mkwvk;
+} // namespace lsvk
+using namespace lsvk;
 int main(int, char** argv) {
     // NVIDIA's file: NGX's own calls, as before
     st().nr_model = dlss_nr::Model::nvidia;

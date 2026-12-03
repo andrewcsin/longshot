@@ -3,7 +3,7 @@
 // filled in from this run (pipeline_share.h; the builders do the same with longshot-builder share), zipped into the Downloads
 // folder; then the report on the clipboard, the folder shown and the issue opened in the browser, on a worker so the present
 // is not held (vk_menu.cpp's menu_tick finishes it: menu/pipeline_list.h). In a run the sandbox confines the builder saves the
-// zip and opens the folder and the issue (MkwVkHost.builder_save_download, builder_open: the game can write neither Downloads
+// zip and opens the folder and the issue (LsVkHost.builder_save_download, builder_open: the game can write neither Downloads
 // nor start a browser of the desktop's).
 #include "menu_module.h"
 
@@ -40,7 +40,7 @@ extern char** environ;
 #include <thread>
 #include <vector>
 
-namespace mkwvk {
+namespace lsvk {
 
 #ifdef _WIN32
 HWND app_window();   // (vk_main.cpp: the game's window)
@@ -443,4 +443,4 @@ int menu_pipeline_list_state() {
     return share_value.empty() ? 0 : share_value == "Saved" ? 2 : 3;
 }
 
-} // namespace mkwvk
+} // namespace lsvk

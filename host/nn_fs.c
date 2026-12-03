@@ -1228,7 +1228,7 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     char path[HOS_FS_PATH];
     int writable = 0;
     const char *g = gstr(ARG(1));
-    /* (mkw-recomp 16bc3bc: the host's file calls block, so the virtual core goes to another thread meanwhile, as
+    /* (upstream 16bc3bc: the host's file calls block, so the virtual core goes to another thread meanwhile, as
        Horizon would run another while this one waits for the file system. The game's ARes loaders held it up to 250 ms.)
        (longshot) From before host_path: the first open of a button-prompt file builds it there (prompts.c,
        ~300 ms on Linux), and other threads that open it meanwhile wait in there for the build; with the core held
@@ -1243,7 +1243,7 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     }
     int want_write = (ARG(2) & 6) != 0;
     if (want_write && !writable) { if (away) hos_vcore_back(); RET(R_PATH_NOT_FOUND); return; }
-    /* (mkw-recomp) HOS_NO_MOVIES=1: MKW's WebM movies (cup openings, billboards, emblems) are not found, and the
+    /* HOS_NO_MOVIES=1: the upstream game's WebM movies (cup openings, billboards, emblems) are not found, and the
        game goes on without them (decoded by nn_video.c otherwise) */
     if (!want_write && env_on("HOS_NO_MOVIES")) {
         const size_t n = strlen(g);

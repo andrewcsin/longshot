@@ -135,7 +135,7 @@ impl Kind {
     }
 }
 
-/// The events a node asked for (its `on*` props): `MKW_UI_WANT_*`.
+/// The events a node asked for (its `on*` props): `LS_UI_WANT_*`.
 pub mod want {
     /// `onPress`.
     pub const PRESS: u32 = 1;
@@ -605,7 +605,7 @@ impl Default for WorldProps {
     }
 }
 
-/// A World root behind the scene (`MKW_UI_OCCLUDE_*`).
+/// A World root behind the scene (`LS_UI_OCCLUDE_*`).
 pub mod occlude {
     /// Drawn anyway.
     pub const NONE: u8 = 0;

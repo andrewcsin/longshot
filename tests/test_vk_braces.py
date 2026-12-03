@@ -1,8 +1,8 @@
 """The renderer's sources keep their braces balanced (gpu/vk): no `}` closes more than was opened, and each file ends with
 every brace closed.
 
-A brace too many between two functions closes the namespace early: what follows falls outside `namespace mkwvk`, where
-vk_internal.h doesn't declare it, and the file's own closing `} // namespace mkwvk` is one too many. The build then stops
+A brace too many between two functions closes the namespace early: what follows falls outside `namespace lsvk`, where
+vk_internal.h doesn't declare it, and the file's own closing `} // namespace lsvk` is one too many. The build then stops
 at that file (#1105 did that to vk_replay.cpp after present_thread_drain()). The checks that cut single functions out of a
 source never see a brace between functions, so this reads each file whole: comments, string and character literals (raw
 strings too) and preprocessor lines left out, and only the first branch of each #if / #ifdef counted, as the build of

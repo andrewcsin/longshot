@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-namespace mkwvk {
+namespace lsvk {
 
 int output_pick = 0;   // (the Output device row: 0 Default, then output_devices from 1; past them, the saved one unplugged)
 constexpr int kMaxMics = 64;   // (the Microphone row: Off, Default, then at most this many of the host's)
@@ -185,4 +185,4 @@ void menu_caps_audio(LsCapabilities* out) {
         caps_name(out->mics[out->n_mics++], LS_CAPS_NAME_BYTES, host->mic_name(i));
 }
 
-} // namespace mkwvk
+} // namespace lsvk

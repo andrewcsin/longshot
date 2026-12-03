@@ -9,7 +9,7 @@
 
 #include "menu/settings_apply.h"   // (#2434: MENU_PRESS)
 
-namespace mkwvk {
+namespace lsvk {
 
 // (longshot) Vibration (host/vibration.h): what plays each controller, and how strongly. Auto plays the best a controller
 // can do, Basic its motors, Off nothing; the strength is one percent of what the game asks for, every backend's. The host
@@ -22,4 +22,4 @@ std::atomic<int> vibration_status_cache{0};   // (no controller until the host r
 // (#2434: its buttons by their keys, apart from the rows: the game's typed press)
 MENU_PRESS(test_vibration, "test_vibration", false) { menu_rumble_test(); }
 
-} // namespace mkwvk
+} // namespace lsvk

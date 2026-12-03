@@ -11,7 +11,7 @@
 
 #define CHECK(name, condition) do { if (!(condition)) { std::fprintf(stderr, "FAIL %s at line %d\n", name, __LINE__); return 1; } } while (0)
 
-namespace fs = mkwvk::fps_stats;
+namespace fs = lsvk::fps_stats;
 
 static bool near(double a, double b, double e = 1e-3) { return std::fabs(a - b) <= e; }
 
@@ -173,8 +173,8 @@ int main() {
     fs::low_text(b, sizeof b, 52.4);
     CHECK("low text: a frame time, beside the frame time", !std::strcmp(b, "1% low 19.1 ms"));
     {   // the footer's render lines: what drew (upscale_route::Sample), and the rows as set only for what was asked for
-        namespace ur = mkwvk::upscaler_rows;
-        namespace route = mkwvk::upscale_route;
+        namespace ur = lsvk::upscaler_rows;
+        namespace route = lsvk::upscale_route;
         std::string l[2];
         const auto lines = [&](route::Route r, int engine, unsigned iw, unsigned ih, unsigned ow, unsigned oh, int upscaler,
                                int resolution, bool fxaa = false) {

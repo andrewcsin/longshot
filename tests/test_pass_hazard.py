@@ -49,7 +49,7 @@ def main():
 #include <cstdlib>
 #define CHECK(x) do {{ if (!(x)) {{ std::fprintf(stderr, "FAIL:%d %s\\n", __LINE__, #x); std::exit(1); }} }} while (0)
 #include "draw_key.h"
-using namespace mkwvk;
+using namespace lsvk;
 int main() {{
     CHECK(writes_sampled_target(1u, 1u));
     CHECK(writes_sampled_target(0x100u, 0x100u));

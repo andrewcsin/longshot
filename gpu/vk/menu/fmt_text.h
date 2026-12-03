@@ -6,7 +6,7 @@
 #include <cstdio>
 #include <string>
 
-namespace mkwvk {
+namespace lsvk {
 /// The format filled, as a string
 inline std::string fmt_text(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 inline std::string fmt_text(const char* fmt, ...) {
@@ -17,4 +17,4 @@ inline std::string fmt_text(const char* fmt, ...) {
     va_end(a);
     return b;
 }
-} // namespace mkwvk
+} // namespace lsvk

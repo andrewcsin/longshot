@@ -68,7 +68,7 @@ FIXTURE = r"""
 #include <cstdio>
 #include <cstring>
 #include <string>
-using namespace mkwvk;
+using namespace lsvk;
 
 static const char* test_env = nullptr;   // (RX_VK_MESH_SHARED_WARP as the case has it; nullptr: unset)
 static const char* test_getenv(const char* name) {

@@ -60,6 +60,6 @@ HOS_SETTING_C = (
 )
 
 
-# mkwvk::settings_now() / settings_start() as a check's cut of renderer code reads them (tests/settings_stand_in.h: one
-# all-zero snapshot, mkwvk::test_settings(), that a fixture may set first). Put it at file scope, before the cut code.
+# lsvk::settings_now() / settings_start() as a check's cut of renderer code reads them (tests/settings_stand_in.h: one
+# all-zero snapshot, lsvk::test_settings(), that a fixture may set first). Put it at file scope, before the cut code.
 SETTINGS_CXX = '#include "%s"\n' % (ROOT / "tests" / "settings_stand_in.h").as_posix()

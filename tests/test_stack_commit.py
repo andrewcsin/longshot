@@ -3,7 +3,7 @@ host/hos_thread.c), each page committed as it grows. At the commit limit Windows
 overflow (0xc00000fd) with the stack nearly unused: a 24 GB PC at its limit crashed so on PreActorModelCompose. Guest memory
 already waits there for the renderer to give commit back (commit_wait); a stack now does too, and goes on.
 
-Compiles the real code of host/mkw_glue.c from commit_wait to the crash report (the commit waits, the out-of-memory notice,
+Compiles the real code of host/hos_glue.c from commit_wait to the crash report (the commit waits, the out-of-memory notice,
 the first-touch handler and what sits beside it) with tests/stack_commit_test.c, registering the vectored handlers
 hos_commit_init registers from that code, as it does. Each case in its own process, which puts itself in a Job object with a
 commit limit and fills it:
@@ -36,11 +36,11 @@ OOM_LINE = "mem: Windows is out of memory (RAM and page file)"
 
 
 def cut(glue):
-    """mkw_glue.c from commit_wait to the comment before the crash report: the commit waits and their handlers"""
+    """hos_glue.c from commit_wait to the comment before the crash report: the commit waits and their handlers"""
     start = glue.find("static int commit_wait(void *p, SIZE_T size)")
     end = glue.find("/* A crash nothing handles")
     if start < 0 or end < start:
-        raise SystemExit("FAIL: mkw_glue.c has no commit_wait ... 'A crash nothing handles' stretch")
+        raise SystemExit("FAIL: hos_glue.c has no commit_wait ... 'A crash nothing handles' stretch")
     at = glue.rfind("\n/*", 0, start)   # (with commit_wait's own comment)
     return glue[at if at >= 0 else start:end]
 
@@ -74,7 +74,7 @@ def main():
     cc = shutil.which(args.cc) or shutil.which("gcc")
     if not cc:
         raise SystemExit("test_stack_commit: no C compiler %r (pass --cc)" % args.cc)
-    glue = (ROOT / "host/mkw_glue.c").read_text(encoding="utf-8")
+    glue = (ROOT / "host/hos_glue.c").read_text(encoding="utf-8")
     code = cut(glue)
     flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS
     with tempfile.TemporaryDirectory(prefix="stack-commit-") as temporary:

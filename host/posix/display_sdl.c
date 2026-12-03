@@ -1,7 +1,7 @@
 /* (linux) The game's window on SDL (host/hos_sdl.c: SDL3, Wayland when there is one, else X11; or SDL2): what
    host/display.c is on Windows. The window lives on the process's main thread, as SDL wants it (hos_main.c runs the
    game on a thread of its own on Linux); the Vulkan back end makes its surface through SDL (gpu/vk/vk_api.h
-   MkwVkWindow), on a thread of its own so the window keeps answering while the shaders are prepared.
+   LsVkWindow), on a thread of its own so the window keeps answering while the shaders are prepared.
 
    The keyboard's state goes to hos_posix_keys (GetAsyncKeyState, for nn_hid.c and the Insert menu), each key pressed to
    the renderer's single presses (hos_vk_note_key_press, as host/display.c's WM_KEYDOWN), the window's focus and the
@@ -40,7 +40,7 @@ void rx_close_asked(void);
 void hos_sdl_pads_pump(void);   /* host/pad_sdl.c: controllers, on this thread, as SDL's queue wants */
 void hos_restart_ask(void);        /* (host/hos_close.c: the Insert menu's Restart now) */
 void hos_window_closed_exit(void);
-int hos_text_focus(void);           /* (host/rx_backend.c: the Insert menu's text fields, MkwVkHost.take_text) */
+int hos_text_focus(void);           /* (host/rx_backend.c: the Insert menu's text fields, LsVkHost.take_text) */
 void hos_text_put(uint32_t c);
 void hos_text_put_utf8(const char *s, int first_line);
 void hos_vk_note_key_press(unsigned key);   /* (host/rx_backend.c: the renderer's single key presses) */
@@ -73,7 +73,7 @@ void hos_mouse_give_back(int32_t dx, int32_t dy) {
     InterlockedExchangeAdd(&mouse_dy, dy);
 }
 
-/* ---- the free mouse, for the Insert menu (gpu/vk/vk_api.h MkwVkPointer): set on the main thread, read on the renderer's ---- */
+/* ---- the free mouse, for the Insert menu (gpu/vk/vk_api.h LsVkPointer): set on the main thread, read on the renderer's ---- */
 static HosPointer pointer = HOS_POINTER_INIT;
 static int ptr_in;
 static uint32_t ptr_held;
@@ -86,7 +86,7 @@ void hos_display_first_frame(void) {
     if (__atomic_load_n(&launcher_window, __ATOMIC_RELAXED) == hidden)
         __atomic_compare_exchange_n(&launcher_window, &hidden, 2, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
 }
-int hos_mouse_pointer(MkwVkPointer *out) { return hos_pointer_take(&pointer, out); }
+int hos_mouse_pointer(LsVkPointer *out) { return hos_pointer_take(&pointer, out); }
 
 /* (longshot, tests) the control bridge's pointer (hos_display_pointer): while on, its point and buttons stand for the real
    mouse's in every sample, so a click lands where the test put it whatever the real cursor does; off again with its leave */
@@ -105,7 +105,7 @@ static void pointer_publish_at(float x, float y, uint32_t pressed, int wheel) {
     int ww = 0, wh = 0, pw = 0, ph = 0;
     hos_sdl_window_size(window, &ww, &wh);
     hos_sdl_pixel_size(window, &pw, &ph);
-    MkwVkPointer sample = {0};
+    LsVkPointer sample = {0};
     sample.width = pw, sample.height = ph;
     const double px = ww > 0 ? floor((double)x * pw / ww) : 0;
     const double py = wh > 0 ? floor((double)y * ph / wh) : 0;
@@ -171,8 +171,8 @@ static void gm_mouse_moved(float x, float y) {
     gm_mx = x, gm_my = y;
     gm_mouse_used();
 }
-/* (longshot, MkwVkHost.cursor, version 88) the cursor's shape UI asks for over what is under the pointer (gpu/vk/ui_draw.h's
-   MKW_UI_CURSOR_*): the presenting thread keeps it here when it changes, this thread sets it at its next turn; the arrow while
+/* (longshot, LsVkHost.cursor, version 88) the cursor's shape UI asks for over what is under the pointer (gpu/vk/ui_draw.h's
+   LS_UI_CURSOR_*): the presenting thread keeps it here when it changes, this thread sets it at its next turn; the arrow while
    the cursor is hidden or the mouse captured, the shape back with the cursor */
 static volatile int cursor_wanted;
 static int cursor_shape_set;
@@ -296,7 +296,7 @@ static void keys_update(void) {
     for (int i = 0; i < 256; i++) hos_posix_keys[i] = v[i];
     __atomic_store_n(&hos_posix_bridge_held, bridge, __ATOMIC_RELEASE);
 }
-/* a key pressed, for the renderer's single presses (host/rx_backend.c hos_vk_note_key_press, MkwVkHost.take_key_press),
+/* a key pressed, for the renderer's single presses (host/rx_backend.c hos_vk_note_key_press, LsVkHost.take_key_press),
    as Windows' WM_KEYDOWN notes them (host/display.c): not a held key's repeats; Shift and Ctrl as VK_SHIFT and
    VK_CONTROL; nothing with Alt (Windows sends those as WM_SYSKEYDOWN: Alt+Enter is fullscreen, not Enter). A key the
    control bridge pushed (e->bridge, hos_display_push_key) is noted as the bridge's: the menu takes it unfocused too */
@@ -310,7 +310,7 @@ static void key_press(const HosSdlEvent *e) {
     else if (vk) hos_vk_note_key_press((unsigned)vk);
 }
 
-/* ---- (longshot) typed text, for the Insert menu's text field that has the keyboard (MkwVkHost.take_text): SDL's text input on
+/* ---- (longshot) typed text, for the Insert menu's text field that has the keyboard (LsVkHost.take_text): SDL's text input on
    only while one has it (hos_text_focus), so no input method opens over the game; its editing keys, repeats too; paste ---- */
 static volatile int paste_asked;
 void hos_display_paste(void) { __atomic_store_n(&paste_asked, 1, __ATOMIC_RELEASE); }   /* (the menu's Paste: on this thread) */
@@ -364,7 +364,7 @@ int hos_display_push_key(int scancode) {
     return hos_sdl_push_key(scancode, 1) && hos_sdl_push_key(scancode, 0);
 }
 /* (longshot) the control bridge's pointer command (host/control.c, a test's mouse): action 0 moves it to x, y (the window's
-   pixels, the swapchain's as a rule: MkwVkPointer), 1 presses button there (HOS_MOUSE_* bits), 2 lets it go, 3 gives the
+   pixels, the swapchain's as a rule: LsVkPointer), 1 presses button there (HOS_MOUSE_* bits), 2 lets it go, 3 gives the
    mouse back to the real one. Published at once, as the window's own samples are, whether or not the window has the focus
    (as the bridge's keys count); not while the game has the mouse captured. 0 with no window (HOS_HEADLESS) or no size yet */
 int hos_display_pointer(int action, int x, int y, uint32_t button) {
@@ -375,7 +375,7 @@ int hos_display_pointer(int action, int x, int y, uint32_t button) {
         hos_pointer_reset(&pointer);   /* (the real mouse's next sample sets it again) */
         return 1;
     }
-    MkwVkPointer sample = {0};
+    LsVkPointer sample = {0};
     hos_pointer_size(&pointer, &sample.width, &sample.height);
     if (sample.width <= 0 || sample.height <= 0) return 0;
     uint32_t held = __atomic_load_n(&bridge_ptr_held, __ATOMIC_RELAXED);
@@ -390,7 +390,7 @@ int hos_display_pointer(int action, int x, int y, uint32_t button) {
     hos_pointer_publish(&pointer, sample, !mouse_captured);
     return 1;
 }
-static MkwVkMonitor window_monitors[HOS_MONITOR_MAX];
+static LsVkMonitor window_monitors[HOS_MONITOR_MAX];
 static uint32_t window_monitor_tokens[HOS_MONITOR_MAX];
 static int window_monitor_count;
 static void refresh_monitors(void) {
@@ -414,7 +414,7 @@ static void desktop_size(void *w, int *width, int *height) {
     (void)w;
     *width = __atomic_load_n(&desktop_w, __ATOMIC_RELAXED), *height = __atomic_load_n(&desktop_h, __ATOMIC_RELAXED);
 }
-static MkwVkWindow vk_window = {MKWVK_WINDOW_VERSION, create_surface, drawable_size, NULL, refresh_mhz, desktop_size};
+static LsVkWindow vk_window = {LSVK_WINDOW_VERSION, create_surface, drawable_size, NULL, refresh_mhz, desktop_size};
 
 /* Esc let the captured mouse go just before it opened the Insert menu (Menu shortcut "Insert, F1 or Esc"):
    the capture that comes back when the menu closes. Spent by the next capture or menu */

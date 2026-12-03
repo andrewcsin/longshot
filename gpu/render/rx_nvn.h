@@ -163,9 +163,9 @@ enum {
     NOP_SET_TEX_POOL, NOP_SET_SAMP_POOL, NOP_COPY_B2T, NOP_COPY_STRIDE, NOP_BLEND_COLOR, NOP_COPY_T2B, NOP_BIND_IMG,
     NOP_COPY_T2T, NOP_RESET_COUNTER, NOP_CLEAR_TEX, NOP_DEPTH_CLAMP, NOP_RENDER_ENABLE, NOP_RASTER_DISCARD,
     NOP_RENDER_COND, NOP_PRIMITIVE_RESTART, NOP_BIND_BUFS,
-    NOP_DRAW_INDIRECT, NOP_DISPATCH_INDIRECT,   /* (mkw-recomp: NVN2's GPU-driven draws) */
-    NOP_DRAW_MESH,                              /* (mkw-recomp: NVN2 mesh shading; the WebGPU replay leaves it out) */
-    NOP_WAIT_EVENT,                             /* (mkw-recomp: a wait for an event another queue's work signals) */
+    NOP_DRAW_INDIRECT, NOP_DISPATCH_INDIRECT,   /* (NVN2's GPU-driven draws) */
+    NOP_DRAW_MESH,                              /* (NVN2 mesh shading; the WebGPU replay leaves it out) */
+    NOP_WAIT_EVENT,                             /* (a wait for an event another queue's work signals) */
     NOP_PUSH_CONST,                             /* (longshot: nvnCommandBufferPushComputeConstants) */
     NOP_CLEAR_BUF,                              /* (longshot: nvnCommandBufferClearBuffer) */
     NOP_COUNT_
@@ -210,7 +210,7 @@ typedef struct { uint32_t offset, size; /* data follows */ } nvn_p_push_const;
 /* (longshot) a buffer range filled with a 32-bit value */
 typedef struct { uint64_t dst, size; uint32_t value, pad; } nvn_p_clear_buf;
 typedef struct { int32_t enable, index; } nvn_p_restart;
-/* (mkw-recomp) indirect draws: up to max draws of `stride`-byte arguments at `indirect` (indexed: count, instances,
+/* indirect draws: up to max draws of `stride`-byte arguments at `indirect` (indexed: count, instances,
    first index, base vertex, base instance; arrays: count, instances, first, base instance), as many as the 32-bit
    value at count_addr says when there is one; read at replay, after the GPU's writes there reached guest memory */
 typedef struct { int32_t indexed, prim, itype, max, stride, pad; uint64_t ibuf, indirect, count_addr; } nvn_p_draw_indirect;

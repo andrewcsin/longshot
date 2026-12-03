@@ -74,7 +74,7 @@ def check_sources():
     check("s.cam.valid = false" not in twd, "temporal_world_depth takes the frame's camera from the upscalers after it")
 
     ui = read("gpu/vk/vk_ui.cpp")
-    tick = block(ui, "void occlusion_tick(const MkwUiFrame* f, bool scene_ok) {")
+    tick = block(ui, "void occlusion_tick(const LsUiFrame* f, bool scene_ok) {")
     check("if (!anchors.empty() || !occlusion.empty()) world_depth_publish(anchors);" in tick and
           "if (!occlusion.empty() && world_depth_collect(got))" in tick,
           "vk_ui.cpp occlusion_tick does not publish UI's World roots, or collects with none asking")

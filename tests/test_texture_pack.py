@@ -41,7 +41,7 @@ LIFETIME = r"""
 #include <unordered_map>
 #include <vector>
 #include "texture_pack.h"
-using namespace mkwvk;
+using namespace lsvk;
 // (the Vulkan and NVN names the cut code uses, with Vulkan's values: the ASTC formats' sRGB ones are the odd ones after 4x4)
 enum VkFormat {
     VK_FORMAT_UNDEFINED = 0, VK_FORMAT_R4G4B4A4_UNORM_PACK16 = 2, VK_FORMAT_R5G6B5_UNORM_PACK16 = 4,
@@ -404,13 +404,13 @@ def check_source():
     if frame.index("pack_on()") > frame.index("pack_images.trim"):
         raise SystemExit("pack_frame must do nothing with no pack")
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
-    # (version 54: the game side's three functions in MkwVkHost, then version 55's two and 56's one, later versions'
+    # (version 54: the game side's three functions in LsVkHost, then version 55's two and 56's one, later versions'
     #  after them: tests/vk_host_members.py; host/rx_backend.c's vk_host sets each to the game side's function)
     want = ["game_texture_replacement", "game_texture_replacement_image", "game_texture_replacement_free"]
     later = ["game_post_report", "game_world_draws", "game_world_models"]
     if api_version(api) < 93 or not in_order(host_members(api), ["builder_open"] + want + later) or \
             not in_order(host_members(api), ["game_reshade_generation", "game_texture_replacements_generation"]):
-        raise SystemExit("vk_api.h: MkwVkHost's game_texture_replacement functions are not version 54's, before 55's and 56's")
+        raise SystemExit("vk_api.h: LsVkHost's game_texture_replacement functions are not version 54's, before 55's and 56's")
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     wrong = host_sets(host_table(backend), [(m, m) for m in want + later + ["game_texture_replacements_generation"]])
     if wrong:

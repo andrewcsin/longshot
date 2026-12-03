@@ -38,7 +38,7 @@ Out format_to(Out out, std::string_view f, Args&&... args) {
     return std::vformat_to(std::move(out), f, std::make_format_args(args...));
 }
 template <typename Out, typename... Args>
-auto format_to_n(Out out, std::iter_difference_t<Out> n, std::string_view f, Args&&... args) {   // (mkw-recomp: Eden's
+auto format_to_n(Out out, std::iter_difference_t<Out> n, std::string_view f, Args&&... args) {   // (Eden's
     const std::string text = std::vformat(f, std::make_format_args(args...));
     const auto size = (std::iter_difference_t<Out>)text.size();
     for (std::iter_difference_t<Out> i = 0; i < size && i < n; i++) *out++ = text[(size_t)i];

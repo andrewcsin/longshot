@@ -11,7 +11,7 @@
 #include <cstdio>
 #include <string>
 
-namespace mkwvk {
+namespace lsvk {
 
 // (#2434: the GPU device as the run started, a restart's: menu_set_gpu_count finds the card it names. Robust buffers and
 // ASTC as RGBA8 are read from the start's snapshot where they are used)
@@ -19,4 +19,4 @@ MENU_SETTINGS(gpu_rows, "gpu_device") {
     take_setting(opts.gpu_device, at_start.gpu_device);
 }
 
-} // namespace mkwvk
+} // namespace lsvk

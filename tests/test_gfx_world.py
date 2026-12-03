@@ -89,7 +89,7 @@ def check_wiring(c):
     draw = (vk / "vk_draw.cpp").read_text(encoding="utf-8")
     written = block(draw, "static void finish_upscale_picture(")
     c.true("renderer: the world layer is drawn on the upscale's picture before the effects after it, then frame "
-           "generation's copy", written.index("world_layer_run(cmd, picture)") < written.index("fx_run(cmd, MKWVK_FX_AFTER_UPSCALE")
+           "generation's copy", written.index("world_layer_run(cmd, picture)") < written.index("fx_run(cmd, LSVK_FX_AFTER_UPSCALE")
            < written.index("framegen_hud_before"), written)
     c.true("renderer: world_layer_any() asked first there (one relaxed load)", "world_layer_any() && world_layer_run(" in written,
            written)
@@ -142,9 +142,9 @@ def check_wiring(c):
     api = (vk / "vk_api.h").read_text(encoding="utf-8")
     # (later versions' members after them: tests/vk_host_members.py)
     world = ["game_post_report", "game_world_draws", "game_world_models"]
-    c.true("vk_api.h: version 55's two functions, then 56's, together in MkwVkHost, after version 54's",
+    c.true("vk_api.h: version 55's two functions, then 56's, together in LsVkHost, after version 54's",
            in_order(host_members(api), ["game_texture_replacement_free"] + world))
-    c.true("vk_api.h: MKWVK_API_VERSION 56 or later", api_version(api) >= 56)
+    c.true("vk_api.h: LSVK_API_VERSION 56 or later", api_version(api) >= 56)
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     c.true("host/rx_backend.c: vk_host sets them to the game side's functions",
            not host_sets(host_table(backend), [(m, m) for m in world]), host_sets(host_table(backend), [(m, m) for m in world]))

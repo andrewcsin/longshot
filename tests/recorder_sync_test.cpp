@@ -38,7 +38,7 @@ extern "C" __declspec(dllimport) unsigned int __stdcall SetErrorMode(unsigned in
 extern "C" __declspec(dllimport) int __stdcall GetThreadTimes(void*, void*, void*, void*, void*);   // (--idle: the recorder's CPU)
 #endif
 
-namespace mkwvk {
+namespace lsvk {
 thread_local uint64_t work_epoch = 0;   // (vk_work.h's counts, as vk_texture.cpp defines them)
 thread_local bool other_work_since_barrier = true;
 bool gprof_glue_on() { return false; }   // (vk_work.h's profiler glue, off as with RX_VK_PASS_TIMING under 3)
@@ -55,7 +55,7 @@ void logf(const char* fmt, ...) {   // (the renderer's log: printed, for test_re
     va_end(a);
     std::printf("LOG: %s\n", b);
 }
-} // namespace mkwvk
+} // namespace lsvk
 
 // ---- the arena's aligned blocks: counted (a block lost is a leak), and the Nth one made to fail (g_fail_nth: an allocation failure;
 // the throwing form throws std::bad_alloc as the system's does)
@@ -94,7 +94,7 @@ void operator delete(void* p, size_t, std::align_val_t) noexcept { aligned_put(p
 void operator delete[](void* p, size_t, std::align_val_t) noexcept { aligned_put(p); }
 void operator delete(void* p, std::align_val_t, const std::nothrow_t&) noexcept { aligned_put(p); }
 void operator delete[](void* p, std::align_val_t, const std::nothrow_t&) noexcept { aligned_put(p); }
-using namespace mkwvk;
+using namespace lsvk;
 
 // ---- the fake driver's log (RX_VK_RECORDER=thread: the recorder thread and the producer both call the fake: one lock for the log,
 // and a command buffer's in-use flag held across each call, so two calls on one command buffer at once are seen, not serialized)

@@ -751,17 +751,17 @@ COPY_SWITCH = r'''
 #include <cstdio>
 #include <cstdlib>
 #include "device_policy.h"
-static struct { mkwvk::DevicePolicy policy; } dev;
+static struct { lsvk::DevicePolicy policy; } dev;
 ''' + "%COPY%" + r'''
 int main() {
     int driver = 0, type = 0;
     if (std::sscanf(getenv("FAKE_GPU"), "%d,%d", &driver, &type) != 2) return 2;
-    mkwvk::DeviceFacts f;
+    lsvk::DeviceFacts f;
     f.driver_id = (VkDriverId)driver, f.device_type = (VkPhysicalDeviceType)type;
-    dev.policy = mkwvk::device_policy(f);
+    dev.policy = lsvk::device_policy(f);
     LsSettings s{};
     s.occlusion_copy = getenv("FAKE_SETTING") ? atoi(getenv("FAKE_SETTING")) : 0;
-    mkwvk::device_policy_settings(dev.policy, f, s);
+    lsvk::device_policy_settings(dev.policy, f, s);
     std::printf("%d\n", occ_copy_wanted() ? 1 : 0);
 }
 '''

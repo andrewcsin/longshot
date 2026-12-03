@@ -65,7 +65,7 @@ def main():
     descriptors = block(source, "struct Pushed {") + ";\n" + "\n".join(block(source, marker) for marker in here([
         "void words_append(", "int words_same_store(", "bool bind_descriptors("]))
     fixture = fixture.replace("/* DESCRIPTORS */", descriptors)
-    fixture = fixture.replace("/* DRAW_KEY */", '#include "draw_key.h"' if key_h.is_file() else "namespace mkwvk {}")
+    fixture = fixture.replace("/* DRAW_KEY */", '#include "draw_key.h"' if key_h.is_file() else "namespace lsvk {}")
     fixture = fixture.replace("/* PARAMS */", params).replace("/* ENUMS */", enums).replace("/* ACTUAL */", actual)
     cases = ["healthy", "host-oom", "device-oom", "unknown", "error-output", "generation-retry", "thread-retry",
              "independent", "valid-after-failure", "owner-commit", "seen-commit", "mine-commit", "failure-commit",

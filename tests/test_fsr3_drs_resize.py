@@ -58,7 +58,7 @@ static int checks = 0, failures = 0;
     } \
 } while (0)
 
-namespace mkwvk {
+namespace lsvk {
 struct Options { int resolution = 0; };   // (vk_menu.h: 0 is Render resolution = Auto, else a fixed share of the output)
 static Options opts;
 static bool menu_render_resolution_auto() { return opts.resolution == 0; }
@@ -202,10 +202,10 @@ static void vkCmdCopyBufferToImage(VkCommandBuffer, VkBuffer, VkImage, VkImageLa
 
 MAIN = r'''
 }   // namespace fsr3
-}   // namespace mkwvk
+}   // namespace lsvk
 
-using namespace mkwvk::fsr3;
-using mkwvk::opts;
+using namespace lsvk::fsr3;
+using lsvk::opts;
 
 static Inputs make_inputs(uint32_t rw, uint32_t rh, uint32_t uw, uint32_t uh, bool reset = false) {
     Inputs in{};

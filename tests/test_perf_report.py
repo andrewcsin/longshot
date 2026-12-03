@@ -61,7 +61,7 @@ def wiring():
                    ("vk_replay.cpp", "kMovieUpscalerDropped"), ("vk_dlss.cpp", "kDlssRecreated")):
         check(use in (vk / f).read_text(encoding="utf-8"), "%s reports %s" % (f, use))
     main_cpp = (vk / "vk_main.cpp").read_text(encoding="utf-8")
-    close = main_cpp[main_cpp.index("void mkwvk_close_asked(void) {"):]
+    close = main_cpp[main_cpp.index("void lsvk_close_asked(void) {"):]
     check("perf_report_final(-1)" in close[:close.index("\n}\n")],
           "the window's close writes the last summary (ExitProcess is _exit on Linux: no atexit)")
     api = (vk / "vk_api.h").read_text(encoding="utf-8")

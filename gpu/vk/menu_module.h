@@ -18,7 +18,7 @@
 #include "menu/fmt_text.h"   // (a text from a format: fmt_text)
 
 
-namespace mkwvk {
+namespace lsvk {
 
 /// (an input recording now, the host's input_status: menu/input_recording.cpp's presses; refused: why the last start was not)
 struct MenuInputStatus {
@@ -56,4 +56,4 @@ const char* game_lang_name(int index);
 } // namespace i18n
 // ---- end of what modules ask the renderer ----
 
-} // namespace mkwvk
+} // namespace lsvk

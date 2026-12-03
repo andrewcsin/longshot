@@ -19,7 +19,7 @@
 
 #include "../render/nvn_api.h"   // (NVN's constants: C)
 
-namespace mkwvk {
+namespace lsvk {
 
 // ---- NVN state to Vulkan ----
 inline VkCompareOp compare_op(uint32_t f) {
@@ -322,4 +322,4 @@ inline bool index_bind_same(uint64_t buffer, uint64_t offset, uint32_t type, uin
     return on && buffer && buffer == cached_buffer && offset == cached_offset && type == cached_type;
 }
 
-} // namespace mkwvk
+} // namespace lsvk

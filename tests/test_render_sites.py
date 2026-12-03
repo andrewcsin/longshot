@@ -60,7 +60,7 @@ class RenderSitesTests(unittest.TestCase):
         self.assertIn("volatile int hos_scene_rgba16f = 0;", vi, "host/nn_vi.c does not define hos_scene_rgba16f, off at start")
         self.assertIn("volatile int hos_scene_rgba16f_wanted = 0;", vi, "no mod asks for the RGBA16F scene at start")
         self.assertIn("volatile uint32_t hos_fixed_scale_bits = 0x3f800000;", vi, "the fixed scale is not 1.0 at start")
-        # (the renderer asks the host for the scene's format, MkwVkHost.scene_rgba16f; the tone mapper is no option of its)
+        # (the renderer asks the host for the scene's format, LsVkHost.scene_rgba16f; the tone mapper is no option of its)
         self.assertIn("static int host_scene_rgba16f(void) { return hos_scene_rgba16f; }", read("host/rx_backend.c"))
         self.assertIn("host->scene_rgba16f && host->scene_rgba16f() != 0", read("gpu/vk/vk_menu.cpp"))
         code = re.sub(r"/\*.*?\*/|//[^\n]*", "", read("gpu/vk/vk_api.h") + read("gpu/vk/vk_replay.cpp") + vi, flags=re.S)

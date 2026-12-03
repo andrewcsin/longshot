@@ -42,7 +42,7 @@ DRIVER = r'''#include <cstdio>
 #include "start_steps.h"   // (the fix's one count over both passes)
 #define HAVE_STEPS 1
 #endif
-using namespace mkwvk;
+using namespace lsvk;
 static int fails;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); fails++; } } while (0)
 typedef void (*Progress)(size_t, size_t);

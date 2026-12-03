@@ -30,7 +30,7 @@ def block(text, marker):
 
 
 def source_contract():
-    glue = (ROOT / "host/mkw_glue.c").read_text(encoding="utf-8")
+    glue = (ROOT / "host/hos_glue.c").read_text(encoding="utf-8")
     threads = (ROOT / "host/hos_thread.c").read_text(encoding="utf-8")
     report = block(glue, "static LONG WINAPI report_crash(")
     assert report.index("record_exception(info);") < report.index("GetModuleHandleExA(")

@@ -130,14 +130,14 @@ bool create_device_buffer(uint64_t, VkBufferUsageFlags, VkBuffer& buffer, VmaAll
 }
 uint64_t vkGetBufferDeviceAddress(VkDevice, const VkBufferDeviceAddressInfo* info) { return info->buffer; }
 void logf(const char*, ...) {}
-namespace mkwvk {   // (the functions as vk_memory.cpp has them: there they are in mkwvk, which finds vram_pressure)
+namespace lsvk {   // (the functions as vk_memory.cpp has them: there they are in lsvk, which finds vram_pressure)
 // (the game's settings as the start had them: writeback_shadow_mb Auto, 0, as with no game (RX_VK_WB_SHADOW_MB unset))
 struct FixtureSettings { int32_t writeback_shadow_mb = 0; };
 const FixtureSettings& settings_start() { static const FixtureSettings s; return s; }
 ''' + helper + r'''
-}   // namespace mkwvk
-using mkwvk::shadow_make;
-using mkwvk::shadows_check_room;
+}   // namespace lsvk
+using lsvk::shadow_make;
+using lsvk::shadows_check_room;
 const uint64_t MB = 1ull << 20;
 void vram(uint64_t used, uint64_t allowed) { vram_used = used, vram_allowed = allowed, vram_block_free = 0; }
 void vram3(uint64_t used, uint64_t allowed, uint64_t block_free) {

@@ -1,4 +1,4 @@
-/* A thread's stack at Windows' commit limit (host/mkw_glue.c), around the real code from commit_wait to the crash report cut out
+/* A thread's stack at Windows' commit limit (host/hos_glue.c), around the real code from commit_wait to the crash report cut out
    by tests/test_stack_commit.py (stack_commit.inc), with the vectored handlers hos_commit_init registers from it
    (stack_commit_handlers.inc). Windows only: the process puts itself in a Job object whose commit limit it then fills, as a PC
    at its limit is, and a thread with a 64 MB stack that is only reserved (as host/hos_thread.c makes the guest's) grows it.

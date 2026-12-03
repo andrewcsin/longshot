@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace mkwvk {
+namespace lsvk {
 // The output the menu's sizes are shown for: the Output resolution row's (applied at the next start), so the rows below follow a change
 // at once; the Handheld profile runs the game's own (1536x864)
 struct Out {
@@ -57,4 +57,4 @@ Out shown_output();
 int twelfths(float scale);
 void game_size(float scale, uint32_t& w, uint32_t& h);
 bool render_size_of(int v, uint32_t& w, uint32_t& h);   // (Render resolution value v's 3D size now: false at Auto)
-} // namespace mkwvk
+} // namespace lsvk

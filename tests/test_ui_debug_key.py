@@ -27,9 +27,9 @@ PREFIX = r'''
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 enum { VK_UP = 0x26, VK_DOWN = 0x28, VK_LEFT = 0x25, VK_RIGHT = 0x27, VK_RETURN = 0x0D, VK_ESCAPE = 0x1B, VK_PRIOR = 0x21,
        VK_NEXT = 0x22, VK_DELETE = 0x2E };
-enum { MKW_UI_NAV_UP = 1, MKW_UI_NAV_DOWN = 2, MKW_UI_NAV_LEFT = 4, MKW_UI_NAV_RIGHT = 8, MKW_UI_NAV_CONFIRM = 16,
-       MKW_UI_NAV_BACK = 32, MKW_UI_NAV_TAB_PREV = 64, MKW_UI_NAV_TAB_NEXT = 128, MKW_UI_NAV_RESET = 256 };
-struct MkwUiInput { uint32_t nav; };
+enum { LS_UI_NAV_UP = 1, LS_UI_NAV_DOWN = 2, LS_UI_NAV_LEFT = 4, LS_UI_NAV_RIGHT = 8, LS_UI_NAV_CONFIRM = 16,
+       LS_UI_NAV_BACK = 32, LS_UI_NAV_TAB_PREV = 64, LS_UI_NAV_TAB_NEXT = 128, LS_UI_NAV_RESET = 256 };
+struct LsUiInput { uint32_t nav; };
 static int queue[256];   // (the window's key presses)
 static int take(int vk) { const int g = queue[vk]; queue[vk] = 0; return g; }
 static struct { int (*take_key_press)(int); } host_v{take}, *host = &host_v;
@@ -37,15 +37,15 @@ static bool pad_last = true;
 static bool menu_open = false;
 static bool menu_is_open() { return menu_open; }
 std::atomic<bool> ui_debug_vk[256];
-#define MKW_UI_OUT_LISTENS 2048u   // (ui_draw.h's: a Keybind listens)
-std::atomic<uint32_t> asked{0};    // (vk_ui.cpp's: MKW_UI_OUT_* of the last frame taken; no Keybind listens here)
+#define LS_UI_OUT_LISTENS 2048u   // (ui_draw.h's: a Keybind listens)
+std::atomic<uint32_t> asked{0};    // (vk_ui.cpp's: LS_UI_OUT_* of the last frame taken; no Keybind listens here)
 static bool keys_taken;            // (vk_ui.cpp's: whether this present's take_keys ran)
 '''
 
 FIXTURE = r'''
 int main() {
     ui_debug_vk['K'].store(true);   // (Enemy Names' Open debug page on K)
-    MkwUiInput in{};
+    LsUiInput in{};
     std::vector<uint16_t> keys;
     queue['K'] = queue['J'] = 1;
     take_keys(in, keys, true);
@@ -69,8 +69,8 @@ def main():
     fn = "".join(block(src_ui, sig) + "\n" for sig in (
         "static uint32_t nav_of(int vk)",
         "static bool ui_hears(int vk, bool listens)",
-        "static void put_key(MkwUiInput& in, std::vector<uint16_t>& keys, int vk)",
-        "static void take_keys(MkwUiInput& in, std::vector<uint16_t>& keys, bool hosting)"))
+        "static void put_key(LsUiInput& in, std::vector<uint16_t>& keys, int vk)",
+        "static void take_keys(LsUiInput& in, std::vector<uint16_t>& keys, bool hosting)"))
     with tempfile.TemporaryDirectory(prefix="ui-debug-key-") as tmp:
         src = Path(tmp) / "fixture.cpp"
         exe = Path(tmp) / ("fixture.exe" if sys.platform == "win32" else "fixture")

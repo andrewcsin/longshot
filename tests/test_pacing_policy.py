@@ -31,7 +31,7 @@ STUBS = r'''
 #include "gpu/vk/fps_stats.h"
 #include "gpu/vk/vk_api.h"
 
-namespace fps_stats = mkwvk::fps_stats;
+namespace fps_stats = lsvk::fps_stats;
 struct { int fps_cap = 0, fps_cap_custom = 45, vsync = 0, framegen = 0; } opts;
 namespace headset { bool on() { return false; } }   // (vk_headset.h)
 int refresh_mhz = 0;
@@ -270,7 +270,7 @@ def source_cuts():
         between(host, "static volatile int present_interval", "/* (longshot) The frame rate cap"),
         "[[maybe_unused]] " + between(host, "static int64_t next_frame_at", "static volatile LONG64 presents;"),
         block(host, "int hos_vi_native_interval("),
-        between(host, "static int64_t shown_at", "/* (mkw-recomp) MKW's frame pacer"),
+        between(host, "static int64_t shown_at", "/* The upstream game's frame pacer"),
         "void schedule_show(int64_t now) {",
         between(host, "    const int64_t period = 1000000000LL / fps_max() * present_interval;",
                 "    const int64_t n = InterlockedIncrement64(&presents);"),

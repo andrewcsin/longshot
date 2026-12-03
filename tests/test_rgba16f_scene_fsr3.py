@@ -32,8 +32,8 @@ def main():
 #include <cassert>
 #include <cstdint>
 #include "gpu/vk/upscaler_rows.h"
-namespace ur=mkwvk::upscaler_rows;
-namespace upscaler_rows=mkwvk::upscaler_rows;
+namespace ur=lsvk::upscaler_rows;
+namespace upscaler_rows=lsvk::upscaler_rows;
 bool display_hdr=false,enabled=false;int hdr=0,tone=0,mode=ur::FSR3;
 bool scene_rgba16f(){return display_hdr && hdr==2 && tone==1;}
 int temporal_mode(){return mode;}

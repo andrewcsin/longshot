@@ -1,4 +1,4 @@
-"""The all-thread sampler's file (HOS_SAMPLE_ALL, host/posix/prof.c and host/mkw_glue.c sample_all_thread), read the same
+"""The all-thread sampler's file (HOS_SAMPLE_ALL, host/posix/prof.c and host/hos_glue.c sample_all_thread), read the same
 way in either of its formats; every reader of it in scripts/perf.py goes through here:
 
     plain   "<ms> <thread>|<frame>;<frame>;..." a sample, innermost frame first, each module+offset

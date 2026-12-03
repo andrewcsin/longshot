@@ -207,8 +207,8 @@ impl LogFacts {
         if line.starts_with("cannot open ")
             || line.starts_with("usage: ")
             || has(": lift and image do not match")
-            || has("] rx: mkwvk_init version mismatch")
-            || has(" has no mkwvk_init")
+            || has("] rx: lsvk_init version mismatch")
+            || has(" has no lsvk_init")
         {
             self.files = true;
         }

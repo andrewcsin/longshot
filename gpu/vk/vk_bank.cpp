@@ -1,6 +1,6 @@
 // Texture / sampler registrations and the driver's constant banks (from the WebGPU renderer's gpu/render/rx_nvn.cpp,
 // whose comments explain the layouts: measured on TOTK by the MIT-licensed reference layer, NVN2 compute's packed c0
-// found from MKW's programs).
+// found from the upstream game's programs).
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -20,7 +20,7 @@
 #include "longshot_env.h"
 #endif
 
-namespace mkwvk {
+namespace lsvk {
 // (longshot) the seed's compute programs (vk_shader.cpp seed_program) have no bound program to read their layout from. Translated
 // with Maxwell's table instead, one kept the right key and the wrong storage buffers, and play would have used it as it was
 thread_local const uint8_t* seed_cs_control = nullptr;
@@ -444,4 +444,4 @@ uint32_t driver_bank_word(const NvnState& s, int bank, int stage, uint32_t offse
     return 0;
 }
 
-} // namespace mkwvk
+} // namespace lsvk

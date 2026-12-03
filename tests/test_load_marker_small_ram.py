@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PRELUDE = r"""
 #include "load_default.h"
 #include "setting_text.h"
-using mkwvk::setting_word;
+using lsvk::setting_word;
 #include <cstdlib>
 #include <cstring>
 // (the program_load setting as the game sets it from RX_VK_LOAD: create its Create (1), start its Start (2), else Auto)

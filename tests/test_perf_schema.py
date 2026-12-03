@@ -21,8 +21,8 @@ def main():
             raise SystemExit("gpu/vk/perf_report_schema.h lacks %s" % name)
         if "constexpr int %sCount" % name[:-1] not in header:
             raise SystemExit("gpu/vk/perf_report_schema.h lacks %sCount" % name[:-1])
-    if "namespace mkwvk::perf_report" not in header:
-        raise SystemExit("the generated header is not in mkwvk::perf_report")
+    if "namespace lsvk::perf_report" not in header:
+        raise SystemExit("the generated header is not in lsvk::perf_report")
 
 
 if __name__ == "__main__":

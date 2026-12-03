@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = r'''#include <cstdio>
 #include "dead_targets.h"
 #include "target_pool.h"
-using namespace mkwvk;
+using namespace lsvk;
 static int fails;
 #define CHECK(name, cond) do { if (!(cond)) { std::printf("FAIL: %s (line %d)\n", name, __LINE__); fails++; } } while (0)
 int main() {

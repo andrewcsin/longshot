@@ -1,5 +1,5 @@
 // (longshot) UI's renderer (game/DESIGN.md "The mods' UI in Rust"): each present the input
-// handed to the game side's UI thread (MkwVkHost.ui_present, version 63) and the newest frame it finished drawn over the
+// handed to the game side's UI thread (LsVkHost.ui_present, version 63) and the newest frame it finished drawn over the
 // game, under the Insert menu, on the renderer's painter (vk_paint.h): its changed atlas pages and new images uploaded as
 // the painter's textures, its batches drawn as anti-aliased rounded rects, images and triangles. The draw list is a contract
 // (gpu/vk/ui_draw.h; docs/dev/reference/ui-draw-list.md). With the switch off nothing here runs past one load of a flag a
@@ -12,11 +12,11 @@
 
 #include "vk_internal.h"
 
-namespace mkwvk::paint {
+namespace lsvk::paint {
 class List;
 }
 
-namespace mkwvk {
+namespace lsvk {
 
 /// Once a present, on the thread that presents, before the menu reads its own input (menu_tick): this present's input gathered and handed over, and the newest frame taken (the host's until the next
 /// call)
@@ -33,9 +33,9 @@ void ui_shot_size(uint32_t w, uint32_t h);
 /// left, top, right, bottom), handed to the UI at the next tick with the menu's input once it shows; bar (or nullptr) the
 /// menu's banner, where the page's top Tabs' titles go (ui_draw_hosted_bar). Asked each draw
 void ui_host(const float rect[4], const float bar[4], const char* mod, uint32_t surface);
-/// Actions (MKW_UI_NAV_*) for the hosted page at the next tick, beside what the UI takes itself: the menu's script's
+/// Actions (LS_UI_NAV_*) for the hosted page at the next tick, beside what the UI takes itself: the menu's script's
 void ui_host_nav(uint32_t nav);
-/// What the hosted page asked since the last call (MKW_UI_OUT_BACK, MKW_UI_OUT_CLOSE): the menu goes back or closes
+/// What the hosted page asked since the last call (LS_UI_OUT_BACK, LS_UI_OUT_CLOSE): the menu goes back or closes
 uint32_t ui_take_host_asks();
 /// The focused control's name and help (the hosted page's: the menu's help box), as of the last present
 const std::string& ui_help_label();
@@ -44,7 +44,7 @@ const std::string& ui_help_text();
 bool ui_hosted();
 /// That page's batches drawn into dl (the menu's frame, where it asked for it)
 void ui_draw_hosted(paint::List* dl);
-/// The engine screens the host draws over its hosted page (MKW_UI_ROOT_OVER_HOSTED: the Insert menu's prompts), unclipped.
+/// The engine screens the host draws over its hosted page (LS_UI_ROOT_OVER_HOSTED: the Insert menu's prompts), unclipped.
 void ui_draw_over_hosted(paint::List* dl);
 /// A mod's debug page in play, the menu closed (its key): opened, or closed when it is the one open. UI hosts it in the
 /// middle of the picture with the input; Back or its "@close" control closes it
@@ -64,7 +64,7 @@ bool ui_window_focused();
 /// Insert menu, a debug page's mod in play; "" none), the focused control's label, and whether a UI window (or the hosted
 /// page) has the focus. Any thread
 void ui_control_state(std::string* hosted, std::string* focus, bool* window);
-/// A UI text field is typed into: the menu leaves MkwVkHost.take_text to it
+/// A UI text field is typed into: the menu leaves LsVkHost.take_text to it
 bool ui_owns_text();
 
-}  // namespace mkwvk
+}  // namespace lsvk

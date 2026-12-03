@@ -115,7 +115,7 @@ def emit(args, tree, folder):
                       'eden/shader_recompiler/frontend/ir', 'eden/shader_recompiler/ir_opt', 'sirit/src')
                       for p in (vk / directory).rglob('*.cpp')})
     flags = ['-std=c++20', '-include', str(vk / 'compat' / 'longshot_env.h'), '-O1', '-D_CRT_SECURE_NO_WARNINGS',
-             '-DVK_NO_PROTOTYPES', '-DMKWVK_INCLUDES=2']
+             '-DVK_NO_PROTOTYPES', '-DLSVK_INCLUDES=2']
     for header in ('algorithm', 'cstdio', 'cstdlib', 'cstring', 'functional', 'string', 'vector'):
         flags += ['-include', header]
     flags += ['-I' + str(p) for p in (cut, vk / 'compat', tree / 'gpu/compat', vk / 'eden',

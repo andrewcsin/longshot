@@ -4,7 +4,7 @@ docs/dev/reference/ui-draw-list.md), game-free:
   - the C twins of the draw list and the input (gpu/vk/ui_draw.h) compiled as C and as C++, their static_asserts holding
     the sizes and offsets the Rust twins (game/crates/ui/src/draw.rs, input.rs) test too;
   - the wiring, in the source: nothing with a host that has no UI; the Insert menu's page asked for at UI's first tick
-    with the menu open, not only by a draw of it (headless, the menu is drawn only into a shot); MkwVkHost's three members of
+    with the menu open, not only by a draw of it (headless, the menu is drawn only into a shot); LsVkHost's three members of
     version 64 after 56's, and host/rx_backend.c's table filling them; UI drawn inside the painter's frame under the menu, its
     tick first in menu_tick; only changed pages and fresh images uploaded, no pipeline of its own; the
     switch's row.
@@ -43,7 +43,7 @@ class Checks:
 def check_header_compiles(cxx, tmp, c):
     """ui_draw.h as C (game.h's way) and as C++, its static_asserts held; and the numbers the Rust twins test"""
     src = tmp / "ui_draw_check.c"
-    src.write_text('#include "ui_draw.h"\nint main(void) { return MKW_UI_VERSION == 12u ? 0 : 1; }\n', encoding="utf-8")
+    src.write_text('#include "ui_draw.h"\nint main(void) { return LS_UI_VERSION == 12u ? 0 : 1; }\n', encoding="utf-8")
     for lang, std in (("c", "c11"), ("c++", "c++17")):
         r = subprocess.run([cxx, "-x", lang, "-std=" + std, "-fsyntax-only", "-Wall", "-Wextra", "-Werror", "-I", str(VK), str(src)],
                            capture_output=True, text=True, timeout=120)
@@ -54,9 +54,9 @@ def check_header_compiles(cxx, tmp, c):
         c.true("draw.rs: its twins hold %s, as ui_draw.h" % line, line in draw)
     header = (VK / "ui_draw.h").read_text(encoding="utf-8")
     c.true("ui_draw.h: the frame is 144 bytes, as draw.rs's FrameC (24 + 9 pointers + 10 counts + the roots' pointer)",
-           "sizeof(MkwUiFrame) == 144" in header and "size_of::<FrameC>(), 24 + 9 * 8 + 10 * 4 + 8" in draw)
+           "sizeof(LsUiFrame) == 144" in header and "size_of::<FrameC>(), 24 + 9 * 8 + 10 * 4 + 8" in draw)
     for name, value in (("SHAPE", "0u"), ("SHADOW", "1u"), ("MASK", "2u"), ("IMAGE", "3u"), ("GRADIENT", "4u")):
-        c.true("ui_draw.h: MKW_UI_QUAD_%s is %s, as draw.rs's" % (name, value), "#define MKW_UI_QUAD_%s %s" % (name, value) in header)
+        c.true("ui_draw.h: LS_UI_QUAD_%s is %s, as draw.rs's" % (name, value), "#define LS_UI_QUAD_%s %s" % (name, value) in header)
 
 
 def check_wiring(c):
@@ -65,7 +65,7 @@ def check_wiring(c):
         body = block(ui, fn)
         c.true("vk_ui.cpp: %s does nothing with a host that has no UI (its first line)" % fn.split("(")[0],
                body.split("\n")[1].strip().startswith("if (!usable()"), body[:300])
-    tex = block(ui, "void take_textures(const MkwUiFrame& f) {")
+    tex = block(ui, "void take_textures(const LsUiFrame& f) {")
     c.true("vk_ui.cpp: a page uploads its dirty rect alone, an image only when fresh",
            "(int)p.dirty[0], (int)p.dirty[1], (int)p.dirty[2], (int)p.dirty[3], p.pixels" in tex
            and "if (!im.fresh || !im.rgba) continue;" in tex)
@@ -99,9 +99,9 @@ def check_wiring(c):
            tick[tick.index("{") + 1:].lstrip().startswith("ui_tick();"))
     api = (VK / "vk_api.h").read_text(encoding="utf-8")
     # (version 64's after version 56's, the last before them; later versions' after them: tests/vk_host_members.py)
-    c.true("vk_api.h: version 64's three members together in MkwVkHost, after version 56's",
+    c.true("vk_api.h: version 64's three members together in LsVkHost, after version 56's",
            in_order(host_members(api), ["game_world_models", "ui_present", "ui_theme", "ui_font"]))
-    c.true("vk_api.h: MKWVK_API_VERSION 64 or later", api_version(api) >= 64)
+    c.true("vk_api.h: LSVK_API_VERSION 64 or later", api_version(api) >= 64)
     c.true("vk_api.h: version 66's input method and clipboard together, after version 65's",
            in_order(host_members(api), ["engine_text", "text_compose", "text_area", "clipboard_put"]))
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
@@ -112,23 +112,23 @@ def check_wiring(c):
            not host_sets(host_table(backend), [("engine_text", "game_engine_text"), ("text_compose", "host_text_compose"),
                                                ("text_area", "host_text_area"), ("clipboard_put", "host_clipboard_put")]))
     game = (ROOT / "game/game.h").read_text(encoding="utf-8")
-    for decl in ("const struct MkwUiFrame *game_ui_present(", "void game_ui_theme(int theme);",
+    for decl in ("const struct LsUiFrame *game_ui_present(", "void game_ui_theme(int theme);",
                  "void game_ui_font(const uint8_t *data, size_t len);"):
         c.true("game/game.h declares %s" % decl, decl in game)
 
 
 def check_cursor(c):
-    """UI's cursor shapes (MkwUiOutput.cursor, MkwVkHost.cursor of version 88): the C names as input.rs's numbers; the
+    """UI's cursor shapes (LsUiOutput.cursor, LsVkHost.cursor of version 88): the C names as input.rs's numbers; the
     renderer telling the host only a change; the host's table filling it; each system's list of cursors one per shape, in
     their order, made once and set by the window's thread (SDL's system cursors, Windows' IDC_*)"""
     import re
     header = (VK / "ui_draw.h").read_text(encoding="utf-8")
     rust = (ROOT / "game/crates/ui/src/input.rs").read_text(encoding="utf-8")
     rust = rust[rust.index("pub mod cursor {"):]
-    names = re.findall(r"#define MKW_UI_CURSOR_(\w+) (\d+)u", header)
-    c.true("ui_draw.h: nine MKW_UI_CURSOR_* shapes", len(names) == 9, names)
+    names = re.findall(r"#define LS_UI_CURSOR_(\w+) (\d+)u", header)
+    c.true("ui_draw.h: nine LS_UI_CURSOR_* shapes", len(names) == 9, names)
     for name, value in names:
-        c.true("ui_draw.h: MKW_UI_CURSOR_%s is %s, as input.rs's cursor::%s" % (name, value, name),
+        c.true("ui_draw.h: LS_UI_CURSOR_%s is %s, as input.rs's cursor::%s" % (name, value, name),
                "pub const %s: u32 = %s;" % (name, value) in rust)
     ui = (VK / "vk_ui.cpp").read_text(encoding="utf-8")
     tick = block(ui, "void ui_tick() {")
@@ -245,7 +245,7 @@ def check_menu_page_asked_at_once(c):
     c.true("vk_ui.cpp: ui_tick asks for the menu's page itself (menu_host_ask) while the menu is open, before it reads the ask",
            0 <= asks < reads, tick[:600])
     # (the compact key: the one the Compact menu key row binds, none when that is a key the menu itself uses)
-    keys = tick[tick.find("const int bound = settings_now().compact_menu_key;"):tick.find("in.nav |= MKW_UI_NAV_COMPACT;\n        if (text_on")]
+    keys = tick[tick.find("const int bound = settings_now().compact_menu_key;"):tick.find("in.nav |= LS_UI_NAV_COMPACT;\n        if (text_on")]
     c.true("vk_ui.cpp: the compact menu's key is the bound one alone, let go with nothing else pressed (HeldAlone)",
            "const int compact_vk = bound > 0 && bound < 0xFF && !menu_keys::menu_uses(bound) ? bound : 0;" in keys
            and "!keys.empty()" in keys and "other |= !menu_keys::same_key(vk, compact_vk) && down(vk);" in keys

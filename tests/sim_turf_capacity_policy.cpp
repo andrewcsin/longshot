@@ -6,17 +6,17 @@
 
 #include "sim_turf_capacity.h"
 
-using mkwvk::sim_turf_capacity::Policy;
-using mkwvk::sim_turf_capacity::mirror_span;
+using lsvk::sim_turf_capacity::Policy;
+using lsvk::sim_turf_capacity::mirror_span;
 
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 
 int main() {
     // The stock-compatible copy keeps forward lists at their start and reverse lists aligned at their occupied end.
-    CHECK((mirror_span(200, 100, 8, false) == mkwvk::sim_turf_capacity::MirrorSpan{0, 0, 800}));
-    CHECK((mirror_span(200, 100, 8, true) == mkwvk::sim_turf_capacity::MirrorSpan{800, 0, 800}));
-    CHECK((mirror_span(50, 100, 8, true) == mkwvk::sim_turf_capacity::MirrorSpan{0, 400, 400}));
-    CHECK((mirror_span(0, 100, 8, true) == mkwvk::sim_turf_capacity::MirrorSpan{}));
+    CHECK((mirror_span(200, 100, 8, false) == lsvk::sim_turf_capacity::MirrorSpan{0, 0, 800}));
+    CHECK((mirror_span(200, 100, 8, true) == lsvk::sim_turf_capacity::MirrorSpan{800, 0, 800}));
+    CHECK((mirror_span(50, 100, 8, true) == lsvk::sim_turf_capacity::MirrorSpan{0, 400, 400}));
+    CHECK((mirror_span(0, 100, 8, true) == lsvk::sim_turf_capacity::MirrorSpan{}));
 
     Policy blades{143360, 1048576};
     Policy pool{138240, 786432};

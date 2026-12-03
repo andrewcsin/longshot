@@ -36,7 +36,7 @@
 #include <psapi.h>   // (PROCESS_MEMORY_COUNTERS_EX, K32GetProcessMemoryInfo: ram_used_gb)
 #endif
 
-namespace mkwvk {
+namespace lsvk {
 
 std::atomic<bool> perf_measure{false};
 double menu_target_ms();   // (vk_menu.cpp fps_target_ms: the frame time the game aims for, 0 uncapped)
@@ -378,7 +378,7 @@ void summarize(bool now) {
     std::thread([dir = folder, n = std::string(name), j = std::move(json)] { write_summary(dir, n, j); }).detach();
 }
 
-// (an exit that runs atexit: Windows' ExitProcess, exit(). The window's close writes it first, mkwvk_close_asked; then
+// (an exit that runs atexit: Windows' ExitProcess, exit(). The window's close writes it first, lsvk_close_asked; then
 // this finds nothing new. Only tried: ExitProcess has already ended the other threads, and one may have held mu)
 void at_exit() {
     std::unique_lock lk(mu, std::try_to_lock);
@@ -527,4 +527,4 @@ void perf_report_final(int event) {
     if (host->perf_tracking) host->perf_tracking(0);
 }
 
-}   // namespace mkwvk
+}   // namespace lsvk

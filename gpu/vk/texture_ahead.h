@@ -21,7 +21,7 @@
 #include <unordered_set>
 #include <vector>
 
-namespace mkwvk::texture_ahead {
+namespace lsvk::texture_ahead {
 
 /// How long after it was made a texture is looked at: the game has written its storage by then
 constexpr int64_t kSettleMs = 1000;
@@ -193,4 +193,4 @@ inline bool save_drawn(const char* path, const std::unordered_set<uint64_t>& set
     return ok;
 }
 
-}  // namespace mkwvk::texture_ahead
+}  // namespace lsvk::texture_ahead

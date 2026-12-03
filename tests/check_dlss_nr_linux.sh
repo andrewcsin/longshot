@@ -10,7 +10,7 @@ cxx=${CXX:-g++}
 mkdir -p "$out"
 "$cxx" --version
 # GCC spells Clang's C++ _Static_assert extension static_assert.
-set -- -std=c++20 -O0 -fPIC -fmax-errors=6 -D_GNU_SOURCE -DVK_NO_PROTOTYPES -DMKWVK_BUILDING \
+set -- -std=c++20 -O0 -fPIC -fmax-errors=6 -D_GNU_SOURCE -DVK_NO_PROTOTYPES -DLSVK_BUILDING \
     -D_Static_assert=static_assert \
     "-I$root/host/posix" "-I$vulkan/include" "-I$root/gpu/vk/compat" "-I$root/gpu/compat" "-I$root/gpu/vk" \
     "-I$root/third_party/imgui" "-I$root/third_party/zstd/lib" \

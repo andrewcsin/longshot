@@ -262,7 +262,7 @@ class Checklist(unittest.TestCase):
             return "".join("--- a/%s\n+++ b/%s\n@@ -1 +1,2 @@\n+%s\n" % (p, p, added) for p in paths)
         self.assertEqual(hinted(diff("gpu/vk/vk_api.h")), [
             "A ... (tests read gpu/vk/vk_api.h)",
-            "`MKWVK_API_VERSION` ... (it changes gpu/vk/vk_api.h)",
+            "`LSVK_API_VERSION` ... (it changes gpu/vk/vk_api.h)",
             "Host ... (it changes host code (gpu/vk/vk_api.h))"])
         self.assertIn("The ... (it changes the shader gpu/vk/shaders/fsr.comp)", hinted(diff("gpu/vk/shaders/fsr.comp")))
         self.assertIn("A ... (it adds RX_VK_NEW)", hinted(diff("scripts/x.py", added='os.environ.get("RX_VK_NEW")')))

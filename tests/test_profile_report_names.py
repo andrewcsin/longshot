@@ -7,8 +7,8 @@
   - a sample asleep under a wait counts as waiting, not running, with a C++ name's parameters (as nm -C and the Windows
     demangling give it): std::condition_variable's and libc++'s waits, host/hos_thread.c's sleep_away, the renderer's
     wait for a GPU fence;
-  - the Threads table puts a thread's CPU % from the log (`prof: threads in` names it with spaces, "mkw_vk replay") on the
-    same row as its samples (the samplers write "mkw_vk_replay").
+  - the Threads table puts a thread's CPU % from the log (`prof: threads in` names it with spaces, "ls_vk replay") on the
+    same row as its samples (the samplers write "ls_vk_replay").
 
 python -I -B tests/test_profile_report_names.py
 """
@@ -26,7 +26,7 @@ from profiling import symbols  # noqa: E402
 WAIT = "_ZNSt3__118condition_variable4waitERNS_11unique_lockINS_5mutexEEE"
 MAP = """ Address         Publics by Value              Rva+Base               Lib:Object
 
- 0001:00000000       _ZN5mkwvk12_GLOBAL__N_14waitEyy 0000000180001000     vk_vk_replay.o
+ 0001:00000000       _ZN4lsvk12_GLOBAL__N_14waitEyy 0000000180001000     vk_vk_replay.o
  0001:00000100       %s 0000000180001100     libc++:condition_variable.cpp.obj
  0001:00000200       vk_record_frame            0000000180001200     vk_vk_replay.o
  0001:00000300       imp__ZN2nn2os13WaitLightEventEPNS0_14LightEventTypeE 0000000180001300     vk_vk_replay.o
@@ -49,7 +49,7 @@ def demangled():
     if not find():
         print("profile report names: no llvm-cxxfilt or c++filt here: the demangling is not checked")
         return
-    need("mkwvk::(anonymous namespace)::wait(unsigned long long, unsigned long long)" in names,
+    need("lsvk::(anonymous namespace)::wait(unsigned long long, unsigned long long)" in names,
          "a renderer function's Itanium name is not demangled: %r" % names)
     wait = next((n for n in names if "condition_variable" in n), "")
     need(wait.startswith("std::__1::condition_variable::wait("), "libc++'s wait is not demangled: %r" % wait)
@@ -62,9 +62,9 @@ def waits():
     need(symbols.waiting("ntdll.dll", ["ntdll.dll", "longshot_vk:" + wait, "longshot_vk:vk_record_frame"]),
          "a thread asleep in std::condition_variable::wait counts as running")
     for frame in ("longshot_vk:std::__1::__libcpp_condvar_timedwait(void**, void**, timespec*)", "longshot:sleep_away",
-                  "longshot_vk:mkwvk::(anonymous namespace)::wait(unsigned long long, unsigned long long)"):
+                  "longshot_vk:lsvk::(anonymous namespace)::wait(unsigned long long, unsigned long long)"):
         need(symbols.waiting("ntdll.dll", ["ntdll.dll", frame]), "a thread asleep in %s counts as running" % frame)
-    need(not symbols.waiting("ntdll.dll", ["ntdll.dll", "longshot_vk:mkwvk::(anonymous namespace)::record(int)"]),
+    need(not symbols.waiting("ntdll.dll", ["ntdll.dll", "longshot_vk:lsvk::(anonymous namespace)::record(int)"]),
          "a thread in the system's code under a function that doesn't wait counts as waiting")
 
 
@@ -79,16 +79,16 @@ def threads_table():
                                         "vcore_back_ns\n" + "\n".join(pres) + "\n", encoding="utf-8")
         lines = ["# t0_ns %d" % t0, "s 1 longshot_vk.dll+10", "s 2 longshot.exe+20"]
         for ms in range(18, 500, 2):
-            lines += ["%d mkw_vk_replay|=1" % ms, "%d sead::MainThread|=2" % ms]
+            lines += ["%d ls_vk_replay|=1" % ms, "%d sead::MainThread|=2" % ms]
         (d / "all.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
         (d / "process.json").write_text(json.dumps({"env": {"HOS_PROFILE": "1"}}), encoding="utf-8")
-        (d / "game.log").write_text("[hos host] prof: threads in 5 s: sead::MainThread 34%; mkw_vk replay 36%;\n",
+        (d / "game.log").write_text("[hos host] prof: threads in 5 s: sead::MainThread 34%; ls_vk replay 36%;\n",
                                     encoding="utf-8")
         out = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "scripts/perf.py"), "report", str(d), "--maps", t,
                               "--no-trace"], capture_output=True, text=True, encoding="utf-8")
         need(out.returncode == 0, "perf.py report failed:\n" + out.stdout + out.stderr)
         rep = (d / "report.md").read_text(encoding="utf-8")
-        rows = [r for r in rep.splitlines() if r.startswith("| mkw_vk")]
+        rows = [r for r in rep.splitlines() if r.startswith("| ls_vk")]
         need(len(rows) == 1, "the renderer's replay thread has %d rows in Threads, not one: %r" % (len(rows), rows))
         cells = [c.strip() for c in rows[0].strip("|").split("|")]
         need(cells[1] == "36" and cells[3] != "0", "its row lacks the log's CPU share or its samples: %r" % rows[0])

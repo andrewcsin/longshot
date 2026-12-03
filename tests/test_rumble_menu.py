@@ -26,7 +26,7 @@ def read(*parts):
 def strength_read():
     """only host/pad_sdl.c reads the menu's Vibration strength, from the game's settings"""
     replay = read("gpu", "vk", "vk_replay.cpp")
-    if "t.option = " in replay:   # (#2434 f, MKWVK 75: the host reads it from the game's snapshot, not by number)
+    if "t.option = " in replay:   # (#2434 f, LSVK 75: the host reads it from the game's snapshot, not by number)
         raise SystemExit("vk_replay.cpp: the renderer still answers settings by number (t.option)")
     users = []
     for folder in ("host", "gpu", "game"):

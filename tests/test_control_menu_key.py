@@ -1,7 +1,7 @@
 """The control bridge's menu_key command, game-free: its key names (host/control_menu_key.h) as the Insert menu's
 Windows virtual keys, compiled and run as tests/control_menu_key_test.c; and that host/control.c dispatches menu_key
 to the game's menu_key hook, which host/control.c's game table gives hos_vk_note_bridge_key_press (the renderer's
-bridge presses, which count without a window or the focus: gpu/vk/vk_api.h mkw_vk_key_press_counts).
+bridge presses, which count without a window or the focus: gpu/vk/vk_api.h ls_vk_key_press_counts).
 
     python -I -B tests/test_control_menu_key.py [--cc CC]
 """

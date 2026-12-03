@@ -27,9 +27,9 @@ static void renderer_cpu_astc_decode(const uint8_t block[16], unsigned bw, unsig
     Tegra::Texture::ASTC::DecompressSerial(std::span<const uint8_t>(block, 16), bw, bh, 1, bw, bh, std::span<uint8_t>(rgba, (size_t)bw * bh * 4));
     return;
 #else
-    const int64_t errors = mkwvk::texdecode::astc_decode(std::span<const uint8_t>(block, 16), bw, bh, 1, bw, bh, false,
-                                                         std::span<uint8_t>(rgba, (size_t)bw * bh * 4),
-                                                         mkwvk::texdecode::Rgba8{0, 0, 0, 0});   // (vk_texture.cpp's error colour)
+    const int64_t errors = lsvk::texdecode::astc_decode(std::span<const uint8_t>(block, 16), bw, bh, 1, bw, bh, false,
+                                                        std::span<uint8_t>(rgba, (size_t)bw * bh * 4),
+                                                        lsvk::texdecode::Rgba8{0, 0, 0, 0});   // (vk_texture.cpp's error colour)
     if (errors != 0) {
         fprintf(stderr, "astc_decode returned %lld for a legal block\n", (long long)errors);
         exit(2);

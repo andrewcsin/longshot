@@ -1,6 +1,6 @@
 //! The performance summary's game part (`game.h`'s `hos_perf_info` and
 //! `hos_perf_tracking`): the map line and Link's pose (`game_core::travel`'s), with the host's version and movie totals.
-//! The renderer's thread (`gpu/vk/perf_report.cpp`, through `MkwVkHost`).
+//! The renderer's thread (`gpu/vk/perf_report.cpp`, through `LsVkHost`).
 
 use core::ffi::{c_char, c_int};
 
@@ -45,7 +45,7 @@ pub unsafe extern "C" fn hos_perf_info(
 }
 
 /// Link's world position, for the renderer's simulated turf around him (#2772: `game.h`'s `game_turf_actor_position`,
-/// `MkwVkHost.turf_actor_position`): 1 with x, y, z in `position` while he updates on a map, 0 before play and while he
+/// `LsVkHost.turf_actor_position`): 1 with x, y, z in `position` while he updates on a map, 0 before play and while he
 /// has not been updated for a second. Whatever camera is active. The renderer's thread.
 ///
 /// # Safety

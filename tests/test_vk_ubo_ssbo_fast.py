@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # (the game's settings as the run started: mirror_heat_cap_kb at its default)
 SETTINGS_STUB = """#pragma once
-namespace mkwvk {
+namespace lsvk {
 struct LsSettings { int mirror_heat_cap_kb = 0; };
 inline const LsSettings& settings_start() { static const LsSettings s; return s; }
 }
@@ -72,7 +72,7 @@ HARNESS = r"""
 #include "vk_internal.h"
 #include "ubo_ssbo_fast.h"
 
-namespace mkwvk {
+namespace lsvk {
 
 static int g_fail = 0;
 #define CHECK(cond) do { if (!(cond)) { std::printf("FAIL(%d): %s\n", __LINE__, #cond); g_fail++; } } while (0)
@@ -528,15 +528,15 @@ static void test_ab_flip_and_check_parity() {
     }
 }
 
-} // namespace mkwvk
+} // namespace lsvk
 
 int main() {
-    mkwvk::test_read_span_table();
-    mkwvk::test_span_population_rules();
-    mkwvk::test_read_span_heat_accounting();
-    mkwvk::test_ub_active_envelope();
-    mkwvk::test_ab_flip_and_check_parity();
-    if (mkwvk::g_fail) return 1;
+    lsvk::test_read_span_table();
+    lsvk::test_span_population_rules();
+    lsvk::test_read_span_heat_accounting();
+    lsvk::test_ub_active_envelope();
+    lsvk::test_ab_flip_and_check_parity();
+    if (lsvk::g_fail) return 1;
     std::printf("PASS: ReadSpanTable, production span guards, heat accounting, UbActiveEnvelope, and HOS_AB parity\n");
     return 0;
 }
@@ -573,8 +573,8 @@ def check_source_wiring():
     if "read_span_heat_of(" not in heat_fn:
         raise SystemExit("FAIL: vk_memory.cpp Pool::heat_of does not share read_span_heat_of()")
     pop_fn = block(mem, "inline void maybe_populate_read_span(Pool& p, uint64_t gpu, uint64_t off, uint64_t size, VkBuffer buf,")
-    if "mkwvk::maybe_populate_read_span(" not in pop_fn or "&p.heat" not in pop_fn or "p.has.data()" not in pop_fn:
-        raise SystemExit("FAIL: vk_memory.cpp maybe_populate_read_span does not delegate to mkwvk::maybe_populate_read_span with &p.heat and p.has.data()")
+    if "lsvk::maybe_populate_read_span(" not in pop_fn or "&p.heat" not in pop_fn or "p.has.data()" not in pop_fn:
+        raise SystemExit("FAIL: vk_memory.cpp maybe_populate_read_span does not delegate to lsvk::maybe_populate_read_span with &p.heat and p.has.data()")
     if "calc_bind_stamp()" not in block(mem, "uint64_t gpu_bind_stamp() {"):
         raise SystemExit("FAIL: vk_memory.cpp gpu_bind_stamp() does not share calc_bind_stamp()")
     for fn_sig in (

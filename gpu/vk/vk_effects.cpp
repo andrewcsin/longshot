@@ -7,7 +7,7 @@
 // passes, fx_list.h) is read once a present, and taken again only when its generation moved: with no mod's effect ever
 // listed, fx_poll compares one number and fx_any is false, so nothing else runs.
 //
-// Output effects (gfx.outputEffect, MKWVK_FX_OUTPUT) run at present instead, through fx_output_run: the window's scaling
+// Output effects (gfx.outputEffect, LSVK_FX_OUTPUT) run at present instead, through fx_output_run: the window's scaling
 // (vk_framegen.cpp framegen_scale) hands them the finished picture, frame generation's made frames and the HUD in it, and
 // takes their last image for the window (and the HDR pass, framegen_hdr, its nits stage's). Each pass of one draws a
 // full-screen triangle into its own image (a size and format of the mod's) or, the last, into the stage's (RGBA8 for the
@@ -46,7 +46,7 @@
 #include "menu/settings_apply.h"   // (settings_start: fx_budget_us)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
-namespace mkwvk {
+namespace lsvk {
 
 namespace {
 
@@ -65,15 +65,15 @@ struct Img {
 struct OutStep {                      // (one pass of an output effect)
     GameOutStep out{};
     uint32_t push_bytes = 0;
-    uint8_t params[MKWVK_FX_PARAM_BYTES]{};
+    uint8_t params[LSVK_FX_PARAM_BYTES]{};
     VkPipeline pipe[3]{};             // [0 RGBA16F, 1 RGBA8, 2 RGBA32F]: by the format of the image it draws (GAME_OUT_*)
     Img img;                          // (its own image; the last pass draws the stage's)
 };
 
 struct Effect {
-    MkwVkEffect e{};                  // (the game side's last copy)
+    LsVkEffect e{};                  // (the game side's last copy)
     VkPipeline pipe = VK_NULL_HANDLE;
-    std::vector<OutStep> steps;       // (an output effect's passes: e.point MKWVK_FX_OUTPUT; pipe unused)
+    std::vector<OutStep> steps;       // (an output effect's passes: e.point LSVK_FX_OUTPUT; pipe unused)
     int hdr = 0;                      // (an output effect takes nits while the game presents HDR)
     int when = GAME_OUT_ALWAYS;       // (and whether it is drawn by the frame's world)
     float split = -1.0f;              // (its before/after line, 0 to 1 of the width; below 0 none: Effect.setSplit)
@@ -103,7 +103,7 @@ struct State {
     std::mutex mu;
     uint64_t gen = 0;
     std::vector<Effect> fx;           // (in the game side's order: the order they run)
-    bool slots[MKWVK_FX_MAX]{};
+    bool slots[LSVK_FX_MAX]{};
     bool made = false, make_failed = false;
     VkDescriptorSetLayout set = VK_NULL_HANDLE, cset = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE, clayout = VK_NULL_HANDLE;
@@ -123,7 +123,7 @@ struct State {
     VkQueryPool pool = VK_NULL_HANDLE;
     uint64_t ts_mask = 0;
     std::vector<Dead> dead;
-    uint32_t budget_us = MKWVK_FX_BUDGET_US;
+    uint32_t budget_us = LSVK_FX_BUDGET_US;
     std::unordered_set<uint64_t> player_off;   // (the effects the player switched off in the Mods tab: fx_player_set)
 };
 State& st() {
@@ -203,7 +203,7 @@ bool make_shared(State& s) {
     li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
     li.bindingCount = 1, li.pBindings = &b;
     if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &s.set) != VK_SUCCESS) return s.set = VK_NULL_HANDLE, false;
-    const VkPushConstantRange pr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, MKWVK_FX_PARAM_BYTES};
+    const VkPushConstantRange pr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, LSVK_FX_PARAM_BYTES};
     VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pi.setLayoutCount = 1, pi.pSetLayouts = &s.set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
     if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &s.layout) != VK_SUCCESS) return s.layout = VK_NULL_HANDLE, false;
@@ -265,7 +265,7 @@ bool make_shared(State& s) {
     const uint32_t bits = dev.queue_family < nq ? qf[dev.queue_family].timestampValidBits : 0;
     if (bits && dev.props.limits.timestampPeriod > 0) {
         VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-        qi.queryType = VK_QUERY_TYPE_TIMESTAMP, qi.queryCount = MKWVK_FX_MAX * kRing * 2;
+        qi.queryType = VK_QUERY_TYPE_TIMESTAMP, qi.queryCount = LSVK_FX_MAX * kRing * 2;
         if (vkCreateQueryPool(dev.device, &qi, nullptr, &s.pool) != VK_SUCCESS) s.pool = VK_NULL_HANDLE;
         s.ts_mask = bits >= 64 ? ~0ull : (1ull << bits) - 1;
     }
@@ -442,7 +442,7 @@ void refresh(State& s, const GamePassList* l) {
             if (!t.why) kept.e = t.e;
             if (!t.why) kept.split = t.split;
             if (!t.why && kept.steps.size() == t.steps.size())
-                for (size_t k = 0; k < t.steps.size(); k++) std::memcpy(kept.steps[k].params, t.steps[k].params, MKWVK_FX_PARAM_BYTES);
+                for (size_t k = 0; k < t.steps.size(); k++) std::memcpy(kept.steps[k].params, t.steps[k].params, LSVK_FX_PARAM_BYTES);
             continue;
         }
         Effect ef;
@@ -451,11 +451,11 @@ void refresh(State& s, const GamePassList* l) {
         ef.when = t.when;
         ef.split = t.split;
         ef.depth = t.depth;
-        for (int k = 0; k < MKWVK_FX_MAX && ef.slot < 0; k++)
+        for (int k = 0; k < LSVK_FX_MAX && ef.slot < 0; k++)
             if (!s.slots[k]) s.slots[k] = true, ef.slot = k;
         if (t.why) ef.failed = true, ef.why = t.why;
         else if (!make_shared(s)) ef.failed = true, ef.why = "the renderer cannot draw screen effects on this device";
-        else if (ef.e.point == MKWVK_FX_OUTPUT ? !make_output(s, ef, t.steps) : !make_effect(s, ef, t.words.data(), t.words.size()))
+        else if (ef.e.point == LSVK_FX_OUTPUT ? !make_output(s, ef, t.steps) : !make_effect(s, ef, t.words.data(), t.words.size()))
             ef.failed = true;
         if (ef.failed) logf("vk: screen effects: %s's effect %016llx is stopped: %s", ef.e.mod, (unsigned long long)ef.e.id,
                             ef.why.c_str());
@@ -480,14 +480,14 @@ void tell_on(const State& s) {
     bool on = false, out = false, depth = false;
     int after = 0;
     for (const Effect& ef : s.fx) {
-        if (ef.e.point == MKWVK_FX_AFTER_DRAW) {
+        if (ef.e.point == LSVK_FX_AFTER_DRAW) {
             if (!runs(s, ef) || kill_switch()) continue;
             bool have = false;
             for (int i = 0; i < after; i++) have |= after_keys[i].load(std::memory_order_relaxed) == ef.e.program;
             if (!have && after < kAfterKeys) after_keys[after++].store(ef.e.program, std::memory_order_relaxed);
             continue;
         }
-        (ef.e.point == MKWVK_FX_OUTPUT ? out : on) |= runs(s, ef);
+        (ef.e.point == LSVK_FX_OUTPUT ? out : on) |= runs(s, ef);
         depth |= ef.depth.depth && runs(s, ef);
     }
     after_n.store(after, std::memory_order_release);
@@ -500,13 +500,13 @@ void tell_on(const State& s) {
 /// installed mod can have)
 bool fx_budget_exempt(const char* mod) { return mod && std::strncmp(mod, "system/", 7) == 0; }
 
-/// What the renderer says of the effect now (MKWVK_FX_*), and why (null: no reason to give)
+/// What the renderer says of the effect now (LSVK_FX_*), and why (null: no reason to give)
 int state_of(const State& s, const Effect& ef, uint64_t now, const char** why) {
     *why = ef.why.empty() ? nullptr : ef.why.c_str();
-    if (ef.failed) return MKWVK_FX_STOPPED;
-    if (s.player_off.count(ef.e.id)) return *why = "switched off by the player (the Mods tab)", MKWVK_FX_WAITING;
-    if (ef.unsupported) return MKWVK_FX_UNSUPPORTED;
-    return ef.e.on && ef.ran && now - ef.ran <= 3 ? MKWVK_FX_RUNNING : MKWVK_FX_WAITING;
+    if (ef.failed) return LSVK_FX_STOPPED;
+    if (s.player_off.count(ef.e.id)) return *why = "switched off by the player (the Mods tab)", LSVK_FX_WAITING;
+    if (ef.unsupported) return LSVK_FX_UNSUPPORTED;
+    return ef.e.on && ef.ran && now - ef.ran <= 3 ? LSVK_FX_RUNNING : LSVK_FX_WAITING;
 }
 
 /// The effects' GPU times read back (never waited for), judged, and each one's state told to the game side when it changed
@@ -646,7 +646,7 @@ bool fx_output_ran_of(const char* mod) {
     std::lock_guard lk(s.mu);
     const uint64_t now = texture_frame_no();
     for (const Effect& ef : s.fx)
-        if (ef.e.point == MKWVK_FX_OUTPUT && ef.ran && now - ef.ran <= 3 && !std::strncmp(ef.e.mod, mod, MKWVK_FX_MOD - 1))
+        if (ef.e.point == LSVK_FX_OUTPUT && ef.ran && now - ef.ran <= 3 && !std::strncmp(ef.e.mod, mod, LSVK_FX_MOD - 1))
             return true;
     return false;
 }
@@ -676,7 +676,7 @@ std::vector<FxSummary> fx_effects_of(const char* mod) {
     std::lock_guard lk(s.mu);
     const uint64_t now = texture_frame_no();
     for (const Effect& ef : s.fx) {
-        if (std::strncmp(ef.e.mod, mod, MKWVK_FX_MOD - 1)) continue;
+        if (std::strncmp(ef.e.mod, mod, LSVK_FX_MOD - 1)) continue;
         FxSummary f;
         f.id = ef.e.id, f.point = ef.e.point, f.on = ef.e.on != 0, f.player_on = !s.player_off.count(ef.e.id);
         const char* why = nullptr;
@@ -712,8 +712,8 @@ bool fx_run(VkCommandBuffer cmd, int point, Texture* target, VkFormat view_forma
         for (Effect& ef : s.fx)
             if (ef.e.point == p && runs(s, ef)) run.push_back(&ef);
     };
-    if (point == MKWVK_FX_BEFORE_UPSCALE) take(MKWVK_FX_BEFORE_UPSCALE);
-    else take(MKWVK_FX_AFTER_UPSCALE), take(MKWVK_FX_BEFORE_HUD);
+    if (point == LSVK_FX_BEFORE_UPSCALE) take(LSVK_FX_BEFORE_UPSCALE);
+    else take(LSVK_FX_AFTER_UPSCALE), take(LSVK_FX_BEFORE_HUD);
     return run_effects(s, cmd, point, run, target, view_format);
 }
 
@@ -730,8 +730,8 @@ bool fx_run_after(VkCommandBuffer cmd, uint64_t key, Texture* target) {
     std::lock_guard lk(s.mu);
     std::vector<Effect*> run;
     for (Effect& ef : s.fx)
-        if (ef.e.point == MKWVK_FX_AFTER_DRAW && ef.e.program == key && runs(s, ef)) run.push_back(&ef);
-    return run_effects(s, cmd, MKWVK_FX_AFTER_DRAW, run, target, VK_FORMAT_UNDEFINED);
+        if (ef.e.point == LSVK_FX_AFTER_DRAW && ef.e.program == key && runs(s, ef)) run.push_back(&ef);
+    return run_effects(s, cmd, LSVK_FX_AFTER_DRAW, run, target, VK_FORMAT_UNDEFINED);
 }
 
 namespace {
@@ -742,7 +742,7 @@ bool run_effects(State& s, VkCommandBuffer cmd, int point, const std::vector<Eff
     const char* why = not_drawable(target, view_format);
     const VkImageView view = why ? VK_NULL_HANDLE : picture_view(s, target);
     if (!why && !view) why = "no view of the picture";
-    const int c = point == MKWVK_FX_BEFORE_UPSCALE ? 0 : point == MKWVK_FX_AFTER_DRAW ? 2 : 1;
+    const int c = point == LSVK_FX_BEFORE_UPSCALE ? 0 : point == LSVK_FX_AFTER_DRAW ? 2 : 1;
     const uint32_t w = target ? target->width : 0, h = target ? target->height : 0;
     if (!why) {
         end_pass(cmd);
@@ -765,7 +765,7 @@ bool run_effects(State& s, VkCommandBuffer cmd, int point, const std::vector<Eff
     if (std::any_of(run.begin(), run.end(), [](const Effect* ef) { return ef->depth.depth; })) {
         const char* dwhy = nullptr;
         TemporalScene sc{};
-        if (point != MKWVK_FX_BEFORE_UPSCALE) dwhy = "the scene's depth is offered before the upscale only";
+        if (point != LSVK_FX_BEFORE_UPSCALE) dwhy = "the scene's depth is offered before the upscale only";
         else if (!temporal_scene_depth(target, sc) || !sc.depth) dwhy = "no scene depth this frame (not the gameplay scene, or its camera was not found)";
         else if (sc.depth->samples != VK_SAMPLE_COUNT_1_BIT || !(sc.depth->usage & VK_IMAGE_USAGE_SAMPLED_BIT) ||
                  !(sc.depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT))
@@ -790,7 +790,7 @@ bool run_effects(State& s, VkCommandBuffer cmd, int point, const std::vector<Eff
     struct Disturbed {   // (the draw path's pushes and bindings, pipeline and layout too, are gone: they are made again)
         ~Disturbed() { draw_state_disturbed(); }
     } disturbed;
-    const bool root = point == MKWVK_FX_BEFORE_UPSCALE;   // (the gameplay upscale's input: square-root encoded)
+    const bool root = point == LSVK_FX_BEFORE_UPSCALE;   // (the gameplay upscale's input: square-root encoded)
     full_barrier(cmd);
     copy_pass(cmd, s, root ? s.load_square : s.load, view, s.img[c][0].view, w, h);
     full_barrier(cmd);
@@ -827,10 +827,10 @@ bool run_effects(State& s, VkCommandBuffer cmd, int point, const std::vector<Eff
             wr[b].pImageInfo = &ii[b];
         }
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, deep ? 2 : 1, wr);
-        uint8_t params[MKWVK_FX_PARAM_BYTES];
+        uint8_t params[LSVK_FX_PARAM_BYTES];
         std::memcpy(params, ef->e.params, sizeof params);
         if (deep && ef->depth.fill >= 0) std::memcpy(params + ef->depth.fill, depth_model, sizeof depth_model);
-        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, MKWVK_FX_PARAM_BYTES, params);
+        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, LSVK_FX_PARAM_BYTES, params);
         vkCmdDraw(cmd, 3, 1, 0, 0);
         vkCmdEndRendering(cmd);
         if (timed) {
@@ -855,8 +855,8 @@ namespace {
 /// Whether an output effect runs at that stage while the game presents so: an effect without `hdr` on the SDR picture
 /// (in SDR, and before the expansion in Expanded HDR), one with it on the SDR picture in SDR and on nits in HDR
 bool in_stage(const Effect& ef, int stage, int present) {
-    if (present == MKWVK_FX_PRESENT_SDR) return stage == MKWVK_FX_STAGE_SDR;
-    return ef.hdr ? stage == MKWVK_FX_STAGE_NITS : stage == MKWVK_FX_STAGE_SDR && present == MKWVK_FX_PRESENT_EXPANDED;
+    if (present == LSVK_FX_PRESENT_SDR) return stage == LSVK_FX_STAGE_SDR;
+    return ef.hdr ? stage == LSVK_FX_STAGE_NITS : stage == LSVK_FX_STAGE_SDR && present == LSVK_FX_PRESENT_EXPANDED;
 }
 
 /// An output effect's state at this present: not drawn here (with why), or drawn
@@ -890,7 +890,7 @@ bool full_floats_here(State& s) {
 /// The nits stage's format (GAME_OUT_*): full floats while a running effect of it asks for them and the GPU is not small
 int nits_format(State& s, int present) {
     for (const Effect& ef : s.fx)
-        if (ef.e.point == MKWVK_FX_OUTPUT && ef.hdr == 2 && runs(s, ef) && in_stage(ef, MKWVK_FX_STAGE_NITS, present))
+        if (ef.e.point == LSVK_FX_OUTPUT && ef.hdr == 2 && runs(s, ef) && in_stage(ef, LSVK_FX_STAGE_NITS, present))
             return full_floats_here(s) ? GAME_OUT_RGBA32F : GAME_OUT_RGBA16F;
     return GAME_OUT_RGBA16F;
 }
@@ -910,10 +910,10 @@ bool fx_output_any(int stage, int present) {
     std::lock_guard lk(s.mu);
     bool any = false;
     for (Effect& ef : s.fx) {
-        if (ef.e.point != MKWVK_FX_OUTPUT || !runs(s, ef)) continue;
+        if (ef.e.point != LSVK_FX_OUTPUT || !runs(s, ef)) continue;
         if (in_stage(ef, stage, present)) any = true;
         // (the SDR picture's stage asked while the game presents Native HDR: an effect without hdr is bypassed, said so)
-        else if (stage == MKWVK_FX_STAGE_SDR && present == MKWVK_FX_PRESENT_NATIVE && !ef.hdr) note_drawable(ef, kNativeWhy);
+        else if (stage == LSVK_FX_STAGE_SDR && present == LSVK_FX_PRESENT_NATIVE && !ef.hdr) note_drawable(ef, kNativeWhy);
     }
     return any && s.made;
 }
@@ -925,11 +925,11 @@ bool fx_output_run(VkCommandBuffer cmd, const FxOutputFrame& f, VkImageView src,
     std::lock_guard lk(s.mu);
     std::vector<Effect*> run;
     for (Effect& ef : s.fx)
-        if (ef.e.point == MKWVK_FX_OUTPUT && runs(s, ef) && in_stage(ef, f.stage, f.present) &&
+        if (ef.e.point == LSVK_FX_OUTPUT && runs(s, ef) && in_stage(ef, f.stage, f.present) &&
             (ef.when == GAME_OUT_ALWAYS || (ef.when == GAME_OUT_WORLD) == f.world))   // (by the frame's world: waiting otherwise)
             run.push_back(&ef);
     if (run.empty() || !s.made) return false;
-    const int c = f.stage == MKWVK_FX_STAGE_NITS ? 1 : 0;
+    const int c = f.stage == LSVK_FX_STAGE_NITS ? 1 : 0;
     const int stage_fi = c ? nits_format(s, f.present) : GAME_OUT_RGBA8;
     const VkFormat stage_format = out_format(stage_fi);
     // (the images: the stage's two at the output size, and each pass's own but the last's. A size changed: the GPU waited
@@ -1009,7 +1009,7 @@ bool fx_output_run(VkCommandBuffer cmd, const FxOutputFrame& f, VkImageView src,
                 wr[i].dstBinding = i, wr[i].descriptorCount = 1, wr[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
                 wr[i].pImageInfo = &ii[i];
             }
-            uint8_t block[MKWVK_FX_PARAM_BYTES];
+            uint8_t block[LSVK_FX_PARAM_BYTES];
             std::memcpy(block, st.params, sizeof block);
             for (uint32_t i = 0; i < st.out.nfills; i++) {   // (the renderer's params: fx_list took them inside the block)
                 const GameOutFill& fl = st.out.fills[i];
@@ -1046,20 +1046,20 @@ bool fx_output_run(VkCommandBuffer cmd, const FxOutputFrame& f, VkImageView src,
                 VkWriteDescriptorSet pw{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
                 pw.dstBinding = 0, pw.descriptorCount = 1, pw.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
                 pw.pImageInfo = &pi;
-                float size[MKWVK_FX_PARAM_BYTES / 4]{};
+                float size[LSVK_FX_PARAM_BYTES / 4]{};
                 size[0] = (float)target.w, size[1] = (float)target.h, size[2] = 1.0f / (float)target.w, size[3] = 1.0f / (float)target.h;
                 const VkRect2D left{{0, 0}, {line, target.h}};
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.copy[fi]);
                 vkCmdSetScissor(cmd, 0, 1, &left);
                 vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.olayout, 0, 1, &pw);
-                vkCmdPushConstants(cmd, s.olayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, MKWVK_FX_PARAM_BYTES, size);
+                vkCmdPushConstants(cmd, s.olayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, LSVK_FX_PARAM_BYTES, size);
                 vkCmdDraw(cmd, 3, 1, 0, 0);
                 scissor = {{(int32_t)line, 0}, {target.w - line, target.h}};
             }
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, st.pipe[fi]);
             vkCmdSetScissor(cmd, 0, 1, &scissor);
             vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.olayout, 0, st.out.ninputs, wr);
-            vkCmdPushConstants(cmd, s.olayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, MKWVK_FX_PARAM_BYTES, block);
+            vkCmdPushConstants(cmd, s.olayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, LSVK_FX_PARAM_BYTES, block);
             vkCmdDraw(cmd, 3, 1, 0, 0);
             vkCmdEndRendering(cmd);
             full_barrier(cmd);
@@ -1079,4 +1079,4 @@ bool fx_output_run(VkCommandBuffer cmd, const FxOutputFrame& f, VkImageView src,
     return true;
 }
 
-} // namespace mkwvk
+} // namespace lsvk

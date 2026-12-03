@@ -1,7 +1,7 @@
 """The Insert menu's text fields: typed text from the window to a field (the first one is Custom output size).
 
 #2434 f: a field is the menu system mod's, through the mods' UI (gpu/vk/vk_ui.cpp), which asks the host for the typed
-text (MkwVkHost.take_text); what the field takes (Custom output size's rules) is settings-host's
+text (LsVkHost.take_text); what the field takes (Custom output size's rules) is settings-host's
 (settings_host::tests::a_custom_output_size_is_checked_as_its_field_did). Checked here: the host's side, cut out of
 host/rx_backend.c, compiled as C (the bounded queue, focus, UTF-8 and first-line paste); the Windows focused key branch,
 run with key-state stubs (paste repeats); and the wiring: vk_host setting take_text to the host's taker,
@@ -145,7 +145,7 @@ int main(void) {
 
 
 def check_host_table(fields, table):
-    """vk_host sets take_text to host_take_text and screen_size to host_screen_size, members both of MkwVkHost"""
+    """vk_host sets take_text to host_take_text and screen_size to host_screen_size, members both of LsVkHost"""
     if "take_text" not in fields or table.get("take_text") != "host_take_text":
         raise SystemExit("FAIL: vk_api.h / rx_backend.c: vk_host does not set take_text to host_take_text (%r)"
                          % table.get("take_text"))
@@ -188,10 +188,10 @@ def main():
                     "windows", tmp)
 
     # ---- the wiring ----
-    version = int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1))
+    version = int(re.search(r"#define LSVK_API_VERSION (\d+)", api).group(1))
     if version < 22:
-        raise SystemExit("FAIL: vk_api.h: MkwVkHost grew without an MKWVK_API_VERSION bump")
-    # (host/rx_backend.c's vk_host sets each MkwVkHost member by name: take_text is host_take_text's)
+        raise SystemExit("FAIL: vk_api.h: LsVkHost grew without an LSVK_API_VERSION bump")
+    # (host/rx_backend.c's vk_host sets each LsVkHost member by name: take_text is host_take_text's)
     fields = host_members(api)
     table = host_table(backend)
     check_host_table(fields, table)

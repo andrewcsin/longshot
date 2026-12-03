@@ -28,7 +28,7 @@ which writes the probe's file and prints it; the file's rows are then read here:
 - close_first: the window closed before the first copy presented ahead: no probe is made after it (no file), and the
   presents are made.
 - after: a present after the close is made, not probed, and the log does not say the presents are not probed.
-- and the window's close (vk_main.cpp mkwvk_close_asked) closes the probe (present_probe_close) before its first return.
+- and the window's close (vk_main.cpp lsvk_close_asked) closes the probe (present_probe_close) before its first return.
 - refused_lost_before, refused_lost_after: a probe's submit around a present comes back VK_ERROR_DEVICE_LOST: the loss is
   reported through device_lost at once (the present not made when the first probe's is lost).
 - refused_memory_before, refused_memory_after: a probe's submit is refused otherwise (out of host memory): the present is
@@ -483,20 +483,20 @@ def cut(source):
 
 
 def close_code(probe):
-    """The window's close, as mkwvk_close_asked makes it: the probe's close where there is one, else nothing for the probe"""
+    """The window's close, as lsvk_close_asked makes it: the probe's close where there is one, else nothing for the probe"""
     if re.search(r"^void probe_close\(\) \{", probe, re.M):
         return "        probe_close();"
     return "        // (no probe_close: the window's close does nothing for the probe)"
 
 
 def check_close_wiring(source):
-    """The window's close (vk_main.cpp mkwvk_close_asked) closes the probe before its first way out, and
+    """The window's close (vk_main.cpp lsvk_close_asked) closes the probe before its first way out, and
     present_probe_close (vk_replay.cpp) is the probe's close"""
     main = (source / "gpu" / "vk" / "vk_main.cpp").read_text(encoding="utf-8")
-    close = between(main, "void mkwvk_close_asked(void) {", "\n}\n", "vk_main.cpp")
+    close = between(main, "void lsvk_close_asked(void) {", "\n}\n", "vk_main.cpp")
     at, out = close.find("present_probe_close();"), close.find("return;")
     if at < 0 or (0 <= out < at):
-        return ["the window's close (mkwvk_close_asked) does not close RX_VK_PRESENT_PROBE's file before its first return"]
+        return ["the window's close (lsvk_close_asked) does not close RX_VK_PRESENT_PROBE's file before its first return"]
     replay = (source / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
     if not re.search(r"^void present_probe_close\(\) \{\s*probe_close\(\);\s*\}", replay, re.M):
         return ["vk_replay.cpp's present_probe_close is not the probe's close (probe_close)"]

@@ -28,7 +28,7 @@ static int failures = 0;
 
 
 int main() {
-    namespace fgr = mkwvk::framegen_rows;
+    namespace fgr = lsvk::framegen_rows;
 
     // The Frame generation multiplier's top: 8x, or DLSS FG's most + 1 while it caps it (2x at the least)
     CHECK(fgr::fixed_top(0) == 8 && fgr::fixed_top(-1) == 8, "uncapped: 8x");

@@ -47,7 +47,7 @@ PREFIX = r'''
 #include <iterator>
 #include <utility>
 #include <vector>
-namespace mkwvk {
+namespace lsvk {
 @@BUFFERREF@@;
 const VkCommandBuffer cb = (VkCommandBuffer)(uintptr_t)7;
 // ---- guest memory: two pools, each one import (a buffer), a gap between them that no import holds ----
@@ -97,7 +97,7 @@ void wrote(int pool, uint64_t lo, uint64_t hi) {
 }
 }
 namespace vkx {   // (the driver's calls, which vk_work.h's wrappers make after their count: applied as they are recorded)
-using namespace mkwvk;
+using namespace lsvk;
 void vkCmdPipelineBarrier2(VkCommandBuffer cmd, const VkDependencyInfo* d) {
     if (cmd != cb || d->memoryBarrierCount != 1) { ++bad; return; }
     const auto& b = *d->pMemoryBarriers;
@@ -127,7 +127,7 @@ void vkCmdCopyBuffer(VkCommandBuffer cmd, VkBuffer src, VkBuffer target, uint32_
     }
 }
 }
-namespace mkwvk::rec {   // (vk_recorder.h's packers, which vk_work.h's wrappers call: with the recorder off, the driver's call)
+namespace lsvk::rec {   // (vk_recorder.h's packers, which vk_work.h's wrappers call: with the recorder off, the driver's call)
 void rx_vkCmdPipelineBarrier2(VkCommandBuffer cmd, const VkDependencyInfo* d) { vkx::vkCmdPipelineBarrier2(cmd, d); }
 void rx_vkCmdUpdateBuffer(VkCommandBuffer cmd, VkBuffer target, VkDeviceSize offset, VkDeviceSize n, const void* data) {
     vkx::vkCmdUpdateBuffer(cmd, target, offset, n, data);
@@ -136,7 +136,7 @@ void rx_vkCmdCopyBuffer(VkCommandBuffer cmd, VkBuffer src, VkBuffer target, uint
     vkx::vkCmdCopyBuffer(cmd, src, target, count, r);
 }
 }
-namespace mkwvk {
+namespace lsvk {
 // ---- what flush_ub_updates and full_barrier use ----
 std::atomic<int64_t> st_barriers_left_out{0}, st_barriers_made{0};
 VkCommandBuffer last_barrier_cmd{};
@@ -231,7 +231,7 @@ int check() {
 }
 }
 int main() {
-    if (mkwvk::check()) return 1;
+    if (lsvk::check()) return 1;
     std::puts("PASS: uniform updates are batched into one copy behind one barrier, and split in stream order where they overlap");
     return 0;
 }
@@ -264,7 +264,7 @@ def main():
     work = (vk / "vk_work.h").read_text(encoding="utf-8")
     # (vk_work.h's counts: the thread's work_epoch and other_work_since_barrier, declared there, and note_work /
     # note_other_work; defined here as vk_texture.cpp defines them)
-    note = between(work, "namespace mkwvk {\nextern thread_local uint64_t work_epoch;", "} // namespace mkwvk")[len("namespace mkwvk {"):]
+    note = between(work, "namespace lsvk {\nextern thread_local uint64_t work_epoch;", "} // namespace lsvk")[len("namespace lsvk {"):]
     for want in ("extern thread_local uint64_t work_epoch;", "extern thread_local bool other_work_since_barrier;",
                  "inline void note_work()", "inline void note_other_work()"):
         if want not in note:
@@ -274,10 +274,10 @@ def main():
     note += ("bool gprof_glue_on() { return false; }\nGprofGlue::GprofGlue(VkCommandBuffer c, const char* l) : cmd(c), label(l) {}\n"
              "GprofGlue::~GprofGlue() {}\n")
     wrappers = [between(work, "#define " + name + "(", "\n")
-                for name in ("MKWVK_CMD0_", "MKWVK_CMD0", "MKWVK_GLUE", "vkCmdPipelineBarrier2", "vkCmdUpdateBuffer", "vkCmdCopyBuffer")]
+                for name in ("LSVK_CMD0_", "LSVK_CMD0", "LSVK_GLUE", "vkCmdPipelineBarrier2", "vkCmdUpdateBuffer", "vkCmdCopyBuffer")]
     prefix = PREFIX.replace("@@BUFFERREF@@", block((vk / "vk_internal.h").read_text(encoding="utf-8"), "struct BufferRef {")) \
                    .replace("@@UBUPDATE@@", block(replay, "struct UbUpdate {") + ";")
-    source = (prefix + note + "\n}\n" + "\n".join(wrappers) + "\nnamespace mkwvk {\n" + declaration + "\n" + barrier + "\n" +
+    source = (prefix + note + "\n}\n" + "\n".join(wrappers) + "\nnamespace lsvk {\n" + declaration + "\n" + barrier + "\n" +
               "\n".join(parts) + SUFFIX)
     overlap = ("    if (next != b.held.end() && next->first < at + k) return false;\n"
                "    if (next != b.held.begin() && std::prev(next)->second > at) return false;\n")

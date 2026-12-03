@@ -1,7 +1,7 @@
 // auto_settings (gpu/vk/auto_settings.h): the Quality preset "Auto (this PC)"'s rules. tests/test_auto_settings.py
 #include "../gpu/vk/auto_settings.h"
 #include "../gpu/vk/upscaler_rows.h"
-namespace ur = mkwvk::upscaler_rows;
+namespace ur = lsvk::upscaler_rows;
 
 #include <cstdio>
 #include <cstdlib>

@@ -96,7 +96,7 @@
 #include "setting_text.h"          // (a hidden setting as its old switch's text, for linux_pressure's rules)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
-namespace mkwvk {
+namespace lsvk {
 namespace {
 
 uint64_t mix(uint64_t h, uint64_t v) {
@@ -1465,7 +1465,7 @@ const uint8_t* guest_bytes(uint64_t gpu, uint64_t n, std::vector<uint8_t>& scrat
                 if (!host->gpu_read(gpu + at, scratch.data() + at, std::min<uint64_t>(0x10000, b - at)))
                     std::memset(scratch.data() + at, 0, std::min<uint64_t>(0x10000, b - at));
         };
-        ::mkwvk::cxx_escape::fork_join("texture gather", nt, part, helper_thread_start);
+        ::lsvk::cxx_escape::fork_join("texture gather", nt, part, helper_thread_start);
         return scratch.data();
     }
     scratch.assign(n, 0);
@@ -3345,7 +3345,7 @@ bool upload_all_zero(Texture& tex, uint64_t total, const Ranges* dirty, bool wid
         nread.fetch_add(mine, std::memory_order_relaxed);
     };
     if (nthreads > 1 && scanned) {   // (no helper threads when it is all holes: nothing to read)
-        ::mkwvk::cxx_escape::fork_join("texture check", nthreads, part, helper_thread_start);
+        ::lsvk::cxx_escape::fork_join("texture check", nthreads, part, helper_thread_start);
     } else {
         part(0);
     }
@@ -3620,7 +3620,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
                                     std::span<const uint8_t>(rows, rows_n), (uint32_t)src_bpb, g.tw, h, 1, g.tile_h, 0);
                             }
                         };
-                        ::mkwvk::cxx_escape::fork_join("texture unswizzle", nthreads, part, helper_thread_start);
+                        ::lsvk::cxx_escape::fork_join("texture unswizzle", nthreads, part, helper_thread_start);
                         static const bool check = env_on("RX_VK_UNSWIZZLE_CHECK");   // (against one thread)
                         if (check && src) {
                             std::vector<uint8_t> ref(block_bytes);
@@ -3991,8 +3991,8 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     const uint32_t max_levels = 1 + (uint32_t)std::floor(std::log2((double)max_dim));
     x.levels = nvn_tex_is_linear(&d) ? 1 : std::clamp<uint32_t>(d.levels, 1, max_levels);
     {   // huge textures leave out their top levels: wider than RX_VK_TEX_MAX_DIM (default 2048) once they would take
-        // 64 MB, and down to RX_VK_TEX_MAX_MB (default 1536) whatever their size (MKW's terrain material arrays are
-        // 8192 x 8192 x 68 ASTC: 24 GB as RGBA8)
+        // 64 MB, and down to RX_VK_TEX_MAX_MB (default 1536) whatever their size (the upstream game's terrain material
+        // arrays are 8192 x 8192 x 68 ASTC: 24 GB as RGBA8)
         const bool small_mips = low_vram_texture_mips() || six_gb_texture_mips();
         static const char* dim_env = getenv("RX_VK_TEX_MAX_DIM");
         const uint32_t max_dim = dim_env ? (uint32_t)atoi(dim_env) : small_mips ? 1024 : 2048;
@@ -5000,9 +5000,11 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     // contents: from guest memory unless the GPU wrote the image (then it is the content, unless the texture was
     // finalized since and the CPU writes its memory again). What the CPU writes into it after the GPU's write is taken
     // all the same, those ranges alone, the rest staying the GPU's: Eden's texture cache takes a CPU write over the
-    // GPU's contents, and MKW's font cache is cleared on the GPU with its glyphs written by the CPU as text appears
-    // (the menus were missing every letter added later). Only whole pages of its storage: a write to another variable
-    // sharing an edge page once re-uploaded garbage over a drawn LUT (the rainbow sky). Opt-in (RX_VK_CPU_OVER_GPU=1): transient render targets share memory the CPU writes for other things, and took that over their texels, and the menus' letters stayed missing with it.
+    // GPU's contents, and the upstream game's font cache is cleared on the GPU with its glyphs written by the CPU as
+    // text appears (the menus were missing every letter added later). Only whole pages of its storage: a write to
+    // another variable sharing an edge page once re-uploaded garbage over a drawn LUT (the rainbow sky). Opt-in
+    // (RX_VK_CPU_OVER_GPU=1): transient render targets share memory the CPU writes for other things, and took that over
+    // their texels, and the menus' letters stayed missing with it.
     if (tex->gpu_written && !tex->released) {
         // (longshot) and a texture the GPU only cleared: the game's font cache, whose letters the CPU writes as text appears. Its menu text
         // went missing at random (Longshot issues 40 and 44), whenever the clear reached the image first
@@ -5053,8 +5055,8 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     // submission while the memory it needs is not there
     if (tex->retry_frame > frame_no) return tex;
     static thread_local Ranges dirty;
-    // (a buffer the GPU wrote over its storage, done since: all of it again; the tiles of MKW's terrain are filled so
-    // and stayed the flat placeholder they were made with)
+    // (a buffer the GPU wrote over its storage, done since: all of it again; the tiles of the upstream game's terrain
+    // are filled so and stayed the flat placeholder they were made with)
     const uint64_t seen_before = tex->gpu_wrote_seen;   // (put back if the upload fails: the write is still to be taken)
     uint64_t gpu_dirty_found = tex->uploaded ? gpu_wrote_into(*tex) : 0;
     const uint64_t gpu_dirty = gpu_dirty_found;
@@ -5306,8 +5308,8 @@ VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkIm
         if (tex->type == VK_IMAGE_TYPE_1D) return VK_NULL_HANDLE;
         if (tex->type == VK_IMAGE_TYPE_3D) {
             // (a 2D sample instruction over a 3D texture, as Eden's recompiler keeps the instruction's type: its first
-            // slice, one level (VK_EXT_image_2d_view_of_3d). MKW reads a 64 x 64 x 64 texture so, which was sampled
-            // as the dummy)
+            // slice, one level (VK_EXT_image_2d_view_of_3d). The upstream game reads a 64 x 64 x 64 texture so, which
+            // was sampled as the dummy)
             if (use == ViewUse::Sample && dev.view_2d_of_3d) {
                 type = VK_IMAGE_VIEW_TYPE_2D, nlevels = 1, layer0 = 0, nlayers = 1;
                 break;
@@ -5550,7 +5552,7 @@ std::map<uint64_t, uint64_t> vw;   // (storage start -> end of the GPU-written t
 // invalidate_quick (vk_replay.cpp), on the game's thread with its virtual core held. Marked under vw_mu as a texture is listed,
 // never taken off (page_marks.h: the order)
 PageMarks<(1ull << 39 >> 12), (1ull << 16)> vw_ever;
-#ifndef MKWVK_API_VERSION
+#ifndef LSVK_API_VERSION
 bool texture_gpu_written_ever (uint64_t lo, uint64_t size);
 #endif
 bool flushable(const Texture& t) {
@@ -6328,8 +6330,8 @@ bool sparse_flush(Texture* tex) {
     {   // (bound before any work that writes the blocks is submitted: waited for here, on the recording thread. And
         // after the work submitted before is done: a sparse bind is not ordered with command buffers by their
         // barriers, and one that landed while a pass sampled the image changed what the pass read part-way through
-        // its tiles. Opt-in, RX_VK_SPARSE_IDLE=1: MKW binds hundreds of blocks a race, and the replay's stalls at
-        // each made its other races worse)
+        // its tiles. Opt-in, RX_VK_SPARSE_IDLE=1: the upstream game binds hundreds of blocks a race, and the replay's
+        // stalls at each made its other races worse)
         static const bool no_idle = !env_on("RX_VK_SPARSE_IDLE");
         static int64_t binds;
         std::lock_guard qk(dev.present_mu);
@@ -6445,8 +6447,8 @@ void texture_rendered(Texture* tex) {
     if (tex->sparse && !tex->first_render_frame) texture_resident(tex, 0, tex->layers);   // (rendered into: all of it)
     if (!tex->first_render_frame) tex->first_render_frame = frame_no, rendered_targets.push_back(tex);
     // (its storage's range as the GPU's, once a frame: render targets only. Copies and storage writes registered it
-    // too, and a texture made later over such storage (MKW's terrain tiles reuse the slots of a pool) was not uploaded
-    // and kept the placeholder it was made with)
+    // too, and a texture made later over such storage (the upstream game's terrain tiles reuse the slots of a pool) was
+    // not uploaded and kept the placeholder it was made with)
     if (tex->owned_frame != frame_no) {
         tex->owned_frame = frame_no;
         const uint64_t lo = tex->gpu, hi = tex->gpu + std::max<uint64_t>(tex->guest_size, 1);
@@ -8401,4 +8403,4 @@ void texture_btree_fast_close() {
          (unsigned long long)chk_mismatches.load(std::memory_order_relaxed));
 }
 
-} // namespace mkwvk
+} // namespace lsvk

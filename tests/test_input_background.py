@@ -65,7 +65,7 @@ def main():
         raise SystemExit("behind another window the pads are never read")
     if "key(" in behind or "mouse" in behind:
         raise SystemExit("behind another window the keyboard or mouse would reach the game")
-    if "t.option = " in replay:   # (#2434 f, MKWVK 75: the host reads the game's snapshot, below)
+    if "t.option = " in replay:   # (#2434 f, LSVK 75: the host reads the game's snapshot, below)
         raise SystemExit("vk_replay.cpp: the renderer still answers settings by number (t.option)")
     # (read_input reads it through PADS_IN_BACKGROUND_SETTING: Controller in background, off while Pause in background is on)
     reads = "HOS_SETTING(controller_in_background, 0)" in read or (
@@ -173,7 +173,7 @@ static void game_menu_input(uint64_t buttons) { (void)buttons; }   /* (the panel
         # (HOS_STICK_LOG's line for each press of Action with the stick held: off here, npad_states calls it)
         "#include <math.h>\nstatic volatile LONG pad_left_raw[2];", block(hid, "static void stick_witness("),
         block(hid, "static void npad_states(")))
-    glue = (ROOT / "host/mkw_glue.c").read_text(encoding="utf-8")
+    glue = (ROOT / "host/hos_glue.c").read_text(encoding="utf-8")
     actual += "\n" + "\n".join(block(glue, "uint64_t " + name + "(")
                                   for name in ("hos_title_input", "hos_frame_step_buttons"))
     env = os.environ.copy()

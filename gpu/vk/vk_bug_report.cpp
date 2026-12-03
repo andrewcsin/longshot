@@ -31,7 +31,7 @@
 #endif
 #include <atomic>
 
-namespace mkwvk::bug_report {
+namespace lsvk::bug_report {
 namespace {
 
 constexpr size_t kPictureMax = 32u << 20;
@@ -246,4 +246,4 @@ void picture_written(uint64_t ticket, bool ok) {
     pic_cv.notify_all();
 }
 
-}  // namespace mkwvk::bug_report
+}  // namespace lsvk::bug_report

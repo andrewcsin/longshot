@@ -176,7 +176,7 @@ int main() {
     adapter::hos_sdl_mouse_position(&x, &y); CHECK(x == 101 && y == -1);
     // No foreign-thread SDL calls, including the Vulkan window-size callback.
     sdl::pointer_update(HOS_MOUSE_LEFT, 60);
-    MkwVkPointer out{};
+    LsVkPointer out{};
     std::thread first([&] {
         CHECK(sdl::hos_mouse_pointer(&out));
         CHECK(out.x == 100 && out.y == 200 && out.width == 1280 && out.height == 720);
@@ -236,7 +236,7 @@ int main() {
     win::menu_open=0;win::game_menu_open=1;win::width=1280;
     win::game_menu_press(MAKELPARAM(41,52),HOS_MOUSE_RIGHT);
     win::width=1720;win::pointer_update(win::hwnd,0,60);win::pointer_update(win::hwnd,0,60);
-    MkwVkPointer insert{};insert.width=640;insert.height=480;insert.pressed=HOS_MOUSE_LEFT;insert.wheel=120;
+    LsVkPointer insert{};insert.width=640;insert.height=480;insert.pressed=HOS_MOUSE_LEFT;insert.wheel=120;
     hos_pointer_publish(&win::pointer,insert,1);
     int gx,gy,gw,gh,wheel;uint32_t pressed;
     std::thread game([&] {
@@ -336,7 +336,7 @@ int main() {
     HosPointer state = HOS_POINTER_INIT;
     std::atomic<bool> done{false}; std::atomic<int> reads{0};
     std::thread reader([&] {
-        MkwVkPointer p{};
+        LsVkPointer p{};
         do {
             if (hos_pointer_take(&state, &p)) {
                 CHECK(p.y == p.x * 2 && p.width == p.x * 3 && p.height == p.x * 4);
@@ -345,11 +345,11 @@ int main() {
         } while (!done.load(std::memory_order_acquire));
     });
     for (int i = 1; i <= 100000; ++i) {
-        MkwVkPointer p{}; p.x = i, p.y = i * 2, p.width = i * 3, p.height = i * 4;
+        LsVkPointer p{}; p.x = i, p.y = i * 2, p.width = i * 3, p.height = i * 4;
         hos_pointer_publish(&state, p, 1);
     }
     done.store(true, std::memory_order_release); reader.join(); CHECK(reads > 0);
-    MkwVkPointer p{}; p.width = 3440, p.height = 1440, p.pressed = HOS_MOUSE_LEFT, p.wheel = 60;
+    LsVkPointer p{}; p.width = 3440, p.height = 1440, p.pressed = HOS_MOUSE_LEFT, p.wheel = 60;
     hos_pointer_publish(&state, p, 1); p.pressed = HOS_MOUSE_RIGHT; hos_pointer_publish(&state, p, 1);
     CHECK(hos_pointer_take(&state, &out) && out.pressed == (HOS_MOUSE_LEFT | HOS_MOUSE_RIGHT) && out.wheel == 1);
     CHECK(hos_pointer_take(&state, &out) && !out.pressed && !out.wheel);

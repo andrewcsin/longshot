@@ -148,13 +148,13 @@ using HMODULE = void*;
 namespace fx {
 void note(const std::string& e);
 }
-namespace mkwvk::rec {   // (vk_recorder.h's: the parts handed to the recorder, submitted before the queue's lock is tried)
+namespace lsvk::rec {   // (vk_recorder.h's: the parts handed to the recorder, submitted before the queue's lock is tried)
 enum Bound { B_QUEUE_LOCK };
 inline bool settle_parts(Bound, uint64_t) {
     fx::note("settle");
     return true;
 }
-}  // namespace mkwvk::rec
+}  // namespace lsvk::rec
 namespace sl {
 enum class Result { eOk, eErrorNotInitialized };
 struct FrameToken { uint32_t index = 0; operator uint32_t() const { return index; } };
@@ -180,7 +180,7 @@ using PFun_slReflexSleep = sl::Result(const sl::FrameToken& frame);
 using PFun_slPCLSetMarker = sl::Result(sl::PCLMarker marker, const sl::FrameToken& frame);
 using PFun_slShutdown = sl::Result();
 namespace fx {
-namespace dlssg_rules = ::mkwvk::dlssg_rules;
+namespace dlssg_rules = ::lsvk::dlssg_rules;
 /* HEADER_ENUMS */
 std::chrono::milliseconds kExitWait{5000};
 // (what happened, in order: Streamline's calls, the device's idle, a present that does not end)
@@ -263,9 +263,9 @@ bool menu_is_open() { return menu_open; }
 void menu_note_frame(bool, int) {}
 // (the temporal chain's engines on an NVIDIA RTX GPU: DLSS and DLAA while engine_runs, AMD FSR 3.1 and Intel XeSS, not FSR 4.
 // vk_temporal.cpp's temporal_mode and vk_fsr3.cpp's choice of FSR 3.1 are their own, cut below)
-namespace upscaler_rows = ::mkwvk::upscaler_rows;
+namespace upscaler_rows = ::lsvk::upscaler_rows;
 namespace ur = upscaler_rows;
-namespace xess_rules = ::mkwvk::xess_rules;
+namespace xess_rules = ::lsvk::xess_rules;
 enum DlssWhy { DLSS_OK, DLSS_NO_RUNTIME };
 enum FsrWhy { FSR_OK, FSR_NO_MODEL };
 enum XessWhy { XESS_OK };
@@ -862,11 +862,11 @@ def main():
          "vk_dlss.cpp ngx_init_locked: 0xbad00004 under Streamline's loader is said as the GPU's fault, not NGX's folders")
     need("game_module_path(" not in load, "dlssg_load: the game folder through the ANSI code page (game_module_path), not wide")
 
-    # the exit: from mkwvk_close_asked (the window's close, Quit, Restart), last, whenever Streamline's loader is the
+    # the exit: from lsvk_close_asked (the window's close, Quit, Restart), last, whenever Streamline's loader is the
     # renderer's (given up or not); every call after it does nothing
-    ordered(block(main_cpp, "void mkwvk_close_asked(void) {"), "pipeline_cache_close();", "prepare_stop();", "dlss_fg_close();",
+    ordered(block(main_cpp, "void lsvk_close_asked(void) {"), "pipeline_cache_close();", "prepare_stop();", "dlss_fg_close();",
             "if (dlssg_shutdown()) return;", "    dev.closing.store(true, std::memory_order_release);",
-            what="mkwvk_close_asked: Streamline is not shut down last before the process ends, in place of the swapchain's retire")
+            what="lsvk_close_asked: Streamline is not shut down last before the process ends, in place of the swapchain's retire")
     display = (ROOT / "host" / "display.c").read_text(encoding="utf-8")
     ordered(display, "case WM_APP + 9:", "hos_restart_ask();", "case WM_CLOSE:", "rx_close_asked();",
             "hos_window_closed_exit();", what="display.c: Restart and the window's close do not ask the back end first")

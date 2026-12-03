@@ -101,7 +101,7 @@
 #include "reshade/fx_runtime.h"
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
-namespace mkwvk {
+namespace lsvk {
 
 namespace ur = upscaler_rows;
 void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind);   // (vk_draw.cpp, RX_VK_CHECKPOINTS)
@@ -1080,7 +1080,7 @@ bool temporal_scene_size(uint32_t width, uint32_t height) {
                                         s.out_h.load(std::memory_order_relaxed));
 }
 
-MkwVkJitter temporal_jitter_sample() {
+LsVkJitter temporal_jitter_sample() {
     static const bool off = env_switch("RX_VK_DLSS_JITTER") == 0;
     static const bool fsr3_off = env_switch("RX_VK_FSR_JITTER") == 0;   // (longshot: FSR 3.1's own switch, on the chain too)
     State& s = st();
@@ -1092,7 +1092,7 @@ MkwVkJitter temporal_jitter_sample() {
 }
 
 uint32_t temporal_jitter_size(int axis) {
-    const MkwVkJitter sample = temporal_jitter_sample();
+    const LsVkJitter sample = temporal_jitter_sample();
     return axis == 2 ? sample.phases : axis ? sample.height : sample.width;
 }
 
@@ -2122,4 +2122,4 @@ bool temporal_pre_bloom(VkCommandBuffer cmd, uint64_t key, const std::vector<con
     return true;
 }
 
-} // namespace mkwvk
+} // namespace lsvk

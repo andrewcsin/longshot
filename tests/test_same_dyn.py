@@ -54,7 +54,7 @@ def main():
 #include <cstring>
 #define CHECK(x) do {{ if (!(x)) {{ std::fprintf(stderr, "FAIL:%d %s\\n", __LINE__, #x); std::exit(1); }} }} while (0)
 #include "draw_key.h"
-using namespace mkwvk;
+using namespace lsvk;
 int main() {{
     float fp[2]{{1.f, 2.f}}, cfp[2]{{1.f, 2.f}};
     uint32_t up[2]{{3, 4}}, cup[2]{{3, 4}};

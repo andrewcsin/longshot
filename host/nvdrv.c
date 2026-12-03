@@ -126,7 +126,7 @@ static uint64_t va_alloc(uint64_t size, uint64_t align) {
     return va;
 }
 
-/* (mkw-recomp) The memory pools one by one, as {guest start, size} pairs (at most max; the count is returned), and a
+/* The memory pools one by one, as {guest start, size} pairs (at most max; the count is returned), and a
    number that changes with them: the Vulkan back end imports each pool as host memory (gpu/vk/vk_memory.cpp) */
 int hos_gpu_pools(uint64_t (*out)[2], int max) {
     LOCK();
@@ -246,7 +246,7 @@ uint8_t *hos_gpu_ptr(uint64_t va, uint64_t *avail) {
     if (native) {
         const uint64_t g = nvn_gpu_guest(va);
         if (!g || g >= hos_guest_size()) return NULL;
-        *avail = va < hos_guest_size() ? hos_guest_size() - g : nvn_gpu_contiguous(va, 1ull << 30);   /* (mkw-recomp: the
+        *avail = va < hos_guest_size() ? hos_guest_size() - g : nvn_gpu_contiguous(va, 1ull << 30);   /* (the
                                                                      identity range is the whole 512 GB window) */
         return (uint8_t *)GP(g);
     }

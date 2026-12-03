@@ -6,11 +6,11 @@
 
 #include "menu/settings_apply.h"   // (#2434: MENU_PRESS)
 
-namespace mkwvk {
+namespace lsvk {
 
 
 // (#2434: its buttons by their keys, apart from the rows: the game's typed press)
 MENU_PRESS(restart, "restart", true) { menu_restart_game(); }
 MENU_PRESS(quit, "quit", true) { menu_quit_game(); }
 
-} // namespace mkwvk
+} // namespace lsvk

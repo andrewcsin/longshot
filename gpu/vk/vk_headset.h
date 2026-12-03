@@ -9,7 +9,7 @@
 
 #include "vk_loader.h"
 
-namespace mkwvk::headset {
+namespace lsvk::headset {
 
 /// The headset's session is there: from start() until it is closed or lost. All the rest of the renderer asks
 extern std::atomic<bool> on_flag;
@@ -32,4 +32,4 @@ struct Source {
 /// Copied for the headset, recorded into the frame's own recording, which signals the replay's timeline at value
 void present(VkCommandBuffer cmd, const Source& src, uint64_t value);
 
-}  // namespace mkwvk::headset
+}  // namespace lsvk::headset

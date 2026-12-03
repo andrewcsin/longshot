@@ -8,10 +8,10 @@
 //!
 //! Both are made at the start, before anything writes there. What a build from before left loose beside the game is
 //! moved into them once: renames in the same folder, never over a file already there (one that cannot move stays,
-//! and the log says so). The Vulkan pipeline cache is renamed on the way, from mkw-recomp's `mkw_vk_pipelines*.bin`
-//! to `longshot_vk_pipelines*.bin`, and what a cut-short write of it left (a `.tmp`) is deleted; the button prompts an
-//! older build made in `prompts/` are deleted, as they are made again in `cache/prompts`. The build's own files, the
-//! settings and the saves stay where they are.
+//! and the log says so). The Vulkan pipeline cache is renamed on the way, from the upstream port's
+//! `mkw_vk_pipelines*.bin` to `longshot_vk_pipelines*.bin`, and what a cut-short write of it left (a `.tmp`) is
+//! deleted; the button prompts an older build made in `prompts/` are deleted, as they are made again in
+//! `cache/prompts`. The build's own files, the settings and the saves stay where they are.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -53,7 +53,7 @@ const TO_CACHE: &[&str] = &[
     "longshot_load_start.txt.waited",
 ];
 
-/// mkw-recomp's name for the Vulkan pipeline cache's files, and ours.
+/// the upstream port's name for the Vulkan pipeline cache's files, and ours.
 const OLD_PCACHE: &str = "mkw_vk_pipelines";
 const NEW_PCACHE: &str = "longshot_vk_pipelines";
 

@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace mkwvk::headset_rules {
+namespace lsvk::headset_rules {
 
 struct Vec3 {
     float x = 0, y = 0, z = 0;
@@ -115,4 +115,4 @@ inline std::vector<std::string> words(const std::string& list) {
     return out;
 }
 
-}  // namespace mkwvk::headset_rules
+}  // namespace lsvk::headset_rules

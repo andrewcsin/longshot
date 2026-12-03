@@ -345,8 +345,8 @@ SCALE_TEMPLATE = r'''
 #include <mutex>
 #include <utility>
 #include "vk_present_rect.h"
-using mkwvk::PresentSourceRect;
-using mkwvk::present_source_rect;
+using lsvk::PresentSourceRect;
+using lsvk::present_source_rect;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL scale line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
 using VkImage = uint64_t;
 using VkImageView = uint64_t;
@@ -379,7 +379,7 @@ struct VkImageCopy { Layers srcSubresource; Offset srcOffset; Layers dstSubresou
 struct { int upscale = 0, framegen = 0; } opts;
 struct LsSettings { int unused = 0; } now_settings;   // (the game's snapshot)
 const LsSettings& settings_now() { return now_settings; }
-constexpr int MKWVK_FX_STAGE_SDR = 1;
+constexpr int LSVK_FX_STAGE_SDR = 1;
 bool output_fx = false;   // (the mods' output effects of the SDR picture, the CRT filter's among them: vk_effects.h)
 int fx_present(bool) { return 0; }
 bool fx_output_any(int, int) { return output_fx; }
@@ -594,7 +594,7 @@ TEMPORAL_SHIM = r'''
 #include <cstdint>
 #include <cstdio>
 #include "gpu/vk/upscaler_rows.h"
-namespace ur = mkwvk::upscaler_rows;
+namespace ur = lsvk::upscaler_rows;
 using VkFormat = int;
 constexpr int VK_FORMAT_B10G11R11_UFLOAT_PACK32 = 122;
 constexpr int VK_FORMAT_R16G16B16A16_SFLOAT = 97;

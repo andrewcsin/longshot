@@ -42,7 +42,7 @@ def source_contracts():
     assert 'Codec::Device => Some(("audio_output_device_id", Some("audio_output_device_name"))),' in service
     assert 'output_forced()' in module and 'now.output_device_id' in module
     assert '"audio_output_device_id"' not in menu and '"audio_output_device_name"' not in menu, 'the renderer writes no device line'
-    assert int(re.search(r'#define MKWVK_API_VERSION (\d+)', api).group(1)) >= 26
+    assert int(re.search(r'#define LSVK_API_VERSION (\d+)', api).group(1)) >= 26
     assert api.index('int (*take_text)') < api.index('int (*audio_output_count)')
     backend = (ROOT / 'host/rx_backend.c').read_text(encoding='utf-8')
     check_host_callbacks(api, backend)
@@ -75,10 +75,10 @@ def source_contracts():
 
 
 def check_host_callbacks(api, backend):
-    """The callbacks in MkwVkHost's order, the two predating this feature first, and vk_host setting each to the host's"""
+    """The callbacks in LsVkHost's order, the two predating this feature first, and vk_host setting each to the host's"""
     def code(text):
         return re.sub(r'//[^\n]*', '', re.sub(r'/\*.*?\*/', '', text, flags=re.S))
-    body = code(api.split('typedef struct MkwVkHost {', 1)[1].split('} MkwVkHost;', 1)[0])
+    body = code(api.split('typedef struct LsVkHost {', 1)[1].split('} LsVkHost;', 1)[0])
     fields = [re.search(r'\(\*(\w+)\)', d).group(1) if '(*' in d else d.split()[-1]
               for d in body.split(';') if d.strip()]
     expected = {'take_text': 'host_take_text', 'options_path': 'hos_options_file',
@@ -93,7 +93,7 @@ def check_host_callbacks(api, backend):
     assert fields[start:start + len(expected)] == list(expected), 'Append monitor callbacks after out-of-memory without shifting earlier callbacks'
     for windows in (True, False):
         table = host_table(backend, windows)
-        assert set(table) - {'version'} <= set(fields), 'vk_host sets a member MkwVkHost lacks'
+        assert set(table) - {'version'} <= set(fields), 'vk_host sets a member LsVkHost lacks'
         for field, value in expected.items():
             assert table.get(field) == value, 'Wrong host callback: ' + field
         if 'vulkan_loader_proc' in fields:
@@ -106,25 +106,25 @@ PARSER = r'''
 #include <stddef.h>
 #include "audio_output_devices.h"
 #include "gpu/vk/vk_api.h"
-_Static_assert(MKWVK_API_VERSION >= 26, "performance info needs a new ABI version");
-_Static_assert(MKWVK_API_VERSION >= 30, "opt-in pose sampling extends the performance ABI");
-_Static_assert(offsetof(MkwVkHost, options_path) == offsetof(MkwVkHost, take_text) + sizeof(((MkwVkHost *)0)->take_text),
+_Static_assert(LSVK_API_VERSION >= 26, "performance info needs a new ABI version");
+_Static_assert(LSVK_API_VERSION >= 30, "opt-in pose sampling extends the performance ABI");
+_Static_assert(offsetof(LsVkHost, options_path) == offsetof(LsVkHost, take_text) + sizeof(((LsVkHost *)0)->take_text),
                "keep the version-23 settings path after text input");
-_Static_assert(offsetof(MkwVkHost, audio_output_count) == offsetof(MkwVkHost, options_path) + sizeof(((MkwVkHost *)0)->options_path),
+_Static_assert(offsetof(LsVkHost, audio_output_count) == offsetof(LsVkHost, options_path) + sizeof(((LsVkHost *)0)->options_path),
                "append playback after the existing settings path");
-_Static_assert(offsetof(MkwVkHost, mic_test) == offsetof(MkwVkHost, audio_output_state) + sizeof(((MkwVkHost *)0)->audio_output_state),
+_Static_assert(offsetof(LsVkHost, mic_test) == offsetof(LsVkHost, audio_output_state) + sizeof(((LsVkHost *)0)->audio_output_state),
                "append microphone test after playback without shifting earlier callbacks");
-_Static_assert(offsetof(MkwVkHost, perf_info) == offsetof(MkwVkHost, mic_test) + sizeof(((MkwVkHost *)0)->mic_test),
+_Static_assert(offsetof(LsVkHost, perf_info) == offsetof(LsVkHost, mic_test) + sizeof(((LsVkHost *)0)->mic_test),
                "append performance info after the microphone test without shifting earlier callbacks");
-_Static_assert(offsetof(MkwVkHost, main_thread_times) == offsetof(MkwVkHost, perf_info) + sizeof(((MkwVkHost *)0)->perf_info),
+_Static_assert(offsetof(LsVkHost, main_thread_times) == offsetof(LsVkHost, perf_info) + sizeof(((LsVkHost *)0)->perf_info),
                "append the main thread's times after performance info without shifting earlier callbacks");
-_Static_assert(offsetof(MkwVkHost, out_of_memory) == offsetof(MkwVkHost, main_thread_times) + sizeof(((MkwVkHost *)0)->main_thread_times),
+_Static_assert(offsetof(LsVkHost, out_of_memory) == offsetof(LsVkHost, main_thread_times) + sizeof(((LsVkHost *)0)->main_thread_times),
                "append the renderer's out-of-memory stop after the main thread's times without shifting earlier callbacks");
-_Static_assert(offsetof(MkwVkHost, monitor_count) == offsetof(MkwVkHost, out_of_memory) + sizeof(((MkwVkHost *)0)->out_of_memory),
+_Static_assert(offsetof(LsVkHost, monitor_count) == offsetof(LsVkHost, out_of_memory) + sizeof(((LsVkHost *)0)->out_of_memory),
                "append monitor selection without shifting the out-of-memory callback");
-_Static_assert(offsetof(MkwVkHost, monitor_info) == offsetof(MkwVkHost, monitor_count) + sizeof(((MkwVkHost *)0)->monitor_count),
+_Static_assert(offsetof(LsVkHost, monitor_info) == offsetof(LsVkHost, monitor_count) + sizeof(((LsVkHost *)0)->monitor_count),
                "monitor info slot follows monitor count");
-_Static_assert(offsetof(MkwVkHost, monitor_select) == offsetof(MkwVkHost, monitor_info) + sizeof(((MkwVkHost *)0)->monitor_info),
+_Static_assert(offsetof(LsVkHost, monitor_select) == offsetof(LsVkHost, monitor_info) + sizeof(((LsVkHost *)0)->monitor_info),
                "monitor select slot follows monitor info");
 int main(void) {
     char id[HOS_OUTPUT_ID_CAP] = "old";

@@ -26,7 +26,7 @@ def main():
     window = (ROOT / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8")
     streamline = (ROOT / "gpu/vk/vk_dlssg.cpp").read_text(encoding="utf-8")
     probe = between(replay, "constexpr int kProbeSlots = 32", "}  // namespace\n// doc: docs/dev/reference/architecture.md#frame-generations-presents")
-    close = block(window, "void mkwvk_close_asked(void) {")
+    close = block(window, "void lsvk_close_asked(void) {")
     shutdown = block(streamline, "bool dlssg_shutdown() {\n")   # (not the stand-in without Streamline: "{ return false; }")
     statement = r"if\s*\(dev\.device[^\n]*present_probe_retire\(\);"
     ordinary = re.search(statement, close)

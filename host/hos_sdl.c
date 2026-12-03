@@ -383,7 +383,7 @@ uint32_t hos_sdl_window_display(void *window) {
     int id=CALL(int (*)(void *),GetWindowDisplay)(window);
     return id>=0?(uint32_t)id:UINT32_MAX;
 }
-int hos_sdl_monitor_list(void *window,MkwVkMonitor *out,uint32_t *tokens,int cap) {
+int hos_sdl_monitor_list(void *window,LsVkMonitor *out,uint32_t *tokens,int cap) {
     if (!version || !out || !tokens || cap<=0) return 0;
     int count=0;
     uint32_t *ids=version==3?CALL(uint32_t *(*)(int *),GetDisplays)(&count):NULL;
@@ -398,7 +398,7 @@ int hos_sdl_monitor_list(void *window,MkwVkMonitor *out,uint32_t *tokens,int cap
         uint32_t token=version==3?ids[i]:(uint32_t)i;
         const char *name=CALL(const char *(*)(uint32_t),GetDisplayName)(token);
         if (!name || !*name || strlen(name)>=sizeof out[0].name) continue;
-        MkwVkMonitor item={0};
+        LsVkMonitor item={0};
         if (!hos_monitor_copy_id(item.name,sizeof item.name,name)) continue;
         int same=0;
         for (int j=0;j<count;j++) {
@@ -476,7 +476,7 @@ void hos_sdl_relative_mouse(void *window, int on) {
 }
 int hos_sdl_desktop_size(int *width, int *height) {
     /* (longshot) no SDL loaded (a windowless start: HOS_HEADLESS), so the screen is unknown. The menu asks while it runs
-       (MkwVkHost.screen_size, rx_backend.c), and SDL2's branch below would call an empty slot */
+       (LsVkHost.screen_size, rx_backend.c), and SDL2's branch below would call an empty slot */
     if (!version) return 0;
     if (version == 3) {   /* (SDL_DisplayMode: displayID, format, w and h at 8 and 12 in screen units, pixel_density at
                              16: in pixels, as SDL2 gave them) */
@@ -538,11 +538,11 @@ void hos_sdl_cursor(int shown) {
         if (fn) ((_Bool (*)(void))fn)();
     } else if (version == 2 && f.ShowCursor) CALL(int (*)(int), ShowCursor)(shown ? 1 : 0);
 }
-/* MKW_UI_CURSOR_*'s system cursors: SDL3's SDL_SystemCursor and SDL2's number them alike (DEFAULT/ARROW 0, TEXT/IBEAM 1,
+/* LS_UI_CURSOR_*'s system cursors: SDL3's SDL_SystemCursor and SDL2's number them alike (DEFAULT/ARROW 0, TEXT/IBEAM 1,
    CROSSHAIR 3, NWSE_RESIZE/SIZENWSE 5, EW_RESIZE/SIZEWE 7, NS_RESIZE/SIZENS 8, MOVE/SIZEALL 9, NOT_ALLOWED/NO 10,
    POINTER/HAND 11). Each made once and kept for the run (SDL_SetCursor keeps no reference of its own to free) */
 void hos_sdl_cursor_shape(int shape) {
-    static const int sdl_of[] = {0, 11, 1, 10, 7, 8, 5, 9, 3};   /* (in MKW_UI_CURSOR_*'s order) */
+    static const int sdl_of[] = {0, 11, 1, 10, 7, 8, 5, 9, 3};   /* (in LS_UI_CURSOR_*'s order) */
     static void *made[sizeof sdl_of / sizeof sdl_of[0]];
     if (!version || !f.CreateSystemCursor || !f.SetCursor) return;
     if (shape < 0 || shape >= (int)(sizeof sdl_of / sizeof sdl_of[0])) shape = 0;

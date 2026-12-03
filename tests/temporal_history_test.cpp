@@ -11,7 +11,7 @@
 #include <limits>
 #include <tuple>
 
-namespace dlss_math = mkwvk::dlss_math;
+namespace dlss_math = lsvk::dlss_math;
 struct State {
     uint64_t last_frame = 99;
     uint64_t moved = 0;   // (draw_engine's: the engine's frame before, kept across a change of DLAA's place)

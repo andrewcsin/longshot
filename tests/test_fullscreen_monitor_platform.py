@@ -39,7 +39,7 @@ const LsSettings *game_settings_at_start(void){settings_reads++;return 0;}   /* 
 POLICY = r'''
 int main(void) {
     monitor_loaded=1;
-    MkwVkMonitor list[3]={{"key:A","Panel",1920,1080,HOS_MONITOR_PRIMARY|HOS_MONITOR_CURRENT},
+    LsVkMonitor list[3]={{"key:A","Panel",1920,1080,HOS_MONITOR_PRIMARY|HOS_MONITOR_CURRENT},
                          {"key:B","Panel",2560,1440,0},{"key:C","Third",3840,2160,0}};
     char checked[512];
     CHECK(hos_monitor_copy_id(checked,sizeof checked,"key:B"));
@@ -50,7 +50,7 @@ int main(void) {
     monitor_start=0; CHECK(hos_monitor_screen_size(&w,&h) && w==1920);
     monitor_start=1; hos_monitor_publish(list,3,1);
     CHECK(hos_monitor_screen_size(&w,&h) && w==1920); /* actual window wins after creation */
-    MkwVkMonitor temp=list[0];list[0]=list[1];list[1]=temp;
+    LsVkMonitor temp=list[0];list[0]=list[1];list[1]=temp;
     CHECK(hos_monitor_find(list,3,"key:B")==0); /* persistence isn't an index */
     strcpy(list[2].id,"key:B"); CHECK(hos_monitor_find(list,3,"key:B")==-1);
     hos_monitor_publish(list+1,1,0); /* selected display disappeared */
@@ -67,7 +67,7 @@ int main(void) {
 # the main monitor's size reads no setting, the saved monitor's size then does.
 STARTUP = r'''
 int main(void) {
-    MkwVkMonitor list[2]={{"key:A","Panel",1920,1200,HOS_MONITOR_PRIMARY},{"key:B","Wide",3440,1440,0}};
+    LsVkMonitor list[2]={{"key:A","Panel",1920,1200,HOS_MONITOR_PRIMARY},{"key:B","Wide",3440,1440,0}};
     hos_monitor_publish(list,2,0);
     int w=0,h=0;
     CHECK(hos_monitor_main_size(&w,&h) && w==1920 && h==1200);
@@ -106,7 +106,7 @@ static LONG style=WS_OVERLAPPEDWINDOW;
 static RECT position={20,30,1300,750};
 static const RECT rects[2]={{0,0,1920,1080},{-2560,0,0,1440}};
 static WINDOWPLACEMENT windowed_place;
-static MkwVkMonitor window_monitors[2]={{"one","One",1920,1080,0},{"two","Two",2560,1440,0}};
+static LsVkMonitor window_monitors[2]={{"one","One",1920,1080,0},{"two","Two",2560,1440,0}};
 static HMONITOR window_monitor_handles[2]={1,2};
 static int window_monitor_count=2;
 static void refresh_monitors(void){}

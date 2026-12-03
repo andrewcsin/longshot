@@ -39,7 +39,7 @@ Device choose(unsigned vendor, unsigned device, int mesh_mode, const char* overr
     const struct { bool bufferDeviceAddress; } f12{can_address};
     const auto env_on = [disable_fallback](const char*) { return disable_fallback; };
     // (the old RX_VK_TASK_MESH_FALLBACK=0/1 as the task_mesh_fallback setting: Off 1, On 2, unset Auto 0)
-    mkwvk::test_settings().task_mesh_fallback = !override_value ? 0 : override_value[0] == '1' ? 2 : 1;
+    lsvk::test_settings().task_mesh_fallback = !override_value ? 0 : override_value[0] == '1' ? 2 : 1;
     @SETUP@
     return dev;
 }

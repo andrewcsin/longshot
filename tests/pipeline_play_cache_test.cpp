@@ -240,7 +240,7 @@ static int mapped_move(const char* from, const char* to) {
 #define rename mapped_move
 #endif
 #include "pipeline_cache_file.h"
-using mkwvk::PipelineCacheFile;
+using lsvk::PipelineCacheFile;
 #ifdef _WIN32
 #undef MoveFileExW
 #else

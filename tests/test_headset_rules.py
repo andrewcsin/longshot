@@ -21,7 +21,7 @@ PROGRAM = r'''
 #include "headset_rules.h"
 #include <cstdio>
 
-using namespace mkwvk::headset_rules;
+using namespace lsvk::headset_rules;
 static int failed = 0;
 #define CHECK(what, cond) do { if (!(cond)) { std::printf("FAIL %s (line %d)\n", what, __LINE__); failed++; } } while (0)
 

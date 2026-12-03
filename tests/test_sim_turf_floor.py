@@ -44,7 +44,7 @@ inline constexpr uint32_t kSimTurfBladeCap = 143360;
 inline constexpr uint32_t kSimTurfPoolCap = 138240;
 inline constexpr uint32_t kSimTurfListHeader = 64;
 }
-namespace mkwvk {
+namespace lsvk {
 namespace sim_turf_population { constexpr uint64_t ring_bytes = 65544; }
 struct { struct { struct { uint64_t maxStorageBufferRange = 1u << 30; } limits; } props; } dev;
 uint64_t frame_no = 100;
@@ -66,7 +66,7 @@ void sim_turf_retire(SimTurfPrivate& g) { g.buf = nullptr; }
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 
 int main() {
-    using mkwvk::SimTurfPrivate;
+    using lsvk::SimTurfPrivate;
     for (const bool pool : {false, true}) {
         const uint32_t stock = pool ? 138240u : 143360u;
         SimTurfPrivate g(pool, 1u << 20);
@@ -78,7 +78,7 @@ int main() {
         CHECK(g.policy.target() == stock);
         CHECK(g.policy.capacity() == stock);
     }
-    using namespace mkwvk;
+    using namespace lsvk;
     auto& list = sim_turf_private[0].emplace_back(false, 1u << 20);
     list.addr = 0x1000;
     CHECK(sim_turf_resize(list, false, 64));

@@ -1,7 +1,7 @@
 """The Insert menu's Bug report: the game's part, and what ties it to the builder, which writes the report.
 
 gpu/vk/vk_bug_report.cpp is compiled alone with a driver that stands in for the renderer (the picture written on a thread, as
-vk_replay.cpp's shot_ask does) and for the builder (MkwVkHost.builder_bug_report). Checked:
+vk_replay.cpp's shot_ask does) and for the builder (LsVkHost.builder_bug_report). Checked:
 
 - the game sends only what it alone knows: its version, the GPU and its driver, the settings changed, and the picture's
   bytes (written into its own temp folder, then removed); without a frame it sends none; a picture that comes after the
@@ -34,7 +34,7 @@ DRIVER = r'''#include "vk_bug_report.h"
 #include <cstring>
 #include <string>
 #include <thread>
-using namespace mkwvk::bug_report;
+using namespace lsvk::bug_report;
 static int fails;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); fails++; } } while (0)
 static void say(const char* line) { std::printf("LOG %s\n", line); }

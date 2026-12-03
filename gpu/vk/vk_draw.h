@@ -7,7 +7,7 @@
 #include "vk_internal.h"
 #include "vk_state.h"
 
-namespace mkwvk {
+namespace lsvk {
 /// Something other than the draw path pushed or bound descriptors in the recording (its next push is whole)
 void descriptors_disturbed();
 /// Something other than the draw path bound its own pipeline, layout and descriptors in the recording (a screen effect):
@@ -44,7 +44,7 @@ namespace mesh_conv {
 struct Item;   // (mesh_conv.h)
 }
 
-namespace mkwvk {
+namespace lsvk {
 
 struct DrawArgs {
     int prim = 0;
@@ -99,7 +99,7 @@ struct TurfActorSnapshot {
 void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect,
               const TurfActorSnapshot& turf_actor);
 void draw_stats(int64_t* draws, int64_t* skipped, int64_t* dispatches, int64_t* pipelines);
-int turf_stats(MkwVkTurfStats* out);
+int turf_stats(LsVkTurfStats* out);
 void draw_stats2(int64_t* passes, int64_t* mesh, double* pipeline_ms);
 void draw_stats3(int64_t* pending_skips, int64_t* waits, double* wait_ms);
 /// (longshot) pipelines linked from stage libraries in the draw, and the libraries asked of the driver for them: had, and cold;
@@ -155,4 +155,4 @@ VkResult texture_compute_pipeline(const VkComputePipelineCreateInfo& ci, VkPipel
 bool driver_faulted_program(uint64_t key);
 void driver_faulted_module(uint64_t key);
 
-} // namespace mkwvk
+} // namespace lsvk

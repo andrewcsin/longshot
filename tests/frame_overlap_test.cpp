@@ -3,7 +3,7 @@
 
 #include <cstdio>
 
-using namespace mkwvk::frame_overlap;
+using namespace lsvk::frame_overlap;
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)

@@ -35,7 +35,7 @@ HEAD = r"""
 #include <string_view>
 #include <vector>
 #include "dlss_checks.h"
-using namespace mkwvk;
+using namespace lsvk;
 namespace fs = std::filesystem;
 @ENUM@
 std::atomic<int> g_why{-1};

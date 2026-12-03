@@ -35,7 +35,7 @@ def main():
 #include <set>
 #include <vector>
 #include "wb_cpu_words_fast.h"
-namespace wb_cpu_words_fast = mkwvk::wb_cpu_words_fast;
+namespace wb_cpu_words_fast = lsvk::wb_cpu_words_fast;
 struct Pool { uint64_t lo, hi; };
 struct VkBufferCopy { uint64_t srcOffset, dstOffset, size; };
 bool mirror_on() { return true; }   // (the pools here have mirrors: without, no word is noted, tests/test_mirror_bookkeeping.py)

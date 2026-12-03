@@ -405,7 +405,7 @@ uint64_t hos_zs_romfs_content_size(const char *rel);
    not a frame this reads, or `piece` stopped. */
 int hos_zs_romfs_stream(const char *rel, int (*piece)(void *arg, const uint8_t *p, size_t n), void *arg);
 /* Level 0 of a texture of the game's BNTX files made RGBA8 by the renderer's CPU decoder (host/rx_backend.c over
-   gpu/vk/texture_decode.cpp's `mkwvk_texture_decode`): `format` the BRTI's, `width` x `height` pixels, the Switch
+   gpu/vk/texture_decode.cpp's `lsvk_texture_decode`): `format` the BRTI's, `width` x `height` pixels, the Switch
    2's block-linear layout with 2^`block_height_log2` GOBs a block, `size` bytes at `data`; `rgba` takes
    `width * height * 4` bytes. 1 done, 0 a format it does not take, -1 bad data, -2 no decoder yet (the renderer may
    still load), -3 none (it will not). */

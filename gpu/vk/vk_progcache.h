@@ -14,7 +14,7 @@
 
 #include "vk_shader.h"
 
-namespace mkwvk {
+namespace lsvk {
 
 struct DiskRecord { int64_t at; size_t size; uint32_t kind; };
 extern std::mutex disk_mu;
@@ -110,4 +110,4 @@ bool answers_fit(const Program& p, const std::vector<Program::Answer>& answers);
 extern std::mutex shader_mu;
 extern std::unordered_map<uint64_t, std::vector<std::unique_ptr<Program>>> programs;   // by the stages' code keys
 
-} // namespace mkwvk
+} // namespace lsvk

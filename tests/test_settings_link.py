@@ -1,10 +1,10 @@
-"""The game's settings as a typed snapshot, and what the renderer alone knows (MKWVK_API_VERSION 71, #2434), wired from
+"""The game's settings as a typed snapshot, and what the renderer alone knows (LSVK_API_VERSION 71, #2434), wired from
 the renderer to the game side, game-free, in the source:
 
-  - vk_api.h: MkwVkRenderer's version-71 members, settings_apply, capabilities and renderer_status, right after version
-    69's control_state (tests/vk_host_members.py's rule); MKWVK_API_VERSION 71 or later; it reaches the generated
+  - vk_api.h: LsVkRenderer's version-71 members, settings_apply, capabilities and renderer_status, right after version
+    69's control_state (tests/vk_host_members.py's rule); LSVK_API_VERSION 71 or later; it reaches the generated
     game/settings_abi.h and the hand-written game/settings_caps.h through game/game.h (test_game_boundary.py's rule);
-  - gpu/vk/vk_replay.cpp's mkwvk_init sets each, renderer_guard.h guards each, vk_menu.cpp's menu_settings_apply refuses a
+  - gpu/vk/vk_replay.cpp's lsvk_init sets each, renderer_guard.h guards each, vk_menu.cpp's menu_settings_apply refuses a
     snapshot of another layout and walks LS_SETTINGS_INTS, a restart's row from at_start;
   - host/rx_backend.c wraps each (rx_settings_apply, rx_capabilities, rx_renderer_status), asking for version 71;
     game_host.h and host-sys's ffi.rs declare them;
@@ -47,11 +47,11 @@ def main():
             failures.append(what + ("\n    " + str(detail)[:1500] if detail else ""))
 
     api = read("gpu/vk/vk_api.h")
-    true("vk_api.h: MKWVK_API_VERSION 71 or later", api_version(api) >= 71)
+    true("vk_api.h: LSVK_API_VERSION 71 or later", api_version(api) >= 71)
     members = renderer_members(api)
     true("vk_api.h: the version-71 members right after control_state, then version 74's", in_order(members, V69 + V71 + V74 + V76),
          members[-8:])
-    true("vk_api.h: MKWVK_API_VERSION 74 or later (renderer_action, renderer_effects)", api_version(api) >= 74)
+    true("vk_api.h: LSVK_API_VERSION 74 or later (renderer_action, renderer_effects)", api_version(api) >= 74)
     game_h = read("game/game.h")
     true("game/game.h (the one game header vk_api.h includes) includes the snapshot's and the capabilities' headers",
          '#include "settings_abi.h"' in game_h and '#include "settings_caps.h"' in game_h and
@@ -60,8 +60,8 @@ def main():
     set_ = renderer_table(replay)
     guard = read("gpu/vk/renderer_guard.h")
     for m in V71 + V74 + V76:
-        true("vk_replay.cpp: mkwvk_init sets " + m, m in set_)
-        true("renderer_guard.h: guard_renderer guards " + m, "MKWVK_GUARD(%s);" % m in guard)
+        true("vk_replay.cpp: lsvk_init sets " + m, m in set_)
+        true("renderer_guard.h: guard_renderer guards " + m, "LSVK_GUARD(%s);" % m in guard)
     menu = read("gpu/vk/vk_menu.cpp")
     apply = block(menu, "int menu_settings_apply(const LsSettings* now, const LsSettings* at_start) {")
     true("vk_menu.cpp: menu_settings_apply refuses a snapshot of another layout first",

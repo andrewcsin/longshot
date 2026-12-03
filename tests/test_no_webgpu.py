@@ -60,7 +60,7 @@ def main():
     check("host/rx_backend.c still reads RX_BACKEND", 'getenv("RX_BACKEND")' not in backend)
     check("rx_start does not start the Vulkan back end first, unconditionally",
           start.index("load_vulkan(dll)") < start.index("wgr_start(hwnd)") and "if (!b" not in start)
-    load = backend[backend.index("static const MkwVkRenderer *load_vulkan(const char *dll) {"):]
+    load = backend[backend.index("static const LsVkRenderer *load_vulkan(const char *dll) {"):]
     load = load[:load.index("\n}\n")]
     check("load_vulkan still names a WebGPU renderer to fall back to", "WebGPU" not in load and "RX_BACKEND" not in load)
 

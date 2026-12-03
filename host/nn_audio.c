@@ -1731,9 +1731,9 @@ HLE(_ZN2nn5audio17GetSampleByteSizeENS0_12SampleFormatE) {
 }
 
 /* ---- memory pools: bookkeeping only (all guest memory is readable) --------------------------------------------- */
-/* (mkw-recomp) a MemoryPoolType is one pointer in the SDK: the pool's address and size live here, the object holds
-   a handle only. The three words written into it before overwrote the 16 bytes after it: MKW keeps pool objects
-   where those bytes are a heap's links (its "Sound" heap's free list broke). */
+/* a MemoryPoolType is one pointer in the SDK: the pool's address and size live here, the object holds
+   a handle only. The three words written into it before overwrote the 16 bytes after it: the upstream game keeps pool
+   objects where those bytes are a heap's links (its "Sound" heap's free list broke). */
 static struct { uint64_t addr, size; int used; } au_pools[1024];
 /* (longshot) the handle lives in the game's MemoryPoolType (guest memory): its index is checked against the table */
 static int pool_index(uint64_t obj) {

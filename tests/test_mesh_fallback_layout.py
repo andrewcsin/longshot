@@ -42,7 +42,7 @@ def cxx_std(cxx):
 
 def flags(args):
     out = [cxx_std(args.cxx), "-include", str(VK / "compat" / "longshot_env.h"), "-O1", "-w", "-D_CRT_SECURE_NO_WARNINGS",
-           "-DVK_NO_PROTOTYPES", "-DMKWVK_INCLUDES=2", "-DNDEBUG"]
+           "-DVK_NO_PROTOTYPES", "-DLSVK_INCLUDES=2", "-DNDEBUG"]
     for header in ("algorithm", "cstdio", "cstdlib", "cstring", "functional", "string", "vector"):
         out += ["-include", header]
     return out + ["-I" + str(p) for p in (VK, VK / "compat", ROOT / "gpu/compat", VK / "eden", ROOT / "gpu/third_party/suyu",

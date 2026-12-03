@@ -761,7 +761,7 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
 
 /// The builder's `open` (a link under Longshot's pages, or a log or bug report's file or folder; the builder's rule,
 /// build_driver::game_ops): 1 opened, 0 not (refused, busy or failed), -1 when the game has no channel to a builder.
-/// The renderer's `MkwVkHost` (host/rx_backend.c) and the host's callers, any thread but a frame's (it waits for the answer).
+/// The renderer's `LsVkHost` (host/rx_backend.c) and the host's callers, any thread but a frame's (it waits for the answer).
 ///
 /// # Safety
 ///
@@ -870,7 +870,7 @@ pub unsafe extern "C" fn game_builder_trust(
 
 /// The builder's `perf_send` (build_driver::game_ops: a summary of the game folder's `perf_pending/` posted to the
 /// stamp's address): the HTTP status, 0 none (refused, busy or no answer), -1 when the game has no channel to a builder
-/// or the stamp names no address. `path` is made whole here. The renderer's sender thread, through `MkwVkHost` (it waits
+/// or the stamp names no address. `path` is made whole here. The renderer's sender thread, through `LsVkHost` (it waits
 /// up to 45 s: curl's 30 and the channel's).
 ///
 /// # Safety
@@ -947,7 +947,7 @@ fn send_beside(_msg: &str, _fd: i32) -> std::io::Result<()> {
 /// `longshot-<...>.zip`) in the player's Downloads folder, the folder opened when `show`. The bytes go as a file of the
 /// game's own, never a path: Linux a memory file beside the request; Windows a temporary file the builder duplicates
 /// the handle of. 1 saved (`where`: 0 Downloads, 1 the home folder; `dir`, `cap` bytes, the folder), 0 not, -1 no
-/// channel to a builder. The renderer's `MkwVkHost`, any thread but a frame's.
+/// channel to a builder. The renderer's `LsVkHost`, any thread but a frame's.
 ///
 /// # Safety
 ///
@@ -1021,7 +1021,7 @@ pub unsafe extern "C" fn game_builder_save_download(
 /// the builder from what only the game knows (`version`, `gpu`, `options`: NUL-terminated texts) and the picture
 /// (`size` bytes of a PNG at `picture`, none when `size` is 0), passed as `save_download`'s file is; the builder adds
 /// this PC, the switches and the logs, and opens the folder. 1 written (the folder, relative to the game folder's
-/// diagnostics, in `dir`, `cap` bytes), 0 not (why in `dir`), -1 no channel to a builder. The renderer's `MkwVkHost`,
+/// diagnostics, in `dir`, `cap` bytes), 0 not (why in `dir`), -1 no channel to a builder. The renderer's `LsVkHost`,
 /// any thread but a frame's.
 ///
 /// # Safety

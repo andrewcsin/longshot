@@ -7,7 +7,7 @@
 
 #include <cstdint>
 
-namespace mkwvk::menu_keys {
+namespace lsvk::menu_keys {
 
 // (the gamepad's face buttons by position, as vk_api.h's HOS_PAD_SOUTH ... HOS_PAD_NORTH)
 enum { kSouth = 0, kEast = 1, kWest = 2, kNorth = 3 };
@@ -127,4 +127,4 @@ struct HeldRepeats {
     }
 };
 
-} // namespace mkwvk::menu_keys
+} // namespace lsvk::menu_keys

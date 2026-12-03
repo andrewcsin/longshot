@@ -33,7 +33,7 @@ FIXTURE = r'''
 #include <vector>
 #include "gpu/vk/dlss_nr_model.h"
 namespace fs = std::filesystem;
-namespace mkwvk {
+namespace lsvk {
 fs::path game, local, envdir;
 fs::path env_path(const wchar_t* name) {
     const std::wstring n(name);
@@ -56,8 +56,8 @@ bool test_known(const std::string& hex) { return hex == known; }
 bool test_size_known(uint64_t size) { return size == known_size; }
 RUNTIME_DIRS
 FP16_RUNTIME
-} // namespace mkwvk
-using namespace mkwvk;
+} // namespace lsvk
+using namespace lsvk;
 std::string sha(const std::string& s) { dlss_nr::Sha256 h; h.update(s.data(), s.size()); return h.hex(); }
 void put(const fs::path& p, const std::string& bytes) {
     fs::create_directories(p.parent_path());

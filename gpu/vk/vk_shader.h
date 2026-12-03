@@ -16,7 +16,7 @@
 #include "vk_state.h"
 #include "program_hooks.h"   // (longshot: program_hooks::Curve)
 
-namespace mkwvk {
+namespace lsvk {
 
 struct Stage {
     int nvn_stage = 0;   // 0 vertex, 1 fragment, 5 compute (what its banks are read for)
@@ -246,4 +246,4 @@ uint64_t program_created_key(uint64_t serial, const uint32_t vattr[16], const ui
 void program_created_forget(uint64_t serial);
 int64_t shader_translated();   // (programs translated so far, by any thread)
 
-} // namespace mkwvk
+} // namespace lsvk

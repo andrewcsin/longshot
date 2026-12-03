@@ -36,7 +36,7 @@ FIXTURE = r'''#include <atomic>
 #include <vector>
 #include "gpu/vk/vk_fsr4.h"
 
-namespace mkwvk {
+namespace lsvk {
 struct Context {};
 struct State { std::shared_ptr<Context> context; };
 struct Out { uint32_t w, h; };
@@ -71,9 +71,9 @@ std::shared_ptr<Context> make_context(@PARAMS@) {
 }
 
 @PREPARE@
-}  // namespace mkwvk
+}  // namespace lsvk
 
-using namespace mkwvk;
+using namespace lsvk;
 static int fails;
 #define CHECK(x, ...) do { if (!(x)) { std::fprintf(stderr, "FAIL: " __VA_ARGS__); std::fprintf(stderr, "\n"); fails++; } } while (0)
 

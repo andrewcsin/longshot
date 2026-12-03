@@ -10,7 +10,7 @@
 #include <initializer_list>
 #include <vector>
 
-namespace mkwvk::menu {
+namespace lsvk::menu {
 
 /// A module's applier: now the game's snapshot, at_start the start's (a field that takes a restart is read from it).
 /// Called on the menu's lock at every snapshot after menu_init, and once in menu_init's start pass (starting()).
@@ -50,10 +50,10 @@ int add_lock(const char* key, const char* (*why)());
 /// Every lock, in registration order
 const std::vector<Lock>& locks();
 
-} // namespace mkwvk::menu
+} // namespace lsvk::menu
 
-namespace mkwvk {
-/// The game's settings now: the latest snapshot the game handed over (MkwVkRenderer.settings_apply; the game keeps each
+namespace lsvk {
+/// The game's settings now: the latest snapshot the game handed over (LsVkRenderer.settings_apply; the game keeps each
 /// one it hands out for the run), read per use and never kept. Before the first (a renderer with no game: a test) every
 /// field is 0. Any thread
 const LsSettings& settings_now();
@@ -72,22 +72,22 @@ inline bool take_setting(int& held, int v, const char* (*lock)() = nullptr) {
     held = v;
     return true;
 }
-} // namespace mkwvk
+} // namespace lsvk
 
 /// MENU_SETTINGS(name, "key", ...) { ... now.field ... }: a module's applier
 #define MENU_SETTINGS(name, ...)                                                                                             \
     static void menu_settings_##name(const LsSettings&, const LsSettings&);                                                  \
     [[maybe_unused]] static const int menu_settings_registered_##name =                                                     \
-        ::mkwvk::menu::add_settings_applier(#name, {__VA_ARGS__}, menu_settings_##name);                                     \
+        ::lsvk::menu::add_settings_applier(#name, {__VA_ARGS__}, menu_settings_##name);                                     \
     static void menu_settings_##name([[maybe_unused]] const LsSettings& now, [[maybe_unused]] const LsSettings& at_start)
 
 /// MENU_PRESS(name, "key", confirm) { ... }: a module's button, pressed by its key
 #define MENU_PRESS(name, key, confirm)                                                                                       \
     static void menu_press_##name();                                                                                         \
     [[maybe_unused]] static const int menu_press_registered_##name =                                                        \
-        ::mkwvk::menu::add_press(key, menu_press_##name, confirm);                                                           \
+        ::lsvk::menu::add_press(key, menu_press_##name, confirm);                                                           \
     static void menu_press_##name()
 
 /// MENU_LOCK(fn, "key"): a module's lock function, by its setting's key, for the capabilities' locked list
 #define MENU_LOCK(fn, key)                                                                                                   \
-    [[maybe_unused]] static const int menu_lock_registered_##fn = ::mkwvk::menu::add_lock(key, fn);
+    [[maybe_unused]] static const int menu_lock_registered_##fn = ::lsvk::menu::add_lock(key, fn);

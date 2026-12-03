@@ -103,7 +103,7 @@ REFUSED = [
 FIXTURE = r"""
 #include <cstdio>
 #include "device_policy.h"
-using namespace mkwvk;
+using namespace lsvk;
 static void parse(int i, const char* text) {
     uint32_t level = 77;
     const bool ok = policy_rule::parse_queue_priority(text, level);
@@ -132,7 +132,7 @@ CREATE_FIXTURE = r"""
 #include <string>
 #include <vector>
 #include "device_policy.h"
-using namespace mkwvk;
+using namespace lsvk;
 void logf(const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);

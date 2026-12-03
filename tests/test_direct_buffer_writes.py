@@ -57,7 +57,7 @@ def main():
     pages = source[source.index("std::mutex wb_pages_mu;"):source.index("void wb_pages_note(")]
     direct_note = block(source, "void note_direct_write(") if "void note_direct_write(" in source else ""
     # (wb_ever, the marks wb_pages_note sets for invalidate_quick: gpu/vk/page_marks.h)
-    marks = '#include "%s"\nusing mkwvk::PageMarks;' % (ROOT / "gpu/vk/page_marks.h").as_posix()
+    marks = '#include "%s"\nusing lsvk::PageMarks;' % (ROOT / "gpu/vk/page_marks.h").as_posix()
     wb_ever_fn = block(source, "bool memory_writeback_ever(") if "bool memory_writeback_ever(" in source else ""
     if "struct SpanMemoTable {" in source:
         span_memo_blocks = [block(source, "struct SpanMemo {", True), block(source, "struct SpanMemoTable {", True),

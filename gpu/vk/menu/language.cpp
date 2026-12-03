@@ -9,7 +9,7 @@
 #include "menu/settings_apply.h"   // (#2434: MENU_SETTINGS)
 #include "vk_internal.h"   // (logf)
 
-namespace mkwvk {
+namespace lsvk {
 
 // The game's language: its setting's 0 is none chosen (the build's language: a language.txt a build from before left, else
 // the one the game runs in), k the k-th of the game's languages (i18n's k - 1). The game keeps the choice as the settings'
@@ -28,4 +28,4 @@ MENU_SETTINGS(game_language, "game_language") {
     was = i18n::game_lang_index();
 }
 
-} // namespace mkwvk
+} // namespace lsvk

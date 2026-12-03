@@ -14,7 +14,7 @@
 #endif
 
 #define R_OK 0
-/* (mkw-recomp) the region of GetInfo 29/30: 128 GB at 192 GB, between the heap (up from 64 GB) and the address
+/* the region of GetInfo 29/30: 128 GB at 192 GB, between the heap (up from 64 GB) and the address
    regions (down from 512 GB); the SDK's VAMM backs pieces of it with MapPhysicalMemory */
 #define HOS_NX2_REGION_BASE 0x3000000000ULL
 #define HOS_NX2_REGION_SIZE 0x2000000000ULL
@@ -231,7 +231,7 @@ static void signal_key(uint64_t key, int32_t count) {
 }
 
 /* ---- (longshot) the address arbiter: svcWaitForAddress / svcSignalToAddress -----------------------------------
-   the game's SDK (22.2.8) uses them; MKW's never did. Waiters share the table above (on_key 2, key = the address) and klock,
+   the game's SDK (22.2.8) uses them; the upstream game's never did. Waiters share the table above (on_key 2, key = the address) and klock,
    so the condition check and the sleep are atomic against a signal, as in Horizon's KAddressArbiter (mesosphere).
    Wait types: 0 WaitIfLessThan, 1 DecrementAndWaitIfLessThan, 2 WaitIfEqual (32-bit), 3 WaitIfEqual64 (21.0+).
    Signal types: 0 Signal, 1 SignalAndIncrementIfEqual, 2 SignalAndModifyByWaitingCountIfEqual. */
@@ -538,7 +538,7 @@ void a64_svc(Ctx *c, uint32_t imm) {
         c->x[1] = h;
         return;
     }
-    case 0x21: { /* SendSyncRequest(session handle): (mkw-recomp) a service the runtime does not emulate. The request
+    case 0x21: { /* SendSyncRequest(session handle): a service the runtime does not emulate. The request
                     is in the thread's IPC buffer (TLS + 0); the answer is a CMIF success with zeroed outputs, as
                     Eglantine's auto-stub does, so a lifted service client sees an empty, successful reply. */
         uint8_t *tls = (uint8_t *)GP(c->tpidrro_el0);

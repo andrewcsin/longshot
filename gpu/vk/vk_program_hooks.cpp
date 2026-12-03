@@ -10,7 +10,7 @@
 
 #include "vk_internal.h"
 
-namespace mkwvk {
+namespace lsvk {
 
 extern int64_t presents_now;   // (vk_replay.cpp)
 
@@ -73,4 +73,4 @@ void program_hooks_poll() {
     while (held.size() > 16) held.pop_front();
 }
 
-} // namespace mkwvk
+} // namespace lsvk

@@ -28,7 +28,7 @@ VK = ROOT / "gpu/vk"
 RULE = r"""
 #include <cstdio>
 #include "dlss_checks.h"
-namespace dc = mkwvk::dlss_checks;
+namespace dc = lsvk::dlss_checks;
 int main() {
     int bad = 0;
     auto check = [&](const char* what, bool ok) { if (!ok) std::printf("FAIL: %s\n", what), bad++; };

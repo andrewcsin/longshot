@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace mkwvk::menu_hit {
+namespace lsvk::menu_hit {
 
 /// A point in the window's pixels (the cursor's, in a window win_w x win_h pixels) in the window's image (img_w x img_h:
 /// the swapchain's; the same size as a rule, but not while a resize is on its way)
@@ -33,4 +33,4 @@ inline void to_column(int x, int y, int win_w, int win_h, int img_w, int img_h, 
     *cx -= (int)column_of((float)img_w, (float)img_h).ox;
 }
 
-} // namespace mkwvk::menu_hit
+} // namespace lsvk::menu_hit

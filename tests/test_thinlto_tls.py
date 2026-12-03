@@ -28,20 +28,20 @@ def state_header(rec, prof):
     # drain implementations; only the Vulkan-dependent routing/packers are out.
     includes = rec[rec.index("#include <algorithm>"):rec.index('#include "vk_loader.h"')]
     core = rec[rec.index("#define RX_REC_CALLS"):rec.index("// ---- The wrapper each vk_work.h macro calls:")]
-    scopes = prof[prof.index("// (longshot) The per-draw phases (PROF_HOT)"):prof.index("} // namespace mkwvk", prof.index("struct ProfThread {"))]
+    scopes = prof[prof.index("// (longshot) The per-draw phases (PROF_HOT)"):prof.index("} // namespace lsvk", prof.index("struct ProfThread {"))]
     # Test-only adapter lets the identical consumers exercise the old variable
     # and the new accessor, without rewriting either production implementation.
     arena = "rec::t_arena()" if "inline Arena& t_arena()" in rec else "rec::t_arena"
     return "#pragma once\n#include <cassert>\n" + includes + '''
 #include "longshot_env.h"
 #include "vk_new.h"
-namespace mkwvk {
+namespace lsvk {
 void logf(const char*, ...);
 inline std::atomic<int64_t> clock_ticks{0}, prof_ns[2]{};
 inline int64_t prof_now() { return clock_ticks.fetch_add(10); }
 ''' + scopes + "}\n" + core + '''
-} // namespace mkwvk::rec
-using namespace mkwvk;
+} // namespace lsvk::rec
+using namespace lsvk;
 struct Owner { rec::Arena* arena; ProfThread* profiler; };
 inline rec::Arena& arena() { return ''' + arena + '''; }
 Owner from_a();
@@ -80,7 +80,7 @@ B = r'''#include "state.h"
 '''
 
 DRIVER = r'''#include "state.h"
-namespace mkwvk {
+namespace lsvk {
 void logf(const char*, ...) {}
 }
 std::atomic<int> calls{0};

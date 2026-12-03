@@ -23,14 +23,14 @@ overlays' own. A coverage page is an R8 texture seen as white with its coverage 
 RGBA8 one (sRGB for an sRGB target). It is an approximation of this contract on purpose: an SDF drawer with the formulas
 below may replace the tessellation later, against the same frames.
 
-`MKW_UI_VERSION` is 12 (2: a border's width a side; 3: the output's copy, label, help, Back and close, the root groups, the hosted page's input; 4: the input's `bar_rect`, the hosted page's banner group; 5: the input's `taken`; 6: the output's `focus`; 7: the input's `menu_unit` and `menu_safe`; 8: the GRADIENT quad; 9: the input's `now_ns`; 10: the output's `cursor`; 11: the input's `menu_share`; 12: the windows popped out, the input's `popouts`, `pointer_in` and `focus_in` and the output's `popouts`). It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
+`LS_UI_VERSION` is 12 (2: a border's width a side; 3: the output's copy, label, help, Back and close, the root groups, the hosted page's input; 4: the input's `bar_rect`, the hosted page's banner group; 5: the input's `taken`; 6: the output's `focus`; 7: the input's `menu_unit` and `menu_safe`; 8: the GRADIENT quad; 9: the input's `now_ns`; 10: the output's `cursor`; 11: the input's `menu_share`; 12: the windows popped out, the input's `popouts`, `pointer_in` and `focus_in` and the output's `popouts`). It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
 not its own.
 
 ## Getting a frame
 
 ```c
-const struct MkwUiFrame *game_ui_present(const struct MkwUiInput *in, uint32_t width, uint32_t height,
-                                           struct MkwUiOutput *out);   /* game/game.h; MkwVkHost.ui_present */
+const struct LsUiFrame *game_ui_present(const struct LsUiInput *in, uint32_t width, uint32_t height,
+                                           struct LsUiOutput *out);   /* game/game.h; LsVkHost.ui_present */
 ```
 
 - **Once a present, one call at a time.** The thread may change from one present to the next (the renderer presents
@@ -48,9 +48,9 @@ const struct MkwUiFrame *game_ui_present(const struct MkwUiInput *in, uint32_t w
 
 ## The frame
 
-| `MkwUiFrame` | |
+| `LsUiFrame` | |
 |---|---|
-| `version` | `MKW_UI_VERSION` |
+| `version` | `LS_UI_VERSION` |
 | `width`, `height` | the target it was laid out for, pixels. A resize on its way: draw it at this size into the target's top-left, cut to the target (the next frame has the new size) |
 | `same` | 1: its lists (quads, vertices, indices, clips, batches) are those of the last frame taken. A renderer that uploaded them may draw what it uploaded again; the pointers still point to the whole lists, so one that keeps nothing draws them as given |
 | `serial` | changes with every new list (a renderer may key its uploads by it) |
@@ -68,36 +68,36 @@ white). Every colour of the frame is already multiplied by the opacity of the no
 
 ### Root groups
 
-`MkwUiRoot { first, count, kind, occlude, key, anchor, frac, rect, point, metres, scale, alpha, depth, pad }` (88
+`LsUiRoot { first, count, kind, occlude, key, anchor, frac, rect, point, metres, scale, alpha, depth, pad }` (88
 bytes): every batch is in one group, the groups in order (`nroots` 0: draw the batches as they are, as one).
 
-- `MKW_UI_ROOT_SCREEN` (0): a HUD root or a window, drawn over the picture as it is.
-- `MKW_UI_ROOT_WORLD` (1): a World root, painted with its point at `anchor` (`frac` times the frame's size). Draw it
+- `LS_UI_ROOT_SCREEN` (0): a HUD root or a window, drawn over the picture as it is.
+- `LS_UI_ROOT_WORLD` (1): a World root, painted with its point at `anchor` (`frac` times the frame's size). Draw it
   moved so that point is at `frac` of the renderer's own picture (letterboxed to the game's aspect), scaled by `scale`
   about it, its alpha times `alpha` and its occlusion's factor: `occlude` `HIDE` or `FADE` test the scene's depth at
   its point (`point`, `depth`; the Vulkan renderer's `vk_world_depth.h`), eased; `DEPTH` draws it in the scene (the
   world layer's labels, `rect`'s pixels into a cell of their atlas, `metres` high in the world or as high as it is
   drawn); `NONE` draws it anyway. Farther ones come first. `key` is the same root's from frame to frame.
-- `MKW_UI_ROOT_HOSTED` (2): the page the renderer asked to host (`host_*` of the input), drawn by the host where it
+- `LS_UI_ROOT_HOSTED` (2): the page the renderer asked to host (`host_*` of the input), drawn by the host where it
   asked (the Insert menu's body), not with the rest.
-- `MKW_UI_ROOT_HOSTED_BAR` (3): that page's top Tabs' titles (the first Tabs down its Boxes from its root), with the
+- `LS_UI_ROOT_HOSTED_BAR` (3): that page's top Tabs' titles (the first Tabs down its Boxes from its root), with the
   tab keys' caps either side, when the input gave a `bar_rect`: drawn by the host in its banner, after the page and
   outside its clip (the Insert menu's own tabs' place). The page then lays that Tabs out with no strip of its own, and
   the titles are clicked there.
 
 ### Batches
 
-`MkwUiBatch { kind, texture, first, count, clip }`. Draw the batches in their order, each over what was drawn before.
+`LsUiBatch { kind, texture, first, count, clip }`. Draw the batches in their order, each over what was drawn before.
 
-- `MKW_UI_BATCH_QUADS` (0): `count` quads from `quads[first]`, in their order. Each quad carries its own clip.
-- `MKW_UI_BATCH_MESH` (1): `count` indices from `indices[first]`, three a triangle, into `vertices`; cut to `clip`.
-- `texture`: what the batch's quads sample. 0 none; `MKW_UI_PAGE_BIT | id` an atlas page; any other value an image's
+- `LS_UI_BATCH_QUADS` (0): `count` quads from `quads[first]`, in their order. Each quad carries its own clip.
+- `LS_UI_BATCH_MESH` (1): `count` indices from `indices[first]`, three a triangle, into `vertices`; cut to `clip`.
+- `texture`: what the batch's quads sample. 0 none; `LS_UI_PAGE_BIT | id` an atlas page; any other value an image's
   id. Quads that sample nothing (shapes, shadows) are in batches of any texture. A mesh samples nothing.
 - A batch never reaches past its list's end; a renderer that finds one may skip it.
 
 ### Quads
 
-`MkwUiQuad` (112 bytes): `rect`, `uv`, `color`, `border_color`, `radii` (top-left, top-right, bottom-right,
+`LsUiQuad` (112 bytes): `rect`, `uv`, `color`, `border_color`, `radii` (top-left, top-right, bottom-right,
 bottom-left), `border` (the widths: left, top, right, bottom), `blur`, `kind`, `clip`, `pad`.
 
 | `kind` | Draws |
@@ -185,13 +185,13 @@ this sigma". The reference renderer uses the four-sample formula above (`referen
 
 ### Meshes
 
-`MkwUiVertex { pos[2], color[4] }` (24 bytes): a Canvas's paths, filled and stroked, made triangles by the game side
+`LsUiVertex { pos[2], color[4] }` (24 bytes): a Canvas's paths, filled and stroked, made triangles by the game side
 (lyon). Their edges are anti-aliased already: each edge has a fringe a pixel wide whose outer vertices have a colour of
 0, so a renderer draws the triangles as they are, interpolating the colours, with no multisampling. Winding is either.
 
 ### Clips
 
-`MkwUiClip { rect[4], round[4], radii[4] }` (48 bytes). A pixel at `p` of a quad or mesh with clip `i` shows
+`LsUiClip { rect[4], round[4], radii[4] }` (48 bytes). A pixel at `p` of a quad or mesh with clip `i` shows
 `clip_cover(i, p)` of itself:
 
 ```glsl
@@ -214,9 +214,9 @@ never asks for more than that today.
 The glyph atlas is pages of texels the game side rasterises into (zeno, from skrifa's outlines); images are a mod's pictures, decoded by the
 game side.
 
-`MkwUiPage { id, format, width, height, dirty[4], pixels, fresh, pad }` (48 bytes): every page live, each frame.
+`LsUiPage { id, format, width, height, dirty[4], pixels, fresh, pad }` (48 bytes): every page live, each frame.
 
-- `format`: `MKW_UI_FORMAT_R8` (coverage, a byte a texel: glyph masks) or `MKW_UI_FORMAT_RGBA8` (straight-alpha RGBA,
+- `format`: `LS_UI_FORMAT_R8` (coverage, a byte a texel: glyph masks) or `LS_UI_FORMAT_RGBA8` (straight-alpha RGBA,
   sRGB-encoded bytes: colour glyphs). Sample R8 as UNORM, RGBA8 as sRGB (so it reads linear).
 - `fresh` 1: new since the last frame taken; make its texture. Its dirty rect is then the whole page.
 - `dirty` (`x, y, width, height`; width 0 nothing): what changed since the **last frame taken**, whatever frames the
@@ -226,7 +226,7 @@ game side.
   page let go is listed here first, and no batch of this frame samples it. Destroy its texture once no present in flight
   samples it (`vk_ui.cpp`: the painter's texture release, `ui::user_texture_release`, destroyed some presents later).
 
-`MkwUiImage { id, width, height, fresh, rgba }` (24 bytes): every image live. `fresh` 1: upload `rgba` (`width *
+`LsUiImage { id, width, height, fresh, rgba }` (24 bytes): every image live. `fresh` 1: upload `rgba` (`width *
 height * 4` bytes, RGBA8, straight alpha, sRGB-encoded, rows top first); 0: known, `rgba` NULL. An image's id is never 0,
 never has the page bit, and is never used again in a run. `dropped_images` as pages'.
 
@@ -257,38 +257,38 @@ drawn with a white texel or skipped; say so in the log once.
 
 ## Input, and what the UI asks
 
-`MkwUiInput` (136 bytes, `gpu/vk/ui_draw.h`) is the renderer's input of one present: `flags` (`MKW_UI_IN_*`:
+`LsUiInput` (136 bytes, `gpu/vk/ui_draw.h`) is the renderer's input of one present: `flags` (`LS_UI_IN_*`:
 the Insert menu open, the pointer in the window, the last input the controller's, Shift, Ctrl, the hosted page's
-input), `pointer` (the target's pixels), `buttons`, `pressed`, `released` (`MKW_UI_BUTTON_*`), `nav` (the menu's
-actions this present, `MKW_UI_NAV_*`: the arrows and the D-pad, confirm and back as the player's A and B are bound,
+input), `pointer` (the target's pixels), `buttons`, `pressed`, `released` (`LS_UI_BUTTON_*`), `nav` (the menu's
+actions this present, `LS_UI_NAV_*`: the arrows and the D-pad, confirm and back as the player's A and B are bound,
 the shoulders, Delete (the keyboard's tab and page keys are `keys`: `Core::menu_keys`, `page_keys`); a held one repeated as the menu repeats it), `wheel`, `dt`, `glyphs` (the
 controller's face for prompts), `keys` (Windows key codes pressed), `text` (typed UTF-8), `compose` and
 `host_rect`, `host_mod` and `host_surface` (the page the renderer hosts this present: a mod's settings page, 1, or debug
-page, 2, laid into that rect; `bar_rect` its banner, all 0 none: `MKW_UI_ROOT_HOSTED_BAR`), `compose_caret` (an input method's composition, UTF-8, its caret in bytes: the Vulkan renderer's from
-`MkwVkHost.text_compose`, version 66, which the window's thread fills from SDL's text editing events or Windows'
-`WM_IME_COMPOSITION`), `menu_unit` and `menu_safe` (with `host_surface` 1: the Insert menu's unit, pixels per point of a 720-line window at its Menu size, and the edge it keeps clear; the game side lays out the menu's frame by them, an engine screen under the hosted page), `taken` (with `MKW_UI_IN_TAKEN`: the `serial` of the last frame whose texture changes the
+page, 2, laid into that rect; `bar_rect` its banner, all 0 none: `LS_UI_ROOT_HOSTED_BAR`), `compose_caret` (an input method's composition, UTF-8, its caret in bytes: the Vulkan renderer's from
+`LsVkHost.text_compose`, version 66, which the window's thread fills from SDL's text editing events or Windows'
+`WM_IME_COMPOSITION`), `menu_unit` and `menu_safe` (with `host_surface` 1: the Insert menu's unit, pixels per point of a 720-line window at its Menu size, and the edge it keeps clear; the game side lays out the menu's frame by them, an engine screen under the hosted page), `taken` (with `LS_UI_IN_TAKEN`: the `serial` of the last frame whose texture changes the
 renderer took).
 
-- While the **Insert menu is open** the renderer sets `MKW_UI_IN_MENU_OPEN` and gives nothing else, unless the page it
-  hosts shows: then `MKW_UI_IN_HOSTED` too, and the menu's keys, controller, typed text and pointer are the page's.
-- The keys, the controller and typed text are given **only while the last `out` said `MKW_UI_OUT_FOCUS`** (and not
+- While the **Insert menu is open** the renderer sets `LS_UI_IN_MENU_OPEN` and gives nothing else, unless the page it
+  hosts shows: then `LS_UI_IN_HOSTED` too, and the menu's keys, controller, typed text and pointer are the page's.
+- The keys, the controller and typed text are given **only while the last `out` said `LS_UI_OUT_FOCUS`** (and not
   `PASS_INPUT`), taken from the window's queue so neither the game nor the menu sees them (F1 and Insert stay the
-  menu's). While `MKW_UI_OUT_TEXT`, they come from the window's text input (characters into `text`, editing keys into
+  menu's). While `LS_UI_OUT_TEXT`, they come from the window's text input (characters into `text`, editing keys into
   `keys`, Ctrl+A, Ctrl+C and Ctrl+X among them; Ctrl+V pastes) and its text input is on; the input method's windows
-  are placed by `ime_rect` (`MkwVkHost.text_area`), and the field draws the composition itself.
-- The pointer is given whenever it is over the window; `MKW_UI_OUT_POINTER_OVER` says a click there is the UI's.
+  are placed by `ime_rect` (`LsVkHost.text_area`), and the field draws the composition itself.
+- The pointer is given whenever it is over the window; `LS_UI_OUT_POINTER_OVER` says a click there is the UI's.
 
-`MkwUiOutput { flags, ncopy, ime_rect, copy, label, help, nlabel, nhelp, focus, nfocus, cursor }` (72 bytes): `MKW_UI_OUT_FOCUS` (the game
+`LsUiOutput { flags, ncopy, ime_rect, copy, label, help, nlabel, nhelp, focus, nfocus, cursor }` (72 bytes): `LS_UI_OUT_FOCUS` (the game
 gets no input: `ui_captures_input` says so), `TEXT` (a field is typed into; `ime_rect` its caret), `PASS_INPUT`
 (the focused window leaves the game its keys and controller), `POINTER_OVER`, `ANIMATING` (tick again even with no
 input), `COPY` (the player copied or cut a field's selection: put `copy`, `ncopy` bytes of UTF-8, on the system's
-clipboard, `MkwVkHost.clipboard_put`; said once), `POINTER` and `PAD` (the last input was the pointer, or the
+clipboard, `LsVkHost.clipboard_put`; said once), `POINTER` and `PAD` (the last input was the pointer, or the
 controller: the Insert menu's controller bar shows in the controller's alone; every present while it holds). `BACK` and `CLOSE` are the hosted page's, once each: Back it did not take, a `@close` control pressed (the menu closes). `label` and `help` are the focused control's own (its `label` and
 `help` props, UTF-8, NULL none), for a host that shows them (the Insert menu's help box). `focus` names the focused control for a host's status (the control bridge's `overlays.focus`): its `label`, else a Tabs' shown title, else its `focusKey`. The texts live until the next
 `game_ui_present`. `cursor` is the system cursor's shape for what is under the pointer, every present
-(`MKW_UI_CURSOR_*`: 0 the arrow, `POINTER` a hand where a click does something, `TEXT` an I-beam over a text field, the
+(`LS_UI_CURSOR_*`: 0 the arrow, `POINTER` a hand where a click does something, `TEXT` an I-beam over a text field, the
 resize and move shapes while a slider, a divider or a window is dragged; a node's `cursor` prop over its kind's; the
-arrow in the keys' and the controller's mode and with the pointer away). The renderer hands it to `MkwVkHost.cursor` when
+arrow in the keys' and the controller's mode and with the pointer away). The renderer hands it to `LsVkHost.cursor` when
 it changes; the host's window thread sets it while the cursor shows over the window (`SDL_SetCursor`, `WM_SETCURSOR`).
 
 ## Idle frames
@@ -310,7 +310,7 @@ held untaken keeps them; a newer one carries them forward (a page dirtied in bot
 2. Drop the frame's `dropped_pages` and `dropped_images` (destroy them once no present in flight samples them).
 3. For each page: `fresh`, make its texture (R8 UNORM or RGBA8 sRGB); a non-empty `dirty` rect, copy `pixels` into it.
    For each fresh image, make its texture (RGBA8 sRGB) and copy `rgba`. Nothing else is uploaded. Take a frame's
-   changes once (by its `serial`), and give that serial back as `taken` with `MKW_UI_IN_TAKEN` at the next present.
+   changes once (by its `serial`), and give that serial back as `taken` with `LS_UI_IN_TAKEN` at the next present.
 4. `same` 0: copy the quads, clips, vertices and indices where the GPU reads them (never over what a present in flight
    reads); `same` 1: draw what you copied last.
 5. One pass over the target, loading it; for each batch in order: quads instanced (a box of two triangles each, grown by

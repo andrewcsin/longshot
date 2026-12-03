@@ -64,7 +64,7 @@ FIXTURE = r"""
 #include <vector>
 #include "readback_late.h"
 #include "page_marks.h"   // (wb_ever, which wb_pages_note marks: invalidate_quick)
-using mkwvk::PageMarks;
+using lsvk::PageMarks;
 constexpr uint64_t kPageShift = 12, kChunkPages = 16, kPages = 64;
 [[maybe_unused]] static bool env_on(const char*) { return false; }   // (nothing the check cuts reads a switch now)
 [[maybe_unused]] static bool env_on_or(const char*, int def) { return def != 0; }   // (a switch at its default: RX_VK_WB_SPANS)

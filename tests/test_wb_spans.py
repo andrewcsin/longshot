@@ -48,7 +48,7 @@ HARNESS = r'''
 #include <vector>
 
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
-using mkwvk::PageMarks;
+using lsvk::PageMarks;
 constexpr uint64_t kPageShift = 12, kChunkPages = 64, kPages = 1024;
 namespace {
 #include "wb_spans.inc"   // (closes the namespace it opens, as vk_memory.cpp's does)

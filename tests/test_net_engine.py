@@ -3,7 +3,7 @@ own is builder/crates/net-broker, whose tests hold the framing and the policy), 
 builder's ops:
 
 - the in-process engine's address rule's special ranges;
-- MkwVkHost's version 51: the builder's three ops (game/game.h game_builder_perf_send, _save_download, _open), then
+- LsVkHost's version 51: the builder's three ops (game/game.h game_builder_perf_send, _save_download, _open), then
   versions 54's, 55's and 56's, in the struct (tests/vk_host_members.py: together, in version order), each set to the
   game side's function in host/rx_backend.c's table.
 
@@ -66,14 +66,14 @@ def main():
         subprocess.run([args.cc, "-std=gnu11", "-D_GNU_SOURCE", "-O1", "-Wall", "-Wextra", "-I", str(ROOT / "host"), str(src),
                         str(ROOT / "host/net_engine.c"), "-o", str(exe), "-pthread", "-ldl"], check=True, timeout=120)
         out = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
-    # (version 51: the builder's three ops in MkwVkHost, then version 54's texture packs, version 55's effects' reports
+    # (version 51: the builder's three ops in LsVkHost, then version 54's texture packs, version 55's effects' reports
     #  and world layer and 56's models; later versions' after those: tests/vk_host_members.py; host/rx_backend.c's
     #  vk_host sets each to the game side's function)
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
     later = ["game_texture_replacement", "game_texture_replacement_image", "game_texture_replacement_free", "game_post_report",
              "game_world_draws", "game_world_models"]
     if api_version(api) < 51 or not in_order(host_members(api), ["builder_perf_send", "builder_save_download", "builder_open"] + later):
-        raise SystemExit("FAIL: vk_api.h: MkwVkHost's builder ops are not version 51's, then version 54's texture packs, "
+        raise SystemExit("FAIL: vk_api.h: LsVkHost's builder ops are not version 51's, then version 54's texture packs, "
                          "version 55's two and 56's one")
     wrong = host_sets(host_table((ROOT / "host/rx_backend.c").read_text(encoding="utf-8")),
                       [(m, "game_" + m) for m in ("builder_perf_send", "builder_save_download", "builder_open")] +

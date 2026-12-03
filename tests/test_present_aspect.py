@@ -31,7 +31,7 @@ def main():
 #include <cstdlib>
 #include <limits>
 #include <array>
-using namespace mkwvk;
+using namespace lsvk;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 using VkImage = uint64_t;
 using VkImageView = uint64_t;

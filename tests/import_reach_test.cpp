@@ -20,7 +20,7 @@
 #endif
 #include "gpu/vk/import_hold.h"   // (pool_lookup's held-retry line names ImportHolds::kGapMs)
 
-namespace mkwvk {
+namespace lsvk {
 static unsigned checks;
 static void check(bool ok, const char* what) {
     ++checks;
@@ -261,5 +261,5 @@ static void run(const char* only) {
 #endif
     std::printf("PASS %s: %u import-reach checks\n", only ? only : "all", checks);
 }
-} // namespace mkwvk
-int main(int argc, char** argv) { mkwvk::run(argc > 1 ? argv[1] : nullptr); }
+} // namespace lsvk
+int main(int argc, char** argv) { lsvk::run(argc > 1 ? argv[1] : nullptr); }

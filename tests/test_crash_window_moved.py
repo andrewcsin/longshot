@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GONE_FILES = ("host/hos_crash_dialog.c", "host/hos_crash_dialog.h", "gpu/vk/vk_crash_window.cpp",
               "gpu/vk/crash_window_api.h", "tests/test_crash_dialog.py")
 GONE_NAMES = ("--crash-watch", "--crash-show", "hos_crash_helper_main", "hos_crash_watch_start", "hos_crash_dialog",
-              "vk_crash_window", "crash_window_api", "mkwvk_crash_page")
+              "vk_crash_window", "crash_window_api", "lsvk_crash_page")
 SOURCES = ("host", "gpu/vk", "tests", "builder/crates/build-compile/src")
 EXTS = (".c", ".h", ".cpp", ".hpp", ".rs", ".py", ".def", ".inc")
 

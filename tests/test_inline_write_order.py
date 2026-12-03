@@ -33,7 +33,7 @@ PREFIX = r'''
 #include <cstdio>
 #include <cstring>
 #include <vector>
-namespace mkwvk {
+namespace lsvk {
 const VkCommandBuffer cb = (VkCommandBuffer)(uintptr_t)7;
 const VkBuffer buffer = (VkBuffer)(uintptr_t)1;
 constexpr uint64_t base = 0x1000;
@@ -69,7 +69,7 @@ BufferRef stream_copy(const void* src, uint64_t n) {
 }
 void guest_cpu_write(uint64_t, const void*, uint64_t) { ++fallbacks; }
 }
-namespace mkwvk::rec {   // (the recorder's packers, which vk_work.h's wrappers call after their count: the spy)
+namespace lsvk::rec {   // (the recorder's packers, which vk_work.h's wrappers call after their count: the spy)
 void rx_vkCmdPipelineBarrier2(VkCommandBuffer cmd, const VkDependencyInfo* d) {
     assert(cmd == cb && d->memoryBarrierCount == 1);
     const auto& b = *d->pMemoryBarriers;
@@ -94,7 +94,7 @@ void rx_vkCmdCopyBuffer(VkCommandBuffer cmd, VkBuffer src, VkBuffer target, uint
     std::memcpy(memory.data() + r->dstOffset, stream_bytes.data() + r->srcOffset, r->size);
 }
 }
-namespace mkwvk {
+namespace lsvk {
 '''
 
 SUFFIX = r'''
@@ -136,7 +136,7 @@ int check() {
     std::puts("PASS: overlapping writes, chunks, unaligned copies, fallbacks and barrier deduplication"); return 0;
 }
 }
-int main() { return mkwvk::check(); }
+int main() { return lsvk::check(); }
 '''
 
 
@@ -154,12 +154,12 @@ def main():
     if len(declarations) != 1:
         raise SystemExit("vk_texture.h: full_barrier declaration not found once")
     work = (vk / "vk_work.h").read_text(encoding="utf-8")
-    # (vk_work.h's counts: the thread's work_epoch and other_work_since_barrier, declared in its first namespace mkwvk
+    # (vk_work.h's counts: the thread's work_epoch and other_work_since_barrier, declared in its first namespace lsvk
     # block, and note_work / note_other_work; defined here as vk_texture.cpp defines them. The profiler's glue declared there
     # too, stubbed off as with RX_VK_PASS_TIMING under 3)
-    if "namespace mkwvk {" not in work or "} // namespace mkwvk" not in work:
-        raise SystemExit("vk_work.h: its namespace mkwvk block not found")
-    note = work[work.index("namespace mkwvk {") + len("namespace mkwvk {"):work.index("} // namespace mkwvk")]
+    if "namespace lsvk {" not in work or "} // namespace lsvk" not in work:
+        raise SystemExit("vk_work.h: its namespace lsvk block not found")
+    note = work[work.index("namespace lsvk {") + len("namespace lsvk {"):work.index("} // namespace lsvk")]
     for want in ("extern thread_local uint64_t work_epoch;", "extern thread_local bool other_work_since_barrier;",
                  "inline void note_work()", "inline void note_other_work()"):
         if want not in note:
@@ -168,15 +168,15 @@ def main():
     note += ("bool gprof_glue_on() { return false; }\nGprofGlue::GprofGlue(VkCommandBuffer c, const char* l) : cmd(c), label(l) {}\n"
              "GprofGlue::~GprofGlue() {}\n")
     wrappers = []
-    for name in ("MKWVK_CMD0_", "MKWVK_CMD0", "MKWVK_GLUE", "vkCmdPipelineBarrier2", "vkCmdUpdateBuffer", "vkCmdCopyBuffer"):
+    for name in ("LSVK_CMD0_", "LSVK_CMD0", "LSVK_GLUE", "vkCmdPipelineBarrier2", "vkCmdUpdateBuffer", "vkCmdCopyBuffer"):
         lines = [line for line in work.splitlines() if line.startswith("#define " + name + "(")]
         if len(lines) != 1:
             raise SystemExit("vk_work.h: wrapper not found once: " + name)
         wrappers.append(lines[0])
-    source = PREFIX + note + "\n}\n" + "\n".join(wrappers) + "\nnamespace mkwvk {\n" + declarations[0] + "\n" + barrier + write + SUFFIX
+    source = PREFIX + note + "\n}\n" + "\n".join(wrappers) + "\nnamespace lsvk {\n" + declarations[0] + "\n" + barrier + write + SUFFIX
     variants = [("current", source, 0),
                 ("missing_barrier", source.replace("full_barrier(cmd);", ""), 1),
-                ("missing_work_count", source.replace('(::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdUpdateBuffer"', '(MKWVK_GLUE("vkCmdUpdateBuffer"'), 1)]
+                ("missing_work_count", source.replace('(::lsvk::note_other_work(), LSVK_GLUE("vkCmdUpdateBuffer"', '(LSVK_GLUE("vkCmdUpdateBuffer"'), 1)]
     with tempfile.TemporaryDirectory(prefix="inline-write-") as tmp:
         for name, text, expected in variants:
             if name != "current" and text == source:

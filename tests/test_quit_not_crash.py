@@ -48,7 +48,7 @@ FIXTURE = r'''// tests/test_quit_not_crash.py: a start's steps that count the st
 #include "precompile_save.h"   // (precompile_warm's save says what it did: a checkout from before it builds too)
 #endif
 
-namespace mkwvk {
+namespace lsvk {
 std::string dir, fate;
 std::atomic<bool> halt{false}, prep_running{false}, working{false}, ending{false};
 struct Event {
@@ -152,50 +152,50 @@ bool libraries_alone(void (*progress)(size_t done, size_t total)) {   // (prepar
 @LIBRARIES@
     return true;
 }
-}   // namespace mkwvk
+}   // namespace lsvk
 
-extern "C" void mkwvk_close_asked(void) {   // (as vk_main.cpp has it: the stop and the files as they are, the rest stand-ins)
-    using namespace mkwvk;
+extern "C" void lsvk_close_asked(void) {   // (as vk_main.cpp has it: the stop and the files as they are, the rest stand-ins)
+    using namespace lsvk;
 @CLOSE@
 }
 
 int main(int argc, char** argv) {
     if (argc != 4) return 1;
-    mkwvk::dir = argv[1];
+    lsvk::dir = argv[1];
     const std::string step = argv[2];
-    mkwvk::fate = argv[3];
+    lsvk::fate = argv[3];
     static std::atomic<bool> returned{false};
     const auto run = [step] {
-        if (step == "precompile") mkwvk::precompile();
-        else if (step == "warm") mkwvk::warm();
-        else if (step == "predict") mkwvk::predict();
-        else if (step == "libraries") mkwvk::libraries_alone(nullptr);
+        if (step == "precompile") lsvk::precompile();
+        else if (step == "warm") lsvk::warm();
+        else if (step == "predict") lsvk::predict();
+        else if (step == "libraries") lsvk::libraries_alone(nullptr);
         else std::_Exit(1);
         returned.store(true);
-        mkwvk::SetEvent(mkwvk::prep_ended);   // (prepare_with_screen's worker, once the steps return)
+        lsvk::SetEvent(lsvk::prep_ended);   // (prepare_with_screen's worker, once the steps return)
     };
-    if (mkwvk::fate == "through" || mkwvk::fate == "crash") {
+    if (lsvk::fate == "through" || lsvk::fate == "crash") {
         run();
         return 0;
     }
-    if (mkwvk::fate == "kill") {   // (ended from outside while the step works, no quit asked: End task, kill -9, power cut)
+    if (lsvk::fate == "kill") {   // (ended from outside while the step works, no quit asked: End task, kill -9, power cut)
         std::thread(run).detach();
-        while (!mkwvk::working.load() && !returned.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        while (!lsvk::working.load() && !returned.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         std::_Exit(9);
     }
     // A quit: the step at work on its thread and the close on another (the window's, the control socket's), then the
     // process ends at once, as ExitProcess does (host/posix/win32_posix.c: fflush(NULL), _exit)
-    mkwvk::prep_running.store(mkwvk::fate != "quit");   // (the start-up screen's: the close stops the workers and waits)
+    lsvk::prep_running.store(lsvk::fate != "quit");   // (the start-up screen's: the close stops the workers and waits)
     std::thread(run).detach();
-    while (!mkwvk::working.load() && !returned.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    if (mkwvk::fate.rfind("quit-killed", 0) == 0) {
+    while (!lsvk::working.load() && !returned.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (lsvk::fate.rfind("quit-killed", 0) == 0) {
         // (the close on the window's thread, which does not answer meanwhile: the player quits again, Force Quit or End task,
         // and the process ends there, from outside: nothing more of the close runs)
-        std::thread(mkwvk_close_asked).detach();
-        while (!mkwvk::ending.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::thread(lsvk_close_asked).detach();
+        while (!lsvk::ending.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         std::_Exit(9);
     }
-    mkwvk_close_asked();
+    lsvk_close_asked();
     std::fflush(nullptr);
     std::_Exit(0);
 }
@@ -253,7 +253,7 @@ def statements(body):
 
 
 def close_parts(close):
-    """mkwvk_close_asked's statements, its using-directive left out"""
+    """lsvk_close_asked's statements, its using-directive left out"""
     return [s for s in statements(close[close.index("{") + 1:close.rindex("}")]) if not s.startswith("using ")]
 
 
@@ -266,7 +266,7 @@ def fixture_source(root):
     warm = block(draw, "void precompile_warm(void (*progress)(size_t done, size_t total)) {")
     predict = block(draw, "void predict_run(void (*progress)(size_t done, size_t total)) {")
     prepare = block(draw, "bool prepare_run(")
-    close = block(main_cpp, "void mkwvk_close_asked(void) {")
+    close = block(main_cpp, "void lsvk_close_asked(void) {")
     # (the close in its order: the preparation's stop and the files put back as they are, each other part (the caches' saves,
     # FSR 4's and DLSS's close) a stand-in that can take time, where a quit's process can be ended)
     stop = block(close, "if (prep_running.load() && !prepare_stopped()) {")
@@ -350,14 +350,14 @@ def check_source(root):
             problems.append(name + ": a close ends the process (hos_window_closed_exit) without rx_close_asked first")
     if "ExitProcess(0);" not in block(host["host/hos_close.c"], "void hos_window_closed_exit(void) {"):
         problems.append("host/hos_close.c: hos_window_closed_exit no longer ends the process: read the close again")
-    if '"mkwvk_close_asked"' not in block(host["host/rx_backend.c"], "void rx_close_asked(void) {"):
-        problems.append("host/rx_backend.c rx_close_asked no longer calls the renderer's mkwvk_close_asked")
+    if '"lsvk_close_asked"' not in block(host["host/rx_backend.c"], "void rx_close_asked(void) {"):
+        problems.append("host/rx_backend.c rx_close_asked no longer calls the renderer's lsvk_close_asked")
     main_cpp = (root / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8")
-    close = block(main_cpp, "void mkwvk_close_asked(void) {")
+    close = block(main_cpp, "void lsvk_close_asked(void) {")
     if "crash_markers::close();" not in close:
-        problems.append("mkwvk_close_asked does not put the steps' files back (crash_markers::close)")
+        problems.append("lsvk_close_asked does not put the steps' files back (crash_markers::close)")
     elif close_parts(close)[0] != "crash_markers::close();":
-        problems.append("mkwvk_close_asked does %s before it puts the steps' files back (crash_markers::close): a player who "
+        problems.append("lsvk_close_asked does %s before it puts the steps' files back (crash_markers::close): a player who "
                         "ends the game while that takes time is counted as a crash" % close_parts(close)[0].split("(")[0])
     draw = (root / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     for written in ('fopen(running.c_str(), "wb")', 'fopen(warming.c_str(), "wb")', 'fopen(predict_pending_path().c_str(), "wb")'):

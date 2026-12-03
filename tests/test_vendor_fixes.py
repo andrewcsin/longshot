@@ -52,7 +52,7 @@ FIXTURE = r"""
 #include <map>
 #include <string>
 #include "device_policy.h"
-using namespace mkwvk;
+using namespace lsvk;
 static void print(const char* what, const DevicePolicy& x) {
     std::printf("%s %d%d%d\n", what, x.fetch_bounds, x.nan_bits, x.gather_offset);
 }

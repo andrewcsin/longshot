@@ -50,7 +50,7 @@ FIXTURE = r"""
 static VkDriverId driver_id = VK_DRIVER_ID_NVIDIA_PROPRIETARY;
 static struct { VkPhysicalDevice physical = nullptr; VkPhysicalDeviceProperties props{}; } dev;
 static void logf(const char*, ...) {}
-static int& row = mkwvk::test_settings().present_queue;   // (the Present queue row in the game's snapshot as the run started)
+static int& row = lsvk::test_settings().present_queue;   // (the Present queue row in the game's snapshot as the run started)
 static void vkGetPhysicalDeviceProperties2(VkPhysicalDevice, VkPhysicalDeviceProperties2* p) {
     auto* d = static_cast<VkPhysicalDeviceDriverProperties*>(p->pNext);
     if (d) d->driverID = driver_id;
@@ -88,7 +88,7 @@ int main() {
     row = 1;
     expect("AMD, the row On", choose(nvidia), 2);
     expect("no compute-only family, the row On", choose(no_compute), none);
-    mkwvk::test_settings() = LsSettings{};   // (before the game's snapshot: all zero, Off)
+    lsvk::test_settings() = LsSettings{};   // (before the game's snapshot: all zero, Off)
     expect("no snapshot yet", choose(nvidia), none);
     if (fails) return 1;
     std::puts("PASS: the presents' own queue only when the Present queue row asks for it");

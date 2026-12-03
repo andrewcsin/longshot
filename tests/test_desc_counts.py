@@ -23,7 +23,7 @@ FIXTURE = r"""
 #include <cstdio>
 
 #include "draw_key.h"
-using namespace mkwvk;
+using namespace lsvk;
 
 int main() {
     const size_t most = (1u << 21) - 1;

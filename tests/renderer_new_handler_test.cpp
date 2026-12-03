@@ -30,11 +30,11 @@ static const char* scenario = "";
 // (a std::bad_alloc, as the C++ libraries' nothrow new turn only that into their null: libstdc++ catches bad_alloc alone)
 struct GaveUp : std::bad_alloc {};
 
-namespace mkwvk {
+namespace lsvk {
 static int64_t now_ms = 1000000, slept_ms;
 static int sleeps, oom_calls, logs;
 static std::string oom_what, last_log;
-const MkwVkHost* host;
+const LsVkHost* host;
 int64_t steady_ms() { return now_ms; }
 void logf(const char* fmt, ...) {
     char b[512];
@@ -47,13 +47,13 @@ void logf(const char* fmt, ...) {
 #include "renderer_new_handler_head.inc"
 static void new_sleep_ms(int ms) { sleeps++, slept_ms += ms, now_ms += ms; }
 #include "renderer_new_handler_body.inc"
-}   // namespace mkwvk
+}   // namespace lsvk
 
 static void fake_out_of_memory(const char* what) {
-    mkwvk::oom_calls++, mkwvk::oom_what = what;
+    lsvk::oom_calls++, lsvk::oom_what = what;
     throw GaveUp();
 }
-static MkwVkHost host_v28, host_v27;
+static LsVkHost host_v28, host_v27;
 static volatile size_t big = size_t(1) << 50;   // (1 PB: refused on any PC)
 static void* volatile kept;
 
@@ -71,13 +71,13 @@ static int ends(F stmt) {
 }
 
 static bool gave_up_after_5s() {
-    using namespace mkwvk;
+    using namespace lsvk;
     return oom_calls == 1 && oom_what == "the renderer's C++ allocations" && sleeps == 100 && slept_ms == 5000 && logs == 1 &&
            last_log.find("tried again for up to 5 s") != std::string::npos;
 }
 
 int main(int argc, char** argv) {
-    using namespace mkwvk;
+    using namespace lsvk;
     scenario = argc > 1 ? argv[1] : "";
     host_v28.version = 28, host_v28.out_of_memory = fake_out_of_memory;
     host_v27.version = 28, host_v27.out_of_memory = nullptr;   // (a host with no out_of_memory)
@@ -118,7 +118,7 @@ int main(int argc, char** argv) {
         host = &host_v27;
         CHECK(ends([] { kept = ::operator new(big); }) == 2);
         CHECK(sleeps == 100 && oom_calls == 0);
-    } else if (!std::strcmp(scenario, "no-host")) {   // (before mkwvk_init: thrown, as before)
+    } else if (!std::strcmp(scenario, "no-host")) {   // (before lsvk_init: thrown, as before)
         host = nullptr;
         CHECK(ends([] { kept = ::operator new(big); }) == 2);
         CHECK(sleeps == 100 && oom_calls == 0);

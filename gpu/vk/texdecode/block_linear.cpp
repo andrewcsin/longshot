@@ -16,7 +16,7 @@
 
 #include <cstring>
 
-namespace mkwvk::texdecode {
+namespace lsvk::texdecode {
 namespace {
 
 constexpr uint32_t kMaxTile = 5;
@@ -132,4 +132,4 @@ bool swizzle(std::span<uint8_t> swizzled, std::span<const uint8_t> linear, uint3
     return move<false>(swizzled.data(), swizzled.size(), const_cast<uint8_t*>(linear.data()), linear.size(), bpb, w, h, d, th, td);
 }
 
-} // namespace mkwvk::texdecode
+} // namespace lsvk::texdecode

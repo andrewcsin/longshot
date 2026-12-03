@@ -23,7 +23,7 @@ DRIVER = r"""
 #include <cstdarg>
 #include <cstdio>
 #include "vk_builtin_spv.h"
-namespace mkwvk {
+namespace lsvk {
 void logf(const char* fmt, ...) {
     va_list a;
     va_start(a, fmt);
@@ -35,7 +35,7 @@ void logf(const char* fmt, ...) {
 }
 const uint32_t CLEAR_VERT_SPV[] = {0x07230203u, 0x00010000u, 0u, 1u, 0u, 0xc0ffeeu};
 int main() {
-    const mkwvk::BuiltinSpv a = BUILTIN_SPV(CLEAR_VERT_SPV), b = BUILTIN_SPV(CLEAR_VERT_SPV);
+    const lsvk::BuiltinSpv a = BUILTIN_SPV(CLEAR_VERT_SPV), b = BUILTIN_SPV(CLEAR_VERT_SPV);
     printf("from %s, %zu bytes, word 5 %x, kept %d\n", a.code == CLEAR_VERT_SPV ? "compiled-in" : "file", a.size,
            (unsigned)(a.size >= 24 ? a.code[5] : 0), a.code == b.code && a.size == b.size);
     return 0;

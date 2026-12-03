@@ -6,7 +6,7 @@
 #include <vector>
 #include "texdecode/texdecode.h"
 
-using namespace mkwvk::texdecode;
+using namespace lsvk::texdecode;
 using Bytes = std::vector<uint8_t>;
 static long problems, layouts, strips;
 static uint64_t seed = 88172645463325252ull;

@@ -18,7 +18,7 @@
 
 #include "vk_internal.h"
 
-namespace mkwvk {
+namespace lsvk {
 
 struct PackImage;   // (longshot: a texture pack's image, vk_texture.cpp; texture_pack.h)
 
@@ -36,8 +36,8 @@ struct Texture {
     uint32_t width = 1, height = 1, depth = 1, levels = 1, layers = 1;   // the image's (after skip)
     uint32_t skip = 0;        // top levels of the texture left out (huge textures: RX_VK_TEX_MAX_DIM, _MAX_MB)
     // (a huge array kept whole as a sparse resident image instead: each layer gets device memory when it is first
-    // written, so only what the game streams in costs VRAM. MKW's terrain arrays, 8192 x 8192 x 68 BC6H: 5.8 GB
-    // each, written by the GPU's copies into level 0, which a texture with its top level left out lost)
+    // written, so only what the game streams in costs VRAM. The upstream game's terrain arrays, 8192 x 8192 x 68 BC6H:
+    // 5.8 GB each, written by the GPU's copies into level 0, which a texture with its top level left out lost)
     bool sparse = false;
     std::vector<std::vector<uint8_t>> tiles;    // (per layer and level: which of its sparse blocks have memory)
     std::vector<uint8_t> tail_bound;            // (per layer, or [0] with SINGLE_MIPTAIL: its mip tail has memory)
@@ -295,4 +295,4 @@ void texture_read_texels(const nvn_tex* t, unsigned level, unsigned layer0, cons
 /// which gives it the process's affinity, as Windows starts a new thread. Nothing on Windows (vk_texture.cpp)
 void helper_thread_start();
 
-} // namespace mkwvk
+} // namespace lsvk

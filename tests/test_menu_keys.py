@@ -51,8 +51,8 @@ FIXTURE = r'''#include "gpu/vk/vk_menu_keys.h"
 #endif
 // API_ENUMS
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
-using namespace mkwvk::menu_keys;
-namespace monitor_choice = mkwvk::monitor_choice;
+using namespace lsvk::menu_keys;
+namespace monitor_choice = lsvk::monitor_choice;
 static void expect(int a, int b, int confirm, int back, int line) {
     int c = -9, k = -9;
     confirm_back(a, b, &c, &k);
@@ -154,9 +154,9 @@ def main():
     enums = [re.search(r"enum \{ " + first + r"\b.*?\};", api, re.S).group(0)
              for first in ("HOS_SW_A", "HOS_KEY_MOVE_UP", "HOS_BIND_PAD",
                            "HOS_MOUSE_LEFT")]
-    enums.append(re.search(r"typedef struct MkwVkPointer \{.*?\} MkwVkPointer;", api, re.S).group(0))
+    enums.append(re.search(r"typedef struct LsVkPointer \{.*?\} LsVkPointer;", api, re.S).group(0))
     # (what take_key_press gives, and whether a press counts: the control bridge's whatever has the focus)
-    enums.append(re.search(r"enum \{ MKW_VK_KEY_PRESS_OWN\b.*?\};", api, re.S).group(0))
+    enums.append(re.search(r"enum \{ LS_VK_KEY_PRESS_OWN\b.*?\};", api, re.S).group(0))
     tick = menu[menu.index("void menu_tick() {"):]
     row = setting("menu_shortcut")
     if not row or row.get("options") != ["Insert or F1", "F1 only", "Insert, F1 or Esc"] or row.get("default") != 2 or \

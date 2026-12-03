@@ -4,7 +4,7 @@
 
 #include <string>
 
-namespace mkwvk {
+namespace lsvk {
 extern std::string share_said;   // (the help box's line after a save: where the zip went and what to do, or why there is none)
 void share_finish();             // (the worker's answer, once it is in: the line finished)
-} // namespace mkwvk
+} // namespace lsvk

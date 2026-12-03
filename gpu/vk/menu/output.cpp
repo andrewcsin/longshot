@@ -20,14 +20,14 @@
 #include <string>
 #include <vector>
 
-namespace mkwvk {
+namespace lsvk {
 
 #ifdef _WIN32
 HWND app_window();   // (vk_main.cpp: the game's window)
 #endif
 namespace dm = display_modes;
 /// The host's screen: the main one, whose shape host/hos_main.c gives a 16:9 Output resolution at the start with ultrawide=1
-/// (Windows: the primary's size; Linux: SDL's primary desktop, MkwVkHost.screen_size): false where it is not known
+/// (Windows: the primary's size; Linux: SDL's primary desktop, LsVkHost.screen_size): false where it is not known
 bool host_screen_size(uint32_t* w, uint32_t* h) {
 #ifdef _WIN32
     const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
@@ -293,4 +293,4 @@ void menu_caps_output(LsCapabilities* out) {
     }
 }
 
-} // namespace mkwvk
+} // namespace lsvk

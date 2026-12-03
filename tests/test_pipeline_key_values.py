@@ -221,7 +221,7 @@ static int checked = 0;
 # draw_key.h first, before any other header: it has to compile alone
 HEADER_ALONE = r"""#include "draw_key.h"
 """ + CHECKS + r"""
-using namespace mkwvk;
+using namespace lsvk;
 int main() {
 @MIX@
 @KEYS@
@@ -272,7 +272,7 @@ FROM_A_DRAW = r"""#include "draw_key.h"
 #include <vector>
 """ + CHECKS + r"""
 @NVN_STATES@
-namespace mkwvk {
+namespace lsvk {
 // (the fields of NvnState the key reads, with rx_nvn.h's own state structs, cut above)
 struct NvnState {
     nvn_blend_st blend[8]{};
@@ -294,7 +294,7 @@ struct Info {
     std::array<uint8_t, 8> frag_color_components{};
 };
 }
-namespace mkwvk {
+namespace lsvk {
 struct Stage { VkShaderStageFlagBits vk_stage = VK_SHADER_STAGE_VERTEX_BIT; Shader::Info info; };
 struct Program { uint64_t key = 0, variant = 0; bool mesh = false, fallback = false; std::vector<Stage> stages; };
 struct Texture;
@@ -313,7 +313,7 @@ static Stage fragment_stage(std::array<bool, 8> stores, std::array<uint8_t, 8> c
     return s;
 }
 }
-using namespace mkwvk;
+using namespace lsvk;
 int main() {
 @KEYS@
     {   // more colour targets than a pipeline has: no key, and nothing read past the eight

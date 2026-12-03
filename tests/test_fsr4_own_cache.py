@@ -59,7 +59,7 @@ int main(int, char** argv) {
     // carry it into every update's folder)
     const std::string tmp = dir + own + ".tmp-123-4";
     put(tmp);
-    mkwvk::PipelineCacheFile::cleanup_temporaries(dir, 0);
+    lsvk::PipelineCacheFile::cleanup_temporaries(dir, 0);
     if (there(tmp)) {
         std::fprintf(stderr, "%s was not swept\n", (own + ".tmp-123-4").c_str());
         return 3;

@@ -24,7 +24,7 @@
 #include <cstdio>
 #include <string>
 
-namespace mkwvk {
+namespace lsvk {
 
 namespace ur = upscaler_rows;
 
@@ -275,4 +275,4 @@ MENU_LOCK(lock_fsr4_model, "fsr4_model")
 MENU_LOCK(lock_dlss_pre_bloom, "dlss_pre_bloom")
 MENU_LOCK(lock_resolution, "resolution")
 
-} // namespace mkwvk
+} // namespace lsvk

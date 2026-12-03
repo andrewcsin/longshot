@@ -31,13 +31,13 @@ FIXTURE = r"""
 #include "gpu_write_history.h"
 #include "tex_btree_get_fast.h"
 
-namespace mkwvk {
+namespace lsvk {
 struct Texture {
     uint32_t id = 0;
 };
-}  // namespace mkwvk
+}  // namespace lsvk
 
-using namespace mkwvk;
+using namespace lsvk;
 
 #define CHECK(cond)                                                                        \
     do {                                                                                   \

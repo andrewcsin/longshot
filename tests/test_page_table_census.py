@@ -22,7 +22,7 @@ that no bound buffer holds reads 0, and whether the game has such pools was neve
   read in place or through mirrors made and given back, virtual pages mapped and moved, storage buffers bound a submission at a
   time and covered as memory_table_cover covers them: every byte of every binding is found through the table at the binding's
   own memory;
-- memory_sync refreshes the census with the pool table it is about to take, and mkwvk_close_asked logs the summary.
+- memory_sync refreshes the census with the pool table it is about to take, and lsvk_close_asked logs the summary.
 
 No Vulkan, GPU or game. python -I -B tests/test_page_table_census.py [--cxx clang++] [--source <tree>]
 """
@@ -55,7 +55,7 @@ FIXTURE = r"""
 #include <cstdlib>
 #include <vector>
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
-using namespace mkwvk;
+using namespace lsvk;
 struct GuestPool { uint64_t lo, hi; };   // (vk_memory.cpp's: aligned outwards, by lo)
 constexpr uint64_t KB = 1ull << 10, MB = 1ull << 20, GB = 1ull << 30;
 void out(const std::vector<std::string>& lines) {
@@ -323,9 +323,9 @@ def source_checks(vk, fails):
     log = block(memory, "void page_table_census_log(const char* when)")
     if "page_census_mu" not in log or "page_census.summary(when)" not in log:
         fails.append("vk_memory.cpp page_table_census_log: not the census's summary, under its lock")
-    close = block((vk / "vk_main.cpp").read_text(encoding="utf-8"), "void mkwvk_close_asked(void)")
+    close = block((vk / "vk_main.cpp").read_text(encoding="utf-8"), "void lsvk_close_asked(void)")
     if 'page_table_census_log("close");' not in close:
-        fails.append("vk_main.cpp mkwvk_close_asked: the census's summary is not logged at close")
+        fails.append("vk_main.cpp lsvk_close_asked: the census's summary is not logged at close")
     return shaders
 
 

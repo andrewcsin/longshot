@@ -419,10 +419,10 @@ static Obj *obj_new_locked(void) {   /* (table_lock held) a zeroed object with i
    answer) then reads the word once more and writes the object's number where it differs; an object with no number
    leaves the word unread. The word is read and written with relaxed atomics: a word
    another guest thread changes meanwhile names either object, and each is checked. A mutex in the window's first MiB
-   (a null or near-null pointer: never committed, mkw_glue.c commit_on_touch) is looked up as before and its bytes are
+   (a null or near-null pointer: never committed, hos_glue.c commit_on_touch) is looked up as before and its bytes are
    never touched. =0 (or another off value): the guest struct is left alone, as before */
 #define MUTEX_GUEST_WORD 0x18
-#define MUTEX_GUEST_LOW 0x100000   /* (below it no guest page is committed: mkw_glue.c commit_on_touch) */
+#define MUTEX_GUEST_LOW 0x100000   /* (below it no guest page is committed: hos_glue.c commit_on_touch) */
 static _Thread_local const uint32_t *obj_word;
 static Obj *obj_of_word(const uint32_t *w, uint64_t key, int kind) {   /* (w's object while it is still key's of that kind) */
     Obj *o = obj_of_id(__atomic_load_n(w, __ATOMIC_RELAXED));
@@ -1561,7 +1561,7 @@ static void queue_init(uint64_t key, int capacity) {
     q->q = (uint64_t *)calloc(q->qcap, 8);
     if (!q->q) hos_fatal(NULL, "os: message queue of %d entries", q->qcap);   /* (longshot: was written through NULL) */
 }
-/* (mkw-recomp) HOS_QUEUE_TRACE=1: the first 400 puts (thread, queue, value) */
+/* HOS_QUEUE_TRACE=1: the first 400 puts (thread, queue, value) */
 static void queue_trace(Obj *q, uint64_t v, const char *what) {
     static int on = -1;
     static volatile LONG n;
@@ -1930,7 +1930,7 @@ HLE(_ZN2nn2os26TimedWaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9Mut
     RET(signaled);
 }
 
-/* ---- (mkw-recomp) MKW's SDK: the variants TOTK never called. Every call on an object the HLE made must reach the
+/* ---- the upstream game's SDK: the variants TOTK never called. Every call on an object the HLE made must reach the
    HLE: one left to the lifted SDK writes the SDK's own structure and never wakes an HLE waiter (the loader threads
    slept forever on ReceiveMessageQueue while the game posted their work with TrySendMessageQueue). ---------------- */
 HLE(_ZN2nn2os19TrySendMessageQueueEPNS0_16MessageQueueTypeEm) { RET(queue_put(obj(ARG(0), K_QUEUE), ARG(1), 0, 1)); }

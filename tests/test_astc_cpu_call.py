@@ -26,7 +26,7 @@ HARNESS = r"""
 #include <span>
 #include <vector>
 #include "texdecode/texdecode.h"
-namespace texdecode = mkwvk::texdecode;
+namespace texdecode = lsvk::texdecode;
 @SRGB@
 struct Level { uint32_t w, d; };
 struct Tex { int block_w, block_h, nvn_format; };

@@ -22,7 +22,7 @@
 #include "audio_output_devices.h"
 #include "../game/game.h"   /* (the game's hooks this file calls) */
 int hos_monitor_count(void);
-int hos_monitor_info(int index, MkwVkMonitor *out);
+int hos_monitor_info(int index, LsVkMonitor *out);
 void hos_monitor_select(const char *id);
 
 /* the stand-ins when there is no Vulkan back end (host/rx_nowgpu.c, host/posix/linux_stubs.c) */
@@ -334,7 +334,7 @@ static float host_aspect_ratio(void) { return hos_aspect_ratio; }
 #ifndef _WIN32
 int hos_sdl_desktop_size(int *width, int *height);   /* hos_sdl.c */
 #endif
-/* (longshot) the main screen's size, as host/hos_main.c takes its shape (MkwVkHost.screen_size) */
+/* (longshot) the main screen's size, as host/hos_main.c takes its shape (LsVkHost.screen_size) */
 static int host_screen_size(int *width, int *height) {
     int hos_monitor_screen_size(int *, int *);
     if (hos_monitor_screen_size(width, height)) return 1;
@@ -347,29 +347,29 @@ static int host_screen_size(int *width, int *height) {
     return hos_sdl_desktop_size(width, height);
 #endif
 }
-static void host_wide_sides(MkwVkWideSides *out) {   /* (MkwVkHost.wide_sides: the widescreen system mod's) */
+static void host_wide_sides(LsVkWideSides *out) {   /* (LsVkHost.wide_sides: the widescreen system mod's) */
     GameWideSides g = {0.0f, 0, 0, 1};
     hos_wide_ui_tick(&g);
     out->x0 = g.x0, out->side = g.side, out->possible = g.possible, out->world = g.world;
 }
-int hos_mouse_pointer(MkwVkPointer *out);   /* display.c, posix/display_sdl.c */
+int hos_mouse_pointer(LsVkPointer *out);   /* display.c, posix/display_sdl.c */
 int hos_keyboard_counts(int key);   /* nn_hid.c: shared menu/gameplay keyboard policy */
 static uint8_t *host_romfs_read(const char *rel, size_t *n, size_t limit) { return hos_romfs_read(rel, n, limit); }
 static void host_romfs_free(void *p) { free(p); }
 const char *hos_options_file(void);   /* options_path.c */
 
-/* (longshot) single key presses, by Windows' virtual key, for the renderer (MkwVkHost.take_key_press: the Insert menu's
+/* (longshot) single key presses, by Windows' virtual key, for the renderer (LsVkHost.take_key_press: the Insert menu's
    keys): the window notes each press, not a held key's repeats (host/display.c WM_KEYDOWN,
    host/posix/display_sdl.c's key-down events). A press the control bridge sent is kept as such
-   (MKW_VK_KEY_PRESS_BRIDGE): the menu takes it whatever has the desktop's focus; the window's own need the focus. */
+   (LS_VK_KEY_PRESS_BRIDGE): the menu takes it whatever has the desktop's focus; the window's own need the focus. */
 static unsigned char menu_key_press[256];
 static unsigned char game_key_press[256];   /* (the game's own latch, the mods' actions': hos_key_take_presses) */
 void hos_vk_note_key_press(unsigned key) {
-    if (key < sizeof menu_key_press) __atomic_fetch_or(&menu_key_press[key], MKW_VK_KEY_PRESS_OWN, __ATOMIC_RELAXED);
+    if (key < sizeof menu_key_press) __atomic_fetch_or(&menu_key_press[key], LS_VK_KEY_PRESS_OWN, __ATOMIC_RELAXED);
     if (key < sizeof game_key_press) __atomic_store_n(&game_key_press[key], 1, __ATOMIC_RELAXED);
 }
 void hos_vk_note_bridge_key_press(unsigned key) {
-    if (key < sizeof menu_key_press) __atomic_fetch_or(&menu_key_press[key], MKW_VK_KEY_PRESS_BRIDGE, __ATOMIC_RELAXED);
+    if (key < sizeof menu_key_press) __atomic_fetch_or(&menu_key_press[key], LS_VK_KEY_PRESS_BRIDGE, __ATOMIC_RELAXED);
     if (key < sizeof game_key_press) __atomic_store_n(&game_key_press[key], 1, __ATOMIC_RELAXED);
 }
 void hos_key_take_presses(uint8_t out[32]) {
@@ -380,7 +380,7 @@ void hos_key_take_presses(uint8_t out[32]) {
 int hos_vk_take_key_press(int key) {
     if ((unsigned)key >= sizeof menu_key_press) return 0;
     const int got = __atomic_exchange_n(&menu_key_press[key], 0, __ATOMIC_RELAXED);
-    return got & MKW_VK_KEY_PRESS_BRIDGE ? MKW_VK_KEY_PRESS_BRIDGE : got;   /* (both: the bridge's, so it counts) */
+    return got & LS_VK_KEY_PRESS_BRIDGE ? LS_VK_KEY_PRESS_BRIDGE : got;   /* (both: the bridge's, so it counts) */
 }
 #define host_take_key_press hos_vk_take_key_press
 
@@ -402,21 +402,21 @@ static void host_slept_ns(int64_t out[2]) {
     out[1] = hos_slept_ns[1] + __atomic_load_n(&hos_acquire_slept_ns, __ATOMIC_RELAXED);
 }
 
-/* (longshot) MkwVkHost.ab_value (version 36): host/hos.h's hos_ab_value, an inline function, as one the renderer can call. Its
+/* (longshot) LsVkHost.ab_value (version 36): host/hos.h's hos_ab_value, an inline function, as one the renderer can call. Its
    cost outside an A/B is one load, as for the host's own readers */
 static int host_ab_value(const char *name, int normal) { return hos_ab_value(name, normal); }
 
-/* (longshot) typed text for the Insert menu's text fields (MkwVkHost.take_text): the window's thread puts each character and
+/* (longshot) typed text for the Insert menu's text fields (LsVkHost.take_text): the window's thread puts each character and
    editing key in (host/display.c WM_CHAR and WM_KEYDOWN, host/posix/display_sdl.c SDL's text input and key events), the menu
    takes them out at its frames, in order. Nothing is kept while no field has the keyboard, and the window then takes no text
    (SDL's text input stopped: no input method's window over the game) */
 void hos_display_paste(void);   /* display.c, posix/display_sdl.c: the clipboard's first line put in, on the window's thread */
 void hos_display_text_area(void);   /* (version 66, the same files: the input method's windows placed again, hos_text_area) */
 void hos_display_clipboard(void);   /* (version 66: the clipboard written, hos_clipboard_take) */
-void hos_display_cursor(uint32_t shape);   /* (version 88, the same files: the cursor's shape, MKW_UI_CURSOR_*) */
-/* (version 94, the same files: the pop-out system windows, MkwVkHost.popouts_able, popouts, popout_show) */
+void hos_display_cursor(uint32_t shape);   /* (version 88, the same files: the cursor's shape, LS_UI_CURSOR_*) */
+/* (version 94, the same files: the pop-out system windows, LsVkHost.popouts_able, popouts, popout_show) */
 int hos_display_popouts_able(void);
-int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVkPopout *got, uint32_t max);
+int hos_display_popouts(const struct LsUiPopoutAsk *want, uint32_t nwant, LsVkPopout *got, uint32_t max);
 void hos_display_popout_show(uint64_t key, const void *bgra, uint32_t w, uint32_t h, uint32_t stride);
 enum { TEXT_QUEUE = 256 };
 /* Private queue tag, stripped before take_text returns. Clipboard delivery is
@@ -553,7 +553,7 @@ char *hos_clipboard_take(void) {
 }
 
 int nvn_output_preview_request(uint32_t width, uint32_t height);
-/* (longshot, issue 1113) MkwVkHost's input recordings (version 42): host/input_movie.c's start, stop and status, for the
+/* (longshot, issue 1113) LsVkHost's input recordings (version 42): host/input_movie.c's start, stop and status, for the
    Insert menu's Debug tab */
 #include "input_movie.h"
 int hos_input_record_start(const char *path, int route);
@@ -572,7 +572,7 @@ static int host_input_play(int start, int sync, const char *path) {
     hos_input_play_stop();
     return 1;
 }
-static void host_input_status(MkwVkInputStatus *out) {
+static void host_input_status(LsVkInputStatus *out) {
     HosInputMovieStatus s;
     hos_input_movie_status(&s);
     memset(out, 0, sizeof *out);
@@ -592,8 +592,8 @@ static uintptr_t host_vulkan_loader_proc(void) {
 #endif
 
 const char *hos_game_language_chosen(void);   /* (host/nn_applet.c, host/game_host.h) */
-static const MkwVkHost vk_host = {
-    .version = MKWVK_API_VERSION,
+static const LsVkHost vk_host = {
+    .version = LSVK_API_VERSION,
     .log = host_log,
     .guest_base = hos_guest_base,
     .guest_size = hos_guest_size,
@@ -701,7 +701,7 @@ static const MkwVkHost vk_host = {
     .game_language = hos_game_language_chosen,   /* (version 83, #2434: the language the game plays in, host/nn_applet.c) */
     .builder_bug_report = game_builder_bug_report,   /* (version 85, longshot: the Bug report, the builder's, game/game.h) */
     .cursor = hos_display_cursor,   /* (version 88, longshot: UI's cursor shape, host/display.c, host/posix/display_sdl.c) */
-    .game_settings = game_settings,   /* (version 89: the settings, read before mkwvk_init reads any of them) */
+    .game_settings = game_settings,   /* (version 89: the settings, read before lsvk_init reads any of them) */
     .game_settings_at_start = game_settings_at_start,
     .game_reshade_presets = game_reshade_presets,   /* (version 90, longshot: the ReShade presets installed, game/game.h) */
     .game_reshade_release = game_reshade_release,
@@ -713,9 +713,9 @@ static const MkwVkHost vk_host = {
     .game_fog_palette_next = game_fog_palette_next,   /* (version 95: fog palette load notifications, game/game.h) */
 };
 
-static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
+static const LsVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
 static HMODULE vk_module;   /* (the last back end loaded: rx_close_asked) */
-/* (longshot) its mkwvk_texture_decode (hos_texture_decode), set once the module is loaded: before its start, which can take
+/* (longshot) its lsvk_texture_decode (hos_texture_decode), set once the module is loaded: before its start, which can take
    minutes (the shaders prepared) */
 static void *texture_decoder;
 /* (#2434) the renderer from just before its start, for rx_startup_view: the start-up screen is presented from inside the
@@ -783,7 +783,7 @@ static void flush_early(void) {
 }
 
 /* dll: longshot_vk.dll (longshot_vk.so on Linux), the Vulkan back end: one export */
-static const MkwVkRenderer *load_vulkan(const char *dll) {
+static const LsVkRenderer *load_vulkan(const char *dll) {
     char path[MAX_PATH];
     const DWORD n = GetModuleFileNameA(NULL, path, MAX_PATH);
     char *slash = n ? (strrchr(path, '\\') ? strrchr(path, '\\') : strrchr(path, '/')) : NULL;   /* (linux: '/') */
@@ -807,19 +807,19 @@ static const MkwVkRenderer *load_vulkan(const char *dll) {
     }
     vk_module = m;
     hos_start_mark("renderer");   /* (its library loaded) */
-    (void)InterlockedExchangePointer((PVOID *)&texture_decoder, (void *)GetProcAddress(m, "mkwvk_texture_decode"));   /* (longshot) */
-    mkwvk_init_fn init = (mkwvk_init_fn)(void *)GetProcAddress(m, "mkwvk_init");
+    (void)InterlockedExchangePointer((PVOID *)&texture_decoder, (void *)GetProcAddress(m, "lsvk_texture_decode"));   /* (longshot) */
+    lsvk_init_fn init = (lsvk_init_fn)(void *)GetProcAddress(m, "lsvk_init");
     if (!init) {
-        hos_log("rx: %s has no mkwvk_init: nothing is drawn", path);
+        hos_log("rx: %s has no lsvk_init: nothing is drawn", path);
         return NULL;
     }
-    const MkwVkRenderer *r = init(&vk_host);
+    const LsVkRenderer *r = init(&vk_host);
     if (!r) {
-        hos_log("rx: mkwvk_init returned NULL: nothing is drawn");
+        hos_log("rx: lsvk_init returned NULL: nothing is drawn");
         return NULL;
     }
-    if (r->version != MKWVK_API_VERSION) {
-        hos_log("rx: mkwvk_init version mismatch (%u vs %u): nothing is drawn", r->version, MKWVK_API_VERSION);
+    if (r->version != LSVK_API_VERSION) {
+        hos_log("rx: lsvk_init version mismatch (%u vs %u): nothing is drawn", r->version, LSVK_API_VERSION);
         return NULL;
     }
     return r;
@@ -828,7 +828,7 @@ static const MkwVkRenderer *load_vulkan(const char *dll) {
 int rx_start(void *hwnd) {
     /* (longshot: Vulkan, the only renderer; RX_BACKEND, which once picked the WebGPU one, is not read) */
     const char *dll = "longshot_vk.dll";
-    const MkwVkRenderer *r = load_vulkan(dll);
+    const LsVkRenderer *r = load_vulkan(dll);
     /* (the crash report's renderer: builder/crates/crash/src/facts.rs reads it. Before start(), which prepares the shaders: a crash in there
        is a crash of this renderer too) */
     if (r) hos_log("report: renderer Vulkan");
@@ -848,7 +848,7 @@ int rx_start(void *hwnd) {
 /* (longshot) longshot --prepare-shaders: the Vulkan back end started with no window and no game, which prepares
    every shader in its start (gpu/vk/vk_main.cpp started_up) and is then let go. 0 when there is no usable Vulkan */
 int rx_prepare_shaders(void) {
-    const MkwVkRenderer *r = load_vulkan("longshot_vk.dll");
+    const LsVkRenderer *r = load_vulkan("longshot_vk.dll");
     return r && r->start(NULL);
 }
 /* (longshot) the window is being closed: a back end still preparing its shaders stops and keeps what it made first (a few
@@ -877,18 +877,18 @@ void rx_close_asked(void) {
     void hos_background_close_asked(void);
     hos_background_close_asked();
     if (!vk_module) return;
-    void (*close_asked)(void) = (void (*)(void))(void *)GetProcAddress(vk_module, "mkwvk_close_asked");
+    void (*close_asked)(void) = (void (*)(void))(void *)GetProcAddress(vk_module, "lsvk_close_asked");
     if (close_asked) close_asked();
 }
-/* (longshot) the back end's CPU texture decoder (gpu/vk/texture_decode.cpp mkwvk_texture_decode, looked up by name as
-   mkwvk_close_asked is), for the game side's upscale recipes (game/crates/longshot-game textures.rs), any thread: its answer
-   (1, 0, -1: vk_api.h's mkwvk_texture_decode_fn), -2 while rx_start has not loaded the back end yet (ask again later), -3
+/* (longshot) the back end's CPU texture decoder (gpu/vk/texture_decode.cpp lsvk_texture_decode, looked up by name as
+   lsvk_close_asked is), for the game side's upscale recipes (game/crates/longshot-game textures.rs), any thread: its answer
+   (1, 0, -1: vk_api.h's lsvk_texture_decode_fn), -2 while rx_start has not loaded the back end yet (ask again later), -3
    when there will be none (the back end did not load, or has no such export) */
 int hos_texture_decode(uint32_t format, uint32_t width, uint32_t height, uint32_t block_height_log2, const void *data,
                        uint64_t size, uint8_t *rgba) {
     void *const d = InterlockedCompareExchangePointer((PVOID *)&texture_decoder, NULL, NULL);
     if (!d) return InterlockedOr(&started, 0) ? -3 : -2;
-    return ((mkwvk_texture_decode_fn)d)(format, width, height, block_height_log2, data, size, rgba);
+    return ((lsvk_texture_decode_fn)d)(format, width, height, block_height_log2, data, size, rgba);
 }
 void rx_resize(int width, int height) { vk ? vk->resize(width, height) : wgr_resize(width, height); }
 const char *rx_describe(void) { return vk ? vk->describe() : wgr_describe(); }
@@ -948,7 +948,7 @@ int rx_output_preview(int op, uint32_t width, uint32_t height) {
     return vk && vk->version >= 76 && vk->output_preview ? vk->output_preview(op, width, height) : 0;
 }
 int rx_startup_view(LsStartupView *out) {
-    const MkwVkRenderer *const r = (const MkwVkRenderer *)InterlockedCompareExchangePointer(&startup_renderer, NULL, NULL);
+    const LsVkRenderer *const r = (const LsVkRenderer *)InterlockedCompareExchangePointer(&startup_renderer, NULL, NULL);
     return r && r->version >= 78 && r->startup_view ? r->startup_view(out) : 0;
 }
 int rx_frame_stats(LsFrameStats *out, int detail) {
@@ -1016,13 +1016,13 @@ void rx_nvn_present_trial(const nvn_tex *t, const int crop[4], uint64_t generati
 int hos_dlss_jitter_clip(uint64_t projection, float out[2]) {
     static SRWLOCK lock = SRWLOCK_INIT;
     static LONG at = -1;
-    static MkwVkJitter jitter;
-    MkwVkJitter sample;
+    static LsVkJitter jitter;
+    LsVkJitter sample;
     AcquireSRWLockExclusive(&lock);
     const LONG frame = presents;
     if (frame != at) {   /* (asked once a frame: the renderer's lock is not taken for every view) */
         at = frame;
-        jitter = (MkwVkJitter){0};
+        jitter = (LsVkJitter){0};
         if (vk && vk->jitter_sample) vk->jitter_sample(&jitter);
     }
     sample = jitter;
@@ -1164,7 +1164,7 @@ void rx_nvn_invalidate(uint64_t gpu, uint64_t size) {
     if (away) hos_vcore_back();
 }
 int rx_guest_imported(uint64_t lo, uint64_t hi) {
-    /* (mkw-recomp 16bc3bc: it takes the back end's pool lock, which the replay holds at times: no virtual core held) */
+    /* (upstream 16bc3bc: it takes the back end's pool lock, which the replay holds at times: no virtual core held) */
     const int away = hos_vcore_away();
     const int r = vk && vk->guest_imported ? vk->guest_imported(lo, hi) : 0;
     if (away) hos_vcore_back();
@@ -1251,7 +1251,7 @@ int rx_control_game_setting_set(const char *key, int value, HosControlSetting *o
     }
     return 0;
 }
-int rx_control_turf_stats(MkwVkTurfStats *out) {
+int rx_control_turf_stats(LsVkTurfStats *out) {
     return vk && vk->version >= 81 && vk->turf_stats && vk->turf_stats(out);
 }
 void rx_nvn_event_signal(uint64_t gpu, uint32_t value) {
@@ -1260,7 +1260,7 @@ void rx_nvn_event_signal(uint64_t gpu, uint32_t value) {
 /* (nvn_native.c: virtual pages about to be unmapped or remapped) the Vulkan back end writes what the GPU drew there into
    their memory first */
 void rx_nvn_vmap_changing(uint64_t gpu, uint64_t size) {
-    /* (mkw-recomp 16bc3bc: it may wait for the replay and the GPU's texels: no virtual core held meanwhile) */
+    /* (upstream 16bc3bc: it may wait for the replay and the GPU's texels: no virtual core held meanwhile) */
     const int away = hos_vcore_away();
     if (vk && vk->nvn_vmap_changing) vk->nvn_vmap_changing(gpu, size);
     if (away) hos_vcore_back();

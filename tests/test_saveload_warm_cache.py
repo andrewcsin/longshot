@@ -53,8 +53,8 @@ FIXTURE = r"""
 #include "pipe_fast.h"
 #include "quick_pipe.h"
 #include "setting_text.h"   // (setting_number, setting_choice: the settings as the old switches' text)
-using mkwvk::setting_choice;
-using mkwvk::setting_number;
+using lsvk::setting_choice;
+using lsvk::setting_number;
 @SETTINGS_CXX@
 
 #define PROF_EXACT() ((void)0)
@@ -144,11 +144,11 @@ struct ComputePlan {
 
 static thread_local PipeFast pipe_fast[2]{};
 static thread_local int pipe_fast_mode = 0;
-static inline mkwvk::pipe_fast::StateT<PipeEntry>& pipe_fast_tls() {
-    static thread_local mkwvk::pipe_fast::StateT<PipeEntry> st;
+static inline lsvk::pipe_fast::StateT<PipeEntry>& pipe_fast_tls() {
+    static thread_local lsvk::pipe_fast::StateT<PipeEntry> st;
     return st;
 }
-static inline void pipe_fast_check_record(mkwvk::pipe_fast::StateT<PipeEntry>&, const Program&, const Targets&, uint8_t,
+static inline void pipe_fast_check_record(lsvk::pipe_fast::StateT<PipeEntry>&, const Program&, const Targets&, uint8_t,
                                           uint64_t, uint64_t, PipeEntry*, PipeEntry*, bool) {}
 static thread_local bool ask_start_first = false;
 thread_local bool gate_busy = false;

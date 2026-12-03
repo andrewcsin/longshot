@@ -12,7 +12,7 @@ docs/modding/gfx.md), game-free:
     no effect; an output effect's passes (GAME_PASS_OUTPUT_FX) taken together with their images, inputs and fills, one
     listed apart, sampling itself or filling past its block refused, and its images' sizes;
   - the wiring, in the source: fx_poll once a present (one generation compared with no mod's effect ever listed), its
-    reports through MkwVkHost version 55's game_post_report, the effects before the upscale ahead of every stand-in and
+    reports through LsVkHost version 55's game_post_report, the effects before the upscale ahead of every stand-in and
     after it before frame generation's copy, the player's switch in the Mods tab's page, the shaders' headers made from
     their sources, the switches' rows.
 
@@ -272,16 +272,16 @@ int main() {
     // (one larger than a shader may be: the renderer's cap given as 2 words here)
     std::vector<fx_list::Taken> t = fx_list::take(&l, 3);
     CHECK(t.size() == 6);   // (a pass of another kind is not an effect)
-    CHECK(t[0].e.id == 10 && t[0].e.point == MKWVK_FX_BEFORE_UPSCALE && t[0].e.on == 1 && t[0].e.revision == 4);
+    CHECK(t[0].e.id == 10 && t[0].e.point == LSVK_FX_BEFORE_UPSCALE && t[0].e.on == 1 && t[0].e.revision == 4);
     CHECK(t[0].e.push_bytes == 8 && !std::memcmp(t[0].e.params, block, 8) && !std::strcmp(t[0].e.mod, "local/sepia"));
     CHECK(!t[0].why && t[0].words.size() == 3 && t[0].words[0] == 0x07230203u && t[0].words.data() != spirv);
-    CHECK(t[1].e.point == MKWVK_FX_BEFORE_HUD && t[1].e.on == 0 && !t[1].why);   // (OUTPUT: before the HUD; switched off)
+    CHECK(t[1].e.point == LSVK_FX_BEFORE_HUD && t[1].e.on == 0 && !t[1].why);   // (OUTPUT: before the HUD; switched off)
     CHECK(t[2].why && std::strstr(t[2].why, "no SPIR-V") && t[2].words.empty());
     CHECK(t[3].why && std::strstr(t[3].why, "point"));
     CHECK(t[4].why && std::strstr(t[4].why, "128 bytes") && t[4].e.push_bytes == 0);
     std::vector<fx_list::Taken> small = fx_list::take(&l, 2);
     CHECK(small[0].why && std::strstr(small[0].why, "larger than a shader may be"));
-    CHECK(fx_list::point_of(GAME_PASS_AFTER_UPSCALE) == MKWVK_FX_AFTER_UPSCALE && fx_list::point_of(7) == -1);
+    CHECK(fx_list::point_of(GAME_PASS_AFTER_UPSCALE) == LSVK_FX_AFTER_UPSCALE && fx_list::point_of(7) == -1);
     CHECK(fx_list::any_shader(&l) && !fx_list::any_shader(nullptr));
     GamePassList other{1, 1, p};
     CHECK(!fx_list::any_shader(&other) && fx_list::take(&other, 3).empty());
@@ -302,7 +302,7 @@ int main() {
     GamePassList fx{5, 3, q};
     CHECK(fx_list::any_shader(&fx));
     std::vector<fx_list::Taken> o = fx_list::take(&fx, 3);
-    CHECK(o.size() == 2 && o[0].e.id == 40 && o[0].e.point == MKWVK_FX_OUTPUT && !o[0].why && o[0].steps.size() == 2);
+    CHECK(o.size() == 2 && o[0].e.id == 40 && o[0].e.point == LSVK_FX_OUTPUT && !o[0].why && o[0].steps.size() == 2);
     CHECK(o[0].hdr == 1 && o[0].when == GAME_OUT_NO_WORLD && o[0].words.empty() && o[1].e.id == 10);
     CHECK(o[0].steps[0].out.lines == 240 && o[0].steps[1].out.ninputs == 2 && o[0].steps[1].words.size() == 3);
     CHECK(o[0].steps[0].push_bytes == 16 && o[0].steps[0].words.data() != spirv);
@@ -319,16 +319,16 @@ int main() {
     raster.fills[0].offset = 0;
     CHECK(fx_list::step_size(raster, false, 1920, 1080).w == 427 && fx_list::step_size(raster, false, 1920, 1080).h == 240);
     CHECK(fx_list::step_size(raster, true, 1920, 1080).h == 1080);
-    // (the cap: MKWVK_FX_MAX effects of every mod together)
-    std::vector<GamePass> many(MKWVK_FX_MAX + 5, p[1]);
+    // (the cap: LSVK_FX_MAX effects of every mod together)
+    std::vector<GamePass> many(LSVK_FX_MAX + 5, p[1]);
     for (size_t i = 0; i < many.size(); i++) many[i].id = 100 + i;
     GamePassList lots{4, (uint32_t)many.size(), many.data()};
-    CHECK(fx_list::take(&lots, FX_SPIRV_MAX_WORDS).size() == (size_t)MKWVK_FX_MAX);
+    CHECK(fx_list::take(&lots, FX_SPIRV_MAX_WORDS).size() == (size_t)LSVK_FX_MAX);
     // (the states the renderer reports are game_post_report's)
-    static_assert((int)MKWVK_FX_WAITING == (int)GAME_PASS_WAITING && (int)MKWVK_FX_RUNNING == (int)GAME_PASS_RUNNING &&
-                  (int)MKWVK_FX_STOPPED == (int)GAME_PASS_STOPPED && (int)MKWVK_FX_UNSUPPORTED == (int)GAME_PASS_UNSUPPORTED,
+    static_assert((int)LSVK_FX_WAITING == (int)GAME_PASS_WAITING && (int)LSVK_FX_RUNNING == (int)GAME_PASS_RUNNING &&
+                  (int)LSVK_FX_STOPPED == (int)GAME_PASS_STOPPED && (int)LSVK_FX_UNSUPPORTED == (int)GAME_PASS_UNSUPPORTED,
                   "the states");
-    static_assert((int)MKWVK_FX_PARAM_BYTES == (int)FX_PARAM_BYTES, "the params block");
+    static_assert((int)LSVK_FX_PARAM_BYTES == (int)FX_PARAM_BYTES, "the params block");
     std::printf("PASS: fx_list.h\n");
     return 0;
 }
@@ -390,10 +390,10 @@ def check_wiring(c):
                "!reshade::enabled.load(std::memory_order_relaxed))) return nullptr;"), pic[:400])
     written = block(draw, "static void finish_upscale_picture(")
     c.true("renderer: the effects after the upscale run before ReShade's and frame generation's HUD-less copy",
-           written.index("fx_run(cmd, MKWVK_FX_AFTER_UPSCALE") < written.index("reshade::record") <
+           written.index("fx_run(cmd, LSVK_FX_AFTER_UPSCALE") < written.index("reshade::record") <
            written.index("framegen_hud_before"), written)
     c.true("renderer: the effects before the upscale run before every stand-in",
-           draw.index("fx_run(cmd, MKWVK_FX_BEFORE_UPSCALE") <
+           draw.index("fx_run(cmd, LSVK_FX_BEFORE_UPSCALE") <
            draw.index("if (fsr3_stand_in(cmd, s, p)) return finish_upscale_picture"))
     c.eq("renderer: every way the gameplay upscale is written reaches finish_upscale_picture",
          len(re.findall(r"return finish_upscale_picture\(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only\)", draw)), 3)
@@ -404,10 +404,10 @@ def check_wiring(c):
     c.true("renderer: fx_poll once a present, beside temporal_idle (ReShade's tick between them)",
            re.search(r"temporal_idle\(\);[^\n]*\n(?:\s*if \(reshade::[^\n]*\n)?\s*fx_poll\(\);", replay))
     api = (vk / "vk_api.h").read_text(encoding="utf-8")
-    c.true("vk_api.h: MKWVK_API_VERSION is 55 or later", int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 55)
-    host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
+    c.true("vk_api.h: LSVK_API_VERSION is 55 or later", int(re.search(r"#define LSVK_API_VERSION (\d+)", api).group(1)) >= 55)
+    host = api[api.index("typedef struct LsVkHost {"):api.index("} LsVkHost;")]
     fns = re.findall(r"\(\*(\w+)\)", host)
-    c.true("vk_api.h: game_post_report in MkwVkHost, after version 54's", "game_post_report" in fns and
+    c.true("vk_api.h: game_post_report in LsVkHost, after version 54's", "game_post_report" in fns and
            fns.index("game_post_report") > fns.index("game_texture_replacement_free"))
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     c.eq("host/rx_backend.c: vk_host sets game_post_report to the game side's", host_table(backend).get("game_post_report"),

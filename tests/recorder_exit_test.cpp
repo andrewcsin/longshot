@@ -33,7 +33,7 @@ static Sentinel g_sentinel __attribute__((init_priority(101)));
 
 #include "vk_work.h"
 
-namespace mkwvk {
+namespace lsvk {
 thread_local uint64_t work_epoch = 0;   // (vk_work.h's counts, as vk_texture.cpp defines them)
 thread_local bool other_work_since_barrier = true;
 bool gprof_glue_on() { return false; }   // (vk_work.h's profiler glue, off as with RX_VK_PASS_TIMING under 3)
@@ -49,7 +49,7 @@ void logf(const char* fmt, ...) {
     va_end(a);
     std::fputc('\n', stdout);
 }
-} // namespace mkwvk
+} // namespace lsvk
 
 static std::atomic<int> g_draws{0};
 static std::atomic<bool> g_parked{false};
@@ -60,7 +60,7 @@ PFN_vkCmdDraw vkCmdDraw = fake_vkCmdDraw;
 
 /// The recorder started by a packet, run, then parked for good inside idle() with sleep_mu held; 1 once it is
 extern "C" __declspec(dllexport) int park_recorder() {
-    using namespace mkwvk;
+    using namespace lsvk;
     rec::g_stats_log = false;
     rec::g_test_idle_locked = [] {
         g_parked = true;

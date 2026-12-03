@@ -1,7 +1,7 @@
 """The Insert menu's mouse: the cursor's way into the menu's column (gpu/vk/vk_menu_hit.h) compiled and run
 (tests/test_menu_hit.cpp), and the sources checked for the rest of the path: the window lets the mouse go while the menu is
 open and takes it back after (WM_APP + 8, host/display.c and host/posix/display_sdl.c), and the free mouse reaches the menu
-(MkwVkHost.pointer, host/rx_backend.c); the menu's rows are the menu system mod's now, hit-tested by the mods' UI.
+(LsVkHost.pointer, host/rx_backend.c); the menu's rows are the menu system mod's now, hit-tested by the mods' UI.
 
     python -I -B tests/test_menu_hit.py [--cxx g++]
 """
@@ -30,10 +30,10 @@ def sources():
     # draws only its frame, so it records no control of its own)
     if "PostMessageA(app_window(), WM_APP + 8" not in menu:
         raise SystemExit("the menu does not tell the window it opened or closed")
-    if "int (*pointer)(MkwVkPointer *out);" not in api or host_table(backend).get("pointer") != "hos_mouse_pointer":
+    if "int (*pointer)(LsVkPointer *out);" not in api or host_table(backend).get("pointer") != "hos_mouse_pointer":
         raise SystemExit("the free mouse does not reach the renderer")
     for name, src in (("display.c", win), ("display_sdl.c", sdl)):
-        if "int hos_mouse_pointer(MkwVkPointer *out)" not in src:
+        if "int hos_mouse_pointer(LsVkPointer *out)" not in src:
             raise SystemExit(name + ": no hos_mouse_pointer")
         if "WM_APP + 8" not in src or "captured_before_menu" not in src:
             raise SystemExit(name + ": the menu does not release the mouse and give the capture back")

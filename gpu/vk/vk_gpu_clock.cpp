@@ -29,7 +29,7 @@
 #include "setting_text.h"
 #include "vk_internal.h"
 
-namespace mkwvk {
+namespace lsvk {
 
 #ifdef __linux__
 namespace {
@@ -138,4 +138,4 @@ void gpu_clock_device_created(bool drm) {
 void gpu_clock_device_created(bool) {}
 #endif
 
-} // namespace mkwvk
+} // namespace lsvk

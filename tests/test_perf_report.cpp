@@ -11,8 +11,8 @@
 
 #define CHECK(name, condition) do { if (!(condition)) { std::fprintf(stderr, "FAIL %s at line %d\n", name, __LINE__); return 1; } } while (0)
 
-namespace pr = mkwvk::perf_report;
-namespace fs = mkwvk::fps_stats;
+namespace pr = lsvk::perf_report;
+namespace fs = lsvk::fps_stats;
 
 static fs::Frame frame(float ms, float game, float render, float gpu_wait, float pace) {
     fs::Frame f;

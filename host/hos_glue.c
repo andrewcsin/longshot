@@ -1,6 +1,7 @@
-/* mkw-recomp's pieces of the standalone runtime that TOTKPort's hos/ keeps elsewhere: the 64-bit guest window's
-   commit (TOTK commits its whole 4 GB window up front; MKW's 512 GB window is only reserved), and stand-ins for the
-   hooks of files not taken into host/ (the renderer and display, the profiler, mods, TOTK's own patches). */
+/* The upstream port's pieces of the standalone runtime that TOTKPort's hos/ keeps elsewhere: the 64-bit guest window's
+   commit (TOTK commits its whole 4 GB window up front; the upstream game's 512 GB window is only reserved), and
+   stand-ins for the hooks of files not taken into host/ (the renderer and display, the profiler, mods, TOTK's own
+   patches). */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE   /* (dladdr and Dl_info: glibc's, behind it) */
 #endif
@@ -271,7 +272,7 @@ static LONG CALLBACK stack_on_touch(EXCEPTION_POINTERS *info) {
 }
 #endif
 
-/* A crash nothing handles: what, where (mkw.exe+offset: the link map names the function), and the guest
+/* A crash nothing handles: what, where (the executable+offset: the link map names the function), and the guest
    state of the thread, as of its last call out of lifted code, with its frame chain from x29. */
 static uint64_t peek_guest(uint64_t a) {
     MEMORY_BASIC_INFORMATION mbi;
@@ -411,7 +412,7 @@ static LONG WINAPI report_crash(EXCEPTION_POINTERS *info) {
             (unsigned long long)addr, (unsigned long long)(addr - (uint64_t)A64_MEM), base ? base + 1 : name,
             (unsigned long long)(rip - (uint64_t)mod));
 #ifdef _WIN32
-    {   /* the host stack from the faulting frame (x64 unwind data), as module+offset (the link map names mkw.exe's) */
+    {   /* the host stack from the faulting frame (x64 unwind data), as module+offset (the link map names them) */
         CONTEXT ctx = *info->ContextRecord;
         const StackRange stack = own_stack();
         char hb[1024];
@@ -595,8 +596,8 @@ static DWORD WINAPI prof_thread(void *p) {
     return 0;
 }
 /* HOS_SAMPLE=<thread name> (with HOS_PROFILE_EVERY=<seconds>): that thread's instruction pointer sampled every millisecond;
-   every interval the most frequent places, as module+offset of the leaf and of the first frame in mkw.exe under it
-   (what of ours called into wgpu or the system). The link map names the functions at the mkw.exe offsets. */
+   every interval the most frequent places, as module+offset of the leaf and of the first frame in the executable under
+   it (what of ours called into wgpu or the system). The link map names the functions at the executable's offsets. */
 static DWORD WINAPI sample_thread(void *p) {
     const char *want = (const char *)p;
     const DWORD ms = (DWORD)atoi(getenv("HOS_PROFILE_EVERY")) * 1000;
@@ -750,7 +751,7 @@ static DWORD WINAPI thread_times_thread(void *p) {
 }
 
 /* (longshot) HOS_SAMPLE_ALL=<path> (on its own: not HOS_PROFILE_EVERY): while <path>.go exists, every 2 ms every guest thread and the
-   renderer's threads (descriptions starting "mkw_vk") are sampled at the same instant: one line per thread,
+   renderer's threads (descriptions starting "ls_vk") are sampled at the same instant: one line per thread,
    "<ms> <name>|<frames>", the frames module+offset leaf first (16 at most). What each thread does while another waits:
    the frame's critical path (scripts/perf.py threads) */
 /* HOS_WATCH=<file> (diagnostic): when <file> exists (up to 4 guest addresses in hex), CPU data breakpoints on them on
@@ -899,7 +900,7 @@ static DWORD WINAPI sample_all_thread(void *p) {
                     char desc[64] = "";
                     if (SUCCEEDED(GetThreadDescription(h, &d)) && d) WideCharToMultiByte(CP_UTF8, 0, d, -1, desc, sizeof desc, NULL, NULL);
                     if (d) LocalFree(d);
-                    if (!strncmp(desc, "mkw_vk", 6)) snprintf(name, sizeof name, "%s", desc);
+                    if (!strncmp(desc, "ls_vk", 6)) snprintf(name, sizeof name, "%s", desc);
                 }
                 if (!name[0]) { CloseHandle(h); continue; }
                 for (char *q = name; *q; q++) if (*q == ' ' || *q == '|') *q = '_';
@@ -980,8 +981,8 @@ uint64_t hos_title_input(uint64_t buttons) { return buttons; }   /* (totk_title.
 uint64_t hos_frame_step_buttons(uint64_t buttons) { return buttons; }   /* (nn_vi.c) */
 /* (longshot) hos_sdl_pads, hos_sdl_rumble: host/pad_sdl.c (from TOTKPort; SDL2.dll beside the exe) */
 
-/* TOTK's emulated GPU (gpu.c, its Maxwell command processor), which nvdrv.c and the debug commands call into: MKW
-   has none (its NVN2 calls go to nvn_native.c), so a submission is only counted. */
+/* TOTK's emulated GPU (gpu.c, its Maxwell command processor), which nvdrv.c and the debug commands call into: the
+   upstream game has none (its NVN2 calls go to nvn_native.c), so a submission is only counted. */
 int hos_gpu_async(void) { return 0; }
 void hos_gpu_submit(int channel_fd, const uint64_t *entries, uint32_t n) {
     static volatile LONG seen;

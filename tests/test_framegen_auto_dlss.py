@@ -50,7 +50,7 @@ FIXTURE = r"""
 #include "gpu/vk/framegen_auto.h"
 #include "gpu/vk/framegen_rows.h"
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); return 1; } } while (0)
-namespace mkwvk {
+namespace lsvk {
 int64_t clock_ns = 1000000000;   // (the test's clock)
 int64_t now_ns() { return clock_ns; }
 int refresh_mhz = 240000, cap = 60, most = 1, running = 1;
@@ -79,9 +79,9 @@ std::atomic<int> auto_dlss_settled{-1};
 /* UPDATE */
 /* WHY */
 /* KEEPS */
-}  // namespace mkwvk
-using namespace mkwvk;
-namespace fgr = mkwvk::framegen_rows;
+}  // namespace lsvk
+using namespace lsvk;
+namespace fgr = lsvk::framegen_rows;
 static int at(long long ms) { clock_ns += ms * 1000000; framegen_auto_dlss_update(); return auto_dlss_settled.load(); }
 static bool said(const char* text) { const bool yes = logged.find(text) != std::string::npos; logged.clear(); return yes; }
 int main(int argc, char** argv) {
@@ -204,7 +204,7 @@ KEEP_FIXTURE = r"""
 #include <atomic>
 #include <cstdio>
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); return 1; } } while (0)
-namespace mkwvk {
+namespace lsvk {
 std::atomic<int> auto_dlss_settled{-1};   // (framegen_auto_dlss_update's: -1 not Auto, 0 not DLSS FG's, 1, else DLSS-G's M)
 /* BACK */
 bool made = false;   // (DLSS-G's feature, as vk_dlss.cpp holds it)
@@ -216,8 +216,8 @@ int swapchain_framegen() { const int s = auto_dlss_settled.load(); return s >= 2
 void present_idle() {
 /* IDLE */
 }
-}  // namespace mkwvk
-using namespace mkwvk;
+}  // namespace lsvk
+using namespace lsvk;
 static void at(int settled) {   // (as framegen_auto_dlss_update leaves it: Auto ran DLSS-G at 2x before this 1)
     auto_dlss_settled.store(settled);
     /* BACK_SET */

@@ -21,9 +21,9 @@ extern "C" {
 #endif
 
 struct HosControlGameWatch;   /* (host/control.h) */
-struct MkwUiFrame;            /* (gpu/vk/ui_draw.h) */
-struct MkwUiInput;
-struct MkwUiOutput;
+struct LsUiFrame;            /* (gpu/vk/ui_draw.h) */
+struct LsUiInput;
+struct LsUiOutput;
 
 // The file service's ops (build_core::files_rules::Op): open, a handle (Windows) or a descriptor (Linux).
 #define GAME_FILE_OPEN 1
@@ -694,7 +694,7 @@ int game_builder_started(void);
 
 // The builder's `open` (a link under Longshot's pages, or a log or bug report's file or folder; the builder's rule,
 // build_driver::game_ops): 1 opened, 0 not (refused, busy or failed), -1 when the game has no channel to a builder.
-// The renderer's `MkwVkHost` (host/rx_backend.c) and the host's callers, any thread but a frame's (it waits for the answer).
+// The renderer's `LsVkHost` (host/rx_backend.c) and the host's callers, any thread but a frame's (it waits for the answer).
 //
 // # Safety
 //
@@ -729,7 +729,7 @@ int game_builder_trust(const char *id, const char *key, const char *value);
 
 // The builder's `perf_send` (build_driver::game_ops: a summary of the game folder's `perf_pending/` posted to the
 // stamp's address): the HTTP status, 0 none (refused, busy or no answer), -1 when the game has no channel to a builder
-// or the stamp names no address. `path` is made whole here. The renderer's sender thread, through `MkwVkHost` (it waits
+// or the stamp names no address. `path` is made whole here. The renderer's sender thread, through `LsVkHost` (it waits
 // up to 45 s: curl's 30 and the channel's).
 //
 // # Safety
@@ -741,7 +741,7 @@ int game_builder_perf_send(const char *path);
 // `longshot-<...>.zip`) in the player's Downloads folder, the folder opened when `show`. The bytes go as a file of the
 // game's own, never a path: Linux a memory file beside the request; Windows a temporary file the builder duplicates
 // the handle of. 1 saved (`where`: 0 Downloads, 1 the home folder; `dir`, `cap` bytes, the folder), 0 not, -1 no
-// channel to a builder. The renderer's `MkwVkHost`, any thread but a frame's.
+// channel to a builder. The renderer's `LsVkHost`, any thread but a frame's.
 //
 // # Safety
 //
@@ -759,7 +759,7 @@ int game_builder_save_download(const char *name,
 // the builder from what only the game knows (`version`, `gpu`, `options`: NUL-terminated texts) and the picture
 // (`size` bytes of a PNG at `picture`, none when `size` is 0), passed as `save_download`'s file is; the builder adds
 // this PC, the switches and the logs, and opens the folder. 1 written (the folder, relative to the game folder's
-// diagnostics, in `dir`, `cap` bytes), 0 not (why in `dir`), -1 no channel to a builder. The renderer's `MkwVkHost`,
+// diagnostics, in `dir`, `cap` bytes), 0 not (why in `dir`), -1 no channel to a builder. The renderer's `LsVkHost`,
 // any thread but a frame's.
 //
 // # Safety
@@ -1038,7 +1038,7 @@ int game_poll(int slot, char *out, size_t cap);
 // `request_json` null or NUL-terminated.
 char *game_control_mods(const char *request_json);
 
-// `MkwVkHost.engine_text`: `english` in `lang` as a C string valid for the run, or `english` itself (never null for a
+// `LsVkHost.engine_text`: `english` in `lang` as a C string valid for the run, or `english` itself (never null for a
 // non-null `english`). Any thread.
 //
 // # Safety
@@ -1291,7 +1291,7 @@ int game_pad_route_rumble(int route);
 const char *hos_perf_info(char *map, int cap, int64_t *movie, float *pose, int *has_pose);
 
 // Link's world position, for the renderer's simulated turf around him (#2772: `game.h`'s `game_turf_actor_position`,
-// `MkwVkHost.turf_actor_position`): 1 with x, y, z in `position` while he updates on a map, 0 before play and while he
+// `LsVkHost.turf_actor_position`): 1 with x, y, z in `position` while he updates on a map, 0 before play and while he
 // has not been updated for a second. Whatever camera is active. The renderer's thread.
 //
 // # Safety
@@ -1637,13 +1637,13 @@ int game_trigger_state(int *item,
 //
 // # Safety
 //
-// `input` is null or a valid `MkwUiInput` (its arrays as its counts say), `out` null or writable. The caller makes
+// `input` is null or a valid `LsUiInput` (its arrays as its counts say), `out` null or writable. The caller makes
 // its presents one at a time, from any thread, and reads a frame and `out`'s texts only until its next call (the
 // renderer: `present_image`'s lock).
-const struct MkwUiFrame *game_ui_present(const struct MkwUiInput *input,
-                                         uint32_t width,
-                                         uint32_t height,
-                                         struct MkwUiOutput *out);
+const struct LsUiFrame *game_ui_present(const struct LsUiInput *input,
+                                        uint32_t width,
+                                        uint32_t height,
+                                        struct LsUiOutput *out);
 
 // The Menu theme the tokens resolve against: its place in the themes' list (0 Modern dark, 1 Classic, 2 Modern blue,
 // then the mods'). Any thread.

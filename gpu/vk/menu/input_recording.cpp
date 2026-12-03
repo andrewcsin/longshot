@@ -13,7 +13,7 @@
 
 #include "menu/settings_apply.h"   // (#2434: MENU_PRESS)
 
-namespace mkwvk {
+namespace lsvk {
 
 namespace {
 
@@ -41,4 +41,4 @@ MENU_PRESS(stop_playback, "stop_playback", false) { menu_input_play(0); }
 MENU_PRESS(last_recording, "last_recording", false) { play_or_stop(-1); }
 MENU_PRESS(no_recordings, "no_recordings", false) { menu_input_record(menu_input_status().mode != 1); }
 
-} // namespace mkwvk
+} // namespace lsvk

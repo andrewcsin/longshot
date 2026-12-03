@@ -35,7 +35,7 @@
 #include "menu/settings_apply.h"   // (settings_start: the load workers' settings)
 #include "setting_text.h"          // (program_load as RX_VK_LOAD's text, for load_default::choose)
 
-namespace mkwvk {
+namespace lsvk {
 
 ProgramCensus census;
 thread_local UseCounters use_counters;
@@ -836,4 +836,4 @@ void descriptor_arrays_log(const char* when) {
     for (const std::string& line : lines) logf("%s", line.c_str());
 }
 
-} // namespace mkwvk
+} // namespace lsvk

@@ -163,7 +163,7 @@ FIXTURE = r"""
 #include <string>
 #include <vector>
 #include "switches.h"
-using namespace mkwvk::switches;
+using namespace lsvk::switches;
 static int bad;
 static void need(bool ok, const char* what) { if (!ok) bad++, std::printf("FAIL: %s\n", what); }
 static std::vector<std::string> run(std::vector<const char*> env, int* n_set) {

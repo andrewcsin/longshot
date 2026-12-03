@@ -1,4 +1,4 @@
-// mkw-recomp: Eden's Common::unordered_map (boost's flat map there) as std::unordered_map: the API it uses
+// Eden's Common::unordered_map (boost's flat map there) as std::unordered_map: the API it uses
 #pragma once
 
 #include <functional>

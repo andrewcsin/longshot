@@ -99,7 +99,7 @@ struct Info {
 };
 } // namespace Shader
 
-namespace mkwvk {
+namespace lsvk {
 
 @NVN_TYPES@
 
@@ -153,9 +153,9 @@ struct PipeEntry {
 @KEY_INPUTS@
 @PIPELINE_KEY@
 
-} // namespace mkwvk
+} // namespace lsvk
 
-using namespace mkwvk;
+using namespace lsvk;
 
 static int g_fails = 0;
 #define CHECK(cond)                                                                                   \
@@ -691,8 +691,8 @@ def source_checks(src):
     if "pipe_fast_begin_recording();" not in block(draw, "void draw_begin_recording("):
         fail("draw_begin_recording does not call pipe_fast_begin_recording()")
     gp = block(draw, "PipeEntry* graphics_pipeline(")
-    for needle in ("mkwvk::pipe_fast::lookup(", "mkwvk::pipe_fast::compute_pipeline_key(",
-                   "mkwvk::pipe_fast::store(", "pipe_fast_check_record("):
+    for needle in ("lsvk::pipe_fast::lookup(", "lsvk::pipe_fast::compute_pipeline_key(",
+                   "lsvk::pipe_fast::store(", "pipe_fast_check_record("):
         if needle not in gp:
             fail("graphics_pipeline does not wire " + needle)
     draw_h = (src / "gpu/vk/vk_draw.h").read_text(encoding="utf-8")

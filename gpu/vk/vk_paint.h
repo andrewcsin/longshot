@@ -17,7 +17,7 @@
 #include "vk_internal.h"
 #include "vk_ui_fonts.h"
 
-namespace mkwvk::paint {
+namespace lsvk::paint {
 
 struct Vec2 {
     float x = 0, y = 0;
@@ -163,9 +163,9 @@ public:
     Impl* impl;
 };
 
-} // namespace mkwvk::paint
+} // namespace lsvk::paint
 
-namespace mkwvk::ui {
+namespace lsvk::ui {
 
 using paint::Texture;
 
@@ -221,4 +221,4 @@ void record_to(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w,
 /// A present with nothing drawn: what record let go is destroyed once the GPU is done with it, all the same
 void idle();
 
-} // namespace mkwvk::ui
+} // namespace lsvk::ui

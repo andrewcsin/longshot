@@ -6,7 +6,7 @@ compiled those pipelines as they were first drawn. predict_run (gpu/vk/vk_draw.c
 its start to its end (not removed when stopped), and every caller (the Builder's run, the start-up screen, the console start) runs
 the prediction when the marker is there even if nothing was translated. The marker counts the starts that ended inside it (two
 and it is let go); a start closed in it has the count written back unchanged by the close (gpu/vk/crash_markers.h,
-mkwvk_close_asked), whether its workers stopped in time or not, so closing the window is not taken for a crash
+lsvk_close_asked), whether its workers stopped in time or not, so closing the window is not taken for a crash
 (tests/test_quit_not_crash.py runs it).
 
 Source checks only. python -I -B tests/test_predict_resume.py
@@ -41,7 +41,7 @@ def main():
         raise SystemExit("FAIL: the marker is made after the prediction has begun deciding")
     if "if (!prepare_stopped()) crash_markers::end(predict_pending_path());" not in run:
         raise SystemExit("FAIL: a stopped prediction's marker is removed (or a finished one's kept)")
-    if "crash_markers::close();" not in body(main_cpp, "void mkwvk_close_asked(void) {"):
+    if "crash_markers::close();" not in body(main_cpp, "void lsvk_close_asked(void) {"):
         raise SystemExit("FAIL: a start closed during the prediction counts toward the two that give it up (only a crash should)")
     started = body(main_cpp, "bool started_up() {")
     screen = main_cpp[main_cpp.index("void prepare_with_screen() {"):main_cpp.index("bool started_up() {")]

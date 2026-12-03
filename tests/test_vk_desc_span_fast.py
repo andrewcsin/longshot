@@ -71,7 +71,7 @@ def source_checks():
 
 VK_STATE_STUB = r"""#pragma once
 #include <cstdint>
-namespace mkwvk {
+namespace lsvk {
 constexpr int kNvnStages = 8;
 struct nvn_p_bind_buf { uint64_t addr = 0; uint64_t size = 0; };
 struct NvnState {
@@ -150,7 +150,7 @@ struct TextureDescriptor {
     bool shift_single_word = false;
 };
 }
-namespace mkwvk {
+namespace lsvk {
 struct Stage { int nvn_stage = 0; };
 struct Program { std::vector<Stage> stages; uint64_t key = 0; };
 }
@@ -158,7 +158,7 @@ struct Program { std::vector<Stage> stages; uint64_t key = 0; };
 
 VK_TEXTURE_STUB = r"""#pragma once
 #include <cstdint>
-namespace mkwvk {
+namespace lsvk {
 struct Texture {
     uint32_t id = 0;
     bool gpu_written = false;
@@ -193,7 +193,7 @@ FIXTURE = r"""
 #include "page_marks.h"
 #include "sparse_mirror.h"
 
-namespace mkwvk {
+namespace lsvk {
 
 static int g_fail = 0;
 #define CHECK(cond) do { if (!(cond)) { std::printf("FAIL(%d): %s\n", __LINE__, #cond); g_fail++; } } while (0)
@@ -206,7 +206,7 @@ bool desc_span_fast_on() { return g_desc_span_fast; }
 // =========================================================================
 namespace mem_test {
 @MEM_CONSTS@
-using mkwvk::PageMarks;
+using lsvk::PageMarks;
 @MEM_TYPES@
 static std::atomic<uint64_t> pools_gen{1};
 static uint64_t mirror_epoch = 1, mem_rec_value = 10;
@@ -900,15 +900,15 @@ static void run_tests() {
 }
 } // namespace ubo_test
 
-} // namespace mkwvk
+} // namespace lsvk
 
 int main() {
-    mkwvk::mem_test::run_tests();
-    mkwvk::tex_test::run_tests();
-    mkwvk::ub_test::run_tests();
-    mkwvk::ubo_test::run_tests();
-    if (mkwvk::g_fail) {
-        std::printf("FAILED: %d checks\n", mkwvk::g_fail);
+    lsvk::mem_test::run_tests();
+    lsvk::tex_test::run_tests();
+    lsvk::ub_test::run_tests();
+    lsvk::ubo_test::run_tests();
+    if (lsvk::g_fail) {
+        std::printf("FAILED: %d checks\n", lsvk::g_fail);
         return 1;
     }
     std::printf("PASS: span cache, non-wiping tex_desc_memo, empty ub_overlay, and UBO skip parity verified\n");

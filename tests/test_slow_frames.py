@@ -105,7 +105,7 @@ def need(ok, what):
 
 def sources():
     slow = (ROOT / "host/slow_frames.c").read_text(encoding="utf-8")
-    for path in ("host/posix/prof.c", "host/mkw_glue.c"):
+    for path in ("host/posix/prof.c", "host/hos_glue.c"):
         src = (ROOT / path).read_text(encoding="utf-8")
         sampler = block(src, "static DWORD WINAPI sample_all_thread(void *p)")
         need("const int ring = path == hos_slow_frames_path();" in sampler, path + ": the sampler has no ring mode")

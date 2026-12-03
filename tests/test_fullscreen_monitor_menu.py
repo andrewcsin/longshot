@@ -23,13 +23,13 @@ PREFIX = r'''
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-using namespace mkwvk;
+using namespace lsvk;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL %d: %s\n",__LINE__,#x); exit(1); } } while (0)
 namespace i18n { static const char* tr(const char* text) { return text; } }
-struct MkwVkMonitor { char id[512],name[256]; int width,height,flags; };
+struct LsVkMonitor { char id[512],name[256]; int width,height,flags; };
 struct Host {
     int (*monitor_count)();
-    int (*monitor_info)(int,MkwVkMonitor*);
+    int (*monitor_info)(int,LsVkMonitor*);
     void (*monitor_select)(const char*);
 };
 static Host *host;
@@ -55,16 +55,16 @@ void applied(const char* chosen) {
         refresh_monitors();
     }
 }
-static std::vector<MkwVkMonitor> connected;
+static std::vector<LsVkMonitor> connected;
 static std::string requested;
 static int count() { return (int)connected.size(); }
-static int info(int index,MkwVkMonitor* out) {
+static int info(int index,LsVkMonitor* out) {
     if (index<0 || index>=(int)connected.size()) return 0;
     *out=connected[index]; return 1;
 }
 static void select_monitor(const char* id) { requested=id; }
-static MkwVkMonitor monitor(const char* id,const char* name,int flags=0) {
-    MkwVkMonitor m{};
+static LsVkMonitor monitor(const char* id,const char* name,int flags=0) {
+    LsVkMonitor m{};
     snprintf(m.id,sizeof m.id,"%s",id); snprintf(m.name,sizeof m.name,"%s",name);
     m.width=2560; m.height=1440; m.flags=flags; return m;
 }

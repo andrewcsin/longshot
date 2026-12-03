@@ -45,7 +45,7 @@ int main(int argc, char **argv) {
 '''
 
 VK = "int vk_alpha(int x) { return x + 1; }\nint vk_beta(int x) { return vk_alpha(x) * 2; }\n"
-VK_CPP = "namespace mkwvk { int gamma(int x) { return x - 1; } }\n"
+VK_CPP = "namespace lsvk { int gamma(int x) { return x - 1; } }\n"
 GAME = "int game_secret_fn(int x) { return x ^ 0x5a; }\n"
 
 
@@ -104,7 +104,7 @@ def written():
                             check=True).stdout.splitlines()
         want = sorted((int(l.split()[0], 16), l.split()[2]) for l in nm if l.split()[1] in "tTwW")
         need(sorted((int(a, 16), n) for a, n in rows) == want, "the symbols are not nm's functions: %r vs %r" % (rows, want))
-        need(any(n.startswith("_ZN5mkwvk5gammaEi") for _, n in rows), "the C++ function is missing")
+        need(any(n.startswith("_ZN4lsvk5gammaEi") for _, n in rows), "the C++ function is missing")
         # read back: the frame at an offset inside vk_beta is named, demangled, from the folder alone
         beta = next(int(a, 16) for a, n in rows if n.startswith("_Z7vk_beta"))
         names = symbols.Names(str(tmp / "p1"))
@@ -114,7 +114,7 @@ def written():
         need(folder.default_maps(str(tmp / "p1")) == str(tmp / "p1"), "report does not use the folder's own symbols")
         if shutil.which("c++filt"):
             gamma = next(int(a, 16) for a, n in rows if "gamma" in n)
-            need("mkwvk::gamma" in names.frame("longshot_vk.so+%x" % gamma), "a C++ name is not demangled")
+            need("lsvk::gamma" in names.frame("longshot_vk.so+%x" % gamma), "a C++ name is not demangled")
 
 
 def sources():

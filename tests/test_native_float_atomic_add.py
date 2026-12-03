@@ -277,7 +277,7 @@ SWITCH_FIXTURE = r"""
 #include <cstdlib>
 #include <cstring>
 #include "device_policy.h"   // (policy_rule::native_fadd_listed: the one list of drivers and families, which native_fadd_wanted asks)
-using namespace mkwvk;
+using namespace lsvk;
 static_assert(@@DRIVERS@@, "DRIVERS' numbers are not the Vulkan headers'");
 @@WANTED@@
 int main(int argc, char** argv) {

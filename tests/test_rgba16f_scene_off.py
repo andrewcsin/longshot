@@ -30,7 +30,7 @@ def main():
 #include <cstdint>
 #include <mutex>
 #include "gpu/vk/upscaler_rows.h"
-namespace ur = mkwvk::upscaler_rows;
+namespace ur = lsvk::upscaler_rows;
 using VkFormat=int; using VkPipeline=int; using VkPipelineLayout=int;
 using VkDescriptorType=int; using VkCommandBuffer=int; using VkImageView=int;
 inline constexpr int VK_NULL_HANDLE=0, VK_FORMAT_UNDEFINED=0;

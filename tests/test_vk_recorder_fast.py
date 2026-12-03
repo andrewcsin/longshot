@@ -38,7 +38,7 @@ CPP_SRC = r"""
 
 #include "vk_work.h"
 
-namespace mkwvk {
+namespace lsvk {
 thread_local uint64_t work_epoch = 0;
 thread_local bool other_work_since_barrier = true;
 bool gprof_glue_on() { return false; }
@@ -55,8 +55,8 @@ void logf(const char* fmt, ...) {
     va_end(a);
     std::printf("LOG: %s\n", b);
 }
-} // namespace mkwvk
-namespace rec = mkwvk::rec;
+} // namespace lsvk
+namespace rec = lsvk::rec;
 
 struct Call {
     std::string op, bytes;
@@ -288,21 +288,21 @@ int main(int argc, char** argv) {
 
     // 2. Inline g_call_count_on check
     {
-        mkwvk::g_call_count_on = false;
-        mkwvk::call_counts[mkwvk::CK_BindPipeline] = 0;
+        lsvk::g_call_count_on = false;
+        lsvk::call_counts[lsvk::CK_BindPipeline] = 0;
         rec::set_mode(rec::OFF);
         vkCmdBindPipeline(H<VkCommandBuffer>(0x100), VK_PIPELINE_BIND_POINT_GRAPHICS, H<VkPipeline>(0x800));
-        if (mkwvk::call_counts[mkwvk::CK_BindPipeline].load() != 0) {
+        if (lsvk::call_counts[lsvk::CK_BindPipeline].load() != 0) {
             std::fprintf(stderr, "FAIL: g_call_count_on=false incremented counter\n");
             return 1;
         }
-        mkwvk::g_call_count_on = true;
+        lsvk::g_call_count_on = true;
         vkCmdBindPipeline(H<VkCommandBuffer>(0x100), VK_PIPELINE_BIND_POINT_GRAPHICS, H<VkPipeline>(0x800));
-        if (mkwvk::call_counts[mkwvk::CK_BindPipeline].load() != 1) {
+        if (lsvk::call_counts[lsvk::CK_BindPipeline].load() != 1) {
             std::fprintf(stderr, "FAIL: g_call_count_on=true did not increment counter\n");
             return 1;
         }
-        mkwvk::g_call_count_on = false;
+        lsvk::g_call_count_on = false;
         g_log.clear();
     }
 

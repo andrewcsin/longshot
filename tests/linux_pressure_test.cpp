@@ -75,7 +75,7 @@ namespace fallback_lanes {
 inline bool spirv_lane_free(const uint32_t*, size_t) { return false; }
 }
 
-namespace mkwvk {
+namespace lsvk {
 
 struct Dev {
     uintptr_t device = 1;
@@ -170,7 +170,7 @@ VkShaderModule make_module(const std::vector<uint32_t>& spirv, uint64_t program 
 
 #include "cache_functions.inc"
 
-} // namespace mkwvk
+} // namespace lsvk
 
 namespace {
 
@@ -291,7 +291,7 @@ void test_meminfo_and_shortfall(const std::string& dir) {
 }
 
 void test_module_drop_and_reload(const std::string& dir) {
-    using namespace mkwvk;
+    using namespace lsvk;
     const std::string path = dir + "/longshot_programs.bin";
     disk_out = std::fopen(path.c_str(), "wb");
     CHECK(disk_out != nullptr);

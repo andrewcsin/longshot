@@ -15,7 +15,7 @@
 #endif
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
-namespace mkwvk {
+namespace lsvk {
 namespace {
 
 /// One side of a copy: the texture's level, layers (or 3D slices), and the region of it in texels
@@ -87,8 +87,8 @@ bool resolve(const nvn_tex* t, const nvn_view* v, bool has_v, const NVNcopyRegio
     s.aspect = s.tex->aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) ? VK_IMAGE_ASPECT_DEPTH_BIT
                                                                                           : s.tex->aspect;
     if (view_level(view) < s.tex->skip && scaled_ok && !s.tex->bc && s.tex->type == VK_IMAGE_TYPE_2D) {
-        // (texture copies into a level the image left out, MKW's terrain textures streamed into level 0: into its
-        // first level, scaled down)
+        // (texture copies into a level the image left out, the upstream game's terrain textures streamed into level 0:
+        // into its first level, scaled down)
         s.down = s.tex->skip - view_level(view);
         r.xoffset >>= s.down, r.yoffset >>= s.down;
         if (r.width > 0) r.width = std::max(1, r.width >> s.down);
@@ -478,4 +478,4 @@ void clear_tex(VkCommandBuffer cmd, NvnState& st, const nvn_p_clear_tex& p) {
     s.tex->only_cleared = fresh && s.tex->aspect == VK_IMAGE_ASPECT_COLOR_BIT;
 }
 
-} // namespace mkwvk
+} // namespace lsvk

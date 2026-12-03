@@ -16,7 +16,7 @@
 #endif
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
-namespace mkwvk {
+namespace lsvk {
 bool dump_armed = false;   // (dump_on, vk_dump.h)
 namespace {
 
@@ -476,4 +476,4 @@ void dump_write() {
     buf_items.clear();
 }
 
-} // namespace mkwvk
+} // namespace lsvk

@@ -337,7 +337,7 @@ unsafe extern "C" {
     /// not a frame this reads, or `piece` stopped.
     pub fn hos_zs_romfs_stream(rel: *const c_char, piece: unsafe extern "C" fn(arg: *mut c_void, p: *const u8, n: usize) -> c_int, arg: *mut c_void) -> c_int;
     /// Level 0 of a texture of the game's BNTX files made RGBA8 by the renderer's CPU decoder (host/rx_backend.c over
-    /// gpu/vk/texture_decode.cpp's `mkwvk_texture_decode`): `format` the BRTI's, `width` x `height` pixels, the Switch
+    /// gpu/vk/texture_decode.cpp's `lsvk_texture_decode`): `format` the BRTI's, `width` x `height` pixels, the Switch
     /// 2's block-linear layout with 2^`block_height_log2` GOBs a block, `size` bytes at `data`; `rgba` takes
     /// `width * height * 4` bytes. 1 done, 0 a format it does not take, -1 bad data, -2 no decoder yet (the renderer may
     /// still load), -3 none (it will not).

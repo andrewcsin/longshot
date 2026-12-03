@@ -4,7 +4,7 @@
 
 #include <string>
 
-namespace mkwvk {
+namespace lsvk {
 // (the Output device row: its value, and the device it stands for, by its endpoint ID and the name it had)
 extern int output_pick;
 extern std::string output_want, output_saved_name;
@@ -25,4 +25,4 @@ void mic_tell_host();
 extern bool mic_testing;
 extern int mic_levels[2], mic_test_state;
 void mic_test_tick(bool focused);
-} // namespace mkwvk
+} // namespace lsvk

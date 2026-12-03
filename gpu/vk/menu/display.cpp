@@ -13,7 +13,7 @@
 #include <algorithm>
 #include <string>
 
-namespace mkwvk {
+namespace lsvk {
 
 int monitor_pick = 0;   // (the Fullscreen monitor row: 0 Auto, then fullscreen_monitors from 1; past them, the saved one unplugged)
 
@@ -31,7 +31,7 @@ void refresh_monitors() {
     if (can_monitors()) {
         const int count = std::min(64, std::max(0, host->monitor_count()));
         for (int i = 0; i < count; i++) {
-            MkwVkMonitor monitor{};
+            LsVkMonitor monitor{};
             if (!host->monitor_info(i, &monitor)) continue;
             monitor.id[sizeof monitor.id - 1] = monitor.name[sizeof monitor.name - 1] = 0;
             const std::string id = monitor_choice::id_key(monitor.id);
@@ -66,4 +66,4 @@ MENU_SETTINGS(display, "fullscreen", "fullscreen_monitor", "vsync", "upscaling")
     }
 }
 
-} // namespace mkwvk
+} // namespace lsvk

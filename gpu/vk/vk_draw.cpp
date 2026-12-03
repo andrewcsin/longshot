@@ -130,7 +130,7 @@ extern std::atomic<uint32_t> g_table_check_unchecked;
 #include "draw_overhead_lean.h"   // (RX_VK_DRAW_OVERHEAD_LEAN: inline draw/descriptor/pass lean guards)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
-namespace mkwvk {
+namespace lsvk {
 static bool route_scene_format(VkFormat f);   // (the FPS counter footer's, below upscale_stub)
 // (EvilOOT, RX_VK_DRAW_STATS: the pointer table's regions, vk_bank.cpp)
 struct PointerEntry { uint64_t addr, size; };
@@ -495,7 +495,7 @@ struct SimTurfBound {
 constexpr size_t kSimTurfPrivateMax = 8, kSimTurfSamplesPerRecording = 256;
 std::mutex sim_turf_mu;
 struct SimTurfWorkload {
-    MkwVkTurfStats counters{};
+    LsVkTurfStats counters{};
     uint64_t frame = 0;
     std::chrono::steady_clock::time_point observed;
 };
@@ -3668,7 +3668,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     uint16_t vloads_mask = 0;
     uint32_t fs_write_mask = 0;
     uint64_t key = 0;
-    mkwvk::pipe_fast::StateT<PipeEntry>* pf_st_ptr = nullptr;
+    lsvk::pipe_fast::StateT<PipeEntry>* pf_st_ptr = nullptr;
     auto remember_base = [&](PipeEntry* e, const uint32_t formats[8], const uint32_t vattr[16], const uint32_t divs[16],
                              uint32_t blend_en, const uint64_t blend[8], uint32_t chmask, uint32_t poly, uint32_t clamp, uint32_t a2c) {
         if (!e) return;
@@ -3704,11 +3704,11 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
         pf_st_ptr = &pipe_fast_tls();
     } else {
         pf_st_ptr = &pipe_fast_tls();
-        mkwvk::pipe_fast::StateT<PipeEntry>& pf_st = *pf_st_ptr;
+        lsvk::pipe_fast::StateT<PipeEntry>& pf_st = *pf_st_ptr;
         auto& mine = pf_st.mine;
-        eds_mask = mkwvk::pipe_fast::make_eds_mask(dev.eds3_blend, dev.eds3_polygon, dev.eds3_clamp, dev.eds3_a2c);
+        eds_mask = lsvk::pipe_fast::make_eds_mask(dev.eds3_blend, dev.eds3_polygon, dev.eds3_clamp, dev.eds3_a2c);
         pf_st.stats.calls++;
-        PipeEntry* fast_l1_pe = mkwvk::pipe_fast::lookup(pf_st, p, s, at, topo_c, eds_mask);
+        PipeEntry* fast_l1_pe = lsvk::pipe_fast::lookup(pf_st, p, s, at, topo_c, eds_mask);
         if (fast_l1_pe) {
             pf_st.stats.l1_hits++;
             if (mode == 1) {
@@ -3718,7 +3718,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
         } else {
             pf_st.stats.l1_misses++;
         }
-        key = mkwvk::pipe_fast::compute_pipeline_key(pf_st, p, s, at, topo_c, eds_mask, &vloads_mask, &fs_write_mask);
+        key = lsvk::pipe_fast::compute_pipeline_key(pf_st, p, s, at, topo_c, eds_mask, &vloads_mask, &fs_write_mask);
         if (mode == 2) {
             uint32_t formats[8]{};
             uint32_t vattr[16]{}, divs[16]{};
@@ -3752,7 +3752,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
             pipe_fast_check_record(pf_st, p, at, eds_mask, key, base_key, fast_pe, base_pe, fast_l1_pe != nullptr);
             key = base_key;
             if (base_pe) {
-                if (!fast_l1_pe) mkwvk::pipe_fast::store(pf_st, base_pe, p, s, at, topo_c, eds_mask, vloads_mask, fs_write_mask);
+                if (!fast_l1_pe) lsvk::pipe_fast::store(pf_st, base_pe, p, s, at, topo_c, eds_mask, vloads_mask, fs_write_mask);
                 if (!base_l1_pe) remember_base(base_pe, formats, vattr, divs, blend_en, blend, chmask, poly, clamp, a2c);
                 if (fast_l1_pe) FINE_N(FC_PIPE_FAST, 1);
                 else FINE_X(FC_PIPE_MAP, 1);
@@ -3760,11 +3760,11 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
             }
         }
     }
-    mkwvk::pipe_fast::StateT<PipeEntry>& pf_st = *pf_st_ptr;
+    lsvk::pipe_fast::StateT<PipeEntry>& pf_st = *pf_st_ptr;
     auto& mine = pf_st.mine;
     auto remember = [&](PipeEntry* e) {
         if (!e) return e;
-        if (mode != 0) mkwvk::pipe_fast::store(pf_st, e, p, s, at, topo_c, eds_mask, vloads_mask, fs_write_mask);
+        if (mode != 0) lsvk::pipe_fast::store(pf_st, e, p, s, at, topo_c, eds_mask, vloads_mask, fs_write_mask);
         if (mode != 1) {
             uint32_t formats[8]{};
             uint32_t vattr[16]{}, divs[16]{};
@@ -8023,7 +8023,7 @@ int format_kind(VkFormat f) {   // 0 float, 1 unsigned integer, 2 signed integer
 
 int64_t st_clears, st_masked_clears;
 
-// doc: docs/dev/reference/architecture.md#rules-from-mkw (rule 5: clears after draws get a pass of their own)
+// doc: docs/dev/reference/architecture.md#replay-rules (rule 5: clears after draws get a pass of their own)
 /// A clear after draws of the open pass: in a pass of its own, after a full barrier (begin_pass makes it). In the pass
 /// the draws before it may still read what it clears (a target they sample: the depth the fog and the lighting read):
 /// vkCmdClearAttachments is ordered with the attachments' own writes only, and the GPU cleared tiles while a draw
@@ -8081,7 +8081,7 @@ bool depth_writes_enabled(const NvnState& s, const Targets& at) {
     return depth_w || stencil_w;
 }
 
-// doc: docs/dev/reference/architecture.md#rules-from-mkw (rule 5: a draw that samples what its pass wrote gets a pass of its own)
+// doc: docs/dev/reference/architecture.md#replay-rules (rule 5: a draw that samples what its pass wrote gets a pass of its own)
 /// A draw that samples a target this pass already wrote, or writes a target an earlier draw of this pass sampled: in
 /// a pass of its own, after a full barrier (begin_pass makes it), as for the clears above: in one pass the GPU orders
 /// the targets' writes with each other only, not with the draws' texture reads of them. (A draw that samples a target
@@ -8256,7 +8256,7 @@ static void sim_turf_begin_recording(RecordingRes& r) {
                 const uint32_t mesh_limit = sim_turf_group_limit(true);
                 const uint32_t demand = words[kSimTurfHeaderWords];
                 if (demand) sim_turf_grow_actor(&sample, demand);
-                const MkwVkTurfStats counters{words[3], sample.actor_budget, words[0], sim_turf_group_limit(false),
+                const LsVkTurfStats counters{words[3], sample.actor_budget, words[0], sim_turf_group_limit(false),
                                              mesh_groups, mesh_limit, demand, std::min(mesh_groups, mesh_limit),
                                              sample.fade_power, sample.mesh_trigger_groups};
                 std::lock_guard lock(sim_turf_workload_mu);
@@ -9103,7 +9103,8 @@ void log_dump_draw(const NvnState& s, const Program& p, const DrawArgs& d) {
             } else n += snprintf(line + n, sizeof line - n, " %u", ix);
         }
     }
-    for (int i : {12, 11}) {   // (the vertex stage's c15 and c14 first: MKW's terrain patches' placement and camera)
+    // (the vertex stage's c15 and c14 first: the upstream game's terrain patches' placement and camera)
+    for (int i : {12, 11}) {
         const nvn_p_bind_buf& u = s.ubo[0][i];
         if (!u.addr) continue;
         float f[16] = {};
@@ -12658,7 +12659,7 @@ static void finish_upscale_picture(VkCommandBuffer cmd, Texture* picture, uint32
     if (picture && mods && !level && world_layer_any() && world_layer_run(cmd, picture)) bound().reset();
     const bool sharp = mods || (picture && in && temporal_sharpen_pair(in->format, picture->format));
     if (picture && sharp && !level && sharpen_on() && sharpen_run(cmd, picture, in)) bound().reset();
-    if (picture && mods && !level && fx_any() && fx_run(cmd, MKWVK_FX_AFTER_UPSCALE, picture, VK_FORMAT_UNDEFINED))
+    if (picture && mods && !level && fx_any() && fx_run(cmd, LSVK_FX_AFTER_UPSCALE, picture, VK_FORMAT_UNDEFINED))
         bound().reset();
     if (!others) return;
     if (picture && reshade::enabled.load(std::memory_order_relaxed) &&
@@ -14724,8 +14725,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     if (use.on) use.program(cp, cp && cp->ready.load(std::memory_order_acquire));
     dclock.t_prog = slow_dispatch_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     // (a program still being translated is waited for, as a draw's is: a dispatch left out is work never done again.
-    // MKW updates its terrain height clipmaps a region at a time as the camera moves, and makes its sky's tables
-    // once; a skipped update left holes and flat patches in the terrain, garbage in the sky)
+    // The upstream game updates its terrain height clipmaps a region at a time as the camera moves, and makes its sky's
+    // tables once; a skipped update left holes and flat patches in the terrain, garbage in the sky)
     if (cp && !cp->ready.load(std::memory_order_acquire)) {
         const auto t0 = std::chrono::steady_clock::now();
         jobs_wait(cp->ready);
@@ -15006,7 +15007,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         logf("%s", line);
     }
     // (dispatches after other work wait for it: the WebGPU renderer's dispatches were ordered the same way by
-    // wgpu's own tracking, and MKW's compute chains read what the one before wrote)
+    // wgpu's own tracking, and the upstream game's compute chains read what the one before wrote)
     if (work_since_barrier) full_barrier(cmd, "barrier (dispatch)");
     work_since_barrier = true;
     uint32_t actor_budget = 0;
@@ -15041,7 +15042,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     // (the scene sizes whose camera and depth are kept follow from it, with no engine too)
     if (picture && sharpen_depth_wanted()) temporal_note_picture(picture, picture_level);
     world_depth_at(cmd, s, p);   // (longshot: the mods' World roots' depth test, before an upscaler takes the dispatch)
-    if (picture && !sharpen_only && fx_any() && fx_run(cmd, MKWVK_FX_BEFORE_UPSCALE, scene_in, scene_format))
+    if (picture && !sharpen_only && fx_any() && fx_run(cmd, LSVK_FX_BEFORE_UPSCALE, scene_in, scene_format))
         bound().reset();   // (the effects bound pipelines of their own; the dispatch's descriptors are pushed again: fx_run)
     if (fsr3_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only), void(st_dispatches++);
     if (temporal_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only), void(st_dispatches++);
@@ -15160,7 +15161,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         }
 }
 
-int turf_stats(MkwVkTurfStats* out) {
+int turf_stats(LsVkTurfStats* out) {
     if (!sim_turf_pools_on()) return 0;
     std::lock_guard lock(sim_turf_workload_mu);
     if (!sim_turf_workload.frame || std::chrono::steady_clock::now() - sim_turf_workload.observed > std::chrono::seconds(2))
@@ -15615,9 +15616,9 @@ bool prepare_compiling() { return prepare_compiling_seen(); }
 /// (vk_internal.h: Mesa's Intel driver, whose compiler takes minutes over the game's largest programs while it works)
 bool prepare_long_compiles() { return dev.driver_id == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA; }
 
-} // namespace mkwvk
+} // namespace lsvk
 
-namespace mkwvk {
+namespace lsvk {
 /// (longshot) n bytes copied into the recording's stream, as a buffer binding (vk_memory.cpp gpu_buffer_bind: a read whose pool is
 /// still being imported in the background); empty when there is no recording or no room
 BufferRef stream_copy(const void* src, uint64_t n) {
@@ -15639,4 +15640,4 @@ UniformUpload uniform_upload(uint64_t size) {
 }
 
 bool note_key_holds(const Program& p, const PipeNote& n) { return note_key_check(p, n); }   // (vk_pipelines.h)
-} // namespace mkwvk
+} // namespace lsvk

@@ -146,7 +146,7 @@ def source_checks():
     if not all(d.get("presetExempt") is True and "host" in d.get("abi", []) for d in (volume, mute)):
         raise SystemExit("system/audio: volume and mute_in_background are not the host's, outside the quality preset")
     replay = read("gpu", "vk", "vk_replay.cpp")
-    if "t.option = " in replay:   # (#2434 f, MKWVK 75: the host reads them from the game's snapshot, not by number)
+    if "t.option = " in replay:   # (#2434 f, LSVK 75: the host reads them from the game's snapshot, not by number)
         raise SystemExit("vk_replay.cpp: the renderer still answers settings by number (t.option)")
     # (#2434 f: the rows are system/audio's, above, and the menu mod's layout has the Audio tab)
     if '{ key: "audio", label: "Audio",' not in read("game", "mods", "menu", "src", "layout.ts"):

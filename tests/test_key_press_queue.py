@@ -1,4 +1,4 @@
-"""On Linux a key pressed in the game's window reaches the Insert menu's key press queue (MkwVkHost.take_key_press).
+"""On Linux a key pressed in the game's window reaches the Insert menu's key press queue (LsVkHost.take_key_press).
 
 The renderer reads single key presses from the host's queue (host/rx_backend.c hos_vk_note_key_press and
 hos_vk_take_key_press): the menu's own keys, and whatever else asks the host for one press of a key. On Windows the
@@ -13,7 +13,7 @@ then feeds the key-down case SDL key events and asks the queue for them: a press
 repeats) is not pressed again; a letter, an arrow, Enter and Esc come as their virtual keys, Shift as VK_SHIFT; a key
 pressed with Alt (Alt+Enter is fullscreen) is not a press, as on Windows (WM_SYSKEYDOWN); a key the control bridge
 pushed (its event marked, HosSdlEvent.bridge) is the bridge's press, which the menu counts with the window unfocused
-(gpu/vk/vk_api.h mkw_vk_key_press_counts), while a real one there it does not. No window, SDL or game.
+(gpu/vk/vk_api.h ls_vk_key_press_counts), while a real one there it does not. No window, SDL or game.
 
     python -I -B tests/test_key_press_queue.py [--cc gcc]
 """
@@ -76,7 +76,7 @@ static void key_down(int scancode, int repeat, int mod) { key_event(scancode, re
 
 int main(void) {
     int (*take)(int) = host_take_key_press;
-    CHECK(take != NULL);                        /* the renderer has the queue on Linux (MkwVkHost.take_key_press) */
+    CHECK(take != NULL);                        /* the renderer has the queue on Linux (LsVkHost.take_key_press) */
     CHECK(!take(VK_INSERT));
     key_down(73, 0, 0);                         /* Insert */
     CHECK(take(VK_INSERT));                     /* one press... */
@@ -98,14 +98,14 @@ int main(void) {
     hos_posix_window[0] = 0;
     key_event(73, 0, 0, 1);
     const int bridged = take(VK_INSERT);
-    CHECK(bridged == MKW_VK_KEY_PRESS_BRIDGE && mkw_vk_key_press_counts(bridged, 0));
+    CHECK(bridged == LS_VK_KEY_PRESS_BRIDGE && ls_vk_key_press_counts(bridged, 0));
     CHECK(!take(VK_INSERT));
     key_down(73, 0, 0);
     const int own = take(VK_INSERT);
-    CHECK(own == MKW_VK_KEY_PRESS_OWN && !mkw_vk_key_press_counts(own, 0) && mkw_vk_key_press_counts(own, 1));
+    CHECK(own == LS_VK_KEY_PRESS_OWN && !ls_vk_key_press_counts(own, 0) && ls_vk_key_press_counts(own, 1));
     key_down(73, 0, 0), key_event(73, 0, 0, 1);   /* (both before a take: the bridge's, so it counts) */
-    CHECK(take(VK_INSERT) == MKW_VK_KEY_PRESS_BRIDGE);
-    CHECK(!mkw_vk_key_press_counts(0, 1));
+    CHECK(take(VK_INSERT) == LS_VK_KEY_PRESS_BRIDGE);
+    CHECK(!ls_vk_key_press_counts(0, 1));
     hos_posix_window[0] = 1;
     printf("PASS: SDL key-downs reach the key press queue, once each\n");
     return 0;
@@ -170,8 +170,8 @@ def main():
     loop = sdl[sdl.index("void hos_display_loop(void) {"):]
     down = between(loop, "case HOS_SDL_EV_KEY_DOWN: {", "case HOS_SDL_EV_MOUSE_DOWN:")
     api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
-    api_part = (re.search(r"enum \{ MKW_VK_KEY_PRESS_OWN\b.*?\};", api, re.S).group(0) + "\n" +
-                re.search(r"static inline int mkw_vk_key_press_counts\(.*?\n\}", api, re.S).group(0))
+    api_part = (re.search(r"enum \{ LS_VK_KEY_PRESS_OWN\b.*?\};", api, re.S).group(0) + "\n" +
+                re.search(r"static inline int ls_vk_key_press_counts\(.*?\n\}", api, re.S).group(0))
     source = FIXTURE.replace("@API@", api_part).replace("@QUEUE@", queue).replace("@KEYS@", keys).replace("@KEY_DOWN@", down)
     with tempfile.TemporaryDirectory(prefix="key-press-queue-") as tmp:
         c, exe = Path(tmp) / "fixture.c", Path(tmp) / "fixture"

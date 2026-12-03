@@ -7,7 +7,7 @@
 #include <vector>
 #include "texdecode/texdecode.h"
 
-using namespace mkwvk::texdecode;
+using namespace lsvk::texdecode;
 enum { KINDS = 14 };   // (scripts/texdecode_astc_gen.cpp's Kind: the random kinds 0-8, then the five built by hand)
 static const char* kind_name[KINDS] = {"random", "void extent", "illegal void extent", "illegal block", "HDR endpoints", "dual plane",
                                        "4 partitions", "2-3 partitions", "legal", "void extent low == high", "void extent reserved bits",

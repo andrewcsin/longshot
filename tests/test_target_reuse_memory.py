@@ -40,8 +40,8 @@ HEADERS = None
 
 RULES = r'''#include <cstdio>
 #include "target_pool.h"
-using mkwvk::target_pool::fits;
-using mkwvk::target_pool::takeable_by_size;
+using lsvk::target_pool::fits;
+using lsvk::target_pool::takeable_by_size;
 static int fails;
 #define CHECK(what, cond) do { if (!(cond)) { std::printf("FAIL: %s\n", what); fails++; } } while (0)
 int main() {
@@ -65,11 +65,11 @@ int main() {
     // takeable_by_size(now, since, min idle presents): put in at `since`, taken by size from `since + min` on
     CHECK("not in the present it came in", !takeable_by_size(100, 100, 1));
     CHECK("from the next present on", takeable_by_size(101, 100, 1) && takeable_by_size(108, 100, 1));
-    CHECK("the default waits a present", mkwvk::target_pool::kSizeTakeIdle >= 1);
+    CHECK("the default waits a present", lsvk::target_pool::kSizeTakeIdle >= 1);
     // why a pooled allocation does not take a need (verdict), and why a miss found none (miss_reason over a Tally)
-    using mkwvk::target_pool::Fit;
-    using mkwvk::target_pool::Miss;
-    using mkwvk::target_pool::verdict;
+    using lsvk::target_pool::Fit;
+    using lsvk::target_pool::Miss;
+    using lsvk::target_pool::verdict;
     CHECK("verdict: fits", verdict(4 * MB, 0, 2, false, 4 * MB, 65536, 1u << 2) == Fit::fits);
     CHECK("verdict: memory of its own", verdict(4 * MB, 0, 2, true, 4 * MB, 65536, 1u << 2) == Fit::own_memory);
     CHECK("verdict: memory type", verdict(4 * MB, 0, 2, false, 4 * MB, 65536, 1u << 3) == Fit::type);
@@ -77,7 +77,7 @@ int main() {
     CHECK("verdict: too small", verdict(4 * MB - 1, 0, 2, false, 4 * MB, 65536, 1u << 2) == Fit::too_small);
     CHECK("verdict: too big", verdict(6 * MB + 1, 0, 2, false, 4 * MB, 65536, 1u << 2) == Fit::too_big);
     {
-        mkwvk::target_pool::Tally t;
+        lsvk::target_pool::Tally t;
         add(t, false, Fit::fits, 4 * MB);
         CHECK("only images that came in this present: too new", miss_reason(t) == Miss::too_new);
         add(t, true, Fit::type, 4 * MB);
@@ -87,14 +87,14 @@ int main() {
         CHECK("and smaller ones: too small", miss_reason(t) == Miss::too_small && t.largest_small == 3 * MB + 512 * 1024);
         add(t, true, Fit::too_big, 9 * MB);
         CHECK("smaller and bigger: between", miss_reason(t) == Miss::between);
-        mkwvk::target_pool::Tally big;
+        lsvk::target_pool::Tally big;
         add(big, true, Fit::too_big, 9 * MB);
         CHECK("only bigger: too big", miss_reason(big) == Miss::too_big);
     }
     // size classes (class_bytes): a pooled-kind target's allocation is its requirement rounded up to a class, so a shape a few
     // percent larger takes it
     {
-        using mkwvk::target_pool::class_bytes;
+        using lsvk::target_pool::class_bytes;
         const unsigned long long block = 16 * MB;
         CHECK("a tiny image: the floor class", class_bytes(4096, block) == 64 * 1024 && class_bytes(64 * 1024, block) == 64 * 1024);
         CHECK("over a block: no class", class_bytes(block + 1, block) == 0 && class_bytes(0, block) == 0);
@@ -107,7 +107,7 @@ int main() {
             // (a multiple of the 64 KiB alignment, so the class is all it takes in its block: at most a quarter over the need
             // rounded to 64 KiB)
             ok = ok && c >= need && c <= block && c % K64 == 0 && c <= r64(need * 5 / 4) &&
-                 mkwvk::target_pool::fits(c, 0, 0, false, need, 1, 1);
+                 lsvk::target_pool::fits(c, 0, 0, false, need, 1, 1);
             // (as many to a block as without classes, where that is fewer than 8)
             if (block / r64(need) < 8) packs = packs && block / c == block / r64(need);
             fixed = fixed && class_bytes(c, block) == c;
@@ -117,17 +117,17 @@ int main() {
         CHECK("a class is its own class (pool_put tells class allocations so)", fixed);
         CHECK("a 1280 x 800 RGBA16F target: still two to a 16 MB block", block / class_bytes(1280ull * 800 * 8, block) == 2);
         CHECK("a shadow map a little larger is in the same class", class_bytes(401ull * 401 * 4, block) == class_bytes(410ull * 410 * 4, block));
-        CHECK("a tiny need takes the floor class", mkwvk::target_pool::fits(64 * 1024, 0, 0, false, 4096, 1, 1));
+        CHECK("a tiny need takes the floor class", lsvk::target_pool::fits(64 * 1024, 0, 0, false, 4096, 1, 1));
         CHECK("the class key tells memory types apart",
-              mkwvk::target_pool::class_key(2, 64 * 1024) != mkwvk::target_pool::class_key(3, 64 * 1024));
-        CHECK("RX_VK_TARGET_REUSE_MEMORY=2 asks for them, more is 2", mkwvk::target_pool::reuse_level("2", false) == 2 &&
-              mkwvk::target_pool::reuse_level("7", false) == 2);
+              lsvk::target_pool::class_key(2, 64 * 1024) != lsvk::target_pool::class_key(3, 64 * 1024));
+        CHECK("RX_VK_TARGET_REUSE_MEMORY=2 asks for them, more is 2", lsvk::target_pool::reuse_level("2", false) == 2 &&
+              lsvk::target_pool::reuse_level("7", false) == 2);
         CHECK("unset: the classes on an integrated GPU, the take alone on a discrete one",
-              mkwvk::target_pool::reuse_level(nullptr, true) == 2 && mkwvk::target_pool::reuse_level(nullptr, false) == 1);
+              lsvk::target_pool::reuse_level(nullptr, true) == 2 && lsvk::target_pool::reuse_level(nullptr, false) == 1);
     }
     // RX_VK_TARGET_REUSE_MEMORY: 0 off, 1 the take by size (unset)
     {
-        using mkwvk::target_pool::reuse_level;
+        using lsvk::target_pool::reuse_level;
         CHECK("unset: the take by size on a discrete GPU", reuse_level(nullptr, false) == 1 && reuse_level("", false) == 1);
         CHECK("0 off, 1 on", reuse_level("0", true) == 0 && reuse_level("-3", false) == 0 && reuse_level("1", true) == 1);
     }
@@ -136,16 +136,16 @@ int main() {
     // measured worse) and on a discrete GPU (where the pool would fill to its cap for a gain not measured there); RX_VK_POOL_IDLE
     // as set either way
     {
-        using mkwvk::target_pool::idle_presents;
+        using lsvk::target_pool::idle_presents;
         CHECK("taking by size on an integrated GPU: 64 presents", idle_presents(nullptr, 1, true) == 64 &&
-              idle_presents(nullptr, 2, true) == 64 && mkwvk::target_pool::kIdlePresentsReuse == 64);
+              idle_presents(nullptr, 2, true) == 64 && lsvk::target_pool::kIdlePresentsReuse == 64);
         CHECK("on a discrete GPU: 8, as before", idle_presents(nullptr, 1, false) == 8 && idle_presents(nullptr, 2, false) == 8);
-        CHECK("the take off: 8, as before", idle_presents(nullptr, 0, true) == 8 && mkwvk::target_pool::kIdlePresents == 8);
+        CHECK("the take off: 8, as before", idle_presents(nullptr, 0, true) == 8 && lsvk::target_pool::kIdlePresents == 8);
         CHECK("RX_VK_POOL_IDLE as set", idle_presents("120", 0, false) == 120 && idle_presents("16", 2, true) == 16);
         CHECK("at least 1", idle_presents("0", 2, true) == 1 && idle_presents("-5", 0, false) == 1);
     }
     {   // (RX_VK_TARGET_POOL_HOLD: target_pool::Demand, how often one shape was asked for)
-        using mkwvk::target_pool::Demand;
+        using lsvk::target_pool::Demand;
         static_assert(Demand::kWindow == 128 && Demand::kPresents == 3);
         Demand at_start;
         for (unsigned long long p = 0; p < 3; ++p) at_start.asked(p);
@@ -165,7 +165,7 @@ int main() {
         rise.asked(1), rise.asked(2), rise.asked(2), rise.asked(3), rise.asked(3), rise.asked(3);
         CHECK("a later, larger present replaces an earlier peak", rise.stock(3) == 3 && rise.peaks.size() == 1);
         // (RX_VK_TARGET_POOL_HOLD=<presents>: the window)
-        using mkwvk::target_pool::hold_window;
+        using lsvk::target_pool::hold_window;
         CHECK("unset, empty or 1: 128 presents", hold_window(nullptr) == 128 && hold_window("") == 128 && hold_window("1") == 128);
         CHECK("0 or less: off", hold_window("0") == 0 && hold_window("-4") == 0);
         CHECK("a number: that window, at least 3", hold_window("500") == 500 && hold_window("2") == 3);
@@ -197,7 +197,7 @@ TAKE = r'''#include <vulkan/vulkan.h>
 #include "setting_text.h"
 struct VmaAllocation_T { int id; };
 typedef VmaAllocation_T* VmaAllocation;
-namespace mkwvk {
+namespace lsvk {
 // (the game's settings as the start had them: target_pool_idle_presents Auto, 0, as with no game (RX_VK_POOL_IDLE unset))
 struct FixtureSettings { int32_t target_pool_idle_presents = 0; };
 const FixtureSettings& settings_start() { static const FixtureSettings s; return s; }
@@ -499,8 +499,8 @@ int run() {
     return fails ? 1 : 0;
 }
 }  // namespace
-}  // namespace mkwvk
-int main() { return mkwvk::run(); }
+}  // namespace lsvk
+int main() { return lsvk::run(); }
 '''
 
 

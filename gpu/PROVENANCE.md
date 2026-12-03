@@ -40,6 +40,23 @@ address, the transfers in `vk/vk_xfer.cpp`) and Eden's `renderer_vulkan`; the fi
 is Eden's shader recompiler as Eglantine carries it (with its SPIR-V back end and NVN2 task and mesh support;
 GPL-3.0-or-later), with Longshot's changes; `vk/sirit/` is sirit v1.0.5 with Eden's mesh shader ops patch (`LICENSE`).
 
+Longshot renamed mkw-recomp's names to neutral ones on 2026-12-03 (`tests/test_no_upstream_game_name.py` keeps them
+out). An upstream fix applies as a patch once the same replacements are made in it, in this order:
+
+| mkw-recomp | Longshot |
+|---|---|
+| `_ZN5mkwvk` (mangled) | `_ZN4lsvk` |
+| `MKWVK`, `MkwVk`, `mkwvk` | `LSVK`, `LsVk`, `lsvk` |
+| `MKW_UI`, `MkwUi`, `mkw_ui` | `LS_UI`, `LsUi`, `ls_ui` |
+| `MKW_VK`, `mkw_vk` (threads, functions) | `LS_VK`, `ls_vk` |
+| `host/mkw_glue.c` | `host/hos_glue.c` |
+| `hos_game_is_mkw`, `hos_mkw_pacer` | `hos_game_is_upstream`, `hos_upstream_pacer` |
+| `HOS_MKW_INTERVAL` | `HOS_UPSTREAM_INTERVAL` |
+| Vulkan `pApplicationName` `"mkw-recomp"` | `"Longshot"` |
+
+The pipeline cache's old file names (`mkw_vk_pipelines*`) stay in `game/crates/longshot-game/src/layout.rs`, which
+moves them on players' disks.
+
 Hookshot's AMD FSR 4 (`vk/vk_fsr4.cpp`) was first written for Lichii's branch for the game (madebyjordan/Lichii-Hyrule,
 `renderer_vulkan/vk_fsr4_upscaler.cpp`; GPL-3.0-or-later), with its Linux path (a Vulkan FSR 4 library through dlopen) by
 N3oTraX. It draws with the frame chain of hckrman101's NVIDIA DLSS (#841), moved into `vk/vk_temporal.cpp` so both

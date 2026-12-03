@@ -66,7 +66,7 @@ RULE_FIXTURE = r'''
 #include <string>
 #include <vector>
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
-using namespace mkwvk::threaded;
+using namespace lsvk::threaded;
 
 // (the stand-ins usable_cores is built on: the affinity mask, GetLogicalProcessorInformation, usable_cpus)
 typedef uintptr_t DWORD_PTR;
@@ -100,7 +100,7 @@ static BOOL GetLogicalProcessorInformation(SYSTEM_LOGICAL_PROCESSOR_INFORMATION*
     return 1;
 }
 static unsigned usable_cpus() { return fake_cpus; }
-namespace threaded = mkwvk::threaded;
+namespace threaded = lsvk::threaded;
 @@USABLE_CORES@@
 // (a CPU for the stand-ins: one entry a core, its logical processors in its mask, and the caches and the package beside)
 static void cpu(std::initializer_list<uint64_t> cores) {
@@ -312,7 +312,7 @@ READERS_FIXTURE = r'''
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-static mkwvk::threaded::Choice row;   // (the menu's threaded_choice, for the arguments)
+static lsvk::threaded::Choice row;   // (the menu's threaded_choice, for the arguments)
 [[maybe_unused]] static bool menu_render_thread() { return row.render_thread; }
 [[maybe_unused]] static bool menu_recorder_thread() { return row.recorder_thread; }
 namespace rec {
@@ -324,11 +324,11 @@ inline bool (*g_setting_thread)() = nullptr;
 int main(int argc, char** argv) {
     if (argc != 5) return 2;
     const unsigned cores = (unsigned)std::atoi(argv[2]);
-    row = mkwvk::threaded::choose(std::atoi(argv[1]), cores, std::atoi(argv[3]) != 0);
-    if (mkwvk::threaded::auto_picked(row) && std::atoi(argv[4]) == 0)
-        row = mkwvk::threaded::without_mirrors(row, cores);
+    row = lsvk::threaded::choose(std::atoi(argv[1]), cores, std::atoi(argv[3]) != 0);
+    if (lsvk::threaded::auto_picked(row) && std::atoi(argv[4]) == 0)
+        row = lsvk::threaded::without_mirrors(row, cores);
     if (std::atoi(argv[1]) == @@SPLIT@@)   // (a row with its halves apart: the render thread alone, which no answer of the
-        row = mkwvk::threaded::Choice{true, false, mkwvk::threaded::Why::On};   // rule gives now, so each reader's own half shows)
+        row = lsvk::threaded::Choice{true, false, lsvk::threaded::Why::On};   // rule gives now, so each reader's own half shows)
     rec::g_setting_thread = @@HOOK@@;
     bool refused = false;
     const int recorder = rec::mode_from_env(&refused);
@@ -395,7 +395,7 @@ CHOICE_FIXTURE = r'''
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
-namespace mkwvk {
+namespace lsvk {
 struct LsSettings { int threaded_rendering = 0; };
 static LsSettings start_settings;   // (the start's snapshot: the row as the run started)
 static const LsSettings& settings_start() { return start_settings; }
@@ -416,11 +416,11 @@ static void logf(const char* f, ...) {
 }
 int main(int argc, char** argv) {
     if (argc != 4) return 2;
-    mkwvk::start_settings.threaded_rendering = std::atoi(argv[1]);
-    mkwvk::fake_cores = (unsigned)std::atoi(argv[2]);
-    mkwvk::fake_mirrors = std::atoi(argv[3]) != 0;
-    const mkwvk::threaded::Choice& c = mkwvk::threaded_choice();
-    std::printf("render=%d recorder=%d asked=%d\n", c.render_thread ? 1 : 0, c.recorder_thread ? 1 : 0, mkwvk::mirrors_asked);
+    lsvk::start_settings.threaded_rendering = std::atoi(argv[1]);
+    lsvk::fake_cores = (unsigned)std::atoi(argv[2]);
+    lsvk::fake_mirrors = std::atoi(argv[3]) != 0;
+    const lsvk::threaded::Choice& c = lsvk::threaded_choice();
+    std::printf("render=%d recorder=%d asked=%d\n", c.render_thread ? 1 : 0, c.recorder_thread ? 1 : 0, lsvk::mirrors_asked);
     return 0;
 }
 '''

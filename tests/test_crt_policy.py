@@ -81,8 +81,8 @@ int main() {
                   "false, true, fg.color_format);")
     assert scale.count(present_fg) == 2, "both generated-frame schedules pass the colour format to the output stage"
     assert "headless_fx = framegen_scale(" in replay and "headless_fx ? headless_fx : src" in replay, "headless frames and bridge shots carry output effects"
-    assert "fx_output_any(MKWVK_FX_STAGE_SDR, fx_present(pq))" in scale, "the SDR picture's output effects asked by how the game presents"
-    assert "pq ? MKWVK_FX_PRESENT_NATIVE" in scale, "Native PQ never enters an SDR output effect"
+    assert "fx_output_any(LSVK_FX_STAGE_SDR, fx_present(pq))" in scale, "the SDR picture's output effects asked by how the game presents"
+    assert "pq ? LSVK_FX_PRESENT_NATIVE" in scale, "Native PQ never enters an SDR output effect"
     print("PASS: output-stage ordering and headless capture wiring (source checks, not GPU pixels)")
 
 

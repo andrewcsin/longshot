@@ -1,4 +1,4 @@
-"""DLSS 5 at the exit (vk_dlss.cpp dlss_nr_close, called by vk_main.cpp mkwvk_close_asked): what it made is let go before
+"""DLSS 5 at the exit (vk_dlss.cpp dlss_nr_close, called by vk_main.cpp lsvk_close_asked): what it made is let go before
 the process exits, and only once the GPU is done with every frame that used it; it is not made again after; a close where
 it was never made waits for nothing; a renderer that stopped presenting is left as before, 0.5 s after its last
 frame, and a GPU not done with them after 2 s. Left made, the process ended with frames that used it still on the GPU
@@ -49,8 +49,8 @@ def main():
         closing = "bool dlss_nr_closing() { return false; }\n"
 
     # (the window's close, the Insert menu's Quit and Restart now, the control bridge's quit and Windows' stop requests all
-    # come through mkwvk_close_asked: DLSS 5 let go there, before Streamline's shutdown, which returns early)
-    closer = block((ROOT / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8"), "void mkwvk_close_asked(void) {")
+    # come through lsvk_close_asked: DLSS 5 let go there, before Streamline's shutdown, which returns early)
+    closer = block((ROOT / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8"), "void lsvk_close_asked(void) {")
     call = re.search(r"^\s*dlss_nr_close\(\);", closer, re.M)   # (a call of its own line, not a comment's)
     streamline = closer.find("if (dlssg_shutdown()) return;")
     called = call is not None and 0 <= call.start() < streamline
@@ -266,7 +266,7 @@ int main() {
                         "-Wno-unused-function", str(src), "-o", str(exe)], check=True)
         code = subprocess.run([str(exe)]).returncode
     if not called:
-        print("FAIL: mkwvk_close_asked does not let DLSS 5 go (dlss_nr_close) before Streamline's shutdown returns")
+        print("FAIL: lsvk_close_asked does not let DLSS 5 go (dlss_nr_close) before Streamline's shutdown returns")
     sys.exit(code or (0 if called else 1))
 
 

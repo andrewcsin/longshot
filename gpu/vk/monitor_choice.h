@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-namespace mkwvk::monitor_choice {
+namespace lsvk::monitor_choice {
 struct Choice {
     std::string id, name;
     int width = 0, height = 0, flags = 0;
@@ -29,4 +29,4 @@ inline std::string current_id(const std::vector<Choice>& choices) {
     for (const Choice& c : choices) if (c.flags & 1) return c.id;
     return {};
 }
-} // namespace mkwvk::monitor_choice
+} // namespace lsvk::monitor_choice

@@ -343,7 +343,7 @@ def check_probe_metadata(repo, cxx, directory):
 #include <memory>
 #include <new>
 #include "gpu/vk/vk_new.h"
-using namespace mkwvk;
+using namespace lsvk;
 static bool refuse;
 struct Texture {
     static void* operator new(size_t n, const std::nothrow_t&) noexcept {

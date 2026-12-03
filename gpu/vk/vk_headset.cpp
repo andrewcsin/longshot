@@ -31,7 +31,7 @@
 #define XR_USE_GRAPHICS_API_VULKAN
 #include "../../third_party/openxr/include/openxr/openxr_platform.h"
 
-namespace mkwvk {
+namespace lsvk {
 
 VkFormat unorm_of(VkFormat f);   // (vk_main.cpp)
 
@@ -573,4 +573,4 @@ void close() {
 }
 
 }  // namespace headset
-}  // namespace mkwvk
+}  // namespace lsvk

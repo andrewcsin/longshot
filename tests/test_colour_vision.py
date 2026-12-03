@@ -19,7 +19,7 @@ PROGRAM = r"""
 #include "gpu/vk/colour_vision.h"
 #include <cassert>
 
-using mkwvk::colour_vision::correct_srgb;
+using lsvk::colour_vision::correct_srgb;
 using Pixel = std::array<float, 3>;
 
 float luminance(Pixel rgb) {

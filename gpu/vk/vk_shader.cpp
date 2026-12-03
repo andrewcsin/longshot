@@ -81,7 +81,7 @@ extern thread_local bool g_nvn2_miss_log_this;
 extern thread_local bool g_all_global_this;
 extern thread_local bool g_gm_port_this;
 }
-namespace mkwvk {
+namespace lsvk {
 struct NvnState;
 uint32_t compute_ssbo_table(const NvnState& s, uint32_t* count, uint32_t* layout_end);   // (vk_bank.cpp)
 bool seed_cs_buffer_word(uint32_t offset);   // (vk_bank.cpp)
@@ -143,7 +143,7 @@ void ptr_diag_log(uint64_t key, const char* kind) {
     if (!ptr_diag_on()) return;
     const auto& d = Shader::Optimization::g_pointer_diag;
     if (!d.fallback && !d.mixed && !d.split) return;
-    mkwvk::logf("vk: pointers %s %016llx: %u bound (%u with memory in the address, %u SPLIT), %u run-time search (%u through a table, "
+    lsvk::logf("vk: pointers %s %016llx: %u bound (%u with memory in the address, %u SPLIT), %u run-time search (%u through a table, "
          "%u split)",
          kind, (unsigned long long)key, d.tracked, d.mixed, d.split, d.fallback, d.fallback_table, d.fallback_split);
 }
@@ -154,7 +154,7 @@ void ptr_diag_log(uint64_t key, const char* kind) {
 #include "longshot_env.h"
 #endif
 
-namespace mkwvk {
+namespace lsvk {
 namespace {
 
 constexpr uint32_t kControlMagic = 0x98761234;
@@ -607,9 +607,9 @@ public:
     // NVN's draw macros put the draw's base vertex, base instance and draw index in the vertex stage's driver bank, at
     // 0x640, 0x644 and 0x648 (Eden's macro.cpp HLE: DrawIndexedInstanced and the indirect forms); a program reads
     // them there for gl_BaseVertex / gl_BaseInstance / gl_DrawID. They are Vulkan's BaseVertex, BaseInstance and
-    // DrawIndex, right for indirect draws too. The bank had zeros there: MKW's terrain patches, which pass log2 of
-    // their template grid as the base instance (4: 16 x 16, 3: 8 x 8), took a 1 x 1 grid, every vertex on a corner:
-    // each patch two triangles, one of them often degenerate (the triangular holes in the far terrain).
+    // DrawIndex, right for indirect draws too. The bank had zeros there: the upstream game's terrain patches, which
+    // pass log2 of their template grid as the base instance (4: 16 x 16, 3: 8 x 8), took a 1 x 1 grid, every vertex on
+    // a corner: each patch two triangles, one of them often degenerate (the triangular holes in the far terrain).
     bool HasHLEMacroState() const override {
         return stage == Shader::Stage::VertexA || stage == Shader::Stage::VertexB;
     }
@@ -882,7 +882,7 @@ uint32_t stage_cbuf_word(const NvnState& s, const Stage& st, uint32_t index, uin
         const nvn_p_bind_buf& u = s.ubo[st.nvn_stage][index - 3];
         uint32_t v = 0;
         // (as the stream's place sees it, not the game's memory now: that may be its next frames' already, and a
-        // handle read from it sampled their textures, for one frame: MKW's shadows in bands)
+        // handle read from it sampled their textures, for one frame: the upstream game's shadows in bands)
         // (EvilOOT: and a binding of no recorded size read as far as asked, as the storage buffer descriptors had it before)
         if (u.addr && (!u.size || (uint64_t)offset + 4 <= (uint64_t)u.size)) ub_read(u.addr + offset, &v, 4);
         return v;
@@ -3077,4 +3077,4 @@ int64_t shader_translated() {
     return st_translated.load();
 }
 
-} // namespace mkwvk
+} // namespace lsvk

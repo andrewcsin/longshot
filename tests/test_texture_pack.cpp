@@ -11,7 +11,7 @@
 #include <memory>
 #include <vector>
 
-using namespace mkwvk;
+using namespace lsvk;
 
 static int failures = 0;
 static void expect(bool ok, const char* what) {

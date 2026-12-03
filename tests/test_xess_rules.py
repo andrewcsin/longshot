@@ -21,8 +21,8 @@ PROGRAM = r'''
 #include <cstdio>
 #include <cstring>
 
-namespace xr = mkwvk::xess_rules;
-namespace ur = mkwvk::upscaler_rows;
+namespace xr = lsvk::xess_rules;
+namespace ur = lsvk::upscaler_rows;
 static int failed = 0;
 #define CHECK(what, cond) do { if (!(cond)) { std::printf("FAIL %s (line %d)\n", what, __LINE__); failed++; } } while (0)
 

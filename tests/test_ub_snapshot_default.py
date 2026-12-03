@@ -48,17 +48,17 @@ FIXTURE = r"""
 #include <cstdlib>
 #include <cstring>
 #include "device_policy.h"
-static struct { mkwvk::DevicePolicy policy; } dev;
+static struct { lsvk::DevicePolicy policy; } dev;
 @@DECISION@@
 int main(int argc, char** argv) {
     // (argv: the setting's value, the vendor, 1 snapshotted or 0)
     for (int i = 1; i + 2 < argc; i += 3) {
         LsSettings s{};
         s.ub_snapshot = atoi(argv[i]);
-        mkwvk::DeviceFacts f;
+        lsvk::DeviceFacts f;
         f.vendor_id = (unsigned)strtoul(argv[i + 1], nullptr, 0);
-        dev.policy = mkwvk::device_policy(f);
-        mkwvk::device_policy_settings(dev.policy, f, s);
+        dev.policy = lsvk::device_policy(f);
+        lsvk::device_policy_settings(dev.policy, f, s);
         const bool got = ub_snapshot_wanted();
         if (got != (atoi(argv[i + 2]) != 0)) {
             printf("FAIL: ub_snapshot=%d, vendor 0x%04x: %s\n", (int)s.ub_snapshot,

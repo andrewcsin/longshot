@@ -6,7 +6,7 @@
 
 #include <string>
 
-namespace mkwvk::dlssg_rules {
+namespace lsvk::dlssg_rules {
 
 /// Where Streamline's own log and data go (Preferences::pathToLogsAndData): the game folder's logs\ (an organized folder's,
 /// diagnostics\logs\), never the game folder itself, which the sandboxed game cannot write
@@ -183,4 +183,4 @@ inline ThroughRow through_row(bool offered, const Start& s) {
     return THROUGH_CHOICE;
 }
 
-} // namespace mkwvk::dlssg_rules
+} // namespace lsvk::dlssg_rules

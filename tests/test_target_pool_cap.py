@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 FIXTURE = r'''#include <cstdio>
 #include "target_pool.h"
-using mkwvk::target_pool::default_mb;
+using lsvk::target_pool::default_mb;
 static int fails;
 static void expect(unsigned long long allowed_mb, unsigned long long want) {
     const unsigned long long got = default_mb(allowed_mb << 20);

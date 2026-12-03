@@ -813,7 +813,7 @@ static void xinput_publish(uint64_t raw, const int32_t s[4], int connected) {
    again each second); nothing while SDL has the pads */
 static DWORD WINAPI xinput_main(void *arg) {
     (void)arg;
-    void hos_host_thread_register_self(const char *name);   /* (mkw_glue.c: the thread's name) */
+    void hos_host_thread_register_self(const char *name);   /* (hos_glue.c: the thread's name) */
     hos_host_thread_register_self("gamepads (XInput)");
     for (;;) {
         const int64_t now = hos_now_ns();
@@ -1748,7 +1748,7 @@ HLE(_ZN2nn3hid6detail21EnqueueVibrationValueERKNS0_21VibrationDeviceHandleERKNS0
 }
 HLE(_ZN2nn3hid6detail28FlushEnqueuedVibrationValuesEv) { RET(0); }
 
-/* ---- (mkw-recomp) the touch screen: none touched. GetTouchScreenStates<16>(TouchScreenState<16>*, int count) ->
+/* ---- the touch screen: none touched. GetTouchScreenStates<16>(TouchScreenState<16>*, int count) ->
    states written: one, with no touches (the lifted SDK version read the touch screen's shared memory, which this
    runtime does not have). TouchScreenState<16>: {s64 sampling number, s32 count, s32 reserved, TouchState[16]}. */
 HLE(_ZN2nn3hid21InitializeTouchScreenEv) {}

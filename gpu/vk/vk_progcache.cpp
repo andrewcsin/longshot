@@ -56,7 +56,7 @@
 #include "threaded_rendering.h"   // (longshot: usable_cores counts by threaded::cores_of)
 #include "vk_programs.h"
 
-namespace mkwvk {
+namespace lsvk {
 
 /// (longshot) The cache's own format: raise it with any change to what a record holds or how the file or its index is laid out.
 /// 2: a stage's SPIR-V may be a reference into the shader store (spirv_pack.h), and the file's head names the store
@@ -1881,4 +1881,4 @@ unsigned prepare_cpus() {
     return prepare_workers::count(half_cpus(), usable_cpus(), avail_mb, segment_heap());
 }
 
-} // namespace mkwvk
+} // namespace lsvk

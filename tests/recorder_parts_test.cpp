@@ -32,7 +32,7 @@
 
 #include "vk_work.h"
 
-namespace mkwvk {
+namespace lsvk {
 thread_local uint64_t work_epoch = 0;   // (vk_work.h's counts, as vk_texture.cpp defines them)
 thread_local bool other_work_since_barrier = true;
 bool gprof_glue_on() { return false; }   // (vk_work.h's profiler glue, off as with RX_VK_PASS_TIMING under 3)
@@ -50,8 +50,8 @@ void logf(const char* fmt, ...) {
     std::printf("LOG: %s\n", b);
 }
 #include "queue_mutex.inc"   // (vk_internal.h's queue_lock_hook and QueueMutex, cut from it by the Python side)
-} // namespace mkwvk
-namespace rec = mkwvk::rec;
+} // namespace lsvk
+namespace rec = lsvk::rec;
 
 // ---- the fake driver: every call a no-op, but for those below, which log what reached it, in order, and on which thread
 template <class F>
@@ -158,7 +158,7 @@ static const VkCommandBuffer kA = (VkCommandBuffer)(uintptr_t)0xA0, kB = (VkComm
 static const VkDevice kDev = (VkDevice)(uintptr_t)0x20;
 static const VkQueue kQueue = (VkQueue)(uintptr_t)0x30;
 static rec::DrainingMutex replay_mu;
-static mkwvk::QueueMutex queue_mu;   // (the replay's queue's: the one a part's submit takes, as dev.present_mu)
+static lsvk::QueueMutex queue_mu;   // (the replay's queue's: the one a part's submit takes, as dev.present_mu)
 
 static std::atomic<int> g_owed[3] = {-1, -1, -1};   // (target: each part's take_flush_owed(), as part_submit asks it)
 /// A part's end and submit, as vk_replay.cpp's part_submit makes them: through vk_work.h's macros, under the queue's lock
@@ -206,7 +206,7 @@ int main(int argc, char** argv) {
     rec::g_stats_log = false;
     rec::g_parts = true;
     rec::set_mode(rec::THREAD);
-    mkwvk::queue_lock_hook = rec::queue_lock_event;
+    lsvk::queue_lock_hook = rec::queue_lock_event;
     warm_up();
 
     if (c == "handoff") {

@@ -33,7 +33,7 @@ MUST_FAIL = (
 
 VK_STATE_STUB = r"""#pragma once
 #include <cstdint>
-namespace mkwvk {
+namespace lsvk {
 constexpr int kNvnStages = 8;
 struct nvn_p_bind_buf { uint64_t addr = 0; uint64_t size = 0; };
 struct NvnState {
@@ -103,16 +103,16 @@ struct TextureDescriptor {
 };
 } // namespace Shader
 
-namespace mkwvk {
+namespace lsvk {
 struct Stage {
     int nvn_stage = 0;
 };
-} // namespace mkwvk
+} // namespace lsvk
 """
 
 VK_TEXTURE_STUB = r"""#pragma once
 #include <cstdint>
-namespace mkwvk {
+namespace lsvk {
 struct Texture {
     uint32_t id = 0;
     bool gpu_written = false;
@@ -120,7 +120,7 @@ struct Texture {
     uint32_t levels = 1;
     uint32_t touched_epoch = 0;
 };
-} // namespace mkwvk
+} // namespace lsvk
 """
 
 HARNESS = r"""
@@ -136,7 +136,7 @@ HARNESS = r"""
 #include "vk_shader.h"
 #include "vk_texture.h"
 
-namespace mkwvk {
+namespace lsvk {
 
 struct PointerEntry { uint64_t addr, size; };
 static PointerEntry g_ptrs[16]{};
@@ -163,11 +163,11 @@ uint32_t stage_handle(const NvnState&, const Stage&, uint32_t, uint32_t) { retur
 
 #include "real_handle_of.inc"
 
-} // namespace mkwvk
+} // namespace lsvk
 
 #include "tex_desc_memo.h"
 
-namespace mkwvk {
+namespace lsvk {
 
 static int g_fail = 0;
 #define CHECK(cond) do { if (!(cond)) { std::printf("FAIL(%d): %s\n", __LINE__, #cond); g_fail++; } } while (0)
@@ -262,10 +262,10 @@ static uint32_t xorshift(uint32_t& rng) {
     return rng;
 }
 
-} // namespace mkwvk
+} // namespace lsvk
 
 int main() {
-    using namespace mkwvk;
+    using namespace lsvk;
     auto memo = std::make_unique<tex_desc_memo::State>();
     std::memset(memo.get(), 0, sizeof(*memo));
 

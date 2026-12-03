@@ -34,7 +34,7 @@ def main():
     backend = (ROOT/'host/rx_backend.c').read_text(encoding='utf-8')
     # (vk_menu.cpp and its modules, their rows as table lines, #1633: the Audio tab's are gpu/vk/menu/audio.cpp's)
     menu = menu_sources(ROOT)
-    assert int(re.search(r'#define MKWVK_API_VERSION (\d+)', api).group(1)) >= 25   # (25: the microphone test; later versions append)
+    assert int(re.search(r'#define LSVK_API_VERSION (\d+)', api).group(1)) >= 25   # (25: the microphone test; later versions append)
     assert api.index('int (*take_text)') < api.index('int (*audio_output_state)') < api.index('int (*mic_test)')
     table = host_table(backend)
     assert (table.get('take_text'), table.get('audio_output_state'), table.get('mic_test')) == \

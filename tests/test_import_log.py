@@ -42,7 +42,7 @@ FIXTURE = r"""
 #include <vector>
 #include "import_hold.h"
 
-namespace mkwvk {
+namespace lsvk {
 static int fails;
 static void check(bool ok, const char* what) {
     if (!ok) { std::fprintf(stderr, "FAIL: %s\n", what); fails++; }
@@ -112,10 +112,10 @@ static bool attempt(uint64_t at, uint64_t size) {
     return cut() != nullptr;
 }
 /* CLOSE */
-} // namespace mkwvk
+} // namespace lsvk
 
 int main() {
-    using namespace mkwvk;
+    using namespace lsvk;
     const uint64_t base = 0x80000000ull, mb = 1ull << 20;
     // The driver refuses one range (#859's VkResult): logged as not imported, counted as refused, not as an import.
     driver_answer = VK_ERROR_INVALID_EXTERNAL_HANDLE;

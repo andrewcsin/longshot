@@ -97,7 +97,7 @@ static int failures;   // (the first 24 told)
 #define CHECK(ok, ...) do { if (!(ok) && failures++ < 24) { std::fprintf(stderr, "failed: %s: ", #ok); \
     std::fprintf(stderr, __VA_ARGS__); std::fprintf(stderr, "\n"); } } while (0)
 
-namespace mkwvk {
+namespace lsvk {
 static void logf(const char*, ...) {}
 struct { VkDevice device; struct { struct { uint64_t nonCoherentAtomSize; } limits; } props; } dev{};
 std::map<VkBuffer, VkDeviceAddress> addresses;   // (a buffer's device address; 0 for one without)
@@ -204,8 +204,8 @@ std::vector<MsyncCopy> msync_copies;
 @MSYNC_BLOCKS@
 @BLOCK_GET@
 @PASS_FLUSH@
-}  // namespace mkwvk
-using namespace mkwvk;
+}  // namespace lsvk
+using namespace lsvk;
 
 // (the fake memory: a capture buffer and a mirror, each at a device address; a buffer's bytes by its address)
 constexpr uint64_t kSrcBytes = 1u << 20, kDstBytes = 1u << 20;

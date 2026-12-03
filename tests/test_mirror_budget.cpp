@@ -7,7 +7,7 @@
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
 
 int main() {
-    using namespace mkwvk::mirror_rule;
+    using namespace lsvk::mirror_rule;
     const uint64_t MB = 1ull << 20, GB = 1ull << 30;
     // a quarter, at most 2 GB under 15 GB and 3 GB from there; on a card of 6.5 GB or less a third, at most 1700 MB; on a small
     // card an eighth, at most 256 MB; 3 GB when the card is not known. No preset or row over it

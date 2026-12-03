@@ -45,8 +45,8 @@ DRS_HARNESS = r'''
 #include <vector>
 #include "gpu/vk/drs.h"
 
-namespace ur = mkwvk::upscaler_rows;
-namespace drs = mkwvk::drs;
+namespace ur = lsvk::upscaler_rows;
+namespace drs = lsvk::drs;
 
 static int checks = 0, failures = 0;
 #define CHECK(cond) do { \

@@ -21,7 +21,7 @@ use taffy::style::Overflow;
 use crate::anim::{self, Motion, Transitions};
 use crate::caps;
 
-/// The states a style block can be for (`MKW_UI_STATE_*` as bits), in the order their blocks apply.
+/// The states a style block can be for (`LS_UI_STATE_*` as bits), in the order their blocks apply.
 pub mod state {
     /// The pointer is over it.
     pub const HOVER: u8 = 1;

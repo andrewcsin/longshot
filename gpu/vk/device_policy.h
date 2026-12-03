@@ -47,7 +47,7 @@
 #include "threaded_rendering.h"
 #include "vram_compact.h"
 
-namespace mkwvk {
+namespace lsvk {
 
 struct DeviceFacts {
     // who
@@ -1111,4 +1111,4 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
     }
 }
 
-}  // namespace mkwvk
+}  // namespace lsvk

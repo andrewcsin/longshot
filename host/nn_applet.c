@@ -134,7 +134,7 @@ static const char *choose_language(void) {
 }
 /* (longshot) the game's language for the game side (game/crates/longshot-game, content.read's own language) */
 const char *hos_game_language(void) { return desired_language(); }
-/* (longshot) that, for the renderer (MkwVkHost.game_language), once the game chose it, NULL before: an earlier choice,
+/* (longshot) that, for the renderer (LsVkHost.game_language), once the game chose it, NULL before: an earlier choice,
    before the mods' game languages are known, would keep a mod's language from the game for the run */
 const char *hos_game_language_chosen(void) {
     AcquireSRWLockShared(&language_lock);
@@ -153,7 +153,7 @@ HLE(_ZN2nn2oe18GetDesiredLanguageEv) {
     RET(v);
 }
 /* The Handheld profile (system/graphics:handheld_profile; HOS_HANDHELD=1 sets it for a run): handheld (the 1080p screen: 1080p output and the game's handheld resolutions) instead of docked
-   (MKW docked composes 3840 x 2160) */
+   (the upstream game docked composes 3840 x 2160) */
 /* (longshot) The Output resolution's line as the run has it (output_res=, the run's LONGSHOT_SET over the file's): whether
    there is one. A line, not the snapshot's size: "0x0", the game's own chosen, is no new install's none */
 static int ini_text(const char *key, char *out, size_t size) {
@@ -333,7 +333,7 @@ HLE(_ZN2nn4time23StandardUserSystemClock14GetCurrentTimeEPNS0_9PosixTimeE) { G64
 HLE(_ZN2nn4time26StandardNetworkSystemClock14GetCurrentTimeEPNS0_9PosixTimeE) { G64(ARG(0)) = now_posix(); RET(0); }
 /* StandardSteadyClock::now() -> time_point (std::chrono, rep int64, period seconds): one register, x0.
    (longshot) It was a 24-byte SteadyClockTimePoint written through x8; the game reads x0 and leaves x8 unset (it was 0:
-   the write faulted at guest 0). MKW does not import it. */
+   the write faulted at guest 0). The upstream game does not import it. */
 HLE(_ZN2nn4time19StandardSteadyClock3nowEv) { RET((uint64_t)(hos_now_ns() / 1000000000LL)); }
 
 /* (longshot) nn::socket::detail::Poll(pollfd* fds, unsigned long n, int timeout_ms): offline, no descriptor is ever
@@ -459,7 +459,7 @@ HLE(_ZN2nn5prepo12AsyncContext18GetCompletionEventEPNS_2os11SystemEventE) {
 HLE(_ZN2nn5prepo12AsyncContext9GetResultEv) { RET(0); }
 HLE(_ZN2nn5prepo12AsyncContextD1Ev) {}
 
-/* ---- (mkw-recomp) MKW's account and oe calls TOTK never made: the one user, offline ------------------------- */
+/* ---- the upstream game's account and oe calls TOTK never made: the one user, offline ------------------------- */
 /* ListAllUsers(int* count, Uid* out, int max) -> Result */
 HLE(_ZN2nn7account12ListAllUsersEPiPNS0_3UidEi) {
     const int n = (int)ARG(2) > 0 ? 1 : 0;

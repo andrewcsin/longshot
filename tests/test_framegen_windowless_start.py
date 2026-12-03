@@ -42,9 +42,9 @@ FIXTURE = r"""
 #include <cstdlib>
 #include "longshot_env.h"
 #include "device_policy.h"
-using namespace mkwvk;
+using namespace lsvk;
 struct { int framegen = 0; } opts;
-LsSettings& start_settings = mkwvk::test_settings();   /* (the start's snapshot, settings_start()'s) */
+LsSettings& start_settings = lsvk::test_settings();   /* (the start's snapshot, settings_start()'s) */
 struct { DevicePolicy policy; } dev;   /* (no switch set: RX_VK_QUEUE_PRIORITY unset) */
 int main(int argc, char** argv) {
     if (argc < 2) return 2;

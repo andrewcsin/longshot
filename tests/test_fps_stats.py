@@ -102,8 +102,8 @@ def main():
     need("host->slept_ns" in pres, "the host's sleeps (pacing, the game's present poll) are not read")
 
     api = (vk / "vk_api.h").read_text(encoding="utf-8")
-    ver = int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1))
-    need(ver >= 15 and "slept_ns" in api, "MkwVkHost has no slept_ns (API version 15)")
+    ver = int(re.search(r"#define LSVK_API_VERSION (\d+)", api).group(1))
+    need(ver >= 15 and "slept_ns" in api, "LsVkHost has no slept_ns (API version 15)")
     backend = (ROOT / "host" / "rx_backend.c").read_text(encoding="utf-8")
     need(not host_sets(host_table(backend), [("slept_ns", "host_slept_ns"), ("fps_timing", "host_fps_timing")]),
          "host/rx_backend.c does not give the back end its sleeps")

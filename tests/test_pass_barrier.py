@@ -88,8 +88,8 @@ NR_RECORD_CALL = re.compile(r"\bnr_(?:create|evaluate)_feature\s*\(")   # (DLSS 
 LIBRARY_CALL = re.compile(NGX_RECORD_CALL.pattern + "|" + FFX_RECORD_CALL.pattern + "|" + XESS_RECORD_CALL.pattern + "|" +
                           NR_RECORD_CALL.pattern)
 LIBRARY_FILES = {"vk_dlss.cpp": NGX_RECORD_CALL, "vk_fsr4.cpp": FFX_RECORD_CALL, "vk_xess.cpp": XESS_RECORD_CALL}
-NOTE_OTHER = re.compile(r"(?<![\w:])(?:::\s*mkwvk\s*::\s*)?note_other_work\s*\(\s*\)\s*;")
-NOTE_WORK = re.compile(r"(?<![\w:])(?:::\s*mkwvk\s*::\s*)?note_work\s*\(\s*\)\s*;")
+NOTE_OTHER = re.compile(r"(?<![\w:])(?:::\s*lsvk\s*::\s*)?note_other_work\s*\(\s*\)\s*;")
+NOTE_WORK = re.compile(r"(?<![\w:])(?:::\s*lsvk\s*::\s*)?note_work\s*\(\s*\)\s*;")
 NEAR = 600   # (characters: the few statements after a library's call, or before a hand-written count)
 
 
@@ -134,8 +134,8 @@ def check_sources():
         count = "note_work" if f in DRAW_PASS else "note_other_work" if f in OTHER_WORK else None
         # (the count, then the diagnostics' call count and GPU profile glue span, which record nothing, then the recorder's
         # packer, vk_recorder.h rx_*: the driver's call, now or deferred in order)
-        shape = re.fullmatch(r"\((?:::mkwvk::(note_work|note_other_work)\(\), )?(?:::mkwvk::call_count\(::mkwvk::CK_\w+\), )?"
-                             r"(?:MKWVK_GLUE\(\"%s\", __VA_ARGS__\), )?::mkwvk::rec::rx_%s\(__VA_ARGS__\)\)" % (f, f), body.strip())
+        shape = re.fullmatch(r"\((?:::lsvk::(note_work|note_other_work)\(\), )?(?:::lsvk::call_count\(::lsvk::CK_\w+\), )?"
+                             r"(?:LSVK_GLUE\(\"%s\", __VA_ARGS__\), )?::lsvk::rec::rx_%s\(__VA_ARGS__\)\)" % (f, f), body.strip())
         if not shape or shape.group(1) != count:
             bad.append("vk_work.h: %s is not counted as %s, then the driver's call: %s" % (f, count or "nothing", body))
     for want in ("extern thread_local uint64_t work_epoch;", "extern thread_local bool other_work_since_barrier;",
@@ -207,7 +207,7 @@ FIXTURE = r'''
 #include <string>
 #include <thread>
 #include <vector>
-namespace mkwvk {
+namespace lsvk {
 bool env_on(const char*) { return false; }   // (RX_VK_BARRIER_DEDUPE_OFF unset: the dedupe on)
 void logf(const char*, ...) {}
 struct GprofSpan { GprofSpan(VkCommandBuffer, const char*) {} };
@@ -217,7 +217,7 @@ std::thread::id main_thread;
 int fails, shape_errors;
 }
 namespace vkx {   // (the driver: the barriers recorded with their kind; the rest does nothing)
-using namespace mkwvk;
+using namespace lsvk;
 constexpr VkPipelineStageFlags2 kGeometry = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT |
     VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT | VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT |
     VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
@@ -252,7 +252,7 @@ void vkCmdDispatch(VkCommandBuffer, uint32_t, uint32_t, uint32_t) {}
 void vkCmdCopyBuffer(VkCommandBuffer, VkBuffer, VkBuffer, uint32_t, const VkBufferCopy*) {}
 void vkCmdFillBuffer(VkCommandBuffer, VkBuffer, VkDeviceSize, VkDeviceSize, uint32_t) {}
 }
-namespace mkwvk::rec {   // (vk_recorder.h's packers, which vk_work.h's macros call after their count: the recorder off)
+namespace lsvk::rec {   // (vk_recorder.h's packers, which vk_work.h's macros call after their count: the recorder off)
 void rx_vkCmdPipelineBarrier2(VkCommandBuffer c, const VkDependencyInfo* d) { vkx::vkCmdPipelineBarrier2(c, d); }
 void rx_vkCmdBeginRendering(VkCommandBuffer c, const VkRenderingInfo* r) { vkx::vkCmdBeginRendering(c, r); }
 void rx_vkCmdEndRendering(VkCommandBuffer c) { vkx::vkCmdEndRendering(c); }
@@ -266,7 +266,7 @@ void rx_vkCmdDispatch(VkCommandBuffer c, uint32_t x, uint32_t y, uint32_t z) { v
 void rx_vkCmdCopyBuffer(VkCommandBuffer c, VkBuffer s, VkBuffer d, uint32_t n, const VkBufferCopy* r) { vkx::vkCmdCopyBuffer(c, s, d, n, r); }
 void rx_vkCmdFillBuffer(VkCommandBuffer c, VkBuffer b, VkDeviceSize o, VkDeviceSize n, uint32_t v) { vkx::vkCmdFillBuffer(c, b, o, n, v); }
 }
-namespace mkwvk {
+namespace lsvk {
 @@WORK@@
 // (the macros' glue span of the GPU profile, vk_gprof.cpp: off, as when RX_VK_PASS_TIMING is under 3)
 bool gprof_glue_on() { return false; }
@@ -274,7 +274,7 @@ GprofGlue::GprofGlue(VkCommandBuffer c, const char* l) : cmd(c), label(l) {}
 GprofGlue::~GprofGlue() {}
 }
 @@MACROS@@
-namespace mkwvk {
+namespace lsvk {
 @@BARRIERS@@
 
 VkCommandBuffer handle(uintptr_t n) { return reinterpret_cast<VkCommandBuffer>(n); }
@@ -303,7 +303,7 @@ void expect(VkCommandBuffer cmd, bool inside, char want, const char* what) {
 }
 
 int main(int argc, char** argv) {
-    using namespace mkwvk;
+    using namespace lsvk;
     main_thread = std::this_thread::get_id();
     const bool always_full = argc > 1 && !std::strcmp(argv[1], "full");
     const char F = 'F', f = always_full ? 'F' : 'f';
@@ -348,8 +348,8 @@ int main(int argc, char** argv) {
 def fixture_source():
     work = (VK / "vk_work.h").read_text(encoding="utf-8")
     texture = (VK / "vk_texture.cpp").read_text(encoding="utf-8")
-    work_ns = between(work, "namespace mkwvk {\nextern thread_local uint64_t work_epoch;", "} // namespace mkwvk")[len("namespace mkwvk {"):]
-    macros = "\n".join(line for line in work.splitlines() if line.startswith(("#define MKWVK_", "#define vkCmd")))
+    work_ns = between(work, "namespace lsvk {\nextern thread_local uint64_t work_epoch;", "} // namespace lsvk")[len("namespace lsvk {"):]
+    macros = "\n".join(line for line in work.splitlines() if line.startswith(("#define LSVK_", "#define vkCmd")))
     # (the last full barrier's command buffer is declared further up, before upload_astc_gpu, which forgets it)
     barriers = (between(texture, "thread_local VkCommandBuffer last_barrier_cmd = VK_NULL_HANDLE;", "\n") + "\n" +
                 between(texture, "thread_local uint64_t work_epoch = 0;", "void texture_begin_recording("))
@@ -365,8 +365,8 @@ BROKEN = [
      "if (always_full || cmd != last_barrier_cmd ||"),
     ("another command buffer trusted", "other_work_since_barrier || cmd != last_barrier_cmd || work_epoch",
      "other_work_since_barrier || work_epoch"),
-    ("a dispatch counted as a draw pass's work", "#define vkCmdDispatch(...) (::mkwvk::note_other_work(),",
-     "#define vkCmdDispatch(...) (::mkwvk::note_work(),"),
+    ("a dispatch counted as a draw pass's work", "#define vkCmdDispatch(...) (::lsvk::note_other_work(),",
+     "#define vkCmdDispatch(...) (::lsvk::note_work(),"),
     ("the full barrier not clearing the other work", "    other_work_since_barrier = false;\n", "\n"),
     ("the counts shared between threads", "thread_local bool other_work_since_barrier", "bool other_work_since_barrier"),
     ("the vertex stages held back", "b.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |",

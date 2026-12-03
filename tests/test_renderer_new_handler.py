@@ -1,8 +1,8 @@
 """The renderer's C++ allocations at Windows' commit limit (issue 1280). In longshot_vk.dll a refused operator new threw
 std::bad_alloc that nothing caught, and the game ended with exception 0x20474343 ("An unexpected error"): no wait for memory
-and no out-of-memory notice, where the host's own allocations wait since issue 333. Now mkwvk_init installs a new_handler,
+and no out-of-memory notice, where the host's own allocations wait since issue 333. Now lsvk_init installs a new_handler,
 new_refused (gpu/vk/vk_main.cpp), that waits up to 5 s for memory and then stops the game through the host's out-of-memory
-line and notice (MkwVkHost out_of_memory, version 28).
+line and notice (LsVkHost out_of_memory, version 28).
 
 Compiles the real new_refused and its constants, cut out of gpu/vk/vk_main.cpp, with tests/renderer_new_handler_test.cpp's
 clock, log and host, and runs each case in its own process. The refusals are real: 1 PB asked of the C++ library's own
@@ -17,8 +17,8 @@ operator new, which calls the handler each time malloc refuses and tries again w
 - old-host, no-host: a host with no out_of_memory, or none: std::bad_alloc after the wait, as before;
 - small: an allocation that is given never runs the handler.
 
-And by text: mkwvk_init installs the handler once it has the host; every std::nothrow new in the renderer is in a NewNothrow
-scope; the host's out_of_memory callback is hos_alloc_gave_up (host/mkw_glue.c, tested by tests/test_host_alloc_wait.py); and
+And by text: lsvk_init installs the handler once it has the host; every std::nothrow new in the renderer is in a NewNothrow
+scope; the host's out_of_memory callback is hos_alloc_gave_up (host/hos_glue.c, tested by tests/test_host_alloc_wait.py); and
 HOS_TEST_ALLOC_REFUSE's allocation runs at the replay's present.
 
 python -I -B tests/test_renderer_new_handler.py [--cxx g++]
@@ -48,12 +48,12 @@ def read(path):
 
 
 def check_sites(main):
-    init = block(main, "static const MkwVkRenderer* init_body(const MkwVkHost* h) {")   # (mkwvk_init's work, behind its catch)
+    init = block(main, "static const LsVkRenderer* init_body(const LsVkHost* h) {")   # (lsvk_init's work, behind its catch)
     if "std::set_new_handler(new_refused)" not in init:
-        raise SystemExit("FAIL: mkwvk_init installs no new_handler: a C++ allocation refused at the commit limit throws "
+        raise SystemExit("FAIL: lsvk_init installs no new_handler: a C++ allocation refused at the commit limit throws "
                          "std::bad_alloc that nothing catches, and the game ends with exception 0x20474343 (issue 1280)")
     if init.index("host = &host_storage;") > init.index("std::set_new_handler(new_refused)"):
-        raise SystemExit("FAIL: mkwvk_init installs the new_handler before it has the host to stop the game through")
+        raise SystemExit("FAIL: lsvk_init installs the new_handler before it has the host to stop the game through")
     for path in sorted(VK.glob("*.cpp")) + sorted(VK.glob("*.h")):
         if path.name == "vk_new.h":
             continue

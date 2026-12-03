@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-namespace mkwvk::pipeline_share {
+namespace lsvk::pipeline_share {
 
 constexpr const char* kIssueUrl = "https://git.magicbean.dev/MagicBeanDev/Longshot/issues/14";
 constexpr const char* kListName = "longshot_pipeline_states.bin";
@@ -169,4 +169,4 @@ inline std::string xdg_download_dir(const std::string& text, const std::string& 
     return "";
 }
 
-}  // namespace mkwvk::pipeline_share
+}  // namespace lsvk::pipeline_share

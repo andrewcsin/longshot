@@ -35,7 +35,7 @@ def fixture():
 #include <cstdio>
 #include <cstdlib>
 
-namespace fs = mkwvk::fps_stats;
+namespace fs = lsvk::fps_stats;
 static int64_t given = -1;
 void perf_frame(const fs::Frame&, double, int64_t pipe_waits) { given = pipe_waits; }
 

@@ -42,7 +42,7 @@ acquire_loss_start = present.index('    if (res == VK_ERROR_SURFACE_LOST_KHR)')
 acquire_loss = present[acquire_loss_start:present.index('\n#ifndef _WIN32', acquire_loss_start)]
 present_loss_start = present_out.index('    if (res == VK_ERROR_SURFACE_LOST_KHR)')
 present_loss = present_out[present_loss_start:present_out.index('\n    present_finish(res, false);', present_loss_start)]   # (the frame log and the failure line follow, in present_finish)
-# (longshot) the close's own wiring, verbatim from mkwvk_close_asked: the flag, the presenter
+# (longshot) the close's own wiring, verbatim from lsvk_close_asked: the flag, the presenter
 # drain, the retire under the close's locks. Without this extraction the test checks the
 # mechanics only: deleting the close's statements from the source would stay invisible.
 close_start = main.index('    dev.closing.store(true, std::memory_order_release);')
@@ -364,7 +364,7 @@ int main() {
     reflex_swapchain_destroyed();
     if(cached.swapchain || cached.latency || cached.frame_marked || cached.mode!=-1)return 26;
     // (longshot) The close itself, run as the source wires it (close_now is close_seq, verbatim
-    // from mkwvk_close_asked): it sets the flag, drains the presenter, retires under the close's
+    // from lsvk_close_asked): it sets the flag, drains the presenter, retires under the close's
     // locks (the Deck's Game Mode compositor makes its final display commit as the window goes
     // away; pinned swapchain images and an un-idle device starve that commit, and the player
     // sees the last frames as garbage over the UI). After the retire, present_image must NOT

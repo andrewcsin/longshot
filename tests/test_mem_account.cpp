@@ -9,7 +9,7 @@
 
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
 
-using namespace mkwvk::mem_account;
+using namespace lsvk::mem_account;
 
 namespace {
 const uint64_t KB = 1ull << 10, MB = 1ull << 20;

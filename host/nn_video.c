@@ -1,5 +1,5 @@
 /* nn::codec's hardware video decoders (VP8/VP9 here) and their image pools, on FFmpeg's libavcodec (the static
-   libraries of tools.lock's ffmpeg). MKW's movie library (subsdk0, movie::) plays
+   libraries of tools.lock's ffmpeg). The upstream game's movie library (subsdk0, movie::) plays
    its WebM movies through them: the cup openings, the courses' billboards, the emblems.
 
    How the library uses them (subsdk0, movie::detail::VideoDecoderBuffer): each picture buffer is an image pool of

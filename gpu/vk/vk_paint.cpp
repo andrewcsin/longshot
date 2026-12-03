@@ -43,7 +43,7 @@
 extern const unsigned longshot_font_body_size, longshot_font_strong_size, longshot_font_heading_size;
 extern const unsigned char longshot_font_body[], longshot_font_strong[], longshot_font_heading[];
 
-namespace mkwvk::paint {
+namespace lsvk::paint {
 
 struct Texture {
     int w = 0, h = 0;
@@ -568,9 +568,9 @@ void shade_linear_uv(List& l, int v0, Vec2 a, Vec2 b, Vec2 uv0, Vec2 uv1) {
 }
 Vec2 white_uv() { return Vec2(1.0f / kAtlas, 1.0f / kAtlas); }
 
-} // namespace mkwvk::paint
+} // namespace lsvk::paint
 
-namespace mkwvk::ui {
+namespace lsvk::ui {
 namespace {
 using namespace paint;
 
@@ -1513,4 +1513,4 @@ void record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, int mod
     record_to(cmd, has ? dev.swap_images[index] : VK_NULL_HANDLE, has ? dev.swap_views[index] : VK_NULL_HANDLE, w, h, mode);
 }
 
-} // namespace mkwvk::ui
+} // namespace lsvk::ui

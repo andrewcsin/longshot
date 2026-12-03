@@ -61,7 +61,7 @@ def main():
 #include <cstring>
 #define CHECK(x) do {{ if (!(x)) {{ std::fprintf(stderr, "FAIL:%d %s\\n", __LINE__, #x); std::exit(1); }} }} while (0)
 #include "draw_key.h"
-using namespace mkwvk;
+using namespace lsvk;
 // (a buffer is a made-up number, never handed to a driver)
 static VkBuffer buf(uint64_t v) {{ return (VkBuffer)v; }}
 int main() {{

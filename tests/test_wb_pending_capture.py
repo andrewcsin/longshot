@@ -52,7 +52,7 @@ FIXTURE = r'''
 #include <unordered_map>
 #include <vector>
 #include "wb_cpu_words_fast.h"
-namespace wb_cpu_words_fast = mkwvk::wb_cpu_words_fast;
+namespace wb_cpu_words_fast = lsvk::wb_cpu_words_fast;
 #define CHECK(ok) do { if (!(ok)) { std::fprintf(stderr, "failed line %d: %s\n", __LINE__, #ok); std::exit(1); } } while (0)
 constexpr uint64_t kPageShift = 12;
 constexpr uint64_t kLo = 0x10000000, kWords = 1024;   // (a pool of one page, in words)

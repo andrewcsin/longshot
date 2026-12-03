@@ -1,6 +1,6 @@
-"""The renderer has the game's settings before anything in mkwvk_init reads them, game-free: load_global's
+"""The renderer has the game's settings before anything in lsvk_init reads them, game-free: load_global's
 dlssg_load (DLSS FG through Streamline) and create_device read settings_start() once. With the settings handed over after
-mkwvk_init, as host/rx_backend.c once did, they read every setting as 0 and Streamline never started.
+lsvk_init, as host/rx_backend.c once did, they read every setting as 0 and Streamline never started.
 
   - vk_main.cpp's init_body, up to its load_global, is cut out and run with the real vk_api.h on a host that has settings:
     load_global finds them applied; and on a host that has none yet, it still runs;
@@ -29,9 +29,9 @@ STAND_INS = r'''
 static const LsSettings* taken_now = nullptr;
 static const LsSettings* taken_start = nullptr;
 static int seen = -1;   // (what load_global found: 1 the settings, 0 none)
-namespace mkwvk {
-const MkwVkHost* host;
-static MkwVkHost host_storage;
+namespace lsvk {
+const LsVkHost* host;
+static LsVkHost host_storage;
 namespace i18n { const char* (*played_language)(void); }
 namespace cxx_escape {
 struct Hooks { void (*log)(const char*); void (*out_of_memory)(const char*); void (*fatal)(const char*); };
@@ -61,17 +61,17 @@ static const LsSettings* give_now() { return &now_is; }
 static const LsSettings* give_start() { return &start_is; }
 static const LsSettings* give_none() { return nullptr; }
 int main() {
-    MkwVkHost h{};
-    h.version = MKWVK_API_VERSION;
+    LsVkHost h{};
+    h.version = LSVK_API_VERSION;
     h.out_of_memory = nullptr;
-#if MKWVK_API_VERSION >= 89
+#if LSVK_API_VERSION >= 89
     h.game_settings = give_now, h.game_settings_at_start = give_start;
 #endif
     init_body(&h);
     if (seen != 1) return std::puts("load_global ran before the renderer had the game's settings"), 1;
     if (taken_now != &now_is || taken_start != &start_is) return std::puts("not the host's settings"), 1;
     taken_now = taken_start = nullptr, seen = -1;
-#if MKWVK_API_VERSION >= 89
+#if LSVK_API_VERSION >= 89
     h.game_settings = give_none, h.game_settings_at_start = give_none;
     init_body(&h);
     if (seen != 0) return std::puts("no settings yet: load_global did not run, or had some"), 1;
@@ -87,7 +87,7 @@ int main() {
 def main():
     failures = []
     main_cpp = (ROOT / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8")
-    head = between(main_cpp, "static const MkwVkRenderer* init_body(const MkwVkHost* h) {", "    if (!create_instance()) {")
+    head = between(main_cpp, "static const LsVkRenderer* init_body(const LsVkHost* h) {", "    if (!create_instance()) {")
     cxx = os.environ.get("CXX") or shutil.which("clang++") or shutil.which("g++")
     if not cxx:
         print("SKIP: no C++ compiler")

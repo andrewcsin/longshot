@@ -9,7 +9,7 @@
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
 
 int main(int argc, char** argv) {
-    using namespace mkwvk::texture_ahead;
+    using namespace lsvk::texture_ahead;
     // ---- the signature: a texture's shape and a sample of its storage ----
     std::vector<uint8_t> a(4096), b;
     for (size_t i = 0; i < a.size(); i++) a[i] = (uint8_t)(i * 7 + 3);

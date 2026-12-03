@@ -1,4 +1,4 @@
-// mkw-recomp: the settings Eden's shader recompiler reads (gpu/vk/eden), as constants. The Vulkan backend
+// the settings Eden's shader recompiler reads (gpu/vk/eden), as constants. The Vulkan backend
 // renders at the game's own resolution, so resolution scaling is off.
 #pragma once
 

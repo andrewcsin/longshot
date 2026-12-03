@@ -18,7 +18,7 @@
 #include "vk_menu.h"
 #include "vk_paths.h"
 
-namespace mkwvk::i18n {
+namespace lsvk::i18n {
 
 const char* (*played_language)() = nullptr;
 
@@ -205,4 +205,4 @@ const char* lang_name(int index) {
     return l.name;
 }
 
-}  // namespace mkwvk::i18n
+}  // namespace lsvk::i18n

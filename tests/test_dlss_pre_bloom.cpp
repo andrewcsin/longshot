@@ -6,7 +6,7 @@
 
 #define CHECK(name, condition) do { if (!(condition)) { std::fprintf(stderr, "FAIL %s at line %d\n", name, __LINE__); return 1; } } while (0)
 
-namespace pb = mkwvk::pre_bloom;
+namespace pb = lsvk::pre_bloom;
 
 // One pass of a frame, as vk_temporal.cpp temporal_pre_bloom sees it: a draw into the scene ('D') or one that reads it ('R',
 // with its program)
@@ -114,7 +114,7 @@ int main() {
     // ---- the menu's DLAA before the bloom row (upscaler_rows.h): changeable at DLAA alone (DLSS's other modes draw the
     // scene smaller than DLSS's picture) ----
     {
-        namespace ur = mkwvk::upscaler_rows;
+        namespace ur = lsvk::upscaler_rows;
         CHECK("changeable: DLAA", !ur::pre_bloom_fixed(ur::DLAA));
         CHECK("fixed: DLSS below Native", ur::pre_bloom_fixed(ur::DLSS));
     }

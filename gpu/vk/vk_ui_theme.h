@@ -10,7 +10,7 @@
 #include "vk_paint.h"
 #include "vk_ui_fonts.h"
 
-namespace mkwvk::ui {
+namespace lsvk::ui {
 
 /// The unit: pixels per point. By the window's height and the Menu size (1 Small, 2 Medium, 3 Large; anything else, as the
 /// 0 Auto of older options files: Medium, whatever the input); *margin: the edge kept clear (5% at Large, the TV size)
@@ -32,4 +32,4 @@ struct Ctx {
     int paste_dot = 0;   // (the spare face button for Paste in text fields or Clear in the binding grid)
 };
 
-} // namespace mkwvk::ui
+} // namespace lsvk::ui

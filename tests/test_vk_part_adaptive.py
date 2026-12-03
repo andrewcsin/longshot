@@ -48,7 +48,7 @@ HARNESS = r"""#include <cassert>
 #include <limits>
 #include "part_adaptive_fast.h"
 
-using namespace mkwvk::part_adaptive_fast;
+using namespace lsvk::part_adaptive_fast;
 
 static int failures = 0;
 #define CHECK(cond, msg)                                                           \
@@ -233,8 +233,8 @@ def source_checks(src):
         fail('gpu/vk/vk_main.cpp does not #include "part_adaptive_fast.h"')
     if 'host->ab_value("RX_VK_PART_ADAPTIVE"' not in main_cpp:
         fail('gpu/vk/vk_main.cpp does not wire host->ab_value("RX_VK_PART_ADAPTIVE", ...)')
-    if "part_adaptive_close();" not in block(main_cpp, "void mkwvk_close_asked(void) {"):
-        fail("mkwvk_close_asked does not call part_adaptive_close()")
+    if "part_adaptive_close();" not in block(main_cpp, "void lsvk_close_asked(void) {"):
+        fail("lsvk_close_asked does not call part_adaptive_close()")
 
     replay = (src / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     if '#include "part_adaptive_fast.h"' not in replay:

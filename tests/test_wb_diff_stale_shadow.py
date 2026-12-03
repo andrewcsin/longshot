@@ -57,7 +57,7 @@ def main():
 #include <mutex>
 #include <vector>
 #include "wb_cpu_words_fast.h"
-namespace wb_cpu_words_fast = mkwvk::wb_cpu_words_fast;
+namespace wb_cpu_words_fast = lsvk::wb_cpu_words_fast;
 #define CHECK(ok) do { if (!(ok)) { std::fprintf(stderr, "failed line %d: %s\n", __LINE__, #ok); std::exit(1); } } while (0)
 constexpr uint64_t kPageShift = 12;
 // (the test's pool: 8 pages of guest memory at kLo, a mirror and a shadow of it, in words)

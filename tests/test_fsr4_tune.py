@@ -1240,9 +1240,9 @@ def source_problems():
     elif not (load.rfind("pick_newest();") < gate < load.find("l.ok = true;")):
         problems.append("load sets expanded_unroll before the version is final (pick_newest) or after l.ok lets contexts start")
     main_cpp = (VK / "vk_main.cpp").read_text(encoding="utf-8")
-    closer = function_body(main_cpp, "void mkwvk_close_asked(void)")
+    closer = function_body(main_cpp, "void lsvk_close_asked(void)")
     if "fsr4_close();" not in closer or closer.find("fsr4_close();") > closer.find("pipeline_cache_close();"):
-        problems.append("mkwvk_close_asked does not stop FSR 4's builds before the pipeline cache's save")
+        problems.append("lsvk_close_asked does not stop FSR 4's builds before the pipeline cache's save")
     return problems
 
 

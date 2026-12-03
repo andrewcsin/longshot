@@ -73,7 +73,7 @@ namespace fps_stats { enum { kRtGpu = 1 }; }
 struct FpsRtWait { explicit FpsRtWait(int) {} };
 #define PROF(x) ((void)0)
 
-namespace mkwvk {
+namespace lsvk {
 struct {
     VkDevice device = reinterpret_cast<VkDevice>(0x1);
     VkQueue queue = reinterpret_cast<VkQueue>(0x2);
@@ -172,12 +172,12 @@ VkResult vkQueueWaitIdle(VkQueue) {
 }
 
 @FLUSH_FN@
-} // namespace mkwvk
+} // namespace lsvk
 
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 
 int main() {
-    using namespace mkwvk;
+    using namespace lsvk;
     Recording& r = recordings[0];
     r.upload = reinterpret_cast<VkCommandBuffer>(0x1000);
     r.upload_bufs = {r.upload};

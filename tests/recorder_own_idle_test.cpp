@@ -26,7 +26,7 @@
 
 #include "vk_work.h"
 
-namespace mkwvk {
+namespace lsvk {
 thread_local uint64_t work_epoch = 0;   // (vk_work.h's counts, as vk_texture.cpp defines them)
 thread_local bool other_work_since_barrier = true;
 bool gprof_glue_on() { return false; }   // (vk_work.h's profiler glue, off as with RX_VK_PASS_TIMING under 3)
@@ -46,8 +46,8 @@ void logf(const char* fmt, ...) {   // (the renderer's log: printed, and the lin
     if (std::strstr(b, "reused before the recorder ran its last end")) logs_own++;
     if (std::strstr(b, "no WaitOnAddress here")) logs_idle++;
 }
-} // namespace mkwvk
-namespace rec = mkwvk::rec;
+} // namespace lsvk
+namespace rec = lsvk::rec;
 
 // ---- the fake driver: every call a no-op, but for those below
 template <class F>
@@ -527,7 +527,7 @@ int main(int argc, char** argv) {
             replay_mu.unlock();
             if (reset_with_packet_in_flight(far_end, Where::OWN_SLOT) != 1) fail("the guard let the reset skip the wait");
             if (reset_with_packet_in_flight(far_end, Where::OWN_SLOT) != 1) fail("the guard let the reset skip the wait (again)");
-            if (mkwvk::logs_own != 1) fail("the guard's line not logged exactly once");
+            if (lsvk::logs_own != 1) fail("the guard's line not logged exactly once");
         } else {
             return 2;
         }
@@ -543,7 +543,7 @@ int main(int argc, char** argv) {
     } else if (c == "idle_no_hooks") {   // (=wait without the functions: off at the start, logged, and the packets still run)
         if (!rec::g_idle_wait) fail("RX_VK_RECORDER_IDLE=wait expected");
         warm_up();
-        if (rec::g_idle_wait || mkwvk::logs_idle != 1) fail("the idle wait not turned off, or not logged once, without WaitOnAddress");
+        if (rec::g_idle_wait || lsvk::logs_idle != 1) fail("the idle wait not turned off, or not logged once, without WaitOnAddress");
     } else if (c == "idle_parked") {   // (the recorder waiting on W: a publish wakes it, and its packet runs)
         rec::g_wait_on_address = fake_wait, rec::g_wake_by_address = fake_wake;
         warm_up();

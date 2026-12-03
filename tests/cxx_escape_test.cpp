@@ -1,6 +1,6 @@
 // A C++ exception that leaves the renderer (gpu/vk/cxx_escape.h, renderer_guard.h; #1280, #947), with the real headers and hooks
 // of its own: the log printed, out of memory printed and exit 4, the FATAL line printed and exit 3 (in the game neither returns).
-// The functions are the real MkwVkRenderer table's members behind guard_renderer, called as the host calls them; the threads are
+// The functions are the real LsVkRenderer table's members behind guard_renderer, called as the host calls them; the threads are
 // real ones. No game, window or GPU. One case a process: tests/test_cxx_escape.py runs each and reads what it printed.
 #include <atomic>
 #include <chrono>
@@ -25,7 +25,7 @@
 #endif
 #include "gpu/vk/renderer_guard.h"
 
-using namespace mkwvk;
+using namespace lsvk;
 
 static void fail(const char* why) {
     std::printf("FAIL %s\n", why);
@@ -104,7 +104,7 @@ int main(int argc, char** argv) {
     if (argc < 2) fail("no case");
     const std::string c = argv[1];
     cxx_escape::g_hooks = {hook_log, hook_oom, hook_fatal};
-    MkwVkRenderer t{};
+    LsVkRenderer t{};
     t.guest_imported = option;
     t.nvn_submit = submit;
     guard_renderer(t);

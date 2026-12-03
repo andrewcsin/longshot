@@ -86,7 +86,7 @@
 #include "present_pace.h"   // (the present pacer without frame generation: presenter_loop)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
-namespace mkwvk {
+namespace lsvk {
 extern std::recursive_mutex menu_mu;
 extern std::atomic<bool> movie_networks_slow;   // (vk_draw.cpp: the movie networks left out)
 int64_t presents_now;   // (the presents so far, for SlowWatch)
@@ -213,15 +213,15 @@ std::unordered_map<uint64_t, uint64_t> q_last;   // queue -> its last submission
 std::map<uint64_t, uint64_t> value_queue;   // a submission's value -> its queue (sync_order_mu)
 std::atomic<uint64_t> pushed{0};
 std::atomic<uint64_t> q_values{0};   // the fence values handed out (a submit or a present takes one each)
-::mkwvk::rec::DrainingMutex replay_mu;   // one replay at a time (the game submits from several threads; RX_VK_RECORDER=defer: what
+::lsvk::rec::DrainingMutex replay_mu;   // one replay at a time (the game submits from several threads; RX_VK_RECORDER=defer: what
                                          // a thread recorded is drained before another may take it)
 // (RX_VK_RECORDER=thread: the recorder thread named, and above normal priority as the render thread)
 // RX_VK_RECORDER_PIN (experiment): next = the physical core below the reserved one (the replay thread's: hos_reserved_cpus),
 // sibling = the reserved core itself (shares it with the replay thread), or a hex mask; unset: not pinned
-const bool rec_thread_hook = (::mkwvk::rec::g_thread_start_hook = [] {
-    SetThreadDescription(GetCurrentThread(), L"mkw_vk recorder");
+const bool rec_thread_hook = (::lsvk::rec::g_thread_start_hook = [] {
+    SetThreadDescription(GetCurrentThread(), L"ls_vk recorder");
 #ifdef TRACY_ENABLE
-    HT_THREAD_NAME("mkw_vk recorder");
+    HT_THREAD_NAME("ls_vk recorder");
 #endif
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     const char* pin = getenv("RX_VK_RECORDER_PIN");
@@ -232,11 +232,11 @@ const bool rec_thread_hook = (::mkwvk::rec::g_thread_start_hook = [] {
     else if (!strcmp(pin, "sibling")) m = reserved;
     else m = strtoull(pin, nullptr, 16);
     const bool ok = m && SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)m) != 0;
-    ::mkwvk::logf("vk: RX_VK_RECORDER_PIN=%s: the recorder %s %#llx (reserved %#llx)", pin, ok ? "pinned to" : "NOT pinned, mask",
-                  (unsigned long long)m, (unsigned long long)reserved);
+    ::lsvk::logf("vk: RX_VK_RECORDER_PIN=%s: the recorder %s %#llx (reserved %#llx)", pin, ok ? "pinned to" : "NOT pinned, mask",
+                 (unsigned long long)m, (unsigned long long)reserved);
 }, true);
 // (RX_VK_RECORDER_PARTS: the queue locks tell the recorder when they are taken and let go, vk_internal.h QueueMutex)
-const bool rec_queue_hook = (::mkwvk::queue_lock_hook = ::mkwvk::rec::queue_lock_event, true);
+const bool rec_queue_hook = (::lsvk::queue_lock_hook = ::lsvk::rec::queue_lock_event, true);
 // (RX_VK_RECORDER_IDLE=wait: the recorder's idle waits on its ring counter. Windows: from kernelbase.dll, without linking
 // Synchronization.lib; Linux: host/posix's, a futex)
 const bool rec_wait_hooks = [] {
@@ -250,11 +250,11 @@ const bool rec_wait_hooks = [] {
         wake = (WakeFn)(void*)GetProcAddress(k, "WakeByAddressSingle");
     }
     if (!wait || !wake) return false;
-    ::mkwvk::rec::g_wait_on_address = [](volatile void* a, void* c, size_t n, uint32_t ms) { return wait(a, c, n, ms) != 0; };
-    ::mkwvk::rec::g_wake_by_address = [](void* a) { wake(a); };
+    ::lsvk::rec::g_wait_on_address = [](volatile void* a, void* c, size_t n, uint32_t ms) { return wait(a, c, n, ms) != 0; };
+    ::lsvk::rec::g_wake_by_address = [](void* a) { wake(a); };
 #else
-    ::mkwvk::rec::g_wait_on_address = [](volatile void* a, void* c, size_t n, uint32_t ms) { return WaitOnAddress(a, c, n, ms) != 0; };
-    ::mkwvk::rec::g_wake_by_address = [](void* a) { WakeByAddressSingle(a); };
+    ::lsvk::rec::g_wait_on_address = [](volatile void* a, void* c, size_t n, uint32_t ms) { return WaitOnAddress(a, c, n, ms) != 0; };
+    ::lsvk::rec::g_wake_by_address = [](void* a) { WakeByAddressSingle(a); };
 #endif
     return true;
 }();
@@ -1987,12 +1987,12 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             const bool samples = (uint32_t)c.type == NVN_COUNTER_TYPE_SAMPLES_PASSED;
             // (timestamps on the guest tick clock in counter ticks (19.2 MHz, nvnDeviceGetTimestampInNanoseconds
             // converts), the replay's time; occlusion counts grow with every draw, as in the WebGPU renderer)
-            // doc: docs/dev/reference/architecture.md#rules-from-mkw (rule 4: GPU timestamps drive dynamic resolution)
+            // doc: docs/dev/reference/architecture.md#replay-rules (rule 4: GPU timestamps drive dynamic resolution)
             // (the GPU's time as the game measures it: from the frame's present on, at RX_VK_TS_SCALE (default 0.1)
             // times the real clock. The reports are written as the replay records them, so the real clock gave the
-            // replay's time and its lag, not the GPU's: MKW's dynamic resolution moved every frame (each new size a
-            // new set of ~20 render targets, re-registered textures, 20-25 ms of replay a frame) and kept low. The
-            // GPU takes 6-7 ms a frame at the resolution it then holds. RX_VK_TS_SCALE=1: the real clock;
+            // replay's time and its lag, not the GPU's: the upstream game's dynamic resolution moved every frame (each
+            // new size a new set of ~20 render targets, re-registered textures, 20-25 ms of replay a frame) and kept
+            // low. The GPU takes 6-7 ms a frame at the resolution it then holds. RX_VK_TS_SCALE=1: the real clock;
             // RX_VK_TS_GLOBAL=1: scaled from the start, not from each present.)
             // (the timestamp_scale_milli setting, RX_VK_TS_SCALE in thousandths: 0 Auto, else n + 1)
             static const double ts_scale = settings_start().timestamp_scale_milli > 0 ? (settings_start().timestamp_scale_milli - 1) / 1000.0 : 0.1;
@@ -2013,10 +2013,11 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
                 logf("vk: dump-op %03d REPORT_COUNTER type %d at %#llx: %llu", dump_seq(), (int)c.type,
                      (unsigned long long)c.addr, (unsigned long long)rec[0]);
             // (written now, in stream order, not on the GPU timeline: SetRenderEnableConditional reads these words at
-            // replay time, and MKW gates clears with them as TOTK does (the CPU writes 1 to ask for a clear, the report
-            // after the clear resets it). A GPU-timeline write left the 1 in place for the stream's later conditions on
-            // the same words, depending on how far the GPU was: extra clears of the HDR target, black frames at random;
-            // and its late write could undo the game's next request. No pass ends for it either.)
+            // replay time, and the upstream game gates clears with them as TOTK does (the CPU writes 1 to ask for a
+            // clear, the report after the clear resets it). A GPU-timeline write left the 1 in place for the stream's
+            // later conditions on the same words, depending on how far the GPU was: extra clears of the HDR target,
+            // black frames at random; and its late write could undo the game's next request. No pass ends for it
+            // either.)
             if (flag_written) guest_cpu_write(c.addr + 8, rec + 1, 8);
             else guest_cpu_write(c.addr, rec, sizeof rec);
             memory_cpu_owned(host->gpu_guest(c.addr), sizeof rec);   // (vk_memory.cpp: kept out of the mirrors' write-backs)
@@ -2190,8 +2191,8 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             auto b = payload<nvn_p_bind_bufs>(a, avail);
             // (deferred binds: the ranges as the game's array held them at the submit, which the host copied into
             // the recording then (nvn_native.c resolve_deferred). Read again here, at the replay, the array was
-            // often the next frame's already (MKW refills it as soon as the submit returns): the terrain patches
-            // took other patches' placements (holes in the far terrain, the minimap's triangles).)
+            // often the next frame's already (the upstream game refills it as soon as the submit returns): the terrain
+            // patches took other patches' placements (holes in the far terrain, the minimap's triangles).)
             {   // (EvilOOT, RX_VK_LOG_DEFERRED=1: compute's deferred binds, as at the submit and as the array holds them now)
                 static const bool on = env_on("RX_VK_LOG_DEFERRED");
                 static std::atomic<int> told{0};
@@ -3360,7 +3361,7 @@ std::chrono::steady_clock::time_point watch_hold_until() {   // (a millisecond p
     return std::chrono::steady_clock::time_point(since) + std::chrono::milliseconds(hold_ms()) + std::chrono::milliseconds(1);
 }
 void sync_watch() {
-    SetThreadDescription(GetCurrentThread(), L"mkw_vk order");
+    SetThreadDescription(GetCurrentThread(), L"ls_vk order");
     const bool by_event = order_watch_on.load(std::memory_order_acquire);   // (set before this thread was made)
     bool poll = false;   // (by_event: the next look in a millisecond, as before, not at the next kick)
     for (;;) {
@@ -3435,7 +3436,7 @@ void sync_watch() {
     }
 }
 
-// doc: docs/dev/reference/architecture.md#rules-from-mkw (rule 1: cross-queue event waits are honoured)
+// doc: docs/dev/reference/architecture.md#replay-rules (rule 1: cross-queue event waits are honoured)
 /// A submit on the replay thread: replayed as far as its waits allow, or (its queue stopped) after its queue's
 void submit_job(std::vector<uint64_t>& handles, uint64_t value, uint64_t queue, const TurfActorSnapshot& turf_actor) {
 #ifdef TRACY_ENABLE
@@ -4556,13 +4557,14 @@ void invalidate(uint64_t gpu, uint64_t size) {
         static const char* off_file = getenv("RX_VK_READBACK_OFF_FILE");
         if (off_file && GetFileAttributesA(off_file) != INVALID_FILE_ATTRIBUTES) return;
     }
-    // (the replay caught up first only for ranges a texture the GPU wrote may be in: MKW invalidates a few buffer
-    // ranges every frame (GPU results it reads back, written back with their submission; one of them a ring of
-    // slots at a new address each time), and the catch-up for each held its main thread until the replay had
+    // (the replay caught up first only for ranges a texture the GPU wrote may be in: the upstream game invalidates a
+    // few buffer ranges every frame (GPU results it reads back, written back with their submission; one of them a ring
+    // of slots at a new address each time), and the catch-up for each held its main thread until the replay had
     // recorded everything queued: ~10% of the main thread's time. A 1 MB region caught up for kProbe times without a
     // texture found holds buffers only from then on; one a texture was ever found in keeps the catch-up.)
     // (decided by the live textures' storage, not by what the replay has listed: a region guessed to hold buffers
-    // only, after probes that found no texture, left MKW's Grand Prix waiting at its map for a texture's texels)
+    // only, after probes that found no texture, left the upstream game's Grand Prix waiting at its map for a texture's
+    // texels)
     if (!size) return;
     // (longshot) and on the submitting thread's replay, the catch-up lets on what may go without forcing anything past its wait
     // (once the exposure readback above no longer did, this one forced the game's presentation work on, every frame or two)
@@ -4629,8 +4631,8 @@ std::atomic<uint64_t> output_preview_retired_serial;
 void do_texture_released(const nvn_tex* t) {
     std::lock_guard lk(replay_mu);
     if (t) {
-        mkwvk::texture_released(t->serial);   // (vk_bank.cpp: the registrations of it)
-        mkwvk::texture_released(t);           // (vk_texture.cpp: its image may take CPU writes again)
+        lsvk::texture_released(t->serial);   // (vk_bank.cpp: the registrations of it)
+        lsvk::texture_released(t);           // (vk_texture.cpp: its image may take CPU writes again)
         if (t->output_preview == 3) output_preview_retired_serial.store(t->serial, std::memory_order_release);
     }
 }
@@ -4921,7 +4923,7 @@ void gpu_hang_watch_start() {
     if (limit) logf("vk: GPU hang watch: work that finishes nothing for %d s ends the game (gpu_hang_seconds)", limit);
     else logf("vk: GPU hang watch: a stall is only logged (gpu_hang_seconds=1)");
     std::thread([limit] {
-        SetThreadDescription(GetCurrentThread(), L"mkw_vk gpu hang watch");
+        SetThreadDescription(GetCurrentThread(), L"ls_vk gpu hang watch");
         uint64_t last = 0;
         int still = 0;
         for (;;) {
@@ -5349,7 +5351,7 @@ void status_tick() {
         const int64_t late = memory_late_wait_ns(), rb = texture_readback_wait_ns(), tf = texture_frame_ns();
         // (longshot) the game's frame as the FPS counter's Breakdown splits it (vk_fps.cpp: measured while the trace is on; the
         // presenting thread's frame, which with the render thread on is the game's present before this one), and the game's main
-        // thread's own time over the trace's frame (MkwVkHost main_thread_times): on the CPU, blocked in waits and sleeps, and
+        // thread's own time over the trace's frame (LsVkHost main_thread_times): on the CPU, blocked in waits and sleeps, and
         // waiting for a virtual core. Its time running but off the CPU (the system's other work) is the frame less the three
         const fps_stats::Frame ff = fps_last_frame();
         // (one clock at the frame's arrival: -1 when the driver gave no present-wait confirmation, so the row says so)
@@ -6413,7 +6415,7 @@ void framelog_resources_drop() {
     log_image_alloc = nullptr;
 }
 void framelog_write(FILE* f) {
-    SetThreadDescription(GetCurrentThread(), L"mkw_vk frame log");
+    SetThreadDescription(GetCurrentThread(), L"ls_vk frame log");
     for (;;) {
         std::vector<uint8_t> rec;
         {
@@ -6601,7 +6603,7 @@ std::atomic<bool> presenter_surface_lost{false};   // (the presenter thread's pr
 // presents are on the replay's queue, which runs the probe's first submit after the copy; on the presents' own, none (said
 // once).
 // The reader writes the file out every 64 lines, and once no line has come for 250 ms. At the window's close
-// (present_probe_close, from mkwvk_close_asked) no probe is made nor present probed any more, and the reader writes the
+// (present_probe_close, from lsvk_close_asked) no probe is made nor present probed any more, and the reader writes the
 // lines queued, flushes and closes the file and ends; the log counts the lines written and not. A line's fences and copy
 // are waited for 2 s at most, and from the close only until 500 ms after it (the waits in steps of 50 ms), so the close
 // is held 500 ms at most past a line whose fence never signals; fences signalled are still seen after that
@@ -6658,7 +6660,7 @@ int64_t probe_clock() {
 }
 void probe_main() {
 #ifdef _WIN32
-    SetThreadDescription(GetCurrentThread(), L"mkw_vk present probe");
+    SetThreadDescription(GetCurrentThread(), L"ls_vk present probe");
 #endif
     const double period = dev.props.limits.timestampPeriod;
     const auto ready = [] { return !probe.lines.empty() || probe.stopping; };
@@ -7636,7 +7638,7 @@ static void acquire_ahead(VkSwapchainKHR sc, uint64_t generation) {
 }
 } // namespace
 
-/// (vk_internal.h) RX_VK_PRESENT_PROBE's file written out and closed, at the window's close (mkwvk_close_asked)
+/// (vk_internal.h) RX_VK_PRESENT_PROBE's file written out and closed, at the window's close (lsvk_close_asked)
 void present_probe_close() { probe_close(); }
 
 bool present_probe_has_resources() { return probe.pool || probe.cmd_pool; }
@@ -7877,12 +7879,12 @@ void pace_present(int64_t game_at, int64_t game_wait, int64_t period) {
     pace.last_out = out;
 }
 void presenter_loop() {
-    SetThreadDescription(GetCurrentThread(), L"mkw_vk presenter");
+    SetThreadDescription(GetCurrentThread(), L"ls_vk presenter");
     // (RX_VK_RECORDER_PARTS: its fence is the copy's, submitted before the hand-off, and its present needs no part: it never waits
     // for the parts handed to the recorder, at its waits or the queue's lock)
     rec::Settled settled;
 #ifdef TRACY_ENABLE
-    HT_THREAD_NAME("mkw_vk presenter");
+    HT_THREAD_NAME("ls_vk presenter");
 #endif
     static const auto wait_for_present = dev.present_wait
         ? (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(dev.device, "vkWaitForPresentKHR") : nullptr;
@@ -8048,7 +8050,7 @@ void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t
     std::unique_lock lk(presenter.mu);
     if (!presenter.started) {
         presenter.started = true;
-        ::mkwvk::cxx_escape::spawn_needed("presenter", presenter_loop);
+        ::lsvk::cxx_escape::spawn_needed("presenter", presenter_loop);
     }
     presenter_wait_idle(lk);   // (the frame before's present made: one out at most; the presenter's own waits are bounded)
     presenter.index = index, presenter.swapchain = dev.swapchain, presenter.done = done, presenter.busy = true;
@@ -8163,12 +8165,12 @@ void do_program_released(const nvn_prog* p) {
 
 // ---- the render thread (RX_VK_ASYNC=1; unset or 0, the default: none, the replay on the submitting thread) ----
 // The game's submits and presents are queued and replayed by a thread of the back end's own, so the game's thread
-// (MKW's Presentation Thread, 70% busy replaying before) goes on with its frame while the last one is recorded. As on
-// the console, where the GPU reads the commands and the memory they name after the submit: the host resolves the
-// deferred bindings at the submit and keeps the recordings until rx_nvn_replayed() passes them (nvn_native.c), and
-// a fence value is handed out at the submit, signalled when the replay's submission completes. At most one present
-// waits (RX_VK_PRESENTS_AHEAD): the game is held at that when the replay falls behind. Finalized textures and programs
-// are queued too, in order with the work that may still use them.
+// (the upstream game's Presentation Thread, 70% busy replaying before) goes on with its frame while the last one is
+// recorded. As on the console, where the GPU reads the commands and the memory they name after the submit: the host
+// resolves the deferred bindings at the submit and keeps the recordings until rx_nvn_replayed() passes them
+// (nvn_native.c), and a fence value is handed out at the submit, signalled when the replay's submission completes. At
+// most one present waits (RX_VK_PRESENTS_AHEAD): the game is held at that when the replay falls behind. Finalized
+// textures and programs are queued too, in order with the work that may still use them.
 enum JobKind { JOB_SUBMIT, JOB_PRESENT, JOB_TEXTURE_RELEASED, JOB_PROGRAM_RELEASED, JOB_REGISTER_TEXTURE, JOB_REGISTER_SAMPLER,
                JOB_EVENT_SIGNAL };
 struct Job {
@@ -9319,7 +9321,7 @@ void enqueue(Job&& j) {
     static bool started;
     if (!started) {
         started = true;
-        ::mkwvk::cxx_escape::spawn_needed("replay", replay_thread_main);
+        ::lsvk::cxx_escape::spawn_needed("replay", replay_thread_main);
         logf("vk: the replay runs on a thread of its own, the render thread (RX_VK_ASYNC=0: on the submitting thread)");
     }
     if (j.kind == JOB_PRESENT) {   // (the game waits here while the present before it is not replayed: a frame ahead at most)
@@ -9472,7 +9474,7 @@ void submit_q(const uint64_t* handles, int n, uint64_t queue) {
             static std::once_flag watch;
             std::call_once(watch, [] {
                 order_watch_on.store(sync_watch_event_on(), std::memory_order_release);   // (before the watch: sync_watch reads it)
-                ::mkwvk::cxx_escape::spawn_needed("order", sync_watch);
+                ::lsvk::cxx_escape::spawn_needed("order", sync_watch);
             });
             std::vector<uint64_t> h(handles, handles + std::max(n, 0));
             const uint64_t value = ++q_values;
@@ -9606,7 +9608,7 @@ void program_released_locked(const nvn_prog* p) {
 // picture went to pieces below or above a line (edges clamped into stripes, the sky's or fog's colour, the shadows
 // dark) for a frame, with the size changes (every few frames when the resolution swung). Now they are jobs, applied
 // where the game made them among its submits, as finalized textures already were.
-// doc: docs/dev/reference/architecture.md#rules-from-mkw (rule 3: registrations are queued in order with the submits)
+// doc: docs/dev/reference/architecture.md#replay-rules (rule 3: registrations are queued in order with the submits)
 void register_texture_queued(int id, const nvn_tex* t, const nvn_view* v) {
     if (!async_on()) return register_texture_locked(id, t, v);
     if (id < 0 || id >= (1 << 20) || !t) return;
@@ -9897,7 +9899,7 @@ bool replay_start() {
 /// (longshot) The host's camera jitter (the hook sites jitter.view*, host/rx_backend.c): the scene's size while a temporal upscaler
 /// draws, NVIDIA DLSS or AMD FSR 4 (vk_temporal.cpp) or AMD FSR 3.1 (vk_fsr3_inputs.cpp), whichever it is (one at a time: the
 /// Upscaler row); 0, no jitter, otherwise
-void jitter_sample(MkwVkJitter* out) {
+void jitter_sample(LsVkJitter* out) {
     *out = temporal_jitter_sample();
     if (!out->width) *out = fsr3_inputs::jitter_sample();
 }
@@ -9908,7 +9910,7 @@ int jitter_option(int id) {
     return (int)(d ? d : fsr3_inputs::jitter_size(axis));
 }
 
-void fill_replay_table(MkwVkRenderer& t) {
+void fill_replay_table(LsVkRenderer& t) {
     t.stats = stats;
     t.nvn_submit = submit;
     t.nvn_submit_q = submit_q;
@@ -10044,7 +10046,7 @@ int vk_part_or_next_wait(uint64_t part, uint64_t timeout_ns) {
     wait_rec_seq(seq, timeout_ns, &ok);
     return ok ? 1 : 0;
 }
-/// (MkwVkRenderer::nvn_skip_tail_wait) 1: the frame of fence f done up to its upscale; 0: not yet (a poll, timeout_ns 0); -1: not
+/// (LsVkRenderer::nvn_skip_tail_wait) 1: the frame of fence f done up to its upscale; 0: not yet (a poll, timeout_ns 0); -1: not
 /// for this frame, or out of time (the old wait)
 int skip_tail_wait(uint64_t f, uint64_t timeout_ns) {
     static std::atomic<int64_t> by_part{0}, no_point{0}, in_place{0}, out_of_time{0};
@@ -10115,4 +10117,4 @@ int skip_tail_wait(uint64_t f, uint64_t timeout_ns) {
              (long long)no_point.load(), (long long)in_place.load(), (long long)out_of_time.load());
     return 1;
 }
-} // namespace mkwvk
+} // namespace lsvk

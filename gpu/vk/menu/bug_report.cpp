@@ -9,7 +9,7 @@
 
 #include <string>
 
-namespace mkwvk {
+namespace lsvk {
 
 namespace {
 } // namespace
@@ -18,4 +18,4 @@ namespace {
 // (#2434: its buttons by their keys, apart from the rows: the game's typed press)
 MENU_PRESS(bug_report, "bug_report", false) { bug_report_save(); }
 
-} // namespace mkwvk
+} // namespace lsvk

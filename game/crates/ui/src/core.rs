@@ -128,7 +128,7 @@ pub struct WorldPlace {
     pub point: [f32; 3],
 }
 
-/// A page the renderer hosts this present (`MkwUiInput.host_*`): a mod's settings or debug root laid into a rect.
+/// A page the renderer hosts this present (`LsUiInput.host_*`): a mod's settings or debug root laid into a rect.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Host {
     /// Where, pixels: left, top, right, bottom.

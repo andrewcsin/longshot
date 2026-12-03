@@ -2,9 +2,9 @@
 // buffer over it. The GPU reads the game's memory where it is and its writes land there: no mirrored copies, no
 // write-backs, no upload streams. A GPU address (a guest address for the native pools) maps to (buffer, offset).
 //
-// Pools are imported the first time something on the GPU touches them, not all at once: MKW has ~2,400 pools at the
-// title and importing each is a buffer, a memory object and a device address (tens of seconds taken at one submit,
-// on the render thread, in the first frame). The table of pools is cheap to keep current (host->gpu_pools: two
+// Pools are imported the first time something on the GPU touches them, not all at once: the upstream game has ~2,400
+// pools at the title and importing each is a buffer, a memory object and a device address (tens of seconds taken at one
+// submit, on the render thread, in the first frame). The table of pools is cheap to keep current (host->gpu_pools: two
 // numbers each) and is refreshed when its generation changes, at a submit.
 #include <cstring>
 #include <algorithm>
@@ -74,7 +74,7 @@
 #include "ubo_ssbo_fast.h"
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
-namespace mkwvk {
+namespace lsvk {
 namespace {
 
 // Every raw imported-buffer destruction goes through here, including unpublished allocation rollback.
@@ -1234,9 +1234,9 @@ uint64_t memory_pages_collected() {
 }
 
 // ---- submit-time capture ----
-// MKW writes some of a frame's data in place right after its submit (the console's GPU has read it by then). The
-// replay records a submit later, and the mirrors were filled from guest memory as it was then: a frame's terrain
-// tiles read the next one's constants and flashed as walls. The pages are now copied as they are at the submit.
+// The upstream game writes some of a frame's data in place right after its submit (the console's GPU has read it by
+// then). The replay records a submit later, and the mirrors were filled from guest memory as it was then: a frame's
+// terrain tiles read the next one's constants and flashed as walls. The pages are now copied as they are at the submit.
 namespace {
 struct Capture {
     std::vector<uint32_t> pages;     // (written since the last submit)
@@ -1306,10 +1306,10 @@ std::deque<std::unique_ptr<Capture>> captures;
 std::vector<std::unique_ptr<Capture>> spare;   // (taken ones, their buffers kept)
 // ---- the captures' pages, for the mirror syncs ----
 // A capture takes the pages written since the last submit; a pool its submission does not bind is synced at a later
-// one, whose capture does not have those pages: copied from guest memory as it was at that replay, by when MKW had
-// rewritten them for a later frame (it writes several submits ahead of the replay), a frame's objects drew with
-// another one's transforms and instance data (the one-frame flashes). Each page a capture took is in a table by page:
-// the capture (the generation its take stamped the pages with) and the page's slot in that capture's buffer. The
+// one, whose capture does not have those pages: copied from guest memory as it was at that replay, by when the upstream
+// game had rewritten them for a later frame (it writes several submits ahead of the replay), a frame's objects drew
+// with another one's transforms and instance data (the one-frame flashes). Each page a capture took is in a table by
+// page: the capture (the generation its take stamped the pages with) and the page's slot in that capture's buffer. The
 // entry holds while the page's generation is still that one (a later capture re-takes the page, a write the captures
 // did not take (memory_stamp) makes guest memory newer) and the capture's buffer is kept (the last kKeep captures, and
 // until the work that copies from it is done); a sync copies a dirty page from there, else from guest memory.
@@ -1618,7 +1618,7 @@ bool cap_buf_get(uint64_t need, VkBuffer& buffer, VmaAllocation& alloc, void*& m
 std::vector<std::pair<uint64_t, uint64_t>> cap_ranges;   // (the mirrored pools the captures take, as of the last one)
 std::mutex cap_ranges_mu;
 uint64_t cap_ranges_ver = 1;   // (any of the captures' range lists changed: cap_ranges_mu)
-// doc: docs/dev/reference/architecture.md#rules-from-mkw (rule 2: nothing the replay reads comes from live guest memory)
+// doc: docs/dev/reference/architecture.md#replay-rules (rule 2: nothing the replay reads comes from live guest memory)
 // (and the game's pools up to capture_pool_mb (default 64; 1: none, the value plus one) from when they are made, mirrored or not:
 // pools are imported, and mirrored, at the replay's first binding of them, two presents behind the game, and the
 // captures taken before that left them out. MK World moves its per-frame data to a new pool every so many frames:
@@ -1697,7 +1697,7 @@ int64_t st_tk_late_n;   // (the takes that waited for the GPU for their late pag
 
 // ---- texture storage in the capture ----
 // The textures' storage the replay uploads from joins the capture, and what the capture took of it is kept (the
-// shadow) for the uploads to read instead of guest memory: the storage as it was at its submit. MKW writes its terrain's
+// shadow) for the uploads to read instead of guest memory: the storage as it was at its submit. The upstream game writes its terrain's
 // height tiles (68 x 68 RGBA16, at new addresses every frame) for a frame and then rewrites them right after the
 // submit; uploaded when the replay recorded the submit, from guest memory as it was by then, a frame's tiles could take
 // another's heights. Measured at a snowy spot it is rare: of 107,000 pages the uploads read from the copies, 13 had
@@ -2381,7 +2381,7 @@ struct CopyHelpers {
     bool started = false;
 } copy_helpers;
 void copy_helper_main() {
-    SetThreadDescription(GetCurrentThread(), L"mkw_vk capture copy");
+    SetThreadDescription(GetCurrentThread(), L"ls_vk capture copy");
     for (;;) {
         CopyPart w;
         {
@@ -4009,7 +4009,7 @@ void bg_start() {   // (bg_mu held)
 }
 
 void bg_main() {
-    SetThreadDescription(GetCurrentThread(), L"mkw_vk imports");
+    SetThreadDescription(GetCurrentThread(), L"ls_vk imports");
     for (;;) {
         std::pair<uint64_t, uint64_t> r;
         {
@@ -4203,9 +4203,10 @@ Pool* pool_lookup(uint64_t guest, uint64_t size) {
     if (imp == imported.end() || imp->second.hi < range.hi || imp->second.lo > range.lo) {
         // (the new pool takes in every imported pool its range overlaps, and they are retired: the imported pools stay
         // disjoint. A range crossing a chunk's end made the chunk's pool again, larger, over the next chunk, whose own
-        // pool stayed: two mirrors of the same memory. MKW's GPU culling wrote its instance data (a 2.4 MB storage
-        // buffer) through one, the draws read it through the other, synced from guest memory before the submission's
-        // write-back: the instances of a frame before or older, objects popping in and out, one-frame flashes.)
+        // pool stayed: two mirrors of the same memory. The upstream game's GPU culling wrote its instance data (a
+        // 2.4 MB storage buffer) through one, the draws read it through the other, synced from guest memory before the
+        // submission's write-back: the instances of a frame before or older, objects popping in and out, one-frame
+        // flashes.)
         uint64_t lo = 0, hi = 0;
         std::vector<uint64_t> overlapped;
         auto plan = [&](bool spanned) {   // (the range, the imported pools it takes in; spanned: span_game_pools's chunks too)
@@ -5679,8 +5680,8 @@ inline void maybe_populate_read_span(Pool& p, uint64_t gpu, uint64_t off, uint64
         p.has.size(),
         p.last_bound.size(),
     };
-    mkwvk::maybe_populate_read_span(tl_span_out, view, gpu, off, size, buf, sparse_resident, gpu_bind_stamp(),
-                                    mirror_on(), mirror_upload, mirror_epoch);
+    lsvk::maybe_populate_read_span(tl_span_out, view, gpu, off, size, buf, sparse_resident, gpu_bind_stamp(),
+                                   mirror_on(), mirror_upload, mirror_epoch);
 }
 
 // 8-entry MRU/swap TLS span cache for non-sparse, read-only, synced mirrored pools (RX_VK_DESC_SPAN_FAST).
@@ -8263,4 +8264,4 @@ void memory_capture_peek(int64_t* pages, int64_t* pools) {
     *pools = (int64_t)seen.size();
 }
 bool memory_mirrors_on() { return mirror_on(); }
-} // namespace mkwvk
+} // namespace lsvk

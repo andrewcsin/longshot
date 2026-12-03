@@ -1,4 +1,4 @@
-"""DLSS Frame Generation (NGX) at the exit (vk_dlss.cpp dlss_fg_close, called by vk_main.cpp mkwvk_close_asked): its feature is
+"""DLSS Frame Generation (NGX) at the exit (vk_dlss.cpp dlss_fg_close, called by vk_main.cpp lsvk_close_asked): its feature is
 let go before the process exits, and only once the GPU is done with every frame that used it, the ones recorded but not
 submitted when the close came too. The close freed the feature once the device was idle; a frame recorded before that and
 submitted after it ran on a feature already freed: the device lost (VK_ERROR_DEVICE_LOST) a moment after the player quit.
@@ -63,7 +63,7 @@ def main():
 
     # (DLSS 5's close marks the exit, which temporal_idle's closing branch reads: it comes first; both before Streamline's
     # shutdown, which returns early)
-    closer = block((ROOT / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8"), "void mkwvk_close_asked(void) {")
+    closer = block((ROOT / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8"), "void lsvk_close_asked(void) {")
     nr = re.search(r"^\s*dlss_nr_close\(\);", closer, re.M)   # (a call of its own line, not a comment's)
     fgc = re.search(r"^\s*dlss_fg_close\(\);", closer, re.M)
     called = nr and fgc and nr.start() < fgc.start() < closer.find("if (dlssg_shutdown()) return;")
@@ -135,7 +135,7 @@ bool fg_possible() { return possible; }
 bool fg_asked() { return asked; }
 struct { std::mutex present_mu, present_queue_mu, presenter_queue_mu; } dev;
 using QueueMutex = std::mutex;
-namespace mkwvk { namespace rec { enum { B_QUEUE_LOCK }; bool settle_parts(int, uint64_t) { return true; } } }
+namespace lsvk { namespace rec { enum { B_QUEUE_LOCK }; bool settle_parts(int, uint64_t) { return true; } } }
 void device_wait_idle_locked() { gpu_run(0); }   // (what was submitted, done: not what is recorded alone)
 int made = 0, released = 0, params_freed = 0, evaluated_after_close = 0, sleeps = 0, freed_in_use = 0;
 std::string last_log;
@@ -192,7 +192,7 @@ void fake_sleep(int ms) {
     if (sleeps > 5000) { std::printf("FAIL: the close still waits after 10 s (no stop)\n"); std::exit(1); }   // (not a hang)
 }
 """ + close + r"""
-void close_asked() { closing_started = true; nr_closing = true; dlss_fg_close(); }   // (mkwvk_close_asked: dlss_nr_close first)
+void close_asked() { closing_started = true; nr_closing = true; dlss_fg_close(); }   // (lsvk_close_asked: dlss_nr_close first)
 
 int failures = 0;
 #define CHECK(c, what) do { if (!(c)) { std::printf("FAIL:%d %s\n", __LINE__, what); std::fflush(stdout); ++failures; } } while (0)
@@ -344,7 +344,7 @@ int main() {
                         "-Wno-unused-function", str(src), "-o", str(exe)], check=True)
         code = subprocess.run([str(exe)]).returncode
     if not called:
-        print("FAIL: mkwvk_close_asked does not mark the exit (dlss_nr_close), then let DLSS FG go (dlss_fg_close), before "
+        print("FAIL: lsvk_close_asked does not mark the exit (dlss_nr_close), then let DLSS FG go (dlss_fg_close), before "
               "Streamline's shutdown returns")
     sys.exit(code or (0 if called else 1))
 

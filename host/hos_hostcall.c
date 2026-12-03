@@ -44,7 +44,7 @@ uint64_t hos_hostcall(const char *name, HostFn fn, void *user) {
     return HOS_HOSTCALL_BASE + 16ULL * i;
 }
 
-/* (mkw-recomp) the host function and user data behind a host call's address: 0 when it is not one */
+/* the host function and user data behind a host call's address: 0 when it is not one */
 uint64_t hos_hostcall_target(uint64_t addr, HostFn *fn, void **user) {
     const uint64_t i = (addr - HOS_HOSTCALL_BASE) / 16;
     if (addr < HOS_HOSTCALL_BASE || i >= (uint64_t)ncalls) return 0;

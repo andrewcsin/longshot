@@ -1,10 +1,10 @@
 """The host's own allocations at Windows' commit limit (issue 333). A malloc or calloc in the NVN layer that failed at the
 limit ended the game at once ("FATAL: native NVN: recording handle set"), with no wait and no out-of-memory notice. Now
-hos_xmalloc / hos_xcalloc / hos_xrealloc (host/mkw_glue.c) wait for commit as a guest commit does, then say out of
+hos_xmalloc / hos_xcalloc / hos_xrealloc (host/hos_glue.c) wait for commit as a guest commit does, then say out of
 memory, show the notice and only then stop.
 
 Compiles the real hos_out_of_memory, hos_alloc_failed and hos_alloc_gave_up (its end, shared with the renderer's C++
-allocations since issue 1280) and the pieces around them cut out of host/mkw_glue.c with
+allocations since issue 1280) and the pieces around them cut out of host/hos_glue.c with
 tests/host_alloc_wait_test.c's fake malloc, clock and notice, twice: the cut code's Windows side (page file wording,
 GlobalMemoryStatusEx) and its Linux side (swap wording, sysinfo), on either host. Each case in its own process:
 
@@ -18,7 +18,7 @@ GlobalMemoryStatusEx) and its Linux side (swap wording, sysinfo), on either host
 - no-thread: the notice's thread refused too (its own memory): no notice, no wait, still the fatal;
 - test-switch: HOS_TEST_ALLOC_REFUSE refuses that label as at the limit, and no other.
 - renderer, renderer-not-limit, renderer-switch (issue 1280): hos_alloc_gave_up with no size, as the renderer's new_handler
-  calls it through MkwVkHost out_of_memory after its own 5 s: the line, the notice and the fatal with no byte count; no notice
+  calls it through LsVkHost out_of_memory after its own 5 s: the line, the notice and the fatal with no byte count; no notice
   with plenty of commit left; and HOS_TEST_ALLOC_REFUSE=renderer taken as the limit.
 
 And Linux's real thread_new and CreateThread (host/posix/win32_posix.c) cut out with tests/posix_thread_oom_test.c's
@@ -59,7 +59,7 @@ def block(text, head):
 
 
 def check_sites():
-    glue = (ROOT / "host/mkw_glue.c").read_text(encoding="utf-8")
+    glue = (ROOT / "host/hos_glue.c").read_text(encoding="utf-8")
     refused = block(glue, "static void commit_refused(uint64_t lo, uint64_t size, DWORD err)")
     if "hos_out_of_memory(0)" not in refused:
         raise SystemExit("FAIL: commit_refused does not say out of memory through hos_out_of_memory")
@@ -89,7 +89,7 @@ def main():
     parser.add_argument("--cc", default="gcc")
     args = parser.parse_args()
     check_sites()
-    glue = (ROOT / "host/mkw_glue.c").read_text(encoding="utf-8")
+    glue = (ROOT / "host/hos_glue.c").read_text(encoding="utf-8")
     pieces = [block(glue, head) for head in (
         "static DWORD WINAPI oom_box(LPVOID unused)", "void hos_out_of_memory(int wait)",
         "static int alloc_refused(const char *what)", "static void *alloc_try(",

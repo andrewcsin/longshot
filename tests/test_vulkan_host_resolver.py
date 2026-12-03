@@ -41,7 +41,7 @@ static void* GetProcAddress(HMODULE, const char* name) {
     return reinterpret_cast<void*>(&direct_gipa);
 }
 struct Host { uintptr_t (*vulkan_loader_proc)(); };
-namespace mkwvk { [[maybe_unused]] static const Host* host; }
+namespace lsvk { [[maybe_unused]] static const Host* host; }
 static uintptr_t resolve() {
     ++host_resolves;
     return reinterpret_cast<uintptr_t>(&wrapped_gipa);
@@ -52,19 +52,19 @@ static int streamline_loads;
 static bool streamline_starts;
 static void streamline_create() {}
 static void* streamline_gipa(void*, const char*) { return reinterpret_cast<void*>(&streamline_create); }
-namespace mkwvk {
+namespace lsvk {
 static PFN_vkGetInstanceProcAddr dlssg_load() {
     ++streamline_loads;
     return streamline_starts ? &streamline_gipa : nullptr;
 }
-}  // namespace mkwvk
+}  // namespace lsvk
 
 static PFN_vkGetInstanceProcAddr get_instance_proc;
 static PFN_vkCreateInstance vkCreateInstance;
 """ + source + r"""
 int main() {
     Host h{resolve};
-    mkwvk::host = &h;
+    lsvk::host = &h;
     if (!load_global() || vkCreateInstance != wrapped_create || host_resolves != 1 || direct_loads != 0)
         return 1;
     h.vulkan_loader_proc = nullptr;

@@ -3,8 +3,8 @@
 
 #include <cstdio>
 
-using mkwvk::hold_gpu::Choice;
-using mkwvk::hold_gpu::choose;
+using lsvk::hold_gpu::Choice;
+using lsvk::hold_gpu::choose;
 
 // (hold_ms 50, the bound 1000: the renderer's defaults)
 constexpr double kHold = 50, kMost = 1000;

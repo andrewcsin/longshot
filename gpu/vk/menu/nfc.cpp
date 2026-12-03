@@ -15,7 +15,7 @@
 #include <cstdio>
 #include <string>
 
-namespace mkwvk {
+namespace lsvk {
 
 int nfc_choice = 0;   // (the NFC tag row: the chosen tag's place in the host's list)
 
@@ -85,4 +85,4 @@ void menu_caps_nfc(LsCapabilities* out) {
         caps_name(out->nfc_tags[out->n_nfc_tags++], LS_CAPS_NAME_BYTES, host->nfc_name(i));
 }
 
-} // namespace mkwvk
+} // namespace lsvk

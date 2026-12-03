@@ -116,7 +116,7 @@ struct BaselineModel {
 static int g_fail = 0;
 #define CHECK(cond) do { if (!(cond)) { std::printf("FAIL(%d): %s\n", __LINE__, #cond); g_fail++; } } while (0)
 
-static void verify_cut(BaselineModel& base, mkwvk::wb_cpu_words_fast::CpuWordsPageSet& fast,
+static void verify_cut(BaselineModel& base, lsvk::wb_cpu_words_fast::CpuWordsPageSet& fast,
                        uint64_t pool_lo, uint64_t pool_hi, const std::vector<Copy>& input) {
     std::vector<Copy> b_runs = input, f_runs = input, scratch;
     base.cut_runs(pool_lo, pool_hi, b_runs);
@@ -134,7 +134,7 @@ static uint64_t xorshift64(uint64_t& s) {
 } // namespace
 
 int main() {
-    using namespace mkwvk::wb_cpu_words_fast;
+    using namespace lsvk::wb_cpu_words_fast;
 
     // 1. Single-word, unaligned-start runs inside owned words, multi-qword & multi-page spans
     {

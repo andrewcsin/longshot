@@ -1,4 +1,4 @@
-"""The x64 stack walks in host/mkw_glue.c (the crash report's, HOS_SAMPLE's and HOS_SAMPLE_ALL's) can't fault: each goes
+"""The x64 stack walks in host/hos_glue.c (the crash report's, HOS_SAMPLE's and HOS_SAMPLE_ALL's) can't fault: each goes
 one frame at a time through unwind_step, which checks the stack pointer, and the frame register when the function has
 one, against the walked thread's own stack before RtlVirtualUnwind reads through them, and the new stack pointer after
 (issue 383: an unchecked walk read 0x438 in ntdll from sample_all_thread and took the game down). The source checks run
@@ -25,7 +25,7 @@ def need(ok, what):
 
 
 def sources():
-    src = (ROOT / "host/mkw_glue.c").read_text(encoding="utf-8")
+    src = (ROOT / "host/hos_glue.c").read_text(encoding="utf-8")
     step = block(src, "static int unwind_step(CONTEXT *ctx, StackRange s)")
     # (the unwinder is called in one place, the step, and nowhere else in the file)
     need(src.count("RtlVirtualUnwind(") == 1 and "RtlVirtualUnwind(" in step, "RtlVirtualUnwind called outside unwind_step")

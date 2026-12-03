@@ -65,7 +65,7 @@ struct HosThread {
     char vc_by[48];
     int vc_by_prio;
     int64_t vc_by_held, vc_by_asked;
-    /* (longshot) the frame trace (RX_VK_FRAME_TRACE, MkwVkHost thread_times): time waiting for a core and time blocked (from
+    /* (longshot) the frame trace (RX_VK_FRAME_TRACE, LsVkHost thread_times): time waiting for a core and time blocked (from
        hos_vcore_away to hos_vcore_back, the core's wait taken out), in ns, counted while hos_fps_timing is on */
     volatile int64_t vc_wait_total, blocked_total;
     int64_t away_at;
@@ -192,7 +192,7 @@ int hos_cores(void) {
     if (!n) {
         /* (system/thread-settings:host_cores, HOS_CORES's: 1 to 8, 0 Auto) */
         const int set = HOS_SETTING_START(host_cores, 0);
-        int auto_cores = 6;   /* (mkw-recomp: a Switch 2 application's six; 8 where the PC has at least 8 logical processors) */
+        int auto_cores = 6;   /* (a Switch 2 application's six; 8 where the PC has at least 8 logical processors) */
 #if defined(_WIN32) && !defined(__EMSCRIPTEN__)
         if (GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) >= 8) auto_cores = 8;
 #elif defined(_SC_NPROCESSORS_ONLN)
@@ -348,7 +348,7 @@ static LONG WINAPI log_crash_filter(EXCEPTION_POINTERS *e) {
 
 /* Lines are written by log_main, not by the thread that logs: a write that blocks (a console; the log file while the
    disk is busy: the render thread was seen held 140-310 ms in one line's write) holds no game thread. Nothing queued is
-   lost when the game ends or crashes: hos_fatal, report_crash/report_fatal (mkw_glue.c), log_crash_filter,
+   lost when the game ends or crashes: hos_fatal, report_crash/report_fatal (hos_glue.c), log_crash_filter,
    svcExitProcess, the window's close and the process's exit (atexit) write the queue first. HOS_LOG_SYNC=1: each line
    written by the thread that logs it, as files and pipes were before */
 static int log_queue(const char *line) {
@@ -493,8 +493,8 @@ int hos_thread_handles(HANDLE *out, const char **names, int max) {
     return n;
 }
 
-/* (mkw-recomp) Every guest thread's name and guest registers as of its last call out of lifted code, with its
-   frame chain from x29: what each thread of a stalled game waits in (mkw_glue.c, HOS_STATS_AFTER). */
+/* Every guest thread's name and guest registers as of its last call out of lifted code, with its
+   frame chain from x29: what each thread of a stalled game waits in (hos_glue.c, HOS_STATS_AFTER). */
 void hos_thread_dump(void) {
     AcquireSRWLockShared(&threads_lock);
     for (int i = 0; i < nthreads; i++) {
@@ -513,7 +513,7 @@ void hos_thread_dump(void) {
         bt[n] = 0;
         hos_log("thread %-24s lr %#llx sp %#llx x0 %#llx; frames%s", threads[i]->name, (unsigned long long)c->x[30],
                 (unsigned long long)c->x[31], (unsigned long long)c->x[0], bt);
-        if (hos_game_is_mkw() && c->x[30] == 0x825c6844ULL) continue;   /* (MKW's idle thread loop) */
+        if (hos_game_is_upstream() && c->x[30] == 0x825c6844ULL) continue;   /* (the upstream game's idle loop) */
         /* registers (current at the call out), with the text a register (or the word it points to) leads to */
         for (int r = 0; r < 29; r++) {
             uint64_t v = c->x[r], s = 0;
@@ -712,7 +712,7 @@ void hos_thread_join(HosThread *t) {
     if (away) hos_vcore_back();
 }
 
-/* (longshot) The frame trace's main-thread columns (RX_VK_FRAME_TRACE, through MkwVkHost thread_times): the thread named name's
+/* (longshot) The frame trace's main-thread columns (RX_VK_FRAME_TRACE, through LsVkHost thread_times): the thread named name's
    time so far, in ns: [0] waiting for a virtual core, [1] blocked (in a wait, a sleep or a join, the core given up), both counted
    only while hos_fps_timing is on, and [2] its CPU time (the system's, GetThreadTimes). 0 when no thread has that name */
 int hos_thread_times_of(const char *name, int64_t out[3]) {
@@ -833,8 +833,8 @@ static const NameSpec *match_name_spec(const NameSpec *s, int n, const char *nam
 }
 /* The last physical core (its logical processors' mask), kept for the Vulkan back end's replay thread (gpu/vk
    vk_replay.cpp pins it there): the game's threads run on the others. The replay is on the frame's critical path
-   (MKW waits for the last frame's GPU work before it submits the next), and on a core shared with game threads
-   it ran ~1.7x slower than alone. Only on machines with 8+ logical processors; HOS_RESERVE_CORE=0: none.
+   (the upstream game waits for the last frame's GPU work before it submits the next), and on a core shared with game
+   threads it ran ~1.7x slower than alone. Only on machines with 8+ logical processors; HOS_RESERVE_CORE=0: none.
    (longshot) On a CPU with cores of more than one kind, the last core of the fastest kind: the last core of all is an
    efficiency core on Intel's hybrid CPUs (an i7-12700K's logical processors 16-19), the slowest place for the replay
    (an i7-13700K's Kokiri Forest: 48.7 fps with it there, 60 on a performance core). EfficiencyClass is higher the faster
@@ -1544,11 +1544,11 @@ void hos_sleep_logged(int64_t ns, uint64_t lr) {
     ReleaseSRWLockExclusive(&lk);
 }
 
-/* (longshot) The FPS counter's Breakdown (gpu/vk/vk_fps.cpp, through MkwVkHost slept_ns): the time slept in the game's present poll
+/* (longshot) The FPS counter's Breakdown (gpu/vk/vk_fps.cpp, through LsVkHost slept_ns): the time slept in the game's present poll
    (present.pollSleep below: waiting for its frame's GPU work) and in the window's acquire (host/nn_vi.c: the frame pacing), whichever
    thread they are on (the game simulates on its main thread and records on its presentation thread, which waits for it), and each
    thread's other guest sleeps. A clock read before and after a sleep, only while the Breakdown shows (hos_fps_timing, set by the
-   back end through MkwVkHost fps_timing): off, a load of that flag */
+   back end through LsVkHost fps_timing): off, a load of that flag */
 volatile int hos_fps_timing;
 volatile int64_t hos_poll_slept_ns, hos_acquire_slept_ns;
 _Thread_local int64_t hos_slept_ns[2];
@@ -2072,7 +2072,7 @@ static int vc_thread_priority(HosThread *t, int set, int value) {
 int hos_vcores_on(void) {
     static int on = -1;
     if (on < 0) {
-        on = env_on_or("HOS_VCORES", 1);   /* (mkw-recomp: on unless HOS_VCORES=0; the game's job queues need it) */
+        on = env_on_or("HOS_VCORES", 1);   /* (on unless HOS_VCORES=0; the game's job queues need it) */
     }
     return on;
 }
@@ -2490,7 +2490,7 @@ int hos_vcore_kicked(void) {
     return t && __atomic_load_n(&t->vc_kick, __ATOMIC_RELAXED) != 0;
 }
 /* Lifted code calls this from its interrupt polls with the loop's guest registers still in host registers (a64_poll_cur,
-   mkw_glue.c: the poll hands over no context, so the compiler need not spill them). It, and everything it calls, must never
+   hos_glue.c: the poll hands over no context, so the compiler need not spill them). It, and everything it calls, must never
    read or write the thread's guest context (Ctx) or run guest code: what it would see there may be older than the loop. A
    stall dump of a thread spinning in a polled loop shows such older registers for the same reason. */
 void hos_vcore_checkpoint(void) {

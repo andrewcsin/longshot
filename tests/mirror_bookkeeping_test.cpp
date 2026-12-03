@@ -9,7 +9,7 @@
 
 #include "wb_cpu_words_fast.h"
 
-namespace wb_cpu_words_fast = mkwvk::wb_cpu_words_fast;
+namespace wb_cpu_words_fast = lsvk::wb_cpu_words_fast;
 
 #define CHECK(c)                                                           \
     do {                                                                   \

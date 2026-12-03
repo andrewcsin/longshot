@@ -32,8 +32,8 @@ def main():
 #include <cstdlib>
 #include <initializer_list>
 #include "gpu/vk/upscaler_rows.h"
-namespace ur=mkwvk::upscaler_rows;
-namespace upscaler_rows=mkwvk::upscaler_rows;
+namespace ur=lsvk::upscaler_rows;
+namespace upscaler_rows=lsvk::upscaler_rows;
 using VkFormat=int;
 constexpr int VK_FORMAT_B10G11R11_UFLOAT_PACK32=122,VK_FORMAT_R16G16B16A16_SFLOAT=97;
 struct {int framegen=0;} opts;

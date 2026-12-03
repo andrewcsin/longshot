@@ -27,7 +27,7 @@
 #include <vector>
 
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
-using mkwvk::PageMarks;
+using lsvk::PageMarks;
 
 // ---- vk_memory.cpp: the write-back pages (small: 16 chunks of 64 pages) ----
 namespace wbt {

@@ -45,7 +45,7 @@
 #include "../../game/game.h"   // (the game's: the Debug tab's inventory items, GAME_CHEAT_ITEMS)
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
 #include "vk_paint.h"   // (the renderer's side of the overlay: begin, fonts, record)
-#include "ui_draw.h"   // ((longshot) MKW_UI_OUT_*: what the hosted page asks
+#include "ui_draw.h"   // ((longshot) LS_UI_OUT_*: what the hosted page asks
 #include "vk_ui.h"     // ((longshot) UI, the mods' UI in Rust: under the menu)
 #include "vk_effects.h"   // (the mods' screen effects: a mod's page lists them, each with the player's switch)
 #include "vk_ui_theme.h"
@@ -104,12 +104,12 @@
 extern char** environ;
 #endif
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
-const char* mkwvk_version();   // (vk_version.cpp: the one renderer file builder/crates/build-compile gives the version to)
+const char* lsvk_version();   // (vk_version.cpp: the one renderer file builder/crates/build-compile gives the version to)
 #ifndef LONGSHOT_VERSION   // (a test or a screenshot fixture that compiles this file may give its own)
-#define LONGSHOT_VERSION mkwvk_version()
+#define LONGSHOT_VERSION lsvk_version()
 #endif
 
-namespace mkwvk {
+namespace lsvk {
 namespace i18n {
 const char* engine(const char* english) {
     if (!english || !host || !host->engine_text) return english;
@@ -169,7 +169,7 @@ const char* dlss_why_text(int why) {
     return why > 0 && why < DLSS_WHY_COUNT ? t[why] : nullptr;
 }
 namespace dm = display_modes;
-/// The Output resolution's live preview under way: the game asked the renderer for it (MkwVkRenderer.
+/// The Output resolution's live preview under way: the game asked the renderer for it (LsVkRenderer.
 /// output_preview) and has not answered or seen it end. The rows that change the output's shape or the preview's path
 /// wait for it (row_fixed)
 bool preview_busy() { return output_preview_seconds() != 0; }
@@ -320,7 +320,7 @@ namespace {   // (#1633: the anonymous namespace again, after what the modules a
 // (game/mods/mods-tab): each mod's keys (game.h game_mod_keys: a debug page's key opens it, a mod's keys close its focused
 // window) and the permission prompt, which opens the menu for the hosted tree to show (game_mod_prompt) ----
 /// The page the menu system mod shows, as the game told it (LS_ACTION_PAGE: the page of the rows it read last; it reads a
-/// page's rows as it shows it, and only then): menu_on_tab's. (It was the rows' reads themselves, timed, until MKWVK 77
+/// page's rows as it shows it, and only then): menu_on_tab's. (It was the rows' reads themselves, timed, until LSVK 77
 /// took the rows off the API: never told since, so the microphone test stopped at once)
 std::mutex page_read_mu;
 std::string page_read;
@@ -397,7 +397,7 @@ constexpr float kNoRect[4] = {0, 0, 0, 0};
 void menu_host_ask() {
     ui_host(kNoRect, kNoRect, kHostedMod, 1);
 }
-/// (longshot) What is up, for the control bridge's status (MkwVkRenderer.control_state, version 69): a JSON object into out
+/// (longshot) What is up, for the control bridge's status (LsVkRenderer.control_state, version 69): a JSON object into out
 /// (cap bytes, cut short: "{}"), its length. Any thread: the menu's open flag and UI's snapshot of its last tick
 int menu_control_state(char* out, size_t cap) {
     if (!out || !cap) return 0;
@@ -548,7 +548,7 @@ MenuInputStatus menu_input_status() {
     MenuInputStatus s;
     static char why[128];
     if (host && host->input_status) {
-        MkwVkInputStatus h{};
+        LsVkInputStatus h{};
         host->input_status(&h);
         s.mode = h.mode, s.started = h.started, s.held = h.held, s.diverged = h.diverged;
         s.frame = h.frame, s.end = h.end, s.syncs = h.syncs, s.largest = h.largest;
@@ -1433,7 +1433,7 @@ void menu_tick() {
         // above is its event and enabled governs it.
         // (a queued press counts while the window has the focus; the control bridge's always: a test's windowed run)
         press[i] = host && host->take_key_press
-                       ? mkw_vk_key_press_counts(queued, mine) != 0 && (keys[i] != VK_INSERT || settings_now().menu_shortcut != 1)
+                       ? ls_vk_key_press_counts(queued, mine) != 0 && (keys[i] != VK_INSERT || settings_now().menu_shortcut != 1)
                        : keyboard_enabled[i] && down && !held[i];
         // (a UI text field has the keyboard (ui_owns_text: any UI field's, a mod window's or the in-play debug page's
         // too, not only the menu's): the keyboard's Insert neither opens nor closes the menu there, queued (the control
@@ -1517,10 +1517,10 @@ void menu_tick() {
                  ui_hosted() ? "to the hosted page" : open_now.load() ? "the menu open, no hosted page yet" : "the menu closed");
             if (ui_hosted()) {   // ((longshot) UI's hosted page takes its input itself: the script's keys handed to it)
                 static const struct { const char* name; uint32_t nav; } navs[] = {
-                    {"UP", MKW_UI_NAV_UP}, {"DOWN", MKW_UI_NAV_DOWN}, {"LEFT", MKW_UI_NAV_LEFT}, {"RIGHT", MKW_UI_NAV_RIGHT},
-                    {"ENTER", MKW_UI_NAV_CONFIRM}, {"ESC", MKW_UI_NAV_BACK}, {"TABL", MKW_UI_NAV_TAB_PREV},
-                    {"TABR", MKW_UI_NAV_TAB_NEXT}, {"PADS", MKW_UI_NAV_CONFIRM}, {"PADE", MKW_UI_NAV_BACK},
-                    {"COMPACT", MKW_UI_NAV_COMPACT}};
+                    {"UP", LS_UI_NAV_UP}, {"DOWN", LS_UI_NAV_DOWN}, {"LEFT", LS_UI_NAV_LEFT}, {"RIGHT", LS_UI_NAV_RIGHT},
+                    {"ENTER", LS_UI_NAV_CONFIRM}, {"ESC", LS_UI_NAV_BACK}, {"TABL", LS_UI_NAV_TAB_PREV},
+                    {"TABR", LS_UI_NAV_TAB_NEXT}, {"PADS", LS_UI_NAV_CONFIRM}, {"PADE", LS_UI_NAV_BACK},
+                    {"COMPACT", LS_UI_NAV_COMPACT}};
                 for (const auto& k : navs)
                     if (!strcmp(key, k.name)) ui_host_nav(k.nav);
             }
@@ -1542,7 +1542,7 @@ void menu_tick() {
     menu_refresh = false;
     // (longshot) the mouse, while the menu is open: the cursor in the window image's pixels (mx, my), whether it moved since
     // the last frame (its clicks and wheel are the hosted page's, vk_ui.cpp)
-    MkwVkPointer ptr{};
+    LsVkPointer ptr{};
     int mx = -1, my = -1;
     bool mouse = false, moved = false;
     if (open_now.load() && host && host->pointer) {
@@ -1615,7 +1615,7 @@ void menu_tick() {
             // take it, or a "@close" control closes the menu)
             const uint32_t asks = ui_take_host_asks();
             for (int k : {1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12}) press[k] = false;   // (not 6, F1: the menu's own)
-            press[5] = (asks & (MKW_UI_OUT_BACK | MKW_UI_OUT_CLOSE)) != 0;
+            press[5] = (asks & (LS_UI_OUT_BACK | LS_UI_OUT_CLOSE)) != 0;
             if (close_for_debug.exchange(false)) open_now = false, page = 0;   // (the Mods tab's Open debug page)
             changed = true;
         } else {
@@ -1672,7 +1672,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
     draw_overlays(c, ui, open);
-    ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (the painter records into cmd directly: what this thread recorded through vk_work.h reaches cmd first)
+    ::lsvk::rec::boundary(::lsvk::rec::B_DIRECT);   // (the painter records into cmd directly: what this thread recorded through vk_work.h reaches cmd first)
     ui::record(cmd, index, w, h, colour_vision);
 }
 
@@ -1684,7 +1684,7 @@ void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uin
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
     draw_overlays(c, ui, open);   // (the window's overlays, in its order: menu_record's)
-    ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (the painter records into cmd directly: what this thread recorded through vk_work.h reaches cmd first)
+    ::lsvk::rec::boundary(::lsvk::rec::B_DIRECT);   // (the painter records into cmd directly: what this thread recorded through vk_work.h reaches cmd first)
     ui::record_to(cmd, image, view, w, h, colour_vision);
 }
 
@@ -1987,14 +1987,14 @@ MENU_LOCK(lock_upscaling, "upscaling")
 
 // (#2434: the Controls page's Reset to defaults, by its key apart from the rows)
 
-// ---- (longshot) the game side, through MkwVkHost (vk_api.h, version 49): its settings by key, the colour vision mode the
+// ---- (longshot) the game side, through LsVkHost (vk_api.h, version 49): its settings by key, the colour vision mode the
 // menu's palette follows (vk_menu.h's "the game side") ----
 namespace {
 /// The game side's table, or nullptr while there is none
-const MkwVkHost* game_side() { return host && host->game_setting_count && host->game_setting_row ? host : nullptr; }
+const LsVkHost* game_side() { return host && host->game_setting_count && host->game_setting_row ? host : nullptr; }
 /// The game's setting of this key now, nullptr for none
 const GameSettingRow* game_row_now(const char* key) {
-    const MkwVkHost* g = game_side();
+    const LsVkHost* g = game_side();
     if (!g || !key) return nullptr;
     const int n = g->game_setting_count();
     for (int i = 0; i < n; i++)
@@ -2003,13 +2003,13 @@ const GameSettingRow* game_row_now(const char* key) {
 }
 } // namespace
 bool menu_game_setting(const char* key, int* out) {
-    const MkwVkHost* g = game_side();
+    const LsVkHost* g = game_side();
     if (!g || !game_row_now(key)) return false;
     *out = g->game_setting_get(key);
     return true;
 }
 void menu_game_set(const char* key, int value) {
-    if (const MkwVkHost* g = game_side(); g && g->game_setting_set) g->game_setting_set(key, value);
+    if (const LsVkHost* g = game_side(); g && g->game_setting_set) g->game_setting_set(key, value);
 }
 int menu_colour_vision_mode() {
     // (the Colour vision mod's setting: its output effect corrects the picture, and the Insert menu, drawn after every
@@ -2018,4 +2018,4 @@ int menu_colour_vision_mode() {
     return menu_game_setting("colour_vision", &mode) && mode >= 1 && mode <= 3 ? mode : 0;
 }
 
-} // namespace mkwvk
+} // namespace lsvk

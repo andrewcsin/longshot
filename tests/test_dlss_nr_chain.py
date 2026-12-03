@@ -31,7 +31,7 @@ def main():
 #include <thread>
 #include "gpu/vk/dlss_nr_settings.h"
 #include "gpu/vk/dlss_nr_support.h"
-using namespace mkwvk;
+using namespace lsvk;
 using VkCommandBuffer=int;
 using VkDescriptorType=int;
 enum { VK_NULL_HANDLE, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,

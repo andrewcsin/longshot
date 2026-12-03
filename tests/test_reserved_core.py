@@ -226,7 +226,7 @@ static uint64_t mask_now() {
 static uint64_t reserved;
 static std::mutex seen_mu;
 static std::map<long, std::set<uint64_t>> seen;   // (each reading thread's masks)
-namespace mkwvk {
+namespace lsvk {
 static void logf(const char*, ...) {}
 struct Host {
     uint8_t* (*gpu_ptr)(uint64_t gpu, uint64_t* avail);
@@ -270,9 +270,9 @@ int main() {
         const uint64_t gpu = 3ull << 40, n = 32ull << 20;
         const long tid = syscall(SYS_gettid);
         {
-            mkwvk::ReplayPin pin;
+            lsvk::ReplayPin pin;
             CHECK(mask_now() == reserved);
-            const uint8_t* got = mkwvk::guest_bytes(gpu, n, scratch);
+            const uint8_t* got = lsvk::guest_bytes(gpu, n, scratch);
             for (uint64_t i = 0; i < n; i += 4093) CHECK(got[i] == (uint8_t)((gpu + i) * 13));
         }
         CHECK(mask_now() == process);   // (the pin undone)

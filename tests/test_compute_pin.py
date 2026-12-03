@@ -12,7 +12,7 @@ source: every game compute pipeline (dispatch, load, precompile, the preparation
 compute_pipeline_info, which pins through pin_compute, so all of them ask the caches for the same pipeline; the rule reads
 the program's record, never its SPIR-V; the default is Mesa's Intel driver alone.
 
-And the programs too big for that compiler held to 32 lanes (too_big: two of MKW's, about 12,400 phis, were not built after
+And the programs too big for that compiler held to 32 lanes (too_big: two of the upstream game's, about 12,400 phis, were not built after
 30 minutes and 17 GB): only Mesa's Intel driver, only a pinned stage, only over the limit, 0 none; every compile's turn
 (ComputeTurn) refuses one before it waits at the gate, never a stage of the mesh fallback, and a refused compile is not
 made. No game or GPU is needed.

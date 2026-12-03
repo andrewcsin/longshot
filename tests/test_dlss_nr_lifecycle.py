@@ -24,7 +24,7 @@ def main():
 #include <chrono>
 #include <cstdio>
 #include "gpu/vk/dlss_nr_support.h"
-using namespace mkwvk;
+using namespace lsvk;
 using Clock = std::chrono::steady_clock;
 Clock::time_point now{std::chrono::seconds(100)};
 auto fake_now() { return now; }

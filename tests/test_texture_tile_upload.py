@@ -19,12 +19,12 @@ HARNESS = r"""
 #include <cstring>
 #include <random>
 #include <vector>
-namespace texture_tiles = mkwvk::texture_tiles;
+namespace texture_tiles = lsvk::texture_tiles;
 using texture_tiles::unswizzle;
-// (vk_texture.cpp's anonymous namespace sits inside mkwvk: the cut function names texdecode:: without it)
-namespace texdecode = mkwvk::texdecode;
+// (vk_texture.cpp's anonymous namespace sits inside lsvk: the cut function names texdecode:: without it)
+namespace texdecode = lsvk::texdecode;
 // (the deswizzle the upload falls back to when texture_tiles does not take a level, counted)
-namespace mkwvk::texdecode {
+namespace lsvk::texdecode {
 unsigned fallback_calls;
 bool counted_deswizzle(std::span<uint8_t> linear, std::span<const uint8_t> swizzled, uint32_t bpb, uint32_t width, uint32_t height,
                        uint32_t depth, uint32_t tile_h, uint32_t tile_d) {

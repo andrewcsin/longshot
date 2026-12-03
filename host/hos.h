@@ -5,7 +5,7 @@
    imports it and at the sdk's own definition, so lifted SDK code reaching it lands here too (nx_image.py).
    Everything without a definition gets a generated stub that logs its first call and returns 0.
 
-   Guest address map (mkw-recomp: the 64-bit window of a 39-bit process, reserved whole and committed as used):
+   Guest address map (the 64-bit window of a 39-bit process, reserved whole and committed as used):
      0x01000000 - 0x07000000      system region: our own guest objects (main stack, TLS blocks, thread regions)
      0x80000000 - image end       rtld, main, subsdk0, subsdk1, sdk in Eden's layout (hos_image_base, the lift's)
      0x1000000000 - ...           heap (SetMemoryHeapSize), up from 64 GB
@@ -39,7 +39,7 @@ void hos_hle_counted(HleCount *h, void (*fn)(Ctx *c), Ctx *c);
 #endif
 /* ENTRY_HOOK(0x0xxxxxxx) { ... }: runs at the entry of the lifted guest function at that address (8 hex digits),
    with its arguments in c; return 1 when it handled the call (the function then returns at once, x0 is the result),
-   0 to run the function as usual. (mkw-recomp's build.py spliced these in; Longshot's lift does not, so one defined here
+   0 to run the function as usual. (the upstream port's build.py spliced these in; Longshot's lift does not, so one defined here
    would never run. ENTRY_HOOK_SYM below is spliced.) */
 #define ENTRY_HOOK(addr) int entry_##addr(Ctx *c)
 /* ENTRY_HOOK_SYM(sym) { ... }: the same at the entry of the SDK's definition of the symbol (found in the image's symbol table),
@@ -83,13 +83,14 @@ A64Fn hos_game_lookup(uint64_t addr);                /* the module's a64_lookup:
 extern uint64_t hos_image_base, hos_image_end;       /* (the image's span) */
 extern uint64_t hos_program_id;                      /* (main.npdm's) */
 extern char hos_main_build_id[HOS_BUILD_ID_MAX];     /* (main's NSO build id, hex) */
-/* (oot-recomp) MKW's own hooks at fixed guest addresses (its frame pacer in nvn_native.c / nn_vi.c, its idle loop in
-   hos_thread.c) run only when the lifted main is Mario Kart World's: any other game has other code there */
-int hos_game_is_mkw(void);
+/* (oot-recomp) the upstream game's own hooks at fixed guest addresses (its frame pacer in nvn_native.c / nn_vi.c, its
+   idle loop in hos_thread.c) run only when the lifted main is the upstream game's: any other game has other code
+   there */
+int hos_game_is_upstream(void);
 #define HOS_GAME_TITLE "Longshot"
 uint64_t hos_used_memory(uint64_t base);   /* (hos_mem.c) base + heap + the game's mapped pages: the used memory it is told */
-int hos_commit(uint64_t addr, uint64_t size);          /* (mkw_glue.c) guest pages made usable by host APIs: 1, or 0 if refused */
-/* (mkw_glue.c) host memory the game cannot go on without: never NULL (but for 0 bytes). At the commit limit a failed
+int hos_commit(uint64_t addr, uint64_t size);          /* (hos_glue.c) guest pages made usable by host APIs: 1, or 0 if refused */
+/* (hos_glue.c) host memory the game cannot go on without: never NULL (but for 0 bytes). At the commit limit a failed
    allocation is tried again for up to 5 s, as a guest commit is; then the out-of-memory line and notice, and the game stops.
    what names it in the log. hos_out_of_memory: that line and notice, once a run (wait: shown here, or waited for, before the
    caller stops the game) */
@@ -97,8 +98,8 @@ void *hos_xmalloc(size_t size, const char *what);
 void *hos_xcalloc(size_t count, size_t size, const char *what);
 void *hos_xrealloc(void *old, size_t size, const char *what);
 void hos_out_of_memory(int wait);
-/* (mkw_glue.c) the end of hos_alloc_failed's wait: the line, the notice and the stop (n 0: the size not known, as for
-   the renderer's C++ allocations, MkwVkHost out_of_memory). Does not return */
+/* (hos_glue.c) the end of hos_alloc_failed's wait: the line, the notice and the stop (n 0: the size not known, as for
+   the renderer's C++ allocations, LsVkHost out_of_memory). Does not return */
 void hos_alloc_gave_up(size_t n, const char *what);
 int hos_mem_region(uint64_t addr, uint64_t size);      /* (hos_mem.c) the control bridge: 0 if not wholly in mapped guest memory */
 #if defined(A64_WRITE_TRACK) && defined(A64_GAME_MODULE) && !defined(__EMSCRIPTEN__)
@@ -151,7 +152,7 @@ static inline void hos_guest_copy(uint64_t a, const void *src, uint64_t n) {
     memcpy(p, src, (size_t)n);
     HOS_WRITTEN(p, (size_t)n);
 }
-#define HOS_TICK_HZ 31250000ULL   /* (mkw-recomp: the Switch 2 counter; the SDK checks it at init) */
+#define HOS_TICK_HZ 31250000ULL   /* (the Switch 2 counter; the SDK checks it at init) */
 
 /* ---- logging: HOS_TRACE=1 logs every HLE call that uses HOS_TRACE_CALL. hos_log is info; hos_log_at gives a line another level,
    written after the thread's tag ("[hos host] [trace] vk: ..."), for the launcher's log to show or leave out (docs/dev/developing.md, "Read the log") */

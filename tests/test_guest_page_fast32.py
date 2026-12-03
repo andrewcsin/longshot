@@ -70,7 +70,7 @@ static void check(uint64_t addr) {
     CHECK(f.offset == r.offset, addr);
     if (r.in) {
         CHECK(f.index == r.index, addr);
-        CHECK(r.index < mkwvk::kPageTableEntries, addr);
+        CHECK(r.index < lsvk::kPageTableEntries, addr);
         CHECK((uint64_t(f.index) << 3) < (1ull << 32), addr);   // (the entry's byte in a 32-bit word)
         CHECK(uint32_t(f.index << 3) == uint64_t(r.index) << 3, addr);
         ++inside;
@@ -81,8 +81,8 @@ static void check(uint64_t addr) {
 int main() {
     // (the windows: page_table_census.h's)
     for (int i = 0; i < 3; ++i) {
-        CHECK(kGuestPageWindows[i].base == mkwvk::kPageWindows[i].base, i);
-        CHECK(kGuestPageWindows[i].bytes == mkwvk::kPageWindows[i].bytes, i);
+        CHECK(kGuestPageWindows[i].base == lsvk::kPageWindows[i].base, i);
+        CHECK(kGuestPageWindows[i].bytes == lsvk::kPageWindows[i].bytes, i);
     }
     std::vector<uint64_t> edges;
     for (const auto& w : kGuestPageWindows) {

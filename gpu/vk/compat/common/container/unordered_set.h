@@ -1,4 +1,4 @@
-// mkw-recomp: Eden's Common::unordered_set (boost's flat set there) as std::unordered_set: the API it uses
+// Eden's Common::unordered_set (boost's flat set there) as std::unordered_set: the API it uses
 #pragma once
 
 #include <functional>

@@ -14,7 +14,7 @@
    addresses. Adapted from the MIT-licensed NVN layer of d2r-mobile / MacNativeGames (jhaizhou), which runs TOTK on
    Metal: its semantics, TOTK findings and command records; simplified here where noted.
 
-   mkw-recomp: TOTKPort's hos/nvn_native.c (e88744a) for Mario Kart World's NVN2 (API 231.39): the Switch 2 driver's
+   TOTKPort's hos/nvn_native.c (e88744a) for the upstream game's NVN2 (API 231.39): the Switch 2 driver's
    device limits, GPU addresses over the 64-bit guest window (identity below 1 TB, virtual pools above), and NVN2's
    own procs (program builders, native images, sparse tile layouts, recording modes). The SDK's exports reach the
    same functions as the proc table (nvn2_dispatch, from gen/nvn2_exports.c). */
@@ -129,8 +129,8 @@ static struct nvn_vmap *pool_vmap(const nvn_pool *o) {
     return m && m->gpu == o->gpu ? m : NULL;
 }
 uint64_t nvn_gpu_guest(uint64_t gpu) {
-    /* (mkw-recomp: nothing is mapped below the system region at 16 MB: a small address is an unbound buffer, which
-       TOTK's fully committed 4 GB window read as zeros and MKW's sparse window faults on) */
+    /* (nothing is mapped below the system region at 16 MB: a small address is an unbound buffer, which
+       TOTK's fully committed 4 GB window read as zeros and the upstream game's sparse window faults on) */
     if (gpu < VBASE) return gpu >= HOS_SYSTEM_BASE && gpu < HOS_SPACE_END ? gpu : 0;
     const struct nvn_vmap *m = vmap_find(gpu);
     if (!m) return 0;
@@ -212,7 +212,7 @@ NV(nvnDeviceGetProcAddress) {
     RET(U64(1) ? nvn_native_proc(guest_name(U64(1), name, sizeof name)) : 0);
 }
 /* (longshot) API version 231.40: the game (SDK 22.2.8) skips its graphics setup unless the minor is >= 40 (main
-   0x8348c11c); MKW's driver said 39, which MKW accepts too. */
+   0x8348c11c); the upstream game's driver said 39, which the upstream game accepts too. */
 /* The Switch 2 NVN2 driver's device limits: its nvnDeviceGetInteger (sdk+0x65b680) run for every id under
    Unicorn with a zeroed device. The few it reads from device state (0 there) keep NVN1's value (TOTKPort). */
 static const int devinfo[] = {
@@ -284,7 +284,7 @@ NV(nvnDeviceSetDepthMode) {
         hos_log("nvn: the depth mode is not the one the prepared shaders were made for: their vertex stages draw wrong");
 }
 NV(nvnDeviceFinalizeCommandHandle) {}
-/* (mkw-recomp) GPU time on the CPU's tick clock (31.25 MHz: 32 ns a tick), as on the console: MKW's frame pacer
+/* GPU time on the CPU's tick clock (31.25 MHz: 32 ns a tick), as on the console: the upstream game's frame pacer
    (0x806bced0) takes a timestamp report, ConvertToTick's it and subtracts its own GetSystemTick of the frame's start.
    From hos_now_ns (since boot, where the ticks count from the start) that came to the PC's uptime: always late, the
    game stayed at 30 fps */
@@ -1103,7 +1103,7 @@ NV(nvnProgramFinalize) {
     rx_nvn_program_released((const nvn_prog *)P(0));
     ((nvn_prog *)P(0))->magic = 0;
 }
-/* HOS_SHADER_DUMP=<dir> (mkw-recomp, debugging): each stage's code (from its GPU address, up to 64 KiB while mapped)
+/* HOS_SHADER_DUMP=<dir> (debugging): each stage's code (from its GPU address, up to 64 KiB while mapped)
    and control section (0x800 bytes) as <code address>.code / .ctl, for offline inspection */
 static void dump_stage(uint64_t code, uint64_t ctl) {
     static const char *dir = (const char *)-1;
@@ -1163,10 +1163,10 @@ static int sync_log(void) {   /* (the first 30000 calls; HOS_NVN_SYNC_LOG=<n>: f
 }
 /* Submitted command buffers are held until the queue is flushed (nvnQueueFlush, a present, a finish or a wait on a
    fence): NVN starts a submission's work only then, and the game writes what it reads in between. Handed to the replay
-   at the submit, a frame's draws read some of their constants before the game had written them: MKW's terrain tiles
-   flashed as walls for a frame, we thought; measured, holding made them far more frequent (61 vs 0-9 in a 60 s drive):
-   MKW writes some of a frame's data in place right after its submit, as the console's GPU has read it by then. Off by
-   default; HOS_NVN_HOLD=1: held. */
+   at the submit, a frame's draws read some of their constants before the game had written them: the upstream game's
+   terrain tiles flashed as walls for a frame, we thought; measured, holding made them far more frequent (61 vs 0-9 in a
+   60 s drive): the upstream game writes some of a frame's data in place right after its submit, as the console's GPU
+   has read it by then. Off by default; HOS_NVN_HOLD=1: held. */
 typedef struct { int n; uint64_t h[64]; } held_submit;
 static held_submit held[256];
 static volatile LONG nheld;
@@ -1698,8 +1698,9 @@ static void release_copies(uint64_t lo, uint64_t hi) {
 /* Copies whose control memory the game reused for other data: the console driver's handle is a descriptor written in
    the 64 bytes of control memory a recording takes; a mark written there in its place (the copy's address, and a magic)
    that the game has overwritten means it reused that memory, and the handle is dead on the console too. Copies whose
-   control memory was never added again (MKW frees and reallocates its control memory) were kept for good otherwise:
-   ~40 per 1000 recordings, ~100,000 after 20 minutes. Swept every 25,000 recordings. HOS_NVN_NO_SWEEP=1: not. */
+   control memory was never added again (the upstream game frees and reallocates its control memory) were kept for good
+   otherwise: ~40 per 1000 recordings, ~100,000 after 20 minutes. Swept every 25,000 recordings. HOS_NVN_NO_SWEEP=1:
+   not. */
 #define COPY_MARK 0x4b52414d59504f43ull   /* "COPYMARK" */
 /* (longshot) A slice of the buckets at a time: SWEEP_SLICE of them every SWEEP_EVERY recordings, every bucket once in
    REC_BUCKETS / SWEEP_SLICE * SWEEP_EVERY (~25,000) recordings, as the whole sweep every 25,000 was. That one read every live
@@ -2689,8 +2690,8 @@ NV(nvnWindowSetPresentInterval) {
         static int told;
         if (o->interval != I(1) && told++ < 6) hos_log("nvn: the game sets present interval %d -> %d", o->interval, I(1)), hos_backtrace();
     }
-    extern volatile uint64_t hos_mkw_pacer;   /* (nn_vi.c: its frame pacer, which calls this from 0x806bce24) */
-    if (hos_game_is_mkw() && c->x[30] == 0x806bce28) hos_mkw_pacer = c->x[19];
+    extern volatile uint64_t hos_upstream_pacer;   /* (nn_vi.c: its frame pacer, which calls this from 0x806bce24) */
+    if (hos_game_is_upstream() && c->x[30] == 0x806bce28) hos_upstream_pacer = c->x[19];
     int hos_vi_native_interval(Ctx *c, int requested);
     o->interval = hos_vi_native_interval(c, I(1));
 }
@@ -3192,7 +3193,7 @@ NV(nvnQueuePresentTexture) {
     hos_vi_native_presented(phases);
 }
 
-/* ---- NVN2 (mkw-recomp): what the Switch 2's NVN adds, as MKW uses it ---- */
+/* ---- NVN2: what the Switch 2's NVN adds, as the upstream game uses it ---- */
 
 /* program builders: {device, stage count, NVNshaderData* (16-byte entries)}; the program takes the stages at
    InitializeFromBuilder */
@@ -3811,7 +3812,7 @@ static const nvn_impl impls[] = {
 /* end of table */
 };
 
-/* (mkw-recomp) A proc not implemented here: logged at its first call and answered 0 (initializers: 1, success),
+/* A proc not implemented here: logged at its first call and answered 0 (initializers: 1, success),
    so the game goes on and the log lists what is left. HOS_NVN_STRICT=1: it stops the game, as in TOTKPort. */
 static void unimplemented(Ctx *c, void *name) {
     static int strict = -1;
@@ -3876,7 +3877,7 @@ uint64_t nvn_native_proc(const char *name) {
    2026-10-23 (castle, shown fps: 39.3/40.4 against the emulated GPU's ~33; threaded build 43.9/44.6; rain 52, sky island
    cave 59; it drew the castle black there until NVN programs shared samplers past the browser's 16 a stage).
    HOS_NVN_NATIVE=0: the lifted NVN driver over the emulated Maxwell GPU (hos/gpu.c). */
-int nvn_native_on(void) { return 1; }   /* (mkw-recomp: there is no emulated GPU to fall back to) */
+int nvn_native_on(void) { return 1; }   /* (there is no emulated GPU to fall back to) */
 
 /* An NVN function the SDK exports, called directly (gen/nvn2_exports.c: lift.py --standalone hooks every one, so
    the console driver in the SDK never runs): the same function the proc table hands out */

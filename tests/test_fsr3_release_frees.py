@@ -54,7 +54,7 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyImageView(VkDevice, VkImageView v, const VkA
     need(!b.images, "a view destroyed after its image");
     b.views++;
 }
-namespace mkwvk {
+namespace lsvk {
 static std::vector<std::function<void()>> laters;
 void temporal_later(std::function<void()> f) { laters.push_back(std::move(f)); }
 uint64_t vk_retirement_value() { return signaled + 1; }
@@ -73,9 +73,9 @@ namespace {
 MAIN = r'''
 }   // namespace
 }   // namespace fsr3
-}   // namespace mkwvk
+}   // namespace lsvk
 
-using namespace mkwvk::fsr3;
+using namespace lsvk::fsr3;
 int main() {
     // (every image FSR 3.1 makes, as prepare leaves them: two views of the mipped ones' levels besides their own)
     uintptr_t next = 1, mipped = 0;
@@ -99,7 +99,7 @@ int main() {
         signaled++, gpu_done = signaled;
         if (frame == 4) {
             std::vector<std::function<void()>> due;
-            due.swap(mkwvk::laters);
+            due.swap(lsvk::laters);
             for (auto& f : due) f();
         }
     }

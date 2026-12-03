@@ -1,7 +1,7 @@
 #include "../gpu/vk/dlss_nr_settings.h"
 #include <cassert>
 #include <cstdio>
-using namespace mkwvk::dlss_nr;
+using namespace lsvk::dlss_nr;
 int main() {
     Edits edits;
     Settings a;

@@ -259,7 +259,7 @@ static void area_save(void) {
     fclose(f);
 }
 
-/* ---- the Insert menu's side (MkwVkHost: nfc_count, nfc_name, nfc_tap, nfc_state) ---------------------------------------------- */
+/* ---- the Insert menu's side (LsVkHost: nfc_count, nfc_name, nfc_tap, nfc_state) ---------------------------------------------- */
 int hos_nfc_count(void) {
     AcquireSRWLockExclusive(&nfc_lk);
     list_files();
@@ -511,7 +511,7 @@ static void reader_start(void) {
     static LONG started;
     if (!InterlockedExchange(&started, 1)) CreateThread(NULL, 0, reader_main, NULL, 0, NULL);
 }
-/* The Insert menu's Scan row (MkwVkHost.nfc_scan): start 1 begins a scan; returns its state (SCAN_*: 0 none, 1 looking for a
+/* The Insert menu's Scan row (LsVkHost.nfc_scan): start 1 begins a scan; returns its state (SCAN_*: 0 none, 1 looking for a
    tag, 2 saved, 3 no tag in ten seconds, 4 the tag is no figure's, 5 no controller, 6 failed, 7 unavailable: the builder
    serves no pads, and the controller is the builder's to read, build_core::switch2).
    The saved file's name: hos_nfc_scan_name */

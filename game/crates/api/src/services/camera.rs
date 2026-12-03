@@ -287,8 +287,6 @@ pub(crate) struct CameraService {
     hides: Slots<LiveKey>,
     proj: Projection,
     proj_frame: i64,
-    /// The picture's width over its height (the renderer's: 16:9 until it says).
-    pub(crate) aspect: f64,
     /// When the right stick last turned a rig (the host's clock; 0 never).
     turned_ns: i64,
     /// The mods' field-of-view factors (`setFovScale`), in the order they were first set, each a live effect.
@@ -305,7 +303,6 @@ impl Default for CameraService {
             hides: Slots::new(HandleType::GamePause, HOLDS_MAX),
             proj: Projection::default(),
             proj_frame: -1,
-            aspect: 16.0 / 9.0,
             turned_ns: 0,
             fov_scales: Vec::new(),
         }
@@ -530,9 +527,13 @@ impl CameraService {
         };
         self.proj_frame = frame;
         self.proj = Projection::default();
-        if !(c.fov > 0.01 && c.fov < 3.1) || !(self.aspect > 0.1 && self.aspect < 10.0) {
+        // (the angle the 16:9 frame has, recorded, and the picture the game's lens opens it for)
+        let picture = game_core::camera::lens::picture();
+        let aspect = f64::from(picture);
+        if !(c.fov > 0.01 && c.fov < 3.1) || !(aspect > 0.1 && aspect < 10.0) {
             return self.proj;
         }
+        let tan_half = (c.fov * 0.5).tan() * f64::from(game_core::camera::lens::taller(picture));
         // (the matrix recorded with the eye, in the same view build; one older than a frame or two is from before a load)
         let matrix = c.matrix().filter(|_| (c.at_ns - c.matrix_ns).abs() < 100_000_000).map(|m| {
             let mut rows = [[0.0; 4]; 3];
@@ -549,7 +550,7 @@ impl CameraService {
             },
         };
         let lens = self.over.iter().next().map_or(NO_LENS, |(_, _, o)| o.rig.lens);
-        self.proj = Projection { have: true, rows, tan_half: (c.fov * 0.5).tan(), aspect: self.aspect, lens };
+        self.proj = Projection { have: true, rows, tan_half, aspect, lens };
         self.proj
     }
 }
@@ -559,13 +560,6 @@ impl Services {
     #[must_use]
     pub fn pause_held(&self) -> bool {
         self.camera.borrow().pauses.len() > 0
-    }
-
-    /// The picture's ratio, as the renderer draws it (16:9 until told).
-    pub fn set_picture_aspect(&self, aspect: f64) {
-        if aspect.is_finite() && aspect > 0.0 {
-            self.camera.borrow_mut().aspect = aspect;
-        }
     }
 
     /// A world point through this frame's view (read once a frame); `None` while there is no gameplay view.

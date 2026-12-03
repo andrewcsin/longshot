@@ -1831,6 +1831,26 @@ mod tests {
         assert_ne!(windows_drivers(reg, &env), updated);
     }
 
+    /// The Windows sandbox makes the drivers' shader cache folders in `%LOCALAPPDATA%` before each confined start
+    /// (build_core::sandbox_windows::plan::DRIVER_CACHES: AMD's VkCache on an NVIDIA PC too). The drivers' id, which
+    /// names the shader cache folder and keys the preparation, is the same before and after: else the start after the
+    /// first confined one found another, empty cache folder and prepared every shader again.
+    #[test]
+    fn windows_drivers_are_the_same_once_the_sandbox_made_the_drivers_cache_folders() {
+        let d = crate::scratch("shaders-windows-sandbox-caches");
+        let local = d.join("Local");
+        std::fs::create_dir_all(&local).unwrap();
+        let reg = |_: &str| -> (Vec<(String, String)>, Vec<String>) { (vec![], vec![]) };
+        let env = |k: &str| (k == "LOCALAPPDATA").then(|| local.display().to_string());
+        let before = windows_drivers(reg, &env);
+        for c in build_core::sandbox_windows::plan::DRIVER_CACHES {
+            // (the list is written with Windows' separator; this test runs on Linux too)
+            std::fs::create_dir_all(c.split('\\').fold(local.clone(), |d, part| d.join(part))).unwrap();
+        }
+        assert_eq!(windows_drivers(reg, &env), before, "the sandbox's folders changed the drivers' id");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn the_drivers_are_known_on_linux_and_where_their_caches_are_is_no_part_of_them() {
         let id = driver_id(|_| None);

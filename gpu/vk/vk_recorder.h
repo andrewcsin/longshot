@@ -87,7 +87,7 @@ void logf(const char* fmt, ...);        // (vk_main.cpp)
     A(vkCmdClearColorImage) A(vkCmdClearDepthStencilImage) A(vkCmdClearAttachments) V(vkCmdFillBuffer) A(vkCmdUpdateBuffer)          \
     V(vkCmdBeginQuery) V(vkCmdEndQuery)                                                                                            \
     V(vkCmdBindPipeline) A(vkCmdBindDescriptorSets) V(vkCmdBindIndexBuffer) A(vkCmdBindVertexBuffers2) A(vkCmdPushConstants)        \
-    A(vkCmdPushDescriptorSetKHR)                                                                                                   \
+    A(vkCmdPushDescriptorSetKHR) A(vkCmdPushDescriptorSetWithTemplateKHR)                                                          \
     A(vkCmdSetViewport) A(vkCmdSetScissor) A(vkCmdSetViewportWithCount) A(vkCmdSetScissorWithCount) A(vkCmdSetBlendConstants)       \
     V(vkCmdSetStencilReference) V(vkCmdSetStencilCompareMask) V(vkCmdSetStencilWriteMask) V(vkCmdSetStencilOp) V(vkCmdSetDepthBias) \
     V(vkCmdSetDepthBiasEnable) V(vkCmdSetLineWidth) V(vkCmdSetDepthBoundsTestEnable) V(vkCmdSetCullMode) V(vkCmdSetFrontFace)       \
@@ -106,7 +106,7 @@ void logf(const char* fmt, ...);        // (vk_main.cpp)
     K(vkWaitForFences) K(vkResetFences) K(vkWaitSemaphores) K(vkGetSemaphoreCounterValue)                                         \
     K(vkGetQueryPoolResults) K(vkResetQueryPool) K(vkGetQueueCheckpointDataNV) K(vkGetDeviceFaultInfoEXT) K(vkResetDescriptorPool)  \
     K(vkDestroyBuffer) K(vkDestroyImage) K(vkDestroyImageView) K(vkDestroyBufferView) K(vkDestroySampler) K(vkDestroyPipeline)      \
-    K(vkDestroyPipelineLayout) K(vkDestroyDescriptorSetLayout) K(vkDestroyDescriptorPool) K(vkDestroyQueryPool)                   \
+    K(vkDestroyPipelineLayout) K(vkDestroyDescriptorSetLayout) K(vkDestroyDescriptorUpdateTemplate) K(vkDestroyDescriptorPool) K(vkDestroyQueryPool) \
     K(vkDestroyShaderModule) K(vkDestroyPipelineCache) K(vkDestroyFence) K(vkDestroySemaphore) K(vkDestroySwapchainKHR)           \
     K(vkDestroySurfaceKHR) K(vkDestroyDevice) K(vkDestroyInstance) K(vkFreeMemory)                                                 \
     M(vmaDestroyBuffer) M(vmaDestroyImage) M(vmaInvalidateAllocation) M(vmaFreeMemory)
@@ -118,7 +118,8 @@ enum Op : uint16_t {
     RX_REC_CALLS(RX_REC_OP, RX_REC_OP)
 #undef RX_REC_OP
     OP_COUNT,
-    OP_PART = OP_COUNT   // (RX_VK_RECORDER_PARTS: a part's end and submit, post_part; no vkCmd* call)
+    OP_PART = OP_COUNT,   // (RX_VK_RECORDER_PARTS: a part's end and submit, post_part; no vkCmd* call)
+    OP_UPDATE_SET         // (vkUpdateDescriptorSetWithTemplate + vkCmdBindDescriptorSets)
 };
 inline const char* op_name(uint32_t op) {
     static const char* const names[] = {
@@ -126,7 +127,8 @@ inline const char* op_name(uint32_t op) {
         RX_REC_CALLS(RX_REC_NAME, RX_REC_NAME)
 #undef RX_REC_NAME
     };
-    return op < OP_COUNT ? names[op] : op == OP_PART ? "a part's end and submit" : "?";
+    return op < OP_COUNT ? names[op] : op == OP_PART ? "a part's end and submit"
+         : op == OP_UPDATE_SET ? "descriptor set template update+bind" : "?";
 }
 
 /// (THREAD) where the producer waited for the recorder: each boundary call, then the recorder's own reasons
@@ -139,7 +141,7 @@ enum Bound : uint16_t {
     B_NOMEM,           // a packet bigger than the ring's room for it, or no ring
     B_RING_FULL,       // backpressure: the ring had no room
     B_FOREIGN,         // a thread without replay_mu made a call while the recorder was busy
-    B_DIRECT,          // code about to record into a command buffer directly, outside vk_work.h (Dear ImGui: vk_menu.cpp)
+    B_DIRECT,          // code about to record into a command buffer directly, outside vk_work.h (the painter: vk_menu.cpp)
     B_PART,            // (parts) a part's submit: its slot's reuse, a wait for its recording (vk_replay.cpp)
     B_QUEUE_LOCK,      // (parts) the queue's lock about to be taken: the parts handed over submitted first (QueueMutex)
     B_COUNT
@@ -1097,7 +1099,7 @@ constexpr bool parts_unordered(Bound k) {
 /// producer goes on to allocate and write descriptor sets from the pool itself, so the calls stay direct, on the producer: only
 /// the wait goes. slot_begin() checks the recorder has run the slot's last end (the ring's position after it, produced() at that
 /// end); if not, or with the switch off, the calls wait as before. OwnSlot marks the call sites, and only those: every other
-/// reset, begin and destruction still waits (the frame's command buffer, ImGui, NGX, FSR). tests/test_recorder_own_idle.py
+/// reset, begin and destruction still waits (the frame's command buffer, the painter, NGX, FSR). tests/test_recorder_own_idle.py
 inline constinit thread_local bool t_slot_ready = false, t_own_slot = false;
 constexpr bool own_slot_call(Bound k) {
     return k == B_vkResetCommandPool || k == B_vkBeginCommandBuffer || k == B_vkResetDescriptorPool || k == B_vkDestroyDescriptorPool;
@@ -1855,6 +1857,44 @@ RX_REC_PACKER void pk_vkCmdPushDescriptorSetKHR(VkCommandBuffer cb, VkPipelineBi
            [&] { ::vkx::vkCmdPushDescriptorSetKHR(cb, bp, layout, set, n, w); });
 }
 inline constexpr auto& rx_vkCmdPushDescriptorSetKHR = Route<::vkx::vkCmdPushDescriptorSetKHR, pk_vkCmdPushDescriptorSetKHR>::call;
+
+inline thread_local size_t g_template_bytes = 0;
+
+RX_REC_PACKER void pk_vkCmdPushDescriptorSetWithTemplateKHR(VkCommandBuffer cb, VkDescriptorUpdateTemplate tpl,
+                                                            VkPipelineLayout layout, uint32_t set, const void* data) {
+    const size_t n = g_template_bytes;
+    g_template_bytes = 0;
+    if (!data || !n)
+        return fallback([&] { ::vkx::vkCmdPushDescriptorSetWithTemplateKHR(cb, tpl, layout, set, data); });
+    Enc e;
+    const void* c = e.dup_bytes(data, n);
+    e.emit(OP_vkCmdPushDescriptorSetWithTemplateKHR,
+           [=] { ::vkx::vkCmdPushDescriptorSetWithTemplateKHR(cb, tpl, layout, set, c); },
+           [&] { ::vkx::vkCmdPushDescriptorSetWithTemplateKHR(cb, tpl, layout, set, data); });
+}
+inline constexpr auto& rx_vkCmdPushDescriptorSetWithTemplateKHR = Route<::vkx::vkCmdPushDescriptorSetWithTemplateKHR, pk_vkCmdPushDescriptorSetWithTemplateKHR>::call;
+
+template <class Pack>
+RX_REC_PACKER void update_and_bind_descriptor_set(VkDevice dev, VkDescriptorSet set, VkDescriptorUpdateTemplate tpl,
+                                                   VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout layout,
+                                                   size_t data_bytes, const Pack& pack) {
+    Enc e;
+    uint8_t* dst = e.alloc<uint8_t>(data_bytes);
+    if (dst) pack(dst);
+    e.emit(OP_UPDATE_SET,
+           [=] {
+               ::vkx::vkUpdateDescriptorSetWithTemplate(dev, set, tpl, dst);
+               ::vkx::vkCmdBindDescriptorSets(cb, bp, layout, 0, 1, &set, 0, nullptr);
+           },
+           [&] {
+               uint8_t stack_buf[4096];
+               std::vector<uint8_t> heap_buf;
+               uint8_t* tmp = data_bytes <= sizeof(stack_buf) ? stack_buf : (heap_buf.resize(data_bytes), heap_buf.data());
+               pack(tmp);
+               ::vkx::vkUpdateDescriptorSetWithTemplate(dev, set, tpl, tmp);
+               ::vkx::vkCmdBindDescriptorSets(cb, bp, layout, 0, 1, &set, 0, nullptr);
+           });
+}
 
 RX_REC_PACKER void pk_vkCmdSetViewport(VkCommandBuffer cb, uint32_t first, uint32_t n, const VkViewport* v) {
     Enc e;

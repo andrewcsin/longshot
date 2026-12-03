@@ -36,7 +36,7 @@ HARNESS = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "prompts_base.h"
+#include <stddef.h>
 static char said[256];
 static void hos_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vsnprintf(said, sizeof said, fmt, ap); va_end(ap); }
 enum { WINDOW = 1 << 22 };
@@ -52,13 +52,19 @@ static int hos_regions(uint64_t (*out)[2], int cap) {   /* (two regions: 0x10000
     out[1][0] = 0x200000, out[1][1] = 0x300000;
     return 2;
 }
-static struct { uint64_t data_len; struct { uint64_t lo; } l; } tex;   /* (the textures not served yet) */
+static struct { int known; } tex;
+static const void *lay_src;
+static int game_prompts_textures_found(uint32_t *found) { if (found) *found = 0; return 0; }
+static struct { uint64_t base, size; size_t nranges; } published;
+static void game_prompts_layouts_found(const void *src, uint64_t base, uint64_t n, const uint32_t (*ranges)[2], size_t kept) {
+    if (!src || (kept && (!ranges || ranges[0][0] != 100 || ranges[0][1] != 2))) abort();
+    published.base = base;
+    published.size = n;
+    published.nranges = kept;
+}
 %(run)s
-%(live)s
-%(keep)s
 %(layout)s
 %(free)s
-static Live lay;
 static Layout lay_start;
 static uint8_t lay_head[32];
 static uint64_t lay_n;
@@ -75,14 +81,15 @@ static uint8_t file[N];
 static const uint8_t ring[2] = {0xa0, 0x42};
 /* the runs served: runs of them, at 100, 200, 300 */
 static void serve(int runs) {
-    free(lay.ranges);
-    memset(&lay, 0, sizeof lay);
+    lay_src = file;
+    memset(&published, 0, sizeof published);
     lay_start.n = (size_t)runs;
     lay_start.runs = (Run *)calloc(3, sizeof(Run));
     for (int r = 0; r < runs; r++) lay_start.runs[r].off = 100 * (r + 1), lay_start.runs[r].len = 2, lay_start.runs[r].data = ring;
     memcpy(lay_head, file, sizeof lay_head);
     memcpy(lay_tail, file + N - sizeof lay_tail, sizeof lay_tail);
     lay_tail_n = sizeof lay_tail;
+    (void)lay_tail_n;   /* stock discovery does not read a tail sample */
     lay_n = N;
     said[0] = 0;
 }
@@ -100,19 +107,19 @@ int main(void) {
     serve(3);
     copy(EARLY, 0, 3);
     tick();
-    CHECK(lay.base == 0);
+    CHECK(published.base == 0);
     copy(EARLY, 1, 3);
     tick();
-    CHECK(lay.base == 0);   /* (unpacked just now, maybe: at the next look) */
+    CHECK(published.base == 0);   /* (unpacked just now, maybe: at the next look) */
     tick();
-    CHECK(lay.base == EARLY);
-    CHECK(lay.nranges == 3);
-    CHECK(lay.lo == EARLY && lay.hi == EARLY + N);
+    CHECK(published.base == EARLY);
+    CHECK(published.nranges == 3);
+    CHECK(published.size == N);
     /* found: the runs served let go, and not searched again when live_layouts lets the layouts go */
     CHECK(lay_n == 0 && lay_start.runs == NULL && lay_start.n == 0);
-    lay.base = 0;
+    published.base = 0;
     tick();
-    CHECK(lay.base == 0);
+    CHECK(published.base == 0);
     printf("ok\n");
     return 0;
 }
@@ -127,8 +134,8 @@ int main(void) {
     copy(LATE, 1, 3);
     tick();
     tick();
-    CHECK(lay.base == LATE);
-    CHECK(lay.nranges == 3);
+    CHECK(published.base == LATE);
+    CHECK(published.nranges == 3);
     printf("ok\n");
     return 0;
 }
@@ -143,8 +150,8 @@ int main(void) {
     window[EARLY + 300] = 0x11;
     tick();
     tick();
-    CHECK(lay.base == EARLY);
-    CHECK(lay.nranges == 2);
+    CHECK(published.base == EARLY);
+    CHECK(published.nranges == 2);
     CHECK(strstr(said, "1 of the layouts' 3 runs served") != NULL);
     printf("ok\n");
     return 0;
@@ -158,12 +165,12 @@ int main(void) {
     serve(0);
     copy(EARLY, 0, 0);
     tick();
-    CHECK(lay.base == 0);
+    CHECK(published.base == 0);
     copy(EARLY, 1, 0);
     tick();
     tick();
-    CHECK(lay.base == EARLY);
-    CHECK(lay.nranges == 0);
+    CHECK(published.base == EARLY);
+    CHECK(published.nranges == 0);
     printf("ok\n");
     return 0;
 }
@@ -176,10 +183,10 @@ int main(void) {
     serve(3);
     copy(EARLY, 0, 3);
     for (int i = 0; i < 29; i++) tick();
-    CHECK(lay.base == 0);
+    CHECK(published.base == 0);
     tick();
-    CHECK(lay.base == EARLY);
-    CHECK(lay.nranges == 0);
+    CHECK(published.base == EARLY);
+    CHECK(published.nranges == 0);
     CHECK(strstr(said, "3 of the layouts' 3 runs served are no longer as served") != NULL);
     printf("ok\n");
     return 0;
@@ -192,17 +199,17 @@ int main(void) {
     serve(3);
     copy(EARLY, 1, 3);
     tick();
-    CHECK(lay.base == 0);
+    CHECK(published.base == 0);
     copy(EARLY, 0, 3);   /* the first copy vanished and the address is reused */
     tick();
-    CHECK(lay.base == 0);
+    CHECK(published.base == 0);
     copy(EARLY, 1, 3);
     tick();
-    CHECK(lay.base == 0);   /* the replacement copy needs its own second look */
+    CHECK(published.base == 0);   /* the replacement copy needs its own second look */
     window[EARLY + 200] = 0x55;
     tick();
-    CHECK(lay.base == EARLY);
-    CHECK(lay.nranges == 2);
+    CHECK(published.base == EARLY);
+    CHECK(published.nranges == 2);
     printf("ok\n");
     return 0;
 }
@@ -216,11 +223,11 @@ int main(void) {
     serve(3);
     copy(EARLY, 1, 3);
     tick();
-    CHECK(lay.base == 0);
+    CHECK(published.base == 0);
     window[EARLY + 200] = 0x55;
     tick();
-    CHECK(lay.base == EARLY);
-    CHECK(lay.nranges == 2);
+    CHECK(published.base == EARLY);
+    CHECK(published.nranges == 2);
     printf("ok\n");
     return 0;
 }
@@ -235,9 +242,9 @@ int main(void) {
     lay_tail_n = 0;
     copy(EARLY, 1, 0);
     for (int i = 0; i < 29; i++) tick();
-    CHECK(lay.base == 0);
+    CHECK(published.base == 0);
     tick();
-    CHECK(lay.base == EARLY);
+    CHECK(published.base == EARLY);
     printf("ok\n");
     return 0;
 }
@@ -251,12 +258,12 @@ int main(void) {
     copy(EARLY, 0, 3);
     tick();
     tick();
-    CHECK(lay.base == 0);
+    CHECK(published.base == 0);
     copy(EARLY, 1, 3);
     tick();
     tick();
-    CHECK(lay.base == EARLY);
-    CHECK(lay.nranges == 3);
+    CHECK(published.base == EARLY);
+    CHECK(published.nranges == 3);
     printf("ok\n");
     return 0;
 }
@@ -270,20 +277,22 @@ LIVE_ONLY = r'''
 typedef long LONG;
 enum { PART_TEXTURES, PART_LAYOUTS, PART_FONT, PARTS, BINDS = 4, BUTTON_BINDS = 4 };
 enum { HOS_PROMPTS_LIVE_TEXTURES = 1, HOS_PROMPTS_LIVE_LAYOUTS = 2, HOS_PROMPTS_LIVE_TEXTS = 4, HOS_PROMPTS_LIVE_ALL = 7 };
-static struct { struct { uint64_t base; } l; } tex;
-static struct { uint64_t base; } lay;
-static struct { uint64_t at; } font;
+static struct { uint32_t found; } tex;
+static uint64_t layout_at;
+static uint64_t game_prompts_layouts_at(void) { return layout_at; }
+static uint64_t game_prompts_font_at(void) { return 0; }
+static int game_prompts_textures_found(uint32_t *found) { if (found) *found = 0; return 0; }
+static void game_prompts_now(int face, const int *bind) { (void)face; (void)bind; }
 static uint64_t lay_n;
 static volatile LONG romfs_state[3] = {3, 3, 2};
 static int live_face_now, live_bind_now[BINDS], part_face[PARTS], part_bind[PARTS][BINDS];
-static int tex_lock, chosen_face = 1, written_face = -1;
+static int served_face[PARTS], served_bind[PARTS][BINDS];
+static int chosen_face = 1, written_face = -1;
 static LONG InterlockedCompareExchange(volatile LONG *p, LONG v, LONG expected) { LONG old = *p; if (old == expected) *p = v; return old; }
 static LONG InterlockedExchange(volatile LONG *p, LONG v) { LONG old = *p; *p = v; return old; }
-static void AcquireSRWLockExclusive(int *p) { (void)p; }
-static void ReleaseSRWLockExclusive(int *p) { (void)p; }
 static int64_t hos_now_ns(void) { static int64_t now; return now += 200000000; }
 static void find_layouts(void) {}
-static void current_binds(int *bind) { memset(bind, 0, BINDS * sizeof *bind); }
+static void hos_prompts_current_binds(int *bind) { memset(bind, 0, BINDS * sizeof *bind); }
 static int live_face(void) { return chosen_face; }
 static int setup(char *dir, size_t n, int *start) { (void)dir; (void)n; (void)start; return 1; }
 static void texture_bin(const char *dir, int face) { (void)dir; (void)face; }
@@ -293,7 +302,7 @@ static void live_font(const char *dir, int face) { (void)dir; (void)face; }
 %(parts_live)s
 %(live_update)s
 int main(void) {
-    lay.base = 0x10000; /* found, search closed; textures and font supplied by a mod */
+    layout_at = 0x10000; /* found, search closed; textures and font supplied by a mod */
     if (hos_prompts_live_parts() != HOS_PROMPTS_LIVE_ALL) return 1;
     hos_prompts_live();
     if (written_face != 1 || part_face[PART_LAYOUTS] != 1) return 1;
@@ -307,22 +316,31 @@ int main(void) {
 
 
 STREAMED_TAIL = r'''
-#include "prompts_base.h"
 #include <assert.h>
-typedef HosPatchRun Run;
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+%(run)s
 static uint8_t lay_head[32], lay_tail[64];
+static size_t recorded;
+static uint64_t game_prompts_base_size(const void *base) { (void)base; return 256; }
+static int game_prompts_base_at(const void *base, uint64_t off, void *out, uint64_t n) {
+    if (off != 192 || n > recorded) return 0;
+    memcpy(out, base, (size_t)n);
+    return 1;
+}
 %(in_runs)s
 %(read_tail)s
 int main(void) {
-    uint8_t record[8 + sizeof lay_tail] = {192, 0, 0, 0, 64};
-    HosPromptsBase base = {.size = 256, .nruns = 1, .runs = record};
+    uint8_t sample[64] = {0};
+    recorded = sizeof sample;
     const Run overlaps = {.off = 203, .len = 4};
-    assert(read_layout_tail(&base, NULL, 0, lay_tail) == 0);  /* padding */
-    record[9] = 1;
-    assert(read_layout_tail(&base, NULL, 0, lay_tail) == sizeof lay_tail && lay_tail[1] == 1);
-    assert(read_layout_tail(&base, &overlaps, 1, lay_tail) == 0);
-    base.nruns = 0;  /* old base without the tail signature */
-    assert(read_layout_tail(&base, NULL, 0, lay_tail) == 0);
+    assert(read_layout_tail(sample, NULL, 0, lay_tail) == 0);  /* padding */
+    sample[1] = 1;
+    assert(read_layout_tail(sample, NULL, 0, lay_tail) == sizeof lay_tail && lay_tail[1] == 1);
+    assert(read_layout_tail(sample, &overlaps, 1, lay_tail) == 0);
+    recorded = 0;  /* old base without the tail signature */
+    assert(read_layout_tail(sample, NULL, 0, lay_tail) == 0);
     puts("ok");
     return 0;
 }
@@ -337,12 +355,11 @@ def main():
     if not cc or not cc[0]:
         raise SystemExit("missing C compiler (set CC or install gcc or clang)")
     src = (ROOT / "host" / "prompts.c").read_text(encoding="utf-8")
-    run = next(line for line in src.splitlines() if line.startswith("typedef HosPatchRun Run;"))
-    live = src[src.rindex("typedef struct {", 0, src.index("} Live;")):src.index("} Live;") + len("} Live;")]
+    header = (ROOT / "game" / "game.h").read_text(encoding="utf-8")
+    run = block(header, "typedef struct GamePromptsRun ") + " GamePromptsRun;\ntypedef GamePromptsRun Run;"
     layout = src[src.index("typedef struct {\n    Run *runs;"):src.index("} Layout;") + len("} Layout;")]
     parts = {
-        "run": run, "live": live, "layout": layout,
-        "keep": block(src, "static void keep_ranges("),
+        "run": run, "layout": layout,
         "free": block(src, "static void layout_free("),
         "as_served": block(src, "static int run_as_served("),
         "run_here": block(src, "static int run_here(") if "static int run_here(" in src else "",
@@ -360,15 +377,15 @@ def main():
              ("layouts only", LIVE_ONLY % parts))
     if "static size_t read_layout_tail(" in src:
         cases += (("streamed tail", STREAMED_TAIL % {
+            "run": run,
             "in_runs": block(src, "static int in_runs("),
             "read_tail": block(src, "static size_t read_layout_tail("),
         }),)
     with tempfile.TemporaryDirectory() as tmp:
         for name, text in cases:
-            c, exe = Path(tmp) / (name.replace(" ", "_").replace(",", "") + ".c"), Path(tmp) / name.replace(" ", "_").replace(",", "")
+            c, exe = Path(tmp) / (name.replace(" ", "_").replace(",", "") + ".c"), Path(tmp) / (name.replace(" ", "_").replace(",", "") + ".exe")
             c.write_text(text, encoding="utf-8")
-            extra = [str(ROOT / "host" / "prompts_base.c")] if name == "streamed tail" else []
-            subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I", str(ROOT / "host"), str(c), *extra, "-o", str(exe)],
+            subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I", str(ROOT / "host"), str(c), "-o", str(exe)],
                            check=True)
             out = subprocess.run([str(exe)], capture_output=True, text=True)
             check(out.returncode == 0 and out.stdout.strip() == "ok", "%s: %s" % (name, (out.stderr or out.stdout).strip()))

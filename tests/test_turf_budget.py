@@ -143,6 +143,14 @@ int main() {
     static_assert(off.density == 0 && off.reach == 57 && off.fade_start == 12);
     static_assert(matching_preset(off) == 0);
     static_assert(matching_preset({30, 20, 0}) == 1);
+    // Finer-pitch atlases (e.g. Market_Child's 0.125 vs Hyrule Field's 0.25) scale quota by area (pitch / 0.25)^2.
+    assert(pitch_scaled_quota(150, 0.25f, true) == 150);
+    assert(pitch_scaled_quota(150, 0.125f, true) == 38);
+    assert(pitch_scaled_quota(55, 0.125f, true) == 14);
+    assert(pitch_scaled_quota(150, 0.50f, true) == 150);
+    assert(pitch_scaled_quota(150, 0.0f, false) == 150);
+    assert(pitch_scaled_quota(1, 0.125f, true) == 1);
+    assert(pitch_scaled_quota(0, 0.125f, true) == 0);
     static_assert(matching_preset(default_settings) == default_preset);
     static_assert(matching_preset({150, 50, 20}) == 3);
     static_assert(matching_preset({150, 100, 43}) == preset_count - 1);
@@ -210,7 +218,7 @@ int read_actor(float position[3]) {
     position[2] = live_x + 2;
     return 1;
 }
-struct Host { int (*turf_actor_position)(float[3]) = read_actor; } test_host, *host = &test_host;
+struct Host { uint32_t version = 81; int (*turf_actor_position)(float[3]) = read_actor; } test_host, *host = &test_host;
 bool sim_turf_pools_on() { return actor_path; }
 bool async_on() { return asynchronous; }
 bool sync_waits_on() { return ordered; }

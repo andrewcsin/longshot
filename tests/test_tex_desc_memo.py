@@ -529,7 +529,7 @@ def mutate_header(src_text, variant):
     if variant == "skip_samp_sync":
         old = "st.samp_gen != samp_gen"
         assert old in src_text
-        return src_text.replace(old, "((void)samp_gen, false)", 1)
+        return src_text.replace(old, "((void)samp_gen, false)")   # (asked in both: whether to look, and whether to wipe)
     if variant == "skip_touch":
         old = "if (e.tex && e.tex_epoch != build_tex_epoch) touch_fn(st, e, build_tex_epoch, defer_ok);"
         assert old in src_text

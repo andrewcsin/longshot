@@ -87,6 +87,7 @@ char test_logs[1024 * 1024];
 int hos_trace, test_fail_renames, test_crash_apply, test_apply_count;
 int hos_hle_stats;   /* (HOS_HLE_STATS: off here, every HLE runs its body directly) */
 void hos_hle_counted(HleCount *h, void (*fn)(Ctx *c), Ctx *c) { (void)h; fn(c); }
+void game_save_note(int kind, const char *rel) { (void)kind; (void)rel; }   /* (game/game.h: the mods' storage told of a save; none here) */
 int test_fail_journal_move, test_fail_journal_delete, test_committed_deletes;
 #ifndef _WIN32
 static pthread_rwlock_t *test_save_lock;
@@ -184,7 +185,6 @@ void hos_sdl_vibration_shutdown(void) {}
 void hos_ab_end(void) {}
 void game_close_log(void) {}
 void game_shutdown(void) {}
-void game_save_note(int kind, const char *rel) { (void)kind; (void)rel; }   /* (game/game.h: the mods' storage told of a save; none here) */
 void hos_net_finish(void) {}
 void hos_crash_clean_end(void) {}
 /* HOS_CLOSE_FINISH */

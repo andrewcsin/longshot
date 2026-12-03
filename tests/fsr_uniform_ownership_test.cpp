@@ -32,6 +32,7 @@ template<class T> T handle() { return reinterpret_cast<T>(++serial); }
 bool coherent=false,fail_buffer=false;
 unsigned flushed=0,queued=0;
 namespace rec {   // (vk_recorder.h's RX_VK_RECORDER_OWN marks, as they are with the recorder off)
+std::atomic<bool> g_fast{true};   // (RX_VK_RECORDER_FAST, read for the recording)
 inline void slot_begin(uint64_t) {}
 inline void slot_done() {}
 inline uint64_t produced() { return 0; }
@@ -42,6 +43,8 @@ inline bool wait_part(uint64_t) { return true; }   // (RX_VK_RECORDER_PARTS: no 
 [[noreturn]] inline void recorder_fatal(const char*) { std::abort(); }
 struct Settled { Settled() {} ~Settled() {} };   // (a scope, as the real one)
 }   // namespace rec
+struct AbHost { int (*ab_value)(const char*, int); };
+const AbHost* host = nullptr;   // (no HOS_AB here: the switches' own values)
 uint64_t rec_end_pos[64];   // (vk_replay.cpp: each slot's end in the recorder's ring)
 uint64_t rec_ticket[64];    // (vk_replay.cpp, RX_VK_RECORDER_PARTS: each slot's last part handed to the recorder: none here)
 void logf(const char*,...) {}
@@ -80,6 +83,8 @@ uint32_t pool_shift_first() { return 1; }   // (RX_VK_DESC_POOL_GROW: a slot's f
 std::atomic<uint64_t> pools_grown{0};
 void tex_desc_memo_begin_recording() {}   // (vk_draw.cpp: the memos a recording begins afresh, none kept here)
 void pipe_fast_begin_recording() {}
+void cmd_fast_begin_recording() {}
+void desc_span_fast_begin_recording() {}
 void ubo_ssbo_fast_begin_recording() {}
 void mesh_conv_begin_recording() {}   // (vk_draw.cpp: RX_VK_MESH_CONV read for the recording)
 VKAPI_ATTR VkResult VKAPI_CALL vkResetDescriptorPool(VkDevice,VkDescriptorPool,VkDescriptorPoolResetFlags) { return VK_SUCCESS; }

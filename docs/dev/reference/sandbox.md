@@ -323,6 +323,12 @@ the builder then trusts: each op holds what it is given to its own rule.
   the game folder (`build_driver::bug_report`: this PC, where the player is from the log's last `map:` line, the
   switches the game was started with, both logs redacted) and opens the folder. One every 2 s, 16 a run.
 - **The trust file**: the `trust` op narrows it ([below](#the-trust-file)).
+- **The cursor held in the window** (Windows, the mouse camera in play): Windows refuses the AppContainer's own
+  `ClipCursor` (it needs the window station's `WINSTA_WRITEATTRIBUTES`; error 5), so the cursor would run onto the
+  player's other monitors. `host/display.c` asks the `clip_cursor` op then (`game_builder_clip_cursor`), and the builder
+  clips the cursor to the client area of the game's own window, only while that window is in front, in the screen's
+  real pixels (`build_core::cursor_clip`): the game names no rectangle. Let go when the game asks and when its channel
+  ends; a clip another program made is never touched. Unconfined (`HOS_SANDBOX=0`), the game's own call holds it.
 - **The settings file**: the profile's `settings/settings.toml` is written by the builder (`settings_write`: the
   builder's own path for the profile it plays, never one the game names; the text alone, UTF-8 with no NUL, at most
   512 KiB; written beside itself, flushed and renamed over). The game's settings code uses it whenever its file is that

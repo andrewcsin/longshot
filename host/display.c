@@ -327,6 +327,11 @@ static void gm_mouse_moved(HWND w) {
     gm_mouse_used();
 }
 
+/* game/game.h: the builder's clip_cursor (1 held, 0 not, -1 no builder that serves it) */
+int game_builder_clip_cursor(int on);
+/* whether the builder holds the cursor's clip for the game (its own ClipCursor refused): let go with the capture */
+static int builder_clip;
+
 static void mouse_capture(HWND w, int on) {
     if (on && HOS_SETTING(mouse_camera, 0) == 2) return;   /* (Mouse camera Off: the mouse plays no part) */
     if (on == (int)mouse_captured) return;
@@ -345,10 +350,22 @@ static void mouse_capture(HWND w, int on) {
         RECT rc;
         GetClientRect(w, &rc);
         MapWindowPoints(w, NULL, (POINT *)&rc, 2);
-        ClipCursor(&rc);
+        if (!ClipCursor(&rc)) {
+            /* (refused: the sandbox's AppContainer has no WINSTA_WRITEATTRIBUTES, error 5, and the cursor would run onto the
+               other monitors; the builder holds it in this window for the game, its window in front alone) */
+            const DWORD err = GetLastError();
+            builder_clip = game_builder_clip_cursor(1) == 1;
+            static int told;
+            if (!told) {
+                told = 1;
+                hos_log("display: the cursor's clip refused (error %lu): %s", (unsigned long)err,
+                        builder_clip ? "held by the builder" : "not held: it can leave the window");
+            }
+        }
         if (!cursor_hidden) { ShowCursor(FALSE); cursor_hidden = 1; }
     } else {
         ClipCursor(NULL);
+        if (builder_clip) { game_builder_clip_cursor(0); builder_clip = 0; }
         if (cursor_hidden) { ShowCursor(TRUE); cursor_hidden = 0; }
     }
     pointer_update(w, 0, 0);

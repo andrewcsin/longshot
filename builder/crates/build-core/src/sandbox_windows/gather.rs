@@ -482,14 +482,6 @@ type AddonPlace = (String, super::Access, &'static str);
 fn addons(env: &Env) -> (Vec<AddonPlace>, Vec<String>, Vec<String>) {
     use crate::addons::{Bases, Platform, Want};
     let get = |k: &str| env.get(k).map(std::ffi::OsString::from);
-    let mut manifests: Vec<PathBuf> = Vec::new();
-    for (name, data) in
-        crate::machine_registry(IMPLICIT_LAYERS).0.into_iter().chain(crate::user_registry(IMPLICIT_LAYERS).0)
-    {
-        if data == "0" {
-            manifests.push(PathBuf::from(name));
-        }
-    }
     let added: Vec<PathBuf> = env
         .get("VK_ADD_IMPLICIT_LAYER_PATH")
         .unwrap_or("")
@@ -497,7 +489,15 @@ fn addons(env: &Env) -> (Vec<AddonPlace>, Vec<String>, Vec<String>) {
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
         .collect();
-    manifests.extend(crate::addons::json_files(&added));
+    // (the added ones first, as the loader takes them: of two layers of one name the first is the one it loads)
+    let mut manifests = crate::addons::json_files(&added);
+    for (name, data) in
+        crate::machine_registry(IMPLICIT_LAYERS).0.into_iter().chain(crate::user_registry(IMPLICIT_LAYERS).0)
+    {
+        if data == "0" {
+            manifests.push(PathBuf::from(name));
+        }
+    }
     let layers = crate::addons::layers_on_in(&manifests, &get);
     let found = crate::addons::find(Platform::Windows, &layers, &get, &Bases::windows(&get));
     let readable: Vec<String> = ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)"]
@@ -513,6 +513,12 @@ fn addons(env: &Env) -> (Vec<AddonPlace>, Vec<String>, Vec<String>) {
         }
         if let Some(lib) = l.library.as_deref().and_then(Path::to_str).and_then(|p| layer_library(p, &readable)) {
             libraries.push(lib);
+        }
+    }
+    // (a folder VK_ADD_IMPLICIT_LAYER_PATH names is listed by the loader before it reads a manifest there)
+    for d in added.iter().filter(|d| layers.iter().any(|l| l.manifest.parent() == Some(d.as_path()))) {
+        if let Some(d) = d.to_str() {
+            manifests_read.push((d.to_owned(), super::Access::FileRead, "an implicit Vulkan layer's folder"));
         }
     }
     let places = found
@@ -652,6 +658,34 @@ mod tests {
             None,
             "a link in place of the layer folder is refused"
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A folder VK_ADD_IMPLICIT_LAYER_PATH names: the loader lists it to find its manifests, so it is served to be listed
+    /// (not read: FileRead on a folder), with the manifest; one with no layer that is on is not.
+    #[test]
+    fn the_folder_of_an_added_layer_is_listed() {
+        let root = std::env::temp_dir().join(format!("l-sbx-addlayer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["on", "off"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let manifest = |extra: &str| {
+            format!(
+                r#"{{"layer":{{"name":"VK_LAYER_LONGSHOT_TEST","library_path":".\\layer.dll",{extra}
+                    "disable_environment":{{"NO_LS_TEST":"1"}}}}}}"#
+            )
+        };
+        std::fs::write(root.join("on/x.json"), manifest("")).unwrap();
+        std::fs::write(root.join("off/x.json"), manifest(r#""enable_environment":{"LS_TEST_LAYER":"1"},"#)).unwrap();
+        let (on, off) = (root.join("on"), root.join("off"));
+        let list = format!("{};{}", on.display(), off.display());
+        let env = Env([("VK_ADD_IMPLICIT_LAYER_PATH".to_owned(), list)].into());
+        let (places, _, _) = addons(&env);
+        let has = |p: &Path| places.iter().find(|(q, _, _)| Path::new(q) == p).map(|(_, a, _)| *a);
+        assert_eq!(has(&on.join("x.json")), Some(super::super::Access::FileRead), "the manifest, read");
+        assert_eq!(has(&on), Some(super::super::Access::FileRead), "its folder, listed");
+        assert_eq!(has(&off), None, "no layer on there: not listed");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

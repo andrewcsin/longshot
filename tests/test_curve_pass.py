@@ -63,7 +63,7 @@ def wiring():
     guard = shader.find("Shader::Optimization::GuardFragmentOutputs(fs->program")
     if not (0 <= shader.find("CurvePass(fs->program, spec)") < guard):
         fails.append("the pass after the NaN guard: its output unguarded")
-    if "picks.clear();\n            prog_fast[0].on = prog_fast[1].on = false;" not in shader:
+    if "picks.clear();\n            for (auto& f : prog_fast) f.on = false;" not in shader:
         fails.append("the picks not dropped when the curves change")
     if "curves_now != curves_seen" not in shader:
         fails.append("the picks not dropped by the curves' hash")

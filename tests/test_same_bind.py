@@ -36,7 +36,11 @@ def main():
     before(source, "case NOP_BIND_TEX:", "case NOP_STENCIL:", "handles_unchanged(", "s.bind_gen++")
     before(source, "case NOP_BIND_UBO:", "case NOP_BIND_TEX:", "buf_unchanged(", "s.bind_gen++")
     before(source, "case NOP_BIND_BUFS:", "case NOP_BIND_UBO:", "buf_unchanged(", "s.bind_gen++")
-    before(source, "case NOP_BIND_PROGRAM:", "case NOP_BIND_STATE:", "std::memcmp(&s.prog", "s.bind_gen++")
+    program = source[source.index("case NOP_BIND_PROGRAM:"):source.index("case NOP_BIND_STATE:")]
+    if "prog_sigs.bind_program(s, b.prog);" not in program:
+        raise SystemExit("case NOP_BIND_PROGRAM: does not bind through prog_sigs.bind_program")
+    sig = block((ROOT / "gpu" / "vk" / "prog_fast.h").read_text(encoding="utf-8"), "void bind_program(")
+    before(sig, "void bind_program(", "s.has_prog =", "std::memcmp(&s.prog", "s.bind_gen++")
     fixture = f'''#include <cstdint>
 #include <cstdio>
 #include <cstdlib>

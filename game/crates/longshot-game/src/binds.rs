@@ -4,27 +4,42 @@
 
 use core::ffi::c_int;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use binds::Set;
 
 use crate::settings_now::DocOptions;
 
-/// Moved on at each change of the bindings (never 0 once they are loaded): the host copies them again when it moves.
+/// Moves on when the copy the host takes changes (never 0, the host's "none taken yet").
 static GENERATION: AtomicU32 = AtomicU32::new(1);
+/// The copy the host takes: the bindings with Sprint's row and Toggle as they were published with them.
+static PUBLISHED: Mutex<Option<GameBinds>> = Mutex::new(None);
 /// Moved on when Sprint's control is reset: a toggled sprint ends.
 static SPRINT_RESETS: AtomicU32 = AtomicU32::new(0);
 
-/// The bindings changed.
-pub(crate) fn moved() {
-    // (never 0, the host's "none read yet")
-    if GENERATION.fetch_add(1, Ordering::AcqRel) == u32::MAX {
-        GENERATION.fetch_add(1, Ordering::AcqRel);
+/// The bindings, Sprint's row and its Toggle made the host's copy, together.
+pub(crate) fn publish(slots: binds::Slots, sprint: bool, sprint_toggle: bool) {
+    let next = GameBinds {
+        pad: slots.pad,
+        key: slots.key,
+        sprint_resets: SPRINT_RESETS.load(Ordering::Acquire),
+        sprint: u8::from(sprint),
+        sprint_toggle: u8::from(sprint_toggle),
+    };
+    let mut held = PUBLISHED.lock().unwrap_or_else(PoisonError::into_inner);
+    if *held != Some(next) {
+        *held = Some(next);
+        // (never 0, also past the last)
+        if GENERATION.fetch_add(1, Ordering::AcqRel) == u32::MAX {
+            GENERATION.fetch_add(1, Ordering::AcqRel);
+        }
     }
 }
 
 /// The bindings as the host copies them: each control's gamepad inputs (`HOS_PAD_*`, -1 none) and keys (Windows key
-/// codes, 0 none), by control (`HOS_SW_*`, then `HOS_KEY_*`).
+/// codes, 0 none), by control (`HOS_SW_*`, then `HOS_KEY_*`), with Sprint's row and Toggle.
 #[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameBinds {
     /// The gamepad's inputs.
     pub pad: [[i8; 2]; 32],
@@ -32,6 +47,10 @@ pub struct GameBinds {
     pub key: [[u8; 2]; 32],
     /// Moves on when Sprint's control is reset.
     pub sprint_resets: u32,
+    /// The Sprint row: 1 on.
+    pub sprint: u8,
+    /// Sprint's Toggle: 1 on.
+    pub sprint_toggle: u8,
 }
 
 fn doc() -> std::sync::Arc<DocOptions> {
@@ -65,8 +84,10 @@ pub extern "C" fn game_binds_generation() -> u32 {
 pub unsafe extern "C" fn game_binds_read(out: *mut GameBinds) {
     // SAFETY: the caller's contract.
     let Some(out) = (unsafe { out.as_mut() }) else { return };
-    let slots = doc().with_binds(|t| *t.slots());
-    *out = GameBinds { pad: slots.pad, key: slots.key, sprint_resets: SPRINT_RESETS.load(Ordering::Acquire) };
+    let _opened = doc(); // (the first read may come before game_init: opening publishes)
+    if let Some(copy) = *PUBLISHED.lock().unwrap_or_else(PoisonError::into_inner) {
+        *out = copy;
+    }
 }
 
 /// A control's slot (0 or 1): `set` 0 the gamepad's input (-1 none), 1 the key (0 none); `set` 2, Sprint's layout

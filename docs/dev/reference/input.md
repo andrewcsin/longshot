@@ -11,10 +11,12 @@ press each control) and its rules: the defaults, what a rebind takes from other 
 presets. `longshot-game` keeps it beside the settings (`settings_now.rs`), reads it from the file's `pad_<name>`,
 `key_<name>` and `sprint_auto_bind` lines, and writes them back with every change, so nothing has to report that the
 bindings moved. Turning the Sprint row on or off, choosing a Layout preset and Reset to defaults are changes of it like a
-rebind. At a start, Sprint saved on with no key and no gamepad input is given its layout again.
+rebind. At a start, Sprint saved on that never got its buttons is given its layout (a file nightlies from #2822 on
+wrote; `bindings_saved` marks a file whose bindings were written with their changes, which is never repaired).
 
 The host only reads: `host/nn_hid.c` copies the table when `game_binds_generation` moves (`game_binds_read`), and a read
-of the controllers keeps the copy it began with. The renderer and the button prompts ask for single slots
+of the controllers keeps the copy it began with. Sprint's row and Toggle are in the copy, published with the bindings
+they go with. The renderer and the button prompts ask for single slots
 (`game_binding`).
 
 | Source | Code | Notes |

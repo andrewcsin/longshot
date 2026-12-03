@@ -11,6 +11,7 @@ typedef struct GameBinds {
     int8_t pad[32][2];
     uint8_t key[32][2];
     uint32_t sprint_resets;
+    uint8_t sprint, sprint_toggle;
 } GameBinds;
 #endif
 
@@ -18,6 +19,7 @@ static GameBinds stub_binds;
 static uint32_t stub_binds_generation;
 
 static void stub_binds_defaults(void) {
+    stub_binds.sprint_toggle = 1;   /* (the row off, its Toggle on: the defaults) */
     static const signed char pad[HOS_SW_N] = {1, 0, 3, 2, 7, 8, 9, 10, 15, 16, 6, 4, 13, 11, 14, 12};
     static const unsigned char key[HOS_KEY_N][2] = {
         {'E'}, {0x10}, {0x20}, {0x01}, {0x11}, {'C'}, {'Q'}, {'R'}, {'Z', 0x02}, {'X', 'F'},

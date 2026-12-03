@@ -40,6 +40,10 @@ use crate::engine_rules::{self, AutoChoice};
 use crate::options_store::{self, OPTIONS_VERSION, OptionsDoc, Saved};
 use crate::settings_file;
 
+/// The line a file has once its bindings were written with their changes: one without it may be a nightly's that saved
+/// Sprint's row without its buttons ([`DocOptions::load_binds`]).
+const BINDINGS_SAVED: &str = "bindings_saved";
+
 /// How long after a change the file is written: a slider dragged writes once.
 const WRITE_AFTER: Duration = Duration::from_millis(500);
 
@@ -585,27 +589,27 @@ impl DocOptions {
         }
     }
 
-    /// The bindings read from the lines. Sprint saved on with no key and no gamepad input at all gets its layout:
-    /// nightlies from #2822 on saved Sprint's row and not the buttons turning it on gave it, which left it on and
-    /// doing nothing after a restart.
+    /// The bindings read from the lines. Sprint saved on that never got its buttons is given its layout: nightlies from
+    /// #2822 on saved Sprint's row and not the buttons turning it on gave it. Only a file this code never wrote its
+    /// bindings to ([`BINDINGS_SAVED`]), with the layout never made: inputs a player cleared stay cleared.
     fn load_binds(&self) {
         let (table, walk_taken) = binds::Table::from_lines(|k| self.file_line(k));
         if walk_taken {
             host_sys::log::info("game: no Walk key: the settings give its default key to another control");
         }
-        *lock(&self.binds) = table;
+        let mut held = lock(&self.binds);
+        *held = table;
         // (the file's own value: a run's switch writes no bindings)
         let saved_on = self.file_line("sprint").is_some_and(|t| options_store::atoi(&t) != 0);
-        if saved_on && self.with_binds(binds::Table::sprint_unbound) {
-            lock(&self.binds).sprint_layout(true);
-            if self.put_binds() {
+        if saved_on && self.file_line(BINDINGS_SAVED).is_none() && held.sprint_never_laid_out() {
+            held.sprint_layout(true);
+            if self.write_binds(&held) {
                 self.dirty.store(true, Ordering::Release);
                 host_sys::log::info(
-                    "game: Sprint is on and had no key or button: given Shift and the left stick's press",
+                    "game: Sprint is on and had never got its buttons: given Shift and the left stick's press",
                 );
             }
         }
-        crate::binds::moved();
     }
 
     /// The bindings now.
@@ -618,41 +622,47 @@ impl DocOptions {
         self.line("sprint").is_some_and(|t| options_store::atoi(&t) != 0)
     }
 
-    /// The bindings' lines and the Layout preset put as the table makes them: true when one changed.
-    fn put_binds(&self) -> bool {
-        let (lines, slots) = self.with_binds(|t| (t.lines(), t.clone()));
+    /// The bindings' lines and the Layout preset put as `table` makes them: true when one changed. The caller holds the
+    /// table's lock, so that two changes are written in the order they were made.
+    fn write_binds(&self, table: &binds::Table) -> bool {
         let mut changed = false;
-        for (k, v) in lines {
+        for (k, v) in table.lines() {
             // (no line for an empty value there was none for)
             if !v.is_empty() || self.file_line(&k).is_some() {
                 changed |= self.put(&k, &v);
             }
         }
         let int = |k: &str| self.line(k).map_or(0, |t| options_store::atoi(&t));
-        let layout = slots.detect_preset(int("button_prompts"), int("layout_preset"));
+        let layout = table.detect_preset(int("button_prompts"), int("layout_preset"));
         changed |= self.put("layout_preset", &layout.to_string());
+        changed |= self.put(BINDINGS_SAVED, "1");
         changed
+    }
+
+    /// The bindings changed by `f` and its lines written, as one step: what `f` gave, and whether a line changed.
+    fn edit_binds<R>(&self, f: impl FnOnce(&mut binds::Table) -> R) -> (R, bool) {
+        let mut held = lock(&self.binds);
+        let r = f(&mut held);
+        let changed = self.write_binds(&held);
+        (r, changed)
     }
 
     /// The bindings changed by `f` and written: a change the menu or the control bridge makes.
     pub(crate) fn change_binds<R>(&self, f: impl FnOnce(&mut binds::Table) -> R) -> R {
-        let r = f(&mut lock(&self.binds));
-        crate::binds::moved();
-        // (the host's snapshot and the file: nothing here is the renderer's, and a control bridge's bind comes on the
-        // thread that reads the controllers)
-        if self.put_binds() {
+        let (r, changed) = self.edit_binds(f);
+        if changed {
             self.dirty.store(true, Ordering::Release);
-            self.publish_host();
             writer_wake();
         }
+        // (the host's snapshot, and with it its copy of the bindings: nothing here is the renderer's, and a control
+        // bridge's bind comes on the thread that reads the controllers)
+        self.publish_host();
         r
     }
 
     /// A change of the bindings that follows a setting's, made before its snapshot goes out.
     fn bind_rule(&self, f: impl FnOnce(&mut binds::Table)) {
-        f(&mut lock(&self.binds));
-        crate::binds::moved();
-        self.put_binds();
+        self.edit_binds(f);
     }
 
     /// The Controls page's Reset to defaults: every control's inputs and Toggle (Sprint's on, the buttons' off) back,
@@ -807,6 +817,9 @@ impl DocOptions {
         NOW.store(at.cast_mut(), Ordering::Release);
         // SAFETY: `at` points into a box RING holds for the rest of the run, never freed nor moved.
         let s = unsafe { &*at };
+        // (and the host's copy of the bindings, Sprint's row and Toggle in it: still under the ring's lock, so that
+        // copies go out in their snapshots' order)
+        crate::binds::publish(self.with_binds(|t| *t.slots()), s.sprint != 0, s.bind_sprint != 0);
         // (after the snapshot is the host's: a reader that sees this revision sees the settings it stands for)
         REVISION.fetch_add(1, Ordering::Release);
         s
@@ -1289,6 +1302,12 @@ mod tests {
         );
         assert_eq!(sprint_buttons(&d), SPRINT_LAID_OUT);
         assert_eq!(sprint_buttons(&next_start(&d)), SPRINT_LAID_OUT);
+        // (inputs cleared on purpose stay cleared: after a layout the press is no longer LS's, and once this code has
+        // written the bindings no file is repaired)
+        let cleared = doc("sprint=1\nkey_b=86,0\npad_ls=-1\npad_sprint=-1\nkey_sprint=0,0\n", &[]);
+        assert_eq!(sprint_buttons(&cleared), [-1, 0, -1, 0x56]);
+        let marked = doc("sprint=1\nbindings_saved=1\n", &[]);
+        assert_eq!(sprint_buttons(&marked), SPRINT_UNBOUND);
         // (a player's own Sprint input is left alone, as is Sprint off)
         let own = doc("sprint=1\nkey_sprint=71,0\n", &[]);
         assert_eq!(sprint_buttons(&own), [-1, 71, 7, 0x10]);

@@ -658,7 +658,7 @@ static uint64_t hud_pad_mask(void) {
 }
 
 static uint64_t bound_pad_buttons(uint64_t raw) {
-    binds_load();
+    binds_fresh();
     uint64_t buttons = 0;
     raw &= ~hud_pad_mask();
     for (int i = 0; i < HOS_SW_N; i++) {
@@ -1049,7 +1049,7 @@ static void hud_shortcut(int readable, int mouse) {
 
 /* (the ocarina's note layer, rebuilt every read_input(): the note rows' held state, then their inputs marked consumed) */
 static void oc_notes(void) {
-    binds_load();
+    binds_fresh();
     /* (the wait the game's ocarina sites left, game/game.h: a wait nobody ticks is not a wait, so an action a pause
        cancelled does not keep eating the shared keys; the game side ends it and logs the change) */
     const int wait = game_note_wait_poll();
@@ -1124,8 +1124,8 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     input_snapshot_active = 0;
     binds_load();
     input_snapshot_active = 1;   /* (this read, and the report after it, keep this copy) */
-    sprint_frame = HOS_SETTING(sprint, 0) != 0;
-    sprint_toggle_frame = HOS_SETTING(bind_sprint, 1) != 0;
+    sprint_frame = binds.sprint != 0;   /* (the row and its Toggle, taken with the bindings they go with) */
+    sprint_toggle_frame = binds.sprint_toggle != 0;
     void hos_mouse_native_stick(int held);
     /* (longshot) HOS_CONTROL: the control bridge's presses (host/control.c); one that asked to be exclusive keeps the
        player's devices out while it lasts */
@@ -1196,7 +1196,6 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
             ps[3] > 12000 || ps[3] < -12000)
             player_used();
     }
-    binds_load();   /* (the keys; the mouse's buttons once its capture is known) */
     for (int i = 0; i < HOS_SW_N; i++)
         if (bound_down(i, 0)) *buttons |= 1ULL << i, down |= 1ULL << i;
     /* (a button or a key counts as the player's input when it goes down, not at every read while it stays down: held, as

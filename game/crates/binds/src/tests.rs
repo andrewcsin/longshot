@@ -136,6 +136,13 @@ fn the_files_lines_are_read_over_the_defaults() {
 }
 
 #[test]
+fn a_number_too_long_to_hold_is_no_input() {
+    let long = "9".repeat(40);
+    let t = file(&format!("pad_a={long}\nkey_a={long},{long}\nsprint_auto_bind={long}\n"));
+    assert_eq!((t.pad(A, 0), t.key(A, 0), t.key(A, 1), t.sprint_auto()), (-1, 0, 0, 0));
+}
+
+#[test]
 fn a_gamepad_input_trades_places_and_leaves_no_button_without_one() {
     let mut t = file("pad_a=1,17\n");
     t.set(Set::Pad, B, 1, PADDLE);

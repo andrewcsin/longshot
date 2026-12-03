@@ -9,7 +9,7 @@
 #include "../host/hold_toggle.h"
 #include "../host/input_movie.h"   /* (MoviePad: npad_states hands each read to the input recording, host/input_movie.c) */
 static int toggle_flags, toggle_reset;
-static struct { unsigned sprint_resets; } binds;
+static struct { unsigned sprint_resets; int sprint, sprint_toggle; } binds;
 static int controls_case, mouse_mode, native_free = 1, mouse_pointing;
 static int mouse_let_go, game_menu_mouse, side_binds;   /* (the game's menus and the mouse's side buttons: menu_side_case) */
 static int held_keys[256], walk_mode, walk_speed;
@@ -89,8 +89,6 @@ static void *hos_guest_range(uint64_t a, uint64_t n) { return a <= 512 && n <= 5
 
 static int sprint_toggle_mode;   /* (the Toggle for Sprint, bind_sprint; the Sprint row on) */
 int setting_value(const char *field, int otherwise) {
-    if (!strcmp(field, "sprint")) return 1;
-    if (!strcmp(field, "bind_sprint")) return sprint_toggle_mode;
     return !strcmp(field, "hold_toggles") ? toggle_flags : !strcmp(field, "mouse_camera") ? mouse_mode
          : !strcmp(field, "controller_in_background") ? menu_background : !strcmp(field, "input_held") ? menu_open
          : otherwise;
@@ -141,6 +139,7 @@ void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
 }
 static void binds_fresh(void) {}
 void binds_load(void) {
+    binds.sprint = 1, binds.sprint_toggle = sprint_toggle_mode;
     key_bind[B_X][0] = 'P';
     pad_bind[HOS_KEY_SPRINT][0] = pad_bind[HOS_KEY_SPRINT][1] = -1;
     /* (the left stick's and the camera's keys are bindings too: the defaults, WASD and the arrows) */

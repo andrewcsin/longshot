@@ -306,7 +306,7 @@ struct MkwUiOutput;
 #define GAME_MODEL_BLEND 2
 
 // The bindings as the host copies them: each control's gamepad inputs (`HOS_PAD_*`, -1 none) and keys (Windows key
-// codes, 0 none), by control (`HOS_SW_*`, then `HOS_KEY_*`).
+// codes, 0 none), by control (`HOS_SW_*`, then `HOS_KEY_*`), with Sprint's row and Toggle.
 typedef struct GameBinds {
     // The gamepad's inputs.
     int8_t pad[32][2];
@@ -314,6 +314,10 @@ typedef struct GameBinds {
     uint8_t key[32][2];
     // Moves on when Sprint's control is reset.
     uint32_t sprint_resets;
+    // The Sprint row: 1 on.
+    uint8_t sprint;
+    // Sprint's Toggle: 1 on.
+    uint8_t sprint_toggle;
 } GameBinds;
 
 // `GameSettingRow` of `game.h`.

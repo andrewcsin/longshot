@@ -47,7 +47,7 @@ class SprintTests(unittest.TestCase):
                          "read_input does not read Sprint's gamepad input, in front and behind another window")
         npad = test_bound_keys.block(hid, "static void npad_states(")
         # (the read takes the game's bindings first, keeps that copy, then reads Sprint's row with it)
-        enabled = "sprint_frame = HOS_SETTING(sprint, 0) != 0;"
+        enabled = "sprint_frame = binds.sprint != 0;"
         self.assertLess(read.index("binds_load();"), read.index("input_snapshot_active = 1;"))
         self.assertLess(read.index("input_snapshot_active = 1;"), read.index(enabled))
         self.assertLess(read.index(enabled), read.index("bound_down(HOS_KEY_SPRINT, captured)"))
@@ -126,7 +126,7 @@ class SprintWiringTests(unittest.TestCase):
         self.assertIn('values.insert("bind_sprint".to_owned(), Saved::Int(1));', migrate,
                       "an older file does not get Sprint's Toggle on")
         # (the host reads Sprint and its Toggle from the game's settings with each read)
-        self.assertIn("sprint_toggle_frame = HOS_SETTING(bind_sprint, 1) != 0;", hid, "the host cannot see Sprint's Toggle")
+        self.assertIn("sprint_toggle_frame = binds.sprint_toggle != 0;", hid, "the host cannot see Sprint's Toggle")
 
 
 if __name__ == "__main__":

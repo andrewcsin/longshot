@@ -223,7 +223,10 @@ fn atoi(text: &str) -> i64 {
         Some(t) => (-1, t),
         None => (1, t.strip_prefix('+').unwrap_or(t)),
     };
-    sign * t.bytes().take_while(u8::is_ascii_digit).fold(0i64, |n, d| n.saturating_mul(10) + i64::from(d - b'0'))
+    sign * t
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .fold(0i64, |n, d| n.saturating_mul(10).saturating_add(i64::from(d - b'0')))
 }
 
 /// The controls' bindings and Sprint's moves.
@@ -625,6 +628,13 @@ impl Table {
     #[must_use]
     pub fn sprint_unbound(&self) -> bool {
         self.slots.pad[SPRINT] == [-1, -1] && self.slots.key[SPRINT] == [0, 0]
+    }
+
+    /// Whether Sprint can do nothing and its layout never moved: no key and no input of its own, the left stick's press
+    /// still on LS and B not on V. A player who cleared Sprint's inputs after the layout left LS without the press.
+    #[must_use]
+    pub fn sprint_never_laid_out(&self) -> bool {
+        self.sprint_unbound() && self.pad(LS, 0) == pad::LSTICK && self.key(B, 0) != i32::from(KEY_V)
     }
 
     /// A Layout preset's inputs bound: 0 to 2 the face buttons (Nintendo, Xbox / PC, Swap Face), 3 every button the

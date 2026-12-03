@@ -33,7 +33,14 @@ fn main() {
         None => println!("exit: signal"),
     }
     let paths = crash::Paths::of_game(&PathBuf::from(game));
-    let run = crash::Run { pid, started, exit: crash::Exit { code: status.code().map(|c| c as u32) }, oom: false, end };
+    let run = crash::Run {
+        pid,
+        started,
+        exit: crash::Exit { code: status.code().map(|c| c as u32) },
+        oom: false,
+        end,
+        renderer: false,
+    };
     let shown = crash::after_run(&paths, &run);
     println!("shown: {}", if shown.is_some() { "yes" } else { "no" });
     let record = crash::store::run_record(&paths, pid, started);

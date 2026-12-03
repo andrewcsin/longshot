@@ -286,6 +286,14 @@ pub fn unclean(
     o.0.join("\n") + "\n"
 }
 
+/// A record marked as the renderer process's: `process: renderer` after its first line.
+pub fn mark_renderer(text: &str) -> String {
+    match text.split_once('\n') {
+        Some((first, rest)) => format!("{first}\nprocess: renderer\n{rest}"),
+        None => format!("{text}\nprocess: renderer\n"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

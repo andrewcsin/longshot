@@ -404,6 +404,8 @@ pub struct Record {
     pub uptime: String,
     /// `pid:`.
     pub pid: u64,
+    /// `process: renderer`: the renderer's process (build_core::render_proc), not the game's.
+    pub renderer: bool,
 }
 
 /// A record's kind.
@@ -448,6 +450,7 @@ impl Record {
             quit: record_value(text, "quit_asked").as_deref() == Some("yes"),
             oom: record_value(text, "oom_kill").as_deref() == Some("yes"),
             pid: record_value(text, "pid").and_then(|s| s.trim().parse().ok()).unwrap_or(0),
+            renderer: record_value(text, "process").as_deref() == Some("renderer"),
         }
     }
 }
@@ -543,6 +546,8 @@ pub enum Cause {
     NvidiaUnloaded,
     /// NVIDIA loaded, no Vulkan device.
     NvidiaVulkan,
+    /// The renderer's process crashed (nothing more known).
+    Renderer,
 }
 
 /// Why: the first that holds of the game's files, Vulkan, the window (before play), memory, the graphics driver; an
@@ -572,6 +577,9 @@ pub fn cause(v: Verdict, r: &Record, f: &LogFacts, exit: Exit) -> Cause {
         || (r.kind == Kind::Crash && driver_module(&r.module))
     {
         return Cause::GpuDriver;
+    }
+    if r.renderer {
+        return Cause::Renderer;
     }
     if v == Verdict::Unclean {
         return if f.low_memory { Cause::Memory } else { Cause::Ended };
@@ -630,6 +638,10 @@ impl Cause {
             Cause::Ended => {
                 "Longshot ended without a crash report: it was closed from outside (Task Manager, a kill), or the system \
                  stopped it, often for running out of memory."
+            }
+            Cause::Renderer => {
+                "Longshot's renderer (the part that draws the game, in a process of its own) crashed. Update your graphics \
+                 driver, and turn off overlays and tools hooked into the game."
             }
             Cause::Unknown => "An unexpected error.",
         }

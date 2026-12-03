@@ -267,6 +267,25 @@ impl Spec {
     }
 }
 
+/// CPU numbers (ascending) as the start message's `cpus` says them: `0-3,8,10-11`.
+#[must_use]
+pub fn cpu_ranges(cpus: &[usize]) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < cpus.len() {
+        let mut j = i;
+        while j + 1 < cpus.len() && cpus[j + 1] == cpus[j] + 1 {
+            j += 1;
+        }
+        if !out.is_empty() {
+            out.push(',');
+        }
+        out += &if j > i { format!("{}-{}", cpus[i], cpus[j]) } else { cpus[i].to_string() };
+        i = j + 1;
+    }
+    out
+}
+
 #[cfg(target_os = "linux")]
 pub use linux::{Split, role_main};
 
@@ -299,6 +318,11 @@ mod other {
         }
         /// Nothing.
         pub fn forward(_sig: i32) {}
+        /// None.
+        #[must_use]
+        pub fn running() -> u32 {
+            0
+        }
     }
 
     /// The role: not built here yet.
@@ -719,11 +743,12 @@ mod linux {
             let clock = ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64;
             let lang = std::env::var("LANG").unwrap_or_default();
             let start = format!(
-                "start\ngame_dir={}\ncache_dir={}\nlog_dir={}\nversion={}\nclock_base={clock}\ncpus=\nlanguage={}\n",
+                "start\ngame_dir={}\ncache_dir={}\nlog_dir={}\nversion={}\nclock_base={clock}\ncpus={}\nlanguage={}\n",
                 one_line(&spec.game_dir.to_string_lossy()),
                 one_line(&spec.cache_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default()),
                 one_line(&spec.log_dir.to_string_lossy()),
                 env!("CARGO_PKG_VERSION"),
+                super::cpu_ranges(&allowed_cpus()),
                 one_line(&lang),
             );
             if !send(fd, &start, None) {
@@ -856,6 +881,12 @@ mod linux {
             }
         }
 
+        /// The renderer's process id while it runs (0: none).
+        #[must_use]
+        pub fn running() -> u32 {
+            u32::try_from(RENDERER.load(Ordering::SeqCst)).unwrap_or(0)
+        }
+
         /// SIGTERM or SIGINT passed on to the renderer (from crate::sys's handler: async-signal-safe).
         pub fn forward(sig: i32) {
             let r = RENDERER.load(Ordering::SeqCst);
@@ -917,6 +948,19 @@ mod linux {
             }
             return Some(std::process::ExitStatus::from_raw(status));
         }
+    }
+
+    /// The CPUs the builder may run on, which the game it starts inherits (the builder reserves none of its own: the
+    /// game picks its render thread's core from these itself, host/hos_thread.c hos_reserved_cpus).
+    fn allowed_cpus() -> Vec<usize> {
+        // SAFETY: a zeroed cpu_set_t for the kernel to fill.
+        let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+        // SAFETY: as above, its size given.
+        if unsafe { libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &raw mut set) } != 0 {
+            return Vec::new();
+        }
+        // SAFETY: CPU_ISSET reads the set filled above.
+        (0..libc::CPU_SETSIZE as usize).filter(|&c| unsafe { libc::CPU_ISSET(c, &set) }).collect()
     }
 
     // ---- the role ----
@@ -1081,6 +1125,13 @@ mod tests {
         assert_eq!(layout::PAYLOAD_OFF, 24576);
         assert_eq!(layout::SIZE, 24576 + 128 * 65536);
         assert_eq!(layout::PAYLOAD_OFF % layout::PAGE, 0);
+    }
+
+    #[test]
+    fn cpu_lists() {
+        assert_eq!(cpu_ranges(&[0, 1, 2, 3, 8, 10, 11]), "0-3,8,10-11");
+        assert_eq!(cpu_ranges(&[5]), "5");
+        assert_eq!(cpu_ranges(&[]), "");
     }
 
     #[test]

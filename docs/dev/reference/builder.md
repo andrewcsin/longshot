@@ -609,7 +609,13 @@ silence or the role's end starts it in-process with the reason logged (`render:`
 The two children are supervised together: the game's end sends the renderer `gone` and kills it after 2 s; the
 renderer's end (its `fatal` notice, a crash, an exit) marks it gone in the control arena and ends the game after 5 s
 (SIGTERM, then SIGKILL), and its crash record is written from its own block; SIGTERM and SIGINT reach both. The renderer's
-stderr is the builder's, so its lines go into `longshot_log.txt`. Tests: `cargo test -p synthetic-game --test
+stderr is the builder's, so its lines go into `longshot_log.txt`. `longshot_render` has the game's crash handler half
+(`host/hos_crash_record.c`): a crash fills its own block, the builder reads it while it stops, and the record says
+`process: renderer` (the crash window: the renderer crashed). The library is built with the renderer
+(`build_compile::link_render_process`, Linux: `rp_main.c` and the crash record's two files in one command, every
+build), its exports held to `longshot_render_main` and its imports to resolved ones. Its self-test takes the device the
+renderer takes (`RX_VK_DEVICE`, else the best scored; not yet the menu's row), and `start`'s `cpus` is the CPUs the
+builder may run on, which the game inherits (the game picks its reserved core among them itself). Tests: `cargo test -p synthetic-game --test
 render_process` (the stand-ins, every death; `-- --ignored` runs the import self-test on this PC's GPU).
 
 ## The guest profile

@@ -124,7 +124,23 @@ pub fn after_game(
     end: build_core::crash_block::End,
 ) {
     let exit = crash::Exit { code: status.code().map(|c| c as u32) };
-    let run = crash::Run { pid, started, exit, oom, end };
+    after_process(paths, crash::Run { pid, started, exit, oom, end, renderer: false });
+}
+
+/// The renderer's process ended first or not cleanly (`LONGSHOT_RENDER_PROCESS`): its record, marked the renderer's,
+/// and the crash window, as [`after_game`].
+pub fn after_renderer(
+    paths: &crash::Paths,
+    pid: u32,
+    started: i64,
+    status: std::process::ExitStatus,
+    end: build_core::crash_block::End,
+) {
+    let exit = crash::Exit { code: status.code().map(|c| c as u32) };
+    after_process(paths, crash::Run { pid, started, exit, oom: false, end, renderer: true });
+}
+
+fn after_process(paths: &crash::Paths, run: crash::Run) {
     if let Some(s) = crash::after_run(paths, &run) {
         // (sent with no window (send=1) when it can be, whatever the output)
         if output() != crate::output::Output::User && crash::flow::send_quietly(&s, &mut crash::Desk::system()) {

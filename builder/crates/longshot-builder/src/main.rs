@@ -1337,7 +1337,14 @@ fn game_record(
     status: std::process::ExitStatus,
     end: build_core::crash_block::End,
 ) -> Option<String> {
-    let run = crash::Run { pid, started, exit: crash::Exit { code: status.code().map(|c| c as u32) }, oom: false, end };
+    let run = crash::Run {
+        pid,
+        started,
+        exit: crash::Exit { code: status.code().map(|c| c as u32) },
+        oom: false,
+        end,
+        renderer: false,
+    };
     let shown = crash::after_run(paths, &run)?;
     let mut said = format!("longshot-builder: {}", shown.text());
     if shown.record_name.is_none() {

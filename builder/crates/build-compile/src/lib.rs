@@ -1461,7 +1461,91 @@ fn link_renderer(
     if let Err(f) = link_forwarder(r, tc, l, p, cc_id)? {
         return Ok(Err(f));
     }
+    if let Err(f) = link_render_process(r, tc, l, p, cc_id)? {
+        return Ok(Err(f));
+    }
     Ok(Ok(Some(vdll)))
+}
+
+/// (longshot) The renderer's process's library, beside the renderer (Linux; Windows is phase 6): `gpu/proc/rp_main.c`
+/// (the role's entry, its seccomp filter, the import self-test) with the crash record's half
+/// (`host/hos_crash_record.c`, `host/hos_report_run.c`), built and linked in one command at the renderer's level
+/// (build_core::render_proc loads it when `LONGSHOT_RENDER_PROCESS` asks). Its exports are held to
+/// `longshot_render_main` alone, and no import of it may be unresolved (a symbol no library names).
+pub const RENDER_PROCESS_LIB: &str = "longshot_render.so";
+
+fn link_render_process(
+    r: &Reporter,
+    tc: &toolchain::Toolchain,
+    l: &Layout,
+    p: &plan::Plan,
+    cc_id: &str,
+) -> Result<std::result::Result<Option<PathBuf>, Failure>> {
+    let Some([vkh, _, _]) = p.vk_headers.as_ref() else { return Ok(Ok(None)) };
+    if tc.windows {
+        return Ok(Ok(None));
+    }
+    let dst = l.out.join(RENDER_PROCESS_LIB);
+    let mut cmd = vec![tc.cc.display().to_string()];
+    cmd.extend(tc.target.iter().cloned());
+    cmd.extend(tc.cpu.iter().cloned());
+    cmd.extend(
+        [
+            "-std=gnu11",
+            "-O2",
+            "-g0",
+            "-DNDEBUG",
+            "-D_GNU_SOURCE",
+            "-fPIC",
+            "-shared",
+            "-fvisibility=hidden",
+            "-fuse-ld=lld",
+        ]
+        .map(String::from),
+    );
+    cmd.push(format!("-I{}", vkh.join("include").display()));
+    cmd.extend(["-o".into(), dst.display().to_string()]);
+    for src in ["gpu/proc/rp_main.c", "host/hos_crash_record.c", "host/hos_report_run.c"] {
+        cmd.push(l.root.join(src).display().to_string());
+    }
+    cmd.extend(["-Wl,--gc-sections", "-ldl"].map(String::from));
+    // (built every time, about a second: its headers, gpu/proc's and host/'s, are not in the link's key)
+    let _ = std::fs::remove_file(format!("{}.linkkey", dst.display()));
+    let t = Instant::now();
+    let res = link::run(&cmd, &dst, cc_id, &|t: &str| r.log(t))?;
+    let fail = |text: String| {
+        r.trace(|| {
+            tracing::error!(code = "link_failed", output = RENDER_PROCESS_LIB, "{RENDER_PROCESS_LIB} link FAILED")
+        });
+        r.log(text.as_str());
+        let _ = std::fs::remove_file(format!("{}.linkkey", dst.display()));
+        Ok(Err(Failure { stopped: Stopped::RendererLink, units: Vec::new(), text, objects: Vec::new() }))
+    };
+    if !res.ok {
+        return fail(compile::short(&res.said, 3000));
+    }
+    let data = std::fs::read(&dst).at(&dst)?;
+    if let Some(why) = render_process_symbols(&data) {
+        return fail(format!("{RENDER_PROCESS_LIB}: {why}"));
+    }
+    if !res.skipped {
+        let kb = std::fs::metadata(&dst).map_or(0, |m| m.len() >> 10);
+        r.log(format!("linked {}: {kb} KB ({:.1}s)", dst.display(), compile::since(t)));
+    }
+    Ok(Ok(Some(dst)))
+}
+
+/// What is wrong with the renderer process's library's dynamic symbols: an export but `longshot_render_main`, or an
+/// import no library's version names (it would not load). None: right.
+pub fn render_process_symbols(data: &[u8]) -> Option<String> {
+    let Some(syms) = link::dynamic_symbols(data) else { return Some("not a 64-bit ELF".into()) };
+    let exports: Vec<&str> = syms.iter().filter(|s| s.defined && !s.versioned).map(|s| s.name.as_str()).collect();
+    if exports != ["longshot_render_main"] {
+        return Some(format!("exports {exports:?}, not longshot_render_main alone"));
+    }
+    let loose: Vec<&str> =
+        syms.iter().filter(|s| !s.defined && !s.versioned && !s.weak).map(|s| s.name.as_str()).collect();
+    (!loose.is_empty()).then(|| format!("unresolved imports {loose:?}"))
 }
 
 /// (longshot) DLSS 5's forwarder, a library of its own beside the renderer: the renderer calls the community FP16 model

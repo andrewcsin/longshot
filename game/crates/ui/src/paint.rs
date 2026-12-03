@@ -284,7 +284,7 @@ impl P<'_, '_> {
         let s = self.cx.scale;
         let col = |t: ColorToken| theme.color(Color::Token(t));
         let n = props.options.len();
-        let (r, row) = crate::widgets::popup_rect(crate::widgets::popup_anchor(at, props, s), n, pp.room, s);
+        let (r, row) = crate::widgets::popup_place(at, props, pp.room, s);
         let radius = theme.size(crate::style::SizeToken::Radius) * s;
         // (its shadow under it, analytic and dithered: no banding; then the list, a fine edge on it)
         self.out.list.quad(

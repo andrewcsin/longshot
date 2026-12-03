@@ -149,6 +149,20 @@ pub fn popup_anchor(at: [f32; 4], props: &crate::ops::NodeProps, s: f32) -> [f32
     if props.banner { [at[2] - 260.0 * s, at[1], at[2], at[3]] } else { at }
 }
 
+/// [`popup_rect`] of the control at `at` with `props` in `room`. A banner's button is the host's, outside the hosted
+/// page its room is: the room is widened to it, so its list stays under it.
+#[must_use]
+pub fn popup_place(at: [f32; 4], props: &crate::ops::NodeProps, room: [f32; 4], s: f32) -> ([f32; 4], f32) {
+    let a = popup_anchor(at, props, s);
+    let m = 8.0 * s;
+    let room = if props.banner {
+        [room[0].min(a[0] - m), room[1].min(a[1] - m), room[2].max(a[2] + m), room[3]]
+    } else {
+        room
+    };
+    popup_rect(a, props.options.len(), room, s)
+}
+
 /// The option of a dropdown at `p` (target px), its box `r`, rows `row` high, scrolled `scroll` target px; none
 /// outside it.
 #[must_use]
@@ -316,6 +330,19 @@ mod tests {
         assert_eq!(popup_row_at([0.0, 0.0, 100.0, 96.0], 48.0, 0.0, 5, [10.0, 50.0]), Some(1));
         assert_eq!(popup_row_at([0.0, 0.0, 100.0, 96.0], 48.0, 48.0, 5, [10.0, 50.0]), Some(2));
         assert_eq!(popup_row_at([0.0, 0.0, 100.0, 96.0], 48.0, 0.0, 5, [10.0, 120.0]), None);
+    }
+
+    #[test]
+    fn a_banner_s_list_hangs_under_its_button_outside_the_hosted_page() {
+        // (the Insert menu's power button: in the banner above the page, past the page's right edge)
+        let page = [100.0, 200.0, 800.0, 1000.0];
+        let at = [900.0, 100.0, 960.0, 160.0];
+        let props = crate::ops::NodeProps { banner: true, ..Default::default() };
+        let (r, _) = popup_place(at, &props, page, 1.0);
+        assert!((r[2] - at[2]).abs() < 1e-3 && (r[1] - at[3] - POPUP_GAP).abs() < 1e-3, "under it: {r:?}");
+        // (any other control of the page stays inside it)
+        let (r, _) = popup_place(at, &crate::ops::NodeProps::default(), page, 1.0);
+        assert!(r[2] <= page[2], "kept in the page: {r:?}");
     }
 
     #[test]

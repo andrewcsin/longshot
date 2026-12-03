@@ -22,7 +22,7 @@ use crate::paint::{self, Hit, PaintCx, Painted};
 use crate::style::{Direction, Theme, state};
 use crate::text::{EditOutcome, Editor, Fonts};
 use crate::widgets::{
-    Drag, Key, POPUP_ROW, Place, Popup, Widgets, choice_value, key_name, popup_rect, popup_row_at, slider_value,
+    Drag, Key, POPUP_ROW, Place, Popup, Widgets, choice_value, key_name, popup_row_at, slider_value,
 };
 
 /// Whether the control under the pointer takes the focus as the pointer moves onto it (as many game menus do), or
@@ -3171,12 +3171,7 @@ impl Core {
         let pk = self.widgets.popup?;
         let h = self.hit(pk.key)?;
         let s = self.scale_of(pk.key);
-        Some(popup_rect(
-            crate::widgets::popup_anchor(h.rect, &h.props, s),
-            h.props.options.len(),
-            self.popup_room(pk.key),
-            s,
-        ))
+        Some(crate::widgets::popup_place(h.rect, &h.props, self.popup_room(pk.key), s))
     }
 
     /// The room a dropdown of control `k` may take, target px (left, top, right, bottom): the screen; in the hosted page,

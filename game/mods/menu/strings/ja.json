@@ -512,7 +512,7 @@
  "Set for this run by RX_VK_DLSS_PRESET.": "今回の起動ではRX_VK_DLSS_PRESETで指定されています。",
  "Sets the scaling rows and Shadow resolution for a GPU with that much memory. The Upscaler and Frame generation stay yours.": "そのメモリー量のGPUに合わせて、スケーリング関連の項目と影の解像度を設定します。Upscalerとフレーム生成は変わりません。",
  "Shadow resolution": "影の解像度",
- "Sharpens the picture as it goes to the window, with any filter. Too much shows halos around edges.": "ウィンドウに出力するときに映像をシャープにします。どのフィルターでも有効です。強すぎると、エッジの周りに縁取りが出ます。",
+ "Sharpens the 3D scene, with any upscaler and in HDR too: not the HUD, menus or movies. Too much shows halos around edges.": "3Dシーンをシャープにします。どのアップスケーラーでも、HDRでも有効です。HUD、メニュー、ムービーには効きません。強すぎると、エッジの周りに縁取りが出ます。",
  "Sharper still; can ring on edges.": "さらに鮮明です。エッジに縁取りが出ることがあります。",
  "Sharper.": "より鮮明です。",
  "Sharpness": "シャープネス",

@@ -512,7 +512,7 @@
  "Set for this run by RX_VK_DLSS_PRESET.": "本次运行由RX_VK_DLSS_PRESET设置。",
  "Sets the scaling rows and Shadow resolution for a GPU with that much memory. The Upscaler and Frame generation stay yours.": "按该显存容量的GPU设置缩放相关选项和阴影分辨率。Upscaler和帧生成保持你的选择。",
  "Shadow resolution": "阴影分辨率",
- "Sharpens the picture as it goes to the window, with any filter. Too much shows halos around edges.": "在画面输出到窗口时进行锐化，适用于任何滤镜。过高会在边缘周围出现光晕。",
+ "Sharpens the 3D scene, with any upscaler and in HDR too: not the HUD, menus or movies. Too much shows halos around edges.": "锐化 3D 场景，适用于任何超分辨率方式，HDR 下也有效；不影响 HUD、菜单和影片。过高会在边缘周围出现光晕。",
  "Sharper still; can ring on edges.": "更加清晰；边缘可能出现光晕。",
  "Sharper.": "更清晰。",
  "Sharpness": "锐度",

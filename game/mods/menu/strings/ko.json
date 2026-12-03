@@ -513,7 +513,7 @@
  "Set for this run by RX_VK_DLSS_PRESET.": "이번 실행은 RX_VK_DLSS_PRESET으로 설정되었습니다.",
  "Sets the scaling rows and Shadow resolution for a GPU with that much memory. The Upscaler and Frame generation stay yours.": "해당 메모리 용량의 GPU에 맞춰 스케일링 항목과 그림자 해상도를 설정합니다. Upscaler와 프레임 생성은 직접 고른 대로 유지됩니다.",
  "Shadow resolution": "그림자 해상도",
- "Sharpens the picture as it goes to the window, with any filter. Too much shows halos around edges.": "어떤 필터에서든 창으로 출력할 때 화면을 선명하게 합니다. 너무 높으면 가장자리 주위에 헤일로가 보입니다.",
+ "Sharpens the 3D scene, with any upscaler and in HDR too: not the HUD, menus or movies. Too much shows halos around edges.": "어떤 업스케일러에서든, HDR에서도 3D 장면을 선명하게 합니다. HUD, 메뉴, 영상에는 적용되지 않습니다. 너무 높으면 가장자리 주위에 헤일로가 보입니다.",
  "Sharper still; can ring on edges.": "더욱 선명하지만 가장자리에 링잉이 생길 수 있습니다.",
  "Sharper.": "더 선명합니다.",
  "Sharpness": "선명도",

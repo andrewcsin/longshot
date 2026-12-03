@@ -88,6 +88,7 @@
 #include "vk_texture.h"
 #include "vk_world_depth.h"   // (longshot: the mods' World roots tested against the scene's depth, temporal_world_depth)
 #include "vk_world_layer.h"   // (longshot: the mods' world layer, world_layer_any and temporal_world_scene)
+#include "vk_sharpen.h"       // (longshot: sharpen_depth_wanted)
 #include "vk_effects.h"       // (longshot: fx_depth_wanted, the mods' screen effects that sample the scene's depth)
 
 #include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
@@ -1017,7 +1018,7 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     // (and for the mods' screen effects that sample the depth: temporal_scene_depth)
     if (!temporal_scene_format(color0->format) ||
         (!temporal_wanted() && !temporal_off() && !temporal_fg_inputs() && !world_depth_wanted() && !world_layer_any() &&
-         !fx_depth_wanted() && !reshade::depth_requested.load(std::memory_order_relaxed)))
+         !fx_depth_wanted() && !sharpen_depth_wanted() && !reshade::depth_requested.load(std::memory_order_relaxed)))
         return;
     State& s = st();
     std::lock_guard lk(s.mu);
@@ -1969,8 +1970,12 @@ void temporal_world_depth(VkCommandBuffer cmd, bool known, const Texture* in, co
                        c.depth->height, c.width, c.height, c.projection);
 }
 
+void temporal_note_picture(const Texture* picture, uint32_t level) {
+    if (picture) note_output(picture, level);
+}
+
 bool temporal_world_scene(TemporalScene& out) {
-    if (!world_layer_any()) return false;
+    if (!world_layer_any() && !sharpen_depth_wanted()) return false;
     State& s = st();
     std::lock_guard lk(s.mu);
     const Camera& c = s.world_cam;   // (not cam: the upscaler that drew this frame's upscale took it, before the world layer)

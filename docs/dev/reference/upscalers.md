@@ -217,6 +217,18 @@ the scene's format, nothing else.)
 The RGBA16F output shader header is generated:
 `python -I -B tests/test_rgba16f_scene_dlss.py --write --glslang glslang --cxx clang++`.
 
+## Sharpness
+
+The Sharpness row (`vk_sharpen.cpp`, `shaders/sharpen.comp`) is AMD's RCAS over the gameplay upscale's output, whichever
+upscaler wrote it: after the mods' world layer and before their screen effects, ReShade, the HUD and frame generation's
+HUD-less copy. FSR's own sharpening stays off, so the scene is sharpened once. At 0 nothing runs.
+
+- The picture is linear, and RCAS wants 0 to 1 in even steps to the eye: it is square-root encoded with 1 at the display's
+  peak (1 in SDR; the HDR peak over the paper white in Native HDR, whose 1 is the paper white). Light past it is kept.
+- The scene's depth lowers it: nothing on the sky, less from 30 m to 200 m, less on an outline against something far
+  behind. The depth's jitter is taken out. A frame with no scene depth is sharpened evenly; `RX_VK_SHARPEN_DEPTH=0` always.
+- `vk: sharpness:` in the log says what it runs at; `m sharpen` is its span in `RX_VK_PASS_TIMING`.
+
 ## Temporal history
 
 The chain starts a new history (`reset`) in the same frame when any of these holds:

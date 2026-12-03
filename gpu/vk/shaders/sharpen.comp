@@ -1,0 +1,78 @@
+#version 450
+// (longshot) The Sharpness row (gpu/vk/vk_sharpen.cpp): AMD's RCAS (FidelityFX FSR 1, third_party/fidelityfx-sdk
+// ffx_fsr1.h FsrRcasF, MIT) over the upscaled 3D scene, before the HUD is drawn and before frame generation, in the
+// game's linear picture. RCAS wants 0 to 1 as the eye sees steps, so the light is square-root encoded with 1 at the
+// display's peak (pc.range: 1 in SDR, peak over paper white in the game's own HDR), and squared back after.
+// As AMD's: the cross of five, the strongest lobe that cannot clip, the noise limiter (FSR_RCAS_DENOISE). The limiters
+// count the pixel itself, as in AMD's FidelityFX-FSR repository (the SDK's copy counts its neighbours alone).
+// By depth (pc.deep): the sky is left alone (the picture's few bits there would show as bands), what is far is sharpened
+// less (distant leaves shimmer), and so is an outline against something much farther (a halo around Link).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D src;
+#ifdef SHARPEN_RGBA16F
+layout(binding = 1, rgba16f) uniform writeonly image2D dst;
+#else
+layout(binding = 1, r11f_g11f_b10f) uniform writeonly image2D dst;
+#endif
+layout(binding = 2) uniform sampler2D depth;
+layout(push_constant) uniform P {
+    vec4 model;       // the depth's a and b (d = a + b / distance), the scene's size in it (texels)
+    vec2 jitter;      // where the depth is moved to, in the picture's 0 to 1
+    ivec2 size;       // the picture's
+    float amount;     // the row, 0 to 1
+    float range;      // the light 1 stands for
+    int deep;         // 1: the depth is there
+} pc;
+const float kMaxLobe = 0.25 - 1.0 / 16.0;   // (FSR_RCAS_LIMIT)
+const float kNearFade = 30.0, kFarFade = 200.0;   // (metres: full strength to here, kFarShare from here on)
+const float kFarShare = 0.4, kOutlineShare = 0.5;
+const float kSky = 1e29;
+vec3 rcas(vec3 c, vec3 n, vec3 s, vec3 w, vec3 e, float amount) {
+    const vec3 lo4 = min(min(n, s), min(w, e)), hi4 = max(max(n, s), max(w, e));
+    const vec3 to_black = min(lo4, c) / max(4.0 * hi4, vec3(1.0 / 4096.0));
+    const vec3 to_white = max(1.0 - max(hi4, c), vec3(0.0)) / max(4.0 - 4.0 * lo4, vec3(1.0 / 4096.0));
+    const vec3 room = min(to_black, to_white);
+    // (the noise limiter: half strength on a pixel that stands out from all four, full on an edge)
+    const vec3 luma = vec3(0.5, 1.0, 0.5);
+    const float cl = dot(c, luma), nl = dot(n, luma), sl = dot(s, luma), wl = dot(w, luma), el = dot(e, luma);
+    const float top = max(cl, max(max(nl, sl), max(wl, el))), bottom = min(cl, min(min(nl, sl), min(wl, el)));
+    const float noise = clamp(abs(0.25 * (nl + sl + wl + el) - cl) / max(top - bottom, 1.0 / 4096.0), 0.0, 1.0);
+    const float lobe = -clamp(min(min(room.r, room.g), room.b), 0.0, kMaxLobe) * amount * (1.0 - 0.5 * noise);
+    return max((c + lobe * (n + s + w + e)) / (1.0 + 4.0 * lobe), vec3(0.0));
+}
+// How much of the strength the depth leaves: v the pixel's distance, near and far the nearest and farthest around it
+float depth_share(float v, float near, float far) {
+    if (v >= kSky) return 0.0;
+    const float away = mix(1.0, kFarShare, smoothstep(kNearFade, kFarFade, v));
+    const float outline = smoothstep(0.2, 1.0, (min(far, 1e6) - near) / max(near, 0.1));
+    return away * mix(1.0, kOutlineShare, outline);
+}
+float distance_at(ivec2 at) {
+    const float den = texelFetch(depth, clamp(at, ivec2(0), ivec2(pc.model.zw) - 1), 0).r - pc.model.x;
+    const float v = pc.model.y / den;
+    return abs(den) < 1e-7 || !(v > 0.0) ? 1e30 : v;
+}
+vec3 light(ivec2 at) { return max(texelFetch(src, clamp(at, ivec2(0), pc.size - 1), 0).rgb, vec3(0.0)); }
+vec3 encode(vec3 l) { return sqrt(l / pc.range); }
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, pc.size))) return;
+    const vec3 c = light(g);
+    float amount = pc.amount;
+    if (pc.deep != 0) {
+        const ivec2 at = ivec2(floor(((vec2(g) + 0.5) / vec2(pc.size) + pc.jitter) * pc.model.zw));
+        const float v = distance_at(at);
+        const float a = distance_at(at + ivec2(-1, 0)), b = distance_at(at + ivec2(1, 0));
+        const float u = distance_at(at + ivec2(0, -1)), d = distance_at(at + ivec2(0, 1));
+        amount *= depth_share(v, min(v, min(min(a, b), min(u, d))), max(v, max(max(a, b), max(u, d))));
+    }
+    vec3 o = c;
+    // (light past the peak is left as it is)
+    if (amount > 0.0 && all(lessThanEqual(c, vec3(pc.range)))) {
+        const vec3 r = rcas(encode(c), encode(light(g + ivec2(0, -1))), encode(light(g + ivec2(0, 1))),
+                            encode(light(g + ivec2(-1, 0))), encode(light(g + ivec2(1, 0))), amount);
+        o = r * r * pc.range;
+        if (any(isnan(o)) || any(isinf(o))) o = c;
+    }
+    imageStore(dst, g, vec4(o, 1.0));
+}

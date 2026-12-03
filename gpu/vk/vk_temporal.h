@@ -117,6 +117,9 @@ struct TemporalScene {
     uint32_t width, height;
 };
 bool temporal_world_scene(TemporalScene& out);
+/// (longshot) The gameplay upscale's picture, for the Sharpness row (vk_sharpen.h): the scene sizes whose camera is taken
+/// (temporal_scene_size) follow from it, with no engine too
+void temporal_note_picture(const Texture* picture, uint32_t level);
 /// (longshot) The frame's scene, for the mods' screen effects at beforeUpscale that sample its depth (vk_effects.cpp,
 /// fx_depth.h): the camera the gameplay upscale's input was drawn with (its projection, jittered as the picture is) and its
 /// depth image, when it is this frame's (or the last one's) and `in` is that input at its size. False otherwise

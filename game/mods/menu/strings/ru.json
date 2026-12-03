@@ -513,7 +513,7 @@
  "Set for this run by RX_VK_DLSS_PRESET.": "Задано на этот запуск через RX_VK_DLSS_PRESET.",
  "Sets the scaling rows and Shadow resolution for a GPU with that much memory. The Upscaler and Frame generation stay yours.": "Задаёт строки масштабирования и «Разрешение теней» для GPU с таким объёмом памяти. Upscaler и «Генерация кадров» остаются на ваш выбор.",
  "Shadow resolution": "Разрешение теней",
- "Sharpens the picture as it goes to the window, with any filter. Too much shows halos around edges.": "Повышает резкость изображения при выводе в окно, с любым фильтром. При избытке вокруг краёв появляются ореолы.",
+ "Sharpens the 3D scene, with any upscaler and in HDR too: not the HUD, menus or movies. Too much shows halos around edges.": "Повышает резкость 3D-сцены с любым апскейлером, в том числе в HDR; HUD, меню и ролики не затрагиваются. При избытке вокруг краёв появляются ореолы.",
  "Sharper still; can ring on edges.": "Ещё чётче; на краях возможны ореолы.",
  "Sharper.": "Чётче.",
  "Sharpness": "Резкость",

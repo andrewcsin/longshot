@@ -429,7 +429,7 @@ static void reset() {
     for (int& v : last_crop) v = -1;
 }
 int main() {
-    // 16:9 crop inside 16:10 texture with Lanczos2 + RCAS: must sample src directly with zero crop blit/copy.
+    // 16:9 crop inside 16:10 texture with Lanczos2: must sample src directly with zero crop blit/copy.
     reset(); opts.upscale = 2; now_settings.sharpness = 50;
     const int crop169[] = {0, 80, 2560, 1440};
     CHECK(framegen_scale(1, 12, 11, 2560, 1600, crop169, 2880, 1620, false));

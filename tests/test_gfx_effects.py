@@ -384,9 +384,9 @@ def check_wiring(c):
            "fx_list::take(l, FX_SPIRV_MAX_WORDS)" in fx and "fx_code" not in fx)
     draw = (vk / "vk_draw.cpp").read_text(encoding="utf-8")
     pic = block(draw, "static Texture* upscale_picture(")
-    c.true("renderer: the upscale's picture is looked for only with frame interpolation, an effect on, a world layer or ReShade",
+    c.true("renderer: the upscale's picture is looked for only with frame interpolation, an effect on, a world layer, Sharpness or ReShade",
            " ".join(pic[pic.index(") {") + 3:].split()).startswith(
-               "if (p.stages.empty() || (!framegen_hud_wanted() && !fx_any() && !world_layer_any() && "
+               "if (p.stages.empty() || (!framegen_hud_wanted() && !fx_any() && !world_layer_any() && !sharpen_on() && "
                "!reshade::enabled.load(std::memory_order_relaxed))) return nullptr;"), pic[:400])
     written = block(draw, "static void finish_upscale_picture(VkCommandBuffer cmd, Texture* picture, uint32_t level, bool mods = true) {")
     c.true("renderer: the effects after the upscale run before ReShade's and frame generation's HUD-less copy",

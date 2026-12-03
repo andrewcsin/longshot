@@ -501,7 +501,7 @@
  "Set for this run by RX_VK_DLSS_PRESET.": "Voor deze sessie ingesteld door RX_VK_DLSS_PRESET.",
  "Sets the scaling rows and Shadow resolution for a GPU with that much memory. The Upscaler and Frame generation stay yours.": "Stelt de schaalregels en de Schaduwresolutie in voor een GPU met zoveel geheugen. De Upscaler en Framegeneratie blijven jouw keuze.",
  "Shadow resolution": "Schaduwresolutie",
- "Sharpens the picture as it goes to the window, with any filter. Too much shows halos around edges.": "Verscherpt het beeld op weg naar het venster, met elk filter. Te veel geeft halo's rond randen.",
+ "Sharpens the 3D scene, with any upscaler and in HDR too: not the HUD, menus or movies. Too much shows halos around edges.": "Verscherpt de 3D-scène, met elke upscaler en ook in HDR: niet de HUD, menu's of films. Te veel geeft halo's rond randen.",
  "Sharper still; can ring on edges.": "Nog scherper; kan halo's geven op randen.",
  "Sharper.": "Scherper.",
  "Sharpness": "Scherpte",

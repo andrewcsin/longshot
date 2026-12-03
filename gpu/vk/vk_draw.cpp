@@ -62,6 +62,7 @@
 #include "vk_framegen.h"   // (framegen_hud_before: a gameplay upscale's picture, for FSR 3.1 frame interpolation's HUD mark)
 #include "vk_world_depth.h"   // (longshot: world_depth_wanted, the mods' World roots' depth test at the gameplay upscale)
 #include "reshade/fx_runtime.h"
+#include "vk_sharpen.h"    // (longshot: the Sharpness row over the upscaled scene, sharpen_run)
 #include "vk_effects.h"    // (longshot: script mods' screen effects at the gameplay upscale, fx_run)
 #include "vk_world_layer.h"   // (longshot: script mods' world layer on the gameplay upscale's picture, world_layer_run)
 #include "vk_fsr3fi.h"     // (frames_wanted)
@@ -12241,7 +12242,7 @@ bool framegen_hud_wanted();
 /// the upscale
 static Texture* upscale_picture(const NvnState& s, const Program& p, uint32_t* level, Texture** scene = nullptr,
                                 VkFormat* scene_format = nullptr) {
-    if (p.stages.empty() || (!framegen_hud_wanted() && !fx_any() && !world_layer_any() &&
+    if (p.stages.empty() || (!framegen_hud_wanted() && !fx_any() && !world_layer_any() && !sharpen_on() &&
                              !reshade::enabled.load(std::memory_order_relaxed)))
         return nullptr;
     const Stage& st = p.stages[0];
@@ -12295,10 +12296,11 @@ static void route_network_drawn(const NvnState& s, const Program& p) {
     if (in && out && (known || in->format == out->format)) route_publish(upscale_route::Route::Network, known, in, out, level);
 }
 /// (longshot) A gameplay upscale's picture written, whoever wrote it: the mods' world layer drawn in it (vk_world_layer.h, part
-/// of the scene: under the effects), the mods' screen effects after it (vk_effects.h; mods false: a picture in a format they
+/// of the scene: under the effects), the Sharpness row over it (vk_sharpen.h: a mod's grain goes on after it), the mods' screen effects after it (vk_effects.h; mods false: a picture in a format they
 /// do not take, neither), then ReShade's, then frame generation's HUD-less copy of it, so made frames carry them all
 static void finish_upscale_picture(VkCommandBuffer cmd, Texture* picture, uint32_t level, bool mods = true) {
     if (picture && mods && !level && world_layer_any() && world_layer_run(cmd, picture)) bound().reset();
+    if (picture && mods && !level && sharpen_on() && sharpen_run(cmd, picture)) bound().reset();
     if (picture && mods && !level && fx_any() && fx_run(cmd, MKWVK_FX_AFTER_UPSCALE, picture, VK_FORMAT_UNDEFINED))
         bound().reset();
     if (picture && reshade::enabled.load(std::memory_order_relaxed) &&
@@ -14677,6 +14679,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     Texture* const picture = upscale_picture(s, p, &picture_level, &scene_in, &scene_format);
     // (HOS_FRAME_SKIP_TAIL: the upscale's program, for the replay's part before its next dispatch)
     if (s.has_prog && skip_tail_on() && upscale_program(p)) skip_tail_note_upscale(s.prog.serial, s.prog.sd[0].data);
+    // (the scene sizes whose camera and depth are kept follow from it, with no engine too)
+    if (picture && sharpen_depth_wanted()) temporal_note_picture(picture, picture_level);
     world_depth_at(cmd, s, p);   // (longshot: the mods' World roots' depth test, before an upscaler takes the dispatch)
     if (picture && fx_any() && fx_run(cmd, MKWVK_FX_BEFORE_UPSCALE, scene_in, scene_format))
         bound().reset();   // (the effects bound pipelines of their own; the dispatch's descriptors are pushed again: fx_run)

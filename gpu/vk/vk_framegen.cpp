@@ -1317,7 +1317,7 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
     // (a picture larger than the window takes the pass even with the filter Off: the blit's linear filter reads 2 x 2 of the
     // picture whatever the shrink, and fine detail shimmered)
     const bool shrink = source.w > dw || source.h > dh;
-    const bool scaling = opts.upscale || settings_now().sharpness || wide.side || shrink;
+    const bool scaling = opts.upscale || wide.side || shrink;
     // (the mods' output effects of the SDR picture, the CRT filter's among them; asked while the game presents Native HDR,
     // those that take only the SDR picture are marked bypassed: never applied to PQ codes)
     const bool outfx = fx_output_any(MKWVK_FX_STAGE_SDR, fx_present(pq));
@@ -1395,7 +1395,7 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
         to_general(cmd, scale.scaled.image);
     }
     struct { int mode; float sharp; float x0, x1; int side; int crop[4]; } pc{
-        opts.upscale, settings_now().sharpness / 100.0f, wide.x0, 1.0f - wide.x0, wide.side,
+        opts.upscale, 0.0f, wide.x0, 1.0f - wide.x0, wide.side,
         {(int)source.x, (int)source.y, (int)source.w, (int)source.h}};
     if (wide.side == 1) {   // (the blurred sides: first the picture at 1/8, each pixel the mean of its 8 x 8, which they blur)
         // (the checked source rectangle, as the crop above: the picture src now holds)
@@ -1425,9 +1425,9 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
     static bool reported = false;
     if (report && !reported) {
         reported = true;
-        logf("vk: upscale dispatched: mode %d, sharpness %d%% (of RCAS's strongest, neighbours one source pixel apart), source %ux%u, "
+        logf("vk: upscale dispatched: mode %d, source %ux%u, "
              "crop request %d,%d %dx%d, destination %ux%u",
-             opts.upscale, settings_now().sharpness, sw, sh, crop ? crop[0] : 0, crop ? crop[1] : 0,
+             opts.upscale, sw, sh, crop ? crop[0] : 0, crop ? crop[1] : 0,
              crop ? crop[2] : (int)sw, crop ? crop[3] : (int)sh, dw, dh);
     }
     if (outfx)

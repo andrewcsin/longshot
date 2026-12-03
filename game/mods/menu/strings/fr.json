@@ -507,7 +507,7 @@
  "Set for this run by RX_VK_DLSS_PRESET.": "Défini pour cette session par RX_VK_DLSS_PRESET.",
  "Sets the scaling rows and Shadow resolution for a GPU with that much memory. The Upscaler and Frame generation stay yours.": "Règle les lignes de mise à l'échelle et la Résolution des ombres pour un GPU doté d'autant de mémoire. L'Upscaler et la Génération d'images restent votre choix.",
  "Shadow resolution": "Résolution des ombres",
- "Sharpens the picture as it goes to the window, with any filter. Too much shows halos around edges.": "Accentue la netteté de l'image envoyée à la fenêtre, avec tout filtre. Trop forte, elle crée des halos autour des bords.",
+ "Sharpens the 3D scene, with any upscaler and in HDR too: not the HUD, menus or movies. Too much shows halos around edges.": "Accentue la netteté de la scène 3D, avec tout upscaler et en HDR aussi : pas du HUD, des menus ni des vidéos. Trop forte, elle crée des halos autour des bords.",
  "Sharper still; can ring on edges.": "Encore plus net ; peut créer des halos sur les bords.",
  "Sharper.": "Plus net.",
  "Sharpness": "Netteté",

@@ -171,17 +171,17 @@ int main() {
     const int bad[][4] = {{-1,0,10,10}, {2560,0,10,10}, {0,1440,10,10}};
     for (const auto& crop : bad) CHECK(!draw(crop));
     CHECK(pipe_calls == 0 && image_calls == 0);
-    for (int mode : {1, 2, 0}) {
-        reset(); opts.upscale = mode; now_settings.sharpness = mode ? 0 : 37;
+    for (int mode : {1, 2}) {
+        reset(); opts.upscale = mode; now_settings.sharpness = 37;   // (the row is the 3D scene's: vk_sharpen.cpp)
         CHECK(!framegen_on() && !fg.init && !fg.thread_started);
         CHECK(draw()); // original FG-off implementation returns null here
         CHECK(pipe_calls == 1 && sampler_calls == 1 && dispatches == 1 && image_calls == 1);
-        CHECK(dispatched_mode == mode && dispatched_sharp == (mode ? 0.0f : 0.37f));
+        CHECK(dispatched_mode == mode && dispatched_sharp == 0.0f);
         CHECK(dispatched_w == 2560 && dispatched_h == 1440 && sampled_view == 12);
         CHECK(made_usage == (VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT));   // (sampled: the HDR pass reads it)
         CHECK(draw()); CHECK(pipe_calls == 1 && sampler_calls == 1 && image_calls == 1);
         CHECK(!fg.init && !fg.thread_started && !framegen_on());
-        opts.upscale = now_settings.sharpness = 0; CHECK(!draw());
+        opts.upscale = 0; CHECK(!draw());   // (Sharpness alone needs no window pass)
         CHECK(dispatches == 2 && image_calls == 1 && pipe_calls == 1);
     }
     // (ultrawide's menu sides alone run the pass, with the plain copy, and push the middle 16:9's edges)
@@ -218,7 +218,7 @@ int main() {
     // (Native HDR, pq: the game's PQ picture scaled by fg_scale_pq, made at its first use, into RGB10A2 images; cropped
     // scaling samples src directly through its PQ view with crop UVs, zero scale.cropped copy; the SDR picture's images
     // made again in RGBA8 after it)
-    reset(); now_settings.sharpness = 50;
+    reset(); opts.upscale = 2;
     CHECK(draw(nullptr, 2560, 1440, true));
     CHECK(pipe_calls == 2 && dispatched_pipe == 5 && image_calls == 1 && made_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
     CHECK(draw(nullptr, 2560, 1440, true)); CHECK(pipe_calls == 2 && image_calls == 1 && dispatched_pipe == 5);
@@ -279,19 +279,19 @@ int main() {
     reset(); opts.fx = 1;
     CHECK(draw(crop, 1920, 1080) == 98 && fx_sw == 60 && fx_sh == 40 && fx_source == scale.cropped.view);
     CHECK(blits == 1 && image_calls == 1 && pipe_calls == 0);
-    reset(); opts.fx = 2; now_settings.sharpness = 50;
+    reset(); opts.fx = 2; opts.upscale = 2;
     CHECK(draw(nullptr, 1920, 1080) == 98 && dispatches == 1 && fx_source == scale.scaled.view);
     CHECK(fx_sw == 1920 && fx_sh == 1080);
     fx_available = false;
     CHECK(draw() == scale.scaled.image && scale.output_view == scale.scaled.view);
-    now_settings.sharpness = 0; CHECK(!draw());
+    opts.upscale = 0; CHECK(!draw());
     reset(); opts.fx = 1;
     CHECK(!draw(nullptr, 2560, 1440, true) && fx_calls == 0 && image_calls == 0 && pipe_calls == 0);
     // Native PQ still bypasses the SDR picture's output effects, but shrinking keeps main's 10-bit scale pass.
     const VkImage pq_shrunk = draw(nullptr, 1920, 1080, true);
     CHECK(pq_shrunk == scale.scaled.image && fx_calls == 0);
     CHECK(pipe_calls == 2 && dispatches == 1 && dispatched_pipe == 5 && made_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
-    now_settings.sharpness = 50;
+    opts.upscale = 2;
     CHECK(draw(nullptr, 1920, 1080, true) && fx_calls == 0 && made_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
     std::puts("PASS: production scaler works independently, caches/retries safely, scales Native HDR's picture in 10 bits, "
               "keeps downscaling before the output effects, and leaves interpolation uninitialized");

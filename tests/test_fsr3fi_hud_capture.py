@@ -54,6 +54,8 @@ namespace reshade { std::atomic<bool> enabled{false}; }
 bool fx_on = false, world_on = false;
 bool fx_any() { return fx_on; }
 bool world_layer_any() { return world_on; }
+bool sharpen_now = false;   // (the Sharpness row: vk_sharpen.h)
+bool sharpen_on() { return sharpen_now; }
 // (the scene's view format: its texture's NVN format, here the same as the image's)
 struct nvn_tex { int format; };
 struct nvn_view {};
@@ -123,6 +125,9 @@ int main() {
     fx_on = true;
     expect("A mod's screen effect could not find the gameplay picture", full, &out_tex);
     fx_on = false;
+    sharpen_now = true;
+    expect("The Sharpness row could not find the gameplay picture", full, &out_tex);
+    sharpen_now = false;
     world_on = true;
     expect("A mod's world layer could not find the gameplay picture", full, &out_tex);
     Texture* scene = nullptr;

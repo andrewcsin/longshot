@@ -54,6 +54,7 @@
 #include "vk_menu.h"
 #include "vk_ui.h"   // (option 1: the game's input held back while a mod window has the focus)
 #include "reshade/fx_runtime.h"
+#include "vk_sharpen.h"
 #include "vk_jobs.h"
 #include "vk_shader.h"
 #include "vk_state.h"
@@ -5717,6 +5718,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
     fx_poll();   // (longshot: script mods' screen effects, the game side's list and their GPU times; nothing with none)
     program_hooks_poll();   // (longshot: the mods' program hooks, the game side's newest list, and the watched programs told)
     world_layer_poll();   // (longshot: script mods' world layer, the game side's newest list; one generation compared with none)
+    sharpen_poll();   // (longshot: the Sharpness row's copy, let go while unused)
     status_tick();   // (the status line, and the video-memory warning)
     reflex_present_begins();
     struct ReflexSleep { ~ReflexSleep() { FpsWait fw(fps_stats::kPace); reflex_sleep(); antilag_input(); } } reflex_sleep_after;
@@ -5796,7 +5798,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
             }
         }
         direct_scale = tex && !dev.offscreen &&
-                       (opts.upscale || settings_now().sharpness || dev.hdr || wide_sides_possible() || fx_output_on());
+                       (opts.upscale || dev.hdr || wide_sides_possible() || fx_output_on());
         if (tex && !dev.offscreen && direct_scale) {
             // Keep the sampled view with the same cached image as the direct present, before advancing its age.
             VkFormat sampled_format = VK_FORMAT_UNDEFINED;

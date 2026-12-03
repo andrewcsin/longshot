@@ -506,7 +506,7 @@
  "Set for this run by RX_VK_DLSS_PRESET.": "Für diesen Start durch RX_VK_DLSS_PRESET gesetzt.",
  "Sets the scaling rows and Shadow resolution for a GPU with that much memory. The Upscaler and Frame generation stay yours.": "Stellt die Skalierungszeilen und die Schattenauflösung für eine GPU mit so viel Speicher ein. Upscaler und Frame-Generierung bleiben unverändert.",
  "Shadow resolution": "Schattenauflösung",
- "Sharpens the picture as it goes to the window, with any filter. Too much shows halos around edges.": "Schärft das Bild auf dem Weg zum Fenster, mit jedem Filter. Zu viel zeigt Halos an Kanten.",
+ "Sharpens the 3D scene, with any upscaler and in HDR too: not the HUD, menus or movies. Too much shows halos around edges.": "Schärft die 3D-Szene, mit jedem Upscaler und auch in HDR: nicht das HUD, Menüs oder Filme. Zu viel zeigt Halos an Kanten.",
  "Sharper still; can ring on edges.": "Noch schärfer; kann an Kanten überschwingen.",
  "Sharper.": "Schärfer.",
  "Sharpness": "Schärfe",

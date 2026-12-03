@@ -11,13 +11,14 @@ extern "C" {
 #endif
 
 /* both sides put it in the control arena: two builds whose calls differ refuse each other */
-#define RP_CALLS_HASH 0x7b0411cceab4ecb6ull
+#define RP_CALLS_HASH 0xa31288a744f92ff7ull
 
 /* the ops the renderer serves: the game's calls (RP_OP_INIT: mkwvk_init with the start information; then the members of MkwVkRenderer, in its order) */
 enum {
     RP_OP_INIT_ = RP_OP_GET,
     RP_OP_INIT,
     RP_OP_CLOSE_ASKED,
+    RP_OP_TEXTURE_DECODE,   /* mkwvk_texture_decode, the game side's upscale recipes' CPU decoder */
     RP_OP_START,
     RP_OP_RESIZE,
     RP_OP_DESCRIBE,

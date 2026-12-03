@@ -2341,6 +2341,8 @@ mod tests {
         assert!(i.writable.is_empty() && i.writable_files.is_empty() && i.read_only.is_empty());
         assert!(i.program_files.contains(&PathBuf::from("/usr/bin/true")));
         assert!(i.render_write.contains(&game.join("cache")) && i.render_write.contains(&dir.join("shader-cache")));
+        // (its logs, and its cache folder, where the stub writes a shot before sending it to the game: gpu/proc/rp_stub.c)
+        assert!(i.render_write.contains(&game.join("logs")) && i.render_write.contains(&spec.log_dir));
         assert!(i.dev_nodes.contains(&PathBuf::from("/dev/udmabuf")));
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -22,6 +22,7 @@ int rp_game_map_arena(void *at, uint64_t size);
 const MkwVkRenderer *rp_game_renderer(const MkwVkHost *host, void *hwnd);
 void rp_game_close(void);
 int rp_game_split(void);
+void *rp_game_texture_decoder(void);
 
 #ifdef __linux__
 
@@ -139,6 +140,9 @@ void rp_game_close(void) {
     if (split_on) rp_game_close_asked();
 }
 
+/* hos_texture_decode's decoder in the split: mkwvk_texture_decode in the renderer's process */
+void *rp_game_texture_decoder(void) { return split_on ? (void *)rp_game_texture_decode : NULL; }
+
 #else /* !__linux__: the split is Linux only for now (Windows: phase 6) */
 
 int rp_game_env_fd(const char *name) { return (void)name, -1; }
@@ -147,5 +151,6 @@ int rp_game_map_arena(void *at, uint64_t size) { return (void)at, (void)size, -1
 const MkwVkRenderer *rp_game_renderer(const MkwVkHost *host, void *hwnd) { return (void)host, (void)hwnd, NULL; }
 void rp_game_close(void) {}
 int rp_game_split(void) { return 0; }
+void *rp_game_texture_decoder(void) { return NULL; }
 
 #endif

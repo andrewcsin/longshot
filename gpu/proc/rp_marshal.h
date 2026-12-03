@@ -120,6 +120,11 @@ const char *rpx_intern(const char *s);
 typedef int (*rpb_unpack_fn)(uint8_t *base, size_t n);
 /* bytes kept as the latest of (member, key): the same bytes as the latest: its pointer; else a new copy, checked and
    made pointers by unpack (NULL: plain bytes), the last RPX_KEEP_DEPTH of them alive. NULL when the check fails */
+/* (enough for every caller in gpu/vk, audited for phase 3: the effects' passes, the program hooks and the world layer's
+   draws and models are copied when their generation changes (fx_list.h, program_hooks::take, world_models::make); a UI
+   frame and its output are used until the next ui_present (vk_ui.cpp); a settings row and a texture replacement's names are
+   read inside the call that asked. What is kept for the run (settings snapshots, strings) is kept for good instead:
+   rpx_keep_in, rpx_intern) */
 #define RPX_KEEP_DEPTH 8
 void *rpx_keep(uint32_t member, uint64_t key, const void *bytes, size_t n, rpb_unpack_fn unpack);
 /* bytes kept for the run (a struct the receiver may keep a pointer to for good, as settings_apply's): the same bytes as

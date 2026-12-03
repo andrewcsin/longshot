@@ -73,6 +73,8 @@ pub mod layout {
     pub const SLOT_SIZE: u64 = 128;
     /// RP_STATE_OFF
     pub const STATE_OFF: u64 = PAGE;
+    /// sizeof(rp_state): the shared-state page's counters (fence, replayed, maps_gen, serving)
+    pub const STATE_SIZE: u64 = 32;
     /// RP_SLOTS_OFF
     pub const SLOTS_OFF: u64 = 2 * PAGE;
     /// RP_PAYLOAD_OFF
@@ -91,7 +93,7 @@ pub mod layout {
     /// rp_shared.h `rp_layout_hash`: FNV-1a over the layout's numbers, each as 8 little-endian bytes.
     #[must_use]
     pub fn hash() -> u64 {
-        let v: [u64; 28] = [
+        let v: [u64; 33] = [
             u64::from(MAGIC),
             u64::from(VERSION),
             PAGE,
@@ -120,6 +122,11 @@ pub mod layout {
             40, // door
             48, // attached
             56, // calls_hash
+            STATE_SIZE,
+            0,  // fence
+            8,  // replayed
+            16, // maps_gen
+            24, // serving
         ];
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for x in v {

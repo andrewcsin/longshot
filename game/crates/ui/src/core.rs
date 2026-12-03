@@ -328,6 +328,9 @@ pub struct Core {
     screen: [f32; 2],
     serial: u64,
     hud_hidden: bool,
+    /// A page was hosted in this tick (the host opened it by a key or a button): the pointer's place this tick is no
+    /// move of the player's (the host may show it elsewhere as the menu opens), so the keys' look stays.
+    hosted_now: bool,
     /// The controller's glyphs this tick's prompts show and are laid out for (`Input::glyphs`).
     glyphs: u32,
     last: Input,
@@ -511,6 +514,7 @@ impl Core {
             screen: [1920.0, 1080.0],
             serial: 0,
             hud_hidden: false,
+            hosted_now: false,
             glyphs: 0,
             last: Input::default(),
             caret_t: 0.0,
@@ -1433,6 +1437,7 @@ impl Core {
             }
             // (a page the host opens, by a key or a button (Insert, Home): the keys' mode, its hints showing, until
             //  the pointer moves)
+            self.hosted_now = hosted.is_some();
             if hosted.is_some() && !self.ring {
                 self.ring = true;
                 for r in self.roots.values_mut() {
@@ -2980,7 +2985,9 @@ impl Core {
         //  A key in the same tick wins; a pointer moved less than a few px (a mouse on the desk jittering) is no switch.
         let compact = self.toggle_compact(inp);
         let inp = compact.as_ref().unwrap_or(inp);
-        let moved = (inp.pointer[0] - self.last.pointer[0]).abs() + (inp.pointer[1] - self.last.pointer[1]).abs() > 3.0;
+        //  The tick a page is hosted, the pointer's place is no move (the host may move or show it as the menu opens).
+        let moved = !std::mem::take(&mut self.hosted_now)
+            && (inp.pointer[0] - self.last.pointer[0]).abs() + (inp.pointer[1] - self.last.pointer[1]).abs() > 3.0;
         let ring = if inp.nav != 0 || !inp.keys.is_empty() {
             true
         } else if moved || inp.pressed != 0 || inp.wheel != [0.0; 2] {

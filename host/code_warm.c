@@ -139,13 +139,14 @@ static uint64_t touch_runs(uint64_t at, const unsigned char *vec, uint64_t pages
     return kept;
 }
 
-/* Whether the runs are used: Linux 6.9 or later (before 6.9 a page whose read back from the disk keeps failing made
-   MADV_POPULATE_READ retry for ever, fixed by the kernel's 631426ba1d45; the copy returns an error there), and the advice
+/* Whether the runs are used: Linux 6.10 or later (before it a page whose read back from the disk keeps failing made
+   MADV_POPULATE_READ retry for ever, fixed by the kernel's 631426ba1d45 during 6.9's release candidates, so 6.9 is left
+   out whole; the copy returns an error there), and the advice
    known: an empty range is accepted by a kernel that knows it and refused (EINVAL) by one that does not */
 static int populate_supported(void) {
     struct utsname u;
     unsigned major = 0, minor = 0;
-    if (uname(&u) || sscanf(u.release, "%u.%u", &major, &minor) != 2 || major < 6 || (major == 6 && minor < 9)) return 0;
+    if (uname(&u) || sscanf(u.release, "%u.%u", &major, &minor) != 2 || major < 6 || (major == 6 && minor < 10)) return 0;
     return !madvise(NULL, 0, MADV_POPULATE_READ);
 }
 
@@ -175,14 +176,14 @@ static void *warm_thread(void *arg) {
     pthread_setname_np(pthread_self(), "code warm");
     const long page = sysconf(_SC_PAGESIZE);
     /* (mincore a chunk of the mapping at a time, just before its pages are read: a page the kernel lets go between the two
-       is faulted back from the disk by the read (with readahead), the only disk reads this thread makes. With a chunk of 64 MB, 23 such
+       is faulted back from the disk by the read (with readahead). With a chunk of 64 MB, 23 such
        faults (40 MB read) in a 16-minute run on a 16 GB PC; the smaller the chunk, the shorter that window) */
     enum { kChunk = 2 << 20 };
     if (page <= 0) return NULL;
     unsigned char *vec = (unsigned char *)malloc((kChunk + (size_t)page - 1) / (size_t)page);
     if (!vec) return NULL;
     int memfd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
-    /* (HOS_CODE_WARM_COPY=1, or a kernel before 6.9: every page copied, as before the runs) */
+    /* (HOS_CODE_WARM_COPY=1, or a kernel before 6.10: every page copied, as before the runs) */
     const int populate = !env_on_or("HOS_CODE_WARM_COPY", 0) && populate_supported();
     Range r[kMaxRanges];
     int n = 0;

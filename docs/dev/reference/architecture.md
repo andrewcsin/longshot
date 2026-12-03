@@ -209,8 +209,8 @@ retranslate evicted ones as needed. Normal launches don't perform the compaction
   PC with the game on a hard drive, frames of 100-500 ms while playing. So a host thread at nice 19
   ([`host/code_warm.c`](../../../host/code_warm.c), `HOS_CODE_WARM`) touches each cached page of the process's
   main executable's mappings every 2 s, and the kernel reclaims other memory first. It touches each run of cached pages
-  with one `madvise(MADV_POPULATE_READ)` (a page at a time through `process_vm_readv` only where the kernel refuses it,
-  or with `HOS_CODE_WARM_COPY=1`). Its `code:` line in the log, once a minute, says how much code it keeps, what a pass
+  with one `madvise(MADV_POPULATE_READ)` of at most 64 KB on Linux 6.10 and later (a page at a time through
+  `process_vm_readv` on older kernels, for a run that fails, or with `HOS_CODE_WARM_COPY=1`). Its `code:` line in the log, once a minute, says how much code it keeps, what a pass
   costs and which way it touched.
 - **Game-specific hooks** are gated on the game's build ID, never matched by guest address alone. For example, MKW's
   hooks check `hos_game_is_mkw`.

@@ -50,13 +50,13 @@ int main(void) {
     munmap(map, (size_t)page * 2);
     close(file);
 
-    /* 40 pages, all cached but 5 and 30: runs of 5, 24 (over kRun, so split) and 9 pages, each page touched, none of the
-       two read in, by either way */
-    enum { kPages = 40 };
+    /* 32 pages, all cached but 5 and 26: runs of 5, 20 (over kRun, so split) and 5 pages, each page touched, none of the
+       two read in, by either way. (32 pages: one 2 MB chunk even with 64 KB pages, so no run is split at a chunk's end) */
+    enum { kPages = 32 };
     file = memfd_create("code-warm-runs", 0);
     CHECK(file >= 0 && !ftruncate(file, page * kPages));
     for (int i = 0; i < kPages; i++)
-        if (i != 5 && i != 30) CHECK(pwrite(file, "x", 1, (off_t)i * page) == 1);
+        if (i != 5 && i != 26) CHECK(pwrite(file, "x", 1, (off_t)i * page) == 1);
     map = mmap(NULL, (size_t)page * kPages, PROT_READ, MAP_SHARED, file, 0);
     CHECK(map != MAP_FAILED);
     unsigned char runs_vec[kPages];
@@ -65,8 +65,8 @@ int main(void) {
         populate_calls = 0;
         CHECK(warm_range((uintptr_t)map, (uintptr_t)map + (uint64_t)page * kPages, page, runs_vec, -1, populate) ==
               kPages - 2);
-        CHECK(populate_calls == (populate ? 4u : 0u));   /* runs 0-4, 6-21 (kRun), 22-29, 31-39 */
-        for (int i = 0; i < kPages; i++) CHECK(present(pagemap, map + (size_t)i * page, page) == (i != 5 && i != 30));
+        CHECK(populate_calls == (populate ? 4u : 0u));   /* runs 0-4, 6-21 (kRun), 22-25, 27-31 */
+        for (int i = 0; i < kPages; i++) CHECK(present(pagemap, map + (size_t)i * page, page) == (i != 5 && i != 26));
     }
     /* a page of a run made unreadable (EINVAL) or unmapped (ENOMEM) between mincore and the touch: the call fails, the
        run is copied, the pages around it still touched and counted */

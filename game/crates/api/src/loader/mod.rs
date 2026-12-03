@@ -3146,9 +3146,6 @@ impl Loader {
                     "A folder: mod.toml cannot be read."
                 }),
                 Some(m) => {
-                    if m.all_permissions().any(|(p, _)| p.info().is_unsafe()) {
-                        detail.push_str("Unsafe: full access to the running game, only for mods you trust. ");
-                    }
                     let has = if f.native.is_some() {
                         vec!["built into Longshot".to_owned()]
                     } else {

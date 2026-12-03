@@ -2560,6 +2560,19 @@ fn a_players_mod_stopped_by_its_faults_stays_stopped() {
     assert_eq!(s.started, ["a/hud"]);
 }
 
+/// A mod of the unsafe tier is not labelled in its row's words (its permissions, and what each lets it do, are asked
+/// about and listed on their own).
+#[test]
+fn an_unsafe_mods_row_has_no_label() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/a/mem/mod.toml", script_mod("a/mem", "\"memory.write\""));
+    disk.put("/p/mods/a/mem/main.js", "");
+    profile(&disk, &[("a/mem", true)]);
+    let (_main, _services, l, _s) = running_looks(&disk);
+    let detail = l.texts(l.row("a/mem").expect("a row"), None).0;
+    assert_eq!(detail, "Has: a script (main.js). Permissions: memory.write.");
+}
+
 // ---- Menu themes
 
 #[test]

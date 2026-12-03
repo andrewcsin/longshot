@@ -219,6 +219,61 @@ pub struct InputC {
     pub menu_share: f32,
     /// 0.
     pub reserved: u32,
+    /// (version 12, [`flag::POPOUTS`]) the windows the host shows popped out (`npopouts` of them).
+    pub popouts: *const PopoutC,
+    /// How many.
+    pub npopouts: u32,
+    /// (padding)
+    pub pad: u32,
+    /// The popped-out window the pointer is in (its key; 0: the game's picture): `pointer` is in its pixels then.
+    pub pointer_in: u64,
+    /// The popped-out window with the system's focus (its key; 0 none).
+    pub focus_in: u64,
+}
+
+/// `MkwUiPopoutIn`: a window the host shows popped out ([`Popout`]).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct PopoutC {
+    /// Its root's key.
+    pub key: u64,
+    /// Its system window's pixels per virtual px.
+    pub scale: f32,
+    /// 1: the player closed the system window.
+    pub close: u32,
+}
+
+/// `MkwUiPopoutAsk`: a window the UI wants popped out ([`PopoutAsk`]); its title lives until the next present.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct PopoutAskC {
+    /// Its root's key.
+    pub key: u64,
+    /// Its size, virtual px.
+    pub size: [f32; 2],
+    /// Its title bar but for its boxes, virtual px.
+    pub drag: [f32; 4],
+    /// Its title, UTF-8 (`ntitle` bytes).
+    pub title: *const u8,
+    /// Likewise.
+    pub ntitle: u32,
+    /// (padding)
+    pub pad: u32,
+}
+
+impl PopoutAsk {
+    /// Its C view, its title pointing into it (valid while it lives unchanged).
+    #[must_use]
+    pub fn c(&self) -> PopoutAskC {
+        PopoutAskC {
+            key: self.key,
+            size: self.size,
+            drag: self.drag,
+            title: self.title.as_ptr(),
+            ntitle: u32::try_from(self.title.len()).unwrap_or(0),
+            pad: 0,
+        }
+    }
 }
 
 /// `MkwUiOutput`: what the UI asks of the renderer, as of the last tick done. Its texts are UTF-8, not
@@ -249,6 +304,13 @@ pub struct OutputC {
     pub nfocus: u32,
     /// The system cursor's shape ([`cursor`]), every present.
     pub cursor: u32,
+    /// (version 12) the windows popped out, as the host is to show them (`npopouts`; [`Output::popouts`]); set by the
+    /// caller that keeps their C views ([`Output::c`] leaves it null).
+    pub popouts: *const PopoutAskC,
+    /// How many.
+    pub npopouts: u32,
+    /// (padding)
+    pub pad: u32,
 }
 
 impl Default for OutputC {
@@ -265,6 +327,9 @@ impl Default for OutputC {
             focus: std::ptr::null(),
             nfocus: 0,
             cursor: cursor::DEFAULT,
+            popouts: std::ptr::null(),
+            npopouts: 0,
+            pad: 0,
         }
     }
 }
@@ -324,6 +389,9 @@ impl Output {
             focus,
             nfocus,
             cursor: self.cursor,
+            popouts: std::ptr::null(),
+            npopouts: 0,
+            pad: 0,
         }
     }
 }

@@ -21,6 +21,7 @@
 //! - anything else (a folder made, moved or deleted, a package, a mod's `mod.toml`, `exefs/`, `native/`,
 //!   `sites.toml`, `cheats/`): the mods to be looked at again (their code against the build's: a change there offers
 //!   Restart to apply);
+//! - in the `reshade/` of a mod folder that has `gfx.shader` ([`Watch::reshade`]): the presets to be read again;
 //! - `profile.json`: the list to be read again.
 //!
 //! The development mods' folders are outside `mods/`: they are walked every [`POLL_MS`] (their scripts' and served
@@ -219,13 +220,15 @@ pub struct Due {
     pub rescan: bool,
     /// Folders whose served files changed: their file layers to be rebuilt.
     pub content: Vec<PathBuf>,
+    /// A watched `reshade/` folder changed: the presets to be read again.
+    pub reshade: bool,
 }
 
 impl Due {
     /// Nothing is due.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.reloads.is_empty() && !self.list && !self.rescan && self.content.is_empty()
+        self.reloads.is_empty() && !self.list && !self.rescan && self.content.is_empty() && !self.reshade
     }
 }
 
@@ -415,6 +418,13 @@ struct Folder {
     content_at: Option<i64>,
     script_due: bool,
     content_due: bool,
+    /// Its `reshade/` folder is watched.
+    reshade: bool,
+    /// (walked) that folder's hash, and the last walk's when it differs.
+    psig: Option<u64>,
+    pseen: Option<u64>,
+    reshade_at: Option<i64>,
+    reshade_due: bool,
 }
 
 /// What one settle walks, outside the lock.
@@ -424,12 +434,15 @@ struct Look {
     top: Option<String>,
     script: bool,
     content: bool,
+    reshade: bool,
 }
 
 /// What a settle's walks found.
 #[derive(Debug, Default)]
 struct Walked {
     looks: Vec<(String, Option<u64>, Option<u64>)>,
+    /// Each walked `reshade/` folder's hash, by its mod's folder.
+    presets: Vec<(String, u64)>,
     shape: Option<u64>,
     list: Option<u64>,
     /// Each development mod's folder's shape, in [`Table::dev`]'s order (walked with the others, else empty).
@@ -460,8 +473,15 @@ impl Plan {
                 (l.root.clone(), script, content)
             })
             .collect();
+        let presets = self
+            .looks
+            .iter()
+            .filter(|l| l.reshade)
+            .map(|l| (l.root.clone(), w.hash(&Path::new(&l.root).join("reshade"), None, WALK_FILES)))
+            .collect();
         Walked {
             looks,
+            presets,
             shape: self.walk_root.then(|| w.shape(Path::new(&self.mods_root))),
             list: self
                 .walk_list
@@ -515,7 +535,7 @@ impl Table {
 
     /// Folders with nothing watched in them dropped.
     fn trim(&mut self) {
-        self.folders.retain(|f| f.id.is_some() || f.content || f.content_due);
+        self.folders.retain(|f| f.id.is_some() || f.content || f.content_due || f.reshade);
     }
 
     fn script(&mut self, id: &str, root: Option<&str>, entry: Option<&str>) {
@@ -544,6 +564,12 @@ impl Table {
         if let Some(i) = self.folder_of(root) {
             self.folders[i].content = true;
             self.folders[i].content_module |= module;
+        }
+    }
+
+    fn reshade(&mut self, root: &str) {
+        if let Some(i) = self.folder_of(root) {
+            self.folders[i].reshade = true;
         }
     }
 
@@ -586,6 +612,9 @@ impl Table {
                     if f.content {
                         f.content_at = Some(now);
                     }
+                    if f.reshade {
+                        f.reshade_at = Some(now);
+                    }
                 }
                 return;
             }
@@ -621,6 +650,9 @@ impl Table {
         {
             f.content_at = Some(now);
         }
+        if f.reshade && (sub.is_empty() || first_is(&sub, "reshade")) {
+            f.reshade_at = Some(now);
+        }
     }
 
     /// What has been quiet long enough, to be walked (`walk_root`, `walk_list`: no notices for them, and their walk
@@ -655,8 +687,25 @@ impl Table {
                 f.content_at = None;
                 f.content_due = true;
             }
-            if script || polled {
-                looks.push(Look { root: f.root.clone(), top: f.entry_top.clone(), script, content: polled });
+            if f.reshade
+                && let Some(at) = f.reshade_at
+            {
+                if now - at >= QUIET_NS {
+                    f.reshade_at = None;
+                    f.reshade_due = true;
+                } else {
+                    next = earliest(next, at + QUIET_NS);
+                }
+            }
+            let presets = f.reshade && walked;
+            if script || polled || presets {
+                looks.push(Look {
+                    root: f.root.clone(),
+                    top: f.entry_top.clone(),
+                    script,
+                    content: polled,
+                    reshade: presets,
+                });
             }
         }
         Plan {
@@ -715,6 +764,22 @@ impl Table {
                 }
             }
         }
+        for (root, h) in &walked.presets {
+            for f in self.folders.iter_mut().filter(|f| &f.root == root && f.reshade) {
+                match f.psig {
+                    None => f.psig = Some(*h),
+                    Some(p) if p != *h => {
+                        if f.pseen == Some(*h) {
+                            f.psig = Some(*h);
+                            f.reshade_due = true;
+                        } else {
+                            f.pseen = Some(*h);
+                        }
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
         if let Some(h) = walked.shape {
             if self.shape_sig.is_some_and(|s| s != h) {
                 self.root_due = true;
@@ -755,7 +820,7 @@ impl Table {
 
     /// Whether files and reloads are due (the frames' one load each).
     fn due_flags(&self) -> (bool, bool) {
-        let files = self.root_due || self.list_due || self.folders.iter().any(|f| f.content_due);
+        let files = self.root_due || self.list_due || self.folders.iter().any(|f| f.content_due || f.reshade_due);
         let scripts = !self.asked.is_empty() || self.folders.iter().any(|f| f.script_due);
         (files, scripts)
     }
@@ -771,6 +836,7 @@ impl Table {
             if std::mem::take(&mut f.content_due) {
                 due.content.push(PathBuf::from(&f.root));
             }
+            due.reshade |= std::mem::take(&mut f.reshade_due);
             if std::mem::take(&mut f.script_due)
                 && let Some(id) = &f.id
             {
@@ -1025,6 +1091,15 @@ impl Watch {
         t.content(&root.to_string_lossy(), module);
     }
 
+    /// A mod folder whose `reshade/` presets are read again when it changes ([`Due::reshade`]).
+    pub fn reshade(&self, root: &Path) {
+        if !self.mode.on() {
+            return;
+        }
+        let mut t = self.lock();
+        t.reshade(&root.to_string_lossy());
+    }
+
     /// Whether `id` is a folder script mod the watch knows (running, failed or stopped): one that can be reloaded.
     #[must_use]
     pub fn has(&self, id: &str) -> bool {
@@ -1233,6 +1308,41 @@ mod tests {
         w.settle_at(6000 * MS, true, false, false);
         let d = due(&w);
         assert!(d.rescan && d.list, "{d:?}");
+    }
+
+    #[test]
+    fn a_change_under_a_mods_reshade_folder_is_due_for_its_presets_alone() {
+        let (w, _) = watch();
+        w.reshade(Path::new("/p/mods/looks"));
+        w.start_for_tests("/p/mods", "/p/profile.json", &[]);
+        w.notice_for_tests(0, "looks/reshade/shaders/a.fx");
+        let _ = w.settle_for_tests(QUIET_NS - 1);
+        assert!(due(&w).is_empty(), "not quiet yet");
+        let _ = w.settle_for_tests(QUIET_NS);
+        let d = due(&w);
+        assert!(d.reshade && !d.rescan && d.reloads.is_empty() && d.content.is_empty(), "{d:?}");
+        // (a file beside the folder is not the presets')
+        w.notice_for_tests(2 * QUIET_NS, "looks/README.md");
+        let _ = w.settle_for_tests(4 * QUIET_NS);
+        assert!(!due(&w).reshade);
+        // (the mod's folder itself: removed or renamed)
+        w.notice_for_tests(5 * QUIET_NS, "looks");
+        let _ = w.settle_for_tests(7 * QUIET_NS);
+        assert!(due(&w).reshade);
+    }
+
+    #[test]
+    fn a_walked_reshade_folder_counts_a_change_once_two_walks_agree() {
+        let (w, walk) = watch();
+        w.reshade(Path::new("/dev/looks"));
+        w.start_for_tests("/p/mods", "/p/profile.json", &["/dev/looks"]);
+        walk.set("/dev/looks/reshade", 1);
+        let _ = w.settle_at(0, true, true, true);
+        walk.set("/dev/looks/reshade", 2);
+        let _ = w.settle_at(1, true, true, true);
+        assert!(!due(&w).reshade, "one walk: an editor may still be writing");
+        let _ = w.settle_at(2, true, true, true);
+        assert!(due(&w).reshade);
     }
 
     #[test]

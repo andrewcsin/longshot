@@ -300,6 +300,10 @@ pub struct Row {
     pub live: bool,
     /// The start serves files of it (a romfs or patches folder).
     pub files: bool,
+    /// It lists `gfx.shader` and holds a `reshade/` folder (as the start found it).
+    pub reshade: bool,
+    /// (a script mod) the player's grant of `gfx.shader`, as the last frame saw it.
+    shader_granted: bool,
     /// It has what only a start or a build makes (code, cheats).
     pub fixed: bool,
     /// Its place in the resolver's load order.
@@ -366,6 +370,8 @@ impl Row {
             held: None,
             live: false,
             files: false,
+            reshade: false,
+            shader_granted: false,
             fixed: false,
             load_order: 0,
             switch_on: enabled,
@@ -444,6 +450,10 @@ pub struct Loader {
     granted_now: Vec<(String, String)>,
     want_start: bool,
     switch_dirty: bool,
+    /// The mods that give ReShade presets now (id, folder), as [`Loader::reshade_packs`] last read them.
+    reshade_from: Vec<(String, PathBuf)>,
+    /// Their set or their files changed since ([`Loader::take_reshade_changed`]).
+    reshade_changed: bool,
     tab: TabHandle,
     tab_dirty: bool,
     edits_done: u64,
@@ -643,6 +653,8 @@ impl Loader {
             granted_now: Vec::new(),
             want_start: false,
             switch_dirty: false,
+            reshade_from: Vec::new(),
+            reshade_changed: false,
             tab: TabHandle::default(),
             tab_dirty: true,
             edits_done: 0,
@@ -1170,6 +1182,87 @@ impl Loader {
             }
         }
         (files, layer, merged)
+    }
+
+    /// Whether the row's `reshade/` folder gives presets now: a mod of the player's that loads (and is not on its way
+    /// off) and lists `gfx.shader` (its shaders run on the GPU). A script mod's also needs the player's grant of it, as
+    /// its script does, and not to wait for one or be unable to start; a mod with no script is asked nothing.
+    fn gives_presets(&self, r: &Row) -> bool {
+        !r.id.starts_with("system/")
+            && matches!(r.kind, RowKind::Manifest { .. })
+            && self.row_loads(r)
+            && !r.turning_off
+            && self.row_manifest(r).is_some_and(|m| {
+                m.lists(Permission::GfxShader)
+                    && (!m.has_script() || (r.shader_granted && !matches!(r.state, State::Waits | State::Cannot)))
+            })
+    }
+
+    /// Each script mod's grant of `gfx.shader` now (its presets' [`Self::gives_presets`]): true when one changed.
+    fn note_shader_grants(&mut self, services: &Services) -> bool {
+        let mut changed = false;
+        for i in 0..self.rows.len() {
+            let wants =
+                self.row_manifest(&self.rows[i]).is_some_and(|m| m.has_script() && m.lists(Permission::GfxShader));
+            if !wants {
+                continue;
+            }
+            let shader = ManifestPermission::Plain(Permission::GfxShader);
+            let granted = services.perms.borrow().granted(&self.rows[i].id).has(&shader);
+            changed |= std::mem::replace(&mut self.rows[i].shader_granted, granted) != granted;
+        }
+        changed
+    }
+
+    fn reshade_sources(&self) -> Vec<(String, PathBuf)> {
+        self.rows.iter().filter(|r| self.gives_presets(r)).map(|r| (r.id.clone(), r.path.clone())).collect()
+    }
+
+    /// Whether the presets are to be read again since [`Loader::reshade_packs`]: a mod that gives them was switched,
+    /// or a watched `reshade/` folder changed. Asked once a change.
+    pub fn take_reshade_changed(&mut self) -> bool {
+        std::mem::take(&mut self.reshade_changed)
+    }
+
+    /// The `reshade/` folders of the mods that give presets now, in the Mods tab's order: for
+    /// [`crate::reshade::list`]. A folder that cannot be read whole, or is past [`crate::reshade`]'s limits, keeps its
+    /// mod's pack of `before` (the list's now), when it has one.
+    pub fn reshade_packs(&mut self, before: &[crate::reshade::Pack]) -> Vec<crate::reshade::Pack> {
+        self.reshade_from = self.reshade_sources();
+        let mut out = Vec::new();
+        for i in 0..self.rows.len() {
+            let id = self.rows[i].id.clone();
+            if !self.gives_presets(&self.rows[i]) {
+                continue;
+            }
+            let Some(c) = self.rows[i].chosen else { continue };
+            let root = if !self.found[c].package {
+                self.found[c].path.clone()
+            } else if let Some(root) = self.rows[i].root.clone() {
+                root
+            } else {
+                let Ok(p) = self.cfg.packages.open(&self.found[c].path) else { continue };
+                if !p.names().iter().any(|n| n.starts_with("reshade/")) {
+                    continue;
+                }
+                match self.unpack(c) {
+                    Ok(root) => {
+                        self.rows[i].root = Some(root.clone());
+                        root
+                    }
+                    Err(why) => {
+                        keep_presets(&mut out, before, &id, &why);
+                        continue;
+                    }
+                }
+            };
+            match reshade_files(&*self.cfg.disk, &root) {
+                Ok(files) if files.is_empty() => {}
+                Ok(files) => out.push(crate::reshade::Pack { mod_id: id, files }),
+                Err(why) => keep_presets(&mut out, before, &id, &why),
+            }
+        }
+        out
     }
 
     /// The mods that load and list `gfx.textures` (texture packs, recipes), in the Mods tab's order, each with its
@@ -1893,6 +1986,9 @@ impl Loader {
             {
                 self.rows[i].files = true;
             }
+            if self.rows[i].is_manifest() && self.manifest(&id).is_some_and(|m| m.lists(Permission::GfxShader)) {
+                self.rows[i].reshade = self.has_folder(&self.rows[i], "reshade");
+            }
         }
         let mut list = Vec::new();
         for i in 0..self.rows.len() {
@@ -1961,6 +2057,36 @@ impl Loader {
             self.rows[i].set(State::Pending, "");
         }
         self.decide_live();
+    }
+
+    /// A mod of ReShade presets alone (a manifest with `gfx.shader` and a `reshade/` folder, nothing a start reads or
+    /// makes): switched while the game runs, as its presets are read again.
+    fn presets_only(&self, r: &Row, m: &ModManifest) -> bool {
+        let shader_only = |p: &ManifestPermission| *p == Permission::GfxShader;
+        !r.fixed
+            && !r.files
+            && m.runtime.is_none()
+            && m.entry.is_none()
+            && m.content.is_none()
+            && !m.permissions.is_empty()
+            && m.permissions.iter().chain(&m.optional_permissions).all(shader_only)
+            && m.settings.is_empty()
+            && m.save_flags.is_empty()
+            && m.saves == manifest::Saves::Shared
+            && m.game_languages.is_empty()
+            && r.reshade
+            && !["romfs", "patches", "textures"].iter().any(|d| self.has_folder(r, d))
+    }
+
+    /// Whether the row's mod holds the folder `name`, in its folder or its package.
+    fn has_folder(&self, r: &Row, name: &str) -> bool {
+        let found = r.chosen.map(|c| &self.found[c]).or_else(|| self.found.iter().find(|f| f.id == r.id));
+        let Some(f) = found else { return false };
+        if !f.package {
+            return self.cfg.disk.kind(&f.path.join(name)) == Some(EntryKind::Dir);
+        }
+        let below = format!("{name}/");
+        self.cfg.packages.open(&f.path).is_ok_and(|p| p.names().iter().any(|n| n.starts_with(&below)))
     }
 
     /// Whether a mod's script can start: its runtime is ours, and every permission it requires is one this Longshot
@@ -2109,7 +2235,7 @@ impl Loader {
             let live = r.is_manifest()
                 && !r.system
                 && r.state != State::Broken
-                && m.as_deref().is_some_and(|m| row_live(r, m));
+                && m.as_deref().is_some_and(|m| row_live(r, m) || self.presets_only(r, m));
             self.rows[i].live = live || (r.system && !r.required && r.state != State::Broken);
         }
         loop {
@@ -2185,6 +2311,11 @@ impl Loader {
         for (id, stop) in scripts.reap(main) {
             self.gone(main, services, &id, &stop);
             self.tab_dirty = true;
+        }
+        // (a switch, a start or a stop: whether the mods that give presets are others now)
+        let granted = self.note_shader_grants(services);
+        if (self.tab_dirty || granted) && self.reshade_sources() != self.reshade_from {
+            self.reshade_changed = true;
         }
         if self.tab_dirty || self.tab.wants_refresh() {
             game_sites::cost_step!("loader.publish", self.publish(services));
@@ -2402,6 +2533,17 @@ impl Loader {
             let dev = self.layers_host.as_ref().is_some_and(|h| h.dev_mode());
             crate::services::reload::RELOAD.watch(dev);
         }
+        // (the presets' folders, of mods off at the start too: one may be turned on)
+        for r in &self.rows {
+            let found = self.found.iter().find(|f| f.id == r.id);
+            if !r.system
+                && found.is_some_and(|f| !f.package)
+                && !self.pinned(&r.path)
+                && self.row_manifest(r).is_some_and(|m| m.lists(Permission::GfxShader))
+            {
+                self.watch.reshade(&r.path);
+            }
+        }
         for r in &self.rows {
             if r.system || !self.loads(&r.id) {
                 continue;
@@ -2546,6 +2688,10 @@ impl Loader {
                 Ok(Err(why)) => log(&format!("mods: {} changed and is not a list of mods ({why})", path.display())),
                 Err(e) => log(&format!("mods: {} changed and cannot be read ({e})", path.display())),
             }
+        }
+        // (a mod's folder removed is a rescan: its presets go too)
+        if due.reshade || due.rescan {
+            self.reshade_changed = true;
         }
         if due.rescan {
             self.read_trust();
@@ -2903,6 +3049,9 @@ impl Loader {
         if m.content.is_some() {
             has.push("a content module".to_owned());
         }
+        if r.reshade {
+            has.push("ReShade presets".to_owned());
+        }
         has
     }
 
@@ -3034,7 +3183,9 @@ impl Loader {
     }
 
     fn files_note(&self, r: &Row) -> &'static str {
-        if self.manifest(&r.id).is_some_and(|m| m.content.is_some()) {
+        if r.live && self.manifest(&r.id).is_some_and(|m| self.presets_only(r, &m)) {
+            "On: its presets are in the ReShade preset row (Graphics, Post-processing)."
+        } else if self.manifest(&r.id).is_some_and(|m| m.content.is_some()) {
             "On: its content module's files are served from their next load (reload the map to see a change)."
         } else {
             "On: its files are served from their next load (reload the map to see a change)."
@@ -3303,4 +3454,53 @@ impl code_mods::ModRead for PackageRead<'_> {
     fn read(&self, rel: &str, max: u64) -> Option<Vec<u8>> {
         self.0.read(rel, usize::try_from(max).unwrap_or(usize::MAX)).ok()
     }
+}
+
+/// A mod whose `reshade/` folder cannot be read now: its presets as they were, so the effect in use goes on.
+fn keep_presets(out: &mut Vec<crate::reshade::Pack>, before: &[crate::reshade::Pack], id: &str, why: &str) {
+    let was = before.iter().find(|p| p.mod_id == id);
+    let what = if was.is_some() { "kept as they were" } else { "not used" };
+    warn(&format!("mods: {id}: its ReShade presets are {what}: {why}"));
+    out.extend(was.cloned());
+}
+
+/// The files of `root`'s `reshade/` folder (links never followed), within [`crate::reshade`]'s limits.
+fn reshade_files(disk: &dyn Disk, root: &Path) -> Result<Vec<crate::reshade::File>, String> {
+    use crate::reshade::{FILE_BYTES_MAX, FILES_MAX, MOD_BYTES_MAX};
+    let mut out = Vec::new();
+    let mut total = 0usize;
+    let mut folders = vec![String::from("reshade")];
+    let mut seen = 0usize;
+    while let Some(folder) = folders.pop() {
+        let dir = root.join(&folder);
+        let Some(entries) = disk.list(&dir) else {
+            // (a folder that is there and cannot be listed is not an empty one; one that is not there holds nothing)
+            if disk.kind(&dir) == Some(EntryKind::Dir) {
+                return Err(format!("{folder}/ cannot be read"));
+            }
+            continue;
+        };
+        for e in entries {
+            let Some(name) = e.name.filter(|n| crate::disk::part_ok(n)) else { continue };
+            seen += 1;
+            if seen > FILES_MAX * 2 {
+                return Err(format!("more than {FILES_MAX} files under reshade/"));
+            }
+            let rel = format!("{folder}/{name}");
+            match e.kind {
+                EntryKind::Dir if rel.split('/').count() < 8 => folders.push(rel),
+                EntryKind::File => {
+                    let bytes = disk.read_inside(root, &rel, FILE_BYTES_MAX).map_err(|e| format!("{rel}: {e}"))?;
+                    total += bytes.len();
+                    if total > MOD_BYTES_MAX || out.len() >= FILES_MAX {
+                        return Err(format!("reshade/ holds more than {FILES_MAX} files or {MOD_BYTES_MAX} bytes"));
+                    }
+                    out.push((rel["reshade/".len()..].to_owned(), std::borrow::Cow::Owned(bytes)));
+                }
+                _ => {}
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
 }

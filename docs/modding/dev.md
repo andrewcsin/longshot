@@ -71,6 +71,11 @@ Mods tab says to restart. A change of a mod's `mod.toml`, `exefs/`, `native/`, `
 while the game runs: the Mods tab says "Changed while the game runs: ... Restart the game to apply it". In a co-op room
 (once co-op is built) nothing is applied until the room lets the mods go.
 
+## ReShade presets
+
+A folder mod with the `gfx.shader` permission has its `reshade/` folder watched too, script or not: a change there reads
+the [ReShade presets](reshade.md#changes-while-the-game-runs) again and compiles the one in use. It reloads no script.
+
 ## Files, content and patches
 
 > **Not in this Longshot yet.** A mod added to or removed from the profile's `mods` folder or the profile's list, or a package

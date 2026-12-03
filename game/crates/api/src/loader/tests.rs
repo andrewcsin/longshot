@@ -1104,6 +1104,170 @@ fn without_the_store_a_source_mod_is_left_out() {
     assert!(disk.get("/g/modcache/sources/sha256aa/main.js").is_none(), "nothing unpacked");
 }
 
+/// A mod's `reshade/` folder is its presets only with `gfx.shader`.
+#[test]
+fn a_mods_reshade_folder_needs_gfx_shader() {
+    let disk = Arc::new(MemDisk::new());
+    for (id, perms) in [("a/looks", "\"gfx.shader\""), ("a/none", "")] {
+        let manifest =
+            format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\napi = \"0.3\"\npermissions = [{perms}]\n");
+        disk.put(format!("/p/mods/{id}/mod.toml"), manifest);
+        disk.put(format!("/p/mods/{id}/reshade/presets/warm.ini"), "Techniques=A@a.fx\n");
+        disk.put(format!("/p/mods/{id}/reshade/shaders/a.fx"), "x");
+    }
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/looks\",\"on\":true},{\"id\":\"a/none\",\"on\":true}]}");
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    let packs = l.reshade_packs(&[]);
+    assert_eq!(packs.len(), 1);
+    assert_eq!(packs[0].mod_id, "a/looks");
+    let files: Vec<&str> = packs[0].files.iter().map(|(f, _)| f.as_str()).collect();
+    assert_eq!(files, ["presets/warm.ini", "shaders/a.fx"]);
+}
+
+/// A mod folder of ReShade presets alone.
+fn looks_mod(disk: &MemDisk, id: &str) {
+    let manifest =
+        format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\napi = \"0.3\"\npermissions = [\"gfx.shader\"]\n");
+    disk.put(format!("/p/mods/{id}/mod.toml"), manifest);
+    disk.put(format!("/p/mods/{id}/reshade/presets/warm.ini"), "Techniques=A@a.fx\n");
+    disk.put(format!("/p/mods/{id}/reshade/shaders/a.fx"), "x");
+}
+
+fn gives(l: &mut Loader) -> Vec<String> {
+    l.reshade_packs(&[]).into_iter().map(|p| p.mod_id).collect()
+}
+
+/// A loader run for two frames over `disk`, its presets read as the game's start does.
+fn running_looks(disk: &Arc<MemDisk>) -> (MainThread, Services, Loader, Scripts) {
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(disk, &[]));
+    l.scan();
+    let _ = l.reshade_packs(&[]);
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    for _ in 0..2 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    (main, services, l, s)
+}
+
+/// The Mods tab's switch, and the frame it takes effect in.
+fn switch(l: &mut Loader, main: &MainThread, services: &mut Services, s: &mut Scripts, id: &str, on: bool) {
+    l.tab().edit(Edit::Switch { id: id.into(), on });
+    for _ in 0..2 {
+        l.frame(main, services, s);
+    }
+}
+
+#[test]
+fn a_mod_of_presets_alone_is_switched_while_the_game_runs() {
+    let disk = Arc::new(MemDisk::new());
+    looks_mod(&disk, "a/looks");
+    looks_mod(&disk, "a/later");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/looks\",\"on\":true},{\"id\":\"a/later\",\"on\":false}]}");
+    let (main, mut services, mut l, mut s) = running_looks(&disk);
+    assert!(l.rows().iter().all(|r| r.live));
+    assert!(!l.take_reshade_changed(), "the start changed nothing since they were read");
+    switch(&mut l, &main, &mut services, &mut s, "a/looks", false);
+    assert!(l.take_reshade_changed());
+    assert!(gives(&mut l).is_empty());
+    assert_eq!(l.changed(), 0, "no restart offered");
+    // (and one that was off at the start)
+    switch(&mut l, &main, &mut services, &mut s, "a/later", true);
+    assert!(l.take_reshade_changed());
+    assert_eq!(gives(&mut l), ["a/later"]);
+    assert!(!l.take_reshade_changed(), "asked once a change");
+    assert_eq!(l.changed(), 0);
+}
+
+#[test]
+fn a_script_mods_presets_follow_its_switch() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/a/hud/mod.toml", script_mod("a/hud", "\"gfx.shader\""));
+    disk.put("/p/mods/a/hud/main.js", "");
+    disk.put("/p/mods/a/hud/reshade/presets/warm.ini", "Techniques=A@a.fx\n");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hud\",\"on\":true,\"granted\":[\"gfx.shader\"]}]}");
+    let (main, mut services, mut l, mut s) = running_looks(&disk);
+    assert_eq!(gives(&mut l), ["a/hud"]);
+    switch(&mut l, &main, &mut services, &mut s, "a/hud", false);
+    assert!(l.take_reshade_changed());
+    assert!(gives(&mut l).is_empty());
+}
+
+/// A script mod's shaders run only with the player's grant: not while it waits for it, and not once taken back.
+#[test]
+fn a_script_mods_presets_need_the_players_grant() {
+    let disk = Arc::new(MemDisk::new());
+    for id in ["a/hud", "a/waits"] {
+        disk.put(format!("/p/mods/{id}/mod.toml"), script_mod(id, "\"gfx.shader\""));
+        disk.put(format!("/p/mods/{id}/main.js"), "");
+        disk.put(format!("/p/mods/{id}/reshade/presets/warm.ini"), "Techniques=A@a.fx\n");
+    }
+    disk.put(
+        "/p/profile.json",
+        "{\"mods\":[{\"id\":\"a/hud\",\"on\":true,\"granted\":[\"gfx.shader\"]},{\"id\":\"a/waits\",\"on\":true}]}",
+    );
+    let (main, mut services, mut l, mut s) = running_looks(&disk);
+    assert_eq!(l.rows()[l.row("a/waits").unwrap()].state, State::Waits);
+    assert_eq!(gives(&mut l), ["a/hud"], "not granted: nothing of it runs on the GPU");
+    let permission = |on| Edit::Permission { id: "a/hud".into(), name: "gfx.shader".into(), on };
+    for (on, given) in [(false, Vec::new()), (true, vec!["a/hud".to_owned()])] {
+        l.tab().edit(permission(on));
+        for _ in 0..3 {
+            l.frame(&main, &mut services, &mut s);
+        }
+        assert!(l.take_reshade_changed(), "granted {on}");
+        assert_eq!(gives(&mut l), given, "granted {on}");
+    }
+}
+
+/// A file that cannot be read, or one too large, leaves the mod's presets as they were rather than taking them away.
+#[test]
+fn a_reshade_folder_that_cannot_be_read_keeps_its_presets() {
+    let disk = Arc::new(MemDisk::new());
+    looks_mod(&disk, "a/looks");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/looks\",\"on\":true}]}");
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    let before = l.reshade_packs(&[]);
+    assert_eq!(before.len(), 1);
+    disk.put("/p/mods/a/looks/reshade/shaders/big.fx", "x".repeat(crate::reshade::FILE_BYTES_MAX + 1));
+    assert_eq!(l.reshade_packs(&before), before);
+    assert!(l.reshade_packs(&[]).is_empty(), "never read: not used");
+}
+
+#[test]
+fn a_mod_whose_switch_waits_for_a_restart_keeps_its_presets() {
+    let disk = Arc::new(MemDisk::new());
+    looks_mod(&disk, "a/files");
+    disk.put("/p/mods/a/files/romfs/x.bin", "x");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/files\",\"on\":true}]}");
+    let (main, mut services, mut l, mut s) = running_looks(&disk);
+    assert!(!l.rows()[0].live);
+    switch(&mut l, &main, &mut services, &mut s, "a/files", false);
+    assert!(!l.take_reshade_changed());
+    assert_eq!(gives(&mut l), ["a/files"], "as the start made it");
+    assert_ne!(l.changed(), 0, "the restart is offered");
+}
+
+#[test]
+fn an_edit_under_a_mods_reshade_folder_asks_for_the_presets_again() {
+    let disk = Arc::new(MemDisk::new());
+    looks_mod(&disk, "a/looks");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/looks\",\"on\":true}]}");
+    let (main, mut services, mut l, mut s) = running_looks(&disk);
+    let before = l.reshade_packs(&[]);
+    l.watch().start_for_tests("/p/mods", "/p/profile.json", &[]);
+    disk.put("/p/mods/a/looks/reshade/shaders/a.fx", "y");
+    l.watch().notice_for_tests(0, "a/looks/reshade/shaders/a.fx");
+    let _ = l.watch().settle_for_tests(crate::watch::QUIET_NS);
+    l.frame(&main, &mut services, &mut s);
+    assert!(l.take_reshade_changed());
+    assert_ne!(l.reshade_packs(&[]), before);
+}
+
 /// The profile's list changed while the game runs (the launcher's, the builder's `set_mods`): a switch it changed is
 /// applied, a mod it adds or takes away waits for the next start.
 #[test]

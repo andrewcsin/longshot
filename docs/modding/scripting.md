@@ -920,6 +920,8 @@ Most mods switch **while the game runs**:
   the map. Turned on, a content module runs as at the start, once the mod loads;
 - its **cheats** (`cheats/`, in a mod with no code): they run only while the mod is on (their file is read at the start
   whether it is on or off);
+- its [**ReShade presets**](reshade.md) (`reshade/`): they leave the preset row when the mod is off, and a mod of
+  presets alone switches at once;
 - a **move** in the Mods tab of a mod whose place only orders the file layers (files, cheats or a content module, and no
   script): the layers are rebuilt in the new order.
 

@@ -119,6 +119,7 @@ bool fps_breakdown_on() { return false; }
 void framelog_collect(int) {}
 int64_t now_ns = 0;   // (the model's clock: only the waits move it, and the frames' work)
 int64_t fps_clock() { return now_ns; }
+thread_local int64_t present_shown_at = 0, present_shown_wait = 0;   // (do_present's: the game's present, for the pacer)
 std::vector<std::string> logs;
 template<class... T> void logf(const char* f, T... a) {
     char b[1024];

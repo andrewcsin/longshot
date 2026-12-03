@@ -137,11 +137,8 @@ struct Texture {
     TexDesc d;
 };
 
-struct HostStub {
-    uint64_t (*tex_level_offset)(const TexDesc* d, uint32_t level);
-    void (*tex_level_tiles)(const TexDesc* d, uint32_t level, unsigned* th, unsigned* td);
-};
-static uint64_t stub_level_offset(const TexDesc* d, uint32_t level) {
+// (host/nvn_layout.c's, the renderer's own copy: stand-ins over TexDesc)
+static uint64_t nvn_tex_level_offset(const TexDesc* d, uint32_t level) {
     uint64_t off = 0;
     for (uint32_t l = 0; l < level; ++l) {
         const uint32_t w = std::max(1u, d->width >> l), h = std::max(1u, d->height >> l);
@@ -152,12 +149,10 @@ static uint64_t stub_level_offset(const TexDesc* d, uint32_t level) {
     }
     return off;
 }
-static void stub_level_tiles(const TexDesc*, uint32_t, unsigned* th, unsigned* td) {
+static void nvn_tex_level_tiles(const TexDesc*, uint32_t, unsigned* th, unsigned* td) {
     *th = 0;
     *td = 0;
 }
-static const HostStub host_impl{stub_level_offset, stub_level_tiles};
-static const HostStub* host = &host_impl;
 
 struct {
     struct {
@@ -437,7 +432,7 @@ static Texture make_tex(int img_id, uint32_t w, uint32_t h, uint32_t levels, uin
     t.bc_resized = resized;
     t.image = &imgs.back();
     t.d = {w, h, 1, levels, 8, 8, 16};
-    t.L.layer_size = stub_level_offset(&t.d, levels);
+    t.L.layer_size = nvn_tex_level_offset(&t.d, levels);
     return t;
 }
 

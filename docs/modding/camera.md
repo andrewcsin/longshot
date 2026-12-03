@@ -38,8 +38,8 @@ camera.setFovScale(1);               // the game's again
 
 `setFovScale(scale)` multiplies the gameplay camera's vertical field of view by `scale` (0.1 to 10), from the next view
 the game builds, until the mod sets 1 or stops. It takes no claim: every mod's factor multiplies, and the angle drawn is
-kept within 5 to 140 degrees (before a screen narrower than 16:9 adds to it). Only the gameplay view changes; a cutscene's or a conversation's camera keeps its own angle,
-and so do portraits, reflections and the UI. The game's own lens applies it, with no script running there, and
+kept within 5 to 140 degrees (before a screen narrower than 16:9 adds to it). Only the gameplay view changes; a
+cutscene's or a conversation's camera keeps its own angle, and so do portraits, reflections and the UI. The game's own lens applies it, with no script running there, and
 `state().fov` reads the angle after it. An override with a `fov` sets the angle in its place. The built-in Field of view
 setting (`game/mods/fov`) is this call and a slider.
 

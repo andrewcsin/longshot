@@ -64,8 +64,9 @@ function render(): void {
   else {
     shown?.unmount();
     placed = l.corner;
+    // (hideWithGame false: a rate is wanted in cutscenes and movies too, where the game hides its own HUD)
     shown = mount(el, { surface: "hud", id: "counter", title: "FPS counter", region: REGION[l.corner],
-      anchor: l.corner & 1 ? "start" : "end", margin: 16 });
+      anchor: l.corner & 1 ? "start" : "end", margin: 16, hideWithGame: false });
   }
 }
 

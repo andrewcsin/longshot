@@ -202,6 +202,14 @@ export default {
     assert.equal(game.frameStatsAsked.detail, null, "Off asks nothing");
   },
 
+  "it stays while the game hides its own HUD (cutscenes, movies)": async (game, assert) => {
+    game.frameStats(STATS);
+    game.setSetting("fps_counter", 1);
+    await game.frames(16);
+    const [hud] = huds(game);
+    assert.equal((hud as { hideWithGame?: boolean }).hideWithGame, false);
+  },
+
   "no renderer: nothing drawn": async (game, assert) => {
     game.frameStats(null);
     game.setSetting("fps_counter", 1);

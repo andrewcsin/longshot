@@ -58,7 +58,7 @@ profiles share them. `mod gc` clears the versions no profile uses any more.
 
 Only add sources you trust. A mod's details (`mod details <id>`, or its page in the launcher) list its versions, its
 licences and the code it carries, and Longshot asks you before a mod's code goes into the game or reaches the network
-([below](#turn-a-mod-off)).
+([below](#turn-a-mod-on-or-off)).
 
 ## Add a mod of your own
 
@@ -84,14 +84,19 @@ hold:
   work too, such as `mods/contents/<title id>/<name>/romfs`. One with an `exefs` folder is imported first
   ([below](#mods-that-change-the-games-code)).
 
-Or let Longshot copy it in: the launcher's **Add mods** (a file, a folder, or an import from an emulator), or
+**A mod you copy into `mods` yourself starts off**, whatever its layout: switch it on in the Mods tab
+([below](#turn-a-mod-on-or-off)) and it stays on. The first time Longshot goes through a profile's mods, those already
+there keep the switch they had (an emulator mod on). Longshot remembers a mod's switch by its folder (or its id), so a
+different mod put in the same place keeps that switch.
+
+Or let Longshot copy it in, switched on: the launcher's **Add mods** (a file, a folder, or an import from an emulator), or
 `Longshot.exe mod add <file.lsmod | folder>` for a Longshot mod and `Longshot.exe mod import <folder | file.zip>` for
 an emulator mod. `Longshot.exe mod emulators` lists the emulators on this PC and their mods for this game.
 
 An update of the game keeps your profile and its `mods` folder. A mod made for an older version of the game files may
 need an update of its own.
 
-## Turn a mod off
+## Turn a mod on or off
 
 Open Longshot's menu in the game (<kbd>F1</kbd>) and go to the **Mods** tab (it is there when you have mods). It
 lists your mods first, each with its state at the end of its line (On, Off, or what it needs: Needs your OK, Waits for

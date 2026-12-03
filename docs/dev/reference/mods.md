@@ -67,6 +67,7 @@ type, and no host code runs from a mod.
   `mods/contents/<title id>/<name>/romfs`. The search does not go below a folder it took as a mod.
 - **Off.** A folder whose name starts with `-` or `_` is skipped with everything below it (logged as off); one starting
   with `.` is skipped silently. Prefixes inside a mod's `romfs` mean nothing. The Mods tab switches a mod off too.
+- **Switch.** A mod copied into `mods/` starts off ([profiles](profiles.md#mods)).
 - **Order.** The order is the list's: the Mods tab's, the last to supply a path wins. A mod the list does not name
   goes after the named ones, by its path below the root, ignoring case, and is written into the list (a manual mod
   with `"path": "mods/<its folder>"`). With an empty list the order is the paths', so numbering mods (`01-...`,

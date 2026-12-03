@@ -316,6 +316,9 @@ impl Loader {
             let entry = list.entry(&self.rows[i].id).cloned();
             if let Some(e) = &entry {
                 self.rows[i].enabled = e.enabled;
+            } else if list.recorded() && !self.rows[i].is_manifest() {
+                // (copied in since the folders' mods were written down: off, as a start reads it)
+                self.rows[i].enabled = false;
             }
             if self.rows[i].is_manifest() {
                 // (a yes given earlier in this run, to a copy of it that was removed since, in place of the entry's:

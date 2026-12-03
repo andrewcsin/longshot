@@ -1758,21 +1758,32 @@ impl Loader {
                 Err(why) => {
                     self.list_bad = true;
                     log(&format!(
-                        "mods: {} is not a profile's list of mods ({why}): every mod is on, in the order of the folders' \
-                         names, until the launcher writes the profile again (the Mods tab leaves it as it is)",
+                        "mods: {} is not a profile's list of mods ({why}): no switch of it is read (emulator mods are on, \
+                         Longshot mods off, in the order of the folders' names) until the launcher writes the profile \
+                         again (the Mods tab leaves it as it is)",
                         path.display()
                     ));
                 }
             },
             Err(crate::disk::DiskError::Missing) => {
                 log(&format!(
-                    "mods: no list yet ({}): every mod is on, in the order of the folders' names",
+                    "mods: no list yet ({}): emulator mods are on and Longshot mods off, in the order of the folders' \
+                     names",
                     path.display()
                 ));
             }
             Err(e) => {
                 self.list_bad = true;
                 log(&format!("mods: {} is not a list of mods ({e})", path.display()));
+            }
+        }
+        // (once the folders' mods are written down, one the list does not name was copied in since: off, in an
+        // emulator's layout too, as a manifest mod's row is made)
+        if self.list.recorded() {
+            for r in &mut self.rows {
+                if !r.is_manifest() && !r.dev && self.list.entry(&r.id).is_none() {
+                    r.enabled = false;
+                }
             }
         }
         let mut placed = 0;
@@ -3172,7 +3183,9 @@ impl Loader {
     pub(super) fn list_note(&self) -> String {
         let mut n = String::new();
         if self.list_bad {
-            n.push_str("The profile's profile.json is not a list of mods, so every mod is on (the log says why). ");
+            n.push_str(
+                "The profile's profile.json is not a list of mods, so your switches are not read (the log says why). ",
+            );
         }
         if self.unsaved {
             n.push_str("The last change is not saved yet: the profile's profile.json could not be written. ");

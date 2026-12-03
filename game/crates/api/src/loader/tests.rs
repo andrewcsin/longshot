@@ -2999,3 +2999,146 @@ fn a_new_pin_that_cannot_be_read_offers_the_restart() {
     changed_now(&mut l, &main, &mut services, &mut s);
     assert_eq!(l.changed(), 0);
 }
+
+// ---- a mod copied in by hand starts off
+
+/// Each row's id and switch after a start.
+fn switches(disk: &Arc<MemDisk>, cfg: LoaderConfig) -> Vec<(String, bool)> {
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(cfg);
+    l.start(&main, &mut services);
+    l.rows().iter().filter(|r| !r.system).map(|r| (r.id.clone(), r.enabled)).collect()
+}
+
+fn copied_in(disk: &Arc<MemDisk>) {
+    disk.put("/p/mods/grass/romfs/x.bin", "x");
+    disk.put("/p/mods/hearts/mod.toml", script_mod("a/hearts", ""));
+    disk.put("/p/mods/hearts/main.js", "");
+}
+
+fn pair(a: bool, b: bool) -> Vec<(String, bool)> {
+    vec![("a/hearts".to_owned(), a), ("local/grass".to_owned(), b)]
+}
+
+/// Once the folders' mods are written down, one the list does not name is off, whatever its layout; a listed one is
+/// as the list says.
+#[test]
+fn a_mod_copied_in_since_the_list_recorded_starts_off() {
+    let disk = Arc::new(MemDisk::new());
+    copied_in(&disk);
+    disk.put("/p/profile.json", "{\"mods_recorded\": 1, \"mods\": []}");
+    assert_eq!(switches(&disk, config(&disk, &[])), pair(false, false));
+    disk.put("/p/profile.json", "{\"mods_recorded\": 1, \"mods\": [{\"id\": \"local/grass\", \"on\": true}]}");
+    let mut got = switches(&disk, config(&disk, &[]));
+    got.sort();
+    assert_eq!(got, pair(false, true));
+}
+
+/// Before that (no list, one not yet recorded, one that cannot be read) a mod keeps what it did: an emulator mod on,
+/// a manifest mod off.
+#[test]
+fn before_the_list_recorded_an_emulator_mod_is_on_and_a_manifest_mod_off() {
+    for list in [None, Some("{\"mods\": []}"), Some("{\"mods\": 3}")] {
+        let disk = Arc::new(MemDisk::new());
+        copied_in(&disk);
+        if let Some(l) = list {
+            disk.put("/p/profile.json", l);
+        }
+        assert_eq!(switches(&disk, config(&disk, &[])), pair(false, true), "{list:?}");
+    }
+}
+
+/// A mod `mod run` links in stays on.
+#[test]
+fn a_development_mod_stays_on_in_a_recorded_profile() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/dev/grass/romfs/x.bin", "x");
+    disk.put("/p/profile.json", "{\"mods_recorded\": 1, \"mods\": []}");
+    let cfg = LoaderConfig { dev_mods: vec!["/dev/grass".into()], ..config(&disk, &[]) };
+    assert_eq!(switches(&disk, cfg), [("local/grass".to_owned(), true)]);
+}
+
+/// A mod copied in after the builder last wrote the list, switched on in the game: sent to the builder with the rest,
+/// so the switch is kept. One not switched is not sent.
+#[test]
+fn a_switched_copied_mod_is_sent_to_the_builder() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/grass/romfs/x.bin", "x");
+    disk.put("/p/mods/trees/romfs/y.bin", "y");
+    disk.put("/p/profile.json", "{\"mods_recorded\": 1, \"mods\": []}");
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    type Sent = Vec<Vec<(String, bool, Option<String>)>>;
+    let sent: Arc<std::sync::Mutex<Sent>> = Arc::default();
+    let s = Arc::clone(&sent);
+    l.set_list_sink(Box::new(move |m| {
+        s.lock().unwrap().push(m.to_vec());
+        true
+    }));
+    l.start(&main, &mut services);
+    l.tab().edit(Edit::Switch { id: "local/grass".into(), on: true });
+    l.frame(&main, &mut services, &mut Scripts::default());
+    assert_eq!(sent.lock().unwrap().last().cloned(), Some(vec![("local/grass".to_owned(), true, None)]));
+}
+
+/// The game writing the list itself writes a mod it found off, and was not told to switch, as only written down.
+#[test]
+fn the_games_own_writing_marks_an_untouched_mod_it_adds_off() {
+    let disk = Arc::new(MemDisk::new());
+    copied_in(&disk);
+    disk.put("/p/profile.json", "{\"mods_recorded\": 1, \"mods\": []}");
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.start(&main, &mut services);
+    l.tab().edit(Edit::Switch { id: "local/grass".into(), on: true });
+    l.frame(&main, &mut services, &mut Scripts::default());
+    let list = list::ModsList::parse(disk.text("/p/profile.json").unwrap().as_bytes()).unwrap();
+    let marked = |id: &str| list.entry(id).map(|e| (e.enabled, e.raw(list::COPIED).is_some()));
+    assert_eq!(marked("local/grass"), Some((true, false)));
+    assert_eq!(marked("a/hearts"), Some((false, true)));
+}
+
+/// A mod copied in while the game runs starts as a start would have it: off once the list recorded, an emulator mod
+/// too, and written down off if the game writes the list.
+#[test]
+fn an_emulator_mod_copied_in_while_the_game_runs_starts_as_a_start_would() {
+    for (list, on) in [("{\"mods\": []}", true), ("{\"mods_recorded\": 1, \"mods\": []}", false)] {
+        let disk = Arc::new(MemDisk::new());
+        disk.put("/p/profile.json", list);
+        disk.put("/p/mods/readme.txt", "x");
+        let (main, mut services, mut l, mut s) = running_looks(&disk);
+        disk.put("/p/mods/grass/romfs/x.bin", "x");
+        changed_now(&mut l, &main, &mut services, &mut s);
+        assert_eq!(row(&l, "local/grass").enabled, on, "{list}");
+        assert_ne!(l.changed(), 0, "it applies at the next start");
+        assert_eq!(switches(&disk, config(&disk, &[])), [("local/grass".to_owned(), on)], "{list}");
+    }
+}
+
+/// A `reshade/` folder, or one below it, that cannot be listed is an error, so the presets before are kept; one that is
+/// not there holds nothing. (Root lists any folder, so there is nothing to see there.)
+#[cfg(unix)]
+#[test]
+fn an_unreadable_reshade_folder_is_an_error_not_an_empty_one() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = std::env::temp_dir().join(format!("longshot-reshade-unreadable-{}", std::process::id()));
+    let presets = root.join("reshade/presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    std::fs::write(presets.join("a.ini"), "x").unwrap();
+    let read = || super::reshade_files(&crate::disk::OsDisk, &root);
+    let mode = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    for folder in [presets.clone(), root.join("reshade")] {
+        mode(&folder, 0);
+        if std::fs::read_dir(&folder).is_err() {
+            assert!(read().is_err(), "{}", folder.display());
+        }
+        mode(&folder, 0o755);
+    }
+    assert_eq!(read().unwrap().len(), 1);
+    std::fs::remove_dir_all(root.join("reshade")).unwrap();
+    assert!(read().unwrap().is_empty());
+    std::fs::remove_dir_all(&root).unwrap();
+}

@@ -2635,8 +2635,10 @@ void maybe_split(VkCommandBuffer& cmd) {
     // past RX_VK_PART_FIRST draws, so it costs no pass; 0: as long as any other. An RX 580 was even with it, 19 Nov)
     static const int64_t kPartFirst =
         std::clamp<int64_t>(settings_start().part_first_draws > 0 ? settings_start().part_first_draws - 1 : 32, 0, kPartMin);
+    // (the ramp, longer later parts, only with RX_VK_PART_ADAPTIVE=ramp: on the test farm (#3004, 8fd77e4) it made the frame-time
+    // tails worse than the legacy thresholds on a Radeon 760M, an RTX 4070 and a Steam Deck: the GPU gets the frame's work later)
     const int mode = rec_cur ? rec_cur->adaptive_mode : part_adaptive_mode();
-    const int64_t need = part_adaptive_fast::part_threshold(rec_parts, kPartFirst, kPartMin, kPartMax, mode == 1);
+    const int64_t need = part_adaptive_fast::part_threshold(rec_parts, kPartFirst, kPartMin, kPartMax, mode == 3);
     if (mode == 2) {
         part_adaptive_check.active.store(true, std::memory_order_relaxed);
         if (!part_adaptive_fast::verify_part_thresholds(rec_parts, kPartFirst, kPartMin, kPartMax))

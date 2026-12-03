@@ -30,7 +30,8 @@ inline bool ascii_eq_icase(const char* s, size_t len, const char* lit) noexcept 
 /// Parses RX_VK_PART_ADAPTIVE:
 ///   "0", "off", "false", "no" (trimmed, case-insensitive) -> 0 (off)
 ///   "2", "check"              (trimmed, case-insensitive) -> 2 (parity check)
-///   unset, empty, or anything else                        -> 1 (on)
+///   "3", "ramp"               (trimmed, case-insensitive) -> 3 (lazy upload and the part ramp)
+///   unset, empty, or anything else                        -> 1 (on: lazy upload, the legacy part thresholds)
 inline int parse_part_adaptive_mode(const char* s) noexcept {
     if (!s) return 1;
     size_t len = std::strlen(s);
@@ -45,12 +46,14 @@ inline int parse_part_adaptive_mode(const char* s) noexcept {
         return 0;
     if (ascii_eq_icase(p, n, "2") || ascii_eq_icase(p, n, "check"))
         return 2;
+    if (ascii_eq_icase(p, n, "3") || ascii_eq_icase(p, n, "ramp"))
+        return 3;
     return 1;
 }
 
 /// Returns the draw/dispatch count threshold before maybe_split() cuts a submission part.
 /// Legacy (!enabled): kPartFirst (default 32) on part 0 when non-zero, then kPartMin (default 120).
-/// Adaptive (enabled): 32 (part 0) -> 120 (part 1) -> min(kPartMax, 240) (part 2) -> kPartMax (part >= 3).
+/// Adaptive (enabled, RX_VK_PART_ADAPTIVE=ramp only): 32 (part 0) -> 120 (part 1) -> min(kPartMax, 240) (part 2) -> kPartMax (part >= 3).
 inline int64_t part_threshold(int rec_parts, int64_t kPartFirst, int64_t kPartMin, int64_t kPartMax,
                               bool enabled) noexcept {
     if (!enabled) return (rec_parts <= 0 && kPartFirst) ? kPartFirst : kPartMin;

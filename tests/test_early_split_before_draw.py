@@ -211,8 +211,8 @@ def main():
             ("at-once", dict(base, VENDOR="0x8086", RX_VK_SPLIT_BEFORE_DRAW="0")),       # (Intel with the rule off)
             ("off", dict(base, VENDOR="0x8086")), ("off", dict(base, VENDOR="0x1002")))
     # (a pass is always open here, so a part ends at the ceiling whichever threshold asked: the same with the adaptive ones off,
-    # on and checked)
-    runs = tuple((mode, dict(env, RX_VK_PART_ADAPTIVE=adaptive)) for adaptive in ("0", "1", "2") for mode, env in runs)
+    # on, checked and ramped)
+    runs = tuple((mode, dict(env, RX_VK_PART_ADAPTIVE=adaptive)) for adaptive in ("0", "1", "2", "ramp") for mode, env in runs)
     with tempfile.TemporaryDirectory(prefix="early-split-") as tmp:
         tmp = Path(tmp)
         c, exe = tmp / "split.cpp", tmp / ("split.exe" if os.name == "nt" else "split")

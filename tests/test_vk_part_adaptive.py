@@ -1,14 +1,14 @@
 """RX_VK_PART_ADAPTIVE (gpu/vk/part_adaptive_fast.h): adaptive exponential part ramp + lazy upload CB; no GPU or game.
 
 Compiles gpu/vk/part_adaptive_fast.h verbatim in C++20 and tests:
-- parse_part_adaptive_mode across unset/empty/off/false/no/0/check/2/on/whitespace/mixed-case inputs;
+- parse_part_adaptive_mode across unset/empty/off/false/no/0/check/2/ramp/3/on/whitespace/mixed-case inputs;
 - part_threshold across rec_parts = 0..10 for legacy and adaptive modes, custom kPartFirst/kPartMin/kPartMax, and overflow safety;
 - lazy upload state machine (lazy_upload_allowed, plan_begin_recording, ensure_upload_begun, take_upload_end, mark_upload_begun)
   across multi-slot ring reuse, dirty pool reset vs clean skip, late mid-recording upload, empty upload skip, chunk flush/reset,
   and eager fallback under gprof / frame-overlap / RX_VK_RECORDER=thread|defer + HOS_AB flips;
 - verify_part_thresholds and verify_upload_submit invariants;
 - source wiring checks across switches.def, vk_internal.h, vk_main.cpp, vk_replay.cpp, vk_texture.cpp, vk_memory.cpp, test_hos_ab.py;
-- 12 MUST_FAIL broken variants of gpu/vk/part_adaptive_fast.h.
+- 13 MUST_FAIL broken variants of gpu/vk/part_adaptive_fast.h.
 
     python -I -B tests/test_vk_part_adaptive.py [--cxx clang++]
 """
@@ -40,6 +40,7 @@ MUST_FAIL = (
     "lazy_ignores_ensure",
     "end_skips_begun",
     "allow_lazy_in_thread",
+    "ignore_ramp_switch",
 )
 
 HARNESS = r"""#include <cassert>
@@ -76,6 +77,11 @@ static void test_parser() {
     const char* checks[] = {"2", "check", "CHECK", "Check", "  2  ", "\tcheck\n"};
     for (const char* v : checks) {
         CHECK(parse_part_adaptive_mode(v) == 2, "check value -> 2");
+    }
+
+    const char* ramps[] = {"3", "ramp", "RAMP", "Ramp", " 3 ", "\tramp\n"};
+    for (const char* v : ramps) {
+        CHECK(parse_part_adaptive_mode(v) == 3, "ramp value -> 3");
     }
 }
 
@@ -242,6 +248,9 @@ def source_checks(src):
     ms = block(replay, "void maybe_split(VkCommandBuffer& cmd) {")
     if "part_adaptive_fast::part_threshold(" not in ms or "part_adaptive_fast::verify_part_thresholds(" not in ms:
         fail("maybe_split does not call part_threshold and verify_part_thresholds")
+    # (the ramp only when asked for, RX_VK_PART_ADAPTIVE=ramp: its longer later parts made frame-time tails worse, #3004)
+    if "part_threshold(rec_parts, kPartFirst, kPartMin, kPartMax, mode == 3)" not in ms:
+        fail("maybe_split ramps the part thresholds in a mode other than RX_VK_PART_ADAPTIVE=ramp (3)")
     br = block(replay, "Recording& begin_recording(uint64_t value) {")
     if "part_adaptive_fast::lazy_upload_allowed(" not in br or "part_adaptive_fast::plan_begin_recording(" not in br:
         fail("begin_recording does not use lazy_upload_allowed and plan_begin_recording")
@@ -275,6 +284,11 @@ def mutate_header(text, variant):
             '        ascii_eq_icase(p, n, "false") || ascii_eq_icase(p, n, "no"))\n'
             '        return 0;',
             '    if (false) return 0;',
+        ),
+        "ignore_ramp_switch": (
+            '    if (ascii_eq_icase(p, n, "3") || ascii_eq_icase(p, n, "ramp"))\n'
+            '        return 3;',
+            '    if (false) return 3;',
         ),
         "ignore_check_switch": (
             '    if (ascii_eq_icase(p, n, "2") || ascii_eq_icase(p, n, "check"))\n'

@@ -184,7 +184,7 @@ std::string device_name_text() { return std::string(dev.props.deviceName, strnle
 int part_adaptive_mode() {
     static const int base = part_adaptive_fast::parse_part_adaptive_mode(getenv("RX_VK_PART_ADAPTIVE"));
     const int v = host && host->ab_value ? host->ab_value("RX_VK_PART_ADAPTIVE", base) : base;
-    return std::clamp(v, 0, 2);
+    return std::clamp(v, 0, 3);
 }
 
 /// (longshot) Milliseconds on the steady clock: the log's last line and the preparation's watchdog

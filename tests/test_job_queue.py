@@ -97,6 +97,16 @@ class Rules(unittest.TestCase):
         ts[1]["ready"] = False   # (a ticket waiting while you play: it keeps its place but holds nobody up)
         self.assertIsNone(q.blocker(ts[2], ts, 10, SLOTS))
 
+    def test_high_priority_goes_first(self):
+        # (LONGSHOT_QUEUE_PRIO=high: the newer build ticket goes before every older normal one)
+        ts = [T(1, "b1", "build", t=1), T(2, "b2", "build", t=2), T(3, "urgent", "build", t=3, prio="high")]
+        one = dict(SLOTS, build=1)   # (one build slot: only one of them may start)
+        self.assertIsNone(q.blocker(ts[2], ts, 10, one))
+        self.assertIn("queued ahead", q.blocker(ts[0], ts, 10, one))
+        with mock.patch.dict(os.environ, {"LONGSHOT_QUEUE_PRIO": "high"}):
+            self.assertEqual(q.settings()["LONGSHOT_QUEUE_PRIO"], "high")
+        self.assertEqual(q.DEFAULTS["LONGSHOT_QUEUE_PRIO"], "normal")
+
     def test_slots(self):
         ts = [T(i, "b%d" % i, "build", "active") for i in (1, 2)] + [T(3, "b3", "build", t=1)]
         self.assertIn("build slots", q.blocker(ts[2], ts, 10, SLOTS))

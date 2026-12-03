@@ -20,7 +20,7 @@ MODE (MODES below):
     timing-cpu  a measurement without the GPU (a build's time): as timing, but shared and gpu runs may go beside it
     profile     a profile recorded in the game: as timing
 
-Order: high before normal before low priority (a ticket moves up a level per 30 min of waiting; tickets of other versions
+Order: high before normal before low priority (LONGSHOT_QUEUE_PRIO=high for one command; a ticket moves up a level per 30 min of waiting; tickets of other versions
 of the queue may carry one), first come first served within a level, and no job starts ahead of a waiting one it would
 hold up. Timed runs of one group (the name's first word) go one at a time. Inside a job (LONGSHOT_JOB or another queue's
 marker set, or a running job's process above it, whatever environment reached it) `run` runs CMD directly, with the job's
@@ -93,6 +93,9 @@ DEFAULTS = {
     "LONGSHOT_QUEUE_MAX_SWAP_GB": "32",
     "LONGSHOT_QUEUE_MIN_DISK_GB": "40",
     "LONGSHOT_QUEUE_QUIET": "1",
+    # (high: this ticket goes before every normal and low one, for work that can't wait; set it for one command, never in
+    # job_queue.json: a PC where every job is high is a PC where none is)
+    "LONGSHOT_QUEUE_PRIO": "normal",
     # (1: this PC runs one game at a time: one shared slot, and a run with the game (every GPU mode) waits while a game runs
     # that no running job started: yours, or one an ended job left)
     "LONGSHOT_QUEUE_ONE_GAME": "0",
@@ -856,7 +859,7 @@ def run(name, mode, cmd, environ=None, s=None, cwd=None, desc=None, noise_file=N
     alone = gpu is not None and one_game(s)
     # (prio, idle and group are read by every version of the queue; an older one may set them on its own tickets)
     me = {"name": name, "pid": os.getpid(), "start": procs.proc_start(os.getpid()), "ns": procs.pidns(), "mode": mode, "gpu": gpu,
-          "cpu": cpu, "prio": "normal", "t": time.time(), "state": "waiting", "ready": True, "idle": False, "group": "",
+          "cpu": cpu, "prio": s["LONGSHOT_QUEUE_PRIO"] if s["LONGSHOT_QUEUE_PRIO"] in PRIO else "normal", "t": time.time(), "state": "waiting", "ready": True, "idle": False, "group": "",
           "cmd": " ".join(cmd), "cwd": cwd}
     lock = os.path.join(qdir, ".lock")
     said, last_idle, child, job, scoped = None, 0.0, None, None, False

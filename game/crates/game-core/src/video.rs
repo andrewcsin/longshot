@@ -1236,17 +1236,24 @@ impl Realtime {
         // (Per frame advances a 60th of game time per frame; the other caps use wall time to keep normal speed: below
         // 60 (30, 45) not to run slow, above it not to run fast. The rate this wrote last, one over the cap, is ours from before the
         // cap came down)
+        // (Fast-forward, #2800: while the trigger is held the host hands a multiplier over 100%, and the frame's game time
+        // is the timed step's, scaled by it, even at the 60 cap in Per frame. Not held (100%), every path below is as
+        // before, so the parity runs, which never hold it, keep Per frame's exact 60th.)
         let ff_active = p.fast_forward_pct > 100;
         let ff_mult = if ff_active { f64::from(p.fast_forward_pct.clamp(150, 400)) / 100.0 } else { 1.0 };
-        if p.per_frame && p.cap == CAP_CONSOLE && !ff_active {
-            out.seconds = Some(0);
-            if let Some(slot) = layout::NOMINAL_RATE.read(m)
-                && ((15..=60).contains(&slot) || (self.slot_set != 0 && slot == self.slot_set))
-            {
-                let _ = layout::NOMINAL_RATE.write(m, 60);
-                self.slot_set = 60;
+        if p.per_frame && p.cap == CAP_CONSOLE {
+            // (held: skip the fixed 60th and go on to the timed step below, which scales the measured frame time)
+            let fixed_sixtieth = !ff_active;
+            if fixed_sixtieth {
+                out.seconds = Some(0);
+                if let Some(slot) = layout::NOMINAL_RATE.read(m)
+                    && ((15..=60).contains(&slot) || (self.slot_set != 0 && slot == self.slot_set))
+                {
+                    let _ = layout::NOMINAL_RATE.write(m, 60);
+                    self.slot_set = 60;
+                }
+                return;
             }
-            return;
         }
         let dt = (p.now_ns - self.last) as f64 / 1e9;
         self.last = p.now_ns;
@@ -1265,7 +1272,9 @@ impl Realtime {
         }
         let sum: f64 = self.samples[..self.count].iter().sum();
         let mean = sum / self.count as f64;
-        let timed = (p.cap != CAP_CONSOLE || ff_active) && sw.fps_step && p.step_object.is_some();
+        let timed = p.cap != CAP_CONSOLE && sw.fps_step && p.step_object.is_some();
+        // (fast-forward held takes the timed step at the 60 cap too, so the multiplier has a frame time to scale)
+        let timed = timed || (ff_active && sw.fps_step && p.step_object.is_some());
         out.seconds = Some(if timed {
             let shortest = 1.0 / f64::from(p.cap.max(240));
             let scaled = mean * ff_mult;

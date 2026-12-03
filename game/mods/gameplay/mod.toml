@@ -40,7 +40,6 @@ default = 0
 label = "Fast-forward trigger"
 help = "Hold this trigger or key to speed up gameplay while held."
 store = "options"
-legacyId = 57
 presetExempt = true
 abi = ["host"]
 place = { tab = "gameplay", after = "game_speed", order = 301 }
@@ -56,7 +55,6 @@ unit = "%"
 label = "Fast-forward speed"
 help = "How fast gameplay runs while holding the fast-forward trigger."
 store = "options"
-legacyId = 67
 presetExempt = true
 stopsAtEnds = true
 abi = ["host"]

@@ -624,6 +624,8 @@ def generate(text):
     H += ["", "/* (rp_custom.c) a UI page's dirty texels in bytes */",
           "static inline uint64_t rp_ui_page_bytes(const MkwUiPage *s) {",
           "    return rpb_mul(rpb_mul(s->dirty[2], s->dirty[3]), s->format == MKW_UI_FORMAT_R8 ? 1 : 4);", "}", ""]
+    H += ["/* the ops' names, for the log (rpx_counts) */",
+          "extern const char *const rp_op_names[RP_OPS];", "extern const char *const rp_cb_names[RP_CBS];", ""]
     H += ["#ifdef __cplusplus", "}", "#endif", "", "#endif", ""]
 
     C = [head, "/* Included by host/rp_game.c (RP_GEN_GAME: the game's side) and gpu/proc/rp_stub.c (RP_GEN_RENDER: the",
@@ -633,6 +635,11 @@ def generate(text):
          "#ifndef RP_GEN_BLOBS_DONE", "#define RP_GEN_BLOBS_DONE"]
     C += emit_blobs()
     C += ["#endif", ""]
+    C += ["#ifndef RP_GEN_NAMES_DONE", "#define RP_GEN_NAMES_DONE",
+          "const char *const rp_op_names[RP_OPS] = {\"put\", \"get\", \"init\", \"close_asked\", \"texture_decode\", "
+          + ", ".join('"%s"' % m.name for m in calls) + "};",
+          "const char *const rp_cb_names[RP_CBS] = {\"put\", \"get\", \"shot_done\", \"trial_apply\", "
+          + ", ".join('"%s"' % m.name for m in cbs) + "};", "#endif", ""]
 
     # the game's side: the proxy renderer, and the callbacks it serves
     C += ["#ifdef RP_GEN_GAME", "", "/* ---- the game: MkwVkRenderer over the transport ---- */"]

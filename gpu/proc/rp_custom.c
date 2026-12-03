@@ -30,14 +30,76 @@ static void rpx_say(const char *fmt, const char *a, const char *b) {
     rpx_log_fn(line);
 }
 
+/* which side this process is, for what it says: 0 the game, 1 the renderer */
+static int rpx_side;
+/* the renderer's process ends at once when the game is gone (rp_stub.c): nothing it does then can matter, and the
+   renderer's threads would go on calling a peer that is no more (a shader compile, then a fault, in run 2) */
+static int rpx_exit_when_gone;
+
+static int64_t mono_ns(void) {
+#ifdef _WIN32
+    return (int64_t)GetTickCount64() * 1000000;
+#else
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000000000ll + t.tv_nsec;
+#endif
+}
+/* every 5 s, the calls this side made the most since the last report (the round trips that cost frame time) */
+static void counts_report(void) {
+    static uint64_t last[RPX_COUNTED];
+    static int64_t next;
+    static int busy;
+    const int64_t now = mono_ns();
+    if (now < __atomic_load_n(&next, __ATOMIC_RELAXED) || __atomic_exchange_n(&busy, 1, __ATOMIC_ACQUIRE)) return;
+    if (now >= next) {
+        const int first = next == 0;
+        next = now + 5000000000ll;
+        uint64_t d[RPX_COUNTED];
+        uint64_t total = 0;
+        for (int i = 0; i < RPX_COUNTED; i++) {
+            const uint64_t v = __atomic_load_n(&rpx_counts[i], __ATOMIC_RELAXED);
+            d[i] = v - last[i], last[i] = v, total += d[i];
+        }
+        if (!first && total) {
+            char line[700];
+            int n = snprintf(line, sizeof line, "rp: calls made in 5 s: %llu; most:", (unsigned long long)total);
+            for (int k = 0; k < 10 && n < (int)sizeof line - 60; k++) {
+                int best = -1;
+                for (int i = 0; i < RPX_COUNTED; i++)
+                    if (d[i] && (best < 0 || d[i] > d[best])) best = i;
+                if (best < 0) break;
+                const uint32_t nn = rpx_side ? RP_CBS : RP_OPS;
+                const char *name = (uint32_t)best < nn ? (rpx_side ? rp_cb_names[best] : rp_op_names[best]) : "?";
+                n += snprintf(line + n, sizeof line - (size_t)n, " %s %llu", name, (unsigned long long)d[best]);
+                d[best] = 0;
+            }
+            rpx_log_fn(line);
+        }
+    }
+    __atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
+}
+
 void rpx_failed(const char *what, int status) {
     /* (once a member and status: a renderer gone makes every later call fail) */
     static const char *said[64];
     static int n_said;
+    if (status == RP_E_GONE && rpx_side && rpx_exit_when_gone) {   /* (said once by whichever call found it first) */
+        static int told;
+        if (!__atomic_exchange_n(&told, 1, __ATOMIC_ACQ_REL)) rpx_say("rp: %s: the game is gone%s: this process ends", what, "");
+        fflush(stderr);
+        _exit(0);
+    }
     for (int i = 0; i < n_said && i < 64; i++)
         if (said[i] == what) return;
     if (n_said < 64) said[n_said++] = what;
-    if (status == RP_E_GONE)
+    if (status == RP_E_GONE && rpx_side) {
+        rpx_say("rp: %s: the game is gone%s: this process ends", what, "");
+        if (rpx_exit_when_gone) {
+            fflush(stderr);
+            _exit(0);
+        }
+    } else if (status == RP_E_GONE)
         rpx_say("rp: %s: the renderer's process is gone: the run ends (the builder ends it; the crash window names the "
                 "renderer)", what, "");
     else
@@ -66,6 +128,7 @@ uint64_t (*rp_game_texels_size)(const nvn_tex *t, const NVNcopyRegion *r, uint64
 static rp_state *g_state;
 
 void rp_game_before_call(void) {
+    counts_report();
     if (g_state && rp_g_host && rp_g_host->maps_generation)
         atomic_max(&g_state->maps_gen, rp_g_host->maps_generation());
 }
@@ -872,6 +935,7 @@ static void *publisher(void *a) {
     const struct timespec tick = {0, 100000};
     while (!__atomic_load_n(&pub_stop, __ATOMIC_ACQUIRE)) {
         publish();
+        counts_report();
         nanosleep(&tick, NULL);
     }
     return NULL;
@@ -882,6 +946,8 @@ static void log_render(const char *line) { fprintf(stderr, "render: %s\n", line)
 
 int rp_render_run(void *arena, size_t size, intptr_t peer, const rp_render_start *st) {
     r_start = st;
+    rpx_side = 1;
+    rpx_exit_when_gone = st->exit_when_gone;
     rpx_log_fn = log_render;   /* (its stderr: the builder tees it into the run's log) */
     rp_config cfg;
     memset(&cfg, 0, sizeof cfg);
@@ -920,6 +986,10 @@ int rp_render_run(void *arena, size_t size, intptr_t peer, const rp_render_start
 #endif
     rpx_after_serve = NULL;
     rpx_say("%s: serving ends", rp_peer_gone(ep) ? "the game is gone" : "the builder said the run ends", "");
+    if (st->exit_when_gone) {   /* (now: the renderer's threads must not run on into a peer that is gone) */
+        fflush(stderr);
+        _exit(0);
+    }
     /* (the endpoint stays open: the renderer's threads may still be inside a callback, and the process ends next) */
     return 0;
 }

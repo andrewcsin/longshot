@@ -58,6 +58,7 @@ typedef struct rp_render_start {
     mkwvk_texture_decode_fn texture_decode;   /* its mkwvk_texture_decode, or NULL */
     const char *spool_dir;    /* a folder this process writes: shots are written there, then sent to the game */
     int (*should_end)(void);  /* nonzero: stop serving (the builder said gone or quit) */
+    int exit_when_gone;       /* the process ends (_exit 0) once the game is gone, its threads with it */
 } rp_render_start;
 /* Serve the game's calls on the control arena until the game is gone (or should_end). The exit code */
 int rp_render_run(void *arena, size_t size, intptr_t peer, const rp_render_start *st);

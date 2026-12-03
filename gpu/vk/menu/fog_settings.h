@@ -461,10 +461,9 @@ Edits plan() {
                 add_float(edits, target, field, static_cast<float>(tenths_value(profile[field], 0, 50)));
             } else if (field == absorption) {
                 // The game's coefficient runs opposite to the effect players expect from a control named Absorption:
-                // lower engine values remove more light. Reverse the same -1..3 interval so the menu's higher values
-                // consistently mean stronger light absorption.
+                // lower engine values remove more light. Map the menu's 0..3 to the engine's 2..-1.
                 add_float(edits, target, field,
-                          static_cast<float>(tenths_value(20 - profile[field], -10, 30)));
+                          static_cast<float>(tenths_value(20 - profile[field], -10, 20)));
             }
         }
     }

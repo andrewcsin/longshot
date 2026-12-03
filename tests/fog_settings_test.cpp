@@ -238,9 +238,9 @@ int main() {
     apply();
     assert(get<float>(sky_child + fields[mie].offset) == 0.0f);
     assert(std::abs(get<float>(sky_child + fields[rayleigh].offset) - 0.15f) < 0.0001f);
-    profiles[sky][absorption] = -10;
+    profiles[sky][absorption] = 0;
     apply();
-    assert(get<float>(sky_child + fields[absorption].offset) == 3.0f);
+    assert(get<float>(sky_child + fields[absorption].offset) == 2.0f);
 
     // A target whose identity changes after a value read is neither edited nor restored through that stale identity.
     // The final identity-check-to-write interval remains a lifetime-synchronization question for the host.

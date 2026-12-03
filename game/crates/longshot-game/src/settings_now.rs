@@ -443,7 +443,7 @@ impl DocOptions {
             let mut changed = false;
             for field in fields {
                 if !self.set_by_run(field.key) {
-                    changed |= self.put(field.key, field.stock);
+                    changed |= self.put(field.key, field.default);
                 }
             }
             if changed {
@@ -456,6 +456,9 @@ impl DocOptions {
     /// A line set: `true` when the document or the environment's layer changed. A line the environment holds at the
     /// same value is left as it is; at another, the layer comes off it and the line is set.
     fn put(&self, key: &str, text: &str) -> bool {
+        let fog_field = fog_profiles::get(key);
+        let normalized = fog_field.and_then(|field| text.trim().parse().ok().map(|value| field.normalized(value)));
+        let text = normalized.as_deref().unwrap_or(text);
         let mut changed = false;
         {
             let mut o = lock(&self.overrides);
@@ -468,7 +471,7 @@ impl DocOptions {
             }
         }
         let mut doc = self.doc();
-        if let Some(field) = fog_profiles::get(key) {
+        if let Some(field) = fog_field {
             if Self::fog_local(&doc, &lock(&self.overrides)) {
                 let prefix = fog_profiles::area_prefix(&lock(&self.fog_area));
                 if !prefix.is_empty() && fog_profiles::area_value(&doc, &prefix, field) != text {
@@ -477,7 +480,7 @@ impl DocOptions {
                 }
                 return changed;
             }
-            if doc.value_text(key).is_none() && field.stock == text {
+            if doc.value_text(key).is_none() && field.default == text {
                 return changed;
             }
         }
@@ -940,6 +943,9 @@ fn kept_by_builder(_: Option<&Path>) -> Option<bool> {
 /// A switch's text as the file would hold the setting's value (held to its range as a line read is), `None` for one
 /// the declaration does not keep.
 fn held_text(d: &SettingDecl, text: &str) -> Option<String> {
+    if let Some(field) = fog_profiles::get(&d.key) {
+        return text.trim().parse().ok().map(|value| field.normalized(value));
+    }
     let one = OptionsDoc::parse(&format!("{}={text}\n", d.key));
     match options_store::read_values(&one, std::slice::from_ref(d)).remove(d.key.as_ref())? {
         // (the game's language by its code)
@@ -1494,13 +1500,13 @@ mod tests {
         assert!(d.put(fog_profiles::GLOBAL, "0"));
         assert!(!d.put(key, "900"), "no area to edit at the title screen");
         *lock(&d.fog_area) = "Forest".into();
-        assert_eq!(d.snapshot().fog_ground_near_density, -1);
+        assert_eq!(d.snapshot().fog_ground_near_density, 0);
         assert!(d.put(key, "375"));
-        assert_eq!(d.line(key).as_deref(), Some("375"));
-        assert_eq!(d.snapshot().fog_ground_near_density, 375);
+        assert_eq!(d.line(key).as_deref(), Some("380"));
+        assert_eq!(d.snapshot().fog_ground_near_density, 380);
 
         *lock(&d.fog_area) = "Field".into();
-        assert_eq!(d.snapshot().fog_ground_near_density, -1);
+        assert_eq!(d.snapshot().fog_ground_near_density, 0);
         assert!(d.put(key, "500"));
         assert!(d.put(fog_profiles::GLOBAL, "1"));
         assert_eq!(d.snapshot().fog_ground_near_density, 250);
@@ -1508,9 +1514,9 @@ mod tests {
 
         let reloaded = DocOptions::from_file(&d.file_text(), None, options_store::area_decls(), &[]);
         *lock(&reloaded.fog_area) = "Forest".into();
-        assert_eq!(reloaded.snapshot().fog_ground_near_density, 375);
-        assert!(reloaded.put(key, "-1"), "reset to the game's value");
-        assert_eq!(reloaded.snapshot().fog_ground_near_density, -1);
+        assert_eq!(reloaded.snapshot().fog_ground_near_density, 380);
+        assert!(reloaded.reset_fog_layer("fog_reset_ground"));
+        assert_eq!(reloaded.snapshot().fog_ground_near_density, 0);
         *lock(&reloaded.fog_area) = "Field".into();
         assert_eq!(reloaded.snapshot().fog_ground_near_density, 500);
         assert_eq!(reloaded.file_line(key).as_deref(), Some("250"));
@@ -1535,17 +1541,17 @@ mod tests {
         assert!(settings.is_file() && legacy.is_file());
         assert_eq!(d.file_line("fog_ground_near_density").as_deref(), Some("250"));
         *lock(&d.fog_area) = "Forest".into();
-        assert_eq!(d.line("fog_ground_near_density").as_deref(), Some("375"));
-        assert_eq!(d.line("fog_ground_noise").as_deref(), Some("-1"));
+        assert_eq!(d.line("fog_ground_near_density").as_deref(), Some("380"));
+        assert_eq!(d.line("fog_ground_noise").as_deref(), Some("0"));
         assert_eq!(d.line("fog_ground_scattering").as_deref(), Some("50"));
-        assert_eq!(d.line("fog_ground_absorption").as_deref(), Some("-10"));
-        assert!(d.put("fog_ground_near_density", "-1"));
+        assert_eq!(d.line("fog_ground_absorption").as_deref(), Some("0"));
+        assert!(d.put("fog_ground_near_density", "0"));
         d.dirty.store(true, Ordering::Release);
         assert!(d.flush());
 
         let reopened = DocOptions::open(Some(settings), options_store::area_decls(), None, &[]);
         *lock(&reopened.fog_area) = "Forest".into();
-        assert_eq!(reopened.line("fog_ground_near_density").as_deref(), Some("-1"));
+        assert_eq!(reopened.line("fog_ground_near_density").as_deref(), Some("0"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

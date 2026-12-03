@@ -13,35 +13,45 @@ pub(crate) const CUSTOM: &str = "5";
 #[derive(Clone, Copy)]
 pub(crate) struct Field {
     pub key: &'static str,
-    pub stock: &'static str,
-    min: i32,
-    max: i32,
+    pub default: &'static str,
+    min: i64,
+    max: i64,
+    step: i64,
 }
 
-const fn field(key: &'static str, stock: &'static str, min: i32, max: i32) -> Field {
-    Field { key, stock, min, max }
+const fn field(key: &'static str, default: &'static str, min: i64, max: i64, step: i64) -> Field {
+    Field { key, default, min, max, step }
+}
+
+impl Field {
+    /// Old density sliders saved hundredths. Keep that encoding and round to the new tenth-multiplier stops.
+    pub(crate) fn normalized(self, value: i64) -> String {
+        let held = value.clamp(self.min, self.max);
+        let offset = held - self.min;
+        (self.min + ((offset + self.step / 2) / self.step) * self.step).to_string()
+    }
 }
 
 // The order is also the field order of the pre-mod-API fog settings file.
 pub(crate) const GROUND: [Field; 8] = [
-    field("fog_ground_enabled", "-1", -1, 1),
-    field("fog_ground_near_density", "-1", 0, 2000),
-    field("fog_ground_far_density", "-1", 0, 2000),
-    field("fog_ground_noise", "-1", 0, 300),
-    field("fog_ground_scattering", "-1", 0, 50),
-    field("fog_ground_rayleigh", "-1", 0, 50),
-    field("fog_ground_absorption", "-11", -10, 30),
-    field("fog_ground_emission", "-1", 0, 50),
+    field("fog_ground_enabled", "-1", -1, 1, 1),
+    field("fog_ground_near_density", "0", 0, 2000, 10),
+    field("fog_ground_far_density", "0", 0, 2000, 10),
+    field("fog_ground_noise", "0", 0, 300, 1),
+    field("fog_ground_scattering", "0", 0, 50, 1),
+    field("fog_ground_rayleigh", "-1", -1, 50, 1),
+    field("fog_ground_absorption", "0", 0, 30, 1),
+    field("fog_ground_emission", "0", 0, 50, 1),
 ];
 pub(crate) const SKY: [Field; 8] = [
-    field("fog_sky_enabled", "-1", -1, 1),
-    field("fog_sky_near_density", "-1", 0, 2000),
-    field("fog_sky_far_density", "-1", 0, 2000),
-    field("fog_sky_noise", "-1", 0, 300),
-    field("fog_sky_scattering", "-1", 0, 50),
-    field("fog_sky_rayleigh", "-1", 0, 50),
-    field("fog_sky_absorption", "-11", -10, 30),
-    field("fog_sky_emission", "-1", 0, 50),
+    field("fog_sky_enabled", "-1", -1, 1, 1),
+    field("fog_sky_near_density", "0", 0, 2000, 10),
+    field("fog_sky_far_density", "0", 0, 2000, 10),
+    field("fog_sky_noise", "0", 0, 300, 1),
+    field("fog_sky_scattering", "0", 0, 50, 1),
+    field("fog_sky_rayleigh", "-1", -1, 50, 1),
+    field("fog_sky_absorption", "0", 0, 30, 1),
+    field("fog_sky_emission", "0", 0, 50, 1),
 ];
 
 pub(crate) fn fields() -> impl Iterator<Item = Field> {
@@ -66,17 +76,11 @@ pub(crate) fn area_prefix(area: &str) -> String {
 
 pub(crate) fn area_value(doc: &OptionsDoc, prefix: &str, field: Field) -> String {
     if prefix.is_empty() {
-        return field.stock.to_owned();
+        return field.default.to_owned();
     }
-    doc.value_text(&format!("{prefix}{}", field.key)).unwrap_or(field.stock).to_owned()
-}
-
-fn normalized(field: Field, value: i32) -> String {
-    if value == -1001 || field.stock.parse() == Ok(value) {
-        field.stock.to_owned()
-    } else {
-        value.clamp(field.min, field.max).to_string()
-    }
+    doc.value_text(&format!("{prefix}{}", field.key))
+        .and_then(|value| value.trim().parse().ok())
+        .map_or_else(|| field.default.to_owned(), |value| field.normalized(value))
 }
 
 /// Rows in a legacy settings.ini before fog had its own file.
@@ -85,8 +89,10 @@ pub(crate) fn legacy_lines(doc: &mut OptionsDoc) -> bool {
     let mut custom = false;
     for field in fields() {
         let Some(old) = doc.value_text(field.key) else { continue };
-        let v = normalized(field, old.trim().parse::<i32>().unwrap_or_else(|_| field.stock.parse().unwrap_or(-1)));
-        custom |= v != field.stock;
+        let legacy_default = if field.key.ends_with("_absorption") { -11 } else { -1 };
+        let value = old.trim().parse::<i64>().unwrap_or(legacy_default);
+        custom |= value != -1001 && value != legacy_default;
+        let v = field.normalized(value);
         if old != v {
             doc.set(field.key, &v);
             changed = true;
@@ -101,7 +107,7 @@ pub(crate) fn legacy_lines(doc: &mut OptionsDoc) -> bool {
 }
 
 fn legacy_profile(doc: &mut OptionsDoc, prefix: &str, text: &str) {
-    let Some(values) = text.split_whitespace().map(|value| value.parse::<i32>().ok()).collect::<Option<Vec<_>>>()
+    let Some(values) = text.split_whitespace().map(|value| value.parse::<i64>().ok()).collect::<Option<Vec<_>>>()
     else {
         return;
     };
@@ -109,8 +115,8 @@ fn legacy_profile(doc: &mut OptionsDoc, prefix: &str, text: &str) {
         return;
     }
     for (field, value) in fields().zip(values) {
-        let value = normalized(field, value);
-        if prefix.is_empty() || value != field.stock {
+        let value = field.normalized(value);
+        if prefix.is_empty() || value != field.default {
             doc.set(&format!("{prefix}{}", field.key), &value);
         }
     }

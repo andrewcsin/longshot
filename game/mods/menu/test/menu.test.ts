@@ -716,6 +716,39 @@ export default {
     assert.deepEqual(visible(true), PLACED.fog_settings);
   },
 
+  "layout: Custom fog shows numeric sliders and advances by the displayed step": async (game: Game, assert: Assert) => {
+    // The fake host's systemSettings lists menu placement. Give its sliders their numeric declaration data.
+    const decls = menuDecls(game).map((d) => {
+      if (d.page !== "fog_settings" || d.kind !== "slider") return d;
+      const density = d.key.endsWith("_density");
+      const noise = d.key.endsWith("_noise");
+      return { ...d, lo: 0, hi: density ? 2000 : noise ? 300 : d.key.endsWith("_absorption") ? 30 : 50,
+        step: density ? 10 : 1, default: 0, unit: density ? "x" : noise ? "%" : undefined };
+    });
+    const sliders = decls.filter((d) => d.page === "fog_settings" && d.kind === "slider");
+    assert.equal(sliders.length, 12);
+    await started(game, decls);
+    game.menu.setRow("fog_preset", { value: 5 }).setRow("fog_use_global_settings", { value: 1 });
+    await showTabOf(game, "graphics");
+    await openLink(game, "fog_settings");
+
+    for (const d of sliders) {
+      const { kind, value } = input(game, d.key);
+      assert.equal(kind, "Slider", `${d.key} renders a slider`);
+      assert.equal(value, 0, `${d.key} starts at zero`);
+    }
+    for (const value of ["x0.0", "0.0%", "0.0"])
+      assert.ok(texts(game).includes(value), `the menu displays ${value}`);
+
+    for (const [key, value] of [["fog_ground_near_density", 10], ["fog_ground_noise", 1],
+      ["fog_ground_emission", 1]] as const) {
+      await focusOn(game, key);
+      game.ui.nav("right");
+      await drawn(game);
+      assert.equal(input(game, key).value, value, `one step on ${key} sets ${value}`);
+    }
+  },
+
   "layout: a row goes where its place says": async (game: Game, assert: Assert) => {
     // (laidOut alone: before or after a row or link, several there by their order; at its section's end, by its order;
     //  no section the page's top; an anchor not on the page, or anchors in a loop, no anchor; a section the page has

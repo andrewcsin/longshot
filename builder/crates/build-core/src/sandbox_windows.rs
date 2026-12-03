@@ -611,18 +611,44 @@ mod os {
     /// real path is not `path` (a link above it, a short name) (`Err` ERROR_CANT_ACCESS_FILE). The ACL is read on this
     /// handle and set by name while it is held ([`set_ace`]).
     fn open_acl(path: &str) -> Result<OwnedHandle, u32> {
+        use windows_sys::Win32::Storage::FileSystem::{READ_CONTROL, WRITE_DAC};
+        open_acl_as(path, READ_CONTROL | WRITE_DAC)
+    }
+
+    /// Whether `path` is one every AppContainer may read and run already (an entry of ALL APPLICATION PACKAGES', its own or
+    /// inherited): looked at alone, so an account that may not change it can tell.
+    fn every_container_reads(path: &str) -> bool {
+        use windows_sys::Win32::Security::{AllocateAndInitializeSid, SID_IDENTIFIER_AUTHORITY};
+        use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
+        let app = SID_IDENTIFIER_AUTHORITY { Value: [0, 0, 0, 0, 0, 15] };
+        let mut sid: PSID = std::ptr::null_mut();
+        // SAFETY: S-1-15-2-1's two parts; the SID is owned below.
+        if unsafe { AllocateAndInitializeSid(&app, 2, 2, 1, 0, 0, 0, 0, 0, 0, &mut sid) } == 0 {
+            return false;
+        }
+        let all = Sid(sid);
+        open_acl_as(path, READ_CONTROL).is_ok_and(|h| {
+            aces(&h, &all, Some(Access::FileRead), true, |_| ERROR_SUCCESS).is_ok_and(|(enough, _)| enough)
+        })
+    }
+    #[cfg(test)]
+    pub(super) fn every_container_reads_for_test(path: &str) -> bool {
+        every_container_reads(path)
+    }
+
+    /// [`open_acl`] with `rights`.
+    fn open_acl_as(path: &str, rights: u32) -> Result<OwnedHandle, u32> {
         use windows_sys::Win32::Foundation::{ERROR_CANT_ACCESS_FILE, GetLastError};
         use windows_sys::Win32::Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
             FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle, OPEN_EXISTING,
-            READ_CONTROL, WRITE_DAC,
         };
         let w = wide(path);
         // SAFETY: a NUL-ended path; the handle is owned below.
         let h = unsafe {
             CreateFileW(
                 w.as_ptr(),
-                READ_CONTROL | WRITE_DAC,
+                rights,
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
                 std::ptr::null(),
                 OPEN_EXISTING,
@@ -1535,6 +1561,10 @@ mod os {
             } else if !there {
                 continue; // (a cache not made: nothing to grant)
             }
+            if plan.optional.contains(p) && every_container_reads(p) {
+                said.push(format!("sandbox: allowed {} {p}: every AppContainer reads it already", a.name()));
+                continue;
+            }
             match grant(p, *a, &sid) {
                 Ok(fresh) => {
                     if fresh {
@@ -2284,6 +2314,28 @@ mod tests {
         assert!(dump_write_fits(0, 4096) && dump_write_fits(DUMP_MAX - 10, 10));
         assert!(!dump_write_fits(DUMP_MAX - 10, 11) && !dump_write_fits(DUMP_MAX, 1));
         assert!(!dump_write_fits(u64::MAX, 2), "no overflow");
+    }
+
+    /// A file every AppContainer may read and run (OBS's hook, by its own installer) is known as one, also when this
+    /// account may not change its permissions; one they may only write, or not reach at all, is not.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_every_container_reads_is_known() {
+        let f = std::env::temp_dir().join(format!("l-sbx-packages-{}.dll", std::process::id()));
+        std::fs::write(&f, "x").unwrap();
+        let real = std::fs::canonicalize(&f).unwrap(); // (TEMP may be a short name)
+        let p = real.to_str().unwrap().trim_start_matches(r"\\?\");
+        let give = |what: &str| {
+            let r = std::process::Command::new("icacls").arg(p).args(["/grant:r", what]).output().unwrap();
+            assert!(r.status.success(), "{what}");
+        };
+        assert!(!os::every_container_reads_for_test(p), "no entry for them");
+        give("*S-1-15-2-1:(W)");
+        assert!(!os::every_container_reads_for_test(p), "written alone");
+        give("*S-1-15-2-1:(RX)");
+        assert!(os::every_container_reads_for_test(p), "read and run");
+        std::fs::remove_file(&f).unwrap();
+        assert!(!os::every_container_reads_for_test(p), "not there");
     }
 
     /// The confined game starts no process: its start asks Windows to refuse any (the restart, the browser's open and

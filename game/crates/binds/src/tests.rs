@@ -47,7 +47,7 @@ fn sprint_turned_on_keeps_its_buttons_over_a_restart() {
 #[test]
 fn a_new_install_gives_sprint_nothing_until_turned_on() {
     let mut t = Table::default();
-    assert!(t.sprint_unbound());
+    assert_eq!((t.pad(SPRINT, 0), t.key(SPRINT, 0)), (-1, 0));
     assert_eq!((t.key(B, 0), t.pad(LS, 0)), (SHIFT, LSTICK));
     t.sprint_layout(true);
     assert_eq!((t.key(B, 0), t.pad(B, 0)), (key(b'V'), SOUTH));

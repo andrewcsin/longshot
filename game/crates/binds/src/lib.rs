@@ -624,19 +624,6 @@ impl Table {
         self.sprint_auto = 0;
     }
 
-    /// Whether Sprint has no key and no gamepad input at all: on, it can do nothing.
-    #[must_use]
-    pub fn sprint_unbound(&self) -> bool {
-        self.slots.pad[SPRINT] == [-1, -1] && self.slots.key[SPRINT] == [0, 0]
-    }
-
-    /// Whether Sprint can do nothing and its layout never moved: no key and no input of its own, the left stick's press
-    /// still on LS and B not on V. A player who cleared Sprint's inputs after the layout left LS without the press.
-    #[must_use]
-    pub fn sprint_never_laid_out(&self) -> bool {
-        self.sprint_unbound() && self.pad(LS, 0) == pad::LSTICK && self.key(B, 0) != i32::from(KEY_V)
-    }
-
     /// A Layout preset's inputs bound: 0 to 2 the face buttons (Nintendo, Xbox / PC, Swap Face), 3 every button the
     /// Switch pad's own. Another value binds nothing.
     pub fn apply_preset(&mut self, preset: i64) {

@@ -40,10 +40,6 @@ use crate::engine_rules::{self, AutoChoice};
 use crate::options_store::{self, OPTIONS_VERSION, OptionsDoc, Saved};
 use crate::settings_file;
 
-/// The line a file has once its bindings were written with their changes: one without it may be a nightly's that saved
-/// Sprint's row without its buttons ([`DocOptions::load_binds`]).
-const BINDINGS_SAVED: &str = "bindings_saved";
-
 /// How long after a change the file is written: a slider dragged writes once.
 const WRITE_AFTER: Duration = Duration::from_millis(500);
 
@@ -589,27 +585,15 @@ impl DocOptions {
         }
     }
 
-    /// The bindings read from the lines. Sprint saved on that never got its buttons is given its layout: nightlies from
-    /// #2822 on saved Sprint's row and not the buttons turning it on gave it. Only a file this code never wrote its
-    /// bindings to ([`BINDINGS_SAVED`]), with the layout never made: inputs a player cleared stay cleared.
+    /// The bindings read from the lines. Nothing is laid out here: a file's inputs are the player's, none among them
+    /// (nightlies from #2822 saved Sprint's row without its buttons, and such a file reads the same as one whose player
+    /// cleared them; turning the row off and on gives them back).
     fn load_binds(&self) {
         let (table, walk_taken) = binds::Table::from_lines(|k| self.file_line(k));
         if walk_taken {
             host_sys::log::info("game: no Walk key: the settings give its default key to another control");
         }
-        let mut held = lock(&self.binds);
-        *held = table;
-        // (the file's own value: a run's switch writes no bindings)
-        let saved_on = self.file_line("sprint").is_some_and(|t| options_store::atoi(&t) != 0);
-        if saved_on && self.file_line(BINDINGS_SAVED).is_none() && held.sprint_never_laid_out() {
-            held.sprint_layout(true);
-            if self.write_binds(&held) {
-                self.dirty.store(true, Ordering::Release);
-                host_sys::log::info(
-                    "game: Sprint is on and had never got its buttons: given Shift and the left stick's press",
-                );
-            }
-        }
+        *lock(&self.binds) = table;
     }
 
     /// The bindings now.
@@ -635,7 +619,6 @@ impl DocOptions {
         let int = |k: &str| self.line(k).map_or(0, |t| options_store::atoi(&t));
         let layout = table.detect_preset(int("button_prompts"), int("layout_preset"));
         changed |= self.put("layout_preset", &layout.to_string());
-        changed |= self.put(BINDINGS_SAVED, "1");
         changed
     }
 
@@ -1292,26 +1275,14 @@ mod tests {
     }
 
     #[test]
-    fn a_file_with_sprint_on_and_no_button_is_given_its_layout() {
-        // (what nightlies from #2822 on wrote: the row on, the bindings as before it)
-        let d = DocOptions::from_file(
-            "[\"system/sprint-walk\"]\nsprint = true\n\n[\"system/interface\"]\npad_sprint = -1\nkey_sprint = \"0,0\"\n",
-            None,
-            options_store::area_decls(),
-            &[],
-        );
-        assert_eq!(sprint_buttons(&d), SPRINT_LAID_OUT);
+    fn a_files_inputs_are_kept_and_off_and_on_gives_sprint_its_buttons() {
+        let _one = lock(&FAKE_LINK);
+        // (Sprint on with no input, as nightlies from #2822 wrote it and as a player who cleared it has it: kept)
+        let d = doc("sprint=1\npad_sprint=-1\nkey_sprint=0,0\n", &[]);
+        assert_eq!(sprint_buttons(&d), SPRINT_UNBOUND);
+        d.set_line("sprint", "0");
+        d.set_line("sprint", "1");
         assert_eq!(sprint_buttons(&next_start(&d)), SPRINT_LAID_OUT);
-        // (inputs cleared on purpose stay cleared: after a layout the press is no longer LS's, and once this code has
-        // written the bindings no file is repaired)
-        let cleared = doc("sprint=1\nkey_b=86,0\npad_ls=-1\npad_sprint=-1\nkey_sprint=0,0\n", &[]);
-        assert_eq!(sprint_buttons(&cleared), [-1, 0, -1, 0x56]);
-        let marked = doc("sprint=1\nbindings_saved=1\n", &[]);
-        assert_eq!(sprint_buttons(&marked), SPRINT_UNBOUND);
-        // (a player's own Sprint input is left alone, as is Sprint off)
-        let own = doc("sprint=1\nkey_sprint=71,0\n", &[]);
-        assert_eq!(sprint_buttons(&own), [-1, 71, 7, 0x10]);
-        assert_eq!(sprint_buttons(&doc("sprint=0\n", &[])), SPRINT_UNBOUND);
     }
 
     #[test]

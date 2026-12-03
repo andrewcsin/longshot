@@ -170,6 +170,45 @@ def check_cursor(c):
            0 <= setc.index("SetCursor(NULL);") < setc.index("SetCursor(cursor_of(cursor_shape));"), setc)
 
 
+def check_popouts(c):
+    """The pop-out windows (MkwVkHost version 90): the host's three members after version 89's game settings, set to each
+    system's display file's; the renderer offering the pop-out box only with a host of version 90 that says it can, routing
+    a popped-out window's pointer and keys to UI as that window's, and drawing its root into its own picture (never over
+    the game's); each host routing a pop-out window's events to it, never to the game window (closing one never ends the
+    game), and none under gamescope"""
+    api = (VK / "vk_api.h").read_text(encoding="utf-8")
+    c.true("vk_api.h: version 90's popouts_able, popouts and popout_show after version 89's game settings",
+           in_order(host_members(api), ["game_settings_at_start", "popouts_able", "popouts", "popout_show"]) and api_version(api) >= 90)
+    backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
+    for windows in (True, False):
+        t = host_table(backend, windows)
+        c.true("host/rx_backend.c: vk_host's pop-out members are hos_display_* (%s)" % ("Windows" if windows else "Linux"),
+               t.get("popouts_able") == "hos_display_popouts_able" and t.get("popouts") == "hos_display_popouts"
+               and t.get("popout_show") == "hos_display_popout_show")
+    ui = (VK / "vk_ui.cpp").read_text(encoding="utf-8")
+    tick = block(ui, "void ui_tick() {")
+    c.true("vk_ui.cpp: the pop-out box offered only by a host of version 90 that can, never headless",
+           "!dev.offscreen && host->version >= 90 && host->popouts" in tick
+           and "if (pop_host && host->popouts_able()) in.flags |= MKW_UI_IN_POPOUTS;" in tick)
+    c.true("vk_ui.cpp: a popped-out window's pointer and keys are its own (pointer_in, focus_in)",
+           "in.pointer_in = pop_ptr->key;" in tick and "in.focus_in = pop_focus ? pop_focus->key : 0;" in tick)
+    draw = block(ui, "void ui_draw(paint::List* dl) {")
+    pop = draw.find("if (g.kind == MKW_UI_ROOT_POPOUT) {")
+    c.true("vk_ui.cpp: a popped-out root drawn into its own picture, before anything draws it over the game's",
+           0 <= pop < draw.find("draw_batches(dl, f, g.first, g.count);") and "draw_popout(f, g);" in draw[pop:pop + 120])
+    sdl = (ROOT / "host/posix/display_sdl.c").read_text(encoding="utf-8")
+    loop = block(sdl, "void hos_display_loop(void) {")
+    route, close = loop.find("if (popout_event(&e)) continue;"), loop.find("case HOS_SDL_EV_CLOSE:")
+    c.true("host/posix/display_sdl.c: a pop-out window's events are its own, before the game window's (its close is not the game's)",
+           0 <= route < close)
+    c.true("host/posix/display_sdl.c: none under gamescope",
+           "GAMESCOPE_WAYLAND_DISPLAY" in block(sdl, "int hos_display_popouts_able(void) {"))
+    win = (ROOT / "host/display.c").read_text(encoding="utf-8")
+    proc = block(win, "static LRESULT CALLBACK pop_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {")
+    c.true("host/display.c: a pop-out window's close hides it and tells UI, never ends the game",
+           "p->close = 1" in proc and "hos_window_closed_exit" not in proc)
+
+
 def check_menu_page_asked_at_once(c):
     """The Insert menu's page is asked for at UI's first tick with the menu open, not only by a draw of the menu: headless,
     the menu is drawn only into a shot (RX_VK_SHOT_MENU), so a page asked for by the draw alone was laid out after the
@@ -207,6 +246,7 @@ def main():
         check_header_compiles(cxx, Path(tmp), c)
     check_wiring(c)
     check_cursor(c)
+    check_popouts(c)
     check_menu_page_asked_at_once(c)
     if c.failures:
         print("FAIL: " + "\n".join(c.failures))

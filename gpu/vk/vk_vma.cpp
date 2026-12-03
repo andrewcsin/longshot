@@ -403,6 +403,10 @@ struct Reaped {
     uint64_t returns[2]{};
     /// Something of it in that ledger: its image, its buffer, or (VRAM) a sparse texture's chunks
     bool in(int l) const { return (image_bytes && ledger == l) || (buffer_bytes && buffer_ledger == l) || (l == 0 && !memory.empty()); }
+    /// Bytes held in ledger `l` (whether dedicated or shared in a VMA block)
+    uint64_t bytes_in(int l) const { return (ledger == l ? image_bytes : 0) + (buffer_ledger == l ? buffer_bytes : 0); }
+    /// Whether freeing this entry returns memory directly to the driver in ledger `l` (dedicated allocation or sparse chunks)
+    bool returns_to_driver(int l) const { return returns[l] > 0 || (l == 0 && !memory.empty()); }
 };
 std::deque<Reaped> reap_queue;   // (under reap_mu)
 // (under reap_mu: what the queue and the frees in flight hold, by ledger; the queue's most since the last line; what went)
@@ -518,23 +522,46 @@ void reaper_bytes(uint64_t images[2], uint64_t buffers[2]) {
     std::lock_guard lk(reap_mu);
     for (int l = 0; l < 2; l++) images[l] = reap_image_bytes[l], buffers[l] = reap_buffer_bytes[l];
 }
+/// Max block-allocated entries freed synchronously per non-emergency reap_now() call (#2905): block shares return 0 bytes
+/// directly to the driver (`returns[l] == 0`), so draining an entire 150-205 image eviction burst on the render thread stalls
+/// for 200-400 ms while the background reaper is already draining them. `want == UINT64_MAX` (OOM `memory_refused`) drains all.
+constexpr size_t kReapNowBlockCap = 16;
 uint64_t reap_now(uint64_t want, bool vram) {
+    if (!want) return 0;
     std::vector<Reaped> taken;
     uint64_t got = 0;   // (what goes back to the driver: the dedicated allocations' bytes in the ledger asked)
     const int l = vram ? 0 : 1;
     {
         std::lock_guard lk(reap_mu);
         if (compact_in_pass) return 0;   // (nothing of the pools freed inside a pass)
-        // (every entry with something in that ledger, until what goes back covers want: the shares of blocks give nothing back
-        // the driver counts, so with only those queued all of them go, their space for the next images of the blocks)
+        // (pass 1: entries that return memory directly to the driver first, until their bytes cover want)
         for (auto it = reap_queue.begin(); it != reap_queue.end() && got < want;) {
-            if (!it->in(l)) {
+            if (!it->returns_to_driver(l)) {
                 ++it;
                 continue;
             }
             got += it->returns[l];
             taken.push_back(std::move(*it));
             it = reap_queue.erase(it);
+        }
+        // (pass 2: shares of VMA blocks return 0 bytes directly to the driver, so bound synchronous frees on normal pressure
+        // to `want - got` block bytes and at most kReapNowBlockCap entries, leaving the rest for the background reaper;
+        // an emergency OOM drain (UINT64_MAX) takes all remaining entries in the ledger)
+        if (got < want) {
+            const bool drain_all = (want == UINT64_MAX);
+            uint64_t block_freed = 0;
+            size_t block_taken = 0;
+            for (auto it = reap_queue.begin();
+                 it != reap_queue.end() && (drain_all || (block_freed < want - got && block_taken < kReapNowBlockCap));) {
+                if (!it->in(l)) {
+                    ++it;
+                    continue;
+                }
+                block_freed += it->bytes_in(l);
+                block_taken++;
+                taken.push_back(std::move(*it));
+                it = reap_queue.erase(it);
+            }
         }
         reaping += (int)!taken.empty();
     }

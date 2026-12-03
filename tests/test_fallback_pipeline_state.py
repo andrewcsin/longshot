@@ -157,6 +157,10 @@ CACHE = r"""
 // Replay actual cache decisions; buffer resolution and Vulkan calls are authored stand-ins.
 #define FINE_SCOPE(...)
 #define FINE_N(...)
+#include "draw_dyn_lean.h"
+std::atomic<uint64_t> g_bind_stamp_fast{1};
+void draw_dyn_lean_vbuf_check(bool, bool, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {}
+namespace draw_dyn_lean = mkwvk::draw_dyn_lean;
 // (what the command buffer has bound: vk_draw.cpp's CmdBound and the structs it is made of, as they are there)
 /* LAST_VB */
 /* VERTEX_SET */
@@ -340,7 +344,7 @@ def main():
             ("BIND_PIPELINE", "if (pl != cb.pipeline) {")]:
         extracted = "" if marker in in_header else block(source, marker) + (";" if marker.startswith("struct ") else "")
         cache = cache.replace("/* " + token + " */", extracted)
-    start = source.index("    uint64_t vaddr[16]{};")
+    start = source.index("    bool vertex_complete = true;") if "    bool vertex_complete = true;" in source else source.index("    uint64_t vaddr[16]{};")
     end = source.index("    if (g_fine) fine_ns[FT_VERTEX]", start)
     # (draw() reads vertex_complete after the block: whether the occlusion query may count the draw)
     cache = cache.replace("/* BIND_VERTICES */", source[start:end] + "    (void)vertex_complete;\n")

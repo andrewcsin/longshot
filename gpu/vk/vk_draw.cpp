@@ -131,6 +131,7 @@ extern std::atomic<uint32_t> g_table_check_unchecked;
 #include "vk_dlssg.h"        // (dlssg_loaded for temporal scene gating)
 #include "xess_rules.h"      // (xess_rules::env_mode for temporal scene gating)
 #include "draw_overhead_lean.h"   // (RX_VK_DRAW_OVERHEAD_LEAN: inline draw/descriptor/pass lean guards)
+#include "draw_dyn_lean.h"   // (RX_VK_DRAW_DYN_LEAN: O(1) generation-guarded dynamic state and vertex-stream bind skips)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -7274,10 +7275,11 @@ struct LastVb { VkBuffer b[16]; VkDeviceSize o[16], z[16], s[16]; };
 // (the guest streams and index buffer already bound on this command buffer; a new recording drops them)
 struct VertexSet {
     uint64_t stamp = 0;
+    uint64_t vbuf_gen = 0;
+    bool on = false;
     uint64_t addr[16]{};
     uint64_t size[16]{};
     uint32_t stride[16]{};
-    bool on = false;
 };
 struct IndexBind {
     uint64_t buffer = 0, offset = 0;
@@ -7477,13 +7479,18 @@ struct DynState {
 
 constexpr int kDynF = 13, kDynU = 35;
 struct DynFast {
+    uint64_t dyn_gen = 0;
+    uint64_t at_sig = 0;
+    uint64_t wm_key = 0;
+    uint64_t hooks_gen = 0;   // (the pipeline hooks' generation it was made under; 0 none)
+    uint32_t topo_key = 0;
+    uint32_t wm0 = 0, wm_n = 0;
+    uint8_t mesh_key = 0;
     bool on = false;
+    int nb = 0;
     float fp[kDynF]{};
     uint32_t up[kDynU]{};
     uint8_t raw[160]{};
-    int nb = 0;
-    uint32_t wm0 = 0, wm_n = 0;
-    uint64_t hooks_gen = 0;   // (the pipeline hooks' generation it was made under; 0 none)
 };
 /// What this thread's command buffer has bound, which the next draw does not bind or set again: the pipeline, the vertex
 /// streams, the index buffer, the dynamic state and the graphics descriptors. One object a recording thread (bound()), so
@@ -7508,7 +7515,8 @@ struct CmdBound {
     void reset_keeping_index() {
         dyn_valid = false, desc.valid = false, vb_valid = false, pipeline = VK_NULL_HANDLE;
         push_valid = false, push_layout = VK_NULL_HANDLE, push_stages = 0;
-        vertex_set.on = false;   // (the next draw binds its vertex streams again, as vb_valid above asks)
+        dyn_fast.on = false, dyn_fast.dyn_gen = 0;
+        vertex_set.on = false, vertex_set.vbuf_gen = 0;   // (the next draw binds its vertex streams again, as vb_valid above asks)
     }
     /// A new command buffer, or commands recorded by something else that may have bound anything (an upscaler's stand-in):
     /// nothing is known to be bound
@@ -7620,6 +7628,65 @@ bool desc_stages_match(const DescBound& k, const NvnState& s, const Program& p, 
     }
     return true;
 }
+int parse_draw_dyn_lean_env() {
+    const char* e = getenv("RX_VK_DRAW_DYN_LEAN");
+    if (!e || !*e) return 1;
+    if (std::strcmp(e, "check") == 0 || std::strcmp(e, "2") == 0) return 2;
+    return env_value_off(e) ? 0 : 1;
+}
+
+void draw_dyn_lean_begin_recording() {
+    static const int env = parse_draw_dyn_lean_env();
+    // (HOS_AB=RX_VK_DRAW_DYN_LEAN=<v>: each recording runs one way whole; HOS_AB flips between recordings)
+    const int v = host && host->ab_value ? host->ab_value("RX_VK_DRAW_DYN_LEAN", env) : env;
+    draw_dyn_lean::tl_mode = std::clamp(v, 0, 2);
+    draw_dyn_lean::bump_all();
+}
+
+[[gnu::noinline]] void draw_dyn_lean_log_summary() {
+    const auto& st = draw_dyn_lean::tl_check_stats;
+    const uint64_t total = st.dyn_checks + st.vbuf_checks;
+    logf("vk: [draw_dyn_lean] check (%llu total): dyn=%llu hits=%llu mismatches=%llu, vbuf=%llu hits=%llu mismatches=%llu",
+         (unsigned long long)total,
+         (unsigned long long)st.dyn_checks, (unsigned long long)st.dyn_hits, (unsigned long long)st.dyn_mismatches,
+         (unsigned long long)st.vbuf_checks, (unsigned long long)st.vbuf_hits, (unsigned long long)st.vbuf_mismatches);
+}
+
+[[gnu::noinline]] void draw_dyn_lean_dyn_check(bool can_skip_dyn, bool same_packed, uint64_t prog_key, uint64_t gen_now,
+                                             uint64_t at_sig, uint32_t topo_key, uint8_t mesh_key, uint64_t wm_key,
+                                             int nb, int cached_nb) {
+    auto& st = draw_dyn_lean::tl_check_stats;
+    st.dyn_checks++;
+    if (can_skip_dyn) {
+        st.dyn_hits++;
+        if (!same_packed) {
+            st.dyn_mismatches++;
+            if (st.dyn_mismatches <= 20)
+                logf("vk: [draw_dyn_lean] dyn mismatch: prog=%016llx gen=%llu at_sig=%016llx topo=%u mesh=%u wm=%016llx nb=%d/%d",
+                     (unsigned long long)prog_key, (unsigned long long)gen_now, (unsigned long long)at_sig,
+                     topo_key, (unsigned)mesh_key, (unsigned long long)wm_key, nb, cached_nb);
+        }
+    }
+    if ((st.dyn_checks + st.vbuf_checks) % 100000 == 0) draw_dyn_lean_log_summary();
+}
+
+[[gnu::noinline]] void draw_dyn_lean_vbuf_check(bool can_skip_vbuf, bool vset_same, uint64_t fast_stamp, uint64_t vstamp,
+                                                 uint64_t vbuf_gen_now, uint64_t cached_gen, uint64_t cached_stamp) {
+    auto& st = draw_dyn_lean::tl_check_stats;
+    st.vbuf_checks++;
+    if (can_skip_vbuf) {
+        st.vbuf_hits++;
+        if (!vset_same || fast_stamp != vstamp) {
+            st.vbuf_mismatches++;
+            if (st.vbuf_mismatches <= 20)
+                logf("vk: [draw_dyn_lean] vbuf mismatch: vset_same=%d gen=%llu/%llu fast_stamp=%llu vstamp=%llu cached_stamp=%llu",
+                     vset_same ? 1 : 0, (unsigned long long)vbuf_gen_now, (unsigned long long)cached_gen,
+                     (unsigned long long)fast_stamp, (unsigned long long)vstamp, (unsigned long long)cached_stamp);
+        }
+    }
+    if ((st.dyn_checks + st.vbuf_checks) % 100000 == 0) draw_dyn_lean_log_summary();
+}
+
 /// wm_sig: what the draw's program makes of the write masks (program_wm_sig)
 int dyn_pack(const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool mesh, uint64_t wm_sig, float* fp, uint32_t* up,
              uint8_t* raw) {
@@ -7654,19 +7721,48 @@ int dyn_pack(const NvnState& s, const Targets& at, VkPrimitiveTopology topo, boo
 void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool mesh, const Program& p) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
     CmdBound& cb = bound();   // (once, as the pass)
-    float df[kDynF];
-    uint32_t du[kDynU];
-    uint8_t db[160];
-    const int nb = dyn_pack(s, at, topo, mesh, program_wm_sig(p), df, du, db);
+    const bool dump = dump_on();
     // (longshot) the mods' pipeline hooks (gfx.programs.overridePipeline): a bias by program, which the packed state does not
     // hold, so no fast path while any is listed. One by the targets' shape follows the packed targets: the fast path holds
     // while the hooks' generation is the one its state was made under
     const program_hooks::Table* hooks = program_hooks_now();
     const bool pipeline_hooks = hooks && !hooks->pipelines.empty();
     const uint64_t hooks_gen = pipeline_hooks ? hooks->generation : 0;
-    if (!dump_on() && !(pipeline_hooks && hooks->pipelines_by_program) && cb.dyn_valid && cb.dyn_fast.on &&
-        cb.dyn_fast.hooks_gen == hooks_gen && cb.dyn_fast.nb == nb &&
-        dyn_same(df, kDynF, du, kDynU, db, nb, cb.dyn_fast.fp, cb.dyn_fast.up, cb.dyn_fast.raw)) {
+    // (what the state set last stands for, whichever way it is compared: not while dumping, made under these hooks)
+    const bool reusable = !dump && !(pipeline_hooks && hooks->pipelines_by_program) && cb.dyn_valid && cb.dyn_fast.on &&
+                          cb.dyn_fast.hooks_gen == hooks_gen;
+    const uint64_t gen_now = draw_dyn_lean::tl_dyn_state_gen;
+    const uint64_t at_sig = draw_dyn_lean::targets_dyn_sig(at.width, at.height, at.n, at.depth != nullptr,
+                                                             (uint32_t)at.depth_format, at.color_format);
+    const uint32_t topo_key_now = (uint32_t)topo;
+    const uint8_t mesh_key_now = mesh ? 1u : 0u;
+    const uint64_t sw_sig = (sw().no_cull ? 1ull : 0ull) | (sw().no_depth ? 2ull : 0ull) |
+                            (sw().ignore_discard ? 4ull : 0ull);
+    const uint64_t wm_key_now = program_wm_sig(p) | (sw_sig << 48);
+    const bool can_skip_dyn = reusable && cb.dyn_fast.dyn_gen == gen_now && cb.dyn_fast.at_sig == at_sig &&
+                              cb.dyn_fast.topo_key == topo_key_now && cb.dyn_fast.wm_key == wm_key_now &&
+                              cb.dyn_fast.mesh_key == mesh_key_now;
+    if (draw_dyn_lean::tl_mode == 1 && can_skip_dyn) {
+        ps.wm_or |= cb.dyn_fast.wm0, ps.wm_n = cb.dyn_fast.wm_n;   // (the pass trace still sees the masks)
+        FINE_N(FC_DYN_FAST, 1);
+        return;
+    }
+    float df[kDynF];
+    uint32_t du[kDynU];
+    uint8_t db[160];
+    const int nb = dyn_pack(s, at, topo, mesh, program_wm_sig(p), df, du, db);
+    const bool same_packed = reusable && cb.dyn_fast.nb == nb &&
+                             dyn_same(df, kDynF, du, kDynU, db, nb, cb.dyn_fast.fp, cb.dyn_fast.up, cb.dyn_fast.raw);
+    if (draw_dyn_lean::tl_mode == 2) {
+        draw_dyn_lean_dyn_check(can_skip_dyn, same_packed, p.key, gen_now, at_sig, topo_key_now, mesh_key_now,
+                                wm_key_now, nb, cb.dyn_fast.nb);
+    }
+    if (same_packed) {
+        cb.dyn_fast.dyn_gen = gen_now;
+        cb.dyn_fast.at_sig = at_sig;
+        cb.dyn_fast.topo_key = topo_key_now;
+        cb.dyn_fast.wm_key = wm_key_now;
+        cb.dyn_fast.mesh_key = mesh_key_now;
         ps.wm_or |= cb.dyn_fast.wm0, ps.wm_n = cb.dyn_fast.wm_n;   // (the pass trace still sees the masks)
         FINE_N(FC_DYN_FAST, 1);
         return;
@@ -7833,6 +7929,11 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     std::memcpy(cb.dyn_fast.up, du, sizeof du);
     std::memcpy(cb.dyn_fast.raw, db, (size_t)nb);
     cb.dyn_fast.wm0 = d.n ? (uint32_t)d.wm[0] : 0, cb.dyn_fast.wm_n = (uint32_t)d.n;
+    cb.dyn_fast.dyn_gen = dump ? 0 : gen_now;
+    cb.dyn_fast.at_sig = at_sig;
+    cb.dyn_fast.topo_key = topo_key_now;
+    cb.dyn_fast.wm_key = wm_key_now;
+    cb.dyn_fast.mesh_key = mesh_key_now;
     ps.wm_or |= cb.dyn_fast.wm0, ps.wm_n = cb.dyn_fast.wm_n;
 }
 #undef DYN_CHANGED
@@ -8423,6 +8524,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     span_heat_plain_begin_recording();   // (RX_VK_SPAN_HEAT_PLAIN read for the recording; HOS_AB flips between recordings)
     draw_overhead_lean_begin_recording();   // (RX_VK_DRAW_OVERHEAD_LEAN read for the recording; HOS_AB flips between recordings)
     push_words_bulk_begin_recording();   // (RX_VK_PUSH_WORDS_BULK read for the recording; HOS_AB flips between recordings)
+    draw_dyn_lean_begin_recording();   // (RX_VK_DRAW_DYN_LEAN read for the recording; HOS_AB flips between recordings)
     rec_value = value;
     if ((size_t)slot >= res.size()) res.resize((size_t)slot + 1);
     RecordingRes& r = res[slot];
@@ -11993,6 +12095,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             // Drop both bind-skip caches; the resolved buffer references themselves are still reusable.
             cb.vb_valid = false;
             cb.vertex_set.on = false;
+            cb.vertex_set.vbuf_gen = 0;
         }
     }
     if (!same_desc || pre_recorded) {   // (longshot: after DLAA's commands, its pushes are gone: temporal_pre_bloom)
@@ -12206,68 +12309,84 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // skipped until the submission or the mirror changes. The whole set, already bound on this command buffer, skips
     // the lookup and the bind)
     const int64_t fine_vertex_t0 = g_fine ? prof_now() : 0;
-    uint64_t vaddr[16]{};
-    uint64_t vsize[16]{};
-    uint32_t vstride_key[16]{};
-    for (int i = 0; i < 16; i++) {
-        if (i == 15 || !s.vbuf[i].address) continue;
-        vaddr[i] = s.vbuf[i].address, vsize[i] = s.vbuf[i].size, vstride_key[i] = s.vstream[i].stride;
-    }
-    const uint64_t vstamp = lean_bind_stamp();
     bool vertex_complete = true;   // (longshot: every stream bound; else a zero_buffer stands in, and a count means nothing)
-    if (!vertex_set_same(vstamp, vaddr, vsize, vstride_key, cb.vertex_set.stamp, cb.vertex_set.addr, cb.vertex_set.size,
-                         cb.vertex_set.stride, cb.vertex_set.on)) {
-        VkBuffer vbufs[16];
-        VkDeviceSize voffs[16], vsizes[16], vstrides[16];
-        bool complete = true;
-        for (uint32_t b = 0; b < 16; b++) {
-            vbufs[b] = zero_buffer, voffs[b] = 0, vsizes[b] = 65536, vstrides[b] = 0;
-            if (b == 15 || !s.vbuf[b].address) continue;
-            const uint64_t vb_addr = s.vbuf[b].address, vb_size = std::max<uint64_t>(s.vbuf[b].size, 1);
-            const uint64_t vb_stamp = lean_bind_stamp();
-            BufferRef r;
-            if (vertex_bind_reuse(vb_addr, vb_size, vb_stamp, kept_vb[b].addr, kept_vb[b].size, kept_vb[b].stamp, kept_vb[b].ok))
-                r = kept_vb[b].ref;
-            else {
-                r = gpu_buffer_bind(vb_addr, vb_size, false);
-                kept_vb[b] = {vb_addr, vb_size, lean_bind_stamp(), r, r ? 1 : 0};
-            }
-            if (!r) {
-                complete = false;
-                continue;
-            }
-            vbufs[b] = r.buffer, voffs[b] = r.offset, vsizes[b] = s.vbuf[b].size ? s.vbuf[b].size : VK_WHOLE_SIZE;
-            vstrides[b] = s.vstream[b].stride;
+    const uint64_t vbuf_gen_now = draw_dyn_lean::tl_vbuf_state_gen;
+    const uint64_t fast_stamp = g_bind_stamp_fast.load(std::memory_order_relaxed);
+    const bool can_skip_vbuf = cb.vertex_set.on && cb.vertex_set.vbuf_gen == vbuf_gen_now &&
+                               cb.vertex_set.stamp == fast_stamp;
+    if (draw_dyn_lean::tl_mode != 1 || !can_skip_vbuf) {
+        uint64_t vaddr[16]{};
+        uint64_t vsize[16]{};
+        uint32_t vstride_key[16]{};
+        for (int i = 0; i < 16; i++) {
+            if (i == 15 || !s.vbuf[i].address) continue;
+            vaddr[i] = s.vbuf[i].address, vsize[i] = s.vbuf[i].size, vstride_key[i] = s.vstream[i].stride;
         }
-        // (only the bindings that changed: vertex_bind_range)
-        uint32_t vb_first = 0, vb_count = 0;
-        vertex_bind_range(vbufs, voffs, vsizes, vstrides, cb.vb.b, cb.vb.o, cb.vb.z, cb.vb.s, cb.vb_valid, &vb_first, &vb_count);
-        if (vb_count) {
-            FINE_N(FC_VBIND, 1);
-            vkCmdBindVertexBuffers2(cmd, vb_first, vb_count, vbufs + vb_first, voffs + vb_first, vsizes + vb_first, vstrides + vb_first);
-            if (cmd_fast_on()) {
-                std::memcpy(cb.vb.b + vb_first, vbufs + vb_first, vb_count * sizeof vbufs[0]);
-                std::memcpy(cb.vb.o + vb_first, voffs + vb_first, vb_count * sizeof voffs[0]);
-                std::memcpy(cb.vb.z + vb_first, vsizes + vb_first, vb_count * sizeof vsizes[0]);
-                std::memcpy(cb.vb.s + vb_first, vstrides + vb_first, vb_count * sizeof vstrides[0]);
+        const uint64_t vstamp = lean_bind_stamp();
+        const bool vset_same = vertex_set_same(vstamp, vaddr, vsize, vstride_key, cb.vertex_set.stamp, cb.vertex_set.addr,
+                                               cb.vertex_set.size, cb.vertex_set.stride, cb.vertex_set.on);
+        if (draw_dyn_lean::tl_mode == 2) {
+            draw_dyn_lean_vbuf_check(can_skip_vbuf, vset_same, fast_stamp, vstamp, vbuf_gen_now,
+                                     cb.vertex_set.vbuf_gen, cb.vertex_set.stamp);
+        }
+        if (!vset_same) {
+            VkBuffer vbufs[16];
+            VkDeviceSize voffs[16], vsizes[16], vstrides[16];
+            bool complete = true;
+            for (uint32_t b = 0; b < 16; b++) {
+                vbufs[b] = zero_buffer, voffs[b] = 0, vsizes[b] = 65536, vstrides[b] = 0;
+                if (b == 15 || !s.vbuf[b].address) continue;
+                const uint64_t vb_addr = s.vbuf[b].address, vb_size = std::max<uint64_t>(s.vbuf[b].size, 1);
+                const uint64_t vb_stamp = lean_bind_stamp();
+                BufferRef r;
+                if (vertex_bind_reuse(vb_addr, vb_size, vb_stamp, kept_vb[b].addr, kept_vb[b].size, kept_vb[b].stamp, kept_vb[b].ok))
+                    r = kept_vb[b].ref;
+                else {
+                    r = gpu_buffer_bind(vb_addr, vb_size, false);
+                    kept_vb[b] = {vb_addr, vb_size, lean_bind_stamp(), r, r ? 1 : 0};
+                }
+                if (!r) {
+                    complete = false;
+                    continue;
+                }
+                vbufs[b] = r.buffer, voffs[b] = r.offset, vsizes[b] = s.vbuf[b].size ? s.vbuf[b].size : VK_WHOLE_SIZE;
+                vstrides[b] = s.vstream[b].stride;
+            }
+            // (only the bindings that changed: vertex_bind_range)
+            uint32_t vb_first = 0, vb_count = 0;
+            vertex_bind_range(vbufs, voffs, vsizes, vstrides, cb.vb.b, cb.vb.o, cb.vb.z, cb.vb.s, cb.vb_valid, &vb_first, &vb_count);
+            if (vb_count) {
+                FINE_N(FC_VBIND, 1);
+                vkCmdBindVertexBuffers2(cmd, vb_first, vb_count, vbufs + vb_first, voffs + vb_first, vsizes + vb_first, vstrides + vb_first);
+                if (cmd_fast_on()) {
+                    std::memcpy(cb.vb.b + vb_first, vbufs + vb_first, vb_count * sizeof vbufs[0]);
+                    std::memcpy(cb.vb.o + vb_first, voffs + vb_first, vb_count * sizeof voffs[0]);
+                    std::memcpy(cb.vb.z + vb_first, vsizes + vb_first, vb_count * sizeof vsizes[0]);
+                    std::memcpy(cb.vb.s + vb_first, vstrides + vb_first, vb_count * sizeof vstrides[0]);
+                } else {
+                    std::memcpy(cb.vb.b, vbufs, sizeof vbufs), std::memcpy(cb.vb.o, voffs, sizeof voffs);
+                    std::memcpy(cb.vb.z, vsizes, sizeof vsizes), std::memcpy(cb.vb.s, vstrides, sizeof vstrides);
+                }
+                cb.vb_valid = true;
+            }
+            vertex_complete = complete;
+            if (complete && lean_bind_stamp() == vstamp) {
+                cb.vertex_set.stamp = vstamp;
+                cb.vertex_set.vbuf_gen = vbuf_gen_now;
+                for (int i = 0; i < 16; i++) {
+                    const bool used = i != 15 && vaddr[i];
+                    cb.vertex_set.addr[i] = used ? vaddr[i] : 0;
+                    cb.vertex_set.size[i] = used ? (vsize[i] ? vsize[i] : 1) : 0;
+                    cb.vertex_set.stride[i] = used ? vstride_key[i] : 0;
+                }
+                cb.vertex_set.on = true;
             } else {
-                std::memcpy(cb.vb.b, vbufs, sizeof vbufs), std::memcpy(cb.vb.o, voffs, sizeof voffs);
-                std::memcpy(cb.vb.z, vsizes, sizeof vsizes), std::memcpy(cb.vb.s, vstrides, sizeof vstrides);
+                cb.vertex_set.on = false;
+                cb.vertex_set.vbuf_gen = 0;
             }
-            cb.vb_valid = true;
+        } else {
+            cb.vertex_set.vbuf_gen = vbuf_gen_now;
         }
-        vertex_complete = complete;
-        if (complete && lean_bind_stamp() == vstamp) {
-            cb.vertex_set.stamp = vstamp;
-            for (int i = 0; i < 16; i++) {
-                const bool used = i != 15 && vaddr[i];
-                cb.vertex_set.addr[i] = used ? vaddr[i] : 0;
-                cb.vertex_set.size[i] = used ? (vsize[i] ? vsize[i] : 1) : 0;
-                cb.vertex_set.stride[i] = used ? vstride_key[i] : 0;
-            }
-            cb.vertex_set.on = true;
-        } else
-            cb.vertex_set.on = false;
     }
     if (g_fine) fine_ns[FT_VERTEX] += prof_now() - fine_vertex_t0;
     if (!vertex_complete) occ.drop(kOccVertexInput);

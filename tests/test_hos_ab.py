@@ -367,6 +367,10 @@ WIRED = {
     # one way whole: templates, push-constant dedup, pass target serials, and vertex state slice only skip redundant driver
     # work or redundant checks within a single recording and keep identical GPU state across recordings)
     "RX_VK_CMD_FAST": "gpu/vk/vk_draw.cpp",
+    # (read at each recording's start: when off, dynamic_state and vertex-stream binding run legacy dyn_pack/dyn_same and
+    # vertex_set_same; when on, per-thread generation counters + compact keys skip redundant packing/checks in O(1);
+    # flipping between recordings is safe because draw_begin_recording resets CmdBound and bumps both generations)
+    "RX_VK_DRAW_DYN_LEAN": "gpu/vk/vk_draw.cpp",
     # (read at each recording's start: 0 runs legacy draw/bind_descriptors/begin_pass; 1 runs lean inline guards and
     # O(1) descriptor/pass fast paths; 2 (=check) validates parity against legacy results)
     "RX_VK_DRAW_OVERHEAD_LEAN": "gpu/vk/vk_draw.cpp",

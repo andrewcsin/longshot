@@ -67,6 +67,7 @@
 
 #include "vk_internal.h"
 #include "ubo_ssbo_fast.h"
+#include "draw_dyn_lean.h"
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
 #endif
@@ -1443,6 +1444,7 @@ void use_queue_state(uint64_t queue) {
     }
     if (s == cur_state) return;
     cur_state = s;
+    draw_dyn_lean::bump_all();
     uint64_t* ug = (s == &state) ? state_ubo_gen_arr.data() : q_ubo_gens[s].data();
     cur_ubo_gen = ug;
     static uint64_t gen_base = 0;
@@ -2245,16 +2247,19 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         case NOP_VIEWPORTS: {
             const auto v = payload<nvn_p_viewports>(a, avail);
             for (int i = 0; i < v.n && v.first + i < 16; i++) std::memcpy(s.viewport[v.first + i], v.v[i], 16);
+            draw_dyn_lean::bump_dyn();
             break;
         }
         case NOP_SCISSOR: {
             const auto c = payload<nvn_p_scissor>(a, avail);
             s.scissor[0] = c.x, s.scissor[1] = c.y, s.scissor[2] = c.w, s.scissor[3] = c.h;
+            draw_dyn_lean::bump_dyn();
             break;
         }
         case NOP_DEPTH_RANGE: {
             const auto d = payload<nvn_p_depth_range>(a, avail);
             s.depth_near = d.n, s.depth_far = d.f;
+            draw_dyn_lean::bump_dyn();
             break;
         }
         case NOP_BIND_PROGRAM: {
@@ -2282,6 +2287,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             case 5: std::memcpy(&s.ds, b.bytes, sizeof s.ds); break;
             default: break;
             }
+            if (b.kind <= 5) draw_dyn_lean::bump_dyn();
             break;
         }
         case NOP_BIND_VATTR: {
@@ -2294,11 +2300,13 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         case NOP_BIND_VSTREAM: {
             const auto v = payload<nvn_p_bind_vstream>(a, avail);
             for (int i = 0; i < v.n && i < 16; i++) s.vstream[i] = v.st[i];
+            draw_dyn_lean::bump_vbuf();
             break;
         }
         case NOP_BIND_VBUF: {
             const auto v = payload<nvn_p_bind_vbuf>(a, avail);
             for (int i = 0; i < v.n && v.first + i < 16; i++) s.vbuf[v.first + i] = v.r[i];
+            draw_dyn_lean::bump_vbuf();
             break;
         }
         case NOP_BIND_BUFS: {
@@ -2388,21 +2396,24 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
                 else if (st.which == 1) s.stencil_mask[f] = (uint32_t)st.mask;
                 else s.stencil_ref[f] = (uint32_t)st.ref;
             }
+            draw_dyn_lean::bump_dyn();
             break;
         }
         case NOP_POLY_OFFSET: {
             const auto o = payload<nvn_p_poly_offset>(a, avail);
             s.poly_offset[0] = o.factor, s.poly_offset[1] = o.units, s.poly_offset[2] = o.clamp;
+            draw_dyn_lean::bump_dyn();
             break;
         }
-        case NOP_BLEND_COLOR: std::memcpy(s.blend_color, payload<nvn_p_blend_color>(a, avail).rgba, 16); break;
+        case NOP_BLEND_COLOR: std::memcpy(s.blend_color, payload<nvn_p_blend_color>(a, avail).rgba, 16); draw_dyn_lean::bump_dyn(); break;
         case NOP_PRIMITIVE_RESTART: {
             const auto r = payload<nvn_p_restart>(a, avail);
             s.restart = r.enable != 0, s.restart_index = (uint32_t)r.index;
+            draw_dyn_lean::bump_dyn();
             break;
         }
-        case NOP_DEPTH_CLAMP: s.depth_clamp = payload<nvn_p_flag>(a, avail).value != 0; break;
-        case NOP_RASTER_DISCARD: s.raster_discard = payload<nvn_p_flag>(a, avail).value != 0; break;
+        case NOP_DEPTH_CLAMP: s.depth_clamp = payload<nvn_p_flag>(a, avail).value != 0; draw_dyn_lean::bump_dyn(); break;
+        case NOP_RASTER_DISCARD: s.raster_discard = payload<nvn_p_flag>(a, avail).value != 0; draw_dyn_lean::bump_dyn(); break;
         case NOP_RENDER_ENABLE:
             s.render_enabled = payload<nvn_p_flag>(a, avail).value != 0;
             if (dump_on()) logf("vk: dump-op %03d RENDER_ENABLE %d", dump_seq(), (int)s.render_enabled);

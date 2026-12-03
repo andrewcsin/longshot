@@ -1,21 +1,23 @@
-"""RX_VK_DRAW_DYN_LEAN (gpu/vk/draw_dyn_lean.h): O(1) generation-guarded dynamic state and vertex-stream bind skips.
+"""RX_VK_DRAW_DYN_LEAN (gpu/vk/draw_dyn_lean.h): the O(1) dynamic-state and vertex-stream skips, run as production has them.
 
-Verifies:
-- gpu/vk/draw_dyn_lean.h + gpu/vk/draw_key.h + real dyn_pack/dynamic_state/vertex-bind cut logic compiled with both
-  clang++ and g++ against stub Vulkan/NVN types;
-- dyn_gen match/invalidation across every dyn_pack NvnState field, Targets (width, height, n, depth, depth_format,
-  color_format[0..7]), topo_key, mesh_key, wm_key (full 48-bit MRT 0..7 + sw_sig), dump_on() bypass & non-caching,
-  draw_begin_recording(), and queue state switches;
-- vbuf_gen match/invalidation across vbuf[0..14], vstream[0..14], g_bind_stamp_fast / gpu_bind_stamp(), fallback
-  pipeline invalidation, redundant bind refresh, draw_begin_recording(), and queue state switches;
-- 5,000-draw randomized trace verifying 100% parity across modes 0, 1, 2 (=check), and HOS_AB flips;
-- source wiring checks across gpu/vk/draw_dyn_lean.h, vk_draw.cpp, vk_replay.cpp, switches.def, test_hos_ab.py, and
-  untouched stamp headers/sources;
-- 14 MUST_FAIL mutants caught.
+Compiled from the production text, not a model of it: vk_draw.cpp's dynamic_state(), dyn_pack(), the switch's mode and check
+functions, CmdBound, draw()'s pipeline bind and vertex-stream block; vk_replay.cpp's replay() cases that set the state those
+read, payload() and use_queue_state(); gpu/vk/draw_dyn_lean.h whole and vk_state.h's NvnState. Only the Vulkan commands, the
+buffer lookup, the bind stamp and the host are stood in: each Vulkan command is logged with its arguments.
 
-python -I -X utf8 tests/test_vk_draw_dyn_lean.py [--cxx clang++] [--headers <Vulkan headers>]
+- Directed: an identical draw packs nothing and reads no bind stamp (the fast path is taken); every replayed state op, a
+  queue switch, a recording start, a masked clear, each Targets field the key holds, topology, mesh, write masks, the
+  debug switches, the mods' pipeline hooks, a dump, a bind-stamp change and a fallback pipeline each make the next draw
+  work its state out again, and the draw after that skip again.
+- Random traces: modes 0 (legacy), 1 (on), 2 (=check) and HOS_AB flips between recordings record the same Vulkan commands
+  draw by draw, and =check reports no mismatch over thousands of hits.
+- Mutants: each edit of the production text in MUTANTS (undoing a fast path, dropping a key field, a missing generation
+  bump) is compiled and must fail. The runs have no RX_ variable from the caller's environment.
+
+python -I -B tests/test_vk_draw_dyn_lean.py [--cxx clang++] [--headers <Vulkan include>]
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import glob
 import os
 from pathlib import Path
@@ -25,27 +27,66 @@ import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from srccut import block  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
+from srccut import between, block  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 ROOT = Path(__file__).resolve().parents[1]
+SOURCES = {
+    "draw": "gpu/vk/vk_draw.cpp",
+    "replay": "gpu/vk/vk_replay.cpp",
+    "lean": "gpu/vk/draw_dyn_lean.h",
+    "state": "gpu/vk/vk_state.h",
+}
+# The replay() cases that write what dyn_pack() and the vertex-stream block read (no other case may write it)
+REPLAY_CASES = ("NOP_VIEWPORTS", "NOP_SCISSOR", "NOP_DEPTH_RANGE", "NOP_BIND_STATE", "NOP_BIND_VSTREAM", "NOP_BIND_VBUF",
+                "NOP_STENCIL", "NOP_POLY_OFFSET", "NOP_BLEND_COLOR", "NOP_PRIMITIVE_RESTART", "NOP_DEPTH_CLAMP",
+                "NOP_RASTER_DISCARD")
+KEYED_FIELDS = ("viewport", "scissor", "depth_near", "depth_far", "blend", "blend_color", "color", "chmask", "ms", "poly",
+                "ds", "stencil_ref", "stencil_mask", "stencil_value_mask", "poly_offset", "restart", "depth_clamp",
+                "raster_discard", "vbuf", "vstream")
 
-MUST_FAIL = (
-    "skip_targets_color_format_upper",
-    "skip_targets_depth_bool",
-    "skip_targets_depth_format",
-    "skip_targets_width_height",
-    "truncate_wm_key_32",
-    "ignore_mesh_key",
-    "ignore_topo_key",
-    "ignore_sw_sig",
-    "ignore_dump_on_guard",
-    "ignore_vbuf_gen",
-    "ignore_vbuf_stamp",
-    "no_bump_on_viewport",
-    "no_bump_on_vstream",
-    "no_bump_on_queue_switch",
+# (name, source, production text, what it is changed to): each must make the check fail
+MUTANTS = (
+    ("undo_dyn_fast_path", "draw", "if (draw_dyn_lean::tl_mode == 1 && can_skip_dyn) {", "if (false && can_skip_dyn) {"),
+    ("undo_vbuf_fast_path", "draw", "if (draw_dyn_lean::tl_mode != 1 || !can_skip_vbuf) {", "if (true || !can_skip_vbuf) {"),
+    ("dyn_key_ignores_generation", "draw", "cb.dyn_fast.dyn_gen == gen_now && ", ""),
+    ("dyn_key_ignores_targets", "draw", "cb.dyn_fast.at_sig == at_sig &&", ""),
+    ("dyn_key_ignores_topology", "draw", "cb.dyn_fast.topo_key == topo_key_now &&", ""),
+    ("dyn_key_ignores_write_masks", "draw", "cb.dyn_fast.wm_key == wm_key_now &&", ""),
+    ("dyn_key_ignores_mesh", "draw", "cb.dyn_fast.mesh_key == mesh_key_now;", "true;"),
+    ("dyn_key_ignores_switches", "draw", "program_wm_sig(p) | (sw_sig << 48)", "program_wm_sig(p) | (sw_sig & 0)"),
+    ("dyn_key_truncates_write_masks", "draw", "program_wm_sig(p) | (sw_sig << 48)", "(uint32_t)program_wm_sig(p) | (sw_sig << 48)"),
+    ("targets_sig_drops_upper_colors", "lean", "for (int i = 0; i < 8; i += 2)", "for (int i = 0; i < 4; i += 2)"),
+    ("targets_sig_drops_depth", "lean", "((depth ? 1ull : 0ull) << 32)", "((depth ? 0ull : 0ull) << 32)"),
+    ("targets_sig_drops_depth_format", "lean", "| (uint64_t)depth_format);", "| ((uint64_t)depth_format & 0));"),
+    ("targets_sig_drops_height", "lean", "| (uint64_t)height;", "| (uint64_t)(height & 0);"),
+    ("vbuf_key_ignores_generation", "draw", "cb.vertex_set.vbuf_gen == vbuf_gen_now &&", ""),
+    ("vbuf_key_ignores_stamp", "draw", "cb.vertex_set.stamp == fast_stamp;", "true;"),
+    ("bump_dyn_does_nothing", "lean", "inline void bump_dyn() noexcept { tl_dyn_state_gen++; }",
+     "inline void bump_dyn() noexcept {}"),
+    ("bump_vbuf_does_nothing", "lean", "inline void bump_vbuf() noexcept { tl_vbuf_state_gen++; }",
+     "inline void bump_vbuf() noexcept {}"),
+    ("no_bump_viewports", "replay", "std::memcpy(s.viewport[v.first + i], v.v[i], 16);\n            draw_dyn_lean::bump_dyn();",
+     "std::memcpy(s.viewport[v.first + i], v.v[i], 16);"),
+    ("no_bump_scissor", "replay", "s.scissor[3] = c.h;\n            draw_dyn_lean::bump_dyn();", "s.scissor[3] = c.h;"),
+    ("no_bump_depth_range", "replay", "s.depth_far = d.f;\n            draw_dyn_lean::bump_dyn();", "s.depth_far = d.f;"),
+    ("no_bump_bind_state", "replay", "if (b.kind <= 5) draw_dyn_lean::bump_dyn();", ""),
+    ("no_bump_stencil", "replay", "(uint32_t)st.ref;\n            }\n            draw_dyn_lean::bump_dyn();",
+     "(uint32_t)st.ref;\n            }"),
+    ("no_bump_poly_offset", "replay", "s.poly_offset[2] = o.clamp;\n            draw_dyn_lean::bump_dyn();",
+     "s.poly_offset[2] = o.clamp;"),
+    ("no_bump_blend_color", "replay", ".rgba, 16); draw_dyn_lean::bump_dyn(); break;", ".rgba, 16); break;"),
+    ("no_bump_primitive_restart", "replay", "(uint32_t)r.index;\n            draw_dyn_lean::bump_dyn();", "(uint32_t)r.index;"),
+    ("no_bump_depth_clamp", "replay", "s.depth_clamp = payload<nvn_p_flag>(a, avail).value != 0; draw_dyn_lean::bump_dyn();",
+     "s.depth_clamp = payload<nvn_p_flag>(a, avail).value != 0;"),
+    ("no_bump_raster_discard", "replay",
+     "s.raster_discard = payload<nvn_p_flag>(a, avail).value != 0; draw_dyn_lean::bump_dyn();",
+     "s.raster_discard = payload<nvn_p_flag>(a, avail).value != 0;"),
+    ("no_bump_vstream", "replay", "s.vstream[i] = v.st[i];\n            draw_dyn_lean::bump_vbuf();", "s.vstream[i] = v.st[i];"),
+    ("no_bump_vbuf", "replay", "s.vbuf[v.first + i] = v.r[i];\n            draw_dyn_lean::bump_vbuf();",
+     "s.vbuf[v.first + i] = v.r[i];"),
+    ("no_bump_queue_switch", "replay", "    cur_state = s;\n    draw_dyn_lean::bump_all();", "    cur_state = s;"),
 )
 
 
@@ -71,71 +112,137 @@ def find_vulkan_headers(explicit):
     return None
 
 
-def nvn_types_from_header(src):
-    nvn = (src / "gpu" / "render" / "rx_nvn.h").read_text(encoding="utf-8")
-    nvn_api = (src / "gpu" / "render" / "nvn_api.h").read_text(encoding="utf-8")
-    names = ("nvn_color_st", "nvn_chmask_st", "nvn_blend_st", "nvn_ms_st", "nvn_poly_st", "nvn_ds_st", "nvn_vs_st")
-    out = []
-    for name in names:
-        m = re.search(r"(?s)typedef struct \{[^}]*\} %s;" % name, nvn)
-        if not m:
-            fail("missing %s in gpu/render/rx_nvn.h" % name)
-        out.append(m.group(0))
-    # Also pull NVNbufferRange and NVNbufferAddress
-    m_addr = re.search(r"(?m)^typedef [^;{}]* NVNbufferAddress;", nvn_api)
-    m_rng = re.search(r"(?s)typedef struct \{[^}]*\} NVNbufferRange;", nvn_api)
-    if not m_addr or not m_rng:
-        fail("missing NVNbufferAddress/NVNbufferRange in gpu/render/nvn_api.h")
-    out.insert(0, m_addr.group(0))
-    out.append(m_rng.group(0))
-    return "\n".join(out)
-
-
-HARNESS = r"""
+HEAD = r"""
+#define _CRT_SECURE_NO_WARNINGS
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <unordered_map>
 #include <vector>
-
+#include <vulkan/vulkan.h>
+#include "compat/longshot_env.h"
+#include "../render/rx_nvn.h"
 #include "draw_key.h"
-#include "draw_dyn_lean.h"
+#include "vk_program_hooks.h"
+#define FINE_N(...) ((void)0)
+#define FINE_X(...) ((void)0)
+#define FINE_SCOPE(...)
+
+// gpu/vk/draw_dyn_lean.h
+/* DRAW_DYN_LEAN_H */
+
+// ---- The Vulkan commands: each call is a line of the command log, with its arguments, so that two runs of one trace
+// can be compared call by call
+std::string g_cmd_log;
+void note(const char* name, const void* p, size_t n) {
+    static const char hex[] = "0123456789abcdef";
+    g_cmd_log += name;
+    g_cmd_log += ' ';
+    for (size_t i = 0; i < n; i++) {
+        const unsigned b = static_cast<const unsigned char*>(p)[i];
+        g_cmd_log += hex[b >> 4], g_cmd_log += hex[b & 15];
+    }
+    g_cmd_log += '\n';
+}
+template <class T>
+void note_v(const char* name, const T& v) { note(name, &v, sizeof v); }
+VKAPI_ATTR void VKAPI_CALL vkCmdSetViewportWithCount(VkCommandBuffer, uint32_t n, const VkViewport* v) { note("viewport", v, n * sizeof *v); }
+VKAPI_ATTR void VKAPI_CALL vkCmdSetScissorWithCount(VkCommandBuffer, uint32_t n, const VkRect2D* r) { note("scissor", r, n * sizeof *r); }
+VKAPI_ATTR void VKAPI_CALL vkCmdSetBlendConstants(VkCommandBuffer, const float c[4]) { note("blend_constants", c, 16); }
+VKAPI_ATTR void VKAPI_CALL vkCmdSetStencilReference(VkCommandBuffer, VkStencilFaceFlags f, uint32_t v) {
+    const uint32_t a[2] = {f, v};
+    note_v("stencil_reference", a);
+}
+VKAPI_ATTR void VKAPI_CALL vkCmdSetStencilCompareMask(VkCommandBuffer, VkStencilFaceFlags f, uint32_t v) {
+    const uint32_t a[2] = {f, v};
+    note_v("stencil_compare_mask", a);
+}
+VKAPI_ATTR void VKAPI_CALL vkCmdSetStencilWriteMask(VkCommandBuffer, VkStencilFaceFlags f, uint32_t v) {
+    const uint32_t a[2] = {f, v};
+    note_v("stencil_write_mask", a);
+}
+VKAPI_ATTR void VKAPI_CALL vkCmdSetDepthBias(VkCommandBuffer, float c, float clamp, float slope) {
+    const float a[3] = {c, clamp, slope};
+    note_v("depth_bias", a);
+}
+VKAPI_ATTR void VKAPI_CALL vkCmdSetDepthBiasEnable(VkCommandBuffer, VkBool32 v) { note_v("depth_bias_enable", v); }
+VKAPI_ATTR void VKAPI_CALL vkCmdSetLineWidth(VkCommandBuffer, float v) { note_v("line_width", v); }
+VKAPI_ATTR void VKAPI_CALL vkCmdSetDepthBoundsTestEnable(VkCommandBuffer, VkBool32 v) { note_v("depth_bounds", v); }
+VKAPI_ATTR void VKAPI_CALL vkCmdSetCullMode(VkCommandBuffer, VkCullModeFlags v) { note_v("cull", v); }
+VKAPI_ATTR void VKAPI_CALL vkCmdSetFrontFace(VkCommandBuffer, VkFrontFace v) { note_v("front", v); }
+VKAPI_ATTR void VKAPI_CALL vkCmdSetPrimitiveTopology(VkCommandBuffer, VkPrimitiveTopology v) { note_v("topology", v); }
+VKAPI_ATTR void VKAPI_CALL vkCmdSetPrimitiveRestartEnable(VkCommandBuffer, VkBool32 v) { note_v("restart", v); }
+VKAPI_ATTR void VKAPI_CALL vkCmdSetDepthTestEnable(VkCommandBuffer, VkBool32 v) { note_v("depth_test", v); }
+VKAPI_ATTR void VKAPI_CALL vkCmdSetDepthWriteEnable(VkCommandBuffer, VkBool32 v) { note_v("depth_write", v); }
+VKAPI_ATTR void VKAPI_CALL vkCmdSetDepthCompareOp(VkCommandBuffer, VkCompareOp v) { note_v("depth_op", v); }
+VKAPI_ATTR void VKAPI_CALL vkCmdSetStencilTestEnable(VkCommandBuffer, VkBool32 v) { note_v("stencil_test", v); }
+VKAPI_ATTR void VKAPI_CALL vkCmdSetStencilOp(VkCommandBuffer, VkStencilFaceFlags f, VkStencilOp fail, VkStencilOp pass,
+                                             VkStencilOp depth_fail, VkCompareOp op) {
+    const uint32_t a[5] = {f, (uint32_t)fail, (uint32_t)pass, (uint32_t)depth_fail, (uint32_t)op};
+    note_v("stencil_op", a);
+}
+VKAPI_ATTR void VKAPI_CALL vkCmdSetRasterizerDiscardEnable(VkCommandBuffer, VkBool32 v) { note_v("discard", v); }
+VKAPI_ATTR void VKAPI_CALL vkCmdSetPolygonModeEXT(VkCommandBuffer, VkPolygonMode v) { note_v("polygon", v); }
+VKAPI_ATTR void VKAPI_CALL vkCmdSetDepthClampEnableEXT(VkCommandBuffer, VkBool32 v) { note_v("clamp", v); }
+VKAPI_ATTR void VKAPI_CALL vkCmdSetAlphaToCoverageEnableEXT(VkCommandBuffer, VkBool32 v) { note_v("a2c", v); }
+VKAPI_ATTR void VKAPI_CALL vkCmdSetColorBlendEnableEXT(VkCommandBuffer, uint32_t first, uint32_t n, const VkBool32* v) {
+    note_v("blend_enable_first", first);
+    note("blend_enable", v, n * sizeof *v);
+}
+VKAPI_ATTR void VKAPI_CALL vkCmdSetColorBlendEquationEXT(VkCommandBuffer, uint32_t first, uint32_t n,
+                                                         const VkColorBlendEquationEXT* v) {
+    note_v("blend_equation_first", first);
+    note("blend_equation", v, n * sizeof *v);
+}
+VKAPI_ATTR void VKAPI_CALL vkCmdSetColorWriteMaskEXT(VkCommandBuffer, uint32_t first, uint32_t n, const VkColorComponentFlags* v) {
+    note_v("write_mask_first", first);
+    note("write_mask", v, n * sizeof *v);
+}
+VKAPI_ATTR void VKAPI_CALL vkCmdBindVertexBuffers2(VkCommandBuffer, uint32_t first, uint32_t n, const VkBuffer* b,
+                                                   const VkDeviceSize* o, const VkDeviceSize* z, const VkDeviceSize* s) {
+    const uint32_t range[2] = {first, n};
+    note_v("vertex_bind", range);
+    note("vertex_buffers", b + first, n * sizeof *b);
+    note("vertex_offsets", o + first, n * sizeof *o);
+    note("vertex_sizes", z + first, n * sizeof *z);
+    note("vertex_strides", s + first, n * sizeof *s);
+}
+VKAPI_ATTR void VKAPI_CALL vkCmdBindPipeline(VkCommandBuffer, VkPipelineBindPoint point, VkPipeline pl) {
+    const uint64_t a[2] = {(uint64_t)point, (uint64_t)(uintptr_t)pl};
+    note_v("pipeline", a);
+}
 
 namespace mkwvk {
-
-@NVN_TYPES@
-
-struct NvnState {
-    nvn_blend_st blend[8]{};
-    nvn_color_st color{};
-    nvn_chmask_st chmask{0xffffffffu};
-    nvn_ms_st ms{};
-    nvn_poly_st poly{};
-    nvn_ds_st ds{};
-    nvn_vs_st vstream[16]{};
-    NVNbufferRange vbuf[16]{};
-    float viewport[16][4]{};
-    float depth_near = 0.0f, depth_far = 1.0f;
-    int32_t scissor[4]{0, 0, 0, 0};
-    uint32_t stencil_value_mask[2]{0xff, 0xff}, stencil_mask[2]{0xff, 0xff}, stencil_ref[2]{0, 0};
-    float poly_offset[3]{};
-    float blend_color[4]{};
-    bool restart = false;
-    bool depth_clamp = false, raster_discard = false;
+// ---- Stand-ins: the host, the device, the debug switches, the dump and the mods' hooks, each set by the driver below
+void logf(const char*, ...) {}
+bool g_dump = false;
+bool dump_on() { return g_dump; }
+int dump_seq() { return 0; }
+struct Switches {
+    bool no_cull = false, no_depth = false, ignore_discard = false;
+} g_sw;
+const Switches& sw() { return g_sw; }
+struct {
+    bool eds3_blend = true, eds3_polygon = true, eds3_clamp = true, eds3_a2c = true;
+    struct {
+        float equal_depth_bias = 64.0f;
+    } policy;
+} dev;
+bool depth_aspect(VkFormat f) { return f == VK_FORMAT_D32_SFLOAT || f == VK_FORMAT_D24_UNORM_S8_UINT; }
+bool has_stencil(VkFormat f) { return f == VK_FORMAT_D24_UNORM_S8_UINT; }
+int g_ab_mode = 1;   // (what HOS_AB gives the recording that starts next)
+struct Host {
+    int (*ab_value)(const char* name, int normal);
 };
-
-struct Texture {};
-struct Targets {
-    Texture* color[8]{};
-    VkFormat color_format[8]{};
-    Texture* depth = nullptr;
-    VkFormat depth_format = VK_FORMAT_UNDEFINED;
-    int n = 0;
-    uint32_t width = 0, height = 0;
-};
-
+Host g_host{[](const char*, int) { return g_ab_mode; }};
+Host* host = &g_host;
+const program_hooks::Table* g_hooks = nullptr;
+const program_hooks::Table* program_hooks_now() { return g_hooks; }
 struct StageInfo {
     bool stores_frag_color[8]{};
     uint8_t frag_color_components[8]{};
@@ -146,846 +253,568 @@ struct Stage {
 };
 struct Program {
     uint64_t key = 1;
-    std::vector<Stage> stages{};
+    bool fallback = false;
+    VkShaderStageFlags push_stages = 0;
+    std::vector<Stage> stages;
     mutable std::atomic<int64_t> wm_sig{-1};
-    Program() = default;
-    Program(const Program& o) : key(o.key), stages(o.stages), wm_sig(o.wm_sig.load(std::memory_order_relaxed)) {}
-    Program& operator=(const Program& o) {
-        key = o.key; stages = o.stages; wm_sig.store(o.wm_sig.load(std::memory_order_relaxed), std::memory_order_relaxed);
-        return *this;
-    }
 };
+struct Texture {};
+struct Pass {
+    uint32_t wm_or = 0, wm_n = 0;
+} g_pass;
+Pass& pass() { return g_pass; }
+constexpr uint32_t kPushSize = 128;
 
-struct Switches {
-    bool no_depth = false;
-    bool no_cull = false;
-    bool ignore_discard = false;
-};
-Switches g_sw{};
-const Switches& sw() { return g_sw; }
+// ---- vk_state.h
+/* NVN_STATE */
 
-struct {
-    bool eds3_blend = true;
-    bool eds3_polygon = true;
-    bool eds3_clamp = true;
-    bool eds3_a2c = true;
-} dev;
-
-bool g_dump_on = false;
-bool dump_on() { return g_dump_on; }
-
-std::atomic<uint64_t> g_bind_stamp_fast{1};
-uint64_t g_gpu_bind_stamp_val = 1;
-uint64_t gpu_bind_stamp() { return g_gpu_bind_stamp_val; }
-
+// ---- vk_draw.cpp
+/* TARGETS */
+/* BOUND_STRUCTS */
+CmdBound g_bound;
+CmdBound& bound() { return g_bound; }
+/* DYN_PACK */
+unsigned g_packs = 0;   // (dyn_pack's calls: the work the O(1) skip saves)
+int dyn_pack(const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool mesh, uint64_t wm_sig, float* fp, uint32_t* up,
+             uint8_t* raw) {
+    ++g_packs;
+    return dyn_pack_production(s, at, topo, mesh, wm_sig, fp, up, raw);
+}
+/* WM */
+/* LEAN_FUNCTIONS */
+/* DYNAMIC_STATE */
 struct BufferRef {
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceSize offset = 0;
     explicit operator bool() const { return buffer != VK_NULL_HANDLE; }
 };
-
-bool g_fail_next_vbuf_bind = false;
-uint64_t g_vbuf_lookup_calls = 0;
-uint64_t g_vbuf_bind_calls = 0;
-uint64_t g_dyn_pack_calls = 0;
-uint64_t g_dyn_full_calls = 0;
-uint64_t g_dyn_fast_skips = 0;
-uint64_t g_vk_dyn_cmd_calls = 0;
-
-BufferRef gpu_buffer_bind(uint64_t addr, uint64_t, bool) {
-    g_vbuf_lookup_calls++;
-    if (g_fail_next_vbuf_bind) return {};
-    return {reinterpret_cast<VkBuffer>(static_cast<uintptr_t>(addr | 1ull)), (addr & 0xFFu)};
-}
-
-struct KeptVertex {
-    uint64_t addr = 0, size = 0, stamp = 0;
-    BufferRef ref;
-    int ok = 0;
-};
+/* KEPT_VERTEX */
 KeptVertex kept_vb[16]{};
-
-struct Pass {
-    uint32_t wm_or = 0, wm_n = 0;
-} g_pass{};
-Pass& pass() { return g_pass; }
-
-@DYN_STRUCTS@
-@TARGET_WRITE_MASK@
-@PROGRAM_WM_SIG@
-
-struct DynState {
-    VkViewport vp;
-    VkRect2D sc;
-    float blend[4];
-    uint32_t sref[2], scmp[2], swm[2];
-    float bias[3];
-    VkBool32 bias_en;
-    VkCullModeFlags cull;
-    VkFrontFace front;
-    VkPrimitiveTopology topo;
-    VkBool32 restart, dt, dw, st, discard, clamp, a2c;
-    VkCompareOp dop;
-    VkStencilOp sops[2][3];
-    VkCompareOp scmpop[2];
-    VkPolygonMode poly;
-    int n;
-    VkBool32 en[8];
-    VkColorBlendEquationEXT eq[8];
-    VkColorComponentFlags wm[8];
-};
-
-struct DescBound {
-    bool valid = false;
-};
-
-constexpr uint32_t kPushSize = 64;
-@CMD_BOUND@
-CmdBound g_bound{};
-CmdBound& bound() { return g_bound; }
-VkBuffer zero_buffer = reinterpret_cast<VkBuffer>(uintptr_t{0xDEAD0001u});
-
-@DYN_PACK@
-
-// ---- Mutant hooks (0 = real behavior) ----
-static int g_mut_ignore_color_upper = 0;
-static int g_mut_ignore_depth_bool = 0;
-static int g_mut_ignore_depth_format = 0;
-static int g_mut_ignore_wh = 0;
-static int g_mut_truncate_wm_key = 0;
-static int g_mut_ignore_mesh_key = 0;
-static int g_mut_ignore_topo_key = 0;
-static int g_mut_ignore_sw_sig = 0;
-static int g_mut_ignore_dump_guard = 0;
-static int g_mut_ignore_vbuf_gen = 0;
-static int g_mut_ignore_vbuf_stamp = 0;
-static int g_mut_no_bump_vp = 0;
-static int g_mut_no_bump_vstream = 0;
-static int g_mut_no_bump_queue = 0;
-
-uint64_t test_targets_sig(const Targets& at) {
-    uint32_t w = g_mut_ignore_wh ? 0u : at.width;
-    uint32_t h = g_mut_ignore_wh ? 0u : at.height;
-    bool hd = g_mut_ignore_depth_bool ? false : (at.depth != nullptr);
-    uint32_t dfmt = g_mut_ignore_depth_format ? 0u : (uint32_t)at.depth_format;
-    VkFormat cf[8]{};
-    for (int i = 0; i < 8; i++) {
-        if (g_mut_ignore_color_upper && i >= 4) cf[i] = VK_FORMAT_UNDEFINED;
-        else cf[i] = at.color_format[i];
-    }
-    return draw_dyn_lean::targets_dyn_sig(w, h, at.n, hd, dfmt, cf);
+std::atomic<uint64_t> g_bind_stamp_fast{1};
+uint64_t g_stamp = 1;   // (what gpu_bind_stamp() works out: the pools, the mirrors, the submission)
+unsigned g_stamp_reads = 0, g_lookups = 0;
+uint64_t gpu_bind_stamp() { return ++g_stamp_reads, g_stamp; }
+uint64_t lean_bind_stamp() { return gpu_bind_stamp(); }   // (RX_VK_DRAW_OVERHEAD_LEAN: =0's, the stamp itself)
+constexpr uint64_t kUnmapped = 0xBAD000;   // (a buffer address no pool holds)
+BufferRef gpu_buffer_bind(uint64_t addr, uint64_t, bool) {
+    ++g_lookups;
+    if (addr == kUnmapped) return {};
+    return {reinterpret_cast<VkBuffer>(static_cast<uintptr_t>(addr | 1)), addr & 0xF0};
 }
-
-// Model dynamic_state using exact dyn_pack + dyn_same + draw_dyn_lean key logic
-void model_dynamic_state(const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool mesh, const Program& p) {
-    Pass& ps = pass();
+VkBuffer zero_buffer = reinterpret_cast<VkBuffer>(uintptr_t{0xDEAD0});
+bool cmd_fast_on() { return true; }
+/// draw()'s pipeline bind and vertex streams, as there (a fallback or mesh draw binds no stream)
+bool bind_vertices(VkCommandBuffer cmd, const NvnState& s, const Program& p, VkPipeline pl, bool streams) {
     CmdBound& cb = bound();
-    const bool dump = dump_on();
-    const uint64_t gen_now = draw_dyn_lean::tl_dyn_state_gen;
-    const uint64_t at_sig = test_targets_sig(at);
-    const uint32_t topo_key_now = g_mut_ignore_topo_key ? 0u : (uint32_t)topo;
-    const uint8_t mesh_key_now = g_mut_ignore_mesh_key ? 0u : (mesh ? 1u : 0u);
-    const uint64_t sw_sig = g_mut_ignore_sw_sig ? 0ull
-                          : ((sw().no_cull ? 1ull : 0ull) | (sw().no_depth ? 2ull : 0ull) |
-                             (sw().ignore_discard ? 4ull : 0ull));
-    uint64_t wm_key_now = program_wm_sig(p) | (sw_sig << 48);
-    if (g_mut_truncate_wm_key) wm_key_now = (uint32_t)wm_key_now;
-
-    const bool dump_ok = g_mut_ignore_dump_guard ? true : !dump;
-    const bool can_skip_dyn = dump_ok && cb.dyn_valid && cb.dyn_fast.on && cb.dyn_fast.dyn_gen == gen_now &&
-                              cb.dyn_fast.at_sig == at_sig && cb.dyn_fast.topo_key == topo_key_now &&
-                              cb.dyn_fast.wm_key == wm_key_now && cb.dyn_fast.mesh_key == mesh_key_now;
-    if (draw_dyn_lean::tl_mode == 1 && can_skip_dyn) {
-        g_dyn_fast_skips++;
-        ps.wm_or |= cb.dyn_fast.wm0;
-        ps.wm_n = cb.dyn_fast.wm_n;
-        return;
-    }
-
-    float df[kDynF];
-    uint32_t du[kDynU];
-    uint8_t db[160];
-    g_dyn_pack_calls++;
-    const int nb = dyn_pack(s, at, topo, mesh, program_wm_sig(p), df, du, db);
-    const bool same_packed = !dump && cb.dyn_valid && cb.dyn_fast.on && cb.dyn_fast.nb == nb &&
-                             dyn_same(df, kDynF, du, kDynU, db, nb, cb.dyn_fast.fp, cb.dyn_fast.up, cb.dyn_fast.raw);
-    if (draw_dyn_lean::tl_mode == 2) {
-        auto& st = draw_dyn_lean::tl_check_stats;
-        st.dyn_checks++;
-        if (can_skip_dyn) {
-            st.dyn_hits++;
-            if (!same_packed) st.dyn_mismatches++;
-        }
-    }
-    if (same_packed) {
-        cb.dyn_fast.dyn_gen = gen_now;
-        cb.dyn_fast.at_sig = at_sig;
-        cb.dyn_fast.topo_key = topo_key_now;
-        cb.dyn_fast.wm_key = wm_key_now;
-        cb.dyn_fast.mesh_key = mesh_key_now;
-        ps.wm_or |= cb.dyn_fast.wm0;
-        ps.wm_n = cb.dyn_fast.wm_n;
-        return;
-    }
-
-    g_dyn_full_calls++;
-    g_vk_dyn_cmd_calls++;
-    uint32_t wm0 = 0;
-    const uint32_t wmn = dev.eds3_blend ? (uint32_t)at.n : 0u;
-    if (wmn) wm0 = target_write_mask(p, s, 0);
-    cb.dyn_valid = true;
-    cb.dyn_fast.on = true;
-    cb.dyn_fast.nb = nb;
-    std::memcpy(cb.dyn_fast.fp, df, sizeof df);
-    std::memcpy(cb.dyn_fast.up, du, sizeof du);
-    std::memcpy(cb.dyn_fast.raw, db, (size_t)nb);
-    cb.dyn_fast.wm0 = wm0;
-    cb.dyn_fast.wm_n = wmn;
-    cb.dyn_fast.dyn_gen = (dump && !g_mut_ignore_dump_guard) ? 0 : gen_now;
-    cb.dyn_fast.at_sig = at_sig;
-    cb.dyn_fast.topo_key = topo_key_now;
-    cb.dyn_fast.wm_key = wm_key_now;
-    cb.dyn_fast.mesh_key = mesh_key_now;
-    ps.wm_or |= wm0;
-    ps.wm_n = wmn;
-}
-
-bool model_bind_vertices(const NvnState& s, bool fallback_pipe = false) {
-    CmdBound& cb = bound();
-    if (fallback_pipe) {
-        cb.vb_valid = false;
-        cb.vertex_set.on = false;
-        cb.vertex_set.vbuf_gen = 0;
-        return true;
-    }
-    bool vertex_complete = true;
-    const uint64_t vbuf_gen_now = draw_dyn_lean::tl_vbuf_state_gen;
-    const uint64_t fast_stamp = g_bind_stamp_fast.load(std::memory_order_relaxed);
-    const bool can_skip_vbuf = cb.vertex_set.on &&
-                               (g_mut_ignore_vbuf_gen || cb.vertex_set.vbuf_gen == vbuf_gen_now) &&
-                               (g_mut_ignore_vbuf_stamp || cb.vertex_set.stamp == fast_stamp);
-    if (draw_dyn_lean::tl_mode != 1 || !can_skip_vbuf) {
-        uint64_t vaddr[16]{};
-        uint64_t vsize[16]{};
-        uint32_t vstride_key[16]{};
-        for (int i = 0; i < 16; i++) {
-            if (i == 15 || !s.vbuf[i].address) continue;
-            vaddr[i] = s.vbuf[i].address, vsize[i] = s.vbuf[i].size, vstride_key[i] = s.vstream[i].stride;
-        }
-        const uint64_t vstamp = gpu_bind_stamp();
-        const bool vset_same = vertex_set_same(vstamp, vaddr, vsize, vstride_key, cb.vertex_set.stamp, cb.vertex_set.addr,
-                                               cb.vertex_set.size, cb.vertex_set.stride, cb.vertex_set.on);
-        if (draw_dyn_lean::tl_mode == 2) {
-            auto& st = draw_dyn_lean::tl_check_stats;
-            st.vbuf_checks++;
-            if (can_skip_vbuf) {
-                st.vbuf_hits++;
-                if (!vset_same || fast_stamp != vstamp) st.vbuf_mismatches++;
-            }
-        }
-        if (!vset_same) {
-            VkBuffer vbufs[16];
-            VkDeviceSize voffs[16], vsizes[16], vstrides[16];
-            bool complete = true;
-            for (uint32_t b = 0; b < 16; b++) {
-                vbufs[b] = zero_buffer, voffs[b] = 0, vsizes[b] = 65536, vstrides[b] = 0;
-                if (b == 15 || !s.vbuf[b].address) continue;
-                const uint64_t vb_addr = s.vbuf[b].address, vb_size = std::max<uint64_t>(s.vbuf[b].size, 1);
-                const uint64_t vb_stamp = gpu_bind_stamp();
-                BufferRef r;
-                if (vertex_bind_reuse(vb_addr, vb_size, vb_stamp, kept_vb[b].addr, kept_vb[b].size, kept_vb[b].stamp,
-                                      kept_vb[b].ok))
-                    r = kept_vb[b].ref;
-                else {
-                    r = gpu_buffer_bind(vb_addr, vb_size, false);
-                    kept_vb[b] = {vb_addr, vb_size, gpu_bind_stamp(), r, r ? 1 : 0};
-                }
-                if (!r) {
-                    complete = false;
-                    continue;
-                }
-                vbufs[b] = r.buffer, voffs[b] = r.offset, vsizes[b] = s.vbuf[b].size ? s.vbuf[b].size : VK_WHOLE_SIZE;
-                vstrides[b] = s.vstream[b].stride;
-            }
-            uint32_t vb_first = 0, vb_count = 0;
-            vertex_bind_range(vbufs, voffs, vsizes, vstrides, cb.vb.b, cb.vb.o, cb.vb.z, cb.vb.s, cb.vb_valid, &vb_first,
-                              &vb_count);
-            if (vb_count) {
-                g_vbuf_bind_calls++;
-                std::memcpy(cb.vb.b, vbufs, sizeof vbufs);
-                std::memcpy(cb.vb.o, voffs, sizeof voffs);
-                std::memcpy(cb.vb.z, vsizes, sizeof vsizes);
-                std::memcpy(cb.vb.s, vstrides, sizeof vstrides);
-                cb.vb_valid = true;
-            }
-            vertex_complete = complete;
-            if (complete && gpu_bind_stamp() == vstamp) {
-                cb.vertex_set.stamp = vstamp;
-                cb.vertex_set.vbuf_gen = vbuf_gen_now;
-                for (int i = 0; i < 16; i++) {
-                    const bool used = i != 15 && vaddr[i];
-                    cb.vertex_set.addr[i] = used ? vaddr[i] : 0;
-                    cb.vertex_set.size[i] = used ? (vsize[i] ? vsize[i] : 1) : 0;
-                    cb.vertex_set.stride[i] = used ? vstride_key[i] : 0;
-                }
-                cb.vertex_set.on = true;
-            } else {
-                cb.vertex_set.on = false;
-                cb.vertex_set.vbuf_gen = 0;
-            }
-        } else {
-            cb.vertex_set.vbuf_gen = vbuf_gen_now;
-        }
-    }
+    /* BIND_PIPELINE */
+    if (p.fallback || !streams) return true;
+    /* BIND_VERTICES */
     return vertex_complete;
 }
 
-void model_begin_recording(int mode) {
-    draw_dyn_lean::tl_mode = mode;
-    draw_dyn_lean::bump_all();
-    bound().reset();
-    g_pass = Pass{};
+// ---- vk_replay.cpp
+/* PAYLOAD */
+void replay_op(NvnState& s, int op, const uint8_t* a, uint32_t avail) {
+    switch (op) {
+/* REPLAY_CASES */
+    default: break;
+    }
 }
-
-// Simulated replay ops matching vk_replay.cpp mutations
-void op_viewport(NvnState& s, float x, float y, float w, float h) {
-    s.viewport[0][0] = x; s.viewport[0][1] = y; s.viewport[0][2] = w; s.viewport[0][3] = h;
-    if (!g_mut_no_bump_vp) draw_dyn_lean::bump_dyn();
-}
-void op_scissor(NvnState& s, int32_t x, int32_t y, int32_t w, int32_t h) {
-    s.scissor[0] = x; s.scissor[1] = y; s.scissor[2] = w; s.scissor[3] = h;
-    draw_dyn_lean::bump_dyn();
-}
-void op_depth_range(NvnState& s, float n, float f) {
-    s.depth_near = n; s.depth_far = f;
-    draw_dyn_lean::bump_dyn();
-}
-void op_blend_color(NvnState& s, float r, float g, float b, float a) {
-    s.blend_color[0] = r; s.blend_color[1] = g; s.blend_color[2] = b; s.blend_color[3] = a;
-    draw_dyn_lean::bump_dyn();
-}
-void op_poly_offset(NvnState& s, float factor, float units, float clamp) {
-    s.poly_offset[0] = factor; s.poly_offset[1] = units; s.poly_offset[2] = clamp;
-    draw_dyn_lean::bump_dyn();
-}
-void op_stencil(NvnState& s, int face, int which, uint32_t val) {
-    if (which == 0) s.stencil_value_mask[face] = val;
-    else if (which == 1) s.stencil_mask[face] = val;
-    else s.stencil_ref[face] = val;
-    draw_dyn_lean::bump_dyn();
-}
-void op_bind_blend(NvnState& s, int idx, uint8_t src_rgb, uint8_t dst_rgb) {
-    s.blend[idx & 7].src_rgb = src_rgb;
-    s.blend[idx & 7].dst_rgb = dst_rgb;
-    draw_dyn_lean::bump_dyn();
-}
-void op_bind_color(NvnState& s, uint8_t en) {
-    s.color.blend_en = en;
-    draw_dyn_lean::bump_dyn();
-}
-void op_bind_chmask(NvnState& s, uint32_t mask) {
-    s.chmask.mask = mask;
-    draw_dyn_lean::bump_dyn();
-}
-void op_bind_ms(NvnState& s, uint8_t a2c) {
-    s.ms.a2c = a2c;
-    draw_dyn_lean::bump_dyn();
-}
-void op_bind_poly(NvnState& s, uint8_t cull, uint8_t front, uint8_t mode, uint8_t offset_en) {
-    s.poly.cull = cull; s.poly.front = front; s.poly.mode = mode; s.poly.offset_en = offset_en;
-    draw_dyn_lean::bump_dyn();
-}
-void op_bind_ds(NvnState& s, uint8_t dt, uint8_t dw, uint8_t df, uint8_t st) {
-    s.ds.dt = dt; s.ds.dw = dw; s.ds.df = df; s.ds.st = st;
-    draw_dyn_lean::bump_dyn();
-}
-void op_restart(NvnState& s, bool en) {
-    s.restart = en;
-    draw_dyn_lean::bump_dyn();
-}
-void op_depth_clamp(NvnState& s, bool en) {
-    s.depth_clamp = en;
-    draw_dyn_lean::bump_dyn();
-}
-void op_raster_discard(NvnState& s, bool en) {
-    s.raster_discard = en;
-    draw_dyn_lean::bump_dyn();
-}
-void op_bind_vbuf(NvnState& s, int idx, uint64_t addr, uint64_t size) {
-    s.vbuf[idx].address = addr; s.vbuf[idx].size = size;
-    draw_dyn_lean::bump_vbuf();
-}
-void op_bind_vstream(NvnState& s, int idx, uint32_t stride) {
-    s.vstream[idx].stride = stride;
-    if (!g_mut_no_bump_vstream) draw_dyn_lean::bump_vbuf();
-}
-void op_switch_queue() {
-    if (!g_mut_no_bump_queue) draw_dyn_lean::bump_all();
-}
-void op_bump_bind_stamp(uint64_t next_stamp) {
-    g_gpu_bind_stamp_val = next_stamp;
-    g_bind_stamp_fast.store(next_stamp, std::memory_order_relaxed);
-}
-
-static uint64_t xorshift64(uint64_t& x) {
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    return x;
-}
-
+void occ_state_copied(NvnState&) {}
+/* QUEUE_STATES */
+/* USE_QUEUE_STATE */
 } // namespace mkwvk
+"""
 
-static int g_fail = 0;
-#define CHECK(cond) do { \
-    if (!(cond)) { \
-        std::fprintf(stderr, "CHECK FAILED at line %d: %s\n", __LINE__, #cond); \
-        g_fail++; \
-    } \
-} while (0)
-
+DRIVER = r"""
 using namespace mkwvk;
 
-static void reset_env() {
-    g_sw = Switches{};
-    g_dump_on = false;
-    g_fail_next_vbuf_bind = false;
-    g_vbuf_lookup_calls = 0;
-    g_vbuf_bind_calls = 0;
-    g_dyn_pack_calls = 0;
-    g_dyn_full_calls = 0;
-    g_dyn_fast_skips = 0;
-    g_vk_dyn_cmd_calls = 0;
-    for (auto& k : kept_vb) k = KeptVertex{};
-    op_bump_bind_stamp(1);
-    draw_dyn_lean::tl_check_stats = {};
-    model_begin_recording(2);
+int failures = 0;
+void check(bool ok, const char* what, const char* detail = "") {
+    if (ok) return;
+    std::printf("FAIL: %s%s%s\n", what, *detail ? ": " : "", detail);
+    ++failures;
 }
 
-static Program make_prog(uint64_t key, uint8_t target_mask_bits, uint8_t comps = 0xF) {
-    Program p;
-    p.key = key;
-    Stage fs{};
-    fs.vk_stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    for (int i = 0; i < 8; i++) {
-        if (target_mask_bits & (1u << i)) {
-            fs.info.stores_frag_color[i] = true;
-            fs.info.frag_color_components[i] = comps;
-        }
+template <class T>
+void put(int code, const T& v) {
+    replay_op(*cur_state, code, reinterpret_cast<const uint8_t*>(&v), (uint32_t)sizeof v);
+}
+template <class T>
+void bind_state(int kind, const T& st) {
+    static_assert(sizeof st <= sizeof(nvn_p_bind_state::bytes));
+    nvn_p_bind_state b{};
+    b.kind = kind;
+    std::memcpy(b.bytes, &st, sizeof st);
+    put(NOP_BIND_STATE, b);
+}
+
+// The replayed state ops, each with a small value v (so that values repeat and binds are often redundant)
+constexpr int kOps = 17, kVbufOps = 15;   // (ops from kVbufOps on bind vertex streams)
+const char* const kOpNames[kOps] = {"NOP_VIEWPORTS", "NOP_SCISSOR", "NOP_DEPTH_RANGE", "NOP_BIND_STATE blend",
+                                    "NOP_BIND_STATE colour", "NOP_BIND_STATE channel mask", "NOP_BIND_STATE multisample",
+                                    "NOP_BIND_STATE polygon", "NOP_BIND_STATE depth-stencil", "NOP_STENCIL",
+                                    "NOP_POLY_OFFSET", "NOP_BLEND_COLOR", "NOP_PRIMITIVE_RESTART", "NOP_DEPTH_CLAMP",
+                                    "NOP_RASTER_DISCARD", "NOP_BIND_VSTREAM", "NOP_BIND_VBUF"};
+void apply_op(int k, uint32_t v) {
+    switch (k) {
+    case 0: {
+        nvn_p_viewports p{};
+        p.n = 1;
+        p.v[0][0] = (float)(v & 1), p.v[0][2] = (v & 2) ? 640.0f : 1280.0f, p.v[0][3] = 720.0f;
+        put(NOP_VIEWPORTS, p);
+        break;
     }
-    p.stages.push_back(fs);
-    return p;
+    case 1: put(NOP_SCISSOR, nvn_p_scissor{(int32_t)(v & 3) * 8, 0, 1280, 720}); break;
+    case 2: put(NOP_DEPTH_RANGE, nvn_p_depth_range{0.25f * (float)(v & 3), 1.0f}); break;
+    case 3: {
+        nvn_blend_st b{};
+        b.target = v & 1, b.src_rgb = 1 + (v % 3), b.dst_rgb = 2, b.src_a = 1, b.dst_a = 1, b.eq_rgb = 1, b.eq_a = 1;
+        bind_state(0, b);
+        break;
+    }
+    case 4: {
+        nvn_color_st c{};
+        c.blend_en = v & 3;
+        bind_state(1, c);
+        break;
+    }
+    case 5: bind_state(2, nvn_chmask_st{0xffffffffu ^ ((v & 3) * 0x11u)}); break;
+    case 6: {
+        nvn_ms_st m{};
+        m.a2c = v & 1;
+        bind_state(3, m);
+        break;
+    }
+    case 7: {
+        nvn_poly_st p{};
+        p.cull = v & 3, p.front = (v >> 2) & 1, p.mode = 2, p.offset_en = v & 1;
+        bind_state(4, p);
+        break;
+    }
+    case 8: {
+        nvn_ds_st d{};
+        d.dt = 1, d.dw = v & 1, d.df = 2 + (v % 3), d.st = (v >> 1) & 1, d.sf_f = 8, d.sf_b = 8;
+        d.fail_f = d.zfail_f = d.zpass_f = d.fail_b = d.zfail_b = d.zpass_b = 1 + (v & 1);
+        bind_state(5, d);
+        break;
+    }
+    case 9: put(NOP_STENCIL, nvn_p_stencil{(int32_t)(1 + v % 3), (int32_t)(v * 0x11), (int32_t)(v * 0x11), (int32_t)v,
+                                           (int32_t)(v % 3)}); break;
+    case 10: put(NOP_POLY_OFFSET, nvn_p_poly_offset{0.0f, 2.0f * (float)(v & 1), 0.0f}); break;
+    case 11: put(NOP_BLEND_COLOR, nvn_p_blend_color{{0.5f * (float)(v & 1), 0.0f, 0.0f, 1.0f}}); break;
+    case 12: put(NOP_PRIMITIVE_RESTART, nvn_p_restart{(int32_t)(v & 1), 0xffff}); break;
+    case 13: put(NOP_DEPTH_CLAMP, nvn_p_flag{(int32_t)(v & 1), 0}); break;
+    case 14: put(NOP_RASTER_DISCARD, nvn_p_flag{(int32_t)(v & 1), 0}); break;
+    case 15: {
+        nvn_p_bind_vstream p{};
+        p.n = 3;
+        for (int i = 0; i < 3; i++) p.st[i].stride = 16 + 16 * ((v >> i) & 1);
+        put(NOP_BIND_VSTREAM, p);
+        break;
+    }
+    default: {
+        nvn_p_bind_vbuf p{};
+        p.first = (int32_t)(v % 3), p.n = 1;
+        p.r[0].address = v == 5 ? kUnmapped : 0x10000 + 0x1000 * (v & 3);
+        p.r[0].size = 256u << (v & 1);
+        put(NOP_BIND_VBUF, p);
+        break;
+    }
+    }
 }
 
-static Targets make_targets(uint32_t w = 1280, uint32_t h = 720, int n = 1, bool depth = true,
-                            VkFormat dfmt = VK_FORMAT_D32_SFLOAT, VkFormat c0 = VK_FORMAT_R8G8B8A8_UNORM) {
+// The draws' inputs
+Targets make_targets(uint32_t w, uint32_t h, int n, VkFormat depth, VkFormat c0 = VK_FORMAT_R8G8B8A8_UNORM) {
+    static Texture colour[8], z;
     Targets at{};
-    static Texture dummy_col[8], dummy_dep;
-    at.width = w; at.height = h; at.n = n;
-    for (int i = 0; i < n; i++) {
-        at.color[i] = &dummy_col[i];
-        at.color_format[i] = c0;
-    }
-    at.depth = depth ? &dummy_dep : nullptr;
-    at.depth_format = dfmt;
+    at.width = w, at.height = h, at.n = n;
+    for (int i = 0; i < n; i++) at.color[i] = &colour[i], at.color_format[i] = c0;
+    at.depth = depth ? &z : nullptr, at.depth_format = depth;
     return at;
 }
-
-void test_dyn_every_field_and_key() {
-    reset_env();
-    // Run in mode=2 (=check) so any stale hit increments dyn_mismatches!
-    NvnState s{};
-    Targets at = make_targets();
-    Program p = make_prog(1, 0x01, 0xF);
-    op_viewport(s, 0, 0, 1280, 720);
-    op_scissor(s, 0, 0, 1280, 720);
-    op_bind_vbuf(s, 0, 0x10000, 1024);
-    op_bind_vstream(s, 0, 16);
-
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    // Immediate repeat -> can_skip_dyn hits in =check mode
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    CHECK(draw_dyn_lean::tl_check_stats.dyn_hits == 1);
-    CHECK(draw_dyn_lean::tl_check_stats.dyn_mismatches == 0);
-
-    // Every NvnState field in dyn_pack:
-    op_viewport(s, 1, 2, 640, 360);
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    op_scissor(s, 10, 20, 300, 200);
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    op_depth_range(s, 0.1f, 0.9f);
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    op_blend_color(s, 0.5f, 0.25f, 0.75f, 1.0f);
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    op_poly_offset(s, 1.0f, 2.0f, 0.5f);
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    op_stencil(s, 0, 0, 0xAA);
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    op_stencil(s, 1, 1, 0x55);
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    op_stencil(s, 1, 2, 0x77);
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    op_bind_blend(s, 0, 2, 3);
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    op_bind_color(s, 1);
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    op_bind_chmask(s, 0x12345678u);
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    op_bind_ms(s, 1);
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    op_bind_poly(s, NVN_FACE_BACK, NVN_FRONT_FACE_CW, 1, 1);
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    op_bind_ds(s, 1, 1, 3, 1);
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    op_restart(s, true);
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    op_depth_clamp(s, true);
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    op_raster_discard(s, true);
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-
-    // Targets invalidation: width, height, n, depth bool, depth_format, color_format[0..7]
-    at.width = 640;
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    at.height = 480;
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    at.depth = nullptr;
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    at.depth = make_targets().depth;
-    at.depth_format = VK_FORMAT_D24_UNORM_S8_UINT;
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    at.n = 7;
-    at.color_format[6] = VK_FORMAT_R16G16B16A16_SFLOAT;
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-    // Even if n stays 7, changing slot 7 color_format changes dyn_pack up[34]:
-    at.color_format[7] = VK_FORMAT_R8_UNORM;
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, p);
-
-    // topo, mesh, wm_sig (including MRT 6 and 7 in upper bits > 32!), sw_sig
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false, p);
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, true, p);
-    Program p_mrt6 = make_prog(2, 0x40, 0x3);
-    Program p_mrt7 = make_prog(3, 0x80, 0x5);
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false, p_mrt6);
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false, p_mrt7);
-    const uint64_t hits_before_sw = draw_dyn_lean::tl_check_stats.dyn_hits;
-    g_sw.no_cull = true;
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false, p_mrt7);
-    CHECK(draw_dyn_lean::tl_check_stats.dyn_hits == hits_before_sw);
-    g_sw.no_depth = true;
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false, p_mrt7);
-    CHECK(draw_dyn_lean::tl_check_stats.dyn_hits == hits_before_sw);
-
-    // Now test mode=1 O(1) skip + redundant bind refresh + dump_on() bypass
-    draw_dyn_lean::tl_mode = 1;
-    const uint64_t pack_before = g_dyn_pack_calls;
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false, p_mrt7);
-    CHECK(g_dyn_pack_calls == pack_before);   // O(1) skipped!
-
-    // Redundant viewport bind bumps gen -> 1 dyn_pack call refreshes gen -> next draw O(1) skips!
-    op_viewport(s, 1, 2, 640, 360);
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false, p_mrt7);
-    CHECK(g_dyn_pack_calls == pack_before + 1);
-    CHECK(g_dyn_full_calls == 28);   // did NOT rebuild Vk state!
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false, p_mrt7);
-    CHECK(g_dyn_pack_calls == pack_before + 1);   // O(1) skipped again!
-
-    // dump_on() bypass: must NOT skip and must NOT set dyn_gen != 0
-    g_dump_on = true;
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false, p_mrt7);
-    CHECK(g_dyn_pack_calls == pack_before + 2);
-    CHECK(bound().dyn_fast.dyn_gen == 0);
-    g_dump_on = false;
-    model_dynamic_state(s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false, p_mrt7);
-    CHECK(g_dyn_pack_calls == pack_before + 3);   // did NOT falsely O(1) skip right after dump_on!
-
-    // Queue switch mid-recording must invalidate O(1) skip
-    NvnState s2{};
-    op_switch_queue();
-    draw_dyn_lean::tl_mode = 2;
-    model_dynamic_state(s2, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false, p_mrt7);
-    CHECK(draw_dyn_lean::tl_check_stats.dyn_mismatches == 0);
-
-    // Check mode=1 skips on real mode=1 after queue switch
-    draw_dyn_lean::tl_mode = 1;
-    const uint64_t pack2 = g_dyn_pack_calls;
-    model_dynamic_state(s2, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false, p_mrt7);
-    CHECK(g_dyn_pack_calls == pack2);
-
-    // Check mode=0 never O(1)-skips
-    draw_dyn_lean::tl_mode = 0;
-    model_dynamic_state(s2, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false, p_mrt7);
-    CHECK(g_dyn_pack_calls == pack2 + 1);
-    CHECK(draw_dyn_lean::tl_check_stats.dyn_mismatches == 0);
+constexpr int kTargets = 13;
+Targets targets[kTargets];
+constexpr int kProgs = 6;
+Program progs[kProgs];
+void program(int i, uint64_t key, uint32_t stored, uint8_t comps, bool fallback = false) {
+    Program& p = progs[i];
+    p.key = key, p.fallback = fallback;
+    p.stages.assign(1, Stage{});
+    for (int t = 0; t < 8; t++)
+        if (stored >> t & 1) p.stages[0].info.stores_frag_color[t] = true, p.stages[0].info.frag_color_components[t] = comps;
+}
+program_hooks::Table hooks_shape, hooks_shape_next, hooks_by_program;
+const program_hooks::Table* const kHooks[4] = {nullptr, &hooks_shape, &hooks_shape_next, &hooks_by_program};
+void setup() {
+    targets[0] = make_targets(1280, 720, 1, VK_FORMAT_D32_SFLOAT);
+    targets[1] = make_targets(640, 720, 1, VK_FORMAT_D32_SFLOAT);
+    targets[2] = make_targets(1280, 360, 1, VK_FORMAT_D32_SFLOAT);
+    targets[3] = make_targets(1280, 720, 1, VK_FORMAT_UNDEFINED);
+    targets[4] = make_targets(1280, 720, 1, VK_FORMAT_D24_UNORM_S8_UINT);
+    targets[5] = make_targets(1280, 720, 2, VK_FORMAT_D32_SFLOAT);
+    targets[6] = make_targets(1280, 720, 7, VK_FORMAT_D32_SFLOAT);
+    targets[6].color_format[6] = VK_FORMAT_R16G16B16A16_SFLOAT;
+    targets[7] = targets[6];
+    targets[7].color_format[7] = VK_FORMAT_R8_UNORM;   // (past n: dyn_pack holds all 8)
+    targets[8] = targets[0];
+    targets[8].color_format[5] = VK_FORMAT_R16_SFLOAT;
+    targets[9] = make_targets(768, 768, 0, VK_FORMAT_D32_SFLOAT);     // (a character's shadow map: the hooks' shape)
+    targets[10] = make_targets(1024, 1024, 0, VK_FORMAT_D32_SFLOAT);  // (a cascade)
+    targets[11] = make_targets(1280, 720, 1, VK_FORMAT_D32_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT);
+    targets[12] = targets[0];
+    targets[12].depth = nullptr;   // (a depth format without its texture: dyn_pack holds both)
+    program(0, 0x10, 1, 0xF);
+    program(1, 0x11, 1, 0xF);    // (program 0's write masks: the key holds those, not the program)
+    program(2, 0x12, 3, 0x7);
+    program(3, 0x13, 0x40, 0x3);
+    program(4, 0x14, 0x40, 0x5);   // (program 3's but for target 6: bits past 32 of the signature)
+    program(5, 0x15, 1, 0xF, true);
+    program_hooks::Pipeline shadow{};
+    shadow.by_shape = true;
+    shadow.shape = GameTargetShape{0, 1, 1, 0, 768};
+    shadow.constant = 250000.0f;
+    hooks_shape.generation = 5;
+    hooks_shape.pipelines = {shadow};
+    hooks_shape_next = hooks_shape;
+    hooks_shape_next.generation = 6;
+    hooks_shape_next.pipelines[0].constant = 125000.0f;
+    program_hooks::Pipeline own{};
+    own.program = 0x11, own.constant = 4.0f;
+    hooks_by_program.generation = 7;
+    hooks_by_program.pipelines = {own};
+    hooks_by_program.pipelines_by_program = true;
 }
 
-void test_vbuf_every_field_and_key() {
-    reset_env();
-    NvnState s{};
-    op_bind_vbuf(s, 0, 0x20000, 4096);
-    op_bind_vstream(s, 0, 32);
-
-    // First draw binds and populates vertex_set
-    CHECK(model_bind_vertices(s));
-    CHECK(g_vbuf_bind_calls == 1);
-    CHECK(g_vbuf_lookup_calls == 1);
-
-    // Second draw in =check mode hits can_skip_vbuf
-    CHECK(model_bind_vertices(s));
-    CHECK(draw_dyn_lean::tl_check_stats.vbuf_hits == 1);
-    CHECK(draw_dyn_lean::tl_check_stats.vbuf_mismatches == 0);
-
-    // Mutate vbuf address, size, vstream stride, bind stamp, queue switch
-    op_bind_vbuf(s, 0, 0x30000, 4096);
-    CHECK(model_bind_vertices(s));
-    op_bind_vbuf(s, 0, 0x30000, 8192);
-    CHECK(model_bind_vertices(s));
-    op_bind_vstream(s, 0, 48);
-    CHECK(model_bind_vertices(s));
-    op_bump_bind_stamp(2);
-    CHECK(model_bind_vertices(s));
-    NvnState s2{};
-    op_bind_vbuf(s2, 1, 0x50000, 256);
-    op_bind_vstream(s2, 1, 16);
-    op_switch_queue();
-    CHECK(model_bind_vertices(s2));
-    CHECK(draw_dyn_lean::tl_check_stats.vbuf_mismatches == 0);
-
-    // Mode 1 O(1) skip
-    draw_dyn_lean::tl_mode = 1;
-    const uint64_t binds_before = g_vbuf_bind_calls;
-    const uint64_t lookups_before = g_vbuf_lookup_calls;
-    CHECK(model_bind_vertices(s2));
-    CHECK(g_vbuf_bind_calls == binds_before);
-    CHECK(g_vbuf_lookup_calls == lookups_before);
-
-    // Redundant vstream bind bumps vbuf_gen -> 1 vertex_set_same refreshes vbuf_gen -> next draw O(1) skips
-    op_bind_vstream(s2, 1, 16);
-    CHECK(model_bind_vertices(s2));
-    CHECK(g_vbuf_bind_calls == binds_before);
-    CHECK(model_bind_vertices(s2));
-    CHECK(g_vbuf_bind_calls == binds_before);
-
-    // Fallback pipeline invalidates vertex_set
-    CHECK(model_bind_vertices(s2, true));
-    CHECK(!bound().vertex_set.on);
-    CHECK(bound().vertex_set.vbuf_gen == 0);
-    CHECK(model_bind_vertices(s2));
-    CHECK(g_vbuf_bind_calls == binds_before + 1);
-    CHECK(draw_dyn_lean::tl_check_stats.vbuf_mismatches == 0);
-
-    // Stamp mismatch with mode=1 forces re-check
-    op_bump_bind_stamp(3);
-    CHECK(model_bind_vertices(s2));
-    CHECK(g_vbuf_lookup_calls > lookups_before);
+// A run: the switch's mode for each recording, and the world it draws in
+int g_policy = 1;   // (0, 1, 2: that mode throughout; 3: 0 and 1 by turns; 4: 1 and 2 by turns, as HOS_AB flips)
+unsigned g_recordings = 0;
+void begin_recording() {   // (draw_begin_recording: the switch read for the recording, nothing known bound)
+    const unsigned n = g_recordings++;
+    g_ab_mode = g_policy < 3 ? g_policy : g_policy == 3 ? (int)(n & 1) : 1 + (int)(n & 1);
+    draw_dyn_lean_begin_recording();
+    bound().reset();
 }
-
-void test_randomized_trace_parity() {
-    // Compare mode=1 (with HOS_AB flips) vs mode=0 oracle AND run 5,000 draws in mode=2 (=check)
-    NvnState s_a{}, s_b{};
-    std::vector<Program> progs;
-    for (int i = 0; i < 8; i++) progs.push_back(make_prog(100 + i, (uint8_t)(1u << i), (uint8_t)((i % 15) + 1)));
-
-    uint64_t rng = 0x123456789abcdef0ull;
-    // First: 5,000-draw randomized trace in mode=2 (=check) across queue switches and recordings
-    reset_env();
-    uint64_t seq = 1;
-    Targets at = make_targets(1280, 720, 1, true, VK_FORMAT_D32_SFLOAT, VK_FORMAT_R8G8B8A8_UNORM);
+struct Draw {
+    int at = 0, prog = 0;
     VkPrimitiveTopology topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     bool mesh = false;
-    int prog_idx = 0;
-    for (int step = 0; step < 5000; step++) {
-        const uint64_t r = xorshift64(rng);
-        NvnState& cur = (step & 64) ? s_b : s_a;
-        if (step % 150 == 0) model_begin_recording(2);
-        else if ((step & 63) == 0) op_switch_queue();
-        if (r % 5 == 0) op_viewport(cur, (float)(r % 4), 0, (float)(640 + (r % 3) * 320), 720);
-        if (r % 7 == 0) op_scissor(cur, (int32_t)(r % 8), 0, 1280, 720);
-        if (r % 9 == 0) op_bind_ds(cur, (r >> 3) & 1, (r >> 4) & 1, (uint8_t)((r >> 5) & 7), (r >> 8) & 1);
-        if (r % 11 == 0) op_bind_chmask(cur, (uint32_t)(r & 0xFFFFu));
-        if (r % 6 == 0) op_bind_vbuf(cur, (int)(r % 4), 0x10000 + ((r >> 4) & 3) * 0x1000, 4096);
-        if (r % 8 == 0) op_bind_vstream(cur, (int)(r % 4), (uint32_t)(16 + ((r >> 2) & 3) * 8));
-        if (r % 250 == 0) op_bump_bind_stamp(++seq);
-        if (r % 13 == 0) {
-            at = make_targets(1280, 720, (int)(r % 3) + 1, (r & 16) != 0,
-                              (r & 32) ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_D24_UNORM_S8_UINT,
-                              (r & 64) ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R16G16B16A16_SFLOAT);
-        }
-        if (r % 17 == 0) topo = (r & 128) ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
-        if (r % 19 == 0) mesh = (r & 256) != 0;
-        if (r % 4 == 0) prog_idx = (int)(r % progs.size());
-        g_dump_on = (r % 97 == 0);
-        model_dynamic_state(cur, at, topo, mesh, progs[prog_idx]);
-        if (!mesh) model_bind_vertices(cur, (r % 41 == 0));
-    }
-    CHECK(draw_dyn_lean::tl_check_stats.dyn_checks > 4000);
-    CHECK(draw_dyn_lean::tl_check_stats.dyn_hits > 1000);
-    CHECK(draw_dyn_lean::tl_check_stats.dyn_mismatches == 0);
-    CHECK(draw_dyn_lean::tl_check_stats.vbuf_checks > 1500);
-    CHECK(draw_dyn_lean::tl_check_stats.vbuf_hits > 500);
-    CHECK(draw_dyn_lean::tl_check_stats.vbuf_mismatches == 0);
+} c;
+void world(int policy) {
+    g_policy = policy, g_recordings = 0;
+    g_cmd_log.clear();
+    g_bound = CmdBound{};
+    for (KeptVertex& k : kept_vb) k = KeptVertex{};
+    g_pass = Pass{};
+    state = NvnState{};
+    qstates.clear(), q_ubo_gens.clear();
+    cur_state = &state, cur_ubo_gen = state_ubo_gen_arr.data();
+    g_stamp = 1, g_bind_stamp_fast.store(1);
+    g_sw = Switches{}, g_dump = false, g_hooks = nullptr;
+    g_packs = g_stamp_reads = g_lookups = 0;
+    draw_dyn_lean::tl_check_stats = {};
+    c = Draw{};
+    begin_recording();
+}
+void draw() {
+    const VkCommandBuffer cmd = reinterpret_cast<VkCommandBuffer>(uintptr_t{0x100});
+    const Program& p = progs[c.prog];
+    g_pass = Pass{};
+    dynamic_state(cmd, *cur_state, targets[c.at], c.topo, c.mesh && !p.fallback, p);
+    const VkPipeline pl = reinterpret_cast<VkPipeline>(static_cast<uintptr_t>(0x1000 + p.key));
+    const bool complete = bind_vertices(cmd, *cur_state, p, pl, !c.mesh);
+    char line[64];
+    std::snprintf(line, sizeof line, "draw wm_or %x wm_n %u complete %d\n", g_pass.wm_or, g_pass.wm_n, (int)complete);
+    g_cmd_log += line;
+}
 
-    // Second: compare mode=0 vs HOS_AB flipping (0 <-> 1) across recordings
-    auto run_trace = [&](bool ab_flip) {
-        reset_env();
-        NvnState a{}, b{};
-        uint64_t rstate = 0xCAFEBABEDEADBEEFull;
-        uint64_t stamp = 1;
-        uint64_t wm_acc = 0;
-        for (int step = 0; step < 1500; step++) {
-            const uint64_t r = xorshift64(rstate);
-            NvnState& cur = (step & 32) ? b : a;
-            if (step % 50 == 0) model_begin_recording(ab_flip ? ((step / 50) & 1) : 0);
-            else if ((step & 31) == 0) op_switch_queue();
-            if (r % 4 == 0) op_viewport(cur, 0, 0, (float)(800 + (r & 1) * 480), 720);
-            if (r % 5 == 0) op_bind_vbuf(cur, 0, 0x40000 + (r & 3) * 0x1000, 2048);
-            if (r % 120 == 0) op_bump_bind_stamp(++stamp);
-            Targets at = make_targets(1280, 720, 1 + (int)(r & 1), true);
-            model_dynamic_state(cur, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, progs[r & 3]);
-            model_bind_vertices(cur, false);
-            wm_acc ^= ((uint64_t)g_pass.wm_or << 8) ^ g_pass.wm_n;
+// ---- Directed: the fast path is taken, and each way the state changes ends it for one draw
+void redo(const char* what, bool dyn, bool streams) {
+    const unsigned packs = g_packs, reads = g_stamp_reads;
+    draw();
+    if (dyn) check(g_packs == packs + 1, "the next draw works its dynamic state out again", what);
+    if (streams) check(g_stamp_reads > reads, "the next draw compares its vertex streams again", what);
+    const unsigned packs2 = g_packs, reads2 = g_stamp_reads;
+    const size_t log = g_cmd_log.size();
+    draw();
+    check(g_packs == packs2, "the draw after it skips its dynamic state again", what);
+    check(g_stamp_reads == reads2, "the draw after it skips its vertex streams again", what);
+    check(g_cmd_log.compare(log, 5, "draw ") == 0, "the draw after it records no command", what);
+}
+void directed() {
+    world(1);
+    apply_op(15, 0), apply_op(16, 0);
+    draw();
+    {
+        const unsigned packs = g_packs, reads = g_stamp_reads, lookups = g_lookups;
+        const size_t log = g_cmd_log.size();
+        draw();
+        check(g_packs == packs, "an identical draw packs no dynamic state (the O(1) skip)");
+        check(g_stamp_reads == reads && g_lookups == lookups, "an identical draw reads no bind stamp and looks no buffer up");
+        check(g_cmd_log.compare(log, 5, "draw ") == 0, "an identical draw records no command");
+    }
+    for (int k = 0; k < kOps; k++) {
+        apply_op(k, 1);
+        redo(kOpNames[k], k < kVbufOps, k >= kVbufOps);
+        apply_op(k, 0);
+        redo(kOpNames[k], k < kVbufOps, k >= kVbufOps);
+    }
+    use_queue_state(7);   // (a queue seen first: its state a copy of this one)
+    redo("a switch to another queue's state", true, true);
+    use_queue_state(0);
+    redo("a switch back to the first queue's state", true, true);
+    begin_recording();
+    redo("a recording start", true, true);
+    bound().reset_keeping_index();
+    redo("commands of something else (a masked clear)", true, true);
+    const struct { int at; const char* what; } changes[] = {
+        {1, "Targets width"}, {2, "Targets height"}, {3, "Targets without depth"}, {4, "Targets depth format"},
+        {5, "Targets n"}, {6, "Targets n and a format"}, {7, "Targets color_format[7] past n"}, {0, "Targets back"},
+        {8, "Targets color_format[5] past n"}, {11, "Targets color_format[0]"}, {12, "Targets depth texture alone"},
+        {0, "Targets back again"}};
+    for (const auto& t : changes) c.at = t.at, redo(t.what, true, false);
+    c.at = 0;
+    c.topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+    redo("a topology", true, false);
+    c.mesh = true;
+    redo("a mesh draw", true, false);
+    c.mesh = false;
+    redo("a draw with vertex input after a mesh draw", true, false);
+    c.prog = 1;
+    {
+        const unsigned packs = g_packs;
+        draw();
+        check(g_packs == packs, "another program with the same write masks keeps the skip");
+    }
+    c.prog = 2;
+    redo("a program's write masks", true, false);
+    c.at = 6, redo("Targets of 7", true, false);
+    c.prog = 3, redo("a program writing target 6", true, false);
+    c.prog = 4, redo("a program writing other components of target 6 (signature bits past 32)", true, false);
+    c.at = 0, c.prog = 0;
+    redo("program 0 again", true, false);
+    g_sw.no_cull = true, redo("RX_VK_NO_CULL", true, false);
+    g_sw.no_depth = true, redo("the no-depth switch", true, false);
+    g_sw.ignore_discard = true, redo("the ignore-discard switch", true, false);
+    g_sw = Switches{}, redo("the switches off", true, false);
+    c.at = 9;
+    redo("shadow-map targets", true, false);
+    g_hooks = &hooks_shape, redo("a pipeline hook by shape", true, false);
+    g_hooks = &hooks_shape_next, redo("the hooks' next generation", true, false);
+    g_hooks = &hooks_by_program;
+    {
+        const unsigned packs = g_packs;
+        draw(), draw();
+        check(g_packs == packs + 2, "a pipeline hook by program: every draw works its state out");
+    }
+    g_hooks = nullptr, redo("no hook", true, false);
+    c.at = 0;
+    redo("targets after the shadow map", true, false);
+    g_dump = true;
+    {
+        const unsigned packs = g_packs;
+        draw(), draw();
+        check(g_packs == packs + 2, "RX_VK_DUMP: every draw works its state out");
+    }
+    g_dump = false, redo("the dump ended", true, false);
+    ++g_stamp, g_bind_stamp_fast.store(g_stamp);
+    redo("a bind stamp (pools, mirrors, a submission)", false, true);
+    c.prog = 5;
+    draw();
+    c.prog = 0;
+    {
+        const size_t log = g_cmd_log.size();
+        redo("an ordinary draw after a fallback pipeline", false, true);
+        check(g_cmd_log.find("vertex_bind", log) != std::string::npos,
+              "an ordinary draw after a fallback pipeline binds its vertex streams again");
+    }
+}
+
+// ---- Random traces, the same in every mode
+uint64_t next(uint64_t& x) {
+    x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+    return x;
+}
+void trace(uint64_t seed, int steps) {
+    uint64_t rng = seed;
+    for (int i = 0; i < steps; i++) {
+        const uint64_t r = next(rng);
+        for (int n = (r & 7) ? 0 : 1 + (int)((r >> 3) % 3); n > 0; n--) {   // (state ops before one draw in eight)
+            const uint64_t q = next(rng);
+            int k = (int)(q % kOps);
+            if (k == 14 && (q >> 20) % 8) k = 13;   // (rasterizer discard: now and then)
+            apply_op(k, (uint32_t)(q >> 8) & 7);
         }
-        return std::pair<uint64_t, uint64_t>{g_vk_dyn_cmd_calls, g_vbuf_bind_calls ^ (wm_acc << 16)};
-    };
-    const auto base = run_trace(false);
-    const auto fast = run_trace(true);
-    CHECK(base == fast);
+        const uint64_t e = next(rng);
+        if (e % 41 == 0) use_queue_state((e >> 8) % 3);
+        if (e % 127 == 1) begin_recording();
+        if (e % 89 == 2) bound().reset_keeping_index();
+        if (e % 13 == 3) c.at = (int)((e >> 8) % kTargets);
+        if (e % 11 == 4) {
+            const VkPrimitiveTopology t[3] = {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+                                              VK_PRIMITIVE_TOPOLOGY_POINT_LIST};
+            c.topo = t[(e >> 8) % 3];
+        }
+        c.mesh = e % 29 == 5;   // (a mesh draw now and then)
+        if (e % 7 == 1) c.prog = (int)((e >> 12) % kProgs);
+        if (e % 53 == 6) g_sw = Switches{((e >> 8) & 1) != 0, ((e >> 9) & 1) != 0, ((e >> 10) & 1) != 0};
+        g_dump = e % 97 == 7;   // (RX_VK_DUMP's draws, one at a time)
+        if (e % 71 == 8) {
+            const int h = (int)((e >> 8) % 8);
+            g_hooks = kHooks[h < 4 ? h : 0];
+        }
+        if (e % 37 == 9) ++g_stamp, g_bind_stamp_fast.store(g_stamp);
+        draw();
+    }
+}
+struct Run {
+    std::string log;
+    unsigned packs, stamp_reads;
+    draw_dyn_lean::CheckStats stats;
+};
+Run run(int policy, uint64_t seed, int steps) {
+    world(policy);
+    trace(seed, steps);
+    return {g_cmd_log, g_packs, g_stamp_reads, draw_dyn_lean::tl_check_stats};
+}
+void same(const Run& a, const Run& b, const char* what) {
+    if (a.log == b.log) return;
+    size_t at = 0, draws = 0;
+    while (at < a.log.size() && at < b.log.size() && a.log[at] == b.log[at]) {
+        if (a.log.compare(at, 5, "draw ") == 0 && (at == 0 || a.log[at - 1] == '\n')) draws++;
+        at++;
+    }
+    const size_t line = a.log.rfind('\n', at) == std::string::npos ? 0 : a.log.rfind('\n', at) + 1;
+    std::printf("FAIL: %s: the Vulkan commands differ at draw %zu:\n  legacy: %.120s\n  this:   %.120s\n", what, draws,
+                a.log.c_str() + line, b.log.c_str() + std::min(line, b.log.size()));
+    ++failures;
+}
+void traces() {
+    for (const uint64_t seed : {0x9e3779b97f4a7c15ull, 0x1234567887654321ull}) {
+        const Run legacy = run(0, seed, 12000), on = run(1, seed, 12000), checked = run(2, seed, 12000);
+        const Run flips = run(3, seed, 12000), flips_checked = run(4, seed, 12000);
+        same(legacy, on, "RX_VK_DRAW_DYN_LEAN=1 against =0");
+        same(legacy, checked, "RX_VK_DRAW_DYN_LEAN=check against =0");
+        same(legacy, flips, "HOS_AB=RX_VK_DRAW_DYN_LEAN=0,1 against =0");
+        same(legacy, flips_checked, "HOS_AB between =1 and =check against =0");
+        const auto& st = checked.stats;
+        check(st.dyn_checks > 10000 && st.dyn_hits > 3000, "=check compared thousands of dynamic-state hits");
+        check(st.vbuf_checks > 6000 && st.vbuf_hits > 1000, "=check compared thousands of vertex-stream hits");
+        // (=1 skips the work for exactly the draws =check finds a hit for: one dyn_pack, one bind stamp read each)
+        check(legacy.packs - on.packs == st.dyn_hits, "=1 packs no dynamic state for each hit");
+        check(legacy.stamp_reads - on.stamp_reads == st.vbuf_hits, "=1 compares no vertex streams for each hit");
+        check(st.dyn_mismatches == 0, "=check: no dynamic-state hit the legacy comparison disagrees with");
+        check(st.vbuf_mismatches == 0, "=check: no vertex-stream hit the legacy comparison disagrees with");
+        std::printf("seed %016llx: =0 %u packs and %u stamp reads, =1 %u and %u; =check %llu/%llu dynamic hits, %llu/%llu "
+                    "vertex-stream hits\n", (unsigned long long)seed, legacy.packs, legacy.stamp_reads, on.packs,
+                    on.stamp_reads, (unsigned long long)st.dyn_hits, (unsigned long long)st.dyn_checks,
+                    (unsigned long long)st.vbuf_hits, (unsigned long long)st.vbuf_checks);
+    }
 }
 
 int main() {
-    if (const char* m = std::getenv("MUTANT")) {
-        if (std::strcmp(m, "skip_targets_color_format_upper") == 0) g_mut_ignore_color_upper = 1;
-        else if (std::strcmp(m, "skip_targets_depth_bool") == 0) g_mut_ignore_depth_bool = 1;
-        else if (std::strcmp(m, "skip_targets_depth_format") == 0) g_mut_ignore_depth_format = 1;
-        else if (std::strcmp(m, "skip_targets_width_height") == 0) g_mut_ignore_wh = 1;
-        else if (std::strcmp(m, "truncate_wm_key_32") == 0) g_mut_truncate_wm_key = 1;
-        else if (std::strcmp(m, "ignore_mesh_key") == 0) g_mut_ignore_mesh_key = 1;
-        else if (std::strcmp(m, "ignore_topo_key") == 0) g_mut_ignore_topo_key = 1;
-        else if (std::strcmp(m, "ignore_sw_sig") == 0) g_mut_ignore_sw_sig = 1;
-        else if (std::strcmp(m, "ignore_dump_on_guard") == 0) g_mut_ignore_dump_guard = 1;
-        else if (std::strcmp(m, "ignore_vbuf_gen") == 0) g_mut_ignore_vbuf_gen = 1;
-        else if (std::strcmp(m, "ignore_vbuf_stamp") == 0) g_mut_ignore_vbuf_stamp = 1;
-        else if (std::strcmp(m, "no_bump_on_viewport") == 0) g_mut_no_bump_vp = 1;
-        else if (std::strcmp(m, "no_bump_on_vstream") == 0) g_mut_no_bump_vstream = 1;
-        else if (std::strcmp(m, "no_bump_on_queue_switch") == 0) g_mut_no_bump_queue = 1;
-        else { std::fprintf(stderr, "Unknown mutant: %s\n", m); return 2; }
-    }
-    test_dyn_every_field_and_key();
-    test_vbuf_every_field_and_key();
-    test_randomized_trace_parity();
-    if (g_fail) return 1;
-    std::printf("PASS: RX_VK_DRAW_DYN_LEAN generation guards, target/wm/topo/mesh/vbuf keys, and 5,000-draw parity verified\n");
+    setup();
+    directed();
+    traces();
+    if (failures) return 1;
+    std::puts("PASS: RX_VK_DRAW_DYN_LEAN's production skips: directed invalidations and mode 0/1/check/HOS_AB parity");
     return 0;
 }
 """
 
 
-def check_source_wiring():
-    draw = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
-    replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
-    switches = (ROOT / "gpu" / "vk" / "switches.def").read_text(encoding="utf-8")
-    hos_ab = (ROOT / "tests" / "test_hos_ab.py").read_text(encoding="utf-8")
-
-    # Zero-shader-reprep rule: untouched headers/sources must not reference draw_dyn_lean or RX_VK_DRAW_DYN_LEAN.
-    for untouched in ("vk_state.h", "vk_internal.h", "vk_shader.h", "vk_shader.cpp", "vk_bank.cpp", "vk_api.h"):
-        txt = (ROOT / "gpu" / "vk" / untouched).read_text(encoding="utf-8")
-        if "draw_dyn_lean" in txt or "RX_VK_DRAW_DYN_LEAN" in txt:
-            fail(f"{untouched} must not reference draw_dyn_lean or RX_VK_DRAW_DYN_LEAN")
-
-    for name, src in (("vk_draw.cpp", draw), ("vk_replay.cpp", replay)):
-        if '#include "draw_dyn_lean.h"' not in src:
-            fail(f"{name} does not #include \"draw_dyn_lean.h\"")
-
-    if "SW(RX_VK_DRAW_DYN_LEAN," not in switches:
-        fail("gpu/vk/switches.def is missing SW(RX_VK_DRAW_DYN_LEAN, ...)")
-    if '"RX_VK_DRAW_DYN_LEAN": "gpu/vk/vk_draw.cpp"' not in hos_ab:
-        fail('tests/test_hos_ab.py WIRED does not list "RX_VK_DRAW_DYN_LEAN"')
-
-    begin_rec = block(draw, "void draw_begin_recording(")
-    if "draw_dyn_lean_begin_recording();" not in begin_rec:
-        fail("draw_begin_recording() missing draw_dyn_lean_begin_recording()")
-    ab_fn = block(draw, "void draw_dyn_lean_begin_recording(")
-    if 'host->ab_value("RX_VK_DRAW_DYN_LEAN", env)' not in ab_fn:
-        fail('draw_dyn_lean_begin_recording() does not read RX_VK_DRAW_DYN_LEAN via host->ab_value')
-
-    dyn_fn = block(draw, "void dynamic_state(")
-    for needle in ("can_skip_dyn", "targets_dyn_sig(", "tl_dyn_state_gen", "draw_dyn_lean_dyn_check("):
-        if needle not in dyn_fn:
-            fail(f"dynamic_state() missing {needle}")
-    if "cb.dyn_fast.dyn_gen = dump ? 0 : gen_now;" not in dyn_fn:
-        fail("dynamic_state() must only set non-zero dyn_gen when !dump_on()")
-
-    draw_fn = block(draw, "void draw(")
-    for needle in ("can_skip_vbuf", "tl_vbuf_state_gen", "g_bind_stamp_fast", "draw_dyn_lean_vbuf_check("):
-        if needle not in draw_fn:
-            fail(f"draw() missing {needle}")
-    vcheck_fn = block(draw, "void draw_dyn_lean_vbuf_check(")
-    if "!vset_same || fast_stamp != vstamp" not in vcheck_fn:
-        fail("draw_dyn_lean_vbuf_check() must verify both vset_same and fast_stamp == vstamp")
-
-    # vk_replay.cpp: every relevant NvnState mutation and use_queue_state bumps generation
-    uq_fn = block(replay, "void use_queue_state(")
-    if "draw_dyn_lean::bump_all()" not in uq_fn:
-        fail("use_queue_state() missing draw_dyn_lean::bump_all()")
-
-    replay_fn = block(replay, "void replay(")
-    for op in ("NOP_VIEWPORTS", "NOP_SCISSOR", "NOP_DEPTH_RANGE", "NOP_BIND_STATE",
-               "NOP_STENCIL", "NOP_POLY_OFFSET", "NOP_BLEND_COLOR", "NOP_PRIMITIVE_RESTART",
-               "NOP_DEPTH_CLAMP", "NOP_RASTER_DISCARD"):
-        seg_start = replay_fn.index(f"case {op}:")
-        m_next = re.search(r"\n\s+case NOP_", replay_fn[seg_start + 1:])
-        seg_end = seg_start + 1 + m_next.start() if m_next else replay_fn.index("default:", seg_start)
-        if "draw_dyn_lean::bump_dyn()" not in replay_fn[seg_start:seg_end]:
-            fail(f"replay() {op} missing draw_dyn_lean::bump_dyn()")
-    for op in ("NOP_BIND_VSTREAM", "NOP_BIND_VBUF"):
-        seg_start = replay_fn.index(f"case {op}:")
-        m_next = re.search(r"\n\s+case NOP_", replay_fn[seg_start + 1:])
-        seg_end = seg_start + 1 + m_next.start() if m_next else replay_fn.index("default:", seg_start)
-        if "draw_dyn_lean::bump_vbuf()" not in replay_fn[seg_start:seg_end]:
-            fail(f"replay() {op} missing draw_dyn_lean::bump_vbuf()")
+def replay_cases(replay):
+    """{op: its case's text} for each top-level case of replay()'s switch"""
+    body = block(replay, "void replay(VkCommandBuffer& cmd, NvnState& s,")
+    starts = [(m.start(), m.group(1)) for m in re.finditer(r"(?m)^        case (NOP_\w+):", body)]
+    return {name: body[at:(starts[i + 1][0] if i + 1 < len(starts) else len(body))] for i, (at, name) in enumerate(starts)}
 
 
-def build_cpp_source():
-    draw_src = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
-    at_k = draw_src.index("constexpr int kDynF")
-    dyn_consts = draw_src[at_k:draw_src.index("\n", at_k)]
-    dyn_structs = "\n".join([
-        block(draw_src, "struct LastVb {") + ";",
-        block(draw_src, "struct VertexSet {") + ";",
-        block(draw_src, "struct IndexBind {") + ";",
-        dyn_consts,
-        block(draw_src, "struct DynFast {") + ";",
+def build(src):
+    """The check's C++ from the production texts src ({key of SOURCES: text})"""
+    draw, replay = src["draw"], src["replay"]
+    lean = src["lean"].replace("#pragma once\n", "")
+    k = draw.index("constexpr int kDynF")
+    dyn_changed = re.search(r"(?m)^#define DYN_CHANGED\(f\).*$", draw).group(0)
+    bound_structs = "\n".join([
+        block(draw, "struct LastVb {") + ";",
+        block(draw, "struct VertexSet {") + ";",
+        block(draw, "struct IndexBind {") + ";",
+        block(draw, "struct DynState {") + ";",
+        dyn_changed,
+        draw[k:draw.index("\n", k)],
+        block(draw, "struct DynFast {") + ";",
+        block(draw, "struct DescBound {") + ";",
+        block(draw, "struct CmdBound {") + ";",
     ])
-    src = HARNESS.replace("@NVN_TYPES@", nvn_types_from_header(ROOT))
-    src = src.replace("@DYN_STRUCTS@", dyn_structs)
-    src = src.replace("@TARGET_WRITE_MASK@", block(draw_src, "uint32_t target_write_mask("))
-    src = src.replace("@PROGRAM_WM_SIG@", block(draw_src, "uint64_t program_wm_sig("))
-    src = src.replace("@CMD_BOUND@", block(draw_src, "struct CmdBound {") + ";")
-    src = src.replace("@DYN_PACK@", block(draw_src, "int dyn_pack("))
-    return src
+    lean_functions = "\n".join(block(draw, m) for m in (
+        "int parse_draw_dyn_lean_env(", "void draw_dyn_lean_begin_recording(", "void draw_dyn_lean_log_summary(",
+        "void draw_dyn_lean_dyn_check(", "void draw_dyn_lean_vbuf_check("))
+    start = draw.index("    bool vertex_complete = true;")
+    vertices = draw[start:draw.index("    if (g_fine) fine_ns[FT_VERTEX]", start)]
+    cases = replay_cases(replay)
+    k = src["state"].index("constexpr int kNvnStages")
+    fill = {
+        "DRAW_DYN_LEAN_H": lean,
+        "NVN_STATE": src["state"][k:src["state"].index("\n", k)] + "\n" + block(src["state"], "struct NvnState {") + ";",
+        "TARGETS": block(draw, "struct Targets {") + ";",
+        "BOUND_STRUCTS": bound_structs,
+        "DYN_PACK": block(draw, "int dyn_pack(").replace("int dyn_pack(", "int dyn_pack_production(", 1),
+        "WM": block(draw, "uint32_t target_write_mask(") + "\n" + block(draw, "uint64_t program_wm_sig("),
+        "LEAN_FUNCTIONS": lean_functions,
+        "DYNAMIC_STATE": block(draw, "void dynamic_state(") + "\n#undef DYN_CHANGED",
+        "KEPT_VERTEX": block(draw, "struct KeptVertex {") + ";",
+        "BIND_PIPELINE": block(draw, "if (pl != cb.pipeline) {"),
+        "BIND_VERTICES": vertices,
+        "PAYLOAD": block(replay, "void payload_short(") + "\ntemplate <class T>\n" + block(replay, "T payload(const uint8_t* a,"),
+        "REPLAY_CASES": "".join(cases[op] for op in REPLAY_CASES),
+        "QUEUE_STATES": between(replay, "NvnState state;\n", "uint64_t* ubo_gen_for("),
+        "USE_QUEUE_STATE": block(replay, "void use_queue_state(uint64_t queue) {"),
+    }
+    out = HEAD
+    for token, text in fill.items():
+        out = out.replace("/* %s */" % token, text, 1)
+    return out + DRIVER
 
 
-def compile_and_run(cxx, headers, cpp_src):
-    with tempfile.TemporaryDirectory(prefix="vk-draw-dyn-lean-") as tmp:
-        tmp_path = Path(tmp)
-        cpp = tmp_path / "test.cpp"
-        exe = tmp_path / ("test.exe" if os.name == "nt" else "test")
-        cpp.write_text(cpp_src, encoding="utf-8")
-        cmd = [
-            cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror",
-            "-Wno-missing-field-initializers",
-            "-I", str(ROOT / "gpu" / "vk"),
-            *(["-I", str(headers)] if headers else []),
-            str(cpp), "-o", str(exe),
-        ]
-        subprocess.run(cmd, check=True)
-        subprocess.run([str(exe)], check=True)
-        for mutant in MUST_FAIL:
-            env = dict(os.environ, MUTANT=mutant)
-            res = subprocess.run([str(exe)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            if res.returncode == 0:
-                fail(f"MUST_FAIL mutant {mutant} was NOT caught!")
-        print(f"PASS ({cxx}): {len(MUST_FAIL)} MUST_FAIL mutants caught")
+def check_wiring(src):
+    """What the harness takes as given: a recording start is the switch's read and a reset of what is bound, and no
+    replay() case but those it runs writes the state the keys stand for"""
+    begin = block(src["draw"], "void draw_begin_recording(")
+    for call in ("draw_dyn_lean_begin_recording();", "bound().reset();"):
+        if call not in begin:
+            fail("draw_begin_recording() no longer calls " + call)
+    if 'host->ab_value("RX_VK_DRAW_DYN_LEAN", env)' not in block(src["draw"], "void draw_dyn_lean_begin_recording("):
+        fail("draw_dyn_lean_begin_recording() does not read RX_VK_DRAW_DYN_LEAN through host->ab_value (HOS_AB)")
+    fields = "|".join(KEYED_FIELDS)
+    writes = re.compile(r"\bs\.(%s)\b(?:\[[^\]]*\])*(?:\.\w+)?\s*=(?!=)|memcpy\(\s*&?s\.(%s)\b" % (fields, fields))
+    for op, text in replay_cases(src["replay"]).items():
+        if op not in REPLAY_CASES and writes.search(text):
+            fail(f"replay() {op} writes NvnState that dynamic_state() or the vertex streams read: bump draw_dyn_lean's "
+                 "generation there and add it to REPLAY_CASES")
+    switches = (ROOT / "gpu" / "vk" / "switches.def").read_text(encoding="utf-8")
+    if "SW(RX_VK_DRAW_DYN_LEAN," not in switches:
+        fail("gpu/vk/switches.def has no RX_VK_DRAW_DYN_LEAN row")
+    if '"RX_VK_DRAW_DYN_LEAN": "gpu/vk/vk_draw.cpp"' not in (ROOT / "tests" / "test_hos_ab.py").read_text(encoding="utf-8"):
+        fail("tests/test_hos_ab.py WIRED does not list RX_VK_DRAW_DYN_LEAN")
+
+
+def compile_run(cxx, headers, cpp_src, directory, name):
+    """(compiled, passed, output)"""
+    cpp = Path(directory) / f"{name}.cpp"
+    exe = Path(directory) / (name + (".exe" if os.name == "nt" else ""))
+    cpp.write_text(cpp_src, encoding="utf-8")
+    # (-Wno-narrowing: the renderer builds with -Wno-everything, and dynamic_state() braces DynState's VkBool32 bias_en
+    # into program_hooks::Bias's bool)
+    built = subprocess.run([cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
+                            "-Wno-narrowing", "-I", str(ROOT / "gpu" / "vk"), "-I", str(headers), str(cpp), "-o", str(exe)],
+                           capture_output=True, text=True)
+    if built.returncode:
+        return False, False, built.stdout + built.stderr
+    # (no RX_ switch from the caller's environment: RX_VK_DRAW_DYN_LEAN, RX_VK_FOOTPRINT... are read by the cut code)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("RX_")}
+    ran = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=120)
+    return True, ran.returncode == 0, ran.stdout + ran.stderr
 
 
 def main():
@@ -996,20 +825,35 @@ def main():
     headers = find_vulkan_headers(a.headers)
     if not headers:
         fail("Vulkan headers not found; pass --headers <path>")
-    check_source_wiring()
-    cpp_src = build_cpp_source()
-
+    src = {key: (ROOT / path).read_text(encoding="utf-8") for key, path in SOURCES.items()}
+    check_wiring(src)
     compilers = [a.cxx]
     other = "g++" if "clang" in Path(a.cxx).name else "clang++"
     if shutil.which(other):
         compilers.append(other)
+    with tempfile.TemporaryDirectory(prefix="vk-draw-dyn-lean-") as tmp:
+        for cxx in compilers:
+            if not shutil.which(cxx):
+                fail(f"compiler not found: {cxx}")
+            compiled, passed, out = compile_run(cxx, headers, build(src), tmp, "production-" + Path(cxx).stem)
+            print(out, end="")
+            if not compiled or not passed:
+                fail(f"the production skips ({cxx})")
 
-    for cxx in compilers:
-        if not shutil.which(cxx):
-            fail(f"compiler not found: {cxx}")
-        compile_and_run(cxx, headers, cpp_src)
+        def mutant(m):
+            name, key, old, new = m
+            if src[key].count(old) != 1:
+                return name, f"its production text is in {SOURCES[key]} {src[key].count(old)} times, not once: {old!r}"
+            compiled, passed, out = compile_run(a.cxx, headers, build(dict(src, **{key: src[key].replace(old, new)})), tmp, name)
+            if not compiled:
+                return name, "does not compile:\n" + out[-2000:]
+            return name, "was not caught" if passed else None
 
-    print("PASS: test_vk_draw_dyn_lean complete")
+        with ThreadPoolExecutor(max_workers=max(1, min(8, (os.cpu_count() or 2) // 2))) as pool:
+            survived = [(name, why) for name, why in pool.map(mutant, MUTANTS) if why]
+    if survived:
+        fail("mutants of the production text:\n" + "\n".join(f"  {name}: {why}" for name, why in survived))
+    print(f"PASS: test_vk_draw_dyn_lean ({', '.join(compilers)}; {len(MUTANTS)} production mutants caught with {a.cxx})")
 
 
 if __name__ == "__main__":

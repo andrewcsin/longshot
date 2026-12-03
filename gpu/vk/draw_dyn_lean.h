@@ -2,7 +2,8 @@
 // Per-thread O(1) generation guards and target-signature helper for dynamic_state() and
 // vertex-stream binding in vk_draw.cpp, bumped at every relevant NvnState mutation in
 // vk_replay.cpp (RX_VK_DRAW_DYN_LEAN).
-// All thread_locals here are trivial POD types (no ctors/dtors; checked by test_tls_objects.py).
+// All thread_locals here are trivial POD types (no ctors/dtors; checked by test_tls_objects.py) and constinit, as
+// docs/dev/standards.md asks of inline thread_locals read from several translation units (COFF ThinLTO: test_thinlto_tls.py).
 
 #include <cstdint>
 
@@ -10,17 +11,17 @@ namespace mkwvk::draw_dyn_lean {
 
 // Bumped on every mutation of any NvnState field read by dyn_pack(), on queue state switch,
 // and at draw_begin_recording(). 0 is reserved as invalid in cached keys.
-inline thread_local uint64_t tl_dyn_state_gen = 1;
+inline constinit thread_local uint64_t tl_dyn_state_gen = 1;
 
 // Bumped on every mutation of s.vbuf[] or s.vstream[], on queue state switch,
 // and at draw_begin_recording(). 0 is reserved as invalid in cached keys.
-inline thread_local uint64_t tl_vbuf_state_gen = 1;
+inline constinit thread_local uint64_t tl_vbuf_state_gen = 1;
 
 // Per-recording mode synced in draw_begin_recording() via host->ab_value("RX_VK_DRAW_DYN_LEAN", env):
 //   0 = legacy (always run dyn_pack/dyn_same and vertex_set_same)
 //   1 = O(1) generation-guarded fast-skip (default)
 //   2 = check (always run legacy path and verify 1:1 parity whenever the O(1) key matches)
-inline thread_local int tl_mode = 1;
+inline constinit thread_local int tl_mode = 1;
 
 struct CheckStats {
     uint64_t dyn_checks;
@@ -30,7 +31,7 @@ struct CheckStats {
     uint64_t vbuf_hits;
     uint64_t vbuf_mismatches;
 };
-inline thread_local CheckStats tl_check_stats{};
+inline constinit thread_local CheckStats tl_check_stats{};
 
 [[gnu::always_inline]] inline void bump_dyn() noexcept { tl_dyn_state_gen++; }
 [[gnu::always_inline]] inline void bump_vbuf() noexcept { tl_vbuf_state_gen++; }

@@ -1754,4 +1754,18 @@ mod tests {
         d.set_line("vsync", "1");
         assert!(has_line(&d, "quality_preset=4"), "V-Sync is no preset's row");
     }
+
+    #[test]
+    fn a_launchers_game_language_is_set_by_its_code() {
+        let dir = std::env::temp_dir().join(format!("longshot-launcher-language-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("settings.toml");
+        std::fs::write(&file, "[\"system/interface\"]\ngame_language = \"ja\"\n").expect("file");
+        std::fs::write(dir.join(settings_file::LAUNCHER_FILE), "game_language=IT\n").expect("launcher's");
+        let d = DocOptions::open(Some(file), options_store::area_decls(), None, &[]);
+        assert_eq!(d.line("game_language").as_deref(), Some("it"));
+        assert_eq!(d.snapshot().game_language, 6);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -1970,4 +1970,36 @@ mod tests {
             assert_eq!(s.take_native_changes(&id), ["mark_position"], "a press, though no value changed");
         }
     }
+
+    #[test]
+    fn the_game_language_rows_choice_is_kept_by_its_code() {
+        // (the row kept its place in the list, `game_language=6` for Italian, which the host reads as no language: the
+        // game played in English; and a code showed as Auto)
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let mut st = storage();
+        let toml = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../mods/interface/mod.toml"))
+            .expect("the interface mod");
+        let m = crate::manifest::native::parse(&toml).expect("its manifest").manifest;
+        let opts = Arc::new(MemOptions::with(&[("game_language", "it")]));
+        let mut s = Settings::new(Arc::clone(&opts) as Arc<dyn OptionsFile>, Box::new(|_, _| None));
+        s.declare_native("system/interface", Version::new(1, 0, 0), &m.settings);
+        let get = |s: &Settings, st: &Storage| s.native_get(&main, st, "system/interface", "game_language").unwrap();
+        assert_eq!(get(&s, &st), SettingValue::Int(6), "Italian, by its code");
+        let rows = crate::game_languages::STOCK.iter().zip(1..).map(|(code, row)| (row, *code));
+        for (row, code) in rows.chain([(6, "it")]) {
+            s.menu().set("system/interface", "game_language", SettingValue::Int(row));
+            s.fire(&main, &mut st, &[]);
+            assert_eq!(opts.line("game_language").as_deref(), Some(code));
+            assert_eq!(get(&s, &st), SettingValue::Int(row));
+        }
+        // (Auto: none chosen; a row past the languages changes nothing)
+        s.menu().set("system/interface", "game_language", SettingValue::Int(99));
+        s.fire(&main, &mut st, &[]);
+        assert_eq!(opts.line("game_language").as_deref(), Some("it"));
+        s.menu().set("system/interface", "game_language", SettingValue::Int(0));
+        s.fire(&main, &mut st, &[]);
+        assert_eq!(opts.line("game_language").as_deref(), Some(""));
+        assert_eq!(get(&s, &st), SettingValue::Int(0));
+    }
 }

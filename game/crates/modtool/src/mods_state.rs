@@ -695,4 +695,16 @@ mod tests {
         assert!(!d.make_dirs(&s.path().join("d")));
         assert!(!p.exists());
     }
+
+    #[test]
+    fn the_game_language_is_written_by_its_code() {
+        let s = Scratch::new("toml-language");
+        let p = s.write("settings.toml", "[\"system/interface\"]\ngame_language = \"ja\"\n");
+        let f = TomlFile::open(&p, None);
+        f.set_line("game_language", "it");
+        assert_eq!(f.line("game_language").as_deref(), Some("it"));
+        assert!(f.save().unwrap());
+        let t: toml::Table = std::fs::read_to_string(&p).unwrap().parse().unwrap();
+        assert_eq!(t["system/interface"]["game_language"].as_str(), Some("it"));
+    }
 }

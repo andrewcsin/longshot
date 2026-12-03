@@ -12,7 +12,11 @@ import argparse
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from srccut import between  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -60,14 +64,19 @@ def main():
                            (replay, "void register_texture_queued(int id"), (replay, "void register_sampler_queued(int id")]:
         assert "descriptor_ok(" in block(source, marker), marker
     fixture = (ROOT / "tests/registration_host_copies_test.cpp").read_text(encoding="utf-8")
-    for marker, text in [("/* CONSTANTS */", constants), ("/* NVN_GPU_GUEST */", block(native, "uint64_t nvn_gpu_guest(uint64_t gpu) {")),
+    # (nvn_gpu_guest reads the virtual pools' table in the render arena: its readers, cut too)
+    readers = "#define VMAP_TABLE (RENDER_ARENA->vmap)\n" + between(native, "static uint64_t vmap_read_begin(void) {",
+                                                                      "/* (writers, vmap_lock held) the live map")
+    for marker, text in [("/* CONSTANTS */", constants),
+                         ("/* NVN_GPU_GUEST */", readers + block(native, "uint64_t nvn_gpu_guest(uint64_t gpu) {")),
                          ("/* DESCRIPTOR_OK */", block(bank, "const void* descriptor_ok(const void* p, size_t n) {"))]:
         assert fixture.count(marker) == 1, marker
         fixture = fixture.replace(marker, text)
     with tempfile.TemporaryDirectory(prefix="registration-host-copies-") as temp:
         cpp, exe = Path(temp) / "fixture.cpp", Path(temp) / "fixture.exe"
         cpp.write_text(fixture, encoding="utf-8")
-        subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)], check=True)
+        subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(a.source / "gpu/render"), str(cpp),
+                        "-o", str(exe)], check=True)
         for case in CASES:
             subprocess.run([str(exe), case], check=True, timeout=20)
     print(f"{len(CASES)} registration pointer cases passed")

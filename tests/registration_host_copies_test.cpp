@@ -10,11 +10,25 @@
 
 /* CONSTANTS */
 
-// ---- the host: the guest window, and what it takes for a GPU address
-struct nvn_vmap { uint64_t gpu, size; const uint64_t* page; };
-static nvn_vmap pool;   // (one virtual pool, in the case that maps it)
-static const nvn_vmap* vmap_find(uint64_t gpu) {
-    return pool.size && gpu >= pool.gpu && gpu < pool.gpu + pool.size ? &pool : nullptr;
+// ---- the host: the guest window, and what it takes for a GPU address: the virtual pools' table in the render arena
+#include <sys/mman.h>
+#include "render_arena.h"
+#define _Thread_local thread_local
+#define YieldProcessor() __builtin_ia32_pause()
+// (one virtual pool, in the case that maps it: the arena mapped at its place, the pool's entry and page there)
+static void map_arena() {   // (empty: no pool; every case has it, as a run does)
+    void* p = mmap((void*)(uintptr_t)RENDER_ARENA_BASE, RENDER_ARENA_HEAD + 4096, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    if (p != (void*)(uintptr_t)RENDER_ARENA_BASE) std::abort();
+    RENDER_ARENA->top = RENDER_ARENA_HEAD;
+}
+static void map_pool(uint64_t gpu, uint64_t guest_page) {
+    uint64_t* page = (uint64_t*)(uintptr_t)(RENDER_ARENA_BASE + RENDER_ARENA_HEAD);
+    page[0] = guest_page, page[1] = 1;   // (page[], then run[] as 32-bit words: one page, a run of 1)
+    RENDER_ARENA->top = RENDER_ARENA_HEAD + 16;
+    render_arena_vmap& e = RENDER_ARENA->vmap[0];
+    e.gpu = gpu, e.size = VPAGE, e.page_off = RENDER_ARENA_HEAD, e.run_off = RENDER_ARENA_HEAD + 8, e.live = 1;
+    RENDER_ARENA->count = 1;
 }
 /* NVN_GPU_GUEST */
 static uint8_t* guest_base() { return (uint8_t*)(uintptr_t)A64_HOST_BASE; }
@@ -60,6 +74,7 @@ static void logf(const char* f, ...) {
 
 int main(int argc, char** argv) {
     const std::string name = argc > 1 ? argv[1] : "";
+    map_arena();
     const size_t n = 24;   // (a registration's size: no case depends on it but "short")
     const auto at = [](uint64_t a) { return (const void*)(uintptr_t)a; };
     const auto commit = [](uint64_t lo, uint64_t size, uint32_t protect) { region = {(uintptr_t)lo, (uintptr_t)(lo + size), protect}; };
@@ -77,8 +92,7 @@ int main(int argc, char** argv) {
         CHECK(refusals == 0);
     } else if (name == "copy-at-virtual-pool-address") {
         // the same above 1 TB, where a heap address can equal a mapped virtual pool's GPU address
-        static const uint64_t pages[1] = {0x1040000000ull};
-        pool = {0x1e200000000ull, VPAGE, pages};
+        map_pool(0x1e200000000ull, 0x1040000000ull);
         CHECK(nvn_gpu_guest(0x1e200000040ull) == 0x1040000040ull);
         commit(0x1e200000000ull, 0x10000, PAGE_READWRITE);
         CHECK(descriptor_ok(at(0x1e200000040ull), n) == at(0x1e200000040ull));

@@ -17,6 +17,7 @@
 #include "hos_paths.h"   /* (hos_game_path_a: MkwVkHost.game_path) */
 
 #include "../gpu/vk/vk_api.h"
+#include "../gpu/render/render_arena.h"
 #include "../gpu/vk/dlss_math.h"
 #include "control.h"
 #include "../gpu/vk/compat/longshot_env.h"   /* (env_value_off: the switches' one rule) */
@@ -775,8 +776,10 @@ typedef struct {
     uint64_t row, img;
     uint8_t *data;
 } early_call;
-static early_call *early;
+static early_call *early;   /* (in the render arena: the renderer takes their texture and sampler structs by pointer, and
+                               refuses any outside the guest window and the arena: gpu/vk/vk_bank.cpp descriptor_ok) */
 static size_t n_early, cap_early;
+static unsigned early_cls;
 static volatile LONG started;   /* rx_start chose (the calls go straight to the renderer from then on) */
 static SRWLOCK early_lock = SRWLOCK_INIT;
 
@@ -791,7 +794,11 @@ static int keep_early(const early_call *c) {
     }
     if (n_early == cap_early) {
         cap_early = cap_early ? cap_early * 2 : 1024;
-        early = (early_call *)realloc(early, cap_early * sizeof *early);
+        unsigned cls;
+        early_call *grown = (early_call *)render_arena_get(cap_early * sizeof *early, &cls, "rx: calls before the renderer");
+        if (n_early) memcpy(grown, early, n_early * sizeof *early);
+        render_arena_put(early, early_cls);
+        early = grown, early_cls = cls;
     }
     early[n_early++] = *c;
     ReleaseSRWLockExclusive(&early_lock);
@@ -808,7 +815,7 @@ static void flush_early(void) {
     if (n_early)
         hos_log("rx: %zu texture and sampler calls made before the renderer started (%zu texel writes), given to it", n_early,
                 texels);
-    free(early);
+    render_arena_put(early, early_cls);
     early = NULL, n_early = cap_early = 0;
     InterlockedExchange(&started, 1);
     ReleaseSRWLockExclusive(&early_lock);

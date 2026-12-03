@@ -695,6 +695,15 @@ static int game_main(int argc, char **argv) {
         fprintf(stderr, "cannot reserve the guest window\n");
         return 1;
     }
+#ifndef A64_MEM_ZERO
+    {   /* (the render arena beside it: what the recordings point at that is not guest memory, gpu/render/render_arena.h) */
+        int render_arena_reserve(void);
+        if (!render_arena_reserve()) {
+            fprintf(stderr, "cannot reserve the render arena\n");
+            return 1;
+        }
+    }
+#endif
     hos_start_mark("reserve");
     void hos_crash_test_arm(void);
     hos_crash_test_arm();   /* (HOS_CRASH_TEST: a crash on purpose, once the crash handlers are set up: host/hos_crash_test.c) */

@@ -22,6 +22,7 @@
 #include "shadow_slot.h"   /* (the storage a character's shadow map reserves) */
 #include "scene_format.h"   /* (the scene's light in RGBA16F with PsychoV35) */
 #include "../gpu/render/rx_nvn.h"
+#include "../gpu/render/render_arena.h"   /* (recordings, texture copies and page tables: what records point at) */
 #include "../gpu/vk/vk_api.h"
 #include "../game/game.h"   /* (game_prompts_pool, game_prompts_pool_gone: the Button prompts system mod's events) */
 #include "game_settings.h"   /* (HOS_SETTING_START: system/host-settings' nvn_rec_shift, shadow_bucket) */
@@ -91,51 +92,177 @@ static uint64_t new_serial(void) { return (uint64_t)InterlockedIncrement64(&seri
 #define VPAGE 0x10000ull                     /* NVN virtual mapping granularity (64 KiB) */
 #define VBASE 0x10000000000ull               /* virtual pools' GPU addresses start at 1 TB: past the 512 GB guest window */
 /* page[i]: guest address, 0 unmapped; run[i]: how many pages from i on are contiguous in guest memory (0 unmapped).
-   A finalized pool's map stays allocated (dead), so lookups can use a map without the lock: the renderer asks
-   tens of thousands of times a frame (render targets live in virtual pools; nvn_gpu_contiguous walked up to 1 GB
-   page by page, each page a locked list walk: 8% of the replay thread) */
-struct nvn_vmap { uint64_t gpu, size; uint64_t *page; uint32_t *run; struct nvn_vmap *next; };
-static struct nvn_vmap *vmaps, *dead_vmaps;
-static SRWLOCK vmap_lock = SRWLOCK_INIT;
+   The maps are the render arena's table (gpu/render/render_arena.h): {gpu, size, page offset, run offset, live} each,
+   sorted by gpu, under a generation that is odd while the host changes them. A lookup reads without a lock: the generation,
+   the entry and its page, the generation again, and again from the start when it changed. The renderer asks tens of
+   thousands of times a frame (render targets live in virtual pools; nvn_gpu_contiguous walked up to 1 GB page by page, each
+   page a locked list walk: 8% of the replay thread), and a renderer in another process cannot take the host's lock. A
+   finalized pool's entry stays (not live), and its pages stay allocated, so a lookup in flight reads memory that is still
+   a map's. Whatever the table holds, torn or not, a lookup answers only a guest address inside the guest window. */
+static SRWLOCK vmap_lock = SRWLOCK_INIT;     /* (the writers, one at a time) */
 static volatile LONG vmap_gen = 1;           /* bumped when a map is added or removed */
 static volatile LONG vpage_gen = 1;          /* bumped by every virtual page (re)mapping too (the renderer's caches) */
 uint32_t nvn_vmap_generation(void) { return (uint32_t)vpage_gen + (uint32_t)vmap_gen; }
 static uint64_t next_vbase = VBASE;
 
-static struct nvn_vmap *vmap_find(uint64_t gpu) {
-    static _Thread_local struct nvn_vmap *last;
-    static _Thread_local LONG last_gen;
-    struct nvn_vmap *m = last;
-    if (m && last_gen == vmap_gen && gpu >= m->gpu && gpu < m->gpu + m->size) return m;
-    AcquireSRWLockShared(&vmap_lock);
-    for (m = vmaps; m; m = m->next)
-        if (gpu >= m->gpu && gpu < m->gpu + m->size) break;
-    last_gen = vmap_gen;
-    ReleaseSRWLockShared(&vmap_lock);
-    last = m;
-    return m;
+/* a map as the host uses it: its pages' arrays by pointer (they never move) */
+typedef struct { uint64_t gpu, size; uint64_t *page; uint32_t *run; } vmap_ref;
+
+#define VMAP_TABLE (RENDER_ARENA->vmap)
+static void vmap_write_begin(void) {   /* (vmap_lock held exclusively) */
+    __atomic_store_n(&RENDER_ARENA->gen, RENDER_ARENA->gen + 1, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);   /* (odd before any entry or page changes) */
 }
-static void vmap_runs(struct nvn_vmap *m) {   /* (vmap_lock held exclusively) */
+static void vmap_write_end(void) { __atomic_store_n(&RENDER_ARENA->gen, RENDER_ARENA->gen + 1, __ATOMIC_RELEASE); }
+static uint64_t vmap_read_begin(void) {
+    for (;;) {
+        const uint64_t g = __atomic_load_n(&RENDER_ARENA->gen, __ATOMIC_ACQUIRE);
+        if (!(g & 1)) return g;
+        YieldProcessor();
+    }
+}
+static int vmap_read_changed(uint64_t g) {
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return __atomic_load_n(&RENDER_ARENA->gen, __ATOMIC_RELAXED) != g;
+}
+#define VLOAD(x) __atomic_load_n(&(x), __ATOMIC_RELAXED)
+/* whether n bytes at off from the arena's base lie in what it handed out */
+static int vmap_in_arena(uint64_t off, uint64_t n) {
+    const uint64_t top = __atomic_load_n(&RENDER_ARENA->top, __ATOMIC_ACQUIRE);
+    return off >= RENDER_ARENA_HEAD && off <= top && n <= top - off;
+}
+/* (inside a read) the live map holding gpu, read once into *m, its arrays checked to lie in the arena; 0: none */
+static int vmap_entry(uint64_t gpu, render_arena_vmap *m) {
+    static _Thread_local uint64_t last;   /* (the entry found last, + 1: most lookups ask the same pool again) */
+    const render_arena_vmap *t = VMAP_TABLE;
+    uint64_t n = __atomic_load_n(&RENDER_ARENA->count, __ATOMIC_ACQUIRE), i = last - 1;
+    if (n > RENDER_ARENA_VMAPS) n = RENDER_ARENA_VMAPS;
+    if (!(i < n && gpu - VLOAD(t[i].gpu) < VLOAD(t[i].size))) {
+        uint64_t lo = 0, hi = n;   /* (the first entry past gpu) */
+        while (lo < hi) {
+            const uint64_t mid = lo + (hi - lo) / 2;
+            if (VLOAD(t[mid].gpu) <= gpu) lo = mid + 1;
+            else hi = mid;
+        }
+        if (!lo) return 0;
+        last = i = lo, i--;
+    }
+    m->gpu = VLOAD(t[i].gpu), m->size = VLOAD(t[i].size), m->page_off = VLOAD(t[i].page_off);
+    m->run_off = VLOAD(t[i].run_off), m->live = VLOAD(t[i].live);
+    const uint64_t pages = m->size / VPAGE;
+    return m->live && gpu - m->gpu < m->size && !(m->size % VPAGE) && pages && pages < VBASE / VPAGE && vmap_in_arena(m->page_off, pages * 8) &&
+           vmap_in_arena(m->run_off, pages * 4);
+}
+#define VMAP_PAGE(m, i) VLOAD(((const uint64_t *)(uintptr_t)(RENDER_ARENA_BASE + (m)->page_off))[i])
+#define VMAP_RUN(m, i) VLOAD(((const uint32_t *)(uintptr_t)(RENDER_ARENA_BASE + (m)->run_off))[i])
+/* a guest page a map names, 0 unless the whole 64 KiB page lies in the guest window */
+static uint64_t vmap_guest_page(uint64_t p) {
+    return p >= HOS_SYSTEM_BASE && p < HOS_SPACE_END && VPAGE <= HOS_SPACE_END - p && !(p % VPAGE) ? p : 0;
+}
+
+/* (writers, vmap_lock held) the live map that starts at gpu */
+static int vmap_index(uint64_t gpu, uint64_t *at) {
+    uint64_t lo = 0, hi = RENDER_ARENA->count;
+    while (lo < hi) {
+        const uint64_t mid = lo + (hi - lo) / 2;
+        if (VMAP_TABLE[mid].gpu < gpu) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo >= RENDER_ARENA->count || VMAP_TABLE[lo].gpu != gpu || !VMAP_TABLE[lo].live) return 0;
+    *at = lo;
+    return 1;
+}
+static void vmap_runs(const vmap_ref *m) {   /* (vmap_lock held exclusively, inside a write) */
     const uint64_t n = m->size / VPAGE;
     for (uint64_t i = n; i-- > 0;)
         m->run[i] = !m->page[i] ? 0
                   : i + 1 < n && m->page[i + 1] && m->page[i + 1] == m->page[i] + VPAGE ? m->run[i + 1] + 1 : 1;
 }
 
-/* (longshot) a virtual pool's page table, from the host's list by the pool's GPU address (the pool object is guest memory) */
-static struct nvn_vmap *pool_vmap(const nvn_pool *o) {
-    if (!(o->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) || o->gpu < VBASE) return NULL;
-    struct nvn_vmap *m = vmap_find(o->gpu);
-    return m && m->gpu == o->gpu ? m : NULL;
+/* A new map of size bytes (a multiple of VPAGE, under VBASE), nothing mapped: its GPU address. When the table is full the
+   finalized pools' entries go (their pages stay allocated); 0 when it is full of live ones */
+static uint64_t vmap_add(uint64_t size) {
+    const uint64_t pages = size / VPAGE;
+    uint64_t *page = (uint64_t *)render_arena_alloc(pages * sizeof(uint64_t), "native NVN: virtual pool pages");
+    uint32_t *run = (uint32_t *)render_arena_alloc(pages * sizeof(uint32_t), "native NVN: virtual pool pages");
+    AcquireSRWLockExclusive(&vmap_lock);
+    vmap_write_begin();
+    uint64_t n = RENDER_ARENA->count, gpu = 0;
+    if (n == RENDER_ARENA_VMAPS) {
+        uint64_t k = 0;
+        for (uint64_t i = 0; i < n; i++)
+            if (VMAP_TABLE[i].live) VMAP_TABLE[k++] = VMAP_TABLE[i];
+        memset(&VMAP_TABLE[k], 0, (n - k) * sizeof VMAP_TABLE[0]);
+        __atomic_store_n(&RENDER_ARENA->count, k, __ATOMIC_RELEASE);
+        n = k;
+    }
+    if (n < RENDER_ARENA_VMAPS) {
+        render_arena_vmap *m = &VMAP_TABLE[n];
+        m->gpu = gpu = next_vbase;
+        m->size = size;
+        m->page_off = (uint64_t)(uintptr_t)page - RENDER_ARENA_BASE;
+        m->run_off = (uint64_t)(uintptr_t)run - RENDER_ARENA_BASE;
+        m->live = 1;
+        next_vbase += (size + VPAGE - 1) & ~(VPAGE - 1);
+        __atomic_store_n(&RENDER_ARENA->count, n + 1, __ATOMIC_RELEASE);
+    }
+    vmap_write_end();
+    InterlockedIncrement(&vmap_gen);
+    ReleaseSRWLockExclusive(&vmap_lock);
+    return gpu;
+}
+/* the map at gpu finalized: its entry and pages kept, as a lookup may still be reading them */
+static void vmap_kill(uint64_t gpu) {
+    AcquireSRWLockExclusive(&vmap_lock);
+    uint64_t at;
+    if (vmap_index(gpu, &at)) {
+        vmap_write_begin();
+        __atomic_store_n(&VMAP_TABLE[at].live, 0, __ATOMIC_RELAXED);
+        vmap_write_end();
+    }
+    InterlockedIncrement(&vmap_gen);
+    ReleaseSRWLockExclusive(&vmap_lock);
+}
+/* pages [first, first + n) of a map onto the guest pages from guest on, or unmapped (guest 0) */
+static void vmap_set(const vmap_ref *m, uint64_t first, uint64_t n, uint64_t guest) {
+    AcquireSRWLockExclusive(&vmap_lock);
+    vmap_write_begin();
+    for (uint64_t k = 0; k < n; k++) m->page[first + k] = guest ? guest + k * VPAGE : 0;
+    vmap_runs(m);
+    vmap_write_end();
+    InterlockedIncrement(&vpage_gen);
+    ReleaseSRWLockExclusive(&vmap_lock);
+}
+
+/* (longshot) a virtual pool's page table, from the table by the pool's GPU address (the pool object is guest memory) */
+static int pool_vmap(const nvn_pool *o, vmap_ref *r) {
+    if (!(o->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) || o->gpu < VBASE) return 0;
+    render_arena_vmap m;
+    int found;
+    for (;;) {
+        const uint64_t g = vmap_read_begin();
+        found = vmap_entry(o->gpu, &m);
+        if (!vmap_read_changed(g)) break;
+    }
+    if (!found || m.gpu != o->gpu) return 0;
+    r->gpu = m.gpu, r->size = m.size;
+    r->page = (uint64_t *)(uintptr_t)(RENDER_ARENA_BASE + m.page_off);
+    r->run = (uint32_t *)(uintptr_t)(RENDER_ARENA_BASE + m.run_off);
+    return 1;
 }
 uint64_t nvn_gpu_guest(uint64_t gpu) {
     /* (mkw-recomp: nothing is mapped below the system region at 16 MB: a small address is an unbound buffer, which
        TOTK's fully committed 4 GB window read as zeros and MKW's sparse window faults on) */
     if (gpu < VBASE) return gpu >= HOS_SYSTEM_BASE && gpu < HOS_SPACE_END ? gpu : 0;
-    const struct nvn_vmap *m = vmap_find(gpu);
-    if (!m) return 0;
-    const uint64_t p = m->page[(gpu - m->gpu) / VPAGE];
-    return p ? p + (gpu - m->gpu) % VPAGE : 0;
+    for (;;) {
+        const uint64_t g = vmap_read_begin();
+        render_arena_vmap m = {0, 0, 0, 0, 0};
+        uint64_t p = 0;
+        if (vmap_entry(gpu, &m)) p = VMAP_PAGE(&m, (gpu - m.gpu) / VPAGE);
+        if (vmap_read_changed(g)) continue;
+        p = vmap_guest_page(p);
+        return p ? p + (gpu - m.gpu) % VPAGE : 0;
+    }
 }
 uint8_t *nvn_gpu_host(uint64_t gpu) {
     const uint64_t g = nvn_gpu_guest(gpu);
@@ -146,12 +273,24 @@ uint64_t nvn_gpu_contiguous(uint64_t gpu, uint64_t n) {
         if (gpu < HOS_SYSTEM_BASE || gpu >= HOS_SPACE_END) return 0;
         return n < HOS_SPACE_END - gpu ? n : HOS_SPACE_END - gpu;
     }
-    const struct nvn_vmap *m = vmap_find(gpu);
-    if (!m) return 0;
-    const uint64_t i = (gpu - m->gpu) / VPAGE;
-    if (!m->page[i]) return 0;
-    const uint64_t have = (uint64_t)m->run[i] * VPAGE - (gpu - m->gpu) % VPAGE;
-    return have < n ? have : n;
+    for (;;) {
+        const uint64_t g = vmap_read_begin();
+        render_arena_vmap m = {0, 0, 0, 0, 0};
+        uint64_t p = 0, run = 0, i = 0;
+        if (vmap_entry(gpu, &m)) {
+            i = (gpu - m.gpu) / VPAGE;
+            p = VMAP_PAGE(&m, i), run = VMAP_RUN(&m, i);
+        }
+        if (vmap_read_changed(g)) continue;
+        p = vmap_guest_page(p);
+        if (!p || !run) return 0;
+        const uint64_t room = (m.size / VPAGE - i) < run ? m.size / VPAGE - i : run;   /* (pages, inside the map) */
+        const uint64_t in = (gpu - m.gpu) % VPAGE, window = HOS_SPACE_END - p;   /* (bytes to the window's end) */
+        uint64_t have = room * VPAGE;
+        if (have > window) have = window;
+        have -= in;
+        return have < n ? have : n;
+    }
 }
 int nvn_gpu_read(uint64_t gpu, void *dst, uint64_t n) {
     uint8_t *d = (uint8_t *)dst;
@@ -315,19 +454,9 @@ NV(nvnMemoryPoolInitialize) {
     if (o->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) {
         if (b->mem || !o->size || o->size % VPAGE) die("virtual pool storage %#llx size %#llx", (unsigned long long)b->mem,
                                                        (unsigned long long)o->size);
-        struct nvn_vmap *m = (struct nvn_vmap *)calloc(1, sizeof *m);
-        m->page = (uint64_t *)calloc(o->size / VPAGE, sizeof(uint64_t));
-        m->run = (uint32_t *)calloc(o->size / VPAGE, sizeof(uint32_t));
-        if (!m->page || !m->run || o->size >= VBASE) die("virtual pool of %#llx bytes", (unsigned long long)o->size);
-        AcquireSRWLockExclusive(&vmap_lock);
-        m->gpu = next_vbase;
-        m->size = o->size;
-        next_vbase += (o->size + VPAGE - 1) & ~(VPAGE - 1);
-        m->next = vmaps;
-        vmaps = m;
-        InterlockedIncrement(&vmap_gen);
-        ReleaseSRWLockExclusive(&vmap_lock);
-        o->gpu = m->gpu;
+        if (o->size >= VBASE) die("virtual pool of %#llx bytes", (unsigned long long)o->size);
+        o->gpu = vmap_add(o->size);
+        if (!o->gpu) die("more than %d virtual pools at once", RENDER_ARENA_VMAPS);
         OLOG("virtual pool %#llx bytes at GPU %#llx", (unsigned long long)o->size, (unsigned long long)o->gpu);
         if (getenv("HOS_NVN_LOG_VMAP"))
             hos_log("nvn: virtual pool %#llx bytes at GPU %#llx (flags %#x, lr %#llx)", (unsigned long long)o->size,
@@ -359,25 +488,12 @@ static int no_pool(Ctx *c, const char *what) {
 NV(nvnMemoryPoolFinalize) {
     if (no_pool(c, "finalize")) return;
     nvn_pool *o = (nvn_pool *)P(0);
-    struct nvn_vmap *vm = pool_vmap(o);
-    if (vm) {   /* (its GPU range is not reused) */
+    vmap_ref vm;
+    if (pool_vmap(o, &vm)) {   /* (its GPU range is not reused) */
         int mapped = 0;   /* (pages still mapped: what the GPU drew there goes into their memory first) */
-        for (uint64_t k = 0; k < vm->size / VPAGE && !mapped; k++) mapped = vm->page[k] != 0;
-        if (mapped) rx_nvn_vmap_changing(vm->gpu, vm->size);
-        AcquireSRWLockExclusive(&vmap_lock);
-        int found = 0;
-        for (struct nvn_vmap **p = &vmaps; *p; p = &(*p)->next)
-            if (*p == vm) {
-                *p = vm->next;
-                found = 1;
-                break;
-            }
-        if (found) {   /* (kept: a lookup may still hold it) */
-            vm->next = dead_vmaps;
-            dead_vmaps = vm;
-        }
-        InterlockedIncrement(&vmap_gen);
-        ReleaseSRWLockExclusive(&vmap_lock);
+        for (uint64_t k = 0; k < vm.size / VPAGE && !mapped; k++) mapped = vm.page[k] != 0;
+        if (mapped) rx_nvn_vmap_changing(vm.gpu, vm.size);
+        vmap_kill(vm.gpu);
     } else if (o->mem) {
         hos_gpu_track(o->gpu, o->size, 0);
         game_prompts_pool_gone(o->mem);   /* (longshot: the prompts' textures no longer written there: system/prompts) */
@@ -420,8 +536,8 @@ NV(nvnMemoryPoolMapVirtual) {
     if (no_pool(c, "map virtual")) return;
     nvn_pool *v = (nvn_pool *)P(0);
     const int n = I(1);
-    struct nvn_vmap *vm = pool_vmap(v);
-    if (!vm || n < 0) die("MapVirtual on a pool that is not virtual");
+    vmap_ref vmr, *vm = &vmr;
+    if (!pool_vmap(v, vm) || n < 0) die("MapVirtual on a pool that is not virtual");
     const uint8_t *r = (const uint8_t *)PN(2, 0x28ull * (uint64_t)n);
     for (int i = 0; i < n; i++) {
         uint64_t pool, size;
@@ -468,12 +584,7 @@ NV(nvnMemoryPoolMapVirtual) {
                         (unsigned long long)nz, (unsigned long long)c->x[30]);
             }
         }
-        AcquireSRWLockExclusive(&vmap_lock);
-        for (uint64_t k = 0; k < size / VPAGE; k++)
-            vm->page[(uint64_t)voff / VPAGE + k] = p ? p->gpu + (uint64_t)poff + k * VPAGE : 0;
-        vmap_runs(vm);
-        InterlockedIncrement(&vpage_gen);
-        ReleaseSRWLockExclusive(&vmap_lock);
+        vmap_set(vm, (uint64_t)voff / VPAGE, size / VPAGE, p ? p->gpu + (uint64_t)poff : 0);
     }
     RET(1);
 }
@@ -1376,53 +1487,14 @@ NV(nvnQueueSetDebugLabel) {}
 /* Recording copies and command buffer segments come from power-of-two free lists and go back to them. Through the
    process heap (~13k copies a frame, segments freed at Finalize and made again), the frees decommitted pages that the
    next allocations faulted in again: NtFreeVirtualMemory ~0.6% of the recording thread (ModuleSystemWorker1), more in
-   page faults. A class keeps at most POOL_KEEP bytes; the rest goes back to the heap. NVN_NO_POOL=1: the heap. */
-#define POOL_MIN 6       /* 64 bytes */
-#define POOL_MAX 26      /* 64 MiB: bigger blocks use the heap */
-#define POOL_KEEP (64ull << 20)
-static SRWLOCK pool_lock = SRWLOCK_INIT;
-static void *pool_head[POOL_MAX + 1];
-static uint64_t pool_bytes[POOL_MAX + 1];
-static int pool_off(void) {
-    static int off = -1;
-    if (off < 0) off = env_on("NVN_NO_POOL");
-    return off;
+   page faults. The lists are the render arena's (host/render_arena.c: a class keeps at most 64 MB resident), so a
+   recording and every copy it names lie in the arena (gpu/render/render_arena.h). NVN_NO_POOL=1: nothing kept warm. */
+static unsigned pool_class(size_t n) { return render_arena_class(n); }
+/* a block of at least n bytes; *cls its class */
+static void *pool_get(size_t n, unsigned *cls, const char *what) {   /* (never NULL) */
+    return render_arena_get(n, cls, what);
 }
-static unsigned pool_class(size_t n) {
-    unsigned c = POOL_MIN;
-    while (c <= POOL_MAX && ((size_t)1 << c) < n) c++;
-    return c;
-}
-/* a block of at least n bytes; *cls its class (POOL_MAX + 1: from the heap, n bytes) */
-static void *pool_get(size_t n, unsigned *cls, const char *what) {   /* (never NULL: hos_xmalloc) */
-    const unsigned c = pool_off() ? POOL_MAX + 1 : pool_class(n);
-    *cls = c;
-    if (c > POOL_MAX) return hos_xmalloc(n, what);
-    AcquireSRWLockExclusive(&pool_lock);
-    void *b = pool_head[c];
-    if (b) {
-        pool_head[c] = *(void **)b;
-        pool_bytes[c] -= (uint64_t)1 << c;
-    }
-    ReleaseSRWLockExclusive(&pool_lock);
-    return b ? b : hos_xmalloc((size_t)1 << c, what);
-}
-static void pool_put(void *b, unsigned cls) {
-    if (!b) return;
-    if (cls > POOL_MAX) {
-        free(b);
-        return;
-    }
-    AcquireSRWLockExclusive(&pool_lock);
-    const int keep = pool_bytes[cls] + ((uint64_t)1 << cls) <= POOL_KEEP;
-    if (keep) {
-        *(void **)b = pool_head[cls];
-        pool_head[cls] = b;
-        pool_bytes[cls] += (uint64_t)1 << cls;
-    }
-    ReleaseSRWLockExclusive(&pool_lock);
-    if (!keep) free(b);
-}
+static void pool_put(void *b, unsigned cls) { render_arena_put(b, cls); }
 
 /* (longshot) A command buffer's recording buffer lives in host memory, and its pointers in this table, not in the
    object (guest memory). The object holds its slot's number; a slot names the object it belongs to, so a slot number
@@ -1474,7 +1546,7 @@ static void cmd_release(nvn_cmd *o) {   /* the object's slot and recording buffe
     if (r->seg) {
         InterlockedAdd64(&seg_bytes, -(LONG64)(r->end - r->seg));
         InterlockedDecrement64(&seg_count);
-        pool_put(r->seg, pool_off() ? POOL_MAX + 1 : pool_class((size_t)(r->end - r->seg)));
+        pool_put(r->seg, pool_class((size_t)(r->end - r->seg)));
     }
     AcquireSRWLockExclusive(&cmd_lock);
     memset(r, 0, sizeof *r);
@@ -1521,7 +1593,7 @@ static void cmd_reserve_rec(cmd_rec *o, size_t need) {
     if (o->seg) {
         memcpy(b, o->seg, used);
         InterlockedAdd64(&seg_bytes, -(LONG64)(o->end - o->seg));
-        pool_put(o->seg, pool_off() ? POOL_MAX + 1 : pool_class((size_t)(o->end - o->seg)));
+        pool_put(o->seg, pool_class((size_t)(o->end - o->seg)));
     } else {
         InterlockedIncrement64(&seg_count);
     }
@@ -2376,7 +2448,7 @@ static void tex_copy(const nvn_tex **dst, uint64_t t) {
     size_t s = (size_t)(h >> 20) & (pin_slots - 1);
     while (pins[s] && !pin_same(pins[s], o)) s = (s + 1) & (pin_slots - 1);
     if (!pins[s]) {
-        pins[s] = (nvn_tex *)malloc(sizeof(nvn_tex));
+        pins[s] = (nvn_tex *)render_arena_alloc(sizeof(nvn_tex), "native NVN: texture copy");   /* (records name it) */
         *pins[s] = *o;
         __atomic_fetch_add(&npins, 1, __ATOMIC_RELAXED);
     }

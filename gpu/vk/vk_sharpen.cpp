@@ -46,7 +46,8 @@ struct Dead {
 
 struct State {
     std::mutex mu;
-    bool tried = false, made = false;
+    bool tried = false, made = false;   // (what both formats' shaders share)
+    bool pipe_tried[2]{};
     VkDescriptorSetLayout set = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkPipeline pipe[2]{};   // [RGBA16F]
@@ -124,9 +125,29 @@ bool make(State& s) {
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     if (vkCreateSampler(dev.device, &si, nullptr, &s.point) != VK_SUCCESS) return false;
-    if (!make_pipe(s, BUILTIN_SPV(SHARPEN_COMP_SPV), s.pipe[0]) || !make_pipe(s, BUILTIN_SPV(SHARPEN_RGBA_COMP_SPV), s.pipe[1]))
-        return false;
     return s.made = true;
+}
+
+/// Whether the device stores into B10G11R11 (the packed shader needs the feature, which is optional in Vulkan)
+bool packed_stores() {
+    static const bool ok = [] {
+        if (!dev.features.shaderStorageImageExtendedFormats) return false;
+        VkFormatProperties props{};
+        vkGetPhysicalDeviceFormatProperties(dev.physical, VK_FORMAT_B10G11R11_UFLOAT_PACK32, &props);
+        return (props.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
+    }();
+    return ok;
+}
+
+/// The pipeline of one format, made when a picture first comes in it: a device without one keeps the other
+bool make_format(State& s, bool rgba) {
+    if (!make(s)) return false;
+    if (!s.pipe_tried[rgba]) {
+        s.pipe_tried[rgba] = true;
+        if (rgba) make_pipe(s, BUILTIN_SPV(SHARPEN_RGBA_COMP_SPV), s.pipe[1]);
+        else if (packed_stores()) make_pipe(s, BUILTIN_SPV(SHARPEN_COMP_SPV), s.pipe[0]);
+    }
+    return s.pipe[rgba] != VK_NULL_HANDLE;
 }
 
 /// The copy of a w x h picture in `format`, made in cmd when it is not that
@@ -222,7 +243,9 @@ bool sharpen_run(VkCommandBuffer cmd, Texture* picture, const Texture* in) {
     State& s = st();
     std::lock_guard lk(s.mu);
     const char* why = not_sharpened(picture);
-    if (!why && !make(s)) why = "its shader was not made";
+    const bool rgba = picture && picture->format == VK_FORMAT_R16G16B16A16_SFLOAT;
+    if (!why && !rgba && !packed_stores()) why = "the device does not store into B10G11R11";
+    if (!why && !make_format(s, rgba)) why = "its shader was not made";
     const VkImageView view = why ? VK_NULL_HANDLE : picture_view(s, picture);
     if (!why && !view) why = "no view of the picture";
     if (!why) end_pass(cmd);
@@ -245,7 +268,6 @@ bool sharpen_run(VkCommandBuffer cmd, Texture* picture, const Texture* in) {
     vkCmdCopyImage(cmd, picture->image, VK_IMAGE_LAYOUT_GENERAL, s.image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
     const VkImageView depth = scene_depth(cmd, in, pc);
     full_barrier(cmd, "sharpness: its copy");
-    const bool rgba = picture->format == VK_FORMAT_R16G16B16A16_SFLOAT;
     // (with no depth its binding is given the copy, which the shader does not read there)
     const VkDescriptorImageInfo info[3] = {
         {s.point, s.view, VK_IMAGE_LAYOUT_GENERAL},

@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: p
 from srccut import block   # noqa: E402
 from test_fg_scale_sharpen import SHIM   # noqa: E402
 
-RUN_ALL_ARGS = ["--cxx", "g++"]
+RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / "gpu" / "vk"
@@ -112,6 +112,45 @@ int main() {
 '''
 
 
+# make_format over stand-ins: which of the two pipelines a device gets, for (the feature, the format, its shader made)
+DEVICES = r'''
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
+using VkFormatFeatureFlags = uint32_t;
+using VkPipeline = int*;
+#define VK_NULL_HANDLE nullptr
+#define VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT 2u
+#define VK_FORMAT_B10G11R11_UFLOAT_PACK32 122
+#define BUILTIN_SPV(x) x
+enum { SHARPEN_COMP_SPV, SHARPEN_RGBA_COMP_SPV };
+struct VkFormatProperties { VkFormatFeatureFlags optimalTilingFeatures; };
+static struct { struct { bool shaderStorageImageExtendedFormats; } features; void* physical; } dev;
+static bool stores, builds[2];
+static int tries[2], pipe_made;
+static void vkGetPhysicalDeviceFormatProperties(void*, int, VkFormatProperties* p) { p->optimalTilingFeatures = stores ? 2u : 1u; }
+struct State { bool pipe_tried[2]{}; VkPipeline pipe[2]{}; };
+static bool make(State&) { return true; }
+static bool make_pipe(State&, int which, VkPipeline& pipe) {
+    tries[which]++;
+    pipe = builds[which] ? &pipe_made : nullptr;
+    return pipe != nullptr;
+}
+@FUNCTIONS@
+int main(int, char** v) {   // feature, format, packed builds, rgba builds -> packed sharpened, rgba sharpened
+    dev.features.shaderStorageImageExtendedFormats = v[1][0] == '1', stores = v[1][1] == '1';
+    builds[0] = v[1][2] == '1', builds[1] = v[1][3] == '1';
+    State s;
+    for (int again = 0; again < 2; again++) {
+        CHECK(make_format(s, false) == (v[2][0] == '1'));
+        CHECK(make_format(s, true) == (v[2][1] == '1'));
+    }
+    CHECK(tries[0] == (v[1][0] == '1' && v[1][1] == '1') && tries[1] == 1);   // (never on a device that lacks it, and once)
+}
+'''
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="g++")
@@ -128,6 +167,13 @@ def main():
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Wno-unused-function",
                         "-Wno-unused-const-variable", str(cpp), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
+        vk = (VK / "vk_sharpen.cpp").read_text(encoding="utf-8")
+        cut = "\n".join("static " + block(vk, f) for f in ("bool packed_stores(", "bool make_format("))
+        cpp, exe = Path(tmp) / "devices.cpp", Path(tmp) / "devices"
+        cpp.write_text(DEVICES.replace("@FUNCTIONS@", cut), encoding="utf-8")
+        subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", str(cpp), "-o", str(exe)], check=True)
+        for device, sharpened in (("1111", "11"), ("0111", "01"), ("1011", "01"), ("1101", "01"), ("1110", "10")):
+            subprocess.run([str(exe), device, sharpened], check=True)
         glslang = shutil.which(a.glslang)
         for d in ([], ["-DSHARPEN_RGBA16F"]) if glslang else ():
             r = subprocess.run([glslang, "-V", "--target-env", "vulkan1.2", *d, "-o", str(Path(tmp) / "s.spv"), str(comp)],

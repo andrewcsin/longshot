@@ -28,6 +28,7 @@
 //! Script mods start through [`ScriptHost`]; native system mods through [`Mod`]. After the scan everything here runs
 //! on the main thread; the Mods tab's thread reads a published snapshot ([`TabHandle`]) and queues its edits there.
 
+mod arrive;
 mod exefs;
 mod hot;
 pub mod language;
@@ -347,6 +348,12 @@ pub struct Row {
     /// It was started again by itself once: stopped by its faults again, it stays stopped.
     auto_restarted: bool,
     gone: bool,
+    /// Added while the game runs ([`Loader::sync_mods`]).
+    late: bool,
+    /// (live) it may be removed while the game runs too.
+    hot: bool,
+    /// (late) what its folder looked like when it was added.
+    sig: u64,
     /// Stopped for a reload: starts again at the next frame (a reap of the old instance is not its stop).
     reloading: bool,
 }
@@ -396,6 +403,9 @@ impl Row {
             auto_restart_at: None,
             auto_restarted: false,
             gone: false,
+            late: false,
+            hot: false,
+            sig: 0,
             reloading: false,
         }
     }
@@ -468,8 +478,13 @@ pub struct Loader {
     reload_key_was: bool,
     /// [`Loader::scan`] ran.
     scanned: bool,
-    /// The order and the switches at the start ([`Loader::changed`] compares with it).
-    start_key: u64,
+    /// Each row's id and switch as the start made them ([`Loader::changed`] compares with them), with those of the
+    /// mods that joined the running game since.
+    start_rows: Vec<(String, u16)>,
+    /// The mods removed while the game runs that stay until the next start.
+    removed_later: Vec<String>,
+    /// The pins the profile names that could not be read while the game runs: they load at the next start.
+    pins_missing: Vec<String>,
     /// The content stage's declarations, each mod's, for the runtime's services ([`Loader::start`]).
     content_kept: Vec<(ModId, content::plan::Content)>,
     /// The game's tree schema was looked at this run (made, or found made: the content stage's).
@@ -663,7 +678,9 @@ impl Loader {
             watch,
             reload_key_was: false,
             scanned: false,
-            start_key: KEY_NONE,
+            start_rows: Vec::new(),
+            removed_later: Vec::new(),
+            pins_missing: Vec::new(),
             content_kept: Vec::new(),
             schema_checked: false,
             layers_host: None,
@@ -859,7 +876,7 @@ impl Loader {
         let player_mods = !self.rows.is_empty();
         self.scan_systems(player_mods);
         if self.rows.is_empty() && self.pending_systems.is_empty() {
-            self.start_key = self.state_key();
+            self.start_rows = Vec::new();
             self.publish_rows(None);
             return;
         }
@@ -885,7 +902,7 @@ impl Loader {
             // it on, so its switch_on was still the made row's, and the first switch's pass stopped it)
             r.switch_on = r.enabled;
         }
-        self.start_key = self.state_key();
+        self.start_rows = self.rows.iter().map(|r| (r.id.clone(), self.row_key(r))).collect();
         self.publish_rows(None);
     }
 
@@ -1189,6 +1206,7 @@ impl Loader {
     /// its script does, and not to wait for one or be unable to start; a mod with no script is asked nothing.
     fn gives_presets(&self, r: &Row) -> bool {
         !r.id.starts_with("system/")
+            && !r.gone
             && matches!(r.kind, RowKind::Manifest { .. })
             && self.row_loads(r)
             && !r.turning_off
@@ -1941,54 +1959,8 @@ impl Loader {
             if !self.rows[i].is_manifest() {
                 continue;
             }
-            let id = self.rows[i].id.clone();
-            let entry = self.list.entry(&id).cloned();
-            let mut granted = trust::granted(
-                entry.as_ref().and_then(|e| e.raw("granted")),
-                self.trusted(&id).and_then(|e| e.raw("granted")),
-            );
-            let r = &mut self.rows[i];
-            r.version = entry.as_ref().and_then(|e| e.string("version")).flatten();
-            if r.system {
-                // (a system mod: granted what its manifest lists, whatever profile.json says, never pinned)
-                r.version = None;
-                granted = self.manifest(&id).map(|m| {
-                    let names: Vec<String> = m.all_permissions().map(|(p, _)| format!("\"{p}\"")).collect();
-                    format!("[{}]", names.join(","))
-                });
-            }
-            if self.tests_on() && !self.rows[i].system {
-                // (a mod tested is granted what its manifest lists, as the run asks; of the unsafe tier only what the
-                // player's trust file grants it)
-                let trusted = trust::names(
-                    &trust::granted(None, self.trusted(&id).and_then(|e| e.raw("granted"))).unwrap_or_default(),
-                );
-                granted = self.manifest(&id).map(|m| {
-                    let names: Vec<String> = m
-                        .all_permissions()
-                        .filter(|(p, _)| {
-                            let name = p.to_string();
-                            !trust::is_unsafe(&name) || trusted.contains(&name)
-                        })
-                        .map(|(p, _)| format!("\"{p}\""))
-                        .collect();
-                    format!("[{}]", names.join(","))
-                });
-            }
-            let r = &mut self.rows[i];
-            r.had_granted = granted.is_some();
-            r.listed_granted = granted;
-            let path = r.path.clone();
-            if matches!(r.kind, RowKind::Manifest { package: false })
-                && [path.join("romfs"), path.join("patches")]
-                    .iter()
-                    .any(|p| self.cfg.disk.kind(p) == Some(EntryKind::Dir))
-            {
-                self.rows[i].files = true;
-            }
-            if self.rows[i].is_manifest() && self.manifest(&id).is_some_and(|m| m.lists(Permission::GfxShader)) {
-                self.rows[i].reshade = self.has_folder(&self.rows[i], "reshade");
-            }
+            let entry = self.list.entry(&self.rows[i].id).cloned();
+            self.listed_state(i, entry.as_ref());
         }
         let mut list = Vec::new();
         for i in 0..self.rows.len() {
@@ -2258,6 +2230,10 @@ impl Loader {
                 break;
             }
         }
+        for i in 0..self.rows.len() {
+            let r = &self.rows[i];
+            self.rows[i].hot = r.live && !r.system && self.blocker(i).is_none();
+        }
     }
 
     // ---- running: the acquire phase ----
@@ -2312,6 +2288,10 @@ impl Loader {
             self.gone(main, services, &id, &stop);
             self.tab_dirty = true;
         }
+        // (a removed mod that has stopped: dropped, and a copy of it elsewhere in the folder found)
+        if !self.switch_dirty && self.retire(services) {
+            self.sync_mods(services);
+        }
         // (a switch, a start or a stop: whether the mods that give presets are others now)
         let granted = self.note_shader_grants(services);
         if (self.tab_dirty || granted) && self.reshade_sources() != self.reshade_from {
@@ -2326,7 +2306,7 @@ impl Loader {
     /// imports them). `true` while more wait.
     fn start_pending(&mut self, main: &MainThread, services: &mut Services, scripts: &mut dyn ScriptHost) -> bool {
         let Some(i) = (0..self.rows.len())
-            .filter(|&i| self.rows[i].state == State::Pending)
+            .filter(|&i| self.rows[i].state == State::Pending && !self.rows[i].gone)
             .min_by_key(|&i| self.rows[i].load_order)
         else {
             return false;
@@ -2589,13 +2569,15 @@ impl Loader {
             let row = self.rows.iter().position(|r| r.id == e.id);
             if let (Some(store), (Some(v), Some(h))) = (&store, &pin) {
                 let dir = crate::store_disk::pin_dir(store, &e.id, v, h);
-                if row.is_none_or(|i| self.rows[i].path != dir) {
+                // (a mod not here yet is added while the game runs where the folder is watched: sync_mods)
+                if row.map_or(!self.watches(), |i| self.rows[i].path != dir) {
                     moved.push(e.id.clone());
                     continue;
                 }
             }
             if let Some(i) = row
                 && !self.rows[i].system
+                && !self.rows[i].gone
                 && self.rows[i].enabled != e.enabled
             {
                 self.rows[i].enabled = e.enabled;
@@ -2607,7 +2589,7 @@ impl Loader {
             }
         }
         for r in &self.rows {
-            if self.pinned(&r.path) && !now.mods.iter().any(|e| e.id == r.id) {
+            if !self.watches() && self.pinned(&r.path) && !now.mods.iter().any(|e| e.id == r.id) {
                 moved.push(r.id.clone());
             }
         }
@@ -2666,8 +2648,17 @@ impl Loader {
     /// What changed besides scripts and served files (those rebuild the layers: [`Loader::hot_layers`]): the profile's
     /// `profile.json` read again, its switches applied ([`Loader::list_switches`]); the mods looked at again, their code
     /// checked against the build's (a mod whose code changed asks for its warning again, or waits for a build: the
-    /// Mods tab offers Restart to apply). A mod added or taken away applies at the next start, as the log says.
+    /// Mods tab offers Restart to apply). The mods added or taken away are added or taken out ([`Loader::sync_mods`]).
     fn files_changed(&mut self, main: &MainThread, services: &mut Services, due: &Due) {
+        // (the list's own switches and order are no reason to look at the folders again: the loader writes it too)
+        let named = due.list
+            && self.cfg.list_path().is_some_and(|p| {
+                let now = self.cfg.disk.read(&p, list::LIST_MAX - 1).ok().and_then(|t| ModsList::parse(&t).ok());
+                now.is_some_and(|now| self.list_names_changed(&now))
+            });
+        if due.rescan || named {
+            self.sync_mods(services);
+        }
         if due.list
             && let Some(path) = self.cfg.list_path()
         {
@@ -2677,9 +2668,10 @@ impl Loader {
                     for (i, on) in switches {
                         self.edit_one(main, services, i, u8::from(on));
                     }
+                    let later: Vec<String> = later.into_iter().filter(|id| self.row(id).is_none()).collect();
                     if !later.is_empty() {
                         log(&format!(
-                            "mods: {} changed: {} apply at the next start (a mod added or taken away)",
+                            "mods: {} changed: {} apply at the next start (no such mod here now)",
                             path.display(),
                             later.join(", ")
                         ));
@@ -2697,8 +2689,7 @@ impl Loader {
             self.read_trust();
             self.code_status();
             self.publish(services);
-            log("mods: the mods' files changed: their code is checked against the build's; a mod added or taken away \
-                 applies at the next start");
+            log("mods: the mods' files changed: their code is checked against the build's");
         }
     }
 
@@ -2710,7 +2701,7 @@ impl Loader {
         let mut switches = Vec::new();
         let mut later = Vec::new();
         for (i, r) in self.rows.iter().enumerate() {
-            if r.system || r.dev {
+            if r.system || r.dev || r.gone {
                 continue;
             }
             match now.entry(&r.id) {
@@ -2742,6 +2733,9 @@ impl Loader {
         id: &str,
         reason: Reason,
     ) -> bool {
+        if self.row(id).is_some_and(|i| self.rows[i].gone) {
+            return false;
+        }
         let why = reason.why();
         let Some(i) = self.row(id) else { return false };
         if !self.rows[i].running {
@@ -2869,7 +2863,10 @@ impl Loader {
                     log(&format!("mods: {id}: its HUD root {key} was not moved"));
                 }
             }
-            Edit::ProfileChanged => self.profile_changed(),
+            Edit::ProfileChanged => {
+                self.profile_changed();
+                self.sync_mods(services);
+            }
             Edit::Restart { id } => {
                 if let Some(i) = self.row(&id)
                     && self.rows[i].chosen.is_some()
@@ -2886,6 +2883,9 @@ impl Loader {
     /// script mod turned on that lacks a grant waits for the player's answer to the prompt.
     fn edit_one(&mut self, _main: &MainThread, services: &mut Services, i: usize, op: u8) {
         let r = &self.rows[i];
+        if r.gone {
+            return; // (removed, and on its way out)
+        }
         if (op == 2 || op == 3)
             && (r.system
                 || (if op == 2 {
@@ -3059,6 +3059,8 @@ impl Loader {
     #[must_use]
     pub fn texts(&self, i: usize, services: Option<&Services>) -> (String, String) {
         let r = &self.rows[i];
+        let removed = self.removed_later.contains(&r.id);
+        const REMOVED: &str = "Removed while the game runs: it stays until the next start.";
         if let RowKind::Files { romfs, exefs, cheats } = r.kind {
             let mut has: Vec<String> = Vec::new();
             if romfs {
@@ -3093,7 +3095,11 @@ impl Loader {
                 note.push_str(&exefs_note(e, r.enabled));
             }
             // (its code modules' states are a line of their own on its page: TabRow::modules)
-            if r.enabled != r.start_enabled {
+            if removed {
+                note.push_str(REMOVED);
+            } else if r.late {
+                note.push_str("Added while the game runs: applies at the next start.");
+            } else if r.enabled != r.start_enabled {
                 note.push_str("Applies at the next start.");
             }
             return (format!("A mod of the emulators' layout: {}.", has.join(", ")), note.trim_end().to_owned());
@@ -3159,7 +3165,7 @@ impl Loader {
             State::Stopped => format!("Stopped for this session: {}.", r.why),
         };
         let mut all = self.list_note();
-        all.push_str(&note);
+        all.push_str(if removed { REMOVED } else { &note });
         (detail.trim_end().to_owned(), all.trim_end().to_owned())
     }
 
@@ -3218,30 +3224,45 @@ impl Loader {
         self.tab_dirty = false;
     }
 
+    /// A row's switch as the restart question sees it. A live row's takes effect at once, so it counts as neither on
+    /// nor off. A row whose code waits for a build ([`waits_for_build`]) counts apart, so accepting a mod's code asks
+    /// for the restart too (the one that builds it in).
+    fn row_key(&self, r: &Row) -> u16 {
+        let switch = if r.live {
+            0x102
+        } else if r.enabled {
+            0x101
+        } else {
+            0x100
+        };
+        switch | if waits_for_build(r) { 0x10 } else { 0 }
+    }
+
     /// The order and the switches that take effect at the next start as one number (FNV-1a over each row's id and
-    /// switch, `game/mods.c`'s `state_key`): what the restart question compares with the start's. A live row's switch
-    /// takes effect at once, so it counts as neither on nor off. A row whose code waits for a build ([`waits_for_build`])
-    /// counts apart, so accepting a mod's code asks for the restart too (the one that builds it in).
-    fn state_key(&self) -> u64 {
+    /// switch, `game/mods.c`'s `state_key`), after the pins moved and the mods removed that wait for it.
+    fn key_of<'a>(waiting: impl Iterator<Item = &'a String>, rows: impl Iterator<Item = (&'a str, u16)>) -> u64 {
         let mut h = KEY_NONE;
-        for b in self.profile_moved.iter().flat_map(|id| id.bytes().chain([0])) {
+        for b in waiting.flat_map(|id| id.bytes().chain([0])) {
             h = (h ^ u64::from(b)).wrapping_mul(KEY_PRIME);
         }
-        for r in &self.rows {
-            for b in r.id.bytes() {
+        for (id, key) in rows {
+            for b in id.bytes() {
                 h = (h ^ u64::from(b)).wrapping_mul(KEY_PRIME);
             }
-            let switch = if r.live {
-                0x102
-            } else if r.enabled {
-                0x101
-            } else {
-                0x100
-            };
-            let build = if waits_for_build(r) { 0x10 } else { 0 };
-            h = (h ^ (switch | build)).wrapping_mul(KEY_PRIME);
+            h = (h ^ u64::from(key)).wrapping_mul(KEY_PRIME);
         }
         h
+    }
+
+    fn start_key(&self) -> u64 {
+        Self::key_of([].iter(), self.start_rows.iter().map(|(id, k)| (id.as_str(), *k)))
+    }
+
+    /// Whether the file layers' mods changed in order or switch since the start: a mod added late that waits for the
+    /// next start is in no layer, and does not hold a rebuild of the others'.
+    fn layers_changed(&self) -> bool {
+        let rows = self.rows.iter().filter(|r| !r.late || self.start_rows.iter().any(|s| s.0 == r.id));
+        Self::key_of(self.profile_moved.iter(), rows.map(|r| (r.id.as_str(), self.row_key(r)))) != self.start_key()
     }
 
     /// The mods that are on and whose code waits for a build, by id in the list's order: a restart that applies the
@@ -3255,8 +3276,9 @@ impl Loader {
     /// 0 while the order and the switches are the start's, else a number for them (the menu's restart question).
     #[must_use]
     pub fn changed(&self) -> u64 {
-        let k = self.state_key();
-        if k == self.start_key { 0 } else { k | 1 }
+        let waiting = self.profile_moved.iter().chain(&self.removed_later).chain(&self.pins_missing);
+        let k = Self::key_of(waiting, self.rows.iter().map(|r| (r.id.as_str(), self.row_key(r))));
+        if k == self.start_key() { 0 } else { k | 1 }
     }
 
     pub(crate) fn found_of(&self, i: usize) -> Option<(&ModManifest, bool)> {

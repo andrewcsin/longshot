@@ -2559,3 +2559,443 @@ fn a_players_mod_stopped_by_its_faults_stays_stopped() {
     assert_eq!(l.rows()[l.row("a/hud").unwrap()].state, State::Stopped);
     assert_eq!(s.started, ["a/hud"]);
 }
+
+// ---- mods added and removed while the game runs (arrive.rs)
+
+/// The builder's `profile_changed`, and the frames it takes effect in.
+fn changed_now(l: &mut Loader, main: &MainThread, services: &mut Services, s: &mut Scripts) {
+    l.tab().edit(Edit::ProfileChanged);
+    for _ in 0..6 {
+        l.frame(main, services, s);
+    }
+}
+
+fn profile(disk: &MemDisk, entries: &[(&str, bool)]) {
+    let mods: Vec<String> = entries.iter().map(|(id, on)| format!("{{\"id\":\"{id}\",\"on\":{on}}}")).collect();
+    disk.put("/p/profile.json", format!("{{\"mods\":[{}]}}", mods.join(",")));
+}
+
+/// A script mod's folder, with `extra` lines of its manifest.
+fn add_script(disk: &MemDisk, id: &str, extra: &str) {
+    disk.put(format!("/p/mods/{id}/mod.toml"), format!("{}{extra}", script_mod(id, "")));
+    disk.put(format!("/p/mods/{id}/main.js"), "");
+}
+
+/// A folder removed with everything in it.
+fn remove_tree(disk: &MemDisk, dir: &Path) {
+    for e in disk.list(dir).unwrap_or_default() {
+        let path = dir.join(e.name.expect("a name"));
+        if e.kind == EntryKind::Dir {
+            remove_tree(disk, &path);
+        } else {
+            assert!(disk.remove_file(&path));
+        }
+    }
+    assert!(disk.remove_dir(dir), "{}", dir.display());
+}
+
+fn row<'a>(l: &'a Loader, id: &str) -> &'a Row {
+    &l.rows()[l.row(id).unwrap_or_else(|| panic!("no row {id}"))]
+}
+
+fn ids(l: &Loader) -> Vec<&str> {
+    l.rows().iter().map(|r| r.id.as_str()).collect()
+}
+
+fn note(l: &Loader, id: &str) -> String {
+    l.texts(l.row(id).expect("a row"), None).1
+}
+
+#[test]
+fn a_presets_mod_added_while_the_game_runs_is_switched_at_once_and_leaves_with_its_folder() {
+    let disk = Arc::new(MemDisk::new());
+    profile(&disk, &[]);
+    disk.put("/p/mods/readme.txt", "x");
+    let (main, mut services, mut l, mut s) = running_looks(&disk);
+    assert!(l.rows().is_empty());
+    looks_mod(&disk, "a/looks");
+    changed_now(&mut l, &main, &mut services, &mut s);
+    let r = row(&l, "a/looks");
+    assert!(r.live && !r.enabled, "off, as a start would have it");
+    assert_eq!(l.changed(), 0, "no restart offered");
+    assert!(gives(&mut l).is_empty());
+    switch(&mut l, &main, &mut services, &mut s, "a/looks", true);
+    assert!(l.take_reshade_changed());
+    assert_eq!(gives(&mut l), ["a/looks"]);
+    assert_eq!(l.changed(), 0);
+    assert!(disk.text("/p/profile.json").unwrap().contains("a/looks"), "its switch is kept");
+    remove_tree(&disk, Path::new("/p/mods/a/looks"));
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert!(l.rows().is_empty());
+    assert!(l.take_reshade_changed());
+    assert!(gives(&mut l).is_empty());
+    assert_eq!(l.changed(), 0);
+    // (and back again: its switch is the profile's)
+    looks_mod(&disk, "a/looks");
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert!(row(&l, "a/looks").enabled);
+    assert_eq!(gives(&mut l), ["a/looks"]);
+    assert_eq!(l.changed(), 0);
+}
+
+#[test]
+fn the_watchs_notice_of_a_new_folder_adds_it() {
+    let disk = Arc::new(MemDisk::new());
+    profile(&disk, &[]);
+    disk.put("/p/mods/readme.txt", "x");
+    let (main, mut services, mut l, mut s) = running_looks(&disk);
+    l.watch().start_for_tests("/p/mods", "/p/profile.json", &[]);
+    add_script(&disk, "a/hud", "");
+    l.watch().notice_for_tests(0, "a/hud/mod.toml");
+    let _ = l.watch().settle_for_tests(crate::watch::QUIET_NS);
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(ids(&l), ["a/hud"]);
+}
+
+#[test]
+fn a_script_mod_added_on_starts_and_one_removed_is_stopped_and_dropped() {
+    let disk = Arc::new(MemDisk::new());
+    add_script(&disk, "a/here", "");
+    profile(&disk, &[("a/here", true)]);
+    let (main, mut services, mut l, mut s) = running_looks(&disk);
+    add_script(&disk, "a/new", "");
+    profile(&disk, &[("a/here", true), ("a/new", true)]);
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert_eq!(row(&l, "a/new").state, State::Running);
+    assert_eq!(s.started, ["a/here", "a/new"]);
+    assert_eq!(l.changed(), 0);
+    assert_eq!(l.tab().snapshot(false).changed, 0);
+    // (one that was here at the start leaves too)
+    remove_tree(&disk, Path::new("/p/mods/a/here"));
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert_eq!(s.stopped, ["a/here"]);
+    assert_eq!(ids(&l), ["a/new"]);
+    assert_eq!(l.changed(), 0);
+    remove_tree(&disk, Path::new("/p/mods/a/new"));
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert!(l.rows().is_empty());
+    assert_eq!(l.changed(), 0);
+    assert!(disk.text("/p/profile.json").unwrap().contains("a/new"), "its entry stays");
+}
+
+#[test]
+fn an_added_mod_waits_for_its_permissions_as_one_at_the_start_does() {
+    let disk = Arc::new(MemDisk::new());
+    profile(&disk, &[]);
+    disk.put("/p/mods/readme.txt", "x");
+    let (main, mut services, mut l, mut s) = running_looks(&disk);
+    disk.put("/p/mods/a/store/mod.toml", script_mod("a/store", "\"storage\""));
+    disk.put("/p/mods/a/store/main.js", "");
+    profile(&disk, &[("a/store", true)]);
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert_eq!(row(&l, "a/store").state, State::Waits);
+    assert!(s.started.is_empty());
+    assert_eq!(l.changed(), 0);
+    // (removed while it waits: gone, with its question)
+    remove_tree(&disk, Path::new("/p/mods/a/store"));
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert!(l.rows().is_empty());
+    // (and one whose entry grants it starts)
+    disk.put("/p/mods/a/ok/mod.toml", script_mod("a/ok", "\"storage\""));
+    disk.put("/p/mods/a/ok/main.js", "");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/ok\",\"on\":true,\"granted\":[\"storage\"]}]}");
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert_eq!(row(&l, "a/ok").state, State::Running);
+}
+
+#[test]
+fn rows_are_added_at_the_end_and_the_tabs_edits_find_theirs() {
+    let disk = Arc::new(MemDisk::new());
+    add_script(&disk, "a/one", "");
+    add_script(&disk, "a/three", "");
+    profile(&disk, &[("a/one", true), ("a/three", true)]);
+    let (main, mut services, mut l, mut s) = running_looks(&disk);
+    add_script(&disk, "a/two", "");
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert_eq!(ids(&l), ["a/one", "a/three", "a/two"]);
+    switch(&mut l, &main, &mut services, &mut s, "a/three", false);
+    assert!(!row(&l, "a/three").enabled && row(&l, "a/one").enabled);
+    let text = disk.text("/p/profile.json").unwrap();
+    assert!(text.find("a/one") < text.find("a/three") && text.find("a/three") < text.find("a/two"), "{text}");
+}
+
+#[test]
+fn an_added_mod_that_a_start_must_make_waits_for_one_and_says_why() {
+    let disk = Arc::new(MemDisk::new());
+    profile(&disk, &[]);
+    disk.put("/p/mods/readme.txt", "x");
+    let (main, mut services, mut l, mut s) = running_looks(&disk);
+    add_script(&disk, "a/files", "");
+    disk.put("/p/mods/a/files/romfs/x.bin", "x");
+    add_script(&disk, "a/saves", "saves = \"separate\"\n");
+    add_script(&disk, "a/code", "");
+    disk.put("/p/mods/a/code/sites.toml", "");
+    disk.put("/p/mods/a/paint/mod.toml", script_mod("a/paint", "\"gfx.textures\""));
+    disk.put("/p/mods/a/paint/main.js", "");
+    disk.put("/p/mods/a/paint/textures/x.png", "x");
+    files_mod(&disk, "grass");
+    changed_now(&mut l, &main, &mut services, &mut s);
+    for (id, why) in [
+        ("a/files", "it changes the game's files"),
+        ("a/saves", "it changes how the game saves"),
+        ("a/code", "it brings code for the game"),
+        ("a/paint", "it replaces textures"),
+    ] {
+        let r = row(&l, id);
+        assert_eq!(r.state, State::Held, "{id}: {}", r.why);
+        assert!(!r.live && note(&l, id).contains(why), "{id}: {}", note(&l, id));
+        assert!(!l.loads(id), "{id}");
+    }
+    assert!(!l.loads("local/grass"), "an emulator mod is on, and waits too");
+    assert!(row(&l, "local/grass").enabled);
+    assert!(note(&l, "local/grass").contains("applies at the next start"), "{}", note(&l, "local/grass"));
+    assert!(s.started.is_empty());
+    assert_ne!(l.changed(), 0, "the restart that applies them is offered");
+    assert!(!l.layers_changed(), "and the other mods' files are still rebuilt");
+    // (switched on, it still waits)
+    switch(&mut l, &main, &mut services, &mut s, "a/files", true);
+    assert!(s.started.is_empty() && !l.loads("a/files"));
+    // (taken away again: nothing waits)
+    for dir in ["a", "grass"] {
+        remove_tree(&disk, &Path::new("/p/mods").join(dir));
+    }
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert!(l.rows().is_empty());
+    assert_eq!(l.changed(), 0);
+}
+
+#[test]
+fn a_playing_files_mod_removed_stays_until_the_next_start() {
+    let disk = Arc::new(MemDisk::new());
+    files_mod(&disk, "grass");
+    profile(&disk, &[("local/grass", true)]);
+    let (main, mut services, mut l, mut s) = running_looks(&disk);
+    remove_tree(&disk, Path::new("/p/mods/grass"));
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert_eq!(ids(&l), ["local/grass"]);
+    assert_ne!(l.changed(), 0);
+    assert!(note(&l, "local/grass").contains("Removed while the game runs"));
+    files_mod(&disk, "grass");
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert_eq!(l.changed(), 0, "back again: nothing waits");
+}
+
+#[test]
+fn a_dependency_that_arrives_late_loads_what_waited_for_it_and_its_leaving_stops_it() {
+    let disk = Arc::new(MemDisk::new());
+    add_script(&disk, "a/app", "dependencies = [\"a/lib >= 1.0.0\"]\n");
+    profile(&disk, &[("a/app", true), ("a/lib", true)]);
+    let (main, mut services, mut l, mut s) = running_looks(&disk);
+    assert_eq!(row(&l, "a/app").state, State::NotLoaded);
+    add_script(&disk, "a/lib", "");
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert_eq!(s.started, ["a/lib", "a/app"], "the one it needs first");
+    assert_eq!(l.changed(), 0);
+    remove_tree(&disk, Path::new("/p/mods/a/lib"));
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert_eq!(ids(&l), ["a/app"]);
+    assert!(s.stopped.contains(&"a/app".to_owned()));
+    assert_eq!(row(&l, "a/app").state, State::NotLoaded);
+    assert_eq!(l.changed(), 0);
+}
+
+#[test]
+fn a_mod_a_start_made_one_needs_is_held_with_it() {
+    let disk = Arc::new(MemDisk::new());
+    add_script(&disk, "a/app", "dependencies = [\"a/lib >= 1.0.0\"]\n");
+    disk.put("/p/mods/a/app/romfs/x.bin", "x");
+    profile(&disk, &[("a/app", true), ("a/lib", true)]);
+    let (main, mut services, mut l, mut s) = running_looks(&disk);
+    add_script(&disk, "a/lib", "");
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert_eq!(row(&l, "a/lib").state, State::Held);
+    assert!(s.started.is_empty());
+    assert_ne!(l.changed(), 0);
+}
+
+#[test]
+fn a_mod_still_being_copied_is_read_again() {
+    let disk = Arc::new(MemDisk::new());
+    profile(&disk, &[]);
+    disk.put("/p/mods/readme.txt", "x");
+    let (main, mut services, mut l, mut s) = running_looks(&disk);
+    disk.put("/p/mods/a/hud/mod.toml", "id = \"a/hud\"\n");
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert_eq!(l.rows().len(), 1);
+    assert_eq!(l.rows()[0].state, State::Broken);
+    add_script(&disk, "a/hud", "");
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert_eq!(ids(&l), ["a/hud"]);
+    assert!(row(&l, "a/hud").live);
+    assert_eq!(l.changed(), 0);
+}
+
+/// A package whose file is its `mod.toml`, with an empty script.
+struct TomlPackages(Arc<MemDisk>);
+
+struct TomlPackage(Arc<MemDisk>, Vec<u8>);
+
+impl Packages for TomlPackages {
+    fn open(&self, path: &Path) -> Result<Box<dyn Package>, PackageError> {
+        let text = self.0.get(path).ok_or(PackageError::Unsupported)?;
+        Ok(Box::new(TomlPackage(Arc::clone(&self.0), text)))
+    }
+}
+
+impl Package for TomlPackage {
+    fn manifest(&self) -> Result<bool, PackageError> {
+        Ok(true)
+    }
+    fn read(&self, name: &str, _limit: usize) -> Result<Vec<u8>, PackageError> {
+        match name {
+            "mod.toml" => Ok(self.1.clone()),
+            "main.js" => Ok(Vec::new()),
+            _ => Err(PackageError::Missing(name.to_owned())),
+        }
+    }
+    fn names(&self) -> Vec<String> {
+        vec!["mod.toml".into(), "main.js".into()]
+    }
+    fn unpack(&self, cache: &Path) -> Result<PathBuf, PackageError> {
+        let dir = cache.join("unpacked");
+        self.0.put(dir.join("main.js"), "");
+        Ok(dir)
+    }
+}
+
+#[test]
+fn a_package_dropped_into_the_folder_starts_and_leaves_with_its_file() {
+    let disk = Arc::new(MemDisk::new());
+    profile(&disk, &[("a/packed", true)]);
+    disk.put("/p/mods/readme.txt", "x");
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut cfg = config(&disk, &[]);
+    cfg.packages = Arc::new(TomlPackages(Arc::clone(&disk)));
+    let mut l = Loader::new(cfg);
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    disk.put("/p/mods/packed.lsmod", script_mod("a/packed", ""));
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert_eq!(s.started, ["a/packed"]);
+    assert_eq!(l.changed(), 0);
+    assert!(disk.remove_file(Path::new("/p/mods/packed.lsmod")));
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert!(l.rows().is_empty());
+    assert_eq!(s.stopped, ["a/packed"]);
+    assert_eq!(l.changed(), 0);
+}
+
+#[test]
+fn a_store_pin_the_profile_adds_starts_and_one_it_drops_is_stopped() {
+    let (store, v12, _) = pin_store();
+    let mem = Arc::new(MemDisk::new());
+    mem.put("/p/mods/readme.txt", "x");
+    profile(&mem, &[]);
+    let disk: Arc<dyn Disk> = Arc::new(crate::store_disk::StoreDisk::new(Arc::clone(&mem) as Arc<dyn Disk>, store));
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk));
+    let mut cfg = config(&mem, &[]);
+    cfg.disk = disk;
+    cfg.switch = pin_switch;
+    let mut l = Loader::new(cfg);
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    let pinned = format!(
+        "{{\"mods\": [{{\"id\": \"owner/pinned\", \"version\": \"1.2.0\", \"hash\": \"{v12}\", \"on\": true}}]}}"
+    );
+    mem.put("/p/profile.json", pinned);
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert_eq!(s.started, ["owner/pinned"]);
+    assert!(l.profile_moved.is_empty());
+    assert_eq!(l.changed(), 0);
+    profile(&mem, &[]);
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert!(l.rows().is_empty(), "{:?}", ids(&l));
+    assert_eq!(s.stopped, ["owner/pinned"]);
+    assert_eq!(l.changed(), 0);
+}
+
+/// A joined mod whose files or textures arrive after it was read (a slow copy): taken out, read again and held, with
+/// the restart offered.
+#[test]
+fn a_joined_mod_that_gains_files_later_is_held() {
+    for (part, why) in [("romfs/x.bin", "it changes the game's files"), ("textures/x.png", "it replaces textures")] {
+        for on in [true, false] {
+            let disk = Arc::new(MemDisk::new());
+            profile(&disk, &[("a/hud", on)]);
+            disk.put("/p/mods/readme.txt", "x");
+            let (main, mut services, mut l, mut s) = running_looks(&disk);
+            l.watch().start_for_tests("/p/mods", "/p/profile.json", &[]);
+            add_script(&disk, "a/hud", "");
+            changed_now(&mut l, &main, &mut services, &mut s);
+            assert!(row(&l, "a/hud").live);
+            assert_eq!(l.changed(), 0);
+            disk.put(format!("/p/mods/a/hud/{part}"), "x");
+            l.watch().notice_for_tests(0, &format!("a/hud/{part}"));
+            let _ = l.watch().settle_for_tests(crate::watch::QUIET_NS);
+            for _ in 0..6 {
+                l.frame(&main, &mut services, &mut s);
+            }
+            let r = row(&l, "a/hud");
+            assert_eq!(r.state, State::Held, "{part} {on}: {}", r.why);
+            assert!(!r.live && note(&l, "a/hud").contains(why), "{}", note(&l, "a/hud"));
+            assert_eq!(s.stopped.len(), usize::from(on), "stopped when it ran");
+            assert_ne!(l.changed(), 0);
+        }
+    }
+}
+
+/// A script mod's unsafe grant is the trust file's: a copy of it added again in the run keeps both that and the yes.
+#[test]
+fn an_added_copy_keeps_the_trust_files_grants_beside_the_runs_yes() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/readme.txt", "x");
+    profile(&disk, &[]);
+    let (main, mut services, mut l, mut s) = running_looks(&disk);
+    disk.put("/p/mods/a/mem/mod.toml", script_mod("a/mem", "\"storage\", \"memory.write\""));
+    disk.put("/p/mods/a/mem/main.js", "");
+    // (the yes of this run, as the prompt keeps it: the unsafe name goes to the trust file alone)
+    l.granted_now.push(("a/mem".to_owned(), "[\"storage\"]".to_owned()));
+    let from =
+        code_mods::from_content(&code_mods::InTree { tree: &exefs::DiskTree(&*disk), dir: Path::new("/p/mods/a/mem") });
+    disk.put(
+        "/p/trust.json",
+        format!("{{\"mods\":[{{\"id\":\"a/mem\",\"from\":\"{from}\",\"granted\":[\"memory.write\"]}}]}}"),
+    );
+    profile(&disk, &[("a/mem", true)]);
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert_eq!(row(&l, "a/mem").state, State::Running, "{}", row(&l, "a/mem").why);
+}
+
+/// A pin the profile adds that the store does not hold: no row, and the start that fetches it is offered.
+#[test]
+fn a_new_pin_that_cannot_be_read_offers_the_restart() {
+    let (store, _, _) = pin_store();
+    let mem = Arc::new(MemDisk::new());
+    mem.put("/p/mods/readme.txt", "x");
+    profile(&mem, &[]);
+    let disk: Arc<dyn Disk> = Arc::new(crate::store_disk::StoreDisk::new(Arc::clone(&mem) as Arc<dyn Disk>, store));
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk));
+    let mut cfg = config(&mem, &[]);
+    cfg.disk = disk;
+    cfg.switch = pin_switch;
+    let mut l = Loader::new(cfg);
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    mem.put(
+        "/p/profile.json",
+        "{\"mods\": [{\"id\": \"owner/absent\", \"version\": \"1.0.0\", \"hash\": \"sha256:aa\", \"on\": true}]}",
+    );
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert!(l.rows().is_empty());
+    assert_ne!(l.changed(), 0);
+    assert_ne!(l.tab().snapshot(false).changed, 0);
+    profile(&mem, &[]);
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert_eq!(l.changed(), 0);
+}

@@ -296,6 +296,10 @@ impl HostWalk {
             for part in ["exefs", "native", "cheats"] {
                 e = mix(e, &self.hash(&dir.join(part), None, WALK_FILES).to_le_bytes());
             }
+            // (which of these are there: a copy still being made when the mod was first read)
+            for part in ["romfs", "patches", "textures", "reshade"] {
+                e = mix(e, &[u8::from(dir.join(part).exists())]);
+            }
             *h = h.wrapping_add(e);
             return;
         }
@@ -418,6 +422,8 @@ struct Folder {
     content_at: Option<i64>,
     script_due: bool,
     content_due: bool,
+    /// A mod added while the game runs, with no files or textures: either arriving is a look at the mods again.
+    bare: bool,
     /// Its `reshade/` folder is watched.
     reshade: bool,
     /// (walked) that folder's hash, and the last walk's when it differs.
@@ -535,7 +541,7 @@ impl Table {
 
     /// Folders with nothing watched in them dropped.
     fn trim(&mut self) {
-        self.folders.retain(|f| f.id.is_some() || f.content || f.content_due || f.reshade);
+        self.folders.retain(|f| f.id.is_some() || f.content || f.content_due || f.reshade || f.bare);
     }
 
     fn script(&mut self, id: &str, root: Option<&str>, entry: Option<&str>) {
@@ -571,6 +577,17 @@ impl Table {
         if let Some(i) = self.folder_of(root) {
             self.folders[i].reshade = true;
         }
+    }
+
+    fn bare(&mut self, root: &str) {
+        if let Some(i) = self.folder_of(root) {
+            self.folders[i].bare = true;
+        }
+    }
+
+    fn forget(&mut self, root: &str) {
+        let r = slashes(root);
+        self.folders.retain(|f| f.root != r);
     }
 
     fn has(&self, id: &str) -> bool {
@@ -632,7 +649,11 @@ impl Table {
                 found = Some((i, s));
             }
         }
-        let made_by_start = found.is_none_or(|(_, sub)| sub.is_empty() || start_part(sub));
+        let made_by_start = found.is_none_or(|(i, sub)| {
+            sub.is_empty()
+                || start_part(sub)
+                || (self.folders[i].bare && ["romfs", "patches", "textures"].iter().any(|d| first_is(sub, d)))
+        });
         if made_by_start {
             self.root_at = Some(now);
         }
@@ -1100,6 +1121,23 @@ impl Watch {
         t.reshade(&root.to_string_lossy());
     }
 
+    /// A mod folder added while the game runs that has no files or textures: either arriving asks for a look at the
+    /// mods again ([`Due::rescan`]).
+    pub fn bare(&self, root: &Path) {
+        if !self.mode.on() {
+            return;
+        }
+        let mut t = self.lock();
+        t.bare(&root.to_string_lossy());
+    }
+
+    /// The folder `root` no longer watched at all: its mod was removed.
+    pub fn forget(&self, root: &Path) {
+        let mut t = self.lock();
+        t.forget(&root.to_string_lossy());
+        self.publish(&t);
+    }
+
     /// Whether `id` is a folder script mod the watch knows (running, failed or stopped): one that can be reloaded.
     #[must_use]
     pub fn has(&self, id: &str) -> bool {
@@ -1273,6 +1311,23 @@ mod tests {
         w.settle_for_tests(1400 * MS);
         let d = due(&w);
         assert!(d.rescan && d.list, "{d:?}");
+    }
+
+    /// Walked: a mod's folder gaining its presets, files or textures changes the mods folder's shape.
+    #[test]
+    fn a_folder_arriving_in_a_mod_changes_the_walked_shape() {
+        let root = std::env::temp_dir().join(format!("watch-shape-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a/mod.toml"), "x").unwrap();
+        let mut last = HostWalk.shape(&root);
+        for part in ["reshade", "textures", "romfs", "patches"] {
+            std::fs::create_dir(root.join("a").join(part)).unwrap();
+            let now = HostWalk.shape(&root);
+            assert_ne!(now, last, "{part}");
+            last = now;
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

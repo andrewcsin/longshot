@@ -47,10 +47,11 @@ Presets are read again with no restart, as [hot reload](dev.md) watches the mods
 - **a switch** of a mod in the Mods tab or `profile.json`: a mod of presets alone (`gfx.shader` its only permission,
   and no script, files, code or settings) and a script mod switch at once. A mod whose switch waits for a restart for
   another reason (files, code, a texture pack) keeps its presets until then;
-- **a folder mod removed** from the mods folder: its presets leave the list.
+- **a mod added or removed** ([as any mod of scripts or presets](dev.md#mods-added-and-removed)): its presets join
+  the list once it is on, or leave it.
 
-These show at the next start: a mod added to the game (as every mod), a new version from the store, a packed `.lsmod`
-changed in place, a `mod.toml` changed, and an edit with `HOS_MODS_WATCH=0`.
+These show at the next start: a new version of a mod that is there (from the store, or a `.lsmod` changed in place), a
+`mod.toml` changed, an added mod that waits for a start, and anything with `HOS_MODS_WATCH=0`.
 
 A mod's `reshade/` holds at most 256 files, 16 MiB a file and 64 MiB in all. When it cannot be read, or grows past
 that, while the game runs, the mod's presets stay as they were and the log says why.

@@ -831,8 +831,9 @@ Put the mod's folder in the profile's `mods` folder, as it is (`Longshot.exe mod
 folder in where it is, as a development mod): there is no build first, since the game compiles `src/` as it loads it.
 It goes in directly as `mods/<name>/` (a manual mod), or as `mods/<owner>/<name>/` of its id ([Ids](manifest.md#ids)
 says why a folder elsewhere is refused); or put in its package from `Longshot.exe mod pack` (a
-`.lsmod`, or a `.zip` with `mod.toml` at its root). The game finds it at its next start and gives it a row in the
-Insert menu's Mods tab under its id. Then:
+`.lsmod`, or a `.zip` with `mod.toml` at its root). The game gives it a row in the Insert menu's Mods tab under its
+id: at once when it is running and the mod is one that [can be added while it runs](dev.md#mods-added-and-removed),
+else at its next start. Then:
 
 1. **It is off until you turn it on.** A mod found for the first time stays off until the player has seen what it asks
    for. Turn it on in the Mods tab (or in the profile's `profile.json`): a script mod with nothing else

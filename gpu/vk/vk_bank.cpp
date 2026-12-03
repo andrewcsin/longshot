@@ -1,6 +1,7 @@
 // Texture / sampler registrations and the driver's constant banks (from the WebGPU renderer's gpu/render/rx_nvn.cpp,
 // whose comments explain the layouts: measured on TOTK by the MIT-licensed reference layer, NVN2 compute's packed c0
 // found from MKW's programs).
+#include "../render/render_arena.h"   // (descriptor_ok: the host's early copies are there)
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -133,18 +134,15 @@ bool seed_cs_buffer_word(uint32_t offset) {
 
 const void* descriptor_ok(const void* p, size_t n) {
     if (!p) return nullptr;
-    const uintptr_t q = (uintptr_t)p, base = (uintptr_t)host->guest_base();
-    if (q >= base && q + n <= base + host->guest_size()) return p;
-    // (the host's own copies: registrations made before the renderer started, kept by host/rx_backend.c. A registration's
-    // pointer is a host pointer, never a GPU address: asked as one (host->gpu_ptr), a heap address between 16 MB and 512 GB,
-    // as Windows gives them, names guest memory, and the registration would be copied from there, all zero: blocky halos)
-    MEMORY_BASIC_INFORMATION mi{};
-    if (VirtualQuery(p, &mi, sizeof mi) == sizeof mi && mi.State == MEM_COMMIT &&
-        (mi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY)) && !(mi.Protect & PAGE_GUARD) &&
-        q + n <= (uintptr_t)mi.BaseAddress + mi.RegionSize)
-        return p;
+    const uintptr_t q = (uintptr_t)p, base = (uintptr_t)host->guest_base(), size = host->guest_size();
+    if (q >= base && q - base <= size && n <= size - (q - base)) return p;
+    // (the host's own copies: registrations made before the renderer started, which host/rx_backend.c keeps in the render
+    // arena. Nothing else: not the host's heap, which a renderer in its own process cannot read. A registration's pointer is
+    // a host pointer, never a GPU address: asked as one, a heap address between 16 MB and 512 GB named guest memory, and the
+    // registration was copied from there, all zero: blocky halos, issue 1117)
+    if (render_arena_holds(p, n)) return p;
     static int logged;
-    if (logged++ < 8) logf("vk: descriptor outside guest memory: refused");
+    if (logged++ < 8) logf("vk: descriptor outside guest memory and the render arena: refused");
     return nullptr;
 }
 void register_texture(int id, const nvn_tex* t, const nvn_view* v) {

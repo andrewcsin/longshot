@@ -8,8 +8,8 @@
  "Feasible": "Possible",
  "Left": "Reste",
  "All": "Tout",
- "Rewards": "Récompenses",
- "Rewards {n}/{total}": "Récompenses {n}/{total}",
+ "Rewards filter": "Filtre récompenses",
+ "Rewards filter {n}/{total}": "Filtre récompenses {n}/{total}",
  "Story · chapter: {chapter}": "Histoire · {chapter}",
  "All done": "Tout est fait",
  "{done} done · {feasible} feasible · {later} not yet": "{done} faits · {feasible} possibles · {later} pas encore",
@@ -37,5 +37,7 @@
  "Line": "Ligne",
  "Areas and lines": "Zones et lignes",
  "Close": "Fermer",
- "{n} feasible": "{n} possibles"
+ "{n} feasible": "{n} possibles",
+ "{n} done": "{n} faits",
+ "{n} total": "{n} en tout"
 }

@@ -29,16 +29,18 @@ const TEXT = 21;
 const SMALL = 17;
 /** The room at a list's right for its scroll bar (the kit draws it 12 px wide at the box's end) */
 const BAR = 14;
+/** The gutter from the window's edges to its contents */
+const EDGE = 22;
 
 const s = styles({
   // (the page against the title bar and the window's edges, its header stuck under the title: no window padding)
   win: { padding: 0 },
   page: { flexDirection: "column", size: { width: "100%", height: "100%" }, background: "$card", fontSize: TEXT },
-  head: { flexDirection: "row", alignItems: "center", gap: 22, flexShrink: 0, padding: { left: 22, right: 22, top: 10, bottom: 10 } },
+  head: { flexDirection: "row", alignItems: "center", gap: 22, flexShrink: 0, padding: { left: EDGE, right: EDGE, top: 10, bottom: 10 } },
   stat: { flexDirection: "row", alignItems: "center", gap: 8 },
-  statIcon: { size: { width: 28, height: 28 }, borderRadius: 14, justifyContent: "center", alignItems: "center",
-    background: "$surfaceSunken" },
-  // (18 in 28: 5 px each side, the icon on whole pixels, not 5.5)
+  // (the glyph alone at the gutter, as wide as it is: on the dark card, a well round it would not show)
+  statIcon: { size: { width: 18, height: 28 }, justifyContent: "center", alignItems: "center" },
+  // (18 px in its 18 px box: the icon on whole pixels)
   statIconGlyph: { fontSize: 18 },
   statNum: { fontSize: 23, fontWeight: "bold" },
   statOf: { fontSize: 18, color: "$muted" },
@@ -46,13 +48,15 @@ const s = styles({
   // (Show's choices as the menu's tabs: the chosen one on the tab's fill, the others in sand)
   seg: { flexDirection: "row", gap: 4 },
   // (every item and row keeps a 2 px border, clear when it is not chosen: choosing one moves nothing in it)
-  segItem: { flexShrink: 0, padding: { left: 14, right: 14, top: 4, bottom: 4 }, borderRadius: "$radius.tab", border: 2,
-    borderColor: "#00000000", hover: { background: "$tabHover" }, focus: { borderColor: "$focus" } },
+  segItem: { flexShrink: 0, flexDirection: "row", alignItems: "center", gap: 6, padding: { left: 14, right: 14, top: 4, bottom: 4 },
+    borderRadius: "$radius.tab", border: 2, borderColor: "#00000000", hover: { background: "$tabHover" }, focus: { borderColor: "$focus" } },
   segOn: { background: "$tab" },
+  // (an icon, not a "✓" in the text: the game's font has no such glyph)
+  segCheck: { fontSize: 16, color: "$ink" },
   segText: { fontSize: 19, color: "$sand" },
   segTextOn: { fontSize: 19, color: "$ink", fontWeight: "bold" },
-  rewards: { flexDirection: "row", flexWrap: "wrap", gap: 8, flexShrink: 0, padding: { left: 22, right: 22, top: 6, bottom: 6 } },
-  big: { flexDirection: "row", alignItems: "center", gap: 14, flexShrink: 0, margin: { left: 22, right: 22, top: 10 } },
+  rewards: { flexDirection: "row", flexWrap: "wrap", gap: 8, flexShrink: 0, padding: { left: EDGE, right: EDGE, top: 6, bottom: 6 } },
+  big: { flexDirection: "row", alignItems: "center", gap: 14, flexShrink: 0, margin: { left: EDGE, right: EDGE, top: 10 } },
   track: { flexGrow: 1, size: { height: 10 }, borderRadius: 5, background: "$border" },
   trackThin: { size: { height: 4 }, borderRadius: 2, background: "$border" },
   // (the fills lie on each other from the left, with the track's corners: done over done and feasible, so the
@@ -63,7 +67,9 @@ const s = styles({
   counts: { flexDirection: "row", flexShrink: 0 },
   bigText: { fontSize: 18, color: "$muted" },
   body: { flexDirection: "row", flexGrow: 1, flexShrink: 1, flexBasis: 0, minSize: { height: 0 }, margin: { top: 10 } },
-  left: { flexDirection: "column", size: { width: 470 }, flexShrink: 0, padding: { left: 12, right: 12, top: 10, bottom: 10 },
+  // (one gutter, EDGE, from the window's edges to what is in it, header, bars, rows and help alike; the rows on each side of
+  //  the divider as far from it, BAR (the left list's scroll bar) and the right column's padding)
+  left: { flexDirection: "column", size: { width: 470 }, flexShrink: 0, padding: { left: EDGE, right: 4, top: 10, bottom: 10 },
     gap: 4 },
   divider: { size: { width: 1 }, flexShrink: 0, alignSelf: "stretch", background: "$border" },
   story: { flexDirection: "column", gap: 2, padding: { left: 14, right: 14, top: 10, bottom: 10 }, background: "$surfaceSunken", border: 2, borderColor: "$border",
@@ -81,21 +87,21 @@ const s = styles({
   zoneName: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, fontSize: TEXT, fontWeight: "bold" },
   zoneCount: { fontSize: SMALL, color: "$muted" },
   zoneTrack: { margin: { left: 40 } },
-  right: { flexDirection: "column", flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, padding: { left: 18, right: 18, top: 10, bottom: 12 }, gap: 6 },
+  right: { flexDirection: "column", flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, padding: { left: 18, right: EDGE - BAR, top: 10, bottom: 12 }, gap: 6 },
   title: { flexDirection: "row", alignItems: "flexEnd", gap: 14, flexShrink: 0 },
   titleText: { fontSize: 30, fontWeight: "bold", color: "$inkBright" },
   titleNote: { fontSize: 18, color: "$muted" },
   // (a kind's heading: its name and count over a thin rule, the lines' width)
-  group: { flexDirection: "column", justifyContent: "flexEnd", gap: 4, size: { height: ROW }, margin: { right: BAR }, maxSize: { width: 980 },
+  group: { flexDirection: "column", justifyContent: "flexEnd", gap: 4, size: { height: ROW }, margin: { right: BAR },
     padding: { left: 10, right: 10, bottom: 4 } },
   groupTop: { flexDirection: "row", alignItems: "flexEnd" },
   rule: { size: { height: 1 }, flexShrink: 0, alignSelf: "stretch", background: "$border" },
   // (as the menu's section titles: small, bold, in the accent colour)
   groupText: { fontSize: 17, color: "$accent", fontWeight: "bold", letterSpacing: 1.5, flexGrow: 1 },
-  line: { flexDirection: "row", alignItems: "center", gap: 10, size: { height: ROW }, margin: { right: BAR }, maxSize: { width: 980 }, padding: { left: 8, right: 8 },
+  line: { flexDirection: "row", alignItems: "center", gap: 10, size: { height: ROW }, margin: { right: BAR }, padding: { left: 8, right: 8 },
     borderRadius: "$radius", border: 2, borderColor: "#00000000" },
   // (every other row, areas and lines alike, a shade lighter)
-  lineAlt: { background: "#ffffff12" },
+  lineAlt: { background: "#1c1611e6" },
   // (the row chosen as the menu lights its rows: the focus's edge and the faint mustard fill)
   lineOn: { background: "$hover", borderColor: "$focus" },
   // (a line's state, its tick, diamond or padlock, centred in the same width)
@@ -115,7 +121,7 @@ const s = styles({
   detailText: { flexDirection: "column", gap: 4, flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
   detailName: { fontSize: 23, fontWeight: "bold" },
   detailHow: { fontSize: 19, color: "$muted" },
-  help: { flexDirection: "row", alignItems: "center", gap: 26, flexShrink: 0, padding: { left: 22, right: 22, top: 9, bottom: 9 },
+  help: { flexDirection: "row", alignItems: "center", gap: 26, flexShrink: 0, padding: { left: EDGE, right: EDGE, top: 9, bottom: 9 },
     border: { top: 1 }, borderColor: "$border" },
   helpItem: { flexDirection: "row", alignItems: "center", gap: 8 },
   helpText: { fontSize: 18, color: "$muted" },
@@ -186,13 +192,15 @@ function Bar({ done, feasible, total, thin }: { done: number; feasible: number; 
 }
 
 /** Done (green) / feasible (mustard) / all, as the bars show them */
-function Counts({ done, feasible, total, style }: { done: number; feasible: number; total: number; style: unknown }): UiNode {
+// (in words under the whole game's bar, where there is room; a bare done/feasible/total on an area's row)
+function Counts({ done, feasible, total, style, words }: { done: number; feasible: number; total: number; style: unknown;
+  words?: boolean }): UiNode {
   return (
     <Box style={s.counts}>
-      <Text style={[style as never, s.good]}>{String(done)}</Text>
-      <Text style={style as never}>/</Text>
-      <Text style={[style as never, s.warn]}>{String(feasible)}</Text>
-      <Text style={style as never}>{`/${total}`}</Text>
+      <Text style={[style as never, s.good]}>{words ? t("{n} done", { n: done }) : String(done)}</Text>
+      <Text style={style as never}>{words ? " · " : "/"}</Text>
+      <Text style={[style as never, s.warn]}>{words ? t("{n} feasible", { n: feasible }) : String(feasible)}</Text>
+      <Text style={style as never}>{words ? " · " + t("{n} total", { n: total }) : `/${total}`}</Text>
     </Box>
   );
 }
@@ -269,12 +277,13 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
           {SHOWS.map((sh) => (
             <Pressable key={sh} style={[s.segItem, kept.show === sh ? s.segOn : null]} onPress={() => keep({ ...kept, show: sh })}
               label={showNames[sh]}>
-              <Text style={kept.show === sh ? s.segTextOn : s.segText}>{(kept.show === sh ? "✓ " : "") + showNames[sh]}</Text>
+              {kept.show === sh ? <Icon name="check" style={s.segCheck} /> : null}
+              <Text style={kept.show === sh ? s.segTextOn : s.segText}>{showNames[sh]}</Text>
             </Pressable>
           ))}
         </Box>
-        <Pressable style={[s.segItem, rewardsOpen ? s.segOn : null]} onPress={() => setRewardsOpen(!rewardsOpen)} label={t("Rewards")}>
-          <Text style={off.size ? s.segTextOn : s.segText} maxLines={1}>{t("Rewards {n}/{total}", { n: REWARDS.length - off.size, total: REWARDS.length })}</Text>
+        <Pressable style={[s.segItem, rewardsOpen ? s.segOn : null]} onPress={() => setRewardsOpen(!rewardsOpen)} label={t("Rewards filter")}>
+          <Text style={off.size ? s.segTextOn : s.segText} maxLines={1}>{t("Rewards filter {n}/{total}", { n: REWARDS.length - off.size, total: REWARDS.length })}</Text>
         </Pressable>
       </Box>
       {rewardsOpen ? (
@@ -282,14 +291,15 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
           {REWARDS.map((r) => (
             <Pressable key={r} style={[s.segItem, off.has(r) ? null : s.segOn]} label={t(REWARD_NAMES[r])}
               onPress={() => keep({ ...kept, off: off.has(r) ? kept.off.filter((x) => x !== r) : [...kept.off, r] })}>
-              <Text style={off.has(r) ? s.segText : s.segTextOn}>{(off.has(r) ? "" : "✓ ") + t(REWARD_NAMES[r])}</Text>
+              {off.has(r) ? null : <Icon name="check" style={s.segCheck} />}
+              <Text style={off.has(r) ? s.segText : s.segTextOn}>{t(REWARD_NAMES[r])}</Text>
             </Pressable>
           ))}
         </Box>
       ) : null}
       <Box style={s.big}>
         <Bar done={all.done} feasible={all.feasible} total={all.total} />
-        <Counts done={all.done} feasible={all.feasible} total={all.total} style={s.bigText} />
+        <Counts done={all.done} feasible={all.feasible} total={all.total} style={s.bigText} words />
       </Box>
       <Box style={s.body}>
         <Box style={s.left}>

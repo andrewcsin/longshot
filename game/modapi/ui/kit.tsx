@@ -224,10 +224,11 @@ const s = styles({
   pickName: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, textWrapMode: "noWrap" },
   pickMark: { color: "$good", fontSize: "$icon", flexShrink: 0 },
   // (a SearchField: its field the room left beside the keyboard's button; the on-screen keyboard under them)
-  search: { flexDirection: "column", gap: "$space.2", flexShrink: 0 },
-  searchRow: { flexDirection: "row", alignItems: "center", gap: "$space.2" },
+  search: { flexDirection: "column", gap: "$space.2", flexShrink: 0, size: { width: "100%" } },
+  searchRow: { flexDirection: "row", alignItems: "center", gap: "$space.2", size: { width: "100%" } },
+  searchIcon: { color: "$muted", fontSize: "$icon", flexShrink: 0 },
   searchText: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
-  keys: { flexDirection: "column", gap: "$space.1", flexShrink: 0 },
+  keys: { flexDirection: "column", gap: "$space.1", flexShrink: 0, size: { width: "100%" } },
   keyRow: { flexDirection: "row", justifyContent: "center", gap: "$space.1" },
   keyCap: {
     alignItems: "center", justifyContent: "center", flexGrow: 1, flexShrink: 1, flexBasis: 0,
@@ -926,6 +927,7 @@ export function SearchField(p: {
   return (
     <Box style={withStyle(s.search, p.style)}>
       <Box style={s.searchRow}>
+        <Icon name="search" style={s.searchIcon} />
         <Box style={s.searchText}>
           <TextInput label={p.label} help={p.help} focusKey={base} value={p.value} placeholder={p.placeholder}
             maxLength={64} onChange={p.onChange} onSubmit={p.onSubmit} />

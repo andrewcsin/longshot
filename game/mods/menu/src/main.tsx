@@ -63,7 +63,10 @@ const own = styles({
   gone: { display: "none" },
   banner: { position: "absolute", size: { width: 0, height: 0 } },
   /** The search over the tabs' pages, from where the rows' wells start to where they end. */
-  search: { flexShrink: 0, padding: { left: "$space.4", right: "$space.4", top: "$space.3" } },
+  search: {
+    flexShrink: 0, size: { width: "100%" }, padding: { left: "$space.4", right: "$space.4", top: "$space.3" },
+  },
+  searchField: { size: { width: "100%" } },
 });
 
 /** The banner's power menu: Restart and Quit (the Gameplay tab's rows were), each as its row presses it, its question
@@ -164,7 +167,7 @@ function SearchRowOf({ query, go }: { query: string; go: Go }) {
   const name = t("Search settings");
   return (
     <Box style={own.search}>
-      <SearchField value={query} label={name} placeholder={name}
+      <SearchField style={own.searchField} value={query} label={name} placeholder={name}
         help={t("Finds a setting on any tab by its name or its help. Press Enter to type, or the keyboard button beside it with a controller.")}
         keyboardLabel={t("On-screen keyboard")} spaceLabel={t("Space")} deleteLabel={t("Delete")}
         layouts={keyboardLayouts(name)} onChange={(text) => go({ kind: "search", query: text })}

@@ -33,16 +33,19 @@
 #include "oot_autoload.h"
 #include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include <string.h>
-#include <sys/stat.h>
 #ifdef _WIN32
+#include <stdio.h>
 #include <windows.h>
-#define SEP_S "\\"
+/* Match the game filesystem's UTF-8 path capacity (host/nn_fs.c). */
+#define SAVE_PATH_SIZE 1024
 #else
 #include <dirent.h>
+#include <sys/stat.h>
 #define SEP_S "/"
 #ifndef MAX_PATH
 #define MAX_PATH 260
 #endif
+#define SAVE_PATH_SIZE MAX_PATH
 #endif
 
 extern const char *hos_saves_root(void);   /* (host/nn_fs.c: the profile's saves/, else the user folder) */
@@ -65,6 +68,7 @@ enum { kSettleMs = 300, kAgainMs = 600, kPressesPerWait = 4, kHookGraceMs = 4500
 /* (a press's A, "0:A/200": held 200 ms from the read after the tap, which is under a frame later; released by then) */
 enum { kReleasedMs = 250 };
 
+#ifndef _WIN32
 static uint64_t file_time(const char *path) {
     struct stat st;
     return stat(path, &st) == 0 ? (uint64_t)st.st_mtime : 0;
@@ -84,79 +88,128 @@ static void path_copy(char *path, size_t size, const char *text) {
     if (!path || !size) return;
     path[0] = 0, path_part(path, size, text);
 }
+#endif
 
 #ifdef _WIN32
+/* The paths supplied by the host are UTF-8. Like nn_fs.c, prefix long absolute
+   paths so this works even with Windows' system-wide long-path support off. */
+static int save_wide(const char *path, wchar_t wide[SAVE_PATH_SIZE + 8]) {
+    const int already = !strncmp(path, "\\\\?\\", 4);
+    const int unc = !already && !strncmp(path, "\\\\", 2);
+    const int drive = path[0] && path[1] == ':' && (path[2] == '\\' || path[2] == '/');
+    const int extended = !already && strlen(path) >= 240 && (drive || unc);
+    size_t prefix = 0;
+    if (extended) {
+        wcscpy(wide, unc ? L"\\\\?\\UNC" : L"\\\\?\\");
+        prefix = wcslen(wide);
+        if (unc) path++;
+    }
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide + prefix,
+                             SAVE_PATH_SIZE + 8 - (int)prefix))
+        return 0;
+    if (extended) {
+        wchar_t *out = wide + prefix;
+        for (const wchar_t *in = out; *in; in++) {
+            const wchar_t c = *in == L'/' ? L'\\' : *in;
+            if (c != L'\\' || out == wide + prefix || out[-1] != L'\\') *out++ = c;
+        }
+        *out = 0;
+    }
+    return 1;
+}
+
+static HANDLE save_find_first(const char *pattern, WIN32_FIND_DATAW *entry) {
+    wchar_t wide[SAVE_PATH_SIZE + 8];
+    return save_wide(pattern, wide) ? FindFirstFileW(wide, entry) : INVALID_HANDLE_VALUE;
+}
+
+static int save_name(const WIN32_FIND_DATAW *entry, char name[SAVE_PATH_SIZE]) {
+    return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, entry->cFileName, -1, name, SAVE_PATH_SIZE, NULL, NULL) > 0;
+}
+
+static uint64_t save_write_time(const char *path) {
+    wchar_t wide[SAVE_PATH_SIZE + 8];
+    WIN32_FILE_ATTRIBUTE_DATA file;
+    if (!save_wide(path, wide) || !GetFileAttributesExW(wide, GetFileExInfoStandard, &file) ||
+        (file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+        return 0;
+    /* FILETIME is in 100 ns ticks since 1601. Keep the Unix-second ordering and result used by stat. */
+    const uint64_t ticks = ((uint64_t)file.ftLastWriteTime.dwHighDateTime << 32) | file.ftLastWriteTime.dwLowDateTime;
+    const uint64_t epoch = UINT64_C(116444736000000000);
+    return ticks > epoch ? (ticks - epoch) / 10000000 : 0;
+}
+
 /* The newest progress.sav in one profile's slots: the game writes a new save to a slot of its own choosing, so the file's
    mtime is the save's time. */
-static uint64_t profile_save(const char *user_dir, const char *profile, char *path, size_t size) {
-    char pattern[MAX_PATH];
-    path_copy(pattern, sizeof pattern, user_dir);
-    path_part(pattern, sizeof pattern, SEP_S "save" SEP_S);
-    path_part(pattern, sizeof pattern, profile);
-    path_part(pattern, sizeof pattern, SEP_S "slot_*");
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(pattern, &fd);
+static uint64_t profile_save(const char *user_dir, const char *profile, char path[SAVE_PATH_SIZE]) {
+    char pattern[SAVE_PATH_SIZE];
+    int n = snprintf(pattern, sizeof pattern, "%s\\save\\%s\\slot_*", user_dir, profile);
+    if (n < 0 || (size_t)n >= sizeof pattern) return 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = save_find_first(pattern, &fd);
     if (h == INVALID_HANDLE_VALUE) return 0;
     uint64_t best = 0;
-    char best_path[MAX_PATH] = "";
     do {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-        char progress[MAX_PATH];
-        path_copy(progress, sizeof progress, user_dir);
-        path_part(progress, sizeof progress, SEP_S "save" SEP_S);
-        path_part(progress, sizeof progress, profile);
-        path_part(progress, sizeof progress, SEP_S);
-        path_part(progress, sizeof progress, fd.cFileName);
-        path_part(progress, sizeof progress, SEP_S "progress.sav");
-        const uint64_t time = file_time(progress);
+        char slot[SAVE_PATH_SIZE];
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !save_name(&fd, slot)) continue;
+        char progress[SAVE_PATH_SIZE];
+        n = snprintf(progress, sizeof progress, "%s\\save\\%s\\%s\\progress.sav", user_dir, profile, slot);
+        if (n < 0 || (size_t)n >= sizeof progress) continue;
+        const uint64_t time = save_write_time(progress);
         if (time > best) {
             best = time;
-            path_copy(best_path, sizeof best_path, progress);
+            memcpy(path, progress, (size_t)n + 1);
         }
-    } while (FindNextFileA(h, &fd));
+    } while (FindNextFileW(h, &fd));
     FindClose(h);
-    path_copy(path, size, best_path);
     return best;
 }
 
 uint64_t hos_oot_newest_save(const char *user_dir, char *path, size_t size) {
+    if (path && size) path[0] = 0;
     if (!user_dir || !*user_dir) return 0;
-    char pattern[MAX_PATH];
-    path_copy(pattern, sizeof pattern, user_dir);
-    path_part(pattern, sizeof pattern, SEP_S "save" SEP_S "*");
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(pattern, &fd);
+    char pattern[SAVE_PATH_SIZE];
+    const int n = snprintf(pattern, sizeof pattern, "%s\\save\\*", user_dir);
+    if (n < 0 || (size_t)n >= sizeof pattern) return 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = save_find_first(pattern, &fd);
     if (h == INVALID_HANDLE_VALUE) return 0;
     uint64_t best = 0;
-    char best_path[MAX_PATH] = "";
+    char best_path[SAVE_PATH_SIZE];
     do {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
-        char found[MAX_PATH];
-        const uint64_t time = profile_save(user_dir, fd.cFileName, found, sizeof found);
+        char profile[SAVE_PATH_SIZE], found[SAVE_PATH_SIZE];
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.' || !save_name(&fd, profile))
+            continue;
+        const uint64_t time = profile_save(user_dir, profile, found);
         if (time > best) {
             best = time;
-            path_copy(best_path, sizeof best_path, found);
+            strcpy(best_path, found);
         }
-    } while (FindNextFileA(h, &fd));
+    } while (FindNextFileW(h, &fd));
     FindClose(h);
-    path_copy(path, size, best_path);
+    if (!best) return 0;
+    if (path) {
+        const size_t need = strlen(best_path) + 1;
+        if (need > size) return 0;
+        memcpy(path, best_path, need);
+    }
     return best;
 }
 #else
 /* (Linux: the same, with the POSIX calls the rest of the host uses) */
 static uint64_t profile_save(const char *user_dir, const char *profile, char *path, size_t size) {
-    char dir[MAX_PATH];
+    char dir[SAVE_PATH_SIZE];
     path_copy(dir, sizeof dir, user_dir);
     path_part(dir, sizeof dir, SEP_S "save" SEP_S);
     path_part(dir, sizeof dir, profile);
     DIR *d = opendir(dir);
     if (!d) return 0;
     uint64_t best = 0;
-    char best_path[MAX_PATH] = "";
+    char best_path[SAVE_PATH_SIZE] = "";
     struct dirent *e;
     while ((e = readdir(d))) {
         if (strncmp(e->d_name, "slot_", 5)) continue;
-        char progress[MAX_PATH];
+        char progress[SAVE_PATH_SIZE];
         path_copy(progress, sizeof progress, dir);
         path_part(progress, sizeof progress, SEP_S);
         path_part(progress, sizeof progress, e->d_name);
@@ -174,17 +227,17 @@ static uint64_t profile_save(const char *user_dir, const char *profile, char *pa
 
 uint64_t hos_oot_newest_save(const char *user_dir, char *path, size_t size) {
     if (!user_dir || !*user_dir) return 0;
-    char dir[MAX_PATH];
+    char dir[SAVE_PATH_SIZE];
     path_copy(dir, sizeof dir, user_dir);
     path_part(dir, sizeof dir, SEP_S "save");
     DIR *d = opendir(dir);
     if (!d) return 0;
     uint64_t best = 0;
-    char best_path[MAX_PATH] = "";
+    char best_path[SAVE_PATH_SIZE] = "";
     struct dirent *e;
     while ((e = readdir(d))) {
         if (e->d_name[0] == '.') continue;
-        char found[MAX_PATH];
+        char found[SAVE_PATH_SIZE];
         const uint64_t time = profile_save(user_dir, e->d_name, found, sizeof found);
         if (time > best) {
             best = time;
@@ -209,7 +262,7 @@ static int down_since;     /* (the loading flag seen down since that A's press, 
 static int64_t released_ms;   /* (when that A is released) */
 static int done_pressing;  /* (and a load began after it: no more presses) */
 static int64_t start_ms, next_ms;
-static char save_path[MAX_PATH];
+static char save_path[SAVE_PATH_SIZE];
 static uint32_t wait_seen;   /* (the input thread's: the last wait it took, its screen, when it began, its presses, and how
                                 many waits each screen has had) */
 static int wait_screen, wait_presses, wait_begins[kScreens];

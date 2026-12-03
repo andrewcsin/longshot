@@ -100,6 +100,9 @@ typedef int (*rpx_fn)(void *user, rp_rd *in, rp_wr *out, int run);
 /* A call: req's bytes (in pieces when large), the answer readable from *ans until this thread's next call. Returns
    RP_OK or the transport's error or the handler's status (negative: then the answer is empty). */
 int rpx_call(rp_endpoint *ep, uint32_t op, const uint64_t extra[4], const rp_wr *req, rp_rd *ans);
+/* the calls this side made, by op (the last counts every op past it): what crosses most, for the log */
+#define RPX_COUNTED 256
+extern uint64_t rpx_counts[RPX_COUNTED];
 /* An op's transport check (rp_op.check): the inline payload decoded without running, or a staged length bounded */
 int rpx_check(const rp_msg *in, rpx_fn fn);
 /* An op's handler (rp_op.fn): its payload (inline or the pieces put before it), decoded and run, the answer written

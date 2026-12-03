@@ -295,7 +295,9 @@ static int ans_room(int d, size_t n) {
 }
 
 static int call_at(rp_endpoint *ep, int d, uint32_t op, const uint64_t extra[4], const rp_wr *req, rp_rd *ans);
+uint64_t rpx_counts[RPX_COUNTED];
 int rpx_call(rp_endpoint *ep, uint32_t op, const uint64_t extra[4], const rp_wr *req, rp_rd *ans) {
+    __atomic_add_fetch(&rpx_counts[op < RPX_COUNTED ? op : RPX_COUNTED - 1], 1, __ATOMIC_RELAXED);
     rp_rd_init(ans, NULL, 0);
     if (req->bad) return RP_E_TOO_BIG;
     const int d = t_x.depth;

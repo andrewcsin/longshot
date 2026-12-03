@@ -243,6 +243,10 @@ static inline uint64_t rp_ui_page_bytes(const MkwUiPage *s) {
     return rpb_mul(rpb_mul(s->dirty[2], s->dirty[3]), s->format == MKW_UI_FORMAT_R8 ? 1 : 4);
 }
 
+/* the ops' names, for the log (rpx_counts) */
+extern const char *const rp_op_names[RP_OPS];
+extern const char *const rp_cb_names[RP_CBS];
+
 #if defined(RP_GEN_GAME) || defined(RP_GEN_RENDER) || defined(RP_GEN_DECLS)
 /* (generated) what gpu/proc/rp_custom.c and the sides' own files write by hand */
 uint64_t rpg_nvn_fence(void);

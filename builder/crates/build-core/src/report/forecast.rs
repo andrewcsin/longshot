@@ -19,6 +19,8 @@ pub(super) struct Forecast {
     compiler_eta: Option<(Instant, u64)>,
     parallel_shaders: Option<super::ShaderProgress>,
     shaders_cached: bool,
+    // The highest fraction said so far. A larger estimate changes the ETA, never takes this back.
+    highest: f64,
     last: (u64, Option<u64>),
 }
 
@@ -34,6 +36,7 @@ impl Forecast {
             compiler_eta: None,
             parallel_shaders: None,
             shaders_cached,
+            highest: 0.0,
             last: (0, None),
         };
         (forecast, Event::BuildProgress { fraction: 0.0, seconds: None })
@@ -61,6 +64,10 @@ impl Forecast {
     }
 
     pub(super) fn shaders_cached(&mut self, cached: bool) {
+        if !cached && (self.shaders_cached || self.parallel_shaders.is_some()) {
+            // Work that was counted as done or running has to be done from the start.
+            self.highest = 0.0;
+        }
         self.shaders_cached = cached;
         self.parallel_shaders = None;
         if !cached && self.active.is_some_and(|i| self.plan[i].stage == Stage::Shaders) {
@@ -158,7 +165,8 @@ impl Forecast {
         let left = (before_shaders.max(shaders) + start).max(1.0);
         // Cached stages can take a fraction of their initial budget. Use real elapsed time so the percentage and ETA
         // describe the same operation, and time spent on overlapping work counts once.
-        let fraction = (elapsed / (elapsed + left)).min(0.99);
+        let fraction = (elapsed / (elapsed + left)).min(0.99).max(self.highest);
+        self.highest = fraction;
         let known = match self.plan[i].stage {
             Stage::Compile => self.compiler_eta.is_some(),
             Stage::Finish | Stage::Start => true,

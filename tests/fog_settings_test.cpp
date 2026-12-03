@@ -320,13 +320,13 @@ int main() {
     // override is not restored for one scan interval, but drop a child as soon as its palette link no longer identifies it.
     const auto complete_targets = targets;
     discovered.clear();
-    finish_scan(6'500'000'000);
-    assert(targets == complete_targets && scan_at == 6'750'000'000);
+    finish_scan();
+    assert(targets == complete_targets);
     apply();
     assert(get<float>(late_child + fields[near_density].offset) == 1.0f);
     put(late_root + 0x40, uint64_t{0});
     discovered.clear();
-    finish_scan(7'000'000'000);
+    finish_scan();
     assert(targets.size() == complete_targets.size() - 1);
     assert(std::ranges::find_if(targets, [](const Target& target) { return target.child == late_child; }) == targets.end());
     put(late_root + 0x40, late_child);
@@ -356,7 +356,7 @@ int main() {
         palette_data(alias_root, late_child, 0);
         capture_root(late_root);
         if (!partial) capture_root(alias_root);
-        finish_scan(8'000'000'000);
+        finish_scan();
         selected_preset = custom_preset;
         profiles[ground][near_density] = 200;
         apply();
@@ -369,12 +369,11 @@ int main() {
             discovered.clear();
             capture_root(alias_root);
             scan_cursor = resource_start + 0x80000;
-            scan_at = 0;
         }
         put(late_root + 0x40, uint64_t{0});
         if (scenario == AliasTest::after_rescan) {
             capture_root(alias_root);
-            finish_scan(8'500'000'000);
+            finish_scan();
             apply();
             check(get<float>(density_address) == 1.0f, "a surviving palette must not compound the density override");
         }
@@ -382,13 +381,13 @@ int main() {
             child_data(late_child, 0.75f);
             put(late_child + 8, uint64_t{1});
             capture_root(alias_root);
-            finish_scan(8'500'000'000);
+            finish_scan();
         }
         if (scenario == AliasTest::area_change) {
             test_area = "HyruleField_Child";
             tick(scan_tick + 250'000'000);
             capture_root(alias_root);
-            finish_scan(scan_tick + 500'000'000);
+            finish_scan();
             apply();
             check(get<float>(density_address) == 1.0f, "restarting a scan on area change must not compound the override");
         }

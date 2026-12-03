@@ -73,6 +73,7 @@ int selected_preset = games_preset;
 Profiles profiles{defaults, defaults};
 std::string area;
 bool apply_requested = false;
+bool options_changed = false;
 
 // Only the presenting thread changes an override. The game has already selected the active Custom profile.
 void set_options(int disable, int preset, const Profiles& custom) {
@@ -81,6 +82,7 @@ void set_options(int disable, int preset, const Profiles& custom) {
     selected_preset = preset;
     profiles = custom;
     apply_requested = true;
+    options_changed = true;
 }
 
 // The fixture changes a target after a field read to prove the immediate identity checks below reject it. The real
@@ -161,7 +163,6 @@ struct Target {
 std::vector<Target> targets, discovered;
 std::unordered_set<uint64_t> shared_children;
 uint64_t scan_cursor = 0;
-int64_t scan_at = 0;
 
 void capture_child(const Target& root, uint64_t link, TargetKind kind) {
     auto target = root;
@@ -182,7 +183,7 @@ void capture_root(uint64_t address) {
     capture_child(root, 0x48, TargetKind::sky);
 }
 
-void finish_scan(int64_t now) {
+void finish_scan() {
     // A scan is deliberately time-sliced and can miss a palette while the game is changing resource mappings. Keep a
     // previously found target when its complete identity still matches; dropping it for one pass would make apply() restore
     // the game's value, only to rediscover and override it again on the next pass. Relinked or reused storage still fails
@@ -200,18 +201,14 @@ void finish_scan(int64_t now) {
     targets.swap(discovered);
     discovered.clear();
     scan_cursor = 0;
-    scan_at = now + 250'000'000;
     apply_requested = true;
 }
 
 void scan_step(int64_t now) {
-    if (!host || !host->guest_base || !host->guest_size || host->guest_size() <= resource_start) {
-        scan_cursor = 0;
-        scan_at = now + 250'000'000;
-        return;
-    }
+    if (!host || !host->guest_base || !host->guest_size) return;
     const auto* base = host->guest_base();
     const uint64_t limit = std::min<uint64_t>(host->guest_size(), guest_end);
+    if (!base || limit <= resource_start) return;
     static std::vector<uint64_t> words((2u << 20) / sizeof(uint64_t));
     const auto deadline = (host->now_ns ? host->now_ns() : now) + 1'500'000;
     int reads = 0;
@@ -298,7 +295,7 @@ void scan_step(int64_t now) {
         if (host->now_ns && host->now_ns() >= deadline) break;
     }
 #endif
-    if (scan_cursor >= limit) finish_scan(now);
+    if (scan_cursor >= limit) finish_scan();
 }
 
 struct SavedWrite {
@@ -533,10 +530,9 @@ std::string observe_area() {
     return area;
 }
 
-void request_scan(int64_t now) {
-    scan_cursor = 0;
+void request_scan() {
+    scan_cursor = resource_start;
     discovered.clear();
-    scan_at = now ? now : 1;
 }
 
 void tick(int64_t now) {
@@ -555,26 +551,22 @@ void tick(int64_t now) {
         }
         restart_scan = wanted && (!was_overridden || changed);
         if (!wanted && was_overridden) {
-            scan_cursor = scan_at = 0;
+            scan_cursor = 0;
             stop_scan = true;
             apply_requested = true;
         }
         was_overridden = wanted;
     }
-    if (!restart_scan) {
-        if (overrides() && !scan_cursor && scan_at && now >= scan_at) {
-            discovered.clear();
-            scan_cursor = resource_start;
-            scan_at = 0;
-        }
-        if (scan_cursor) scan_step(now);
-    }
+    // Let an active scan finish with the latest settings. Restart from the beginning when the area changes.
+    const bool scan_for_options = wanted && options_changed && !scan_cursor;
+    options_changed = false;
+    if (!restart_scan && scan_cursor) scan_step(now);
     if (apply_requested) {
         apply();
         apply_requested = false;
     }
     // Use any surviving owner found by a partial scan before discarding it on stop or area change.
-    if (restart_scan) request_scan(now);
+    if (restart_scan || scan_for_options) request_scan();
     else if (stop_scan) discovered.clear();
 }
 

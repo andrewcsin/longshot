@@ -5,6 +5,8 @@
 // confirming and the right one going back. Plain arithmetic: tests/test_menu_keys.py checks it with the real menu_tick's use.
 #pragma once
 
+#include <cstdint>
+
 namespace mkwvk::menu_keys {
 
 // (the gamepad's face buttons by position, as vk_api.h's HOS_PAD_SOUTH ... HOS_PAD_NORTH)
@@ -79,6 +81,33 @@ struct HeldAlone {
         const bool acts = held && !down && alone;
         held = down;
         return acts;
+    }
+};
+
+/// The menu opened for a mod's permission prompt (game.h game_mod_prompt: the Mods tab draws it, the menu mod shows that
+/// tab while one waits): once for each prompt, when its serial comes, never again while it waits, so the player's close
+/// stands (the prompt waits in the Mods tab). It opened the menu itself and the prompt is answered with the menu still
+/// open: the menu closes again. Before, the menu was opened at every present while a prompt waited, and a prompt not
+/// drawn on the page shown left a menu no key could close
+struct PromptOpens {
+    uint32_t seen = 0;          // (the serial last opened for: 0 none)
+    bool opened = false;        // (this prompt opened the menu, which is still open)
+    /// One present: `serial` the prompt waiting (0 none), `open` whether the menu is open. +1 open it, -1 close it, 0 none
+    int tick(uint32_t serial, bool open) {
+        if (!open) opened = false;   // (closed by the player: no longer the prompt's to close)
+        if (serial && serial != seen) {
+            seen = serial;
+            if (open) return 0;
+            opened = true;
+            return 1;
+        }
+        if (!serial && seen) {
+            seen = 0;
+            const bool close = opened && open;
+            opened = false;
+            return close ? -1 : 0;
+        }
+        return 0;
     }
 };
 

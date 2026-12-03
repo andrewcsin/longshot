@@ -102,6 +102,29 @@ int main(int argc, char** argv) {
     CHECK(compact(true, kEast, kSouth) == kWest);      // (a Nintendo pad's Y: its left button)
     CHECK(compact(false, kNorth, kEast) == kWest && compact(true, kWest, kEast) == kNorth);   // (A or B there: a spare one)
     CHECK(dot(kSouth) == 3 && dot(kEast) == 1 && dot(kWest) == 2 && dot(kNorth) == 0);
+    {   // (a mod's permission prompt opens the menu once; the player's close while it waits stands)
+        PromptOpens p;
+        bool open = false;
+        auto step = [&](uint32_t serial) { const int r = p.tick(serial, open); if (r) open = r > 0; return r; };
+        CHECK(step(0) == 0 && !open);
+        CHECK(step(7) == 1 && open);                           // (it comes: the menu opens for it)
+        CHECK(step(7) == 0 && open);
+        open = false;                                          // (the player closes the menu, the prompt not answered)
+        for (int i = 0; i < 100; i++) CHECK(step(7) == 0 && !open);   // (it stays closed: before, it opened at once)
+        open = true;                                           // (opened again by the player, answered)
+        CHECK(step(0) == 0 && open);                           // (the player's own open: the answer leaves it open)
+        open = false;
+        CHECK(step(8) == 1 && open && step(0) == -1 && !open); // (another, answered: closed as it opened for it)
+        CHECK(step(9) == 1 && step(10) == 0 && open && step(0) == -1 && !open);   // (one after another: closed after the last)
+        open = true;
+        CHECK(step(11) == 0 && open && step(0) == 0 && open);   // (already open by the player: neither opened nor closed)
+        open = false;
+        CHECK(step(12) == 1 && open);
+        open = false;
+        CHECK(step(12) == 0 && !open);
+        open = true;                                           // (closed over it, then opened by the player: not closed for it)
+        CHECK(step(0) == 0 && open);
+    }
     std::printf("PASS: confirm and back follow A and B\n");
 }
 '''
@@ -157,6 +180,10 @@ def main():
         raise SystemExit("FAIL: vk_menu.cpp: a fixed face button still confirms or goes back")
     need(tick, r'"PADS", "PADE", "PADW", "PADN".*?press\[5\] \|= p == pad_back, press\[7\] \|= p == pad_confirm',
          "RX_VK_MENU_SCRIPT's pad presses do not go through the same mapping")
+    # (a mod's permission prompt opens the menu through PromptOpens alone: once, so the player's close stands)
+    need(tick, r"prompt_opens\.tick\(serial, was_open\)", "the permission prompt does not open the menu through PromptOpens")
+    if re.search(r"asking && !open_now", tick):
+        raise SystemExit("FAIL: vk_menu.cpp: the permission prompt opens the menu again at every present while it waits")
     print("PASS: A and B, Enter and Esc open, leave and close the menu")
 
 

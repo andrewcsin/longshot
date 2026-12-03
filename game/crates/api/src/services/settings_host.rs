@@ -1246,6 +1246,9 @@ impl Services {
         j["question"] = json!(question);
         j["previewSeconds"] = json!(seconds);
         j["restart"] = json!(if question == "restart" { pending } else { Vec::new() });
+        // (a mod's permission prompt waits: the menu shows the Mods tab, which draws it, whatever tab was chosen; the
+        //  renderer opens the menu for it once, game_mods_state)
+        j["prompt"] = json!(self.perms.borrow().menu().waiting() != 0);
         j
     }
 
@@ -1656,6 +1659,30 @@ mod tests {
     }
 
     use super::*;
+
+    /// A mod's permission prompt waiting is in the status (`prompt`): the menu shows the Mods tab, which draws it, while
+    /// it waits. Without it the menu opened for a prompt on whatever tab was chosen, with nothing to answer, and opened
+    /// again at once when closed: stuck open.
+    #[test]
+    fn a_waiting_permission_prompt_is_in_the_status() {
+        host_sys::fake::reset();
+        let s = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
+        assert_eq!(s.status_raw()["prompt"], json!(false), "none waits");
+        let m = crate::manifest::parse(
+            br#"{"id":"a/b","name":"B","version":"1.0.0","api":"0.3","runtime":"js","entry":"m.js","permissions":["ui.hud"]}"#,
+            crate::manifest::Reader::Player,
+        )
+        .unwrap();
+        {
+            let mut p = s.perms.borrow_mut();
+            p.set_prompts_drawn(true);
+            p.prompt_start(&m, vec![crate::manifest::ManifestPermission::parse("ui.hud").unwrap()], false);
+        }
+        assert_eq!(s.status_raw()["prompt"], json!(true), "one waits");
+        let serial = s.perms.borrow().menu().waiting();
+        s.perms.borrow().answer(serial, true);
+        assert_eq!(s.status_raw()["prompt"], json!(false), "answered");
+    }
 
     /// The texts a mod reads are its words: each looked up (a key its strings lack is itself, filled), a binding's
     /// inputs each, a text row's the player's as typed.

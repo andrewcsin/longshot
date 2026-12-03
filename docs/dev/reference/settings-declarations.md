@@ -218,7 +218,10 @@ the renderer gives, in design px (virtual px of a 1080-line screen at the Medium
   and its hints there from its first frame (`MenuFrame::settle`). Its hints start at the card's left edge: key cap then
   label.
 
-A permission prompt opens the menu (`MkwVkHost.mods_state`); a
+A permission prompt opens the menu once, when it comes (`MkwVkHost.mods_state`, `menu_keys::PromptOpens`), and closes it
+again when it is answered if it opened it; a close the player makes while it waits stands (logged: `menu: closed with a
+mod's permission prompt waiting`). While one waits the menu shows the Mods tab, which draws it, whatever tab was chosen
+(`status().prompt`). A
 mod's debug page key comes from `MkwVkHost.mod_keys`.
 
 While `system/menu` or `system/mods-tab` does not run, the UI thread hosts the engine's fallback page in their place

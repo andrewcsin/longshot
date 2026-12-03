@@ -19,7 +19,7 @@ import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import { showing, useDecls, useMenu, useRows, useStatus, useStatusOf } from "longshot/settings-host/store";
 import { t } from "longshot/i18n";
 import log from "longshot/log";
-import { MODS_SLOT, MODS_TAB, SHOWN_WITH_ROWS, START, laidOut, pageKeys } from "./view.ts";
+import { MODS_SLOT, MODS_TAB, SHOWN_WITH_ROWS, START, laidOut, pageKeys, tabShown } from "./view.ts";
 import type { View } from "./view.ts";
 import { TABS } from "./layout.ts";
 import { st } from "./shared.ts";
@@ -158,7 +158,9 @@ function Menu() {
   //  then; the others are made ready one at a time after it, out of sight, so that they are there when they are chosen)
   const [whole, setWhole] = useState<readonly string[]>([]);
   const onWhole = useMemo(() => (tab: string) => setWhole((w) => (w.includes(tab) ? w : [...w, tab])), []);
-  const chosen = TABS[Math.min(view.tab, TABS.length - 1)]!.key;
+  // (a mod's permission prompt waiting: the Mods tab, which draws it, whatever tab the player chose; theirs again after)
+  const picked = TABS[Math.min(view.tab, TABS.length - 1)]!.key;
+  const chosen = tabShown(picked, status.prompt);
   const last = useRef(chosen);
   if (whole.includes(chosen))
     last.current = chosen;
@@ -174,7 +176,7 @@ function Menu() {
           {TABS.map(({ key }) => (
             <Box key={key} style={st.fill}>
               {key === chosen || key === next || whole.includes(key) ? (
-                <Panel tab={key} sub={key === chosen ? view.page : null} shown={key === chosen && !q} open={menuOpen}
+                <Panel tab={key} sub={key === chosen && key === picked ? view.page : null} shown={key === chosen && !q} open={menuOpen}
                   again={view.again ?? 0} go={go} onWhole={onWhole} />
               ) : null}
             </Box>

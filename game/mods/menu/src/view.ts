@@ -182,6 +182,13 @@ export function questionOf(question: string, seconds: number, names: string): {
 
 /** The Mods tab's id among the renderer's tabs: its body is a slot the Mods tab mod (system/mods-tab) fills. */
 export const MODS_TAB = "mods";
+
+/** The tab shown: the one chosen (`chosen`, a tab's key), or the Mods tab while a mod's permission prompt waits
+ *  (status().prompt), the tab that draws it; the renderer opens the menu for a prompt, and on another tab it was not
+ *  there to answer. */
+export function tabShown(chosen: string, prompt: boolean): string {
+  return prompt ? MODS_TAB : chosen;
+}
 /** That slot's name. */
 export const MODS_SLOT = "mods";
 /** The most options a Choice takes (the UI channel's cap). */

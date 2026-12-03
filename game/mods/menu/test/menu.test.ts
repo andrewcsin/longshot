@@ -9,7 +9,7 @@
 // questions asked first (the renderer's restart question and the Output resolution preview's countdown, from its
 // status), the Microphone level line, the bindings and what goes back to the game.
 
-import { BIND, MENU_OWN, askingOf, laidOut, swapOf } from "../src/view.ts";
+import { BIND, MENU_OWN, askingOf, laidOut, swapOf, tabShown } from "../src/view.ts";
 import { PAGES, TABS } from "../src/layout.ts";
 import type { Entry, Panel } from "../src/layout.ts";
 import log from "longshot/log";
@@ -1779,6 +1779,14 @@ export default {
     assert.deepEqual([other.title, other.yes], ["debug_tools", "Enable"], "its label, then its verb");
     const swap = swapOf(d("bind_jump", "binding"), "F7 is used by Crouch.", 3, "F7", tr);
     assert.deepEqual([swap.title, swap.yes, swap.yesDefault], ["<Binding already in use>", "<Rebind>", true]);
+  },
+
+  "a mod's permission prompt waiting shows the Mods tab, which draws it, then the tab chosen again": async (game: Game,
+    assert: Assert) => {
+    void game;
+    assert.equal(tabShown("graphics", true), "mods", "the prompt: where it is drawn, not the tab chosen");
+    assert.equal(tabShown("graphics", false), "graphics", "answered: the player's tab again");
+    assert.ok(TABS.some((t) => t.key === "mods"), "the Mods tab is one of the menu's");
   },
 
   "the Output resolution's keep-changes countdown is the game's own, over everything, its seconds counting down": async (

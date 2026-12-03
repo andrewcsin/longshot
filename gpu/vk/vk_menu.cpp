@@ -1576,17 +1576,30 @@ void menu_tick() {
         if (!mouse) ptr.pressed = 0, ptr.wheel = 0;
     }
     mods_debug_keys();   // (longshot: a mod's debug page by its key, the Open debug page row's)
-    {   // (longshot) the permission prompt (game.h game_mod_prompt): a mod asks, and the menu opens for the hosted tree to show
-        // it over every page (the Mods tab system mod's); closed again when it opened for it and the prompt is answered
-        static bool prompt_opened_menu = false;
+    {   // (longshot) the permission prompt (game.h game_mod_prompt): a mod asks, and the menu opens once for it, on the Mods
+        // tab (the menu mod shows it while a prompt waits, settingsHost status().prompt; the Mods tab system mod draws the
+        // prompt over its pages); closed again when it opened for it and the prompt is answered. A close the player makes
+        // while it waits stands (menu_keys::PromptOpens): the prompt waits in the Mods tab
+        static menu_keys::PromptOpens prompt_opens;
         uint32_t serial = 0;
         if (host && host->mods_state) host->mods_state(&serial, nullptr);
-        const bool asking = serial != 0;
-        if (asking && !open_now.load()) {
-            prompt_opened_menu = true, open_now = true, page = 0, changed = true;
-        } else if (!asking && prompt_opened_menu) {
-            prompt_opened_menu = false;
-            if (open_now.load() && page == 0) open_now = false, changed = true;
+        const bool was_open = open_now.load();
+        static uint32_t told = 0;
+        switch (prompt_opens.tick(serial, was_open)) {
+        case 1:
+            open_now = true, page = 0, changed = true;
+            logf("menu: opened for a mod's permission prompt (serial %u), on the Mods tab", serial);
+            break;
+        case -1: open_now = false, page = 0, changed = true; break;
+        default:
+            // (said once a prompt: a menu that opened for one and was closed over it, which before opened again at once)
+            if (serial && !was_open && told != serial) {
+                told = serial;
+                logf("menu: closed with a mod's permission prompt waiting (serial %u): it stays closed, the prompt waits "
+                     "in the Mods tab",
+                     serial);
+            }
+            break;
         }
     }
     // (Menu shortcut "Insert, F1 or Esc", the default: Esc on a closed menu opens it, the keyboard's and RX_VK_MENU_SCRIPT's

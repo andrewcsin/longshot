@@ -4,7 +4,7 @@
 
 import type { FakeGame, Tests } from "longshot/testing";
 import log from "longshot/log";
-import { ageless, areaOf, catalogueSteps, cell, check, groups, hash, kindCount, marks, parts, placementIds, readCatalogue, stateOf, zones } from "../src/view";
+import { ageless, areaOf, catalogueSteps, cell, check, groups, hash, kindCount, marks, nearestArea, parts, placementIds, readCatalogue, stateOf, zones } from "../src/view";
 import type { Show, Values } from "../src/view";
 
 const TITLE = "Done and left";
@@ -98,10 +98,21 @@ export default {
     assert.equal(cell(c.lines[0], stateOf(c.lines[0], v), 1, { done: "Done", later: "Later" }).tone, "done");
   },
 
-  "inside Hyrule Field, Link's area is the lake or the ranch the save last named": async (_game, assert) => {
+  "inside Hyrule Field, Link's area is the one of the line nearest him, else the lake or the ranch the save last named": async (_game, assert) => {
     assert.equal(areaOf("HyruleField_Child", null), "HyruleField");
     assert.equal(areaOf("HyruleField", "LakeHylia"), "LakeHylia");
     assert.equal(areaOf("Market_Adult", "LakeHylia"), "Market");
+    const c = readCatalogue("#chapter\t0\tUn\tOne\n0\tHyruleField\tF\t\tkey 1\t\n0\tLakeHylia\tL\t\tkey 2\t\n"
+      + "0\tLonLonRanch\tR\t\tkey 3\t\n0\tStory\tS\t\tkey 4\t\n");
+    const at = new Map<string, [number, number, number]>([["0000000000000001", [0, 0, 0]], ["0000000000000002", [-200, 0, 560]],
+      ["0000000000000003", [-90, 0, 245]], ["0000000000000004", [-200, 0, 555]]]);
+    const near = (x: number, z: number): string | null => nearestArea(c, at, [x, 0, z]);
+    assert.equal(near(-100, 250), "LonLonRanch");
+    assert.equal(near(-190, 540), "LakeHylia", "a story line is no area's");
+    assert.equal(near(20, -30), "HyruleField");
+    assert.equal(nearestArea(c, new Map(), [0, 0, 0]), null, "the map's placements not read yet");
+    assert.equal(areaOf("HyruleField_Adult", "LakeHylia", "LonLonRanch"), "LonLonRanch", "the nearest line wins");
+    assert.equal(areaOf("Market_Adult", null, "LonLonRanch"), "Market");
   },
 
   "the atlas lists the story, then the areas in the story's order, each with its counts": async (_game, assert) => {
@@ -219,6 +230,22 @@ export default {
     game.checkPlace("dc0cbd0ac9f0b18a", { map: "GerudoValley" });
     await game.frames(3);
     assert.ok(!game.ui.text().includes("Cliff Chest"), "checked, it leaves what is feasible on the next frames");
+  },
+
+  "a flag of the catalogue's that changes shows on the next frames, the game read whole only at a check or a load": async (game, assert) => {
+    game.enterMap("GerudoValley");
+    game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    game.setSetting("progress_corner", 0);
+    await game.frames(120);
+    await pressKey(game);
+    assert.ok(game.ui.text().includes("Cliff Chest"), game.ui.text().slice(0, 600));
+    // (no check told: flagsChanged alone, well before the window's next read)
+    game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
+    await game.frames(3);
+    assert.ok(!game.ui.text().includes("Cliff Chest"), "the chest's flag set, it leaves what is feasible");
+    game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    await game.frames(3);
+    assert.ok(game.ui.text().includes("Cliff Chest"), "and comes back with it cleared");
   },
 
   // (a callback past 5 ms ends its every() for good: in play, the panel and the marks stopped for the session)

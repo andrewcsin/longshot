@@ -1,14 +1,15 @@
 // What the window, the corner panel and the marks share: the catalogue, read once as the mod starts (the file off the
 // game's frame, then its lines at most READ_MS a frame: the whole of it takes more than a callback's 5 ms of CPU), and a
-// read of the game's values (two calls: flags.getMany, flags.placements).
+// read of the game's values (two calls: flags.getMany, flags.placements), kept up to date by flagsChanged.
 
 import { ArgumentError, has } from "longshot";
-import { flags, frame, state } from "longshot/game";
+import { flags, flagsChanged, frame, mapLoaded, state } from "longshot/game";
+import { state as playerState } from "longshot/player";
 import files from "longshot/files";
 import { checked } from "longshot/items";
 import { read } from "longshot/content";
 import { lang } from "longshot/i18n";
-import { areaOf, catalogueSteps, stateOf } from "./view";
+import { areaOf, catalogueSteps, nearestArea, placementIds, stateOf } from "./view";
 import type { Catalogue, State, Values } from "./view";
 
 /** The catalogue is read at most this many ms of a frame */
@@ -51,19 +52,67 @@ export function brokenWhy(): string {
   return broken;
 }
 
+/** The game's values as read last; `version` moves on whenever one of them changed */
+let values: Values | null = null;
+let valuesKey = "";
+let version = 0;
+/** flagsChanged follows the catalogue's flags: `values` stays the game's until a check or a load (`fresh` false) has
+ *  it read whole again; without it, every read is a whole one */
+let watching = false;
+let fresh = false;
+
 /** What the game says now, or null with no save loaded */
 export function readValues(c: Catalogue): Values | null {
-  if (state().mode === "title")
+  if (state().mode === "title") {
+    fresh = false;
     return null;
+  }
+  if (fresh && values)
+    return values;
   const fv = flags.getMany(c.flags), iv = flags.placements(c.ids);
-  return {
-    flags: new Map(c.flags.map((f, i) => [f, fv[i]])),
-    ids: new Map(c.ids.map((id, i) => [id, iv[i]])),
-  };
+  const key = [...fv, ...iv].join(",");
+  if (!values || key !== valuesKey) {
+    values = { flags: new Map(c.flags.map((f, i) => [f, fv[i]])), ids: new Map(c.ids.map((id, i) => [id, iv[i]])) };
+    valuesKey = key;
+    version++;
+  }
+  if (!asked) {
+    asked = true;
+    watch(c.flags.filter((_, i) => fv[i] !== null));
+  }
+  fresh = watching;
+  return values;
 }
 
-/** The lines' states and the game's values they were worked out from, shared by the window and the companions */
-let kept: { key: string; states: State[] } | null = null;
+/** flagsChanged was asked for (once, at the first read in play: the game's flags exist then) */
+let asked = false;
+
+/** Follows `names` (the catalogue's flags the game has: one it has not would have the whole list refused) with
+ *  flagsChanged: one call a frame at most, with those that changed, the lines worked out again then */
+function watch(names: string[]): void {
+  if (!has("game.flagsChanged") || names.length === 0)
+    return;
+  try {
+    flagsChanged.on((e) => {
+      if (!values)
+        return;
+      for (const ch of e.changes)
+        values.flags.set(ch.flag, ch.value);
+      valuesKey = "";
+      version++;
+      for (const fn of onCheckFns)
+        fn();
+    }, { flags: names });
+    watching = true;
+  } catch {
+    // (other mods' flags filling the watch: every read a whole one, as before)
+    watching = false;
+  }
+}
+
+/** The lines' states and the version of the game's values they were worked out from, shared by the window and the
+ *  companions */
+let kept: { version: number; states: State[] } | null = null;
 
 /** Every line's state now, or null with no save loaded: the same array as long as none of the game's values changed
  *  (the states are worked out again only then: about 0.6 ms) */
@@ -71,16 +120,38 @@ export function statesNow(c: Catalogue): State[] | null {
   const v = readValues(c);
   if (!v)
     return null;
-  const key = [...v.flags.values(), ...v.ids.values()].join(",");
-  if (kept?.key !== key)
-    kept = { key, states: c.lines.map((l) => stateOf(l, v)) };
+  if (kept?.version !== version)
+    kept = { version, states: c.lines.map((l) => stateOf(l, v)) };
   return kept.states;
 }
 
-/** The area Link is in now */
-export function hereNow(): string {
-  const g = state();
-  return areaOf(g.map ?? null, g.savedPlace ?? null);
+// ---- the map's placements, and the area Link is in ----
+
+/** The map whose placements were read last, and their positions by id (only the catalogue's lines') */
+let positionsMap = "";
+let positions = new Map<string, [number, number, number]>();
+
+/** The positions of the catalogue's placements in the map Link is in, by id: empty until the map's are read */
+export function positionsNow(c: Catalogue): ReadonlyMap<string, [number, number, number]> {
+  const map = state().map;
+  if (map && map !== positionsMap) {
+    positionsMap = map;
+    positions = new Map();
+    const got = positions, wanted = new Set(c.lines.flatMap((l) => placementIds(l)));
+    read.placements(map).then((list) => {
+      for (const p of list ?? [])
+        if (wanted.has(p.id))
+          got.set(p.id, p.position);
+    }, () => {});
+  }
+  return positions;
+}
+
+/** The area Link is in now (inside Hyrule Field, the area of the line nearest him) */
+export function hereNow(c: Catalogue): string {
+  const g = state(), me = playerState()?.position;
+  const near = me ? nearestArea(c, positionsNow(c), [me.x, me.y, me.z]) : null;
+  return areaOf(g.map ?? null, g.savedPlace ?? null, near);
 }
 
 // ---- a place checked: read again at once ----
@@ -95,12 +166,19 @@ export function onCheck(fn: () => void): { off(): void } {
 }
 
 void loaded.then((c) => {
-  if (!c || !has("items.checked"))
+  if (!c)
+    return;
+  mapLoaded.on(() => {
+    fresh = false;
+    positionsMap = "";
+  });
+  if (!has("items.checked"))
     return;
   checked.on((e) => {
     // (a pot, grass or an enemy the game sets back by itself is no line of the catalogue's)
     if (e.resets)
       return;
+    fresh = false;   // (the placements' done keys are read again)
     for (const fn of onCheckFns)
       fn();
   });

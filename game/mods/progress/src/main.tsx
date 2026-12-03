@@ -136,10 +136,10 @@ const s = styles({
 /** The game read every READ_EVERY seconds: a new object only when something changed (the states are the same array
  *  while no value changed) */
 function useGame(c: Catalogue): { states: State[] | null; here: string } {
-  const [now, setNow] = useState(() => ({ states: statesNow(c), here: hereNow() }));
+  const [now, setNow] = useState(() => ({ states: statesNow(c), here: hereNow(c) }));
   useEffect(() => {
     const read = (): void => {
-      const states = statesNow(c), here = hereNow();
+      const states = statesNow(c), here = hereNow(c);
       setNow((was) => (was.states === states && was.here === here ? was : { states, here }));
     };
     const sub = every(READ_EVERY, read), check = onCheck(read);

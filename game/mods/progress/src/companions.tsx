@@ -11,12 +11,11 @@ import { Box, Icon, Text, World, mount, styles } from "longshot/ui";
 import type { Mounted, UiNode } from "longshot/ui";
 import { mapLoaded, state } from "longshot/game";
 import { state as playerState } from "longshot/player";
-import { read } from "longshot/content";
 import settings from "longshot/settings";
 import { after, every } from "longshot/time";
 import { lang, t } from "longshot/i18n";
-import { gameName, hereNow, loaded, onCheck, statesNow } from "./shared";
-import { KIND_ICONS, STORY, marks, nextStep, parts, placementIds, text } from "./view";
+import { gameName, hereNow, loaded, onCheck, positionsNow, statesNow } from "./shared";
+import { KIND_ICONS, STORY, marks, nextStep, parts, text } from "./view";
 import type { Catalogue, State } from "./view";
 
 const CORNER_SECONDS = 8;
@@ -93,24 +92,9 @@ function showCorner(c: Catalogue, states: State[], area: string, always: boolean
 
 // ---- the marks in the world ----
 
-/** The map read last, and its placements' positions by id (only the catalogue's) */
-let marksMap = "";
-let positions = new Map<string, [number, number, number]>();
 const pins = new Map<number, Mounted>();
 /** The distance the pins mounted show within (metres): another one mounts them again */
 let pinsReach = 0;
-
-async function readPositions(c: Catalogue, map: string): Promise<void> {
-  marksMap = map;
-  positions = new Map();
-  const wanted = new Set(c.lines.flatMap((l) => placementIds(l)));
-  const got = await read.placements(map);
-  if (map !== marksMap || !got)
-    return;
-  for (const p of got)
-    if (wanted.has(p.id))
-      positions.set(p.id, p.position);
-}
 
 function Pin({ c, line }: { c: Catalogue; line: number }): UiNode {
   const l = c.lines[line];
@@ -128,7 +112,7 @@ function showMarks(c: Catalogue, states: State[], reach: number): void {
     pinsReach = reach;
   }
   const me = playerState()?.position;
-  const want = marks(c, states, positions, me ? [me.x, me.y, me.z] : null, MARKS_MAX);
+  const want = marks(c, states, positionsNow(c), me ? [me.x, me.y, me.z] : null, MARKS_MAX);
   const keep = new Set(want.map((m) => m.line));
   for (const [line, h] of pins)
     if (!keep.has(line)) {
@@ -189,7 +173,7 @@ function tick(c: Catalogue): void {
   const now = statesNow(c);
   if (!now)
     return;
-  const area = hereNow();
+  const area = hereNow(c);
   // (always shown, it is drawn again only when a line's state changed)
   if (cornerMode !== CORNER_OFF && inPlay >= CORNER_AFTER && (area !== cornerArea
     || (cornerMode === CORNER_ALWAYS && (now !== cornerStates || !corner?.isMounted)))) {
@@ -202,10 +186,6 @@ function tick(c: Catalogue): void {
     corner = null;
   }
   if (marksOn) {
-    if (g.map && g.map !== marksMap)
-      readPositions(c, g.map).catch(() => {
-        positions = new Map();
-      });
     // (on the next frame, with a callback's time of its own)
     after(0, () => showMarks(c, now, Number(settings.get("progress_marks_distance")) || 40));
   } else
@@ -233,7 +213,6 @@ void loaded.then((c) => {
     return;
   mapLoaded.on(() => {
     clearMarks();
-    marksMap = "";
     if (Date.now() - lastTick > LOOP_LOST_MS)
       startLoop(c);
   });

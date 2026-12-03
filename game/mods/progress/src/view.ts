@@ -339,10 +339,38 @@ const rank = (list: string[], key: string): number => {
   return i < 0 ? list.length : i;
 };
 
-/** The area Link is in: the map's name to its first "_"; inside Hyrule Field, Lake Hylia or Lon Lon Ranch when the
- *  game's last saved place says so (the map holds both) */
-export function areaOf(map: string | null, savedPlace: string | null): string {
+/** The areas the map Hyrule Field holds */
+const IN_FIELD = new Set(["HyruleField", "LakeHylia", "LonLonRanch"]);
+
+/** Of the lines of Hyrule Field's areas placed in `positions` (the map's), the area of the one nearest `at`: the game
+ *  keeps no place of Link's to read inside the field (its own place volumes only show a banner, the ranch's at its
+ *  gate), so its lines tell the lake, the ranch and the field apart */
+export function nearestArea(c: Catalogue, positions: ReadonlyMap<string, [number, number, number]>,
+  at: [number, number, number]): string | null {
+  let best = Infinity, area: string | null = null;
+  for (const l of c.lines) {
+    if (!IN_FIELD.has(l.place))
+      continue;
+    for (const id of placementIds(l)) {
+      const p = positions.get(id);
+      if (!p)
+        continue;
+      const d = (p[0] - at[0]) ** 2 + (p[1] - at[1]) ** 2 + (p[2] - at[2]) ** 2;
+      if (d < best) {
+        best = d;
+        area = l.place;
+      }
+    }
+  }
+  return area;
+}
+
+/** The area Link is in: the map's name to its first "_"; inside Hyrule Field, the area of the nearest line (`near`,
+ *  nearestArea's), else Lake Hylia or Lon Lon Ranch when the game's last saved place says so (the map holds both) */
+export function areaOf(map: string | null, savedPlace: string | null, near: string | null = null): string {
   const area = (map ?? "").split("_")[0];
+  if (area === "HyruleField" && near)
+    return near;
   if (area === "HyruleField" && (savedPlace === "LakeHylia" || savedPlace === "LonLonRanch"))
     return savedPlace;
   return area;

@@ -518,10 +518,11 @@ fn addons(env: &Env) -> (Vec<AddonPlace>, Vec<String>, Vec<String>) {
             Some((_, Ok(None))) | None => {}
         }
     }
-    // (a folder VK_ADD_IMPLICIT_LAYER_PATH names is listed by the loader before it reads a manifest there)
+    // (a folder VK_ADD_IMPLICIT_LAYER_PATH names is listed by the loader before it reads a manifest there: before them
+    // here too, as the plan takes so many places and no more)
     for d in added.iter().filter(|d| layers.iter().any(|l| l.manifest.parent() == Some(d.as_path()))) {
         if let Some(d) = d.to_str() {
-            manifests_read.push((d.to_owned(), super::Access::FileRead, "an implicit Vulkan layer's folder"));
+            manifests_read.insert(0, (d.to_owned(), super::Access::FileRead, "an implicit Vulkan layer's folder"));
         }
     }
     let places = found
@@ -694,6 +695,14 @@ mod tests {
         assert_eq!(has(&on.join("x.json")), Some(super::super::Access::FileRead), "the manifest, read");
         assert_eq!(has(&on), Some(super::super::Access::FileRead), "its folder, listed");
         assert_eq!(has(&off), None, "no layer on there: not listed");
+        // (more manifests than the plan takes places: the folder first, or the loader would find none of them)
+        for k in 0..40 {
+            std::fs::write(on.join(format!("m{k}.json")), manifest("").replace("LONGSHOT_TEST", &format!("T{k}")))
+                .unwrap();
+        }
+        let (places, _, _) = addons(&env);
+        let at = |p: &Path| places.iter().position(|(q, _, _)| Path::new(q) == p).unwrap();
+        assert!(at(&on) < at(&on.join("m0.json")), "the folder goes before its manifests");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

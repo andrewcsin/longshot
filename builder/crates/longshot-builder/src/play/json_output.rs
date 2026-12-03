@@ -67,4 +67,58 @@ mod tests {
         assert!(startup_event(b"a driver's message", "stdout").is_none());
         assert!(startup_event(br#"{"v":1,"type":"done"}"#, "stdout").is_none());
     }
+
+    /// Which process of `the_games_stderr_reaches_its_log` this is, and the log's folder.
+    const ROLE: &str = "LONGSHOT_TEST_JSON_OUTPUT_ROLE";
+    const DIR: &str = "LONGSHOT_TEST_JSON_OUTPUT_DIR";
+    const LINE: &str = "[hos host] a line of the game's";
+    const READY: &str = r#"{"v":1,"type":"game_ready"}"#;
+
+    /// This test run again as `role`.
+    fn this_test_as(role: &str, dir: &std::path::Path) -> Command {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "--nocapture", "play::json_output::tests::the_games_stderr_reaches_its_log"])
+            .env(ROLE, role)
+            .env(DIR, dir);
+        c
+    }
+
+    /// `play --output json`'s game: what it writes to its stderr is in the game's log, and its start-up events are on
+    /// the builder's stdout. The builder is a process of its own, as it switches its stderr.
+    #[test]
+    fn the_games_stderr_reaches_its_log() {
+        match std::env::var(ROLE).as_deref() {
+            Ok("game") => {
+                // (the test harness has begun a line of its own on stdout)
+                writeln!(io::stdout(), "\n{READY}").unwrap();
+                writeln!(io::stderr(), "{LINE}").unwrap();
+                return;
+            }
+            Ok("builder") => {
+                let dir = std::path::PathBuf::from(std::env::var_os(DIR).unwrap());
+                let tails = dir.join("state");
+                let (_, file) = build_core::game_log::open(&dir, &tails).unwrap();
+                let tee = super::super::redacting_tee(Some(file), &tails, false).unwrap();
+                let mut game = this_test_as("game", &dir);
+                let output = Output::attach(&mut game).unwrap();
+                let status = game.status().unwrap();
+                drop(game);
+                output.finish();
+                drop(tee);
+                assert!(status.success());
+                return;
+            }
+            _ => {}
+        }
+        let dir = std::env::temp_dir().join(format!("longshot-json-output-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = this_test_as("builder", &dir).output().unwrap();
+        let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{stdout}{stderr}");
+        let log = std::fs::read_to_string(dir.join(build_core::game_log::NAME)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(log.lines().any(|l| l == LINE), "the game's log has no line of the game's: {log:?}");
+        assert!(stdout.lines().any(|l| l == READY), "{stdout}");
+    }
 }

@@ -169,7 +169,7 @@ bool has_stencil(VkFormat f) {
 // Bytes per block and block size of an NVN format: the texture code's table, plus ASTC's fixed 16-byte blocks
 int nvn_block_size(int format, int* bw, int* bh) {
     int w = 1, h = 1;
-    int bpb = host->fmt_bpb(format, &w, &h);
+    int bpb = nvn_fmt_bpb(format, &w, &h);
     const VkFormatInfo fi = vk_format(format);
     if (format >= 0x79 && format <= 0x94) {   // (the source blocks, whether or not the image holds them)
         const int i = (format - 0x79) % 14;

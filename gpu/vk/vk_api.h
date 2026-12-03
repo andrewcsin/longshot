@@ -189,11 +189,7 @@ typedef struct MkwVkHost {
     /* clocks: the guest tick (31.25 MHz from the start), host ns */
     uint64_t (*ticks)(void);
     int64_t (*now_ns)(void);
-    /* NVN texture layouts (nvn_tex.c) */
-    uint64_t (*tex_level_offset)(const nvn_texdesc *d, unsigned level);
-    int (*fmt_bpb)(int format, int *bw, int *bh);
-    void (*tex_level_tiles)(const nvn_texdesc *d, unsigned level, unsigned *tile_h, unsigned *tile_d);
-    uint32_t (*tex_linear_stride)(const nvn_texdesc *d);
+    /* (NVN texture layouts: the renderer's own copy of host/nvn_layout.c since version 90, gpu/vk/nvn_layout.cpp) */
     int (*depth_minus_w)(void);
     /* the memory pools ({guest start, size} each; returns the count, at most max) and a number that changes with
        them (host/nvdrv.c) */

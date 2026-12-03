@@ -1430,7 +1430,7 @@ struct LevelGeo {
 LevelGeo level_geo(const Texture& tex, uint32_t level) {   // (level: the image's; the storage's is level + skip)
     LevelGeo g{};
     const uint32_t gl = level + tex.skip;
-    g.offset = host->tex_level_offset(&tex.d, gl);
+    g.offset = nvn_tex_level_offset(&tex.d, gl);
     const uint32_t w0 = std::max(1u, tex.d.width);
     const uint32_t h0 = tex.type == VK_IMAGE_TYPE_1D ? 1 : std::max(1u, tex.d.height);
     const uint32_t d0 = tex.type == VK_IMAGE_TYPE_3D ? std::max(1u, tex.d.depth) : 1;
@@ -1440,7 +1440,7 @@ LevelGeo level_geo(const Texture& tex, uint32_t level) {   // (level: the image'
     g.tw = (g.w + tex.block_w - 1) / tex.block_w;
     g.th = (g.h + tex.block_h - 1) / tex.block_h;
     g.td = g.d;
-    host->tex_level_tiles(&tex.d, gl, &g.tile_h, &g.tile_d);
+    nvn_tex_level_tiles(&tex.d, gl, &g.tile_h, &g.tile_d);
     const uint64_t gobs_x = ((uint64_t)g.tw * tex.bpb + 63) / 64;
     const uint64_t rows_y = (g.th + (8ull << g.tile_h) - 1) >> (3 + g.tile_h);
     const uint64_t slices = (g.td + (1ull << g.tile_d) - 1) >> g.tile_d;
@@ -3389,7 +3389,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
         for (uint32_t layer = 0; layer < copy_layers; layer++) {
             const uint64_t src_off = g.offset + (uint64_t)layer * tex.L.layer_size;
             if (src_off >= total) continue;
-            const uint32_t stride = linear ? (tex.d.stride ? tex.d.stride : host->tex_linear_stride(&tex.d)) : 0;
+            const uint32_t stride = linear ? (tex.d.stride ? tex.d.stride : nvn_tex_linear_stride(&tex.d)) : 0;
             const uint64_t span = linear ? (uint64_t)stride * g.th : std::max<uint64_t>(g.swizzled, 1);
             if (!overlaps(dirty, src_off, src_off + span)) continue;
             // the block rows to upload: all of them, or those a written page falls in (2D block-linear levels)
@@ -4541,7 +4541,7 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
     if (k.target == NVN_TEXTURE_TARGET_2D) k.depth = 1;
     k.levels = std::max(1u, t->d.levels);
     k.samples = std::max(1, t->d.samples);
-    k.layout = nvn_tex_is_linear(&t->d) ? 0x80000000u | (t->d.stride ? t->d.stride : host->tex_linear_stride(&t->d))
+    k.layout = nvn_tex_is_linear(&t->d) ? 0x80000000u | (t->d.stride ? t->d.stride : nvn_tex_linear_stride(&t->d))
                                         : t->L.tileH | t->L.tileD << 4;
     k.cls = format_class(fi.format, t->d.format, bpb, fi.astc);
     Texture* tex;
@@ -5093,8 +5093,8 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                         readable += b.size();
                         for (uint8_t c : b) nz += c != 0;
                         for (uint32_t l = 0; l < tex->levels && lvn < 90; l++) {
-                            const uint64_t lo = host->tex_level_offset(&tex->d, l);
-                            const uint64_t hi = l + 1 < tex->levels ? host->tex_level_offset(&tex->d, l + 1) : tex->guest_size;
+                            const uint64_t lo = nvn_tex_level_offset(&tex->d, l);
+                            const uint64_t hi = l + 1 < tex->levels ? nvn_tex_level_offset(&tex->d, l + 1) : tex->guest_size;
                             if (r.first < hi && r.second > lo) lvn += snprintf(lv + lvn, sizeof lv - lvn, " L%u", l);
                         }
                     }
@@ -5710,7 +5710,7 @@ bool flush_finish(Flush& f, bool gpu_ok) {
                  (unsigned long long)(kept_cpu >> 10));
     };
     if (ok && nvn_tex_is_linear(&t.d)) {   // (a linear texture: its rows at the stride, one level)
-        const uint64_t stride = t.d.stride ? t.d.stride : host->tex_linear_stride(&t.d);
+        const uint64_t stride = t.d.stride ? t.d.stride : nvn_tex_linear_stride(&t.d);
         for (const Part& p : parts) {
             const uint64_t row = (uint64_t)p.g.tw * (uint64_t)t.bpb;
             const uint64_t base = (uint64_t)p.layer * t.L.layer_size;
@@ -8090,8 +8090,8 @@ void texture_log_guest(const Texture* t) {
     int k = 0;
     uint64_t all_nz = 0, all_unmapped = 0;
     for (uint32_t l = 0; l < std::max(1u, t->d.levels) && l < 16; l++) {
-        const uint64_t lo = host->tex_level_offset(&t->d, l);
-        const uint64_t hi = l + 1 < std::max(1u, t->d.levels) ? host->tex_level_offset(&t->d, l + 1) : t->guest_size;
+        const uint64_t lo = nvn_tex_level_offset(&t->d, l);
+        const uint64_t hi = l + 1 < std::max(1u, t->d.levels) ? nvn_tex_level_offset(&t->d, l + 1) : t->guest_size;
         uint64_t nz = 0, unmapped = 0, pages = 0, empty_pages = 0;
         for (uint64_t off = lo; off < hi; off += 65536) {
             const uint64_t n = std::min<uint64_t>(65536, hi - off);
@@ -8207,7 +8207,7 @@ void texture_read_texels(const nvn_tex* t, unsigned level, unsigned layer0, cons
         if (range.second && t->gpu < range.second && t->gpu + std::max<uint64_t>(t->L.size, 1) > range.first && logged++ < 400)
             logf("vk: watch range %s %#llx %ux%u NVN %#x level %u layer %u region (%d,%d %dx%d) mapped %s", write ? "WriteTexels" : "ReadTexels",
                  (unsigned long long)t->gpu, t->d.width, t->d.height, t->d.format, level, layer0, r->xoffset, r->yoffset,
-                 r->width, r->height, host->gpu_guest(t->gpu + host->tex_level_offset(&t->d, level)) ? "(level start yes)" : "(level start no)");
+                 r->width, r->height, host->gpu_guest(t->gpu + nvn_tex_level_offset(&t->d, level)) ? "(level start yes)" : "(level start no)");
     }
     int bw = 1, bh = 1;
     const int bpb = nvn_block_size(t->d.format, &bw, &bh);
@@ -8217,15 +8217,15 @@ void texture_read_texels(const nvn_tex* t, unsigned level, unsigned layer0, cons
     const uint32_t lh = d.target == NVN_TEXTURE_TARGET_1D || d.target == NVN_TEXTURE_TARGET_1D_ARRAY
                             ? 1 : (std::max(1u, d.height >> level) + bh - 1) / bh;
     const bool vol = d.target == NVN_TEXTURE_TARGET_3D;
-    const uint64_t base = t->gpu + host->tex_level_offset(&d, level);
+    const uint64_t base = t->gpu + nvn_tex_level_offset(&d, level);
     unsigned th = 0, td = 0;
-    host->tex_level_tiles(&d, level, &th, &td);
+    nvn_tex_level_tiles(&d, level, &th, &td);
     const uint32_t x0 = (uint32_t)std::max(0, r->xoffset) / bw, y0 = (uint32_t)std::max(0, r->yoffset) / bh;
     const uint32_t w = (uint32_t)(std::max(0, r->width) + bw - 1) / bw, h = (uint32_t)(std::max(0, r->height) + bh - 1) / bh;
     const uint32_t z0 = (uint32_t)std::max(0, r->zoffset), dd = (uint32_t)std::max(1, r->depth);
     const uint64_t pitch = row ? row : (uint64_t)w * bpb, image = img ? img : pitch * h;
     const bool linear = nvn_tex_is_linear(&d);
-    const uint32_t stride = linear ? (d.stride ? d.stride : host->tex_linear_stride(&d)) : 0;
+    const uint32_t stride = linear ? (d.stride ? d.stride : nvn_tex_linear_stride(&d)) : 0;
     const uint64_t gobs_x = ((uint64_t)lw * bpb + 63) >> 6;
     const uint64_t rows_y = (lh + (8u << th) - 1) >> (3 + th);
     const uint64_t block = 512ull << (th + td);

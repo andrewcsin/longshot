@@ -7,19 +7,26 @@
    picked from height x 1.5; levels are added up in whole blocks. A packaged texture's 8 layout bytes: byte 0's low
    nibble = log2 of the block height, its high nibble = log2 of the block depth (3D). CUBEMAP_ARRAY depth already counts
    layer-faces (a multiple of 6), and linear textures are sized in pixel rows, block-compressed ones too (MacNativeGames
-   3c482a7, found against the original driver under emulation: nxnative PR 11). */
+   3c482a7, found against the original driver under emulation: nxnative PR 11).
+   (longshot) Pure layout arithmetic, no state: the host links it, and the renderer builds the same file as its own
+   (gpu/vk/nvn_layout.cpp), so neither asks the other for a layout (MkwVkHost's tex_* members before version 90). */
 #include "../gpu/render/rx_nvn.h"
 #include <stdlib.h>
 #include <string.h>
 
 typedef struct { uint8_t bpb, bw, bh; } fmt_t;   // Bytes per block, block width, block height (for uncompressed formats block width and height = 1)
+static fmt_t fmt_make(unsigned bpb, unsigned bw, unsigned bh) {   /* (no compound literal: this file is C++ too) */
+    fmt_t t;
+    t.bpb = (uint8_t)bpb, t.bw = (uint8_t)bw, t.bh = (uint8_t)bh;
+    return t;
+}
 
 static fmt_t fmt_of(int f) {
     static const uint8_t astc[14][2] = {{4,4},{5,4},{5,5},{6,5},{6,6},{8,5},{8,6},{8,8},{10,5},{10,6},{10,8},{10,10},{12,10},{12,12}};
-    if (f >= 0x79 && f <= 0x94) { int k = (f - 0x79) % 14; return (fmt_t){16, astc[k][0], astc[k][1]}; }
+    if (f >= 0x79 && f <= 0x94) { int k = (f - 0x79) % 14; return fmt_make(16, astc[k][0], astc[k][1]); }
     if (f >= 0x41 && f <= 0x50) {   // DXT / RGTC / BPTC: 4×4 blocks
         int b8 = (f <= 0x42) || (f == 0x45 || f == 0x46) || (f == 0x49 || f == 0x4A);
-        return (fmt_t){b8 ? 8 : 16, 4, 4};
+        return fmt_make(b8 ? 8 : 16, 4, 4);
     }
     static const struct { uint8_t lo, hi, bpb; } r[] = {
         {0x01,0x04,1},{0x05,0x09,2},{0x0A,0x0C,4},{0x0D,0x10,2},{0x11,0x15,4},{0x16,0x18,8},
@@ -30,8 +37,8 @@ static fmt_t fmt_of(int f) {
         {0x69,0x6C,4},{0x6D,0x70,4},{0x71,0x75,8},{0x76,0x78,16},{0x95,0x98,2},{0x99,0x9C,4},
     };
     for (unsigned i = 0; i < sizeof r / sizeof *r; i++)
-        if (f >= r[i].lo && f <= r[i].hi) return (fmt_t){r[i].bpb, 1, 1};
-    return (fmt_t){0, 1, 1};
+        if (f >= r[i].lo && f <= r[i].hi) return fmt_make(r[i].bpb, 1, 1);
+    return fmt_make(0, 1, 1);
 }
 
 int nvn_fmt_bpb(int f, int *bw, int *bh) { fmt_t t = fmt_of(f); if (bw) *bw = t.bw; if (bh) *bh = t.bh; return t.bpb; }

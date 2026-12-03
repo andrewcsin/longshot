@@ -1388,6 +1388,8 @@ void outputs_follow_screen() {
 
 void menu_tick() {
     ui_tick();   // ((longshot) the mods' UI first: its input handed over, its newest frame taken; nothing with a host that has no UI)
+    // (at every way out, after this present's keys were read)
+    struct DropUntaken { ~DropUntaken() { ui_drop_untaken_keys(); } } drop_untaken;
     std::lock_guard lk(menu_mu);   // (the game's presses, presses_asked)
     presses_tick();
     if (drs_probe_dirty.exchange(false, std::memory_order_acq_rel)) drs_publish_snapshot();

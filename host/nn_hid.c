@@ -646,7 +646,6 @@ static HoldToggle toggles;
 void hos_input_clear_toggles(void) { InterlockedExchange(&toggle_reset, 1); }
 static SRWLOCK pad_bind_lock = SRWLOCK_INIT;
 static SRWLOCK input_bind_lock = SRWLOCK_INIT;
-static _Thread_local int sprint_layout_update;
 static _Thread_local int sprint_frame, sprint_toggle_frame, sprint_excluded, input_in_front;
 static int pad_bind[HOS_KEY_N][2];   /* (-1 for the keys-only controls, !has_pad) */
 static volatile LONG sprint_auto;
@@ -848,19 +847,65 @@ static void bind_one(int set, int button, int slot, int code) {
 
 void hos_bind(int set, int button, int slot, int code) {
     binds_load();
-    if (set == HOS_BIND_SPRINT_BEGIN) {
-        AcquireSRWLockExclusive(&input_bind_lock);
-        sprint_layout_update = 1;
-        return;
-    }
-    if (!sprint_layout_update) AcquireSRWLockExclusive(&input_bind_lock);
+    if (set == HOS_BIND_RESERVED_4) return;   /* (once the Sprint layout's begin: hos_sprint_layout is one call) */
+    AcquireSRWLockExclusive(&input_bind_lock);
     bind_one(set, button, slot, code);
-    if (sprint_layout_update) {
-        if (set == HOS_BIND_SPRINT_ON) {
-            sprint_layout_update = 0;
-            ReleaseSRWLockExclusive(&input_bind_lock);
+    ReleaseSRWLockExclusive(&input_bind_lock);
+}
+
+/* (MkwVkHost.sprint_layout, version 90) The Sprint row's controls laid out (thegrandao's #196, gpu/vk/menu/sprint.cpp's
+   row): on, Sprint gets Shift and the left stick's press where they are still the defaults' (Shift on B, which moves to V
+   when no control has V; the press on LS, which keeps its other input), and only when Sprint has none of its own; off,
+   those go back to B and LS. A control the player rebound is left as it is. One call under input_bind_lock from the first
+   read to Sprint set on or off, so the input sees Sprint with its layout whole (what HOS_BIND_SPRINT_BEGIN to
+   HOS_BIND_SPRINT_ON held across calls before) */
+static int sprint_key_used(int code) {
+    for (int i = 0; i < HOS_KEY_N; i++)
+        for (int s = 0; s < 2; s++)
+            if (hos_binding(HOS_BIND_KEY, i, s) == code) return 1;
+    return 0;
+}
+void hos_sprint_layout(int on) {
+    binds_load();
+    AcquireSRWLockExclusive(&input_bind_lock);
+    enum { SHIFT = 0x10, V = 'V', S = HOS_KEY_SPRINT };   /* (Windows key codes) */
+    int moved = hos_binding(HOS_BIND_SPRINT_AUTO, 0, 0);
+    if (on) {
+        if (!hos_binding(HOS_BIND_KEY, S, 0) && !hos_binding(HOS_BIND_KEY, S, 1)) {
+            if (hos_binding(HOS_BIND_KEY, HOS_SW_B, 0) == SHIFT && !sprint_key_used(V)) {
+                bind_one(HOS_BIND_KEY, HOS_SW_B, 0, V);
+                moved |= HOS_SPRINT_AUTO_B;
+            }
+            if (!sprint_key_used(SHIFT)) {
+                bind_one(HOS_BIND_KEY, S, 0, SHIFT);
+                moved |= HOS_SPRINT_AUTO_KEY;
+            }
         }
-    } else ReleaseSRWLockExclusive(&input_bind_lock);
+        if (hos_binding(HOS_BIND_PAD, S, 0) < 0 && hos_binding(HOS_BIND_PAD, S, 1) < 0 &&
+            hos_binding(HOS_BIND_PAD, HOS_SW_LS, 0) == HOS_PAD_LSTICK) {
+            const int other = hos_binding(HOS_BIND_PAD, HOS_SW_LS, 1);   /* (LS's Input 2 moves into its Input 1) */
+            bind_one(HOS_BIND_PAD, HOS_SW_LS, 1, -1);
+            bind_one(HOS_BIND_PAD, HOS_SW_LS, 0, other);
+            bind_one(HOS_BIND_PAD, S, 0, HOS_PAD_LSTICK);
+            if (hos_binding(HOS_BIND_PAD, S, 0) == HOS_PAD_LSTICK)
+                moved |= HOS_SPRINT_AUTO_PAD | ((other + 1) << HOS_SPRINT_AUTO_LS_SHIFT);
+        }
+        bind_one(HOS_BIND_SPRINT_AUTO, 0, 0, moved);
+        bind_one(HOS_BIND_SPRINT_ON, 0, 0, 1);   /* (after the moves) */
+    } else {
+        if (moved & HOS_SPRINT_AUTO_B)
+            bind_one(HOS_BIND_KEY, HOS_SW_B, 0, SHIFT);   /* (taken from Sprint; V is free again) */
+        else if (moved & HOS_SPRINT_AUTO_KEY) bind_one(HOS_BIND_KEY, S, 0, 0);
+        if (moved & HOS_SPRINT_AUTO_PAD) {
+            const int other = hos_binding(HOS_BIND_PAD, HOS_SW_LS, 0);
+            bind_one(HOS_BIND_PAD, S, 0, -1);
+            bind_one(HOS_BIND_PAD, HOS_SW_LS, 0, HOS_PAD_LSTICK);
+            if (other >= 0) bind_one(HOS_BIND_PAD, HOS_SW_LS, 1, other);
+        }
+        bind_one(HOS_BIND_SPRINT_AUTO, 0, 0, 0);
+        bind_one(HOS_BIND_SPRINT_ON, 0, 0, 0);
+    }
+    ReleaseSRWLockExclusive(&input_bind_lock);
 }
 
 int hos_rebind_control(int set, int button, int slot, int code, uint64_t approved, uint64_t *conflicts) {

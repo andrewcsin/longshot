@@ -118,10 +118,10 @@ enum { HOS_PAD_ART_N = HOS_PAD_RTRIGGER + 1 };
    gpu/vk/vk_menu.cpp): its own bit past HOS_PAD_N, so it is not one of the inputs the Controls page binds */
 enum { HOS_PAD_TOUCHPAD = 31 };
 /* HOS_BIND_SPRINT_AUTO gets/sets the packed provenance of Sprint's automatic bindings (button and slot unused).
-   HOS_BIND_SPRINT_BEGIN starts a layout update, finished by HOS_BIND_SPRINT_ON setting Sprint to 1 or 0.
+   HOS_BIND_RESERVED_4 was HOS_BIND_SPRINT_BEGIN, a layout update's start: MkwVkHost.sprint_layout is one call (version 90).
    HOS_BIND_SPRINT_TOGGLE publishes the Controls page's toggle mode. Input reads these values and bindings together
    (button and slot unused). */
-enum { HOS_BIND_PAD, HOS_BIND_KEY, HOS_BIND_SPRINT_AUTO, HOS_BIND_SPRINT_ON, HOS_BIND_SPRINT_BEGIN, HOS_BIND_SPRINT_TOGGLE };
+enum { HOS_BIND_PAD, HOS_BIND_KEY, HOS_BIND_SPRINT_AUTO, HOS_BIND_SPRINT_ON, HOS_BIND_RESERVED_4, HOS_BIND_SPRINT_TOGGLE };
 enum { HOS_SPRINT_AUTO_KEY = 1, HOS_SPRINT_AUTO_B = 2, HOS_SPRINT_AUTO_PAD = 4, HOS_SPRINT_AUTO_LS_SHIFT = 3 };
 /* host/nn_hid.c hos_rebind_control's approved flags (the controls' rebinds, game/crates/host-sys bindings.rs), above
    every row's bit: a rebind applies only if the conflicting rows match approved; on a conflict it returns 0 and reports a
@@ -466,6 +466,9 @@ typedef struct MkwVkHost {
        before the game has them. Any thread */
     const LsSettings *(*game_settings)(void);
     const LsSettings *(*game_settings_at_start)(void);
+    /* (version 90) the Sprint row's controls laid out for it on (1) or off (0), the whole update one call under the
+       host's input lock (host/nn_hid.c hos_sprint_layout): Shift and the left stick's press where they are the defaults' */
+    void (*sprint_layout)(int on);
 } MkwVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */

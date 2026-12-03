@@ -3,7 +3,8 @@ control past the Switch's buttons with keys and gamepad inputs that sets the gam
 run after a roll, while held or from a press to the next with its Toggle. Off by default.
 
 The bindings: host/nn_hid.c's binding table is compiled alone (C), as tests/test_bound_keys.py does, and linked with the
-Sprint module's apply_sprint_layout cut out of gpu/vk/menu/sprint.cpp (C++), against a fake longshot_options.ini for each case. A new
+Sprint row's layout (hos_sprint_layout, which gpu/vk/menu/sprint.cpp's apply_sprint_layout calls through MkwVkHost.sprint_layout,
+the whole update one call under the input lock), against a fake longshot_options.ini for each case. A new
 install's defaults are the ones from before Sprint (Shift B, the left stick's press LS) and give Sprint nothing; the row
 turned on gives it Shift and the press (B to V, LS keeping its other input) and turned off puts them back; a player who
 rebound B, Shift or the press, or whose V is taken, or who bound Sprint, keeps theirs. The sources are checked for the
@@ -41,8 +42,7 @@ import test_bound_keys  # noqa: E402  (its PRELUDE and the helpers that cut code
 
 
 MAIN = r"""
-void sprint_layout(int on);   /* (the Sprint module's apply_sprint_layout, layout.cpp) */
-int sprint_moved_while_on(void);   /* (layout.cpp: bindings it moved while the input could see Sprint on) */
+#define sprint_layout(on) hos_sprint_layout(on)   /* (MkwVkHost.sprint_layout, the Sprint module's apply_sprint_layout) */
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s line %d: %s\n", which, __LINE__, #c); fails++; } } while (0)
 #define KEY(b) hos_binding(HOS_BIND_KEY, b, 0)
@@ -157,34 +157,9 @@ int main(int argc, char **argv) {
     } else {
         CHECK(!"no such case");
     }
-    CHECK(sprint_moved_while_on() == 0);   /* (every layout move was inside the update) */
     if (!fails) printf("PASS %s\n", which);
     return fails != 0;
 }
-"""
-
-# (the Sprint module's layout, cut out of gpu/vk/menu/sprint.cpp, with the host table above as its MkwVkHost)
-LAYOUT = r"""
-#include "vk_api.h"
-extern "C" int hos_binding(int set, int button, int slot);
-extern "C" void hos_bind(int set, int button, int slot, int code);
-/* Every binding the layout moves must be inside the update. */
-static int moved_while_on;
-static bool updating;
-static void bind_checked(int set, int button, int slot, int code) {
-    if (set == HOS_BIND_SPRINT_BEGIN) updating = true;
-    if ((set == HOS_BIND_KEY || set == HOS_BIND_PAD) && !updating) moved_while_on++;
-    hos_bind(set, button, slot, code);
-    if (set == HOS_BIND_SPRINT_ON) updating = false;
-}
-extern "C" int sprint_moved_while_on(void) { return moved_while_on; }
-struct Host { int version; int (*binding)(int, int, int); void (*bind)(int, int, int, int); } host_value{39, hos_binding, bind_checked},
-    *host = &host_value;
-static bool can_bind() { return true; }
-int binds_moves;   // (read by none: the layout's own checks are the host table's)
-static void binds_moved() { binds_moves++; }   // (menu_module.h: the game reads the moved bindings' lines back)
-%s
-extern "C" void sprint_layout(int on) { apply_sprint_layout(on != 0); }
 """
 
 CASES = {
@@ -245,6 +220,14 @@ class SprintTests(unittest.TestCase):
         # renderer keeps laying the controls out for it: gpu/vk/menu/sprint.cpp's apply_sprint_layout)
         module = (ROOT / "gpu" / "vk" / "menu" / "sprint.cpp").read_text(encoding="utf-8")
         self.assertIn("void apply_sprint_layout(", module, "the renderer no longer lays the controls out for Sprint")
+        self.assertIn("host->sprint_layout(on ? 1 : 0);", test_bound_keys.block(module, "void apply_sprint_layout("),
+                      "the renderer lays Sprint's controls out in more than the host's one call")
+        # (the whole layout one call under input_bind_lock: the input never sees Sprint on with its layout half made)
+        layout = test_bound_keys.block(hid, "void hos_sprint_layout(int on) {")
+        self.assertLess(layout.index("AcquireSRWLockExclusive(&input_bind_lock);"), layout.index("hos_binding("))
+        self.assertLess(layout.rindex("bind_one("), layout.rindex("ReleaseSRWLockExclusive(&input_bind_lock);"))
+        self.assertEqual(layout.count("ReleaseSRWLockExclusive(&input_bind_lock);"), 1, "the layout lets the input in midway")
+        self.assertNotIn("return", layout, "the layout returns holding the input lock")
         self.assertNotIn('"Sprint", &opts.sprint', menu, "the Sprint row is in vk_menu.cpp's table")
         rows = (ROOT / "game" / "mods" / "sprint-walk" / "src" / "settings.rs").read_text(encoding="utf-8")
         self.assertIn('pub const SPRINT: &str = "sprint";', rows, "the Sprint setting does not save as sprint=")
@@ -272,10 +255,8 @@ class SprintTests(unittest.TestCase):
         if not cc or not cxx or not cc[0] or not cxx[0]:
             self.skipTest("no C and C++ compiler")
         hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
-        code = test_bound_keys.between(hid, "static const char *const bind_names[HOS_KEY_N]", "void hos_bind(int set, int button, int slot, int code) {")
+        code = test_bound_keys.between(hid, "static const char *const bind_names[HOS_KEY_N]", "void hos_sprint_layout(int on) {")
         code = code.replace("GetModuleFileNameA(NULL,", "GetModuleFileNameA(0,")
-        module = (ROOT / "gpu" / "vk" / "menu" / "sprint.cpp").read_text(encoding="utf-8")
-        layout = test_bound_keys.block(module, "void apply_sprint_layout(")
         include = ["-I", str(ROOT / "gpu" / "vk"), "-I", str(ROOT / "gpu"), "-I", str(ROOT / "tests" / "fixtures")]
         with tempfile.TemporaryDirectory(prefix="longshot-sprint-") as tmp:
             tmp = Path(tmp)
@@ -285,13 +266,10 @@ class SprintTests(unittest.TestCase):
             prelude = prelude[:start] + 'static const char *hos_options_file(void) { return "longshot_options.ini"; }\n' \
                 + '#include "game_options_stub.h"\n' + prelude[end:]
             (tmp / "t.c").write_text(prelude + code + MAIN, encoding="utf-8")
-            (tmp / "layout.cpp").write_text(LAYOUT % layout, encoding="utf-8")
             binary = tmp / ("t.exe" if sys.platform == "win32" else "t")
             for command in ([*cc, "-std=gnu11", "-Wall", "-Wno-unused-function", *include, "-c", str(tmp / "t.c"),
                              "-o", str(tmp / "t.o")],
-                            [*cxx, "-std=c++17", "-Wall", "-Wextra", *include, "-c", str(tmp / "layout.cpp"),
-                             "-o", str(tmp / "layout.o")],
-                            [*cxx, str(tmp / "t.o"), str(tmp / "layout.o"), "-o", str(binary)]):
+                            [*cc, str(tmp / "t.o"), "-o", str(binary)]):
                 build = subprocess.run(command, text=True, capture_output=True)
                 self.assertEqual(build.returncode, 0, build.stderr)
             for name, ini in CASES.items():

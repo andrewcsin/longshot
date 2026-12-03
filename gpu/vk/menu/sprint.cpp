@@ -16,57 +16,12 @@ namespace mkwvk {
 
 /// The Sprint row turned on: Sprint gets Shift and the left stick's press where they are still the defaults' (Shift on B,
 /// which moves to V when no control has V; the press on LS, which keeps its other input), and only when Sprint has none of
-/// its own. Off: those go back to B and LS. A control the player rebound is left as it is
-/// Publish Sprint and its bindings together after all the moves.
+/// its own. Off: those go back to B and LS. A control the player rebound is left as it is. The host does it in one call
+/// (MkwVkHost.sprint_layout, host/nn_hid.c hos_sprint_layout), Sprint and its bindings published together
 void apply_sprint_layout(bool on) {
-    if (!can_bind()) return;
-    host->bind(HOS_BIND_SPRINT_BEGIN, 0, 0, 0);
-    int moved = host->binding(HOS_BIND_SPRINT_AUTO, 0, 0);
-    constexpr int kShift = 0x10, kV = 'V';   // (Windows key codes)
-    auto key = [](int b, int s) { return host->binding(HOS_BIND_KEY, b, s); };
-    auto pad = [](int b, int s) { return host->binding(HOS_BIND_PAD, b, s); };
-    auto key_used = [&](int code) {
-        for (int i = 0; i < HOS_KEY_N; i++)
-            for (int s = 0; s < 2; s++)
-                if (key(i, s) == code) return true;
-        return false;
-    };
-    const int S = HOS_KEY_SPRINT;
-    if (on) {
-        if (!key(S, 0) && !key(S, 1)) {
-            if (key(HOS_SW_B, 0) == kShift && !key_used(kV)) {
-                host->bind(HOS_BIND_KEY, HOS_SW_B, 0, kV);
-                moved |= HOS_SPRINT_AUTO_B;
-            }
-            if (!key_used(kShift)) {
-                host->bind(HOS_BIND_KEY, S, 0, kShift);
-                moved |= HOS_SPRINT_AUTO_KEY;
-            }
-        }
-        if (pad(S, 0) < 0 && pad(S, 1) < 0 && pad(HOS_SW_LS, 0) == HOS_PAD_LSTICK) {
-            const int other = pad(HOS_SW_LS, 1);   // (LS's Input 2 moves into its Input 1)
-            host->bind(HOS_BIND_PAD, HOS_SW_LS, 1, -1);
-            host->bind(HOS_BIND_PAD, HOS_SW_LS, 0, other);
-            host->bind(HOS_BIND_PAD, S, 0, HOS_PAD_LSTICK);
-            if (pad(S, 0) == HOS_PAD_LSTICK)
-                moved |= HOS_SPRINT_AUTO_PAD | ((other + 1) << HOS_SPRINT_AUTO_LS_SHIFT);
-        }
-        host->bind(HOS_BIND_SPRINT_AUTO, 0, 0, moved);
-        host->bind(HOS_BIND_SPRINT_ON, 0, 0, 1);   // (after the moves: the input sees Sprint on with its layout whole)
-        return;
-    }
-    if (moved & HOS_SPRINT_AUTO_B)
-        host->bind(HOS_BIND_KEY, HOS_SW_B, 0, kShift);   // (taken from Sprint; V is free again)
-    else if (moved & HOS_SPRINT_AUTO_KEY) host->bind(HOS_BIND_KEY, S, 0, 0);
-    if (moved & HOS_SPRINT_AUTO_PAD) {
-        const int other = pad(HOS_SW_LS, 0);
-        host->bind(HOS_BIND_PAD, S, 0, -1);
-        host->bind(HOS_BIND_PAD, HOS_SW_LS, 0, HOS_PAD_LSTICK);
-        if (other >= 0) host->bind(HOS_BIND_PAD, HOS_SW_LS, 1, other);
-    }
-    host->bind(HOS_BIND_SPRINT_AUTO, 0, 0, 0);
-    host->bind(HOS_BIND_SPRINT_ON, 0, 0, 0);
-    binds_moved();   // (the game reads the moved bindings' lines back)
+    if (!can_bind() || !host->sprint_layout) return;
+    host->sprint_layout(on ? 1 : 0);
+    if (!on) binds_moved();   // (the game reads the moved bindings' lines back)
 }
 
 // (#2434: Sprint from the game's snapshot, wherever it was changed (the menu, LONGSHOT_SET, the control bridge): its

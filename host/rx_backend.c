@@ -82,6 +82,7 @@ int game_builder_bug_report(const char *version, const char *gpu, const char *op
 int hos_nfc_scan(int start);
 const char *hos_nfc_scan_name(void);
 void hos_bind(int set, int button, int slot, int code);
+void hos_sprint_layout(int on);
 int hos_prompts_face(void);         /* prompts.c */
 int hos_prompts_live_parts(void);   /* prompts.c */
 #if defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
@@ -701,6 +702,7 @@ static const MkwVkHost vk_host = {
     .cursor = hos_display_cursor,   /* (version 88, longshot: UI's cursor shape, host/display.c, host/posix/display_sdl.c) */
     .game_settings = game_settings,   /* (version 89: the settings, read before mkwvk_init reads any of them) */
     .game_settings_at_start = game_settings_at_start,
+    .sprint_layout = hos_sprint_layout,
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

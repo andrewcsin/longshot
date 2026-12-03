@@ -70,6 +70,28 @@ static int failures;
 
 static void at(int64_t ms) { fake_now_ns = ms * 1000000; }
 
+#ifdef _WIN32
+static void check_windows_path(const char *root, const char *suffix) {
+    char user[1024], expected[1024], path[1024] = "";
+    snprintf(user, sizeof user, "%s\\%s", root, suffix);
+    snprintf(expected, sizeof expected, "%s\\%s\\save\\\xe8\xa8\xad\xe5\xae\x9a\\slot_\xe6\xb8\xac\\progress.sav",
+             root, suffix);
+    CHECK(hos_oot_newest_save(user, path, sizeof path) == 1700000060);
+    CHECK(!strcmp(path, expected));
+    CHECK(hos_oot_newest_save(user, NULL, 0) == 1700000060);
+    char short_path[2] = "x";
+    CHECK(hos_oot_newest_save(user, short_path, sizeof short_path) == 0 && !short_path[0]);
+
+    hos_user_dir = user, option = 1, sites = menu = player = 0;
+    hos_oot_autoload_reset(), taps = 0;
+    at(0), game_autoload_input();
+    at(20000), game_autoload_input();
+    CHECK(taps == 1 && tap_at[0] == 20000);
+    hos_oot_autoload_reset();
+    hos_user_dir = root;
+}
+#endif
+
 int main(int argc, char **argv) {
     CHECK(argc == 3);
     if (argc != 3) return 2;
@@ -79,6 +101,22 @@ int main(int argc, char **argv) {
     CHECK(hos_oot_newest_save(argv[1], path, sizeof path) > 0);
     CHECK(strstr(path, "slot_02") != NULL);
     CHECK(hos_oot_newest_save(argv[2], path, sizeof path) == 0);
+
+#ifdef _WIN32
+    /* Build UTF-8 here so the narrow Windows argv conversion cannot change these names. */
+    check_windows_path(argv[1], "\xf0\x9f\xa6\x8a");
+    char multibyte[256];
+    for (size_t i = 0; i < 85; i++) memcpy(multibyte + 3 * i, "\xe6\xb8\xac", 3);
+    multibyte[255] = 0;
+    check_windows_path(argv[1], multibyte);
+    char deep[252];
+    memset(deep, 'a', 125);
+    deep[125] = '\\';
+    memset(deep + 126, 'b', 125);
+    deep[251] = 0;
+    check_windows_path(argv[1], deep);
+    CHECK(hos_oot_newest_save("\xff", path, sizeof path) == 0);
+#endif
 
     /* off: no press, now or later */
     hos_user_dir = argv[1], option = 0, menu = player = 0;
@@ -438,6 +476,16 @@ def main():
         # needs the lift's runtime)
         (root / "game_host.h").write_text('#include "vk_api.h"\n', encoding="utf-8")
         windows = os.name == "nt"
+        if windows:
+            for user in (root / "user" / "🦊", root / "user" / ("測" * 85),
+                         root / "user" / ("a" * 125) / ("b" * 125)):
+                # Create long paths even when system-wide long-path support is off.
+                extended = Path("\\\\?\\" + str(user))
+                for profile, slot, timestamp in (("older", "slot_00", 1700000000), ("設定", "slot_測", 1700000060)):
+                    progress = extended / "save" / profile / slot / "progress.sav"
+                    progress.parent.mkdir(parents=True)
+                    progress.write_bytes(b"save")
+                    os.utime(progress, (timestamp, timestamp))
         flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS if windows else 0
         extra = {"creationflags": flags} if windows else {}
         build = subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-I", str(root),

@@ -1,0 +1,98 @@
+/* The renderer process split: the control arena's layout, shared by the game process, the renderer process and the
+   builder that makes the arena. Everything in it is an offset from the arena's start (each side maps it at its own
+   address) and every field is read as hostile: the other side may be a hijacked process writing anything at any time.
+
+   The arena:  header page | shared-state page (later phases) | 128 call slots | 128 inline payloads of 64 KB
+
+   A slot is one logical thread split across the two processes: the thread that claimed it (its owner) and its twin on
+   the other side. Its state word says who holds the turn: a sequence (for futex wake-ups), the side the message is
+   for, and its kind (idle, a call, a call's answer). Only the side a message is for changes the state next, so one
+   message buffer per slot carries both directions and any depth of nesting.
+   The design: the renderer-process plan, section 5 (the transport). */
+#ifndef RP_SHARED_H
+#define RP_SHARED_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define RP_MAGIC 0x31505852u   /* "RXP1" */
+#define RP_VERSION 1u
+#define RP_PAGE 4096u
+#define RP_SLOTS 128u
+#define RP_SLOT_MASK (RP_SLOTS - 1u)
+#define RP_ARGS 8
+#define RP_SLOT_PAYLOAD (64u * 1024u)
+
+/* the sides: 0 the game (proxy), 1 the renderer (stub) */
+#define RP_SIDE_GAME 0
+#define RP_SIDE_RENDER 1
+
+/* the state word: seq << 4 | for-side << 3 | kind */
+#define RP_K_IDLE 0u
+#define RP_K_CALL 1u
+#define RP_K_DONE 2u
+#define RP_KIND_MASK 7u
+#define RP_DIR_SHIFT 3
+#define RP_SEQ_SHIFT 4
+#define RP_STATE(seq, dir, kind) \
+    ((uint32_t)((uint32_t)(seq) << RP_SEQ_SHIFT) | ((uint32_t)(dir) << RP_DIR_SHIFT) | (uint32_t)(kind))
+#define RP_STATE_DIR(s) (((s) >> RP_DIR_SHIFT) & 1u)
+#define RP_STATE_KIND(s) ((s) & RP_KIND_MASK)
+
+/* the owner word: gen << 2 | side + 1; side bits 0 = free (the generation stays, so every claim is a new value) */
+#define RP_OWNER_FREE(o) (((o) & 3u) == 0)
+#define RP_OWNER(gen, side) ((uint32_t)((uint32_t)(gen) << 2) | (uint32_t)((side) + 1))
+#define RP_OWNER_SIDE(o) ((int)((o) & 3u) - 1)
+
+typedef struct rp_slot {
+    uint32_t state;    /* futex word */
+    uint32_t owner;
+    uint32_t op;
+    int32_t status;    /* an answer's result */
+    uint32_t off;      /* the payload: off and len inside this slot's 64 KB, both checked by the reader */
+    uint32_t len;
+    uint64_t arg[RP_ARGS];
+    uint8_t pad_[128 - 24 - 8 * RP_ARGS];
+} rp_slot;
+
+typedef struct rp_header {
+    uint32_t magic;
+    uint32_t version;
+    uint64_t layout_hash;
+    uint64_t size;
+    uint32_t slots;
+    uint32_t slot_payload;
+    uint32_t gone[2];        /* side N is gone: set by the builder when it dies, or by N itself when it closes */
+    uint32_t door[2];        /* bumped (futex word) when the other side claims a slot: side N starts a twin */
+    uint32_t attached[2];
+    uint64_t calls_hash[2];  /* each side's call table (rp_calls.def's hash): both must agree */
+} rp_header;
+
+#define RP_STATE_OFF RP_PAGE
+#define RP_SLOTS_OFF (2u * RP_PAGE)
+#define RP_PAYLOAD_OFF (RP_SLOTS_OFF + RP_SLOTS * (uint32_t)sizeof(rp_slot))
+#define RP_ARENA_SIZE ((size_t)RP_PAYLOAD_OFF + (size_t)RP_SLOTS * RP_SLOT_PAYLOAD)
+
+_Static_assert(sizeof(rp_slot) == 128, "a slot is two cache lines");
+_Static_assert(sizeof(rp_header) <= RP_PAGE, "the header fits its page");
+_Static_assert((RP_SLOTS & RP_SLOT_MASK) == 0, "the slot count is a power of two");
+_Static_assert(RP_PAYLOAD_OFF % RP_PAGE == 0, "payloads start on a page");
+
+/* What both sides and the builder must agree on: any change to the layout changes it. */
+static inline uint64_t rp_layout_hash(void) {
+    const uint64_t v[] = {
+        RP_MAGIC, RP_VERSION, RP_PAGE, RP_SLOTS, RP_ARGS, RP_SLOT_PAYLOAD, RP_STATE_OFF, RP_SLOTS_OFF, RP_PAYLOAD_OFF,
+        RP_ARENA_SIZE, RP_DIR_SHIFT, RP_SEQ_SHIFT,
+        sizeof(rp_slot), offsetof(rp_slot, state), offsetof(rp_slot, owner), offsetof(rp_slot, op),
+        offsetof(rp_slot, status), offsetof(rp_slot, off), offsetof(rp_slot, len), offsetof(rp_slot, arg),
+        sizeof(rp_header), offsetof(rp_header, layout_hash), offsetof(rp_header, size), offsetof(rp_header, slots),
+        offsetof(rp_header, gone), offsetof(rp_header, door), offsetof(rp_header, attached),
+        offsetof(rp_header, calls_hash),
+    };
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < sizeof v / sizeof v[0]; i++)
+        for (int b = 0; b < 8; b++) h = (h ^ ((v[i] >> (8 * b)) & 0xff)) * 0x100000001b3ull;
+    return h;
+}
+
+#endif

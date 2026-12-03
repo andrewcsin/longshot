@@ -354,6 +354,40 @@ int main(int argc, char** argv) {
         CHECK(reap_now(100 * kMB, false) == kMB && images_to_reap() == 1, "reap_now did not give back the system-memory image");
         CHECK(unplug(m), "the ledgers' reap_now case did not drain");
     }
+    {   // (#2905: large burst of block-allocated images under normal arbiter pressure must not drain all 150 synchronously)
+        Made m;
+        CHECK(plug(m), "the reaper did not take the case's first image");
+        for (int i = 0; i < 150; i++) hand(m, {.image = true});
+        CHECK(reap_now(64 * kMB, true) == 0, "reap_now counted shares of blocks as given back to the driver");
+        CHECK(freed_on_main > 0 && freed_on_main <= 16, "reap_now synchronously drained unbounded block-allocated images");
+        CHECK(images_to_reap() >= 135, "the remaining block-allocated images did not stay with the background reaper");
+        CHECK(unplug(m), "the bounded burst reap_now case did not drain");
+    }
+    {   // (#2905: small want stops once block bytes cover want even below the per-call cap)
+        Made m;
+        CHECK(plug(m), "the reaper did not take the case's first image");
+        for (int i = 0; i < 10; i++) hand(m, {.image = true});
+        CHECK(reap_now(2 * kMB, true) == 0, "reap_now counted shares of blocks as given back to the driver");
+        CHECK(freed_on_main == 2 && images_to_reap() == 9, "reap_now freed more block images than want required");
+        CHECK(unplug(m), "the want-bounded block reap_now case did not drain");
+    }
+    {   // (#2905: dedicated allocations are taken first, without synchronously destroying block images queued ahead of them)
+        Made m;
+        CHECK(plug(m), "the reaper did not take the case's first image");
+        for (int i = 0; i < 30; i++) hand(m, {.image = true});
+        for (int i = 0; i < 3; i++) hand(m, {.image = true, .dedicated = true});
+        CHECK(reap_now(3 * kMB, true) == 3 * kMB, "reap_now did not prioritize dedicated allocations");
+        CHECK(freed_on_main == 3 && images_to_reap() == 31, "reap_now destroyed block images ahead of dedicated ones");
+        CHECK(unplug(m), "the dedicated-first reap_now case did not drain");
+    }
+    {   // (emergency OOM path: want == UINT64_MAX still drains all block-allocated images unconditionally)
+        Made m;
+        CHECK(plug(m), "the reaper did not take the case's first image");
+        for (int i = 0; i < 40; i++) hand(m, {.image = true});
+        CHECK(reap_now(UINT64_MAX, true) == 0, "reap_now counted shares of blocks on emergency drain");
+        CHECK(freed_on_main == 40 && images_to_reap() == 1, "reap_now did not drain all block images on UINT64_MAX OOM");
+        CHECK(unplug(m), "the emergency OOM reap_now case did not drain");
+    }
     std::printf("image reaper, on threads: ok\n");
     finish(0);
 }

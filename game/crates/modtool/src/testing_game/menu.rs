@@ -102,7 +102,9 @@ fn setting_of(d: &J) -> Result<J, String> {
             x["store"] = json!("options");
         }
         other => {
-            return Err(format!("declare: {key}: no kind {other:?} (toggle, choice, slider, button, text, keybind, binding)"));
+            return Err(format!(
+                "declare: {key}: no kind {other:?} (toggle, choice, slider, button, text, keybind, binding)"
+            ));
         }
     }
     for k in ["verb", "confirm"] {

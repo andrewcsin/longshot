@@ -180,11 +180,11 @@ def check_menu_page_asked_at_once(c):
     asks, reads = tick.find("menu_host_ask("), tick.find("const bool asked_host")
     c.true("vk_ui.cpp: ui_tick asks for the menu's page itself (menu_host_ask) while the menu is open, before it reads the ask",
            0 <= asks < reads, tick[:600])
-    # (the compact key: the right Shift, or the right Ctrl by the Compact menu key row, never either of the two)
+    # (the compact key: the key the player bound, none of the menu's own, let go with nothing else pressed)
     keys = tick[tick.find("const int compact_vk"):tick.find("in.nav |= MKW_UI_NAV_COMPACT;\n        if (text_on")]
-    c.true("vk_ui.cpp: the compact menu's key is the right Shift or Ctrl alone, let go with nothing else pressed (HeldAlone)",
-           "settings_now().compact_menu_key == 1 ? VK_RCONTROL : VK_RSHIFT" in keys and "!keys.empty()" in keys
-           and "compact_key.tick(down(compact_vk), can, other)" in keys and "VK_SHIFT" not in keys, keys)
+    c.true("vk_ui.cpp: the compact menu's key is the bound one, never a key the menu uses, let go with nothing else pressed (HeldAlone)",
+           "!menu_keys::menu_uses(bound) ? bound : 0" in keys and "!keys.empty()" in keys
+           and "compact_key.tick(compact_vk && down(compact_vk), can, other)" in keys and "VK_RSHIFT : " not in keys, keys)
     has = "void menu_host_ask(" in menu
     c.true("vk_menu.cpp: menu_host_ask, the hosted page asked for without a draw", has)
     if has:

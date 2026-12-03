@@ -321,6 +321,7 @@
  "How the game keeps time when it runs below 60 fps. 30 and 45 FPS use real-time game speed, even when Game speed is Per frame.": "遊戲低於60 fps執行時的計時方式。 30 和 45 FPS 一律使用即時遊戲速度，即使遊戲速度設為按畫格執行。",
  "Insert or F1": "Insert或F1",
  "Insert, F1 or Esc": "Insert、F1或Esc",
+ "F1 or Esc": "F1 或 Esc",
  "Instant": "瞬間",
  "Intensity": "強度",
  "Invert camera X": "鏡頭X軸反轉",

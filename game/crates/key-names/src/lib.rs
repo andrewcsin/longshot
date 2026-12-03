@@ -22,7 +22,7 @@ const fn k(vk: u16, name: &'static str, shown: Option<&'static str>) -> Named {
 }
 
 /// The keys named by a word or a sign (the mouse's buttons too: a binding may be one).
-pub const NAMED: [Named; 44] = [
+pub const NAMED: [Named; 45] = [
     k(0x01, "MouseLeft", Some("Left click")),
     k(0x02, "MouseRight", Some("Right click")),
     k(0x04, "MouseMiddle", Some("Middle click")),
@@ -44,6 +44,8 @@ pub const NAMED: [Named; 44] = [
     k(0x26, "Up", Some("Up")),
     k(0x27, "Right", Some("Right")),
     k(0x28, "Down", Some("Down")),
+    /* Allow binding Insert when Menu shortcut is set to "F1 only" or "F1 or Esc" (#2715). */
+    k(0x2D, "Insert", Some("Insert")),
     k(0x2E, "Delete", None),
     k(0x6A, "Num*", Some("Num *")),
     k(0x6B, "Num+", Some("Num +")),

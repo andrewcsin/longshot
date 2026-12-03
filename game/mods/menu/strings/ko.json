@@ -322,6 +322,7 @@
  "How the game keeps time when it runs below 60 fps. 30 and 45 FPS use real-time game speed, even when Game speed is Per frame.": "게임이 60 fps 미만으로 실행될 때 시간을 처리하는 방식입니다. 30 FPS와 45 FPS에서는 게임 속도가 프레임 단위여도 항상 실제 시간을 따릅니다.",
  "Insert or F1": "Insert 또는 F1",
  "Insert, F1 or Esc": "Insert, F1 또는 Esc",
+ "F1 or Esc": "F1 또는 Esc",
  "Instant": "즉시",
  "Intensity": "강도",
  "Invert camera X": "카메라 X 반전",

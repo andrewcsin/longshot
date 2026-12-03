@@ -83,10 +83,10 @@ def main():
     p.add_argument("--cxx", default="g++")
     a = p.parse_args()
     row = setting("menu_shortcut")
-    if not row or row.get("options") != ["Insert or F1", "F1 only", "Insert, F1 or Esc"] or row.get("default") != 2 or \
+    if not row or row.get("options") != ["Insert or F1", "F1 only", "Insert, F1 or Esc", "F1 or Esc"] or row.get("default") != 2 or \
             row["place"]["tab"] != "controls" or not row.get("presetExempt"):
-        raise SystemExit("FAIL: the Menu shortcut row is not Insert or F1, F1 only, Insert, F1 or Esc (the default), on the "
-                         "Controls tab, outside the presets")
+        raise SystemExit("FAIL: the Menu shortcut row is not Insert or F1, F1 only, Insert, F1 or Esc, F1 or Esc (default 2), "
+                         "on the Controls tab, outside the presets")
     store = (ROOT / "game/crates/longshot-game/src/options_store.rs").read_text(encoding="utf-8")
     if 'if version < 5 && matches!(values.get("menu_shortcut"), Some(Saved::Int(0))) {' not in store:
         raise SystemExit("FAIL: options_store.rs: the game does not move an older file's Insert or F1 to Insert, F1 or Esc")

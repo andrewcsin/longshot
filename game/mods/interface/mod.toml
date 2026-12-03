@@ -79,7 +79,7 @@ place = { tab = "gameplay", section = "interface", order = 201 }
 [[settings]]
 id = "menu_shortcut"
 type = "choice"
-options = ["Insert or F1", "F1 only", "Insert, F1 or Esc"]
+options = ["Insert or F1", "F1 only", "Insert, F1 or Esc", "F1 or Esc"]
 default = 2
 label = "Menu shortcut"
 help = "Which keys open and close this menu. F1 always does; F1 only leaves Insert free for an overlay. With Esc, Esc opens it too, as a PC game's pause menu (open, Esc still goes back a page or closes it)."

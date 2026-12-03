@@ -82,6 +82,27 @@ fn esc_opens_it_only_where_the_shortcut_says() {
 }
 
 #[test]
+fn f1_or_esc_frees_insert_and_keeps_esc() {
+    let mut r = Rig::new();
+    r.at.shortcut = SHORTCUT_F1_ESC;
+    // Closed: Insert does not open the menu and is not reserved.
+    r.press(vk::INSERT);
+    let shell = r.begin();
+    assert!(!r.m.is_open(), "Insert must not open menu under F1 or Esc");
+    assert_eq!(shell.reserved[usize::from(vk::INSERT >> 5)] & (1 << (vk::INSERT & 31)), 0, "Insert is not reserved");
+    // Esc opens the menu under F1 or Esc.
+    r.press(vk::ESCAPE);
+    let shell = r.begin();
+    assert!(r.m.is_open(), "Esc opens menu under F1 or Esc");
+    assert_eq!(shell.reserved[usize::from(vk::INSERT >> 5)] & (1 << (vk::INSERT & 31)), 0, "Insert stays unreserved while open");
+    // While open, Insert stays in the queue so a listening Keybind can bind it.
+    r.press(vk::INSERT);
+    let _ = r.begin();
+    assert!(r.m.is_open(), "Insert must not close menu under F1 or Esc");
+    assert_eq!(r.keys, [(vk::INSERT, 1)], "Insert stays in queue for Keybind");
+}
+
+#[test]
 fn a_window_press_needs_the_focus_the_bridge_s_does_not() {
     let mut r = Rig::new();
     r.at.front = false;

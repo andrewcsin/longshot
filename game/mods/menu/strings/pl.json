@@ -321,6 +321,7 @@
  "How the game keeps time when it runs below 60 fps. 30 and 45 FPS use real-time game speed, even when Game speed is Per frame.": "Jak gra odmierza czas, gdy działa poniżej 60 fps. Przy 30 i 45 FPS gra zawsze działa w czasie rzeczywistym, nawet przy szybkości gry zależnej od klatek.",
  "Insert or F1": "Insert lub F1",
  "Insert, F1 or Esc": "Insert, F1 lub Esc",
+ "F1 or Esc": "F1 lub Esc",
  "Instant": "Natychmiast",
  "Intensity": "Intensywność",
  "Invert camera X": "Odwróć kamerę X",

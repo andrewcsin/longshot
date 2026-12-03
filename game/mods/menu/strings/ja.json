@@ -321,6 +321,7 @@
  "How the game keeps time when it runs below 60 fps. 30 and 45 FPS use real-time game speed, even when Game speed is Per frame.": "60 fps未満で動いているときの、ゲームの時間の進め方です。 30 FPSと45 FPSでは、ゲーム速度がフレーム単位でも常に実時間で動作します。",
  "Insert or F1": "InsertまたはF1",
  "Insert, F1 or Esc": "Insert、F1またはEsc",
+ "F1 or Esc": "F1 または Esc",
  "Instant": "瞬時",
  "Intensity": "強度",
  "Invert camera X": "カメラX軸反転",

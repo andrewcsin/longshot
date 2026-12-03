@@ -318,6 +318,7 @@
  "How the game keeps time when it runs below 60 fps. 30 and 45 FPS use real-time game speed, even when Game speed is Per frame.": "Hoe het spel de tijd bijhoudt als het onder 60 fps draait. Bij 30 en 45 FPS gebruikt het spel altijd echte tijd, ook bij een spelsnelheid per frame.",
  "Insert or F1": "Insert of F1",
  "Insert, F1 or Esc": "Insert, F1 of Esc",
+ "F1 or Esc": "F1 of Esc",
  "Instant": "Direct",
  "Intensity": "Intensiteit",
  "Invert camera X": "Camera X omkeren",

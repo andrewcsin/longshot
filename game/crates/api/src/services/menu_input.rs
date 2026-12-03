@@ -85,9 +85,20 @@ pub const LIST_KEYS: [u16; 15] =
     [0x26, 0x28, 0x25, 0x27, 0x0D, 0x2E, 0x08, 0x51, 0x45, 0x09, 0x21, 0x22, 0x24, 0x23, 0x79];
 /// `MKW_VK_KEY_PRESS_BRIDGE`: a press the control bridge sent, taken whatever has the desktop's focus.
 const PRESS_BRIDGE: i32 = 2;
-/// The Menu shortcut row's values that matter: F1 alone (Insert left to an overlay), and Esc too.
+/// The Menu shortcut row's values that matter: F1 alone (Insert left to an overlay), Esc too, and F1 or Esc (#2715).
 const SHORTCUT_F1: i32 = 1;
 const SHORTCUT_ESC: i32 = 2;
+const SHORTCUT_F1_ESC: i32 = 3;
+
+/// Options 1 ("F1 only") and 3 ("F1 or Esc") leave Insert free for gameplay/keybinds (#2715).
+const fn shortcut_uses_insert(shortcut: i32) -> bool {
+    shortcut != SHORTCUT_F1 && shortcut != SHORTCUT_F1_ESC
+}
+
+/// Options 2 ("Insert, F1 or Esc") and 3 ("F1 or Esc") allow Esc to open a closed menu (#2715).
+const fn shortcut_uses_esc(shortcut: i32) -> bool {
+    shortcut == SHORTCUT_ESC || shortcut == SHORTCUT_F1_ESC
+}
 /// The hosted page of the menu.
 pub const MENU_MOD: &str = "system/menu";
 
@@ -521,9 +532,18 @@ impl Menu {
             let got = take(key);
             got == PRESS_BRIDGE || (got != 0 && i.front)
         };
-        // (both read even when one is disabled, so an old press cannot toggle the menu after a change)
+        // (both read when closed even if Insert is disabled, so an old press cannot toggle the menu after a change;
+        //  when the menu is open and Insert is freed, leave Insert in the queue so a listening Keybind can bind it (#2715))
         let f1 = counts(vk::F1, take);
-        let mut insert = counts(vk::INSERT, take) && i.shortcut != SHORTCUT_F1;
+        let uses_insert = shortcut_uses_insert(i.shortcut);
+        let mut insert = if uses_insert {
+            counts(vk::INSERT, take)
+        } else {
+            if !self.open {
+                let _ = counts(vk::INSERT, take);
+            }
+            false
+        };
         // (a UI text field has the keyboard: Insert neither opens nor closes the menu there, with Shift it pastes)
         if insert && self.owns_text() {
             insert = false;
@@ -533,7 +553,7 @@ impl Menu {
         let debug_up = !self.open && !self.debug.is_empty() && self.hosted;
         let esc_ours = !debug_up
             && !self.window_has_input()
-            && ((!self.open && i.shortcut == SHORTCUT_ESC) || (self.open && !self.hosted));
+            && ((!self.open && shortcut_uses_esc(i.shortcut)) || (self.open && !self.hosted));
         let mut esc = esc_ours && counts(vk::ESCAPE, take);
         let list_keys = if i.front { i.list_keys } else { 0 };
         let list_pressed = list_keys & !self.list_keys != 0;
@@ -619,7 +639,7 @@ impl Menu {
         }
         // (nothing when it is open)
         toggle |= std::mem::take(&mut self.open_wanted) && !self.open;
-        let esc_opens = i.shortcut == SHORTCUT_ESC && esc && !self.open;
+        let esc_opens = shortcut_uses_esc(i.shortcut) && esc && !self.open;
         if esc_opens {
             esc = false;
         }
@@ -643,7 +663,9 @@ impl Menu {
         shell.modal = self.open;
         shell.debug = !self.open && !self.debug.is_empty();
         shell.reserve(vk::F1);
-        shell.reserve(vk::INSERT);
+        if uses_insert {
+            shell.reserve(vk::INSERT);
+        }
         if !self.open {
             for (_, key) in &self.debug_keys {
                 shell.reserve(*key);

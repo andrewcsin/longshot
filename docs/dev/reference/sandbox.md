@@ -392,6 +392,10 @@ the builder then trusts: each op holds what it is given to its own rule.
   real pixels (`build_core::cursor_clip`, its calls `build_core::sys`'s): the game names no rectangle. Let go when the
   game asks, when its channel ends, and by the builder's own watch (every 100 ms) once the game's window is no longer in
   front, whatever the game asks; only the builder's own clip is let go, never one another program made since. Unconfined (`HOS_SANDBOX=0`), the game's own call holds it.
+- **Steam's on-screen keyboard** (a Steam Deck, Big Picture): a text field of the menu that takes the keyboard has the
+  game ask the `keyboard` op (`game_builder_keyboard`, from `host/rx_backend.c`), and the builder opens
+  `steam://open/keyboard`, or `steam://close/keyboard` when the field gives it up: the game picks which of the two,
+  never a link. Its keys count whatever Controls > Keyboard says while such a field is typed into.
 - **The settings file**: the profile's `settings/settings.toml` is written by the builder (`settings_write`: the
   builder's own path for the profile it plays, never one the game names; the text alone, UTF-8 with no NUL, at most
   512 KiB; written beside itself, flushed and renamed over). The game's settings code uses it whenever its file is that

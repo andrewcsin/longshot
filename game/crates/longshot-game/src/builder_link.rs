@@ -108,7 +108,7 @@ pub extern "C" fn game_builder_started() -> core::ffi::c_int {
 }
 
 /// The ops the game may send (mod-ops.md, the "Game" column, and the builder's own `restart` and `cancel`).
-pub const GAME_OPS: [&str; 24] = [
+pub const GAME_OPS: [&str; 25] = [
     "set_mods",
     "sources",
     "search",
@@ -133,6 +133,7 @@ pub const GAME_OPS: [&str; 24] = [
     "settings_write",
     "message_box",
     "clip_cursor",
+    "keyboard",
 ];
 /// How long a blocking call ([`Link::call`]) waits for its answer.
 const CALL_WAIT: Duration = Duration::from_secs(30);
@@ -745,6 +746,9 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
         "clip_cursor" if a.len() != 1 || !a.get("on").is_some_and(Value::is_boolean) => {
             return refused("clip_cursor takes on alone, true or false".into());
         }
+        "keyboard" if a.len() != 1 || !a.get("on").is_some_and(Value::is_boolean) => {
+            return refused("keyboard takes on alone, true or false".into());
+        }
         "perf_send" if a.len() != 1 || !a.get("path").is_some_and(Value::is_string) => {
             return refused("perf_send takes path alone, a summary's file".into());
         }
@@ -812,6 +816,45 @@ pub unsafe extern "C" fn game_builder_message_box(
             0
         }
     }
+}
+
+/// Whether this is a session Steam draws an on-screen keyboard for (the builder's own rule,
+/// build_driver::game_ops::steam_keyboard).
+fn steam_keyboard() -> bool {
+    ["SteamDeck", "SteamGamepadUI", "SteamTenfoot"].iter().any(|k| std::env::var(k).is_ok_and(|v| v == "1"))
+}
+
+/// The thread that asks the builder for Steam's keyboard, one ask after another: a frame's thread never waits for the
+/// answer, and a hide never overtakes its show.
+fn keyboard_asks() -> Option<&'static std::sync::mpsc::Sender<bool>> {
+    static ASKS: std::sync::OnceLock<Option<std::sync::mpsc::Sender<bool>>> = std::sync::OnceLock::new();
+    ASKS.get_or_init(|| {
+        let (send, asked) = std::sync::mpsc::channel::<bool>();
+        std::thread::Builder::new()
+            .name("steam-keyboard".into())
+            .spawn(move || {
+                for on in asked {
+                    let Some(l) = link() else { continue };
+                    if let Err(r) = l.call("keyboard", json!({ "on": on })) {
+                        host_sys::log::info(&format!("keyboard: Steam's was not asked ({}: {})", r.code, r.text));
+                    }
+                }
+            })
+            .ok()
+            .map(|_| send)
+    })
+    .as_ref()
+}
+
+/// A text field of the menu took (`on` not 0) or gave up the keyboard: Steam's on-screen keyboard shown or hidden by
+/// the builder (`keyboard`), on a Steam Deck or in Big Picture. 1 when it was asked, 0 when there is no such keyboard
+/// here or no builder that serves it. Any thread; it does not wait.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_builder_keyboard(on: core::ffi::c_int) -> core::ffi::c_int {
+    if !steam_keyboard() || !link().is_some_and(|l| l.serves("keyboard")) {
+        return 0;
+    }
+    core::ffi::c_int::from(keyboard_asks().is_some_and(|s| s.send(on != 0).is_ok()))
 }
 
 /// How long `clip_cursor` waits for the builder's answer, on the window's thread.
@@ -1368,6 +1411,15 @@ mod message_box_tests {
         assert!(check("message_box", &json!({"text": "t"}), &none).is_ok());
         assert!(check("message_box", &json!({"title": "t"}), &none).is_err(), "no text");
         assert!(check("message_box", &json!({"text": "t", "url": "x"}), &none).is_err(), "nothing else");
+    }
+
+    #[test]
+    fn the_game_asks_for_the_keyboard_with_on_alone() {
+        let none = HashSet::new();
+        assert!(GAME_OPS.contains(&"keyboard"));
+        assert!(check("keyboard", &json!({"on": true}), &none).is_ok());
+        assert!(check("keyboard", &json!({"on": 1}), &none).is_err(), "a boolean");
+        assert!(check("keyboard", &json!({"on": true, "link": "x"}), &none).is_err(), "no link of the game's");
     }
 
     #[test]

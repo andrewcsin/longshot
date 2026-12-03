@@ -57,7 +57,7 @@ pub fn stamp_matches(game: &str, builder: &str) -> bool {
 }
 
 /// The ops the builder answers itself.
-pub const BUILT_IN: [&str; 16] = [
+pub const BUILT_IN: [&str; 17] = [
     "hello",
     "profile",
     "set_mods",
@@ -74,6 +74,7 @@ pub const BUILT_IN: [&str; 16] = [
     "settings_write",
     "message_box",
     "clip_cursor",
+    "keyboard",
 ];
 /// `message_box`: the game's warning shown by the builder (its own SDL), the sandboxed game running no program for it;
 /// answered once it is closed, on a thread of its own. At most [`build_core::message_box::MAX`] a run.
@@ -666,6 +667,10 @@ pub fn serve_with(
                 }
             }
             "reconnect" => reconnect(&shared, id, &args),
+            "keyboard" => {
+                let r = Reply::of(shared.ops.keyboard(&args));
+                shared.send(&r.line(Some(id)));
+            }
             "settings_write" => {
                 let r = Reply::of(settings_write(&shared.cfg.profile, &args, &shared.settings));
                 shared.send(&r.line(Some(id)));

@@ -709,6 +709,11 @@ int game_builder_open(const char *what);
 // `title` and `text` are each null or a NUL-terminated string.
 int game_builder_message_box(const char *title, const char *text);
 
+// A text field of the menu took (`on` not 0) or gave up the keyboard: Steam's on-screen keyboard shown or hidden by
+// the builder (`keyboard`), on a Steam Deck or in Big Picture. 1 when it was asked, 0 when there is no such keyboard
+// here or no builder that serves it. Any thread; it does not wait.
+int game_builder_keyboard(int on);
+
 // The builder's `clip_cursor` (build_driver::channel, build_core::cursor_clip): the cursor held in the game's window
 // in front (`on` not 0), or the builder's clip let go, for a confined game whose own `ClipCursor` Windows refuses
 // (an AppContainer has no `WINSTA_WRITEATTRIBUTES`): 1 held, 0 not (let go, or refused: the log says why), -1 when

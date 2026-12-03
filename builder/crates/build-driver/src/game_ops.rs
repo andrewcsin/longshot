@@ -34,6 +34,10 @@
 //!   the game sends, this PC, the game's switches, both logs redacted) and the folder opened. The picture comes as
 //!   `save_download`'s file does (none: a report without one). Each text at most [`REPORT_TEXT_MAX`]; one every 2 s and
 //!   [`REPORTS_MAX`] a run (`busy`). Answers `{"dir": "bug-reports/<date>_<time>"}`.
+//! - `keyboard` `{"on": bool}`: Steam's on-screen keyboard shown or hidden, where Steam has one ([`steam_keyboard`]):
+//!   one of two fixed `steam://` links opened, nothing of the game's in them. Shown at most once every
+//!   [`KEYBOARD_EVERY`] (`busy` sooner), hidden only when this run showed it. Answers `{"shown": bool}`, whether it is
+//!   up now.
 
 use crate::channel::OpError;
 use serde_json::{Value, json};
@@ -74,6 +78,19 @@ pub const REPORTS_MAX: usize = 16;
 /// The longest text of a `bug_report`'s.
 pub const REPORT_TEXT_MAX: usize = 16 << 10;
 
+/// The least time between two shows of Steam's keyboard.
+const KEYBOARD_EVERY: Duration = Duration::from_millis(500);
+/// Steam's links that show and hide its on-screen keyboard.
+const KEYBOARD_SHOW: &str = "steam://open/keyboard";
+const KEYBOARD_HIDE: &str = "steam://close/keyboard";
+
+/// Whether Steam draws an on-screen keyboard for this session (`var`, the environment): a Steam Deck, or Steam's Big
+/// Picture or Game Mode.
+#[must_use]
+pub fn steam_keyboard(var: &dyn Fn(&str) -> Option<String>) -> bool {
+    ["SteamDeck", "SteamGamepadUI", "SteamTenfoot"].iter().any(|k| var(k).as_deref() == Some("1"))
+}
+
 /// A name `save_download` saves under: `longshot-`, then letters, digits, `-`, `_` and `.`, ending `.zip`, no `..`, at
 /// most 64 bytes.
 #[must_use]
@@ -97,6 +114,8 @@ pub struct GameOps {
     /// (`bug_report`: the same)
     reports: Mutex<(Option<Instant>, usize)>,
     copies: Mutex<Copies>,
+    /// (`keyboard`: whether this run's show stands, and when the last was)
+    keyboard: Mutex<(bool, Option<Instant>)>,
 }
 
 #[derive(Default)]
@@ -255,6 +274,39 @@ fn issue_prefix(game: &Path) -> Option<String> {
 }
 
 impl GameOps {
+    /// `keyboard`: see the module's text.
+    pub fn keyboard(&self, args: &Value) -> Result<Value, OpError> {
+        let here = steam_keyboard(&|k| std::env::var(k).ok());
+        self.keyboard_with(args, here, &mut |link| crash::desk::open(link))
+    }
+
+    fn keyboard_with(&self, args: &Value, here: bool, open: &mut dyn FnMut(&str) -> bool) -> Result<Value, OpError> {
+        let on = args.get("on").and_then(Value::as_bool);
+        let (Some(on), Some(1)) = (on, args.as_object().map(serde_json::Map::len)) else {
+            return Err(OpError::new("bad_args", "keyboard takes args.on alone, true or false"));
+        };
+        let mut state = self.keyboard.lock().unwrap_or_else(|p| p.into_inner());
+        if !here {
+            return Ok(json!({ "shown": false }));
+        }
+        if on {
+            if state.1.is_some_and(|t| t.elapsed() < KEYBOARD_EVERY) {
+                return Err(OpError::new("busy", "the keyboard was shown just now"));
+            }
+            state.1 = Some(Instant::now());
+            if !open(KEYBOARD_SHOW) {
+                return Err(OpError::new("failed", "Steam did not open its keyboard"));
+            }
+            state.0 = true;
+        } else if state.0 {
+            if !open(KEYBOARD_HIDE) {
+                return Err(OpError::new("failed", "Steam did not close its keyboard"));
+            }
+            state.0 = false;
+        }
+        Ok(json!({ "shown": state.0 }))
+    }
+
     /// `trust`: see the module's text. `profile` is the profile folder the game plays; `from_of` the builder's own
     /// reading of a mod's copy there (its `"from"`, `None` none).
     pub fn trust(
@@ -811,6 +863,30 @@ fn dir_same(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn steams_keyboard_is_two_fixed_links_shown_and_hidden_in_turn() {
+        let ops = GameOps::default();
+        let mut opened: Vec<String> = Vec::new();
+        let mut open = |link: &str| {
+            opened.push(link.to_owned());
+            true
+        };
+        let on = json!({ "on": true });
+        let off = json!({ "on": false });
+        // away from Steam's keyboard, nothing is opened
+        assert!(ops.keyboard_with(&on, false, &mut open).is_ok());
+        // never shown: nothing to hide
+        assert!(ops.keyboard_with(&off, true, &mut open).is_ok());
+        assert!(ops.keyboard_with(&on, true, &mut open).is_ok());
+        assert!(ops.keyboard_with(&off, true, &mut open).is_ok());
+        let soon = ops.keyboard_with(&on, true, &mut open).err().map(|e| e.code);
+        assert_eq!(soon.as_deref(), Some("busy"), "shown just now");
+        assert!(ops.keyboard_with(&json!({ "on": true, "url": "x" }), true, &mut open).is_err(), "on alone");
+        assert_eq!(opened, [KEYBOARD_SHOW, KEYBOARD_HIDE]);
+        assert!(steam_keyboard(&|k| (k == "SteamDeck").then(|| "1".to_owned())));
+        assert!(!steam_keyboard(&|_| Some("0".to_owned())));
+    }
+
     use super::*;
 
     #[test]

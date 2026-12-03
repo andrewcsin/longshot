@@ -422,6 +422,10 @@ static SRWLOCK text_lock = SRWLOCK_INIT;
 static uint32_t text_queue[TEXT_QUEUE];
 static unsigned text_first, text_n;
 static volatile LONG text_focus;
+/* Steam's on-screen keyboard was asked for the field that has the keyboard (game/game.h game_builder_keyboard): its keys
+   come as the keyboard's, and count whatever Controls > Keyboard says, as it is the controller's way to type */
+static volatile LONG steam_keys;
+int game_builder_keyboard(int on);
 /* whether a field has the keyboard (the window's thread: whether to take text and editing keys) */
 int hos_text_focus(void) { return InterlockedCompareExchange(&text_focus, 0, 0); }
 /* a character typed (a Unicode code point) or HOS_TEXT_KEY | an editing key; dropped while no field has the keyboard, or when
@@ -432,7 +436,7 @@ int hos_text_focus(void) { return InterlockedCompareExchange(&text_focus, 0, 0);
    survive the row whatever it says: the controller's Paste asked for them, not the keyboard. */
 void hos_text_put(uint32_t c) {
     if (!hos_text_focus()) return;
-    if (!(c & TEXT_PASTED) && !hos_keyboard_counts(0)) return;
+    if (!(c & TEXT_PASTED) && !InterlockedCompareExchange(&steam_keys, 0, 0) && !hos_keyboard_counts(0)) return;
     AcquireSRWLockExclusive(&text_lock);
     if (text_n < TEXT_QUEUE) text_queue[(text_first + text_n++) % TEXT_QUEUE] = c;
     ReleaseSRWLockExclusive(&text_lock);
@@ -458,7 +462,9 @@ void hos_text_put_utf8(const char *s, int first_line) {
 static char text_compose[256];
 static int text_compose_n, text_compose_caret = -1;
 static int host_take_text(int focus, uint32_t *out, int max) {
-    InterlockedExchange(&text_focus, focus != HOS_TEXT_OFF);
+    const LONG typing = focus != HOS_TEXT_OFF;
+    if (InterlockedExchange(&text_focus, typing) != typing)
+        InterlockedExchange(&steam_keys, game_builder_keyboard((int)typing) && typing);
     if (focus == HOS_TEXT_PASTE) hos_display_paste();
     int n = 0;
     AcquireSRWLockExclusive(&text_lock);

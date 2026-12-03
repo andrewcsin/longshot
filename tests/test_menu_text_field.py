@@ -63,6 +63,8 @@ static LONG InterlockedExchange(volatile LONG *p, LONG v) { LONG o = *p; *p = v;
 static LONG InterlockedCompareExchange(volatile LONG *p, LONG v, LONG cmp) { LONG o = *p; if (o == cmp) *p = v; return o; }
 @@TEXT_ENUMS@@
 static int pastes;
+static int keyboard_asks, keyboard_on;   /* (Steam's on-screen keyboard: none here) */
+int game_builder_keyboard(int on) { keyboard_asks++, keyboard_on = on; return 0; }
 void hos_display_paste(void) { pastes++; }
 int hos_keyboard_counts(int key) { (void)key; return 1; }   /* (host/rx_backend.c's drain asks the keyboard policy: here it always counts) */
 @@CUT@@
@@ -72,6 +74,7 @@ int main(void) {
     hos_text_put('a');   /* (no field has the keyboard: dropped) */
     CHECK(!hos_text_focus() && take(HOS_TEXT_OFF, out) == 0);
     CHECK(take(HOS_TEXT_ON, out) == 0 && hos_text_focus());
+    CHECK(keyboard_asks == 1 && keyboard_on == 1);   /* (asked as the field takes the keyboard, not at each frame) */
     hos_text_put('h'), hos_text_put('i'), hos_text_put(HOS_TEXT_KEY | 8);
     CHECK(take(HOS_TEXT_ON, out) == 3 && out[0] == 'h' && out[1] == 'i' && out[2] == (HOS_TEXT_KEY | 8));
     CHECK(take(HOS_TEXT_ON, out) == 0);

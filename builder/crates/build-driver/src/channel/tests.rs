@@ -145,6 +145,7 @@ fn hello_answers_the_version_the_builder_and_the_ops() {
             "settings_write",
             "message_box",
             "clip_cursor",
+            "keyboard",
             "install"
         ])
     );

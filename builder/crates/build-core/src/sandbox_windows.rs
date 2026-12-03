@@ -59,25 +59,30 @@ pub fn program_data_value(folder: Option<&str>) -> Option<String> {
 /// `SBXW_NOTE_MAX`).
 const NOTE_MAX: usize = 6144;
 
-/// The builder's lines as the game's hello carries them: all that fit in [`NOTE_MAX`]; when they do not, the first that
-/// fit with a last line saying how many were left out (a grant missing from a cut log is not one the builder did not make).
+/// The builder's lines as the game's hello carries them: as said when they all fit in [`NOTE_MAX`]. When they do not, the
+/// warnings and what was not granted or served go first, the others after them, each that fits, with a last line saying
+/// how many were left out (a grant missing from a cut log is not one the builder did not make).
 #[cfg_attr(not(windows), allow(dead_code))]
 fn note_lines(said: &[String]) -> Vec<String> {
     if said.iter().map(|l| l.len() + 1).sum::<usize>() <= NOTE_MAX {
         return said.to_vec();
     }
-    let cut = |left: usize| format!("sandbox: {left} more lines not logged (the builder's lines are cut at {NOTE_MAX} bytes)");
-    let mut note = Vec::new();
-    let mut n = 0;
-    for (i, line) in said.iter().enumerate() {
-        // (room kept for the last line, as long as it is at most)
-        if n + line.len() + 1 + cut(said.len()).len() + 1 > NOTE_MAX {
-            note.push(cut(said.len() - i));
-            break;
+    let cut = |left: usize| {
+        format!("sandbox: {left} more lines not logged (the builder's lines are cut at {NOTE_MAX} bytes)")
+    };
+    // (room kept for the last line, as long as it is at most)
+    let room = NOTE_MAX - (cut(said.len()).len() + 1);
+    let first = |l: &str| ["sandbox: WARNING", "sandbox: not "].iter().any(|s| l.starts_with(s));
+    let (kept, rest): (Vec<&String>, Vec<&String>) = said.iter().partition(|l| first(l));
+    let (mut note, mut n) = (Vec::new(), 0);
+    for line in kept.into_iter().chain(rest) {
+        if n + line.len() + 1 > room {
+            continue; // (too long for what is left: a shorter one after it may fit)
         }
         n += line.len() + 1;
         note.push(line.clone());
     }
+    note.push(cut(said.len() - note.len()));
     note
 }
 
@@ -1682,7 +1687,7 @@ mod os {
         {
             let mut s = start_said.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             // (at most host/sandbox_win_plan.h's SBXW_NOTE_MAX bytes of lines, as the game reads them)
-            s.note = note_lines(&said);
+            s.note = super::note_lines(&said);
             s.needs = needs.split('|').filter(|n| !n.is_empty()).map(str::to_owned).collect();
         }
         let handles = pairs.iter().map(|(_, c)| handle_text(c.as_raw_handle())).collect::<Vec<_>>().join(",");
@@ -2274,6 +2279,25 @@ mod tests {
             last.starts_with("sandbox: ") && last.contains(&format!("{} more lines", many.len() - kept)),
             "the last line says how many were left out: {last:?}"
         );
+    }
+
+    /// A cut note keeps its warnings and what was not granted, wherever they were said and past a line too long for it.
+    #[test]
+    fn a_cut_note_keeps_its_warnings() {
+        let mut said: Vec<String> =
+            (0..60).map(|k| format!("sandbox: Vulkan layer VK_LAYER_{k} is on {}", "x".repeat(200))).collect();
+        said.push("sandbox: not granted: C:\\x\\l.dll (error 5)".into());
+        said.push("sandbox: WARNING: files on E: are not protected from mods".into());
+        for long in [false, true] {
+            if long {
+                said.insert(0, format!("sandbox: not granted: {}", "y".repeat(7000)));
+            }
+            let note = note_lines(&said);
+            assert!(note.iter().any(|l| l.starts_with("sandbox: WARNING: files on E:")), "the warning is kept");
+            assert!(note.iter().any(|l| l.contains("l.dll (error 5)")), "what was not granted is kept");
+            assert!(note.last().unwrap().contains(&format!("{} more lines", said.len() - (note.len() - 1))));
+            assert!(note.iter().map(|l| l.len() + 1).sum::<usize>() <= NOTE_MAX);
+        }
     }
 
     /// The ProgramData folder handed to the game: a drive's whole path alone, in the plan's form (#3085).

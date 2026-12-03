@@ -6,6 +6,7 @@
 #include "menu_module.h"
 
 #include "menu/output.h"
+#include "upscaler_rows.h"   // (the 3D's size at a share)
 
 #include "../../host/hos_wide_size.h"   // (the widescreen picture's size, as host/hos_main.c works it out)
 #include "vk_internal.h"   // (host: its screen)
@@ -269,14 +270,16 @@ Out picture_for(int v, bool* native) {
 Out shown_output() {
     return settings_start().handheld_profile ? Out{1536, 864} : picture_for(opts.output_res);   // (the real picture)
 }
-// The size the game draws the 3D at for a fixed scale of its output, a twelfth of it: every twelfth asked came out exact at the three
-// outputs (2048x1152: 0.58 drew 1195x672, 0.6667 1366x768). So the scale the game is given is the twelfth too: 0.67 drew 2615x1471 at
-// 3840x2160, not the 2560x1440 of 8/12.
-int twelfths(float scale) { return std::min(std::max((int)(scale * 12.0f + 0.5f), 1), 12); }
+// The size the game draws the 3D at for a fixed scale of its output, a twelfth of it (upscaler_rows.h share_size)
+int twelfths(float scale) { return upscaler_rows::twelfths(scale); }
 void game_size(float scale, uint32_t& w, uint32_t& h) {
     const Out o = shown_output();
-    const int k = twelfths(scale);
-    w = (o.w * k + 11) / 12, h = o.h * k / 12;
+    upscaler_rows::share_size(o.w, o.h, scale, w, h);
+}
+/// The 3D's size at Render resolution value v under the Upscaler now, at the picture shown (upscaler_rows.h render_size)
+bool render_size_of(int v, uint32_t& w, uint32_t& h) {
+    const Out o = shown_output();
+    return upscaler_rows::render_size(upscaler(), v, o.w, o.h, w, h);
 }
 
 /// The Aspect ratio's values for the capabilities: each its shape, and which is the monitor's own

@@ -36,10 +36,18 @@ export type Go = (a: Act) => void;
 export type Act = { kind: "tab"; tab: number } | { kind: "open"; id: string; label: string } | { kind: "back" }
   | { kind: "ask"; asking: Asking } | { kind: "answered" };
 
-/** The texts of a row's values: its own choices, else the game's. */
+/** The texts of a row's values: its own choices (the text of `lo` onwards, by value: a value left out of the list,
+ *  one not pickable, keeps the others' texts in place), else the game's. */
 export function textsOf(d: SettingsHostDecl, values: readonly number[]): string[] {
-  const theirs = values.some((_, i) => d.choices[i] === undefined) ? host.texts(d.key, values) : [];
-  return values.map((v, i) => d.choices[i] ?? theirs[i] ?? String(v));
+  const own = (v: number) => d.choices[v - d.lo];
+  const theirs = values.some((v) => own(v) === undefined) ? host.texts(d.key, values) : [];
+  return values.map((v, i) => own(v) ?? theirs[i] ?? String(v));
+}
+
+/** A choice's text with its value's note after it (`50% (1920x1080)`: the row's `notes`, by value from `lo`). */
+export function withNote(d: SettingsHostDecl, s: { readonly notes?: readonly string[] }, v: number, text: string): string {
+  const note = s.notes?.[v - d.lo] ?? "";
+  return note === "" ? text : `${text} (${note})`;
 }
 
 export const set = (d: SettingsHostDecl, v: number) => settle(d.key, host.set(d.key, v));

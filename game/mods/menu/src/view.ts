@@ -27,7 +27,7 @@ function own(kind: "tab" | "page" | "heading" | "link" | "line", key: string, pa
   label: string, opens = "", help = "", at?: { after?: string; before?: string; order?: number }): SettingsHostDecl {
   return { key, page, section, kind, label, help, lo: 0, hi: 0, step: 1, default: 0, choices: NONE, opens,
     verb: "", confirm: "", unit: null, displayScale: null, mod: MENU_OWN, after: at?.after ?? null,
-    before: at?.before ?? null, order: at?.order ?? 0, notPickable: NONE, flags: OWN_FLAGS };
+    before: at?.before ?? null, order: at?.order ?? 0, notPickable: NONE, shownOrder: NONE, flags: OWN_FLAGS };
 }
 
 /** The lines of one tab or page: its headings in the layout's order (a section each, after the page's untitled top),
@@ -260,9 +260,22 @@ export const NO_LIMIT_FIRST: ReadonlySet<string> = new Set(["frame_rate_cap"]);
  *  stay as they are. */
 const SHOWN_LAST: ReadonlyMap<string, number> = new Map([["menu_theme", 1]]);
 
-/** A choice's values in the order shown: a limit's "no limit" first (NO_LIMIT_FIRST), a value shown last (SHOWN_LAST),
- *  the rest as declared. */
-export function shownOrder<T>(d: SettingsHostDecl, values: readonly T[]): T[] {
+/** A choice's values in the order shown: its declaration's order (`shownOrder`, Render resolution's Auto then lowest to
+ *  highest; a value it leaves out after the rest), a limit's "no limit" first (NO_LIMIT_FIRST), a value shown last
+ *  (SHOWN_LAST), the rest as declared. `items` (the values' texts, say) follow `values`, one for one; the values keep
+ *  their numbers, so the arrows step through the order shown and a pick sets the value it shows. */
+export function shownOrder<T = number>(d: SettingsHostDecl, values: readonly number[],
+  items: readonly T[] = values as unknown as readonly T[]): T[] {
+  const order = d.shownOrder ?? [];
+  if (order.length > 0) {
+    const rank = (v: number) => { const at = order.indexOf(v); return at < 0 ? order.length : at; };
+    return values.map((v, i) => ({ v, i })).sort((a, b) => rank(a.v) - rank(b.v) || a.i - b.i)
+      .map(({ i }) => items[i]!);
+  }
+  return shownOrderOf(d, items);
+}
+
+function shownOrderOf<T>(d: SettingsHostDecl, values: readonly T[]): T[] {
   const last = SHOWN_LAST.get(d.key);
   if (last !== undefined && last < values.length)
     return [...values.slice(0, last), ...values.slice(last + 1), values[last]!];

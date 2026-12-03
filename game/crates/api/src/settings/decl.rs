@@ -265,6 +265,9 @@ pub struct NativeUse {
     /// A choice's values shown but never picked (`"notPickable"`: Layout preset's Custom, which the inputs make): the
     /// arrows pass them and a set is refused.
     pub not_pickable: Vec<i64>,
+    /// A choice's options in the order its list shows them (`"shownOrder"`: each option's index once); empty, as declared.
+    /// Only the list's order: the values, the saved settings and what names them by index stay as they are.
+    pub shown_order: Vec<i64>,
     /// The capability whose number its values stop at (`"choiceTop"`: [`CHOICE_TOPS`], [`choice_top`]).
     pub choice_top: Option<String>,
     /// No row anywhere (`"hidden"`): a setting the game or a native side keeps for itself (Auto (this PC)'s
@@ -287,6 +290,9 @@ pub struct NativeUse {
     pub hint_when: Vec<super::when::Rule>,
     /// Its value's text by the facts now (`"textWhen"`): the first rule that holds, over its own.
     pub text_when: Vec<super::when::Rule>,
+    /// A note beside each of a choice's values (`"noteWhen"`): the first rule that holds with `value` that value, `""`
+    /// none (the Render resolution row's `1920x1080`). The row's state gives them as `notes`.
+    pub note_when: Vec<super::when::Rule>,
     /// Why it is locked by the facts now (`"lockedWhen"`): the first rule that holds, over its mod's reason.
     pub locked_when: Vec<super::when::Rule>,
     /// Its row hidden while this holds (`"hideWhen"`).

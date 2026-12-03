@@ -174,6 +174,24 @@ inline int snap_render(int upscaler, int v) { return native_of(engine(upscaler))
 /// DLAA and FSR 4's native AA are their engines' Native)
 inline bool render_fixed(int upscaler) { return full_scale(upscaler) && native_of(engine(upscaler)) < 0; }
 
+/// The twelfth of the output a share is given to the game as (every twelfth asked came out exact at the three outputs:
+/// 2048x1152 at 0.58 drew 1195x672, so 0.67 draws 8/12, 2560x1440 at 3840x2160), 1 to 12
+inline int twelfths(float scale) { return std::min(std::max((int)(scale * 12.0f + 0.5f), 1), 12); }
+/// The size the game draws the 3D at for a share of an output of ow x oh: its twelfth, the width rounded up
+inline void share_size(uint32_t ow, uint32_t oh, float scale, uint32_t& w, uint32_t& h) {
+    const uint32_t k = (uint32_t)twelfths(scale);
+    w = (ow * k + 11) / 12, h = oh * k / 12;
+}
+/// The size the 3D is drawn at for Render resolution value v under upscaler, at an output of ow x oh: the value snapped to
+/// the upscaler's steps (snap_render), the full size under a full-scale one (DLAA, FSR 4's and XeSS's native AA). False and
+/// 0x0 at Auto, whose size the game's dynamic resolution picks as it runs
+inline bool render_size(int upscaler, int v, uint32_t ow, uint32_t oh, uint32_t& w, uint32_t& h) {
+    const int p = full_scale(upscaler) ? 100 : percent(snap_render(upscaler, v));
+    if (!p) return w = h = 0, false;
+    share_size(ow, oh, (float)p / 100.0f, w, h);
+    return true;
+}
+
 /// The texture LOD bias the upscalers add to the game's world materials (the samplers it biases below 0: -0.5 everywhere, for
 /// its network's 3/4 share, about log2(0.75)). share: the Render resolution's in 1/10000 of the output, 0 at Auto (the
 /// game's dynamic size, 3/4 of the output in play). offset: the extra step below (-1 by default, RX_VK_DLSS_LOD_OFFSET).

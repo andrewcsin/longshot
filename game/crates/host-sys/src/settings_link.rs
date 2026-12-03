@@ -9,7 +9,9 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 21;
+pub const CAPS_LAYOUT: u32 = 22;
+/// `LS_RES_VALUES`: the Render resolution row's values, each with its 3D size in [`LsRendererStatus::render_size`].
+pub const RES_VALUES: usize = 10;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
 pub const CAPS_SIZES: usize = 64;
 /// `LS_CAPS_NAMES`: the monitors and the GPUs, at most.
@@ -387,6 +389,7 @@ pub struct LsRendererStatus {
     pub fg_bits: u8,
     pub fg_running: u8,
     pub fg_through: u8,
+    pub render_size: [[u16; 2]; RES_VALUES],
 }
 
 /// `LsRendererStatus.fg_bits`'s (`game/settings_caps.h` `LS_FG_*`).
@@ -463,6 +466,7 @@ impl Default for LsRendererStatus {
             fg_bits: 0,
             fg_running: 0,
             fg_through: 0,
+            render_size: [[0; 2]; RES_VALUES],
         }
     }
 }
@@ -1208,7 +1212,8 @@ mod tests {
                 "dlss_env_preset",
                 "fg_bits",
                 "fg_running",
-                "fg_through"
+                "fg_through",
+                "render_size"
             ]
         );
         assert_eq!(std::mem::size_of::<LsSize>(), 12);
@@ -1226,7 +1231,8 @@ mod tests {
                 + 3 * CAPS_NAMES * CAPS_ID_BYTES,
             "no padding: a multiple of 8"
         );
-        assert_eq!(std::mem::size_of::<LsRendererStatus>(), 96 + STATUS_TEXT_BYTES);
+        assert_eq!(std::mem::size_of::<LsRendererStatus>(), 96 + STATUS_TEXT_BYTES + 4 * RES_VALUES);
+        assert!(CAPS_H.contains(&format!("#define LS_RES_VALUES {RES_VALUES} ")));
         assert!(CAPS_H.contains(&format!("#define LS_STATUS_TEXT_BYTES {STATUS_TEXT_BYTES} ")));
         assert_eq!(names(c_fields("LsRendererAction")), ["size", "layout", "kind", "value", "on", "reserved", "key"]);
         assert_eq!(names(c_fields("LsEffectStatus")), ["point", "on", "player_on", "state", "gpu_us", "why"]);

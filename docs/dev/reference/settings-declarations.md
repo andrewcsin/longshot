@@ -71,7 +71,8 @@ recording page's buttons (`api::services::recordings`).
 | `label`, `help` | texts (below) |
 | `lo`, `hi`, `step`, `default`, `choices` | its range and values; `hi` stops at what this PC can run |
 | `unit`, `displayScale` | a slider's unit and the factor its value is shown at; no unit when its values' texts are words (Native, Auto) |
-| `notPickable` | values shown but never picked (Layout preset's Custom): a `set` of one is refused |
+| `notPickable` | values shown but never picked (Layout preset's Custom), and each choice whose `choiceNeeds` capability this PC or build has not (an Upscaler or a frame generation maker that cannot run here): the list shows one only while it is the value, and a `set` of one is refused |
+| `shownOrder` | a choice's values in the order its list shows them (Render resolution's Auto, then lowest to highest); empty, as declared. Display only: the values, the saved settings, `hintWhen`'s `value`s and the renderer's steps keep their numbers, and Left and Right step through the order shown |
 | `opens` | the page a link opens |
 | `verb`, `confirm` | what a press does, and the question asked first (Reset to defaults) |
 | `mod` | the mod that declares it |
@@ -110,6 +111,7 @@ Longshot's own area mods only (`[[settings]]`, beside `needs`, `shownIn` and the
 |---|---|
 | `hintWhen` | its line: a list of rules, the first that holds over the row's own line |
 | `textWhen` | its value's text, likewise (a slider with one has its values' texts from it: `texts()` reads them, `unit` is none) |
+| `noteWhen` | (a choice) a note after each of its values' texts, its rules run once a value with `value` that value: the row's state gives them as `notes` (one a value from `lo`, `""` none), and the menu draws `50% (1920x1080)` in the list and on the row. Any choice row may have one |
 | `lockedWhen` | why it is locked, likewise, over its mod's reason |
 | `hideWhen` | an expression: the row is hidden while it holds |
 | `valueFrom` | a fact the row shows as its value (DLSS 5's and the turf's presets, Dynamic resolution's run value) |
@@ -133,6 +135,8 @@ An expression: whole numbers, strings in quotes, names, `( )`, `!`, unary `-`, `
   `micTesting`); the numbers are the C side's enums, written beside their sentence;
 - `caps` (the capabilities came), `caps.<capability>`, `env.<NAME>` (set), `start.laptopApplied`,
   `start.dynamicResolution`, `gyro`, `missing` (the row's chosen device is not connected);
+- `render.w`, `render.h`: the 3D's size at Render resolution value `value` under the Upscaler now, at the picture shown, as
+  the renderer draws it (`LsRendererStatus.render_size`, `gpu/vk/upscaler_rows.h` `render_size`); 0 at Auto, whose size moves as it runs;
 - the computed facts, each with the names it reads (`settings::facts::COMPUTED`): `fg.running` (Frame generation as it
   runs while a change waits for a restart), `dlss.envPresetLetter`, `aspect.compare` and `output.compare` (a listed shape
   or size against 16:9 or the screen), `dlss5.preset`, `dlss5.noCustom`, `simTurf.preset`, and the text fact

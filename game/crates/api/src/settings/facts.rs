@@ -10,6 +10,7 @@
 //! - `start.laptopApplied`, `start.dynamicResolution`: the start's; `start.known`: 1 once the start's values came.
 //! - `gyro`: the motion controls' gyroscope (2 one found, 1 the pad has none, 0 no controller).
 //! - `missing`: the row's chosen device is not connected (a device list's row).
+//! - `render.w`, `render.h`: the 3D's size the renderer draws at Render resolution value `value` (0 at Auto).
 //! - the computed facts of [`COMPUTED`].
 
 use host_sys::settings_link::{LsCapabilities, LsRendererStatus, c_text};
@@ -57,6 +58,10 @@ pub const COMPUTED: &[(&str, &[&str])] = &[
     ("dlss5.noCustom", &["dlss5_*", "dlss5_custom"]),
     // (the turf's preset by its rows, sim_turf::CUSTOM for none)
     ("simTurf.preset", &["sim_turf_*"]),
+    // (the 3D's width and height at Render resolution value `value` under the Upscaler now, at the picture shown:
+    // the renderer's own size (LsRendererStatus.render_size), 0 at Auto or a value past the row)
+    ("render.w", &["value", "status.renderSize"]),
+    ("render.h", &["value", "status.renderSize"]),
     // (a text: the row's own line with why DLSS, FSR 4 and XeSS are not offered, each after it)
     ("upscalers.whyLine", &["value"]),
 ];
@@ -209,6 +214,12 @@ impl Ctx<'_> {
                 Val::Str(dlss5::no_custom(&dlss5::values(get), &custom).unwrap_or("").to_owned())
             }
             "simTurf.preset" => Val::Int(sim_turf::preset_of(&sim_turf::values(get))),
+            "render.w" | "render.h" => {
+                let axis = usize::from(name == "render.h");
+                let size =
+                    usize::try_from(self.value).ok().and_then(|v| self.status.and_then(|s| s.render_size.get(v)));
+                Val::Int(size.map_or(0, |z| i64::from(z[axis])))
+            }
             _ => return None,
         })
     }

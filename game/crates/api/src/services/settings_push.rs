@@ -54,6 +54,8 @@ pub(crate) enum Fact {
     DlssEnvPreset,
     /// Whether the microphone test runs (`mic_state`'s low bit).
     MicTesting,
+    /// The 3D's size at each Render resolution value (a hash of `render_size`).
+    RenderSize,
     /// Set up for a weak laptop applied this run.
     Laptop,
     /// Dynamic resolution's run value.
@@ -97,6 +99,7 @@ fn fact_of(name: &str) -> Option<Fact> {
         "status.rowBits" | "missing" => RowBits,
         "status.dlssEnvPreset" => DlssEnvPreset,
         "status.micTesting" => MicTesting,
+        "status.renderSize" => RenderSize,
         "start.laptopApplied" => Laptop,
         "start.dynamicResolution" | "start.known" => DynamicResolution,
         "gyro" => Gyro,
@@ -127,7 +130,7 @@ pub(crate) fn row_deps(r: &MenuRow) -> RowDeps {
     }
     let n = &r.native;
     let mut names = Vec::new();
-    for rules in [&n.hint_when, &n.text_when, &n.locked_when] {
+    for rules in [&n.hint_when, &n.text_when, &n.locked_when, &n.note_when] {
         Rule::names_of(rules, &mut names);
     }
     for e in [&n.hide_when, &n.restart_when].into_iter().flatten() {
@@ -324,6 +327,7 @@ const ALL: [Fact; FACTS] = {
         RowBits,
         DlssEnvPreset,
         MicTesting,
+        RenderSize,
         Laptop,
         DynamicResolution,
         PromptFace,
@@ -359,6 +363,12 @@ pub(crate) fn status_facts(s: Option<&host_sys::settings_link::LsRendererStatus>
     put(RowBits, i64::from(s.row_bits));
     put(DlssEnvPreset, i64::from(s.dlss_env_preset));
     put(MicTesting, i64::from(s.mic_state & 1));
+    put(RenderSize, {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        s.render_size.hash(&mut h);
+        i64::from_ne_bytes(h.finish().to_ne_bytes())
+    });
     put(Bindings, i64::from(s.binds_serial));
 }
 

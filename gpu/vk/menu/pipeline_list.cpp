@@ -302,15 +302,12 @@ const char* share_upscaler() {
 std::string share_resolution(int v) {
     namespace ur = upscaler_rows;
     const int up = upscaler();
-    if (up == ur::DLAA || up == ur::FSR4_AA || up == ur::XESS_AA) {
-        uint32_t w, h;
-        game_size(1.0f, w, h);
-        return fmt_text("Native (%s, %ux%u)", up == ur::DLAA ? "DLAA" : up == ur::FSR4_AA ? "FSR 4" : "XeSS", w, h);
-    }
-    v = ur::snap_render(up, v);
-    if (!ur::percent(v)) return "Auto (dynamic)";
     uint32_t w, h;
-    game_size(ur::percent(v) / 100.0f, w, h);
+    const bool sized = render_size_of(v, w, h);
+    if (up == ur::DLAA || up == ur::FSR4_AA || up == ur::XESS_AA)
+        return fmt_text("Native (%s, %ux%u)", up == ur::DLAA ? "DLAA" : up == ur::FSR4_AA ? "FSR 4" : "XeSS", w, h);
+    v = ur::snap_render(up, v);
+    if (!sized) return "Auto (dynamic)";
     if (const char* mode = up == ur::XESS ? ur::xess_mode_name(v) : ur::scales_by_mode(up) ? ur::dlss_mode_name(v) : nullptr)
         return fmt_text("%s %d%% (%ux%u)", mode, ur::percent(v), w, h);
     return fmt_text("%d%% (%ux%u)", ur::percent(v), w, h);

@@ -1297,6 +1297,26 @@ export default {
     assert.ok(v === 6 || v === 8, `the last value, as saved: ${v}`);
   },
 
+  "Render resolution lists Auto, then lowest to highest; its values stay the game's, Left and Right step in the shown order":
+    async (game: Game, assert: Assert) => {
+    const { shownIf: _shownIf, ...d } = menuDecls(game).find((x) => x.key === "resolution")!;
+    await started(game, [
+      { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
+      { ...d, page: "graphics", section: "", hi: 9 },
+    ]);
+    const c = input(game, "resolution");
+    assert.deepEqual(c.props.options, ["Auto (dynamic)", "33%", "42%", "50%", "58%", "67%", "75%", "83%", "92%", "100%"]);
+    // (the shown order's fourth is 50%, the value 4; the fifth, Right from it, 58%, the value 5; asked reads the value
+    //  as it is when asked, so each is read after its own change)
+    const set: string[] = [];
+    for (const at of [3, 4]) {
+      game.ui.change(input(game, "resolution"), at);
+      await game.frames(2);
+      set.push((game.menu.asked as string[]).filter((x) => x.startsWith("set resolution ")).at(-1) ?? "none");
+    }
+    assert.deepEqual(set, ["set resolution 4", "set resolution 5"]);
+  },
+
   "Cheats: one row while they are off, the others at once when they are on; Autosave on Debug": async (game: Game,
     assert: Assert) => {
     // (each row's shownIf, as the fake game's rows take it)

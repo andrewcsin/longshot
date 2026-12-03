@@ -201,6 +201,7 @@ hints = [
   "AMD FSR 3.1 frame interpolation, made from the scene's depth and motion: any GPU.",
 ]
 choiceNeeds = ["dlssFg", "builtinFg", "fsr3Fg"]
+shownIf = "frame_generation"
 label = "Frame generation by"
 help = "Who makes the frames at 2x and up. NVIDIA DLSS Frame Generation needs a temporal Upscaler (DLSS, DLAA or FSR) for the scene's depth and motion. Changes at once, or after a restart where NVIDIA Streamline makes the frames. Where Streamline could make them, a restart brings it in."
 store = "options"
@@ -660,6 +661,14 @@ hintWhen = [
 ]
 type = "choice"
 options = ["Auto (dynamic)", "100%", "75%", "67%", "50%", "58%", "33%", "42%", "83%", "92%"]
+# (the list: Auto, then lowest to highest; the values keep their numbers, which the options file, the hints and the
+# renderer's steps name)
+shownOrder = [0, 6, 7, 4, 5, 3, 2, 8, 9, 1]
+# (each share's 3D size as the renderer draws it at the Output resolution now: 50% at 3840x2160 is 1920x1080; Auto's
+# size moves as it runs, so it has none)
+noteWhen = [
+  { when = "render.w > 0", text = "%dx%d", vars = ["render.w", "render.h"] },
+]
 shownIf = "dynamic_resolution"
 shownIn = [0]
 label = "Render resolution"

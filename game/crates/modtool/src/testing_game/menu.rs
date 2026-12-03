@@ -131,8 +131,17 @@ fn setting_of(d: &J) -> Result<J, String> {
 }
 
 /// The fields of a row's data (`hintWhen` and the like) a declaration carries as the area mods' do.
-const DATA_FIELDS: [&str; 7] =
-    ["hintWhen", "textWhen", "lockedWhen", "hideWhen", "valueFrom", "restartWhen", "restartLabel"];
+const DATA_FIELDS: [&str; 9] = [
+    "hintWhen",
+    "textWhen",
+    "noteWhen",
+    "lockedWhen",
+    "hideWhen",
+    "valueFrom",
+    "restartWhen",
+    "restartLabel",
+    "shownOrder",
+];
 
 /// `game.menu.declare(decls)`: the test's settings from now on, each at its default (a native mod's, [`TEST_MOD`]); a
 /// row an area mod beside the tested one declares takes its data (`hintWhen` and the like) unless the test gives some.

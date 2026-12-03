@@ -53,6 +53,9 @@ pub mod root {
     pub const HOSTED_BAR: u32 = 3;
     /// An engine screen the host draws over its hosted page (`Surface::ScreenOverHost`: the Insert menu's prompts).
     pub const OVER_HOSTED: u32 = 4;
+    /// A window popped out (`Input::popouts`): drawn into its own system window, its batches in that window's pixels
+    /// (its top-left at 0, 0), never over the game's picture.
+    pub const POPOUT: u32 = 5;
 }
 
 /// `MkwUiRoot` (88 bytes): one root's batches (and its slots' fillers'), and how the renderer places them.

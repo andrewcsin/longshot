@@ -1025,7 +1025,8 @@ void ui_draw(paint::List* dl) {
         for (uint32_t i = 0; i < f->nroots; i++) {
             const MkwUiRoot& g = f->roots[i];
             // (the host draws them, ui_draw_hosted; but the debug page in play, the menu closed, is drawn here)
-            if (g.kind == MKW_UI_ROOT_HOSTED_BAR
+            // (a window popped out is drawn into its own system window, never over the game's picture)
+            if (g.kind == MKW_UI_ROOT_HOSTED_BAR || g.kind == MKW_UI_ROOT_POPOUT
                 || ((g.kind == MKW_UI_ROOT_HOSTED || g.kind == MKW_UI_ROOT_OVER_HOSTED) && (!closed || !debug)))
                 continue;
             if (g.kind != MKW_UI_ROOT_WORLD) {

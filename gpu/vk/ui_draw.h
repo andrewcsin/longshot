@@ -53,6 +53,8 @@
 #define MKW_UI_ROOT_HOSTED 2u    /* the page the renderer hosts: drawn by the host where it asked (host_rect) */
 #define MKW_UI_ROOT_HOSTED_BAR 3u /* the hosted page's top Tabs' titles, drawn by the host in its banner (bar_rect) */
 #define MKW_UI_ROOT_OVER_HOSTED 4u /* an engine screen the host draws over its hosted page (the menu's prompts) */
+#define MKW_UI_ROOT_POPOUT 5u    /* a window popped out: drawn into its own system window (its pixels, its top-left at
+                                    0, 0), never over the picture */
 /* a World root's occlusion */
 #define MKW_UI_OCCLUDE_NONE 0u
 #define MKW_UI_OCCLUDE_HIDE 1u

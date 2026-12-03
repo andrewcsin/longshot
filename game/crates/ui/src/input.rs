@@ -45,6 +45,34 @@ pub mod flag {
     pub const HOSTED: u32 = 64;
     /// `taken` holds the serial of the last frame whose texture changes the renderer took.
     pub const TAKEN: u32 = 128;
+    /// The host can pop a window out of the game's picture into a window of the system's own ([`super::Input::popouts`]):
+    /// each window's title bar has a pop-out box.
+    pub const POPOUTS: u32 = 256;
+}
+
+/// A window the host shows popped out, in a window of the system's own, this present.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Popout {
+    /// Its root: its mod's serial << 32 | its root's id ([`PopoutAsk::key`]).
+    pub key: u64,
+    /// Its pixels per virtual px (the system window's: its monitor's scale; 1 at 96 dpi), laid out and painted at it.
+    pub scale: f32,
+    /// The player closed the system window: the window goes back in the game's picture.
+    pub close: bool,
+}
+
+/// A window the player popped out, as the UI wants it shown (every present while it is, in its own pixels' terms).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PopoutAsk {
+    /// Its root: its mod's serial << 32 | its root's id (its frame's `RootGroup::key`, `root::POPOUT`).
+    pub key: u64,
+    /// The system window's title.
+    pub title: Arc<str>,
+    /// Its size, virtual px: the system window's is this times the scale it gives ([`Popout::scale`]).
+    pub size: [f32; 2],
+    /// Its title bar but for its boxes, virtual px (left, top, right, bottom): a press there moves the system window,
+    /// which the host does (the UI moves no popped-out window).
+    pub drag: [f32; 4],
 }
 
 /// `MKW_UI_OUT_*`: what the UI asks of the renderer after a present.
@@ -267,6 +295,9 @@ pub struct Output {
     /// How many times the player asked for the compact menu, or the full one ([`nav::COMPACT`]), since the start: its
     /// host toggles it once for each more (a count, so an output read twice asks once).
     pub compacts: u32,
+    /// The windows the player popped out that are mounted ([`flag::POPOUTS`]): the host shows each in a window of the
+    /// system's own (a new one opened, one no longer asked for closed, its size kept to the one asked).
+    pub popouts: Vec<PopoutAsk>,
 }
 
 impl Output {
@@ -333,6 +364,12 @@ pub struct Input {
     /// The serial of the last frame whose texture changes the renderer took (`None`: none yet), for
     /// [`crate::thread::UiThread::present`].
     pub taken: Option<u64>,
+    /// The windows the host shows popped out now ([`flag::POPOUTS`]).
+    pub popouts: Vec<Popout>,
+    /// The popped-out window the pointer is in (its key; 0: the game's picture): `pointer` is in its pixels then.
+    pub pointer_in: u64,
+    /// The popped-out window with the system's focus (its key; 0: none): the keys and the text are its.
+    pub focus_in: u64,
 }
 
 impl Input {
@@ -372,6 +409,9 @@ impl Input {
             && self.buttons == last.buttons
             && self.flags == last.flags
             && self.host == last.host
+            && self.popouts == last.popouts
+            && self.pointer_in == last.pointer_in
+            && self.focus_in == last.focus_in
     }
 
     /// Held: a [`flag`].

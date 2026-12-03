@@ -148,6 +148,10 @@ unsafe fn input_of(c: &InputC) -> Input {
         compose_caret: usize::try_from(c.compose_caret).ok(),
         host,
         taken: (c.flags & game_ui::input::flag::TAKEN != 0).then_some(c.taken),
+        // (no host pops a window out yet: `MkwUiInput` has no place for them)
+        popouts: Vec::new(),
+        pointer_in: 0,
+        focus_in: 0,
     }
 }
 

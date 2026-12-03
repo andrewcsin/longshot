@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
 use super::*;
+use crate::input::Popout;
 use crate::input::nav as navb;
 use crate::shadow::{Grants, Shadow};
 
@@ -2350,4 +2351,128 @@ fn a_page_opened_by_a_key_or_a_button_shows_its_focus_though_the_pointer_jumped_
     // (a move of the player's after: the pointer's look, as before)
     u.tick(&menu([1000.0, 600.0]));
     assert!(u.core.pointer_mode());
+}
+
+/// The window's key as the host has it (`PopoutAsk::key`, `Popout::key`).
+const POPPED: u64 = 1 << 32 | 1;
+
+fn middle(r: [f32; 4]) -> [f32; 2] {
+    [(r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5]
+}
+
+fn pop_box_pressed(u: &mut Ui, base: &Input) {
+    let p = middle(u.core.pop_box((1, 1)).expect("its pop-out box"));
+    click(u, base, p);
+}
+
+fn click(u: &mut Ui, base: &Input, p: [f32; 2]) {
+    let at = Input { pointer: p, flags: base.flags | flag::POINTER_IN, ..base.clone() };
+    u.tick(&Input { pressed: button::LEFT, buttons: button::LEFT, ..at.clone() });
+    u.tick(&Input { released: button::LEFT, ..at });
+}
+
+#[test]
+fn a_window_has_a_pop_out_box_only_where_its_host_can_pop_windows_out() {
+    let mut u = Ui::new();
+    window(&mut u);
+    u.tick(&Input::default());
+    assert_eq!(u.core.pop_box((1, 1)), None, "no host that can: no box");
+    let f = u.core.window_frame((1, 1)).unwrap();
+    let b = [f[2] - 2.0 * TITLE_BAR * u.core.scale, f[1] + 4.0];
+    click(&mut u, &Input::default(), b);
+    assert!(u.core.output().popouts.is_empty(), "the title bar there moves nothing out");
+    let can = Input { flags: flag::POPOUTS, ..Input::default() };
+    let painted = u.core.work.paints;
+    u.tick(&can);
+    assert!(u.core.work.paints > painted, "its title bar painted again, with the box");
+    let pb = u.core.pop_box((1, 1)).expect("its box, left of the close box");
+    assert!(pb[2] <= f[2] - TITLE_BAR * u.core.scale + 0.01 && pb[0] >= f[0]);
+    // (a fullscreen window has none)
+    u.commit(json!([["set", 1, {"title": "W", "onClose": true, "fullscreen": true}]]));
+    u.tick(&can);
+    assert_eq!(u.core.pop_box((1, 1)), None);
+}
+
+#[test]
+fn a_window_popped_out_is_its_hosts_system_window_with_its_own_pointer_keys_and_pixels() {
+    let mut u = Ui::new();
+    window(&mut u);
+    let can = Input { flags: flag::POPOUTS, ..Input::default() };
+    u.tick(&can);
+    let was = u.core.window_frame((1, 1)).unwrap();
+    let control = u.core.hit((1, 3)).unwrap().rect;
+    // (its box pressed: asked of the host, its size and title bar in its own virtual px)
+    pop_box_pressed(&mut u, &can);
+    let asks = u.core.output().popouts;
+    assert_eq!(asks.len(), 1, "{asks:?}");
+    let a = &asks[0];
+    assert_eq!(a.key, POPPED);
+    assert_eq!(&*a.title, "Test: W");
+    let s = u.core.scale;
+    assert!((a.size[0] * s - (was[2] - was[0])).abs() < 0.5 && (a.size[1] * s - (was[3] - was[1])).abs() < 0.5);
+    assert_eq!(a.drag[1], 0.0);
+    assert!((a.drag[3] - TITLE_BAR).abs() < 0.01 && a.drag[2] < a.size[0]);
+    // (still in the game's picture until the host shows it)
+    assert_eq!(u.core.window_frame((1, 1)), Some(was));
+    // (the host shows it at twice the pixels: its top-left at 0, 0 of its own, its group the popped-out kind)
+    let shown = Input { popouts: vec![Popout { key: POPPED, scale: 2.0 * s, close: false }], ..can.clone() };
+    let fr = u.tick(&shown).expect("a frame with it popped out");
+    let g = fr.roots.iter().find(|g| g.key == POPPED).unwrap();
+    assert_eq!(g.kind, root::POPOUT);
+    let now = u.core.window_frame((1, 1)).unwrap();
+    assert_eq!([now[0], now[1]], [0.0, 0.0]);
+    assert!(((now[2] - now[0]) - 2.0 * (was[2] - was[0])).abs() < 1.0, "{now:?} {was:?}");
+    assert_eq!(g.rect, now);
+    assert_eq!(u.core.output().popouts[0].size, a.size, "the same size asked, in its own virtual px");
+    // (the game picture's pointer never reaches it; the pointer in its system window does, in its pixels)
+    let inner = u.core.hit((1, 3)).unwrap().rect;
+    assert!(((inner[2] - inner[0]) - 2.0 * (control[2] - control[0])).abs() < 1.0);
+    u.core.take_events();
+    click(&mut u, &shown, middle(inner));
+    assert!(!u.core.take_events().iter().any(|e| e.node == 3 && e.kind == Ev::Press), "the game's pointer");
+    let inside = Input { pointer_in: POPPED, ..shown.clone() };
+    click(&mut u, &inside, middle(inner));
+    assert!(u.core.take_events().iter().any(|e| e.node == 3 && e.kind == Ev::Press), "its own pointer");
+    // (its title bar is its host's to move it by: the UI moves nothing)
+    let bar = [now[0] + 40.0, now[1] + 4.0];
+    u.tick(&Input { pointer: bar, pressed: button::LEFT, buttons: button::LEFT, ..inside.clone() });
+    u.tick(&Input { pointer: [bar[0] + 300.0, bar[1] + 200.0], buttons: button::LEFT, ..inside.clone() });
+    u.tick(&Input { pointer: [bar[0] + 300.0, bar[1] + 200.0], released: button::LEFT, ..inside.clone() });
+    assert_eq!(u.core.window_frame((1, 1)), Some(now));
+    // (the keys: its own while its system window has the system's focus, the game's once it has not)
+    u.tick(&Input { focus_in: POPPED, ..shown.clone() });
+    assert_eq!(u.core.focused().0, Some((1, 1)));
+    u.tick(&shown);
+    assert_eq!(u.core.focused().0, None, "the game has the input back");
+    // (its system window closed: back in the game's picture where it was, asked no more)
+    let fr = u.tick(&Input { popouts: vec![Popout { key: POPPED, scale: 2.0 * s, close: true }], ..can.clone() });
+    let g = fr.expect("a frame with it back").roots.into_iter().find(|g| g.key == POPPED).unwrap();
+    assert_eq!(g.kind, root::SCREEN);
+    assert_eq!(u.core.window_frame((1, 1)), Some(was));
+    assert!(u.core.output().popouts.is_empty());
+}
+
+#[test]
+fn the_pop_in_box_brings_a_popped_out_window_back_and_a_host_that_cannot_any_window() {
+    let mut u = Ui::new();
+    window(&mut u);
+    let can = Input { flags: flag::POPOUTS, ..Input::default() };
+    u.tick(&can);
+    let was = u.core.window_frame((1, 1)).unwrap();
+    pop_box_pressed(&mut u, &can);
+    let shown = Input { popouts: vec![Popout { key: POPPED, scale: 1.5, close: false }], ..can.clone() };
+    u.tick(&shown);
+    assert_eq!(u.core.window_frame((1, 1)).map(|f| [f[0], f[1]]), Some([0.0, 0.0]));
+    // (its pop-in box, pressed in its system window)
+    let inside = Input { pointer_in: POPPED, ..shown.clone() };
+    pop_box_pressed(&mut u, &inside);
+    assert!(u.core.output().popouts.is_empty(), "asked no more: its host closes its system window");
+    assert_eq!(u.core.window_frame((1, 1)), Some(was));
+    // (popped out again, then a host that can no longer: every window back in the picture)
+    pop_box_pressed(&mut u, &can);
+    u.tick(&shown);
+    assert_eq!(u.core.output().popouts.len(), 1);
+    u.tick(&Input { popouts: shown.popouts.clone(), ..Input::default() });
+    assert!(u.core.output().popouts.is_empty());
+    assert_eq!(u.core.window_frame((1, 1)), Some(was));
 }

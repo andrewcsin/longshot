@@ -934,7 +934,13 @@ export default {
     await measure("typing", () => game.ui.type("a"), 20);
     game.ui.nav("back");
     await game.frames(1);
-    // (typing into the search, the results listed as it narrows: the script's, and held to the same)
+    // (typing into the search, the results listed as it narrows: the script's, and held to the same. Up to it: it is
+    //  the page's first thing, scrolled away with the rows)
+    for (let i = 0; i < 120 && focusedKey(game) !== "@search"; i++) {
+      game.ui.nav("up");
+      await game.frames(1);
+    }
+    await game.frames(30);
     game.ui.click(input(game, "@search"));
     await game.frames(1);
     const words = "shadow";
@@ -1142,6 +1148,72 @@ export default {
     await drawn(game);
     assert.equal(input(game, "@search").value, "", "Back: the search over");
     assert.ok(drawnKeys(game).includes("frame_pacing"), "and the page as it was");
+  },
+
+  "search: the field scrolls away with its page, and keeps the focus as results take the rows' place": async (
+    game: Game, assert: Assert) => {
+    await started(game, menuDecls(game));
+    const field = () => input(game, "@search");
+    // (a box's place is as laid out, before its Scroll's offset)
+    const view = () => game.ui.layout(scrollOf(game));
+    const bottom = () => game.ui.layout(field()).y + game.ui.layout(field()).height - game.ui.scroll(scrollOf(game)).offset;
+    const out = () => bottom() <= view().y + 1;
+    assert.ok(!out(), "at the top of the page, in view");
+    for (let i = 0; i < 40; i++) {
+      game.ui.nav("down");
+      await game.frames(1);
+    }
+    await game.frames(30);   // (the scroll eases)
+    assert.ok(out(), `scrolled away with the rows: ${bottom()} in ${JSON.stringify(view())}`);
+    for (let i = 0; i < 90 && focusedKey(game) !== "@search"; i++) {
+      game.ui.nav("up");
+      await game.frames(1);
+    }
+    assert.equal(focusedKey(game), "@search", "Up reaches it again");
+    await game.frames(30);
+    assert.ok(!out(), "in view again");
+    // (typed into with the keyboard, the results coming under it: the same control, still typed into)
+    const id = field().id;
+    game.ui.click(field());
+    await game.frames(1);
+    game.ui.type("v");
+    // (the pages are searched a step a frame: the results come a few frames on)
+    const found = async (key: string) => {
+      for (let i = 0; i < 90 && !drawnKeys(game).some((k) => k.startsWith(key)); i++)
+        await game.frames(1);
+      await drawn(game);
+    };
+    await found("@result:");
+    assert.ok(drawnKeys(game).some((k) => k.startsWith("@result:")), `results: ${drawnKeys(game)}`);
+    assert.equal(game.ui.focused().control, id, "the field keeps the focus");
+    game.ui.type("s");
+    await found("@result:vsync");
+    assert.equal(field().value, "vs", "and is still typed into");
+    assert.ok(drawnKeys(game).includes("@result:vsync"), `V-Sync under the field: ${drawnKeys(game)}`);
+    // (and with the on-screen keyboard, by the controller: the focus stays on the key pressed)
+    game.ui.nav("back");
+    game.ui.nav("back");
+    await drawn(game);
+    assert.equal(field().value, "", "the search over");
+    for (let i = 0; i < 90 && focusedKey(game) !== "@search" && focusedKey(game) !== "@search:keys"; i++) {
+      game.ui.nav("up");
+      await game.frames(1);
+    }
+    if (focusedKey(game) === "@search")
+      game.ui.nav("right");
+    assert.equal(focusedKey(game), "@search:keys", "the keyboard's button");
+    game.ui.nav("confirm");
+    await drawn(game);
+    game.ui.nav("down");
+    const key = focusedKey(game);
+    assert.ok(key !== undefined && key.startsWith("@search:key:"), `a key: ${key}`);
+    game.ui.nav("confirm");
+    await drawn(game);
+    assert.equal(field().value.length, 1, "typed");
+    assert.equal(focusedKey(game), key, "the focus stays on the key as the results come");
+    game.ui.nav("confirm");
+    await drawn(game);
+    assert.equal(field().value.length, 2, "and again");
   },
 
   "search: the keyboard's button shows keys that type into it": async (game: Game, assert: Assert) => {
@@ -2384,12 +2456,16 @@ export default {
       game.ui.nav("down");
     const first = game.ui.focused().control;
     assert.ok(first !== null && first !== tabs.id, `a row has the focus: ${first}`);
+    // (the search is the page's first thing, over its rows: Up reaches it, then the tab bar; Down passes it)
+    game.ui.nav("up");
+    assert.equal(focusedKey(game), "@search", "the search");
     game.ui.nav("up");
     assert.equal(game.ui.focused().control, tabs.id, "the tab bar");
     game.ui.nav("down");
     assert.equal(game.ui.focused().control, first, "the first row again");
     // (Right on the tab bar: the next tab, the focus staying on the bar (the real game moved it to the new tab's first
     //  row, so a second Right stepped that row's value); Down: the new tab's first row)
+    game.ui.nav("up");
     game.ui.nav("up");
     game.ui.nav("right");
     await drawn(game);

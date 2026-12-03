@@ -440,13 +440,19 @@ export function searchIndex(parts: readonly SearchPart[], tr: (english: string) 
     ways.set(panel, way);
     return way;
   };
+  const places = new Map<Found, Place>();
   return {
     items: parts.flatMap((part) => part.entries.filter((e) => wayTo(e.panel) !== null)),
     placeOf: (f) => {
-      const at = wayTo(f.panel)!;
-      return { tab: at.tab,
-        page: at.pages.reduce<View["page"]>((under, p) => ({ id: p.id, label: p.label, parent: under }), null),
-        path: [tr(TABS[at.tab]!.label), ...at.pages.map((p) => p.label), ...(f.heading ? [f.heading] : [])].join(" › ") };
+      let place = places.get(f);
+      if (!place) {
+        const at = wayTo(f.panel)!;
+        places.set(f, place = { tab: at.tab,
+          page: at.pages.reduce<View["page"]>((under, p) => ({ id: p.id, label: p.label, parent: under }), null),
+          path: [tr(TABS[at.tab]!.label), ...at.pages.map((p) => p.label), ...(f.heading ? [f.heading] : [])]
+            .join(" › ") });
+      }
+      return place;
     },
   };
 }
@@ -459,9 +465,6 @@ export interface View {
   readonly asking: Asking | null;
   /** How many times the tab was chosen again while shown (the Mods tab's slot's epoch: its filler back to its top). */
   readonly again?: number;
-  /** The search typed ("" or none: no search), and whether Enter was pressed on it. */
-  readonly query?: string;
-  readonly submitted?: boolean;
   /** The focus key of the control a search's result led to, which takes the focus as its page shows it. */
   readonly target?: string;
 }

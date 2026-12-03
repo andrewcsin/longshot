@@ -986,12 +986,17 @@ export function searchItems<T extends { readonly label: string; readonly keyword
   if (!words.length)
     return [];
   const ranks: T[][] = [[], [], [], []];
+  const has = (text: string) => {
+    for (const w of words)
+      if (!text.includes(w))
+        return false;
+    return true;
+  };
   for (const item of items) {
     const { label, named, all } = foldedItem(item);
-    const has = (text: string) => words.every((w) => text.includes(w));
-    const rank = label.startsWith(whole) ? 0 : has(label) ? 1 : has(named) ? 2 : has(all) ? 3 : -1;
-    if (rank >= 0)
-      ranks[rank]!.push(item);
+    // (the widest text first: most items are not found, and are looked through once)
+    if (has(all))
+      ranks[label.startsWith(whole) ? 0 : has(label) ? 1 : has(named) ? 2 : 3]!.push(item);
   }
   return ranks.flat();
 }

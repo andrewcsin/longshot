@@ -3872,10 +3872,14 @@ impl Core {
             self.choose_tab(k, &t, next, true);
             return;
         }
-        // (Down on a tab bar: its panel's first control, wherever the layout puts it)
+        // (Down on a tab bar: its panel's first control, wherever the layout puts it; a search over the rows passed, as
+        //  a page's focus does not start on it: Up from the first row reaches it)
         if inp.nav & navb::DOWN != 0
             && let Some(t) = cur.as_ref().filter(|h| h.kind == Kind::Tabs)
-            && let Some(to) = Self::first_in_panel(&hits, (t.serial, t.id))
+            && let Some(to) = {
+                let rows: Vec<Hit> = hits.iter().filter(|h| !h.is_search()).cloned().collect();
+                Self::first_in_panel(&rows, (t.serial, t.id)).or_else(|| Self::first_in_panel(&hits, (t.serial, t.id)))
+            }
         {
             self.tab_focus = None;
             self.set_focus(Some(to));
@@ -3906,7 +3910,7 @@ impl Core {
         let rows: Vec<&Hit> = hits
             .iter()
             .filter(|h| h.kind.focusable() && !h.props.disabled && !h.props.banner && scroll_of(h) == Some(sc))
-            .filter(|h| h.props.focus_key.as_deref() != Some("@back"))
+            .filter(|h| h.props.focus_key.as_deref() != Some("@back") && !h.is_search())
             .collect();
         // (where a control is once the scroll under way is done, from the view's top)
         let top = |h: &Hit| h.rect[1] - ahead - view[1];
@@ -4089,10 +4093,14 @@ impl Core {
     /// The focus moved `dir` from `cur` among window's controls `hits` (and its Lists).
     fn move_focus(&mut self, hits: &[Hit], cur: Option<&Hit>, dir: Dir) {
         self.tab_focus = None;
-        // (not the banner's menu: the tab bar's last stop, reached from it alone)
+        // (not the banner's menu: the tab bar's last stop, reached from it alone. Up and Down into a search over the
+        //  rows reach its field, not the button beside it (its focus key's ":keys"): Right reaches that)
+        let into_search = matches!(dir, Dir::Up | Dir::Down) && !cur.is_some_and(Hit::is_search);
+        let side = |h: &Hit| h.is_search() && h.props.focus_key.as_deref().is_some_and(|k| k.ends_with(":keys"));
         let focusable: Vec<&Hit> = hits
             .iter()
             .filter(|h| (h.kind.focusable() && !h.props.disabled || h.kind == Kind::List) && !h.props.banner)
+            .filter(|h| !(into_search && side(h)))
             .collect();
         let items: Vec<Item> = focusable
             .iter()

@@ -2058,6 +2058,25 @@ fn a_pages_focus_starts_at_its_first_row_not_a_search_over_it() {
 }
 
 #[test]
+fn down_from_a_tab_bar_passes_a_search_over_the_rows_and_up_reaches_it() {
+    let mut u = Ui::new();
+    u.commit(json!([["style", 1, {"flexDirection": "column"}], ["style", 2, {"size": {"width": 200, "height": 60}}],
+        ["create", 1, "Box", {"style": 1}], ["create", 2, "Tabs", {"titles": ["A", "B"], "selected": 0}],
+        ["create", 5, "Box", {"style": 1}], ["create", 3, "TextInput", {"style": 2, "value": "", "focusKey": "@search"}],
+        ["create", 4, "Pressable", {"style": 2, "onPress": true}], ["insert", 1, 2, 0], ["insert", 2, 5, 0],
+        ["insert", 5, 3, 0], ["insert", 5, 4, 0], ["mount", 1, "settings", null]]));
+    u.tick(&menu_input(false, 0));
+    u.tick(&menu_input(false, 0));
+    assert_eq!(u.core.focused().1, Some((1, 4)), "the first row");
+    u.tick(&menu_input(false, navb::UP));
+    assert_eq!(u.core.focused().1, Some((1, 3)), "Up: the search");
+    u.tick(&menu_input(false, navb::UP));
+    assert_eq!(u.core.focused().1, Some((1, 2)), "Up again: the tab bar");
+    u.tick(&menu_input(false, navb::DOWN));
+    assert_eq!(u.core.focused().1, Some((1, 4)), "Down: the first row, the search passed");
+}
+
+#[test]
 fn a_search_drawn_before_the_rows_does_not_take_the_pages_first_focus() {
     // (the Insert menu's first paint: the search and the tab bar, its rows read a frame later)
     let mut u = Ui::new();

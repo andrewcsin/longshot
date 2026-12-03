@@ -632,7 +632,7 @@ declare module "longshot/ui/kit" {
   export function ScreenKeyboard(props: { layouts: readonly (readonly string[])[]; onKey: (character: string) => void;
     onDelete: () => void; spaceLabel: string; deleteLabel: string; focusKey?: string; style?: StyleRef }): UiNode;
   /** A search's text field (Enter calls onSubmit) with a button that shows a ScreenKeyboard under it. A page's focus
-   *  does not start on it: Up from the first row reaches it. focusKey (default "@search") starts "@search". */
+   *  does not start on it, and Down from a tab bar passes it: Up from the first row reaches it. focusKey (default "@search") starts "@search". */
   export function SearchField(props: { value: string; onChange: (value: string) => void;
     onSubmit?: (value: string) => void; label: string; placeholder?: string; help?: string; keyboardLabel: string;
     spaceLabel: string; deleteLabel: string; layouts?: readonly (readonly string[])[]; focusKey?: string;

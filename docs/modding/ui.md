@@ -329,9 +329,11 @@ function Camp({ open, setOpen }: { open: boolean; setOpen: (open: boolean) => vo
 A long menu wants a search. `SearchField` is its text field, with a button (**ABC**) that shows a `ScreenKeyboard`
 under it, so a controller types too; `searchItems(query, items)` gives the items it finds, the best first: by `label`,
 then with `keywords` (put English names there, so they are found in any language), then with `help`, case and accents
-aside. A field whose `focusKey` starts `@search` (the default) is not where a page's focus starts: Up from the first
-row reaches it. Show the results as rows, and give the one the player picks `autoFocus` where it is; a `Section` with
-`reveal` opens if shut.
+aside. A field whose `focusKey` starts `@search` (the default) is not where a page's focus starts, and Down from a tab
+bar passes it: Up from the first row reaches it. Put it first in the page's `PageBody`, so it scrolls away with the
+rows, and draw the results under it in the same `PageBody` (hide the rows, `display: "none"`): the field stays the same
+control, so it keeps the focus and the typing as the results come. Show the results as rows, and give the one the player
+picks `autoFocus` where it is; a `Section` with `reveal` opens if shut.
 
 ```tsx
 import { useState } from "longshot/ui";

@@ -21,12 +21,12 @@ import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import { showing, useDecls, useMenu, useRows, useStatus, useStatusOf } from "longshot/settings-host/store";
 import { t } from "longshot/i18n";
 import log from "longshot/log";
-import { MODS_SLOT, MODS_TAB, SHOWN_WITH_ROWS, START, laidOut, pageKeys, tabShown } from "./view.ts";
+import { MODS_SLOT, MODS_TAB, SHOWN_WITH_ROWS, START, laidOut, pageKeys, pickOf, tabShown } from "./view.ts";
 import type { View } from "./view.ts";
 import { TABS } from "./layout.ts";
 import { st } from "./shared.ts";
 import type { Act, Go } from "./shared.ts";
-import { POWER_KEYS, PageRows, press } from "./rows.tsx";
+import { POWER_KEYS, PageRows, PickRows, press } from "./rows.tsx";
 import { Asked, gameQuestion } from "./questions.tsx";
 import { ABOUT, AboutPage } from "./about.tsx";
 
@@ -44,7 +44,7 @@ function step(v: View, a: Act): View {
 const BIND_PAGES: Readonly<Record<string, "keys" | "pad">> = { controls_keys: "keys", controls_pad: "pad" };
 
 /** The page whose declarations a page shows (the Keyboard and Controller pages: the Controls page's). */
-const readOf = (page: string) => (BIND_PAGES[page] ? "controls_page" : page);
+const readOf = (page: string) => (BIND_PAGES[page] ? "controls_page" : pickOf(page)?.page ?? page);
 
 /** A page's declarations laid out with the menu's tabs and pages (kept by the store with them, once a generation). */
 const lay = (decls: SettingsHostDecl[], page: string) => laidOut(decls, (english) => t(english), page);
@@ -101,7 +101,9 @@ function SettingsPageOf({ page, tab, label, shown, open, go, end }: { page: stri
   }, [keys, open, shown]);
   if (!decls)
     return null;
+  const pick = pickOf(page);
   const rows = page === ABOUT ? <About />
+    : pick ? <PickRows decls={decls} button={pick.button} go={go} />
     : <PageRows decls={decls} layout={layout} page={read} go={go} bind={BIND_PAGES[page]} />;
   return (
     <PageBody page={page}>

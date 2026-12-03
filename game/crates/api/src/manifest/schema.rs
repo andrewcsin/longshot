@@ -338,6 +338,13 @@ fn setting() -> J {
         ),
         ("verb", bounded(LABEL_MAX, "(Longshot's own area mods only; button) what its press does, for a prompt")),
         (
+            "picks",
+            bounded(
+                80,
+                "(Longshot's own area mods only; button) a choice setting of the mod: the button's row opens a page of one button an option, a press setting the choice then pressing",
+            ),
+        ),
+        (
             "confirm",
             bounded(
                 HELP_MAX,

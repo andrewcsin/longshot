@@ -232,7 +232,6 @@ function List({ cx }: { cx: Cx }) {
     );
   };
   const mine = tab.mods.filter((r) => !r.system), builtIn = tab.mods.filter((r) => r.system);
-  const waiting = builtIn.filter((r) => listStatus(r).act).length;
   return (
     <Column>
       {/* (the sandbox off or partial, in the host's words: turned off, not confined and why, files left unprotected) */}
@@ -243,12 +242,10 @@ function List({ cx }: { cx: Cx }) {
         onPress={() => settle("restart", host.restartToApply())} /> : null}
       {tab.keybinds.length ? <OpenLine cx={cx} focus="@keybinds" name={t("Keybinds")} page={{ kind: "keybinds" }}
         value={clashes > 0 ? t("{n} share a key", { n: clashes }) : t("{n} keys", { n: tab.keybinds.length })} /> : null}
-      {/* (the player's own mods, then Longshot's own in a section shut until the player opens it; what one of those
-          needs is said on its title) */}
+      {/* (the player's own mods, then Longshot's own in a section shut until the player opens it) */}
       {mine.length ? mine.map(line) : <Note tone="muted">{t("No mods of your own yet.")}</Note>}
       {builtIn.length ? (
-        <Section id="@builtin" title={t("Built-in")} shut value={waiting > 0 ? t("{n} need you", { n: waiting }) : undefined}
-          valueStyle={look.attention}>
+        <Section id="@builtin" title={t("Built-in")} shut>
           {builtIn.map(line)}
         </Section>
       ) : null}
@@ -427,7 +424,7 @@ function PermissionsPage({ cx, r }: { cx: Cx; r: ModsHostMod }) {
   const all = r.page?.permissions ?? [];
   const one = (p: ModsHostPermission) => {
     const k = all.indexOf(p);
-    const mark = riskMark(p.risk);
+    const mark = r.system && p.risk === "unsafe" ? "" : riskMark(p.risk);   // (Longshot's own: not marked unsafe)
     const how = p.switchable ? (cx.writable ? t("Enter grants it or takes it back.") : "")
       : p.optional ? t("The mod asks for it while it runs.") : t("The mod needs it: it is granted as the mod is turned on.");
     const help = join(toldOf(p), mark ? `${mark}${riskWords(p.risk)}.` : "", how, t("Its name for mods: {id}", { id: p.name }));

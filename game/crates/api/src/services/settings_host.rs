@@ -487,6 +487,7 @@ pub fn service_decl_json(r: &MenuRow, caps: Option<&LsCapabilities>) -> J {
         "key": r.key, "page": r.section.tab, "section": r.section.heading, "kind": kind_name_of(&r.kind),
         "label": text_json(&r.label), "help": text_json(&r.help), "lo": lo, "hi": hi, "step": step, "default": default,
         "choices": choices, "opens": "", "verb": text_of(&r.native.verb), "confirm": text_json(confirm), "unit": unit,
+        "picks": r.native.picks.as_deref().unwrap_or(""),
         "displayScale": r.format.scale,
         "mod": r.mod_id, "after": r.section.after, "before": r.section.before, "order": r.section.order,
         "notPickable": not_pickable(r, caps),

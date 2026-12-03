@@ -272,6 +272,9 @@ pub struct NativeUse {
     pub verb: Option<String>,
     /// The question asked before a button acts (`"confirm"`).
     pub confirm: Option<String>,
+    /// A button's list (`"picks"`): a choice setting of the mod, drawn as a page of one button an option; a press there
+    /// sets the choice to it, then presses the button.
+    pub picks: Option<String>,
     /// A choice held at its ends, as a slider (`"stopsAtEnds"`).
     pub stops_at_ends: bool,
     /// A slider that goes round past its ends (`"wraps"`).

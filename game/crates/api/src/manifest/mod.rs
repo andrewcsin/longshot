@@ -727,6 +727,13 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
             return bad("settings", format!("\"{}\": \"shownIf\" names no setting of the mod", short(&s.id, 80)));
         }
         if let Some(s) = settings.iter().find(|s| {
+            s.native.picks.as_ref().is_some_and(|p| {
+                !settings.iter().any(|t| &t.id == p && matches!(t.kind, setting::SettingType::Choice { .. }))
+            })
+        }) {
+            return bad("settings", format!("\"{}\": \"picks\" names no choice of the mod", short(&s.id, 80)));
+        }
+        if let Some(s) = settings.iter().find(|s| {
             s.locked_by
                 .as_ref()
                 .is_some_and(|l| !l.setting.contains(':') && !settings.iter().any(|t| t.id == l.setting))

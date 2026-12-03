@@ -2166,6 +2166,13 @@
             ],
             "description": "(keybind) beside a default that is a key's name: a controller chord for its action while the value has no button (\"L+R\"); (binding) true: the control takes gamepad inputs"
           },
+          "picks": {
+            "description": "(Longshot's own area mods only; button) a choice setting of the mod: the button's row opens a page of one button an option, a press setting the choice then pressing",
+            "maxLength": 80,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+            "type": "string"
+          },
           "place": {
             "additionalProperties": false,
             "description": "Its row in the Insert menu, beside the game's own (else it is on the mod's page alone): tab required; section a heading's id, the tab's top when not given; one of after and before, a row's key; order a whole number, lower first among the rows at the same anchor, 0 when not given",

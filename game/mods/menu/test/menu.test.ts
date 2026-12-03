@@ -111,6 +111,9 @@ function keysOfRow(d: Decl, bind: "keys" | "pad" = "keys"): string[] {
 }
 
 /** The Play recording page's rows: the host's recordings, none in the fake (its empty line shown instead). */
+/** A choice a button picks from: no row of its own (its button's page lists it). */
+const isPicked = (k: string) => system.some((d) => d.picks === k);
+
 const isRecording = (k: string) => k === "stop_playback" || k === "last_recording" || /^recording_\d+$/.test(k);
 
 /** The focus keys a tab or page of the layout should have, in its order: its rows (each one the renderer has), its
@@ -132,7 +135,7 @@ function wantKeys(page: string): string[] {
       out.push(...keysOfRow(declOf(e)!, bind));
       continue;
     }
-    if (typeof e === "string" && (isRecording(e) || e === "dlss5" || e === "dlss_fg_through" || e === "drs_min_scale")) {
+    if (typeof e === "string" && (isRecording(e) || isPicked(e) || e === "dlss5" || e === "dlss_fg_through" || e === "drs_min_scale")) {
       continue;   // (DLSS 5, DLSS FG through, and DRS minimum are hidden where they cannot run / on Game's own, as in the fake: their own tests)
     } else if (typeof e !== "string" && "own" in e && e.own === "no_recordings") {
       out.push(e.own);
@@ -500,7 +503,7 @@ export default {
       assert.ok(inOrder(texts(game), wantSections(tab.key)), `the ${tab.key} tab's sections`);
       for (const e of panelOf(tab.key).entries) {
         const d = typeof e === "string" ? declOf(e) : undefined;
-        if (!d || !INPUT[d.kind] || d.key === "dlss5" || d.key === "dlss_fg_through" || d.key === "drs_min_scale"
+        if (!d || !INPUT[d.kind] || isPicked(d.key) || d.key === "dlss5" || d.key === "dlss_fg_through" || d.key === "drs_min_scale"
           || d.key === "restart" || d.key === "quit")
           continue;   // (Restart and Quit: the banner's power menu's)
         const n = input(game, d.key);
@@ -967,6 +970,21 @@ export default {
     await reread(game);
     assert.ok(!graphics().includes("dlss5") && !graphics().includes("dlss5_settings"),
       "an Upscaler DLSS 5 does not run behind (Off): neither its row nor its link");
+  },
+
+  "Teleport: its row opens a page of one button a place, and a press there goes to that place": async (game: Game,
+    assert: Assert) => {
+    await started(game, menuDecls(game));
+    await showTabOf(game, "debug");
+    await press(game, "cheats");
+    assert.ok(!drawnKeys(game).includes("teleport_to"), "the list of places is no row of its own");
+    await press(game, "teleport");
+    const keys = drawnKeys(game);
+    assert.deepEqual(keys.slice(0, 3), ["@back", "teleport:0", "teleport:1"], "a button a place, in order");
+    await press(game, "teleport:2");
+    assert.deepEqual(game.menu.asked, ["set teleport_to 2", "press teleport"], "the place set, then Teleport pressed");
+    await press(game, "@back");
+    assert.ok(drawnKeys(game).includes("teleport"), "Back: the Cheats page and its row again");
   },
 
   "the Play recording page says none yet while there is none, and its press records one": async (game: Game,

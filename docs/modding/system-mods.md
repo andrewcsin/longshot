@@ -176,6 +176,8 @@ line says "Started without mods (safe start)"; otherwise the line says how to as
 
 ### Working on a system mod: HOS_SYSTEM_MODS_DIR
 
+Whenever you run the game while working on a system mod, turn this on.
+
 `HOS_SYSTEM_MODS_DIR=<dir>` (development only) reads the script system mods from `<dir>/<name>/`, a checkout's
 `game/mods`, instead of the copies embedded in the program. Their sources are run as they are (the table still says
 which names are system mods, so a folder there that is no system mod is not loaded), and the log says so at the start. They then reload as a folder mod does ([hot reload](dev.md)): a saved

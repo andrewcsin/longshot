@@ -62,14 +62,14 @@ const s = styles({
   sectionChevron: { color: "$muted", fontSize: "$icon", flexShrink: 0, transition: { rotate: { duration: 0.18, easing: "ease-out" } } },
   sectionChevronShut: { rotate: -90 },
   // (its rows: down, at their own height inside the part that eases open and shut)
-  sectionRows: { flexDirection: "column", gap: "$space.2", flexShrink: 0 },
+  sectionRows: { flexDirection: "column", gap: "$space.1", flexShrink: 0 },
   // (a page: the room it is given whole, down; its body as tall as the room left and no taller, so it scrolls)
   page: { flexDirection: "column", size: { width: "100%", height: "100%" } },
   pageFill: { flexGrow: 1, flexDirection: "column", size: { width: "100%" }, minSize: { height: 0 } },
   // (its rows down, their room at the top inside the scroll (the first row clear of the header when scrolled to the
   //  top, the rows scrolling up under it after); a hosted page's room already ends at the controller bar's top)
   pageRows: {
-    flexDirection: "column", gap: "$space.2",
+    flexDirection: "column", gap: "$space.1",
     padding: { left: "$space.4", right: "$space.4", top: 24, bottom: "$space.4" },
   },
   // (a link to a page: a row-wide cell drawn as the inputs' wells are (their fill, edge, corners and height, by the

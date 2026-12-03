@@ -932,7 +932,7 @@ fn kind_of(
 
 /// The fields of [`NativeUse`] (Longshot's own system mods only: a player's mod refused any of them).
 fn native_of(f: &Fields, system: bool, spec: &SettingSpec) -> Result<NativeUse, String> {
-    const FIELDS: [&str; 28] = [
+    const FIELDS: [&str; 29] = [
         "switchScale",
         "hidden",
         "switch",
@@ -955,6 +955,7 @@ fn native_of(f: &Fields, system: bool, spec: &SettingSpec) -> Result<NativeUse, 
         "shownIn",
         "verb",
         "confirm",
+        "picks",
         "stopsAtEnds",
         "wraps",
         "commitOnRelease",
@@ -1051,6 +1052,10 @@ fn native_of(f: &Fields, system: bool, spec: &SettingSpec) -> Result<NativeUse, 
     {
         return Err("\"verb\" is for a button (or a choice with a press), \"confirm\" for those or a toggle (asked before it turns on)".into());
     }
+    if f.has("picks") && !matches!(spec.kind, SettingType::Button) {
+        return Err("\"picks\" is for a button".into());
+    }
+    n.picks = f.short("picks", 80)?;
     n.stops_at_ends = f.flag("stopsAtEnds")?;
     n.wraps = f.flag("wraps")?;
     n.commit_on_release = f.flag("commitOnRelease")?;

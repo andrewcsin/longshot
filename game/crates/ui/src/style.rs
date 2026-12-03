@@ -1043,7 +1043,7 @@ impl Theme {
             SizeToken::RadiusCard => self.corners.card,
             SizeToken::RadiusTab => self.corners.tab,
             SizeToken::Tab => 57.0,
-            SizeToken::Row => 60.0,
+            SizeToken::Row => 52.0,
             SizeToken::Icon => 24.0,
         }
     }

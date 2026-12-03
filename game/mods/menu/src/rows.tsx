@@ -9,7 +9,7 @@ import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import { keptRow, useRow, useStatus, useStatusOf } from "longshot/settings-host/store";
 import { t } from "longshot/i18n";
 import { BIND, CHOICES, FIXED_RESOLUTION_DEFAULT, RECORDING_ROWS, UPSCALER, askingOf, bindValue, helpOf,
-  isFullScaleUpscaler, micTexts, nativeUpscalerOf, pageLines, resolutionChoices, resolutionStopValues, rowState,
+  isFullScaleUpscaler, micTexts, nativeUpscalerOf, pageLines, pickPage, resolutionChoices, resolutionStopValues, rowState,
   shownOrder, snapRenderResolution, swapOf, upscalerEngine, upscalerEngines, upscalerLabels, valuesOf } from "./view.ts";
 import { set, settle, st, textsOf, withNote } from "./shared.ts";
 import type { Go } from "./shared.ts";
@@ -242,6 +242,11 @@ function SettingLineOf(props: RowProps): UiNode {
           onPress={() => go({ kind: "open", id: d.opens, label: d.label })} />
       );
     case "button":
+      // (a button that picks from a list: its own page, one button a choice)
+      if (d.picks) {
+        return <Link label={d.label} focusKey={d.key} help={help || undefined} disabled={s.locked !== ""}
+          onPress={() => go({ kind: "open", id: pickPage(d.page, d.key), label: d.label })} />;
+      }
       // (a button with its action's word (Test microphone: Start test): a row as every other, its name the label, the
       //  button in the controls' place; one with none, across the row as a link is)
       if (s.text || d.verb) {
@@ -291,6 +296,32 @@ function SettingLineOf(props: RowProps): UiNode {
     default:
       return null;
   }
+}
+
+/** A picking button's page (its `picks`): one button a choice of the list, a press setting the list to it and then
+ *  pressing the button. */
+export function PickRows({ decls, button, go }: { decls: readonly SettingsHostDecl[]; button: string; go: Go }) {
+  const d = decls.find((x) => x.key === button);
+  const list = decls.find((x) => x.key === d?.picks);
+  const s = useRow(button);
+  const state = d ? rowState(d, s) : null;
+  if (!d || !list || !state)
+    return null;
+  const values = valuesOf(list, CHOICES) ?? [];
+  const names = shownOrder(list, values, textsOf(list, values));
+  const help = helpOf(d, state) || undefined;
+  return (
+    <>
+      {shownOrder(list, values).map((v, i) => (
+        <Field key={v}>
+          <Button variant="secondary" label={names[i]!} focusKey={`${button}:${v}`} help={help}
+            disabled={state.locked !== ""} onPress={() => { set(list, v); press(d, go); }}>
+            <Text>{names[i]}</Text>
+          </Button>
+        </Field>
+      ))}
+    </>
+  );
 }
 
 /** The rows the banner's power menu presses, in its order (Restart, Quit): on no page. */

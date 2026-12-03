@@ -26,7 +26,7 @@ const NONE: readonly never[] = Object.freeze([]);
 function own(kind: "tab" | "page" | "heading" | "link" | "line", key: string, page: string, section: string,
   label: string, opens = "", help = "", at?: { after?: string; before?: string; order?: number }): SettingsHostDecl {
   return { key, page, section, kind, label, help, lo: 0, hi: 0, step: 1, default: 0, choices: NONE, opens,
-    verb: "", confirm: "", unit: null, displayScale: null, mod: MENU_OWN, after: at?.after ?? null,
+    verb: "", confirm: "", picks: "", unit: null, displayScale: null, mod: MENU_OWN, after: at?.after ?? null,
     before: at?.before ?? null, order: at?.order ?? 0, notPickable: NONE, shownOrder: NONE, flags: OWN_FLAGS };
 }
 
@@ -257,6 +257,14 @@ export interface Asking {
   /** Yes is the answer chosen first (a binding's Swap); else Cancel is. */
   readonly yesDefault: boolean;
   readonly then: Then;
+}
+
+/** The id of the page a picking button's row opens (the button's `picks`), over the page `page` it is on. */
+export const pickPage = (page: string, button: string) => `pick:${page}:${button}`;
+/** That id's page and button; null for another page. */
+export function pickOf(id: string): { readonly page: string; readonly button: string } | null {
+  const [kind, page, button] = id.split(":");
+  return kind === "pick" && page && button ? { page, button } : null;
 }
 
 /** What is shown: a tab of the strip, a page a link opened (from that tab), a question in the page's stead. */
@@ -559,6 +567,8 @@ export function pageLines(decls: readonly SettingsHostDecl[], page: string,
   stateOf: (key: string) => SettingsHostRow | null): Line[] {
   const out: Line[] = [];
   let pending: SettingsHostDecl | null = null;
+  // (a choice a button picks from is that button's page, not a row of its own)
+  const picked = new Set(decls.filter((d) => d.page === page && d.picks).map((d) => d.picks));
   for (const d of decls) {
     if (d.page !== page)
       continue;
@@ -566,7 +576,7 @@ export function pageLines(decls: readonly SettingsHostDecl[], page: string,
       pending = d;
       continue;
     }
-    if (d.kind === "tab" || d.kind === "page")
+    if (d.kind === "tab" || d.kind === "page" || picked.has(d.key))
       continue;
     const s = rowState(d, stateOf(d.key));
     if (!s || !s.shown)

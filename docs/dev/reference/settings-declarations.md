@@ -75,6 +75,7 @@ recording page's buttons (`api::services::recordings`).
 | `shownOrder` | a choice's values in the order its list shows them (Render resolution's Auto, then lowest to highest); empty, as declared. Display only: the values, the saved settings, `hintWhen`'s `value`s and the renderer's steps keep their numbers, and Left and Right step through the order shown |
 | `opens` | the page a link opens |
 | `verb`, `confirm` | what a press does, and the question asked first (Reset to defaults) |
+| `picks` | (a button) a choice setting of the mod: the button's row opens a page of one button an option, and a press there sets the choice to it, then presses (Teleport). The choice has no row of its own |
 | `mod` | the mod that declares it |
 | `flags` | `restart`, `presetExempt`, `stopsAtEnds`, `wraps`, `commitOnRelease` (set when the drag ends), `hints`, `game` (not an area mod's) |
 
@@ -179,9 +180,9 @@ question, the bindings and the menu's CPU cost (`menu cost:` in the log).
 `system/mods-tab` (`game/mods/mods-tab`) draws the Mods tab in the menu's `mods` slot, from `longshot/mods-host`:
 
 - **The list**: Reload the map, Restart now, Keybinds, the player's mods (none: a line says so), then the system mods in
-  a `Section` "Built-in" shut until the player opens it (its title counts those that need the player), each mod a link
+  a `Section` "Built-in" shut until the player opens it, each mod a link
   to its page with its state as its value (`listStatus`: On, Off, Needs your OK, Waits for a build, Starting, Waits for
-  permissions, Stopped, Failed, Not loaded, Cannot run, "On, unsafe"; those the player acts on in `$warn`), the
+  permissions, Stopped, Failed, Not loaded, Cannot run; those the player acts on in `$warn`), the
   cheats of no mod, Commands and HUD layout, and in a safe start a line saying so.
 - **A mod's page**: its switch, its code's warning and Accept, its permissions, settings and cheats, its own settings
   page in place (`ModPage`), its screen effects (each a `Checkbox` of the player's switch, from `renderer_effects`), Open

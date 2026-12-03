@@ -107,7 +107,7 @@ fn setting_of(d: &J) -> Result<J, String> {
             ));
         }
     }
-    for k in ["verb", "confirm"] {
+    for k in ["verb", "confirm", "picks"] {
         let t = said(d, k);
         if !t.is_empty() {
             x[k] = json!(t);
@@ -229,6 +229,7 @@ pub fn system_settings(root: &std::path::Path, unplaced: bool) -> Result<J, Stri
                 ("choicesFrom", "choicesFrom"),
                 ("verb", "verb"),
                 ("confirm", "confirm"),
+                ("picks", "picks"),
             ] {
                 if let Some(v) = s.get(from) {
                     d[to] = v.clone();

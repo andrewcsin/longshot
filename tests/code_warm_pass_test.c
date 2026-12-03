@@ -43,6 +43,28 @@ static void *unload(void *arg) {
     return NULL;
 }
 
+/* What this environment lets the code do, asked of the code itself on scratch memory, so that a filter or a container
+   that refuses a call (whatever its errno) leaves out what it makes impossible instead of failing correct code:
+   copy_reads_here, whether the code's own copy_pages reads a page (through process_vm_readv, or memfd where given);
+   madvise_works, whether madvise can set up the cases' pages (MADV_DONTNEED). */
+static int copy_reads_here(long page, int memfd) {
+    char *p = mmap(NULL, (size_t)page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return 0;
+    p[0] = 1;
+    const unsigned char one = 1;
+    const int reads = copy_pages((uintptr_t)p, &one, 1, page, memfd) == 1;
+    munmap(p, (size_t)page);
+    return reads;
+}
+static int madvise_works(long page) {
+    char *p = mmap(NULL, (size_t)page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return 0;
+    p[0] = 1;
+    const int works = !madvise(p, (size_t)page, MADV_DONTNEED);
+    munmap(p, (size_t)page);
+    return works;
+}
+
 /* Under a sandbox that refuses process_vm_readv (as the game's does), the copy reads through /proc/self/mem: a child
    process installs such a filter, then (1) unmaps a page of a 5-page run after mincore, and touch_runs must still count
    the other 4; (2) over 5 cached pages with the middle one PROT_NONE, warm_range (by runs, where the kernel has them,
@@ -71,7 +93,7 @@ static int sandboxed_copy(long page) {
         if (map == MAP_FAILED || process_vm_readv(getpid(), &local, 1, &remote, 1, 0) != -1 || errno != EPERM) _exit(4);
         if (munmap(map + 2 * (size_t)page, (size_t)page)) _exit(5);
         int memfd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
-        if (memfd < 0) _exit(77);   /* (a container that refuses /proc/self/mem: nothing to test) */
+        if (memfd < 0 || !copy_reads_here(page, memfd)) _exit(77);   /* (nor /proc/self/mem here: nothing to test) */
         populate_failed = 0;
         if (touch_runs((uintptr_t)map, vec, 5, page, memfd) != 4 || populate_failed < 1) _exit(6);
         char *guarded = mmap(NULL, (size_t)page * 5, PROT_READ, MAP_SHARED, file, 0);
@@ -141,18 +163,15 @@ int main(void) {
     char *map = mmap(NULL, (size_t)page * 2, PROT_READ, MAP_SHARED, file, 0);
     CHECK(map != MAP_FAILED);
     self_mem = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
-    /* (a kernel without madvise, CONFIG_ADVISE_SYSCALLS=n: the thread can only copy there, and these cases cannot set up
-       their pages; and where neither process_vm_readv nor /proc/self/mem reads, the copy rightly touches nothing, so its
-       passes are left out) */
-    if (madvise(map, (size_t)page * 2, MADV_DONTNEED) && errno == ENOSYS) {
-        fprintf(stderr, "code_warm_pass: no madvise in this kernel: not tested\n");
+    /* (where madvise cannot set up pages, a kernel without it or a filter refusing it, the thread can only copy and these
+       cases cannot be made; where the code's copy reads nothing here, it rightly touches nothing, so its passes are left
+       out) */
+    if (!madvise_works(page)) {
+        fprintf(stderr, "code_warm_pass: madvise refused or missing here: not tested\n");
         return 0;
     }
-    unsigned char scratch = 1, got = 0;
-    struct iovec got_local = {&got, 1}, got_remote = {&scratch, 1};
-    const int copy_reads = process_vm_readv(getpid(), &got_local, 1, &got_remote, 1, 0) == 1 ||
-                           (self_mem >= 0 && pread(self_mem, &got, 1, (off_t)(uintptr_t)&scratch) == 1);
-    if (!copy_reads) fprintf(stderr, "code_warm_pass: neither process_vm_readv nor /proc/self/mem reads: copy left out\n");
+    const int copy_reads = copy_reads_here(page, self_mem);
+    if (!copy_reads) fprintf(stderr, "code_warm_pass: the copy reads nothing here (both ways refused): copy left out\n");
     int pagemap = open("/proc/self/pagemap", O_RDONLY);
     CHECK(pagemap >= 0);
     unsigned char vec[2];
@@ -222,9 +241,7 @@ int main(void) {
        call holds only the bad page and the copy has nothing to add: these prove the copy with smaller pages) */
     /* (these cases count what the copy reads through process_vm_readv: where it is refused here, as in some sandboxes, they
        are left to the sandboxed child below, which reads through /proc/self/mem) */
-    unsigned char probe_byte = 0;
-    struct iovec probe_local = {&probe_byte, 1}, probe_remote = {map, 1};
-    const int pvr_ok = process_vm_readv(getpid(), &probe_local, 1, &probe_remote, 1, 0) == 1;
+    const int pvr_ok = copy_reads_here(page, -1);
     if (!pvr_ok) fprintf(stderr, "code_warm_pass: process_vm_readv refused here: the failed runs' cases left out\n");
     if (populate_supported() && pvr_ok) {
         CHECK(!madvise(map, (size_t)page * kPages, MADV_DONTNEED));

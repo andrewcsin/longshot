@@ -1922,4 +1922,265 @@ mod tests {
         assert!(fake::log_lines().iter().any(|(_, l)| l == "cheats: teleport unavailable (event manager 0x0)"));
         assert_eq!(Refusal::NoEventManager.to_string(), "the game's event manager is not there yet");
     }
+
+    /// The age switch's game: Link's age as the game's data holds it (the value in play and the save's copy after it),
+    /// the game's Bool setter (its change waits for the game's next update), and an event manager that takes the map
+    /// change. `playing`: an event plays, so the map change is refused.
+    struct AgeGame {
+        entry: u64,
+        /// What the event manager answers, and whether the age was already queued at its last request.
+        answer: std::rc::Rc<std::cell::Cell<u64>>,
+        queued_first: std::rc::Rc<std::cell::Cell<bool>>,
+        queued: std::rc::Rc<std::cell::Cell<Option<bool>>>,
+        requests: std::rc::Rc<std::cell::Cell<u32>>,
+    }
+
+    impl AgeGame {
+        const SP: u64 = 0x8400_8000;
+        const VALUE: u64 = 0x16;
+        const SAVED: u64 = 0x17;
+        const TEXTS: u64 = 0x8006_0000;
+
+        fn new(child: bool, playing: bool, setter: bool) -> Self {
+            const MGR: u64 = 0x8000_0000;
+            const TABLE: u64 = 0x8001_0000;
+            const ENTRIES: u64 = 0x8002_0000;
+            const HOLDERS: u64 = 0x8003_0000;
+            const EVENTS: u64 = 0x8004_0000;
+            fake::reset();
+            crate::locations::fake::reset();
+            for at in [MGR, TABLE, ENTRIES, HOLDERS, EVENTS, Self::TEXTS] {
+                fake::map(at, 0x2000);
+            }
+            // (the map Link is in and the one reserved: no text yet)
+            let t = FlagKind::Text.container();
+            fake::write_u32(MGR + t.at + 8, 2);
+            fake::write_u64(MGR + t.at + 16, Self::TEXTS);
+            fake::write_u64(MGR + t.at + 24, Self::TEXTS + 0x800);
+            fake::write_u32(MGR + t.at + 36, 4);
+            for (i, h) in [layout::SEQ_CURRENT_BANC, layout::SEQ_RESERVED_NEXT_BANC].into_iter().enumerate() {
+                let mut slot = u64::from(h % 4);
+                while fake::read(Self::TEXTS + 0x800 + slot * 8, 4) != [0; 4] {
+                    slot = (slot + 1) % 4;
+                }
+                fake::write_u32(Self::TEXTS + 0x800 + slot * 8, h);
+                fake::write_u32(Self::TEXTS + 0x804 + slot * 8, i as u32);
+                fake::write_u64(Self::TEXTS + i as u64 * t.stride + t.value, Self::TEXTS + 0x1000 + i as u64 * 0x100);
+            }
+            fake::map(0x8400_0000, 0x1_0000);
+            fake::write_u64(HOLDERS, HOLDERS + 0x100);
+            fake::write_u64(HOLDERS + 0x100, MGR);
+            fake::write_u64(HOLDERS + 8, HOLDERS + 0x108);
+            fake::write_u64(HOLDERS + 0x108, EVENTS);
+            crate::locations::fake::set(Location::flags_manager, HOLDERS);
+            crate::locations::fake::set(Location::state_eventMgr, HOLDERS + 8);
+            fake::write_u64(EVENTS + layout::EVENT_PLAYING.offset(), u64::from(playing));
+            let c = FlagKind::Bool.container();
+            assert_eq!(c.value, Self::VALUE);
+            fake::write_u32(MGR + c.at + 8, 1);
+            fake::write_u64(MGR + c.at + 16, ENTRIES);
+            fake::write_u64(MGR + c.at + 24, TABLE);
+            fake::write_u32(MGR + c.at + 36, 4);
+            fake::write_u32(TABLE + u64::from(layout::SEQ_IS_CHILDHOOD % 4) * 8, layout::SEQ_IS_CHILDHOOD);
+            fake::write(ENTRIES + Self::VALUE, &[u8::from(child), u8::from(child)]);
+            // (the event request's arg: four arguments and a name, in buffers past it)
+            fake::add_function(layout::MAKE_ARG.0, |a| {
+                let (arg, room) = (a[0], 0x8400_9000);
+                fake::write_u32(arg + layout::ARG_CAPACITY.offset(), 4);
+                fake::write_u64(arg + layout::ARG_ENTRIES.offset(), room);
+                fake::write_u32(arg + layout::ARG_COUNT.offset(), 0);
+                for i in 0..4 {
+                    let e = room + i * layout::ARG_ENTRY_SIZE;
+                    fake::write_u64(e + layout::ENTRY_NAME.offset(), room + 0x1000 + i * 0x40);
+                    fake::write_u32(e + layout::ENTRY_NAME_CAP.offset(), 0x40);
+                }
+                fake::write_u64(arg + layout::ARG_EVENT_NAME.offset(), room + 0x2000);
+                fake::write_u32(arg + layout::ARG_EVENT_NAME_CAP.offset(), 0x80);
+                host_sys::call::CallResult::default()
+            });
+            fake::add_function(layout::SET_LINK.0, |_| host_sys::call::CallResult::default());
+            fake::add_function(layout::RELEASE_LINK.0, |_| host_sys::call::CallResult::default());
+            let requests = std::rc::Rc::new(std::cell::Cell::new(0));
+            let answer = std::rc::Rc::new(std::cell::Cell::new(1));
+            let queued = std::rc::Rc::new(std::cell::Cell::new(None));
+            let queued_first = std::rc::Rc::new(std::cell::Cell::new(false));
+            let seen = (requests.clone(), answer.clone(), queued.clone(), queued_first.clone());
+            fake::add_function(layout::REQUEST.0, move |_| {
+                seen.0.set(seen.0.get() + 1);
+                seen.3.set(seen.2.get().is_some());
+                host_sys::call::CallResult { x0: seen.1.get(), ..Default::default() }
+            });
+            if setter {
+                let set = std::rc::Rc::clone(&queued);
+                fake::add_function(0x8005_0000, move |a| {
+                    if a[0] == MGR && a[2] == u64::from(layout::SEQ_IS_CHILDHOOD) {
+                        set.set(Some(a[1] & 1 != 0));
+                    }
+                    host_sys::call::CallResult::default()
+                });
+                crate::locations::fake::set(Location::flags_setBool, 0x8005_0000);
+            }
+            fake::set_now(60_000_000_000);
+            AgeGame { entry: ENTRIES, answer, queued_first, queued, requests }
+        }
+
+        /// The map Link is in, and the one a map change has reserved.
+        fn maps(&self, current: &str, reserved: &str) {
+            for (i, text) in [current, reserved].into_iter().enumerate() {
+                fake::write(Self::TEXTS + 0x1000 + i as u64 * 0x100, &[0; 64]);
+                fake::write(Self::TEXTS + 0x1000 + i as u64 * 0x100, text.as_bytes());
+            }
+        }
+
+        /// The game's update, then the follow-up at its time.
+        fn follow(&self, t: &mut Traveller) {
+            self.update();
+            fake::advance(TELEPORT_CHECK_NS + 1);
+            self.frame(t);
+        }
+
+        /// One update of Link, and the game's after it.
+        fn frame(&self, t: &mut Traveller) {
+            let mut raw = guest::Ctx::zeroed();
+            raw.x[31] = Self::SP;
+            t.followup(&mut GuestCtx::new(&mut raw), 0);
+            self.update();
+        }
+
+        fn switch(&self, t: &mut Traveller) -> Result<Sent, Refusal> {
+            let mut raw = guest::Ctx::zeroed();
+            raw.x[31] = Self::SP;
+            t.toggle_age(&mut GuestCtx::new(&mut raw), 0)
+        }
+
+        /// The game's update of its data: a waiting change is made, in play and in the save's copy, unless the value
+        /// in play is that already (the game drops such a change whole).
+        fn update(&self) {
+            if let Some(v) = self.queued.take()
+                && fake::read(self.entry + Self::VALUE, 1) != [u8::from(v)]
+            {
+                fake::write(self.entry + Self::VALUE, &[u8::from(v), u8::from(v)]);
+            }
+        }
+
+        /// Link's age (child): in play, and in the save's copy.
+        fn child(&self) -> (bool, bool) {
+            (fake::read(self.entry + Self::VALUE, 1) == [1], fake::read(self.entry + Self::SAVED, 1) == [1])
+        }
+    }
+
+    #[test]
+    fn the_age_switch_reaches_the_saves_copy() {
+        for child in [true, false] {
+            let game = AgeGame::new(child, false, true);
+            let mut t = Traveller::new();
+            let sent = game.switch(&mut t).expect("the map change is sent");
+            assert!(sent.accepted);
+            assert_eq!(sent.map, if child { "Market_Adult" } else { "Market_Child" }, "the other age's map");
+            assert_eq!(game.requests.get(), 1);
+            assert!(!game.queued_first.get(), "the map change is asked for before the age is changed");
+            assert_eq!(game.child(), (child, child), "nothing is written before the game's update");
+            game.update();
+            assert_eq!(game.child(), (!child, !child), "the age in play, and the age a save keeps");
+        }
+    }
+
+    #[test]
+    fn a_refused_age_switch_changes_no_age() {
+        let game = AgeGame::new(true, true, true);
+        assert_eq!(game.switch(&mut Traveller::new()), Err(Refusal::EventPlaying));
+        game.update();
+        assert_eq!(game.child(), (true, true), "an event plays: neither the age in play nor the save's");
+        // (a game build without the setter: refused, as the save would not keep the age)
+        let game = AgeGame::new(true, false, false);
+        assert_eq!(game.switch(&mut Traveller::new()), Err(Refusal::AgeNotWritten));
+        game.update();
+        assert_eq!((game.child(), game.requests.get()), ((true, true), 0));
+    }
+
+    #[test]
+    fn an_age_switch_the_game_drops_never_changes_the_age() {
+        // (a map both ages share: Link is at the map asked for whether the game dropped the change or not)
+        let game = AgeGame::new(true, false, true);
+        game.maps("InsideGanonCastle", "");
+        game.answer.set(0);
+        let mut t = Traveller::new();
+        assert!(!game.switch(&mut t).expect("sent").accepted);
+        game.update();
+        assert_eq!(game.child(), (true, true), "a save made before the follow-up holds the child");
+        game.follow(&mut t);
+        assert_eq!((game.child(), game.requests.get()), ((true, true), 1), "dropped: the child, in the save too");
+
+        // (a map of each age: sent once more, dropped once more; looked at between the two as a save would)
+        let game = AgeGame::new(true, false, true);
+        game.maps("HyruleField_Child", "");
+        game.answer.set(0);
+        let mut t = Traveller::new();
+        assert_eq!(game.switch(&mut t).expect("sent").map, "HyruleField_Adult");
+        game.update();
+        assert_eq!(game.child(), (true, true), "a save made before the follow-up holds the child");
+        game.follow(&mut t);
+        assert_eq!((game.child(), game.requests.get()), ((true, true), 2), "sent again: the child still");
+        game.follow(&mut t);
+        assert_eq!((game.child(), game.requests.get()), ((true, true), 2), "dropped again: the child");
+        game.maps("HyruleField_Child", "HyruleField_Adult");
+        game.frame(&mut t);
+        assert_eq!(game.child(), (true, true), "a later change of map by the game changes no age");
+
+        // (paused past the 8 s guard, and another save loaded: its map and its age are its own)
+        let game = AgeGame::new(true, false, true);
+        game.maps("HyruleField_Child", "");
+        game.answer.set(0);
+        let mut t = Traveller::new();
+        game.switch(&mut t).expect("sent");
+        fake::advance(TELEPORT_GAP_NS);
+        game.maps("HyruleField_Adult", "HyruleField_Adult");
+        game.follow(&mut t);
+        game.follow(&mut t);
+        assert_eq!((game.child(), game.requests.get()), ((true, true), 1), "not changed, and not sent again");
+    }
+
+    #[test]
+    fn an_age_switch_the_game_takes_late_changes_the_age_then() {
+        // (answered 0, and its map reserved a moment later: before the follow-up's time)
+        let game = AgeGame::new(true, false, true);
+        game.maps("InsideGanonCastle", "");
+        game.answer.set(0);
+        let mut t = Traveller::new();
+        game.switch(&mut t).expect("sent");
+        game.frame(&mut t);
+        assert_eq!(game.child(), (true, true), "not yet");
+        game.maps("InsideGanonCastle", "InsideGanonCastle");
+        game.frame(&mut t);
+        assert_eq!(game.child(), (false, false), "under way: in play and in the save");
+
+        // (one reserved before it was asked for is not its own)
+        let game = AgeGame::new(true, false, true);
+        game.maps("InsideGanonCastle", "InsideGanonCastle");
+        game.answer.set(0);
+        let mut t = Traveller::new();
+        game.switch(&mut t).expect("sent");
+        game.frame(&mut t);
+        assert_eq!(game.child(), (true, true), "an older reservation says nothing");
+
+        // (the second request answered)
+        let game = AgeGame::new(true, false, true);
+        game.maps("HyruleField_Child", "");
+        game.answer.set(0);
+        let mut t = Traveller::new();
+        game.switch(&mut t).expect("sent");
+        game.answer.set(1);
+        game.follow(&mut t);
+        assert_eq!((game.child(), game.requests.get()), ((false, false), 2), "taken the second time");
+
+        // (Link at the other age's map by the follow-up's time)
+        let game = AgeGame::new(true, false, true);
+        game.maps("HyruleField_Child", "");
+        game.answer.set(0);
+        let mut t = Traveller::new();
+        game.switch(&mut t).expect("sent");
+        game.maps("HyruleField_Adult", "");
+        game.follow(&mut t);
+        assert_eq!((game.child(), game.requests.get()), ((false, false), 1), "arrived");
+    }
 }

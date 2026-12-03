@@ -523,7 +523,13 @@ fn asm_units(module: Module, folder: &Path, prefix: &str, tc: &Toolchain, l: &La
     if tc.target.iter().any(|f| f.contains("aarch64") || f.contains("arm64")) {
         return Vec::new();
     }
-    let mut flags = [tc.target.clone(), tc.cpu.clone()].concat();
+    // (-no-canonical-prefixes: a .S is two jobs, preprocessing and assembling, and clang runs a compile of more than
+    // one job as child processes of itself, started from its folder with every link resolved. Where clang is reached
+    // through another path than its real one (Beanstalk's Windows sandbox: a work drive over a folder the sandbox may
+    // not look up), a child started from the real folder cannot start, and the .S did not compile with no word from
+    // the compiler. With it, the children start from the folder clang was started from. A .c or .cpp is one job, run
+    // inside clang)
+    let mut flags = [s(&["-no-canonical-prefixes"]), tc.target.clone(), tc.cpu.clone()].concat();
     if !tc.windows && module == Module::Renderer {
         flags.push("-fPIC".into());
     }

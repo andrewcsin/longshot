@@ -1222,6 +1222,25 @@ NV(nvnSyncWait) {
     if (!s->fenced) { RET(NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED); return; }
     if (s->fenced == 1 && s->fence > rx_nvn_fence()) held_flush();   /* (a wait flushes what it waits for) */
     if (rx_nvn_wait(s->fence, 0)) { RET(NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED); return; }
+    /* (longshot) HOS_FRAME_SKIP_TAIL=1: OoT's frame limiter (this wait from 0x8042cde0, once a frame, for the frame before)
+       waits for that frame only up to its gameplay upscale; the renderer says where that does not hold (-1: as below) */
+    static int skip_tail = -1;
+    if (skip_tail < 0) skip_tail = env_on("HOS_FRAME_SKIP_TAIL");
+    if (skip_tail && c->x[30] == 0x8042cde0ull) {
+        const int r0 = rx_nvn_skip_tail_wait(s->fence, 0);
+        if (r0 == 1) { RET(NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED); return; }
+        if (r0 == 0) {
+            const int away = hos_vcore_away();
+            const int64_t t0 = hos_now_ns();
+            const int r = rx_nvn_skip_tail_wait(s->fence, U64(1));
+            if (away) hos_vcore_back();
+            if (r >= 0) {
+                wait_note(r ? 0 : 1, t0);
+                RET(r ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED);
+                return;
+            }
+        }
+    }
     static int block = -1;   /* HOS_NVN_SYNC_BLOCK=1 (experiment): a poll waits for the GPU */
     if (block < 0) block = env_on("HOS_NVN_SYNC_BLOCK");
 #ifdef TRACY_ENABLE

@@ -2080,6 +2080,11 @@ struct WbPages {
 // no mirror; the later parts of its submission may still read or write it in guest memory, so the read waits for all of it).
 // A page's part is replaced with its value, by every note: the two are of the same write
 WbPages wb_parts;
+// (longshot, HOS_FRAME_SKIP_TAIL) and the part of every page's last write-back, in place too (the part being recorded when it
+// was noted: the GPU's write is in it). Read at a capture's take, when the submissions before it are recorded whole, so a
+// page's last note is its last writer: its late pages wait for that part (take_capture), not their submission's end
+WbPages wb_last_part;
+uint64_t rec_part();   // (below: the part being recorded)
 // (longshot) the pages' last write in place (part 0: note_direct_write), for the late pages' fix: no record of which words,
 // so a capture with such a page late waits, as before, whatever else writes it back
 WbPages wb_direct;
@@ -2170,6 +2175,7 @@ void wb_pages_note(uint64_t guest_lo, uint64_t guest_hi, uint64_t value, uint64_
     for (uint64_t p = guest_lo >> kPageShift; p <= (guest_hi - 1) >> kPageShift; p++) {
         wb_pages.set(p, value);
         if (part || !wb_parts.empty()) wb_parts.set(p, part);
+        if (skip_tail_on()) wb_last_part.set(p, part ? part : rec_part());
         if (!part) wb_direct.set(p, value);
     }
     if (wb_writers_hook) wb_writers_hook(guest_lo, guest_hi, value, part);
@@ -3653,7 +3659,21 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
         // RX_VK_MIRROR_MB=1024 on an 8 GB card it is most of a capture's 2.4-3 ms, six submits a frame)
         if (wait) {
             const auto tw = std::chrono::steady_clock::now();
-            vk_timeline_wait(wait);
+            // (HOS_FRAME_SKIP_TAIL: the newest part that writes back the pages copied again below, when every one has one; the
+            // submission's end would be its upscale's and its HUD's, the tail the frame limiter no longer waits for)
+            uint64_t part = 0;
+            if (skip_tail_on()) {
+                std::lock_guard wk(wb_pages_mu);
+                size_t d = 0;
+                for (size_t k = 0; k < c->late.size(); k++) {
+                    const uint32_t i = c->late[k];
+                    if (d < deferred.size() && deferred[d] == i) { d++; continue; }
+                    const uint64_t pp = wb_last_part.get(c->pages[i]);
+                    if (!pp) { part = 0; break; }
+                    part = std::max(part, pp);
+                }
+            }
+            if (!part || vk_part_or_next_wait(part, 250000000ull) != 1) vk_timeline_wait(wait);
             st_tk_late += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tw).count();
             st_late_wait_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tw).count(),
                                       std::memory_order_relaxed);   // (longshot: the frame trace's late_wait_ms)
@@ -8246,4 +8266,5 @@ void memory_capture_peek(int64_t* pages, int64_t* pools) {
     }
     *pools = (int64_t)seen.size();
 }
+bool memory_mirrors_on() { return mirror_on(); }
 } // namespace mkwvk

@@ -1832,6 +1832,9 @@ void log_stage_bind(uint32_t op, int stage) {
 }
 
 void maybe_split(VkCommandBuffer& cmd);
+void skip_tail_split(VkCommandBuffer& cmd);   // (below split_part: HOS_FRAME_SKIP_TAIL)
+std::atomic<uint64_t> skip_tail_serial{0}, skip_tail_code{0};   // (the gameplay upscale's program: skip_tail_note_upscale)
+std::atomic<uint64_t> skip_tail_presented{0};   // (the value of the newest present replayed: a frame's end, skip_tail_wait)
 // (longshot) A part's end that waits for the next plain draw (maybe_split, split_part): see part_ends_before_draw
 void split_part(VkCommandBuffer& cmd);
 bool part_end_wanted = false;
@@ -1918,6 +1921,12 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         if (part_end_wanted && (h.op == NOP_DRAW || h.op == NOP_DRAW_IDX || h.op == NOP_DRAW_INDIRECT) &&
             s.render_enabled && !s.raster_discard)
             split_part(cmd);
+        // (HOS_FRAME_SKIP_TAIL: a part ends right before the gameplay upscale's dispatch, its program as the last one had it)
+        if ((h.op == NOP_DISPATCH || h.op == NOP_DISPATCH_INDIRECT) && s.render_enabled && s.has_prog && skip_tail_on()) {
+            const uint64_t serial = skip_tail_serial.load(std::memory_order_relaxed);
+            if (serial && s.prog.serial == serial && s.prog.sd[0].data == skip_tail_code.load(std::memory_order_relaxed))
+                skip_tail_split(cmd);
+        }
         switch (h.op) {
         case NOP_END: return;
         case NOP_BEGIN: case NOP_JUMP: case NOP_CALL: break;
@@ -2527,6 +2536,24 @@ std::atomic<int64_t> st_early_splits{0};   // (RX_VK_READBACK_EARLY: parts ended
 bool early_end_asked = false;   // (early_split asked for the part's end: counted in st_early_splits once it is made)
 
 /// The recording's part ends here and the submission goes on in a new one (maybe_split says when)
+// (longshot, HOS_FRAME_SKIP_TAIL) Each frame's submission value -> the part that ended right before its gameplay upscale: what
+// OoT's frame limiter waits for of that frame (skip_tail_wait). The newest 64
+std::mutex skip_tail_mu;
+std::deque<std::pair<uint64_t, uint64_t>> skip_tail_parts;
+std::atomic<int64_t> st_skip_tail_splits{0};
+void skip_tail_split(VkCommandBuffer& cmd) {
+    if (!rec_cur || rec_parts + 1 >= kMaxParts || dump_on()) return;
+    const uint64_t part = rec_cur->part, value = rec_cur_value;
+    split_part(cmd);
+    if (!rec_cur || rec_cur->part == part) return;
+    st_skip_tail_splits++;
+    {
+        std::lock_guard lk(skip_tail_mu);
+        skip_tail_parts.emplace_back(value, part);
+        if (skip_tail_parts.size() > 64) skip_tail_parts.pop_front();
+    }
+    rec_map_cv.notify_all();   // (a limiter waiting for this frame's part: skip_tail_wait)
+}
 void split_part(VkCommandBuffer& cmd) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("split_part");
@@ -5660,6 +5687,10 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
                               VkFormat framegen_format = VK_FORMAT_UNDEFINED);
 
 void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation = 0) {
+    if (skip_tail_on()) {   // (HOS_FRAME_SKIP_TAIL: the frame's end; a frame presented without a part before an upscale has none)
+        skip_tail_presented.store(rec_cur_value, std::memory_order_release);
+        rec_map_cv.notify_all();
+    }
     OutputTrialSource trial;
     trial.native_generation = native_generation;
     trial.generation = output_trial_generation.load(std::memory_order_acquire);
@@ -7925,6 +7956,8 @@ std::deque<Job> q_jobs;
 int q_presents = 0;
 bool q_busy = false;
 uint64_t q_handed = 0, q_done = 0;   // (jobs handed over and done: q_mu)
+// (HOS_FRAME_SKIP_TAIL) the hand-over number of each submit and present job, by its value, the newest 256: q_mu
+std::deque<std::pair<uint64_t, uint64_t>> handed_values;
 // (longshot, the render thread) Whole frames, a test: RX_VK_FRAME_GATE=1. The render thread then starts a frame's jobs
 // when the frame's present has been handed over, not before, and the present is handed over after the main thread's
 // signal for the frame (present(): the signal the frame's work waits for): the game has then written the whole frame.
@@ -8526,6 +8559,10 @@ void enqueue(Job&& j) {
     if (j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) j.value = ++q_values;
     if (j.kind == JOB_SUBMIT) gf_note_value(j.value);
     q_handed++;
+    if ((j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) && skip_tail_on()) {
+        handed_values.emplace_back(j.value, q_handed);
+        if (handed_values.size() > 256) handed_values.pop_front();
+    }
     if ((j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) && gate_on()) {   // (a fence of it, waited for before its present: gate_need_value)
         gate_values.emplace_back(j.value, q_handed);
         if (gate_values.size() > 64) gate_values.pop_front();
@@ -9086,6 +9123,7 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.nvn_pushed = get_pushed;
     t.nvn_replayed = get_replayed;
     t.nvn_wait = wait;
+    t.nvn_skip_tail_wait = skip_tail_wait;
     t.wait_writebacks_reading = wait_writebacks_reading;
     t.nvn_finish = finish;
     t.nvn_present = [](const nvn_tex* tex, const int crop[4]) { present_tagged(tex, crop, 0); };
@@ -9155,4 +9193,100 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.output_trial_publish = output_trial_publish;
 }
 
+
+// ---- (longshot) HOS_FRAME_SKIP_TAIL: OoT's frame limiter without the frame's tail ----
+// The game waits once a frame (nvnSyncWait from 0x8042cde0, host/nvn_native.c) for the GPU to finish the frame before. With an
+// upscaler that frame's fence comes after the upscale and the HUD drawn on it: at 4K DLSS Quality the game waited ~3.7 ms a
+// frame there while the GPU had room. What that wait gives the game is the frame's effects on its memory. Before the upscale
+// they are the frame's: the parts up to it write their write-backs at their ends. After it the GPU draws the picture; what it
+// writes back into guest memory there was measured (Castle Town): the HUD's uniform updates and four bytes in a hundred of a
+// storage buffer the game's GPU programs keep from frame to frame, in a CPU-cached pool the game never invalidates (so never
+// reads, the console's rule). So the wait ends when:
+//   1. the frame's held-back work is let on to the render thread, as the old wait does it (wait_inner);
+//   2. the replay has recorded the frame's jobs up to its value, and noted the part before its upscale (skip_tail_split):
+//      what the GPU reads of guest memory is then copied (mirrors);
+//   3. that part is done on the GPU.
+// The old wait where that does not hold: no VRAM mirrors (the GPU reads guest memory itself), no upscale in the frame (menus,
+// movies, loading screens: the frame presented, or a later value recorded, with no part noted), a later part reading guest memory in place
+// (memory_in_place_part). The game is never more than one frame ahead: the part waited for is the fence's own frame's, and the
+// GPU's queue is in order, so the frame before it is whole
+bool skip_tail_on() {
+    static const bool on = [] {
+        const bool v = env_on("HOS_FRAME_SKIP_TAIL") && memory_mirrors_on();
+        if (env_on("HOS_FRAME_SKIP_TAIL"))
+            logf("vk: the frame limiter waits for the frame before up to its upscale (HOS_FRAME_SKIP_TAIL): %s",
+                 v ? "on" : "off, no VRAM mirrors");
+        return v;
+    }();
+    return on;
+}
+void skip_tail_note_upscale(uint64_t serial, uint64_t code) {
+    skip_tail_serial.store(serial, std::memory_order_relaxed);
+    skip_tail_code.store(code, std::memory_order_relaxed);
+}
+int vk_part_or_next_wait(uint64_t part, uint64_t timeout_ns) {
+    int ok = 0;
+    if (wait_recorded_part(part, timeout_ns, &ok)) return ok ? 1 : 0;
+    if (!rec_timeline || per_queue_fences_off() || !part) return -1;
+    uint64_t seq = 0;
+    {
+        std::lock_guard mk(rec_map_mu);
+        const auto it = part_rec.lower_bound(part);
+        if (it == part_rec.end()) return -1;
+        seq = it->second;
+    }
+    wait_rec_seq(seq, timeout_ns, &ok);
+    return ok ? 1 : 0;
+}
+/// (MkwVkRenderer::nvn_skip_tail_wait) 1: the frame of fence f done up to its upscale; 0: not yet (a poll) or out of time; -1: not
+/// for this frame (the old wait)
+int skip_tail_wait(uint64_t f, uint64_t timeout_ns) {
+    static std::atomic<int64_t> by_part{0}, no_point{0}, in_place{0};
+    if (!skip_tail_on()) return -1;
+    if (timeout_ns) gate_need_value(f);   // (1: as wait_inner)
+    timeout_ns = time_left(timeout_ns, queue_flush_for(FR_WAIT, timeout_ns));
+    if (async_on()) {   // (2: the last job handed over with f's value, or the first of a later one)
+        std::unique_lock lk(q_mu);
+        uint64_t number = 0;
+        for (const auto& [value, h] : handed_values) {
+            if (value > f) {
+                if (!number) number = h;
+                break;
+            }
+            number = h;
+        }
+        if (number && q_done < number) {
+            if (!timeout_ns) return 0;
+            if (gate_on() && number > gate_upto) gate_upto = number, gate_st.fences++, q_cv.notify_all();
+            const auto done = [number] { return q_done >= number; };
+            if (!q_idle.wait_for(lk, std::chrono::nanoseconds(std::min<uint64_t>(timeout_ns, 3600ull * 1000000000ull)), done))
+                return 0;
+        }
+    }
+    uint64_t part = 0;   // (2: the part before f's upscale; none once f's present is replayed, or a later value recorded, without it)
+    {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::nanoseconds(std::min<uint64_t>(timeout_ns, 3600ull * 1000000000ull));
+        for (;;) {
+            {
+                std::lock_guard lk(skip_tail_mu);
+                for (auto it = skip_tail_parts.rbegin(); it != skip_tail_parts.rend() && it->first >= f; ++it)
+                    if (it->first == f) part = it->second;
+            }
+            if (part) break;
+            std::unique_lock mk(rec_map_mu);
+            if (skip_tail_presented.load(std::memory_order_acquire) >= f || (!value_rec.empty() && value_rec.rbegin()->first > f))
+                return no_point++, -1;
+            if (!timeout_ns || std::chrono::steady_clock::now() >= end) return 0;
+            rec_map_cv.wait_for(mk, std::chrono::milliseconds(1));   // (woken by the part's note and by a present)
+        }
+    }
+    if (memory_in_place_part() > part) return in_place++, -1;
+    const int done = vk_part_or_next_wait(part, timeout_ns);   // (3)
+    if (done <= 0) return done < 0 ? -1 : 0;
+    if (++by_part % 3000 == 0)
+        logf("vk: the frame limiter (HOS_FRAME_SKIP_TAIL): %lld frames waited for up to their upscale; the whole frame: %lld "
+             "without an upscale, %lld with guest memory read in place after it", (long long)by_part.load(),
+             (long long)no_point.load(), (long long)in_place.load());
+    return 1;
+}
 } // namespace mkwvk

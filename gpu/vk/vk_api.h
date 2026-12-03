@@ -588,6 +588,9 @@ typedef struct MkwVkRenderer {
        each an LsStatsColumn (game/settings_caps.h) on the host's clock: their count, out filled up to cap (the newest).
        Measured while frame_stats is asked for a graph or more. Any thread: the ring's lock */
     int (*frame_samples)(LsStatsColumn *out, int cap, int64_t since_ns);
+    /* (HOS_FRAME_SKIP_TAIL) The frame of fence value `fence` done up to its gameplay upscale: 1; not yet (timeout_ns 0) or out of
+       time: 0; not for this frame, the caller waits as before: -1. OoT's frame limiter's wait (host/nvn_native.c) */
+    int (*nvn_skip_tail_wait)(uint64_t fence, uint64_t timeout_ns);
 } MkwVkRenderer;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */

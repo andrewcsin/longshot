@@ -195,6 +195,16 @@ static void on_crash(int sig, siginfo_t *si, void *ctx) {
 #else
     (void)ctx;
 #endif
+    {   /* (said first, on stderr, which the builder tees: async-signal-safe) */
+        char line[64] = "render: crashed: signal ";
+        size_t n = strlen(line);
+        int v = sig, d = 1;
+        while (v / d >= 10) d *= 10;
+        for (; d; d /= 10) line[n++] = (char)('0' + v / d % 10);
+        line[n++] = '\n';
+        ssize_t w = write(2, line, n);
+        (void)w;
+    }
     hos_crash_record_write(&c);   /* (stops this process until the builder has read it) */
     signal(sig, SIG_DFL);
     raise(sig);

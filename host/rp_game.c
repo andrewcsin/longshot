@@ -40,6 +40,7 @@ void *rp_game_texture_decoder(void);
 #include <unistd.h>
 
 void hos_log(const char *fmt, ...);
+void hos_fatal(void *c, const char *fmt, ...);
 #include "../gpu/vk/compat/longshot_env.h"   /* (env_on) */
 int nvn_native_on(void);
 int nvn_fmt_bpb(int format, int *bw, int *bh);
@@ -102,33 +103,40 @@ static uint64_t texels_size(const nvn_tex *t, const NVNcopyRegion *r, uint64_t r
     return (depth - 1) * img + (hb - 1) * row + wb;
 }
 
-/* The split's renderer, or NULL (the caller loads longshot_vk in this process) */
+/* The split's renderer, or NULL when the builder made no split for this run (the caller loads longshot_vk here). Once it
+   has, the run is the split's: the builder supervises the renderer's process and ends the run when it dies, so nothing
+   falls back to a renderer here; a split that cannot start ends the run, saying why (the crash window names the renderer
+   when its process died). The fallback to one process is the builder's, before the game starts */
+static void split_refused(const char *why) {
+    hos_log("rp: %s: the run ends", why);
+    hos_fatal(NULL, "the renderer's own process could not be used: %s", why);
+}
 const MkwVkRenderer *rp_game_renderer(const MkwVkHost *host, void *hwnd) {
     const int control = rp_game_env_fd(RP_ENV_CONTROL);
     if (control < 0) return NULL;   /* (no split this run) */
     rpx_log_fn = log_line;
     if (hwnd || !env_on("HOS_HEADLESS")) {   /* (phase 3: the renderer's process has no window yet) */
-        hos_log("rp: the renderer's own process is headless only for now (HOS_HEADLESS=1): it runs in this process");
+        split_refused("it is headless only for now (HOS_HEADLESS=1)");
         return NULL;
     }
     if (!guest_shared || !arena_shared) {
-        hos_log("rp: the guest window or the render arena is not the renderer process's too: it runs in this process");
+        split_refused("the guest window or the render arena is not shared with it");
         return NULL;
     }
     if (!nvn_native_on()) {
-        hos_log("rp: the renderer's own process needs the native NVN layer: it runs in this process");
+        split_refused("it needs the native NVN layer");
         return NULL;
     }
     void *arena = mmap(NULL, RP_ARENA_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, control, 0);
     if (arena == MAP_FAILED) {
-        hos_log("rp: the control arena could not be mapped (errno %d): the renderer runs in this process", errno);
+        split_refused("the control arena could not be mapped");
         return NULL;
     }
     rp_game_texels_size = texels_size;
     const rp_game_start st = {hos_ab_planned(), RP_TICK_HZ};
     const MkwVkRenderer *r = rp_game_open(arena, RP_ARENA_SIZE, host, &st);
-    if (!r) {
-        munmap(arena, RP_ARENA_SIZE);
+    if (!r) {   /* (rp_game_open said why: the renderer's process gone, its mkwvk_init failed, a layout refused) */
+        split_refused("it did not start the renderer");
         return NULL;
     }
     split_on = 1;

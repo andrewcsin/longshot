@@ -372,9 +372,13 @@ fn the_engine_callbacks_find_the_font_and_rewrite_the_texts() {
 
     assert_eq!(font_write(&mut keyboard, KEYBOARD, &keys), FontWrite::Written);
     fake::write(text, &t);
+    assert!(text_needs_refresh(box_), "the new installed mapping invalidates the old text");
+    assert_eq!(fake::read(text, t.len()), t, "the refresh probe leaves the original text alone");
+    assert_eq!(fake::read(font_at, keyboard.len()), keyboard, "the probe does not allocate a keyboard slot");
     text_layout(box_);
     let now = fake::read(text, t.len());
     assert_eq!(&now[3..6], &utf8(SLOT_BASE), "A on E: the first slot");
+    assert!(!text_needs_refresh(box_), "the native layout has refreshed the text");
     let q = fake::read(font_at, f.len());
     let mut want = keyboard.clone();
     assert!(font_point(&mut want, SLOT_BASE, KEY_BASE + 0x45));

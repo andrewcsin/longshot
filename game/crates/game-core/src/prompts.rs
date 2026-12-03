@@ -430,19 +430,19 @@ fn guest_u32(a: u64) -> Option<u32> {
     Some(u32::from_le_bytes(b))
 }
 
-/// [`font_point`] on the font where the game keeps it (`at`, `n` bytes): its cmap read, pointed and written back.
-fn guest_font_point(at: u64, n: usize, code: u32, to: u32) -> bool {
+/// Prepare the guest font's cmap change. A refresh probe only tests whether this can be applied.
+fn guest_font_point(at: u64, n: usize, code: u32, to: u32, apply: bool) -> bool {
     let tables = guest_read(at, 12).map_or(0, |h| rd16(&h, 4) as usize);
     let Some(dir) = guest_read(at, n.min(12 + 16 * tables)) else { return false };
     let Some(Ok((off, len))) = cmap_in(&dir, n) else { return false };
     let Some(mut cmap) = guest_read(at + off as u64, len) else { return false };
-    cmap_point(&mut cmap, code, to) && guest::write_bytes(at + off as u64, &cmap).is_ok()
+    cmap_point(&mut cmap, code, to) && (!apply || guest::write_bytes(at + off as u64, &cmap).is_ok())
 }
 
 /// The code of Switch button `b` (or stick icon `b - SW_N`) on key `k` in a text, given out the first time and pointed
 /// at the key's icon where the game keeps the font; `None` when the key has no icon, the font is not found, or all are
 /// given out.
-fn key_slot(slots: &mut Vec<(u8, u8)>, b: usize, k: i32) -> Option<u32> {
+fn key_slot(slots: &mut Vec<(u8, u8)>, b: usize, k: i32, apply: bool) -> Option<u32> {
     if let Some(s) = slots.iter().position(|&(sb, sk)| usize::from(sb) == b && i32::from(sk) == k) {
         return Some(SLOT_BASE + s as u32);
     }
@@ -452,13 +452,15 @@ fn key_slot(slots: &mut Vec<(u8, u8)>, b: usize, k: i32) -> Option<u32> {
     // (the slot lock held: the host's writes of the font, font_write, wait)
     if s < SLOTS
         && at != 0
-        && guest_font_point(at, n.saturating_sub(8) as usize, SLOT_BASE + s as u32, KEY_BASE + k as u32)
+        && guest_font_point(at, n.saturating_sub(8) as usize, SLOT_BASE + s as u32, KEY_BASE + k as u32, apply)
     {
-        slots.push((b as u8, k as u8));
+        if apply {
+            slots.push((b as u8, k as u8));
+        }
         return Some(SLOT_BASE + s as u32);
     }
     // (said once: every text after asks again)
-    if s == SLOTS && !SLOTS_FULL_SAID.swap(true, Ordering::Relaxed) {
+    if apply && s == SLOTS && !SLOTS_FULL_SAID.swap(true, Ordering::Relaxed) {
         host_sys::log::info(&format!(
             "prompts: the {SLOTS} codes for buttons on keys are all given out: a key bound from now on shows the \
              Switch's icon in texts until the next start"
@@ -467,10 +469,15 @@ fn key_slot(slots: &mut Vec<(u8, u8)>, b: usize, k: i32) -> Option<u32> {
     None
 }
 
-/// The box's codes for the buttons as they are now; `true` when it changed them. The box: the text box pane, its text
-/// at +0xf0 in UTF-8 (often the layout's own), its length in bytes at +0x124.
-fn text_rewrite(box_: u64) -> bool {
-    if !FONT_READY.load(Ordering::Acquire) {
+/// Whether a live font has been installed and the HUD can use its text mapping.
+#[must_use]
+pub fn live_font_ready() -> bool {
+    FONT_READY.load(Ordering::Acquire)
+}
+
+/// Check or rewrite the button codes of a native text box. The text is at +0xf0 in UTF-8, length at +0x124.
+fn text_update(box_: u64, apply: bool) -> bool {
+    if !live_font_ready() {
         return false;
     }
     let (Some(text), Some(len)) = (guest_u64(box_ + 0xf0), guest_u32(box_ + 0x124)) else { return false };
@@ -483,8 +490,19 @@ fn text_rewrite(box_: u64) -> bool {
     let built = KEYBOARD_BUILT.load(Ordering::Relaxed);
     // (only decode slots that existed before this rewrite. New slots are written to the same installed font.)
     let slots = live.slots.clone();
-    rewrite(&mut s, |c| text_code(c, face, &bind, built, &slots, |b, k| key_slot(&mut live.slots, b, k)))
-        && guest::write_bytes(text, &s).is_ok()
+    rewrite(&mut s, |c| text_code(c, face, &bind, built, &slots, |b, k| key_slot(&mut live.slots, b, k, apply)))
+        && (!apply || guest::write_bytes(text, &s).is_ok())
+}
+
+/// Whether the HUD's owning layout pass needs to refresh its current text box for the installed font.
+/// This does not change the textbox, the font or its keyboard slots.
+#[must_use]
+pub fn text_needs_refresh(box_: u64) -> bool {
+    text_update(box_, false)
+}
+
+fn text_rewrite(box_: u64) -> bool {
+    text_update(box_, true)
 }
 
 /// The box's status bits set (at +8: 0x20000 laid out, 0x100000 drawn), as the word after them allows.

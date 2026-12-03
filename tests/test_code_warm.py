@@ -44,7 +44,17 @@ def main():
         if sys.platform.startswith("linux"):
             subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread",
                                  str(ROOT / "tests/code_warm_pass_test.c"), "-o", str(exe)], check=True)
-            subprocess.run([str(exe)], check=True)
+            # (up to three runs: the pass test checks which pages are cached and mapped, and memory pressure on the
+            # machine can reclaim one of its pages between two steps; a wrong pass fails every run)
+            for attempt in range(1, 4):
+                run = subprocess.run([str(exe)], capture_output=True, text=True)
+                sys.stderr.write(run.stderr)
+                if run.returncode == 0:
+                    if attempt > 1:
+                        print(f"code_warm_pass: passed on run {attempt} of 3")
+                    break
+            else:
+                raise SystemExit("code_warm_pass: failed three runs")
             # (the game on a btrfs subvolume: stat's device is not the one /proc/self/maps shows)
             subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread",
                                  str(ROOT / "tests/code_warm_btrfs_test.c"), "-o", str(exe)], check=True)

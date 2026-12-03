@@ -151,6 +151,7 @@ int main(void) {
     CHECK(present(pagemap, map, page) == 0 && present(pagemap, map + page, page) == 0);
     /* by runs (where this kernel has MADV_POPULATE_READ), then by the copy: the cached page touched, the other not read in */
     for (int populate = populate_supported(); populate >= 0; populate--) {
+        CHECK(pwrite(file, "x", 1, 0) == 1);   /* (cached again, if reclaimed since the look) */
         CHECK(!madvise(map, (size_t)page * 2, MADV_DONTNEED));
         CHECK(present(pagemap, map, page) == 0 && present(pagemap, map + page, page) == 0);
         CHECK(warm_range((uintptr_t)map, (uintptr_t)map + (uint64_t)page * 2, page, vec, -1, populate) == 2u - hole);

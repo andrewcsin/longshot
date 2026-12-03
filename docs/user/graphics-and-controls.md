@@ -52,7 +52,9 @@ previous resolution. Other mode changes apply after a restart.
   the Frame generation by row at DLSS FG and a temporal Upscaler, Auto runs NVIDIA DLSS Frame Generation at the most
   frames the display shows at the game's frame rate cap (2x at 60 fps from 120 Hz, and on an RTX 50 3x from 180 Hz, 4x
   from 240 Hz). **NVIDIA Reflex** and **AMD Anti-Lag 2** cut the added delay.
-- **DLSS and DLAA look softer** than the game's own upscaler: set **Sharpness** to around 80% with them.
+- **DLSS and DLAA look softer** than the game's own upscaler: start **Sharpness** at around 40% with them, 50% with
+  DLSS at 50% Render resolution or less and with FSR 3.1, and 30% with the Transformer 2 models, which are sharper
+  already.
 - **Ultrawide and 4:3:** leave **Aspect ratio** on your monitor's shape (the default). The 3D fills the screen and always
   shows at least what a 16:9 screen does: a wider screen adds more at the sides, a narrower one (16:10, 4:3) adds more
   above and below. The HUD keeps its 16:9 size with its corners at the screen's edges (or in the middle, with **HUD layout**). Movies keep

@@ -360,11 +360,20 @@ fn the_rows_lines_by_value_are_the_old_renderers() {
         Some(t("As soon as it is ready. Frame generation's fixed multipliers show each frame at its own time."))
     );
     assert_eq!(a.hint(&d, "invert_mouse_vertical", 0), None, "no line Off");
-    a.settings.insert("dlss", 2);
-    assert_eq!(
-        a.hint(&d, "sharpness", 40),
-        Some(t("DLSS and DLAA look softer than the game's own upscaler: around 80% suits them."))
-    );
+    for (dlss, model, resolution, line) in [
+        (2, 0, 1, "A good start with this upscaler: around 40%."),
+        (1, 0, 3, "A good start with this upscaler: around 40%."),
+        (1, 0, 4, "A good start with this upscaler: around 50%."),
+        (2, 0, 4, "A good start with this upscaler: around 40%."),
+        (1, 1, 4, "This DLSS model is already sharp: around 30% is a good start."),
+        (2, 2, 1, "This DLSS model is already sharp: around 30% is a good start."),
+        (3, 2, 3, "A good start with this upscaler: around 50%."),
+    ] {
+        a.settings.insert("dlss", dlss);
+        a.settings.insert("dlss_model", model);
+        a.settings.insert("resolution", resolution);
+        assert_eq!(a.hint(&d, "sharpness", 40), Some(t(line)), "{dlss} {model} {resolution}");
+    }
     a.settings.insert("dlss", 0);
     assert_eq!(a.hint(&d, "sharpness", 0), Some(t("Off: the picture as it is.")));
     assert_eq!(a.hint(&d, "sharpness", 30), None);

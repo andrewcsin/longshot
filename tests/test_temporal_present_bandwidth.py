@@ -375,7 +375,7 @@ struct VkImageBlit { Layers srcSubresource, dstSubresource; Offset srcOffsets[2]
 struct Extent { uint32_t width = 0, height = 0, depth = 0; };
 struct VkImageCopy { Layers srcSubresource; Offset srcOffset; Layers dstSubresource; Offset dstOffset; Extent extent; };
 struct { int upscale = 0, framegen = 0; } opts;
-struct LsSettings { int sharpness = 0; } now_settings;   // (the game's snapshot)
+struct LsSettings { int unused = 0; } now_settings;   // (the game's snapshot)
 const LsSettings& settings_now() { return now_settings; }
 constexpr int MKWVK_FX_STAGE_SDR = 1;
 bool output_fx = false;   // (the mods' output effects of the SDR picture, the CRT filter's among them: vk_effects.h)

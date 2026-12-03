@@ -1385,7 +1385,7 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
         drop_img(scale.scaled);
         scale.scaled_w = scale.scaled_h = 0;
         // (sampled too: with HDR on, framegen_hdr reads the scaled picture through a sampler. Without the usage that read is
-        // undefined, and an upscaler or a Sharpness above 0 (every preset) gave a black, grey or purple HDR picture where 0 did not)
+        // undefined, and a window filter gave a black, grey or purple HDR picture where none did not)
         if (!make_img(scale.scaled, dw, dh, format,
                       VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) {
             drop_img(scale.scaled);

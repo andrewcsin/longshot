@@ -1,8 +1,10 @@
 """The Sharpness row (gpu/vk/shaders/sharpen.comp, gpu/vk/vk_sharpen.cpp): AMD's RCAS over the 3D scene, before the HUD.
-The shader's own rcas() and depth_share(), compiled as C++: the picture unchanged at 0, never outside 0..1 (so never past the
-display's peak, in HDR too), and unlike the window pass it replaces, it changes a thin line and a texture's detail (that one
-held every pixel to its neighbours' lightest and darkest, so those came out as they went in). The sky gets none, what is far
-and an outline against something far less. And the wiring: the dispatch path sharpens the upscaled picture before the mods'
+The shader's own functions, compiled as C++: the picture unchanged at 0, never outside 0..1, and unlike the window pass it
+replaces, it changes a thin line and a texture's detail (that one held every pixel to its neighbours' lightest and darkest, so
+those came out as they went in). In HDR, under the paper white as in SDR, and no light brighter than the brightest beside it.
+The packed picture's step: what did not change stays, cut off or rounded by the driver. The sky is where the depth holds its
+far end, of the game's own camera (a far plane at 1000 m, not endless), and gets none; what is far and an outline against
+something far less. And the wiring: the dispatch path sharpens the upscaled picture before the mods'
 effects and frame generation's HUD-less copy, and the window pass, which has the HUD in it, no longer does.
 
 python -I -B tests/test_sharpen.py [--cxx g++] [--glslang glslangValidator]
@@ -28,6 +30,10 @@ MORE = r'''
 static float dot(vec3 a, vec3 b) { return a.r * b.r + a.g * b.g + a.b * b.b; }
 using std::abs;
 static float mix(float a, float b, float t) { return a + (b - a) * t; }
+static vec3 sqrt(vec3 a) { return {std::sqrt(a.r), std::sqrt(a.g), std::sqrt(a.b)}; }
+static vec3 log2(vec3 a) { return {std::log2(a.r), std::log2(a.g), std::log2(a.b)}; }
+static vec3 exp2(vec3 a) { return {std::exp2(a.r), std::exp2(a.g), std::exp2(a.b)}; }
+static vec3 floor(vec3 a) { return {std::floor(a.r), std::floor(a.g), std::floor(a.b)}; }
 static float smoothstep(float a, float b, float v) { const float t = clamp((v - a) / (b - a), 0.0f, 1.0f); return t * t * (3 - 2 * t); }
 '''
 
@@ -63,14 +69,41 @@ int main() {
     CHECK(light > 0.70f && dark < 0.35f);
     // one lone pixel is taken for noise: less than AMD's lobe without the limiter gives it
     CHECK(rcas(vec3(0.60f), vec3(0.5f), vec3(0.5f), vec3(0.5f), vec3(0.5f), 1.0f).r < 0.75f);
-    // by depth: the sky none, close by all of it, far less, an outline against the sky or far ground less, and never below 0
-    CHECK(depth_share(1e30f, 1e30f, 1e30f) == 0.0f);
-    CHECK(depth_share(5.0f, 4.9f, 5.1f) == 1.0f);
-    CHECK(std::fabs(depth_share(500.0f, 495.0f, 505.0f) - kFarShare) < 1e-5f);
-    CHECK(depth_share(5.0f, 5.0f, 1e30f) == kOutlineShare && depth_share(5.0f, 5.0f, 60.0f) == kOutlineShare);
+    // HDR: a neighbourhood under the paper white by the same range as SDR; past it, no brighter than its brightest
+    CHECK(range_of(vec3(0.2f), vec3(0.4f), vec3(0.9f), vec3(0.1f), vec3(1.0f)) == 1.0f);
+    for (int i = 0; i < 100000; i++) {
+        const float peak = 1.0f + 9.0f * rnd();
+        const vec3 c = peak * rnd3(), n = peak * rnd3(), s = peak * rnd3(), w = peak * rnd3(), e = peak * rnd3();
+        const float range = range_of(c, n, s, w, e);
+        const vec3 r = rcas(sqrt(c / range), sqrt(n / range), sqrt(s / range), sqrt(w / range), sqrt(e / range), 1.0f);
+        for (int k = 0; k < 3; k++) CHECK(std::isfinite(ch(r, k)) && ch(r, k) * ch(r, k) * range <= range * 1.0002f);
+    }
+    // the packed picture's step: a value it holds, gone through the square root and back, is put on itself again, so a driver
+    // that cuts the rest off keeps it too (without it about a quarter of them came out a step darker)
+    int moved = 0;
+    for (int ex = -9; ex <= 3; ex++)
+        for (int m = 0; m < 64; m++) {
+            const float v = std::ldexp(1.0f + m / 64.0f, ex), b = std::ldexp(1.0f + (m / 2) / 32.0f, ex);
+            const vec3 q = sqrt(vec3(v, v, b)), back = q * q, put = packed_step(back);
+            CHECK(put.r == v && put.g == v && put.b == b);
+            moved += back.r < v;
+        }
+    CHECK(moved > 50);   // (the trouble is there to be caught)
+    CHECK(packed_step(vec3(0.0f)).r == 0.0f);
+    // by depth: the game's camera (near 0.1, far 1000.5: d = a + b / v), whose far end is the sky; far ground is not
+    const float b = -0.1f * 1000.5f / (1000.5f - 0.1f), a = -b / 0.1f;   // (d 0 at the near plane, 1 at the far one)
+    const auto distance = [&](float d) { return b / (d - a); };
+    CHECK(std::fabs(distance(1.0f) - 1000.5f) < 1.0f);
+    CHECK(is_sky(distance(1.0f), distance(1.0f)) == 1.0f && is_sky(900.0f, distance(1.0f)) == 0.0f && is_sky(1e9f, 1e9f) == 1.0f);
+    CHECK(depth_share(1000.5f, 1000.5f, 1.0f) == 0.0f);      // all sky
+    CHECK(depth_share(4.9f, 5.1f, 0.0f) == 1.0f);            // close by
+    CHECK(std::fabs(depth_share(495.0f, 505.0f, 0.0f) - kFarShare) < 1e-5f);
+    CHECK(depth_share(5.0f, 60.0f, 0.0f) == kOutlineShare);  // an outline against far ground
+    const float edge0 = depth_share(5.0f, 1000.5f, 0.2f), edge4 = depth_share(5.0f, 1000.5f, 0.8f);
+    CHECK(edge0 > edge4 && edge4 > 0.0f && edge0 < kOutlineShare);   // against the sky: less by its share, no step to none
     float last = 2.0f;
     for (float v = 1.0f; v < 400.0f; v += 1.0f) {   // (no step: it fades)
-        const float d = depth_share(v, v, v);
+        const float d = depth_share(v, v, 0.0f);
         CHECK(d <= last + 1e-6f && d >= kFarShare - 1e-6f && (last > 1.5f || last - d < 0.02f));
         last = d;
     }
@@ -87,7 +120,7 @@ def main():
     comp = VK / "shaders" / "sharpen.comp"
     text = comp.read_text(encoding="utf-8")
     consts = "".join("static " + m + "\n" for m in re.findall(r"^const float [^;]*;", text, re.M))
-    fns = "".join("static " + block(text, f) + "\n" for f in ("vec3 rcas(", "float depth_share("))
+    fns = "".join("static " + block(text, f) + "\n" for f in ("vec3 rcas(", "float is_sky(", "float depth_share(", "float top_of(", "float range_of(", "vec3 packed_step("))
     with tempfile.TemporaryDirectory(prefix="sharpen-") as tmp:
         cpp, exe = Path(tmp) / "fixture.cpp", Path(tmp) / "fixture"
         # (GLSL's names near and far are macros in some Windows headers; none is included here)
@@ -110,6 +143,11 @@ def main():
         raise SystemExit("upscale_picture finds no picture for the Sharpness row alone")
     if "sharpness" in block((VK / "vk_framegen.cpp").read_text(encoding="utf-8"), "VkImage framegen_scale("):
         raise SystemExit("the window pass reads the Sharpness row: the HUD would be sharpened, and the scene twice")
+    draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
+    if "temporal_note_picture(dst, 0)" not in block(draw, "bool upscale_stub("):
+        raise SystemExit("upscale_stub notes no picture: no depth with the game's own upscaler where its networks are left out")
+    if "in->width != sc.width || in->height != sc.height" not in (VK / "vk_sharpen.cpp").read_text(encoding="utf-8"):
+        raise SystemExit("the scene's depth is used for a picture upscaled from another")
     print("PASS: the 3D scene is sharpened before the HUD, and only there")
 
 

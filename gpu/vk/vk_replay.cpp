@@ -5798,7 +5798,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
             }
         }
         direct_scale = tex && !dev.offscreen &&
-                       (opts.upscale || dev.hdr || wide_sides_possible() || fx_output_on());
+                       (opts.upscale || sw > dev.swap_extent.width || sh > dev.swap_extent.height || dev.hdr || wide_sides_possible() || fx_output_on());
         if (tex && !dev.offscreen && direct_scale) {
             // Keep the sampled view with the same cached image as the direct present, before advancing its age.
             VkFormat sampled_format = VK_FORMAT_UNDEFINED;

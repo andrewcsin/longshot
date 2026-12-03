@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -13,7 +14,7 @@
 
 #include "vk_draw.h"
 #include "vk_gprof.h"
-#include "vk_menu.h"       // (settings_now, opts)
+#include "vk_menu.h"       // (settings_now)
 #include "vk_temporal.h"   // (the scene's camera and depth)
 #include "vk_texture.h"
 #include "world_depth.h"
@@ -33,7 +34,7 @@ struct Push {
     float model[4];
     float jitter[2];
     int32_t size[2];
-    float amount, range;
+    float amount, far;
     int32_t deep;
 };
 static_assert(sizeof(Push) == 44);
@@ -180,9 +181,11 @@ const char* not_sharpened(const Texture* t) {
 }
 
 /// The scene's depth for the shader: its view and what the shader needs of it. Null when the frame has none to take
-VkImageView scene_depth(VkCommandBuffer cmd, Push& pc) {
+/// (in: the upscale's input. A network that takes another picture than the scene is not sharpened by the scene's depth)
+VkImageView scene_depth(VkCommandBuffer cmd, const Texture* in, Push& pc) {
     TemporalScene sc{};
-    if (!sharpen_depth_wanted() || !temporal_world_scene(sc) || !sc.depth) return VK_NULL_HANDLE;
+    if (!in || !sharpen_depth_wanted() || !temporal_world_scene(sc) || !sc.depth) return VK_NULL_HANDLE;
+    if (in->width != sc.width || in->height != sc.height) return VK_NULL_HANDLE;
     if (sc.depth->samples != VK_SAMPLE_COUNT_1_BIT || !(sc.depth->usage & VK_IMAGE_USAGE_SAMPLED_BIT) ||
         !(sc.depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT))
         return VK_NULL_HANDLE;
@@ -190,6 +193,9 @@ VkImageView scene_depth(VkCommandBuffer cmd, Push& pc) {
     if (!m.ok) return VK_NULL_HANDLE;
     const VkImageView view = temporal_scene_depth_view(cmd, sc.depth);
     if (!view) return VK_NULL_HANDLE;
+    // (where nothing was drawn the depth holds its far end: one of its two ends is the farthest, or past every distance)
+    const double ends[2] = {world_depth::view_distance(m, 0.0), world_depth::view_distance(m, 1.0)};
+    pc.far = (float)std::min(1e9, std::max(ends[0], ends[1]));
     pc.model[0] = (float)m.a, pc.model[1] = (float)m.b;
     pc.model[2] = (float)std::min(sc.width, sc.depth->width), pc.model[3] = (float)std::min(sc.height, sc.depth->height);
     // (the jitter in clip space, +y up; the picture's y goes down)
@@ -210,9 +216,8 @@ bool sharpen_depth_wanted() {
     return !off && sharpen_on();
 }
 
-bool sharpen_run(VkCommandBuffer cmd, Texture* picture) {
-    const LsSettings& set = settings_now();
-    const int row = std::clamp(set.sharpness, 0, 100);
+bool sharpen_run(VkCommandBuffer cmd, Texture* picture, const Texture* in) {
+    const int row = std::clamp(settings_now().sharpness, 0, 100);
     if (!row) return false;
     State& s = st();
     std::lock_guard lk(s.mu);
@@ -235,16 +240,10 @@ bool sharpen_run(VkCommandBuffer cmd, Texture* picture) {
     Push pc{};
     pc.size[0] = (int32_t)w, pc.size[1] = (int32_t)h;
     pc.amount = (float)row / 100.0f;
-    // (1 is the light the display's brightest shows: the paper white in SDR, and in the game's own HDR its peak, whose
-    // picture is linear with 1 at the paper white: shaders/fg_hudless_pq.comp)
-    const bool native = dev.hdr && opts.hdr == 2;
-    pc.range = native ? std::max(1.0f, (float)std::clamp(set.hdr_peak_brightness, 400, 10000) /
-                                           (float)std::clamp(set.hdr_paper_white, 80, 500))
-                      : 1.0f;
     full_barrier(cmd, "sharpness: the picture as the upscaler wrote it");
     const VkImageCopy copy{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {w, h, 1}};
     vkCmdCopyImage(cmd, picture->image, VK_IMAGE_LAYOUT_GENERAL, s.image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
-    const VkImageView depth = scene_depth(cmd, pc);
+    const VkImageView depth = scene_depth(cmd, in, pc);
     full_barrier(cmd, "sharpness: its copy");
     const bool rgba = picture->format == VK_FORMAT_R16G16B16A16_SFLOAT;
     // (with no depth its binding is given the copy, which the shader does not read there)
@@ -265,11 +264,12 @@ bool sharpen_run(VkCommandBuffer cmd, Texture* picture) {
     full_barrier(cmd, "sharpness: the picture sharpened");
     texture_written(picture);
     s.ran = texture_frame_no();
-    const int how = row * 8 + (native ? 4 : 0) + (depth ? 2 : 0) + (rgba ? 1 : 0);
+    const int how = row * 4 + (depth ? 2 : 0) + (rgba ? 1 : 0);
     if (s.told_how != how) {
         s.told_how = how;
-        logf("vk: sharpness: %d%% on the 3D scene before the HUD, %ux%u, %s, %s (1 is %.2f x the paper white), %s", row, w, h,
-             rgba ? "RGBA16F" : "B10G11R11", native ? "native HDR" : "SDR", pc.range, depth ? "by the scene's depth" : "no scene depth");
+        char by[64] = "no scene depth";
+        if (depth) snprintf(by, sizeof by, "by the scene's depth (sky at %.0f m)", pc.far);
+        logf("vk: sharpness: %d%% on the 3D scene before the HUD, %ux%u, %s, %s", row, w, h, rgba ? "RGBA16F" : "B10G11R11", by);
     }
     return true;
 }

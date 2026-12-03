@@ -87,7 +87,7 @@ def check_wiring(c):
     c.true("renderer: UI's World roots of occlude \"depth\" go to the world layer as labels (vk_ui.cpp)",
            "world_labels_publish(scene_out.data()" in ui and "world_labels_publish(nullptr, 0, 0)" in ui)
     draw = (vk / "vk_draw.cpp").read_text(encoding="utf-8")
-    written = block(draw, "static void finish_upscale_picture(VkCommandBuffer cmd, Texture* picture, uint32_t level, bool mods = true) {")
+    written = block(draw, "static void finish_upscale_picture(VkCommandBuffer cmd, Texture* picture, uint32_t level, const Texture* in, bool mods = true) {")
     c.true("renderer: the world layer is drawn on the upscale's picture before the effects after it, then frame "
            "generation's copy", written.index("world_layer_run(cmd, picture)") < written.index("fx_run(cmd, MKWVK_FX_AFTER_UPSCALE")
            < written.index("framegen_hud_before"), written)
@@ -97,7 +97,7 @@ def check_wiring(c):
     c.true("renderer: the upscale's picture is looked for with a world layer to draw",
            "!framegen_hud_wanted() && !fx_any() && !world_layer_any()" in picture, picture[:400])
     c.true("renderer: the stub's path too (the mods' parts where its format takes them)",
-           "finish_upscale_picture(cmd, stub_picture, 0, temporal_colour_pair(stub_picture->format, stub_picture->format))" in draw)
+           "finish_upscale_picture(cmd, stub_picture, 0, stub_input, temporal_colour_pair(stub_picture->format, stub_picture->format))" in draw)
     layer = (vk / "vk_world_layer.cpp").read_text(encoding="utf-8")
     run = block(layer, "bool world_layer_run(VkCommandBuffer cmd, Texture* picture) {")
     c.true("renderer: world_layer_run returns on one relaxed load with nothing to draw",

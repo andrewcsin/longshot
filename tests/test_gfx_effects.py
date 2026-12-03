@@ -388,7 +388,7 @@ def check_wiring(c):
            " ".join(pic[pic.index(") {") + 3:].split()).startswith(
                "if (p.stages.empty() || (!framegen_hud_wanted() && !fx_any() && !world_layer_any() && !sharpen_on() && "
                "!reshade::enabled.load(std::memory_order_relaxed))) return nullptr;"), pic[:400])
-    written = block(draw, "static void finish_upscale_picture(VkCommandBuffer cmd, Texture* picture, uint32_t level, bool mods = true) {")
+    written = block(draw, "static void finish_upscale_picture(VkCommandBuffer cmd, Texture* picture, uint32_t level, const Texture* in, bool mods = true) {")
     c.true("renderer: the effects after the upscale run before ReShade's and frame generation's HUD-less copy",
            written.index("fx_run(cmd, MKWVK_FX_AFTER_UPSCALE") < written.index("reshade::record") <
            written.index("framegen_hud_before"), written)
@@ -396,7 +396,7 @@ def check_wiring(c):
            draw.index("fx_run(cmd, MKWVK_FX_BEFORE_UPSCALE") <
            draw.index("if (fsr3_stand_in(cmd, s, p)) return finish_upscale_picture"))
     c.eq("renderer: every way the gameplay upscale is written reaches finish_upscale_picture",
-         len(re.findall(r"return finish_upscale_picture\(cmd, picture, picture_level\)", draw)), 3)
+         len(re.findall(r"return finish_upscale_picture\(cmd, picture, picture_level, scene_in\)", draw)), 3)
     replay = (vk / "vk_replay.cpp").read_text(encoding="utf-8")
     c.true("renderer: fx_poll once a present, beside temporal_idle (ReShade's tick between them)",
            re.search(r"temporal_idle\(\);[^\n]*\n(?:\s*if \(reshade::[^\n]*\n)?\s*fx_poll\(\);", replay))

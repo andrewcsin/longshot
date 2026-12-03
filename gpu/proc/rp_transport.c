@@ -1,5 +1,5 @@
 /* The renderer process split's transport (rp_transport.h). Linux and Windows. */
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
 #include "rp_transport.h"
@@ -230,6 +230,7 @@ int rp_arena_init(void *arena, size_t size) {
     if (!arena || size < RP_ARENA_SIZE) return RP_E_LAYOUT;
     rp_header *h = arena;
     memset(h, 0, sizeof *h);
+    memset((uint8_t *)arena + RP_STATE_OFF, 0, RP_PAGE);
     memset((uint8_t *)arena + RP_SLOTS_OFF, 0, RP_SLOTS * sizeof(rp_slot));
     h->version = RP_VERSION;
     h->layout_hash = rp_layout_hash();
@@ -592,6 +593,8 @@ int rp_peer_gone(rp_endpoint *ep) {
     if (!down(ep)) peer_process_check(ep);
     return down(ep);
 }
+
+rp_state *rp_endpoint_state(rp_endpoint *ep) { return (rp_state *)((uint8_t *)ep->h + RP_STATE_OFF); }
 
 int rp_thread_slot(rp_endpoint *ep) { return t_chan && t_chan_ep == ep->id ? (int)t_chan->slot : -1; }
 

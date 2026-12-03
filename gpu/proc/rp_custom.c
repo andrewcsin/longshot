@@ -1,0 +1,795 @@
+/* The renderer process split, phase 3: the members the generator leaves to hand (rp_custom.h), and each side's way in.
+   Included after rp_calls_gen.c in the side's one translation unit (its static proxies are called from here). */
+#include "rp_custom.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../render/render_arena_lookup.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <pthread.h>
+#include <time.h>
+#include <unistd.h>
+#endif
+
+#define RP_SYSTEM_BASE 0x01000000ull   /* host/hos.h HOS_SYSTEM_BASE: nothing of the guest's below it */
+
+#ifndef RP_CUSTOM_ONCE
+#define RP_CUSTOM_ONCE
+
+static void log_stderr(const char *line) { fprintf(stderr, "%s\n", line); }
+void (*rpx_log_fn)(const char *line) = log_stderr;
+
+static void rpx_say(const char *fmt, const char *a, const char *b) {
+    char line[256];
+    snprintf(line, sizeof line, fmt, a, b);
+    rpx_log_fn(line);
+}
+
+void rpx_failed(const char *what, int status) {
+    /* (once a member and status: a renderer gone makes every later call fail) */
+    static const char *said[64];
+    static int n_said;
+    for (int i = 0; i < n_said && i < 64; i++)
+        if (said[i] == what) return;
+    if (n_said < 64) said[n_said++] = what;
+    rpx_say("rp: %s failed: %s", what, rp_error_name(status));
+}
+
+static uint64_t atomic_max(uint64_t *p, uint64_t v) {
+    uint64_t cur = __atomic_load_n(p, __ATOMIC_RELAXED);
+    while (v > cur && !__atomic_compare_exchange_n(p, &cur, v, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}
+    return v > cur ? v : cur;
+}
+
+#define PAGES_MAX (1u << 27)   /* (pages of 4 KB in a 512 GB window) */
+
+/* The INIT payload's words (the game's start information for the renderer's process) */
+enum { INIT_VERSION, INIT_GUEST, INIT_GUEST_SIZE, INIT_TICKS, INIT_NOW, INIT_TICK_HZ, INIT_CPUS, INIT_AB, INIT_WORDS };
+
+#endif /* RP_CUSTOM_ONCE */
+
+/* =================================================================================================================== */
+#ifdef RP_GEN_GAME
+
+rp_endpoint *rp_g_ep;
+const MkwVkHost *rp_g_host;
+uint64_t (*rp_game_texels_size)(const nvn_tex *t, const NVNcopyRegion *r, uint64_t row, uint64_t img);
+static rp_state *g_state;
+
+void rp_game_before_call(void) {
+    if (g_state && rp_g_host && rp_g_host->maps_generation)
+        atomic_max(&g_state->maps_gen, rp_g_host->maps_generation());
+}
+
+/* ---- S and L: the counters the renderer publishes, read in place ---- */
+uint64_t rpg_nvn_fence(void) { return g_state ? __atomic_load_n(&g_state->fence, __ATOMIC_ACQUIRE) : 0; }
+uint64_t rpg_nvn_pushed(void) { return rpg_nvn_fence(); }   /* (the renderer's get_pushed is its fence) */
+uint64_t rpg_nvn_replayed(void) { return g_state ? __atomic_load_n(&g_state->replayed, __ATOMIC_ACQUIRE) : 0; }
+void rpg_wait_writebacks_reading(const void *p, uint64_t n) { (void)p, (void)n; }   /* (empty in the renderer) */
+
+/* nvn_wait: done already by what the renderer published (replayed only lags), else asked */
+int rpg_nvn_wait(uint64_t fence, uint64_t timeout_ns) {
+    if (fence <= rpg_nvn_replayed()) return 1;
+    rp_game_before_call();
+    rp_wr w;
+    rp_wr_init(&w);
+    rp_wr_u64(&w, fence);
+    rp_wr_u64(&w, timeout_ns);
+    rp_rd a;
+    const int st = rpx_call(rp_g_ep, RP_OP_NVN_WAIT, NULL, &w, &a);
+    rp_wr_free(&w);
+    if (st) {
+        rpx_failed("nvn_wait", st);
+        return 1;   /* (a renderer gone: nothing will ever be replayed; the game must not wait for it) */
+    }
+    return (int)rp_rd_u64(&a);
+}
+
+/* ---- function pointers: a ticket crosses, the function stays here ---- */
+typedef struct { void (*done)(void *ctx, int64_t present, int ok); void *ctx; uint64_t ticket; } shot_ticket;
+#define SHOT_TICKETS 64
+static shot_ticket tickets[SHOT_TICKETS];
+static uint64_t ticket_serial;
+#ifdef _WIN32
+static SRWLOCK ticket_lock = SRWLOCK_INIT;
+#define TICKET_LOCK() AcquireSRWLockExclusive(&ticket_lock)
+#define TICKET_UNLOCK() ReleaseSRWLockExclusive(&ticket_lock)
+#else
+static pthread_mutex_t ticket_lock = PTHREAD_MUTEX_INITIALIZER;
+#define TICKET_LOCK() pthread_mutex_lock(&ticket_lock)
+#define TICKET_UNLOCK() pthread_mutex_unlock(&ticket_lock)
+#endif
+
+static uint64_t ticket_take(void (*done)(void *, int64_t, int), void *ctx) {
+    if (!done) return 0;
+    uint64_t t = 0;
+    TICKET_LOCK();
+    for (int i = 0; i < SHOT_TICKETS; i++)
+        if (!tickets[i].ticket) {
+            t = (++ticket_serial << 6) | (uint64_t)i;
+            tickets[i] = (shot_ticket){done, ctx, t};
+            break;
+        }
+    TICKET_UNLOCK();
+    return t;
+}
+static int ticket_give(uint64_t t, shot_ticket *out) {
+    int ok = 0;
+    TICKET_LOCK();
+    shot_ticket *e = &tickets[t & (SHOT_TICKETS - 1)];
+    if (t && e->ticket == t) *out = *e, memset(e, 0, sizeof *e), ok = 1;
+    TICKET_UNLOCK();
+    return ok;
+}
+
+static int shot_call(uint32_t op, const char *what, const char *path, int64_t after,
+                     void (*done)(void *, int64_t, int), void *ctx) {
+    rp_game_before_call();
+    const uint64_t t = ticket_take(done, ctx);
+    if (done && !t) return 0;   /* (64 screenshots in flight: refused, as a busy renderer refuses) */
+    rp_wr w;
+    rp_wr_init(&w);
+    rp_wr_u64(&w, (uint64_t)after);
+    rp_wr_u64(&w, t);
+    rp_wr_str(&w, path);
+    rp_rd a;
+    const int st = rpx_call(rp_g_ep, op, NULL, &w, &a);
+    rp_wr_free(&w);
+    const int r = st ? 0 : (int)rp_rd_u64(&a);
+    shot_ticket gone;
+    if (!r && t) ticket_give(t, &gone);   /* (refused: done is never called) */
+    if (st) rpx_failed(what, st);
+    return r;
+}
+int rpg_shot(const char *path, int64_t after, void (*done)(void *ctx, int64_t present, int ok), void *ctx) {
+    return shot_call(RP_OP_SHOT, "shot", path, after, done, ctx);
+}
+int rpg_shot_full(const char *path, void (*done)(void *ctx, int64_t present, int ok), void *ctx) {
+    return shot_call(RP_OP_SHOT_FULL, "shot_full", path, 0, done, ctx);
+}
+
+static int dec_shot_done(void *user, rp_rd *in, rp_wr *out, int run) {
+    (void)user, (void)out;
+    const uint64_t t = rp_rd_u64(in), present = rp_rd_u64(in), ok = rp_rd_u64(in);
+    if (rp_rd_done(in)) return RP_E_CHECK;
+    if (!run) return 0;
+    shot_ticket e;
+    if (!ticket_give(t, &e)) return RP_E_CHECK;   /* (a ticket never issued, or used once already) */
+    e.done(e.ctx, (int64_t)present, (int)ok);
+    return 0;
+}
+int rpc_shot_done(void *user, const rp_msg *in, rp_msg *out) { return rpx_serve(user, in, out, dec_shot_done); }
+int rpc_shot_done_check(const rp_msg *in) { return rpx_check(in, dec_shot_done); }
+
+/* output_trial_publish's apply runs nested on the calling thread: the thread keeps it, the renderer names it by depth */
+typedef struct { void (*apply)(void *state, uint64_t generation); void *state; } trial_apply_t;
+static _Thread_local trial_apply_t trial_stack[8];
+static _Thread_local int trial_depth;
+
+int rpg_output_trial_publish(uint64_t serial, void (*apply)(void *state, uint64_t generation), void *state) {
+    if (trial_depth >= 8) return 0;
+    rp_game_before_call();
+    trial_stack[trial_depth++] = (trial_apply_t){apply, state};
+    rp_wr w;
+    rp_wr_init(&w);
+    rp_wr_u64(&w, serial);
+    rp_wr_u64(&w, apply ? (uint64_t)trial_depth : 0);
+    rp_rd a;
+    const int st = rpx_call(rp_g_ep, RP_OP_OUTPUT_TRIAL_PUBLISH, NULL, &w, &a);
+    rp_wr_free(&w);
+    trial_depth--;
+    if (st) rpx_failed("output_trial_publish", st);
+    return st ? 0 : (int)rp_rd_u64(&a);
+}
+static int dec_trial_apply(void *user, rp_rd *in, rp_wr *out, int run) {
+    (void)user, (void)out;
+    const uint64_t token = rp_rd_u64(in), generation = rp_rd_u64(in);
+    if (rp_rd_done(in)) return RP_E_CHECK;
+    if (!run) return 0;
+    if (!token || token != (uint64_t)trial_depth || !trial_stack[token - 1].apply) return RP_E_CHECK;
+    trial_stack[token - 1].apply(trial_stack[token - 1].state, generation);
+    return 0;
+}
+int rpc_trial_apply(void *user, const rp_msg *in, rp_msg *out) { return rpx_serve(user, in, out, dec_trial_apply); }
+int rpc_trial_apply_check(const rp_msg *in) { return rpx_check(in, dec_trial_apply); }
+
+/* ---- texels: the guest buffer by address (the renderer reads or writes it there); another buffer copied ---- */
+static void texels_call(uint32_t op, const char *what, const nvn_tex *t, unsigned level, unsigned layer0,
+                        const NVNcopyRegion *r, const void *data, uint64_t row, uint64_t img, int write) {
+    rp_game_before_call();
+    rp_wr w;
+    rp_wr_init(&w);
+    rp_wr_u64(&w, level);
+    rp_wr_u64(&w, layer0);
+    rp_wr_u64(&w, row);
+    rp_wr_u64(&w, img);
+    rp_wr_shared(&w, t, sizeof *t);
+    rp_wr_shared(&w, r, sizeof *r);
+    const uint64_t n = t && r && rp_game_texels_size ? rp_game_texels_size(t, r, row, img) : 0;
+    if (data && n && rp_mem_holds(&rp_shared_mem, (uint64_t)(uintptr_t)data, n)) {
+        rp_wr_u64(&w, 1);
+        rp_wr_u64(&w, (uint64_t)(uintptr_t)data);
+    } else if (data && n && write) {
+        rp_wr_u64(&w, 2);
+        rp_wr_bytes(&w, data, n);
+    } else {
+        /* (a read into a buffer outside the guest window: none in the game today, nvn_native.c reads into guest memory) */
+        if (data) rpx_failed(write ? "nvn_write_texels (a buffer neither shared nor sized)" : "nvn_read_texels (a buffer outside the guest window)", RP_E_CHECK);
+        rp_wr_free(&w);
+        return;
+    }
+    rp_rd a;
+    const int st = rpx_call(rp_g_ep, op, NULL, &w, &a);
+    rp_wr_free(&w);
+    if (st) rpx_failed(what, st);
+}
+void rpg_nvn_read_texels(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, uint8_t *dst,
+                         uint64_t row_pitch, uint64_t image_pitch) {
+    texels_call(RP_OP_NVN_READ_TEXELS, "nvn_read_texels", t, level, layer0, r, dst, row_pitch, image_pitch, 0);
+}
+void rpg_nvn_write_texels(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, const uint8_t *src,
+                          uint64_t row_pitch, uint64_t image_pitch) {
+    texels_call(RP_OP_NVN_WRITE_TEXELS, "nvn_write_texels", t, level, layer0, r, src, row_pitch, image_pitch, 1);
+}
+
+/* ---- the callbacks whose answers are lists, files and pictures: served here ---- */
+
+static int write_pages(rp_wr *out, int64_t n, uint32_t *pages) {
+    if (n < 0 || (uint64_t)n > PAGES_MAX) n = 0;
+    rp_wr_u64(out, (uint64_t)n);
+    rp_wr_bytes(out, pages ? (const void *)pages : (const void *)"", pages ? (uint64_t)n * 4 : 0);
+    if (pages && rp_g_host->free_pages) rp_g_host->free_pages(pages);
+    return out->bad ? RP_E_TOO_BIG : 0;
+}
+int rpd_collect_written(void *user, rp_rd *in, rp_wr *out, int run) {
+    (void)user;
+    if (rp_rd_done(in)) return RP_E_CHECK;
+    if (!run) return 0;
+    if (!rp_g_host->collect_written) return RP_E_OP;
+    uint32_t *pages = NULL;
+    const int64_t n = rp_g_host->collect_written(&pages);
+    return write_pages(out, n, pages);
+}
+int rpd_collect_written_in(void *user, rp_rd *in, rp_wr *out, int run) {
+    (void)user;
+    const uint64_t n = rp_rd_u64(in);
+    const void *ranges = rp_rd_exact(in, rpb_mul(n, 16));
+    if (n > (1u << 20) || rp_rd_done(in)) return RP_E_CHECK;
+    if (!run) return 0;
+    if (!rp_g_host->collect_written_in) return RP_E_OP;
+    uint32_t *pages = NULL;
+    const int64_t k = rp_g_host->collect_written_in((const uint64_t(*)[2])ranges, (int)n, &pages);
+    return write_pages(out, k, pages);
+}
+int rpd_romfs_read(void *user, rp_rd *in, rp_wr *out, int run) {
+    (void)user;
+    const uint64_t limit = rp_rd_u64(in);
+    const char *rel = rp_rd_str(in, 4096);
+    if (!rel || rp_rd_done(in)) return RP_E_CHECK;
+    if (!run) return 0;
+    if (!rp_g_host->romfs_read) return RP_E_OP;
+    size_t n = 0;
+    uint8_t *p = rp_g_host->romfs_read(rel, &n, (size_t)(limit < RP_BIG_MAX - 64 ? limit : RP_BIG_MAX - 64));
+    rp_wr_bytes(out, p, p ? n : 0);
+    if (p && rp_g_host->romfs_free) rp_g_host->romfs_free(p);
+    return out->bad ? RP_E_TOO_BIG : 0;
+}
+int rpd_game_texture_replacement_image(void *user, rp_rd *in, rp_wr *out, int run) {
+    (void)user;
+    const uint64_t i = rp_rd_u64(in), max_side = rp_rd_u64(in);
+    if (rp_rd_done(in)) return RP_E_CHECK;
+    if (!run) return 0;
+    if (!rp_g_host->game_texture_replacement_image) return RP_E_OP;
+    uint32_t wd = 0, ht = 0;
+    void *p = rp_g_host->game_texture_replacement_image((int)i, (uint32_t)max_side, &wd, &ht);
+    const uint64_t n = rpb_mul(rpb_mul(wd, ht), 4);
+    rp_wr_u64(out, wd);
+    rp_wr_u64(out, ht);
+    rp_wr_bytes(out, p && n <= RP_BIG_MAX - 64 ? p : NULL, n);
+    if (p && rp_g_host->game_texture_replacement_free) rp_g_host->game_texture_replacement_free(p);
+    return out->bad ? RP_E_TOO_BIG : 0;
+}
+int rpd_engine_text(void *user, rp_rd *in, rp_wr *out, int run) {
+    (void)user;
+    const char *lang = rp_rd_str(in, 256), *english = rp_rd_str(in, RP_STR_MAX);
+    if (rp_rd_done(in)) return RP_E_CHECK;
+    if (!run) return 0;
+    if (!rp_g_host->engine_text) return RP_E_OP;
+    const char *r = rp_g_host->engine_text(lang, english);
+    rp_wr_u64(out, r == english);   /* (its argument by identity: no translation) */
+    rp_wr_str(out, r == english ? NULL : r);
+    return out->bad ? RP_E_TOO_BIG : 0;
+}
+int rpd_ab_value(void *user, rp_rd *in, rp_wr *out, int run) {
+    (void)user;
+    const uint64_t normal = rp_rd_u64(in);
+    const char *name = rp_rd_str(in, 256);
+    if (rp_rd_done(in)) return RP_E_CHECK;
+    if (!run) return 0;
+    if (!rp_g_host->ab_value) return RP_E_OP;
+    rp_wr_u64(out, (uint64_t)(int64_t)rp_g_host->ab_value(name, (int)(int64_t)normal));
+    return 0;
+}
+
+/* ---- the game's way in ---- */
+static MkwVkRenderer g_proxy;
+
+const MkwVkRenderer *rp_game_open(void *arena, size_t size, const MkwVkHost *host, const rp_game_start *st) {
+    rp_g_host = host;
+    rp_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.arena = arena, cfg.size = size, cfg.side = RP_SIDE_GAME;
+    cfg.ops = rp_gen_game_ops, cfg.n_ops = RP_CBS;
+    cfg.calls_hash = RP_CALLS_HASH;
+    cfg.spin_ns = -1, cfg.peer = -1;   /* (the renderer's death: the builder marks it gone) */
+    rp_endpoint *ep;
+    const int r = rp_endpoint_open(&cfg, &ep);
+    if (r) {
+        rpx_say("rp: the control arena refused (%s%s): the renderer runs in this process", rp_error_name(r), "");
+        return NULL;
+    }
+    rp_g_ep = ep;
+    g_state = rp_endpoint_state(ep);
+    uint8_t *base = host->guest_base ? host->guest_base() : NULL;
+    const uint64_t gsize = host->guest_size ? host->guest_size() : 0;
+    rp_shared_mem.guest_lo = (uint64_t)(uintptr_t)base;
+    rp_shared_mem.guest_hi = (uint64_t)(uintptr_t)base + gsize;
+    rp_shared_mem.arena = 1;
+    rp_game_before_call();
+    rp_wr w;
+    rp_wr_init(&w);
+    rp_wr_u64(&w, MKWVK_API_VERSION);
+    rp_wr_u64(&w, (uint64_t)(uintptr_t)base);
+    rp_wr_u64(&w, gsize);
+    rp_wr_u64(&w, host->ticks ? host->ticks() : 0);
+    rp_wr_u64(&w, host->now_ns ? (uint64_t)host->now_ns() : 0);
+    rp_wr_u64(&w, st ? st->tick_hz : 0);
+    rp_wr_u64(&w, host->reserved_cpus ? host->reserved_cpus() : 0);
+    rp_wr_u64(&w, st ? (uint64_t)st->ab_planned : 0);
+    rp_rd a;
+    const int s = rpx_call(ep, RP_OP_INIT, NULL, &w, &a);
+    rp_wr_free(&w);
+    const uint64_t version = s ? 0 : rp_rd_u64(&a);
+    if (s || version != MKWVK_API_VERSION) {
+        rpx_say("rp: the renderer's process did not start the renderer (%s%s)", s ? rp_error_name(s) : "its mkwvk_init failed",
+                "");
+        rp_endpoint_close(ep);
+        rp_g_ep = NULL, g_state = NULL;
+        return NULL;
+    }
+    rp_gen_game_renderer(&g_proxy);
+    return &g_proxy;
+}
+
+void rp_game_close_asked(void) {
+    if (!rp_g_ep) return;
+    rp_wr w;
+    rp_wr_init(&w);
+    rp_rd a;
+    const int st = rpx_call(rp_g_ep, RP_OP_CLOSE_ASKED, NULL, &w, &a);
+    if (st) rpx_failed("mkwvk_close_asked", st);
+}
+
+#endif /* RP_GEN_GAME */
+
+/* =================================================================================================================== */
+#ifdef RP_GEN_RENDER
+
+rp_endpoint *rp_r_ep;
+const MkwVkRenderer *rp_r_vk;
+static rp_state *r_state;
+static const rp_render_start *r_start;
+static uint64_t r_words[INIT_WORDS];   /* the game's start information (rps_init) */
+static volatile int r_inited;
+static MkwVkHost r_host;
+
+/* ---- I: from the start information ---- */
+uint8_t *rpr_guest_base(void) { return (uint8_t *)(uintptr_t)r_words[INIT_GUEST]; }
+uint64_t rpr_guest_size(void) { return r_words[INIT_GUEST_SIZE]; }
+uint64_t rpr_reserved_cpus(void) { return r_words[INIT_CPUS]; }
+
+/* ---- R: answered here, from the guest window and the render arena this process maps ---- */
+uint64_t rpr_gpu_guest(uint64_t gpu) { return ra_gpu_guest(gpu, RP_SYSTEM_BASE, r_words[INIT_GUEST_SIZE]); }
+uint8_t *rpr_gpu_ptr(uint64_t gpu, uint64_t *avail) {
+    const uint64_t size = r_words[INIT_GUEST_SIZE], g = rpr_gpu_guest(gpu);
+    if (!g || g >= size) return NULL;
+    *avail = gpu < size ? size - g : ra_gpu_contiguous(gpu, 1ull << 30, RP_SYSTEM_BASE, size);
+    return rpr_guest_base() + g;
+}
+int rpr_gpu_read(uint64_t gpu, void *dst, uint64_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    while (n) {
+        const uint64_t k = ra_gpu_contiguous(gpu, n, RP_SYSTEM_BASE, r_words[INIT_GUEST_SIZE]);
+        const uint64_t g = k ? rpr_gpu_guest(gpu) : 0;
+        if (!g) return 0;
+        memcpy(d, rpr_guest_base() + g, k);
+        d += k, gpu += k, n -= k;
+    }
+    return 1;
+}
+static void rpx_mark_written(const uint32_t *pages, int64_t n);
+int rpr_gpu_write(uint64_t gpu, const void *src, uint64_t n) {
+    const uint8_t *s = (const uint8_t *)src;
+    while (n) {
+        const uint64_t k = ra_gpu_contiguous(gpu, n, RP_SYSTEM_BASE, r_words[INIT_GUEST_SIZE]);
+        const uint64_t g = k ? rpr_gpu_guest(gpu) : 0;
+        if (!g) return 0;
+        memcpy(rpr_guest_base() + g, s, k);
+        /* (the marks are the game's: its pages, by call; the plan's 6.3) */
+        uint32_t pages[64];
+        int np = 0;
+        for (uint64_t p = g >> 12; p <= (g + k - 1) >> 12; p++) {
+            pages[np++] = (uint32_t)p;
+            if (np == 64) rpx_mark_written(pages, np), np = 0;
+        }
+        if (np) rpx_mark_written(pages, np);
+        s += k, gpu += k, n -= k;
+    }
+    return 1;
+}
+uint64_t rpr_ticks(void) {
+    const uint64_t hz = r_words[INIT_TICK_HZ];
+    const int64_t dt = rpr_now_ns() - (int64_t)r_words[INIT_NOW];
+    return r_words[INIT_TICKS] + (uint64_t)((unsigned __int128)(uint64_t)(dt > 0 ? dt : 0) * hz / 1000000000u);
+}
+int64_t rpr_now_ns(void) {   /* (the host's: QueryPerformanceCounter, CLOCK_MONOTONIC on Linux, host/posix/windows.h) */
+#ifdef _WIN32
+    LARGE_INTEGER f, c;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return (int64_t)((c.QuadPart / f.QuadPart) * 1000000000LL + (c.QuadPart % f.QuadPart) * 1000000000LL / f.QuadPart);
+#else
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000000000ll + t.tv_nsec;
+#endif
+}
+/* (S) published by the game before each call it makes */
+uint32_t rpr_maps_generation(void) { return r_state ? (uint32_t)__atomic_load_n(&r_state->maps_gen, __ATOMIC_ACQUIRE) : 0; }
+/* (R) the virtual pools' table's own generation: it moves with every change the host's nvn_vmap_generation counts */
+uint32_t rpr_vmap_generation(void) { return (uint32_t)(__atomic_load_n(&RENDER_ARENA->gen, __ATOMIC_ACQUIRE) >> 1); }
+void rpr_free_pages(uint32_t *pages) { free(pages); }
+uintptr_t rpr_vulkan_loader_proc(void) { return 0; }   /* (the process loads its own Vulkan loader) */
+int rpr_guest_memfd(void) { return r_start ? r_start->guest_fd : -1; }
+/* (the renderer's files are its own process's, in its own sandbox: nothing to ask the builder through the game) */
+int rpr_builder_file_fd(int op, uint32_t flags, uint32_t mode, const char *path, const char *path2, int *err, int *fd) {
+    (void)op, (void)flags, (void)mode, (void)path, (void)path2;
+    if (err) *err = 0;
+    if (fd) *fd = -1;
+    return -1;
+}
+void rpr_romfs_free(void *p) { free(p); }
+void rpr_game_texture_replacement_free(void *pixels) { free(pixels); }
+
+/* ---- T by hand: lists and pictures copied into this process's heap ---- */
+static int64_t read_pages(rp_rd *a, uint32_t **pages) {
+    const uint64_t n = rp_rd_u64(a);
+    const void *p = rp_rd_exact(a, rpb_mul(n, 4));
+    *pages = NULL;
+    if (rp_rd_done(a) || n > PAGES_MAX || (n && !p)) return 0;
+    uint32_t *copy = (uint32_t *)malloc(n ? (size_t)n * 4 : 4);
+    if (!copy) return 0;
+    if (n) memcpy(copy, p, (size_t)n * 4);
+    *pages = copy;
+    return (int64_t)n;
+}
+int64_t rpr_collect_written(uint32_t **pages) {
+    rp_wr w;
+    rp_wr_init(&w);
+    rp_rd a;
+    const int st = rpx_call(rp_r_ep, RP_CB_COLLECT_WRITTEN, NULL, &w, &a);
+    rp_wr_free(&w);
+    if (st) {
+        rpx_failed("collect_written", st);
+        *pages = NULL;
+        return 0;
+    }
+    return read_pages(&a, pages);
+}
+int64_t rpr_collect_written_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) {
+    rp_wr w;
+    rp_wr_init(&w);
+    rp_wr_u64(&w, n > 0 ? (uint64_t)n : 0);
+    rp_wr_bytes(&w, ranges ? (const void *)ranges : "", n > 0 ? (uint64_t)n * 16 : 0);
+    rp_rd a;
+    const int st = rpx_call(rp_r_ep, RP_CB_COLLECT_WRITTEN_IN, NULL, &w, &a);
+    rp_wr_free(&w);
+    if (st) {
+        rpx_failed("collect_written_in", st);
+        *pages = NULL;
+        return 0;
+    }
+    return read_pages(&a, pages);
+}
+uint8_t *rpr_romfs_read(const char *rel, size_t *n, size_t limit) {
+    *n = 0;
+    rp_wr w;
+    rp_wr_init(&w);
+    rp_wr_u64(&w, limit);
+    rp_wr_str(&w, rel);
+    rp_rd a;
+    const int st = rpx_call(rp_r_ep, RP_CB_ROMFS_READ, NULL, &w, &a);
+    rp_wr_free(&w);
+    if (st) {
+        rpx_failed("romfs_read", st);
+        return NULL;
+    }
+    uint64_t k = 0;
+    const void *p = rp_rd_bytes(&a, &k, limit);
+    if (!p || rp_rd_done(&a)) return NULL;
+    uint8_t *copy = (uint8_t *)malloc(k ? (size_t)k : 1);
+    if (copy) memcpy(copy, p, (size_t)k), *n = (size_t)k;
+    return copy;
+}
+void *rpr_game_texture_replacement_image(int i, uint32_t max_side, uint32_t *w_, uint32_t *h_) {
+    *w_ = *h_ = 0;
+    rp_wr w;
+    rp_wr_init(&w);
+    rp_wr_u64(&w, (uint64_t)(int64_t)i);
+    rp_wr_u64(&w, max_side);
+    rp_rd a;
+    const int st = rpx_call(rp_r_ep, RP_CB_GAME_TEXTURE_REPLACEMENT_IMAGE, NULL, &w, &a);
+    rp_wr_free(&w);
+    if (st) {
+        rpx_failed("game_texture_replacement_image", st);
+        return NULL;
+    }
+    const uint64_t wd = rp_rd_u64(&a), ht = rp_rd_u64(&a);
+    if (wd > 65536 || ht > 65536 || (max_side && (wd > max_side || ht > max_side))) return NULL;
+    const void *p = rp_rd_exact(&a, rpb_mul(rpb_mul(wd, ht), 4));
+    if (!p || rp_rd_done(&a)) return NULL;
+    void *copy = malloc((size_t)(wd * ht * 4));
+    if (copy) memcpy(copy, p, (size_t)(wd * ht * 4)), *w_ = (uint32_t)wd, *h_ = (uint32_t)ht;
+    return copy;
+}
+const char *rpr_engine_text(const char *lang, const char *english) {
+    rp_wr w;
+    rp_wr_init(&w);
+    rp_wr_str(&w, lang);
+    rp_wr_str(&w, english);
+    rp_rd a;
+    const int st = rpx_call(rp_r_ep, RP_CB_ENGINE_TEXT, NULL, &w, &a);
+    rp_wr_free(&w);
+    if (st) {
+        rpx_failed("engine_text", st);
+        return english;
+    }
+    const uint64_t same = rp_rd_u64(&a);
+    const char *r = rp_rd_str(&a, RP_STR_MAX);
+    if (rp_rd_done(&a) || same) return english;
+    return rpx_intern(r);
+}
+int rpr_ab_value(const char *name, int normal) {
+    if (!r_words[INIT_AB]) return normal;   /* (no A/B planned: the host would answer `normal` too) */
+    rp_wr w;
+    rp_wr_init(&w);
+    rp_wr_u64(&w, (uint64_t)(int64_t)normal);
+    rp_wr_str(&w, name);
+    rp_rd a;
+    const int st = rpx_call(rp_r_ep, RP_CB_AB_VALUE, NULL, &w, &a);
+    rp_wr_free(&w);
+    if (st) return normal;
+    return (int)(int64_t)rp_rd_u64(&a);
+}
+
+/* ---- the calls served by hand ---- */
+int rpd_nvn_wait(void *user, rp_rd *in, rp_wr *out, int run) {
+    (void)user;
+    const uint64_t fence = rp_rd_u64(in), timeout = rp_rd_u64(in);
+    if (rp_rd_done(in)) return RP_E_CHECK;
+    if (!run) return 0;
+    if (!rp_r_vk || !rp_r_vk->nvn_wait) return RP_E_OP;
+    rp_wr_u64(out, (uint64_t)(int64_t)rp_r_vk->nvn_wait(fence, timeout));
+    return 0;
+}
+
+static void shot_done_tramp(void *ctx, int64_t present, int ok) {
+    rp_wr w;
+    rp_wr_init(&w);
+    rp_wr_u64(&w, (uint64_t)(uintptr_t)ctx);
+    rp_wr_u64(&w, (uint64_t)present);
+    rp_wr_u64(&w, (uint64_t)(int64_t)ok);
+    rp_rd a;
+    const int st = rpx_call(rp_r_ep, RP_CB_SHOT_DONE, NULL, &w, &a);
+    rp_wr_free(&w);
+    if (st) rpx_failed("shot's done", st);
+}
+static int shot_serve(rp_rd *in, rp_wr *out, int run, int full) {
+    const uint64_t after = rp_rd_u64(in), ticket = rp_rd_u64(in);
+    const char *path = rp_rd_str(in, 4096);
+    if (rp_rd_done(in)) return RP_E_CHECK;
+    if (!run) return 0;
+    void (*done)(void *, int64_t, int) = ticket ? shot_done_tramp : NULL;
+    void *ctx = (void *)(uintptr_t)ticket;
+    int r;
+    if (full) r = rp_r_vk && rp_r_vk->shot_full ? rp_r_vk->shot_full(path, done, ctx) : 0;
+    else r = rp_r_vk && rp_r_vk->shot ? rp_r_vk->shot(path, (int64_t)after, done, ctx) : 0;
+    rp_wr_u64(out, (uint64_t)(int64_t)r);
+    return 0;
+}
+int rpd_shot(void *user, rp_rd *in, rp_wr *out, int run) { (void)user; return shot_serve(in, out, run, 0); }
+int rpd_shot_full(void *user, rp_rd *in, rp_wr *out, int run) { (void)user; return shot_serve(in, out, run, 1); }
+
+static void trial_apply_tramp(void *state, uint64_t generation) {
+    rp_wr w;
+    rp_wr_init(&w);
+    rp_wr_u64(&w, (uint64_t)(uintptr_t)state);
+    rp_wr_u64(&w, generation);
+    rp_rd a;
+    const int st = rpx_call(rp_r_ep, RP_CB_TRIAL_APPLY, NULL, &w, &a);
+    rp_wr_free(&w);
+    if (st) rpx_failed("output_trial_publish's apply", st);
+}
+int rpd_output_trial_publish(void *user, rp_rd *in, rp_wr *out, int run) {
+    (void)user;
+    const uint64_t serial = rp_rd_u64(in), token = rp_rd_u64(in);
+    if (rp_rd_done(in) || token > 8) return RP_E_CHECK;
+    if (!run) return 0;
+    if (!rp_r_vk || !rp_r_vk->output_trial_publish) return RP_E_OP;
+    const int r = rp_r_vk->output_trial_publish(serial, token ? trial_apply_tramp : NULL, (void *)(uintptr_t)token);
+    rp_wr_u64(out, (uint64_t)(int64_t)r);
+    return 0;
+}
+
+/* texels: the buffer's address checked to hold what the copy may reach (every row at most 16 bytes a texel, as the
+   widest format's), or the copy padded to that much */
+static uint64_t texels_reach(const NVNcopyRegion *r, uint64_t row, uint64_t img) {
+    if (!r || r->width <= 0 || r->height <= 0 || r->depth < 0) return 0;
+    const uint64_t wb = (uint64_t)r->width * 16, depth = r->depth > 1 ? (uint64_t)r->depth : 1;
+    const uint64_t rows = rpb_mul((uint64_t)r->height, row ? row : wb), slices = rpb_mul(depth, img ? img : rows);
+    const uint64_t n = slices + rows + wb;
+    return n > RP_BIG_MAX ? 0 : n;
+}
+static int texels_serve(rp_rd *in, rp_wr *out, int run, int write) {
+    (void)out;
+    const uint64_t level = rp_rd_u64(in), layer0 = rp_rd_u64(in), row = rp_rd_u64(in), img = rp_rd_u64(in);
+    const nvn_tex *t = (const nvn_tex *)rp_rd_shared(in, sizeof(nvn_tex));
+    const NVNcopyRegion *r = (const NVNcopyRegion *)rp_rd_shared(in, sizeof(NVNcopyRegion));
+    const uint64_t kind = rp_rd_u64(in);
+    const uint64_t reach = texels_reach(r, row, img);
+    void *data = NULL;
+    uint8_t *padded = NULL;
+    if (kind == 1) {
+        const uint64_t p = rp_rd_u64(in);
+        if (!reach || !rp_mem_holds(&rp_shared_mem, p, reach)) in->bad = 1;
+        data = (void *)(uintptr_t)p;
+    } else if (kind == 2 && write) {
+        uint64_t n = 0;
+        const void *p = rp_rd_bytes(in, &n, RP_BIG_MAX);
+        if (!p || !reach) in->bad = 1;
+        else if (run) {
+            padded = (uint8_t *)calloc(1, (size_t)(n > reach ? n : reach));
+            if (padded) memcpy(padded, p, (size_t)n);
+            data = padded;
+        }
+    } else {
+        in->bad = 1;
+    }
+    if (rp_rd_done(in) || !t || !r) {
+        free(padded);
+        return RP_E_CHECK;
+    }
+    if (!run) return 0;
+    if (!data || !rp_r_vk) {
+        free(padded);
+        return RP_E_SYS;
+    }
+    if (write && rp_r_vk->nvn_write_texels)
+        rp_r_vk->nvn_write_texels(t, (unsigned)level, (unsigned)layer0, r, (const uint8_t *)data, row, img);
+    else if (!write && rp_r_vk->nvn_read_texels)
+        rp_r_vk->nvn_read_texels(t, (unsigned)level, (unsigned)layer0, r, (uint8_t *)data, row, img);
+    free(padded);
+    return 0;
+}
+int rpd_nvn_read_texels(void *user, rp_rd *in, rp_wr *out, int run) { (void)user; return texels_serve(in, out, run, 0); }
+int rpd_nvn_write_texels(void *user, rp_rd *in, rp_wr *out, int run) { (void)user; return texels_serve(in, out, run, 1); }
+
+/* ---- the start: mkwvk_init with this process's proxy host, run on the twin of the game's thread that asked ---- */
+static void publish(void) {
+    if (!r_state || !r_inited || !rp_r_vk) return;
+    if (rp_r_vk->nvn_fence) atomic_max(&r_state->fence, rp_r_vk->nvn_fence());
+    if (rp_r_vk->nvn_replayed) atomic_max(&r_state->replayed, rp_r_vk->nvn_replayed());
+}
+
+static int dec_init(void *user, rp_rd *in, rp_wr *out, int run) {
+    (void)user;
+    uint64_t w[INIT_WORDS];
+    for (int i = 0; i < INIT_WORDS; i++) w[i] = rp_rd_u64(in);
+    if (rp_rd_done(in) || w[INIT_VERSION] != MKWVK_API_VERSION) return RP_E_CHECK;
+    /* (the guest window must be where this process mapped it, no larger) */
+    if (!r_start || w[INIT_GUEST] != (uint64_t)(uintptr_t)r_start->guest || !w[INIT_GUEST_SIZE] ||
+        w[INIT_GUEST_SIZE] > r_start->guest_size)
+        return RP_E_CHECK;
+    if (!run) return 0;
+    if (__atomic_load_n(&r_inited, __ATOMIC_ACQUIRE)) return RP_E_CHECK;   /* (once a run) */
+    memcpy(r_words, w, sizeof r_words);
+    rp_shared_mem.guest_lo = w[INIT_GUEST];
+    rp_shared_mem.guest_hi = w[INIT_GUEST] + w[INIT_GUEST_SIZE];
+    rp_shared_mem.arena = 1;
+    rp_gen_render_host(&r_host);
+    const MkwVkRenderer *vk = r_start->init ? r_start->init(&r_host) : NULL;
+    if (vk && vk->version != MKWVK_API_VERSION) vk = NULL;
+    rp_r_vk = vk;
+    __atomic_store_n(&r_inited, 1, __ATOMIC_RELEASE);
+    if (vk) __atomic_store_n(&r_state->serving, 1, __ATOMIC_RELEASE);
+    publish();
+    rp_wr_u64(out, vk ? vk->version : 0);
+    return 0;
+}
+int rps_init(void *user, const rp_msg *in, rp_msg *out) { return rpx_serve(user, in, out, dec_init); }
+int rpk_init(const rp_msg *in) { return rpx_check(in, dec_init); }
+int rps_close_asked(void *user, const rp_msg *in, rp_msg *out) {
+    (void)user, (void)in, (void)out;
+    if (r_start && r_start->close_asked) r_start->close_asked();
+    return 0;
+}
+
+/* the publisher: replayed moves on its own (the replay thread), so it is published every 100 us besides after each
+   call; nvn_replayed also runs the renderer's queue_flush_poll, which the game's polls used to drive */
+static volatile int pub_stop;
+#ifdef _WIN32
+static DWORD WINAPI publisher(LPVOID a) {
+    (void)a;
+    while (!pub_stop) publish(), Sleep(1);
+    return 0;
+}
+#else
+static void *publisher(void *a) {
+    (void)a;
+    const struct timespec tick = {0, 100000};
+    while (!__atomic_load_n(&pub_stop, __ATOMIC_ACQUIRE)) {
+        publish();
+        nanosleep(&tick, NULL);
+    }
+    return NULL;
+}
+#endif
+
+int rp_render_run(void *arena, size_t size, intptr_t peer, const rp_render_start *st) {
+    r_start = st;
+    rp_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.arena = arena, cfg.size = size, cfg.side = RP_SIDE_RENDER;
+    cfg.ops = rp_gen_render_ops, cfg.n_ops = RP_OPS;
+    cfg.calls_hash = RP_CALLS_HASH;
+    cfg.spin_ns = -1, cfg.peer = peer;
+    rp_endpoint *ep;
+    const int r = rp_endpoint_open(&cfg, &ep);
+    if (r) {
+        rpx_say("rp: the control arena refused (%s%s)", rp_error_name(r), "");
+        return 3;
+    }
+    rp_r_ep = ep;
+    r_state = rp_endpoint_state(ep);
+    rpx_after_serve = publish;
+#ifdef _WIN32
+    HANDLE pub = CreateThread(NULL, 0, publisher, NULL, 0, NULL);
+#else
+    pthread_t pub;
+    const int has_pub = pthread_create(&pub, NULL, publisher, NULL) == 0;
+#endif
+    while (!rp_peer_gone(ep) && !(st->should_end && st->should_end())) {
+#ifdef _WIN32
+        Sleep(50);
+#else
+        const struct timespec t = {0, 50000000};
+        nanosleep(&t, NULL);
+#endif
+    }
+    __atomic_store_n(&pub_stop, 1, __ATOMIC_RELEASE);
+#ifdef _WIN32
+    if (pub) WaitForSingleObject(pub, INFINITE), CloseHandle(pub);
+#else
+    if (has_pub) pthread_join(pub, NULL);
+#endif
+    rpx_after_serve = NULL;
+    /* (the endpoint stays open: the renderer's threads may still be inside a callback, and the process ends next) */
+    return 0;
+}
+
+#endif /* RP_GEN_RENDER */

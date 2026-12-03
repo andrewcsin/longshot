@@ -182,30 +182,19 @@ static int reserve_guest(void) {
        step: MAP_NORESERVE). Decommitting is madvise (host/posix/win32_posix.c VirtualFree): the pages read as zero. */
     void hos_commit_init(void);
     hos_commit_init();   /* (the crash report) */
+    {   /* (the renderer in its own process: the builder's memfd, shared with it, whatever udmabuf says; host/rp_game.c) */
+        int rp_game_map_guest(void *at, uint64_t size);
+        const int fd = rp_game_map_guest((void *)A64_HOST_BASE, GUEST_SPACE);
+        if (fd >= 0) {
+            hos_guest_memfd = fd;
+            hos_core_without_shared();
+            return 1;
+        }
+    }
     /* The window is a memfd's, shared, so the Vulkan back end can hand the GPU the game's own pages as a dma-buf
        (udmabuf, gpu/vk/vk_memory.cpp import_dma_buf) instead of a host pointer: amdgpu checks every page of a host-pointer
        import again at each command submission, 15-45 ms a submission in Kokiri Forest. Pages of a shared mapping are freed
        with MADV_REMOVE, not MADV_DONTNEED (hos_posix_guest_discard). HOS_GUEST_MEMFD=0: anonymous memory, as before */
-    /* (the renderer process split, LONGSHOT_RENDER_PROCESS: the builder made the memfd and handed it to the renderer
-       process too, gpu/proc/rp_role.h. Mapped as ours would be; the split's window is always the memfd) */
-    {
-        const char *v = getenv("LONGSHOT_RP_GUEST");
-        char *end = NULL;
-        const long fd = v && *v ? strtol(v, &end, 10) : -1;
-        if (fd >= 0 && end && !*end) {
-            void *p = mmap((void *)A64_HOST_BASE, GUEST_SPACE, PROT_READ | PROT_WRITE,
-                           MAP_SHARED | MAP_FIXED_NOREPLACE | MAP_NORESERVE, (int)fd, 0);
-            if (p == (void *)A64_HOST_BASE) {
-                fcntl((int)fd, F_SETFD, FD_CLOEXEC);
-                hos_guest_memfd = (int)fd;
-                hos_core_without_shared();
-                hos_log("mem: the guest window is the builder's memfd (%ld), shared with the renderer process", fd);
-                return 1;
-            }
-            if (p != MAP_FAILED) munmap(p, GUEST_SPACE);
-            hos_log("mem: the builder's guest memfd (%ld) could not be mapped (errno %d): the game's own", fd, errno);
-        }
-    }
     {
         /* (only where /dev/udmabuf can be opened: a shared mapping's pages cannot be host-pointer imports (RADV:
            VK_ERROR_INVALID_EXTERNAL_HANDLE), so a pool udmabuf refused would be no import at all. A pool larger than udmabuf's

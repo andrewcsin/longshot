@@ -43,6 +43,8 @@ static int wgr_start(void *hwnd) { (void)hwnd; return 0; }
 static void flush_early(void) {}
 static const MkwVkRenderer *load_vulkan(const char *dll);
 int rx_startup_view(LsStartupView *out);
+static const int vk_host = 0;   /* (the renderer in its own process: none here, host/rp_game.c) */
+static const MkwVkRenderer *rp_game_renderer(const int *host, void *hwnd) { (void)host, (void)hwnd; return NULL; }
 """
 
 AFTER = r"""

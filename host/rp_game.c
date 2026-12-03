@@ -1,0 +1,151 @@
+/* (longshot) The renderer in its own process, the game's side (the render-process plan, phase 3: headless, Linux).
+   When the builder started a renderer role for this run it hands the game the split's memory in the environment
+   (gpu/proc/rp_role.h): the guest window's memfd (host/hos_main.c reserve_guest maps it), the render arena's
+   (host/render_arena.c), and the control arena's. host/rx_backend.c then asks rp_game_renderer for the renderer: the
+   transport opened on the control arena, mkwvk_init run in the renderer's process, and a proxy MkwVkRenderer
+   (gpu/proc/rp_calls_gen.c) whose calls cross. Anything missing or refused leaves the run to the renderer in this process,
+   as without the split.
+
+   This file sees nothing of host/hos.h: the transport's and the marshalling's code is included whole (one translation
+   unit, nothing exported but the functions below), and what it needs of the host is declared here. */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+#include <stddef.h>
+#include <stdint.h>
+
+#include "../gpu/vk/vk_api.h"
+
+int rp_game_env_fd(const char *name);
+int rp_game_map_guest(void *at, uint64_t size);
+int rp_game_map_arena(void *at, uint64_t size);
+const MkwVkRenderer *rp_game_renderer(const MkwVkHost *host, void *hwnd);
+void rp_game_close(void);
+int rp_game_split(void);
+
+#ifdef __linux__
+
+#define RP_GEN_GAME
+#include "../gpu/proc/rp_transport.c"
+#include "../gpu/proc/rp_marshal.c"
+#include "../gpu/proc/rp_calls_gen.c"
+#include "../gpu/proc/rp_custom.c"
+#include "../gpu/proc/rp_role.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+void hos_log(const char *fmt, ...);
+#include "../gpu/vk/compat/longshot_env.h"   /* (env_on) */
+int nvn_native_on(void);
+int nvn_fmt_bpb(int format, int *bw, int *bh);
+int hos_ab_planned(void);
+
+#define RP_TICK_HZ 31250000ull   /* host/hos.h HOS_TICK_HZ (MkwVkHost.ticks' rate) */
+
+static int guest_shared, arena_shared, split_on;
+
+/* a descriptor the builder put in the environment (decimal), or -1 */
+int rp_game_env_fd(const char *name) {
+    const char *v = getenv(name);
+    if (!v || !*v) return -1;
+    char *end;
+    const long fd = strtol(v, &end, 10);
+    return *end || fd < 0 || fd > 1 << 20 ? -1 : (int)fd;
+}
+
+static int map_shared(const char *env, void *at, uint64_t size, const char *what) {
+    const int fd = rp_game_env_fd(env);
+    if (fd < 0) return -1;
+    void *p = mmap(at, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED_NOREPLACE | MAP_NORESERVE, fd, 0);
+    if (p == at) {
+        fcntl(fd, F_SETFD, FD_CLOEXEC);   /* (no program the game starts inherits it) */
+        hos_log("rp: %s is the renderer process's too (descriptor %d)", what, fd);
+        return fd;
+    }
+    const int err = errno;
+    if (p != MAP_FAILED) munmap(p, size);
+    hos_log("rp: %s could not be mapped from the builder's descriptor (errno %d): the renderer runs in this process", what, err);
+    return -2;
+}
+
+/* host/hos_main.c reserve_guest: the guest window from the builder's memfd. The descriptor (>= 0) when mapped; -1 when the
+   builder gave none; -2 when it could not be mapped (the caller makes the window as without the split) */
+int rp_game_map_guest(void *at, uint64_t size) {
+    const int fd = map_shared(RP_ENV_GUEST, at, size, "the guest window");
+    guest_shared = fd >= 0;
+    return fd;
+}
+/* host/render_arena.c: the same for the render arena */
+int rp_game_map_arena(void *at, uint64_t size) {
+    const int fd = map_shared(RP_ENV_ARENA, at, size, "the render arena");
+    arena_shared = fd >= 0;
+    if (fd >= 0) close(fd);   /* (the mapping holds it) */
+    return fd;
+}
+
+int rp_game_split(void) { return split_on; }
+
+static void log_line(const char *line) { hos_log("%s", line); }
+
+/* the bytes WriteTexels' copy reads (host/rx_backend.c rx_nvn_write_texels' rule): for a buffer outside the guest window */
+static uint64_t texels_size(const nvn_tex *t, const NVNcopyRegion *r, uint64_t row, uint64_t img) {
+    int bw = 1, bh = 1;
+    const int bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
+    if (bpb <= 0 || bw <= 0 || bh <= 0 || r->width <= 0 || r->height <= 0) return 0;
+    const uint64_t wb = (uint64_t)((r->width + bw - 1) / bw) * (uint64_t)bpb, hb = (uint64_t)((r->height + bh - 1) / bh);
+    const uint64_t depth = r->depth > 0 ? (uint64_t)r->depth : 1;
+    return (depth - 1) * img + (hb - 1) * row + wb;
+}
+
+/* The split's renderer, or NULL (the caller loads longshot_vk in this process) */
+const MkwVkRenderer *rp_game_renderer(const MkwVkHost *host, void *hwnd) {
+    const int control = rp_game_env_fd(RP_ENV_CONTROL);
+    if (control < 0) return NULL;   /* (no split this run) */
+    rpx_log_fn = log_line;
+    if (hwnd || !env_on("HOS_HEADLESS")) {   /* (phase 3: the renderer's process has no window yet) */
+        hos_log("rp: the renderer's own process is headless only for now (HOS_HEADLESS=1): it runs in this process");
+        return NULL;
+    }
+    if (!guest_shared || !arena_shared) {
+        hos_log("rp: the guest window or the render arena is not the renderer process's too: it runs in this process");
+        return NULL;
+    }
+    if (!nvn_native_on()) {
+        hos_log("rp: the renderer's own process needs the native NVN layer: it runs in this process");
+        return NULL;
+    }
+    void *arena = mmap(NULL, RP_ARENA_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, control, 0);
+    if (arena == MAP_FAILED) {
+        hos_log("rp: the control arena could not be mapped (errno %d): the renderer runs in this process", errno);
+        return NULL;
+    }
+    rp_game_texels_size = texels_size;
+    const rp_game_start st = {hos_ab_planned(), RP_TICK_HZ};
+    const MkwVkRenderer *r = rp_game_open(arena, RP_ARENA_SIZE, host, &st);
+    if (!r) {
+        munmap(arena, RP_ARENA_SIZE);
+        return NULL;
+    }
+    split_on = 1;
+    hos_log("rp: the renderer runs in its own process (calls %#llx)", (unsigned long long)RP_CALLS_HASH);
+    return r;
+}
+
+void rp_game_close(void) {
+    if (split_on) rp_game_close_asked();
+}
+
+#else /* !__linux__: the split is Linux only for now (Windows: phase 6) */
+
+int rp_game_env_fd(const char *name) { return (void)name, -1; }
+int rp_game_map_guest(void *at, uint64_t size) { return (void)at, (void)size, -1; }
+int rp_game_map_arena(void *at, uint64_t size) { return (void)at, (void)size, -1; }
+const MkwVkRenderer *rp_game_renderer(const MkwVkHost *host, void *hwnd) { return (void)host, (void)hwnd, NULL; }
+void rp_game_close(void) {}
+int rp_game_split(void) { return 0; }
+
+#endif

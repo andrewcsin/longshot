@@ -1,6 +1,7 @@
 """gpu/vk/rp_calls.def lists every member of the renderer interface (gpu/vk/vk_api.h's MkwVkRenderer and MkwVkHost) for the
 renderer's own process: one row a member, in the table's order, with its return type and arguments as vk_api.h declares
-them, whether the caller may wait in it (BLOCKS or PROMPT) and the thread that calls it. Fails when the two disagree: a
+them, whether the caller may wait in it (BLOCKS or PROMPT), how it crosses in the split (T, S, L, I or R) and the thread
+that calls it. Fails when the two disagree: a
 member added, removed, renamed, moved or retyped without its row, or a row with no member. Game-free, Python's standard
 library only.
 
@@ -14,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 API = ROOT / "gpu" / "vk" / "vk_api.h"
 DEF = ROOT / "gpu" / "vk" / "rp_calls.def"
-ROW = re.compile(r'^(RP_CALL|RP_CALLBACK)\((\w+), "([^"]*)", "([^"]*)", (BLOCKS|PROMPT), "([^"]+)"\)$')
+ROW = re.compile(r'^(RP_CALL|RP_CALLBACK)\((\w+), "([^"]*)", "([^"]*)", (BLOCKS|PROMPT), ([TSLIR]), "([^"]+)"\)$')
 
 
 def _code(text):

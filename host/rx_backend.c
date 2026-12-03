@@ -864,10 +864,18 @@ static const MkwVkRenderer *load_vulkan(const char *dll) {
     return r;
 }
 
+/* (longshot) the renderer in its own process (host/rp_game.c), when the builder made one for this run: the same table,
+   its calls crossing to longshot_vk there. NULL: none, or refused, and longshot_vk loads here as without it */
+const MkwVkRenderer *rp_game_renderer(const MkwVkHost *host, void *hwnd);
+void rp_game_close(void);
+int rp_game_split(void);
+
 int rx_start(void *hwnd) {
     /* (longshot: Vulkan, the only renderer; RX_BACKEND, which once picked the WebGPU one, is not read) */
     const char *dll = "longshot_vk.dll";
-    const MkwVkRenderer *r = load_vulkan(dll);
+    const MkwVkRenderer *r = rp_game_renderer(&vk_host, hwnd);
+    if (r) dll = "its own process";
+    else r = load_vulkan(dll);
     /* (the crash report's renderer: builder/crates/crash/src/facts.rs reads it. Before start(), which prepares the shaders: a crash in there
        is a crash of this renderer too) */
     if (r) hos_log("report: renderer Vulkan");
@@ -915,6 +923,10 @@ void rx_close_asked(void) {
     /* (then a game held by Pause in background goes on, before the renderer's close waits for frames presented) */
     void hos_background_close_asked(void);
     hos_background_close_asked();
+    if (rp_game_split()) {   /* (the renderer's own process: its mkwvk_close_asked there) */
+        rp_game_close();
+        return;
+    }
     if (!vk_module) return;
     void (*close_asked)(void) = (void (*)(void))(void *)GetProcAddress(vk_module, "mkwvk_close_asked");
     if (close_asked) close_asked();

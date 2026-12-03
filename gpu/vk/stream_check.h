@@ -3,6 +3,7 @@
 // a hijacked game could write anything there, so nothing past these checks trusts a header's size.
 #pragma once
 #include "../render/rx_nvn.h"
+#include "../render/render_arena.h"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -34,6 +35,26 @@ inline StreamBad stream_check_recording(const uint8_t* rec) {
         if (h.op == NOP_END) return kStreamOk;
         p += h.size;
     }
+}
+
+/// A pointer a record holds, before the replay reads through it (the plan's section 9, row 2). A program (NOP_BIND_PROGRAM)
+/// is the game's own object: wholly in the guest window [base, base + size). A texture (NOP_SET_RT, the copies,
+/// NOP_CLEAR_TEX) is the host's copy of one (host/nvn_native.c tex_copy): wholly in the render arena. Both 8-aligned. Any
+/// other is none (nullptr): with the renderer in its own process a hijacked game could write any address there.
+template <class T>
+inline const T* rec_guest_obj(const T* p, const uint8_t* base, uint64_t size) {
+    const uintptr_t q = reinterpret_cast<uintptr_t>(p), b = reinterpret_cast<uintptr_t>(base);
+    return p && !(q & 7) && q >= b && q - b <= size && sizeof(T) <= size - (q - b) ? p : nullptr;
+}
+inline const nvn_tex* rec_tex(const nvn_tex* p) {
+    return p && !(reinterpret_cast<uintptr_t>(p) & 7) && render_arena_holds(p, sizeof *p) ? p : nullptr;
+}
+/// a texture a record names, none or a copy in the arena: whether the op may use it
+inline bool rec_tex_ok(const nvn_tex* p) { return !p || rec_tex(p); }
+/// NOP_SET_RT's targets: each outside the arena taken as none
+inline void rec_check_rt(nvn_p_set_rt& r) {
+    for (auto& c : r.color) c = rec_tex(c);
+    r.depth = rec_tex(r.depth);
 }
 
 }  // namespace mkwvk

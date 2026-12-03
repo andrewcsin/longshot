@@ -13,7 +13,7 @@
 //!
 //! Every change is the game's (a mod, the control bridge, the menu through the settings service:
 //! [`OptionsFile::set_line`]): what the engine's settings do to each other is made here ([`crate::engine_rules`]: the
-//! Quality preset's rows, Custom once a row a preset sets is changed, Auto (this PC), Set up for a weak laptop), then the
+//! Quality preset's rows, Custom once a row a preset sets is changed, Auto (this PC)), then the
 //! snapshot goes to the renderer and the host. The renderer writes nothing back: it reports facts (its capabilities and
 //! status: this PC's hardware, what it measured in play), and the game's rules take them at its frame ([`frame`]).
 //! The host's bindings are read back into the controls' lines after each snapshot (a Layout preset applied).
@@ -95,8 +95,6 @@ struct Facts {
     load_serial: std::sync::atomic::AtomicU32,
     /// Auto (this PC)'s tuning is done for this run (settled, or the CPU holds the frame rate).
     tuned: AtomicBool,
-    /// Set up for a weak laptop was applied this run.
-    laptop: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -234,7 +232,8 @@ impl DocOptions {
         for key in launcher.keys() {
             let (Some(d), Some(t)) = (self.decl(key), launcher.value_text(key)) else { continue };
             let Some(text) = held_text(d, t.trim()) else { continue };
-            if before.get(key) != Some(&text) {
+            // (the record read as the line is: one an older Longshot wrote, a preset by its number, is the same choice)
+            if before.get(key).and_then(|was| held_text(d, was)).as_ref() != Some(&text) {
                 doc.set(key, &text);
                 set.push(key.to_owned());
             }
@@ -590,27 +589,6 @@ impl DocOptions {
         }
     }
 
-    /// Set up for a weak laptop pressed ([`engine_rules::weak_laptop_lines`]): its rows set as one preset of the game's.
-    pub fn weak_laptop(&self) {
-        for (k, v) in engine_rules::weak_laptop_lines() {
-            self.put(k, &v.to_string());
-        }
-        let (k, v) = engine_rules::SHADOW_RESOLUTION;
-        crate::menu::set(k, v);
-        self.facts.laptop.store(true, Ordering::Release);
-        host_sys::log::info(
-            "game: Set up for a weak laptop: the game's own upscaler at its smallest share, the plain window scale, the \
-             handheld profile (after a restart), Minimum's mip trimming",
-        );
-        self.changed();
-    }
-
-    /// Whether Set up for a weak laptop was applied this run.
-    #[must_use]
-    pub fn laptop_applied(&self) -> bool {
-        self.facts.laptop.load(Ordering::Acquire)
-    }
-
     /// The controls' lines and the Layout preset put as the host's bindings make them: true when one changed.
     fn put_controls(&self) -> bool {
         let mut changed = false;
@@ -715,6 +693,12 @@ impl DocOptions {
         }
     }
 
+    /// The ReShade presets installed changed: the snapshot made again, so the preset chosen has its place in the new
+    /// list (0, Off, while it is not in it: its line is kept). Nothing owed to the file.
+    pub fn presets_changed(&self) {
+        let _ = self.republish();
+    }
+
     fn changed(&self) {
         self.dirty.store(true, Ordering::Release);
         if !self.republish() {
@@ -814,6 +798,7 @@ fn held_text(d: &SettingDecl, text: &str) -> Option<String> {
         Saved::Int(n) if d.native.codec == api::settings::Codec::Language => api::game_languages::row_code(n),
         Saved::Int(n) | Saved::Device(n, _) => Some(n.to_string()),
         Saved::Size(w, h) => Some(format!("{w}x{h}")),
+        Saved::Preset(_, id) => Some(id),
         Saved::Key(vk) => Some(key_names::name(vk).unwrap_or_default()),
     }
 }
@@ -1128,14 +1113,6 @@ impl api::services::host::SettingsAtStart for AtStart {
         flush();
     }
 
-    fn weak_laptop(&self) -> bool {
-        opened().map(|d| d.weak_laptop()).is_some()
-    }
-
-    fn laptop_applied(&self) -> bool {
-        opened().is_some_and(|d| d.laptop_applied())
-    }
-
     fn preview_held(&self) -> bool {
         let handheld = started_handheld();
         let env = opened().is_some_and(|d| lock(&d.overrides).contains_key("output_res"));
@@ -1295,27 +1272,6 @@ mod tests {
         assert!(has_line(&d, "resolution=2"), "no seesaw: {}", d.text());
         assert!(has_line(&d, "auto_tuned=00000000000000ab"), "settled on this PC: {}", d.text());
         fake_set(None, None);
-    }
-
-    #[test]
-    fn set_up_for_a_weak_laptop_is_a_preset_of_the_games() {
-        let _one = lock(&FAKE_LINK);
-        host_sys::fake::reset();
-        let d = doc("quality_preset=5\ndlss=1\nframe_generation=1\n", &[]);
-        assert!(!d.laptop_applied());
-        d.weak_laptop();
-        for line in [
-            "quality_preset=0",
-            "dlss=0",
-            "upscaling=0",
-            "frame_generation=0",
-            "memory_budget=1",
-            "handheld_profile=1",
-            "intel_shader_compiles=2",
-        ] {
-            assert!(has_line(&d, line), "{line}: {}", d.text());
-        }
-        assert!(d.laptop_applied(), "its row says Applied");
     }
 
     fn has_line(d: &DocOptions, line: &str) -> bool {
@@ -1515,6 +1471,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A record an older Longshot made of the launcher's file holds the preset by its number: the same choice, so the
+    /// one made in the game since stays.
+    #[test]
+    fn a_launcher_s_preset_recorded_by_its_number_does_not_overwrite_the_games_choice() {
+        let _ = api::reshade::publish(api::reshade::list(crate::reshade_presets::packs(Vec::new())));
+        let dir = scratch("launcher-preset");
+        let file = dir.join("settings.toml");
+        std::fs::write(dir.join(settings_file::LAUNCHER_FILE), "reshade_preset=7\n").expect("written");
+        let d = DocOptions::open(Some(file.clone()), options_store::area_decls(), None, &[]);
+        // (as an older Longshot left it: the number recorded, another preset chosen in the game since)
+        d.set_line(settings_file::LAUNCHER_READ, "reshade_preset=7");
+        d.set_line("reshade_preset", "system/reshade-presets:cool");
+        assert!(d.flush());
+        drop(d);
+        let d = DocOptions::open(Some(file), options_store::area_decls(), None, &[]);
+        assert_eq!(d.file_line("reshade_preset").as_deref(), Some("system/reshade-presets:cool"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_settings_file_that_cannot_be_read_is_never_written_this_run() {
         let dir = scratch("unread");
@@ -1636,6 +1611,7 @@ mod tests {
                 Saved::Int(n) => text.push_str(&format!("{}={n}\n", d.key)),
                 Saved::Device(n, _) if d.native.codec.has_line() => text.push_str(&format!("{}={n}\n", d.key)),
                 Saved::Device(..) => continue,
+                Saved::Preset(_, id) => text.push_str(&format!("{}={id}\n", d.key)),
                 Saved::Key(vk) => text.push_str(&format!("{}={}\n", d.key, key_names::name(*vk).unwrap_or_default())),
             }
             held += 1;
@@ -1745,7 +1721,7 @@ mod tests {
         let d = doc("quality_preset=0\nresolution=3\nupscaling=0\nsharpness=0\n", &[]);
         d.set_line("quality_preset", "2");
         for line in
-            ["resolution=2", "upscaling=2", "sharpness=30", "frame_pacing=1", "handheld_profile=1", "memory_budget=2"]
+            ["resolution=2", "upscaling=2", "sharpness=30", "frame_pacing=1", "handheld_profile=0", "memory_budget=2"]
         {
             assert!(has_line(&d, line), "{line} in {}", d.text());
         }

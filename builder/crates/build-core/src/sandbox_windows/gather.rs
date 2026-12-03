@@ -550,6 +550,9 @@ fn finish(input: &Input, grants: &Grants, user: Option<String>, record: Option<S
     for (path, why) in &grants.dropped {
         plan.said.push(format!("sandbox: not granted: {path} ({why})"));
     }
+    for path in &grants.omitted_layers {
+        plan.said.push(format!("sandbox: not granted: {path} (the grant plan is full)"));
+    }
     // (what the confined game must read, probed at its start: the game folder, its user folder, the RomFS, an image
     // from elsewhere; the .nup's handle is the builder's, and the builder adds the .nup itself when it cannot open it)
     let mut needs = String::new();

@@ -907,7 +907,7 @@ fn prepare_file(path: &Path, text: &str) {
 
 /// A Vulkan JSON file's `library_path` (json_library).
 fn json_library(json: &Path) -> Option<Vec<u8>> {
-    let text = std::fs::read(json).ok().filter(|t| t.len() <= 64 << 10)?;
+    let text = crate::addons::read_limited(json)?;
     let at = text.windows(14).position(|w| w == b"\"library_path\"")? + 14;
     let colon = at + text[at..].iter().position(|&c| c == b':')?;
     let q = colon + text[colon..].iter().position(|&c| c == b'"')? + 1;
@@ -976,6 +976,28 @@ fn vulkan_libs(input: &mut Input, env: &Env, cwd: &Path) {
     }
 }
 
+// Resolve existing components even when the final directory or file has yet to be created. A dangling link or
+// an inaccessible component is not a missing directory and must not be accepted as one.
+fn addon_real_path(path: &Path) -> Option<PathBuf> {
+    let mut ancestor = path;
+    let mut missing = Vec::new();
+    loop {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                missing.push(ancestor.file_name()?.to_owned());
+                ancestor = ancestor.parent()?;
+            }
+            Err(_) => return None,
+        }
+    }
+    let mut real = ancestor.canonicalize().ok()?;
+    for part in missing.iter().rev() {
+        real.push(part);
+    }
+    Some(real)
+}
+
 /// The add-ons that are on (crate::addons: the implicit Vulkan layers the loader will put in, the libraries
 /// `LD_PRELOAD` names) and what each asks, checked here: never the home folder or above it, a system folder, nor a base
 /// folder (the settings', data or cache folder) or above it; a written one never at or above the game's own program.
@@ -993,22 +1015,50 @@ fn addons(input: &mut Input, env: &Env, notes: &mut Vec<String>) {
             input.lib_dirs.push(dir.to_path_buf());
         }
     }
+    let protected: Option<Vec<PathBuf>> = bases.all().into_iter().map(addon_real_path).collect();
+    let real_home = home.as_deref().and_then(addon_real_path);
+    let program: Option<Vec<PathBuf>> = input.game_dir.iter().chain(input.program_files.iter()).map(|p| addon_real_path(p)).collect();
     for g in found.grants {
-        let above_base = bases.all().iter().any(|b| b.starts_with(&g.path));
+        let real = addon_real_path(&g.path);
         let writes = g.want != crate::addons::Want::Read;
-        if !narrow(&g.path, home.as_deref()) || above_base || (writes && writes_the_program(input, &g.path)) {
+        let safe = real.as_deref().is_some_and(|p| {
+            let Some(bases) = protected.as_ref() else { return false };
+            let Some(program) = program.as_ref() else { return false };
+            (home.is_none() || real_home.is_some())
+                && narrow(p, real_home.as_deref())
+                && !bases.iter().any(|b| b.starts_with(p))
+                && (!writes || !program.iter().any(|f| f.starts_with(p)))
+        });
+        if !safe {
             notes.push(format!("sandbox: add-on {}: {} is not allowed: too wide", g.addon, g.path.display()));
             continue;
         }
+        let path = real.unwrap();
         match g.want {
-            crate::addons::Want::Read => input.addon_read.push(g.path),
+            crate::addons::Want::Read => input.addon_read.push(path),
             crate::addons::Want::Write => {
-                let _ = std::fs::create_dir_all(&g.path);
-                if is_dir(&g.path) {
-                    input.addon_write.push(g.path);
+                if let Err(e) = std::fs::create_dir_all(&path) {
+                    notes.push(format!("sandbox: add-on {}: cannot create {}: {e}", g.addon, path.display()));
+                } else if path.canonicalize().ok().as_deref() == Some(path.as_path()) && is_dir(&path) {
+                    input.addon_write.push(path);
                 }
             }
-            crate::addons::Want::WriteFile => input.addon_write_files.push(g.path),
+            crate::addons::Want::WriteFile => {
+                let created = path.parent().ok_or_else(|| std::io::Error::other("no parent"))
+                    .and_then(std::fs::create_dir_all)
+                    .and_then(|()| std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map(|_| ()));
+                if let Err(e) = created {
+                    if e.kind() != std::io::ErrorKind::AlreadyExists {
+                        notes.push(format!("sandbox: add-on {}: cannot create {}: {e}", g.addon, path.display()));
+                        continue;
+                    }
+                }
+                if path.canonicalize().ok().as_deref() == Some(path.as_path()) && path.is_file() {
+                    input.addon_write_files.push(path);
+                } else {
+                    notes.push(format!("sandbox: add-on {}: {} is not a resolved file", g.addon, path.display()));
+                }
+            }
         }
     }
 }
@@ -2320,6 +2370,7 @@ mod tests {
         env.insert("HOME".into(), home.clone().into());
         env.insert("XDG_DATA_DIRS".into(), root.join("none").into());
         env.insert("XDG_CONFIG_DIRS".into(), root.join("none").into());
+        env.insert("VK_IMPLICIT_LAYER_PATH".into(), layers.clone().into());
         let start = |env: &Env| gathered(env, &game.join("longshot-game-process"), &[], &game);
         let (off, _) = start(&env);
         assert!(off.addon_read.is_empty() && off.addon_write.is_empty(), "MAKO off: nothing");
@@ -2343,6 +2394,28 @@ mod tests {
         assert!(!allows(&all, &at("x"), FS_READ_FILE), "MAKO_FG_PACKAGE naming the home folder: refused");
         assert!(notes.iter().any(|n| n.contains("MAKO Renderer is on")), "{notes:?}");
         assert!(!served_roots(&i).iter().any(|(_, p, _)| p.starts_with(home.join(".config/mako-render"))));
+        assert!(home.join(".cache/mako_pipeline_cache.bin").is_file(), "the individual cache is created");
+        assert!(i.addon_write_files.contains(&home.join(".cache/mako_pipeline_cache.bin")));
+        // MangoHud's output folder must not reach a protected directory through a link.
+        std::fs::write(layers.join("mango.json"), r#"{"layer":{"name":"VK_LAYER_MANGOHUD_overlay"}}"#).unwrap();
+        let config = home.join("mango.conf");
+        env.insert("MANGOHUD_CONFIGFILE".into(), config.clone().into());
+        for target in [&home, &game] {
+            let link = home.join("output-link");
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            std::fs::write(&config, format!("output_folder={}\n", link.display())).unwrap();
+            let (i, notes) = start(&env);
+            assert!(!i.addon_write.iter().any(|p| p == target || p == &target.join("new")));
+            assert!(notes.iter().any(|n| n.contains("MangoHud") && n.contains("too wide")));
+            std::fs::remove_file(link).unwrap();
+        }
+        let dangling = home.join("dangling");
+        std::os::unix::fs::symlink(home.join("absent"), &dangling).unwrap();
+        std::fs::write(&config, format!("output_folder={}/child\n", dangling.display())).unwrap();
+        let (i, notes) = start(&env);
+        assert!(!i.addon_write.contains(&home.join("absent/child")));
+        assert!(notes.iter().any(|n| n.contains("MangoHud") && n.contains("too wide")));
+
         std::fs::remove_dir_all(&root).unwrap();
     }
 

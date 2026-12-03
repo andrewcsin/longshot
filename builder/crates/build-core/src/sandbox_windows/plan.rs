@@ -123,6 +123,8 @@ pub struct Grants {
     pub g: Vec<Grant>,
     /// What was not granted, and why ([`DROPPED_MAX`] at most).
     pub dropped: Vec<(String, &'static str)>,
+    /// Layer libraries omitted because the plan is full.
+    pub omitted_layers: Vec<String>,
     /// A grant did not fit: the plan is short of one, which only denies more.
     pub full: bool,
     /// The grants added now are the builder's roots.
@@ -211,6 +213,9 @@ impl Grants {
         self.g.retain(|g| !g.gone);
         if self.g.len() >= GRANTS_MAX {
             self.full = true;
+            if why == LAYER_LIBRARY {
+                self.omitted_layers.push(norm);
+            }
             return;
         }
         self.g.push(Grant { path: norm, access, make: make && !file, served: self.serving, why, gone: false });
@@ -494,7 +499,7 @@ pub fn plan(input: &Input) -> (bool, Grants) {
         p.add(i, Some(path), *access, *access == Access::Write, "an add-on's own place (crate::addons)");
     }
     p.serving = false;
-    for f in i.layer_libraries.iter().take(8) {
+    for f in &i.layer_libraries {
         p.add(i, Some(f), Access::FileRead, false, LAYER_LIBRARY);
     }
     (true, p)
@@ -569,12 +574,24 @@ mod tests {
         let mut many = i.clone();
         many.addon_places =
             (0..40).map(|k| (format!(r"C:\Users\p\AppData\Roaming\A{k}"), Access::Read, "an add-on")).collect();
-        many.layer_libraries = (0..8).map(|k| format!(r"C:\ProgramData\L{k}\l.dll")).collect();
+        many.layer_libraries = (0..9).map(|k| format!(r"C:\ProgramData\L{k}\l.dll")).collect();
         let (ok, p) = plan(&many);
         assert!(ok);
         let now: Vec<String> = p.live().map(|g| g.path.clone()).collect();
         for b in &base {
             assert!(now.contains(b), "{b} crowded out");
+        }
+    }
+
+    #[test]
+    fn all_layer_libraries_are_planned_or_reported() {
+        let mut i = layout();
+        i.layer_libraries = (0..GRANTS_MAX + 10).map(|k| format!(r"C:\ProgramData\L{k}\l.dll")).collect();
+        let (ok, p) = plan(&i);
+        assert!(ok && p.full);
+        assert!(p.find(r"C:\ProgramData\L8\l.dll").is_some());
+        for path in &i.layer_libraries {
+            assert!(p.find(path).is_some() || p.omitted_layers.contains(path), "{path}");
         }
     }
 

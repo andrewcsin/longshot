@@ -638,6 +638,16 @@ static void note_load(LPCWSTR p, void *ret) {
     if (WideCharToMultiByte(CP_UTF8, 0, p, -1, u, sizeof u, NULL, NULL)) note_refused("loading", u);
     SetLastError(e);
 }
+static void note_load_ansi(LPCSTR p, void *ret) {
+    if (GetLastError() != ERROR_ACCESS_DENIED || !p) return;
+    const DWORD e = GetLastError();
+    wchar_t wide[SBXW_PATH_MAX];
+    if (MultiByteToWideChar(CP_ACP, 0, p, -1, wide, SBXW_PATH_MAX)) {
+        SetLastError(e);
+        note_load(wide, ret);
+    }
+    SetLastError(e);
+}
 static HMODULE WINAPI my_LoadLibraryExW(LPCWSTR p, HANDLE f, DWORD fl) {
     HMODULE m = ORIG(LoadExWFn, F_LOADEXW)(p, f, fl);
     if (!m) note_load(p, __builtin_return_address(0));
@@ -650,6 +660,7 @@ static HMODULE WINAPI my_LoadLibraryExW(LPCWSTR p, HANDLE f, DWORD fl) {
 }
 static HMODULE WINAPI my_LoadLibraryExA(LPCSTR p, HANDLE f, DWORD fl) {
     HMODULE m = ORIG(LoadExAFn, F_LOADEXA)(p, f, fl);
+    if (!m) note_load_ansi(p, __builtin_return_address(0));
     if (m && !(fl & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE | LOAD_LIBRARY_AS_IMAGE_RESOURCE))) {
         const DWORD e = GetLastError();
         patch_all();
@@ -667,6 +678,7 @@ static HMODULE WINAPI my_LoadLibraryW(LPCWSTR p) {
 }
 static HMODULE WINAPI my_LoadLibraryA(LPCSTR p) {
     HMODULE m = ORIG(LoadAFn, F_LOADA)(p);
+    if (!m) note_load_ansi(p, __builtin_return_address(0));
     const DWORD e = GetLastError();
     if (m) patch_all();
     SetLastError(e);

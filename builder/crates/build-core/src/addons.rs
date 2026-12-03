@@ -15,6 +15,7 @@
 //! The table is code, reviewed as code: no file a player or a mod can write adds to it.
 
 use std::ffi::OsString;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// What an add-on does at a place.
@@ -24,7 +25,7 @@ pub enum Want {
     Read,
     /// Writes in it: a folder, made first when it is not there.
     Write,
-    /// Writes one file in place: granted only when the file is there (a folder above it would be too wide).
+    /// Writes one file in place: made before confinement (a folder above it would be too wide).
     WriteFile,
 }
 
@@ -301,14 +302,29 @@ pub fn layers_on(text: &str, manifest: &Path, env: &dyn Fn(&str) -> Option<OsStr
         .collect()
 }
 
+// Read only regular files and stop at the limit, even if the file grows while being read.
+pub(crate) fn read_limited(path: &Path) -> Option<Vec<u8>> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take((64 << 10) + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= 64 << 10).then_some(bytes)
+}
+
 /// The layers that are on among `manifests` (each a manifest file, read up to 64 KiB), each name once.
 pub fn layers_on_in(manifests: &[PathBuf], env: &dyn Fn(&str) -> Option<OsString>) -> Vec<Layer> {
     let mut out: Vec<Layer> = Vec::new();
     for m in manifests.iter().take(256) {
-        let Ok(text) = std::fs::read(m) else { continue };
-        if text.len() > 64 << 10 {
-            continue;
-        }
+        let Some(text) = read_limited(m) else { continue };
         for l in layers_on(&String::from_utf8_lossy(&text), m, env) {
             if !out.iter().any(|o| o.name == l.name) {
                 out.push(l);
@@ -488,6 +504,10 @@ fn preloaded(preload: Option<&OsString>, lib: &str) -> bool {
 /// A settings file's `key = value` lines (a TOML's or an INI's or MangoHud's): each value, its quotes taken off, `#` and
 /// `;` lines skipped.
 pub fn settings_values(text: &str) -> Vec<(String, String)> {
+    settings_values_format(text, true)
+}
+
+fn settings_values_format(text: &str, toml: bool) -> Vec<(String, String)> {
     text.lines()
         .filter_map(|line| {
             let line = line.trim();
@@ -496,9 +516,18 @@ pub fn settings_values(text: &str) -> Vec<(String, String)> {
             }
             let (k, v) = line.split_once('=')?;
             let v = v.trim();
-            let v = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(v);
-            let v = v.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')).unwrap_or(v);
-            Some((k.trim().to_owned(), v.to_owned()))
+            let value = if toml && v.starts_with(['"', '\'']) {
+                // TOML's string parser handles escapes and comments after the closing quote.
+                let parsed = format!("value = {v}").parse::<toml::Table>().ok()?;
+                parsed.get("value")?.as_str()?.to_owned()
+            } else if !toml && v.starts_with(['"', '\'']) {
+                let quote = v.chars().next()?;
+                let end = v[1..].find(quote)? + 1;
+                v[1..end].to_owned()
+            } else {
+                v.split(['#', ';']).next()?.trim().to_owned()
+            };
+            Some((k.trim().to_owned(), value))
         })
         .collect()
 }
@@ -571,8 +600,11 @@ fn add_places(
             At::In(b, rel) => bases.of(b).into_iter().map(|d| d.join(rel)).collect(),
             _ => Vec::new(),
         })
-        .filter_map(|f| std::fs::read(&f).ok().filter(|t| t.len() <= 64 << 10))
-        .flat_map(|t| settings_values(&String::from_utf8_lossy(&t)))
+        .filter_map(|f| {
+            let toml = matches!(a.name, "MAKO Renderer" | "lsfg-vk");
+            read_limited(&f).map(|t| (t, toml))
+        })
+        .flat_map(|(t, toml)| settings_values_format(&String::from_utf8_lossy(&t), toml))
         .collect();
     for p in places {
         let paths: Vec<PathBuf> = match p.at {
@@ -594,7 +626,7 @@ fn add_places(
         for path in paths.into_iter().filter_map(plain) {
             let there = match p.want {
                 Want::Read => path.exists(),
-                Want::WriteFile => path.is_file(),
+                Want::WriteFile => true,
                 Want::Write => true,
             };
             if !there || out.iter().any(|g| g.path == path && (g.want == p.want || g.want == Want::Write)) {
@@ -655,7 +687,8 @@ mod tests {
             std::fs::create_dir_all(home.join(d)).unwrap();
         }
         std::fs::write(home.join(".cache/mako_pipeline_cache.bin"), b"x").unwrap();
-        std::fs::write(home.join(".config/mako-render/conf.toml"), "[global]\ndll = \"/opt/ls/Lossless.dll\"\n")
+        std::fs::write(home.join("Lossless.dll"), b"x").unwrap();
+        std::fs::write(home.join(".config/mako-render/conf.toml"), format!("[global]\ndll = \"{}\" # scaling library\n", home.join("Lossless.dll").display()))
             .unwrap();
         let env = env_of(&[("HOME", h), ("ENABLE_MAKO", "1")]);
         let bases = Bases::linux(&env);
@@ -664,12 +697,13 @@ mod tests {
         let layers = layers_on_in(std::slice::from_ref(&manifest), &env);
         let found = find(Platform::Linux, &layers, &env, &bases);
         let has = |rel: &str, want: Want| found.grants.iter().any(|g| g.path == home.join(rel) && g.want == want);
+        assert!(has("Lossless.dll", Want::Read));
         assert!(has(".config/mako-render", Want::Read), "{:?}", found.grants);
         assert!(has(".config/mako-render/runtime-state", Want::Write));
         assert!(has(".local/share/mako-render", Want::Read));
         assert!(has(".cache/mako-render", Want::Write));
         assert!(has(".cache/mako_pipeline_cache.bin", Want::WriteFile));
-        assert!(!has(".cache/mako_pipeline_cache-32.bin", Want::WriteFile), "a cache file not there: none");
+        assert!(has(".cache/mako_pipeline_cache-32.bin", Want::WriteFile), "a missing cache can be created");
         assert!(has(".local/share/Steam/steamapps/common/Lossless Scaling", Want::Read));
         assert!(!found.grants.iter().any(|g| g.path == Path::new("/opt/ls/Lossless.dll")), "a `dll` not there: none");
         assert!(found.notes[0].contains("MAKO Renderer is on"), "{:?}", found.notes);
@@ -695,7 +729,7 @@ mod tests {
     /// Settings files' values: quotes and comments; a relative or `..` path never asked.
     #[test]
     fn settings_values_and_paths() {
-        let v = settings_values("# c\n[global]\ndll = \"/a/b.dll\"\noutput_folder=/logs\ncas = 'rel/cas.fx'\n");
+        let v = settings_values("# c\n[global]\ndll = \"/a/b.dll\" # scaling library\noutput_folder=/logs\ncas = 'rel/cas.fx'\n");
         assert_eq!(
             v,
             [

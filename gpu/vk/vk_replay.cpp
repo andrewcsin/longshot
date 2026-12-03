@@ -9221,10 +9221,14 @@ void fill_replay_table(MkwVkRenderer& t) {
 bool skip_tail_on() {
     static const bool on = [] {
         const bool asked = env_on("HOS_FRAME_SKIP_TAIL"), mirrors = memory_mirrors_on(), ub = dev.policy.split_ub_flush;
-        const bool v = asked && mirrors && ub;
+        // (the part before the upscale ends before a dispatch: where a part may end only before a plain draw, Intel's, it is off)
+        const bool draws_only = part_ends_before_draw();
+        const bool v = asked && mirrors && ub && !draws_only;
         if (asked)
             logf("vk: the frame limiter waits for the frame before up to its upscale (HOS_FRAME_SKIP_TAIL): %s",
-                 v ? "on" : !mirrors ? "off, no VRAM mirrors" : "off, a part's uniform updates are not written at its end (split_ub_flush)");
+                 v ? "on" : !mirrors ? "off, no VRAM mirrors"
+                   : !ub ? "off, a part's uniform updates are not written at its end (split_ub_flush)"
+                         : "off, a part ends only before a plain draw here (split_before_draw)");
         return v;
     }();
     return on;

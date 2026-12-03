@@ -795,8 +795,10 @@ mod tests {
         assert!(!d.0.join(r"game\cache\sub").exists());
         assert_eq!(s.serve(me(), &req(4, 0, 0, 0, &p(&d, r"game\cache\b.bin"), "")).0, result::OK);
         assert!(!d.0.join(r"game\cache\b.bin").exists());
-        let (r, _) = s.serve(me(), &req(7, 0, 0, 0, &p(&d, "game"), ""));
+        let (r, data) = s.serve(me(), &req(7, 0, 0, 0, &p(&d, "game"), ""));
         assert_eq!(r, result::OK);
+        // (let go before the folder is removed: under Wine the removal tried for ever while it was open)
+        drop(handle_of(&data));
     }
 
     /// `rel`'s file opened as RENAME opens it, in root 1 (the cache).

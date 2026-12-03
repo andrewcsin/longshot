@@ -220,7 +220,10 @@ int main() {
     require(stamp, 'if (!handle_tables_on()) {', 'programs translated without handle tables must not share the cache')
     pointer = block(draw, 'bool handle_is_storage_pointer(')
     require(pointer, 'if (d.handle_is_pointer_word) return true;', 'a pointer word binds no texture')
-    require(draw, 'stage_handles(s, st, d.handle_program, d.count, table.data(), p.key);', 'the draw binds every entry of a handle table')
+    require(draw, 'stage_handles(s, st, d.handle_program, d.count, table_ptr, p.key);',
+            'the draw binds every entry of a handle table')
+    require(draw, 'stage.table.prepare(d.count, ', 'the inline staging holds every entry of a handle table')
+    require(draw, 'table.resize(d.count);', 'the fallback table holds every entry of a handle table')
     require(draw, 'guard_depth_comparison(view, tex, last_view_format, d.is_depth, is_table, p.key, k)',
             'the draw applies the shared actual-view format check to table entries')
     require(draw, 'if (is_table && k + 1 == d.count && view) {',

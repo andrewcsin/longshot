@@ -386,7 +386,7 @@ pub(super) fn row_of(l: &Loader, i: usize, services: Option<&Services>) -> TabRo
     } else {
         String::new()
     };
-    let exefs_waits = r.enabled && r.exefs.as_ref().is_some_and(|e| e.waiting > 0);
+    let exefs_waits = r.enabled && !r.asks && r.exefs.as_ref().is_some_and(|e| e.waiting > 0);
     TabRow {
         id: r.id.clone(),
         detail,

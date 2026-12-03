@@ -5,8 +5,7 @@
 //!
 //! The game makes the same hash of the same files (`api::loader`'s `code_status`, through `code_mods` too), so a mod is
 //! taken by the build exactly when the game's Mods tab would hold it for a build: accepted as it is now, and not built
-//! in yet. Only manifest mods: a mod in the emulators' layout is never read here (`Longshot.exe mod import`,
-//! [`crate::mod_layout`]).
+//! in yet. A mod in the emulators' layout with code in its `exefs/` is one of them (`code_mods::plain_code`).
 
 use crate::patches;
 use std::path::{Path, PathBuf};
@@ -186,10 +185,11 @@ const SWITCH_TABLE_MAX: u64 = 64 << 20;
 /// package's never code): a mod's `exefs/` is taken only when its `mod.toml` asks for [`EXEFS`]
 /// and the player accepted its code as it is now ([`code_hash`]: the Mods tab's warning); without both its files are
 /// not read (the game holds the mod until then). Every mod left out goes to `log`, with why.
-pub fn exefs_mods(profile: Option<&Path>, log: &mut dyn FnMut(String)) -> Vec<patches::Mod> {
+pub fn exefs_mods(profile: Option<&Path>, store: Option<&Path>, log: &mut dyn FnMut(String)) -> Vec<patches::Mod> {
     let choices = Choices::read(profile);
     let mut out = Vec::new();
-    for m in ordered(profile, None, &choices) {
+    // (with the store: a mod of the emulators' layout a pinned mod holds the code of is left to that one)
+    for m in ordered(profile, store, &choices) {
         if m.place != Place::Folder
             || (patches::patch_files(&m.path).is_empty() && !crate::modules::has_modules(&m.path))
         {
@@ -218,6 +218,10 @@ pub fn exefs_mods(profile: Option<&Path>, log: &mut dyn FnMut(String)) -> Vec<pa
                     "the player has not accepted its code as it is now (the Mods tab asks)".to_string()
                 }
             ));
+        }
+        // (a mod of the emulators' layout not accepted is not built at all, not even behind a switch)
+        if !taken && !::code_mods::has_manifest(&m.path) {
+            continue;
         }
         out.push((m.id, m.path, on && taken));
     }
@@ -286,7 +290,7 @@ mod tests {
         assert_eq!(
             ids,
             ["x/two", "x/one"],
-            "the list's first, then by id; a misplaced folder and an emulator mod are none"
+            "the list's first, then by id; a misplaced folder and an emulator mod without code are none"
         );
         assert!(ordered(None, None, &Choices::read(None)).is_empty(), "no profile: no mods");
         std::fs::remove_dir_all(&d).unwrap();
@@ -338,6 +342,61 @@ mod tests {
     }
 
     #[test]
+    fn an_emulator_mods_exefs_is_taken_once_accepted_and_a_converted_copy_replaces_it() {
+        let d = crate::nup::tests::scratch("code-mods-plain");
+        let put = |rel: &str, bytes: &[u8]| {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        };
+        put("mods/My Mod/exefs/E0.ips", b"PATCHEOF");
+        put("mods/My Mod/sites.toml", b"format = 1\n");
+        let take = || exefs_mods(Some(&d), None, &mut |_| {}).into_iter().map(|(n, _, on)| (n, on)).collect::<Vec<_>>();
+        assert!(take().is_empty(), "not accepted: not built");
+        assert!(mods_stamp(&d, None).is_none());
+        let found = ordered(Some(&d), None, &Choices::default());
+        assert_eq!(found[0].names(), ["exefs/E0.ips"], "its sites.toml is not its code");
+        let (hash, from) = (code_hash(&found[0].files), found[0].from.clone());
+        let trust = format!(r#"{{"mods":[{{"id":"local/My Mod","from":"{from}","accepted":"{hash}"}}]}}"#);
+        put("trust.json", trust.as_bytes());
+        assert_eq!(take(), [(String::from("local/My Mod"), true)], "accepted");
+        assert!(mods_stamp(&d, None).is_some(), "a build of its own");
+        put("mods/local~my-mod/mod.toml", b"id = \"local/my-mod\"\npermissions = [\"exefs\"]\n");
+        put("mods/local~my-mod/exefs/E0.ips", b"PATCHEOF");
+        assert_eq!(take(), [(String::from("local/my-mod"), false)], "the converted copy alone");
+        // (a sites.toml the copy gained since: the same patches still, taken once)
+        put("mods/local~my-mod/sites.toml", b"format = 1\n");
+        assert_eq!(take(), [(String::from("local/my-mod"), false)], "still the copy alone");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_build_takes_no_file_the_acceptance_did_not_hash() {
+        let d = crate::nup::tests::scratch("code-mods-unhashed");
+        let put = |rel: &str, bytes: &[u8]| {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        };
+        put("mods/m/exefs/a.ips", b"PATCHEOF");
+        put("mods/m/exefs/.pchtxt", b"@enabled");
+        put("mods/m/exefs/SUBSDK9", b"x");
+        put("elsewhere/b.ips", b"PATCHEOF");
+        let m = d.join("mods/m");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(d.join("elsewhere/b.ips"), m.join("exefs/b.ips")).unwrap();
+            std::os::unix::fs::symlink(d.join("elsewhere/b.ips"), m.join("exefs/subsdk0")).unwrap();
+        }
+        assert_eq!(patches::patch_files(&m), ["a.ips"]);
+        assert!(!crate::modules::has_modules(&m));
+        // (a folder named mod.toml makes no manifest mod: still of the emulators' layout, not built until accepted)
+        std::fs::create_dir_all(m.join("mod.toml")).unwrap();
+        assert!(exefs_mods(Some(&d), None, &mut |_| {}).is_empty());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn a_manifest_mods_exefs_is_taken_under_its_permission_and_acceptance() {
         let d = crate::nup::tests::scratch("code-mods-exefs");
         let put = |rel: &str, bytes: &[u8]| {
@@ -352,7 +411,7 @@ mod tests {
         put("mods/bare/exefs/E0.ips", b"PATCHEOF");
         put("profile.json", br#"{"v":1,"mods":[{"id":"a/code","on":true}]}"#);
         let take = |log: &mut Vec<String>| {
-            exefs_mods(Some(&d), &mut |l| log.push(l)).into_iter().map(|(n, _, on)| (n, on)).collect::<Vec<_>>()
+            exefs_mods(Some(&d), None, &mut |l| log.push(l)).into_iter().map(|(n, _, on)| (n, on)).collect::<Vec<_>>()
         };
         let mut log = Vec::new();
         assert_eq!(take(&mut log), [(String::from("a/code"), false)], "not accepted: off; an emulator mod is none");
@@ -375,7 +434,7 @@ mod tests {
         put("mods/code/exefs/E0.ips", b"PATCHEOF");
         put("profile.json", b"{");
         assert_eq!(take(&mut Vec::new()), [(String::from("a/code"), false)], "a broken list: held");
-        assert!(exefs_mods(None, &mut |_| {}).is_empty(), "no profile: none");
+        assert!(exefs_mods(None, None, &mut |_| {}).is_empty(), "no profile: none");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

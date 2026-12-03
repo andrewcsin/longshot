@@ -654,7 +654,8 @@ network) is the builder's channel's.
 Only what Windows or a driver opens itself as the container, never a folder of the player's: the program's own files
 (the exe and the DLLs beside it, each by an ACE of its own, read and run: Windows' loader maps them; not the game folder
 they are in, whose logs, crash records, mods and a portable user folder the builder serves), the drivers' shader caches under `%LOCALAPPDATA%` (written:
-`plan::DRIVER_CACHES`) and DLSS's runtime (`%LOCALAPPDATA%\Longshot\ngx`, `RX_VK_DLSS_DIR` from the real environment; read).
+`plan::DRIVER_CACHES`) and DLSS's runtime (`%LOCALAPPDATA%\Longshot\ngx`, `RX_VK_DLSS_DIR` from the real environment, and the
+game folder's `ngx\`, where a build places it, the one grant under that folder beside the program's files; read).
 
 Where the account may not change a program file's permissions, the game does not start, with that reason on its error output;
 a drive with no permissions needs no grant. The builder adds each ACE with `SetNamedSecurityInfoW` while it holds the

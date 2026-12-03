@@ -1164,11 +1164,11 @@ fn addons(input: &mut Input, env: &Env, notes: &mut Vec<String>) {
                     .ok_or_else(|| std::io::Error::other("no parent"))
                     .and_then(std::fs::create_dir_all)
                     .and_then(|()| std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map(|_| ()));
-                if let Err(e) = created {
-                    if e.kind() != std::io::ErrorKind::AlreadyExists {
-                        notes.push(format!("sandbox: add-on {}: cannot create {}: {e}", g.addon, path.display()));
-                        continue;
-                    }
+                if let Err(e) = created
+                    && e.kind() != std::io::ErrorKind::AlreadyExists
+                {
+                    notes.push(format!("sandbox: add-on {}: cannot create {}: {e}", g.addon, path.display()));
+                    continue;
                 }
                 if path.canonicalize().ok().as_deref() == Some(path.as_path()) && path.is_file() {
                     input.addon_write_files.push(path);

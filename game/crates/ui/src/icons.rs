@@ -298,8 +298,9 @@ fn shapes(index: usize, s: &mut Sink<'_>) -> bool {
             s.stroke(&[tip[0][0], tip[0][1], tip[1][0], tip[1][1], tip[2][0], tip[2][1]], false, 2.0);
         }
         CLOSE => {
-            s.line(5.0, 5.0, 19.0, 19.0, 2.0);
-            s.line(19.0, 5.0, 5.0, 19.0, 2.0);
+            // (the pop-out box's frame's extent, 4 to 20: the two boxes side by side read one size)
+            s.line(4.0, 4.0, 20.0, 20.0, 2.0);
+            s.line(20.0, 4.0, 4.0, 20.0, 2.0);
         }
         _ => return false,
     }

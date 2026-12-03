@@ -180,11 +180,12 @@ def check_menu_page_asked_at_once(c):
     asks, reads = tick.find("menu_host_ask("), tick.find("const bool asked_host")
     c.true("vk_ui.cpp: ui_tick asks for the menu's page itself (menu_host_ask) while the menu is open, before it reads the ask",
            0 <= asks < reads, tick[:600])
-    # (the compact key: the key the player bound, none of the menu's own, let go with nothing else pressed)
-    keys = tick[tick.find("const int compact_vk"):tick.find("in.nav |= MKW_UI_NAV_COMPACT;\n        if (text_on")]
-    c.true("vk_ui.cpp: the compact menu's key is the bound one, never a key the menu uses, let go with nothing else pressed (HeldAlone)",
-           "!menu_keys::menu_uses(bound) ? bound : 0" in keys and "!keys.empty()" in keys
-           and "compact_key.tick(compact_vk && down(compact_vk), can, other)" in keys and "VK_RSHIFT : " not in keys, keys)
+    # (the compact key: the one the Compact menu key row binds, none when that is a key the menu itself uses)
+    keys = tick[tick.find("const int bound = settings_now().compact_menu_key;"):tick.find("in.nav |= MKW_UI_NAV_COMPACT;\n        if (text_on")]
+    c.true("vk_ui.cpp: the compact menu's key is the bound one alone, let go with nothing else pressed (HeldAlone)",
+           "const int compact_vk = bound > 0 && bound < 0xFF && !menu_keys::menu_uses(bound) ? bound : 0;" in keys
+           and "!keys.empty()" in keys and "other |= !menu_keys::same_key(vk, compact_vk) && down(vk);" in keys
+           and "compact_key.tick(compact_vk && down(compact_vk), can, other)" in keys, keys)
     has = "void menu_host_ask(" in menu
     c.true("vk_menu.cpp: menu_host_ask, the hosted page asked for without a draw", has)
     if has:

@@ -40,6 +40,8 @@ def main():
 #include <cstdlib>
 #include <map>
 #include <vector>
+#include "memsync_fast.h"   // (the helper's runs: memsync_fast::append_copy, RX_VK_MEMSYNC_FAST's sync's too)
+namespace memsync_fast = mkwvk::memsync_fast;
 struct VkBufferCopy { uint64_t srcOffset, dstOffset, size; };
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"FAIL:%d %s\n",__LINE__,#x); std::exit(1); } } while (0)
 ''' + helper + r'''
@@ -98,7 +100,8 @@ int main() {
     out = Path(tempfile.mkdtemp(prefix="capture-copy-runs-", dir=work))
     cpp, exe = out / "fixture.cpp", out / "fixture.exe"
     cpp.write_text(fixture, encoding="utf-8")
-    subprocess.run([args.cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)], check=True)
+    subprocess.run([args.cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "gpu" / "vk"), str(cpp), "-o",
+                    str(exe)], check=True)
     env = dict(os.environ)
     compiler = Path(args.cxx)
     if compiler.is_file():

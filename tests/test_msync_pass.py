@@ -205,6 +205,7 @@ void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind) { marks.push_
 std::vector<WbdChunk> msync_chunks;
 @MSYNC_COPY@;
 std::vector<MsyncCopy> msync_copies;
+size_t msync_copies_n = 0;   // (the entries in use: the rest kept for their arrays, RX_VK_MEMSYNC_FAST's scratch reuse)
 bool msync_pass_add(Pool& p, VkBuffer buf, const std::vector<VkBufferCopy>& rs, VkDeviceAddress buf_addr = 0);
 @PASS_ADD@
 @MSYNC_BLOCKS@
@@ -245,14 +246,14 @@ static void check_runs(const std::vector<VkBufferCopy>& rs, const char* what, Vk
     Pool p;
     p.mirror = (VkBuffer)(uintptr_t)0x2000;
     const VkBuffer cap = (VkBuffer)(uintptr_t)0x1000;
-    msync_chunks.clear(), msync_copies.clear();
+    msync_chunks.clear(), msync_copies_n = 0;   // (msync_copies kept: an earlier run's entry is taken again)
     fill(dst_mem, 7);
     std::vector<uint8_t> want = dst_mem;
     for (const VkBufferCopy& r : rs) std::memcpy(want.data() + r.dstOffset, src_mem.data() + r.srcOffset, r.size);
     const bool taken = msync_pass_add(p, cap, rs, given);
     CHECK(taken, "%s: not taken", what);
     if (!taken) return;
-    CHECK(msync_copies.size() == 1 && msync_copies[0].src == cap && msync_copies[0].dst == p.mirror &&
+    CHECK(msync_copies_n == 1 && msync_copies[0].src == cap && msync_copies[0].dst == p.mirror &&
           msync_copies[0].rs.size() == rs.size(), "%s: its copies not kept for a sync with no table room", what);
     CHECK(p.mirror_address == dst_addr, "%s: the mirror's address not kept in the pool", what);
     std::vector<uint8_t> got = dst_mem;
@@ -266,10 +267,10 @@ static void check_runs(const std::vector<VkBufferCopy>& rs, const char* what, Vk
 static void check_refused(const std::vector<VkBufferCopy>& rs, const char* what) {
     Pool p;
     p.mirror = (VkBuffer)(uintptr_t)0x2000;
-    msync_chunks.clear(), msync_copies.clear();
+    msync_chunks.clear(), msync_copies_n = 0;
     msync_chunks.push_back({1, 2, 2, 1, 0});   // (an earlier sync's, still to go: left as it is)
     const bool taken = msync_pass_add(p, (VkBuffer)(uintptr_t)0x1000, rs);
-    CHECK(!taken && msync_chunks.size() == 1 && msync_copies.empty(), "%s: taken (%zu chunks), not left to the copies", what,
+    CHECK(!taken && msync_chunks.size() == 1 && msync_copies_n == 0, "%s: taken (%zu chunks), not left to the copies", what,
           msync_chunks.size());
 }
 
@@ -312,10 +313,11 @@ static void publish(uint32_t n, bool dispatch, const char* what) {
         msync_chunks.push_back({0x7f0000000000ull + 4 * chunk_serial, d, d, 1u, 0u});
     }
     msync_copies.push_back({(VkBuffer)(uintptr_t)0x1000, (VkBuffer)(uintptr_t)0x2000, {{0, 0, 4ull * n}}});
+    msync_copies_n = 1;
     const std::vector<WbdChunk> chunks = msync_chunks;
     const size_t f0 = flushes.size(), d0 = dispatches.size(), c0 = copy_cmds.size(), m0 = marks.size();
     msync_pass_flush();
-    CHECK(msync_chunks.empty() && msync_copies.empty(), "%s, %s: the sync's chunks or copies kept after it", scene, what);
+    CHECK(msync_chunks.empty() && msync_copies_n == 0, "%s, %s: the sync's chunks or copies kept after it", scene, what);
     const uint64_t atom = std::max<uint64_t>(1, dev.props.limits.nonCoherentAtomSize), bytes = n * sizeof(WbdChunk);
     const size_t nd = dispatches.size() - d0, nf = flushes.size() - f0, nc = copy_cmds.size() - c0;
     if (!dispatch) {

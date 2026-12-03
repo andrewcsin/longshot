@@ -1124,7 +1124,9 @@ int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVk
         MkwVkPopout *g = &got[n++];
         memset(g, 0, sizeof *g);
         g->key = p->key, g->scale = pop_scale(p->w), g->close = (uint32_t)p->close;
-        g->focused = (uint32_t)p->focused, g->pointer_in = (uint32_t)p->pointer_in;
+        /* (a button pressed or let go in it since the last report was over it, whatever came after: a quick click's
+           WM_MOUSELEAVE, posted as its capture ended, would otherwise lose the click) */
+        g->focused = (uint32_t)p->focused, g->pointer_in = (uint32_t)(p->pointer_in || p->pressed || p->released);
         g->x = p->x, g->y = p->y, g->held = p->held, g->pressed = p->pressed, g->released = p->released;
         g->wheel = p->wheel / 120, p->wheel %= 120;
         g->nkeys = p->nkeys, g->ntext = p->ntext;
@@ -1271,9 +1273,13 @@ static LRESULT CALLBACK pop_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_MOUSELEAVE: {
+        /* (also sent as a click's capture ends with the pointer still over it: in it while the cursor is; the next move
+           tracks it again. Asked before the lock: WindowFromPoint hit-tests this thread's windows, WM_NCHITTEST locks) */
+        POINT c;
+        const int over = GetCursorPos(&c) && WindowFromPoint(c) == w;
         AcquireSRWLockExclusive(&pop_lock);
         Pop *p = pop_of_window(w);
-        if (p) p->tracking = 0, p->pointer_in = GetCapture() == w;
+        if (p) p->tracking = 0, p->pointer_in = GetCapture() == w || over;
         ReleaseSRWLockExclusive(&pop_lock);
         return 0;
     }

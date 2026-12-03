@@ -680,7 +680,9 @@ int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVk
         MkwVkPopout *g = &got[n++];
         memset(g, 0, sizeof *g);
         g->key = p->key, g->scale = p->scale > 0 ? p->scale : 1.0f, g->close = (uint32_t)p->close;
-        g->focused = (uint32_t)p->focused, g->pointer_in = (uint32_t)p->pointer_in;
+        /* (a button pressed or let go in it since the last report was over it, whatever came after: a leave queued
+           behind a quick click would otherwise lose the click) */
+        g->focused = (uint32_t)p->focused, g->pointer_in = (uint32_t)(p->pointer_in || p->pressed || p->released);
         g->x = p->x, g->y = p->y, g->held = p->held, g->pressed = p->pressed, g->released = p->released;
         g->wheel = p->wheel / 120, p->wheel %= 120;
         g->nkeys = p->nkeys, g->ntext = p->ntext;

@@ -26,6 +26,7 @@ def main():
     source = (args.root / 'gpu/vk/vk_temporal.cpp').read_text(encoding='utf-8')
     fixture = r'''
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <mutex>
@@ -47,6 +48,7 @@ struct Texture { int format=122; uint32_t width=1000,height=600; };
 struct Camera { bool valid=true; uint64_t frame=10; uint32_t width=1000,height=600; };
 struct State {
  std::mutex mu; Camera cam;
+ std::atomic<uint64_t> fast_cam_frame{~0ull}, fast_cam_area{0};   // (RX_VK_DRAW_SELF_FAST's shadow of cam)
  int stretch_rgba=0,stretch_rgba_set=0,stretch_rgba_layout=0;
  int out=11,out_layout=12,linear=13;
  int mako[2]={41,42}, mako_layout[2]={51,52};

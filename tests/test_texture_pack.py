@@ -385,7 +385,7 @@ def check_source():
     if hit.index("it->second.pack_gen == pgen") < hit.index("texture_still_resolved("):
         raise SystemExit("texture_view_of: the pack generation must be checked after the exact-stale path, on every hit")
     draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
-    if "cb.desc.dgen == dgen && cb.desc.pgen == pgen &&" not in draw or "cb.desc.pgen = pgen;" not in draw:
+    if "cb.desc.dgen == dgen && cb.desc.pgen == pgen" not in draw or "cb.desc.pgen = pgen;" not in draw:
         raise SystemExit("vk_draw.cpp: a draw's descriptors are not kept past a texture pack's override coming or going")
     if "destroy_gen" in block(src, "void pack_frame() {") + block(src, "void pack_detach(Texture& tex, const char* why) {"):
         raise SystemExit("texture packs must not bump destroy_gen (the upscalers read it as a texture gone)")

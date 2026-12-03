@@ -140,6 +140,8 @@ void make_dummies() {}
 void make_depth_dummies() {}
 void cmd_fast_begin_recording() {}
 void desc_span_fast_begin_recording() {}
+void draw_self_fast_begin_recording() {}   // (vk_draw.cpp: RX_VK_DRAW_SELF_FAST read for the recording)
+namespace upscale_route { void begin_recording() {} }   // (upscale_route.cpp: the route's wanted() taken once a recording)
 void pipe_fast_begin_recording() {}
 void ubo_ssbo_fast_begin_recording() {}
 void span_heat_plain_begin_recording() {}

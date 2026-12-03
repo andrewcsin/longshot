@@ -121,7 +121,7 @@ def build_cuts():
 
     reuse_block = between(draw, "    const bool reuse_base =", "    if (p.fallback && !same_desc")
     # Remove dump_on() / watched() / dw().build_id dependencies? No, we provide tiny stubs for them!
-    copy_skip_sampled = between(draw, "    if (!same_desc && (!draw_self_fast_on()", "    if (!same_desc) {\n        cb.desc.valid")
+    copy_skip_sampled = between(draw, "    if (!same_desc && (!ubo_delta || !cmd_fast_on()))", "    if (!same_desc) {\n        cb.desc.valid")
     copy_skip_fp = between(draw, "        cb.desc.fp_on = desc_fp_on;", "        desc_stages_record(")
 
     # 3. Targets, color_types_of, targets_ref, bare_targets, draw target resolution block
@@ -367,6 +367,9 @@ struct CbStub {
 };
 static bool g_desc_delta_on = true;
 static bool desc_delta_on() { return g_desc_delta_on; }
+// (RX_VK_CMD_FAST, on by default since #2949: the gfx_sampled copy skipped on ubo_delta is its, not this switch's)
+static bool g_cmd_fast_on = true;
+static bool cmd_fast_on() { return g_cmd_fast_on; }
 static bool dump_on() { return false; }
 static bool watched(uint64_t) { return false; }
 struct DummyVec : std::vector<const void*> {} g_depth_sampled;
@@ -381,6 +384,7 @@ static DrawEval eval_reuse_step(CbStub& cb, const NvnStateLite& s, const Program
                                 bool slotgen, uint64_t reg_gen, uint64_t ub_gen, uint64_t dgen,
                                 bool desc_fp_on, bool pre_recorded) {
     // Route desc_slots_kept through spy inside REUSE_BLOCK
+    const uint64_t pgen = 0;   // (the texture packs' generation: the same on every step here)
     #define desc_slots_kept desc_slots_kept_spy
 @REUSE_BLOCK@
     #undef desc_slots_kept
@@ -401,7 +405,7 @@ static DrawEval eval_reuse_step(CbStub& cb, const NvnStateLite& s, const Program
     };
     (void)gfx_depth_clear_noop;
     // Exact copy-skip cut (without temporal_pre_bloom body)
-    if (!same_desc && (!draw_self_fast_on() || !ubo_delta)) gfx_sampled() = draw_sampled();
+@COPY_SKIP_SAMPLED@
     if (!same_desc) {
         cb.desc.valid = false;
     }
@@ -773,7 +777,7 @@ static void test_reuse_and_ubo_delta_parity() {
     const auto d_fast = run_seq(true, fast_fp, fast_samp, fast_kept);
     const auto d_slow = run_seq(false, slow_fp, slow_samp, slow_kept);
     CHECK(d_fast == d_slow);
-    CHECK(fast_samp < slow_samp);
+    CHECK(fast_samp == slow_samp);   // (the gfx_sampled skip is RX_VK_CMD_FAST's: this switch leaves it alone)
     CHECK(fast_fp < slow_fp);
     CHECK(fast_kept <= 250 && slow_kept <= 250);
 }

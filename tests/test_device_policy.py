@@ -1159,7 +1159,7 @@ def main():
         cases.append("    %s env_case(%d, devices[%d]);" % (case_sets(environment), i, names.index(pc)))
     draw = block((VK / "vk_draw.cpp").read_text(encoding="utf-8"), "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
     hook = block(draw, "if (dev.policy.maxwell_bc4_pass_split")
-    if not draw.index("cp = program_for(") < draw.index(hook) < draw.index("begin_pass(cmd, at);") < draw.index("vkCmdDraw"):
+    if not draw.index("cp = program_for(") < draw.index(hook) < draw.index("begin_pass(cmd, at, 0, VkClearDepthStencilValue(), draw_depth_layout);") < draw.index("vkCmdDraw"):
         raise SystemExit("FAIL: the Maxwell hook must be in draw after program selection and before the pass and draw")
     fg_cases = []
     for i, (pc, fg, row, environment, _, _) in enumerate(FGENV):

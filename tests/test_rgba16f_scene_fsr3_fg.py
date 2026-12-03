@@ -89,6 +89,7 @@ void color_cases(){
     else:
         color = 'void color_cases(){assert(false && "missing AMD HDR colour constants");}'
     fixture = r'''
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <cstring>
@@ -115,7 +116,8 @@ bool memory_read_as_submitted(uint64_t,float* c,size_t n){
 }
 template<class...T>void logf(T...){}
 /* CAMERA */
-struct State{std::mutex mu;Camera cam;} state;
+struct State{std::mutex mu;Camera cam;std::atomic<uint64_t> fast_cam_frame{~0ull},fast_cam_area{0};} state;
+bool draw_self_fast_on(){return false;}  // (RX_VK_DRAW_SELF_FAST's lock-free exit: tests/test_vk_draw_self_fast.py)
 State& st(){return state;}
 /* HELPERS */
 /* COLOR */

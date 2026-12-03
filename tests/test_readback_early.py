@@ -576,8 +576,10 @@ def main():
     if "if (b && d.is_written && (bare || wide_n)) memory_note_gpu_write(base, n);" not in (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8"):
         raise SystemExit("FAIL: vk_draw.cpp no longer notes a bare or wide binding's writes through memory_note_gpu_write")
     draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
-    if "const bool same_desc = !no_reuse && !early_rebind && " not in draw or "if (d.is_written) return true;" not in draw or \
-            "const bool early_rebind = early && memory_readback_early_active() && [&] {" not in draw:
+    writes = block(draw, "bool program_writes_ssbo(const Program& p) {")
+    if "const bool reuse_base = !no_reuse && !early_rebind && " not in draw or "const bool slots_ok = reuse_base &&" not in draw or \
+            "const bool same_desc = slots_ok &&" not in draw or "if (d.is_written) return true;" not in writes or \
+            "const bool early_rebind = early && memory_readback_early_active() && program_writes_ssbo(p);" not in draw:
         raise SystemExit("FAIL: vk_draw.cpp: a draw of a program that writes storage buffers may keep the set before, its write not noted")
     if "if (early && memory_rb_waited_range(host->gpu_guest(u.dst), u.size)) split_after = true;" not in rep:
         raise SystemExit("FAIL: replay: an update of uniforms a read waited for does not end its part")

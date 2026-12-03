@@ -86,6 +86,8 @@ void tex_desc_memo_begin_recording() {}   // (vk_draw.cpp: the memos a recording
 void pipe_fast_begin_recording() {}
 void cmd_fast_begin_recording() {}
 void desc_span_fast_begin_recording() {}
+void draw_self_fast_begin_recording() {}   // (vk_draw.cpp: RX_VK_DRAW_SELF_FAST read for the recording)
+namespace upscale_route { void begin_recording() {} }   // (upscale_route.cpp: the route's wanted() taken once a recording)
 void ubo_ssbo_fast_begin_recording() {}
 void span_heat_plain_begin_recording() {}
 void draw_overhead_lean_begin_recording() {}

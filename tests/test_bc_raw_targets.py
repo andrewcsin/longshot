@@ -48,7 +48,7 @@ class BcRawTargetTests(unittest.TestCase):
         self.assertLess(attach, storage)
 
     def test_raw_views_of_bc_targets_are_sized_in_blocks(self):
-        targets = block(self.draw, "Targets targets(NvnState& s)")
+        targets = block(self.draw, "const Targets& targets_ref(NvnState& s)")
         self.assertRegex(targets, r"if \(bc\(tex->format\) && !bc\(f\)\) w = \(w \+ 3\) / 4, h = \(h \+ 3\) / 4;")
         self.assertLess(targets.index("w = (w + 3) / 4"), targets.index("at.width = at.width ?"))
 

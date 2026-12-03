@@ -295,15 +295,15 @@ pub const GRASS: [i32; 7] = [0, 0, 0, 0, 0, 1, 2];
 /// The graphics detail system mod's rows (`game/mods/detail`) and each tier's choice of them, Potato to Ultra (each
 /// row's choices in its manifest's order; Switch 2 (Default)'s the game's own, its default).
 pub const DETAIL: [(&str, [i32; 7]); 9] = [
-    ("lod_distance", [0, 1, 2, 2, 3, 4, 5]),      // 75 %, 88 %, Game's, 125 %, 150 %, 200 %
-    ("foliage_distance", [0, 1, 2, 2, 3, 3, 4]),  // 60 %, 75 %, Game's, 125 %, 150 %
+    ("lod_distance", [0, 1, 2, 2, 3, 4, 5]), // 75 %, 88 %, Game's, 125 %, 150 %, 200 %
+    ("foliage_distance", [0, 1, 2, 2, 3, 3, 4]), // 60 %, 75 %, Game's, 125 %, 150 %
     ("ambient_occlusion", [0, 1, 2, 3, 3, 4, 5]), // Off, Low, Medium, Game's, High, Highest
-    ("bloom_quality", [1, 1, 2, 3, 3, 3, 3]),     // Off, Low, Medium, Game's
-    ("depth_of_field", [0, 0, 1, 2, 2, 3, 3]),    // Off, Low, Game's, High
+    ("bloom_quality", [1, 1, 2, 3, 3, 3, 3]), // Off, Low, Medium, Game's
+    ("depth_of_field", [0, 0, 1, 2, 2, 3, 3]), // Off, Low, Game's, High
     ("water_reflections", [0, 0, 1, 2, 2, 2, 2]), // Low, Medium, Game's
     ("reflection_probes", [0, 1, 2, 3, 3, 4, 5]), // every 4th, 3rd, 2nd frame, Game's, 2 and 3 faces a frame
-    ("volumetric_fog", [0, 0, 1, 2, 2, 2, 2]),    // Low, Medium, Game's
-    ("particle_density", [0, 1, 2, 3, 3, 3, 3]),  // 25 %, 40 %, 60 %, Game's
+    ("volumetric_fog", [0, 0, 1, 2, 2, 2, 2]), // Low, Medium, Game's
+    ("particle_density", [0, 1, 2, 3, 3, 3, 3]), // 25 %, 40 %, 60 %, Game's
 ];
 
 /// The other system mods' rows a tier sets (`(mod's key, value)`, set through the menu so the mod hears it): the Shadow
@@ -743,7 +743,11 @@ mod tests {
         assert_eq!(AUTO_PRESET, 8);
         let console = PRESETS[usize::try_from(SWITCH_2 - 1).unwrap()];
         assert_eq!((console[0], console[5]), (1, 0), "Switch 2: 100 %, docked");
-        assert_eq!(mod_lines(SWITCH_2)[..2], [(SHADOW_RESOLUTION, 0), (GRASS_DISTANCE, 0)], "the shadows' Auto, the grass");
+        assert_eq!(
+            mod_lines(SWITCH_2)[..2],
+            [(SHADOW_RESOLUTION, 0), (GRASS_DISTANCE, 0)],
+            "the shadows' Auto, the grass"
+        );
         assert_eq!(mod_lines(0), mod_lines(SWITCH_2), "a tier not known: the game's own");
         // (the detail rows: each a choice of its mod's, the game's own (its default) at Switch 2, never lighter a tier up)
         let decls: Vec<api::settings::SettingDecl> =

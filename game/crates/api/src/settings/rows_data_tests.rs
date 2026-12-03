@@ -83,6 +83,10 @@ impl At {
     fn text(&self, d: &HashMap<String, NativeUse>, key: &str, value: i64) -> Option<J> {
         self.ctx(value, |c| Rule::first(&d[key].text_when, c))
     }
+
+    fn note(&self, d: &HashMap<String, NativeUse>, key: &str, value: i64) -> Option<J> {
+        self.ctx(value, |c| Rule::first(&d[key].note_when, c))
+    }
 }
 
 /// `LsRendererStatus.fg_bits`' and the makers' numbers (`vk_framegen.h`, `vk_dlss.h`).
@@ -492,6 +496,7 @@ fn dlss5s_rows_hide_lock_and_show_their_preset_from_the_data() {
 /// Texts of the rows' data no strings file has yet (English until translated): every other sentence the data says is
 /// a key of the menu's strings, so a sentence moved into the data letter for letter keeps its translations.
 const UNTRANSLATED: &[&str] = &[
+    "%dx%d", // (the Render resolution's 3D size: digits in every language)
     "%s between each two of the game's.",
     "DLSS FG (Streamline)",
     "NGX", // (the DLSS FG through row's value under RX_VK_DLSSG=0: NVIDIA's name, as its option)
@@ -541,7 +546,7 @@ fn every_sentence_still_has_its_translation() {
     let de: serde_json::Map<String, J> = serde_json::from_slice(&std::fs::read(path).expect("de.json")).expect("json");
     let mut said = Vec::new();
     for n in d.values() {
-        for r in n.hint_when.iter().chain(&n.text_when).chain(&n.locked_when) {
+        for r in n.hint_when.iter().chain(&n.text_when).chain(&n.locked_when).chain(&n.note_when) {
             texts(&r.out, &mut said);
         }
     }
@@ -550,4 +555,30 @@ fn every_sentence_still_has_its_translation() {
     assert!(missing.is_empty(), "no translation, and not on UNTRANSLATED: {missing:#?}");
     let gone: Vec<&&str> = UNTRANSLATED.iter().filter(|u| !said.contains(u) || de.contains_key(**u)).collect();
     assert!(gone.is_empty(), "off UNTRANSLATED (said no more, or translated now): {gone:?}");
+}
+
+/// The Render resolution row's notes: each share's 3D size as the renderer gives it (`LsRendererStatus.render_size`,
+/// `gpu/vk/upscaler_rows.h` render_size, checked by `tests/test_upscaler_rows.cpp`), none at Auto.
+#[test]
+fn render_resolution_says_each_shares_size() {
+    let d = declared();
+    let mut a = At::new();
+    // (a 3840x2160 16:9 output under the game's own network, as gpu/vk/vk_menu.cpp menu_renderer_status fills it)
+    for (v, p) in [(1, 12), (2, 9), (3, 8), (4, 6), (5, 7), (6, 4), (7, 5), (8, 10), (9, 11)] {
+        a.s.render_size[v] = [u16::try_from((3840 * p + 11) / 12).unwrap(), u16::try_from(2160 * p / 12).unwrap()];
+    }
+    assert_eq!(a.note(&d, "resolution", 4), Some(with("%dx%d", vec![json!(1920), json!(1080)])), "4K 16:9 at 50%");
+    assert_eq!(a.note(&d, "resolution", 1), Some(with("%dx%d", vec![json!(3840), json!(2160)])), "100%");
+    assert_eq!(a.note(&d, "resolution", 0), None, "Auto: its size moves as it runs");
+    assert_eq!(a.note(&d, "resolution", 10), None, "past the row");
+}
+
+/// Frame generation by shows only while Frame generation makes frames (its `shownIf`).
+#[test]
+fn frame_generation_by_hides_with_frame_generation_off() {
+    use crate::manifest::{Reader, parse_toml};
+    let path = format!("{}/../../mods/graphics/mod.toml", env!("CARGO_MANIFEST_DIR"));
+    let man = parse_toml(&std::fs::read(path).expect("mod.toml"), Reader::System).expect("graphics");
+    let by = man.settings.iter().find(|s| s.id == "frame_generation_by").expect("frame_generation_by");
+    assert_eq!(by.shown_if.as_deref(), Some("frame_generation"));
 }

@@ -932,7 +932,7 @@ fn kind_of(
 
 /// The fields of [`NativeUse`] (Longshot's own system mods only: a player's mod refused any of them).
 fn native_of(f: &Fields, system: bool, spec: &SettingSpec) -> Result<NativeUse, String> {
-    const FIELDS: [&str; 26] = [
+    const FIELDS: [&str; 28] = [
         "switchScale",
         "hidden",
         "switch",
@@ -940,6 +940,7 @@ fn native_of(f: &Fields, system: bool, spec: &SettingSpec) -> Result<NativeUse, 
         "switchAdd",
         "hintWhen",
         "textWhen",
+        "noteWhen",
         "lockedWhen",
         "hideWhen",
         "valueFrom",
@@ -958,6 +959,7 @@ fn native_of(f: &Fields, system: bool, spec: &SettingSpec) -> Result<NativeUse, 
         "wraps",
         "commitOnRelease",
         "notPickable",
+        "shownOrder",
         "choiceTop",
     ];
     let mut n = NativeUse::default();
@@ -1064,6 +1066,16 @@ fn native_of(f: &Fields, system: bool, spec: &SettingSpec) -> Result<NativeUse, 
             n.not_pickable.push(i.ok_or("\"notPickable\" is a list of its options' indexes")?);
         }
     }
+    if let Some(l) = f.get("shownOrder") {
+        let SettingType::Choice { options } = &spec.kind else { return Err("\"shownOrder\" is for a choice".into()) };
+        let bad = || format!("\"shownOrder\" is each of its {} options' indexes once", options.len());
+        let list = l.as_array().filter(|l| l.len() == options.len()).ok_or_else(bad)?;
+        for v in list {
+            let i = v.as_i64().filter(|i| usize::try_from(*i).is_ok_and(|i| i < options.len()));
+            let i = i.filter(|i| !n.shown_order.contains(i)).ok_or_else(bad)?;
+            n.shown_order.push(i);
+        }
+    }
     if f.has("choiceTop") && !matches!(spec.kind, SettingType::Choice { .. } | SettingType::Slider { .. }) {
         f.short("choiceTop", 32)?;
         return Err("\"choiceTop\" is for a choice or a slider".into());
@@ -1118,6 +1130,10 @@ fn native_of(f: &Fields, system: bool, spec: &SettingSpec) -> Result<NativeUse, 
     };
     n.hint_when = rules("hintWhen")?;
     n.text_when = rules("textWhen")?;
+    n.note_when = rules("noteWhen")?;
+    if !n.note_when.is_empty() && !matches!(spec.kind, SettingType::Choice { .. }) {
+        return Err("\"noteWhen\" is for a choice".into());
+    }
     n.locked_when = rules("lockedWhen")?;
     let expr = |field: &str| -> Result<Option<Expr>, String> {
         match f.get(field) {

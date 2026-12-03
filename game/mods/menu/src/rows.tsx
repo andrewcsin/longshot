@@ -10,7 +10,7 @@ import { keptRow, useRow, useStatus, useStatusOf } from "longshot/settings-host/
 import { t } from "longshot/i18n";
 import { BIND, CHOICES, RECORDING_ROWS, askingOf, shownOrder, bindValue, helpOf, micTexts, pageLines, rowState, swapOf,
   valuesOf } from "./view.ts";
-import { set, settle, st, textsOf } from "./shared.ts";
+import { set, settle, st, textsOf, withNote } from "./shared.ts";
 import type { Go } from "./shared.ts";
 
 /** A binding's Toggle cell's help, by its key (English, the strings' keys): Sprint's says what its toggle does. */
@@ -52,12 +52,13 @@ function ChoiceRow({ d, s, style }: RowProps) {
       </Field>
     );
   }
-  const shown = shownOrder(d, values);   // (a limit's "no limit" first)
+  const shown = shownOrder(d, values);   // (its declaration's order; a limit's "no limit" first)
   const index = Math.max(shown.indexOf(s.value), 0);
+  const texts = textsOf(d, values).map((text, i) => withNote(d, s, values[i]!, text));   // (Render resolution's sizes)
   return (
     <Field label={d.label} style={style}>
       <Choice label={d.label} focusKey={d.key} help={help} disabled={disabled}
-        options={shownOrder(d, textsOf(d, values))} value={index} onReset={() => set(d, d.default)}
+        options={shownOrder(d, values, texts)} value={index} onReset={() => set(d, d.default)}
         onChange={(i) => { const v = shown[i]; if (v !== undefined) set(d, v); }} />
     </Field>
   );

@@ -311,7 +311,7 @@ fn setting() -> J {
             "choiceNeeds",
             json!({"type": "array", "items": {"enum": capability_or_none()}, "description":
                 "(Longshot's own area mods only; choice) a capability per option, \"\" always offered: an option \
-                 whose capability is missing is greyed"}),
+                 whose capability is missing is listed only while it is the value"}),
         ),
         (
             "choicesFrom",
@@ -362,6 +362,12 @@ fn setting() -> J {
                 "(Longshot's own area mods only; choice) options shown but never picked: the arrows pass them"}),
         ),
         (
+            "shownOrder",
+            json!({"type": "array", "uniqueItems": true, "items": {"type": "integer", "minimum": 0}, "description":
+                "(Longshot's own area mods only; choice) its options' indexes, each once, in the order its list shows \
+                 them: the values and the saved settings keep their numbers"}),
+        ),
+        (
             "choiceTop",
             json!({"enum": crate::settings::decl::CHOICE_TOPS, "description":
                 "(Longshot's own area mods only; choice or slider) the capability whose number its values stop at"}),
@@ -393,6 +399,10 @@ fn setting() -> J {
         ),
         ("hintWhen", rules_schema("its line by the facts now: the first rule that holds, over its own")),
         ("textWhen", rules_schema("its value's text by the facts now: the first rule that holds, over its own")),
+        (
+            "noteWhen",
+            rules_schema("(a choice) a note beside each of its values, `value` that value: the first rule that holds"),
+        ),
         ("lockedWhen", rules_schema("why it is locked by the facts now: the first rule that holds")),
         (
             "hideWhen",

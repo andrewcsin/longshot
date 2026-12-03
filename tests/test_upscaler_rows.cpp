@@ -233,5 +233,14 @@ int main() {
         CHECK("no bias for the game's own and Off",
               ur::upscale_lod_bias_for(GAME, 6667, -1.0f) == 0.0f && ur::upscale_lod_bias_for(ur::OFF, 5000, -1.0f) == 0.0f);
     }
+    {   // the 3D's size the Render resolution row shows beside each share (render_size: the renderer's own rounding)
+        uint32_t w = 0, h = 0;
+        CHECK("4K 16:9 at 50% is 1920x1080", ur::render_size(ur::OFF, 4, 3840, 2160, w, h) && w == 1920 && h == 1080);
+        CHECK("4K at 67% is 8/12, 2560x1440", ur::render_size(GAME, 3, 3840, 2160, w, h) && w == 2560 && h == 1440);
+        CHECK("2048x1152 at 58% is 1195x672", ur::render_size(DLSS, 5, 2048, 1152, w, h) && w == 1195 && h == 672);
+        CHECK("21:9 at 50%", ur::render_size(GAME, 4, 5120, 2160, w, h) && w == 2560 && h == 1080);
+        CHECK("Auto has no size", !ur::render_size(GAME, 0, 3840, 2160, w, h) && w == 0 && h == 0);
+        CHECK("DLAA draws full size", ur::render_size(DLAA, 4, 3840, 2160, w, h) && w == 3840 && h == 2160);
+    }
     std::puts("upscaler rows: all checks passed");
 }

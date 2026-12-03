@@ -47,6 +47,9 @@ export interface SettingsHostDecl {
   readonly default: number;
   /** A choice's values shown but never picked (Layout preset's Custom): the arrows pass them, a set is refused. */
   readonly notPickable: readonly number[];
+  /** A choice's values in the order its list shows them (Render resolution's Auto, then lowest to highest); empty: as
+   *  declared. The values keep their numbers: only the list's order changes. */
+  readonly shownOrder: readonly number[];
   /** The texts of `lo` onwards when they never change (a toggle's Off and On); else empty, and `texts` gives each. */
   readonly choices: readonly string[];
   /** The page a link opens. */
@@ -96,6 +99,9 @@ export interface SettingsHostRow {
   readonly hint: string;
   /** Why it is locked (`""`: it is not). */
   readonly locked: string;
+  /** A choice's note for each of its values from `lo` (`""` none), shown after the value's text: Render resolution's
+   *  3D size, `1920x1080`. Absent on a row with none. */
+  readonly notes?: readonly string[];
 }
 /** A control's inputs, each the input's name (`""` none). */
 export interface SettingsHostBinding {

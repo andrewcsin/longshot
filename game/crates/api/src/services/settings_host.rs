@@ -438,7 +438,8 @@ pub fn service_decl_json(r: &MenuRow, caps: Option<&LsCapabilities>) -> J {
         "choices": choices, "opens": "", "verb": text_of(&r.native.verb), "confirm": text_json(confirm), "unit": unit,
         "displayScale": r.format.scale,
         "mod": r.mod_id, "after": r.section.after, "before": r.section.before, "order": r.section.order,
-        "notPickable": r.native.not_pickable,
+        "notPickable": not_pickable(r, caps),
+        "shownOrder": r.native.shown_order.iter().map(|i| i.saturating_add(r.native.first)).collect::<Vec<_>>(),
         "flags": {
             "restart": r.restart, "presetExempt": r.preset_exempt, "stopsAtEnds": r.native.stops_at_ends,
             "wraps": r.native.wraps, "commitOnRelease": r.native.commit_on_release, "hints": hints,
@@ -460,9 +461,26 @@ fn top_in(r: &MenuRow, caps: Option<&LsCapabilities>) -> Option<i64> {
     crate::settings::decl::choice_top(name, most)
 }
 
-/// Whether a row takes `v` from a set: not one of its values shown only (`"notPickable"`), nor past its top.
+/// A row's values shown only, never picked: its declaration's (`"notPickable"`), then each choice whose capability
+/// (`"choiceNeeds"`) this PC or build has not (an upscaler the GPU, the driver or the build cannot run), so the menu lists
+/// such a choice only while it is the value (a saved one: shown by its name, its hint saying why it does not run). With
+/// no capabilities yet, every choice is offered. The values and the saved settings keep their numbers.
+fn not_pickable(r: &MenuRow, caps: Option<&LsCapabilities>) -> Vec<i64> {
+    let mut out = r.native.not_pickable.clone();
+    if let Some(c) = caps {
+        for (i, need) in r.native.choice_needs.iter().enumerate() {
+            let v = i64::try_from(i).unwrap_or(i64::MAX).saturating_add(r.native.first);
+            if !need.is_empty() && !c.has(need) && !out.contains(&v) {
+                out.push(v);
+            }
+        }
+    }
+    out
+}
+
+/// Whether a row takes `v` from a set: not one of its values shown only ([`not_pickable`]), nor past its top.
 fn pickable(r: &MenuRow, v: i64) -> bool {
-    !r.native.not_pickable.contains(&v) && top_of(r).is_none_or(|t| v <= t)
+    !not_pickable(r, link::capabilities().as_ref()).contains(&v) && top_of(r).is_none_or(|t| v <= t)
 }
 
 /// The declarations `decls` answers: the settings service's placed rows, then the Play recording page's, each whose key
@@ -1007,6 +1025,7 @@ impl Services {
         let n = &r.native;
         if n.hint_when.is_empty()
             && n.text_when.is_empty()
+            && n.note_when.is_empty()
             && n.locked_when.is_empty()
             && n.hide_when.is_none()
             && n.value_from.is_none()
@@ -1034,6 +1053,19 @@ impl Services {
             }
             if n.hide_when.as_ref().is_some_and(|e| e.eval(&*ctx).truth()) {
                 j["shown"] = json!(false);
+            }
+            if !n.note_when.is_empty() {
+                // (each value's note: its rules with `value` that value)
+                let now = ctx.value;
+                let count = i64::try_from(choices_of(r, caps).len()).unwrap_or(0);
+                let notes: Vec<J> = (n.first..n.first.saturating_add(count))
+                    .map(|v| {
+                        ctx.value = v;
+                        Rule::first(&n.note_when, &*ctx).unwrap_or_else(|| text_json(""))
+                    })
+                    .collect();
+                ctx.value = now;
+                j["notes"] = J::Array(notes);
             }
         });
     }
@@ -1270,7 +1302,7 @@ impl Services {
             self.say(id, &j["text"])
         };
         j["text"] = J::String(text);
-        self.said(id, j, &["hint", "locked"])
+        self.said(id, j, &["hint", "locked", "notes"])
     }
 }
 
@@ -1770,6 +1802,23 @@ mod tests {
         assert!(line("600x400").is_err(), "too small");
         assert!(line("1000x1000").is_err(), "squarer than 5:4");
         assert!(line("5760x1080").is_ok() && line("5768x1080").is_err(), "48:9 at most");
+    }
+
+    #[test]
+    fn a_choice_this_pc_cannot_run_is_listed_only_while_it_is_the_value() {
+        let mut r = choice("dlss", &["Game's own", "NVIDIA DLSS", "NVIDIA DLAA", "AMD FSR 3.1"], None, 0);
+        r.native.choice_needs = vec![String::new(), "dlss".into(), "dlaa".into(), "fsr3".into()];
+        r.native.shown_order = vec![0, 3, 2, 1];
+        let at = |c: &str| host_sys::settings_link::CAP_NAMES.iter().position(|n| *n == c).unwrap();
+        let caps = LsCapabilities { has: 1 << at("fsr3"), ..LsCapabilities::default() };
+        let d = service_decl_json(&r, Some(&caps));
+        assert_eq!(d["notPickable"], json!([1, 2]), "DLSS and DLAA do not run here: not offered");
+        assert_eq!(d["choices"].as_array().map(Vec::len), Some(4), "the values keep their numbers");
+        assert_eq!(d["shownOrder"], json!([0, 3, 2, 1]), "its list's order, by value");
+        assert_eq!(service_decl_json(&r, None)["notPickable"], json!([]), "no capabilities yet: every one offered");
+        // (a saved DLSS on a PC without it: still the value, shown by its name)
+        r.value = SettingValue::Int(1);
+        assert_eq!(service_state_json(&r, Some(&caps), false)["text"], text_json("NVIDIA DLSS"));
     }
 
     #[test]

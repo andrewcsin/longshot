@@ -1999,6 +1999,12 @@ int menu_renderer_status(LsRendererStatus* out) {
     out->auto_load = auto_load.load(std::memory_order_relaxed);
     out->auto_load_serial = auto_load_serial.load(std::memory_order_acquire);
     out->binds_serial = binds_serial.load(std::memory_order_acquire);
+    static_assert(LS_RES_VALUES == upscaler_rows::kValues, "LsRendererStatus.render_size: one per Render resolution value");
+    for (int v = 0; v < LS_RES_VALUES; v++) {   // (the Render resolution row's sizes, as the renderer draws them)
+        uint32_t w = 0, h = 0;
+        render_size_of(v, w, h);
+        out->render_size[v][0] = (uint16_t)std::min(w, 65535u), out->render_size[v][1] = (uint16_t)std::min(h, 65535u);
+    }
     return 1;
 }
 

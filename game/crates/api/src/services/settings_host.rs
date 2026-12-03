@@ -1803,8 +1803,12 @@ mod tests {
         assert_eq!(none["hi"], 0, "no capabilities yet: its own choice alone");
     }
 
+    /// The tests that set the stand-in renderer's capabilities and status, which the process has one of, take turns.
+    static FAKE_RENDERER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn the_menus_language_moves_the_generation_on() {
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         use host_sys::settings_link::{LsRendererStatus, fake_set};
         let lang = |code: &str| {
             let mut st = LsRendererStatus::default();
@@ -1820,6 +1824,25 @@ mod tests {
         assert!(fr < 1 << 53, "a number JavaScript holds exactly");
         lang("en");
         assert_eq!(generation_of(&[]), en, "back to English");
+        fake_set(None, None);
+    }
+
+    #[test]
+    fn every_capability_moves_the_generation_on() {
+        use host_sys::settings_link::{CAP_NAMES, LsCapabilities, fake_set};
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // (the renderer's generation holds capability `bit` at bit 40 + `bit`: gpu/vk/vk_menu.cpp menu_capabilities)
+        let lists = 0x1234_5678_9abc_def0_u64;
+        let with = |generation| {
+            fake_set(Some(LsCapabilities { generation, ..LsCapabilities::default() }), None);
+            generation_of(&[])
+        };
+        let without = with(lists);
+        for (bit, name) in CAP_NAMES.iter().enumerate() {
+            let g = with(lists ^ (1 << (40 + bit)));
+            assert_ne!(g, without, "{name} arrives after the menu read its rows: they are read again");
+            assert!(g < 1 << 53, "a number JavaScript holds exactly");
+        }
         fake_set(None, None);
     }
 

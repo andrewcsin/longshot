@@ -126,7 +126,10 @@ template<class T> bool write(uint64_t address, const T& value) {
 #else
     std::memcpy(target, &value, sizeof(T));
 #endif
-    if (host->mark_written) host->mark_written(target, sizeof(T));
+    if (host->mark_written) {   // (guest page numbers, (guest address - guest_base) >> 12: the one or two the value is on)
+        const uint32_t pages[2] = {uint32_t(address >> 12), uint32_t((address + sizeof(T) - 1) >> 12)};
+        host->mark_written(pages, pages[0] == pages[1] ? 1 : 2);
+    }
     return true;
 }
 

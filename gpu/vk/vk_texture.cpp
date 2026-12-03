@@ -5717,6 +5717,9 @@ bool flush_record(Flush& f, VkCommandBuffer cmd = VK_NULL_HANDLE) {
 bool guest_swap(uint64_t gpu, const uint8_t* from, const uint8_t* to, uint64_t n, uint8_t* went = nullptr,
                 const uint8_t* only = nullptr) {
     bool all = true;
+    static thread_local std::vector<uint32_t> marks;   // (the pages written: the soft write watch, as host->gpu_write sets it)
+    marks.clear();
+    const uint8_t* const base = host->guest_base();
     for (uint64_t at = 0; at < n;) {
         uint64_t avail = 0;
         uint8_t* p = host->gpu_ptr(gpu + at, &avail);
@@ -5726,9 +5729,11 @@ bool guest_swap(uint64_t gpu, const uint8_t* from, const uint8_t* to, uint64_t n
         }
         const uint64_t k = std::min(avail, n - at);
         all &= drawn_writeback::swap_words(p, from + at, to + at, (size_t)k, went ? went + at : nullptr, only ? only + at : nullptr) == 0;
-        host->mark_written(p, k);   // (as host->gpu_write does: the soft write watch)
+        const uint64_t lo = (uint64_t)(p - base) >> 12, hi = ((uint64_t)(p - base) + k - 1) >> 12;
+        for (uint64_t q = lo; q <= hi; q++) marks.push_back((uint32_t)q);
         at += k;
     }
+    if (!marks.empty()) host->mark_written(marks.data(), (int64_t)marks.size());
     guest_cpu_wrote(gpu, n);
     return all;
 }

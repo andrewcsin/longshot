@@ -318,11 +318,13 @@ static int64_t host_collect(uint32_t **pages) {
 static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) { (void)ranges, (void)n; *pages = 0; return 0; }
 #endif
 static void host_free_pages(uint32_t *pages) { free(pages); }
-static void host_mark_written(const void *p, uint64_t n) {
+/* (version 90) a page list, guest page numbers as collect_written gives them: hos_mark_written bounds each to the window */
+static void host_mark_written(const uint32_t *pages, int64_t n) {
 #if defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
-    hos_mark_written(p, (size_t)n);
+    uint8_t *const base = hos_guest_base();
+    for (int64_t i = 0; i < n; i++) hos_mark_written(base + ((uint64_t)pages[i] << 12), 4096);
 #else
-    (void)p, (void)n;
+    (void)pages, (void)n;
 #endif
 }
 

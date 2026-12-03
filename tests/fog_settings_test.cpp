@@ -35,7 +35,7 @@ static const char* mock_perf(char* out, int size, int64_t[5], float[5], int* has
     *has_pose = 0;
     return "fixture";
 }
-static void mock_written(const void*, uint64_t) { writes++; }
+static void mock_written(const uint32_t* pages, int64_t n) { writes += pages && n > 0; }   // (guest page numbers)
 static MkwVkHost mock;
 const MkwVkHost* host = &mock;
 } // namespace mkwvk

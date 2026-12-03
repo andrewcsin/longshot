@@ -533,10 +533,11 @@ fn atoi(text: &str) -> i64 {
 }
 
 /// A built-in setting's line as the game's file writes it (longshot-game `settings_file::encode`): a toggle as `true` or
-/// `false`, a choice by its name, a choice or a slider as a number; `None` for a line written as one no mod declares.
+/// `false`, a choice by its name, a choice or a slider as a number; `None` for a line written as one no mod declares
+/// (the game's language: its code).
 fn encode(d: &api::settings::SettingDecl, text: &str) -> Option<toml::Value> {
     use api::settings::{Codec, SettingKind};
-    if d.native.codec == Codec::Size {
+    if matches!(d.native.codec, Codec::Size | Codec::Language) {
         return None;
     }
     if matches!(d.kind, SettingKind::Toggle) || d.native.codec == Codec::Binding {

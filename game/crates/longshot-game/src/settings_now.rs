@@ -810,6 +810,8 @@ fn kept_by_builder(_: Option<&Path>) -> Option<bool> {
 fn held_text(d: &SettingDecl, text: &str) -> Option<String> {
     let one = OptionsDoc::parse(&format!("{}={text}\n", d.key));
     match options_store::read_values(&one, std::slice::from_ref(d)).remove(d.key.as_ref())? {
+        // (the game's language by its code)
+        Saved::Int(n) if d.native.codec == api::settings::Codec::Language => api::game_languages::row_code(n),
         Saved::Int(n) | Saved::Device(n, _) => Some(n.to_string()),
         Saved::Size(w, h) => Some(format!("{w}x{h}")),
         Saved::Key(vk) => Some(key_names::name(vk).unwrap_or_default()),

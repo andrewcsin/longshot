@@ -382,6 +382,8 @@ fn options_value(options: &dyn OptionsFile, s: &SettingSpec) -> Option<J> {
         Codec::Int | Codec::Aspect | Codec::Mic | Codec::Gpu if choice => {
             J::from(leading_int(&options.line(&s.id)?)?.checked_sub(n.first)?)
         }
+        // (the game's language by its code, its place in the row's list: 0, Auto, none chosen or one no mod on adds)
+        Codec::Language => J::from(crate::game_languages::row_value(options.line(&s.id)?.trim_end())),
         // (Custom output size: output_res's line as the size typed, "" the game's own)
         Codec::OutputText => {
             let (w, h) = size_of_text(&options.line("output_res")?);
@@ -481,6 +483,15 @@ fn options_lines(s: &SettingSpec, v: &J) -> Result<Vec<(String, String)>, String
                 out.push(("microphone_device".to_owned(), mic.unwrap_or_default()));
             }
             out
+        }
+        // (the game's language by its code, never its place in the list, which the host and the launcher don't read;
+        // Auto: an empty line, none chosen)
+        Codec::Language => {
+            let code = match index() {
+                0 => String::new(),
+                i => crate::game_languages::row_code(i).ok_or("not one of the game's languages")?,
+            };
+            vec![(s.id.clone(), code)]
         }
         Codec::OutputText => vec![("output_res".to_owned(), output_text_line(v.as_str().unwrap_or(""))?)],
         Codec::Binding => {

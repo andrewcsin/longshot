@@ -94,11 +94,14 @@ static int sandboxed_copy(long page) {
    64 KB), the most bytes one call asked for (64 KB where a run is longer), no failed call, each cached page touched and
    no other. 0: it held; else the line that did not. (A page the kernel lets go between the look and the pass, as under
    swap pressure, fails it once: the caller looks again; a wrong pass fails every time) */
-static int runs_case(char *map, int n, long page, int populate, int pagemap) {
+static int runs_case(char *map, int file, const unsigned char *written, int n, long page, int populate, int pagemap) {
 #define RCHECK(c) do { if (!(c)) return __LINE__; } while (0)
     const uint64_t most = (64u << 10) / (uint64_t)page ? (64u << 10) / (uint64_t)page : 1;   /* (64 KB a call) */
     unsigned char cached[64], vec[64];
-    RCHECK(n <= 64 && !madvise(map, (size_t)page * n, MADV_DONTNEED) && !mincore(map, (size_t)page * n, cached));
+    RCHECK(n <= 64);
+    for (int i = 0; i < n; i++)   /* (the written pages written again: a page reclaimed since is cached again) */
+        if (written[i]) RCHECK(pwrite(file, "x", 1, (off_t)i * page) == 1);
+    RCHECK(!madvise(map, (size_t)page * n, MADV_DONTNEED) && !mincore(map, (size_t)page * n, cached));
     uint64_t resident = 0, calls = 0, longest = 0;
     for (int i = 0; i < n;) {
         if (!(cached[i] & 1)) {
@@ -134,15 +137,19 @@ int main(void) {
     CHECK(pagemap >= 0);
     unsigned char vec[2];
     CHECK(!mincore(map, (size_t)page * 2, vec));
-    CHECK((vec[0] & 1) && !(vec[1] & 1));
+    CHECK(vec[0] & 1);
+    /* (a large shmem folio, shmem_enabled=always, can cache the unwritten page with the written one: then there is no
+       uncached page to leave alone, and both are touched) */
+    const int hole = !(vec[1] & 1);
+    if (!hole) fprintf(stderr, "code_warm_pass: the kernel caches the unwritten page too (a large folio)\n");
     CHECK(present(pagemap, map, page) == 0 && present(pagemap, map + page, page) == 0);
     /* by runs (where this kernel has MADV_POPULATE_READ), then by the copy: the cached page touched, the other not read in */
     for (int populate = populate_supported(); populate >= 0; populate--) {
         CHECK(!madvise(map, (size_t)page * 2, MADV_DONTNEED));
         CHECK(present(pagemap, map, page) == 0 && present(pagemap, map + page, page) == 0);
-        CHECK(warm_range((uintptr_t)map, (uintptr_t)map + (uint64_t)page * 2, page, vec, -1, populate) == 1);
-        CHECK(present(pagemap, map, page) == 1 && present(pagemap, map + page, page) == 0);
-        CHECK(!mincore(map, (size_t)page * 2, vec) && !(vec[1] & 1));
+        CHECK(warm_range((uintptr_t)map, (uintptr_t)map + (uint64_t)page * 2, page, vec, -1, populate) == 2u - hole);
+        CHECK(present(pagemap, map, page) == 1 && present(pagemap, map + page, page) == !hole);
+        CHECK(!mincore(map, (size_t)page * 2, vec) && (vec[1] & 1) == !hole);
     }
     munmap(map, (size_t)page * 2);
     close(file);
@@ -151,11 +158,14 @@ int main(void) {
        pages: the 20 split, 30 with 64 KB pages), each page touched, none of the two read in, by either way. (32 pages:
        one 2 MB chunk even with 64 KB pages, so no run is split at a chunk's end.) The expectations come from what mincore
        says is cached: where shmem's large folios cache the two unwritten pages too, the runs are longer, not wrong */
+    unsigned char written[32];
     enum { kPages = 32 };
     file = memfd_create("code-warm-runs", 0);
     CHECK(file >= 0 && !ftruncate(file, page * kPages));
-    for (int i = 0; i < kPages; i++)
-        if (i != 5 && i != 26) CHECK(pwrite(file, "x", 1, (off_t)i * page) == 1);
+    for (int i = 0; i < kPages; i++) {
+        written[i] = i != 5 && i != 26;
+        if (written[i]) CHECK(pwrite(file, "x", 1, (off_t)i * page) == 1);
+    }
     map = mmap(NULL, (size_t)page * kPages, PROT_READ, MAP_SHARED, file, 0);
     CHECK(map != MAP_FAILED);
     unsigned char runs_vec[kPages];
@@ -165,6 +175,9 @@ int main(void) {
     unsigned major = 0, minor = 0;
     CHECK(!uname(&u) && sscanf(u.release, "%u.%u", &major, &minor) == 2);
     if (major > 6 || (major == 6 && minor >= 10)) CHECK(populate_supported() == !madvise(NULL, 0, MADV_POPULATE_READ));
+    CHECK(populate_supported() == populate_supported_for(u.release));
+    CHECK(!populate_supported_for("6.8.0-45-generic") && !populate_supported_for("6.9.0-rc4"));
+    CHECK(populate_supported_for("6.10.0") == !madvise(NULL, 0, MADV_POPULATE_READ));
     /* the gate: 6.10 and later, never 6.9 (its release candidates came before the kernel's retry fix) */
     CHECK(populate_release_ok("6.10.0") && populate_release_ok("6.12.9-arch1-1") && populate_release_ok("7.2.7-valve2-2"));
     CHECK(!populate_release_ok("6.9.0-rc4") && !populate_release_ok("6.9.12") && !populate_release_ok("6.8.0-45-generic"));
@@ -180,7 +193,8 @@ int main(void) {
         fprintf(stderr, "code_warm_pass: the kernel caches the unwritten pages too (large folios): runs from mincore\n");
     for (int populate = populate_supported(); populate >= 0; populate--) {
         int line = 0;
-        for (int attempt = 0; attempt < 3 && (line = runs_case(map, kPages, page, populate, pagemap)); attempt++) {}
+        for (int attempt = 0; attempt < 3 && (line = runs_case(map, file, written, kPages, page, populate, pagemap));
+             attempt++) {}
         if (line) fprintf(stderr, "%s:%d: runs_case (populate %d), 3 times\n", __FILE__, line, populate);
         CHECK(!line);
     }
@@ -191,10 +205,13 @@ int main(void) {
         CHECK(!madvise(map, (size_t)page * kPages, MADV_DONTNEED));
         CHECK(!mincore(map, (size_t)page * kPages, runs_vec));
         CHECK(!mprotect(map + 2 * (size_t)page, (size_t)page, PROT_NONE));
+        /* (and the runs after a failed one still taken: pages 0-4 with the bad page, 5 left out, 6-7) */
+        const unsigned char hand[8] = {1, 1, 1, 1, 1, 0, 1, 1};
         populate_failed = 0;
-        CHECK(touch_runs((uintptr_t)map, runs_vec, 5, page, -1) == 4);
+        CHECK(touch_runs((uintptr_t)map, hand, 8, page, -1) == 6);
         CHECK(populate_failed == 1);
         CHECK(present(pagemap, map, page) == 1 && present(pagemap, map + 4 * (size_t)page, page) == 1);
+        CHECK(present(pagemap, map + 6 * (size_t)page, page) == 1 && present(pagemap, map + 7 * (size_t)page, page) == 1);
         CHECK(!madvise(map + 8 * (size_t)page, (size_t)page * 8, MADV_DONTNEED));
         CHECK(!mincore(map + 8 * (size_t)page, (size_t)page * 8, runs_vec));
         CHECK(!munmap(map + 10 * (size_t)page, (size_t)page));
@@ -202,10 +219,11 @@ int main(void) {
         CHECK(touch_runs((uintptr_t)(map + 8 * (size_t)page), runs_vec, 5, page, -1) == 4);
         CHECK(populate_failed == 1);
         CHECK(present(pagemap, map + 8 * (size_t)page, page) == 1 && present(pagemap, map + 12 * (size_t)page, page) == 1);
-        const int sandbox = sandboxed_copy(page);
-        if (sandbox == 77) fprintf(stderr, "code_warm_pass: the sandboxed copy not tested (no seccomp filter or /proc/self/mem here)\n");
-        else CHECK(sandbox == 0);
     }
+    /* (the copy under the sandbox on every kernel: where the runs are off it is the only way) */
+    const int sandbox = sandboxed_copy(page);
+    if (sandbox == 77) fprintf(stderr, "code_warm_pass: the sandboxed copy not tested (no seccomp filter or /proc/self/mem here)\n");
+    else CHECK(sandbox == 0);
     close(pagemap);
     munmap(map, (size_t)page * kPages);
     close(file);

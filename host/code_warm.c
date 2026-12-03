@@ -153,9 +153,12 @@ static int populate_release_ok(const char *release) {
     unsigned major = 0, minor = 0;
     return sscanf(release, "%u.%u", &major, &minor) == 2 && (major > 6 || (major == 6 && minor >= 10));
 }
+static int populate_supported_for(const char *release) {
+    return populate_release_ok(release) && !madvise(NULL, 0, MADV_POPULATE_READ);
+}
 static int populate_supported(void) {
     struct utsname u;
-    return !uname(&u) && populate_release_ok(u.release) && !madvise(NULL, 0, MADV_POPULATE_READ);
+    return !uname(&u) && populate_supported_for(u.release);
 }
 
 /* The way this run touches: by runs unless HOS_CODE_WARM_COPY=1 or the kernel is not for them */

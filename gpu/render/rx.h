@@ -54,8 +54,6 @@ void rx_memory_written(uint64_t gpu_va, uint64_t size);
 int rx_present(uint64_t guest_address, uint32_t width, uint32_t height);
 /* What the window title shows: "<adapter> (<backend>)". */
 const char *rx_describe(void);
-/* Draws done / skipped (unsupported state) since the start. */
-void rx_stats(int64_t *draws, int64_t *skipped, int64_t *pipelines);
 
 #ifdef __cplusplus
 }

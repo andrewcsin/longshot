@@ -83,7 +83,7 @@ def check_host_callbacks(api, backend):
               for d in body.split(';') if d.strip()]
     expected = {'take_text': 'host_take_text', 'options_path': 'hos_options_file',
                 'audio_output_count': 'hos_audio_output_count', 'audio_output_info': 'hos_audio_output_info',
-                'audio_output_select': 'hos_audio_output_select', 'audio_output_state': 'hos_audio_output_state',
+                'audio_output_select': 'hos_audio_output_select',
                 'mic_test': 'hos_mic_test', 'perf_info': 'hos_perf_info',
                 'main_thread_times': 'host_main_thread_times', 'out_of_memory': 'host_out_of_memory',
                 'monitor_count': 'hos_monitor_count',
@@ -112,7 +112,7 @@ _Static_assert(offsetof(MkwVkHost, options_path) == offsetof(MkwVkHost, take_tex
                "keep the version-23 settings path after text input");
 _Static_assert(offsetof(MkwVkHost, audio_output_count) == offsetof(MkwVkHost, options_path) + sizeof(((MkwVkHost *)0)->options_path),
                "append playback after the existing settings path");
-_Static_assert(offsetof(MkwVkHost, mic_test) == offsetof(MkwVkHost, audio_output_state) + sizeof(((MkwVkHost *)0)->audio_output_state),
+_Static_assert(offsetof(MkwVkHost, mic_test) == offsetof(MkwVkHost, audio_output_select) + sizeof(((MkwVkHost *)0)->audio_output_select),
                "append microphone test after playback without shifting earlier callbacks");
 _Static_assert(offsetof(MkwVkHost, perf_info) == offsetof(MkwVkHost, mic_test) + sizeof(((MkwVkHost *)0)->mic_test),
                "append performance info after the microphone test without shifting earlier callbacks");
@@ -156,7 +156,6 @@ MENU = r'''
 #include <cassert>
 std::vector<std::pair<std::string,std::string>> names;
 std::string selected;
-int state;
 int count(){return (int)names.size();}
 int info(int i,char* id,int ic,char* name,int nc){
     if(i<0 || (size_t)i>=names.size())return 0;
@@ -164,10 +163,9 @@ int info(int i,char* id,int ic,char* name,int nc){
     snprintf(name,(size_t)nc,"%s",names[i].second.c_str());return 1;
 }
 void select_output(const char* id){selected=id;}
-int status(){return state;}
 int64_t now(){return 1000000000;}
-struct Host{int(*audio_output_count)();int(*audio_output_info)(int,char*,int,char*,int);void(*audio_output_select)(const char*);int(*audio_output_state)();int64_t(*now_ns)();};
-Host h{count,info,select_output,status,now},*host=&h;
+struct Host{int(*audio_output_count)();int(*audio_output_info)(int,char*,int,char*,int);void(*audio_output_select)(const char*);int64_t(*now_ns)();};
+Host h{count,info,select_output,now},*host=&h;
 namespace i18n { const char* tr(const char* text) { return text; } }
 @GLOBALS@
 @HELPERS@

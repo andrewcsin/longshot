@@ -35,10 +35,10 @@ def main():
     # (vk_menu.cpp and its modules, their rows as table lines, #1633: the Audio tab's are gpu/vk/menu/audio.cpp's)
     menu = menu_sources(ROOT)
     assert int(re.search(r'#define MKWVK_API_VERSION (\d+)', api).group(1)) >= 25   # (25: the microphone test; later versions append)
-    assert api.index('int (*take_text)') < api.index('int (*audio_output_state)') < api.index('int (*mic_test)')
+    assert api.index('int (*take_text)') < api.index('void (*audio_output_select)') < api.index('int (*mic_test)')
     table = host_table(backend)
-    assert (table.get('take_text'), table.get('audio_output_state'), table.get('mic_test')) == \
-        ('host_take_text', 'hos_audio_output_state', 'hos_mic_test')
+    assert (table.get('take_text'), table.get('audio_output_select'), table.get('mic_test')) == \
+        ('host_take_text', 'hos_audio_output_select', 'hos_mic_test')
     # (#2434 f: the rows are system/audio's declarations; the live meter is the renderer's status, mic_state and
     # mic_levels, which settings-host hands the menu mod (status_json's "mic") to draw as a bar: nothing saved)
     gain, test = setting('microphone_gain'), setting('test_microphone')

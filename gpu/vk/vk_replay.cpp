@@ -8075,7 +8075,6 @@ bool swapchain_made_ready() {
 
 namespace {
 
-void set_texture_pool_size(int) {}
 void read_texels(const nvn_tex* t, unsigned level, unsigned layer0, const NVNcopyRegion* r, uint8_t* dst, uint64_t row,
                  uint64_t img) {
     finish();   // (what the submits before it wrote)
@@ -8127,13 +8126,6 @@ void write_texels(const nvn_tex* t, unsigned level, unsigned layer0, const NVNco
     finish();   // (after the submits before it read the texture)
     std::lock_guard lk(replay_mu);
     texture_read_texels(t, level, layer0, r, const_cast<uint8_t*>(src), row, img, true);
-}
-void stats(int64_t* draws, int64_t* skipped, int64_t* pipelines) {
-    int64_t v[4] = {0, 0, 0, 0};
-    draw_stats(&v[0], &v[1], &v[2], &v[3]);
-    if (draws) *draws = v[0];
-    if (skipped) *skipped = v[1];
-    if (pipelines) *pipelines = v[3];
 }
 void register_texture_locked(int id, const nvn_tex* t, const nvn_view* v) { register_texture(id, t, v); }
 void do_program_released(const nvn_prog* p) {
@@ -9889,7 +9881,6 @@ int jitter_option(int id) {
 }
 
 void fill_replay_table(MkwVkRenderer& t) {
-    t.stats = stats;
     t.nvn_submit = submit;
     t.nvn_submit_q = submit_q;
     t.nvn_fence_q = fence_q;
@@ -9942,7 +9933,6 @@ void fill_replay_table(MkwVkRenderer& t) {
         return 1;
     };
     t.nvn_register_sampler = register_sampler_queued;
-    t.nvn_set_texture_pool_size = set_texture_pool_size;
     t.nvn_texture_released = texture_released_of;
     t.nvn_program_released = program_released_locked;
     t.nvn_program_created = programs_created;

@@ -571,7 +571,6 @@ NV(nvnTexturePoolInitialize) {
     o->pool = (const nvn_pool *)P(1);
     o->off = (int64_t)U64(2);
     o->n = I(3);
-    rx_nvn_set_texture_pool_size(o->n);
     hos_log("nvn: texture pool of %d descriptors", o->n);
     RET(1);
 }

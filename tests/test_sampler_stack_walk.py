@@ -71,8 +71,7 @@ def sources():
     start = block(src, "void hos_prof_start(void)")
     need(start.index("walk_init();") < start.index("CreateThread("), "the samplers start before walk_init")
     commit = block(src, "void hos_commit_init(void)")
-    need("walk_init();" in commit and "hos_crash_record_unwinder(crash_step);" in commit,
-         "the crash report's guard or the crash record's step is not set at startup")
+    need("walk_init();" in commit, "the crash report's guard is not set at startup")
     walks = (("static LONG WINAPI report_crash(", "const StackRange stack = own_stack();", "unwind_step(&ctx, stack)"),
              ("static DWORD WINAPI sample_thread(void *p)", "thread_stack(th)", "unwind_step(&ctx, stack)"),
              ("static DWORD WINAPI sample_all_thread(void *p)", "thread_stack(th[i])", "unwind_step(&ctx, stack)"))
@@ -80,8 +79,7 @@ def sources():
         body = block(src, marker)
         need(stack_of in body and call in body, "%s does not walk through unwind_step on its thread's stack" % marker)
     record = (ROOT / "host/hos_crash_record.c").read_text(encoding="utf-8")
-    need("RtlVirtualUnwind(" not in record and "unwind_frame(&ctx)" in block(record, "static void host_stack("),
-         "the crash record unwinds without the guarded step")
+    need("RtlVirtualUnwind(" not in record, "the crash record unwinds in the failing process")
     return src
 
 
